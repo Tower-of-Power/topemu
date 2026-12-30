@@ -276,6 +276,7 @@ impl Host {
 impl Opener for Host {
     fn open(&mut self, request: &LoadRequest) -> Result<Box<dyn Machine>> {
         Ok(match request.system.as_deref().unwrap() {
+            "mcd" => self.board("Mega CD", mega_cd(), top_session::NativeSession::cut),
             "a26" => {
                 let mut blank = vec![2; 4096];
                 blank[0xffc..0xffe].copy_from_slice(&0xf000_u16.to_le_bytes());
@@ -501,6 +502,63 @@ fn dreamcast_pad_uses_the_declared_buttons_and_centres_the_stick() {
         )
         .is_err()
     );
+}
+
+fn mega_cd() -> top_session::NativeSession<top_core::MdCd> {
+    use top_core::{
+        Board as MdBoard, CdBios, CdBiosStatus, CdModel, CdRegion, MdOptions, Mode2Config, System,
+        WordRamProfile,
+    };
+    let mut bios = vec![0; top_core::CD_BIOS_LEN];
+    bios[..8].copy_from_slice(&[0, 0xff, 0xff, 0xf0, 0, 0, 2, 0]);
+    // MOVE.W #$1234,$FF0100.L followed by STOP #$2700.
+    bios[0x200..0x20c]
+        .copy_from_slice(&[0x33, 0xfc, 0x12, 0x34, 0, 0xff, 1, 0, 0x4e, 0x72, 0x27, 0]);
+    let system = System::power_on_mode2(
+        Mode2Config {
+            board: MdBoard::EARLY_NTSC,
+            options: MdOptions::default(),
+            bios: CdBios::new(
+                bios.into_boxed_slice(),
+                CdRegion::Usa,
+                CdModel::Model1,
+                CdBiosStatus::Candidate,
+            )
+            .unwrap(),
+            phase: 0,
+            drive_phase: 0,
+            strict: false,
+            word: WordRamProfile::default(),
+        },
+        Box::default(),
+        INSTANCE,
+    )
+    .unwrap();
+    top_session::NativeSession::new_no_disc(system).unwrap()
+}
+
+#[test]
+fn mega_cd_exports_the_same_physical_cut_after_stop_and_resume() {
+    let (mut server, _) = open("mcd");
+    call(&mut server, "cdl.start", json!({})).unwrap();
+    call(&mut server, "run.step_frames", json!({"frames": 1})).unwrap();
+    let live = call(&mut server, "cdl.get", json!({"version": 2})).unwrap();
+    assert_eq!(live["snapshot"]["producers"].as_array().unwrap().len(), 3);
+    let ranges = live["ranges"].as_array().unwrap();
+    for (store, kind, start) in [(9, "opcode", "512"), (3, "write", "256")] {
+        assert!(ranges.iter().any(|row| row["location"]["store"] == store
+            && row["location"]["start"] == start
+            && row["kind"] == kind));
+    }
+    call(&mut server, "cdl.stop", json!({})).unwrap();
+    call(&mut server, "run.step_frames", json!({"frames": 1})).unwrap();
+    assert_eq!(
+        call(&mut server, "cdl.export", json!({"version": 2})).unwrap(),
+        live
+    );
+    let graph = call(&mut server, "disasm.export", json!({"version": 2})).unwrap();
+    assert_eq!(graph["snapshot"], live["snapshot"]);
+    assert!(!graph["regions"].as_array().unwrap().is_empty());
 }
 
 #[test]

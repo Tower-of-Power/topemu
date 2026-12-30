@@ -71,9 +71,9 @@ pub(crate) fn checked_scope(session: &mut Session, args: &Args) -> Result<(Locat
     };
     let mlb = args.text("space").map(str::to_owned);
     session.probe(move |probe| {
-        if probe.md_ext().is_some() {
+        if let Some(md) = probe.md_ext() {
             if let Some(space) = mlb {
-                top_probe::mlb::md::check(span.store, &space).map_err(ToolError)?;
+                top_probe::mlb::md::check(label_key(md, span.store)?, &space).map_err(ToolError)?;
             }
         }
         let cpu = catalog::find_cpu(probe, Some(&want))?;
@@ -98,6 +98,14 @@ pub(crate) fn checked_scope(session: &mut Session, args: &Args) -> Result<(Locat
     })
 }
 
+fn label_key(md: &dyn top_host_api::MdProbeExt, store: StoreId) -> Result<StoreId> {
+    if md.md_uses_cd_dictionary() {
+        return top_probe::mlb::md::mega_cd_key(store)
+            .ok_or_else(|| ToolError::new("Invalid standalone Mega CD store."));
+    }
+    Ok(store)
+}
+
 /// A store alone is a physical annotation, never authority to name a CPU
 /// address. All other scopes must pass the existing live mapping check.
 fn physical_mlb(session: &mut Session, args: &Args, input: Option<&str>) -> Result<Option<Output>> {
@@ -119,13 +127,15 @@ fn physical_mlb(session: &mut Session, args: &Args, input: Option<&str>) -> Resu
             .ok_or_else(|| ToolError::new("Invalid physical store id."))?,
     );
     let space = mlb_space(args)?;
-    top_probe::mlb::md::check(store, space).map_err(ToolError)?;
-    let len = session.probe(move |probe| {
-        probe
-            .md_ext()
-            .and_then(|md| md.md_store_len(store))
+    let (store, len) = session.probe(move |probe| {
+        let missing = || ToolError::new("MD store unavailable on this machine.");
+        let md = probe.md_ext().ok_or_else(missing)?;
+        let key = label_key(md, store)?;
+        let len = md
+            .md_store_len(store)
             .filter(|&n| n != 0)
-            .ok_or_else(|| ToolError::new("MD store unavailable on this machine."))
+            .ok_or_else(missing)?;
+        Ok((key, len))
     })?;
     let result = if let Some(text) = input {
         let (loaded, skipped) = session

@@ -175,6 +175,12 @@ impl<'a> OverlayHistory<'a> {
         }
     }
 
+    // A one-number interchange selector must remain unambiguous across
+    // segments in the same workspace. Never lower the allocation floor.
+    pub(crate) fn advance_ordinal(&mut self, past: u64) {
+        self.ordinal = self.ordinal.max(past);
+    }
+
     /// Start a new user timeline, including after an observation gap.
     ///
     /// # Errors

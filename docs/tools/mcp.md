@@ -283,7 +283,7 @@ session.close      {"session":"ref"}
 | Disassembly | `disasm.configure`, `disasm.start`, `disasm.stop`, `disasm.analyze`, `disasm.status`, `disasm.export` |
 | Input and media | `input.set`, `input.tap`, `input.key`, `input.console`, `input.get`, `media.tray`, `media.insert`, `media.tape` |
 | Picture | `video.screenshot` (PNG, with optional `crop`, `scale`, `grid`), `video.analyze`, `video.export_frame` (PPM), `video.lspc` (passive Neo Geo LSPC counters) |
-| Neo Geo CD | `ngcd.state` (current controller state and recent DMA starts) |
+| Neo Geo CD | `ngcd.state` (controller and DMA starts), `ngcd.overlays` (retained RAM generations) |
 | Neo Geo video | `lspc.inspect`, `lspc.hit_test`, `lspc.sprites`, `lspc.fix`, `lspc.palette`, `lspc.writes` |
 | Neo Geo sound | `ym2610.inspect`, `ym2610.send_command`, `ym2610.hold_68000`, `ym2610.reset_sound`, `ym2610.vgm` |
 | Audio | `audio.status`, `audio.capture`, `audio.clear`, `audio.analyze`, `audio.export_wav` |
@@ -461,6 +461,65 @@ as 64 hex digits each. It contains no ROM bytes. Use trusted local files.
 The tool checks format and revision but cannot verify their contents against
 absent media. Keep signatures local. Matches provide research leads only
 and never change emulation.
+
+### Neo Geo CD RAM generations
+
+Enable CDL before running the code of interest. Enable trace or profiling
+before running if those views are needed too. Each can also capture overlay
+history independently, as can transfer provenance. The read-only
+`ngcd.overlays` query never arms capture or reads live RAM.
+
+```text
+cdl.start {"session":"cd"}
+trace.enable {"session":"cd"}
+debug.profile {"session":"cd","action":"enable"}
+run.step {"session":"cd","cpu":"m68k","mode":"instruction","count":80}
+ngcd.overlays {"session":"cd","store":2,"from":0,"limit":16}
+```
+
+Rows are oldest first. Use `next` as the next `from` at the same stopped
+cut, with the same optional store filter. The limit is 1–64. Store 2 is
+program DRAM, 4 palette, 5 sprite, 6 PCM, 7 fix and 8 Z80 RAM. A row
+describes a half-open physical byte range `[start,end)`. A CPU write, a
+contiguous destination of one DMA start or a first observed program sample
+can establish an image. A sample alone proves neither execution nor a load.
+The origin gives the producer, edge, event ordinal, writer kind, initiating
+PC when known and first source span when available. `label` is reserved for
+loader evidence and currently stays null.
+
+A replacement gets a fresh generation even when its SHA-256 matches.
+`active_ranges` shows which pieces survive at the reported cut. Status is
+`active`, `partial`, `superseded` or `unknown` after loss of continuity.
+History holds up to 96 images and 128 frozen 256-byte page references.
+`evicted` counts removed images and `dropped` counts upstream evidence loss.
+If `lost_continuity` is true, use the historical bytes only. Restart capture
+to track new bindings. A load, debugger edit or capture restart can revoke
+old selections. Stopping the last analysis tool leaves a stopped snapshot.
+
+For example, substitute a row's decimal strings for segment and generation
+and its address for 1024. Trace and profile contexts expose the same pair
+as `context.segment` and `context.ordinal`. Instructions in one DMA range
+share its original mapping window, even after a partial overwrite. A function
+can span several CPU writes. Its profile keeps the entry context while each
+instruction retains its own generation. CDL v2 uses the store and generation
+within the frozen snapshot. System ROM is store 3, generation 0.
+
+```text
+trace.get {"session":"cd","cpu":"m68k","segment":"1","generation":"4"}
+cpu.disassemble {"session":"cd","cpu":"m68k","address":1024,"segment":"1","generation":"4"}
+cdl.get {"session":"cd","version":2,"filter":{"store":2,"generation":"4"}}
+cdl.export {"session":"cd","version":2,"filter":{"store":2,"generation":"4"}}
+disasm.export {"session":"cd","version":2,"filter":{"store":2,"generation":"4"}}
+```
+
+Historical disassembly requires an explicit address and an executable store
+(`m68k` for program DRAM or `z80` for sound RAM). It stops at the first
+incomplete instruction. Bytes outside the selected installation are unknown,
+even when a separate write covered the next address. With `neo_annotations`,
+the listing uses the retained bytes, built-in names and any supplied bases.
+It omits live symbols because they have no generation identity. Omit both
+selectors for live disassembly. Sparse RAM images support observed JSON export only.
+Whole-image formats and static analysis require complete input.
 
 ### Neo Geo CD controller
 
@@ -1038,6 +1097,9 @@ symbols.load   {"format":"mlb","scope":{"store":22},"space":"McdWordRam","input"
 symbols.export {"format":"mlb","scope":{"store":22},"space":"McdWordRam"}
 ```
 
+The 32X and 32X CD use the following IDs. Base MD and SVP only expose
+the stores installed on the selected board.
+
 | Physical store IDs | MLB memory types in the same order |
 | --- | --- |
 | 2, 3, 4 | `MdPrgRom`, `MdWorkRam`, `MdSoundRam` |
@@ -1052,8 +1114,11 @@ symbols.export {"format":"mlb","scope":{"store":22},"space":"McdWordRam"}
 
 Offsets start at physical byte zero, including each SSP1601 bank. Word RAM
 uses the full physical array, independent of the current bank or owner.
-The 32X CD shares the CD and 32X IDs. A disc boot without a cartridge
-cannot accept program labels. An absent IROM cannot accept IROM labels.
+Standalone Mega CD uses its native CDL dictionary for stores 9–13.
+In order, these are `McdBios`, `McdPrgRam`, `McdBackupRam`, `McdPcmRam`
+and `McdBackupCart` (optional backup cartridge). Word RAM stays at 22.
+The name must match the installed board even where IDs overlap.
+A disc boot without a cartridge cannot accept program labels. An absent IROM cannot accept IROM labels.
 The session checks the installed storage, domain and inclusive end before
 replacing any rows. Unknown names reject the file. Other known domains
 count as skipped. Physical annotations round-trip separately from CPU
@@ -1071,12 +1136,22 @@ listings, which still require a verified mapping and image occurrence.
   for points keep that text in `condition_error`, and `armed` is false if the
   debugger switched the point off. A point that stays on ends a run again each
   time its condition fails, so delete it to run on.
-- On Neo Geo AES and MVS, supply a single PC and a
-  [condition](../debug-expressions.md#neo-geo-aes-and-mvs-pc-conditions)
-  such as `breakpoint.create {"cpu":"m68k","address":"0x200100","condition":"m68k.d0 == 2 && p_bank == 1 && q1"}`
-  or `breakpoint.create {"cpu":"z80","address":"0x8000","condition":"z80_bank3 == 5 && z80.a != 0"}`.
-  Only true instruction starts count toward hits. Conditional reads and writes
-  are unsupported.
+- On Neo Geo AES, MVS and CD, a [condition](../debug-expressions.md#neo-geo-pc-and-access-conditions)
+  can test both CPUs and devices at a single instruction start or after a
+  memory read or write. Only true matches count. The range and optional
+  `value` filter still apply. The following examples stop at a cartridge PC,
+  log palette writes on any board, and stop after a CD upload selector write.
+
+  ```text
+  breakpoint.create {"cpu":"m68k","address":"0x200100","condition":"m68k.d0 == 2 && p_bank == 1 && q1 && ym.reg == 8"}
+  watch.create {"cpu":"m68k","address":"0x400000","length":8192,"access":"write","condition":"pal_bank && lspc.line < 100 && width == 2 && value == $20f0"}
+  watchpoint.create {"cpu":"m68k","address":"0xff0105","access":"write","condition":"cd.upload_area == 5 && (value & 7) == 5"}
+  ```
+
+  `address`, `value`, `width` (bytes) and `lanes` require a data watch.
+  Use `cd.*` only on CD and cartridge mapping names only on AES/MVS.
+  Invalid names fail at installation. Device sampling needs no trace or
+  bus logging. Z80 port I/O and DMA transfers do not trigger data watches.
 - `break_after_hits` passes that many hits before the first stop.
 - On Mega Drive, Mega CD, Neo Geo, Neo Geo CD and PC-FX, a breakpoint can
   land just after the instruction starts. A `memory.write` that changes
@@ -1529,7 +1604,7 @@ These exports hold bytes and code from the game. Do not commit or publish them.
 ##### BizHawk GEN file
 
 Use `cdl.export` during logging or after `cdl.stop` on standalone Mega Drive
-(including SVP cartridges) or cartridge 32X. Omit `path` for the report
+(including SVP cartridges), cartridge 32X or Mega CD Mode 1. Omit `path` for the report
 alone. As with Mesen, the file is a single selection without pagination.
 
 ```json
@@ -1569,8 +1644,10 @@ VDP copy and fill have no GEN source. `snapshot.losses` reports unavailable
 DMA capture, ring loss, unmapped sources and cartridge overflow. Ring loss
 counts cover the current provenance segment, which can predate logging.
 Cartridge 32X reports unavailable VDP bus DMA in `losses`. Its SH-2 DMAC
-and DREQ records have no GEN flag. Mega CD and 32X CD support the physical
-labels above but have no native CDL capture.
+and DREQ records have no GEN flag. Mega CD exports only the shared CPU
+and cartridge domains. The sub 68000 and expansion stores have no GEN roles.
+A disc-only capture lacks the required cartridge block. The 32X CD supports
+the physical labels above but has no native CDL capture.
 
 ##### Immutable source layout (`topemu.layout/1`)
 

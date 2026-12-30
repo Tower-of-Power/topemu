@@ -208,6 +208,32 @@ fn bizhawk_gen_does_not_confuse_sh2_master_with_vdp_dma() {
 
 struct DiscBoot;
 
+fn mode1(bios: top_core::CdBios) -> top_session::NativeSession<top_core::MdCd> {
+    use std::num::NonZeroU64;
+    let mut cart = vec![0; 0x1000];
+    cart[..8].copy_from_slice(&[0, 0xff, 0xff, 0xf0, 0, 0, 2, 0]);
+    cart[0x200..0x202].copy_from_slice(&0x60fe_u16.to_be_bytes());
+    let system = top_core::System::power_on_mode1(
+        top_core::Mode1Config {
+            board: top_core::Board::EARLY_NTSC,
+            options: top_core::MdOptions::default(),
+            bios,
+            toc: top_core::CdToc::default().with_fingerprint([7; 32]),
+            phase: 0,
+            drive_phase: 0,
+            strict: false,
+            word: top_core::WordRamProfile::default(),
+        },
+        top_core::cartridge::Image::from_raw(cart.into_boxed_slice()),
+        Box::default(),
+        &[],
+        None,
+        NonZeroU64::MIN,
+    )
+    .unwrap();
+    top_session::NativeSession::new_cd(system).unwrap()
+}
+
 impl Opener for DiscBoot {
     fn open(&mut self, request: &LoadRequest) -> Result<Box<dyn Machine>> {
         use std::num::NonZeroU64;
@@ -223,7 +249,11 @@ impl Opener for DiscBoot {
         .unwrap();
         let mut settings = MdSettings::default();
         if request.system.as_deref() == Some("mcd") {
-            let session = settings.load_no_disc(cd, true, NonZeroU64::MIN).unwrap();
+            let session = if request.path == std::path::Path::new("mode1") {
+                mode1(cd)
+            } else {
+                settings.load_no_disc(cd, true, NonZeroU64::MIN).unwrap()
+            };
             return Ok(Box::new(TestMachine {
                 system: "Mega CD",
                 core: RefCell::new(session),
@@ -256,6 +286,42 @@ impl Opener for DiscBoot {
 }
 
 #[test]
+fn bizhawk_gen_mega_cd_requires_a_cartridge_and_excludes_the_sub_cpu() {
+    for path in ["disc", "mode1"] {
+        let mut server = Server::new(Box::new(DiscBoot));
+        call(
+            &mut server,
+            "session.load_rom",
+            json!({"path":path,"system":"mcd"}),
+        )
+        .unwrap();
+        call(&mut server, "cdl.start", json!({})).unwrap();
+        if path == "mode1" {
+            call(&mut server, "run.step_frames", json!({"frames":1})).unwrap();
+        }
+        let args = json!({"version":2,"format":"bizhawk"});
+        let live = call(&mut server, "cdl.export", args.clone());
+        if path == "disc" {
+            assert!(live.unwrap_err().contains("MD CART"));
+            continue;
+        }
+        let live = live.unwrap();
+        assert_eq!(live["layout"][0]["byte_len"], "4096");
+        assert_eq!(live["layout"].as_array().unwrap().len(), 3);
+        assert_eq!(live["totals"]["code_bytes"], "2");
+        call(&mut server, "cdl.stop", json!({})).unwrap();
+        assert_eq!(call(&mut server, "cdl.export", args.clone()).unwrap(), live);
+        let mut filter = args;
+        filter["filter"] = json!({"producer":3});
+        let sub = call(&mut server, "cdl.export", filter.clone()).unwrap();
+        assert_eq!(sub["totals"]["code_bytes"], "0");
+        assert_eq!(sub["totals"]["data_bytes"], "0");
+        filter["filter"] = json!({"store":9});
+        assert!(call(&mut server, "cdl.export", filter).is_err());
+    }
+}
+
+#[test]
 fn md_mlb_disc_boot_checks_the_installed_board_and_physical_word_ram() {
     for system in ["mcd", "32xcd"] {
         let mut server = Server::new(Box::new(DiscBoot));
@@ -265,15 +331,16 @@ fn md_mlb_disc_boot_checks_the_installed_board_and_physical_word_ram() {
             json!({"path":"disc","system":system}),
         )
         .unwrap();
+        let cd = system == "mcd";
         for (store, space, last) in [
             (5, "MdVram", "FFFF"),
             (6, "MdCram", "007F"),
             (7, "MdVsram", "004F"),
-            (20, "McdBios", "1FFFF"),
-            (21, "McdPrgRam", "7FFFF"),
+            (if cd { 9 } else { 20 }, "McdBios", "1FFFF"),
+            (if cd { 10 } else { 21 }, "McdPrgRam", "7FFFF"),
             (22, "McdWordRam", "3FFFF"),
-            (23, "McdPcmRam", "FFFF"),
-            (24, "McdBackupRam", "1FFF"),
+            (if cd { 12 } else { 23 }, "McdPcmRam", "FFFF"),
+            (if cd { 11 } else { 24 }, "McdBackupRam", "1FFF"),
         ] {
             let export = json!({"format":"mlb","space":space,"scope":{"store":store}});
             let mut load = export.clone();
@@ -285,6 +352,15 @@ fn md_mlb_disc_boot_checks_the_installed_board_and_physical_word_ram() {
                 text
             );
         }
+        let wrong_bios = if cd { 20 } else { 9 };
+        assert!(
+            call(
+                &mut server,
+                "symbols.export",
+                json!({"format":"mlb","space":"McdBios","scope":{"store":wrong_bios}})
+            )
+            .is_err()
+        );
         for (store, space) in [
             (9, "MarsSdram"),
             (11, "MarsFramebuffer1"),

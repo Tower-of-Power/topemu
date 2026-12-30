@@ -469,7 +469,17 @@ impl NativeSession<MdCd> {
             history.map(History::recovery)
         });
         let staging = &mut self.staging;
+        // A provisional frame cannot publish evidence or consume a retained
+        // fetch. Internal stop discovery and replay use the observer mark.
+        let saved_cdl = staging
+            .debug
+            .as_mut()
+            .filter(|_| !confirmed)
+            .and_then(|d| d.cdl.take());
         let mut stop = play_cd(&mut self.system, target, staging, mirror, &mut video, pcm).err();
+        if let Some((debug, log)) = staging.debug.as_mut().zip(saved_cdl) {
+            debug.cdl = Some(log);
+        }
         self.staging.states.rewind = history;
         if !confirmed {
             self.staging.fired_video_hacks = prior_hacks;
@@ -708,6 +718,7 @@ impl CoreSession for NativeSession<MdCd> {
                 self.staging.swap_movie = None;
                 if let Some(debug) = &mut self.staging.debug {
                     debug.clear_search();
+                    debug.reset_cdl(self.system.cut());
                 }
                 Ok(())
             }

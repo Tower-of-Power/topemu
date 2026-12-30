@@ -293,6 +293,12 @@ pub trait MdProbeExt: Probe {
         Err(DebugError::Unsupported)
     }
 
+    /// Standalone Mega CD assigns 9–13 to CD stores. On 32X CD these
+    /// IDs keep their cartridge 32X meanings.
+    fn md_uses_cd_dictionary(&self) -> bool {
+        false
+    }
+
     /// Length of an installed physical store for label interchange.
     fn md_store_len(&self, _store: crate::evidence::StoreId) -> Option<u64> {
         None
@@ -328,7 +334,7 @@ pub trait MdProbeExt: Probe {
         Err(DebugError::Unsupported)
     }
 
-    /// Read native cartridge coverage, optionally for one producing CPU.
+    /// Read native cartridge or Mega CD physical coverage, optionally for one producing CPU.
     /// Store and producer IDs come from the physical evidence dictionary.
     ///
     /// # Errors

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
-//! Native MD cartridge evidence (ADR-0084). A pass takes ownership of the
+//! Native MD cartridge and Mega CD evidence (ADR-0084). A pass takes ownership of the
 //! journal and only appends. Rewind restores its length and the CPU shadows.
 //! Sparse flags change once, after discovery and disposable tie checks.
 
@@ -21,10 +21,12 @@ use top_host_api::{
     },
 };
 
-pub(super) const MAIN: ProducerId = ProducerId(1);
-pub(super) const SOUND: ProducerId = ProducerId(2);
-pub(super) const PROGRAM: StoreId = StoreId(2);
-pub(super) const SRAM: StoreId = StoreId(8);
+pub(crate) const MAIN: ProducerId = ProducerId(1);
+pub(crate) const SOUND: ProducerId = ProducerId(2);
+pub(crate) const PROGRAM: StoreId = StoreId(2);
+pub(crate) const SRAM: StoreId = StoreId(8);
+pub(crate) const SUB: ProducerId = ProducerId(3);
+pub(crate) use top_core::observe::mcd::{BACKUP, BIOS, BRAM, PCM, PRG, WORK, ZRAM};
 pub(crate) const CPUS: [ProducerDescriptor; 2] = [
     ProducerDescriptor {
         id: MAIN,
@@ -40,6 +42,18 @@ pub(crate) const CPUS: [ProducerDescriptor; 2] = [
         kind: ProducerKind::Cpu { isa: "z80" },
         source: Some(Z80),
         space: Z80_SPACE,
+        unit: NonZeroU8::MIN,
+    },
+];
+pub(crate) const CD_CPUS: [ProducerDescriptor; 3] = [
+    CPUS[0],
+    CPUS[1],
+    ProducerDescriptor {
+        id: SUB,
+        name: "Sub 68000",
+        kind: ProducerKind::Cpu { isa: "m68000" },
+        source: Some(crate::SUB_68K),
+        space: crate::SUB_68K_SPACE,
         unit: NonZeroU8::MIN,
     },
 ];
@@ -66,7 +80,7 @@ const BOTH: [EvidencePlane; 4] = [
     },
 ];
 
-// Four possible outstanding samples per shadow, including the trace-only
+// Up to six outstanding samples per shadow, including the trace-only
 // shadow, retained state, pass and both nested rewind marks. Reserve extra
 // headroom for split lanes and temporary admission.
 const LIMIT: usize = MAX_RECORDS - 128;
@@ -212,24 +226,26 @@ struct SoundRead {
 #[derive(Default, Clone, Copy)]
 pub(super) struct Shadow {
     edges: bool,
-    ir: Option<Sample>,
-    irc: Option<Sample>,
+    ir: [Option<Sample>; 2],
+    irc: [Option<Sample>; 2],
     sound: Option<SoundRead>,
     receipt: Option<(u64, u32)>,
     operand: Option<Sample>,
     consume: Option<u64>,
-    last: [Option<Key>; 2],
-    // The expanded board shares the journal with two more processors
-    // and captures instructions outside the native cartridge windows.
+    last: [Option<Key>; 3],
+    lost_writes: u32,
+    // Expanded boards share the journal with additional processors
+    // and capture instructions outside the native cartridge windows.
     expanded_limit: Option<usize>,
     dropped: u64,
 }
 
 impl Shadow {
     pub fn reset_cpu(&mut self, master: u8) {
-        if master == 0 {
-            self.ir = None;
-            self.irc = None;
+        if matches!(master, 0 | 7) {
+            let slot = usize::from(master == 7);
+            self.ir[slot] = None;
+            self.irc[slot] = None;
         } else if master == 1 {
             self.sound = None;
             self.receipt = None;
@@ -241,21 +257,29 @@ impl Shadow {
     // Redirects refill both, including after a discarded DBcc or TRAPV
     // read. Inside the instruction only the latest (IRC) can be consumed.
     // A non-cartridge fetch advances the queue with a hole.
-    fn fetch(&mut self, sample: Option<Sample>) {
-        self.ir = self.irc;
-        self.irc = sample;
+    fn fetch(&mut self, master: u8, sample: Option<Sample>) {
+        let slot = usize::from(master == 7);
+        self.ir[slot] = self.irc[slot];
+        self.irc[slot] = sample;
     }
 
     fn key(&mut self, master: u8, at: u64) -> Key {
-        let i = usize::from(master);
+        let i = if master == 7 { 2 } else { usize::from(master) };
         let ordinal = self.last[i].filter(|k| k.at.edge == at).map_or(0, |k| {
             k.ordinal
                 .checked_add(1)
                 .expect("bounded CPU phases per edge")
         });
         let key = Key {
-            producer: CPUS[i].id,
-            at: Time::md(at),
+            producer: CD_CPUS[i].id,
+            at: if master == 7 {
+                Time {
+                    domain: top_time::DomainId::Cd,
+                    edge: at,
+                }
+            } else {
+                Time::md(at)
+            },
             ordinal,
         };
         self.last[i] = Some(key);
@@ -264,7 +288,7 @@ impl Shadow {
 
     pub fn observe(&mut self, event: MdOrigin, rows: Option<&mut Vec<Row>>) -> Option<Cycle> {
         match event {
-            MdOrigin::OtherFetch => self.fetch(None),
+            MdOrigin::OtherFetch => self.fetch(0, None),
             MdOrigin::MainByte { at } => self.consume = Some(at),
             MdOrigin::SoundReceipt { at, seq } => {
                 self.receipt = Some((at, seq));
@@ -326,7 +350,7 @@ impl Shadow {
                     sample.key = self.append(rows, key, kind, sample, req.size, 0);
                 }
                 if req.kind == CycleKind::Fetch {
-                    self.fetch(Some(sample));
+                    self.fetch(req.master, Some(sample));
                 } else {
                     return Some(Cycle {
                         master: req.master,
@@ -381,9 +405,9 @@ impl Shadow {
         let sample = if master == 1 {
             self.operand.take()
         } else if first {
-            self.ir
+            self.ir[usize::from(master == 7)]
         } else {
-            self.irc
+            self.irc[usize::from(master == 7)]
         }?;
         (sample.addr == addr && sample.data.get(..bytes.len()) == Some(bytes)).then_some(sample)
     }
@@ -412,6 +436,15 @@ impl Shadow {
         };
         if rows.len() + count > limit {
             self.dropped = self.dropped.saturating_add(count as u64);
+            // Without a complete write history, matching bytes alone cannot
+            // establish that a writable image is still the same occurrence.
+            if matches!(kind, Kind::Cycle { kind, .. } if kind.is_write()) {
+                for lane in sample.lanes.into_iter().take(count) {
+                    if let Backing::Physical(span) = backing(lane) {
+                        self.lost_writes |= 1 << span.store.0;
+                    }
+                }
+            }
             return None;
         }
         for (i, (&lane, &data)) in sample
@@ -461,6 +494,25 @@ pub(crate) fn backing(lane: Byte) -> Backing {
     })
 }
 
+pub(crate) fn cd_order(
+    system: &System<top_core::MdCd>,
+    left: Key,
+    right: Key,
+) -> core::cmp::Ordering {
+    let rank = |producer| {
+        system.debug_md_rank(match producer {
+            MAIN => 0,
+            SOUND => 1,
+            _ => 7,
+        })
+    };
+    system
+        .compare_cd_cuts(left.at, right.at)
+        .expect("live MD and CD clocks")
+        .then_with(|| rank(left.producer).cmp(&rank(right.producer)))
+        .then_with(|| left.ordinal.cmp(&right.ordinal))
+}
+
 pub(crate) struct Cycle {
     pub master: u8,
     pub at: u64,
@@ -479,6 +531,61 @@ pub(crate) struct Pass {
 pub(crate) struct Mark(usize, Shadow);
 
 impl Pass {
+    pub(crate) fn cd() -> Self {
+        Self::empty(LIMIT)
+    }
+
+    pub(crate) fn clear(&mut self) {
+        self.start = 0;
+        self.rows.clear();
+        self.shadow = Shadow {
+            expanded_limit: self.shadow.expanded_limit,
+            ..Shadow::default()
+        };
+    }
+
+    pub(crate) fn view<'a>(
+        &'a self,
+        sparse: &'a SparseCdl<'_>,
+    ) -> Result<EvidenceView<'a>, DebugError> {
+        sparse.view(
+            &self.rows[..self.start],
+            self.shadow.dropped.saturating_add(sparse.dropped()),
+        )
+    }
+
+    // Excluded CPU writes share the journal limit and rollback marks. At
+    // commit they stay behind the public prefix, invisible to both CDL planes
+    // and the borrowed evidence view. Only freeze needs their physical keys.
+    pub(crate) fn retain_cd(
+        &mut self,
+        system: &System<top_core::MdCd>,
+        sparse: &mut SparseCdl<'_>,
+        included: impl Fn(ProducerId) -> bool,
+    ) {
+        let suffix = &mut self.rows[self.start..];
+        let private = |row: &Row| !included(row.part.event.producer);
+        suffix.sort_unstable_by(|a, b| {
+            private(a)
+                .cmp(&private(b))
+                .then_with(|| cd_order(system, a.part.event, b.part.event))
+                .then_with(|| a.part.byte.cmp(&b.part.byte))
+        });
+        let count = suffix.partition_point(|row| !private(row));
+        sparse
+            .retain(&suffix[..count])
+            .expect("validated Mega CD CPU events");
+        self.start += count;
+    }
+
+    pub(crate) fn excluded_writes(&self) -> &[Row] {
+        &self.rows[self.start..]
+    }
+
+    pub(crate) fn complete_writes(&self, store: StoreId) -> bool {
+        self.shadow.lost_writes & (1 << store.0) == 0
+    }
+
     pub(crate) fn empty(capacity: usize) -> Self {
         Self {
             start: 0,
@@ -525,7 +632,7 @@ impl Pass {
     }
 
     pub fn instruction(&mut self, master: u8, pc: u32, pos: u32, bytes: &[u8]) -> [Byte; 2] {
-        let mask = if master == 0 { 0xff_ffff } else { 0xffff };
+        let mask = if master == 1 { 0xffff } else { 0xff_ffff };
         let addr = pc.wrapping_add(pos) & mask;
         let unknown = [Byte::Unknown; 2];
         let Some(at) = self.shadow.consume else {
@@ -547,7 +654,7 @@ impl Pass {
             .and_then(|s| s.key)
             .map(|event| Part { event, byte: 0 });
         let kind = Kind::Instruction { fetch };
-        let size = if master == 0 { Size::Word } else { Size::Byte };
+        let size = if master == 1 { Size::Byte } else { Size::Word };
         let lanes = sample.map_or(unknown, |s| s.lanes);
         let instruction = Sample {
             addr: pc,
@@ -634,7 +741,7 @@ mod tests {
         let _ = pass.observe(fetch(2), true);
         assert_eq!(pass.rows.len(), LIMIT - 1);
         assert_eq!(pass.shadow.dropped, 2);
-        assert!(pass.shadow.irc.unwrap().key.is_none());
+        assert!(pass.shadow.irc[0].unwrap().key.is_none());
         pass.reset_cpu(0);
         pass.rewind(&mark);
         assert_eq!(pass.shadow.dropped, 0);

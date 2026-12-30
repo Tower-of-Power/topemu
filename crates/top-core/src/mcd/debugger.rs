@@ -69,15 +69,6 @@ impl CdMachine {
 }
 
 impl System<MdCd> {
-    /// Physical Mode 1 cartridge program, absent on disc boot.
-    #[must_use]
-    pub fn debug_cart_rom(&self) -> Option<&[u8]> {
-        self.machine()
-            .md
-            .debug_cart_rom()
-            .filter(|rom| !rom.is_empty())
-    }
-
     /// Registers, instruction address and raw program counter of either 68000
     /// at the current cut.
     #[must_use]
@@ -104,6 +95,36 @@ impl System<MdCd> {
                 m.md.debug_main_pc(),
             )
         }
+    }
+
+    /// Physical stores for a stopped debugger image, independent of CPU windows.
+    #[must_use]
+    pub fn debug_cd_bios(&self) -> &[u8] {
+        self.machine().config.bios.bytes()
+    }
+
+    #[must_use]
+    pub fn debug_pcm_ram(&self) -> &[u8] {
+        self.machine().expansion.island.c.wave.bytes()
+    }
+
+    #[must_use]
+    pub fn debug_cart_rom(&self) -> Option<&[u8]> {
+        self.machine()
+            .md
+            .debug_cart_rom()
+            .filter(|bytes| !bytes.is_empty())
+    }
+
+    #[must_use]
+    pub fn debug_cart_sram(&self) -> Option<&[u8]> {
+        self.machine().md.debug_cart_sram()
+    }
+
+    /// Application order for combined CPU master IDs at a common instant.
+    #[must_use]
+    pub fn debug_md_rank(&self, master: u8) -> u8 {
+        MdCd::master_rank(self.machine(), master)
     }
 
     /// Z80 registers and instruction address at the current cut.

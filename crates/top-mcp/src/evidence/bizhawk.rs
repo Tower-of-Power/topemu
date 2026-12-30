@@ -20,7 +20,7 @@
 //! - `src/BizHawk.Emulation.Cores/Consoles/Sega/gpgx64/LibGPGX.cs:174-188`
 //! - `waterbox/gpgx/cinterface/cinterface.c:282-287,468-508,586-599,729-769`
 
-use super::{Filter, Frozen, Location, MAX_FILE, Prefix, Projection, check_access};
+use super::{Filter, Frozen, Location, MAX_FILE, Overlays, Prefix, Projection, check_access};
 use crate::{
     Result, ToolError,
     cdl_mesen::{Losses, Projected},
@@ -220,6 +220,7 @@ pub(super) fn native(probe: &dyn Probe) -> Result<Option<Frozen>> {
             records: vec![],
             origins: vec![],
             images: vec![],
+            overlays: Overlays::new(),
             edges: vec![],
             edge_evictions: 0,
             edge_losses: 0,
@@ -493,6 +494,7 @@ mod tests {
             dropped: 0,
             origins: vec![],
             images: vec![],
+            overlays: Overlays::new(),
             edges: vec![],
             edge_evictions: 0,
             edge_losses: 0,
