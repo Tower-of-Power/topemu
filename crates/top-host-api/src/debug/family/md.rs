@@ -5,11 +5,13 @@ use crate::evidence::{EvidenceCut, EvidenceImage, EvidenceOrigin, EvidenceView, 
 use crate::{DebugError, Probe, SourceId, Time, observe::Sh2TraceEvent};
 use alloc::{collections::VecDeque, sync::Weak, vec::Vec};
 
-/// Stand-alone MD capture, pinned before detaching the observer. The view
+/// MD family capture, pinned before detaching the observer. The view
 /// borrows only the retained journal. Images and edge aggregates are owned.
 pub struct MdEdgeCut<'a> {
     pub view: EvidenceView<'a>,
     pub cut: Time,
+    /// Expansion boards retain their physical adapter’s mapping revision.
+    pub expansion_revision: Option<u64>,
     pub origins: Vec<EvidenceOrigin>,
     pub images: Vec<EvidenceImage>,
     pub edges: Vec<ObservedEdge>,
@@ -33,7 +35,7 @@ impl MdEdgeCut<'_> {
         EvidenceCut {
             view: self.view,
             cut: self.cut,
-            mapping_revision: self.cut.edge,
+            mapping_revision: self.expansion_revision.unwrap_or(self.cut.edge),
             symbol_revision: 0,
             origins: &self.origins,
             images: &self.images,
@@ -357,7 +359,7 @@ pub trait MdProbeExt: Probe {
     /// Begin a fresh native MD CDL and observed transfer history together.
     ///
     /// # Errors
-    /// Unsupported on expansions. Refused under integrity restrictions.
+    /// Unsupported on boards without physical capture. Refused under integrity restrictions.
     fn md_start_edges(&mut self, _config: crate::CdlConfig) -> Result<(), DebugError> {
         Err(DebugError::Unsupported)
     }

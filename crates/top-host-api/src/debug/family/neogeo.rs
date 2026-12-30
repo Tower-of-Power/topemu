@@ -117,7 +117,7 @@ pub trait NeoGeoProbeExt: Probe {
     /// Refused under an integrity claim.
     fn neogeo_edges(&self) -> Result<Option<NeoGeoEdges>, DebugError>;
 
-    /// Current cartridge P and M1 windows, split at overlays and ROM wraps.
+    /// Current P, BIOS and M1 windows, split at overlays and ROM wraps.
     ///
     /// # Errors
     /// Unsupported on CD. Refused under an integrity claim.
@@ -128,7 +128,7 @@ pub trait NeoGeoProbeExt: Probe {
     }
 
     /// Current cartridge symbol windows, including canonical board and RAM
-    /// apertures. The analysis ROM roots remain restricted to P and M1.
+    /// apertures. Analysis also follows BIOS mirrors and the vector latch.
     ///
     /// # Errors
     /// Unsupported on CD. Refused under an integrity claim.

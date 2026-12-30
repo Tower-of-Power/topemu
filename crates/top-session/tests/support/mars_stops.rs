@@ -52,3 +52,40 @@ pub fn serial(cart: &[u8], bios: S32xFirmware) -> NativeSession<top_core::S32x> 
         )
         .unwrap()
 }
+
+pub fn edge_cartridge() -> Vec<u8> {
+    // LD HL,6 / JP (HL) / padding / HALT.
+    let mut cart = cartridge_with_z80(&[0x21, 6, 0, 0xe9, 0, 0, 0x76]);
+    cart.truncate(cart.len() - 6);
+    // Replace the absolute jump with LEA $ff0000,A0 / JMP (A0).
+    cart.extend([0x41, 0xf9, 0, 0xff, 0, 0, 0x4e, 0xd0]);
+    cart
+}
+
+pub fn edge_firmware() -> S32xFirmware {
+    let mut bios = fixture::firmware();
+    for rom in [&mut bios.master[..], &mut bios.slave[..]] {
+        for (addr, word) in [
+            (8, 0xe120_u16),
+            (10, 0x410b),
+            (12, 9), // JSR @R1 -> $20
+            (14, 0xe230),
+            (16, 0x422b),
+            (18, 9), // JMP @R2 -> $30
+            (0x20, 0x000b),
+            (0x22, 9), // RTS -> $0e
+            (0x30, 0xe30a),
+            (0x32, 0x0303),
+            (0x34, 9), // BSRF R3 -> $40
+            (0x36, 0xe40c),
+            (0x38, 0x0423),
+            (0x3a, 9), // BRAF R4 -> $48
+            (0x40, 0x000b),
+            (0x42, 9),      // RTS -> $36
+            (0x48, 0x001b), // SLEEP
+        ] {
+            rom[addr..addr + 2].copy_from_slice(&word.to_be_bytes());
+        }
+    }
+    bios
+}
