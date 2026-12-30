@@ -1320,8 +1320,10 @@ pub(crate) fn disassembly(server: &mut Server, args: &Args) -> Result<Output> {
             "A CPU assembly range requires scope or md_annotations.",
         ));
     }
-    if args.has("scope") && !matches!(args.text("format"), Some("layout" | "vasm" | "asl")) {
-        return Err(ToolError::new("A scope requires asm, layout, vasm or asl."));
+    if args.has("scope") && !crate::layout::is_unit(args.text("format")) {
+        return Err(ToolError::new(
+            "A scope requires asm, layout, vasm, asl or gnu_as.",
+        ));
     }
     if bases.is_some() && args.text("format") != Some("asm") {
         return Err(ToolError::new(

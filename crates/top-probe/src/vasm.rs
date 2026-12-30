@@ -2,16 +2,17 @@
 //! Byte-exact assembly source for a frozen physical layout (RE-CORE-16).
 //!
 //! One renderer serves every assembler. A `Syntax` holds what differs
-//! between them: header, data directives, limits and the check that decides
-//! which decoded encodings become instructions. To add an assembler, add a
-//! [`Dialect`] with its syntax. Rows, labels, comments, fallbacks and pages
-//! need no change.
+//! between them: header, comment character, data directives, limits and the
+//! check that decides which decoded encodings become instructions. To add an
+//! assembler, add a [`Dialect`] with its syntax. Rows, labels, comments,
+//! fallbacks and pages need no change.
 //!
 //! Origin and listing PCs are physical offsets. The display decoder can
 //! normalize widths, ignored bits and redundant prefixes, so its text is a
 //! comment unless the syntax proves that it assembles to the same bytes. The
 //! vasm dialects accept whole encodings of fixed opcodes only. The `asl`
-//! submodule holds the profile of Macro Assembler AS.
+//! submodule holds the profiles of Macro Assembler AS and the `gnu` submodule
+//! those of GNU `as`. Their 68000 profiles share the rules in `m68k`.
 //! Rows cover one instruction or up to 16 data bytes, never cross a span,
 //! and carry their placement even when the source needs several lines.
 
@@ -26,6 +27,8 @@ use crate::{
 };
 
 mod asl;
+mod gnu;
+mod m68k;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Dialect {
@@ -33,6 +36,7 @@ pub enum Dialect {
     Z80Std,
     AslM68k,
     AslZ80,
+    GnuM68k,
 }
 
 /// One data directive and its notation for a hexadecimal value.
@@ -61,6 +65,8 @@ struct Syntax {
     isa: Isa,
     /// Lines before physical byte zero.
     header: &'static str,
+    /// Starts a comment that ends with the line.
+    comment: char,
     byte: Data,
     /// Big-endian units for aligned typed data.
     word: Option<Data>,
@@ -70,14 +76,17 @@ struct Syntax {
     /// Longest unit the target address space holds.
     max_image: Option<u64>,
     /// Statement that assembles to exactly the bytes of this row.
-    encode: fn(&ListingRow<'_>) -> Option<Cow<'static, str>>,
+    encode: Encode,
 }
+
+type Encode = fn(&ListingRow<'_>) -> Option<Cow<'static, str>>;
 
 const MOT: Syntax = Syntax {
     name: "vasmm68k_mot",
     format: "vasm",
     isa: Isa::M68k,
     header: "    org 0\n",
+    comment: ';',
     byte: Data::new("dc.b", "$", ""),
     word: Some(Data::new("dc.w", "$", "")),
     long: Some(Data::new("dc.l", "$", "")),
@@ -102,6 +111,7 @@ const STD: Syntax = Syntax {
     isa: Isa::Z80,
     // std syntax has .byte, not oldstyle's built-in db.
     header: "    .org 0\n    .macro db values:vararg\n    .byte \\values\n    .endm\n",
+    comment: ';',
     byte: Data::new("db", "0x", ""),
     word: None,
     long: None,
@@ -120,7 +130,13 @@ const STD: Syntax = Syntax {
 };
 
 impl Dialect {
-    pub const ALL: [Self; 4] = [Self::M68kMot, Self::Z80Std, Self::AslM68k, Self::AslZ80];
+    pub const ALL: [Self; 5] = [
+        Self::M68kMot,
+        Self::Z80Std,
+        Self::AslM68k,
+        Self::AslZ80,
+        Self::GnuM68k,
+    ];
 
     const fn syntax(self) -> &'static Syntax {
         match self {
@@ -128,6 +144,7 @@ impl Dialect {
             Self::Z80Std => &STD,
             Self::AslM68k => &asl::M68K,
             Self::AslZ80 => &asl::Z80,
+            Self::GnuM68k => &gnu::M68K,
         }
     }
 
@@ -266,8 +283,9 @@ impl<'a> Source<'a> {
             source: String::new(),
             fallback: None,
         };
+        let syntax = self.dialect.syntax();
         if start == 0 {
-            row.source.push_str(self.dialect.syntax().header);
+            row.source.push_str(syntax.header);
         }
         let mut comment = None;
         match span.kind() {
@@ -287,8 +305,8 @@ impl<'a> Source<'a> {
                         Fallback::InteriorAnnotation
                     } else if start % self.dialect.isa().alignment() != 0 {
                         Fallback::OddAddress
-                    } else if let Some(op) = (self.dialect.syntax().encode)(&decoded) {
-                        annotations(&mut row.source, span, start);
+                    } else if let Some(op) = (syntax.encode)(&decoded) {
+                        annotations(&mut row.source, syntax, span, start);
                         let _ = writeln!(row.source, "    {op}");
                         return row;
                     } else {
@@ -311,12 +329,12 @@ impl<'a> Source<'a> {
         }
         let mut at = start;
         while at < row.end {
-            annotations(&mut row.source, span, at);
+            annotations(&mut row.source, syntax, span, at);
             let stop = next_annotation(span, at).min(row.end);
             let slice = &self.image[usize::try_from(at).unwrap()..usize::try_from(stop).unwrap()];
-            directive(&mut row.source, self.dialect.syntax(), span, at, slice);
+            directive(&mut row.source, syntax, span, at, slice);
             if let Some(text) = comment.take() {
-                let _ = write!(row.source, " ; {text}");
+                let _ = write!(row.source, " {} {text}", syntax.comment);
             }
             row.source.push('\n');
             at = stop;
@@ -335,7 +353,7 @@ fn next_annotation(span: &PlacedSpan, at: u64) -> u64 {
         .min(comment.map_or(span.end(), |c| c.offset))
 }
 
-fn annotations(out: &mut String, span: &PlacedSpan, at: u64) {
+fn annotations(out: &mut String, syntax: &Syntax, span: &PlacedSpan, at: u64) {
     // The address and alias index guarantee case-insensitive uniqueness even
     // after truncation, and the prefix keeps every name out of reserved words.
     let labels = span.labels();
@@ -354,7 +372,8 @@ fn annotations(out: &mut String, span: &PlacedSpan, at: u64) {
     for comment in span.comments().iter().filter(|c| c.offset == at) {
         for line in comment.text.split('\n') {
             // Prevent line continuation and block-comment delimiters.
-            let _ = writeln!(out, "; {}", line.replace(['\\', '/'], "_"));
+            let text = line.replace(['\\', '/'], "_");
+            let _ = writeln!(out, "{} {text}", syntax.comment);
         }
     }
 }

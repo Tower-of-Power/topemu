@@ -7,16 +7,13 @@
 //!
 //! 1. `padding off` keeps odd-length data in place. `supmode on` admits
 //!    privileged 68000 instructions without a warning.
-//! 2. AS picks the size of a branch and removes a zero displacement, so no
-//!    relative operand and no `(0,An)` is spelled out.
-//! 3. AS clears the ignored bits of a brief index extension word, of the
-//!    high byte of a byte immediate and of a static bit number. It rejects a
-//!    MOVEM without registers. Such encodings stay literal.
-//! 4. `$8000.W` to `$FFFF.W` need their sign-extended spelling.
-//! 5. A Z80 number starts with a digit and ends in `h`. JR and DJNZ stay
+//! 2. AS picks the size of a branch, removes a zero displacement, clears
+//!    ignored bits and rejects an empty MOVEM. It needs the sign-extended
+//!    spelling of `$8000.W` to `$FFFF.W`. See the `m68k` module.
+//! 3. A Z80 number starts with a digit and ends in `h`. JR and DJNZ stay
 //!    literal, as do SLL, the ED aliases, redundant prefixes and the
 //!    undocumented halves of IX and IY.
-//! 6. The Z80 target ends at `$FFFF`. AS stops with an address overflow
+//! 4. The Z80 target ends at `$FFFF`. AS stops with an address overflow
 //!    beyond that.
 //!
 //! Method: every opcode word with ten extension patterns, and every Z80
@@ -31,7 +28,7 @@
 
 use alloc::{borrow::Cow, string::String};
 
-use super::{Data, Syntax};
+use super::{Data, Syntax, m68k::statement};
 use crate::{analyze::Isa, listing::ListingRow};
 
 pub(super) const M68K: Syntax = Syntax {
@@ -39,6 +36,7 @@ pub(super) const M68K: Syntax = Syntax {
     format: "asl",
     isa: Isa::M68k,
     header: "    cpu 68000\n    supmode on\n    padding off\n    org 0\n",
+    comment: ';',
     byte: Data::new("dc.b", "$", ""),
     word: Some(Data::new("dc.w", "$", "")),
     long: Some(Data::new("dc.l", "$", "")),
@@ -52,6 +50,7 @@ pub(super) const Z80: Syntax = Syntax {
     format: "asl",
     isa: Isa::Z80,
     header: "    cpu z80\n    org 0\n",
+    comment: ';',
     byte: Data::new("db", "0", "h"),
     word: None,
     long: None,
@@ -61,54 +60,7 @@ pub(super) const Z80: Syntax = Syntax {
 };
 
 fn m68k(row: &ListingRow<'_>) -> Option<Cow<'static, str>> {
-    let text = row.instruction.as_str();
-    let word = |at: usize| {
-        row.bytes
-            .get(2 * at..2 * at + 2)
-            .map(|pair| u16::from_be_bytes([pair[0], pair[1]]))
-    };
-    let op = word(0)?;
-    let second = word(1);
-    let last = word(row.bytes.len() / 2 - 1)?;
-    if row.relative_target.is_some() || text.starts_with("DC.W") || zero_displacement(text) {
-        return None;
-    }
-    // Brief extension words carry two scale bits and a format bit that a
-    // 68000 ignores. A MOVE can have one for each operand.
-    let ignored = |extension: u16| extension & 0x0700 != 0;
-    let indexed = if op >> 14 == 0 && (op >> 12) & 3 != 0 {
-        ((op >> 3) & 7 == 6 && second.is_some_and(ignored)) || ((op >> 6) & 7 == 6 && ignored(last))
-    } else {
-        (text.contains(".W)") || text.contains(".L)")) && ignored(last)
-    };
-    let byte_immediate =
-        (text.contains(".B ") && (op >> 12 == 0 || op & 0x3f == 0x3c)) || op >> 8 == 8;
-    let wide = byte_immediate && text.contains('#') && second.is_some_and(|value| value > 0xff);
-    let no_registers = op & 0xfb80 == 0x4880 && second == Some(0);
-    (!(indexed || wide || no_registers)).then(|| Cow::Owned(sign_extended(text)))
-}
-
-/// `(0,An)` would lose its extension word. `(0,An,Xn)` keeps it.
-fn zero_displacement(text: &str) -> bool {
-    text.match_indices("(0,A")
-        .any(|(at, found)| text.as_bytes().get(at + found.len() + 1) == Some(&b')'))
-}
-
-fn sign_extended(text: &str) -> String {
-    let mut out = String::with_capacity(text.len() + 8);
-    let mut rest = text;
-    while let Some(at) = rest.find('$') {
-        let (head, tail) = rest.split_at(at + 1);
-        out.push_str(head);
-        let digits = tail.bytes().take_while(u8::is_ascii_hexdigit).count();
-        if digits == 4 && tail[4..].starts_with(".W") && tail.as_bytes()[0] >= b'8' {
-            out.push_str("FFFF");
-        }
-        out.push_str(&tail[..digits]);
-        rest = &tail[digits..];
-    }
-    out.push_str(rest);
-    out
+    statement(row).map(Cow::Owned)
 }
 
 fn z80(row: &ListingRow<'_>) -> Option<Cow<'static, str>> {

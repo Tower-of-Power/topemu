@@ -1234,9 +1234,9 @@ For a live assembly listing, use `disasm.export` with `format: "asm"` and
 either `scope` or `md_annotations: true`. The usual `cpu`, `address` and
 `count` select the listing (default 16 rows, maximum 4096). The result is
 readable text with names and `file:line` in comments. With neither option, the ordinary
-coverage export remains available. Version 2 `layout`, `vasm` and `asl` exports
-accept `cpu` and `scope` together for a frozen physical image. They attach
-exact user labels only where the observed producer, logical address and
+coverage export remains available. Version 2 `layout`, `vasm`, `asl` and
+`gnu_as` exports accept `cpu` and `scope` together for a frozen physical image.
+They attach exact user labels only where the observed producer, logical address and
 physical byte agree. Reloading names invalidates scoped pagination cursors.
 The usual dialect and image availability limits apply. Without `scope`, a
 [Mega Drive family unit](#mega-drive-family-source-units) shows the names of
@@ -1960,8 +1960,8 @@ Omit `version` or use `1` for the formats above. On a probe that supplies
 [CDL page](cdl-v2.schema.json), or on `disasm.export` for a
 [graph page](disassembly-v2.schema.json). Unsupported probes return an
 error. V2 defaults to JSON. The optional `mesen`, `bizhawk`, `layout`, `vasm`,
-`asl` and `sega2asm` exports are described below. V1 memory, offset, length, gap and region
-options do not apply. The v1 configured range has no effect on v2.
+`asl`, `gnu_as` and `sega2asm` exports are described below. V1 memory, offset,
+length, gap and region options do not apply. The v1 configured range has no effect on v2.
 
 A first request while logging freezes a view without stopping capture.
 `cdl.stop` pins the final view before dropping the log. A failed freeze
@@ -2370,7 +2370,7 @@ cartridge block.
 
 ##### Immutable source layout (`topemu.layout/1`)
 
-For deterministic, byte-exact reassembly profiles (`vasm`, `asl`),
+For deterministic, byte-exact reassembly profiles (`vasm`, `asl`, `gnu_as`),
 `disasm.export` also accepts `format: "layout"` with `version: 2`:
 
 ```json
@@ -2396,8 +2396,8 @@ images exist, specify `filter.store` (and `filter.generation` if needed).
 
 ##### Mega Drive family source units
 
-`layout`, `vasm` and `asl` share these units on Mega Drive, SVP cartridges,
-Mega CD, 32X and Exact 32X CD. Select a store from the snapshot:
+`layout`, `vasm`, `asl` and `gnu_as` share these units on Mega Drive, SVP
+cartridges, Mega CD, 32X and Exact 32X CD. Select a store from the snapshot:
 
 | Store | Unit | Source dialects |
 |---|---|---|
@@ -2590,6 +2590,49 @@ loss:
   extension or a byte immediate, and `MOVEM` without registers.
 - Z80 `SLL`, redundant prefixes, `ED` aliases and the undocumented halves of
   `IX` and `IY`.
+
+##### Byte-exact GNU `as` source (`topemu.gnu_as/1`)
+
+`format: "gnu_as"` writes the same units for
+[GNU Binutils](https://sourceware.org/binutils/docs/as/). The `dialect` is
+`m68k_elf_as`, for `m68k-elf-as` or another ELF target such as
+`m68k-linux-gnu-as`. Selection, digests, losses, paging, `path` and the size
+limits are the same as for vasm.
+
+```json
+{"version":2,"format":"gnu_as","dialect":"m68k_elf_as","filter":{"store":2},"path":"/tmp/main.s"}
+{"version":2,"format":"gnu_as","dialect":"m68k_elf_as","filter":{"store":3,"generation":"1048577"}}
+```
+
+Assemble a complete source file, then compare the binary with the manifest
+of the same unit (tested with Binutils 2.44 and 2.47):
+
+```sh
+m68k-elf-as -m68000 -o /tmp/main.o /tmp/main.s
+m68k-elf-objcopy -O binary /tmp/main.o /tmp/main.bin
+```
+
+- The source starts with `.arch 68000`, `.text` and `.org 0`. No statement
+  refers to a symbol, so no linker is needed.
+- Instructions are lower case, as in `move.w 0x00A11100:l,%d0`. Registers have
+  the `%` prefix, numbers start with `0x`, and an absolute address ends in
+  `:w` or `:l`. Comments start with `|`.
+- Literal code uses `.word` at even offsets and `.byte` elsewhere. Typed data
+  uses `.word` and `.long` where it is intact and at an even offset.
+
+The checks that vasm code goes through come first. These encodings also stay
+literal, with the text in a comment and an `unverified_encoding` loss, because
+GNU `as` would relax, rewrite or reject them:
+
+- Branches and other PC-relative operands, zero displacements such as
+  `(0,A0)`, set bits that the CPU ignores in an index extension or a byte
+  immediate, and `MOVEM` without registers.
+- `ADD`, `SUB`, `CMP`, `AND` and `OR` of an immediate to a data register, which
+  become `ADDI`, `SUBI`, `CMPI`, `ANDI` and `ORI`.
+- `MOVE.L` of an immediate from -128 to 127 to a data register, which becomes
+  `MOVEQ`.
+
+Code of the Z80, SH-2 and SSP1601 is literal with an `unmatched_producer` loss.
 
 ## Scripts
 
