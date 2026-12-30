@@ -230,11 +230,11 @@ impl Capture {
         let Some(journal) = &mut self.journal else {
             return;
         };
-        let master = match *event {
-            ProbeEvent::Insn { master, .. }
-            | ProbeEvent::InsnEnd { master, .. }
-            | ProbeEvent::Accept { master, .. } => master,
-            _ => return,
+        let (ProbeEvent::Insn { master, .. }
+        | ProbeEvent::InsnEnd { master, .. }
+        | ProbeEvent::Accept { master, .. }) = *event
+        else {
+            return;
         };
         // A board reset announces only MAIN, but replaces both CPUs.
         if matches!(
