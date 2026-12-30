@@ -1538,6 +1538,59 @@ mod tests {
     }
 
     #[test]
+    fn five_cpu_scopes_keep_identical_addresses_separate() {
+        use top_probe::symbols::{QualifiedSymbols, SymbolFormat};
+
+        let mut live = exact(&debugger_program());
+        let cut = live.cut();
+        let probe = live.probe().unwrap();
+        let cpus = probe.trace_cpus();
+        probe
+            .set_cdl_logging(Some(top_host_api::CdlConfig { cpus }))
+            .unwrap();
+        let view = probe.physical_evidence().unwrap().read().unwrap();
+        let md = probe.md_ext().unwrap();
+        let mut symbols = QualifiedSymbols::default();
+        let sources = [
+            (crate::M68K, "Main", 9),
+            (crate::Z80, "Sound", 4),
+            (crate::SUB_68K, "Sub", 10),
+            (crate::SH_MASTER, "Master", 20),
+            (crate::SH_SLAVE, "Slave", 21),
+        ];
+        for (cpu, name, store) in sources {
+            let scope = md.md_symbol_scope(cpu, 4).unwrap();
+            assert_eq!(scope.cpu(), Some(cpu));
+            assert_eq!(scope.plane().store.0, store);
+            assert!(view.planes().contains(&scope.plane()));
+            assert!(view.producers().iter().any(|producer| {
+                producer.id == scope.plane().producer && producer.source == Some(cpu)
+            }));
+            symbols
+                .load(
+                    scope,
+                    SymbolFormat::Map,
+                    "fixture",
+                    &alloc::format!("4 {name}"),
+                )
+                .unwrap();
+        }
+        for (cpu, name, _) in sources {
+            let scope = md.md_symbol_scope(cpu, 4).unwrap();
+            let at = scope.at(4).unwrap();
+            assert_eq!(symbols.lookup(name, Some(scope)), Some(at));
+            assert_eq!(symbols.aliases(at)[0].name.as_ref(), name);
+        }
+        for pc in [0xa1_2000, 0xa1_5100] {
+            assert_eq!(
+                md.md_symbol_scope(crate::M68K, pc).unwrap().plane().store,
+                top_probe::md::PORTS
+            );
+        }
+        assert_eq!(live.cut(), cut);
+    }
+
+    #[test]
     fn x32cd_sound_ram_uses_inspection_on_both_profiles() {
         use top_host_api::{DebugError, MdProbeExt};
 

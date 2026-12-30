@@ -308,6 +308,27 @@ impl Images {
         }
     }
 
+    pub(super) fn continuous(&self) -> bool {
+        !self.history.lost_continuity()
+    }
+
+    // The final overlay map may include replacements *after* the strobe.
+    // Use only the admitted prefix observed at that point, including
+    // earlier same-tick strobes. Each DMA fragment has its load's ordinal.
+    pub(super) fn pcm_start(&self, rows: &[EvidenceRecord], address: u32) -> Option<OccurrenceId> {
+        let address = u64::from(address);
+        let index = rows.iter().rposition(|row| {
+            matches!(row.kind, EvidenceKind::Cycle { kind, .. } if kind.is_write())
+                && matches!(row.backing, EvidenceBacking::Physical(span)
+                    if span.store == NgcdDebugMemory::Pcm.cycle_store()
+                        && (span.start..span.end).contains(&address))
+        })?;
+        Some(OccurrenceId {
+            segment: self.segment,
+            ordinal: self.origins.get(index)?.generation?,
+        })
+    }
+
     pub(super) fn mapping(
         &self,
         stage: &Stage<'_>,

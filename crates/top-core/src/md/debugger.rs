@@ -143,6 +143,57 @@ impl MdMachine {
         Some(self.chips.slot.cart.native()?.debug_rom())
     }
 
+    /// Reuse the CPU bus selects without reading a device. Expansion addresses
+    /// are already translated through the Z80 bridge at this point.
+    pub(crate) fn debug_symbol_byte(
+        &self,
+        master: u8,
+        address: u32,
+        cd: Option<crate::mcd::Boot>,
+        adapter: Option<(&crate::x32::map::Map, crate::x32::map::CartridgeSlot)>,
+        expansion: impl FnOnce(
+            crate::x32::decode::MdSelect,
+            u32,
+        ) -> Option<top_bus::observe::MdCartByte>,
+    ) -> Option<top_bus::observe::MdCartByte> {
+        use super::{
+            decode::Target,
+            scheduler::{Devices, ExpansionRoute},
+        };
+        use crate::x32::{decode::MdSelect, map::Select};
+        use top_bus::observe::{MdCartByte as Byte, mars};
+        let slot = match master {
+            0 => crate::MasterSlot::M68000,
+            1 => crate::MasterSlot::Z80,
+            _ => return None,
+        };
+        let (mut req, route) = self.debug_expansion_request(slot, address)?;
+        match route.expansion_select(&req, cd, adapter) {
+            MdSelect::Host | MdSelect::X32(Select::Host) => {
+                let mapped = self.chips.route(route, &req);
+                match mapped.target {
+                    Target::SoundRam => {
+                        return Some(Byte::Storage(mars::SOUND, mapped.address & 0x1fff));
+                    }
+                    Target::WorkRam => {
+                        return Some(Byte::Storage(mars::WORK, mapped.address & 0xffff));
+                    }
+                    Target::Cartridge => req.addr = mapped.address,
+                    _ => return None,
+                }
+            }
+            MdSelect::X32(Select::Cartridge(offset)) => {
+                if adapter.is_some_and(|(_, slot)| slot.ram_board()) {
+                    return None;
+                }
+                req.addr = offset;
+            }
+            select => return expansion(select, route.address),
+        }
+        let cart = self.chips.slot.cart.native()?;
+        Some(cart.debug_cd_origins(&req)[0])
+    }
+
     fn debug_bus_byte(
         &self,
         route: super::decode::Route,
@@ -333,6 +384,17 @@ impl MdMachine {
 }
 
 impl System<Md> {
+    /// Physical lane of a passive debugger lookup.
+    #[must_use]
+    pub fn debug_symbol_byte(
+        &self,
+        master: u8,
+        address: u32,
+    ) -> Option<top_bus::observe::MdCartByte> {
+        self.machine()
+            .debug_symbol_byte(master, address, None, None, |_, _| None)
+    }
+
     /// Borrow the audio chips at a canonical native MD cut for immutable
     /// inspection. This does not perform a chip port read.
     #[must_use]

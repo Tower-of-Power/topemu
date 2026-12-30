@@ -31,6 +31,11 @@ const fn tool(
     }
 }
 
+const MD_ANNOTATIONS: Param = Param::new(
+    "md_annotations",
+    Kind::Boolean,
+    "Add MD-family register and vector names. Defaults off.",
+);
 const NEO_ANNOTATIONS: Param = Param::new(
     "neo_annotations",
     Kind::Boolean,
@@ -540,6 +545,12 @@ pub(crate) const TOOLS: &[Tool] = &[
         inspect::write_tool,
     ),
     tool(
+        "symbols.scope",
+        "Discover the current MD-family CPU window for symbols.load or symbols.export.",
+        &[CPU.required(), ADDRESS.required(), MD_ANNOTATIONS],
+        symbols::discover,
+    ),
+    tool(
         "symbols.load",
         "Replace one verified mapping's user labels and source rows atomically. Inline text only.",
         &[
@@ -572,7 +583,7 @@ pub(crate) const TOOLS: &[Tool] = &[
         &[
             ngcd::SEGMENT,
             ngcd::GENERATION,
-            NEO_ANNOTATIONS, A5, A6,
+            NEO_ANNOTATIONS, A5, A6, MD_ANNOTATIONS,
             CPU,
             ADDRESS,
             symbols::SCOPE,
@@ -876,7 +887,7 @@ pub(crate) const TOOLS: &[Tool] = &[
         &[
             ngcd::SEGMENT,
             ngcd::GENERATION,
-            CPU,
+            CPU, MD_ANNOTATIONS, symbols::SCOPE,
             Param::new(
                 "limit",
                 Kind::Integer,
@@ -1061,8 +1072,10 @@ pub(crate) const TOOLS: &[Tool] = &[
         "disasm.export",
         "Export logged code and data. json gives regions, text a region table. For asm, check dialect: source assembles, listing is for reading. Neo Geo listings use physical byte offsets and omit unresolved PC-relative targets.",
         &[
-            NEO_ANNOTATIONS, A5, A6,
+            NEO_ANNOTATIONS, A5, A6, MD_ANNOTATIONS,
             VERSION, FILTER, LIMIT, CURSOR, CPU,
+            symbols::SCOPE, ADDRESS,
+            Param::new("count", Kind::Integer, "Rows for an MD CPU assembly listing."),
             MEMORY,
             Param::new(
                 "format",
@@ -1454,9 +1467,9 @@ pub(crate) const TOOLS: &[Tool] = &[
     ),
     tool(
         "ym2610.provenance",
-        "Trace Neo Geo command posts, Z80 NMI acceptance, mailbox traffic and YM2610 writes with sampled producer PCs.",
+        "Trace Neo Geo command posts, Z80 NMI acceptance, mailbox traffic, YM2610 writes and ADPCM requests with sampled producer PCs.",
         &[
-            Param::new("action", Kind::Text, "start (replace), status, stop (retain), events, writes or clear.").required(),
+            Param::new("action", Kind::Text, "start (replace), status, stop (retain), events, writes, adpcm or clear.").required(),
             Param::new("after", Kind::Integer, "Only sequences greater than this cursor."),
             Param::new("offset", Kind::Integer, "Skip this many matching rows, default 0."),
             Param::new("limit", Kind::Integer, "Default 128, range 1 through 512."),

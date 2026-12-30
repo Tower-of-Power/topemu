@@ -1898,3 +1898,64 @@ fn z80_scaled_end_guard_and_caller_prepared_offset() {
         Evidence::TableCandidate
     ));
 }
+
+#[test]
+fn sparse_decoding_needs_a_whole_window_inside_one_generation() {
+    use top_probe::analyze::{ObservedExtents, analyze_with_extents};
+
+    let pc = 0x1f_ff00;
+    let pieces = ObservedExtents::from([
+        ((RAM_ID, 1), (pc, &[0x4e, 0xf9][..])), // JMP missing its pointer
+        ((RAM_ID, 2), (pc, &[0x70, 1, 0x4e, 0x75][..])), // MOVEQ, RTS
+        ((RAM_ID, 3), (pc + 2, &[0, 0, 2, 0][..])), // never a continuation
+    ]);
+    let run = |generation, len| {
+        let w = flat_window(M68K_ID, RAM_ID, generation, Some(1), pc, len, pc);
+        analyze_with_extents(
+            &AnalysisInput {
+                producers: &[M68K],
+                stores: &[StoreDescriptor {
+                    id: RAM_ID,
+                    name: "Program RAM",
+                    byte_len: 0x20_0000,
+                }],
+                planes: &[EvidencePlane {
+                    producer: M68K_ID,
+                    store: RAM_ID,
+                }],
+                images: &[],
+                windows: &[w],
+                observed_claims: &[ObservedClaim {
+                    producer: M68K_ID,
+                    store: RAM_ID,
+                    generation,
+                    start: pc,
+                    end: pc + 1,
+                    logical: w.logical_alias(pc),
+                    kind: ObservedClaimKind::Opcode,
+                    hits: Some(1),
+                }],
+                seeds: &[],
+                observed_edges: &[],
+                seed_filter: None,
+                limits: AnalysisLimits::default(),
+            },
+            &pieces,
+        )
+    };
+    assert_eq!(run(1, 2).stats.instructions_decoded, 0);
+    assert_eq!(run(1, 6).stats.instructions_decoded, 0);
+    assert_eq!(run(2, 6).stats.instructions_decoded, 0);
+    let full = run(2, 4);
+    assert_eq!(full.stats.instructions_decoded, 2);
+    assert!(
+        full.regions
+            .iter()
+            .all(|r| r.location.generation == 2 && r.location.end <= pc + 4)
+    );
+    assert!(
+        full.regions
+            .iter()
+            .any(|r| r.location.start == pc + 2 && r.evidence == Evidence::StaticReachable)
+    );
+}

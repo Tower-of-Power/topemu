@@ -29,6 +29,41 @@ symbols beyond physical RAM (`$0000–$1FFF`) carry a note. Bank-window actions
 use the currently mapped bank. Values above `$FFFF` are visible in the list
 with their full value.
 
+## Scoped MD-family imports
+
+In MCP, discover a CPU window with [`symbols.scope`](tools/mcp.md#md-family-windows-and-names).
+This works at a stopped cut before starting coverage. Pass its `scope` object
+and the same CPU to `symbols.load`, `symbols.export` or `cpu.disassemble`.
+Map addresses are logical hexadecimal addresses in the CPU's own units.
+
+| Board | CPU IDs | What distinguishes a binding |
+| --- | --- | --- |
+| Mega Drive | `m68k`, `z80` | ROM bank and physical offset, SRAM lanes, work RAM, sound RAM and the Z80 bridge |
+| SVP cartridge | also `ssp1601` | Program words in IRAM, cartridge or supplied IROM |
+| Mega CD | also `mcd-m68k` | BIOS, banked Main PRG or Sub PRG, 2M ownership and 1M packed, cell or dot mapping |
+| 32X | adds `sh2-master`, `sh2-slave` to MD | RV and ROM bank selects, vector overlay, private boot ROMs, SDRAM and video storage |
+| 32X CD | both expansion CPU sets | Disc or cartridge selection, with separate CD and adapter store identities |
+
+Each import replaces one window. The same CPU address can have distinct
+names in different SSF2 banks. Both SH-2s can name the same SDRAM byte
+independently, as can cached and cache-through aliases. An import stays
+attached to the physical slot across RAM writes. Timeline resets and state
+loads clear session imports. A missing grant, unbacked program word or
+unproven mapping can leave an address unavailable.
+
+### Optional hardware names
+
+Set `md_annotations` to `true` for names on assigned vector slots, device
+ports and decoded address operands. The Main and Sub 68000 have separate
+vector tables. The Z80 uses its sound bus. The CD gate array, Sub PCM and
+32X adapter and SH-2 peripherals require the corresponding board and CPU.
+A port name identifies the hardware address even if the device is disabled.
+It says nothing about whether a particular transfer would succeed.
+
+Exact scoped names take precedence. An unguarded live lookup can also use
+an exact MD sidecar name. Built-ins are display metadata and never enter
+the imported symbol table, source files, coverage or machine state.
+
 # NES debugger symbols and source
 
 Place sidecars beside the cartridge image. For `game.nes`, the native session

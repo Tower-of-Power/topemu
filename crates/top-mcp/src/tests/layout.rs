@@ -44,7 +44,7 @@ fn probe_crc32_matches_crc32fast() {
 fn empty_claims_yield_single_unknown_fallback_span() {
     let bytes = [0u8; 12];
     let img = image(&bytes, vec![(4, "mid".to_owned())]);
-    let built = build(&ROM, &img, []).unwrap();
+    let built = build(&ROM, &img, [], None).unwrap();
     assert_eq!(built.spans().len(), 1);
     let span = &built.spans()[0];
     assert_eq!((span.start(), span.end()), (0, 12));
@@ -100,7 +100,7 @@ fn claims_coalesce_code_over_data_and_clear_shared_producer() {
             flags: CdlFlags::DATA_READ,
         },
     ];
-    let built = build(&ROM, &img, claims).unwrap();
+    let built = build(&ROM, &img, claims, None).unwrap();
     let manifest: Value = serde_json::from_str(&built.manifest_json().unwrap()).unwrap();
     assert_eq!(manifest["schema"], SCHEMA);
     assert_eq!(
@@ -147,7 +147,7 @@ fn claims_coalesce_code_over_data_and_clear_shared_producer() {
 #[test]
 fn build_rejects_mismatched_length_and_out_of_bounds_claims() {
     let short = image(&[0u8; 4], vec![]);
-    assert!(build(&ROM, &short, []).is_err());
+    assert!(build(&ROM, &short, [], None).is_err());
 
     let bytes = [0u8; 12];
     let img = image(&bytes, vec![]);
@@ -157,7 +157,7 @@ fn build_rejects_mismatched_length_and_out_of_bounds_claims() {
         logical: None,
         flags: CdlFlags::CODE,
     }];
-    assert!(build(&ROM, &img, oob).is_err());
+    assert!(build(&ROM, &img, oob, None).is_err());
 }
 
 #[test]
@@ -169,7 +169,7 @@ fn vasm_resume_within_a_large_span_respects_the_json_budget() {
         byte_len: bytes.len() as u64,
         ..ROM
     };
-    let built = build(&store, &img, []).unwrap();
+    let built = build(&store, &img, [], None).unwrap();
     let source = Source::new(&built, &bytes, Dialect::Z80Std).unwrap();
     let snapshot = json!({"id":"s-1", "metadata":"x".repeat(140_000)});
     let filter = json!({"store":3});

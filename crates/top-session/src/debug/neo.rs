@@ -903,7 +903,7 @@ impl Observer for NeoObserver {
                 .as_ref()
                 .map(|cart| &cart.shadow)
                 .or_else(|| self.ngcd.as_ref().and_then(capture::Capture::shadow));
-            log.stage(event, shadow);
+            log.stage(event, shadow, self.ngcd.as_ref());
         }
         if (self.bus_on && event.feeds_bus())
             || (self.events_on && event.feeds_events())
@@ -1482,12 +1482,13 @@ impl NeoDebugger {
         &mut self,
         cut: Time,
         gate: bool,
-        selected: (u8, u8),
+        meta: BoardMeta,
+        snap: &top_core::neogeo::OpnbSnapshot,
     ) -> Result<(), DebugError> {
         if let Some(capture) = &mut self.exec.obs.ngcd {
             capture.start_sound(cut)?;
         }
-        self.exec.obs.sound = Some(Box::new(provenance::Log::new(cut.edge, gate, selected)));
+        self.exec.obs.sound = Some(Box::new(meta.sound_log(cut.edge, gate, snap)));
         Ok(())
     }
 
