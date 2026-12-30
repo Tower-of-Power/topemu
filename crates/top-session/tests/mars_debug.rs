@@ -603,6 +603,13 @@ fn cartridge_traces_and_watches_both_sh2s_and_writes_at_the_stop() {
 }
 
 fn exact_cd(main: &[u16]) -> top_session::NativeSession<top_core::S32xCd> {
+    exact_cd_with(main, firmware())
+}
+
+fn exact_cd_with(
+    main: &[u16],
+    adapter: S32xFirmware,
+) -> top_session::NativeSession<top_core::S32xCd> {
     let mut bios = vec![0; CD_BIOS_LEN];
     bios[..8].copy_from_slice(&0xff_ff00_0000_0200_u64.to_be_bytes());
     for (pair, word) in bios[0x200..].chunks_exact_mut(2).zip(main) {
@@ -620,10 +627,7 @@ fn exact_cd(main: &[u16]) -> top_session::NativeSession<top_core::S32xCd> {
     settings.select(X32CD_PROFILE_KEY, "exact").unwrap();
     settings
         .load_x32cd_disc(
-            S32xCdFirmware {
-                cd,
-                adapter: firmware(),
-            },
+            S32xCdFirmware { cd, adapter },
             Vec::new(),
             None,
             NonZeroU64::MIN,
@@ -1593,4 +1597,69 @@ fn illegal_sh_slot_cancels_jump_and_rte_uses_its_own_slot() {
         assert_eq!(edge.delay_slot.unwrap().logical(), 0x32);
         assert_eq!(edge.key.destination.logical(), 0x20);
     }
+}
+
+#[test]
+fn sh_code_windows_and_vector_bases_are_read_without_touching_the_machine() {
+    use top_host_api::{CdlConfig, MdProbeExt, MdSh2Map, evidence::StoreId};
+    let check = |maps: &[MdSh2Map; 2], producers: [u16; 2], sdram: StoreId| {
+        for ((map, producer), vbr) in maps.iter().zip(producers).zip([0x0600_0000, 0x0600_1000]) {
+            assert_eq!(map.producer.0, producer);
+            assert_eq!(map.vbr, vbr);
+            for address in [0x0600_0000, 0x2600_0000] {
+                let window = map.windows.iter().find(|w| w.address == address).unwrap();
+                assert_eq!(
+                    (window.store, window.offset, window.len),
+                    (sdram, 0, 0x4_0000)
+                );
+            }
+            assert_eq!(map.windows.iter().filter(|w| w.address == 0).count(), 1);
+        }
+    };
+    let (cart, vint) = stops::vector_cartridge();
+    let load = || stops::serial(&cart, stops::vector_firmware(vint));
+    let mut plain = load();
+    assert_eq!(run(&mut plain), RunOutcome::FrameDone);
+    let mut session = load();
+    let cpus = session.probe().unwrap().trace_cpus();
+    session.md_start_edges(CdlConfig { cpus }).unwrap();
+    // Before the first instruction both tables are still in boot ROM.
+    let reset = session.md_sh2_maps().unwrap();
+    assert_eq!([reset[0].vbr, reset[1].vbr], [0; 2]);
+    assert_eq!(run(&mut session), RunOutcome::FrameDone);
+    let before = session.digests();
+    let maps = session.md_sh2_maps().unwrap();
+    assert_eq!(maps, session.md_sh2_maps().unwrap());
+    assert_eq!(session.digests(), before);
+    assert_eq!(before, plain.digests());
+    check(&maps, [3, 4], StoreId(9));
+    let handler = u64::from(vint) - 0x0200_0000;
+    for map in &maps {
+        let covers = map.windows.iter().any(|w| {
+            w.store == StoreId(2)
+                && w.address <= vint
+                && vint + 4 <= w.address + w.len
+                && u64::from(w.offset + (vint - w.address)) == handler
+        });
+        assert!(covers, "{map:?}");
+    }
+    assert_eq!(run(&mut plain), RunOutcome::FrameDone);
+    assert_eq!(run(&mut session), RunOutcome::FrameDone);
+    assert_eq!(session.digests(), plain.digests());
+    session.set_integrity_mode(true).unwrap();
+    assert_eq!(session.md_sh2_maps(), Err(DebugError::Refused));
+
+    let mut joint = exact_cd_with(
+        &[0x33fc, 1, 0xa1, 0x5100, 0x33fc, 3, 0xa1, 0x5100, 0x60fe],
+        stops::vector_firmware(0x2000_0140),
+    );
+    assert_eq!(run(&mut joint), RunOutcome::FrameDone);
+    let before = joint.digests();
+    let maps = joint.md_sh2_maps().unwrap();
+    assert_eq!(joint.digests(), before);
+    check(&maps, [6, 7], StoreId(15));
+    // No cartridge is inserted, so there is no program window.
+    assert!(maps[0].windows.iter().all(|w| w.store != StoreId(2)));
+    joint.set_integrity_mode(true).unwrap();
+    assert_eq!(joint.md_sh2_maps(), Err(DebugError::Refused));
 }

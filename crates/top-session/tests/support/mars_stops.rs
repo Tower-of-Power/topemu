@@ -89,3 +89,43 @@ pub fn edge_firmware() -> S32xFirmware {
     }
     bios
 }
+
+/// Boot code that moves VBR to SDRAM, a different table on each chip, and
+/// installs two handlers: vector 4 in boot ROM and vector 70 at `vint`.
+pub fn vector_firmware(vint: u32) -> S32xFirmware {
+    let mut bios = fixture::firmware();
+    for (rom, vbr) in [
+        (&mut bios.master[..], 0x0600_0000_u32),
+        (&mut bios.slave[..], 0x0600_1000),
+    ] {
+        rom.fill(0);
+        rom[..4].copy_from_slice(&0x100_u32.to_be_bytes());
+        rom[4..8].copy_from_slice(&(vbr + 0x1000).to_be_bytes());
+        let code = [
+            0xd104_u16, 0x412e, // MOV.L table,R1 / LDC R1,VBR
+            0xd204, 0x1124, // MOV.L $140,R2 / MOV.L R2,@(16,R1)
+            0xd204, 0xd305, 0x2322, // MOV.L vint,R2 / MOV.L slot,R3 / MOV.L R2,@R3
+            0xaffe, 9, 9, // BRA to itself, NOP, padding
+        ];
+        for (pair, word) in rom[0x100..].chunks_exact_mut(2).zip(code) {
+            pair.copy_from_slice(&word.to_be_bytes());
+        }
+        for (long, value) in rom[0x114..]
+            .chunks_exact_mut(4)
+            .zip([vbr, 0x140, vint, vbr + 4 * 70])
+        {
+            long.copy_from_slice(&value.to_be_bytes());
+        }
+        rom[0x140..0x144].copy_from_slice(&[0, 0x2b, 0, 9]); // RTE, NOP
+    }
+    bios
+}
+
+/// The usual cartridge with an RTE handler after it, and its SH-2 address.
+pub fn vector_cartridge() -> (Vec<u8>, u32) {
+    let mut cart = cartridge();
+    cart.resize(cart.len().next_multiple_of(4), 0);
+    let vint = 0x0200_0000 + u32::try_from(cart.len()).unwrap();
+    cart.extend([0, 0x2b, 0, 9]);
+    (cart, vint)
+}

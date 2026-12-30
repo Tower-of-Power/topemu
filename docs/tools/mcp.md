@@ -1833,9 +1833,8 @@ offsets without inventing a linear alias.
 
 To conserve the 256-edge FIFO, the recorder leaves direct and relative
 branch discovery (`BRA`, `BSR`, `Bcc`, `BT`/`BF`, `JP nn`, `JR`) to static
-analysis. `disasm.analyze` resolves those targets on the 68000 and Z80.
-A committed 68000 `BSR` still appears as a stack call. SH-2 links currently
-come from observations only.
+analysis. `disasm.analyze` resolves those targets on the 68000, Z80 and SH-2.
+A committed 68000 `BSR` still appears as a stack call.
 
 On stand-alone Mega Drive, cartridge offsets follow the actual fetch through SSF2 and
 Z80 bank windows. A write to a 256-byte page already executed in Work RAM
@@ -1859,7 +1858,7 @@ on an aggregate come from its most recent traversal.
 ##### Bounded worklist analysis (`disasm.analyze`)
 
 `disasm.analyze` runs a deterministic, bounded static worklist pass (currently
-68000 and Z80) seeded from observed executed instructions and optional explicit
+68000, Z80 and SH-2) seeded from observed executed instructions and optional explicit
 `entry_points`, without advancing machine time. Observed claims and observed
 control-flow edges are never overwritten or downgraded; explicit caller seeds
 carry `evidence: "user"`, and statically discovered instructions, data targets
@@ -1894,10 +1893,23 @@ indexes the saved PC consumes an inline table, so analysis omits the
 usual call fallthrough. The helper check examines at most 16 instructions,
 including an optional initial JP trampoline.
 
+On SH-2, the instruction after a delayed branch belongs to that branch. It
+is linked from the branch, and only a call or a conditional branch goes on
+past it. An illegal slot ends the path. `MOV.L`, `MOV.W` and `MOVA` literals
+resolve `JMP`, `JSR`, `BRAF` and `BSRF` within one contiguous path, until
+another instruction writes the register. An indexed `MOV.B`, `MOV.W` or
+`MOV.L` from a constant table address feeds the same four instructions as a
+jump table. A mask, or `CMP/HI`, `HS`, `GT` or `GE` with its conditional
+branch, bounds the table. Without either, a word or long table that ends
+exactly at its first destination is accepted, with an ambiguous extent.
+`table_candidate` marks these links, and an observed link to the same
+destination stays `observed`. `TRAPA` is not followed.
+
 Without a static bound, the probe requires a matching observed transfer
 for each slot and a full observed read for each pointer. Such a prefix
-still reports an ambiguous extent. A frozen MCP snapshot has no transfer
-log, so observations of destinations alone cannot extend a table.
+still reports an ambiguous extent. A frozen MCP snapshot carries observed
+transfers on the Mega Drive family and Neo Geo. Elsewhere there is no
+transfer log, and observed destinations alone cannot extend a table.
 
 The v2 analysis summary counts emitted `stats.table_entries`, distinct
 sites with candidate control transfers in `stats.table_dispatches`,
@@ -1937,6 +1949,27 @@ optional `cpu`, `memory`, `start`, `end`, and an array of address
 `entry_points`, and refuses v2-only `filter` and `windows`. Unsupported ISAs
 return `analyzed: false` with an `unsupported` loss. V1 `disasm.export` remains
 unchanged.
+
+##### 32X vector roots
+
+On a 32X cartridge and on 32X CD, `disasm.analyze {"version":2}` adds a `mars`
+object to the summary. `cpus` lists the producer and live `vbr` of the master
+and slave SH-2 at the frozen cut. `roots` lists the entries found in their
+vector slots, each with a `name`, the logical address of its `slot` and a
+physical `site`. The worklist tags them `static_reachable`.
+
+- The power-on and manual reset entries come from addresses 0 and 8. The
+  illegal instruction, illegal slot, address error, NMI, user break, PWM,
+  command, H, V and VRES handlers come from `VBR + 4 * vector`.
+- A slot can be stale or hold code. An entry that is odd, unmapped, inside
+  the table or not a defined opcode is skipped. `TRAPA` and on-chip peripheral
+  vectors depend on run-time values and are not read.
+- Boot ROM, SDRAM and the selected cartridge banks are mapped for both CPUs,
+  cached and cache-through, at the snapshot's `mapping_revision`. A caller
+  window that overlaps one replaces it. Bytes come from the store, not from
+  the CPU's cache. SDRAM mirrors, frame buffers and the cache data array need
+  an explicit window or an observed fetch.
+- The physical seed filter also applies to `roots`.
 
 ##### Neo Geo board analysis
 

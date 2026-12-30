@@ -3,7 +3,7 @@
 
 use super::{
     BTreeMap, BTreeSet, Context, DecodedInsn, Evidence, LossReason, LossUnit, ObservedByteRoles,
-    PendingXref, PointKey, RegionKind, TargetLookup, Vec, XrefKind, m68k, z80,
+    PendingXref, PointKey, RegionKind, TargetLookup, Vec, XrefKind, m68k, sh2, z80,
 };
 
 pub(super) const MAX_ENTRIES: u32 = 256;
@@ -16,6 +16,10 @@ pub(super) struct Outcome {
     // A helper that consumes the return address dispatches from its own PC.
     pub helper: Option<(PointKey, XrefKind)>,
     pub skip: u32,
+    /// Slot instruction of a delayed branch, from which execution continues.
+    pub delay: Option<PointKey>,
+    /// The instruction cannot complete, so nothing it names is reached.
+    pub barrier: bool,
 }
 
 pub(super) fn reference(
@@ -39,6 +43,7 @@ pub(super) fn reference(
 pub(super) struct Recovery<'a> {
     pub m68k: m68k::State,
     pub z80: z80::State,
+    pub sh2: sh2::State,
     pub spans: BTreeMap<PointKey, (RegionKind, u64)>,
     protected: BTreeSet<PointKey>,
     pub bytes: &'a BTreeMap<PointKey, ObservedByteRoles>,
@@ -84,6 +89,7 @@ impl<'a> Recovery<'a> {
         Self {
             m68k: m68k::State::default(),
             z80: z80::State::default(),
+            sh2: sh2::State::default(),
             spans: BTreeMap::new(),
             protected: BTreeSet::new(),
             bytes,

@@ -36,6 +36,7 @@ use crate::{
     server::{Output, Session},
 };
 
+mod mars;
 mod neo;
 mod sega2asm;
 
@@ -104,6 +105,7 @@ pub(crate) struct Frozen {
 #[derive(PartialEq)]
 struct Prefix {
     neo: Option<neo::Capture>,
+    mars: Option<mars::Capture>,
     omitted_labels: u64,
     md: Option<sega2asm::Capture>,
     cut: Time,
@@ -283,6 +285,7 @@ pub(crate) fn freeze(probe: &dyn Probe, symbols: &crate::symbols::Table) -> Resu
         analysis: None,
         data: Prefix {
             neo: None,
+            mars: mars::capture(probe)?,
             omitted_labels: 0,
             md: md
                 .as_ref()
@@ -2149,7 +2152,7 @@ fn analyze_prefix(
     args: &Args,
     filter: &Filter,
     limits: AnalysisLimits,
-) -> Result<(AnalysisResult, Option<Value>)> {
+) -> Result<(AnalysisResult, Option<(&'static str, Value)>)> {
     let explicit_windows = parse_windows(args, prefix)?;
     let mut seeds = parse_v2_seeds(args, prefix)?;
     let observed_claims = prefix_observed_claims(prefix);
@@ -2163,12 +2166,23 @@ fn analyze_prefix(
         generation: filter.generation,
         window: filter.window,
     });
+    let mut mars_roots = None;
     let (windows, roots) = if let Some(neo) = &prefix.neo {
         let mut windows = explicit_windows;
         let user_count = seeds.len();
         let roots = neo.prepare(prefix, seed_filter, &mut windows, &mut seeds);
         add_seed_windows(prefix, &seeds[..user_count], &mut windows);
         (windows, roots)
+    } else if let Some(mars) = &prefix.mars {
+        let mut windows = explicit_windows;
+        let (sh, rest): (Vec<_>, Vec<_>) =
+            seeds.iter().copied().partition(|s| mars.owns(s.producer));
+        mars_roots = Some(mars.prepare(prefix, seed_filter, &mut windows, &mut seeds));
+        // The board windows already give SH-2 seeds a mapping. Only a seed
+        // outside all of them, such as an SDRAM mirror, needs its own.
+        let mut windows = synthesize_flat_windows(prefix, &observed_claims, &rest, &windows);
+        add_seed_windows(prefix, &sh, &mut windows);
+        (windows, Vec::new())
     } else {
         (
             synthesize_flat_windows(prefix, &observed_claims, &seeds, &explicit_windows),
@@ -2190,7 +2204,8 @@ fn analyze_prefix(
     let board = prefix
         .neo
         .as_ref()
-        .map(|neo| neo.summary(prefix, &result, seed_filter, roots));
+        .map(|neo| ("neogeo", neo.summary(prefix, &result, seed_filter, roots)))
+        .or_else(|| mars_roots.map(|roots| ("mars", roots)));
     Ok((result, board))
 }
 
@@ -2259,8 +2274,8 @@ pub(crate) fn analyze(session: &mut Session, args: &Args, running: bool) -> Resu
         &result,
     );
 
-    if let Some(board) = board {
-        summary["neogeo"] = board;
+    if let Some((name, board)) = board {
+        summary[name] = board;
     }
     if let Some(mut new) = pending.take() {
         new.analysis = Some(AnalyzedGraph {

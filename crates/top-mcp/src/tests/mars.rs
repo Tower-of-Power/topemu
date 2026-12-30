@@ -40,6 +40,8 @@ impl Opener for Cartridge {
                 )
                 .unwrap();
                 firmware.adapter = stops::edge_firmware();
+            } else if request.path == std::path::Path::new("vectors") {
+                firmware.adapter = stops::vector_firmware(0x2000_0140);
             }
             let core = settings
                 .load_x32cd_disc(firmware, Vec::new(), None, std::num::NonZeroU64::MIN)
@@ -60,6 +62,9 @@ impl Opener for Cartridge {
             stops::serial(&cart, fixture::firmware())
         } else if request.path == std::path::Path::new("edges") {
             stops::serial(&stops::edge_cartridge(), stops::edge_firmware())
+        } else if request.path == std::path::Path::new("vectors") {
+            let (cart, vint) = stops::vector_cartridge();
+            stops::serial(&cart, stops::vector_firmware(vint))
         } else if request.path == std::path::Path::new("dma") {
             stops::serial(
                 &dma_fixture::cartridge(),
@@ -442,5 +447,116 @@ fn expansion_edges_reach_analysis_with_distinct_producers_and_stores() {
                 );
             }
         }
+    }
+}
+
+#[test]
+#[allow(clippy::too_many_lines)] // One flow over both boards.
+fn live_vector_tables_seed_both_sh2s_on_the_cartridge_and_cd_boards() {
+    let (_, vint) = stops::vector_cartridge();
+    let mut joint = Server::new(Box::new(Cartridge));
+    call(
+        &mut joint,
+        "session.load_rom",
+        json!({"path":"vectors","system":"32xcd"}),
+    )
+    .unwrap();
+    // The CD handler is boot ROM code through the cache-through alias.
+    for (mut server, cpus, handler) in [
+        (
+            open("vectors"),
+            [(3, 14), (4, 15)],
+            (vint, Some(2), vint - 0x0200_0000),
+        ),
+        (joint, [(6, 20), (7, 21)], (0x2000_0140, None, 0x140)),
+    ] {
+        call(&mut server, "disasm.start", json!({"edges":true})).unwrap();
+        // The CD program first copies the Sub program and waits for it.
+        call(&mut server, "run.step_frames", json!({"frames":2})).unwrap();
+        let report = call(&mut server, "disasm.analyze", json!({"version":2})).unwrap();
+        assert!(report.get("neogeo").is_none());
+        let vectors = [0x0600_0000_u32, 0x0600_1000];
+        let bases: Vec<_> = cpus
+            .iter()
+            .zip(vectors)
+            .map(|(&(cpu, _), vbr)| json!({"producer":cpu,"vbr":vbr}))
+            .collect();
+        assert_eq!(report["mars"]["cpus"], json!(bases));
+        let mut expected = Vec::new();
+        for (&(cpu, boot), vbr) in cpus.iter().zip(vectors) {
+            let (pc, store, offset) = handler;
+            expected.extend([
+                ("SH_POWER_PC", 0, cpu, 0x100, boot, 0x100),
+                ("SH_VECTOR_ILLEGAL", vbr + 0x10, cpu, 0x140, boot, 0x140),
+                (
+                    "SH_VECTOR_VINT",
+                    vbr + 0x118,
+                    cpu,
+                    pc,
+                    store.unwrap_or(boot),
+                    offset,
+                ),
+            ]);
+        }
+        let row = |root: &serde_json::Value| {
+            let site = &root["site"];
+            assert_eq!(root["evidence"], "static_candidate");
+            (
+                root["name"].as_str().unwrap().to_owned(),
+                root["slot"].as_u64().unwrap(),
+                site["producer"].as_u64().unwrap(),
+                site["pc"].as_u64().unwrap(),
+                site["store"].as_u64().unwrap(),
+                site["offset"].as_str().unwrap().parse::<u64>().unwrap(),
+            )
+        };
+        let roots = report["mars"]["roots"].as_array().unwrap();
+        let expected: Vec<_> = expected
+            .into_iter()
+            .map(|(name, slot, cpu, pc, store, offset)| {
+                (
+                    name.to_owned(),
+                    u64::from(slot),
+                    cpu,
+                    u64::from(pc),
+                    store,
+                    u64::from(offset),
+                )
+            })
+            .collect();
+        assert_eq!(roots.iter().map(row).collect::<Vec<_>>(), expected);
+
+        // The handler never ran. Only its vector makes it code.
+        let graph = call(
+            &mut server,
+            "disasm.export",
+            json!({"version":2,"limit":1024,"filter":{"evidence":"static_reachable"}}),
+        )
+        .unwrap();
+        let regions = graph["regions"].as_array().unwrap();
+        for &(_, _, cpu, _, store, offset) in &expected {
+            if offset == 0x100 {
+                continue; // Observed code is never downgraded.
+            }
+            let found = regions.iter().any(|region| {
+                let at = &region["location"];
+                region["kind"] == "code"
+                    && at["producer"] == cpu
+                    && at["store"] == store
+                    && at["start"] == offset.to_string()
+            });
+            assert!(found, "{cpu} {store} {offset}: {regions:?}");
+        }
+
+        let slave = cpus[1].0;
+        let filtered = call(
+            &mut server,
+            "disasm.analyze",
+            json!({"version":2,"filter":{"producer":slave}}),
+        )
+        .unwrap();
+        let roots = filtered["mars"]["roots"].as_array().unwrap();
+        assert_eq!(roots.len(), 3);
+        assert!(roots.iter().all(|root| root["site"]["producer"] == slave));
     }
 }

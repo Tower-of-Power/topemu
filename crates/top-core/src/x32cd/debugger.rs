@@ -173,6 +173,14 @@ impl System<S32xCd> {
         self.machine().slot.island.debug_sh_registers()
     }
 
+    /// Lanes of an aligned SH-2 cartridge longword, `None` outside the window.
+    #[must_use]
+    pub fn debug_sh_cart(&self, address: u32) -> Option<[MdCartByte; 4]> {
+        let m = self.machine();
+        let lanes = m.slot.island.debug_sh_cart(&m.md, address)?;
+        Some(lanes.map(S32xCd::adapter_byte))
+    }
+
     /// Physical lane in the joint CDL dictionary. Translate the adapter
     /// only after the bus select has given disc boot its precedence.
     #[must_use]

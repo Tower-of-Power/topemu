@@ -220,6 +220,26 @@ pub struct MdSh2Trace<'a> {
     pub dropped: u64,
 }
 
+/// A linear run of one store in an SH-2 address space, in bytes.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct MdSh2Window {
+    pub store: crate::evidence::StoreId,
+    pub address: u32,
+    pub offset: u32,
+    pub len: u32,
+}
+
+/// Code storage one SH-2 can reach at the cut, and its live vector base.
+/// Every window has a cached and a cache-through entry. SDRAM mirrors, the
+/// cache data array and the frame buffers are omitted. The bytes are those of
+/// the store, which a dirty or stale cache line can hide from the CPU.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct MdSh2Map {
+    pub producer: crate::evidence::ProducerId,
+    pub vbr: u32,
+    pub windows: Vec<MdSh2Window>,
+}
+
 /// Word-addressed program counter. Advertised only with an attached SVP.
 /// The program view is read-only. Physical bytes are available via `md_svp`.
 pub const MD_SSP1601: crate::DebugCpu = crate::DebugCpu {
@@ -409,6 +429,14 @@ pub trait MdProbeExt: Probe {
         _offset: u64,
         _out: &mut [crate::CdlFlags],
     ) -> Result<(), DebugError> {
+        Err(DebugError::Unsupported)
+    }
+
+    /// Code windows and vector bases of the master and slave SH-2, in that order.
+    ///
+    /// # Errors
+    /// Unsupported without a 32X, refused in integrity mode.
+    fn md_sh2_maps(&self) -> Result<[MdSh2Map; 2], DebugError> {
         Err(DebugError::Unsupported)
     }
 

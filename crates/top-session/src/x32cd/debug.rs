@@ -216,6 +216,16 @@ impl MdProbeExt for NativeSession<S32xCd> {
         )
     }
 
+    fn md_sh2_maps(&self) -> Result<[top_host_api::MdSh2Map; 2], DebugError> {
+        self.admit_x32cd_inspection()?;
+        Ok(crate::debug::md_symbols::sh2_maps(
+            true,
+            self.system.debug_sh_registers().map(|chip| chip.regs.vbr),
+            |store| self.system.debug_x32cd_store(store).map_or(0, <[u8]>::len),
+            |address| self.system.debug_sh_cart(address),
+        ))
+    }
+
     fn md_trace_byte(&self, seq: u64) -> Option<top_host_api::MdTraceByte> {
         self.admit_x32cd_inspection().ok()?;
         self.staging.debugger.as_ref()?.trace.as_ref()?.md_byte(

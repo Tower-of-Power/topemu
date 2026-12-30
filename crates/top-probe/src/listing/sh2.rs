@@ -115,7 +115,7 @@ fn literal(base: u32, word: u16, op: Instruction, peek: impl Fn(u32) -> Option<u
     Target::Long { address, value }
 }
 
-fn branch_address(pc: u32, word: u16, op: Instruction) -> Option<u32> {
+pub(crate) fn branch_address(pc: u32, word: u16, op: Instruction) -> Option<u32> {
     let displacement = match op {
         Instruction::Bra | Instruction::Bsr => i16::from_ne_bytes((word << 4).to_ne_bytes()) >> 4,
         Instruction::Bt | Instruction::Bf | Instruction::Bts | Instruction::Bfs => {
