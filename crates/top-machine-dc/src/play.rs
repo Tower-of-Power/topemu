@@ -66,6 +66,8 @@
 //! - `crates/top-machine-dc/src/console.rs` (`Console::reach`, `External for Console`)
 //! - `crates/top-machine-dc/src/events.rs` (`Console::events_with_dma`)
 
+pub mod census;
+
 use alloc::vec::Vec;
 use core::num::NonZeroU64;
 
@@ -560,6 +562,7 @@ pub struct DcPlayRunSummary {
 pub struct DcPlayRunner<M: DcMachineSlot = Machine> {
     owner: M,
     engine: Sh4PlayEngine,
+    census_arm: Option<alloc::boxed::Box<top_aica::AicaArmPlayEngine>>,
     driver: BlockDriver,
     table_idle: FastMemTable,
     table_drive_dma: FastMemTable,
@@ -575,6 +578,7 @@ impl<M: DcMachineSlot> DcPlayRunner<M> {
         Self {
             owner,
             engine: Sh4PlayEngine::new(config),
+            census_arm: None,
             driver: BlockDriver::new(),
             table_idle: dc_fast_mem_table(false),
             table_drive_dma: dc_fast_mem_table(true),
@@ -770,12 +774,28 @@ impl<M: DcMachineSlot> DcPlayRunner<M> {
     ///
     /// # Errors
     /// Propagates [`Halt`] identically to [`Machine::run`].
-    #[allow(clippy::too_many_lines)]
     pub fn run_with_trace(
         &mut self,
         target: Time,
         sink: &mut impl FrameSink,
         caller: &mut impl Caller,
+    ) -> Result<DcPlayRunSummary, Halt> {
+        self.run_blocks(target, sink, caller, &mut |_, _, _, _, _| None)
+    }
+
+    #[allow(clippy::too_many_lines)]
+    fn run_blocks(
+        &mut self,
+        target: Time,
+        sink: &mut impl FrameSink,
+        caller: &mut impl Caller,
+        native: &mut impl FnMut(
+            &mut BlockDriver,
+            &mut Sh7750,
+            &mut DcFastBus<'_>,
+            DcPlayMemoryPolicy,
+            BlockBudget,
+        ) -> Option<top_block::ScheduledStep>,
     ) -> Result<DcPlayRunSummary, Halt> {
         if !DcTimebase.is_live(target) {
             return Err(Halt::Horizon);
@@ -842,12 +862,23 @@ impl<M: DcMachineSlot> DcPlayRunner<M> {
                 let scheduled = {
                     let mut bus =
                         DcFastBus::new(&mut machine.console, machine.next, table, fast_mem_enabled);
-                    let mut executor = self.engine.bind_fast(&mut machine.chip, &mut bus, policy);
-                    match self.driver.step(&mut executor, budget) {
-                        Ok(step) => step,
-                        Err(err) => {
-                            let _ = err;
-                            unreachable!("SH-4 Play block scheduler contract violated");
+                    if let Some(step) = native(
+                        &mut self.driver,
+                        &mut machine.chip,
+                        &mut bus,
+                        policy,
+                        budget,
+                    ) {
+                        step
+                    } else {
+                        let mut executor =
+                            self.engine.bind_fast(&mut machine.chip, &mut bus, policy);
+                        match self.driver.step(&mut executor, budget) {
+                            Ok(step) => step,
+                            Err(err) => {
+                                let _ = err;
+                                unreachable!("SH-4 Play block scheduler contract violated");
+                            }
                         }
                     }
                 };
@@ -931,6 +962,7 @@ impl<M: DcMachineSlot> DcPlayRunner<M> {
         let res = machine.events_to_for_caller(
             tick,
             caller,
+            self.census_arm.as_deref_mut(),
             &mut |addr, len, drive_dma_busy| {
                 let phys = addr & map::PHYSICAL_MASK;
                 if (phys >> 26) & 7 == 7 || addr >= 0xE000_0000 {

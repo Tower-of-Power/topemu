@@ -3288,6 +3288,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "top-adsp21xx"
+version = "0.1.0"
+dependencies = [
+ "top-state",
+]
+
+[[package]]
 name = "top-aga"
 version = "0.1.0"
 dependencies = [
@@ -3539,7 +3546,9 @@ dependencies = [
  "sha2 0.10.9",
  "tempfile",
  "top-content",
+ "top-gfx",
  "top-host-api",
+ "top-jit",
  "top-runtime",
  "top-session",
  "top-systems",
@@ -3822,6 +3831,13 @@ dependencies = [
  "top-pvr2",
  "top-state",
  "top-time",
+]
+
+[[package]]
+name = "top-dcs"
+version = "0.1.0"
+dependencies = [
+ "top-state",
 ]
 
 [[package]]
@@ -5135,6 +5151,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "top-pic16c5x"
+version = "0.1.0"
+dependencies = [
+ "top-state",
+]
+
+[[package]]
 name = "top-pippin"
 version = "0.1.0"
 dependencies = [
@@ -5887,9 +5910,11 @@ dependencies = [
  "sha1",
  "sha2 0.10.9",
  "top-6502",
+ "top-adsp21xx",
  "top-arm",
  "top-bus",
  "top-cortexm",
+ "top-dcs",
  "top-m68000",
  "top-opn2",
  "top-psg",

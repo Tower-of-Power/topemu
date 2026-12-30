@@ -740,6 +740,7 @@ impl<E: External + ?Sized, F: CodeMemoryPolicy> BlockScheduler for Sh4JitExecuto
         let consumed = ctx.cycles_consumed;
         if retired > 0 {
             guest.pc = ctx.next_pc as u32;
+            self.chip.cpu.set_clocks(guest.clocks);
             guest.sync_to_registers(&mut self.chip.cpu.regs);
             if translated_at_entry && !pending.stepped_chip {
                 let res = self.chip.on_chip.mmu.fetch(pc, user_at_entry);

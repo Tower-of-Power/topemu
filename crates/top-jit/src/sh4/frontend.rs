@@ -47,9 +47,9 @@ use top_sh7750::timing;
 use crate::context::{ExitKind, HelperId};
 use crate::ir::{Cond, IrBlock, IrBuilder, IrOp, LabelId, VReg, Width};
 use crate::sh4::guest_state::{
-    OFF_FPSCR, OFF_FPUL, OFF_GBR, OFF_MACH, OFF_MACL, OFF_PC, OFF_PR, OFF_REMAINING_INSNS, OFF_SR,
-    fr_offset, mode_is_double, mode_is_fpu_disabled, mode_is_privileged, mode_is_sz64, reg_offset,
-    xf_offset,
+    OFF_CLOCKS, OFF_FPSCR, OFF_FPUL, OFF_GBR, OFF_MACH, OFF_MACL, OFF_PC, OFF_PR,
+    OFF_REMAINING_INSNS, OFF_SR, fr_offset, mode_is_double, mode_is_fpu_disabled,
+    mode_is_privileged, mode_is_sz64, reg_offset, xf_offset,
 };
 
 /// Core cycles added by a synchronous SH-4 exception entry (`cpu::ENTRY_CLOCKS`).
@@ -632,6 +632,8 @@ impl Sh4IrEmitter {
             rhs: dec,
         });
         self.store_guest32(OFF_REMAINING_INSNS, next_rem);
+        let clocks = self.b.const_u32(cycles);
+        self.store_guest32(OFF_CLOCKS, clocks);
         self.b.push(IrOp::SubCycles {
             cycles,
             instructions: insns,
