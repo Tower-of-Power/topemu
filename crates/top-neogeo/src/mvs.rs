@@ -652,9 +652,9 @@
 //! any agent may take, this one included. The ROM and BIOS ZIPs were
 //! fetched to a scratch directory and deleted after the traces were captured.
 //!
-//! Amended 2026-12-30 for issue #1065 by the agent that implemented the link. It
-//! read reference 16 and wrote [`crate::comm`] from it. It ran no game, used no
-//! MCU image and measured no hardware.
+//! Amended 2026-12-30 for issue #1065 from reference 16, which is also the source
+//! of [`crate::comm`]. No game was run, no MCU image was used and no hardware was
+//! measured for this amendment.
 
 /// 68000 byte address of the hard DIP byte (odd byte). Consensus \[1]\[6]\[8].
 pub const DIP_PORT: u32 = 0x30_0001;

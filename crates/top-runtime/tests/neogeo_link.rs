@@ -10,10 +10,7 @@ use std::num::NonZeroU64;
 
 use top_core::{
     Play, RunOutcome, System,
-    neogeo::{
-        Board, Cartridge, Firmware, LinkProfile, NeoGeo, NeoGeoDebugExt, NeoGeoDebugMemory,
-        NeoGeoExt, comm,
-    },
+    neogeo::{Board, Cartridge, Firmware, LinkProfile, NeoGeo, NeoGeoExt, comm},
 };
 use top_host_api::{EventError, HostEvent, HostEventKind, ResetKind, StateError, Time, VideoOut};
 use top_runtime::bench::{NEOGEO_LINK, NeoGeoLinkSeat, neogeo_link_cable};
@@ -328,10 +325,7 @@ fn deliver(console: &mut NeoGeoLinkSeat, at: Time, value: u64) {
 }
 
 fn work(console: &NeoGeoLinkSeat) -> &[u8] {
-    console
-        .machine()
-        .system()
-        .neogeo_debug_memory(NeoGeoDebugMemory::Work)
+    console.machine().work_ram()
 }
 
 #[track_caller]
@@ -351,7 +345,9 @@ fn assert_exchanged(bench: &Bench<NeoGeoLinkSeat>) {
     assert_eq!((left[FLAGS] & 7, right[FLAGS] & 7), (7, 7));
 }
 
-/// Negotiation and packets both ways, on both boards and for both titles.
+/// Negotiation and packets both ways, on both boards and with the header of both
+/// titles. The program is synthetic: it says nothing about the titles' own
+/// start-up and set-up exchanges.
 #[test]
 fn neogeo_link_handshake_and_packets_go_both_ways() {
     for (board, ngh) in [(Board::Mvs, RIDING_HERO), (Board::Aes, LEAGUE_BOWLING)] {
@@ -361,38 +357,51 @@ fn neogeo_link_handshake_and_packets_go_both_ways() {
     }
 }
 
-/// The schedule changes neither machine, and two runs are the same run.
+/// The schedule changes neither machine at any cut of a whole exchange, and two
+/// runs are the same run.
 #[test]
 fn neogeo_link_lockstep_and_speculative_schedules_agree() {
-    let [reference, speculative, again] = [
+    let schedules = [
         Schedule::Lockstep,
         Schedule::Speculative,
         Schedule::Speculative,
-    ]
-    .map(|schedule| {
-        let mut bench = pair(Board::Mvs, RIDING_HERO, schedule);
-        let host = turns(&mut bench, 4);
-        assert_eq!(host.rollbacks > 0, schedule == Schedule::Speculative);
-        bench.save().unwrap().encode()
-    });
-    same(&reference, &speculative);
-    same(&speculative, &again);
+    ];
+    let mut benches = schedules.map(|schedule| pair(Board::Mvs, RIDING_HERO, schedule));
+    let mut rollbacks = [0; 3];
+    for _ in 0..TURNS {
+        let mut files = Vec::new();
+        for (bench, count) in benches.iter_mut().zip(&mut rollbacks) {
+            *count += turns(bench, 1).rollbacks;
+            files.push(bench.save().unwrap().encode());
+        }
+        same(&files[0], &files[1]);
+        same(&files[1], &files[2]);
+    }
+    assert_eq!(rollbacks[0], 0);
+    assert!(rollbacks[1] > 0);
+    assert_eq!(rollbacks[1], rollbacks[2]);
+    benches.iter().for_each(assert_exchanged);
 }
 
 /// Bench files taken while packets are on the wire resume to the same end.
 #[test]
 fn neogeo_link_bench_files_resume_inside_a_packet() {
     let mut bench = pair(Board::Mvs, RIDING_HERO, Schedule::Speculative);
-    let mut files = Vec::new();
+    let mut files: Vec<(usize, Vec<u8>)> = Vec::new();
     for turn in 0..TURNS {
-        if [5, 8, 12].contains(&turn) {
-            files.push(bench.save().unwrap().encode());
+        // A packet crosses about four turns, so this takes one file of each.
+        let sending = [LEFT, RIGHT]
+            .iter()
+            .any(|&index| bench.seat(index).unwrap().machine().comm().sending());
+        if sending && files.last().is_none_or(|&(last, _)| last + 4 <= turn) {
+            files.push((turn, bench.save().unwrap().encode()));
         }
         turns(&mut bench, 1);
     }
+    assert!(files.len() > 1, "packets were cut by turns");
     assert_exchanged(&bench);
     let end = bench.save().unwrap().encode();
-    for (file, turn) in files.iter().zip([5, 8, 12]) {
+    for (turn, file) in &files {
         let mut resumed = pair(Board::Mvs, RIDING_HERO, Schedule::Speculative);
         resumed.load(&BenchFile::decode(file).unwrap()).unwrap();
         turns(&mut resumed, TURNS - turn);
@@ -537,6 +546,29 @@ fn neogeo_link_pads_reach_the_machine() {
     );
 }
 
+/// A pad event is two changes in the machine's queue of 32. With room for only one
+/// of them the seat refuses the event whole.
+#[test]
+fn neogeo_link_refused_pads_change_nothing() {
+    let mut console = seat(Board::Mvs, RIDING_HERO, &caller(4_000));
+    let pad = |buttons| HostEvent {
+        at: None,
+        kind: HostEventKind::Pad { port: 0, buttons },
+    };
+    for _ in 0..15 {
+        console.admit(&[pad(1 << 4)]).unwrap();
+    }
+    console
+        .admit(&[HostEvent {
+            at: None,
+            kind: HostEventKind::Reset(ResetKind::Soft),
+        }])
+        .unwrap();
+    let before = console.checkpoint().unwrap();
+    assert_eq!(console.admit(&[pad(1 << 3)]), Err(EventError::Refused));
+    same(&console.checkpoint().unwrap().0, &before.0);
+}
+
 /// One bus: an end hears every other end, and low wins.
 #[test]
 fn neogeo_link_cable_is_one_shared_wire() {
@@ -589,6 +621,11 @@ fn neogeo_link_refuses_what_it_cannot_carry() {
     }
     assert!(!cable(2).accepts(&[aes, aes]));
     assert!(!cable(2).accepts(&[mvs]));
+    for ends in 2..=3 {
+        let seats: Vec<_> = (0..ends).map(SeatIndex).collect();
+        let chain = neogeo_link_cable(Board::Aes, &seats).cable;
+        assert_eq!(chain.accepts(&vec![aes; seats.len()]), ends == 2);
+    }
     let mixed = Bench::power_on_with(
         vec![
             (seat(Board::Mvs, RIDING_HERO, &idle()), 0),

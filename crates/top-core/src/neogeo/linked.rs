@@ -25,8 +25,8 @@ use top_state::{Form, Pod, Put, Slot, StateError, Stateful, xxh64};
 use top_time::{NeoGeoTimebase, Time};
 
 use super::{
-    Input, NeoGeo, NeoGeoConfig, NeoGeoExt, NeoGeoMachine, memory::MAX_SLOTS, owner,
-    state::validate_cut,
+    HOST_CAPACITY, Input, NeoGeo, NeoGeoConfig, NeoGeoDebugExt, NeoGeoDebugMemory, NeoGeoExt,
+    NeoGeoMachine, memory::MAX_SLOTS, owner, state::validate_cut,
 };
 use crate::{Play, RunOutcome, SubmitError, System};
 
@@ -170,10 +170,11 @@ impl LinkedNeoGeo {
         self.system.cut()
     }
 
-    /// Passive inspection of the machine at the cut.
+    /// The 64 KiB of work RAM at the cut. The `System` itself stays private: its
+    /// own save methods would leave the microcontroller out.
     #[must_use]
-    pub const fn system(&self) -> &System<NeoGeo> {
-        &self.system
+    pub fn work_ram(&self) -> &[u8] {
+        self.system.neogeo_debug_memory(NeoGeoDebugMemory::Work)
     }
 
     /// The microcontroller, exactly at the cut.
@@ -217,10 +218,14 @@ impl LinkedNeoGeo {
     /// [`Input::Pad`]; bit 0 of `start_select` is Start and bit 1 is Select.
     ///
     /// # Errors
-    /// Refuses another port, and an input when the queue is full.
+    /// Refuses another port, and an input when the queue has no room for both
+    /// changes. A refusal changes nothing.
     pub fn set_pad(&mut self, port: u8, pressed: u8, start_select: u8) -> Result<(), SubmitError> {
         if port > 1 {
             return Err(SubmitError::Invalid);
+        }
+        if self.system.machine().host[HOST_CAPACITY - 2].is_some() {
+            return Err(SubmitError::Full);
         }
         let at = self.cut();
         let shift = port * 2;

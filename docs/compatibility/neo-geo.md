@@ -92,8 +92,9 @@ separate evidence per the games repository policy.
 
 - PAL timer-stop duration and sync phases await hardware confirmation
   ([U-2469](../unknowns/U-2469-neogeo-lspc2-pal.md)).
-- The two-cabinet link covers Riding Hero and League Bowling, between machines
-  of one kind on the multi-machine bench. The app has no control for it.
+- The two-cabinet link is modelled for Riding Hero and League Bowling, between
+  machines of one kind on the multi-machine bench. It is tested with synthetic
+  programs only, not with the games. The app has no control for it.
   Thrash Rally cannot be linked
   ([U-2429](../unknowns/U-2429-neogeo-link-mcu-firmware.md)).
 - Bootleg sets with custom protections are tracked separately

@@ -5,7 +5,8 @@
 //! The cable belongs to the cartridges. Riding Hero and League Bowling carry a
 //! communications microcontroller, and an ordinary stereo lead joins the
 //! microcontrollers of two to four of them on one serial bus (S-NG-MVS quirks
-//! 21 to 24, `top_neogeo::comm`).
+//! 21 to 24, `top_neogeo::comm`). Four MVS cabinets or two AES consoles can be
+//! chained (quirk 23).
 //!
 //! Boot each machine as usual, wrap it in a [`NeoGeoLinkSeat`] and call
 //! `Bench::power_on_with` with one [`neogeo_link_cable`]. The machines must be of
@@ -35,8 +36,8 @@ pub const NEOGEO_LINK: ConnectorName = ConnectorName(*b"neo-link");
 /// E cycles of a turn, 8.2 ms: shorter than a field.
 const SLICE_CYCLES: u64 = 8_192;
 
-/// Ticks of one E cycle of the microcontroller. The cable carries a level in that
-/// time, a sixteenth of a bit.
+/// Ticks of one E cycle of the microcontroller: 1 µs on an MVS, 0.993 µs on an
+/// AES. The cable carries a level in that time, a sixteenth of a bit.
 const fn cycle(board: Board) -> NonZeroU64 {
     NonZeroU64::new(board.grid().master() * comm::MASTER_PER_CYCLE).unwrap()
 }
@@ -57,8 +58,8 @@ fn rate(board: Board) -> Ratio {
     }
 }
 
-/// Chain two to four machines of one `board` at power-on. The bench refuses
-/// another number.
+/// Chain two to four MVS cabinets or two AES consoles at power-on. The bench
+/// refuses another number.
 #[must_use]
 pub fn neogeo_link_cable(board: Board, seats: &[SeatIndex]) -> Fitting {
     Fitting {
@@ -111,7 +112,11 @@ impl Cable for Bus {
     }
 
     fn accepts(&self, clocks: &[SeatClock]) -> bool {
-        (2..=comm::MEMBERS).contains(&self.ends)
+        let most = match self.board {
+            Board::Aes => 2,
+            Board::Mvs => comm::MEMBERS,
+        };
+        (2..=most).contains(&self.ends)
             && clocks.len() == self.ends
             && clocks.iter().all(|clock| {
                 clock.domain() == self.board.domain() && clock.rate() == rate(self.board)
@@ -273,7 +278,9 @@ impl Seat for NeoGeoLinkSeat {
                     .map_err(|_| EventError::Refused)
             }
             HostEventKind::Reset(ResetKind::Soft) => {
-                self.machine.reset().map_err(|_| EventError::Refused)
+                self.machine.reset().map_err(|_| EventError::Refused)?;
+                self.connector = Connector::default();
+                Ok(())
             }
             _ => Err(EventError::Unsupported),
         }

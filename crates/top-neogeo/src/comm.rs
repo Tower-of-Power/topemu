@@ -45,7 +45,7 @@
 //! 3  write n bytes, then the check   B  clear the framing error
 //! 4  read n bytes, then the check    C  5, then write 13 bytes
 //! 5  open member n's buffer          D  refused
-//! 6  set the transfer position       E  refused
+//! 6  position = the command byte     E  refused
 //! 7  answer: mask of members heard   F  refused
 //! ```
 //!
@@ -58,7 +58,8 @@
 //!    `single-source (wiki)` for the wiring and speed, `single-source
 //!    (disassembly)` for the driver enable. \[1]\[2]
 //! 2. **Clock.** 62,500 baud is one bit per 16 E cycles, which makes E 1 MHz.
-//!    `derived`. That this clock comes from the cartridge connector and not from
+//!    `derived`. On an AES the same division of its faster crystal gives about
+//!    62,937 baud. That this clock comes from the cartridge connector and not from
 //!    a crystal is an assumption (U-2427).
 //! 3. **Buffers.** The part holds one 13-byte buffer per member. The own buffer
 //!    is written by the 68000, the others by packets. `single-source
@@ -83,12 +84,16 @@
 //!    silence hand the turn on; ten missed turns take a member out of the mask
 //!    of command 7. `single-source (disassembly)`. \[2]
 //! 9. **Interrupted packet.** Silence resets the position but not the packet in
-//!    progress: it is sent again from its first byte. A framing error drops it.
-//!    `single-source (disassembly)`. \[2]
+//!    progress: it is sent again from its first byte, whoever's turn it is, but
+//!    not before some byte was heard since the last one sent. A framing error
+//!    drops it. `single-source (disassembly)`. \[2]
 //! 10. **Slot select.** On a multi-slot board the program idles while its slot
 //!     is not selected. It keeps the chosen member and the buffers, and forgets
 //!     the transfer, the packet in progress and data that was due.
 //!     `single-source (disassembly)`. \[2]
+//! 11. **Command 6.** The whole command byte becomes the position, 96 to 111, not
+//!     its lower nibble. All of them lie outside the work area, so the command
+//!     has no known use. `single-source (disassembly)`. \[2]
 //!
 //! # Approximations
 //!
@@ -96,7 +101,8 @@
 //!   [`PASS_CYCLES`] and the costs beside it are counted by hand from the listing
 //!   and rounded, not measured.
 //! - Transfer positions past the 14-byte work area read `FF` and drop writes.
-//!   Commands 3, 4 and 6 can reach there; the measured games do not.
+//!   Commands 3, 4 and 6 can reach there; the measured games do not. What the
+//!   real part reads there is not known.
 //! - A cable that nobody drives reads high, and one cartridge that drives low wins
 //!   over one that drives high.
 //!
@@ -435,6 +441,7 @@ impl Program {
                 self.open_buffer(n)?;
                 return Some(true);
             }
+            // Quirk 11: not `n`.
             6 => self.position = byte,
             7 => *answer = self.heard,
             8 => *answer = self.framing_errors,
@@ -683,6 +690,12 @@ impl CommMcu {
         self.clock
     }
 
+    /// Whether a packet of this cartridge is in progress.
+    #[must_use]
+    pub const fn sending(&self) -> bool {
+        self.program.sender != NOBODY
+    }
+
     /// What this cartridge last put on the wire, high when released.
     #[must_use]
     pub const fn level(&self) -> bool {
@@ -792,6 +805,7 @@ impl CommMcu {
         program.quiet += 1;
         if let Some(byte) = program.command.take() {
             if program.transfer == Transfer::Closed && byte >> 4 == 9 {
+                program.quiet = 0;
                 self.starting = true;
                 return RESTART_CYCLES;
             }
@@ -919,6 +933,50 @@ mod tests {
         bus.run(3_000);
         assert_eq!((bus.parts[0].status(), bus.parts[0].answer()), (15, 3));
         assert_eq!(bus.say(0, 0x20), NOBODY);
+    }
+
+    /// The pass that takes command 9 can also be the last one of a silence.
+    #[test]
+    fn a_restart_at_the_end_of_a_silence_is_a_valid_state() {
+        let mut bus = Bus::new(1);
+        while bus.parts[0].program.quiet != SILENCE_PASSES - 1 {
+            bus.run(1);
+        }
+        bus.parts[0].write(0x90);
+        while !bus.parts[0].starting {
+            bus.run(1);
+        }
+        assert!(bus.parts[0].valid());
+    }
+
+    /// Contract: `single-source (disassembly)`, quirk 9.
+    #[test]
+    fn a_packet_without_an_echo_waits_for_any_byte_single_source_disassembly() {
+        let mut serial = Serial::IDLE;
+        let mut program = Program {
+            member: 0,
+            fresh: [true, false, false, false],
+            ..Program::START
+        };
+        program.send(&mut serial);
+        assert_eq!(serial.holding.take(), Some(0));
+        program.pass_turn();
+        program.quiet = GAP_PASSES;
+        program.send(&mut serial);
+        assert_eq!(serial.holding, None);
+        program.framed = true;
+        program.receive(0x55);
+        assert_ne!(program.turn, program.member);
+        program.send(&mut serial);
+        assert_eq!(serial.holding, Some(0));
+    }
+
+    /// Contract: `single-source (disassembly)`, quirk 11.
+    #[test]
+    fn command_6_takes_the_whole_byte_single_source_disassembly() {
+        let mut bus = Bus::new(1);
+        bus.say(0, 0x63);
+        assert_eq!(bus.parts[0].program.position, 0x63);
     }
 
     /// Every member's packet reaches every other one, and the answers of the
