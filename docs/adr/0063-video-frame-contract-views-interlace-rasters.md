@@ -492,6 +492,10 @@ The state holds the last image and its rectangles.
 | E | The Zeebo session: grid, last post, repeats | its family's work | B |
 | F | Scaled posts | `top-zeebo`, `top-machine-zeebo` | E |
 
+*Note, 2026-12-30:* the grid of 12.1 and the note of 12.4 have shared code for step E,
+`top_host_api::posted`, and 12.5 has a table of rates:
+[ADR-0098](0098-guest-posted-frames-and-unusual-rates.md). No rule changes.
+
 ## Consequences
 
 - Most requests of #3188 are answered by rules on existing types. New code is

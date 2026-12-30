@@ -28,6 +28,25 @@
 //! - **Swap does not block.** The shared speed check (`VSYNC_SPEED_LIMIT`)
 //!   still drops the refresh and falls back to the timer.
 //!
+//! # Unusual rates
+//!
+//! No rate is special. A deadline is the ticks since one anchor, divided by
+//! the exact clock of the family, so each one is rounded down by less than a
+//! nanosecond and no error adds up ([`Pacer::due`]). A program that changes
+//! its rate changes the ticks between two cuts and nothing else.
+//!
+//! | Rate of frame steps | Hz | 60 Hz display | Display that locks |
+//! | --- | --- | --- | --- |
+//! | Neo Geo MVS, 15625/264 | 59.186 | timer | none tested |
+//! | Game Boy, 262144/4389 | 59.728 | timer | none tested |
+//! | Lynx, 200000/3339 | 59.898 | locks | 60, 120 Hz |
+//! | Zeebo grid, 60000/1001 | 59.940 | locks | 59.94, 60, 120 Hz |
+//! | Lynx, 200000/2667 | 74.991 | timer | 75, 150 Hz |
+//! | WonderSwan, 4000/53 | 75.472 | timer | none tested |
+//!
+//! On the timer the display drops or repeats whole pictures. The guest never
+//! runs at the display's rate instead (ADR-0098).
+//!
 //! # Missed refreshes
 //!
 //! A display-paced field waits for its picture to be shown, so a refresh that
@@ -798,6 +817,94 @@ mod tests {
         meter.reset(Duration::ZERO, 0);
         let speed = meter.sample(Duration::from_secs(11), 472_500_000, nes_hz);
         assert!((speed - 1.0).abs() < 1e-9, "got speed {speed}");
+    }
+
+    /// Clock, ticks of a frame step, and a count of steps that takes a whole
+    /// number of seconds.
+    const UNUSUAL: [(&str, u64, u64, u64, u64); 6] = [
+        ("Neo Geo MVS", 24_000_000, 405_504, 15_625, 264),
+        ("Game Boy", 16_777_216, 280_896, 262_144, 4_389),
+        ("Lynx, 59.9 Hz", 16_000_000, 267_120, 200_000, 3_339),
+        ("Zeebo", 528_000_000, 8_808_800, 60_000, 1_001),
+        ("Lynx, 75 Hz", 16_000_000, 213_360, 200_000, 2_667),
+        ("WonderSwan", 12_288_000, 162_816, 4_000, 53),
+    ];
+
+    #[test]
+    fn unusual_rates_keep_exact_deadlines() {
+        for (name, hz, ticks, steps, seconds) in UNUSUAL {
+            // Not at zero, so that the anchor counts too.
+            let (start, origin) = (Duration::from_nanos(7), 3 * ticks + 1);
+            let mut pacer = Pacer::new(start, origin, ratio(hz, 1));
+            let period = Duration::from_nanos(ticks * 1_000_000_000 / hz);
+            let mut last = start;
+            for step in 1..=steps {
+                let (due, slip) = pacer.after_run(last, origin + step * ticks);
+                assert_eq!(slip, None, "{name}, step {step}");
+                let gap = due.checked_sub(last).unwrap();
+                assert!(
+                    gap == period || gap == period + Duration::from_nanos(1),
+                    "{name}, step {step}: {gap:?}"
+                );
+                last = due;
+            }
+            assert_eq!(last, start + Duration::from_secs(seconds), "{name}");
+        }
+    }
+
+    /// The Lynx program picks the length of its fields. Each deadline follows
+    /// the length that the field had.
+    #[test]
+    fn a_rate_that_changes_in_every_field_keeps_exact_deadlines() {
+        let mut pacer = Pacer::new(Duration::ZERO, 0, ratio(16_000_000, 1));
+        let (mut edge, mut due) = (0, Duration::ZERO);
+        for step in 0..20_000 {
+            let (ticks, micros) = [(213_360, 13_335), (267_120, 16_695)][step % 2];
+            edge += ticks;
+            let expected = due + Duration::from_micros(micros);
+            assert_eq!(pacer.after_run(due, edge), (expected, None), "{step}");
+            due = expected;
+        }
+        assert_eq!(due, Duration::from_micros(10_000 * 30_030));
+    }
+
+    #[test]
+    fn unusual_rates_lock_only_to_a_display_that_fits() {
+        // The multiple at 59.94, 60, 75, 120, 144 and 150 Hz. 0 is the timer.
+        let displays = [
+            ratio(60_000, 1_001),
+            ratio(60, 1),
+            ratio(75, 1),
+            ratio(120, 1),
+            ratio(144, 1),
+            ratio(150, 1),
+        ];
+        let expected = [
+            [0, 0, 0, 0, 0, 0],
+            [0, 0, 0, 0, 0, 0],
+            [1, 1, 0, 2, 0, 0],
+            [1, 1, 0, 2, 0, 0],
+            [0, 0, 1, 0, 0, 2],
+            [0, 0, 0, 0, 0, 0],
+        ];
+        for ((name, _, _, steps, seconds), row) in UNUSUAL.into_iter().zip(expected) {
+            let content = ratio(steps, seconds);
+            for (display, multiple) in displays.into_iter().zip(row) {
+                assert_eq!(
+                    refresh_multiple(display, content),
+                    NonZeroU32::new(multiple),
+                    "{name} on {display:?}"
+                );
+            }
+            // A display that runs at the rate itself, or at twice the rate.
+            for multiple in [1, 2] {
+                assert_eq!(
+                    refresh_multiple(ratio(steps * multiple, seconds), content),
+                    NonZeroU32::new(u32::try_from(multiple).unwrap()),
+                    "{name}"
+                );
+            }
+        }
     }
 
     const REFRESH: Duration = Duration::from_micros(16_667);

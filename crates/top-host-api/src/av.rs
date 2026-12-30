@@ -59,6 +59,7 @@ pub enum VideoOut<'a> {
     /// an option leaves out, or that has no known picture.
     ///
     /// The note of what was handed out is not machine state and is not saved.
+    /// [`crate::posted::PostedFrames`] keeps it for a machine without a raster.
     Duplicate,
     Software(FrameRef<'a>),
     Hardware(HwFrame),
