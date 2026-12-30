@@ -130,6 +130,10 @@ pub use top_md::board::OPEN_TMSS_ROM;
 type LegacyScalars = board::IslandScalars<2>;
 pub use scheduler::{DeviceEdges, DeviceView, Occupancy, OpenWait};
 
+/// Debug master local to the MD and Mega CD cartridge compositions.
+/// SVP and the 32X DMACs cannot occupy the cartridge slot together.
+pub const SSP1601_MASTER: u8 = 6;
+
 const MAIN: u8 = MasterSlot::M68000 as u8;
 const SOUND: u8 = MasterSlot::Z80 as u8;
 const MAIN_CLOCK: ClockDef = clock(M68000_TICKS);

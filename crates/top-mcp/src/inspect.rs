@@ -13,6 +13,7 @@ use crate::{
     Result, Server, ToolError,
     args::{Address, Args},
     catalog::{self, Space},
+    neo_annotations,
     server::{Backend, Output},
 };
 
@@ -385,7 +386,8 @@ pub(crate) fn disassemble(server: &mut Server, args: &Args) -> Result<Output> {
             ));
         }
     }
-    let (cpu, lines) = session.probe(move |probe| {
+    let bases = neo_annotations::options(args)?;
+    let (cpu, lines, annotations) = session.probe(move |probe| {
         let cpu = catalog::find_cpu(probe, want.as_deref())?;
         let start = match &address {
             Some(address) => u32::try_from(catalog::resolve(probe, cpu.space, address)?)
@@ -401,11 +403,17 @@ pub(crate) fn disassemble(server: &mut Server, args: &Args) -> Result<Output> {
         } else {
             probe.listing(cpu.source, start, rows)?
         };
-        Ok((cpu, lines))
+        // Flat names cannot identify a mapping or a retained RAM occurrence.
+        let skip_flat = scope.is_some() || selected.is_some();
+        let annotations = bases
+            .map(|bases| neo_annotations::live(probe, cpu.source, &lines, bases, skip_flat))
+            .transpose()?;
+        Ok((cpu, lines, annotations))
     })?;
     let instructions: Vec<Value> = lines
         .iter()
-        .map(|line| {
+        .enumerate()
+        .map(|(index, line)| {
             let (mnemonic, operands) = split(&line.text);
             let at = scope.and_then(|mapping| mapping.at(u64::from(line.pc)));
             // Legacy labels have no mapping or occurrence. A relative target
@@ -431,6 +439,10 @@ pub(crate) fn disassemble(server: &mut Server, args: &Args) -> Result<Output> {
                 "label": name,
                 "target": target,
             });
+            if let Some(annotations) = &annotations {
+                row["annotations"] =
+                    neo_annotations::json_rows(&annotations[index], scope, &session.symbols);
+            }
             if let Some(at) = at
                 && let Some((file, number)) = session
                     .symbols

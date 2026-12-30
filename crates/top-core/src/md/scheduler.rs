@@ -578,6 +578,51 @@ impl Devices<2> for () {
     }
 }
 
+/// Local to one observed change. No phase or receipt enters the machine.
+pub(super) struct SvpEdge {
+    pub start: Option<u16>,
+    pub retired: bool,
+    pub handler: Option<u16>,
+}
+
+impl SvpEdge {
+    fn deliver<X: Exec>(self, exec: &mut Execution<'_, X>, at: u64) {
+        if !X::OBSERVED {
+            return;
+        }
+        // Discovery may already have executed this edge. The scheduler
+        // marked it provisional before change(), so a pending Insn at T
+        // replays exclusively to T. Retirement commits at T and needs T+1.
+        let master = super::SSP1601_MASTER;
+        if let Some(pc) = self.start {
+            exec.probe(&ProbeEvent::Insn {
+                master,
+                pc: u32::from(pc),
+                at,
+            });
+        }
+        if let Some(pc) = self.handler {
+            // The DSP accepts the interrupt and enters the handler on
+            // this same clock. Pair them for the step's acceptance time.
+            exec.probe(&ProbeEvent::Accept {
+                master,
+                kind: top_bus::InputKind::Interrupt,
+                at,
+            });
+            exec.probe_committed(
+                &ProbeEvent::HandlerEntry {
+                    master,
+                    pc: u32::from(pc),
+                    at,
+                },
+                Some(at),
+            );
+        } else if self.retired {
+            exec.probe_committed(&ProbeEvent::InsnEnd { master, at }, Some(at));
+        }
+    }
+}
+
 /// Operations a device can perform at a scheduler change edge. The
 /// transaction remains owned by its requesting master.
 pub struct DeviceEdges<'a, const N: usize> {
@@ -586,6 +631,7 @@ pub struct DeviceEdges<'a, const N: usize> {
     receivers: &'a [Receiver; N],
     own_master: Option<u8>,
     pub(super) exact: bool,
+    pub(super) svp: Option<SvpEdge>,
     #[cfg(test)]
     foreign: u16,
     #[cfg(test)]
@@ -1027,6 +1073,7 @@ fn wake_reaches_only_the_devices_own_master() {
             receivers: &receivers,
             own_master,
             exact: false,
+            svp: None,
             foreign: 0,
             invalid_access: None,
             updated: 0,
@@ -1082,6 +1129,7 @@ fn a_change_sees_an_open_wait_only_after_its_grant() {
             receivers: &receivers,
             own_master: None,
             exact: false,
+            svp: None,
             foreign: 0,
             invalid_access: None,
             updated: 0,
@@ -1135,6 +1183,7 @@ fn hold_waits_for_the_main_reservation_only() {
             receivers: &receivers,
             own_master: Some(2),
             exact: false,
+            svp: None,
             foreign: 0,
             invalid_access: None,
             updated: 0,
@@ -3585,6 +3634,7 @@ impl<'a, 'b, E: Devices<N>, X: Exec, const N: usize, const PBC: bool>
             receivers: &E::RECEIVERS,
             own_master: E::OWN_MASTER,
             exact: self.exec.exact(),
+            svp: None,
             #[cfg(test)]
             foreign: E::FOREIGN_STORAGE,
             #[cfg(test)]
@@ -3604,6 +3654,11 @@ impl<'a, 'b, E: Devices<N>, X: Exec, const N: usize, const PBC: bool>
             });
         self.extension
             .change(self.exec.exec.md_device_hooks(), &mut edges);
+        if X::OBSERVED && self.exec.matching() {
+            if let Some(svp) = edges.svp.take() {
+                svp.deliver(self.exec, edge);
+            }
+        }
         if let Some((lines, ready)) = before
             && (lines
                 != self

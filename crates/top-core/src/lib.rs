@@ -86,7 +86,7 @@ pub use md::{
     DeviceView, FieldInterval, HackId, MainClock, Md, MdExt, MdFileTools, MdIsland, MdLoadError,
     MdMachine, MdMedium, MdMediumRole, MdMemoryRegion, MdOptions, MdOutput, MdScalars,
     OPEN_TMSS_ROM, Occupancy, OpenWait, PBC_VIDEO_ACCURACY, PbcHost, PbcLoadError, PbcMedia,
-    PeekError, RamImport, RamImportError, Refresh, RenderError, SvpClockMultiplier,
+    PeekError, RamImport, RamImportError, Refresh, RenderError, SSP1601_MASTER, SvpClockMultiplier,
     VideoHackDefaults, VideoHackFirings, VideoHacks, VideoObservations, application_rank,
     cartridge_ticks_per_ms,
 };

@@ -31,6 +31,23 @@ const fn tool(
     }
 }
 
+const NEO_ANNOTATIONS: Param = Param::new(
+    "neo_annotations",
+    Kind::Boolean,
+    "Add Neo Geo names to CPU rows or the v1 asm listing. Defaults off.",
+);
+const A5: Param = Param::new(
+    "a5",
+    Kind::Integer,
+    "Explicit Neo Geo 68000 A5 base for displacement annotations.",
+)
+.or(&["A5"]);
+const A6: Param = Param::new(
+    "a6",
+    Kind::Integer,
+    "Explicit Neo Geo 68000 A6 base for displacement annotations.",
+)
+.or(&["A6"]);
 const CPU: Param = Param::new(
     "cpu",
     Kind::Text,
@@ -553,6 +570,7 @@ pub(crate) const TOOLS: &[Tool] = &[
         &[
             ngcd::SEGMENT,
             ngcd::GENERATION,
+            NEO_ANNOTATIONS, A5, A6,
             CPU,
             ADDRESS,
             symbols::SCOPE,
@@ -1025,6 +1043,7 @@ pub(crate) const TOOLS: &[Tool] = &[
         "disasm.export",
         "Export logged code and data. json gives regions, text a region table. For asm, check dialect: source assembles, listing is for reading. Neo Geo listings use physical byte offsets and omit unresolved PC-relative targets.",
         &[
+            NEO_ANNOTATIONS, A5, A6,
             VERSION, FILTER, LIMIT, CURSOR, CPU,
             MEMORY,
             Param::new(

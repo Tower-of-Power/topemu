@@ -5,7 +5,7 @@
 //! writers. It runs only while something is armed or traced. Otherwise a field
 //! takes the same Play path as a session that never opened the debugger.
 //!
-//! Master IDs are those of the combined machine: 0 main 68000, 1 Z80, 7 sub
+//! Debug master IDs are 0 main 68000, 1 Z80, 6 SSP1601 (SVP only), 7 sub
 //! 68000. Access rules match the address the CPU issues, so a mirror needs a
 //! rule of its own. A long access is two word cycles.
 
@@ -26,6 +26,7 @@ use top_probe::listing::{self, Cpu};
 
 use super::{SUB_CPU, WORD_RAM_SPACE, WordWriterMark, WordWriters};
 use crate::debug::mutation::{EntryKind, MAX_SINGLE_TXN_BYTES, MutationLog};
+use crate::debug::svp;
 use crate::{
     NativeSession,
     debug::{
@@ -37,6 +38,7 @@ use crate::{
     },
     system::{MdCdStaging, cd_outcome, stopped},
 };
+use top_host_api::MD_SSP1601;
 use top_host_api::{MutationChange, MutationOrigin, TranscriptEntry, TranscriptView};
 
 const WORK_RAM_SPACE: AddressSpace = AddressSpace(7);
@@ -309,6 +311,7 @@ pub(crate) fn watch_access(
 }
 
 pub(crate) struct McdObserver {
+    probe_svp: bool,
     rules: BTreeMap<RuleId, Rule>,
     step: Option<(RuleId, StepUnit)>,
     next: RuleId,
@@ -317,6 +320,13 @@ pub(crate) struct McdObserver {
 }
 
 impl McdObserver {
+    fn svp_rules(&self) -> svp::Rules<'_> {
+        svp::Rules {
+            rules: &self.rules,
+            step: self.step,
+        }
+    }
+
     fn access(
         &mut self,
         master: u8,
@@ -402,7 +412,16 @@ impl Observer for McdObserver {
         }
     }
 
+    fn wants_svp_probes(&self) -> bool {
+        self.probe_svp
+    }
+
     fn probe(&mut self, event: &ProbeEvent, _: bool) -> Flow<Self::Reason> {
+        if self.probe_svp {
+            if let Some(matches) = self.svp_rules().probe(event, |detail| detail) {
+                return matches;
+            }
+        }
         let matches = match *event {
             ProbeEvent::Insn { master, pc, at } => self.instruction(master, pc, at),
             ProbeEvent::InsnEnd { master, .. } | ProbeEvent::HandlerEntry { master, .. } => self
@@ -493,6 +512,7 @@ impl Default for McdDebugger {
     fn default() -> Self {
         let mut exec = Inspect::trace(
             McdObserver {
+                probe_svp: false,
                 rules: BTreeMap::new(),
                 step: None,
                 next: 0,
@@ -565,7 +585,11 @@ impl McdDebugger {
     }
 
     fn set_rule(&mut self, rule: Rule) -> Result<RuleId, DebugError> {
-        validate(&rule)?;
+        if rule.source == MD_SSP1601.source {
+            svp::validate(&rule)?;
+        } else {
+            validate(&rule)?;
+        }
         let obs = &mut self.exec.obs;
         obs.next += 1;
         obs.rules.insert(obs.next, rule);
@@ -635,10 +659,6 @@ impl McdDebugger {
             let top_core::SourceId::Master(master) = hit.source else {
                 continue;
             };
-            let Some(slot) = slot_of(master) else {
-                continue;
-            };
-            let source = CPUS[slot].source;
             if self
                 .exec
                 .obs
@@ -647,6 +667,16 @@ impl McdDebugger {
             {
                 let _ = self.clear_rule(hit.rule_id);
             }
+            if master == top_core::SSP1601_MASTER {
+                let view =
+                    crate::debug::svp_view(system.cut(), system.debug_svp()).expect("SVP probe");
+                reason.stops.push(svp::stop(&hit, &view));
+                continue;
+            }
+            let Some(slot) = slot_of(master) else {
+                continue;
+            };
+            let source = CPUS[slot].source;
             let detail = match hit.site {
                 StopSite::HandlerEntry {
                     pc, accepted_at, ..
@@ -764,6 +794,7 @@ pub(crate) fn play(
         .writers
         .get_or_insert_with(|| WordWriters::new(from));
     let equality = debug.equality.get_or_insert_with(|| system.slot());
+    debug.exec.obs.probe_svp = debug.exec.obs.svp_rules().armed();
     let outcome = system.run_stoppable(
         &mut debug.exec,
         target,
@@ -1094,7 +1125,11 @@ impl Probe for NativeSession<MdCd> {
     }
 
     fn cpus(&self) -> &[DebugCpu] {
-        &CPUS
+        if self.debugger_admitted() && self.system.debug_svp().is_some() {
+            &[CPUS[0], CPUS[1], CPUS[2], MD_SSP1601]
+        } else {
+            &CPUS
+        }
     }
 
     fn address_spaces(&self) -> &[(AddressSpace, &'static str)] {
@@ -1206,10 +1241,16 @@ impl Probe for NativeSession<MdCd> {
     }
 
     fn set_rule(&mut self, rule: Rule) -> Result<RuleId, DebugError> {
+        if rule.source == MD_SSP1601.source {
+            self.md_svp()?;
+        }
         self.debugger()?.set_rule(rule)
     }
 
     fn replace_rule(&mut self, id: RuleId, rule: Rule) -> Result<RuleId, DebugError> {
+        if rule.source == MD_SSP1601.source {
+            self.md_svp()?;
+        }
         let debug = self.debugger()?;
         if !debug.exec.obs.rules.contains_key(&id) {
             return Err(DebugError::UnknownRule);
@@ -1225,6 +1266,9 @@ impl Probe for NativeSession<MdCd> {
 
     fn step(&mut self, unit: StepUnit) -> Result<RuleId, DebugError> {
         match unit {
+            svp::STEP => {
+                self.md_svp()?;
+            }
             StepUnit::Instruction { master } => {
                 slot(master)?;
             }
@@ -1245,6 +1289,9 @@ impl Probe for NativeSession<MdCd> {
 
     fn registers(&self, source: SourceId) -> Result<Vec<Register>, DebugError> {
         self.admit_debugger()?;
+        if source == MD_SSP1601.source {
+            return Ok(svp::registers(&self.md_svp()?));
+        }
         let slot = slot(source)?;
         if slot == 1 {
             return Ok(z80_registers(self.system.debug_z80().0));
@@ -1281,6 +1328,9 @@ impl Probe for NativeSession<MdCd> {
 
     fn location(&self, source: SourceId) -> Result<Location, DebugError> {
         self.admit_debugger()?;
+        if source == MD_SSP1601.source {
+            return Ok(svp::location(&self.md_svp()?));
+        }
         location(&self.system, slot(source)?)
     }
 
@@ -1291,6 +1341,9 @@ impl Probe for NativeSession<MdCd> {
         rows: usize,
     ) -> Result<Vec<ListingLine>, DebugError> {
         self.admit_debugger()?;
+        if source == MD_SSP1601.source {
+            return svp::listing(&self.md_svp()?, pc, rows);
+        }
         let slot = slot(source)?;
         Ok(cpu_listing(decoder(slot), pc, rows, |at| {
             self.system.debug_cpu_byte(MASTERS[slot], at)

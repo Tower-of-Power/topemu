@@ -517,3 +517,51 @@ fn svp_tools_refuse_plain_and_integrity_locked_boards() {
         }
     }
 }
+
+#[test]
+fn svp_word_breakpoint_resume_and_instruction_step() {
+    let mut server = open("svp");
+    let list = call(&mut server, "cpu.list", json!({})).unwrap();
+    assert_eq!(list["cpus"][2]["id"], "ssp1601");
+    let bp = call(
+        &mut server,
+        "breakpoint.create",
+        json!({"cpu":"ssp1601", "address":"$0400"}),
+    )
+    .unwrap();
+    let run = call(&mut server, "run.step_frames", json!({})).unwrap();
+    let hit = &run["breakpoint_hit"];
+    assert_eq!(hit["cpu"], "ssp1601");
+    assert_eq!(hit["pc"], 0x400);
+    assert_eq!(hit["masterClock"], 14);
+    let state = call(&mut server, "md.svp_state", json!({})).unwrap();
+    assert_eq!(state["x"], 0);
+    let step = call(&mut server, "run.step", json!({"cpu":"ssp1601"})).unwrap();
+    assert_eq!(step["steps"], 1);
+    assert_eq!(step["pc"], 0x402);
+    assert_eq!(step["instruction"], "bra $0402");
+    let state = call(&mut server, "md.svp_state", json!({})).unwrap();
+    assert_eq!(state["x"], 0x4321);
+    call(
+        &mut server,
+        "breakpoint.delete",
+        json!({"handle":bp["handle"]}),
+    )
+    .unwrap();
+    let run = call(&mut server, "run.step_frames", json!({})).unwrap();
+    let plain = call(&mut open("svp"), "run.step_frames", json!({})).unwrap();
+    assert!(run["digests"].is_object());
+    assert_eq!(run["digests"], plain["digests"]);
+    for name in ["driver", "svp-locked"] {
+        let mut server = open(name);
+        assert!(call(&mut server, "run.step", json!({"cpu":"ssp1601"})).is_err());
+        assert!(
+            call(
+                &mut server,
+                "breakpoint.create",
+                json!({"cpu":"ssp1601","address":0})
+            )
+            .is_err()
+        );
+    }
+}

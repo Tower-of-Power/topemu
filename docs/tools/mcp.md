@@ -515,8 +515,10 @@ disasm.export {"session":"cd","version":2,"filter":{"store":2,"generation":"4"}}
 Historical disassembly requires an explicit address and an executable store
 (`m68k` for program DRAM or `z80` for sound RAM). It stops at the first
 incomplete instruction. Bytes outside the selected installation are unknown,
-even when a separate write covered the next address. Omit both selectors
-for live disassembly. Sparse RAM images support observed JSON export only.
+even when a separate write covered the next address. With `neo_annotations`,
+the listing uses the retained bytes, built-in names and any supplied bases.
+It omits live symbols because they have no generation identity. Omit both
+selectors for live disassembly. Sparse RAM images support observed JSON export only.
 Whole-image formats and static analysis require complete input.
 
 ### Neo Geo CD controller
@@ -922,6 +924,17 @@ Use byte offsets from zero through `size - 1` for nonempty views.
 
 ### Mega Drive SVP
 
+On Mega Drive and Mega CD with an SVP cartridge, `cpu.list` includes
+`ssp1601`. Its PC is a 16-bit **word** address. For example,
+`breakpoint.create {"cpu":"ssp1601","address":"$0400"}` stops before
+the first fetch clock at $0400. Continue skips that occurrence once.
+`run.step {"cpu":"ssp1601"}` completes one instruction, including any
+extension word and bus waits, while the other processors keep running.
+If the DSP accepts an interrupt first, the step stops on entry to the
+handler. The returned PC names the next instruction. Only instruction stepping
+and unconditional single-PC execution breakpoints are supported for the
+DSP. Use the calls below for physical memory and the full latch state.
+
 These read-only calls return the accepted `cut` and require an attached SVP
 and debugger access. They never step the DSP or acknowledge a port.
 
@@ -1227,6 +1240,37 @@ within the named storage block. The log does not retain the CPU address of each
 execution. PC-relative instructions therefore show their bytes and mnemonic
 with an unresolved operand. An absolute address encoded in the instruction
 remains visible.
+
+#### Neo Geo annotations
+
+On AES, MVS and CD, `cpu.disassemble` and v1 `disasm.export` with
+`format: "asm"` accept `neo_annotations: true`. For example:
+
+```json
+{"cpu":"m68k","address":"$122","count":8,"neo_annotations":true,"a5":"$108000"}
+```
+
+CPU rows gain an `annotations` array. Each entry identifies a `site`
+(`instruction`, `memory` or `port`) and a numeric `address`. For Z80 ports
+this is the immediate low byte only. An exact user symbol takes precedence
+over a built-in BIOS, header or hardware name. A named entry has `name`
+and `origin` (`user` or `builtin`). A scoped request checks user symbols
+only inside its verified mapping and preserves the imported label's
+`symbol_provenance` separately from the operand resolution. Memory symbols
+never name I/O ports.
+
+The optional unsigned 32-bit bases `a5` and `a6` (also `A5` and `A6`) apply
+only to the 68000. Supplying a base enables annotations for that call and
+resolves signed 16-bit displacements from that register, wrapping on the
+24-bit bus. Such entries include
+`base` and `resolution: "inferred"` even when no name is known. No live
+register is consulted. Omit all three options for the original output.
+
+The assembly listing appends comments to instructions, preserving physical
+positions and unresolved PC-relative operands. After stop it uses the bytes,
+board and flat sidecar names captured at stop. Bases can change between
+exports. These display annotations never create observed accesses, graph
+edges or labels in the v2 interchange.
 
 #### Physical evidence (version 2)
 
