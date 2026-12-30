@@ -472,6 +472,7 @@ pub(crate) fn debug_field<const PEER: bool>(
                         &mut **mars as &mut dyn av::FrameSink,
                     )
                 });
+                debug.begin_cdl();
                 let ceiling = debug.ceiling.get_or_insert_with(|| sys.slot());
                 let out = sys.run_stoppable_video(
                     &mut debug.exec,
@@ -483,6 +484,7 @@ pub(crate) fn debug_field<const PEER: bool>(
                     pair,
                     &mut complete,
                 );
+                debug.commit_cdl(sys.cut().edge);
                 debug.commit_trace(sys);
                 if !matches!(out, RunOutcome::Reached(t) if t == next && next != end) {
                     return (out, complete);

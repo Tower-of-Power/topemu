@@ -74,7 +74,7 @@ const fn resource(master: u8) -> u16 {
     }
 }
 
-fn capturing<X: Exec>(exec: &mut Execution<'_, X>) -> bool {
+pub(super) fn capturing<X: Exec>(exec: &mut Execution<'_, X>) -> bool {
     X::OBSERVED
         && X::Obs::ENABLED
         && X::Obs::PHYSICAL_EVIDENCE
@@ -111,6 +111,7 @@ impl NgcdMachine {
                 );
             }
         }
+        let capture = capturing(exec);
         if master == MAIN && Dma::is_start(&req) {
             let _scope = hooks.scope(Stage::NgcdDma);
             let start = Dma::prepare(&self.controls, self.memory.video.bank());
@@ -124,7 +125,16 @@ impl NgcdMachine {
                 return None;
             }
             debug_assert_eq!(record.timing().end, Some(at));
+            let receipt = if capture {
+                start.receipt(&self.controls)
+            } else {
+                None
+            };
             let event = start.commit(&mut self.memory, &mut self.controls, at);
+            if let Some(receipt) = receipt {
+                let time = exec.time(at);
+                exec.observe(|obs| receipt.capture(&self.memory, obs, time));
+            }
             self.telemetry_cd_dma(exec, provenance, at);
             self.telemetry_dma(exec, transfer, at);
             if X::OBSERVED
@@ -133,6 +143,15 @@ impl NgcdMachine {
                 exec.event(MAIN, &event);
             }
         }
+        let clears_buffer = capture
+            && master == MAIN
+            && req.kind.is_write()
+            && req.addr & 0xf0_0000 == 0xf0_0000
+            && matches!(
+                (req.size, req.addr & 0x1ff),
+                (Size::Byte, 0x103) | (Size::Word, 0x102)
+            )
+            && self.controls.decoder.reset_selected();
         let nmi_mark = self.telemetry_nmi_mark(exec);
         let (data, status) = if master == MAIN {
             let _scope = hooks.scope(match req.addr & 0xff_ffff {
@@ -169,11 +188,12 @@ impl NgcdMachine {
         // Both writes are ordered here, main before sound, even on ties.
         // Sound reads have a fixed map. Forward those at the CPU's After
         // below, immediately following any Z80 decode association.
-        if capturing(exec)
-            && !(master == SOUND && matches!(req.kind, CycleKind::Fetch | CycleKind::Read))
-        {
+        if capture && !(master == SOUND && matches!(req.kind, CycleKind::Fetch | CycleKind::Read)) {
             let time = exec.time(at);
             exec.observe(|obs| {
+                if clears_buffer {
+                    obs.ngcd_buffer(time, None);
+                }
                 self.memory
                     .capture(&self.controls, obs, &req, time, (data, status));
             });

@@ -108,11 +108,90 @@ pub fn emit_evidence<O: super::Observer>(observer: &mut O, build: impl FnOnce() 
 /// debugger table limit. Only banked program storage supplies a trace bank.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum MdCartByte {
-    Program { offset: u32, bank: Option<u16> },
+    Program {
+        offset: u32,
+        bank: Option<u16>,
+    },
     Sram(u32),
+    /// A non-cartridge byte on an expanded MD board.
+    Storage(StoreId, u32),
     IgnoredWrite,
     Unbacked,
     Unknown,
+}
+
+/// Store keys shared by the cartridge adapter and its observer.
+pub mod mars {
+    use super::StoreId;
+    pub const PROGRAM: StoreId = StoreId(2);
+    pub const WORK: StoreId = StoreId(3);
+    pub const SOUND: StoreId = StoreId(4);
+    pub const SRAM: StoreId = StoreId(8);
+    pub const SDRAM: StoreId = StoreId(9);
+    pub const PAGE: [StoreId; 2] = [StoreId(10), StoreId(11)];
+    pub const PALETTE: StoreId = StoreId(12);
+    pub const VECTOR: StoreId = StoreId(13);
+    pub const BOOT: [StoreId; 2] = [StoreId(14), StoreId(15)];
+    pub const ARRAY: [StoreId; 2] = [StoreId(16), StoreId(17)];
+}
+
+/// SH instruction queue movements and physical accesses. These callbacks
+/// carry no state across a cut. The observer owns the corresponding shadow.
+#[derive(Clone, Copy, Debug)]
+pub enum Sh2Origin {
+    Cycle {
+        address: u32,
+        kind: CycleKind,
+        size: super::Size,
+        data: u32,
+        at: u64,
+        lanes: [MdCartByte; 4],
+        status: CycleStatus,
+    },
+    Array {
+        address: u32,
+        kind: CycleKind,
+        size: super::Size,
+        data: u32,
+        at: u64,
+        index: usize,
+    },
+    /// A completed serial IF installs a pair in one of three latches.
+    Latch {
+        address: u32,
+        destination: Sh2Latch,
+    },
+    Select {
+        older: bool,
+        pending: bool,
+    },
+    Redirect {
+        slot: bool,
+    },
+    Flush,
+}
+
+/// Destination selected by the serial instruction fetch stage.
+#[derive(Clone, Copy, Debug)]
+pub enum Sh2Latch {
+    Current,
+    Target,
+    Prefetch { discard: bool, shift: bool },
+}
+
+impl Sh2Origin {
+    #[must_use]
+    pub fn cycle(req: &CycleReq, at: u64, data: u32, lanes: [MdCartByte; 4]) -> Self {
+        Self::Cycle {
+            address: req.addr,
+            kind: req.kind,
+            size: req.size,
+            data: if req.kind.is_write() { req.data } else { data },
+            at,
+            lanes,
+            status: CycleStatus::Ok,
+        }
+    }
 }
 
 /// Inputs to the MD observer's private fetch shadow. A transaction sequence
@@ -639,6 +718,21 @@ pub struct Z80Sample {
     pub iff1: bool,
     pub iff2: bool,
     pub im: u8,
+}
+
+/// Passive AES/MVS mapping and both CPUs at an instruction start. This is
+/// transient observer input, never a guest transaction or saved state.
+#[derive(Clone, Copy, Debug)]
+pub struct NeoPcContext {
+    pub main: RegisterSample,
+    pub sound: RegisterSample,
+    pub usp: u32,
+    pub ssp: u32,
+    pub slot: u8,
+    pub cartridge_vectors: bool,
+    pub p_bank: u8,
+    pub p_bank_base: usize,
+    pub z80_banks: [u8; 4],
 }
 
 /// Publication order. The ordinal inside `occurrence` need not be consecutive.

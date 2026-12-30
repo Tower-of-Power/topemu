@@ -479,7 +479,7 @@ impl Decoder {
         self.is_89513 == matches!(board, Board::Cdz)
     }
 
-    const fn mask(self) -> u16 {
+    pub(super) const fn mask(self) -> u16 {
         if self.is_89513 {
             LC89513_MASK
         } else {
@@ -520,6 +520,10 @@ impl Decoder {
 
     pub(super) const fn correction_bypassed(&self) -> bool {
         self.ctrl0 & ECOR == 0 || self.ctrl0.trailing_zeros() >= 2 || self.ctrl1 & 0x10 == 0
+    }
+
+    pub(super) const fn reset_selected(&self) -> bool {
+        self.ar == 15
     }
 
     pub(super) fn select(&mut self, value: u8) {

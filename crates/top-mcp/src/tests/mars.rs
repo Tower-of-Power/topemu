@@ -105,3 +105,24 @@ fn cartridge_md_watches_and_bounded_z80_step_in_reset() {
         assert_eq!(hit["value"], value);
     }
 }
+
+#[test]
+fn cartridge_cdl_v2_freezes_the_four_cpu_cut_before_disable() {
+    let mut server = open("running");
+    call(&mut server, "cdl.start", json!({})).unwrap();
+    call(&mut server, "run.step_frames", json!({"frames":1})).unwrap();
+    let cdl = call(&mut server, "cdl.get", json!({"version":2})).unwrap();
+    let graph = call(&mut server, "disasm.export", json!({"version":2})).unwrap();
+    assert_eq!(cdl["snapshot"]["producers"].as_array().unwrap().len(), 4);
+    assert!(!graph["regions"].as_array().unwrap().is_empty());
+    call(&mut server, "cdl.stop", json!({})).unwrap();
+    call(&mut server, "run.step_frames", json!({"frames":1})).unwrap();
+    assert_eq!(
+        call(&mut server, "cdl.export", json!({"version":2})).unwrap(),
+        cdl
+    );
+    assert_eq!(
+        call(&mut server, "disasm.export", json!({"version":2})).unwrap(),
+        graph
+    );
+}

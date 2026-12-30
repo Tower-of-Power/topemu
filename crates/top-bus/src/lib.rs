@@ -446,6 +446,7 @@ pub trait Bus<T = Time> {
     fn cached_read(&mut self, _: &ProbeEvent) {}
     /// Logical execution and operand observations, independent of watchpoints.
     const SH2_TRACE: bool = false;
+    fn sh2_origin(&mut self, _master: u8, _build: impl FnOnce() -> observe::Sh2Origin) {}
     fn sh2_trace(&mut self, _master: u8, _build: impl FnOnce() -> observe::Sh2TraceEvent) {}
     /// An observed adapter opts in only with its observer's static physical
     /// evidence gate. Forward the runtime gate too, independently of tracing.
@@ -468,6 +469,11 @@ pub trait Bus<T = Time> {
         false
     }
     fn pc_registers(&mut self, _: observe::RegisterSample) {}
+    /// The ordinary register sample carries only the active A7. Adapters
+    /// that also need the inactive stack can consume both at the same edge.
+    fn m68k_pc_registers(&mut self, sample: observe::RegisterSample, _usp: u32, _ssp: u32) {
+        self.pc_registers(sample);
+    }
     fn instruction_bytes(&mut self, address: u32, bytes: &[u8]) {
         self.associate_decode(address, bytes);
     }
@@ -1672,6 +1678,15 @@ pub trait Observer {
         false
     }
     fn neo_bus(&mut self, _event: NeoBusEvent) {}
+    /// AES/MVS instruction sample, immediately before the corresponding
+    /// probe. Only conditional rules need to materialize the peer and mapper.
+    fn neo_pc_registers(
+        &mut self,
+        sample: observe::RegisterSample,
+        _context: impl FnOnce() -> observe::NeoPcContext,
+    ) {
+        self.md_registers(Some(sample));
+    }
     /// Compile-time gate for stand-alone MD sprite and raster observations.
     const VDP_RASTER: bool = false;
     fn wants_vdp_raster(&self) -> bool {
@@ -1787,9 +1802,31 @@ pub trait Observer {
     }
     /// Consumption on a CPU port whose bus effect precedes decode.
     fn physical_decode(&mut self, _at: Time, _event: observe::DecodeEvent) {}
+    /// One NGCD DMA iteration. Each accepted fragment has a physical and
+    /// logical source if copied. The first surviving iteration reports any
+    /// overwritten prefix in words. A lost source means the sampled word
+    /// was last written in that prefix. Gated like physical evidence.
+    fn ngcd_dma(
+        &mut self,
+        parts: &[observe::EvidenceRecord],
+        _sources: &[Option<(observe::PhysicalSpan, u64)>],
+        _skipped: u64,
+        _source_lost: bool,
+    ) {
+        for part in parts {
+            self.record_evidence(part);
+        }
+    }
+    /// NGCD decoder buffer publication (header position and optional data
+    /// LBA), or a full buffer clear. Gated like physical evidence.
+    fn ngcd_buffer(&mut self, _at: Time, _sector: Option<(u16, Option<u32>)>) {}
     /// MD composition inputs, gated like physical evidence. The collector
     /// assigns event keys and joins queue receipts under its rewind mark.
     fn md_origin(&mut self, _: observe::MdOrigin) {}
+    /// The cartridge 32X also observes host RAM and the adapter ports.
+    const MARS_ORIGINS: bool = false;
+    fn sh2_origin(&mut self, _: u8, _: observe::Sh2Origin) {}
+    fn mars_video(&mut self, _: &CycleReq, _: [observe::MdCartByte; 2]) {}
 
     /// Whether this observer wants the storage behind each bus cycle of a board that
     /// can say (`cycle_backing`). Default off, so Play and shipping observers pay nothing.

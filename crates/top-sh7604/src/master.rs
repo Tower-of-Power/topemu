@@ -22,7 +22,7 @@ use crate::{
     isa::{Action, IsaHypotheses, Operand, Registers},
 };
 pub use play::{Admission, FetchLine, PlayPort, PlayState};
-use top_bus::observe::{Sh2TraceEvent, Sh2TraceKind};
+use top_bus::observe::{Sh2Origin, Sh2TraceEvent, Sh2TraceKind};
 use top_bus::{Access, AsyncIn, Bus, CycleKind, Finish, Limit, Master, Size, Stop};
 use top_state::{MemBlock, StateError, Stateful, pod_enum, pod_struct};
 use top_time::SH2_TICKS;
@@ -1690,6 +1690,29 @@ impl Sh7604 {
         s.stage = Stage::EntryLead;
         s.regs.r[15] = s.regs.r[15].wrapping_sub(4);
     }
+    // Mirror only the queue movements. No observer receipt enters Scalars.
+    fn observe_fetch(&self, bus: &mut impl Bus<ProcessorTime>) {
+        bus.sh2_origin(self.config.master, || {
+            use top_bus::observe::Sh2Latch;
+            let s = &self.s;
+            let stage = s.stage.properties();
+            let destination = if stage.target_fetch {
+                Sh2Latch::Target
+            } else if stage.prefetch {
+                Sh2Latch::Prefetch {
+                    discard: s.discard,
+                    shift: s.pending_pair.is_some() && s.pending_addr != s.fetch_addr & !3,
+                }
+            } else {
+                Sh2Latch::Current
+            };
+            Sh2Origin::Latch {
+                address: s.fetch_addr,
+                destination,
+            }
+        });
+    }
+
     #[allow(clippy::too_many_lines)]
     fn access<B: Bus<ProcessorTime>>(&mut self, bus: &mut B, op: Operand) {
         if op.address >= 0xffff_fe00 {
@@ -1853,6 +1876,26 @@ impl Sh7604 {
             _ => None,
         };
         if let Some(data) = internal {
+            if B::OBSERVED && matches!(space, 0 | 6) {
+                bus.sh2_origin(self.config.master, || {
+                    let index = if space == 6 {
+                        addr as usize & 4095
+                    } else {
+                        cache::index(self.s.cache.lookup(addr).expect("internal hit"), addr)
+                    };
+                    Sh2Origin::Array {
+                        address: addr,
+                        kind: op.kind,
+                        size,
+                        index,
+                        at: self.s.now,
+                        data: if writing { op.data } else { data },
+                    }
+                });
+            }
+            if B::OBSERVED && fetch {
+                self.observe_fetch(bus);
+            }
             if B::OBSERVED && B::SH2_TRACE && self.s.stage.properties().operand {
                 let master = self.config.master;
                 bus.sh2_trace(master, || {
@@ -1982,6 +2025,16 @@ impl Sh7604 {
             data = self.io_effect(req, data, effect, end);
         } else if req.addr >> 29 == 0 && req.kind.is_write() && self.s.cache.ccr & 1 != 0 {
             if let Some(way) = self.s.cache.lookup(req.addr) {
+                if B::OBSERVED {
+                    bus.sh2_origin(req.master, || Sh2Origin::Array {
+                        address: req.addr,
+                        index: cache::index(way, req.addr),
+                        kind: req.kind,
+                        size: req.size,
+                        data: req.data,
+                        at: effect,
+                    });
+                }
                 // The store lookup in access dropped the set hint. No drain
                 // or fetch runs while this write-through request is pending.
                 cache::put(
@@ -1998,10 +2051,23 @@ impl Sh7604 {
         s.last_bus = data;
         s.mem.grant = false;
         if s.mem.fill {
+            let index = cache::index(usize::from(s.mem.way), s.mem.req.addr);
+            if B::OBSERVED {
+                // Filling a line writes the private array. The instruction
+                // still links to the external fetch that supplied the word.
+                bus.sh2_origin(req.master, || Sh2Origin::Array {
+                    address: req.addr,
+                    index,
+                    kind: CycleKind::Write,
+                    size: Size::Long,
+                    data,
+                    at: effect,
+                });
+            }
             cache::put(
                 &mut self.dirty_code,
                 &mut self.data,
-                cache::index(usize::from(s.mem.way), s.mem.req.addr),
+                index,
                 Size::Long,
                 data,
             );
@@ -2038,7 +2104,11 @@ impl Sh7604 {
         if !immediate || data_slot {
             s.external_slots = s.external_slots.saturating_add(1);
         }
-        if self.fast_paths && s.mem.fill && matches!(req.kind, CycleKind::Fetch) {
+        let decoded_fill = self.fast_paths && s.mem.fill && matches!(req.kind, CycleKind::Fetch);
+        if B::OBSERVED && req.kind == CycleKind::Fetch {
+            self.observe_fetch(bus);
+        }
+        if decoded_fill {
             self.complete_fetch(value, Some(Decoded::pair(value)));
         } else {
             self.complete(value);
@@ -2698,6 +2768,11 @@ impl Sh7604 {
                     || s.regs.pc != old_pc.wrapping_add(2)
                     || (slots > 1 && matches!(self.instruction.op, I::Bt | I::Bf));
                 if redirect {
+                    if B::OBSERVED {
+                        bus.sh2_origin(self.config.master, || Sh2Origin::Redirect {
+                            slot: in_slot,
+                        });
+                    }
                     self.queue = self.target;
                     s.queue = s.target_pair.take();
                     s.queue_mask = 3;
@@ -3904,7 +3979,7 @@ impl Sh7604 {
     }
 
     #[allow(clippy::too_many_lines)]
-    fn fetch(&mut self, bus: &mut impl Bus<ProcessorTime>, at: u64) {
+    fn fetch<B: Bus<ProcessorTime>>(&mut self, bus: &mut B, at: u64) {
         let addr = self.s.fetch_addr;
         let space = addr >> 29;
         let pair = matches!(space, 0 | 1 | 6) || (space == 4 && self.config.array_mirrors);
@@ -3918,6 +3993,17 @@ impl Sh7604 {
             .flatten()
         {
             let value = cache::fetch_pair(&self.data, index);
+            if B::OBSERVED {
+                bus.sh2_origin(self.config.master, || Sh2Origin::Array {
+                    address: addr & !3,
+                    index,
+                    kind: CycleKind::Fetch,
+                    size: Size::Long,
+                    data: value,
+                    at,
+                });
+                self.observe_fetch(bus);
+            }
             self.complete_fetch(value, Some(self.decoded_ram[index / 4]));
         } else {
             self.access(
@@ -4124,6 +4210,9 @@ impl Sh7604 {
                     // SPEC-QUESTION: recurrent failure while stacking an address error.
                     Stage::DoubleFault => return Stop::Dormant,
                     Stage::EntryLead => {
+                        if B::OBSERVED {
+                            bus.sh2_origin(self.config.master, || Sh2Origin::Flush);
+                        }
                         // P figs. 7.93 and 7.95–97. Synchronous instruction
                         // exceptions reach here at EX; pin interrupts enter at ID.
                         // H table 5.8 puts IRL priority comparison before acceptance.
@@ -4174,6 +4263,9 @@ impl Sh7604 {
                         None,
                     ),
                     Stage::ResetPc => {
+                        if B::OBSERVED {
+                            bus.sh2_origin(self.config.master, || Sh2Origin::Flush);
+                        }
                         self.s.left_power_on_reset = true;
                         self.access(
                             bus,
@@ -4225,6 +4317,16 @@ impl Sh7604 {
                         }
                     }
                     Stage::Idle => {
+                        if B::OBSERVED {
+                            bus.sh2_origin(self.config.master, || {
+                                let s = &self.s;
+                                Sh2Origin::Select {
+                                    older: s.older_pair.is_some() && s.older_addr == s.regs.pc & !3,
+                                    pending: s.pending_pair.is_some()
+                                        && s.pending_addr == s.regs.pc & !3,
+                                }
+                            });
+                        }
                         let hit = self.select_idle_queue();
                         let s = &mut self.s;
                         if s.regs.pc & 1 != 0 {

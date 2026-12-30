@@ -1054,7 +1054,7 @@ impl NeoGeoMachine {
             let mut bus = bus::Port::new(
                 exec,
                 until,
-                MAIN,
+                bus::Peer::Sound(&self.sound),
                 grid,
                 &mut self.controls,
                 &mut self.memory,
@@ -1091,7 +1091,7 @@ impl NeoGeoMachine {
             let mut bus = bus::Port::new(
                 exec,
                 until,
-                SOUND,
+                bus::Peer::Main(&self.main),
                 grid,
                 &mut self.controls,
                 &mut self.memory,

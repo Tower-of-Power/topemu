@@ -236,6 +236,8 @@ use top_bus::{
 };
 use top_state::{MemBlock, pod_struct};
 
+mod evidence;
+
 pub(super) const HYPOTHESIS: HackId = HackId::NgcdAtomicDma;
 pub(super) const COST_REVISION: u8 = 1;
 #[derive(Clone, Copy)]
@@ -437,6 +439,7 @@ pub(super) enum Start {
     Transfer(Transfer),
 }
 
+#[derive(Clone, Copy)]
 pub(super) struct Transfer {
     mode: Mode,
     target: DmaTarget,
