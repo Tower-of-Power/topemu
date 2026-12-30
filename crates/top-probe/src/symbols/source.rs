@@ -45,6 +45,8 @@ struct Span {
     end: u32,
     location: Option<Position>,
     max_end: u32,
+    /// The row began before the window this copy describes.
+    continued: bool,
 }
 
 /// Sidecars bound explicitly to the windows they describe. The same parsed
@@ -514,7 +516,14 @@ impl SourceLines {
             if span.start >= from.start && span.row_start == span.start {
                 out.push_row(start, end - start, location);
             } else {
-                out.push_span(start, start, end, location);
+                out.spans.push(Span {
+                    row_start: start,
+                    start,
+                    end,
+                    location,
+                    max_end: end,
+                    continued: true,
+                });
             }
         }
         Ok(())
@@ -538,10 +547,12 @@ impl SourceLines {
         true
     }
 
-    /// Every located row start, by address. The last one at an address is the
-    /// one [`Self::line_for`] reports.
+    /// Every located row start, by address. A row that began before its window
+    /// has none here. The last one at an address is the one
+    /// [`Self::line_for`] reports.
     pub(super) fn starts(&self) -> impl Iterator<Item = (u32, &str, u32)> {
-        self.spans.iter().filter_map(move |span| {
+        let starts = self.spans.iter().filter(|span| !span.continued);
+        starts.filter_map(move |span| {
             let (file, line) = span.location?;
             Some((span.row_start, self.files[file].path.as_str(), line))
         })
@@ -576,6 +587,7 @@ impl SourceLines {
             end,
             location,
             max_end: end,
+            continued: false,
         });
     }
 }
@@ -633,6 +645,25 @@ fn source_path(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_row_that_began_before_the_window_has_no_start_in_it() {
+        let mut linked = SourceLines::linear();
+        linked.add_listing_row("a.c", 7, 0x1ffc, 8).unwrap();
+        linked.add_listing_row("a.c", 9, 0x2004, 4).unwrap();
+        let mut table = SourceLines::linear();
+        table.append(linked).unwrap();
+        let mut left = Budget { rows: 8, bytes: 64 };
+        let mut copy = SourceLines::linear();
+        table
+            .copy_window(0x2000..0x3000, 0x2000, &mut copy, &mut left)
+            .unwrap();
+        let mut window = SourceLines::linear();
+        window.append(copy).unwrap();
+        assert_eq!(window.line_for(0x2000), Some(("a.c", 7)));
+        assert!(window.pcs_for("a.c", 7).is_empty());
+        assert!(window.starts().eq([(0x2004, "a.c", 9)]));
+    }
 
     #[test]
     fn discarded_sequences_never_produce_source_breakpoint_addresses() {

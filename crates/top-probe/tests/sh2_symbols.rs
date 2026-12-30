@@ -65,6 +65,22 @@ const PLANES: &[EvidencePlane] = &[
     plane(SLAVE, SDRAM),
 ];
 
+fn scope(producer: ProducerId, first: u32, store: StoreId, start: u32, len: u32) -> LocationScope {
+    let span = PhysicalSpan {
+        store,
+        start: u64::from(start),
+        end: u64::from(start + len),
+    };
+    let occurrence = OccurrenceId {
+        segment: ContinuitySegment(1),
+        ordinal: 1,
+    };
+    EvidenceView::new(PRODUCERS, STORES, PLANES, &[], 0)
+        .unwrap()
+        .location_scope(producer, u64::from(first), span, occurrence)
+        .unwrap()
+}
+
 /// The 4 KiB window around an address, as the board map would report it.
 fn window(producer: ProducerId, address: u32) -> Option<LocationScope> {
     let physical = address & !THROUGH;
@@ -73,20 +89,8 @@ fn window(producer: ProducerId, address: u32) -> Option<LocationScope> {
         0x0600_0000..=0x07ff_ffff => (SDRAM, physical & 0x3_ffff),
         _ => return None,
     };
-    let start = u64::from(offset & !0xfff);
-    let span = PhysicalSpan {
-        store,
-        start,
-        end: start + 0x1000,
-    };
-    let occurrence = OccurrenceId {
-        segment: ContinuitySegment(1),
-        ordinal: 1,
-    };
-    EvidenceView::new(PRODUCERS, STORES, PLANES, &[], 0)
-        .unwrap()
-        .location_scope(producer, u64::from(address & !0xfff), span, occurrence)
-        .ok()
+    let first = address & !0xfff;
+    Some(scope(producer, first, store, offset & !0xfff, 0x1000))
 }
 
 fn parse(fixture: &Fixture) -> Sh2Elf {
@@ -333,4 +337,39 @@ fn a_refused_import_keeps_the_previous_names() {
     assert!(names.load_elf(&windows, "", &elf).is_err());
     assert_eq!(labels(&names, MASTER, TEXT), ["_start", "start_alias"]);
     assert_eq!(labels(&names, MASTER, ROM), ["RomMain"]);
+}
+
+#[test]
+fn display_order_ignores_which_view_a_name_was_linked_for() {
+    let elf = parse(&Fixture {
+        extra: vec![("through", TEXT | THROUGH | 4, 0x12)],
+        ..Fixture::default()
+    });
+    let mut names = QualifiedSymbols::default();
+    import(&mut names, MASTER, &elf).unwrap();
+    for address in [TEXT + 4, TEXT | THROUGH | 4] {
+        assert_eq!(labels(&names, MASTER, address), ["through", "dwarf_only"]);
+    }
+}
+
+#[test]
+fn a_name_on_a_lone_byte_lane_is_found() {
+    let elf = parse(&Fixture {
+        extra: vec![("Odd", 0x0220_0003, 0x11)],
+        ..Fixture::default()
+    });
+    // Battery RAM on the odd lane: each byte is a window of its own.
+    let lane = |address: u32| {
+        let physical = address & !THROUGH;
+        let odd = (0x0220_0000..0x0220_1000).contains(&physical) && physical % 2 == 1;
+        odd.then(|| scope(MASTER, address, SDRAM, (physical & 0xfff) / 2, 1))
+    };
+    let mut names = QualifiedSymbols::default();
+    let windows = elf.windows(None, lane).unwrap();
+    let result = names.load_elf(&windows, "game.elf", &elf).unwrap();
+    assert_eq!((result.loaded, result.windows), (1, 2));
+    for address in [0x0220_0003, 0x2220_0003] {
+        let at = lane(address).unwrap().at(u64::from(address)).unwrap();
+        assert_eq!(names.aliases(at)[0].name.as_ref(), "Odd");
+    }
 }

@@ -60,7 +60,8 @@ pub const MAX_ELF_BYTES: usize = 16 * 1024 * 1024;
 const PAGE: u32 = 0x1000;
 /// Enough for the whole cartridge area, SDRAM, both framebuffers and boot ROMs.
 const MAX_PAGES: usize = 2048;
-/// Distance to the next attempt after an address without storage.
+/// Alignment of the next attempt after an address without storage. Names in
+/// between are tried too, because a byte lane can answer alone.
 const HOLE: u32 = 16;
 const CACHE_THROUGH: u32 = 0x2000_0000;
 /// DWARF names sort after every symbol of the same address.
@@ -70,7 +71,7 @@ const DWARF_RANK: u8 = u8::MAX;
 #[derive(Clone, Debug, Eq, Ord, PartialEq, PartialOrd)]
 pub(super) struct Entry {
     pub address: u32,
-    rank: u8,
+    pub rank: u8,
     pub name: String,
     pub size: Option<u32>,
 }
@@ -241,7 +242,14 @@ impl Sh2Elf {
             while offset < PAGE {
                 let address = page * PAGE + offset;
                 let Some(linked) = resolve(address) else {
-                    offset = (offset | (HOLE - 1)) + 1;
+                    let next = (offset | (HOLE - 1)) + 1;
+                    let after = self
+                        .entries
+                        .partition_point(|entry| entry.address <= address);
+                    offset = self
+                        .entries
+                        .get(after)
+                        .map_or(next, |entry| next.min(entry.address - page * PAGE));
                     continue;
                 };
                 let targets = match only {
@@ -277,7 +285,7 @@ impl Sh2Elf {
 /// The other address of a window whose bytes the cache can hold.
 fn alias(
     linked: LocationScope,
-    resolve: impl Fn(u32) -> Option<LocationScope>,
+    resolve: &impl Fn(u32) -> Option<LocationScope>,
 ) -> Option<LocationScope> {
     let start = u32::try_from(linked.logical().start).ok()?;
     if start >= 2 * CACHE_THROUGH {

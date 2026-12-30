@@ -48,7 +48,7 @@ impl<'a> Ready<'a> {
         left: &mut Budget,
     ) -> Result<Self, String> {
         let before = left.bytes;
-        let mut rows: Vec<(QualifiedLocation, &Entry)> = Vec::new();
+        let mut rows: Vec<(QualifiedLocation, &'a Entry)> = Vec::new();
         let mut lines = SourceLines::linear();
         for overlap in sources.iter().filter_map(|source| source.overlap()) {
             for entry in elf.entries_in(&overlap.linked) {
@@ -58,8 +58,12 @@ impl<'a> Ready<'a> {
             elf.source()
                 .copy_window(overlap.linked, overlap.target, &mut lines, left)?;
         }
-        // Two linked windows can meet in one target.
-        rows.sort_unstable();
+        // Two linked windows can meet in one target. The display order counts
+        // there, not the address each name was linked at.
+        rows.sort_unstable_by(|(a, left), (b, right)| {
+            let order = |entry: &'a Entry| (entry.rank, entry.name.as_str(), entry.address);
+            a.cmp(b).then_with(|| order(left).cmp(&order(right)))
+        });
         let mut unique = BTreeSet::new();
         rows.retain(|(at, entry)| unique.insert((*at, entry.name.as_str())));
         let mut pending = Vec::new();

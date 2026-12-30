@@ -22,6 +22,8 @@ pub struct Fixture {
     pub line_version: u16,
     /// Replaces the whole `.debug_line` section.
     pub lines: Option<Vec<u8>>,
+    /// More symbols, as (name, address, `st_info`).
+    pub extra: Vec<(&'static str, u32, u8)>,
 }
 
 impl Default for Fixture {
@@ -35,6 +37,7 @@ impl Default for Fixture {
             reverse: false,
             line_version: 2,
             lines: None,
+            extra: Vec::new(),
         }
     }
 }
@@ -145,7 +148,9 @@ impl Fixture {
     fn names(&self) -> (Vec<u8>, Vec<u8>) {
         let mut strings = vec![0];
         let mut rows = Vec::new();
-        for (name, value, size, info, section) in [
+        let extra = self.extra.iter();
+        let extra = extra.map(|&(name, value, info)| (name, value, 0, info, 1));
+        let fixed = [
             ("start_alias", TEXT, 0, 0x00, 1),
             ("_start", TEXT, 8, 0x12, 1),
             ("Shared", TEXT + 8, 4, 0x11, 1),
@@ -153,7 +158,8 @@ impl Fixture {
             ("bad-name", TEXT + 2, 0, 0x10, 1),
             ("RomMain", ROM, 0, 0x12, 2),
             ("absolute", 0x1000, 0, 0x10, 0xfff1), // SHN_ABS
-        ] {
+        ];
+        for (name, value, size, info, section) in fixed.into_iter().chain(extra) {
             let mut row = self.size(&strings).to_vec();
             row.extend(self.word(value));
             row.extend(self.word(size));
