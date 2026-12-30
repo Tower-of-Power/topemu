@@ -489,6 +489,8 @@ impl ObservedTransition {
 /// Provenance of an explicit worklist seed.
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
 pub enum SeedProvenance {
+    /// A mapped architectural entry point, without execution evidence.
+    Board,
     Observed,
     User,
 }
@@ -497,6 +499,7 @@ impl SeedProvenance {
     #[must_use]
     pub const fn evidence(self) -> Evidence {
         match self {
+            Self::Board => Evidence::StaticReachable,
             Self::Observed => Evidence::Observed,
             Self::User => Evidence::User,
         }
@@ -788,6 +791,7 @@ struct Context<'a> {
     stores: BTreeMap<StoreId, StoreDescriptor>,
     planes: BTreeSet<EvidencePlane>,
     images: BTreeMap<(StoreId, u64), &'a EvidenceImage>,
+    mapped_pieces: ObservedExtents<'a>,
     windows: Vec<MappingWindow>,
     /// Indices into `windows` grouped by `(producer, mapping_revision)`.
     windows_by_rev: BTreeMap<(ProducerId, Option<u64>), Vec<usize>>,
@@ -797,7 +801,7 @@ struct Context<'a> {
 }
 
 impl<'a> Context<'a> {
-    fn new(input: &AnalysisInput<'a>) -> Self {
+    fn new(input: &AnalysisInput<'a>, pieces: &ObservedExtents<'a>) -> Self {
         let mut producers = BTreeMap::new();
         for &p in input.producers {
             producers.insert(p.id, p);
@@ -817,6 +821,16 @@ impl<'a> Context<'a> {
             stores,
             planes,
             images,
+            // A sparse installation needs a supplied mapping. An observed
+            // edge alone does not authorize decoding the rest of the piece.
+            mapped_pieces: input
+                .windows
+                .iter()
+                .filter_map(|w| {
+                    let key = (w.store, w.generation);
+                    Some((key, *pieces.get(&key)?))
+                })
+                .collect(),
             windows: Vec::new(),
             windows_by_rev: BTreeMap::new(),
             losses: BTreeMap::new(),
@@ -857,7 +871,10 @@ impl<'a> Context<'a> {
                         && outer.logical_to_physical(w.logical_start) == Some(w.physical_start)
                         && ctx.validate_window(*outer)
                 });
-                if !covered && ctx.validate_window(w) {
+                if !covered
+                    && ctx.images.contains_key(&(w.store, w.generation))
+                    && ctx.validate_window(w)
+                {
                     unique_windows.insert(w);
                 }
             }
@@ -896,13 +913,17 @@ impl<'a> Context<'a> {
         let Some(store) = self.stores.get(&w.store) else {
             return false;
         };
-        let Some(image) = self.images.get(&(w.store, w.generation)) else {
+        let Some((base, bytes)) =
+            observed_bytes_at(self, &self.mapped_pieces, w.store, w.generation)
+        else {
             return false;
         };
         let Some(phys_end) = w.physical_end() else {
             return false;
         };
-        phys_end <= store.byte_len && phys_end <= image.bytes.len() as u64
+        w.physical_start >= base
+            && phys_end <= store.byte_len
+            && phys_end - base <= bytes.len() as u64
     }
 
     fn producer_isa(&self, producer_id: ProducerId) -> Option<Isa> {
@@ -932,12 +953,26 @@ impl<'a> Context<'a> {
     /// Find the unique window covering a physical point (matching any logical alias).
     fn find_window_for_point(&self, point: PointKey) -> Result<usize, LossReason> {
         let mut matched: Option<usize> = None;
-        for (idx, w) in self.windows.iter().enumerate() {
-            if w.producer != point.producer
-                || w.store != point.store
-                || w.generation != point.generation
-            {
-                continue;
+        // Each sampled instruction can have its own revision. Narrow the
+        // sorted windows before testing aliases, even for long-running loops.
+        let key = |w: &MappingWindow| {
+            (
+                w.producer,
+                w.store,
+                w.generation,
+                point.logical.and(w.mapping_revision),
+            )
+        };
+        let wanted = (
+            point.producer,
+            point.store,
+            point.generation,
+            point.logical.map(|a| a.mapping_revision),
+        );
+        let first = self.windows.partition_point(|w| key(w) < wanted);
+        for (idx, w) in self.windows.iter().enumerate().skip(first) {
+            if key(w) != wanted {
+                break;
             }
             let Some((logical_idx, lane)) = w.physical_to_logical(point.offset) else {
                 continue;
@@ -1058,8 +1093,8 @@ pub fn analyze(input: &AnalysisInput<'_>) -> AnalysisResult {
 }
 
 /// Frozen fragments keyed by store and installation, with their physical base.
-/// Only observed evidence can use these bytes. Static decoding still requires
-/// a full image and a validated mapping window.
+/// Static instruction decoding requires a supplied window entirely inside
+/// the installation. Table recovery still requires a complete image.
 pub type ObservedExtents<'a> = BTreeMap<(StoreId, u64), (u64, &'a [u8])>;
 
 fn observed_bytes_at<'a>(
@@ -1095,9 +1130,9 @@ fn observed_byte(
 #[allow(clippy::too_many_lines)]
 pub fn analyze_with_extents<'a>(
     input: &AnalysisInput<'a>,
-    pieces: &ObservedExtents<'_>,
+    pieces: &ObservedExtents<'a>,
 ) -> AnalysisResult {
-    let mut ctx = Context::new(input);
+    let mut ctx = Context::new(input, pieces);
 
     // 1. Collect observed byte claims (immutable, never overwritten/downgraded).
     let mut observed_bytes: BTreeMap<RawByteKey, ObservedByteRoles> = BTreeMap::new();
@@ -1287,10 +1322,14 @@ pub fn analyze_with_extents<'a>(
         if !ctx.planes.contains(&EvidencePlane {
             producer: point.producer,
             store: point.store,
-        }) || ctx
-            .images
-            .get(&(point.store, point.generation))
-            .is_none_or(|img| point.offset >= img.bytes.len() as u64)
+        }) || observed_byte(
+            ctx,
+            &ctx.mapped_pieces,
+            point.store,
+            point.generation,
+            point.offset,
+        )
+        .is_none()
         {
             if is_explicit_seed {
                 ctx.stats.seeds_rejected += 1;
@@ -1369,7 +1408,11 @@ pub fn analyze_with_extents<'a>(
     // Enqueue observed roots first (in canonical BTreeSet order), honoring any
     // optional `seed_filter` without generating spurious losses for excluded roots.
     for &point in &observed_roots {
-        if !ctx.images.contains_key(&(point.store, point.generation)) {
+        if !ctx.images.contains_key(&(point.store, point.generation))
+            && !ctx
+                .mapped_pieces
+                .contains_key(&(point.store, point.generation))
+        {
             continue;
         }
         if input.seed_filter.is_some_and(|f| {
@@ -1446,16 +1489,18 @@ pub fn analyze_with_extents<'a>(
         let Some(window_phys_end) = w.physical_end() else {
             continue;
         };
-        let Some(img_bytes) = ctx.image_bytes(item.store, item.generation) else {
+        let Some((base, img_bytes)) =
+            observed_bytes_at(&ctx, &ctx.mapped_pieces, item.store, item.generation)
+        else {
             ctx.add_loss(LossReason::Unavailable, LossUnit::Image, 1);
             continue;
         };
-        let avail_end = window_phys_end.min(img_bytes.len() as u64);
-        if item.offset >= avail_end {
+        let avail_end = window_phys_end.min(base + img_bytes.len() as u64);
+        if item.offset < base || item.offset >= avail_end {
             ctx.add_loss(LossReason::Unmapped, LossUnit::Region, 1);
             continue;
         }
-        let Ok(start_usize) = usize::try_from(item.offset) else {
+        let Ok(start_usize) = usize::try_from(item.offset - base) else {
             ctx.add_loss(LossReason::Unmapped, LossUnit::Region, 1);
             continue;
         };

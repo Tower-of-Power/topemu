@@ -183,6 +183,27 @@ fn bizhawk_gen_dma_uses_only_retained_physical_source_lanes_since_start() {
 }
 
 #[test]
+fn md_mlb_scoped_svp_labels_require_the_matching_program_window() {
+    let mut server = open("svp-irom");
+    for (address, space) in [(0, "SvpIram"), (0xfc00, "SvpIrom")] {
+        let query = json!({"cpu":"ssp1601","address":address});
+        let window = call(&mut server, "symbols.scope", query).unwrap();
+        let mut export =
+            json!({"cpu":"ssp1601","scope":window["scope"],"format":"mlb","space":space});
+        let mut load = export.clone();
+        let text = format!("{space}:0002:SecondWord\n");
+        load["input"] = json!(text);
+        call(&mut server, "symbols.load", load).unwrap();
+        assert_eq!(
+            call(&mut server, "symbols.export", export.clone()).unwrap()["text"],
+            text
+        );
+        export["space"] = json!("MdPrgRom");
+        assert!(call(&mut server, "symbols.export", export).is_err());
+    }
+}
+
+#[test]
 fn md_mlb_physical_round_trip_is_bounded_and_transactional() {
     let mut server = open("svp-irom");
     let mut export = json!({"format":"mlb","space":"SvpIrom","scope":{"store":26}});

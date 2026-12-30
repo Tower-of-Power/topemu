@@ -168,6 +168,62 @@ impl super::XIsland {
         self.pair.inspect()
     }
 
+    pub(crate) fn debug_sh_symbol(
+        &self,
+        md: &crate::MdMachine,
+        master: u8,
+        address: u32,
+    ) -> Option<top_bus::observe::MdCartByte> {
+        use top_bus::observe::{MdCartByte as Byte, mars};
+        let chip = usize::from(master.checked_sub(3)?);
+        if chip >= 2 {
+            return None;
+        }
+        let physical = address & !0x2000_0000;
+        if (physical as usize) < self.pair.debug_private(chip, true).len() {
+            return Some(Byte::Storage(mars::BOOT[chip], physical));
+        }
+        if (0x0600_0000..0x0800_0000).contains(&physical) {
+            return Some(Byte::Storage(mars::SDRAM, physical & 0x3_ffff));
+        }
+        if super::pair::cart_offset(address, self.pair.cartridge_slot).is_some() {
+            let req = top_bus::CycleReq {
+                master,
+                addr: address,
+                size: top_bus::Size::Byte,
+                kind: top_bus::CycleKind::Read,
+                ..Default::default()
+            };
+            return Some(md.debug_sh_origins(&req)[0]);
+        }
+        self.debug_video_symbol(physical, true)
+    }
+
+    // Called only after bus selection, so CD boot still takes precedence.
+    pub(crate) fn debug_adapter_symbol(
+        &self,
+        address: u32,
+    ) -> Option<top_bus::observe::MdCartByte> {
+        use top_bus::observe::{MdCartByte as Byte, mars};
+        match address {
+            0x70..=0x73 => None, // Writable H interrupt vector latch.
+            0..=0xff => Some(Byte::Storage(mars::VECTOR, address)),
+            _ => self.debug_video_symbol(address, false),
+        }
+    }
+
+    fn debug_video_symbol(&self, address: u32, sh: bool) -> Option<top_bus::observe::MdCartByte> {
+        use top_bus::observe::{MdCartByte as Byte, mars};
+        let store = match super::video::storage(address, sh)? {
+            crate::Storage::X32DrawPage => {
+                mars::PAGE[usize::from(!self.video.regs.inspect().display)]
+            }
+            crate::Storage::X32Cram => return Some(Byte::Storage(mars::PALETTE, address & 0x1ff)),
+            _ => return None,
+        };
+        Some(Byte::Storage(store, address & 0x1_ffff))
+    }
+
     pub(crate) fn debug_sh_storage(
         &self,
         md: &crate::MdMachine,
@@ -243,6 +299,36 @@ impl super::XIsland {
 impl<const LINK: bool, const GRID: bool, const PEER: bool>
     System<super::S32xProfile<LINK, GRID, PEER>>
 {
+    /// Live adapter windows including the vector overlay, RV and ROM bank.
+    #[must_use]
+    pub fn debug_symbol_byte(
+        &self,
+        master: u8,
+        address: u32,
+    ) -> Option<top_bus::observe::MdCartByte> {
+        use super::{
+            decode::MdSelect,
+            map::{CartridgeSlot, Select},
+        };
+        let m = self.machine();
+        let island = &m.slot.island;
+        if master >= 3 {
+            return island.debug_sh_symbol(&m.md, master, address);
+        }
+        m.md.debug_symbol_byte(
+            master,
+            address,
+            None,
+            Some((&m.slot.link.map, CartridgeSlot::Inserted)),
+            |select, at| {
+                if select != MdSelect::X32(Select::Adapter) {
+                    return None;
+                }
+                island.debug_adapter_symbol(at)
+            },
+        )
+    }
+
     /// Physical bytes for the cartridge CDL dictionary and frozen images.
     #[must_use]
     pub fn debug_mars_store(&self, id: top_bus::observe::StoreId) -> Option<&[u8]> {

@@ -218,6 +218,20 @@ impl<'a> Stage<'a> {
         })
     }
 
+    // The owner released its edge recorder. Preserve all retained rows,
+    // fetch shadows, boundaries and losses while returning the row budget.
+    pub(crate) fn grow(&mut self, capacity: usize) {
+        let journal = &mut self.journal;
+        assert!((journal.capacity..=CAPACITY).contains(&capacity));
+        journal
+            .records
+            .reserve_exact(capacity - journal.records.len());
+        journal
+            .boundaries
+            .reserve_exact(capacity - journal.boundaries.len());
+        journal.capacity = capacity;
+    }
+
     pub(crate) fn clear(&mut self) {
         self.sources.fill(Shadow::default());
         self.journal.records.clear();

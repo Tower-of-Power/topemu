@@ -27,6 +27,7 @@ mod layout;
 mod lspc;
 mod mame;
 mod md;
+mod md_annotations;
 mod native;
 mod neo_annotations;
 mod neo_debug;

@@ -38,6 +38,7 @@ use crate::{
     server::{Output, Session},
 };
 
+mod neo;
 mod sega2asm;
 
 const MAX_IMAGES: usize = 64 * 1024 * 1024;
@@ -105,6 +106,8 @@ pub(crate) struct Frozen {
 #[derive(PartialEq)]
 struct Prefix {
     gen_profile: Option<bizhawk::Profile>,
+    neo: Option<neo::Capture>,
+    omitted_labels: u64,
     md: Option<sega2asm::Capture>,
     cut: Time,
     mapping: u64,
@@ -250,6 +253,8 @@ pub(crate) fn freeze(probe: &dyn Probe, symbols: &crate::symbols::Table) -> Resu
         analysis: None,
         data: Prefix {
             gen_profile: probe.md_ext().map(bizhawk::Profile::from_md),
+            neo: None,
+            omitted_labels: 0,
             md: md
                 .as_ref()
                 .map(|cut| sega2asm::capture(probe, cut.cut))
@@ -272,6 +277,7 @@ pub(crate) fn freeze(probe: &dyn Probe, symbols: &crate::symbols::Table) -> Resu
             unavailable_edges: md.as_ref().map_or(0, |cut| cut.unavailable),
         },
     };
+    frozen.data.neo = neo::capture(probe, &frozen.data)?;
     if let Some(log) = probe
         .neogeo_ext()
         .map(top_host_api::NeoGeoProbeExt::neogeo_edges)
@@ -583,23 +589,35 @@ impl Prefix {
                 }
             }
         }
-        let mut count = names
-            .keys()
-            .filter(|(store, generation, _)| self.overlays.contains_key(&(*store, *generation)))
-            .count();
+        // Reserve the existing bindings first. Replacing a flat name at
+        // the same offset does not consume another slot.
+        let mut remaining = MAX_RECORDS - self.images.iter().map(|i| i.labels.len()).sum::<usize>();
+        let mut omitted = 0;
+        names.retain(|&(store, generation, offset), _| {
+            if let Some(image) = self.image(store, generation) {
+                if image.labels.binary_search_by_key(&offset, |l| l.0).is_ok() {
+                    return true;
+                }
+            } else if !self.overlays.contains_key(&(store, generation)) {
+                return false;
+            }
+            if remaining == 0 {
+                omitted += 1;
+                return false;
+            }
+            remaining -= 1;
+            true
+        });
+        self.omitted_labels = omitted;
         for image in &mut self.images {
             let mut merged: BTreeMap<_, _> = image.labels.iter().cloned().collect();
             let key = |offset| (image.store, image.generation, offset);
             for (&(_, _, offset), (_, name)) in names.range(key(0)..=key(u64::MAX)) {
                 merged.insert(offset, name.clone());
             }
-            count += merged.len();
             image.labels = merged.into_iter().collect::<Vec<_>>().into();
         }
         self.qualified = names;
-        if count > MAX_RECORDS {
-            return Err(ToolError::new("Too many frozen physical labels."));
-        }
         Ok(())
     }
 
@@ -705,6 +723,9 @@ impl Prefix {
 
     fn pages(&self, losses: &mut Losses) -> Pages {
         let mut pages = Pages::new();
+        if self.omitted_labels != 0 {
+            losses.insert(("overflow", "label"), self.omitted_labels);
+        }
         if self.edge_evictions != 0 {
             losses.insert(("overflow", "xref"), self.edge_evictions);
         }
@@ -883,6 +904,10 @@ impl Prefix {
 }
 
 impl Frozen {
+    pub(super) fn omitted_labels(&self) -> u64 {
+        self.data.omitted_labels
+    }
+
     /// The legacy map has no M1 block or occurrence keys. Keep qualified
     /// starts in their own section, tied to the observed physical opcode.
     pub fn symbol_listing(&self) -> String {
@@ -1273,10 +1298,37 @@ fn select_layout_image<'a>(
     Ok((store, image))
 }
 
+fn export_scope(
+    session: &mut Session,
+    args: &Args,
+    filter: &mut Filter,
+    effective: &mut Value,
+) -> Result<Option<top_host_api::evidence::LocationScope>> {
+    if !args.has("scope") {
+        return Ok(None);
+    }
+    if !matches!(args.text("format"), Some("layout" | "vasm")) {
+        return Err(invalid_filter());
+    }
+    let scope = crate::symbols::checked_scope(session, args)?.scope;
+    if !session.probe(|probe| Ok(probe.md_ext().is_some()))?
+        || filter.store.is_some_and(|s| s != scope.plane().store)
+    {
+        return Err(invalid_filter());
+    }
+    filter.store = Some(scope.plane().store);
+    effective["store"] = scope.plane().store.0.into();
+    effective["scope"] = args.any("scope").cloned().unwrap_or_default();
+    effective["symbol_revision"] = session.symbols.revision.into();
+    Ok(Some(scope))
+}
+
 fn build_layout<'a>(
     prefix: &'a Prefix,
     projection: &Projection,
     filter: &Filter,
+    scope: Option<top_host_api::evidence::LocationScope>,
+    symbols: &top_probe::symbols::QualifiedSymbols,
 ) -> Result<(top_probe::layout::SourceLayout, &'a EvidenceImage)> {
     let (store, image) = select_layout_image(prefix, filter)?;
     let (store_id, generation, producer) = (store.id, image.generation, filter.producer);
@@ -1294,7 +1346,11 @@ fn build_layout<'a>(
             logical: at.logical,
             flags,
         });
-    Ok((layout::build(store, image, claims)?, image))
+    if scope.is_some_and(|s| producer != Some(s.plane().producer) || s.plane().store != store_id) {
+        return Err(invalid_filter());
+    }
+    let bindings = scope.map(|window| (window, symbols));
+    Ok((layout::build(store, image, claims, bindings)?, image))
 }
 
 fn analyzed_losses_json(losses: &BTreeMap<(LossReason, LossUnit), u64>) -> Vec<Value> {
@@ -1971,6 +2027,111 @@ fn analysis_summary_json(
     })
 }
 
+// A caller may supply a logical alias for a revision absent from the
+// capture. Only caller seeds in full images can establish a flat mapping.
+// Keep the gap containing each seed bounded by any known windows.
+fn add_seed_windows(prefix: &Prefix, seeds: &[Seed], windows: &mut Vec<MappingWindow>) {
+    if seeds.is_empty() {
+        return;
+    }
+    let mut known: BTreeMap<_, Vec<_>> = BTreeMap::new();
+    for w in windows.iter() {
+        if let Some(rev) = w.mapping_revision {
+            known.entry((w.producer, rev)).or_default().push(w);
+        }
+    }
+    let uncovered: Vec<_> = seeds
+        .iter()
+        .filter(|seed| {
+            seed.logical.is_some_and(|alias| {
+                known
+                    .get(&(seed.producer, alias.mapping_revision))
+                    .is_none_or(|group| !group.iter().any(|w| w.contains_logical(alias.index)))
+            })
+        })
+        .copied()
+        .collect();
+    let candidates: BTreeMap<_, _> = synthesize_flat_windows(prefix, &[], &uncovered, &[])
+        .into_iter()
+        .map(|w| ((w.producer, w.store, w.generation, w.mapping_revision), w))
+        .collect();
+    let mut extra = BTreeSet::new();
+    for seed in uncovered {
+        let Some(alias) = seed.logical else { continue };
+        let key = (
+            seed.producer,
+            seed.store,
+            seed.generation,
+            Some(alias.mapping_revision),
+        );
+        let Some(mut gap) = candidates.get(&key).copied() else {
+            continue;
+        };
+        if let Some(group) = known.get(&(seed.producer, alias.mapping_revision)) {
+            for w in group {
+                if w.logical_end <= alias.index {
+                    gap.logical_start = gap.logical_start.max(w.logical_end);
+                } else {
+                    gap.logical_end = gap.logical_end.min(w.logical_start);
+                }
+            }
+        }
+        gap.physical_start = seed.offset - (alias.index - gap.logical_start);
+        extra.insert(gap);
+    }
+    windows.extend(extra);
+}
+
+fn analyze_prefix(
+    prefix: &Prefix,
+    args: &Args,
+    filter: &Filter,
+    limits: AnalysisLimits,
+) -> Result<(AnalysisResult, Option<Value>)> {
+    let explicit_windows = parse_windows(args, prefix)?;
+    let mut seeds = parse_v2_seeds(args, prefix)?;
+    let observed_claims = prefix_observed_claims(prefix);
+    let seed_filter = (filter.producer.is_some()
+        || filter.store.is_some()
+        || filter.generation.is_some()
+        || filter.window.is_some())
+    .then_some(SeedFilter {
+        producer: filter.producer,
+        store: filter.store,
+        generation: filter.generation,
+        window: filter.window,
+    });
+    let (windows, roots) = if let Some(neo) = &prefix.neo {
+        let mut windows = explicit_windows;
+        let user_count = seeds.len();
+        let roots = neo.prepare(prefix, seed_filter, &mut windows, &mut seeds);
+        add_seed_windows(prefix, &seeds[..user_count], &mut windows);
+        (windows, roots)
+    } else {
+        (
+            synthesize_flat_windows(prefix, &observed_claims, &seeds, &explicit_windows),
+            Vec::new(),
+        )
+    };
+    let result = prefix.analyze(&AnalysisInput {
+        producers: &prefix.producers,
+        stores: &prefix.stores,
+        planes: &prefix.planes,
+        images: &prefix.images,
+        windows: &windows,
+        observed_claims: &observed_claims,
+        observed_edges: &prefix.edges,
+        seeds: &seeds,
+        seed_filter,
+        limits,
+    });
+    let board = prefix
+        .neo
+        .as_ref()
+        .map(|neo| neo.summary(prefix, &result, seed_filter, roots));
+    Ok((result, board))
+}
+
 pub(crate) fn analyze(session: &mut Session, args: &Args, running: bool) -> Result<Output> {
     if ["memory", "start", "end"].iter().any(|k| args.has(k)) {
         return Err(ToolError::new(
@@ -1995,7 +2156,7 @@ pub(crate) fn analyze(session: &mut Session, args: &Args, running: bool) -> Resu
         None
     };
 
-    let (serial, result, next_revision, snapshot_complete) = {
+    let (serial, result, next_revision, snapshot_complete, board) = {
         let frozen = pending
             .as_ref()
             .or_else(|| session.evidence.current())
@@ -2013,40 +2174,21 @@ pub(crate) fn analyze(session: &mut Session, args: &Args, running: bool) -> Resu
                 .checked_add(1)
                 .ok_or_else(|| ToolError::new("Analysis revisions exhausted."))?
         };
-        let explicit_windows = parse_windows(args, prefix)?;
-        let seeds = parse_v2_seeds(args, prefix)?;
-        let observed_claims = prefix_observed_claims(prefix);
-        let windows = synthesize_flat_windows(prefix, &observed_claims, &seeds, &explicit_windows);
-        let seed_filter = (filter.producer.is_some()
-            || filter.store.is_some()
-            || filter.generation.is_some()
-            || filter.window.is_some())
-        .then_some(SeedFilter {
-            producer: filter.producer,
-            store: filter.store,
-            generation: filter.generation,
-            window: filter.window,
-        });
-        let result = prefix.analyze(&AnalysisInput {
-            producers: &prefix.producers,
-            stores: &prefix.stores,
-            planes: &prefix.planes,
-            images: &prefix.images,
-            windows: &windows,
-            observed_claims: &observed_claims,
-            observed_edges: &prefix.edges,
-            seeds: &seeds,
-            seed_filter,
-            limits,
-        });
+        let (result, board) = analyze_prefix(prefix, args, &filter, limits)?;
         let projection = frozen.projection.get_or_init(|| Projection::new(prefix));
         check_access(&frozen.access)?;
         let serial = session.evidence.serial + u64::from(pending.is_some());
-        (serial, result, next_revision, projection.losses.is_empty())
+        (
+            serial,
+            result,
+            next_revision,
+            projection.losses.is_empty(),
+            board,
+        )
     };
 
     let id = format!("{}-cdl-{serial}", session.handle);
-    let summary = analysis_summary_json(
+    let mut summary = analysis_summary_json(
         &id,
         snapshot_complete,
         next_revision,
@@ -2055,6 +2197,9 @@ pub(crate) fn analyze(session: &mut Session, args: &Args, running: bool) -> Resu
         &result,
     );
 
+    if let Some(board) = board {
+        summary["neogeo"] = board;
+    }
     if let Some(mut new) = pending.take() {
         new.analysis = Some(AnalyzedGraph {
             revision: next_revision,
@@ -2167,6 +2312,18 @@ fn export_cut(
     Ok((fresh, native))
 }
 
+fn check_overlay_format(args: &Args, prefix: &Prefix, filter: &Filter) -> Result<()> {
+    if !matches!(args.text("format"), None | Some("json"))
+        && prefix
+            .overlays
+            .keys()
+            .any(|&(store, _)| filter.store.is_none_or(|s| s == store))
+    {
+        return Err(ToolError::new("Sparse NGCD overlays require JSON export."));
+    }
+    Ok(())
+}
+
 pub(crate) fn export(
     session: &mut Session,
     args: &Args,
@@ -2180,6 +2337,7 @@ pub(crate) fn export(
     let given = args.any("filter").unwrap_or(&empty);
     let mut filter = Filter::parse(given)?;
     let mut effective = given.clone();
+    let scope = export_scope(session, args, &mut filter, &mut effective)?;
     let (fresh, native) = export_cut(session, running && cursor.is_none(), gen_file)?;
     let unavailable = || ToolError::new("No frozen v2 evidence is available.");
     let (cache, tag) = if native {
@@ -2198,14 +2356,7 @@ pub(crate) fn export(
     check_access(&frozen.access)?;
     let prefix = &frozen.data;
     filter.bind_cpu(prefix, &session.cpus, args, &mut effective)?;
-    if !matches!(args.text("format"), None | Some("json"))
-        && prefix
-            .overlays
-            .keys()
-            .any(|&(store, _)| filter.store.is_none_or(|s| s == store))
-    {
-        return Err(ToolError::new("Sparse NGCD overlays require JSON export."));
-    }
+    check_overlay_format(args, prefix, &filter)?;
     let serial = cache.serial + u64::from(pending.is_some());
     let id = format!("{}-{tag}-{serial}", session.handle);
     let projection = frozen.projection.get_or_init(|| Projection::new(prefix));
@@ -2218,7 +2369,8 @@ pub(crate) fn export(
     } else if args.text("format") == Some("sega2asm") {
         sega2asm::export(frozen, projection, &filter, &snapshot, path.is_some())?
     } else if matches!(args.text("format"), Some("layout" | "vasm")) {
-        let (built, image) = build_layout(prefix, projection, &filter)?;
+        let (built, image) =
+            build_layout(prefix, projection, &filter, scope, &session.symbols.names)?;
         if args.text("format") == Some("vasm") {
             let dialect = layout::dialect(args.text("dialect"))?;
             let source = top_probe::vasm::Source::new(&built, &image.bytes, dialect)

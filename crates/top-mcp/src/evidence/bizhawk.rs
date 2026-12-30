@@ -43,6 +43,19 @@ const WORK: StoreId = StoreId(3);
 const ZRAM: StoreId = StoreId(4);
 const SAVE: StoreId = StoreId(8);
 
+const RAM_STORES: [StoreDescriptor; 2] = [
+    StoreDescriptor {
+        id: WORK,
+        name: "Work RAM",
+        byte_len: 65536,
+    },
+    StoreDescriptor {
+        id: ZRAM,
+        name: "Sound RAM",
+        byte_len: 8192,
+    },
+];
+
 #[derive(PartialEq)]
 pub(super) struct Profile {
     save: Option<MdSaveWindow>,
@@ -139,18 +152,7 @@ pub(super) fn native(probe: &dyn Probe) -> Result<Option<Frozen>> {
     };
     check_access(&cut.access)?;
     let mut stores = cut.cartridge.stores().to_vec();
-    stores.extend([
-        StoreDescriptor {
-            id: WORK,
-            name: "Work RAM",
-            byte_len: 65536,
-        },
-        StoreDescriptor {
-            id: ZRAM,
-            name: "Sound RAM",
-            byte_len: 8192,
-        },
-    ]);
+    stores.extend(RAM_STORES);
     stores.sort_by_key(|s| s.id);
     let mut producers = cut.cartridge.producers().to_vec();
     let mut planes = cut.cartridge.planes().to_vec();
@@ -206,6 +208,8 @@ pub(super) fn native(probe: &dyn Probe) -> Result<Option<Frozen>> {
         projection: OnceLock::new(),
         analysis: None,
         data: Prefix {
+            neo: None,
+            omitted_labels: 0,
             md: None,
             gen_profile: Some(Profile {
                 save: md.md_save_window(),
@@ -483,6 +487,8 @@ mod tests {
 
     fn prefix() -> Prefix {
         Prefix {
+            neo: None,
+            omitted_labels: 0,
             md: None,
             gen_profile: Some(Profile {
                 save: None,

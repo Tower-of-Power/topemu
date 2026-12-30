@@ -43,6 +43,7 @@ const FIELDS: &[Param] = &[
 #[derive(Clone, Default)]
 pub(crate) struct Table {
     pub names: QualifiedSymbols,
+    pub revision: u64,
     // A selector can change without moving a byte on a mirrored cartridge.
     pub windows: BTreeMap<LocationScope, InstructionMapping>,
 }
@@ -72,7 +73,7 @@ impl Claim {
             && self.first == scope.logical().start
             && self.span.store == scope.plane().store
             && self.span.start == scope.physical_start()
-            && self.span.end == self.span.start + (scope.logical().end - self.first)
+            && self.span.end == physical_end(scope)
             && self.occurrence == scope.occurrence()
     }
 }
@@ -160,17 +161,34 @@ pub(crate) fn checked_scope(session: &mut Session, args: &Args) -> Result<Bindin
         if selected.is_some() {
             return Err(ToolError::new("Generation selectors require Neo Geo CD."));
         }
+        if let Some(md) = probe.md_ext() {
+            let claim = request.ok_or_else(|| ToolError::new("Expected an MD mapping object."))?;
+            let pc = u32::try_from(claim.first).map_err(|_| ToolError::new("Invalid address."))?;
+            let scope = md.md_symbol_scope(cpu.source, pc)?;
+            if !claim.matches(scope)
+                || scope.cpu() != Some(cpu.source)
+                || scope.space() != cpu.space
+                || scope.logical().end - 1 > cpu.mask
+            {
+                return Err(ToolError::new(
+                    "The MD mapping is stale or belongs to another CPU.",
+                ));
+            }
+            if let Some(space) = mlb {
+                check_mapped_mlb(md, scope.plane().store, &space)?;
+            }
+            return Ok(Binding {
+                scope,
+                cpu: cpu.id,
+                mapping: None,
+            });
+        }
         let Claim {
             producer,
             first,
             span,
             occurrence,
         } = request.ok_or_else(|| ToolError::new("Expected a mapping object in scope."))?;
-        if let Some(md) = probe.md_ext() {
-            if let Some(space) = mlb {
-                top_probe::mlb::md::check(label_key(md, span.store)?, &space).map_err(ToolError)?;
-            }
-        }
         let evidence = probe
             .physical_evidence()
             .ok_or_else(|| ToolError::new("This debugger cannot guard a symbol mapping."))?;
@@ -199,6 +217,16 @@ pub(crate) fn checked_scope(session: &mut Session, args: &Args) -> Result<Bindin
 fn label_key(md: &dyn top_host_api::MdProbeExt, store: StoreId) -> Result<StoreId> {
     md.md_label_key(store)
         .ok_or_else(|| ToolError::new("Invalid physical store for this MD board."))
+}
+
+fn check_mapped_mlb(md: &dyn top_host_api::MdProbeExt, store: StoreId, space: &str) -> Result<()> {
+    // SSP1601 program windows have debugger IDs distinct from physical label IDs.
+    let key = match store {
+        top_probe::md::SVP_IRAM => top_probe::mlb::md::IRAM,
+        top_probe::md::SVP_IROM => top_probe::mlb::md::IROM,
+        _ => label_key(md, store)?,
+    };
+    top_probe::mlb::md::check(key, space).map_err(ToolError)
 }
 
 /// A store alone is a physical annotation, never authority to name a CPU
@@ -246,6 +274,58 @@ fn physical_mlb(session: &mut Session, args: &Args, input: Option<&str>) -> Resu
         json!({"format":"mlb","text":text,"rows":rows,"omitted":0,"scope":scope})
     };
     Ok(Some(result.into()))
+}
+
+fn physical_end(scope: LocationScope) -> u64 {
+    let range = scope.logical();
+    scope.physical_start() + (range.end - range.start) * u64::from(scope.unit().get())
+}
+
+pub(crate) fn discover(server: &mut Server, args: &Args) -> Result<Output> {
+    let session = server.session()?;
+    let want = args.text("cpu").map(str::to_owned);
+    let address = args
+        .address("address")
+        .ok_or_else(|| ToolError::new("Missing address."))?;
+    let annotations = args.flag("md_annotations", false);
+    let (cpu, pc, scope, flat, builtin) = session.probe(move |probe| {
+        let cpu = catalog::find_cpu(probe, want.as_deref())?;
+        let pc = u32::try_from(catalog::resolve(probe, cpu.space, &address)?)
+            .map_err(|_| ToolError::new("Invalid address."))?;
+        let md = probe
+            .md_ext()
+            .ok_or_else(|| ToolError::new("Expected an MD session."))?;
+        let scope = md.md_symbol_scope(cpu.source, pc)?;
+        let builtin = if annotations {
+            crate::md_annotations::board(probe)?
+                .name(crate::md_annotations::processor(cpu.source)?, pc)
+        } else {
+            None
+        };
+        let flat = probe
+            .symbol_at(cpu.source, pc, None)
+            .and_then(|(name, off)| (off == 0).then_some(name));
+        Ok((cpu.id, pc, scope, flat, builtin))
+    })?;
+    let mut result = json!({"cpu":cpu, "unit":scope.unit().get(),"scope":{
+        "producer":scope.plane().producer.0, "store":scope.plane().store.0,
+        "logical_start":scope.logical().start,"physical_start":scope.physical_start(),
+        "physical_end":physical_end(scope),"segment":scope.occurrence().segment.0,
+        "ordinal":scope.occurrence().ordinal
+    }});
+    if annotations {
+        result["annotations"] = crate::md_annotations::annotations(
+            &session.symbols.names,
+            &[crate::md_annotations::Reference {
+                site: "memory",
+                address: pc,
+                scope: Some(scope),
+                flat,
+                builtin,
+            }],
+        );
+    }
+    Ok(result.into())
 }
 
 fn mlb_space(args: &Args) -> Result<&str> {
@@ -384,6 +464,7 @@ pub(crate) fn load(server: &mut Server, args: &Args) -> Result<Output> {
             }),
     }
     .map_err(ToolError)?;
+    table.revision = table.revision.wrapping_add(1);
     if let Some(window) = mapping {
         table.windows.insert(scope, window);
     }

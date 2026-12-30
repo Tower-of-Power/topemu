@@ -182,6 +182,39 @@ impl System<S32xCd> {
         self.machine().slot.island.debug_sh_registers()
     }
 
+    /// Physical lane in the joint CDL dictionary. Translate the adapter
+    /// only after the bus select has given disc boot its precedence.
+    #[must_use]
+    pub fn debug_symbol_byte(&self, master: u8, address: u32) -> Option<MdCartByte> {
+        use crate::x32::{decode::MdSelect, map::Select};
+        let m = self.machine();
+        let cd = &m.expansion.island;
+        let island = &m.slot.island;
+        if master == 7 {
+            return cd.debug_symbol_byte(&m.config.cd, true, address);
+        }
+        if master >= 3 {
+            return island
+                .debug_sh_symbol(&m.md, master, address)
+                .map(S32xCd::adapter_byte);
+        }
+        m.md.debug_symbol_byte(
+            master,
+            address,
+            Some(m.config.cd.boot()),
+            Some((&m.slot.link.map, m.config.slot)),
+            |select, at| match select {
+                MdSelect::CdBios | MdSelect::CdPort => {
+                    cd.debug_symbol_byte(&m.config.cd, false, at)
+                }
+                MdSelect::X32(Select::Adapter) => {
+                    island.debug_adapter_symbol(at).map(S32xCd::adapter_byte)
+                }
+                _ => None,
+            },
+        )
+    }
+
     /// Read mapped storage without asserting any device strobes.
     #[must_use]
     pub fn debug_cpu_byte(&self, master: u8, address: u32) -> Option<u8> {
