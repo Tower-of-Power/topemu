@@ -556,6 +556,11 @@ use alloc::borrow::Cow;
 
 mod board;
 mod dsp;
+
+/// Pure first-word decoder shared by the execution engine and static listings.
+pub mod isa {
+    pub use crate::dsp::{Alu, Destination, Mac, Modify, Op, Operand};
+}
 mod state;
 
 #[cfg(test)]
@@ -751,6 +756,77 @@ pub struct Svp<'a> {
     data: MemBlock,
     iram: MemBlock,
     dram: MemBlock,
+}
+
+/// Passive view of the actual stores and latches. Reading it cannot issue an
+/// EXT strobe, pop a stack frame or advance the DSP.
+pub struct Inspection<'a> {
+    pub registers: Scalars,
+    pub product: u32,
+    pub pipeline: &'static str,
+    pub opcode: u16,
+    /// PM0–4 and EXT5 descriptors as (21-bit word cursor, mode).
+    pub reads: [(u32, u16); 6],
+    pub writes: [(u32, u16); 6],
+    pub pmc_phase: &'static str,
+    pub pmc_address: u16,
+    pub pmc_mode: u16,
+    pub displacement: i16,
+    pub xst: u16,
+    pub status: u16,
+    pub halted: bool,
+    pub inputs: u8,
+    pub pending: u8,
+    pub data: &'a [u8],
+    pub iram: &'a [u8],
+    pub dram: &'a [u8],
+    pub irom: Option<&'a [u8]>,
+    pub cart: &'a [u8],
+}
+
+impl Svp<'_> {
+    #[must_use]
+    pub fn inspect(&self) -> Inspection<'_> {
+        use state::PmcPhase;
+        let s = &self.s;
+        Inspection {
+            registers: *s,
+            product: self.product(),
+            pipeline: match s.pipe.phase {
+                Phase::Reset => "reset",
+                Phase::Boundary => "boundary",
+                Phase::Opcode => "opcode",
+                Phase::Extension => "extension",
+                Phase::Speculate => "speculate",
+                Phase::ProgramData => "program_data",
+                Phase::Execute => "execute",
+                Phase::Write => "write",
+                Phase::Delay => "delay",
+            },
+            opcode: s.pipe.opcode,
+            reads: s.reads.map(|d| (d.cursor, d.mode)),
+            writes: s.writes.map(|d| (d.cursor, d.mode)),
+            pmc_phase: match s.pmc.phase {
+                PmcPhase::Address => "address",
+                PmcPhase::Mode => "mode",
+                PmcPhase::Armed => "armed",
+            },
+            pmc_address: s.pmc.address,
+            pmc_mode: s.pmc.mode,
+            displacement: s.pmc.displacement,
+            xst: s.xst,
+            status: s.status,
+            halted: s.halted,
+            inputs: s.inputs,
+            pending: s.pending,
+            data: self.data.bytes(),
+            iram: self.iram.bytes(),
+            dram: self.dram.bytes(),
+            irom: self.irom.as_deref().map(<[_; IROM_BYTES]>::as_slice),
+            // The external ROM window is one megaword, even on larger images.
+            cart: &self.rom[..self.rom.len().min(0x20_0000)],
+        }
+    }
 }
 
 impl<'a> Svp<'a> {

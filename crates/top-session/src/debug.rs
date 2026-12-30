@@ -42,6 +42,7 @@ mod lynx_guest;
 pub(crate) mod lynx_memory;
 pub(crate) mod lynx_mikey;
 mod lynx_scb;
+mod md_dma;
 pub(crate) mod md_evidence;
 pub(crate) mod memory_search;
 pub(crate) mod mutation;
@@ -234,6 +235,7 @@ pub(crate) struct DebugState {
     cdl_epoch: u64,
     dma_fifo: Option<dma_fifo::DmaFifoLog>,
     dma_fifo_epoch: u64,
+    dma_segment: u64,
     bus_irq: Option<bus_irq::BusIrqLog>,
     bus_irq_epoch: u64,
     vdp_raster: Option<vdp_raster::Log>,
@@ -275,6 +277,7 @@ impl Default for DebugState {
             cdl_epoch: 0,
             dma_fifo: None,
             dma_fifo_epoch: 0,
+            dma_segment: 0,
             bus_irq: None,
             bus_irq_epoch: 0,
             vdp_raster: None,
@@ -347,6 +350,9 @@ impl DebugState {
             log.sync(system.cut(), system.debug_epoch());
         }
         let gap = self.observed_until != Some(system.cut());
+        if let Some(log) = &mut self.dma_fifo {
+            log.track_writers = self.writers.is_some();
+        }
         if let Some(log) = &mut self.dma_fifo
             && (gap || log.needs_sync())
         {
@@ -493,6 +499,7 @@ impl DebugState {
         self.memory_search = None;
     }
     pub(crate) fn invalidate_cart_history(&mut self) {
+        self.reset_dma_history();
         if let Some(log) = &mut self.cdl {
             log.discontinuity_physical();
         }
@@ -502,6 +509,7 @@ impl DebugState {
     }
 
     pub(crate) fn loaded(&mut self) {
+        self.reset_dma_history();
         self.clear_memory_search();
         if let Some(console) = &mut self.console {
             console.new_history();
@@ -2196,7 +2204,56 @@ impl top_host_api::evidence::PhysicalEvidence for DebugSession {
     }
 }
 
+pub(crate) fn svp_view(
+    cut: Time,
+    chip: Option<top_core::SvpInspection<'_>>,
+) -> Result<top_host_api::MdSvp<'_>, DebugError> {
+    let chip = chip.ok_or(DebugError::Unsupported)?;
+    let s = chip.registers;
+    Ok(top_host_api::MdSvp {
+        cut,
+        registers: top_host_api::MdSvpRegisters {
+            pc: s.pc,
+            x: s.x,
+            y: s.y,
+            a: s.a,
+            p: chip.product,
+            st: s.st,
+            pointers: s.pointers,
+            stack: s.stack,
+            depth: s.depth,
+            pipeline: chip.pipeline,
+            opcode: chip.opcode,
+            reads: chip.reads,
+            writes: chip.writes,
+            pmc_phase: chip.pmc_phase,
+            pmc_address: chip.pmc_address,
+            pmc_mode: chip.pmc_mode,
+            displacement: chip.displacement,
+            xst: chip.xst,
+            status: chip.status,
+            halted: chip.halted,
+            inputs: chip.inputs,
+            pending: chip.pending,
+        },
+        data: chip.data,
+        iram: chip.iram,
+        dram: chip.dram,
+        irom: chip.irom,
+        cart: chip.cart,
+    })
+}
+
 impl top_host_api::MdProbeExt for DebugSession {
+    fn md_dma_provenance(&self) -> Result<top_host_api::MdDmaProvenance, DebugError> {
+        self.dma_history()
+    }
+
+    fn md_svp(&self) -> Result<top_host_api::MdSvp<'_>, DebugError> {
+        self.admit_debug()?;
+        svp_view(self.cut(), self.system.debug_svp())
+    }
+
     fn md_sound_ram(&self) -> Result<(Time, &[u8]), DebugError> {
         self.admit_debug()?;
         Ok((self.cut(), self.physical_storage(Z80_RAM)?))
@@ -2226,6 +2283,16 @@ impl top_host_api::MdProbeExt for DebugSession {
 }
 
 impl Probe for DebugSession {
+    fn transfer_provenance(&self) -> Option<&dyn top_host_api::provenance::TransferProvenance> {
+        (!self.is_pbc()).then_some(self)
+    }
+
+    fn transfer_provenance_mut(
+        &mut self,
+    ) -> Option<&mut dyn top_host_api::provenance::TransferProvenance> {
+        (!self.is_pbc()).then_some(self)
+    }
+
     fn physical_evidence(&self) -> Option<&dyn top_host_api::evidence::PhysicalEvidence> {
         (!self.is_pbc()).then_some(self)
     }
@@ -2684,7 +2751,7 @@ impl Probe for DebugSession {
                 .debug
                 .dma_fifo
                 .as_ref()
-                .is_none_or(|log| !log.view_enabled())
+                .is_none_or(|log| !log.view_enabled() && log.provenance.is_none())
             {
                 self.staging.debug.dma_fifo = None;
             }
@@ -2723,7 +2790,7 @@ impl Probe for DebugSession {
             debug.dma_fifo_epoch = debug.dma_fifo_epoch.wrapping_add(1);
             log.set_view_enabled(false);
             log.clear(debug.dma_fifo_epoch);
-            if debug.writers.is_none() {
+            if debug.writers.is_none() && log.provenance.is_none() {
                 debug.dma_fifo = None;
             }
         }

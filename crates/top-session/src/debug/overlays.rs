@@ -87,8 +87,8 @@ struct StagedExtent {
 pub struct OverlayHistory<'a> {
     producers: &'a [ProducerDescriptor],
     stores: Cow<'a, [StoreDescriptor]>,
-    planes: &'a [EvidencePlane],
-    writable: &'a [StoreId],
+    planes: Cow<'a, [EvidencePlane]>,
+    writable: Cow<'a, [StoreId]>,
     segment: ContinuitySegment,
     ordinal: u64,
     lost: bool,
@@ -137,7 +137,8 @@ impl<'a> OverlayHistory<'a> {
     /// Worst case including both Arc counters, every reference charged as a
     /// separate allocation, pass storage, two rollback marks and hash state.
     pub const MAX_PAYLOAD_BYTES: usize = size_of::<Self>()
-        + MAX_STORES * size_of::<StoreDescriptor>()
+        + MAX_STORES * (size_of::<StoreDescriptor>() + size_of::<StoreId>())
+        + top_host_api::evidence::MAX_PLANES * size_of::<EvidencePlane>()
         + LIVE * size_of::<LivePage>()
         + FROZEN * size_of::<FrozenPage>()
         + (LIVE + FROZEN) * (PAGE + 2 * size_of::<usize>())
@@ -155,8 +156,8 @@ impl<'a> OverlayHistory<'a> {
         segment: ContinuitySegment,
         producers: &'a [ProducerDescriptor],
         stores: Cow<'a, [StoreDescriptor]>,
-        planes: &'a [EvidencePlane],
-        writable: &'a [StoreId],
+        planes: Cow<'a, [EvidencePlane]>,
+        writable: Cow<'a, [StoreId]>,
     ) -> Self {
         Self {
             producers,
@@ -353,7 +354,7 @@ impl OverlayPass<'_, '_> {
         EvidenceView::new(
             h.producers,
             &h.stores,
-            h.planes,
+            &h.planes,
             core::slice::from_ref(row),
             0,
         )?;

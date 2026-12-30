@@ -26,7 +26,25 @@ struct DriverOpener;
 impl Opener for DriverOpener {
     fn open(&mut self, request: &LoadRequest) -> Result<Box<dyn Machine>> {
         let mut rom = fixture::header();
-        if request.path == std::path::Path::new("table") {
+        let svp = matches!(
+            request.path.to_str(),
+            Some("svp" | "svp-irom" | "svp-locked")
+        );
+        if svp {
+            fixture::emit(&mut rom, &[0x60fe]);
+            rom.resize(0x800, 0);
+            rom[0x1c8..0x1ca].copy_from_slice(b"SV");
+            rom[0x1ce..0x1d0].copy_from_slice(&0x0400_u16.to_be_bytes());
+            fixture::emit(&mut rom, &[0x0810, 0x4321, 0x4c00, 0x0402, 0x0810]);
+        } else if request.path == std::path::Path::new("dma") {
+            for word in [
+                0x8154, 0x8f02, 0x9304, 0x9400, 0x9500, 0x9602, 0x9700, 0x4100, 0x0080,
+            ] {
+                fixture::write(&mut rom, 0xc0_0004, word, true);
+            }
+            fixture::emit(&mut rom, &[0x60fe]);
+            rom.resize(0x408, 0xaa);
+        } else if request.path == std::path::Path::new("table") {
             // MOVE.W $00923A,D0 / delay into the next field / MOVE.B $009245,D0
             fixture::emit(
                 &mut rom,
@@ -46,8 +64,27 @@ impl Opener for DriverOpener {
             fixture::write(&mut rom, 0xa0_0000, 0x76, false);
             fixture::emit(&mut rom, &[0x60fe]);
         }
-        let mut session = NativeSession::new(fixture::machine(Board::EARLY_NTSC, &rom, 1));
-        if request.path == std::path::Path::new("integrity") {
+        let mut session = if svp {
+            let mut irom = [0; 2048];
+            irom[..2].copy_from_slice(&0x0065_u16.to_be_bytes());
+            let firmware = if request.path == std::path::Path::new("svp") {
+                &[][..]
+            } else {
+                &irom[..]
+            };
+            top_session::MdSettings::default()
+                .load(
+                    &rom,
+                    top_core::cartridge::Format::Auto,
+                    Box::default(),
+                    firmware,
+                    std::num::NonZeroU64::MIN,
+                )
+                .unwrap()
+        } else {
+            NativeSession::new(fixture::machine(Board::EARLY_NTSC, &rom, 1))
+        };
+        if matches!(request.path.to_str(), Some("integrity" | "svp-locked")) {
             session.set_integrity_mode(true)?;
             assert_eq!(session.md_sound_ram(), Err(DebugError::Refused));
         }
@@ -114,12 +151,15 @@ fn passive_dump(server: &mut Server, args: Value) -> Value {
     let machine = &mut server.session().unwrap().machine;
     assert_eq!(machine.cut(), cut);
     assert_eq!(result["cut"], json!({"domain":"Md", "edge":cut.edge}));
-    let after = machine.save_state().unwrap();
+    assert_state_unchanged(&before, &machine.save_state().unwrap());
+    result
+}
+
+fn assert_state_unchanged(before: &[u8], after: &[u8]) {
     assert_eq!(after.len(), before.len());
     // Report the first changed offset without printing the state in CI.
-    let changed = before.iter().zip(&after).position(|(a, b)| a != b);
+    let changed = before.iter().zip(after).position(|(a, b)| a != b);
     assert_eq!(changed, None);
-    result
 }
 
 #[test]
@@ -221,4 +261,180 @@ fn sound_driver_rejects_bad_ranges_entries_and_integrity_before_export() {
     assert!(call(&mut locked, TOOL, json!({"path":path})).is_err());
     let bytes = fs::read(path).unwrap();
     assert_eq!(bytes, b"unchanged");
+}
+
+#[test]
+fn dma_pages_are_passive_filtered_and_join_the_shared_ring() {
+    let mut server = open("dma");
+    let tool = "md.dma_provenance";
+    assert!(call(&mut server, tool, json!({})).is_err());
+    let control = "provenance.control";
+    call(
+        &mut server,
+        control,
+        json!({"action":"enable","capacity":8}),
+    )
+    .unwrap();
+    let empty = call(&mut server, tool, json!({})).unwrap();
+    assert_eq!(empty["records"], json!([]));
+    call(&mut server, "run.step_frames", json!({"frames":1})).unwrap();
+    let args = json!({"target":"vram","start":256,"end":260,"limit":2});
+    let first = call(&mut server, tool, args.clone()).unwrap();
+    assert_eq!(first, call(&mut server, tool, args.clone()).unwrap());
+    assert_eq!(first["page"]["returned"], 2);
+    let row = &first["records"][0];
+    assert_eq!(row["source"]["store"], 2);
+    assert_eq!(row["source"]["start"], "1024");
+    assert_eq!(row["destination"]["start"], "257");
+    assert_eq!(row["context"]["pc"], "320");
+    assert_eq!(row["dma"]["lane"], "high");
+    assert_eq!(row["dma"]["length_beats"], 4);
+    let mut next = args;
+    next["cursor"] = first["page"]["next"].clone();
+    assert!(next["cursor"].is_string());
+    let second = call(&mut server, tool, next.clone()).unwrap();
+    assert_eq!(second["page"]["returned"], 2);
+    assert_eq!(second["records"][0]["seq"], "2");
+    assert!(second["page"]["next"].is_null());
+    let no_match = call(&mut server, tool, json!({"target":"cram"})).unwrap();
+    assert_eq!(no_match["records"], json!([]));
+    let shared = call(&mut server, "provenance.query", json!({})).unwrap();
+    assert_eq!(shared["cut"], first["cut"]);
+    assert_eq!(shared["records"][0]["seq"], row["seq"]);
+    let chain = call(
+        &mut server,
+        "provenance.chain",
+        json!({"store":5,"start":"257","end":"258"}),
+    )
+    .unwrap();
+    assert_eq!(chain["hops"][0]["record"]["source"], row["source"]);
+    for bad in [
+        json!({"target":"rom"}),
+        json!({"start":2}),
+        json!({"end":2}),
+        json!({"start":2,"end":2}),
+        json!({"target":"vsram","start":0,"end":81}),
+        json!({"limit":0}),
+        json!({"limit":129}),
+        json!({"cursor":"1:02"}),
+        json!({"cursor":"bad"}),
+    ] {
+        assert!(call(&mut server, tool, bad).is_err());
+    }
+    call(&mut server, control, json!({"action":"clear"})).unwrap();
+    assert!(call(&mut server, tool, next).is_err());
+    assert_eq!(
+        call(&mut server, tool, json!({})).unwrap()["records"],
+        json!([])
+    );
+    call(&mut server, control, json!({"action":"disable"})).unwrap();
+    assert!(call(&mut server, tool, json!({})).is_err());
+    assert!(call(&mut open("integrity"), tool, json!({})).is_err());
+}
+
+#[test]
+fn svp_reads_and_listing_preserve_the_cut_and_file_image() {
+    let mut server = open("svp");
+    call(&mut server, "run.step_frames", json!({"frames":1})).unwrap();
+    let machine = &mut server.session().unwrap().machine;
+    let cut = machine.cut();
+    let before = machine.save_state().unwrap();
+    let state = call(&mut server, "md.svp_state", json!({})).unwrap();
+    assert_eq!(state["cut"], json!({"domain":"Md", "edge":cut.edge}));
+    assert_eq!(state["x"], 0x4321);
+    assert_eq!(state["reads"][4]["cursor"], 0xe8);
+    assert_eq!(state["store_bytes"]["irom"], Value::Null);
+    for (store, offset, expected) in [
+        ("cart", 0x800, "08104321"),
+        ("iram", 0x7f4, "0860fc04"),
+        ("dram", 0x1fffc, "00000000"),
+        ("data", 0x1fe, "00000000"),
+    ] {
+        let read = call(
+            &mut server,
+            "memory.svp_read",
+            json!({"store":store,"offset":offset,"length":4}),
+        )
+        .unwrap();
+        assert_eq!(read["hex"], expected);
+        assert_eq!(read["cut"], state["cut"]);
+    }
+    let listing = call(
+        &mut server,
+        "disasm.ssp1601",
+        json!({"address":"$0400", "count":3}),
+    )
+    .unwrap();
+    assert_eq!(listing["cut"], state["cut"]);
+    assert_eq!(listing["truncated"], true);
+    assert_eq!(
+        listing["rows"],
+        json!([
+            {"pc":1024,"hex":"08104321","instruction":"ldi x,#$4321","target":null},
+            {"pc":1026,"hex":"4c000402","instruction":"bra $0402","target":1026},
+        ])
+    );
+    assert_eq!(call(&mut server, "md.svp_state", json!({})).unwrap(), state);
+    let machine = &mut server.session().unwrap().machine;
+    assert_eq!(machine.cut(), cut);
+    assert_state_unchanged(&before, &machine.save_state().unwrap());
+}
+
+#[test]
+fn svp_reads_require_backing_and_valid_bounds() {
+    let mut server = open("svp");
+    for args in [
+        json!({"store":"irom"}),
+        json!({"store":"iram","offset":2047,"length":2}),
+        json!({"store":"pm0"}),
+        json!({"store":"cart","offset":u64::MAX}),
+        json!({"store":"dram","length":65537}),
+        json!({"store":"data","length":0}),
+    ] {
+        assert!(call(&mut server, "memory.svp_read", args).is_err());
+    }
+    for args in [
+        json!({"address":0xfc00}),
+        json!({"address":0x404}),
+        json!({"address":65536}),
+        json!({"count":4097}),
+        json!({"count":0}),
+    ] {
+        assert!(call(&mut server, "disasm.ssp1601", args).is_err());
+    }
+    let mut server = open("svp-irom");
+    let read = call(
+        &mut server,
+        "memory.svp_read",
+        json!({"store":"irom","length":2}),
+    )
+    .unwrap();
+    assert_eq!(read["hex"], "0065");
+    let listing = call(
+        &mut server,
+        "disasm.ssp1601",
+        json!({"address":0xfc00,"count":1}),
+    )
+    .unwrap();
+    assert_eq!(listing["rows"][0]["instruction"], "ret");
+    assert_eq!(listing["truncated"], false);
+    let listing = call(&mut server, "disasm.ssp1601", json!({"count":1})).unwrap();
+    assert_eq!(listing["rows"][0]["pc"], 0);
+}
+
+#[test]
+fn svp_tools_refuse_plain_and_integrity_locked_boards() {
+    for name in ["driver", "svp-locked"] {
+        let mut server = open(name);
+        for (tool, args) in [
+            ("md.svp_state", json!({})),
+            ("memory.svp_read", json!({"store":"iram"})),
+            ("disasm.ssp1601", json!({})),
+        ] {
+            let error = call(&mut server, tool, args).unwrap_err();
+            if name == "driver" {
+                assert!(error.contains("does not support"), "{error}");
+            }
+        }
+    }
 }

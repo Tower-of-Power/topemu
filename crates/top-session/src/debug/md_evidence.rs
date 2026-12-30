@@ -23,8 +23,8 @@ use top_host_api::{
 
 const MAIN: ProducerId = ProducerId(1);
 const SOUND: ProducerId = ProducerId(2);
-const PROGRAM: StoreId = StoreId(2);
-const SRAM: StoreId = StoreId(8);
+pub(super) const PROGRAM: StoreId = StoreId(2);
+pub(super) const SRAM: StoreId = StoreId(8);
 pub(crate) const CPUS: [ProducerDescriptor; 2] = [
     ProducerDescriptor {
         id: MAIN,

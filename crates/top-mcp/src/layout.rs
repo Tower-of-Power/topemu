@@ -15,6 +15,7 @@ use top_probe::{
         StoreIdentity, crc32_hex, sha256_hex,
     },
     symbols::Provenance,
+    vasm::{Dialect, Source},
 };
 
 use crate::{Result, ToolError, server::Output};
@@ -219,12 +220,62 @@ fn span_json(span: &PlacedSpan) -> Result<Value> {
         .map_err(|error| ToolError(format!("Could not encode layout span: {error}")))
 }
 
-fn cursor_offset(cursor: &Value) -> Result<usize> {
-    let raw = cursor["offset"]
+fn cursor_offset(cursor: &Value) -> Result<u64> {
+    cursor["offset"]
         .as_str()
         .and_then(|s| s.parse::<u64>().ok().filter(|n| n.to_string() == s))
-        .ok_or_else(|| ToolError::new("Stale or incompatible evidence cursor."))?;
-    usize::try_from(raw).map_err(|_| ToolError::new("Stale or incompatible evidence cursor."))
+        .ok_or_else(|| ToolError::new("Stale or incompatible evidence cursor."))
+}
+
+fn header(layout: &SourceLayout, snapshot: &Value, effective: &Value) -> Value {
+    let identity = layout.identity();
+    let digests = layout.digests();
+    json!({
+        "schema": SCHEMA,
+        "snapshot": snapshot,
+        "filter": effective,
+        "store": {
+            "id": identity.store.0,
+            "name": identity.name,
+            "generation": identity.generation.to_string(),
+            "byte_len": identity.byte_len.to_string(),
+        },
+        "digests": {
+            "sha256": sha256_hex(&digests.sha256),
+            "crc32": crc32_hex(digests.crc32),
+        },
+        "totals": totals_json(layout.totals()),
+        "page": {
+            "offset": "0",
+            "total": layout.spans().len().to_string(),
+        },
+        "losses": [],
+    })
+}
+
+fn make_cursor(page: &Value, offset: u64) -> Value {
+    let mut cursor = json!({
+        "snapshot": page["snapshot"]["id"],
+        "schema": page["schema"],
+        "filter": page["filter"],
+        "offset": offset.to_string(),
+    });
+    if let Some(dialect) = page.get("dialect") {
+        cursor["dialect"] = dialect.clone();
+    }
+    cursor
+}
+
+fn resume(page: &mut Value, cursor: Option<&Value>, total: u64) -> Result<u64> {
+    let mut offset = 0;
+    if let Some(given) = cursor {
+        offset = cursor_offset(given)?;
+        if *given != make_cursor(page, offset) || offset > total {
+            return Err(ToolError::new("Stale or incompatible evidence cursor."));
+        }
+    }
+    page["page"]["offset"] = offset.to_string().into();
+    Ok(offset)
 }
 
 /// Emit one bounded JSON page of a validated [`SourceLayout`].
@@ -240,46 +291,9 @@ pub(crate) fn export_page(
     limit: usize,
 ) -> Result<Output> {
     let spans = layout.spans();
-    let totals = totals_json(layout.totals());
-    let identity = layout.identity();
-    let digests = layout.digests();
-    let make_cursor = |page: &Value, offset: usize| {
-        json!({
-            "snapshot": page["snapshot"]["id"],
-            "schema": SCHEMA,
-            "filter": page["filter"],
-            "offset": offset.to_string(),
-        })
-    };
-    let mut page = json!({
-        "schema": SCHEMA,
-        "snapshot": snapshot,
-        "filter": effective,
-        "store": {
-            "id": identity.store.0,
-            "name": identity.name,
-            "generation": identity.generation.to_string(),
-            "byte_len": identity.byte_len.to_string(),
-        },
-        "digests": {
-            "sha256": sha256_hex(&digests.sha256),
-            "crc32": crc32_hex(digests.crc32),
-        },
-        "totals": totals.clone(),
-        "page": {
-            "offset": "0",
-            "total": spans.len().to_string(),
-        },
-        "losses": [],
-    });
-    let mut offset = 0;
-    if let Some(given) = cursor {
-        offset = cursor_offset(given)?;
-        if *given != make_cursor(&page, offset) || offset > spans.len() {
-            return Err(ToolError::new("Stale or incompatible evidence cursor."));
-        }
-    }
-    page["page"]["offset"] = offset.to_string().into();
+    let mut page = header(layout, snapshot, effective);
+    let offset = usize::try_from(resume(&mut page, cursor, spans.len() as u64)?)
+        .map_err(|_| ToolError::new("Stale or incompatible evidence cursor."))?;
     let mut size = page.to_string().len() + 64;
     if size > MAX_INLINE {
         return Err(ToolError::new("Layout header exceeds the response budget."));
@@ -293,16 +307,90 @@ pub(crate) fn export_page(
         }
         result.push(value);
     }
-    let mut meta = json!({"topemu/totals": totals});
+    let mut meta = json!({"topemu/totals": page["totals"]});
     let next = offset + result.len();
     if next < spans.len() {
         if result.is_empty() {
             return Err(ToolError::new("Layout span exceeds the response budget."));
         }
         page["page"]["next"] = next.to_string().into();
-        meta["topemu/cursor"] = make_cursor(&page, next);
+        meta["topemu/cursor"] = make_cursor(&page, next as u64);
     }
     page["spans"] = Value::Array(result);
+    Ok(Output {
+        value: page,
+        image: None,
+        meta: Some(meta),
+    })
+}
+
+pub(crate) fn dialect(name: Option<&str>) -> Result<Dialect> {
+    match name {
+        Some("vasmm68k_mot") => Ok(Dialect::M68kMot),
+        Some("vasmz80_std") => Ok(Dialect::Z80Std),
+        _ => Err(ToolError::new(
+            "vasm requires dialect vasmm68k_mot or vasmz80_std.",
+        )),
+    }
+}
+
+pub(crate) fn vasm_file(source: &Source<'_>) -> Result<Vec<u8>> {
+    let mut file = Vec::new();
+    for row in source.rows_from(0) {
+        if file.len() + row.source.len() > crate::evidence::MAX_FILE {
+            return Err(ToolError::new("vasm source exceeds the file budget."));
+        }
+        file.extend_from_slice(row.source.as_bytes());
+    }
+    Ok(file)
+}
+
+pub(crate) fn vasm_page(
+    source: &Source<'_>,
+    snapshot: &Value,
+    effective: &Value,
+    cursor: Option<&Value>,
+    limit: usize,
+) -> Result<Output> {
+    let layout = source.layout();
+    let mut page = header(layout, snapshot, effective);
+    page["schema"] = "topemu.vasm/1".into();
+    page["dialect"] = source.dialect().name().into();
+    let total = layout.identity().byte_len;
+    page["page"]["total"] = total.to_string().into();
+    let mut next = resume(&mut page, cursor, total)?;
+    let mut size = page.to_string().len() + 64;
+    if size > MAX_INLINE {
+        return Err(ToolError::new("vasm header exceeds the response budget."));
+    }
+    let mut text = String::new();
+    let mut losses = Vec::new();
+    for row in source.rows_from(next).take(limit) {
+        let loss = row.fallback.map(|reason| {
+            json!({
+                "span": row.span.to_string(), "start": row.start.to_string(),
+                "end": row.end.to_string(), "reason": reason.as_str(),
+            })
+        });
+        size += json!(row.source).to_string().len()
+            + loss.as_ref().map_or(0, |v| v.to_string().len() + 1);
+        if size > MAX_INLINE {
+            break;
+        }
+        losses.extend(loss);
+        text.push_str(&row.source);
+        next = row.end;
+    }
+    let mut meta = json!({"topemu/totals": page["totals"]});
+    if next < total {
+        if text.is_empty() {
+            return Err(ToolError::new("vasm row exceeds the response budget."));
+        }
+        page["page"]["next"] = next.to_string().into();
+        meta["topemu/cursor"] = make_cursor(&page, next);
+    }
+    page["source"] = text.into();
+    page["losses"] = losses.into();
     Ok(Output {
         value: page,
         image: None,

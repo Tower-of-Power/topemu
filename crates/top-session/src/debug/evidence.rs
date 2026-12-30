@@ -218,6 +218,30 @@ impl<'a> Stage<'a> {
         })
     }
 
+    pub(crate) fn clear(&mut self) {
+        self.sources.fill(Shadow::default());
+        self.journal.records.clear();
+        self.journal.boundaries.clear();
+        self.journal.dropped = 0;
+    }
+
+    // A runtime composition owns its dictionary in SparseCdl. The stage
+    // needs just the stable producer IDs for dispatch. Validate the rows
+    // against the complete dictionary on retention and publication.
+    pub(crate) fn staged(&self) -> &[EvidenceRecord] {
+        &self.journal.records
+    }
+
+    pub(crate) fn cdl_view<'b>(
+        &'b self,
+        cdl: &'b SparseCdl<'_>,
+    ) -> Result<EvidenceView<'b>, DebugError> {
+        cdl.view(
+            self.staged(),
+            self.journal.dropped.saturating_add(cdl.dropped()),
+        )
+    }
+
     /// Borrow the evidence at a retained cut.
     ///
     /// # Errors
@@ -239,6 +263,7 @@ impl<'a> Stage<'a> {
 }
 
 /// Checkpoint local to this stage and run.
+#[derive(Clone)]
 pub struct Mark {
     sources: Box<[Shadow]>,
     records: usize,
@@ -374,6 +399,16 @@ impl Source<'_> {
         }
     }
 
+    /// The ordinal still advances when the journal fills. An independent
+    /// writer ring can therefore retain a key after the cycle row was lost.
+    pub(crate) fn last_key(&self) -> Option<EvidenceKey> {
+        self.shadow.last
+    }
+
+    pub(crate) fn open_pc(&self) -> Option<u32> {
+        self.shadow.open.map(|open| open.pc)
+    }
+
     /// Stage a whole transfer at its effect, including data reads and writes.
     pub fn cycle(&mut self, at: Time, sample: Sample<'_>) {
         self.complete_through(at);
@@ -473,6 +508,41 @@ impl Source<'_> {
         }
     }
 
+    // Some boards apply the effect before the CPU takes the result on
+    // that same tick. The adapter verifies the transaction sequence and
+    // passes the provisional row index. No retained row can be amended.
+    pub(crate) fn decoded_z80(&mut self, at: Time, index: usize, address: u32, value: u8) {
+        let Some(row) = self.journal.records.get_mut(index) else {
+            return;
+        };
+        if row.part.event.at != at
+            || row.part.event.producer != self.producer
+            || row.logical != u64::from(address)
+            || row.data != u32::from(value)
+        {
+            return;
+        }
+        let EvidenceKind::Cycle {
+            kind, ref mut role, ..
+        } = row.kind
+        else {
+            return;
+        };
+        *role = match kind {
+            CycleKind::Fetch => CycleRole::Opcode,
+            CycleKind::Read => CycleRole::Operand,
+            _ => return,
+        };
+        self.consume(
+            at,
+            Some(Fetch {
+                first: index,
+                end: index + 1,
+            }),
+            &[value],
+        );
+    }
+
     fn consume(&mut self, at: Time, origin: Option<Fetch>, data: &[u8]) {
         let Some(mut open) = self.shadow.open else {
             return;
@@ -556,8 +626,8 @@ struct Page {
 pub struct SparseCdl<'a> {
     producers: &'a [ProducerDescriptor],
     stores: Cow<'a, [StoreDescriptor]>,
-    planes: &'a [EvidencePlane],
-    writable: &'a [StoreId],
+    planes: Cow<'a, [EvidencePlane]>,
+    writable: Cow<'a, [StoreId]>,
     pages: Vec<Page>,
     ram_code_writes: u64,
     dropped: u64,
@@ -598,7 +668,21 @@ impl<'a> SparseCdl<'a> {
         planes: &'a [EvidencePlane],
         writable: &'a [StoreId],
     ) -> Result<Self, DebugError> {
-        EvidenceView::new(producers, &stores, planes, &[], 0)?;
+        Self::with_dictionary(
+            producers,
+            stores,
+            Cow::Borrowed(planes),
+            Cow::Borrowed(writable),
+        )
+    }
+
+    pub(crate) fn with_dictionary(
+        producers: &'a [ProducerDescriptor],
+        stores: Cow<'a, [StoreDescriptor]>,
+        planes: Cow<'a, [EvidencePlane]>,
+        writable: Cow<'a, [StoreId]>,
+    ) -> Result<Self, DebugError> {
+        EvidenceView::new(producers, &stores, &planes, &[], 0)?;
         if writable.len() > stores.len()
             || !writable.is_sorted_by(|a, b| a < b)
             || writable
@@ -623,7 +707,7 @@ impl<'a> SparseCdl<'a> {
         records: &'b [EvidenceRecord],
         dropped: u64,
     ) -> Result<EvidenceView<'b>, DebugError> {
-        EvidenceView::new(self.producers, &self.stores, self.planes, records, dropped)
+        EvidenceView::new(self.producers, &self.stores, &self.planes, records, dropped)
     }
 
     /// Start an independent, opt-in RAM history using the same validated
@@ -637,8 +721,8 @@ impl<'a> SparseCdl<'a> {
             segment,
             self.producers,
             self.stores.clone(),
-            self.planes,
-            self.writable,
+            self.planes.clone(),
+            self.writable.clone(),
         )
     }
 

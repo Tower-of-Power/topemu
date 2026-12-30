@@ -159,3 +159,37 @@ fn build_rejects_mismatched_length_and_out_of_bounds_claims() {
     }];
     assert!(build(&ROM, &img, oob).is_err());
 }
+
+#[test]
+fn vasm_resume_within_a_large_span_respects_the_json_budget() {
+    use top_probe::vasm::{Dialect, Source};
+    let bytes = vec![0x80; 16 * 1024];
+    let img = image(&bytes, vec![]);
+    let store = StoreDescriptor {
+        byte_len: bytes.len() as u64,
+        ..ROM
+    };
+    let built = build(&store, &img, []).unwrap();
+    let source = Source::new(&built, &bytes, Dialect::Z80Std).unwrap();
+    let snapshot = json!({"id":"s-1", "metadata":"x".repeat(140_000)});
+    let filter = json!({"store":3});
+    let first = crate::layout::vasm_page(&source, &snapshot, &filter, None, 1024).unwrap();
+    assert!(first.value.to_string().len() <= 256 * 1024);
+    let meta = first.meta.unwrap();
+    let cursor = meta.get("topemu/cursor").unwrap();
+    assert_eq!(cursor["offset"], first.value["page"]["next"]);
+    let second = crate::layout::vasm_page(&source, &snapshot, &filter, Some(cursor), 1024).unwrap();
+    assert_eq!(second.value["page"]["offset"], cursor["offset"]);
+    assert!(second.value["page"].get("next").is_none());
+    let joined = [
+        first.value["source"].as_str().unwrap(),
+        second.value["source"].as_str().unwrap(),
+    ]
+    .concat();
+    assert_eq!(
+        joined.as_bytes(),
+        crate::layout::vasm_file(&source).unwrap()
+    );
+    assert!(crate::layout::vasm_page(&source, &snapshot, &json!({}), Some(cursor), 1024).is_err());
+    assert!(export_page(&built, &snapshot, &filter, Some(cursor), 1024).is_err());
+}

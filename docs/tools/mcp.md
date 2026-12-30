@@ -270,7 +270,7 @@ session.close      {"session":"ref"}
 | Processors | `cpu.list`, `cpu.registers`, `cpu.write_registers`, `cpu.read_memory`, `cpu.write_memory`, `cpu.disassemble` |
 | Memory | `mem.spaces`, `mem.read`, `mem.write`, `memory.list`, `memory.read`, `memory.write`, `memory.track_writers`, `memory.last_writer` |
 | Transfer provenance | `provenance.control`, `provenance.query`, `provenance.chain` |
-| Mega Drive family | `md.dump_z80_driver` |
+| Mega Drive family | `md.dump_z80_driver`, `md.dma_provenance`, `md.svp_state`, `memory.svp_read`, `disasm.ssp1601` |
 | Neo Geo debugger logs | `debug.events`, `debug.faults`, `debug.profile`, `debug.call_history` |
 | Neo Geo AES/MVS | `neogeo.banks`, `neogeo.system`, `neogeo.driver_fingerprint` |
 | Hosted libretro | `libretro.cores` |
@@ -815,6 +815,26 @@ same size. `Cart RAM` and `PVC RAM` expose the cartridge's battery and protectio
 RAM. Cartridge views follow the active MVS slot. Absent stores have size zero.
 Use byte offsets from zero through `size - 1` for nonempty views.
 
+### Mega Drive SVP
+
+These read-only calls return the accepted `cut` and require an attached SVP
+and debugger access. They never step the DSP or acknowledge a port.
+
+- `md.svp_state {}` returns raw registers, stack, pipeline phase, mailbox,
+  PMC and per-direction descriptors (PM0–4 then EXT5). PC and cursors count
+  words. PC can already point past a fetched opcode. `store_bytes` gives
+  physical sizes with `null` for absent IROM.
+- `memory.svp_read {"store":"cart","offset":"$800","length":4}` reads
+  big-endian bytes from `iram`, `irom`, `cart` (external ROM window), `data`
+  (RAM0 then RAM1) or shared `dram`. Byte offset defaults to 0 and length
+  to 16 (1–65536). The whole range must exist.
+- `disasm.ssp1601 {"address":"$0400","count":16}` lists from a 16-bit
+  **word** address (default PC), wrapping at $FFFF. Count defaults to 16
+  (1–4096). IRAM ends at $03FF, cart starts at byte $800, and IROM starts
+  at $FC00. Missing bytes stop the listing with `truncated` or refuse it
+  if no complete row exists. Boot substitutions never stand in for IROM.
+  Each row gives `pc`, `hex`, `instruction` and an optional static `target`.
+
 ### Mega Drive sound driver
 
 `md.dump_z80_driver` reads the physical 8 KiB Sound RAM on Mega Drive, Mega CD,
@@ -1029,6 +1049,52 @@ provenance.control {"action":"disable"}
   `provenance.chain` is true only when no eviction, drop or gap occurred and
   traversal did not stop at `depth_limit` or `truncated_by_loss`.
 
+### Mega Drive VDP DMA provenance
+
+On native Mega Drive, `md.dma_provenance` reads committed VDP DMA bytes
+in application order. Enable capture before the transfer. Reading a page
+does not change the cut, enable logging or consume the history.
+
+```text
+provenance.control {"action":"enable","capacity":256}
+run.step_frames    {"frames":1}
+md.dma_provenance  {"target":"vram","start":256,"end":512,"limit":32}
+provenance.chain   {"store":5,"start":"257","end":"258"}
+```
+
+- Optional `target` is `vram`, `cram` or `vsram`. Paired integer `start` and
+  `end` select physical destination bytes in [start, end). The exclusive
+  upper bound is 65536 for VRAM or all targets, 128 for CRAM and 80 for
+  VSRAM. Suppressed stores have no writer.
+- `limit` is 1–128 bytes (default 64). Pass the opaque `page.next` string as
+  `cursor` with the same filters until it is null. A missing, evicted or
+  unmatched continuation row or a changed segment invalidates the cursor.
+- Each `topemu.md.dma-provenance/1` row carries the same `segment`, `seq`,
+  commit `at`, physical ranges and `context` as `provenance.query`. CPU data
+  port writes share the ring so a VRAM copy can be traced through them.
+  For VRAM copies, `context.source_before_seq` gives the exclusive sequence
+  limit at the read slot. The chain excludes later writes to the source even
+  if they drained before the copy committed.
+  Only DMA rows appear here. Counters include all writers in this ring.
+  `context.pc` is the initiating instruction when observed. The destination
+  store IDs are 5 (VRAM), 6 (CRAM) and 7 (VSRAM). Source IDs include
+  2 (cartridge program), 3 (Work RAM), 5 (VRAM) and 8 (parallel SRAM).
+- `dma` names the operation (`bus`, `fill`, `copy`), target, command time
+  `started_at`, source and destination starts, increment, `length_beats`
+  (bus words or internal beats), zero-based `beat`, sampled `source_address`,
+  mapper `bank` when known, and `bus_time` of the bus sample or copy read.
+  Group bytes by segment and command time. Narrow VRAM commits high then
+  low in separate slots. Wide VRAM commits only low. A word commit has
+  `lanes:3` and two rows sharing the event key. Byte commits have `lanes:1`.
+  `lane` is `high`, `low` or `byte`. The CPU fill trigger remains a CPU
+  write. Generated fills have no memory source.
+- `rollover_64k` marks the beat advancing across a 64 KiB boundary.
+  Bus DMA carries across the first 64 KiB and wraps within its 128 KiB
+  bank on `rollover_128k`. Copy wraps a 16-bit byte address. Flags apply
+  to each fragment of that beat. Unproven backing, including the SVP DMA
+  latch, has no source span. Attaching mid-transfer cannot recover the
+  command or earlier FIFO receipts. Such commits increment `gaps`.
+
 ### Code and data log
 
 Run `cdl.start`, then `run.step_frames`, then `cdl.stop`. The result stays
@@ -1058,7 +1124,8 @@ Omit `version` or use `1` for the formats above. On a probe that supplies
 `version` to `2` on `cdl.get` or `cdl.export` for a
 [CDL page](cdl-v2.schema.json), or on `disasm.export` for a
 [graph page](disassembly-v2.schema.json). Unsupported probes return an
-error. V2 accepts JSON only. V1 memory, offset, length, gap and region
+error. V2 defaults to JSON. The optional `mesen`, `layout` and `vasm`
+exports are described below. V1 memory, offset, length, gap and region
 options do not apply. The v1 configured range has no effect on v2.
 
 A first request while logging freezes a view without stopping capture.
@@ -1090,7 +1157,7 @@ even on an empty page.
 
 The MCP result includes `_meta["topemu/totals"]` for the full selection.
 Each physical byte of an occurrence counts once, with code taking priority
-over data. `page.total` counts rows. While `page.next` is present, repeat
+over data. For JSON, `page.total` counts rows. While `page.next` is present, repeat
 the selection with `cursor` set to `_meta["topemu/cursor"]` from the last
 result. It carries the snapshot ID, schema, effective filter, next offset
 and graph revision when applicable. Pagination uses only frozen data.
@@ -1110,7 +1177,31 @@ To read `topemu.cdl/2` and `topemu.disassembly/2` files in Ghidra or IDA, see
 `entry_points`, without advancing machine time. Observed claims and observed
 control-flow edges are never overwritten or downgraded; explicit caller seeds
 carry `evidence: "user"`, and statically discovered instructions, data targets
-and xrefs carry `evidence: "static_reachable"` (never `hits`).
+and ordinary xrefs carry `evidence: "static_reachable"`. Only observed
+transitions can carry `hits`.
+
+On 68000, a mask or unsigned compare and bounds check can establish a
+finite index range. Analysis follows scaled executable stubs, signed word
+or long offsets loaded before an indexed jump, and long pointers loaded
+before an indirect jump or call. A bare indexed jump proves no pointer
+layout. Each recovered table entry is a `table` region. An exact callee
+sequence of `ADDQ.L #even,(SP)` followed by `RTS` identifies inline `data`
+and moves the call's fallthrough past it. These regions and their references
+carry `table_candidate`. Explicit and observed code claims survive conflicts.
+
+An immediate or LEA-derived long pointer stored in an object slot and
+reloaded for `JMP` or `JSR` yields a `pointer` xref from the installation
+and a `callback` xref from dispatch, both `callback_candidate`. Tracking
+stays within a contiguous path and mapping window. Unknown clobbers
+invalidate the match. The probe analyzer can also use retained transitions
+to corroborate separate paths or individual unbounded entries with observed
+reads. MCP's frozen cut supplies no transition log.
+
+The v2 analysis summary counts emitted `stats.table_entries`,
+`stats.inline_data_regions` and `stats.callback_dispatches`. Unresolved
+indexes and slots report `ambiguous` losses. Table expansion inspects at
+most 256 entries per dispatch and at most `max_xrefs` entries per analysis.
+Exhaustion reports an xref budget loss.
 
 Both versions enforce explicit caps and report truncation via `truncated`,
 `budget_exceeded` (`instructions`, `regions`, `xrefs`, `worklist`), `stats`,
@@ -1211,6 +1302,54 @@ layout always covers a full image. Inline responses paginate with `limit`
 (1–1024, default 256) and `cursor` within the 256 KiB budget; `path` writes the
 full canonical `topemu.layout/1` manifest (up to 64 MiB). When multiple frozen
 images exist, specify `filter.store` (and `filter.generation` if needed).
+
+##### Byte-exact vasm source (`topemu.vasm/1`)
+
+Use `disasm.export` with `version: 2`, `format: "vasm"` and one explicit
+`dialect`. The selection rules, store identity, digests and placement totals
+are the same as for `layout`. To get the matching manifest, export `layout`
+from the same frozen cut with the same filter and omit `dialect`.
+
+```json
+{"version":2,"format":"vasm","dialect":"vasmm68k_mot","filter":{"store":1},"path":"/tmp/main.s"}
+{"version":2,"format":"vasm","dialect":"vasmz80_std","filter":{"store":2},"limit":64,"path":"/tmp/sound.s"}
+```
+
+Assemble a complete source file with vasm (tested with 2.0f). Compare the
+binary length, SHA-256 and CRC-32 with the manifest for that store.
+
+```sh
+vasmm68k_mot -m68000 -Fbin -o /tmp/main.bin /tmp/main.s
+vasmz80_std -Fbin -o /tmp/sound.bin /tmp/sound.s
+```
+
+Both dialects start at physical byte zero. Listing comments use physical
+offsets as PCs with the decoder's address wrap. Labels have a unique
+address and alias prefix followed by up to 48 sanitized name characters.
+Only complete fixed opcodes are emitted as mnemonics (68000 `reset`, `nop`,
+`rte`, `rts`, `trapv`, `rtr`, and Z80 `nop`, `halt`, `ret`, `di`, `ei`).
+
+- `vasmm68k_mot` uses `org 0` and `dc.b`. The renderer also supports `dc.w`
+  and `dc.l` for intact, even-addressed big-endian typed data.
+- `vasmz80_std` uses `.org 0` and defines `db` as a macro over the standard
+  syntax module's `.byte`. This preserves every prefix and operand byte.
+
+Branches, immediates, displacements, aliases and other unverified encodings
+use literal bytes with the decoded text in a comment. Odd 68000 placements,
+interior annotations, incomplete instructions and shared or mismatched
+producers also force literal output. Each page reports these fallbacks and
+unclassified bytes in `losses` with a `reason`, manifest `span` index and
+physical `[start,end)` range. These notes describe lost instruction syntax.
+All original bytes, including padding, remain in the output.
+
+Concatenate `source` strings verbatim in cursor order. Only the first page
+includes the origin and any macro definitions. `limit` counts rows (one
+instruction or up to 16 literal bytes), with the same 1–1024 range, default
+256 and 256 KiB response budget as layout. For vasm, `page.offset`,
+`page.next` and `page.total` count **physical bytes**. Keep the dialect and
+filter unchanged when resuming. `path` writes the complete assembly source
+from byte zero even on a later page, up to 64 MiB. No assembler runs on
+the server. Keep source and binaries private like the original image.
 
 ## Scripts
 

@@ -38,11 +38,28 @@ pub struct NeoGeoLspcCounters {
 /// Debugger methods of the Neo Geo AES and MVS.
 pub trait NeoGeoProbeExt: Probe {
     /// Start a fresh bounded cycle history, or release it when disabled.
-    /// Read retained fragments with [`Probe::physical_evidence`].
+    /// Read retained fragments with [`Probe::physical_evidence`]. While
+    /// both captures are active, read returns the raw prefix (up to 8192
+    /// fragments) and freeze returns the separate CDL history. Enabling
+    /// CDL counts any displaced raw suffix as dropped.
     ///
     /// # Errors
     /// Refused under an integrity claim or for an invalid store dictionary.
     fn set_neogeo_cycle_capture(&mut self, enabled: bool) -> Result<(), DebugError>;
+
+    /// Read a physical CDL v2 plane or the union for one installed store.
+    /// The dictionary is available through [`Probe::physical_evidence`].
+    ///
+    /// # Errors
+    /// Refused under an integrity claim, unavailable while logging is off,
+    /// or invalid for an undeclared plane or out-of-range request.
+    fn neogeo_cdl_read(
+        &self,
+        store: crate::evidence::StoreId,
+        producer: Option<crate::evidence::ProducerId>,
+        offset: u64,
+        out: &mut [crate::CdlFlags],
+    ) -> Result<(), DebugError>;
 
     /// Mapping at attach or the most recent discontinuity.
     ///
