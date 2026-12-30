@@ -1678,18 +1678,37 @@ fn observed_ssf_targets_survive_remap_and_exclusive_replay() {
         start_edges(session);
         let mut pcm = new_sink();
         if stop {
-            let rule = session
-                .set_rule(Rule {
-                    source: M68K,
-                    selector: RuleSelector::Instruction { pc: 0x8_0000 },
-                })
-                .unwrap();
-            assert!(matches!(
-                run_retained_frame(session, &mut pcm),
-                RunOutcome::Stopped(_)
-            ));
-            assert!(edge_cut(session).edges.is_empty());
-            session.clear_rule(rule).unwrap();
+            let mut stop_at = |pc| {
+                let rule = session
+                    .set_rule(Rule {
+                        source: M68K,
+                        selector: RuleSelector::Instruction { pc },
+                    })
+                    .unwrap();
+                let RunOutcome::Stopped(stop) = run_retained_frame(session, &mut pcm) else {
+                    panic!("expected instruction stop at {pc:#x}");
+                };
+                session.clear_rule(rule).unwrap();
+                let cut = edge_cut(session);
+                assert_eq!(cut.cut, stop.cut);
+                (stop, cut.edges)
+            };
+            let (_, before_target) = stop_at(0x216);
+            assert!(before_target.is_empty());
+
+            // JSR's final prefetch commits on the target's start tick T.
+            // ADR-0013 §3 puts the exclusive cut at T+1, retaining that start.
+            let (stop, edges) = stop_at(0x8_0000);
+            let hit = &stop.stops[0];
+            assert!(!hit.pending);
+            assert_eq!(stop.cut.edge, hit.at.edge + 1);
+            let [call] = edges.as_slice() else {
+                panic!("expected only the first banked call, got {edges:?}");
+            };
+            assert_eq!(call.key.kind, EdgeKind::Call);
+            assert_eq!(call.key.origin.physical_offset(), 0x216);
+            assert_eq!(call.key.destination.physical_offset(), 0x10_0000);
+            assert_eq!((call.first, call.last, call.count), (hit.at, hit.at, 1));
         }
         assert_eq!(run_retained_frame(session, &mut pcm), RunOutcome::FrameDone);
         assert_eq!(audio.frames, pcm.frames);
