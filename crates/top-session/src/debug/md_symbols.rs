@@ -25,19 +25,16 @@ use alloc::{vec, vec::Vec};
 use core::num::NonZeroU8;
 use top_core::{
     S32xCd,
-    observe::{MdCartByte as Byte, mars, mcd},
+    observe::{MdCartByte as Byte, mars, mcd, svp},
 };
 use top_host_api::{
     DebugError, MD_SSP1601, MdProbeExt, MdSh2Map, MdSh2Window, SourceId,
     evidence::{
         ContinuitySegment, EvidencePlane, EvidenceView, LocationScope, OccurrenceId, PhysicalSpan,
-        ProducerDescriptor, ProducerId, ProducerKind, StoreDescriptor, StoreId,
+        ProducerDescriptor, ProducerKind, StoreDescriptor, StoreId,
     },
 };
 use top_probe::md::{Board, PORTS, Processor};
-
-const IRAM: StoreId = StoreId(65);
-const IROM: StoreId = StoreId(66);
 
 fn storage(lane: Byte) -> Option<(StoreId, u32)> {
     match lane {
@@ -65,7 +62,9 @@ fn descriptor(
         SUB_68K if board.cd => (SUB, Processor::Sub, 7, "m68000"),
         SH_MASTER if board.mars => (sh_producer(board.cd, 0), Processor::Master, 3, "sh2"),
         SH_SLAVE if board.mars => (sh_producer(board.cd, 1), Processor::Slave, 4, "sh2"),
-        _ if source == MD_SSP1601.source => (ProducerId(6), Processor::Svp, 6, "ssp1601"),
+        _ if source == MD_SSP1601.source => {
+            return Ok((super::svp::DSP, Processor::Svp, top_core::SSP1601_MASTER));
+        }
         _ => return Err(DebugError::InvalidTarget),
     };
     Ok((
@@ -74,11 +73,7 @@ fn descriptor(
             name: cpu.name,
             source: Some(source),
             space: cpu.space,
-            unit: if processor == Processor::Svp {
-                NonZeroU8::new(2).unwrap()
-            } else {
-                NonZeroU8::MIN
-            },
+            unit: NonZeroU8::MIN,
             kind: ProducerKind::Cpu { isa },
         },
         processor,
@@ -103,9 +98,9 @@ pub(crate) fn scope(
         if let Some(view) = &svp {
             view.program_word(u16::try_from(at).ok()?)?;
             return Some(match at {
-                0..=0x3ff => (IRAM, at * 2),
-                0x400..=0xfbff => (mars::PROGRAM, at * 2),
-                _ => (IROM, (at - 0xfc00) * 2),
+                0..=0x3ff => (svp::IRAM, at * 2),
+                0x400..=0xfbff => (svp::PROGRAM, at * 2),
+                _ => (svp::IROM, (at - 0xfc00) * 2),
             });
         }
         decode(master, at).and_then(storage).or_else(|| {

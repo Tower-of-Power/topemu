@@ -1265,3 +1265,260 @@ fn dma_reload_splits_edges_even_when_both_opcodes_are_identical() {
     split.clear_cdl().unwrap();
     assert!(split.neogeo_edges().unwrap().unwrap().edges.is_empty());
 }
+
+#[test]
+fn starting_provenance_during_edge_capture_qualifies_new_ram_targets() {
+    use top_host_api::{NeoGeoProbeExt, evidence::EdgeKind};
+    let mut session = indirect_dma_guest();
+    session.neogeo_start_edges(CdlConfig::default()).unwrap();
+    arm(&mut session);
+    assert_eq!(
+        debug_field(&mut session, &mut Audio::default()),
+        RunOutcome::FrameDone
+    );
+    let history = overlays(&session);
+    let edges = session.neogeo_edges().unwrap().unwrap().edges;
+    let jump = edges.iter().find(|e| e.key.kind == EdgeKind::Jump).unwrap();
+    let id = jump.key.origin.scope().occurrence();
+    assert_eq!(id.segment, history.segment);
+    assert!(history.images.iter().any(|i| i.generation.occurrence == id));
+    session.transfer_provenance_mut().unwrap().clear().unwrap();
+    assert_eq!(session.neogeo_edges().unwrap().unwrap().edges, edges);
+    let after = overlays(&session);
+    assert!(after.segment > history.segment);
+    assert_eq!(after.images, history.images);
+}
+
+#[test]
+fn cdl_and_provenance_have_independent_lifetimes() {
+    let mut session = video_guest();
+    session.set_last_writer_tracking(true).unwrap();
+    arm(&mut session);
+    let mut audio = Audio::default();
+    assert_eq!(debug_field(&mut session, &mut audio), RunOutcome::FrameDone);
+    let rows = provenance(&session).records().to_vec();
+    let video = video_history(&session);
+    assert!(!rows.is_empty());
+    session.set_cdl_logging(Some(CdlConfig::default())).unwrap();
+    assert_eq!(provenance(&session).records(), rows);
+    session.clear_cdl().unwrap();
+    assert_eq!(provenance(&session).records(), rows);
+    assert_eq!(video_history(&session), video);
+    assert_eq!(debug_field(&mut session, &mut audio), RunOutcome::FrameDone);
+    let freeze = |session: &NgcdSession| {
+        session
+            .physical_evidence()
+            .unwrap()
+            .freeze()
+            .unwrap()
+            .view
+            .records()
+            .to_vec()
+    };
+    let before = freeze(&session);
+    assert!(!before.is_empty());
+    session.transfer_provenance_mut().unwrap().clear().unwrap();
+    assert!(provenance(&session).records().is_empty());
+    assert_eq!(freeze(&session), before);
+    session
+        .transfer_provenance_mut()
+        .unwrap()
+        .set_config(None)
+        .unwrap();
+    assert_eq!(freeze(&session), before);
+    assert_eq!(video_history(&session).writes, video.writes);
+}
+
+fn pixel_guest() -> NgcdSession {
+    let mut code = DmaCode::default();
+    code.byte(0x119, 1);
+    // Write SCB1 through a program RAM subroutine. Its opcode has a
+    // different installation from the immediate and the return.
+    for (addr, word) in [
+        (0x400, 0x33fc),
+        (0x402, 0),
+        (0x404, 0x3c),
+        (0x406, 2),
+        (0x408, 0x4e75),
+    ] {
+        code.word(addr, word);
+    }
+    code.word(0x3c_0000, 0x40);
+    code.0.extend([0x4eb9, 0, 0x400]);
+    for (address, value) in [
+        (0x41, 0x0100),
+        (0x8001, 0x0fff),
+        (0x8201, 0xf801),
+        (0x8401, 0),
+        (0x7042, 0x2001),
+    ] {
+        code.word(0x3c_0000, address);
+        code.word(0x3c_0002, value);
+    }
+    // Pen 15 at X=0, pen 2 at X=16. The low lane of the narrow
+    // FIX aperture at $E00060 supplies tile 1 byte 16.
+    code.word(0xff_006c, 0xffff);
+    code.start(0xffcd, 0xe0_0040, 0, 2);
+    code.byte(0x105, 5);
+    code.word(0xff_006c, 2);
+    code.start(0xffcd, 0xe0_0060, 0, 1);
+    code.word(0xff_006c, 0x1234);
+    code.start(0xffcd, 0x40_003e, 0, 1);
+    code.word(0x40_0044, 0xabcd);
+    // MULU.W #$FFFF,D0 burns enough clocks for line zero to publish,
+    // leaving ample space in the evidence prefix for the replacements.
+    for _ in 0..600 {
+        code.0.extend([0xc0fc, 0xffff]);
+    }
+    code.byte(0x105, 0);
+    code.word(0xff_006c, 0xffff);
+    code.start(0xffcd, 0xe0_0040, 0, 2);
+    code.word(0x40_003e, 0x5678);
+    code.word(0x3c_0000, 0x40);
+    code.word(0x3c_0002, 0);
+    code.boot()
+}
+
+fn historical(session: &NgcdSession, x: usize) -> top_host_api::LspcHistory {
+    session.lspc_ext().unwrap().lspc_history(x, 0).unwrap()
+}
+
+#[test]
+fn clearing_cdl_preserves_preloaded_program_ram_for_later_pixel_writers() {
+    let mut session = pixel_guest();
+    arm(&mut session);
+    session.set_last_writer_tracking(true).unwrap();
+    session.set_cdl_logging(Some(CdlConfig::default())).unwrap();
+    // Stop after installing the subroutine, before the JSR fetches it.
+    let rule = session
+        .set_rule(access(
+            NEO_M68K,
+            NEO_M68K_SPACE,
+            0x3c_0000..=0x3c_0000,
+            AccessKind::Write,
+            3,
+            Some(0x40),
+        ))
+        .unwrap();
+    let mut audio = Audio::default();
+    let _ = stop_of(debug_field(&mut session, &mut audio));
+    let installed = provenance(&session).records()[0].destination;
+    assert_eq!(installed.span, span(2, 0x400, 2));
+    session.clear_cdl().unwrap();
+    session.transfer_provenance_mut().unwrap().clear().unwrap();
+    session.clear_rule(rule).unwrap();
+    assert_eq!(debug_field(&mut session, &mut audio), RunOutcome::FrameDone);
+    let pixel = historical(&session, 0).pixel.unwrap();
+    let writer = &pixel.vram[0].writers[0];
+    assert_eq!(writer.write.producer.unwrap().pc, 0x400);
+    let scope = writer.opcode.unwrap().scope;
+    assert_eq!(scope.logical(), 0x400..0x402);
+    assert_eq!(scope.occurrence(), installed.generation.unwrap());
+}
+
+#[test]
+fn published_pixels_keep_their_program_sprite_fix_and_palette_installations() {
+    use top_host_api::LspcLayer;
+    let mut direct = pixel_guest();
+    let mut split = pixel_guest();
+    for session in [&mut direct, &mut split] {
+        arm(session);
+        session.set_last_writer_tracking(true).unwrap();
+    }
+    let mut audio = Audio::default();
+    assert_eq!(debug_field(&mut direct, &mut audio), RunOutcome::FrameDone);
+    let first = historical(&direct, 0);
+    let pixel = first.pixel.as_ref().unwrap();
+    assert!(matches!(pixel.layer, LspcLayer::Sprite(_)));
+    assert!(pixel.preparation.unwrap().edge < pixel.published.edge);
+    assert_eq!((pixel.palette.index, pixel.palette.word), (31, 0x1234));
+    let scb = &pixel.vram[0].writers[0];
+    assert_eq!(scb.write.producer.unwrap().pc, 0x400);
+    let opcode = scb.opcode.unwrap().scope;
+    assert_eq!(opcode.plane().store, StoreId(2));
+    assert_eq!(
+        opcode.occurrence(),
+        provenance(&direct).records()[0]
+            .destination
+            .generation
+            .unwrap()
+    );
+    let receipt = first.cd.as_ref().unwrap();
+    assert_eq!(receipt.graphics.len(), 4);
+    let original = receipt.graphics[0].generation.unwrap();
+    for plane in &receipt.graphics {
+        assert_eq!(plane.store, StoreId(5));
+        assert_eq!(plane.generation, Some(original));
+        assert_eq!(plane.transfer.unwrap().kind, TransferKind::DmaFill);
+    }
+    let dma = receipt.palette[0].transfer.unwrap();
+    assert_eq!(dma.producer, ProducerId(2));
+    assert_eq!(dma.at, pixel.palette.writers[0].write.at);
+    assert_eq!(pixel.palette.writers[0].write.dma_beat, Some(0));
+    assert!(receipt.palette[0].generation.is_some());
+    let fix = historical(&direct, 16);
+    let map = fix.pixel.as_ref().unwrap();
+    assert!(matches!(map.layer, LspcLayer::Fix(..)));
+    assert_eq!(map.vram[0].index, 0x7042);
+    assert_eq!(map.palette.word, 0xabcd);
+    let byte = &fix.cd.as_ref().unwrap().graphics[0];
+    assert_eq!((byte.store, byte.offset), (StoreId(7), 48));
+    assert_eq!(byte.transfer.unwrap().kind, TransferKind::DmaFill);
+    assert!(byte.generation.is_some());
+
+    let rule = split
+        .set_rule(access(
+            NEO_M68K,
+            NEO_M68K_SPACE,
+            0x40_003e..=0x40_003e,
+            AccessKind::Write,
+            3,
+            Some(0x5678),
+        ))
+        .unwrap();
+    let mut resumed = Audio::default();
+    let _ = stop_of(debug_field(&mut split, &mut resumed));
+    assert_eq!(historical(&split, 0).pixel, first.pixel);
+    split.clear_rule(rule).unwrap();
+    assert_eq!(debug_field(&mut split, &mut resumed), RunOutcome::FrameDone);
+    assert_eq!(historical(&split, 0), first);
+    assert_eq!(historical(&split, 16), fix);
+    assert_eq!(audio, resumed);
+    assert_eq!(direct.digests(), split.digests());
+
+    assert_eq!(debug_field(&mut direct, &mut audio), RunOutcome::FrameDone);
+    let next = historical(&direct, 0);
+    assert_eq!(next.pixel.unwrap().palette.word, 0x5678);
+    assert!(next.cd.unwrap().graphics[0].generation.unwrap().ordinal > original.ordinal);
+}
+
+#[test]
+fn evicted_transfers_cannot_be_substituted_with_later_uploads() {
+    let mut session = pixel_guest();
+    session.set_last_writer_tracking(true).unwrap();
+    session
+        .transfer_provenance_mut()
+        .unwrap()
+        .set_config(Some(ProvenanceConfig { capacity: 2 }))
+        .unwrap();
+    assert_eq!(
+        debug_field(&mut session, &mut Audio::default()),
+        RunOutcome::FrameDone
+    );
+    let cd = historical(&session, 0).cd.unwrap();
+    assert!(cd.provenance.unwrap().evicted > 0);
+    let images = overlays(&session);
+    for lane in cd.graphics.iter().chain(&cd.palette) {
+        assert!(lane.transfer.is_none());
+        let first = images
+            .images
+            .iter()
+            .find(|image| {
+                image.span.store == lane.store
+                    && (image.span.start..image.span.end).contains(&lane.offset)
+            })
+            .unwrap();
+        assert!(first.active.is_empty());
+        assert_eq!(lane.generation, Some(first.generation.occurrence));
+    }
+}

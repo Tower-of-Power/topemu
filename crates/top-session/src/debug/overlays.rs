@@ -134,6 +134,9 @@ const _: () = assert!(
 );
 
 impl<'a> OverlayHistory<'a> {
+    pub(crate) const MAX_IMAGES: usize = IMAGES;
+    pub(crate) const MAX_RANGES: usize = RANGES;
+
     /// Worst case including both Arc counters, every reference charged as a
     /// separate allocation, pass storage, two rollback marks and hash state.
     pub const MAX_PAYLOAD_BYTES: usize = size_of::<Self>()
@@ -175,6 +178,16 @@ impl<'a> OverlayHistory<'a> {
         }
     }
 
+    // The transfer recorder may restart during uninterrupted observation.
+    // Keep ordinals monotonic and leave old bindings and frozen bytes intact.
+    pub(crate) fn advance_segment(&mut self, segment: ContinuitySegment) -> Result<(), DebugError> {
+        if segment <= self.segment {
+            return Err(DebugError::InvalidTarget);
+        }
+        self.segment = segment;
+        Ok(())
+    }
+
     // A one-number interchange selector must remain unambiguous across
     // segments in the same workspace. Never lower the allocation floor.
     pub(crate) fn advance_ordinal(&mut self, past: u64) {
@@ -186,10 +199,7 @@ impl<'a> OverlayHistory<'a> {
     /// # Errors
     /// The workspace must issue strictly increasing segments.
     pub fn reset(&mut self, segment: ContinuitySegment) -> Result<(), DebugError> {
-        if segment <= self.segment {
-            return Err(DebugError::InvalidTarget);
-        }
-        self.segment = segment;
+        self.advance_segment(segment)?;
         self.ordinal = 0;
         self.evicted = 0;
         self.lost = false;

@@ -8,6 +8,9 @@ pub use stage::Stage;
 pub trait Hooks: Copy {
     type Guard;
     const OBSERVED: bool = false;
+    fn wants_svp_words(self) -> bool {
+        false
+    }
     /// Only armed inspection can split an SVP clock into instruction probes.
     /// Play and profiling hooks erase the single-clock path.
     fn wants_svp_probes(self) -> bool {
