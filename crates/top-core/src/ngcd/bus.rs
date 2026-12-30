@@ -127,7 +127,10 @@ impl NgcdMachine {
                 return None;
             }
             debug_assert_eq!(record.timing().end, Some(at));
-            let receipt = if capture {
+            let receipt = if capture
+                && start.telemetry().is_some_and(|(target, _, _)| {
+                    exec.observe(|obs| obs.wants_ngcd_dma(target)) == Some(true)
+                }) {
                 start.receipt(&self.controls)
             } else {
                 None
@@ -145,6 +148,16 @@ impl NgcdMachine {
                 exec.event(MAIN, &event);
             }
         }
+        let vram = if capture
+            && master == MAIN
+            && req.kind.is_write()
+            && req.addr & 0xff_ffff == 0x3c_0002
+            && exec.observe(|obs| obs.wants_neo_writers()) == Some(true)
+        {
+            self.memory.video.vram_write_address()
+        } else {
+            None
+        };
         let clears_buffer = capture
             && master == MAIN
             && req.kind.is_write()
@@ -193,6 +206,12 @@ impl NgcdMachine {
         if capture && !(master == SOUND && matches!(req.kind, CycleKind::Fetch | CycleKind::Read)) {
             let time = exec.time(at);
             exec.observe(|obs| {
+                if let Some(address) = vram {
+                    let [lo, hi, ..] = data.to_le_bytes();
+                    let value =
+                        u16::from_be_bytes([if req.size == Size::Word { hi } else { lo }, lo]);
+                    obs.neo_vram_write(time, address, value);
+                }
                 if clears_buffer {
                     obs.ngcd_buffer(time, None);
                 }

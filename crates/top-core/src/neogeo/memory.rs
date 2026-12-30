@@ -943,6 +943,20 @@ impl NeoGeoMachine {
                 .observer()
                 .is_some_and(|o| o.wants_physical_evidence()))
         .then(|| Selection::new(self.controls.displays.active_slot()));
+        let vram = if selected.is_some()
+            && master == MAIN
+            && req.kind.is_write()
+            && req.addr & 15 == 2
+            && map::decode(req.addr & 0xff_ffff) == Region::Lspc
+            && exec
+                .policy_mut()
+                .observer()
+                .is_some_and(|o| o.wants_neo_writers())
+        {
+            self.memory.video.vram_write_address()
+        } else {
+            None
+        };
         let hooks = exec.policy().hooks();
         let (data, status) = if master == MAIN {
             let _scope = hooks.scope(match map::decode(req.addr) {
@@ -968,6 +982,11 @@ impl NeoGeoMachine {
             if req.kind == CycleKind::Fetch && observer.wants_physical_decode() {
                 observer.physical_fetch_window(fetch_window(&self.controls, &self.config, &req));
             }
+            if let Some(address) = vram {
+                let [lo, hi, ..] = data.to_le_bytes();
+                let value = u16::from_be_bytes([if req.size == Size::Word { hi } else { lo }, lo]);
+                observer.neo_vram_write(time, address, value);
+            }
             tap.emit(observer, &req, time, data, status);
             observer.physical_cycle_end(req.seq);
         }
@@ -988,6 +1007,19 @@ impl NeoGeoMachine {
                 status,
             },
         );
+        self.probe_after_effect(exec, master, &req, data, at);
+        Some(req)
+    }
+
+    #[inline]
+    fn probe_after_effect<X: Exec>(
+        &self,
+        exec: &mut Execution<'_, X>,
+        master: u8,
+        req: &CycleReq,
+        data: u32,
+        at: u64,
+    ) {
         if X::OBSERVED && exec.stopping() {
             let event = ProbeEvent::After {
                 master,
@@ -1014,7 +1046,6 @@ impl NeoGeoMachine {
             }
             exec.probe(&event);
         }
-        Some(req)
     }
 }
 

@@ -73,8 +73,8 @@
 //! byte runs, with its CPU, instruction PC, lanes, payload and effect edge in
 //! the board's clock domain. Only writes before the exclusive cut count. A query
 //! answers the newest covering write, or `UnknownBeforeCoverage` for the span
-//! the ring still covers. DMA, the upload window and device writes are not
-//! CPU writes and are not recorded; an edit through the debugger is not either.
+//! the ring still covers. An independent ring keeps the newest 8192 LSPC
+//! words, including palette DMA. Debugger edits do not count as bus writes.
 //! A write to the first 128 bytes is placed with the vector-overlay state at
 //! the end of the run that retained it.
 //!
@@ -172,6 +172,8 @@
 //! baselines and the identity witness see no debugger. An armed run uses the
 //! core's stoppable run (ADR-0013 §§2–3), which retains only the prefix up to
 //! the stop. Its PCM is published once, for that prefix.
+
+pub(crate) mod video;
 
 use crate::neogeo::{cdl, cycles::Cycles, mapping};
 use crate::ngcd::capture;
@@ -356,6 +358,8 @@ pub trait NeoBoard {
     const SPACES: &'static [(AddressSpace, &'static str)];
     /// Lowest address of each CPU's work RAM, for the memory view's first page.
     const RAM_START: [u32; 2];
+    /// Physical byte view of the video RAM.
+    const VRAM: AddressSpace;
     /// The physical blocks a freeze or a search may name (writable RAM).
     const FREEZABLE: &'static [AddressSpace];
     /// What the "Bus / IRQ" panel needs to know of this board: its name, its
@@ -493,6 +497,7 @@ struct WriteRecord {
 pub(crate) struct NeoMark {
     stack: <Mux as Rewind>::Mark,
     writes: usize,
+    video: Option<Box<video::Stage>>,
     bus: usize,
     pcs: [Option<u32>; 2],
     stage: StageMark,
@@ -533,6 +538,7 @@ pub(crate) struct NeoObserver {
     pcs: [Option<u32>; 2],
     writes: Vec<WriteRecord>,
     track: bool,
+    video: Option<Box<video::Stage>>,
     /// Whether the bus telemetry is on, and the facts of this pass.
     bus_on: bool,
     /// Whether the event viewer is on. Either panel keeps the pass's facts.
@@ -662,6 +668,30 @@ impl Observer for NeoObserver {
     const RULE_EVENTS: bool = true;
     const PHYSICAL_EVIDENCE: bool = true;
 
+    fn wants_neo_writers(&self) -> bool {
+        self.track
+    }
+
+    fn wants_ngcd_dma(&self, target: top_core::NeoDmaTarget) -> bool {
+        target == top_core::NeoDmaTarget::Palette
+            || self.ngcd.as_ref().is_some_and(capture::Capture::enabled)
+    }
+
+    fn neo_vram_write(&mut self, at: Time, address: u16, value: u16) {
+        let producer = self.video_pc();
+        if let Some(video) = &mut self.video {
+            video.pass.push(&top_host_api::NeoGeoVideoWrite {
+                at,
+                producer,
+                index: address,
+                bank: None,
+                value,
+                lanes: 3,
+                dma_beat: None,
+            });
+        }
+    }
+
     fn wants_physical_evidence(&self) -> bool {
         self.cycles.is_some() || self.wants_physical_decode()
     }
@@ -673,6 +703,12 @@ impl Observer for NeoObserver {
     }
 
     fn physical_cycle(&mut self, seq: u32, parts: &[top_core::observe::EvidenceRecord]) {
+        if let Some(video) = &mut self.video {
+            if let Some(row) = parts.first() {
+                video.cd_cycle(row);
+            }
+            self.palette_write(parts, 0);
+        }
         if let Some(capture) = &mut self.ngcd {
             capture.cycle(seq, parts);
         }
@@ -688,6 +724,9 @@ impl Observer for NeoObserver {
         if let Some(capture) = &mut self.ngcd {
             capture.sample(0, parts, sources, skipped, source_lost);
         }
+        if self.track {
+            self.palette_write(parts, skipped);
+        }
     }
 
     fn ngcd_buffer(&mut self, at: Time, sector: Option<(u16, Option<u32>)>) {
@@ -699,6 +738,9 @@ impl Observer for NeoObserver {
     fn record_evidence(&mut self, row: &top_core::observe::EvidenceRecord) {
         if let Some(cart) = &mut self.cart {
             cart.fragment(row);
+        }
+        if self.track {
+            self.palette_write(core::slice::from_ref(row), 0);
         }
         if let Some(cycles) = &mut self.cycles {
             let pc = self
@@ -734,10 +776,13 @@ impl Observer for NeoObserver {
     }
 
     fn wants_physical_decode(&self) -> bool {
-        self.cart.is_some() || self.decode_logging_enabled()
+        self.track || self.cart.is_some() || self.decode_logging_enabled()
     }
 
     fn physical_decode(&mut self, at: Time, event: top_core::observe::DecodeEvent) {
+        if let Some(cd) = self.video.as_mut().and_then(|video| video.cd.as_mut()) {
+            let _ = cd.decode(event);
+        }
         let decoded = self
             .cart
             .as_mut()
@@ -869,6 +914,9 @@ impl Observer for NeoObserver {
                     let profile = self.stage.cart_start(cpu, pc, at);
                     cart.shadow.start(master, pc, at, profile);
                 } else {
+                    if let Some(cd) = self.video.as_mut().and_then(|video| video.cd.as_mut()) {
+                        cd.start(master, pc, at, false);
+                    }
                     self.stage.insn(cpu, pc, at, None);
                 }
                 for (&rule_id, rule) in &self.rules {
@@ -963,6 +1011,9 @@ impl Observer for NeoObserver {
             ProbeEvent::Accept { master, kind, at } => {
                 if let Some(cart) = &mut self.cart {
                     cart.shadow.accept(master, kind);
+                }
+                if let Some(cd) = self.video.as_mut().and_then(|video| video.cd.as_mut()) {
+                    cd.accept(master, kind);
                 }
                 self.stage.accept(master, kind, at);
                 // An interrupt or reset entry stacks on behalf of no instruction.
@@ -1066,6 +1117,7 @@ impl Rewind for NeoObserver {
             stack: self.mux.mark(),
             cart: self.cart.as_ref().map(|cart| cart.shadow.clone()),
             writes: self.writes.len(),
+            video: self.video.clone(),
             bus: self.bus_events.len(),
             pcs: self.pcs,
             stage: self.stage.mark(),
@@ -1082,6 +1134,7 @@ impl Rewind for NeoObserver {
         self.rule_context = None;
         self.mux.rewind(&mark.stack);
         self.writes.truncate(mark.writes);
+        self.video.clone_from(&mark.video);
         self.bus_events.truncate(mark.bus);
         self.bus_pcs.truncate(mark.bus);
         if let (Some(cart), Some(shadow)) = (&mut self.cart, &mark.cart) {
@@ -1112,6 +1165,7 @@ struct Writers {
     /// The edge coverage starts at. `None` until the next observed run anchors it.
     from: Option<Time>,
     runs: VecDeque<WriterRun>,
+    video: video::Log,
 }
 
 /// Rules, step, history and mutation shared by every family board.
@@ -1185,7 +1239,9 @@ impl NeoDebugger {
     fn clear_live_cycles(&mut self) {
         if let Some(cart) = &mut self.exec.obs.cart {
             cart.invalidate();
-            self.exec.obs.pcs = [None; 2];
+        }
+        if let Some(video) = &mut self.exec.obs.video {
+            video.invalidate();
         }
         if let Some(cycles) = &mut self.exec.obs.cycles {
             cycles.clear();
@@ -1198,6 +1254,7 @@ impl NeoDebugger {
     /// A discontinuity also revokes readers of the previous capture.
     pub(crate) fn reset_cycles(&mut self) {
         self.clear_live_cycles();
+        self.exec.obs.pcs = [None; 2];
         self.cart_access = self.exec.obs.cart_cdl.is_some().then(|| Arc::new(()));
     }
 
@@ -1297,9 +1354,13 @@ impl NeoDebugger {
         self.observed_until = None;
         self.exec.obs.mux.reset_stack([None; 2]);
         self.exec.obs.writes.clear();
+        if let Some(video) = &mut self.exec.obs.video {
+            video.pass = video::Log::default();
+        }
         self.exec.obs.pcs = [None; 2];
         if let Some(writers) = &mut self.writers {
             writers.from = None;
+            writers.video = video::Log::default();
             writers.runs.clear();
         }
         self.mutations.mark_historical();
@@ -1341,6 +1402,7 @@ impl NeoDebugger {
         self.exec.obs.conditions.clear();
         self.exec.obs.source_pcs.clear();
         self.exec.obs.track = false;
+        self.exec.obs.video = None;
         self.writers = None;
         self.analysis.off();
         self.exec.obs.stage.cap = None;
@@ -1663,6 +1725,7 @@ impl NeoDebugger {
         {
             writers.runs.clear();
             writers.from = Some(cut);
+            writers.video.begin(cut);
         }
     }
 
@@ -1777,6 +1840,12 @@ impl NeoDebugger {
         if let Some(capture) = &mut self.exec.obs.ngcd {
             capture.finish(cut, retained);
         }
+        let video = self
+            .exec
+            .obs
+            .video
+            .as_mut()
+            .map(|stage| core::mem::take(&mut stage.pass));
         let pending = core::mem::take(&mut self.exec.obs.writes);
         let facts = core::mem::take(&mut self.exec.obs.bus_events);
         let pcs = core::mem::take(&mut self.exec.obs.bus_pcs);
@@ -1801,6 +1870,9 @@ impl NeoDebugger {
         let Some(writers) = &mut self.writers else {
             return;
         };
+        if let Some(pass) = video {
+            writers.video.retain(pass, cut);
+        }
         let time = board.bus_time();
         for write in pending.into_iter().filter(|write| write.at < cut.edge) {
             let width = usize::from(write.size).min(4);
@@ -1856,8 +1928,11 @@ impl NeoDebugger {
     }
 
     pub(crate) fn writer_pc(&self, write: AppliedWrite) -> Option<NeoGeoProducerPc> {
-        self.writers
-            .as_ref()?
+        let writers = self.writers.as_ref()?;
+        if let Some(pc) = writers.video.producer(write) {
+            return Some(pc);
+        }
+        writers
             .runs
             .iter()
             .rev()
@@ -1930,11 +2005,26 @@ impl NeoDebugger {
             return;
         }
         self.exec.obs.track = enabled;
+        self.exec.obs.video =
+            enabled.then(|| Box::new(video::Stage::new(self.exec.obs.ngcd.is_some())));
         self.exec.obs.writes.clear();
         self.writers = enabled.then(|| Writers {
             from: None,
             runs: VecDeque::new(),
+            video: video::Log::default(),
         });
+    }
+
+    pub(crate) fn lspc_writes(
+        &self,
+        query: &top_host_api::NeoGeoVideoQuery,
+        cut: Time,
+    ) -> Result<top_host_api::NeoGeoVideoPage, DebugError> {
+        self.writers
+            .as_ref()
+            .ok_or(DebugError::Unavailable)?
+            .video
+            .page(query, cut)
     }
 
     pub(crate) fn last_writer<B: NeoBoard>(
@@ -1946,6 +2036,9 @@ impl NeoDebugger {
     ) -> Result<LastWriter, DebugError> {
         let _ = board;
         let writers = self.writers.as_ref().ok_or(DebugError::Unavailable)?;
+        if space == B::VRAM || space == video::PALETTE {
+            return writers.video.last::<B>(space, offset, cut);
+        }
         let from = writers.from.ok_or(DebugError::Unavailable)?;
         let newest = writers.runs.iter().rev().find(|run| {
             run.space == space && run.offset <= offset && offset < run.offset + u64::from(run.len)
@@ -2126,7 +2219,12 @@ impl NeoDebugger {
             return false;
         }
         match kind {
-            EntryKind::Normal => self.clear_live_cycles(),
+            EntryKind::Normal => {
+                self.clear_live_cycles();
+                if matches!(origin, MutationOrigin::RegisterPoke) {
+                    self.exec.obs.pcs = [None; 2];
+                }
+            }
             EntryKind::Undo | EntryKind::Redo => self.reset_cycles(),
         }
         self.reset_ngcd_capture(cut);

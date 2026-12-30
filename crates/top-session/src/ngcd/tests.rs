@@ -732,7 +732,7 @@ fn debugger_breakpoints_and_steps_on_both_cpus_preserve_pcm_and_state() {
         .map(|cpu| (cpu.source, cpu.name))
         .collect();
     assert_eq!(names, [(NEO_M68K, "68000"), (NEO_Z80, "Z80")]);
-    assert_eq!(probe.address_spaces().len(), 11);
+    assert_eq!(probe.address_spaces().len(), 12);
     assert!(!probe.armed());
     assert_eq!(
         probe.set_rule(Rule {

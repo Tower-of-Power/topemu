@@ -67,6 +67,7 @@ struct Map {
 #[derive(Default)]
 pub(crate) struct Coverage {
     running: bool,
+    edges: bool,
     maps: Vec<Map>,
     /// The source or listing as of `cdl.stop`, or why there is none.
     source: Option<Result<Source>>,
@@ -302,16 +303,32 @@ impl Session {
 pub(crate) fn start(server: &mut Server, args: &Args) -> Result<Output> {
     let want = args.text("cpu").map(str::to_owned);
     let session = server.session()?;
+    let edges = args.flag("edges", false);
     if session.coverage.running && !args.flag("clear", false) {
+        if args.has("edges") && edges != session.coverage.edges {
+            return Err(ToolError::new(
+                "Use clear=true to change edge capture while logging.",
+            ));
+        }
         return Ok(json!({"running": true, "note": "Logging was already on."}).into());
     }
     session.probe(move |probe| {
         let cpus = trace::mask(probe, want.as_deref())?;
-        Ok(probe.set_cdl_logging(Some(CdlConfig { cpus }))?)
+        let config = CdlConfig { cpus };
+        if edges {
+            probe
+                .md_ext_mut()
+                .ok_or(DebugError::Unsupported)?
+                .md_start_edges(config)?;
+        } else {
+            probe.set_cdl_logging(Some(config))?;
+        }
+        Ok(())
     })?;
     session.evidence.clear();
     session.coverage = Coverage {
         running: true,
+        edges,
         range: session.coverage.range,
         ..Coverage::default()
     };
