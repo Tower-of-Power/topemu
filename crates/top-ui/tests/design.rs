@@ -7249,9 +7249,15 @@ struct Panel {
     devices: [(top_host_api::DevicePath, &'static top_host_api::DeviceKeys); 1],
     actions: Vec<top_ui::keypad::KeypadAction>,
     attached: Option<bool>,
+    picture: Option<top_ui::TextureHandle>,
+    picture_problem: Option<&'static str>,
+    card_area: Option<top_ui::keypad::CardArea>,
 }
 
 impl Panel {
+    /// The colour of the player's picture in [`Self::choose_picture`].
+    const CARD: [u8; 3] = [40, 60, 90];
+
     fn new(
         keys: &'static top_host_api::DeviceKeys,
         takes_pad: bool,
@@ -7266,6 +7272,9 @@ impl Panel {
             devices: [(top_host_api::DevicePath::port(0), keys)],
             attached: None,
             actions: Vec::new(),
+            picture: None,
+            picture_problem: None,
+            card_area: None,
         };
         panel.keypad.open(takes_pad);
         panel.pass([]);
@@ -7279,6 +7288,9 @@ impl Panel {
             devices,
             actions,
             attached,
+            picture,
+            picture_problem,
+            card_area,
         } = self;
         gallery.page(events, |ui| {
             actions.extend(keypad.show(
@@ -7287,15 +7299,30 @@ impl Panel {
                     devices,
                     labels: None,
                     key_names: &[],
-                    picture: None,
-                    picture_problem: None,
-                    card_area: None,
+                    picture: picture.as_ref(),
+                    picture_problem: *picture_problem,
+                    card_area: *card_area,
                     calibrate: false,
                     attached: *attached,
                     typing: None,
                 },
             ));
         })
+    }
+
+    /// Give the panel a picture of one colour, in the shape of a card.
+    fn choose_picture(&mut self) {
+        let Self {
+            gallery, picture, ..
+        } = self;
+        let [red, green, blue] = Self::CARD;
+        gallery.page([], |ui| {
+            *picture = Some(ui.ctx().load_texture(
+                "synthetic card",
+                egui::ColorImage::filled([200, 320], egui::Color32::from_rgb(red, green, blue)),
+                egui::TextureOptions::LINEAR,
+            ));
+        });
     }
 
     fn pointer(&mut self, at: egui::Pos2, pressed: bool) {
@@ -7659,6 +7686,101 @@ fn keys_on_the_picture_places_clickable_outlines_on_the_card() {
             },
         ]
     );
+}
+
+/// An Intellivision card slides over the keypad: the card shows through each of
+/// the twelve keys, a mouse still presses them, and the rest of the card
+/// presses nothing.
+#[test]
+fn an_intellivision_card_shows_through_twelve_keys_that_a_mouse_presses() {
+    let keys = &top_session::intv::KEYS;
+    let mut panel = Panel::new(keys, false, None);
+    panel.choose_picture();
+    panel.card_area = Some(top_ui::keypad::CardArea {
+        left: 100,
+        top: 250,
+        right: 100,
+        bottom: 50,
+    });
+    panel.pass([]);
+    panel.gallery.see();
+    let shown = panel.pass([]);
+    shown.dump("intellivision-keypad-card");
+    let on_screen = caps_on_screen(&shown, keys);
+    assert_eq!(
+        on_screen.iter().map(|(name, _)| name).collect::<Vec<_>>(),
+        caps(keys).map(|(_, _, mark, _)| mark).collect::<Vec<_>>()
+    );
+    let is_card = |at: egui::Pos2| {
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+        let [x, y] = [at.x, at.y].map(|points| (points * SCALE) as usize);
+        let start = (y * shown.size[0] as usize + x) * 4;
+        shown.pixels[start..start + 3]
+            .iter()
+            .zip(Panel::CARD)
+            .all(|(&seen, card)| seen.abs_diff(card) <= 2)
+    };
+    let margin = on_screen[0].1.center_top() - egui::vec2(0., 20.);
+    assert!(is_card(margin));
+    for (index, (name, rect)) in on_screen.iter().enumerate() {
+        assert!(is_card(rect.center()), "{name}");
+        for (other, next) in &on_screen[index + 1..] {
+            assert!(!rect.intersects(*next), "{name} {other}");
+        }
+    }
+    assert_eq!(panel.taken(), []);
+    for ((name, rect), (_, _, _, code)) in on_screen.iter().zip(caps(keys)) {
+        let at = rect.center();
+        panel.pass([UiEvent::PointerMoved([at.x * SCALE, at.y * SCALE])]);
+        panel.pointer(at, true);
+        assert_eq!(panel.taken(), [keys_held(&[code])], "{name}");
+        panel.pointer(at, false);
+        assert_eq!(panel.taken(), [keys_held(&[])], "{name}");
+    }
+    panel.pass([UiEvent::PointerMoved([margin.x * SCALE, margin.y * SCALE])]);
+    panel.pointer(margin, true);
+    panel.pointer(margin, false);
+    assert_eq!(panel.taken(), []);
+}
+
+/// A card that cannot be shown leaves the plain Intellivision keypad, says why,
+/// and can be removed, even when its insets are still in the settings.
+#[test]
+fn an_intellivision_card_that_cannot_be_shown_leaves_the_plain_keypad() {
+    use top_ui::keypad::{CardArea, KeypadAction};
+
+    const PROBLEM: &str = "The picture could not be read.";
+    let keys = &top_session::intv::KEYS;
+    let mut panel = Panel::new(keys, false, None);
+    let plain = panel.pass([]);
+    let sizes = |shown: &State| -> Vec<_> {
+        caps_on_screen(shown, keys)
+            .into_iter()
+            .map(|(name, rect)| (name, rect.size().round()))
+            .collect()
+    };
+    assert!(plain.find(Role::Button, "Remove picture").is_none());
+
+    panel.picture_problem = Some(PROBLEM);
+    panel.card_area = Some(CardArea::default());
+    panel.pass([]);
+    let shown = panel.pass([]);
+    assert_eq!(sizes(&shown), sizes(&plain));
+    shown.node(Role::Label, PROBLEM);
+    assert!(shown.find(Role::CheckBox, "Keys on the picture").is_none());
+    panel.pass([shown.click(Role::Button, "Enter")]);
+    assert_eq!(panel.taken(), [keys_held(&[11]), keys_held(&[])]);
+    let shown = panel.pass([]);
+    panel.pass([shown.click(Role::Button, "Remove picture")]);
+    assert_eq!(panel.taken(), [KeypadAction::RemovePicture]);
+
+    panel.picture_problem = None;
+    panel.card_area = None;
+    panel.pass([]);
+    let shown = panel.pass([]);
+    assert_eq!(sizes(&shown), sizes(&plain));
+    assert!(shown.find(Role::Label, PROBLEM).is_none());
+    assert!(shown.find(Role::Button, "Remove picture").is_none());
 }
 
 /// A device with declared keys on the Controls page draws a clickable key panel

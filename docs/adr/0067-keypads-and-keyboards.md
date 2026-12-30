@@ -577,8 +577,8 @@ The disc and the action buttons are ADR-0065. The conflicts between disc and key
 are in the port value (D11). Both controllers are wired to the console, so the
 numeric keypad plays the second by default (§4.3, Q2). Declared in
 `crates/top-session/src/intv/keys.rs`. How often the Executive reads the keypad is
-not measured, so tap 2 is a guess. The host's keys play both keypads; *still
-lacks:* the panel (step 4a) and the page (step 5).
+not measured, so tap 2 is a guess. The host's keys, the panel with the player's
+card (C3 to C5) and the page all serve both keypads.
 
 **N-Gage** (no crate for its keys yet)
 
