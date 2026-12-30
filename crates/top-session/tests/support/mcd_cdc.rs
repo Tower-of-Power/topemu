@@ -14,15 +14,20 @@
 #![allow(dead_code)] // Not every test uses everything.
 extern crate alloc;
 use self::alloc::{boxed::Box, vec, vec::Vec};
-use top_core::{CD_BIOS_LEN, CdBios, CdBiosStatus, CdMedia, CdModel, CdRegion, CdSector, CdTrack};
+use top_core::{
+    CD_BIOS_LEN, CdBios, CdBiosStatus, CdMedia, CdModel, CdRegion, CdSector, CdTrack, S32xFirmware,
+};
 use top_host_api::{
     MdCdcFormat, MdCdcProvenance, MdCdcTransferKind as Kind, MdOverlays, evidence::StoreId,
 };
 
 /// First sector the Sub reads.
 pub const LBA: i32 = 16;
-/// Fields that are enough for the seek, two sectors and the transfers.
-pub const FIELDS: usize = 60;
+/// Whole fields after power-on that end before the first sector arrives. The
+/// seek to [`LBA`] takes at least ten drive frames of 1/75 s.
+pub const SEEK_FIELDS: usize = 7;
+/// Limit for the whole program, about twice what it needs.
+pub const FIELDS: usize = 30;
 /// PRG RAM word the Sub sets to [`DONE`] at the end.
 pub const FLAG: usize = 0x2010;
 pub const DONE: [u8; 2] = [0x60, 0x0d];
@@ -204,6 +209,23 @@ pub fn bios() -> CdBios {
         CdBiosStatus::Candidate,
     )
     .unwrap()
+}
+
+/// 32X boot ROMs that put both SH-2s to sleep. They run from power-on and the
+/// program does not use them. Their stores would fill the overlay journal, and
+/// a loop would take most of the time of the test.
+pub fn adapter() -> S32xFirmware {
+    // Reset PC and SP, then SLEEP, BRA back to it and NOP.
+    let boot = [0, 0, 0, 8, 6, 3, 0xff, 0, 0, 0x1b, 0xaf, 0xfd, 0, 9];
+    let mut master = Box::new([0; 2048]);
+    let mut slave = Box::new([0; 1024]);
+    master[..boot.len()].copy_from_slice(&boot);
+    slave[..boot.len()].copy_from_slice(&boot);
+    S32xFirmware {
+        overlay: Box::new([0; 256]),
+        master,
+        slave,
+    }
 }
 
 /// Bytes `len` from `offset` of the sector at `lba`.

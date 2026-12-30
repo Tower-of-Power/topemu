@@ -7,7 +7,7 @@ use serde_json::{Value, json};
 use top_core::S32xCdFirmware;
 use top_session::{MdSettings, X32CD_PROFILE_KEY};
 
-use super::{call, machine::TestMachine, mars::tower};
+use super::{call, machine::TestMachine};
 use crate::{LoadRequest, Machine, Opener, Result, Server};
 
 #[path = "../../../top-session/tests/support/mcd_cdc.rs"]
@@ -26,7 +26,7 @@ impl Opener for Discs {
             settings.select(X32CD_PROFILE_KEY, "exact").unwrap();
             let firmware = S32xCdFirmware {
                 cd: disc::bios(),
-                ..tower::firmware()
+                adapter: disc::adapter(),
             };
             let core = settings
                 .load_x32cd_disc(firmware, discs, Some(0), NonZeroU64::MIN)
