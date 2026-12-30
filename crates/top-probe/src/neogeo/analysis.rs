@@ -7,12 +7,20 @@
 //!    touches two words. A read-modify-write can select different devices.
 //! 3. Z80 port selectors use the low byte. Bank selection is a cartridge
 //!    read. An `OUT` to port 08 controls NMI.
+//! 4. Each set bit in a `MOVEM` mask contributes one operand. Extra bus
+//!    reads appear only when captured independently as bus cycles.
 //!
 //! References and confidence:
-//! - Header (single-source): [Neo Geo Development Wiki](https://wiki.neogeodev.org/index.php?oldid=9154),
+//! - Rule 1, reset vectors (official): `crates/top-m68000/src/lib.rs:35-41`.
+//!   Header (single-source): [Neo Geo Development Wiki](https://wiki.neogeodev.org/index.php?oldid=9154),
 //!   `crates/top-probe/src/neogeo/names.rs:51-74`.
-//! - Cartridge decode (consensus): `crates/top-neogeo/src/board.rs:83-202`.
-//! - CD decode (single-source): `crates/top-core/src/ngcd/board.rs:1537-1554,1680-1837`.
+//! - Rules 2–3, cartridge lanes and Z80 ports (consensus):
+//!   `crates/top-neogeo/src/board.rs:83-202`.
+//! - Rules 2–3, CD strobes (single-source):
+//!   `crates/top-core/src/ngcd/board.rs:1537-1554,1680-1837`,
+//!   `crates/top-core/src/ngcd/dma.rs:303-309`.
+//! - Rule 4, register lists (official): `crates/top-m68000/src/execute/control.rs:29-39`,
+//!   `crates/top-probe/src/listing/m68k.rs:488-490`.
 //! - Video (official map and documented aliases): `crates/top-lspc/src/lib.rs:65-98`.
 
 use super::{Board, m68k, port};
@@ -145,11 +153,26 @@ fn register(board: Board, address: u32, write: bool) -> Option<&'static str> {
     match address {
         0x30_0000 if !write => Some("REG_P1CNT"),
         0x30_0001 if !write => (board == Board::Mvs).then_some("REG_DIPSW"),
+        // The 68000 census groups command writes and reply reads by
+        // register. The Z80 ports have separate names and addresses.
         0x32_0000 => Some("REG_SOUND"),
         0x2f_fff0..=0x40_1fff | 0xff_0000..=0xff_01ff => {
             m68k(board, address, write).filter(|&name| name != "NGCD_REGISTERS")
         }
         _ => None,
+    }
+}
+
+// The name table includes even word aliases for odd byte strobes.
+// Check the actual bus width before looking up those aliases.
+fn cd_write_lane(address: u32, word: bool) -> bool {
+    if !(0xff_0000..=0xff_01ff).contains(&address) {
+        return true;
+    }
+    match address {
+        0xff_0000 | 0xff_0002 | 0xff_0004 | 0xff_0064..=0xff_0073 | 0xff_007e..=0xff_008f => word,
+        0xff_011c | 0xff_0161 | 0xff_0167 | 0xff_0188 | 0xff_018a => false,
+        _ => word || address & 1 != 0,
     }
 }
 
@@ -200,6 +223,9 @@ pub fn accesses(
                     && !matches!(at, 0xff_011c | 0xff_0188 | 0xff_018a)));
         for lane in 0..=u32::from(split) {
             let address = at + lane;
+            if board == Board::Cd && write && !cd_write_lane(address, word && !split) {
+                continue;
+            }
             let Some(register) = register(board, address, write) else {
                 continue;
             };
@@ -232,6 +258,14 @@ pub fn decoded(board: Board, cpu: Cpu, pc: u32, bytes: &[u8]) -> Vec<Access> {
     if facts.byte_len != bytes.len() {
         return result;
     }
+    // MOVEM.W/L in either direction carries a mask before the EA.
+    // Only statically resolved control modes reach the loop below.
+    let count = match bytes {
+        [0x48 | 0x4c, 0x90..=0xff, hi, lo, ..] if cpu == Cpu::M68k => {
+            u16::from_be_bytes([*hi, *lo]).count_ones()
+        }
+        _ => 1,
+    };
     let literal = match facts.operands.first().map(|operand| operand.ea) {
         Some(EffectiveAddress::Immediate(value)) if matches!(bytes.first(), Some(0x10..=0x3f)) => {
             Some(value)
@@ -247,11 +281,15 @@ pub fn decoded(board: Board, cpu: Cpu, pc: u32, bytes: &[u8]) -> Vec<Access> {
             }
             _ => continue,
         };
-        if matches!(operand.role, Read | Compare | ReadModifyWrite) {
-            result.extend(accesses(board, cpu, address, operand.width, false, None));
-        }
-        if matches!(operand.role, Write | ReadModifyWrite) {
-            result.extend(accesses(board, cpu, address, operand.width, true, literal));
+        let stride = if operand.width == Width::Long { 4 } else { 2 };
+        for element in 0..count {
+            let at = (address + element * stride) & 0xff_ffff;
+            if matches!(operand.role, Read | Compare | ReadModifyWrite) {
+                result.extend(accesses(board, cpu, at, operand.width, false, None));
+            }
+            if matches!(operand.role, Write | ReadModifyWrite) {
+                result.extend(accesses(board, cpu, at, operand.width, true, literal));
+            }
         }
     }
     result

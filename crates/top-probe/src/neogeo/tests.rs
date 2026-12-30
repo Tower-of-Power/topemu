@@ -279,3 +279,50 @@ fn analysis_distinguishes_register_lanes_directions_and_non_accesses() {
     assert!(decoded(Aes, Z80, 0, &[0x3a, 8, 0]).is_empty());
     assert!(decoded(Aes, Z80, 0, &[0xed, 0x78]).is_empty());
 }
+
+#[test]
+fn cd_word_aliases_do_not_enable_even_byte_strobes() {
+    use super::analysis::{accesses, decoded};
+    use crate::flow::Width::{Byte, Word};
+    for (address, register) in [
+        (0xff_000e, "NGCD_IRQ_STATUS_ACK"),
+        (0xff_0060, "NGCD_DMA_CONTROL"),
+        (0xff_0100, "NGCD_DECODER_SELECT"),
+        (0xff_0102, "NGCD_DECODER_DATA"),
+    ] {
+        assert!(accesses(Cd, M68k, address, Byte, true, Some(1)).is_empty());
+        for (at, width) in [(address, Word), (address + 1, Byte)] {
+            let hits = accesses(Cd, M68k, at, width, true, Some(1));
+            assert_eq!(hits.len(), 1);
+            assert_eq!(hits[0].register, register);
+            assert_eq!(hits[0].address, at);
+        }
+    }
+    assert!(decoded(Cd, M68k, 0, &[0x13, 0xfc, 0, 1, 0, 0xff, 1, 0]).is_empty());
+    assert!(accesses(Cd, M68k, 0xff_0065, Byte, true, None).is_empty());
+    assert_eq!(
+        accesses(Cd, M68k, 0xff_0064, Word, true, None)[0].register,
+        "NGCD_DMA_A1"
+    );
+}
+
+#[test]
+fn movem_expands_only_selected_registers_at_the_element_stride() {
+    use super::analysis::decoded;
+    let transfer = |op, mode, mask| decoded(Aes, M68k, 0, &[op, mode, 0, mask, 0, 0x3c, 0, 2]);
+    assert!(transfer(0x48, 0xb9, 0).is_empty());
+    let stores = transfer(0x48, 0xb9, 0x81);
+    assert_eq!(stores.len(), 2);
+    assert!(stores.iter().all(|a| a.write && a.value.is_none()));
+    assert_eq!(stores[0].register, "REG_VRAMRW");
+    assert_eq!(stores[1].register, "REG_VRAMMOD");
+    let loads = transfer(0x4c, 0xf9, 3);
+    assert_eq!(loads.len(), 4);
+    for (access, address) in loads
+        .iter()
+        .zip([0x3c_0002, 0x3c_0004, 0x3c_0006, 0x3c_0008])
+    {
+        assert!(!access.write);
+        assert_eq!(access.address, address);
+    }
+}

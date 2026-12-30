@@ -74,10 +74,12 @@ fn cartridge_firmware(board: NeoBoard, system: &str) -> NeoFirmware {
         board,
         bios.into_boxed_slice(),
         board.has_system_pair().then(|| {
-            if matches!(system, "aes-chain" | "mvs-chain") {
-                provenance::driver()
-            } else {
-                vec![0; 0x2_0000]
+            match system {
+                "aes-chain" | "mvs-chain" => provenance::driver(),
+                // Stop the pre-switch SM1 path. A ROM full of NOPs spends
+                // the entire analysis budget before the selected M1 roots.
+                "analysis" => vec![0x76; 0x2_0000],
+                _ => vec![0; 0x2_0000],
             }
             .into_boxed_slice()
         }),
@@ -138,6 +140,19 @@ fn synthetic_cartridge_session(board: NeoBoard, system: &str) -> NeoGeoSession {
     }
     if system == "analysis" {
         analysis_program(&mut p);
+    }
+    if system == "video-pages" {
+        words(
+            &mut p,
+            0x120,
+            &[
+                0x303c, 255, // MOVE.W #255,D0
+                0x33fc, 1, 0x40, 0, // 256 writes at $124
+                0x51c8, 0xfff6, // DBRA D0,$124
+                0x33fc, 2, 0x40, 2, // one write at $130
+                0x4e72, 0x2700,
+            ],
+        );
     }
     if system == "symbols" {
         program_banks(&mut p);
@@ -214,6 +229,9 @@ fn program_banks(p: &mut Vec<u8>) {
 }
 
 fn synthetic_z80(system: &str) -> Vec<u8> {
+    if system == "video-pages" {
+        return vec![0x76; 0x1_0000];
+    }
     if matches!(system, "aes-chain" | "mvs-chain") {
         return provenance::driver();
     }
@@ -3928,24 +3946,33 @@ fn neo_analysis_seeds_cartridge_slots_and_distinguishes_static_from_observed() {
         }
         assert!(!roots.iter().any(|r| r["name"] == "SECURITY_POINTER"));
         let mmio = report["mmio"].as_array().unwrap();
-        for (register, direction) in [
-            ("REG_P1CNT", "read"),
-            ("REG_SOUND", "read/write"),
-            ("REG_VRAMADDR", "write"),
-            ("REG_VRAMRW", "write"),
-            ("PALETTE_RAM", "write"),
-            ("SOUND_COMMAND", "read"),
-            ("YM2610_A0", "write"),
-            ("YM2610_D0", "write"),
-            ("BANK_F000", "read"),
-            ("SOUND_REPLY", "write"),
+        for (producer, register, direction) in [
+            (0, "REG_P1CNT", "read"),
+            (0, "REG_SOUND", "read/write"),
+            (0, "REG_VRAMADDR", "write"),
+            (0, "REG_VRAMRW", "write"),
+            (0, "PALETTE_RAM", "write"),
+            (1, "SOUND_COMMAND", "read"),
+            (1, "YM2610_A0", "write"),
+            (1, "YM2610_D0", "write"),
+            (1, "BANK_F000", "read"),
+            (1, "SOUND_REPLY", "write"),
         ] {
             let row = mmio
                 .iter()
-                .find(|r| r["register"] == register)
-                .unwrap_or_else(|| panic!("{register}: {mmio:?}"));
+                .find(|r| r["producer"] == producer && r["register"] == register)
+                .unwrap_or_else(|| panic!("{board:?} producer {producer} {register}: {mmio:?}"));
             assert_eq!(row["direction"], direction);
-            assert!(row["sites"][0]["pc"].is_number());
+            let site = &row["sites"][0];
+            assert!(site["pc"].is_number());
+            if register == "SOUND_COMMAND" {
+                assert_eq!(site["address"], 0);
+                assert_eq!(site["pc"], 0x66);
+                assert_eq!(site["store"], 257);
+            }
+            if register == "REG_SOUND" {
+                assert_eq!(site["address"], 0x32_0000);
+            }
         }
         assert_eq!(
             mmio.iter().any(|r| r["register"] == "REG_DIPSW"),
@@ -4093,4 +4120,71 @@ fn oversized_qualified_table_truncates_bindings_without_losing_the_cut() {
                 && loss["unit"] == "label"
                 && loss["count"] == "1")
     );
+}
+
+#[test]
+fn neo_user_seed_supplies_an_uncaptured_mapping_revision() {
+    let mut server = open_cart(synthetic_cartridge_session(NeoBoard::Aes, "analysis"));
+    call(&mut server, "cdl.start", json!({})).unwrap();
+    call(&mut server, "run.step_frames", json!({})).unwrap();
+    call(&mut server, "cdl.stop", json!({})).unwrap();
+    let mut args = json!({"version":2, "entry_points":[{
+        "producer":0, "store":256, "generation":"1", "offset":0x280,
+        "logical":0x280, "mapping_revision":"0"
+    }]});
+    for start in [None, Some(0x100), Some(0x280)] {
+        if let Some(start) = start {
+            args["windows"] = json!([{
+                "producer":0, "store":256, "generation":"1", "mapping_revision":"0",
+                "logical_start":start, "physical_start":start, "logical_end":start+16
+            }]);
+        }
+        let result = call(&mut server, "disasm.analyze", args.clone()).unwrap();
+        assert_eq!(result["stats"]["seeds_rejected"], 0);
+        let page = call(
+            &mut server,
+            "disasm.export",
+            json!({"version":2, "filter":{"store":256, "evidence":"user"}}),
+        )
+        .unwrap();
+        assert!(
+            page["regions"].as_array().unwrap().iter().any(|r| {
+                r["location"]["start"] == "640"
+                    && r["location"]["logical"]["mapping_revision"] == "0"
+                    && r["evidence"] == "user"
+            }),
+            "{page}"
+        );
+    }
+}
+
+#[test]
+fn neo_video_filter_reaches_a_later_page_before_counting_omissions() {
+    let mut server = open_cart(synthetic_cartridge_session(NeoBoard::Aes, "video-pages"));
+    call(&mut server, "memory.track_writers", json!({})).unwrap();
+    call(&mut server, "cdl.start", json!({})).unwrap();
+    call(&mut server, "run.step_frames", json!({})).unwrap();
+    call(&mut server, "cdl.stop", json!({})).unwrap();
+    let all = call(&mut server, "disasm.analyze", json!({"version":2})).unwrap();
+    let board = &all["neogeo"];
+    assert_eq!(board["video"]["matched"], 257);
+    assert_eq!(board["asset_links"].as_array().unwrap().len(), 256);
+    assert_eq!(board["truncated"], true);
+    let filtered = call(
+        &mut server,
+        "disasm.analyze",
+        json!({
+            "version":2, "filter":{"store":256, "generation":"1","start":"304","end":"312"}
+        }),
+    )
+    .unwrap();
+    let selected = &filtered["neogeo"];
+    assert_eq!(selected["video"]["matched"], 1);
+    assert_eq!(selected["omitted"], 0);
+    assert_eq!(selected["truncated"], false);
+    let row = &selected["asset_links"][0];
+    assert_eq!(row["asset"], "palette");
+    assert_eq!(row["index"], 1);
+    assert_eq!(row["value"], 2);
+    assert_eq!(row["site"]["pc"], 0x130);
 }

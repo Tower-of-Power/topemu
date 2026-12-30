@@ -152,6 +152,7 @@ const EDGE_ROWS: usize = ROWS
     - neo_edges::BUDGET.div_ceil(size_of::<EvidenceRecord>() + size_of::<evidence::Boundary>());
 const _: () = assert!(EDGE_ROWS <= Stage::MAX_ROWS_WITH_EDGES);
 const _: () = assert!(ROWS <= Stage::MAX_ROWS);
+const _: () = assert!(ROWS <= u16::MAX as usize);
 const _: () = assert!(
     3 * WRITES + 2 * ROWS + MAX_PROVENANCE_RECORDS + ProvenanceRecorder::MAX_PASS_TRANSFERS + 32
         <= MAX_RECORDS

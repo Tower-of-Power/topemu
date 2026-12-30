@@ -1999,6 +1999,61 @@ fn analysis_summary_json(
     })
 }
 
+// A caller may supply a logical alias for a revision absent from the
+// capture. Only caller seeds in full images can establish a flat mapping.
+// Keep the gap containing each seed bounded by any known windows.
+fn add_seed_windows(prefix: &Prefix, seeds: &[Seed], windows: &mut Vec<MappingWindow>) {
+    if seeds.is_empty() {
+        return;
+    }
+    let mut known: BTreeMap<_, Vec<_>> = BTreeMap::new();
+    for w in windows.iter() {
+        if let Some(rev) = w.mapping_revision {
+            known.entry((w.producer, rev)).or_default().push(w);
+        }
+    }
+    let uncovered: Vec<_> = seeds
+        .iter()
+        .filter(|seed| {
+            seed.logical.is_some_and(|alias| {
+                known
+                    .get(&(seed.producer, alias.mapping_revision))
+                    .is_none_or(|group| !group.iter().any(|w| w.contains_logical(alias.index)))
+            })
+        })
+        .copied()
+        .collect();
+    let candidates: BTreeMap<_, _> = synthesize_flat_windows(prefix, &[], &uncovered, &[])
+        .into_iter()
+        .map(|w| ((w.producer, w.store, w.generation, w.mapping_revision), w))
+        .collect();
+    let mut extra = BTreeSet::new();
+    for seed in uncovered {
+        let Some(alias) = seed.logical else { continue };
+        let key = (
+            seed.producer,
+            seed.store,
+            seed.generation,
+            Some(alias.mapping_revision),
+        );
+        let Some(mut gap) = candidates.get(&key).copied() else {
+            continue;
+        };
+        if let Some(group) = known.get(&(seed.producer, alias.mapping_revision)) {
+            for w in group {
+                if w.logical_end <= alias.index {
+                    gap.logical_start = gap.logical_start.max(w.logical_end);
+                } else {
+                    gap.logical_end = gap.logical_end.min(w.logical_start);
+                }
+            }
+        }
+        gap.physical_start = seed.offset - (alias.index - gap.logical_start);
+        extra.insert(gap);
+    }
+    windows.extend(extra);
+}
+
 fn analyze_prefix(
     prefix: &Prefix,
     args: &Args,
@@ -2020,7 +2075,9 @@ fn analyze_prefix(
     });
     let (windows, roots) = if let Some(neo) = &prefix.neo {
         let mut windows = explicit_windows;
+        let user_count = seeds.len();
         let roots = neo.prepare(prefix, seed_filter, &mut windows, &mut seeds);
+        add_seed_windows(prefix, &seeds[..user_count], &mut windows);
         (windows, roots)
     } else {
         (

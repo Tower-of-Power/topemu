@@ -141,6 +141,40 @@ fn cycle(board: Board, row: &EvidenceRecord) -> Vec<Access> {
     analysis::accesses(board, cpu, address, width, kind.is_write(), payload)
 }
 
+// Filters can change between analyses of the same cut. Retain the whole
+// bounded writer ring so a later filter can select a site on any page.
+fn capture_video(
+    neo: &dyn top_host_api::NeoGeoProbeExt,
+    prefix: &Prefix,
+) -> Result<Option<NeoGeoVideoPage>> {
+    let mut query = NeoGeoVideoQuery {
+        region: None,
+        bank: None,
+        indices: 0..0x8800,
+        offset: 0,
+        limit: LIMIT,
+    };
+    let mut history = match neo.lspc_writes(&query) {
+        Ok(page) if page.cut == prefix.cut => page,
+        Ok(_) | Err(DebugError::Unsupported | DebugError::Unavailable) => return Ok(None),
+        Err(error) => return Err(error.into()),
+    };
+    while history.writes.len() < history.matched {
+        query.offset = history.writes.len();
+        let page = neo.lspc_writes(&query)?;
+        if page.cut != history.cut
+            || page.from != history.from
+            || page.dropped != history.dropped
+            || page.matched != history.matched
+            || page.writes.is_empty()
+        {
+            return Ok(None);
+        }
+        history.writes.extend(page.writes);
+    }
+    Ok(Some(history))
+}
+
 pub(super) fn capture(probe: &dyn Probe, prefix: &Prefix) -> Result<Option<Capture>> {
     let Some(neo) = probe.neogeo_ext() else {
         return Ok(None);
@@ -185,17 +219,7 @@ pub(super) fn capture(probe: &dyn Probe, prefix: &Prefix) -> Result<Option<Captu
             ));
         }
     }
-    let video = match neo.lspc_writes(&NeoGeoVideoQuery {
-        region: None,
-        bank: None,
-        indices: 0..0x8800,
-        offset: 0,
-        limit: LIMIT,
-    }) {
-        Ok(page) if page.cut == prefix.cut => Some(page),
-        Ok(_) | Err(DebugError::Unsupported | DebugError::Unavailable) => None,
-        Err(error) => return Err(error.into()),
-    };
+    let video = capture_video(neo, prefix)?;
     Ok(Some(Capture {
         board,
         rom,
@@ -400,9 +424,21 @@ fn vram(index: u16) -> &'static str {
 }
 
 impl Capture {
-    fn assets(&self, prefix: &Prefix, filter: Option<SeedFilter>) -> Vec<Value> {
+    fn assets(&self, prefix: &Prefix, filter: Option<SeedFilter>) -> (Vec<Value>, usize) {
+        let mut matched = 0;
         let mut assets = Vec::new();
         if let Some(video) = &self.video {
+            let mut strobes = BTreeMap::new();
+            if self.board == Board::Cd {
+                for &(edge, site, access) in &self.cycles {
+                    if site.producer == MAIN
+                        && access.write
+                        && matches!(access.register, "PALETTE_RAM" | "REG_VRAMRW")
+                    {
+                        strobes.insert((edge, site.pc, access.register), site.physical);
+                    }
+                }
+            }
             for write in &video.writes {
                 let mut site = Site::sampled(MAIN, write.producer);
                 if self.board == Board::Cd {
@@ -414,20 +450,20 @@ impl Capture {
                     } else {
                         "REG_VRAMRW"
                     };
-                    site.physical = self
-                        .cycles
-                        .iter()
-                        .find(|(edge, origin, access)| {
-                            *edge == write.at.edge
-                                && origin.producer == MAIN
-                                && origin.pc == site.pc
-                                && access.write
-                                && access.register == register
-                                && write.dma_beat.is_none()
-                        })
-                        .and_then(|(_, origin, _)| origin.physical);
+                    site.physical = if write.dma_beat.is_some() {
+                        None
+                    } else {
+                        strobes
+                            .get(&(write.at.edge, site.pc, register))
+                            .copied()
+                            .flatten()
+                    };
                 }
                 if !site.selected(filter) {
+                    continue;
+                }
+                matched += 1;
+                if matched > LIMIT {
                     continue;
                 }
                 let asset = if write.bank.is_some() {
@@ -457,7 +493,7 @@ impl Capture {
                 "edge":image.event.at.edge.to_string(),
                 "source":image.source.map(|s| json!({"store":s.store.0,"start":s.start.to_string(),"end":s.end.to_string()}))}));
         }
-        assets
+        (assets, matched)
     }
 
     fn census(
@@ -509,8 +545,8 @@ impl Capture {
             // Raw observed runs can start on an extension byte. Only the
             // analyzer's complete instruction regions have mnemonic text.
             if region.evidence == Evidence::Observed
-                && !top_probe::listing::decode(cpu, pc, bytes)
-                    .is_some_and(|row| Some(&row.instruction) == region.text.as_ref())
+                && top_probe::listing::decode(cpu, pc, bytes)
+                    .is_none_or(|row| Some(&row.instruction) != region.text.as_ref())
             {
                 continue;
             }
@@ -530,7 +566,7 @@ impl Capture {
         mut roots: Vec<Value>,
     ) -> Value {
         let census = self.census(prefix, result, filter);
-        let mut assets = self.assets(prefix, filter);
+        let (mut assets, matched) = self.assets(prefix, filter);
         let mut omitted = roots.len().saturating_sub(LIMIT);
         roots.truncate(LIMIT);
         let mmio = census.mmio(&mut omitted);
@@ -543,8 +579,8 @@ impl Capture {
             );
         }
         let video = self.video.as_ref().map(|v| {
-            omitted += v.matched.saturating_sub(v.writes.len());
-            json!({"from":v.from.edge.to_string(),"dropped":v.dropped.to_string(),"matched":v.matched})
+            omitted += matched.saturating_sub(LIMIT);
+            json!({"from":v.from.edge.to_string(),"dropped":v.dropped.to_string(),"matched":matched})
         });
         let board = match self.board {
             Board::Aes => "aes",

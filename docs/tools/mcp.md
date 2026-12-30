@@ -1777,6 +1777,9 @@ snapshot, including its selected banks, even after the machine advances.
   board discoveries `static_reachable`. On CD only consumed opcodes seed
   Program RAM and Z80 RAM. A decode stops at the installation boundary,
   including when another generation supplies the adjacent byte.
+  An explicit entry point with a logical address and mapping revision
+  can establish a flat mapping in a complete image. Existing windows
+  bound that mapping. Sparse CD installations never expand this way.
 - `mmio` groups accesses by producer and register. `direction` is
   `read`, `write` or `read/write`. `site_count` counts distinct site,
   canonical address and evidence combinations, independent of loop hits.
@@ -1784,7 +1787,10 @@ snapshot, including its selected banks, even after the machine advances.
   from a successful bus cycle. A `static_candidate` comes from a complete
   decoded operand, even when execution of the opcode is known. Unavailable
   PCs are null and missing mappings omit physical fields. A word read of
-  P1 includes `REG_DIPSW` only on MVS. Z80 reads of ports 08–0B select M1
+  P1 includes `REG_DIPSW` only on MVS. The 68000 `REG_SOUND` row at
+  `$320000` groups command writes and reply reads. Z80 port `$00` reads
+  appear under `SOUND_COMMAND` and port `$0C` writes under `SOUND_REPLY`.
+  Z80 reads of ports 08–0B select M1
   banks only on cartridges. Writing 08 enables NMI.
 - `asset_links` includes command writes to `REG_SOUND`, video and YM2610
   register references, M1 bank reads and retained CD installations with
@@ -1795,7 +1801,9 @@ snapshot, including its selected banks, even after the machine advances.
   cannot establish a particular tile or sample. Physical video rows carry
   the word index, lanes, palette bank or sprite/FIX map classification
   and optional DMA beat. `video` reports the writer history's own start,
-  matched count and losses, or null when unavailable.
+  matched count and losses, or null when unavailable. The matched count
+  and inline limit apply after physical filtering across all retained
+  writes. The dropped count covers the entire writer history.
 
 The physical seed filter also scopes the supplement. CD installation
 records use the destination for store and generation filtering. Root rows,

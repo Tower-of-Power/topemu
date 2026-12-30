@@ -413,7 +413,9 @@ impl Pins {
                 {
                     continue;
                 }
-                let (slot, memory) = source(session, plane.store).expect("mapped ROM");
+                let Some((slot, memory)) = source(session, plane.store) else {
+                    continue;
+                };
                 let bytes = session.system.neogeo_debug_memory_at(slot, memory);
                 if bytes.len() <= remaining {
                     remaining -= bytes.len();
