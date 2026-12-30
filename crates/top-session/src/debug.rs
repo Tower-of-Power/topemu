@@ -2402,6 +2402,7 @@ impl top_host_api::MdProbeExt for DebugSession {
             cut: self.cut(),
             cartridge,
             since: log.since,
+            cartridge_discontinuities: log.cartridge_discontinuities,
             planes: log.planes(),
             access: Arc::downgrade(debug.cdl_access.as_ref().ok_or(DebugError::Unavailable)?),
         })

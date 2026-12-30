@@ -51,6 +51,44 @@ fn bizhawk_gen_preserves_live_and_stopped_edge_snapshots() {
 }
 
 #[test]
+fn bizhawk_gen_reports_cartridge_history_lost_during_a_live_ram_edit() {
+    let mut server = open("gen");
+    call(&mut server, "cdl.start", json!({})).unwrap();
+    call(&mut server, "run.step_frames", json!({"frames":1})).unwrap();
+    let cart =
+        json!({"version":2,"format":"bizhawk","filter":{"store":2,"start":"512","end":"520"}});
+    let ram = json!({"version":2,"format":"bizhawk","filter":{"store":4}});
+    let before = call(&mut server, "cdl.export", cart.clone()).unwrap();
+    assert_eq!(before["totals"]["code_bytes"], "8");
+    let loss = json!({"reason":"cartridge_discontinuity","unit":"event","count":"1"});
+    let reported = |report: &serde_json::Value| {
+        report["snapshot"]["losses"]
+            .as_array()
+            .unwrap()
+            .contains(&loss)
+    };
+    assert!(!reported(&before));
+    let edit = call(
+        &mut server,
+        "memory.write",
+        json!({"memory":"Z80 RAM","address":0,"bytes":[0]}),
+    )
+    .unwrap();
+    assert_eq!(edit["verified"], true);
+    let after = call(&mut server, "cdl.export", cart).unwrap();
+    assert_eq!(after["totals"]["code_bytes"], "0");
+    assert_eq!(after["snapshot"]["complete"], false);
+    assert!(reported(&after));
+    let retained = call(&mut server, "cdl.export", ram.clone()).unwrap();
+    assert_eq!(retained["totals"]["code_bytes"], "4");
+    assert_eq!(retained["snapshot"], after["snapshot"]);
+    call(&mut server, "cdl.clear", json!({})).unwrap();
+    let cleared = call(&mut server, "cdl.export", ram).unwrap();
+    assert_eq!(cleared["totals"]["code_bytes"], "0");
+    assert!(!reported(&cleared));
+}
+
+#[test]
 fn bizhawk_gen_and_json_survive_a_ram_edit_after_stop() {
     let mut server = open("gen");
     call(&mut server, "disasm.start", json!({"edges":true})).unwrap();

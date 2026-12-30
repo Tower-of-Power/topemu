@@ -160,6 +160,12 @@ pub(super) fn native(probe: &dyn Probe) -> Result<Option<Frozen>> {
         planes.extend([WORK, ZRAM].map(|store| EvidencePlane { producer, store }));
     }
     let mut losses = super::Losses::new();
+    if cut.cartridge_discontinuities != 0 {
+        losses.insert(
+            ("cartridge_discontinuity", "event"),
+            cut.cartridge_discontinuities,
+        );
+    }
     let unmapped = cut
         .cartridge
         .records()

@@ -309,6 +309,8 @@ pub struct MdCdlPlane<'a> {
 pub struct MdCdlCut<'a> {
     /// First eligible MD edge in the independent DMA ring.
     pub since: u64,
+    /// Cartridge history resets since the start of the current RAM coverage.
+    pub cartridge_discontinuities: u64,
     pub cut: Time,
     pub cartridge: crate::evidence::EvidenceView<'a>,
     pub planes: Vec<MdCdlPlane<'a>>,

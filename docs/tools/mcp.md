@@ -2074,6 +2074,10 @@ Only retained bus source lanes sampled since start or clear count. Internal
 VDP copy and fill have no GEN source. `snapshot.losses` reports unavailable
 DMA capture, ring loss, unmapped sources and cartridge overflow. Ring loss
 counts cover the current provenance segment, which can predate logging.
+During logging, debugger edits and observation gaps reset cartridge history
+while retaining RAM coverage. `snapshot.losses` counts these resets as
+`cartridge_discontinuity` events until the next clear or fresh capture.
+After a reset, cartridge flags cover only the period since the last reset.
 Expansion captures report unavailable VDP bus DMA in `losses`. SH-2 DMAC
 and DREQ records have no GEN flag. Mega CD and Exact 32X CD export only
 the shared Mega Drive domains. The sub 68000, SH-2s, CD devices and

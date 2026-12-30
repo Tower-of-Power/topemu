@@ -417,6 +417,7 @@ impl Pass {
 
 pub(super) struct CdlLog {
     pub(super) since: u64,
+    pub(super) cartridge_discontinuities: u64,
     config: CdlConfig,
     epoch: u64,
     pub(super) physical: md_evidence::Log,
@@ -463,6 +464,7 @@ impl CdlLog {
             config,
             epoch,
             since: system.cut().edge,
+            cartridge_discontinuities: 0,
             rom: vec![CdlFlags::NONE; rom_len],
             work_ram: vec![CdlFlags::NONE; WORK_RAM_BYTES],
             sound_ram: vec![CdlFlags::NONE; SOUND_RAM_BYTES],
@@ -513,6 +515,7 @@ impl CdlLog {
 
     pub(super) fn clear(&mut self, new_epoch: u64) {
         self.physical.clear();
+        self.cartridge_discontinuities = 0;
         if let Some(edges) = &mut self.edges {
             edges.clear();
         }
@@ -534,6 +537,8 @@ impl CdlLog {
     }
 
     pub(super) fn discontinuity_physical(&mut self) {
+        // RAM planes span the whole capture, but cartridge marks restart here.
+        self.cartridge_discontinuities = self.cartridge_discontinuities.saturating_add(1);
         self.physical.clear();
         if let Some(edges) = &mut self.edges {
             edges.clear();
