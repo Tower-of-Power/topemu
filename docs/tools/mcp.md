@@ -270,7 +270,7 @@ session.close      {"session":"ref"}
 | Processors | `cpu.list`, `cpu.registers`, `cpu.write_registers`, `cpu.read_memory`, `cpu.write_memory`, `cpu.disassemble` |
 | Memory | `mem.spaces`, `mem.read`, `mem.write`, `memory.list`, `memory.read`, `memory.write`, `memory.track_writers`, `memory.last_writer` |
 | Transfer provenance | `provenance.control`, `provenance.query`, `provenance.chain` |
-| Mega Drive family | `md.dump_z80_driver`, `md.dma_provenance`, `md.svp_state`, `memory.svp_read`, `disasm.ssp1601` |
+| Mega Drive family | `md.dump_z80_driver`, `md.dma_provenance`, `md.mars_provenance`, `md.svp_state`, `memory.svp_read`, `disasm.ssp1601` |
 | Neo Geo debugger logs | `debug.events`, `debug.faults`, `debug.profile`, `debug.call_history` |
 | Neo Geo AES/MVS | `neogeo.banks`, `neogeo.system`, `neogeo.driver_fingerprint` |
 | Hosted libretro | `libretro.cores` |
@@ -1184,6 +1184,58 @@ provenance.chain   {"store":5,"start":"257","end":"258"}
   latch, has no source span. Attaching mid-transfer cannot recover the
   command or earlier FIFO receipts. Such commits increment `gaps`.
 
+### 32X cartridge transfer provenance
+
+Enable capture before running the transfer. Read the ordered writers or
+inspect FIFO drains independently, including words still in flight at a stop.
+
+```text
+provenance.control {"action":"enable","capacity":256}
+run.step_frames    {"frames":1}
+md.mars_provenance {"stream":"writers","limit":32}
+md.mars_provenance {"stream":"drains"}
+provenance.chain   {"store":9,"start":"256","end":"258"}
+```
+
+- `md.mars_provenance` is read-only. The response schema is
+  `topemu.md.mars-provenance/1`. Each stream keeps up to the configured
+  capacity. Use `limit` from 1 to 128 (default 64) and pass `page.next` as
+  `cursor` on the same stream. A new segment or eviction invalidates old rows.
+- `writers` (default) shares the sequence, cut and counters of
+  `provenance.query`. Producers 1 and 2 are the main 68000 and Z80, 3 and 4
+  the master and slave SH-2 CPUs, 5 and 6 their DMACs, and 7 the 32X VDP.
+  Store IDs are 9 for shared SH-2 SDRAM, 10 and 11 for framebuffer pages
+  0 and 1, 12 for palette, 18 for the eight physical FIFO words and 19 for
+  COMM. Use the shared query to filter by producer, store or range.
+- `data` holds the accepted bytes in big-endian order. For DMA, read
+  `context.channel` and `dmac` for the latched `chcr`, `request` (`auto`,
+  `dreq`, `sci_rx` or `sci_tx`), beat `width` in bytes, four-long `block`
+  flag and `source_mode` and `destination_mode`. A long can span two video
+  strobes. Buffered writes appear at the drain edge on the latched page.
+  Masked bytes and refused writes contribute no writer.
+- `sampled_at` and `context.source_before_seq` tie each copy to the source
+  before later writes, including FIFO slot reuse. On the peer profile the
+  other SH-2 can apply a write ahead of its tick. The chain follows the
+  writer actually sampled per byte. If that writer is still ahead of the
+  destination in tick order, the copy keeps the physical source and reports
+  a gap with an exclusive sequence limit of zero.
+- VDP autofill records use `dma_fill`. Their `data` is the repeated word.
+  A replacement commits only the finished prefix. A wrap in the low byte
+  of the word address splits the fill into two physical ranges.
+- A queued write inherited at segment start records the affected bytes at
+  drain time under the VDP with kind `unknown` and contributes one gap.
+  The original SH-2 identity is unavailable. Fully masked drains are ignored.
+- Clearing live history retains peer effects already applied at or beyond
+  the cut for later publication. Restoring state discards that suffix.
+- The adapter models CPU pushes under 68S. RV selects cartridge mapping and
+  the programmed metadata does not establish a ROM transfer. The DMAC bus
+  cannot access the private CPU cache arrays. A write with an unobserved
+  or unbacked source has no source span and contributes a gap.
+- `drains` has its own sequence and `drains_evicted` count. Each successful
+  read reports `at`, `producer`, optional `channel`, FIFO byte `offset` and
+  `word`. Reads leave the physical writer chain intact. Capture excludes
+  provisional work and resets on timeline changes and debugger edits.
+
 ### Code and data log
 
 Run `cdl.start`, then `run.step_frames`, then `cdl.stop`. The result stays
@@ -1557,7 +1609,7 @@ require a game started with Accurate. The available tools depend on the system.
 | Atari 7800 | Breakpoints, watchpoints and steps. No generic trace or code and data log. |
 | Master System, Game Gear, Jaguar | Breakpoints, watchpoints and steps. No trace or code and data log. |
 | Mega CD | Main 68000, Z80 and sub 68000: breakpoints, watchpoints, instruction and field steps, trace and memory writes to RAM. No code and data log. Mega LD has no debugger. |
-| 32X cartridge | Registers, current instruction, storage reads, disassembly, breakpoints, read and write watchpoints and instruction steps on the Main 68000, Z80 and both SH-2s. Bounded instruction trace on any set of the four. Memory writes to SDRAM and the frame buffer page being drawn. No code and data log. |
+| 32X cartridge | Registers, current instruction, storage reads, disassembly, breakpoints, read and write watchpoints and instruction steps on the Main 68000, Z80 and both SH-2s. Bounded instruction trace on any set of the four. Memory writes to SDRAM and the frame buffer page being drawn. Physical code and data log, DREQ FIFO and SH-2 DMAC provenance. |
 | 32X CD | Breakpoints, read and write watchpoints and steps on the main 68000, Z80, sub 68000 and both SH-2s. Bounded instruction trace on any set of the five. A cache miss can stop on a neighbouring address as the processor fills a 16-byte line. Integrity mode and CartFX-HUR disable the probe. Only physical Sub 68000 PRG RAM accepts writes. No code and data log. |
 | SNES | S-CPU and SPC700: breakpoints, watchpoints, steps, trace, code and data log, except `line`, `beam` and `source` steps. Cartridge processors: execution breakpoints on all but the SGB's, steps on the DSP-n, Cx4 and ST018, `run_to` also on the Super FX, and trace on the SA-1. |
 | NES, Famicom Disk System | Breakpoints, watchpoints, steps, trace, code and data log. A memory write needs the processor between instructions, so step one instruction first. |

@@ -371,6 +371,31 @@ impl<const PEER: bool> NativeSession<top_core::S32xProfile<false, true, PEER>> {
         Ok(())
     }
 
+    fn apply_live_option(&mut self, key: &str, value: &str) -> Result<(), EventError> {
+        if self
+            .settings
+            .definition(key)
+            .is_some_and(|option| !option.allowed_in_integrity_mode())
+        {
+            self.integrity_gate.check()?;
+        }
+        self.settings.update_live(key, value)?;
+        if self.settings.is_audio_option(key) {
+            self.system.set_audio_mix(self.settings.audio_mix());
+            self.system.set_board_filter(self.settings.board_filter());
+        }
+        if key == APERTURE_KEY {
+            self.crop_active = value == "active";
+        }
+        if key == DAC_PROFILE_KEY {
+            let profile = self.settings.dac_profile();
+            if self.profile.id != profile.id {
+                self.set_dac_profile(profile);
+            }
+        }
+        Ok(())
+    }
+
     pub fn set_video_view(&mut self, view: S32xView) {
         if self.integrity_gate.forced && view != S32xView::Composite {
             return;
@@ -553,6 +578,7 @@ impl<const PEER: bool> CoreSession for NativeSession<top_core::S32xProfile<false
             }
             HostEventKind::Reset(ResetKind::Soft) => {
                 self.system.submit_soft_reset(at).map_err(event_error)?;
+                self.staging.debugger.reset_dma(cut);
                 self.staging.debugger.clear_search();
                 Ok(())
             }
@@ -565,28 +591,7 @@ impl<const PEER: bool> CoreSession for NativeSession<top_core::S32xProfile<false
                 )
             }
             HostEventKind::Option { key, value } if at == cut => {
-                if self
-                    .settings
-                    .definition(&key)
-                    .is_some_and(|option| !option.allowed_in_integrity_mode())
-                {
-                    self.integrity_gate.check()?;
-                }
-                self.settings.update_live(&key, &value)?;
-                if self.settings.is_audio_option(&key) {
-                    self.system.set_audio_mix(self.settings.audio_mix());
-                    self.system.set_board_filter(self.settings.board_filter());
-                }
-                if key == APERTURE_KEY {
-                    self.crop_active = value == "active";
-                }
-                if key == DAC_PROFILE_KEY {
-                    let profile = self.settings.dac_profile();
-                    if self.profile.id != profile.id {
-                        self.set_dac_profile(profile);
-                    }
-                }
-                Ok(())
+                self.apply_live_option(&key, &value)
             }
             _ => Err(EventError::Unsupported),
         }
@@ -633,6 +638,7 @@ impl<const PEER: bool> CoreSession for NativeSession<top_core::S32xProfile<false
         let complete = if self.integrity_gate.check().is_ok() && self.staging.debugger.active() {
             let (outcome, complete) = crate::x32_video::debug_field(
                 &mut self.system,
+                ctl.phase,
                 &mut self.staging.debugger,
                 interval,
                 self.next_index,

@@ -443,7 +443,7 @@
 
 mod scanout;
 pub(crate) use scanout::Capture;
-use top_bus::{AdapterObservation, CycleReq, Size};
+use top_bus::{AdapterObservation, CycleReq, Size, observe::MarsFill};
 use top_state::{MemBlock, MemClass, MemId, pod_struct};
 
 #[derive(Clone, Copy)]
@@ -801,6 +801,17 @@ impl Video {
         self.regs.queue[0].map_or(u64::MAX, |w| w.at)
     }
 
+    /// The page and drain edge of an admitted SH write are immutable.
+    pub(super) fn debug_last_drain(&self) -> u64 {
+        self.regs
+            .queue
+            .iter()
+            .flatten()
+            .next_back()
+            .expect("admitted page write")
+            .at
+    }
+
     pub fn drain(&mut self) {
         let w = self.regs.queue[0].expect("buffer deadline");
         if w.page == self.regs.display {
@@ -886,12 +897,12 @@ impl Video {
         ready
     }
 
-    fn fill(&mut self, data: u16, at: u64) {
+    fn fill(&mut self, data: u16, at: u64, observe: impl FnOnce(MarsFill)) {
         if let Some(previous) = self.regs.fill.take() {
             let count = u64::from(previous.length) + 1;
             let remaining = previous.end.saturating_sub(at);
             let unfinished = remaining.div_ceil(3 * u64::from(top_time::SH2_TICKS));
-            self.commit_fill(previous, count.saturating_sub(unfinished));
+            self.commit_fill(previous, count.saturating_sub(unfinished), at, observe);
         }
         let regs = &mut self.regs;
         regs.data = data;
@@ -910,15 +921,20 @@ impl Video {
         self.regs.fill.map_or(u64::MAX, |f| f.end)
     }
 
+    #[cfg(test)]
     pub fn finish_fill(&mut self) {
+        self.finish_fill_with(|_| {});
+    }
+
+    pub(super) fn finish_fill_with(&mut self, observe: impl FnOnce(MarsFill)) {
         let fill = self.regs.fill.take().expect("fill deadline");
         if fill.page == self.regs.display {
             self.capture_until(fill.end);
         }
-        self.commit_fill(fill, u64::from(fill.length) + 1);
+        self.commit_fill(fill, u64::from(fill.length) + 1, fill.end, observe);
     }
 
-    fn commit_fill(&mut self, fill: Fill, words: u64) {
+    fn commit_fill(&mut self, fill: Fill, words: u64, at: u64, observe: impl FnOnce(MarsFill)) {
         let page = &mut self.pages[usize::from(fill.page)];
         let mut addr = fill.start;
         for _ in 0..words {
@@ -927,6 +943,15 @@ impl Video {
         }
         if !fill.start_written {
             self.regs.start = addr;
+        }
+        if words != 0 {
+            observe(MarsFill {
+                at,
+                page: fill.page,
+                start: fill.start,
+                words,
+                data: fill.data,
+            });
         }
     }
 
@@ -1126,6 +1151,7 @@ impl Video {
         req: &CycleReq,
         offset: u32,
         at: u64,
+        observe: impl FnOnce(MarsFill),
     ) -> (u32, Option<AdapterObservation>) {
         use AdapterObservation::{VdpAccess, VdpTiming};
         let write = req.kind.is_write();
@@ -1166,7 +1192,7 @@ impl Video {
                     }
                 }
                 8 => {
-                    self.fill(data, at);
+                    self.fill(data, at, observe);
                     return (req.data, Some(VdpTiming));
                 }
                 10 => {
@@ -1267,7 +1293,7 @@ impl Video {
         // An SH palette beat has already passed the ownership check before
         // entering the active-display wait. Never revoke a paid access.
         if sh && !req.kind.is_write() && matches!(port, Some(Port::Register(10 | 11))) {
-            return self.register(req, req.addr & 15, at).0;
+            return self.register(req, req.addr & 15, at, |_| {}).0;
         }
         let fm = fm || sh && matches!(port, Some(Port::Palette(_)));
         if sh != fm {
@@ -1295,7 +1321,7 @@ impl Video {
         }
         let result = self.access(req, fm, at).0;
         if fill && let Some(f) = self.regs.fill {
-            self.commit_fill(f, u64::from(f.length) + 1);
+            self.commit_fill(f, u64::from(f.length) + 1, at, |_| {});
         }
         result
     }
@@ -1304,6 +1330,16 @@ impl Video {
         req: &CycleReq,
         fm: bool,
         at: u64,
+    ) -> (u32, Option<AdapterObservation>) {
+        self.access_with_fills(req, fm, at, |_| {})
+    }
+
+    pub(super) fn access_with_fills(
+        &mut self,
+        req: &CycleReq,
+        fm: bool,
+        at: u64,
+        observe: impl FnOnce(MarsFill),
     ) -> (u32, Option<AdapterObservation>) {
         use AdapterObservation::{VdpAccess, VdpTiming};
         let sh = usize::from(req.master) >= super::M_MASTERS;
@@ -1354,7 +1390,7 @@ impl Video {
                     .then_some(VdpAccess),
                 )
             }
-            Port::Register(offset) if size <= 2 => self.register(req, offset, at),
+            Port::Register(offset) if size <= 2 => self.register(req, offset, at, observe),
             _ => (0, Some(AdapterObservation::VdpWidth)),
         }
     }
@@ -1444,6 +1480,54 @@ impl Buffered {
 #[cfg(test)]
 mod calendar_tests {
     use super::*;
+
+    #[test]
+    fn replacement_reports_the_committed_prefix_then_the_new_fill() {
+        let mut video = Video::new(false);
+        let write = |data| CycleReq {
+            master: 0,
+            addr: 0xa1_5188,
+            kind: top_bus::CycleKind::Write,
+            size: Size::Word,
+            data,
+            ..CycleReq::default()
+        };
+        video.regs.start = 0xff;
+        video.regs.length = 3;
+        video.access_with_fills(&write(0x2222), false, 0, |_| panic!("no previous fill"));
+        let at = 13 * u64::from(top_time::SH2_TICKS);
+        let mut receipt = None;
+        video.access_with_fills(&write(0x3333), false, at, |event| {
+            receipt = Some(event);
+        });
+        assert_eq!(
+            receipt,
+            Some(MarsFill {
+                at,
+                page: true,
+                start: 0xff,
+                words: 2,
+                data: 0x2222,
+            })
+        );
+        assert_eq!(&video.pages[1].bytes()[0x1fe..0x200], &[0x22, 0x22]);
+        assert_eq!(&video.pages[1].bytes()[..4], &[0x22, 0x22, 0, 0]);
+        let end = video.fill_edge();
+        video.finish_fill_with(|event| {
+            receipt = Some(event);
+        });
+        assert_eq!(
+            receipt,
+            Some(MarsFill {
+                at: end,
+                page: true,
+                start: 1,
+                words: 4,
+                data: 0x3333,
+            })
+        );
+        assert_eq!(&video.pages[1].bytes()[2..10], &[0x33; 8]);
+    }
 
     #[test]
     fn inclusive_video_calendar_matches_each_tick_and_rewrites() {

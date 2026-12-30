@@ -38,6 +38,8 @@ mod play;
 pub(super) use play::PLAY_LEAD;
 mod direct;
 mod peer;
+mod provenance;
+pub(super) use provenance::transfers;
 
 const TICK: u64 = SH2_TICKS as u64;
 // crates/top-sh7604/src/lib.rs, “Board bus and BSC”: TB #32 minimum (single-source, U-0043).
@@ -2698,6 +2700,7 @@ impl Sh2Pair {
                 } else {
                     sdram_effect(&mut self.sdram, req, offset as usize, exec)
                 };
+                provenance::sdram(exec, &self.cpu[slot % CHIP], &req, retry.at, offset, data);
                 (Storage::X32Sdram, data, CycleStatus::Ok)
             }
             id if id == Storage::X32BootRom as u16 => {

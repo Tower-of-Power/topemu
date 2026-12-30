@@ -172,6 +172,7 @@ impl Sh2Pair {
                 count_sdram_effect(exec, &req, beat, false);
                 count_private_completion(exec, target);
             }
+            super::provenance::sdram(exec, &self.cpu[slot % CHIP], &req, at, offset, data);
             record_cycle(exec, req, cycle, target);
             self.records[slot] = Transaction::default();
             self.run_slot(slot, Some(Receipt::Private(req, cycle)), at, at + 1, exec);
