@@ -390,10 +390,10 @@ impl<const PEER: bool> NativeSession<Board<PEER>> {
                     |_| None,
                 )?;
                 Ok(cd::Pins {
-                    edge_current,
                     images,
                     origins,
                     overlays,
+                    edge_current,
                 })
             })
             .as_ref()
