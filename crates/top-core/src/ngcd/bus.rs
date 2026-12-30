@@ -567,6 +567,10 @@ impl<X: Exec> Bus for Port<'_, '_, X> {
             .count(|c| c.masters[usize::from(self.master)].steps += 1);
     }
 
+    fn z80_nmi_accepted(&mut self, sample: u64, edge: u64) {
+        self.exec.accepted_nmi(sample, edge, self.until - 1);
+    }
+
     fn interrupt_at(&mut self, accepted: Option<u64>) {
         self.exec.set_interrupt_acceptance(self.master, accepted);
     }

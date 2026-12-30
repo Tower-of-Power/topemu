@@ -167,7 +167,7 @@ const _: () = assert!(
                 + 2 * size_of::<EvidenceOrigin>()
                 + size_of::<overlays::Writer>()
                 + 2 * size_of::<(u64, usize)>())
-        + INSTALLATIONS * size_of::<(u64, PhysicalSpan)>()
+        + INSTALLATIONS * size_of::<(OccurrenceId, PhysicalSpan)>()
         + OverlayHistory::MAX_PAYLOAD_BYTES
         + ProvenanceRecorder::MAX_PAYLOAD_BYTES
         + 512 * 1024
@@ -314,7 +314,13 @@ impl Journal {
             self.missed_write.take(),
         );
         if let Some(log) = &mut self.edges {
-            log.retain(self.stage.staged(), Some(&self.images.origins), cut, &Grid);
+            log.overlay_segments(self.images.first_segment(), self.images.segment());
+            log.retain(
+                self.stage.staged(),
+                Some(&|i| self.images.occurrence(i)),
+                cut,
+                &Grid,
+            );
         }
         self.writers.clear();
         slot.account_evicted_prefix(self.evicted, self.writes.len())?;
@@ -347,6 +353,7 @@ pub(crate) struct Capture {
     ordinal: u64,
     provenance: bool,
     analysis: bool,
+    sound: bool,
     access: Option<Arc<()>>,
     stopped: Option<Box<NgcdOverlays>>,
     journal: Option<Box<Journal>>,
@@ -361,6 +368,7 @@ impl Capture {
             journal: None,
             edge_config: None,
             analysis: false,
+            sound: false,
             ordinal: 0,
             provenance: false,
             access: None,
@@ -372,14 +380,21 @@ impl Capture {
         self.journal.is_some()
     }
 
-    pub(crate) fn disable(&mut self) {
+    fn release_journal(&mut self) {
         self.slot.set_config(None).expect("disable capture");
         self.journal = None;
-        self.analysis = false;
+        if self.stopped.is_none() {
+            self.access = None;
+        }
+    }
+
+    pub(crate) fn disable(&mut self) {
         self.edge_config = None;
-        self.provenance = false;
-        self.access = None;
         self.stopped = None;
+        self.release_journal();
+        self.analysis = false;
+        self.sound = false;
+        self.provenance = false;
     }
 
     fn attach(&mut self) -> Result<(), DebugError> {
@@ -394,32 +409,55 @@ impl Capture {
             self.slot.cut(),
             self.edge_config,
         )?));
-        self.access = Some(Arc::new(()));
-        self.stopped = None;
+        // An independent stopped analysis still owns its frozen export.
+        if self.stopped.is_none() {
+            self.access = Some(Arc::new(()));
+        }
         Ok(())
     }
 
     fn restart_provenance(&mut self) -> Result<(), DebugError> {
-        if !self.analysis {
+        if !self.analysis && !self.sound {
             return self.attach();
         }
-        // Frozen CDL rows and their fetch origins belong to the still
-        // active selection. Only new installations use the new segment.
+        // Only the transfer ring restarted. Existing samples, installations
+        // and their bytes still belong to the continuous observer.
         let segment = self
             .slot
             .recorder()
             .ok_or(DebugError::Unavailable)?
             .segment();
         let journal = self.journal.as_mut().ok_or(DebugError::Unavailable)?;
-        let mut images = overlays::Images::new(segment, self.ordinal)?;
-        core::mem::swap(&mut images.origins, &mut journal.images.origins);
-        journal.images = images;
-        // A BIOS request witnessed in the old segment cannot name a new upload.
+        journal.images.advance_segment(segment)?;
         journal.loader = loader::Loader::Idle;
-        if let Some(log) = &mut journal.edges {
-            log.restart_overlays(segment, self.ordinal, self.slot.cut());
-        }
         Ok(())
+    }
+
+    // Sound, trace and transfer provenance share one generation namespace.
+    pub(crate) fn start_sound(&mut self, cut: Time) -> Result<(), DebugError> {
+        if !self.enabled() {
+            self.slot.advance_disabled_cut(cut);
+            self.slot.set_config(Some(ProvenanceConfig::default()))?;
+            self.attach()?;
+        }
+        self.sound = true;
+        Ok(())
+    }
+
+    pub(crate) fn stop_sound(&mut self) {
+        if self.sound && !self.analysis && !self.provenance {
+            self.release_journal();
+        }
+        self.sound = false;
+    }
+
+    pub(crate) fn shadow(&self) -> Option<&mapping::Shadow> {
+        Some(&self.journal.as_ref()?.decoder)
+    }
+
+    pub(crate) fn mapping(&self, cpu: usize, edge: u64) -> Option<InstructionMapping> {
+        let journal = self.journal.as_ref()?;
+        journal.images.mapping(&journal.stage, cpu, edge)
     }
 
     pub(super) fn configure_edges(&mut self, config: Option<CdlConfig>) {
@@ -443,12 +481,15 @@ impl Capture {
         enabled: bool,
         restart_cdl: bool,
     ) -> Result<(), DebugError> {
-        self.analysis = enabled;
+        let stopping = self.analysis && !enabled;
+        if enabled {
+            self.stopped = None;
+        }
         if enabled && !self.enabled() {
             self.slot.advance_disabled_cut(cut);
             self.slot.set_config(Some(ProvenanceConfig::default()))?;
             self.attach()?;
-        } else if restart_cdl && self.provenance {
+        } else if restart_cdl && (self.provenance || self.sound) {
             // Give the new CDL selection its full prefix budget without
             // changing the transfer sequence or the live installations.
             let journal = self.journal.as_mut().ok_or(DebugError::Unavailable)?;
@@ -465,12 +506,15 @@ impl Capture {
         } else if restart_cdl {
             self.slot.discontinuity(cut)?;
             self.attach()?;
-        } else if !enabled && !self.provenance && self.enabled() {
-            // Keep the last immutable selection available after cdl.stop.
+        } else if stopping && self.enabled() {
+            // Freeze at the analysis cut even when other subscribers keep
+            // recording. The last release must not move this snapshot.
             self.stopped = Some(Box::new(self.overlays()?));
-            self.journal = None;
-            self.slot.set_config(None)?;
+            if !self.sound && !self.provenance {
+                self.release_journal();
+            }
         }
+        self.analysis = enabled;
         Ok(())
     }
 
@@ -491,7 +535,7 @@ impl Capture {
     }
 
     pub(super) fn overlays(&self) -> Result<NgcdOverlays, DebugError> {
-        if let Some(history) = &self.stopped {
+        if let (false, Some(history)) = (self.provenance, &self.stopped) {
             return Ok((**history).clone());
         }
         let journal = self.journal.as_ref().ok_or(DebugError::Unavailable)?;
@@ -823,10 +867,9 @@ impl TransferProvenance for Capture {
 
     fn set_config(&mut self, config: Option<ProvenanceConfig>) -> Result<(), DebugError> {
         if config.is_none() {
-            if self.analysis {
-                self.provenance = false;
-            } else {
-                self.disable();
+            self.provenance = false;
+            if !self.analysis && !self.sound {
+                self.release_journal();
             }
             return Ok(());
         }

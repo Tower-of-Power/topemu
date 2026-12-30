@@ -77,6 +77,7 @@ pub struct EdgeRecorder<'a> {
     stores: Cow<'a, [StoreDescriptor]>,
     planes: Cow<'a, [EvidencePlane]>,
     segment: ContinuitySegment,
+    first_segment: ContinuitySegment,
     cut: Time,
     sources: Vec<Source>,
     rows: VecDeque<ObservedEdge>,
@@ -146,6 +147,7 @@ impl<'a> EdgeRecorder<'a> {
             stores,
             planes,
             segment,
+            first_segment: segment,
             cut,
             sources: producers.iter().map(|_| Source::default()).collect(),
             rows: VecDeque::with_capacity(capacity),
@@ -185,19 +187,14 @@ impl<'a> EdgeRecorder<'a> {
     /// Reset at a fresh workspace segment on user load, rewind, edit,
     /// reconfiguration, or an interval without observation.
     pub fn discontinuity(&mut self, segment: ContinuitySegment, cut: Time) {
-        self.restart_sources(segment, cut);
-        self.rows.clear();
-        self.evicted = 0;
-        self.lost = 0;
-    }
-
-    // A fresh overlay segment breaks pending joins. Completed edges already
-    // own both qualified endpoints and can stay in the active CDL selection.
-    pub(in crate::debug) fn restart_sources(&mut self, segment: ContinuitySegment, cut: Time) {
         self.segment = segment;
+        self.first_segment = segment;
         self.cut = cut;
         self.sources.fill_with(Source::default);
+        self.rows.clear();
         self.journal.clear();
+        self.evicted = 0;
+        self.lost = 0;
     }
 
     /// Oldest insertion first. Repeat visits do not change eviction order.
@@ -223,9 +220,20 @@ impl<'a> EdgeRecorder<'a> {
             .expect("validated immutable edge dictionary")
     }
 
+    // An uninterrupted observer may still execute an installation from
+    // before a transfer-ring clear. Other recorders keep a single segment.
+    pub(in crate::debug) fn overlay_segments(
+        &mut self,
+        first: ContinuitySegment,
+        current: ContinuitySegment,
+    ) {
+        self.first_segment = first;
+        self.segment = current;
+    }
+
     fn qualified(&self, producer: ProducerId, pc: QualifiedLocation) -> bool {
         pc.scope().plane().producer == producer
-            && pc.scope().occurrence().segment == self.segment
+            && (self.first_segment..=self.segment).contains(&pc.scope().occurrence().segment)
             && self.dictionary().contains_location(pc)
     }
 

@@ -277,6 +277,8 @@ pub struct NgcdOverlay {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct NgcdOverlays {
     pub cut: Time,
+    /// Segment for new installations. Retained images keep their original
+    /// occurrence IDs across a transfer restart under continuous observation.
     pub segment: crate::evidence::ContinuitySegment,
     pub images: alloc::vec::Vec<NgcdOverlay>,
     pub evicted: u64,

@@ -177,6 +177,16 @@ impl<'a> OverlayHistory<'a> {
         }
     }
 
+    // The transfer recorder may restart during uninterrupted observation.
+    // Keep ordinals monotonic and leave old bindings and frozen bytes intact.
+    pub(crate) fn advance_segment(&mut self, segment: ContinuitySegment) -> Result<(), DebugError> {
+        if segment <= self.segment {
+            return Err(DebugError::InvalidTarget);
+        }
+        self.segment = segment;
+        Ok(())
+    }
+
     // A one-number interchange selector must remain unambiguous across
     // segments in the same workspace. Never lower the allocation floor.
     pub(crate) fn advance_ordinal(&mut self, past: u64) {
@@ -188,10 +198,7 @@ impl<'a> OverlayHistory<'a> {
     /// # Errors
     /// The workspace must issue strictly increasing segments.
     pub fn reset(&mut self, segment: ContinuitySegment) -> Result<(), DebugError> {
-        if segment <= self.segment {
-            return Err(DebugError::InvalidTarget);
-        }
-        self.segment = segment;
+        self.advance_segment(segment)?;
         self.ordinal = 0;
         self.evicted = 0;
         self.lost = false;

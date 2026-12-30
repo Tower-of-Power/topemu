@@ -13,8 +13,8 @@ use top_core::{
 use top_host_api::{
     CdlConfig, DebugError, NeoGeoEdges, TraceCpuMask,
     evidence::{
-        ContinuitySegment, EvidenceBacking, EvidenceKey, EvidenceKind, EvidenceOrigin,
-        EvidencePlane, EvidenceRecord, EvidenceView, OccurrenceId, ProducerDescriptor, ProducerId,
+        ContinuitySegment, EvidenceBacking, EvidenceKey, EvidenceKind, EvidencePlane,
+        EvidenceRecord, EvidenceView, OccurrenceId, ProducerDescriptor, ProducerId,
         QualifiedLocation, StoreDescriptor,
     },
 };
@@ -56,12 +56,13 @@ struct Cpu {
     sequence: u64,
 }
 
+type OverlayLookup<'a> = &'a dyn Fn(usize) -> Option<OccurrenceId>;
+
 struct Samples<'a> {
     domain: top_time::DomainId,
     rows: &'a [EvidenceRecord],
     // Cartridge pins use generation one throughout a continuous installation.
-    overlays: Option<&'a [EvidenceOrigin]>,
-    prior_ordinal: u64,
+    overlays: Option<OverlayLookup<'a>>,
     segment: ContinuitySegment,
 }
 
@@ -71,18 +72,12 @@ impl Samples<'_> {
         let EvidenceBacking::Physical(span) = row.backing else {
             return None;
         };
-        let ordinal = match self.overlays {
-            Some(origins) => origins.get(index)?.generation?,
-            None => 1,
-        };
-        // A queued RAM fetch may still refer to the previous segment.
-        // Generation zero is immutable system ROM.
-        if ordinal != 0 && ordinal <= self.prior_ordinal {
-            return None;
-        }
-        let id = OccurrenceId {
-            segment: self.segment,
-            ordinal,
+        let id = match self.overlays {
+            Some(lookup) => lookup(index)?,
+            None => OccurrenceId {
+                segment: self.segment,
+                ordinal: 1,
+            },
         };
         let pc = row.logical & 0xff_ffff;
         view.location_scope(row.part.event.producer, pc, span, id)
@@ -208,7 +203,6 @@ pub(crate) struct Log {
     recorder: EdgeRecorder<'static>,
     enabled: [bool; 2],
     cpus: [Cpu; 2],
-    prior_ordinal: u64,
     segment: ContinuitySegment,
     through: Time,
     events: Vec<Event>,
@@ -239,7 +233,6 @@ impl Log {
                 config.cpus.contains(TraceCpuMask::Z80),
             ],
             cpus: [Cpu::default(), Cpu::default()],
-            prior_ordinal: 0,
             through,
             segment,
             events: Vec::with_capacity(MAX_PHASES),
@@ -257,23 +250,12 @@ impl Log {
         self.overflow = 0;
     }
 
-    pub(crate) fn restart_overlays(
+    pub(crate) fn overlay_segments(
         &mut self,
-        segment: ContinuitySegment,
-        prior_ordinal: u64,
-        cut: Time,
+        first: ContinuitySegment,
+        current: ContinuitySegment,
     ) {
-        self.segment = segment;
-        self.prior_ordinal = prior_ordinal;
-        self.through = cut;
-        self.recorder.restart_sources(segment, cut);
-        self.cpus = [Cpu::default(), Cpu::default()];
-        // Keep the scan position so old instructions cannot be replayed
-        // under the new segment. Pending phases belonged to the old one.
-        self.rewind(Mark {
-            scanned: self.cursor.scanned,
-            ..Mark::default()
-        });
+        self.recorder.overlay_segments(first, current);
     }
 
     pub(crate) fn snapshot(&self) -> NeoGeoEdges {
@@ -384,7 +366,7 @@ impl Log {
     pub(crate) fn retain(
         &mut self,
         rows: &[EvidenceRecord],
-        overlays: Option<&[EvidenceOrigin]>,
+        overlays: Option<OverlayLookup<'_>>,
         cut: Time,
         clock: &impl Timebase,
     ) {
@@ -393,7 +375,6 @@ impl Log {
             domain: cut.domain,
             rows,
             overlays,
-            prior_ordinal: self.prior_ordinal,
             segment: self.segment,
         };
         self.events

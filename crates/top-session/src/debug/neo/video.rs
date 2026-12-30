@@ -217,7 +217,8 @@ impl NeoObserver {
             .as_ref()
             .map(|cart| &cart.shadow)
             .or_else(|| self.video.as_ref()?.cd.as_deref())
-            .and_then(mapping::Shadow::main_start)
+            .and_then(|shadow| shadow.instruction(0))
+            .map(|(edge, _)| edge)
     }
 
     pub(super) fn video_pc(&self) -> Option<NeoGeoProducerPc> {

@@ -238,6 +238,31 @@ fn retained_upload_stop_and_resume_match_uninterrupted_capture() {
 }
 
 #[test]
+fn sound_release_keeps_only_the_stopped_analysis_snapshot() {
+    let mut session = fixture();
+    session.set_cdl_logging(Some(CdlConfig::default())).unwrap();
+    session.set_ym2610_provenance(true).unwrap();
+    let mut pcm = Audio::default();
+    assert_eq!(debug_field(&mut session, &mut pcm), RunOutcome::FrameDone);
+    let snapshot = overlays(&session);
+    assert!(!snapshot.images.is_empty());
+    session.set_cdl_logging(None).unwrap();
+    assert!(session.armed());
+    assert_eq!(debug_field(&mut session, &mut pcm), RunOutcome::FrameDone);
+    session.set_ym2610_provenance(false).unwrap();
+    assert!(!session.armed());
+    assert_eq!(overlays(&session), snapshot);
+
+    let mut sound_only = fixture();
+    sound_only.set_ym2610_provenance(true).unwrap();
+    sound_only.set_ym2610_provenance(false).unwrap();
+    assert_eq!(
+        sound_only.ngcd_ext().unwrap().ngcd_overlays(),
+        Err(DebugError::Unavailable)
+    );
+}
+
+#[test]
 fn load_edit_clear_and_disable_break_capture_continuity() {
     let mut session = fixture();
     assert!(!session.armed());
@@ -1259,7 +1284,9 @@ fn starting_provenance_during_edge_capture_qualifies_new_ram_targets() {
     assert!(history.images.iter().any(|i| i.generation.occurrence == id));
     session.transfer_provenance_mut().unwrap().clear().unwrap();
     assert_eq!(session.neogeo_edges().unwrap().unwrap().edges, edges);
-    assert!(overlays(&session).images.is_empty());
+    let after = overlays(&session);
+    assert!(after.segment > history.segment);
+    assert_eq!(after.images, history.images);
 }
 
 #[test]
@@ -1378,6 +1405,7 @@ fn clearing_cdl_preserves_preloaded_program_ram_for_later_pixel_writers() {
     let installed = provenance(&session).records()[0].destination;
     assert_eq!(installed.span, span(2, 0x400, 2));
     session.clear_cdl().unwrap();
+    session.transfer_provenance_mut().unwrap().clear().unwrap();
     session.clear_rule(rule).unwrap();
     assert_eq!(debug_field(&mut session, &mut audio), RunOutcome::FrameDone);
     let pixel = historical(&session, 0).pixel.unwrap();

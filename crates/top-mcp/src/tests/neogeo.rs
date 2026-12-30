@@ -8,6 +8,8 @@
 //!   `trace.disable`) with and without registers, across stepped execution,
 //!   ring-buffer wrap, and deterministic parity vs an untraced twin.
 
+mod provenance;
+
 use std::{
     cell::RefCell,
     path::{Path, PathBuf},
@@ -36,7 +38,7 @@ fn words(out: &mut [u8], at: usize, code: &[u16]) {
     }
 }
 
-fn synthetic_cartridge_firmware(board: NeoBoard, system: &str) -> NeoFirmware {
+fn synthetic_cartridge_firmware(board: NeoBoard, system: &str, chain: bool) -> NeoFirmware {
     let mut bios = vec![0; 0x2_0000];
     bios[..8].copy_from_slice(&[0x00, 0x10, 0xf3, 0x00, 0x00, 0xc0, 0x01, 0x00]);
     words(
@@ -61,9 +63,14 @@ fn synthetic_cartridge_firmware(board: NeoBoard, system: &str) -> NeoFirmware {
     NeoFirmware::new(
         board,
         bios.into_boxed_slice(),
-        board
-            .has_system_pair()
-            .then(|| vec![0; 0x2_0000].into_boxed_slice()),
+        board.has_system_pair().then(|| {
+            if chain {
+                provenance::driver()
+            } else {
+                vec![0; 0x2_0000]
+            }
+            .into_boxed_slice()
+        }),
         board
             .has_system_pair()
             .then(|| vec![0; 0x2_0000].into_boxed_slice()),
@@ -73,7 +80,8 @@ fn synthetic_cartridge_firmware(board: NeoBoard, system: &str) -> NeoFirmware {
 }
 
 fn synthetic_cartridge_session(board: NeoBoard, system: &str) -> NeoGeoSession {
-    let firmware = synthetic_cartridge_firmware(board, system);
+    let chain = matches!(system, "aes-chain" | "mvs-chain");
+    let firmware = synthetic_cartridge_firmware(board, system, chain);
     let mut p = vec![0; 0x10_0000];
     p[0x100..0x107].copy_from_slice(b"NEO-GEO");
     words(
@@ -100,19 +108,10 @@ fn synthetic_cartridge_session(board: NeoBoard, system: &str) -> NeoGeoSession {
     let mut fix = vec![0; 0x2_0000];
     if system == "historical" {
         historical_program(&mut p, &mut sprites, &mut fix);
-    }
-    if system == "neo-edges" {
-        words(
-            &mut p,
-            0x120,
-            &[
-                0x41f9, 0, 0x140, 0x4e90, // LEA $140,A0 / JSR (A0)
-                0x4e40, 0x4e72, 0x2700, // TRAP #0 / STOP
-            ],
-        );
-        words(&mut p, 0x140, &[0x4e75]); // RTS
-        words(&mut p, 0x80, &[0, 0x150]); // trap vector
-        words(&mut p, 0x150, &[0x4e73]); // RTE
+    } else if chain {
+        words(&mut p, 0x120, &provenance::MAIN);
+    } else if system == "neo-edges" {
+        program_edges(&mut p);
     }
     if system == "writers" {
         words(
@@ -146,6 +145,20 @@ fn synthetic_cartridge_session(board: NeoBoard, system: &str) -> NeoGeoSession {
     NeoGeoSession::boot(board, firmware, Some(cart)).unwrap()
 }
 
+fn program_edges(p: &mut [u8]) {
+    words(
+        p,
+        0x120,
+        &[
+            0x41f9, 0, 0x140, 0x4e90, // LEA $140,A0 / JSR (A0)
+            0x4e40, 0x4e72, 0x2700, // TRAP #0 / STOP
+        ],
+    );
+    words(p, 0x140, &[0x4e75]); // RTS
+    words(p, 0x80, &[0, 0x150]); // trap vector
+    words(p, 0x150, &[0x4e73]); // RTE
+}
+
 fn program_banks(p: &mut Vec<u8>) {
     p.resize(0x30_0000, 0);
     words(
@@ -162,6 +175,9 @@ fn program_banks(p: &mut Vec<u8>) {
 }
 
 fn synthetic_z80(system: &str) -> Vec<u8> {
+    if matches!(system, "aes-chain" | "mvs-chain") {
+        return provenance::driver();
+    }
     let mut z80 = vec![0; 0x1_0000];
     z80[..4].copy_from_slice(&[0x3e, 0x00, 0x76, 0x18]);
     if system == "neo-edges" {
@@ -452,8 +468,11 @@ impl Opener for NeoOpener {
                 cut_of: NeoGeoSession::cut,
                 digests_of: NeoGeoSession::digests,
             })),
-            Some(system @ ("neogeo" | "neo-edges" | "mvs" | "sound" | "vgm" | "claimed")) => {
-                let board = if system == "mvs" {
+            Some(
+                system @ ("neogeo" | "neo-edges" | "mvs" | "sound" | "vgm" | "claimed"
+                | "aes-chain" | "mvs-chain"),
+            ) => {
+                let board = if matches!(system, "mvs" | "mvs-chain") {
                     NeoBoard::Mvs
                 } else {
                     NeoBoard::Aes
@@ -472,11 +491,12 @@ impl Opener for NeoOpener {
                 }))
             }
             Some(
-                system @ ("ngcd" | "ngcd-dma" | "ngcd-logs" | "ngcd-edges" | "ngcd-load"
-                | "ngcd-overlays" | "ngcd-writers" | "ngcd-pixel"),
+                system @ ("ngcd" | "cd-chain" | "ngcd-dma" | "ngcd-logs" | "ngcd-edges"
+                | "ngcd-load" | "ngcd-overlays" | "ngcd-writers" | "ngcd-pixel"),
             ) => Ok(Box::new(NeoMachine {
                 system: "Neo Geo CD",
                 core: RefCell::new(match system {
+                    "cd-chain" => provenance::cd(),
                     "ngcd-dma" => synthetic_ngcd_dma(),
                     "ngcd-logs" => ngcd_logs(),
                     "ngcd-overlays" => ngcd_overlay_program(),
@@ -2879,6 +2899,50 @@ fn ngcd_cdl_marks_the_dma_replacement_of_executed_program_ram() {
             "{replacement}"
         );
     }
+}
+
+#[test]
+fn cd_generation_exports_survive_transfer_clear_and_deferred_sound_release() {
+    let mut server = logs_server("ngcd-overlays");
+    call(&mut server, "cdl.start", json!({})).unwrap();
+    call(&mut server, "ym2610.provenance", json!({"action":"start"})).unwrap();
+    call(
+        &mut server,
+        "provenance.control",
+        json!({"action":"enable"}),
+    )
+    .unwrap();
+    call(&mut server, "run.step", json!({"cpu":"m68k","count":20})).unwrap();
+    let query = json!({"store":2,"limit":64});
+    let history = call(&mut server, "ngcd.overlays", query.clone()).unwrap();
+    let image = overlays_at(&history, 0x400)[0];
+    let filter = json!({"version":2,"filter":{"store":2,"generation":image["generation"]}});
+    let export = |server: &mut Server| call(server, "cdl.export", filter.clone()).unwrap();
+    let before = export(&mut server);
+    assert!(
+        before["ranges"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|r| r["kind"] == "opcode")
+    );
+    for action in ["clear", "enable"] {
+        call(&mut server, "provenance.control", json!({"action":action})).unwrap();
+        assert_eq!(export(&mut server), before);
+    }
+    let stopped = call(&mut server, "ngcd.overlays", query.clone()).unwrap();
+    assert_eq!(stopped["records"], history["records"]);
+    call(&mut server, "cdl.stop", json!({})).unwrap();
+    call(&mut server, "run.step_frames", json!({})).unwrap();
+    call(
+        &mut server,
+        "provenance.control",
+        json!({"action":"disable"}),
+    )
+    .unwrap();
+    call(&mut server, "ym2610.provenance", json!({"action":"clear"})).unwrap();
+    assert_eq!(call(&mut server, "ngcd.overlays", query).unwrap(), stopped);
+    assert_eq!(export(&mut server), before);
 }
 
 #[test]
