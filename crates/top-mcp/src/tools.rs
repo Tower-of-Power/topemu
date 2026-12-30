@@ -985,8 +985,9 @@ pub(crate) const TOOLS: &[Tool] = &[
             Param::new(
                 "format",
                 Kind::Text,
-                "json, text or asm in v1; json or layout (topemu.layout/1 placement manifest) in v2. Defaults to json.",
+                "json, text or asm in v1; json, layout (placement manifest) or vasm (byte-exact source) in v2. Defaults to json.",
             ),
+            Param::new("dialect", Kind::Text, "Required for vasm only. vasmm68k_mot or vasmz80_std."),
             Param::new("path", Kind::Text, "File for the full export."),
             Param::new(
                 "max_regions",
