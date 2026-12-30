@@ -523,6 +523,10 @@ impl NeoBusLog {
             // The event viewer's facts (T-NEO-DBG4): the bus panel has nothing to pair.
             NeoBusEvent::LspcWrite { .. }
             | NeoBusEvent::PaletteWrite { .. }
+            | NeoBusEvent::NmiRaised { .. }
+            | NeoBusEvent::NmiAccepted { .. }
+            | NeoBusEvent::CommandClear { .. }
+            | NeoBusEvent::SoundReset { .. }
             | NeoBusEvent::YmWrite { .. }
             | NeoBusEvent::Dma { .. }
             | NeoBusEvent::CdSector { .. } => {}

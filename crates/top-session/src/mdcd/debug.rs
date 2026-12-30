@@ -9,8 +9,8 @@
 //! 68000. Access rules match the address the CPU issues, so a mirror needs a
 //! rule of its own. A long access is two word cycles.
 
-mod cdl;
-mod writers;
+pub(crate) mod cdl;
+pub(crate) mod writers;
 use alloc::{borrow::Cow, boxed::Box, collections::BTreeMap, string::String, sync::Arc, vec::Vec};
 use cdl::{BIOS_SPACE, PCM_SPACE, ROM_SPACE};
 use core::cell::RefCell;
@@ -325,7 +325,7 @@ pub(crate) struct McdObserver {
     rules: BTreeMap<RuleId, Rule>,
     step: Option<(RuleId, StepUnit)>,
     next: RuleId,
-    writers: Option<WordWriters<top_host_api::MdWordWriter>>,
+    writers: Option<WordWriters>,
     capture: Option<Capture>,
     cdl: Option<RefCell<Box<cdl::Run>>>,
 }

@@ -44,11 +44,11 @@ pub(crate) const SUB_CPU: top_host_api::DebugCpu = top_host_api::DebugCpu {
 
 /// Last writers observed during contiguous armed execution. The per-call
 /// journal is committed at the returned cut and rewound with provisional runs.
-pub(crate) struct WordWriters<T = top_host_api::AppliedWrite> {
+pub(crate) struct WordWriters {
     from: Time,
     pcs: [Option<u32>; 3],
-    retained: BTreeMap<u32, T>,
-    journal: Vec<(u32, T)>,
+    retained: BTreeMap<u32, top_host_api::MdWordWriter>,
+    journal: Vec<(u32, top_host_api::MdWordWriter)>,
 }
 
 pub(crate) struct WordWriterMark {
@@ -56,7 +56,7 @@ pub(crate) struct WordWriterMark {
     len: usize,
 }
 
-impl<T> WordWriters<T> {
+impl WordWriters {
     pub(crate) fn new(from: Time) -> Self {
         Self {
             from,
@@ -95,57 +95,6 @@ impl<T> WordWriters<T> {
 
     pub(crate) fn retain(&mut self) {
         self.retained.extend(self.journal.drain(..));
-    }
-}
-
-impl WordWriters {
-    pub(crate) fn apply(&mut self, effect: &top_core::Apply) {
-        use top_host_api::{AppliedWrite, SourceId, WriterOrigin};
-        if effect.class != top_core::ApplyClass::Change
-            || effect.status != top_core::CycleStatus::Ok
-        {
-            return;
-        }
-        let top_core::SourceId::Master(master) = effect.source else {
-            return;
-        };
-        let Some(source) = top_core::S32xCd::debugger_source(master) else {
-            return;
-        };
-        let source = SourceId(u32::from(source));
-        let origin = if let Some(cpu) = Self::cpu(source) {
-            self.pcs[cpu].map_or(WriterOrigin::Unknown, |pc| WriterOrigin::Instruction { pc })
-        } else {
-            // Each CD engine applies at most one beat on its own edge.
-            WriterOrigin::Dma {
-                beat: effect.at.edge,
-            }
-        };
-        self.journal.push((
-            effect.addr,
-            AppliedWrite {
-                origin,
-                source,
-                lanes: 1,
-                value: u64::from(effect.written),
-                at: effect.at,
-            },
-        ));
-    }
-
-    pub(crate) fn last_writer(&self, offset: u32, through: Time) -> top_host_api::LastWriter {
-        use top_host_api::LastWriter;
-        self.retained.get(&offset).map_or(
-            LastWriter::UnknownBeforeCoverage {
-                from: self.from,
-                through,
-            },
-            |&write| LastWriter::Covered {
-                from: self.from,
-                through,
-                write,
-            },
-        )
     }
 }
 

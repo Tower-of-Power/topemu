@@ -2,6 +2,8 @@
 //! YM2610 debugger snapshots, mute/solo projection and VGM write capture
 //! shared by Neo Geo CD and cartridge boards (T-NEO-DBG5).
 
+pub(crate) mod provenance;
+
 use alloc::vec::Vec;
 
 use top_core::neogeo::prelude::*;

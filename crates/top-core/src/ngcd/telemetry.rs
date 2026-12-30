@@ -56,9 +56,8 @@
 //!   includes any masked time.
 //! - A Z80 wait is the sound-bus hold. The Z80 has its own RAM and no arbitration with the 68000
 //!   (ADR-0004), so there is no per-cycle Z80 wait to attribute.
-//! - A Z80 write to port `$00` or `$C0` clears the command latch without reading it. No
-//!   fact reports that clear, so a command cleared that way stays "unread" in the panel
-//!   until the next write replaces it and is then counted as dropped.
+//! - Sound provenance sees command clears at `$00` and `$C0`. The bus panel still
+//!   counts a command cleared that way as unread until the next post.
 //! - The program DMA's bus hold is reported through the cycle it parks. A hold during
 //!   which the 68000 posted no cycle charges nobody.
 //! - `CdSectorBuffered` says where a sector's header landed, not what the guest later does
@@ -90,6 +89,21 @@ pub(crate) trait NeoBusObserve {
     /// can never see a difference.
     fn wants_neo_bus(&mut self) -> bool;
     fn neo_bus(&mut self, event: NeoBusEvent);
+    fn wants_neo_sound(&mut self) -> bool;
+
+    fn sound_reset(&mut self, at: u64, enabled: bool) {
+        if self.wants_neo_sound() {
+            self.neo_bus(NeoBusEvent::SoundReset { enabled, at });
+        }
+    }
+
+    // Observed execution advances one tick at a time. Keep the sample
+    // edge distinct from the tick on which the CPU commits acceptance.
+    fn accepted_nmi(&mut self, sample: u64, edge: u64, at: u64) {
+        if self.wants_neo_sound() {
+            self.neo_bus(NeoBusEvent::NmiAccepted { edge, sample, at });
+        }
+    }
 }
 
 impl<X: Exec> NeoBusObserve for Execution<'_, X> {
@@ -98,6 +112,13 @@ impl<X: Exec> NeoBusObserve for Execution<'_, X> {
         X::OBSERVED
             && <X::Obs as Observer>::NEO_BUS_TELEMETRY
             && self.observe(|obs| Observer::wants_neo_bus(obs)) == Some(true)
+    }
+
+    #[inline]
+    fn wants_neo_sound(&mut self) -> bool {
+        X::OBSERVED
+            && <X::Obs as Observer>::NEO_BUS_TELEMETRY
+            && self.observe(|obs| Observer::wants_neo_sound(obs)) == Some(true)
     }
 
     #[inline]
@@ -193,6 +214,9 @@ impl NgcdMachine {
             let event = match req.kind {
                 CycleKind::IoRead if port == 0 => Some(NeoBusEvent::CommandRead { value, at }),
                 CycleKind::IoWrite => match port {
+                    0 | 0xc0 if exec.wants_neo_sound() => {
+                        Some(NeoBusEvent::CommandClear { port, at })
+                    }
                     0x0c => Some(NeoBusEvent::ReplyPost {
                         value: req.data.to_le_bytes()[0],
                         at,
@@ -211,6 +235,10 @@ impl NgcdMachine {
             if let Some(event) = event {
                 exec.neo_bus(event);
             }
+        }
+        let edge = sound.nmi_id();
+        if edge > nmi_before && exec.wants_neo_sound() {
+            exec.neo_bus(NeoBusEvent::NmiRaised { edge, at });
         }
     }
 

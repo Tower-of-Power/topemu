@@ -160,6 +160,10 @@ impl NeoEventsLog {
             // The bus panel's: waits, the sound-bus request, the NMI gate, the watchdog and
             // the CD DMA provenance (the viewer has `Dma` and `CdSector` for those).
             NeoBusEvent::Wait { .. }
+            | NeoBusEvent::NmiRaised { .. }
+            | NeoBusEvent::NmiAccepted { .. }
+            | NeoBusEvent::CommandClear { .. }
+            | NeoBusEvent::SoundReset { .. }
             | NeoBusEvent::SoundBus { .. }
             | NeoBusEvent::NmiGate { .. }
             | NeoBusEvent::WatchdogKick { .. }

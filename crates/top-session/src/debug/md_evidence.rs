@@ -660,6 +660,17 @@ impl Shadow {
         }
     }
 
+    // Without a complete write history, matching bytes alone cannot
+    // establish that a writable image is still the same occurrence.
+    fn lose_transfer(&mut self, count: usize, writes: &[Byte]) {
+        self.dropped = self.dropped.saturating_add(count as u64);
+        for &lane in writes {
+            if let Backing::Physical(span) = backing(lane) {
+                self.lost_writes |= 1 << span.store.0;
+            }
+        }
+    }
+
     fn append(
         &mut self,
         rows: &mut Vec<Row>,
@@ -671,16 +682,12 @@ impl Shadow {
     ) -> Option<Key> {
         let count = size as usize;
         if rows.len() + count > self.limit() {
-            self.dropped = self.dropped.saturating_add(count as u64);
-            // Without a complete write history, matching bytes alone cannot
-            // establish that a writable image is still the same occurrence.
-            if matches!(kind, Kind::Cycle { kind, .. } if kind.is_write()) {
-                for lane in sample.lanes.into_iter().take(count) {
-                    if let Backing::Physical(span) = backing(lane) {
-                        self.lost_writes |= 1 << span.store.0;
-                    }
-                }
-            }
+            let writes = if matches!(kind, Kind::Cycle { kind, .. } if kind.is_write()) {
+                &sample.lanes[..count]
+            } else {
+                &[]
+            };
+            self.lose_transfer(count, writes);
             return None;
         }
         for (i, (&lane, &data)) in sample
@@ -730,31 +737,6 @@ pub(crate) fn backing(lane: Byte) -> Backing {
     })
 }
 
-pub(crate) fn cd_order(
-    system: &System<top_core::MdCd>,
-    left: Key,
-    right: Key,
-) -> core::cmp::Ordering {
-    let rank = |producer| {
-        // The device change follows all CPU applications at a common tick.
-        if producer == DSP.id {
-            return 256;
-        }
-        u16::from(system.debug_md_rank(match producer {
-            MAIN => 0,
-            SOUND => 1,
-            CDC => 8,
-            STAMP => 9,
-            _ => 7,
-        }))
-    };
-    system
-        .compare_cd_cuts(left.at, right.at)
-        .expect("live MD and CD clocks")
-        .then_with(|| rank(left.producer).cmp(&rank(right.producer)))
-        .then_with(|| left.ordinal.cmp(&right.ordinal))
-}
-
 pub(crate) struct Cycle {
     pub master: u8,
     pub at: u64,
@@ -797,7 +779,7 @@ impl Pass {
     // and the borrowed evidence view. Only freeze needs their physical keys.
     pub(crate) fn retain_cd(
         &mut self,
-        system: &System<top_core::MdCd>,
+        order: impl Fn(Key, Key) -> core::cmp::Ordering,
         sparse: &mut SparseCdl<'_>,
         included: impl Fn(ProducerId) -> bool,
     ) {
@@ -806,7 +788,7 @@ impl Pass {
         suffix.sort_unstable_by(|a, b| {
             private(a)
                 .cmp(&private(b))
-                .then_with(|| cd_order(system, a.part.event, b.part.event))
+                .then_with(|| order(a.part.event, b.part.event))
                 .then_with(|| a.part.byte.cmp(&b.part.byte))
         });
         let count = suffix.partition_point(|row| !private(row));
@@ -849,6 +831,10 @@ impl Pass {
 
     pub(crate) fn rows(&mut self) -> &mut Vec<Row> {
         &mut self.rows
+    }
+
+    pub(crate) fn lose_transfer(&mut self, count: usize, writes: &[Byte]) {
+        self.shadow.lose_transfer(count, writes);
     }
 
     pub(crate) fn take_losses(&mut self) -> u64 {
