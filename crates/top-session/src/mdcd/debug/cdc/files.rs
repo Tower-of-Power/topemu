@@ -17,6 +17,8 @@ use top_host_api::{MdDiscFiles, MdDiscFilesStatus as Status, MdFileExtent};
 
 /// Sectors of descriptors and directories read from one disc, 1 MiB.
 pub(super) const BLOCKS: u32 = 512;
+/// Absolute frame of LBA 0.
+const LBA_0: u32 = 150;
 
 /// Why the reader got no block.
 enum Stop {
@@ -55,7 +57,7 @@ pub(super) fn index(disc: &CdMedia, budget: u32) -> MdDiscFiles {
         Ok(user)
     };
     match iso9660::tree(&mut DataTrack::new(blocks, &mut read)) {
-        Ok(Some(tree)) => list(&tree, blocks),
+        Ok(Some(tree)) => list(&tree, track.index_one, blocks),
         Ok(None) => MdDiscFiles::unavailable(Status::NoVolume),
         Err(Error::Malformed | Error::Read(Stop::NotMode1)) => {
             MdDiscFiles::unavailable(Status::Malformed)
@@ -69,6 +71,8 @@ pub(super) fn index(disc: &CdMedia, budget: u32) -> MdDiscFiles {
 struct Space {
     /// Sequence number of the volume.
     volume: u16,
+    /// Absolute frame of block 0.
+    origin: u32,
     /// End of the volume or, if that comes first, of its track.
     end: u64,
     /// The volume's own structures and its directories. Sorted and disjoint.
@@ -78,7 +82,7 @@ struct Space {
 impl Space {
     /// `None` if the volume numbers leave open whether this volume holds the
     /// directories.
-    fn of(tree: &Tree, blocks: u32) -> Option<Self> {
+    fn of(tree: &Tree, origin: u32, blocks: u32) -> Option<Self> {
         let volume = tree.volume?;
         let directories = || tree.records.iter().filter(|record| record.is_directory());
         if directories().any(|record| record.volume != Some(volume)) {
@@ -101,6 +105,7 @@ impl Space {
         });
         Some(Self {
             volume,
+            origin,
             end: blocks.min(tree.blocks).into(),
             taken,
         })
@@ -114,10 +119,16 @@ impl Space {
                 .get(next)
                 .is_none_or(|taken| range.end <= taken.start)
     }
+
+    /// Where the CDC rows have this block. They count from [`LBA_0`], which
+    /// need not be INDEX 01. `None` before it.
+    fn lba(&self, block: u32) -> Option<u32> {
+        self.origin.checked_add(block)?.checked_sub(LBA_0)
+    }
 }
 
-fn list(tree: &Tree, blocks: u32) -> MdDiscFiles {
-    let Some(space) = Space::of(tree, blocks) else {
+fn list(tree: &Tree, origin: u32, blocks: u32) -> MdDiscFiles {
+    let Some(space) = Space::of(tree, origin, blocks) else {
         return MdDiscFiles::unavailable(Status::Malformed);
     };
     let mut index = MdDiscFiles::unavailable(Status::Indexed);
@@ -166,7 +177,7 @@ fn extents(sections: &[Record], space: &Space) -> Option<Vec<MdFileExtent>> {
             return None;
         }
         extents.push(MdFileExtent {
-            lba: section.extent.start + u32::from(section.extended),
+            lba: space.lba(section.extent.start + u32::from(section.extended))?,
             path: shown(&section.path),
             file_offset,
             bytes,

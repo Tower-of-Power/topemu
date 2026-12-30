@@ -43,7 +43,7 @@ impl MdDiscFilesStatus {
 /// Consecutive sectors of one file.
 #[derive(Clone, Debug, Eq, Ord, PartialEq, PartialOrd)]
 pub struct MdFileExtent {
-    /// First sector of the contents.
+    /// First sector of the contents, counted like the LBA of the CDC rows.
     pub lba: u32,
     /// Names from the root down, joined with `/`, as the disc spells them,
     /// version suffix included. A byte outside printable ASCII, and a
@@ -100,8 +100,8 @@ pub struct MdDiscFiles {
     /// Files in the index. An empty one has no extent.
     pub files: u32,
     /// Files left out: interleaved, associated, with a section missing or on
-    /// another volume of a set, or (partly) outside the volume or track 1 or
-    /// over the volume's own structures.
+    /// another volume of a set, or (partly) outside the volume or track 1,
+    /// before LBA 0 or over the volume's own structures.
     pub omitted: u32,
     /// Sorted. Two files can share sectors.
     pub extents: Vec<MdFileExtent>,

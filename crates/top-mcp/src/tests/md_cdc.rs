@@ -225,8 +225,11 @@ fn a_mode_2_sector_counts_its_files_from_its_own_user_data() {
         Some((0, 4104, 16)),
     ];
     assert_eq!(rows(&all).len(), wanted.len());
-    for (row, wanted) in rows(&all).iter().zip(wanted) {
-        if row["source"]["lba"] != disc::LBA {
+    let routes = disc::ROUTES.into_iter().zip(wanted);
+    for (row, ((_, lba, offset, _), wanted)) in rows(&all).iter().zip(routes) {
+        assert_eq!(row["source"]["lba"], lba, "{row}");
+        assert_eq!(row["source"]["offset"], offset, "{row}");
+        if lba != disc::LBA {
             assert_eq!(row["source"]["user_data"], Value::Null);
             assert_eq!(row["files"], Value::Null, "{row}");
             continue;

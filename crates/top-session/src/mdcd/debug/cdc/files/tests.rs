@@ -238,10 +238,10 @@ fn files_that_cannot_be_placed_are_counted() {
     );
 }
 
-/// The sectors of `disc` as two sessions, one data track in each. Track 1
-/// ends at frame `end` and track 2 starts at `next`.
-fn two_sessions(disc: &CdMedia, end: u32, next: u32) -> CdMedia {
-    let extent = |start, index_one, end| CdTrackExtent {
+/// The sectors of `disc` in sessions of one data track each, given by the
+/// frames of its start, INDEX 01 and end.
+fn sessions(disc: &CdMedia, tracks: &[[u32; 3]]) -> CdMedia {
+    let extent = |&[start, index_one, end]: &[u32; 3]| CdTrackExtent {
         start,
         stored_start: start,
         index_one,
@@ -255,21 +255,23 @@ fn two_sessions(disc: &CdMedia, end: u32, next: u32) -> CdMedia {
         stored_pregap: CdRawStatus::Stored,
         virtual_pregap: CdRawStatus::Synthesized,
     };
-    let extents = [extent(0, 150, end), extent(next, next, disc.lead_out())];
-    let tracks = extents.each_ref().map(|track| CdTrack {
-        start: track.start,
-        index_one: track.index_one,
+    let descriptor = |&[start, index_one, _]: &[u32; 3]| CdTrack {
+        start,
+        index_one,
         data: true,
-    });
-    let sessions =
-        [(1, 0, end), (2, next, disc.lead_out())].map(|(track, start, lead_out)| CdSession {
-            first_track: track,
-            last_track: track,
-            start,
-            lead_out,
-        });
-    let layout = CdLayout::new(Box::new(sessions), Box::new(extents)).unwrap();
-    CdMedia::with_layout(Box::new(tracks), Arc::new(layout))
+    };
+    let session = |(track, &[start, _, lead_out]): (u8, &[u32; 3])| CdSession {
+        first_track: track,
+        last_track: track,
+        start,
+        lead_out,
+    };
+    let layout = CdLayout::new(
+        (1..).zip(tracks).map(session).collect(),
+        tracks.iter().map(extent).collect(),
+    )
+    .unwrap();
+    CdMedia::with_layout(tracks.iter().map(descriptor).collect(), Arc::new(layout))
         .unwrap()
         .with_sectors(disc.sectors().into())
         .unwrap()
@@ -294,12 +296,49 @@ fn the_gap_after_track_1_holds_no_files() {
         18 => fixture::sector(lba, Some(&root)),
         _ => fixture::raw(lba),
     });
-    let files = index(&two_sessions(&disc, 200, 300), BLOCKS);
+    let two = sessions(&disc, &[[0, 150, 200], [300, 300, 310]]);
+    let files = index(&two, BLOCKS);
     assert_eq!((files.files, files.omitted), (1, 3));
     assert_eq!(rows(&files), [("LAST.BIN;1", 49, 0, 2048, 2048)]);
     // One track over the same sectors holds all of them.
     let files = index(&disc, BLOCKS);
     assert_eq!((files.files, files.omitted), (4, 0));
+}
+
+#[test]
+fn extents_count_from_the_origin_of_the_rows() {
+    // The fixture's volume with INDEX 01 at another frame.
+    let moved = |index_one: u32| {
+        let by = i32::try_from(index_one).unwrap() - 150;
+        let disc = fixture::disc_to(index_one + 50, true, |lba| {
+            fixture::sector(lba, fixture::volume(lba - by).as_deref())
+        });
+        index(&sessions(&disc, &[[0, index_one, index_one + 50]]), BLOCKS)
+    };
+    let files = moved(160);
+    assert_eq!((files.files, files.omitted), (2, 0));
+    assert_eq!(
+        rows(&files),
+        [
+            (fixture::STAGE, 30, 0, 4136, 4136),
+            (fixture::MAIN, 33, 0, 2048, 2048),
+        ]
+    );
+    let spans = |lba| {
+        let spans = files.spans(lba, 16, 16, 8);
+        spans
+            .map(|span| (span.extent.lba, span.file_offset))
+            .collect::<Vec<_>>()
+    };
+    assert!(spans(29).is_empty());
+    assert_eq!(spans(30), [(30, 0)]);
+    assert_eq!(spans(31), [(30, 2048)]);
+    assert_eq!(spans(33), [(33, 0)]);
+
+    // STAGE.BIN starts at frame 148, before LBA 0.
+    let files = moved(128);
+    assert_eq!((files.files, files.omitted), (1, 1));
+    assert_eq!(rows(&files), [(fixture::MAIN, 1, 0, 2048, 2048)]);
 }
 
 #[test]

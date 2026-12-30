@@ -1913,11 +1913,11 @@ not involve the drive and a later disc change does not alter it. It covers
 track 1, whose descriptors and directories have to be in Mode 1. `discs` gives
 the state for each disc in the history: `files` counts the files indexed, and
 `omitted` those left out because they are interleaved, associated or
-incomplete, because they lie outside track 1 or the declared volume, because
-they overlap a directory or another structure of the volume, or because their
-volume number names another disc of a volume set. While `omitted` is not 0, a
-`count` of 0 can also mean one of those. With any `status` other than
-`indexed`, `files` is null in the rows of that disc:
+incomplete, because they lie outside track 1 or the declared volume or start
+before LBA 0, because they overlap a directory or another structure of the
+volume, or because their volume number names another disc of a volume set.
+While `omitted` is not 0, a `count` of 0 can also mean one of those. With any
+`status` other than `indexed`, `files` is null in the rows of that disc:
 
 | `status` | Meaning |
 |---|---|
