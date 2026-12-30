@@ -2576,6 +2576,10 @@ mod tests {
                 [0x3f; 2]
             };
             assert_eq!(back, stored);
+            // Bits that CRAM does not store change nothing.
+            let counted = session.outside_writes();
+            session.edit_memory(CRAM, 4, &[0xff; 2]).unwrap();
+            assert_eq!(session.outside_writes(), counted);
 
             // A timestamped write takes only the current cut.
             let cut = session.cut();

@@ -661,29 +661,33 @@ impl SmsDebugExt for System<Sms> {
                 let BoardVideo::Sega(vdp) = &mut machine.vdp else {
                     return Err(SubmitError::Invalid);
                 };
-                // An equal image must not stamp its pages.
-                let (stored, now) = match storage {
+                let unchanged = match storage {
                     SmsDebugMemory::Rom => return Err(SubmitError::Invalid),
-                    SmsDebugMemory::Wram => {
-                        (before == bytes || machine.wram.write(at, bytes), bytes)
-                    }
-                    SmsDebugMemory::Vram => {
-                        (before == bytes || vdp.debug_write_vram(at, bytes), bytes)
-                    }
-                    SmsDebugMemory::Cram => {
-                        let stored = before == bytes || vdp.debug_write_cram(at, bytes);
-                        (stored, &vdp.cram()[at..at + bytes.len()])
-                    }
-                    SmsDebugMemory::Sram => {
-                        let ram = machine.cartridge.sram_mut().ok_or(SubmitError::Invalid)?;
-                        (before == bytes || ram.write(at, bytes), bytes)
-                    }
+                    SmsDebugMemory::Cram => (at..)
+                        .zip(bytes)
+                        .map(|(address, &byte)| vdp.debug_stored_cram(address, byte))
+                        .eq(before),
+                    _ => before == bytes,
                 };
-                if !stored {
-                    return Err(SubmitError::Invalid);
+                // An unchanged image must not stamp its pages.
+                if unchanged {
+                    return Ok((false, false));
                 }
-                let changed = before != now;
-                Ok((changed, changed))
+                let stored = match storage {
+                    SmsDebugMemory::Rom => false,
+                    SmsDebugMemory::Wram => machine.wram.write(at, bytes),
+                    SmsDebugMemory::Vram => vdp.debug_write_vram(at, bytes),
+                    SmsDebugMemory::Cram => vdp.debug_write_cram(at, bytes),
+                    SmsDebugMemory::Sram => machine
+                        .cartridge
+                        .sram_mut()
+                        .is_some_and(|ram| ram.write(at, bytes)),
+                };
+                if stored {
+                    Ok((true, true))
+                } else {
+                    Err(SubmitError::Invalid)
+                }
             },
         )
     }

@@ -561,6 +561,10 @@ impl crate::SmsSession {
         bytes: &[u8],
     ) -> Result<(), DebugError> {
         self.admit_sms_debug()?;
+        self.system
+            .state()
+            .canonical()
+            .map_err(|_| DebugError::Refused)?;
         let &(.., memory) = STORAGE
             .iter()
             .find(|&&(id, ..)| id == space)
@@ -579,7 +583,6 @@ impl crate::SmsSession {
                     && start.checked_add(bytes.len()).is_some_and(|end| end <= len)
             })
             .ok_or(DebugError::InvalidTarget)?;
-        // The range is valid, so what is left to refuse is a provisional cut.
         if self
             .system
             .sms_debug_write(memory, start, bytes)
@@ -588,8 +591,10 @@ impl crate::SmsSession {
             self.integrity_gate.record_outside_write();
             self.staging.debug.cancel_step();
             self.staging.debug.exec.invalidate_history();
-            // The picture that the host holds shows the old memory.
-            self.staging.eyes.forget_shown();
+            // The picture that the host holds shows the old video memory.
+            if matches!(memory, SmsDebugMemory::Vram | SmsDebugMemory::Cram) {
+                self.staging.eyes.forget_shown();
+            }
         }
         Ok(())
     }

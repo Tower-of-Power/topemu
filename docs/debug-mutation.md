@@ -343,6 +343,10 @@ The probe of the Sega VDP boards takes raw bytes at physical offsets:
 | `SRAM` | cartridge RAM size | Yes, raw bytes. `Unavailable` when the cartridge has none |
 | `Cartridge ROM banks` | cartridge size | No (`Refused`). Memory search still reads it |
 
+An edit that changes only CRAM bits without storage is a no-op. MCP
+`memory.write` reports `verified: false` when CRAM drops some of the requested
+bits, because the bytes that it reads back differ.
+
 The Z80 bus and I/O port views are not edited (`Unsupported`). Steps 1 to 4 of
 §2 and the epoch, outside-write and resume rules of §2.1 apply. There is no
 transcript, undo or freeze. A locked palette entry gets its locked colour back
