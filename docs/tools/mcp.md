@@ -1131,7 +1131,31 @@ To read `topemu.cdl/2` and `topemu.disassembly/2` files in Ghidra or IDA, see
 `entry_points`, without advancing machine time. Observed claims and observed
 control-flow edges are never overwritten or downgraded; explicit caller seeds
 carry `evidence: "user"`, and statically discovered instructions, data targets
-and xrefs carry `evidence: "static_reachable"` (never `hits`).
+and ordinary xrefs carry `evidence: "static_reachable"`. Only observed
+transitions can carry `hits`.
+
+On 68000, a mask or unsigned compare and bounds check can establish a
+finite index range. Analysis follows scaled executable stubs, signed word
+or long offsets loaded before an indexed jump, and long pointers loaded
+before an indirect jump or call. A bare indexed jump proves no pointer
+layout. Each recovered table entry is a `table` region. An exact callee
+sequence of `ADDQ.L #even,(SP)` followed by `RTS` identifies inline `data`
+and moves the call's fallthrough past it. These regions and their references
+carry `table_candidate`. Explicit and observed code claims survive conflicts.
+
+An immediate or LEA-derived long pointer stored in an object slot and
+reloaded for `JMP` or `JSR` yields a `pointer` xref from the installation
+and a `callback` xref from dispatch, both `callback_candidate`. Tracking
+stays within a contiguous path and mapping window. Unknown clobbers
+invalidate the match. The probe analyzer can also use retained transitions
+to corroborate separate paths or individual unbounded entries with observed
+reads. MCP's frozen cut supplies no transition log.
+
+The v2 analysis summary counts emitted `stats.table_entries`,
+`stats.inline_data_regions` and `stats.callback_dispatches`. Unresolved
+indexes and slots report `ambiguous` losses. Table expansion inspects at
+most 256 entries per dispatch and at most `max_xrefs` entries per analysis.
+Exhaustion reports an xref budget loss.
 
 Both versions enforce explicit caps and report truncation via `truncated`,
 `budget_exceeded` (`instructions`, `regions`, `xrefs`, `worklist`), `stats`,
