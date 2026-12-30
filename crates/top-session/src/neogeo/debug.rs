@@ -14,7 +14,7 @@
 //! - **DBG6 (#1217, system panel):** `neogeo_system_supported`,
 //!   `NeoGeoProbeExt::neogeo_system_view`, `neogeo_set_live_dips`, `neogeo_write_debug_dips`.
 
-use alloc::{string::String, vec::Vec};
+use alloc::{boxed::Box, string::String, sync::Arc, vec::Vec};
 use top_core::neogeo::prelude::*;
 use top_core::{
     DebugRegisterId, DebugRegisterPoke, DebugRegisterPokeError, DebugWriteMemoryError,
@@ -428,13 +428,31 @@ impl NeoGeoProbeExt for NeoGeoSession {
     fn set_neogeo_cycle_capture(&mut self, enabled: bool) -> Result<(), DebugError> {
         self.admit_debug()?;
         self.debug.exec.obs.cycles = if enabled {
-            Some(alloc::boxed::Box::new(super::cycles::Cycles::new(
-                &self.system,
-            )?))
+            let mut cycles = super::cycles::Cycles::new(&self.system)?;
+            cycles.share_budget(self.debug.exec.obs.cart_cdl.is_some());
+            Some(Box::new(cycles))
         } else {
             None
         };
         Ok(())
+    }
+
+    fn neogeo_cdl_read(
+        &self,
+        store: top_host_api::evidence::StoreId,
+        producer: Option<top_host_api::evidence::ProducerId>,
+        offset: u64,
+        out: &mut [CdlFlags],
+    ) -> Result<(), DebugError> {
+        self.admit_debug()?;
+        self.debug
+            .exec
+            .obs
+            .cart_cdl
+            .as_ref()
+            .ok_or(DebugError::Unavailable)?
+            .sparse
+            .read(store, producer, offset, out)
     }
 
     fn neogeo_cycle_seed(&self) -> Result<top_host_api::NeoGeoCycleSeed, DebugError> {
@@ -765,7 +783,17 @@ impl Probe for NeoGeoSession {
     }
     fn set_cdl_logging(&mut self, config: Option<CdlConfig>) -> Result<(), DebugError> {
         self.admit_debug()?;
+        let physical = config
+            .map(|c| super::cdl::Log::new(&self.system, c).map(Box::new))
+            .transpose()?;
         self.debug.analysis.set_cdl(&self.system, config)?;
+        if physical.is_some() {
+            self.debug.cart_access = Some(Arc::new(()));
+        }
+        self.debug.exec.obs.cart_cdl = physical;
+        if let Some(cycles) = &mut self.debug.exec.obs.cycles {
+            cycles.share_budget(config.is_some());
+        }
         self.debug.analysis_changed(&self.system);
         Ok(())
     }
@@ -784,7 +812,12 @@ impl Probe for NeoGeoSession {
     }
     fn clear_cdl(&mut self) -> Result<(), DebugError> {
         self.admit_debug()?;
-        self.debug.analysis.clear_cdl()
+        self.debug.analysis.clear_cdl()?;
+        if let Some(log) = &mut self.debug.exec.obs.cart_cdl {
+            log.clear();
+            self.debug.cart_access = Some(Arc::new(()));
+        }
+        Ok(())
     }
     fn cdl_export_source(&self) -> Result<String, DebugError> {
         self.admit_debug()?;

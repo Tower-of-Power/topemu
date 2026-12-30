@@ -963,6 +963,7 @@ impl NeoGeoMachine {
             && let Some(observer) = exec.policy_mut().observer()
         {
             tap.emit(observer, &req, time, data, status);
+            observer.physical_cycle_end(req.seq);
         }
         exec.apply(
             resource(master),

@@ -1058,7 +1058,8 @@ Omit `version` or use `1` for the formats above. On a probe that supplies
 `version` to `2` on `cdl.get` or `cdl.export` for a
 [CDL page](cdl-v2.schema.json), or on `disasm.export` for a
 [graph page](disassembly-v2.schema.json). Unsupported probes return an
-error. V2 accepts JSON only. V1 memory, offset, length, gap and region
+error. V2 defaults to JSON. The optional `mesen`, `layout` and `vasm`
+exports are described below. V1 memory, offset, length, gap and region
 options do not apply. The v1 configured range has no effect on v2.
 
 A first request while logging freezes a view without stopping capture.
@@ -1090,7 +1091,7 @@ even on an empty page.
 
 The MCP result includes `_meta["topemu/totals"]` for the full selection.
 Each physical byte of an occurrence counts once, with code taking priority
-over data. `page.total` counts rows. While `page.next` is present, repeat
+over data. For JSON, `page.total` counts rows. While `page.next` is present, repeat
 the selection with `cursor` set to `_meta["topemu/cursor"]` from the last
 result. It carries the snapshot ID, schema, effective filter, next offset
 and graph revision when applicable. Pagination uses only frozen data.
@@ -1235,6 +1236,54 @@ layout always covers a full image. Inline responses paginate with `limit`
 (1–1024, default 256) and `cursor` within the 256 KiB budget; `path` writes the
 full canonical `topemu.layout/1` manifest (up to 64 MiB). When multiple frozen
 images exist, specify `filter.store` (and `filter.generation` if needed).
+
+##### Byte-exact vasm source (`topemu.vasm/1`)
+
+Use `disasm.export` with `version: 2`, `format: "vasm"` and one explicit
+`dialect`. The selection rules, store identity, digests and placement totals
+are the same as for `layout`. To get the matching manifest, export `layout`
+from the same frozen cut with the same filter and omit `dialect`.
+
+```json
+{"version":2,"format":"vasm","dialect":"vasmm68k_mot","filter":{"store":1},"path":"/tmp/main.s"}
+{"version":2,"format":"vasm","dialect":"vasmz80_std","filter":{"store":2},"limit":64,"path":"/tmp/sound.s"}
+```
+
+Assemble a complete source file with vasm (tested with 2.0f). Compare the
+binary length, SHA-256 and CRC-32 with the manifest for that store.
+
+```sh
+vasmm68k_mot -m68000 -Fbin -o /tmp/main.bin /tmp/main.s
+vasmz80_std -Fbin -o /tmp/sound.bin /tmp/sound.s
+```
+
+Both dialects start at physical byte zero. Listing comments use physical
+offsets as PCs with the decoder's address wrap. Labels have a unique
+address and alias prefix followed by up to 48 sanitized name characters.
+Only complete fixed opcodes are emitted as mnemonics (68000 `reset`, `nop`,
+`rte`, `rts`, `trapv`, `rtr`, and Z80 `nop`, `halt`, `ret`, `di`, `ei`).
+
+- `vasmm68k_mot` uses `org 0` and `dc.b`. The renderer also supports `dc.w`
+  and `dc.l` for intact, even-addressed big-endian typed data.
+- `vasmz80_std` uses `.org 0` and defines `db` as a macro over the standard
+  syntax module's `.byte`. This preserves every prefix and operand byte.
+
+Branches, immediates, displacements, aliases and other unverified encodings
+use literal bytes with the decoded text in a comment. Odd 68000 placements,
+interior annotations, incomplete instructions and shared or mismatched
+producers also force literal output. Each page reports these fallbacks and
+unclassified bytes in `losses` with a `reason`, manifest `span` index and
+physical `[start,end)` range. These notes describe lost instruction syntax.
+All original bytes, including padding, remain in the output.
+
+Concatenate `source` strings verbatim in cursor order. Only the first page
+includes the origin and any macro definitions. `limit` counts rows (one
+instruction or up to 16 literal bytes), with the same 1–1024 range, default
+256 and 256 KiB response budget as layout. For vasm, `page.offset`,
+`page.next` and `page.total` count **physical bytes**. Keep the dialect and
+filter unchanged when resuming. `path` writes the complete assembly source
+from byte zero even on a later page, up to 64 MiB. No assembler runs on
+the server. Keep source and binaries private like the original image.
 
 ## Scripts
 
