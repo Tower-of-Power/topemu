@@ -9,7 +9,10 @@
 //! Decoder publications use raw stream byte addresses (LBA × 2352) when
 //! known. A buffer clear or audio block has no data-sector address.
 
+mod loader;
 mod overlays;
+
+pub(crate) use loader::vector as load_vector;
 
 use super::{Grid, debug::STORAGE};
 use crate::{
@@ -173,6 +176,7 @@ struct Pins {
 }
 
 struct Journal {
+    loader: loader::Loader,
     images: overlays::Images,
     writers: Vec<overlays::Writer>,
     pins: OnceCell<Pins>,
@@ -187,6 +191,7 @@ struct Journal {
 impl Journal {
     fn new(segment: ContinuitySegment, ordinal: u64) -> Result<Self, DebugError> {
         Ok(Self {
+            loader: loader::Loader::Idle,
             images: overlays::Images::new(segment, ordinal)?,
             pins: OnceCell::new(),
             decoder: mapping::Shadow::default(),
@@ -279,6 +284,7 @@ impl Journal {
 
 #[derive(Clone)]
 pub(crate) struct Mark {
+    loader: loader::Loader,
     writers: usize,
     decoder: mapping::Shadow,
     missed_write: Option<usize>,
@@ -456,6 +462,7 @@ impl Capture {
     pub(crate) fn mark(&mut self) -> Option<Mark> {
         let journal = self.journal.as_mut()?;
         Some(Mark {
+            loader: journal.loader,
             stage: journal.stage.mark(),
             decoder: journal.decoder.clone(),
             writers: journal.writers.len(),
@@ -468,6 +475,7 @@ impl Capture {
 
     pub(crate) fn rewind(&mut self, mark: &Mark) {
         let journal = self.journal.as_mut().unwrap();
+        journal.loader = mark.loader;
         journal.stage.rewind(&mark.stage);
         journal.writers.truncate(mark.writers);
         journal.decoder.clone_from(&mark.decoder);
@@ -476,6 +484,18 @@ impl Capture {
         journal.writes.extend(mark.writes.iter().copied());
         journal.evicted = mark.evicted;
         journal.dropped = mark.dropped;
+    }
+
+    pub(crate) fn load_boundary(&mut self, event: top_core::observe::StackBoundary) {
+        if let Some(journal) = &mut self.journal {
+            journal.loader.boundary(event);
+        }
+    }
+
+    pub(crate) fn load_entry(&mut self, pc: u32, a0: u32, program: &[u8]) {
+        if let Some(journal) = &mut self.journal {
+            journal.loader.enter(pc, a0, program);
+        }
     }
 
     pub(crate) fn probe(&mut self, event: &ProbeEvent) {
@@ -488,6 +508,14 @@ impl Capture {
         else {
             return;
         };
+        // The register sample masks the PC to 24 bits. Keep the raw
+        // instruction start authoritative even with register tracing on.
+        if master == 0
+            && (matches!(event, ProbeEvent::Accept { .. })
+                || matches!(*event, ProbeEvent::Insn { pc, .. } if !(0xc0_0000..=0xcf_ffff).contains(&pc)))
+        {
+            journal.loader = loader::Loader::Idle;
+        }
         // A board reset announces only MAIN, but replaces both CPUs.
         if matches!(
             event,
@@ -590,7 +618,8 @@ impl Capture {
                 journal.writers.push(overlays::Writer {
                     index: before + i,
                     kind,
-                    pc: pc.map(u64::from),
+                    pc,
+                    name: journal.loader.writer(event.producer, pc, row.logical),
                     source: origin.map(|(span, _)| span),
                 });
             } else {

@@ -242,6 +242,35 @@ fn ngcd_with_program(code: &[u16]) -> NgcdSession {
     NgcdSession::boot(profile, firmware, None, Box::default(), None).unwrap()
 }
 
+fn ngcd_load_program() -> NgcdSession {
+    let mut code = vec![0x4ef9, 0, 0x400]; // JMP to program RAM
+    code.resize((0x564 - 0x100) / 2, 0);
+    code.extend([
+        0x13fc, 0, 0xff, 0x121, // request sprite bus
+        0x33fc, 0xabcd, 0xe0, 4, // upload
+        0x4e75,
+    ]);
+    let mut session = ngcd_with_program(&code);
+    let probe = session.probe().unwrap();
+    let ram = top_host_api::AddressSpace(2);
+    let mut caller = [0; 22];
+    words(
+        &mut caller,
+        0,
+        &[
+            0x207c, 0, 0x800, // MOVEA.L #list,A0
+            0x4eb9, 0xc0, 0x564, // JSR BIOSF_LOADFILEX
+            0x33fc, 0xabcd, 0xe0, 4, // identical direct upload after RTS
+            0x60fe,
+        ],
+    );
+    probe.edit_memory(ram, 0x400, &caller).unwrap();
+    probe
+        .edit_memory(ram, 0x800, b"ICON.SPR\0\0\0\0\0\x04\0")
+        .unwrap();
+    session
+}
+
 fn ngcd_overlay_program() -> NgcdSession {
     let mut session = ngcd_with_program(&[
         0x33fc, 0x7001, 0, 0x0400, // MOVEQ #1,D0
@@ -362,13 +391,15 @@ impl Opener for NeoOpener {
                 }))
             }
             Some(
-                system @ ("ngcd" | "ngcd-dma" | "ngcd-logs" | "ngcd-overlays" | "ngcd-writers"),
+                system @ ("ngcd" | "ngcd-dma" | "ngcd-logs" | "ngcd-overlays" | "ngcd-load"
+                | "ngcd-writers"),
             ) => Ok(Box::new(NeoMachine {
                 system: "Neo Geo CD",
                 core: RefCell::new(match system {
                     "ngcd-dma" => synthetic_ngcd_dma(),
                     "ngcd-logs" => ngcd_logs(),
                     "ngcd-overlays" => ngcd_overlay_program(),
+                    "ngcd-load" => ngcd_load_program(),
                     "ngcd-writers" => ngcd_with_program(&[
                         0x33fc, 0x8501, 0x3c, 0, 0x33fc, 0x6767, 0x3c, 2, 0x13fc, 0x35, 0x40, 3,
                         0x13fc, 0, 0x3a, 0xf, 0x33fc, 0x40, 0xff, 0x64, 0x33fc, 2, 0xff, 0x66,
@@ -2652,6 +2683,21 @@ fn overlays_at(history: &Value, pc: u32) -> Vec<&Value> {
         .iter()
         .filter(|r| r["start"].as_str() == Some(start.as_str()))
         .collect()
+}
+
+#[test]
+fn ngcd_overlay_label_belongs_only_to_the_bios_upload_after_cdl_stop() {
+    let mut server = logs_server("ngcd-load");
+    call(&mut server, "cdl.start", json!({})).unwrap();
+    call(&mut server, "run.step", json!({"cpu":"m68k","count":12})).unwrap();
+    call(&mut server, "cdl.stop", json!({})).unwrap();
+    let history = call(&mut server, "ngcd.overlays", json!({"store":5})).unwrap();
+    let images = overlays_at(&history, 4);
+    assert_eq!(images.len(), 2, "{history}");
+    assert_eq!(images[0]["label"], "ICON.SPR");
+    assert_eq!(images[0]["status"], "superseded");
+    assert_eq!(images[0]["sha256"], images[1]["sha256"]);
+    assert_eq!(images[1].get("label"), Some(&Value::Null));
 }
 
 #[test]
