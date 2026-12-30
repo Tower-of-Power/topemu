@@ -2830,7 +2830,7 @@ fn neo_pc_conditions_only_count_matching_instruction_starts() {
         &mut server,
         "breakpoint.create",
         json!({
-            "cpu": "m68k", "address": "0x134", "condition": "q1 && lspc.line"
+            "cpu": "m68k", "address": "0x134", "condition": "q1 && lspc.unknown"
         }),
     )
     .unwrap_err();
@@ -2840,12 +2840,12 @@ fn neo_pc_conditions_only_count_matching_instruction_starts() {
             &mut server,
             "watchpoint.create",
             json!({
-                "cpu": "m68k", "address": "0x100000", "access": "write", "condition": "q1"
+                "cpu": "m68k", "address": "0x100000", "access": "write", "condition": "cd.upload_area"
             })
         )
         .is_err()
     );
-    let condition = "m68k.d0 == 2 && p_bank == 0 && q1 && z80.a == 0";
+    let condition = "m68k.d0 == 2 && p_bank == 0 && q1 && z80.a == 0 && lspc.auto_anim_speed == 2";
     let main = call(
         &mut server,
         "breakpoint.create",
@@ -2886,6 +2886,77 @@ fn mvs_pc_condition_tracks_slot_and_p_window_at_the_bios_loop() {
     assert_eq!(run["breakpoint_hit"]["handle"], point["handle"]);
     assert_eq!(run["breakpoint_hit"]["pc"], 0xc0_0118);
     assert_eq!(session_view(&mut server).banks.p_bank, 1);
+}
+
+#[test]
+fn neo_device_watches_filter_the_effect_and_count_only_true_hits() {
+    for (board, address, value, condition) in [
+        (
+            "sound",
+            0x10_0000,
+            0x40,
+            "value == $40 && m68k.d0 == value && q1 && sound_cmd == $31 && sound_reply == $cd && ym.reg0 == 8 && ym.reg == 8",
+        ),
+        (
+            "mvs",
+            0x40_0022,
+            0x20f0,
+            "pal_bank && lspc.vram_addr == $70a3 && lspc.vram_mod == 0 && slot == 0",
+        ),
+        (
+            "ngcd",
+            0x10_0000,
+            3,
+            "value == 3 && cd.upload_area == 0 && lspc.auto_anim_speed == 3 && !cd.dma_active",
+        ),
+        (
+            "ngcd-dma",
+            0xff_007e,
+            0xffc5,
+            "cd.dma_mode == value && cd.sprite_bank == 2 && cd.pcm_bank == 1 && cd.upload_area == 5",
+        ),
+    ] {
+        let mut server = logs_server(board);
+        let point = call(&mut server, "watchpoint.create", json!({
+            "cpu":"m68k", "access":"write", "address":address,
+            "condition":format!("address == {address} && width == 2 && lanes == 3 && ({condition})")
+        })).unwrap();
+        let run = call(&mut server, "run.step_frames", json!({"frames":1})).unwrap();
+        let hit = &run["breakpoint_hit"];
+        assert_eq!(hit["handle"], point["handle"], "{board}: {run}");
+        assert_eq!(hit["address"], address);
+        assert_eq!(hit["value"], value);
+        assert_eq!(hit["hit_count"], 1);
+    }
+}
+
+#[test]
+fn cd_pc_and_read_rules_reject_cartridge_names_and_use_live_devices() {
+    let mut server = logs_server("ngcd-dma");
+    let bad = call(
+        &mut server,
+        "breakpoint.create",
+        json!({
+            "cpu":"m68k", "address":"0xc00118", "condition":"1 || p_bank"
+        }),
+    )
+    .unwrap_err();
+    assert!(bad.contains("character 5"), "{bad}");
+    let point = call(&mut server, "breakpoint.create", json!({
+        "cpu":"m68k", "address":"0xc00118",
+        "condition":"cd.upload_area == 5 && cd.sprite_bank == 2 && cd.pcm_bank == 1 && !cd.dma_active && m68k.pc == $c00118"
+    })).unwrap();
+    let run = call(&mut server, "run.step_frames", json!({"frames":1})).unwrap();
+    assert_eq!(run["breakpoint_hit"]["handle"], point["handle"]);
+
+    let mut server = logs_server("neogeo");
+    let read = call(&mut server, "watchpoint.create", json!({
+        "cpu":"m68k", "address":"0x100004", "access":"read", "value":0,
+        "condition":"!q1 && address == $100004 && width == 2 && value == 0 && !lspc.auto_anim_speed"
+    })).unwrap();
+    let run = call(&mut server, "run.step_frames", json!({"frames":1})).unwrap();
+    assert_eq!(run["breakpoint_hit"]["handle"], read["handle"]);
+    assert_eq!(run["breakpoint_hit"]["value"], 0);
 }
 
 fn last_video_byte(server: &mut Server, memory: &str, address: u64) -> Value {

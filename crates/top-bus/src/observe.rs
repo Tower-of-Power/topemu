@@ -104,7 +104,7 @@ pub fn emit_evidence<O: super::Observer>(observer: &mut O, build: impl FnOnce() 
     }
 }
 
-/// One selected MD cartridge lane. Offsets are physical bytes, before any
+/// One selected MD bus lane. Offsets are physical bytes, before any
 /// debugger table limit. Only banked program storage supplies a trace bank.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum MdCartByte {
@@ -118,6 +118,18 @@ pub enum MdCartByte {
     IgnoredWrite,
     Unbacked,
     Unknown,
+}
+
+/// Physical stores shared by the Mega CD bus and its observer.
+pub mod mcd {
+    use super::StoreId;
+    pub const WORK: StoreId = StoreId(3);
+    pub const ZRAM: StoreId = StoreId(4);
+    pub const BIOS: StoreId = StoreId(9);
+    pub const PRG: StoreId = StoreId(10);
+    pub const BRAM: StoreId = StoreId(11);
+    pub const PCM: StoreId = StoreId(12);
+    pub const BACKUP: StoreId = StoreId(13);
 }
 
 /// Store keys shared by the cartridge adapter and its observer.
@@ -239,6 +251,8 @@ impl Sh2Origin {
 /// identifies a receipt only until that CPU's next bus operation.
 #[derive(Clone, Copy, Debug)]
 pub enum MdOrigin {
+    /// A sampled CPU beat. Mega CD also uses this lane protocol for
+    /// on-board storage, retaining the issuing CPU's logical address.
     Cartridge {
         req: CycleReq,
         at: u64,
@@ -761,19 +775,63 @@ pub struct Z80Sample {
     pub im: u8,
 }
 
-/// Passive AES/MVS mapping and both CPUs at an instruction start. This is
-/// transient observer input, never a guest transaction or saved state.
+/// Synchronous Neo Geo instruction or post-cycle sample. Never saved.
 #[derive(Clone, Copy, Debug)]
 pub struct NeoPcContext {
     pub main: RegisterSample,
     pub sound: RegisterSample,
     pub usp: u32,
     pub ssp: u32,
-    pub slot: u8,
-    pub cartridge_vectors: bool,
-    pub p_bank: u8,
-    pub p_bank_base: usize,
-    pub z80_banks: [u8; 4],
+    pub board: NeoMapping,
+    pub devices: NeoDevices,
+    pub access: Option<NeoAccess>,
+}
+
+/// Mutually exclusive board latches. CD machines have no cartridge banks.
+#[derive(Clone, Copy, Debug)]
+pub enum NeoMapping {
+    Cartridge {
+        slot: u8,
+        cartridge_vectors: bool,
+        p_bank: u8,
+        p_bank_base: usize,
+        z80_banks: [u8; 4],
+    },
+    Cd {
+        upload_area: u8,
+        sprite_bank: u8,
+        pcm_bank: u8,
+        requests: u8,
+        dma_mode: u16,
+        dma_status: u16,
+        dma_active: bool,
+        irq_mask: u16,
+        irq_pending: u8,
+        irq_status: u8,
+    },
+}
+
+#[derive(Clone, Copy, Debug, Default)]
+pub struct NeoDevices {
+    pub vram_addr: u16,
+    pub vram_mod: u16,
+    pub line: usize,
+    pub animation: u8,
+    pub animation_speed: u8,
+    pub irq_control: u8,
+    pub palette_bank: bool,
+    pub ym_bank: u8,
+    pub ym_reg: u8,
+    pub sound_cmd: u8,
+    pub sound_reply: u8,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct NeoAccess {
+    pub address: u32,
+    pub value: u32,
+    pub width: u8,
+    pub lanes: u8,
 }
 
 /// Publication order. The ordinal inside `occurrence` need not be consecutive.

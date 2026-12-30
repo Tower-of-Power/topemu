@@ -281,6 +281,10 @@ impl Dma {
         self.busy = false;
     }
 
+    pub(super) const fn mode_word(&self) -> u16 {
+        self.program[0]
+    }
+
     pub(super) const fn status(self) -> u16 {
         if self.busy { 0x40 } else { 0 }
     }

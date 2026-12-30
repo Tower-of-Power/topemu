@@ -72,6 +72,7 @@
 
 mod audio;
 mod bus;
+pub(crate) mod condition;
 mod debugger;
 mod evidence;
 mod ext;
@@ -1056,7 +1057,7 @@ impl NeoGeoMachine {
             let mut bus = bus::Port::new(
                 exec,
                 until,
-                bus::Peer::Sound(&self.sound),
+                condition::Peer::Sound(&self.sound, self.audio.chip.chip()),
                 grid,
                 &mut self.controls,
                 &mut self.memory,
@@ -1093,7 +1094,7 @@ impl NeoGeoMachine {
             let mut bus = bus::Port::new(
                 exec,
                 until,
-                bus::Peer::Main(&self.main),
+                condition::Peer::Main(&self.main, self.audio.chip.chip()),
                 grid,
                 &mut self.controls,
                 &mut self.memory,

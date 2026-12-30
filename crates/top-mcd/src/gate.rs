@@ -1029,6 +1029,12 @@ impl Gate {
         usize::from(self.bank) * 0x20000 + (address as usize & 0x1ffff)
     }
 
+    /// Sub writes below the protected prefix leave PRG RAM untouched.
+    #[must_use]
+    pub fn sub_prg_writable(&self, address: usize) -> bool {
+        address >= usize::from(self.wp) * 512
+    }
+
     pub fn prg(&self, port: Port, req: &CycleReq, ram: &mut MemBlock) -> Result<u16, Unknown> {
         let address = match port {
             Port::Main if !self.granted => return Err(Unknown::PrgContention),
@@ -1037,7 +1043,7 @@ impl Gate {
         };
         let offset = address & !1;
         let old = u16::from_be_bytes([ram.bytes()[offset], ram.bytes()[offset + 1]]);
-        if req.kind.is_write() && (port == Port::Main || address >= usize::from(self.wp) * 512) {
+        if req.kind.is_write() && (port == Port::Main || self.sub_prg_writable(address)) {
             assert!(ram.set16(offset, merge(old, req)));
         }
         Ok(old)

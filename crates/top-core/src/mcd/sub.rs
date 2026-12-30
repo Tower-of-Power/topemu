@@ -440,6 +440,7 @@ impl Island {
                 },
             );
         }
+        exec.cd_events().sub_origin(self, &req, edge, data);
         super::observe::<PAC, _>(exec, &req, cd(edge), data, order, word_view);
         assert!(self.cycle.apply_effect(data, CycleStatus::Ok));
         Ok(())
@@ -576,7 +577,7 @@ impl<X: Exec, const PAC: bool> Bus for SubBus<'_, '_, X, PAC> {
         if Self::INSTRUCTION_BYTES {
             self.exec
                 .cd_events()
-                .instruction_bytes(SUB_ACTIVITY, address, bytes);
+                .instruction_bytes(SUB_ACTIVITY, self.at, address, bytes);
         }
     }
     const COUNT_STEPS: bool = X::COUNTED;

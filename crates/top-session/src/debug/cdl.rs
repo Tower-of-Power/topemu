@@ -772,7 +772,7 @@ impl PhysicalCdl {
     }
 }
 
-fn summarize_space(space: AddressSpace, table: &[CdlFlags]) -> CdlSpaceSummary {
+pub(crate) fn summarize_space(space: AddressSpace, table: &[CdlFlags]) -> CdlSpaceSummary {
     let mut code_bytes = 0u64;
     let mut operand_bytes = 0u64;
     let mut data_read_bytes = 0u64;

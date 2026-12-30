@@ -1153,12 +1153,22 @@ each address.
   for points keep that text in `condition_error`, and `armed` is false if the
   debugger switched the point off. A point that stays on ends a run again each
   time its condition fails, so delete it to run on.
-- On Neo Geo AES and MVS, supply a single PC and a
-  [condition](../debug-expressions.md#neo-geo-aes-and-mvs-pc-conditions)
-  such as `breakpoint.create {"cpu":"m68k","address":"0x200100","condition":"m68k.d0 == 2 && p_bank == 1 && q1"}`
-  or `breakpoint.create {"cpu":"z80","address":"0x8000","condition":"z80_bank3 == 5 && z80.a != 0"}`.
-  Only true instruction starts count toward hits. Conditional reads and writes
-  are unsupported.
+- On Neo Geo AES, MVS and CD, a [condition](../debug-expressions.md#neo-geo-pc-and-access-conditions)
+  can test both CPUs and devices at a single instruction start or after a
+  memory read or write. Only true matches count. The range and optional
+  `value` filter still apply. The following examples stop at a cartridge PC,
+  log palette writes on any board, and stop after a CD upload selector write.
+
+  ```text
+  breakpoint.create {"cpu":"m68k","address":"0x200100","condition":"m68k.d0 == 2 && p_bank == 1 && q1 && ym.reg == 8"}
+  watch.create {"cpu":"m68k","address":"0x400000","length":8192,"access":"write","condition":"pal_bank && lspc.line < 100 && width == 2 && value == $20f0"}
+  watchpoint.create {"cpu":"m68k","address":"0xff0105","access":"write","condition":"cd.upload_area == 5 && (value & 7) == 5"}
+  ```
+
+  `address`, `value`, `width` (bytes) and `lanes` require a data watch.
+  Use `cd.*` only on CD and cartridge mapping names only on AES/MVS.
+  Invalid names fail at installation. Device sampling needs no trace or
+  bus logging. Z80 port I/O and DMA transfers do not trigger data watches.
 - `break_after_hits` passes that many hits before the first stop.
 - On Mega Drive, Mega CD, Neo Geo, Neo Geo CD and PC-FX, a breakpoint can
   land just after the instruction starts. A `memory.write` that changes
