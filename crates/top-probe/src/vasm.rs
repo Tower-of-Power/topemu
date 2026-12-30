@@ -133,7 +133,7 @@ const STD: Syntax = Syntax {
 };
 
 impl Dialect {
-    pub const ALL: [Self; 5] = [
+    pub const ALL: [Self; 6] = [
         Self::M68kMot,
         Self::Z80Std,
         Self::AslM68k,
