@@ -1313,6 +1313,30 @@ impl MdProbeExt for NativeSession<MdCd> {
         debug.cdc.view(self.cut(), overlays)
     }
 
+    fn md_label_key(
+        &self,
+        id: top_host_api::evidence::StoreId,
+    ) -> Option<top_host_api::evidence::StoreId> {
+        top_probe::mlb::md::mega_cd_key(id)
+    }
+
+    fn md_store_len(&self, id: top_host_api::evidence::StoreId) -> Option<u64> {
+        self.admit_debugger().ok()?;
+        if let Some(bytes) = cdl::CdBoard::bytes(&self.system, id) {
+            return Some(bytes.len() as u64);
+        }
+        crate::debug::vdp_store_len(id)
+            .or_else(|| crate::debug::svp_store_len(&self.md_svp().ok()?, id))
+    }
+
+    fn md_save_window(&self) -> Option<top_host_api::MdSaveWindow> {
+        self.admit_debugger().ok()?;
+        match self.system.cartridge_board().save {
+            top_core::cartridge::Save::Parallel(save) => Some(crate::debug::save_window(save)),
+            _ => None,
+        }
+    }
+
     fn md_overlays(&self) -> Result<top_host_api::MdOverlays, DebugError> {
         Ok(self.cd_pins()?.overlays.clone())
     }

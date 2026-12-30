@@ -30,6 +30,9 @@ use top_probe::listing;
 const WORK_RAM_BYTES: usize = 0x1_0000;
 const SOUND_RAM_BYTES: usize = 0x2000;
 const M68K_MAX_BYTES: u8 = 10;
+pub(super) const RAM_PLANE_BYTES: usize =
+    2 * (WORK_RAM_BYTES + SOUND_RAM_BYTES) * size_of::<CdlFlags>()
+        + size_of::<[[Vec<CdlFlags>; 2]; 2]>();
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum CdlSpace {
@@ -417,6 +420,8 @@ impl Pass {
 }
 
 pub(super) struct CdlLog {
+    pub(super) since: u64,
+    pub(super) cartridge_discontinuities: u64,
     config: CdlConfig,
     epoch: u64,
     pub(super) physical: md_evidence::Log,
@@ -424,6 +429,9 @@ pub(super) struct CdlLog {
     rom: Vec<CdlFlags>,
     work_ram: Vec<CdlFlags>,
     sound_ram: Vec<CdlFlags>,
+    // A main-CPU upload and a Z80 execution may touch the very same byte.
+    // The union alone cannot tell which producer did which.
+    ram_planes: [[Vec<CdlFlags>; 2]; 2],
     sram: Option<Vec<CdlFlags>>,
     ram_code_writes: u64,
     in_flight_m68k: Option<M68kActive>,
@@ -457,19 +465,50 @@ impl CdlLog {
             .map_or(0, <[u8]>::len)
             .min(MAX_CDL_SRAM_BYTES);
         Ok(Self {
+            since: system.cut().edge,
+            cartridge_discontinuities: 0,
             config,
             epoch,
+            physical,
+            edges,
             rom: vec![CdlFlags::NONE; rom_len],
             work_ram: vec![CdlFlags::NONE; WORK_RAM_BYTES],
             sound_ram: vec![CdlFlags::NONE; SOUND_RAM_BYTES],
+            ram_planes: core::array::from_fn(|_| {
+                [
+                    vec![CdlFlags::NONE; WORK_RAM_BYTES],
+                    vec![CdlFlags::NONE; SOUND_RAM_BYTES],
+                ]
+            }),
             sram: (sram_len > 0).then(|| vec![CdlFlags::NONE; sram_len]),
-            physical,
-            edges,
             ram_code_writes: 0,
             in_flight_m68k: None,
             in_flight_z80: None,
             scratch: Vec::new(),
         })
+    }
+
+    pub(super) fn planes(&self) -> Vec<top_host_api::MdCdlPlane<'_>> {
+        use top_core::observe::mars::{SOUND, WORK};
+        // The journal now includes RAM too. GEN keeps the dense planes
+        // across cartridge history resets, so include each RAM role once.
+        let mut planes: Vec<_> = self
+            .physical
+            .sparse
+            .populated()
+            .filter(|page| !matches!(page.store, WORK | SOUND))
+            .collect();
+        for (cpu, ram) in md_evidence::CPUS.iter().zip(&self.ram_planes) {
+            for (store, flags) in [WORK, SOUND].into_iter().zip(ram) {
+                planes.push(top_host_api::MdCdlPlane {
+                    producer: cpu.id,
+                    store,
+                    start: 0,
+                    flags,
+                });
+            }
+        }
+        planes
     }
 
     pub(super) const fn config(&self) -> CdlConfig {
@@ -487,12 +526,16 @@ impl CdlLog {
 
     pub(super) fn clear(&mut self, new_epoch: u64) {
         self.physical.clear();
+        self.cartridge_discontinuities = 0;
         if let Some(edges) = &mut self.edges {
             edges.clear();
         }
         self.rom.fill(CdlFlags::NONE);
         self.work_ram.fill(CdlFlags::NONE);
         self.sound_ram.fill(CdlFlags::NONE);
+        for plane in self.ram_planes.iter_mut().flatten() {
+            plane.fill(CdlFlags::NONE);
+        }
         if let Some(sram) = &mut self.sram {
             sram.fill(CdlFlags::NONE);
         }
@@ -505,6 +548,8 @@ impl CdlLog {
     }
 
     pub(super) fn discontinuity_physical(&mut self) {
+        // RAM planes span the whole capture, but cartridge marks restart here.
+        self.cartridge_discontinuities = self.cartridge_discontinuities.saturating_add(1);
         self.physical.clear();
         if let Some(edges) = &mut self.edges {
             edges.clear();
@@ -515,6 +560,7 @@ impl CdlLog {
 
     pub(super) fn discontinuity(&mut self, new_epoch: u64) {
         self.clear(new_epoch);
+        self.since = 0; // Loading also resets the independent DMA history.
         self.in_flight_z80 = None;
     }
 
@@ -602,12 +648,18 @@ impl CdlLog {
             let Some(slot) = table.get_mut(offset) else {
                 continue;
             };
-            *slot |= op.flags
+            let flags = op.flags
                 | modified_code(
                     *slot,
                     op.is_write && op.space.is_writable(),
                     &mut self.ram_code_writes,
                 );
+            *slot |= flags;
+            if matches!(op.space, CdlSpace::WorkRam | CdlSpace::SoundRam) {
+                let cpu = usize::from(flags.contains(CdlFlags::Z80));
+                let ram = usize::from(op.space == CdlSpace::SoundRam);
+                self.ram_planes[cpu][ram][offset] |= flags;
+            }
         }
         self.in_flight_m68k = pass.active_m68k;
         self.in_flight_z80 = pass.active_z80;

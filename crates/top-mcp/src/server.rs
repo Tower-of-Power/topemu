@@ -113,7 +113,10 @@ pub(crate) struct Session {
     pub states: BTreeMap<String, SavedSlot>,
     pub coverage: Coverage,
     pub symbols: std::sync::Arc<crate::symbols::Table>,
+    pub md_labels: top_probe::mlb::md::Labels,
     pub evidence: crate::evidence::Cache,
+    // Standalone GEN planes have no image pins. Keep graph cursors independent.
+    pub gen_evidence: crate::evidence::Cache,
     /// The open `trace.start` window: its handle, frame and clock edge.
     pub window: Option<(String, u64, u64)>,
     /// Rolling canonical stereo PCM buffer captured during `run.*` calls.
@@ -130,7 +133,9 @@ impl Session {
     /// mapping-dependent data. Starting a new CDL alone preserves symbols.
     pub fn clear_mapping_history(&mut self) {
         self.evidence.clear();
+        self.gen_evidence.clear();
         self.symbols = std::sync::Arc::default();
+        self.md_labels = top_probe::mlb::md::Labels::default();
     }
 
     /// Last completed picture, falling back to a checkpoint's captured picture

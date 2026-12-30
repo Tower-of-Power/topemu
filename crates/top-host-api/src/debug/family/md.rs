@@ -318,6 +318,35 @@ impl MdSvp<'_> {
     }
 }
 
+/// Parallel save aperture. Physical byte i is at start + i * stride.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct MdSaveWindow {
+    pub start: u32,
+    pub end_inclusive: u32,
+    pub stride: u8,
+}
+
+/// One populated page or dense RAM plane, before the two CPUs are united.
+pub struct MdCdlPlane<'a> {
+    pub producer: crate::evidence::ProducerId,
+    pub store: crate::evidence::StoreId,
+    pub start: u64,
+    pub flags: &'a [crate::CdlFlags],
+}
+
+/// Standalone MD has a cartridge journal and dense RAM coverage. No
+/// instruction bytes or mapping generations are implied by these flags.
+pub struct MdCdlCut<'a> {
+    /// First eligible MD edge in the independent DMA ring.
+    pub since: u64,
+    /// Cartridge history resets since the start of the current RAM coverage.
+    pub cartridge_discontinuities: u64,
+    pub cut: Time,
+    pub cartridge: crate::evidence::EvidenceView<'a>,
+    pub planes: Vec<MdCdlPlane<'a>>,
+    pub access: alloc::sync::Weak<()>,
+}
+
 pub use top_bus::observe::mcd::WordView as MdWordView;
 
 /// Last accepted write to a physical Mega CD Word RAM pixel. The value
@@ -419,6 +448,29 @@ pub trait MdProbeExt: Probe {
     /// # Errors
     /// Requires edge capture or an SVP cartridge log. Refused under integrity restrictions.
     fn md_edge_cut(&self) -> Result<MdEdgeCut<'_>, DebugError> {
+        Err(DebugError::Unsupported)
+    }
+
+    /// Map a physical store in the board's dictionary to its MLB label key.
+    fn md_label_key(&self, store: crate::evidence::StoreId) -> Option<crate::evidence::StoreId> {
+        Some(store)
+    }
+
+    /// Length of an installed physical store for label interchange.
+    fn md_store_len(&self, _store: crate::evidence::StoreId) -> Option<u64> {
+        None
+    }
+
+    /// Save aperture when the board declares parallel storage.
+    fn md_save_window(&self) -> Option<MdSaveWindow> {
+        None
+    }
+
+    /// Borrow the standalone MD coverage planes at one retained cut.
+    ///
+    /// # Errors
+    /// Unsupported on other boards, unavailable while disabled or refused by integrity policy.
+    fn md_cdl_cut(&self) -> Result<MdCdlCut<'_>, DebugError> {
         Err(DebugError::Unsupported)
     }
 
