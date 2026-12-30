@@ -23,7 +23,7 @@ use crate::{Result, ToolError, server::Output};
 pub(crate) const SCHEMA: &str = top_probe::layout::SCHEMA;
 const MAX_INLINE: usize = 256 * 1024;
 // Leave half a page for the snapshot, filter, cursor and span metadata.
-const MAX_LABEL_JSON: usize = MAX_INLINE / 2;
+pub(crate) const MAX_LABEL_JSON: usize = MAX_INLINE / 2;
 const EXECUTED: CdlFlags = CdlFlags::CODE.union(CdlFlags::OPERAND);
 const DATA: CdlFlags = CdlFlags::DATA_READ.union(CdlFlags::DATA_WRITE);
 
@@ -282,8 +282,12 @@ pub(crate) fn attach_labels(
                 || bytes + cost > MAX_LABEL_JSON
             {
                 let mut next = SpanSpec::new(offset, span.end, span.kind, span.provenance);
+                next.data_type = span.data_type;
                 next.producer = span.producer;
                 next.logical_start = logical_at(offset);
+                next.align = span
+                    .align
+                    .filter(|&align| offset.checked_rem(align.into()) == Some(0));
                 span.end = offset;
                 pieces.push(span);
                 span = next;
@@ -428,28 +432,34 @@ pub(crate) fn export_page(
     })
 }
 
-pub(crate) fn dialect(name: Option<&str>) -> Result<Dialect> {
-    match name {
-        Some("vasmm68k_mot") => Ok(Dialect::M68kMot),
-        Some("vasmz80_std") => Ok(Dialect::Z80Std),
-        _ => Err(ToolError::new(
-            "vasm requires dialect vasmm68k_mot or vasmz80_std.",
-        )),
-    }
+/// Select one profile of the assembler that the export format names.
+pub(crate) fn dialect(format: &str, name: Option<&str>) -> Result<Dialect> {
+    let profiles = || {
+        Dialect::ALL
+            .into_iter()
+            .filter(move |d| d.format() == format)
+    };
+    profiles().find(|d| Some(d.name()) == name).ok_or_else(|| {
+        let names: Vec<_> = profiles().map(Dialect::name).collect();
+        ToolError(format!("{format} requires dialect {}.", names.join(" or ")))
+    })
 }
 
-pub(crate) fn vasm_file(source: &Source<'_>) -> Result<Vec<u8>> {
+pub(crate) fn source_file(source: &Source<'_>) -> Result<Vec<u8>> {
     let mut file = Vec::new();
     for row in source.rows_from(0) {
         if file.len() + row.source.len() > crate::evidence::MAX_FILE {
-            return Err(ToolError::new("vasm source exceeds the file budget."));
+            return Err(ToolError(format!(
+                "{} source exceeds the file budget.",
+                source.dialect().format()
+            )));
         }
         file.extend_from_slice(row.source.as_bytes());
     }
     Ok(file)
 }
 
-pub(crate) fn vasm_page(
+pub(crate) fn source_page(
     source: &Source<'_>,
     snapshot: &Value,
     effective: &Value,
@@ -457,15 +467,18 @@ pub(crate) fn vasm_page(
     limit: usize,
 ) -> Result<Output> {
     let layout = source.layout();
+    let format = source.dialect().format();
     let mut page = header(layout, snapshot, effective);
-    page["schema"] = "topemu.vasm/1".into();
+    page["schema"] = format!("topemu.{format}/1").into();
     page["dialect"] = source.dialect().name().into();
     let total = layout.identity().byte_len;
     page["page"]["total"] = total.to_string().into();
     let mut next = resume(&mut page, cursor, total)?;
     let mut size = page.to_string().len() + 64;
     if size > MAX_INLINE {
-        return Err(ToolError::new("vasm header exceeds the response budget."));
+        return Err(ToolError(format!(
+            "{format} header exceeds the response budget."
+        )));
     }
     let mut text = String::new();
     let mut losses = Vec::new();
@@ -488,7 +501,9 @@ pub(crate) fn vasm_page(
     let mut meta = json!({"topemu/totals": page["totals"]});
     if next < total {
         if text.is_empty() {
-            return Err(ToolError::new("vasm row exceeds the response budget."));
+            return Err(ToolError(format!(
+                "{format} row exceeds the response budget."
+            )));
         }
         page["page"]["next"] = next.to_string().into();
         meta["topemu/cursor"] = make_cursor(&page, next);
@@ -530,7 +545,7 @@ fn dense_labels_split_one_code_span_without_losing_names_or_bytes() {
     assert_eq!(layout.totals().code_bytes, 600);
     assert_eq!(layout.spans().len(), 2);
     let source = Source::new(&layout, &image.bytes, Dialect::M68kMot).unwrap();
-    let text = String::from_utf8(vasm_file(&source).unwrap()).unwrap();
+    let text = String::from_utf8(source_file(&source).unwrap()).unwrap();
     assert!(text.contains("Label299"));
     assert!(!text.contains('\0'));
 }
@@ -550,6 +565,45 @@ fn split_keeps_aliases_together_when_only_one_more_label_would_fit() {
     assert_eq!(spans[1].start, 255);
     assert_eq!(spans[1].logical_start, Some(0x4ff));
     assert_eq!(spans[1].labels.len(), 2);
+}
+
+#[test]
+fn split_typed_data_keeps_its_type_and_any_alignment_that_still_holds() {
+    use top_host_api::evidence::StoreId;
+    use top_probe::layout::DataType;
+
+    // The 257th label starts the second span, at $200 or at $100.
+    for (step, align) in [(2, Some(4)), (1, Some(4)), (2, None)] {
+        let mut span = SpanSpec::new(0, 0x400, SpanKind::TypedData, Provenance::User);
+        span.data_type = Some(DataType::Word);
+        span.align = align;
+        let mut spans = vec![span];
+        let labels: Vec<_> = (0..300).map(|i| (step * i, format!("Word{i}"))).collect();
+        attach_labels(&mut spans, flat_labels(&labels).collect(), |_| None).unwrap();
+        assert_eq!(spans.len(), 2);
+        assert_eq!(spans[1].start, 256 * step);
+        assert_eq!(spans[1].data_type, Some(DataType::Word));
+        assert_eq!(spans[1].align, align);
+    }
+    let mut span = SpanSpec::new(0, 0x400, SpanKind::TypedData, Provenance::User);
+    span.data_type = Some(DataType::Word);
+    span.align = Some(0x200);
+    let mut spans = vec![span];
+    let labels: Vec<_> = (0..300).map(|i| (i, format!("Byte{i}"))).collect();
+    attach_labels(&mut spans, flat_labels(&labels).collect(), |_| None).unwrap();
+    assert_eq!(spans[1].start, 0x100);
+    assert_eq!(spans[1].data_type, Some(DataType::Word));
+    assert_eq!(spans[1].align, None);
+
+    let bytes: Vec<_> = (0..=u8::MAX).cycle().take(0x400).collect();
+    let identity = StoreIdentity {
+        store: StoreId(2),
+        name: "Synthetic".into(),
+        generation: 1,
+        byte_len: 0x400,
+    };
+    let layout = SourceLayout::new(identity, &bytes, spans).unwrap();
+    assert_eq!(layout.totals().typed_data_bytes, 0x400);
 }
 
 #[test]

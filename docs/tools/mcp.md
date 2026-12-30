@@ -1234,11 +1234,13 @@ For a live assembly listing, use `disasm.export` with `format: "asm"` and
 either `scope` or `md_annotations: true`. The usual `cpu`, `address` and
 `count` select the listing (default 16 rows, maximum 4096). The result is
 readable text with names and `file:line` in comments. With neither option, the ordinary
-coverage export remains available. Version 2 `layout` and `vasm` exports
+coverage export remains available. Version 2 `layout`, `vasm` and `asl` exports
 accept `cpu` and `scope` together for a frozen physical image. They attach
 exact user labels only where the observed producer, logical address and
 physical byte agree. Reloading names invalidates scoped pagination cursors.
-The usual vasm dialect and image availability limits apply.
+The usual dialect and image availability limits apply. Without `scope`, a
+[Mega Drive family unit](#mega-drive-family-source-units) shows the names of
+every window of its store.
 
 #### SH-2 ELF programs
 
@@ -1412,7 +1414,7 @@ Numeric live listings use matching imported labels automatically.
 selector or generation. Missing contexts cannot supply a qualified name.
 Load names before `cdl.stop` to freeze them for export. The v1 assembly
 listing adds a section of named instruction starts with observed PCs,
-physical stores and generations. V2 observed JSON, layout and vasm exports
+physical stores and generations. V2 observed JSON, layout and source exports
 use exact physical labels. Conflicting logical aliases are omitted from
 physical projection. V2 retains up to 32,768 labels per snapshot, each up
 to 256 bytes.
@@ -1835,8 +1837,8 @@ relying on current bindings.
 | 32X CD | Sub PRG RAM (10), physical Word RAM (14), SDRAM (15), SH-2 arrays (22, 23) |
 
 Use `{"version":2,"filter":{"store":3,"generation":"1048577"}}` with
-`cdl.get`, `cdl.export`, `disasm.analyze` and JSON `disasm.export`,
-substituting the returned ordinal. Analysis decodes only observed linear
+`cdl.get`, `cdl.export`, `disasm.analyze` and `disasm.export` (JSON, layout
+or assembler source), substituting the returned ordinal. Analysis decodes only observed linear
 mappings within each frozen installation. Split, cell and dot Word RAM
 views retain physical bytes without a linear decode. History and exports
 stay pinned at `cdl.stop`. For `cpu.disassemble`, supply the observed CPU
@@ -1957,8 +1959,8 @@ Omit `version` or use `1` for the formats above. On a probe that supplies
 `version` to `2` on `cdl.get` or `cdl.export` for a
 [CDL page](cdl-v2.schema.json), or on `disasm.export` for a
 [graph page](disassembly-v2.schema.json). Unsupported probes return an
-error. V2 defaults to JSON. The optional `mesen`, `bizhawk`, `layout`, `vasm` and `sega2asm`
-exports are described below. V1 memory, offset, length, gap and region
+error. V2 defaults to JSON. The optional `mesen`, `bizhawk`, `layout`, `vasm`,
+`asl` and `sega2asm` exports are described below. V1 memory, offset, length, gap and region
 options do not apply. The v1 configured range has no effect on v2.
 
 A first request while logging freezes a view without stopping capture.
@@ -2386,11 +2388,58 @@ SHA-256 and IEEE CRC-32 digests, and wide integers serialize as canonical
 unsigned decimal strings.
 
 Only `store`, `generation`, and `producer` (or `cpu`) filters apply because a
-layout covers a full image or a single Neo Geo CD installation as described
-below. Inline responses paginate with `limit`
+layout covers a full image or a single RAM installation of Neo Geo CD or the
+Mega Drive family, as described below. Inline responses paginate with `limit`
 (1–1024, default 256) and `cursor` within the 256 KiB budget; `path` writes the
 full canonical `topemu.layout/1` manifest (up to 64 MiB). When multiple frozen
 images exist, specify `filter.store` (and `filter.generation` if needed).
+
+##### Mega Drive family source units
+
+`layout`, `vasm` and `asl` share these units on Mega Drive, SVP cartridges,
+Mega CD, 32X and Exact 32X CD. Select a store from the snapshot:
+
+| Store | Unit | Source dialects |
+|---|---|---|
+| 2 | Cartridge program, linear or banked | 68000 |
+| 3 | Work RAM | 68000 |
+| 4 | Sound RAM with the Z80 driver | Z80 |
+| 9, 10 | Mega CD BIOS and Sub PRG RAM (with or without a 32X) | 68000 |
+| 14 | Mega CD physical Word RAM | 68000 |
+
+With only `store`, the unit is the whole image at the cut. Add a `generation`
+from `mcd.overlays` to export the bytes of that installation alone,
+superseded bytes included. An installation holds one bus beat, so it is often
+a single instruction or operand. Its unit starts at offset zero.
+
+- Offsets are physical. ROM banks and RAM mirrors appear once, and each
+  observed mapping gets a label such as `MAIN_PC_080000` at its first
+  instruction. A unit has at most 64 of these labels. An installation also
+  has a label such as `WORK_RAM_G1048577_000200`.
+- `code` spans hold whole observed instructions at consecutive PCs. Bytes
+  executed at two different addresses, by two CPUs, or through a split, cell
+  or dot view of Word RAM become `raw_fallback`, as does code without a complete
+  observed instruction. A whole RAM image takes its code only from
+  installations whose bytes are still live. Check `evicted`, `dropped` and
+  `lost_continuity` in `mcd.overlays`. The code of an evicted installation is
+  not proven, and after a loss no installation is provably live. The whole RAM
+  image then has no code, so capture a shorter run or select a `generation`.
+- Reads and writes of an executed byte, such as an upload or a checksum loop,
+  do not turn it into data.
+- Vector names appear in the cartridge, BIOS and Sub PRG units, except where
+  the program placed code over unused vectors. Hardware port names appear in
+  comments at the instruction that uses the address.
+- Imported names keep their origin and provenance. A name is omitted if its
+  CPU only ran the byte at another address. An installation shows only names
+  that agree with its own execution. One byte shows up to 32 imported names.
+  A comment in the first span counts names left out by a limit. Loading or
+  clearing names invalidates pagination cursors.
+- Dense names split a span before it exceeds 256 labels.
+- Code of the SH-2 and of the SVP's SSP1601 keeps its span kind and producer
+  where one CPU ran it at one address. The cached and cache-through views of
+  the same SDRAM are two addresses, so code run through both is `raw_fallback`.
+  The 68000 and Z80 dialects write it as literal bytes with an
+  `unmatched_producer` loss.
 
 ##### Mega Drive starter project for `sega2asm`
 
@@ -2499,6 +2548,48 @@ instruction or up to 16 literal bytes), with the same 1–1024 range, default
 filter unchanged when resuming. `path` writes the complete assembly source
 from byte zero even on a later page, up to 64 MiB. No assembler runs on
 the server. Keep source and binaries private like the original image.
+
+##### Byte-exact Macro Assembler AS source (`topemu.asl/1`)
+
+`format: "asl"` writes the same units for
+[Macro Assembler AS](http://john.ccac.rwth-aachen.de:8000/as/). Choose
+`asl_68000` or `asl_z80` as the `dialect`. Selection, digests, losses, paging,
+`path` and the size limits are the same as for vasm, plus the 64 KiB limit of
+`asl_z80` below.
+
+```json
+{"version":2,"format":"asl","dialect":"asl_68000","filter":{"store":2},"path":"/tmp/main.s"}
+{"version":2,"format":"asl","dialect":"asl_z80","filter":{"store":4},"path":"/tmp/sound.s"}
+{"version":2,"format":"asl","dialect":"asl_68000","filter":{"store":3,"generation":"1048577"}}
+```
+
+Assemble a complete source file, then compare the binary with the manifest
+of the same unit (tested with AS 1.42 Beta, build 318):
+
+```sh
+asl -q -o /tmp/main.p /tmp/main.s && p2bin -q /tmp/main.p /tmp/main.bin
+asl -q -o /tmp/sound.p /tmp/sound.s && p2bin -q /tmp/sound.p /tmp/sound.bin
+```
+
+- `asl_68000` starts with `cpu 68000`, `supmode on`, `padding off` and
+  `org 0`. Literal code uses `dc.w` at even offsets and `dc.b` elsewhere.
+- `asl_z80` starts with `cpu z80` and `org 0`. Literal bytes use `db` and
+  numbers have the form `01Fh`. A unit can hold at most 64 KiB, the address
+  space of the target. Larger stores are refused.
+
+Unlike the vasm dialects, these write mnemonics wherever AS assembles them to
+the captured bytes. The checks that vasm code goes through come first: an
+interior label or comment, the alignment and the producer can still make an
+instruction literal, each with its own loss. Encodings that AS would change
+also stay literal, with the text in a comment and an `unverified_encoding`
+loss:
+
+- PC-relative operands, `JR` and `DJNZ`, because AS picks the branch size and
+  the source starts at offset zero, not at the PC.
+- 68000 zero displacements, set bits that the CPU ignores in an index
+  extension or a byte immediate, and `MOVEM` without registers.
+- Z80 `SLL`, redundant prefixes, `ED` aliases and the undocumented halves of
+  `IX` and `IY`.
 
 ## Scripts
 

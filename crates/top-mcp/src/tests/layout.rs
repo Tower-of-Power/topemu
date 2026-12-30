@@ -173,12 +173,13 @@ fn vasm_resume_within_a_large_span_respects_the_json_budget() {
     let source = Source::new(&built, &bytes, Dialect::Z80Std).unwrap();
     let snapshot = json!({"id":"s-1", "metadata":"x".repeat(140_000)});
     let filter = json!({"store":3});
-    let first = crate::layout::vasm_page(&source, &snapshot, &filter, None, 1024).unwrap();
+    let first = crate::layout::source_page(&source, &snapshot, &filter, None, 1024).unwrap();
     assert!(first.value.to_string().len() <= 256 * 1024);
     let meta = first.meta.unwrap();
     let cursor = meta.get("topemu/cursor").unwrap();
     assert_eq!(cursor["offset"], first.value["page"]["next"]);
-    let second = crate::layout::vasm_page(&source, &snapshot, &filter, Some(cursor), 1024).unwrap();
+    let second =
+        crate::layout::source_page(&source, &snapshot, &filter, Some(cursor), 1024).unwrap();
     assert_eq!(second.value["page"]["offset"], cursor["offset"]);
     assert!(second.value["page"].get("next").is_none());
     let joined = [
@@ -188,8 +189,10 @@ fn vasm_resume_within_a_large_span_respects_the_json_budget() {
     .concat();
     assert_eq!(
         joined.as_bytes(),
-        crate::layout::vasm_file(&source).unwrap()
+        crate::layout::source_file(&source).unwrap()
     );
-    assert!(crate::layout::vasm_page(&source, &snapshot, &json!({}), Some(cursor), 1024).is_err());
+    assert!(
+        crate::layout::source_page(&source, &snapshot, &json!({}), Some(cursor), 1024).is_err()
+    );
     assert!(export_page(&built, &snapshot, &filter, Some(cursor), 1024).is_err());
 }
