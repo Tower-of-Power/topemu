@@ -14,8 +14,9 @@ use top_intv::{
         self, DECLE_MASK, EXECUTIVE_SIZE, EXTENSION_SIZE, FLOATING_BUS, INTERRUPT_ADDRESS,
         RESET_ADDRESS, Ram, Region,
     },
+    open_firmware,
     profile::{
-        BoardProfile, CRYSTAL_PER_CYCLE, CRYSTAL_PER_PSG_CLOCK, FirmwareRole, LaunchError,
+        BoardProfile, CRYSTAL_PER_CYCLE, CRYSTAL_PER_PSG_CLOCK, FirmwareRole, LaunchError, Model,
         VideoStandard, identities,
     },
     psg,
@@ -101,6 +102,27 @@ impl Firmware {
                 .transpose()?,
         })
     }
+
+    /// The boot firmware of this project (`top_intv::open_firmware`), with
+    /// the console's own graphics ROM if there is one. The extension ROM of
+    /// an Intellivision II stays empty, because the stub does not use it.
+    #[must_use]
+    pub fn open(model: Model, grom: Option<Box<[u8]>>) -> Self {
+        Self {
+            executive: open_firmware::EXECUTIVE.as_slice().into(),
+            grom: grom.unwrap_or_else(|| open_firmware::GROM.as_slice().into()),
+            extension: model
+                .has_extension()
+                .then(|| [0_u16; EXTENSION_SIZE].as_slice().into()),
+            ecs_rom: None,
+        }
+    }
+
+    /// Whether an open image is in a socket.
+    #[must_use]
+    pub fn is_open(&self) -> bool {
+        *self.executive == open_firmware::EXECUTIVE || *self.grom == open_firmware::GROM
+    }
 }
 
 const COLUMNS_PER_ROW: u16 = 20;
@@ -120,7 +142,7 @@ pub(crate) struct BoardScalars {
     #[id(2)]
     ram: Ram,
     #[id(3)]
-    gram: [u8; GRAM_BYTES],
+    pub(crate) gram: [u8; GRAM_BYTES],
     #[id(4)]
     latch: Latch,
     /// The next IAB phase answers with the reset address.
@@ -511,7 +533,9 @@ impl Board {
         self.profile
     }
 
-    pub(crate) const fn firmware(&self) -> &Firmware {
+    /// The images in the firmware sockets.
+    #[must_use]
+    pub const fn firmware(&self) -> &Firmware {
         &self.firmware
     }
 

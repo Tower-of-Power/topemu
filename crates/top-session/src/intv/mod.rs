@@ -80,6 +80,11 @@ const CAPS: SessionCaps = SessionCaps {
 pub const INTV_MODEL_KEY: &str = "intv_model";
 /// Whether the speech module is plugged in at power-on.
 pub const INTV_VOICE_KEY: &str = "intv_voice";
+/// Which boot firmware the console starts with.
+pub const INTV_FIRMWARE_KEY: &str = "intv_firmware";
+/// The value of [`INTV_FIRMWARE_KEY`] that asks for this project's own boot
+/// firmware. The other value, `auto`, prefers the original ROMs.
+pub const INTV_FIRMWARE_OPEN: &str = "open";
 
 /// The models a player can choose, with their setting value and name.
 const MODELS: [(Model, &str, &str); 3] = [
@@ -137,6 +142,19 @@ pub fn intv_option_schema() -> Vec<OptionDef> {
             takes_effect_on_load: true,
             enhancement: Some(EnhancementClass::Configuration),
         },
+        OptionDef {
+            key: INTV_FIRMWARE_KEY.into(),
+            label: "Boot firmware".into(),
+            description: "TopEmu's open boot firmware can start homebrew that does not use the original ROMs. By default it only stands in when they are missing. Games of the original era need the original ROMs. Hardcore, Ranked and Verify are not available with the open firmware.".into(),
+            category: None,
+            values: vec![
+                value("auto", "Original ROMs if present"),
+                value(INTV_FIRMWARE_OPEN, "Always open"),
+            ],
+            default: "auto".into(),
+            takes_effect_on_load: true,
+            enhancement: Some(EnhancementClass::MachineAltering),
+        },
     ]
 }
 
@@ -162,6 +180,8 @@ pub struct IntvSession {
     debugger: debug::Debugger,
     cheats: top_cheats::Patches,
     gate: crate::IntegrityGate,
+    /// This project's own boot firmware is in a socket.
+    open_firmware: bool,
     /// Big-endian byte mirror of 16-bit system RAM for [`MemoryMap::view`].
     system_ram_view: Box<[u8; SYSTEM_SIZE * 2]>,
     digests: Option<FrameDigests>,
@@ -183,6 +203,7 @@ impl IntvSession {
             firmware,
             units,
         } = boot;
+        let open_firmware = firmware.is_open();
         let system = Intellivision::power_on_with_units(profile, firmware, units, instance)?;
         let video = profile.video;
         let pixel_ticks = match video {
@@ -213,6 +234,7 @@ impl IntvSession {
             debugger: debug::Debugger::default(),
             cheats: top_cheats::Patches::new(),
             gate: crate::IntegrityGate::default(),
+            open_firmware,
             system_ram_view: Box::new([0; SYSTEM_SIZE * 2]),
             digests: None,
             saves,
@@ -583,7 +605,12 @@ impl CoreSession for IntvSession {
 
     fn integrity(&self) -> IntegrityReport {
         let mut report = IntegrityReport::default();
-        if self.gate.outside_writes != 0 {
+        if self.open_firmware {
+            report
+                .options
+                .push((INTV_FIRMWARE_KEY.into(), INTV_FIRMWARE_OPEN.into()));
+        }
+        if self.open_firmware || self.gate.outside_writes != 0 {
             report.enhancements.push(EnhancementClass::MachineAltering);
         }
         report
@@ -615,6 +642,11 @@ impl OptionSet for IntvSession {
                 .into_iter()
                 .find_map(|(model, value, _)| (model == profile.model).then_some(value)),
             INTV_VOICE_KEY => Some(if profile.voice { "on" } else { "off" }),
+            INTV_FIRMWARE_KEY => Some(if self.open_firmware {
+                INTV_FIRMWARE_OPEN
+            } else {
+                "auto"
+            }),
             _ => None,
         }
     }

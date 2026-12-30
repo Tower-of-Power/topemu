@@ -104,7 +104,7 @@ tests.
 
 ## ROM images
 
-Two images are required for every launch (there is no high-level Executive
+Games of the original era need two images (there is no high-level Executive
 replacement): the Executive of the chosen console and the graphics ROM (GROM).
 Intellivoice and ECS require their own ROM images only when attached. Choose
 them in **Settings → BIOS**, or put them in the BIOS folder under any name. A
@@ -122,6 +122,27 @@ and SHA-1.
 | ECS `$7000` | ECS (optional) | 8,192 | `eda44a8476fdada1ae90fba0d0287611e2efa074` |
 | ECS `$E000` | ECS (optional) | 8,192 | `b3c14955f56c57e6f0d8fbb695771946cfcf6582` |
 
+### Homebrew without ROM images
+
+TopEmu has its own boot firmware and its own graphics ROM
+([`top-intv::open_firmware`](../../crates/top-intv/src/open_firmware.rs)). They
+stand in when the Executive or the graphics ROM is missing and the cartridge can
+run without the Executive: it has boot ROM at `$7000` or `$4800`, or code after
+its title, and no direct call to an Executive routine. **Boot firmware → Always
+open** in the console settings uses them for any cartridge.
+
+- The original images win whenever both are present.
+- Hardcore, Ranked and Verify are refused with the open firmware. The board
+  status and the diagnostic log say that it is in use.
+- Saved states of the original and of the open firmware do not mix.
+- Letters, digits and signs are at their usual cards 0 to 94. The shapes in
+  cards 95 to 177 are not those of the original ROM, and cards 178 to 255 are
+  blank.
+- The open firmware does not load the graphics RAM pictures of the cartridge
+  header, does not wait for a key at the title, and has no Executive routines.
+- What the original Executive accepts as boot ROM is not known
+  ([U-4319](../unknowns/U-4319-intv-executive-boot-rom-check.md)).
+
 The Intellivision II combined image digest is a published value awaiting
 confirmation against an owner-supplied image
 ([U-4304](../unknowns/U-4304-intv-firmware-image-identities.md)).
@@ -131,8 +152,8 @@ confirmation against an owner-supplied image
 - No automated retail sweep yet (no proprietary firmware or cartridges in the
   project pool).
 - No on-screen keypad with user overlay images yet (F3).
-- No optional free boot stub / free GROM for Executive-independent homebrew yet
-  (I4).
+- The open boot firmware was tested with programs written for this project, not
+  with released homebrew.
 - No rewind ring, desktop cheat panel wiring, or desktop RetroAchievements game
   identification/submission yet (`achievement_console()` remains `None`).
 - SECAM console standard is not yet modelled.

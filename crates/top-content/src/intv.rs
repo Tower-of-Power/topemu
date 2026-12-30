@@ -23,6 +23,7 @@ use top_core::intv::FirmwareImage;
 use crate::{DeclaredSystem, Family, Source};
 pub use top_core::intv::{
     BoardProfile, Cartridge, Firmware, FirmwareIdentity, FirmwareRole, LaunchError, Model,
+    open_firmware,
 };
 
 /// Where the address map of a cartridge comes from.

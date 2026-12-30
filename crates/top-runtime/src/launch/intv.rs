@@ -4,6 +4,10 @@
 //! Intellivoice and ECS ROMs are common to all three consoles. The ECS
 //! accepts either the three identified segments or their concatenation
 //! (U-4304). No image is selected by filename.
+//!
+//! This project's open boot firmware can start homebrew that does not call
+//! the Executive ([`resolve_for_cartridge`], ADR-0050). The stock images win
+//! whenever they are complete, unless the player asks for the open ones.
 
 use std::{
     fmt, io,
@@ -18,7 +22,7 @@ use top_content::{
         Folder, Slot,
         intv::{image, slots},
     },
-    intv::{BoardProfile, Firmware, FirmwareRole, cartridge, firmware},
+    intv::{BoardProfile, Cartridge, Firmware, FirmwareRole, cartridge, firmware, open_firmware},
 };
 use top_core::intv::{ECS_ROM_WORDS, FIRMWARE, FirmwareIdentity, Units};
 use top_session::{
@@ -112,6 +116,20 @@ pub struct ResolvedFirmware {
     pub console: Firmware,
     pub speech_rom: Option<Box<[u8]>>,
     pub paths: Vec<(Slot, PathBuf)>,
+    /// Open images in use, with the SHA-256 of their bytes. The words of the
+    /// boot stub are hashed high byte first.
+    pub bundled: Vec<(&'static str, [u8; 32])>,
+}
+
+/// Which boot firmware the player asks for.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum FirmwareChoice {
+    /// The stock images. The open ones stand in for a missing set if the
+    /// cartridge starts on them.
+    #[default]
+    Automatic,
+    /// The open images, whatever else is present.
+    Open,
 }
 
 fn images(profile: BoardProfile) -> MissingImages {
@@ -147,6 +165,28 @@ fn find_ecs(folder: &Path, missing: &mut Vec<FirmwareIdentity>, files: &mut Vec<
     );
 }
 
+/// The verified file of a slot: the chosen one, else the one in the folder.
+fn read_slot<'a>(
+    (slot, image): (Slot, FirmwareIdentity),
+    explicit: impl Fn(Slot) -> Option<&'a Path>,
+    folder: &Folder,
+) -> Result<Option<(PathBuf, Vec<u8>)>, FirmwareError> {
+    let Some(path) = explicit(slot)
+        .map(Path::to_owned)
+        .or_else(|| folder.detected(slot).map(|dump| dump.path.clone()))
+    else {
+        return Ok(None);
+    };
+    match slot.read(&path) {
+        Ok(bytes) => Ok(Some((path, bytes))),
+        Err(error) => Err(FirmwareError::Unusable {
+            slot,
+            image,
+            detail: error.to_string(),
+        }),
+    }
+}
+
 /// Read only the slots connected at power-on. An explicit selection takes
 /// precedence over a file identified in the BIOS folder.
 ///
@@ -167,18 +207,10 @@ pub fn resolve_firmware<'a>(
     let mut paths = Vec::new();
     let mut speech_rom = None;
     for (slot, image) in required.slots {
-        let Some(path) = explicit(slot)
-            .map(Path::to_owned)
-            .or_else(|| folder.detected(slot).map(|dump| dump.path.clone()))
-        else {
+        let Some((path, bytes)) = read_slot((slot, image), &explicit, &folder)? else {
             missing.slots.push((slot, image));
             continue;
         };
-        let bytes = slot.read(&path).map_err(|error| FirmwareError::Unusable {
-            slot,
-            image,
-            detail: error.to_string(),
-        })?;
         if slot == Slot::IntvSpeech {
             speech_rom = Some(bytes.into_boxed_slice());
         } else {
@@ -198,6 +230,102 @@ pub fn resolve_firmware<'a>(
         console,
         speech_rom,
         paths,
+        bundled: Vec::new(),
+    })
+}
+
+/// The answer the stock images give on their own, or `None` if the console's
+/// images are not all there and the open ones may stand in. A chosen file
+/// that is unusable is an answer: the player should hear about it.
+fn stock_first(
+    stock: Result<ResolvedFirmware, FirmwareError>,
+) -> Option<Result<ResolvedFirmware, FirmwareError>> {
+    let console_missing = matches!(&stock, Err(FirmwareError::Missing(missing))
+        if missing.iter().any(|(slot, _)| *slot != Slot::IntvSpeech));
+    (!console_missing).then_some(stock)
+}
+
+/// [`resolve_firmware`] for a launch that may run on the open images.
+///
+/// They stand in for the console's images if the cartridge starts on them
+/// ([`open_firmware::starts_here`]), and replace them if `choice` is
+/// [`FirmwareChoice::Open`]. A stock graphics ROM without its Executive stays
+/// in use when they stand in. The reverse is not a usable set, because the
+/// stock graphics ROM also holds Executive code. They do not stand in if the
+/// BIOS folder is there but cannot be read. The open images have no
+/// speech ROM and no ECS ROM, so a console with the ECS always needs the
+/// stock set.
+///
+/// # Errors
+/// As [`resolve_firmware`]. A cartridge that needs the Executive is refused
+/// with the names of the missing stock images.
+pub fn resolve_for_cartridge<'a>(
+    profile: BoardProfile,
+    choice: FirmwareChoice,
+    cartridge: &Cartridge,
+    explicit: impl Fn(Slot) -> Option<&'a Path>,
+    bios_dir: &Path,
+) -> Result<ResolvedFirmware, FirmwareError> {
+    let automatic = choice == FirmwareChoice::Automatic;
+    let folder = Folder::scan(bios_dir);
+    // The stock images may be in a folder that cannot be read.
+    let unreadable = folder
+        .as_ref()
+        .is_err_and(|error| error.kind() != io::ErrorKind::NotFound);
+    if profile.ecs || automatic {
+        let stock = resolve_firmware(profile, &explicit, bios_dir);
+        let refused = unreadable || !open_firmware::starts_here(|address| cartridge.read(address));
+        if profile.ecs || refused {
+            return stock;
+        }
+        if let Some(answer) = stock_first(stock) {
+            return answer;
+        }
+    }
+    let folder = folder.unwrap_or_default();
+    let mut paths = Vec::new();
+    let mut speech_rom = None;
+    let mut grom = None;
+    for (slot, image) in images(profile).slots {
+        let wanted = slot == Slot::IntvSpeech || (automatic && slot == Slot::IntvGrom);
+        if !wanted {
+            continue;
+        }
+        match read_slot((slot, image), &explicit, &folder)? {
+            Some((path, bytes)) => {
+                let socket = if slot == Slot::IntvSpeech {
+                    &mut speech_rom
+                } else {
+                    &mut grom
+                };
+                *socket = Some(bytes.into_boxed_slice());
+                paths.push((slot, path));
+            }
+            None if slot == Slot::IntvSpeech => {
+                return Err(FirmwareError::Missing(MissingImages {
+                    slots: vec![(slot, image)],
+                    ecs: Vec::new(),
+                }));
+            }
+            None => {}
+        }
+    }
+    let stub = open_firmware::EXECUTIVE.map(u16::to_be_bytes);
+    let mut bundled = vec![(
+        "TopEmu Intellivision boot stub",
+        Sha256::digest(stub.as_flattened()).into(),
+    )];
+    if grom.is_none() {
+        bundled.push((
+            "TopEmu Intellivision graphics ROM",
+            Sha256::digest(open_firmware::GROM).into(),
+        ));
+    }
+    Ok(ResolvedFirmware {
+        console: Firmware::open(profile.model, grom),
+        speech_rom,
+        paths,
+        bundled,
     })
 }
 
@@ -303,11 +431,142 @@ pub(crate) mod tests {
             resolve_firmware(profile, |_| None, dir.path()).unwrap_err(),
             FirmwareError::Missing(images(profile))
         );
-        let grom = |slot| (slot == Slot::IntvGrom).then_some(path.as_path());
+        let grom = |slot: Slot| (slot == Slot::IntvGrom).then_some(path.as_path());
         let error = resolve_firmware(profile, grom, dir.path()).unwrap_err();
         let slot = Slot::IntvGrom;
         assert!(matches!(&error, FirmwareError::Unusable { slot: of, .. } if *of == slot));
         assert!(!error.to_string().contains("private-name"), "{error}");
+    }
+
+    /// 4,096 words at `$5000` with a header and code after the title. `code`
+    /// runs from `$5020` on.
+    fn homebrew(code: &[u16]) -> Vec<u8> {
+        let mut words = vec![0_u16; 0x1000];
+        // Program start $5020, title $5014.
+        words[4..6].copy_from_slice(&[0x20, 0x50]);
+        words[0xa..0xd].copy_from_slice(&[0x14, 0x50, 0x80]);
+        // The title is empty. DECR R7 loops after it.
+        words[0x14..0x17].copy_from_slice(&[126, 0, 0x17]);
+        words[0x20..0x20 + code.len()].copy_from_slice(code);
+        words.into_iter().flat_map(u16::to_be_bytes).collect()
+    }
+
+    fn plug(rom: &[u8]) -> Cartridge {
+        cartridge(rom, None).unwrap().cartridge
+    }
+
+    #[test]
+    fn open_firmware_stands_in_only_for_a_cartridge_that_starts_on_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let resolve = |profile, choice, rom: &[u8]| {
+            resolve_for_cartridge(profile, choice, &plug(rom), |_| None, dir.path())
+        };
+        let own = homebrew(&[0x17]);
+        // JSR R5, $1ABC: a service of the Executive.
+        let calls = homebrew(&[0x0004, 0x0118, 0x02bc]);
+        for model in [Model::MasterComponent, Model::Sears, Model::IntellivisionII] {
+            let profile = BoardProfile {
+                model,
+                ..BoardProfile::default()
+            };
+            let missing = FirmwareError::Missing(images(profile));
+            let found = resolve(profile, FirmwareChoice::Automatic, &own).unwrap();
+            assert_eq!(found.console, Firmware::open(model, None));
+            assert_eq!((found.paths.len(), found.bundled.len()), (0, 2));
+            for rom in [&calls, &vec![0; 0x2000]] {
+                let error = resolve(profile, FirmwareChoice::Automatic, rom).unwrap_err();
+                assert_eq!(error, missing);
+                // Asking for it is enough.
+                let found = resolve(profile, FirmwareChoice::Open, rom).unwrap();
+                assert!(found.console.is_open());
+            }
+            let ecs = BoardProfile {
+                ecs: true,
+                ..profile
+            };
+            for choice in [FirmwareChoice::Automatic, FirmwareChoice::Open] {
+                let error = resolve(ecs, choice, &own).unwrap_err();
+                assert_eq!(error, FirmwareError::Missing(images(ecs)));
+                // Only the speech ROM is missing with the open images.
+                let voice = BoardProfile {
+                    voice: true,
+                    ..profile
+                };
+                let Err(FirmwareError::Missing(missing)) = resolve(voice, choice, &own) else {
+                    panic!("started without the speech ROM");
+                };
+                let slots: Vec<Slot> = missing.iter().map(|(slot, _)| *slot).collect();
+                assert_eq!(slots, [Slot::IntvSpeech]);
+            }
+        }
+    }
+
+    #[test]
+    fn stock_firmware_wins_over_the_open_images() {
+        let stock = ResolvedFirmware {
+            console: Firmware {
+                executive: vec![1; 0x1000].into(),
+                grom: vec![1; 0x800].into(),
+                extension: None,
+                ecs_rom: None,
+            },
+            speech_rom: None,
+            paths: Vec::new(),
+            bundled: Vec::new(),
+        };
+        let kept = stock_first(Ok(stock.clone())).unwrap().unwrap();
+        assert_eq!(kept.console, stock.console);
+        let profile = BoardProfile {
+            voice: true,
+            ..BoardProfile::default()
+        };
+        // The Executive, the graphics ROM and the speech ROM, in that order.
+        let slots = images(profile).slots;
+        for (missing, open) in [
+            (&slots[..], true),
+            (&slots[..1], true),
+            (&slots[1..2], true),
+            (&slots[2..], false),
+        ] {
+            let error = FirmwareError::Missing(MissingImages {
+                slots: missing.to_vec(),
+                ecs: Vec::new(),
+            });
+            assert_eq!(stock_first(Err(error)).is_none(), open);
+        }
+
+        // A wrong file that the player chose is reported and not passed over,
+        // until the player asks for the open images.
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("wrong.bin");
+        std::fs::write(&path, vec![0; 0x800]).unwrap();
+        let grom = |slot: Slot| (slot == Slot::IntvGrom).then_some(path.as_path());
+        let resolve = |choice| {
+            let cartridge = plug(&homebrew(&[0x17]));
+            resolve_for_cartridge(
+                BoardProfile::default(),
+                choice,
+                &cartridge,
+                grom,
+                dir.path(),
+            )
+        };
+        assert!(matches!(
+            resolve(FirmwareChoice::Automatic),
+            Err(FirmwareError::Unusable { .. })
+        ));
+        assert!(resolve(FirmwareChoice::Open).unwrap().paths.is_empty());
+
+        // A folder that is not there holds no stock image. One that cannot be
+        // read may hold them.
+        let resolve = |bios_dir: &Path| {
+            let cartridge = plug(&homebrew(&[0x17]));
+            let profile = BoardProfile::default();
+            let choice = FirmwareChoice::Automatic;
+            resolve_for_cartridge(profile, choice, &cartridge, |_| None, bios_dir)
+        };
+        assert!(resolve(&dir.path().join("none")).is_ok());
+        assert!(matches!(resolve(&path), Err(FirmwareError::Missing(_))));
     }
 
     #[test]

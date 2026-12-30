@@ -94,6 +94,10 @@
 //!     and contacts are `IVEC` v2 at [5, 0, 0, 0]. Its RAM is block 1
 //!     there and the second `AY38` is at [5, 1, 0, 0] (ADR-0050 §3).
 //!     It can coexist with Intellivoice and JLP.
+//! 14. **Open firmware.** [`Firmware::open`] fills the Executive and graphics
+//!     ROM sockets with this project's own images ([`open_firmware`]) for
+//!     homebrew that does not call the Executive. The board treats them like
+//!     any other image, and a state is bound to them by hash (ADR-0050 §3).
 //!
 //! ## Provenance
 //!
@@ -118,6 +122,8 @@ mod voice;
 #[cfg(test)]
 mod debug_tests;
 #[cfg(test)]
+mod open_firmware_tests;
+#[cfg(test)]
 mod tests;
 
 pub use board::{Board, Firmware, FirmwareImage, LEFT, RIGHT, Units};
@@ -140,6 +146,7 @@ pub use top_intv::{
     },
     jlp,
     memory::{SCRATCH_SIZE, SYSTEM_SIZE},
+    open_firmware,
     profile::{
         BoardProfile, FIRMWARE, FirmwareIdentity, FirmwareRole, LaunchError, Model, VideoStandard,
     },

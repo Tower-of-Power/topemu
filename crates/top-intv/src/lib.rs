@@ -112,6 +112,7 @@ pub mod controller;
 pub mod ecs;
 pub mod jlp;
 pub mod memory;
+pub mod open_firmware;
 pub mod profile;
 pub mod psg;
 pub mod voice;
@@ -119,5 +120,7 @@ pub mod voice;
 /// Launch identity tag of the family (ADR-0050 §3).
 pub const MACHINE_TAG: [u8; 4] = *b"INTV";
 
+#[cfg(test)]
+mod open_firmware_tests;
 #[cfg(test)]
 mod tests;
