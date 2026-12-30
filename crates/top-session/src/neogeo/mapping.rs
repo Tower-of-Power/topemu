@@ -278,6 +278,10 @@ impl Shadow {
         })
     }
 
+    pub(crate) fn instruction(&self, master: usize) -> Option<(u64, Pc)> {
+        self.cpus.get(master)?.start.map(|s| (s.at, s.origin))
+    }
+
     pub(crate) fn pc(&self, master: usize) -> Option<Pc> {
         self.cpus.get(master)?.start.map(|s| s.origin)
     }

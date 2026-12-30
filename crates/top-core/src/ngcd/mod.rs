@@ -544,6 +544,7 @@ impl NgcdMachine {
         let mut sound_write = false;
         if sound_reset {
             self.reset_sound(exec, at);
+            exec.sound_reset(at, self.controls.sound.nmi_enabled());
         } else {
             sound_write = self
                 .effect(exec, SOUND, at)

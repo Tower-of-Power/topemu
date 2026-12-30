@@ -592,6 +592,10 @@ pub trait Bus<T = Time> {
         self.interrupt_at(Some(at));
     }
 
+    /// The Z80 entered the NMI path for the edge sampled at `sample`.
+    /// Separate from maskable interrupt acceptance and reset bookkeeping.
+    fn z80_nmi_accepted(&mut self, _sample: u64, _edge: u64) {}
+
     /// The master committed a micro-operation at this edge. Subsequent
     /// probes at the same edge must include the commit in their stop cut.
     fn committed(&mut self, _at: u64) {}
@@ -1380,6 +1384,14 @@ pub enum NeoBusEvent {
     },
     /// The 68000 wrote the sound command latch. `nmi` is whether that raised a Z80 NMI.
     CommandPost { value: u8, nmi: bool, at: u64 },
+    /// The sound link raised an edge, including a late cartridge gate enable.
+    NmiRaised { edge: u64, at: u64 },
+    /// The Z80 accepted this NMI edge at an instruction boundary.
+    NmiAccepted { edge: u64, sample: u64, at: u64 },
+    /// An output strobe discarded the command without consuming it.
+    CommandClear { port: u8, at: u64 },
+    /// A slot switch or CD sound reset strobe restarted the sound CPU.
+    SoundReset { enabled: bool, at: u64 },
     /// The Z80 read the sound command latch.
     CommandRead { value: u8, at: u64 },
     /// The Z80 wrote the reply latch.
@@ -1473,6 +1485,10 @@ impl NeoBusEvent {
             | Self::Ipl { at, .. }
             | Self::IrqAccept { at, .. }
             | Self::CommandPost { at, .. }
+            | Self::NmiRaised { at, .. }
+            | Self::NmiAccepted { at, .. }
+            | Self::SoundReset { at, .. }
+            | Self::CommandClear { at, .. }
             | Self::CommandRead { at, .. }
             | Self::ReplyPost { at, .. }
             | Self::ReplyRead { at, .. }
@@ -1496,7 +1512,11 @@ impl NeoBusEvent {
     pub const fn feeds_bus(&self) -> bool {
         !matches!(
             self,
-            Self::LspcWrite { .. }
+            Self::NmiRaised { .. }
+                | Self::NmiAccepted { .. }
+                | Self::SoundReset { .. }
+                | Self::CommandClear { .. }
+                | Self::LspcWrite { .. }
                 | Self::PaletteWrite { .. }
                 | Self::YmWrite { .. }
                 | Self::Dma { .. }
@@ -1512,7 +1532,11 @@ impl NeoBusEvent {
     pub const fn feeds_events(&self) -> bool {
         !matches!(
             self,
-            Self::Wait { .. }
+            Self::NmiRaised { .. }
+                | Self::NmiAccepted { .. }
+                | Self::SoundReset { .. }
+                | Self::CommandClear { .. }
+                | Self::Wait { .. }
                 | Self::SoundBus { .. }
                 | Self::NmiGate { .. }
                 | Self::WatchdogKick { .. }
@@ -1682,6 +1706,10 @@ pub trait Observer {
         false
     }
     fn neo_bus(&mut self, _event: NeoBusEvent) {}
+    /// Also observe command edge IDs and acceptance by the Z80.
+    fn wants_neo_sound(&self) -> bool {
+        false
+    }
     /// AES/MVS instruction sample, immediately before the corresponding
     /// probe. Only conditional rules need to materialize the peer and mapper.
     fn neo_pc_registers(

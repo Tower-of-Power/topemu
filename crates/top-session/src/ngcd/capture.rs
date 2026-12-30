@@ -293,6 +293,7 @@ pub(crate) struct Capture {
     ordinal: u64,
     provenance: bool,
     analysis: bool,
+    sound: bool,
     access: Option<Arc<()>>,
     stopped: Option<Box<NgcdOverlays>>,
     journal: Option<Box<Journal>>,
@@ -306,6 +307,7 @@ impl Capture {
             slot: ProvenanceSlot::new(view, cut).expect("validated dictionary"),
             journal: None,
             analysis: false,
+            sound: false,
             ordinal: 0,
             provenance: false,
             access: None,
@@ -321,6 +323,7 @@ impl Capture {
         self.slot.set_config(None).expect("disable capture");
         self.journal = None;
         self.analysis = false;
+        self.sound = false;
         self.provenance = false;
         self.access = None;
         self.stopped = None;
@@ -338,6 +341,33 @@ impl Capture {
         Ok(())
     }
 
+    // Sound, trace and transfer provenance share one generation namespace.
+    pub(crate) fn start_sound(&mut self, cut: Time) -> Result<(), DebugError> {
+        if !self.enabled() {
+            self.slot.advance_disabled_cut(cut);
+            self.slot.set_config(Some(ProvenanceConfig::default()))?;
+            self.attach()?;
+        }
+        self.sound = true;
+        Ok(())
+    }
+
+    pub(crate) fn stop_sound(&mut self) {
+        if self.sound && !self.analysis && !self.provenance {
+            self.disable();
+        }
+        self.sound = false;
+    }
+
+    pub(crate) fn shadow(&self) -> Option<&mapping::Shadow> {
+        Some(&self.journal.as_ref()?.decoder)
+    }
+
+    pub(crate) fn mapping(&self, cpu: usize, edge: u64) -> Option<InstructionMapping> {
+        let journal = self.journal.as_ref()?;
+        journal.images.mapping(&journal.stage, cpu, edge)
+    }
+
     pub(super) fn analysis(
         &mut self,
         cut: Time,
@@ -352,7 +382,7 @@ impl Capture {
         } else if restart {
             self.slot.discontinuity(cut)?;
             self.attach()?;
-        } else if !enabled && !self.provenance && self.enabled() {
+        } else if !enabled && !self.provenance && !self.sound && self.enabled() {
             // Keep the last immutable selection available after cdl.stop.
             self.stopped = Some(Box::new(self.overlays()?));
             self.journal = None;
@@ -673,7 +703,7 @@ impl TransferProvenance for Capture {
     }
 
     fn set_config(&mut self, config: Option<ProvenanceConfig>) -> Result<(), DebugError> {
-        if config.is_none() && !self.analysis {
+        if config.is_none() && !self.analysis && !self.sound {
             self.disable();
             return Ok(());
         }
