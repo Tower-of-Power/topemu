@@ -88,6 +88,7 @@ pub(crate) mod snes_stack;
 pub(crate) mod snes_symbols;
 mod snes_tools;
 pub(crate) mod source;
+pub(crate) mod svp;
 pub(crate) mod tdo_audio;
 pub(crate) mod tdo_portfolio;
 pub(crate) mod tdo_system;
@@ -109,6 +110,7 @@ use top_host_api::{
     RegisterChange, RegisterFlag, Rule, RuleId, RuleSelector, SourceId, StepUnit, StopDetail,
     StopReason, Time,
 };
+use top_host_api::{MD_SSP1601, MdProbeExt};
 use top_probe::rules::{Admission, ConditionalRules as Book, RuleObserver, Subscription};
 use top_probe::{
     MdDebugReason, MdRules, Mux,
@@ -797,7 +799,7 @@ impl DebugState {
                                     (
                                         journal.as_deref_mut(),
                                         self.trace.as_mut(),
-                                        (self.cdl.as_mut(), profile),
+                                        (self.cdl.as_mut(), profile, None),
                                         self.dma_fifo.as_mut(),
                                     ),
                                     system,
@@ -830,7 +832,13 @@ impl DebugState {
             let cdl = self.cdl.as_mut();
             let dma_fifo = self.dma_fifo.as_mut();
             let journal = journal.as_deref_mut();
-            let plain_mux = !self.access.armed()
+            let svp = svp::Rules {
+                rules: &self.rules,
+                step: self.step,
+            };
+            let svp = (system.debug_svp().is_some() && svp.armed()).then_some(svp);
+            let plain_mux = svp.is_none()
+                && !self.access.armed()
                 && self.writes.is_empty()
                 && self.writers.is_none()
                 && journal.is_none()
@@ -857,7 +865,7 @@ impl DebugState {
                     (
                         book,
                         collectors,
-                        (journal, console, trace, (cdl, profile), dma_fifo),
+                        (journal, console, trace, (cdl, profile, svp), dma_fifo),
                     ),
                     system,
                     target,
@@ -903,6 +911,13 @@ impl DebugState {
                 _ => unreachable!("MD event reason"),
             };
             return Some(event_stop(&hit, detail));
+        }
+        if hit.source == top_core::SourceId::Master(top_core::SSP1601_MASTER) {
+            if self.step.is_some_and(|(id, _)| id == hit.rule_id) {
+                self.cancel_step();
+            }
+            let view = svp_view(system.cut(), system.debug_svp()).expect("SVP probe");
+            return Some(svp::stop(&hit, &view));
         }
         let (source, cpu, master) = match hit.source {
             top_core::SourceId::Master(0) => (M68K, Cpu::M68k, MasterSlot::M68000),
@@ -1226,7 +1241,7 @@ fn run_unarmed_dma_fifo(
 
 fn run_unarmed_cdl(
     exec: &mut Inspect<access_observer::SharedObserver<'_>>,
-    (cdl, profile): CpuCollectors<'_>,
+    (cdl, profile, _): CpuCollectors<'_>,
     system: &mut System<Md>,
     target: Time,
     (recovery, output): (&mut Slot<MdMachine>, &mut top_core::MdOutput),
@@ -1285,7 +1300,11 @@ fn with_device_collectors<R>(
 }
 
 type ProfileCapture<'a> = Option<(&'a mut profiler::Log, &'a Symbols)>;
-type CpuCollectors<'a> = (Option<&'a mut cdl::CdlLog>, ProfileCapture<'a>);
+type CpuCollectors<'a> = (
+    Option<&'a mut cdl::CdlLog>,
+    ProfileCapture<'a>,
+    Option<svp::Rules<'a>>,
+);
 
 // Wrap the scheduler-facing observer so profiling sees instruction starts even
 // when another collector (such as CaptureJournal) consumes its own copy.
@@ -1698,7 +1717,7 @@ fn run_dma_fifo_armed(
 
 fn run_cdl_armed(
     exec: &mut Inspect<access_observer::SharedObserver<'_>>,
-    (cdl, profile): CpuCollectors<'_>,
+    (cdl, profile, svp): CpuCollectors<'_>,
     system: &mut System<Md>,
     target: Time,
     (recovery, ceiling): (&mut Slot<MdMachine>, &mut Slot<MdMachine>),
@@ -1713,6 +1732,12 @@ fn run_cdl_armed(
     });
     let run = |exec: &mut Inspect<access_observer::SharedObserver<'_>>| {
         with_profiler(exec, profile, |exec| {
+            if let Some(rules) = svp {
+                return exec.with_observer(
+                    |base| access_observer::SharedObserver::with_svp(base, rules),
+                    |exec| system.run_stoppable(exec, target, recovery, ceiling, video, audio),
+                );
+            }
             system.run_stoppable(exec, target, recovery, ceiling, video, audio)
         })
     };
@@ -2091,6 +2116,11 @@ impl DebugSession {
             return Err(DebugError::UnknownRule);
         }
         let id = match rule.selector {
+            _ if rule.source == MD_SSP1601.source => {
+                self.system.debug_svp().ok_or(DebugError::Unsupported)?;
+                svp::validate(&rule)?;
+                state.allocate()?
+            }
             RuleSelector::Instruction { pc } => {
                 let master = slot(rule.source)?;
                 let max_pc = if master == MasterSlot::M68000 {
@@ -2441,7 +2471,7 @@ impl Probe for DebugSession {
     }
 
     fn cpus(&self) -> &[DebugCpu] {
-        &[
+        const CPUS: [DebugCpu; 3] = [
             DebugCpu {
                 source: M68K,
                 name: "68000",
@@ -2456,7 +2486,13 @@ impl Probe for DebugSession {
                 space: Z80_SPACE,
                 ram_start: 0,
             },
-        ]
+            MD_SSP1601,
+        ];
+        if self.admit_debug().is_ok() && self.system.debug_svp().is_some() {
+            &CPUS
+        } else {
+            &CPUS[..2]
+        }
     }
     fn break_at_label(&mut self, name: &str) -> Result<RuleId, DebugError> {
         Self::break_at_label(self, name)
@@ -2471,6 +2507,9 @@ impl Probe for DebugSession {
     }
     fn location(&self, master: SourceId) -> Result<Location, DebugError> {
         self.admit_debug()?;
+        if master == MD_SSP1601.source {
+            return Ok(svp::location(&self.md_svp()?));
+        }
         let source = slot(master)?;
         let pc = self
             .system
@@ -2490,6 +2529,9 @@ impl Probe for DebugSession {
         rows: usize,
     ) -> Result<Vec<ListingLine>, DebugError> {
         self.admit_debug()?;
+        if master == MD_SSP1601.source {
+            return svp::listing(&self.md_svp()?, pc, rows);
+        }
         let source = slot(master)?;
         let (cpu, mask) = if master == M68K {
             (Cpu::M68k, 0x00ff_ffff)
@@ -2669,6 +2711,10 @@ impl Probe for DebugSession {
         self.admit_debug()?;
         let cut = self.cut();
         let master = match unit {
+            svp::STEP => {
+                self.md_svp()?;
+                None
+            }
             StepUnit::Instruction { master } => Some(slot(master)?),
             StepUnit::Field => None,
             StepUnit::Line
@@ -2751,6 +2797,7 @@ impl Probe for DebugSession {
     fn registers(&self, master: SourceId) -> Result<Vec<Register>, DebugError> {
         self.admit_debug()?;
         match master {
+            _ if master == MD_SSP1601.source => Ok(svp::registers(&self.md_svp()?)),
             M68K => Ok(m68k_registers(
                 self.system.main_registers(),
                 self.system

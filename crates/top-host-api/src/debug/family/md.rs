@@ -96,6 +96,16 @@ pub struct MdSh2Trace<'a> {
     pub dropped: u64,
 }
 
+/// Word-addressed program counter. Advertised only with an attached SVP.
+/// The program view is read-only. Physical bytes are available via `md_svp`.
+pub const MD_SSP1601: crate::DebugCpu = crate::DebugCpu {
+    source: SourceId(7),
+    name: "SSP1601",
+    address_digits: 4,
+    space: crate::AddressSpace(13),
+    ram_start: 0,
+};
+
 /// Raw SSP1601 latches at a cut, including an instruction in flight.
 /// ST is the stored value. Reading the snapshot never acknowledges a port.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

@@ -103,6 +103,7 @@ fn z80_pulse_release_and_acknowledged_ipl_fall_share_the_dot() {
             receivers: &super::super::chips::RECEIVERS,
             own_master: Some(2),
             exact: false,
+            svp: None,
             foreign: 0,
             invalid_access: None,
             updated: 0,

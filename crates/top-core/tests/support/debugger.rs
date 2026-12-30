@@ -41,6 +41,8 @@ struct Counts {
     seen: Vec<(ProbeEvent, bool)>,
     breaks: bool,
     step: bool,
+    svp: Option<u32>,
+    svp_step: bool,
     bus_events: usize,
     input_events: usize,
 }
@@ -71,8 +73,38 @@ impl Observer for Counts {
     }
     fn apply(&mut self, _: u16, _: &Apply) {}
 
+    fn wants_svp_probes(&self) -> bool {
+        self.svp.is_some() || self.svp_step
+    }
+
     fn probe(&mut self, probe: &ProbeEvent, resumed: bool) -> Flow<Self::Reason> {
         self.seen.push((*probe, resumed));
+        if matches!(*probe, Insn { master: crate::SSP1601_MASTER, pc, .. } if Some(pc) == self.svp)
+        {
+            return Flow::Stop(
+                [9, 2, 9]
+                    .into_iter()
+                    .map(|rule_id| RuleMatch {
+                        rule_id,
+                        reason: (),
+                    })
+                    .collect(),
+            );
+        }
+        if self.svp_step
+            && matches!(
+                probe,
+                ProbeEvent::InsnEnd {
+                    master: crate::SSP1601_MASTER,
+                    ..
+                }
+            )
+        {
+            return Flow::Stop(alloc::vec![RuleMatch {
+                rule_id: 8,
+                reason: ()
+            }]);
+        }
         if self.step && matches!(probe, ProbeEvent::InsnEnd { master: 0, .. }) {
             Flow::Stop(alloc::vec![RuleMatch {
                 rule_id: 1,
@@ -1122,4 +1154,214 @@ fn transplant(into: &mut [u8], from: &[u8], tag: [u8; 4]) {
     let (to, src) = (find(into), find(from));
     assert_eq!(to.len(), src.len());
     into[to].copy_from_slice(&from[src]);
+}
+
+// Same host program as machine(). RESET at 7, then one IROM NOP per
+// seven ticks from 14 until the two-word LDI at the 68000's FIRST.
+fn svp_tie_machine() -> System<Md> {
+    let mut rom = alloc::vec![0; 0x800];
+    rom[..8].copy_from_slice(&[0, 0xff, 0xff, 0xf0, 0, 0, 1, 0]);
+    rom[0x100..0x108].copy_from_slice(&[0x08, 0, 0, 8, 0x70, 1, 0x60, 0xf8]);
+    rom[0x1c8..0x1ca].copy_from_slice(b"SV");
+    let mut irom = [0; 2048];
+    irom[0x7f8..0x7fa].copy_from_slice(&0xfc00_u16.to_be_bytes());
+    irom[0x128..0x130].copy_from_slice(&[0x08, 0x10, 0xbe, 0xef, 0x4c, 0x00, 0xfc, 0x94]);
+    System::load_image(
+        Board::EARLY_NTSC,
+        &rom,
+        crate::cartridge::Format::Raw,
+        Box::new([]),
+        &irom,
+        crate::MdOptions::default(),
+        NonZeroU64::MIN,
+    )
+    .unwrap()
+}
+
+// Normalize span and batch boundaries across independently retained prefixes.
+#[derive(Default, Debug, Eq, PartialEq)]
+struct Pixels(Vec<(crate::av::Span, crate::av::PixelCode)>);
+
+impl crate::av::FrameSink for Pixels {
+    fn span(&mut self, mut span: crate::av::Span, codes: &[crate::av::PixelCode]) {
+        for &code in codes {
+            self.0.push((span, code));
+            span.start += span.period;
+        }
+    }
+}
+
+#[derive(Default, Debug, Eq, PartialEq)]
+struct Samples(Vec<(u64, [i16; 2])>);
+
+impl crate::av::AudioSink for Samples {
+    fn push(&mut self, batch: crate::av::PcmBatch<'_>) {
+        assert_eq!(batch.rate, 48_000);
+        self.0
+            .extend((batch.first..).zip(batch.frames.iter().copied()));
+    }
+}
+
+#[derive(Default, Debug, Eq, PartialEq)]
+struct SvpOutput(Pixels, Samples);
+
+impl SvpOutput {
+    fn run(&mut self, md: &mut System<Md>, exec: &mut Inspect<Counts>, at: u64) -> RunOutcome<()> {
+        md.run_stoppable(
+            exec,
+            Time::md(at),
+            &mut md.slot(),
+            &mut md.slot(),
+            &mut self.0,
+            &mut self.1,
+        )
+    }
+
+    fn play(&mut self, md: &mut System<Md>, cut: Time) {
+        assert_eq!(
+            md.run_with_sinks(&mut Play, cut, &mut md.slot(), &mut self.0, &mut self.1),
+            RunOutcome::Reached(cut)
+        );
+    }
+
+    fn assert_same_as_play(&self, md: &mut System<Md>) {
+        fn image(md: &System<Md>) -> Vec<u8> {
+            let mut bytes = alloc::vec![0; md.positional_len()];
+            md.encode(&mut bytes, &mut md.state_scratch()).unwrap();
+            bytes
+        }
+        let mut plain = svp_tie_machine();
+        let cut = md.cut();
+        let mut output = Self::default();
+        output.play(&mut plain, cut);
+        assert_eq!(self, &output, "output prefix at {cut:?}");
+        assert_eq!(hash(md), hash(&mut plain), "at {cut:?}");
+        assert!(image(md) == image(&plain), "MD and SVP bytes at {cut:?}");
+    }
+}
+
+#[test]
+fn svp_mid_batch_replay_and_resume_match_play_at_every_cut() {
+    use crate::md::chips::SVP_BATCH;
+    let mut plain = svp_tie_machine();
+    SVP_BATCH.set(None);
+    let end = Time::md(10_001);
+    assert_eq!(
+        plain.run_until(&mut Play, end, &mut plain.slot()),
+        RunOutcome::Reached(end)
+    );
+    let (first, before) = SVP_BATCH
+        .get()
+        .expect("Play batched three or more DSP clocks");
+    let at = first + 7;
+    assert!((14..FIRST).contains(&at) && at + 7 < before);
+    let pc = 0xfc00 + u32::try_from((at - 14) / 7).unwrap();
+    let mut md = svp_tie_machine();
+    let mut exec = Inspect::trace(
+        Counts {
+            svp: Some(pc),
+            ..Counts::default()
+        },
+        TableKind::Fast,
+    );
+    exec.stopping = true;
+    let mut output = SvpOutput::default();
+    let RunOutcome::Stopped { cut, stops } = output.run(&mut md, &mut exec, end.edge) else {
+        panic!()
+    };
+    assert_eq!(cut, Time::md(at));
+    assert_eq!(exec.obs.rewinds, 2, "replay and disposable equality");
+    assert_eq!(stops.iter().map(|s| s.rule_id).collect::<Vec<_>>(), [2, 9]);
+    assert!(
+        stops
+            .iter()
+            .all(|s| s.pending && s.at == cut && s.occurrence == 0)
+    );
+    assert!(
+        !exec
+            .obs
+            .seen
+            .iter()
+            .any(|(e, _)| matches!(e, Insn { at: t, .. } if *t == at))
+    );
+    output.assert_same_as_play(&mut md);
+    exec.resume.replace(&stops);
+    exec.obs.svp_step = true;
+    for tick in (at..before + 7).step_by(7) {
+        let RunOutcome::Stopped { cut, stops } = output.run(&mut md, &mut exec, end.edge) else {
+            panic!()
+        };
+        assert_eq!(stops.len(), 1);
+        assert_eq!(stops[0].rule_id, 8);
+        assert!(!stops[0].pending);
+        assert_eq!(cut.edge, tick + 1);
+        assert_eq!(stops[0].at.edge, tick);
+        output.assert_same_as_play(&mut md);
+    }
+    assert_eq!(
+        exec.obs
+            .seen
+            .iter()
+            .filter(|(e, _)| {
+                matches!(e, Insn { master: crate::SSP1601_MASTER, at: t, .. } if *t == at)
+            })
+            .count(),
+        1
+    );
+    exec.obs.svp_step = false;
+    exec.obs.svp = None;
+    assert!(md.cut().edge > before);
+    output.play(&mut md, end);
+    assert!(!output.0.0.is_empty() && !output.1.0.is_empty());
+    output.assert_same_as_play(&mut md);
+}
+
+#[test]
+fn svp_least_cut_ties_with_68000_and_steps_over_extension() {
+    for horizon in [FIRST, FIRST + 100] {
+        let mut md = svp_tie_machine();
+        let mut exec = Inspect::trace(
+            Counts {
+                breaks: true,
+                svp: Some(0xfc94),
+                ..Counts::default()
+            },
+            TableKind::Fast,
+        );
+        exec.stopping = true;
+        let mut output = SvpOutput::default();
+        let RunOutcome::Stopped { cut, stops } = output.run(&mut md, &mut exec, horizon) else {
+            panic!()
+        };
+        assert_eq!(cut, Time::md(FIRST));
+        assert_eq!(
+            stops.iter().map(|s| s.rule_id).collect::<Vec<_>>(),
+            [3, 7, 2, 9]
+        );
+        assert!(stops.iter().all(|s| s.pending && s.at == cut));
+        assert_eq!(md.debug_svp().unwrap().registers.x, 0);
+        output.assert_same_as_play(&mut md);
+        exec.resume.replace(&stops);
+        exec.obs.svp_step = true;
+        assert_eq!(
+            output.run(&mut md, &mut exec, FIRST + 4),
+            RunOutcome::Reached(Time::md(FIRST + 4))
+        );
+        assert_eq!(md.debug_svp().unwrap().pipeline, "extension");
+        output.assert_same_as_play(&mut md);
+        let RunOutcome::Stopped { cut, stops } = output.run(&mut md, &mut exec, FIRST + 100) else {
+            panic!()
+        };
+        assert_eq!(cut, Time::md(FIRST + 8));
+        assert_eq!(stops[0].at, Time::md(FIRST + 7));
+        assert_eq!(md.debug_svp().unwrap().registers.x, 0xbeef);
+        output.assert_same_as_play(&mut md);
+        exec.obs.svp_step = false;
+        let RunOutcome::Stopped { cut, stops } = output.run(&mut md, &mut exec, FIRST + 100) else {
+            panic!()
+        };
+        assert_eq!(cut, Time::md(FIRST + 28));
+        assert_eq!(stops.iter().map(|s| s.rule_id).collect::<Vec<_>>(), [2, 9]);
+        output.assert_same_as_play(&mut md);
+    }
 }
