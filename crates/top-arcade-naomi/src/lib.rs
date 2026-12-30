@@ -172,6 +172,7 @@ extern crate alloc;
 
 pub mod cabinets;
 pub mod cart;
+pub mod dimm;
 pub mod io;
 pub mod jvs;
 pub mod memory;
