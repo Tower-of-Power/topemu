@@ -891,11 +891,16 @@ Sources: `crates/top-madam/src/cel.rs`, `crates/top-machine-tdo/src/machine/play
 `crates/top-tom/src/blitter/{schedule,play}.rs`, `crates/top-tom/src/op/play.rs`,
 `crates/top-core/src/jag/play/`; ADR-0035; the notes of #422, #710, #2148 and #2344.
 
-### 7.3 State on 2026-12-25
+### 7.3 State on 2026-12-30
 
-**Done and on main:** steps 1 to 6. The Dreamcast session takes an executor
-(#4302). No launch file passes the pool yet, so no player's machine draws on
-helpers today.
+**Done and on main:** steps 1 to 6, and step 8 (#4553). The launch files of the
+Dreamcast and the Nintendo 64 pass the pool, so these two draw on helpers.
+
+The second test of §3.5 is `late_threads_give_every_field_of_a_run_in_place` in
+`crates/top-runtime/src/render_pool/tests/parity.rs`. A Dreamcast draws a moving
+scene on the real pool with late jobs, also in reverse order. Its pictures,
+digests and state hashes are those of `Serial` after every field. This completes
+the shared contract of #3134. Steps 7 and 9 stay with their families.
 
 **Waiting:**
 
@@ -903,7 +908,6 @@ helpers today.
 | --- | --- |
 | 5z | the Zeebo to resume |
 | 7 | the PlayStation to resume, paused on 2026-12-25. Then **after** the branch `fix/psx-drawing-time` has merged, not beside it. It changes how long drawing takes, which Q1 builds on. It is not reviewed, its tests were never run, and it owes a row in `schemas/psx.lock` |
-| 8 | the Nintendo 64 to run a game. The merge condition of the step table stays |
 | 9 | the Saturn to resume |
 | 10 | a family with jobs that is in use, to give the tool two software engines |
 | 11, and the sizes owed in §7.1 | the Dreamcast to resume, paused on 2026-12-25 |
