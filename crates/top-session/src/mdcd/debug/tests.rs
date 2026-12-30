@@ -489,6 +489,7 @@ fn mega_cd_extensions_share_one_sound_ram_and_respect_integrity() {
 }
 
 mod coverage {
+    mod word;
     use super::*;
     use crate::debug::md_evidence::{
         BACKUP, BIOS, BRAM, MAIN, PCM, PRG, PROGRAM, SOUND, SUB, WORK, ZRAM,
@@ -645,8 +646,8 @@ mod coverage {
             Err(DebugError::InvalidTarget)
         );
         let capture = view(&machine);
-        assert_eq!(capture.producers().len(), 3);
-        assert_eq!(capture.stores().len(), 7);
+        assert_eq!(capture.producers().len(), 5);
+        assert_eq!(capture.stores().len(), 8);
         assert!(!capture.stores().iter().any(|store| store.id == PROGRAM));
         for row in capture.records() {
             if let EvidenceKind::Instruction { fetch: Some(fetch) } = row.kind {

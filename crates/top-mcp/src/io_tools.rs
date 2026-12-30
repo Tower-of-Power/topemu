@@ -214,7 +214,7 @@ fn open(server: &mut Server, args: &Args, keep_default: bool) -> Result<Output> 
         states: BTreeMap::new(),
         evidence: crate::evidence::Cache::default(),
         coverage: Coverage::default(),
-        symbols: top_probe::symbols::QualifiedSymbols::default(),
+        symbols: std::sync::Arc::default(),
         window: None,
         audio: AudioBuffer::default(),
         time_remainder_frames: FrameRemainder::Zero,

@@ -2319,12 +2319,7 @@ impl CdPlayView<'_> {
                         sampled: 0,
                         status: top_bus::CycleStatus::Ok,
                     };
-                    if events.combined() && storage == crate::Storage::CdWordRam {
-                        let [hi, lo] = data.to_be_bytes();
-                        events.word_write(&effect, [(address, hi), (address + 1, lo)]);
-                    } else {
-                        events.apply(storage, &effect);
-                    }
+                    events.cdc_apply(self.c.gate.word, storage, &effect);
                 }
             }
         }

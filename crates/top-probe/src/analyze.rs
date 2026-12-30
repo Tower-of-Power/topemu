@@ -26,6 +26,7 @@
 //!   banks; unresolved targets emit explicit losses.
 
 mod m68k;
+pub mod md_compression;
 mod recovery;
 mod z80;
 
@@ -440,6 +441,8 @@ impl MappingWindow {
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
 pub enum ObservedClaimKind {
     Opcode,
+    /// Execution is known, but its mapping cannot seed linear decoding.
+    PhysicalOpcode,
     Operand,
     DataRead,
     DataWrite,
@@ -1050,8 +1053,50 @@ fn hex_bytes(bytes: &[u8]) -> String {
 
 /// Run one deterministic, bounded worklist analysis pass on frozen inputs.
 #[must_use]
+pub fn analyze(input: &AnalysisInput<'_>) -> AnalysisResult {
+    analyze_with_extents(input, &ObservedExtents::new())
+}
+
+/// Frozen fragments keyed by store and installation, with their physical base.
+/// Only observed evidence can use these bytes. Static decoding still requires
+/// a full image and a validated mapping window.
+pub type ObservedExtents<'a> = BTreeMap<(StoreId, u64), (u64, &'a [u8])>;
+
+fn observed_bytes_at<'a>(
+    ctx: &Context<'a>,
+    pieces: &ObservedExtents<'a>,
+    store: StoreId,
+    generation: u64,
+) -> Option<(u64, &'a [u8])> {
+    let key = (store, generation);
+    if let Some(&image) = ctx.images.get(&key) {
+        return Some((0, &image.bytes));
+    }
+    let &(base, bytes) = pieces.get(&key)?;
+    let end = base.checked_add(bytes.len() as u64)?;
+    (end <= ctx.stores.get(&store)?.byte_len).then_some((base, bytes))
+}
+
+fn observed_byte(
+    ctx: &Context<'_>,
+    pieces: &ObservedExtents<'_>,
+    store: StoreId,
+    generation: u64,
+    offset: u64,
+) -> Option<u8> {
+    let (base, bytes) = observed_bytes_at(ctx, pieces, store, generation)?;
+    bytes
+        .get(usize::try_from(offset.checked_sub(base)?).ok()?)
+        .copied()
+}
+
+/// Analyze complete images and preserve observed regions and links in sparse installations.
+#[must_use]
 #[allow(clippy::too_many_lines)]
-pub fn analyze<'a>(input: &AnalysisInput<'a>) -> AnalysisResult {
+pub fn analyze_with_extents<'a>(
+    input: &AnalysisInput<'a>,
+    pieces: &ObservedExtents<'_>,
+) -> AnalysisResult {
     let mut ctx = Context::new(input);
 
     // 1. Collect observed byte claims (immutable, never overwritten/downgraded).
@@ -1071,14 +1116,15 @@ pub fn analyze<'a>(input: &AnalysisInput<'a>) -> AnalysisResult {
             ctx.add_loss(LossReason::Unmapped, LossUnit::Region, 1);
             continue;
         }
-        let Some(image) = ctx.images.get(&(claim.store, claim.generation)) else {
+        let Some((base, bytes)) = observed_bytes_at(&ctx, pieces, claim.store, claim.generation)
+        else {
             if missing_images.insert((claim.store, claim.generation)) {
                 ctx.add_loss(LossReason::Unavailable, LossUnit::Image, 1);
             }
             ctx.add_loss(LossReason::Unavailable, LossUnit::Region, 1);
             continue;
         };
-        if claim.start >= claim.end || claim.end > image.bytes.len() as u64 {
+        if claim.start < base || claim.start >= claim.end || claim.end - base > bytes.len() as u64 {
             ctx.add_loss(LossReason::Unmapped, LossUnit::Region, 1);
             continue;
         }
@@ -1121,6 +1167,19 @@ pub fn analyze<'a>(input: &AnalysisInput<'a>) -> AnalysisResult {
                         });
                     }
                 }
+                ObservedClaimKind::PhysicalOpcode => {
+                    // A window from another observation of this image could
+                    // fetch different operands. Keep the raw code claim only.
+                    if !entry.opcode
+                        && offset == claim.start
+                        && input.seed_filter.is_none_or(|f| {
+                            f.matches_point(key.producer, key.store, key.generation, offset)
+                        })
+                    {
+                        ctx.add_loss(LossReason::Unsupported, LossUnit::Region, 1);
+                    }
+                    entry.opcode = true;
+                }
                 ObservedClaimKind::Operand => entry.operand = true,
                 ObservedClaimKind::DataRead => entry.data.read = true,
                 ObservedClaimKind::DataWrite => entry.data.write = true,
@@ -1139,15 +1198,23 @@ pub fn analyze<'a>(input: &AnalysisInput<'a>) -> AnalysisResult {
         let dest_plane = dest.scope().plane();
 
         let valid_origin = ctx.planes.contains(&origin_plane)
-            && ctx
-                .images
-                .get(&(origin_plane.store, t.origin_generation))
-                .is_some_and(|img| origin.physical_offset() < img.bytes.len() as u64);
+            && observed_byte(
+                &ctx,
+                pieces,
+                origin_plane.store,
+                t.origin_generation,
+                origin.physical_offset(),
+            )
+            .is_some();
         let valid_dest = ctx.planes.contains(&dest_plane)
-            && ctx
-                .images
-                .get(&(dest_plane.store, t.destination_generation))
-                .is_some_and(|img| dest.physical_offset() < img.bytes.len() as u64);
+            && observed_byte(
+                &ctx,
+                pieces,
+                dest_plane.store,
+                t.destination_generation,
+                dest.physical_offset(),
+            )
+            .is_some();
 
         if !valid_origin || !valid_dest {
             ctx.add_loss(LossReason::Unavailable, LossUnit::Xref, 1);
@@ -1302,6 +1369,9 @@ pub fn analyze<'a>(input: &AnalysisInput<'a>) -> AnalysisResult {
     // Enqueue observed roots first (in canonical BTreeSet order), honoring any
     // optional `seed_filter` without generating spurious losses for excluded roots.
     for &point in &observed_roots {
+        if !ctx.images.contains_key(&(point.store, point.generation)) {
+            continue;
+        }
         if input.seed_filter.is_some_and(|f| {
             !f.matches_point(point.producer, point.store, point.generation, point.offset)
         }) {
@@ -1913,13 +1983,8 @@ pub fn analyze<'a>(input: &AnalysisInput<'a>) -> AnalysisResult {
     let mut raw_obs_code: Vec<(RawByteKey, u8)> = Vec::new();
     let mut raw_obs_data: Vec<(RawByteKey, u8)> = Vec::new();
     for (&rkey, roles) in &observed_bytes {
-        let Some(img_bytes) = ctx.image_bytes(rkey.store, rkey.generation) else {
-            continue;
-        };
-        let Some(idx) = usize::try_from(rkey.offset).ok() else {
-            continue;
-        };
-        let Some(&byte) = img_bytes.get(idx) else {
+        let Some(byte) = observed_byte(&ctx, pieces, rkey.store, rkey.generation, rkey.offset)
+        else {
             continue;
         };
         if (roles.opcode || roles.operand) && !observed_covered_code_bytes.contains(&rkey) {
@@ -1951,13 +2016,8 @@ pub fn analyze<'a>(input: &AnalysisInput<'a>) -> AnalysisResult {
         if observed_starts.contains(&(point, RegionKind::Code)) {
             continue;
         }
-        let Some(img_bytes) = ctx.image_bytes(point.store, point.generation) else {
-            continue;
-        };
-        let Some(idx) = usize::try_from(point.offset).ok() else {
-            continue;
-        };
-        let Some(&byte) = img_bytes.get(idx) else {
+        let Some(byte) = observed_byte(&ctx, pieces, point.store, point.generation, point.offset)
+        else {
             continue;
         };
         let label = ctx.label_at(point.store, point.generation, point.offset);

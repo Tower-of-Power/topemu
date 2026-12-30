@@ -130,6 +130,39 @@ pub mod mcd {
     pub const BRAM: StoreId = StoreId(11);
     pub const PCM: StoreId = StoreId(12);
     pub const BACKUP: StoreId = StoreId(13);
+    pub const WORD: StoreId = StoreId(14);
+
+    #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+    pub enum WordView {
+        Linear,
+        Packed,
+        Cell,
+        Dot,
+        Stamp,
+        Dma,
+    }
+
+    /// One accepted CPU byte or device lane. Both dot lanes can select
+    /// the same packed byte, with independent priority decisions.
+    #[derive(Clone, Copy, Debug)]
+    pub struct WordLane {
+        pub offset: u32,
+        pub mask: u8,
+        pub packed: u8,
+    }
+
+    /// Actual Word RAM effect. Keep the CPU request in its original space
+    /// even if the bridge supplied a different address to the gate.
+    #[derive(Clone, Copy, Debug)]
+    pub struct WordAccess {
+        pub req: super::CycleReq,
+        pub at: super::Time,
+        pub data: u32,
+        pub view: WordView,
+        pub bank: Option<u8>,
+        pub priority: u8,
+        pub lanes: [Option<WordLane>; 2],
+    }
 }
 
 /// Store keys shared by the cartridge adapter and its observer.

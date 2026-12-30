@@ -404,6 +404,18 @@ pub trait NeoGeoDebugExt: Sized {
     #[must_use]
     fn neogeo_debug_sprite_lines(&self) -> Vec<u16>;
 
+    /// Passive fetch window and the selected cartridge ROM byte, if any.
+    /// The caller walks only the program and sound ROM apertures.
+    #[must_use]
+    fn neogeo_debug_rom_window(
+        &self,
+        cpu: NeoGeoCpu,
+        address: u32,
+    ) -> (
+        top_bus::observe::FetchWindow,
+        Option<top_bus::observe::PhysicalSpan>,
+    );
+
     /// The work RAM offset behind a 68000 address, when it decodes to work RAM.
     #[must_use]
     fn neogeo_debug_work_offset(&self, address: u32) -> Option<usize>;

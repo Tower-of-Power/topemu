@@ -145,9 +145,68 @@ fn asset_json(asset: &top_host_api::MdVdpAsset) -> Value {
     }
 }
 
+fn dma_target(target: top_host_api::DmaDestSpace) -> &'static str {
+    use top_host_api::DmaDestSpace;
+    match target {
+        DmaDestSpace::Vram => "vram",
+        DmaDestSpace::Cram => "cram",
+        DmaDestSpace::Vsram => "vsram",
+    }
+}
+
+fn compression_json(row: &top_host_api::MdCompressionCandidate) -> Value {
+    let signals = row
+        .signals
+        .iter()
+        .map(|signal| json!({"name":signal.name, "pc":signal.pc}))
+        .collect::<Vec<_>>();
+    let staging = row.staging.map(|stage| {
+        json!({
+            "segment":stage.segment.to_string(),
+            "writer_seq":stage.writer_seq.to_string(), "dma_seq":stage.dma_seq.to_string(),
+            "work_ram_offset":stage.work_ram_offset.to_string(),
+            "target":dma_target(stage.target),
+        })
+    });
+    json!({
+        "entry_pc":row.entry_pc, "store":row.store.0, "offset":row.offset.to_string(),
+        "generation":row.generation.to_string(), "family":row.family,
+        "confidence":row.confidence, "signals":signals, "caveats":row.caveats,
+        "output_pc":row.output_pc, "output_target":row.output_target, "staging":staging,
+    })
+}
+
+pub(crate) fn detect_compression(server: &mut Server, _: &Args) -> Result<Output> {
+    let report = server.session()?.probe(|probe| {
+        let md = probe.md_ext().ok_or(DebugError::Unsupported)?;
+        md.md_detect_compression().map_err(|error| match error {
+            DebugError::Unsupported => ToolError::new(
+                "Requires an active native Mega Drive disasm.start capture with edges=true.",
+            ),
+            other => other.into(),
+        })
+    })?;
+    let candidates = report
+        .candidates
+        .iter()
+        .map(compression_json)
+        .collect::<Vec<_>>();
+    Ok(json!({
+        "schema":"topemu.md.compression/1", "cut":crate::provenance::cut_json(report.cut),
+        "instructions":report.instructions, "dropped":report.dropped.to_string(),
+        "edges":{
+            "evicted":report.edge_evictions.to_string(), "lost":report.edge_losses.to_string(),
+            "unavailable":report.unavailable_edges.to_string(),
+        },
+        "dma_available":report.dma_available, "truncated":report.truncated,
+        "candidates":candidates,
+    })
+    .into())
+}
+
 fn dma_row(row: &top_host_api::MdDmaRecord) -> Value {
     use crate::provenance::{cut_json, record_json};
-    use top_host_api::{DmaDestSpace, DmaKind, MdDmaLane};
+    use top_host_api::{DmaKind, MdDmaLane};
 
     let mut value = record_json(&row.transfer);
     let kind = match row.kind {
@@ -155,11 +214,7 @@ fn dma_row(row: &top_host_api::MdDmaRecord) -> Value {
         DmaKind::Fill => "fill",
         DmaKind::Copy => "copy",
     };
-    let target = match row.target {
-        DmaDestSpace::Vram => "vram",
-        DmaDestSpace::Cram => "cram",
-        DmaDestSpace::Vsram => "vsram",
-    };
+    let target = dma_target(row.target);
     let lane = match row.lane {
         MdDmaLane::High => "high",
         MdDmaLane::Low => "low",

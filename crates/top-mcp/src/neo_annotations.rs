@@ -94,12 +94,13 @@ pub(crate) fn live(
 
 pub(crate) fn json_rows(
     refs: &[(Reference, Option<String>)],
-    scope: Option<LocationScope>,
+    scope_at: impl Fn(u64) -> Option<LocationScope>,
     symbols: &QualifiedSymbols,
 ) -> Value {
     Value::Array(
         refs.iter()
             .filter_map(|(reference, flat)| {
+                let scope = scope_at(u64::from(reference.address));
                 let scoped = scope
                     .and_then(|window| window.at(u64::from(reference.address)))
                     .and_then(|at| symbols.aliases(at).first())

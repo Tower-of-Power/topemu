@@ -2305,8 +2305,22 @@ fn svp_mixed_mode1(session: &mut dyn CoreSession) {
     assert_eq!(&md.md_svp().unwrap().dram[6..10], &[0xca, 0xfe, 0x55, 0xaa]);
     let cut = probe.physical_evidence().unwrap().freeze().unwrap();
     assert_eq!(cut.view.dropped, 0);
-    assert_eq!(cut.view.producers().len(), 4);
-    assert_eq!(cut.view.producers()[3].source, Some(MD_SSP1601.source));
+    // Three CPUs, CDC DMA, the stamp ASIC and the cartridge DSP coexist.
+    let producers = cut.view.producers();
+    assert_eq!(producers.len(), 6);
+    assert_eq!(producers[5].source, Some(MD_SSP1601.source));
+    for id in [ProducerId(4), ProducerId(5)] {
+        assert!(
+            cut.view.planes().iter().any(|plane| {
+                plane.producer == id && plane.store == top_core::observe::mcd::WORD
+            })
+        );
+    }
+    // A write to the same offset in SVP DRAM cannot claim a Word RAM lane.
+    assert_eq!(
+        md.md_word_writers(crate::WORD_RAM_SPACE, 8).unwrap(),
+        [None; 2]
+    );
 }
 
 const SVP_STEP: top_host_api::StepUnit = top_host_api::StepUnit::Instruction {

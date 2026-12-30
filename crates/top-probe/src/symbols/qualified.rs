@@ -100,6 +100,14 @@ impl QualifiedSymbols {
         }
     }
 
+    /// Primary imported labels for projection into physical listings.
+    pub fn display_labels(&self) -> impl Iterator<Item = (QualifiedLocation, &QualifiedLabel)> {
+        self.labels.iter().filter_map(|(&at, labels)| {
+            let label = labels.first()?;
+            (label.kind == LabelKind::ScopedUser).then_some((at, label))
+        })
+    }
+
     /// All exact bindings in display order.
     #[must_use]
     pub fn aliases(&self, at: QualifiedLocation) -> &[QualifiedLabel] {
@@ -149,6 +157,10 @@ impl QualifiedSymbols {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum SymbolFormat {
     Map,
+    NeoMap {
+        store: crate::neogeo::SymbolStore,
+        bank: Option<u64>,
+    },
     Nm,
     Ld,
 }
@@ -174,7 +186,11 @@ struct Import {
     notes: Vec<mlb::Note>,
 }
 
-fn map_row(line: &str) -> Result<Option<gnu::Row<'_>>, &'static str> {
+fn map_row(
+    line: &str,
+    scope: LocationScope,
+    format: SymbolFormat,
+) -> Result<Option<gnu::Row<'_>>, &'static str> {
     let mut fields = line
         .split('#')
         .next()
@@ -183,7 +199,12 @@ fn map_row(line: &str) -> Result<Option<gnu::Row<'_>>, &'static str> {
     let Some(value) = fields.next() else {
         return Ok(None);
     };
-    let address = gnu::hex(value)?;
+    let address = match format {
+        SymbolFormat::NeoMap { store, bank } if value.contains(':') => store
+            .address(scope, bank, value)
+            .ok_or("invalid or unmapped Neo Geo symbol address")?,
+        _ => gnu::hex(value)?,
+    };
     let name = fields.next().ok_or("missing label")?;
     if fields.next().is_some() {
         return Err("unexpected text after label");
@@ -225,7 +246,7 @@ impl QualifiedSymbols {
                 continue;
             }
             let Some(row) = (match format {
-                SymbolFormat::Map => map_row(line),
+                SymbolFormat::Map | SymbolFormat::NeoMap { .. } => map_row(line, scope, format),
                 SymbolFormat::Nm => gnu::nm(line).map(Some),
                 SymbolFormat::Ld => linker.parse(line, &scope.logical()),
             })

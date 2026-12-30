@@ -324,6 +324,40 @@ Drive. The listing importers are the Mega Drive's as well, so the same rules abo
 flat `-Fbin` assemblies and absolute origins apply. A Neo Geo CD program runs from
 program RAM, so link it at the address the BIOS loads it to.
 
+## Banked cartridge and CD overlay names
+
+Use [scoped MCP imports](tools/mcp.md#neo-geo-symbol-windows) when a
+logical address can name several programs. Desktop sidecars keep their flat
+syntax. In a scoped text map the request supplies the CPU. Both parts of a
+qualified address are hexadecimal.
+
+| CPU and board | Map row | Meaning |
+| --- | --- | --- |
+| 68000, AES or MVS | `0:200000 First` | First byte of the switched window with selector 0 |
+| 68000, AES or MVS | `P:200000 Second` | Byte at offset $200000 of the active slot's P ROM |
+| Z80, AES or MVS | `6:8000 Driver` | Selector 6 in the $8000 window |
+| Z80, AES or MVS | `M1:18000 Driver` | Byte at offset $18000 of M1 |
+| 68000, CD | `PRG:400 Intro` | Program DRAM byte $400 of the selected installation |
+| Z80, CD | `Z80RAM:0 SoundInit` | Sound RAM byte zero of the selected installation |
+
+For a standard 3 MiB P ROM, selector 0 places offset $100000 at $200000
+and selector 1 places offset $200000 there. The debugger checks the actual
+board mapping, including protected windows and slot changes. Selectors
+apply only to $200000–$2FFFFF and the four switched Z80 windows.
+
+| Z80 select port read | Logical range | Bank size |
+| --- | --- | --- |
+| $08 | $F000–$F7FF | 2 KiB |
+| $09 | $E000–$EFFF | 4 KiB |
+| $0A | $C000–$DFFF | 8 KiB |
+| $0B | $8000–$BFFF | 16 KiB |
+
+Use the effective selector in `neogeo.banks`. The board applies its ROM
+wrap before the debugger checks physical offsets. If several windows show
+the same physical byte, select the desired window with `BANK:ADDR` or
+a full scope. A CD installation keeps its original identity after an
+overwrite. Live lookups use only bytes still active at the current cut.
+
 ## What the debugger shows
 
 | Page | Shows |

@@ -124,6 +124,55 @@ pub struct MdDmaProvenance {
     pub records: Vec<MdDmaRecord>,
 }
 
+/// One structural observation. The PC identifies the instruction to inspect.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct MdCompressionSignal {
+    pub name: &'static str,
+    pub pc: u32,
+}
+
+/// A sampled DMA source whose retained 68000 writer PC matches the output.
+/// The writer journal has no code-bank identity.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct MdCompressionStage {
+    pub segment: u64,
+    pub writer_seq: u64,
+    pub dma_seq: u64,
+    pub work_ram_offset: u64,
+    pub target: crate::DmaDestSpace,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct MdCompressionCandidate {
+    /// Start of the observed instruction run, possibly inside a routine.
+    pub entry_pc: u32,
+    pub store: crate::evidence::StoreId,
+    pub generation: u64,
+    pub offset: u64,
+    pub family: &'static str,
+    pub confidence: &'static str,
+    pub signals: Vec<MdCompressionSignal>,
+    pub output_pc: u32,
+    pub output_target: &'static str,
+    pub staging: Option<MdCompressionStage>,
+    pub caveats: Vec<&'static str>,
+}
+
+/// Passive inspection at one retained native MD cut.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct MdCompressionReport {
+    pub cut: Time,
+    pub instructions: usize,
+    /// Byte-journal loss is independent of the call edges used to split runs.
+    pub dropped: u64,
+    pub edge_evictions: u64,
+    pub edge_losses: u64,
+    pub unavailable_edges: u64,
+    pub dma_available: bool,
+    pub truncated: bool,
+    pub candidates: Vec<MdCompressionCandidate>,
+}
+
 /// Physical 32X writer and the controller state sampled for this beat.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct MdMarsWriter {
@@ -244,8 +293,37 @@ impl MdSvp<'_> {
     }
 }
 
+pub use top_bus::observe::mcd::WordView as MdWordView;
+
+/// Last accepted write to a physical Mega CD Word RAM pixel. The value
+/// is the resulting packed byte. Device addresses are physical offsets.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct MdWordWriter {
+    pub write: crate::AppliedWrite,
+    pub logical: u32,
+    pub offset: u32,
+    pub mask: u8,
+    pub view: MdWordView,
+    pub bank: Option<u8>,
+    pub priority: u8,
+}
+
 /// Debugger methods of the Mega Drive, Mega-CD and 32X.
 pub trait MdProbeExt: Probe {
+    /// Last writers of the high and low nibbles, in that order. A missing
+    /// entry predates the current contiguous observation history.
+    ///
+    /// # Errors
+    /// Unsupported on other boards, refused under integrity restrictions,
+    /// or an invalid physical Word RAM address.
+    fn md_word_writers(
+        &self,
+        _space: crate::AddressSpace,
+        _offset: u64,
+    ) -> Result<[Option<MdWordWriter>; 2], DebugError> {
+        Err(DebugError::Unsupported)
+    }
+
     /// Read cartridge 32X FIFO drains and physical writer history.
     ///
     /// # Errors
@@ -280,6 +358,14 @@ pub trait MdProbeExt: Probe {
         Err(DebugError::Unsupported)
     }
 
+    /// Identify possible decompression routines in the active edge capture.
+    ///
+    /// # Errors
+    /// Unsupported without native MD edge capture. Refused in integrity mode.
+    fn md_detect_compression(&self) -> Result<MdCompressionReport, DebugError> {
+        Err(DebugError::Unsupported)
+    }
+
     /// Inspect an attached SVP without granting execution or stop authority.
     ///
     /// # Errors
@@ -288,7 +374,7 @@ pub trait MdProbeExt: Probe {
         Err(DebugError::Unsupported)
     }
 
-    /// Read native cartridge or Mega CD physical coverage, optionally for one producing CPU.
+    /// Read native cartridge or Mega CD physical coverage, optionally for one producer.
     /// Store and producer IDs come from the physical evidence dictionary.
     ///
     /// # Errors

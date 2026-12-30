@@ -356,7 +356,7 @@ impl Island {
                         }
                         let mode = self.lines.word_mode;
                         let old = mode.access(Port::Sub, &req, &mut self.word)?;
-                        if X::OBSERVED && req.kind.is_write() {
+                        if X::OBSERVED {
                             word_view = Some((mode, Port::Sub, old));
                         }
                         old
@@ -440,7 +440,8 @@ impl Island {
                 },
             );
         }
-        exec.cd_events().sub_origin(self, &req, edge, data);
+        exec.cd_events()
+            .sub_origin(self, &req, edge, data, word_view.map(|(_, _, old)| old));
         super::observe::<PAC, _>(exec, &req, cd(edge), data, order, word_view);
         assert!(self.cycle.apply_effect(data, CycleStatus::Ok));
         Ok(())
