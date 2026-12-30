@@ -237,6 +237,7 @@ pub(super) fn native(probe: &dyn Probe) -> Result<Option<Frozen>> {
             edge_evictions: 0,
             edge_losses: 0,
             unavailable_edges: 0,
+            fetched: top_host_api::Ym2610ReadCoverage::default(),
         },
     }))
 }
@@ -515,6 +516,7 @@ mod tests {
             edge_evictions: 0,
             edge_losses: 0,
             unavailable_edges: 0,
+            fetched: top_host_api::Ym2610ReadCoverage::default(),
             stores: [(CART, 2), (WORK, 65536), (ZRAM, 8192)]
                 .map(|(id, byte_len)| StoreDescriptor {
                     id,

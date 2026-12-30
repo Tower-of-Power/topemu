@@ -8,6 +8,8 @@
 //! changes and forward dependencies. Each range links to its first iteration.
 //! Decoder publications use raw stream byte addresses (LBA × 2352) when
 //! known. A buffer clear or audio block has no data-sector address.
+//! YM2610 sample fetches (RE-NG-22b) are a union of PCM RAM bytes, not rows.
+//! Each one names the installation it read, from the rows staged before it.
 
 mod loader;
 mod overlays;
@@ -19,7 +21,7 @@ use super::{Grid, debug::STORAGE};
 use crate::{
     OverlayHistory, ProvenanceRecorder, ProvenanceSlot,
     debug::neo::{NEO_M68K, NEO_M68K_SPACE, NEO_Z80, NEO_Z80_SPACE},
-    debug::neo_edges,
+    debug::{neo_edges, ym2610::samples},
     evidence::{self, Fragment, Sample, Stage},
     neogeo::mapping,
 };
@@ -49,12 +51,13 @@ const MAIN: ProducerId = ProducerId(0);
 const SOUND: ProducerId = ProducerId(1);
 const DMA: ProducerId = ProducerId(2);
 const DECODER: ProducerId = ProducerId(3);
+const YM2610: ProducerId = ProducerId(4);
 const BUFFER: StoreDescriptor = StoreDescriptor {
     id: StoreId(11),
     name: "CD decoder RAM",
     byte_len: 0x1_0000,
 };
-const PRODUCERS: [ProducerDescriptor; 4] = [
+const PRODUCERS: [ProducerDescriptor; 5] = [
     ProducerDescriptor {
         id: MAIN,
         name: "68000",
@@ -87,6 +90,14 @@ const PRODUCERS: [ProducerDescriptor; 4] = [
         space: AddressSpace(11),
         unit: NonZeroU8::MIN,
     },
+    ProducerDescriptor {
+        id: YM2610,
+        name: "YM2610 ADPCM-A",
+        kind: ProducerKind::Device,
+        source: None,
+        space: AddressSpace(6),
+        unit: NonZeroU8::MIN,
+    },
 ];
 
 const STORES: [StoreDescriptor; STORAGE.len() + 1] = {
@@ -112,7 +123,7 @@ const DMA_STORES: [NgcdDebugMemory; 6] = [
     NgcdDebugMemory::Fix,
     NgcdDebugMemory::SoundRam,
 ];
-const PLANE_COUNT: usize = STORAGE.len() + 1 + DMA_STORES.len() + 1;
+const PLANE_COUNT: usize = STORAGE.len() + 1 + DMA_STORES.len() + 2;
 const PLANES: [EvidencePlane; PLANE_COUNT] = {
     let mut planes = [EvidencePlane {
         producer: SOUND,
@@ -134,9 +145,13 @@ const PLANES: [EvidencePlane; PLANE_COUNT] = {
         };
         j += 1;
     }
-    planes[PLANE_COUNT - 1] = EvidencePlane {
+    planes[PLANE_COUNT - 2] = EvidencePlane {
         producer: DECODER,
         store: BUFFER.id,
+    };
+    planes[PLANE_COUNT - 1] = EvidencePlane {
+        producer: YM2610,
+        store: NgcdDebugMemory::Pcm.cycle_store(),
     };
     planes
 };
@@ -173,6 +188,7 @@ const _: () = assert!(
         + OverlayHistory::MAX_RANGES * size_of::<crate::OverlayRange>()
         + OverlayHistory::MAX_PAYLOAD_BYTES
         + ProvenanceRecorder::MAX_PAYLOAD_BYTES
+        + samples::BUDGET
         + 512 * 1024
         <= MAX_BYTES
 );
@@ -205,6 +221,7 @@ struct Journal {
     writes: VecDeque<TransferInput>,
     dropped: u64,
     evicted: u64,
+    fetched: samples::Coverage,
 }
 
 impl Journal {
@@ -249,6 +266,7 @@ impl Journal {
             writes: VecDeque::with_capacity(WRITES),
             evicted: 0,
             dropped: 0,
+            fetched: samples::Coverage::default(),
         })
     }
 
@@ -509,6 +527,30 @@ impl Capture {
             .pcm_start(journal.stage.staged().get(..prefix)?, address)
     }
 
+    /// Whether the evidence consumers run, not only the sound log.
+    pub(crate) fn analyzing(&self) -> bool {
+        self.analysis && self.enabled()
+    }
+
+    /// Name the installation behind each settled fetch, then keep the union
+    /// for the CDL. Runs after [`Self::finish`] gave the rows their origins.
+    pub(crate) fn fetched(&mut self, reads: &mut samples::Reads) {
+        let Some(journal) = &mut self.journal else {
+            return;
+        };
+        journal
+            .images
+            .resolve_pcm(journal.stage.staged(), &mut reads.rows);
+        if self.analysis {
+            journal.fetched.fold(reads, YM2610, YM2610);
+        }
+    }
+
+    pub(super) fn read_coverage(&self) -> Option<top_host_api::Ym2610ReadCoverage> {
+        let journal = self.journal.as_ref().filter(|_| self.analysis)?;
+        Some(journal.fetched.view())
+    }
+
     pub(crate) fn mapping(&self, cpu: usize, edge: u64) -> Option<InstructionMapping> {
         let journal = self.journal.as_ref()?;
         journal.images.mapping(&journal.stage, cpu, edge)
@@ -559,6 +601,7 @@ impl Capture {
             // The edge cursor indexes this prefix and shares its row budget.
             (journal.stage, journal.edges) = Journal::prefix(segment, cut, self.edge_config)?;
             journal.images.restart_prefix();
+            journal.fetched.clear();
             self.access = Some(Arc::new(()));
         } else if restart_cdl {
             self.slot.discontinuity(cut)?;

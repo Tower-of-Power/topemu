@@ -962,8 +962,18 @@ plus ordered inclusive byte `spans` on that bus. A wraps within its start
 bank on cartridge and is bounded by 1 MiB on CD. An immediate A end or
 out-of-RAM start yields no spans. B wraps at 24 bits. CD `pcm_start`
 identifies the first byte's overlay at the strobe when known (join store 6,
-segment and generation to `ngcd.overlays`). These are requests only. Later
-writes can change playback.
+segment and generation to `ngcd.overlays`). A request is not playback. Later
+writes can cut it short or change it.
+
+`observed` on a key-on reports the bytes the chip read for that voice, up to
+its next key-on, dump, stop or reset. `bytes` counts every fetch, so a loop
+counts again. `spans` holds at most four distinct inclusive runs in the order
+of first fetch, and `omitted` counts fetches outside them. On CD, `pcm`
+identifies the overlay behind a run, or null when the capture did not see it
+installed. `unbacked` counts fetches past the end of the sample region, which
+return zero. Other actions have a null `observed`. The status adds
+`sample_reads`, `unattributed_reads` (no retained key-on, as after a mid-run
+start) and `lost_reads` (over the bound of a run).
 
 `events`, `writes` and `adpcm` accept `command`, `epoch`, `after` (exclusive sequence),
 `offset` (default 0) and `limit` (1–512, default 128). `writes` selects
@@ -1955,6 +1965,29 @@ and graph revision when applicable. Pagination uses only frozen data.
 
 To read `topemu.cdl/2` and `topemu.disassembly/2` files in Ghidra or IDA, see
 [Importing v2 evidence](disassembly-v2.md).
+
+##### YM2610 sample reads
+
+On Neo Geo AES, MVS and CD, `cdl.start` also records the sample bytes the
+YM2610 fetched. `cdl.get` and `cdl.export` with `version: 2` return them as
+`read` ranges after the CPU rows, one row for each contiguous run. A sample
+that stops early covers only its played prefix, unlike the `requested` spans
+of `ym2610.provenance`, and a loop covers its bytes once.
+
+| Board | Producer | Store |
+|---|---|---|
+| AES, MVS | 2 (ADPCM-A) | V-ROM A of the active slot |
+| AES, MVS | 3 (ADPCM-B) | V-ROM B, or V-ROM A when the cartridge shares it |
+| CD | 4 (ADPCM-A) | 6 (PCM RAM), with the generation from `ngcd.overlays` |
+
+Use `cdl.get {"version":2,"filter":{"producer":2}}` for one engine. A byte
+window clips the ranges. These rows have no `logical` address. CD bytes whose
+installation the capture did not see, and V-ROM too large to pin within
+64 MiB, count as an `unavailable` loss. The capture keeps 2,048 separate runs.
+Reads beyond that bound count as an `overflow` loss in bytes. A read past the
+end of the region returns zero from no store. It has no range and is not a
+loss. `observed.unbacked` in `ym2610.provenance` counts it. The disassembly
+graph leaves sample reads out.
 
 ##### Observed transfers on the Mega Drive family and Neo Geo
 

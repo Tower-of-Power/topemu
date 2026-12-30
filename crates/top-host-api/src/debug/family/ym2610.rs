@@ -91,6 +91,57 @@ pub struct Ym2610SampleRequest {
     pub pcm_start: Option<crate::evidence::OccurrenceId>,
 }
 
+/// Runs kept for each key-on. More only count in `omitted`.
+pub const MAX_YM2610_OBSERVED_SPANS: usize = 4;
+
+/// Inclusive byte offsets the voice fetched from one installation.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct Ym2610ObservedSpan {
+    pub start: u32,
+    pub end: u32,
+    /// CD PCM RAM installation of these bytes, when witnessed. Always absent
+    /// for cartridge ROM.
+    pub generation: Option<crate::evidence::OccurrenceId>,
+}
+
+/// Sample bytes one key-on actually fetched, until the voice's next key-on,
+/// dump, stop or reset. The request describes what was programmed, this what
+/// the chip read. Counts are lower bounds when the log lost sample reads.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct Ym2610SampleReads {
+    /// Every fetch, so a repeated byte counts each time.
+    pub bytes: u64,
+    /// Fetches past the end of the installed region. They return zero and
+    /// have no span.
+    pub unbacked: u64,
+    pub first_tick: Option<u64>,
+    pub last_tick: Option<u64>,
+    /// Distinct runs in the order of their first fetch.
+    pub spans: [Option<Ym2610ObservedSpan>; MAX_YM2610_OBSERVED_SPANS],
+    /// Fetches that fit none of the kept runs.
+    pub omitted: u64,
+}
+
+/// Bytes of one physical store that one YM2610 engine fetched.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct Ym2610ReadRange {
+    pub producer: crate::evidence::ProducerId,
+    pub span: crate::evidence::PhysicalSpan,
+    /// Installation of the bytes in the CDL capture. Absent when unknown.
+    pub generation: Option<u64>,
+}
+
+/// Union of the sample bytes fetched while the CDL recorded. Sorted by
+/// producer, store, generation and start.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct Ym2610ReadCoverage {
+    pub ranges: Vec<Ym2610ReadRange>,
+    /// Fetches the bounded capture could not record.
+    pub lost: u64,
+    /// Fetches past the end of the installed region.
+    pub unbacked: u64,
+}
+
 /// Exact nibble events per second, including a zero Delta-N.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Ym2610AdpcmRate {
@@ -112,6 +163,8 @@ pub struct Ym2610AdpcmEvent {
     pub delta_n: Option<u16>,
     pub rate: Option<Ym2610AdpcmRate>,
     pub requested: Option<Ym2610SampleRequest>,
+    /// Fetches of this key-on so far. Absent for every other action.
+    pub observed: Option<Ym2610SampleReads>,
 }
 
 /// One sequence per write, even when it triggers all six voices.
@@ -148,6 +201,13 @@ pub struct Ym2610ProvenanceStatus {
     pub unmatched_nmis: u64,
     pub unmatched_reads: u64,
     pub unmatched_writes: u64,
+    /// Sample bytes the chip fetched while recording.
+    pub sample_reads: u64,
+    /// Fetches with no retained key-on, such as a voice that was already
+    /// playing at the start or after a gap.
+    pub unattributed_reads: u64,
+    /// Fetches beyond the bounded pass.
+    pub lost_reads: u64,
     pub pending: Option<Ym2610Epoch>,
     pub active: Option<Ym2610Epoch>,
 }
@@ -226,6 +286,12 @@ pub trait Ym2610ProbeExt: Probe {
         &self,
         query: &Ym2610ProvenanceQuery,
     ) -> Result<Ym2610ProvenancePage<Ym2610AdpcmRow>, DebugError>;
+    /// Sample bytes the chip fetched from each physical store while the CDL
+    /// recorded, whether or not the sound provenance log ran.
+    ///
+    /// # Errors
+    /// `Refused` under an integrity claim, `Unavailable` without a CDL.
+    fn ym2610_read_coverage(&self) -> Result<Ym2610ReadCoverage, DebugError>;
     /// Start or stop opt-in YM2610 VGM register capture (T-NEO-DBG5). Starting
     /// clears any previous capture; stopping retains it for export.
     ///

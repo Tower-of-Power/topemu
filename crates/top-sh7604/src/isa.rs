@@ -419,27 +419,27 @@ impl Registers {
         let n = sh::rn(word);
         let m = sh::rm(word);
         let (a, b) = (self.r[n], self.r[m]);
-        let t = self.sr & sh::sr::T;
-        let imm = sh::imm8(word);
-        let signed = sh::simm8(word) as u32;
+        // Read T and extend immediates only in the arms that need them.
+        // Keeping all three live across this dispatch spills the fetch hint
+        // when the register forms are inlined into a quiet run.
         match op {
-            I::MovImm => self.r[n] = signed,
+            I::MovImm => self.r[n] = sh::simm8(word) as u32,
             I::Mov => self.r[n] = b,
-            I::Movt => self.r[n] = t,
+            I::Movt => self.r[n] = self.sr & sh::sr::T,
             I::SwapB => self.r[n] = sh::swap_b(b),
             I::SwapW => self.r[n] = sh::swap_w(b),
             I::Xtrct => self.r[n] = sh::xtrct(a, b),
             I::Add => self.r[n] = a.wrapping_add(b),
             I::Sub => self.r[n] = a.wrapping_sub(b),
-            I::AddImm => self.r[n] = a.wrapping_add(signed),
+            I::AddImm => self.r[n] = a.wrapping_add(sh::simm8(word) as u32),
             I::Addc => {
-                let (v, carry) = sh::addc(a, b, t != 0);
+                let (v, carry) = sh::addc(a, b, self.sr & sh::sr::T != 0);
                 self.r[n] = v;
                 self.t(carry);
             }
             I::Subc | I::Negc => {
                 let lhs = if matches!(op, I::Negc) { 0 } else { a };
-                let (v, borrow) = sh::subc(lhs, b, t != 0);
+                let (v, borrow) = sh::subc(lhs, b, self.sr & sh::sr::T != 0);
                 self.r[n] = v;
                 self.t(borrow);
             }
@@ -454,7 +454,7 @@ impl Registers {
             }
             I::Neg => self.r[n] = sh::neg(b),
             I::Eq => self.t(sh::cmp_eq(a, b)),
-            I::EqImm => self.t(sh::cmp_eq(self.r[0], signed)),
+            I::EqImm => self.t(sh::cmp_eq(self.r[0], sh::simm8(word) as u32)),
             I::Hs => self.t(sh::cmp_hs(a, b)),
             I::Hi => self.t(sh::cmp_hi(a, b)),
             I::Ge => self.t(sh::cmp_ge(a, b)),
@@ -479,14 +479,14 @@ impl Registers {
             I::Or => self.r[n] = a | b,
             I::Tst => self.t(sh::tst(a, b)),
             I::Not => self.r[n] = !b,
-            I::Andi => self.r[0] &= imm,
-            I::Xori => self.r[0] ^= imm,
-            I::Ori => self.r[0] |= imm,
-            I::Tsti => self.t(sh::tst(self.r[0], imm)),
+            I::Andi => self.r[0] &= sh::imm8(word),
+            I::Xori => self.r[0] ^= sh::imm8(word),
+            I::Ori => self.r[0] |= sh::imm8(word),
+            I::Tsti => self.t(sh::tst(self.r[0], sh::imm8(word))),
             I::Shll | I::Shal | I::Rotl | I::Rotcl => {
                 let (v, carry) = match op {
                     I::Rotl => sh::rotl(a),
-                    I::Rotcl => sh::rotcl(a, t != 0),
+                    I::Rotcl => sh::rotcl(a, self.sr & sh::sr::T != 0),
                     _ => sh::shll(a),
                 };
                 self.r[n] = v;
@@ -495,7 +495,7 @@ impl Registers {
             I::Shlr | I::Shar | I::Rotr | I::Rotcr => {
                 let (v, carry) = match op {
                     I::Rotr => sh::rotr(a),
-                    I::Rotcr => sh::rotcr(a, t != 0),
+                    I::Rotcr => sh::rotcr(a, self.sr & sh::sr::T != 0),
                     I::Shar => sh::shar(a),
                     _ => sh::shlr(a),
                 };

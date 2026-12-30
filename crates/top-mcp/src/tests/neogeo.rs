@@ -43,7 +43,13 @@ fn words(out: &mut [u8], at: usize, code: &[u16]) {
 fn uses_sound_driver(system: &str) -> bool {
     matches!(
         system,
-        "aes-chain" | "mvs-chain" | "aes-adpcm" | "mvs-adpcm"
+        "aes-chain"
+            | "mvs-chain"
+            | "aes-adpcm"
+            | "mvs-adpcm"
+            | "aes-fetch"
+            | "mvs-fetch"
+            | "shared-fetch"
     )
 }
 
@@ -174,12 +180,17 @@ fn synthetic_cartridge(board: NeoBoard, system: &str) -> Cartridge {
     if system == "symbols" {
         program_banks(&mut p);
     }
+    let samples = match system {
+        "shared-fetch" => vec![0x37; 0x104],
+        "aes-fetch" | "mvs-fetch" => vec![0x37; 0x400],
+        _ => vec![0; 0x100],
+    };
     Cartridge {
         p: p.into_boxed_slice(),
         s: fix.into_boxed_slice(),
         m1: synthetic_z80(system).into_boxed_slice(),
-        va: vec![0; 0x100].into_boxed_slice(),
-        vb: Some(vec![0; 0x100].into_boxed_slice()),
+        va: samples.clone().into_boxed_slice(),
+        vb: (system != "shared-fetch").then(|| samples.into_boxed_slice()),
         c: sprites.into_boxed_slice(),
         ..Cartridge::default()
     }
@@ -556,9 +567,10 @@ impl Opener for NeoOpener {
             })),
             Some(
                 system @ ("neogeo" | "neo-edges" | "mvs" | "sound" | "vgm" | "claimed"
-                | "aes-chain" | "mvs-chain" | "aes-adpcm" | "mvs-adpcm"),
+                | "aes-chain" | "mvs-chain" | "aes-adpcm" | "mvs-adpcm" | "aes-fetch"
+                | "mvs-fetch" | "shared-fetch"),
             ) => {
-                let board = if matches!(system, "mvs" | "mvs-chain" | "mvs-adpcm") {
+                let board = if matches!(system, "mvs" | "mvs-chain" | "mvs-adpcm" | "mvs-fetch") {
                     NeoBoard::Mvs
                 } else {
                     NeoBoard::Aes
@@ -577,7 +589,7 @@ impl Opener for NeoOpener {
                 }))
             }
             Some(
-                system @ ("ngcd" | "cd-chain" | "cd-adpcm" | "ngcd-dma" | "ngcd-logs"
+                system @ ("ngcd" | "cd-chain" | "cd-adpcm" | "cd-fetch" | "ngcd-dma" | "ngcd-logs"
                 | "ngcd-edges" | "ngcd-load" | "ngcd-overlays" | "ngcd-dense"
                 | "ngcd-writers" | "ngcd-pixel"),
             ) => Ok(Box::new(NeoMachine {
@@ -585,6 +597,7 @@ impl Opener for NeoOpener {
                 core: RefCell::new(match system {
                     "cd-chain" => provenance::cd(),
                     "cd-adpcm" => provenance::cd_adpcm(),
+                    "cd-fetch" => provenance::cd_fetch(),
                     "ngcd-dma" => synthetic_ngcd_dma(),
                     "ngcd-logs" => ngcd_logs(),
                     "ngcd-overlays" => ngcd_overlay_program(),
