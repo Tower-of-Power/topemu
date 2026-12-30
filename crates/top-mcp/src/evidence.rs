@@ -168,6 +168,27 @@ fn freeze_overlays(
     Ok(overlays)
 }
 
+fn md_transitions(cut: &MdEdgeCut<'_>) -> Vec<ObservedTransition> {
+    cut.edges
+        .iter()
+        .map(|&edge| {
+            let from = edge.key.origin;
+            let to = edge.key.destination;
+            ObservedTransition {
+                origin_mapping_revision: Some(MdEdgeCut::translation(
+                    from.logical(),
+                    from.physical_offset(),
+                )),
+                destination_mapping_revision: Some(MdEdgeCut::translation(
+                    to.logical(),
+                    to.physical_offset(),
+                )),
+                ..ObservedTransition::from_edge(edge, None)
+            }
+        })
+        .collect()
+}
+
 pub(crate) fn freeze(probe: &dyn Probe) -> Result<Option<Frozen>> {
     let Some(adapter) = probe.physical_evidence() else {
         return Ok(None);
@@ -215,26 +236,6 @@ pub(crate) fn freeze(probe: &dyn Probe) -> Result<Option<Frozen>> {
         }
     }
     let overlays = freeze_overlays(probe, &input, bytes)?;
-    let edges = md.as_ref().map_or_else(Vec::new, |cut| {
-        cut.edges
-            .iter()
-            .map(|&edge| {
-                let from = edge.key.origin;
-                let to = edge.key.destination;
-                ObservedTransition {
-                    origin_mapping_revision: Some(MdEdgeCut::translation(
-                        from.logical(),
-                        from.physical_offset(),
-                    )),
-                    destination_mapping_revision: Some(MdEdgeCut::translation(
-                        to.logical(),
-                        to.physical_offset(),
-                    )),
-                    ..ObservedTransition::from_edge(edge, None)
-                }
-            })
-            .collect()
-    });
     let mut frozen = Frozen {
         access: input.access,
         projection: OnceLock::new(),
@@ -255,12 +256,20 @@ pub(crate) fn freeze(probe: &dyn Probe) -> Result<Option<Frozen>> {
             origins: input.origins.to_vec(),
             images: input.images.to_vec(),
             overlays,
-            edges,
+            edges: md.as_ref().map_or_else(Vec::new, md_transitions),
             edge_evictions: md.as_ref().map_or(0, |cut| cut.evicted),
             edge_losses: md.as_ref().map_or(0, |cut| cut.lost),
             unavailable_edges: md.as_ref().map_or(0, |cut| cut.unavailable),
         },
     };
+    if let Some(log) = probe
+        .neogeo_ext()
+        .map(top_host_api::NeoGeoProbeExt::neogeo_edges)
+        .transpose()?
+        .flatten()
+    {
+        frozen.data.attach_neo(log);
+    }
     if !frozen.data.edges.is_empty() {
         frozen.analysis = Some(observed_graph(&frozen.data));
     }
@@ -270,21 +279,24 @@ pub(crate) fn freeze(probe: &dyn Probe) -> Result<Option<Frozen>> {
 // Reuse the analyzer's endpoint splitting, canonical IDs and aggregation at
 // revision zero. An empty root window excludes all static traversal.
 fn observed_graph(prefix: &Prefix) -> AnalyzedGraph {
-    let result = top_probe::analyze::analyze(&AnalysisInput {
-        producers: &prefix.producers,
-        stores: &prefix.stores,
-        planes: &prefix.planes,
-        images: &prefix.images,
-        windows: &[],
-        observed_claims: &prefix_observed_claims(prefix),
-        observed_edges: &prefix.edges,
-        seeds: &[],
-        seed_filter: Some(SeedFilter {
-            window: Some((0, 0)),
-            ..SeedFilter::default()
-        }),
-        limits: AnalysisLimits::default(),
-    });
+    let result = top_probe::analyze::analyze_with_extents(
+        &AnalysisInput {
+            producers: &prefix.producers,
+            stores: &prefix.stores,
+            planes: &prefix.planes,
+            images: &prefix.images,
+            windows: &[],
+            observed_claims: &prefix_observed_claims(prefix),
+            observed_edges: &prefix.edges,
+            seeds: &[],
+            seed_filter: Some(SeedFilter {
+                window: Some((0, 0)),
+                ..SeedFilter::default()
+            }),
+            limits: AnalysisLimits::default(),
+        },
+        &prefix.extents(),
+    );
     AnalyzedGraph {
         revision: 0,
         result,
@@ -503,6 +515,56 @@ struct Byte {
 type Pages = BTreeMap<(StoreId, u64, u64), BTreeMap<u64, Byte>>;
 
 impl Prefix {
+    fn extents(&self) -> top_probe::analyze::ObservedExtents<'_> {
+        self.overlays
+            .iter()
+            .map(|(&key, piece)| (key, (piece.span.start, piece.bytes.as_slice())))
+            .collect()
+    }
+
+    fn attach_neo(&mut self, log: top_host_api::NeoGeoEdges) {
+        self.edge_evictions = log.evicted;
+        self.edge_losses = log.lost;
+        // The latest traversal owns the mapping revisions. Both revisions
+        // are fetch ticks, which may precede the corresponding execution.
+        let mut pending = BTreeMap::new();
+        for edge in log.edges {
+            let from = edge.key.origin;
+            let to = edge.key.destination;
+            let available = [from, to].iter().all(|pc| {
+                let scope = pc.scope();
+                let start = pc.physical_offset();
+                let span = top_host_api::evidence::PhysicalSpan {
+                    store: scope.plane().store,
+                    start,
+                    end: start + 1,
+                };
+                self.writable(span, scope.occurrence().ordinal).is_some()
+            });
+            if !available {
+                self.unavailable_edges += 1;
+                continue;
+            }
+            pending.insert(
+                (to.scope().plane().producer, edge.last.edge),
+                self.edges.len(),
+            );
+            self.edges.push(ObservedTransition::from_edge(edge, None));
+        }
+        let mut previous = BTreeMap::new();
+        for (row, origin) in self.records.iter().zip(&self.origins) {
+            if row.part.byte != 0 || !matches!(row.kind, EvidenceKind::Instruction { .. }) {
+                continue;
+            }
+            let key = row.part.event;
+            let prior = previous.insert(key.producer, origin.mapping_revision);
+            if let Some(index) = pending.remove(&(key.producer, key.at.edge)) {
+                self.edges[index].origin_mapping_revision = prior.flatten();
+                self.edges[index].destination_mapping_revision = origin.mapping_revision;
+            }
+        }
+    }
+
     fn image(&self, store: StoreId, generation: u64) -> Option<&EvidenceImage> {
         let i = self
             .images
@@ -1485,7 +1547,7 @@ fn prefix_observed_claims(prefix: &Prefix) -> Vec<ObservedClaim> {
         let Some(generation) = origin.generation else {
             continue;
         };
-        if prefix.image(span.store, generation).is_none() {
+        if prefix.writable(span, generation).is_none() {
             continue;
         }
         let producer = record.part.event.producer;
@@ -1753,11 +1815,6 @@ pub(crate) fn analyze(session: &mut Session, args: &Args, running: bool) -> Resu
         check_access(&frozen.access)?;
         let prefix = &frozen.data;
         filter.bind_cpu(prefix, &session.cpus, args, &mut effective)?;
-        if !prefix.overlays.is_empty() {
-            return Err(ToolError::new(
-                "Sparse NGCD overlays support observed JSON export only.",
-            ));
-        }
         let next_revision = if pending.is_some() {
             1u64
         } else {
@@ -1782,18 +1839,21 @@ pub(crate) fn analyze(session: &mut Session, args: &Args, running: bool) -> Resu
             generation: filter.generation,
             window: filter.window,
         });
-        let result = top_probe::analyze::analyze(&AnalysisInput {
-            producers: &prefix.producers,
-            stores: &prefix.stores,
-            planes: &prefix.planes,
-            images: &prefix.images,
-            windows: &windows,
-            observed_claims: &observed_claims,
-            observed_edges: &prefix.edges,
-            seeds: &seeds,
-            seed_filter,
-            limits,
-        });
+        let result = top_probe::analyze::analyze_with_extents(
+            &AnalysisInput {
+                producers: &prefix.producers,
+                stores: &prefix.stores,
+                planes: &prefix.planes,
+                images: &prefix.images,
+                windows: &windows,
+                observed_claims: &observed_claims,
+                observed_edges: &prefix.edges,
+                seeds: &seeds,
+                seed_filter,
+                limits,
+            },
+            &prefix.extents(),
+        );
         let projection = frozen.projection.get_or_init(|| Projection::new(prefix));
         check_access(&frozen.access)?;
         let serial = session.evidence.serial + u64::from(pending.is_some());

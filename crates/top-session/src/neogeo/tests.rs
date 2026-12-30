@@ -3753,3 +3753,199 @@ fn unrelated_ram_edit_keeps_the_logical_writer_but_invalidates_live_fetches() {
     assert_eq!(write.origin, WriterOrigin::Instruction { pc: 0x120 });
     assert_eq!(session.debug.writer_pc(write).unwrap().mapping, None);
 }
+
+fn indirect_guest(board: Board) -> NeoGeoSession {
+    let mut cart = synthetic_cartridge();
+    let mut p = cart.p.into_vec();
+    p.resize(0x30_0000, 0);
+    words(
+        &mut p,
+        0x120,
+        &[
+            0x13fc, 0, 0x003a, 0x001b, // M1 on MVS
+            0x41f9, 0x0020, 0x0100, // LEA $200100,A0
+            0x43f9, 0x0020, 0x0120, // LEA $200120,A1
+            0x4e90, // JSR (A0)
+            0x33fc, 1, 0x002f, 0xfff0, // switch the P window
+            0x4e90, 0x4e72, 0x2700, // JSR (A0), STOP
+        ],
+    );
+    for base in [0x10_0000, 0x20_0000] {
+        words(&mut p, base + 0x100, &[0x4ed1]); // JMP (A1)
+        words(&mut p, base + 0x120, &[0x4e75]); // RTS
+    }
+    cart.p = p.into();
+    // Common NOPs bridge the MVS sound ROM switch. Push a return
+    // address explicitly so each window can return to the next test.
+    let mut sound = vec![0; 0x2_0000];
+    let mut code = vec![0x31, 0xfe, 0xff]; // LD SP,$FFFE
+    for (port, high, base) in [
+        (8, 0xf0, 0x800),
+        (9, 0xe0, 0x1000),
+        (10, 0xc0, 0x2000),
+        (11, 0x80, 0x4000),
+    ] {
+        code.extend([0x21, 0, high]); // LD HL,window
+        for switch in [false, true] {
+            if switch {
+                code.extend([0x3e, 1, 0xdb, port]); // LD A,1 / IN A,(port)
+            }
+            let [lo, hi] = u16::try_from(0x80 + code.len() + 5).unwrap().to_le_bytes();
+            code.extend([0x11, lo, hi, 0xd5, 0xe9]); // LD DE,next / PUSH DE / JP (HL)
+        }
+        sound[usize::from(high) << 8] = 0xc9;
+        sound[base] = 0xc9;
+    }
+    code.push(0x76);
+    sound[0x80..0x80 + code.len()].copy_from_slice(&code);
+    cart.m1 = sound.clone().into();
+    NeoGeoSession::boot(
+        board,
+        synthetic_firmware_with_sound(board, sound),
+        Some(cart),
+    )
+    .unwrap()
+}
+
+#[test]
+fn indirect_edges_keep_both_p_and_all_four_m1_mappings_across_stops() {
+    use top_host_api::{CdlConfig, NeoGeoProbeExt, StepUnit, evidence::EdgeKind};
+    for board in [Board::Aes, Board::Mvs] {
+        let mut direct = indirect_guest(board);
+        let mut split = indirect_guest(board);
+        for session in [&mut direct, &mut split] {
+            session.neogeo_start_edges(CdlConfig::default()).unwrap();
+        }
+        assert_eq!(run_one_field(&mut direct).0, RunOutcome::FrameDone);
+        let log = direct.neogeo_edges().unwrap().unwrap();
+        assert_eq!(log.evicted, 0);
+        // A non-pending hit retains its tick. Compare to the direct
+        // execution strictly before the returned cut, including ties.
+        for (master, pc) in [
+            (crate::NEO_M68K, 0x134),
+            (crate::NEO_M68K, 0x20_0100),
+            (crate::NEO_M68K, 0x20_0120),
+            (crate::NEO_Z80, 0xf000),
+            (crate::NEO_Z80, 0x8000),
+        ] {
+            split.step(StepUnit::RunTo { master, pc }).unwrap();
+            let RunOutcome::Stopped(reason) = run_one_field(&mut split).0 else {
+                panic!("missed {pc:x}");
+            };
+            let hit = &reason.stops[0];
+            assert_eq!(reason.cut.edge, hit.at.edge + u64::from(!hit.pending));
+            let expected: Vec<_> = log
+                .edges
+                .iter()
+                .copied()
+                .filter(|e| e.last.edge < reason.cut.edge)
+                .collect();
+            assert_eq!(split.neogeo_edges().unwrap().unwrap().edges, expected);
+        }
+        assert_eq!(run_one_field(&mut split).0, RunOutcome::FrameDone);
+        assert_eq!(split.state_hash().unwrap(), direct.state_hash().unwrap());
+        assert_eq!(split.neogeo_edges().unwrap().unwrap().edges, log.edges);
+        for base in [0x10_0000, 0x20_0000] {
+            for (kind, from, to) in [
+                (
+                    EdgeKind::Call,
+                    if base == 0x10_0000 { 0x134 } else { 0x13e },
+                    base + 0x100,
+                ),
+                (EdgeKind::Jump, base + 0x100, base + 0x120),
+                (
+                    EdgeKind::Return,
+                    base + 0x120,
+                    if base == 0x10_0000 { 0x136 } else { 0x140 },
+                ),
+            ] {
+                assert!(log.edges.iter().any(|e| e.key.kind == kind
+                    && e.key.origin.scope().plane().store.0 == 0x100
+                    && e.key.destination.scope().plane().store.0 == 0x100
+                    && e.key.origin.physical_offset() == from
+                    && e.key.destination.physical_offset() == to));
+            }
+        }
+        for (pc, bank) in [
+            (0xf000, 0x800),
+            (0xe000, 0x1000),
+            (0xc000, 0x2000),
+            (0x8000, 0x4000),
+        ] {
+            let offsets: Vec<_> = log
+                .edges
+                .iter()
+                .filter(|e| e.key.kind == EdgeKind::Jump && e.key.destination.logical() == pc)
+                .map(|e| {
+                    assert_eq!(e.key.origin.scope().plane().store.0, 0x101);
+                    assert_eq!(e.key.destination.scope().plane().store.0, 0x101);
+                    assert_eq!(e.key.origin.logical(), e.key.origin.physical_offset());
+                    e.key.destination.physical_offset()
+                })
+                .collect();
+            assert_eq!(offsets, [pc, bank]);
+        }
+    }
+}
+
+#[test]
+fn edge_ring_evicts_oldest_and_clears_on_restore() {
+    use top_host_api::{CdlConfig, NeoGeoProbeExt, TraceCpuMask};
+    let mut cart = synthetic_cartridge();
+    for index in 0..300 {
+        let pc = 0x120 + 8 * index;
+        words(
+            &mut cart.p,
+            pc,
+            &[0x41f9, 0, u16::try_from(pc + 8).unwrap(), 0x4ed0],
+        );
+    }
+    words(&mut cart.p, 0x120 + 8 * 300, &[0x4e72, 0x2700]);
+    let mut session =
+        NeoGeoSession::boot(Board::Aes, synthetic_firmware_exec(Board::Aes), Some(cart)).unwrap();
+    let mut initial = BytesSink(Vec::new());
+    session
+        .save_state(StateContext::File, &mut initial)
+        .unwrap();
+    session
+        .neogeo_start_edges(CdlConfig {
+            cpus: TraceCpuMask::M68K,
+        })
+        .unwrap();
+    assert_eq!(run_one_field(&mut session).0, RunOutcome::FrameDone);
+    let log = session.neogeo_edges().unwrap().unwrap();
+    assert_eq!(log.edges.len(), 256);
+    // One BIOS JMP, then 300 distinct indirect transfers.
+    assert_eq!(log.evicted, 45);
+    assert_eq!(log.edges[0].key.origin.logical(), 0x126 + 44 * 8);
+    assert!(log.edges.iter().all(|edge| edge.count == 1));
+    session
+        .load_state(StateContext::File, StateSource::Bytes(&initial.0))
+        .unwrap();
+    let restored = session.neogeo_edges().unwrap().unwrap();
+    assert!(restored.edges.is_empty());
+    assert_eq!((restored.evicted, restored.lost), (0, 0));
+}
+
+#[test]
+fn observed_irq_and_nmi_entries_use_the_handler_opcode_and_returning_cpu() {
+    use top_host_api::{CdlConfig, NeoGeoProbeExt, evidence::EdgeKind};
+    let mut session = NeoGeoSession::boot(
+        Board::Aes,
+        synthetic_firmware_exec(Board::Aes),
+        Some(telemetry_session_cartridge()),
+    )
+    .unwrap();
+    session.neogeo_start_edges(CdlConfig::default()).unwrap();
+    assert_eq!(run_one_field(&mut session).0, RunOutcome::FrameDone);
+    let edges = session.neogeo_edges().unwrap().unwrap().edges;
+    for (cpu, handler, ret) in [(0, 0x200, 0x20e), (1, 0x66, 0x70)] {
+        assert!(edges.iter().any(|e| e.key.kind == EdgeKind::Interrupt
+            && e.key.origin.scope().plane().producer.0 == cpu
+            && e.key.destination.scope().plane().producer.0 == cpu
+            && e.key.destination.physical_offset() == handler));
+        assert!(edges.iter().any(|e| e.key.kind == EdgeKind::Return
+            && e.key.origin.scope().plane().producer.0 == cpu
+            && e.key.origin.physical_offset() == ret));
+    }
+}

@@ -518,8 +518,10 @@ incomplete instruction. Bytes outside the selected installation are unknown,
 even when a separate write covered the next address. With `neo_annotations`,
 the listing uses the retained bytes, built-in names and any supplied bases.
 It omits live symbols because they have no generation identity. Omit both
-selectors for live disassembly. Sparse RAM images support observed JSON export only.
-Whole-image formats and static analysis require complete input.
+selectors for live disassembly. Sparse RAM images support observed JSON export.
+Version 2 analysis preserves observed RAM regions and transfers, including
+superseded generations. Static decoding, explicit entry points and whole-image
+formats still require a complete image.
 
 ### Neo Geo CD controller
 
@@ -1467,7 +1469,7 @@ and graph revision when applicable. Pagination uses only frozen data.
 To read `topemu.cdl/2` and `topemu.disassembly/2` files in Ghidra or IDA, see
 [Importing v2 evidence](disassembly-v2.md).
 
-##### Observed transfers on stand-alone Mega Drive
+##### Observed transfers on stand-alone Mega Drive and Neo Geo
 
 Call `disasm.start {"edges":true}`, run or step the machine, then call
 `disasm.stop` and `disasm.export {"version":2}`. The optional `cpu` selects
@@ -1477,20 +1479,36 @@ one processor. Capture defaults to off. To change it while logging, pass
 Revision zero includes observed xrefs and decimal traversal counts. The
 68000 and Z80 supply the committed action and the destination must consume
 an opcode before the edge appears. A breakpoint before that opcode leaves
-the transfer pending. Cartridge offsets follow the actual fetch through
-SSF2 and Z80 bank windows. Local Work RAM and Sound RAM use physical byte offsets.
-Jumps appear as `branch`, calls and handler entries as `call`, and returns
-as `return`. Use `filter: {"evidence":"observed"}` after
+the transfer pending. A stop that retains the target tick already includes
+the transfer. Jumps appear as `branch`, calls and handler entries as `call`,
+and returns as `return`. Use `filter: {"evidence":"observed"}` after
 `disasm.analyze {"version":2}` to exclude static discoveries.
 
 The recorder keeps 256 distinct transitions in insertion order. Repeated
 visits increment the resident count. Eviction or capture overflow adds an
 `overflow` loss, and missing provenance adds an `unmapped` loss. Check
 `snapshot.losses` before treating counts as complete. Edge capture shares
-the physical evidence budget with the cartridge journal. A write to a
-256-byte page already executed in Work RAM or Sound RAM invalidates that
-store’s earlier image. Edges needing the old image are omitted with an
-`unavailable` loss.
+the physical evidence budget with the CDL. If either endpoint’s image is
+unavailable, the export omits the link and records an `unavailable` loss.
+
+On Mega Drive, cartridge offsets follow the actual fetch through SSF2 and
+Z80 bank windows. A write to a 256-byte page already executed in Work RAM
+or Sound RAM invalidates that store’s earlier image.
+
+On Neo Geo AES, MVS and CD, each endpoint uses its own opcode fetch.
+The 68000 records `JMP` and `JSR` (including indexed addressing), returns
+and vector entries. The Z80 records `JP (HL)`, `JP (IX)`, `JP (IY)`, taken
+calls, restarts, returns and interrupt entries. The logical mapping revisions
+on an aggregate come from its most recent traversal.
+
+- AES and MVS use the physical CDL stores, including P ROM bank and protection
+  mappings, vector overlays, BIOS, RAM, M1 and SM1 windows. Remapping a window
+  leaves the earlier physical offsets intact.
+- CD links carry separate Program RAM and Z80 RAM installation generations.
+  Match each endpoint’s store and generation against `ngcd.overlays`. Even
+  identical bytes installed again can produce a new link. BIOS uses generation 0.
+- The physical log retains a bounded prefix. After it fills, start a new
+  capture with `clear:true` to observe later execution.
 
 ##### Bounded worklist analysis (`disasm.analyze`)
 
