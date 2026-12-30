@@ -9,7 +9,7 @@ use super::{
     DMA, DMA_STORES, INSTALLATIONS, MAIN, PLANES, PRODUCERS, ROWS, SOUND, STORES, loader::Name,
 };
 use crate::{
-    OverlayExtent, OverlayHistory, SparseCdl,
+    OverlayExtent, OverlayHistory, OverlayRange, SparseCdl,
     evidence::{Boundary, Stage},
 };
 use alloc::vec::Vec;
@@ -65,6 +65,9 @@ pub(super) struct Images {
     // mapping of a retained trace or profile entry.
     starts: [Vec<(u64, usize)>; 2],
     installations: Vec<(OccurrenceId, PhysicalSpan)>,
+    // Live PCM fragments at the start of this CDL prefix, before any
+    // subsequent writes in the same pass as an ADPCM key-on.
+    initial_pcm: Vec<OverlayRange>,
 }
 
 impl Images {
@@ -80,6 +83,7 @@ impl Images {
             origins: Vec::with_capacity(ROWS),
             starts: core::array::from_fn(|_| Vec::with_capacity(ROWS)),
             installations: Vec::with_capacity(INSTALLATIONS),
+            initial_pcm: Vec::with_capacity(OverlayHistory::MAX_RANGES),
         })
     }
 
@@ -121,6 +125,12 @@ impl Images {
         // A fresh fetch can reuse a live generation without installing it
         // again. Keep its original window even if only a fragment survives.
         let live = self.history.ranges();
+        self.initial_pcm.clear();
+        self.initial_pcm.extend(
+            live.iter()
+                .filter(|r| r.span.store == NgcdDebugMemory::Pcm.cycle_store())
+                .copied(),
+        );
         self.installations
             .retain(|(id, _)| live.iter().any(|range| range.occurrence == *id));
         for starts in &mut self.starts {
@@ -384,6 +394,31 @@ impl Images {
             if let Some((first, _)) = start.take().filter(|(_, pc)| u64::from(*pc) == row.logical) {
                 starts.push((first.at.edge, index));
             }
+        }
+    }
+
+    pub(super) fn continuous(&self) -> bool {
+        !self.history.lost_continuity()
+    }
+
+    // The final overlay map may include replacements *after* the strobe.
+    // Use only the admitted prefix observed at that point, including
+    // earlier same-tick strobes. Each DMA fragment has its load's ordinal.
+    pub(super) fn pcm_start(&self, rows: &[EvidenceRecord], address: u32) -> Option<OccurrenceId> {
+        let address = u64::from(address);
+        let index = rows.iter().rposition(|row| {
+            matches!(row.kind, EvidenceKind::Cycle { kind, .. } if kind.is_write())
+                && matches!(row.backing, EvidenceBacking::Physical(span)
+                    if span.store == NgcdDebugMemory::Pcm.cycle_store()
+                        && (span.start..span.end).contains(&address))
+        });
+        match index {
+            Some(i) => self.occurrence(i),
+            None => self
+                .initial_pcm
+                .iter()
+                .find(|r| (r.span.start..r.span.end).contains(&address))
+                .map(|r| r.occurrence),
         }
     }
 

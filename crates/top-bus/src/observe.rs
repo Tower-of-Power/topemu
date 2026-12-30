@@ -114,6 +114,9 @@ pub enum MdCartByte {
         bank: Option<u16>,
     },
     Sram(u32),
+    /// Keep the cartridge origin distinct from the adapter vector ROM.
+    /// Both local store dictionaries use ID 13 on the combined board.
+    CdBackup(u32),
     /// A non-cartridge byte on an expanded MD board.
     Storage(StoreId, u32),
     IgnoredWrite,

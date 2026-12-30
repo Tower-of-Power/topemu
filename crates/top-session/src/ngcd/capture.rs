@@ -170,6 +170,7 @@ const _: () = assert!(
                 + size_of::<overlays::Writer>()
                 + 2 * size_of::<(u64, usize)>())
         + INSTALLATIONS * size_of::<(OccurrenceId, PhysicalSpan)>()
+        + OverlayHistory::MAX_RANGES * size_of::<crate::OverlayRange>()
         + OverlayHistory::MAX_PAYLOAD_BYTES
         + ProvenanceRecorder::MAX_PAYLOAD_BYTES
         + 512 * 1024
@@ -493,6 +494,19 @@ impl Capture {
 
     pub(crate) fn shadow(&self) -> Option<&mapping::Shadow> {
         Some(&self.journal.as_ref()?.decoder)
+    }
+
+    pub(crate) fn pcm_prefix(&self) -> Option<usize> {
+        let journal = self.journal.as_ref()?;
+        (journal.missed_write.is_none() && journal.images.continuous())
+            .then(|| journal.stage.staged().len())
+    }
+
+    pub(crate) fn pcm_start(&self, prefix: usize, address: u32) -> Option<OccurrenceId> {
+        let journal = self.journal.as_ref()?;
+        journal
+            .images
+            .pcm_start(journal.stage.staged().get(..prefix)?, address)
     }
 
     pub(crate) fn mapping(&self, cpu: usize, edge: u64) -> Option<InstructionMapping> {

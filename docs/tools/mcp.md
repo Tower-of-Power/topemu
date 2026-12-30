@@ -266,12 +266,13 @@ session.close      {"session":"ref"}
 | --- | --- |
 | Session | `session.open`, `session.close`, `session.load_rom`, `session.list`, `session.select`, `session.info`, `session.options`, `session.reset`, `session.set_option`, `session.shutdown`, `session.load_module` (does nothing) |
 | Time | `run.step_frames`, `run.step_until`, `run.step`, `run.step_device`, `run.status`, `run.stop` (returns the status), `run.start` (refused) |
-| Symbols | `symbols.load`, `symbols.export` |
+| Symbols | `symbols.scope`, `symbols.load`, `symbols.export` |
 | Processors | `cpu.list`, `cpu.registers`, `cpu.write_registers`, `cpu.read_memory`, `cpu.write_memory`, `cpu.disassemble` |
 | Memory | `mem.spaces`, `mem.read`, `mem.write`, `memory.list`, `memory.read`, `memory.write`, `memory.track_writers`, `memory.last_writer` |
 | Transfer provenance | `provenance.control`, `provenance.query`, `provenance.chain` |
 | Mega Drive family | `md.detect_compression`, `md.dump_z80_driver`, `md.dma_provenance`, `md.mars_provenance`, `md.svp_state`, `memory.svp_read`, `disasm.ssp1601` |
 | Neo Geo debugger logs | `debug.events`, `debug.faults`, `debug.profile`, `debug.call_history` |
+| Neo Geo AES/MVS and CD | `neogeo.ghidra` |
 | Neo Geo AES/MVS | `neogeo.banks`, `neogeo.system`, `neogeo.driver_fingerprint` |
 | Hosted libretro | `libretro.cores` |
 | Native ports | `native.inspect` |
@@ -413,6 +414,36 @@ the `watchdog_due` clock edge, Debug DIP pointer and values, and memory card
 status. On MVS it also reports active-low boot and live DIP bytes with switch
 states, RTC date, time and serial state, and backup RAM status. The `dips`,
 `rtc` and `backup_ram` sections are null on AES.
+
+### Neo Geo Ghidra recipes
+
+`neogeo.ghidra` returns a `topemu.neogeo.ghidra/1` JSON memory map for one
+CPU or writes it to `path`. It reads a stopped session without starting
+capture. Recipes contain no memory bytes and are limited to 512 blocks
+and 256 KiB. Use a separate Ghidra program for each language.
+
+```text
+neogeo.ghidra {"cpu":"m68k","path":"main.json"}
+neogeo.ghidra {"cpu":"z80","path":"sound.json"}
+```
+
+- The active AES/MVS slot gets fixed P and M1 blocks, separate overlays for
+  each standard P bank and each of the four M1 windows' selectors, plus
+  BIOS, SM1 and RAM where fitted. Protected or linked P maps use only the
+  decoder's current slices. Check `neogeo.banks` for the live routing.
+- CD adds each retained `ngcd.overlays` installation to the base BIOS and
+  RAM layout. Names include store, segment and generation. Upload-only
+  data uses physical offsets in the main program. A `request_label` records
+  the BIOS request only. Check `history` for loss or a different capture
+  cut. It is null without a capture.
+- Run [ghidra_neogeo.py](../../tools/re/ghidra_neogeo.py) with the recipe
+  in an empty PyGhidra program of the indicated language. It creates
+  uninitialized blocks in one transaction. Supply your own bytes using
+  each block's physical `offset` and `length` at its logical `base`.
+  To import [v2 evidence](disassembly-v2.md) for a single alias, filter
+  the export to that store, generation and physical range, then run e.g.
+  `-postScript ghidra_neogeo.py sound.json M1_8000_B06 evidence.json`.
+  Use the same capture for both files. Only fake hosts have been tested.
 
 ### Neo Geo sound-driver fingerprints
 
@@ -890,6 +921,7 @@ ym2610.provenance {"action":"status"}
 ym2610.provenance {"action":"events","command":90,"limit":32}
 ym2610.provenance {"action":"stop"}
 ym2610.provenance {"action":"writes","bank":1,"reg":1}
+ym2610.provenance {"action":"adpcm","command":90,"limit":8}
 ym2610.provenance {"action":"clear"}
 ```
 
@@ -917,7 +949,23 @@ posts of the same `command` byte.
   Missing fetch evidence, including exhaustion of the CD evidence prefix,
   leaves the context absent and increments `unqualified`.
 
-`events` and `writes` accept `command`, `epoch`, `after` (exclusive sequence),
+`adpcm` returns one row per triggering `ym_write`, preserving its sequence,
+epoch and producer. Each row names the `engine` and groups all affected
+`voices` on one page. A (bank 1) has channels 0–5 and actions `key_on` and
+`dump`. Cartridge B (bank 0) has channel 0 and actions `key_on`, `stop`,
+`reset` and `delta_n` (either byte). Voices include pan [left, right], level,
+A master level, B repeat and Delta-N, and exact `nibble_hz` as numerator
+over denominator. Unknown or inapplicable values are null.
+
+At key-on, `requested` gives programmed `start_addr` and inclusive `end_addr`
+plus ordered inclusive byte `spans` on that bus. A wraps within its start
+bank on cartridge and is bounded by 1 MiB on CD. An immediate A end or
+out-of-RAM start yields no spans. B wraps at 24 bits. CD `pcm_start`
+identifies the first byte's overlay at the strobe when known (join store 6,
+segment and generation to `ngcd.overlays`). These are requests only. Later
+writes can change playback.
+
+`events`, `writes` and `adpcm` accept `command`, `epoch`, `after` (exclusive sequence),
 `offset` (default 0) and `limit` (1–512, default 128). `writes` selects
 resolved data writes. A `bank` or `reg` filter also restricts results to
 these writes. Use `next_offset` on a frozen log or pass `last_sequence`
@@ -1106,6 +1154,54 @@ The `gaps` give offset, length, hex and reason for bytes before the first
 entry or an incomplete instruction at a boundary. This listing makes no
 claim about which bytes executed.
 
+### MD-family windows and names
+
+Call `symbols.scope` with `cpu` and `address` to discover the current window.
+The result includes the canonical CPU, bytes per address unit in `unit`,
+and a `scope` object. Copy that object unchanged into subsequent requests.
+For example, use the returned object in place of `<scope>` below.
+
+```text
+symbols.scope   {"cpu":"m68k","address":"$80000"}
+symbols.load    {"cpu":"m68k","scope":<scope>,"format":"map","input":"80000 Entry"}
+cpu.disassemble {"cpu":"m68k","scope":<scope>,"address":"sym:Entry","count":8,"md_annotations":true}
+symbols.export  {"cpu":"m68k","scope":<scope>}
+```
+
+The debugger rechecks every field against the stopped board. Rediscover
+the window after a mapping change. An aligned window covers at most 4096
+bytes and ends before a mapping discontinuity. A 1M packed Word RAM window
+can hold just one word. Two dot pixels backed by one byte get distinct
+logical windows. Physical offsets always count bytes, including for the
+word-addressed `ssp1601`. See [CPU IDs and stores](../debug-symbols.md#scoped-md-family-imports).
+
+A live numeric disassembly automatically shows matching imported labels.
+An explicit scope guards the start address and enables `sym:name` lookup.
+Use `md_annotations: true` on `symbols.scope`, `cpu.disassemble`, `trace.get`
+or a CPU assembly listing to request `annotations`. Each annotation gives
+`site`, numeric `address`, `name` and `origin` (`user` or `builtin`). An imported
+name also carries `symbol_provenance`. For example, query `$C00004` on
+`m68k` for `VDP_CONTROL_STATUS` or `$20004012` on `sh2-master` for
+`MARS_DREQ_FIFO`. A register scope permits a user override without a device
+read. SH-2 listings can also identify the contents of backed literal pools.
+
+`trace.get` resolves imported instruction names from the CPU and captured
+opcode storage, including a prefetched word consumed after a bank switch.
+It leaves uncertain or ambiguous bindings unnamed. An optional `scope`
+limits instruction labels to that window. Operand annotations use decoded
+addresses or retained SH-2 accesses. A later live bank never supplies
+the backing of a historical operand.
+
+For a live assembly listing, use `disasm.export` with `format: "asm"` and
+either `scope` or `md_annotations: true`. The usual `cpu`, `address` and
+`count` select the listing (default 16 rows, maximum 4096). The result is
+readable text with names in comments. With neither option, the ordinary
+coverage export remains available. Version 2 `layout` and `vasm` exports
+accept `cpu` and `scope` together for a frozen physical image. They attach
+exact user labels only where the observed producer, logical address and
+physical byte agree. Reloading names invalidates scoped pagination cursors.
+The usual vasm dialect and image availability limits apply.
+
 ### Scoped symbol maps
 
 `symbols.load` replaces the user labels and source rows of one stopped CPU
@@ -1190,6 +1286,11 @@ out-of-window address rejects the request. The original seven-field scope
 object also works. JSON interchange keeps the verified mapping and logical
 addresses. A second import into the same window replaces its labels.
 
+Other physical selectors are `BIOS:OFFSET`, `SM1:OFFSET`, `WORK:OFFSET`,
+`CART:OFFSET`, `PVC:OFFSET` and `Z80RAM:OFFSET`. Offsets start at zero
+in each store. SM1 must be selected and optional RAM must be installed.
+BIOS uses its canonical $C00000 window.
+
 On CD, take both decimal strings from one `ngcd.overlays` record. Select
 program DRAM with `PRG` (store 2) or sound RAM with `Z80RAM` (store 8).
 A full scope object already contains the segment and ordinal for symbol
@@ -1210,6 +1311,13 @@ physical stores and generations. V2 observed JSON and complete-image
 layout and vasm exports use exact physical labels. Conflicting logical
 aliases are omitted from physical projection. V2 retains labels up to
 256 bytes and up to 32,768 labels per snapshot.
+
+To transfer names to another session, pass the exported `document` as
+`input` to `symbols.load` with `format:"json"` and the same CPU and scope.
+Reproduce the mapping first, including the retained segment and generation
+on CD. Banked windows require the decimal string `mapping.bank` even if
+two selectors mirror identical bytes. Older banked documents without this
+field are refused. Unbanked documents omit it.
 
 #### JSON symbol documents
 

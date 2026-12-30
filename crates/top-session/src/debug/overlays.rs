@@ -135,6 +135,7 @@ const _: () = assert!(
 
 impl<'a> OverlayHistory<'a> {
     pub(crate) const MAX_IMAGES: usize = IMAGES;
+    pub(crate) const MAX_RANGES: usize = RANGES;
 
     /// Worst case including both Arc counters, every reference charged as a
     /// separate allocation, pass storage, two rollback marks and hash state.

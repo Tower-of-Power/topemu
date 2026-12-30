@@ -31,8 +31,9 @@ use top_host_api::{
     MemorySearchSummary, MutationChange, MutationOrigin, NeoBeamGrid, NeoBusProfile, NeoBusView,
     NeoEventsProfile, NeoEventsView, NeoFaultsView, NeoGeoLspcCounters, NeoGeoProbeExt,
     NeoSystemDebug, Probe, Register, RegisterPoke, Rule, RuleId, SourceId, SourceView, StepUnit,
-    Time, TraceConfig, TraceCpuMask, TraceLogView, TranscriptView, Ym2610Debug, Ym2610MixControl,
-    Ym2610ProbeExt, Ym2610ProvenancePage, Ym2610ProvenanceQuery, Ym2610VgmCapture, Ym2610VgmPage,
+    Time, TraceConfig, TraceCpuMask, TraceLogView, TranscriptView, Ym2610AdpcmRow, Ym2610Debug,
+    Ym2610MixControl, Ym2610ProbeExt, Ym2610ProvenancePage, Ym2610ProvenanceQuery,
+    Ym2610VgmCapture, Ym2610VgmPage,
 };
 
 use super::NeoGeoSession;
@@ -446,6 +447,21 @@ impl NeoGeoSession {
         self.debug.analysis_changed(&self.system);
         Ok(())
     }
+
+    fn neogeo_windows(
+        &self,
+        symbols: bool,
+    ) -> Result<Vec<top_host_api::evidence::InstructionMapping>, DebugError> {
+        self.admit_debug()?;
+        let initial;
+        let capture = if let Some(capture) = self.debug.exec.obs.cart.as_deref() {
+            capture
+        } else {
+            initial = super::mapping::Capture::new(&self.system);
+            &initial
+        };
+        Ok(capture.windows(&self.system, symbols))
+    }
 }
 
 impl NeoGeoProbeExt for NeoGeoSession {
@@ -468,15 +484,13 @@ impl NeoGeoProbeExt for NeoGeoSession {
     fn neogeo_rom_windows(
         &self,
     ) -> Result<Vec<top_host_api::evidence::InstructionMapping>, DebugError> {
-        self.admit_debug()?;
-        let initial;
-        let capture = if let Some(capture) = self.debug.exec.obs.cart.as_deref() {
-            capture
-        } else {
-            initial = super::mapping::Capture::new(&self.system);
-            &initial
-        };
-        Ok(capture.rom_windows(&self.system))
+        self.neogeo_windows(false)
+    }
+
+    fn neogeo_symbol_windows(
+        &self,
+    ) -> Result<Vec<top_host_api::evidence::InstructionMapping>, DebugError> {
+        self.neogeo_windows(true)
     }
 
     fn lspc_writes(
@@ -679,7 +693,7 @@ impl Ym2610ProbeExt for NeoGeoSession {
             let snap = self.system.neogeo_ym2610_snapshot();
             let gate = self.system.neogeo_sound_mailbox().2;
             self.debug
-                .start_sound_log(cut, gate, (snap.selected_bank, snap.selected_reg))?;
+                .start_sound_log(cut, gate, BoardMeta::cartridge(&self.system), &snap)?;
         } else {
             self.debug.stop_sound_log(cut);
         }
@@ -698,6 +712,18 @@ impl Ym2610ProbeExt for NeoGeoSession {
     ) -> Result<Ym2610ProvenancePage, DebugError> {
         self.admit_debug()?;
         Ok(BoardMeta::cartridge(&self.system).provenance(
+            self.debug.exec.obs.sound.as_deref(),
+            self.cut(),
+            query,
+        ))
+    }
+
+    fn ym2610_adpcm(
+        &self,
+        query: &Ym2610ProvenanceQuery,
+    ) -> Result<Ym2610ProvenancePage<Ym2610AdpcmRow>, DebugError> {
+        self.admit_debug()?;
+        Ok(BoardMeta::cartridge(&self.system).adpcm(
             self.debug.exec.obs.sound.as_deref(),
             self.cut(),
             query,

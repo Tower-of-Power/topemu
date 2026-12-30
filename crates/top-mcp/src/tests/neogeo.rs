@@ -8,6 +8,7 @@
 //!   `trace.disable`) with and without registers, across stepped execution,
 //!   ring-buffer wrap, and deterministic parity vs an untraced twin.
 
+mod ghidra;
 mod provenance;
 
 use std::{
@@ -36,6 +37,13 @@ fn words(out: &mut [u8], at: usize, code: &[u16]) {
     for (i, word) in code.iter().enumerate() {
         out[at + 2 * i..at + 2 * i + 2].copy_from_slice(&word.to_be_bytes());
     }
+}
+
+fn uses_sound_driver(system: &str) -> bool {
+    matches!(
+        system,
+        "aes-chain" | "mvs-chain" | "aes-adpcm" | "mvs-adpcm"
+    )
 }
 
 fn cartridge_firmware(board: NeoBoard, system: &str) -> NeoFirmware {
@@ -75,7 +83,7 @@ fn cartridge_firmware(board: NeoBoard, system: &str) -> NeoFirmware {
         bios.into_boxed_slice(),
         board.has_system_pair().then(|| {
             match system {
-                "aes-chain" | "mvs-chain" => provenance::driver(),
+                _ if uses_sound_driver(system) => provenance::driver(system),
                 // Stop the pre-switch SM1 path. A ROM full of NOPs spends
                 // the entire analysis budget before the selected M1 roots.
                 "analysis" => vec![0x76; 0x2_0000],
@@ -119,7 +127,7 @@ fn synthetic_cartridge_session(board: NeoBoard, system: &str) -> NeoGeoSession {
     let mut fix = vec![0; 0x2_0000];
     if system == "historical" {
         historical_program(&mut p, &mut sprites, &mut fix);
-    } else if matches!(system, "aes-chain" | "mvs-chain") {
+    } else if uses_sound_driver(system) {
         words(&mut p, 0x120, &provenance::MAIN);
     } else if system == "neo-edges" {
         program_edges(&mut p);
@@ -235,8 +243,8 @@ fn synthetic_z80(system: &str) -> Vec<u8> {
     if system == "video-pages" {
         return vec![0x76; 0x1_0000];
     }
-    if matches!(system, "aes-chain" | "mvs-chain") {
-        return provenance::driver();
+    if uses_sound_driver(system) {
+        return provenance::driver(system);
     }
     let mut z80 = vec![0; 0x1_0000];
     z80[..4].copy_from_slice(&[0x3e, 0x00, 0x76, 0x18]);
@@ -537,9 +545,9 @@ impl Opener for NeoOpener {
             })),
             Some(
                 system @ ("neogeo" | "neo-edges" | "mvs" | "sound" | "vgm" | "claimed"
-                | "aes-chain" | "mvs-chain"),
+                | "aes-chain" | "mvs-chain" | "aes-adpcm" | "mvs-adpcm"),
             ) => {
-                let board = if matches!(system, "mvs" | "mvs-chain") {
+                let board = if matches!(system, "mvs" | "mvs-chain" | "mvs-adpcm") {
                     NeoBoard::Mvs
                 } else {
                     NeoBoard::Aes
@@ -558,12 +566,14 @@ impl Opener for NeoOpener {
                 }))
             }
             Some(
-                system @ ("ngcd" | "cd-chain" | "ngcd-dma" | "ngcd-logs" | "ngcd-edges"
-                | "ngcd-load" | "ngcd-overlays" | "ngcd-writers" | "ngcd-pixel"),
+                system @ ("ngcd" | "cd-chain" | "cd-adpcm" | "ngcd-dma" | "ngcd-logs"
+                | "ngcd-edges" | "ngcd-load" | "ngcd-overlays" | "ngcd-writers"
+                | "ngcd-pixel"),
             ) => Ok(Box::new(NeoMachine {
                 system: "Neo Geo CD",
                 core: RefCell::new(match system {
                     "cd-chain" => provenance::cd(),
+                    "cd-adpcm" => provenance::cd_adpcm(),
                     "ngcd-dma" => synthetic_ngcd_dma(),
                     "ngcd-logs" => ngcd_logs(),
                     "ngcd-overlays" => ngcd_overlay_program(),

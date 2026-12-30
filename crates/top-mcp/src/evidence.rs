@@ -1303,10 +1303,37 @@ fn select_layout_image<'a>(
     Ok((store, image))
 }
 
+fn export_scope(
+    session: &mut Session,
+    args: &Args,
+    filter: &mut Filter,
+    effective: &mut Value,
+) -> Result<Option<top_host_api::evidence::LocationScope>> {
+    if !args.has("scope") {
+        return Ok(None);
+    }
+    if !matches!(args.text("format"), Some("layout" | "vasm")) {
+        return Err(invalid_filter());
+    }
+    let scope = crate::symbols::checked_scope(session, args)?.scope;
+    if !session.probe(|probe| Ok(probe.md_ext().is_some()))?
+        || filter.store.is_some_and(|s| s != scope.plane().store)
+    {
+        return Err(invalid_filter());
+    }
+    filter.store = Some(scope.plane().store);
+    effective["store"] = scope.plane().store.0.into();
+    effective["scope"] = args.any("scope").cloned().unwrap_or_default();
+    effective["symbol_revision"] = session.symbols.revision.into();
+    Ok(Some(scope))
+}
+
 fn build_layout<'a>(
     prefix: &'a Prefix,
     projection: &Projection,
     filter: &Filter,
+    scope: Option<top_host_api::evidence::LocationScope>,
+    symbols: &top_probe::symbols::QualifiedSymbols,
 ) -> Result<(top_probe::layout::SourceLayout, &'a EvidenceImage)> {
     let (store, image) = select_layout_image(prefix, filter)?;
     let (store_id, generation, producer) = (store.id, image.generation, filter.producer);
@@ -1324,7 +1351,11 @@ fn build_layout<'a>(
             logical: at.logical,
             flags,
         });
-    Ok((layout::build(store, image, claims)?, image))
+    if scope.is_some_and(|s| producer != Some(s.plane().producer) || s.plane().store != store_id) {
+        return Err(invalid_filter());
+    }
+    let bindings = scope.map(|window| (window, symbols));
+    Ok((layout::build(store, image, claims, bindings)?, image))
 }
 
 fn analyzed_losses_json(losses: &BTreeMap<(LossReason, LossUnit), u64>) -> Vec<Value> {
@@ -2234,6 +2265,18 @@ fn analyzed_document<'a>(
     }
 }
 
+fn check_overlay_format(args: &Args, prefix: &Prefix, filter: &Filter) -> Result<()> {
+    if !matches!(args.text("format"), None | Some("json"))
+        && prefix
+            .overlays
+            .keys()
+            .any(|&(store, _)| filter.store.is_none_or(|s| s == store))
+    {
+        return Err(ToolError::new("Sparse NGCD overlays require JSON export."));
+    }
+    Ok(())
+}
+
 pub(crate) fn export(
     session: &mut Session,
     args: &Args,
@@ -2246,6 +2289,7 @@ pub(crate) fn export(
     let given = args.any("filter").unwrap_or(&empty);
     let mut filter = Filter::parse(given)?;
     let mut effective = given.clone();
+    let scope = export_scope(session, args, &mut filter, &mut effective)?;
     // Stage a different live cut until the entire request succeeds. Even a
     // failed file write must leave previously issued continuations usable.
     let unavailable = || ToolError::new("No frozen v2 evidence is available.");
@@ -2266,14 +2310,7 @@ pub(crate) fn export(
     check_access(&frozen.access)?;
     let prefix = &frozen.data;
     filter.bind_cpu(prefix, &session.cpus, args, &mut effective)?;
-    if !matches!(args.text("format"), None | Some("json"))
-        && prefix
-            .overlays
-            .keys()
-            .any(|&(store, _)| filter.store.is_none_or(|s| s == store))
-    {
-        return Err(ToolError::new("Sparse NGCD overlays require JSON export."));
-    }
+    check_overlay_format(args, prefix, &filter)?;
     let serial = session.evidence.serial + u64::from(pending.is_some());
     let id = format!("{}-cdl-{serial}", session.handle);
     let projection = frozen.projection.get_or_init(|| Projection::new(prefix));
@@ -2285,7 +2322,8 @@ pub(crate) fn export(
     } else if args.text("format") == Some("sega2asm") {
         sega2asm::export(frozen, projection, &filter, &snapshot, path.is_some())?
     } else if matches!(args.text("format"), Some("layout" | "vasm")) {
-        let (built, image) = build_layout(prefix, projection, &filter)?;
+        let (built, image) =
+            build_layout(prefix, projection, &filter, scope, &session.symbols.names)?;
         if args.text("format") == Some("vasm") {
             let dialect = layout::dialect(args.text("dialect"))?;
             let source = top_probe::vasm::Source::new(&built, &image.bytes, dialect)
