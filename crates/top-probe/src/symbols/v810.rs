@@ -32,9 +32,7 @@
 //! - [2] `jbrandwood/v810-gcc` at `7d37f0ed46d862c81e309136b441994f18a0af25`,
 //!   `patch/binutils-2.27-v810.patch`.
 
-use super::{
-    SourceLines, compressed_dwarf_section, discarded_dwarf_address, dwarf_symbols, message,
-};
+use super::{SourceLines, linear_dwarf, message};
 use alloc::{
     collections::{BTreeMap, BTreeSet, btree_map::Entry},
     format,
@@ -374,38 +372,9 @@ type Dwarf = (Vec<(u32, String)>, Result<SourceLines, String>);
 
 /// DWARF names and source lines. A bad line table keeps the names.
 fn dwarf(elf: &ElfBytes<AnyEndian>) -> Result<Dwarf, String> {
-    if let Some(section) = compressed_dwarf_section(elf)? {
-        return Err(format!("compressed section {section} is unsupported"));
-    }
-    // Zero is GNU ld's address for discarded code, unless a section is there.
-    let zero_is_mapped = elf.section_headers().is_some_and(|headers| {
-        headers.iter().any(|header| {
-            header.sh_addr == 0
-                && header.sh_size != 0
-                && header.sh_flags & u64::from(abi::SHF_ALLOC) != 0
-        })
-    });
     let mut names = Vec::new();
-    let mut lines = Ok(if zero_is_mapped {
-        SourceLines::linear_from_zero()
-    } else {
-        SourceLines::linear()
-    });
-    let has_lines = elf
-        .section_header_by_name(".debug_line")
-        .map_err(message)?
-        .is_some();
-    dwarf_symbols(
-        elf,
-        has_lines.then_some(&mut lines),
-        |(pc, len)| Some((canonical(pc), len)),
-        |address, name| {
-            if discarded_dwarf_address(address, zero_is_mapped) {
-                Ok(())
-            } else {
-                push(&mut names, address, name)
-            }
-        },
-    )?;
+    let lines = linear_dwarf(elf, canonical, |address, name| {
+        push(&mut names, address, name)
+    })?;
     Ok((names, lines))
 }

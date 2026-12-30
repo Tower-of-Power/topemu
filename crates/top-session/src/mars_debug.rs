@@ -289,6 +289,7 @@ const fn address_mask(master: u8) -> u32 {
 #[derive(Default)]
 struct Instructions {
     origins: crate::debug::md_evidence::Shadow,
+    video: cdl::VideoLanes,
     open: [Option<Started>; 3],
     done: Vec<Started>,
 }
@@ -481,6 +482,10 @@ impl<const CD: bool> Observer for Breakpoints<CD> {
     }
     fn md_origin(&mut self, event: top_core::observe::MdOrigin) {
         if let Some(instructions) = self.instructions() {
+            // The host reports the cycle, but only the adapter knows which
+            // framebuffer page answered it.
+            let mut event = event;
+            instructions.video.apply(&mut event);
             let _ = instructions.origins.observe(event, None);
         }
         if let Some(c) = self.capture.get_mut() {
@@ -492,6 +497,9 @@ impl<const CD: bool> Observer for Breakpoints<CD> {
         req: &top_core::observe::CycleReq,
         lanes: [top_core::observe::MdCartByte; 2],
     ) {
+        if let Some(instructions) = self.instructions() {
+            instructions.video.sample(CD, req, lanes);
+        }
         if let Some(c) = self.capture.get_mut() {
             c.video(req, lanes);
         }
@@ -686,6 +694,7 @@ impl<const CD: bool> Observer for Breakpoints<CD> {
 #[derive(Default)]
 pub(crate) struct TraceMark {
     origins: crate::debug::md_evidence::Shadow,
+    video: cdl::VideoLanes,
     sh: Option<Box<[cdl::Queue; 2]>>,
     staged: usize,
     lost: TraceLoss,
@@ -712,6 +721,7 @@ impl<const CD: bool> Rewind for Breakpoints<CD> {
                         staged: trace.staged.len(),
                         lost: trace.lost,
                         origins: instructions.origins,
+                        video: instructions.video,
                         sh: Some(trace.sh.clone()),
                         done: instructions.done.len(),
                         open: instructions.open,
@@ -737,6 +747,7 @@ impl<const CD: bool> Rewind for Breakpoints<CD> {
             trace.lost = mark.lost;
             let instructions = trace.instructions.get_mut();
             instructions.origins = mark.origins;
+            instructions.video = mark.video;
             if let Some(sh) = &mark.sh {
                 trace.sh.clone_from(sh);
             }
@@ -2132,4 +2143,69 @@ fn a_rewound_pass_leaves_no_instruction_or_bytes_behind() {
     debug.reset_timeline();
     debug.commit_trace(&Joint::md(50));
     assert!(debug.trace_log().entries.is_empty());
+}
+
+#[test]
+fn code_in_the_framebuffer_keeps_the_page_that_answered_its_fetch() {
+    use top_core::{
+        CycleStatus,
+        observe::{CycleReq, MdCartByte, MdOrigin, mars::PAGE},
+    };
+
+    let cpus = trace_cpus(&CART_CPUS);
+    let mut debug = MarsDebugger::<top_core::S32xMachine>::default();
+    debug
+        .set_trace_logging(Some(TraceConfig::for_cpus(TraceCpuMask::M68K)), cpus)
+        .unwrap();
+    let obs = &mut debug.exec.obs;
+    let sample = |page: usize, offset| {
+        [
+            MdCartByte::Storage(PAGE[page], offset),
+            MdCartByte::Storage(PAGE[page], offset + 1),
+        ]
+    };
+    // The opcode and its lookahead word, as the host and the adapter see them.
+    for (seq, offset) in [(1, 0), (2, 2)] {
+        let req = CycleReq {
+            addr: 0x84_0000 + offset,
+            size: Size::Word,
+            kind: CycleKind::Fetch,
+            seq,
+            ..CycleReq::default()
+        };
+        obs.mars_video(&req, sample(1, offset));
+        // A discarded pass saw the other page.
+        let mark = obs.mark();
+        obs.mars_video(&req, sample(0, offset));
+        obs.rewind(&mark);
+        obs.md_origin(MdOrigin::Cartridge {
+            req,
+            at: u64::from(seq),
+            data: 0x4e71,
+            status: CycleStatus::Ok,
+            lanes: [MdCartByte::Unbacked; 2],
+        });
+    }
+    let start = ProbeEvent::Insn {
+        master: 0,
+        pc: 0x84_0000,
+        at: 10,
+    };
+    let _ = obs.probe(&start, false);
+    obs.md_origin(MdOrigin::MainByte { at: 10 });
+    obs.md_bytes(0, 0x84_0000, &[0x4e, 0x71]);
+    debug.commit_trace(&Joint::md(20));
+
+    let log = debug.trace_log();
+    assert_eq!(starts(&log), [(M68K.0, 10, 0x84_0000)]);
+    let board = top_probe::md::Board {
+        cd: false,
+        mars: true,
+    };
+    let byte = debug
+        .trace
+        .as_ref()
+        .and_then(|trace| trace.md_byte(log.entries[0].seq, board))
+        .unwrap();
+    assert_eq!((byte.store.0, byte.offset), (PAGE[1].0, 0));
 }

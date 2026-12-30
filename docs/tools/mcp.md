@@ -962,8 +962,18 @@ plus ordered inclusive byte `spans` on that bus. A wraps within its start
 bank on cartridge and is bounded by 1 MiB on CD. An immediate A end or
 out-of-RAM start yields no spans. B wraps at 24 bits. CD `pcm_start`
 identifies the first byte's overlay at the strobe when known (join store 6,
-segment and generation to `ngcd.overlays`). These are requests only. Later
-writes can change playback.
+segment and generation to `ngcd.overlays`). A request is not playback. Later
+writes can cut it short or change it.
+
+`observed` on a key-on reports the bytes the chip read for that voice, up to
+its next key-on, dump, stop or reset. `bytes` counts every fetch, so a loop
+counts again. `spans` holds at most four distinct inclusive runs in the order
+of first fetch, and `omitted` counts fetches outside them. On CD, `pcm`
+identifies the overlay behind a run, or null when the capture did not see it
+installed. `unbacked` counts fetches past the end of the sample region, which
+return zero. Other actions have a null `observed`. The status adds
+`sample_reads`, `unattributed_reads` (no retained key-on, as after a mid-run
+start) and `lost_reads` (over the bound of a run).
 
 `events`, `writes` and `adpcm` accept `command`, `epoch`, `after` (exclusive sequence),
 `offset` (default 0) and `limit` (1–512, default 128). `writes` selects
@@ -1206,7 +1216,9 @@ An explicit scope guards the start address and enables `sym:name` lookup.
 Use `md_annotations: true` on `symbols.scope`, `cpu.disassemble`, `trace.get`
 or a CPU assembly listing to request `annotations`. Each annotation gives
 `site`, numeric `address`, `name` and `origin` (`user` or `builtin`). An imported
-name also carries `symbol_provenance`. For example, query `$C00004` on
+name also carries `symbol_provenance`, and its byte `size` when an ELF gave
+one. `symbols.scope` then also returns the `source` (`file` and `line`) of the
+address. For example, query `$C00004` on
 `m68k` for `VDP_CONTROL_STATUS` or `$20004012` on `sh2-master` for
 `MARS_DREQ_FIFO`. A register scope permits a user override without a device
 read. SH-2 listings can also identify the contents of backed literal pools.
@@ -1221,18 +1233,56 @@ the backing of a historical operand.
 For a live assembly listing, use `disasm.export` with `format: "asm"` and
 either `scope` or `md_annotations: true`. The usual `cpu`, `address` and
 `count` select the listing (default 16 rows, maximum 4096). The result is
-readable text with names in comments. With neither option, the ordinary
+readable text with names and `file:line` in comments. With neither option, the ordinary
 coverage export remains available. Version 2 `layout` and `vasm` exports
 accept `cpu` and `scope` together for a frozen physical image. They attach
 exact user labels only where the observed producer, logical address and
 physical byte agree. Reloading names invalidates scoped pagination cursors.
 The usual vasm dialect and image availability limits apply.
 
+#### SH-2 ELF programs
+
+On a 32X or 32X CD, `symbols.load` with `format: "elf"` reads the linked
+program of an SH-2: a big-endian SH ELF32 executable. Give a local `path`, or
+the file as base64 in `input`.
+
+```text
+symbols.load    {"cpu":"sh2-master","format":"elf","path":"/work/game.elf"}
+symbols.scope   {"cpu":"sh2-master","address":"$06000000","md_annotations":true}
+cpu.disassemble {"cpu":"sh2-master","scope":<scope>,"address":"sym:_start","count":8}
+```
+
+Names come from `.symtab`, or from `.dynsym` in a stripped file. DWARF adds
+subprograms and labels at unnamed addresses. Uncompressed `.debug_line`
+versions 2 to 5 add source lines.
+
+Without `scope`, the import fills every window that shows the linked storage
+now, at the cached and the cache-through address (`$06000000` and
+`$26000000`, `$02000000` and `$22000000`). With `scope`, it fills only that
+window. Load the file once per SH-2, because each has its own names.
+
+The result counts the `loaded` symbols, the `windows` they fill and the
+`source_rows` over those windows. `skipped` counts symbols without current
+storage or with an unusable name. `warnings` reports damaged DWARF, which does
+not stop the import of the names. An import with nothing to bind is an error.
+
+Limits:
+
+- Names bind to the mapping at the time of the call. Cartridge code needs the
+  ROM visible to the SH-2, so load while RV is 0.
+- The debugger does not check that the file matches the loaded program.
+- A file can hold 16 MiB, and its addresses can touch 8 MiB of 4 KiB pages.
+- All windows together keep at most 524,288 source rows. An import that would
+  exceed this is refused and changes nothing.
+- `symbols.export` keeps the start of each source row and no symbol sizes.
+
 ### Scoped symbol maps
 
 `symbols.load` replaces the user labels and source rows of one stopped CPU
-window. Supply the contents inline. The optional `origin` is a provenance
-label, defaulting to `inline`. Neither it nor a source path opens a file.
+window. An [`elf`](#sh-2-elf-programs) import can fill several. Supply the
+contents inline. Only `elf` also takes a `path`. The optional `origin` is a
+provenance label, defaulting to `inline`, or to the file name with `path`.
+Neither it nor a source path opens a file.
 For example, a synthetic 256-byte mapping might accept this request.
 
 ```json
@@ -1267,6 +1317,7 @@ alone cannot verify a mapping.
 | `convsym_log` | `ConvSym` text log (`-output log`), e.g. `200: Entry`. `;` and `#` start a comment. See [Whole-program symbol lists](#whole-program-symbol-lists). |
 | `mlb` | Mesen labels, e.g. `NesPrgRom:0020-002F:Entry:First line\nsecond line`. Needs `space`. See [Mesen label files](#mesen-label-files). |
 | `json` | A [`topemu.symbols/1`](symbols-v1.schema.json) document, as written by `symbols.export`. Refuses `origin`, because each symbol carries its own. |
+| `elf` | A linked big-endian SH ELF32 program, in base64 or from `path`. Its `scope` is optional. See [SH-2 ELF programs](#sh-2-elf-programs). |
 
 Except in `mlb` and `json`, names use ASCII letters, digits, `_`, `$` and `.`
 and cannot start with a digit. The first alias at an address is displayed. Multiple distinct
@@ -1903,6 +1954,29 @@ and graph revision when applicable. Pagination uses only frozen data.
 
 To read `topemu.cdl/2` and `topemu.disassembly/2` files in Ghidra or IDA, see
 [Importing v2 evidence](disassembly-v2.md).
+
+##### YM2610 sample reads
+
+On Neo Geo AES, MVS and CD, `cdl.start` also records the sample bytes the
+YM2610 fetched. `cdl.get` and `cdl.export` with `version: 2` return them as
+`read` ranges after the CPU rows, one row for each contiguous run. A sample
+that stops early covers only its played prefix, unlike the `requested` spans
+of `ym2610.provenance`, and a loop covers its bytes once.
+
+| Board | Producer | Store |
+|---|---|---|
+| AES, MVS | 2 (ADPCM-A) | V-ROM A of the active slot |
+| AES, MVS | 3 (ADPCM-B) | V-ROM B, or V-ROM A when the cartridge shares it |
+| CD | 4 (ADPCM-A) | 6 (PCM RAM), with the generation from `ngcd.overlays` |
+
+Use `cdl.get {"version":2,"filter":{"producer":2}}` for one engine. A byte
+window clips the ranges. These rows have no `logical` address. CD bytes whose
+installation the capture did not see, and V-ROM too large to pin within
+64 MiB, count as an `unavailable` loss. The capture keeps 2,048 separate runs.
+Reads beyond that bound count as an `overflow` loss in bytes. A read past the
+end of the region returns zero from no store. It has no range and is not a
+loss. `observed.unbacked` in `ym2610.provenance` counts it. The disassembly
+graph leaves sample reads out.
 
 ##### Observed transfers on the Mega Drive family and Neo Geo
 

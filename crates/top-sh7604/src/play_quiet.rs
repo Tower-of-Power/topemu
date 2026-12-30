@@ -49,7 +49,9 @@ impl Sh7604 {
                     base: pc & !15,
                     index: cache::index(way, pc & !15),
                 };
-                cache::index(way, pc)
+                // Use the same line offset as a hint hit, so the common
+                // fetch needs only the low four PC bits on either path.
+                hint.index_at(pc)
             } else {
                 break (Phase::Fetch, last_word);
             };

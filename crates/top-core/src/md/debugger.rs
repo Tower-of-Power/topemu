@@ -190,6 +190,10 @@ impl MdMachine {
             }
             select => return expansion(select, route.address),
         }
+        // The PRO host placeholder is not a native cartridge.
+        if self.pro().is_some() {
+            return None;
+        }
         let cart = self.chips.slot.cart.native()?;
         Some(cart.debug_cd_origins(&req)[0])
     }

@@ -10,9 +10,10 @@ use super::{
 };
 use crate::{
     OverlayExtent, OverlayHistory, OverlayRange, SparseCdl,
+    debug::ym2610::samples::Read,
     evidence::{Boundary, Stage},
 };
-use alloc::vec::Vec;
+use alloc::{collections::BTreeMap, vec::Vec};
 use top_core::{Time, ngcd::NgcdDebugMemory};
 use top_host_api::{
     DebugError, NgcdOverlay, NgcdOverlays,
@@ -419,6 +420,45 @@ impl Images {
                 .iter()
                 .find(|r| (r.span.start..r.span.end).contains(&address))
                 .map(|r| r.occurrence),
+        }
+    }
+
+    // The same rule as `pcm_start` for every fetch of a pass, in one sweep.
+    // A pass only appends rows, so the prefixes never go back. An upload can
+    // hold far more bytes than a pass reads, so follow only the bytes read.
+    pub(super) fn resolve_pcm(&self, rows: &[EvidenceRecord], reads: &mut [Read]) {
+        let mut installed: BTreeMap<u64, Option<OccurrenceId>> = reads
+            .iter()
+            .filter(|read| read.prefix.is_some())
+            .map(|read| (read.event.address.into(), None))
+            .collect();
+        for live in &self.initial_pcm {
+            for (_, current) in installed.range_mut(live.span.start..live.span.end) {
+                *current = Some(live.occurrence);
+            }
+        }
+        let mut next = 0;
+        for read in reads {
+            let Some(prefix) = read.prefix.filter(|&n| n <= rows.len()) else {
+                continue;
+            };
+            while next < prefix {
+                let row = &rows[next];
+                if let (EvidenceKind::Cycle { kind, .. }, EvidenceBacking::Physical(span)) =
+                    (row.kind, row.backing)
+                {
+                    if kind.is_write() && span.store == NgcdDebugMemory::Pcm.cycle_store() {
+                        for (_, current) in installed.range_mut(span.start..span.end) {
+                            *current = self.occurrence(next);
+                        }
+                    }
+                }
+                next += 1;
+            }
+            read.generation = installed
+                .get(&u64::from(read.event.address))
+                .copied()
+                .flatten();
         }
     }
 

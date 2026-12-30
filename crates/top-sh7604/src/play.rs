@@ -275,7 +275,12 @@ impl FetchLine {
 
     #[inline]
     fn get(self, pc: u32) -> Option<usize> {
-        (pc & !15 == self.base).then_some(self.index | (pc & 15) as usize)
+        (pc & !15 == self.base).then_some(self.index_at(pc))
+    }
+
+    #[inline]
+    fn index_at(self, pc: u32) -> usize {
+        self.index | (pc & 15) as usize
     }
 
     #[inline]

@@ -44,9 +44,11 @@ Map addresses are logical hexadecimal addresses in the CPU's own units.
 | 32X | adds `sh2-master`, `sh2-slave` to MD | RV and ROM bank selects, vector overlay, private boot ROMs, SDRAM and video storage |
 | 32X CD | both expansion CPU sets | Disc or cartridge selection, with separate CD and adapter store identities |
 
-Each import replaces one window. The same CPU address can have distinct
-names in different SSF2 banks. Both SH-2s can name the same SDRAM byte
-independently, as can cached and cache-through aliases. An import stays
+Each import replaces one window, except a [linked SH-2
+ELF](tools/mcp.md#sh-2-elf-programs), which fills every window of one CPU that
+shows its storage. The same CPU address can have distinct names in different
+SSF2 banks. Both SH-2s can name the same SDRAM byte independently, as can
+cached and cache-through aliases. An import stays
 attached to the physical slot across RAM writes. Timeline resets and state
 loads clear session imports. A missing grant, unbacked program word or
 unproven mapping can leave an address unavailable.
