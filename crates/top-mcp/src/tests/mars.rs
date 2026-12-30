@@ -595,12 +595,13 @@ fn live_vector_tables_seed_both_sh2s_on_the_cartridge_and_cd_boards() {
             if offset == 0x100 {
                 continue; // Observed code is never downgraded.
             }
+            let start = offset.to_string();
             let found = regions.iter().any(|region| {
                 let at = &region["location"];
                 region["kind"] == "code"
                     && at["producer"] == cpu
                     && at["store"] == store
-                    && at["start"] == offset.to_string()
+                    && at["start"] == start.as_str()
             });
             assert!(found, "{cpu} {store} {offset}: {regions:?}");
         }
