@@ -793,105 +793,23 @@ impl NeoCdl {
     /// The coverage as text: per block, every run of bytes with the same flags, and for a
     /// run of executed code its disassembly. Offsets are physical.
     pub(crate) fn export<B: NeoBoard>(&self, board: &B) -> String {
-        use core::fmt::Write;
-        let mut out = String::new();
-        let _ = writeln!(
-            out,
-            "; TopEmu code/data log export ({}). This listing does not assemble.",
-            board.bus_profile().board
-        );
-        let _ = writeln!(
-            out,
-            "; Ranges and instruction positions are physical byte offsets into each block.\n\
-             ; Logical PCs are unknown. PC-relative operands are unresolved.\n\
-             ; Flags: C code, O operand, \
-             R data read, W data write, M modified code, 6 68000, Z Z80"
-        );
+        use top_probe::neogeo::physical;
+        let mut out = physical::header(board.bus_profile().board);
         for table in &self.tables {
             let name = B::SPACES
                 .iter()
                 .find(|&&(space, _)| space == table.space)
                 .map_or("block", |&(_, name)| name);
-            let _ = writeln!(
-                out,
-                "\n; block {} {name}, {} bytes",
-                table.space.0,
-                table.flags.len()
+            physical::block(
+                &mut out,
+                table.space,
+                name,
+                &table.flags,
+                board.storage(table.space).unwrap_or(&[]),
+                |_, _| {},
             );
-            let bytes = board.storage(table.space).unwrap_or(&[]);
-            let mut start = 0;
-            while start < table.flags.len() {
-                let flags = table.flags[start];
-                let mut end = start + 1;
-                while end < table.flags.len() && table.flags[end] == flags {
-                    end += 1;
-                }
-                if !flags.is_empty() {
-                    let _ = writeln!(out, "${start:06X}-${:06X} {}", end - 1, flag_letters(flags));
-                    if flags.intersects(CdlFlags::CODE) {
-                        for at in start..end {
-                            disassemble(&mut out, &table.flags, bytes, at);
-                        }
-                    }
-                }
-                start = end;
-            }
         }
         out
-    }
-}
-
-fn flag_letters(flags: CdlFlags) -> String {
-    [
-        (CdlFlags::CODE, 'C'),
-        (CdlFlags::OPERAND, 'O'),
-        (CdlFlags::DATA_READ, 'R'),
-        (CdlFlags::DATA_WRITE, 'W'),
-        (CdlFlags::MODIFIED_CODE, 'M'),
-        (CdlFlags::M68K, '6'),
-        (CdlFlags::Z80, 'Z'),
-    ]
-    .into_iter()
-    .filter(|&(flag, _)| flags.intersects(flag))
-    .map(|(_, letter)| letter)
-    .collect()
-}
-
-/// A CODE byte and its OPERAND bytes occupy different flag runs. Never start a
-/// second instruction in an operand or complete one with unlogged bytes.
-fn disassemble(out: &mut String, flags: &[CdlFlags], bytes: &[u8], at: usize) {
-    use core::fmt::Write;
-    let cpu = if flags[at].intersects(CdlFlags::M68K) {
-        NeoCpu::M68k
-    } else {
-        NeoCpu::Z80
-    };
-    let operand = CdlFlags::OPERAND | cpu_flag(cpu);
-    let len = 1 + flags[at + 1..]
-        .iter()
-        .take(MAX_TRACE_BYTES - 1)
-        .take_while(|flag| flag.contains(operand))
-        .count();
-    // Zero is a placeholder for decoding only. Discard every operand whose
-    // rendering depends on this PC, including 68000 PC-indexed addresses.
-    let Some(row) = bytes
-        .get(at..at + len)
-        .and_then(|window| listing::decode(cpu.listing(), 0, window))
-    else {
-        return;
-    };
-    let mut hex = String::new();
-    for byte in row.bytes {
-        let _ = write!(hex, "{byte:02X}");
-    }
-    if row.relative_target.is_some() {
-        let mnemonic = row.instruction.split_whitespace().next().unwrap_or("?");
-        let _ = writeln!(
-            out,
-            "    ${at:06X}  {hex:<20} {mnemonic} <PC-relative unresolved>"
-        );
-    } else {
-        let _ = writeln!(out, "    ${at:06X}  {hex:<20} {}", row.instruction);
     }
 }
 
@@ -1768,23 +1686,6 @@ impl Analysis {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn physical_listing_hides_relative_operands_on_both_cpus() {
-        for (cpu, bytes, mnemonic) in [
-            (CdlFlags::Z80, &[0x18, 0x10][..], "JR"),
-            (CdlFlags::M68K, &[0x41, 0xfb, 0x00, 0x10], "LEA"),
-        ] {
-            let mut flags = vec![cpu | CdlFlags::OPERAND; bytes.len()];
-            flags[0] = cpu | CdlFlags::CODE;
-            let mut text = String::new();
-            disassemble(&mut text, &flags, bytes, 0);
-            assert!(
-                text.contains(mnemonic) && text.trim_end().ends_with("<PC-relative unresolved>")
-            );
-            assert_eq!(text.matches('$').count(), 1);
-        }
-    }
 
     fn faults() -> NeoFaults {
         NeoFaults {

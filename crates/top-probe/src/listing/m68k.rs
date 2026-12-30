@@ -252,6 +252,19 @@ fn opcode_form(word: u16) -> &'static M68kForm {
     &M68K[usize::from(u16::from_le_bytes([INDEX[index], INDEX[index + 1]]))]
 }
 
+/// Facts fold (An) and (0,An) together. Recover the encoded mode for
+/// clients that explicitly request displacement operands. Only MOVE can
+/// have two independent effective addresses, and its destination is always a write.
+pub(crate) fn is_displacement(bytes: &[u8], role: AccessRole) -> bool {
+    let [hi, lo, ..] = bytes else { return false };
+    let form = opcode_form(u16::from_be_bytes([*hi, *lo]));
+    if role == Write && !form.dst.is_empty() {
+        form.dst == "disp"
+    } else {
+        form.ea == "disp" || form.family.starts_with("MOVEP-")
+    }
+}
+
 pub(super) fn instruction(pc: u32, cursor: &mut Cursor<'_>) -> Option<(&'static str, String)> {
     let word = cursor.word()?;
     let form = opcode_form(word);

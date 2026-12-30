@@ -18,6 +18,7 @@ use top_probe::analyze::{
     AnalysisInput, Isa, LogicalAlias, MappingWindow, ObservedClaim, ObservedClaimKind, Seed,
     SeedProvenance,
 };
+use top_probe::neogeo::{Bases, Board, physical};
 
 use crate::{
     Result, Server, ToolError,
@@ -25,6 +26,7 @@ use crate::{
     catalog::{self, Cpu},
     evidence,
     inspect::{hex, write_file},
+    neo_annotations,
     server::{Output, Session},
     trace,
 };
@@ -69,9 +71,94 @@ pub(crate) struct Coverage {
     running: bool,
     maps: Vec<Map>,
     /// The source or listing as of `cdl.stop`, or why there is none.
-    source: Option<Result<Source>>,
+    source: Option<Result<SavedSource>>,
     /// Analysis range from `disasm.configure`, end exclusive.
     range: Option<(u64, u64)>,
+}
+
+/// Keep the inputs of the native Neo listing so bases can be chosen after
+/// stop. A physical offset has no logical PC, even on an unbanked board.
+enum SavedSource {
+    Rendered(Source),
+    Neo {
+        board: Board,
+        images: Vec<Vec<u8>>,
+        names: std::collections::BTreeMap<u32, String>,
+    },
+}
+
+impl SavedSource {
+    fn capture(probe: &dyn Probe, maps: &[Map], cpus: &[Cpu]) -> Result<Self> {
+        let Ok(board) = neo_annotations::board(probe) else {
+            return export_source(probe, maps, cpus).map(Self::Rendered);
+        };
+        let mut images = Vec::new();
+        for map in maps {
+            let [(0, flags)] = map.chunks.as_slice() else {
+                return export_source(probe, maps, cpus).map(Self::Rendered);
+            };
+            let len = flags
+                .iter()
+                .rposition(|byte| byte & CODE != 0)
+                .map_or(0, |i| i + 1);
+            let mut image = vec![0; len];
+            // A slot change can leave a shorter backing than at start.
+            // Preserve the native export in that case, without guessing bytes.
+            if len != 0 && probe.peek(AddressSpace(map.space), 0, &mut image).is_err() {
+                return export_source(probe, maps, cpus).map(Self::Rendered);
+            }
+            images.push(image);
+        }
+        Ok(Self::Neo {
+            board,
+            images,
+            names: neo_annotations::names(probe),
+        })
+    }
+
+    fn render(&self, maps: &[Map], bases: Option<Bases>) -> Result<Source> {
+        match self {
+            Self::Rendered(source) if bases.is_none() => Ok(source.clone()),
+            Self::Rendered(_) => Err(ToolError::new(
+                "Annotations require a complete Neo Geo listing snapshot.",
+            )),
+            Self::Neo {
+                board,
+                images,
+                names,
+            } => {
+                let mut text = physical::header(if *board == Board::Cd {
+                    "Neo Geo CD"
+                } else {
+                    "Neo Geo"
+                });
+                for (map, image) in maps.iter().zip(images) {
+                    let flags: Vec<_> = map.chunks[0]
+                        .1
+                        .iter()
+                        .copied()
+                        .map(CdlFlags::from_bits)
+                        .collect();
+                    physical::block(
+                        &mut text,
+                        AddressSpace(map.space),
+                        &map.name,
+                        &flags,
+                        image,
+                        |out, row| {
+                            if let Some(bases) = bases {
+                                neo_annotations::comment(out, row, *board, bases, names);
+                            }
+                        },
+                    );
+                }
+                Ok(Source {
+                    text,
+                    dialect: "listing",
+                })
+            }
+        }
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -329,7 +416,7 @@ pub(crate) fn stop(server: &mut Server, args: &Args) -> Result<Output> {
                 Err(DebugError::Unsupported) if frozen.is_some() => (Vec::new(), None),
                 summary => {
                     let maps = collect_maps(probe, &summary?)?;
-                    let source = export_source(probe, &maps, &cpus);
+                    let source = SavedSource::capture(probe, &maps, &cpus);
                     (maps, Some(source))
                 }
             };
@@ -1165,6 +1252,12 @@ fn confidence(region: &Region) -> &'static str {
 }
 
 pub(crate) fn disassembly(server: &mut Server, args: &Args) -> Result<Output> {
+    let bases = neo_annotations::options(args)?;
+    if bases.is_some() && args.text("format") != Some("asm") {
+        return Err(ToolError::new(
+            "Neo Geo annotations require version 1 and format asm.",
+        ));
+    }
     if evidence::v2(args, true)? {
         let session = server.session()?;
         let running = session.coverage.running;
@@ -1175,7 +1268,7 @@ pub(crate) fn disassembly(server: &mut Server, args: &Args) -> Result<Output> {
     let path = args.text("path");
     let session = server.session()?;
     if format == "asm" {
-        return assembly(session, path);
+        return assembly(session, path, bases);
     }
     if format != "json" && format != "text" {
         return Err(ToolError(format!(
@@ -1243,16 +1336,26 @@ pub(crate) fn disassembly(server: &mut Server, args: &Args) -> Result<Output> {
     Ok(value.into())
 }
 
-fn assembly(session: &mut Session, path: Option<&str>) -> Result<Output> {
+fn assembly(session: &mut Session, path: Option<&str>, bases: Option<Bases>) -> Result<Output> {
     let source = if session.coverage.running {
         let cpus = session.cpus.clone();
-        session.probe(move |probe| export_source(probe, &collect(probe)?, &cpus))?
+        session.probe(move |probe| {
+            let maps = collect(probe)?;
+            if bases.is_some() {
+                SavedSource::capture(probe, &maps, &cpus)?.render(&maps, bases)
+            } else {
+                export_source(probe, &maps, &cpus)
+            }
+        })?
     } else {
         session
             .coverage
             .source
-            .clone()
-            .ok_or_else(|| ToolError::new("Nothing is logged. Call cdl.start, then run."))??
+            .as_ref()
+            .ok_or_else(|| ToolError::new("Nothing is logged. Call cdl.start, then run."))?
+            .as_ref()
+            .map_err(Clone::clone)?
+            .render(&session.coverage.maps, bases)?
     };
     let mut value = json!({
         "format": "asm",
