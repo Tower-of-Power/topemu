@@ -86,6 +86,19 @@ fn psg_code(rom: &mut Vec<u8>) {
     fixture::emit(rom, &[0x4e72, 0x2700]);
 }
 
+fn gen_coverage(rom: &mut Vec<u8>) {
+    // A word at the end of Work RAM, one byte on the odd SRAM
+    // lane, then a RAM upload whose first opcode reads its last byte.
+    rom[4..8].copy_from_slice(&0x200_u32.to_be_bytes());
+    rom.resize(0x200, 0);
+    rom[0x1b0..0x1bc].copy_from_slice(b"RA\xf8\x20\x00\x20\x00\x01\x00\x20\x00\x03");
+    fixture::write(rom, 0xa1_30f1, 3, false);
+    fixture::emit(rom, &[0x3039, 0xff, 0xfffe, 0x1039, 0x20, 3]);
+    fixture::sound_boot(rom, &[0x3a, 0xff, 0x1f, 0x76]);
+    fixture::emit(rom, &[0x60fe]);
+    rom.resize(0x400, 0);
+}
+
 struct DriverOpener;
 
 impl Opener for DriverOpener {
@@ -114,16 +127,7 @@ impl Opener for DriverOpener {
             rom.resize(0x120, 0);
             fixture::emit(&mut rom, &[0x4e75, 0x4e71, 0x4e71]);
         } else if request.path == std::path::Path::new("gen") {
-            // A word at the end of Work RAM, one byte on the odd SRAM
-            // lane, then a RAM upload whose first opcode reads its last byte.
-            rom[4..8].copy_from_slice(&0x200_u32.to_be_bytes());
-            rom.resize(0x200, 0);
-            rom[0x1b0..0x1bc].copy_from_slice(b"RA\xf8\x20\x00\x20\x00\x01\x00\x20\x00\x03");
-            fixture::write(&mut rom, 0xa1_30f1, 3, false);
-            fixture::emit(&mut rom, &[0x3039, 0xff, 0xfffe, 0x1039, 0x20, 3]);
-            fixture::sound_boot(&mut rom, &[0x3a, 0xff, 0x1f, 0x76]);
-            fixture::emit(&mut rom, &[0x60fe]);
-            rom.resize(0x400, 0);
+            gen_coverage(&mut rom);
         } else if request.path == std::path::Path::new("compressed") {
             compressed_dma(&mut rom);
         } else if request.path == std::path::Path::new("staged") {
