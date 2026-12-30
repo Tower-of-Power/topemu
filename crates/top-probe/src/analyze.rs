@@ -850,6 +850,7 @@ impl<'a> Context<'a> {
                     Some((key, *pieces.get(&key)?))
                 })
                 .collect(),
+            isolated,
             windows: Vec::new(),
             windows_by_rev: BTreeMap::new(),
             losses: BTreeMap::new(),
