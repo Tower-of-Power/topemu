@@ -170,7 +170,7 @@
 //! core's stoppable run (ADR-0013 §§2–3), which retains only the prefix up to
 //! the stop. Its PCM is published once, for that prefix.
 
-use crate::neogeo::cycles::Cycles;
+use crate::{neogeo::cycles::Cycles, ngcd::capture};
 use alloc::{
     boxed::Box,
     collections::{BTreeMap, VecDeque},
@@ -488,6 +488,7 @@ pub(crate) struct NeoMark {
     pcs: [Option<u32>; 2],
     stage: StageMark,
     cycles: Option<(usize, u64)>,
+    ngcd: Option<capture::Mark>,
 }
 
 /// The board-independent rule set: instruction and access rules, one step, the
@@ -496,6 +497,7 @@ pub(crate) struct NeoMark {
 #[allow(clippy::struct_excessive_bools)] // Independent debugger control flags.
 pub(crate) struct NeoObserver {
     pub(crate) cycles: Option<Box<Cycles>>,
+    pub(crate) ngcd: Option<capture::Capture>,
     rules: BTreeMap<RuleId, Rule>,
     /// The addresses of each source-line rule, sorted by the line's code.
     source_pcs: BTreeMap<RuleId, Vec<u32>>,
@@ -565,7 +567,19 @@ impl Observer for NeoObserver {
     const PHYSICAL_EVIDENCE: bool = true;
 
     fn wants_physical_evidence(&self) -> bool {
-        self.cycles.is_some()
+        self.cycles.is_some() || self.ngcd.as_ref().is_some_and(capture::Capture::enabled)
+    }
+
+    fn physical_cycle(&mut self, seq: u32, parts: &[top_core::observe::EvidenceRecord]) {
+        if let Some(capture) = &mut self.ngcd {
+            capture.cycle(seq, parts);
+        }
+    }
+
+    fn physical_decode(&mut self, at: Time, event: top_core::observe::DecodeEvent) {
+        if let Some(capture) = &mut self.ngcd {
+            capture.decode(at, event);
+        }
     }
 
     fn record_evidence(&mut self, row: &top_core::observe::EvidenceRecord) {
@@ -612,6 +626,9 @@ impl Observer for NeoObserver {
 
     #[allow(clippy::too_many_lines)] // One match over the family's probe events.
     fn probe(&mut self, event: &ProbeEvent, resumed: bool) -> Flow<Self::Reason> {
+        if let Some(capture) = &mut self.ngcd {
+            capture.probe(event);
+        }
         let mut matches = Vec::new();
         if let ProbeEvent::InsnEnd { master, .. } = *event
             && let Some(cpu) = NeoCpu::from_master(master)
@@ -814,10 +831,14 @@ impl Rewind for NeoObserver {
             pcs: self.pcs,
             stage: self.stage.mark(),
             cycles: self.cycles.as_deref_mut().map(Rewind::mark),
+            ngcd: self.ngcd.as_mut().and_then(capture::Capture::mark),
         }
     }
 
     fn rewind(&mut self, mark: &NeoMark) {
+        if let (Some(capture), Some(position)) = (&mut self.ngcd, &mark.ngcd) {
+            capture.rewind(position);
+        }
         self.mux.rewind(&mark.stack);
         self.writes.truncate(mark.writes);
         self.bus_events.truncate(mark.bus);
@@ -899,6 +920,12 @@ impl Default for NeoDebugger {
 }
 
 impl NeoDebugger {
+    pub(crate) fn reset_ngcd_capture(&mut self, cut: Time) {
+        if let Some(capture) = &mut self.exec.obs.ngcd {
+            capture.reset(cut);
+        }
+    }
+
     /// A host edit or discontinuity starts another cycle history at this cut.
     pub(crate) fn reset_cycles(&mut self) {
         if let Some(cycles) = &mut self.exec.obs.cycles {
@@ -930,7 +957,7 @@ impl NeoDebugger {
             || self.analysis.active()
             || self.events.is_some()
             || self.exec.obs.vgm_on
-            || self.exec.obs.cycles.is_some()
+            || self.exec.obs.wants_physical_evidence()
     }
 
     /// Whether a step is still armed after a stop.
@@ -1029,6 +1056,9 @@ impl NeoDebugger {
     pub(crate) fn reset(&mut self) {
         self.loaded();
         self.exec.obs.cycles = None;
+        if let Some(capture) = &mut self.exec.obs.ngcd {
+            capture.disable();
+        }
         let ids: Vec<_> = self.exec.obs.rules.keys().copied().collect();
         for id in ids {
             self.exec.obs.rules.remove(&id);
@@ -1263,6 +1293,9 @@ impl NeoDebugger {
     /// Start observing at `cut`. Execution that was not observed leaves the
     /// stack journal and the writer coverage with a gap, so both restart here.
     pub(crate) fn observe_from<B: NeoBoard>(&mut self, board: &B, cut: Time) {
+        if let Some(capture) = &mut self.exec.obs.ngcd {
+            capture.sync(cut);
+        }
         let gap = self.observed_until != Some(cut);
         if gap {
             self.reset_cycles();
@@ -1396,6 +1429,9 @@ impl NeoDebugger {
     /// the writes it retained. `retained` is false for a run that left no
     /// prefix to keep (an error).
     pub(crate) fn finish_run<B: NeoBoard>(&mut self, board: &B, cut: Time, retained: bool) {
+        if let Some(capture) = &mut self.exec.obs.ngcd {
+            capture.finish(cut, retained);
+        }
         let pending = core::mem::take(&mut self.exec.obs.writes);
         let facts = core::mem::take(&mut self.exec.obs.bus_events);
         if !retained {
@@ -1710,6 +1746,7 @@ impl NeoDebugger {
             return false;
         }
         self.reset_cycles();
+        self.reset_ngcd_capture(cut);
         self.mutations.append(
             TranscriptEntry {
                 seq: 0,

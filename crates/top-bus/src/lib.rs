@@ -1758,6 +1758,15 @@ pub trait Observer {
     /// Stage in the observer's rewindable journal. Only the retained pass
     /// may publish. Producers call [`observe::emit_evidence`] for both gates.
     fn record_evidence(&mut self, _record: &observe::EvidenceRecord) {}
+    /// A complete effect, including masked lanes, for queue-aware observers.
+    /// The caller checks both physical evidence gates before resolving it.
+    fn physical_cycle(&mut self, _seq: u32, parts: &[observe::EvidenceRecord]) {
+        for part in parts {
+            self.record_evidence(part);
+        }
+    }
+    /// CPU consumption associated with a sampled cycle (ADR-0084).
+    fn physical_decode(&mut self, _at: Time, _event: observe::DecodeEvent) {}
     /// MD composition inputs, gated like physical evidence. The collector
     /// assigns event keys and joins queue receipts under its rewind mark.
     fn md_origin(&mut self, _: observe::MdOrigin) {}
