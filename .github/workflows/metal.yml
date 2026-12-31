@@ -1,0 +1,49 @@
+# SPDX-License-Identifier: MPL-2.0
+name: Metal parity
+
+# Compares the Metal renderer with the software reference on a hosted Mac.
+# Started by hand only: the checks of a pull request run on Linux.
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: metal-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: "0"
+
+jobs:
+  parity:
+    name: Metal parity (macos-15)
+    runs-on: macos-15
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Name the Metal device
+        # Named, so that the pipe fails when the script does.
+        shell: bash
+        run: |
+          swift -e '
+          import CoreGraphics
+          import Metal
+          guard let device = MTLCreateSystemDefaultDevice() else {
+              print("::error::This runner has no Metal device.")
+              exit(1)
+          }
+          print("Metal device: \(device.name), Apple family 7: \(device.supportsFamily(.apple7))")
+          ' | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - name: Install the pinned toolchain
+        run: rustup toolchain install || rustup show
+
+      - name: Compare with the software reference
+        env:
+          # A device that cannot be used is a failure here, not a skipped test.
+          TOP_REQUIRE_METAL: "1"
+        run: cargo test --locked -p top-gfx-metal -- --nocapture
