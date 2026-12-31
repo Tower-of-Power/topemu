@@ -244,6 +244,7 @@ pub const DIAGNOSTIC_GAME: GameDef = GameDef {
 mod tests {
     use super::*;
     use crate::{DriverRegistry, RomError, Signature, assemble_regions};
+    use alloc::vec;
 
     const DIAG_REGISTRY: DriverRegistry = DriverRegistry {
         games: &[DIAGNOSTIC_GAME],
@@ -303,9 +304,9 @@ mod tests {
         assert_eq!(AWBIOS.regions[0].id, BOOT_FLASH_IC23);
         assert_eq!(AWBIOS.entries[0].length, BOOT_FLASH_IC23_BYTES);
         // A file with another content does not pass as the firmware.
-        let other = [0u8; BOOT_FLASH_IC23_BYTES];
+        let other = vec![0u8; BOOT_FLASH_IC23_BYTES];
         assert_eq!(
-            assemble_regions(&layout, &[("bios0.ic23", &other[..])][..]).unwrap_err(),
+            assemble_regions(&layout, &[("bios0.ic23", other.as_slice())][..]).unwrap_err(),
             RomError::WrongHash("bios0.ic23")
         );
     }
