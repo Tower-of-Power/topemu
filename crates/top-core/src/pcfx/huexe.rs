@@ -60,6 +60,8 @@ pub struct HuExeProgram {
     segments: Arc<[Segment]>,
     entry: u32,
     pub(super) identity: [u8; 32],
+    /// SHA-256 and length of each file.
+    files: Arc<[([u8; 32], u64)]>,
 }
 
 impl HuExeProgram {
@@ -72,6 +74,7 @@ impl HuExeProgram {
     pub fn parse<I: AsRef<[u8]>>(images: impl IntoIterator<Item = I>) -> Result<Self, HuExeError> {
         let mut segments = Vec::new();
         let mut entry = None;
+        let mut files = Vec::new();
         let mut identity = Sha256::new();
         identity.update(START_POLICY);
         identity.update(COLD_STACK.to_le_bytes());
@@ -82,8 +85,11 @@ impl HuExeProgram {
             }
             read_segments(image, &mut segments)?;
             entry = Some(read_entry(image)?);
-            identity.update((image.len() as u64).to_le_bytes());
-            identity.update(Sha256::digest(image));
+            let digest: [u8; 32] = Sha256::digest(image).into();
+            let len = image.len() as u64;
+            identity.update(len.to_le_bytes());
+            identity.update(digest);
+            files.push((digest, len));
         }
         let entry = entry.ok_or(HuExeError::Empty)?;
         if entry as usize >= PCFX_RAM_SIZE {
@@ -94,7 +100,14 @@ impl HuExeProgram {
             segments: segments.into(),
             entry,
             identity: identity.finalize().into(),
+            files: files.into(),
         })
+    }
+
+    /// SHA-256 and length of each uploaded file, in upload order.
+    #[must_use]
+    pub fn files(&self) -> &[([u8; 32], u64)] {
+        &self.files
     }
 
     /// Aligned initial V810 program counter.

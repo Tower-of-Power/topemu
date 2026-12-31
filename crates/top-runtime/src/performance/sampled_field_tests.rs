@@ -567,12 +567,8 @@ fn a_sampled_pcfx_field_runs_the_play_loop_with_few_boundaries() {
         {
             slot.copy_from_slice(&hw.to_le_bytes());
         }
-        let boot = top_session::PcfxBoot {
-            bios: top_session::PcfxBios::synthetic(bios.into_boxed_slice()).unwrap(),
-            fxbmp: false,
-            discs: Vec::new(),
-            program: None,
-        };
+        let bios = top_session::PcfxBios::synthetic(bios.into_boxed_slice()).unwrap();
+        let boot = top_session::PcfxBoot::disc(bios, false, Vec::new());
         crate::pcfx::PcfxRuntimeSession::from(
             top_session::PcfxSession::boot(boot, NonZeroU64::MIN).unwrap(),
         )
