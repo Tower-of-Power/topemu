@@ -10,11 +10,12 @@ use top_runtime::{
     launch::{
         md::{self, MdMedia},
         sms::{self, SmsMedia},
+        x32::{self, X32Media},
     },
     movie::BenchMovie,
 };
 
-use super::{Config, Launch, MdLaunch, Refusal, SmsLaunch, Staged};
+use super::{Config, Launch, MarsBoard, MdLaunch, Refusal, SmsLaunch, Staged};
 use crate::{GameRuntime, folders::Folders};
 
 /// What a start does with a movie.
@@ -41,7 +42,7 @@ impl Staged {
     /// line here; whether a game can record is asked of the runtime.
     fn replayer<C: Clock + Send + 'static>(&self) -> Option<&dyn Replays<C>> {
         let replayer: &dyn Replays<C> = match &self.launch {
-            Launch::Md(md) if self.family == Family::MegaDrive && md.replays(self) => &**md,
+            Launch::Md(md) if md.replays(self) => &**md,
             Launch::A2600(start) => &**start,
             Launch::A5200(start) => &**start,
             Launch::A7800(start) => &**start,
@@ -119,9 +120,14 @@ impl Staged {
 }
 
 impl MdLaunch {
-    /// A cartridge alone, without a modem, a flash cartridge or tracks.
+    /// A cartridge alone, without a modem, a flash cartridge or tracks. The
+    /// Fast board of the 32X is for local play only.
     const fn replays(&self, staged: &Staged) -> bool {
-        staged.mdplus.is_none() && self.xband.is_none() && self.pro.is_none()
+        matches!(staged.family, Family::MegaDrive | Family::S32x)
+            && staged.mdplus.is_none()
+            && self.xband.is_none()
+            && self.pro.is_none()
+            && !matches!(self.mars, Some(MarsBoard::Cooperative))
     }
 }
 
@@ -138,6 +144,17 @@ impl<C: Clock + Send + 'static> Replays<C> for MdLaunch {
         // Another image than the movie's is left aside by its hash, so what
         // the user has is offered whatever the settings say.
         let tmss = self.firmware.tmss(&settings)?;
+        if self.mars.is_some() {
+            let firmware = top_runtime::firmware::mars_bios(&self.firmware.mars)?;
+            return Runtime::spawn_with(clock, None, options, move |_| {
+                let media = X32Media {
+                    cartridge: &bytes,
+                    tmss: &tmss,
+                    firmware: &firmware,
+                };
+                x32::from_movie(&movie, media, &settings).map_err(refused)
+            });
+        }
         let svp = match &self.firmware.svp {
             Some(path) => crate::svp_irom(path)?,
             None => Vec::new(),

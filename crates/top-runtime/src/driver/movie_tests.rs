@@ -35,6 +35,7 @@ mod pippin;
 mod roll;
 mod sms;
 mod verify;
+mod x32;
 
 struct Rig<'a> {
     driver: Driver<'a>,

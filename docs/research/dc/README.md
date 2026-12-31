@@ -275,7 +275,8 @@ A Windows CE title carries the operating system on its disc and boots like any o
 | `top-disc` | Disc timeline, sessions, tracks, Mode 1 checks, ISO 9660. Needs the GD-ROM additions above. |
 | `top-state`, `top-state-derive` | Savestate structures. |
 | `top-time`, `top-bus` | Time domains and the bus contract. |
-| `top-audio`, `top-gfx`, `top-gfx-gl`, `top-shader` | Audio output; presentation. A Metal backend and a 3D draw path do not exist (KERNEL-GAP). |
+| `top-audio`, `top-gfx`, `top-gfx-gl`, `top-shader` | Audio output; presentation; the 3D draw path contract and the frame comparison tool. |
+| `top-gfx-metal` | PowerVR2 pictures on a Metal device, equal to `top-pvr2`. |
 | `top-cart` | Not used (no cartridge), unless the flash and VMU images are treated as media parts there. |
 | `top-ngp` serial endpoint (#1194) | The other end of the handheld link. |
 | `top-host-api`, `top-session`, `top-machine-a8` (pattern) | Machine assembly and debugger extension pattern. |

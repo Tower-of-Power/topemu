@@ -523,7 +523,8 @@ impl LinkedLaunch {
 
 pub(crate) struct MdLaunch {
     bram_dir: std::path::PathBuf,
-    mars: MarsBoard,
+    /// The board of a 32X, `None` on a plain Mega Drive.
+    mars: Option<MarsBoard>,
     pub firmware: crate::bios::MdFirmware,
     pub settings: top_session::MdSettings,
     pub symbols: Sidecars,
@@ -2164,9 +2165,9 @@ fn stage_bytes_with_key(
                 .map_err(|error| refuse(Some(&key), load_error::from_start(&error, rom)))?;
         let pro = prepare_cartridge_pro(config, &key, rom, &bytes, false, None)
             .map_err(|error| refuse(Some(&key), pro::media_problem(&error, rom)))?;
-        (board, pro)
+        (Some(board), pro)
     } else {
-        (MarsBoard::Serial, None)
+        (None, None)
     };
     if pro.is_some() {
         let root = folders.path(top_ui::settings::DataFolder::Saves, config);
@@ -2221,7 +2222,7 @@ fn stage_bytes_with_key(
         crate::bios::MdFirmware::resolve(Some(config), &key, rom, Some(&folders.default_bios()));
     drop(span);
     let span = trace.step("core_preflight");
-    let svp_cartridge_boot = if resolution.family == Family::S32x {
+    let svp_cartridge_boot = if let Some(mars) = mars {
         preflight_mars(
             mars,
             &settings,
@@ -2737,8 +2738,8 @@ impl Staged {
                             }),
                     );
                 }
-                if self.family == Family::S32x {
-                    info.execution_profile = Some(match md.mars {
+                if let Some(board) = md.mars {
+                    info.execution_profile = Some(match board {
                         MarsBoard::Serial => "Exact",
                         MarsBoard::Cooperative => "Fast",
                     });
@@ -3060,7 +3061,7 @@ impl Staged {
         use top_host_api::ExecutionProfile::{Exact, Fast};
 
         let lighter = match &self.launch {
-            Launch::Md(md) if self.family == Family::S32x => md.mars == MarsBoard::Cooperative,
+            Launch::Md(md) => md.mars? == MarsBoard::Cooperative,
             Launch::X32Cd(cd) => return Some(cd.media.execution_profile()),
             Launch::Jag(jag) => {
                 jag.launch.machine_options.execution
@@ -3898,7 +3899,7 @@ impl Staged {
         }
         let settings = md.settings.clone();
         let firmware = md.firmware.clone();
-        if self.family == Family::S32x {
+        if let Some(board) = md.mars {
             if media.is_some() {
                 return Err(Refusal::of(
                     self.locator.clone(),
@@ -3910,7 +3911,7 @@ impl Staged {
                 ));
             }
             let pro = md.pro.clone();
-            return match md.mars {
+            return match board {
                 MarsBoard::Serial => Runtime::spawn_with(clock, save_path, options, move |save| {
                     mars_session::<true>(&settings, &bytes, &firmware, pro, save)
                 }),

@@ -184,7 +184,9 @@ pub struct CorpusEntry {
     /// Translator diagnostics emitted for this scene (Pass 2 for RTT scenes).
     pub translate_stats: TranslateStats,
     /// For multi-pass RTT scenes, whether Pass 1 packed VRAM matched `top-pvr2`
-    /// byte-for-byte (`None` for single-pass scenes).
+    /// byte-for-byte (`None` for single-pass scenes). For a renderer that
+    /// writes the memory itself ([`run_pvr2_parity_corpus_on`]), whether all of
+    /// the memory matched after every pass of the scene.
     pub rtt_vram_exact: Option<bool>,
 }
 
@@ -455,6 +457,67 @@ fn run_with_workers(
     report.record(combined_entry);
 
     Ok(report)
+}
+
+/// Run the same corpus on a renderer that takes the [`Snapshot`] and writes the
+/// frame buffer into the memory, like [`top_pvr2::frame::render`].
+///
+/// `draw` gets each snapshot with a copy of its memory and says how it drew the
+/// frame. Each scene compares all of the memory as well as the picture. The
+/// second pass of the render-to-texture scene samples what the renderer wrote
+/// in the first one.
+///
+/// # Panics
+///
+/// When `draw` panics.
+pub fn run_pvr2_parity_corpus_on(
+    mut draw: impl FnMut(&Snapshot<'_>, &mut [u8]) -> CorpusFallbackStatus,
+) -> CorpusReport {
+    let mut verify = |name: &str, scene: &CorpusScene, [width, height]: [u32; 2]| {
+        let snapshot = scene.snapshot();
+        let mut expected = scene.memory.clone();
+        render(&snapshot, &mut expected);
+        let mut actual = scene.memory.clone();
+        let fallback_status = draw(&snapshot, &mut actual);
+        let diff = compare_rgba8(
+            &frame_rgba8(&snapshot, &expected, width, height),
+            &frame_rgba8(&snapshot, &actual, width, height),
+            width,
+            height,
+            CompareMask::Full,
+        )
+        .expect("corpus dimensions and RGBA8 buffer lengths match");
+        let entry = CorpusEntry {
+            name: name.to_owned(),
+            diff,
+            fallback_status,
+            translate_stats: TranslateStats::default(),
+            rtt_vram_exact: Some(expected == actual),
+        };
+        (entry, actual)
+    };
+
+    let mut report = CorpusReport::new();
+    for spec in SINGLE_PASS_CORPUS {
+        let (entry, _) = verify(spec.name, &(spec.build)(), [spec.width, spec.height]);
+        report.record(entry);
+    }
+    // The first pass writes a texture, not a picture at the frame address.
+    let name = "rtt_multipass_dither_filter_and_invalidation";
+    let (first, written) = verify(name, &build_rtt_pass1_dither_filter_scene(), [32, 32]);
+    let (mut second, _) = verify(name, &build_rtt_pass2_sample_scene(&written), [32, 32]);
+    second.rtt_vram_exact = Some(first.is_exact() && second.is_exact());
+    if first.used_fallback() {
+        second.fallback_status = first.fallback_status;
+    }
+    report.record(second);
+    let (combined, _) = verify(
+        "combined_multi_feature_scene",
+        &build_combined_multi_feature_scene(),
+        [64, 32],
+    );
+    report.record(combined);
+    report
 }
 
 fn negotiate_status(
@@ -864,6 +927,11 @@ impl CorpusScene {
 fn render_pvr2_rgba8(snapshot: &Snapshot<'_>, width: u32, height: u32) -> Vec<u8> {
     let mut out_mem = snapshot.memory.to_vec();
     render(snapshot, &mut out_mem);
+    frame_rgba8(snapshot, &out_mem, width, height)
+}
+
+/// The picture of a corpus scene in `out_mem`, as RGBA8.
+fn frame_rgba8(snapshot: &Snapshot<'_>, out_mem: &[u8], width: u32, height: u32) -> Vec<u8> {
     let stride_bytes = snapshot.registers.write_stride * 8;
     let mut rgba8 = Vec::with_capacity((width as usize) * (height as usize) * 4);
     for py in 0..height {

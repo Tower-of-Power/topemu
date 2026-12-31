@@ -6,6 +6,7 @@ use top_runtime::movie::{MovieMode, MovieStart};
 use top_ui::shell::MovieOffer;
 
 use super::*;
+use crate::launch::mars_fixture;
 
 /// The machine has answered every movie command.
 fn answered(app: &mut Desktop) {
@@ -30,7 +31,12 @@ fn run_fields(app: &mut Desktop, fields: usize) {
 }
 
 fn open(app: &mut Desktop, dir: &Path, family: Family) {
-    let (name, bytes) = healthy_cartridge(family).unwrap();
+    let (name, bytes) = if family == Family::S32x {
+        // Its code runs on the boot ROMs of the fixture.
+        ("a.32x".into(), mars_fixture::cartridge())
+    } else {
+        healthy_cartridge(family).unwrap()
+    };
     app.open(&write(dir, &name, &bytes)).unwrap();
     barrier(app);
 }
@@ -50,6 +56,7 @@ fn saved(app: &mut Desktop) -> top_runtime::movie::BenchMovie {
 fn a_game_records_from_power_on_or_from_here_and_plays_the_file() {
     for family in [
         Family::MegaDrive,
+        Family::S32x,
         Family::MasterSystem,
         Family::GameGear,
         Family::Atari2600,
@@ -59,7 +66,12 @@ fn a_game_records_from_power_on_or_from_here_and_plays_the_file() {
         Family::SuperGrafx,
     ] {
         let scratch = Scratch::new("movie-families");
-        let mut app = desktop(&scratch.0.join("config"));
+        let config = scratch.0.join("config");
+        if family == Family::S32x {
+            fs::create_dir(&config).unwrap();
+            mars_fixture::install(&config);
+        }
+        let mut app = desktop(&config);
         open(&mut app, &scratch.0, family);
         let running = game(&mut app);
         assert!(movies::can_record(running), "{family:?}");

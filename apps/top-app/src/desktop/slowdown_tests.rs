@@ -208,6 +208,68 @@ fn cartridge_switch_uses_a_cold_boot_and_deferral_leaves_the_running_slots_alone
 }
 
 #[test]
+fn an_exact_32x_plays_its_movie_whatever_the_player_uses_now_and_fast_has_none() {
+    use top_runtime::movie::{MovieCommand, MovieEvent, Outcome};
+
+    let scratch = Scratch::new("execution-32x-movie");
+    crate::launch::mars_fixture::install(&scratch.0);
+    let rom = scratch.0.join("fixture.32x");
+    fs::rename(scratch.0.join("fixture.md"), &rom).unwrap();
+    let mut app = desktop(&scratch.0);
+    app.open(&rom).unwrap();
+    barrier(&mut app);
+    assert!(movies::can_record(game(&mut app)));
+    let core = &mut game(&mut app).core;
+    // Ends on a whole field, where a recording can start.
+    command(core, Command::UserPause);
+    let system = "test".into();
+    let record = MovieCommand::RecordFromHere { system };
+    command(core, Command::Movie(record));
+    for _ in 0..2 {
+        command(core, Command::RunField);
+    }
+    let stop = Command::Movie(MovieCommand::Stop);
+    let top_runtime::Reply::Movie(movie) = command(core, stop) else {
+        panic!("no movie");
+    };
+
+    let options = &mut app.config.settings.options;
+    options.insert(top_session::MD_REGION_KEY.into(), "europe".into());
+    let mut staged = app.restage(app.game.as_ref().unwrap()).unwrap();
+    staged
+        .set_movie((*movie).clone(), &app.config.settings, &app.folders)
+        .unwrap();
+    assert!(staged.movie().is_some());
+    let options = top_runtime::RuntimeOptions::default();
+    let mut replay = staged
+        .spawn_with_media(app.clock.clone(), options, None)
+        .unwrap();
+    let play = MovieCommand::Play {
+        movie: movie.clone(),
+        unchecked: false,
+    };
+    command(&mut replay, Command::Movie(play));
+    replay.send(Command::Resume).unwrap();
+    let ended = loop {
+        if let Event::Movie(event) = replay.runtime.events().recv().unwrap() {
+            break event;
+        }
+    };
+    assert_eq!(ended, MovieEvent::Ended(Outcome::Reproduced));
+
+    // The Fast board is for local play only.
+    let settings = &mut app.config.settings;
+    assert!(settings.set_launch_profile(S32x, None, Fast, Some(Fast)));
+    let mut staged = app.stage(top_content::Source::file(&rom)).unwrap();
+    let refused = staged.set_movie(*movie, &app.config.settings, &app.folders);
+    assert!(refused.is_err());
+    app.open(&rom).unwrap();
+    assert!(game(&mut app).lighter_execution());
+    assert!(!movies::can_record(game(&mut app)));
+    app.close().unwrap();
+}
+
+#[test]
 fn stale_profile_edits_cannot_restart_or_defer_under_a_debugger_movie_or_link() {
     let scratch = Scratch::new("execution-locked");
     let mut app = desktop(&scratch.0.join("config"));

@@ -1,7 +1,8 @@
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # ADR-0096 — GPU 3D draw-path contract, Metal backend bridge, and deterministic frame comparison
 
-- Status: Proposed
+- Status: Proposed. The [note of 2026-12-31](#note-of-2026-12-31-the-metal-executor-uses-compute-kernels)
+  changes how §1.2 and §2.2 to §2.3 are met
 - Date: 2026-12-29
 - Deciders: Architecture Guardian under the owner's delegation
 - Inputs: [ADR-0005](0005-presentation-enhancement-integrity.md),
@@ -13,6 +14,35 @@
   [Dreamcast plan](../research/dc/plan.md) (decisions D6–D8, kernel gap G3, tickets K-07 and GPU-01..08),
   [PowerVR2 rounding and sorting specification](../research/dc/pvr2-rounding-and-sorting.md) (R-03),
   epic #2829
+
+## Note of 2026-12-31: the Metal executor uses compute kernels
+
+`crates/top-gfx-metal` (#5197) is the executor of §2.1. It differs from the
+design below in two points. The rest of the decision stands.
+
+1. **It takes the snapshot, not a `DrawList` (§1.2).** `MetalRenderer::render`
+   has the arguments of `top_pvr2::frame::render` and writes the same bytes of
+   guest memory. A `DrawList` cannot carry what those bytes depend on: the region
+   array, plane equations relative to each tile, two accumulation buffers and the
+   scaler. `DrawList` remains the contract for renderers that draw triangles.
+2. **It uses compute kernels, not raster stages (§2.2, §2.3).** The model tests
+   edges that are inclusive on every side and rounds plane equations at every
+   step. The raster stage of a device has its own coverage rule, vertex precision
+   and interpolation, so its pixels cannot be equal to the model's. One kernel
+   sets up each primitive for its tile, and one runs per pixel with the
+   operations of the model in their order. There are no colour, depth or stencil
+   targets. The stage names of `MetalPipelineSpec` describe features to negotiate
+   and are not functions of the shader.
+
+Metal may treat numbers under 2^-126 as zero, and the Apple M4 does. The kernels
+notice such a number and the model draws that tile again. The module header of the
+crate describes all guards.
+
+Measured on an Apple M4: the 12 scenes of the parity corpus and 60 generated
+scenes give the bytes of the model with no tile in software. The timing scenes of
+`tests/speed.rs` (640 by 480) take 3 to 5 ms, against 27 to 75 ms for
+`top_pvr2::frame::render` on one thread. **UNVERIFIED:** other Apple GPUs, frames
+of real programs, and scales above 1×.
 
 ## Context
 
@@ -244,6 +274,7 @@ contract and a deterministic pixel-comparison gate:
 
 - The concrete macOS Metal executor (`top-gfx-metal`) and Dreamcast translator
   (`GPU-01..08`) are not yet built or benchmarked (**UNVERIFIED**).
+  Note of 2026-12-31: built and measured on one device, see the note above.
 - Hardware rounding and sorting rules that constrain both `top-pvr2` and the
   GPU shaders remain tracked in the unknowns ledger:
   [U-5223](../unknowns/U-5223-dc-isp-tsp-internal-precision.md),
