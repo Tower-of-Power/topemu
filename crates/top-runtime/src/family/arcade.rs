@@ -1132,7 +1132,7 @@ mod tests {
         let mut again = open().unwrap();
         assert_eq!(again.session.saves().image(id), Some(kept.as_slice()));
         drop(again);
-        std::fs::write(&path, [0; 32_768]).unwrap();
+        std::fs::write(&path, &kept[..32_768]).unwrap();
         assert!(open().is_err());
     }
 }
