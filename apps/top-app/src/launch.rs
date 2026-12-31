@@ -3057,6 +3057,7 @@ impl Staged {
         let lighter = match &self.launch {
             Launch::Md(md) if self.family == Family::S32x => md.mars == MarsBoard::Cooperative,
             Launch::X32Cd(cd) => return Some(cd.media.execution_profile()),
+            Launch::Dc(dc) => return Some(dc.execution),
             Launch::Jag(jag) => {
                 jag.launch.machine_options.execution
                     == top_runtime::launch::jag::ExecutionProfile::Play

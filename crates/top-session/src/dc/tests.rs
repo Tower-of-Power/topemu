@@ -14,6 +14,7 @@ use top_time::civil::CivilTime;
 
 use super::*;
 
+mod blocks;
 mod debug;
 mod graphics;
 mod sh4;
