@@ -89,6 +89,7 @@ fn a_game_records_from_power_on_or_from_here_and_plays_the_file() {
         Family::GameBoyColor,
         Family::PcEngine,
         Family::SuperGrafx,
+        Family::Snes,
         Family::NeoGeo,
     ] {
         let scratch = Scratch::new("movie-families");
@@ -163,7 +164,7 @@ fn a_notice_after_the_saved_movie_offers_no_file() {
 fn what_keeps_a_game_from_a_movie_is_named() {
     let scratch = Scratch::new("movie-offers");
     let mut app = desktop(&scratch.0.join("config"));
-    open(&mut app, &scratch.0, Family::Snes);
+    open(&mut app, &scratch.0, Family::Nes);
     let running = game(&mut app);
     // A family that learns to record moves this test to another one.
     assert_eq!(movies::record_offer(running), Some(MovieOffer::NotHere));

@@ -154,6 +154,9 @@ fn each_family_opens_its_movie_from_files() {
     let hucard = pce::reader_rom(0);
     // A copier header is not part of the card.
     let with_header = [&[0; 512][..], &hucard].concat();
+    let snes = snes::reader_rom();
+    // Neither is it part of a cartridge.
+    let copied = [&[0; 512][..], &snes].concat();
     let sms = sms::reader_rom(0);
     let boot = sms::reader_rom(1);
     shelf.file("bios/boot.bin", &boot);
@@ -207,6 +210,11 @@ fn each_family_opens_its_movie_from_files() {
             console(SmsBoard::GameGear3155378Ntsc, None),
             vec![&sms],
         ),
+        (
+            "snes",
+            record(snes::console(crate::snes::Board::default())),
+            vec![&copied],
+        ),
     ];
     cases.extend(linked_cases([&game_boy, &other_boy], &lynx));
     // The 32X has a test of its own, for its boot ROMs.
@@ -255,6 +263,23 @@ fn a_wrong_file_is_named_with_both_digests() {
     let text = shelf.refusal(&movie, std::slice::from_ref(&path));
     for part in [&sha256(&rom), &sha256(&other), path.to_str().unwrap()] {
         assert!(text.contains(part), "{part} is not in: {text}");
+    }
+}
+
+#[test]
+fn another_super_nintendo_cartridge_is_named_with_both_digests() {
+    let shelf = Shelf::new();
+    let rom = snes::reader_rom();
+    let movie = record(snes::console(crate::snes::Board::default()));
+    let mut other = rom.clone();
+    other[0x4000] ^= 1;
+    let no_cartridge = vec![0x5a; 0x123];
+    for file in [other, no_cartridge] {
+        let path = shelf.file("other.sfc", &file);
+        let text = shelf.refusal(&movie, std::slice::from_ref(&path));
+        for part in [&sha256(&rom), &sha256(&file), path.to_str().unwrap()] {
+            assert!(text.contains(part), "{part} is not in: {text}");
+        }
     }
 }
 

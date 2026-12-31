@@ -18,7 +18,7 @@ use top_session::{
 use top_workbench::{Console, ReplayLaw};
 
 use crate::{
-    launch::{a2600, a5200, a7800, gb, md, neogeo, odyssey, sms, x32},
+    launch::{a2600, a5200, a7800, gb, md, neogeo, odyssey, sms, snes, x32},
     neogeo_desktop::{CabinetStep, NeoGeoDesktop},
 };
 
@@ -327,6 +327,12 @@ pub trait RuntimeSession {
     /// are those it starts with. `None` for a session that cannot record. The
     /// entries of the manifest are those of [`Inspected`].
     fn manifest_consoles(&mut self) -> Option<Vec<Console>> {
+        None
+    }
+
+    /// The part of the machine that no movie can hold yet, by its name. A
+    /// refused recording then says it, and not only that there is none.
+    fn unrecordable_part(&self) -> Option<&'static str> {
         None
     }
 
@@ -952,6 +958,22 @@ pub trait RuntimeSession {
 }
 
 impl RuntimeSession for top_session::SnesSession {
+    fn state_hash(&mut self) -> Result<u64, StateError> {
+        top_session::SnesSession::state_hash(self)
+    }
+
+    fn replay_law(&mut self) -> Option<ReplayLaw> {
+        Some(snes::replay_law(self))
+    }
+
+    fn manifest_consoles(&mut self) -> Option<Vec<Console>> {
+        snes::console(self).map(|console| vec![console])
+    }
+
+    fn unrecordable_part(&self) -> Option<&'static str> {
+        top_session::SnesSession::unrecordable_part(self)
+    }
+
     fn clock_readings(&self) -> Vec<ClockReading> {
         self.clock_reading().into_iter().collect()
     }

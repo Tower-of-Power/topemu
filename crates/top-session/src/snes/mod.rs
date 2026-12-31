@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Native Super Nintendo / Super Famicom session (`SnesSession`), wiring
 //! `System<Snes>` for savestates (`Slot`, `Positional`, `File`), rewind,
-//! run-ahead, movies, confirmed SRAM persistence, cheats (Game Genie + PAR),
-//! rollback netplay, and ADR-0005 claim gates (`Verify`, `Hardcore`, `Ranked`).
+//! run-ahead, confirmed SRAM persistence, cheats (Game Genie + PAR), what the
+//! manifest of a movie asks (ADR-0042), rollback netplay, and ADR-0005 claim
+//! gates (`Verify`, `Hardcore`, `Ranked`).
 //!
 //! # Overview
 //!
@@ -32,8 +33,8 @@
 //!    a debugger. A stop inside a field keeps the staged picture and sound, and
 //!    the next run completes that field. A stop on its last cut also publishes
 //!    it. Predictions run without rules or logs, and are skipped while a tool
-//!    observes. A debugger write counts as an outside write and ends a movie
-//!    recording. A claim removes every tool and the probe itself.
+//!    observes. A debugger write counts as an outside write. A claim removes
+//!    every tool and the probe itself.
 //!
 //! # References
 //!
@@ -72,18 +73,19 @@ use top_state::file::{FillProfile, LoadReport};
 
 use crate::{
     FrameDigests, HostedRewindPicture, IntegrityClaim, SnesDebugSession, hosted_rewind,
-    state::Buffer, system::stopped,
+    system::stopped,
 };
 
-mod movie;
+mod input;
 mod netplay;
+mod replay;
 mod rtc;
 mod saves;
 mod state;
 #[cfg(test)]
 mod tests;
 
-pub use movie::{SnesInputEvent, SnesMovie, SnesMovieEntry, SnesMovieError};
+pub use input::SnesInputEvent;
 pub use netplay::{
     SnesNetplayError, SnesNetplayInput, SnesNetplayMismatch, SnesNetplayOutcome, SnesNetplayPolicy,
     SnesNetplaySession, SnesPeerIdentity, SnesPort1Input, SnesPort2Input, SnesResyncReason,
@@ -253,7 +255,7 @@ impl SnesFirmwareClass {
     }
 }
 
-/// Complete replay identity bound into movies and peer checks (ADR-0028 §8).
+/// Complete replay identity bound into peer checks (ADR-0028 §8).
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct SnesReplayIdentity {
     pub machine_fingerprint: [u8; 16],
@@ -485,7 +487,6 @@ pub struct SnesSession {
     rtc: rtc::SavedRtc,
     initial_sram_sha256: [u8; 32],
     identity: SnesReplayIdentity,
-    movie: Option<SnesMovie>,
     pub(crate) claim: Option<IntegrityClaim>,
     pub(crate) cold_boot_invalidated: bool,
     outside_writes: u64,
@@ -882,7 +883,6 @@ impl SnesSession {
             rtc: rtc::SavedRtc::default(),
             initial_sram_sha256,
             identity,
-            movie: None,
             claim: None,
             cold_boot_invalidated: false,
             outside_writes: 0,
@@ -1199,7 +1199,6 @@ impl SnesSession {
         self.debug.disarm();
         self.prediction = None;
         self.states.rewind = None;
-        self.movie = None;
         Ok(())
     }
 
@@ -1305,7 +1304,6 @@ impl SnesSession {
         }
         if !patches.is_empty() {
             self.record_outside_write();
-            self.movie = None;
         }
         self.debug.system.snes_set_cheats(patches.clone());
         self.cheats_active = !patches.is_empty();
@@ -1340,7 +1338,6 @@ impl SnesSession {
         let filtered = top_cheats::Patches::from_patches(accepted);
         if !filtered.is_empty() {
             self.record_outside_write();
-            self.movie = None;
         }
         self.debug.system.snes_set_cheats(filtered.clone());
         self.cheats_active = !filtered.is_empty();
@@ -1418,14 +1415,6 @@ impl SnesSession {
         if self.claim == Some(IntegrityClaim::Verify) || self.claim.is_some() && clock {
             return Err(EventError::Refused);
         }
-        self.apply_recorded_input(at, event)
-    }
-
-    pub(super) fn apply_recorded_input(
-        &mut self,
-        at: Time,
-        event: SnesInputEvent,
-    ) -> Result<(), EventError> {
         let grid = self.debug.system.snes_board().clocks();
         let cut = self.cut();
         if !grid
@@ -1494,9 +1483,6 @@ impl SnesSession {
             }
         }
         self.cold_boot_invalidated = true;
-        if let Some(movie) = &mut self.movie {
-            movie.entries.push(SnesMovieEntry { cut, at, event });
-        }
         Ok(())
     }
 
@@ -1583,39 +1569,12 @@ impl SnesSession {
         }
     }
 
-    /// Start recording accepted inputs from the current cut.
-    ///
-    /// # Errors
-    /// Refused while a claim is active or if the starting File checkpoint fails.
-    pub fn begin_movie(&mut self) -> Result<(), StateError> {
-        if self.claim.is_some() {
-            return Err(StateError::Refused);
-        }
-        self.note_debugger_writes();
-        let mut checkpoint = Buffer(Vec::new());
-        let _ = self.save_state(StateContext::File, &mut checkpoint)?;
-        self.movie = Some(SnesMovie {
-            identity: self.identity.clone(),
-            checkpoint: checkpoint.0,
-            entries: Vec::new(),
-        });
-        Ok(())
-    }
-
-    /// Finish recording and return the completed [`SnesMovie`].
-    pub fn finish_movie(&mut self) -> Option<SnesMovie> {
-        self.note_debugger_writes();
-        self.movie.take()
-    }
-
-    /// Account for the writes a debugger made since the last call. A recording
-    /// holds input only, so it cannot span one.
+    /// Account for the writes a debugger made since the last call.
     fn note_debugger_writes(&mut self) {
         let writes = self.debug.outside_writes();
         if writes != self.debugger_writes {
             self.debugger_writes = writes;
             self.cold_boot_invalidated = true;
-            self.movie = None;
         }
     }
 
@@ -1637,7 +1596,6 @@ impl SnesSession {
         self.last_audio_complete = false;
         self.picture.clear();
         self.prediction = None;
-        self.movie = None;
         self.restored_rtc(true);
         let _ = self.stage.on_external_file_restore(&self.debug.system);
         self.refresh_identity();
@@ -1649,7 +1607,6 @@ impl SnesSession {
         self.last_audio_complete = false;
         self.picture.clear();
         self.prediction = None;
-        self.movie = None;
         self.restored_rtc(false);
         self.stage.discard_prefix();
         self.refresh_identity();

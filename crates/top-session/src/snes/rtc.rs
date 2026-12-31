@@ -9,7 +9,7 @@ use core::num::NonZeroU64;
 use top_core::snes::{RtcDirtyState, RtcPersistRecord, SnesDebugExt as _, SnesExt};
 use top_host_api::{
     DevicePath,
-    clock::{ClockBase, ClockOrigin, ClockReading, ClockValue, full_year},
+    clock::{ClockBase, ClockOrigin, ClockReading, ClockStart, ClockValue, full_year},
 };
 use top_time::Time;
 
@@ -38,6 +38,8 @@ pub(super) struct SavedRtc {
     pending: Option<SnesRtcWrite>,
     base: Option<ClockBase>,
     origin: Option<ClockOrigin>,
+    /// What the host gave at the start, for a movie.
+    pub(super) start: Option<ClockStart>,
     /// A state of another session was loaded, so the base has to start anew.
     replaced: bool,
 }

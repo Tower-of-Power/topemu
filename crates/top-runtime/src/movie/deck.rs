@@ -148,6 +148,8 @@ pub enum RecordOffer {
     /// This machine cannot record.
     #[default]
     Unsupported,
+    /// See [`MovieRefusal::Part`].
+    Part(&'static str),
     /// See [`MovieRefusal::OutsideLine`].
     OutsideLine,
     /// See [`MovieRefusal::Cheats`]. A recording from power-on takes the
@@ -173,6 +175,8 @@ pub enum MovieRefusal {
     NotAtPowerOn,
     /// The session gives no manifest.
     CannotRecord,
+    /// The machine has this part, which no movie can hold yet.
+    Part(&'static str),
     /// A modem line reaches the machine and nothing records it.
     OutsideLine,
     /// Cheats are active.
@@ -215,6 +219,7 @@ impl fmt::Display for MovieRefusal {
             Self::InsideField => "the machine stands inside a field",
             Self::NotAtPowerOn => "the machine has already run",
             Self::CannotRecord => "this system cannot record movies yet",
+            Self::Part(part) => return write!(f, "movies cannot hold {part} yet"),
             Self::OutsideLine => "a modem is attached",
             Self::Cheats => "cheats are active",
             Self::Modified => "the debugger has changed the machine",

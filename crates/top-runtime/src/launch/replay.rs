@@ -46,7 +46,7 @@ use top_workbench::{Console, DigestScheme, Manifest, Medium, MovieStart, SeatMan
 
 pub use report::{Report, inspect};
 
-use super::{a2600, a5200, a7800, channelf, gb, lynx, md, odyssey, pce, sms, x32};
+use super::{a2600, a5200, a7800, channelf, gb, lynx, md, odyssey, pce, sms, snes, x32};
 use crate::{
     FrameReceiver, MonotonicClock, Runtime, RuntimeOptions, RuntimeSession,
     movie::{self, BenchMovie, MovieRefusal},
@@ -68,6 +68,7 @@ const FAMILIES: &[Family] = &[
     Family::new("pce", pce).in_one_file(pce::LD_SIDE),
     Family::new("pippin", pippin),
     Family::new("sms", sms),
+    Family::new("snes", snes),
     Family::new("32x", x32),
 ];
 
@@ -299,6 +300,33 @@ fn sms(files: &Files<'_>) -> Opened {
     // The movie names the board. Only the picture settings come from here.
     let user = SmsSettings::new(SmsBoard::Sms2ExportNtsc);
     files.machine(sms::from_movie(files.movie, media, &user)?)
+}
+
+fn snes(files: &Files<'_>) -> Opened {
+    let cartridge = match files.media(0, snes::CARTRIDGE).next() {
+        None => Vec::new(),
+        Some(medium) => snes_program(files.image(0, snes::CARTRIDGE)?, medium),
+    };
+    let ipl = files.firmware(0, snes::IPL);
+    let media = snes::SnesMedia {
+        cartridge: &cartridge,
+        ipl: &ipl,
+    };
+    files.machine(snes::from_movie(files.movie, media)?)
+}
+
+/// The program as the console takes it: in the order of the bus, without a
+/// copier header. A file that no layout fits is left as it is, and the refusal
+/// names it.
+fn snes_program(file: Vec<u8>, medium: &Medium) -> Vec<u8> {
+    use top_content::snes::{SnesLoadOptions, resolve_snes_bytes};
+
+    let program = tail(&file, medium);
+    if sha256(program) == medium.digest {
+        return program.to_vec();
+    }
+    resolve_snes_bytes(&file, &SnesLoadOptions::default())
+        .map_or(file, |content| content.rom.into())
 }
 
 /// A 32X with a cartridge.

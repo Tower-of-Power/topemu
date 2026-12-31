@@ -54,6 +54,7 @@ impl Staged {
             Launch::Pce(start) => &**start,
             // An SG-1000 or SC-3000 starts the same way and has no row.
             Launch::Sms(start) if !start.settings.board().is_discrete_ti() => start,
+            Launch::Snes(start) if start.replays() => &**start,
             _ => return None,
         };
         Some(replayer)
@@ -82,6 +83,9 @@ impl Staged {
             start.bios = sms::movie_bios(&movie).and_then(|(board, sha256)| {
                 crate::bios::sms_movie_firmware(board, sha256, config, &folder)
             });
+        }
+        if let Launch::Snes(start) = &mut self.launch {
+            start.fit_movie(&movie, config, folders)?;
         }
         self.movie = Some(MovieAtStart::Play(Arc::new(movie)));
         Ok(())
