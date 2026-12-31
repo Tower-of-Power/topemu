@@ -260,7 +260,10 @@ impl Arcade {
         };
         Self::start(machine, instance)
     }
-    fn start(machine: Machine, instance: NonZeroU64) -> Result<System<Self>, StateError> {
+    pub(crate) fn start(
+        machine: Machine,
+        instance: NonZeroU64,
+    ) -> Result<System<Self>, StateError> {
         let params = *machine.params();
         let identity = params.identity();
         let mut synced = Synced::new(machine, instance, &identity)?;

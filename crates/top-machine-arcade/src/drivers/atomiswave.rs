@@ -50,7 +50,11 @@
 //!    comparison rate (`single-source`, U-5910). Reverse transfers (`GDDIR=0`),
 //!    `SB_GDAPRO` denials, mid-transfer cancellation (`GDEN=0`), and reads past
 //!    cartridge storage bounds fail or stop cleanly without advancing past the
-//!    committed bytes or raising `G1_DMA_DONE`.
+//!    committed bytes or raising `G1_DMA_DONE`. An absent socket or bank past
+//!    the last populated byte is such a bound. DMA words and the file origin of
+//!    a directory record pass through the logic of the cartridge board; PIO
+//!    reads the socket as stored. A word the logic refuses stops the transfer
+//!    before its unit reaches memory (`choice`).
 //! 3. **Cabinet I/O polarity and Maple FT0 bridge.** Logical inputs are
 //!    active-high; active-low hardware polarity is applied inside `CabinetIo`.
 //!    Maple ports 0 and 1 answer `DeviceRequest`, `AllStatusRequest`,
@@ -118,6 +122,10 @@ use top_arcade_atomiswave::{
     memory::{
         BOOT_FLASH_BASE, BootFlashConfig, BootFlashKind, BootFlashState, BootMemory, FLASH_ERASED,
         SRAM_BASE, SRAM_BYTES,
+    },
+    protection::{
+        PassthroughProtection, ProtectionDevice, ProtectionError, ProtectionProfile,
+        ProtectionScheme, verify_execution,
     },
 };
 use top_arm::armv3::Arm60State;
@@ -439,20 +447,114 @@ impl MapleEndpoint for AtomiswaveMaple {
     }
 }
 
+/// The logic of the cartridge board, between the sockets and the G1 bus.
+enum BoardLogic {
+    /// A board that puts the stored words on the bus.
+    Unprotected(PassthroughProtection),
+    /// The made-up transform of the diagnostic cartridge.
+    #[cfg(test)]
+    Synthetic(SyntheticLogic),
+}
+
+impl ProtectionDevice for BoardLogic {
+    fn board(&self) -> CartridgeBoard {
+        match self {
+            Self::Unprotected(logic) => logic.board(),
+            #[cfg(test)]
+            Self::Synthetic(logic) => logic.board(),
+        }
+    }
+
+    fn scheme(&self) -> ProtectionScheme {
+        match self {
+            Self::Unprotected(logic) => logic.scheme(),
+            #[cfg(test)]
+            Self::Synthetic(logic) => logic.scheme(),
+        }
+    }
+
+    fn transform_dma_word(&self, cart_addr: u64, raw_word: u16) -> Result<u16, ProtectionError> {
+        match self {
+            Self::Unprotected(logic) => logic.transform_dma_word(cart_addr, raw_word),
+            #[cfg(test)]
+            Self::Synthetic(logic) => logic.transform_dma_word(cart_addr, raw_word),
+        }
+    }
+}
+
+/// Board logic invented for the diagnostic cartridge of the tests. It adds a
+/// constant and both halves of the address to each word, so a word that skips
+/// the logic, or comes from another address, reads wrong. No real board does
+/// this.
+#[cfg(test)]
+#[derive(Clone, Copy)]
+pub(crate) struct SyntheticLogic {
+    pub board: CartridgeBoard,
+    /// The logic refuses the word at this cartridge address.
+    pub refuses: Option<u64>,
+}
+
+#[cfg(test)]
+impl SyntheticLogic {
+    /// What the logic adds to the word at `cart_addr`.
+    pub fn offset(cart_addr: u64) -> u16 {
+        let [a, b, c, d, ..] = cart_addr.to_le_bytes();
+        u16::from_le_bytes([a, b])
+            .wrapping_add(u16::from_le_bytes([c, d]))
+            .wrapping_add(1000)
+    }
+}
+
+#[cfg(test)]
+impl ProtectionDevice for SyntheticLogic {
+    fn board(&self) -> CartridgeBoard {
+        self.board
+    }
+
+    fn scheme(&self) -> ProtectionScheme {
+        ProtectionScheme::BoardLogicTransform
+    }
+
+    fn transform_dma_word(&self, cart_addr: u64, raw_word: u16) -> Result<u16, ProtectionError> {
+        if self.refuses == Some(cart_addr) {
+            return Err(ProtectionError::TransformFailed);
+        }
+        Ok(raw_word.wrapping_add(Self::offset(cart_addr)))
+    }
+}
+
 /// Static G1 DMA adapter connecting [`Cartridge`] to Holly's [`G1Endpoint`].
 pub struct AtomiswaveG1 {
     cart: Cartridge,
     /// Populated program socket limit for `StreamSource::Program` truncation checks.
     program_limit: u64,
+    logic: BoardLogic,
 }
 
 impl AtomiswaveG1 {
-    #[must_use]
-    pub const fn new(cart: Cartridge, program_limit: u64) -> Self {
-        Self {
+    /// A cartridge whose board has no protection logic, or an empty slot.
+    ///
+    /// # Errors
+    /// Returns the refusal of [`verify_execution`].
+    pub fn unprotected(cart: Cartridge, program_limit: u64) -> Result<Self, ProtectionError> {
+        let profile = ProtectionProfile::unprotected(cart.image().board());
+        let verified = verify_execution(
+            cart.image(),
+            &profile,
+            None,
+            None,
+            None::<&PassthroughProtection>,
+        )?;
+        Ok(Self {
             cart,
             program_limit,
-        }
+            logic: BoardLogic::Unprotected(PassthroughProtection::from_verified(verified)?),
+        })
+    }
+
+    #[cfg(test)]
+    pub(crate) const fn fit_synthetic(&mut self, logic: SyntheticLogic) {
+        self.logic = BoardLogic::Synthetic(logic);
     }
 
     #[must_use]
@@ -462,6 +564,26 @@ impl AtomiswaveG1 {
 
     pub const fn cartridge_mut(&mut self) -> &mut Cartridge {
         &mut self.cart
+    }
+
+    /// Writes a cartridge port through the logic of the board.
+    fn write_port(&mut self, offset: u16, value: u16) {
+        let _ = self.cart.write_reg_protected(offset, value, &self.logic);
+    }
+
+    /// Whether the logic of the board refuses the next unit.
+    fn logic_refuses(&self) -> bool {
+        if self.logic.scheme() == ProtectionScheme::Unprotected {
+            return false;
+        }
+        let origin = if self.cart.state().source == StreamSource::File {
+            self.cart.check_file_origin(&self.logic)
+        } else {
+            Ok(())
+        };
+        origin
+            .and_then(|()| self.cart.peek_unit_protected(UNIT_BYTES, &self.logic))
+            .is_err()
     }
 
     fn stream_remaining(&self) -> u64 {
@@ -486,7 +608,7 @@ impl G1Endpoint for AtomiswaveG1 {
         if !request.to_memory {
             return G1Readiness::Error(G1Fault::UnsupportedDirection);
         }
-        if self.stream_remaining() < UNIT_BYTES as u64 {
+        if self.stream_remaining() < UNIT_BYTES as u64 || self.logic_refuses() {
             return G1Readiness::Error(G1Fault::EndpointFault);
         }
         G1Readiness::Ready {
@@ -498,7 +620,10 @@ impl G1Endpoint for AtomiswaveG1 {
         if !request.to_memory {
             return 0;
         }
-        self.cart.peek_stream(0, out);
+        let Ok(unit) = self.cart.peek_unit_protected(UNIT_BYTES, &self.logic) else {
+            return 0;
+        };
+        *out = unit;
         u8::try_from(UNIT_BYTES).unwrap_or(32)
     }
 
@@ -630,10 +755,7 @@ impl BoardEndpoints for AtomiswaveEndpoints {
         let slot = u16::try_from(offset & 0xFC).unwrap_or(0);
         if offset.trailing_zeros() >= 2 {
             let [lo, hi, ..] = value.to_le_bytes();
-            let _ = self
-                .g1
-                .cartridge_mut()
-                .write_reg(slot, u16::from_le_bytes([lo, hi]));
+            self.g1.write_port(slot, u16::from_le_bytes([lo, hi]));
         }
     }
 
@@ -1073,12 +1195,17 @@ fn build_boot_memory(
     Ok((mem, kind, config))
 }
 
+fn unprotected_g1(image: CartridgeImage, program_limit: u64) -> Result<AtomiswaveG1, StateError> {
+    AtomiswaveG1::unprotected(Cartridge::new(image), program_limit)
+        .map_err(|_| StateError::Identity)
+}
+
 fn build_cartridge(regions: &LoadedRegions) -> Result<(AtomiswaveG1, CartridgeBoard), StateError> {
     let prog = regions.get(sets::CART_PROGRAM);
     let data = regions.get(sets::CART_DATA);
     match (prog, data) {
         (None, None) => Ok((
-            AtomiswaveG1::new(Cartridge::new(CartridgeImage::unpopulated(0xFF)), 0),
+            unprotected_g1(CartridgeImage::unpopulated(0xFF), 0)?,
             CartridgeBoard::Unpopulated,
         )),
         (Some(prog_bytes), None) => {
@@ -1095,7 +1222,7 @@ fn build_cartridge(regions: &LoadedRegions) -> Result<(AtomiswaveG1, CartridgeBo
             img.place_socket(0, prog_bytes.to_vec().into_boxed_slice())
                 .map_err(|_| StateError::Identity)?;
             Ok((
-                AtomiswaveG1::new(Cartridge::new(img), prog_bytes.len() as u64),
+                unprotected_g1(img, prog_bytes.len() as u64)?,
                 CartridgeBoard::Type1,
             ))
         }
@@ -1128,10 +1255,7 @@ fn build_cartridge(regions: &LoadedRegions) -> Result<(AtomiswaveG1, CartridgeBo
                 img.place_socket(data_base, data_bytes.to_vec().into_boxed_slice())
                     .map_err(|_| StateError::Identity)?;
             }
-            Ok((
-                AtomiswaveG1::new(Cartridge::new(img), prog_len as u64),
-                board,
-            ))
+            Ok((unprotected_g1(img, prog_len as u64)?, board))
         }
     }
 }
@@ -1228,6 +1352,12 @@ impl Cabinet {
     #[must_use]
     pub fn boot_flash(&self) -> &[u8] {
         self.endpoints.boot_memory().flash_bytes()
+    }
+
+    /// The cartridge slot, to fit a cartridge that no set describes.
+    #[cfg(test)]
+    pub(crate) const fn slot_mut(&mut self) -> &mut AtomiswaveG1 {
+        &mut self.endpoints.g1
     }
 
     pub(crate) fn set_inputs(&mut self, held: CabinetInput) {
