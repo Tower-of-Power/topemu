@@ -716,7 +716,7 @@ impl TransferProvenance for DebugSession {
                 .provenance = Some(Box::new(log));
         } else if let Some(fifo) = &mut debug.dma_fifo {
             fifo.provenance = None;
-            if !fifo.view_enabled() && debug.writers.is_none() {
+            if !fifo.view_enabled() && debug.writers.is_none() && !debug.chains.running() {
                 debug.dma_fifo = None;
             }
         }

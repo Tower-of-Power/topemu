@@ -1425,6 +1425,59 @@ fn main_observes_sub_flag_set_and_cleared_in_one_line() {
 }
 
 #[test]
+fn main_observes_a_sub_word_ram_switch_in_the_same_line() {
+    let cut = Time::md(10_260);
+    let mut rom = loop_rom();
+    for (out, word) in rom[0x100..].chunks_exact_mut(2).zip([
+        0x7000, // MOVEQ #0,D0
+        0x5240, // ADDQ.W #1,D0
+        0x0839, 2, 0x00a1, 0x2003, // BTST #2,$A12003
+        0x67f4, // BEQ.S to ADDQ
+        0x33c0, 0x00a1, 0x2010, // report the number of polls
+        0x60fe,
+    ]) {
+        out.copy_from_slice(&u16::to_be_bytes(word));
+    }
+    let build = |id| {
+        let mut m = machine(rom.clone(), id);
+        let c = &mut m.machine.sys.expansion.island.c;
+        c.gate.released = true;
+        c.gate.requested = false;
+        assert!(c.ram.set16(0, 7));
+        assert!(c.ram.set16(2, 0xfff0));
+        assert!(c.ram.set16(6, 0x100));
+        for (i, word) in core::iter::repeat_n(0x4e71, 48)
+            .chain([0x11fc, 4, 0x8003, 0x60fe]) // split the Word RAM and loop
+            .enumerate()
+        {
+            assert!(c.ram.set16(0x100 + i * 2, word));
+        }
+        m
+    };
+    let mut exact = build(1);
+    let mut play = build(2);
+    let mut reference = Inspect::trace(Silent, TableKind::Exact);
+    assert_eq!(
+        exact.run_until(&mut reference, cut, &mut exact.slot()),
+        RunOutcome::Reached(cut)
+    );
+    assert_eq!(
+        play.run_until(&mut Play, cut, &mut play.slot()),
+        RunOutcome::Reached(cut)
+    );
+    let [polls, fast] = [&mut exact, &mut play].map(|system| {
+        let read = CycleReq {
+            kind: top_bus::CycleKind::Read,
+            ..main_req(0xa1_2010, top_bus::Size::Word, 0)
+        };
+        let gate = &mut system.machine.sys.expansion.island.c.gate;
+        gate.register(Port::Main, 0x10, &read, 0).unwrap()
+    });
+    assert!(polls > 1, "Main never waited: {polls}");
+    assert_eq!(fast, polls);
+}
+
+#[test]
 fn ungranted_main_prg_access_stops_with_contention_evidence() {
     let mut rom = loop_rom();
     // MOVE.B #1,$A12001; MOVE.W $420000,D0; BRA.S *

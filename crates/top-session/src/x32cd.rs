@@ -447,6 +447,7 @@ impl NativeSession<S32xCd> {
         if let Some(debug) = &mut self.staging.debugger {
             debug.reset_timeline();
             debug.cdc.reset_timeline(self.system.cut());
+            debug.chains.reset_timeline(self.system.cut());
         }
         self.staging.prefix = None;
         self.staging.pending_pcb.clear();
@@ -711,7 +712,7 @@ impl NativeSession<S32xCd> {
             retained,
         );
         let (mut reason, complete) = if debug.active() {
-            debug.begin_joint_capture(start, retained);
+            debug.begin_joint_capture(&self.system, retained);
             let (outcome, complete) = crate::x32_video::debug_x32cd_field(
                 &mut self.system,
                 debug,
@@ -1202,6 +1203,7 @@ impl CoreSession for NativeSession<S32xCd> {
         self.system.submit_soft_reset().map_err(event_error)?;
         if let Some(debug) = &mut self.staging.debugger {
             debug.clear_search();
+            debug.chains.disturbed();
         }
         Ok(())
     }
@@ -1262,7 +1264,9 @@ impl MediaControl for NativeSession<S32xCd> {
     }
 
     fn set_ejected(&mut self, open: bool) -> Result<(), ControlError> {
+        let before = self.system.x32cd_media();
         self.system.set_x32cd_tray(open);
+        self.disc_changed(before);
         Ok(())
     }
 
@@ -1271,9 +1275,25 @@ impl MediaControl for NativeSession<S32xCd> {
         if index > count {
             return Err(ControlError::Invalid);
         }
+        let before = self.system.x32cd_media();
         self.system
             .select_x32cd_disc((index < count).then_some(index))
-            .map_err(|_| ControlError::Refused)
+            .map_err(|_| ControlError::Refused)?;
+        self.disc_changed(before);
+        Ok(())
+    }
+}
+
+impl NativeSession<S32xCd> {
+    /// A sector number may name another disc from here on, unless the drive
+    /// was already in the state asked for.
+    fn disc_changed(&mut self, before: (bool, Option<u32>, u32)) {
+        if self.system.x32cd_media() == before {
+            return;
+        }
+        if let Some(debug) = &mut self.staging.debugger {
+            debug.chains.disturbed();
+        }
     }
 }
 

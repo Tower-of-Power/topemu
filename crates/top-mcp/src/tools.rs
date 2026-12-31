@@ -1350,6 +1350,22 @@ pub(crate) const TOOLS: &[Tool] = &[
         crate::md_cdc::provenance,
     ),
     tool(
+        "md.transfer_chains",
+        "Trace MD, Mega CD, 32X or 32X CD bytes back through every transfer that moved them: disc or cartridge, RAM copies, VDP DMA, the DREQ FIFO and SH-2 DMA. Start with action=start.",
+        &[
+            Param::new("action", Kind::Text, "view (default), start (replaces the history) or stop (freezes it)."),
+            Param::new("store", Kind::Text, "Destination memory: work_ram, sound_ram, prg_ram, word_ram, pcm_ram, vram, cram, vsram, sdram, frame0, frame1, palette or dreq_fifo. All by default."),
+            Param::new("start", Kind::Integer, "First physical byte of store. Supply with store and end."),
+            Param::new("end", Kind::Integer, "Exclusive physical end."),
+            Param::new("min_hops", Kind::Integer, "Fewest transfers in a chain. Default 1, or 0 with a range, which also lists bytes no transfer brought."),
+            Param::new("max_hops", Kind::Integer, "Most transfers in a chain, up to 64 (default)."),
+            Param::new("depth", Kind::Integer, "Transfers to follow back, 1 to 64 (default 16)."),
+            Param::new("cursor", Kind::Text, "Continuation from a page of the same filters and history. Only for view."),
+            Param::new("limit", Kind::Integer, "Chains per page, 1 to 256 (default 64)."),
+        ],
+        crate::md_chains::chains,
+    ),
+    tool(
         "mcd.overlays",
         "Page retained MD, Mega CD, 32X or 32X CD RAM installations oldest first. Start with cdl.start.",
         &[

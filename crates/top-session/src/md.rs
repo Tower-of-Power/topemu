@@ -449,6 +449,7 @@ impl NativeSession<Md> {
                 self.system.submit_soft_reset(at).map_err(event_error)?;
                 self.staging.debug.clear_memory_search();
                 if at == cut {
+                    self.staging.debug.chains.disturbed();
                     self.clear_rewind();
                     self.note_reset(at);
                 } else if self.observation_active() || self.staging.debug.has_conditional() {

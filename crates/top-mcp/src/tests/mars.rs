@@ -159,6 +159,11 @@ impl Opener for Cartridge {
                 &dma_fixture::cartridge(),
                 dma_fixture::receiver(true, 0x2600_0100, 0x2400_0100, 0x5601),
             )
+        } else if request.path == std::path::Path::new("copy") {
+            stops::serial(
+                &dma_fixture::copying_cartridge(),
+                dma_fixture::receiver(true, 0x2600_0100, 0x2400_0100, 0x5601),
+            )
         } else {
             stops::serial(&stops::cartridge(), stops::firmware())
         };

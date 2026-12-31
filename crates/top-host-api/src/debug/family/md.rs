@@ -10,8 +10,10 @@ use alloc::{
 };
 
 mod cdc;
-pub use cdc::*;
+mod chains;
 mod files;
+pub use cdc::*;
+pub use chains::*;
 pub use files::*;
 
 /// MD family capture, pinned before detaching the observer. The view
@@ -507,6 +509,26 @@ pub trait MdProbeExt: Probe {
         Err(DebugError::Unsupported)
     }
 
+    /// Start a fresh multi-hop transfer history, or freeze the current one.
+    /// A frozen history stays readable until the next start or timeline change.
+    ///
+    /// # Errors
+    /// Unsupported outside the MD family. Refused under integrity restrictions.
+    fn md_set_transfer_chains(&mut self, _enabled: bool) -> Result<(), DebugError> {
+        Err(DebugError::Unsupported)
+    }
+
+    /// Trace bytes back through the transfers that brought them, without
+    /// starting the capture or advancing time.
+    ///
+    /// # Errors
+    /// Unsupported outside the MD family, unavailable before the first start
+    /// or across an unobserved gap, an invalid target for a query without
+    /// tracked bytes, refused under integrity restrictions.
+    fn md_transfer_chains(&self, _query: &MdChainQuery) -> Result<MdTransferChains, DebugError> {
+        Err(DebugError::Unsupported)
+    }
+
     /// Files of a disc of the mounted set, as [`MdCdcSource::disc`] counts
     /// them, whichever disc is in the tray. The first call reads the image and
     /// can block on host I/O. The drive and the machine take no part in it.
@@ -590,6 +612,8 @@ pub trait MdProbeExt: Probe {
 pub enum MdCommand {
     /// Start a fresh Mega CD CDC history, or freeze it.
     CdcProvenance(bool),
+    /// Start a fresh multi-hop transfer history, or freeze it.
+    TransferChains(bool),
 }
 
 impl MdCommand {
@@ -597,7 +621,7 @@ impl MdCommand {
     #[must_use]
     pub const fn requires_pause(&self) -> bool {
         match self {
-            Self::CdcProvenance(_) => false,
+            Self::CdcProvenance(_) | Self::TransferChains(_) => false,
         }
     }
 
@@ -608,6 +632,7 @@ impl MdCommand {
     pub fn apply(self, probe: &mut dyn MdProbeExt) -> Result<(), DebugError> {
         match self {
             Self::CdcProvenance(enabled) => probe.md_set_cdc_provenance(enabled),
+            Self::TransferChains(enabled) => probe.md_set_transfer_chains(enabled),
         }
     }
 }

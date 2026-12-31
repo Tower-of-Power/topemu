@@ -1,14 +1,17 @@
 // SPDX-License-Identifier: MPL-2.0
-//! CDC provenance of a synthetic disc on the Mega CD board.
+//! CDC provenance and transfer chains of a synthetic disc on the Mega CD board.
 
 use super::*;
 use crate::{MdSettings, mcd_cdc_fixture as fixture};
 use top_host_api::{
-    CdlConfig, MdCdcProvenance, MdDiscFiles, MdDiscFilesStatus, MdProbeExt, MediaControl,
-    TraceCpuMask,
+    CdlConfig, HostEvent, HostEventKind, MdCdcProvenance, MdDiscFiles, MdDiscFilesStatus,
+    MdProbeExt, MdTransferChains, MediaControl, TraceCpuMask,
 };
 
 type Session = NativeSession<MdCd>;
+
+/// One NTSC field in Mega Drive ticks, three to a master clock.
+const FIELD: u64 = 3 * 3420 * 262;
 
 fn disc() -> Session {
     MdSettings::default()
@@ -63,19 +66,28 @@ fn check(session: &Session) -> MdCdcProvenance {
     view
 }
 
+fn chains(session: &Session) -> MdTransferChains {
+    session.md_transfer_chains(&fixture::vram_chains()).unwrap()
+}
+
 #[test]
 fn every_strobe_names_its_disc_bytes_and_leaves_the_machine_alone() {
     let mut plain = disc();
     let mut direct = disc();
     let mut split = disc();
-    direct.md_set_cdc_provenance(true).unwrap();
+    for session in [&mut direct, &mut split] {
+        session.md_set_cdc_provenance(true).unwrap();
+        session.md_set_transfer_chains(true).unwrap();
+    }
     let files = direct.md_disc_files(0).unwrap();
-    split.md_set_cdc_provenance(true).unwrap();
     // The breakpoint makes the session repeat the field from a checkpoint.
     drain(&mut split);
     let before = history(&split);
     assert_eq!(before.cut, split.cut());
     assert!(before.transfers.is_empty() && before.sectors.len() >= 2);
+    let before = chains(&split);
+    assert_eq!(before.cut, split.cut());
+    assert!(before.running && before.chains.is_empty());
     for session in [&mut plain, &mut direct, &mut split] {
         finish(session);
     }
@@ -84,6 +96,9 @@ fn every_strobe_names_its_disc_bytes_and_leaves_the_machine_alone() {
     assert_eq!(view, history(&split));
     assert_eq!(direct.md_disc_files(0).unwrap(), files);
     fixture::check_files(&view, &files);
+    let moved = chains(&direct);
+    fixture::check_chains(&moved);
+    assert_eq!(moved.chains, chains(&split).chains);
     let expected = digests(&mut plain);
     assert_eq!(digests(&mut direct), expected);
     assert_eq!(digests(&mut split), expected);
@@ -206,4 +221,136 @@ fn integrity_mode_refuses_and_discards_the_history() {
     }
     session.set_integrity_mode(false).unwrap();
     assert_eq!(session.md_cdc_provenance(), Err(DebugError::Unavailable));
+}
+
+#[test]
+fn frozen_chains_keep_their_cut_until_another_timeline() {
+    let query = fixture::vram_chains();
+    let mut session = disc();
+    let missing = Err(DebugError::Unavailable);
+    assert_eq!(session.md_transfer_chains(&query), missing);
+    session.md_set_transfer_chains(true).unwrap();
+    finish(&mut session);
+    let state = session.save_slot("finished").unwrap();
+    session.md_set_transfer_chains(false).unwrap();
+    let frozen = chains(&session);
+    assert!(!frozen.running);
+    fixture::check_chains(&frozen);
+    assert!(run(&mut session).is_none());
+    assert_eq!(chains(&session), frozen);
+    assert_ne!(frozen.cut, session.cut());
+
+    session.md_set_transfer_chains(true).unwrap();
+    let fresh = chains(&session);
+    assert!(fresh.running && fresh.segment > frozen.segment);
+    assert_eq!((fresh.cut, fresh.transfers), (session.cut(), 0));
+    session.load_slot(&state).unwrap();
+    assert!(chains(&session).segment > fresh.segment);
+    session.md_set_transfer_chains(false).unwrap();
+    session.load_slot(&state).unwrap();
+    assert_eq!(session.md_transfer_chains(&query), missing);
+}
+
+#[test]
+fn integrity_mode_refuses_and_discards_the_chains() {
+    let query = fixture::vram_chains();
+    let mut session = disc();
+    session.md_set_transfer_chains(true).unwrap();
+    assert!(run(&mut session).is_none());
+    session.set_integrity_mode(true).unwrap();
+    assert_eq!(session.md_transfer_chains(&query), Err(DebugError::Refused));
+    for enabled in [true, false] {
+        assert_eq!(
+            session.md_set_transfer_chains(enabled),
+            Err(DebugError::Refused)
+        );
+    }
+    session.set_integrity_mode(false).unwrap();
+    assert_eq!(
+        session.md_transfer_chains(&query),
+        Err(DebugError::Unavailable)
+    );
+}
+
+#[test]
+fn a_scheduled_reset_restarts_running_chains_when_it_fires() {
+    let mut session = disc();
+    session.md_set_transfer_chains(true).unwrap();
+    assert!(run(&mut session).is_none());
+    let before = chains(&session);
+    // In the middle of the field after the next one.
+    let at = Time::md(session.system.next_md_tick().edge + FIELD * 3 / 2);
+    session
+        .push_event(HostEvent {
+            at: Some(at),
+            kind: HostEventKind::Reset(top_host_api::ResetKind::Soft),
+        })
+        .unwrap();
+    assert_eq!(chains(&session), before);
+    assert!(run(&mut session).is_none());
+    assert!(session.system.next_md_tick().edge < at.edge);
+    let waiting = chains(&session);
+    assert_eq!(waiting.segment, before.segment);
+    assert!(waiting.revision > before.revision);
+    assert!(run(&mut session).is_none());
+    assert!(session.system.next_md_tick().edge > at.edge);
+    let after = chains(&session);
+    assert!(after.running && after.segment > before.segment);
+    assert_eq!(after.cut, session.cut());
+}
+
+#[test]
+fn a_drive_request_that_changes_nothing_keeps_running_chains() {
+    use crate::CdSwap::{Disc, Tray};
+    let mut session = disc();
+    session.md_set_transfer_chains(true).unwrap();
+    assert!(run(&mut session).is_none());
+    // One past the last disc leaves the drive empty.
+    for (swap, changes) in [
+        (Tray(false), false),
+        (Tray(true), true),
+        (Tray(true), false),
+        (Disc(0), false),
+        (Disc(1), true),
+        (Disc(1), false),
+        (Tray(false), true),
+    ] {
+        let before = chains(&session);
+        session.apply_media_event(swap).unwrap();
+        let after = chains(&session);
+        assert_eq!(after != before, changes);
+        assert_eq!(after.segment > before.segment, changes);
+    }
+}
+
+#[test]
+fn resets_and_disc_changes_restart_running_chains_only() {
+    let query = fixture::vram_chains();
+    let mut session = disc();
+    session.md_set_transfer_chains(true).unwrap();
+    let changes: [fn(&mut Session); 3] = [
+        |session| session.reset(top_host_api::ResetKind::Soft).unwrap(),
+        |session| {
+            session
+                .apply_media_event(crate::CdSwap::Tray(true))
+                .unwrap();
+        },
+        // One past the last disc leaves the drive empty.
+        |session| session.apply_media_event(crate::CdSwap::Disc(1)).unwrap(),
+    ];
+    for change in changes {
+        assert!(run(&mut session).is_none());
+        let before = chains(&session);
+        assert!(before.running && before.revision > 0);
+        change(&mut session);
+        let after = chains(&session);
+        assert!(after.running && after.segment > before.segment);
+        assert_eq!((after.cut, after.revision), (session.cut(), 0));
+    }
+    session.md_set_transfer_chains(false).unwrap();
+    let frozen = chains(&session);
+    for change in changes {
+        change(&mut session);
+        assert_eq!(session.md_transfer_chains(&query).unwrap(), frozen);
+    }
 }

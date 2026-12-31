@@ -10,7 +10,7 @@
 //! already queued when tracking started shadow as `Unknown`.
 
 use super::{M68K, VDP, Z80};
-use super::{md_dma, writers::VdpCommit};
+use super::{md_chains, md_dma, writers::VdpCommit};
 use alloc::{boxed::Box, collections::VecDeque, vec::Vec};
 use core::cell::RefCell;
 use top_core::{
@@ -74,6 +74,7 @@ pub(super) struct Pass {
     track_writers: bool,
     view_enabled: bool,
     live: LiveState,
+    chains: Option<Box<md_chains::Pass>>,
     commits: Vec<(VdpCommit, WriterOrigin, SourceId)>,
     waits: Vec<FifoWaitRecord>,
     finished: Vec<ActiveDma>,
@@ -90,6 +91,9 @@ impl Pass {
 
     #[allow(clippy::too_many_lines)] // One arm per event kind keeps application order obvious.
     fn record(&mut self, event: VdpFifoEvent) {
+        if let Some(chains) = &mut self.chains {
+            chains.vdp(event);
+        }
         if let Some(history) = &mut self.live.history {
             history.observe(event, self.live.pcs, self.live.fifo.len());
         }
@@ -258,6 +262,8 @@ impl Pass {
 
 pub(super) struct DmaFifoLog {
     pub(super) provenance: Option<Box<md_dma::Log>>,
+    /// Lent by the transfer-chain recorder for one run.
+    pub(super) chains: Option<Box<md_chains::Pass>>,
     pub(super) track_writers: bool,
     view_enabled: bool,
     epoch: u64,
@@ -277,6 +283,7 @@ impl DmaFifoLog {
     pub(super) fn new(view_enabled: bool) -> Self {
         Self {
             provenance: None,
+            chains: None,
             track_writers: false,
             view_enabled,
             epoch: 0,
@@ -384,6 +391,7 @@ impl DmaFifoLog {
             track_writers: self.track_writers,
             view_enabled: self.view_enabled,
             live,
+            chains: self.chains.take(),
             commits: Vec::new(),
             waits: Vec::new(),
             finished: Vec::new(),
@@ -391,13 +399,18 @@ impl DmaFifoLog {
         }
     }
 
-    #[allow(clippy::unused_self)] // Symmetric with trace/cdl pass APIs.
-    pub(super) fn discard(&mut self, _pass: Pass) {}
+    pub(super) fn discard(&mut self, pass: Pass) {
+        if let Some(mut chains) = pass.chains {
+            chains.discard();
+            self.chains = Some(chains);
+        }
+    }
 
     /// Fold a retained pass into the log. Its VDP commits queue in
     /// `pending_commits` for the session to apply to `Writers`.
     pub(super) fn retain(&mut self, pass: Pass) {
         self.live = pass.live;
+        self.chains = pass.chains;
         if let (Some(log), Some(history)) = (&mut self.provenance, self.live.history.take()) {
             log.retain(history);
         }
@@ -464,6 +477,7 @@ fn synced_active(cut: Time, view: &top_core::FifoView) -> Option<ActiveDma> {
 pub(super) struct DmaFifoMark<M> {
     base: M,
     live: LiveState,
+    chains: Option<md_chains::Mark>,
     commits_len: usize,
     waits_len: usize,
     finished_len: usize,
@@ -491,6 +505,7 @@ impl<O: Rewind> Rewind for DmaFifoObserver<'_, O> {
         DmaFifoMark {
             base: self.base.mark(),
             live: pass.live.clone(),
+            chains: pass.chains.as_deref().map(md_chains::Pass::mark),
             commits_len: pass.commits.len(),
             waits_len: pass.waits.len(),
             finished_len: pass.finished.len(),
@@ -501,6 +516,9 @@ impl<O: Rewind> Rewind for DmaFifoObserver<'_, O> {
         self.base.rewind(&mark.base);
         let pass = self.pass.get_mut();
         pass.live = mark.live.clone();
+        if let Some((chains, mark)) = pass.chains.as_mut().zip(mark.chains.as_ref()) {
+            chains.rewind(mark);
+        }
         pass.commits.truncate(mark.commits_len);
         pass.waits.truncate(mark.waits_len);
         pass.finished.truncate(mark.finished_len);
@@ -543,9 +561,13 @@ impl<O: Observer> Observer for DmaFifoObserver<'_, O> {
     }
 
     fn md_ram_write(&mut self, write: top_core::MdRamWrite) {
-        let live = &mut self.pass.get_mut().live;
+        let pass = self.pass.get_mut();
+        let live = &mut pass.live;
         if let Some(history) = &mut live.history {
             history.ram_write(write, live.pcs);
+        }
+        if let Some(chains) = &mut pass.chains {
+            chains.ram_write(write);
         }
         self.base.md_ram_write(write);
     }
@@ -582,13 +604,21 @@ impl<O: Observer> Observer for DmaFifoObserver<'_, O> {
     // Call sites must gate on wants_physical_evidence() to keep inactive play free of capture work.
     const PHYSICAL_EVIDENCE: bool = true;
     fn wants_physical_evidence(&self) -> bool {
-        self.pass.borrow().live.history.is_some()
+        let pass = self.pass.borrow();
+        pass.live.history.is_some()
+            || pass.chains.is_some()
             || (O::PHYSICAL_EVIDENCE && self.base.wants_physical_evidence())
     }
     fn md_origin(&mut self, origin: top_core::observe::MdOrigin) {
+        if let Some(chains) = &mut self.pass.get_mut().chains {
+            chains.origin(&origin);
+        }
         self.base.md_origin(origin);
     }
     fn md_bytes(&self, master: u8, addr: u32, bytes: &[u8]) {
+        if let Some(chains) = &mut self.pass.borrow_mut().chains {
+            chains.bytes(master, addr, bytes);
+        }
         self.base.md_bytes(master, addr, bytes);
     }
 
@@ -614,6 +644,9 @@ impl<O: Observer> Observer for DmaFifoObserver<'_, O> {
 
     fn probe(&mut self, event: &ProbeEvent, resumed: bool) -> Flow<Self::Reason> {
         let pass = self.pass.get_mut();
+        if let Some(chains) = &mut pass.chains {
+            chains.probe(event);
+        }
         match *event {
             ProbeEvent::Insn { master, pc, .. } => {
                 if let Some(slot) = pass.live.pcs.get_mut(usize::from(master)) {

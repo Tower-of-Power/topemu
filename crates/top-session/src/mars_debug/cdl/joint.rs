@@ -81,7 +81,8 @@ impl<M: top_state::Stateful> MarsDebugger<M, true> {
         }
     }
 
-    pub(crate) fn begin_joint_capture(&mut self, start: Time, retained: bool) {
+    pub(crate) fn begin_joint_capture(&mut self, system: &System<S32xCd>, retained: bool) {
+        let start = system.cut();
         if !retained {
             self.unobserved(start);
             return;
@@ -97,6 +98,7 @@ impl<M: top_state::Stateful> MarsDebugger<M, true> {
             .get_or_insert_with(|| crate::mdcd::WordWriters::new(start));
         self.begin_cdl();
         self.exec.obs.cdc = self.cdc.begin(start);
+        self.begin_chains(start, || system.debug_x32cd_frame_queue());
     }
 
     pub(crate) fn commit_joint_capture(&mut self, system: &System<S32xCd>, retained: bool) {
@@ -106,6 +108,7 @@ impl<M: top_state::Stateful> MarsDebugger<M, true> {
         let disc = system.x32cd_media().1;
         self.cdc
             .retain(system.cut(), disc, self.exec.obs.cdc.take());
+        self.commit_chains(system.cut(), system.next_md_tick(), disc);
         let Some(log) = &mut self.cdl else { return };
         let mut capture = self
             .exec

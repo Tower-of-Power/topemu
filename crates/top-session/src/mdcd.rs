@@ -117,6 +117,7 @@ impl NativeSession<MdCd> {
 
     pub(crate) fn apply_media_event(&mut self, swap: crate::CdSwap) -> Result<(), EventError> {
         let at = self.system.cut();
+        let media = (self.system.cd_tray_open(), self.system.cd_disc_index());
         match swap {
             crate::CdSwap::Port { port, device } => {
                 return crate::settings::apply_port_option(self, Some((port, device)));
@@ -132,6 +133,12 @@ impl NativeSession<MdCd> {
             }
         }
         .map_err(event_error)?;
+        // A sector number may name another disc from here on, unless the drive
+        // was already in the state asked for.
+        let changed = media != (self.system.cd_tray_open(), self.system.cd_disc_index());
+        if let Some(debug) = self.staging.debug.as_mut().filter(|_| changed) {
+            debug.chains.disturbed();
+        }
         if let Some(movie) = &mut self.staging.swap_movie {
             movie.events.push(crate::CdSwapEvent { at, swap });
         }
@@ -422,14 +429,16 @@ impl NativeSession<MdCd> {
         let staging = &mut self.staging;
         // A provisional frame cannot publish evidence or consume a retained
         // fetch. Internal stop discovery and replay use the observer mark.
-        let saved = staging
-            .debug
-            .as_mut()
-            .filter(|_| !confirmed)
-            .map(|d| (d.cdl.take(), core::mem::take(&mut d.cdc)));
+        let saved = staging.debug.as_mut().filter(|_| !confirmed).map(|d| {
+            (
+                d.cdl.take(),
+                core::mem::take(&mut d.cdc),
+                core::mem::take(&mut d.chains),
+            )
+        });
         let mut stop = play_cd(&mut self.system, target, staging, mirror, &mut video, pcm).err();
         if let Some((debug, saved)) = staging.debug.as_mut().zip(saved) {
-            (debug.cdl, debug.cdc) = saved;
+            (debug.cdl, debug.cdc, debug.chains) = saved;
         }
         self.staging.states.rewind = history;
         if !confirmed {
@@ -668,8 +677,7 @@ impl CoreSession for NativeSession<MdCd> {
                 self.system.submit_soft_reset(at).map_err(event_error)?;
                 self.staging.swap_movie = None;
                 if let Some(debug) = &mut self.staging.debug {
-                    debug.clear_search();
-                    debug.reset_cdl(self.system.cut());
+                    debug.soft_reset(self.system.cut(), at == cut);
                 }
                 Ok(())
             }

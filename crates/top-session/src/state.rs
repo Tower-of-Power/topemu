@@ -681,12 +681,13 @@ impl NativeSession<Md> {
             palette.reset();
         }
         self.staging.partial = None;
+        let cut = self.cut();
         if rewind {
-            self.staging.debug.loaded();
+            self.staging.debug.loaded(cut);
         } else {
             // Savestate load / undo-load / content reload clears the
             // lock table (§6); rewind keeps it.
-            self.staging.debug.loaded_clearing();
+            self.staging.debug.loaded_clearing(cut);
         }
         self.staging.debug.reset_writers(self.cut());
         self.field_info = None;
@@ -921,6 +922,7 @@ impl NativeSession<MdCd> {
         if let Some(debug) = &mut self.staging.debug {
             debug.reset_timeline(self.system.cut());
             debug.cdc.reset_timeline(self.system.cut());
+            debug.chains.reset_timeline(self.system.cut());
         }
         self.staging.partial = None;
         self.staging.rewound = None;
@@ -1571,6 +1573,10 @@ impl<const PEER: bool> NativeSession<top_core::S32xProfile<false, true, PEER>> {
         self.staging.prefix = None;
         self.staging.debugger.reset_timeline();
         self.staging.debugger.reset_dma(self.system.cut());
+        self.staging
+            .debugger
+            .chains
+            .reset_timeline(self.system.cut());
         self.staging.saves.confirm(self.system.export_save());
 
         self.staging.layers = None;

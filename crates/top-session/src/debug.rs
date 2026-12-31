@@ -43,6 +43,7 @@ mod lynx_guest;
 pub(crate) mod lynx_memory;
 pub(crate) mod lynx_mikey;
 mod lynx_scb;
+pub(crate) mod md_chains;
 mod md_dma;
 mod md_edges;
 pub(crate) mod md_evidence;
@@ -245,6 +246,7 @@ pub(crate) struct DebugState {
     dma_fifo: Option<dma_fifo::DmaFifoLog>,
     dma_fifo_epoch: u64,
     dma_segment: u64,
+    pub(crate) chains: md_chains::Recorder,
     bus_irq: Option<bus_irq::BusIrqLog>,
     bus_irq_epoch: u64,
     vdp_raster: Option<vdp_raster::Log>,
@@ -288,6 +290,7 @@ impl Default for DebugState {
             dma_fifo: None,
             dma_fifo_epoch: 0,
             dma_segment: 0,
+            chains: md_chains::Recorder::default(),
             bus_irq: None,
             bus_irq_epoch: 0,
             vdp_raster: None,
@@ -384,6 +387,14 @@ impl DebugState {
                 }));
             self.observed_until = Some(system.cut());
         }
+    }
+
+    /// Fold what the last observed run collected.
+    fn finish_observed(&mut self, cut: Time) {
+        self.apply_dma_fifo_writers();
+        let pass = self.dma_fifo.as_mut().and_then(|log| log.chains.take());
+        self.chains.retain(cut, cut, None, pass);
+        self.observed_until = Some(cut);
     }
 
     fn install_access(&mut self, rule: &Rule, native_md: bool) -> Result<RuleId, DebugError> {
@@ -490,9 +501,9 @@ impl DebugState {
 
     /// Like [`Self::loaded`], plus the §6 savestate-load clearing of
     /// locks, freezes and pending edits.
-    pub(crate) fn loaded_clearing(&mut self) {
+    pub(crate) fn loaded_clearing(&mut self, cut: Time) {
         self.clear_locks();
-        self.loaded();
+        self.loaded(cut);
     }
     fn allocate(&mut self) -> Result<u64, DebugError> {
         let id = self.next_id;
@@ -510,6 +521,7 @@ impl DebugState {
     }
     pub(crate) fn invalidate_cart_history(&mut self) {
         self.reset_dma_history();
+        self.chains.disturbed();
         if let Some(log) = &mut self.cdl {
             self.cdl_access = Some(Arc::new(()));
             self.cdl_epoch += 1;
@@ -520,9 +532,11 @@ impl DebugState {
         }
     }
 
-    pub(crate) fn loaded(&mut self) {
+    /// The machine now stands at `cut` of another timeline.
+    pub(crate) fn loaded(&mut self, cut: Time) {
         self.cdl_access = self.cdl.as_ref().map(|_| Arc::new(()));
         self.reset_dma_history();
+        self.chains.reset_timeline(cut);
         self.clear_memory_search();
         if let Some(console) = &mut self.console {
             console.new_history();
@@ -600,6 +614,7 @@ impl DebugState {
         if self.dma_fifo.take().is_some() {
             self.dma_fifo_epoch = self.dma_fifo_epoch.wrapping_add(1);
         }
+        self.chains.detach();
         if self.bus_irq.take().is_some() {
             self.bus_irq_epoch = self.bus_irq_epoch.wrapping_add(1);
         }
@@ -783,6 +798,11 @@ impl DebugState {
         use top_core::RunOutcome as Core;
         loop {
             self.observe_from(system);
+            // The DMA/FIFO observer carries the pass. Only a run takes it: a
+            // step observes its start ahead of the run.
+            if let Some(log) = &mut self.dma_fifo {
+                log.chains = self.chains.begin(system.cut(), Vec::new);
+            }
             let armed = self.armed();
             let collecting = !armed && self.collecting();
             let collectors = (self.bus_irq.as_mut(), self.vdp_raster.as_mut());
@@ -812,8 +832,7 @@ impl DebugState {
                             })
                         },
                     );
-                    self.apply_dma_fifo_writers();
-                    self.observed_until = Some(system.cut());
+                    self.finish_observed(system.cut());
                     return completed(outcome, system.cut(), target);
                 }
                 let outcome = system.run_with_output(
@@ -875,8 +894,7 @@ impl DebugState {
                     (video, audio),
                 )
             };
-            self.apply_dma_fifo_writers();
-            self.observed_until = Some(system.cut());
+            self.finish_observed(system.cut());
             let (mut stop, hits) = match outcome {
                 Core::Reached(t) if t == target => return Ok(()),
                 Core::Reached(t) if t.edge > entry.edge && t.edge < target.edge => continue,
@@ -2349,6 +2367,39 @@ pub(crate) fn svp_store_len(
 }
 
 impl top_host_api::MdProbeExt for DebugSession {
+    fn md_set_transfer_chains(&mut self, enabled: bool) -> Result<(), DebugError> {
+        self.admit_debug()?;
+        if self.is_pbc() {
+            return Err(DebugError::Unsupported);
+        }
+        let cut = self.cut();
+        let debug = &mut self.staging.debug;
+        if enabled {
+            debug
+                .dma_fifo
+                .get_or_insert_with(|| dma_fifo::DmaFifoLog::new(false));
+            debug.chains.start(cut, false);
+            return Ok(());
+        }
+        debug.chains.stop();
+        let idle = |log: &dma_fifo::DmaFifoLog| !log.view_enabled() && log.provenance.is_none();
+        if debug.writers.is_none() && debug.dma_fifo.as_ref().is_some_and(idle) {
+            debug.dma_fifo = None;
+        }
+        Ok(())
+    }
+
+    fn md_transfer_chains(
+        &self,
+        query: &top_host_api::MdChainQuery,
+    ) -> Result<top_host_api::MdTransferChains, DebugError> {
+        self.admit_debug()?;
+        if self.is_pbc() {
+            return Err(DebugError::Unsupported);
+        }
+        self.staging.debug.chains.view(self.cut(), query)
+    }
+
     fn md_overlays(&self) -> Result<top_host_api::MdOverlays, DebugError> {
         Ok(self.md_pins()?.overlays.clone())
     }
@@ -3018,6 +3069,7 @@ impl Probe for DebugSession {
                 .dma_fifo
                 .as_ref()
                 .is_none_or(|log| !log.view_enabled() && log.provenance.is_none())
+                && !self.staging.debug.chains.running()
             {
                 self.staging.debug.dma_fifo = None;
             }
@@ -3056,7 +3108,7 @@ impl Probe for DebugSession {
             debug.dma_fifo_epoch = debug.dma_fifo_epoch.wrapping_add(1);
             log.set_view_enabled(false);
             log.clear(debug.dma_fifo_epoch);
-            if debug.writers.is_none() && log.provenance.is_none() {
+            if debug.writers.is_none() && log.provenance.is_none() && !debug.chains.running() {
                 debug.dma_fifo = None;
             }
         }

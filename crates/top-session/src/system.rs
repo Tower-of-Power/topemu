@@ -85,6 +85,8 @@ pub trait SessionSystem {
     fn apply_cheats_field(&mut self, _: &top_cheats::Patches) -> bool {
         false
     }
+    /// RAM cheats just changed memory outside the observed accesses.
+    fn cheats_applied(_: &mut Self::Staging, _: &top_cheats::Patches) {}
     fn cut(&self) -> Time;
     fn predict_field(&self) -> Option<(Time, Self::Interval)>;
     fn field_info(&self, index: u64, interval: Self::Interval) -> FieldInfo;
@@ -331,6 +333,10 @@ impl SessionSystem for System<Md> {
         self.apply_cheat_ram(patches)
     }
 
+    fn cheats_applied(staging: &mut Self::Staging, patches: &top_cheats::Patches) {
+        staging.debug.chains.patched(patches);
+    }
+
     fn cut(&self) -> Time {
         self.cut()
     }
@@ -532,6 +538,12 @@ impl SessionSystem for System<MdCd> {
         self.apply_cheat_ram(patches)
     }
 
+    fn cheats_applied(staging: &mut Self::Staging, patches: &top_cheats::Patches) {
+        if let Some(debug) = &mut staging.debug {
+            debug.chains.patched(patches);
+        }
+    }
+
     fn cut(&self) -> Time {
         self.cut()
     }
@@ -674,6 +686,12 @@ impl SessionSystem for System<top_core::S32xCd> {
 
     fn apply_cheats_field(&mut self, patches: &top_cheats::Patches) -> bool {
         self.apply_cheat_ram(patches)
+    }
+
+    fn cheats_applied(staging: &mut Self::Staging, patches: &top_cheats::Patches) {
+        if let Some(debug) = &mut staging.debugger {
+            debug.chains.patched(patches);
+        }
     }
 
     fn cut(&self) -> Time {
@@ -857,6 +875,10 @@ impl<const PEER: bool> SessionSystem for System<top_core::S32xProfile<false, tru
 
     fn apply_cheats_field(&mut self, patches: &top_cheats::Patches) -> bool {
         self.apply_cheat_ram(patches)
+    }
+
+    fn cheats_applied(staging: &mut Self::Staging, patches: &top_cheats::Patches) {
+        staging.debugger.chains.patched(patches);
     }
 
     fn cut(&self) -> Time {

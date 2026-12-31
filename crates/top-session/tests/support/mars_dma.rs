@@ -18,6 +18,23 @@ pub fn cartridge() -> Vec<u8> {
     ])
 }
 
+/// The same transfer of eight header bytes. The main 68000 copies them from
+/// cartridge ROM to Work RAM $0100, and from there to the FIFO.
+pub fn copying_cartridge() -> Vec<u8> {
+    let mut code = vec![
+        0x23f9, 0, 0x0100, 0xff, 0x0100, // MOVE.L $100.L,$FF0100.L
+        0x23f9, 0, 0x0104, 0xff, 0x0104, 0x33fc, 1, 0xa1, 0x5100, // ADEN
+        0x33fc, 0x8003, 0xa1, 0x5100, // FM and reset release
+        0x33fc, 4, 0xa1, 0x5110, 0x33fc, 5, 0xa1, 0x5106, // four words, RV + 68S
+        0x743c, 0x51ca, 0xfffe, // let the SH arm rising-edge detection
+    ];
+    for from in [0x0100, 0x0102, 0x0104, 0x0106] {
+        code.extend([0x33f9, 0xff, from, 0xa1, 0x5112]);
+    }
+    code.push(0x60fe);
+    fixture::cartridge_with_writer(&code)
+}
+
 pub fn receiver(slave: bool, first: u32, second: u32, control: u32) -> S32xFirmware {
     let mut bios = fixture::firmware();
     let rom = if slave {

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
-//! CDC provenance of a synthetic disc on the 32X CD board.
+//! CDC provenance and transfer chains of a synthetic disc on the 32X CD board.
 
 use super::*;
 use crate::{SUB_68K, X32CD_PROFILE_KEY, mcd_cdc_fixture as fixture};
@@ -43,6 +43,7 @@ fn disc_bytes_reach_each_store_with_their_generation() {
     session.load_slot(&seek).unwrap();
     assert_eq!(session.md_cdc_provenance(), Err(DebugError::Unavailable));
     session.md_set_cdc_provenance(true).unwrap();
+    session.md_set_transfer_chains(true).unwrap();
     let files = session.md_disc_files(0).unwrap();
     let id = session
         .set_rule(Rule {
@@ -77,6 +78,12 @@ fn disc_bytes_reach_each_store_with_their_generation() {
     assert_eq!(session.md_disc_files(1), Err(DebugError::InvalidTarget));
     fixture::check_generations(&view, &session.md_overlays().unwrap());
 
+    session.md_set_transfer_chains(false).unwrap();
+    let query = fixture::vram_chains();
+    let chains = session.md_transfer_chains(&query).unwrap();
+    assert!(!chains.running);
+    fixture::check_chains(&chains);
+
     session.md_set_cdc_provenance(true).unwrap();
     let fresh = session.md_cdc_provenance().unwrap();
     assert!(fresh.running && fresh.segment > view.segment);
@@ -88,4 +95,62 @@ fn disc_bytes_reach_each_store_with_their_generation() {
         session.md_set_cdc_provenance(true),
         Err(DebugError::Refused)
     );
+    assert_eq!(session.md_transfer_chains(&query), Err(DebugError::Refused));
+    assert_eq!(
+        session.md_set_transfer_chains(true),
+        Err(DebugError::Refused)
+    );
+}
+
+#[test]
+fn a_drive_request_that_changes_nothing_keeps_running_chains() {
+    type Request = fn(&mut Session);
+
+    let query = fixture::vram_chains();
+    let mut session = disc();
+    session.md_set_transfer_chains(true).unwrap();
+    let requests: [(Request, bool); 7] = [
+        (|session| session.set_ejected(false).unwrap(), false),
+        (|session| session.set_ejected(true).unwrap(), true),
+        (|session| session.set_ejected(true).unwrap(), false),
+        (|session| session.set_image_index(0).unwrap(), false),
+        // One past the last disc leaves the drive empty.
+        (|session| session.set_image_index(1).unwrap(), true),
+        (|session| session.set_image_index(1).unwrap(), false),
+        (|session| session.set_ejected(false).unwrap(), true),
+    ];
+    for (request, changes) in requests {
+        let before = session.md_transfer_chains(&query).unwrap();
+        request(&mut session);
+        let after = session.md_transfer_chains(&query).unwrap();
+        assert_eq!(after != before, changes);
+        assert_eq!(after.segment > before.segment, changes);
+    }
+}
+
+#[test]
+fn resets_and_disc_changes_restart_running_chains_only() {
+    let query = fixture::vram_chains();
+    let mut session = disc();
+    session.md_set_transfer_chains(true).unwrap();
+    let changes: [fn(&mut Session); 3] = [
+        |session| session.reset(top_host_api::ResetKind::Soft).unwrap(),
+        |session| session.set_ejected(true).unwrap(),
+        // One past the last disc leaves the drive empty.
+        |session| session.set_image_index(1).unwrap(),
+    ];
+    let mut segment = session.md_transfer_chains(&query).unwrap().segment;
+    for change in changes {
+        change(&mut session);
+        let after = session.md_transfer_chains(&query).unwrap();
+        assert!(after.running && after.segment > segment);
+        segment = after.segment;
+    }
+    session.md_set_transfer_chains(false).unwrap();
+    let frozen = session.md_transfer_chains(&query).unwrap();
+    // The machine has not run, so the first reset is still pending.
+    for change in &changes[1..] {
+        change(&mut session);
+        assert_eq!(session.md_transfer_chains(&query).unwrap(), frozen);
+    }
 }
