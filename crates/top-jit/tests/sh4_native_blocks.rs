@@ -710,6 +710,11 @@ fn the_backend_holds_code_for_cached_blocks_only() {
     assert_eq!(pair.stats().blocks, 20);
     assert!(pair.stats().code_bytes > 0);
     let removed = pair.native.engine.invalidate_write(RAM + CODE, 2);
+    // The page epoch is part of the result of a step, so both have to move it.
+    assert_eq!(
+        pair.reference.engine.invalidate_write(RAM + CODE, 2),
+        removed
+    );
     assert!(removed > 0);
     assert_eq!(pair.stats().blocks, 20 - removed);
     // The others still run.
