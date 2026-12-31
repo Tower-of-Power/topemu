@@ -25,7 +25,7 @@ pub(super) fn mode(app: &mut Desktop) -> Option<MovieMode> {
     status.movie.map(|movie| movie.mode)
 }
 
-fn run_fields(app: &mut Desktop, fields: usize) {
+pub(super) fn run_fields(app: &mut Desktop, fields: usize) {
     let core = &mut game(app).core;
     command(core, Command::Pause);
     for _ in 0..fields {
@@ -111,7 +111,7 @@ fn plays(app: &mut Desktop, movie: top_runtime::movie::BenchMovie, what: &str) {
 }
 
 /// The movie that has just been started ends as it was recorded.
-fn reproduces(app: &mut Desktop, what: &str) {
+pub(super) fn reproduces(app: &mut Desktop, what: &str) {
     let gone_on = top_i18n::t!("shell-notice-movie-go-on");
     deliver_until(app, "the end of the movie", |app| {
         let ended = |(said, _): &(String, f64)| said.contains(&gone_on);
@@ -234,7 +234,7 @@ fn a_jaguar_cartridge_plays_on_the_console_of_the_movie() {
     app.close().unwrap();
 }
 
-fn disc_state(app: &mut Desktop) -> (bool, u32, u32) {
+pub(super) fn disc_state(app: &mut Desktop) -> (bool, u32, u32) {
     let tray = game(app).core.runtime.status().cd_tray;
     tray.expect("a drive").state()
 }
