@@ -83,6 +83,7 @@ mod ext;
 mod linked;
 mod memory;
 mod state;
+mod switches;
 mod telemetry;
 
 #[cfg(test)]
@@ -781,6 +782,19 @@ impl HostChange {
                 | InputSource::CardInserted
                 | InputSource::CardWriteProtect => self.data <= 1,
             }
+    }
+
+    /// The level now of the switches that share this input. `None` for an input
+    /// of another kind.
+    fn switches(self, inputs: &regs::Inputs, peripherals: &Peripherals) -> Option<u8> {
+        match self.source {
+            InputSource::StartSelect => Some(inputs.start_select),
+            InputSource::Coins => Some(inputs.coins),
+            InputSource::Service => Some(u8::from(inputs.service)),
+            InputSource::Test => Some(u8::from(inputs.test)),
+            InputSource::ExtraStarts => Some(peripherals.extra_starts()),
+            _ => None,
+        }
     }
 
     /// Set the switch, stick or counter that this change is about. `false` for
@@ -2005,6 +2019,60 @@ impl NeoGeo {
     }
 }
 
+/// `input` as an entry of the host queue, if `system` takes it at `at`.
+fn host_change(system: &System<NeoGeo>, at: Time, input: Input) -> Result<HostChange, SubmitError> {
+    let (source, data) = match input {
+        Input::Reset => (InputSource::Reset, 0),
+        Input::Pad { port: 0, pressed } => (InputSource::Pad1, pressed),
+        Input::Pad { port: 1, pressed } => (InputSource::Pad2, pressed),
+        Input::StartSelect(pressed) => (InputSource::StartSelect, pressed),
+        Input::Coins(coins) => (InputSource::Coins, coins),
+        Input::Service(on) => (InputSource::Service, u8::from(on)),
+        Input::Test(on) => (InputSource::Test, u8::from(on)),
+        Input::Dips(dips) => (InputSource::Dips, dips),
+        Input::CardInserted(on) => (InputSource::CardInserted, u8::from(on)),
+        Input::CardWriteProtect(on) => (InputSource::CardWriteProtect, u8::from(on)),
+        Input::VlinerPanel(pressed) => (InputSource::VlinerPanel, pressed),
+        Input::Pad { port: 2, pressed } => (InputSource::Pad3, pressed),
+        Input::Pad { port: 3, pressed } => (InputSource::Pad4, pressed),
+        Input::ExtraStarts(starts) => (InputSource::ExtraStarts, starts),
+        Input::MahjongRow { row: 0, pressed } => (InputSource::MahjongRow0, pressed),
+        Input::MahjongRow { row: 1, pressed } => (InputSource::MahjongRow1, pressed),
+        Input::MahjongRow { row: 2, pressed } => (InputSource::MahjongRow2, pressed),
+        Input::TrackballDelta { axis: 0, delta } => {
+            (InputSource::TrackballX, delta.to_le_bytes()[0])
+        }
+        Input::TrackballDelta { axis: 1, delta } => {
+            (InputSource::TrackballY, delta.to_le_bytes()[0])
+        }
+        Input::TrackballButtons(buttons) => (InputSource::TrackballButtons, buttons),
+        Input::DialDelta { port: 0, delta } => (InputSource::Dial1, delta.to_le_bytes()[0]),
+        Input::DialDelta { port: 1, delta } => (InputSource::Dial2, delta.to_le_bytes()[0]),
+        Input::Pad { .. }
+        | Input::MahjongRow { .. }
+        | Input::TrackballDelta { .. }
+        | Input::DialDelta { .. } => {
+            return Err(SubmitError::Invalid);
+        }
+    };
+    let event = HostChange {
+        at: at.edge,
+        source,
+        data,
+    };
+    if at.domain != system.machine().config.board.domain()
+        || !event.valid()
+        || !system.machine().config.accepts(event)
+        || (!system.machine().config.has_card_slot() && matches!(input, Input::CardInserted(true)))
+    {
+        return Err(SubmitError::Invalid);
+    }
+    if at.edge < system.cut().edge {
+        return Err(SubmitError::Past);
+    }
+    Ok(event)
+}
+
 impl NeoGeoExt for System<NeoGeo> {
     fn neogeo_boot(
         board: Board,
@@ -2365,68 +2433,61 @@ impl NeoGeoExt for System<NeoGeo> {
     }
 
     fn submit_neogeo(&mut self, at: Time, input: Input) -> Result<(), SubmitError> {
-        let (source, data) = match input {
-            Input::Reset => (InputSource::Reset, 0),
-            Input::Pad { port: 0, pressed } => (InputSource::Pad1, pressed),
-            Input::Pad { port: 1, pressed } => (InputSource::Pad2, pressed),
-            Input::StartSelect(pressed) => (InputSource::StartSelect, pressed),
-            Input::Coins(coins) => (InputSource::Coins, coins),
-            Input::Service(on) => (InputSource::Service, u8::from(on)),
-            Input::Test(on) => (InputSource::Test, u8::from(on)),
-            Input::Dips(dips) => (InputSource::Dips, dips),
-            Input::CardInserted(on) => (InputSource::CardInserted, u8::from(on)),
-            Input::CardWriteProtect(on) => (InputSource::CardWriteProtect, u8::from(on)),
-            Input::VlinerPanel(pressed) => (InputSource::VlinerPanel, pressed),
-            Input::Pad { port: 2, pressed } => (InputSource::Pad3, pressed),
-            Input::Pad { port: 3, pressed } => (InputSource::Pad4, pressed),
-            Input::ExtraStarts(starts) => (InputSource::ExtraStarts, starts),
-            Input::MahjongRow { row: 0, pressed } => (InputSource::MahjongRow0, pressed),
-            Input::MahjongRow { row: 1, pressed } => (InputSource::MahjongRow1, pressed),
-            Input::MahjongRow { row: 2, pressed } => (InputSource::MahjongRow2, pressed),
-            Input::TrackballDelta { axis: 0, delta } => {
-                (InputSource::TrackballX, delta.to_le_bytes()[0])
+        let change = host_change(self, at, input)?;
+        self.access(&owner::KEY).admit_with(
+            |_| SubmitError::Invalid,
+            |machine| switches::insert(&mut machine.host, change).map(drop),
+        )
+    }
+
+    fn neogeo_hold_switches(
+        &mut self,
+        at: Time,
+        inputs: &[(Input, u8)],
+    ) -> Result<(), SubmitError> {
+        let mut host = self.machine().host;
+        for &(input, mask) in inputs {
+            let change = host_change(self, at, input)?;
+            let controls = &self.machine().controls;
+            match change.switches(&controls.regs.inputs, &controls.peripherals) {
+                Some(applied) => switches::hold(&mut host, applied, change, mask)?,
+                None => {
+                    switches::insert(&mut host, change)?;
+                }
             }
-            Input::TrackballDelta { axis: 1, delta } => {
-                (InputSource::TrackballY, delta.to_le_bytes()[0])
-            }
-            Input::TrackballButtons(buttons) => (InputSource::TrackballButtons, buttons),
-            Input::DialDelta { port: 0, delta } => (InputSource::Dial1, delta.to_le_bytes()[0]),
-            Input::DialDelta { port: 1, delta } => (InputSource::Dial2, delta.to_le_bytes()[0]),
-            Input::Pad { .. }
-            | Input::MahjongRow { .. }
-            | Input::TrackballDelta { .. }
-            | Input::DialDelta { .. } => {
-                return Err(SubmitError::Invalid);
-            }
-        };
-        let event = HostChange {
-            at: at.edge,
-            source,
-            data,
-        };
-        if at.domain != self.machine().config.board.domain()
-            || !event.valid()
-            || !self.machine().config.accepts(event)
-            || (!self.machine().config.has_card_slot()
-                && matches!(input, Input::CardInserted(true)))
-        {
-            return Err(SubmitError::Invalid);
-        }
-        if at.edge < self.cut().edge {
-            return Err(SubmitError::Past);
         }
         self.access(&owner::KEY).admit_with(
             |_| SubmitError::Invalid,
             |machine| {
-                let host = &mut machine.host;
-                if host[HOST_CAPACITY - 1].is_some() {
-                    return Err(SubmitError::Full);
-                }
-                let index =
-                    host.partition_point(|entry| entry.is_some_and(|prior| prior.at <= at.edge));
-                host[index..].rotate_right(1);
-                host[index] = Some(event);
+                machine.host = host;
                 Ok(())
+            },
+        )
+    }
+
+    fn neogeo_press_switch(
+        &mut self,
+        at: Time,
+        switch: Input,
+        ticks: u64,
+    ) -> Result<bool, SubmitError> {
+        let change = host_change(self, at, switch)?;
+        let controls = &self.machine().controls;
+        let applied = change
+            .switches(&controls.regs.inputs, &controls.peripherals)
+            .ok_or(SubmitError::Invalid)?;
+        let release = at.edge.checked_add(ticks).filter(|&end| end != u64::MAX);
+        let release = release.ok_or(SubmitError::Invalid)?;
+        let mut host = self.machine().host;
+        if switches::is_closed(&host, applied, change) {
+            return Ok(false);
+        }
+        switches::press(&mut host, applied, change, release)?;
+        self.access(&owner::KEY).admit_with(
+            |_| SubmitError::Invalid,
+            |machine| {
+                machine.host = host;
+                Ok(true)
             },
         )
     }

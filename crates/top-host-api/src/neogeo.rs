@@ -15,7 +15,13 @@ pub const CARD_BYTES: usize = 2048;
 /// time is refused.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum CabinetAct {
-    /// Close a switch and let go of it two fields later.
+    /// Close a switch and let go of it two fields later. Other switches do not
+    /// matter: each that is pressed meanwhile has its own two fields.
+    ///
+    /// Refused with [`EventError::Refused`](crate::EventError::Refused) while
+    /// the same switch is closed, by an earlier press or by a controller that
+    /// has the same line, and at the instant it opens. The BIOS would see one
+    /// long press and not two.
     Press(CabinetSwitch),
     /// Put in a card that holds `image`, in place of any other card. Refused
     /// without a card slot.

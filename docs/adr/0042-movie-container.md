@@ -709,7 +709,7 @@ record := 1 turn:u64 seat:u8 event        ; host event
   | Tape deck key, console switches, pause button | 1, the event of that kind |
   | Real-time-clock values from the host | 1, the event of that kind |
   | What the outside service of a Mobile Adapter GB tells it | 1, `GbMobileService` (wire tag 49) |
-  | Coin, service, test and game-select switches of a Neo Geo cabinet; its memory card goes in, comes out or changes its write protection | 1, `NeoGeoCabinet` (wire tag 50); a card goes in with its bytes |
+  | Coin, service, test and game-select switches of a Neo Geo cabinet; its memory card goes in, comes out or changes its write protection | 1, `NeoGeoCabinet` (wire tag 50); a card goes in with its bytes. A press is one record: it closes its switch for two fields, whatever else is pressed, and is refused while that switch is closed |
   | Soft reset of a single game, with or without a time inside the field | 1, `Reset` |
   | Reset or power cycle of a seat as a bench operation, at the boundary | 3 |
   | A control is routed to another seat | 2 |

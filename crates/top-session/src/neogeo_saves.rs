@@ -23,9 +23,9 @@ use alloc::{boxed::Box, collections::BTreeMap, vec::Vec};
 use core::num::NonZeroU64;
 use top_core::neogeo::prelude::*;
 use top_core::{
-    SubmitError, System, Time,
+    System, Time,
     neogeo::{
-        Board, CART_RAM_8K_BYTES, CabinetBoot, CardBoot, CartRamBoot, Fit, Input, NeoGeo,
+        Board, CART_RAM_8K_BYTES, CabinetBoot, CardBoot, CartRamBoot, Fit, NeoGeo,
         board::MEMCARD_BYTES,
         rtc::{Calendar, Upd4990a},
     },
@@ -646,26 +646,7 @@ impl NeoGeoSaves {
         self.writer.detach();
     }
 
-    /// Eject the currently active card at timestamp `at` and immediately stop
-    /// tracking the slot until another card is inserted. Call [`Self::confirm`]
-    /// before this when unconfirmed writes on the departing card should be
-    /// captured first. For a deferred eject where `at` is after `system.cut()`,
-    /// submit [`Input::CardInserted`] directly and call
-    /// [`Self::clear_active_card`] after confirming the cut at `at`.
-    ///
-    /// # Errors
-    /// Returns [`SubmitError`] if `at` is rejected by the machine input queue.
-    pub fn eject_card(
-        &mut self,
-        system: &mut System<NeoGeo>,
-        at: Time,
-    ) -> Result<Option<CardId>, SubmitError> {
-        system.submit_neogeo(at, Input::CardInserted(false))?;
-        Ok(self.active_card.take())
-    }
-
-    /// Clear the active card pointer after a deferred timestamped eject event
-    /// has reached its confirmed cut (see [`Self::eject_card`]).
+    /// Follow no card any more. Call this once the card is out of the slot.
     pub fn clear_active_card(&mut self) -> Option<CardId> {
         self.active_card.take()
     }
@@ -679,7 +660,8 @@ impl NeoGeoSaves {
     /// blank and takes `default_write_protected`.
     ///
     /// # Errors
-    /// As [`Self::insert_card`].
+    /// Returns [`OpenError`] if `loaded_sealed` is corrupt, belongs to a
+    /// different card id, or claims a newer generation than `expected_head`.
     pub fn stage_card(
         &self,
         card_id: CardId,
@@ -710,81 +692,6 @@ impl NeoGeoSaves {
         self.writer
             .track_card(id, staged.expected_head, staged.decoded);
         self.active_card = Some(id);
-    }
-
-    fn mount_card(&mut self, system: &mut System<NeoGeo>, staged: StagedCard) {
-        let card = &staged.card;
-        system.neogeo_replace_card(&card.bytes, card.write_protected);
-        self.track_card(staged);
-    }
-
-    /// Mount (insert or replace) a memory card user object into the slot.
-    ///
-    /// If this session already holds a newer confirmed/in-flight/durable copy
-    /// of `card_id` (e.g. after ejecting and reinserting the same card), that
-    /// in-session image wins over `loaded_sealed`.
-    ///
-    /// # Errors
-    /// Returns [`OpenError`] if `loaded_sealed` is corrupt, belongs to a
-    /// different card id, or claims a newer generation than `expected_head`.
-    pub fn insert_card(
-        &mut self,
-        system: &mut System<NeoGeo>,
-        card_id: CardId,
-        loaded_sealed: Option<&[u8]>,
-        expected_head: u64,
-        default_write_protected: bool,
-    ) -> Result<(), OpenError> {
-        let staged = self.stage_card(
-            card_id,
-            loaded_sealed,
-            expected_head,
-            default_write_protected,
-        )?;
-        self.mount_card(system, staged);
-        Ok(())
-    }
-
-    /// Validate `loaded_sealed`, submit [`Input::CardInserted`] at `at`, and
-    /// then mount `card_id`.
-    ///
-    /// # Errors
-    /// Returns [`SubmitError`] if `at` is rejected, or an inner [`OpenError`]
-    /// if the card member fails validation (in which case nothing is mutated).
-    pub fn insert_card_at(
-        &mut self,
-        system: &mut System<NeoGeo>,
-        at: Time,
-        card_id: CardId,
-        loaded_sealed: Option<&[u8]>,
-        expected_head: u64,
-        default_write_protected: bool,
-    ) -> Result<Result<(), OpenError>, SubmitError> {
-        let staged = match self.stage_card(
-            card_id,
-            loaded_sealed,
-            expected_head,
-            default_write_protected,
-        ) {
-            Ok(staged) => staged,
-            Err(err) => return Ok(Err(err)),
-        };
-        system.submit_neogeo(at, Input::CardInserted(true))?;
-        self.mount_card(system, staged);
-        Ok(Ok(()))
-    }
-
-    /// Change the active card's physical write-protect switch at timestamp `at`.
-    ///
-    /// # Errors
-    /// Returns [`SubmitError`] if `at` is rejected by the machine input queue.
-    pub fn set_card_write_protect(
-        &mut self,
-        system: &mut System<NeoGeo>,
-        at: Time,
-        write_protected: bool,
-    ) -> Result<(), SubmitError> {
-        system.submit_neogeo(at, Input::CardWriteProtect(write_protected))
     }
 
     /// Export the live 2,048-byte memory-card image from `system`.

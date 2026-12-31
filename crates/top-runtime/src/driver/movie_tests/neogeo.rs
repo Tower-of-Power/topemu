@@ -158,6 +158,23 @@ fn replay(movie: &BenchMovie, media: NeoGeoMedia) -> (MovieEvent, u64) {
     (event, player.driver.session.state_hash().unwrap())
 }
 
+/// `movie` of [`reader_game`] passes a verification and ends on the state `end`.
+/// `meanwhile` runs once it has started.
+fn verify(movie: BenchMovie, end: u64, meanwhile: impl FnOnce(&mut Rig<'_>)) {
+    let clock = VirtualClock::default();
+    let built = from_movie(&movie, media(reader_game())).unwrap();
+    let mut player = rig(&clock, built, None);
+    let verify = MovieCommand::Verify {
+        movie: Box::new(movie),
+    };
+    player.movie(verify).unwrap();
+    meanwhile(&mut player);
+    assert_eq!(player.paused_by(), REPRODUCED);
+    let status = player.driver.movie.status().unwrap();
+    assert_eq!(status.verification, Some(Verification::Verified));
+    assert_eq!(player.driver.session.state_hash().unwrap(), end);
+}
+
 /// The movie without the record at `left_out`.
 fn without(movie: &BenchMovie, left_out: usize) -> BenchMovie {
     let (manifest, start) = (movie.manifest.clone(), movie.start.clone());
@@ -291,6 +308,36 @@ fn a_change_of_the_clock_is_in_the_movie() {
     let (movie, end) = stored(&mut rig);
     assert_eq!(movie.log.records().len(), 2);
     assert_eq!(replay(&movie, media(reader_game())), (REPRODUCED, end));
+    verify(movie, end, |_| ());
+}
+
+/// Two switches at once, two a field apart, and one that is still closed: its
+/// second press is refused, so the movie does not have it.
+#[test]
+fn presses_that_overlap_are_in_the_movie() {
+    let clock = VirtualClock::default();
+    let mut rig = rig(&clock, cabinet(), None);
+    rig.record();
+    rig.run(1);
+    press(&mut rig, NeoGeoCabinetAction::Coin1);
+    press(&mut rig, NeoGeoCabinetAction::Coin2);
+    press(&mut rig, NeoGeoCabinetAction::NextGame);
+    rig.run(1);
+    press(&mut rig, NeoGeoCabinetAction::PrevGame);
+    let again = Command::NeoGeoCabinet(NeoGeoCabinetAction::Coin1);
+    assert!(rig.driver.command(again).is_err());
+    rig.run(4);
+    let (movie, end) = stored(&mut rig);
+    assert_eq!(movie.log.records().len(), 4);
+    assert_eq!(replay(&movie, media(reader_game())), (REPRODUCED, end));
+    for record in 0..4 {
+        let (event, _) = replay(&without(&movie, record), media(reader_game()));
+        assert!(
+            matches!(event, MovieEvent::Diverged(_)),
+            "record {record}: {event:?}"
+        );
+    }
+    verify(movie, end, |_| ());
 }
 
 #[test]
@@ -301,19 +348,11 @@ fn a_movie_of_a_cabinet_is_verified() {
     everything(&mut recorder);
     let (movie, end) = stored(&mut recorder);
 
-    let built = from_movie(&movie, media(reader_game())).unwrap();
-    let mut player = rig(&clock, built, None);
-    let verify = MovieCommand::Verify {
-        movie: Box::new(movie),
-    };
-    player.movie(verify).unwrap();
-    // The hands of the player do not reach the machine.
-    let coin = Command::NeoGeoCabinet(NeoGeoCabinetAction::Coin1);
-    assert!(player.driver.command(coin).is_err());
-    assert_eq!(player.paused_by(), REPRODUCED);
-    let status = player.driver.movie.status().unwrap();
-    assert_eq!(status.verification, Some(Verification::Verified));
-    assert_eq!(player.driver.session.state_hash().unwrap(), end);
+    verify(movie, end, |player| {
+        // The hands of the player do not reach the machine.
+        let coin = Command::NeoGeoCabinet(NeoGeoCabinetAction::Coin1);
+        assert!(player.driver.command(coin).is_err());
+    });
 }
 
 #[test]

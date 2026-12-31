@@ -348,6 +348,33 @@ pub trait NeoGeoExt: Sized {
     /// cut, an invalid value and a full queue.
     fn submit_neogeo(&mut self, at: Time, input: Input) -> Result<(), SubmitError>;
 
+    /// Admit `inputs` at `at`, all of them or none. Each has a mask of the
+    /// switches that the host speaks for: any other switch of a
+    /// [`Input::StartSelect`], [`Input::Coins`], [`Input::Service`],
+    /// [`Input::Test`] or [`Input::ExtraStarts`] keeps its level, also in the
+    /// changes that wait in the queue. One that [`Self::neogeo_press_switch`]
+    /// closed stays closed for its time. An input of another kind has one level
+    /// and no use for the mask.
+    ///
+    /// # Errors
+    /// As [`Self::submit_neogeo`].
+    fn neogeo_hold_switches(&mut self, at: Time, inputs: &[(Input, u8)])
+    -> Result<(), SubmitError>;
+
+    /// Close the one switch that is set in `switch`, an input of a kind that
+    /// [`Self::neogeo_hold_switches`] has a mask for, and open it `ticks` later.
+    /// Other switches of the same input keep their level. `false` if the switch
+    /// is closed already or opens at this very tick: then nothing changes.
+    ///
+    /// # Errors
+    /// As [`Self::submit_neogeo`].
+    fn neogeo_press_switch(
+        &mut self,
+        at: Time,
+        switch: Input,
+        ticks: u64,
+    ) -> Result<bool, SubmitError>;
+
     /// Digital pixels at the current cut, 320 by 224 (NTSC) or 320 by 256 (PAL).
     #[must_use]
     fn neogeo_video(&self) -> Surface<'_>;

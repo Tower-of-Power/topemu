@@ -1188,22 +1188,20 @@ impl NeoGeoSession {
 
     /// Queue the inputs of one event at `at`: all of them or none.
     fn submit_all(&mut self, at: Time, inputs: &[Input]) -> Result<(), EventError> {
-        self.submit_timed(inputs.iter().map(|&input| (at, input)))
-    }
-
-    /// As [`Self::submit_all`], for inputs of the same board that the first of
-    /// them speaks for: it has the earliest time.
-    fn submit_timed(
-        &mut self,
-        inputs: impl ExactSizeIterator<Item = (Time, Input)>,
-    ) -> Result<(), EventError> {
         if inputs.len() > self.system.neogeo_host_room() {
             return Err(EventError::Full);
         }
-        for (at, input) in inputs {
+        for &input in inputs {
             self.system.submit_neogeo(at, input).map_err(event_error)?;
         }
         Ok(())
+    }
+
+    /// As [`Self::submit_all`], for inputs that a cabinet switch may share. Each
+    /// mask names the switches that the event is about.
+    fn hold_all(&mut self, at: Time, inputs: &[(Input, u8)]) -> Result<(), EventError> {
+        let held = self.system.neogeo_hold_switches(at, inputs);
+        held.map_err(event_error)
     }
 
     fn change_clock(&mut self, act: ClockAct) -> Result<(), EventError> {
@@ -1221,20 +1219,25 @@ impl NeoGeoSession {
         }
         match act {
             CabinetAct::Press(switch) => {
-                let (press, release) = match switch {
-                    CabinetSwitch::Coin1 => (Input::Coins(1), Input::Coins(0)),
-                    CabinetSwitch::Coin2 => (Input::Coins(2), Input::Coins(0)),
-                    CabinetSwitch::Coin3 => (Input::Coins(4), Input::Coins(0)),
-                    CabinetSwitch::Coin4 => (Input::Coins(8), Input::Coins(0)),
-                    CabinetSwitch::Service => (Input::Service(true), Input::Service(false)),
-                    CabinetSwitch::Test => (Input::Test(true), Input::Test(false)),
+                let closed = match switch {
+                    CabinetSwitch::Coin1 => Input::Coins(1),
+                    CabinetSwitch::Coin2 => Input::Coins(2),
+                    CabinetSwitch::Coin3 => Input::Coins(4),
+                    CabinetSwitch::Coin4 => Input::Coins(8),
+                    CabinetSwitch::Service => Input::Service(true),
+                    CabinetSwitch::Test => Input::Test(true),
                     // S-NG-MVS slots: status B bit 1 is the next game button and
                     // bit 3 the previous one.
-                    CabinetSwitch::NextGame => (Input::StartSelect(2), Input::StartSelect(0)),
-                    CabinetSwitch::PreviousGame => (Input::StartSelect(8), Input::StartSelect(0)),
+                    CabinetSwitch::NextGame => Input::StartSelect(2),
+                    CabinetSwitch::PreviousGame => Input::StartSelect(8),
                 };
-                let edge = at.edge.saturating_add(self.field_ticks().saturating_mul(2));
-                self.submit_timed([(at, press), (Time { edge, ..at }, release)].into_iter())
+                let ticks = self.field_ticks().saturating_mul(2);
+                let pressed = self.system.neogeo_press_switch(at, closed, ticks);
+                if pressed.map_err(event_error)? {
+                    Ok(())
+                } else {
+                    Err(EventError::Refused)
+                }
             }
             CabinetAct::CardIn {
                 image,
@@ -1534,7 +1537,7 @@ impl CoreSession for NeoGeoSession {
 
     fn push_event(&mut self, ev: HostEvent) -> Result<(), EventError> {
         check_live_event(self.integrity_claim, &ev.kind, &LIVE_SWITCHES)?;
-        self.accept_event(ev)
+        self.accept_event(ev, false)
     }
 
     fn run_frame<'frame>(
@@ -1935,10 +1938,11 @@ impl NeoGeoSession {
         self.jamma = self.board() == Board::Mvs && self.controller() == ControllerKind::Standard;
     }
 
-    /// The input of a host, or of a movie under `Verify`. A refused event
-    /// changes nothing.
+    /// An event from the player or, if `fed`, from the movie of a verification.
+    /// Under a claim only that movie changes the clock. A refused event changes
+    /// nothing.
     #[allow(clippy::too_many_lines)] // Keep host event dispatch and submission together.
-    fn accept_event(&mut self, ev: HostEvent) -> Result<(), EventError> {
+    fn accept_event(&mut self, ev: HostEvent, fed: bool) -> Result<(), EventError> {
         let at = ev.at.unwrap_or_else(|| self.cut());
         match ev.kind {
             HostEventKind::Device { path, input } if self.jamma => {
@@ -2011,7 +2015,9 @@ impl NeoGeoSession {
                     "2" => NonZeroU8::new(2),
                     _ => return Err(EventError::Unsupported),
                 };
-                if depth.is_some() && self.integrity_claim.is_some() {
+                // Run-ahead does not change the machine, so a movie may ask for
+                // it. It stays off under a claim.
+                if depth.is_some() && self.integrity_claim.is_some() && !fed {
                     return Err(EventError::Refused);
                 }
                 self.set_run_ahead(depth);
@@ -2027,7 +2033,7 @@ impl NeoGeoSession {
             HostEventKind::Reset(ResetKind::Soft) => self.submit_all(at, &[Input::Reset]),
             HostEventKind::Clock { path, act } => {
                 admit_path(self.cut(), ev.at, path)?;
-                if self.integrity_claim.is_some() {
+                if self.integrity_claim.is_some() && !fed {
                     return Err(EventError::Refused);
                 }
                 if path != DevicePath::CONSOLE {
@@ -2074,12 +2080,13 @@ impl NeoGeoSession {
         let [switches, starts, ..] = actions.to_le_bytes();
         if path == top_host_api::DevicePath::CONSOLE {
             let inputs = [
-                Input::Coins(switches & 15),
-                Input::Service(switches & 0x30 != 0),
-                Input::Test(switches & 0x40 != 0),
-                Input::StartSelect((starts & 1) | ((starts & 2) << 1)),
+                (Input::Coins(switches & 15), 15),
+                (Input::Service(switches & 0x30 != 0), 1),
+                (Input::Test(switches & 0x40 != 0), 1),
+                // This panel has no select buttons.
+                (Input::StartSelect((starts & 1) | ((starts & 2) << 1)), 5),
             ];
-            self.submit_all(at, &inputs)
+            self.hold_all(at, &inputs)
         } else {
             let port = u8::try_from(path.port).map_err(|_| EventError::Unsupported)?;
             let pressed = switches;
@@ -2090,21 +2097,18 @@ impl NeoGeoSession {
     fn push_player_pad(&mut self, at: Time, port: u32, buttons: u16) -> Result<(), EventError> {
         let port = u8::try_from(port).map_err(|_| EventError::Unsupported)?;
         let (pressed, ss) = pad_bits(buttons);
-        let (levels, others) = self.system.neogeo_held_controls(at.edge);
         let starts = match port {
             0 | 1 => {
                 let shift = port * 2;
-                let rest = levels.start_select & !(0x03 << shift);
-                Input::StartSelect(rest | ((ss & 0x03) << shift))
+                (Input::StartSelect((ss & 3) << shift), 3 << shift)
             }
             2 | 3 if self.controller() == ControllerKind::Kizuna4p => {
                 let shift = port - 2;
-                let rest = others.extra_starts() & !(1 << shift);
-                Input::ExtraStarts(rest | ((ss & 1) << shift))
+                (Input::ExtraStarts((ss & 1) << shift), 1 << shift)
             }
             _ => return Err(EventError::Unsupported),
         };
-        self.submit_all(at, &[Input::Pad { port, pressed }, starts])
+        self.hold_all(at, &[(Input::Pad { port, pressed }, u8::MAX), starts])
     }
 }
 

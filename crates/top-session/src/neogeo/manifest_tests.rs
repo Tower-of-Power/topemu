@@ -3,10 +3,10 @@
 //! the cabinet and the gate of `Verify`. The recorder and the player are tested
 //! in `top-runtime`.
 
-use alloc::boxed::Box;
+use alloc::{boxed::Box, vec::Vec};
 
 use super::{tests::*, *};
-use crate::{VerifyGate, verify::proof::only_the_movie_reaches};
+use crate::{VerifyGate, state::Buffer, verify::proof::only_the_movie_reaches};
 use top_core::neogeo::BoardVariant;
 use top_host_api::{
     clock::{ClockChoice, ClockStart},
@@ -121,6 +121,146 @@ fn a_press_holds_its_switch_for_two_fields() {
     }
 }
 
+/// The switches that several hosts share: coins in the low half, start and
+/// select in the high half.
+fn switches(session: &NeoGeoSession) -> u8 {
+    let held = session.system.neogeo_held_controls(session.cut().edge).0;
+    held.coins | (held.start_select << 4)
+}
+
+/// A new machine with the state of `session`.
+fn loaded(session: &mut NeoGeoSession) -> NeoGeoSession {
+    let mut bytes = Buffer(Vec::new());
+    session.save_state(StateContext::File, &mut bytes).unwrap();
+    let mut other = boot_mvs_with_saves(ClockChoice::Fixed(BASE_CAL));
+    other
+        .load_state(StateContext::File, StateSource::Bytes(&bytes.0))
+        .unwrap();
+    other
+}
+
+#[test]
+fn presses_that_overlap_each_last_two_fields_also_after_a_load() {
+    let pairs = [
+        ([CabinetSwitch::Coin1, CabinetSwitch::Coin2], [0x01, 0x02]),
+        (
+            [CabinetSwitch::NextGame, CabinetSwitch::PreviousGame],
+            [0x20, 0x80],
+        ),
+    ];
+    for (pair, lines) in pairs {
+        for (gap, load) in [(0, false), (0, true), (1, false), (1, true)] {
+            let mut session = boot_mvs_with_saves(ClockChoice::Fixed(BASE_CAL));
+            for field in 0..5 {
+                let starts = [0, gap];
+                for (switch, start) in pair.into_iter().zip(starts) {
+                    if field == start {
+                        session.push_event(act(CabinetAct::Press(switch))).unwrap();
+                    }
+                }
+                if load && field == gap {
+                    session = loaded(&mut session);
+                }
+                let expected = lines
+                    .into_iter()
+                    .zip(starts)
+                    .filter(|&(_, start)| (start..start + 2).contains(&field))
+                    .fold(0, |closed, (line, _)| closed | line);
+                assert_eq!(
+                    switches(&session),
+                    expected,
+                    "{pair:?}, {gap} fields apart, load {load}, field {field}"
+                );
+                run_one_field(&mut session);
+            }
+        }
+    }
+}
+
+#[test]
+fn a_switch_that_is_closed_refuses_another_press_until_it_was_open() {
+    let coin = || act(CabinetAct::Press(CabinetSwitch::Coin1));
+    let mut session = boot_mvs_with_saves(ClockChoice::Fixed(BASE_CAL));
+    session.push_event(coin()).unwrap();
+    // At the same instant, one field later and at the instant it opens.
+    for field in 0..3 {
+        let before = session.state_hash();
+        assert_eq!(
+            session.push_event(coin()),
+            Err(EventError::Refused),
+            "field {field}"
+        );
+        assert_eq!(session.state_hash(), before);
+        assert_eq!(switches(&session), u8::from(field < 2));
+        assert_eq!(
+            loaded(&mut session).push_event(coin()),
+            Err(EventError::Refused)
+        );
+        run_one_field(&mut session);
+    }
+    session.push_event(coin()).unwrap();
+    assert_eq!(switches(&session), 1);
+}
+
+#[test]
+fn a_press_and_the_controls_of_a_player_keep_each_other() {
+    const START: u16 = 1 << 3;
+    const SELECT: u16 = 1 << 2;
+    let pad = |port, buttons| HostEvent {
+        at: None,
+        kind: HostEventKind::Pad { port, buttons },
+    };
+    let next = || act(CabinetAct::Press(CabinetSwitch::NextGame));
+    let boot = || boot_mvs_with_saves(ClockChoice::Fixed(BASE_CAL));
+
+    // Player 1 holds start and player 2 lets go of it during the press.
+    let mut session = boot();
+    session.push_event(pad(0, START)).unwrap();
+    session.push_event(pad(1, START)).unwrap();
+    session.push_event(next()).unwrap();
+    assert_eq!(switches(&session), 0x70);
+    run_one_field(&mut session);
+    session.push_event(pad(1, 0)).unwrap();
+    session.push_event(pad(0, START)).unwrap();
+    assert_eq!(switches(&session), 0x30);
+    run_one_field(&mut session);
+    assert_eq!(switches(&session), 0x10);
+    run_one_field(&mut session);
+    assert_eq!(switches(&session), 0x10);
+
+    // The select button of player 1 is the same line.
+    let mut session = boot();
+    session.push_event(next()).unwrap();
+    session.push_event(pad(0, SELECT)).unwrap();
+    for _ in 0..4 {
+        assert_eq!(switches(&session), 0x20);
+        run_one_field(&mut session);
+    }
+    assert_eq!(session.push_event(next()), Err(EventError::Refused));
+    session.push_event(pad(0, 0)).unwrap();
+    assert_eq!(switches(&session), 0);
+
+    // The panel of a cabinet sends all of its switches each time.
+    let mut session = boot();
+    session.enable_jamma();
+    let panel = HostEvent {
+        at: None,
+        kind: HostEventKind::Device {
+            path: DevicePath::CONSOLE,
+            input: top_host_api::DeviceInput::default(),
+        },
+    };
+    let coin = act(CabinetAct::Press(CabinetSwitch::Coin2));
+    session.push_event(coin).unwrap();
+    session.push_event(panel.clone()).unwrap();
+    assert_eq!(switches(&session), 0x02);
+    run_one_field(&mut session);
+    session.push_event(panel).unwrap();
+    assert_eq!(switches(&session), 0x02);
+    run_one_field(&mut session);
+    assert_eq!(switches(&session), 0);
+}
+
 #[test]
 fn card_acts_change_the_slot_and_no_longer_write_to_the_old_card() {
     let mut session = boot_mvs_with_saves(ClockChoice::Fixed(BASE_CAL));
@@ -205,6 +345,10 @@ fn only_the_movie_reaches_a_machine_under_verify() {
             port: 0,
             buttons: 1,
         },
+        HostEventKind::Clock {
+            path: DevicePath::CONSOLE,
+            act: ClockAct::Advance(86_400),
+        },
     ] {
         let mut session = boot_mvs_with_saves(ClockChoice::Fixed(BASE_CAL));
         let hold = session.enter_verify().unwrap();
@@ -217,4 +361,23 @@ fn only_the_movie_reaches_a_machine_under_verify() {
         only_the_movie_reaches(&mut session, hold, &input, false);
         assert!(!session.holds_verify());
     }
+}
+
+#[test]
+fn a_verified_movie_may_ask_for_run_ahead_and_does_not_get_it() {
+    let mut session = boot_mvs_with_saves(ClockChoice::Fixed(BASE_CAL));
+    let hold = session.enter_verify().unwrap();
+    let ahead = HostEvent {
+        at: None,
+        kind: HostEventKind::Option {
+            key: NEOGEO_RUN_AHEAD_KEY.into(),
+            value: "2".into(),
+        },
+    };
+    let before = session.state_hash();
+    assert_eq!(session.push_event(ahead.clone()), Err(EventError::Refused));
+    session.feed_verified(&hold, ahead).unwrap();
+    assert_eq!(session.run_ahead, None);
+    assert_eq!(session.state_hash(), before);
+    session.leave_verify(hold);
 }

@@ -181,7 +181,7 @@ impl VerifyGate for NeoGeoSession {
             HostEventKind::PortDevice { port, device } => {
                 self.plug(port, device).map_err(port_error)
             }
-            _ => self.accept_event(event),
+            _ => self.accept_event(event, true),
         }
     }
 

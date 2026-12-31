@@ -320,7 +320,8 @@ pub enum EventError {
     /// The queue has no place left.
     Full,
     Unsupported,
-    /// The integrity gate refused it.
+    /// The integrity gate refused it, or the machine takes no such event at this
+    /// moment.
     Refused,
 }
 
