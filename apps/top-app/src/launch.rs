@@ -3447,13 +3447,14 @@ impl Staged {
             return Ok(());
         }
         let unsupported = || io::Error::other(top_i18n::t!("shell-notice-movie-not-here"));
-        if self.family != Family::MegaDrive || self.mdplus.is_some() {
+        if !matches!(self.family, Family::MegaDrive | Family::S32x) || self.mdplus.is_some() {
             return Err(unsupported());
         }
         let Launch::Md(md) = &mut self.launch else {
             return Err(unsupported());
         };
-        if md.xband.is_some() || md.pro.is_some() {
+        // The Fast board of the 32X is for local play only.
+        if md.xband.is_some() || md.pro.is_some() || md.mars == MarsBoard::Cooperative {
             return Err(unsupported());
         }
         md.movie = Some(std::sync::Arc::new(movie));
@@ -3471,6 +3472,8 @@ impl Staged {
         self.md().and_then(|md| md.movie.as_deref())
     }
 
+    /// Start the console of `movie`. There is no save path: a playback writes
+    /// nothing to the user's files.
     #[allow(clippy::result_large_err)] // Cold launch-error path.
     fn spawn_replay(
         &self,
@@ -3487,11 +3490,24 @@ impl Staged {
         // Another image than the movie's is left aside by its hash, so what
         // the user has is offered whatever the settings say.
         let tmss = md.firmware.tmss(&settings).map_err(refuse)?;
+        if self.family == Family::S32x {
+            let bios = top_runtime::firmware::mars_bios(&md.firmware.mars).map_err(refuse)?;
+            return Runtime::spawn_with(clock, None, options, move |_| {
+                let media = top_runtime::launch::x32::X32Media {
+                    cartridge: &bytes,
+                    tmss: &tmss,
+                    firmware: &bios,
+                };
+                top_runtime::launch::x32::from_movie(&movie, media, &settings)
+                    .map_err(|error| io::Error::other(error.to_string()))
+            })
+            .map(GameRuntime::new)
+            .map_err(refuse);
+        }
         let svp = match &md.firmware.svp {
             Some(path) => crate::svp_irom(path).map_err(refuse)?,
             None => Vec::new(),
         };
-        // No save path: a playback writes nothing to the user's files.
         Runtime::spawn_with(clock, None, options, move |_| {
             let media = top_runtime::launch::md::MdMedia {
                 cartridge: &bytes,

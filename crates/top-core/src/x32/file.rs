@@ -400,6 +400,12 @@ impl Configuration {
             tables,
         }
     }
+
+    /// The digests of the vector overlay and of the master and slave boot
+    /// ROMs. `None` for a machine that a fixture started.
+    pub(super) fn firmware(&self) -> Option<[[u8; 32]; 3]> {
+        (self.profile[0] == 2).then(|| self.media.each_ref().map(|medium| medium.hash))
+    }
 }
 impl S32xConfig {
     fn with_identity<T>(

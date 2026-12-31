@@ -1576,6 +1576,35 @@ impl<const PEER: bool> System<S32xProfile<false, true, PEER>> {
         self.machine().md.md_board()
     }
 
+    /// The cartridge and the TMSS boot ROM, when the console runs one, in the
+    /// order of the plain console's list.
+    #[must_use]
+    pub fn mounted_media(&self) -> alloc::vec::Vec<crate::MdMedium> {
+        self.machine().md.mounted_media()
+    }
+
+    /// The board in the cartridge slot of the adapter.
+    ///
+    /// # Errors
+    /// Refuses a machine without a native cartridge.
+    pub fn cartridge_board(&self) -> Result<top_cart::Board, top_cart::CartError> {
+        self.machine().md.cartridge_board()
+    }
+
+    /// Whether the cartridge is a Mega `EverDrive` PRO.
+    #[must_use]
+    pub fn has_pro(&self) -> bool {
+        self.machine().config.pro.is_some()
+    }
+
+    /// SHA-256 of the three adapter ROMs, in the order of [`S32xFirmware`]:
+    /// 68000 vectors, master SH-2, slave SH-2. `None` for a machine that a
+    /// fixture started without them.
+    #[must_use]
+    pub fn adapter_firmware(&self) -> Option<[[u8; 32]; 3]> {
+        self.machine().config.file.firmware()
+    }
+
     /// Name of the mounted board with device-local, noncheckpointable state.
     #[must_use]
     pub fn accelerator(&self) -> Option<&'static str> {

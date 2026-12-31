@@ -414,7 +414,7 @@ fn launch_pbc(
     Ok(session)
 }
 
-fn boot_value<'a>(boot: &'a [(String, Vec<u8>)], key: &str) -> Option<&'a [u8]> {
+pub(super) fn boot_value<'a>(boot: &'a [(String, Vec<u8>)], key: &str) -> Option<&'a [u8]> {
     boot.iter()
         .find(|(name, _)| name == key)
         .map(|(_, value)| value.as_slice())
@@ -444,7 +444,7 @@ fn copy_presentation(user: &MdSettings, settings: &mut MdSettings) {
 }
 
 /// `image` if it is the firmware that the console names under `role`.
-fn named<'a>(console: &Console, role: &str, image: &'a [u8]) -> &'a [u8] {
+pub(super) fn named<'a>(console: &Console, role: &str, image: &'a [u8]) -> &'a [u8] {
     let digest: [u8; 32] = Sha256::digest(image).into();
     let wanted = console
         .firmware
