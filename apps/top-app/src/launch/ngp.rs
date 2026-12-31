@@ -480,13 +480,12 @@ pub(super) fn stage(
             .push_str(" A monochrome game: the console's BIOS chooses its palette.");
     }
     let saves = folders.path(DataFolder::Saves, config);
-    let stem = format!("ngp-{key}");
     let files = crate::folders::GameFiles {
         save: ngp_store_dir(&saves),
         slots: std::array::from_fn(|i| {
             folders
                 .path(DataFolder::States, config)
-                .join(format!("{stem}.slot{}.state", i + 1))
+                .join(format!("ngp-{key}.slot{}.state", i + 1))
         }),
         notice: None,
     };
