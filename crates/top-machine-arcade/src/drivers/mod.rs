@@ -123,6 +123,8 @@ pub static REGISTRY: DriverRegistry = DriverRegistry {
         top_arcade::romset::cps2::QSOUND,
         atomiswave::AWBIOS,
         atomiswave::AWBIOS_DIAGNOSTIC,
+        naomi::NAOMI,
+        naomi::MIE,
         naomi::NAOMI_BIOS_DIAGNOSTIC,
     ],
 };

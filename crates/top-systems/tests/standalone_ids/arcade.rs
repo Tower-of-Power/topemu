@@ -730,7 +730,7 @@ fn assert_naomi_v2_directory(file: &[u8]) {
         scalars,
         [
             (*b"ARC0", [0, 0, 0, 0], 1),
-            (*b"ANMB", [1, 0, 0, 0], 1),
+            (*b"ANMB", [1, 0, 0, 0], 2),
             (*b"ANMS", [3, 0, 0, 0], 1),
             (*b"ANMH", [4, 0, 0, 0], 1),
             (*b"ANMA", [5, 0, 0, 0], 1),
@@ -759,7 +759,7 @@ fn assert_naomi_v2_directory(file: &[u8]) {
 fn assert_naomi_driver_metadata(game: &top_systems::arcade::GameDef) {
     assert_eq!((BoardId::Naomi as u16, BoardId::Naomi.key()), (9, "naomi"));
     assert_eq!(game.driver.board_id, BoardId::Naomi);
-    assert_eq!(game.driver.epoch, 3);
+    assert_eq!(game.driver.epoch, 4);
     assert_eq!(game.driver.clock.numerator.get(), 529_200_000_000);
     assert_eq!(game.driver.dips.len(), 1);
     assert_eq!(game.driver.nvram.len(), 3);

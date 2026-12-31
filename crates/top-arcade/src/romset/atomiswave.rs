@@ -195,8 +195,10 @@ pub const fn comm_module_region(length: usize, erased: u8) -> RomRegion {
 /// Sammy firmware set, `IC23` first listing (`README.md` §3, `single-source`).
 ///
 /// The dump holds little-endian instruction words in address order, so it
-/// loads [`LoadOp::Raw`]. The second listing differs from this one in six
-/// bytes and stays outside the recipe until a revision can be selected.
+/// loads [`LoadOp::Raw`]. A count in the dump itself shows the order: the SH-4
+/// `rts` word is at 30 even offsets in file order and at 0 with the bytes of
+/// each word swapped. The second listing differs from this one in six bytes
+/// and stays outside the recipe until a revision can be selected.
 pub const AWBIOS: RomSetDef = RomSetDef {
     regions: &[ic23_region()],
     entries: &[RomEntry {
