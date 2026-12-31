@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
-//! Reads a patch file from disk, or the one patch inside a ZIP. Patches are
-//! usually shared as a ZIP that holds the patch and a text about it.
+//! Reads a patch file from disk, or the one patch inside a ZIP or 7z. Patches
+//! are usually shared as an archive that holds the patch and a text about it.
 use std::{
     ffi::OsStr,
     fs::File,
@@ -10,7 +10,7 @@ use std::{
 
 use zip::{ZipReadOptions, read::Config, unstable::read::ZipIterable};
 
-use crate::{ArchiveFormat, MAX_ARCHIVE_ENTRIES, patch::MAX_OUTPUT_BYTES};
+use crate::{ArchiveFormat, MAX_ARCHIVE_ENTRIES, archive, patch::MAX_OUTPUT_BYTES};
 
 const EXTENSIONS: [&str; 6] = ["ips", "bps", "ups", "xdelta", "xdelta3", "vcdiff"];
 
@@ -28,15 +28,17 @@ pub struct PatchFile {
 /// is not checked.
 ///
 /// # Errors
-/// Returns an I/O error, or refuses a patch that is too large and a ZIP that
-/// cannot be read or does not hold exactly one patch.
+/// Returns an I/O error, or refuses a patch that is too large and a ZIP or 7z
+/// that cannot be read or does not hold exactly one patch.
 pub fn read(path: &Path) -> io::Result<PatchFile> {
     let mut file = File::open(path)?;
     let mut head = Vec::new();
     Read::by_ref(&mut file).take(6).read_to_end(&mut head)?;
     file.rewind()?;
-    if ArchiveFormat::from_prefix(&head) == Some(ArchiveFormat::Zip) {
-        return read_zip(file);
+    match ArchiveFormat::from_prefix(&head) {
+        Some(ArchiveFormat::Zip) => return read_zip(file),
+        Some(ArchiveFormat::SevenZip) => return read_7z(file),
+        _ => {}
     }
     Ok(PatchFile {
         title: title(path),
@@ -72,6 +74,41 @@ fn read_zip(file: File) -> io::Result<PatchFile> {
         title,
         bytes: read_bounded(entry)?,
     })
+}
+
+fn read_7z(file: File) -> io::Result<PatchFile> {
+    let mut found = None;
+    archive::read_7z_member(
+        file,
+        |entries| {
+            if entries.len() > MAX_ARCHIVE_ENTRIES {
+                return Err(refused("The 7z holds too many files."));
+            }
+            let mut patches = (0..entries.len())
+                .filter(|&i| archive::has_data(&entries[i]) && is_patch(entries[i].name()));
+            let index = patches
+                .next()
+                .ok_or_else(|| refused("The 7z holds no patch."))?;
+            if patches.next().is_some() {
+                return Err(refused(
+                    "The 7z holds more than one patch. Unpack it and choose one.",
+                ));
+            }
+            if entries[index].size() > MAX_OUTPUT_BYTES as u64 {
+                return Err(io::ErrorKind::FileTooLarge.into());
+            }
+            Ok(index)
+        },
+        MAX_PACKED,
+        |name, reader| {
+            found = Some(PatchFile {
+                title: title(Path::new(name)),
+                bytes: read_bounded(reader)?,
+            });
+            Ok(())
+        },
+    )?;
+    found.ok_or_else(|| refused("The 7z holds no patch."))
 }
 
 /// macOS adds a `._` file of the same name for each one it packs.
@@ -110,6 +147,7 @@ fn refused(message: &'static str) -> io::Error {
 mod tests {
     use std::{fs, io::Write as _};
 
+    use sevenz_rust2::{ArchiveEntry, ArchiveWriter, SourceReader};
     use zip::{ZipWriter, write::SimpleFileOptions};
 
     use super::*;
@@ -123,6 +161,81 @@ mod tests {
         }
         zip.finish().unwrap();
         file
+    }
+
+    /// One solid block holds every member.
+    fn write_7z(members: &[(&str, &[u8])]) -> tempfile::NamedTempFile {
+        let file = tempfile::Builder::new().suffix(".7z").tempfile().unwrap();
+        let mut writer = ArchiveWriter::new(file.reopen().unwrap()).unwrap();
+        writer
+            .push_archive_entries(
+                members
+                    .iter()
+                    .map(|(name, _)| ArchiveEntry::new_file(name))
+                    .collect(),
+                members
+                    .iter()
+                    .map(|&(_, bytes)| SourceReader::new(bytes))
+                    .collect(),
+            )
+            .unwrap();
+        writer.finish().unwrap();
+        file
+    }
+
+    #[test]
+    fn the_only_patch_of_a_7z_is_found_behind_other_members() {
+        let packed = write_7z(&[
+            ("readme.txt", b"text"),
+            ("__MACOSX/font/._Better font.IPS", b"attributes"),
+            ("font/Better font.IPS", b"PATCHEOF"),
+            ("notes.txt", b"more text"),
+        ]);
+        assert_eq!(
+            read(packed.path()).unwrap(),
+            PatchFile {
+                title: "Better font".into(),
+                bytes: b"PATCHEOF".to_vec()
+            }
+        );
+    }
+
+    #[test]
+    fn a_7z_without_one_clear_patch_is_refused() {
+        for (members, message) in [
+            (&[("readme.txt", b"text".as_slice())][..], "no patch"),
+            (
+                &[
+                    ("a.ips", b"PATCHEOF".as_slice()),
+                    ("a.ips", b"PATCH...EOF".as_slice()),
+                ][..],
+                "more than one patch",
+            ),
+        ] {
+            let error = read(write_7z(members).path()).unwrap_err();
+            assert!(error.to_string().contains(message), "{error}");
+        }
+    }
+
+    #[test]
+    fn a_7z_that_unpacks_too_much_before_its_patch_is_refused() {
+        let packed = write_7z(&[("a.bin", &[0; 64]), ("b.ips", b"PATCHEOF")]);
+        let error = archive::read_7z_member(
+            packed.reopen().unwrap(),
+            |entries| Ok(entries.len() - 1),
+            71,
+            |_, _| Ok(()),
+        )
+        .unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::FileTooLarge);
+    }
+
+    #[test]
+    fn a_damaged_7z_is_refused() {
+        let packed = write_7z(&[("a.ips", b"PATCHEOF")]);
+        let bytes = fs::read(packed.path()).unwrap();
+        fs::write(packed.path(), &bytes[..bytes.len() - 8]).unwrap();
+        assert!(read(packed.path()).is_err());
     }
 
     #[test]
