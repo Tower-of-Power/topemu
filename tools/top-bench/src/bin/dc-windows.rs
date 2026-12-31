@@ -520,8 +520,7 @@ fn print(window: &Window, row: &Row) {
         "  {fields} fields: {cost}, {:.1} ms/field",
         (row.cost.wall / fields).as_secs_f64() * 1000.0
     );
-    if row.guest.blocks > 0 {
-        let share = row.guest.native * 1000 / row.guest.blocks;
+    if let Some(share) = (row.guest.native * 1000).checked_div(row.guest.blocks) {
         println!(
             "  {} SH-4 instructions in blocks, {}.{} % of them as host code",
             row.guest.blocks,
