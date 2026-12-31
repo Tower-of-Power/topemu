@@ -786,7 +786,7 @@ impl HostChange {
 
     /// The level now of the switches that share this input. `None` for an input
     /// of another kind.
-    fn switches(self, inputs: &regs::Inputs, peripherals: &Peripherals) -> Option<u8> {
+    fn switches(self, inputs: regs::Inputs, peripherals: &Peripherals) -> Option<u8> {
         match self.source {
             InputSource::StartSelect => Some(inputs.start_select),
             InputSource::Coins => Some(inputs.coins),
@@ -2449,7 +2449,7 @@ impl NeoGeoExt for System<NeoGeo> {
         for &(input, mask) in inputs {
             let change = host_change(self, at, input)?;
             let controls = &self.machine().controls;
-            match change.switches(&controls.regs.inputs, &controls.peripherals) {
+            match change.switches(controls.regs.inputs, &controls.peripherals) {
                 Some(applied) => switches::hold(&mut host, applied, change, mask)?,
                 None => {
                     switches::insert(&mut host, change)?;
@@ -2474,7 +2474,7 @@ impl NeoGeoExt for System<NeoGeo> {
         let change = host_change(self, at, switch)?;
         let controls = &self.machine().controls;
         let applied = change
-            .switches(&controls.regs.inputs, &controls.peripherals)
+            .switches(controls.regs.inputs, &controls.peripherals)
             .ok_or(SubmitError::Invalid)?;
         let release = at.edge.checked_add(ticks).filter(|&end| end != u64::MAX);
         let release = release.ok_or(SubmitError::Invalid)?;
