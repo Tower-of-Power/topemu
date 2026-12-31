@@ -692,6 +692,14 @@ fn atomiswave_controls_switches_memory_and_state_pass_through_the_session() {
     let changes = flash(&mut session);
     assert_eq!(changes.len(), 16_384 + 1);
     assert_eq!((changes[FLASH_CELL / 8], changes[16_384]), (1 << 3, 0x5A));
+    let revision = |session: &ArcadeSession| {
+        let ArcadeMachine::Atomiswave(board) = session.system.machine() else {
+            panic!("an Atomiswave cabinet");
+        };
+        board.boot_flash_revision()
+    };
+    let recorded = session.flash_revision;
+    assert_eq!(recorded, revision(&session));
 
     let bytes = session.save_named_slot("one").unwrap();
     run(&mut session, 1);
@@ -707,8 +715,23 @@ fn atomiswave_controls_switches_memory_and_state_pass_through_the_session() {
     assert_eq!((sram(&mut session), session.cut()), after);
     assert_eq!(flash(&mut session), changes);
 
-    // A state of another session brings both memories, and both leave their
-    // files alone.
+    // Without a write the flash is not compared again. Rewind can bring other
+    // bytes, so the next confirmed frame compares it.
+    let recorded = session.flash_revision;
+    run(&mut session, 1);
+    assert_eq!(revision(&session), recorded);
+    let here = session.save_bytes(StateContext::SameInstance).unwrap();
+    session
+        .load_state(StateContext::SameInstance, StateSource::Bytes(&here))
+        .unwrap();
+    assert_eq!(session.flash_revision, recorded);
+    assert_ne!(revision(&session), recorded);
+    run(&mut session, 1);
+    assert_eq!(session.flash_revision, revision(&session));
+    assert_eq!(flash(&mut session), changes);
+
+    // A state of another session brings both memories. Each one differs from
+    // what that session started with, so each leaves its file alone.
     let mut other = boot(None);
     other
         .load_state(StateContext::File, StateSource::Bytes(&bytes))

@@ -974,11 +974,14 @@ fn flash_changes_hold_only_what_was_written_and_fit_one_image() {
     let marks = IC23_BYTES / 8;
     let mut mem = BootMemory::new(cfg, &image, 0).unwrap();
     assert_eq!(mem.flash_changes(), vec![0; marks]);
+    let started = mem.flash_revision();
 
     // Programming clears bits: 21 & 1.
     let at = 0x1_C123_usize;
     assert_eq!(image[at], 21);
     program_flash(&mut mem, 0, 0x1_C123, 0x01);
+    let written = mem.flash_revision();
+    assert_ne!(written, started);
     let one = mem.flash_changes();
     assert_eq!(one.len(), marks + 1);
     assert_eq!((one[at / 8], one[marks]), (1 << 3, 1));
@@ -997,6 +1000,17 @@ fn flash_changes_hold_only_what_was_written_and_fit_one_image() {
         (0x1_8000, 0x30),
     ];
     flash_command(&mut mem, 4_000, &erase);
+    let erased = mem.flash_revision();
+    assert_ne!(erased, written);
+    // Reads, the SRAM and a command that is not complete leave the flash alone.
+    assert!(mem.read_byte(6_000, 0x1_C123).is_some());
+    assert!(mem.write_byte(6_000, SRAM_BASE, 1));
+    assert!(mem.write_byte(6_000, 0x555, 0xAA));
+    mem.reset_command_fsm();
+    assert_eq!(mem.flash_revision(), erased);
+    // A restored state can bring other bytes.
+    mem.load_state(mem.save_state(), 6_000).unwrap();
+    assert_ne!(mem.flash_revision(), erased);
     let changes = mem.flash_changes();
     let (written, erased) = changes[marks..].split_last().unwrap();
     assert_eq!(*written, 1);

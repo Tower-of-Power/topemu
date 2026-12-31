@@ -185,6 +185,36 @@ fn a_detached_save_says_why_and_the_game_goes_on() {
     }
 }
 
+/// A slot of another set, of other switches or of an earlier board version.
+#[test]
+fn an_arcade_slot_that_does_not_fit_the_cabinet_says_why() {
+    use top_host_api::StateError;
+    let dir = tempfile::tempdir().unwrap();
+    let mut app = desktop(dir.path());
+    let rom = write(dir.path(), "sample.bin", &counter(b'A'));
+    app.open(&rom).unwrap();
+    // Inject the answer without a second arcade set.
+    game(&mut app).family = top_content::Family::Arcade;
+    let slot = SlotNumber::new(3).unwrap();
+    let mut refuse = |error| {
+        game(&mut app).pending.insert(10_001, Pending::Load(slot));
+        app.event(Event::Command {
+            tag: 10_001,
+            result: Err(top_runtime::CommandError::Load(
+                top_session::GuardError::Load(error),
+            )),
+        });
+        app.notice.take().unwrap().0
+    };
+    let message = refuse(StateError::Incompatible);
+    assert!(message.starts_with("Slot 3 does not fit this cabinet."), "{message}");
+    assert!(message.contains("another set, other DIP switches"), "{message}");
+    // Damage has another cause.
+    let message = refuse(StateError::Invalid);
+    assert!(!message.contains("cabinet"), "{message}");
+    app.close().unwrap();
+}
+
 /// The core reports the lost file before it answers the load.
 #[test]
 fn a_detached_save_comes_back_after_the_loaded_slot_notice() {

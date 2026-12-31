@@ -430,6 +430,8 @@ pub struct BootMemory {
     config: BootFlashConfig,
     state: BootFlashState,
     flash: MemBlock,
+    /// Host cache token, never in a state ([`Self::flash_revision`]).
+    revision: u64,
     sram: MemBlock,
 }
 
@@ -463,6 +465,7 @@ impl BootMemory {
             config,
             state: BootFlashState::reset_state(active_slice),
             flash,
+            revision: 0,
             sram,
         })
     }
@@ -593,6 +596,7 @@ impl BootMemory {
             return Err(err);
         }
         self.state = state;
+        self.revision = self.revision.wrapping_add(1);
         Ok(())
     }
 
@@ -627,6 +631,14 @@ impl BootMemory {
     #[must_use]
     pub fn flash_bytes(&self) -> &[u8] {
         self.flash.bytes()
+    }
+
+    /// Host cache token: another value says that the flash can have other
+    /// bytes, after an embedded operation or a restored state. It never
+    /// contributes to machine identity or state.
+    #[must_use]
+    pub const fn flash_revision(&self) -> u64 {
+        self.revision
     }
 
     /// What the machine changed in the firmware image, for a save file.
@@ -679,6 +691,7 @@ impl BootMemory {
         if values.next().is_some() {
             return Err(MemoryError::InvalidChanges);
         }
+        self.revision = self.revision.wrapping_add(1);
         // Pages that keep the firmware stay out of a snapshot.
         for (index, cell) in flash.chunks(CHANGE_CELL).enumerate() {
             let at = index * CHANGE_CELL;
@@ -748,6 +761,7 @@ impl BootMemory {
                 }
             }
         }
+        self.revision = self.revision.wrapping_add(1);
         self.state.busy = FlashBusy::Idle;
         self.state.busy_until = 0;
         self.state.toggle = false;
