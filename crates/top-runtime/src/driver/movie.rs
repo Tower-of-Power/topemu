@@ -153,14 +153,19 @@ impl Driver<'_> {
     pub(super) fn record_offer(&self) -> RecordOffer {
         match self.movie_obstacle() {
             Some((_, RecordOffer::Linked)) => RecordOffer::Linked,
-            _ if !self.movie.recordable => RecordOffer::Unsupported,
+            _ if !self.movie.recordable => {
+                let part = self.session.unrecordable_part();
+                part.map_or(RecordOffer::Unsupported, RecordOffer::Part)
+            }
             obstacle => obstacle.map_or(RecordOffer::Ready, |(_, offer)| offer),
         }
     }
 
     fn live_row(&mut self, system: &str) -> Result<SeatManifest, MovieRefusal> {
-        movie::seat_manifest(&mut *self.session, system, &self.io.content)
-            .ok_or(MovieRefusal::CannotRecord)
+        movie::seat_manifest(&mut *self.session, system, &self.io.content).ok_or_else(|| {
+            let part = self.session.unrecordable_part();
+            part.map_or(MovieRefusal::CannotRecord, MovieRefusal::Part)
+        })
     }
 
     /// The machine as a bench of one seat.

@@ -4,12 +4,15 @@
 //! The session offers the clock of the last retained field or load, with the host time
 //! to write beside it. A session that was not given the host time of its start
 //! ([`SnesSession::keep_rtc`]) saves nothing of the clock.
+//!
+//! What the file holds is known here and not in the machine. The writer's answer
+//! comes at the host's time, so a state with it would not replay.
 use core::num::NonZeroU64;
 
-use top_core::snes::{RtcDirtyState, RtcPersistRecord, SnesDebugExt as _, SnesExt};
+use top_core::snes::{RtcPersistRecord, SnesDebugExt as _, SnesExt};
 use top_host_api::{
     DevicePath,
-    clock::{ClockBase, ClockOrigin, ClockReading, ClockValue, full_year},
+    clock::{ClockBase, ClockOrigin, ClockReading, ClockStart, ClockValue, full_year},
 };
 use top_time::Time;
 
@@ -28,16 +31,25 @@ pub(super) const fn master_hz(pal: bool) -> NonZeroU64 {
 #[derive(Clone, Copy)]
 struct Confirmed {
     record: RtcPersistRecord,
-    dirty: RtcDirtyState,
+    date_writes: u64,
     cut: Time,
 }
+
+/// What makes a clock worth a write when it changes: the count of date writes
+/// and the settings. A tick changes neither (ADR-0069 K4).
+type Mark = (u64, [u8; 3]);
 
 #[derive(Default)]
 pub(super) struct SavedRtc {
     confirmed: Option<Confirmed>,
     pending: Option<SnesRtcWrite>,
+    /// The clock in the file. `None` after a load or a change by the player:
+    /// the counts of two timelines do not compare, so the file is due.
+    filed: Option<Mark>,
     base: Option<ClockBase>,
     origin: Option<ClockOrigin>,
+    /// What the host gave at the start, for a movie.
+    pub(super) start: Option<ClockStart>,
     /// A state of another session was loaded, so the base has to start anew.
     replaced: bool,
 }
@@ -85,28 +97,34 @@ impl SnesSession {
     /// in seconds.
     pub fn keep_rtc(&mut self, utc: u64) {
         self.confirm_rtc();
-        self.rtc.base = self
-            .rtc
-            .confirmed
-            .map(|clock| ClockBase::new(utc, clock.cut, clock.dirty.generation));
+        let clock = self.rtc.confirmed;
+        self.rtc.base = clock.map(|clock| ClockBase::new(utc, clock.cut, clock.date_writes));
+        self.rtc.filed = clock.map(|clock| (clock.date_writes, clock.record.settings()));
     }
 
     /// A state was loaded, so the live clock went to another cut. It is offered
     /// at once, because the session may close before its next field.
     pub(super) fn restored_rtc(&mut self, other_session: bool) {
-        self.rtc.pending = None;
         self.rtc.replaced |= other_session;
         if let Some(saves) = self.sgb_saves.as_mut().filter(|_| other_session) {
             saves.clock.replaced();
         }
+        self.moved_rtc();
+    }
+
+    /// The clock changed in a way that its count of date writes does not tell.
+    /// The answer to a write from before it says nothing of the present clock.
+    pub(super) fn moved_rtc(&mut self) {
+        self.rtc.pending = None;
+        self.rtc.filed = None;
         self.confirm_rtc();
     }
 
     pub(super) fn confirm_rtc(&mut self) {
         let clock = self.debug.system.snes_rtc_persistence();
-        self.rtc.confirmed = clock.map(|(record, dirty)| Confirmed {
+        self.rtc.confirmed = clock.map(|(record, date_writes)| Confirmed {
             record,
-            dirty,
+            date_writes,
             cut: self.debug.system.cut(),
         });
     }
@@ -119,13 +137,13 @@ impl SnesSession {
     pub fn rtc_write(&mut self, utc: u64, force: bool) -> Option<SnesRtcWrite> {
         let clock = self.rtc.confirmed?;
         let base = self.rtc.base.as_mut()?;
-        let date_writes = clock.dirty.generation;
+        let date_writes = clock.date_writes;
         if core::mem::take(&mut self.rtc.replaced) {
             *base = ClockBase::new(utc, clock.cut, date_writes);
         } else {
             base.follow(utc, clock.cut, date_writes);
         }
-        if !clock.dirty.dirty && !force {
+        if self.rtc.filed == Some((date_writes, clock.record.settings())) && !force {
             return None;
         }
         let rate = master_hz(self.debug.system.snes_board().pal());
@@ -144,21 +162,6 @@ impl SnesSession {
             return;
         };
         self.rtc.pending = None;
-        let same = |record: &RtcPersistRecord, dirty: &RtcDirtyState| {
-            dirty.generation == generation && record.settings() == written.record.settings()
-        };
-        if let Some(clock) = &mut self.rtc.confirmed
-            && same(&clock.record, &clock.dirty)
-        {
-            clock.dirty.dirty = false;
-        }
-        if self
-            .debug
-            .system
-            .snes_rtc_persistence()
-            .is_some_and(|(record, dirty)| same(&record, &dirty))
-        {
-            self.debug.system.snes_confirm_rtc_flushed(generation);
-        }
+        self.rtc.filed = Some((generation, written.record.settings()));
     }
 }

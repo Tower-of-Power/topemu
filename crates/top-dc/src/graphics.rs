@@ -23,7 +23,7 @@ use top_holly::core_regs as reg;
 use top_holly::core_regs::CoreRegs;
 use top_holly::vo::Picture;
 use top_pvr2::readout::{self, Output};
-use top_pvr2::scene::{Registers, Snapshot};
+use top_pvr2::scene::{Registers, Snapshot, SubPixel};
 
 /// The registers that a render reads.
 #[must_use]
@@ -53,6 +53,7 @@ pub fn registers(regs: &CoreRegs) -> Registers {
         clip_y: regs.read(reg::FB_Y_CLIP),
         scaler: regs.read(reg::SCALER_CTL),
         y_coeff: regs.read(reg::Y_COEFF),
+        sub_pixel: SubPixel::WHOLE,
     }
 }
 

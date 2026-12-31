@@ -554,8 +554,8 @@ fn rtc_lifecycle_determinism_and_persistence() {
         let replay_trace: Vec<_> = (0..15).map(|_| input(&mut replay, reg)).collect();
         assert_eq!(trace, replay_trace);
 
-        let (_, generation) = replay.snes_rtc_persistence().unwrap();
-        assert!(!generation.dirty, "a tick is not a write");
+        let (_, before) = replay.snes_rtc_persistence().unwrap();
+        assert_eq!(before, 0, "a tick is not a write");
         if chip == RtcChipKind::SharpSrtc {
             out(&mut replay, 0x2801, 14);
             out(&mut replay, 0x2801, 4);
@@ -566,12 +566,8 @@ fn rtc_lifecycle_determinism_and_persistence() {
                 rtc.write_register(board, 9);
             });
         }
-        let (before_reset, current) = replay.snes_rtc_persistence().unwrap();
-        assert_eq!(current.generation, generation.generation + 1);
-        replay.snes_confirm_rtc_flushed(generation.generation);
-        assert!(replay.snes_rtc_persistence().unwrap().1.dirty);
-        replay.snes_confirm_rtc_flushed(current.generation);
-        assert!(!replay.snes_rtc_persistence().unwrap().1.dirty);
+        let (before_reset, after) = replay.snes_rtc_persistence().unwrap();
+        assert_eq!(after, 1);
 
         assert!(replay.snes_reset_at(Time::snes_master(2300)));
         run(&mut replay, 2301, &mut ());

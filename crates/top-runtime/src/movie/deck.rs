@@ -149,6 +149,8 @@ pub enum RecordOffer {
     Unsupported,
     /// See [`MovieRefusal::Linked`].
     Linked,
+    /// See [`MovieRefusal::Part`].
+    Part(&'static str),
     /// See [`MovieRefusal::OutsideLine`].
     OutsideLine,
     /// See [`MovieRefusal::Cheats`]. A recording from power-on takes the
@@ -180,6 +182,8 @@ pub enum MovieRefusal {
     /// A card is in the e-Reader or waits for it. The start state would need
     /// its data, and a movie holds none.
     CardInReader,
+    /// The machine has this part, which no movie can hold yet.
+    Part(&'static str),
     /// A modem line reaches the machine and nothing records it.
     OutsideLine,
     /// Cheats are active.
@@ -226,6 +230,7 @@ impl fmt::Display for MovieRefusal {
             Self::CardInReader => {
                 "a card is still in the e-Reader: record after it was read, or from power-on"
             }
+            Self::Part(part) => return write!(f, "movies cannot hold {part} yet"),
             Self::OutsideLine => "a modem is attached",
             Self::Cheats => "cheats are active",
             Self::Modified => "the debugger has changed the machine",

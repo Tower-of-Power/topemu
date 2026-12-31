@@ -28,7 +28,7 @@ use super::{
             Cx4, Cx4Scalars, admit_canonical as admit_cx4_canonical,
             admit_firmware as admit_cx4_firmware,
         },
-        misc::{MiscScalars, RtcBootPolicy, RtcDirtyState, RtcPersistRecord, rtc_kind},
+        misc::{MiscScalars, RtcBootPolicy, RtcPersistRecord, rtc_kind},
         msu1::{Msu1Device, Msu1Scalars},
         nec_dsp::{NecDsp, NecDspScalars, admit_canonical, admit_firmware},
         sa1::{IRAM_LEN, Sa1Scalars},
@@ -374,9 +374,10 @@ pub trait SnesExt: Sized {
     #[must_use]
     fn snes_rtc_boot_policy(&self) -> Option<RtcBootPolicy>;
 
-    /// Snapshot the separate RTC battery payload and its flush generation.
+    /// Snapshot the separate RTC battery payload, with the count of the writes
+    /// that loaded its time or date.
     #[must_use]
-    fn snes_rtc_persistence(&self) -> Option<(RtcPersistRecord, RtcDirtyState)>;
+    fn snes_rtc_persistence(&self) -> Option<(RtcPersistRecord, u64)>;
 
     /// Change each clock of the cartridge and of a Satellaview at the present
     /// cut (ADR-0069 A5). A Game Boy cartridge in a Super Game Boy is one.
@@ -385,9 +386,6 @@ pub trait SnesExt: Sized {
     /// Refuses a machine inside an unfinished run, one without a clock, and a
     /// date for a clock that has none.
     fn snes_change_clock(&mut self, act: ClockAct) -> Result<(), SubmitError>;
-
-    /// Confirm only the generation captured by a completed durable write.
-    fn snes_confirm_rtc_flushed(&mut self, generation: u64);
 
     /// Boot a SNES board with an LLE-verified NEC DSP (`DSP-1/1A/1B/2/3/4` or
     /// `ST010/ST011`) using the canonical firmware inventory pair for `spec.chip`.
@@ -987,7 +985,7 @@ impl SnesExt for System<Snes> {
         self.machine().rtc_boot
     }
 
-    fn snes_rtc_persistence(&self) -> Option<(RtcPersistRecord, RtcDirtyState)> {
+    fn snes_rtc_persistence(&self) -> Option<(RtcPersistRecord, u64)> {
         self.machine().state.misc.as_ref()?.persistence()
     }
 
@@ -1011,15 +1009,6 @@ impl SnesExt for System<Snes> {
                 changed.then_some(()).ok_or(SubmitError::Invalid)
             },
         )
-    }
-
-    fn snes_confirm_rtc_flushed(&mut self, generation: u64) {
-        // Not an input level: the host confirms a save. `drive` keeps the debugger history.
-        self.access(&KEY).drive(|m| {
-            if let Some(chip) = &mut m.state.misc {
-                chip.confirm(generation);
-            }
-        });
     }
 
     fn snes_boot_with_nec(

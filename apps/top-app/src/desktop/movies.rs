@@ -45,6 +45,7 @@ pub(super) fn record_offer(game: &Running) -> Option<MovieOffer> {
     }
     Some(match game.core.runtime.status().record_offer {
         RecordOffer::Unsupported => MovieOffer::NotHere,
+        RecordOffer::Part(part) => MovieOffer::Part(part),
         RecordOffer::OutsideLine => MovieOffer::OutsideLine,
         RecordOffer::Linked => MovieOffer::Linked,
         RecordOffer::Cheats => MovieOffer::Cheats,
@@ -58,7 +59,7 @@ pub(super) fn record_offer(game: &Running) -> Option<MovieOffer> {
 /// `None` also where the machine cannot record at all.
 pub(super) fn start_offer(game: &Running) -> Option<MovieOffer> {
     match record_offer(game)? {
-        MovieOffer::NotHere => None,
+        MovieOffer::NotHere | MovieOffer::Part(_) => None,
         MovieOffer::Ready | MovieOffer::Cheats | MovieOffer::Modified => Some(if restarts(game) {
             MovieOffer::Ready
         } else {

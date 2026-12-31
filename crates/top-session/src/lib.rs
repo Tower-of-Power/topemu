@@ -348,11 +348,11 @@ pub use snes::{
     SNES_MULTITAP, SNES_PORT_KEYS, SNES_PORT1_KEY, SNES_PORT2_KEY, SNES_REGION_KEY,
     SNES_RUN_AHEAD_KEY, SNES_SUPER_SCOPE, SNES_XBAND_KEYBOARD, SNES_XBAND_OFFLINE_MODEM_KEY,
     SnesBoot, SnesBootError, SnesCheatError, SnesFirmwareClass, SnesGunInput, SnesInputEvent,
-    SnesMouseInput, SnesMovie, SnesMovieEntry, SnesMovieError, SnesNetplayError, SnesNetplayInput,
-    SnesNetplayMismatch, SnesNetplayOutcome, SnesNetplayPolicy, SnesNetplaySession,
-    SnesPeerIdentity, SnesPeripheral, SnesPort1Input, SnesPort2Input, SnesReplayIdentity,
-    SnesResyncReason, SnesRtcWrite, SnesSaveKey, SnesSession, SnesSgbBoot, SnesXbandBoot,
-    snes_option_schema, snes_pad_from_host_buttons, snes_peripheral_from_option,
+    SnesMouseInput, SnesNetplayError, SnesNetplayInput, SnesNetplayMismatch, SnesNetplayOutcome,
+    SnesNetplayPolicy, SnesNetplaySession, SnesPeerIdentity, SnesPeripheral, SnesPort1Input,
+    SnesPort2Input, SnesReplayIdentity, SnesResyncReason, SnesRtcWrite, SnesSaveKey, SnesSession,
+    SnesSgbBoot, SnesXbandBoot, snes_option_schema, snes_pad_from_host_buttons,
+    snes_peripheral_from_option,
 };
 pub use top_core::cartridge::sms::{
     BatterySave as SmsBatterySave, BoardChoice as SmsBoardChoice,

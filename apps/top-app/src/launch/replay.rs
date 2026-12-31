@@ -69,6 +69,7 @@ impl Staged {
             Launch::Pce(start) => &**start,
             // An SG-1000 or SC-3000 starts the same way and has no row.
             Launch::Sms(start) if !start.settings.board().is_discrete_ti() => start,
+            Launch::Snes(start) if start.replays() => &**start,
             _ => return None,
         };
         Some(replayer)
@@ -104,6 +105,9 @@ impl Staged {
             }
             let folder = folders.path(DataFolder::Bios, config);
             start.fit_movie(super::gba::stock_bios(config, &folder));
+        }
+        if let Launch::Snes(start) = &mut self.launch {
+            start.fit_movie(&movie, config, folders)?;
         }
         self.movie = Some(MovieAtStart::Play(Arc::new(movie)));
         Ok(())

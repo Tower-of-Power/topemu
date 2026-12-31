@@ -23,8 +23,10 @@ use top_content::{
 };
 use top_host_api::clock::CivilTime;
 use top_runtime::{
-    Clock, Runtime, RuntimeOptions,
+    Clock, FrameReceiver, Runtime, RuntimeOptions,
     config::Config,
+    launch::snes::{SnesMedia, from_movie, needs_ipl},
+    movie::BenchMovie,
     snes::{
         Board, BootMode, IplRequest, PowerOnPolicy, SNES_RTC_KEY, SnesLaunch, SnesRtcStart,
         SnesXbandLaunch, build_snes_session, build_snes_session_with_rtc, build_snes_xband_session,
@@ -42,7 +44,11 @@ use top_ui::{
     shell::BoardSource,
 };
 
-use super::{BoardStatus, Launch, Refusal, Staged, clock, read_save, system_status};
+use super::{
+    BoardStatus, Launch, Refusal, Staged, clock, read_save,
+    replay::{Replays, refused},
+    system_status,
+};
 use crate::{
     GameRuntime,
     folders::{Folders, GameFiles},
@@ -550,6 +556,27 @@ impl SnesStart {
         self.xband_modem.is_some()
     }
 
+    /// A cartridge alone. No movie holds an XBAND.
+    pub(super) const fn replays(&self) -> bool {
+        self.resolved.is_some() && self.xband_modem.is_none()
+    }
+
+    /// Take the boot ROM of the sound processor that `movie` ran, whatever the
+    /// settings say.
+    pub(super) fn fit_movie(
+        &mut self,
+        movie: &BenchMovie,
+        config: &Config,
+        folders: &Folders,
+    ) -> io::Result<()> {
+        self.stock_ipl = if needs_ipl(movie) {
+            crate::bios::snes_stock_ipl(config, Some(&folders.default_bios()))?
+        } else {
+            None
+        };
+        Ok(())
+    }
+
     pub(crate) fn canonical_rom_bytes(&self) -> &[u8] {
         if let Some(resolved) = &self.resolved {
             &resolved.rom
@@ -838,6 +865,29 @@ impl SnesStart {
             ));
         }
         info
+    }
+}
+
+impl<C: Clock + Send + 'static> Replays<C> for SnesStart {
+    fn replay(
+        &self,
+        movie: Arc<BenchMovie>,
+        clock: C,
+        options: RuntimeOptions,
+        _bytes: Vec<u8>,
+    ) -> io::Result<(Runtime, FrameReceiver)> {
+        let cartridge: Box<[u8]> = self.canonical_rom_bytes().into();
+        let stock_ipl = self.stock_ipl;
+        let run_ahead = self.run_ahead;
+        Runtime::spawn_with(clock, None, options, move |_| {
+            let media = SnesMedia {
+                cartridge: &cartridge,
+                ipl: stock_ipl.as_ref().map_or(&[][..], |ipl| &ipl[..]),
+            };
+            let mut session = from_movie(&movie, media).map_err(refused)?;
+            session.set_run_ahead(run_ahead);
+            Ok(session)
+        })
     }
 }
 

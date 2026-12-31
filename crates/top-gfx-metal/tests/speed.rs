@@ -12,9 +12,19 @@ mod scenes;
 use std::time::{Duration, Instant};
 
 use scenes::{Rng, Scene};
-use top_gfx_metal::MetalRenderer;
+use top_gfx_metal::{MAX_SCALE, MetalRenderer};
+use top_pvr2::renderer::Job;
 
 const FRAMES: usize = 21;
+
+/// Runs each job on a thread of its own.
+fn on_threads(jobs: &mut [&mut Job<'_>]) {
+    std::thread::scope(|scope| {
+        for job in jobs {
+            scope.spawn(job);
+        }
+    });
+}
 
 /// Median time of `draw`.
 fn time(mut draw: impl FnMut()) -> Duration {
@@ -51,5 +61,14 @@ fn time_per_frame() {
             "{layers} opaque and {layers} translucent layers: software {software:.2?}, Metal {metal:.2?}, {:?}",
             report.unwrap()
         );
+        for scale in 2..=MAX_SCALE {
+            let mut parts = vec![scene.memory.clone(); (scale * scale) as usize];
+            let time = time(|| {
+                renderer
+                    .render_parts(&snapshot, scale, &mut parts, &on_threads)
+                    .unwrap();
+            });
+            println!("  the parts of {scale}x: {time:.2?}");
+        }
     }
 }

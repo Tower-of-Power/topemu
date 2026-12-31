@@ -70,6 +70,8 @@ shell-menu-record-movie = Grabar película desde aquí
 shell-menu-record-movie-start = Grabar película desde el encendido
 # Context: Tooltip of a disabled menu item that records a movie, also after its name in the command list: this machine has no recording. Room: two lines.
 shell-movie-no-system = Aún no se pueden grabar películas de este juego.
+# Context: Tooltip of a disabled menu item that records a movie, also after its name in the command list. $part is the name of an accessory or a chip, such as "XBAND" or "Super Game Boy", and is not translated. Room: two lines.
+shell-movie-no-part = Aún no se pueden grabar películas con { $part }.
 # Context: Tooltip of a disabled menu item that records a movie, also after its name in the command list. "Accurate" is the execution profile (execution-exact). Room: two lines.
 shell-movie-no-lighter = Las películas requieren el perfil Preciso. Elige Preciso en los ajustes del juego y vuelve a abrirlo.
 # Context: Tooltip of a disabled menu item that records a movie, also after its name in the command list: the game uses a modem. Room: two lines.
