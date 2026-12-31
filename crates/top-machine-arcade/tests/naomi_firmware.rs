@@ -45,7 +45,7 @@ impl Sink for Pictures {
 /// Assembles `set` from the directory in `variable`, or reports the skip.
 fn media(variable: &str, set: &'static RomSetDef) -> Option<LoadedRegions> {
     let Some(directory) = env::var_os(variable) else {
-        writeln!(io::stderr(), "SKIP: {variable} is not set").unwrap();
+        eprintln!("SKIP: {variable} is not set");
         return None;
     };
     let files: Vec<(String, Vec<u8>)> = fs::read_dir(directory)
