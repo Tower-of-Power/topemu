@@ -22,7 +22,7 @@ use crate::{
         JVS_DEFAULT_TIMEOUT_TICKS, JVS_DEFAULT_TURNAROUND_TICKS, JVS_FEATURE_ROTARY, JvsBus,
         JvsBusExchange, JvsBusState, JvsNodeProfile, JvsSenseLevel, TYPE1_ROTARY_IO_IDENT,
     },
-    memory::{BoardConfig, BoardGeneration, BoardMemory, BoardRegion, MonitorMode, SRAM_BASE},
+    memory::{BoardConfig, BoardGeneration, BoardMemory, MonitorMode, SRAM_BASE},
     mie::{
         JVS_DRIVER_ENABLE_BIT, MAPLE_CTRL_BFOV, MAPLE_CTRL_CTXB, MAPLE_CTRL_EMP, MAPLE_CTRL_ENDP,
         MAPLE_CTRL_HRES, MAPLE_CTRL_RFB, MAPLE_CTRL_RXB, MAPLE_CTRL_TFB, MAPLE_CTRL_TXB,
@@ -1581,7 +1581,6 @@ fn jvs_service_mode_2p_analog_sweep_no_double_coin_and_reboot() {
     .unwrap();
     let mut board_mem = BoardMemory::erased(BoardConfig::new(
         BoardGeneration::Naomi1,
-        BoardRegion::Japan,
         MonitorMode::Vga31kHz,
     ))
     .unwrap();

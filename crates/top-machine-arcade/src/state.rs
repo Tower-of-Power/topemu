@@ -810,7 +810,7 @@ fn arcade_layouts_are_locked() {
         1,
         file::layout::<top_audio::CdResampler>(),
     );
-    file::assert_locked_layout(naomi::CHUNK_BOARD, 1, file::layout::<naomi::BoardScalars>());
+    file::assert_locked_layout(naomi::CHUNK_BOARD, 2, file::layout::<naomi::BoardScalars>());
     file::assert_locked_layout(naomi::CHUNK_SH4, 1, file::layout::<top_sh7750::Sh7750>());
     file::assert_locked_layout(naomi::CHUNK_HOLLY, 1, file::layout::<naomi::HollyScalars>());
     file::assert_locked_layout(naomi::CHUNK_AUDIO, 1, file::layout::<naomi::AudioScalars>());

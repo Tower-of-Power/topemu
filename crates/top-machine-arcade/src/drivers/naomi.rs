@@ -36,7 +36,8 @@
 //! 1000_0000..=11FF_FFFF  CLX2 A TA polygon, YUV and direct texture FIFOs
 //!
 //! Serial EEPROMs (93C46, 128 B each, distinct durable MemBlocks):
-//!   Mainboard ×16: SH-4 PDTRA bits 2/3/5 = SK/DI/CS, bit 4 = DO
+//!   Mainboard ×16: SH-4 PDTRA bits 2/3/5 = SK/DI/CS, bit 4 = DO; the other
+//!                  inputs of the port read 0 (U-5845)
 //!   MIE ×8:        315-6146 GPIO 3 bits 4/5/6 = DI/CS/SK, GPIO 5 bit 7 = DO
 //!   SW1:1 monitor: MIE GPIO 5 bit 0 (1 = 31 kHz VGA, 0 = 15 kHz RGB)
 //! ```
@@ -52,16 +53,22 @@
 //!    SH-4 instruction parts (`choice`, `plan.md` §4).
 //! 2. **Boot EPROM vs. battery SRAM.** `IC27` is read-only; writes never mutate
 //!    ROM or enter a flash FSM. `0x0020_0000..=0x0020_7FFF` is 32 KiB direct
-//!    battery SRAM (`single-source`, `README.md` §3).
+//!    battery SRAM (`single-source`, `README.md` §3). The region of the board is
+//!    a byte of this EPROM and not a strap, so the recipe selects it with the
+//!    boot EPROM entry and the program reads it from there (`single-source`,
+//!    \[N 3464–3512]).
 //! 3. **G1 independent PIO/DMA latches and protection boundary.** PIO
 //!    (`+0x00/+0x04/+0x08`) and DMA (`+0x0C/+0x10/+0x14`) keep separate 32-bit
 //!    latches where bit 31 enables auto-advance (`+2` per PIO word, `+32` per
 //!    DMA burst) and bit 31 = 0 holds fixed-address mode (`single-source`,
 //!    U-5842, U-5843). Debugger peeks never advance PIO or touch serial pins.
-//!    Protected/encrypted commercial NAOMI sets (M1, M2 `315-5881`, M4
-//!    `PIC16C621A`, GD-ROM/DIMM) refuse execution cleanly with
-//!    `StateError::IncompatibleOption` (no keys, no substitutions, no
-//!    title-keyed hacks; `plan.md` §§1 D6, 5 M1 & M3).
+//!    A set runs when each region that it declares is a part that this driver
+//!    connects. A set that declares another device (the key of an M1 board or
+//!    of a `315-5881`, an M4 `PIC16C621A`, a GD-ROM/DIMM) is refused with
+//!    `StateError::IncompatibleOption`, with or without contents for it (no
+//!    keys, no substitutions, no decision on a set name; `plan.md` §§1 D6, 5 M1
+//!    & M3). A set without cartridge ROM is the motherboard with an empty
+//!    connector, and its bus reads `0xFF`.
 //! 4. **MIE (`315-6146`) in the schedule.** The part runs its own Z80 program,
 //!    a required file of the set; nothing answers in its place. Its clock is one
 //!    T-state per `33_075` ticks (16 MHz, provisional: U-5840, U-5860), counted
@@ -78,7 +85,9 @@
 //!    `0x21` poll never counts twice (`README.md` §9 quirk 7).
 //! 6. **Two 93C46 EEPROMs.** The mainboard ×16 part follows the SH-4 `PDTRA`
 //!    pins and the MIE ×8 part follows the GPIO pins of the MIE. Nothing joins
-//!    them, and both persist independently of the SRAM (`README.md` §3).
+//!    them, and both persist independently of the SRAM (`README.md` §3). The
+//!    first contents of the mainboard part are the factory image of the set. A
+//!    save always replaces it. Without either, the part is erased (`0xFF`).
 //!
 //! ## Known unknowns
 //!
@@ -86,6 +95,7 @@
 //! - `U-5841` — Narrow 16 MiB VRAM bank and page address bit selection.
 //! - `U-5842` — G1 DMA tail bytes and board-count vs. Holly-length conflict.
 //! - `U-5843` — G1 bus ownership, busy edges and transfer timing.
+//! - `U-5845` — What the board drives on the other SH-4 port pins.
 //! - `U-5860` — MIE Z80 instruction timing and Maple reply deadlines.
 //! - `U-5861` — JVS address sense timing, turnaround and recovery.
 //! - `U-5862` — Pointer and optical sampling latency.
@@ -98,11 +108,13 @@
 //! - `docs/research/naomi/plan.md:1–532` (reuse, grid, state layout, M1/M3).
 //! - `crates/top-holly-board/src/board.rs:1–1907` (shared SH-4/Holly/PVR2/AICA runner).
 //! - `crates/top-arcade-naomi/src/lib.rs:1–156` (memory, G1 cart, dual EEPROM, JVS).
+//! - \[N] MAME `163c0f30944484b8689670514e2d4e06ffbf1f40`,
+//!   `src/mame/sega/naomi.cpp:1221–1239` (SH-4 port), `:3464–3512` (region byte).
 
 use crate::{Parameters, Sink};
 use alloc::{boxed::Box, vec, vec::Vec};
 use top_aica::Clock;
-use top_arcade::{BoardId, CabinetInput, GameDef, LoadedRegions, romset::naomi as sets};
+use top_arcade::{BoardId, CabinetInput, GameDef, LoadedRegions, RegionId, romset::naomi as sets};
 use top_arcade_naomi::{
     cart::{
         CART_OFFSET_MASK, Cartridge, CartridgeDescriptor, CartridgeImage, CartridgeState,
@@ -115,7 +127,7 @@ use top_arcade_naomi::{
     },
     memory::{
         BOOT_ROM_BYTES, BOOT_ROM_ERASED, BoardConfig, BoardGeneration, BoardMemoryState,
-        BoardRegion, BootMemory, MonitorMode, SRAM_BYTES,
+        BootMemory, SRAM_BYTES,
     },
     mie::{MIE_CPU_CHUNK, MIE_CPU_VERSION, Z80State},
 };
@@ -154,7 +166,9 @@ use top_time::Time;
 mod mie;
 
 pub use mie::{MieScalars, NaomiMie};
-pub use top_arcade::romset::naomi::{DIAGNOSTIC_GAME, DRIVER, NAOMI_BIOS_DIAGNOSTIC};
+pub use top_arcade::romset::naomi::{
+    DIAGNOSTIC_GAME, DRIVER, MIE, NAOMI, NAOMI_BIOS_DIAGNOSTIC, NO_CARTRIDGE,
+};
 
 /// Canonical visible framebuffer width (640 px VGA / 15 kHz active window).
 pub const WIDTH: usize = 640;
@@ -171,12 +185,17 @@ const ROOT_UNIT: u64 = 4 * BUS_PERIOD;
 const G2_UNIT: u64 = 64 * BUS_PERIOD;
 /// Upper bound on core cycles for a single SH-4 step (for snapshot validation).
 const LONGEST_STEP: u64 = 0x1_0000;
-/// `PDTRA` cable sense bits 9:8 for 15 kHz RGB (`0b10`) vs. 31 kHz VGA (`0b00`).
-const PDTRA_RGB_15KHZ: u32 = 0x0200;
-const PDTRA_CABLE_MASK: u32 = 0x0300;
+/// The parts of a set that this driver connects. Any other region that a set
+/// declares is a device without a model here.
+const CONNECTED: [RegionId; 4] = [
+    sets::BOOT_EPROM,
+    sets::FACTORY_EEPROM,
+    sets::MIE_PROGRAM,
+    sets::CART_ROM,
+];
 
-/// Refusal label for protected/encrypted NAOMI commercial sets and unverified
-/// media boards (M3/M4 boundary).
+/// Refusal label for a set with a cartridge or media device that is not
+/// connected (M3/M4 boundary).
 pub const PROTECTED_CART_OPTION: &str = "NAOMI cartridge protection";
 /// Refusal label for a set that does not supply the program of the MIE.
 pub const MIE_PROGRAM_OPTION: &str = "NAOMI MIE program (315-6146.bin)";
@@ -214,10 +233,9 @@ impl Config {
     /// Bytes folded into the machine fingerprint to distinguish board straps
     /// and cartridge profiles even when regions overlap.
     #[must_use]
-    pub const fn identity_bytes(self) -> [u8; 7] {
+    pub const fn identity_bytes(self) -> [u8; 6] {
         [
             self.board.generation as u8,
-            self.board.region as u8,
             self.board.monitor as u8,
             self.board.sw1_bits,
             self.cart.profile as u8,
@@ -435,14 +453,9 @@ impl BoardEndpoints for NaomiEndpoints {
     }
 
     fn port_levels(&self, outputs: u32, levels: u32) -> u32 {
-        let eeprom_do = u32::from(self.eeprom_main.read_port());
-        let sense = match self.memory.config().monitor {
-            MonitorMode::Vga31kHz => 0,
-            MonitorMode::Rgb15kHz => PDTRA_RGB_15KHZ,
-        };
-        let board_inputs = eeprom_do | sense;
-        let mask = u32::from(SH4_EEPROM_DO_BIT) | PDTRA_CABLE_MASK;
-        (levels & outputs) | (board_inputs & mask & !outputs)
+        // The other inputs read 0: U-5845.
+        let inputs = u32::from(self.eeprom_main.read_port() & SH4_EEPROM_DO_BIT);
+        (levels & outputs) | (inputs & !outputs)
     }
 
     fn next_event_at(&self) -> Option<u64> {
@@ -655,7 +668,7 @@ pub struct Scalars {
 
 macro_rules! instances {
     ($s:ident, $each:ident) => {
-        $each!([1, 0, 0, 0], CHUNK_BOARD, 1_u16, BoardScalars, $s.board);
+        $each!([1, 0, 0, 0], CHUNK_BOARD, 2_u16, BoardScalars, $s.board);
         $each!([3, 0, 0, 0], CHUNK_SH4, 1_u16, Sh7750, $s.sh4);
         $each!([4, 0, 0, 0], CHUNK_HOLLY, 1_u16, HollyScalars, $s.holly);
         $each!([5, 0, 0, 0], CHUNK_AUDIO, 1_u16, AudioScalars, $s.audio);
@@ -801,10 +814,28 @@ pub struct Cabinet {
     scanline: Vec<Output>,
 }
 
-/// Returns `true` only for unprotected project-authored diagnostic sets.
-/// Commercial protected sets remain refused until M3/M4 verification.
-fn is_unprotected_diagnostic(game: &GameDef) -> bool {
-    game.driver.board_id == BoardId::Naomi && game.set.set_name.starts_with("naomi_diag")
+/// Refuse a set with a device that this driver does not connect.
+///
+/// The declarations of the set decide, together with those of the sets that it
+/// depends on, which are in `regions`. A cartridge set whose ROM region is not
+/// in `regions` is not an empty connector: those are the regions of another set.
+fn check_population(game: &GameDef, regions: &LoadedRegions) -> Result<(), StateError> {
+    if game.driver.board_id != BoardId::Naomi {
+        return Err(StateError::Identity);
+    }
+    let set = game.set;
+    let own = set.regions.iter().map(|r| r.id);
+    let mut declared = own
+        .chain(set.disks.iter().map(|d| d.region))
+        .chain(regions.declared());
+    if declared.any(|id| !CONNECTED.contains(&id)) {
+        return Err(StateError::IncompatibleOption(PROTECTED_CART_OPTION));
+    }
+    let has_cartridge = set.regions.iter().any(|r| r.id == sets::CART_ROM);
+    if has_cartridge && regions.get(sets::CART_ROM).is_none() {
+        return Err(StateError::Identity);
+    }
+    Ok(())
 }
 
 fn build_boot_memory(
@@ -851,6 +882,7 @@ fn build_cartridge(
     Ok(NaomiG1::new(Cartridge::new(img)))
 }
 
+/// The contents of an EEPROM at power-on, erased without an image.
 fn kept_eeprom(saved: Option<&[u8]>) -> Result<[u8; EEPROM_BYTES], StateError> {
     saved.map_or(Ok([0xFF; EEPROM_BYTES]), |bytes| {
         bytes.try_into().map_err(|_| StateError::InvalidScalar)
@@ -878,34 +910,26 @@ impl Cabinet {
     /// optional 32 KiB SRAM + dual 93C46 EEPROM saves.
     ///
     /// # Errors
-    /// Refuses protected/encrypted commercial sets and GD-ROM/DIMM sets
-    /// (`StateError::IncompatibleOption`), a set without the `315-6146` MIE
-    /// program (the same error, naming the file), invalid SW1 bits, missing
-    /// 2 MiB `IC27` boot EPROM, oversized cartridge regions or wrong-length
-    /// saves.
+    /// Refuses a set that declares a device without a model here, such as a
+    /// protection device or a DIMM (`StateError::IncompatibleOption`), a set
+    /// without the `315-6146` MIE program (the same error, naming the file),
+    /// invalid SW1 bits, missing 2 MiB `IC27` boot EPROM, oversized cartridge
+    /// regions or wrong-length saves.
     pub(crate) fn new(
         game: &'static GameDef,
         regions: &LoadedRegions,
         dips_byte: u8,
         saves: Saves<'_>,
     ) -> Result<Box<Self>, StateError> {
-        if !is_unprotected_diagnostic(game) {
-            return Err(StateError::IncompatibleOption(PROTECTED_CART_OPTION));
-        }
-        if regions.get(sets::SECURITY_PIC).is_some()
-            || regions.get(sets::DIMM_FLASH).is_some()
-            || regions.get(sets::GD_DISK).is_some()
-        {
-            return Err(StateError::IncompatibleOption(PROTECTED_CART_OPTION));
-        }
-        let board_config =
-            BoardConfig::with_sw1(BoardGeneration::Naomi1, BoardRegion::Japan, dips_byte)
-                .map_err(|_| StateError::InvalidScalar)?;
+        check_population(game, regions)?;
+        let board_config = BoardConfig::with_sw1(BoardGeneration::Naomi1, dips_byte)
+            .map_err(|_| StateError::InvalidScalar)?;
         let memory = build_boot_memory(board_config, regions, saves.sram)?;
         let descriptor = CartridgeDescriptor::plain();
         let g1 = build_cartridge(regions, descriptor)?;
-        let eeprom_main =
-            BoardEeprom::mainboard(&kept_eeprom(saves.eeprom_main)?, DEFAULT_EEPROM_TIMING);
+        let factory = regions.get(sets::FACTORY_EEPROM);
+        let main_contents = kept_eeprom(saves.eeprom_main.or(factory))?;
+        let eeprom_main = BoardEeprom::mainboard(&main_contents, DEFAULT_EEPROM_TIMING);
         let mie = build_mie(
             regions,
             board_config.sw1_bits,

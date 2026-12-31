@@ -1,11 +1,13 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Sega NAOMI / NAOMI 2 board metadata, region helpers, capability-separated
-//! inventory descriptors and synthetic diagnostic ROM set recipe
-//! (`docs/research/naomi/README.md` §§1–4, `docs/research/naomi/plan.md` §§1, 3–5).
+//! inventory descriptors, the firmware set of the motherboard and the synthetic
+//! diagnostic ROM set recipe (`docs/research/naomi/README.md` §§1–4,
+//! `docs/research/naomi/plan.md` §§1, 3–5).
 //!
-//! No copyrighted ROM, BIOS, PIC or key material is stored here. Commercial
-//! sets and playable execution remain unverified until later milestones
-//! (`plan.md` §1 D6).
+//! No copyrighted ROM, BIOS, PIC or key material is stored here, only names and
+//! hashes. A recipe declares a region for every device of its cartridge. The
+//! driver refuses a set with a device that it cannot connect, so a device that
+//! has no usable image must be declared too (`plan.md` §1 D6).
 
 use super::{LoadOp, RegionId, RomEntry, RomFlags, RomRegion, RomSetDef, sha1};
 use crate::{
@@ -40,6 +42,10 @@ pub const IO_MCU_PROGRAM: RegionId = RegionId::Other(4);
 pub const SECURITY_PIC: RegionId = RegionId::Other(5);
 pub const DIMM_FLASH: RegionId = RegionId::Other(6);
 pub const GD_DISK: RegionId = RegionId::Disk;
+/// Key material of a protected cartridge (the `315-5881`, or the M1 board).
+pub const CART_KEY: RegionId = RegionId::Key;
+/// Contents of the motherboard `93C46` as the board leaves the factory.
+pub const FACTORY_EEPROM: RegionId = RegionId::NvramDefault;
 
 /// Declared media population for capability separation (`plan.md` §1 D6).
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -159,7 +165,9 @@ pub const DRIVER: DriverInfo = DriverInfo {
     // answers a panel read with another word.
     // 3: the MIE runs its Z80 program, so Maple replies come from other state
     // and at other times.
-    epoch: 3,
+    // 4: the SH-4 port no longer reports the monitor switch on bits 9:8, so the
+    // same state answers a port read with another word.
+    epoch: 4,
     clock: ClockRatio::new(GRID_HZ, 1),
     screen: ScreenSpec {
         width: 858,
@@ -211,6 +219,16 @@ pub const fn mie_program_region(length: usize) -> RomRegion {
     }
 }
 
+/// Region descriptor for the factory contents of the motherboard `93C46`.
+#[must_use]
+pub const fn factory_eeprom_region() -> RomRegion {
+    RomRegion {
+        id: FACTORY_EEPROM,
+        length: EEPROM_BYTES,
+        erased: 0xFF,
+    }
+}
+
 /// Region descriptor for cabinet I/O board MCU firmware (e.g. `837-13551` `TMP90PH44`).
 #[must_use]
 pub const fn io_mcu_region(length: usize) -> RomRegion {
@@ -240,6 +258,66 @@ pub const fn dimm_flash_region() -> RomRegion {
         erased: 0xFF,
     }
 }
+
+/// The `315-6146` MIE of the filter board: its internal program
+/// (`README.md` §6, `single-source`).
+pub const MIE: RomSetDef = RomSetDef {
+    regions: &[mie_program_region(MIE_PROGRAM_BYTES)],
+    entries: &[RomEntry {
+        name: "315-6146.bin",
+        region: MIE_PROGRAM,
+        offset: 0,
+        length: MIE_PROGRAM_BYTES,
+        sha1: sha1(b"864d14d58732dd4e2ee538ccc71fa8df7013ba06"),
+        crc32: 0x9b19_7e35,
+        op: LoadOp::Raw,
+        flags: RomFlags::NONE,
+    }],
+    ..RomSetDef::empty("mie")
+};
+
+/// The motherboard set: boot EPROM `EPR-21577H` (revision H, USA) and the
+/// factory contents of the motherboard `93C46` (MAME `naomi.cpp:3555–3564,
+/// 3784–3789`, `single-source`).
+///
+/// The region of the board is a byte of the boot EPROM, so this entry selects
+/// it. The EPROM dump holds little-endian instruction words in address order,
+/// and the EEPROM dump holds each word high byte first, as the part model
+/// does. Both load [`LoadOp::Raw`].
+pub const NAOMI: RomSetDef = RomSetDef {
+    device_sets: &["mie"],
+    regions: &[boot_eprom_region(), factory_eeprom_region()],
+    entries: &[
+        RomEntry {
+            name: "epr-21577h.ic27",
+            region: BOOT_EPROM,
+            offset: 0,
+            length: BOOT_EPROM_BYTES,
+            sha1: sha1(b"5f3e4b677f0046ce690a4f096b0481e5dd8bb6e6"),
+            crc32: 0xfdf1_7452,
+            op: LoadOp::Raw,
+            flags: RomFlags::NONE,
+        },
+        RomEntry {
+            name: "main_eeprom.bin",
+            region: FACTORY_EEPROM,
+            offset: 0,
+            length: EEPROM_BYTES,
+            sha1: sha1(b"4099f1747aafa07db34f6e072cd9bfaa83bae10e"),
+            crc32: 0xfea2_9cbb,
+            op: LoadOp::Raw,
+            flags: RomFlags::NONE,
+        },
+    ],
+    ..RomSetDef::empty("naomi")
+};
+
+/// The motherboard with its firmware and an empty cartridge connector.
+pub const NO_CARTRIDGE: GameDef = GameDef {
+    title: "NAOMI (no cartridge)",
+    driver: &DRIVER,
+    set: &NAOMI,
+};
 
 /// Project-owned synthetic diagnostic BIOS payload for media-free CI testing.
 pub const DIAGNOSTIC_BIOS_BYTES: &[u8] = b"TopEmu NAOMI diagnostic BIOS\n";
@@ -353,6 +431,40 @@ mod tests {
         assert_eq!(regions[0].length, 2 * 1024 * 1024);
         assert_eq!(regions[1].length, 512 * 1024 * 1024);
         assert_eq!(regions[5].length, 2 * 1024 * 1024);
+    }
+
+    #[test]
+    fn firmware_set_fills_the_motherboard_and_names_no_cartridge() {
+        const REGISTRY: DriverRegistry = DriverRegistry {
+            games: &[],
+            auxiliary: &[NAOMI, MIE],
+        };
+        let layout = REGISTRY.resolve(NO_CARTRIDGE.set).unwrap();
+        assert_eq!(layout.sets.len(), 2);
+        assert!(layout.sets.iter().any(|s| s.set_name == "mie"));
+        // Each part is required, and the message names its file.
+        assert_eq!(
+            assemble_regions(&layout, &[][..]).unwrap_err(),
+            RomError::Missing("315-6146.bin")
+        );
+        for set in [&NAOMI, &MIE] {
+            for entry in set.entries {
+                let region = set.regions.iter().find(|r| r.id == entry.region).unwrap();
+                assert_eq!((entry.offset, entry.length), (0, region.length));
+                assert_eq!(entry.flags, RomFlags::NONE);
+            }
+        }
+        let sockets = [
+            CART_ROM,
+            CART_KEY,
+            SECURITY_PIC,
+            DIMM_FLASH,
+            GD_DISK,
+            IO_MCU_PROGRAM,
+        ];
+        for set in &layout.sets {
+            assert!(set.regions.iter().all(|r| !sockets.contains(&r.id)));
+        }
     }
 
     #[test]

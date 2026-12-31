@@ -5,7 +5,8 @@
 //! - Upper 8 MiB of 16 MiB CLX2 VRAM (wide + narrow `U-5841`) + TA render -> non-blank `FrameSink`,
 //! - Upper 6 MiB of 8 MiB AICA wave RAM + ARM7DI -> non-silent 48 kHz `AudioSink`,
 //! - G1 cartridge PIO (fixed/advancing + side-effect-free peek) & DMA into upper 16 MiB RAM,
-//! - Explicit refusal of protected/encrypted commercial sets and protected cartridge descriptors,
+//! - Refusal of a set by the devices that it declares, and of protected cartridge descriptors,
+//! - the motherboard with an empty connector and the factory contents of its EEPROM,
 //! - the MIE runs the diagnostic program of `firmware/naomi-mie-diag`: panel pins, its EEPROM and
 //!   the JVS line to the Type 1 I/O board (buttons, coins without double-coin, DIPs),
 //! - 32 KiB battery SRAM and dual independent `93C46` EEPROM persistence (mainboard ×16 & MIE ×8),
@@ -13,9 +14,9 @@
 
 use super::{Output, run};
 use crate::{
-    Arcade, ArcadeExt, ArcadeMachine, BoardId, CabinetInput, CabinetSwitches as Switch, GameDef,
-    LoadOp, LoadedRegions, PlayerInput as Player, REGISTRY, RomEntry, RomFlags, RomSetDef,
-    Signature, assemble_regions,
+    Arcade, ArcadeExt, ArcadeMachine, BoardId, CabinetInput, CabinetSwitches as Switch, ChdEntry,
+    ChdKind, GameDef, LoadOp, LoadedRegions, PlayerInput as Player, REGISTRY, RegionId, RomEntry,
+    RomFlags, RomRegion, RomSetDef, Signature, assemble_regions,
     drivers::naomi::{
         self, HEIGHT, MIE_PROGRAM_OPTION, NaomiG1, PROTECTED_CART_OPTION, Saves, WIDTH,
     },
@@ -804,22 +805,8 @@ fn naomi_m1_g1_dma_denied_and_reverse_failures() {
 }
 
 #[test]
-fn naomi_m1_refuses_protected_sets_and_invalid_configs() {
-    static COMMERCIAL_SET: RomSetDef = RomSetDef {
-        regions: &[sets::boot_eprom_region()],
-        ..RomSetDef::empty("mvsc2")
-    };
-    static COMMERCIAL_GAME: GameDef = GameDef {
-        title: "Marvel vs. Capcom 2 (commercial placeholder)",
-        driver: &naomi::DRIVER,
-        set: &COMMERCIAL_SET,
-    };
-
+fn naomi_m1_refuses_protected_cartridges_and_invalid_configs() {
     let diag_regions = assemble_naomi_regions(&[0x09, 0x00], None);
-    assert_eq!(
-        Arcade::from_game(&COMMERCIAL_GAME, &diag_regions, &[1], None, NonZeroU64::MIN).err(),
-        Some(StateError::IncompatibleOption(PROTECTED_CART_OPTION))
-    );
 
     for desc in [
         CartridgeDescriptor::m1(ProtectionDevice::M1Actel, ProtectionMaterial::Missing),
@@ -871,7 +858,7 @@ fn naomi_m1_refuses_protected_sets_and_invalid_configs() {
     );
     assert_eq!(
         Arcade::from_naomi(
-            &naomi::DIAGNOSTIC_GAME,
+            &naomi::NO_CARTRIDGE,
             &diag_regions,
             1,
             Saves {
@@ -889,6 +876,125 @@ fn naomi_m1_refuses_protected_sets_and_invalid_configs() {
     let empty_regions = assemble_regions(&empty_layout, &[][..]).unwrap();
     assert_eq!(
         Arcade::power_on(BoardId::Naomi, &empty_regions, 1, None, NonZeroU64::MIN).err(),
+        Some(StateError::Identity)
+    );
+}
+
+/// A game whose set has these regions, entries and disks.
+fn declared_game(set: RomSetDef) -> &'static GameDef {
+    Box::leak(Box::new(GameDef {
+        title: "Declared population",
+        driver: &naomi::DRIVER,
+        set: Box::leak(Box::new(set)),
+    }))
+}
+
+/// A region of a device without a usable image, as a recipe declares it.
+fn missing_device(id: RegionId) -> (RomRegion, RomEntry) {
+    let region = RomRegion {
+        id,
+        length: 4,
+        erased: 0,
+    };
+    let entry = RomEntry {
+        name: "device.key",
+        region: id,
+        offset: 0,
+        length: 4,
+        sha1: [0; 20],
+        crc32: 0,
+        op: LoadOp::Raw,
+        flags: RomFlags::NO_DUMP,
+    };
+    (region, entry)
+}
+
+#[test]
+fn naomi_refuses_a_set_by_the_devices_that_it_declares() {
+    let start = |game, regions: &LoadedRegions| {
+        Arcade::from_game(game, regions, &[1], None, NonZeroU64::MIN).err()
+    };
+    let refused = Some(StateError::IncompatibleOption(PROTECTED_CART_OPTION));
+    let plain = assemble_naomi_regions(&[0x09, 0x00], Some(&[0x55; 0x40]));
+    let cartridge = [sets::cart_rom_region(0x2000, 0xFF)];
+
+    // The name of the set takes no part: only its population does.
+    for name in ["mvsc2", "naomi_diag"] {
+        let game = declared_game(RomSetDef {
+            regions: Box::leak(Box::new(cartridge)),
+            ..RomSetDef::empty(name)
+        });
+        assert_eq!(start(game, &plain), None, "{name}");
+    }
+
+    for id in [
+        sets::CART_KEY,
+        sets::SECURITY_PIC,
+        sets::DIMM_FLASH,
+        sets::GD_DISK,
+        sets::IO_MCU_PROGRAM,
+        RegionId::Other(0x7FFF),
+    ] {
+        let (region, entry) = missing_device(id);
+        let set = RomSetDef {
+            regions: Box::leak(Box::new([cartridge[0], region])),
+            entries: Box::leak(Box::new([entry])),
+            ..RomSetDef::empty("naomi_diag_device")
+        };
+        // The set declares the device, but no file supplies it. The regions of
+        // another set do not make it run.
+        assert_eq!(start(declared_game(set), &plain), refused, "{id:?}");
+        // A set that the game depends on declares it: only the regions say so.
+        let layout = REGISTRY.resolve(declared_game(set).set).unwrap();
+        let regions = assemble_regions(&layout, &[][..]).unwrap();
+        assert_eq!(start(&naomi::DIAGNOSTIC_GAME, &regions), refused, "{id:?}");
+    }
+
+    // A disk is not a memory region.
+    let disk = RomSetDef {
+        regions: Box::leak(Box::new([sets::boot_eprom_region()])),
+        disks: Box::leak(Box::new([ChdEntry {
+            region: sets::GD_DISK,
+            name: "disk",
+            sha1: [0; 20],
+            kind: ChdKind::GdRom,
+            flags: RomFlags::NONE,
+            writable: false,
+        }])),
+        ..RomSetDef::empty("naomi_diag_disk")
+    };
+    assert_eq!(start(declared_game(disk), &plain), refused);
+    let layout = REGISTRY.resolve(declared_game(disk).set).unwrap();
+    let regions = assemble_regions(&layout, &[][..]).unwrap();
+    assert_eq!(start(&naomi::NO_CARTRIDGE, &regions), refused);
+}
+
+#[test]
+fn naomi_runs_with_an_empty_cartridge_connector() {
+    let mut boot = Sh4Asm::new();
+    boot.write16(P2_CART + u32::from(REG_PIO_ADDR_HI), 0);
+    boot.write16(P2_CART + u32::from(REG_PIO_ADDR_LO), 0);
+    boot.mov_l_imm(0, P2_CART + u32::from(REG_PIO_DATA));
+    boot.load16(3, 0);
+    boot.mov_l_imm(5, P2_RAM_LO + 0x300);
+    boot.store16(5, 3);
+    emit_done(&mut boot);
+    let regions = assemble_naomi_regions(&boot.finish(), None);
+    let mut system =
+        Arcade::from_game(&naomi::NO_CARTRIDGE, &regions, &[1], None, NonZeroU64::MIN).unwrap();
+    run_until_done(&mut system);
+    assert_eq!(main_ram_word(&system, 0x0C00_0300) & 0xFFFF, 0xFFFF);
+
+    // A cartridge set that lost its images is not an empty connector.
+    assert_eq!(
+        Arcade::from_game(
+            &naomi::DIAGNOSTIC_GAME,
+            &regions,
+            &[1],
+            None,
+            NonZeroU64::MIN,
+        )
+        .err(),
         Some(StateError::Identity)
     );
 }
@@ -1303,7 +1409,7 @@ fn naomi_m1_sram_and_dual_93c46_eeprom_persistence() {
 
     let reader_regions = assemble_naomi_regions(&reader.finish(), None);
     let mut sys2 = Arcade::from_naomi(
-        &naomi::DIAGNOSTIC_GAME,
+        &naomi::NO_CARTRIDGE,
         &reader_regions,
         1,
         Saves {
@@ -1326,6 +1432,95 @@ fn naomi_m1_sram_and_dual_93c46_eeprom_persistence() {
         assert_eq!(header.command, Command::DataTransfer as u8);
         assert_eq!(header.payload_words, 1);
         assert_eq!(main_ram_word(&sys2, reply + 4), value);
+    }
+}
+
+/// Boot regions of a set with factory contents for the mainboard EEPROM.
+fn assemble_with_factory_eeprom(boot_code: &[u8], factory: &[u8]) -> LoadedRegions {
+    let entry = |name, region, bytes: &[u8]| {
+        let sig = Signature::of(bytes);
+        RomEntry {
+            name,
+            region,
+            offset: 0,
+            length: bytes.len(),
+            sha1: sig.sha1,
+            crc32: sig.crc32,
+            op: LoadOp::Raw,
+            flags: RomFlags::NONE,
+        }
+    };
+    let set = declared_game(RomSetDef {
+        regions: Box::leak(Box::new([
+            sets::boot_eprom_region(),
+            sets::mie_program_region(sets::MIE_PROGRAM_BYTES),
+            sets::factory_eeprom_region(),
+        ])),
+        entries: Box::leak(Box::new([
+            entry("boot", sets::BOOT_EPROM, boot_code),
+            entry("mie", sets::MIE_PROGRAM, sets::DIAGNOSTIC_MIE_BYTES),
+            entry("eeprom", sets::FACTORY_EEPROM, factory),
+        ])),
+        ..RomSetDef::empty("factory_eeprom")
+    })
+    .set;
+    let files = [
+        ("boot", boot_code),
+        ("mie", sets::DIAGNOSTIC_MIE_BYTES),
+        ("eeprom", factory),
+    ];
+    assemble_regions(&REGISTRY.resolve(set).unwrap(), &files[..]).unwrap()
+}
+
+#[test]
+fn naomi_mainboard_eeprom_starts_with_its_factory_contents() {
+    let mut boot = Sh4Asm::new();
+    boot.write32(P4_PCTRA, (1 << 4) | (1 << 6) | (1 << 10));
+    emit_sh4_eeprom_read_word(&mut boot, 5, P2_RAM_LO + 0x300);
+    emit_done(&mut boot);
+
+    let mut factory = [0u8; EEPROM_BYTES];
+    factory[10..12].copy_from_slice(&[0x12, 0x34]);
+    let mut saved = [0u8; EEPROM_BYTES];
+    saved[10..12].copy_from_slice(&[0x56, 0x78]);
+    let regions = assemble_with_factory_eeprom(&boot.finish(), &factory);
+
+    for (eeprom_main, word) in [(None, 0x1234), (Some(&saved[..]), 0x5678)] {
+        let saves = Saves {
+            eeprom_main,
+            ..Default::default()
+        };
+        let mut system =
+            Arcade::from_naomi(&naomi::NO_CARTRIDGE, &regions, 1, saves, NonZeroU64::MIN).unwrap();
+        run_until_done(&mut system);
+        // The part sends the high byte of a word first.
+        assert_eq!(main_ram_word(&system, 0x0C00_0300) & 0xFFFF, word);
+        assert_eq!(
+            cabinet(&system).eeprom_main(),
+            eeprom_main.unwrap_or(&factory)
+        );
+        // The set has no image for the part of the MIE.
+        assert_eq!(cabinet(&system).eeprom_mie(), &[0xFF; EEPROM_BYTES]);
+    }
+}
+
+#[test]
+fn naomi_port_a_reads_only_the_eeprom_in_both_monitor_modes() {
+    let mut boot = Sh4Asm::new();
+    boot.write32(P4_PCTRA, (1 << 4) | (1 << 6) | (1 << 10));
+    boot.write16(P4_PDTRA, 0);
+    boot.mov_l_imm(0, P4_PDTRA);
+    boot.load16(3, 0);
+    boot.mov_l_imm(5, P2_RAM_LO + 0x300);
+    boot.store16(5, 3);
+    emit_done(&mut boot);
+    let regions = assemble_naomi_regions(&boot.finish(), None);
+    for dips in [0, 1] {
+        let mut system =
+            Arcade::power_on(BoardId::Naomi, &regions, dips, None, NonZeroU64::MIN).unwrap();
+        run_until_done(&mut system);
+        // The part is not selected, so its output is high.
+        assert_eq!(main_ram_word(&system, 0x0C00_0300) & 0xFFFF, 0x0010);
     }
 }
 

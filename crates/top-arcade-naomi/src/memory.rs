@@ -206,17 +206,6 @@ impl BoardGeneration {
     }
 }
 
-/// Regional boot/cabinet strap (`README.md` §2).
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Pod)]
-#[repr(u8)]
-pub enum BoardRegion {
-    Japan = 0,
-    Usa = 1,
-    Export = 2,
-    Korea = 3,
-    Australia = 4,
-}
-
 /// Monitor scan-rate strap read via `SW1:1` / MIE port 5 bit 0 (`README.md` §2).
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Pod)]
 #[repr(u8)]
@@ -256,13 +245,15 @@ pub enum VramView {
     Narrow = 1,
 }
 
-/// Board configuration straps: generation, region, monitor rate and SW1 bank.
+/// Board configuration straps: generation, monitor rate and SW1 bank.
+///
+/// The region is not one of them. It is a byte of the `IC27` boot EPROM, so
+/// the recipe selects it with the EPROM (`README.md` §2).
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Pod)]
+#[retired(2)] // The region strap, which no board has.
 pub struct BoardConfig {
     #[id(1)]
     pub generation: BoardGeneration,
-    #[id(2)]
-    pub region: BoardRegion,
     #[id(3)]
     pub monitor: MonitorMode,
     #[id(4)]
@@ -273,11 +264,7 @@ impl BoardConfig {
     /// Construct a validated board configuration with `SW1:1` synced to `monitor`
     /// and `SW1:2..=4` cleared (`0`).
     #[must_use]
-    pub const fn new(
-        generation: BoardGeneration,
-        region: BoardRegion,
-        monitor: MonitorMode,
-    ) -> Self {
+    pub const fn new(generation: BoardGeneration, monitor: MonitorMode) -> Self {
         let sw1_bits = if monitor.sw1_1_high() {
             SW1_MONITOR_31KHZ_BIT
         } else {
@@ -285,7 +272,6 @@ impl BoardConfig {
         };
         Self {
             generation,
-            region,
             monitor,
             sw1_bits,
         }
@@ -296,17 +282,12 @@ impl BoardConfig {
     ///
     /// # Errors
     /// Returns [`MemoryError::InvalidConfig`] if bits above `0x0F` are set.
-    pub const fn with_sw1(
-        generation: BoardGeneration,
-        region: BoardRegion,
-        sw1_bits: u8,
-    ) -> Result<Self, MemoryError> {
+    pub const fn with_sw1(generation: BoardGeneration, sw1_bits: u8) -> Result<Self, MemoryError> {
         if sw1_bits & !SW1_VALID_MASK != 0 {
             return Err(MemoryError::InvalidConfig);
         }
         Ok(Self {
             generation,
-            region,
             monitor: MonitorMode::from_sw1_1(sw1_bits & SW1_MONITOR_31KHZ_BIT != 0),
             sw1_bits,
         })
