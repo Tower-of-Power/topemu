@@ -122,7 +122,6 @@ impl SmsSession {
         let history = history.ok_or(StateError::Unsupported)?;
         let picture = history.rewind(&mut self.system, fields)?;
         self.integrity_gate.invalidate_cold_boot();
-        self.port_movie = None;
         self.staging.eyes.clear();
         self.sms_restored();
         self.staging.saves.confirm(self.system.sms_save_bytes());

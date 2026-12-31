@@ -1305,7 +1305,7 @@ fn pbc_battery() -> NativeSession<Md> {
 }
 
 #[test]
-fn pbc_pad_swaps_live_and_a_port_movie_replays_the_swap() {
+fn pbc_pad_swaps_live_and_a_state_holds_the_pad() {
     let choose = |value: &str| HostEvent {
         at: None,
         kind: HostEventKind::Option {
@@ -1316,7 +1316,6 @@ fn pbc_pad_swaps_live_and_a_port_movie_replays_the_swap() {
     let mut session = pbc_battery();
     assert_eq!(session.settings().value(crate::PbcLaunch::PAD), Some("sms"));
     assert!(!session.pbc_uses_md_pad());
-    session.begin_port_movie().unwrap();
     session.push_event(choose("md3")).unwrap();
     assert!(session.pbc_uses_md_pad());
     assert_eq!(session.settings().value(crate::PbcLaunch::PAD), Some("md3"));
@@ -1328,32 +1327,25 @@ fn pbc_pad_swaps_live_and_a_port_movie_replays_the_swap() {
     assert!(PortSet::set_device(&mut session, 0, 513).is_err());
     assert!(session.push_event(choose("6")).is_err());
     assert!(session.pbc_uses_md_pad());
-    let movie = session.finish_port_movie().unwrap();
-    assert_eq!(
-        movie
-            .events
-            .iter()
-            .map(|change| (change.port, change.device))
-            .collect::<Vec<_>>(),
-        [(0, 257), (1, 257)]
-    );
 
+    // The device numbers of the two ports do the same.
     let mut replay = pbc_battery();
-    movie.restore_start(&mut replay).unwrap();
-    assert!(!replay.pbc_uses_md_pad());
-    for &change in &movie.events {
-        replay.replay_port_change(change).unwrap();
+    for port in 0..2 {
+        PortSet::set_device(&mut replay, port, 257).unwrap();
     }
     assert!(replay.pbc_uses_md_pad());
     assert_eq!(replay.settings().value(crate::PbcLaunch::PAD), Some("md3"));
+    assert_eq!(replay.state_hash().unwrap(), session.state_hash().unwrap());
 
     // A state holds its pad: loading it into a machine launched with the
     // other pad plugs the saved one, and the option names it.
-    session.begin_port_movie().unwrap();
-    let saved = session.finish_port_movie().unwrap();
+    let mut saved = crate::state::Buffer(Vec::new());
+    session.save_state(StateContext::File, &mut saved).unwrap();
     let mut loaded = pbc_battery();
     assert_eq!(loaded.settings().value(crate::PbcLaunch::PAD), Some("sms"));
-    saved.restore_start(&mut loaded).unwrap();
+    loaded
+        .load_state(StateContext::File, StateSource::Bytes(&saved.0))
+        .unwrap();
     assert!(loaded.pbc_uses_md_pad());
     assert_eq!(loaded.settings().value(crate::PbcLaunch::PAD), Some("md3"));
 }

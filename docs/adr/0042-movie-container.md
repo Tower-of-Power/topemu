@@ -11,7 +11,9 @@
   L5, the cabinet commands in L7, and its row in §2.13; and for the Mega CD,
   32X CD and Mega LD cut: `CdSwapMovie` in §1.2 and its row in §2.13; and for
   the Game Boy Advance cut: `GbaMovie` in §1.2, the card row in the table of
-  L5, the cheat list and the card swipe in L7, and its rows in §2.13
+  L5, the cheat list and the card swipe in L7, and its rows in §2.13; and for
+  the Neo Geo Pocket cut: `NgpMovie` and `PortMovie` in §1.2 and its row in
+  §2.13
 - Date: 2026-12-23
 - Deciders: owner, delegated to the architecture guardian, who approved the
   direction, named seven points (revision 2) and accepted revision 3 on
@@ -211,8 +213,8 @@ identity describes, with no checkpoint:
 | `A7800Movie` | `crates/top-session/src/a7800/movie.rs:23` | 8-byte header `A780M…` (`:12`) |
 | `A8Movie` | `crates/top-session/src/a8/movie.rs:31` | no |
 | `NeoGeoMovie` | `crates/top-session/src/neogeo.rs:482` | no |
-| `NgpMovie` | `crates/top-session/src/ngp.rs:292` | no |
-| `PortMovie` (generic over native sessions; used by the Atari 2600 and Neo Geo Pocket recordings) | `crates/top-session/src/port_movie.rs:17`, `a2600/mod.rs:438`, `ngp.rs:485` | no; port changes only |
+| `NgpMovie` (now removed) | `ngp.rs` | no |
+| `PortMovie` (generic over native sessions; used by the Atari 2600 and Neo Geo Pocket recordings; now removed) | `port_movie.rs` | no; port changes only |
 | `CdSwapMovie` (Mega CD, 32X CD, Mega LD; now removed) | `cd_movie.rs`, `mld/session.rs` | no; tray, disc and port changes |
 
 The thirteen `movie.rs` files, `port_movie.rs` and `cd_movie.rs` hold 4,525
@@ -266,7 +268,8 @@ of one profile names the profile it needs before it loads, and integrity
 claims require Exact. A 3DO profile is planned in the same form. This is not
 the `Play` and `Inspect` execution policies of the kernel, which give equal
 results by law and are what the Mega Drive port test compares
-(`crates/top-session/src/port_movie.rs:114-171`).
+(`port_movie.rs:114-171`; that test is in `crates/top-session/src/port_tests.rs`
+now).
 
 **Enhancement classes.** ADR-0005 §8 defines five classes and says which are
 recorded and which decide compatibility
@@ -1057,7 +1060,7 @@ counted) and the step each waits for:
 | Game Boy, pair, quad | `gb/movie.rs`, parts of `gb_pair.rs`, `gb_quad.rs` | 122 + inline | Clock events and the runtime pass-through |
 | Mega CD, 32X CD, Mega LD | `cd_movie.rs` | 283 | Done. It waited for step 10: it held direct port changes |
 | Atari 2600 | part of `a2600/mod.rs` | inline | Step 10: it uses `PortMovie` |
-| Neo Geo Pocket | part of `ngp.rs`, then `port_movie.rs` | inline + 210 | Step 10; the last user of `PortMovie` |
+| Neo Geo Pocket | part of `ngp.rs`, then `port_movie.rs` | inline + 210 | Done for one console with a cartridge, `PortMovie` included. Linked consoles and a console without a cartridge do not record yet |
 | Atari 7800 | `a7800/movie.rs` | 378 | |
 | SNES | `snes/movie.rs` | 677 | Done for cartridges. The Super Game Boy, the XBAND, the MSU-1, the ST018, the Satellaview and the Sufami Turbo do not record yet |
 | NES | `nes/movie.rs` | 117 | Done for cartridges and the Famicom Disk System. Family BASIC does not record yet; the loader has no Famicom Network System, VS. System or PlayChoice-10 |

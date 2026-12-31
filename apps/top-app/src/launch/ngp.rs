@@ -19,8 +19,10 @@ use std::{
     io,
     num::NonZeroU8,
     path::{Path, PathBuf},
+    sync::Arc,
 };
 
+use sha2::{Digest as _, Sha256};
 use top_content::{
     Source,
     firmware::{
@@ -30,8 +32,12 @@ use top_content::{
 };
 use top_host_api::clock::ClockChoice;
 use top_runtime::{
-    Clock, NgpCartridgeProblem, NgpDesktop, Runtime, RuntimeOptions, config::Config,
-    ngp_desktop::FIXED_CLOCK, ngp_store::ngp_store_dir,
+    Clock, NgpCartridgeProblem, NgpDesktop, Runtime, RuntimeOptions,
+    config::Config,
+    launch::ngp::{NgpMedia, from_movie, movie_bios},
+    movie::BenchMovie,
+    ngp_desktop::FIXED_CLOCK,
+    ngp_store::ngp_store_dir,
 };
 use top_session::{
     NGP_HLE_BIOS_KEY, NGP_LCD_GHOSTING_KEY, NGP_LCD_GRID_KEY, NGP_MODEL_KEY, NGP_RTC_KEY,
@@ -39,7 +45,11 @@ use top_session::{
 };
 use top_ui::settings::{BiosRow, DataFolder};
 
-use super::{Launch, Refusal, Staged, system_status};
+use super::{
+    Launch, Refusal, Staged,
+    replay::{Replays, refused},
+    system_status,
+};
 use crate::{
     folders::Folders,
     load_error::{self, Problem},
@@ -150,6 +160,24 @@ pub(crate) fn find_bios(config: &Config, folder: &Path, role: Role) -> Option<Pa
         .into_iter()
         .find(|(entry, _)| *entry == chosen)
         .map(|(_, path)| path)
+}
+
+/// The BIOS with this digest: the file the player chose, else one of the BIOS
+/// folder. The monochrome console has two production revisions, and a movie
+/// needs its own.
+fn recorded_bios(
+    config: &Config,
+    folder: &Path,
+    role: Role,
+    sha256: [u8; 32],
+) -> Option<Box<[u8]>> {
+    let chosen = crate::bios::path(config, bios_key(role)).map(Path::to_owned);
+    let found = firmware::scan(folder).into_iter().map(|(_, path)| path);
+    let images = chosen.into_iter().chain(found);
+    images
+        .filter_map(|path| read_bios(&path).ok())
+        .find(|bytes| Sha256::digest(bytes)[..] == sha256)
+        .map(Vec::into_boxed_slice)
 }
 
 fn read_bios(path: &Path) -> io::Result<Vec<u8>> {
@@ -355,6 +383,8 @@ pub(super) struct NgpStart {
     /// LCD grid and ghosting, applied after power-on. Off shows the raw panel.
     lcd_grid: bool,
     lcd_ghosting: bool,
+    /// The stock BIOS of the movie that this start plays.
+    movie_bios: Option<Box<[u8]>>,
 }
 
 /// The run-ahead the player stored for this game, else for every game.
@@ -387,6 +417,30 @@ impl NgpStart {
         self.factory
     }
 
+    /// Take the stock BIOS that `movie` ran, whatever the settings say.
+    ///
+    /// # Errors
+    /// The host has no usable BIOS for the console of the movie. The launch
+    /// refuses one of another revision.
+    pub(super) fn fit_movie(
+        &mut self,
+        movie: &BenchMovie,
+        config: &Config,
+        folders: &Folders,
+    ) -> io::Result<()> {
+        self.movie_bios = None;
+        if let Some((role, sha256)) = movie_bios(movie) {
+            let folder = folders.path(DataFolder::Bios, config);
+            let bios = match recorded_bios(config, &folder, role, sha256) {
+                Some(bios) => bios,
+                None => load_bios_from(config, &folder, role)
+                    .map_err(|problem| io::Error::other(problem.summary))?,
+            };
+            self.movie_bios = Some(bios);
+        }
+        Ok(())
+    }
+
     /// The console the game starts on, as the menus name it.
     pub(super) const fn console(&self) -> &'static str {
         console(self.role)
@@ -408,6 +462,29 @@ impl NgpStart {
                 factory: start.factory,
             };
             let mut desktop = NgpDesktop::open(&start.store, launch)?;
+            desktop.set_run_ahead(start.run_ahead);
+            desktop.set_symbols(start.symbols);
+            desktop.set_lcd(start.lcd_grid, start.lcd_ghosting);
+            Ok(desktop)
+        })
+    }
+}
+
+impl<C: Clock + Send + 'static> Replays<C> for NgpStart {
+    fn replay(
+        &self,
+        movie: Arc<BenchMovie>,
+        clock: C,
+        options: RuntimeOptions,
+        image: Vec<u8>,
+    ) -> io::Result<(Runtime, top_runtime::FrameReceiver)> {
+        let start = self.clone();
+        Runtime::spawn_with(clock, None, options, move |_| {
+            let media = NgpMedia {
+                image,
+                bios: start.movie_bios,
+            };
+            let mut desktop = from_movie(&movie, media).map_err(refused)?;
             desktop.set_run_ahead(start.run_ahead);
             desktop.set_symbols(start.symbols);
             desktop.set_lcd(start.lcd_grid, start.lcd_ghosting);
@@ -505,6 +582,7 @@ pub(super) fn stage(
         symbol_diagnostics,
         lcd_grid: stored_on(config, &key, NGP_LCD_GRID_KEY),
         lcd_ghosting: stored_on(config, &key, NGP_LCD_GHOSTING_KEY),
+        movie_bios: None,
     };
     Ok(Staged {
         trace: crate::load_trace::Trace::default(),

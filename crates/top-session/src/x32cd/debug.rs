@@ -145,7 +145,6 @@ impl NativeSession<S32xCd> {
                 change,
             );
             self.integrity_gate.record_outside_write();
-            self.port_movie = None;
             self.clear_rewind();
         }
         Ok(())

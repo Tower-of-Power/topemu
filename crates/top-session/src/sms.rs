@@ -402,7 +402,6 @@ impl SmsSession {
             field_info: None,
             digests: None,
             cheats: top_cheats::Patches::new(),
-            port_movie: None,
         };
         for port in 0..2 {
             if let Some(input) = session.settings.device(port).and_then(initial_peripheral) {
@@ -786,9 +785,7 @@ impl PortSet for SmsSession {
                 EventError::Full => ControlError::Refused,
                 _ => ControlError::Unsupported,
             })?;
-        self.settings.set_device(port, device)?;
-        self.record_port_change(port, device);
-        Ok(())
+        self.settings.set_device(port, device)
     }
 
     fn controls(&self, path: DevicePath) -> Option<&'static DeviceControls> {

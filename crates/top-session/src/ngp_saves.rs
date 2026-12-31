@@ -40,19 +40,21 @@ use top_core::{
         },
     },
 };
-use top_host_api::clock::{CivilTime, ClockBase, ClockChoice, ClockOrigin, ClockSource, resolve};
+use top_host_api::clock::{
+    CivilTime, ClockBase, ClockChoice, ClockOrigin, ClockSource, ClockStart, resolve,
+};
 
 use crate::NgpSession;
 
 /// The role of the console's clock in the start record (ADR-0070 M1).
-const CLOCK_ROLE: &str = "console";
+pub(crate) const CLOCK_ROLE: &str = "console";
 
-/// The clock inputs of a boot. `retained` is the profile it starts from, with
-/// the anchor of that profile.
+/// The clock inputs of a boot, and the start record they come from. `retained`
+/// is the profile it starts from, with the anchor of that profile.
 pub(crate) fn boot_clock(
     choice: ClockChoice,
     retained: Option<(u64, &mut ConsoleProfile)>,
-) -> (Inputs, ClockOrigin) {
+) -> (Inputs, ClockStart, ClockOrigin) {
     // The anchor 0 says that no clock was saved (behaviour 4).
     let kept = retained
         .as_ref()
@@ -64,7 +66,7 @@ pub(crate) fn boot_clock(
     let origin = ClockOrigin::of(&start, &notices, CLOCK_ROLE);
     let now = calendar(start.now);
     if start.source != ClockSource::Host {
-        return (Inputs::fixed(now), origin);
+        return (Inputs::fixed(now), start, origin);
     }
     if let (None, Some((_, profile))) = (origin.away, retained) {
         profile.rtc = Backup {
@@ -73,7 +75,8 @@ pub(crate) fn boot_clock(
             ..profile.rtc
         };
     }
-    (Inputs::host(now, origin.away.unwrap_or(0)), origin)
+    let inputs = Inputs::host(now, origin.away.unwrap_or(0));
+    (inputs, start, origin)
 }
 
 /// What a session writes of the clock.
@@ -128,6 +131,8 @@ pub struct NgpStart {
     /// `None` starts the cartridge from its pristine base.
     pub flash: Option<FlashSave>,
     pub saves: NgpSaves,
+    /// The start record of the clock, for a movie.
+    pub clock_start: ClockStart,
     /// How the clock starts, for the player.
     pub clock: ClockOrigin,
     pub warnings: Vec<Warning>,
@@ -216,7 +221,7 @@ fn open_with(
             loaded.expected.cart,
         )?),
     };
-    let (inputs, origin) = boot_clock(
+    let (inputs, clock_start, origin) = boot_clock(
         clock,
         retained
             .as_mut()
@@ -249,6 +254,7 @@ fn open_with(
             model,
             clock: saved_clock,
         },
+        clock_start,
         clock: origin,
         warnings: loaded.warnings.clone(),
     })

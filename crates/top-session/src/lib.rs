@@ -287,11 +287,11 @@ pub use ngcd::{
 };
 pub use ngcd_video::{NGCD_RGB_REVISION, NgcdPresentation};
 pub use ngp::{
-    MovieInput, NGP_ACHIEVEMENT_GUEST_BASE, NGP_ACHIEVEMENT_LEN, NGP_AUDIO_FOCUS_KEY,
-    NGP_HLE_BIOS_KEY, NGP_LCD_GHOSTING_KEY, NGP_LCD_GRID_KEY, NGP_MODEL_KEY, NGP_POWER_KEY,
-    NGP_RTC_KEY, NGP_RUN_AHEAD_KEY, NgpBoot, NgpBootError, NgpEnd, NgpFirmwareClass, NgpMovie,
-    NgpMovieEntry, NgpPairSession, NgpReplayIdentity, NgpSeat, NgpSession, ngp_achievement_guest,
-    ngp_achievement_offset, ngp_option_schema,
+    NGP_ACHIEVEMENT_GUEST_BASE, NGP_ACHIEVEMENT_LEN, NGP_AUDIO_FOCUS_KEY, NGP_HLE_BIOS_KEY,
+    NGP_LCD_GHOSTING_KEY, NGP_LCD_GRID_KEY, NGP_MODEL_KEY, NGP_POWER_KEY, NGP_RTC_KEY,
+    NGP_RUN_AHEAD_KEY, NgpBoot, NgpBootError, NgpCold, NgpEnd, NgpFirmwareClass, NgpPairSession,
+    NgpReplayIdentity, NgpSeat, NgpSession, ngp_achievement_guest, ngp_achievement_offset,
+    ngp_option_schema,
 };
 pub use ngp_saves::{
     Confirmed as NgpConfirmed, NgpSaves, NgpStart, OpenError as NgpOpenError,
@@ -441,7 +441,6 @@ pub struct NativeSession<C: Composition>
 where
     System<C>: SessionSystem,
 {
-    port_movie: Option<PortMovie>,
     system: System<C>,
     // Keep state scratch and snapshot slots off the stack while launchers
     // pass a session by value through preflight and startup.
@@ -844,10 +843,10 @@ impl IntegrityGate {
     }
 }
 
+#[cfg(test)]
+mod port_tests;
 mod verify;
 pub use verify::{VerifyGate, VerifyHold};
-mod port_movie;
-pub use port_movie::{PortChange, PortMovie};
 
 /// A recognized cartridge family for which this session cannot be built.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

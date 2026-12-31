@@ -66,6 +66,7 @@ impl Staged {
             Launch::Lynx(start) => &**start,
             Launch::NeoGeo(start) => &**start,
             Launch::Nes(start) => &**start,
+            Launch::Ngp(start) => &**start,
             Launch::Odyssey(start) => &**start,
             Launch::Pce(start) => &**start,
             // An SG-1000 or SC-3000 starts the same way and has no row.
@@ -106,6 +107,9 @@ impl Staged {
             }
             let folder = folders.path(DataFolder::Bios, config);
             start.fit_movie(super::gba::stock_bios(config, &folder));
+        }
+        if let Launch::Ngp(start) = &mut self.launch {
+            start.fit_movie(&movie, config, folders)?;
         }
         if let Launch::Snes(start) = &mut self.launch {
             start.fit_movie(&movie, config, folders)?;

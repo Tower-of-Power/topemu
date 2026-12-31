@@ -260,7 +260,6 @@ impl NativeSession<MdCd> {
             field_info: None,
             digests: None,
             cheats: top_cheats::Patches::new(),
-            port_movie: None,
         }
     }
 

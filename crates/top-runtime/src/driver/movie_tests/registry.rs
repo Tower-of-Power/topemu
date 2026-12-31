@@ -161,6 +161,7 @@ fn each_family_opens_its_movie_from_files() {
     // Neither is it part of a cartridge.
     let copied = [&[0; 512][..], &snes].concat();
     let nes = nes::reader_rom();
+    let pocket = ngp::reader();
     let sms = sms::reader_rom(0);
     let boot = sms::reader_rom(1);
     shelf.file("bios/boot.bin", &boot);
@@ -221,6 +222,7 @@ fn each_family_opens_its_movie_from_files() {
             vec![&copied],
         ),
         ("nes", record(nes::console()), vec![&nes]),
+        ("ngp", record(ngp::console(&pocket)), vec![&pocket]),
     ];
     cases.extend(linked_cases([&game_boy, &other_boy], &lynx));
     // These have tests of their own, for their boot ROMs and discs.

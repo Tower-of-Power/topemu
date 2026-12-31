@@ -977,18 +977,6 @@ fn integrity_claims_refuse_what_the_adr_refuses_and_close_the_gates() {
         Err(EventError::Refused)
     );
     assert_eq!(s.request_close(), Err(EventError::Refused));
-    // A recording of another start is not replayed into a claim.
-    let mut foreign = boot_with(
-        Model::Ngpc,
-        bios(false),
-        game(),
-        ClockChoice::Fixed(LATER),
-        None,
-    );
-    retained(&mut foreign);
-    foreign.begin_movie().unwrap();
-    let movie = foreign.finish_movie().unwrap();
-    assert_eq!(movie.replay_due(&mut s, &mut 0), Err(EventError::Refused));
     gates_are_closed(&mut s);
     s.leave_integrity_claim();
     assert!(s.submit_input(Time::ngp(0), Input::Pad(1)).is_ok());
@@ -1031,8 +1019,6 @@ fn gates_are_closed(s: &mut NgpSession) {
     let mut slot = s.new_slot();
     s.save_slot(&mut slot).unwrap();
     assert_eq!(s.load_slot(&mut slot), Err(StateError::Refused));
-    assert_eq!(s.begin_movie(), Err(StateError::Refused));
-    assert_eq!(s.begin_port_movie(), Err(StateError::Refused));
     s.set_run_ahead(NonZeroU8::new(2));
     assert_eq!(s.options().value(NGP_RUN_AHEAD_KEY), Some("0"));
     let positional = save(s, StateContext::SameBinary);
@@ -1142,87 +1128,170 @@ fn a_file_of_an_earlier_launch_loads_and_keeps_its_own_clock() {
     );
 }
 
+/// The synthetic BIOS with a routine at `$FF0200` that programs `$42` at
+/// `$210010`, for a cartridge that jumps to it: the CPU never fetches from the
+/// chip it commands.
+fn flash_bios() -> Vec<u8> {
+    let mut code = Vec::new();
+    for (address, value) in [
+        (0x20_5555_u32, 0xaa),
+        (0x20_2aaa, 0x55),
+        (0x20_5555, 0xa0),
+        (0x21_0010, 0x42),
+    ] {
+        let [low, middle, high, _] = address.to_le_bytes();
+        code.extend([0xf2, low, middle, high, 0, value]);
+    }
+    code.extend([0x68, 0xfe]);
+    let mut bios = bios(false);
+    bios[0x200..0x200 + code.len()].copy_from_slice(&code);
+    bios
+}
+
 #[test]
-fn a_recording_replays_to_the_same_machine_and_a_load_ends_it() {
-    let mut a = session();
-    retained(&mut a);
-    a.begin_movie().unwrap();
-    pad(&mut a, 1 << 8);
-    retained(&mut a);
-    pad(&mut a, 0);
-    retained(&mut a);
-    let movie = a.finish_movie().unwrap();
-    assert_eq!(movie.entries.len(), 2);
-    assert_eq!(movie.entries[0].cut, Time::ngp(FIELD));
-    assert_eq!(movie.entries[1].cut, Time::ngp(2 * FIELD));
-
-    let mut b = session();
-    movie.restore_start(&mut b).unwrap();
-    let mut cursor = 0;
-    for _ in 0..2 {
-        movie.replay_due(&mut b, &mut cursor).unwrap();
-        retained(&mut b);
+fn a_console_starts_again_from_what_it_started_with() {
+    // The first launch leaves a console profile and a cartridge save.
+    let game = || cartridge(cart(b"TOPEMU SAVED", &[0x1b, 0x00, 0x02, 0xff]));
+    let (mut store, loaded) = empty_store(&game());
+    let boot = |now, wall, loaded: Option<&Loaded>| {
+        boot_with(
+            Model::Ngpc,
+            flash_bios(),
+            game(),
+            host_at(now, wall),
+            loaded,
+        )
+    };
+    let mut first = boot(NOW, WALL, Some(&loaded));
+    // A new cartridge is pristine, with or without a store.
+    for session in [&first, &boot(NOW, WALL, None)] {
+        let cold = session.cold().unwrap();
+        assert_eq!((&cold.start.profile, &cold.flash), (&None, &None));
+        assert_eq!(session.fitted(), Some((Evidence::Auto, Timing::IMMEDIATE)));
     }
-    assert_eq!(cursor, 2);
-    assert_eq!(a.state_hash().unwrap(), b.state_hash().unwrap());
+    retained(&mut first);
+    let saves = first.saves_mut().unwrap();
+    assert_eq!(saves.writer().pump(&mut store), Ok(Pumped::Committed));
+    let key = cartridge_key(Some(&game())).unwrap();
+    let loaded = store.load(Model::Ngpc as u8, key).unwrap();
 
-    // Its checkpoint holds the clock, so it replays the same in a launch with
-    // another one.
-    let mut other = boot_with(
+    // The second one starts from both, a day later.
+    let mut second = boot(NOW + 86_400, LATER, Some(&loaded));
+    let cold = second.cold().unwrap().clone();
+    assert!(cold.start.profile.is_some());
+    assert_eq!(cold.clock.away(CLOCK_ROLE), Some(86_400));
+    let patch = cold.flash.clone().expect("the cartridge has a save");
+    // The one byte that the game wrote is in it, as the difference to $FF, and
+    // no text of the game.
+    assert!(patch.contains(&(0x42 ^ 0xff)));
+    assert!(!patch.windows(6).any(|bytes| bytes == b"TOPEMU"));
+
+    let again = |cold: &NgpCold, image| {
+        NgpSession::replay(
+            Model::Ngpc,
+            Some(flash_bios().into()),
+            image,
+            cold.clone(),
+            NonZeroU64::MIN,
+        )
+    };
+    let mut replay = again(&cold, Some(game())).unwrap();
+    assert_eq!(replay.cold(), Some(&cold));
+    assert!(replay.saves_mut().is_none(), "it has no store");
+    assert_eq!(replay.clock_reading(), second.clock_reading());
+    // Past the press of Power that every launch queues.
+    for _ in 0..130 {
+        assert_eq!(second.state_hash().unwrap(), replay.state_hash().unwrap());
+        retained(&mut second);
+        retained(&mut replay);
+    }
+    // Without the save it is another machine.
+    let bare = NgpCold {
+        flash: None,
+        ..cold.clone()
+    };
+    let bare = again(&bare, Some(game())).unwrap();
+    let fresh = again(&cold, Some(game())).unwrap();
+    assert_ne!(bare.state_hash().unwrap(), fresh.state_hash().unwrap());
+
+    // The save belongs to its cartridge.
+    let other = cartridge(cart(b"TOPEMU GAME2", &writes(0, 1)));
+    for image in [Some(other), None] {
+        assert_eq!(
+            again(&cold, image).err(),
+            Some(NgpBootError::Boot(BootError::Flash))
+        );
+    }
+    // A machine that was booted elsewhere has no such record.
+    let system = System::ngp_boot(
         Model::Ngpc,
-        bios(false),
-        game(),
-        ClockChoice::Fixed(LATER),
-        None,
-    );
-    movie.restore_start(&mut other).unwrap();
-    let mut cursor = 0;
-    for _ in 0..2 {
-        movie.replay_due(&mut other, &mut cursor).unwrap();
-        retained(&mut other);
+        flash_bios().into(),
+        Some(game()),
+        &Start::FIXED,
+        NonZeroU64::MIN,
+    )
+    .unwrap();
+    let wrapped = NgpSession::from_system(system);
+    assert!(wrapped.cold().is_none() && wrapped.fitted().is_none());
+}
+
+#[test]
+fn only_a_movie_feeds_a_session_under_verify() {
+    let here = DevicePath::CONSOLE;
+    let event = |kind| HostEvent { at: None, kind };
+    let kinds = [
+        HostEventKind::Pad {
+            port: 0,
+            buttons: 1 << 8,
+        },
+        HostEventKind::Clock {
+            path: here,
+            act: ClockAct::Advance(60),
+        },
+        HostEventKind::Option {
+            key: NGP_POWER_KEY.into(),
+            value: "press".into(),
+        },
+        HostEventKind::Reset(ResetKind::Soft),
+    ];
+    let mut live = session();
+    let mut s = session();
+    s.identity.firmware = NgpFirmwareClass::Stock;
+    let hold = s.enter_verify().unwrap();
+    assert!(s.holds_verify());
+    assert_eq!(s.enter_verify().unwrap_err(), DebugError::Refused);
+    let before = s.state_hash().unwrap();
+    for kind in &kinds {
+        assert_eq!(
+            s.push_event(event(kind.clone())),
+            Err(EventError::Refused),
+            "{kind:?}"
+        );
     }
-    assert_eq!(a.state_hash().unwrap(), other.state_hash().unwrap());
-
-    // A load ends a recording in progress.
-    let mut c = session();
-    retained(&mut c);
-    c.begin_movie().unwrap();
-    let positional = save(&mut c, StateContext::SameBinary);
-    c.load_state(StateContext::SameBinary, StateSource::Bytes(&positional))
-        .unwrap();
-    assert!(c.finish_movie().is_none());
-
-    // The port movie starts at a field cut and replays the one pad.
-    let mut d = session();
-    retained(&mut d);
-    let at = d.cut();
-    assert!(d.begin_port_movie().is_ok());
-    let port = d.finish_port_movie().unwrap();
-    assert!(port.events.is_empty());
-    port.restore_start(&mut session()).unwrap();
+    assert_eq!(s.press_power(), Err(EventError::Refused));
+    assert_eq!(s.state_hash().unwrap(), before);
+    // The same events, live and fed, give the same machine.
+    for kind in kinds {
+        live.push_event(event(kind.clone())).unwrap();
+        s.feed_verified(&hold, event(kind)).unwrap();
+        retained(&mut live);
+        retained(&mut s);
+        assert_eq!(s.state_hash().unwrap(), live.state_hash().unwrap());
+    }
+    // The console has one pad, and it is built in.
+    let plug = |device| HostEventKind::PortDevice { port: 0, device };
+    assert_eq!(s.feed_verified(&hold, event(plug(JOYPAD))), Ok(()));
     assert_eq!(
-        d.replay_port_change(PortChange {
-            at,
-            port: 0,
-            device: JOYPAD
-        }),
-        Ok(())
+        s.feed_verified(&hold, event(plug(9))),
+        Err(EventError::Unsupported)
     );
+
+    s.leave_verify(hold);
+    assert!(!s.holds_verify());
+    s.press_power().unwrap();
     assert_eq!(
-        d.replay_port_change(PortChange {
-            at,
-            port: 0,
-            device: 9
-        }),
-        Err(ControlError::Unsupported)
-    );
-    assert_eq!(
-        d.replay_port_change(PortChange {
-            at: Time::ngp(at.edge + 1),
-            port: 0,
-            device: JOYPAD
-        }),
-        Err(ControlError::Invalid)
+        s.enter_verify().unwrap_err(),
+        DebugError::IntegrityRequiresColdBoot
     );
 }
 
@@ -1472,12 +1541,8 @@ fn a_launch_holds_power_once_long_enough_for_a_stock_bios() {
 fn a_soft_reset_switches_a_stock_bios_on_again() {
     let mut s = session();
     power_fields(&mut s, 130);
-    s.begin_movie().unwrap();
     s.reset(ResetKind::Soft).unwrap();
     assert_eq!(power_fields(&mut s, 200), (90..120).collect::<Vec<_>>());
-    // The recording holds the reset and both edges of the press.
-    let movie = s.finish_movie().unwrap();
-    assert_eq!(movie.entries.len(), 3);
 }
 
 #[test]
@@ -1746,7 +1811,7 @@ fn gate_p_conformance_ngp() {
 }
 
 #[test]
-fn a_clock_event_is_admitted_recorded_and_replayed() {
+fn a_clock_event_is_admitted_at_the_cut() {
     let event = |at, path, act| HostEvent {
         at,
         kind: HostEventKind::Clock { path, act },
@@ -1754,7 +1819,6 @@ fn a_clock_event_is_admitted_recorded_and_replayed() {
     let here = DevicePath::CONSOLE;
     let mut a = session();
     retained(&mut a);
-    a.begin_movie().unwrap();
     retained(&mut a);
     a.push_event(event(None, here, ClockAct::Set(LATER)))
         .unwrap();
@@ -1774,19 +1838,6 @@ fn a_clock_event_is_admitted_recorded_and_replayed() {
             Err(error)
         );
     }
-    retained(&mut a);
-    let movie = a.finish_movie().unwrap();
-    assert_eq!(movie.entries.len(), 2);
-
-    let mut b = session();
-    movie.restore_start(&mut b).unwrap();
-    let mut cursor = 0;
-    for _ in 0..2 {
-        movie.replay_due(&mut b, &mut cursor).unwrap();
-        retained(&mut b);
-    }
-    assert_eq!(cursor, 2);
-    assert_eq!(a.state_hash().unwrap(), b.state_hash().unwrap());
 
     let mut changed = session();
     changed

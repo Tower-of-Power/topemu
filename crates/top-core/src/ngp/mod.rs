@@ -540,7 +540,7 @@ use crate::{
     profile::{Hooks, Stage},
     run::Reason,
 };
-use alloc::boxed::Box;
+use alloc::{boxed::Box, vec::Vec};
 use audio::Audio;
 pub use board::Board;
 use board::{MainPort, Memory};
@@ -898,6 +898,37 @@ impl Cartridge {
         }
         let identity = flash_identity(&profile, &self.image, images.finalize().into());
         Ok((profile, identity))
+    }
+
+    /// The body of `save` without a byte of the game: every record XORed with
+    /// the image of the cartridge. It is what a movie carries.
+    ///
+    /// # Errors
+    /// The image fits no flash profile, or the save is of another cartridge.
+    pub fn save_patch(&self, save: &FlashSave) -> Result<Vec<u8>, BootError> {
+        let (profile, identity) = self.save_identity()?;
+        if save.identity != identity {
+            return Err(BootError::Flash);
+        }
+        Ok(self.xor_image(&profile, save.clone())?.to_body())
+    }
+
+    /// The save that [`Self::save_patch`] encoded for this cartridge.
+    ///
+    /// # Errors
+    /// The image fits no flash profile, or the patch is damaged or of another
+    /// cartridge.
+    pub fn save_from_patch(&self, patch: &[u8]) -> Result<FlashSave, BootError> {
+        let (profile, identity) = self.save_identity()?;
+        let save =
+            FlashSave::from_body(patch, &identity, &profile).map_err(|_| BootError::Flash)?;
+        self.xor_image(&profile, save)
+    }
+
+    fn xor_image(&self, profile: &Profile, save: FlashSave) -> Result<FlashSave, BootError> {
+        let base = normalize(profile, &self.image);
+        save.xor_base(profile, [base[0].as_deref(), base[1].as_deref()])
+            .ok_or(BootError::Flash)
     }
 }
 
@@ -1374,9 +1405,18 @@ pub trait NgpExt: Sized {
     #[must_use]
     fn ngp_bios_sha1(&self) -> [u8; 20];
 
+    /// SHA-256 of the firmware image the machine runs.
+    #[must_use]
+    fn ngp_bios_sha256(&self) -> [u8; 32];
+
     /// A cartridge is fitted.
     #[must_use]
     fn ngp_has_cartridge(&self) -> bool;
+
+    /// What binds a durable save to the fitted cartridge. Its `base` and
+    /// `base_len` are the SHA-256 and the length of the image as it was loaded.
+    #[must_use]
+    fn ngp_save_identity(&self) -> Option<SaveIdentity>;
 
     /// A cartridge is fitted whose resolved profile holds a chip that cannot
     /// be written: bounded read-only access with a reason (ADR-0019 content
@@ -1607,8 +1647,17 @@ impl NgpExt for System<Ngp> {
         sha1::Sha1::digest(&self.machine().config.bios).into()
     }
 
+    fn ngp_bios_sha256(&self) -> [u8; 32] {
+        Sha256::digest(&self.machine().config.bios).into()
+    }
+
     fn ngp_has_cartridge(&self) -> bool {
         !cart_absent(&self.machine().config)
+    }
+
+    fn ngp_save_identity(&self) -> Option<SaveIdentity> {
+        self.ngp_has_cartridge()
+            .then(|| self.machine().config.flash)
     }
 
     fn ngp_flash_read_only(&self) -> bool {

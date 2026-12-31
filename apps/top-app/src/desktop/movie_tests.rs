@@ -38,6 +38,11 @@ fn open(app: &mut Desktop, dir: &Path, family: Family) {
         // The code of both runs on the boot ROMs of a fixture.
         Family::S32x => ("a.32x".into(), mars_fixture::cartridge()),
         Family::NeoGeo => ("a.neo".into(), neogeo_fixture::cartridge()),
+        Family::NeoGeoPocket | Family::NeoGeoPocketColor => {
+            let (name, mut bytes) = healthy_cartridge(family).unwrap();
+            bytes[0x40..0x42].copy_from_slice(&[0x68, 0xfe]); // JR to itself
+            (name, bytes)
+        }
         _ => healthy_cartridge(family).unwrap(),
     };
     app.open(&write(dir, &name, &bytes)).unwrap();
@@ -130,6 +135,8 @@ fn a_game_records_from_power_on_or_from_here_and_plays_the_file() {
         Family::SuperGrafx,
         Family::Snes,
         Family::NeoGeo,
+        Family::NeoGeoPocket,
+        Family::NeoGeoPocketColor,
     ] {
         let scratch = Scratch::new("movie-families");
         let config = scratch.0.join("config");
@@ -141,6 +148,9 @@ fn a_game_records_from_power_on_or_from_here_and_plays_the_file() {
             neogeo_fixture::install(&config);
         }
         let mut app = desktop(&config);
+        // The Neo Geo Pocket needs no BIOS file with the built-in one.
+        let options = &mut app.config.settings.options;
+        options.insert("ngp.hle_bios".into(), "on".into());
         open(&mut app, &scratch.0, family);
         let running = game(&mut app);
         assert!(movies::can_record(running), "{family:?}");

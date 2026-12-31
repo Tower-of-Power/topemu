@@ -16,7 +16,7 @@ impl top_host_api::EffectSink for Discard {
 }
 
 #[test]
-fn fast_cartridge_rom_binds_states_and_refuses_cooperative_movies() {
+fn fast_cartridge_rom_binds_states() {
     use top_host_api::{EnhancementClass, StateContext, StateError, StateSource};
     use top_session::X32_FAST_CARTRIDGE_ROM_KEY as KEY;
 
@@ -59,8 +59,6 @@ fn fast_cartridge_rom_binds_states_and_refuses_cooperative_movies() {
         } else {
             (&mut normal, &mut enhanced)
         };
-        assert_eq!(from.begin_port_movie(), Err(StateError::Refused));
-        assert!(from.finish_port_movie().is_none());
         let mut image = Saved::default();
         from.save_state(StateContext::File, &mut image).unwrap();
         let before = to.state_hash().unwrap();
@@ -1237,7 +1235,9 @@ fn strict_video_refuses_explicit_cooperative_cartridge_selection() {
 }
 
 #[test]
-fn serial_cartridge_replays_a_port_movie_at_the_recorded_cut() {
+fn serial_cartridge_repeats_a_port_change_from_a_file() {
+    use top_host_api::{StateContext, StateSource};
+
     let cart = fixture::cartridge();
     let mut record = open::<true>(&cart);
     let mut replay = open::<true>(&cart);
@@ -1245,18 +1245,21 @@ fn serial_cartridge_replays_a_port_movie_at_the_recorded_cut() {
         .ports()
         .set_device(1, top_session::MD_SEGA_MOUSE)
         .unwrap();
-    record.begin_port_movie().unwrap();
+    let mut start = Saved::default();
+    record.save_state(StateContext::File, &mut start).unwrap();
     assert_eq!(run_field(&mut record), RunOutcome::FrameDone);
     record
         .ports()
         .set_device(0, top_session::MD_SEGA_MOUSE)
         .unwrap();
-    let movie = record.finish_port_movie().unwrap();
-    assert_eq!(movie.events.len(), 1);
-    assert_eq!(movie.events[0].at, record.cut());
-    movie.restore_start(&mut replay).unwrap();
+    replay
+        .load_state(StateContext::File, StateSource::Bytes(&start.0))
+        .unwrap();
     assert_eq!(run_field(&mut replay), RunOutcome::FrameDone);
-    replay.replay_port_change(movie.events[0]).unwrap();
+    replay
+        .ports()
+        .set_device(0, top_session::MD_SEGA_MOUSE)
+        .unwrap();
     assert_eq!(record.state_hash().unwrap(), replay.state_hash().unwrap());
     assert_eq!(run_field(&mut record), RunOutcome::FrameDone);
     assert_eq!(run_field(&mut replay), RunOutcome::FrameDone);
@@ -1308,12 +1311,6 @@ fn cartridge_profiles_reject_each_others_states_before_mutation() {
     assert_eq!(
         top_host_api::Probe::pause(&mut cooperative),
         Err(top_host_api::DebugError::Refused)
-    );
-    serial.begin_port_movie().unwrap();
-    let movie = serial.finish_port_movie().unwrap();
-    assert_eq!(
-        movie.restore_start(&mut cooperative),
-        Err(top_host_api::StateError::Refused)
     );
     assert_eq!(
         cooperative.save_state(StateContext::Netplay, &mut Saved::default()),

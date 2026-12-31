@@ -452,6 +452,23 @@ impl Inputs {
         out[8..].copy_from_slice(&self.off_seconds.to_be_bytes());
         out
     }
+    /// Decode one encoding. A boot checks the values.
+    #[must_use]
+    pub fn from_bytes(bytes: &[u8; 16]) -> Option<Self> {
+        let policy = match bytes[0] {
+            0 => Policy::Host,
+            1 => Policy::Fixed,
+            _ => return None,
+        };
+        let (mut seed, mut off_seconds) = ([0; 7], [0; 8]);
+        seed.copy_from_slice(&bytes[1..8]);
+        off_seconds.copy_from_slice(&bytes[8..]);
+        Some(Self {
+            policy,
+            seed,
+            off_seconds: u64::from_be_bytes(off_seconds),
+        })
+    }
 }
 
 /// Why [`start`] refused its inputs.
@@ -967,6 +984,12 @@ mod tests {
             Inputs::fixed(seed).to_bytes(),
             Inputs::host(seed, 1).to_bytes()
         );
+        for inputs in [Inputs::fixed(seed), Inputs::host(seed, 0x0102_0304_0506)] {
+            assert_eq!(Inputs::from_bytes(&inputs.to_bytes()), Some(inputs));
+        }
+        let mut unknown = Inputs::fixed(seed).to_bytes();
+        unknown[0] = 2;
+        assert_eq!(Inputs::from_bytes(&unknown), None);
     }
 
     #[test]

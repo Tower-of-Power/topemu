@@ -2905,9 +2905,10 @@ impl Staged {
     }
 
     /// This start asked for a virgin Pocket console profile, which a boot
-    /// consumes: the one-shot setting must be cleared once it did.
+    /// consumes: the one-shot setting must be cleared once it did. The console
+    /// of a movie starts from the profile of the movie and leaves the choice.
     pub(crate) fn pocket_factory(&self) -> bool {
-        matches!(&self.launch, Launch::Ngp(ngp) if ngp.factory())
+        self.movie().is_none() && matches!(&self.launch, Launch::Ngp(ngp) if ngp.factory())
     }
 
     pub(crate) fn tdo_titles(&self) -> Option<&[String]> {

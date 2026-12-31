@@ -25,11 +25,14 @@
 //! 4. **Close.** Quitting presses Power for the guest, runs fields (without
 //!    pictures or sound) until the console is off or the budget is spent, and
 //!    waits for the worker. It never discards confirmed images.
+//! 5. **Movie.** A console of a movie has no store, and one that switches off
+//!    does not end the game: the movie goes on to its last field.
 //!
 //! # Known unknowns
 //!
 //! None of its own. U-1332 (shutdown) and U-1352 (flash geometry) bound what
 //! the guest and the store can do.
+use crate::launch::ngp as replay;
 use crate::ngp_store::{NgpLoadError, NgpStore, NgpWorker};
 use crate::session::{RuntimeRewind, RuntimeSession};
 use std::{
@@ -53,8 +56,9 @@ use top_host_api::{
     clock::{CivilTime, ClockChoice, ClockReading},
 };
 use top_session::{
-    GuardError, IntegrityClaim, NgpBoot, NgpBootError, NgpEnd, NgpOpenError, NgpSession,
+    GuardError, IntegrityClaim, NgpBoot, NgpBootError, NgpEnd, NgpOpenError, NgpSession, VerifyGate,
 };
+use top_workbench::{Console, ReplayLaw};
 
 /// How a Pocket game ended on its own.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -238,6 +242,14 @@ impl NgpDesktop {
         self.session.set_lcd(grid, ghosting);
     }
 
+    /// Wrap the console of a movie (behaviour 5).
+    pub(crate) fn of_movie(session: NgpSession) -> Self {
+        Self {
+            reported: true,
+            ..Self::new(session, None)
+        }
+    }
+
     fn now_seconds() -> u64 {
         SystemTime::now()
             .duration_since(UNIX_EPOCH)
@@ -389,7 +401,7 @@ fn load_error(error: NgpLoadError) -> io::Error {
     }
 }
 
-fn boot_error(error: NgpBootError) -> io::Error {
+pub(crate) fn boot_error(error: NgpBootError) -> io::Error {
     let text = match error {
         NgpBootError::Open(NgpOpenError::Model) => {
             "The saved console profile belongs to the other model. Restore the factory profile in the game's settings."
@@ -416,6 +428,26 @@ impl RuntimeSession for NgpDesktop {
 
     fn core(&mut self) -> &mut dyn CoreSession {
         &mut self.session
+    }
+
+    fn state_hash(&mut self) -> Result<u64, StateError> {
+        self.session.state_hash()
+    }
+
+    fn replay_law(&mut self) -> Option<ReplayLaw> {
+        Some(replay::replay_law(&self.session))
+    }
+
+    fn manifest_consoles(&mut self) -> Option<Vec<Console>> {
+        replay::console(&self.session).map(|console| vec![console])
+    }
+
+    fn verify_gate(&mut self) -> Option<&mut dyn VerifyGate> {
+        Some(&mut self.session)
+    }
+
+    fn holds_store(&self) -> bool {
+        self.worker.is_some()
     }
 
     fn achievement_memory(&self) -> Option<&dyn top_host_api::AchievementMemory> {

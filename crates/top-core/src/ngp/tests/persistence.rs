@@ -118,6 +118,45 @@ fn a_save_boots_back_to_the_same_array_and_names_itself_in_the_flash_record() {
 }
 
 #[test]
+fn a_save_patch_holds_no_byte_of_the_game_and_gives_the_save_back() {
+    let save = programmed(Model::Ngpc).ngp_flash_save().unwrap();
+    let patch = cartridge(image()).save_patch(&save).unwrap();
+    assert_ne!(patch, save.to_body());
+    // Three bytes differ from the image, which is $FF there: the rest is zero.
+    let (profile, identity) = identity_of(image());
+    let bare = FlashSave::from_body(&patch, &identity, &profile).unwrap();
+    let left: Vec<u8> = bare
+        .records
+        .iter()
+        .flat_map(|record| record.data.iter().copied())
+        .filter(|&byte| byte != 0)
+        .collect();
+    assert_eq!(left, [0x12 ^ 0xff, 0x34 ^ 0xff, 0xff]);
+    assert_eq!(cartridge(image()).save_from_patch(&patch).unwrap(), save);
+
+    let mut other = image();
+    other[0x1000] = 7;
+    let other = cartridge(other);
+    assert_eq!(other.save_patch(&save).err(), Some(BootError::Flash));
+    assert_eq!(other.save_from_patch(&patch).err(), Some(BootError::Flash));
+    let cut = cartridge(image()).save_from_patch(&patch[..patch.len() - 1]);
+    assert_eq!(cut.err(), Some(BootError::Flash));
+}
+
+#[test]
+fn the_machine_names_its_firmware_and_its_cartridge() {
+    let s = boot(Model::Ngpc, Some(image()), None).unwrap();
+    let digest = |bytes: &[u8]| -> [u8; 32] { Sha256::digest(bytes).into() };
+    assert_eq!(s.ngp_bios_sha256(), digest(&vec![0xff; BIOS_LEN]));
+    let identity = s.ngp_save_identity().unwrap();
+    assert_eq!(identity, identity_of(image()).1);
+    assert_eq!(identity.base, digest(&image()));
+    assert_eq!(identity.base_len, image().len() as u64);
+    let empty = boot(Model::Ngpc, None, None).unwrap();
+    assert_eq!(empty.ngp_save_identity(), None);
+}
+
+#[test]
 fn a_save_of_another_cartridge_or_without_one_is_refused() {
     let save = programmed(Model::Ngpc).ngp_flash_save().unwrap();
     let mut other = image();
