@@ -111,9 +111,9 @@ fn sha256(bytes: &[u8]) -> String {
 }
 
 /// These need a retail image that no test may hold: the BIOS of a 7800 and of a
-/// Sega PAC, and the ROMs of a Channel F and of a Pippin. Their files have no
-/// test here.
-const RETAIL_FIRMWARE: [&str; 4] = ["a7800", "channelf", "mld", "pippin"];
+/// Sega PAC, the ROMs of a Channel F and of a Pippin, and the wave ROM of a
+/// Jaguar. Their files have no test here.
+const RETAIL_FIRMWARE: [&str; 5] = ["a7800", "channelf", "jag", "mld", "pippin"];
 
 /// The core of a machine, its movie and the files of its media.
 type Case<'a> = (&'static str, BenchMovie, Vec<&'a [u8]>);
@@ -335,6 +335,26 @@ fn a_wrong_file_is_named_with_both_digests() {
     for part in [&sha256(&rom), &sha256(&other), path.to_str().unwrap()] {
         assert!(text.contains(part), "{part} is not in: {text}");
     }
+}
+
+/// The console of the movie runs a boot ROM and a wave ROM of this project, so
+/// no folder has them, and the second is not a wave ROM of a real console.
+#[test]
+fn the_firmware_of_a_jaguar_is_named_when_a_file_is_missing() {
+    jag::on_a_large_stack(|| {
+        let shelf = Shelf::new();
+        let movie = record(jag::console());
+        let game = shelf.file("game.j64", &jag::image());
+        let Manifest::Bound { seats, .. } = &movie.manifest else {
+            panic!("a recorded movie has a bound manifest");
+        };
+        let text = shelf.refusal(&movie, std::slice::from_ref(&game));
+        for medium in &seats[0].consoles[0].firmware {
+            assert!(text.contains(&hex(&medium.digest)), "{text}");
+        }
+        let text = shelf.refusal(&movie, &[]);
+        assert!(text.contains(&sha256(&jag::image())), "{text}");
+    });
 }
 
 #[test]

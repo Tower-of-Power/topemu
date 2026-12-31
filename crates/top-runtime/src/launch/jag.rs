@@ -1,20 +1,24 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Direct Jaguar launch and generation-checked durable stores.
 
+/// Movies of a Jaguar with a cartridge.
+pub mod replay;
+
 use std::{io, num::NonZeroU64, path::PathBuf, sync::Arc};
 /// A disc of the set [`JagLaunch::spawn_with_discs`] takes.
 pub use top_core::CdMedia;
-use top_core::jag::SaveKind;
 pub use top_core::jag::{
     Board, BootError, Cartridge, CartridgeBoard, CartridgeFormat, CdSpeed, ClockScale, Console,
     Executable, ExecutableFormat, ExecutionProfile, Expansion, Firmware, JagOptions, JagStandard,
     MAX_EXECUTABLE_LEN, MemoryTrack, OPEN_BOOT_SHA1, Profile, Role, Sideload, SideloadError,
 };
+use top_core::jag::{Controller, SaveKind};
 use top_host_api::{CoreSession, JagLoadView, PortSet, Probe as _, StateError, Time};
 use top_session::{
     GuardError, PauseHandle, WriteAck, guarded_load,
     jag::{JagCheckpoint, JagSession},
 };
+use top_workbench::ReplayLaw;
 
 use crate::{
     CdTrayStatus, Clock, FrameReceiver, Runtime, RuntimeOptions, RuntimeSession,
@@ -68,7 +72,28 @@ impl JagLaunch {
         Runtime::spawn_with(clock, None, options, move |_| self.open_with_discs(discs))
     }
 
-    pub(crate) fn open_with_discs(self, discs: Arc<[CdMedia]>) -> io::Result<JagRuntime> {
+    /// A console with a cartridge and a pad in each port, for a host without
+    /// settings of its own. It has no save files.
+    #[must_use]
+    pub fn bare(firmware: Firmware, cartridge: Cartridge) -> Self {
+        Self {
+            firmware,
+            machine_options: JagOptions::default(),
+            cartridge: Some(cartridge),
+            sideload: None,
+            save_paths: Default::default(),
+            label: "Atari Jaguar".into(),
+            device_labels: Default::default(),
+            ports: [Controller::Pad as u32; 2],
+            run_ahead: 0,
+            object_resolution: top_session::jag::ObjectResolution::Native,
+        }
+    }
+
+    /// Build the machine and plug its devices in. A live launch, a restart and
+    /// the launch from a movie all start here, so that the devices are the same
+    /// queued inputs in each. The saves come later.
+    fn power_on(self, discs: Arc<[CdMedia]>) -> io::Result<JagSession> {
         let mut session = match self.sideload {
             // An upload has its own constructor and never mounts discs.
             Some(sideload) => JagSession::boot_sideload(
@@ -101,8 +126,22 @@ impl JagLaunch {
         session
             .set_object_resolution(self.object_resolution)
             .map_err(|error| io::Error::other(format!("Jaguar object resolution: {error:?}")))?;
+        Ok(session)
+    }
+
+    /// A console whose saves stay in the machine.
+    pub(crate) fn without_saves(self) -> io::Result<JagRuntime> {
+        let ports = self.ports;
+        let session = self.power_on(Arc::from([]))?;
+        Ok(JagRuntime::new(session, ports, Vec::new()))
+    }
+
+    pub(crate) fn open_with_discs(mut self, discs: Arc<[CdMedia]>) -> io::Result<JagRuntime> {
+        let save_paths = std::mem::take(&mut self.save_paths);
+        let ports = self.ports;
+        let mut session = self.power_on(discs)?;
         let mut stores = Vec::new();
-        for (kind, path) in SaveKind::ALL.into_iter().zip(self.save_paths) {
+        for (kind, path) in SaveKind::ALL.into_iter().zip(save_paths) {
             if let Some(len) = session.save_len(kind) {
                 let (worker, initial) = SaveWorker::start_jag(path, len)?;
                 if let Some(bytes) = initial {
@@ -118,12 +157,7 @@ impl JagLaunch {
                 });
             }
         }
-        Ok(JagRuntime {
-            session,
-            stores,
-            undo: None,
-            bus: BusCount::default(),
-        })
+        Ok(JagRuntime::new(session, ports, stores))
     }
 }
 
@@ -246,11 +280,27 @@ impl BusCount {
     }
 }
 
-pub(crate) struct JagRuntime {
+/// A Jaguar with the save files it writes to.
+pub struct JagRuntime {
     session: JagSession,
+    /// The devices at power-on, for the manifest of a movie.
+    ports: [u32; 2],
+    /// Empty for the machine of a movie, whose saves stay in it.
     stores: Vec<Store>,
     undo: Option<JagCheckpoint>,
     bus: BusCount,
+}
+
+impl JagRuntime {
+    fn new(session: JagSession, ports: [u32; 2], stores: Vec<Store>) -> Self {
+        Self {
+            session,
+            ports,
+            stores,
+            undo: None,
+            bus: BusCount::default(),
+        }
+    }
 }
 
 #[cfg(test)]
@@ -265,6 +315,26 @@ impl JagRuntime {
 impl RuntimeSession for JagRuntime {
     fn core(&mut self) -> &mut dyn CoreSession {
         &mut self.session
+    }
+
+    fn state_hash(&mut self) -> Result<u64, StateError> {
+        self.session.state_hash()
+    }
+
+    fn replay_law(&mut self) -> Option<ReplayLaw> {
+        Some(replay::replay_law(&self.session))
+    }
+
+    fn manifest_consoles(&mut self) -> Option<Vec<top_workbench::Console>> {
+        replay::console(&self.session, self.ports).map(|console| vec![console])
+    }
+
+    fn unrecordable_part(&self) -> Option<&'static str> {
+        self.session.unrecordable_part()
+    }
+
+    fn holds_store(&self) -> bool {
+        !self.stores.is_empty()
     }
 
     fn performance_root(&self) -> crate::performance::Stage {
@@ -523,7 +593,7 @@ mod tests {
     }
 
     #[test]
-    fn gamedrive_gdbios_reads_card_text_and_exports_a_copy_across_movies_and_states() {
+    fn gamedrive_gdbios_reads_card_text_and_exports_a_copy_across_states() {
         // The unoptimized launch and restore frames exceed the test thread's
         // 2 MiB stack. Use the same stack size as Runtime::spawn_with.
         std::thread::Builder::new()
@@ -591,14 +661,12 @@ mod tests {
                     live.session.jag_skunkboard_line("no"),
                     Err(DebugError::Unavailable)
                 );
-                live.session.begin_movie().unwrap();
             } else {
                 assert!(live.session.jag_skunkboard_line("no").is_err());
-                assert_eq!(live.session.begin_movie(), Err(StateError::Refused));
             }
             run_field(&mut live);
-            let movie = live.session.finish_movie().map(|m| m.encode().unwrap());
-            assert_eq!(movie.is_some(), exact);
+            assert_eq!(live.unrecordable_part(), Some("Jaguar GameDrive"));
+            assert!(live.manifest_consoles().is_none());
             let mut state = Snapshot::default();
             live.session
                 .save_state(StateContext::File, &mut state)
@@ -630,9 +698,6 @@ mod tests {
             exported(&live);
             check_text_and_close(live);
             let mut other = open(b"NO\n\0");
-            if let Some(bytes) = &movie {
-                assert!(other.session.decode_movie(bytes).is_err());
-            }
             assert!(
                 other
                     .session
@@ -646,16 +711,7 @@ mod tests {
                 .load_state(StateContext::File, StateSource::Bytes(&state.0))
                 .unwrap();
             exported(&replay);
-            if let Some(bytes) = movie {
-                let decoded = replay.session.decode_movie(&bytes).unwrap();
-                replay.session.play_movie(Arc::new(decoded)).unwrap();
-                run_field(&mut replay);
-                assert!(replay.session.movie_finished());
-                exported(&replay);
-                check_text_and_close(replay);
-            } else {
-                replay.close_stores();
-            }
+            replay.close_stores();
         }
     }
 
@@ -791,20 +847,26 @@ mod tests {
     }
 
     #[test]
-    fn replay_cannot_create_or_replace_the_memory_track_save() {
+    fn a_private_timeline_cannot_create_or_replace_the_memory_track_save() {
         let scratch = tempfile::tempdir().unwrap();
         let launch = launch_track(scratch.path(), 0x5a);
         let path = launch.save_paths[2].clone();
         let mut live = launch.clone().open_with_discs(Arc::from([])).unwrap();
-        live.session.begin_movie().unwrap();
         run_field(&mut live);
-        let movie = Arc::new(live.session.finish_movie().unwrap());
 
+        // A state of a peer never owns the saves of the machine that loads it.
         let mut replay = launch.open_with_discs(Arc::from([])).unwrap();
-        replay.session.play_movie(movie).unwrap();
+        let mut before = Snapshot::default();
+        replay
+            .session
+            .save_state(StateContext::Netplay, &mut before)
+            .unwrap();
+        replay
+            .session
+            .load_state(StateContext::Netplay, StateSource::Bytes(&before.0))
+            .unwrap();
         let mut before_write = replay.session.checkpoint().unwrap();
         run_field(&mut replay);
-        assert!(replay.session.movie_finished());
         replay.finish_console().unwrap();
         assert!(!path.exists());
 
@@ -816,7 +878,6 @@ mod tests {
             .restore_checkpoint(&mut before_write)
             .unwrap();
         run_field(&mut replay);
-        replay.session.stop_movie();
         replay.finish_console().unwrap();
         assert_eq!(fs::read(path).unwrap(), confirmed);
 
