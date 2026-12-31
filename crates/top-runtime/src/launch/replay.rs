@@ -77,6 +77,7 @@ const FAMILIES: &[Family] = &[
     Family::new("gb-link", gb_pair),
     Family::new("gb-dmg07", gb_quad),
     Family::new("gba", gba).with_cards(),
+    Family::new("gba-link", gba_link),
     Family::new("lynx", lynx),
     Family::new("lynx-link", lynx_link),
     Family::new("mcd", mega_cd),
@@ -210,13 +211,7 @@ fn gba(files: &Files<'_>) -> Opened {
     } else {
         replay::CARTRIDGE
     };
-    let stock = files.console(0).is_some_and(replay::needs_bios);
-    let bios = stock.then(|| files.firmware(0, replay::BIOS));
-    let media = replay::GbaMedia {
-        image: files.image(0, role)?,
-        bios: bios.filter(|image| !image.is_empty()),
-    };
-    let mut desktop = replay::from_movie(files.movie, media)?;
+    let mut desktop = replay::from_movie(files.movie, gba_media(files, 0, role)?)?;
     let given = files.given.media.get(file_count(&files.media)..);
     for card in cards::find(cards::strips(files.movie), given.unwrap_or_default())? {
         desktop
@@ -224,6 +219,25 @@ fn gba(files: &Files<'_>) -> Opened {
             .map_err(|_| "the movie swipes a card on a board without an e-Reader")?;
     }
     files.machine(desktop)
+}
+
+fn gba_media(files: &Files<'_>, console: usize, role: &str) -> io::Result<gba::replay::GbaMedia> {
+    let stock = files.console(console).is_some_and(gba::replay::needs_bios);
+    let bios = stock.then(|| files.firmware(console, gba::replay::BIOS));
+    Ok(gba::replay::GbaMedia {
+        image: files.image(console, role)?,
+        bios: bios.filter(|image| !image.is_empty()),
+    })
+}
+
+/// A console without a Game Pak needs no file.
+fn gba_link(files: &Files<'_>) -> Opened {
+    use gba::replay::{CARTRIDGE, link};
+
+    let media = (0..files.row.consoles.len())
+        .map(|console| gba_media(files, console, CARTRIDGE))
+        .collect::<io::Result<_>>()?;
+    files.machine(link::from_link_movie(files.movie, media)?)
 }
 
 fn lynx(files: &Files<'_>) -> Opened {

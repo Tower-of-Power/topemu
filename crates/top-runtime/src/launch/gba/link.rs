@@ -14,8 +14,7 @@
 //!
 //! Limits of this composition: the picture has no screen model or frame
 //! blending, and there are no rewind, cheats, achievements or e-Reader card
-//! swipes. A movie is refused: the common container has no record of a linked
-//! session yet.
+//! swipes. A movie holds every console ([`super::replay::link`]).
 
 use std::{
     fs, io,
@@ -33,7 +32,7 @@ use top_host_api::{
     MemoryMap, OptionCategory, OptionDef, OptionSet, PixelFormat, PortDevice, PortSet, Probe,
     Ratio, ResetKind, RunControl, RunOutcome, SessionCaps, StateContext, StateError, StateSink,
     StateSource, StateToken, StopReason, Time, VideoOut,
-    clock::{ClockOrigin, ClockReading},
+    clock::{ClockOrigin, ClockReading, ClockStart},
     controls::admit_path,
 };
 use top_session::{
@@ -45,7 +44,12 @@ use top_session::{
     },
 };
 
-use super::{ClockRecord, FIELD_EDGES, GbaLaunchParams, is_clock_set, resolve_pak, seed_clock};
+use top_workbench::{Console, ReplayLaw};
+
+use super::{
+    CLOCK_ROLE, ClockRecord, FIELD_EDGES, GbaLaunchParams, is_clock_set, replay::link as replay,
+    resolve_pak, seed_clock,
+};
 use crate::{
     Clock, FrameReceiver, Runtime, RuntimeOptions,
     io_worker::{SaveWorker, atomic_replace},
@@ -168,6 +172,8 @@ struct SeatFiles {
     /// Where the clock record goes; `None` when nothing is stored.
     clock: Option<(PathBuf, ClockRecord)>,
     clock_origin: Option<ClockOrigin>,
+    /// How the clock started, for the manifest of a movie.
+    clock_start: Option<ClockStart>,
 }
 
 /// The runtime session of a linked desk.
@@ -239,6 +245,7 @@ fn boot_seat(
             let clock = seed_clock(params.clock, true, &key, record.as_deref())?;
             cold.rtc = clock.cold;
             files.clock_origin = clock.origin;
+            files.clock_start = clock.start;
             files.clock = clock.keep.map(|utc| {
                 let path = folder.join(key.rtc_filename());
                 (path, ClockRecord::new(utc, GbaCut::default()))
@@ -259,6 +266,21 @@ fn boot_seat(
     ))
 }
 
+/// Power on the linked consoles.
+pub(super) fn power_on(
+    topology: GbaLinkTopology,
+    seats: Vec<GbaLinkSeatBoot>,
+) -> io::Result<Box<GbaLinkSession>> {
+    GbaLinkSession::launch(NonZeroU64::MIN, topology, seats)
+        .map(Box::new)
+        .map_err(|error| {
+            io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!("Game Boy Advance link failed: {error:?}"),
+            )
+        })
+}
+
 impl GbaLinkDesktop {
     /// Power on every console on one cable. Save failures arrive on the
     /// returned channel.
@@ -270,11 +292,12 @@ impl GbaLinkDesktop {
         seats: Vec<GbaLinkSeatLaunch>,
         folder: &Path,
     ) -> io::Result<(Self, Receiver<io::Error>)> {
-        let invalid = |message: String| io::Error::new(io::ErrorKind::InvalidData, message);
         if !GBA_LINK_SEATS.contains(&seats.len()) {
-            return Err(invalid("A link joins two to four consoles.".into()));
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "A link joins two to four consoles.",
+            ));
         }
-        let size = gba_link_picture_size(seats.len());
         let mut boots = Vec::with_capacity(seats.len());
         let mut files = Vec::with_capacity(seats.len());
         for (index, launch) in (0u8..).zip(seats) {
@@ -284,40 +307,64 @@ impl GbaLinkDesktop {
             boots.push(boot);
             files.push(seat_files);
         }
-        let session = GbaLinkSession::launch(NonZeroU64::MIN, GbaLinkTopology::Chain, boots)
-            .map(Box::new)
-            .map_err(|error| invalid(format!("Game Boy Advance link failed: {error:?}")))?;
+        let session = power_on(GbaLinkTopology::Chain, boots)?;
         let (failures, notices) = mpsc::channel();
+        Ok((Self::assemble(session, files, failures), notices))
+    }
+
+    /// The consoles of a machine that keeps its saves and clocks to itself.
+    /// `starts` has the clock start of each one.
+    pub(crate) fn without_store(
+        session: Box<GbaLinkSession>,
+        starts: Vec<Option<ClockStart>>,
+    ) -> Self {
+        let files = starts
+            .into_iter()
+            .map(|clock_start| SeatFiles {
+                clock_origin: clock_start
+                    .as_ref()
+                    .map(|start| ClockOrigin::of(start, &[], CLOCK_ROLE)),
+                clock_start,
+                ..SeatFiles::default()
+            })
+            .collect();
+        // Without a file, no save can fail.
+        Self::assemble(session, files, mpsc::channel().0)
+    }
+
+    fn assemble(
+        session: Box<GbaLinkSession>,
+        files: Vec<SeatFiles>,
+        failures: Sender<io::Error>,
+    ) -> Self {
+        let size = gba_link_picture_size(files.len());
         let bytes = size[0] as usize * size[1] as usize * BYTES_PER_PIXEL;
-        Ok((
-            Self {
-                session,
-                files,
-                focus: 0,
-                picture: vec![0; bytes],
-                size,
-                info: CoreInfo {
-                    name: "TopEmu Game Boy Advance".into(),
-                    version: env!("CARGO_PKG_VERSION").into(),
-                    build_id: env!("CARGO_PKG_VERSION").into(),
-                    systems: vec!["Game Boy Advance".into()],
-                    content_types: vec!["gba".into(), "agb".into()],
-                },
-                caps: SessionCaps {
-                    timestamped_input: true,
-                    determinism_claim: true,
-                    preserves_state_on_load_failure: true,
-                    ..Default::default()
-                },
-                pad: [PortDevice {
-                    id: JOYPAD,
-                    label: "Game Boy Advance controls".into(),
-                }],
-                failures,
-                field_start: None,
+        Self {
+            session,
+            files,
+            focus: 0,
+            picture: vec![0; bytes],
+            size,
+            info: CoreInfo {
+                name: "TopEmu Game Boy Advance".into(),
+                version: env!("CARGO_PKG_VERSION").into(),
+                build_id: env!("CARGO_PKG_VERSION").into(),
+                systems: vec!["Game Boy Advance".into()],
+                content_types: vec!["gba".into(), "agb".into()],
             },
-            notices,
-        ))
+            caps: SessionCaps {
+                timestamped_input: true,
+                determinism_claim: true,
+                preserves_state_on_load_failure: true,
+                ..Default::default()
+            },
+            pad: [PortDevice {
+                id: JOYPAD,
+                label: "Game Boy Advance controls".into(),
+            }],
+            failures,
+            field_start: None,
+        }
     }
 
     #[must_use]
@@ -636,8 +683,23 @@ impl MemoryMap for GbaLinkDesktop {
 }
 
 impl RuntimeSession for GbaLinkDesktop {
-    fn linked_consoles(&self) -> bool {
-        true
+    fn state_hash(&mut self) -> Result<u64, StateError> {
+        self.session.state_hash()
+    }
+
+    fn replay_law(&mut self) -> Option<ReplayLaw> {
+        replay::replay_law(&self.session)
+    }
+
+    fn manifest_consoles(&mut self) -> Option<Vec<Console>> {
+        let starts = self.files.iter().map(|files| files.clock_start.as_ref());
+        replay::consoles(&self.session, starts)
+    }
+
+    fn holds_store(&self) -> bool {
+        self.files
+            .iter()
+            .any(|files| files.battery.is_some() || files.clock.is_some())
     }
 
     fn clock_readings(&self) -> Vec<ClockReading> {

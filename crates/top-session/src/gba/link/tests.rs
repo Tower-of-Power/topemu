@@ -161,88 +161,29 @@ fn rewind_restores_the_pending_picture_and_both_seats() {
 }
 
 #[test]
-fn movie_admits_ordered_seat_inputs_and_keeps_cold_evidence() {
+fn inputs_of_one_cut_reach_their_own_console() {
     on_large_stack(|| {
         let mut system = launch(&[1, 2]);
-        system.start_recording().unwrap();
-        system
-            .push_input(SeatId(1), GbaCut::new(1), keys(4))
-            .unwrap();
-        system
-            .push_input(SeatId(0), GbaCut::new(1), keys(8))
-            .unwrap();
+        for (seat, bits) in [(1, 4), (0, 8)] {
+            system
+                .push_input(SeatId(seat), GbaCut::new(1), keys(bits))
+                .unwrap();
+        }
         system.run_slice().unwrap().unwrap();
-        system
-            .push_input(SeatId(1), GbaCut::new(STARTUP + 1), keys(1))
-            .unwrap();
-        let movie = system.finish_recording().unwrap();
-        let bytes = movie.encode().unwrap();
-        assert_eq!(GbaLinkMovie::decode(&bytes).unwrap(), movie);
-        assert!(GbaLinkMovie::decode(&bytes[..bytes.len() - 1]).is_err());
-
-        let mut swapped = launch(&[2, 1]);
-        assert_eq!(
-            swapped.start_playback(movie.clone()),
-            Err(GbaLinkSessionError::IncompatibleMovie)
-        );
-        let mut session = launch(&[1, 2]);
-        session.start_playback(movie).unwrap();
-        session.run_slice().unwrap().unwrap();
-        assert_eq!(session.cut().edge(), STARTUP);
-        assert_eq!(
-            session.system.gba_link_peek(SeatId(0), KEYS, Size::Word),
-            Some(0x03f7)
-        );
-        assert_eq!(
-            session.system.gba_link_peek(SeatId(1), KEYS, Size::Word),
-            Some(0x03fb)
-        );
-        assert!(session.run_slice().unwrap().is_none());
-        assert!(session.playback_finished());
-        assert_eq!(session.system.gba_link_last_input_seq(SeatId(1)), Some(1));
-        session.stop_playback();
-        assert!(session.confirmed_save(SeatId(1)).is_none());
+        for (seat, held) in [(0, 0x03f7), (1, 0x03fb)] {
+            assert_eq!(
+                system.system.gba_link_peek(SeatId(seat), KEYS, Size::Word),
+                Some(held)
+            );
+        }
     });
 }
 
 #[test]
-fn refused_movie_admissions_leave_the_whole_slice_unpublished() {
-    on_large_stack(|| {
-        let mut system = launch(&[1, 2]);
-        let admission = GbaCut::new(1_000);
-        let movie = GbaLinkMovie {
-            manifest: system.movie_manifest(),
-            end: GbaCut::new(STARTUP),
-            events: (0..65)
-                .map(|seq| GbaLinkMovieEvent {
-                    admitted_at: admission,
-                    mutation: GbaLinkMutation::Input(GbaInputEvent {
-                        at: admission,
-                        seat: SeatId(1),
-                        seq,
-                        input: keys(1),
-                    }),
-                })
-                .collect(),
-        };
-        system.start_playback(movie).unwrap();
-        let before = system.save_bytes(StateContext::SameBinary).unwrap();
-        assert!(matches!(
-            system.run_slice(),
-            Err(GbaLinkSessionError::Input(InputError::QueueFull))
-        ));
-        assert_eq!(system.cut().edge(), 0);
-        assert!(system.confirmed_output().is_none());
-        assert_eq!(system.save_bytes(StateContext::SameBinary).unwrap(), before);
-    });
-}
-
-#[test]
-fn a_clock_change_belongs_to_one_console_and_replays() {
+fn a_clock_change_belongs_to_one_console() {
     on_large_stack(|| {
         let date = CivilTime::new(1_709_211_909).unwrap();
         let mut system = launch(&[1, 2]);
-        system.start_recording().unwrap();
         system.run_slice().unwrap().unwrap();
         let other = system.system.gba_link_rtc(SeatId(0));
         system.change_clock(SeatId(1), ClockAct::Set(date)).unwrap();
@@ -254,60 +195,6 @@ fn a_clock_change_belongs_to_one_console_and_replays() {
         assert_eq!(
             system.change_clock(SeatId(2), ClockAct::Advance(1)),
             Err(EventError::Unsupported)
-        );
-        system.run_slice().unwrap().unwrap();
-        let movie = system.finish_recording().unwrap();
-        assert_eq!(movie.events.len(), 1);
-        let movie = GbaLinkMovie::decode(&movie.encode().unwrap()).unwrap();
-
-        let mut replay = launch(&[1, 2]);
-        replay.start_playback(movie).unwrap();
-        assert_eq!(
-            replay.change_clock(SeatId(1), ClockAct::Advance(1)),
-            Err(EventError::Refused)
-        );
-        while !replay.playback_finished() {
-            replay.run_slice().unwrap().unwrap();
-        }
-        assert_eq!(
-            replay.save_bytes(StateContext::File).unwrap(),
-            system.save_bytes(StateContext::File).unwrap()
-        );
-    });
-}
-
-#[test]
-fn a_movie_of_the_first_version_still_decodes() {
-    on_large_stack(|| {
-        let input = GbaInputEvent {
-            at: GbaCut::new(1_000),
-            seat: SeatId(1),
-            seq: 1,
-            input: keys(1),
-        };
-        let movie = GbaLinkMovie {
-            manifest: launch(&[1, 2]).movie_manifest(),
-            end: GbaCut::new(STARTUP),
-            events: vec![GbaLinkMovieEvent {
-                admitted_at: input.at,
-                mutation: GbaLinkMutation::Input(input),
-            }],
-        };
-        let mut bytes = movie.encode().unwrap();
-        // The last event is a cut, its tag, a cut, a seat, a sequence number
-        // and a record. The first version had no tag.
-        let tag = bytes.len() - input.input.to_record().len() - 18;
-        assert_eq!(bytes.remove(tag), 0);
-        assert_eq!(
-            GbaLinkMovie::decode(&bytes),
-            Err(GbaLinkSessionError::InvalidMovie)
-        );
-        bytes[7] = 1;
-        assert_eq!(GbaLinkMovie::decode(&bytes), Ok(movie));
-        bytes[7] = 3;
-        assert_eq!(
-            GbaLinkMovie::decode(&bytes),
-            Err(GbaLinkSessionError::IncompatibleMovie)
         );
     });
 }
@@ -415,41 +302,20 @@ fn rewind_replaces_the_battery_image_and_keeps_saving_without_a_notice() {
 }
 
 #[test]
-fn rfu_session_movie_and_file_require_the_same_pair() {
+fn a_wireless_file_requires_the_same_pair() {
     on_large_stack(|| {
-        let wireless = || {
-            GbaLinkSession::launch(
-                NonZeroU64::MIN,
-                GbaLinkTopology::Wireless,
-                vec![boot(1), boot(2)],
-            )
-            .unwrap()
-        };
-        let mut session = wireless();
-        session.start_recording().unwrap();
+        let mut session = GbaLinkSession::launch(
+            NonZeroU64::MIN,
+            GbaLinkTopology::Wireless,
+            vec![boot(1), boot(2)],
+        )
+        .unwrap();
         session
             .push_input(SeatId(1), GbaCut::new(3750), GbaInput::Reset)
             .unwrap();
         session.run_slice().unwrap().unwrap();
-        let movie = session.finish_recording().unwrap();
-        let decoded = GbaLinkMovie::decode(&movie.encode().unwrap()).unwrap();
-        assert_eq!(decoded, movie);
-        let mut old = movie.encode().unwrap();
-        old[7] = 1;
-        assert_eq!(
-            GbaLinkMovie::decode(&old),
-            Err(GbaLinkSessionError::InvalidMovie)
-        );
         let file = session.save_bytes(StateContext::File).unwrap();
-        let mut replay = wireless();
-        replay.start_playback(decoded.clone()).unwrap();
-        replay.run_slice().unwrap().unwrap();
-        assert_eq!(session.state_hash().unwrap(), replay.state_hash().unwrap());
         let mut cable = launch(&[1, 2]);
-        assert_eq!(
-            cable.start_playback(decoded),
-            Err(GbaLinkSessionError::IncompatibleMovie)
-        );
         let cable_file = cable.save_bytes(StateContext::File).unwrap();
         let cable_hash = cable.state_hash().unwrap();
         let wireless_hash = session.state_hash().unwrap();
@@ -465,9 +331,6 @@ fn rfu_session_movie_and_file_require_the_same_pair() {
         assert_eq!(session.state_hash().unwrap(), wireless_hash);
         cable.load_bytes(StateContext::File, &cable_file).unwrap();
         session.load_bytes(StateContext::File, &file).unwrap();
-        let mut invalid = movie;
-        invalid.manifest.cold.push(boot(3).cold);
-        assert_eq!(invalid.encode(), Err(GbaLinkSessionError::InvalidMovie));
         assert!(matches!(
             GbaLinkSession::launch(
                 NonZeroU64::MIN,

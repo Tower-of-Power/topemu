@@ -136,9 +136,7 @@ impl Driver<'_> {
     /// What keeps this machine from any movie until the user changes it.
     fn movie_obstacle(&self) -> Option<(MovieRefusal, RecordOffer)> {
         let cheats = self.cheats.as_ref().is_some_and(|list| !list.is_empty());
-        if self.session.linked_consoles() {
-            Some((MovieRefusal::Linked, RecordOffer::Linked))
-        } else if self.meganet.is_some() {
+        if self.meganet.is_some() {
             Some((MovieRefusal::OutsideLine, RecordOffer::OutsideLine))
         } else if cheats {
             Some((MovieRefusal::Cheats, RecordOffer::Cheats))
@@ -151,14 +149,12 @@ impl Driver<'_> {
     }
 
     pub(super) fn record_offer(&self) -> RecordOffer {
-        match self.movie_obstacle() {
-            Some((_, RecordOffer::Linked)) => RecordOffer::Linked,
-            _ if !self.movie.recordable => {
-                let part = self.session.unrecordable_part();
-                part.map_or(RecordOffer::Unsupported, RecordOffer::Part)
-            }
-            obstacle => obstacle.map_or(RecordOffer::Ready, |(_, offer)| offer),
+        if !self.movie.recordable {
+            let part = self.session.unrecordable_part();
+            return part.map_or(RecordOffer::Unsupported, RecordOffer::Part);
         }
+        self.movie_obstacle()
+            .map_or(RecordOffer::Ready, |(_, offer)| offer)
     }
 
     fn live_row(&mut self, system: &str) -> Result<SeatManifest, MovieRefusal> {

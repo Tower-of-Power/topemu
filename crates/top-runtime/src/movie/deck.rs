@@ -147,8 +147,6 @@ pub enum RecordOffer {
     /// This machine cannot record.
     #[default]
     Unsupported,
-    /// See [`MovieRefusal::Linked`].
-    Linked,
     /// See [`MovieRefusal::Part`].
     Part(&'static str),
     /// See [`MovieRefusal::OutsideLine`].
@@ -176,9 +174,6 @@ pub enum MovieRefusal {
     NotAtPowerOn,
     /// The session gives no manifest.
     CannotRecord,
-    /// The session joins several consoles by a cable, and the container has no
-    /// record of such a session yet.
-    Linked,
     /// A card is in the e-Reader or waits for it. The start state would need
     /// its data, and a movie holds none.
     CardInReader,
@@ -226,7 +221,6 @@ impl fmt::Display for MovieRefusal {
             Self::InsideField => "the machine stands inside a field",
             Self::NotAtPowerOn => "the machine has already run",
             Self::CannotRecord => "this system cannot record movies yet",
-            Self::Linked => "linked consoles cannot record or play a movie yet",
             Self::CardInReader => {
                 "a card is still in the e-Reader: record after it was read, or from power-on"
             }

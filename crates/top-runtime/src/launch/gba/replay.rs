@@ -28,14 +28,17 @@
 //! A movie therefore needs the BIOS it was made with. The open image is part
 //! of the program, so only a movie of the stock BIOS needs a file.
 //!
-//! A console that is not the AGB-001, a console without a Game Pak and a
-//! linked one have no row here.
+//! A console that is not the AGB-001 has no row, and neither has a console
+//! alone without a Game Pak. The consoles of a link have the same rows
+//! ([`link`]).
+
+pub mod link;
 
 use std::{fmt, io};
 
 use sha2::{Digest as _, Sha256};
 use top_core::gba::{
-    BIOS_LEN, BiosImage, GbaBoot, GbaConsole, GbaContent, GbaEntry, GbaFirmwareSource,
+    BIOS_LEN, BiosImage, GbaBoot, GbaConsole, GbaContent, GbaEntry, GbaFirmwareSource, GbaIdentity,
     cart::{CartWiring, RtcSeed},
     resolve_gba_firmware,
 };
@@ -65,7 +68,8 @@ pub const RTC: &str = "gba.rtc";
 /// The images the host found for a movie.
 #[derive(Clone)]
 pub struct GbaMedia {
-    /// The cartridge or the multiboot program.
+    /// The cartridge or the multiboot program. Empty for a linked console
+    /// without a Game Pak.
     pub image: Vec<u8>,
     /// The stock BIOS. A movie of the open one needs none.
     pub bios: Option<Vec<u8>>,
@@ -86,7 +90,7 @@ pub enum ReplayLaunchError {
 impl fmt::Display for ReplayLaunchError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Unsupported => f.write_str("the movie is not of a single Game Boy Advance"),
+            Self::Unsupported => f.write_str("no Game Boy Advance can start from the movie"),
             Self::Boot(error) => error.fmt(f),
             Self::Manifest(error) => error.fmt(f),
             Self::Mismatch(mismatch) => mismatch.fmt(f),
@@ -129,22 +133,43 @@ fn medium(role: &str, digest: [u8; 32], size: u64) -> Medium {
 /// builds.
 pub(super) fn console(session: &GbaSession, start: Option<&ClockStart>) -> Option<Row> {
     let identity = session.identity();
+    if identity.content == GbaContent::NoPak {
+        return None;
+    }
+    let log_ports = session.has_log_ports();
+    let (wiring, cold) = (session.wiring(), session.cold_inputs());
+    console_row(&identity, wiring, log_ports, cold, start)
+}
+
+/// The row of one console, alone or in a link. `wiring` is `None` without a
+/// Game Pak.
+fn console_row(
+    identity: &GbaIdentity,
+    wiring: Option<CartWiring>,
+    log_ports: bool,
+    cold: &GbaCartInputs,
+    start: Option<&ClockStart>,
+) -> Option<Row> {
     if identity.console != GbaConsole::Agb001 {
         return None;
     }
-    let (role, image, entry) = match (identity.content, identity.boot) {
-        (GbaContent::Cartridge(image), GbaBoot::StockIntro(_) | GbaBoot::OpenIntro(_)) => {
-            (CARTRIDGE, image, 0)
+    let intro = matches!(
+        identity.boot,
+        GbaBoot::StockIntro(_) | GbaBoot::OpenIntro(_)
+    );
+    let (image, entry) = match (identity.content, identity.boot) {
+        (GbaContent::NoPak, _) if intro => (None, 0),
+        (GbaContent::Cartridge(image), _) if intro => (Some((CARTRIDGE, image)), 0),
+        (GbaContent::Cartridge(image), GbaBoot::DirectCart { .. }) => (Some((CARTRIDGE, image)), 1),
+        (GbaContent::Multiboot(image), GbaBoot::DirectMultiboot { .. }) => {
+            (Some((MULTIBOOT, image)), 2)
         }
-        (GbaContent::Cartridge(image), GbaBoot::DirectCart { .. }) => (CARTRIDGE, image, 1),
-        (GbaContent::Multiboot(image), GbaBoot::DirectMultiboot { .. }) => (MULTIBOOT, image, 2),
         _ => return None,
     };
     let (open, bios) = match identity.boot.image() {
         BiosImage::Stock(digest) => (false, digest),
         BiosImage::Open(digest) => (true, digest),
     };
-    let cold = session.cold_inputs();
     let mut boot = vec![
         (ENTRY.into(), vec![entry]),
         (BIOS.into(), vec![open.into()]),
@@ -152,11 +177,10 @@ pub(super) fn console(session: &GbaSession, start: Option<&ClockStart>) -> Optio
     if let Some((_, preset)) = identity.boot.entry() {
         boot.push((PRESET.into(), preset.to_be_bytes().into()));
     }
-    let wiring = session.wiring();
     if let Some(wiring) = &wiring {
         boot.push((BOARD.into(), wiring.record().into()));
     }
-    if session.has_log_ports() {
+    if log_ports {
         boot.push((LOG_PORTS.into(), vec![1]));
     }
     if wiring.is_some_and(|wiring| wiring.gpio.is_some_and(|gpio| gpio.rtc)) {
@@ -170,7 +194,10 @@ pub(super) fn console(session: &GbaSession, start: Option<&ClockStart>) -> Optio
     });
     Some(Row {
         name: "gba".into(),
-        media: vec![medium(role, image.sha256, image.len)],
+        media: image
+            .map(|(role, image)| medium(role, image.sha256, image.len))
+            .into_iter()
+            .collect(),
         firmware: vec![medium(BIOS, bios, BIOS_LEN as u64)],
         durable: durable.collect(),
         boot,
@@ -222,6 +249,10 @@ pub(crate) fn needs_bios(console: &Row) -> bool {
 /// Refuses a movie without a manifest or of several machines, a damaged
 /// manifest, and whatever [`from_manifest`] refuses.
 pub fn from_movie(movie: &BenchMovie, media: GbaMedia) -> Result<GbaDesktop, ReplayLaunchError> {
+    from_manifest(sole_row(movie)?, media)
+}
+
+fn sole_row(movie: &BenchMovie) -> Result<&SeatManifest, ReplayLaunchError> {
     let Manifest::Bound { seats, .. } = &movie.manifest else {
         return Err(ReplayLaunchError::Unsupported);
     };
@@ -229,7 +260,7 @@ pub fn from_movie(movie: &BenchMovie, media: GbaMedia) -> Result<GbaDesktop, Rep
         return Err(ReplayLaunchError::Unsupported);
     };
     movie::check_digests(&movie.manifest).map_err(ReplayLaunchError::Manifest)?;
-    from_manifest(row, media)
+    Ok(row)
 }
 
 /// Power on the machine that `row` describes, with the images in `media`.
@@ -246,52 +277,41 @@ pub fn from_manifest(row: &SeatManifest, media: GbaMedia) -> Result<GbaDesktop, 
         return Err(ReplayLaunchError::Unsupported);
     };
     let boot = Boot::parse(console).ok_or(ReplayLaunchError::Unsupported)?;
-    let start = ClockStart::from_boot(&console.boot).map_err(|bad| Mismatch::Boot(bad.0))?;
-    // The images come first: a wrong one may not even fit the board, and then
-    // the refusal would not name it.
-    let role = boot.role();
-    let image = medium(
-        role,
-        Sha256::digest(&media.image).into(),
-        media.image.len() as u64,
-    );
-    if console.media != [image] {
-        return Err(Mismatch::Medium(role.into()).into());
-    }
-    let source = if boot.open {
-        GbaFirmwareSource::Open
-    } else {
-        GbaFirmwareSource::Stock
-    };
-    let (selected, bytes) = resolve_gba_firmware(source, boot.entry, media.bios.as_deref())
-        .map_err(|_| Mismatch::Firmware(BIOS.into()))?;
+    let start = clock_start(console)?;
+    let role = boot.role().ok_or(ReplayLaunchError::Unsupported)?;
+    let firmware = boot.check_files(console, &media)?;
     let session = match boot.wiring {
-        Some(wiring) => {
-            let pak = GbaGamePak::on_board(media.image.into(), wiring)
-                .map_err(|_| Mismatch::Medium(role.into()))?;
-            let firmware = GbaFirmware {
-                boot: selected,
-                bytes,
-            };
-            power_on(firmware, pak, boot.cold, boot.log_ports)
-        }
-        None => power_on_multiboot(media.image, boot.open, &bytes),
+        Some(wiring) => power_on(
+            firmware,
+            game_pak(media.image, wiring)?,
+            boot.cold,
+            boot.log_ports,
+        ),
+        None => power_on_multiboot(media.image, boot.open, &firmware.bytes),
     }
     .map_err(ReplayLaunchError::Boot)?;
     let mut desktop = GbaDesktop::without_store(session, start);
     // Reports for the player, as at a normal launch. The guest cannot see them.
-    desktop.session.set_guest_diagnostics(boot.wiring.is_some());
+    desktop.session.set_guest_diagnostics(role == CARTRIDGE);
     let live = movie::seat_manifest(&mut desktop, &row.system, &[])
         .ok_or(ReplayLaunchError::Unsupported)?;
     movie::compare(row, &live)?;
     Ok(desktop)
 }
 
+fn clock_start(console: &Row) -> Result<Option<ClockStart>, Mismatch> {
+    ClockStart::from_boot(&console.boot).map_err(|bad| Mismatch::Boot(bad.0))
+}
+
+fn game_pak(image: Vec<u8>, wiring: CartWiring) -> Result<GbaGamePak, Mismatch> {
+    GbaGamePak::on_board(image.into(), wiring).map_err(|_| Mismatch::Medium(CARTRIDGE.into()))
+}
+
 /// What a boot record and the durable image say.
 struct Boot {
     entry: GbaEntry,
     open: bool,
-    /// `None` for a multiboot program.
+    /// `None` for a multiboot program and for a console without a Game Pak.
     wiring: Option<CartWiring>,
     log_ports: bool,
     cold: GbaCartInputs,
@@ -317,10 +337,9 @@ impl Boot {
             [1] => true,
             _ => return None,
         };
-        let wiring = if entry == GbaEntry::DirectMultiboot {
-            None
-        } else {
-            Some(CartWiring::from_record(value(BOARD)?.try_into().ok()?)?)
+        let wiring = match (entry, value(BOARD)) {
+            (GbaEntry::DirectMultiboot, _) | (GbaEntry::Intro, None) => None,
+            (_, record) => Some(CartWiring::from_record(record?.try_into().ok()?)?),
         };
         let rtc = match value(RTC) {
             Some(record) => rtc_from_record(record)?,
@@ -340,10 +359,34 @@ impl Boot {
         })
     }
 
-    const fn role(&self) -> &'static str {
+    /// The role of the image that runs. `None` without a Game Pak.
+    const fn role(&self) -> Option<&'static str> {
         match self.entry {
-            GbaEntry::Intro | GbaEntry::DirectCart => CARTRIDGE,
-            GbaEntry::DirectMultiboot => MULTIBOOT,
+            GbaEntry::DirectMultiboot => Some(MULTIBOOT),
+            GbaEntry::Intro | GbaEntry::DirectCart if self.wiring.is_some() => Some(CARTRIDGE),
+            GbaEntry::Intro | GbaEntry::DirectCart => None,
         }
+    }
+
+    /// Check the image against the row, then choose the BIOS. The image comes
+    /// first: a wrong one may not even fit the board, and then the refusal
+    /// would not name it.
+    fn check_files(&self, console: &Row, media: &GbaMedia) -> Result<GbaFirmware, Mismatch> {
+        let role = self.role();
+        let image = role.map(|role| {
+            let digest = Sha256::digest(&media.image).into();
+            medium(role, digest, media.image.len() as u64)
+        });
+        if console.media != image.as_slice() {
+            return Err(Mismatch::Medium(role.unwrap_or(CARTRIDGE).into()));
+        }
+        let source = if self.open {
+            GbaFirmwareSource::Open
+        } else {
+            GbaFirmwareSource::Stock
+        };
+        let (boot, bytes) = resolve_gba_firmware(source, self.entry, media.bios.as_deref())
+            .map_err(|_| Mismatch::Firmware(BIOS.into()))?;
+        Ok(GbaFirmware { boot, bytes })
     }
 }

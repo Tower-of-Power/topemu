@@ -220,8 +220,9 @@ fn each_family_opens_its_movie_from_files() {
         ),
     ];
     cases.extend(linked_cases([&game_boy, &other_boy], &lynx));
-    // These have tests of their own, for their boot ROMs and discs.
-    let own = ["32x", "mcd", "32xcd", "neogeo"];
+    // These have tests of their own, for their boot ROMs and discs, and for the
+    // stack that a link needs.
+    let own = ["32x", "mcd", "32xcd", "neogeo", "gba-link"];
     let tested: Vec<_> = cases.iter().map(|case| case.0).chain(own).collect();
     for core in cores() {
         assert_ne!(
@@ -245,6 +246,38 @@ fn each_family_opens_its_movie_from_files() {
             .unwrap_or_else(|error| panic!("{core}: {error}"));
         assert_eq!(play(machine, &movie), REPRODUCED, "{core}");
     }
+}
+
+/// A console without a Game Pak needs no file, and two with the same one need
+/// it once.
+#[test]
+fn linked_advances_take_one_file_for_each_game_pak() {
+    gba_link::on_large_stack(|| {
+        let shelf = Shelf::new();
+        let first = gba::reader();
+        let second = gba_link::exchanger();
+        let first_file = shelf.file("first.gba", &first);
+        let second_file = shelf.file("second.gba", &second);
+        let cases = [
+            (vec![Some(&first), Some(&first)], vec![first_file.clone()]),
+            (
+                vec![Some(&first), None, Some(&second)],
+                vec![first_file.clone(), second_file.clone()],
+            ),
+        ];
+        for (roms, media) in cases {
+            let roms: Vec<_> = roms.into_iter().map(|rom| rom.map(Vec::as_slice)).collect();
+            let movie = record(gba_link::desk(&roms));
+            let machine = shelf.open(&movie, &media).unwrap();
+            assert_eq!(play(machine, &movie), REPRODUCED);
+        }
+
+        let movie = record(gba_link::desk(&[Some(&first), Some(&second)]));
+        let text = shelf.refusal(&movie, &[second_file.clone(), first_file.clone()]);
+        for part in [&sha256(&first), &sha256(&second)] {
+            assert!(text.contains(part), "{part} is not in: {text}");
+        }
+    });
 }
 
 /// The movie has only the digests of the strips, so their files are given too.
