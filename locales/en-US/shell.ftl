@@ -69,6 +69,8 @@ shell-menu-record-movie = Record movie from here
 shell-menu-record-movie-start = Record movie from power-on
 # Context: Tooltip of a disabled menu item that records a movie, also after its name in the command list: this machine has no recording. Room: two lines.
 shell-movie-no-system = Movies of this game cannot be recorded yet.
+# Context: Tooltip of a disabled menu item that records a movie, also after its name in the command list. $part is the name of an accessory or a chip, such as "XBAND" or "Super Game Boy", and is not translated. Room: two lines.
+shell-movie-no-part = Movies cannot be recorded with { $part } yet.
 # Context: Tooltip of a disabled menu item that records a movie, also after its name in the command list. "Accurate" is the execution profile (execution-exact). Room: two lines.
 shell-movie-no-lighter = Movies require Accurate. Choose Accurate in Game settings and reopen the game.
 # Context: Tooltip of a disabled menu item that records a movie, also after its name in the command list: the game uses a modem. Room: two lines.

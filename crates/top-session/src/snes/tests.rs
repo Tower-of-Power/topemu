@@ -4,7 +4,7 @@
 //!   and `File` restore including `#882` incomplete mid-field `File` semantics);
 //! - rewind and run-ahead;
 //! - confirmed-write SRAM persistence and separate `SnesSaveKey`;
-//! - movie binary round-trip and replay identity rejection;
+//! - the pads of the Super Multitap as a game reads them;
 //! - netplay peer identity, multitap wire encoding, forced rollback, and resync;
 //! - SNES Game Genie (24-bit logical read with mirrors and DMA) and PAR
 //!   (WRAM, mirrors, SRAM, and unsupported target rejection);
@@ -36,7 +36,7 @@ use crate::{
     snes::{
         SNES_JOYPAD, SNES_MOUSE, SNES_MULTITAP, SNES_PORT2_KEY, SNES_XBAND_KEYBOARD,
         SNES_XBAND_OFFLINE_MODEM_KEY, SnesBoot, SnesBootError, SnesCheatError, SnesInputEvent,
-        SnesMovie, SnesNetplayInput, SnesNetplayMismatch, SnesNetplayOutcome, SnesNetplayPolicy,
+        SnesNetplayInput, SnesNetplayMismatch, SnesNetplayOutcome, SnesNetplayPolicy,
         SnesNetplaySession, SnesPeripheral, SnesPort1Input, SnesPort2Input, SnesResyncReason,
         SnesSession, SnesXbandBoot, snes_pad_from_host_buttons,
     },
@@ -611,102 +611,42 @@ fn a_cut_without_a_drawn_field_does_not_keep_the_older_picture() {
 }
 
 #[test]
-fn movie_binary_round_trip_with_multitap_and_identity_rejection() {
-    let rom = all_devices_lorom();
-    let mut recorder = boot_session(Board::Ntsc3Chip213, LOROM, rom.clone(), 0x2000, true, true);
-    assert_eq!(PortSet::device(&recorder, 1), Some(SNES_MULTITAP));
-    recorder.begin_movie().unwrap();
-
-    // Field 0: P1 + Multitap sub-ports P2 & P3 (read via auto-joypad JOY2 & JOY4).
-    let at0 = recorder.cut();
-    recorder
-        .submit_input(
-            at0,
-            SnesInputEvent::Pad {
-                port: 0,
-                buttons: Some(0x8420),
-            },
-        )
-        .unwrap();
-    recorder
-        .submit_input(
-            at0,
-            SnesInputEvent::MultitapPad {
-                subport: 0,
-                buttons: Some(0x4210),
-            },
-        )
-        .unwrap();
-    recorder
-        .submit_input(
-            at0,
-            SnesInputEvent::MultitapPad {
-                subport: 1,
-                buttons: Some(0x2180),
-            },
-        )
-        .unwrap();
-    let (o0, _) = step_field(&mut recorder, ExecutionPhase::Retained);
-    assert_eq!(o0, RunOutcome::FrameDone);
-    let d0 = recorder.digests().unwrap();
-
-    // Verify P1, P2, and P3 (Multitap D1 -> JOY4) were captured by auto-joypad!
-    let wram = recorder.system().snes_memory(Memory::Wram);
-    assert_eq!(u16::from_le_bytes([wram[0x0100], wram[0x0101]]), 0x8420);
-    assert_eq!(u16::from_le_bytes([wram[0x0102], wram[0x0103]]), 0x4210);
-    assert_eq!(u16::from_le_bytes([wram[0x0106], wram[0x0107]]), 0x2180);
-
-    // Field 1: change P1 buttons and queue warm reset.
-    let at1 = recorder.cut();
-    recorder
-        .submit_input(
-            at1,
-            SnesInputEvent::Pad {
-                port: 0,
-                buttons: Some(0x1230),
-            },
-        )
-        .unwrap();
-    let (o1, _) = step_field(&mut recorder, ExecutionPhase::Retained);
-    assert_eq!(o1, RunOutcome::FrameDone);
-    let d1 = recorder.digests().unwrap();
-    let final_hash = recorder.state_hash().unwrap();
-
-    let movie = recorder.finish_movie().expect("movie finished");
-    let wire = movie.encode();
-    let decoded = SnesMovie::decode(&wire).expect("movie decoded");
-    assert_eq!(decoded, movie);
-
-    // Replay on a fresh matching session -> identical digests and StateHash!
-    let mut player = boot_session(Board::Ntsc3Chip213, LOROM, rom.clone(), 0x2000, true, true);
-    decoded.restore_start(&mut player).unwrap();
-    let mut cursor = 0usize;
-    decoded.replay_due(&mut player, &mut cursor).unwrap();
-    let _ = step_field(&mut player, ExecutionPhase::Replay);
-    assert_eq!(player.digests(), Some(d0));
-    decoded.replay_due(&mut player, &mut cursor).unwrap();
-    let _ = step_field(&mut player, ExecutionPhase::Replay);
-    assert_eq!(player.digests(), Some(d1));
-    assert_eq!(cursor, decoded.entries.len());
-    assert_eq!(player.state_hash().unwrap(), final_hash);
-
-    // Mismatched board or multitap identity is refused before mutating session.
-    let mut wrong_board = boot_session(
-        Board::Ntsc3Chip21332040,
+fn a_game_reads_the_pads_of_the_multitap() {
+    let mut session = boot_session(
+        Board::Ntsc3Chip213,
         LOROM,
-        rom.clone(),
+        all_devices_lorom(),
         0x2000,
         true,
         true,
     );
+    assert_eq!(PortSet::device(&session, 1), Some(SNES_MULTITAP));
+    let at = session.cut();
+    for event in [
+        SnesInputEvent::Pad {
+            port: 0,
+            buttons: Some(0x8420),
+        },
+        SnesInputEvent::MultitapPad {
+            subport: 0,
+            buttons: Some(0x4210),
+        },
+        SnesInputEvent::MultitapPad {
+            subport: 1,
+            buttons: Some(0x2180),
+        },
+    ] {
+        session.submit_input(at, event).unwrap();
+    }
+    let (outcome, _) = step_field(&mut session, ExecutionPhase::Retained);
+    assert_eq!(outcome, RunOutcome::FrameDone);
+
+    // Player 3 is on the second data line of the port, which is JOY4.
+    let wram = session.system().snes_memory(Memory::Wram);
+    let word = |at: usize| u16::from_le_bytes([wram[at], wram[at + 1]]);
     assert_eq!(
-        decoded.restore_start(&mut wrong_board),
-        Err(StateError::Incompatible)
-    );
-    let mut wrong_tap = boot_session(Board::Ntsc3Chip213, LOROM, rom, 0x2000, true, false);
-    assert_eq!(
-        decoded.restore_start(&mut wrong_tap),
-        Err(StateError::Incompatible)
+        (word(0x0100), word(0x0102), word(0x0106)),
+        (0x8420, 0x4210, 0x2180)
     );
 }
 
@@ -1137,8 +1077,7 @@ fn verify_hardcore_and_ranked_claim_gates_from_cold_boot() {
 }
 
 #[test]
-#[allow(clippy::too_many_lines)] // Exercise all device variants through the same fixture.
-fn snes_peripheral_movies_round_trip_and_replay_hot_swaps() {
+fn a_state_brings_the_device_of_each_port() {
     use crate::{SnesGunInput, SnesMouseInput};
 
     let mouse = SnesMouseInput {
@@ -1205,7 +1144,6 @@ fn snes_peripheral_movies_round_trip_and_replay_hot_swaps() {
         let mut recorder =
             boot_session(Board::Ntsc3Chip213, LOROM, rom.clone(), 0x2000, true, false);
         let mut player = boot_session(Board::Ntsc3Chip213, LOROM, rom, 0x2000, true, false);
-        recorder.begin_movie().unwrap();
         let cut = recorder.cut();
         recorder
             .submit_input(cut, SnesInputEvent::Peripheral { port, kind })
@@ -1235,30 +1173,6 @@ fn snes_peripheral_movies_round_trip_and_replay_hot_swaps() {
             );
             assert_eq!(player.state_hash().unwrap(), recorder.state_hash().unwrap());
         }
-        let cut = recorder.cut();
-        recorder
-            .submit_input(
-                cut,
-                SnesInputEvent::Peripheral {
-                    port,
-                    kind: SnesPeripheral::Pad,
-                },
-            )
-            .unwrap();
-        let _ = step_field(&mut recorder, ExecutionPhase::Retained);
-        let movie = recorder.finish_movie().unwrap();
-        let decoded = SnesMovie::decode(&movie.encode()).unwrap();
-        assert_eq!(decoded, movie);
-
-        player.set_device(u32::from(port), SNES_JOYPAD).unwrap();
-        decoded.restore_start(&mut player).unwrap();
-        let mut cursor = 0;
-        for _ in 0..2 {
-            decoded.replay_due(&mut player, &mut cursor).unwrap();
-            let _ = step_field(&mut player, ExecutionPhase::Replay);
-        }
-        assert_eq!(cursor, decoded.entries.len());
-        assert_eq!(player.state_hash().unwrap(), recorder.state_hash().unwrap());
     }
 }
 
@@ -1818,7 +1732,6 @@ fn live_field_step_publishes_its_field() {
 fn live_memory_edit_and_freeze_count_as_outside_writes() {
     let mut session = debugger_session();
     let _ = finish_field(&mut session);
-    session.begin_movie().unwrap();
     assert_eq!(session.outside_writes(), 0);
     session
         .probe()
@@ -1826,7 +1739,6 @@ fn live_memory_edit_and_freeze_count_as_outside_writes() {
         .edit_memory(WRAM, 0x0110, &[0x40])
         .unwrap();
     assert_eq!(session.outside_writes(), 1);
-    assert!(session.finish_movie().is_none());
 
     let _ = session
         .probe()
@@ -2024,7 +1936,13 @@ fn the_cartridge_clock_is_offered_when_set_and_its_stamp_makes_up_for_a_pause() 
     // The answer to an older write leaves this one open.
     session.confirm_rtc_flushed(set.generation - 1);
     assert_eq!(session.rtc_write(1010, false), Some(set));
+    // The answer comes at the host's time, so the machine does not see it.
+    let before = session.state_hash().unwrap();
     session.confirm_rtc_flushed(set.generation);
+    assert_eq!(session.state_hash().unwrap(), before);
+    assert_eq!(session.rtc_write(1010, false), None);
+    let mut after = session.new_slot();
+    session.save_slot(&mut after).unwrap();
     for _ in 0..61 {
         let _ = step_field(&mut session, ExecutionPhase::Retained);
     }
@@ -2046,8 +1964,15 @@ fn the_cartridge_clock_is_offered_when_set_and_its_stamp_makes_up_for_a_pause() 
 
     // Back to before the game set its clock, and closed at once.
     session.load_slot(&mut start).unwrap();
-    let again = session.rtc_write(8300, true).unwrap();
+    let again = session.rtc_write(8300, false).unwrap();
     assert_eq!((again.record.nibbles[0], again.stamp), (0, 8300));
+    // And to after it. The answer to the write from before this load is late.
+    session.load_slot(&mut after).unwrap();
+    session.confirm_rtc_flushed(again.generation);
+    let last = session.rtc_write(8300, false).unwrap();
+    assert_eq!((last.record.nibbles[0], last.generation), (5, 1));
+    session.confirm_rtc_flushed(last.generation);
+    assert_eq!(session.rtc_write(8300, false), None);
 
     // Peers whose clocks start differently cannot play together.
     let here = session.peer_identity(false);
@@ -2061,7 +1986,7 @@ fn the_cartridge_clock_is_offered_when_set_and_its_stamp_makes_up_for_a_pause() 
 }
 
 #[test]
-fn a_clock_event_is_admitted_recorded_and_replayed() {
+fn a_clock_event_is_admitted_and_saved() {
     let event = |at, path, act| HostEvent {
         at,
         kind: HostEventKind::Clock { path, act },
@@ -2078,7 +2003,6 @@ fn a_clock_event_is_admitted_recorded_and_replayed() {
     };
     let mut session = boot(Mapper::SharpRtc);
     session.keep_rtc(1000);
-    session.begin_movie().unwrap();
     let _ = step_field(&mut session, ExecutionPhase::Retained);
     session
         .push_event(event(None, here, ClockAct::Set(date)))
@@ -2107,21 +2031,6 @@ fn a_clock_event_is_admitted_recorded_and_replayed() {
             Err(error)
         );
     }
-    let _ = step_field(&mut session, ExecutionPhase::Retained);
-    let movie = session.finish_movie().unwrap();
-    assert_eq!(movie.entries.len(), 2);
-    let movie = SnesMovie::decode(&movie.encode()).unwrap();
-
-    let mut replay = boot(Mapper::SharpRtc);
-    movie.restore_start(&mut replay).unwrap();
-    let mut cursor = 0;
-    for _ in 0..2 {
-        movie.replay_due(&mut replay, &mut cursor).unwrap();
-        let _ = step_field(&mut replay, ExecutionPhase::Retained);
-    }
-    assert_eq!(cursor, 2);
-    assert_eq!(replay.state_hash().unwrap(), session.state_hash().unwrap());
-
     assert_eq!(
         boot(LOROM).push_event(event(None, here, ClockAct::Advance(1))),
         Err(EventError::Unsupported)

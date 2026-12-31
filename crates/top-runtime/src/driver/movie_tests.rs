@@ -37,6 +37,7 @@ mod pippin;
 mod registry;
 mod roll;
 mod sms;
+mod snes;
 mod verify;
 mod x32;
 

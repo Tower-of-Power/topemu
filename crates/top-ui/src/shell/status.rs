@@ -75,6 +75,8 @@ pub enum MovieOffer {
     Ready,
     /// This machine cannot record.
     NotHere,
+    /// This part of the machine keeps it from recording.
+    Part(&'static str),
     /// Another execution profile than Accurate runs.
     LighterExecution,
     /// The game talks to an outside line.
@@ -92,6 +94,7 @@ impl MovieOffer {
         Some(match self {
             Self::Ready => return None,
             Self::NotHere => t!("shell-movie-no-system"),
+            Self::Part(part) => t!("shell-movie-no-part", part = part),
             Self::LighterExecution => t!("shell-movie-no-lighter"),
             Self::OutsideLine => t!("shell-movie-no-line"),
             Self::Cheats => t!("shell-movie-no-cheats"),

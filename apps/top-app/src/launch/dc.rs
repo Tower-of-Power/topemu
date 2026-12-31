@@ -153,10 +153,13 @@ pub(crate) fn options() -> (Vec<OptionCategory>, Vec<OptionDef>) {
     (vec![general, ports], rows)
 }
 
+/// The internal resolutions that the GPU renderer has: 1× to 4×.
+const GPU_RESOLUTIONS: usize = 4;
+
 /// Build the Dreamcast Video tab renderer and internal resolution rows for the
 /// given profile and host GPU availability, matching `ngcd_speed_option` so the
-/// UI never advertises unavailable load-time controls. No renderer draws above
-/// 1× yet, so that is the only resolution.
+/// UI never advertises unavailable load-time controls. Only the GPU renderer
+/// draws above 1×, up to [`GPU_RESOLUTIONS`].
 pub(crate) fn render_options_for_availability(
     play_available: bool,
     gpu_available: bool,
@@ -168,7 +171,7 @@ pub(crate) fn render_options_for_availability(
         &RENDERERS[..1]
     };
     let renderer_desc = if gpu_ready {
-        "Chooses the PowerVR2 3D renderer. GPU applies only in Balanced and draws the same picture as Software. Accurate always uses Software. Restart the game to apply changes."
+        "Chooses the PowerVR2 3D renderer. GPU applies only in Balanced and draws the same picture as Software at 1×. Accurate always uses Software. Restart the game to apply changes."
     } else if play_available {
         "Uses the 1× PowerVR2 software reference renderer. This host has no GPU that the GPU renderer supports. Restart the game to apply changes."
     } else {
@@ -190,13 +193,23 @@ pub(crate) fn render_options_for_availability(
         takes_effect_on_load: true,
         enhancement: Some(EnhancementClass::InformedPresentation),
     };
+    let (resolutions, resolution_desc) = if gpu_ready {
+        (
+            GPU_RESOLUTIONS,
+            "Draws 3D with more pixels than the console. Applies only to the GPU renderer in Balanced. Higher values need a faster GPU. Restart the game to apply changes.",
+        )
+    } else {
+        (
+            1,
+            "Native 1× resolution. Higher values need the GPU renderer in Balanced.",
+        )
+    };
     let internal_resolution = OptionDef {
         key: INTERNAL_RESOLUTION_KEY.into(),
         label: "Internal resolution".into(),
-        description: "Native 1× resolution. Higher internal resolutions are not available yet."
-            .into(),
+        description: resolution_desc.into(),
         category: Some(VIDEO.into()),
-        values: INTERNAL_RESOLUTIONS[..1]
+        values: INTERNAL_RESOLUTIONS[..resolutions]
             .iter()
             .map(|&(key, label)| OptionValue {
                 key: key.into(),
@@ -350,19 +363,23 @@ pub(crate) fn show_renderer(
     board: &mut BoardStatus,
     drawn_by: &DrawnBy,
 ) -> Option<String> {
-    let status = |renderer| format!("{} {}", renderer_label(renderer), ResolutionScale::NATIVE);
     let (line, notice) = match drawn_by {
         DrawnBy::Device(name) => (
             top_i18n::t!(locale => "dc-renderer-device", device = name.as_str()),
             None,
         ),
         DrawnBy::Software(reason) => {
-            let (gpu, software) = (
-                status(RendererChoice::Gpu),
-                status(RendererChoice::Software),
+            // The software draws at 1× whatever the resolution was.
+            let software = format!(
+                "{} {}",
+                renderer_label(RendererChoice::Software),
+                ResolutionScale::NATIVE
             );
-            for text in [&mut board.short, &mut board.full] {
-                *text = text.replacen(&gpu, &software, 1);
+            for (scale, _) in INTERNAL_RESOLUTIONS {
+                let gpu = format!("{} {scale}", renderer_label(RendererChoice::Gpu));
+                for text in [&mut board.short, &mut board.full] {
+                    *text = text.replacen(&gpu, &software, 1);
+                }
             }
             let line = top_i18n::t!(locale => "dc-renderer-stopped", reason = reason.as_str());
             (line.clone(), Some(line))
@@ -903,7 +920,7 @@ pub(crate) mod tests {
             ["1x"]
         );
 
-        // Play + GPU exposes both renderers. No renderer draws above 1x yet.
+        // Play + GPU exposes both renderers and the scales that the GPU draws.
         let [unlocked_renderer, unlocked_res] = render_options_for_availability(true, true);
         assert_eq!(
             unlocked_renderer
@@ -919,7 +936,7 @@ pub(crate) mod tests {
                 .iter()
                 .map(|v| v.key.as_str())
                 .collect::<Vec<_>>(),
-            ["1x"]
+            ["1x", "2x", "3x", "4x"]
         );
 
         let config = Config::default();
@@ -1111,8 +1128,8 @@ pub(crate) mod tests {
         let folders = Folders::legacy("root".into());
         let mut board = synthetic(&folders, &Config::default()).board;
         // The test host has no GPU, so say what a host with one says.
-        board.short = board.short.replace("Software 1x", "GPU 1x");
-        board.full = board.full.replace("Software 1x", "GPU 1x");
+        board.short = board.short.replace("Software 1x", "GPU 4x");
+        board.full = board.full.replace("Software 1x", "GPU 4x");
         for tag in ["en-US", "de", "es", "ja", "pt-BR"] {
             let locale = top_i18n::LocaleSnapshot::for_tag(tag);
             for id in ["dc-renderer-device", "dc-renderer-stopped"] {
@@ -1122,14 +1139,14 @@ pub(crate) mod tests {
         let locale = top_i18n::LocaleSnapshot::source();
         let device = DrawnBy::Device("Test GPU".into());
         assert_eq!(show_renderer(&locale, &mut board, &device), None);
-        assert!(board.short.ends_with("GPU 1x"), "{}", board.short);
+        assert!(board.short.ends_with("GPU 4x"), "{}", board.short);
         assert!(board.full.contains("Test GPU"), "{}", board.full);
 
         let lost = DrawnBy::Software("device removed".into());
         let notice = show_renderer(&locale, &mut board, &lost).unwrap();
         assert!(notice.contains("device removed"), "{notice}");
         assert!(board.short.ends_with("Software 1x"), "{}", board.short);
-        assert!(!board.full.contains("GPU 1x"), "{}", board.full);
+        assert!(!board.full.contains("GPU 4x"), "{}", board.full);
         assert!(board.full.ends_with(&notice), "{}", board.full);
     }
 

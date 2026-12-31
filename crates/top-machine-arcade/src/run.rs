@@ -40,6 +40,18 @@ pub struct KeptMemory<'a> {
     pub cart_serial: Option<&'a [u8]>,
 }
 
+impl KeptMemory<'_> {
+    /// Whether the board has every memory with an image, apart from the battery
+    /// RAM, which each driver checks.
+    fn fits(&self, board: BoardId) -> bool {
+        match board {
+            BoardId::Naomi => true,
+            BoardId::Model1 => self.eeprom_mie.is_none() && self.cart_serial.is_none(),
+            _ => self.eeprom.is_none() && self.eeprom_mie.is_none() && self.cart_serial.is_none(),
+        }
+    }
+}
+
 impl Arcade {
     /// Start a game after validating all DIP banks in declaration order.
     ///
@@ -87,19 +99,15 @@ impl Arcade {
         saves: KeptMemory<'_>,
         instance: NonZeroU64,
     ) -> Result<System<Self>, StateError> {
+        if !saves.fits(game.driver.board_id) {
+            return Err(StateError::InvalidScalar);
+        }
         let KeptMemory {
             battery: kept,
             eeprom,
             eeprom_mie,
             cart_serial,
         } = saves;
-        if eeprom.is_some() && !matches!(game.driver.board_id, BoardId::Model1 | BoardId::Naomi) {
-            return Err(StateError::InvalidScalar);
-        }
-        if (eeprom_mie.is_some() || cart_serial.is_some()) && game.driver.board_id != BoardId::Naomi
-        {
-            return Err(StateError::InvalidScalar);
-        }
         if crate::REGISTRY
             .game(game.set.set_name)
             .is_some_and(|known| known.driver.board_id != game.driver.board_id)
@@ -160,30 +168,28 @@ impl Arcade {
                 )?),
                 instance,
             ),
-            (BoardId::Atomiswave, [bank]) => Self::start(
-                Machine::Atomiswave(atomiswave::Cabinet::new(game, regions, *bank, kept)?),
-                instance,
-            ),
+            (BoardId::Atomiswave, [bank]) => {
+                let saves = atomiswave::Saves {
+                    sram: kept,
+                    boot_flash: None,
+                };
+                Self::from_atomiswave(game, regions, *bank, saves, instance)
+            }
             (BoardId::MidwayYUnit | BoardId::MidwayTUnit | BoardId::MidwayWolfUnit, [a, b]) => {
                 Self::start(
                     crate::drivers::midway::mount(game, regions, [*a, *b], kept)?,
                     instance,
                 )
             }
-            (BoardId::Naomi, [bank]) => Self::start(
-                Machine::Naomi(naomi::Cabinet::new(
-                    game,
-                    regions,
-                    *bank,
-                    naomi::Saves {
-                        sram: kept,
-                        eeprom_main: eeprom,
-                        eeprom_mie,
-                        cart_serial,
-                    },
-                )?),
-                instance,
-            ),
+            (BoardId::Naomi, [bank]) => {
+                let saves = naomi::Saves {
+                    sram: kept,
+                    eeprom_main: eeprom,
+                    eeprom_mie,
+                    cart_serial,
+                };
+                Self::from_naomi(game, regions, *bank, saves, instance)
+            }
             _ => Err(StateError::InvalidScalar),
         }
     }
@@ -200,6 +206,30 @@ impl Arcade {
     ) -> Result<System<Self>, StateError> {
         Self::start(
             Machine::Cps3(crate::drivers::cps3::Cabinet::new(game, regions, saves)?),
+            instance,
+        )
+    }
+
+    /// Mount an Atomiswave cabinet with its battery SRAM and the changes of its
+    /// boot flash.
+    ///
+    /// # Errors
+    /// Refuses another board, invalid SW1 switches, a cartridge that the driver
+    /// refuses, a missing firmware or a save that does not fit it.
+    pub fn from_atomiswave(
+        game: &'static crate::GameDef,
+        regions: &LoadedRegions,
+        dips: u8,
+        saves: atomiswave::Saves<'_>,
+        instance: NonZeroU64,
+    ) -> Result<System<Self>, StateError> {
+        if game.driver.board_id != BoardId::Atomiswave
+            || !game.driver.dips.first().is_some_and(|b| b.accepts(dips))
+        {
+            return Err(StateError::InvalidScalar);
+        }
+        Self::start(
+            Machine::Atomiswave(atomiswave::Cabinet::new(game, regions, dips, saves)?),
             instance,
         )
     }

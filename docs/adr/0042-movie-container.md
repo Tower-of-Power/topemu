@@ -1051,7 +1051,7 @@ counted) and the step each waits for:
 | Atari 2600 | part of `a2600/mod.rs` | inline | Step 10: it uses `PortMovie` |
 | Neo Geo Pocket | part of `ngp.rs`, then `port_movie.rs` | inline + 210 | Step 10; the last user of `PortMovie` |
 | Atari 7800 | `a7800/movie.rs` | 378 | |
-| SNES | `snes/movie.rs` | 677 | Largest single file |
+| SNES | `snes/movie.rs` | 677 | Done for cartridges. The Super Game Boy, the XBAND, the MSU-1, the Cx4, the ST018, the Satellaview and the Sufami Turbo do not record yet |
 | NES | `nes/movie.rs` | 117 | After the FM2 reader has moved (step 14) |
 | PC Engine | `pce/movie.rs` | 296 | |
 | PC-FX | `pcfx/movie.rs` | 268 | Step 10: it has no event for a port change |

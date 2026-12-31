@@ -61,6 +61,29 @@ fn pixel_formats() {
     );
 }
 
+/// Only the start that the render uses says whether it draws a texture.
+#[test]
+fn a_texture_is_known_by_the_start_in_use() {
+    const FIELD: u32 = 1 << 17;
+    const SECOND: u32 = 1 << 18;
+    for (scaler, expected) in [
+        (0, [true, false]),
+        (FIELD, [true, false]),
+        (SECOND, [true, false]),
+        (FIELD | SECOND, [false, true]),
+    ] {
+        let texture = [[TEXTURE, 0], [0, TEXTURE]].map(|write_start| {
+            let registers = Registers {
+                write_start,
+                scaler,
+                ..registers(1)
+            };
+            registers.draws_texture()
+        });
+        assert_eq!(texture, expected, "{scaler:#x}");
+    }
+}
+
 /// Pixels that differ from the fill, as columns and rows of 16-bit pixels.
 fn touched(memory: &[u8], start: usize) -> Vec<(usize, usize)> {
     let end = start + 32 * 64;

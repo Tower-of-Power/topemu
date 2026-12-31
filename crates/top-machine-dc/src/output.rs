@@ -10,10 +10,11 @@ use top_bus::av::{
 };
 use top_core::System;
 use top_dc::{Broadcast, graphics};
-use top_holly::core_regs::{CoreRegs, SPG_CONTROL, SpgControl};
+use top_holly::core_regs::{CoreRegs, FB_R_CTRL, SPG_CONTROL, SpgControl};
 use top_holly::spg::{Spg, line_clocks};
 use top_holly::vo::{Dot, Picture, border_colour, pieces};
 use top_pvr2::readout::Output;
+use top_pvr2::renderer::{FrameRenderer, ShownLine};
 use top_state::Pod;
 use top_time::{DcTimebase, Time};
 
@@ -154,6 +155,8 @@ pub struct Pending {
     spans: Vec<Run>,
     codes: Vec<PixelCode>,
     frames: Vec<[i16; 2]>,
+    /// Where the pixels of the picture came from.
+    shown: Vec<ShownLine>,
     /// Work space for the pixels of a line.
     line: Vec<Output>,
 }
@@ -175,6 +178,7 @@ impl Pending {
         self.spans.clear();
         self.codes.clear();
         self.frames.clear();
+        self.shown.clear();
     }
 }
 
@@ -293,6 +297,18 @@ impl Console {
                     pixels.resize(clocks.div_ceil(dot) as usize, Output::default());
                     let memory = self.memory.texture.bytes();
                     graphics::read_line(regs, memory, &picture, line, &mut pixels);
+                    if let Some(address) = picture.line_start(line) {
+                        row.pending.shown.push(ShownLine {
+                            raster: row.raster,
+                            turn: (line - picture.first_line) % picture.line_repeat,
+                            repeat: picture.line_repeat,
+                            start: row.at - origin,
+                            period: u64::from(dot) * pixel,
+                            pixels: u32::try_from(pixels.len()).unwrap_or(0),
+                            address,
+                            control: regs.read(FB_R_CTRL),
+                        });
+                    }
                     row.dots(clocks, dot, |n| {
                         PixelCode::rgb888(SOURCE, Some(pixels[n as usize].colour))
                     });
@@ -325,9 +341,15 @@ impl Console {
         self.sound.filter.push(sample);
     }
 
-    /// Hands out everything there is.
-    pub fn deliver(&mut self, sink: &mut impl FrameSink) {
+    /// Hands out everything there is. `renderer` hears where the pixels came
+    /// from.
+    pub fn deliver(&mut self, sink: &mut impl FrameSink, renderer: Option<&dyn FrameRenderer>) {
         let pending = &mut self.pending;
+        if let Some(renderer) = renderer
+            && !pending.shown.is_empty()
+        {
+            renderer.shown(&pending.shown);
+        }
         let mut codes = &pending.codes[..];
         for run in &pending.spans {
             let (now, rest) = codes.split_at(run.count);

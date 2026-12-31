@@ -42,14 +42,14 @@ option-dc-cable-rgb = RGB
 option-dc-cable-vga = VGA
 # Context: Dreamcast Video tab: selects the PowerVR2 3D renderer backend. Room: ~28 characters.
 option-dc-renderer = 3D renderer
-    .help = Selects the PowerVR2 3D renderer. GPU applies in Balanced and draws the same picture as Software. Accurate always uses Software.
+    .help = Selects the PowerVR2 3D renderer. GPU applies in Balanced and draws the same picture as Software at 1×. Accurate always uses Software.
 # Context: Dreamcast renderer choice: exact software reference renderer (top-pvr2). Room: ~28 characters.
 option-dc-renderer-software = Software
 # Context: Dreamcast renderer choice: host GPU renderer in Balanced profile. Room: ~28 characters.
 option-dc-renderer-gpu = GPU
 # Context: Dreamcast Video tab: Play-only internal rendering resolution multiplier (1× to 8×). Room: ~28 characters.
 option-dc-internal-resolution = Internal resolution
-    .help = Native 1× resolution. Higher internal resolutions are not available yet. Suspended while integrity mode is on.
+    .help = Draws 3D with more pixels than the console. Applies only to the GPU renderer in Balanced. Higher values need a faster GPU. Suspended while integrity mode is on.
 # Context: Dreamcast internal resolution choice: native 1× resolution. Room: ~28 characters.
 option-dc-internal-resolution-1x = 1× (Native)
 # Context: Dreamcast internal resolution choice: 2× native resolution. Room: ~12 characters.
@@ -79,7 +79,7 @@ dc-render-fallback-gpu-features = GPU lacks required PowerVR2 features; falling 
 # Context: Dreamcast board status fallback note when the requested internal resolution exceeds GPU limits. Room: ~72 characters.
 dc-render-fallback-gpu-limits = Requested scale exceeds GPU limits; falling back to software.
 # Context: Dreamcast board status note when the GPU renderer draws at a lower internal resolution than requested. Room: ~72 characters.
-dc-render-fallback-gpu-scale = The GPU renderer does not support this resolution yet; using a lower one.
+dc-render-fallback-gpu-scale = The GPU renderer does not support this resolution; using a lower one.
 # Context: Dreamcast board status line. $device is the name of the graphics device that draws, such as Apple M4. Room: ~72 characters.
 dc-renderer-device = GPU: { $device }
 # Context: Notice and Dreamcast board status line when the GPU renderer cannot start or stops during a game. $reason is a technical text in English. Room: ~120 characters.

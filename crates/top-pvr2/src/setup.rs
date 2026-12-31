@@ -102,7 +102,7 @@ pub struct Setup {
     columns: [u32; 2],
     rows: [u32; 2],
     /// Where a pixel is sampled.
-    sample: Real,
+    sample: [Real; 2],
 }
 
 impl Setup {
@@ -175,8 +175,8 @@ impl Setup {
     #[must_use]
     pub fn pixel(&self, column: u32, row: u32) -> Option<Real> {
         let (x, y) = (
-            Real::from_whole(column) + self.sample,
-            Real::from_whole(row) + self.sample,
+            Real::from_whole(column) + self.sample[0],
+            Real::from_whole(row) + self.sample[1],
         );
         self.edges
             .iter()
@@ -191,14 +191,17 @@ impl Registers {
         Real::from_bits(self.cull)
     }
 
-    /// Where the depth stage samples a pixel (quirk 6).
+    /// Where the depth stage samples a pixel, counted from its corner
+    /// (quirk 6).
     #[must_use]
-    pub const fn sample(&self) -> Real {
-        if bit(self.half_offset, 0) {
-            Real::HALF
-        } else {
-            Real::ZERO
-        }
+    pub fn sample(&self) -> [Real; 2] {
+        self.sub_pixel.point(bit(self.half_offset, 0))
+    }
+
+    /// Where the shading stage samples a pixel, by bit 1 of `HALF_OFFSET`.
+    #[must_use]
+    pub fn shading_sample(&self) -> [Real; 2] {
+        self.sub_pixel.point(bit(self.half_offset, 1))
     }
 }
 
