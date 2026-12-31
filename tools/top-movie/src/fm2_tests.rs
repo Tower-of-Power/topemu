@@ -166,6 +166,7 @@ fn a_row_is_a_turn_and_a_held_button_is_written_once() {
         "port1 1\n",
         "comment author TopEmu\n",
         "comment notes synthetic\n",
+        "comment author Another\n",
         "subtitle 3 half way\n",
         "|0|........|........||\n",
         "|0|........|........||\n",
@@ -196,7 +197,7 @@ fn a_row_is_a_turn_and_a_held_button_is_written_once() {
         pair.map(|(_, value)| value.as_str())
     };
     assert_eq!(about("origin"), Some("imported:fm2"));
-    assert_eq!(about("author"), Some("TopEmu"));
+    assert_eq!(about("author"), Some("TopEmu\nAnother"));
     assert_eq!(about("comment"), Some("notes synthetic"));
     assert_eq!(about("fm2.palFlag"), Some("0"));
     assert_eq!(about("fm2.microphone"), Some("0"));

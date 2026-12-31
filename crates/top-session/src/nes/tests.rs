@@ -1586,28 +1586,80 @@ fn an_input_that_finds_the_queue_almost_full_leaves_nothing_in_it() {
     assert_eq!(PortSet::device(&session, 1), Some(super::NES_FOUR_SCORE));
 }
 
+/// The second port of an AV Famicom is a jack and the expansion port. What is
+/// chosen for it last is what it has.
+#[test]
+fn a_device_for_the_jack_takes_the_one_in_the_expansion_port_out() {
+    use super::{
+        NES_FOUR_SCORE as FOUR, NES_HORI_4P as HORI, NES_JOYPAD as PAD, NES_SNES_MOUSE as MOUSE,
+        NES_ZAPPER as ZAPPER,
+    };
+    use top_core::nes::{NesConsoleProfile::AvFamicom, NesPortDevice};
+    use top_host_api::PortSet;
+
+    for (before, port, device, after) in [
+        ([PAD, ZAPPER], 1, MOUSE, [PAD, MOUSE]),
+        ([PAD, HORI], 1, FOUR, [FOUR, FOUR]),
+        ([FOUR, HORI], 1, PAD, [PAD, PAD]),
+        ([FOUR, HORI], 1, MOUSE, [PAD, MOUSE]),
+        ([PAD, HORI], 0, FOUR, [FOUR, HORI]),
+        ([PAD, HORI], 0, MOUSE, [MOUSE, HORI]),
+    ] {
+        let config = NesConfig::new(AvFamicom);
+        let options = super::NesBootOptions {
+            port_devices: before,
+            ..super::NesBootOptions::default()
+        };
+        let mut session = boot_desktop_session(&battery_rom(), config, options, None).unwrap();
+        session.run_frame().unwrap();
+        PortSet::set_device(&mut session, port, device).unwrap();
+        for field in 0..2 {
+            let devices = [0, 1].map(|port| PortSet::device(&session, port).unwrap());
+            assert_eq!(devices, after, "{before:?}, field {field}");
+            session.run_frame().unwrap();
+        }
+        if after[0] == PAD {
+            let jack = session.system().nes_port_device(0);
+            assert_eq!(jack, NesPortDevice::StandardPad, "{before:?}");
+        }
+        if after[1] == MOUSE {
+            let kind = HostEventKind::Mouse {
+                port: 1,
+                dx: 5,
+                dy: 4,
+                buttons: 1,
+            };
+            CoreSession::push_event(&mut session, HostEvent { at: None, kind }).unwrap();
+        }
+    }
+}
+
+/// Two eyes side by side double the width of the picture.
 #[test]
 fn the_picture_moves_neither_the_aim_of_a_gun_nor_the_machine() {
     use crate::NtscFilter;
+    use top_host_api::ExecutionPhase::Retained;
 
-    let config = NesConfig::ntsc();
-    let options = super::NesBootOptions::default();
-    let mut session = boot_desktop_session(&battery_rom(), config, options, None).unwrap();
-    session.run_frame().unwrap();
-    let plain = session.gun_geometry().unwrap();
-    assert_eq!(plain.beam, [256, 224]);
-    let hash = session.state_hash().unwrap();
-
-    session.set_picture(&super::NesBootOptions {
+    let mut plain = shutter_session(2);
+    let mut other = shutter_session(2);
+    let crop = plain.crop_preset();
+    assert_ne!(crop, super::NesCropPreset::Off);
+    other.set_picture(&super::NesBootOptions {
         crop: super::NesCropPreset::Off,
         filter: NtscFilter::Composite,
+        stereo: super::Nes3dView::SideBySide,
         ..super::NesBootOptions::default()
     });
-    let filtered = session.gun_geometry().unwrap();
-    assert_ne!(filtered.source, plain.source);
-    assert_eq!(filtered.beam, plain.beam);
-    assert_eq!(session.crop_preset(), super::NesCropPreset::Ntsc8);
-    assert_eq!(session.state_hash().unwrap(), hash);
+    for _ in 0..6 {
+        shutter_frame(&mut plain, Retained);
+        shutter_frame(&mut other, Retained);
+    }
+    let [flat, wide] = [&plain, &other].map(|session| session.gun_geometry().unwrap());
+    assert_eq!(wide.source, [2 * flat.source[0], flat.source[1]]);
+    assert_eq!(wide.active, flat.active);
+    assert_eq!(wide.beam, flat.beam);
+    assert_eq!(other.crop_preset(), crop);
+    assert_eq!(plain.state_hash().unwrap(), other.state_hash().unwrap());
 }
 
 #[test]

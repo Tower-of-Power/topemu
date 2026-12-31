@@ -715,13 +715,15 @@ fn host_buttons(pad: u8) -> u16 {
 fn about(header: &Fm2Header) -> Vec<(String, String)> {
     let mut about = vec![("origin".to_owned(), "imported:fm2".to_owned())];
     let mut add = |key: &str, value: String| about.push((key.to_owned(), value));
-    let (authors, others): (Vec<&str>, Vec<&str>) = header
-        .comments
-        .iter()
-        .map(String::as_str)
-        .partition(|comment| comment.starts_with("author "));
-    if let Some(author) = authors.first() {
-        add("author", author["author ".len()..].to_owned());
+    let (mut authors, mut others) = (Vec::new(), Vec::new());
+    for comment in &header.comments {
+        match comment.strip_prefix("author ") {
+            Some(author) => authors.push(author),
+            None => others.push(comment.as_str()),
+        }
+    }
+    if !authors.is_empty() {
+        add("author", authors.join("\n"));
     }
     if !others.is_empty() {
         add("comment", others.join("\n"));

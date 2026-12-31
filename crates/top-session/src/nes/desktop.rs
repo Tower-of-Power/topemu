@@ -1291,10 +1291,9 @@ impl NesSession {
     /// for mouse-driven Zapper aiming; `CoreSession::push_event` adds the crop
     /// origin to recover canonical `256×240` PPU aperture coordinates.
     ///
-    /// The beam counts pixels of the crop and not of the drawn picture, whose
-    /// width follows the filter and the 3D view: an aim in a movie means the
-    /// same under other settings of both. Of two eyes side by side, the first
-    /// one takes the aim.
+    /// The beam counts pixels of the crop and not of the drawn picture, which
+    /// is twice as wide with two eyes side by side: an aim in a movie means the
+    /// same with and without them. The first eye takes the aim.
     #[must_use]
     pub fn gun_geometry(&self) -> Option<top_host_api::GunGeometry> {
         let frame = self.retained_picture()?;
@@ -1367,8 +1366,23 @@ impl NesSession {
             return Err(ControlError::Unsupported);
         }
         let is_famicom = profile.has_famicom_expansion();
-        let was_four_score = self.desktop.active_ports[port] == NES_FOUR_SCORE;
+        // It is in both jacks, and the second port may report another device.
+        let was_four_score = self.desktop.active_ports[0] == NES_FOUR_SCORE;
         let target = at.unwrap_or_else(|| self.next_topology_cut());
+        // The second port of a Famicom reports what is in the expansion port,
+        // so a device for the jack takes that out.
+        let expansion = match device {
+            NES_JOYPAD | NES_FOUR_SCORE => false,
+            NES_SNES_MOUSE => profile == NesConsoleProfile::FamicomRf,
+            _ => true,
+        };
+        if is_famicom && port == 1 && !expansion {
+            self.push_port_event(
+                Some(target),
+                NesHostEvent::AttachExpansion(NesExpansionDevice::Unplugged),
+            )
+            .map_err(map_port_event_error)?;
+        }
         match device {
             NES_JOYPAD => self.attach_joypad_port(port, profile, was_four_score, target)?,
             NES_FOUR_SCORE => {
@@ -1435,13 +1449,6 @@ impl NesSession {
         was_four_score: bool,
         target: Time,
     ) -> Result<(), ControlError> {
-        if profile.has_famicom_expansion() && port == 1 {
-            self.push_port_event(
-                Some(target),
-                NesHostEvent::AttachExpansion(NesExpansionDevice::Unplugged),
-            )
-            .map_err(map_port_event_error)?;
-        }
         if profile != NesConsoleProfile::FamicomRf {
             self.attach_jack_replacing_four_score(
                 port,
