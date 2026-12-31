@@ -22,7 +22,8 @@
 //! DM 3ff3–3ff6  SPORT0 autobuffer, frame divider, SCLK divider, control
 //! DM 3ff7–3ffa  SPORT0 multichannel enables (2115)
 //! DM 3ffb–3ffd  timer scale, count, period
-//! DM 3ffe–3fff  wait states, system (11 SPORT1, 12 SPORT0, 9 reboot)
+//! DM 3ffe       external DM wait states
+//! DM 3fff       system (12 SPORT0, 11:10 SPORT1, 9 reboot, 2:0 PM waits)
 //! g0 AX0 AX1 MX0 MX1 AY0 AY1 MY0 MY1 SI SE AR MR0 MR1 MR2 SR0 SR1
 //! g1 I0..3 M0..3 L0..3       g2 I4..7 M4..7 L4..7
 //! g3 ASTAT MSTAT SSTAT IMASK ICNTL CNTR SB PX RX0 TX0 RX1 TX1
@@ -86,6 +87,10 @@
 //!     boot. \[1, §9.4, table 9.3]
 //! 15. The timer first expires after (TCOUNT + 1) * (TSCALE + 1) clocks,
 //!     then every (TPERIOD + 1) * (TSCALE + 1). \[1, table 6.2]
+//! 16. Each external PM access, instruction fetches included, adds the
+//!     waits in SYS bits 2:0 (PWAIT). Reset sets seven and a software
+//!     reboot keeps the value. The fields of 3ffe serve external DM
+//!     alone. \[1, §10.2, fig. 10.3, §10.3.2, table 9.3]
 //!
 //! ## Known unknowns
 //! * U-6474 / U-6331 — first serial word phase. The SPORT enable and

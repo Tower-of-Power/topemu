@@ -244,6 +244,7 @@ fn parallel_operands_px_and_waits() {
     cpu.write_reg(0, 4, 3);
     cpu.write_reg(2, 0, 0x800);
     cpu.write_dm(&mut bus, 0x3ffe, 1);
+    cpu.write_dm(&mut bus, 0x3fff, 0x400);
     bus.dm = 9;
     bus.pm = 0x00_0b73;
     cpu.step(&mut bus);
@@ -258,6 +259,66 @@ fn parallel_operands_px_and_waits() {
     cpu.step(&mut bus);
     cpu.step(&mut bus);
     assert_eq!(bus.pm, 0x00_1473);
+}
+/// Jump to external PM and count the waits of the fetch at 0x800.
+fn external_fetch_waits(cpu: &mut Adsp21xx, bus: &mut Fixture) -> usize {
+    assert_eq!(cpu.step(bus), Cycle::Instruction(0));
+    assert_eq!(cpu.step(bus), Cycle::Instruction(0x800));
+    let mut waits = 0;
+    loop {
+        match cpu.step(bus) {
+            Cycle::Wait => waits += 1,
+            cycle => {
+                assert_eq!(cycle, Cycle::Instruction(0x801));
+                return waits;
+            }
+        }
+    }
+}
+#[test]
+fn external_pm_waits_come_from_system_control() {
+    // The DM wait fields do not reach PM, not even against the reset value.
+    for dm_waits in [0, 0x7fff] {
+        let (mut cpu, mut bus) = start(&[0x18_800f]);
+        cpu.write_dm(&mut bus, 0x3ffe, dm_waits);
+        assert_eq!(external_fetch_waits(&mut cpu, &mut bus), 7);
+        for waits in 0..8 {
+            let (mut cpu, mut bus) = start(&[0x18_800f]);
+            cpu.write_dm(&mut bus, 0x3ffe, dm_waits);
+            // BWAIT holds the complement and must not leak in.
+            cpu.write_dm(&mut bus, 0x3fff, 0x400 | ((7 - waits) << 3) | waits);
+            assert_eq!(external_fetch_waits(&mut cpu, &mut bus), usize::from(waits));
+        }
+    }
+}
+#[test]
+fn pm_data_accesses_wait_outside_internal_memory() {
+    let (mut cpu, mut bus) = start(&[0]);
+    cpu.write_dm(&mut bus, 0x3ffe, 0x7000);
+    cpu.write_dm(&mut bus, 0x3fff, 0x403);
+    cpu.write_pm(&mut bus, 1023, 1);
+    assert_eq!(cpu.read_pm(&mut bus, 1023), 1);
+    assert_eq!(cpu.s.wait, 0);
+    cpu.write_pm(&mut bus, 1024, 2);
+    assert_eq!(cpu.s.wait, 3);
+    assert_eq!(cpu.read_pm(&mut bus, 1024), 2);
+    assert_eq!(cpu.s.wait, 6);
+}
+#[test]
+fn pm_waits_survive_a_reboot_and_return_to_seven_on_reset() {
+    let (mut cpu, mut bus) = start(&[0x18_800f]);
+    cpu.write_dm(&mut bus, 0x3fff, 0x602);
+    for _ in 0..32 {
+        assert_eq!(cpu.step(&mut bus), Cycle::Boot);
+    }
+    assert_eq!(external_fetch_waits(&mut cpu, &mut bus), 2);
+    cpu.reset_line(true);
+    assert_eq!(cpu.step(&mut bus), Cycle::Reset);
+    cpu.reset_line(false);
+    for _ in 0..32 {
+        assert_eq!(cpu.step(&mut bus), Cycle::Boot);
+    }
+    assert_eq!(external_fetch_waits(&mut cpu, &mut bus), 7);
 }
 #[test]
 fn timer_idle_priority_nested_irq2_and_rti() {
