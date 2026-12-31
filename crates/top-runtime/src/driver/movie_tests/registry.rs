@@ -8,7 +8,7 @@ use std::{
 
 use sha2::{Digest as _, Sha256};
 use top_core::gb::{BootSource, GbConfig, GbProfile, MONO_BOOT_LEN, pair::GbPairOptions};
-use top_session::{Format, GbSession, MdSettings};
+use top_session::{Format, GbSession, MdSettings, SmsBios, SmsBoard, SmsSettings};
 
 use super::*;
 use crate::{
@@ -118,6 +118,12 @@ fn each_family_opens_its_movie_from_files() {
     let hucard = pce::reader_rom(0);
     // A copier header is not part of the card.
     let with_header = [&[0; 512][..], &hucard].concat();
+    let sms = sms::reader_rom(0);
+    let boot = sms::reader_rom(1);
+    shelf.file("bios/boot.bin", &boot);
+    let pal = SmsBoard::Sms1ExportPal;
+    let boot = SmsBios::new(pal, boot.into()).unwrap();
+    let console = |board, bios| record(sms::console(SmsSettings::new(board), bios));
     let pair = |roms: [&[u8]; 2]| {
         let pair = gb_link::couple(roms.map(gb_link::handover), GbPairOptions::default());
         record(crate::session::linked_gb(pair))
@@ -169,6 +175,12 @@ fn each_family_opens_its_movie_from_files() {
                 top_core::pce::PceAccessories::default(),
             )),
             vec![&with_header],
+        ),
+        ("sms", console(pal, Some(&boot)), vec![&sms]),
+        (
+            "sms",
+            console(SmsBoard::GameGear3155378Ntsc, None),
+            vec![&sms],
         ),
     ];
     for (core, movie, media) in cases {

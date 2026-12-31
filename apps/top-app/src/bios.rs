@@ -324,6 +324,31 @@ pub(crate) fn sms_firmware(
     located_sms_firmware(board, config, default_folder).map(|found| found.map(|(bios, _)| bios))
 }
 
+/// The boot ROM that a movie runs, by its SHA-256: the chosen file, else an
+/// image in the BIOS folder. It is the movie's console, so neither a boot ROM
+/// that is switched off nor the preferred revision counts.
+pub(crate) fn sms_movie_firmware(
+    board: SmsBoard,
+    sha256: [u8; 32],
+    config: &Config,
+    default_folder: &Path,
+) -> Option<SmsBios> {
+    let wanted = |bios: &SmsBios| bios.sha256() == sha256;
+    let chosen = board
+        .bios_filename()
+        .and_then(|name| path(config, name))
+        .and_then(|file| read_sms_bios(board, file).ok())
+        .filter(wanted);
+    chosen.or_else(|| {
+        let found = images::scan(
+            path(config, FOLDER).unwrap_or(default_folder),
+            |len| len <= board.bios_capacity() as u64,
+            |bytes| SmsBios::new(board, bytes.into()).ok().filter(wanted),
+        );
+        found.into_iter().next().map(|(bios, _)| bios)
+    })
+}
+
 /// The chosen file, else the file with the slot's name in the BIOS folder,
 /// else an image found there by content.
 fn located_sms_firmware(
@@ -1629,6 +1654,34 @@ mod tests {
                 .unwrap()
                 .is_none()
         );
+    }
+
+    #[test]
+    fn the_boot_rom_of_a_movie_is_found_by_its_digest_whatever_the_settings_say() {
+        let scratch = launch::tests::Scratch::new("sms-movie-bios");
+        let board = SmsBoard::Sms1ExportNtsc;
+        let slot = board.bios_filename().unwrap();
+        let folder = scratch.0.join("folder");
+        fs::create_dir(&folder).unwrap();
+        fs::write(folder.join(slot), [0; 8192]).unwrap();
+        fs::write(folder.join("any name.bin"), [1; 8192]).unwrap();
+        let elsewhere = scratch.0.join("chosen.bin");
+        fs::write(&elsewhere, [2; 8192]).unwrap();
+
+        let mut config = Config::default();
+        let find = |config: &Config, fill: u8| {
+            let wanted = SmsBios::new(board, vec![fill; 8192].into()).unwrap();
+            let found = sms_movie_firmware(board, wanted.sha256(), config, &folder);
+            found.is_some_and(|bios| bios.sha256() == wanted.sha256())
+        };
+        assert_eq!(
+            [0, 1, 2].map(|fill| find(&config, fill)),
+            [true, true, false]
+        );
+        set_path(&mut config, slot, elsewhere.to_str());
+        assert_eq!([0, 1, 2].map(|fill| find(&config, fill)), [true; 3]);
+        config.bios.insert(slot.into(), false.into());
+        assert!(find(&config, 1));
     }
 
     #[test]

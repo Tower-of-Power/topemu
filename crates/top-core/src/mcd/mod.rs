@@ -474,6 +474,7 @@ use top_disc::cdrom as ecc;
 mod cdd_tests;
 pub use top_disc::{CdMedia, CdSector, CdToc, CdTrack, Frame, FrameSource, MediaFault, SectorKind};
 mod file;
+pub use debugger::word_view_byte;
 pub use file::CdFileTools;
 mod gate;
 mod graphics;

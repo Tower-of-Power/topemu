@@ -14,6 +14,7 @@ use crate::{LoadRequest, Machine, Opener, Result, Server};
 #[path = "../../../top-core/tests/support/mod.rs"]
 mod fixture;
 mod interchange;
+mod segments;
 mod source;
 
 const TOOL: &str = "md.dump_z80_driver";

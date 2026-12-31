@@ -37,9 +37,13 @@ pub(super) fn can_record(game: &Running) -> bool {
         && game.hosted.is_none()
         && game.cd.is_none()
         && !game.no_disc
+        && !game.linked
         && matches!(
             game.hardware_family,
-            top_content::Family::MegaDrive | top_content::Family::Channelf
+            top_content::Family::MegaDrive
+                | top_content::Family::MasterSystem
+                | top_content::Family::GameGear
+                | top_content::Family::Channelf
         )
 }
 
@@ -189,7 +193,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             return Err(io::Error::other(t!("shell-notice-movie-not-here")));
         }
         let mut staged = self.restage(game).map_err(io::Error::other)?;
-        staged.set_movie(movie)?;
+        staged.set_movie(movie, &self.config.settings, &self.folders)?;
         self.begin_launch();
         self.load_trace = crate::load_trace::Trace::start();
         staged.trace = self.load_trace.clone();

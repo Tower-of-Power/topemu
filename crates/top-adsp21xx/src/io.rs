@@ -85,21 +85,24 @@ impl Adsp21xx {
         }
     }
     fn control(&mut self, reg: usize, value: u16) {
-        if reg == SYS && value & 0x200 != 0 {
-            self.restart();
-            return;
-        }
         if reg == SCALE {
             self.s.prescale = 0;
         }
+        self.s.control[reg] = match reg {
+            SCALE => value & 255,
+            SYS => value & !0x200,
+            _ => value,
+        };
         if reg == SYS {
             for p in 0..2 {
-                if value & (0x1000 >> p) == 0 {
+                if !self.port_enabled(p) {
                     self.s.ports[p] = super::Port::RESET;
                 }
             }
+            if value & 0x200 != 0 {
+                self.reboot();
+            }
         }
-        self.s.control[reg] = if reg == SCALE { value & 255 } else { value };
     }
 
     pub(super) fn tick_timer(&mut self) {
@@ -119,19 +122,11 @@ impl Adsp21xx {
         }
     }
 
-    fn serial_period(&self, bus: &impl Adsp21xxBus, p: usize, base: usize) -> u64 {
-        let ctrl = self.s.control[base + 3];
-        if ctrl & 0x4000 == 0 {
-            return u64::from(bus.external_period(u8::from(p == 1)));
-        }
-        let clocks = u64::from(self.s.control[base + 2]) + 1;
-        let width = u64::from(ctrl & 15) + 1;
-        let frame = if ctrl & 0x200 != 0 {
-            width.max(u64::from(self.s.control[base + 1]) + 1)
-        } else {
-            width
-        };
-        2 * clocks * frame
+    /// SPORT1 needs its enable and its serial configuration bit. With
+    /// the latter clear the pins carry flags and interrupts instead.
+    fn port_enabled(&self, p: usize) -> bool {
+        let mask = if p == 0 { 0x1000 } else { 0x0c00 };
+        self.s.control[SYS] & mask == mask && !(p == 0 && self.model == Model::Adsp2105)
     }
 
     fn transfer_address(&mut self, select: u16, irq: u16) -> u16 {
@@ -146,62 +141,92 @@ impl Adsp21xx {
 
     pub(super) fn tick_ports(&mut self, bus: &mut impl Adsp21xxBus) {
         for p in 0..2 {
-            if (p == 0 && self.model == Model::Adsp2105) || self.s.control[SYS] & (0x1000 >> p) == 0
-            {
+            if !self.port_enabled(p) {
                 continue;
             }
             let base = 19 - 4 * p;
-            let auto = self.s.control[base];
-            let period = self.serial_period(bus, p, base);
-            if period == 0 {
-                continue;
-            }
-            let number = u8::from(p == 1);
             let ctrl = self.s.control[base + 3];
             let width = u64::from(ctrl & 15) + 1;
-            let port = &mut self.s.ports[p];
-            port.phase += 1;
-            if let Some(word) = port.tx_shift {
-                // Frame padding follows the data. A supplied external
-                // frame clock is divided evenly over the active bits.
-                let clocks = if ctrl & 0x4000 == 0 {
-                    period
+            // An external clock is supplied as one word period, divided
+            // evenly over the active bits.
+            let (word, frame) = if ctrl & 0x4000 == 0 {
+                let period = u64::from(bus.external_period(u8::from(p == 1)));
+                (period, period)
+            } else {
+                let bit = 2 * (u64::from(self.s.control[base + 2]) + 1);
+                // RFSDIV spaces internally generated receive frames only.
+                let slots = if ctrl & 0x2100 == 0x2100 {
+                    width.max(u64::from(self.s.control[base + 1]) + 1)
                 } else {
-                    2 * (u64::from(self.s.control[base + 2]) + 1) * width
+                    width
                 };
-                let first = (port.phase - 1) * width / clocks;
-                let end = (port.phase * width / clocks).min(width);
-                for n in first..end {
-                    let bit = width - 1 - n;
-                    bus.sport_tx_bit(number, word & (1 << bit) != 0, bit == 0);
-                }
+                (bit * width, bit * slots)
+            };
+            if word != 0 {
+                self.tick_tx(bus, p, width, word);
+                self.tick_rx(bus, p, frame);
             }
-            if port.phase < period {
-                continue;
+        }
+    }
+
+    fn tick_tx(&mut self, bus: &mut impl Adsp21xxBus, p: usize, width: u64, clocks: u64) {
+        let number = u8::from(p == 1);
+        let port = &mut self.s.ports[p];
+        let Some(word) = port.tx_shift else {
+            return;
+        };
+        port.phase += 1;
+        let phase = port.phase;
+        let first = (phase - 1) * width / clocks;
+        let end = (phase * width / clocks).min(width);
+        for n in first..end {
+            let bit = width - 1 - n;
+            bus.sport_tx_bit(number, word & (1 << bit) != 0, bit == 0);
+        }
+        // The falling SCLK edge inside the second bit, 1.5 bits in. A new
+        // divider can move it either way, but each word asks just once,
+        // and before its successor is taken from TX.
+        if !port.asked && phase >= (3 * clocks).div_ceil(2 * width).min(clocks) {
+            port.asked = true;
+            let irq = 16 >> (2 * p);
+            let auto = self.s.control[19 - 4 * p];
+            if auto & 2 == 0 {
+                self.s.pending |= irq;
+            } else {
+                self.delay(1);
+                let a = self.transfer_address(auto >> 7, irq);
+                let next = self.read_dm(bus, a);
+                self.s.ports[p].load_tx(next);
             }
-            port.phase = 0;
-            let tx_irq = 16 >> (2 * p);
-            let rx_irq = tx_irq >> 1;
-            if let Some(word) = port.tx_shift.take() {
-                bus.sport_tx(number, word & (u16::MAX >> (16 - width)));
-                port.tx_shift = port.tx_holding.take();
-                if auto & 2 == 0 {
-                    self.s.pending |= tx_irq;
-                } else if port.tx_shift.is_none() {
-                    // A queued TX write already supplies the next word.
-                    let a = self.transfer_address(auto >> 7, tx_irq);
-                    self.s.ports[p].tx_shift = Some(self.read_dm(bus, a));
-                }
-            }
-            if let Some(word) = bus.sport_rx(number) {
-                self.s.ports[p].rx = word;
-                if auto & 1 != 0 {
-                    let a = self.transfer_address(auto >> 2, rx_irq);
-                    self.write_dm(bus, a, word);
-                } else {
-                    self.s.pending |= rx_irq;
-                }
-            }
+        }
+        if phase >= clocks {
+            bus.sport_tx(number, word & (u16::MAX >> (16 - width)));
+            let port = &mut self.s.ports[p];
+            let next = port.tx_holding.take();
+            port.start(next);
+        }
+    }
+
+    fn tick_rx(&mut self, bus: &mut impl Adsp21xxBus, p: usize, frame: u64) {
+        let port = &mut self.s.ports[p];
+        port.rx_phase += 1;
+        if port.rx_phase < frame {
+            return;
+        }
+        port.rx_phase = 0;
+        let Some(word) = bus.sport_rx(u8::from(p == 1)) else {
+            return;
+        };
+        port.rx = word;
+        let irq = 8 >> (2 * p);
+        let auto = self.s.control[19 - 4 * p];
+        if auto & 1 == 0 {
+            self.s.pending |= irq;
+        } else {
+            // Charged first: a store to SYS can reboot and drop it.
+            self.delay(1);
+            let a = self.transfer_address(auto >> 2, irq);
+            self.write_dm(bus, a, word);
         }
     }
 }

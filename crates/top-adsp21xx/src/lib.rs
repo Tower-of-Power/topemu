@@ -58,24 +58,48 @@
 //!    timer. Accepted interrupts save PC, ASTAT, MSTAT and IMASK. \[1]
 //! 7. The decoder reports reserved major opcodes 01 and 08 to the caller
 //!    as traps. It does not assign a guest interrupt vector to them.
-//! 8. SPORT transmits the shift register while TX holds its successor. \[1]
-//!    A pending CPU write takes precedence over a new autobuffer fetch
-//!    at the boundary here. The exact timing remains open (U-6474).
+//! 8. SPORT transmits the shift register while TX holds its successor.
+//!    Bits leave on rising SCLK edges. TX is free, and its interrupt or
+//!    autobuffer request falls due, on the falling edge inside the second
+//!    bit: 3 * (SCLKDIV + 1) core clocks into a word on the internal
+//!    clock. An autobuffer fetch replaces a word waiting in TX, and its
+//!    wrap interrupt comes with the fetch of the last word, before that
+//!    word is sent. \[1, §5.10.1, §5.11, §5.13.4]
 //! 9. DO uses the loop and PC stacks together. \[1] On overflow the model
 //!    sets the affected SSTAT bits and leaves both stacks intact.
 //! 10. The 2104 has 256 internal data words. \[1] The model keeps its
 //!     reserved upper window off the external bus and uses zero for
 //!     reserved reads. All models retain the same checkpoint allocation.
 //!
+//! 11. RX raises its request once the last bit is in. TX and RX count
+//!     their words apart. RFSDIV spaces internally generated receive
+//!     frames alone (RFSR and IRFS set). Internal transmit framing follows
+//!     the availability of TX data and leaves no gap. \[1, §5.7, §5.13.5]
+//! 12. An autobuffer transfer takes one core clock from the program, plus
+//!     the waits of the memory it uses, also during IDLE. \[1, §5.11]
+//! 13. SYS bit 12 enables SPORT0. SPORT1 needs bit 11 and bit 10, which
+//!     selects its serial function over flags and interrupts. The reset
+//!     value of SYS is 041f. TX reads back. \[1, §5.4, §5.10.3, table 9.3]
+//! 14. SYS bit 9 reboots without a reset. It clears the stacks, ASTAT,
+//!     IMASK, latched interrupts and the autobuffer enables. Other
+//!     registers survive, and the timer and ports run on during the
+//!     boot. \[1, §9.4, table 9.3]
+//! 15. The timer first expires after (TCOUNT + 1) * (TSCALE + 1) clocks,
+//!     then every (TPERIOD + 1) * (TSCALE + 1). \[1, table 6.2]
+//!
 //! ## Known unknowns
-//! * U-6474 / U-6331 — first serial word and wrap phase.
+//! * U-6474 / U-6331 — first serial word phase. The SPORT enable and
+//!   TX-write synchronisers (§5.13.2, §5.13.3) are not modelled.
 //! * U-6475 — external cycle timing, startup and concurrent transfers.
+//!   The two-clock request synchroniser and the vector fetch clock
+//!   (§5.13.6, §5.13.8) are not modelled.
 //! * U-6476 — 2115 control-space transfers and multichannel wiring.
 //!
 //! ## References
 //! 1. Analog Devices, ADSP-2100 Family User's Manual, 3rd ed. (1995),
 //!    computational units, sequencer, DAGs, memory interface, serial
-//!    ports, timer and instruction set reference (architectural model).
+//!    ports (ch. 5), timer (ch. 6), booting (ch. 9) and instruction set
+//!    reference (architectural model).
 //! 2. docs/research/killer-instinct/README.md:239–326,443–444,
 //!    MAME 7713cf7196a5f412c206117ce2c0d01320e5379f,
 //!    src/devices/cpu/adsp2100/adsp2100.cpp:276–282,343–352,912–934,988–1021.
@@ -164,6 +188,14 @@ struct Port {
     rx: u16,
     #[id(4)]
     tx_holding: Option<u16>,
+    /// Last value loaded into TX, which reads back.
+    #[id(5)]
+    tx: u16,
+    #[id(6)]
+    rx_phase: u64,
+    /// The word in the shifter has raised its transmit request.
+    #[id(7)]
+    asked: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Pod)]
@@ -238,7 +270,27 @@ impl Port {
         tx_shift: None,
         tx_holding: None,
         rx: 0,
+        tx: 0,
+        rx_phase: 0,
+        asked: false,
     };
+
+    fn start(&mut self, word: Option<u16>) {
+        self.phase = 0;
+        self.asked = false;
+        self.tx_shift = word;
+    }
+
+    /// An idle transmitter takes the word at once. Otherwise it waits in
+    /// TX, replacing a word that has not started.
+    fn load_tx(&mut self, word: u16) {
+        self.tx = word;
+        if self.tx_shift.is_some() {
+            self.tx_holding = Some(word);
+        } else {
+            self.start(Some(word));
+        }
+    }
 }
 
 impl State {
@@ -248,6 +300,7 @@ impl State {
     pub fn power_on() -> Self {
         let mut control = [0; 32];
         control[30] = 0xffff;
+        control[31] = 0x041f;
         Self {
             banks: [Bank {
                 r: [0; 16],
@@ -321,6 +374,22 @@ impl Adsp21xx {
         self.s = State::power_on();
         self.s.boot_end = self.model.pm_words() * 4;
     }
+    /// BFORCE. Data registers, modes, serial and timer control survive.
+    fn reboot(&mut self) {
+        let s = &mut self.s;
+        s.pc = 0;
+        s.depth = [0; 4];
+        s.overflow = 0;
+        s.astat = 0;
+        s.imask = 0;
+        s.pending = 0;
+        s.idle = false;
+        s.wait = 0;
+        s.control[15] &= !3;
+        s.control[19] &= !3;
+        s.boot = Some(0);
+        s.boot_end = self.model.pm_words() * 4;
+    }
     pub fn reset_line(&mut self, asserted: bool) {
         if asserted && !self.s.reset {
             self.restart();
@@ -357,11 +426,12 @@ impl Adsp21xx {
         if self.s.reset {
             return Cycle::Reset;
         }
-        if let Some(offset) = self.s.boot {
-            return self.boot_byte(bus, offset);
-        }
+        let boot = self.s.boot;
         self.tick_timer();
         self.tick_ports(bus);
+        if let Some(offset) = boot {
+            return self.boot_byte(bus, offset);
+        }
         // RX autobuffering can write SYS. Boot byte zero is due next clock.
         if self.s.boot.is_some() {
             return Cycle::Boot;
@@ -389,7 +459,7 @@ impl Stateful for Adsp21xx {
     type Scalars = State;
     type Config = Model;
     const CHUNK: [u8; 4] = *b"AD21";
-    const VERSION: u16 = 1;
+    const VERSION: u16 = 2;
     fn config(&self) -> &Model {
         &self.model
     }
@@ -433,9 +503,11 @@ impl Stateful for Adsp21xx {
                         .any(|&v| v != u16::from_ne_bytes(registers::signed(v, 8).to_ne_bytes()))
             })
             || s.prescale > 255
-            || s.ports
-                .iter()
-                .any(|p| p.phase > 1 << 36 || (p.tx_holding.is_some() && p.tx_shift.is_none()))
+            || s.ports.iter().any(|p| {
+                p.phase > 1 << 36
+                    || p.rx_phase > 1 << 36
+                    || ((p.tx_holding.is_some() || p.asked) && p.tx_shift.is_none())
+            })
         {
             return Err(StateError::InvalidScalar);
         }

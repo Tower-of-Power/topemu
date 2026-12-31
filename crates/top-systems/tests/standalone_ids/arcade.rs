@@ -930,25 +930,29 @@ fn midway_board_ids_fingerprints_and_active_chips() {
     let mk3 = REGISTRY.game("mk3").unwrap();
     assert_eq!(mk3.driver.board_id, BoardId::MidwayWolfUnit);
     assert!(midway::inventory_only(mk3));
-    for (name, fingerprint, chunks) in [
+    for (name, epoch, fingerprint, chunks) in [
         (
             "mkla4",
+            1,
             0x0f7a_ad2d_8ea7_b39a_8ef5_9e85_9359_483du128,
             "ARC0AMYBAMYVT340AMSAM689YM21M629AMIO",
         ),
         (
             "mk",
+            1,
             0x6a61_2537_2b0b_322b_778c_1a32_27d7_5e17,
             "ARC0AMTBAMTVT340AMSAM689YM21M629AMIO",
         ),
         (
             "mk2",
-            0x2a5c_cab6_218e_b58c_f1f9_2313_fdc2_9a16,
+            2,
+            0x6386_7463_1b6d_35fb_3c4e_60ca_0b43_51bd,
             "ARC0AMTBAMTVT340DCS0AD21AMIO",
         ),
         (
             "umk3",
-            0xeb62_38af_07b9_b78b_6159_d2e5_169f_0fc4,
+            2,
+            0xa529_4169_e9d7_d689_4dfa_637a_11ea_459d,
             "ARC0AMWBAMTVT340DCS0AD21P16CAMIO",
         ),
     ] {
@@ -960,7 +964,7 @@ fn midway_board_ids_fingerprints_and_active_chips() {
             .map(|b| b.pack(&[]).unwrap())
             .collect::<Vec<_>>();
         let system = Arcade::from_game(game, &regions, &dips, None, INSTANCE).unwrap();
-        assert_eq!(game.driver.epoch, 1);
+        assert_eq!(game.driver.epoch, epoch, "{name}");
         assert_eq!(game.driver.next_frame(0), Some(21_935_100));
         assert_eq!(
             u128::from_be_bytes(system.arcade_fingerprint()),
@@ -984,7 +988,8 @@ fn midway_board_ids_fingerprints_and_active_chips() {
                     u8::try_from(tags.len() / 4).unwrap()
                 };
                 assert_eq!(header[4..8], [unit, 0, 0, 0]);
-                assert_eq!(header[9..11], [0, 1]);
+                let version = if &header[..4] == b"AD21" { 2 } else { 1 };
+                assert_eq!(header[9..11], [0, version]);
                 tags.extend_from_slice(&header[..4]);
             }
             offset += 31 + u32::from_be_bytes(header[19..23].try_into().unwrap()) as usize;

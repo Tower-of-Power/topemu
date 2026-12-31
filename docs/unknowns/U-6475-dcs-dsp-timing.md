@@ -30,6 +30,7 @@ while changing wait counts and moving a circular buffer between memories.
 ## Current implementation choice
 
 Advance one boot byte per step. Apply programmed waits after external
-accesses. Concurrent transfers share a clock in serial, fetch, execution
-order. Timing and the point at which a peripheral sees a store remain
+accesses. An autobuffer transfer takes one clock from the program (manual
+§5.11). The request synchroniser and the vector fetch clock (§5.13.6,
+§5.13.8) are left out. Timing and the point at which a peripheral sees a store remain
 unverified.

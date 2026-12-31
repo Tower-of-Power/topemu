@@ -54,7 +54,7 @@ fn dsp_program() -> Arc<[u8]> {
     // Clear waits. Set a two-word ring, replicate the command in both
     // positions and start SPORT1 from the first. Echo on the reply port.
     let mut ops = vec![0x40_0000u32, 0x93_ffe0, 0x37_8000, 0x34_0014, 0x34_0028];
-    for (addr, v) in [(0x3fef, 2), (0x3ff1, 9), (0x3ff2, 0x400f), (0x3fff, 0x800)] {
+    for (addr, v) in [(0x3fef, 2), (0x3ff1, 9), (0x3ff2, 0x400f), (0x3fff, 0xc00)] {
         ops.extend([0x40_0000 | (v << 4), 0x90_0000 | (addr << 4)]);
     }
     ops.extend([

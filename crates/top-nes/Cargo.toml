@@ -18,10 +18,11 @@ top-bus = { path = "../top-bus" }
 top-cart = { path = "../top-cart", default-features = false }
 top-cheats = { path = "../top-cheats" }
 top-io = { path = "../top-io" }
+top-pic16c5x = { path = "../top-pic16c5x" }
 top-state = { path = "../top-state" }
 top-time = { path = "../top-time" }
 top-ym2413 = { path = "../top-ym2413" }
 
 [package.metadata.top-arch]
 layer = "family"
-deps = ["top-6502", "top-apu", "top-ay", "top-cart", "top-io", "top-ym2413"]
+deps = ["top-6502", "top-apu", "top-ay", "top-cart", "top-io", "top-pic16c5x", "top-ym2413"]

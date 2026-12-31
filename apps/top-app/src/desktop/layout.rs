@@ -198,8 +198,9 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         let start_buttons = self.start_buttons();
         let two = super::compare::Compare::active_two(self.compare.as_ref());
         let screen_two = two.and(status_two);
+        // Screen 2 is drawn and aimed at whichever screen is active.
         self.presenter.compare_rotation =
-            screen_two.map_or(top_gfx::Rotation::R0, |s| s.video_rotation);
+            status_two.map_or(top_gfx::Rotation::R0, |s| s.video_rotation);
         // With time locked, a slot holds both games.
         let slots = self
             .compare
@@ -706,7 +707,9 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             }
             self.vdp_viewers.pick_picture(
                 ui,
-                output.video_rect,
+                output
+                    .video_rect
+                    .map(|rect| (rect, self.presenter.video_rotation)),
                 self.presenter
                     .picture
                     .as_ref()

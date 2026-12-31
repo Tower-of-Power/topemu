@@ -998,11 +998,7 @@ fn visit_7z(
         else {
             continue;
         };
-        if archive.blocks[block]
-            .coders
-            .iter()
-            .any(|coder| coder.encoder_method_id() == sevenz_rust2::EncoderMethod::ID_AES256_SHA256)
-        {
+        if is_encrypted(&archive.blocks[block]) {
             if visitor.record(
                 archive.files[start].name(),
                 Err(archive_error("Encrypted 7z archives are not supported")),
@@ -1040,6 +1036,64 @@ fn visit_7z(
         }
     }
     Ok(())
+}
+
+/// Decode the member that `choose` names by its index. A solid block decodes
+/// every member before it, so those count towards `limit` too.
+pub(crate) fn read_7z_member(
+    file: File,
+    choose: impl FnOnce(&[sevenz_rust2::ArchiveEntry]) -> io::Result<usize>,
+    limit: u64,
+    mut take: impl FnMut(&str, &mut dyn Read) -> io::Result<()>,
+) -> io::Result<()> {
+    let mut file = BufReader::new(file);
+    let password = Password::empty();
+    let archive = read_7z_header(&mut file, &password)?;
+    let wanted = choose(&archive.files)?;
+    let block = archive
+        .stream_map
+        .file_block_index
+        .get(wanted)
+        .copied()
+        .flatten()
+        .ok_or_else(missing_member)?;
+    let start = archive.stream_map.block_first_file_index[block];
+    let size = archive.files[start..=wanted]
+        .iter()
+        .try_fold(0_u64, |sum, entry| sum.checked_add(entry.size()));
+    if size.is_none_or(|size| size > limit) {
+        return Err(io::ErrorKind::FileTooLarge.into());
+    }
+    if is_encrypted(&archive.blocks[block]) {
+        return Err(archive_error("Encrypted 7z archives are not supported."));
+    }
+    let mut index = start;
+    let mut result = Err(missing_member());
+    BlockDecoder::new_with_memory_limit(
+        1,
+        DECODER_MEMORY_KIB,
+        block,
+        &archive,
+        &password,
+        &mut file,
+    )
+    .for_each_entries(&mut |entry, reader| {
+        let current = index;
+        index += 1;
+        if current == wanted {
+            result = take(entry.name(), reader);
+        }
+        Ok(current < wanted)
+    })
+    .map_err(io::Error::other)?;
+    result
+}
+
+fn is_encrypted(block: &sevenz_rust2::Block) -> bool {
+    block
+        .coders
+        .iter()
+        .any(|coder| coder.encoder_method_id() == sevenz_rust2::EncoderMethod::ID_AES256_SHA256)
 }
 
 fn set_candidate_7z(entry: &sevenz_rust2::ArchiveEntry, accept: &Candidate<'_>) -> bool {
@@ -1122,7 +1176,7 @@ fn last_decodable(
     }
 }
 
-fn has_data(entry: &sevenz_rust2::ArchiveEntry) -> bool {
+pub(crate) fn has_data(entry: &sevenz_rust2::ArchiveEntry) -> bool {
     entry.has_stream() && !entry.is_directory() && !entry.is_anti_item() && entry.size() != 0
 }
 

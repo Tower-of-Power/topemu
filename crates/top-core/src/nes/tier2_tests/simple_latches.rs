@@ -31,6 +31,12 @@ fn image(mapper: u16, prg_16k: u8, chr_8k: u8) -> Vec<u8> {
     rom
 }
 
+fn a65as(prg_16k: u8) -> Vec<u8> {
+    let mut rom = image(285, prg_16k, 0);
+    rom[8] &= 0x0f;
+    rom
+}
+
 fn exercise(rom: &[u8], run: impl FnOnce(&mut NesBoard)) -> NesBoardSnapshot {
     let mut sys = boot(rom);
     tamper(&mut sys, |m| {
@@ -164,6 +170,32 @@ fn mapper_285_jy066_decodes_outer_pair_and_ciram_lines() {
             }
         });
         assert_eq!(view.prg_windows[4].fixed, size == 8);
+    }
+}
+
+#[test]
+fn mapper_285_a65as_decodes_its_own_outer_pair_and_mirroring_line() {
+    for size in [8, 32] {
+        let view = exercise(&a65as(size), |cart| {
+            assert_eq!(cart.mirroring(), Mirroring::Vertical);
+            assert_prg(cart, 0x8001, 0);
+            assert_prg(cart, 0xc001, 14);
+            mark_patterns(cart);
+            for (value, low, high, mirror) in [
+                (0x1d, 29, 31, Mirroring::Vertical),
+                (0x2a, 10, 15, Mirroring::Horizontal),
+                (0x53, 18, 19, Mirroring::Vertical),
+                (0x92, 18, 23, Mirroring::OneScreenLow),
+                (0xed, 12, 13, Mirroring::OneScreenHigh),
+            ] {
+                write(cart, 0xffff, value);
+                assert_prg(cart, 0x8001, low % size * 2);
+                assert_prg(cart, 0xe001, high % size * 2 + 1);
+                assert_eq!(cart.mirroring(), mirror);
+                check_patterns(cart);
+            }
+        });
+        assert_eq!(view.kind.name(), "A65AS");
     }
 }
 

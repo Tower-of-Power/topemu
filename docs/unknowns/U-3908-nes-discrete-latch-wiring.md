@@ -32,9 +32,10 @@ populations but cannot establish logic levels.
   really combine the two write decodes remains open.
 - For 244, Everynes [2] calls CHR permutation 6 unused. Leave the bank bits
   in their original order for that code.
-- For 285.1, [3] labels the two outer bits in 16 KiB mode only. Keep the
-  same 128 KiB block in paired mode. The unlicensed 128 KiB release lacks
-  both lines, so only a larger multicart can distinguish the possibilities.
+- For 285.0 and 285.1, [3] labels the two outer bits in 16 KiB mode only.
+  Keep the same 128 KiB block in paired mode. The unlicensed 128 KiB release
+  of 285.1 lacks both lines, so only a larger multicart can distinguish the
+  possibilities.
 - For 497, [5] gives the A13 edge and excludes attribute fetches. The model
   samples A9:A8 even in modes 0 and 1, ignores the attribute area on an
   isolated rise and maps the 8 KiB work RAM in [9] at $6000–$7FFF.
@@ -47,7 +48,7 @@ populations but cannot establish logic levels.
 On each board record the ROM and CIRAM select lines at cold start and after
 reset, then write opposite CPU and ROM data. On 27 vary A0 and D0
 independently. On 244 sweep the three control bits for each one-hot bank.
-On a 512 KiB JY-066 hold the inner bank constant across mode changes.
+On a 512 KiB JY-066 and A65AS hold the inner bank constant across mode changes.
 On LOGO move from a pattern address straight to an attribute address,
 then switch modes without a fetch and observe the next pattern address.
 On 3014 sample D3:D0 for repeated reads where the latched and ROM nibbles

@@ -25,6 +25,7 @@ pub mod pce;
 pub mod psx;
 /// Movies of every family, opened from files.
 pub mod replay;
+pub mod sms;
 pub(crate) mod tower;
 pub mod vb;
 pub mod vb_pack;

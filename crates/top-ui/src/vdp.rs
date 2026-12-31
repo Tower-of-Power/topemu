@@ -377,14 +377,14 @@ impl Viewers {
     pub fn pick_picture(
         &mut self,
         ui: &Ui,
-        picture: Option<top_gfx::Rect>,
+        picture: Option<(top_gfx::Rect, top_gfx::Rotation)>,
         pixels: Option<&top_host_api::PalettePixels>,
         enabled: bool,
     ) {
         if !self.picking_screen() || !enabled || crate::blocks_game_input(ui) {
             return;
         }
-        let Some((picture, pixels)) = picture.zip(pixels) else {
+        let Some(((picture, rotation), pixels)) = picture.zip(pixels) else {
             return;
         };
         let ppp = ui.ctx().pixels_per_point();
@@ -405,7 +405,8 @@ impl Viewers {
             }
             let ppp = ui.ctx().pixels_per_point();
             let physical = [(point.x * ppp).round(), (point.y * ppp).round()].map(f64::from);
-            let [x, y] = top_gfx::picture_pixel(physical, picture, [pixels.width, pixels.height])?;
+            let [x, y] =
+                top_gfx::picture_pixel(physical, picture, rotation, [pixels.width, pixels.height])?;
             pixels.at(x, y)
         };
         if let Some(pixel) = ui.input(|i| i.pointer.hover_pos()).and_then(sample) {

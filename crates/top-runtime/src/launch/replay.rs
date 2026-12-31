@@ -46,7 +46,7 @@ use top_workbench::{Console, DigestScheme, Manifest, Medium, MovieStart, SeatMan
 
 pub use report::{Report, inspect};
 
-use super::{a2600, a5200, a7800, channelf, gb, lynx, md, odyssey, pce};
+use super::{a2600, a5200, a7800, channelf, gb, lynx, md, odyssey, pce, sms};
 use crate::{
     FrameReceiver, MonotonicClock, Runtime, RuntimeOptions, RuntimeSession,
     movie::{self, BenchMovie, MovieRefusal},
@@ -67,6 +67,7 @@ const FAMILIES: &[Family] = &[
     Family::new("odyssey", odyssey).without_file(odyssey::CARD),
     Family::new("pce", pce).in_one_file(pce::LD_SIDE),
     Family::new("pippin", pippin),
+    Family::new("sms", sms),
 ];
 
 fn md(files: &Files<'_>) -> Opened {
@@ -268,6 +269,26 @@ fn pippin(files: &Files<'_>) -> Opened {
         folder,
         discs,
     )?)
+}
+
+/// A Master System or a Game Gear.
+fn sms(files: &Files<'_>) -> Opened {
+    use top_session::{SmsBios, SmsBoard, SmsSettings};
+
+    let cartridge = files.image(0, sms::CARTRIDGE)?;
+    let image = files.firmware(0, sms::BIOS);
+    let bios = sms::movie_bios(files.movie)
+        .zip(some(&image))
+        .map(|((board, _), image)| SmsBios::new(board, image.into()))
+        .transpose()
+        .map_err(|error| format!("the boot ROM does not fit the console: {error:?}"))?;
+    let media = sms::SmsMedia {
+        cartridge: &cartridge,
+        bios: bios.as_ref(),
+    };
+    // The movie names the board. Only the picture settings come from here.
+    let user = SmsSettings::new(SmsBoard::Sms2ExportNtsc);
+    files.machine(sms::from_movie(files.movie, media, &user)?)
 }
 
 /// What the user supplies to open a movie.

@@ -223,6 +223,7 @@ impl State {
                 6 => u16::from_ne_bytes(self.bank().sb.to_ne_bytes()),
                 7 => u16::from(self.px),
                 8 | 10 => self.ports[(n - 8) / 2].rx,
+                9 | 11 => self.ports[(n - 9) / 2].tx,
                 15 => self.pop_pc(),
                 _ => 0,
             },
@@ -265,15 +266,7 @@ impl State {
                 }
                 6 => self.bank_mut().sb = signed(value, 5),
                 7 => self.px = value.to_le_bytes()[0],
-                9 | 11 => {
-                    let port = &mut self.ports[(n - 9) / 2];
-                    if port.tx_shift.is_some() {
-                        port.tx_holding = Some(value);
-                    } else {
-                        port.phase = 0;
-                        port.tx_shift = Some(value);
-                    }
-                }
+                9 | 11 => self.ports[(n - 9) / 2].load_tx(value),
                 12 => self.pending = ((self.pending & !value) | (value >> 8)) & 63,
                 13 => self.cntr = value & MASK,
                 15 => self.push_pc(value),
