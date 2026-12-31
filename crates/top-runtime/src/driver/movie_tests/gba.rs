@@ -5,7 +5,10 @@ use std::{fs, num::NonZeroU8, path::Path};
 
 use top_cheats::{Kind, gba::decode_list};
 use top_content::gba::Overrides;
-use top_core::gba::{CardId, GbaTimebase, cart::EReader};
+use top_core::gba::{
+    CardId, GbaTimebase,
+    cart::{EReader, GpioReadback},
+};
 use top_host_api::{
     DevicePath,
     clock::{CivilTime, ClockAct, ClockChoice, HostInstant},
@@ -193,6 +196,8 @@ fn sensor_console(rom: &[u8]) -> GbaDesktop {
     gpio.solar = true;
     gpio.gyro = true;
     gpio.rumble = true;
+    // A board with a gyro or a motor always reads back this way.
+    gpio.readback = GpioReadback::Merged;
     let mut row = movie::seat_manifest(&mut plain, "gba", &[]).unwrap();
     let boot = &mut row.consoles[0].boot;
     let board = boot.iter_mut().find(|(key, _)| key == BOARD).unwrap();
