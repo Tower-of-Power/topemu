@@ -193,6 +193,9 @@ struct Port {
     tx: u16,
     #[id(6)]
     rx_phase: u64,
+    /// The word in the shifter has raised its transmit request.
+    #[id(7)]
+    asked: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Pod)]
@@ -269,7 +272,14 @@ impl Port {
         rx: 0,
         tx: 0,
         rx_phase: 0,
+        asked: false,
     };
+
+    fn start(&mut self, word: Option<u16>) {
+        self.phase = 0;
+        self.asked = false;
+        self.tx_shift = word;
+    }
 
     /// An idle transmitter takes the word at once. Otherwise it waits in
     /// TX, replacing a word that has not started.
@@ -278,8 +288,7 @@ impl Port {
         if self.tx_shift.is_some() {
             self.tx_holding = Some(word);
         } else {
-            self.phase = 0;
-            self.tx_shift = Some(word);
+            self.start(Some(word));
         }
     }
 }
@@ -497,7 +506,7 @@ impl Stateful for Adsp21xx {
             || s.ports.iter().any(|p| {
                 p.phase > 1 << 36
                     || p.rx_phase > 1 << 36
-                    || (p.tx_holding.is_some() && p.tx_shift.is_none())
+                    || ((p.tx_holding.is_some() || p.asked) && p.tx_shift.is_none())
             })
         {
             return Err(StateError::InvalidScalar);

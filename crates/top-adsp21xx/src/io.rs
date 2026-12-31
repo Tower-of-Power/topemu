@@ -183,8 +183,11 @@ impl Adsp21xx {
             let bit = width - 1 - n;
             bus.sport_tx_bit(number, word & (1 << bit) != 0, bit == 0);
         }
-        // The falling SCLK edge inside the second bit, 1.5 bits in.
-        if phase == (3 * clocks).div_ceil(2 * width).min(clocks) {
+        // The falling SCLK edge inside the second bit, 1.5 bits in. A new
+        // divider can move it either way, but each word asks just once,
+        // and before its successor is taken from TX.
+        if !port.asked && phase >= (3 * clocks).div_ceil(2 * width).min(clocks) {
+            port.asked = true;
             let irq = 16 >> (2 * p);
             let auto = self.s.control[19 - 4 * p];
             if auto & 2 == 0 {
@@ -199,8 +202,8 @@ impl Adsp21xx {
         if phase >= clocks {
             bus.sport_tx(number, word & (u16::MAX >> (16 - width)));
             let port = &mut self.s.ports[p];
-            port.phase = 0;
-            port.tx_shift = port.tx_holding.take();
+            let next = port.tx_holding.take();
+            port.start(next);
         }
     }
 
