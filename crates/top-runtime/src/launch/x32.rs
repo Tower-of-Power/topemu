@@ -25,7 +25,7 @@ use std::{fmt, num::NonZeroU64};
 
 use sha2::{Digest as _, Sha256};
 use top_core::{MdMediumRole, S32xFirmware, S32xProfile, cartridge::Format};
-use top_host_api::{OptionSet as _, entry_binds};
+use top_host_api::entry_binds;
 use top_session::{MdLoadError, MdSettings, NativeSession};
 use top_workbench::{
     BenchMovie, Console, DigestScheme, DurableImage, Manifest, Medium, ReplayLaw, SeatManifest,
@@ -219,6 +219,7 @@ pub fn from_manifest(
 
 #[cfg(test)]
 mod tests {
+    use top_host_api::OptionSet as _;
     use top_session::{MD_REGION_KEY, TMSS_KEY, X32_FAST_CARTRIDGE_ROM_KEY};
 
     use super::*;
@@ -304,10 +305,12 @@ mod tests {
 
     #[test]
     fn another_boot_rom_of_the_adapter_or_another_cartridge_is_named() {
+        type Change = fn(&mut S32xFirmware);
+
         let row = record(&[], None);
         let cartridge = mars::cartridge();
         // The last bytes are not executed.
-        let changes: [(&str, fn(&mut S32xFirmware)); 3] = [
+        let changes: [(&str, Change); 3] = [
             (VECTORS, |bios| bios.overlay[0xff] ^= 1),
             (MASTER, |bios| bios.master[2047] ^= 1),
             (SLAVE, |bios| bios.slave[1023] ^= 1),
