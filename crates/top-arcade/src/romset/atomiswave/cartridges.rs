@@ -40,7 +40,8 @@ pub enum CartridgeKind {
     Type1,
     /// `AM3ALW-02`: program flash and up to four banks of 32 MiB mask ROMs.
     Type2,
-    /// Sega `171-8355A`: up to eight 16 MiB flash parts.
+    /// Sega `171-8355A`: up to eight flash parts of 16 MiB, or of 8 MiB in
+    /// `anmlbskt`.
     Type3,
     /// `SYSTEMX 3MODE Rev.B`: sixteen 8 MiB flash parts.
     Development,

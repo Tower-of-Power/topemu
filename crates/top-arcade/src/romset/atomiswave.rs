@@ -356,6 +356,8 @@ mod tests {
             assert_eq!(layout.sets[0].set_name, "awbios", "{name}");
 
             let (slot, limit) = match cartridge.board {
+                // The Sega board of this set has 8 MiB parts, not 16 MiB ones.
+                CartridgeKind::Type3 if name == "anmlbskt" => (0x80_0000, 0x800_0000),
                 CartridgeKind::Type1 | CartridgeKind::Type3 => (0x100_0000, 0x800_0000),
                 CartridgeKind::Type2 => (0x200_0000, MAX_CART_BYTES),
                 CartridgeKind::Development => (0x80_0000, 0x800_0000),
