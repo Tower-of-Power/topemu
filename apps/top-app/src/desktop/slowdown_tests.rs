@@ -258,7 +258,7 @@ fn an_exact_32x_plays_its_movie_whatever_the_player_uses_now_and_fast_has_none()
     // The Fast board is for local play only.
     let settings = &mut app.config.settings;
     assert!(settings.set_launch_profile(S32x, None, Fast, Some(Fast)));
-    let mut staged = app.stage(&top_content::Source::file(&rom)).unwrap();
+    let mut staged = app.stage(top_content::Source::file(&rom)).unwrap();
     let refused = staged.set_movie(*movie, &app.config.settings, &app.folders);
     assert!(refused.is_err());
     app.open(&rom).unwrap();
