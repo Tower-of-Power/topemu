@@ -347,6 +347,58 @@ fn a_cheat_list_follows_the_place_in_the_log() {
     assert_eq!(refusal(refused), MovieRefusal::Cheats);
 }
 
+/// The list came with a loaded state, so the host of the recording has never
+/// sent one. A host that plays the movie may have switched its own off.
+#[test]
+fn a_movie_from_here_keeps_the_list_of_its_start_state() {
+    let rom = reader();
+    let set = |rig: &mut Rig<'_>, list| {
+        rig.driver.command(Command::SetGbaCheats(list)).unwrap();
+    };
+    let save = |rig: &mut Rig<'_>| {
+        let label = "slot".into();
+        let Reply::State(file) = rig.driver.command(Command::Save { label }).unwrap() else {
+            panic!("no state")
+        };
+        file
+    };
+    let holds_a_list = |file: &[u8]| {
+        let mut probe = console(&rom);
+        let file = top_session::slot_file(file).unwrap();
+        probe.load_user(file).unwrap();
+        probe.session().live_cheats()
+    };
+    let clock = VirtualClock::default();
+    let mut cheater = rig(&clock, console(&rom), None);
+    let list = decode_list(Kind::Ram, "02000000:01").unwrap();
+    set(&mut cheater, Box::new(list));
+    cheater.run(1);
+    let file = save(&mut cheater);
+    assert!(holds_a_list(&file));
+
+    let mut recorder = rig(&clock, console(&rom), None);
+    recorder.driver.command(Command::Load(file)).unwrap();
+    let system = "gba".into();
+    let start = MovieCommand::RecordFromHere { system };
+    recorder.movie(start).unwrap();
+    recorder.run(2);
+    let end = state(&mut recorder);
+    let movie = recorder.stop();
+    assert_eq!((movie.end, movie.log.records().len()), (2, 0));
+
+    for switched_off in [false, true] {
+        let desktop = from_movie(&movie, media(&rom)).unwrap();
+        let mut player = rig(&clock, desktop, None);
+        if switched_off {
+            set(&mut player, Box::default());
+        }
+        player.play(&movie).unwrap();
+        let played = (player.paused_by(), state(&mut player));
+        assert_eq!(played, (REPRODUCED, end), "{switched_off}");
+        assert!(holds_a_list(&save(&mut player)));
+    }
+}
+
 fn ask(runtime: &Runtime, command: Command) -> Reply {
     runtime.send(1, command).unwrap();
     loop {

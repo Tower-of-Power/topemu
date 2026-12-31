@@ -1224,7 +1224,7 @@ impl Driver<'_> {
     ///
     /// While a movie is active, the GBA state is one of its timeline and holds
     /// the list of that place in the log. To queue it again would change the
-    /// machine.
+    /// machine. The same goes for the state a movie starts from (`play`).
     fn resend_cheats(&mut self, reason: Discontinuity) {
         match &self.cheats {
             Some(Cheats::Gba(_)) if !self.movie.idle() => {}

@@ -502,8 +502,10 @@ impl MovieState {
         }
     }
 
-    /// The cheats in force where the movie stands. Every movie starts without
-    /// any. `None` without a movie.
+    /// The cheats that the log has switched on where the movie stands. The
+    /// host has none on when a movie starts, but the start state of a Game Boy
+    /// Advance can hold a list, which stays in the machine. `None` without a
+    /// movie.
     pub(crate) fn cheats(&self) -> Option<Cheats> {
         Some(cheats_at(self.movie()?, self.position()?))
     }

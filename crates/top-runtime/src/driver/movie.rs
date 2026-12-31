@@ -383,7 +383,14 @@ impl Driver<'_> {
             self.movie.fresh = false;
             self.settle_save();
             crate::session::restore(&mut *self.session, &image).map_err(CommandError::Load)?;
+            // A Game Boy Advance holds its list of cheats in the state, and the
+            // one in the start is the movie's. The host's own is empty here,
+            // and sending it again would remove the other.
+            let own = self.cheats.take_if(|list| matches!(list, Cheats::Gba(_)));
             self.after_load();
+            if own.is_some() {
+                self.cheats = own;
+            }
         }
         self.movie.begin(Deck::Playing(Box::new(Playback {
             player,
