@@ -41,6 +41,7 @@ separate from archive fill. Use the C addressing model for populated data and
 flag unverified holes.
 
 A DMA from an absent socket or bank past the last populated byte stops before
-the unit moves. A program DMA also stops at the end of the program flash. It
-raises no error and no completion interrupt. Any other gap reads the erased
-value.
+the unit moves. A program DMA also stops where the ROMs that follow each other
+from address 0 end, and at the data area at the latest. On a Type 1 board with
+IC10 fitted, that includes IC10. It raises no error and no completion
+interrupt. Any other gap reads the erased value.

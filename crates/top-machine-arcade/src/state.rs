@@ -77,7 +77,13 @@ impl Parameters {
                 hash.update([profile]);
             }
             DriverConfig::Cps2(cfg) => hash.update(cfg.wiring()),
-            DriverConfig::Atomiswave(cfg) => hash.update(cfg.identity_bytes()),
+            DriverConfig::Atomiswave(cfg) => {
+                hash.update(cfg.identity_bytes());
+                // Only a commercial cartridge has one.
+                if let Some(key) = cfg.cart_key {
+                    hash.update([key]);
+                }
+            }
             DriverConfig::Midway(_, wiring) => hash.update([wiring as u8]),
             DriverConfig::Naomi(cfg) => hash.update(cfg.identity_bytes()),
         }
