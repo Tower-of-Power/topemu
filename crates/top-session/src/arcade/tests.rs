@@ -905,7 +905,8 @@ fn naomi_rewinds_when_the_player_turns_it_on() {
     // The history has no room for one state of this board.
     assert!(!session.configure_rewind(1 << 22, 10));
     assert!(session.configure_rewind(512 << 20, 10));
-    run(&mut session, 1);
+    // The first frame ends before the board finishes a picture.
+    run(&mut session, 2);
     session.capture_rewind().unwrap();
     let cut = session.cut();
     let picture = session.retained_picture().pixels.to_vec();
