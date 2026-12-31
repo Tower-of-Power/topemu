@@ -83,7 +83,9 @@ jobs:
     name: ${{ matrix.os }} ${{ matrix.arch }}
     needs: tmss
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 90
+    # The final link optimizes the whole program as one unit. It takes most of
+    # the time: over an hour on the macOS runner.
+    timeout-minutes: 180
     strategy:
       fail-fast: false
       matrix:
@@ -130,6 +132,19 @@ jobs:
             libxkbcommon-dev libegl-dev wayland-protocols \
             libasound2-dev libpipewire-0.3-dev libpulse-dev libudev-dev \
             libdbus-1-dev libibus-1.0-dev libdecor-0-dev
+
+      # The same link needs more memory than this runner has. Without swap the
+      # runner dies and the job loses its log.
+      - name: Add swap
+        if: matrix.os == 'linux' && matrix.arch == 'arm64'
+        run: |
+          free -h
+          df -h /
+          sudo fallocate -l 12G /swapfile-link
+          sudo chmod 600 /swapfile-link
+          sudo mkswap /swapfile-link
+          sudo swapon /swapfile-link
+          free -h
 
       - name: Set the version
         run: |
