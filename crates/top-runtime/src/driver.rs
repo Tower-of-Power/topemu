@@ -22,7 +22,7 @@ use crate::{
     diagnostics::{Buttons, Capture, Entry, FieldAccount, FieldParts},
     input::declared_devices,
     io_worker::{self, SaveWorker},
-    movie::{MovieRefusal, SEAT},
+    movie::{Cheats, MovieRefusal, SEAT},
     neogeo_desktop::CabinetStep,
     pacing::{CadenceWindow, Pacer, SpeedMeter, VSYNC_SPEED_LIMIT, VsyncPacer, cadence_locks},
     performance::latency::{FieldInput, InputTrace},
@@ -657,12 +657,6 @@ pub(crate) fn field_period(rate: top_host_api::Ratio) -> Duration {
     )
 }
 
-/// The cheats the host last switched on, kept to send again after a load.
-enum Cheats {
-    Patches(top_cheats::Patches),
-    Gba(Box<top_cheats::gba::Program>),
-}
-
 struct Driver<'a> {
     slowdown: slowdown::Observer,
     recording: Option<crate::performance::recording::Sink>,
@@ -683,6 +677,7 @@ struct Driver<'a> {
     /// Thumbnail of the last loaded slot, kept as a `wrap_slot` fallback until
     /// a field runs, the timeline rewinds or resets, or another state loads.
     loaded_thumb: Option<Vec<u8>>,
+    /// The cheats the host last switched on, kept to send again after a load.
     cheats: Option<Cheats>,
     rewind: Option<RewindWorker>,
     rewind_guard: CaptureGuard,
@@ -1168,6 +1163,57 @@ impl Driver<'_> {
         Ok(())
     }
 
+    /// The machine keeps this list in its state, so a rewind history that goes
+    /// back over the change stays good.
+    fn gba_cheats_command(
+        &mut self,
+        program: Box<top_cheats::gba::Program>,
+    ) -> Result<(), CommandError> {
+        let cheats = Cheats::Gba(program.clone());
+        if self.integrity_active() {
+            let nothing = cheats.is_empty() && self.cheats.as_ref().is_none_or(Cheats::is_empty);
+            return if nothing {
+                Ok(())
+            } else {
+                Err(CommandError::Debug(DebugError::Refused))
+            };
+        }
+        let cut = self.session.cut();
+        self.set_gba_cheats(program)?;
+        if let Some(recorder) = self.movie.recorder() {
+            let codes = cheats.codes();
+            let kind = HostEventKind::Cheats { codes };
+            recorder.input(SEAT, cut, HostEvent { at: None, kind });
+        }
+        Ok(())
+    }
+
+    /// Carry out the list of an event. An empty one does not say its kind.
+    fn admit_cheats(&mut self, cheats: Cheats) -> Result<(), EventError> {
+        let none = cheats.is_empty();
+        let patches = match cheats {
+            Cheats::Gba(program) => {
+                return self
+                    .set_gba_cheats(program)
+                    .map_err(|_| EventError::Unsupported);
+            }
+            Cheats::Patches(patches) => patches,
+        };
+        if none {
+            match self.set_gba_cheats(Box::default()) {
+                Err(CommandError::Debug(DebugError::Unsupported)) => {}
+                other => return other.map_err(|_| EventError::Unsupported),
+            }
+        }
+        let support = self.set_cheats(patches);
+        self.reopen_rewind();
+        if support == top_cheats::Support::NONE {
+            Err(EventError::Unsupported)
+        } else {
+            Ok(())
+        }
+    }
+
     /// Put the host's cheats back over a restored state. They are session
     /// input: the state does not choose them, even where its bytes carry a
     /// set, as on the GBA.
@@ -1175,8 +1221,13 @@ impl Driver<'_> {
     /// Every other session holds its patches outside the state, so a rewind
     /// step cannot change them. Those are not sent again on one: installing a
     /// set clears the rewind history of the XEGS and the Game Boy.
+    ///
+    /// While a movie is active, the GBA state is one of its timeline and holds
+    /// the list of that place in the log. To queue it again would change the
+    /// machine. The same goes for the state a movie starts from (`play`).
     fn resend_cheats(&mut self, reason: Discontinuity) {
         match &self.cheats {
+            Some(Cheats::Gba(_)) if !self.movie.idle() => {}
             Some(Cheats::Gba(program)) => {
                 // The same cartridge took this list before.
                 if let Err(error) = self.session.set_gba_cheats(program) {
@@ -1192,6 +1243,8 @@ impl Driver<'_> {
         }
     }
 
+    /// Each strip is an event of its own, so a movie holds the ones that the
+    /// machine took and no other.
     fn swipe_gba_cards(
         &mut self,
         cards: &[top_session::gba::cards::Swipe],
@@ -1200,9 +1253,19 @@ impl Driver<'_> {
             return Err(CommandError::Debug(DebugError::Refused));
         }
         self.set_rewinding(false);
-        self.session
-            .swipe_gba_cards(cards)
-            .map_err(CommandError::Debug)
+        for card in cards {
+            self.session
+                .attach_gba_card(card)
+                .map_err(CommandError::Debug)?;
+            let top_core::gba::CardId { len, sha256 } = card.id();
+            let kind = HostEventKind::GbaCardSwipe {
+                seat: 0,
+                len,
+                sha256,
+            };
+            self.input(HostEvent { at: None, kind })?;
+        }
+        Ok(())
     }
 
     /// Carries out a command for the cabinet or for the card slot of a Neo Geo.
@@ -1468,7 +1531,7 @@ impl Driver<'_> {
             Command::SetCheats(patches) => {
                 return Ok(self.cheats_command(patches));
             }
-            Command::SetGbaCheats(program) => self.set_gba_cheats(program)?,
+            Command::SetGbaCheats(program) => self.gba_cheats_command(program)?,
             Command::SwipeGbaCards(cards) => self.swipe_gba_cards(&cards)?,
             Command::InsertUnit(unit) => self.insert_unit(&unit)?,
             Command::ExportSave(id) => {
@@ -1844,18 +1907,10 @@ impl Driver<'_> {
             HostEventKind::Cheats { .. } if self.integrity_active() => {
                 Some(Err(EventError::Refused))
             }
-            HostEventKind::Cheats { codes } => {
-                let Some(patches) = crate::movie::patches(codes) else {
-                    return Some(Err(EventError::Unsupported));
-                };
-                let support = self.set_cheats(patches);
-                self.reopen_rewind();
-                Some(if support == top_cheats::Support::NONE {
-                    Err(EventError::Unsupported)
-                } else {
-                    Ok(())
-                })
-            }
+            HostEventKind::Cheats { codes } => Some(match Cheats::parse(codes) {
+                Some(cheats) => self.admit_cheats(cheats),
+                None => Err(EventError::Unsupported),
+            }),
             _ => None,
         }
     }

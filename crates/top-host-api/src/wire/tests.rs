@@ -380,6 +380,17 @@ fn golden() -> Vec<(HostEventKind, &'static str)> {
             K::NeoGeoCabinet(CabinetAct::CardProtect(true)),
             "0032 0004 01",
         ),
+        (
+            K::GbaCardSwipe {
+                seat: 1,
+                len: 0x0c80,
+                sha256: bytes("000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f")
+                    .try_into()
+                    .unwrap(),
+            },
+            "0033 01 0000000000000c80 \
+             000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+        ),
     ]
 }
 
@@ -470,7 +481,7 @@ fn every_tag_has_its_golden_bytes() {
         assert_eq!(encode(&event), expected, "{event:?}");
         assert_eq!(decode_event(&mut &expected[..]), Ok(event));
     }
-    let all: Vec<u16> = (1..=50).filter(|tag| *tag != 28).collect();
+    let all: Vec<u16> = (1..=51).filter(|tag| *tag != 28).collect();
     assert_eq!(tags, all);
     for (kind, hex) in nested() {
         let event = cut(kind);
@@ -617,7 +628,7 @@ fn unknown_and_damaged_events_are_refused() {
         refused("00 002d 00000000 000000 0001 0000003afff44180"),
         WireError::Malformed
     );
-    assert_eq!(refused("00 0033"), WireError::UnknownTag(51));
+    assert_eq!(refused("00 0034"), WireError::UnknownTag(52));
     assert_eq!(refused("00 0032 0005"), WireError::UnknownTag(5));
     assert_eq!(refused("00 0032 0001 0009"), WireError::UnknownTag(9));
     // The lists of the service are closed, and its data has 254 bytes at most.

@@ -76,6 +76,8 @@ shell-movie-no-part = Mit { $part } können noch keine Filme aufgenommen werden.
 shell-movie-no-lighter = Filme erfordern „Präzise“. Wähle „Präzise“ in den Spieleinstellungen und öffne das Spiel erneut.
 # Context: Tooltip of a disabled menu item that records a movie, also after its name in the command list: the game uses a modem. Room: two lines.
 shell-movie-no-line = Ein Film kann nicht festhalten, was über die Modemleitung kommt.
+# Context: Tooltip of a disabled menu item that records a movie, also after its name in the command list: several consoles run together over a link cable. Room: two lines.
+shell-movie-no-linked = Verbundene Konsolen sind noch nicht aufnehmbar.
 # Context: Tooltip of a disabled menu item that records a movie, also after its name in the command list: cheats are on. Room: two lines.
 shell-movie-no-cheats = Cheats haben dieses Spiel verändert. Nimm stattdessen ab dem Einschalten auf.
 # Context: Tooltip of a disabled menu item that records a movie, also after its name in the command list: the user changed the game's memory in the debugger, or used a cheat that is off now. Room: two lines.

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 
-use alloc::vec::Vec;
-use core::fmt;
+use alloc::{string::ToString, vec::Vec};
+use core::{fmt, str::FromStr};
 
 use crate::DecodeError;
 
@@ -293,6 +293,25 @@ impl fmt::Display for Operation {
     }
 }
 
+/// Reads the notation back. Only the text that [`fmt::Display`] writes passes.
+/// [`Program::from_operations`] checks the operands and the branches.
+impl FromStr for Operation {
+    type Err = DecodeError;
+
+    fn from_str(text: &str) -> Result<Self, DecodeError> {
+        let words = text
+            .strip_prefix("gba:")
+            .ok_or(DecodeError::MissingSeparator)?;
+        let mut record = [0; 3];
+        for (slot, word) in record.iter_mut().zip(words.split(':')) {
+            *slot = u64::from_str_radix(word, 16).map_err(|_| DecodeError::WrongLength)?;
+        }
+        Self::from_record(record)
+            .filter(|operation| operation.to_string() == text)
+            .ok_or(DecodeError::WrongLength)
+    }
+}
+
 impl Operation {
     /// Stable instruction encoding for machine snapshots and movie events.
     /// Raw patches retain their original single-word encoding.
@@ -437,5 +456,83 @@ impl Operation {
             }
         };
         (op.to_record() == record).then_some(op)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_notation_of_every_instruction_reads_back() {
+        let ram = |address, width| RawPatch {
+            kind: Target::Ram,
+            address,
+            width,
+            value: 0x5a,
+        };
+        let operations = [
+            Operation::Patch(ram(0x0200_0000, Width::Byte)),
+            Operation::RomHalf {
+                offset: 0x01ff_fffe,
+                value: 0xffff,
+            },
+            Operation::Slide {
+                start: ram(0x0300_0000, Width::Word),
+                count: 4,
+                stride: 8,
+                increment: u32::MAX,
+            },
+            Operation::Pointer {
+                source: 0x0300_0004,
+                offset: 0x10,
+                width: Width::Half,
+                value: 7,
+            },
+            Operation::Update {
+                patch: ram(0x0200_0002, Width::Half),
+                op: Update::Or,
+            },
+            Operation::Io {
+                address: 0x0400_0000,
+                width: Width::Half,
+                value: 3,
+            },
+            Operation::If {
+                address: 0x0200_0000,
+                width: Width::Byte,
+                value: 1,
+                test: Test::Never,
+                skip: 2,
+            },
+            Operation::Jump(1),
+            Operation::Nop,
+        ];
+        assert!(Program::from_operations(operations).is_ok());
+        for operation in operations {
+            assert_eq!(operation.to_string().parse(), Ok(operation));
+        }
+    }
+
+    #[test]
+    fn a_damaged_notation_is_refused() {
+        let whole = Operation::Nop.to_string();
+        let (short, _) = whole.rsplit_once(':').unwrap();
+        for text in [
+            "",
+            "gba",
+            "gba:",
+            "ram:02000000:01",
+            "gba:0000000000000000",
+            "gba:1200000000000002:0000000000000000",
+            "gba:+200000000000002",
+            "gba:120000000000000g",
+            short,
+            &whole.to_lowercase(),
+            &alloc::format!("{whole}:0000000000000000"),
+        ] {
+            assert!(text.parse::<Operation>().is_err(), "{text}");
+        }
+        assert!("gba:1200000000000002".parse::<Operation>().is_ok());
     }
 }

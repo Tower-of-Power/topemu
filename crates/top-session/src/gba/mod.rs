@@ -29,7 +29,6 @@ mod faults;
 mod host;
 mod integrity;
 pub mod link;
-mod movie;
 mod multiboot;
 mod netplay;
 pub mod saves;
@@ -39,11 +38,10 @@ mod video;
 pub use debug::{GbaDebugMux, GbaDebugRule};
 pub use host::gba_keys_from_host_buttons;
 pub use integrity::{GbaClaimError, GbaClaimEvidence};
-pub use movie::{GbaMovie, GbaMovieError, GbaMovieEvent, GbaMovieManifest, GbaMutation};
 pub use multiboot::{GbaMultibootError, GbaMultibootLaunchError};
 pub use netplay::{
-    GbaConfirmedField, GbaNetplay, GbaNetplayError, GbaNetplayOutcome, GbaNetplayPolicy,
-    GbaPeerIdentity, GbaResync,
+    GbaColdMachine, GbaConfirmedField, GbaNetplay, GbaNetplayError, GbaNetplayOutcome,
+    GbaNetplayPolicy, GbaPeerIdentity, GbaResync,
 };
 pub use saves::GbaCartInputs;
 pub use state::GbaCheckpoint;
@@ -82,6 +80,18 @@ pub struct GbaGamePak {
     profile: BoardProfile,
 }
 
+fn check_size(rom: &[u8], video_pak: bool) -> Result<(), GbaConfigError> {
+    let limit = if video_pak {
+        cart::video_pak::IMAGE_MAX
+    } else {
+        cart::ROM_MAX
+    };
+    if rom.is_empty() || rom.len() > limit {
+        return Err(GbaConfigError::Rom);
+    }
+    Ok(())
+}
+
 impl GbaGamePak {
     /// # Errors
     /// The effective payload must fit the Game Pak ROM aperture.
@@ -92,14 +102,8 @@ impl GbaGamePak {
     ) -> Result<Self, GbaConfigError> {
         let sha256 = Sha256::digest(&rom).into();
         let catalog = cart::ereader_catalog(&rom).or(catalog);
-        let limit = if catalog.is_some_and(|record| record.video_pak) {
-            cart::video_pak::IMAGE_MAX
-        } else {
-            cart::ROM_MAX
-        };
-        if rom.is_empty() || rom.len() > limit {
-            return Err(GbaConfigError::Rom);
-        }
+        // Before the image is searched for markers.
+        check_size(&rom, catalog.is_some_and(|record| record.video_pak))?;
         let profile = cart::resolve(&rom, overrides, catalog);
         let media = MediaId {
             len: rom.len() as u64,
@@ -109,6 +113,24 @@ impl GbaGamePak {
             rom,
             media,
             profile,
+        })
+    }
+
+    /// The image on a board that is already known, as a movie names it. Neither
+    /// the catalog nor a marker in the image changes it.
+    ///
+    /// # Errors
+    /// The effective payload must fit the Game Pak ROM aperture.
+    pub fn on_board(rom: Box<[u8]>, wiring: CartWiring) -> Result<Self, GbaConfigError> {
+        check_size(&rom, wiring.video_pak)?;
+        let media = MediaId {
+            len: rom.len() as u64,
+            sha256: Sha256::digest(&rom).into(),
+        };
+        Ok(Self {
+            rom,
+            media,
+            profile: wiring.into(),
         })
     }
 
@@ -164,8 +186,6 @@ pub struct GbaSession {
     next_freeze: u64,
     symbols: alloc::sync::Arc<top_probe::symbols::gba::GbaSymbols>,
     debug_state: Option<top_core::gba::GbaRunState>,
-    recording: Option<GbaMovie>,
-    replay: Option<movie::Playback>,
     saves_detached: bool,
     /// The player was told that the save is detached.
     detach_told: bool,
@@ -173,7 +193,6 @@ pub struct GbaSession {
     inspected: bool,
     gate: crate::IntegrityGate,
     qualification: integrity::Qualification,
-    verification: Option<integrity::Verification>,
     /// Log-port history; `None` without the ports or with capture off.
     console: Option<console::Log>,
     info: top_host_api::CoreInfo,
@@ -259,15 +278,12 @@ impl GbaSession {
             next_freeze: 0,
             symbols: alloc::sync::Arc::default(),
             debug_state: None,
-            recording: None,
-            replay: None,
             saves_detached: false,
             detach_told: false,
             retained_cut: GbaCut::new(0),
             inspected: false,
             gate: crate::IntegrityGate::default(),
             qualification,
-            verification: None,
             console,
             info: top_host_api::CoreInfo {
                 name: "TopEmu Game Boy Advance".into(),
@@ -308,6 +324,12 @@ impl GbaSession {
         self.system.machine().identity()
     }
 
+    /// The board of the Game Pak, `None` without one.
+    #[must_use]
+    pub fn wiring(&self) -> Option<CartWiring> {
+        self.system.gba_wiring()
+    }
+
     #[must_use]
     pub const fn cut(&self) -> GbaCut {
         GbaCut::new(self.system.cut().edge)
@@ -325,11 +347,8 @@ impl GbaSession {
 
     #[must_use]
     pub fn confirmed_save(&self) -> Option<(&[u8], Option<cart::RtcSeed>)> {
-        (!self.saves_detached
-            && self.cut() == self.retained_cut
-            && self.capture.field.is_none()
-            && self.replay.is_none())
-        .then(|| (self.system.gba_backup_bytes(), self.system.gba_rtc()))
+        (!self.saves_detached && self.cut() == self.retained_cut && self.capture.field.is_none())
+            .then(|| (self.system.gba_backup_bytes(), self.system.gba_rtc()))
     }
 
     /// The clock of the cartridge, for the player. `None` without one.
@@ -355,15 +374,15 @@ impl GbaSession {
     /// Card records require a verified attachment on the cartridge.
     ///
     /// # Errors
-    /// Refuses invalid input, a session currently replaying a movie, and
-    /// cable, sensor or card input under an integrity claim.
+    /// Refuses invalid input, a session that takes its input from a movie
+    /// under `Verify`, and cable, sensor or card input under any claim.
     pub fn queue_input(&mut self, input: GbaInputEvent) -> Result<(), InputError> {
-        if self.replay.is_some() || (self.gate.forced && !integrity::claim_input(input.input)) {
+        if self.active_integrity_claim() == Some(crate::IntegrityClaim::Verify)
+            || (self.gate.forced && !integrity::claim_input(input.input))
+        {
             return Err(InputError::UnsupportedInput);
         }
-        self.system.queue_input(input)?;
-        self.record(GbaMutation::Input(input));
-        Ok(())
+        self.system.queue_input(input)
     }
 
     /// Assign the next standalone sequence and queue a typed input.
@@ -371,7 +390,11 @@ impl GbaSession {
     /// # Errors
     /// Refuses unsupported, unordered or out-of-range events.
     pub fn push_input(&mut self, at: GbaCut, input: GbaInput) -> Result<(), InputError> {
-        self.queue_input(GbaInputEvent {
+        self.queue_input(self.next_input(at, input)?)
+    }
+
+    fn next_input(&self, at: GbaCut, input: GbaInput) -> Result<GbaInputEvent, InputError> {
+        Ok(GbaInputEvent {
             at,
             seat: SeatId(0),
             seq: self.next_seq()?,
@@ -379,20 +402,20 @@ impl GbaSession {
         })
     }
 
-    /// Change the clock of the Game Pak at the current cut and record it.
+    /// Change the clock of the Game Pak at the current cut.
     ///
     /// # Errors
-    /// Refuses a claimed or replaying session. `Unsupported` without a clock.
+    /// Refuses a claimed session. `Unsupported` without a clock.
     pub fn change_clock(&mut self, act: ClockAct) -> Result<(), EventError> {
         self.gate.check()?;
-        if self.replay.is_some() {
-            return Err(EventError::Refused);
-        }
+        self.apply_clock(act)
+    }
+
+    fn apply_clock(&mut self, act: ClockAct) -> Result<(), EventError> {
         self.system
             .gba_change_clock(act)
             .map_err(|_| EventError::Unsupported)?;
         self.gate.invalidate_cold_boot();
-        self.record(GbaMutation::Clock(act));
         Ok(())
     }
 
@@ -402,32 +425,29 @@ impl GbaSession {
         })
     }
 
-    /// Replace the live cheat set at the current cut and record the mutation.
+    /// Replace the live cheat set at the current cut. The next field installs
+    /// it, and a second set before that field takes the place of the first.
     ///
     /// # Errors
-    /// Refuses a claimed or replaying session, or an invalid cheat set.
+    /// Refuses a claimed session, or an invalid cheat set.
     pub fn set_live_cheats(
         &mut self,
         at: GbaCut,
         patches: &[GbaRawPatch],
     ) -> Result<(), GbaCheatError> {
         self.gate.check().map_err(|_| GbaCheatError::Refused)?;
-        if self.replay.is_some() {
-            return Err(GbaCheatError::Refused);
-        }
         self.system.queue_gba_cheats(at, patches)?;
         if let Some(faults) = &mut self.faults {
             faults.invalidate_wram();
         }
         self.gate.invalidate_cold_boot();
-        self.record(GbaMutation::Cheats(patches.into()));
         Ok(())
     }
 
     /// Replace the live set with a device program at the current cut.
     ///
     /// # Errors
-    /// Refuses a claimed or replaying session, invalid targets, a foreign
+    /// Refuses a claimed session, invalid targets, a foreign
     /// cartridge ID marker, or a program exceeding machine capacity.
     pub fn set_live_cheat_program(
         &mut self,
@@ -435,17 +455,11 @@ impl GbaSession {
         program: &top_cheats::gba::Program,
     ) -> Result<(), GbaCheatError> {
         self.gate.check().map_err(|_| GbaCheatError::Refused)?;
-        if self.replay.is_some() {
-            return Err(GbaCheatError::Refused);
-        }
         self.system.queue_gba_cheat_program(at, program)?;
         if let Some(faults) = &mut self.faults {
             faults.invalidate_wram();
         }
         self.gate.invalidate_cold_boot();
-        if self.recording.is_some() {
-            self.record(GbaMutation::CheatProgram(program.operations().collect()));
-        }
         Ok(())
     }
 
@@ -548,22 +562,18 @@ impl GbaSession {
         Some(stats)
     }
 
-    fn run_unobserved(&mut self, limit: Option<GbaCut>) -> Result<(), GbaRunError> {
-        self.run_prefix(limit, false)
+    fn run_unobserved(&mut self) -> Result<(), GbaRunError> {
+        self.run_live_field(false)
     }
 
-    fn run_prefix(&mut self, limit: Option<GbaCut>, retained: bool) -> Result<(), GbaRunError> {
+    fn run_live_field(&mut self, retained: bool) -> Result<(), GbaRunError> {
         let field = *self
             .capture
             .field
             .get_or_insert_with(|| self.system.gba_field());
         let faults = if retained { self.faults.as_mut() } else { None };
         let mut sink = self.capture.sink_with_faults(faults);
-        if let Some(limit) = limit {
-            self.system.run_gba_field_prefix(field, limit, &mut sink)?;
-        } else {
-            self.system.run_gba_field(field, &mut sink)?;
-        }
+        self.system.run_gba_field(field, &mut sink)?;
         Ok(())
     }
 
@@ -571,11 +581,7 @@ impl GbaSession {
         let Some((depth, slot)) = &mut self.prediction else {
             return Ok(false);
         };
-        if self.gate.check().is_err()
-            || self.debugger.is_some()
-            || self.recording.is_some()
-            || self.replay.is_some()
-        {
+        if self.gate.check().is_err() || self.debugger.is_some() {
             return Ok(false);
         }
         self.system.save_gba_slot(slot)?;

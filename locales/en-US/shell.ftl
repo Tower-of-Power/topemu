@@ -75,6 +75,8 @@ shell-movie-no-part = Movies cannot be recorded with { $part } yet.
 shell-movie-no-lighter = Movies require Accurate. Choose Accurate in Game settings and reopen the game.
 # Context: Tooltip of a disabled menu item that records a movie, also after its name in the command list: the game uses a modem. Room: two lines.
 shell-movie-no-line = A movie cannot hold what comes over the modem line.
+# Context: Tooltip of a disabled menu item that records a movie, also after its name in the command list: several consoles run together over a link cable. Room: two lines.
+shell-movie-no-linked = Linked consoles cannot be recorded yet.
 # Context: Tooltip of a disabled menu item that records a movie, also after its name in the command list: cheats are on. Room: two lines.
 shell-movie-no-cheats = Cheats have changed this game. Record from power-on instead.
 # Context: Tooltip of a disabled menu item that records a movie, also after its name in the command list: the user changed the game's memory in the debugger, or used a cheat that is off now. Room: two lines.

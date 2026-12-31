@@ -86,7 +86,7 @@ pub(crate) struct Editor {
     /// Return the game to the cut at which the editor was opened. Preview
     /// writes must never replace a player's durable saves.
     pub(crate) entry: Vec<u8>,
-    pub(crate) cheats: top_cheats::Patches,
+    pub(crate) cheats: super::Cheats,
 }
 
 impl Editor {

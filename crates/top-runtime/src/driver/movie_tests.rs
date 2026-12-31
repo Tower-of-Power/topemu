@@ -25,6 +25,7 @@ mod attach;
 mod channelf;
 mod gb;
 mod gb_link;
+mod gba;
 pub(crate) mod light;
 mod lynx;
 mod mcd;
@@ -505,7 +506,8 @@ fn cheats_are_recorded_and_follow_the_place_in_the_log() {
     };
     rig.driver.command(change()).unwrap();
     rig.run(3);
-    assert_eq!(rig.driver.movie.cheats(), Some(patches.clone()));
+    let list = crate::movie::Cheats::Patches(patches.clone());
+    assert_eq!(rig.driver.movie.cheats(), Some(list));
 
     rig.driver.load_state(&before).unwrap();
     assert_eq!(

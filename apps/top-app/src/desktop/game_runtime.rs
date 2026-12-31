@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 use std::{fs, io, sync::mpsc, time::Instant};
-use top_host_api::{DebugError, EffectKind, MessageTarget, RunOutcome, StepUnit};
+use top_host_api::{DebugError, EffectKind, EventError, MessageTarget, RunOutcome, StepUnit};
 use top_i18n::t;
 use top_runtime::{
     Clock, Command, CommandError, Event, Reply, atomic_replace, input, movie::MovieRefusal,
@@ -619,7 +619,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                     }
                     (Some(Pending::SwipeCard(_)), Err(error)) => {
                         let message = match error {
-                            CommandError::Debug(DebugError::QueueFull) => {
+                            CommandError::Input(EventError::Full) => {
                                 t!("ereader-card-queue-full")
                             }
                             _ => t!("ereader-card-refused"),

@@ -59,7 +59,7 @@ impl GbaSession {
     }
 
     /// # Errors
-    /// Refuses claimed or movie-controlled sessions and incompatible Slots.
+    /// Refuses claimed sessions and incompatible Slots.
     pub fn restore_checkpoint(&mut self, checkpoint: &mut GbaCheckpoint) -> Result<(), StateError> {
         self.allow_external_load()?;
         self.restore_private(checkpoint)?;
@@ -159,11 +159,7 @@ impl GbaSession {
     }
 
     fn allow_external_load(&self) -> Result<(), StateError> {
-        self.gate.check().map_err(|_| StateError::Refused)?;
-        if self.recording.is_some() || self.replay.is_some() {
-            return Err(StateError::Refused);
-        }
-        Ok(())
+        self.gate.check().map_err(|_| StateError::Refused)
     }
 
     fn after_restore(&mut self) {

@@ -14,7 +14,8 @@
 //!
 //! Limits of this composition: the picture has no screen model or frame
 //! blending, and there are no rewind, cheats, achievements or e-Reader card
-//! swipes.
+//! swipes. A movie is refused: the common container has no record of a linked
+//! session yet.
 
 use std::{
     fs, io,
@@ -635,6 +636,10 @@ impl MemoryMap for GbaLinkDesktop {
 }
 
 impl RuntimeSession for GbaLinkDesktop {
+    fn linked_consoles(&self) -> bool {
+        true
+    }
+
     fn clock_readings(&self) -> Vec<ClockReading> {
         (0u8..)
             .zip(&self.files)

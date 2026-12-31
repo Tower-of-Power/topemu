@@ -599,6 +599,7 @@ tagged!(HostEventKind {
     48 GbSonarProfile { seat, samples };
     49 GbMobileService { seat, event };
     50 NeoGeoCabinet(act);
+    51 GbaCardSwipe { seat, len, sha256 };
 });
 
 tagged!(CabinetAct {

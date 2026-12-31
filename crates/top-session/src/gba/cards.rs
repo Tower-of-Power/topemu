@@ -456,7 +456,14 @@ impl GbaSession {
         self.system.gba_has_ereader()
     }
 
-    /// Supply an immutable card attachment for input, playback or restore.
+    /// Whether the reader holds a card or one waits for it, so that the state
+    /// needs its attachment.
+    #[must_use]
+    pub fn card_waiting(&self) -> bool {
+        self.system.gba_card_waiting()
+    }
+
+    /// Supply an immutable card attachment for input or restore.
     ///
     /// # Errors
     /// Requires a mounted e-Reader and a valid canonical attachment identity.
@@ -468,7 +475,7 @@ impl GbaSession {
     /// Queue one imported strip at a master-cycle cut.
     ///
     /// # Errors
-    /// Rejects incompatible boards, late input, replay and a full input queue.
+    /// Rejects incompatible boards, late input, a claim and a full input queue.
     pub fn queue_card_swipe(&mut self, at: GbaCut, swipe: &Swipe) -> Result<(), InputError> {
         self.system.attach_gba_card(swipe.clone())?;
         self.push_input(at, GbaInput::Cartridge(CartInput::CardScan(swipe.id())))
@@ -482,7 +489,7 @@ mod tests {
         GbaConsole,
         cart::{EReader, Overrides},
     };
-    use top_host_api::StateContext;
+    use top_host_api::{CoreSession, EventError, HostEvent, HostEventKind, StateContext};
 
     use super::*;
     use crate::gba::{GbaCartInputs, GbaFirmware, GbaGamePak};
@@ -566,19 +573,26 @@ mod tests {
     }
 
     #[test]
-    fn movie_requires_card_attachments_before_playback() {
+    fn a_swipe_event_names_a_card_that_the_cartridge_has() {
         let card = import(&fixture(), CardFormat::Bin).unwrap();
         let swipe = card[0].swipe();
-        let mut source = launch();
-        let mut replay = launch();
-        source.start_recording().unwrap();
-        source.queue_card_swipe(GbaCut::new(8), swipe).unwrap();
-        let movie = source.finish_recording().unwrap();
-        assert!(replay.start_playback(movie.clone()).is_err());
-        replay
+        let CardId { len, sha256 } = swipe.id();
+        let event = |seat| HostEvent {
+            at: None,
+            kind: HostEventKind::GbaCardSwipe { seat, len, sha256 },
+        };
+        let mut direct = launch();
+        direct.queue_card_swipe(GbaCut::new(0), swipe).unwrap();
+        let mut session = launch();
+        let before = session.state_hash().unwrap();
+        assert_eq!(session.push_event(event(0)), Err(EventError::Unsupported));
+        session
             .attach_card(swipe.id(), swipe.bytes().into())
             .unwrap();
-        replay.start_playback(movie).unwrap();
+        assert_eq!(session.push_event(event(1)), Err(EventError::Unsupported));
+        assert_eq!(session.state_hash().unwrap(), before);
+        assert_eq!(session.push_event(event(0)), Ok(()));
+        assert_eq!(session.state_hash().unwrap(), direct.state_hash().unwrap());
     }
 
     #[test]

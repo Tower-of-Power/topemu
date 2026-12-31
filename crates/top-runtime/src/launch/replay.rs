@@ -28,7 +28,13 @@
 //!    Every refusal also names each file whose digest is not the movie's, with
 //!    both digests, and each firmware image that was not found.
 //! 4. No save file of the user is read or written.
+//! 5. **Cards** of an e-Reader follow the media, for a movie that swipes any.
+//!    The movie has only their digests. One file can hold several strips, so
+//!    fewer files than strips are enough, and their order does not matter. A
+//!    refusal names every strip that is in none of the files, with the field of
+//!    its first swipe.
 
+mod cards;
 mod report;
 
 use std::{
@@ -53,7 +59,8 @@ use top_workbench::{Console, DigestScheme, Manifest, Medium, MovieStart, SeatMan
 pub use report::{Report, inspect};
 
 use super::{
-    a2600, a5200, a7800, channelf, gb, ld, lynx, mcd, md, neogeo, nes, odyssey, pce, sms, snes, x32,
+    a2600, a5200, a7800, channelf, gb, gba, ld, lynx, mcd, md, neogeo, nes, odyssey, pce, sms,
+    snes, x32,
 };
 use crate::{
     FrameReceiver, MonotonicClock, Runtime, RuntimeOptions, RuntimeSession,
@@ -70,6 +77,7 @@ const FAMILIES: &[Family] = &[
     Family::new("gb", gb),
     Family::new("gb-link", gb_pair),
     Family::new("gb-dmg07", gb_quad),
+    Family::new("gba", gba).with_cards(),
     Family::new("lynx", lynx),
     Family::new("lynx-link", lynx_link),
     Family::new("mcd", mega_cd),
@@ -192,6 +200,32 @@ fn gb_quad(files: &Files<'_>) -> Opened {
     let media: Vec<_> = consoles.iter().map(GbFiles::media).collect();
     let quad = gb::link::from_quad_movie(files.movie, &media)?;
     files.machine(crate::gb_quad::LinkedGbQuad::without_saves(quad))
+}
+
+/// A Game Boy Advance with a Game Pak or a multiboot program. The open BIOS is
+/// part of this program, so only a movie of the stock one needs a file.
+fn gba(files: &Files<'_>) -> Opened {
+    use gba::replay;
+
+    let role = if files.has(0, replay::MULTIBOOT) {
+        replay::MULTIBOOT
+    } else {
+        replay::CARTRIDGE
+    };
+    let stock = files.console(0).is_some_and(replay::needs_bios);
+    let bios = stock.then(|| files.firmware(0, replay::BIOS));
+    let media = replay::GbaMedia {
+        image: files.image(0, role)?,
+        bios: bios.filter(|image| !image.is_empty()),
+    };
+    let mut desktop = replay::from_movie(files.movie, media)?;
+    let given = files.given.media.get(file_count(&files.media)..);
+    for card in cards::find(cards::strips(files.movie), given.unwrap_or_default())? {
+        desktop
+            .attach_gba_card(&card)
+            .map_err(|_| "the movie swipes a card on a board without an e-Reader")?;
+    }
+    files.machine(desktop)
 }
 
 fn lynx(files: &Files<'_>) -> Opened {
@@ -486,7 +520,8 @@ fn mega_ld(files: &Files<'_>) -> Opened {
 /// What the user supplies to open a movie.
 #[derive(Clone, Copy, Debug)]
 pub struct ReplayFiles<'a> {
-    /// One file for each of the media files in [`Report`], in that order.
+    /// One file for each of the media files in [`Report`], in that order. A
+    /// card file with several strips is given once.
     pub media: &'a [PathBuf],
     /// The firmware folder. An image is found in it by its digest.
     pub firmware: &'a Path,
@@ -541,14 +576,21 @@ pub fn open(movie: &BenchMovie, given: ReplayFiles<'_>) -> Result<ReplayMachine,
     let (family, row) = target(movie).map_err(ReplayError)?;
     let media = family.media(row);
     let count = file_count(&media);
-    if given.media.len() != count {
+    let strips = family.strips(movie);
+    if !(count..=count + strips.len()).contains(&given.media.len()) {
+        let cards = if strips.is_empty() {
+            String::new()
+        } else {
+            format!(", then the file(s) of {} card strip(s),", strips.len())
+        };
         let mut text = format!(
-            "the movie needs {count} media file(s) and {} were given",
+            "the movie needs {count} media file(s){cards} and {} were given",
             given.media.len()
         );
         for (number, medium) in first_of_each_file(&media) {
             let _ = write!(text, "; {}. {}", number + 1, expected(medium));
         }
+        cards::list(&mut text, count + 1, &strips);
         return Err(ReplayError(text));
     }
     // A device has no end and a pipe can block, so neither is opened.
@@ -572,6 +614,13 @@ pub fn open(movie: &BenchMovie, given: ReplayFiles<'_>) -> Result<ReplayMachine,
         }
         ReplayError(text)
     })
+}
+
+/// Whether a movie swipes e-Reader cards, so that it plays only with their
+/// files.
+#[must_use]
+pub fn has_cards(movie: &BenchMovie) -> bool {
+    !cards::strips(movie).is_empty()
 }
 
 /// The core keys whose movies [`open`] accepts.
@@ -629,6 +678,7 @@ struct Family {
     without_file: Option<&'static str>,
     in_one_file: Option<&'static str>,
     in_one_file_per_slot: bool,
+    with_cards: bool,
 }
 
 impl Family {
@@ -639,6 +689,7 @@ impl Family {
             without_file: None,
             in_one_file: None,
             in_one_file_per_slot: false,
+            with_cards: false,
         }
     }
 
@@ -659,6 +710,20 @@ impl Family {
     const fn in_one_file_per_slot(mut self) -> Self {
         self.in_one_file_per_slot = true;
         self
+    }
+
+    /// The player can swipe cards, which are files too.
+    const fn with_cards(mut self) -> Self {
+        self.with_cards = true;
+        self
+    }
+
+    fn strips(&self, movie: &BenchMovie) -> Vec<cards::Strip> {
+        if self.with_cards {
+            cards::strips(movie)
+        } else {
+            Vec::new()
+        }
     }
 
     /// Whether two media of one console come in one file.

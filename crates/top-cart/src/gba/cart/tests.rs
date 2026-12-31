@@ -995,6 +995,71 @@ fn tilt_latches_both_axes_on_a_valid_pair() {
 }
 
 #[test]
+fn a_wiring_comes_back_from_its_record_and_other_bytes_are_refused() {
+    let flash = FlashId::MACRONIX_1M;
+    let chips = [
+        SaveHardware::None,
+        SaveHardware::Sram32K,
+        SaveHardware::Flash64K(flash),
+        SaveHardware::Flash128K(flash),
+        SaveHardware::Eeprom512B,
+        SaveHardware::Eeprom8K,
+        SaveHardware::EepromUnresolved,
+    ];
+    let mut wirings: Vec<_> = chips.map(board).into();
+    wirings.push(CartWiring {
+        mirroring: true,
+        ..PLAIN
+    });
+    wirings.push(CartWiring {
+        video_pak: true,
+        ..PLAIN
+    });
+    wirings.push(CartWiring {
+        tilt: true,
+        ..PLAIN
+    });
+    for reader in [EReader::Japan, EReader::NorthAmerica, EReader::JapanPlus] {
+        wirings.push(CartWiring {
+            ereader: Some(reader),
+            ..PLAIN
+        });
+    }
+    for bits in 0..32_u8 {
+        let bit = |place: u8| bits >> place & 1 != 0;
+        let readback = if bit(4) {
+            GpioReadback::Merged
+        } else {
+            GpioReadback::Device
+        };
+        wirings.push(CartWiring {
+            gpio: Some(GpioWiring {
+                rtc: bit(0),
+                solar: bit(1),
+                gyro: bit(2),
+                rumble: bit(3),
+                readback,
+            }),
+            ..PLAIN
+        });
+    }
+    let records: Vec<_> = wirings.iter().map(CartWiring::record).collect();
+    for (index, (wiring, record)) in wirings.iter().zip(&records).enumerate() {
+        assert_eq!(CartWiring::from_record(*record), Some(*wiring));
+        assert!(!records[..index].contains(record), "{record:?} twice");
+    }
+    for unknown in [
+        [7, 0, 0, 0, 0],
+        [1, flash.manufacturer, flash.device, 0, 0],
+        [0, 0, 0, 0x20, 0],
+        [0, 0, 0, 0, 0x02],
+        [0, 0, 0, 0, 0x41],
+    ] {
+        assert_eq!(CartWiring::from_record(unknown), None, "{unknown:?}");
+    }
+}
+
+#[test]
 fn boards_without_devices_ignore_samples_and_the_motor_pin() {
     let mut cart = mount(vec![0; 0x100], RTC_BOARD);
     assert_eq!(cart.sensor_state(), None);

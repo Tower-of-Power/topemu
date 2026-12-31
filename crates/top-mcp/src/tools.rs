@@ -1987,7 +1987,7 @@ pub(crate) const TOOLS: &[Tool] = &[
             Param::new(
                 "media",
                 Kind::Strings,
-                "The game files, in the order of `replay.mediaFiles` in movie.inspect, which gives their digests.",
+                "The game files, in the order of `replay.mediaFiles` in movie.inspect, which gives their digests. A card file that holds several of the listed strips is given once.",
             ),
             Param::new(
                 "bios",

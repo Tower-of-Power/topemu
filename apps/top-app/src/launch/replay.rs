@@ -8,6 +8,7 @@ use top_i18n::t;
 use top_runtime::{
     Clock, FrameReceiver, Runtime, RuntimeOptions,
     launch::{
+        gba::replay::{self as rt_gba, GbaMedia},
         md::{self, MdMedia},
         sms::{self, SmsMedia},
         x32::{self, X32Media},
@@ -16,8 +17,11 @@ use top_runtime::{
     movie::BenchMovie,
 };
 use top_session::S32xCdProfile;
+use top_ui::settings::DataFolder;
 
-use super::{Config, Launch, MarsBoard, MdLaunch, Refusal, SmsLaunch, Staged, X32CdLaunch};
+use super::{
+    Config, Launch, MarsBoard, MdLaunch, Refusal, SmsLaunch, Staged, X32CdLaunch, gba::GbaStart,
+};
 use crate::{GameRuntime, folders::Folders};
 
 /// What a start does with a movie.
@@ -58,6 +62,7 @@ impl Staged {
             Launch::A7800(start) => &**start,
             Launch::Channelf(start) => &**start,
             Launch::Gb(start) if !start.super_game_boy() => &**start,
+            Launch::Gba(start) => &**start,
             Launch::Lynx(start) => &**start,
             Launch::NeoGeo(start) => &**start,
             Launch::Nes(start) => &**start,
@@ -94,6 +99,13 @@ impl Staged {
             start.bios = sms::movie_bios(&movie).and_then(|(board, sha256)| {
                 crate::bios::sms_movie_firmware(board, sha256, config, &folder)
             });
+        }
+        if let Launch::Gba(start) = &mut self.launch {
+            if top_runtime::launch::replay::has_cards(&movie) {
+                return Err(io::Error::other(t!("gba-movie-needs-cards")));
+            }
+            let folder = folders.path(DataFolder::Bios, config);
+            start.fit_movie(super::gba::stock_bios(config, &folder));
         }
         if let Launch::Snes(start) = &mut self.launch {
             start.fit_movie(&movie, config, folders)?;
@@ -212,6 +224,26 @@ impl<C: Clock + Send + 'static> Replays<C> for X32CdLaunch {
             media
                 .replay(&movie, &bytes, tmss.as_deref().unwrap_or_default())
                 .map_err(refused)
+        })
+    }
+}
+
+impl<C: Clock + Send + 'static> Replays<C> for GbaStart {
+    fn replay(
+        &self,
+        movie: Arc<BenchMovie>,
+        clock: C,
+        options: RuntimeOptions,
+        image: Vec<u8>,
+    ) -> io::Result<(Runtime, FrameReceiver)> {
+        let symbols = self.symbols.clone();
+        let bios = self.movie_bios.clone();
+        Runtime::spawn_with(clock, None, options, move |_| {
+            let media = GbaMedia { image, bios };
+            let mut desktop = rt_gba::from_movie(&movie, media).map_err(refused)?;
+            let symbols = Arc::unwrap_or_clone(symbols);
+            desktop.session_mut().set_symbols(symbols);
+            Ok(desktop)
         })
     }
 }

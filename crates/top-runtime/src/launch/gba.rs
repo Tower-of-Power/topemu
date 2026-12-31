@@ -8,7 +8,8 @@
 
 use std::{
     fmt::{self, Write as _},
-    io,
+    fs,
+    io::{self, Read as _},
     num::NonZeroU64,
     path::{Path, PathBuf},
 };
@@ -21,12 +22,13 @@ use top_content::{
     gba::{BoardProfile, FlashId, Overrides, SaveHardware, SaveSource, SaveStatus, catalog_record},
 };
 use top_core::gba::{
-    BiosImage, GBA_BEHAVIOR_EPOCH, GbaCheatError, GbaConsole, GbaCut, GbaTimebase, InputError,
-    cart::RtcSeed, resolve_gba_firmware,
+    BiosImage, GBA_BEHAVIOR_EPOCH, GbaCheatError, GbaConsole, GbaCut, GbaTimebase, cart::RtcSeed,
+    resolve_gba_firmware,
 };
 pub use top_core::gba::{GbaBoot, GbaEntry, GbaFirmwareSource};
 use top_host_api::clock::{
-    CivilTime, ClockAct, ClockBase, ClockChoice, ClockOrigin, ClockReading, ClockSource, resolve,
+    CivilTime, ClockAct, ClockBase, ClockChoice, ClockOrigin, ClockReading, ClockSource,
+    ClockStart, resolve,
 };
 use top_host_api::{
     AchievementMemory, AvInfo, CoreInfo, CoreSession, DebugError, DevicePath, EnhancementClass,
@@ -37,13 +39,14 @@ use top_host_api::{
 };
 pub use top_session::gba::{GbaPresentation, GbaScreen};
 use top_session::{
-    WriteAck,
+    VerifyGate, VerifyHold, WriteAck,
     gba::{
-        GbaCartInputs, GbaClaimError, GbaFirmware, GbaGamePak, GbaMultibootImage, GbaSession,
-        cards::Swipe,
+        GbaCartInputs, GbaFirmware, GbaGamePak, GbaMultibootImage, GbaSession,
+        cards::{self, CardFormat, Swipe},
         saves::{CLOCK_ROLE, GbaSaveKey, GbaSaves, RtcTrailer, cold_clock},
     },
 };
+use top_workbench::{Console, ReplayLaw};
 
 use super::gb::now_unix_seconds;
 use crate::{
@@ -52,6 +55,7 @@ use crate::{
 };
 
 mod link;
+pub mod replay;
 
 pub use link::{
     GBA_LINK_AUDIO_FOCUS_KEY, GBA_LINK_SEATS, GbaLinkDesktop, GbaLinkSeatLaunch,
@@ -438,9 +442,11 @@ fn resolve_pak(rom: Box<[u8]>, overrides: Overrides) -> io::Result<GbaGamePak> {
 }
 
 /// How the clock of one board starts.
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Default)]
 struct StartedClock {
     cold: RtcSeed,
+    /// The start as a movie keeps it. `None` without a clock.
+    start: Option<ClockStart>,
     /// The host's time if the session is to store a record. A board without a
     /// clock and a fixed clock keep nothing.
     keep: Option<u64>,
@@ -460,14 +466,16 @@ fn seed_clock(
     }
     let utc = match choice {
         ClockChoice::Fixed(date) => {
+            let start = ClockStart {
+                source: ClockSource::Fixed,
+                now: date,
+                away: Vec::new(),
+            };
             return Ok(StartedClock {
                 cold: RtcSeed::from_civil(date),
                 keep: None,
-                origin: Some(ClockOrigin {
-                    source: ClockSource::Fixed,
-                    away: None,
-                    notice: None,
-                }),
+                origin: Some(ClockOrigin::of(&start, &[], CLOCK_ROLE)),
+                start: Some(start),
             });
         }
         ClockChoice::Host(host) => host.utc,
@@ -500,6 +508,7 @@ fn seed_clock(
         cold: cold_clock(&start, kept.map(|(clock, _)| clock)),
         keep: Some(utc),
         origin: Some(ClockOrigin::of(&start, &notices, CLOCK_ROLE)),
+        start: Some(start),
     })
 }
 
@@ -617,19 +626,93 @@ const fn is_clock_set(kind: &HostEventKind) -> bool {
     )
 }
 
+/// Far above any card: the largest RAW strip is under 3 KiB.
+const CARD_FILE_MAX: u64 = 1 << 20;
+
+/// The strips of one e-Reader card file, in the order the file holds them.
+///
+/// # Errors
+/// Gives `InvalidData` for a file that is no card, and the errors of the read.
+pub fn read_card(path: &Path) -> io::Result<Vec<Swipe>> {
+    let invalid = || io::Error::new(io::ErrorKind::InvalidData, "this file is no e-Reader card");
+    let mut bytes = Vec::new();
+    fs::File::open(path)?
+        .take(CARD_FILE_MAX + 1)
+        .read_to_end(&mut bytes)?;
+    if bytes.len() as u64 > CARD_FILE_MAX {
+        return Err(invalid());
+    }
+    let strips = cards::import(&bytes, CardFormat::Auto).map_err(|_| invalid())?;
+    Ok(strips.iter().map(|strip| strip.swipe().clone()).collect())
+}
+
 /// The runtime session: the machine, its battery and its clock record.
 pub struct GbaDesktop {
     /// On the heap: a launch passes the desktop up by value through several
     /// callers, and each unoptimized frame would hold a copy of the machine.
     session: Box<GbaSession>,
     saves: Option<GbaSaves>,
-    /// A cheat list waiting for an earlier one to take effect.
-    queued_cheats: Option<Program>,
-    /// The host's cheat list, in effect or waiting.
+    /// The host's cheat list, in effect or waiting for the next field.
     cheats: Program,
     /// `None` when nothing is stored.
     clock_record: Option<ClockRecord>,
     clock_origin: Option<ClockOrigin>,
+    /// How the clock started, for the manifest of a movie.
+    clock_start: Option<ClockStart>,
+}
+
+fn power_on_error(error: &dyn fmt::Debug) -> io::Error {
+    io::Error::new(
+        io::ErrorKind::InvalidData,
+        format!("Game Boy Advance power-on failed: {error:?}"),
+    )
+}
+
+/// Power on the console with a Game Pak.
+fn power_on(
+    firmware: GbaFirmware,
+    pak: GbaGamePak,
+    cold: GbaCartInputs,
+    log_ports: bool,
+) -> io::Result<Box<GbaSession>> {
+    let launch = if log_ports {
+        GbaSession::launch_with_log_ports
+    } else {
+        GbaSession::launch
+    };
+    launch(
+        GbaConsole::Agb001,
+        NonZeroU64::MIN,
+        firmware,
+        Some(pak),
+        cold,
+    )
+    .map(Box::new)
+    .map_err(|error| power_on_error(&error))
+}
+
+/// Power on the console at the entry of a multiboot program, without a Game Pak.
+fn power_on_multiboot(image: Vec<u8>, open: bool, bios: &[u8]) -> io::Result<Box<GbaSession>> {
+    let image = GbaMultibootImage::new(image.into_boxed_slice()).map_err(|_| {
+        io::Error::new(
+            io::ErrorKind::InvalidData,
+            "A multiboot image must be 200 bytes to 256 KiB.",
+        )
+    })?;
+    let source = if open {
+        GbaFirmwareSource::Open
+    } else {
+        GbaFirmwareSource::Stock
+    };
+    GbaSession::launch_multiboot_direct(
+        GbaConsole::Agb001,
+        NonZeroU64::MIN,
+        &image,
+        source,
+        Some(bios),
+    )
+    .map(Box::new)
+    .map_err(|error| power_on_error(&error))
 }
 
 impl GbaDesktop {
@@ -659,34 +742,24 @@ impl GbaDesktop {
             })
             .transpose()?;
         let clock = seed_clock(params.clock, has_clock, &key, rtc)?;
-        let launch = if params.log_ports {
-            GbaSession::launch_with_log_ports
-        } else {
-            GbaSession::launch
-        };
-        let session = launch(
-            GbaConsole::Agb001,
-            NonZeroU64::MIN,
+        let session = power_on(
             GbaFirmware {
                 boot: params.bios.boot,
                 bytes: params.bios.bytes,
             },
-            Some(pak),
+            pak,
             GbaCartInputs {
                 save: saves.as_ref().map(|saves| saves.image().into()),
                 rtc: clock.cold,
             },
-        )
-        .map(Box::new)
-        .map_err(|error| invalid(format!("Game Boy Advance power-on failed: {error:?}")))?;
+            params.log_ports,
+        )?;
         let clock_record = clock.keep.map(|utc| ClockRecord::new(utc, session.cut()));
         let mut desktop = Self {
-            session,
             saves,
-            queued_cheats: None,
-            cheats: Program::default(),
             clock_record,
             clock_origin: clock.origin,
+            ..Self::without_store(session, clock.start)
         };
         desktop.session.set_presentation(params.presentation);
         desktop.session.set_guest_diagnostics(true);
@@ -696,32 +769,23 @@ impl GbaDesktop {
     /// A multiboot image has no Game Pak, so no battery or clock. The app
     /// starts it through the direct EWRAM preset.
     fn open_multiboot(params: &GbaLaunchParams, rom: Vec<u8>) -> io::Result<Self> {
-        let invalid = |message: String| io::Error::new(io::ErrorKind::InvalidData, message);
-        let image = GbaMultibootImage::new(rom.into_boxed_slice())
-            .map_err(|_| invalid("A multiboot image must be 200 bytes to 256 KiB.".into()))?;
-        let source = if params.bios.is_open() {
-            GbaFirmwareSource::Open
-        } else {
-            GbaFirmwareSource::Stock
-        };
-        let mut session = GbaSession::launch_multiboot_direct(
-            GbaConsole::Agb001,
-            NonZeroU64::MIN,
-            &image,
-            source,
-            Some(&params.bios.bytes),
-        )
-        .map(Box::new)
-        .map_err(|error| invalid(format!("Game Boy Advance power-on failed: {error:?}")))?;
+        let mut session = power_on_multiboot(rom, params.bios.is_open(), &params.bios.bytes)?;
         session.set_presentation(params.presentation);
-        Ok(Self {
+        Ok(Self::without_store(session, None))
+    }
+
+    /// The desktop of a machine that keeps its save and its clock to itself.
+    fn without_store(session: Box<GbaSession>, clock_start: Option<ClockStart>) -> Self {
+        Self {
             session,
             saves: None,
-            queued_cheats: None,
             cheats: Program::default(),
             clock_record: None,
-            clock_origin: None,
-        })
+            clock_origin: clock_start
+                .as_ref()
+                .map(|start| ClockOrigin::of(start, &[], CLOCK_ROLE)),
+            clock_start,
+        }
     }
 
     #[must_use]
@@ -805,11 +869,6 @@ impl CoreSession for GbaDesktop {
         ctl: RunControl,
         out: &mut FrameOutputs<'_, 'frame>,
     ) -> RunOutcome {
-        if let Some(program) = self.queued_cheats.take()
-            && self.queue_cheats(&program) == Err(GbaCheatError::AlreadyQueued)
-        {
-            self.queued_cheats = Some(program);
-        }
         self.session.run_frame(ctl, out)
     }
 
@@ -847,6 +906,28 @@ impl CoreSession for GbaDesktop {
 
     fn layers(&mut self) -> Option<&mut dyn LayerTap> {
         self.session.layers()
+    }
+}
+
+/// The options have their own keys here, as in [`CoreSession::push_event`].
+impl VerifyGate for GbaDesktop {
+    fn enter_verify(&mut self) -> Result<VerifyHold, DebugError> {
+        self.session.enter_verify()
+    }
+
+    fn feed_verified(&mut self, hold: &VerifyHold, event: HostEvent) -> Result<(), EventError> {
+        if self.holds_verify() && matches!(event.kind, HostEventKind::Option { .. }) {
+            return self.push_event(event);
+        }
+        self.session.feed_verified(hold, event)
+    }
+
+    fn leave_verify(&mut self, hold: VerifyHold) {
+        self.session.leave_verify(hold);
+    }
+
+    fn holds_verify(&self) -> bool {
+        self.session.holds_verify()
     }
 }
 
@@ -900,13 +981,23 @@ impl RuntimeSession for GbaDesktop {
     }
 
     fn set_integrity_mode(&mut self, enabled: bool) -> Result<(), DebugError> {
-        self.session
-            .set_integrity_mode(enabled)
-            .map_err(|error| match error {
-                GbaClaimError::RequiresColdBoot => DebugError::IntegrityRequiresColdBoot,
-                GbaClaimError::Refused(reason) => DebugError::IntegrityOption(reason),
-                _ => DebugError::Refused,
-            })
+        self.session.set_integrity_mode(enabled).map_err(Into::into)
+    }
+
+    fn state_hash(&mut self) -> Result<u64, StateError> {
+        self.session.state_hash()
+    }
+
+    fn replay_law(&mut self) -> Option<ReplayLaw> {
+        Some(replay::replay_law(&self.session))
+    }
+
+    fn manifest_consoles(&mut self) -> Option<Vec<Console>> {
+        replay::console(&self.session, self.clock_start.as_ref()).map(|console| vec![console])
+    }
+
+    fn verify_gate(&mut self) -> Option<&mut dyn VerifyGate> {
+        Some(self)
     }
 
     fn debugger_status(&mut self) -> (bool, bool) {
@@ -917,16 +1008,12 @@ impl RuntimeSession for GbaDesktop {
     }
 
     fn set_gba_cheats(&mut self, program: &Program) -> Result<(), DebugError> {
-        self.queued_cheats = None;
         // Installing nothing over nothing would still end the cold boot.
         if program.operations().len() == 0 && !self.session.live_cheats() {
             self.cheats = Program::default();
             return Ok(());
         }
         match self.queue_cheats(program) {
-            // The earlier list takes effect in the next field; this one
-            // follows it.
-            Err(GbaCheatError::AlreadyQueued) => self.queued_cheats = Some(program.clone()),
             Err(GbaCheatError::TooMany) => return Err(DebugError::QueueFull),
             Err(GbaCheatError::List(error)) => {
                 return Err(DebugError::RefusedBecause(error.reason));
@@ -942,20 +1029,18 @@ impl RuntimeSession for GbaDesktop {
         self.cheats.operations().map(|op| op.to_string()).collect()
     }
 
-    fn swipe_gba_cards(&mut self, cards: &[Swipe]) -> Result<(), DebugError> {
-        if !self.session.has_ereader() {
-            return Err(DebugError::Unsupported);
-        }
-        let at = self.session.cut();
-        for card in cards {
-            self.session
-                .queue_card_swipe(at, card)
-                .map_err(|error| match error {
-                    InputError::QueueFull => DebugError::QueueFull,
-                    _ => DebugError::Refused,
-                })?;
-        }
-        Ok(())
+    fn follow_gba_cheats(&mut self, program: &Program) {
+        self.cheats = program.clone();
+    }
+
+    fn attach_gba_card(&mut self, card: &Swipe) -> Result<(), DebugError> {
+        self.session
+            .attach_card(card.id(), card.bytes().into())
+            .map_err(|_| DebugError::Unsupported)
+    }
+
+    fn gba_card_waiting(&self) -> bool {
+        self.session.card_waiting()
     }
 
     fn gdb_target(&mut self) -> Option<&mut dyn crate::gdb::GdbTarget> {
@@ -1054,11 +1139,10 @@ impl RuntimeSession for GbaDesktop {
 
 #[cfg(test)]
 mod tests {
+    use top_core::gba::CardId;
     use top_host_api::clock::HostInstant;
-    use top_session::gba::cards::CardFormat;
 
     use super::*;
-    use std::fs;
 
     struct Discard;
 
@@ -1301,9 +1385,13 @@ mod tests {
         desktop.set_gba_cheats(&first).unwrap();
         desktop.set_gba_cheats(&second).unwrap();
         assert!(desktop.session().live_cheats());
-        assert_eq!(desktop.queued_cheats, Some(second));
-        // The list of the active entries has the newest one already.
         assert_eq!(desktop.cheat_texts(), ["gba:1200000000000002"]);
+        // The machine holds the second list alone, as if the first had never
+        // been there.
+        let once = params(Overrides::default(), GBA_FIXED_CLOCK);
+        let mut once = GbaDesktop::open(once, image(b"SRAM_V113"), None, None).unwrap();
+        once.set_gba_cheats(&second).unwrap();
+        assert_eq!(desktop.state_hash().unwrap(), once.state_hash().unwrap());
         desktop.set_gba_cheats(&Program::default()).unwrap();
         assert!(desktop.cheat_texts().is_empty());
     }
@@ -1314,14 +1402,20 @@ mod tests {
         let strip = top_session::gba::cards::import(&legacy_card(), CardFormat::Auto)
             .unwrap()
             .remove(0);
-        let strips = [strip.swipe().clone()];
+        let CardId { len, sha256 } = strip.swipe().id();
+        let swipe = |desktop: &mut GbaDesktop| {
+            let seat = 0;
+            let kind = HostEventKind::GbaCardSwipe { seat, len, sha256 };
+            desktop.push_event(HostEvent { at: None, kind })
+        };
         let rom = image(b"SRAM_V113");
         let plain = params(Overrides::default(), GBA_FIXED_CLOCK);
         let mut desktop = GbaDesktop::open(plain, rom, None, None).unwrap();
         assert_eq!(
-            desktop.swipe_gba_cards(&strips),
+            desktop.attach_gba_card(strip.swipe()),
             Err(DebugError::Unsupported)
         );
+        assert_eq!(swipe(&mut desktop), Err(EventError::Unsupported));
         let reader = Overrides {
             ereader: Some(EReader::NorthAmerica),
             ..Overrides::default()
@@ -1330,7 +1424,30 @@ mod tests {
         rom[0xb2] = 0x96;
         let mut desktop =
             GbaDesktop::open(params(reader, GBA_FIXED_CLOCK), rom, None, None).unwrap();
-        assert_eq!(desktop.swipe_gba_cards(&strips), Ok(()));
+        assert_eq!(swipe(&mut desktop), Err(EventError::Unsupported));
+        assert!(!desktop.gba_card_waiting());
+        assert_eq!(desktop.attach_gba_card(strip.swipe()), Ok(()));
+        assert!(!desktop.gba_card_waiting());
+        assert_eq!(swipe(&mut desktop), Ok(()));
+        assert!(desktop.gba_card_waiting());
+    }
+
+    #[test]
+    fn a_card_file_yields_its_strips_and_anything_else_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let card = dir.path().join("card.bin");
+        fs::write(&card, legacy_card()).unwrap();
+        assert_eq!(read_card(&card).unwrap().len(), 1);
+        for contents in [
+            vec![0; 17],
+            vec![0; usize::try_from(CARD_FILE_MAX).unwrap() + 1],
+        ] {
+            fs::write(&card, contents).unwrap();
+            assert_eq!(
+                read_card(&card).unwrap_err().kind(),
+                io::ErrorKind::InvalidData
+            );
+        }
     }
 
     /// The smallest reduced-header card file: one short strip of zero data.

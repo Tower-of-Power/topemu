@@ -826,7 +826,10 @@ none. The Neo Geo's card has a switch, and its own store keeps it
 declaration and no slot for units, and its session takes the card by events of its
 own and not by `Insert`. Those events are the card acts of `NeoGeoCabinet`
 (wire tag 50); if the card becomes a unit, new recordings use `Insert` (46) and
-`Attach` (43), and the card acts of tag 50 stay readable.
+`Attach` (43), and the card acts of tag 50 stay readable. The same holds for the
+e-Reader of the Game Boy Advance, whose card is no unit either: a swipe is
+`GbaCardSwipe` (wire tag 51), which has the digest of the strip and no data; if the
+card becomes a unit, the swipes of tag 51 stay readable.
 
 The runtime part of step 6 has the factory reset of one medium and the command of
 *Keep these saves*. The Game.com's extended RAM is the first console memory, one file

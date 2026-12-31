@@ -139,7 +139,6 @@ impl Cheats {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum GbaCheatError {
     WrongCut,
-    AlreadyQueued,
     TooMany,
     Invalid(top_cheats::DecodeError),
     OutsideRom,
@@ -197,15 +196,13 @@ fn queue_operations(
     )
 }
 
-/// Validate the complete set, then leave it pending for the next step.
+/// Validate the complete set, then leave it pending for the next step. A set
+/// that already waits at this cut never ran, so the newer one takes its place.
 fn stage(
     machine: &mut Machine,
     at: GbaCut,
     operations: impl ExactSizeIterator<Item = (usize, Operation)>,
 ) -> Result<(), GbaCheatError> {
-    if machine.cheats.pending.is_some() {
-        return Err(GbaCheatError::AlreadyQueued);
-    }
     let mut operations = operations.peekable();
     if operations.peek().is_some_and(|&(line, _)| line == 0) && operations.len() > GBA_MAX_CHEATS {
         return Err(GbaCheatError::TooMany);
