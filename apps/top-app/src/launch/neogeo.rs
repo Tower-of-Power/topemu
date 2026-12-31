@@ -31,8 +31,7 @@ use top_content::{
         neogeo::{self as fw, Cause, Class, Diagnostic, Entry, Paths, Role, Row},
     },
     neogeo::{
-        self as ng_content, Collection, DirStore, FileKind, Importer, ZipStore, file_kind,
-        inventory, recipe,
+        self as ng_content, Collection, FileKind, Importer, ZipStore, file_kind, inventory, recipe,
     },
 };
 use top_host_api::clock::ClockChoice;
@@ -1022,105 +1021,22 @@ fn load_cartridge(
     bios_dir: &Path,
 ) -> Result<(ng_content::Cartridge, bool, bool), Problem> {
     let path = &source.path;
-    let cat = recipe::builtin().map_err(|e| {
+    let imported = ng_content::import_path(path, bios_dir).map_err(|e| {
         Problem::new(
-            "Built-in Neo Geo recipe catalogue failed to load.",
-            e.to_string(),
+            format!("Could not import {}: {e}", filename(path)),
+            format!("{e:?}"),
         )
     })?;
-    let inv = inventory::builtin().ok();
-    let mut loader = Importer::new(cat).with_devices(ng_content::SUPPORTED_DEVICES);
-    if let Some(inv) = inv {
-        loader = loader.with_inventory(inv);
-    }
-
-    let ext = path
-        .extension()
-        .and_then(|e| e.to_str())
-        .map(str::to_ascii_lowercase)
-        .unwrap_or_default();
-    if ext == "zip" {
-        let store = ZipStore::open(path).map_err(|e| {
-            Problem::new(
-                format!("Could not open {}: {e}", filename(path)),
-                e.to_string(),
+    let (aes_only, supported) = recipe::builtin()
+        .ok()
+        .and_then(|cat| cat.recipe(imported.cartridge.recipe()))
+        .map_or((false, true), |r| {
+            (
+                recipe_is_aes_only(&r.board),
+                r.support == recipe::Support::Runnable,
             )
-        })?;
-        let name = filename(path);
-        let mut collection = Collection::new(&name, &store);
-        let bios_zip = bios_dir.join("neogeo.zip");
-        let bios_store = if bios_zip.is_file() {
-            ZipStore::open(&bios_zip).ok()
-        } else {
-            None
-        };
-        let bios_dir_store = if bios_store.is_none() && bios_dir.is_dir() {
-            DirStore::open(bios_dir).ok()
-        } else {
-            None
-        };
-        if let Some(ref zip) = bios_store {
-            collection = collection.with_bios("neogeo.zip", zip);
-        } else if let Some(ref dir) = bios_dir_store {
-            collection = collection.with_bios("bios", dir);
-        }
-        let imported = loader.import_set(None, &collection).map_err(|e| {
-            Problem::new(
-                format!("Could not import {}: {e}", filename(path)),
-                format!("{e:?}"),
-            )
-        })?;
-        let (aes_only, supported) =
-            cat.recipe(imported.cartridge.recipe())
-                .map_or((false, false), |r| {
-                    (
-                        recipe_is_aes_only(&r.board),
-                        r.support == recipe::Support::Runnable,
-                    )
-                });
-        Ok((imported.cartridge, aes_only, supported))
-    } else {
-        let max_bytes = ng_content::MAX_IMAGE_BYTES + ng_content::neo_format::HEADER_BYTES as u64;
-        let file = fs::File::open(path).map_err(|e| {
-            Problem::new(
-                format!("Could not read {}: {e}", filename(path)),
-                e.to_string(),
-            )
-        })?;
-        let mut bytes = Vec::new();
-        file.take(max_bytes + 1)
-            .read_to_end(&mut bytes)
-            .map_err(|e| {
-                Problem::new(
-                    format!("Could not read {}: {e}", filename(path)),
-                    e.to_string(),
-                )
-            })?;
-        if bytes.len() as u64 > max_bytes {
-            return Err(Problem::new(
-                format!(
-                    "{} is too large to be a Neo Geo cartridge image.",
-                    filename(path)
-                ),
-                format!("exceeds maximum image size of {max_bytes} bytes"),
-            ));
-        }
-        let imported = loader.import_file(&bytes).map_err(|e| {
-            Problem::new(
-                format!("Could not import {}: {e}", filename(path)),
-                format!("{e:?}"),
-            )
-        })?;
-        let (aes_only, supported) =
-            cat.recipe(imported.cartridge.recipe())
-                .map_or((false, true), |r| {
-                    (
-                        recipe_is_aes_only(&r.board),
-                        r.support == recipe::Support::Runnable,
-                    )
-                });
-        Ok((imported.cartridge, aes_only, supported))
-    }
+        });
+    Ok((imported.cartridge, aes_only, supported))
 }
 
 /// Normalized audio-only cartridge regions for the Music tab (F-NG-MUSIC #956).
