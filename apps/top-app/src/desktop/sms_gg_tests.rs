@@ -1267,3 +1267,54 @@ fn assert_link_crops(app: &mut Desktop<impl input::InputProvider + Clone + 'stat
         assert_eq!(video.native_height, 144);
     }
 }
+
+#[test]
+fn a_movie_plays_on_the_console_that_recorded_it_whatever_the_player_uses_now() {
+    use top_runtime::movie::{MovieCommand, MovieEvent, Outcome};
+
+    let scratch = Scratch::new("sms-movie");
+    let mut app = desktop(&scratch.0.join("config"));
+    // Counts in work RAM: inc a; ld ($c000),a; jr to the start.
+    let cart = |region| eight_bit_cart(region, &[0x3c, 0x32, 0x00, 0xc0, 0x18, 0xfa]);
+    let titles = [("movie.sms", cart(4)), ("movie.gg", cart(7))];
+    for (name, cart) in titles {
+        app.config.settings.options.remove(top_host_api::ENHANCED_PSG_KEY);
+        let path = write(&scratch.0, name, &cart);
+        app.open(&path).unwrap();
+        assert!(movies::can_record(game(&mut app)), "{name}");
+        let core = &mut game(&mut app).core;
+        // Ends on a whole field, where a recording can start.
+        command(core, Command::UserPause);
+        let system = "test".into();
+        command(core, Command::Movie(MovieCommand::RecordFromHere { system }));
+        for _ in 0..3 {
+            command(core, Command::RunField);
+        }
+        let stop = Command::Movie(MovieCommand::Stop);
+        let top_runtime::Reply::Movie(movie) = command(core, stop) else {
+            panic!("no movie of {name}");
+        };
+
+        let options = &mut app.config.settings.options;
+        options.insert(top_host_api::ENHANCED_PSG_KEY.into(), "on".into());
+        let mut staged = app.restage(app.game.as_ref().unwrap()).unwrap();
+        assert_eq!(staged.enhanced_psg(), Some(true));
+        staged
+            .set_movie((*movie).clone(), &app.config.settings, &app.folders)
+            .unwrap();
+        assert!(staged.movie().is_some());
+        let mut replay = staged
+            .spawn_with_media(app.clock.clone(), top_runtime::RuntimeOptions::default(), None)
+            .unwrap();
+        let unchecked = false;
+        command(&mut replay, Command::Movie(MovieCommand::Play { movie, unchecked }));
+        replay.send(Command::Resume).unwrap();
+        let ended = loop {
+            if let Event::Movie(event) = replay.runtime.events().recv().unwrap() {
+                break event;
+            }
+        };
+        assert_eq!(ended, MovieEvent::Ended(Outcome::Reproduced), "{name}");
+    }
+    app.close().unwrap();
+}

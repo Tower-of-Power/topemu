@@ -717,6 +717,8 @@ struct SmsLaunch {
     settings: SmsSettings,
     bios: Option<top_session::SmsBios>,
     save: Option<(SmsSaveKey, usize)>,
+    /// The movie to play. `bios` is then the one that it runs.
+    movie: Option<std::sync::Arc<top_runtime::movie::BenchMovie>>,
 }
 
 pub(crate) fn system_choice<'a>(config: &'a Config, key: &str) -> Option<&'a str> {
@@ -2537,6 +2539,7 @@ fn stage_sms(
             settings: sms,
             bios,
             save,
+            movie: None,
         }),
         save_enabled,
         bytes,
@@ -3426,9 +3429,22 @@ impl Staged {
     }
 
     /// Prepare a replay using the recorded machine and the local media.
-    pub fn set_movie(&mut self, movie: top_runtime::movie::BenchMovie) -> io::Result<()> {
+    pub fn set_movie(
+        &mut self,
+        movie: top_runtime::movie::BenchMovie,
+        config: &Config,
+        folders: &crate::folders::Folders,
+    ) -> io::Result<()> {
         if let Launch::Channelf(start) = &mut self.launch {
             return start.set_movie(movie);
+        }
+        if let Launch::Sms(sms) = &mut self.launch {
+            let folder = folders.default_bios();
+            sms.bios = top_runtime::launch::sms::movie_bios(&movie).and_then(|(board, sha256)| {
+                crate::bios::sms_movie_firmware(board, sha256, config, &folder)
+            });
+            sms.movie = Some(std::sync::Arc::new(movie));
+            return Ok(());
         }
         let unsupported = || io::Error::other(top_i18n::t!("shell-notice-movie-not-here"));
         if self.family != Family::MegaDrive || self.mdplus.is_some() {
@@ -3448,6 +3464,9 @@ impl Staged {
     pub fn movie(&self) -> Option<&top_runtime::movie::BenchMovie> {
         if let Launch::Channelf(start) = &self.launch {
             return start.movie.as_deref();
+        }
+        if let Launch::Sms(sms) = &self.launch {
+            return sms.movie.as_deref();
         }
         self.md().and_then(|md| md.movie.as_deref())
     }
@@ -3919,6 +3938,19 @@ impl Staged {
             let settings = sms.settings.clone();
             let battery = sms.save;
             let bios = sms.bios.clone();
+            if let Some(movie) = sms.movie.clone() {
+                // No save path: a playback writes nothing to the user's files.
+                return Runtime::spawn_with(clock, None, options, move |_| {
+                    let media = top_runtime::launch::sms::SmsMedia {
+                        cartridge: &bytes,
+                        bios: bios.as_ref(),
+                    };
+                    top_runtime::launch::sms::from_movie(&movie, media, &settings)
+                        .map_err(|error| io::Error::other(error.to_string()))
+                })
+                .map(GameRuntime::new)
+                .map_err(|error| self.refusal(&error));
+            }
             return Runtime::spawn_with(clock, save_path, options, move |save| {
                 let battery = if let Some(((key, expected), bytes)) = battery.zip(save) {
                     if bytes.len() != expected {

@@ -964,6 +964,18 @@ impl SmsStateExt for System<Sms> {
         self.machine().cartridge.identity().sha256
     }
 
+    fn sms_payload_identity(&self) -> cart::PayloadIdentity {
+        self.machine().cartridge.identity()
+    }
+
+    fn sms_cartridge_board(&self) -> cart::Board {
+        self.machine().config.1
+    }
+
+    fn sms_bios(&self) -> Option<&SmsBios> {
+        self.machine().bios.as_ref()
+    }
+
     fn sms_load_file(
         &mut self,
         input: &[u8],

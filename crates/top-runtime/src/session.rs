@@ -18,7 +18,7 @@ use top_session::{
 use top_workbench::{Console, ReplayLaw};
 
 use crate::{
-    launch::{a2600, a5200, a7800, gb, md, odyssey},
+    launch::{a2600, a5200, a7800, gb, md, odyssey, sms},
     neogeo_desktop::NeoGeoDesktop,
 };
 
@@ -1498,6 +1498,18 @@ impl RuntimeSession for top_session::SmsSession {
 
     fn set_cheats(&mut self, patches: top_cheats::Patches) -> top_cheats::Support {
         top_session::SmsSession::set_cheats(self, patches)
+    }
+
+    fn state_hash(&mut self) -> Result<u64, StateError> {
+        top_session::SmsSession::state_hash(self)
+    }
+
+    fn replay_law(&mut self) -> Option<ReplayLaw> {
+        Some(sms::replay_law(self))
+    }
+
+    fn manifest_consoles(&mut self) -> Option<Vec<Console>> {
+        sms::console(self).map(|console| vec![console])
     }
 
     fn diagnostic_epoch(&self) -> Option<u32> {
