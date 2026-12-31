@@ -27,6 +27,7 @@ impl St018BoardSpec {
     pub const fn profile(self, provenance: BoardTier) -> BoardProfile {
         BoardProfile {
             mapper: Mapper::St018,
+            nec: None,
             sram: SramKind::Battery(ST018_SRAM_BYTES),
             fast_rom: true,
             pcb: Some("SHVC-1DE3B-01"),

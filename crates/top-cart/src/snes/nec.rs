@@ -7,7 +7,7 @@ use alloc::{vec, vec::Vec};
 use core::fmt;
 use top_state::pod_enum;
 
-use super::Mapper;
+use super::{BoardProfile, Mapper};
 
 /// Canonical packed little-endian program ROM size for `uPD7725` (2048 × 24 bits).
 pub const UPD7725_PROG_BYTES: usize = 6144;
@@ -303,6 +303,32 @@ const fn decode_lorom_lower(bank: u8, offset: u16) -> Option<NecBusTarget> {
     }
 }
 
+/// The NEC DSP of a resolved cartridge: the part and where its ports are.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct NecPart {
+    pub chip: NecChip,
+    pub bus_map: NecBusMap,
+}
+
+impl NecPart {
+    pub(super) const fn same(self, other: Self) -> bool {
+        self.chip.identity() == other.chip.identity()
+            && self.bus_map.identity() == other.bus_map.identity()
+    }
+
+    /// The board that this part and `profile` make.
+    #[must_use]
+    pub const fn board(self, profile: BoardProfile) -> NecBoardSpec {
+        NecBoardSpec {
+            chip: self.chip,
+            bus_map: self.bus_map,
+            mapper: profile.mapper,
+            sram_bytes: profile.sram.bytes(),
+            pcb: profile.pcb,
+        }
+    }
+}
+
 /// Complete board wiring specification for a NEC DSP cartridge.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct NecBoardSpec {
@@ -575,7 +601,8 @@ impl core::error::Error for NecFirmwareError {}
 /// Resolve an unambiguous NEC chip revision when multiple DSP revisions can
 /// share an identical main ROM (e.g. Super Mario Kart on DSP-1 vs DSP-1B).
 ///
-/// Never applies a default-to-1B heuristic (`nec_dsp.rs` note 9).
+/// Takes no default: the title rule of a header is `resolve_header_fallback`'s
+/// (`mod.rs` note 11).
 ///
 /// # Errors
 /// Returns [`NecFirmwareError::AmbiguousRevision`] when more than one distinct

@@ -4,6 +4,7 @@
 
 use std::{fmt, num::NonZeroU64, path::Path};
 
+pub use top_content::firmware::snes::chips::{ChipFirmware, ChipRom};
 use top_content::{
     Family,
     snes::{
@@ -19,7 +20,10 @@ pub use top_core::snes::{
 };
 use top_core::{
     gb::BootSource,
-    snes::{RtcPersistRecord, cart::Mapper},
+    snes::{
+        BootError, Cx4FirmwareInput, NecChip, NecDataEncoding, NecFirmwareError, NecFirmwareInput,
+        NecFirmwarePair, NecProgramEncoding, RtcPersistRecord, cart::Mapper,
+    },
 };
 use top_host_api::{
     OptionCategory, OptionDef,
@@ -52,6 +56,9 @@ pub struct SnesLaunch<'a> {
     pub mode: BootMode,
     pub peripherals: [SnesPeripheral; 2],
     pub initial_sram: Option<&'a [u8]>,
+    /// The images of the chip on the cartridge. A cartridge with such a chip
+    /// does not boot without them ([`ChipRom::of`]).
+    pub chip: Option<&'a ChipFirmware>,
     pub machine_altering_options: Vec<String>,
 }
 
@@ -65,6 +72,7 @@ impl Default for SnesLaunch<'_> {
             mode: BootMode::Play,
             peripherals: [SnesPeripheral::Pad; 2],
             initial_sram: None,
+            chip: None,
             machine_altering_options: Vec::new(),
         }
     }
@@ -159,23 +167,30 @@ pub fn build_snes_session_with_rtc(
     launch: &SnesLaunch<'_>,
     rtc: SnesRtcStart,
 ) -> Result<SnesSession, SnesBootError> {
-    let mut session = SnesSession::boot_with_rtc(
-        SnesBoot {
-            board: launch.board,
-            mapper: resolved.board.mapper,
-            rom: resolved.rom.clone(),
-            sram_len: resolved.board.sram.bytes(),
-            battery_backed: resolved.board.battery_bytes() != 0,
-            initial_sram: launch.initial_sram,
-            power: launch.power,
-            instance: launch.instance,
-            ipl: launch.ipl,
-            mode: launch.mode,
-            peripherals: launch.peripherals,
-            machine_altering_options: launch.machine_altering_options.clone(),
-        },
-        rtc.boot,
-    )?;
+    let boot = SnesBoot {
+        board: launch.board,
+        mapper: resolved.board.mapper,
+        rom: resolved.rom.clone(),
+        sram_len: resolved.board.sram.bytes(),
+        battery_backed: resolved.board.battery_bytes() != 0,
+        initial_sram: launch.initial_sram,
+        power: launch.power,
+        instance: launch.instance,
+        ipl: launch.ipl,
+        mode: launch.mode,
+        peripherals: launch.peripherals,
+        machine_altering_options: launch.machine_altering_options.clone(),
+    };
+    let mut session = if let Some(part) = resolved.board.nec {
+        let (expected, firmware) = nec_firmware(part.chip, launch.chip);
+        SnesSession::boot_with_nec(boot, part.board(resolved.board), expected, firmware)?
+    } else if let Some(ChipFirmware::Cx4 { expected, data }) = launch.chip
+        && matches!(boot.mapper, Mapper::Cx4 { .. })
+    {
+        SnesSession::boot_with_cx4(boot, expected, Cx4FirmwareInput::Single(data))?
+    } else {
+        SnesSession::boot_with_rtc(boot, rtc.boot)?
+    };
     if let Some(utc) = rtc.keep {
         session.keep_rtc(utc);
     }
@@ -186,6 +201,44 @@ pub fn build_snes_session_with_rtc(
         session.set_clock_start(start);
     }
     Ok(session)
+}
+
+/// The images of a NEC DSP as boot takes them. Those of another chip are not
+/// used, and boot refuses a chip without images.
+fn nec_firmware(
+    chip: NecChip,
+    given: Option<&ChipFirmware>,
+) -> (&NecFirmwarePair, NecFirmwareInput<'_>) {
+    let split = |program, data| NecFirmwareInput::Split {
+        program,
+        program_encoding: NecProgramEncoding::PackedLe,
+        data,
+        data_encoding: NecDataEncoding::PackedLe,
+    };
+    match given {
+        Some(ChipFirmware::Nec {
+            chip: of,
+            expected,
+            program,
+            data,
+        }) if of.canonical_pair().stem == chip.canonical_pair().stem => (
+            expected,
+            split(Some(program.as_slice()), Some(data.as_slice())),
+        ),
+        _ => (chip.canonical_pair(), split(None, None)),
+    }
+}
+
+/// The session of the modem has no place for the images of a NEC DSP, so such
+/// a game does not start on it.
+#[allow(clippy::result_large_err)]
+fn check_xband_game(game: &SnesResolvedContent) -> Result<(), SnesBootError> {
+    match game.board.nec {
+        Some(part) => Err(SnesBootError::Machine(BootError::NecFirmware(
+            NecFirmwareError::MissingRole(part.chip.canonical_pair().program_expectation()),
+        ))),
+        None => Ok(()),
+    }
 }
 
 /// Parameters for launching an SNES XBAND + game pass-through session.
@@ -223,6 +276,7 @@ pub fn build_snes_xband_session(
     game: &SnesResolvedContent,
     launch: &SnesXbandLaunch<'_>,
 ) -> Result<SnesSession, SnesBootError> {
+    check_xband_game(game)?;
     SnesSession::boot_with_xband(SnesXbandBoot {
         board: launch.base.board,
         xband_firmware: XbandFirmwareInput::StockBytes(xband_rom),
@@ -256,6 +310,7 @@ pub fn build_snes_xband_session_with_spec(
     game: &SnesResolvedContent,
     launch: &SnesXbandLaunch<'_>,
 ) -> Result<SnesSession, SnesBootError> {
+    check_xband_game(game)?;
     SnesSession::boot_with_xband_spec(
         expected,
         stock,
@@ -562,6 +617,167 @@ mod tests {
         rom[0x7FDE..0x7FE0].copy_from_slice(&0x55AAu16.to_le_bytes());
         rom[0x7FFC..0x7FFE].copy_from_slice(&0x8000u16.to_le_bytes());
         rom
+    }
+
+    #[test]
+    #[allow(clippy::result_large_err)] // The error of a boot, returned as it is.
+    fn a_cx4_cartridge_boots_with_its_data_rom_only() {
+        use top_core::snes::{
+            BootError, CANONICAL_CX4_DATA, Cx4FirmwareError, snes_cx4_synthetic_data_rom,
+        };
+
+        let mut raw = synthetic_lorom_with_sram();
+        raw.resize(0x20_0000, 0);
+        // Type $F3 with subtype $10, 2 MiB and no RAM.
+        raw[0x7fbf] = 0x10;
+        raw[0x7fd6..0x7fd9].copy_from_slice(&[0xf3, 0x0b, 0]);
+        let opts = SnesLoadOptions::default();
+        let resolved = resolve_snes_for_loader(&raw, &opts, SnesLoaderKind::Desktop).unwrap();
+        assert_eq!(resolved.board.mapper, Mapper::Cx4 { two_rom: false });
+        assert_eq!(ChipRom::of(&resolved.board), Some(ChipRom::Cx4));
+
+        let boot = |chip: Option<&ChipFirmware>| {
+            let launch = SnesLaunch {
+                chip,
+                ..SnesLaunch::default()
+            };
+            build_snes_session(&resolved, &launch)
+        };
+        assert!(matches!(
+            boot(None),
+            Err(SnesBootError::Machine(BootError::Cx4Firmware(
+                Cx4FirmwareError::MissingRole { .. }
+            )))
+        ));
+
+        // A data ROM made for this test, with its own digests.
+        let (data, expected) = snes_cx4_synthetic_data_rom(&[0x12_3456]);
+        let chip = ChipFirmware::Cx4 {
+            expected,
+            data: data.clone(),
+        };
+        let mut session = boot(Some(&chip)).unwrap();
+        assert_eq!(session.unrecordable_part(), None);
+        let frame = crate::tool::run_frame(&mut session, &crate::tool::Frame::default()).unwrap();
+        assert!(frame.picture.is_some());
+
+        // The same bytes are not the dump that the launchers ask for.
+        let chip = ChipFirmware::Cx4 {
+            expected: CANONICAL_CX4_DATA,
+            data,
+        };
+        assert!(matches!(
+            boot(Some(&chip)),
+            Err(SnesBootError::Machine(BootError::Cx4Firmware(
+                Cx4FirmwareError::InvalidDigest { .. }
+            )))
+        ));
+    }
+
+    #[test]
+    #[allow(clippy::result_large_err)] // The error of a boot, returned as it is.
+    fn a_dsp_cartridge_boots_with_its_own_two_roms_only() {
+        use top_core::snes::{
+            CANONICAL_CX4_DATA, SnesDebugExt as _, snes_nec_digest_firmware_pair,
+        };
+        use top_session::SnesNetplayMismatch;
+
+        // The DSP waits on a jump to itself (`JP $000`).
+        let program: Vec<u8> = [0x00, 0x00, 0xa0].repeat(2048);
+        let data = vec![0; 2048];
+        // Type, header mode, RAM exponent, title, chip.
+        for (mode, kind, ram, title, chip) in [
+            (0x20, 0x03, 0, b"TOPEMU RUNTIME TEST  ", NecChip::Dsp1b),
+            (0x20, 0x05, 3, b"DUNGEON MASTER       ", NecChip::Dsp2),
+        ] {
+            let mut raw = synthetic_lorom_with_sram();
+            raw[0x7fc0..0x7fd5].copy_from_slice(title);
+            raw[0x7fd5..0x7fd7].copy_from_slice(&[mode, kind]);
+            raw[0x7fd8] = ram;
+            let opts = SnesLoadOptions::default();
+            let resolved = resolve_snes_for_loader(&raw, &opts, SnesLoaderKind::Desktop).unwrap();
+            assert_eq!(resolved.board.nec.unwrap().chip, chip);
+            assert_eq!(ChipRom::of(&resolved.board), Some(ChipRom::Nec(chip)));
+
+            let boot = |chip: Option<&ChipFirmware>| {
+                let launch = SnesLaunch {
+                    chip,
+                    ..SnesLaunch::default()
+                };
+                build_snes_session(&resolved, &launch)
+            };
+            let pair = chip.canonical_pair();
+            let missing =
+                BootError::NecFirmware(NecFirmwareError::MissingRole(pair.program_expectation()));
+            assert_eq!(boot(None).err(), Some(SnesBootError::Machine(missing)));
+
+            // ROMs made for this test, with their own digests.
+            let expected = snes_nec_digest_firmware_pair(
+                pair.stem,
+                pair.program_role_id,
+                pair.data_role_id,
+                &program,
+                &data,
+            );
+            let firmware = |chip, expected| ChipFirmware::Nec {
+                chip,
+                expected,
+                program: program.clone(),
+                data: data.clone(),
+            };
+            let mut session = boot(Some(&firmware(chip, expected))).unwrap();
+            assert_eq!(session.unrecordable_part(), None);
+            assert_eq!(session.system().snes_nec_chip(), Some(chip));
+            // Two players with other images of one chip do not have one machine.
+            let own = boot(Some(&firmware(chip, expected))).unwrap();
+            let other_data = vec![1; data.len()];
+            let other = ChipFirmware::Nec {
+                chip,
+                expected: snes_nec_digest_firmware_pair(
+                    pair.stem,
+                    pair.program_role_id,
+                    pair.data_role_id,
+                    &program,
+                    &other_data,
+                ),
+                program: program.clone(),
+                data: other_data,
+            };
+            let other = boot(Some(&other)).unwrap();
+            let peer = session.peer_identity(false);
+            assert_eq!(peer.compatible_with(&own.peer_identity(false)), Ok(()));
+            assert_eq!(
+                peer.compatible_with(&other.peer_identity(false)),
+                Err(SnesNetplayMismatch::MachineFingerprint)
+            );
+            let frame =
+                crate::tool::run_frame(&mut session, &crate::tool::Frame::default()).unwrap();
+            assert!(frame.picture.is_some());
+
+            // The same bytes are not the dump that the launchers ask for, and
+            // the images of another chip are not used.
+            assert!(matches!(
+                boot(Some(&firmware(chip, *pair))),
+                Err(SnesBootError::Machine(BootError::NecFirmware(
+                    NecFirmwareError::InvalidDigest { .. }
+                )))
+            ));
+            for other in [
+                firmware(NecChip::Dsp4, expected),
+                ChipFirmware::Cx4 {
+                    expected: CANONICAL_CX4_DATA,
+                    data: Vec::new(),
+                },
+            ] {
+                let refused = boot(Some(&other)).err();
+                assert!(matches!(
+                    refused,
+                    Some(SnesBootError::Machine(BootError::NecFirmware(
+                        NecFirmwareError::MissingRole(_)
+                    )))
+                ));
+            }
+        }
     }
 
     #[test]

@@ -14,8 +14,14 @@ use std::{
 
 use top_content::{
     Family, FamilyResolution, Source,
+    firmware::{
+        images,
+        snes::chips::{
+            ChipFirmware, ChipFirmwareError, ChipFolder, ChipRom, read_chip, resolve_chip,
+        },
+    },
     snes::{
-        CopierHeaderKind, HeaderLocation, Mapper, SnesLoadOptions, SnesLoaderKind,
+        BoardProfile, CopierHeaderKind, HeaderLocation, Mapper, SnesLoadOptions, SnesLoaderKind,
         SnesResolvedContent, SnesXbandFingerprints, SramKind, XBAND_SRAM_BYTES,
         XbandFirmwareProfile, XbandFirmwareSpec, identify_snes_xband, normalize_layout,
         read_snes_xband_game, score_headers,
@@ -40,7 +46,7 @@ use top_session::{
 };
 use top_ui::{
     game_list::System,
-    settings::{CartridgePage, DataFolder},
+    settings::{BiosRow, CartridgePage, DataFolder},
     shell::BoardSource,
 };
 
@@ -108,6 +114,8 @@ pub(crate) struct SnesStart {
     board: Board,
     region_label: &'static str,
     stock_ipl: Option<[u8; 64]>,
+    /// The images of the chip on the cartridge.
+    chip: Option<ChipFirmware>,
     peripherals: [SnesPeripheral; 2],
     xband_keyboard_port2: bool,
     xband_offline_modem: bool,
@@ -232,6 +240,87 @@ fn resolve_settings(
     })
 }
 
+/// The images of the chip on the cartridge, from the file chosen in the
+/// settings or from the BIOS folder. `None` for a cartridge that needs none.
+#[allow(clippy::result_large_err)] // Cold launch-error path.
+fn chip_firmware(
+    config: &Config,
+    resolved: &SnesResolvedContent,
+    default_bios: Option<&Path>,
+) -> Result<Option<ChipFirmware>, Problem> {
+    let Some(chip) = ChipRom::of(&resolved.board) else {
+        return Ok(None);
+    };
+    let chosen = crate::bios::path(config, chip.key());
+    let folder = crate::bios::path(config, crate::bios::FOLDER).or(default_bios);
+    match resolve_chip(chip, chosen, folder) {
+        Ok(found) => Ok(Some(found.firmware)),
+        Err(error) => {
+            let mut problem = Problem::new(
+                format!(
+                    "This game needs the firmware of the {} chip. {error} See Settings → BIOS.",
+                    chip.name()
+                ),
+                format!("{error:?}"),
+            );
+            problem.firmware = true;
+            problem.firmware_system = Some(System::Snes);
+            Err(problem)
+        }
+    }
+}
+
+/// One row for each cartridge chip that needs images.
+pub(crate) fn bios_rows(config: &Config, folder: &Path) -> [BiosRow; ChipRom::ALL.len()] {
+    let chips = ChipFolder::scan(folder);
+    ChipRom::ALL.map(|chip| {
+        let key = chip.key();
+        let detail = format!(
+            "Needed only by Super Nintendo games with the {} chip: {}.",
+            chip.name(),
+            chip.files()
+        );
+        let found = match crate::bios::path(config, key) {
+            Some(path) => read_chip(chip, path),
+            None => chips.firmware(chip),
+        };
+        let (status, warning) = match found {
+            Ok(found) => {
+                let files: Vec<_> = found.files.iter().map(|path| images::label(path)).collect();
+                (format!("{} · Verified", files.join(" + ")), false)
+            }
+            Err(ChipFirmwareError::Missing { .. }) => (format!("Missing · {detail}"), false),
+            Err(error) => (error.to_string(), true),
+        };
+        BiosRow {
+            key,
+            label: chip.label(),
+            status,
+            detail,
+            overridden: config.bios.contains_key(key),
+            warning,
+            alternative_boot: None,
+            candidates: Vec::new(),
+        }
+    })
+}
+
+/// Check the file the player chose for `chip`.
+pub(crate) fn inspect_chip(chip: ChipRom, path: &Path) -> io::Result<()> {
+    read_chip(chip, path)
+        .map(|_| ())
+        .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))
+}
+
+/// The wiring of the board, with the NEC DSP on it.
+fn board_name(board: &BoardProfile) -> String {
+    let mapper = mapper_name(board.mapper);
+    match board.nec {
+        Some(part) => format!("{mapper} + {}", part.chip.name()),
+        None => mapper.into(),
+    }
+}
+
 const fn mapper_name(mapper: Mapper) -> &'static str {
     match mapper {
         Mapper::LoRom { .. } => "LoROM",
@@ -289,7 +378,7 @@ fn board_status(
     settings: &ResolvedSettings,
     resolution: FamilyResolution,
 ) -> BoardStatus {
-    let mapper = mapper_name(resolved.board.mapper);
+    let mapper = board_name(&resolved.board);
     let speed = if resolved.board.fast_rom {
         "FastROM"
     } else {
@@ -353,7 +442,7 @@ fn xband_board_status(
     );
     if let Some(game) = game {
         use std::fmt::Write as _;
-        let mapper = mapper_name(game.board.mapper);
+        let mapper = board_name(&game.board);
         let _ = write!(
             full,
             " Fitted game: {mapper}, {}.",
@@ -432,6 +521,7 @@ pub(crate) fn stage(
             board: settings.board,
             region_label: settings.region_label,
             stock_ipl: settings.stock_ipl,
+            chip: None,
             peripherals: settings.peripherals,
             xband_keyboard_port2: settings.xband_keyboard_port2,
             xband_offline_modem: settings.xband_offline_modem,
@@ -468,6 +558,7 @@ pub(crate) fn stage(
         Some(&folders.default_bios()),
     )
     .map_err(&refuse)?;
+    let chip = chip_firmware(config, &resolved, Some(&folders.default_bios())).map_err(&refuse)?;
     let save = resolved.save_key.map_or_else(
         || saves.join(format!("snes-{key}.srm")),
         |save_key| saves.join(save_key.filename()),
@@ -504,6 +595,7 @@ pub(crate) fn stage(
         mode: BootMode::Play,
         peripherals: settings.peripherals,
         initial_sram: on_disk.as_deref(),
+        chip: chip.as_ref(),
         machine_altering_options: Vec::new(),
     };
     build_snes_session(&resolved, &launch).map_err(|error| {
@@ -524,6 +616,7 @@ pub(crate) fn stage(
         board: settings.board,
         region_label: settings.region_label,
         stock_ipl: settings.stock_ipl,
+        chip,
         peripherals: settings.peripherals,
         xband_keyboard_port2: settings.xband_keyboard_port2,
         xband_offline_modem: settings.xband_offline_modem,
@@ -606,6 +699,13 @@ impl SnesStart {
         };
         let (_, game_source, resolved_game) = read_snes_xband_game(game_source)
             .map_err(|error| refuse(Problem::new(error.to_string(), error.to_string())))?;
+        if let Some(part) = resolved_game.board.nec {
+            let chip = part.chip.name();
+            return Err(refuse(Problem::new(
+                format!("The XBAND modem does not run games with the {chip} chip yet."),
+                format!("No XBAND session with a {chip}."),
+            )));
+        }
         let default_region = match modem.spec.profile {
             XbandFirmwareProfile::UsaV101 => SnesRegion::NtscU,
             XbandFirmwareProfile::Japan => SnesRegion::NtscJ,
@@ -664,6 +764,7 @@ impl SnesStart {
                 mode: BootMode::Play,
                 peripherals: settings.peripherals,
                 initial_sram: game_save.as_deref(),
+                chip: None,
                 machine_altering_options: Vec::new(),
             },
             offline_modem: settings.xband_offline_modem,
@@ -722,6 +823,7 @@ impl SnesStart {
         };
         let board = self.board;
         let stock_ipl = self.stock_ipl;
+        let chip = self.chip.clone();
         let peripherals = self.peripherals;
         let run_ahead = self.run_ahead;
         let fixed_clock = self.fixed_clock;
@@ -749,6 +851,7 @@ impl SnesStart {
                     mode: BootMode::Play,
                     peripherals,
                     initial_sram: save,
+                    chip: chip.as_ref(),
                     machine_altering_options: Vec::new(),
                 };
                 let start = match cartridge_rtc(resolved.board.mapper) {
@@ -821,6 +924,7 @@ impl SnesStart {
                         mode: BootMode::Play,
                         peripherals,
                         initial_sram: game_save,
+                        chip: None,
                         machine_altering_options: Vec::new(),
                     },
                     offline_modem,
@@ -858,6 +962,9 @@ impl SnesStart {
                 "Open IPL default".into(),
             ));
         }
+        for (label, digest) in self.chip.iter().flat_map(ChipFirmware::digests) {
+            info.firmware.push(Firmware::sha256(label, &digest));
+        }
         if let Some(modem) = &self.xband_modem {
             info.firmware.push(Firmware::sha256(
                 xband_profile_label(modem.spec.profile),
@@ -878,11 +985,19 @@ impl<C: Clock + Send + 'static> Replays<C> for SnesStart {
     ) -> io::Result<(Runtime, FrameReceiver)> {
         let cartridge: Box<[u8]> = self.canonical_rom_bytes().into();
         let stock_ipl = self.stock_ipl;
+        let chip = self.chip.clone();
         let run_ahead = self.run_ahead;
         Runtime::spawn_with(clock, None, options, move |_| {
+            let (chip_program, chip_data) = match &chip {
+                Some(ChipFirmware::Nec { program, data, .. }) => (&program[..], &data[..]),
+                Some(ChipFirmware::Cx4 { data, .. }) => (&[][..], &data[..]),
+                None => (&[][..], &[][..]),
+            };
             let media = SnesMedia {
                 cartridge: &cartridge,
                 ipl: stock_ipl.as_ref().map_or(&[][..], |ipl| &ipl[..]),
+                chip_program,
+                chip_data,
             };
             let mut session = from_movie(&movie, media).map_err(refused)?;
             session.set_run_ahead(run_ahead);
@@ -910,6 +1025,8 @@ pub(crate) fn headless_session(
         .map_err(|err| io::Error::other(err.to_string()))?;
     let settings = resolve_settings(config, key, infer_region(&resolved), None)
         .map_err(|problem| io::Error::other(problem.summary))?;
+    let chip = chip_firmware(config, &resolved, None)
+        .map_err(|problem| io::Error::other(problem.summary))?;
     let launch = SnesLaunch {
         board: settings.board,
         power: PowerOnPolicy::Zeroed,
@@ -921,6 +1038,7 @@ pub(crate) fn headless_session(
         mode: BootMode::Play,
         peripherals: settings.peripherals,
         initial_sram: None,
+        chip: chip.as_ref(),
         machine_altering_options: Vec::new(),
     };
     let mut session = build_snes_session(&resolved, &launch)
@@ -973,6 +1091,7 @@ pub(crate) fn headless_xband_session(
             mode: BootMode::Play,
             peripherals: settings.peripherals,
             initial_sram: None,
+            chip: None,
             machine_altering_options: Vec::new(),
         },
         offline_modem,
@@ -1003,7 +1122,7 @@ pub(crate) fn cartridge_page(
     let opts = load_options(source);
     match resolve_snes_for_loader(bytes, &opts, SnesLoaderKind::Desktop) {
         Ok(resolved) => {
-            let mapper = mapper_name(resolved.board.mapper);
+            let mapper = board_name(&resolved.board);
             let speed = if resolved.board.fast_rom {
                 "FastROM"
             } else {
@@ -1036,7 +1155,7 @@ pub(crate) fn describe_board_short(source: &Source, bytes: &[u8]) -> Option<Stri
     }
     let opts = load_options(source);
     let resolved = resolve_snes_for_loader(bytes, &opts, SnesLoaderKind::Desktop).ok()?;
-    let mapper = mapper_name(resolved.board.mapper);
+    let mapper = board_name(&resolved.board);
     let speed = if resolved.board.fast_rom {
         "FastROM"
     } else {

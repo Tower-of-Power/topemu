@@ -7,7 +7,7 @@
 //! 64-byte Sony S-SMP IPL dump enables Stock IPL (required for Hardcore,
 //! Ranked, and Verify claims). Super Game Boy (SGB1) and Super Game Boy 2
 //! (SGB2) SNES program BIOS images are strictly hash-verified with no HLE
-//! fallback.
+//! fallback. The images of the chips on cartridges are in [`chips`].
 
 use std::{
     fmt,
@@ -23,6 +23,8 @@ use top_cart::snes::{
 };
 
 use super::{Folder, Known, Slot};
+
+pub mod chips;
 
 /// Inventory role ID from `corpus/firmware/snes-inventory.toml`.
 pub const STOCK_IPL_ID: &str = "snes-smp-ipl";
