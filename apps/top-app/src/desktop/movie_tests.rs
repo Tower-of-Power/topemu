@@ -283,9 +283,10 @@ fn a_notice_after_the_saved_movie_offers_no_file() {
 fn what_keeps_a_game_from_a_movie_is_named() {
     let scratch = Scratch::new("movie-offers");
     let mut app = desktop(&scratch.0.join("config"));
-    open(&mut app, &scratch.0, Family::NeoGeoPocket);
+    open(&mut app, &scratch.0, Family::VirtualBoy);
     let running = game(&mut app);
-    // A family that learns to record moves this test to another one.
+    // A family that learns to record moves this test to another one, which has
+    // to start without firmware.
     assert_eq!(movies::record_offer(running), Some(MovieOffer::NotHere));
     assert_eq!(movies::start_offer(running), None);
     assert!(!movies::can_play(running));
