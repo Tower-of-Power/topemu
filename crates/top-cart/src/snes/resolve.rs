@@ -6,7 +6,7 @@
 use alloc::{vec, vec::Vec};
 use core::fmt;
 
-use super::Mapper;
+use super::{CX4_DUAL_ROM_BYTES, GsuRevision, Mapper};
 
 /// Size of a recognized SNES copier header prefix in bytes.
 pub const COPIER_HEADER_LEN: usize = 512;
@@ -18,6 +18,12 @@ pub const BANK_64K: usize = 0x1_0000;
 pub const MAX_PLAIN_ROM: usize = 0x40_0000;
 /// Maximum `ExHiROM` cartridge extent (8 MiB).
 pub const MAX_EXHIROM: usize = 0x80_0000;
+/// Largest program ROM of a MARIO CHIP 1 or GSU-1 board (1 MiB, note 10).
+const MAX_GSU1_ROM: usize = 0x10_0000;
+/// Game Pak RAM of the MARIO CHIP 1 board (32 KiB, note 10).
+const MARIO_CHIP_RAM: usize = 0x8000;
+/// Game Pak RAM of a later Super FX board whose header declares none (64 KiB, note 10).
+const DEFAULT_GSU_RAM: usize = 0x1_0000;
 
 /// Recognized 512-byte copier header formats (§2).
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -461,6 +467,9 @@ fn score_header_at(canonical: &[u8], location: HeaderLocation) -> Option<Interna
                 | (0x2a, 0xf5 | 0xf9)
                 | (0x25, 0x55)
         )
+        || (location == HeaderLocation::LoRom
+            && mode_base == 0x20
+            && matches!(cart_type, 0x13..=0x15 | 0x1a | 0xf3))
     {
         score += 1;
     }
@@ -525,7 +534,19 @@ pub fn resolve_header_fallback(
     }
     let winner = winners[0];
     let mapper = mapper_from_header(winner, canonical)?;
-    let sram = sram_from_header(winner)?;
+    let sram = match mapper {
+        Mapper::SuperFx { battery, .. } => {
+            let bytes = gsu_ram_bytes(winner, canonical);
+            if battery {
+                SramKind::Battery(bytes)
+            } else {
+                SramKind::Volatile(bytes)
+            }
+        }
+        // The Cx4 board carries no RAM outside the chip.
+        Mapper::Cx4 { .. } => SramKind::None,
+        _ => sram_from_header(winner)?,
+    };
     if !mapper.accepts(canonical.len(), sram.bytes()) {
         return Err(SnesResolveError::InconsistentHeader(
             "Resolved mapper rejects cartridge ROM/SRAM extents",
@@ -544,6 +565,50 @@ pub fn resolve_header_fallback(
     ))
 }
 
+/// Game Pak RAM of a Super FX board (note 10). The ordinary RAM exponent is
+/// zero on these cartridges; the extended header has a field of its own.
+fn gsu_ram_bytes(winner: InternalHeader, rom: &[u8]) -> usize {
+    match rom.get(winner.location.title_offset() - 3) {
+        Some(&exponent @ 1..=7) => 1024 << exponent,
+        _ if winner.cart_type == 0x13 => MARIO_CHIP_RAM,
+        _ => DEFAULT_GSU_RAM,
+    }
+}
+
+/// Super FX wiring (note 10). The header does not name the package: the ROM
+/// extent separates the GSU-2, and the ROM-only type byte the MARIO CHIP 1.
+fn super_fx_from_header(winner: InternalHeader, rom: &[u8]) -> Mapper {
+    let revision = if rom.len() > MAX_GSU1_ROM {
+        GsuRevision::Gsu2
+    } else if winner.cart_type == 0x13 && gsu_ram_bytes(winner, rom) == MARIO_CHIP_RAM {
+        GsuRevision::MarioChip1
+    } else {
+        GsuRevision::Gsu1
+    };
+    Mapper::SuperFx {
+        revision,
+        battery: matches!(winner.cart_type, 0x15 | 0x1a),
+    }
+}
+
+/// What to tell the player about a chip the header declares and no rule above
+/// resolves.
+fn unsupported_chip(winner: InternalHeader, rom: &[u8]) -> &'static str {
+    let subtype = rom.get(winner.location.title_offset() - 1);
+    match (winner.cart_type, subtype) {
+        (0x03..=0x05, _) => "the cartridge has a NEC DSP chip and its header does not say which",
+        (0xf6, Some(0x01)) => "the cartridge has a SETA ST010 or ST011 chip",
+        (0x13..=0x1f, _) => "the cartridge has a Super FX chip on an unknown board",
+        (0xf3, Some(0x10)) => "the cartridge has a Cx4 chip on an unknown board",
+        (0x23..=0x2f, _) => "the cartridge has an OBC1 chip on an unknown board",
+        (0x33..=0x3f, _) => "the cartridge has an SA-1 chip on an unknown board",
+        (0x43..=0x4f, _) => "the cartridge has an S-DD1 chip on an unknown board",
+        (0x53..=0x5f, _) => "the cartridge has an S-RTC chip on an unknown board",
+        (0xf0..=0xff, _) => "the cartridge has a custom chip that its header does not identify",
+        _ => "the header declares an unknown cartridge type",
+    }
+}
+
 fn mapper_from_header(winner: InternalHeader, rom: &[u8]) -> Result<Mapper, SnesResolveError> {
     let len = rom.len();
     if winner.location == HeaderLocation::LoRom
@@ -559,7 +624,7 @@ fn mapper_from_header(winner: InternalHeader, rom: &[u8]) -> Result<Mapper, Snes
                 && matches!(winner.cart_type, 0x43 | 0x45)))
     {
         return Err(SnesResolveError::UnsupportedMapper(
-            "ExLoROM is excluded from Milestone 1",
+            "ExLoROM boards are not supported",
         ));
     }
     if winner.location == HeaderLocation::LoRom
@@ -579,12 +644,22 @@ fn mapper_from_header(winner: InternalHeader, rom: &[u8]) -> Result<Mapper, Snes
             });
         }
         (HeaderLocation::ExHiRom, 0x25, 0x55) => return Ok(Mapper::SharpRtc),
+        (HeaderLocation::LoRom, 0x20, 0x13..=0x15 | 0x1a) => {
+            return Ok(super_fx_from_header(winner, rom));
+        }
+        (HeaderLocation::LoRom, 0x20, 0xf3)
+            if rom.get(winner.location.title_offset() - 1) == Some(&0x10) =>
+        {
+            return Ok(Mapper::Cx4 {
+                two_rom: len == CX4_DUAL_ROM_BYTES,
+            });
+        }
         _ => {}
     }
     if winner.cart_type >= 0x03 {
-        return Err(SnesResolveError::UnsupportedMapper(
-            "Enhancement chip boards are not supported in Milestone 1",
-        ));
+        return Err(SnesResolveError::UnsupportedMapper(unsupported_chip(
+            winner, rom,
+        )));
     }
     match (winner.location, winner.mode_base()) {
         (HeaderLocation::LoRom, 0x20) => {
@@ -662,7 +737,7 @@ fn sram_from_header(winner: InternalHeader) -> Result<SramKind, SnesResolveError
             }
         }
         _ => Err(SnesResolveError::UnsupportedMapper(
-            "Enhancement chip boards are not supported in Milestone 1",
+            "the header declares an unknown cartridge type",
         )),
     }
 }
@@ -1154,6 +1229,8 @@ fn resolve_envelope_interleave(
 
 #[cfg(test)]
 mod misc_mapper_tests {
+    use alloc::string::ToString;
+
     use super::*;
 
     #[test]
@@ -1198,6 +1275,80 @@ mod misc_mapper_tests {
             assert_eq!(header.location, location);
             assert_eq!(board.mapper, expected);
             assert_eq!(board.battery_bytes(), if exp == 0 { 0 } else { 0x2000 });
+        }
+    }
+
+    fn lorom(len: usize, kind: u8, expansion_ram: u8, subtype: u8) -> Vec<u8> {
+        let mut rom = vec![0; len];
+        rom[0] = 0x78;
+        let base = HeaderLocation::LoRom.title_offset();
+        rom[base - 3] = expansion_ram;
+        rom[base - 1] = subtype;
+        rom[base + 0x15..base + 0x19].copy_from_slice(&[0x20, kind, 10, 0]);
+        rom[base + 0x1c..base + 0x20].copy_from_slice(&[0x55, 0xaa, 0xaa, 0x55]);
+        rom[base + 0x3c..base + 0x3e].copy_from_slice(&0x8000u16.to_le_bytes());
+        rom
+    }
+
+    #[test]
+    fn header_fallback_reads_the_super_fx_board() {
+        use GsuRevision::{Gsu1, Gsu2, MarioChip1};
+        for (len, kind, expansion_ram, revision, sram) in [
+            // No extended header: the size byte is whatever fills the area.
+            (
+                0x10_0000,
+                0x13,
+                0xff,
+                MarioChip1,
+                SramKind::Volatile(0x8000),
+            ),
+            (0x10_0000, 0x13, 0, MarioChip1, SramKind::Volatile(0x8000)),
+            (0x08_0000, 0x13, 6, Gsu1, SramKind::Volatile(0x1_0000)),
+            (0x08_0000, 0x14, 5, Gsu1, SramKind::Volatile(0x8000)),
+            (0x10_0000, 0x1a, 6, Gsu1, SramKind::Battery(0x1_0000)),
+            (0x10_0000, 0x15, 0, Gsu1, SramKind::Battery(0x1_0000)),
+            (0x20_0000, 0x15, 5, Gsu2, SramKind::Battery(0x8000)),
+            (0x20_0000, 0x14, 6, Gsu2, SramKind::Volatile(0x1_0000)),
+            (0x20_0000, 0x15, 7, Gsu2, SramKind::Battery(0x2_0000)),
+        ] {
+            let (board, _) = resolve_header_fallback(&lorom(len, kind, expansion_ram, 0)).unwrap();
+            assert_eq!(
+                board.mapper,
+                Mapper::SuperFx {
+                    revision,
+                    battery: sram.is_battery(),
+                },
+                "type {kind:02X}, {len:#X} bytes"
+            );
+            assert_eq!(board.sram, sram, "type {kind:02X}, {len:#X} bytes");
+            assert!(board.accepts(len));
+        }
+        // A board the chip does not have: 128 KiB of RAM beside a GSU-1.
+        assert!(matches!(
+            resolve_header_fallback(&lorom(0x10_0000, 0x15, 7, 0)),
+            Err(SnesResolveError::InconsistentHeader(_))
+        ));
+    }
+
+    #[test]
+    fn header_fallback_reads_the_cx4_board() {
+        for (len, two_rom) in [(0x18_0000, true), (0x20_0000, false)] {
+            let (board, _) = resolve_header_fallback(&lorom(len, 0xf3, 0, 0x10)).unwrap();
+            assert_eq!(board.mapper, Mapper::Cx4 { two_rom });
+            assert_eq!(board.sram, SramKind::None);
+        }
+        // Type $F3 with another subtype is not a Cx4.
+        assert!(matches!(
+            resolve_header_fallback(&lorom(0x20_0000, 0xf3, 0, 0)),
+            Err(SnesResolveError::UnsupportedMapper(_))
+        ));
+    }
+
+    #[test]
+    fn a_chip_without_a_rule_is_refused_by_name() {
+        for (kind, name) in [(0x03, "DSP"), (0x36, "SA-1"), (0x56, "S-RTC")] {
+            let error = resolve_header_fallback(&lorom(0x10_0000, kind, 0, 0)).unwrap_err();
+            assert!(error.to_string().contains(name), "{kind:02X}: {error}");
         }
     }
 }

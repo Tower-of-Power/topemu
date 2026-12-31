@@ -4,6 +4,7 @@
 
 use std::{fmt, num::NonZeroU64, path::Path};
 
+pub use top_content::firmware::snes::chips::{ChipFirmware, ChipRom};
 use top_content::{
     Family,
     snes::{
@@ -19,7 +20,7 @@ pub use top_core::snes::{
 };
 use top_core::{
     gb::BootSource,
-    snes::{RtcPersistRecord, cart::Mapper},
+    snes::{Cx4FirmwareInput, RtcPersistRecord, cart::Mapper},
 };
 use top_host_api::{
     OptionCategory, OptionDef,
@@ -52,6 +53,9 @@ pub struct SnesLaunch<'a> {
     pub mode: BootMode,
     pub peripherals: [SnesPeripheral; 2],
     pub initial_sram: Option<&'a [u8]>,
+    /// The images of the chip on the cartridge. A cartridge with such a chip
+    /// does not boot without them ([`ChipRom::of`]).
+    pub chip: Option<&'a ChipFirmware>,
     pub machine_altering_options: Vec<String>,
 }
 
@@ -65,6 +69,7 @@ impl Default for SnesLaunch<'_> {
             mode: BootMode::Play,
             peripherals: [SnesPeripheral::Pad; 2],
             initial_sram: None,
+            chip: None,
             machine_altering_options: Vec::new(),
         }
     }
@@ -159,23 +164,29 @@ pub fn build_snes_session_with_rtc(
     launch: &SnesLaunch<'_>,
     rtc: SnesRtcStart,
 ) -> Result<SnesSession, SnesBootError> {
-    let mut session = SnesSession::boot_with_rtc(
-        SnesBoot {
-            board: launch.board,
-            mapper: resolved.board.mapper,
-            rom: resolved.rom.clone(),
-            sram_len: resolved.board.sram.bytes(),
-            battery_backed: resolved.board.battery_bytes() != 0,
-            initial_sram: launch.initial_sram,
-            power: launch.power,
-            instance: launch.instance,
-            ipl: launch.ipl,
-            mode: launch.mode,
-            peripherals: launch.peripherals,
-            machine_altering_options: launch.machine_altering_options.clone(),
-        },
-        rtc.boot,
-    )?;
+    let boot = SnesBoot {
+        board: launch.board,
+        mapper: resolved.board.mapper,
+        rom: resolved.rom.clone(),
+        sram_len: resolved.board.sram.bytes(),
+        battery_backed: resolved.board.battery_bytes() != 0,
+        initial_sram: launch.initial_sram,
+        power: launch.power,
+        instance: launch.instance,
+        ipl: launch.ipl,
+        mode: launch.mode,
+        peripherals: launch.peripherals,
+        machine_altering_options: launch.machine_altering_options.clone(),
+    };
+    let chip = launch
+        .chip
+        .filter(|_| ChipRom::of(&resolved.board).is_some());
+    let mut session = match chip {
+        Some(ChipFirmware::Cx4 { expected, data }) => {
+            SnesSession::boot_with_cx4(boot, expected, Cx4FirmwareInput::Single(data))?
+        }
+        None => SnesSession::boot_with_rtc(boot, rtc.boot)?,
+    };
     if let Some(utc) = rtc.keep {
         session.keep_rtc(utc);
     }
@@ -562,6 +573,60 @@ mod tests {
         rom[0x7FDE..0x7FE0].copy_from_slice(&0x55AAu16.to_le_bytes());
         rom[0x7FFC..0x7FFE].copy_from_slice(&0x8000u16.to_le_bytes());
         rom
+    }
+
+    #[test]
+    fn a_cx4_cartridge_boots_with_its_data_rom_only() {
+        use top_core::snes::{
+            BootError, CANONICAL_CX4_DATA, Cx4FirmwareError, snes_cx4_synthetic_data_rom,
+        };
+
+        let mut raw = synthetic_lorom_with_sram();
+        raw.resize(0x20_0000, 0);
+        // Type $F3 with subtype $10, 2 MiB and no RAM.
+        raw[0x7fbf] = 0x10;
+        raw[0x7fd6..0x7fd9].copy_from_slice(&[0xf3, 0x0b, 0]);
+        let opts = SnesLoadOptions::default();
+        let resolved = resolve_snes_for_loader(&raw, &opts, SnesLoaderKind::Desktop).unwrap();
+        assert_eq!(resolved.board.mapper, Mapper::Cx4 { two_rom: false });
+        assert_eq!(ChipRom::of(&resolved.board), Some(ChipRom::Cx4));
+
+        let boot = |chip: Option<&ChipFirmware>| {
+            let launch = SnesLaunch {
+                chip,
+                ..SnesLaunch::default()
+            };
+            build_snes_session(&resolved, &launch)
+        };
+        assert!(matches!(
+            boot(None),
+            Err(SnesBootError::Machine(BootError::Cx4Firmware(
+                Cx4FirmwareError::MissingRole { .. }
+            )))
+        ));
+
+        // A data ROM made for this test, with its own digests.
+        let (data, expected) = snes_cx4_synthetic_data_rom(&[0x12_3456]);
+        let chip = ChipFirmware::Cx4 {
+            expected,
+            data: data.clone(),
+        };
+        let mut session = boot(Some(&chip)).unwrap();
+        assert_eq!(session.unrecordable_part(), Some("Cx4"));
+        let frame = crate::tool::run_frame(&mut session, &crate::tool::Frame::default()).unwrap();
+        assert!(frame.picture.is_some());
+
+        // The same bytes are not the dump that the launchers ask for.
+        let chip = ChipFirmware::Cx4 {
+            expected: CANONICAL_CX4_DATA,
+            data,
+        };
+        assert!(matches!(
+            boot(Some(&chip)),
+            Err(SnesBootError::Machine(BootError::Cx4Firmware(
+                Cx4FirmwareError::InvalidDigest { .. }
+            )))
+        ));
     }
 
     #[test]

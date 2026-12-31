@@ -609,6 +609,7 @@ impl GbStart {
                     mode: SnesBootMode::Play,
                     peripherals: [SnesPeripheral::Pad, SnesPeripheral::Pad],
                     initial_sram: None,
+                    chip: None,
                     machine_altering_options: Vec::new(),
                 };
                 let mut session = build_snes_sgb_session(
@@ -826,6 +827,7 @@ pub(super) fn stage(
             mode: SnesBootMode::Play,
             peripherals: [SnesPeripheral::Pad, SnesPeripheral::Pad],
             initial_sram: None,
+            chip: None,
             machine_altering_options: Vec::new(),
         };
         let mut preflight = build_snes_sgb_session(
@@ -1090,6 +1092,7 @@ pub(crate) fn headless_sgb(
         mode: SnesBootMode::Play,
         peripherals: [SnesPeripheral::Pad, SnesPeripheral::Pad],
         initial_sram: None,
+        chip: None,
         machine_altering_options: Vec::new(),
     };
     let mut session = build_snes_sgb_session(

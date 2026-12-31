@@ -50,13 +50,14 @@ use top_core::{
     Slot, System,
     gb::{BootSource, GbPowerOnError},
     snes::{
-        Board, BootError, BootMode, DebugRequest, IplIdentity, IplRequest, Machine, Memory,
-        Msu1Source, RtcBootPolicy, SNES_MAX_INTERLACED_HEIGHT, SNES_PRESENT_WIDTH,
-        ST018_SRAM_BYTES, SgbBiosInput, SgbBiosSpec, SgbBootError, SgbComposition, Snes,
-        SnesAvPrefix, SnesAvStage, SnesDebugExt, SnesExt, SnesField, SnesInputExt,
-        SnesLogicalTarget, SnesMemoryWrite, SnesPresentBuffer, SnesPresentationInfo, SnesStateExt,
-        St018FirmwareInput, StopOutcome, XBAND_KEYBOARD_QUEUE_CAP, XbandFirmwareInput,
-        XbandFirmwareSpec, board::PowerOnPolicy, cart::Mapper,
+        Board, BootError, BootMode, Cx4BoardSpec, Cx4FirmwareInput, Cx4FirmwareSpec, DebugRequest,
+        IplIdentity, IplRequest, Machine, Memory, Msu1Source, RtcBootPolicy,
+        SNES_MAX_INTERLACED_HEIGHT, SNES_PRESENT_WIDTH, ST018_SRAM_BYTES, SgbBiosInput,
+        SgbBiosSpec, SgbBootError, SgbComposition, Snes, SnesAvPrefix, SnesAvStage, SnesDebugExt,
+        SnesExt, SnesField, SnesInputExt, SnesLogicalTarget, SnesMemoryWrite, SnesPresentBuffer,
+        SnesPresentationInfo, SnesStateExt, St018FirmwareInput, StopOutcome,
+        XBAND_KEYBOARD_QUEUE_CAP, XbandFirmwareInput, XbandFirmwareSpec, board::PowerOnPolicy,
+        cart::Mapper,
     },
 };
 use top_host_api::{
@@ -557,6 +558,40 @@ impl SnesSession {
             core::mem::take(&mut boot.rom),
             boot.sram_len,
             msu1,
+            boot.power,
+            boot.instance,
+            boot.ipl,
+            boot.mode,
+        )
+        .map_err(SnesBootError::Machine)?;
+        Self::finish_boot(system, boot)
+    }
+
+    /// Boot a resolved Cx4 cartridge with its data ROM, checked against
+    /// `expected`.
+    ///
+    /// # Errors
+    /// Refuses incompatible board wiring, invalid firmware or IPL.
+    #[allow(clippy::result_large_err)]
+    pub fn boot_with_cx4(
+        mut boot: SnesBoot<'_>,
+        expected: &Cx4FirmwareSpec,
+        firmware: Cx4FirmwareInput<'_>,
+    ) -> Result<Self, SnesBootError> {
+        let spec = match boot.mapper {
+            Mapper::Cx4 { two_rom: false } => Cx4BoardSpec::SINGLE_ROM,
+            Mapper::Cx4 { two_rom: true } => Cx4BoardSpec::DUAL_ROM,
+            _ => return Err(SnesBootError::Machine(BootError::CartridgeExtent)),
+        };
+        if boot.sram_len != 0 || boot.battery_backed {
+            return Err(SnesBootError::Machine(BootError::CartridgeExtent));
+        }
+        let system = System::snes_boot_with_cx4_spec(
+            boot.board,
+            spec,
+            core::mem::take(&mut boot.rom),
+            expected,
+            firmware,
             boot.power,
             boot.instance,
             boot.ipl,

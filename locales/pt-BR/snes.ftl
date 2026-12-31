@@ -13,3 +13,5 @@ option-snes-interlace-bob = Bob
 option-snes-interlace-weave = Weave
 # Context: Interlace presentation choice; Bob and Weave are technical names. Room: ~32 characters.
 option-snes-interlace-single = Campo único
+# Context: BIOS settings row: the data ROM inside the Capcom Cx4 chip of a SNES cartridge. Room: ~40 characters.
+settings-bios-slot-snes-cx4 = ROM de dados do Capcom Cx4 (SNES)

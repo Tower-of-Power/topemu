@@ -7,8 +7,9 @@
 //! Super Nintendo and Super Famicom cartridge identification, library scanning
 //! and launch. BS-X memory packs and Sufami Turbo slot cartridges are inputs to
 //! named compositions. Runtime address decoding and the MSU-1 revision 2 ABI
-//! live in `top-snes/src/cart.rs`. Milestone 1 admits plain ROM and SRAM
-//! boards. Enhancement parts and slot compositions are later cuts \[1].
+//! live in `top-snes/src/cart.rs`. The header resolves plain ROM and SRAM
+//! boards and the enhancement boards of notes 4 and 10. Slot media need a named
+//! composition (note 7).
 //!
 //! # Overview
 //!
@@ -146,8 +147,10 @@
 //!    plain `LoROM` or `HiROM` fallback is limited to 4 MiB. $22
 //!    and a plausible header at $407FC0 are evidence of possible `ExLoROM`
 //!    and return an unsupported mapper diagnostic if that is the winning
-//!    interpretation. Resolve chip-dependent or otherwise unsupported
-//!    wiring by a stronger source. For standard type $00/$01/$02, treat
+//!    interpretation. The type point is also given to the type bytes of
+//!    the chips a header identifies (note 10), at the map mode of their
+//!    board. A chip without such a rule is refused by its name and needs
+//!    a stronger source. For standard type $00/$01/$02, treat
 //!    $00 as ROM, $01 as ROM with volatile RAM, and $02 as ROM with
 //!    battery RAM. Reject inconsistent RAM presence/geometry in fallback.
 //!    Take actual ROM extent from canonical bytes. An exponent is evidence
@@ -295,6 +298,31 @@
 //!    HLE. DSP-1A needs the same separate-role sizes as the rest of the
 //!    DSP-1 family, with its own verified identities (U-1574).
 //!
+//! 10. **Super FX and Cx4 from the header.** Both sit on `LoROM` boards of map
+//!     mode $20.
+//!
+//!     - Super FX: type $13, $14, $15 or $1A (consensus \[2]\[5]\[6]). Type
+//!       $15 has a battery (consensus \[2]\[5]), and so has $1A
+//!       (single-source Mesen2 \[2]). The RAM size is the
+//!       expansion RAM exponent at -$03, and the ordinary exponent at +$18
+//!       does not count (consensus). Mesen2 reads values 1–7 whether the
+//!       extended header is present or not (single-source Mesen2). bsnes
+//!       requires the old licensee code $33 first. With no size declared,
+//!       Mesen2 gives 64 KiB and bsnes 32 KiB. `TopEmu` follows Mesen2,
+//!       except for type $13: Star Fox has no extended header and its
+//!       1C0N board carries 32 KiB \[4]\[9].
+//!     - The header does not name the Super FX package. A ROM above 1 MiB
+//!       needs the GSU-2 (its board has the address lines). At or below
+//!       1 MiB, type $13 with 32 KiB is the MARIO CHIP 1 and everything else a
+//!       GSU-1 (single-source MAME \[6]). GSU-1A and GSU-2-SP1 behave as
+//!       GSU-1 and GSU-2 here, so only the MARIO CHIP 1 choice changes what
+//!       a program sees (U-3029).
+//!     - Cx4: type $F3 with subtype $10 at -$01 (consensus \[2]\[5]). The
+//!       1.5 MiB image is the two-ROM board 2DC0N and any other size the
+//!       single-ROM board 1DC0N (boards \[4]\[9]). The chip's 3 KiB of RAM
+//!       is internal and volatile, so the board has no save. Its data ROM
+//!       is a firmware role that the player supplies (note 9).
+//!
 //! # Known unknowns
 //!
 //! - U-1570 — copier metadata and split-file variants beyond the admitted subset.
@@ -304,6 +332,7 @@
 //! - U-1576 — ST011 and ST018 clock measurements.
 //! - U-1577 — Super FX clock selection by silicon and region.
 //! - U-1578 — Sharp S-RTC oscillator identification.
+//! - U-3029 — Super FX package and RAM size when the header does not declare them.
 //!
 //! # References
 //!
@@ -312,7 +341,8 @@
 //!    <https://github.com/Tower-of-Power/topemu/issues/859>.
 //! 2. `SourMesen`, Mesen2 `20ba206cef5ba207c21203176d02cb9f43dda9fb`,
 //!    <https://github.com/SourMesen/Mesen2/tree/20ba206cef5ba207c21203176d02cb9f43dda9fb>.
-//!    `Core/SNES/CartTypes.h:5–27`, `Core/SNES/BaseCartridge.cpp:60–99,125–340,450–525`,
+//!    `Core/SNES/CartTypes.h:5–27`, `Core/SNES/BaseCartridge.cpp:60–99,125–340,450–525`
+//!    (header rules of note 10 at 230–334),
 //!    `Core/Shared/FirmwareHelper.h:130–149`. Under `Core/SNES/Coprocessors/`:
 //!    `DSP/NecDsp.cpp:26–68,98–114`, `SA1/Sa1.cpp:40–69,576–582,675–708`,
 //!    `GSU/Gsu.cpp:45–91,310–330,570`, `ST018/St018.cpp:13–46,58–85`,
@@ -326,9 +356,9 @@
 //!    `mia/Database/Super Famicom Boards.bml:115–272,283–399,440–470,532–565,604–969`.
 //! 5. Near, bsnes v115 `8e80d2f8a43e34a82931e25143b279e5fbcfaedc`,
 //!    <https://github.com/bsnes-emu/bsnes/tree/v115>.
-//!    `bsnes/heuristics/super-famicom.cpp:38–58,515–571`,
+//!    `bsnes/heuristics/super-famicom.cpp:38–58,243–310,497–571`,
 //!    `bsnes/target-bsnes/program/game.cpp:121–143,208–288`.
-//! 6. MAME 0.289, `src/devices/bus/snes/snes_slot.cpp:364–394,398–535,925–951,1268–1279`,
+//! 6. MAME 0.289, `src/devices/bus/snes/snes_slot.cpp:364–394,398–640,925–951,1268–1279`,
 //!    <https://github.com/mamedev/mame/blob/mame0289/src/devices/bus/snes/snes_slot.cpp>.
 //!    The local `mame-for-ai` checkout `38d342ae00aeed50494d00697b8ca14d56c7bdc1`
 //!    is automation. Its installed MAME reports 0.289. Source comparisons use the upstream tag.
