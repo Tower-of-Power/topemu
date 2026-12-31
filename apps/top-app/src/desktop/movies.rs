@@ -168,10 +168,10 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         }
         let mut staged = self.restage(game).map_err(io::Error::other)?;
         staged.record_from_start();
-        self.start_again(staged)
+        self.start_with_movie(staged)
     }
 
-    fn start_again(&mut self, mut staged: crate::launch::Staged) -> io::Result<()> {
+    fn start_with_movie(&mut self, mut staged: crate::launch::Staged) -> io::Result<()> {
         self.begin_launch();
         self.load_trace = crate::load_trace::Trace::start();
         staged.trace = self.load_trace.clone();
@@ -263,7 +263,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         }
         let mut staged = self.restage(game).map_err(io::Error::other)?;
         staged.set_movie(movie)?;
-        self.start_again(staged)
+        self.start_with_movie(staged)
     }
 
     /// The playback paused the game.
