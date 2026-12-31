@@ -13,6 +13,10 @@ use crate::{
     ScreenOrientation, ScreenSpec, VisibleRect,
 };
 
+mod mie_diag;
+
+pub use mie_diag::DIAGNOSTIC_MIE_BYTES;
+
 /// NAOMI rational scheduler grid on `DomainId::Arcade` (`plan.md` §4).
 pub const GRID_HZ: u64 = 529_200_000_000;
 /// Nominal 27 MHz video dot clock (`README.md` §2).
@@ -153,7 +157,9 @@ pub const DRIVER: DriverInfo = DriverInfo {
     board_id: BoardId::Naomi,
     // 2: Test and Service moved to MIE GPIO 5 bits 4 and 5, so the same state
     // answers a panel read with another word.
-    epoch: 2,
+    // 3: the MIE runs its Z80 program, so Maple replies come from other state
+    // and at other times.
+    epoch: 3,
     clock: ClockRatio::new(GRID_HZ, 1),
     screen: ScreenSpec {
         width: 858,
@@ -191,6 +197,9 @@ pub const fn cart_rom_region(length: usize, erased: u8) -> RomRegion {
         erased,
     }
 }
+
+/// `315-6146` MIE internal program ROM capacity (`2 KiB`).
+pub const MIE_PROGRAM_BYTES: usize = 0x800;
 
 /// Region descriptor for `315-6146` MIE internal/external firmware.
 #[must_use]
@@ -239,17 +248,29 @@ pub const DIAGNOSTIC_CART_BYTES: &[u8] = b"TopEmu NAOMI diagnostic cart\n";
 
 /// Auxiliary synthetic NAOMI BIOS set used by [`DIAGNOSTIC`] for media-free CI tests.
 pub const NAOMI_BIOS_DIAGNOSTIC: RomSetDef = RomSetDef {
-    regions: &[boot_eprom_region()],
-    entries: &[RomEntry {
-        name: "naomi_diag.ic27",
-        region: BOOT_EPROM,
-        offset: 0,
-        length: DIAGNOSTIC_BIOS_BYTES.len(),
-        sha1: sha1(b"d81b9e5aa8418237e7ae0efc0d94e9d38fa6f17d"),
-        crc32: 0x0393_14bf,
-        op: LoadOp::Raw,
-        flags: RomFlags::NONE,
-    }],
+    regions: &[boot_eprom_region(), mie_program_region(MIE_PROGRAM_BYTES)],
+    entries: &[
+        RomEntry {
+            name: "naomi_diag.ic27",
+            region: BOOT_EPROM,
+            offset: 0,
+            length: DIAGNOSTIC_BIOS_BYTES.len(),
+            sha1: sha1(b"d81b9e5aa8418237e7ae0efc0d94e9d38fa6f17d"),
+            crc32: 0x0393_14bf,
+            op: LoadOp::Raw,
+            flags: RomFlags::NONE,
+        },
+        RomEntry {
+            name: "naomi_diag.mie",
+            region: MIE_PROGRAM,
+            offset: 0,
+            length: DIAGNOSTIC_MIE_BYTES.len(),
+            sha1: sha1(b"4f3f4f8e37b7a1e2d53cdbe89613f6ba738fc03c"),
+            crc32: 0x9f36_70a1,
+            op: LoadOp::Raw,
+            flags: RomFlags::NONE,
+        },
+    ],
     ..RomSetDef::empty("naomi_bios_diag")
 };
 
@@ -318,7 +339,7 @@ mod tests {
         let regions = [
             boot_eprom_region(),
             cart_rom_region(MAX_CART_BYTES, 0xFF),
-            mie_program_region(0x800),
+            mie_program_region(MIE_PROGRAM_BYTES),
             io_mcu_region(0x4000),
             security_pic_region(0x1000),
             dimm_flash_region(),
@@ -345,6 +366,14 @@ mod tests {
             }
         );
         assert_eq!(
+            Signature::of(DIAGNOSTIC_MIE_BYTES),
+            Signature {
+                sha1: NAOMI_BIOS_DIAGNOSTIC.entries[1].sha1,
+                crc32: NAOMI_BIOS_DIAGNOSTIC.entries[1].crc32,
+                length: DIAGNOSTIC_MIE_BYTES.len(),
+            }
+        );
+        assert_eq!(
             Signature::of(DIAGNOSTIC_CART_BYTES),
             Signature {
                 sha1: DIAGNOSTIC.entries[0].sha1,
@@ -362,9 +391,18 @@ mod tests {
             assemble_regions(&layout, &[][..]).unwrap_err(),
             RomError::Missing("naomi_diag.ic27")
         );
+        let without_mie: &[(&str, &[u8])] = &[
+            ("renamed_bios", DIAGNOSTIC_BIOS_BYTES),
+            ("renamed_cart", DIAGNOSTIC_CART_BYTES),
+        ];
+        assert_eq!(
+            assemble_regions(&layout, without_mie).unwrap_err(),
+            RomError::Missing("naomi_diag.mie")
+        );
 
         let members: &[(&str, &[u8])] = &[
             ("renamed_bios", DIAGNOSTIC_BIOS_BYTES),
+            ("renamed_mie", DIAGNOSTIC_MIE_BYTES),
             ("renamed_cart", DIAGNOSTIC_CART_BYTES),
         ];
         let loaded = assemble_regions(&layout, members).unwrap();
@@ -378,6 +416,11 @@ mod tests {
                 .iter()
                 .all(|&b| b == 0xFF)
         );
+
+        let mie = loaded.get(MIE_PROGRAM).unwrap();
+        assert_eq!(mie.len(), MIE_PROGRAM_BYTES);
+        assert_eq!(&mie[..DIAGNOSTIC_MIE_BYTES.len()], DIAGNOSTIC_MIE_BYTES);
+        assert!(mie[DIAGNOSTIC_MIE_BYTES.len()..].iter().all(|&b| b == 0xFF));
 
         let cart = loaded.get(CART_ROM).unwrap();
         assert_eq!(cart.len(), 0x2000);

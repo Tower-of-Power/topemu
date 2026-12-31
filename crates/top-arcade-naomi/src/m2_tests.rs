@@ -1,22 +1,22 @@
 // SPDX-License-Identifier: MPL-2.0
 //! NAOMI M2 acceptance tests: `315-6146` MIE hardware registers, `top-z80`
 //! controller execution, multi-part Maple replies and resets, mid-write
-//! dual `93C46` save/restore, two-node JVS daisy-chain and cabinet service mode.
+//! `93C46` save/restore, two-node JVS daisy-chain and cabinet service mode.
 
 use crate::{
     io::{
-        ANALOG_CENTER, CABINET_COIN1, CABINET_COIN2, CABINET_SERVICE, CABINET_TEST, CABINET_TILT,
-        DEFAULT_EEPROM_TIMING, EEPROM_BYTES, JVS_BROADCAST_ADDR, JVS_CMD_ADD_COIN, JVS_CMD_CMD_REV,
-        JVS_CMD_COMM_REV, JVS_CMD_FEATURES, JVS_CMD_IO_IDENT, JVS_CMD_JVS_REV, JVS_CMD_READ_ANALOG,
-        JVS_CMD_READ_COINS, JVS_CMD_READ_ROTARY, JVS_CMD_READ_SWITCHES, JVS_CMD_RESET,
-        JVS_CMD_RESET_ARG, JVS_CMD_SET_ADDR, JVS_CMD_SUB_COIN, JVS_CMD_WRITE_GPO,
+        ANALOG_CENTER, BoardEeprom, CABINET_COIN1, CABINET_COIN2, CABINET_SERVICE, CABINET_TEST,
+        CABINET_TILT, DEFAULT_EEPROM_TIMING, EEPROM_BYTES, JVS_BROADCAST_ADDR, JVS_CMD_ADD_COIN,
+        JVS_CMD_CMD_REV, JVS_CMD_COMM_REV, JVS_CMD_FEATURES, JVS_CMD_IO_IDENT, JVS_CMD_JVS_REV,
+        JVS_CMD_READ_ANALOG, JVS_CMD_READ_COINS, JVS_CMD_READ_ROTARY, JVS_CMD_READ_SWITCHES,
+        JVS_CMD_RESET, JVS_CMD_RESET_ARG, JVS_CMD_SET_ADDR, JVS_CMD_SUB_COIN, JVS_CMD_WRITE_GPO,
         JVS_CMD_WRITE_GPO_BIT, JVS_HOST_ADDR, JVS_MARK, JVS_REPORT_OK, JVS_REPORT_PARAM_ERR,
         JVS_STATUS_CHECKSUM_ERR, JVS_STATUS_OK, JVS_SYNC, MIE_GPIO3_CLK_BIT, MIE_GPIO3_CS_BIT,
         MIE_GPIO3_DI_BIT, MIE_GPIO5_DO_BIT, MIE_GPIO5_MONITOR_31KHZ_BIT, MIE_GPIO5_SERVICE_N_BIT,
-        MIE_GPIO5_TEST_N_BIT, NaomiEeproms, PLAYER_DOWN, PLAYER_LEFT, PLAYER_PUSH1, PLAYER_PUSH2,
-        PLAYER_PUSH3, PLAYER_PUSH4, PLAYER_PUSH5, PLAYER_PUSH6, PLAYER_PUSH7, PLAYER_RIGHT,
-        PLAYER_SERVICE, PLAYER_START, PLAYER_UP, SH4_EEPROM_CLK_BIT, SH4_EEPROM_CS_BIT,
-        SH4_EEPROM_DI_BIT, TYPE1_IO_IDENT, decode_jvs_frame, encode_jvs_frame,
+        MIE_GPIO5_TEST_N_BIT, PLAYER_DOWN, PLAYER_LEFT, PLAYER_PUSH1, PLAYER_PUSH2, PLAYER_PUSH3,
+        PLAYER_PUSH4, PLAYER_PUSH5, PLAYER_PUSH6, PLAYER_PUSH7, PLAYER_RIGHT, PLAYER_SERVICE,
+        PLAYER_START, PLAYER_UP, SH4_EEPROM_CLK_BIT, SH4_EEPROM_CS_BIT, SH4_EEPROM_DI_BIT,
+        TYPE1_IO_IDENT, decode_jvs_frame, encode_jvs_frame,
     },
     jvs::{
         JVS_DEFAULT_TIMEOUT_TICKS, JVS_DEFAULT_TURNAROUND_TICKS, JVS_FEATURE_ROTARY, JvsBus,
@@ -412,7 +412,15 @@ fn build_mie_eeprom_writer_rom(addr: u8, value: u8) -> Vec<u8> {
     asm.code
 }
 
-fn clock_sh4_x16_bits(eeproms: &mut NaomiEeproms, t: &mut u64, bits: u32, width: u8) {
+fn erased_mie_eeprom() -> BoardEeprom {
+    BoardEeprom::mie(&[0xFF; EEPROM_BYTES], DEFAULT_EEPROM_TIMING)
+}
+
+fn erased_mainboard_eeprom() -> BoardEeprom {
+    BoardEeprom::mainboard(&[0xFF; EEPROM_BYTES], DEFAULT_EEPROM_TIMING)
+}
+
+fn clock_sh4_x16_bits(eeprom: &mut BoardEeprom, t: &mut u64, bits: u32, width: u8) {
     for shift in (0..width).rev() {
         let di = if (bits >> shift) & 1 != 0 {
             SH4_EEPROM_DI_BIT
@@ -420,24 +428,24 @@ fn clock_sh4_x16_bits(eeproms: &mut NaomiEeproms, t: &mut u64, bits: u32, width:
             0
         };
         *t += 1_000;
-        eeproms.write_mainboard_port(*t, SH4_EEPROM_CS_BIT | di);
+        eeprom.write_port(*t, SH4_EEPROM_CS_BIT | di);
         *t += 1_000;
-        eeproms.write_mainboard_port(*t, SH4_EEPROM_CS_BIT | SH4_EEPROM_CLK_BIT | di);
+        eeprom.write_port(*t, SH4_EEPROM_CS_BIT | SH4_EEPROM_CLK_BIT | di);
     }
 }
 
-fn write_sh4_x16_word(eeproms: &mut NaomiEeproms, t: &mut u64, word_addr: u8, value: u16) {
-    eeproms.write_mainboard_port(*t, SH4_EEPROM_CS_BIT);
-    clock_sh4_x16_bits(eeproms, t, 0b1_0011_0000, 9);
+fn write_sh4_x16_word(eeprom: &mut BoardEeprom, t: &mut u64, word_addr: u8, value: u16) {
+    eeprom.write_port(*t, SH4_EEPROM_CS_BIT);
+    clock_sh4_x16_bits(eeprom, t, 0b1_0011_0000, 9);
     *t += 1_000;
-    eeproms.write_mainboard_port(*t, 0);
+    eeprom.write_port(*t, 0);
 
     *t += 1_000;
-    eeproms.write_mainboard_port(*t, SH4_EEPROM_CS_BIT);
+    eeprom.write_port(*t, SH4_EEPROM_CS_BIT);
     let write_cmd = (0b101u32 << 22) | (u32::from(word_addr & 0x3F) << 16) | u32::from(value);
-    clock_sh4_x16_bits(eeproms, t, write_cmd, 25);
+    clock_sh4_x16_bits(eeprom, t, write_cmd, 25);
     *t += 1_000;
-    eeproms.write_mainboard_port(*t, 0);
+    eeprom.write_port(*t, 0);
 }
 
 fn write_mie_x8_byte_via_io(hw: &mut MieHardware, addr: u8, value: u8) {
@@ -586,7 +594,7 @@ fn mie_hardware_memory_map_gpio_and_adc() {
         MieHardware::new(
             MieConfig::standard(0x10),
             &rom,
-            NaomiEeproms::erased(),
+            erased_mie_eeprom(),
             JvsBus::empty()
         )
         .err(),
@@ -596,7 +604,7 @@ fn mie_hardware_memory_map_gpio_and_adc() {
         MieHardware::new(
             MieConfig::standard(0x01),
             &vec![0u8; 2049],
-            NaomiEeproms::erased(),
+            erased_mie_eeprom(),
             JvsBus::empty()
         )
         .err(),
@@ -606,7 +614,7 @@ fn mie_hardware_memory_map_gpio_and_adc() {
     let mut hw_no_ext = MieHardware::new(
         MieConfig::standard(0b1011),
         &rom,
-        NaomiEeproms::erased(),
+        erased_mie_eeprom(),
         JvsBus::single_type1(),
     )
     .unwrap();
@@ -624,7 +632,7 @@ fn mie_hardware_memory_map_gpio_and_adc() {
     let mut hw = MieHardware::new(
         MieConfig::standard(0b1011).with_external_ram(true),
         &rom,
-        NaomiEeproms::erased(),
+        erased_mie_eeprom(),
         JvsBus::single_type1(),
     )
     .unwrap();
@@ -645,7 +653,7 @@ fn mie_hardware_memory_map_gpio_and_adc() {
 
     let mut ids = Vec::new();
     hw.visit_blocks(|blk| ids.push(blk.id()));
-    assert_eq!(ids.len(), 4);
+    assert_eq!(ids.len(), 3);
     assert!(MemId::ordered(&ids));
 
     let idle_gpio5 = hw.read_io(MIE_PORT_GPIO_STATUS);
@@ -695,7 +703,7 @@ fn mie_gpio3_drives_di_cs_sk_only_as_an_output() {
     let mut hw = MieHardware::new(
         MieConfig::standard(0x01),
         &[],
-        NaomiEeproms::erased(),
+        erased_mie_eeprom(),
         JvsBus::empty(),
     )
     .unwrap();
@@ -716,13 +724,13 @@ fn mie_gpio3_drives_di_cs_sk_only_as_an_output() {
     };
 
     clock_all(&mut hw);
-    assert!(hw.eeproms().mie().busy_until().is_none());
+    assert!(hw.eeprom().busy_until().is_none());
 
     hw.write_io(MIE_PORT_GPIO_DIR, GPIO_DIR_EEPROM_OUT);
     clock_all(&mut hw);
-    assert!(hw.eeproms().mie().busy_until().is_some());
+    assert!(hw.eeprom().busy_until().is_some());
     hw.advance(hw.now() + DEFAULT_EEPROM_TIMING.write + 1);
-    assert_eq!(hw.eeproms().mie_bytes()[0x15], 0xA7);
+    assert_eq!(hw.eeprom().bytes()[0x15], 0xA7);
 }
 
 #[test]
@@ -730,7 +738,7 @@ fn mie_hardware_uart_sense_and_side_effect_free_peek() {
     let mut hw = MieHardware::new(
         MieConfig::standard(0x01),
         &[],
-        NaomiEeproms::erased(),
+        erased_mie_eeprom(),
         JvsBus::single_type1(),
     )
     .unwrap();
@@ -773,7 +781,7 @@ fn mie_hardware_uart_sense_and_side_effect_free_peek() {
     let empty = MieHardware::new(
         MieConfig::standard(0x01),
         &[],
-        NaomiEeproms::erased(),
+        erased_mie_eeprom(),
         JvsBus::empty(),
     )
     .unwrap();
@@ -789,7 +797,7 @@ fn mie_irq_acknowledge_supplies_the_vector_and_clears_the_level() {
     let mut hw = MieHardware::new(
         MieConfig::standard(0x01),
         &[],
-        NaomiEeproms::erased(),
+        erased_mie_eeprom(),
         JvsBus::empty(),
     )
     .unwrap();
@@ -838,7 +846,7 @@ fn mie_irq_acknowledge_supplies_the_vector_and_clears_the_level() {
 #[test]
 fn mie_maple_receive_and_two_part_reply() {
     let cfg = MieConfig::standard(0x01);
-    let mut hw = MieHardware::new(cfg, &[], NaomiEeproms::erased(), JvsBus::empty()).unwrap();
+    let mut hw = MieHardware::new(cfg, &[], erased_mie_eeprom(), JvsBus::empty()).unwrap();
     hw.write_io(MIE_PORT_IRQ_ENABLE, 0x7F);
     hw.write_io(MIE_PORT_MAPLE_LEVEL, 2);
 
@@ -891,7 +899,7 @@ fn mie_maple_receive_and_two_part_reply() {
 #[test]
 fn mie_maple_request_beyond_the_buffer_sets_overflow() {
     let cfg = MieConfig::standard(0x01);
-    let mut hw = MieHardware::new(cfg, &[], NaomiEeproms::erased(), JvsBus::empty()).unwrap();
+    let mut hw = MieHardware::new(cfg, &[], erased_mie_eeprom(), JvsBus::empty()).unwrap();
     assert_eq!(
         hw.host_submit_maple(0, &[]),
         Err(MieError::InvalidMapleLength)
@@ -916,7 +924,7 @@ fn mie_maple_request_beyond_the_buffer_sets_overflow() {
 #[test]
 fn mie_maple_reset_abandons_the_transfer_and_roundtrips() {
     let cfg = MieConfig::standard(0x01);
-    let mut hw = MieHardware::new(cfg, &[], NaomiEeproms::erased(), JvsBus::empty()).unwrap();
+    let mut hw = MieHardware::new(cfg, &[], erased_mie_eeprom(), JvsBus::empty()).unwrap();
     hw.write_io(MIE_PORT_IRQ_ENABLE, 0x7F);
     hw.write_io(MIE_PORT_MAPLE_LEVEL, 0);
 
@@ -933,7 +941,7 @@ fn mie_maple_reset_abandons_the_transfer_and_roundtrips() {
         MieHardwareState::reset_state(cfg, JvsBus::empty().save_state()),
     );
     assert_eq!(rt, saved);
-    let mut restored = MieHardware::new(cfg, &[], NaomiEeproms::erased(), JvsBus::empty()).unwrap();
+    let mut restored = MieHardware::new(cfg, &[], erased_mie_eeprom(), JvsBus::empty()).unwrap();
     restored.load_state(&rt).unwrap();
     for instance in [&mut hw, &mut restored] {
         instance.advance(1_000 + MIE_MAPLE_XFER_TICKS);
@@ -964,7 +972,7 @@ fn mie_z80_controller_executes_original_program_over_maple_and_jvs() {
     let rom = build_mie_maple_jvs_rom();
     let cfg = MieConfig::standard(0x01);
     let mut ctrl =
-        MieController::new(cfg, &rom, NaomiEeproms::erased(), JvsBus::single_type1()).unwrap();
+        MieController::new(cfg, &rom, erased_mie_eeprom(), JvsBus::single_type1()).unwrap();
 
     // Execute Z80 boot, JVS reset + F1 01 enumeration, UART polling and sense sampling.
     ctrl.run_t_states(30_000);
@@ -1021,10 +1029,12 @@ fn mie_z80_controller_executes_original_program_over_maple_and_jvs() {
     assert_eq!(read_maple_control(ctrl.hardware()), MAPLE_CTRL_TXB);
     let mid_state = ctrl.save_state();
     let mut clone =
-        MieController::new(cfg, &rom, NaomiEeproms::erased(), JvsBus::single_type1()).unwrap();
+        MieController::new(cfg, &rom, erased_mie_eeprom(), JvsBus::single_type1()).unwrap();
     let rt = roundtrip_pod(mid_state, clone.save_state());
     assert_eq!(rt, mid_state);
-    clone.load_state(&rt).unwrap();
+    clone
+        .load_state(&rt, &roundtrip_pod(ctrl.save_cpu(), clone.save_cpu()))
+        .unwrap();
     copy_controller_blocks(&ctrl, &mut clone);
 
     ctrl.run_t_states(10_000);
@@ -1043,6 +1053,7 @@ fn mie_z80_controller_executes_original_program_over_maple_and_jvs() {
     assert_eq!(ctrl.hardware().peek_mem(0x7B00), 1);
     assert_eq!(clone.hardware().peek_mem(0x7B00), 1);
     assert_eq!(ctrl.save_state(), clone.save_state());
+    assert_eq!(ctrl.save_cpu(), clone.save_cpu());
 }
 
 // ---------------------------------------------------------------------------
@@ -1050,65 +1061,131 @@ fn mie_z80_controller_executes_original_program_over_maple_and_jvs() {
 // ---------------------------------------------------------------------------
 
 #[test]
-fn mie_mid_programming_eeprom_x8_and_x16_save_restore_without_corruption() {
+fn mie_mid_programming_eeprom_x8_save_restore_without_corruption() {
     let rom = build_mie_eeprom_writer_rom(0x15, 0xA7);
     let cfg = MieConfig::standard(0x01);
-    let mut ctrl = MieController::new(cfg, &rom, NaomiEeproms::erased(), JvsBus::empty()).unwrap();
+    let mut ctrl = MieController::new(cfg, &rom, erased_mie_eeprom(), JvsBus::empty()).unwrap();
 
     ctrl.run_t_states(3_000);
     assert_eq!(ctrl.hardware().peek_mem(0x7800), 0x01);
-    assert!(ctrl.hardware().eeproms().mie().busy_until().is_some());
-    assert_eq!(ctrl.hardware().eeproms().mie_bytes()[0x15], 0xFF);
-
-    let mut t_sh4 = ctrl.arcade_now();
-    write_sh4_x16_word(ctrl.hardware_mut().eeproms_mut(), &mut t_sh4, 0x07, 0xBEEF);
-    assert!(ctrl.hardware().eeproms().mainboard().busy_until().is_some());
-    assert_eq!(
-        ctrl.hardware().eeproms().mainboard_bytes()[14..16],
-        [0xFF, 0xFF]
-    );
+    let busy_until = ctrl.hardware().eeprom().busy_until().unwrap();
+    assert_eq!(ctrl.hardware().eeprom().bytes()[0x15], 0xFF);
 
     let mid_state: MieControllerState = ctrl.save_state();
-    let mut restored =
-        MieController::new(cfg, &rom, NaomiEeproms::erased(), JvsBus::empty()).unwrap();
+    let mut restored = MieController::new(cfg, &rom, erased_mie_eeprom(), JvsBus::empty()).unwrap();
     let wire_rt = roundtrip_pod(mid_state, restored.save_state());
     assert_eq!(wire_rt, mid_state);
-    restored.load_state(&wire_rt).unwrap();
+    restored
+        .load_state(
+            &wire_rt,
+            &roundtrip_pod(ctrl.save_cpu(), restored.save_cpu()),
+        )
+        .unwrap();
     copy_controller_blocks(&ctrl, &mut restored);
+    assert_eq!(restored.hardware().eeprom().bytes()[0x15], 0xFF);
 
-    assert_eq!(restored.hardware().eeproms().mie_bytes()[0x15], 0xFF);
-    assert_eq!(
-        restored.hardware().eeproms().mainboard_bytes()[14..16],
-        [0xFF, 0xFF]
-    );
-
-    let finish_at = t_sh4 + DEFAULT_EEPROM_TIMING.write + MIE_Z80_TICKS_PER_T * 16;
-    ctrl.hardware_mut().advance(finish_at);
-    restored.hardware_mut().advance(finish_at);
-
+    let finish_at = busy_until + MIE_Z80_TICKS_PER_T * 16;
     for instance in [&mut ctrl, &mut restored] {
-        assert!(instance.hardware().eeproms().mie().busy_until().is_none());
-        assert!(
-            instance
-                .hardware()
-                .eeproms()
-                .mainboard()
-                .busy_until()
-                .is_none()
-        );
-        assert_eq!(instance.hardware().eeproms().mie_bytes()[0x15], 0xA7);
-        assert_eq!(instance.hardware().eeproms().mie_bytes()[0x14], 0xFF);
-        assert_eq!(instance.hardware().eeproms().mie_bytes()[0x16], 0xFF);
+        instance.hardware_mut().advance(finish_at);
+        assert!(instance.hardware().eeprom().busy_until().is_none());
         assert_eq!(
-            instance.hardware().eeproms().mainboard_bytes()[14..16],
-            [0xBE, 0xEF]
-        );
-        assert_eq!(
-            instance.hardware().eeproms().mainboard_bytes()[12..14],
-            [0xFF, 0xFF]
+            instance.hardware().eeprom().bytes()[0x14..0x17],
+            [0xFF, 0xA7, 0xFF]
         );
         assert_eq!(read_mie_x8_byte_via_io(instance.hardware_mut(), 0x15), 0xA7);
     }
+}
+
+#[test]
+fn mainboard_mid_programming_eeprom_x16_save_restore_without_corruption() {
+    let mut eeprom = erased_mainboard_eeprom();
+    let mut now = 1_000;
+    write_sh4_x16_word(&mut eeprom, &mut now, 0x07, 0xBEEF);
+    assert!(eeprom.busy_until().is_some());
+    assert_eq!(eeprom.bytes()[14..16], [0xFF, 0xFF]);
+
+    let mid_state = eeprom.save_state();
+    let mut restored = erased_mainboard_eeprom();
+    let wire_rt = roundtrip_pod(mid_state, restored.save_state());
+    assert_eq!(wire_rt, mid_state);
+    restored.load_state(&wire_rt).unwrap();
+
+    for instance in [&mut eeprom, &mut restored] {
+        instance.advance(now + DEFAULT_EEPROM_TIMING.write);
+        assert!(instance.busy_until().is_none());
+        assert_eq!(instance.bytes()[12..16], [0xFF, 0xFF, 0xBE, 0xEF]);
+    }
+}
+
+#[test]
+fn mie_controller_state_must_agree_with_its_clock_and_straps() {
+    let cfg = MieConfig::standard(0x01);
+    let mut ctrl = MieController::new(cfg, &[], erased_mie_eeprom(), JvsBus::empty()).unwrap();
+    ctrl.run_t_states(10);
+    ctrl.host_submit_maple(&[0x0000_0001]).unwrap();
+    let good = ctrl.save_state();
+    let cpu = ctrl.save_cpu();
+    assert_eq!(good.validate(&cpu), Ok(()));
+
+    let mut wrong_clock = good;
+    wrong_clock.hardware.now += 1;
+    let mut overdue = good;
+    overdue.hardware.transfer_done_at = Some(good.hardware.now);
+    let mut other_straps = good;
+    other_straps.hardware.config = MieConfig::standard(0x00);
+    for forged in [wrong_clock, overdue, other_straps] {
+        assert_eq!(
+            ctrl.load_state(&forged, &cpu),
+            Err(StateError::InvalidScalar)
+        );
+        assert_eq!(ctrl.save_state(), good);
+        assert_eq!(ctrl.save_cpu(), cpu);
+    }
+}
+
+/// A host that sleeps until [`MieController::earliest_reply_at`] sees the reply
+/// at the T-state that completes it, and never needs more than one look per
+/// Maple transfer.
+#[test]
+fn mie_reply_bound_never_sleeps_past_the_end_of_a_reply() {
+    let rom = build_mie_maple_jvs_rom();
+    let cfg = MieConfig::standard(0x01);
+    let request: [u32; 8] = core::array::from_fn(|word| u32::try_from(word).unwrap());
+    let ready = |ctrl: &MieController| {
+        matches!(
+            ctrl.host_maple_status(),
+            MieMapleStatus::ReplyReady { words: 10 }
+        )
+    };
+
+    let mut exact =
+        MieController::new(cfg, &rom, erased_mie_eeprom(), JvsBus::single_type1()).unwrap();
+    exact.run_t_states(30_000);
+    exact.host_submit_maple(&request).unwrap();
+    for _ in 0..10_000 {
+        if ready(&exact) {
+            break;
+        }
+        exact.step_t_state();
+    }
+    assert!(ready(&exact));
+
+    let mut sleeper =
+        MieController::new(cfg, &rom, erased_mie_eeprom(), JvsBus::single_type1()).unwrap();
+    sleeper.run_t_states(30_000);
+    sleeper.host_submit_maple(&request).unwrap();
+    for _ in 0..16 {
+        if ready(&sleeper) {
+            break;
+        }
+        let wake_at = sleeper.earliest_reply_at();
+        assert!(wake_at > sleeper.arcade_now());
+        sleeper.run_until_arcade(wake_at);
+    }
+    assert!(ready(&sleeper));
+    assert_eq!(sleeper.arcade_now(), exact.arcade_now());
+    assert_eq!(sleeper.save_state(), exact.save_state());
+    assert_eq!(sleeper.save_cpu(), exact.save_cpu());
 }
 
 // ---------------------------------------------------------------------------
@@ -1371,7 +1448,7 @@ fn jvs_missing_io_board_diagnostic() {
     let mut missing_io = MieHardware::new(
         MieConfig::standard(0x01),
         &[],
-        NaomiEeproms::erased(),
+        erased_mie_eeprom(),
         JvsBus::empty(),
     )
     .unwrap();
@@ -1498,7 +1575,7 @@ fn jvs_service_mode_2p_analog_sweep_no_double_coin_and_reboot() {
     let mut hw = MieHardware::new(
         MieConfig::standard(0x01),
         &[],
-        NaomiEeproms::erased(),
+        erased_mie_eeprom(),
         JvsBus::single_type1(),
     )
     .unwrap();
@@ -1528,9 +1605,12 @@ fn jvs_service_mode_2p_analog_sweep_no_double_coin_and_reboot() {
 
     // Persist cabinet settings across MIE ×8 EEPROM, mainboard ×16 EEPROM & 32 KiB SRAM, then reboot.
     write_mie_x8_byte_via_io(&mut hw, 0x20, 0x3C);
+    let mut mainboard = erased_mainboard_eeprom();
     let mut t_sh4 = hw.now();
-    write_sh4_x16_word(hw.eeproms_mut(), &mut t_sh4, 0x0A, 0x4E41);
-    hw.advance(t_sh4 + DEFAULT_EEPROM_TIMING.write + 10_000);
+    write_sh4_x16_word(&mut mainboard, &mut t_sh4, 0x0A, 0x4E41);
+    let written_at = t_sh4 + DEFAULT_EEPROM_TIMING.write + 10_000;
+    mainboard.advance(written_at);
+    hw.advance(written_at);
     assert_eq!(
         board_mem.write_u32_le(SRAM_BASE + 0x100, 0xC0FF_EE01),
         crate::memory::WriteOutcome::Written
@@ -1543,9 +1623,8 @@ fn jvs_service_mode_2p_analog_sweep_no_double_coin_and_reboot() {
 
     assert!(mie_uart_exchange(&mut hw, &assign_wire).is_some());
     assert_eq!(hw.read_io(MIE_PORT_JVS_SENSE), SENSE_ADDRESSED);
-    assert_eq!(hw.eeproms().mie_bytes().len(), EEPROM_BYTES);
     assert_eq!(read_mie_x8_byte_via_io(&mut hw, 0x20), 0x3C);
-    assert_eq!(hw.eeproms().mainboard_bytes()[20..22], [0x4E, 0x41]);
+    assert_eq!(mainboard.bytes()[20..22], [0x4E, 0x41]);
     assert_eq!(board_mem.read_u32_le(SRAM_BASE + 0x100), Some(0xC0FF_EE01));
 }
 
@@ -1622,7 +1701,7 @@ fn jvs_compound_broadcast_reset_then_set_addr_enforces_stall_timeout() {
 #[test]
 fn mie_new_request_abandons_the_reply_in_progress() {
     let cfg = MieConfig::standard(0x01);
-    let mut hw = MieHardware::new(cfg, &[], NaomiEeproms::erased(), JvsBus::empty()).unwrap();
+    let mut hw = MieHardware::new(cfg, &[], erased_mie_eeprom(), JvsBus::empty()).unwrap();
     hw.host_submit_maple(1_000, &[0x1234_5678]).unwrap();
     let received = 1_000 + MIE_MAPLE_XFER_TICKS;
     hw.advance(received);
@@ -1647,7 +1726,7 @@ fn mie_retains_complete_escaped_jvs_reply_beyond_256_bytes() {
     let mut hw = MieHardware::new(
         MieConfig::standard(0x01),
         &[],
-        NaomiEeproms::erased(),
+        erased_mie_eeprom(),
         JvsBus::single_type1(),
     )
     .unwrap();
@@ -1705,7 +1784,7 @@ fn run_z80_irq_sample_edge_probe(submit_at: u64) -> u16 {
 
     let cfg = MieConfig::standard(0x01);
     let mut ctrl =
-        MieController::new(cfg, &asm.code, NaomiEeproms::erased(), JvsBus::empty()).unwrap();
+        MieController::new(cfg, &asm.code, erased_mie_eeprom(), JvsBus::empty()).unwrap();
     let isr_bytes = isr_addr.to_le_bytes();
     ctrl.hardware_mut().write_mem(0x79FE, isr_bytes[0]);
     ctrl.hardware_mut().write_mem(0x79FF, isr_bytes[1]);

@@ -4,6 +4,7 @@
 //! a switch and a card change between them, a start with another date, and a
 //! change of the clock. Firmware and cartridges are a few instructions written
 //! for these tests.
+use top_content::neogeo::{NeoFile, PreparedImage, Region};
 use top_core::neogeo::{CartRamProfile, Cartridge, Upd4990a};
 use top_host_api::{
     DevicePath,
@@ -111,6 +112,118 @@ fn boot(
     let session =
         NeoGeoSession::boot_wired(wiring, firmware, cartridges, start, seed, settings).unwrap();
     NeoGeoDesktop::new(session, None).unwrap()
+}
+
+/// A cabinet of two slots. The second cartridge has battery RAM.
+fn two_slots(media: NeoGeoMedia) -> NeoGeoDesktop {
+    let (mut start, seed) = start(DATE);
+    start.cabinet.fit = NeoGeoBoardVariant::Mv2F.fit();
+    start.cart_rams = vec![top_core::neogeo::CartRamBoot::default(); 2];
+    start.cart_rams[1].image = Some(vec![0x77; 0x2000].into());
+    boot(mvs(NeoGeoBoardVariant::Mv2F), media, &start, Some(seed))
+}
+
+/// The second game of [`two_slots`].
+fn game_with_ram() -> Cartridge {
+    Cartridge {
+        cart_ram: CartRamProfile::Ram8K,
+        ..game(3)
+    }
+}
+
+fn home_media(cartridge: Cartridge) -> NeoGeoMedia {
+    let board = firmware();
+    let (bios, l0) = (board.bios().into(), board.l0().into());
+    NeoGeoMedia {
+        firmware: NeoGeoFirmware::new(NeoGeoBoard::Aes, bios, None, None, l0).unwrap(),
+        cartridges: vec![Some(cartridge)],
+    }
+}
+
+fn home(media: NeoGeoMedia) -> NeoGeoDesktop {
+    let wiring = NeoGeoWiring {
+        board: NeoGeoBoard::Aes,
+        variant: Some(NeoGeoBoardVariant::Aes),
+        ..mvs(NeoGeoBoardVariant::Aes)
+    };
+    boot(wiring, media, &NeoGeoPowerOn::default(), None)
+}
+
+/// No file has an empty region, so a cartridge for one gets the rest of them.
+fn complete(cartridge: Cartridge) -> Cartridge {
+    Cartridge {
+        s: vec![0; 0x2_0000].into(),
+        va: vec![0; 0x1_0000].into(),
+        c: vec![0; 0x10_0000].into(),
+        ..cartridge
+    }
+}
+
+fn neo_file(cartridge: &Cartridge) -> Vec<u8> {
+    let file = NeoFile {
+        ngh: 0xfff0, // no game has it
+        year: 0,
+        genre: 0,
+        screenshot: 0,
+        name: "Test".into(),
+        manufacturer: String::new(),
+        p: cartridge.p.to_vec(),
+        s: cartridge.s.to_vec(),
+        m1: cartridge.m1.to_vec(),
+        va: cartridge.va.to_vec(),
+        vb: None,
+        c: cartridge.c.to_vec(),
+    };
+    file.encode().unwrap()
+}
+
+/// Unlike a `.neo` file, this one says that the cartridge has battery RAM.
+fn prepared_file(cartridge: &Cartridge) -> Vec<u8> {
+    let ram = u32::try_from(cartridge.cart_ram.ram_bytes()).unwrap();
+    let mut image = PreparedImage::new("synthetic-movie-v1", ram).unwrap();
+    for (region, bytes) in [
+        (Region::P, &cartridge.p),
+        (Region::S, &cartridge.s),
+        (Region::M1, &cartridge.m1),
+        (Region::VA, &cartridge.va),
+        (Region::C, &cartridge.c),
+    ] {
+        image.set_region(region, bytes.to_vec()).unwrap();
+    }
+    image.encode()
+}
+
+/// An AES, an MVS and a cabinet of two slots, each with the files of its
+/// cartridges from slot 1 on.
+pub(super) fn machines_with_files() -> Vec<(NeoGeoDesktop, Vec<Vec<u8>>)> {
+    let [reader, second] = [reader_game(), game_with_ram()].map(complete);
+    let two = NeoGeoMedia {
+        firmware: firmware(),
+        cartridges: vec![Some(reader.clone()), Some(second.clone())],
+    };
+    let (start, seed) = start(DATE);
+    let one = mvs(NeoGeoBoardVariant::Mv1);
+    let one = boot(one, media(reader.clone()), &start, Some(seed));
+    let files = vec![neo_file(&reader), prepared_file(&second)];
+    vec![
+        (home(home_media(reader.clone())), vec![neo_file(&reader)]),
+        (one, vec![prepared_file(&reader)]),
+        (two_slots(two), files),
+    ]
+}
+
+/// The images of [`firmware`] as files hold them: the words of the BIOS low
+/// byte first, and an L0 of twice the size that the board reads.
+pub(super) fn firmware_files() -> [Vec<u8>; 4] {
+    let board = firmware();
+    let mut bios = board.bios().to_vec();
+    for word in bios.as_chunks_mut::<2>().0 {
+        word.swap(0, 1);
+    }
+    let mut l0 = board.l0().to_vec();
+    l0.resize(2 * l0.len(), 0xff);
+    let [sm1, sfix] = [board.sm1(), board.sfix()].map(|image| image.unwrap().to_vec());
+    [bios, sm1, sfix, l0]
 }
 
 fn cabinet_at(date: CivilTime) -> NeoGeoDesktop {
@@ -396,20 +509,12 @@ fn a_playback_keeps_its_hands_off_the_store_of_the_player() {
 
 #[test]
 fn a_cabinet_of_several_slots_replays_with_the_change_of_the_game() {
-    let mut second = game(3);
-    second.cart_ram = CartRamProfile::Ram8K;
     let media = NeoGeoMedia {
         firmware: firmware(),
-        cartridges: vec![Some(reader_game()), Some(second)],
+        cartridges: vec![Some(reader_game()), Some(game_with_ram())],
     };
-    let (mut start, seed) = start(DATE);
-    start.cabinet.fit = NeoGeoBoardVariant::Mv2F.fit();
-    start.cart_rams = vec![top_core::neogeo::CartRamBoot::default(); 2];
-    start.cart_rams[1].image = Some(vec![0x77; 0x2000].into());
-    let wiring = mvs(NeoGeoBoardVariant::Mv2F);
     let clock = VirtualClock::default();
-    let machine = boot(wiring, media.clone(), &start, Some(seed));
-    let mut rig = rig(&clock, machine, None);
+    let mut rig = rig(&clock, two_slots(media.clone()), None);
     rig.record();
     rig.run(2);
     let next = CabinetAct::Press(CabinetSwitch::NextGame);
@@ -424,20 +529,9 @@ fn a_cabinet_of_several_slots_replays_with_the_change_of_the_game() {
 
 #[test]
 fn a_console_replays_and_has_no_cabinet_in_its_row() {
-    let board = firmware();
-    let (bios, l0) = (board.bios().into(), board.l0().into());
-    let media = NeoGeoMedia {
-        firmware: NeoGeoFirmware::new(NeoGeoBoard::Aes, bios, None, None, l0).unwrap(),
-        cartridges: vec![Some(reader_game())],
-    };
-    let wiring = NeoGeoWiring {
-        board: NeoGeoBoard::Aes,
-        variant: Some(NeoGeoBoardVariant::Aes),
-        ..mvs(NeoGeoBoardVariant::Aes)
-    };
+    let media = home_media(reader_game());
     let clock = VirtualClock::default();
-    let machine = boot(wiring, media.clone(), &NeoGeoPowerOn::default(), None);
-    let mut rig = rig(&clock, machine, None);
+    let mut rig = rig(&clock, home(media.clone()), None);
     rig.record();
     rig.run(2);
     hold(&mut rig, 1, 1 << Button::Right as u8);
@@ -462,7 +556,7 @@ fn a_console_replays_and_has_no_cabinet_in_its_row() {
     );
 }
 
-fn seat(movie: &BenchMovie) -> &SeatManifest {
+pub(super) fn seat(movie: &BenchMovie) -> &SeatManifest {
     let Manifest::Bound { seats, .. } = &movie.manifest else {
         panic!("a recording is bound")
     };
@@ -542,4 +636,44 @@ fn a_launch_names_what_is_not_the_movies() {
     let chip = Upd4990a::inert().to_battery_bytes(0);
     let other_date = changed("neogeo.rtc", Some(chip.into()));
     assert_eq!(seat_identity(&other_date), seat_identity(row));
+}
+
+#[test]
+fn an_empty_vb_is_not_an_absent_one() {
+    // Without a `vb`, the ADPCM-B bus reads `va`. With an empty one it reads 0.
+    let absent = media(reader_game());
+    let empty = media(Cartridge {
+        vb: Some(Box::default()),
+        ..reader_game()
+    });
+    let recorded = |media: &NeoGeoMedia| {
+        let (start, seed) = start(DATE);
+        let wiring = mvs(NeoGeoBoardVariant::Mv1);
+        let clock = VirtualClock::default();
+        let machine = boot(wiring, media.clone(), &start, Some(seed));
+        let mut rig = rig(&clock, machine, None);
+        rig.record();
+        rig.run(2);
+        stored(&mut rig)
+    };
+    let (without, without_end) = recorded(&absent);
+    let (with, with_end) = recorded(&empty);
+    let roles = |movie: &BenchMovie| -> Vec<_> {
+        let media = &seat(movie).consoles[0].media;
+        media.iter().map(|medium| medium.role.clone()).collect()
+    };
+    let expected = ["p", "s", "m1", "va", "c"].map(|region| format!("slot1.{region}"));
+    assert_eq!(roles(&without), expected);
+    let expected = ["p", "s", "m1", "va", "vb", "c"].map(|region| format!("slot1.{region}"));
+    assert_eq!(roles(&with), expected);
+
+    // The refusal names the first region of the movie that is not in its place.
+    for (movie, other, region) in [(&without, &empty, "slot1.c"), (&with, &absent, "slot1.vb")] {
+        assert_eq!(
+            launch_mismatch(seat(movie), other.clone()),
+            Mismatch::Medium(region.into())
+        );
+    }
+    assert_eq!(replay(&without, absent), (REPRODUCED, without_end));
+    assert_eq!(replay(&with, empty), (REPRODUCED, with_end));
 }

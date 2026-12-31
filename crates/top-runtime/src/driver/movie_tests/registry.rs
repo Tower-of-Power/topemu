@@ -217,8 +217,9 @@ fn each_family_opens_its_movie_from_files() {
         ),
     ];
     cases.extend(linked_cases([&game_boy, &other_boy], &lynx));
-    // The 32X has a test of its own, for its boot ROMs.
-    let tested: Vec<_> = cases.iter().map(|case| case.0).chain(["32x"]).collect();
+    // These have tests of their own, for their boot ROMs.
+    let own = ["32x", "neogeo"];
+    let tested: Vec<_> = cases.iter().map(|case| case.0).chain(own).collect();
     for core in cores() {
         assert_ne!(
             tested.contains(&core),
@@ -350,6 +351,51 @@ fn a_32x_takes_its_three_boot_roms_from_the_folder() {
     }
     let machine = shelf.open(&movie, &media).unwrap();
     assert_eq!(play(machine, &movie), REPRODUCED);
+}
+
+/// The firmware is on disk in the form of real files, not as the board reads it.
+#[test]
+fn a_neo_geo_takes_its_firmware_from_the_folder_and_one_file_for_each_slot() {
+    let shelf = Shelf::new();
+    let mut cases = Vec::new();
+    for (machine, files) in neogeo::machines_with_files() {
+        let movie = record(machine);
+        assert_eq!(neogeo::seat(&movie).law.core, "neogeo");
+        let case = cases.len();
+        let files = files.iter().enumerate();
+        let media: Vec<_> = files
+            .map(|(slot, bytes)| shelf.file(&format!("{case}-{slot}.neo"), bytes))
+            .collect();
+        cases.push((movie, media));
+    }
+
+    for (movie, media) in &cases {
+        let text = shelf.refusal(movie, media);
+        for image in &neogeo::seat(movie).consoles[0].firmware {
+            assert!(text.contains(&hex(&image.digest)), "{text}");
+        }
+    }
+
+    for (number, image) in neogeo::firmware_files().iter().enumerate() {
+        shelf.file(&format!("bios/{number}.rom"), image);
+    }
+    for (movie, media) in &cases {
+        let machine = shelf.open(movie, media).unwrap();
+        assert_eq!(play(machine, movie), REPRODUCED);
+    }
+
+    // The files go by slot, and each one is named when it is in the wrong slot.
+    let (movie, media) = cases.last().unwrap();
+    let text = shelf.refusal(movie, &[]);
+    for part in ["needs 2 media file(s) and 0", "1. slot1.p", "2. slot2.p"] {
+        assert!(text.contains(part), "{part} is not in: {text}");
+    }
+    let swapped: Vec<_> = media.iter().rev().cloned().collect();
+    let text = shelf.refusal(movie, &swapped);
+    let files = media.iter().map(|path| path.to_str().unwrap());
+    for part in files.chain(["slot1.p", "slot2.p"]) {
+        assert!(text.contains(part), "{part} is not in: {text}");
+    }
 }
 
 #[test]

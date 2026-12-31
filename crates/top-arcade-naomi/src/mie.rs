@@ -109,9 +109,9 @@
 
 use crate::{
     io::{
-        ANALOG_CENTER, CABINET_SERVICE, CABINET_TEST, GRID_HZ, MIE_GPIO5_MONITOR_31KHZ_BIT,
-        MIE_GPIO5_SERVICE_N_BIT, MIE_GPIO5_SERVICE2_N_BIT, MIE_GPIO5_TEST_N_BIT, NaomiEeproms,
-        NaomiEepromsState,
+        ANALOG_CENTER, BoardEeprom, CABINET_SERVICE, CABINET_TEST, GRID_HZ,
+        MIE_GPIO5_MONITOR_31KHZ_BIT, MIE_GPIO5_SERVICE_N_BIT, MIE_GPIO5_SERVICE2_N_BIT,
+        MIE_GPIO5_TEST_N_BIT,
     },
     jvs::{JVS_DEFAULT_TIMEOUT_TICKS, JvsBus, JvsBusExchange, JvsBusState, JvsSenseLevel},
     memory::SW1_VALID_MASK,
@@ -122,9 +122,11 @@ use top_bus::{
     Access, Bus, Cycle, CycleKind, CycleReq, CycleStatus, Finish, Limit, Master, RecordPhase,
     SampleAt, Stop, Timing, Transaction,
 };
+use top_eeprom_93c46::{Eeprom93c46, Organization, State as Eeprom93c46State};
 use top_state::{MemBlock, MemClass, MemId, Pod, StateError, Stateful};
 use top_time::DomainId;
-use top_z80::{Registers, Silicon, Z80, Z80Config, Z80Inputs, Z80State};
+pub use top_z80::Z80State;
+use top_z80::{Registers, Silicon, Z80, Z80Config, Z80Inputs};
 
 /// Internal MIE program ROM range (`2 KiB`, read-only).
 pub const MIE_ROM_BASE: u16 = 0x0000;
@@ -432,7 +434,7 @@ pub trait MieBus {
 }
 
 /// Serializable POD state of the `315-6146` MIE hardware registers, FIFOs,
-/// Maple transfer buffers, dual `93C46` EEPROMs and attached [`JvsBus`].
+/// Maple transfer buffers, `93C46` EEPROM and attached [`JvsBus`].
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Pod)]
 pub struct MieHardwareState {
     #[id(1)]
@@ -500,7 +502,7 @@ pub struct MieHardwareState {
     #[id(29)]
     pub irq_pending: u8,
     #[id(30)]
-    pub eeproms: NaomiEepromsState,
+    pub eeprom: Eeprom93c46State,
     #[id(31)]
     pub jvs_bus: JvsBusState,
 }
@@ -538,7 +540,7 @@ impl MieHardwareState {
             irq_enable: 0,
             maple_irq_level: MIE_IRQ_MAPLE_NONE,
             irq_pending: 0,
-            eeproms: NaomiEepromsState::reset_state(),
+            eeprom: Eeprom93c46State::reset(Organization::X8),
             jvs_bus,
         }
     }
@@ -563,7 +565,7 @@ impl MieHardwareState {
         self.uart_in.validate()?;
         self.uart_out.validate()?;
         self.jvs_pending_reply.validate()?;
-        self.eeproms.validate()?;
+        Eeprom93c46::validate(&self.eeprom, &Organization::X8)?;
         self.jvs_bus.validate()
     }
 }
@@ -574,7 +576,7 @@ pub struct MieHardware {
     rom: Box<[u8]>,
     internal_ram: MemBlock,
     external_ram: Option<MemBlock>,
-    eeproms: NaomiEeproms,
+    eeprom: BoardEeprom,
     jvs_bus: JvsBus,
     state: MieHardwareState,
     last_jvs_exchange: Option<JvsBusExchange>,
@@ -582,7 +584,7 @@ pub struct MieHardware {
 
 impl MieHardware {
     /// Construct a `315-6146` MIE hardware unit from an original `<= 2 KiB`
-    /// controller program, dual `93C46` EEPROMs and attached [`JvsBus`].
+    /// controller program, `93C46` EEPROM and attached [`JvsBus`].
     ///
     /// Unused bytes in the 2 KiB internal ROM window are filled with `0xFF`.
     ///
@@ -592,7 +594,7 @@ impl MieHardware {
     pub fn new(
         config: MieConfig,
         program_rom: &[u8],
-        eeproms: NaomiEeproms,
+        eeprom: BoardEeprom,
         jvs_bus: JvsBus,
     ) -> Result<Self, MieError> {
         if config.validate().is_err() {
@@ -605,7 +607,7 @@ impl MieHardware {
         rom[..program_rom.len()].copy_from_slice(program_rom);
 
         let mut state = MieHardwareState::reset_state(config, jvs_bus.save_state());
-        state.eeproms = eeproms.save_state();
+        state.eeprom = eeprom.save_state();
 
         let internal_ram = MemBlock::new(MIE_IRAM_MEM_ID, MemClass::Volatile, MIE_IRAM_BYTES);
         let external_ram = if config.external_ram {
@@ -622,7 +624,7 @@ impl MieHardware {
             rom,
             internal_ram,
             external_ram,
-            eeproms,
+            eeprom,
             jvs_bus,
             state,
             last_jvs_exchange: None,
@@ -640,12 +642,8 @@ impl MieHardware {
     }
 
     #[must_use]
-    pub const fn eeproms(&self) -> &NaomiEeproms {
-        &self.eeproms
-    }
-
-    pub const fn eeproms_mut(&mut self) -> &mut NaomiEeproms {
-        &mut self.eeproms
+    pub const fn eeprom(&self) -> &BoardEeprom {
+        &self.eeprom
     }
 
     #[must_use]
@@ -699,7 +697,7 @@ impl MieHardware {
     }
 
     /// Reset controller register latches, FIFOs and in-flight Maple transfers
-    /// while preserving ROM, dual EEPROM contents and JVS node topology.
+    /// while preserving ROM, EEPROM contents and JVS node topology.
     pub fn reset_controller(&mut self) {
         let now = self.state.now;
         let cfg = self.state.config;
@@ -712,7 +710,7 @@ impl MieHardware {
         next.cabinet_switches = switches;
         next.adc_values = adc;
         next.gpio_in = gpio_in;
-        next.eeproms = self.eeproms.save_state();
+        next.eeprom = self.eeprom.save_state();
         self.state = next;
         self.last_jvs_exchange = None;
     }
@@ -773,6 +771,23 @@ impl MieHardware {
         }
     }
 
+    /// Earliest tick at which a reply that is not complete yet can be complete.
+    ///
+    /// It is a lower bound that is safe to wait for. A last part on the wire
+    /// ends at its own deadline. In every other case the software still has to
+    /// start the last part, and that part takes [`MIE_MAPLE_XFER_TICKS`].
+    #[must_use]
+    pub fn earliest_reply_at(&self) -> u64 {
+        match self.state.transfer_done_at {
+            Some(done_at)
+                if self.state.transfer == TRANSFER_TRANSMIT && self.state.part_is_last =>
+            {
+                done_at
+            }
+            _ => self.state.now.saturating_add(MIE_MAPLE_XFER_TICKS),
+        }
+    }
+
     /// Consume the complete reply, all its parts joined.
     pub fn take_host_maple_reply(&mut self) -> Option<Vec<u32>> {
         if !self.state.reply_ready {
@@ -792,7 +807,7 @@ impl MieHardware {
         }
         let current = self.state.now;
 
-        self.eeproms.advance(current);
+        self.eeprom.advance(current);
 
         if self
             .state
@@ -864,7 +879,7 @@ impl MieHardware {
     /// Visit all durable (EEPROM) and volatile (internal + optional external RAM)
     /// `MemBlock`s in strictly increasing canonical `MemId` order.
     pub fn visit_blocks<F: FnMut(&MemBlock)>(&self, mut visit: F) {
-        self.eeproms.visit_blocks(&mut visit);
+        self.eeprom.visit_blocks(&mut visit);
         visit(&self.internal_ram);
         if let Some(ext) = &self.external_ram {
             visit(ext);
@@ -873,7 +888,7 @@ impl MieHardware {
 
     /// Mutably visit all `MemBlock`s in canonical `MemId` order.
     pub fn visit_blocks_mut<F: FnMut(&mut MemBlock)>(&mut self, mut visit: F) {
-        self.eeproms.visit_blocks_mut(&mut visit);
+        self.eeprom.visit_blocks_mut(&mut visit);
         visit(&mut self.internal_ram);
         if let Some(ext) = &mut self.external_ram {
             visit(ext);
@@ -883,7 +898,7 @@ impl MieHardware {
     #[must_use]
     pub fn save_state(&self) -> MieHardwareState {
         let mut snap = self.state;
-        snap.eeproms = self.eeproms.save_state();
+        snap.eeprom = self.eeprom.save_state();
         snap.jvs_bus = self.jvs_bus.save_state();
         snap
     }
@@ -892,13 +907,13 @@ impl MieHardware {
     ///
     /// # Errors
     /// Returns [`StateError::InvalidScalar`] if `state` fails validation or
-    /// its external-RAM population mismatches this instance.
+    /// was taken with other straps or another RAM population.
     pub fn load_state(&mut self, state: &MieHardwareState) -> Result<(), StateError> {
         state.validate()?;
-        if state.config.external_ram != self.external_ram.is_some() {
+        if state.config != self.state.config {
             return Err(StateError::InvalidScalar);
         }
-        self.eeproms.load_state(state.eeproms)?;
+        self.eeprom.load_state(&state.eeprom)?;
         self.jvs_bus.load_state(state.jvs_bus)?;
         self.state = *state;
         self.last_jvs_exchange = None;
@@ -1002,7 +1017,7 @@ impl MieHardware {
         } else {
             0
         };
-        let eeprom_do = self.eeproms.read_mie_gpio5_do();
+        let eeprom_do = self.eeprom.read_port();
         let sw1_monitor = if monitor_and_sw1 & 0x01 != 0 {
             MIE_GPIO5_MONITOR_31KHZ_BIT
         } else {
@@ -1025,7 +1040,7 @@ impl MieHardware {
     fn drive_eeprom_pins(&mut self) {
         if !self.gpio_is_input(MIE_PORT_GPIO_EEPROM) {
             let latch = self.state.gpio_out[usize::from(MIE_PORT_GPIO_EEPROM)];
-            self.eeproms.write_mie_gpio3(self.state.now, latch);
+            self.eeprom.write_port(self.state.now, latch);
         }
     }
 
@@ -1295,7 +1310,14 @@ impl Bus for MieLocalBus<'_> {
     }
 }
 
-/// Serializable POD state of [`MieController`] (Z80 core + local bus + hardware).
+/// Tag and version of the Z80 state that [`MieController::save_cpu`] returns.
+pub const MIE_CPU_CHUNK: [u8; 4] = Z80::CHUNK;
+pub const MIE_CPU_VERSION: u16 = Z80::VERSION;
+
+/// Serializable POD state of [`MieController`] without its Z80 core.
+///
+/// The core has a portable file form of its own, which a compound chunk
+/// cannot hold. [`MieController::save_cpu`] returns it.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Pod)]
 pub struct MieControllerState {
     #[id(1)]
@@ -1303,21 +1325,25 @@ pub struct MieControllerState {
     #[id(2)]
     pub pending: Transaction,
     #[id(3)]
-    pub cpu: Z80State,
-    #[id(4)]
     pub hardware: MieHardwareState,
 }
 
 impl MieControllerState {
-    /// Validate Z80 continuation, local transaction receipt and MIE hardware state.
+    /// Validate the hardware state, the Z80 continuation in `cpu` and the
+    /// bus transaction that joins them.
     ///
     /// # Errors
     /// Returns [`StateError::InvalidScalar`] if any CPU, transaction or hardware
     /// invariant fails.
-    pub fn validate(&self) -> Result<(), StateError> {
+    pub fn validate(&self, cpu: &Z80State) -> Result<(), StateError> {
         self.hardware.validate()?;
-        Z80::validate(&self.cpu, &MIE_Z80_CONFIG)?;
-        let next = Z80::validate_transaction(&self.cpu, &self.pending, 0)?;
+        Z80::validate(cpu, &MIE_Z80_CONFIG)?;
+        let next = Z80::validate_transaction(cpu, &self.pending, 0)?;
+        let now = self.z80_clock.saturating_mul(MIE_Z80_TICKS_PER_T);
+        let deadlines = [self.hardware.transfer_done_at, self.hardware.jvs_reply_at];
+        if self.hardware.now != now || deadlines.into_iter().flatten().any(|at| at <= now) {
+            return Err(StateError::InvalidScalar);
+        }
         if !valid_z80_transaction(&self.pending, self.z80_clock)
             || next < self.z80_clock
             || next > self.z80_clock.saturating_add(u64::from(u8::MAX))
@@ -1346,10 +1372,10 @@ impl MieController {
     pub fn new(
         config: MieConfig,
         program_rom: &[u8],
-        eeproms: NaomiEeproms,
+        eeprom: BoardEeprom,
         jvs_bus: JvsBus,
     ) -> Result<Self, MieError> {
-        let hw = MieHardware::new(config, program_rom, eeproms, jvs_bus)?;
+        let hw = MieHardware::new(config, program_rom, eeprom, jvs_bus)?;
         Ok(Self {
             cpu: Z80::new(MIE_Z80_CONFIG, Registers::power_on(), 0),
             z80_clock: 0,
@@ -1407,6 +1433,12 @@ impl MieController {
         self.hw.take_host_maple_reply()
     }
 
+    /// See [`MieHardware::earliest_reply_at`].
+    #[must_use]
+    pub fn earliest_reply_at(&self) -> u64 {
+        self.hw.earliest_reply_at()
+    }
+
     /// Reset the Z80 CPU (`PC = 0`) and MIE controller registers while keeping
     /// EEPROM contents, internal ROM and attached JVS topology intact.
     pub fn reset(&mut self) {
@@ -1462,7 +1494,8 @@ impl MieController {
         }
     }
 
-    /// Advance the MIE Z80 controller until `arcade_now() >= target_now`.
+    /// Advance the MIE Z80 controller until `arcade_now() >= target_now`: every
+    /// T-state that starts before `target_now` runs, and no other.
     pub fn run_until_arcade(&mut self, target_now: u64) {
         while self.arcade_now() < target_now {
             self.step_t_state();
@@ -1491,25 +1524,35 @@ impl MieController {
 
     #[must_use]
     pub fn save_state(&self) -> MieControllerState {
-        let mut cpu_state = *self.cpu.state();
-        self.cpu.save_scalars(&mut cpu_state);
         MieControllerState {
             z80_clock: self.z80_clock,
             pending: self.pending,
-            cpu: cpu_state,
             hardware: self.hw.save_state(),
         }
+    }
+
+    /// The Z80 core at the same cut as [`Self::save_state`].
+    #[must_use]
+    pub fn save_cpu(&self) -> Z80State {
+        let mut state = *self.cpu.state();
+        self.cpu.save_scalars(&mut state);
+        state
     }
 
     /// Validate and restore complete controller scalar state without mutating
     /// live state on error.
     ///
     /// # Errors
-    /// Returns [`StateError::InvalidScalar`] if `state` fails validation.
-    pub fn load_state(&mut self, state: &MieControllerState) -> Result<(), StateError> {
-        state.validate()?;
+    /// Returns [`StateError::InvalidScalar`] if `state` and `cpu` fail
+    /// validation.
+    pub fn load_state(
+        &mut self,
+        state: &MieControllerState,
+        cpu: &Z80State,
+    ) -> Result<(), StateError> {
+        state.validate(cpu)?;
         self.hw.load_state(&state.hardware)?;
-        self.cpu.load_scalars(&state.cpu);
+        self.cpu.load_scalars(cpu);
         self.z80_clock = state.z80_clock;
         self.pending = state.pending;
         Ok(())
