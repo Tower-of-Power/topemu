@@ -4,9 +4,8 @@
 //! (`837-13551`) cabinet I/O node (`README.md` §§2, 3, 6; `plan.md` §§4, 5).
 
 use alloc::vec::Vec;
-use top_eeprom_93c46::{
-    Eeprom93c46, Organization, State as Eeprom93c46State, Timing as EepromTiming,
-};
+pub use top_eeprom_93c46::State as BoardEepromState;
+use top_eeprom_93c46::{Eeprom93c46, Organization, Timing as EepromTiming};
 use top_state::{MemBlock, MemId, Pod, StateError, Stateful};
 use top_time::{ClockRatio, DomainId};
 
@@ -98,178 +97,135 @@ pub const DEFAULT_EEPROM_TIMING: EepromTiming = EepromTiming {
     erase_all: 10_000 * 529_200,
 };
 
-/// Combined POD state for both NAOMI 93C46 devices (mainboard ×16 and MIE ×8).
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Pod)]
-pub struct NaomiEepromsState {
-    #[id(1)]
-    pub mainboard: Eeprom93c46State,
-    #[id(2)]
-    pub mie: Eeprom93c46State,
+/// Port bits one 93C46 is wired to. The input pins share one output port; `DO`
+/// is a bit of the port that reads it.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+struct EepromPins {
+    clock: u8,
+    data_in: u8,
+    data_out: u8,
+    select: u8,
 }
 
-impl NaomiEepromsState {
-    #[must_use]
-    pub const fn reset_state() -> Self {
-        Self {
-            mainboard: Eeprom93c46State::reset(Organization::X16),
-            mie: Eeprom93c46State::reset(Organization::X8),
-        }
-    }
+const MAINBOARD_PINS: EepromPins = EepromPins {
+    clock: SH4_EEPROM_CLK_BIT,
+    data_in: SH4_EEPROM_DI_BIT,
+    data_out: SH4_EEPROM_DO_BIT,
+    select: SH4_EEPROM_CS_BIT,
+};
 
-    /// Validate both EEPROM states against their fixed physical organisations.
-    ///
-    /// # Errors
-    /// Returns [`StateError::InvalidScalar`] if either device state fails
-    /// `top-eeprom-93c46` validation or carries the wrong organisation.
-    pub fn validate(&self) -> Result<(), StateError> {
-        Eeprom93c46::validate(&self.mainboard, &Organization::X16)?;
-        Eeprom93c46::validate(&self.mie, &Organization::X8)?;
-        Ok(())
-    }
-}
+const MIE_PINS: EepromPins = EepromPins {
+    clock: MIE_GPIO3_CLK_BIT,
+    data_in: MIE_GPIO3_DI_BIT,
+    data_out: MIE_GPIO5_DO_BIT,
+    select: MIE_GPIO3_CS_BIT,
+};
 
-/// Pair of physically distinct NAOMI 93C46 serial EEPROMs:
-/// - Mainboard SH-4 ×16 `93C46` (64 × 16-bit words)
-/// - MIE controller ×8 `93C46` (128 × 8-bit bytes)
+/// One NAOMI 93C46 with its port wiring (`README.md` §3).
 ///
-/// Kept completely independent even though both arrays are 128 bytes
-/// (`README.md` §3).
-pub struct NaomiEeproms {
-    mainboard: Eeprom93c46,
-    mie: Eeprom93c46,
+/// The board has two of them, and nothing connects them: the ×16 one hangs off
+/// the SH-4 port and the ×8 one off the MIE. Each belongs to the processor that
+/// drives it, so each follows that processor's clock.
+pub struct BoardEeprom {
+    chip: Eeprom93c46,
+    organization: Organization,
+    pins: EepromPins,
 }
 
-impl NaomiEeproms {
-    /// Construct both EEPROMs from persisted 128-byte images and timing.
+impl BoardEeprom {
+    /// The mainboard ×16 EEPROM on SH-4 port bits 2, 3, 4 and 5.
     #[must_use]
-    pub fn new(
-        mainboard_bytes: &[u8; EEPROM_BYTES],
-        mie_bytes: &[u8; EEPROM_BYTES],
-        timing: EepromTiming,
-    ) -> Self {
+    pub fn mainboard(bytes: &[u8; EEPROM_BYTES], timing: EepromTiming) -> Self {
         Self {
-            mainboard: Eeprom93c46::new(
-                MAINBOARD_EEPROM_MEM_ID,
-                Organization::X16,
-                timing,
-                mainboard_bytes,
-            ),
-            mie: Eeprom93c46::new(MIE_EEPROM_MEM_ID, Organization::X8, timing, mie_bytes),
+            chip: Eeprom93c46::new(MAINBOARD_EEPROM_MEM_ID, Organization::X16, timing, bytes),
+            organization: Organization::X16,
+            pins: MAINBOARD_PINS,
         }
     }
 
-    /// Construct both EEPROMs erased (`0xFF`) with [`DEFAULT_EEPROM_TIMING`].
+    /// The MIE ×8 EEPROM on GPIO 3 bits 4, 5 and 6 and GPIO 5 bit 7.
     #[must_use]
-    pub fn erased() -> Self {
-        let erased = [0xFF; EEPROM_BYTES];
-        Self::new(&erased, &erased, DEFAULT_EEPROM_TIMING)
+    pub fn mie(bytes: &[u8; EEPROM_BYTES], timing: EepromTiming) -> Self {
+        Self {
+            chip: Eeprom93c46::new(MIE_EEPROM_MEM_ID, Organization::X8, timing, bytes),
+            organization: Organization::X8,
+            pins: MIE_PINS,
+        }
     }
 
-    /// Drive the mainboard ×16 EEPROM via the SH-4 port byte (`bits 2, 3, 5`).
-    pub fn write_mainboard_port(&mut self, now: u64, port_value: u8) {
-        let cs = port_value & SH4_EEPROM_CS_BIT != 0;
-        let sk = port_value & SH4_EEPROM_CLK_BIT != 0;
-        let di = port_value & SH4_EEPROM_DI_BIT != 0;
-        self.mainboard.drive(now, cs, sk, di);
+    /// Put an output port byte on the `CS`, `SK` and `DI` pins.
+    pub fn write_port(&mut self, now: u64, value: u8) {
+        self.chip.drive(
+            now,
+            value & self.pins.select != 0,
+            value & self.pins.clock != 0,
+            value & self.pins.data_in != 0,
+        );
     }
 
-    /// Sample the mainboard ×16 EEPROM `DO` pin on SH-4 port bit 4 (side-effect-free).
+    /// The `DO` pin at its bit of the port that reads it (side-effect-free).
     #[must_use]
-    pub fn read_mainboard_port_do(&self) -> u8 {
-        if self.mainboard.data_out() {
-            SH4_EEPROM_DO_BIT
+    pub fn read_port(&self) -> u8 {
+        if self.chip.data_out() {
+            self.pins.data_out
         } else {
             0
         }
     }
 
-    /// Drive the MIE ×8 EEPROM via GPIO 3 (bit 4 = DI, 5 = CS, 6 = SK).
-    pub fn write_mie_gpio3(&mut self, now: u64, gpio3: u8) {
-        let cs = gpio3 & MIE_GPIO3_CS_BIT != 0;
-        let sk = gpio3 & MIE_GPIO3_CLK_BIT != 0;
-        let di = gpio3 & MIE_GPIO3_DI_BIT != 0;
-        self.mie.drive(now, cs, sk, di);
-    }
-
-    /// Sample the MIE ×8 EEPROM `DO` pin on GPIO 5 bit 7 (side-effect-free).
-    #[must_use]
-    pub fn read_mie_gpio5_do(&self) -> u8 {
-        if self.mie.data_out() {
-            MIE_GPIO5_DO_BIT
-        } else {
-            0
-        }
-    }
-
-    /// Advance both EEPROM programming timers to `now`.
+    /// Advance the programming timer to `now`.
     pub fn advance(&mut self, now: u64) {
-        self.mainboard.advance(now);
-        self.mie.advance(now);
+        self.chip.advance(now);
+    }
+
+    /// End of the programming cycle in progress.
+    #[must_use]
+    pub const fn busy_until(&self) -> Option<u64> {
+        self.chip.busy_until()
+    }
+
+    /// Side-effect-free view of the stored bytes.
+    #[must_use]
+    pub fn bytes(&self) -> &[u8] {
+        self.chip.bytes()
+    }
+
+    /// Visit the durable `MemBlock`.
+    pub fn visit_blocks<F: FnMut(&MemBlock)>(&self, visit: F) {
+        self.chip.blocks(visit);
+    }
+
+    /// Mutably visit the durable `MemBlock`.
+    pub fn visit_blocks_mut<F: FnMut(&mut MemBlock)>(&mut self, visit: F) {
+        self.chip.blocks_mut(visit);
     }
 
     #[must_use]
-    pub const fn mainboard(&self) -> &Eeprom93c46 {
-        &self.mainboard
+    pub fn save_state(&self) -> BoardEepromState {
+        let mut state = BoardEepromState::reset(self.organization);
+        self.chip.save_scalars(&mut state);
+        state
     }
 
-    #[must_use]
-    pub const fn mainboard_mut(&mut self) -> &mut Eeprom93c46 {
-        &mut self.mainboard
-    }
-
-    #[must_use]
-    pub const fn mie(&self) -> &Eeprom93c46 {
-        &self.mie
-    }
-
-    #[must_use]
-    pub const fn mie_mut(&mut self) -> &mut Eeprom93c46 {
-        &mut self.mie
-    }
-
-    /// Side-effect-free view of mainboard ×16 EEPROM bytes.
-    #[must_use]
-    pub fn mainboard_bytes(&self) -> &[u8] {
-        self.mainboard.bytes()
-    }
-
-    /// Side-effect-free view of MIE ×8 EEPROM bytes.
-    #[must_use]
-    pub fn mie_bytes(&self) -> &[u8] {
-        self.mie.bytes()
-    }
-
-    /// Visit both durable `MemBlock`s in canonical `MemId` order.
-    pub fn visit_blocks<F: FnMut(&MemBlock)>(&self, mut visit: F) {
-        self.mainboard.blocks(&mut visit);
-        self.mie.blocks(&mut visit);
-    }
-
-    /// Mutably visit both durable `MemBlock`s in canonical `MemId` order.
-    pub fn visit_blocks_mut<F: FnMut(&mut MemBlock)>(&mut self, mut visit: F) {
-        self.mainboard.blocks_mut(&mut visit);
-        self.mie.blocks_mut(&mut visit);
-    }
-
-    #[must_use]
-    pub fn save_state(&self) -> NaomiEepromsState {
-        let mut mainboard = Eeprom93c46State::reset(Organization::X16);
-        let mut mie = Eeprom93c46State::reset(Organization::X8);
-        self.mainboard.save_scalars(&mut mainboard);
-        self.mie.save_scalars(&mut mie);
-        NaomiEepromsState { mainboard, mie }
-    }
-
-    /// Validate and restore both EEPROM states without mutating on error.
+    /// Validate and restore the chip state without mutating on error.
     ///
     /// # Errors
-    /// Returns [`StateError::InvalidScalar`] if either state is invalid.
-    pub fn load_state(&mut self, state: NaomiEepromsState) -> Result<(), StateError> {
-        state.validate()?;
-        self.mainboard.load_scalars(&state.mainboard);
-        self.mie.load_scalars(&state.mie);
+    /// Returns [`StateError::InvalidScalar`] if the state is invalid or belongs
+    /// to a chip of the other organisation.
+    pub fn load_state(&mut self, state: &BoardEepromState) -> Result<(), StateError> {
+        Eeprom93c46::validate(state, &self.organization)?;
+        self.chip.load_scalars(state);
         Ok(())
     }
+}
+
+/// Validate a state of [`BoardEeprom::mainboard`] without the chip.
+///
+/// # Errors
+/// Returns [`StateError::InvalidScalar`] if the state is invalid or belongs to
+/// a ×8 chip.
+pub fn validate_mainboard_eeprom(state: &BoardEepromState) -> Result<(), StateError> {
+    Eeprom93c46::validate(state, &Organization::X16)
 }
 
 // ---------------------------------------------------------------------------

@@ -6,9 +6,10 @@
 //! - Upper 6 MiB of 8 MiB AICA wave RAM + ARM7DI -> non-silent 48 kHz `AudioSink`,
 //! - G1 cartridge PIO (fixed/advancing + side-effect-free peek) & DMA into upper 16 MiB RAM,
 //! - Explicit refusal of protected/encrypted commercial sets and protected cartridge descriptors,
-//! - MIE/JVS Type 1 I/O over Holly `MapleContinuation` (buttons, coins without double-coin, DIPs),
+//! - the MIE runs the diagnostic program of `firmware/naomi-mie-diag`: panel pins, its EEPROM and
+//!   the JVS line to the Type 1 I/O board (buttons, coins without double-coin, DIPs),
 //! - 32 KiB battery SRAM and dual independent `93C46` EEPROM persistence (mainboard ×16 & MIE ×8),
-//! - Bit-identical savestate file and rewind round-trip.
+//! - Bit-identical savestate file and rewind round-trip, also in the middle of a Maple reply.
 
 use super::{Output, run};
 use crate::{
@@ -16,10 +17,7 @@ use crate::{
     LoadOp, LoadedRegions, PlayerInput as Player, REGISTRY, RomEntry, RomFlags, RomSetDef,
     Signature, assemble_regions,
     drivers::naomi::{
-        self, HEIGHT, MIE_CMD_SUB, MIE_JVS_STATUS_OK, MIE_JVS_STATUS_OVERFLOW, MIE_SUB_DIP_SAMPLE,
-        MIE_SUB_EEPROM_READ, MIE_SUB_EEPROM_WRITE, MIE_SUB_JVS_RECV, MIE_SUB_JVS_RECV_THEN_SEND,
-        MIE_SUB_JVS_RETAIN, MIE_SUB_JVS_SEND, MIE_SUB_JVS_SEND_RETAINED, NaomiG1,
-        PROTECTED_CART_OPTION, Saves, WIDTH,
+        self, HEIGHT, MIE_PROGRAM_OPTION, NaomiG1, PROTECTED_CART_OPTION, Saves, WIDTH,
     },
 };
 use alloc::{boxed::Box, vec, vec::Vec};
@@ -34,12 +32,13 @@ use top_arcade_naomi::{
     },
     io::{
         DEFAULT_EEPROM_TIMING, DOT_FULL_PERIOD, DOT_HALF_PERIOD, EEPROM_BYTES, HOST_SAMPLE_PERIOD,
-        JVS_BROADCAST_ADDR, JVS_CMD_IO_IDENT, JVS_CMD_READ_COINS, JVS_CMD_READ_SWITCHES,
-        JVS_CMD_RESET, JVS_CMD_RESET_ARG, JVS_CMD_SET_ADDR, JVS_REPORT_OK, JVS_STATUS_OK,
-        SH4_EEPROM_CLK_BIT, SH4_EEPROM_CS_BIT, SH4_EEPROM_DI_BIT, TYPE1_IO_IDENT, decode_jvs_frame,
-        encode_jvs_frame,
+        JVS_BROADCAST_ADDR, JVS_CMD_READ_COINS, JVS_CMD_READ_SWITCHES, JVS_CMD_RESET,
+        JVS_CMD_RESET_ARG, JVS_CMD_SET_ADDR, JVS_REPORT_OK, JVS_STATUS_OK, MIE_GPIO5_DO_BIT,
+        MIE_GPIO5_SERVICE2_N_BIT, SH4_EEPROM_CLK_BIT, SH4_EEPROM_CS_BIT, SH4_EEPROM_DI_BIT,
+        decode_jvs_frame, encode_jvs_frame,
     },
     memory::SRAM_BYTES,
+    mie::{JVS_SENSE_ADDRESSED_BIT, JVS_SENSE_FIXED_BITS},
 };
 use top_holly::{
     bus_dma::{
@@ -238,8 +237,18 @@ impl Sh4Asm {
     }
 }
 
-/// Assemble custom synthetic NAOMI `LoadedRegions` through `REGISTRY` and `assemble_regions`.
+/// Assemble custom synthetic NAOMI `LoadedRegions` through `REGISTRY` and `assemble_regions`,
+/// with the diagnostic MIE program.
 fn assemble_naomi_regions(boot_code: &[u8], cart_rom: Option<&[u8]>) -> LoadedRegions {
+    assemble_with_mie_socket(boot_code, cart_rom, Some(sets::MIE_PROGRAM_BYTES))
+}
+
+/// The same with a MIE program region of `mie_len` bytes, or without one.
+fn assemble_with_mie_socket(
+    boot_code: &[u8],
+    cart_rom: Option<&[u8]>,
+    mie_len: Option<usize>,
+) -> LoadedRegions {
     let mut regions = vec![sets::boot_eprom_region()];
     let mut entries = Vec::new();
     let mut files: Vec<(&str, &[u8])> = Vec::new();
@@ -256,6 +265,22 @@ fn assemble_naomi_regions(boot_code: &[u8], cart_rom: Option<&[u8]>) -> LoadedRe
         flags: RomFlags::NONE,
     });
     files.push(("naomi_diag.ic27", boot_code));
+
+    if let Some(len) = mie_len {
+        regions.push(sets::mie_program_region(len));
+        let sig = Signature::of(sets::DIAGNOSTIC_MIE_BYTES);
+        entries.push(RomEntry {
+            name: "naomi_diag.mie",
+            region: sets::MIE_PROGRAM,
+            offset: 0,
+            length: sets::DIAGNOSTIC_MIE_BYTES.len(),
+            sha1: sig.sha1,
+            crc32: sig.crc32,
+            op: LoadOp::Raw,
+            flags: RomFlags::NONE,
+        });
+        files.push(("naomi_diag.mie", sets::DIAGNOSTIC_MIE_BYTES));
+    }
 
     if let Some(cart) = cart_rom {
         let len = cart.len().max(0x2000);
@@ -868,21 +893,48 @@ fn naomi_m1_refuses_protected_sets_and_invalid_configs() {
     );
 }
 
-/// Packs a NAOMI MIE command `0x86` Maple frame into little-endian words.
-fn mie_cmd_words(subcmd: u8, payload: &[u8]) -> Vec<u32> {
-    let mut bytes = Vec::with_capacity(2 + payload.len());
-    bytes.push(subcmd);
-    bytes.extend_from_slice(payload);
-    let payload_words = bytes.len().div_ceil(4);
-    let header = RawHeader {
-        command: MIE_CMD_SUB,
-        recipient: 0x20,
-        sender: 0x00,
-        payload_words: u8::try_from(payload_words).unwrap(),
+#[test]
+fn naomi_refuses_a_set_without_its_mie_program() {
+    let boot = |mie_len| {
+        let regions = assemble_with_mie_socket(&[0x09, 0x00], None, mie_len);
+        Arcade::power_on(BoardId::Naomi, &regions, 1, None, NonZeroU64::MIN).err()
     };
-    let mut words = Vec::with_capacity(1 + payload_words);
-    words.push(header.to_word());
-    for chunk in bytes.chunks(4) {
+    assert_eq!(boot(Some(sets::MIE_PROGRAM_BYTES)), None);
+    assert_eq!(
+        boot(None),
+        Some(StateError::IncompatibleOption(MIE_PROGRAM_OPTION))
+    );
+    assert!(MIE_PROGRAM_OPTION.contains("315-6146.bin"));
+    // The program is in the socket, but the socket is not the 2 KiB of the part.
+    assert_eq!(
+        boot(Some(sets::MIE_PROGRAM_BYTES / 2)),
+        Some(StateError::Identity)
+    );
+}
+
+/// Commands of `firmware/naomi-mie-diag`.
+const MIE_PANEL: u8 = 0xD0;
+const MIE_EEPROM_READ: u8 = 0xD1;
+const MIE_EEPROM_WRITE: u8 = 0xD2;
+const MIE_JVS_SEND: u8 = 0xD3;
+const MIE_JVS_FETCH: u8 = 0xD4;
+
+/// Where a boot program says that it has finished, and `1 ms` of ticks.
+const DONE_FLAG: u32 = 0x0C01_F000;
+const MILLISECOND: u64 = 529_200_000;
+
+/// A Maple request to the MIE: the header, then `payload` in whole words.
+fn mie_request(command: u8, payload: &[u8]) -> Vec<u32> {
+    let mut words = vec![
+        RawHeader {
+            command,
+            recipient: 0x20,
+            sender: 0x00,
+            payload_words: u8::try_from(payload.len().div_ceil(4)).unwrap(),
+        }
+        .to_word(),
+    ];
+    for chunk in payload.chunks(4) {
         let mut b = [0u8; 4];
         b[..chunk.len()].copy_from_slice(chunk);
         words.push(u32::from_le_bytes(b));
@@ -890,14 +942,15 @@ fn mie_cmd_words(subcmd: u8, payload: &[u8]) -> Vec<u32> {
     words
 }
 
-fn mie_jvs_frame_words(subcmd: u8, jvs_wire: &[u8]) -> Vec<u32> {
-    let mut payload = Vec::with_capacity(1 + jvs_wire.len());
-    payload.push(u8::try_from(jvs_wire.len()).unwrap());
-    payload.extend_from_slice(jvs_wire);
-    mie_cmd_words(subcmd, &payload)
+/// Enables the Maple host with a `1.31 ms` timeout.
+fn emit_maple_enable(asm: &mut Sh4Asm) {
+    asm.write32(P2_MAPLE + SB_MDAPRO, 0x6155_405F);
+    asm.write32(P2_MAPLE + SB_MSYS, 0xFFFF_0000);
+    asm.write32(P2_MAPLE + SB_MDEN, 1);
 }
 
-fn emit_maple_table_run(asm: &mut Sh4Asm, table_phys: u32, entries: &[(u8, u32, Vec<u32>)]) {
+/// Writes a Maple command table and points the host at it.
+fn emit_maple_table(asm: &mut Sh4Asm, table_phys: u32, entries: &[(u8, u32, Vec<u32>)]) {
     let mut off = 0u32;
     for (idx, (port, reply_phys, frame_words)) in entries.iter().enumerate() {
         let is_last = idx + 1 == entries.len();
@@ -918,123 +971,151 @@ fn emit_maple_table_run(asm: &mut Sh4Asm, table_phys: u32, entries: &[(u8, u32, 
         asm.flush_pool();
     }
     asm.write32(P2_MAPLE + SB_MDSTAR, table_phys);
+    asm.flush_pool();
+}
+
+/// Starts the Maple host and waits for the end of its table.
+fn emit_maple_start(asm: &mut Sh4Asm) {
     asm.write32(P2_MAPLE + SB_MDST, 1);
     asm.load32(1, 0);
-    asm.emit(0x2118);
-    asm.emit(0x8BFC);
+    asm.emit(0x2118); // TST r1, r1
+    asm.emit(0x8BFC); // BF to the load
+    asm.nop();
+}
+
+fn emit_maple_table_run(asm: &mut Sh4Asm, table_phys: u32, entries: &[(u8, u32, Vec<u32>)]) {
+    emit_maple_table(asm, table_phys, entries);
+    emit_maple_start(asm);
+    asm.flush_pool();
+}
+
+/// Sends a JVS packet through the MIE. The MIE acknowledges the request at
+/// `ack` before the I/O board answers.
+fn emit_jvs_send(asm: &mut Sh4Asm, table_phys: u32, wire: &[u8], ack: u32) {
+    let mut payload = vec![u8::try_from(wire.len()).unwrap()];
+    payload.extend_from_slice(wire);
+    let request = mie_request(MIE_JVS_SEND, &payload);
+    emit_maple_table_run(asm, table_phys, &[(0, ack, request)]);
+}
+
+/// Asks the MIE for the received JVS bytes until there are some. The answer of
+/// the I/O board reaches the MIE whole, so the first bytes come with the last.
+fn emit_jvs_fetch(asm: &mut Sh4Asm, table_phys: u32, reply: u32) {
+    let request = mie_request(MIE_JVS_FETCH, &[]);
+    emit_maple_table(asm, table_phys, &[(0, reply, request)]);
+    let again = asm.code.len();
+    emit_maple_start(asm);
+    asm.mov_l_imm(0, 0xA000_0000 | (reply + 4));
+    asm.load32(0, 0);
+    asm.emit(0xC8FF); // TST #0xFF, r0: the count is the first byte
+    let back = u8::try_from(asm.code.len() + 2 - again).unwrap();
+    asm.emit(0x8900 | u16::from(back.wrapping_neg())); // BT again
     asm.nop();
     asm.flush_pool();
 }
 
-struct MieReplyAddrs {
-    dev: u32,
-    dip: u32,
-    ident: u32,
-    sw: u32,
-    coin1: u32,
-    coin2: u32,
-    port1: u32,
+/// Says that the program has finished, and sleeps.
+fn emit_done(asm: &mut Sh4Asm) {
+    asm.write32(0xA000_0000 | DONE_FLAG, 1);
+    asm.sleep_loop();
 }
 
-fn build_mie_jvs_probe_rom(addrs: &MieReplyAddrs) -> Vec<u8> {
-    const TABLE1: u32 = 0x0C01_0000;
-    const TABLE2: u32 = 0x0C01_1000;
-    const REPLY_ACK: u32 = 0x0C01_2E00;
+/// Runs until the boot program calls [`emit_done`], and returns the cut.
+fn run_until_done(system: &mut top_core::System<Arcade>) -> u64 {
+    for ms in 1..=60 {
+        run(system, ms * MILLISECOND);
+        if main_ram_word(system, DONE_FLAG) == 1 {
+            return ms * MILLISECOND;
+        }
+    }
+    panic!("the boot program did not finish in 60 ms");
+}
 
-    let jvs_reset =
-        encode_jvs_frame(JVS_BROADCAST_ADDR, &[JVS_CMD_RESET, JVS_CMD_RESET_ARG]).unwrap();
-    let jvs_addr = encode_jvs_frame(JVS_BROADCAST_ADDR, &[JVS_CMD_SET_ADDR, 1]).unwrap();
-    let jvs_ident = encode_jvs_frame(1, &[JVS_CMD_IO_IDENT]).unwrap();
-    let jvs_switches = encode_jvs_frame(1, &[JVS_CMD_READ_SWITCHES, 2, 2]).unwrap();
-    let jvs_coins = encode_jvs_frame(1, &[JVS_CMD_READ_COINS, 2]).unwrap();
+fn main_ram_word(system: &top_core::System<Arcade>, phys: u32) -> u32 {
+    let ram = cabinet(system).board().main_ram().bytes();
+    let off = (phys & 0x01FF_FFFF) as usize;
+    u32::from_le_bytes([ram[off], ram[off + 1], ram[off + 2], ram[off + 3]])
+}
+
+fn main_ram_header(system: &top_core::System<Arcade>, phys: u32) -> RawHeader {
+    RawHeader::from_word(main_ram_word(system, phys))
+}
+
+/// Payload of the JVS packet that [`emit_jvs_fetch`] left at `reply`.
+fn fetched_jvs_payload(system: &top_core::System<Arcade>, reply: u32) -> Vec<u8> {
+    let header = main_ram_header(system, reply);
+    assert_eq!(header.command, Command::DataTransfer as u8);
+    assert_eq!(header.payload_words, 15);
+    let ram = cabinet(system).board().main_ram().bytes();
+    let count = ((reply + 4) & 0x01FF_FFFF) as usize;
+    let wire = &ram[count + 1..=count + usize::from(ram[count])];
+    decode_jvs_frame(wire).unwrap().payload
+}
+
+struct MieReplyAddrs {
+    unknown: u32,
+    panel: u32,
+    port1: u32,
+    ack: u32,
+    address: u32,
+    addressed: u32,
+    switches: u32,
+    coins: [u32; 2],
+}
+
+fn build_mie_jvs_probe_rom(at: &MieReplyAddrs) -> Vec<u8> {
+    const TABLE: u32 = 0x0C01_0000;
+
+    let reset = encode_jvs_frame(JVS_BROADCAST_ADDR, &[JVS_CMD_RESET, JVS_CMD_RESET_ARG]).unwrap();
+    let address = encode_jvs_frame(JVS_BROADCAST_ADDR, &[JVS_CMD_SET_ADDR, 1]).unwrap();
+    let switches = encode_jvs_frame(1, &[JVS_CMD_READ_SWITCHES, 2, 2]).unwrap();
+    let coins = encode_jvs_frame(1, &[JVS_CMD_READ_COINS, 2]).unwrap();
 
     let mut asm = Sh4Asm::new();
-    asm.write32(P2_MAPLE + SB_MDAPRO, 0x6155_405F);
-    asm.write32(P2_MAPLE + SB_MSYS, 0x0200_0000);
-    asm.write32(P2_MAPLE + SB_MDEN, 1);
-
-    let dev_req = vec![
-        RawHeader {
-            command: Command::DeviceRequest as u8,
-            recipient: 0x20,
-            sender: 0x00,
-            payload_words: 0,
-        }
-        .to_word(),
-    ];
-    let port1_req = vec![
-        RawHeader {
-            command: Command::DeviceRequest as u8,
-            recipient: 0x60,
-            sender: 0x40,
-            payload_words: 0,
-        }
-        .to_word(),
-    ];
-
+    emit_maple_enable(&mut asm);
+    // The diagnostic program has no DeviceRequest. Port 1 has no device.
+    let discover = Command::DeviceRequest as u8;
     emit_maple_table_run(
         &mut asm,
-        TABLE1,
+        TABLE,
         &[
-            (0, addrs.dev, dev_req),
-            (0, addrs.dip, mie_cmd_words(MIE_SUB_DIP_SAMPLE, &[])),
-            (
-                0,
-                REPLY_ACK,
-                mie_jvs_frame_words(MIE_SUB_JVS_SEND, &jvs_reset),
-            ),
-            (
-                0,
-                REPLY_ACK,
-                mie_jvs_frame_words(MIE_SUB_JVS_SEND, &jvs_addr),
-            ),
-            (
-                0,
-                REPLY_ACK,
-                mie_jvs_frame_words(MIE_SUB_JVS_SEND, &jvs_ident),
-            ),
-            (
-                0,
-                addrs.ident,
-                mie_jvs_frame_words(MIE_SUB_JVS_RECV_THEN_SEND, &jvs_switches),
-            ),
-            (0, addrs.sw, mie_cmd_words(MIE_SUB_JVS_RECV, &[])),
+            (0, at.unknown, mie_request(discover, &[])),
+            (0, at.panel, mie_request(MIE_PANEL, &[])),
+            (1, at.port1, mie_request(discover, &[])),
         ],
     );
-
-    emit_maple_table_run(
-        &mut asm,
-        TABLE2,
-        &[
-            (
-                0,
-                REPLY_ACK,
-                mie_jvs_frame_words(MIE_SUB_JVS_RETAIN, &jvs_coins),
-            ),
-            (0, REPLY_ACK, mie_cmd_words(MIE_SUB_JVS_SEND_RETAINED, &[])),
-            (0, addrs.coin1, mie_cmd_words(MIE_SUB_JVS_RECV, &[])),
-            (0, REPLY_ACK, mie_cmd_words(MIE_SUB_JVS_SEND_RETAINED, &[])),
-            (0, addrs.coin2, mie_cmd_words(MIE_SUB_JVS_RECV, &[])),
-            (1, addrs.port1, port1_req),
-        ],
-    );
-    asm.sleep_loop();
+    // The I/O board does not answer a bus reset.
+    emit_jvs_send(&mut asm, TABLE, &reset, at.ack);
+    emit_jvs_send(&mut asm, TABLE, &address, at.ack);
+    emit_jvs_fetch(&mut asm, TABLE, at.address);
+    let panel = mie_request(MIE_PANEL, &[]);
+    emit_maple_table_run(&mut asm, TABLE, &[(0, at.addressed, panel)]);
+    for (wire, reply) in [
+        (&switches, at.switches),
+        (&coins, at.coins[0]),
+        (&coins, at.coins[1]),
+    ] {
+        emit_jvs_send(&mut asm, TABLE, wire, at.ack);
+        emit_jvs_fetch(&mut asm, TABLE, reply);
+    }
+    emit_done(&mut asm);
     asm.finish()
 }
 
 #[test]
 fn naomi_m1_mie_jvs_inputs_coins_and_dips() {
-    let addrs = MieReplyAddrs {
-        dev: 0x0C01_2000,
-        dip: 0x0C01_2200,
-        ident: 0x0C01_2400,
-        sw: 0x0C01_2600,
-        coin1: 0x0C01_2800,
-        coin2: 0x0C01_2A00,
-        port1: 0x0C01_2C00,
+    let at = MieReplyAddrs {
+        unknown: 0x0C01_2000,
+        panel: 0x0C01_2100,
+        port1: 0x0C01_2200,
+        ack: 0x0C01_2300,
+        address: 0x0C01_2400,
+        addressed: 0x0C01_2500,
+        switches: 0x0C01_2600,
+        coins: [0x0C01_2700, 0x0C01_2800],
     };
 
-    let regions = assemble_naomi_regions(&build_mie_jvs_probe_rom(&addrs), None);
+    let regions = assemble_naomi_regions(&build_mie_jvs_probe_rom(&at), None);
     let mut system =
         Arcade::power_on(BoardId::Naomi, &regions, 0x09, None, NonZeroU64::MIN).unwrap();
 
@@ -1046,61 +1127,51 @@ fn naomi_m1_mie_jvs_inputs_coins_and_dips() {
     system.arcade_set_inputs(held).unwrap();
     assert_eq!(system.machine().inputs(), held);
 
-    run(&mut system, 50_000_000);
+    run_until_done(&mut system);
 
-    let cab = cabinet(&system);
-    let ram = cab.board().main_ram().bytes();
-    let read_u32 = |phys: u32| {
-        let off = (phys & 0x01FF_FFFF) as usize;
-        u32::from_le_bytes([ram[off], ram[off + 1], ram[off + 2], ram[off + 3]])
-    };
-    let read_jvs_reply = |phys: u32| {
-        let hdr = RawHeader::from_word(read_u32(phys));
-        assert_eq!(hdr.command, Command::DataTransfer as u8);
-        let meta = read_u32(phys + 4).to_le_bytes();
-        assert_eq!(meta[0], MIE_JVS_STATUS_OK);
-        let wire_len = usize::from(meta[1]);
-        let start = ((phys + 8) & 0x01FF_FFFF) as usize;
-        decode_jvs_frame(&ram[start..start + wire_len]).unwrap()
-    };
-
+    assert_eq!(main_ram_header(&system, at.unknown).command, 0xFD);
+    assert_eq!(main_ram_word(&system, at.port1), NO_RESPONSE);
     assert_eq!(
-        RawHeader::from_word(read_u32(addrs.dev)).command,
-        Command::DeviceStatus as u8
-    );
-    let dip_word = read_u32(addrs.dip + 4).to_le_bytes();
-    assert_eq!(dip_word[0], 0x09);
-    assert_eq!(dip_word[1] & 0x01, 0x01);
-    assert_eq!(dip_word[1] & (1 << 4), 0);
-    assert_eq!(dip_word[1] & (1 << 5), 0);
-
-    let ident_pkt = read_jvs_reply(addrs.ident);
-    assert_eq!(ident_pkt.payload[0], JVS_STATUS_OK);
-    assert_eq!(ident_pkt.payload[1], JVS_REPORT_OK);
-    assert_eq!(
-        &ident_pkt.payload[2..2 + TYPE1_IO_IDENT.len()],
-        TYPE1_IO_IDENT
+        main_ram_header(&system, at.ack).command,
+        Command::DeviceReply as u8
     );
 
-    let sw_pkt = read_jvs_reply(addrs.sw);
-    assert_eq!(sw_pkt.payload[0], JVS_STATUS_OK);
-    assert_eq!(sw_pkt.payload[1], JVS_REPORT_OK);
-    assert_eq!(sw_pkt.payload[2], 0x80);
-    assert_eq!(&sw_pkt.payload[3..5], &[0xE2, 0x80]);
-    assert_eq!(&sw_pkt.payload[5..7], &[0x05, 0x00]);
-
-    for reply in [addrs.coin1, addrs.coin2] {
-        let coin_pkt = read_jvs_reply(reply);
-        assert_eq!(coin_pkt.payload, [JVS_STATUS_OK, JVS_REPORT_OK, 0, 1, 0, 1]);
+    // SW1:1 and SW1:4 are on. TEST and SERVICE are pressed, so both read low.
+    // The sense line of the cable goes low when the board has an address.
+    for (reply, sense) in [
+        (at.panel, JVS_SENSE_FIXED_BITS),
+        (at.addressed, JVS_SENSE_FIXED_BITS | JVS_SENSE_ADDRESSED_BIT),
+    ] {
+        let header = main_ram_header(&system, reply);
+        assert_eq!(header.command, Command::DataTransfer as u8);
+        assert_eq!(header.payload_words, 1);
+        let [panel, cable, analog, _] = main_ram_word(&system, reply + 4).to_le_bytes();
+        assert_eq!(panel & !MIE_GPIO5_DO_BIT, MIE_GPIO5_SERVICE2_N_BIT | 0x09);
+        assert_eq!(cable, sense);
+        assert_eq!(analog, 0x80);
     }
-    assert_eq!(cab.jvs().coin_counts(), [1, 1]);
-    assert_eq!(read_u32(addrs.port1), NO_RESPONSE);
 
+    assert_eq!(
+        fetched_jvs_payload(&system, at.address),
+        [JVS_STATUS_OK, JVS_REPORT_OK]
+    );
+    assert_eq!(
+        fetched_jvs_payload(&system, at.switches),
+        [JVS_STATUS_OK, JVS_REPORT_OK, 0x80, 0xE2, 0x80, 0x05, 0x00]
+    );
+    for reply in at.coins {
+        assert_eq!(
+            fetched_jvs_payload(&system, reply),
+            [JVS_STATUS_OK, JVS_REPORT_OK, 0, 1, 0, 1]
+        );
+    }
+
+    assert_eq!(cabinet(&system).jvs().unwrap().coin_counts(), [1, 1]);
     let mut released = held;
     released.switches.bits &= !Switch::COIN1;
     system.arcade_set_inputs(released).unwrap();
     system.arcade_set_inputs(held).unwrap();
-    assert_eq!(cabinet(&system).jvs().coin_counts(), [2, 1]);
+    assert_eq!(cabinet(&system).jvs().unwrap().coin_counts(), [2, 1]);
 }
 
 /// Emits SH-4 `PDTRA` bit-banging to clock `width` MSB-first bits into the
@@ -1161,7 +1232,8 @@ fn naomi_m1_sram_and_dual_93c46_eeprom_persistence() {
     const TABLE_WRITE: u32 = 0x0C01_4000;
     const TABLE_READ: u32 = 0x0C01_4400;
     const REPLY_ACK: u32 = 0x0C01_4800;
-    const REPLY_EEPROM: u32 = 0x0C01_4A00;
+    const REPLY_WRITTEN: u32 = 0x0C01_4A00;
+    const REPLY_ERASED: u32 = 0x0C01_4B00;
 
     // 1. Writer boot ROM: writes SRAM, mainboard ×16 EEPROM word 5 = 0xBEEF,
     //    and MIE ×8 EEPROM byte 0x2A = 0x5A.
@@ -1175,26 +1247,20 @@ fn naomi_m1_sram_and_dual_93c46_eeprom_persistence() {
     let write_word5 = (0b101u32 << 22) | (5u32 << 16) | 0xBEEF;
     emit_sh4_eeprom_bits(&mut writer, write_word5, 25, true);
 
-    writer.write32(P2_MAPLE + SB_MDAPRO, 0x6155_405F);
-    writer.write32(P2_MAPLE + SB_MSYS, 0x0200_0000);
-    writer.write32(P2_MAPLE + SB_MDEN, 1);
+    emit_maple_enable(&mut writer);
     emit_maple_table_run(
         &mut writer,
         TABLE_WRITE,
-        &[(
-            0,
-            REPLY_ACK,
-            mie_cmd_words(MIE_SUB_EEPROM_WRITE, &[0x2A, 0x5A]),
-        )],
+        &[(0, REPLY_ACK, mie_request(MIE_EEPROM_WRITE, &[0x2A, 0x5A]))],
     );
-    writer.sleep_loop();
+    emit_done(&mut writer);
 
     let writer_regions = assemble_naomi_regions(&writer.finish(), None);
     let mut sys1 =
         Arcade::power_on(BoardId::Naomi, &writer_regions, 1, None, NonZeroU64::MIN).unwrap();
-    // Advance past the 5 ms 93C46 programming deadline so both EEPROM writes commit!
-    let wait_ticks = DEFAULT_EEPROM_TIMING.write + 30_000_000;
-    run(&mut sys1, wait_ticks);
+    // Both parts are still programming when the program ends.
+    let done = run_until_done(&mut sys1);
+    run(&mut sys1, done + DEFAULT_EEPROM_TIMING.write);
 
     let cab1 = cabinet(&sys1);
     assert_eq!(cab1.sram()[0x0010], 0xA7);
@@ -1224,16 +1290,16 @@ fn naomi_m1_sram_and_dual_93c46_eeprom_persistence() {
     reader.store8(5, 3);
     reader.write32(P4_PCTRA, (1 << 4) | (1 << 6) | (1 << 10));
     emit_sh4_eeprom_read_word(&mut reader, 5, P2_RAM_LO + 0x302);
-    reader.write32(P2_MAPLE + SB_MDAPRO, 0x6155_405F);
-    reader.write32(P2_MAPLE + SB_MSYS, 0x0200_0000);
-    reader.write32(P2_MAPLE + SB_MDEN, 1);
-    // 0x03 reads all 128 bytes (32 words + 1 header = 33 words) across 5 MapleContinuation chunks!
+    emit_maple_enable(&mut reader);
     emit_maple_table_run(
         &mut reader,
         TABLE_READ,
-        &[(0, REPLY_EEPROM, mie_cmd_words(MIE_SUB_EEPROM_READ, &[]))],
+        &[
+            (0, REPLY_WRITTEN, mie_request(MIE_EEPROM_READ, &[0x2A])),
+            (0, REPLY_ERASED, mie_request(MIE_EEPROM_READ, &[0x2B])),
+        ],
     );
-    reader.sleep_loop();
+    emit_done(&mut reader);
 
     let reader_regions = assemble_naomi_regions(&reader.finish(), None);
     let mut sys2 = Arcade::from_naomi(
@@ -1248,22 +1314,19 @@ fn naomi_m1_sram_and_dual_93c46_eeprom_persistence() {
         NonZeroU64::MIN,
     )
     .unwrap();
-    run(&mut sys2, 30_000_000);
+    run_until_done(&mut sys2);
 
     let ram2 = cabinet(&sys2).board().main_ram().bytes();
     assert_eq!(ram2[0x300], 0xA7);
     assert_eq!(ram2[0x301], 0x3D);
     assert_eq!(u16::from_le_bytes([ram2[0x302], ram2[0x303]]), 0xBEEF);
 
-    let hdr = RawHeader::from_word(u32::from_le_bytes([
-        ram2[0x1_4A00],
-        ram2[0x1_4A01],
-        ram2[0x1_4A02],
-        ram2[0x1_4A03],
-    ]));
-    assert_eq!(hdr.command, Command::DataTransfer as u8);
-    assert_eq!(hdr.payload_words, 32);
-    assert_eq!(&ram2[0x1_4A04..0x1_4A04 + EEPROM_BYTES], &saved_mie[..]);
+    for (reply, value) in [(REPLY_WRITTEN, 0x5A), (REPLY_ERASED, 0xFF)] {
+        let header = main_ram_header(&sys2, reply);
+        assert_eq!(header.command, Command::DataTransfer as u8);
+        assert_eq!(header.payload_words, 1);
+        assert_eq!(main_ram_word(&sys2, reply + 4), value);
+    }
 }
 
 #[test]
@@ -1345,63 +1408,75 @@ fn naomi_m1_savestate_file_and_rewind_bit_identical() {
     assert_eq!(wrong_dips.machine().nvram()[0x40], 0x00);
 }
 
+/// The cut is between the two parts of a Maple reply, while the answer of the
+/// I/O board is still on the JVS line.
 #[test]
-fn naomi_m1_mie_jvs_overflow_reports_error_without_truncating() {
+fn naomi_savestate_in_the_middle_of_a_maple_reply() {
     const TABLE: u32 = 0x0C01_0000;
-    const REPLY_ACK: u32 = 0x0C01_2000;
-    const REPLY_OVERFLOW: u32 = 0x0C01_2200;
+    const ACK: u32 = 0x0C01_2000;
+    const REPLY: u32 = 0x0C01_2100;
+    const STEP: u64 = MILLISECOND / 100;
 
-    let jvs_reset =
-        encode_jvs_frame(JVS_BROADCAST_ADDR, &[JVS_CMD_RESET, JVS_CMD_RESET_ARG]).unwrap();
-    let jvs_addr = encode_jvs_frame(JVS_BROADCAST_ADDR, &[JVS_CMD_SET_ADDR, 1]).unwrap();
-    // Three stacked IO_IDENT requests exceed MAX_JVS_WIRE (3 * 60 > 128 bytes).
-    let jvs_big =
-        encode_jvs_frame(1, &[JVS_CMD_IO_IDENT, JVS_CMD_IO_IDENT, JVS_CMD_IO_IDENT]).unwrap();
-
+    let address = encode_jvs_frame(JVS_BROADCAST_ADDR, &[JVS_CMD_SET_ADDR, 1]).unwrap();
     let mut asm = Sh4Asm::new();
-    asm.write32(P2_MAPLE + SB_MDAPRO, 0x6155_405F);
-    asm.write32(P2_MAPLE + SB_MSYS, 0x0200_0000);
-    asm.write32(P2_MAPLE + SB_MDEN, 1);
-    emit_maple_table_run(
-        &mut asm,
-        TABLE,
-        &[
-            (
-                0,
-                REPLY_ACK,
-                mie_jvs_frame_words(MIE_SUB_JVS_SEND, &jvs_reset),
-            ),
-            (
-                0,
-                REPLY_ACK,
-                mie_jvs_frame_words(MIE_SUB_JVS_SEND, &jvs_addr),
-            ),
-            (
-                0,
-                REPLY_ACK,
-                mie_jvs_frame_words(MIE_SUB_JVS_SEND, &jvs_big),
-            ),
-            (0, REPLY_OVERFLOW, mie_cmd_words(MIE_SUB_JVS_RECV, &[])),
-        ],
-    );
-    asm.sleep_loop();
-
+    emit_maple_enable(&mut asm);
+    emit_jvs_send(&mut asm, TABLE, &address, ACK);
+    emit_jvs_fetch(&mut asm, TABLE, REPLY);
+    emit_done(&mut asm);
     let regions = assemble_naomi_regions(&asm.finish(), None);
-    let mut system = Arcade::power_on(BoardId::Naomi, &regions, 1, None, NonZeroU64::MIN).unwrap();
-    run(&mut system, 30_000_000);
+    let boot = || Arcade::power_on(BoardId::Naomi, &regions, 1, None, NonZeroU64::MIN).unwrap();
 
-    let ram = cabinet(&system).board().main_ram().bytes();
-    let off = (REPLY_OVERFLOW & 0x01FF_FFFF) as usize;
-    let hdr = RawHeader::from_word(u32::from_le_bytes([
-        ram[off],
-        ram[off + 1],
-        ram[off + 2],
-        ram[off + 3],
-    ]));
-    assert_eq!(hdr.command, Command::DataTransfer as u8);
-    let meta = [ram[off + 4], ram[off + 5], ram[off + 6], ram[off + 7]];
-    assert_eq!(meta[0], MIE_JVS_STATUS_OVERFLOW);
-    assert_eq!(meta[1], 0);
+    let mut live = boot();
+    let cut = (1..=400)
+        .map(|step| step * STEP)
+        .find(|&cut| {
+            run(&mut live, cut);
+            let mie = cabinet(&live).scalars().mie.controller.hardware;
+            mie.reply_len == 8 && !mie.reply_ready && mie.jvs_reply_at.is_some()
+        })
+        .expect("a cut between the two parts of a reply");
+    let end = cut + 4 * MILLISECOND;
+
+    let mut scratch = live.state_scratch();
+    let mut rewind = vec![0u8; live.arcade_positional_len()];
+    live.arcade_encode(&mut rewind, &mut scratch).unwrap();
+    let (size, count) = live.arcade_file_requirements(&mut scratch).unwrap();
+    let save = |system: &top_core::System<Arcade>| {
+        let mut file = vec![0u8; size];
+        let len = system
+            .arcade_save_file(&mut file, &mut system.state_scratch(), &[])
+            .unwrap();
+        file.truncate(len);
+        file
+    };
+    let file = save(&live);
+
+    let tail = run(&mut live, end);
+    let last = save(&live);
+    assert_eq!(main_ram_word(&live, DONE_FLAG), 1);
+    assert_eq!(
+        fetched_jvs_payload(&live, REPLY),
+        [JVS_STATUS_OK, JVS_REPORT_OK]
+    );
+
+    // A run without a stop is the same run.
+    let mut whole = boot();
+    run(&mut whole, end);
+    assert_eq!(save(&whole), last);
+
+    live.arcade_decode(&rewind, &mut scratch).unwrap();
+    assert_eq!(live.cut(), Time::arcade(cut));
+    assert_eq!(run(&mut live, end), tail);
+    assert_eq!(save(&live), last);
+
+    let mut restored = boot();
+    restored
+        .arcade_load_file(&file, &mut scratch, &mut Directory::new(count))
+        .unwrap();
+    assert_eq!(restored.cut(), Time::arcade(cut));
+    assert_eq!(save(&restored), file);
+    assert_eq!(run(&mut restored, end), tail);
+    assert_eq!(save(&restored), last);
 }
 
 #[test]
@@ -1429,12 +1504,13 @@ fn naomi_m1_rejects_past_deadlines_on_restore() {
     );
 
     let past = cut_tick - 1;
-    let mutations: [fn(&mut naomi::Scalars, u64); 5] = [
+    let mutations: [fn(&mut naomi::Scalars, u64); 6] = [
         |s, _| s.board.schedule.sample = NATIVE_SAMPLE_PERIOD,
         |s, t| s.board.schedule.channels[0] = Some(t),
         |s, t| s.board.schedule.sort = Some(t),
         |s, t| s.board.schedule.dmac = Some(t),
         |s, t| s.board.schedule.maple = Some(t),
+        |s, _| s.mie.controller.z80_clock -= 1,
     ];
     for mutate in mutations {
         let mut stale = good;
