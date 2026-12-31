@@ -382,7 +382,7 @@ impl Error for ReplayError {}
 /// # Errors
 /// Refuses a movie that is damaged, is not bound to one machine or starts from
 /// a state kept elsewhere, a family that is not in the list, a wrong number of
-/// media, and a machine that is not the movie's. The text names what differs,
+/// media, media that are not files, and a machine that is not the movie's. The text names what differs,
 /// with the digest that the movie holds and the one that was found.
 pub fn open(movie: &BenchMovie, given: ReplayFiles<'_>) -> Result<ReplayMachine, ReplayError> {
     let (family, row) = target(movie).map_err(ReplayError)?;
@@ -397,6 +397,13 @@ pub fn open(movie: &BenchMovie, given: ReplayFiles<'_>) -> Result<ReplayMachine,
             let _ = write!(text, "; {}. {}", number + 1, expected(medium));
         }
         return Err(ReplayError(text));
+    }
+    // A device has no end and a pipe can block, so neither is opened.
+    if let Some(path) = given.media.iter().find(|path| !path.is_file()) {
+        return Err(ReplayError(format!(
+            "there is no media file at {}",
+            path.display()
+        )));
     }
     let files = Files {
         movie,

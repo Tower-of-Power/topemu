@@ -266,9 +266,23 @@ fn a_wrong_number_of_files_lists_what_the_movie_needs() {
     let text = shelf.refusal(&movie, &[]);
     assert!(text.contains("needs 1 media file(s) and 0"), "{text}");
     assert!(text.contains(&sha256(&rom)), "{text}");
+}
+
+#[test]
+fn a_media_path_that_is_no_file_is_refused_before_it_is_read() {
+    let shelf = Shelf::new();
+    let movie = record(mega_drive(&md_compositions::md_rom(0x1000, None)));
     let missing = shelf.0.path().join("missing.md");
-    let text = shelf.refusal(&movie, std::slice::from_ref(&missing));
-    assert!(text.contains(missing.to_str().unwrap()), "{text}");
+    let folder = shelf.0.path().join("bios");
+    let mut paths = vec![missing, folder];
+    if cfg!(unix) {
+        paths.push("/dev/null".into());
+    }
+    for path in paths {
+        let text = shelf.refusal(&movie, std::slice::from_ref(&path));
+        let expected = format!("there is no media file at {}", path.display());
+        assert_eq!(text, expected);
+    }
 }
 
 #[test]
