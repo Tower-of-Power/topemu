@@ -1,4 +1,7 @@
 # SPDX-License-Identifier: MPL-2.0
 # Host bench tool: loads media through top-content like the desktop does.
 [crates.top-bench]
-deps = ["top-content", "top-gfx", "top-host-api", "top-jit", "top-runtime", "top-session", "top-systems"]
+deps = ["top-content", "top-gfx", "top-host-api", "top-jit", "top-runtime", "top-session", "top-state", "top-systems"]
+
+[single_view_sinks."tools/top-bench/src/bin/dc-windows.rs"]
+Sink = "the Dreamcast has one view"

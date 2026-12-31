@@ -1,0 +1,804 @@
+// SPDX-License-Identifier: MPL-2.0
+//! The retail windows of the Dreamcast measurements
+//! (`docs/research/dc/performance.md`), headless: what a field costs with the
+//! reference loop, with cached SH-4 blocks and with those blocks as host code,
+//! and whether the three give the same picture, sound and state.
+//!
+//! ```text
+//! dc-windows --boot FILE [--disc FILE] [--engine accurate|blocks|native]...
+//!            [--window NAME]... [--states DIR | --save-states DIR] [--cut]
+//! ```
+//!
+//! Without `--engine` all three run. The first one named is the reference of
+//! the others. Without `--window` every window runs that the media allow.
+//!
+//! `--save-states` runs the reference loop from power on and writes the state
+//! before each window. `--states` starts each window from its file, so a later
+//! run needs only the fields of the windows. Without either, each engine runs
+//! from power on. A state file holds guest memory: keep it out of the
+//! repository.
+//!
+//! `--cut` saves and loads at a third of each window, and at two thirds goes
+//! back to that state and runs the middle third again. The digests must not
+//! change. The cost per field then counts the fields that ran twice.
+//!
+//! The exit code is a failure when an engine differs from the first one, when
+//! a digest is not the one of the page, or when host code was asked for and
+//! the host has none. A digest that differs from the page in the reference
+//! loop too means that the page is out of date, or that the media are others.
+
+use std::{
+    collections::BTreeSet,
+    fs::File,
+    io::Read,
+    num::NonZeroU64,
+    path::{Path, PathBuf},
+    process::ExitCode,
+    time::Duration,
+};
+
+use sha1::Sha1;
+use sha2::{Digest, Sha256};
+use top_content::{ImportOptions, StreamOptions, stream_disc};
+use top_core::{
+    FileError, Play, RunOutcome, Slot, System,
+    av::{FrameSink, PcmBatch, PixelCode, Span},
+    dc::{
+        ConsoleProfile, ConsoleRegion, ControllerCondition, Dc, DcBlockRunner, DcExt, DiscSet,
+        FillProfile, Machine, NativeStatus, PowerOn, Setup, run::RunSinks,
+    },
+};
+use top_host_api::DevicePath;
+use top_runtime::{
+    launch::dc::{CivilTime, native_blocks},
+    performance::{self, Stage},
+};
+use top_state::file::Directory;
+
+/// SHA-1 of the boot ROM behind the digests of the page.
+const BOOT_SHA1: &str = "8951d1bb219ab2ff8583033d2119c899cc81f18c";
+/// Sound and picture go to the caller, so this stage is all that is measured.
+const STAGE: Stage = Stage::Scheduler;
+
+/// Some fields in a row of one run from power on. The first field is 1.
+#[derive(Clone, Copy)]
+struct Window {
+    name: &'static str,
+    /// Whether the run has the disc in the drive.
+    disc: bool,
+    first: u64,
+    last: u64,
+    /// First 16 digits of the digests of the page: picture and sound.
+    page: Option<[&'static str; 2]>,
+}
+
+const fn window(
+    name: &'static str,
+    disc: bool,
+    first: u64,
+    last: u64,
+    video: &'static str,
+    pcm: &'static str,
+) -> Window {
+    Window {
+        name,
+        disc,
+        first,
+        last,
+        page: Some([video, pcm]),
+    }
+}
+
+const WINDOWS: [Window; 7] = [
+    window("boot", false, 1, 60, "5193ab9f548cc70a", "f5bb1bbc134da1dd"),
+    window(
+        "menu",
+        false,
+        421,
+        450,
+        "ae281805c697305d",
+        "9884ac5d93f3872e",
+    ),
+    window(
+        "disc",
+        true,
+        241,
+        300,
+        "89a1590959438908",
+        "fb076f7e6d9740c9",
+    ),
+    window(
+        "arcade",
+        true,
+        1351,
+        1380,
+        "ec0f13400c6ca2f2",
+        "d1f586ce77086e5b",
+    ),
+    window(
+        "select",
+        true,
+        2251,
+        2280,
+        "cd59a13812e82942",
+        "4c366cb5c6441182",
+    ),
+    window(
+        "loaded",
+        true,
+        3361,
+        3420,
+        "2bbd61a699992e20",
+        "af06f459ad3ed82f",
+    ),
+    window(
+        "stage1",
+        true,
+        3601,
+        3660,
+        "aac7b828cf705c3b",
+        "36e46bdec1ca7841",
+    ),
+];
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum Engine {
+    /// The reference loop.
+    Accurate,
+    /// Cached blocks in the interpreter.
+    Blocks,
+    /// Cached blocks as host code.
+    Native,
+}
+
+/// The pixel codes and the sound of one field, as the page hashes them.
+#[derive(Default)]
+struct Sink {
+    video: Vec<u8>,
+    pcm: Vec<u8>,
+}
+
+impl FrameSink for Sink {
+    fn span(&mut self, _: Span, codes: &[PixelCode]) {
+        for code in codes {
+            self.video.extend_from_slice(&code.0.to_le_bytes());
+        }
+    }
+
+    fn pcm(&mut self, batch: PcmBatch<'_>) {
+        for sample in batch.frames.iter().flatten() {
+            self.pcm.extend_from_slice(&sample.to_le_bytes());
+        }
+    }
+}
+
+/// Host cost of the fields that ran in a window.
+#[derive(Default)]
+struct Cost {
+    fields: u32,
+    wall: Duration,
+    /// Sum and worst field. `None` without a performance counter.
+    instructions: Option<[u64; 2]>,
+}
+
+impl Cost {
+    fn add(&mut self, wall: Duration, instructions: Option<u64>) {
+        let before = if self.fields == 0 {
+            Some([0; 2])
+        } else {
+            self.instructions
+        };
+        self.instructions = before
+            .zip(instructions)
+            .map(|([sum, worst], n)| [sum + n, worst.max(n)]);
+        self.fields += 1;
+        self.wall += wall;
+    }
+}
+
+/// SH-4 instructions: all that blocks ran, and those that host code ran.
+#[derive(Clone, Copy, Default)]
+struct Guest {
+    blocks: u64,
+    native: u64,
+}
+
+/// What one engine gave for one window.
+struct Row {
+    engine: Engine,
+    /// First 16 digits of the digests of picture and sound.
+    digests: [String; 2],
+    state: u64,
+    cost: Cost,
+    guest: Guest,
+    /// Counters of the block engine since power on.
+    counters: Vec<String>,
+}
+
+struct Rig {
+    system: System<Dc>,
+    recovery: Slot<Machine>,
+    blocks: Option<DcBlockRunner>,
+    disc: bool,
+    /// The button that is down. `None` when a loaded state may hold another.
+    held: Option<u16>,
+}
+
+impl Rig {
+    fn new(engine: Engine, boot: &[u8], discs: DiscSet) -> Result<Self, String> {
+        let disc = !discs.discs().is_empty();
+        let setup = Setup {
+            profile: ConsoleProfile::retail(ConsoleRegion::NorthAmerica),
+            boot: boot.into(),
+            flash: None,
+            discs,
+            date: CivilTime::new(1_000_000_000).ok_or("the date does not exist")?,
+            power: PowerOn {
+                seed: 0,
+                profile: FillProfile::Zeros,
+            },
+        };
+        let system = Dc::power_on(setup, NonZeroU64::MIN)
+            .map_err(|error| format!("no console: {error:?}"))?;
+        let mut blocks = (engine != Engine::Accurate).then(DcBlockRunner::default);
+        if let (Engine::Native, Some(blocks)) = (engine, &mut blocks) {
+            let backend =
+                native_blocks().map_err(|reason| format!("no host code for blocks: {reason}"))?;
+            blocks.set_native_blocks(Some(backend));
+        }
+        Ok(Self {
+            recovery: system.slot(),
+            system,
+            blocks,
+            disc,
+            held: None,
+        })
+    }
+
+    /// The buttons of the page before the next field.
+    fn input(&mut self) -> Result<(), String> {
+        let done = self.system.dc_fields_completed();
+        let down = self.disc && done % 48 < 6;
+        let button = if down && (960..=2213).contains(&done) {
+            ControllerCondition::START
+        } else if down && (2256..=3365).contains(&done) {
+            ControllerCondition::A
+        } else {
+            0
+        };
+        if self.held != Some(button) {
+            let mut pad = ControllerCondition::idle();
+            pad.buttons &= !button;
+            self.system
+                .dc_set_controller(DevicePath::port(0), Some(pad))
+                .map_err(|error| format!("no controller: {error:?}"))?;
+            self.held = Some(button);
+        }
+        Ok(())
+    }
+
+    /// Runs one field into `sink`. Only the run calls count as its cost.
+    fn field(&mut self, sink: &mut Sink) -> Result<(Duration, Option<u64>), String> {
+        self.input()?;
+        let before = self.system.dc_fields_completed();
+        let (mut wall, mut instructions) = (Duration::ZERO, Some(0));
+        while self.system.dc_fields_completed() == before {
+            let target = self
+                .system
+                .dc_field_candidate()
+                .ok_or("the program leaves no field to end")?;
+            let (outcome, sample) = performance::measure(true, STAGE, |_| {
+                if let Some(blocks) = &mut self.blocks {
+                    let sinks = RunSinks {
+                        frame: &mut *sink,
+                        aux: None::<&mut ()>,
+                        traffic: None,
+                    };
+                    self.system.run_dc_blocks(
+                        &mut Play,
+                        target,
+                        &mut self.recovery,
+                        sinks,
+                        blocks,
+                        None,
+                    )
+                } else {
+                    self.system
+                        .run_dc_with_output(&mut Play, target, &mut self.recovery, sink)
+                }
+            });
+            if outcome != RunOutcome::Reached(target) {
+                return Err(format!("field {} stopped: {outcome:?}", before + 1));
+            }
+            wall += sample.wall[STAGE as usize];
+            instructions = instructions
+                .zip(sample.instructions)
+                .map(|(sum, n)| sum + n[STAGE as usize]);
+        }
+        Ok((wall, instructions))
+    }
+
+    fn save(&self) -> Result<Vec<u8>, String> {
+        let refused = |error: FileError| format!("the state was not saved: {error:?}");
+        let mut scratch = self.system.state_scratch();
+        let (length, _) = self
+            .system
+            .dc_file_requirements(&mut scratch)
+            .map_err(refused)?;
+        let mut state = vec![0; length];
+        let length = self
+            .system
+            .dc_save_file(&mut state, &mut scratch)
+            .map_err(refused)?;
+        state.truncate(length);
+        Ok(state)
+    }
+
+    fn load(&mut self, state: &[u8]) -> Result<(), String> {
+        let refused = |error: FileError| format!("the state was not loaded: {error:?}");
+        let mut scratch = self.system.state_scratch();
+        let (_, entries) = self
+            .system
+            .dc_file_requirements(&mut scratch)
+            .map_err(refused)?;
+        let mut directory = Directory::try_new(entries).map_err(refused)?;
+        self.system
+            .dc_load_file(state, &mut scratch, &mut directory)
+            .map_err(refused)?;
+        self.held = None;
+        Ok(())
+    }
+
+    fn hash(&mut self) -> Result<u64, String> {
+        let (mut scratch, mut cache) = self.system.hash_tools();
+        self.system
+            .state_hash(&mut scratch, &mut cache)
+            .map_err(|error| format!("the state has no hash: {error:?}"))
+    }
+
+    fn guest(&self) -> Guest {
+        self.blocks
+            .as_ref()
+            .map(|blocks| {
+                let engine = blocks.engine();
+                Guest {
+                    blocks: engine.stats().instructions_retired,
+                    native: engine.native_stats().instructions,
+                }
+            })
+            .unwrap_or_default()
+    }
+
+    fn counters(&self) -> Vec<String> {
+        self.blocks
+            .as_ref()
+            .map(|blocks| {
+                let engine = blocks.engine();
+                vec![
+                    format!("{:?}", engine.stats()),
+                    format!("{:?}", engine.fast_mem_stats()),
+                    format!("{:?}", engine.cache_stats()),
+                    format!("{:?} {:?}", engine.native_status(), engine.native_stats()),
+                ]
+            })
+            .unwrap_or_default()
+    }
+
+    /// Runs the fields of `window`, whose first one is the next.
+    fn run(&mut self, engine: Engine, window: &Window, cut: bool) -> Result<Row, String> {
+        let start = self.guest();
+        let count = usize::try_from(window.last - window.first + 1).map_err(|e| e.to_string())?;
+        let third = count / 3;
+        let mut cost = Cost::default();
+        let mut fields: Vec<[[u8; 32]; 2]> = Vec::with_capacity(count);
+        let mut kept: Option<Vec<u8>> = None;
+        let mut returned = !cut;
+        while fields.len() < count {
+            if cut && kept.is_none() && fields.len() == third {
+                let state = self.save()?;
+                self.load(&state)?;
+                kept = Some(state);
+            }
+            if !returned && fields.len() == 2 * third {
+                self.load(kept.as_deref().unwrap_or_default())?;
+                fields.truncate(third);
+                returned = true;
+            }
+            let mut sink = Sink::default();
+            let (wall, instructions) = self.field(&mut sink)?;
+            cost.add(wall, instructions);
+            fields.push([&sink.video, &sink.pcm].map(|bytes| Sha256::digest(bytes).into()));
+        }
+        if self
+            .blocks
+            .as_ref()
+            .is_some_and(|blocks| blocks.engine().native_status() == NativeStatus::Failed)
+        {
+            return Err(format!("host code failed in window {}", window.name));
+        }
+        let digests = [0, 1].map(|part| {
+            let mut all = Sha256::new();
+            for field in &fields {
+                all.update(field[part]);
+            }
+            format!("{:x}", all.finalize())[..16].to_owned()
+        });
+        let end = self.guest();
+        Ok(Row {
+            engine,
+            digests,
+            state: self.hash()?,
+            cost,
+            guest: Guest {
+                blocks: end.blocks - start.blocks,
+                native: end.native - start.native,
+            },
+            counters: self.counters(),
+        })
+    }
+}
+
+/// Where the state before a window comes from or goes to.
+#[derive(Clone, Copy)]
+enum States<'a> {
+    None,
+    Save(&'a Path),
+    Load(&'a Path),
+}
+
+/// Runs `windows`, in the order of their fields, in one console.
+fn measure(
+    engine: Engine,
+    boot: &[u8],
+    discs: DiscSet,
+    windows: &[Window],
+    states: States<'_>,
+    cut: bool,
+) -> Result<Vec<Row>, String> {
+    let mut rig = Rig::new(engine, boot, discs)?;
+    let mut rows = Vec::new();
+    for window in windows {
+        let file = |folder: &Path| folder.join(format!("{}.state", window.name));
+        let problem = |path: &Path, error: std::io::Error| format!("{}: {error}", path.display());
+        if let (States::Load(folder), 2..) = (states, window.first) {
+            let path = file(folder);
+            rig.load(&std::fs::read(&path).map_err(|error| problem(&path, error))?)?;
+        }
+        while rig.system.dc_fields_completed() + 1 < window.first {
+            rig.field(&mut Sink::default())?;
+        }
+        if rig.system.dc_fields_completed() + 1 != window.first {
+            return Err(format!("window {} starts at another field", window.name));
+        }
+        if let (States::Save(folder), 2..) = (states, window.first) {
+            let path = file(folder);
+            std::fs::write(&path, rig.save()?).map_err(|error| problem(&path, error))?;
+        }
+        rows.push(rig.run(engine, window, cut)?);
+    }
+    Ok(rows)
+}
+
+/// What is wrong with the rows of one window. The first is the reference.
+fn differences(window: &Window, rows: &[Row]) -> Vec<String> {
+    let mut found = Vec::new();
+    let Some(reference) = rows.first() else {
+        return found;
+    };
+    for row in rows {
+        let name = format!("{} {:?}", window.name, row.engine);
+        if (&row.digests, row.state) != (&reference.digests, reference.state) {
+            found.push(format!("{name}: differs from {:?}", reference.engine));
+        }
+        if window.page.is_some_and(|page| row.digests != page) {
+            found.push(format!("{name}: not the digests of the page"));
+        }
+    }
+    found
+}
+
+fn print(window: &Window, row: &Row) {
+    let fields = row.cost.fields;
+    let cost = row.cost.instructions.map_or_else(
+        || "no instruction counter".to_owned(),
+        |[sum, worst]| {
+            let mean = sum / u64::from(fields) / 1_000_000;
+            format!("{mean} M instructions/field, worst {} M", worst / 1_000_000)
+        },
+    );
+    println!(
+        "{} {}-{} {:?}: video {} pcm {} state {:016x}",
+        window.name,
+        window.first,
+        window.last,
+        row.engine,
+        row.digests[0],
+        row.digests[1],
+        row.state
+    );
+    println!(
+        "  {fields} fields: {cost}, {:.1} ms/field",
+        (row.cost.wall / fields).as_secs_f64() * 1000.0
+    );
+    if row.guest.blocks > 0 {
+        let share = row.guest.native * 1000 / row.guest.blocks;
+        println!(
+            "  {} SH-4 instructions in blocks, {}.{} % of them as host code",
+            row.guest.blocks,
+            share / 10,
+            share % 10
+        );
+    }
+    for line in &row.counters {
+        println!("  since power on: {line}");
+    }
+}
+
+fn sha1(path: &Path) -> Result<String, String> {
+    let problem = |error: std::io::Error| format!("{}: {error}", path.display());
+    let mut file = File::open(path).map_err(problem)?;
+    let mut hash = Sha1::new();
+    let mut block = vec![0; 1 << 20];
+    loop {
+        let length = file.read(&mut block).map_err(problem)?;
+        if length == 0 {
+            return Ok(format!("{:x}", hash.finalize()));
+        }
+        hash.update(&block[..length]);
+    }
+}
+
+#[derive(Default)]
+struct Options {
+    boot: Option<PathBuf>,
+    disc: Option<PathBuf>,
+    engines: Vec<Engine>,
+    windows: BTreeSet<String>,
+    states: Option<PathBuf>,
+    save_states: Option<PathBuf>,
+    cut: bool,
+}
+
+impl Options {
+    fn parse(mut arguments: impl Iterator<Item = String>) -> Result<Self, String> {
+        let mut options = Self::default();
+        while let Some(name) = arguments.next() {
+            if name == "--cut" {
+                options.cut = true;
+                continue;
+            }
+            let value = arguments
+                .next()
+                .ok_or_else(|| format!("{name} needs a value, or does not exist"))?;
+            match name.as_str() {
+                "--boot" => options.boot = Some(value.into()),
+                "--disc" => options.disc = Some(value.into()),
+                "--states" => options.states = Some(value.into()),
+                "--save-states" => options.save_states = Some(value.into()),
+                "--window" => {
+                    if !WINDOWS.iter().any(|window| window.name == value) {
+                        return Err(format!("no window {value}"));
+                    }
+                    options.windows.insert(value);
+                }
+                "--engine" => options.engines.push(match value.as_str() {
+                    "accurate" => Engine::Accurate,
+                    "blocks" => Engine::Blocks,
+                    "native" => Engine::Native,
+                    _ => return Err(format!("no engine {value}")),
+                }),
+                _ => return Err(format!("no option {name}")),
+            }
+        }
+        if options.save_states.is_some() {
+            if options.states.is_some() || !options.engines.is_empty() {
+                return Err("--save-states goes with neither --states nor --engine".into());
+            }
+            options.engines = vec![Engine::Accurate];
+        }
+        if options.engines.is_empty() {
+            options.engines = vec![Engine::Accurate, Engine::Blocks, Engine::Native];
+        }
+        Ok(options)
+    }
+
+    /// The windows to run with the disc in the drive, or without it.
+    fn windows(&self, disc: bool) -> Vec<Window> {
+        WINDOWS
+            .into_iter()
+            .filter(|window| window.disc == disc)
+            .filter(|window| self.windows.is_empty() || self.windows.contains(window.name))
+            .collect()
+    }
+}
+
+/// Runs what the options ask for. Gives everything that is wrong.
+fn run(options: &Options) -> Result<Vec<String>, String> {
+    let path = options.boot.as_deref().ok_or("--boot is missing")?;
+    let boot = std::fs::read(path).map_err(|error| format!("{}: {error}", path.display()))?;
+    let hash = sha1(path)?;
+    if hash != BOOT_SHA1 {
+        return Err(format!("the boot ROM is {hash}, not {BOOT_SHA1}"));
+    }
+    let mut runs = vec![(DiscSet::default(), options.windows(false))];
+    if let Some(path) = &options.disc {
+        println!("disc SHA-1 {}", sha1(path)?);
+        let disc = stream_disc(path, &ImportOptions::new(), &StreamOptions::default())
+            .map_err(|error| format!("{}: {error:?}", path.display()))?;
+        let discs = DiscSet::new(Box::new([disc.into_parts().0])).ok_or("too many discs")?;
+        runs.push((discs, options.windows(true)));
+    } else if !options.windows.is_empty() && !options.windows(true).is_empty() {
+        return Err("a window that was named needs --disc".into());
+    }
+    let states = match (&options.states, &options.save_states) {
+        (Some(folder), _) => States::Load(folder),
+        (_, Some(folder)) => States::Save(folder),
+        _ => States::None,
+    };
+    let mut wrong = Vec::new();
+    for (discs, windows) in runs {
+        if windows.is_empty() {
+            continue;
+        }
+        let mut table: Vec<Vec<Row>> = windows.iter().map(|_| Vec::new()).collect();
+        for &engine in &options.engines {
+            let rows = measure(engine, &boot, discs.clone(), &windows, states, options.cut)?;
+            for ((window, all), row) in windows.iter().zip(&mut table).zip(rows) {
+                print(window, &row);
+                all.push(row);
+            }
+        }
+        for (window, rows) in windows.iter().zip(&table) {
+            wrong.extend(differences(window, rows));
+        }
+    }
+    Ok(wrong)
+}
+
+fn main() -> ExitCode {
+    match Options::parse(std::env::args().skip(1)).and_then(|options| run(&options)) {
+        Ok(wrong) if wrong.is_empty() => {
+            println!("no differences");
+            ExitCode::SUCCESS
+        }
+        Ok(wrong) => {
+            for line in wrong {
+                eprintln!("{line}");
+            }
+            ExitCode::FAILURE
+        }
+        Err(error) => {
+            eprintln!("dc-windows: {error}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+#[cfg(all(test, any(target_arch = "x86_64", target_arch = "aarch64")))]
+mod tests {
+    use super::*;
+
+    /// Shows a picture of 640 by 480, and writes a new first pixel all the
+    /// time from a loop in main memory.
+    fn boot_rom() -> Vec<u8> {
+        const STORES: [(u32, u32); 16] = [
+            (0xA05F_8008, 0),           // SOFTRESET
+            (0xA05F_80D8, 0x020C_0359), // SPG_LOAD
+            (0xA05F_80D0, 0x100),       // SPG_CONTROL
+            (0xA05F_80D4, 0x007E_0345), // SPG_HBLANK
+            (0xA05F_80DC, 0x0024_0204), // SPG_VBLANK
+            (0xA05F_80CC, 0x0015_0208), // SPG_VBLANK_INT
+            (0xA05F_80EC, 0xAC),        // VO_STARTX
+            (0xA05F_80F0, 0x0028_0028), // VO_STARTY
+            (0xA05F_80E8, 0x0016_0000), // VO_CONTROL
+            (0xA05F_805C, 0x0017_7D3F), // FB_R_SIZE
+            (0xA05F_8050, 0x0010_0000), // FB_R_SOF1
+            (0xA05F_8054, 0x0010_0000), // FB_R_SOF2
+            (0xA05F_8044, 0x0080_0005), // FB_R_CTRL
+            (LOOP, 0x220A_7001),        // add #1,r0; xor r0,r2
+            (LOOP + 4, 0x2132_332C),    // add r2,r3; mov.l r3,@r1
+            (LOOP + 8, 0x0009_AFFA),    // bra to the start; nop
+        ];
+        const LOOP: u32 = 0xAC00_1000;
+        const PICTURE: u32 = 0xA510_0000;
+        const CONSTANTS: usize = 0x200;
+        let mut rom = vec![0; 0x20_0000];
+        let mut at = 0;
+        // Each store takes its value in r0 and its address in r1. The last
+        // pair is the entry of the loop and the address of the pixel.
+        let pairs = STORES.into_iter().chain([(PICTURE, LOOP)]);
+        for (index, (address, value)) in pairs.enumerate() {
+            let last = index == STORES.len();
+            for (register, value) in [(0, value), (1, address)] {
+                let constant = CONSTANTS + 8 * index + 4 * register;
+                rom[constant..constant + 4].copy_from_slice(&value.to_le_bytes());
+                // mov.l @(distance,PC),register
+                rom[at] = u8::try_from((constant - ((at & !3) + 4)) / 4).unwrap();
+                rom[at + 1] = [0xD0, 0xD1][register];
+                at += 2;
+            }
+            // jmp @r0; nop, or mov.l r0,@r1
+            let end: &[u8] = if last {
+                &[0x2B, 0x40, 0x09, 0x00]
+            } else {
+                &[0x02, 0x21]
+            };
+            rom[at..at + end.len()].copy_from_slice(end);
+            at += end.len();
+        }
+        assert!(at <= CONSTANTS);
+        rom
+    }
+
+    const EARLY: Window = Window {
+        name: "early",
+        disc: false,
+        first: 2,
+        last: 4,
+        page: None,
+    };
+    const LATE: Window = Window {
+        name: "late",
+        first: 5,
+        last: 6,
+        ..EARLY
+    };
+
+    fn rows(engine: Engine, windows: &[Window], states: States<'_>, cut: bool) -> Vec<Row> {
+        measure(
+            engine,
+            &boot_rom(),
+            DiscSet::default(),
+            windows,
+            states,
+            cut,
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn every_engine_gives_the_same_windows() {
+        let folder = tempfile::tempdir().unwrap();
+        let reference = rows(
+            Engine::Accurate,
+            &[EARLY, LATE],
+            States::Save(folder.path()),
+            false,
+        );
+        // The picture moves, so the digests can show a difference.
+        assert_ne!(reference[0].digests[0], reference[1].digests[0]);
+        for engine in [Engine::Accurate, Engine::Blocks, Engine::Native] {
+            // Every window from its state, with a restore and a rewind.
+            let states = States::Load(folder.path());
+            for (row, expected) in rows(engine, &[LATE, EARLY], states, true)
+                .iter()
+                .zip([&reference[1], &reference[0]])
+            {
+                assert_eq!(row.digests, expected.digests, "{engine:?}");
+                assert_eq!(row.state, expected.state, "{engine:?}");
+                assert_eq!(row.guest.blocks > 0, engine != Engine::Accurate);
+                assert_eq!(row.guest.native > 0, engine == Engine::Native);
+            }
+        }
+        // Without files the run goes on from power on.
+        let late = rows(Engine::Native, &[LATE], States::None, false);
+        assert_eq!(late[0].digests, reference[1].digests);
+        assert_eq!(late[0].state, reference[1].state);
+        assert_eq!(late[0].cost.fields, 2);
+    }
+
+    #[test]
+    fn a_difference_and_a_stale_page_are_reported() {
+        let mut row = rows(Engine::Accurate, &[EARLY], States::None, false);
+        let mut other = rows(Engine::Accurate, &[EARLY], States::None, false);
+        row.append(&mut other);
+        assert!(differences(&EARLY, &row).is_empty());
+        row[1].state ^= 1;
+        assert_eq!(differences(&EARLY, &row).len(), 1);
+        let page = Window {
+            page: Some(["", ""]),
+            ..EARLY
+        };
+        assert_eq!(differences(&page, &row[..1]).len(), 1);
+    }
+}

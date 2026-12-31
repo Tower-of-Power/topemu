@@ -368,6 +368,15 @@ The SH-4 is the first user (`crates/top-sh7750/src/play/native.rs`, issue
    tests of the back-end ran there and the retail windows of
    [the Dreamcast measurements](../research/dc/performance.md) gave the same
    digests.
+8. **The host makes the back-end.** For the Dreamcast, `DcStart::native` in
+   `top-runtime` asks for it. The runtime makes it on the thread of the core and
+   hands it to the session, which gives it to the block engine. Only Balanced
+   has blocks, so Accurate ignores it. A host without a back-end for its
+   processor, or without executable memory, runs the interpreter, and the
+   session tells the debugger why. Nothing of this is in a state.
+9. **Owed.** The Dreamcast has no input recordings and no running rewind yet, so
+   that part of ADR-0076 §7.4 is not tested. The change that adds them tests
+   recordings made with host code and replayed without it, and the reverse.
 
 The SH-4 back-end is `crates/top-jit/src/sh4/native.rs`. It cuts a block into
 segments of register instructions, with the closing branch where it can, and
