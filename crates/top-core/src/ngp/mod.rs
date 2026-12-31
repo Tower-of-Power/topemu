@@ -540,7 +540,7 @@ use crate::{
     profile::{Hooks, Stage},
     run::Reason,
 };
-use alloc::boxed::Box;
+use alloc::{boxed::Box, vec::Vec};
 use audio::Audio;
 pub use board::Board;
 use board::{MainPort, Memory};
@@ -898,6 +898,37 @@ impl Cartridge {
         }
         let identity = flash_identity(&profile, &self.image, images.finalize().into());
         Ok((profile, identity))
+    }
+
+    /// The body of `save` without a byte of the game: every record is combined
+    /// by XOR with the image of the cartridge. It is what a movie carries.
+    ///
+    /// # Errors
+    /// The image fits no flash profile, or the save is of another cartridge.
+    pub fn save_patch(&self, save: &FlashSave) -> Result<Vec<u8>, BootError> {
+        let (profile, identity) = self.save_identity()?;
+        if save.identity != identity {
+            return Err(BootError::Flash);
+        }
+        Ok(self.xor_image(&profile, save.clone())?.to_body())
+    }
+
+    /// The save that [`Self::save_patch`] encoded for this cartridge.
+    ///
+    /// # Errors
+    /// The image fits no flash profile, or the patch is damaged or of another
+    /// cartridge.
+    pub fn save_from_patch(&self, patch: &[u8]) -> Result<FlashSave, BootError> {
+        let (profile, identity) = self.save_identity()?;
+        let save =
+            FlashSave::from_body(patch, &identity, &profile).map_err(|_| BootError::Flash)?;
+        self.xor_image(&profile, save)
+    }
+
+    fn xor_image(&self, profile: &Profile, save: FlashSave) -> Result<FlashSave, BootError> {
+        let base = normalize(profile, &self.image);
+        save.xor_base(profile, [base[0].as_deref(), base[1].as_deref()])
+            .ok_or(BootError::Flash)
     }
 }
 
@@ -1305,6 +1336,13 @@ pub trait NgpExt: Sized {
     /// Refuses invalid, retroactive or excess events before changing the queue.
     fn submit_ngp(&mut self, at: Time, input: Input) -> Result<(), SubmitError>;
 
+    /// Queue every one of `inputs`, in order, or none of them.
+    ///
+    /// # Errors
+    /// The refusal of the first input that does not fit. The queue is then as
+    /// it was.
+    fn submit_ngp_all(&mut self, inputs: &[(Time, Input)]) -> Result<(), SubmitError>;
+
     /// Change the clock at the present cut (ADR-0069 A5).
     ///
     /// # Errors
@@ -1374,9 +1412,18 @@ pub trait NgpExt: Sized {
     #[must_use]
     fn ngp_bios_sha1(&self) -> [u8; 20];
 
+    /// SHA-256 of the firmware image the machine runs.
+    #[must_use]
+    fn ngp_bios_sha256(&self) -> [u8; 32];
+
     /// A cartridge is fitted.
     #[must_use]
     fn ngp_has_cartridge(&self) -> bool;
+
+    /// What binds a durable save to the fitted cartridge. Its `base` and
+    /// `base_len` are the SHA-256 and the length of the image as it was loaded.
+    #[must_use]
+    fn ngp_save_identity(&self) -> Option<SaveIdentity>;
 
     /// A cartridge is fitted whose resolved profile holds a chip that cannot
     /// be written: bounded read-only access with a reason (ADR-0019 content
@@ -1538,6 +1585,12 @@ impl NgpExt for System<Ngp> {
             .admit_with(|_| SubmitError::Invalid, |m| m.submit(cut, at, input))
     }
 
+    fn submit_ngp_all(&mut self, inputs: &[(Time, Input)]) -> Result<(), SubmitError> {
+        let cut = self.cut();
+        self.access(&KEY)
+            .admit_with(|_| SubmitError::Invalid, |m| m.submit_all(cut, inputs))
+    }
+
     fn run_ngp_with_audio<X: Exec>(
         &mut self,
         exec: &mut X,
@@ -1607,8 +1660,17 @@ impl NgpExt for System<Ngp> {
         sha1::Sha1::digest(&self.machine().config.bios).into()
     }
 
+    fn ngp_bios_sha256(&self) -> [u8; 32] {
+        Sha256::digest(&self.machine().config.bios).into()
+    }
+
     fn ngp_has_cartridge(&self) -> bool {
         !cart_absent(&self.machine().config)
+    }
+
+    fn ngp_save_identity(&self) -> Option<SaveIdentity> {
+        self.ngp_has_cartridge()
+            .then(|| self.machine().config.flash)
     }
 
     fn ngp_flash_read_only(&self) -> bool {
@@ -1716,6 +1778,18 @@ impl Machine {
         let index = queue.partition_point(|e| e.is_some_and(|e| e.at <= at.edge));
         queue[index..].rotate_right(1);
         queue[index] = Some(board::Change::new(at.edge, input));
+        Ok(())
+    }
+
+    /// See [`NgpExt::submit_ngp_all`].
+    fn submit_all(&mut self, cut: Time, inputs: &[(Time, Input)]) -> Result<(), SubmitError> {
+        let before = self.board.events;
+        for &(at, input) in inputs {
+            if let Err(error) = self.submit(cut, at, input) {
+                self.board.events = before;
+                return Err(error);
+            }
+        }
         Ok(())
     }
 

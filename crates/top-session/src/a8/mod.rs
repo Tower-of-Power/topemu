@@ -412,7 +412,6 @@ impl A8Session {
             staging,
             capture: arena(),
             surface: Surface::new(NonZeroU16::MIN, NonZeroU16::MIN, ratio(4, 3)),
-            port_movie: None,
             palette: None,
             profile: crate::video::PLACEHOLDER,
             crop_active: false,

@@ -475,7 +475,6 @@ impl NativeSession<S32xCd> {
     }
 
     pub(crate) fn restore_x32cd_timeline(&mut self) {
-        self.port_movie = None;
         self.confirm_cartridge_save();
         self.staging.bram.restore(
             self.system.export_cd_bram(),
@@ -663,7 +662,6 @@ impl NativeSession<Md> {
     }
 
     fn loaded_inner(&mut self, check_prefix: bool, rewind: bool) {
-        self.port_movie = None;
         self.system.set_board_filter(self.settings.board_filter());
         // A converter's pad is state: its option names the pad just loaded.
         self.settings
@@ -899,7 +897,6 @@ impl NativeSession<MdCd> {
     }
 
     pub(crate) fn loaded(&mut self, check_prefix: bool) {
-        self.port_movie = None;
         self.system.set_board_filter(self.settings.board_filter());
         self.staging.missing_prefix = check_prefix
             && self.cut().edge != 0
@@ -1160,7 +1157,6 @@ impl crate::SmsSession {
         self.system.load(slot).map_err(positional_error)?;
         self.integrity_gate.cold_boot_invalidated = true;
         self.staging.debug.clear_palette_edits();
-        self.port_movie = None;
         self.sms_discard_output();
         Ok(())
     }
@@ -1268,7 +1264,6 @@ impl crate::SmsSession {
         }
         self.staging.debug.clear_palette_edits();
         if !keep_eyes {
-            self.port_movie = None;
             self.staging.eyes.clear();
         }
         self.sms_discard_output();
@@ -1566,7 +1561,6 @@ impl<const PEER: bool> NativeSession<top_core::S32xProfile<false, true, PEER>> {
     }
 
     pub(crate) fn restored_timeline(&mut self) {
-        self.port_movie = None;
         self.system.set_board_filter(self.settings.board_filter());
         self.staging.prefix = None;
         self.staging.debugger.reset_timeline();

@@ -59,7 +59,7 @@ use top_workbench::{Console, DigestScheme, Manifest, Medium, MovieStart, SeatMan
 pub use report::{Report, inspect};
 
 use super::{
-    a2600, a5200, a7800, channelf, gb, gba, ld, lynx, mcd, md, neogeo, nes, odyssey, pce, sms,
+    a2600, a5200, a7800, channelf, gb, gba, ld, lynx, mcd, md, neogeo, nes, ngp, odyssey, pce, sms,
     snes, x32,
 };
 use crate::{
@@ -86,6 +86,7 @@ const FAMILIES: &[Family] = &[
     Family::new("mld", mega_ld).in_one_file(mcd::LD_SIDE),
     Family::new("neogeo", neogeo).in_one_file_per_slot(),
     Family::new("nes", nes),
+    Family::new("ngp", ngp),
     Family::new("odyssey", odyssey).without_file(odyssey::CARD),
     Family::new("pce", pce).in_one_file(pce::LD_SIDE),
     Family::new("pippin", pippin),
@@ -463,6 +464,16 @@ fn nes(files: &Files<'_>) -> Opened {
         bios: &bios,
     };
     files.machine(nes::from_movie(files.movie, media)?)
+}
+
+fn ngp(files: &Files<'_>) -> Opened {
+    let stock = files.console(0).is_some_and(ngp::needs_bios);
+    let bios = stock.then(|| files.firmware(0, ngp::BIOS));
+    let media = ngp::NgpMedia {
+        image: files.image(0, ngp::CARTRIDGE)?,
+        bios: bios.map(Vec::into_boxed_slice),
+    };
+    files.machine(ngp::from_movie(files.movie, media)?)
 }
 
 /// The boot ROMs of a 32X. All three are looked up first, so that a refusal

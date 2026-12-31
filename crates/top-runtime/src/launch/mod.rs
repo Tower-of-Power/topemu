@@ -24,6 +24,8 @@ pub mod md;
 pub mod n64;
 pub mod neogeo;
 pub mod nes;
+/// Neo Geo Pocket and Pocket Color.
+pub mod ngp;
 pub mod odyssey;
 pub mod pce;
 pub mod psx;

@@ -2169,7 +2169,6 @@ where
                             ControlError::Invalid
                         }
                     })?;
-                self.record_port_change(port, device);
             }
             if port == 0 {
                 self.settings.active[key] = index;
@@ -2226,9 +2225,6 @@ where
                         ControlError::Invalid
                     }
                 })?;
-        }
-        if self.settings.active[key] != index || changed || unplug_ea {
-            self.record_port_change([0, 1][port], DEVICE_IDS[index]);
         }
         self.settings.active[key] = index;
         self.settings.selected[key] = index;

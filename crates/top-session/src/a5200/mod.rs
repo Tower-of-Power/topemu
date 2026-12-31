@@ -307,7 +307,6 @@ impl A5200Session {
             resolved.has_catalogued_scheme(),
         )));
         Ok(Self {
-            port_movie: None,
             system,
             staging,
             capture: arena(),

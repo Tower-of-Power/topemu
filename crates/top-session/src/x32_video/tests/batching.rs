@@ -1,11 +1,11 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Hold the cooperative board fixed and switch only the final pixel mux.
 use super::{adapter_firmware, black_through_cartridge, cd_system};
-use crate::{NativeSession, PortChange, SessionSystem, state::Buffer};
+use crate::{NativeSession, SessionSystem, state::Buffer};
 use alloc::{boxed::Box, vec::Vec};
 use core::num::NonZeroU64;
 use top_core::{Composition, Play, RunOutcome, S32xCdProfile, System, Time, av};
-use top_host_api::{ControlError, CoreSession, StateContext, StateError, StateSource};
+use top_host_api::{CoreSession, StateContext, StateSource};
 
 // Keep the raw calls, including span boundaries the field tap coalesces.
 #[derive(Default, Eq, PartialEq)]
@@ -91,20 +91,11 @@ fn compare<C: Composition>(
         );
         record.ports().set_device(1, crate::MD_SEGA_MOUSE).unwrap();
         // Fastest supports local File restores and live port changes only.
-        assert_eq!(record.begin_port_movie(), Err(StateError::Refused));
         let checkpoint = file(&mut record);
-        let change = PortChange {
-            at: Time::md(2_785_103),
-            port: 0,
-            device: crate::MD_SEGA_MOUSE,
-        };
-        let first = advance(&mut record, change.at);
+        let swap = Time::md(2_785_103);
+        let first = advance(&mut record, swap);
         let before_change = file(&mut record);
-        record
-            .ports()
-            .set_device(change.port, change.device)
-            .unwrap();
-        assert!(record.finish_port_movie().is_none());
+        record.ports().set_device(0, crate::MD_SEGA_MOUSE).unwrap();
 
         let mut replay = boot(!batch);
         replay
@@ -112,17 +103,9 @@ fn compare<C: Composition>(
             .unwrap();
         assert_eq!(replay.cut(), start);
         check_file(&mut replay, &checkpoint);
-        check(&first, &advance(&mut replay, change.at));
+        check(&first, &advance(&mut replay, swap));
         check_file(&mut replay, &before_change);
-        assert_eq!(
-            replay.replay_port_change(change),
-            Err(ControlError::Refused)
-        );
-        check_file(&mut replay, &before_change);
-        replay
-            .ports()
-            .set_device(change.port, change.device)
-            .unwrap();
+        replay.ports().set_device(0, crate::MD_SEGA_MOUSE).unwrap();
         check_file(&mut replay, &file(&mut record));
         for cut in [2_833_727, 2_901_013].map(Time::md) {
             check(&advance(&mut record, cut), &advance(&mut replay, cut));

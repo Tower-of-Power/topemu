@@ -1844,8 +1844,6 @@ impl<const PEER: bool> NativeSession<top_core::S32xProfile<false, true, PEER>> {
             self.staging.debugger.reset_dma(self.system.cut());
             self.staging.debugger.chains.disturbed();
             self.integrity_gate.record_outside_write();
-            // The recorded inputs no longer lead to this state.
-            self.port_movie = None;
         }
         Ok(())
     }

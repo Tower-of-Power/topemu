@@ -3,8 +3,8 @@
 //!
 //! The session turns a store load into a boot, runs the machine one field at
 //! a time, and owns everything the machine must never see: the host clock
-//! anchor, the durable writer, rewind, run-ahead, recordings and the
-//! integrity gate. The machine is [`System<Ngp>`]; the session is the only
+//! anchor, the durable writer, rewind, run-ahead, what a movie needs of the
+//! start and the integrity gate. The machine is [`System<Ngp>`]; the session is the only
 //! layer that knows about files, time of day and the frontend.
 //!
 //! # Behaviour
@@ -17,8 +17,7 @@
 //! 2. **States.** A Positional image is valid at any cut. A File and a named
 //!    slot are taken at field cuts only. Every load stages the whole image
 //!    first: a refusal changes neither the machine, the output nor either
-//!    durable image. A load or a rewind ends any recording in progress. A state
-//!    of an earlier launch loads: the clock, console settings and cartridge
+//!    durable image. A state of an earlier launch loads: the clock, console settings and cartridge
 //!    save it holds replace this launch's, and the session is detached.
 //! 3. **Confirmed saves.** Only a completed, retained, non-speculative field
 //!    feeds the durable writer. Run-ahead and rewind never do. An external
@@ -35,8 +34,9 @@
 //! 5. **Integrity.** A claim is entered at the cold-boot cut with stock
 //!    firmware, a qualified geometry, no cheats and (except for Verify) a
 //!    prescribed clock. It then refuses rewind, run-ahead, state loads and
-//!    cheats. Verify takes no live input and publishes nothing, and an
-//!    out-of-band close cannot end it (ADR-0019 "Options and integrity").
+//!    cheats. Verify takes its input from a movie only ([`VerifyGate`]),
+//!    publishes nothing, and an out-of-band close cannot end it (ADR-0019
+//!    "Options and integrity").
 //! 6. **Cheats.** RAM codes write work or shared RAM at the start of each
 //!    field through the admitted debugger write path, a word in little-endian
 //!    order, whole or not at all. ROM codes are refused: the cartridge is flash
@@ -80,6 +80,11 @@
 //!     [`NGP_POWER_KEY`] switches on a console that waits, without a fence,
 //!     and closes one that is on. A close holds Power for 40 fields, because a
 //!     running BIOS shuts down only at the 31st VBlank with the button down.
+//! 11. **Start of a movie.** [`NgpSession::cold`] keeps what the console
+//!     started with and [`NgpSession::replay`] starts it again: the clock, the
+//!     console profile and the cartridge save. Both go through the boot of a
+//!     launch, so the press of 10 is queued the same way. A cartridge save is
+//!     kept as the difference to the image ([`Cartridge::save_patch`]).
 //!
 //! # Known unknowns
 //!
@@ -96,6 +101,7 @@ use alloc::{boxed::Box, vec, vec::Vec};
 use core::num::{NonZeroU8, NonZeroU64};
 use top_core::{
     Play, ProfiledPlay, Slot, SubmitError, System, av,
+    cartridge::ngp::{Evidence, FlashSave, SaveIdentity, Timing},
     ngp::{
         BootError, Cartridge, Input, Inputs, Machine, Model, Ngp, NgpEditExt, NgpExt, NgpMemory,
         NgpMemoryWrite, NgpStateExt, NgpViewExt, Policy, Start, VIDEO_HEIGHT, VIDEO_WIDTH,
@@ -112,15 +118,17 @@ use top_host_api::{
     PcmBatch, PixelFormat, PortDevice, PortSet, Probe, Ratio, ResetKind, RunControl, RunOutcome,
     SessionCaps, SourceId, StateContext, StateError, StateSink, StateSource, StateToken,
     StopReason, Time, VideoOut, VideoStandard,
-    clock::{ClockAct, ClockChoice, ClockOrigin, ClockReading, ClockValue},
+    clock::{ClockAct, ClockChoice, ClockOrigin, ClockReading, ClockStart, ClockValue},
     controls::admit_path,
 };
 
 use crate::{
-    FrameDigests, IntegrityClaim, Pcm, PortChange, PortMovie,
-    ngp_saves::{Confirmed, NgpSaves, NgpStart, OpenError, boot_clock, open, open_factory},
-    state::Buffer,
+    FrameDigests, IntegrityClaim, Pcm, VerifyGate, VerifyHold,
+    ngp_saves::{
+        CLOCK_ROLE, Confirmed, NgpSaves, OpenError, boot_clock, open, open_factory, power_press,
+    },
     system::stopped,
+    verify::{check_fed, check_live, check_live_event, check_vacant, port_error},
 };
 
 mod achievements;
@@ -301,80 +309,17 @@ pub struct NgpBoot<'a> {
     pub instance: NonZeroU64,
 }
 
-/// What a recording holds at one cut.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum MovieInput<I> {
-    /// An input for the queue of the board.
-    Board(I),
-    /// The player changed the clock (ADR-0069 A5).
-    Clock(ClockAct),
-}
-
-/// One accepted input of a recording.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct NgpMovieEntry {
-    /// The cut the session stood at when it accepted the input.
-    pub cut: Time,
-    /// The tick the input takes effect at.
-    pub at: Time,
-    pub input: MovieInput<Input>,
-}
-
-/// An input recording: the File checkpoint of the start, the boot and flash
-/// records only a verified replay must agree on, and the accepted inputs in
-/// order.
-pub struct NgpMovie {
-    checkpoint: Vec<u8>,
-    /// The boot record of the machine the recording started on.
-    pub boot: [u8; 59],
-    /// The flash record of the machine the recording started on.
-    pub flash: [u8; 32],
-    pub entries: Vec<NgpMovieEntry>,
-}
-
-impl NgpMovie {
-    /// Restore the starting cut. The checkpoint holds the clock, console
-    /// profile and flash, so the launch that replays it may have other inputs.
-    ///
-    /// # Errors
-    /// Refuses a checkpoint of another board, BIOS or cartridge.
-    pub fn restore_start(&self, session: &mut NgpSession) -> Result<(), StateError> {
-        session.load_state(StateContext::File, StateSource::Bytes(&self.checkpoint))
-    }
-
-    /// Feed the inputs accepted at the session's current cut, advancing
-    /// `cursor`. Call once before each field.
-    ///
-    /// # Errors
-    /// Reports an input the session refuses, or one recorded for a cut the
-    /// session has already passed.
-    pub fn replay_due(
-        &self,
-        session: &mut NgpSession,
-        cursor: &mut usize,
-    ) -> Result<(), EventError> {
-        if session.claim == Some(IntegrityClaim::Verify)
-            && (self.boot != session.system.ngp_boot_record()
-                || self.flash != session.system.ngp_flash_record())
-        {
-            return Err(EventError::Refused);
-        }
-        let cut = session.cut();
-        while let Some(entry) = self.entries.get(*cursor) {
-            match entry.cut.edge.cmp(&cut.edge) {
-                core::cmp::Ordering::Less => return Err(EventError::Past),
-                core::cmp::Ordering::Greater => break,
-                core::cmp::Ordering::Equal => {
-                    match entry.input {
-                        MovieInput::Board(input) => session.accept_input(entry.at, input)?,
-                        MovieInput::Clock(act) => session.change_clock(act)?,
-                    }
-                    *cursor += 1;
-                }
-            }
-        }
-        Ok(())
-    }
+/// What a console started with, apart from its model, firmware and cartridge.
+/// It is for the manifest of a movie.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct NgpCold {
+    /// The clock and the console profile, as the machine took them.
+    pub start: Start,
+    /// The cartridge save, as [`Cartridge::save_patch`] writes it. `None` for
+    /// the pristine base.
+    pub flash: Option<Vec<u8>>,
+    /// The record that the clock of `start` comes from.
+    pub clock: ClockStart,
 }
 
 struct Prediction {
@@ -515,8 +460,8 @@ pub struct NgpSession {
     speculative: bool,
     abrupt: bool,
     identity: NgpReplayIdentity,
-    movie: Option<NgpMovie>,
-    port_movie: Option<PortMovie>,
+    cold: Option<NgpCold>,
+    fitted: Option<(Evidence, Timing)>,
     pub(crate) claim: Option<IntegrityClaim>,
     pub(crate) cold_boot_invalidated: bool,
     cheats_active: bool,
@@ -553,58 +498,107 @@ impl NgpSession {
             ClockChoice::Host(host) => host.utc,
             ClockChoice::Fixed(_) | ClockChoice::Entered(_) => 0,
         };
-        let (mut system, saves, origin, warnings) = if let Some(loaded) = loaded {
-            let opened = if factory {
-                open_factory(model, cartridge.as_ref(), loaded, clock)
-            } else {
-                open(model, cartridge.as_ref(), loaded, clock)
-            }
-            .map_err(NgpBootError::Open)?;
-            let NgpStart {
-                start,
-                flash,
-                saves,
-                clock: origin,
-                warnings,
-            } = opened;
-            let system = if let Some(bios) = bios {
-                System::ngp_boot_saved(model, bios, cartridge, &start, flash.as_ref(), instance)
-            } else {
-                let cartridge = cartridge.ok_or(NgpBootError::Boot(BootError::Cartridge))?;
-                System::ngp_boot_hle_saved(model, cartridge, &start, flash.as_ref(), instance)
-            }
-            .map_err(NgpBootError::Boot)?;
-            (system, Some(saves), origin, warnings)
-        } else {
-            let (rtc, origin) = boot_clock(clock, None);
-            let start = Start { rtc, profile: None };
-            let system = if let Some(bios) = bios {
-                System::ngp_boot(model, bios, cartridge, &start, instance)
-            } else {
-                let cartridge = cartridge.ok_or(NgpBootError::Boot(BootError::Cartridge))?;
-                System::ngp_boot_hle(model, cartridge, &start, instance)
-            }
-            .map_err(NgpBootError::Boot)?;
-            (system, None, origin, Vec::new())
+        let Some(loaded) = loaded else {
+            let (rtc, clock, origin) = boot_clock(clock, None);
+            let cold = NgpCold {
+                start: Start { rtc, profile: None },
+                flash: None,
+                clock,
+            };
+            let mut session = Self::power_on(model, bios, cartridge, cold, None, instance)?;
+            session.clock_origin = Some(origin);
+            session.anchor = anchor;
+            return Ok(session);
         };
+        let opened = if factory {
+            open_factory(model, cartridge.as_ref(), loaded, clock)
+        } else {
+            open(model, cartridge.as_ref(), loaded, clock)
+        }
+        .map_err(NgpBootError::Open)?;
+        // A save without records is the pristine base.
+        let flash = match (&cartridge, &opened.flash) {
+            (Some(cartridge), Some(save)) if !save.records.is_empty() => {
+                Some(cartridge.save_patch(save).map_err(NgpBootError::Boot)?)
+            }
+            _ => None,
+        };
+        let cold = NgpCold {
+            start: opened.start,
+            flash,
+            clock: opened.clock_start,
+        };
+        let flash = opened.flash.as_ref();
+        let mut session = Self::power_on(model, bios, cartridge, cold, flash, instance)?;
+        session.saves = Some(opened.saves);
+        session.clock_origin = Some(opened.clock);
+        session.anchor = anchor;
+        session.warnings = opened.warnings;
+        Ok(session)
+    }
+
+    /// Start the console of a movie again. It has no durable writer: the store
+    /// of the player is neither read nor changed.
+    ///
+    /// # Errors
+    /// A machine that refuses its inputs, or a cartridge save that is damaged
+    /// or of another cartridge.
+    ///
+    /// # Panics
+    /// Never, as [`Self::boot`].
+    pub fn replay(
+        model: Model,
+        bios: Option<Box<[u8]>>,
+        cartridge: Option<Cartridge>,
+        cold: NgpCold,
+        instance: NonZeroU64,
+    ) -> Result<Self, NgpBootError> {
+        let flash = match (&cartridge, &cold.flash) {
+            (Some(cartridge), Some(patch)) => Some(
+                cartridge
+                    .save_from_patch(patch)
+                    .map_err(NgpBootError::Boot)?,
+            ),
+            (None, Some(_)) => return Err(NgpBootError::Boot(BootError::Flash)),
+            (_, None) => None,
+        };
+        let origin = ClockOrigin::of(&cold.clock, &[], CLOCK_ROLE);
+        let mut session = Self::power_on(model, bios, cartridge, cold, flash.as_ref(), instance)?;
+        session.clock_origin = Some(origin);
+        Ok(session)
+    }
+
+    /// The boot of a launch and of a movie. `flash` is the save that
+    /// `cold.flash` describes.
+    fn power_on(
+        model: Model,
+        bios: Option<Box<[u8]>>,
+        cartridge: Option<Cartridge>,
+        cold: NgpCold,
+        flash: Option<&FlashSave>,
+        instance: NonZeroU64,
+    ) -> Result<Self, NgpBootError> {
+        let fitted = cartridge
+            .as_ref()
+            .map(|cartridge| (cartridge.evidence, cartridge.timing));
+        let mut system = if let Some(bios) = bios {
+            System::ngp_boot_saved(model, bios, cartridge, &cold.start, flash, instance)
+        } else {
+            let cartridge = cartridge.ok_or(NgpBootError::Boot(BootError::Cartridge))?;
+            System::ngp_boot_hle_saved(model, cartridge, &cold.start, flash, instance)
+        }
+        .map_err(NgpBootError::Boot)?;
         // Before the session captures anything, so that a cold-boot claim and
         // every state of this machine include the press.
         if !system.ngp_hle() {
-            let down = persist::POWER_ON_TICKS;
-            for (at, input) in [
-                (down, Input::Power(true)),
-                (down + persist::RELEASE_TICKS, Input::Power(false)),
-            ] {
-                system
-                    .submit_ngp(Time::ngp(at), input)
-                    .expect("a fresh machine has an empty event queue");
-            }
+            let press = power_press(persist::POWER_ON_TICKS, persist::RELEASE_TICKS);
+            system
+                .submit_ngp_all(&press)
+                .expect("a fresh machine has an empty event queue");
         }
         let mut session = Self::from_system(system);
-        session.saves = saves;
-        session.clock_origin = Some(origin);
-        session.anchor = anchor;
-        session.warnings = warnings;
+        session.cold = Some(cold);
+        session.fitted = fitted;
         Ok(session)
     }
 
@@ -649,8 +643,8 @@ impl NgpSession {
             speculative: false,
             abrupt: false,
             identity,
-            movie: None,
-            port_movie: None,
+            cold: None,
+            fitted: None,
             claim: None,
             cold_boot_invalidated: false,
             cheats_active: false,
@@ -728,6 +722,33 @@ impl NgpSession {
         &self.identity
     }
 
+    /// What the console started with. `None` for a machine that was booted
+    /// elsewhere ([`Self::from_system`]).
+    #[must_use]
+    pub const fn cold(&self) -> Option<&NgpCold> {
+        self.cold.as_ref()
+    }
+
+    /// How the flash of the cartridge was resolved, and its timing. `None`
+    /// without a cartridge or for a machine that was booted elsewhere.
+    #[must_use]
+    pub const fn fitted(&self) -> Option<(Evidence, Timing)> {
+        self.fitted
+    }
+
+    /// What binds a durable save to the fitted cartridge. Its `base` and
+    /// `base_len` are the SHA-256 and the length of the image.
+    #[must_use]
+    pub fn cartridge_identity(&self) -> Option<SaveIdentity> {
+        self.system.ngp_save_identity()
+    }
+
+    /// SHA-256 of the firmware image the machine runs.
+    #[must_use]
+    pub fn bios_sha256(&self) -> [u8; 32] {
+        self.system.ngp_bios_sha256()
+    }
+
     /// The clock of the console, for the player.
     #[must_use]
     pub fn clock_reading(&self) -> ClockReading {
@@ -803,34 +824,29 @@ impl NgpSession {
     /// Refuses past or foreign ticks, a full queue, and any live input under
     /// Verify.
     pub fn submit_input(&mut self, at: Time, input: Input) -> Result<(), EventError> {
-        if self.claim == Some(IntegrityClaim::Verify) {
-            return Err(EventError::Refused);
-        }
+        check_live(self.claim)?;
         self.accept_input(at, input)
     }
 
     fn accept_input(&mut self, at: Time, input: Input) -> Result<(), EventError> {
         self.system.submit_ngp(at, input).map_err(event_error)?;
-        self.accepted(at, MovieInput::Board(input));
+        // Every accepted input leaves the cold-boot timeline.
+        self.cold_boot_invalidated = true;
+        Ok(())
+    }
+
+    /// The inputs of one command. A refused command leaves none of them behind:
+    /// a movie does not hold it.
+    fn accept_inputs(&mut self, inputs: &[(Time, Input)]) -> Result<(), EventError> {
+        self.system.submit_ngp_all(inputs).map_err(event_error)?;
+        self.cold_boot_invalidated = true;
         Ok(())
     }
 
     fn change_clock(&mut self, act: ClockAct) -> Result<(), EventError> {
         self.system.ngp_change_clock(act).map_err(event_error)?;
-        self.accepted(self.system.cut(), MovieInput::Clock(act));
-        Ok(())
-    }
-
-    fn accepted(&mut self, at: Time, input: MovieInput<Input>) {
-        // Every accepted input leaves the cold-boot timeline.
         self.cold_boot_invalidated = true;
-        if let Some(movie) = &mut self.movie {
-            movie.entries.push(NgpMovieEntry {
-                cut: self.system.cut(),
-                at,
-                input,
-            });
-        }
+        Ok(())
     }
 
     /// Close the console from the frontend at the next accepted cut: fence
@@ -840,21 +856,17 @@ impl NgpSession {
     /// # Errors
     /// Refuses under Verify, and when the Power events cannot be queued.
     pub fn request_close(&mut self) -> Result<(), EventError> {
-        if self.claim == Some(IntegrityClaim::Verify) {
-            return Err(EventError::Refused);
-        }
+        check_live(self.claim)?;
+        self.close()
+    }
+
+    fn close(&mut self) -> Result<(), EventError> {
         if let Some(saves) = &mut self.saves {
             saves.request_close(&mut self.system).map_err(event_error)?;
         } else {
             let at = self.system.cut().edge;
             self.system
-                .submit_ngp(Time::ngp(at), Input::Power(true))
-                .map_err(event_error)?;
-            self.system
-                .submit_ngp(
-                    Time::ngp(at + persist::CLOSE_HOLD_TICKS),
-                    Input::Power(false),
-                )
+                .submit_ngp_all(&power_press(at, persist::CLOSE_HOLD_TICKS))
                 .map_err(event_error)?;
         }
         self.cold_boot_invalidated = true;
@@ -868,26 +880,30 @@ impl NgpSession {
     /// # Errors
     /// Refuses under Verify, and when the Power events cannot be queued.
     pub fn press_power(&mut self) -> Result<(), EventError> {
+        check_live(self.claim)?;
+        self.accept_power()
+    }
+
+    fn accept_power(&mut self) -> Result<(), EventError> {
         if self.system.ngp_hle() || self.system.ngp_powered_on() {
-            return self.request_close();
+            return self.close();
         }
         self.hold_power(self.cut().edge)
     }
 
-    /// Hold Power from tick `at` for long enough that the BIOS accepts it. The
-    /// release goes first, so a full queue never leaves the button down.
+    /// Hold Power from tick `at` for long enough that the BIOS accepts it.
     fn hold_power(&mut self, at: u64) -> Result<(), EventError> {
-        self.submit_input(Time::ngp(at + persist::RELEASE_TICKS), Input::Power(false))?;
-        self.submit_input(Time::ngp(at), Input::Power(true))
+        self.accept_inputs(&power_press(at, persist::RELEASE_TICKS))
     }
 
     /// Reset the machine and, with a real BIOS, switch it on again.
     fn soft_reset(&mut self, at: Time) -> Result<(), EventError> {
-        self.submit_input(at, Input::Reset)?;
         if self.system.ngp_hle() {
-            return Ok(());
+            return self.accept_input(at, Input::Reset);
         }
-        self.hold_power(at.edge + persist::POWER_ON_TICKS)
+        let on = at.edge.saturating_add(persist::POWER_ON_TICKS);
+        let [press, release] = power_press(on, persist::RELEASE_TICKS);
+        self.accept_inputs(&[(at, Input::Reset), press, release])
     }
 
     /// Replace the session's enabled cheat patches. Only RAM codes apply, and
@@ -984,8 +1000,6 @@ impl NgpSession {
         self.display.clear();
         self.prediction = None;
         self.states.rewind = None;
-        self.movie = None;
-        self.port_movie = None;
         Ok(())
     }
 
@@ -1000,59 +1014,6 @@ impl NgpSession {
     fn user_entered_seed(&self) -> bool {
         let boot = &self.identity.boot;
         boot[0] == Policy::Fixed as u8 && boot[1..8] != Inputs::FIXED.seed
-    }
-
-    /// Start recording accepted inputs from this cut.
-    ///
-    /// # Errors
-    /// The cut must take a File checkpoint: a field cut.
-    pub fn begin_movie(&mut self) -> Result<(), StateError> {
-        if self.claim.is_some() {
-            return Err(StateError::Refused);
-        }
-        let mut checkpoint = Buffer(Vec::new());
-        self.save_state(StateContext::File, &mut checkpoint)?;
-        self.movie = Some(NgpMovie {
-            checkpoint: checkpoint.0,
-            boot: self.system.ngp_boot_record(),
-            flash: self.system.ngp_flash_record(),
-            entries: Vec::new(),
-        });
-        Ok(())
-    }
-
-    pub fn finish_movie(&mut self) -> Option<NgpMovie> {
-        self.movie.take()
-    }
-
-    /// Start recording accepted port changes from this cut.
-    ///
-    /// # Errors
-    /// The cut must take a File checkpoint: a field cut.
-    pub fn begin_port_movie(&mut self) -> Result<(), StateError> {
-        if self.claim.is_some() {
-            return Err(StateError::Refused);
-        }
-        let mut checkpoint = Buffer(Vec::new());
-        self.save_state(StateContext::File, &mut checkpoint)?;
-        self.port_movie = Some(PortMovie::new(checkpoint.0));
-        Ok(())
-    }
-
-    pub fn finish_port_movie(&mut self) -> Option<PortMovie> {
-        self.port_movie.take()
-    }
-
-    /// After restoring the start, advance to each cut and replay the entries
-    /// in order alongside the recording's other host inputs.
-    ///
-    /// # Errors
-    /// Refuses a different cut or a device the console does not have.
-    pub fn replay_port_change(&mut self, change: PortChange) -> Result<(), ControlError> {
-        if self.cut() != change.at {
-            return Err(ControlError::Invalid);
-        }
-        self.set_device(change.port, change.device)
     }
 
     /// The writer's notice, once, as a message effect. Deliver it even when
@@ -1101,7 +1062,7 @@ impl NgpSession {
         }
     }
 
-    /// A timeline change the picture, the votes and a recording cannot follow.
+    /// A timeline change the picture and the votes cannot follow.
     pub(crate) fn restored_timeline(&mut self) {
         self.digests = None;
         self.confirmable = None;
@@ -1111,10 +1072,6 @@ impl NgpSession {
         self.display.clear();
         self.pcm.first = u64::MAX;
         self.next_index = self.system.cut().edge / NOMINAL_FIELD;
-        // A recording cannot span a load or a rewind: its later cuts no longer
-        // follow its earlier events.
-        self.movie = None;
-        self.port_movie = None;
         if let Some(saves) = &mut self.saves {
             saves.follow_clock(&self.system, self.anchor);
         }
@@ -1341,6 +1298,88 @@ impl NgpSession {
     }
 }
 
+impl NgpSession {
+    /// `fed`: the event is a record of the movie that a [`VerifyHold`] feeds.
+    fn accept_event(&mut self, ev: HostEvent, fed: bool) -> Result<(), EventError> {
+        if !fed {
+            check_live_event(self.claim, &ev.kind, &[NGP_POWER_KEY])?;
+        }
+        let at = ev.at.unwrap_or_else(|| self.cut());
+        match ev.kind {
+            HostEventKind::Pad { port: 0, buttons } => {
+                self.accept_input(at, Input::Pad(pad_bits(buttons)))
+            }
+            HostEventKind::Option { key, value } if key == NGP_RUN_AHEAD_KEY => {
+                if self.claim.is_some() {
+                    return Err(EventError::Refused);
+                }
+                let depth = match value.as_str() {
+                    "0" => None,
+                    "1" => NonZeroU8::new(1),
+                    "2" => NonZeroU8::new(2),
+                    _ => return Err(EventError::Unsupported),
+                };
+                self.set_run_ahead(depth);
+                Ok(())
+            }
+            HostEventKind::Option { key, value }
+                if key == NGP_LCD_GRID_KEY || key == NGP_LCD_GHOSTING_KEY =>
+            {
+                let on = match value.as_str() {
+                    "on" => true,
+                    "off" => false,
+                    _ => return Err(EventError::Unsupported),
+                };
+                if key == NGP_LCD_GRID_KEY {
+                    self.set_lcd(on, self.lcd_ghosting);
+                } else {
+                    self.set_lcd(self.lcd_grid, on);
+                }
+                Ok(())
+            }
+            HostEventKind::Option { key, .. } if key == NGP_POWER_KEY => self.accept_power(),
+            HostEventKind::Reset(ResetKind::Soft) => self.soft_reset(at),
+            HostEventKind::Clock { path, act } => {
+                admit_path(self.cut(), ev.at, path)?;
+                if self.claim.is_some() && !fed {
+                    return Err(EventError::Refused);
+                }
+                if path != DevicePath::CONSOLE {
+                    return Err(EventError::Unsupported);
+                }
+                self.change_clock(act)
+            }
+            _ => Err(EventError::Unsupported),
+        }
+    }
+}
+
+impl VerifyGate for NgpSession {
+    fn enter_verify(&mut self) -> Result<VerifyHold, DebugError> {
+        check_vacant(self.claim)?;
+        self.enter_integrity_claim(IntegrityClaim::Verify)?;
+        Ok(VerifyHold::mint())
+    }
+
+    fn feed_verified(&mut self, _: &VerifyHold, event: HostEvent) -> Result<(), EventError> {
+        check_fed(self.claim)?;
+        match event.kind {
+            HostEventKind::PortDevice { port, device } => {
+                self.set_device(port, device).map_err(port_error)
+            }
+            _ => self.accept_event(event, true),
+        }
+    }
+
+    fn leave_verify(&mut self, _: VerifyHold) {
+        self.leave_integrity_claim();
+    }
+
+    fn holds_verify(&self) -> bool {
+        self.claim == Some(IntegrityClaim::Verify)
+    }
+}
+
 impl CoreSession for NgpSession {
     fn execution(&self) -> Option<top_host_api::ExecutionReport> {
         Some(top_host_api::ExecutionReport::EXACT)
@@ -1397,53 +1436,7 @@ impl CoreSession for NgpSession {
     }
 
     fn push_event(&mut self, ev: HostEvent) -> Result<(), EventError> {
-        let at = ev.at.unwrap_or_else(|| self.cut());
-        match ev.kind {
-            HostEventKind::Pad { port: 0, buttons } => {
-                self.submit_input(at, Input::Pad(pad_bits(buttons)))
-            }
-            HostEventKind::Option { key, value } if key == NGP_RUN_AHEAD_KEY => {
-                if self.claim.is_some() {
-                    return Err(EventError::Refused);
-                }
-                let depth = match value.as_str() {
-                    "0" => None,
-                    "1" => NonZeroU8::new(1),
-                    "2" => NonZeroU8::new(2),
-                    _ => return Err(EventError::Unsupported),
-                };
-                self.set_run_ahead(depth);
-                Ok(())
-            }
-            HostEventKind::Option { key, value }
-                if key == NGP_LCD_GRID_KEY || key == NGP_LCD_GHOSTING_KEY =>
-            {
-                let on = match value.as_str() {
-                    "on" => true,
-                    "off" => false,
-                    _ => return Err(EventError::Unsupported),
-                };
-                if key == NGP_LCD_GRID_KEY {
-                    self.set_lcd(on, self.lcd_ghosting);
-                } else {
-                    self.set_lcd(self.lcd_grid, on);
-                }
-                Ok(())
-            }
-            HostEventKind::Option { key, .. } if key == NGP_POWER_KEY => self.press_power(),
-            HostEventKind::Reset(ResetKind::Soft) => self.soft_reset(at),
-            HostEventKind::Clock { path, act } => {
-                admit_path(self.cut(), ev.at, path)?;
-                if self.claim.is_some() {
-                    return Err(EventError::Refused);
-                }
-                if path != DevicePath::CONSOLE {
-                    return Err(EventError::Unsupported);
-                }
-                self.change_clock(act)
-            }
-            _ => Err(EventError::Unsupported),
-        }
+        self.accept_event(ev, false)
     }
 
     fn run_frame<'frame>(
@@ -1519,8 +1512,6 @@ impl CoreSession for NgpSession {
                 "ngp.firmware_class".into(),
                 self.identity.firmware.as_str().into(),
             ),
-            ("ngp.boot_record".into(), hex(boot)),
-            ("ngp.flash_record".into(), hex(&self.identity.flash)),
         ];
         if self.system.ngp_flash_read_only() {
             options.push(("ngp.flash_geometry".into(), "unqualified".into()));

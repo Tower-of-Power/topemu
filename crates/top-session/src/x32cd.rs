@@ -345,7 +345,6 @@ impl NativeSession<S32xCd> {
         Self {
             staging: Box::new(system.staging(())),
             system,
-            port_movie: None,
             capture: Capture::new(),
             surface,
             palette: None,
@@ -2051,7 +2050,7 @@ mod tests {
     }
 
     #[test]
-    fn x32cd_early_and_refused_changes_do_not_enter_a_port_recording() {
+    fn x32cd_early_and_refused_changes_leave_the_ports_alone() {
         let mut play = exact(&[0x60, 0xfe]);
         let mut replay = exact(&[0x60, 0xfe]);
         let event = |at, key: &str, value: &str| HostEvent {
@@ -2071,7 +2070,8 @@ mod tests {
                 RunOutcome::Reached(at)
             );
         };
-        play.begin_port_movie().unwrap();
+        let mut start = crate::state::Buffer(Vec::new());
+        play.save_state(StateContext::File, &mut start).unwrap();
         assert_eq!(
             play.push_event(event(at, "md_pad_1", "6")),
             Err(EventError::Unsupported)
@@ -2109,17 +2109,13 @@ mod tests {
         play.push_event(event(at, "md_pad_1", "6")).unwrap();
         play.push_event(event(at, "md_pad_1", "sega-mouse"))
             .unwrap();
-        let movie = play.finish_port_movie().unwrap();
-        assert_eq!(movie.events.len(), 2);
-        assert!(movie.events.iter().all(|change| change.at == at));
-        movie.restore_start(&mut replay).unwrap();
-        assert_eq!(
-            replay.replay_port_change(movie.events[0]),
-            Err(ControlError::Invalid)
-        );
+        // The two accepted changes alone lead to the same machine.
+        replay
+            .load_state(StateContext::File, StateSource::Bytes(&start.0))
+            .unwrap();
         advance(&mut replay);
-        for change in movie.events {
-            replay.replay_port_change(change).unwrap();
+        for value in ["6", "sega-mouse"] {
+            replay.push_event(event(at, "md_pad_1", value)).unwrap();
         }
         assert_eq!(
             replay.x32cd_state_hash().unwrap(),
@@ -2368,16 +2364,11 @@ mod tests {
     }
 
     #[test]
-    fn x32cd_fast_refuses_its_own_movie_checkpoint_and_peer_state() {
-        use crate::{port_movie::PortMovie, state::Buffer};
+    fn x32cd_fast_refuses_peer_state() {
+        use crate::state::Buffer;
 
         let mut fast = session();
         let before = fast.x32cd_state_hash().unwrap();
-        let mut bytes = Buffer(Vec::new());
-        fast.save_state(StateContext::File, &mut bytes).unwrap();
-        let movie = PortMovie::new(bytes.0);
-        assert_eq!(fast.begin_port_movie(), Err(HostStateError::Refused));
-        assert_eq!(movie.restore_start(&mut fast), Err(HostStateError::Refused));
         assert_eq!(
             fast.save_state(StateContext::Netplay, &mut Buffer(Vec::new())),
             Err(HostStateError::Refused)

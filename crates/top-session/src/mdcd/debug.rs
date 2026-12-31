@@ -1245,8 +1245,6 @@ impl NativeSession<MdCd> {
             debug.chains.disturbed();
         }
         self.integrity_gate.record_outside_write();
-        // The recorded inputs no longer lead to this state.
-        self.port_movie = None;
         Ok(())
     }
 

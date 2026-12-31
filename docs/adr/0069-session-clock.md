@@ -403,6 +403,9 @@ treats it as opaque bytes. This record owns **what** the bytes mean.
   Pocket also holds the date inside `ngp.boot_record`; it leaves that row when the
   family gets its manifest. The names that the desktop gives a machine without a
   manifest follow with step 10.
+  *Note, 2026-12-31 (with the movies of the Neo Geo Pocket):* `ngp.boot_record` and
+  `ngp.flash_record` are out of the report. The start is in the keys `ngp.rtc`,
+  `ngp.rtc_backup` and `clock.*` of the manifest, and the save is in its images.
 - B1. **The bench reads the host once** for all seats, when it is built. Two copies
   of one game with one save then start with equal clocks. Two games with their own
   saves start with the clocks that their players left in them.
