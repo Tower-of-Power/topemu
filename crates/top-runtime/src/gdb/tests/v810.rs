@@ -13,9 +13,7 @@ use super::super::{
     GdbConfig,
     server::{Handler, PacketAction},
 };
-
-#[path = "../../../../../testroms/pcfx/v810.rs"]
-mod fixture;
+use crate::v810_fixture as fixture;
 
 struct Silent;
 

@@ -22,10 +22,8 @@ use crate::{
         ReplayLaunchError, from_manifest, from_movie,
     },
     pcfx::PcfxRuntimeSession,
+    v810_fixture as fixture,
 };
-
-#[path = "../../../../../testroms/pcfx/v810.rs"]
-mod fixture;
 
 /// A program that folds the words of both controller ports into main RAM for
 /// ever. With `save`, it first writes `$12` to the internal backup memory.
