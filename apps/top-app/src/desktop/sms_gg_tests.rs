@@ -1283,7 +1283,8 @@ fn a_movie_plays_on_the_console_that_recorded_it_whatever_the_player_uses_now() 
         app.open(&path).unwrap();
         assert!(movies::can_record(game(&mut app)), "{name}");
         let core = &mut game(&mut app).core;
-        command(core, Command::Pause);
+        // Ends on a whole field, where a recording can start.
+        command(core, Command::UserPause);
         let system = "test".into();
         command(core, Command::Movie(MovieCommand::RecordFromHere { system }));
         for _ in 0..3 {
