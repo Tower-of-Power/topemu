@@ -192,6 +192,95 @@ pub const NO_CARTRIDGE: GameDef = GameDef {
     set: &AWBIOS,
 };
 
+/// Program flash of a Type 1 cartridge at `IC18` (`8 MiB`).
+pub const TYPE1_PROGRAM_BYTES: usize = 0x80_0000;
+/// One mask ROM of a Type 1 cartridge (`16 MiB`). `IC11` is the first.
+pub const TYPE1_DATA_BYTES: usize = 0x100_0000;
+
+/// Dolphin Blue on a Type 1 cartridge: one program flash and five mask ROMs,
+/// `IC11` to `IC15` (`README.md` §4, MAME `dc_atomiswave.cpp:1008–1019`,
+/// `single-source`).
+///
+/// The images hold the bytes of the sockets, before the board logic. The
+/// data region starts at cartridge address `0x0100_0000`.
+pub const DOLPHIN: RomSetDef = RomSetDef {
+    bios_sets: &["awbios"],
+    regions: &[
+        cart_program_region(TYPE1_PROGRAM_BYTES, 0x00),
+        cart_data_region(5 * TYPE1_DATA_BYTES, 0x00),
+    ],
+    entries: &[
+        RomEntry {
+            name: "ax0401p01.ic18",
+            region: CART_PROGRAM,
+            offset: 0,
+            length: TYPE1_PROGRAM_BYTES,
+            sha1: sha1(b"cf3b5699f81235919dd3b1974d2ecb0376cb4552"),
+            crc32: 0x195d_6328,
+            op: LoadOp::Raw,
+            flags: RomFlags::NONE,
+        },
+        RomEntry {
+            name: "ax0401m01.ic11",
+            region: CART_DATA,
+            offset: 0,
+            length: TYPE1_DATA_BYTES,
+            sha1: sha1(b"e0623c84f66cada37d4c9399a7a8fc6866933144"),
+            crc32: 0x5e5d_ca57,
+            op: LoadOp::Raw,
+            flags: RomFlags::NONE,
+        },
+        RomEntry {
+            name: "ax0402m01.ic12",
+            region: CART_DATA,
+            offset: TYPE1_DATA_BYTES,
+            length: TYPE1_DATA_BYTES,
+            sha1: sha1(b"dcd23b8ddc82eab2f325266ffd7ed3fbc1bcdf71"),
+            crc32: 0x77dd_4771,
+            op: LoadOp::Raw,
+            flags: RomFlags::NONE,
+        },
+        RomEntry {
+            name: "ax0403m01.ic13",
+            region: CART_DATA,
+            offset: 2 * TYPE1_DATA_BYTES,
+            length: TYPE1_DATA_BYTES,
+            sha1: sha1(b"eec35badcfbfe412b7104a86c2111f5a1b5fb5cd"),
+            crc32: 0x911d_0674,
+            op: LoadOp::Raw,
+            flags: RomFlags::NONE,
+        },
+        RomEntry {
+            name: "ax0404m01.ic14",
+            region: CART_DATA,
+            offset: 3 * TYPE1_DATA_BYTES,
+            length: TYPE1_DATA_BYTES,
+            sha1: sha1(b"da686d86e176a9f24874d2916b1932f03a99a52d"),
+            crc32: 0xf82a_4ca3,
+            op: LoadOp::Raw,
+            flags: RomFlags::NONE,
+        },
+        RomEntry {
+            name: "ax0405m01.ic15",
+            region: CART_DATA,
+            offset: 4 * TYPE1_DATA_BYTES,
+            length: TYPE1_DATA_BYTES,
+            sha1: sha1(b"490c3ec471018895b7268ee33498dddaccbbfd5a"),
+            crc32: 0xb882_98d7,
+            op: LoadOp::Raw,
+            flags: RomFlags::NONE,
+        },
+    ],
+    ..RomSetDef::empty("dolphin")
+};
+
+/// Dolphin Blue. Not in the game list until its protection device runs.
+pub const DOLPHIN_GAME: GameDef = GameDef {
+    title: "Dolphin Blue",
+    driver: &DRIVER,
+    set: &DOLPHIN,
+};
+
 /// Project-owned synthetic diagnostic BIOS payload for media-free CI testing.
 pub const DIAGNOSTIC_BIOS_BYTES: &[u8] = b"TopEmu Atomiswave diagnostic BIOS\n";
 /// Project-owned synthetic diagnostic cartridge payload for media-free CI testing.
@@ -309,6 +398,26 @@ mod tests {
             assemble_regions(&layout, &[("bios0.ic23", other.as_slice())][..]).unwrap_err(),
             RomError::WrongHash("bios0.ic23")
         );
+    }
+
+    #[test]
+    fn dolphin_fills_a_type_1_cartridge_without_gaps() {
+        const CARTRIDGE: DriverRegistry = DriverRegistry {
+            games: &[DOLPHIN_GAME],
+            auxiliary: &[AWBIOS],
+        };
+        let layout = CARTRIDGE.resolve(&DOLPHIN).unwrap();
+        assert_eq!(layout.sets.len(), 2);
+        assert_eq!(layout.sets[0].set_name, "awbios");
+        assert_eq!(layout.sets[1].set_name, "dolphin");
+        for region in DOLPHIN.regions {
+            let mut end = 0;
+            for entry in DOLPHIN.entries.iter().filter(|e| e.region == region.id) {
+                assert_eq!(entry.offset, end, "{}", entry.name);
+                end += entry.length;
+            }
+            assert_eq!(end, region.length);
+        }
     }
 
     #[test]
