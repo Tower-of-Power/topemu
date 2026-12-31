@@ -1863,7 +1863,11 @@ impl Driver<'_> {
     }
 
     fn input(&mut self, event: HostEvent) -> Result<(), CommandError> {
-        let copy = self.movie.recorder().map(|_| event.clone());
+        let recording = self.movie.recorder().is_some();
+        if recording && self.session.starts_again(&event.kind) {
+            return Err(MovieRefusal::Restart.into());
+        }
+        let copy = recording.then(|| event.clone());
         let cut = self.session.cut();
         self.admit(event, Source::Live)
             .map_err(CommandError::Input)?;

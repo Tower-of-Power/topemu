@@ -9,6 +9,7 @@ use std::{
     io,
     num::{NonZeroU8, NonZeroU64},
     path::{Path, PathBuf},
+    sync::Arc,
 };
 
 use top_content::{
@@ -22,8 +23,10 @@ use top_content::{
 };
 use top_i18n::t;
 use top_runtime::{
-    Clock, Runtime, RuntimeOptions,
+    Clock, FrameReceiver, Runtime, RuntimeOptions,
     config::Config,
+    launch::nes::{NesMedia, from_movie},
+    movie::BenchMovie,
     nes::{
         ExpansionAudioRouting, FDS_BIOS_LEN, FdsLoadError, NesBoardAmbiguity, NesBoardChoice,
         NesLaunch, NesLaunchError, NromPrgRamPolicy, build_nes_session_from_bytes,
@@ -36,15 +39,19 @@ use top_session::{
     NES_3D_KEY, NES_ASPECT_KEY, NES_CONSOLE_KEY, NES_JOYPAD, NES_NTSC_FILTER_KEY,
     NES_OVERSCAN_CROP_KEY, NES_PALETTE_FILE_KEY, NES_PALETTE_KEY, NES_PORT_KEYS,
     NES_POWER_ON_RAM_KEY, NES_REGION_KEY, NES_RUN_AHEAD_KEY, Nes3dView, NesAspectMode,
-    NesConsoleChoice, NesCropPreset, NesCustomPalette, NesPaletteMode, NesPowerOnRamChoice,
-    NesRegionChoice, NesSession, NtscFilter, nes_port_device_from_option,
+    NesBootOptions, NesConsoleChoice, NesCropPreset, NesCustomPalette, NesPaletteMode,
+    NesPowerOnRamChoice, NesRegionChoice, NesSession, NtscFilter, nes_port_device_from_option,
 };
 use top_ui::{
     settings::{CartridgePage, DataFolder},
     shell::BoardSource,
 };
 
-use super::{BoardStatus, Launch, Refusal, Staged, read_save, system_status};
+use super::{
+    BoardStatus, Launch, Refusal, Staged, read_save,
+    replay::{Replays, refused},
+    system_status,
+};
 use crate::{
     GameRuntime,
     folders::{Folders, GameFiles},
@@ -711,6 +718,39 @@ impl NesStart {
             ));
         }
         info
+    }
+}
+
+impl<C: Clock + Send + 'static> Replays<C> for NesStart {
+    fn replay(
+        &self,
+        movie: Arc<BenchMovie>,
+        clock: C,
+        options: RuntimeOptions,
+        image: Vec<u8>,
+    ) -> io::Result<(Runtime, FrameReceiver)> {
+        let bios = self.fds_bios;
+        let run_ahead = self.run_ahead.map_or(0, NonZeroU8::get);
+        let picture = NesBootOptions {
+            palette_mode: self.palette_mode,
+            custom_palette: self.custom_palette.clone(),
+            filter: self.filter,
+            aspect: self.aspect,
+            stereo: self.stereo,
+            ..NesBootOptions::default()
+        };
+        Runtime::spawn_with(clock, None, options, move |_| {
+            let media = NesMedia {
+                image: &image,
+                bios: bios.as_ref().map_or(&[][..], |bios| &bios[..]),
+            };
+            let mut session = from_movie(&movie, media).map_err(refused)?;
+            session.set_picture(&picture);
+            session
+                .set_run_ahead(run_ahead)
+                .map_err(|error| io::Error::other(format!("{error:?}")))?;
+            Ok(session)
+        })
     }
 }
 

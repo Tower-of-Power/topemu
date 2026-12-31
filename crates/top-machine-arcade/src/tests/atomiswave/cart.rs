@@ -569,8 +569,8 @@ fn atomiswave_cartridge_dma_length_counts_whole_units() {
     let cart = Diagnostic::small();
     let mut loader = Loader::new(ALL_MEMORY);
     loader.file(PROGRAM_RECORD, PROGRAM_OFFSET);
-    // SB_GDLEN has no bits below 32 bytes, so the last 20 do not move.
-    loader.dma(LOADED, 96 + 20);
+    // The last 20 bytes take a whole unit, and the cartridge fills it.
+    loader.dma(LOADED, 64 + 20);
     loader.count(PIO);
     // The stream goes on from the last whole unit.
     loader.dma(LAST_FILE, 32);

@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Movies recorded and played from the desktop (ADR-0042 §2.10).
 use top_content::Family;
-use top_host_api::{ExecutionProfile::Play, ExecutionReport};
+use top_host_api::{ExecutionProfile::Play, ExecutionReport, HostEventKind};
 use top_runtime::{
     Reply,
-    movie::{MovieMode, MovieStart},
+    movie::{MovieMode, MovieStart, Record},
 };
 use top_ui::shell::MovieOffer;
 
@@ -53,6 +53,26 @@ pub(super) fn saved(app: &mut Desktop) -> top_runtime::movie::BenchMovie {
     assert_eq!(app.copy_path, Some(path.display().to_string()));
     assert_eq!(path.extension().unwrap(), "topmovie");
     *movies::read_movie(&path).unwrap()
+}
+
+/// The movie holds one change to the second side and no other input. The fields
+/// that ran meanwhile put the pads in the log too.
+pub(super) fn assert_side_change(movie: &top_runtime::movie::BenchMovie) {
+    let changes: Vec<_> = (movie.log.records().iter())
+        .filter_map(|record| match record {
+            Record::Input { event, .. } => Some(event.kind.clone()),
+            _ => None,
+        })
+        .filter(|kind| !matches!(kind, HostEventKind::Pad { .. }))
+        .collect();
+    assert_eq!(
+        changes,
+        [
+            HostEventKind::DiscEjected(true),
+            HostEventKind::DiscIndex(1),
+            HostEventKind::DiscEjected(false),
+        ]
+    );
 }
 
 /// The game starts again and is recorded, so it has not run when the movie
@@ -105,6 +125,7 @@ fn a_game_records_from_power_on_or_from_here_and_plays_the_file() {
         Family::GameBoy,
         Family::GameBoyColor,
         Family::GameBoyAdvance,
+        Family::Nes,
         Family::PcEngine,
         Family::SuperGrafx,
         Family::Snes,
@@ -262,9 +283,10 @@ fn a_notice_after_the_saved_movie_offers_no_file() {
 fn what_keeps_a_game_from_a_movie_is_named() {
     let scratch = Scratch::new("movie-offers");
     let mut app = desktop(&scratch.0.join("config"));
-    open(&mut app, &scratch.0, Family::Nes);
+    open(&mut app, &scratch.0, Family::VirtualBoy);
     let running = game(&mut app);
-    // A family that learns to record moves this test to another one.
+    // A family that learns to record moves this test to another one, which has
+    // to start without firmware.
     assert_eq!(movies::record_offer(running), Some(MovieOffer::NotHere));
     assert_eq!(movies::start_offer(running), None);
     assert!(!movies::can_play(running));

@@ -242,6 +242,73 @@ fn a_length_of_zero_is_the_maximum() {
     assert_eq!(run.2, 0x0200_0000 / UNIT);
 }
 
+/// §8.4.1.3: `SB_GDLEN` counts bytes, and the basic unit is 32 bytes.
+#[test]
+fn an_uneven_drive_length_ends_in_a_whole_unit() {
+    const MOST: u32 = 0x0200_0000 / UNIT;
+    let lengths = [
+        (0, 0x0200_0000, MOST),
+        (1, 1, 1),
+        (31, 31, 1),
+        (32, 32, 1),
+        (33, 33, 2),
+        (0x01FF_FFE0, 0x01FF_FFE0, MOST - 1),
+        (0x01FF_FFE1, 0x01FF_FFE1, MOST),
+        (0x01FF_FFFF, 0x01FF_FFFF, MOST),
+        // Bits 31 to 25 are reserved.
+        (0xFE00_0021, 33, 2),
+    ];
+    for (written, length, units) in lengths {
+        let mut bench = Bench::open();
+        assert_eq!(bench.dma.unit_length(Channel::Drive), 0);
+        let setup = [
+            (MEMORY, 0x0C00_0000),
+            (LENGTH, written),
+            (DIRECTION, 1),
+            (ENABLE, 1),
+            (START, 1),
+        ];
+        bench.set(0, &setup);
+        assert_eq!(bench.read(LENGTH), written & 0x01FF_FFFF, "{written:x}");
+        let (mut covered, mut count) = (0, 0);
+        while let Some(step) = bench.dma.next(Channel::Drive) {
+            assert_eq!(step.memory, 0x0C00_0000 + count * UNIT);
+            covered += bench.dma.unit_length(Channel::Drive);
+            count += 1;
+            bench.dma.moved(Channel::Drive, &mut bench.irq);
+            assert!(bench.dma.is_valid());
+        }
+        assert_eq!((covered, count), (length, units), "{written:x}");
+        assert_eq!(bench.dma.unit_length(Channel::Drive), 0);
+        assert_eq!(bench.raised(), (1 << normal::GD_DMA_DONE, 0));
+        // The counter has no bit for 32 MiB.
+        assert_eq!(bench.read(0x0F8), (units * UNIT) & 0x01FF_FFE0);
+        assert_eq!(bench.read(LENGTH), written & 0x01FF_FFFF, "{written:x}");
+    }
+}
+
+/// §8.4.1.4 and §8.4.1.5: these lengths count units, bits 4 to 0 are reserved.
+#[test]
+fn the_other_lengths_have_no_bits_below_a_unit() {
+    let mut bench = Bench::open();
+    bench.set(G2, &EXAMPLE);
+    bench.set(G2, &[(ENABLE, 0), (LENGTH, 0x5F), (ENABLE, 1), (START, 1)]);
+    assert_eq!(bench.read(G2 + LENGTH), 0x40);
+    assert_eq!(bench.dma.unit_length(Channel::Sound), UNIT);
+    assert_eq!(bench.run(Channel::Sound).map(|run| run.2), Some(2));
+    let setup = [
+        (MEMORY, 0x0C00_2000),
+        (DEVICE, 0x005F_9000),
+        (LENGTH, 0x5F),
+        (DIRECTION, 0),
+        (ENABLE, 1),
+        (START, 1),
+    ];
+    bench.set(GRAPHICS, &setup);
+    assert_eq!(bench.read(GRAPHICS + LENGTH), 0x40);
+    assert_eq!(bench.run(Channel::Graphics).map(|run| run.2), Some(2));
+}
+
 #[test]
 fn interrupts_start_a_transfer() {
     let mut bench = Bench::open();

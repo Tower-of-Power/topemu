@@ -1,12 +1,12 @@
 // SPDX-License-Identifier: MPL-2.0
 use super::{
-    movie_tests::{answered, mode, saved},
+    movie_tests::{answered, assert_side_change, mode, saved},
     *,
 };
 use std::sync::atomic::AtomicBool;
 use top_host_api::{FrameRef, HostEvent, HostEventKind, PixelFormat};
 use top_mmi_synth::{MmiSpec, write_mmi_to_path};
-use top_runtime::movie::{MovieMode, Record};
+use top_runtime::movie::MovieMode;
 
 fn fixture(path: &Path) {
     let mut spec = MmiSpec::two_side_reversed_cav_clv();
@@ -205,22 +205,7 @@ fn records_side_change(app: &mut Desktop) {
     assert_eq!(mode(app), Some(MovieMode::Recording));
     flip_side(app);
     command(&mut game(app).core, Command::RunField);
-    let movie = saved(app);
-    let changes: Vec<_> = (movie.log.records().iter())
-        .filter_map(|record| match record {
-            Record::Input { event, .. } => Some(event.kind.clone()),
-            _ => None,
-        })
-        .filter(|kind| !matches!(kind, HostEventKind::Pad { .. }))
-        .collect();
-    assert_eq!(
-        changes,
-        [
-            HostEventKind::DiscEjected(true),
-            HostEventKind::DiscIndex(1),
-            HostEventKind::DiscEjected(false),
-        ]
-    );
+    assert_side_change(&saved(app));
 }
 
 fn laserdisc_picture(picture: FrameRef<'_>) -> bool {

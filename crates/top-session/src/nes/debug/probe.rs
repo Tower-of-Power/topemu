@@ -244,7 +244,7 @@ fn detail(reason: NesStop) -> StopDetail {
 
 impl NesSession {
     /// Whether the generic debugger is available: no integrity claim is
-    /// active and no movie is recording.
+    /// active.
     pub(in crate::nes) fn probe_admitted(&self) -> bool {
         self.debug_admit().is_ok()
     }

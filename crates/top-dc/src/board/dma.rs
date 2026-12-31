@@ -17,8 +17,11 @@
 //! ## Behaviour and quirks
 //!
 //! 1. The drive gives any number of bytes, the channel moves 32 at a time.
-//!    When the drive is done in the middle of a unit, zeros fill the rest.
-//!    Official \[1] §4.1.
+//!    When the drive is done in the middle of a unit, or the length ends
+//!    there, zeros fill the rest. Official \[1] §2.6.3 and §4.1.1.2. The bus
+//!    has 16 bits, so an odd length takes one byte more from the drive, and
+//!    memory does not get it (inferred). A length past the data of the drive
+//!    leaves the channel waiting for more.
 //! 2. The drive channel moves nothing when it is set from memory to the
 //!    device: the drive takes no data by DMA (choice).
 //! 3. No expansion device is connected. Its channels raise their time-out
@@ -147,11 +150,15 @@ impl Board {
         if !to_memory {
             return None;
         }
+        let length = self.bus_dma.unit_length(Channel::Drive) as usize;
         let DriveUnit { mut bytes, fill } = self.drive_unit;
         let mut fill = fill as usize;
-        fill += self.with_drive(|drive| drive.dma_read(&mut bytes[fill..]));
+        if let Some(rest) = bytes.get_mut(fill..length.next_multiple_of(2)) {
+            fill += self.with_drive(|drive| drive.dma_read(rest));
+        }
         let ended = matches!(self.drive.wait(), None | Some(Wait::Status));
-        if fill == BURST || (fill != 0 && ended && self.drive.dma_ready() == 0) {
+        if fill >= length || (fill != 0 && ended && self.drive.dma_ready() == 0) {
+            bytes[length..].fill(0);
             self.drive_unit = DriveUnit::default();
             return Some(bytes);
         }

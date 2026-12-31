@@ -23,6 +23,7 @@ pub mod mcd;
 pub mod md;
 pub mod n64;
 pub mod neogeo;
+pub mod nes;
 pub mod odyssey;
 pub mod pce;
 pub mod psx;

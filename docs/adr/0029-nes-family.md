@@ -40,7 +40,7 @@ Construct `System<Nes>` in `top_core::nes` using one static [`Composition`][Comp
 | `top-audio::nes` | Deterministic integer non-linear Ricoh DAC (`PULSE_LUT` + exact `u64` TND), expansion-audio mixing, Q16 DC-blocking HPF, and exact rational 48 kHz stereo resampling. |
 | `top-core::nes` | `System<Nes>`, `Composition`, 2 KiB WRAM, open-bus latches, controller I/O, shared OAM/DMC DMA arbiter, closed-enum board dispatch (`NesBoard`), sibling expansion-audio units (`Vrc6`, `N163`, `Mmc5`, `FdsAudio`, `top-ym2413`, `top-ay`), FDS RAM adapter/drive (`C12`), and stoppable debug entry. |
 | `top-content` | File/archive probing, FDS BIOS firmware slot (`Slot::FdsBios`), header-aware `IPS`/`BPS`/`UPS` soft patching (`#694`: never apply a headered patch to a headerless body or vice versa; patched bytes re-enter D6 Stage 1), and shared loader facade. |
-| `top-session::nes` | `NesSession`, confirmed battery/FDS-delta persistence, movies, cheats, ADR-0005 claims gate, presentation (palette, `.pal`, NTSC composite, RC EQ, crop, `8:7` PAR), and `NesSharedObserver`. |
+| `top-session::nes` | `NesSession`, confirmed battery/FDS-delta persistence, cheats, what a movie's manifest asks (ADR-0042), ADR-0005 claims gate, presentation (palette, `.pal`, NTSC composite, RC EQ, crop, `8:7` PAR), and `NesSharedObserver`. |
 
 Per [`tools/arch_lint.py`][arch-lint], `top-ppu`, `top-apu`, `top-6502`, `top-cart`, and `top-ym2413` belong to `CHIP_CRATES` and may depend only on `FOUNDATION` (`top-time`, `top-state`, `top-bus`, `top-cheats`), never on each other or on `top-core`.
 

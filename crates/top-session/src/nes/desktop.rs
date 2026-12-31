@@ -470,6 +470,9 @@ impl core::error::Error for NesBootError {}
 pub(super) struct RebootSource {
     pub(super) rom_bytes: Box<[u8]>,
     pub(super) explicit_fields: HardwareFields,
+    /// The fields that the running cartridge was loaded with: the explicit
+    /// ones and the choices of region and console.
+    pub(super) loaded_fields: HardwareFields,
     pub(super) patch_digests: Vec<[u8; 32]>,
     tape: Option<NesTapeImage>,
     family_basic: bool,
@@ -511,6 +514,8 @@ pub(super) struct NesDesktop {
     pub(super) conflicting_board_override: bool,
     pub(super) machine_altering_options: Vec<String>,
     pub(super) reboot: Option<RebootSource>,
+    /// What the battery or the disk held at power-on.
+    pub(super) power_on_save: Option<Vec<u8>>,
     pub(super) profiling: Option<Callbacks>,
     presenter: NesPresenter,
     stereo: Nes3dView,
@@ -576,6 +581,7 @@ impl NesDesktop {
             conflicting_board_override: opts.conflicting_board_override,
             machine_altering_options: opts.machine_altering_options,
             reboot: None,
+            power_on_save: None,
             profiling: None,
             presenter: NesPresenter::new(),
             stereo: opts.stereo,
@@ -788,13 +794,22 @@ impl NesDesktop {
         }
     }
 
+    /// The size of the raster that the crop leaves, before any filter.
+    fn crop_size(&self) -> (u32, u32) {
+        let crop = self.presentation.crop;
+        crop.dimensions()
+            .unwrap_or((NES_ACTIVE_WIDTH, NES_ACTIVE_HEIGHT))
+    }
+
     pub(super) fn sync_ports(&mut self, system: &System<Nes>) {
         let cfg = system.nes_config();
+        // A change that waits for the next run is what later input is for.
+        let (jacks, expansion) = system.nes_effective_devices();
         self.port1_devices = port1_device_catalog(cfg.profile);
         self.port2_devices = port2_device_catalog(cfg.profile, cfg.family_basic);
-        self.active_ports[0] = port_device_id(system.nes_port_device(0));
-        self.active_ports[1] = match system.nes_expansion_device() {
-            NesExpansionDevice::Unplugged => port_device_id(system.nes_port_device(1)),
+        self.active_ports[0] = port_device_id(jacks[0]);
+        self.active_ports[1] = match expansion {
+            NesExpansionDevice::Unplugged => port_device_id(jacks[1]),
             NesExpansionDevice::Zapper => NES_ZAPPER,
             NesExpansionDevice::Hori4Players => NES_HORI_4P,
             NesExpansionDevice::Vaus => NES_VAUS,
@@ -804,6 +819,45 @@ impl NesDesktop {
                 NES_SNES_MOUSE
             }
         };
+    }
+}
+
+/// Whether a port of this console takes the device. The second port of a
+/// Famicom is its expansion port and, on an AV Famicom, also a jack.
+fn port_takes(profile: NesConsoleProfile, port: usize, device: u32) -> bool {
+    let famicom = profile.has_famicom_expansion();
+    let expansion = famicom && port == 1;
+    let jack = profile != NesConsoleProfile::FamicomRf;
+    match device {
+        NES_JOYPAD => true,
+        NES_FOUR_SCORE => jack,
+        NES_HORI_4P | NES_FAMILY_TRAINER_B | NES_FAMILY_TRAINER_A => expansion,
+        NES_ZAPPER | NES_VAUS => expansion || !famicom,
+        NES_POWER_PAD_B | NES_POWER_PAD_A => !famicom,
+        NES_SNES_MOUSE => expansion || jack,
+        _ => false,
+    }
+}
+
+/// The devices that two choices leave plugged in, as if the second one was made
+/// after the first. A port keeps its pad when it does not take the device.
+///
+/// A Four Score is in both jacks: it takes the place of what was in the first
+/// one, and another device in a jack takes it out of both. The result gives
+/// itself again.
+fn plugged_in(profile: NesConsoleProfile, chosen: [u32; 2]) -> [u32; 2] {
+    let [first, second] = [0, 1].map(|port| {
+        if port_takes(profile, port, chosen[port]) {
+            chosen[port]
+        } else {
+            NES_JOYPAD
+        }
+    });
+    let second_in_jack = !profile.has_famicom_expansion() || second == NES_SNES_MOUSE;
+    match (first, second) {
+        (_, NES_FOUR_SCORE) | (NES_FOUR_SCORE, NES_JOYPAD) => [NES_FOUR_SCORE; 2],
+        (NES_FOUR_SCORE, _) if second_in_jack => [NES_JOYPAD, second],
+        _ => [first, second],
     }
 }
 
@@ -1042,6 +1096,7 @@ impl NesSession {
         session.desktop.reboot = Some(RebootSource {
             rom_bytes,
             explicit_fields,
+            loaded_fields: explicit_fields,
             patch_digests: media.patch_digests.to_vec(),
             tape: media.tape.cloned(),
             family_basic: config.family_basic,
@@ -1076,6 +1131,7 @@ impl NesSession {
             desktop.info.content_types = vec!["fds".into(), "qd".into()];
         }
         saves.reset_field(system.nes_battery_ram());
+        desktop.power_on_save = super::replay::power_on_save(&system);
         let mut session = Self {
             states: Box::new(super::state::States::new(&system)),
             saves,
@@ -1087,7 +1143,6 @@ impl NesSession {
             rewind: None,
             prediction: None,
             run_ahead: None,
-            movie: None,
             cheats: top_cheats::Patches::new(),
             rom_sha1: None,
             gate: crate::IntegrityGate::default(),
@@ -1099,11 +1154,7 @@ impl NesSession {
             desktop,
         };
         session.sync_extra_sprites();
-        for (port, device) in initial_ports.into_iter().enumerate() {
-            if device != NES_JOYPAD {
-                let _ = session.set_port_device(port, device, None);
-            }
-        }
+        session.plug_in(initial_ports);
         session
     }
 
@@ -1112,7 +1163,7 @@ impl NesSession {
     /// # Errors
     /// Refuses non-stock expansion audio mods, non-stock NROM PRG-RAM overrides,
     /// conflicting board overrides, machine-altering options, and timeline
-    /// modifications (`run_ahead`, `rewind`, `movie`) or active guest-fault detectors.
+    /// modifications (`run_ahead`, a debugger) or active guest-fault detectors.
     pub fn check_integrity_eligibility(&self) -> Result<(), DebugError> {
         if !self.cheats.is_empty() {
             return Err(DebugError::IntegrityOption("NES cheats are enabled."));
@@ -1135,7 +1186,7 @@ impl NesSession {
                 "NES guest-fault detectors are enabled.",
             ));
         }
-        if self.run_ahead.is_some() || self.movie.is_some() || self.debugger.is_some() {
+        if self.run_ahead.is_some() || self.debugger.is_some() {
             return Err(DebugError::IntegrityOption(
                 "NES timeline modifications are enabled.",
             ));
@@ -1211,6 +1262,20 @@ impl NesSession {
         Ok(())
     }
 
+    /// Show the picture as `options` say, apart from the crop: a light gun
+    /// points inside that one, so it belongs to the machine of a movie.
+    pub fn set_picture(&mut self, options: &NesBootOptions) {
+        self.desktop.palette_mode = options.palette_mode;
+        self.desktop
+            .custom_palette
+            .clone_from(&options.custom_palette);
+        self.desktop.presentation.filter = options.filter;
+        self.desktop.presentation.aspect = options.aspect;
+        self.desktop.stereo = options.stereo;
+        self.desktop.sync_palette(self.system.nes_config());
+        self.re_present_retained();
+    }
+
     /// Attach or detach desktop performance profiling hooks.
     pub fn set_profiling(&mut self, hooks: Option<Callbacks>) {
         self.desktop.profiling = hooks;
@@ -1225,15 +1290,27 @@ impl NesSession {
     /// Map the presented (overscan-cropped) picture to the active raster grid
     /// for mouse-driven Zapper aiming; `CoreSession::push_event` adds the crop
     /// origin to recover canonical `256×240` PPU aperture coordinates.
+    ///
+    /// The beam counts pixels of the crop and not of the drawn picture, which
+    /// is twice as wide with two eyes side by side: an aim in a movie means the
+    /// same with and without them. The first eye takes the aim.
     #[must_use]
     pub fn gun_geometry(&self) -> Option<top_host_api::GunGeometry> {
         let frame = self.retained_picture()?;
+        let (width, height) = self.desktop.crop_size();
+        let two_eyes =
+            self.desktop.stereo == Nes3dView::SideBySide && frame.width == width.saturating_mul(2);
         Some(top_host_api::GunGeometry {
             source: [frame.width, frame.height],
-            active: [0, 0, frame.width, frame.height],
+            active: [
+                0,
+                0,
+                if two_eyes { width } else { frame.width },
+                frame.height,
+            ],
             beam: [
-                u16::try_from(frame.width).unwrap_or(u16::MAX),
-                u16::try_from(frame.height).unwrap_or(u16::MAX),
+                u16::try_from(width).unwrap_or(u16::MAX),
+                u16::try_from(height).unwrap_or(u16::MAX),
             ],
         })
     }
@@ -1247,7 +1324,33 @@ impl NesSession {
         }
     }
 
+    /// Plug the chosen devices into a console that has not run. Each change
+    /// waits in the state of the machine, so there is one for each device: the
+    /// ports that the console then reports queue the same changes again.
+    fn plug_in(&mut self, chosen: [u32; 2]) {
+        let devices = plugged_in(self.system.nes_config().profile, chosen);
+        for (port, device) in devices.into_iter().enumerate() {
+            let second_half = port == 1 && device == NES_FOUR_SCORE;
+            if device != NES_JOYPAD && !second_half {
+                let _ = self.set_port_device(port, device, None);
+            }
+        }
+    }
+
+    /// The devices that later input is for are read back from the machine, so
+    /// a session that starts from its state has the same ones.
     fn set_port_device(
+        &mut self,
+        port: usize,
+        device: u32,
+        at: Option<Time>,
+    ) -> Result<(), ControlError> {
+        let attached = self.attach_device(port, device, at);
+        self.desktop.sync_ports(&self.system);
+        attached
+    }
+
+    fn attach_device(
         &mut self,
         port: usize,
         device: u32,
@@ -1256,19 +1359,33 @@ impl NesSession {
         if self.gate.active_claim() == Some(IntegrityClaim::Verify) {
             return Err(ControlError::Refused);
         }
-        if port > 1 {
+        let profile = self.system.nes_config().profile;
+        // The most changes that one device needs. Either all of them wait in
+        // the state or none does.
+        if port > 1 || !port_takes(profile, port, device) || self.system.nes_event_room() < 3 {
             return Err(ControlError::Unsupported);
         }
-        let profile = self.system.nes_config().profile;
         let is_famicom = profile.has_famicom_expansion();
-        let was_four_score = self.desktop.active_ports[port] == NES_FOUR_SCORE;
+        // It is in both jacks, and the second port may report another device.
+        let was_four_score = self.desktop.active_ports[0] == NES_FOUR_SCORE;
         let target = at.unwrap_or_else(|| self.next_topology_cut());
+        // The second port of a Famicom reports what is in the expansion port,
+        // so a device for the jack takes that out.
+        let expansion = match device {
+            NES_JOYPAD | NES_FOUR_SCORE => false,
+            NES_SNES_MOUSE => profile == NesConsoleProfile::FamicomRf,
+            _ => true,
+        };
+        if is_famicom && port == 1 && !expansion {
+            self.push_port_event(
+                Some(target),
+                NesHostEvent::AttachExpansion(NesExpansionDevice::Unplugged),
+            )
+            .map_err(map_port_event_error)?;
+        }
         match device {
             NES_JOYPAD => self.attach_joypad_port(port, profile, was_four_score, target)?,
             NES_FOUR_SCORE => {
-                if profile == NesConsoleProfile::FamicomRf {
-                    return Err(ControlError::Unsupported);
-                }
                 self.push_port_event(
                     Some(target),
                     NesHostEvent::AttachPort {
@@ -1277,13 +1394,8 @@ impl NesSession {
                     },
                 )
                 .map_err(map_port_event_error)?;
-                self.desktop.active_ports = [NES_FOUR_SCORE, NES_FOUR_SCORE];
-                return Ok(());
             }
             NES_HORI_4P | NES_FAMILY_TRAINER_B | NES_FAMILY_TRAINER_A => {
-                if !is_famicom || port == 0 {
-                    return Err(ControlError::Unsupported);
-                }
                 let exp = match device {
                     NES_HORI_4P => NesExpansionDevice::Hori4Players,
                     NES_FAMILY_TRAINER_B => NesExpansionDevice::FamilyTrainerSideB,
@@ -1293,9 +1405,6 @@ impl NesSession {
                     .map_err(map_port_event_error)?;
             }
             NES_ZAPPER | NES_VAUS if is_famicom => {
-                if port == 0 {
-                    return Err(ControlError::Unsupported);
-                }
                 let exp = if device == NES_ZAPPER {
                     NesExpansionDevice::Zapper
                 } else {
@@ -1305,9 +1414,6 @@ impl NesSession {
                     .map_err(map_port_event_error)?;
             }
             NES_ZAPPER | NES_VAUS | NES_POWER_PAD_B | NES_POWER_PAD_A => {
-                if is_famicom {
-                    return Err(ControlError::Unsupported);
-                }
                 let jack = match device {
                     NES_ZAPPER => NesPortDevice::Zapper,
                     NES_VAUS => NesPortDevice::Vaus,
@@ -1317,9 +1423,6 @@ impl NesSession {
                 self.attach_jack_replacing_four_score(port, jack, was_four_score, target)?;
             }
             NES_SNES_MOUSE if profile == NesConsoleProfile::FamicomRf => {
-                if port == 0 {
-                    return Err(ControlError::Unsupported);
-                }
                 self.push_port_event(
                     Some(target),
                     NesHostEvent::AttachExpansion(NesExpansionDevice::SnesMousePort2),
@@ -1336,7 +1439,6 @@ impl NesSession {
             }
             _ => return Err(ControlError::Unsupported),
         }
-        self.desktop.active_ports[port] = device;
         Ok(())
     }
 
@@ -1347,13 +1449,6 @@ impl NesSession {
         was_four_score: bool,
         target: Time,
     ) -> Result<(), ControlError> {
-        if profile.has_famicom_expansion() && port == 1 {
-            self.push_port_event(
-                Some(target),
-                NesHostEvent::AttachExpansion(NesExpansionDevice::Unplugged),
-            )
-            .map_err(map_port_event_error)?;
-        }
         if profile != NesConsoleProfile::FamicomRf {
             self.attach_jack_replacing_four_score(
                 port,
@@ -1391,7 +1486,6 @@ impl NesSession {
                 },
             )
             .map_err(map_port_event_error)?;
-            self.desktop.active_ports[1 - port] = NES_JOYPAD;
         }
         Ok(())
     }
@@ -1617,6 +1711,7 @@ impl NesSession {
                 Ok(())
             }
             NES_REGION_KEY | NES_CONSOLE_KEY => {
+                let before = (self.desktop.region_choice, self.desktop.console_choice);
                 if key == NES_REGION_KEY {
                     let region = NesRegionChoice::parse(value).ok_or(EventError::Unsupported)?;
                     self.gate.check()?;
@@ -1642,7 +1737,10 @@ impl NesSession {
                 if was_stock {
                     next.expansion_routing = profile.default_expansion_routing();
                 }
-                self.reboot_with_config(next)
+                self.reboot_with_config(next).inspect_err(|_| {
+                    // The console that runs is still the one of before.
+                    (self.desktop.region_choice, self.desktop.console_choice) = before;
+                })
             }
             NES_POWER_ON_RAM_KEY => {
                 let ram = NesPowerOnRamChoice::parse(value).ok_or(EventError::Unsupported)?;
@@ -1714,10 +1812,12 @@ impl NesSession {
         .map_err(|_| EventError::Unsupported)?;
 
         self.system = system;
-        if let Some(tape) = recorded_tape
-            && let Some(source) = &mut self.desktop.reboot
-        {
-            source.tape = Some(tape);
+        self.desktop.power_on_save = super::replay::power_on_save(&self.system);
+        if let Some(source) = &mut self.desktop.reboot {
+            source.loaded_fields = fields;
+            if let Some(tape) = recorded_tape {
+                source.tape = Some(tape);
+            }
         }
         if let Some(probe) = self.faults.as_deref_mut() {
             *probe = NesFaultProbe::new(&self.system);
@@ -1736,7 +1836,6 @@ impl NesSession {
         if let Some(history) = &mut self.rewind {
             history.restart(&self.system);
         }
-        self.movie = None;
         self.observed_field = false;
         self.opening = self.system.cut();
         self.confirmed_tape_cut = None;
@@ -1746,11 +1845,7 @@ impl NesSession {
         self.desktop.sync_wram_mirror(&self.system);
         let desired_ports = self.desktop.active_ports;
         self.desktop.sync_ports(&self.system);
-        for (port, device) in desired_ports.into_iter().enumerate() {
-            if device != NES_JOYPAD {
-                let _ = self.set_port_device(port, device, None);
-            }
-        }
+        self.plug_in(desired_ports);
         Ok(())
     }
     fn push_desktop_pad(
@@ -1761,8 +1856,12 @@ impl NesSession {
     ) -> Result<(), EventError> {
         // Famicom RF controller 2 microphone mapped to X (bit 9) on port 1.
         if port == 1 && self.system.nes_config().profile.has_pad2_mic() {
+            // The microphone and the pad are one input: both go in or none.
+            if self.system.nes_event_room() < 2 {
+                return Err(EventError::Full);
+            }
             let mic = (buttons & (1 << 9)) != 0;
-            let _ = self.push_port_event(at, NesHostEvent::Microphone(mic));
+            self.push_port_event(at, NesHostEvent::Microphone(mic))?;
         }
         let port_idx = usize::try_from(port).map_err(|_| EventError::Unsupported)?;
         let port_u8 = u8::try_from(port).map_err(|_| EventError::Unsupported)?;
@@ -1816,7 +1915,7 @@ impl NesSession {
         let port_idx = usize::try_from(port).map_err(|_| EventError::Unsupported)?;
         let port_u8 = u8::try_from(port).map_err(|_| EventError::Unsupported)?;
         if self.desktop.active_ports[port_idx] == NES_VAUS {
-            let position = vaus_position_from_gun(input.x, self.desktop.width);
+            let position = vaus_position_from_gun(input.x, self.desktop.crop_size().0);
             return self.push_port_event(
                 at,
                 NesHostEvent::Vaus {

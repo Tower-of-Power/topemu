@@ -443,6 +443,28 @@ impl JoyPortsState {
         self.attach_port_at(port, device, oe_active, profile, 0, 0);
     }
 
+    /// The devices of both jacks after `device` goes into jack `port`: a Four
+    /// Score takes both, and taking its place leaves the other one empty.
+    #[must_use]
+    pub fn jacks_after(
+        jacks: [NesPortDevice; 2],
+        port: usize,
+        device: NesPortDevice,
+    ) -> [NesPortDevice; 2] {
+        if port >= 2 || jacks[port] == device {
+            return jacks;
+        }
+        if device == NesPortDevice::FourScore {
+            return [device; 2];
+        }
+        let mut after = jacks;
+        if jacks[port] == NesPortDevice::FourScore {
+            after = [NesPortDevice::Unplugged; 2];
+        }
+        after[port] = device;
+        after
+    }
+
     /// Hot-plug a device on jack `port` (`0` = J1, `1` = J2), applying Four Score atomically
     /// across `J1+J2` and preserving any in-progress low `/OE` sample (`S-NES-IO` note 10).
     pub fn attach_port_at(
@@ -457,12 +479,13 @@ impl JoyPortsState {
         if port >= 2 || self.port_devices[port] == device {
             return;
         }
+        let after = Self::jacks_after(self.port_devices, port, device);
         if device == NesPortDevice::FourScore {
             self.hold_oe_if_low(0, oe_active, profile, at, frame_ordinal);
             self.hold_oe_if_low(1, oe_active, profile, at, frame_ordinal);
             self.clear_port_slot(0, self.port_devices[0], NesPortDevice::FourScore);
             self.clear_port_slot(1, self.port_devices[1], NesPortDevice::FourScore);
-            self.port_devices = [NesPortDevice::FourScore, NesPortDevice::FourScore];
+            self.port_devices = after;
             self.four_score = FourScoreState::cold_at(at);
             return;
         }
@@ -473,14 +496,13 @@ impl JoyPortsState {
             self.four_score = FourScoreState::cold();
             self.clear_port_slot(port, NesPortDevice::FourScore, device);
             self.clear_port_slot(other, NesPortDevice::FourScore, NesPortDevice::Unplugged);
-            self.port_devices[port] = device;
-            self.port_devices[other] = NesPortDevice::Unplugged;
+            self.port_devices = after;
             return;
         }
         self.hold_oe_if_low(port, oe_active, profile, at, frame_ordinal);
         let prev = self.port_devices[port];
         self.clear_port_slot(port, prev, device);
-        self.port_devices[port] = device;
+        self.port_devices = after;
     }
 
     /// Hot-plug a peripheral on the Famicom DA-15 expansion port at tick `0`, frame `0`.

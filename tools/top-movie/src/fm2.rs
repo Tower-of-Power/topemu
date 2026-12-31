@@ -1,20 +1,19 @@
 // SPDX-License-Identifier: MPL-2.0
-//! Public FM2 v3 text movie parser and importer into timestamped [`NesMovie`] streams
-//! (ADR-0029 §7.3).
+//! Public FM2 v3 text movies, and their conversion to a movie that is not bound
+//! to a machine (ADR-0042 §2.14).
 //!
 //! # Overview
 //!
-//! Parses the public FM2 version 3 text format (`<key> <value>` header lines followed
-//! by pipe-delimited `|cmd|p0|p1|p2|` frame rows) and converts it into a portable
-//! cold-boot [`NesMovie`] on `DomainId::Nes`.
+//! Reads the public FM2 version 3 text format (`<key> <value>` header lines followed
+//! by pipe-delimited `|cmd|p0|p1|p2|` frame rows). [`import`] makes a movie of the
+//! common container out of it: it starts at power-on, holds the input and has no
+//! manifest and no anchors, so it is not a verified run of the original author.
 //!
 //! # Conversion contract and quirks
 //!
-//! 1. **Timestamped host events, never `$4016` clocking (ADR-0029 §7.3):** Frame `k`
-//!    maps deterministically to `Time::nes(k * tb.full_frame_ticks())` on the target
-//!    console profile's `DomainId::Nes` timebase (`714,736` half-master ticks on NTSC,
-//!    `1,063,920` on PAL). Lag-frame polling differences from FCEUX are intentionally
-//!    not modeled by clocking frames on guest `$4016` strobes.
+//! 1. **One row is one turn.** Row `k` is admitted before field `k` runs, so the
+//!    converter needs no timing of a console. How rows line up with the fields of
+//!    the recording emulator is `U-3796`, and its lag frames are not modelled.
 //! 2. **Accepted syntax:** Both LF (`\n`) and CRLF (`\r\n`) line endings are accepted,
 //!    and an optional leading UTF-8 BOM is stripped. Blank lines (empty or whitespace
 //!    only) and column-0 `#`-prefixed comment lines are ignored; trailing whitespace
@@ -22,48 +21,41 @@
 //!    Non-input lines appearing after the first `|` input row are rejected.
 //! 3. **Controller bit order (`RLDUTSBA`):** Standard gamepad columns must be 8
 //!    characters wide in FM2 order `R, L, D, U, T (Start), S (Select), B, A`, mapped
-//!    onto [`JoyButton`] serial bits (`0x80` down to `0x01`). Any character other than
-//!    `'.'` or `' '` sets that button. Disconnected ports (`port0 0` or `port1 0`) must
-//!    have empty pad columns and emit `NesHostEvent::Attach { port, connected: false }`
-//!    at tick 0 on detachable profiles; detaching hardwired pads on `FamicomRf` is
-//!    refused.
-//! 4. **Command bits:** Bit 0 (`0x01`) emits `NesHostEvent::Reset` (soft reset). All
-//!    other command bits — hard reset (`0x02`), FDS disk insert/select (`0x04`/`0x08`),
-//!    Vs. System insert coin (`0x10`), and any unrecognized upper bits (`0x20..=0x80`) —
-//!    are refused with typed [`Fm2Unsupported`] errors.
+//!    onto the serial bits of the controller (`0x80` down to `0x01`). Any character
+//!    other than `'.'` or `' '` sets that button. Disconnected ports (`port0 0` or
+//!    `port1 0`) must have empty pad columns.
+//! 4. **Command bits:** Bit 0 (`0x01`) is a soft reset, admitted before the pads of
+//!    its row. All other command bits — hard reset (`0x02`), FDS disk insert/select
+//!    (`0x04`/`0x08`), Vs. System insert coin (`0x10`), and any unrecognized upper
+//!    bits (`0x20..=0x80`) — are refused with typed [`Fm2Unsupported`] errors.
 //! 5. **`microphone 1` header metadata:** Public FM2 v3 records `microphone 1` in the
 //!    header without a dedicated per-frame microphone column or documented `cmd` bit
-//!    in standard `|cmd|p0|p1|p2|` rows. Import accepts `microphone 1` only as header
-//!    metadata on profiles where `NesConsoleProfile::has_pad2_mic()` is true
-//!    (`FamicomRf`), leaves the microphone at its cold-boot inactive level, and refuses
-//!    `microphone 1` on profiles without a controller-2 microphone.
-//! 6. **Deduplicated pad transitions:** Connected ports always emit their frame-0
-//!    `NesHostEvent::Pad` state at tick 0, and subsequent frames emit a `Pad` event
-//!    only when a port's button mask changes.
+//!    in standard `|cmd|p0|p1|p2|` rows. The microphone stays quiet, and the flag is
+//!    kept as a text about the movie.
+//! 6. **Deduplicated pad transitions:** Both ports have a record in turn 0, and later
+//!    turns have one only when the buttons of a port change.
+//! 7. **What the movie cannot say:** no host event unplugs the pad of a port, so
+//!    [`import`] refuses `port0 0` and `port1 0`. The timing (`palFlag`) is a text
+//!    about the movie: only the live console that the movie is bound to has one.
 //!
 //! # References
 //!
-//! 1. `docs/adr/0029-nes-family.md:355–357`, ADR-0029 §7.3 timestamped movie policy.
-//! 2. `crates/top-core/src/nes/joy.rs:10–21`, `JoyButton` bit assignments.
-//! 3. `crates/top-core/src/nes/profile.rs:11–110`, `NesConsoleProfile` timing and I/O
-//!    capabilities (`has_pad2_mic`, `FamicomRf` hardwired pads, `timebase`).
-//! 4. `crates/top-session/src/nes/movie.rs:12–71`, `NesMovie` and `NesMovieEntry`.
-//! 5. Public FM2 v3 text movie format specification (`TASVideos` / FCEUX FM2 docs).
+//! 1. `docs/adr/0042-movie-container.md` §2.14, converters and what they cannot know.
+//! 2. `docs/unknowns/U-3796-community-movie-frame-alignment.md`.
+//! 3. `crates/top-session/src/nes/host.rs`, `pad_bits`: host buttons to serial bits.
+//! 4. Public FM2 v3 text movie format specification (`TASVideos` / FCEUX FM2 docs).
 
-use alloc::{string::String, vec::Vec};
-use core::fmt;
-use top_core::nes::prelude::*;
-use top_core::nes::{JoyButton, NesConsoleProfile, NesHostEvent};
-use top_host_api::{DomainId, StateContext, StateError, Time};
+use std::fmt;
 
-use super::{NesMovie, NesMovieEntry, NesSession};
+use top_host_api::{HostEvent, HostEventKind, ResetKind, Time};
+use top_workbench::{
+    ANCHOR_INTERVAL, BenchMovie, InputRouter, Manifest, MovieDefect, MovieStart, Recorder, Route,
+    SeatIndex,
+};
 
 const FLAG_PAL: u8 = 1 << 0;
-const FLAG_FOURSCORE: u8 = 1 << 1;
-const FLAG_MICROPHONE: u8 = 1 << 2;
-const FLAG_FDS: u8 = 1 << 3;
-const FLAG_NEW_PPU: u8 = 1 << 4;
-const FLAG_BINARY: u8 = 1 << 5;
+const FLAG_MICROPHONE: u8 = 1 << 1;
+const FLAG_NEW_PPU: u8 = 1 << 2;
 
 const CMD_SOFT_RESET: u8 = 0x01;
 const CMD_HARD_RESET: u8 = 0x02;
@@ -71,27 +63,21 @@ const CMD_FDS_INSERT: u8 = 0x04;
 const CMD_FDS_SELECT: u8 = 0x08;
 const CMD_VS_INSERT_COIN: u8 = 0x10;
 
-/// FM2 v3 standard gamepad column order (`RLDUTSBA`) mapped to [`JoyButton`].
-const FM2_BUTTON_ORDER: [JoyButton; 8] = [
-    JoyButton::Right,
-    JoyButton::Left,
-    JoyButton::Down,
-    JoyButton::Up,
-    JoyButton::Start,
-    JoyButton::Select,
-    JoyButton::B,
-    JoyButton::A,
-];
+/// The serial bits of the columns `RLDUTSBA`, in that order.
+const FM2_BUTTON_ORDER: [u8; 8] = [0x80, 0x40, 0x20, 0x10, 0x08, 0x04, 0x02, 0x01];
+
+/// The host button of each serial bit, from bit 0 (A) up. The NES session
+/// reads a pad event the other way round.
+const HOST_BUTTONS: [u8; 8] = [8, 0, 2, 3, 4, 5, 6, 7];
+
+/// A movie of this format is of one console.
+const SEAT: SeatIndex = SeatIndex(0);
 
 /// Parsed FM2 v3 header metadata.
 ///
-/// Fields and flag getters for features refused by [`parse_fm2`] (`port2`,
-/// `savestate`, [`Self::fourscore`], [`Self::fds`], and [`Self::binary`]) are
-/// retained as format-faithful header metadata and always remain at their
-/// default values (`0`, `None`, `false`) on validated headers.
+/// What [`parse_fm2`] refuses has no field here.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Fm2Header {
-    pub version: u32,
     pub emu_version: Option<String>,
     pub rerecord_count: Option<u64>,
     pub rom_filename: Option<String>,
@@ -99,10 +85,6 @@ pub struct Fm2Header {
     pub guid: Option<String>,
     pub port0: u8,
     pub port1: u8,
-    /// Expansion port device id; format-faithful metadata, always `0` after [`parse_fm2`] validation.
-    pub port2: u8,
-    /// Savestate header payload; format-faithful metadata, always `None` after [`parse_fm2`] validation.
-    pub savestate: Option<String>,
     pub subtitles: Vec<(u64, String)>,
     pub comments: Vec<String>,
     flags: u8,
@@ -115,37 +97,16 @@ impl Fm2Header {
         (self.flags & FLAG_PAL) != 0
     }
 
-    /// Whether `fourscore 1` was declared in the header (format-faithful metadata;
-    /// always `false` after [`parse_fm2`] validation).
-    #[must_use]
-    pub const fn fourscore(&self) -> bool {
-        (self.flags & FLAG_FOURSCORE) != 0
-    }
-
     /// Whether `microphone 1` was declared in the header.
     #[must_use]
     pub const fn microphone(&self) -> bool {
         (self.flags & FLAG_MICROPHONE) != 0
     }
 
-    /// Whether `FDS 1` was declared in the header (format-faithful metadata;
-    /// always `false` after [`parse_fm2`] validation).
-    #[must_use]
-    pub const fn fds(&self) -> bool {
-        (self.flags & FLAG_FDS) != 0
-    }
-
     /// Whether `NewPPU 1` was declared in the header.
     #[must_use]
     pub const fn new_ppu(&self) -> bool {
         (self.flags & FLAG_NEW_PPU) != 0
-    }
-
-    /// Whether `binary 1` was declared in the header (format-faithful metadata;
-    /// always `false` after [`parse_fm2`] validation).
-    #[must_use]
-    pub const fn binary(&self) -> bool {
-        (self.flags & FLAG_BINARY) != 0
     }
 }
 
@@ -154,13 +115,13 @@ impl Fm2Header {
 pub struct Fm2Frame {
     /// Whether the soft-reset command bit (`0x01`) is asserted on this row.
     pub soft_reset: bool,
-    /// Port 0 button mask in [`JoyButton`] serial order (`0` when `port0 == 0`).
+    /// Port 0 button mask in serial order, A in bit 0 (`0` when `port0 == 0`).
     pub port0: u8,
-    /// Port 1 button mask in [`JoyButton`] serial order (`0` when `port1 == 0`).
+    /// Port 1 button mask in serial order, A in bit 0 (`0` when `port1 == 0`).
     pub port1: u8,
 }
 
-/// Parsed FM2 v3 movie ready for inspection or import into a [`NesSession`].
+/// Parsed FM2 v3 movie ready for inspection or [`import`].
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Fm2Movie {
     pub header: Fm2Header,
@@ -182,17 +143,8 @@ pub enum Fm2Unsupported {
     PortDevice { port: u8, device: u8 },
     /// Non-zero Famicom expansion port (`port2 != 0`).
     ExpansionPort(u8),
-    /// FM2 `palFlag` conflicts with the target console profile's timing.
-    TimingMismatch {
-        pal_flag: bool,
-        profile: NesConsoleProfile,
-    },
-    /// Dendy timing has no FM2 v3 header flag and cannot be matched unambiguously.
-    DendyProfile,
-    /// `microphone 1` requested on a console profile without a controller-2 microphone.
-    Microphone(NesConsoleProfile),
-    /// Detaching a hardwired controller (`port0 0` or `port1 0`) on `FamicomRf`.
-    DetachedHardwiredPad { port: u8 },
+    /// A port without a pad (`port0 0` or `port1 0`). No host event unplugs it.
+    DetachedPad { port: u8 },
     /// Hard reset / power-cycle command bit (`0x02`) on an input row.
     HardReset { line: usize },
     /// FDS disk command bit (`0x04` insert or `0x08` select) on an input row.
@@ -216,26 +168,10 @@ impl fmt::Display for Fm2Unsupported {
             Self::ExpansionPort(device) => {
                 write!(f, "unsupported FM2 expansion port2 device id {device}")
             }
-            Self::TimingMismatch { pal_flag, profile } => {
-                let flag = u8::from(pal_flag);
+            Self::DetachedPad { port } => {
                 write!(
                     f,
-                    "FM2 palFlag {flag} does not match console profile {profile:?}"
-                )
-            }
-            Self::DendyProfile => {
-                f.write_str("FM2 has no Dendy timing flag and cannot target Dendy profile")
-            }
-            Self::Microphone(profile) => {
-                write!(
-                    f,
-                    "FM2 microphone 1 is unsupported on console profile {profile:?}"
-                )
-            }
-            Self::DetachedHardwiredPad { port } => {
-                write!(
-                    f,
-                    "cannot detach hardwired FamicomRf pad on port{port} (port{port} 0)"
+                    "a movie cannot hold port{port} without a pad (port{port} 0)"
                 )
             }
             Self::HardReset { line } => {
@@ -263,7 +199,7 @@ impl fmt::Display for Fm2Unsupported {
     }
 }
 
-impl core::error::Error for Fm2Unsupported {}
+impl std::error::Error for Fm2Unsupported {}
 
 /// Error returned while parsing or importing an FM2 v3 movie.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -282,16 +218,10 @@ pub enum Fm2Error {
     MalformedInput { line: usize, detail: &'static str },
     /// Controller column did not match the declared port device length or emptiness.
     InvalidPadField { line: usize, port: u8 },
-    /// Frame timestamp overflowed the live `DomainId::Nes` tick range.
-    TimestampOverflow { frame: usize },
-    /// Movie uses a feature that cannot be reproduced on `TopEmu` or the target profile.
+    /// Movie uses a feature that cannot be reproduced on `TopEmu`.
     Unsupported(Fm2Unsupported),
-    /// Import requires a cold-boot `DomainId::Nes` session at tick 0.
-    NotColdBoot(Time),
-    /// Active integrity claim refused movie import.
-    IntegrityRefused,
-    /// Capturing the cold-boot `File` checkpoint failed.
-    State(StateError),
+    /// The movie does not fit the container.
+    Defect(MovieDefect),
 }
 
 impl fmt::Display for Fm2Error {
@@ -316,21 +246,14 @@ impl fmt::Display for Fm2Error {
             Self::InvalidPadField { line, port } => {
                 write!(f, "FM2 line {line}: invalid pad column for port{port}")
             }
-            Self::TimestampOverflow { frame } => {
-                write!(f, "FM2 frame {frame}: timestamp overflowed DomainId::Nes")
-            }
             Self::Unsupported(reason) => fmt::Display::fmt(&reason, f),
-            Self::NotColdBoot(cut) => {
-                write!(f, "FM2 import requires cold boot at Nes(0), found {cut:?}")
-            }
-            Self::IntegrityRefused => f.write_str("FM2 import refused under active integrity gate"),
-            Self::State(err) => write!(f, "FM2 checkpoint capture failed: {err:?}"),
+            Self::Defect(defect) => write!(f, "the movie does not fit the container: {defect:?}"),
         }
     }
 }
 
-impl core::error::Error for Fm2Error {
-    fn source(&self) -> Option<&(dyn core::error::Error + 'static)> {
+impl std::error::Error for Fm2Error {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         if let Self::Unsupported(reason) = self {
             Some(reason)
         } else {
@@ -542,7 +465,6 @@ impl HeaderBuilder {
         }
 
         Ok(Fm2Header {
-            version,
             emu_version: self.emu_version,
             rerecord_count: self.rerecord_count,
             rom_filename: self.rom_filename,
@@ -550,8 +472,6 @@ impl HeaderBuilder {
             guid: self.guid,
             port0: pad_zero_dev,
             port1: pad_one_dev,
-            port2: expansion_dev,
-            savestate: self.savestate,
             subtitles: self.subtitles,
             comments: self.comments,
             flags,
@@ -692,7 +612,7 @@ fn parse_pad_field(line: usize, port: u8, device: u8, field: &str) -> Result<u8,
             return Err(Fm2Error::InvalidPadField { line, port });
         };
         if ch != '.' && ch != ' ' {
-            buttons |= button as u8;
+            buttons |= button;
         }
         count += 1;
     }
@@ -700,117 +620,6 @@ fn parse_pad_field(line: usize, port: u8, device: u8, field: &str) -> Result<u8,
         return Err(Fm2Error::InvalidPadField { line, port });
     }
     Ok(buttons)
-}
-
-fn validate_profile(header: &Fm2Header, profile: NesConsoleProfile) -> Result<(), Fm2Error> {
-    match (profile, header.pal_flag()) {
-        (
-            NesConsoleProfile::Nes001
-            | NesConsoleProfile::Nes101
-            | NesConsoleProfile::FamicomRf
-            | NesConsoleProfile::AvFamicom,
-            false,
-        )
-        | (NesConsoleProfile::PalNes, true) => {}
-        (NesConsoleProfile::Dendy, _) => {
-            return Err(Fm2Error::Unsupported(Fm2Unsupported::DendyProfile));
-        }
-        (_, pal_flag) => {
-            return Err(Fm2Error::Unsupported(Fm2Unsupported::TimingMismatch {
-                pal_flag,
-                profile,
-            }));
-        }
-    }
-    if header.microphone() && !profile.has_pad2_mic() {
-        return Err(Fm2Error::Unsupported(Fm2Unsupported::Microphone(profile)));
-    }
-    if profile == NesConsoleProfile::FamicomRf {
-        if header.port0 == 0 {
-            return Err(Fm2Error::Unsupported(
-                Fm2Unsupported::DetachedHardwiredPad { port: 0 },
-            ));
-        }
-        if header.port1 == 0 {
-            return Err(Fm2Error::Unsupported(
-                Fm2Unsupported::DetachedHardwiredPad { port: 1 },
-            ));
-        }
-    }
-    Ok(())
-}
-
-fn build_movie_entries(
-    movie: &Fm2Movie,
-    profile: NesConsoleProfile,
-) -> Result<Vec<NesMovieEntry>, Fm2Error> {
-    let tb = profile.timebase();
-    let frame_ticks = tb.full_frame_ticks();
-    let mut entries = Vec::new();
-
-    if movie.header.port0 == 0 {
-        entries.push(NesMovieEntry {
-            accepted_at: Time::nes(0),
-            at: Time::nes(0),
-            event: NesHostEvent::Attach {
-                port: 0,
-                connected: false,
-            },
-        });
-    }
-    if movie.header.port1 == 0 {
-        entries.push(NesMovieEntry {
-            accepted_at: Time::nes(0),
-            at: Time::nes(0),
-            event: NesHostEvent::Attach {
-                port: 1,
-                connected: false,
-            },
-        });
-    }
-
-    let mut last_pads: [Option<u8>; 2] = [None, None];
-    for (index, frame) in movie.frames.iter().enumerate() {
-        let frame_index =
-            u64::try_from(index).map_err(|_| Fm2Error::TimestampOverflow { frame: index })?;
-        let edge = frame_index
-            .checked_mul(frame_ticks)
-            .filter(|&e| tb.is_live(Time::nes(e)))
-            .ok_or(Fm2Error::TimestampOverflow { frame: index })?;
-        let at = Time::nes(edge);
-
-        if frame.soft_reset {
-            entries.push(NesMovieEntry {
-                accepted_at: at,
-                at,
-                event: NesHostEvent::Reset,
-            });
-        }
-        if movie.header.port0 == 1 && last_pads[0] != Some(frame.port0) {
-            entries.push(NesMovieEntry {
-                accepted_at: at,
-                at,
-                event: NesHostEvent::Pad {
-                    port: 0,
-                    buttons: frame.port0,
-                },
-            });
-            last_pads[0] = Some(frame.port0);
-        }
-        if movie.header.port1 == 1 && last_pads[1] != Some(frame.port1) {
-            entries.push(NesMovieEntry {
-                accepted_at: at,
-                at,
-                event: NesHostEvent::Pad {
-                    port: 1,
-                    buttons: frame.port1,
-                },
-            });
-            last_pads[1] = Some(frame.port1);
-        }
-    }
-
-    Ok(entries)
 }
 
 /// Parse an FM2 v3 text movie and validate profile-independent headers and input rows.
@@ -834,7 +643,7 @@ pub fn parse_fm2(text: &str) -> Result<Fm2Movie, Fm2Error> {
         }
         if line.starts_with('|') {
             if header.is_none() {
-                header = Some(core::mem::take(&mut builder).finish()?);
+                header = Some(std::mem::take(&mut builder).finish()?);
             }
             if let Some(parsed_header) = header.as_ref() {
                 frames.push(parse_input_row(line_no, line, parsed_header)?);
@@ -853,46 +662,91 @@ pub fn parse_fm2(text: &str) -> Result<Fm2Movie, Fm2Error> {
     Ok(Fm2Movie { header, frames })
 }
 
-/// Parse and convert an FM2 v3 text movie into a portable cold-boot [`NesMovie`] for `session`.
+/// Convert a parsed movie. It is not bound to a machine, so it says nothing of
+/// the game, and a live console has to be bound to it before it can be checked.
 ///
-/// Captures a cold-boot `StateContext::File` checkpoint from `session` without activating
-/// recording on `session`, and maps frame `k` onto deterministic `DomainId::Nes` cut
-/// `Time::nes(k * tb.full_frame_ticks())`.
+/// The subtitles become texts about the movie, each with its row in front.
 ///
 /// # Errors
-/// Returns [`Fm2Error`] if an integrity claim is active, `session` is not at cold boot
-/// `Time::nes(0)`, parsing fails, the movie is incompatible with the session's
-/// [`NesConsoleProfile`], frame timestamps overflow, or checkpoint capture fails.
-pub fn import_fm2(text: &str, session: &mut NesSession) -> Result<NesMovie, Fm2Error> {
-    session
-        .gate
-        .check()
-        .map_err(|_| Fm2Error::IntegrityRefused)?;
-    let cut = session.cut();
-    if cut.domain != DomainId::Nes || cut.edge != 0 {
-        return Err(Fm2Error::NotColdBoot(cut));
+/// Refuses a port without a pad, and a movie that the container cannot hold.
+pub fn import(movie: &Fm2Movie) -> Result<BenchMovie, Fm2Error> {
+    for (port, device) in [(0, movie.header.port0), (1, movie.header.port1)] {
+        if device == 0 {
+            return Err(Fm2Error::Unsupported(Fm2Unsupported::DetachedPad { port }));
+        }
     }
-    let parsed = parse_fm2(text)?;
-    let profile = session.system().nes_config().profile;
-    validate_profile(&parsed.header, profile)?;
-    let entries = build_movie_entries(&parsed, profile)?;
-    let checkpoint = session
-        .save_bytes(StateContext::File)
-        .map_err(Fm2Error::State)?;
-    Ok(NesMovie::from_parts(
-        checkpoint,
-        session.peer_identity(),
-        session.system.nes_seed(),
-        entries,
-    ))
+    // The records have no time of their own, so this only says "at the start".
+    let cut = Time::nes(0);
+    let route = |port| Route::Seat { seat: SEAT, port };
+    let start = MovieStart::PowerOn {
+        router: InputRouter::new(vec![route(0), route(1)]),
+    };
+    let mut recorder =
+        Recorder::new(Manifest::Unbound, start, ANCHOR_INTERVAL).map_err(Fm2Error::Defect)?;
+    let mut held = [None; 2];
+    for frame in &movie.frames {
+        let mut input = |kind| recorder.input(SEAT, cut, HostEvent { at: None, kind });
+        if frame.soft_reset {
+            input(HostEventKind::Reset(ResetKind::Soft));
+        }
+        for ((port, held), pad) in (0..).zip(&mut held).zip([frame.port0, frame.port1]) {
+            if held.replace(pad) != Some(pad) {
+                let buttons = host_buttons(pad);
+                input(HostEventKind::Pad { port, buttons });
+            }
+        }
+        recorder.end_turn();
+    }
+    let mut converted = recorder.finish(None).map_err(Fm2Error::Defect)?;
+    if let (Some(counters), Some(count)) = (&mut converted.counters, movie.header.rerecord_count) {
+        counters.rerecords = count;
+    }
+    converted.metadata = about(&movie.header);
+    Ok(converted)
 }
 
-impl NesSession {
-    /// Import an FM2 v3 text movie anchored to this cold-boot session.
-    ///
-    /// # Errors
-    /// Returns [`Fm2Error`] under the same conditions as [`import_fm2`].
-    pub fn import_fm2(&mut self, text: &str) -> Result<NesMovie, Fm2Error> {
-        import_fm2(text, self)
-    }
+fn host_buttons(pad: u8) -> u16 {
+    let bits = (0u8..8).zip(HOST_BUTTONS);
+    bits.filter(|&(bit, _)| pad & (1u8 << bit) != 0)
+        .fold(0, |mask, (_, button)| mask | (1u16 << button))
 }
+
+/// What the header says of the movie, which no machine reads.
+fn about(header: &Fm2Header) -> Vec<(String, String)> {
+    let mut about = vec![("origin".to_owned(), "imported:fm2".to_owned())];
+    let mut add = |key: &str, value: String| about.push((key.to_owned(), value));
+    let (mut authors, mut others) = (Vec::new(), Vec::new());
+    for comment in &header.comments {
+        match comment.strip_prefix("author ") {
+            Some(author) => authors.push(author),
+            None => others.push(comment.as_str()),
+        }
+    }
+    if !authors.is_empty() {
+        add("author", authors.join("\n"));
+    }
+    if !others.is_empty() {
+        add("comment", others.join("\n"));
+    }
+    add("fm2.palFlag", u8::from(header.pal_flag()).to_string());
+    add("fm2.microphone", u8::from(header.microphone()).to_string());
+    add("fm2.NewPPU", u8::from(header.new_ppu()).to_string());
+    for (key, value) in [
+        ("fm2.romFilename", &header.rom_filename),
+        ("fm2.romChecksum", &header.rom_checksum),
+        ("fm2.emuVersion", &header.emu_version),
+        ("fm2.guid", &header.guid),
+    ] {
+        if let Some(value) = value {
+            add(key, value.clone());
+        }
+    }
+    for (row, text) in &header.subtitles {
+        add("fm2.subtitle", format!("{row} {text}"));
+    }
+    about
+}
+
+#[cfg(test)]
+#[path = "fm2_tests.rs"]
+mod tests;

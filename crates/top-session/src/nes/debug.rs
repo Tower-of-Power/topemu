@@ -192,11 +192,7 @@ impl Debugger {
 
 impl NesSession {
     fn debug_admit(&self) -> Result<(), DebugError> {
-        self.gate.check().map_err(|_| DebugError::Refused)?;
-        if self.movie.is_some() {
-            return Err(DebugError::Refused);
-        }
-        Ok(())
+        self.gate.check().map_err(|_| DebugError::Refused)
     }
 
     fn attach_debug(&mut self) -> Result<&mut Debugger, DebugError> {
@@ -945,7 +941,7 @@ impl NesSession {
     /// grayscale masking, and normalized emphasis preview via the `#683` RGB888 palette.
     ///
     /// # Errors
-    /// Refuses active `ADR-0005` integrity claims and movie recording.
+    /// Refuses active `ADR-0005` integrity claims.
     pub fn nes_palette_view(
         &self,
         palette: Option<&NesPalette>,
@@ -959,7 +955,7 @@ impl NesSession {
     /// overlay (`v`/`t`/`x`/`w`), and attribute-table grids.
     ///
     /// # Errors
-    /// Refuses active `ADR-0005` integrity claims and movie recording.
+    /// Refuses active `ADR-0005` integrity claims.
     pub fn nes_nametable_view(
         &self,
         palette: Option<&NesPalette>,
@@ -973,8 +969,8 @@ impl NesSession {
     /// selectable palette, without clocking `MMC2`/`MMC4` latches or `MMC3` `A12` filters.
     ///
     /// # Errors
-    /// Refuses active `ADR-0005` integrity claims, movie recording, out-of-range
-    /// selectors, and unmapped physical CHR-ROM banks.
+    /// Refuses active `ADR-0005` integrity claims, out-of-range selectors, and
+    /// unmapped physical CHR-ROM banks.
     pub fn nes_chr_view(
         &self,
         selection: NesChrBankSelect,
@@ -1009,7 +1005,7 @@ impl NesSession {
     /// per-scanline sprite counts and `> 8` overflow markers.
     ///
     /// # Errors
-    /// Refuses active `ADR-0005` integrity claims and movie recording.
+    /// Refuses active `ADR-0005` integrity claims.
     pub fn nes_oam_view(&self, palette: Option<&NesPalette>) -> Result<NesOamView, DebugError> {
         self.debug_admit()?;
         let snapshot = self.system.nes_debug_view().ppu_snapshot();
@@ -1020,7 +1016,7 @@ impl NesSession {
     /// CHR tables 0 and 1, OAM/sprites, and palette RAM).
     ///
     /// # Errors
-    /// Refuses active `ADR-0005` integrity claims and movie recording.
+    /// Refuses active `ADR-0005` integrity claims.
     pub fn nes_ppu_view(&self, palette: Option<&NesPalette>) -> Result<NesPpuView, DebugError> {
         self.debug_admit()?;
         let snapshot = self.system.nes_debug_view().ppu_snapshot();
@@ -1034,7 +1030,7 @@ impl NesSession {
     /// debugger tools are active so subsequent frames run in zero-overhead `Play`.
     ///
     /// # Errors
-    /// Refuses active `ADR-0005` integrity claims and movie recording.
+    /// Refuses active `ADR-0005` integrity claims.
     pub fn nes_events_enabled(&mut self, enabled: bool) -> Result<(), DebugError> {
         self.debug_admit()?;
         let timing = self.system.nes_config().profile.timing();
@@ -1064,7 +1060,7 @@ impl NesSession {
     /// Owned snapshot of finalized and live partial fields captured by the NES event viewer.
     ///
     /// # Errors
-    /// Refuses active `ADR-0005` integrity claims, movie recording, or disabled collection.
+    /// Refuses active `ADR-0005` integrity claims or disabled collection.
     pub fn nes_events_view(&self) -> Result<NesEventsView, DebugError> {
         self.debug_admit()?;
         let cut = self.cut();
@@ -1079,7 +1075,7 @@ impl NesSession {
     /// Clear retained event-viewer fields and advance the capture epoch.
     ///
     /// # Errors
-    /// Refuses active `ADR-0005` integrity claims, movie recording, or disabled collection.
+    /// Refuses active `ADR-0005` integrity claims or disabled collection.
     pub fn nes_clear_events(&mut self) -> Result<(), DebugError> {
         self.debug_admit()?;
         let cut = self.cut();
@@ -1096,7 +1092,7 @@ impl NesSession {
     /// the optional passive `A12` edge log.
     ///
     /// # Errors
-    /// Refuses active `ADR-0005` integrity claims and movie recording.
+    /// Refuses active `ADR-0005` integrity claims.
     pub fn nes_board_view(&self) -> Result<NesBoardView, DebugError> {
         self.debug_admit()?;
         let cut = self.cut();
@@ -1113,7 +1109,7 @@ impl NesSession {
     /// so subsequent frames run in zero-overhead `Play`.
     ///
     /// # Errors
-    /// Refuses active `ADR-0005` integrity claims and movie recording.
+    /// Refuses active `ADR-0005` integrity claims.
     pub fn nes_a12_log_enabled(&mut self, enabled: bool) -> Result<(), DebugError> {
         self.debug_admit()?;
         let initial_high = initial_a12_high(self.system.nes_debug_view());
@@ -1142,7 +1138,7 @@ impl NesSession {
     /// Owned snapshot of passively captured PPU `A12` transitions.
     ///
     /// # Errors
-    /// Refuses active `ADR-0005` integrity claims, movie recording, or disabled logging.
+    /// Refuses active `ADR-0005` integrity claims or disabled logging.
     pub fn nes_a12_log_view(&self) -> Result<NesA12LogView, DebugError> {
         self.debug_admit()?;
         let cut = self.cut();
@@ -1155,7 +1151,7 @@ impl NesSession {
     /// Clear retained `A12` edge entries and advance the capture epoch.
     ///
     /// # Errors
-    /// Refuses active `ADR-0005` integrity claims, movie recording, or disabled logging.
+    /// Refuses active `ADR-0005` integrity claims or disabled logging.
     pub fn nes_clear_a12_log(&mut self) -> Result<(), DebugError> {
         self.debug_admit()?;
         let initial_high = initial_a12_high(self.system.nes_debug_view());
@@ -1172,7 +1168,7 @@ impl NesSession {
     /// expansion channels, and tool-only per-channel mute outputs.
     ///
     /// # Errors
-    /// Refuses active `ADR-0005` integrity claims and movie recording.
+    /// Refuses active `ADR-0005` integrity claims.
     pub fn nes_apu_view(&self) -> Result<NesApuView, DebugError> {
         self.debug_admit()?;
         let cut = self.cut();
@@ -1204,7 +1200,7 @@ impl NesSession {
     /// the debugger when no other debugger tools are active.
     ///
     /// # Errors
-    /// Refuses active `ADR-0005` integrity claims and movie recording.
+    /// Refuses active `ADR-0005` integrity claims.
     pub fn nes_set_apu_mix(&mut self, mix: NesApuMix) -> Result<(), DebugError> {
         self.debug_admit()?;
         if !mix.is_all_audible() {
@@ -1221,7 +1217,7 @@ impl NesSession {
     /// Enable or disable passive DMC sample-fetch ring-buffer logging.
     ///
     /// # Errors
-    /// Refuses active `ADR-0005` integrity claims and movie recording.
+    /// Refuses active `ADR-0005` integrity claims.
     pub fn nes_dmc_log_enabled(&mut self, enabled: bool) -> Result<(), DebugError> {
         self.debug_admit()?;
         if enabled {
@@ -1246,7 +1242,7 @@ impl NesSession {
     /// Owned snapshot of passively captured DMC DMA sample fetches.
     ///
     /// # Errors
-    /// Refuses active `ADR-0005` integrity claims, movie recording, or disabled logging.
+    /// Refuses active `ADR-0005` integrity claims or disabled logging.
     pub fn nes_dmc_log_view(&self) -> Result<NesDmcFetchLogView, DebugError> {
         self.debug_admit()?;
         let cut = self.cut();
@@ -1259,7 +1255,7 @@ impl NesSession {
     /// Clear retained DMC sample-fetch entries and advance the capture epoch.
     ///
     /// # Errors
-    /// Refuses active `ADR-0005` integrity claims, movie recording, or disabled logging.
+    /// Refuses active `ADR-0005` integrity claims or disabled logging.
     pub fn nes_clear_dmc_log(&mut self) -> Result<(), DebugError> {
         self.debug_admit()?;
         self.debugger

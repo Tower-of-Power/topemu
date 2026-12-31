@@ -8,8 +8,8 @@ use std::{
 use sha2::{Digest as _, Sha256};
 use top_host_api::clock::ClockReading;
 use top_host_api::{
-    CoreSession, IntegrityReport, OptionDef, StateContext, StateError, StateSink, StateSource,
-    StateToken, Time, cheat_entry, entry_list_with, wire::Entry,
+    CoreSession, HostEventKind, IntegrityReport, OptionDef, StateContext, StateError, StateSink,
+    StateSource, StateToken, Time, cheat_entry, entry_list_with, wire::Entry,
 };
 use top_session::{
     A2600Session, DebugSession, Directory, GgPairSession, GgSeat, GuardError, PauseHandle,
@@ -18,7 +18,7 @@ use top_session::{
 use top_workbench::{Console, ReplayLaw};
 
 use crate::{
-    launch::{a2600, a5200, a7800, gb, md, neogeo, odyssey, sms, snes, x32},
+    launch::{a2600, a5200, a7800, gb, md, neogeo, nes, odyssey, sms, snes, x32},
     neogeo_desktop::{CabinetStep, NeoGeoDesktop},
 };
 
@@ -334,6 +334,12 @@ pub trait RuntimeSession {
     /// refused recording then says it, and not only that there is none.
     fn unrecordable_part(&self) -> Option<&'static str> {
         None
+    }
+
+    /// Whether this event turns the machine off and on again, from what the
+    /// host keeps. A recording refuses it: no movie holds such a start.
+    fn starts_again(&self, _event: &HostEventKind) -> bool {
+        false
     }
 
     /// The gate that keeps every input but the movie's out of the machine
@@ -3437,6 +3443,30 @@ impl RuntimeSession for crate::launch::vb::Console {
 }
 
 impl RuntimeSession for top_session::NesSession {
+    fn state_hash(&mut self) -> Result<u64, StateError> {
+        top_session::NesSession::state_hash(self)
+    }
+
+    fn replay_law(&mut self) -> Option<ReplayLaw> {
+        Some(nes::replay_law(self))
+    }
+
+    fn manifest_consoles(&mut self) -> Option<Vec<Console>> {
+        nes::console(self).map(|console| vec![console])
+    }
+
+    fn unrecordable_part(&self) -> Option<&'static str> {
+        top_session::NesSession::unrecordable_part(self)
+    }
+
+    fn starts_again(&self, event: &HostEventKind) -> bool {
+        top_session::NesSession::starts_again(event)
+    }
+
+    fn diagnostic_epoch(&self) -> Option<u32> {
+        Some(self.peer_identity().behaviour_epoch)
+    }
+
     fn enabled_cheats(&self) -> Option<&top_cheats::Patches> {
         Some(self.cheats())
     }

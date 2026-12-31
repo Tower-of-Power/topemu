@@ -12,7 +12,7 @@ const BIOS_SHA256: [u8; 32] = [
     0x39, 0xf1, 0x45, 0x1a, 0xeb, 0xa8, 0xf2, 0x45, 0x60, 0x79, 0x5e, 0xb2, 0xb8, 0x22, 0x2f, 0xa7,
 ];
 
-fn bios() -> [u8; BIOS_LEN] {
+pub(crate) fn bios() -> [u8; BIOS_LEN] {
     let mut bios = [0; BIOS_LEN];
     let writes: [(u16, u8); 16] = [
         (0x4023, 3),
@@ -41,7 +41,7 @@ fn bios() -> [u8; BIOS_LEN] {
     bios
 }
 
-fn disk() -> Vec<u8> {
+pub(crate) fn disk() -> Vec<u8> {
     let mut image = vec![0; SIDE_LEN * 2];
     for side in image.chunks_exact_mut(SIDE_LEN) {
         side[..15].copy_from_slice(b"\x01*NINTENDO-HVC*");
@@ -51,7 +51,7 @@ fn disk() -> Vec<u8> {
     image
 }
 
-fn session(image: &[u8], delta: Option<&[u8]>) -> NesSession {
+pub(crate) fn session(image: &[u8], delta: Option<&[u8]>) -> NesSession {
     build_nes_session_from_bytes(
         image,
         &NesLaunch {
