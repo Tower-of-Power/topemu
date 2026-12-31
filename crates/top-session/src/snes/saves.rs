@@ -186,7 +186,7 @@ impl SnesSession {
     /// start the clock of the cartridge.
     ///
     /// # Errors
-    /// Refuses non-SGB sessions, non-zero cuts, active claims/movies, a
+    /// Refuses non-SGB sessions, non-zero cuts, active claims, a
     /// second import, and malformed durable save data.
     pub fn import_sgb_save(
         &mut self,
@@ -201,7 +201,7 @@ impl SnesSession {
     /// cartridge without a battery needs none.
     ///
     /// # Errors
-    /// Refuses non-zero cuts, active claims/movies and a second start.
+    /// Refuses non-zero cuts, active claims and a second start.
     pub fn start_sgb_clock(&mut self, choice: ClockChoice) -> Result<(), CartError> {
         if self.sgb_saves.is_some() {
             self.open_sgb_save(None, choice)?;
@@ -219,11 +219,7 @@ impl SnesSession {
         let (Some(saves), Some(cart)) = (saves, system.snes_sgb_cart()) else {
             return Err(CartError::InvalidImportCut);
         };
-        if system.cut() != Time::snes_master(0)
-            || self.claim.is_some()
-            || self.movie.is_some()
-            || saves.opened
-        {
+        if system.cut() != Time::snes_master(0) || self.claim.is_some() || saves.opened {
             return Err(CartError::InvalidImportCut);
         }
         let eeprom;

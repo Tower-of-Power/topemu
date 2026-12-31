@@ -867,18 +867,19 @@
 //!     - **Separate durable namespace:** persistent RTC state is stored in its
 //!       own canonical, versioned [`RtcPersistRecord`] (separate from battery
 //!       SRAM, `.rtc` role per `top-cart/src/snes/mod.rs` note 6) \[10].
-//!     - **Dirty / generation-confirmed flush contract:** `top-core` never
-//!       touches the host filesystem. A guest write that loads the time or
-//!       the date increments a monotonic `generation: u64` and sets `dirty`; a
-//!       changed setting sets `dirty` alone. Ticks do neither (ADR-0069 K3,
-//!       K4). When the host persists (periodically on dirty, or at session
-//!       close to capture progressed time), it reads `(record, generation)`
-//!       from `top-core`, wraps `record` with the host-side `saved_unix_secs`
-//!       timestamp in an atomic write-temp + `fsync` + rename commit, and only
-//!       after durable confirmation calls `confirm(generation)`. `dirty` clears
-//!       **only if** `generation` is still the same, so a date that the guest
-//!       writes during an async disk flush is never lost. The session checks
-//!       the settings in the same way.
+//!     - **The host knows what it has written:** `top-core` never touches the
+//!       host filesystem, and no confirmation of a write comes back to it. A
+//!       guest write that loads the time or the date increments a monotonic
+//!       `generation: u64`. Ticks and settings do not (ADR-0069 K3, K4). The
+//!       session reads `(record, generation)` and compares the generation and
+//!       [`RtcPersistRecord::settings`] with those of the last record that the
+//!       host confirmed. If they differ, or at the close of the session to
+//!       capture progressed time, it wraps `record` with the host-side
+//!       `saved_unix_secs` timestamp in an atomic write-temp + `fsync` + rename
+//!       commit. A date that the guest writes during an async disk flush has
+//!       another generation, so it is never lost. A flag for this in the state
+//!       would hold the time at which the disk answered, and a movie without
+//!       a file would not reach the same state.
 //!     - **Resolve once at load, record for replay:** at cartridge load, the
 //!       host computes `offline_elapsed_secs` **once** from the saved envelope
 //!       and passes `(record, offline_elapsed_secs)` into `top-core`. `top-core`
@@ -1078,9 +1079,7 @@
 //!   3. Offline elapsed delta (`+86,400 s`, `+366 days` across leap Feb,
 //!      `+10 years`, clamped negative delta `0`, and RTC-4513 `STOP`/`HOLD`/
 //!      `CAL/HW = 0` power-off rules) resolved once at load;
-//!   4. Dirty/generation confirmation: guest write sets `dirty` (gen `G`),
-//!      second guest write bumps to `G + 1`, confirming stale `G` keeps
-//!      `dirty == true`, confirming `G + 1` clears `dirty == false`;
+//!   4. Generation: a guest write of the date is counted, a tick is not;
 //!   5. Hard reset preserves calendar time while resetting bus FSMs;
 //!   6. Savestate round-trip + deterministic replay from recorded boot seed
 //!      produces identical register read traces across repeated runs with
@@ -1148,18 +1147,6 @@ pub struct RtcPersistRecord {
     pub nibbles: [u8; 16],
     /// Sub-second crystal phase in `32,768 Hz` ticks (`0..32_768`).
     pub subsecond_ticks: u16,
-}
-
-/// Generation-tracked dirty state for confirmed RTC persistence writes
-/// (note 21).
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct RtcDirtyState {
-    /// Whether the guest wrote the date or changed a setting since the last
-    /// confirmed flush. A clock that only ticks is not dirty.
-    pub dirty: bool,
-    /// Counts the guest's writes that load the time or the date, and nothing
-    /// else. A flush confirmation clears `dirty` only if this is still the same.
-    pub generation: u64,
 }
 
 use super::super::{
@@ -2197,14 +2184,39 @@ struct RtcBattery {
     nibbles: [u8; 16],
     phase: u16,
     fraction: u32,
-    dirty: bool,
+    retired: RetiredFlag,
+    /// Counts the writes that load the time or the date, and nothing else.
     generation: u64,
 }
 
 pod_struct!(RtcBattery {
     1 => nibbles: [u8; 16], 2 => phase: u16, 3 => fraction: u32,
-    4 => dirty: bool, 5 => generation: u64,
+    4 => retired: RetiredFlag, 5 => generation: u64,
 });
+
+/// Field 4 told whether the host had written the clock to its file. The host
+/// keeps that now (note 21). The byte stays in the layout, so older states load:
+/// it is written as `false`, and what a state holds there is dropped.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+struct RetiredFlag;
+
+// `Pod` is not imported: its `get` would hide the one of the register arrays.
+impl top_state::Pod for RetiredFlag {
+    const WIRE: u8 = <bool as top_state::Pod>::WIRE;
+    const WIRE_LEN: usize = <bool as top_state::Pod>::WIRE_LEN;
+
+    fn put<W: top_state::Put>(&self, w: &mut W) {
+        top_state::Pod::put(&false, w);
+    }
+
+    fn get<R: top_state::Get>(&mut self, r: &mut R) -> Result<(), top_state::StateError> {
+        top_state::Pod::get(&mut false, r)
+    }
+
+    fn describe<W: top_state::Put>(w: &mut W) {
+        <bool as top_state::Pod>::describe(w);
+    }
+}
 
 impl RtcBattery {
     fn crystal_edge(&mut self, board: Board) -> bool {
@@ -2254,21 +2266,7 @@ impl RtcBattery {
 
     /// The time or the date was loaded.
     fn date_written(&mut self) {
-        self.dirty = true;
         self.generation = self.generation.saturating_add(1);
-    }
-
-    fn confirm(&mut self, generation: u64) {
-        if self.generation == generation {
-            self.dirty = false;
-        }
-    }
-
-    const fn dirty(self) -> RtcDirtyState {
-        RtcDirtyState {
-            dirty: self.dirty,
-            generation: self.generation,
-        }
     }
 }
 
@@ -2652,7 +2650,6 @@ impl Rtc4513 {
 
     pub fn write_register(&mut self, board: Board, data: u8) {
         let previous = self.battery.nibbles;
-        let settings = self.settings();
         let index = usize::from(self.index);
         let mask = match index {
             3 | 7 | 9 | 12 => 7,
@@ -2691,13 +2688,7 @@ impl Rtc4513 {
         let time_changed = data & 1 != 0 || self.battery.nibbles[5] != previous[5];
         if index < 13 || index == 15 && time_changed {
             self.battery.date_written();
-        } else if self.settings() != settings {
-            self.battery.dirty = true;
         }
-    }
-
-    const fn settings(&self) -> [u8; 3] {
-        self.battery.record(RtcChipKind::EpsonRtc4513).settings()
     }
 
     const fn stopped(&self) -> bool {
@@ -3115,19 +3106,14 @@ impl MiscScalars {
         false
     }
 
-    pub fn persistence(&self) -> Option<(RtcPersistRecord, RtcDirtyState)> {
-        if let Some(rtc) = &self.epson {
-            return Some((
-                rtc.battery.record(RtcChipKind::EpsonRtc4513),
-                rtc.battery.dirty(),
-            ));
-        }
-        self.sharp.as_ref().map(|rtc| {
-            (
-                rtc.battery.record(RtcChipKind::SharpSrtc),
-                rtc.battery.dirty(),
-            )
-        })
+    /// The clock, and how often its time or date was loaded.
+    pub fn persistence(&self) -> Option<(RtcPersistRecord, u64)> {
+        let (battery, chip) = match (&self.epson, &self.sharp) {
+            (Some(rtc), _) => (rtc.battery, RtcChipKind::EpsonRtc4513),
+            (None, Some(rtc)) => (rtc.battery, RtcChipKind::SharpSrtc),
+            (None, None) => return None,
+        };
+        Some((battery.record(chip), battery.generation))
     }
 
     /// Change the clock as the player asked for it. `false` without one.
@@ -3139,27 +3125,16 @@ impl MiscScalars {
             }
             (Some(rtc), _, ClockAct::Advance(seconds)) => {
                 rtc.away(seconds);
-                rtc.battery.dirty = true;
             }
             (None, Some(rtc), ClockAct::Set(date)) => {
                 rtc.battery.set(RtcChipKind::SharpSrtc, date);
             }
             (None, Some(rtc), ClockAct::Advance(seconds)) => {
                 rtc.advance(seconds);
-                rtc.battery.dirty = true;
             }
             (None, None, _) => return false,
         }
         true
-    }
-
-    pub fn confirm(&mut self, generation: u64) {
-        if let Some(rtc) = &mut self.epson {
-            rtc.battery.confirm(generation);
-        }
-        if let Some(rtc) = &mut self.sharp {
-            rtc.battery.confirm(generation);
-        }
     }
 }
 
