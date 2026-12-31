@@ -158,8 +158,8 @@ fn check_program(game: &GameDef) -> Result<(), Error> {
     if top_core::arcade::drivers::cps2::inventory_only(game) {
         return Err(Error::UnsupportedCps2Program(game.set.set_name));
     }
-    if top_core::arcade::drivers::atomiswave::inventory_only(game) {
-        return Err(Error::UnsupportedProtection(game.set.set_name));
+    if top_core::arcade::drivers::atomiswave::needs_network_board(game) {
+        return Err(Error::NetworkBoard(game.set.set_name));
     }
     Ok(())
 }
@@ -489,7 +489,7 @@ impl Start {
             eeprom_mie.memory.as_deref(),
             NonZeroU64::MIN,
         )
-        .map_err(|e| io::Error::other(format!("Arcade boot: {e:?}")))?;
+        .map_err(|e| boot_error(&e))?;
         if let (Some(why), Some(id)) = (found.detached, save) {
             session.saves().detach(id, why);
         }
@@ -501,6 +501,14 @@ impl Start {
         }
         Ok(Console { session, files })
     }
+}
+/// A board that refuses its set names the reason in words. The player reads
+/// it as it is.
+fn boot_error(error: &top_core::StateError) -> io::Error {
+    io::Error::other(match error {
+        top_core::StateError::IncompatibleOption(reason) => format!("Arcade boot: {reason}"),
+        error => format!("Arcade boot: {error:?}"),
+    })
 }
 impl FamilyStart for Start {
     fn session(&self) -> io::Result<Box<dyn CoreSession>> {
@@ -751,12 +759,12 @@ mod tests {
     }
 
     #[test]
-    fn atomiswave_cartridge_is_listed_and_refused_with_its_reason() {
+    fn atomiswave_cartridges_are_listed_and_only_the_network_set_is_refused() {
         let root = Scratch::new();
         let folder = root.0.join("dolphin");
         std::fs::create_dir(&folder).unwrap();
         assert_eq!(RUNTIME.scan_set(&folder).unwrap().descriptor, b"dolphin");
-        // A missing file is named before the protection is.
+        // A missing file is named.
         let Some(Err(StartError::Content(error))) =
             RUNTIME.whole_set(&folder, &root.0, &Config::default(), false)
         else {
@@ -767,16 +775,29 @@ mod tests {
             Some(Error::Rom(arcade::RomError::Missing("bios0.ic23")))
         ));
 
-        let Err(StartError::Content(error)) = game(b"dolphin") else {
-            panic!("a protected cartridge must not start");
+        assert_eq!(game(b"dolphin").unwrap().set.set_name, "dolphin");
+        let Err(StartError::Content(error)) = game(b"xtrmhnt2") else {
+            panic!("a cartridge with a network board must not start");
         };
         assert!(matches!(
             error.downcast_ref::<Error>(),
-            Some(Error::UnsupportedProtection("dolphin"))
+            Some(Error::NetworkBoard("xtrmhnt2"))
         ));
         assert_eq!(
             error.to_string(),
-            "The protection device of the dolphin cartridge is not emulated"
+            "The network board of the xtrmhnt2 cartridge is not emulated"
+        );
+    }
+
+    #[test]
+    fn a_board_that_refuses_its_set_is_quoted_to_the_player() {
+        assert_eq!(
+            boot_error(&top_core::StateError::IncompatibleOption("Wrong program")).to_string(),
+            "Arcade boot: Wrong program"
+        );
+        assert_eq!(
+            boot_error(&top_core::StateError::InvalidScalar).to_string(),
+            "Arcade boot: InvalidScalar"
         );
     }
 
@@ -939,7 +960,9 @@ mod tests {
 
     #[test]
     fn naomi_runtime_persists_mie_eeprom_and_defaults_erased_without_file() {
-        use top_core::arcade::romset::naomi::{DIAGNOSTIC_BIOS_BYTES, DIAGNOSTIC_CART_BYTES};
+        use top_core::arcade::romset::naomi::{
+            DIAGNOSTIC_BIOS_BYTES, DIAGNOSTIC_CART_BYTES, DIAGNOSTIC_MIE_BYTES,
+        };
 
         let scratch = Scratch::new();
         let game = REGISTRY.game("naomi_diag").unwrap();
@@ -947,6 +970,7 @@ mod tests {
             &REGISTRY.resolve(game.set).unwrap(),
             &[
                 ("naomi_diag.ic27", DIAGNOSTIC_BIOS_BYTES),
+                ("naomi_diag.mie", DIAGNOSTIC_MIE_BYTES),
                 ("naomi_diag.cart", DIAGNOSTIC_CART_BYTES),
             ][..],
         )

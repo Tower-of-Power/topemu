@@ -730,15 +730,16 @@ fn assert_naomi_v2_directory(file: &[u8]) {
         scalars,
         [
             (*b"ARC0", [0, 0, 0, 0], 1),
-            (*b"ANMB", [1, 0, 0, 0], 1),
+            (*b"ANMB", [1, 0, 0, 0], 2),
             (*b"ANMS", [3, 0, 0, 0], 1),
             (*b"ANMH", [4, 0, 0, 0], 1),
             (*b"ANMA", [5, 0, 0, 0], 1),
             (*b"AR60", [5, 0, 1, 0], 1),
             (*b"ANMR", [5, 0, 2, 0], 1),
             (*b"ANMC", [6, 0, 0, 0], 1),
-            (*b"ANME", [8, 0, 0, 0], 1),
-            (*b"ANMM", [8, 0, 1, 0], 1),
+            (*b"ANME", [8, 0, 0, 0], 2),
+            (*b"ANMM", [8, 0, 1, 0], 2),
+            (*b"Z80 ", [8, 0, 2, 0], 4),
         ]
     );
     assert_eq!(
@@ -750,6 +751,7 @@ fn assert_naomi_v2_directory(file: &[u8]) {
             ([2, 0, 0, 0], 2),
             ([8, 0, 0, 0], 1),
             ([8, 0, 1, 0], 1),
+            ([8, 0, 3, 0], 1),
         ]
     );
 }
@@ -757,7 +759,7 @@ fn assert_naomi_v2_directory(file: &[u8]) {
 fn assert_naomi_driver_metadata(game: &top_systems::arcade::GameDef) {
     assert_eq!((BoardId::Naomi as u16, BoardId::Naomi.key()), (9, "naomi"));
     assert_eq!(game.driver.board_id, BoardId::Naomi);
-    assert_eq!(game.driver.epoch, 2);
+    assert_eq!(game.driver.epoch, 4);
     assert_eq!(game.driver.clock.numerator.get(), 529_200_000_000);
     assert_eq!(game.driver.dips.len(), 1);
     assert_eq!(game.driver.nvram.len(), 3);
@@ -776,7 +778,7 @@ fn naomi_board_nine_identity_chunks_and_file_restore() {
     use top_systems::arcade::{
         CabinetInput, CabinetSwitches, PlayerInput,
         drivers::naomi,
-        romset::naomi::{DIAGNOSTIC_BIOS_BYTES, DIAGNOSTIC_CART_BYTES},
+        romset::naomi::{DIAGNOSTIC_BIOS_BYTES, DIAGNOSTIC_CART_BYTES, DIAGNOSTIC_MIE_BYTES},
     };
 
     let game = REGISTRY.game("naomi_diag").unwrap();
@@ -787,6 +789,7 @@ fn naomi_board_nine_identity_chunks_and_file_restore() {
         &layout,
         &[
             ("naomi_diag.ic27", DIAGNOSTIC_BIOS_BYTES),
+            ("naomi_diag.mie", DIAGNOSTIC_MIE_BYTES),
             ("naomi_diag.cart", DIAGNOSTIC_CART_BYTES),
         ][..],
     )
@@ -817,7 +820,7 @@ fn naomi_board_nine_identity_chunks_and_file_restore() {
 
     let mut scratch = live.state_scratch();
     let (size, count) = live.arcade_file_requirements(&mut scratch).unwrap();
-    assert_eq!(count, 17);
+    assert_eq!(count, 19);
     let mut file = vec![0u8; size];
     let len = live.arcade_save_file(&mut file, &mut scratch, &[]).unwrap();
     file.truncate(len);

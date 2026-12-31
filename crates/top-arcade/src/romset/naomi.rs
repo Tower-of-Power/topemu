@@ -1,17 +1,23 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Sega NAOMI / NAOMI 2 board metadata, region helpers, capability-separated
-//! inventory descriptors and synthetic diagnostic ROM set recipe
-//! (`docs/research/naomi/README.md` §§1–4, `docs/research/naomi/plan.md` §§1, 3–5).
+//! inventory descriptors, the firmware set of the motherboard and the synthetic
+//! diagnostic ROM set recipe (`docs/research/naomi/README.md` §§1–4,
+//! `docs/research/naomi/plan.md` §§1, 3–5).
 //!
-//! No copyrighted ROM, BIOS, PIC or key material is stored here. Commercial
-//! sets and playable execution remain unverified until later milestones
-//! (`plan.md` §1 D6).
+//! No copyrighted ROM, BIOS, PIC or key material is stored here, only names and
+//! hashes. A recipe declares a region for every device of its cartridge. The
+//! driver refuses a set with a device that it cannot connect, so a device that
+//! has no usable image must be declared too (`plan.md` §1 D6).
 
 use super::{LoadOp, RegionId, RomEntry, RomFlags, RomRegion, RomSetDef, sha1};
 use crate::{
     BoardId, ClockRatio, DipBank, DipSetting, DipSwitch, DriverInfo, GameDef, NvramDecl, NvramKind,
     ScreenOrientation, ScreenSpec, VisibleRect,
 };
+
+mod mie_diag;
+
+pub use mie_diag::DIAGNOSTIC_MIE_BYTES;
 
 /// NAOMI rational scheduler grid on `DomainId::Arcade` (`plan.md` §4).
 pub const GRID_HZ: u64 = 529_200_000_000;
@@ -36,6 +42,10 @@ pub const IO_MCU_PROGRAM: RegionId = RegionId::Other(4);
 pub const SECURITY_PIC: RegionId = RegionId::Other(5);
 pub const DIMM_FLASH: RegionId = RegionId::Other(6);
 pub const GD_DISK: RegionId = RegionId::Disk;
+/// Key material of a protected cartridge (the `315-5881`, or the M1 board).
+pub const CART_KEY: RegionId = RegionId::Key;
+/// Contents of the motherboard `93C46` as the board leaves the factory.
+pub const FACTORY_EEPROM: RegionId = RegionId::NvramDefault;
 
 /// Declared media population for capability separation (`plan.md` §1 D6).
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -153,7 +163,11 @@ pub const DRIVER: DriverInfo = DriverInfo {
     board_id: BoardId::Naomi,
     // 2: Test and Service moved to MIE GPIO 5 bits 4 and 5, so the same state
     // answers a panel read with another word.
-    epoch: 2,
+    // 3: the MIE runs its Z80 program, so Maple replies come from other state
+    // and at other times.
+    // 4: the SH-4 port no longer reports the monitor switch on bits 9:8, so the
+    // same state answers a port read with another word.
+    epoch: 4,
     clock: ClockRatio::new(GRID_HZ, 1),
     screen: ScreenSpec {
         width: 858,
@@ -192,12 +206,25 @@ pub const fn cart_rom_region(length: usize, erased: u8) -> RomRegion {
     }
 }
 
+/// `315-6146` MIE internal program ROM capacity (`2 KiB`).
+pub const MIE_PROGRAM_BYTES: usize = 0x800;
+
 /// Region descriptor for `315-6146` MIE internal/external firmware.
 #[must_use]
 pub const fn mie_program_region(length: usize) -> RomRegion {
     RomRegion {
         id: MIE_PROGRAM,
         length,
+        erased: 0xFF,
+    }
+}
+
+/// Region descriptor for the factory contents of the motherboard `93C46`.
+#[must_use]
+pub const fn factory_eeprom_region() -> RomRegion {
+    RomRegion {
+        id: FACTORY_EEPROM,
+        length: EEPROM_BYTES,
         erased: 0xFF,
     }
 }
@@ -232,6 +259,71 @@ pub const fn dimm_flash_region() -> RomRegion {
     }
 }
 
+/// The `315-6146` MIE of the filter board: its internal program
+/// (`README.md` §6, `single-source`).
+pub const MIE: RomSetDef = RomSetDef {
+    regions: &[mie_program_region(MIE_PROGRAM_BYTES)],
+    entries: &[RomEntry {
+        name: "315-6146.bin",
+        region: MIE_PROGRAM,
+        offset: 0,
+        length: MIE_PROGRAM_BYTES,
+        sha1: sha1(b"864d14d58732dd4e2ee538ccc71fa8df7013ba06"),
+        crc32: 0x9b19_7e35,
+        op: LoadOp::Raw,
+        flags: RomFlags::NONE,
+    }],
+    ..RomSetDef::empty("mie")
+};
+
+/// The motherboard set: boot EPROM `EPR-21577H` (revision H, USA) and the
+/// factory contents of the motherboard `93C46` (MAME `naomi.cpp:3555–3564,
+/// 3784–3789`, `single-source`).
+///
+/// The region of the board is a byte of the boot EPROM, so this entry selects
+/// it. Both files load [`LoadOp::Raw`]:
+///
+/// - The EPROM dump holds little-endian instruction words in address order. A
+///   count in the dump itself shows it: the SH-4 `rts` word is at 1752 even
+///   offsets in file order and at 15 with the bytes of each word swapped, and
+///   `SEGA` occurs 12 times against 0.
+/// - The EEPROM dump holds each word high byte first, as the part model does
+///   (`single-source`). It has no code to count.
+pub const NAOMI: RomSetDef = RomSetDef {
+    device_sets: &["mie"],
+    regions: &[boot_eprom_region(), factory_eeprom_region()],
+    entries: &[
+        RomEntry {
+            name: "epr-21577h.ic27",
+            region: BOOT_EPROM,
+            offset: 0,
+            length: BOOT_EPROM_BYTES,
+            sha1: sha1(b"5f3e4b677f0046ce690a4f096b0481e5dd8bb6e6"),
+            crc32: 0xfdf1_7452,
+            op: LoadOp::Raw,
+            flags: RomFlags::NONE,
+        },
+        RomEntry {
+            name: "main_eeprom.bin",
+            region: FACTORY_EEPROM,
+            offset: 0,
+            length: EEPROM_BYTES,
+            sha1: sha1(b"4099f1747aafa07db34f6e072cd9bfaa83bae10e"),
+            crc32: 0xfea2_9cbb,
+            op: LoadOp::Raw,
+            flags: RomFlags::NONE,
+        },
+    ],
+    ..RomSetDef::empty("naomi")
+};
+
+/// The motherboard with its firmware and an empty cartridge connector.
+pub const NO_CARTRIDGE: GameDef = GameDef {
+    title: "NAOMI (no cartridge)",
+    driver: &DRIVER,
+    set: &NAOMI,
+};
+
 /// Project-owned synthetic diagnostic BIOS payload for media-free CI testing.
 pub const DIAGNOSTIC_BIOS_BYTES: &[u8] = b"TopEmu NAOMI diagnostic BIOS\n";
 /// Project-owned synthetic diagnostic plain cartridge payload for media-free CI testing.
@@ -239,17 +331,29 @@ pub const DIAGNOSTIC_CART_BYTES: &[u8] = b"TopEmu NAOMI diagnostic cart\n";
 
 /// Auxiliary synthetic NAOMI BIOS set used by [`DIAGNOSTIC`] for media-free CI tests.
 pub const NAOMI_BIOS_DIAGNOSTIC: RomSetDef = RomSetDef {
-    regions: &[boot_eprom_region()],
-    entries: &[RomEntry {
-        name: "naomi_diag.ic27",
-        region: BOOT_EPROM,
-        offset: 0,
-        length: DIAGNOSTIC_BIOS_BYTES.len(),
-        sha1: sha1(b"d81b9e5aa8418237e7ae0efc0d94e9d38fa6f17d"),
-        crc32: 0x0393_14bf,
-        op: LoadOp::Raw,
-        flags: RomFlags::NONE,
-    }],
+    regions: &[boot_eprom_region(), mie_program_region(MIE_PROGRAM_BYTES)],
+    entries: &[
+        RomEntry {
+            name: "naomi_diag.ic27",
+            region: BOOT_EPROM,
+            offset: 0,
+            length: DIAGNOSTIC_BIOS_BYTES.len(),
+            sha1: sha1(b"d81b9e5aa8418237e7ae0efc0d94e9d38fa6f17d"),
+            crc32: 0x0393_14bf,
+            op: LoadOp::Raw,
+            flags: RomFlags::NONE,
+        },
+        RomEntry {
+            name: "naomi_diag.mie",
+            region: MIE_PROGRAM,
+            offset: 0,
+            length: DIAGNOSTIC_MIE_BYTES.len(),
+            sha1: sha1(b"4f3f4f8e37b7a1e2d53cdbe89613f6ba738fc03c"),
+            crc32: 0x9f36_70a1,
+            op: LoadOp::Raw,
+            flags: RomFlags::NONE,
+        },
+    ],
     ..RomSetDef::empty("naomi_bios_diag")
 };
 
@@ -318,7 +422,7 @@ mod tests {
         let regions = [
             boot_eprom_region(),
             cart_rom_region(MAX_CART_BYTES, 0xFF),
-            mie_program_region(0x800),
+            mie_program_region(MIE_PROGRAM_BYTES),
             io_mcu_region(0x4000),
             security_pic_region(0x1000),
             dimm_flash_region(),
@@ -335,6 +439,40 @@ mod tests {
     }
 
     #[test]
+    fn firmware_set_fills_the_motherboard_and_names_no_cartridge() {
+        const REGISTRY: DriverRegistry = DriverRegistry {
+            games: &[],
+            auxiliary: &[NAOMI, MIE],
+        };
+        let layout = REGISTRY.resolve(NO_CARTRIDGE.set).unwrap();
+        assert_eq!(layout.sets.len(), 2);
+        assert!(layout.sets.iter().any(|s| s.set_name == "mie"));
+        // Each part is required, and the message names its file.
+        assert_eq!(
+            assemble_regions(&layout, &[][..]).unwrap_err(),
+            RomError::Missing("315-6146.bin")
+        );
+        for set in [&NAOMI, &MIE] {
+            for entry in set.entries {
+                let region = set.regions.iter().find(|r| r.id == entry.region).unwrap();
+                assert_eq!((entry.offset, entry.length), (0, region.length));
+                assert_eq!(entry.flags, RomFlags::NONE);
+            }
+        }
+        let sockets = [
+            CART_ROM,
+            CART_KEY,
+            SECURITY_PIC,
+            DIMM_FLASH,
+            GD_DISK,
+            IO_MCU_PROGRAM,
+        ];
+        for set in &layout.sets {
+            assert!(set.regions.iter().all(|r| !sockets.contains(&r.id)));
+        }
+    }
+
+    #[test]
     fn synthetic_diagnostic_set_resolves_and_assembles_cleanly() {
         assert_eq!(
             Signature::of(DIAGNOSTIC_BIOS_BYTES),
@@ -342,6 +480,14 @@ mod tests {
                 sha1: NAOMI_BIOS_DIAGNOSTIC.entries[0].sha1,
                 crc32: NAOMI_BIOS_DIAGNOSTIC.entries[0].crc32,
                 length: DIAGNOSTIC_BIOS_BYTES.len(),
+            }
+        );
+        assert_eq!(
+            Signature::of(DIAGNOSTIC_MIE_BYTES),
+            Signature {
+                sha1: NAOMI_BIOS_DIAGNOSTIC.entries[1].sha1,
+                crc32: NAOMI_BIOS_DIAGNOSTIC.entries[1].crc32,
+                length: DIAGNOSTIC_MIE_BYTES.len(),
             }
         );
         assert_eq!(
@@ -362,9 +508,18 @@ mod tests {
             assemble_regions(&layout, &[][..]).unwrap_err(),
             RomError::Missing("naomi_diag.ic27")
         );
+        let without_mie: &[(&str, &[u8])] = &[
+            ("renamed_bios", DIAGNOSTIC_BIOS_BYTES),
+            ("renamed_cart", DIAGNOSTIC_CART_BYTES),
+        ];
+        assert_eq!(
+            assemble_regions(&layout, without_mie).unwrap_err(),
+            RomError::Missing("naomi_diag.mie")
+        );
 
         let members: &[(&str, &[u8])] = &[
             ("renamed_bios", DIAGNOSTIC_BIOS_BYTES),
+            ("renamed_mie", DIAGNOSTIC_MIE_BYTES),
             ("renamed_cart", DIAGNOSTIC_CART_BYTES),
         ];
         let loaded = assemble_regions(&layout, members).unwrap();
@@ -378,6 +533,11 @@ mod tests {
                 .iter()
                 .all(|&b| b == 0xFF)
         );
+
+        let mie = loaded.get(MIE_PROGRAM).unwrap();
+        assert_eq!(mie.len(), MIE_PROGRAM_BYTES);
+        assert_eq!(&mie[..DIAGNOSTIC_MIE_BYTES.len()], DIAGNOSTIC_MIE_BYTES);
+        assert!(mie[DIAGNOSTIC_MIE_BYTES.len()..].iter().all(|&b| b == 0xFF));
 
         let cart = loaded.get(CART_ROM).unwrap();
         assert_eq!(cart.len(), 0x2000);

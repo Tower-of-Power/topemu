@@ -5,16 +5,16 @@
 //! Note: the retired private `LynxMovie` stored post-rotation physical
 //! contacts, so a replay could change rotation freely. `TOPM` v2 stores host
 //! `HostEventKind::Pad` buttons mapped by the session's `presentation`
-//! (`rotation` and `follow_flip`), so rotation stays a non-binding
-//! `FinalPresentation` option and these tests keep rotation matched while
-//! varying non-input presentation flags (`ghosting`, `backlight`).
+//! (`rotation` and `follow_flip`). Both are non-binding `FinalPresentation`
+//! options, so a replay takes them from the manifest and leaves only the
+//! picture flags (`ghosting`, `backlight`) to the player.
 
 use std::num::NonZeroU64;
 
 use sha2::{Digest as _, Sha256};
 use top_core::{
     cartridge::lynx::{
-        Bank, BankKind, Eeprom, EepromChip, EepromOrg, Geometry, ResolveOptions, resolve,
+        Bank, BankKind, Eeprom, EepromChip, EepromOrg, Geometry, ResolveOptions, Rotation, resolve,
     },
     lynx::{LynxConfig, LynxModel},
 };
@@ -30,21 +30,21 @@ use crate::launch::lynx::{
 /// Latches the latest non-zero `JOYSTICK` (`$FCB0`) byte into `$80` so both
 /// dropped and reordered pad inputs persist in the final `state_hash` after
 /// the buttons are released.
-const PAD_READER: &[u8] = &[
+pub(super) const PAD_READER: &[u8] = &[
     0xad, 0xb0, 0xfc, // LDA JOYSTICK ($FCB0)
     0xf0, 0x02, // BEQ +2 (keep last non-zero)
     0x85, 0x80, // STA $80
     0x80, 0xf7, // BRA $0200
 ];
 
-fn bll(code: &[u8]) -> Vec<u8> {
+pub(super) fn bll(code: &[u8]) -> Vec<u8> {
     let len = u16::try_from(10 + code.len()).unwrap().to_be_bytes();
     let mut image = vec![0x80, 8, 2, 0, len[0], len[1], b'B', b'S', b'9', b'3'];
     image.extend_from_slice(code);
     image
 }
 
-fn standalone(image: &[u8], config: LynxConfig) -> LynxSession {
+pub(super) fn standalone(image: &[u8], config: LynxConfig) -> LynxSession {
     let cart = resolve(image, ResolveOptions::default()).unwrap();
     LynxSession::boot(
         &cart,
@@ -167,6 +167,55 @@ fn lynx_power_on_movie_roundtrips_and_checks_mutants() {
 }
 
 #[test]
+fn a_replay_presses_the_contacts_of_the_recorded_rotation_and_flip() {
+    let mut code = Vec::new();
+    store(&mut code, 0xfd92, 0x0b); // DISPCTL with FLIP
+    code.extend_from_slice(PAD_READER);
+    let image = bll(&code);
+    let clock = VirtualClock::default();
+    let mut ends = Vec::new();
+    for (rotation, follow_flip) in [
+        (Rotation::None, false),
+        (Rotation::None, true),
+        (Rotation::Cw90, false),
+        (Rotation::Cw90, true),
+    ] {
+        let mut session = standalone(&image, LynxConfig::default());
+        session.set_presentation(LynxPresentation {
+            rotation,
+            follow_flip,
+            ..LynxPresentation::default()
+        });
+        let mut recorder = rig(&clock, session, None);
+        recorder.record();
+        recorder.run(2);
+        recorder.driver.command(lynx_pad(0, 1 << 4)).unwrap();
+        recorder.run(2);
+        recorder.driver.command(lynx_pad(0, 0)).unwrap();
+        recorder.run(2);
+        let end = state(&mut recorder);
+        let movie = recorder.stop();
+
+        // The settings of the player can be other ones.
+        let other = LynxPresentation {
+            rotation: Rotation::Ccw90,
+            follow_flip: !follow_flip,
+            ghosting: true,
+            backlight: false,
+        };
+        for presentation in [None, Some(other)] {
+            assert_eq!(
+                replay_standalone(&movie, &image, presentation),
+                (REPRODUCED, end),
+                "{rotation:?}, follow {follow_flip}, {presentation:?}"
+            );
+        }
+        assert!(!ends.contains(&end), "{rotation:?}, follow {follow_flip}");
+        ends.push(end);
+    }
+}
+
+#[test]
 fn lynx_movie_refuses_model_seed_and_cartridge_mismatches() {
     let image = bll(PAD_READER);
     let clock = VirtualClock::default();
@@ -237,7 +286,7 @@ fn link_fixture() -> Vec<u8> {
     bll(&code)
 }
 
-fn launch_link(image: &[u8], count: usize, anchor: LynxSeat) -> LynxLinkSession {
+pub(super) fn launch_link(image: &[u8], count: usize, anchor: LynxSeat) -> LynxLinkSession {
     let mut geometry = Geometry::EMPTY;
     geometry.banks[2] = Bank {
         kind: BankKind::PersistentRam,

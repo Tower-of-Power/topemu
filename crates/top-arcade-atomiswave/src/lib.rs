@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Sammy Atomiswave (System X) — motherboard boot storage, G1 ROM cartridge
-//! PCB profiles, M2 authorized protection boundary, JAMMA / G2 / specialized
+//! PCB profiles, the board logic that restores cartridge words, JAMMA / G2 / specialized
 //! M4 cabinet control kits, and M4b deterministic communication modules.
 //!
 //! # Used in
@@ -108,14 +108,13 @@
 //!    Maple FT0 reports and never force a boot-time RAM-check shortcut
 //!    (`choice`, U-5921). Coin closures and meter outputs track rising edges
 //!    and timestamps so steady levels never double-count.
-//! 5. **Authorized protection boundary (`protection.rs`).** Inventory metadata
-//!    ([`protection::ProtectionProfile`]) and verified execution readiness are
-//!    strictly separated. Protected cartridges remain `InventoryOnly` until
-//!    board-matching external [`protection::ProtectionMaterial`] (with any
-//!    configured program and material SHA-256 digests verified) and a
-//!    scheme-compatible authorized [`protection::ProtectionDevice`] are bound.
-//!    This crate contains no encryption keys, substitution tables, ROM images
-//!    or per-title workarounds (`plan.md` §5 M2).
+//! 5. **Board logic (`protection.rs`).** Words that leave by DMA, and the file
+//!    origin that the port reads for itself, pass through a transform that an
+//!    8-bit key selects. PIO words do not (`single-source` \[3]\[4]). The
+//!    transform refuses no word. The one refusal is at load: the checksum of
+//!    the restored program must equal the key of the set's recipe. The tables
+//!    are properties of the chip and are in the source with their citation.
+//!    No ROM image and no per-title workaround is.
 //! 6. **Specialized M4 cabinet kits (`kits.rs`) and M4b comms (`comm.rs`).**
 //!    4-player/4-chute (`ggisuka`), driving (`maxspeed`/`ftspeed`), light-gun
 //!    (`sprtshot`), and relative-encoder (`basschal`) kits live independently
@@ -136,6 +135,7 @@
 //! - `U-5910` — G1 transfer visibility.
 //! - `U-5911` — Bank and socket boundaries.
 //! - `U-5912` — Cartridge write capability.
+//! - `U-5913` — When the program checksum opens the data ROMs.
 //! - `U-5920` — JAMMA bridge replies.
 //! - `U-5921` — Meters, lockouts and chute levels.
 //! - `U-5922` — Expansion ID and control reports.
@@ -151,13 +151,13 @@
 //!   grid, cabinet contract and M0 acceptance plan.
 //! - \[3] MAME contributors, commit `7713cf7196a5f412c206117ce2c0d01320e5379f`,
 //!   `src/mame/sega/dc_atomiswave.cpp:10–416,435–609,634–877,1008–1096`,
-//!   `src/mame/sega/awboard.cpp:8–159,284–397`,
+//!   `src/mame/sega/awboard.cpp:8–159,176–270,284–397`,
 //!   `src/mame/sega/naomig1.cpp:7–27,48–64,117–241` (`single-source`).
 //! - \[4] Flycast contributors, commit
 //!   `6c97987589022eb883dcdc02c02ed69f1c44d247`,
 //!   `core/hw/holly/sb_mem.cpp:48–127`,
 //!   `core/hw/flashrom/nvmem.cpp:285–293,352–382`,
-//!   `core/hw/naomi/awcartridge.cpp:16–93,170–232,410–487`,
+//!   `core/hw/naomi/awcartridge.cpp:16–93,170–355,410–487`,
 //!   `core/hw/naomi/naomi.cpp:118–205`,
 //!   `core/hw/naomi/atomiswave.cpp:34–144`,
 //!   `core/hw/maple/maple_devs.h:102–122`,

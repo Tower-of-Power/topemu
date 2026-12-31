@@ -7,11 +7,11 @@
 //! main SDRAM, 16 MiB CLX2 VRAM, 8 MiB AICA wave RAM on the `529_200_000_000 Hz`
 //! `DomainId::Arcade` rational grid) with a static [`NaomiEndpoints`] adapter
 //! backed by `top-arcade-naomi` ([`BootMemory`] 2 MiB read-only `IC27` EPROM +
-//! 32 KiB direct battery-backed SRAM, [`Cartridge`] G1 word-latched PIO/DMA,
-//! dual `93C46` serial EEPROMs [`NaomiEeproms`], and [`JvsIoNode`] Type 1
-//! `837-13551` cabinet I/O bridged over `315-6146` MIE via Holly
-//! [`MapleContinuation`]) (`docs/research/naomi/README.md` §§1–4, 6;
-//! `docs/research/naomi/plan.md` §§1–5 M1).
+//! 32 KiB direct battery-backed SRAM, [`Cartridge`] G1 word-latched PIO/DMA, the
+//! mainboard `93C46` [`BoardEeprom`], and the `315-6146` MIE [`NaomiMie`] with
+//! its own `93C46` and a Type 1 `837-13551` JVS board)
+//! (`docs/research/naomi/README.md` §§1–4, 6; `docs/research/naomi/plan.md`
+//! §§1–5 M1–M2).
 //!
 //! ## Register / physical memory map
 //!
@@ -36,7 +36,8 @@
 //! 1000_0000..=11FF_FFFF  CLX2 A TA polygon, YUV and direct texture FIFOs
 //!
 //! Serial EEPROMs (93C46, 128 B each, distinct durable MemBlocks):
-//!   Mainboard ×16: SH-4 PDTRA bits 2/3/5 = SK/DI/CS, bit 4 = DO
+//!   Mainboard ×16: SH-4 PDTRA bits 2/3/5 = SK/DI/CS, bit 4 = DO; the other
+//!                  inputs of the port read 0 (U-5845)
 //!   MIE ×8:        315-6146 GPIO 3 bits 4/5/6 = DI/CS/SK, GPIO 5 bit 7 = DO
 //!   SW1:1 monitor: MIE GPIO 5 bit 0 (1 = 31 kHz VGA, 0 = 15 kHz RGB)
 //! ```
@@ -46,33 +47,47 @@
 //! 1. **Exclusive Arcade cut and deterministic scheduling.** Events strictly
 //!    before `target` execute in `plan.md` §4 tie order: SPG raster and render
 //!    progress, 44.1 kHz AICA + ARM7DI sample (pulling 48 kHz host audio via
-//!    `CdResampler` before pushing), dual `93C46` EEPROM programming deadlines,
-//!    Maple DMA + `MapleContinuation`, Holly bus/G1/sort DMA (deferred on SH-4
-//!    bus lock / `TAS`), SH-4 on-chip clocks and DMAC, then SH-4 instruction
-//!    parts (`choice`, `plan.md` §4).
+//!    `CdResampler` before pushing), mainboard `93C46` programming deadline,
+//!    MIE catch-up (quirk 4), Maple DMA + `MapleContinuation`, Holly bus/G1/sort
+//!    DMA (deferred on SH-4 bus lock / `TAS`), SH-4 on-chip clocks and DMAC, then
+//!    SH-4 instruction parts (`choice`, `plan.md` §4).
 //! 2. **Boot EPROM vs. battery SRAM.** `IC27` is read-only; writes never mutate
 //!    ROM or enter a flash FSM. `0x0020_0000..=0x0020_7FFF` is 32 KiB direct
-//!    battery SRAM (`single-source`, `README.md` §3).
+//!    battery SRAM (`single-source`, `README.md` §3). The region of the board is
+//!    a byte of this EPROM and not a strap, so the recipe selects it with the
+//!    boot EPROM entry and the program reads it from there (`single-source`,
+//!    \[N 3464–3512]).
 //! 3. **G1 independent PIO/DMA latches and protection boundary.** PIO
 //!    (`+0x00/+0x04/+0x08`) and DMA (`+0x0C/+0x10/+0x14`) keep separate 32-bit
 //!    latches where bit 31 enables auto-advance (`+2` per PIO word, `+32` per
 //!    DMA burst) and bit 31 = 0 holds fixed-address mode (`single-source`,
 //!    U-5842, U-5843). Debugger peeks never advance PIO or touch serial pins.
-//!    Protected/encrypted commercial NAOMI sets (M1, M2 `315-5881`, M4
-//!    `PIC16C621A`, GD-ROM/DIMM) refuse execution cleanly with
-//!    `StateError::IncompatibleOption` (no keys, no substitutions, no
-//!    title-keyed hacks; `plan.md` §§1 D6, 5 M1 & M3).
-//! 4. **MIE (`315-6146`) Maple command `0x86` and Type 1 JVS I/O.** Port 0
-//!    answers standard Maple lifecycle commands plus raw vendor command `0x86`
-//!    (`0x03`/`0x0B` MIE ×8 EEPROM read/write, `0x13`/`0x15`/`0x17`/`0x19`/
-//!    `0x33` JVS wire send/receive/retain/combined, `0x31` DIP/GPIO 5 sample),
-//!    streaming replies longer than 8 words across 32-byte staging chunks via
-//!    [`MapleContinuation`] (`single-source`, `README.md` §6, U-5860). Coin
-//!    counters increment strictly on `0 -> 1` edges modulo `16,384`; repeated
-//!    JVS `0x21` polls never double-count (`README.md` §9 quirk 7).
-//! 5. **Dual 93C46 EEPROMs.** Mainboard ×16 EEPROM connects to SH-4 `PDTRA`
-//!    bits 2..5; MIE ×8 EEPROM connects to MIE GPIO 3/5 and subcommands
-//!    `0x03`/`0x0B`. Both persist independently of 32 KiB SRAM (`README.md` §3).
+//!    A set runs when each region that it declares is a part that this driver
+//!    connects. A set that declares another device (the key of an M1 board or
+//!    of a `315-5881`, an M4 `PIC16C621A`, a GD-ROM/DIMM) is refused with
+//!    `StateError::IncompatibleOption`, with or without contents for it (no
+//!    keys, no substitutions, no decision on a set name; `plan.md` §§1 D6, 5 M1
+//!    & M3). A set without cartridge ROM is the motherboard with an empty
+//!    connector, and its bus reads `0xFF`.
+//! 4. **MIE (`315-6146`) in the schedule.** The part runs its own Z80 program,
+//!    a required file of the set; nothing answers in its place. Its clock is one
+//!    T-state per `33_075` ticks (16 MHz, provisional: U-5840, U-5860), counted
+//!    from tick 0 and never restarted, not even by a board reset. At each event
+//!    and at each cut the driver runs the T-states that start strictly before
+//!    that tick, so the position does not depend on where a run is divided. The
+//!    MIE and the SH-4 meet only in the Maple engine: a request that the host
+//!    sends at tick `t` reaches the MIE at the first T-state boundary at or
+//!    after `t`, and the host asks for the reply again no earlier than the MIE
+//!    can have one (`choice`). A host timeout does not stop the MIE.
+//! 5. **JVS I/O board at protocol level.** The Type 1 `837-13551` is a JVS node
+//!    model; the program of its `TMP90PH44` is not executed (U-5864). Coin
+//!    counters increment on `0 -> 1` edges modulo `16,384`, so a repeated JVS
+//!    `0x21` poll never counts twice (`README.md` §9 quirk 7).
+//! 6. **Two 93C46 EEPROMs.** The mainboard ×16 part follows the SH-4 `PDTRA`
+//!    pins and the MIE ×8 part follows the GPIO pins of the MIE. Nothing joins
+//!    them, and both persist independently of the SRAM (`README.md` §3). The
+//!    first contents of the mainboard part are the factory image of the set. A
+//!    save always replaces it. Without either, the part is erased (`0xFF`).
 //!
 //! ## Known unknowns
 //!
@@ -80,9 +95,12 @@
 //! - `U-5841` — Narrow 16 MiB VRAM bank and page address bit selection.
 //! - `U-5842` — G1 DMA tail bytes and board-count vs. Holly-length conflict.
 //! - `U-5843` — G1 bus ownership, busy edges and transfer timing.
+//! - `U-5845` — What the board drives on the other SH-4 port pins.
 //! - `U-5860` — MIE Z80 instruction timing and Maple reply deadlines.
 //! - `U-5861` — JVS address sense timing, turnaround and recovery.
 //! - `U-5862` — Pointer and optical sampling latency.
+//! - `U-5863` — MIE requests over eight words, other interrupt levels, reset flag.
+//! - `U-5864` — Type 1 I/O microcontroller program and its reply timing.
 //!
 //! ## References
 //!
@@ -90,32 +108,28 @@
 //! - `docs/research/naomi/plan.md:1–532` (reuse, grid, state layout, M1/M3).
 //! - `crates/top-holly-board/src/board.rs:1–1907` (shared SH-4/Holly/PVR2/AICA runner).
 //! - `crates/top-arcade-naomi/src/lib.rs:1–156` (memory, G1 cart, dual EEPROM, JVS).
+//! - \[N] MAME `163c0f30944484b8689670514e2d4e06ffbf1f40`,
+//!   `src/mame/sega/naomi.cpp:1221–1239` (SH-4 port), `:3464–3512` (region byte).
 
 use crate::{Parameters, Sink};
 use alloc::{boxed::Box, vec, vec::Vec};
 use top_aica::Clock;
-use top_arcade::{
-    BoardId, CabinetInput, CabinetSwitches, GameDef, LoadedRegions, PlayerInput,
-    romset::naomi as sets,
-};
+use top_arcade::{BoardId, CabinetInput, GameDef, LoadedRegions, RegionId, romset::naomi as sets};
 use top_arcade_naomi::{
     cart::{
         CART_OFFSET_MASK, Cartridge, CartridgeDescriptor, CartridgeImage, CartridgeState,
         G1_TICKS_PER_UNIT, MAX_CART_BYTES,
     },
     io::{
-        BUS_PERIOD, CABINET_COIN1, CABINET_COIN2, CABINET_SERVICE, CABINET_TEST, CABINET_TILT,
-        CORE_PERIOD, DEFAULT_EEPROM_TIMING, EEPROM_BYTES, GRID_HZ, HOST_SAMPLE_PERIOD, JvsIoNode,
-        JvsIoState, MIE_GPIO3_CLK_BIT, MIE_GPIO3_CS_BIT, MIE_GPIO3_DI_BIT,
-        MIE_GPIO5_MONITOR_31KHZ_BIT, MIE_GPIO5_SERVICE_N_BIT, MIE_GPIO5_TEST_N_BIT, MODULE_PERIOD,
-        NATIVE_SAMPLE_PERIOD, NaomiEeproms, NaomiEepromsState, PLAYER_DOWN, PLAYER_LEFT,
-        PLAYER_PUSH1, PLAYER_PUSH2, PLAYER_PUSH3, PLAYER_PUSH4, PLAYER_PUSH5, PLAYER_PUSH6,
-        PLAYER_RIGHT, PLAYER_START, PLAYER_UP, RTC_HZ, SH4_EEPROM_DO_BIT,
+        BUS_PERIOD, BoardEeprom, BoardEepromState, CORE_PERIOD, DEFAULT_EEPROM_TIMING,
+        EEPROM_BYTES, GRID_HZ, HOST_SAMPLE_PERIOD, JvsIoNode, MODULE_PERIOD, NATIVE_SAMPLE_PERIOD,
+        RTC_HZ, SH4_EEPROM_DO_BIT, validate_mainboard_eeprom,
     },
     memory::{
         BOOT_ROM_BYTES, BOOT_ROM_ERASED, BoardConfig, BoardGeneration, BoardMemoryState,
-        BoardRegion, BootMemory, MonitorMode, SRAM_BYTES,
+        BootMemory, SRAM_BYTES,
     },
+    mie::{MIE_CPU_CHUNK, MIE_CPU_VERSION, Z80State},
 };
 use top_arm::armv3::Arm60State;
 use top_audio::CdResampler;
@@ -126,7 +140,7 @@ use top_holly::{
     },
     control::Control,
     core_regs::{CoreRegs, FB_R_CTRL, FbRCtrl, SPG_CONTROL, SpgControl, VO_CONTROL, VoControl},
-    maple::{MapleContinuation, MapleEndpoint, MapleHost, MapleReplyPoll, Pattern, RawHeader},
+    maple::{MapleContinuation, MapleHost},
     render::{Duration, RenderControl},
     sb::Interrupts,
     spg::Spg,
@@ -136,10 +150,6 @@ use top_holly::{
     yuv::YuvConverter,
 };
 use top_holly_board::{BoardEndpoints, BoardProfile, HollyBoard, HollyBoardState, SoundState};
-use top_maple::{
-    frame::{Address, Command},
-    function::{DEVICE_INFO_WORDS, DeviceInfo, FunctionSet, padded},
-};
 use top_pvr2::readout::Output;
 use top_sh7750::{
     Sh7750,
@@ -153,7 +163,12 @@ use top_state::{
 };
 use top_time::Time;
 
-pub use top_arcade::romset::naomi::{DIAGNOSTIC_GAME, DRIVER, NAOMI_BIOS_DIAGNOSTIC};
+mod mie;
+
+pub use mie::{MieScalars, NaomiMie};
+pub use top_arcade::romset::naomi::{
+    DIAGNOSTIC_GAME, DRIVER, MIE, NAOMI, NAOMI_BIOS_DIAGNOSTIC, NO_CARTRIDGE,
+};
 
 /// Canonical visible framebuffer width (640 px VGA / 15 kHz active window).
 pub const WIDTH: usize = 640;
@@ -170,39 +185,21 @@ const ROOT_UNIT: u64 = 4 * BUS_PERIOD;
 const G2_UNIT: u64 = 64 * BUS_PERIOD;
 /// Upper bound on core cycles for a single SH-4 step (for snapshot validation).
 const LONGEST_STEP: u64 = 0x1_0000;
-/// `315-6146` MIE staging window size in 32-bit words (`32` bytes, `README.md` §6).
-const MIE_STAGING_WORDS: usize = 8;
-/// Maximum Maple reply words buffered by MIE (`1` header + `67` payload words).
-const MAX_MAPLE_REPLY: usize = 68;
-/// Maximum JVS wire frame bytes retained or buffered in MIE.
-const MAX_JVS_WIRE: usize = 128;
-/// Free-status field length in bytes (matches standard Maple layout).
-const FREE_FIELD_BYTES: usize = 40;
-/// `PDTRA` cable sense bits 9:8 for 15 kHz RGB (`0b10`) vs. 31 kHz VGA (`0b00`).
-const PDTRA_RGB_15KHZ: u32 = 0x0200;
-const PDTRA_CABLE_MASK: u32 = 0x0300;
+/// The parts of a set that this driver connects. Any other region that a set
+/// declares is a device without a model here.
+const CONNECTED: [RegionId; 4] = [
+    sets::BOOT_EPROM,
+    sets::FACTORY_EEPROM,
+    sets::MIE_PROGRAM,
+    sets::CART_ROM,
+];
 
-/// NAOMI MIE Maple vendor command (`README.md` §6).
-pub const MIE_CMD_SUB: u8 = 0x86;
-/// MIE command `0x86` subcommand codes (`README.md` §6).
-pub const MIE_SUB_EEPROM_READ: u8 = 0x03;
-pub const MIE_SUB_EEPROM_WRITE: u8 = 0x0B;
-pub const MIE_SUB_JVS_RETAIN: u8 = 0x13;
-pub const MIE_SUB_JVS_RECV: u8 = 0x15;
-pub const MIE_SUB_JVS_SEND: u8 = 0x17;
-pub const MIE_SUB_JVS_SEND_RETAINED: u8 = 0x19;
-pub const MIE_SUB_DIP_SAMPLE: u8 = 0x31;
-pub const MIE_SUB_JVS_RECV_THEN_SEND: u8 = 0x33;
-
-/// MIE JVS status byte returned in `0x15`/`0x33` replies.
-pub const MIE_JVS_STATUS_EMPTY: u8 = 0;
-pub const MIE_JVS_STATUS_OK: u8 = 1;
-pub const MIE_JVS_STATUS_FRAME_ERR: u8 = 2;
-pub const MIE_JVS_STATUS_OVERFLOW: u8 = 3;
-
-/// Refusal label for protected/encrypted NAOMI commercial sets and unverified
-/// media boards (M3/M4 boundary).
+/// Refusal label for a set with a cartridge or media device that is not
+/// connected (M3/M4 boundary).
 pub const PROTECTED_CART_OPTION: &str = "NAOMI cartridge protection";
+/// Refusal label for a set without the program of the MIE, or with one that
+/// does not have the size of its ROM.
+pub const MIE_PROGRAM_OPTION: &str = "NAOMI MIE program (315-6146.bin)";
 
 /// Chunk tags locked in `schemas/arcade.lock` (plus shared `AR60` in `schemas/shared.lock`).
 pub const CHUNK_BOARD: [u8; 4] = *b"ANMB";
@@ -237,535 +234,15 @@ impl Config {
     /// Bytes folded into the machine fingerprint to distinguish board straps
     /// and cartridge profiles even when regions overlap.
     #[must_use]
-    pub const fn identity_bytes(self) -> [u8; 7] {
+    pub const fn identity_bytes(self) -> [u8; 6] {
         [
             self.board.generation as u8,
-            self.board.region as u8,
             self.board.monitor as u8,
             self.board.sw1_bits,
             self.cart.profile as u8,
             self.cart.expected_device as u8,
             self.cart.attached_device as u8,
         ]
-    }
-}
-
-/// Listening state of the NAOMI Maple port 0 MIE bridge.
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Pod)]
-#[repr(u8)]
-enum MaplePortMode {
-    #[default]
-    Waiting = 0,
-    Running = 1,
-    Killed = 2,
-}
-
-/// Serializable state of the `315-6146` MIE Maple-to-JVS bridge and Type 1
-/// (`837-13551`) cabinet I/O node (path `[8, 0, 1, 0]`).
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Pod)]
-pub struct MieBridgeState {
-    #[id(1)]
-    mode: MaplePortMode,
-    #[id(2)]
-    reply_active: bool,
-    #[id(3)]
-    reply_len: u8,
-    #[id(4)]
-    reply_cursor: u8,
-    #[id(5)]
-    reply_words: [u32; MAX_MAPLE_REPLY],
-    #[id(6)]
-    jvs_reply_status: u8,
-    #[id(7)]
-    jvs_reply_len: u8,
-    #[id(8)]
-    jvs_reply: [u8; MAX_JVS_WIRE],
-    #[id(9)]
-    jvs_retained_len: u8,
-    #[id(10)]
-    jvs_retained: [u8; MAX_JVS_WIRE],
-    #[id(11)]
-    jvs: JvsIoState,
-    #[id(12)]
-    held_input: CabinetInput,
-}
-
-impl MieBridgeState {
-    #[must_use]
-    pub const fn reset_state() -> Self {
-        Self {
-            mode: MaplePortMode::Waiting,
-            reply_active: false,
-            reply_len: 0,
-            reply_cursor: 0,
-            reply_words: [0; MAX_MAPLE_REPLY],
-            jvs_reply_status: MIE_JVS_STATUS_EMPTY,
-            jvs_reply_len: 0,
-            jvs_reply: [0; MAX_JVS_WIRE],
-            jvs_retained_len: 0,
-            jvs_retained: [0; MAX_JVS_WIRE],
-            jvs: JvsIoState::reset_state(),
-            held_input: CabinetInput::IDLE,
-        }
-    }
-
-    /// Validate MIE bridge, staging buffer, JVS node and input invariants.
-    ///
-    /// # Errors
-    /// Returns [`StateError::InvalidScalar`] on out-of-range lengths, invalid
-    /// JVS node state, or input/JVS mismatch.
-    pub fn validate(&self) -> Result<(), StateError> {
-        if usize::from(self.reply_len) > MAX_MAPLE_REPLY
-            || self.reply_cursor > self.reply_len
-            || (!self.reply_active && (self.reply_len != 0 || self.reply_cursor != 0))
-            || self.jvs_reply_status > MIE_JVS_STATUS_OVERFLOW
-            || (self.jvs_reply_status != MIE_JVS_STATUS_OK && self.jvs_reply_len != 0)
-            || usize::from(self.jvs_reply_len) > MAX_JVS_WIRE
-            || usize::from(self.jvs_retained_len) > MAX_JVS_WIRE
-            || !self.held_input.valid()
-        {
-            return Err(StateError::InvalidScalar);
-        }
-        self.jvs.validate()?;
-        let expected_players = [
-            map_player_to_jvs(self.held_input.players[0]),
-            map_player_to_jvs(self.held_input.players[1]),
-        ];
-        let expected_switches = map_switches_to_jvs(self.held_input.switches);
-        if self.jvs.players != expected_players || self.jvs.switches != expected_switches {
-            return Err(StateError::InvalidScalar);
-        }
-        Ok(())
-    }
-}
-
-const fn map_player_to_jvs(player: PlayerInput) -> u16 {
-    let b = player.bits;
-    let mut out = 0u16;
-    if b & PlayerInput::START != 0 {
-        out |= PLAYER_START;
-    }
-    if b & PlayerInput::UP != 0 {
-        out |= PLAYER_UP;
-    }
-    if b & PlayerInput::DOWN != 0 {
-        out |= PLAYER_DOWN;
-    }
-    if b & PlayerInput::LEFT != 0 {
-        out |= PLAYER_LEFT;
-    }
-    if b & PlayerInput::RIGHT != 0 {
-        out |= PLAYER_RIGHT;
-    }
-    if b & (1 << 4) != 0 {
-        out |= PLAYER_PUSH1;
-    }
-    if b & (1 << 5) != 0 {
-        out |= PLAYER_PUSH2;
-    }
-    if b & (1 << 6) != 0 {
-        out |= PLAYER_PUSH3;
-    }
-    if b & (1 << 7) != 0 {
-        out |= PLAYER_PUSH4;
-    }
-    if b & (1 << 8) != 0 {
-        out |= PLAYER_PUSH5;
-    }
-    if b & (1 << 9) != 0 {
-        out |= PLAYER_PUSH6;
-    }
-    out
-}
-
-const fn map_switches_to_jvs(switches: CabinetSwitches) -> u8 {
-    let b = switches.bits;
-    let mut out = 0u8;
-    if b & CabinetSwitches::TEST != 0 {
-        out |= CABINET_TEST;
-    }
-    if b & CabinetSwitches::TILT != 0 {
-        out |= CABINET_TILT;
-    }
-    if b & CabinetSwitches::COIN1 != 0 {
-        out |= CABINET_COIN1;
-    }
-    if b & CabinetSwitches::COIN2 != 0 {
-        out |= CABINET_COIN2;
-    }
-    if b & CabinetSwitches::SERVICE1 != 0 {
-        out |= CABINET_SERVICE;
-    }
-    out
-}
-
-/// Static NAOMI `315-6146` MIE Maple bridge owning the Type 1 JVS I/O node
-/// and dual `93C46` EEPROMs so MIE command `0x86`, SH-4 `PDTRA` and cabinet
-/// inputs share one authoritative state.
-pub struct NaomiMieMaple {
-    sw1_bits: u8,
-    eeproms: NaomiEeproms,
-    jvs: JvsIoNode,
-    state: MieBridgeState,
-}
-
-impl NaomiMieMaple {
-    #[must_use]
-    pub fn new(sw1_bits: u8, eeproms: NaomiEeproms) -> Self {
-        Self {
-            sw1_bits,
-            eeproms,
-            jvs: JvsIoNode::new(),
-            state: MieBridgeState::reset_state(),
-        }
-    }
-
-    #[must_use]
-    pub const fn eeproms(&self) -> &NaomiEeproms {
-        &self.eeproms
-    }
-
-    pub const fn eeproms_mut(&mut self) -> &mut NaomiEeproms {
-        &mut self.eeproms
-    }
-
-    #[must_use]
-    pub const fn jvs(&self) -> &JvsIoNode {
-        &self.jvs
-    }
-
-    #[must_use]
-    pub const fn held_input(&self) -> CabinetInput {
-        self.state.held_input
-    }
-
-    pub fn set_inputs(&mut self, held: CabinetInput) {
-        self.state.held_input = held;
-        let players = [
-            map_player_to_jvs(held.players[0]),
-            map_player_to_jvs(held.players[1]),
-        ];
-        let switches = map_switches_to_jvs(held.switches);
-        let analog = self.jvs.state().analog;
-        let _ = self.jvs.set_inputs(players, switches, analog);
-        self.state.jvs = self.jvs.save_state();
-    }
-
-    #[must_use]
-    pub fn save_state(&self) -> MieBridgeState {
-        let mut st = self.state;
-        st.jvs = self.jvs.save_state();
-        st
-    }
-
-    /// Validate and restore MIE bridge + JVS node state.
-    ///
-    /// # Errors
-    /// Returns [`StateError::InvalidScalar`] on invalid bridge or JVS scalars.
-    pub fn load_state(&mut self, state: MieBridgeState) -> Result<(), StateError> {
-        state.validate()?;
-        self.jvs.load_state(state.jvs)?;
-        self.state = state;
-        Ok(())
-    }
-
-    pub fn reset(&mut self) {
-        let held = self.state.held_input;
-        let jvs_state = self.jvs.save_state();
-        self.state = MieBridgeState::reset_state();
-        self.state.held_input = held;
-        self.state.jvs = jvs_state;
-    }
-
-    fn device_info() -> DeviceInfo {
-        DeviceInfo {
-            functions: FunctionSet(0),
-            function_data: [0; 3],
-            area_code: 0xFF,
-            connector_direction: 0,
-            product_name: padded(b"NAOMI MIE JVS Bridge"),
-            licence: padded(b"Produced By or Under License From SEGA ENTERPRISES,LTD."),
-            standby_current: 430,
-            maximum_current: 500,
-        }
-    }
-
-    fn free_status() -> [u32; FREE_FIELD_BYTES / 2] {
-        let version: [u8; FREE_FIELD_BYTES] = padded(b"Version 1.000,1998/10/01,315-6146");
-        let module: [u8; FREE_FIELD_BYTES] = padded(b"NAOMI 315-6146 MIE / 837-13551 JVS");
-        let mut words = [0u32; FREE_FIELD_BYTES / 2];
-        let bytes = version.chunks_exact(4).chain(module.chunks_exact(4));
-        for (word, chunk) in words.iter_mut().zip(bytes) {
-            *word = u32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]);
-        }
-        words
-    }
-
-    fn set_reply(&mut self, header: RawHeader, cmd: Command, payload: &[u32]) {
-        let count = payload.len().min(MAX_MAPLE_REPLY - 1);
-        let words_u8 = u8::try_from(count).unwrap_or(0);
-        let reply_header = header.reply(cmd as u8, words_u8);
-        self.state.reply_words[0] = reply_header.to_word();
-        self.state.reply_words[1..=count].copy_from_slice(&payload[..count]);
-        self.state.reply_active = true;
-        self.state.reply_len = u8::try_from(count + 1).unwrap_or(0);
-        self.state.reply_cursor = 0;
-    }
-
-    fn clock_mie_eeprom_byte(&mut self, now: u64, addr: u8, val: u8) {
-        let mut clock_bits = |bits: u32, width: u32| {
-            self.eeproms.write_mie_gpio3(now, MIE_GPIO3_CS_BIT);
-            for i in (0..width).rev() {
-                let di = if (bits >> i) & 1 != 0 {
-                    MIE_GPIO3_DI_BIT
-                } else {
-                    0
-                };
-                self.eeproms.write_mie_gpio3(now, MIE_GPIO3_CS_BIT | di);
-                self.eeproms
-                    .write_mie_gpio3(now, MIE_GPIO3_CS_BIT | MIE_GPIO3_CLK_BIT | di);
-            }
-            self.eeproms.write_mie_gpio3(now, 0);
-        };
-        // ×8 EWEN: start 1, opcode 00, address 1100000 (10 bits).
-        clock_bits(0b10_0110_0000, 10);
-        // ×8 WRITE: start 1, opcode 01, 7-bit address, 8-bit data (18 bits).
-        let write_cmd = (0b101u32 << 15) | (u32::from(addr & 0x7F) << 8) | u32::from(val);
-        clock_bits(write_cmd, 18);
-    }
-
-    fn dispatch_jvs_wire(&mut self, wire: &[u8]) {
-        match self.jvs.handle_wire_frame(wire, false) {
-            Ok(Some(reply_wire)) if reply_wire.len() > MAX_JVS_WIRE => {
-                self.state.jvs_reply_len = 0;
-                self.state.jvs_reply_status = MIE_JVS_STATUS_OVERFLOW;
-            }
-            Ok(Some(reply_wire)) => {
-                let len = reply_wire.len();
-                self.state.jvs_reply[..len].copy_from_slice(&reply_wire);
-                self.state.jvs_reply_len = u8::try_from(len).unwrap_or(0);
-                self.state.jvs_reply_status = MIE_JVS_STATUS_OK;
-            }
-            Ok(None) => {
-                self.state.jvs_reply_len = 0;
-                self.state.jvs_reply_status = MIE_JVS_STATUS_EMPTY;
-            }
-            Err(_) => {
-                self.state.jvs_reply_len = 0;
-                self.state.jvs_reply_status = MIE_JVS_STATUS_FRAME_ERR;
-            }
-        }
-        self.state.jvs = self.jvs.save_state();
-    }
-
-    fn build_jvs_recv_payload(&mut self, out: &mut [u32; MAX_MAPLE_REPLY - 1]) -> usize {
-        let len = usize::from(self.state.jvs_reply_len);
-        let status = self.state.jvs_reply_status;
-        out[0] = u32::from_le_bytes([status, self.state.jvs_reply_len, 0, 0]);
-        let word_count = len.div_ceil(4).min(out.len() - 1);
-        for w in 0..word_count {
-            let base = w * 4;
-            let mut bytes = [0u8; 4];
-            let avail = len.saturating_sub(base).min(4);
-            bytes[..avail].copy_from_slice(&self.state.jvs_reply[base..base + avail]);
-            out[1 + w] = u32::from_le_bytes(bytes);
-        }
-        self.state.jvs_reply_len = 0;
-        self.state.jvs_reply_status = MIE_JVS_STATUS_EMPTY;
-        1 + word_count
-    }
-
-    fn handle_mie_subcommand(&mut self, header: RawHeader, payload: &[u32], now: u64) {
-        let mut bytes = [0u8; MAX_JVS_WIRE + 8];
-        let mut byte_len = 0usize;
-        for &word in payload {
-            let chunk = word.to_le_bytes();
-            let take = chunk.len().min(bytes.len() - byte_len);
-            bytes[byte_len..byte_len + take].copy_from_slice(&chunk[..take]);
-            byte_len += take;
-        }
-        let payload_bytes = &bytes[..byte_len];
-        let Some(&subcmd) = payload_bytes.first() else {
-            self.set_reply(header, Command::UnknownCommand, &[]);
-            return;
-        };
-
-        match subcmd {
-            MIE_SUB_EEPROM_READ => {
-                let mut words = [0u32; EEPROM_BYTES / 4];
-                for (dst, chunk) in words
-                    .iter_mut()
-                    .zip(self.eeproms.mie_bytes().chunks_exact(4))
-                {
-                    *dst = u32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]);
-                }
-                self.set_reply(header, Command::DataTransfer, &words);
-            }
-            MIE_SUB_EEPROM_WRITE => {
-                if payload_bytes.len() >= 3 {
-                    self.clock_mie_eeprom_byte(now, payload_bytes[1], payload_bytes[2]);
-                }
-                self.set_reply(header, Command::DeviceReply, &[]);
-            }
-            MIE_SUB_JVS_RETAIN => {
-                let frame_len = usize::from(payload_bytes.get(1).copied().unwrap_or(0))
-                    .min(payload_bytes.len().saturating_sub(2))
-                    .min(MAX_JVS_WIRE);
-                self.state.jvs_retained[..frame_len]
-                    .copy_from_slice(&payload_bytes[2..2 + frame_len]);
-                self.state.jvs_retained_len = u8::try_from(frame_len).unwrap_or(0);
-                self.set_reply(header, Command::DeviceReply, &[]);
-            }
-            MIE_SUB_JVS_RECV => {
-                let mut out = [0u32; MAX_MAPLE_REPLY - 1];
-                let count = self.build_jvs_recv_payload(&mut out);
-                self.set_reply(header, Command::DataTransfer, &out[..count]);
-            }
-            MIE_SUB_JVS_SEND => {
-                let frame_len = usize::from(payload_bytes.get(1).copied().unwrap_or(0))
-                    .min(payload_bytes.len().saturating_sub(2))
-                    .min(MAX_JVS_WIRE);
-                self.dispatch_jvs_wire(&payload_bytes[2..2 + frame_len]);
-                self.set_reply(header, Command::DeviceReply, &[]);
-            }
-            MIE_SUB_JVS_SEND_RETAINED => {
-                let len = usize::from(self.state.jvs_retained_len);
-                let mut copy = [0u8; MAX_JVS_WIRE];
-                copy[..len].copy_from_slice(&self.state.jvs_retained[..len]);
-                self.dispatch_jvs_wire(&copy[..len]);
-                self.set_reply(header, Command::DeviceReply, &[]);
-            }
-            MIE_SUB_DIP_SAMPLE => {
-                let monitor_bit = if self.sw1_bits & 1 != 0 {
-                    MIE_GPIO5_MONITOR_31KHZ_BIT
-                } else {
-                    0
-                };
-                // Active-low Test and Service on MIE GPIO 5 (`README.md` §6).
-                let held = self.state.held_input.switches.bits;
-                let test_inactive = if held & CabinetSwitches::TEST == 0 {
-                    MIE_GPIO5_TEST_N_BIT
-                } else {
-                    0
-                };
-                let service_inactive = if held & CabinetSwitches::SERVICE1 == 0 {
-                    MIE_GPIO5_SERVICE_N_BIT
-                } else {
-                    0
-                };
-                let gpio5 = monitor_bit
-                    | test_inactive
-                    | service_inactive
-                    | self.eeproms.read_mie_gpio5_do();
-                let word = u32::from_le_bytes([self.sw1_bits, gpio5, 0, 0]);
-                self.set_reply(header, Command::DataTransfer, &[word]);
-            }
-            MIE_SUB_JVS_RECV_THEN_SEND => {
-                let mut out = [0u32; MAX_MAPLE_REPLY - 1];
-                let count = self.build_jvs_recv_payload(&mut out);
-                let frame_len = usize::from(payload_bytes.get(1).copied().unwrap_or(0))
-                    .min(payload_bytes.len().saturating_sub(2))
-                    .min(MAX_JVS_WIRE);
-                self.dispatch_jvs_wire(&payload_bytes[2..2 + frame_len]);
-                self.set_reply(header, Command::DataTransfer, &out[..count]);
-            }
-            _ => {
-                self.set_reply(header, Command::UnknownCommand, &[]);
-            }
-        }
-    }
-}
-
-impl MapleEndpoint for NaomiMieMaple {
-    fn submit_frame(&mut self, port: u8, words: &[u32], now: u64) {
-        self.state.reply_active = false;
-        self.state.reply_len = 0;
-        self.state.reply_cursor = 0;
-        if port != 0 {
-            return;
-        }
-        let Some(&header_word) = words.first() else {
-            return;
-        };
-        let header = RawHeader::from_word(header_word);
-        let recipient = Address(header.recipient);
-        if !recipient.is_main() || recipient.port() != 0 {
-            return;
-        }
-        let declared = usize::from(header.payload_words).min(words.len().saturating_sub(1));
-        let payload = &words[1..=declared];
-
-        if header.command == MIE_CMD_SUB {
-            if self.state.mode == MaplePortMode::Killed {
-                return;
-            }
-            self.handle_mie_subcommand(header, payload, now);
-            return;
-        }
-
-        let command = Command::from_byte(header.command);
-        match (self.state.mode, command) {
-            (MaplePortMode::Waiting, Some(Command::DeviceRequest)) => {
-                self.state.mode = MaplePortMode::Running;
-            }
-            (MaplePortMode::Killed | MaplePortMode::Waiting, _) => return,
-            (MaplePortMode::Running, _) => {}
-        }
-        match command {
-            Some(Command::DeviceRequest) => {
-                let info = Self::device_info().to_words();
-                self.set_reply(header, Command::DeviceStatus, &info);
-            }
-            Some(Command::AllStatusRequest) => {
-                let info = Self::device_info().to_words();
-                let free = Self::free_status();
-                let mut all = [0u32; DEVICE_INFO_WORDS + FREE_FIELD_BYTES / 2];
-                all[..DEVICE_INFO_WORDS].copy_from_slice(&info);
-                all[DEVICE_INFO_WORDS..].copy_from_slice(&free);
-                self.set_reply(header, Command::DeviceAllStatus, &all);
-            }
-            Some(Command::DeviceReset) => {
-                self.state.mode = MaplePortMode::Waiting;
-                self.set_reply(header, Command::DeviceReply, &[]);
-            }
-            Some(Command::DeviceKill) => {
-                self.state.mode = MaplePortMode::Killed;
-                self.set_reply(header, Command::DeviceReply, &[]);
-            }
-            _ => {
-                self.set_reply(header, Command::UnknownCommand, &[]);
-            }
-        }
-    }
-
-    fn poll_reply(&mut self, port: u8, _now: u64, out: &mut [u32]) -> MapleReplyPoll {
-        if port != 0 || !self.state.reply_active {
-            return MapleReplyPoll::Silent;
-        }
-        let cursor = usize::from(self.state.reply_cursor);
-        let total = usize::from(self.state.reply_len);
-        let remaining = total.saturating_sub(cursor);
-        let take = remaining.min(MIE_STAGING_WORDS).min(out.len());
-        out[..take].copy_from_slice(&self.state.reply_words[cursor..cursor + take]);
-        let next_cursor = cursor + take;
-        let is_final = next_cursor >= total;
-        if is_final {
-            self.state.reply_active = false;
-            self.state.reply_len = 0;
-            self.state.reply_cursor = 0;
-        } else {
-            self.state.reply_cursor = u8::try_from(next_cursor).unwrap_or(0);
-        }
-        MapleReplyPoll::Chunk {
-            words: take,
-            is_final,
-        }
-    }
-
-    fn line_pattern(&mut self, port: u8, pattern: Pattern, _now: u64) {
-        if port == 0 && pattern == Pattern::Reset {
-            self.state.mode = MaplePortMode::Waiting;
-        }
     }
 }
 
@@ -832,17 +309,23 @@ impl G1Endpoint for NaomiG1 {
 pub struct NaomiEndpoints {
     memory: BootMemory,
     g1: NaomiG1,
-    maple: NaomiMieMaple,
+    eeprom_main: BoardEeprom,
+    maple: NaomiMie,
 }
 
 impl NaomiEndpoints {
     #[must_use]
-    pub fn new(memory: BootMemory, g1: NaomiG1, eeproms: NaomiEeproms) -> Self {
-        let sw1_bits = memory.config().sw1_bits;
+    pub const fn new(
+        memory: BootMemory,
+        g1: NaomiG1,
+        eeprom_main: BoardEeprom,
+        maple: NaomiMie,
+    ) -> Self {
         Self {
             memory,
             g1,
-            maple: NaomiMieMaple::new(sw1_bits, eeproms),
+            eeprom_main,
+            maple,
         }
     }
 
@@ -854,22 +337,6 @@ impl NaomiEndpoints {
     #[must_use]
     pub const fn cartridge(&self) -> &Cartridge {
         self.g1.cartridge()
-    }
-
-    #[must_use]
-    pub const fn eeproms(&self) -> &NaomiEeproms {
-        self.maple.eeproms()
-    }
-
-    #[must_use]
-    pub const fn jvs(&self) -> &JvsIoNode {
-        self.maple.jvs()
-    }
-
-    fn drive_mainboard_eeprom(&mut self, now: u64, port_driven: u8) {
-        self.maple
-            .eeproms_mut()
-            .write_mainboard_port(now, port_driven);
     }
 }
 
@@ -895,7 +362,7 @@ fn read_sram_word(mem: &BootMemory, offset: u32, width: u8) -> u32 {
 
 impl BoardEndpoints for NaomiEndpoints {
     type G1 = NaomiG1;
-    type Maple = NaomiMieMaple;
+    type Maple = NaomiMie;
 
     fn read_boot(&mut self, offset: u32, width: u8, _now: u64) -> u32 {
         read_boot_word(&self.memory, offset, width)
@@ -987,28 +454,18 @@ impl BoardEndpoints for NaomiEndpoints {
     }
 
     fn port_levels(&self, outputs: u32, levels: u32) -> u32 {
-        let eeprom_do = u32::from(self.maple.eeproms().read_mainboard_port_do());
-        let sense = match self.memory.config().monitor {
-            MonitorMode::Vga31kHz => 0,
-            MonitorMode::Rgb15kHz => PDTRA_RGB_15KHZ,
-        };
-        let board_inputs = eeprom_do | sense;
-        let mask = u32::from(SH4_EEPROM_DO_BIT) | PDTRA_CABLE_MASK;
-        (levels & outputs) | (board_inputs & mask & !outputs)
+        // The other inputs read 0: U-5845.
+        let inputs = u32::from(self.eeprom_main.read_port() & SH4_EEPROM_DO_BIT);
+        (levels & outputs) | (inputs & !outputs)
     }
 
     fn next_event_at(&self) -> Option<u64> {
-        let main_due = self.maple.eeproms().mainboard().busy_until();
-        let mie_due = self.maple.eeproms().mie().busy_until();
-        match (main_due, mie_due) {
-            (Some(a), Some(b)) => Some(a.min(b)),
-            (Some(a), None) | (None, Some(a)) => Some(a),
-            (None, None) => None,
-        }
+        self.eeprom_main.busy_until()
     }
 
     fn step_to(&mut self, now: u64) {
-        self.maple.eeproms_mut().advance(now);
+        self.eeprom_main.advance(now);
+        self.maple.run_until(now);
     }
 
     fn reset(&mut self) {
@@ -1203,14 +660,16 @@ pub struct Scalars {
     #[id(7)]
     pub cart: CartridgeState,
     #[id(8)]
-    pub eeproms: NaomiEepromsState,
+    pub eeprom_main: BoardEepromState,
     #[id(9)]
-    pub mie: MieBridgeState,
+    pub mie: MieScalars,
+    #[id(10)]
+    pub mie_cpu: Z80State,
 }
 
 macro_rules! instances {
     ($s:ident, $each:ident) => {
-        $each!([1, 0, 0, 0], CHUNK_BOARD, 1_u16, BoardScalars, $s.board);
+        $each!([1, 0, 0, 0], CHUNK_BOARD, 2_u16, BoardScalars, $s.board);
         $each!([3, 0, 0, 0], CHUNK_SH4, 1_u16, Sh7750, $s.sh4);
         $each!([4, 0, 0, 0], CHUNK_HOLLY, 1_u16, HollyScalars, $s.holly);
         $each!([5, 0, 0, 0], CHUNK_AUDIO, 1_u16, AudioScalars, $s.audio);
@@ -1226,11 +685,19 @@ macro_rules! instances {
         $each!(
             [8, 0, 0, 0],
             CHUNK_EEPROMS,
-            1_u16,
-            NaomiEepromsState,
-            $s.eeproms
+            2_u16,
+            BoardEepromState,
+            $s.eeprom_main
         );
-        $each!([8, 0, 1, 0], CHUNK_MIE, 1_u16, MieBridgeState, $s.mie);
+        $each!([8, 0, 1, 0], CHUNK_MIE, 2_u16, MieScalars, $s.mie);
+        $each!(
+            [8, 0, 2, 0],
+            MIE_CPU_CHUNK,
+            MIE_CPU_VERSION,
+            Z80State,
+            $s.mie_cpu,
+            cpu
+        );
     };
 }
 
@@ -1263,7 +730,7 @@ impl Scalars {
 
     pub(crate) fn describe_instances<W: Put>(w: &mut W) {
         macro_rules! describe {
-            ($path:expr, $tag:expr, $version:expr, $ty:ty, $field:expr) => {
+            ($path:expr, $tag:expr, $version:expr, $ty:ty, $field:expr $(, cpu)?) => {
                 w.put(&$path);
                 w.put(&$tag);
                 $version.put(w);
@@ -1275,7 +742,7 @@ impl Scalars {
 
     pub(crate) fn hashes(&self, mut emit: impl FnMut([u8; 4], [u8; 4], u64)) {
         macro_rules! hash {
-            ($path:expr, $tag:expr, $version:expr, $ty:ty, $field:expr) => {
+            ($path:expr, $tag:expr, $version:expr, $ty:ty, $field:expr $(, cpu)?) => {
                 emit($path, $tag, scalar_hash($path, $tag, &$field));
             };
         }
@@ -1283,7 +750,11 @@ impl Scalars {
     }
 
     pub(crate) fn visit_file<V: Visitor>(&mut self, visitor: &mut V) -> Result<(), FileError> {
+        // Only the portable form of the Z80 translates its table indices.
         macro_rules! visit {
+            ($path:expr, $tag:expr, $version:expr, $ty:ty, $field:expr, cpu) => {
+                $field.visit_file($path, visitor)?;
+            };
             ($path:expr, $tag:expr, $version:expr, $ty:ty, $field:expr) => {
                 visitor.instance(
                     $path,
@@ -1316,8 +787,9 @@ impl Scalars {
             return Err(StateError::InvalidScalar);
         }
         self.cart.validate()?;
-        self.eeproms.validate()?;
-        self.mie.validate()?;
+        validate_mainboard_eeprom(&self.eeprom_main)?;
+        self.mie
+            .validate(&self.mie_cpu, config.board.sw1_bits, tick)?;
         if !self.sh4.is_valid()
             || !self.holly.ta.is_valid()
             || !self.holly.bus_dma.is_valid()
@@ -1343,10 +815,28 @@ pub struct Cabinet {
     scanline: Vec<Output>,
 }
 
-/// Returns `true` only for unprotected project-authored diagnostic sets.
-/// Commercial protected sets remain refused until M3/M4 verification.
-fn is_unprotected_diagnostic(game: &GameDef) -> bool {
-    game.driver.board_id == BoardId::Naomi && game.set.set_name.starts_with("naomi_diag")
+/// Refuse a set with a device that this driver does not connect.
+///
+/// The declarations of the set decide, together with those of the sets that it
+/// depends on, which are in `regions`. A cartridge set whose ROM region is not
+/// in `regions` is not an empty connector: those are the regions of another set.
+fn check_population(game: &GameDef, regions: &LoadedRegions) -> Result<(), StateError> {
+    if game.driver.board_id != BoardId::Naomi {
+        return Err(StateError::Identity);
+    }
+    let set = game.set;
+    let own = set.regions.iter().map(|r| r.id);
+    let mut declared = own
+        .chain(set.disks.iter().map(|d| d.region))
+        .chain(regions.declared());
+    if declared.any(|id| !CONNECTED.contains(&id)) {
+        return Err(StateError::IncompatibleOption(PROTECTED_CART_OPTION));
+    }
+    let has_cartridge = set.regions.iter().any(|r| r.id == sets::CART_ROM);
+    if has_cartridge && regions.get(sets::CART_ROM).is_none() {
+        return Err(StateError::Identity);
+    }
+    Ok(())
 }
 
 fn build_boot_memory(
@@ -1393,20 +883,25 @@ fn build_cartridge(
     Ok(NaomiG1::new(Cartridge::new(img)))
 }
 
-fn build_eeproms(saves: Saves<'_>) -> Result<NaomiEeproms, StateError> {
-    let main_arr: [u8; EEPROM_BYTES] = match saves.eeprom_main {
-        Some(bytes) => bytes.try_into().map_err(|_| StateError::InvalidScalar)?,
-        None => [0xFF; EEPROM_BYTES],
-    };
-    let mie_arr: [u8; EEPROM_BYTES] = match saves.eeprom_mie {
-        Some(bytes) => bytes.try_into().map_err(|_| StateError::InvalidScalar)?,
-        None => [0xFF; EEPROM_BYTES],
-    };
-    Ok(NaomiEeproms::new(
-        &main_arr,
-        &mie_arr,
-        DEFAULT_EEPROM_TIMING,
-    ))
+/// The contents of an EEPROM at power-on, erased without an image.
+fn kept_eeprom(saved: Option<&[u8]>) -> Result<[u8; EEPROM_BYTES], StateError> {
+    saved.map_or(Ok([0xFF; EEPROM_BYTES]), |bytes| {
+        bytes.try_into().map_err(|_| StateError::InvalidScalar)
+    })
+}
+
+/// Fit the MIE. There is no substitute for a set without its program.
+fn build_mie(
+    regions: &LoadedRegions,
+    sw1_bits: u8,
+    kept_eeprom: &[u8; EEPROM_BYTES],
+) -> Result<NaomiMie, StateError> {
+    let program = regions
+        .get(sets::MIE_PROGRAM)
+        .filter(|program| program.len() == sets::MIE_PROGRAM_BYTES)
+        .ok_or(StateError::IncompatibleOption(MIE_PROGRAM_OPTION))?;
+    let eeprom = BoardEeprom::mie(kept_eeprom, DEFAULT_EEPROM_TIMING);
+    NaomiMie::new(sw1_bits, program, eeprom)
 }
 
 impl Cabinet {
@@ -1414,37 +909,37 @@ impl Cabinet {
     /// optional 32 KiB SRAM + dual 93C46 EEPROM saves.
     ///
     /// # Errors
-    /// Refuses protected/encrypted commercial sets and GD-ROM/DIMM sets
-    /// (`StateError::IncompatibleOption`), invalid SW1 bits, missing 2 MiB
-    /// `IC27` boot EPROM, oversized cartridge regions or wrong-length saves.
+    /// Refuses a set that declares a device without a model here, such as a
+    /// protection device or a DIMM (`StateError::IncompatibleOption`), a set
+    /// without the 2 KiB `315-6146` MIE program (the same error, naming the file),
+    /// invalid SW1 bits, missing 2 MiB `IC27` boot EPROM, oversized cartridge
+    /// regions or wrong-length saves.
     pub(crate) fn new(
         game: &'static GameDef,
         regions: &LoadedRegions,
         dips_byte: u8,
         saves: Saves<'_>,
     ) -> Result<Box<Self>, StateError> {
-        if !is_unprotected_diagnostic(game) {
-            return Err(StateError::IncompatibleOption(PROTECTED_CART_OPTION));
-        }
-        if regions.get(sets::SECURITY_PIC).is_some()
-            || regions.get(sets::DIMM_FLASH).is_some()
-            || regions.get(sets::GD_DISK).is_some()
-        {
-            return Err(StateError::IncompatibleOption(PROTECTED_CART_OPTION));
-        }
-        let board_config =
-            BoardConfig::with_sw1(BoardGeneration::Naomi1, BoardRegion::Japan, dips_byte)
-                .map_err(|_| StateError::InvalidScalar)?;
+        check_population(game, regions)?;
+        let board_config = BoardConfig::with_sw1(BoardGeneration::Naomi1, dips_byte)
+            .map_err(|_| StateError::InvalidScalar)?;
         let memory = build_boot_memory(board_config, regions, saves.sram)?;
         let descriptor = CartridgeDescriptor::plain();
         let g1 = build_cartridge(regions, descriptor)?;
-        let eeproms = build_eeproms(saves)?;
+        let factory = regions.get(sets::FACTORY_EEPROM);
+        let main_contents = kept_eeprom(saves.eeprom_main.or(factory))?;
+        let eeprom_main = BoardEeprom::mainboard(&main_contents, DEFAULT_EEPROM_TIMING);
+        let mie = build_mie(
+            regions,
+            board_config.sw1_bits,
+            &kept_eeprom(saves.eeprom_mie)?,
+        )?;
         let config = Config {
             board: board_config,
             cart: descriptor,
         };
         let mut board = HollyBoard::power_on(BoardProfile::NAOMI);
-        let endpoints = NaomiEndpoints::new(memory, g1, eeproms);
+        let endpoints = NaomiEndpoints::new(memory, g1, eeprom_main, mie);
         board.sync_lines(&endpoints);
         let params = Parameters::naomi(game.driver, dips_byte, regions, config);
         Ok(Box::new(Self {
@@ -1479,14 +974,10 @@ impl Cabinet {
         self.endpoints.cartridge()
     }
 
+    /// The Type 1 JVS I/O board on the MIE.
     #[must_use]
-    pub const fn eeproms(&self) -> &NaomiEeproms {
-        self.endpoints.eeproms()
-    }
-
-    #[must_use]
-    pub const fn jvs(&self) -> &JvsIoNode {
-        self.endpoints.jvs()
+    pub fn jvs(&self) -> Option<&JvsIoNode> {
+        self.endpoints.maple.jvs()
     }
 
     #[must_use]
@@ -1511,12 +1002,12 @@ impl Cabinet {
 
     #[must_use]
     pub fn eeprom_main(&self) -> &[u8] {
-        self.endpoints.eeproms().mainboard_bytes()
+        self.endpoints.eeprom_main.bytes()
     }
 
     #[must_use]
     pub fn eeprom_mie(&self) -> &[u8] {
-        self.endpoints.eeproms().mie_bytes()
+        self.endpoints.maple.eeprom().bytes()
     }
 
     pub(crate) fn set_inputs(&mut self, held: CabinetInput) {
@@ -1566,8 +1057,9 @@ impl Cabinet {
             arm: hb.arm,
             resampler: hb.resampler,
             cart: self.endpoints.cartridge().save_state(),
-            eeproms: self.endpoints.eeproms().save_state(),
+            eeprom_main: self.endpoints.eeprom_main.save_state(),
             mie: self.endpoints.maple.save_state(),
+            mie_cpu: self.endpoints.maple.save_cpu(),
         }
     }
 
@@ -1579,10 +1071,10 @@ impl Cabinet {
         debug_assert!(res.is_ok(), "validated BoardMemoryState");
         let res = self.endpoints.g1.cartridge_mut().load_state(s.cart);
         debug_assert!(res.is_ok(), "validated CartridgeState");
-        let res = self.endpoints.maple.eeproms_mut().load_state(s.eeproms);
-        debug_assert!(res.is_ok(), "validated NaomiEepromsState");
-        let res = self.endpoints.maple.load_state(s.mie);
-        debug_assert!(res.is_ok(), "validated MieBridgeState");
+        let res = self.endpoints.eeprom_main.load_state(&s.eeprom_main);
+        debug_assert!(res.is_ok(), "validated BoardEepromState");
+        let res = self.endpoints.maple.load_state(&s.mie, &s.mie_cpu);
+        debug_assert!(res.is_ok(), "validated MieScalars");
         self.schedule = s.board.schedule;
         self.board.sync_lines(&self.endpoints);
         self.refresh_frame_from_vram();
@@ -1591,13 +1083,15 @@ impl Cabinet {
     pub(crate) fn blocks(&self, mut f: impl FnMut(&MemBlock)) {
         self.board.blocks(&mut f);
         f(self.endpoints.memory.sram_block());
-        self.endpoints.eeproms().visit_blocks(f);
+        self.endpoints.eeprom_main.visit_blocks(&mut f);
+        self.endpoints.maple.visit_blocks(f);
     }
 
     pub(crate) fn blocks_mut(&mut self, mut f: impl FnMut(&mut MemBlock)) {
         self.board.blocks_mut(&mut f);
         f(self.endpoints.memory.sram_block_mut());
-        self.endpoints.maple.eeproms_mut().visit_blocks_mut(f);
+        self.endpoints.eeprom_main.visit_blocks_mut(&mut f);
+        self.endpoints.maple.visit_blocks_mut(f);
     }
 
     pub(crate) fn advance<X: Exec>(&mut self, exec: &mut Execution<'_, X>, sink: &mut impl Sink) {
@@ -1619,6 +1113,9 @@ impl Cabinet {
             }
         }
         self.emit_host_audio_before(target, sink);
+        // No event may be due between here and the cut, but the MIE still has
+        // T-states that start before it.
+        self.endpoints.maple.run_until(target);
         self.schedule.tick = target;
         exec.note_commit(0, target - 1);
         exec.count(|c| c.masters[0].steps += target - before);
@@ -1723,7 +1220,7 @@ impl Cabinet {
         // and immediately refresh DO (bit 4) before the next instruction.
         let port = &self.board.sh4().on_chip.port;
         let driven = (port.outputs() & port.levels()).to_le_bytes()[0];
-        self.endpoints.drive_mainboard_eeprom(start, driven);
+        self.endpoints.eeprom_main.write_port(start, driven);
 
         if event.is_none() {
             self.schedule.next_cpu = start + CORE_PERIOD;

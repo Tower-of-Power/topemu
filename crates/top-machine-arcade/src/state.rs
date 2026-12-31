@@ -77,7 +77,13 @@ impl Parameters {
                 hash.update([profile]);
             }
             DriverConfig::Cps2(cfg) => hash.update(cfg.wiring()),
-            DriverConfig::Atomiswave(cfg) => hash.update(cfg.identity_bytes()),
+            DriverConfig::Atomiswave(cfg) => {
+                hash.update(cfg.identity_bytes());
+                // Only a commercial cartridge has one.
+                if let Some(key) = cfg.cart_key {
+                    hash.update([key]);
+                }
+            }
             DriverConfig::Midway(_, wiring) => hash.update([wiring as u8]),
             DriverConfig::Naomi(cfg) => hash.update(cfg.identity_bytes()),
         }
@@ -90,16 +96,17 @@ impl Parameters {
             banks,
             config,
             continuations: match config {
-                DriverConfig::Midway(..)
-                | DriverConfig::Test
-                | DriverConfig::Atomiswave(_)
-                | DriverConfig::Naomi(_) => [0; 2],
+                DriverConfig::Midway(..) | DriverConfig::Test | DriverConfig::Atomiswave(_) => {
+                    [0; 2]
+                }
                 DriverConfig::Cps3(_) => [Cps3Config::cpu_revisions(), 0],
                 DriverConfig::Cps1(..) | DriverConfig::Cps2(_) | DriverConfig::Model1(..) => {
                     top_core::cpu_identity::continuation_identity()
                 }
                 DriverConfig::Frogger(_) => [top_core::cpu_identity::z80_continuations(); 2],
-                DriverConfig::System32(_) => [top_core::cpu_identity::z80_continuations(), 0],
+                DriverConfig::System32(_) | DriverConfig::Naomi(_) => {
+                    [top_core::cpu_identity::z80_continuations(), 0]
+                }
             },
             digest: regions.digest,
             length: regions.byte_len(),
@@ -360,11 +367,10 @@ impl Parameters {
             behaviour_epoch: p.epoch,
             tables: ArcadeMachine::resource_table().fingerprint(),
             continuations: match p.config {
-                DriverConfig::Midway(..)
-                | DriverConfig::Test
-                | DriverConfig::Atomiswave(_)
-                | DriverConfig::Naomi(_) => &[],
-                DriverConfig::Cps3(_) | DriverConfig::System32(_) => &p.continuations[..1],
+                DriverConfig::Midway(..) | DriverConfig::Test | DriverConfig::Atomiswave(_) => &[],
+                DriverConfig::Cps3(_) | DriverConfig::System32(_) | DriverConfig::Naomi(_) => {
+                    &p.continuations[..1]
+                }
                 DriverConfig::Cps1(..)
                 | DriverConfig::Cps2(_)
                 | DriverConfig::Frogger(_)
@@ -810,7 +816,7 @@ fn arcade_layouts_are_locked() {
         1,
         file::layout::<top_audio::CdResampler>(),
     );
-    file::assert_locked_layout(naomi::CHUNK_BOARD, 1, file::layout::<naomi::BoardScalars>());
+    file::assert_locked_layout(naomi::CHUNK_BOARD, 2, file::layout::<naomi::BoardScalars>());
     file::assert_locked_layout(naomi::CHUNK_SH4, 1, file::layout::<top_sh7750::Sh7750>());
     file::assert_locked_layout(naomi::CHUNK_HOLLY, 1, file::layout::<naomi::HollyScalars>());
     file::assert_locked_layout(naomi::CHUNK_AUDIO, 1, file::layout::<naomi::AudioScalars>());
@@ -831,10 +837,10 @@ fn arcade_layouts_are_locked() {
     );
     file::assert_locked_layout(
         naomi::CHUNK_EEPROMS,
-        1,
-        file::layout::<top_arcade_naomi::io::NaomiEepromsState>(),
+        2,
+        file::layout::<top_arcade_naomi::io::BoardEepromState>(),
     );
-    file::assert_locked_layout(naomi::CHUNK_MIE, 1, file::layout::<naomi::MieBridgeState>());
+    file::assert_locked_layout(naomi::CHUNK_MIE, 2, file::layout::<naomi::MieScalars>());
 }
 
 #[test]

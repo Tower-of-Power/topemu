@@ -32,6 +32,23 @@ so in your answer.
 
 A stop can be in the middle of a frame. `state.save` is refused there.
 
+## A bug in a recorded session
+
+With a `.topmovie` file, the recording plays up to the bug:
+
+```text
+movie.inspect   {"path": "bug.topmovie"}
+movie.open      {"path": "bug.topmovie", "media": ["game.md"]}
+movie.play      {"to": 1830}
+```
+
+`movie.inspect` lists the files that `media` needs, with their digests. Set
+points at any stop and call `movie.play` again. Writes, input, resets and option
+changes are refused until `movie.stop`. If `divergence` in `movie.status` is not
+null, the machine left the recording after `lastMatch`, so what you see may not
+be the bug. See
+<https://github.com/Tower-of-Power/topemu/blob/main/docs/tools/mcp.md#movies>.
+
 ## What wrote to this address?
 
 **Every write, in order.** `watch.create` logs without stopping:

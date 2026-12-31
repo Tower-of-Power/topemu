@@ -1032,7 +1032,9 @@ impl Driver<'_> {
                     self.publish_status();
                 }
                 Ok(Message::Debug(operation)) => {
-                    let probe = if self.movie.playing() {
+                    let before = self.compared_machine();
+                    let modified = self.status.debug_modified;
+                    let probe = if self.movie.editing() {
                         Err(MovieRefusal::Active.into())
                     } else if self.status.paused && !self.status.rewinding {
                         self.probe()
@@ -1041,6 +1043,13 @@ impl Driver<'_> {
                     };
                     operation(probe);
                     self.debug_status();
+                    let after = self.compared_machine();
+                    // Inside a field a machine can be without a hash.
+                    let hashed = matches!(after, Some((Some(_), _)));
+                    let marked = self.status.debug_modified && !modified;
+                    if after != before || (marked && !hashed) {
+                        self.movie.written();
+                    }
                     self.publish_status();
                 }
                 Ok(Message::CommitSave(reply)) => {
@@ -1974,6 +1983,17 @@ impl Driver<'_> {
             self.status.fast_forward = speed;
             self.anchor(Discontinuity::PacingChanged);
         }
+    }
+
+    /// While a playback is compared, all that a probe can change of it: the
+    /// machine, and the freezes that write to it in later fields. The cheats of
+    /// the movie also mark the session as modified, so that mark says less.
+    fn compared_machine(&mut self) -> Option<(Option<u64>, Vec<top_host_api::FreezeEntry>)> {
+        self.movie.compares().then(|| {
+            let state = self.session.state_hash().ok();
+            let probe = self.session.core().probe();
+            (state, probe.map_or_else(Vec::new, |probe| probe.freezes()))
+        })
     }
 
     fn probe(&mut self) -> Result<&mut dyn Probe, CommandError> {

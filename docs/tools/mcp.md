@@ -6,7 +6,7 @@ and plays no sound. It speaks JSON-RPC 2.0 on the standard streams, one message
 per line. Only protocol messages go to standard output.
 
 The server drives the same session and debugger as the desktop app. Emulated
-time passes only inside `run.*`, `input.tap`, `input.console`, and
+time passes only inside `run.*`, `movie.play`, `input.tap`, `input.console`, and
 `compare.step` / `compare.filmstrip` / `compare.find_frame` calls, so every
 other tool sees a stopped machine.
 
@@ -290,6 +290,7 @@ session.close      {"session":"ref"}
 | Audio | `audio.status`, `audio.capture`, `audio.clear`, `audio.analyze`, `audio.export_wav` |
 | Side-by-side compare | `compare.step`, `compare.frames`, `compare.audio`, `compare.filmstrip`, `compare.find_frame`, `compare.pixel`, `compare.palette` |
 | States | `state.save`, `state.list`, `state.load` |
+| Movies | [`movie.inspect`, `movie.open`, `movie.play`, `movie.status`, `movie.stop`](#movies) |
 | Scripts | `script.run`, `script.record_start`, `script.record_stop` |
 
 `tools/list` gives the arguments of each. An argument a tool does not declare is
@@ -2976,6 +2977,80 @@ Every other SH-2 opcode is spelled out, `BRAF` and `BSRF` included.
 `m68k_elf_as` writes SH-2 code as literal data and `sh_elf_as` does the same
 with 68000 code. Both do so with the Z80 and the SSP1601. Each of these spans
 has an `unmatched_producer` loss.
+
+### Movies
+
+A `.topmovie` file is a recorded play session: the start, every input and
+hashes of the machine along the way ([ADR-0042](../adr/0042-movie-container.md)).
+It holds no game. These tools open one as a session, so a bug that somebody
+recorded can be debugged at the field where it shows.
+
+1. `movie.inspect` with `path` runs nothing. It reports the system, the digests
+   and names of media and firmware, the start, the length in fields, the
+   anchors and the edits of a debugger (`taint`). `replay.mediaFiles` lists the
+   files to pass, and `replay.supported` says whether this server knows the
+   system. `movie.open` then compares the files and the version of the machine.
+2. `movie.open` with `path` and `media`, the game files in the order of
+   `replay.mediaFiles`. The same file in two consoles is given once. A Neo Geo
+   takes one file for each slot with a cartridge: a `.neo` file, a prepared
+   image or the zip of a set. The list names it by its first region, such as
+   `slot1.p`. Firmware is found by digest in the `bios` folder, whatever its
+   name. The result is a session that rests at the start of the movie.
+3. `movie.play` with `to` for a field of the movie, `fields` for a number of
+   fields, or neither for the end. A breakpoint or watchpoint stops it as usual.
+   Call `movie.play` again to go on. `run.step_frames` and `run.step` play the
+   movie too.
+4. `movie.stop` leaves the movie where it stands. A run past the end does the
+   same. The session is then live and takes input. Buttons that the recording
+   held stay held until `input.set` replaces them.
+
+```json
+{
+  "steps": [
+    {"tool": "movie.open", "arguments": {"path": "bug.topmovie", "media": ["game.md"]}},
+    {"tool": "movie.play", "arguments": {"to": 1830}},
+    {"tool": "watchpoint.create", "arguments": {"address": "0xff0a20"}},
+    {"tool": "movie.play", "arguments": {"fields": 60}}
+  ]
+}
+```
+
+A file that is not the recorded one is refused with the digest expected and the
+digest found. The same goes for a machine that this version builds differently.
+
+An anchor is a hash of the whole machine, stored at the start, every 600 fields
+and at the end. The playback compares the one at a field when the next field is
+asked for. `movie.status`, and `movie` in `run.status`, report:
+
+- `mode`: `playing`, `ended` or `live`.
+- `field` and `endField`. `field` counts complete fields. A breakpoint stops
+  inside the next one.
+- `lastMatch`: the field of the last anchor that matched.
+- `divergence`: the first anchor that differs, with the hashes `expected` and
+  `found`. The machine left the recording between `lastMatch` and this field.
+- `outcome`: `reproduced`, `diverged` or `unchecked`. Null while nothing is
+  decided.
+- `refused`: an input that the machine did not take.
+
+The first difference, a refused input and the end stop the run. They come as a
+`breakpoint_hit` without a `handle`, with a `reason`. After a difference
+`movie.play` goes on, but compares nothing more.
+
+While a movie plays, everything that reads the machine works. Input, resets,
+core options, disc and tape changes, and writes are refused, because they would
+change what the recording shows. So are `run.step_frames` with `reset`, and
+`compare.step` with an input for the session that plays. The refusal comes
+before the tool runs any field, and it names `movie.stop`, which leaves the
+movie. A script stops at the refused step. The steps before it have run.
+
+A state keeps its place in the movie, so one saved before the bug saves playing
+up to it again. Save and load between fields: after a breakpoint, `movie.play`
+with `fields` 1 finishes the field. Load it before the movie ends or is left.
+After that the state still loads, but the session stays live.
+
+The families that open are the rows of `FAMILIES` in
+`crates/top-runtime/src/launch/replay.rs`. A family with a `from_movie` joins
+with one row there. No tool names a family.
 
 ## Scripts
 

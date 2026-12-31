@@ -2,10 +2,15 @@
 //! Sammy Atomiswave board metadata, region helpers and synthetic diagnostic
 //! ROM set recipe (`docs/research/atomiswave/plan.md` §§3.1–3.2, 4).
 //!
-//! No copyrighted ROM, BIOS or key material is stored here. Firmware SHA-1
-//! digests are media facts cited from `docs/research/atomiswave/README.md` §3
-//! (MAME `7713cf7196a5f412c206117ce2c0d01320e5379f`,
-//! `src/mame/sega/dc_atomiswave.cpp:841–850`, `single-source`).
+//! No copyrighted ROM or BIOS data is stored here. Firmware SHA-1 digests are
+//! media facts cited from `docs/research/atomiswave/README.md` §3 (MAME
+//! `7713cf7196a5f412c206117ce2c0d01320e5379f`,
+//! `src/mame/sega/dc_atomiswave.cpp:841–850`, `single-source`). The commercial
+//! cartridges, with the key of each, are in `cartridges`.
+
+mod cartridges;
+
+pub use cartridges::*;
 
 use super::{LoadOp, RegionId, RomEntry, RomFlags, RomRegion, RomSetDef, sha1};
 use crate::{
@@ -32,6 +37,8 @@ pub const BOOT_FLASH_IC48: RegionId = RegionId::Other(2);
 pub const CART_PROGRAM: RegionId = RegionId::Other(3);
 pub const CART_DATA: RegionId = RegionId::Other(4);
 pub const COMM_MODULE: RegionId = RegionId::Other(5);
+/// The whole address space of a commercial cartridge, from byte 0.
+pub const CARTRIDGE: RegionId = RegionId::Other(6);
 
 /// Verified `awbios` candidate SHA-1 digests (`README.md` §3, `single-source`).
 pub const AWBIOS_IC23_REV1_SHA1: [u8; 20] = sha1(b"b4c1a26bc8906d5275eb28c701dff2b9365bcdfa");
@@ -114,6 +121,15 @@ pub const DRIVER: DriverInfo = DriverInfo {
     nvram: NVRAM,
 };
 
+/// [`DRIVER`] for the games of a cabinet with an upright monitor.
+pub const DRIVER_VERTICAL: DriverInfo = DriverInfo {
+    screen: ScreenSpec {
+        orientation: ScreenOrientation::Rot270,
+        ..DRIVER.screen
+    },
+    ..DRIVER
+};
+
 /// Region descriptor for the 128 KiB `IC23` boot flash (`0xFF` erased).
 #[must_use]
 pub const fn ic23_region() -> RomRegion {
@@ -131,6 +147,17 @@ pub const fn ic48_region() -> RomRegion {
         id: BOOT_FLASH_IC48,
         length: BOOT_FLASH_IC48_BYTES,
         erased: 0xFF,
+    }
+}
+
+/// Region descriptor for the address space of a commercial cartridge. Bytes
+/// that no ROM covers read as `erased`.
+#[must_use]
+pub const fn cartridge_region(length: usize, erased: u8) -> RomRegion {
+    RomRegion {
+        id: CARTRIDGE,
+        length,
+        erased,
     }
 }
 
@@ -168,8 +195,10 @@ pub const fn comm_module_region(length: usize, erased: u8) -> RomRegion {
 /// Sammy firmware set, `IC23` first listing (`README.md` §3, `single-source`).
 ///
 /// The dump holds little-endian instruction words in address order, so it
-/// loads [`LoadOp::Raw`]. The second listing differs from this one in six
-/// bytes and stays outside the recipe until a revision can be selected.
+/// loads [`LoadOp::Raw`]. A count in the dump itself shows the order: the SH-4
+/// `rts` word is at 30 even offsets in file order and at 0 with the bytes of
+/// each word swapped. The second listing differs from this one in six bytes
+/// and stays outside the recipe until a revision can be selected.
 pub const AWBIOS: RomSetDef = RomSetDef {
     regions: &[ic23_region()],
     entries: &[RomEntry {
@@ -190,96 +219,6 @@ pub const NO_CARTRIDGE: GameDef = GameDef {
     title: "Atomiswave (no cartridge)",
     driver: &DRIVER,
     set: &AWBIOS,
-};
-
-/// Program flash of a Type 1 cartridge at `IC18` (`8 MiB`).
-pub const TYPE1_PROGRAM_BYTES: usize = 0x80_0000;
-/// One mask ROM of a Type 1 cartridge (`16 MiB`). `IC11` is the first.
-pub const TYPE1_DATA_BYTES: usize = 0x100_0000;
-
-/// Dolphin Blue on a Type 1 cartridge: one program flash and five mask ROMs,
-/// `IC11` to `IC15` (`README.md` §4, MAME `dc_atomiswave.cpp:1008–1019`,
-/// `single-source`).
-///
-/// The images hold the bytes of the sockets, before the board logic. The
-/// data region starts at cartridge address `0x0100_0000`.
-pub const DOLPHIN: RomSetDef = RomSetDef {
-    bios_sets: &["awbios"],
-    regions: &[
-        cart_program_region(TYPE1_PROGRAM_BYTES, 0x00),
-        cart_data_region(5 * TYPE1_DATA_BYTES, 0x00),
-    ],
-    entries: &[
-        RomEntry {
-            name: "ax0401p01.ic18",
-            region: CART_PROGRAM,
-            offset: 0,
-            length: TYPE1_PROGRAM_BYTES,
-            sha1: sha1(b"cf3b5699f81235919dd3b1974d2ecb0376cb4552"),
-            crc32: 0x195d_6328,
-            op: LoadOp::Raw,
-            flags: RomFlags::NONE,
-        },
-        RomEntry {
-            name: "ax0401m01.ic11",
-            region: CART_DATA,
-            offset: 0,
-            length: TYPE1_DATA_BYTES,
-            sha1: sha1(b"e0623c84f66cada37d4c9399a7a8fc6866933144"),
-            crc32: 0x5e5d_ca57,
-            op: LoadOp::Raw,
-            flags: RomFlags::NONE,
-        },
-        RomEntry {
-            name: "ax0402m01.ic12",
-            region: CART_DATA,
-            offset: TYPE1_DATA_BYTES,
-            length: TYPE1_DATA_BYTES,
-            sha1: sha1(b"dcd23b8ddc82eab2f325266ffd7ed3fbc1bcdf71"),
-            crc32: 0x77dd_4771,
-            op: LoadOp::Raw,
-            flags: RomFlags::NONE,
-        },
-        RomEntry {
-            name: "ax0403m01.ic13",
-            region: CART_DATA,
-            offset: 2 * TYPE1_DATA_BYTES,
-            length: TYPE1_DATA_BYTES,
-            sha1: sha1(b"eec35badcfbfe412b7104a86c2111f5a1b5fb5cd"),
-            crc32: 0x911d_0674,
-            op: LoadOp::Raw,
-            flags: RomFlags::NONE,
-        },
-        RomEntry {
-            name: "ax0404m01.ic14",
-            region: CART_DATA,
-            offset: 3 * TYPE1_DATA_BYTES,
-            length: TYPE1_DATA_BYTES,
-            sha1: sha1(b"da686d86e176a9f24874d2916b1932f03a99a52d"),
-            crc32: 0xf82a_4ca3,
-            op: LoadOp::Raw,
-            flags: RomFlags::NONE,
-        },
-        RomEntry {
-            name: "ax0405m01.ic15",
-            region: CART_DATA,
-            offset: 4 * TYPE1_DATA_BYTES,
-            length: TYPE1_DATA_BYTES,
-            sha1: sha1(b"490c3ec471018895b7268ee33498dddaccbbfd5a"),
-            crc32: 0xb882_98d7,
-            op: LoadOp::Raw,
-            flags: RomFlags::NONE,
-        },
-    ],
-    ..RomSetDef::empty("dolphin")
-};
-
-/// Dolphin Blue. Its files are checked, and the start is refused until the
-/// protection device of the cartridge is emulated.
-pub const DOLPHIN_GAME: GameDef = GameDef {
-    title: "Dolphin Blue",
-    driver: &DRIVER,
-    set: &DOLPHIN,
 };
 
 /// Project-owned synthetic diagnostic BIOS payload for media-free CI testing.
@@ -370,6 +309,7 @@ mod tests {
             cart_program_region(0x80_0000, 0xFF),
             cart_data_region(MAX_CART_BYTES, 0x00),
             comm_module_region(0x1_0000, 0xFF),
+            cartridge_region(MAX_CART_BYTES, 0x00),
         ];
         for (i, a) in regions.iter().enumerate() {
             for b in &regions[i + 1..] {
@@ -402,22 +342,39 @@ mod tests {
     }
 
     #[test]
-    fn dolphin_fills_a_type_1_cartridge_without_gaps() {
-        const CARTRIDGE: DriverRegistry = DriverRegistry {
-            games: &[DOLPHIN_GAME],
-            auxiliary: &[AWBIOS],
-        };
-        let layout = CARTRIDGE.resolve(&DOLPHIN).unwrap();
-        assert_eq!(layout.sets.len(), 2);
-        assert_eq!(layout.sets[0].set_name, "awbios");
-        assert_eq!(layout.sets[1].set_name, "dolphin");
-        for region in DOLPHIN.regions {
-            let mut end = 0;
-            for entry in DOLPHIN.entries.iter().filter(|e| e.region == region.id) {
-                assert_eq!(entry.offset, end, "{}", entry.name);
-                end += entry.length;
+    fn every_cartridge_resolves_with_the_firmware_and_fits_its_board() {
+        assert_eq!(CARTRIDGES.len(), 34);
+        let mut names = vec![];
+        for cartridge in CARTRIDGES {
+            let set = cartridge.game.set;
+            let name = set.set_name;
+            assert!(!names.contains(&name), "{name}");
+            names.push(name);
+            let registry = DriverRegistry {
+                games: &[],
+                auxiliary: &[AWBIOS],
+            };
+            let layout = registry.resolve(set).unwrap();
+            assert_eq!(layout.sets[0].set_name, "awbios", "{name}");
+
+            let (slot, limit) = match cartridge.board {
+                // The Sega board of this set has 8 MiB parts, not 16 MiB ones.
+                CartridgeKind::Type3 if name == "anmlbskt" => (0x80_0000, 0x800_0000),
+                CartridgeKind::Type1 | CartridgeKind::Type3 => (0x100_0000, 0x800_0000),
+                CartridgeKind::Type2 => (0x200_0000, MAX_CART_BYTES),
+                CartridgeKind::Development => (0x80_0000, 0x800_0000),
+            };
+            let roms = || set.entries.iter().filter(|e| e.region == CARTRIDGE);
+            assert_eq!(set.regions[0].id, CARTRIDGE, "{name}");
+            let end = roms().map(|e| e.offset + e.length).max().unwrap();
+            assert_eq!(set.regions[0].length, end, "{name}");
+            assert_eq!(roms().next().unwrap().offset, 0, "{name}");
+            for rom in roms() {
+                // The 16 MiB ROM at IC10 of `ggisuka` starts in the middle.
+                let ic10 = cartridge.board == CartridgeKind::Type1 && rom.offset == 0x80_0000;
+                assert!(rom.offset % slot == 0 || ic10, "{name} {}", rom.name);
+                assert!(rom.offset < limit, "{name} {}", rom.name);
             }
-            assert_eq!(end, region.length);
         }
     }
 

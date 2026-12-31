@@ -476,17 +476,16 @@ fn model1_session_keeps_independent_battery_eeprom_and_sample_phase() {
 }
 
 fn build_naomi_mie_write_rom(addr: u8, val: u8) -> Vec<u8> {
-    use top_core::arcade::drivers::naomi::{MIE_CMD_SUB, MIE_SUB_EEPROM_WRITE};
-
-    let mie_hdr = u32::from_le_bytes([MIE_CMD_SUB, 0x20, 0x00, 1]);
-    let mie_cmd = u32::from_le_bytes([MIE_SUB_EEPROM_WRITE, addr, val, 0x00]);
+    // Command D2 of `firmware/naomi-mie-diag` writes a byte to the MIE EEPROM.
+    let mie_hdr = u32::from_le_bytes([0xD2, 0x20, 0x00, 1]);
+    let mie_cmd = u32::from_le_bytes([addr, val, 0x00, 0x00]);
     let writes: [(u32, u32); 9] = [
         (0xAC01_0000, (1 << 31) | 1),
         (0xAC01_0004, 0x0C01_1000),
         (0xAC01_0008, mie_hdr),
         (0xAC01_000C, mie_cmd),
         (0xA05F_6C8C, 0x6155_405F), // SB_MDAPRO
-        (0xA05F_6C80, 0x0200_0000), // SB_MSYS
+        (0xA05F_6C80, 0xFFFF_0000), // SB_MSYS
         (0xA05F_6C04, 0x0C01_0000), // SB_MDSTAR
         (0xA05F_6C14, 1),           // SB_MDEN
         (0xA05F_6C18, 1),           // SB_MDST
@@ -525,7 +524,9 @@ fn naomi_session_persists_mie_eeprom_and_defaults_erased_without_file() {
     use top_core::arcade::{
         LoadOp, RomEntry, RomFlags, RomSetDef, Signature,
         drivers::naomi,
-        romset::naomi::{self as naomi_sets, DIAGNOSTIC_BIOS_BYTES, DIAGNOSTIC_CART_BYTES},
+        romset::naomi::{
+            self as naomi_sets, DIAGNOSTIC_BIOS_BYTES, DIAGNOSTIC_CART_BYTES, DIAGNOSTIC_MIE_BYTES,
+        },
     };
 
     let diag = REGISTRY.game("naomi_diag").unwrap();
@@ -533,6 +534,7 @@ fn naomi_session_persists_mie_eeprom_and_defaults_erased_without_file() {
         &REGISTRY.resolve(diag.set).unwrap(),
         &[
             ("naomi_diag.ic27", DIAGNOSTIC_BIOS_BYTES),
+            ("naomi_diag.mie", DIAGNOSTIC_MIE_BYTES),
             ("naomi_diag.cart", DIAGNOSTIC_CART_BYTES),
         ][..],
     )
@@ -543,24 +545,40 @@ fn naomi_session_persists_mie_eeprom_and_defaults_erased_without_file() {
     assert_eq!(fresh.saves().image(MIE_EEPROM).unwrap(), &[0xFF; 128]);
 
     let rom = build_naomi_mie_write_rom(0x2A, 0x5A);
-    let sig = Signature::of(&rom);
-    let set = Box::leak(Box::new(RomSetDef {
-        regions: Box::leak(Box::new([naomi_sets::boot_eprom_region()])),
-        entries: Box::leak(Box::new([RomEntry {
-            name: "naomi_diag.ic27",
-            region: naomi_sets::BOOT_EPROM,
+    let entry = |name, region, bytes: &[u8]| {
+        let sig = Signature::of(bytes);
+        RomEntry {
+            name,
+            region,
             offset: 0,
-            length: rom.len(),
+            length: bytes.len(),
             sha1: sig.sha1,
             crc32: sig.crc32,
             op: LoadOp::Raw,
             flags: RomFlags::NONE,
-        }])),
+        }
+    };
+    let set = Box::leak(Box::new(RomSetDef {
+        regions: Box::leak(Box::new([
+            naomi_sets::boot_eprom_region(),
+            naomi_sets::mie_program_region(naomi_sets::MIE_PROGRAM_BYTES),
+        ])),
+        entries: Box::leak(Box::new([
+            entry("naomi_diag.ic27", naomi_sets::BOOT_EPROM, &rom),
+            entry(
+                "naomi_diag.mie",
+                naomi_sets::MIE_PROGRAM,
+                DIAGNOSTIC_MIE_BYTES,
+            ),
+        ])),
         ..RomSetDef::empty("naomi_diag_mie_save")
     }));
     let regions = assemble_regions(
         &REGISTRY.resolve(set).unwrap(),
-        &[("naomi_diag.ic27", rom.as_slice())][..],
+        &[
+            ("naomi_diag.ic27", rom.as_slice()),
+            ("naomi_diag.mie", DIAGNOSTIC_MIE_BYTES),
+        ][..],
     )
     .unwrap();
     let game = Box::leak(Box::new(GameDef {
@@ -570,7 +588,7 @@ fn naomi_session_persists_mie_eeprom_and_defaults_erased_without_file() {
     }));
 
     let mut writer = ArcadeSession::boot(game, &regions, &[1], None, NonZeroU64::MIN).unwrap();
-    run(&mut writer, 1);
+    run(&mut writer, 2);
     let saved_mie = writer.saves().image(MIE_EEPROM).unwrap().to_vec();
     assert_eq!(saved_mie[0x2A], 0x5A);
     assert_eq!(writer.saves().image(EEPROM).unwrap()[0x2A], 0xFF);

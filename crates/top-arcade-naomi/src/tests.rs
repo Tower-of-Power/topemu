@@ -9,32 +9,31 @@ use crate::{
         REG_DMA_ADDR_LO, REG_DMA_COUNT, REG_PIO_ADDR_HI, REG_PIO_ADDR_LO, REG_PIO_DATA,
     },
     io::{
-        ANALOG_CENTER, AUDIO_REF_HZ, AUDIO_REF_PERIOD, BUS_HZ, BUS_PERIOD, CABINET_COIN1,
-        CABINET_COIN2, CABINET_SERVICE, CABINET_TEST, CABINET_TILT, CORE_HZ, CORE_PERIOD,
-        DEFAULT_EEPROM_TIMING, DOT_FULL_HZ, DOT_FULL_PERIOD, DOT_HALF_HZ, DOT_HALF_PERIOD,
-        EEPROM_BYTES, GRID_DOMAIN, GRID_HZ, GRID_RATIO, HOST_SAMPLE_HZ, HOST_SAMPLE_PERIOD,
-        JVS_115200_HZ, JVS_115200_PERIOD, JVS_BROADCAST_ADDR, JVS_CMD_ADD_COIN, JVS_CMD_CMD_REV,
-        JVS_CMD_COMM_REV, JVS_CMD_FEATURES, JVS_CMD_IO_IDENT, JVS_CMD_JVS_REV, JVS_CMD_MAIN_ID,
-        JVS_CMD_READ_ANALOG, JVS_CMD_READ_COINS, JVS_CMD_READ_SWITCHES, JVS_CMD_RESET,
-        JVS_CMD_RESET_ARG, JVS_CMD_SET_ADDR, JVS_CMD_SUB_COIN, JVS_CMD_WRITE_GPO,
+        ANALOG_CENTER, AUDIO_REF_HZ, AUDIO_REF_PERIOD, BUS_HZ, BUS_PERIOD, BoardEeprom,
+        CABINET_COIN1, CABINET_COIN2, CABINET_SERVICE, CABINET_TEST, CABINET_TILT, CORE_HZ,
+        CORE_PERIOD, DEFAULT_EEPROM_TIMING, DOT_FULL_HZ, DOT_FULL_PERIOD, DOT_HALF_HZ,
+        DOT_HALF_PERIOD, EEPROM_BYTES, GRID_DOMAIN, GRID_HZ, GRID_RATIO, HOST_SAMPLE_HZ,
+        HOST_SAMPLE_PERIOD, JVS_115200_HZ, JVS_115200_PERIOD, JVS_BROADCAST_ADDR, JVS_CMD_ADD_COIN,
+        JVS_CMD_CMD_REV, JVS_CMD_COMM_REV, JVS_CMD_FEATURES, JVS_CMD_IO_IDENT, JVS_CMD_JVS_REV,
+        JVS_CMD_MAIN_ID, JVS_CMD_READ_ANALOG, JVS_CMD_READ_COINS, JVS_CMD_READ_SWITCHES,
+        JVS_CMD_RESET, JVS_CMD_RESET_ARG, JVS_CMD_SET_ADDR, JVS_CMD_SUB_COIN, JVS_CMD_WRITE_GPO,
         JVS_CMD_WRITE_GPO_BIT, JVS_HOST_ADDR, JVS_MARK, JVS_MAX_PAYLOAD, JVS_REPORT_OK,
         JVS_REPORT_PARAM_ERR, JVS_STATUS_OK, JVS_STATUS_UNKNOWN_CMD, JVS_SYNC, JvsFrameError,
         JvsIoNode, JvsIoState, JvsPacket, MAPLE_2M_HZ, MAPLE_2M_PERIOD, MIE_GPIO3_CLK_BIT,
         MIE_GPIO3_CS_BIT, MIE_GPIO3_DI_BIT, MODULE_HZ, MODULE_PERIOD, NATIVE_SAMPLE_HZ,
-        NATIVE_SAMPLE_PERIOD, NaomiEeproms, NaomiEepromsState, PLAYER_DOWN, PLAYER_LEFT,
-        PLAYER_PUSH1, PLAYER_PUSH2, PLAYER_PUSH3, PLAYER_PUSH4, PLAYER_PUSH5, PLAYER_PUSH6,
-        PLAYER_PUSH7, PLAYER_RIGHT, PLAYER_SERVICE, PLAYER_START, PLAYER_UP, SH4_EEPROM_CLK_BIT,
-        SH4_EEPROM_CS_BIT, SH4_EEPROM_DI_BIT, TYPE1_COIN_MODULUS, TYPE1_GPO_MASK, TYPE1_IO_IDENT,
-        decode_jvs_frame, encode_jvs_frame,
+        NATIVE_SAMPLE_PERIOD, PLAYER_DOWN, PLAYER_LEFT, PLAYER_PUSH1, PLAYER_PUSH2, PLAYER_PUSH3,
+        PLAYER_PUSH4, PLAYER_PUSH5, PLAYER_PUSH6, PLAYER_PUSH7, PLAYER_RIGHT, PLAYER_SERVICE,
+        PLAYER_START, PLAYER_UP, SH4_EEPROM_CLK_BIT, SH4_EEPROM_CS_BIT, SH4_EEPROM_DI_BIT,
+        TYPE1_COIN_MODULUS, TYPE1_GPO_MASK, TYPE1_IO_IDENT, decode_jvs_frame, encode_jvs_frame,
     },
     memory::{
         BOOT_ROM_BASE, BOOT_ROM_BYTES, BOOT_ROM_END, BoardConfig, BoardGeneration, BoardMemory,
-        BoardMemoryState, BoardRegion, ClxUnit, ELAN_RAM_BASE, ELAN_RAM_END, HOLLY_DMA_B_BASE,
-        HOLLY_DMA_B_END, MAIN_RAM_BASE, MAIN_RAM_END, MAIN_RAM_MIRROR_BASE, MAIN_RAM_MIRROR_END,
-        MemoryError, MemoryTarget, MonitorMode, SRAM_BASE, SRAM_END, SW1_MONITOR_31KHZ_BIT,
-        VRAM_A_NARROW_BASE, VRAM_A_NARROW_END, VRAM_A_WIDE_BASE, VRAM_A_WIDE_END,
-        VRAM_B_NARROW_END, VRAM_B_WIDE_BASE, VRAM_B_WIDE_END, VramView, WAVE_RAM_BASE,
-        WAVE_RAM_END, WriteOutcome, decode_address, narrow_to_wide_vram_offset,
+        BoardMemoryState, ClxUnit, ELAN_RAM_BASE, ELAN_RAM_END, HOLLY_DMA_B_BASE, HOLLY_DMA_B_END,
+        MAIN_RAM_BASE, MAIN_RAM_END, MAIN_RAM_MIRROR_BASE, MAIN_RAM_MIRROR_END, MemoryError,
+        MemoryTarget, MonitorMode, SRAM_BASE, SRAM_END, SW1_MONITOR_31KHZ_BIT, VRAM_A_NARROW_BASE,
+        VRAM_A_NARROW_END, VRAM_A_WIDE_BASE, VRAM_A_WIDE_END, VRAM_B_NARROW_END, VRAM_B_WIDE_BASE,
+        VRAM_B_WIDE_END, VramView, WAVE_RAM_BASE, WAVE_RAM_END, WriteOutcome, decode_address,
+        narrow_to_wide_vram_offset,
     },
 };
 use alloc::{vec, vec::Vec};
@@ -97,35 +96,26 @@ fn board_config_and_generation_capacities_match_spec() {
     assert_eq!(BoardGeneration::Naomi2.total_vram_bytes(), 32 * 1024 * 1024);
     assert_eq!(BoardGeneration::Naomi2.elan_ram_bytes(), 32 * 1024 * 1024);
 
-    let cfg_31 = BoardConfig::new(
-        BoardGeneration::Naomi1,
-        BoardRegion::Japan,
-        MonitorMode::Vga31kHz,
-    );
+    let cfg_31 = BoardConfig::new(BoardGeneration::Naomi1, MonitorMode::Vga31kHz);
     assert_eq!(cfg_31.sw1_bits, SW1_MONITOR_31KHZ_BIT);
     assert!(cfg_31.monitor.sw1_1_high());
     assert!(cfg_31.validate().is_ok());
 
-    let cfg_15 = BoardConfig::new(
-        BoardGeneration::Naomi2,
-        BoardRegion::Export,
-        MonitorMode::Rgb15kHz,
-    );
+    let cfg_15 = BoardConfig::new(BoardGeneration::Naomi2, MonitorMode::Rgb15kHz);
     assert_eq!(cfg_15.sw1_bits, 0);
     assert!(!cfg_15.monitor.sw1_1_high());
     assert!(cfg_15.validate().is_ok());
 
-    let cfg_sw = BoardConfig::with_sw1(BoardGeneration::Naomi1, BoardRegion::Usa, 0b1011).unwrap();
+    let cfg_sw = BoardConfig::with_sw1(BoardGeneration::Naomi1, 0b1011).unwrap();
     assert_eq!(cfg_sw.monitor, MonitorMode::Vga31kHz);
     assert_eq!(
-        BoardConfig::with_sw1(BoardGeneration::Naomi1, BoardRegion::Usa, 0x10),
+        BoardConfig::with_sw1(BoardGeneration::Naomi1, 0x10),
         Err(MemoryError::InvalidConfig)
     );
 
     // Contradictory SW1:1 vs monitor strap rejected.
     let bad = BoardConfig {
         generation: BoardGeneration::Naomi1,
-        region: BoardRegion::Korea,
         monitor: MonitorMode::Vga31kHz,
         sw1_bits: 0,
     };
@@ -138,11 +128,7 @@ fn board_config_and_generation_capacities_match_spec() {
 
 #[test]
 fn first_and_last_byte_of_every_ram_block_and_image_edge_naomi1() {
-    let cfg = BoardConfig::new(
-        BoardGeneration::Naomi1,
-        BoardRegion::Japan,
-        MonitorMode::Vga31kHz,
-    );
+    let cfg = BoardConfig::new(BoardGeneration::Naomi1, MonitorMode::Vga31kHz);
     let mut rom = vec![0xEE; BOOT_ROM_BYTES];
     rom[0] = 0x11;
     rom[BOOT_ROM_BYTES - 1] = 0x99;
@@ -282,11 +268,7 @@ fn holly_dma_b_decodes_consistently_on_naomi1_and_naomi2() {
 
 #[test]
 fn naomi2_decodes_clx_b_and_elan_explicitly_before_aliasing() {
-    let cfg = BoardConfig::new(
-        BoardGeneration::Naomi2,
-        BoardRegion::Japan,
-        MonitorMode::Rgb15kHz,
-    );
+    let cfg = BoardConfig::new(BoardGeneration::Naomi2, MonitorMode::Rgb15kHz);
     let mut mem = BoardMemory::erased(cfg).unwrap();
 
     // Decode check: NAOMI 2 resolves CLX2 B and ELAN explicitly (mirror = false).
@@ -361,11 +343,7 @@ fn naomi2_decodes_clx_b_and_elan_explicitly_before_aliasing() {
 
 #[test]
 fn sram_vs_flash_write_distinction_and_side_effect_free_peek() {
-    let cfg = BoardConfig::new(
-        BoardGeneration::Naomi1,
-        BoardRegion::Export,
-        MonitorMode::Vga31kHz,
-    );
+    let cfg = BoardConfig::new(BoardGeneration::Naomi1, MonitorMode::Vga31kHz);
     let mut rom = vec![0x42; BOOT_ROM_BYTES];
     rom[0] = 0xDE;
     rom[1] = 0xAD;
@@ -549,11 +527,7 @@ fn g1_dma_advancing_aligned_burst_tail_upper_ram_irq_and_mid_burst_restore() {
     img.place_socket(0x0400, rom_data.clone().into_boxed_slice())
         .unwrap();
 
-    let cfg = BoardConfig::new(
-        BoardGeneration::Naomi1,
-        BoardRegion::Japan,
-        MonitorMode::Vga31kHz,
-    );
+    let cfg = BoardConfig::new(BoardGeneration::Naomi1, MonitorMode::Vga31kHz);
     let mut mem = BoardMemory::erased(cfg).unwrap();
 
     let mut cart = Cartridge::new(img);
@@ -885,7 +859,7 @@ fn clock_grid_ratios_and_periods_are_exact() {
     assert_eq!(JVS_115200_HZ * JVS_115200_PERIOD, GRID_HZ);
 }
 
-fn shift_sh4_eeprom_bits(eeproms: &mut NaomiEeproms, t: &mut u64, value: u32, bit_count: u8) {
+fn shift_sh4_eeprom_bits(eeprom: &mut BoardEeprom, t: &mut u64, value: u32, bit_count: u8) {
     for shift in (0..bit_count).rev() {
         let di = if (value >> shift) & 1 != 0 {
             SH4_EEPROM_DI_BIT
@@ -893,13 +867,13 @@ fn shift_sh4_eeprom_bits(eeproms: &mut NaomiEeproms, t: &mut u64, value: u32, bi
             0
         };
         *t += 1_000;
-        eeproms.write_mainboard_port(*t, SH4_EEPROM_CS_BIT | di);
+        eeprom.write_port(*t, SH4_EEPROM_CS_BIT | di);
         *t += 1_000;
-        eeproms.write_mainboard_port(*t, SH4_EEPROM_CS_BIT | SH4_EEPROM_CLK_BIT | di);
+        eeprom.write_port(*t, SH4_EEPROM_CS_BIT | SH4_EEPROM_CLK_BIT | di);
     }
 }
 
-fn shift_mie_eeprom_bits(eeproms: &mut NaomiEeproms, t: &mut u64, value: u32, bit_count: u8) {
+fn shift_mie_eeprom_bits(eeprom: &mut BoardEeprom, t: &mut u64, value: u32, bit_count: u8) {
     for shift in (0..bit_count).rev() {
         let di = if (value >> shift) & 1 != 0 {
             MIE_GPIO3_DI_BIT
@@ -907,110 +881,115 @@ fn shift_mie_eeprom_bits(eeproms: &mut NaomiEeproms, t: &mut u64, value: u32, bi
             0
         };
         *t += 1_000;
-        eeproms.write_mie_gpio3(*t, MIE_GPIO3_CS_BIT | di);
+        eeprom.write_port(*t, MIE_GPIO3_CS_BIT | di);
         *t += 1_000;
-        eeproms.write_mie_gpio3(*t, MIE_GPIO3_CS_BIT | MIE_GPIO3_CLK_BIT | di);
+        eeprom.write_port(*t, MIE_GPIO3_CS_BIT | MIE_GPIO3_CLK_BIT | di);
     }
 }
 
 #[test]
 fn serial_eeproms_x16_mainboard_and_x8_mie_are_independent_and_roundtrip() {
-    let mut eeproms = NaomiEeproms::erased();
+    let erased = [0xFF; EEPROM_BYTES];
+    let mut mainboard = BoardEeprom::mainboard(&erased, DEFAULT_EEPROM_TIMING);
+    let mut mie = BoardEeprom::mie(&erased, DEFAULT_EEPROM_TIMING);
     let mut t = 10_000u64;
 
     // 1. Mainboard x16 EEPROM: EWEN (1 + 00 + 110000 = 9 bits), then WRITE addr 5 = 0xCAFE.
-    eeproms.write_mainboard_port(t, SH4_EEPROM_CS_BIT);
-    shift_sh4_eeprom_bits(&mut eeproms, &mut t, 0b1_0011_0000, 9);
+    mainboard.write_port(t, SH4_EEPROM_CS_BIT);
+    shift_sh4_eeprom_bits(&mut mainboard, &mut t, 0b1_0011_0000, 9);
     t += 1_000;
-    eeproms.write_mainboard_port(t, 0); // deselect
+    mainboard.write_port(t, 0); // deselect
 
     t += 1_000;
-    eeproms.write_mainboard_port(t, SH4_EEPROM_CS_BIT);
+    mainboard.write_port(t, SH4_EEPROM_CS_BIT);
     // WRITE opcode 01, 6-bit address 0x05, 16-bit payload 0xCAFE.
-    shift_sh4_eeprom_bits(&mut eeproms, &mut t, (0b1_0100_0101 << 16) | 0xCAFE, 25);
+    shift_sh4_eeprom_bits(&mut mainboard, &mut t, (0b1_0100_0101 << 16) | 0xCAFE, 25);
     t += 1_000;
-    eeproms.write_mainboard_port(t, 0); // deselect -> starts programming busy!
-    assert!(eeproms.mainboard().busy_until().is_some());
+    mainboard.write_port(t, 0); // deselect -> starts programming busy!
+    assert!(mainboard.busy_until().is_some());
 
     // Mid-program POD state save & restore!
-    let mid = eeproms.save_state();
-    let mid_rt = pod_roundtrip(mid, NaomiEepromsState::reset_state());
+    let mid = mainboard.save_state();
+    let mid_rt = pod_roundtrip(mid, Eeprom93c46State::reset(Organization::X16));
     assert_eq!(mid_rt, mid);
-    let mut eeproms_copy = NaomiEeproms::erased();
-    eeproms_copy.load_state(mid_rt).unwrap();
+    let mut mainboard_copy = BoardEeprom::mainboard(&erased, DEFAULT_EEPROM_TIMING);
+    mainboard_copy.load_state(&mid_rt).unwrap();
 
     // Advance past write deadline on both -> 0xCAFE stored big-endian at word 5 (bytes 10..12).
     let done_t = t + DEFAULT_EEPROM_TIMING.write + 10_000;
-    eeproms.advance(done_t);
-    eeproms_copy.advance(done_t);
-    assert_eq!(eeproms.mainboard_bytes()[10..12], [0xCA, 0xFE]);
-    assert_eq!(eeproms_copy.mainboard_bytes()[10..12], [0xCA, 0xFE]);
-    // MIE x8 EEPROM remained completely untouched!
-    assert!(eeproms.mie_bytes().iter().all(|&b| b == 0xFF));
+    mainboard.advance(done_t);
+    mainboard_copy.advance(done_t);
+    assert_eq!(mainboard.bytes()[10..12], [0xCA, 0xFE]);
+    assert_eq!(mainboard_copy.bytes()[10..12], [0xCA, 0xFE]);
 
     // Read back word 5 from mainboard x16 over SH-4 port bits.
     t = done_t + 1_000;
-    eeproms.write_mainboard_port(t, SH4_EEPROM_CS_BIT);
-    shift_sh4_eeprom_bits(&mut eeproms, &mut t, 0b1_1000_0101, 9);
+    mainboard.write_port(t, SH4_EEPROM_CS_BIT);
+    shift_sh4_eeprom_bits(&mut mainboard, &mut t, 0b1_1000_0101, 9);
     // Dummy 0 bit appears on DO right after the last address edge!
-    assert_eq!(eeproms.read_mainboard_port_do(), 0);
+    assert_eq!(mainboard.read_port(), 0);
     let mut read_word = 0u16;
     for _ in 0..16 {
         t += 1_000;
-        eeproms.write_mainboard_port(t, SH4_EEPROM_CS_BIT);
+        mainboard.write_port(t, SH4_EEPROM_CS_BIT);
         t += 1_000;
-        eeproms.write_mainboard_port(t, SH4_EEPROM_CS_BIT | SH4_EEPROM_CLK_BIT);
-        read_word = (read_word << 1) | u16::from(eeproms.read_mainboard_port_do() != 0);
+        mainboard.write_port(t, SH4_EEPROM_CS_BIT | SH4_EEPROM_CLK_BIT);
+        read_word = (read_word << 1) | u16::from(mainboard.read_port() != 0);
     }
     assert_eq!(read_word, 0xCAFE);
     t += 1_000;
-    eeproms.write_mainboard_port(t, 0);
+    mainboard.write_port(t, 0);
 
     // 2. MIE x8 EEPROM: EWEN (1 + 00 + 1100000 = 10 bits), then WRITE addr 0x2A = 0x5B.
     t += 1_000;
-    eeproms.write_mie_gpio3(t, MIE_GPIO3_CS_BIT);
-    shift_mie_eeprom_bits(&mut eeproms, &mut t, 0b10_0110_0000, 10);
+    mie.write_port(t, MIE_GPIO3_CS_BIT);
+    shift_mie_eeprom_bits(&mut mie, &mut t, 0b10_0110_0000, 10);
     t += 1_000;
-    eeproms.write_mie_gpio3(t, 0);
+    mie.write_port(t, 0);
 
     t += 1_000;
-    eeproms.write_mie_gpio3(t, MIE_GPIO3_CS_BIT);
+    mie.write_port(t, MIE_GPIO3_CS_BIT);
     // WRITE opcode 01, 7-bit address 0x2A, 8-bit payload 0x5B.
-    shift_mie_eeprom_bits(&mut eeproms, &mut t, (0b10_1010_1010 << 8) | 0x5B, 18);
+    shift_mie_eeprom_bits(&mut mie, &mut t, (0b10_1010_1010 << 8) | 0x5B, 18);
     t += 1_000;
-    eeproms.write_mie_gpio3(t, 0);
+    mie.write_port(t, 0);
     t += DEFAULT_EEPROM_TIMING.write + 10_000;
-    eeproms.advance(t);
-    assert_eq!(eeproms.mie_bytes()[0x2A], 0x5B);
+    mie.advance(t);
+    assert_eq!(mie.bytes()[0x2A], 0x5B);
 
     // Read back byte 0x2A from MIE x8 over GPIO 3/5.
     t += 1_000;
-    eeproms.write_mie_gpio3(t, MIE_GPIO3_CS_BIT);
-    shift_mie_eeprom_bits(&mut eeproms, &mut t, 0b11_0010_1010, 10);
-    assert_eq!(eeproms.read_mie_gpio5_do(), 0); // dummy 0
+    mie.write_port(t, MIE_GPIO3_CS_BIT);
+    shift_mie_eeprom_bits(&mut mie, &mut t, 0b11_0010_1010, 10);
+    assert_eq!(mie.read_port(), 0); // dummy 0
     let mut read_byte = 0u8;
     for _ in 0..8 {
         t += 1_000;
-        eeproms.write_mie_gpio3(t, MIE_GPIO3_CS_BIT);
+        mie.write_port(t, MIE_GPIO3_CS_BIT);
         t += 1_000;
-        eeproms.write_mie_gpio3(t, MIE_GPIO3_CS_BIT | MIE_GPIO3_CLK_BIT);
-        read_byte = (read_byte << 1) | u8::from(eeproms.read_mie_gpio5_do() != 0);
+        mie.write_port(t, MIE_GPIO3_CS_BIT | MIE_GPIO3_CLK_BIT);
+        read_byte = (read_byte << 1) | u8::from(mie.read_port() != 0);
     }
     assert_eq!(read_byte, 0x5B);
 
     // Validate swapped organisation state is rejected!
-    let bad = NaomiEepromsState {
-        mainboard: Eeprom93c46State::reset(Organization::X8),
-        mie: Eeprom93c46State::reset(Organization::X8),
-    };
-    assert_eq!(eeproms.load_state(bad), Err(StateError::InvalidScalar));
+    assert_eq!(
+        mainboard.load_state(&mie.save_state()),
+        Err(StateError::InvalidScalar)
+    );
+    assert_eq!(
+        mie.load_state(&mainboard.save_state()),
+        Err(StateError::InvalidScalar)
+    );
 
     // Canonical MemId ordering of EEPROM blocks.
     let mut ids = Vec::new();
-    eeproms.visit_blocks(|b| {
-        assert_eq!(b.len(), EEPROM_BYTES);
-        ids.push(b.id());
-    });
+    for eeprom in [&mainboard, &mie] {
+        eeprom.visit_blocks(|b| {
+            assert_eq!(b.len(), EEPROM_BYTES);
+            ids.push(b.id());
+        });
+    }
     assert!(MemId::ordered(&ids));
 }
 

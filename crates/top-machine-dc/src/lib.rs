@@ -159,6 +159,10 @@ pub use top_sh7750::mmu::{
     Entry as Sh4TlbEntry, INSTRUCTION as SH4_ITLB_ENTRIES, UNIFIED as SH4_UTLB_ENTRIES,
 };
 pub use top_sh7750::peripherals::ccn as sh4_ccn;
+pub use top_sh7750::play::{
+    CompiledBlock, NativeBlocks, NativeCompile, NativeContext, NativeFailure, NativeHandle,
+    NativeStats, NativeStatus,
+};
 pub use top_sh7750::regs::{Registers as Sh4Registers, fpscr as sh4_fpscr, sr as sh4_sr};
 pub use top_state::file::{FillProfile, PowerOn};
 

@@ -356,6 +356,9 @@ pub trait NeoGeoExt: Sized {
     /// closed stays closed for its time. An input of another kind has one level
     /// and no use for the mask.
     ///
+    /// A host gives its samples of one input in time order: `at` is not before
+    /// its last sample of that input.
+    ///
     /// # Errors
     /// As [`Self::submit_neogeo`].
     fn neogeo_hold_switches(&mut self, at: Time, inputs: &[(Input, u8)])

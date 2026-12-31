@@ -37,5 +37,5 @@ from rate drift.
 
 ## Current implementation choice
 
-No NAOMI driver exists at filing. Use nominal 200/100/50 MHz and a 27 MHz
-video input as comparison parameters. Preserve phase and revision.
+The NAOMI driver uses nominal 200/100/50 MHz and a 27 MHz video input as
+comparison parameters. Preserve phase and revision.

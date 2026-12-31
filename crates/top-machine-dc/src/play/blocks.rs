@@ -29,9 +29,17 @@
 //! `Dc::power_cycle` must call [`DcBlockRunner::clear`] too: the new system
 //! starts its epoch at zero again, so the three can match by chance.
 //!
+//! # Host code
+//!
+//! [`DcBlockRunner::set_native_blocks`] gives the engine a backend that runs
+//! cached blocks as host code (`top_sh7750::play::native`). Without one, or
+//! after it failed, the cached interpreter runs every block. Host code belongs
+//! to a cached block and leaves with it. Everything above that drops the cached
+//! blocks therefore frees all host code too, and nothing of it is in a state.
+//!
 //! # References
 //!
-//! - `docs/adr/0095-foundation-b-block-execution-and-lockstep.md` §3.4
+//! - `docs/adr/0095-foundation-b-block-execution-and-lockstep.md` §§3.4, 7
 //! - `docs/adr/0076-execution-profiles-and-downgrade.md` §§3, 7
 //! - `crates/top-core/src/access.rs` (`HistoryStamp`)
 
@@ -43,7 +51,7 @@ use top_core::HistoryStamp;
 use top_dc::map;
 use top_dc::traffic::Instruction;
 use top_holly::bus_dma::Channel;
-use top_sh7750::play::{FastMemTable, Sh4PlayConfig, Sh4PlayEngine};
+use top_sh7750::play::{FastMemTable, NativeBlocks, Sh4PlayConfig, Sh4PlayEngine};
 use top_sh7750::{Event, Sh7750};
 use top_time::{DcTimebase, Time};
 
@@ -97,7 +105,15 @@ impl DcBlockRunner {
         &self.engine
     }
 
-    /// Drops every cached block.
+    /// Runs cached blocks as host code with `backend`, or with `None` leaves
+    /// all of them to the cached interpreter. The result is the same, so this
+    /// can change between any two passes.
+    pub fn set_native_blocks(&mut self, backend: Option<Box<dyn NativeBlocks>>) {
+        self.engine.set_native_enabled(backend.is_some());
+        self.engine.set_native_blocks(backend);
+    }
+
+    /// Drops every cached block and its host code.
     pub fn clear(&mut self) {
         self.engine.on_state_restore();
         self.seen = None;
