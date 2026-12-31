@@ -897,6 +897,8 @@ fn naomi_numbers_its_samples_through_a_reset_and_from_a_sample_edge() {
 
 #[test]
 fn naomi_rewinds_when_the_player_turns_it_on() {
+    use sha2::{Digest, Sha256};
+
     let mut session = naomi_session();
     assert!(!session.rewind_by_default());
     assert_eq!(session.rewind_storage(), (0, 0, false));
