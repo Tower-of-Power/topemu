@@ -24,15 +24,14 @@ use super::{
 use crate::{
     MonotonicClock, Runtime, RuntimeOptions,
     launch::gba::{
-        GBA_FIXED_CLOCK, GbaDesktop, GbaEntry, GbaFirmwareSource, GbaLaunchParams, GbaLinkDesktop,
-        GbaLinkSeatLaunch, GbaPresentation,
+        GBA_FIXED_CLOCK, GbaDesktop, GbaEntry, GbaFirmwareSource, GbaLaunchParams, GbaPresentation,
         replay::{
             BIOS, BOARD, CARTRIDGE, ENTRY, GbaMedia, LOG_PORTS, PRESET, RTC, ReplayLaunchError,
             SAVE, from_manifest, from_movie,
         },
         resolve_firmware,
     },
-    movie::{self, RecordOffer},
+    movie,
 };
 
 /// Folds the keys into work RAM for ever. It runs at any address.
@@ -61,7 +60,7 @@ const SAVER: [u32; 10] = [
     0xeaff_fffa, // b to the ldrh
 ];
 
-fn image(program: &[u32], at: usize, len: usize) -> Vec<u8> {
+pub(super) fn image(program: &[u32], at: usize, len: usize) -> Vec<u8> {
     let mut image = vec![0; len];
     for (word, code) in image[at..].chunks_exact_mut(4).zip(program) {
         word.copy_from_slice(&code.to_le_bytes());
@@ -74,13 +73,13 @@ pub(super) fn reader() -> Vec<u8> {
     image(&READER, 0, 0x400)
 }
 
-fn saver() -> Vec<u8> {
+pub(super) fn saver() -> Vec<u8> {
     let mut rom = image(&SAVER, 0, 0x400);
     rom[0x200..0x209].copy_from_slice(b"SRAM_V113");
     rom
 }
 
-fn params(overrides: Overrides, clock: ClockChoice) -> GbaLaunchParams {
+pub(super) fn params(overrides: Overrides, clock: ClockChoice) -> GbaLaunchParams {
     let entry = GbaEntry::DirectCart;
     let folder = Path::new("/nonexistent");
     GbaLaunchParams {
@@ -127,14 +126,14 @@ pub(super) fn strip(marker: u8) -> Swipe {
     strips[0].swipe().clone()
 }
 
-fn media(image: &[u8]) -> GbaMedia {
+pub(super) fn media(image: &[u8]) -> GbaMedia {
     GbaMedia {
         image: image.to_vec(),
         bios: None,
     }
 }
 
-fn row(movie: &BenchMovie) -> SeatManifest {
+pub(super) fn row(movie: &BenchMovie) -> SeatManifest {
     let Manifest::Bound { seats, .. } = &movie.manifest else {
         panic!("a recorded movie has a bound manifest");
     };
@@ -167,13 +166,13 @@ fn replay(
     (player.paused_by(), state(&mut player))
 }
 
-fn send(rig: &mut Rig<'_>, kind: HostEventKind) {
+pub(super) fn send(rig: &mut Rig<'_>, kind: HostEventKind) {
     let event = HostEvent { at: None, kind };
     rig.driver.command(Command::Input(event)).unwrap();
 }
 
 /// The records of `movie` without the one at `dropped`, each at its own turn.
-fn without(movie: &BenchMovie, dropped: usize) -> Vec<(usize, u64)> {
+pub(super) fn without(movie: &BenchMovie, dropped: usize) -> Vec<(usize, u64)> {
     let records = movie.log.records().iter().enumerate();
     records
         .filter(|(index, _)| *index != dropped)
@@ -399,7 +398,7 @@ fn a_movie_from_here_keeps_the_list_of_its_start_state() {
     }
 }
 
-fn ask(runtime: &Runtime, command: Command) -> Reply {
+pub(super) fn ask(runtime: &Runtime, command: Command) -> Reply {
     runtime.send(1, command).unwrap();
     loop {
         if let Event::Command { result, .. } = runtime.events().recv().unwrap() {
@@ -519,31 +518,6 @@ fn card_swipes_are_recorded_when_the_reader_takes_them() {
     let system = "gba".into();
     let refused = recorder.movie(MovieCommand::RecordFromHere { system });
     assert_eq!(refusal(refused), MovieRefusal::CardInReader);
-}
-
-#[test]
-fn consoles_on_a_link_cable_refuse_a_recording_by_name() {
-    // A link needs more stack than a test has.
-    let test = || {
-        let folder = tempfile::tempdir().unwrap();
-        let seat = GbaLinkSeatLaunch {
-            params: params(Overrides::default(), GBA_FIXED_CLOCK),
-            rom: Some(reader()),
-        };
-        let (desktop, _notices) = GbaLinkDesktop::open(vec![seat; 2], folder.path()).unwrap();
-        let clock = VirtualClock::default();
-        let mut linked = rig(&clock, desktop, None);
-        assert_eq!(linked.driver.record_offer(), RecordOffer::Linked);
-        let system = "gba".into();
-        let refused = linked.movie(MovieCommand::RecordFromPowerOn { system });
-        assert_eq!(refusal(refused), MovieRefusal::Linked);
-    };
-    std::thread::Builder::new()
-        .stack_size(8 * 1024 * 1024)
-        .spawn(test)
-        .unwrap()
-        .join()
-        .unwrap();
 }
 
 fn short_movie(desktop: GbaDesktop) -> BenchMovie {

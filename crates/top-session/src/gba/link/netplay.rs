@@ -12,8 +12,8 @@ use top_host_api::{StateContext, StateError};
 use top_state::StateHash;
 
 use super::{
-    super::{GbaNetplayOutcome, GbaNetplayPolicy, GbaRunError, saves::GbaSaveKey},
-    GbaLinkCheckpoint, GbaLinkMovieManifest, GbaLinkSession, GbaLinkSliceOutput,
+    super::{GbaCartInputs, GbaNetplayOutcome, GbaNetplayPolicy, GbaRunError, saves::GbaSaveKey},
+    GbaLinkCheckpoint, GbaLinkSession, GbaLinkSliceOutput, GbaLinkTopology,
 };
 
 pub const GBA_LINK_NETPLAY_VERSION: u8 = 2;
@@ -24,13 +24,22 @@ pub enum GbaLinkNetplayMode {
     DistributedSio,
 }
 
+/// What every seat and the cable started from.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct GbaLinkColdStart {
+    pub topology: GbaLinkTopology,
+    /// Fingerprint of ordered seat firmware, content, wiring and cable schema.
+    pub machine: [u8; 16],
+    pub seats: Vec<GbaCartInputs>,
+}
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct GbaLinkPeerIdentity {
     /// The link assembly runs the reference model on every seat.
     pub execution: top_host_api::ExecutionIdentity,
     pub version: u8,
     pub mode: GbaLinkNetplayMode,
-    pub manifest: GbaLinkMovieManifest,
+    pub cold: GbaLinkColdStart,
     pub opening_hash: StateHash,
 }
 
@@ -123,14 +132,23 @@ impl GbaLinkSession {
     /// Obtain the cold handshake for all ordered seats before admitting input.
     ///
     /// # Errors
-    /// Refuses a started or movie-controlled session and noncanonical state.
+    /// Refuses a started session and noncanonical state.
     pub fn netplay_identity(&mut self) -> Result<GbaLinkPeerIdentity, Error> {
-        self.check_movie_start().map_err(|_| Error::Refused)?;
+        let admitted = (0u8..)
+            .zip(&self.seats)
+            .any(|(seat, _)| self.system.gba_link_last_input_seq(SeatId(seat)).is_some());
+        if self.cut().edge() != 0 || self.saves_detached || admitted {
+            return Err(Error::Refused);
+        }
         Ok(GbaLinkPeerIdentity {
             execution: top_host_api::ExecutionIdentity::Exact,
             version: GBA_LINK_NETPLAY_VERSION,
             mode: GbaLinkNetplayMode::Replicated,
-            manifest: self.movie_manifest(),
+            cold: GbaLinkColdStart {
+                topology: self.topology,
+                machine: self.system.gba_link_fingerprint(),
+                seats: self.seats.iter().map(|seat| seat.cold.clone()).collect(),
+            },
             opening_hash: self.state_hash()?,
         })
     }

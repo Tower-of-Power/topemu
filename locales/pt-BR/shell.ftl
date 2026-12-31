@@ -77,7 +77,6 @@ shell-movie-no-lighter = Filmes exigem o perfil Preciso. Selecione Preciso nas c
 # Context: Tooltip of a disabled menu item that records a movie, also after its name in the command list: the game uses a modem. Room: two lines.
 shell-movie-no-line = Um filme não guarda o que chega pela linha do modem.
 # Context: Tooltip of a disabled menu item that records a movie, also after its name in the command list: several consoles run together over a link cable. Room: two lines.
-shell-movie-no-linked = Ainda não é possível gravar consoles conectados.
 # Context: Tooltip of a disabled menu item that records a movie, also after its name in the command list: cheats are on. Room: two lines.
 shell-movie-no-cheats = As trapaças alteraram este jogo. Grave desde o início.
 # Context: Tooltip of a disabled menu item that records a movie, also after its name in the command list: the user changed the game's memory in the debugger, or used a cheat that is off now. Room: two lines.

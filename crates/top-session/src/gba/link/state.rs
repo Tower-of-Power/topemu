@@ -46,12 +46,11 @@ impl GbaLinkSession {
     }
 
     /// # Errors
-    /// Refuses movie-controlled sessions and incompatible snapshots.
+    /// Refuses incompatible snapshots.
     pub fn restore_checkpoint(
         &mut self,
         checkpoint: &mut GbaLinkCheckpoint,
     ) -> Result<(), StateError> {
-        self.allow_external_load()?;
         self.restore_private(checkpoint)?;
         self.clear_rewind();
         Ok(())
@@ -100,9 +99,8 @@ impl GbaLinkSession {
     /// incomplete prefix, and battery writes stay detached from the host.
     ///
     /// # Errors
-    /// Refuses malformed images, unsupported contexts and movie-controlled sessions.
+    /// Refuses malformed images and unsupported contexts.
     pub fn load_bytes(&mut self, context: StateContext, bytes: &[u8]) -> Result<(), StateError> {
-        self.allow_external_load()?;
         self.install_bytes(context, bytes)?;
         self.clear_rewind();
         Ok(())
@@ -142,10 +140,7 @@ impl GbaLinkSession {
     }
 
     pub fn configure_rewind(&mut self, bytes: usize, fields: usize) -> bool {
-        if self.allow_external_load().is_err()
-            || fields == 0
-            || bytes < self.system.gba_link_positional_size().saturating_add(256)
-        {
+        if fields == 0 || bytes < self.system.gba_link_positional_size().saturating_add(256) {
             return false;
         }
         if let Some(history) = &mut self.history {
@@ -172,7 +167,7 @@ impl GbaLinkSession {
     /// # Errors
     /// Refuses provisional machine state.
     pub fn capture_rewind(&mut self) -> Result<Option<RewindCapture>, StateError> {
-        if self.confirmed.is_none() || self.allow_external_load().is_err() {
+        if self.confirmed.is_none() {
             return Ok(None);
         }
         let cut = self.system.cut();
@@ -193,9 +188,8 @@ impl GbaLinkSession {
     }
 
     /// # Errors
-    /// Refuses movie-controlled sessions, unavailable cuts and invalid images.
+    /// Refuses unavailable cuts and invalid images.
     pub fn rewind(&mut self, fields: usize) -> Result<(), StateError> {
-        self.allow_external_load()?;
         let history = self.history.as_mut().ok_or(StateError::Unsupported)?;
         let video = history.rewind(&mut self.system, fields)?;
         self.after_restore(false);

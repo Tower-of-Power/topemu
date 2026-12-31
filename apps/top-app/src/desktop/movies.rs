@@ -47,7 +47,6 @@ pub(super) fn record_offer(game: &Running) -> Option<MovieOffer> {
         RecordOffer::Unsupported => MovieOffer::NotHere,
         RecordOffer::Part(part) => MovieOffer::Part(part),
         RecordOffer::OutsideLine => MovieOffer::OutsideLine,
-        RecordOffer::Linked => MovieOffer::Linked,
         RecordOffer::Cheats => MovieOffer::Cheats,
         RecordOffer::Modified => MovieOffer::Modified,
         RecordOffer::Ready => MovieOffer::Ready,
