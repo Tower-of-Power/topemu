@@ -102,7 +102,7 @@ pub const NVRAM: &[NvramDecl] = &[
 /// Static Atomiswave board driver metadata (`plan.md` §§1, 3.2, 4).
 pub const DRIVER: DriverInfo = DriverInfo {
     board_id: BoardId::Atomiswave,
-    epoch: 2,
+    epoch: 3,
     clock: ClockRatio::new(GRID_HZ, 1),
     screen: ScreenSpec {
         width: 858,

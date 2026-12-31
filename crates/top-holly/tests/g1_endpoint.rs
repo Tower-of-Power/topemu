@@ -393,6 +393,44 @@ fn partial_end_unit_zero_pads_and_empty_end_does_not_mutate() {
     assert!(dma.busy(Channel::Drive));
 }
 
+/// U-5842: a cartridge fills the last unit of an uneven length with its own
+/// bytes, and the next transfer goes on after them.
+#[test]
+fn an_uneven_length_takes_whole_units_from_a_cartridge() {
+    let base = 0x0C01_0000;
+    let payload: Vec<u8> = (1u8..=96).collect();
+    for (length, moved) in [(1, 32), (31, 32), (32, 32), (33, 64)] {
+        let mut dma = BusDma::default();
+        let mut irq = Interrupts::default();
+        let mut mem = SparseMemory::new();
+        let mut endpoint = SyntheticEndpoint::new(payload.clone(), 864);
+        open_g1(&mut dma, &mut irq, 0x40, 0x7F);
+
+        start_g1(&mut dma, &mut irq, base, length, true);
+        assert_eq!(dma.g1_progress().total_bytes, moved, "{length}");
+        while dma.busy(Channel::Drive) {
+            assert!(matches!(
+                dma.g1_step(&mut endpoint, &mut mem, &mut irq),
+                G1StepOutcome::Committed {
+                    valid_bytes: 32,
+                    ..
+                }
+            ));
+        }
+        assert_eq!(irq.read(SB_ISTNRM), Some(1 << normal::G1_DMA_DONE));
+        assert_eq!(dma.read(SB_GDLEN), Some(length));
+        assert_eq!(dma.read(SB_GDLEND), Some(moved));
+        let taken = endpoint.cursor;
+        assert_eq!(u32::try_from(taken), Ok(moved), "{length}");
+        assert_eq!(mem.slice(base, moved), payload[..taken], "{length}");
+        assert_eq!(mem.slice(base + moved, 32), vec![SENTINEL; 32]);
+
+        start_g1(&mut dma, &mut irq, base, 32, true);
+        dma.g1_step(&mut endpoint, &mut mem, &mut irq);
+        assert_eq!(mem.slice(base, 32), payload[taken..taken + 32]);
+    }
+}
+
 #[test]
 fn endpoint_faults_stop_transfer_before_memory_mutation() {
     let base = 0x0C02_0000;

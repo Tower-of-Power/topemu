@@ -37,7 +37,7 @@
 //! |---|---|---|
 //! | `00` | `SB_ADSTAG` | device address; the G1 channel has none |
 //! | `04` | `SB_ADSTAR` | memory address |
-//! | `08` | `SB_ADLEN` | bytes, 0 is the maximum; G2 bit 31: disable at the end |
+//! | `08` | `SB_ADLEN` | bytes, 0 is the maximum (quirk 10); G2 bit 31: disable at the end |
 //! | `0C` | `SB_ADDIR` | 0: memory to device, 1: device to memory |
 //! | `10` | `SB_ADTSEL` | start by an interrupt: G2 bit 1, graphics bit 0. G2 bit 0: the request line gates the transfer, G2 bit 2: suspend works |
 //! | `14` | `SB_ADEN` | enable; 0 stops a transfer |
@@ -102,12 +102,26 @@
 //!    are write-only and latch in [`G1Timing`] without altering [`BusDma`]'s
 //!    saved-state layout. Exact hardware wait-cycle curves remain unmeasured
 //!    (U-5244, U-5843, U-5910).
+//! 10. **Lengths that are not a multiple of 32.** `SB_GDLEN` counts single
+//!     bytes: bits 24 to 0 are the length and read back as written. Memory
+//!     still takes whole units, so a length of 1 to 32 moves one unit, 33
+//!     moves two, and `01FFFFFF` as many as 0. The G2 and graphics lengths
+//!     count in units, and their bits 4 to 0 are reserved. (official \[1]
+//!     §8.4.1.3 to §8.4.1.5, confidence high; \[2]\[3] agree for the arcade
+//!     boards, \[4] drops the tail of a disc transfer and logs the length as
+//!     invalid)
+//!
+//!     What the last unit holds past the length depends on the device. For
+//!     the GD-ROM drive it is zeros, and the drive keeps its bytes. (official
+//!     \[1] §2.6.3 and §4.1.1.2, confidence high) [`BusDma::unit_length`]
+//!     tells the owner where the length ends. An arcade board sends its next
+//!     bytes. (\[2]\[3]; the manual does not cover those boards, U-5842)
 //!
 //! ## Known unknowns
 //!
 //! - U-5244: the time of a transfer and the points marked above.
-//! - U-5842: NAOMI G1 partial tail and count disagreement between cartridge
-//!   and Holly lengths.
+//! - U-5842: what a NAOMI board sends past an uneven length, and count
+//!   disagreement between cartridge and Holly lengths.
 //! - U-5843: NAOMI G1 arbitration edges and cycle-register timing.
 //! - U-5910: Atomiswave G1 transfer visibility, cancellation and cycle
 //!   controls.
@@ -123,6 +137,8 @@
 //!    `7713cf7196a5f412c206117ce2c0d01320e5379f` (single-source).
 //! 3. Flycast contributors, `core/hw/naomi/naomi.cpp:118–205` at commit
 //!    `6c97987589022eb883dcdc02c02ed69f1c44d247` (single-source).
+//! 4. Flycast contributors, `core/hw/gdrom/gdromv3.cpp:1299–1310` at commit
+//!    `fca27f0acddac84e997ecf4bfb2e6e12a8df8ecc` (single-source).
 
 use top_state::Pod;
 
@@ -566,7 +582,7 @@ pub struct G1Progress {
     pub start_address: u32,
     /// Current memory address (`SB_GDSTARD`).
     pub current_address: u32,
-    /// Total programmed transfer size in bytes (`0` after reset, or when a
+    /// Total transfer size in bytes, in whole units (`0` after reset, or when a
     /// zero-encoded 32 MiB length was stopped before any unit committed;
     /// otherwise retains the latched programmed length even if stopped or
     /// faulted before the first commit).
@@ -823,10 +839,11 @@ impl Channel {
         }
     }
 
-    /// Bits of the length register that count bytes.
+    /// Bits of the length register that count bytes (quirk 10).
     const fn length_mask(self) -> u32 {
         match self {
             Self::Graphics => 0x00FF_FFE0,
+            Self::Drive => 0x01FF_FFFF,
             _ => 0x01FF_FFE0,
         }
     }
@@ -1221,6 +1238,19 @@ impl BusDma {
         })
     }
 
+    /// Bytes of the unit of [`BusDma::next`] that the length covers. Less
+    /// than [`UNIT`] only in the last unit of an uneven G1 length (quirk 10),
+    /// and 0 when nothing runs.
+    #[must_use]
+    pub const fn unit_length(&self, channel: Channel) -> u32 {
+        let state = &self.channels[channel as usize];
+        if !state.busy {
+            return 0;
+        }
+        let left = programmed(channel, state.used.length).saturating_sub(state.moved);
+        if left < UNIT { left } else { UNIT }
+    }
+
     /// The owner has moved the 32 bytes of [`BusDma::next`].
     pub fn moved(&mut self, channel: Channel, irq: &mut Interrupts) {
         let [done, _, overrun] = channel.interrupts();
@@ -1570,12 +1600,16 @@ const fn low_u16(value: u32) -> u16 {
     u16::from_le_bytes([lo, hi])
 }
 
-/// Bytes of a transfer: a length of zero is the maximum.
-const fn bytes(channel: Channel, length: u32) -> u32 {
-    let length = length & channel.length_mask();
-    if length == 0 {
-        channel.length_mask() + UNIT
-    } else {
-        length
+/// The length in the register: zero is the maximum.
+const fn programmed(channel: Channel, length: u32) -> u32 {
+    let mask = channel.length_mask();
+    match length & mask {
+        0 => (mask | (UNIT - 1)) + 1,
+        length => length,
     }
+}
+
+/// Bytes that a transfer moves: the length in whole units (quirk 10).
+const fn bytes(channel: Channel, length: u32) -> u32 {
+    programmed(channel, length).next_multiple_of(UNIT)
 }
