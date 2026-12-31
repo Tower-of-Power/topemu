@@ -514,7 +514,7 @@ mod tests {
         draw(&mut detail, &device, 0, ONE);
         let buffers = |detail: &Detail| -> Vec<_> {
             let memories = detail.memories.all.iter();
-            memories.map(|memory| memory.as_ptr()).collect()
+            memories.map(Vec::as_ptr).collect()
         };
         let before = buffers(&detail);
         detail.forget();
