@@ -329,6 +329,18 @@ pub trait SmsStateExt: Sized {
     #[must_use]
     fn sms_content_hash(&self) -> [u8; 32];
 
+    /// SHA-256 and size of the cartridge payload as loaded.
+    #[must_use]
+    fn sms_payload_identity(&self) -> cart::PayloadIdentity;
+
+    /// Effective cartridge wiring, chosen or inferred at load.
+    #[must_use]
+    fn sms_cartridge_board(&self) -> cart::Board;
+
+    /// The firmware selected at load, if booting with firmware.
+    #[must_use]
+    fn sms_bios(&self) -> Option<&SmsBios>;
+
     /// # Errors
     /// Refuses an incompatible, invalid or unsupported File before committing.
     fn sms_load_file(

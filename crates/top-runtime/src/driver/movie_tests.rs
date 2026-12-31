@@ -33,6 +33,7 @@ mod odyssey;
 mod pce;
 mod pippin;
 mod roll;
+mod sms;
 mod verify;
 
 struct Rig<'a> {
