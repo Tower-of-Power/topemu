@@ -15,7 +15,7 @@ use std::{
 };
 use top_i18n::t;
 use top_runtime::{
-    Command, Event, input,
+    Command, Event, content_key, input,
     movie::{BenchMovie, MovieCommand, MovieEvent, MovieMode, Outcome, RecordOffer, RollCommand},
 };
 use top_ui::{settings::DataFolder, shell::MovieOffer};
@@ -23,6 +23,10 @@ use top_ui::{settings::DataFolder, shell::MovieOffer};
 #[cfg(not(test))]
 use super::leaving::PATIENCE;
 use super::{Desktop, Dialog, Pending, Running};
+use crate::launch::{
+    Staged,
+    neogeo::{SavedCabinet, load_cabinets, stage_cabinet},
+};
 
 /// The movie to play, or nothing after a cancel.
 pub(super) type Choice = Receiver<io::Result<Option<Box<BenchMovie>>>>;
@@ -166,12 +170,12 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         if busy || start_offer(game) != Some(MovieOffer::Ready) {
             return Ok(());
         }
-        let mut staged = self.restage(game).map_err(io::Error::other)?;
+        let mut staged = self.restage_for_movie(game)?;
         staged.record_from_start();
         self.start_with_movie(staged)
     }
 
-    fn start_with_movie(&mut self, mut staged: crate::launch::Staged) -> io::Result<()> {
+    fn start_with_movie(&mut self, mut staged: Staged) -> io::Result<()> {
         self.begin_launch();
         self.load_trace = crate::load_trace::Trace::start();
         staged.trace = self.load_trace.clone();
@@ -261,9 +265,30 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         if game.patched.is_some() || game.lighter_execution() {
             return Err(io::Error::other(t!("shell-notice-movie-not-here")));
         }
-        let mut staged = self.restage(game).map_err(io::Error::other)?;
+        let mut staged = self.restage_for_movie(game)?;
         staged.set_movie(movie, &self.config.settings, &self.folders)?;
         self.start_with_movie(staged)
+    }
+
+    /// Stage the running game again, from its file or its saved cabinet.
+    fn restage_for_movie(&self, game: &Running) -> io::Result<Staged> {
+        // No single file names a cabinet of several games.
+        let Some(cabinet) = self.neogeo_cabinet_of(game) else {
+            return self.restage(game).map_err(io::Error::other);
+        };
+        stage_cabinet(&self.config.settings, &self.folders, &cabinet)
+            .map_err(|refusal| io::Error::other(refusal.problem.message_in(self.bridge.locale())))
+    }
+
+    /// The saved Neo Geo cabinet that `game` runs. `None` for a game that does
+    /// not start again from what is saved, which [`Self::restage`] refuses.
+    fn neogeo_cabinet_of(&self, game: &Running) -> Option<SavedCabinet> {
+        if game.hardware_family != top_content::Family::NeoGeo || !restarts(game) {
+            return None;
+        }
+        load_cabinets(&self.neogeo_store_dir())
+            .into_iter()
+            .find(|cabinet| content_key::neogeo_cabinet(&cabinet.id) == game.key)
     }
 
     /// The playback paused the game.

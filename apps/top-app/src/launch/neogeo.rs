@@ -20,6 +20,7 @@ use std::{
     io::{self, Read, Write},
     num::NonZeroU8,
     path::{Path, PathBuf},
+    sync::Arc,
 };
 
 use sha2::{Digest, Sha256};
@@ -36,11 +37,15 @@ use top_content::{
 };
 use top_host_api::clock::ClockChoice;
 use top_runtime::{
-    Clock, NEOGEO_BIOS_KEY, NEOGEO_BOARD_KEY, NEOGEO_CONTROLLER_KEY, NEOGEO_CROP_304_KEY,
-    NEOGEO_FIXED_CLOCK, NEOGEO_REGION_KEY, NEOGEO_RTC_KEY, NEOGEO_RUN_AHEAD_KEY, NeoGeoBoard,
-    NeoGeoBoardVariant, NeoGeoControllerKind, NeoGeoDesktop, NeoGeoFirmware, NeoGeoFirmwareClass,
-    NeoGeoSession, NeoGeoStore, ResolvedNeoGeoSettings, Runtime, RuntimeOptions, config::Config,
+    Clock, FrameReceiver, NEOGEO_BIOS_KEY, NEOGEO_BOARD_KEY, NEOGEO_CONTROLLER_KEY,
+    NEOGEO_CROP_304_KEY, NEOGEO_FIXED_CLOCK, NEOGEO_REGION_KEY, NEOGEO_RTC_KEY,
+    NEOGEO_RUN_AHEAD_KEY, NeoGeoBoard, NeoGeoBoardVariant, NeoGeoControllerKind, NeoGeoDesktop,
+    NeoGeoFirmware, NeoGeoFirmwareClass, NeoGeoSession, NeoGeoStore, ResolvedNeoGeoSettings,
+    Runtime, RuntimeOptions,
+    config::Config,
     content_key,
+    launch::neogeo::{Cartridge as NeoGeoCartridge, NeoGeoMedia, from_movie},
+    movie::BenchMovie,
 };
 use top_session::neogeo_persist::{BiosChangePolicy, CabinetId, CardId, FileError, Files, Store};
 use top_ui::{
@@ -48,7 +53,10 @@ use top_ui::{
     shell::BoardSource,
 };
 
-use super::{BoardStatus, Launch, Refusal, Staged};
+use super::{
+    BoardStatus, Launch, Refusal, Staged,
+    replay::{self, Replays},
+};
 use crate::{GameRuntime, folders::Folders, load_error::Problem};
 
 pub(crate) const NAME: &str = "Neo Geo";
@@ -513,6 +521,33 @@ fn to_core_firmware(board: NeoGeoBoard, resolved: &fw::Firmware) -> io::Result<N
         .map_err(|error| io::Error::other(format!("Invalid Neo Geo firmware set: {error}.")))
 }
 
+/// The firmware a start boots with, and what its BIOS is.
+#[allow(clippy::result_large_err)] // Cold launch-error path.
+#[cfg_attr(not(test), allow(unused_variables))] // Only a test reads the folder here.
+fn load_firmware(
+    folder: &Path,
+    board: NeoGeoBoard,
+    row: Row,
+    paths: Paths<'_>,
+) -> Result<(Entry, NeoGeoFirmware), Problem> {
+    #[cfg(test)]
+    if let Some(fixture) = super::neogeo_fixture::firmware(folder, board) {
+        return Ok(fixture);
+    }
+    let resolved = fw::load(row, paths).map_err(|diag| {
+        let failing_path = match diag.role {
+            Role::Bios => paths.bios,
+            Role::Sm1 => paths.sm1,
+            Role::Sfix => paths.sfix,
+            Role::L0 => paths.l0,
+        };
+        firmware_problem(&diag, failing_path)
+    })?;
+    let firmware = to_core_firmware(board, &resolved.firmware)
+        .map_err(|error| Problem::new(error.to_string(), "firmware conversion"))?;
+    Ok((resolved.bios, firmware))
+}
+
 fn firmware_class(entry: Entry) -> NeoGeoFirmwareClass {
     match entry.class {
         Class::Stock | Class::GameCarried => NeoGeoFirmwareClass::Stock,
@@ -735,6 +770,15 @@ impl NeoGeoStart {
         cartridges.next().is_none().then(|| only.p())
     }
 
+    /// The cartridge of each slot, the first slot first.
+    fn core_cartridges(&self) -> Vec<Option<NeoGeoCartridge>> {
+        let catalogue = recipe::builtin().ok();
+        std::iter::once(&self.cartridge)
+            .chain(&self.extra_cartridges)
+            .map(|slot| Some(slot.as_ref()?.to_core_cartridge(catalogue)))
+            .collect()
+    }
+
     pub(crate) fn spawn(
         &self,
         clock: impl Clock + Send + 'static,
@@ -745,13 +789,7 @@ impl NeoGeoStart {
         let board = variant.board();
         let cab_id = self.cabinet_id;
         let firmware = self.firmware.clone();
-        let cat = recipe::builtin().ok();
-        let core_cart = self.cartridge.as_ref().map(|c| c.to_core_cartridge(cat));
-        let extra_carts: Vec<Option<_>> = self
-            .extra_cartridges
-            .iter()
-            .map(|slot| slot.as_ref().map(|c| c.to_core_cartridge(cat)))
-            .collect();
+        let cartridges = self.core_cartridges();
         let bios_sha256 = self.bios_sha256;
         let dips = self.dips;
         let fixed_clock = self.fixed_clock;
@@ -799,21 +837,19 @@ impl NeoGeoStart {
                 recipe_supported,
                 enhanced_options: false,
             };
-            let mut session = if variant.spec().slots > 1 || !extra_carts.is_empty() {
-                let mut all_carts = Vec::with_capacity(1 + extra_carts.len());
-                all_carts.push(core_cart);
-                all_carts.extend(extra_carts);
+            let mut session = if variant.spec().slots > 1 || cartridges.len() > 1 {
                 NeoGeoSession::boot_slots_with_saves(
                     variant,
                     firmware,
-                    &all_carts,
+                    &cartridges,
                     start,
                     &[],
                     settings,
                 )
             } else {
+                let cartridge = cartridges.into_iter().next().flatten();
                 NeoGeoSession::boot_variant_with_controller_and_saves(
-                    variant, controller, firmware, core_cart, start, settings,
+                    variant, controller, firmware, cartridge, start, settings,
                 )
             }
             .map_err(|error| io::Error::other(error.to_string()))?;
@@ -834,6 +870,27 @@ impl NeoGeoStart {
             )],
             ..Media::default()
         }
+    }
+}
+
+impl<C: Clock + Send + 'static> Replays<C> for NeoGeoStart {
+    /// The manifest gives the machine, and this start only the firmware and
+    /// the cartridges.
+    fn replay(
+        &self,
+        movie: Arc<BenchMovie>,
+        clock: C,
+        options: RuntimeOptions,
+        _: Vec<u8>,
+    ) -> io::Result<(Runtime, FrameReceiver)> {
+        let media = NeoGeoMedia {
+            firmware: self.firmware.clone(),
+            cartridges: self.core_cartridges(),
+        };
+        // No store: a playback writes nothing of the player's.
+        Runtime::spawn_neogeo(clock, options, move || {
+            from_movie(&movie, media).map_err(replay::refused)
+        })
     }
 }
 
@@ -1181,27 +1238,14 @@ pub(super) fn stage(
         bios_pref,
         controller,
     );
-    let resolved_fw = fw::load(
-        row,
-        Paths {
-            bios: bios_path.as_deref(),
-            sm1: sm1_path.as_deref(),
-            sfix: sfix_path.as_deref(),
-            l0: l0_path.as_deref(),
-        },
-    )
-    .map_err(|diag| {
-        let failing_path = match diag.role {
-            Role::Bios => bios_path.as_deref(),
-            Role::Sm1 => sm1_path.as_deref(),
-            Role::Sfix => sfix_path.as_deref(),
-            Role::L0 => l0_path.as_deref(),
-        };
-        refuse(firmware_problem(&diag, failing_path))
-    })?;
-    let core_fw = to_core_firmware(board, &resolved_fw.firmware)
-        .map_err(|e| refuse(Problem::new(e.to_string(), "firmware conversion")))?;
-    let bios_sha256: [u8; 32] = Sha256::digest(resolved_fw.firmware.bios()).into();
+    let paths = Paths {
+        bios: bios_path.as_deref(),
+        sm1: sm1_path.as_deref(),
+        sfix: sfix_path.as_deref(),
+        l0: l0_path.as_deref(),
+    };
+    let (bios_entry, core_fw) = load_firmware(&bios_dir, board, row, paths).map_err(refuse)?;
+    let bios_sha256: [u8; 32] = Sha256::digest(core_fw.bios()).into();
     let dips = dip_byte_for_controller(config, &key, controller);
     let fixed_clock = option(config, &key, NEOGEO_RTC_KEY) == Some("fixed");
     let run_ahead = option(config, &key, NEOGEO_RUN_AHEAD_KEY)
@@ -1237,7 +1281,7 @@ pub(super) fn stage(
                 NeoGeoBoard::Mvs => "MVS",
                 NeoGeoBoard::Aes => "AES",
             },
-            resolved_fw.bios.name,
+            bios_entry.name,
             region_label,
         ),
         source: if is_auto {
@@ -1252,7 +1296,7 @@ pub(super) fn stage(
         cabinet_id: DEFAULT_CABINET_ID,
         controller,
         firmware: core_fw,
-        bios_entry: resolved_fw.bios,
+        bios_entry,
         bios_sha256,
         cartridge: Some(cartridge),
         extra_cartridges: Vec::new(),
@@ -1411,27 +1455,15 @@ pub(crate) fn stage_cabinet(
         bios_pref,
         controller,
     );
-    let resolved_fw = fw::load(
-        Row::Mvs,
-        Paths {
-            bios: bios_path.as_deref(),
-            sm1: sm1_path.as_deref(),
-            sfix: sfix_path.as_deref(),
-            l0: l0_path.as_deref(),
-        },
-    )
-    .map_err(|diag| {
-        let failing_path = match diag.role {
-            Role::Bios => bios_path.as_deref(),
-            Role::Sm1 => sm1_path.as_deref(),
-            Role::Sfix => sfix_path.as_deref(),
-            Role::L0 => l0_path.as_deref(),
-        };
-        refuse(firmware_problem(&diag, failing_path))
-    })?;
-    let core_fw = to_core_firmware(NeoGeoBoard::Mvs, &resolved_fw.firmware)
-        .map_err(|e| refuse(Problem::new(e.to_string(), "firmware conversion")))?;
-    let bios_sha256: [u8; 32] = Sha256::digest(resolved_fw.firmware.bios()).into();
+    let paths = Paths {
+        bios: bios_path.as_deref(),
+        sm1: sm1_path.as_deref(),
+        sfix: sfix_path.as_deref(),
+        l0: l0_path.as_deref(),
+    };
+    let (bios_entry, core_fw) =
+        load_firmware(&bios_dir, NeoGeoBoard::Mvs, Row::Mvs, paths).map_err(refuse)?;
+    let bios_sha256: [u8; 32] = Sha256::digest(core_fw.bios()).into();
     let dips = dip_byte(config, &key);
     let fixed_clock = option(config, &key, NEOGEO_RTC_KEY) == Some("fixed");
     let run_ahead = option(config, &key, NEOGEO_RUN_AHEAD_KEY)
@@ -1463,7 +1495,7 @@ pub(crate) fn stage_cabinet(
         full: format!(
             "Neo Geo {} ({slot_count}-slot MVS) · {} · {}.",
             variant.name(),
-            resolved_fw.bios.name,
+            bios_entry.name,
             region_label,
         ),
         source: BoardSource::Explicit,
@@ -1474,7 +1506,7 @@ pub(crate) fn stage_cabinet(
         cabinet_id: CabinetId(cabinet.id),
         controller,
         firmware: core_fw,
-        bios_entry: resolved_fw.bios,
+        bios_entry,
         bios_sha256,
         cartridge: slot0,
         extra_cartridges,

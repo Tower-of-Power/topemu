@@ -25,16 +25,24 @@
 //! # Known unknowns
 //!
 //! None of its own.
-use crate::neogeo_store::{NeoGeoStore, NeoGeoWorker};
+use crate::{
+    CommandError, NeoGeoCabinetAction, Reply,
+    neogeo_store::{NeoGeoStore, NeoGeoWorker},
+};
 use std::{
     io,
     sync::mpsc::TryRecvError,
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 use top_host_api::{
-    Effect, EffectKind, Message, MessageLevel, MessageTarget, MessageType, SourceId,
+    Effect, EffectKind, EventError, HostEventKind, Message, MessageLevel, MessageTarget,
+    MessageType, SourceId,
+    neogeo::{CabinetAct, CabinetSwitch},
 };
-use top_session::{NeoGeoSession, neogeo_persist::Outcome};
+use top_session::{
+    NEOGEO_DIP_FREE_PLAY_KEY, NEOGEO_DIP_FREEZE_KEY, NeoGeoSession, NeoGeoStagedCard,
+    neogeo_persist::{CardId, Outcome},
+};
 
 /// The least time between two writes while the game runs.
 const GAP: Duration = Duration::from_millis(500);
@@ -44,6 +52,18 @@ const RETRY: Duration = Duration::from_secs(2);
 const CLOSE_FAILURES: u32 = 3;
 /// How long a close waits for one answer from the worker.
 const CLOSE_WAIT: Duration = Duration::from_secs(20);
+
+/// What a [`NeoGeoCabinetAction`] comes to.
+#[derive(Debug)]
+pub enum CabinetStep {
+    /// It did not change the machine, and this is the answer.
+    Done(Reply),
+    /// It is this input for the machine.
+    Event(HostEventKind),
+    /// It is this input, and the store follows the card once the machine has
+    /// accepted it.
+    Card(HostEventKind, Box<NeoGeoStagedCard>),
+}
 
 /// A Neo Geo session with its store.
 pub struct NeoGeoDesktop {
@@ -64,22 +84,111 @@ impl NeoGeoDesktop {
     ///
     /// # Errors
     /// The worker thread could not be started.
-    pub fn new(mut session: NeoGeoSession, store: Option<NeoGeoStore>) -> io::Result<Self> {
-        session.set_save_anchor(now_seconds());
+    pub fn new(session: NeoGeoSession, store: Option<NeoGeoStore>) -> io::Result<Self> {
         Ok(Self {
-            session,
             worker: store.map(NeoGeoWorker::start).transpose()?,
+            ..Self::without_store(session)
+        })
+    }
+
+    /// Wrap a session that keeps its images in memory.
+    pub(crate) fn without_store(mut session: NeoGeoSession) -> Self {
+        session.set_save_anchor(now_seconds());
+        Self {
+            session,
+            worker: None,
             in_flight: None,
             due: None,
             failures: 0,
             stopped: false,
             notice: None,
-        })
+        }
     }
 
     #[must_use]
     pub const fn session(&self) -> &NeoGeoSession {
         &self.session
+    }
+
+    pub(crate) const fn has_store(&self) -> bool {
+        self.worker.is_some()
+    }
+
+    /// What `action` comes to. The machine changes by a host event only, so a
+    /// movie has it (ADR-0042 L7).
+    ///
+    /// # Errors
+    /// Refuses a switch or a card slot that the board does not have, and a card
+    /// file that is not valid.
+    pub(crate) fn cabinet_step(
+        &mut self,
+        action: NeoGeoCabinetAction,
+    ) -> Result<CabinetStep, CommandError> {
+        let unsupported = || CommandError::Input(EventError::Unsupported);
+        let act = match action {
+            NeoGeoCabinetAction::ExportCard => {
+                let card = self.session.export_card().to_vec();
+                return Ok(CabinetStep::Done(Reply::State(card)));
+            }
+            NeoGeoCabinetAction::DetachSaves => {
+                self.session.detach_saves();
+                return Ok(CabinetStep::Done(Reply::Done));
+            }
+            NeoGeoCabinetAction::SetLiveDip { bit, on } => {
+                let key = match bit {
+                    6 => NEOGEO_DIP_FREE_PLAY_KEY,
+                    7 => NEOGEO_DIP_FREEZE_KEY,
+                    _ => return Err(unsupported()),
+                };
+                let value = if on { "on" } else { "off" };
+                return Ok(CabinetStep::Event(HostEventKind::Option {
+                    key: key.into(),
+                    value: value.into(),
+                }));
+            }
+            NeoGeoCabinetAction::InsertCard {
+                id,
+                sealed,
+                expected_head,
+                write_protected,
+            } => {
+                if !self.session.has_card_slot() {
+                    return Err(unsupported());
+                }
+                let saves = self.session.saves().ok_or_else(unsupported)?;
+                let staged = saves
+                    .stage_card(
+                        CardId(id),
+                        sealed.as_deref(),
+                        expected_head,
+                        write_protected,
+                    )
+                    .map_err(|error| {
+                        CommandError::Io(io::Error::other(format!(
+                            "Could not insert card: {error:?}"
+                        )))
+                    })?;
+                let act = CabinetAct::CardIn {
+                    image: Box::new(staged.card.bytes),
+                    write_protected: staged.card.write_protected,
+                };
+                return Ok(CabinetStep::Card(
+                    HostEventKind::NeoGeoCabinet(act),
+                    Box::new(staged),
+                ));
+            }
+            NeoGeoCabinetAction::Coin1 => CabinetAct::Press(CabinetSwitch::Coin1),
+            NeoGeoCabinetAction::Coin2 => CabinetAct::Press(CabinetSwitch::Coin2),
+            NeoGeoCabinetAction::Coin3 => CabinetAct::Press(CabinetSwitch::Coin3),
+            NeoGeoCabinetAction::Coin4 => CabinetAct::Press(CabinetSwitch::Coin4),
+            NeoGeoCabinetAction::NextGame => CabinetAct::Press(CabinetSwitch::NextGame),
+            NeoGeoCabinetAction::PrevGame => CabinetAct::Press(CabinetSwitch::PreviousGame),
+            NeoGeoCabinetAction::Test => CabinetAct::Press(CabinetSwitch::Test),
+            NeoGeoCabinetAction::Service => CabinetAct::Press(CabinetSwitch::Service),
+            NeoGeoCabinetAction::EjectCard => CabinetAct::CardOut,
+            NeoGeoCabinetAction::SetCardWriteProtect(on) => CabinetAct::CardProtect(on),
+        };
+        Ok(CabinetStep::Event(HostEventKind::NeoGeoCabinet(act)))
     }
 
     /// One pass of the core loop. It never blocks.

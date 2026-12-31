@@ -331,6 +331,16 @@ fn a_state_of_a_first_session_loads_in_a_later_one() {
     assert_eq!(second.system.neogeo_rtc(), first.system.neogeo_rtc());
 }
 
+/// Give the slot the image of a card, as a session does.
+fn put_in(s: &mut Harness, id: CardId, sealed: Option<&[u8]>, head: u64, write_protected: bool) {
+    let staged = s.saves.stage_card(id, sealed, head, write_protected);
+    let staged = staged.unwrap();
+    let card = &staged.card;
+    s.system
+        .neogeo_replace_card(&card.bytes, card.write_protected);
+    s.saves.track_card(staged);
+}
+
 #[test]
 fn eject_swap_reinsert_write_protect_and_export_manage_multiple_cards() {
     let mut store = Store::new(MemFiles::default());
@@ -351,12 +361,14 @@ fn eject_swap_reinsert_write_protect_and_export_manage_multiple_cards() {
 
     // Eject CARD_A, insert blank CARD_B with write-protect enabled.
     let at = s.system.cut();
-    assert_eq!(s.saves.eject_card(&mut s.system, at).unwrap(), Some(CARD_A));
-    let at = s.system.cut();
-    s.saves
-        .insert_card_at(&mut s.system, at, CARD_B, None, 0, true)
-        .unwrap()
+    s.system
+        .submit_neogeo(at, Input::CardInserted(false))
         .unwrap();
+    assert_eq!(s.saves.clear_active_card(), Some(CARD_A));
+    s.system
+        .submit_neogeo(at, Input::CardInserted(true))
+        .unwrap();
+    put_in(&mut s, CARD_B, None, 0, true);
     assert!(s.system.neogeo_card().write_protected());
     // Write-protected CARD_B blocks writes and stores its switch state.
     s.system.neogeo_replace_card(&[0x99u8; MEMCARD_BYTES], true);
@@ -366,8 +378,8 @@ fn eject_swap_reinsert_write_protect_and_export_manage_multiple_cards() {
 
     // Toggle write-protect off at a timestamped input.
     let at = s.system.cut();
-    s.saves
-        .set_card_write_protect(&mut s.system, at, false)
+    s.system
+        .submit_neogeo(at, Input::CardWriteProtect(false))
         .unwrap();
     run_to(&mut s.system, 180_000);
     assert!(!s.system.neogeo_card().write_protected());
@@ -377,15 +389,7 @@ fn eject_swap_reinsert_write_protect_and_export_manage_multiple_cards() {
     let exported_a = NeoGeoSaves::export_stored_card(card_a_sealed.as_deref().unwrap()).unwrap();
     assert_eq!(exported_a.export_raw()[0], 0x41);
     assert_eq!(exported_a.export_raw().len(), MEMCARD_BYTES);
-    s.saves
-        .insert_card(
-            &mut s.system,
-            CARD_A,
-            card_a_sealed.as_deref(),
-            card_a_head,
-            false,
-        )
-        .unwrap();
+    put_in(&mut s, CARD_A, card_a_sealed.as_deref(), card_a_head, false);
     assert_eq!(NeoGeoSaves::export_card(&s.system)[0], 0x41);
     assert_eq!(store.list_cards().unwrap(), vec![CARD_A, CARD_B]);
     assert!(

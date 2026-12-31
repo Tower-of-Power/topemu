@@ -12,7 +12,7 @@ extern crate std;
 
 use super::*;
 use crate::{Inspect, Play, RuleMatch};
-use alloc::{vec, vec::Vec};
+use alloc::vec;
 use top_bus::{Apply, Flow, Observer, Reservation};
 
 // Executed once per boot: the cartridge's MOVEQ after the mask change.
@@ -406,6 +406,106 @@ fn queued_host_inputs_apply_at_their_tick_and_a_past_time_is_refused() {
             Err(SubmitError::Past)
         );
     }
+}
+
+#[test]
+fn the_held_controls_count_what_waits_in_the_queue() {
+    let board = Board::Mvs;
+    let mut sys =
+        boot_controller_program(BoardVariant::Mv1, ControllerKind::Mahjong, 0xff, &[0x60fe])
+            .unwrap();
+    let field = board.grid().field();
+    let room = sys.neogeo_host_room();
+    let pad = |pressed| Input::Pad { port: 0, pressed };
+    for (edge, input) in [
+        (0, pad(1)),
+        (0, Input::Dips(0xbf)),
+        (field, pad(2)),
+        (field, Input::CardInserted(true)),
+        (field, Input::MahjongRow { row: 1, pressed: 3 }),
+    ] {
+        sys.submit_neogeo(at(board, edge), input).unwrap();
+    }
+    assert_eq!(sys.neogeo_host_room(), room - 5);
+
+    let (now, _) = sys.neogeo_held_controls(0);
+    assert_eq!((now.pads[0], now.dips), (1, 0xbf));
+    let (later, others) = sys.neogeo_held_controls(field);
+    assert_eq!((later.pads[0], later.dips), (2, 0xbf));
+    assert_eq!(others.mahjong_row(1), 3);
+
+    // The guest finds the same ones when it gets there.
+    run(&mut sys, field + 1);
+    assert_eq!(sys.neogeo_host_room(), room);
+    assert_eq!(sys.neogeo_held_controls(field + 1), (later, others));
+    assert_eq!(sys.machine().controls.regs.inputs, later);
+    assert!(sys.neogeo_card().inserted());
+}
+
+#[test]
+fn a_machine_boots_again_from_its_own_wiring() {
+    let system = |cartridges, wiring: Wiring, cabinet: &CabinetBoot| {
+        let firmware = firmware(wiring.board);
+        let card = CardBoot::default();
+        System::neogeo_boot_wired(
+            wiring,
+            firmware,
+            cartridges,
+            cabinet,
+            &card,
+            &[],
+            NonZeroU64::MIN,
+        )
+    };
+    for board in BOARDS {
+        let plain = boot(board);
+        let slots = vec![Some(cartridge(true))];
+        let again = system(slots, plain.neogeo_wiring(), &CabinetBoot::default()).unwrap();
+        assert_eq!(again.neogeo_state_identity(), plain.neogeo_state_identity());
+        assert_eq!(again.neogeo_cartridge_at(0), Some(&cartridge(true)));
+        assert_eq!(again.neogeo_cartridge_at(1), None);
+        assert_eq!(again.neogeo_firmware().bios(), firmware(board).bios());
+    }
+
+    let variant = BoardVariant::Mv2F;
+    let cabinet = CabinetBoot::for_variant(variant);
+    let slots = [None, Some(cartridge(true))];
+    let two = System::neogeo_boot_slots(
+        variant,
+        firmware(Board::Mvs),
+        &slots,
+        &cabinet,
+        &CardBoot::default(),
+        &[],
+        NonZeroU64::MIN,
+    )
+    .unwrap();
+    let wiring = two.neogeo_wiring();
+    let again = system(slots.to_vec(), wiring, &cabinet).unwrap();
+    assert_eq!(again.neogeo_state_identity(), two.neogeo_state_identity());
+
+    let refused = |wiring, slots: usize, cabinet| system(vec![None; slots], wiring, cabinet).err();
+    let aes = Wiring {
+        board: Board::Aes,
+        ..wiring
+    };
+    assert_eq!(refused(aes, 1, &cabinet), Some(BootError::VariantMismatch));
+    let pal = Wiring {
+        tv: TvStandard::Pal,
+        ..wiring
+    };
+    assert_eq!(refused(pal, 1, &cabinet), Some(BootError::VariantMismatch));
+    let bare = Wiring {
+        variant: None,
+        ..pal
+    };
+    assert_eq!(refused(bare, 1, &cabinet), Some(BootError::VariantMismatch));
+    assert_eq!(refused(wiring, 3, &cabinet), Some(BootError::SlotCount));
+    let maze = Wiring {
+        controller: ControllerKind::IrrMaze,
+        ..wiring
+    };
+    assert_eq!(refused(maze, 1, &cabinet), Some(BootError::Controller));
 }
 
 fn stop_at(board: Board, stop: (u8, u32)) -> (System<NeoGeo>, Inspect<Trace>, RunOutcome<()>) {

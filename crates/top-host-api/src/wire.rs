@@ -62,6 +62,7 @@ use crate::{
     KeySet, ResetKind, TapeKey, Time, TrackballInput, a8, a5200,
     clock::{CivilTime, ClockAct},
     gb::{BarcodeDigits, ServiceAnswer, ServiceData, ServiceEvent, SonarSamples},
+    neogeo::{CabinetAct, CabinetSwitch},
 };
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -597,6 +598,25 @@ tagged!(HostEventKind {
     47 GbBarcodeSwipe { seat, digits };
     48 GbSonarProfile { seat, samples };
     49 GbMobileService { seat, event };
+    50 NeoGeoCabinet(act);
+});
+
+tagged!(CabinetAct {
+    1 Press(switch);
+    2 CardIn { image, write_protected };
+    3 CardOut;
+    4 CardProtect(on);
+});
+
+tagged!(CabinetSwitch {
+    1 Coin1;
+    2 Coin2;
+    3 Coin3;
+    4 Coin4;
+    5 Service;
+    6 Test;
+    7 NextGame;
+    8 PreviousGame;
 });
 
 tagged!(TapeKey {

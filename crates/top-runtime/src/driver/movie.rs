@@ -279,7 +279,11 @@ impl Driver<'_> {
         if self.integrity_active() {
             return Err(MovieRefusal::Claim);
         }
-        if !self.saves.is_empty() || self.media.is_some() || self.pce_save_dir.is_some() {
+        if !self.saves.is_empty()
+            || self.media.is_some()
+            || self.pce_save_dir.is_some()
+            || self.session.holds_store()
+        {
             return Err(MovieRefusal::Saves);
         }
         if self.live_gdb.is_some() {

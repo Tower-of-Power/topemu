@@ -23,6 +23,7 @@ use crate::{
     input::declared_devices,
     io_worker::{self, SaveWorker},
     movie::{MovieRefusal, SEAT},
+    neogeo_desktop::CabinetStep,
     pacing::{CadenceWindow, Pacer, SpeedMeter, VSYNC_SPEED_LIMIT, VsyncPacer, cadence_locks},
     performance::latency::{FieldInput, InputTrace},
     performance::recording::{Field as FieldRow, Row},
@@ -1195,6 +1196,23 @@ impl Driver<'_> {
             .map_err(CommandError::Debug)
     }
 
+    /// Carries out a command for the cabinet or for the card slot of a Neo Geo.
+    fn neogeo_cabinet(
+        &mut self,
+        action: crate::NeoGeoCabinetAction,
+    ) -> Result<Reply, CommandError> {
+        let (kind, card) = match self.session.neogeo_cabinet(action)? {
+            CabinetStep::Done(reply) => return Ok(reply),
+            CabinetStep::Event(kind) => (kind, None),
+            CabinetStep::Card(kind, card) => (kind, Some(card)),
+        };
+        self.input(HostEvent { at: None, kind })?;
+        if let Some(card) = card {
+            self.session.neogeo_track_card(*card);
+        }
+        Ok(Reply::Done)
+    }
+
     /// Puts a unit in with the bytes of its file, or those that this session
     /// still has of it (ADR-0070 U8 and U10).
     fn insert_unit(&mut self, unit: &Unit) -> Result<(), CommandError> {
@@ -1507,7 +1525,7 @@ impl Driver<'_> {
             } => {
                 self.update_input(|input| input.set_control(path, control, value));
             }
-            Command::NeoGeoCabinet(action) => return self.session.neogeo_cabinet(action),
+            Command::NeoGeoCabinet(action) => return self.neogeo_cabinet(action),
             Command::ExportCdBram => return self.cd_bram(None),
             Command::ImportCdBram(bytes) => return self.cd_bram(Some(&bytes)),
             Command::ExportPceSave(store) => return self.pce_save(store, None),

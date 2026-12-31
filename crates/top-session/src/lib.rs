@@ -257,15 +257,15 @@ pub use neogeo::{
     NEOGEO_BIOS_KEY, NEOGEO_BOARD_KEY, NEOGEO_CONTROLLER_KEY, NEOGEO_CROP_304_KEY,
     NEOGEO_DIP_CHUTES_KEY, NEOGEO_DIP_COMM_ID_KEY, NEOGEO_DIP_CONTROLLER_KEY,
     NEOGEO_DIP_FREE_PLAY_KEY, NEOGEO_DIP_FREEZE_KEY, NEOGEO_DIP_LINK_KEY, NEOGEO_DIP_SETTING_KEY,
-    NEOGEO_IRRMAZE_TRACKBALL, NEOGEO_JOYPAD, NEOGEO_KIZUNA_4P, NEOGEO_MAHJONG,
+    NEOGEO_FIELD_CUT, NEOGEO_IRRMAZE_TRACKBALL, NEOGEO_JOYPAD, NEOGEO_KIZUNA_4P, NEOGEO_MAHJONG,
     NEOGEO_POPBOUNCE_DIAL, NEOGEO_REGION_KEY, NEOGEO_RTC_KEY, NEOGEO_RUN_AHEAD_KEY,
-    NeoGeoFirmwareClass, NeoGeoMovie, NeoGeoMovieEntry, NeoGeoReplayIdentity, NeoGeoSession,
-    ResolvedNeoGeoSettings, neogeo_achievement_guest, neogeo_achievement_offset,
+    NeoGeoFirmwareClass, NeoGeoManifestData, NeoGeoPowerOn, NeoGeoReplayIdentity, NeoGeoSession,
+    NeoGeoSlotMedia, ResolvedNeoGeoSettings, neogeo_achievement_guest, neogeo_achievement_offset,
     neogeo_option_schema, pad_bits as neogeo_pad_bits,
 };
 pub use neogeo_saves::{
     FIXED_CLOCK as NEOGEO_FIXED_CLOCK, NeoGeoSaves, NeoGeoStart, OpenError as NeoGeoOpenError,
-    OpenRequest as NeoGeoOpenRequest, RtcSeed as NeoGeoRtcSeed,
+    OpenRequest as NeoGeoOpenRequest, RtcSeed as NeoGeoRtcSeed, StagedCard as NeoGeoStagedCard,
     cart_ram_boot as neogeo_cart_ram_boot, open as neogeo_open_saves,
 };
 pub use nes_video::{
@@ -301,6 +301,7 @@ pub use top_core::neogeo::{
     BootError as NeoGeoBootError, CabinetBoot as NeoGeoCabinetBoot, CardBoot as NeoGeoCardBoot,
     CardSlot as NeoGeoCardSlot, ControllerKind as NeoGeoControllerKind, Firmware as NeoGeoFirmware,
     Fit as NeoGeoFit, Input as NeoGeoInput, Peripherals as NeoGeoPeripherals,
+    Wiring as NeoGeoWiring,
     board::MEMCARD_BYTES as NEOGEO_MEMCARD_BYTES,
     mvs::{
         DIP_CABINET as NEOGEO_DIP_CABINET, DIP_FREE_PLAY as NEOGEO_DIP_FREE_PLAY,

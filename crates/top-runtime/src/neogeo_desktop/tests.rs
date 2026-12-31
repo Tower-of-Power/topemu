@@ -7,8 +7,8 @@ use sha2::{Digest as _, Sha256};
 use std::path::Path;
 use top_core::neogeo::{Board, BoardVariant, Cartridge, ControllerKind, Firmware, rtc};
 use top_host_api::{
-    AudioSink, EffectSink, ExecutionPhase, FrameOutputs, PcmBatch, RunControl, RunOutcome,
-    VideoOut,
+    AudioSink, EffectSink, ExecutionPhase, FrameOutputs, HostEvent, PcmBatch, RunControl,
+    RunOutcome, VideoOut,
     clock::{CivilTime, ClockChoice, HostInstant},
 };
 use top_session::{
@@ -19,14 +19,14 @@ use top_session::{
 const CABINET: CabinetId = CabinetId([1; 16]);
 const CARD: CardId = CardId([2; 16]);
 
-fn words(out: &mut [u8], at: usize, code: &[u16]) {
+pub(crate) fn words(out: &mut [u8], at: usize, code: &[u16]) {
     for (i, word) in code.iter().enumerate() {
         out[at + 2 * i..at + 2 * i + 2].copy_from_slice(&word.to_be_bytes());
     }
 }
 
 /// It selects the cartridge's vectors and jumps to `$000100`.
-fn firmware() -> Firmware {
+pub(crate) fn firmware() -> Firmware {
     let mut bios = vec![0; 0x2_0000];
     bios[..8].copy_from_slice(&[0x00, 0x10, 0xf3, 0x00, 0x00, 0xc0, 0x01, 0x00]);
     words(
@@ -46,7 +46,7 @@ fn firmware() -> Firmware {
 
 /// It writes `value` to the first byte of the backup RAM and of the card, sets
 /// the calendar to its first date and waits.
-fn game(value: u8) -> Cartridge {
+pub(crate) fn game(value: u8) -> Cartridge {
     let mut code = Vec::new();
     let mut store = |byte: u8, address: u32| {
         let [_, high, low @ ..] = address.to_be_bytes();
@@ -129,7 +129,7 @@ fn boot_at(dir: &Path, cartridge: Cartridge, clock: ClockChoice) -> NeoGeoSessio
     .unwrap()
 }
 
-fn open(dir: &Path, cartridge: Cartridge) -> NeoGeoDesktop {
+pub(crate) fn open(dir: &Path, cartridge: Cartridge) -> NeoGeoDesktop {
     let store = NeoGeoStore::open(dir).unwrap();
     NeoGeoDesktop::new(boot(dir, cartridge), Some(store)).unwrap()
 }
@@ -236,8 +236,11 @@ fn the_running_game_writes_without_a_close() {
     passes(&mut desktop, || load(dir.path()).cabinet.is_some());
     assert_eq!(saved(dir.path()), (0x66, 0x66));
     // And again after the first write.
-    let at = desktop.session.cut();
-    desktop.session.set_card_write_protect(at, true).unwrap();
+    let protect = HostEvent {
+        at: None,
+        kind: HostEventKind::NeoGeoCabinet(CabinetAct::CardProtect(true)),
+    };
+    desktop.core().push_event(protect).unwrap();
     field(&mut desktop);
     field(&mut desktop);
     passes(&mut desktop, || {

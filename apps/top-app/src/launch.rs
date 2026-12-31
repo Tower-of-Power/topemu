@@ -4127,6 +4127,9 @@ mod elf_fixture;
 pub(crate) mod mars_fixture;
 
 #[cfg(test)]
+pub(crate) mod neogeo_fixture;
+
+#[cfg(test)]
 pub(crate) mod identity_tests;
 
 #[cfg(test)]

@@ -19,6 +19,7 @@ pub mod gb;
 pub mod guest;
 pub mod keyboard;
 pub mod keys;
+pub mod neogeo;
 pub mod observe;
 #[path = "debug/pcfx_timing.rs"]
 pub mod pcfx_timing;
@@ -319,7 +320,8 @@ pub enum EventError {
     /// The queue has no place left.
     Full,
     Unsupported,
-    /// The integrity gate refused it.
+    /// The integrity gate refused it, or the machine takes no such event at this
+    /// moment.
     Refused,
 }
 
@@ -733,6 +735,9 @@ pub enum HostEventKind {
         seat: u8,
         event: gb::ServiceEvent,
     },
+    /// An act at a Neo Geo cabinet or its memory card slot. Refused when the
+    /// board has no such part, and with a time after the cut.
+    NeoGeoCabinet(neogeo::CabinetAct),
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]

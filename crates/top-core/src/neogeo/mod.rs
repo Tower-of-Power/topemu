@@ -83,6 +83,7 @@ mod ext;
 mod linked;
 mod memory;
 mod state;
+mod switches;
 mod telemetry;
 
 #[cfg(test)]
@@ -141,7 +142,7 @@ use crate::{
     RunOutcome, Scratch, SubmitError, System, TableKind,
     profile::{Hooks, Stage},
 };
-use alloc::boxed::Box;
+use alloc::{boxed::Box, vec::Vec};
 use audio::Audio;
 use core::num::NonZeroU64;
 use memory::{Controls, Memory};
@@ -216,6 +217,18 @@ pub struct NeoGeoConfig {
     firmware_digest: [[u8; 32]; 4],
     /// SHA-256 of P, S, M1, V-A, V-B, C per slot; zero for an absent region or slot.
     region_digests: [[[u8; 32]; 6]; memory::MAX_SLOTS],
+}
+
+/// The board of a machine and what is plugged into it for good. With the media
+/// and the boot inputs it is all that [`NeoGeo::boot_wired`] needs to build the
+/// same machine again.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct Wiring {
+    pub board: Board,
+    /// `None` for a board that was booted without a row of its own.
+    pub variant: Option<BoardVariant>,
+    pub tv: TvStandard,
+    pub controller: ControllerKind,
 }
 
 /// The boot inputs of a cabinet (plan D8): everything that must be sealed to
@@ -770,6 +783,51 @@ impl HostChange {
                 | InputSource::CardWriteProtect => self.data <= 1,
             }
     }
+
+    /// The level now of the switches that share this input. `None` for an input
+    /// of another kind.
+    fn switches(self, inputs: regs::Inputs, peripherals: &Peripherals) -> Option<u8> {
+        match self.source {
+            InputSource::StartSelect => Some(inputs.start_select),
+            InputSource::Coins => Some(inputs.coins),
+            InputSource::Service => Some(u8::from(inputs.service)),
+            InputSource::Test => Some(u8::from(inputs.test)),
+            InputSource::ExtraStarts => Some(peripherals.extra_starts()),
+            _ => None,
+        }
+    }
+
+    /// Set the switch, stick or counter that this change is about. `false` for
+    /// a change of something else than the controls.
+    fn set_control(self, inputs: &mut regs::Inputs, peripherals: &mut Peripherals) -> bool {
+        let data = self.data;
+        let step = i16::from(i8::from_le_bytes([data]));
+        match self.source {
+            InputSource::Pad1 => inputs.pads[0] = data,
+            InputSource::Pad2 => inputs.pads[1] = data,
+            InputSource::StartSelect => inputs.start_select = data,
+            InputSource::Coins => inputs.coins = data,
+            InputSource::Service => inputs.service = data != 0,
+            InputSource::Test => inputs.test = data != 0,
+            InputSource::Dips => inputs.dips = data,
+            InputSource::Pad3 => peripherals.set_extra_pad(0, data),
+            InputSource::Pad4 => peripherals.set_extra_pad(1, data),
+            InputSource::ExtraStarts => peripherals.set_extra_starts(data),
+            InputSource::MahjongRow0 => peripherals.set_mahjong_row(0, data),
+            InputSource::MahjongRow1 => peripherals.set_mahjong_row(1, data),
+            InputSource::MahjongRow2 => peripherals.set_mahjong_row(2, data),
+            InputSource::TrackballX => peripherals.add_irrmaze_delta(step, 0),
+            InputSource::TrackballY => peripherals.add_irrmaze_delta(0, step),
+            InputSource::TrackballButtons => peripherals.set_irrmaze_buttons(data),
+            InputSource::Dial1 => peripherals.add_dial_delta(0, step),
+            InputSource::Dial2 => peripherals.add_dial_delta(1, step),
+            InputSource::Reset
+            | InputSource::CardInserted
+            | InputSource::CardWriteProtect
+            | InputSource::VlinerPanel => return false,
+        }
+        true
+    }
 }
 
 // Interval-local only. A restore, replay or new input submission always
@@ -1200,61 +1258,28 @@ impl NeoGeoMachine {
             .count();
         for index in 0..count {
             let event = self.host[index].take().expect("due host event");
-            let inputs = &mut self.controls.regs.inputs;
+            let controls = &mut self.controls;
             match event.source {
                 InputSource::Reset => {
                     self.reset(exec, NeoResetCause::Host, at);
                     reset = true;
                 }
-                InputSource::Pad1 => inputs.pads[0] = event.data,
-                InputSource::Pad2 => inputs.pads[1] = event.data,
-                InputSource::StartSelect => inputs.start_select = event.data,
-                InputSource::Coins => inputs.coins = event.data,
-                InputSource::Service => inputs.service = event.data != 0,
-                InputSource::Test => inputs.test = event.data != 0,
-                InputSource::Dips => inputs.dips = event.data,
-                InputSource::CardInserted => self.controls.card.set_inserted(event.data != 0),
+                InputSource::CardInserted => controls.card.set_inserted(event.data != 0),
                 InputSource::CardWriteProtect => {
-                    self.controls.card.set_write_protected(event.data != 0);
+                    controls.card.set_write_protected(event.data != 0);
                 }
                 InputSource::VlinerPanel => {
                     for i in 0..usize::from(self.config.slot_count) {
                         if self.config.cart_ram_profile_at(i).has_vliner_io() {
-                            self.controls.slots[i].vliner_io.set_panel(event.data);
+                            controls.slots[i].vliner_io.set_panel(event.data);
                         }
                     }
                 }
-                InputSource::Pad3 => self.controls.peripherals.set_extra_pad(0, event.data),
-                InputSource::Pad4 => self.controls.peripherals.set_extra_pad(1, event.data),
-                InputSource::ExtraStarts => self.controls.peripherals.set_extra_starts(event.data),
-                InputSource::MahjongRow0 => {
-                    self.controls.peripherals.set_mahjong_row(0, event.data);
+                _ => {
+                    let set =
+                        event.set_control(&mut controls.regs.inputs, &mut controls.peripherals);
+                    debug_assert!(set, "a change of the controls");
                 }
-                InputSource::MahjongRow1 => {
-                    self.controls.peripherals.set_mahjong_row(1, event.data);
-                }
-                InputSource::MahjongRow2 => {
-                    self.controls.peripherals.set_mahjong_row(2, event.data);
-                }
-                InputSource::TrackballX => self
-                    .controls
-                    .peripherals
-                    .add_irrmaze_delta(i16::from(i8::from_le_bytes([event.data])), 0),
-                InputSource::TrackballY => self
-                    .controls
-                    .peripherals
-                    .add_irrmaze_delta(0, i16::from(i8::from_le_bytes([event.data]))),
-                InputSource::TrackballButtons => {
-                    self.controls.peripherals.set_irrmaze_buttons(event.data);
-                }
-                InputSource::Dial1 => self
-                    .controls
-                    .peripherals
-                    .add_dial_delta(0, i16::from(i8::from_le_bytes([event.data]))),
-                InputSource::Dial2 => self
-                    .controls
-                    .peripherals
-                    .add_dial_delta(1, i16::from(i8::from_le_bytes([event.data]))),
             }
             let mut payload = [0; 16];
             payload[0] = event.data;
@@ -1744,6 +1769,60 @@ impl NeoGeo {
         )
     }
 
+    /// Boot the machine that `wiring` names, with the cartridge and the battery
+    /// RAM image of each slot. The other constructors each fix some of this.
+    ///
+    /// # Errors
+    /// Same as [`Self::boot_slots`] and [`Self::boot_variant_with_controller`],
+    /// and [`BootError::VariantMismatch`] for a wiring that contradicts itself.
+    pub fn boot_wired(
+        wiring: Wiring,
+        firmware: Firmware,
+        cartridges: Vec<Option<Cartridge>>,
+        cabinet: &CabinetBoot,
+        card: &CardBoot,
+        cart_rams: &[CartRamBoot],
+        instance: NonZeroU64,
+    ) -> Result<System<Self>, BootError> {
+        let Wiring {
+            board,
+            variant,
+            tv,
+            controller,
+        } = wiring;
+        let mut slot_count = 1;
+        if let Some(variant) = variant {
+            if !variant.is_available() {
+                return Err(BootError::VariantUnavailable(variant));
+            }
+            if variant.board() != board
+                || variant.spec().tv != tv
+                || (board == Board::Mvs && cabinet.fit != variant.fit())
+            {
+                return Err(BootError::VariantMismatch);
+            }
+            if !variant.has_card_slot() && (card.inserted || card.image.is_some()) {
+                return Err(BootError::Card);
+            }
+            slot_count = variant.spec().slots;
+        } else if board == Board::Mvs && tv == TvStandard::Pal {
+            return Err(BootError::VariantMismatch);
+        }
+        if !controller_fits(board, variant, controller) {
+            return Err(BootError::Controller);
+        }
+        if cartridges.len() > usize::from(slot_count) || cart_rams.len() > usize::from(slot_count) {
+            return Err(BootError::SlotCount);
+        }
+        let mut cartridges = cartridges.into_iter();
+        let slots = core::array::from_fn(|_| cartridges.next().flatten());
+        let rams = core::array::from_fn(|slot| cart_rams.get(slot).cloned().unwrap_or_default());
+        Self::assemble(
+            variant, board, tv, slot_count, controller, firmware, slots, cabinet, card, &rams,
+            instance,
+        )
+    }
+
     #[allow(clippy::too_many_arguments)] // Combines variant, multi-slot, controller and cart-RAM boot inputs.
     #[allow(clippy::too_many_lines)] // Validate one boot configuration before constructing the machine.
     fn assemble(
@@ -1940,6 +2019,60 @@ impl NeoGeo {
     }
 }
 
+/// `input` as an entry of the host queue, if `system` takes it at `at`.
+fn host_change(system: &System<NeoGeo>, at: Time, input: Input) -> Result<HostChange, SubmitError> {
+    let (source, data) = match input {
+        Input::Reset => (InputSource::Reset, 0),
+        Input::Pad { port: 0, pressed } => (InputSource::Pad1, pressed),
+        Input::Pad { port: 1, pressed } => (InputSource::Pad2, pressed),
+        Input::StartSelect(pressed) => (InputSource::StartSelect, pressed),
+        Input::Coins(coins) => (InputSource::Coins, coins),
+        Input::Service(on) => (InputSource::Service, u8::from(on)),
+        Input::Test(on) => (InputSource::Test, u8::from(on)),
+        Input::Dips(dips) => (InputSource::Dips, dips),
+        Input::CardInserted(on) => (InputSource::CardInserted, u8::from(on)),
+        Input::CardWriteProtect(on) => (InputSource::CardWriteProtect, u8::from(on)),
+        Input::VlinerPanel(pressed) => (InputSource::VlinerPanel, pressed),
+        Input::Pad { port: 2, pressed } => (InputSource::Pad3, pressed),
+        Input::Pad { port: 3, pressed } => (InputSource::Pad4, pressed),
+        Input::ExtraStarts(starts) => (InputSource::ExtraStarts, starts),
+        Input::MahjongRow { row: 0, pressed } => (InputSource::MahjongRow0, pressed),
+        Input::MahjongRow { row: 1, pressed } => (InputSource::MahjongRow1, pressed),
+        Input::MahjongRow { row: 2, pressed } => (InputSource::MahjongRow2, pressed),
+        Input::TrackballDelta { axis: 0, delta } => {
+            (InputSource::TrackballX, delta.to_le_bytes()[0])
+        }
+        Input::TrackballDelta { axis: 1, delta } => {
+            (InputSource::TrackballY, delta.to_le_bytes()[0])
+        }
+        Input::TrackballButtons(buttons) => (InputSource::TrackballButtons, buttons),
+        Input::DialDelta { port: 0, delta } => (InputSource::Dial1, delta.to_le_bytes()[0]),
+        Input::DialDelta { port: 1, delta } => (InputSource::Dial2, delta.to_le_bytes()[0]),
+        Input::Pad { .. }
+        | Input::MahjongRow { .. }
+        | Input::TrackballDelta { .. }
+        | Input::DialDelta { .. } => {
+            return Err(SubmitError::Invalid);
+        }
+    };
+    let event = HostChange {
+        at: at.edge,
+        source,
+        data,
+    };
+    if at.domain != system.machine().config.board.domain()
+        || !event.valid()
+        || !system.machine().config.accepts(event)
+        || (!system.machine().config.has_card_slot() && matches!(input, Input::CardInserted(true)))
+    {
+        return Err(SubmitError::Invalid);
+    }
+    if at.edge < system.cut().edge {
+        return Err(SubmitError::Past);
+    }
+    Ok(event)
+}
+
 impl NeoGeoExt for System<NeoGeo> {
     fn neogeo_boot(
         board: Board,
@@ -2050,6 +2183,38 @@ impl NeoGeoExt for System<NeoGeo> {
         NeoGeo::boot_with_tv(board, tv, firmware, cartridge, cabinet, card, instance)
     }
 
+    fn neogeo_boot_wired(
+        wiring: Wiring,
+        firmware: Firmware,
+        cartridges: Vec<Option<Cartridge>>,
+        cabinet: &CabinetBoot,
+        card: &CardBoot,
+        cart_rams: &[CartRamBoot],
+        instance: NonZeroU64,
+    ) -> Result<Self, BootError> {
+        NeoGeo::boot_wired(
+            wiring, firmware, cartridges, cabinet, card, cart_rams, instance,
+        )
+    }
+
+    fn neogeo_wiring(&self) -> Wiring {
+        let config = &self.machine().config;
+        Wiring {
+            board: config.board,
+            variant: config.variant,
+            tv: config.tv,
+            controller: config.controller,
+        }
+    }
+
+    fn neogeo_firmware(&self) -> &Firmware {
+        &self.machine().config.firmware
+    }
+
+    fn neogeo_cartridge_at(&self, slot: usize) -> Option<&Cartridge> {
+        self.machine().config.cartridges.get(slot)?.as_ref()
+    }
+
     fn neogeo_board(&self) -> Board {
         self.machine().config.board
     }
@@ -2082,6 +2247,21 @@ impl NeoGeoExt for System<NeoGeo> {
 
     fn neogeo_peripherals(&self) -> Peripherals {
         self.machine().controls.peripherals
+    }
+
+    fn neogeo_held_controls(&self, at: u64) -> (regs::Inputs, Peripherals) {
+        let machine = self.machine();
+        let mut inputs = machine.controls.regs.inputs;
+        let mut peripherals = machine.controls.peripherals;
+        for change in machine.host.iter().flatten().take_while(|it| it.at <= at) {
+            change.set_control(&mut inputs, &mut peripherals);
+        }
+        (inputs, peripherals)
+    }
+
+    fn neogeo_host_room(&self) -> usize {
+        let host = &self.machine().host;
+        host.iter().filter(|entry| entry.is_none()).count()
     }
 
     fn neogeo_irrmaze_outputs(&self) -> Option<u16> {
@@ -2253,68 +2433,61 @@ impl NeoGeoExt for System<NeoGeo> {
     }
 
     fn submit_neogeo(&mut self, at: Time, input: Input) -> Result<(), SubmitError> {
-        let (source, data) = match input {
-            Input::Reset => (InputSource::Reset, 0),
-            Input::Pad { port: 0, pressed } => (InputSource::Pad1, pressed),
-            Input::Pad { port: 1, pressed } => (InputSource::Pad2, pressed),
-            Input::StartSelect(pressed) => (InputSource::StartSelect, pressed),
-            Input::Coins(coins) => (InputSource::Coins, coins),
-            Input::Service(on) => (InputSource::Service, u8::from(on)),
-            Input::Test(on) => (InputSource::Test, u8::from(on)),
-            Input::Dips(dips) => (InputSource::Dips, dips),
-            Input::CardInserted(on) => (InputSource::CardInserted, u8::from(on)),
-            Input::CardWriteProtect(on) => (InputSource::CardWriteProtect, u8::from(on)),
-            Input::VlinerPanel(pressed) => (InputSource::VlinerPanel, pressed),
-            Input::Pad { port: 2, pressed } => (InputSource::Pad3, pressed),
-            Input::Pad { port: 3, pressed } => (InputSource::Pad4, pressed),
-            Input::ExtraStarts(starts) => (InputSource::ExtraStarts, starts),
-            Input::MahjongRow { row: 0, pressed } => (InputSource::MahjongRow0, pressed),
-            Input::MahjongRow { row: 1, pressed } => (InputSource::MahjongRow1, pressed),
-            Input::MahjongRow { row: 2, pressed } => (InputSource::MahjongRow2, pressed),
-            Input::TrackballDelta { axis: 0, delta } => {
-                (InputSource::TrackballX, delta.to_le_bytes()[0])
+        let change = host_change(self, at, input)?;
+        self.access(&owner::KEY).admit_with(
+            |_| SubmitError::Invalid,
+            |machine| switches::insert(&mut machine.host, change).map(drop),
+        )
+    }
+
+    fn neogeo_hold_switches(
+        &mut self,
+        at: Time,
+        inputs: &[(Input, u8)],
+    ) -> Result<(), SubmitError> {
+        let mut host = self.machine().host;
+        for &(input, mask) in inputs {
+            let change = host_change(self, at, input)?;
+            let controls = &self.machine().controls;
+            match change.switches(controls.regs.inputs, &controls.peripherals) {
+                Some(applied) => switches::hold(&mut host, applied, change, mask)?,
+                None => {
+                    switches::insert(&mut host, change)?;
+                }
             }
-            Input::TrackballDelta { axis: 1, delta } => {
-                (InputSource::TrackballY, delta.to_le_bytes()[0])
-            }
-            Input::TrackballButtons(buttons) => (InputSource::TrackballButtons, buttons),
-            Input::DialDelta { port: 0, delta } => (InputSource::Dial1, delta.to_le_bytes()[0]),
-            Input::DialDelta { port: 1, delta } => (InputSource::Dial2, delta.to_le_bytes()[0]),
-            Input::Pad { .. }
-            | Input::MahjongRow { .. }
-            | Input::TrackballDelta { .. }
-            | Input::DialDelta { .. } => {
-                return Err(SubmitError::Invalid);
-            }
-        };
-        let event = HostChange {
-            at: at.edge,
-            source,
-            data,
-        };
-        if at.domain != self.machine().config.board.domain()
-            || !event.valid()
-            || !self.machine().config.accepts(event)
-            || (!self.machine().config.has_card_slot()
-                && matches!(input, Input::CardInserted(true)))
-        {
-            return Err(SubmitError::Invalid);
-        }
-        if at.edge < self.cut().edge {
-            return Err(SubmitError::Past);
         }
         self.access(&owner::KEY).admit_with(
             |_| SubmitError::Invalid,
             |machine| {
-                let host = &mut machine.host;
-                if host[HOST_CAPACITY - 1].is_some() {
-                    return Err(SubmitError::Full);
-                }
-                let index =
-                    host.partition_point(|entry| entry.is_some_and(|prior| prior.at <= at.edge));
-                host[index..].rotate_right(1);
-                host[index] = Some(event);
+                machine.host = host;
                 Ok(())
+            },
+        )
+    }
+
+    fn neogeo_press_switch(
+        &mut self,
+        at: Time,
+        switch: Input,
+        ticks: u64,
+    ) -> Result<bool, SubmitError> {
+        let change = host_change(self, at, switch)?;
+        let controls = &self.machine().controls;
+        let applied = change
+            .switches(controls.regs.inputs, &controls.peripherals)
+            .ok_or(SubmitError::Invalid)?;
+        let release = at.edge.checked_add(ticks).filter(|&end| end != u64::MAX);
+        let release = release.ok_or(SubmitError::Invalid)?;
+        let mut host = self.machine().host;
+        if switches::is_closed(&host, applied, change) {
+            return Ok(false);
+        }
+        switches::press(&mut host, applied, change, release)?;
+        self.access(&owner::KEY).admit_with(
+            |_| SubmitError::Invalid,
+            |machine| {
+                machine.host = host;
+                Ok(true)
             },
         )
     }

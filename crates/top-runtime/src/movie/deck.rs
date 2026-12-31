@@ -19,7 +19,8 @@
 //! | `swipe_gba_cards` | `SwipeGbaCards` | refused | refused |
 //! | `core().push_event` with `Insert` | `InsertUnit` | refused until step 13 of ADR-0070 | refused |
 //! | `edit_palette` | `Palette` | refused | refused |
-//! | `neogeo_cabinet` | `NeoGeoCabinet` | refused | refused |
+//! | `neogeo_cabinet` | `NeoGeoCabinet` that copies the card or lets go of the saves | reads | reads |
+//! | `core().push_event` with `NeoGeoCabinet` or a DIP switch | any other `NeoGeoCabinet` | recorded | the log only |
 //! | `import_cd_bram`, `pce_session().replace_save` | `ImportCdBram`, `ImportPceSave` | refused | refused |
 //! | `set_integrity_mode` | `SetIntegrityMode` | refused | refused |
 //! | `mld` | `with_mld` | gives no session | gives no session |
@@ -52,7 +53,7 @@ use top_workbench::{
 use super::{
     BadManifest, Claim, Editor, Mismatch, RollCommand, RollError, Verification, VerifyRefusal,
 };
-use crate::Command;
+use crate::{Command, NeoGeoCabinetAction};
 
 /// The only seat of a single game.
 pub(crate) const SEAT: SeatIndex = SeatIndex(0);
@@ -248,14 +249,19 @@ pub(crate) enum Door {
 /// A new command does not compile until it is placed here.
 pub(crate) const fn door(command: &Command) -> Door {
     match command {
-        Command::Input(_) | Command::SetPortDevice { .. } | Command::SetCheats(_) => Door::Event,
+        Command::NeoGeoCabinet(
+            NeoGeoCabinetAction::ExportCard | NeoGeoCabinetAction::DetachSaves,
+        ) => Door::Open,
+        Command::Input(_)
+        | Command::SetPortDevice { .. }
+        | Command::SetCheats(_)
+        | Command::NeoGeoCabinet(_) => Door::Event,
         Command::StartGdb { .. } => Door::Write,
         Command::Workspace(action) if writes(action) => Door::Write,
         Command::SetGbaCheats(_)
         | Command::SwipeGbaCards(_)
         | Command::InsertUnit(_)
         | Command::Palette(_)
-        | Command::NeoGeoCabinet(_)
         | Command::ImportCdBram(_)
         | Command::ImportPceSave(..)
         | Command::SetIntegrityMode(_)

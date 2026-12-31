@@ -11,8 +11,10 @@
 //!   leaves the machine and every durable image intact.
 //! - Rewind (`crate::history`) and speculative run-ahead in a private
 //!   slot that never confirms durable writes.
-//! - Movies ([`NeoGeoMovie`]) carrying the `File` checkpoint, sealed RTC seed
-//!   (MVS), cabinet/card boot seals, and accepted timestamped [`Input`]s.
+//! - The start of the machine for the manifest of a movie, and the gate for the
+//!   input of one under `Verify` (`manifest` module, ADR-0042). The session
+//!   keeps no level of a host control: each event is compared with what the
+//!   machine holds, so a replay from a state continues as the recording did.
 //! - Durable persistence wired directly to [`NeoGeoSaves`] (F-NG-PERSIST):
 //!   confirmed cuts only, with external restores detaching all keys
 //!   permanently to session-private working copies. Rewind inside one launch
@@ -48,16 +50,18 @@ use top_host_api::{
     MessageType, OptionCategory, OptionDef, OptionSet, OptionValue, Parity, PcmBatch, PixelFormat,
     PortDevice, PortSet, Probe, Ratio, ResetKind, RunControl, RunOutcome, SessionCaps, SourceId,
     StateContext, StateError, StateSink, StateSource, StateToken, StopReason, Time, VideoOut,
-    VideoStandard, controls::admit_path,
+    VideoStandard,
+    controls::admit_path,
+    neogeo::{CabinetAct, CabinetSwitch},
 };
 
 use crate::{
-    FrameDigests, IntegrityClaim, MovieInput, NeoGeoSaves, NeoGeoStart, NgcdPresentation, Pcm,
+    FrameDigests, IntegrityClaim, NeoGeoSaves, NeoGeoStart, NgcdPresentation, Pcm,
     debug::neo::NeoDebugger,
     neogeo_persist::{BiosChangeNotice, Confirm, Notice, Outcome},
     neogeo_saves::RtcSeed,
-    state::Buffer,
     system::stopped,
+    verify::{check_live, check_live_event, check_live_port},
 };
 
 mod achievements;
@@ -66,6 +70,9 @@ mod achievements_tests;
 pub(crate) mod cdl;
 pub(crate) mod cycles;
 mod debug;
+mod manifest;
+#[cfg(test)]
+mod manifest_tests;
 pub(crate) mod mapping;
 mod state;
 #[cfg(test)]
@@ -75,6 +82,7 @@ pub use achievements::{
     NEOGEO_ACHIEVEMENT_CONSOLE_ID, NEOGEO_ACHIEVEMENT_GUEST_BASE, NEOGEO_ACHIEVEMENT_LEN,
     neogeo_achievement_guest, neogeo_achievement_offset,
 };
+pub use manifest::{NEOGEO_FIELD_CUT, NeoGeoManifestData, NeoGeoPowerOn, NeoGeoSlotMedia};
 
 #[allow(clippy::cast_possible_truncation)] // The board aperture is 320x224.
 const DIMENSIONS: (u32, u32) = (VIDEO_WIDTH as u32, VIDEO_HEIGHT as u32);
@@ -127,6 +135,9 @@ pub const NEOGEO_DIP_FREE_PLAY_KEY: &str = "neogeo_dip_free_play";
 pub const NEOGEO_DIP_FREEZE_KEY: &str = "neogeo_dip_freeze";
 /// Presentation-only 304-px horizontal crop (trims 8 px per side, ADR-0005).
 pub const NEOGEO_CROP_304_KEY: &str = "neogeo_crop_304";
+
+/// The options that move a switch of the machine while it runs.
+const LIVE_SWITCHES: [&str; 2] = [NEOGEO_DIP_FREE_PLAY_KEY, NEOGEO_DIP_FREEZE_KEY];
 
 const UNIVERSE_CLAIM_REFUSAL: &str = "Universe BIOS is refused under Hardcore, Ranked, and Verify because its guest menu can enable cheats after boot.";
 const DIAGNOSTIC_CLAIM_REFUSAL: &str = "Diagnostic firmware, board overrides, and region overrides are refused under Hardcore, Ranked, and Verify.";
@@ -442,89 +453,6 @@ pub struct NeoGeoReplayIdentity {
     pub firmware_class: NeoGeoFirmwareClass,
 }
 
-/// One accepted timestamped host input inside a [`NeoGeoMovie`].
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct NeoGeoMovieEntry {
-    /// The cut the session stood at when it accepted the input.
-    pub cut: Time,
-    /// The board-grid tick the input takes effect at.
-    pub at: Time,
-    pub input: MovieInput<Input>,
-}
-
-/// An input recording for a Neo Geo cartridge session (ADR-0021 D8/D9).
-///
-/// Carries the starting `File` checkpoint, the sealed MVS RTC seed (when MVS),
-/// the sealed cabinet and card boot inputs, and the accepted inputs in order.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct NeoGeoMovie {
-    checkpoint: Vec<u8>,
-    pub board: Board,
-    /// Sealed uPD4990A seed recorded in the movie header (`Some` on MVS, `None` on AES).
-    pub rtc_seed: Option<RtcSeed>,
-    pub cabinet_seal: Option<CabinetSeal>,
-    pub card_seal: CardSeal,
-    pub entries: Vec<NeoGeoMovieEntry>,
-}
-
-impl NeoGeoMovie {
-    /// Restore the starting cut into `session`, verifying that the board,
-    /// sealed RTC seed, cabinet seal and card seal all agree before touching
-    /// the machine.
-    ///
-    /// # Errors
-    /// Refuses a mismatched board, RTC seed, cabinet seal, card seal, or an
-    /// incompatible/corrupt checkpoint.
-    pub fn restore_start(&self, session: &mut NeoGeoSession) -> Result<(), StateError> {
-        if self.board != session.board()
-            || self.rtc_seed != session.identity.rtc_seed
-            || self.cabinet_seal != session.identity.cabinet_seal
-            || self.card_seal != session.identity.card_seal
-        {
-            return Err(StateError::Incompatible);
-        }
-        session.load_state(StateContext::File, StateSource::Bytes(&self.checkpoint))
-    }
-
-    /// Feed every input accepted at `session.cut()`, advancing `cursor`.
-    /// Call once before advancing each field.
-    ///
-    /// # Errors
-    /// Reports an input the session refuses, a mismatched sealed header under
-    /// `Verify`, or an entry whose cut the session has already passed.
-    pub fn replay_due(
-        &self,
-        session: &mut NeoGeoSession,
-        cursor: &mut usize,
-    ) -> Result<(), EventError> {
-        if session.integrity_claim == Some(IntegrityClaim::Verify)
-            && (self.board != session.board()
-                || self.rtc_seed != session.identity.rtc_seed
-                || self.cabinet_seal != session.identity.cabinet_seal
-                || self.card_seal != session.identity.card_seal)
-        {
-            return Err(EventError::Refused);
-        }
-        let cut = session.cut();
-        while let Some(entry) = self.entries.get(*cursor) {
-            match entry.cut.edge.cmp(&cut.edge) {
-                core::cmp::Ordering::Less => return Err(EventError::Past),
-                core::cmp::Ordering::Greater => break,
-                core::cmp::Ordering::Equal => {
-                    match entry.input {
-                        MovieInput::Board(input) => {
-                            session.submit_input_inner(entry.at, input, false)?;
-                        }
-                        MovieInput::Clock(act) => session.change_clock(act, false)?,
-                    }
-                    *cursor += 1;
-                }
-            }
-        }
-        Ok(())
-    }
-}
-
 #[allow(clippy::struct_excessive_bools)] // Independent session, cheat and integrity flags.
 pub struct NeoGeoSession {
     pub(crate) system: System<NeoGeo>,
@@ -544,7 +472,7 @@ pub struct NeoGeoSession {
     save_anchor: u64,
     confirmable: Option<Time>,
     speculative: bool,
-    movie: Option<NeoGeoMovie>,
+    power_on: Option<Box<NeoGeoPowerOn>>,
     cheats: top_cheats::Patches,
     cheats_active: bool,
     patched_rom: bool,
@@ -559,11 +487,6 @@ pub struct NeoGeoSession {
     caps: SessionCaps,
     ports: [[PortDevice; 1]; 2],
     jamma: bool,
-    start_select: u8,
-    extra_starts: u8,
-    pad_pressed: [u8; 4],
-    mahjong_rows: [u8; 3],
-    dial_prev: [Option<u8>; 2],
 }
 
 impl NeoGeoSession {
@@ -744,10 +667,7 @@ impl NeoGeoSession {
 
     /// Toggle one live-class MVS hard DIP bit (SW7 Free play = bit 6,
     /// SW8 Freeze = bit 7). Active low: `on = true` clears the bit.
-    ///
-    /// # Errors
-    /// Rejects AES boards, boot-class bits, or full input queues.
-    pub fn set_live_dip_bit(&mut self, bit: u8, on: bool) -> Result<(), EventError> {
+    fn set_live_dip_bit(&mut self, bit: u8, on: bool) -> Result<(), EventError> {
         if self.board() != Board::Mvs {
             return Err(EventError::Unsupported);
         }
@@ -756,10 +676,10 @@ impl NeoGeoSession {
             7 => top_core::neogeo::mvs::DIP_FREEZE,
             _ => return Err(EventError::Unsupported),
         };
-        let current = self.current_dips();
-        let next = if on { current & !mask } else { current | mask };
         let at = self.cut();
-        self.submit_input(at, Input::Dips(next))
+        let current = self.system.neogeo_held_controls(at.edge).0.dips;
+        let next = if on { current & !mask } else { current | mask };
+        self.submit_all(at, &[Input::Dips(next)])
     }
 
     /// Whether a memory card is currently inserted in the slot.
@@ -858,7 +778,7 @@ impl NeoGeoSession {
             save_anchor: 0,
             confirmable: None,
             speculative: false,
-            movie: None,
+            power_on: NeoGeoPowerOn::of(&system).map(Box::new),
             cheats: top_cheats::Patches::default(),
             cheats_active: false,
             patched_rom: false,
@@ -884,11 +804,6 @@ impl NeoGeoSession {
             },
             ports: controller_ports(system.neogeo_controller()),
             jamma: false,
-            start_select: 0,
-            extra_starts: 0,
-            pad_pressed: [0; 4],
-            mahjong_rows: [0; 3],
-            dial_prev: [None; 2],
             system,
         }
     }
@@ -1069,63 +984,6 @@ impl NeoGeoSession {
             .is_some_and(|saves| saves.acknowledge(id, outcome))
     }
 
-    /// Insert or replace a memory card via [`NeoGeoSaves`] at `at`.
-    ///
-    /// # Errors
-    /// Reports a rejected timestamp or an invalid sealed card member.
-    pub fn insert_card_at(
-        &mut self,
-        at: Time,
-        card_id: crate::neogeo_persist::CardId,
-        loaded_sealed: Option<&[u8]>,
-        expected_head: u64,
-        default_write_protected: bool,
-    ) -> Result<Result<(), crate::NeoGeoOpenError>, SubmitError> {
-        let saves = self.saves.as_mut().ok_or(SubmitError::Invalid)?;
-        let result = saves.insert_card_at(
-            &mut self.system,
-            at,
-            card_id,
-            loaded_sealed,
-            expected_head,
-            default_write_protected,
-        )?;
-        // The card image changes immediately, even for a future input edge.
-        if result.is_ok() {
-            self.debug.reset_cycles();
-        }
-        Ok(result)
-    }
-
-    /// Eject the currently active card via [`NeoGeoSaves`] at `at`.
-    ///
-    /// # Errors
-    /// Reports a rejected timestamp.
-    pub fn eject_card(
-        &mut self,
-        at: Time,
-    ) -> Result<Option<crate::neogeo_persist::CardId>, SubmitError> {
-        let saves = self.saves.as_mut().ok_or(SubmitError::Invalid)?;
-        saves.eject_card(&mut self.system, at)
-    }
-
-    /// Change the active card's physical write-protect switch at `at`.
-    ///
-    /// # Errors
-    /// Reports a rejected timestamp.
-    pub fn set_card_write_protect(
-        &mut self,
-        at: Time,
-        write_protected: bool,
-    ) -> Result<(), SubmitError> {
-        if let Some(saves) = &mut self.saves {
-            saves.set_card_write_protect(&mut self.system, at, write_protected)
-        } else {
-            self.system
-                .submit_neogeo(at, Input::CardWriteProtect(write_protected))
-        }
-    }
-
     /// Export the live 2,048-byte memory-card image.
     #[must_use]
     pub fn export_card(&self) -> [u8; MEMCARD_BYTES] {
@@ -1156,7 +1014,9 @@ impl NeoGeoSession {
             let write_protected = self.system.neogeo_card().write_protected();
             self.system.neogeo_replace_card(bytes, write_protected);
             self.debug.reset_cycles();
-            if self.cut().edge != 0 {
+            if self.cut().edge == 0 {
+                self.power_on = NeoGeoPowerOn::of(&self.system).map(Box::new);
+            } else {
                 self.cold_boot_invalidated = true;
             }
         }
@@ -1319,67 +1179,106 @@ impl NeoGeoSession {
     /// Queue a native input on this board's grid in acceptance order.
     ///
     /// # Errors
-    /// Refuses past or foreign ticks, a full queue, or invalid controls.
+    /// Refuses past or foreign ticks, a full queue, invalid controls, or any
+    /// input under `Verify`, where the movie alone feeds the machine.
     pub fn submit_input(&mut self, at: Time, input: Input) -> Result<(), EventError> {
-        self.submit_input_inner(at, input, true)
+        check_live(self.integrity_claim)?;
+        self.submit_all(at, &[input])
     }
 
-    fn submit_input_inner(
-        &mut self,
-        at: Time,
-        input: Input,
-        record: bool,
-    ) -> Result<(), EventError> {
-        let cut = self.cut();
-        self.system.submit_neogeo(at, input).map_err(event_error)?;
-        if record && let Some(movie) = &mut self.movie {
-            movie.entries.push(NeoGeoMovieEntry {
-                cut,
-                at,
-                input: MovieInput::Board(input),
-            });
+    /// Queue the inputs of one event at `at`: all of them or none.
+    fn submit_all(&mut self, at: Time, inputs: &[Input]) -> Result<(), EventError> {
+        if inputs.len() > self.system.neogeo_host_room() {
+            return Err(EventError::Full);
+        }
+        for &input in inputs {
+            self.system.submit_neogeo(at, input).map_err(event_error)?;
         }
         Ok(())
     }
 
-    fn change_clock(&mut self, act: ClockAct, record: bool) -> Result<(), EventError> {
-        let cut = self.cut();
+    /// As [`Self::submit_all`], for inputs that a cabinet switch may share. Each
+    /// mask names the switches that the event is about.
+    fn hold_all(&mut self, at: Time, inputs: &[(Input, u8)]) -> Result<(), EventError> {
+        let held = self.system.neogeo_hold_switches(at, inputs);
+        held.map_err(event_error)
+    }
+
+    fn change_clock(&mut self, act: ClockAct) -> Result<(), EventError> {
         self.system.neogeo_change_clock(act).map_err(event_error)?;
         self.cold_boot_invalidated = true;
-        if record && let Some(movie) = &mut self.movie {
-            movie.entries.push(NeoGeoMovieEntry {
-                cut,
-                at: cut,
-                input: MovieInput::Clock(act),
-            });
-        }
         Ok(())
     }
 
-    /// Begin recording a [`NeoGeoMovie`] carrying the `File` checkpoint and
-    /// sealed boot inputs (including the MVS RTC seed).
-    ///
-    /// # Errors
-    /// Refuses an active integrity claim or a cut that cannot produce a `File` checkpoint.
-    pub fn begin_movie(&mut self) -> Result<(), StateError> {
-        if self.integrity_claim.is_some() {
-            return Err(StateError::Refused);
+    /// What a person does at the cabinet or at the card slot, at this cut.
+    fn cabinet_act(&mut self, act: CabinetAct) -> Result<(), EventError> {
+        let at = self.cut();
+        let is_card = !matches!(act, CabinetAct::Press(_));
+        if is_card && !self.has_card_slot() {
+            return Err(EventError::Unsupported);
         }
-        let mut checkpoint = Buffer(Vec::new());
-        self.save_state(StateContext::File, &mut checkpoint)?;
-        self.movie = Some(NeoGeoMovie {
-            checkpoint: checkpoint.0,
-            board: self.board(),
-            rtc_seed: self.identity.rtc_seed,
-            cabinet_seal: self.identity.cabinet_seal,
-            card_seal: self.identity.card_seal,
-            entries: Vec::new(),
-        });
-        Ok(())
+        match act {
+            CabinetAct::Press(switch) => {
+                let closed = match switch {
+                    CabinetSwitch::Coin1 => Input::Coins(1),
+                    CabinetSwitch::Coin2 => Input::Coins(2),
+                    CabinetSwitch::Coin3 => Input::Coins(4),
+                    CabinetSwitch::Coin4 => Input::Coins(8),
+                    CabinetSwitch::Service => Input::Service(true),
+                    CabinetSwitch::Test => Input::Test(true),
+                    // S-NG-MVS slots: status B bit 1 is the next game button and
+                    // bit 3 the previous one.
+                    CabinetSwitch::NextGame => Input::StartSelect(2),
+                    CabinetSwitch::PreviousGame => Input::StartSelect(8),
+                };
+                let ticks = self.field_ticks().saturating_mul(2);
+                let pressed = self.system.neogeo_press_switch(at, closed, ticks);
+                if pressed.map_err(event_error)? {
+                    Ok(())
+                } else {
+                    Err(EventError::Refused)
+                }
+            }
+            CabinetAct::CardIn {
+                image,
+                write_protected,
+            } => {
+                let inputs = [
+                    Input::CardInserted(true),
+                    Input::CardWriteProtect(write_protected),
+                ];
+                self.submit_all(at, &inputs)?;
+                self.system.neogeo_replace_card(&image, write_protected);
+                // The card image changes at once, not at an access of the guest.
+                self.debug.reset_cycles();
+                self.forget_card();
+                Ok(())
+            }
+            CabinetAct::CardOut => {
+                self.submit_all(at, &[Input::CardInserted(false)])?;
+                self.forget_card();
+                Ok(())
+            }
+            CabinetAct::CardProtect(on) => self.submit_all(at, &[Input::CardWriteProtect(on)]),
+        }
     }
 
-    pub fn finish_movie(&mut self) -> Option<NeoGeoMovie> {
-        self.movie.take()
+    /// The card in the slot is no longer the one that the store follows. A host
+    /// that put in a card of its store says so with [`NeoGeoSaves::track_card`].
+    fn forget_card(&mut self) {
+        if let Some(saves) = &mut self.saves {
+            saves.clear_active_card();
+        }
+    }
+
+    /// Plug `device` into `port`. The wiring is fixed, so only the one that is
+    /// there fits.
+    fn plug(&self, port: u32, device: u32) -> Result<(), ControlError> {
+        if self.device(port) == Some(device) {
+            Ok(())
+        } else {
+            Err(ControlError::Unsupported)
+        }
     }
 
     #[must_use]
@@ -1577,13 +1476,6 @@ impl NeoGeoSession {
         }
         self.pcm.first = u64::MAX;
         self.picture.info = None;
-        // Clear session-side diff/delta caches after restore; live guest state
-        // in the core reconverges on the next host event.
-        self.start_select = 0;
-        self.extra_starts = 0;
-        self.pad_pressed = [0; 4];
-        self.mahjong_rows = [0; 3];
-        self.dial_prev = [None; 2];
         if self.slot_ready() {
             self.picture.render(
                 self.system.neogeo_video(),
@@ -1643,151 +1535,9 @@ impl CoreSession for NeoGeoSession {
         None
     }
 
-    #[allow(clippy::too_many_lines)] // Keep host event dispatch and submission together.
     fn push_event(&mut self, ev: HostEvent) -> Result<(), EventError> {
-        let at = ev.at.unwrap_or_else(|| self.cut());
-        match ev.kind {
-            HostEventKind::Device { path, input } if self.jamma => {
-                top_host_api::controls::admit_device(&*self, self.cut(), ev.at, path, &input)?;
-                self.jamma_input(at, path, input.actions)
-            }
-            HostEventKind::Pad { port, buttons } => self.push_player_pad(at, port, buttons),
-            HostEventKind::TapPad {
-                socket, buttons, ..
-            } => {
-                if self.controller() != ControllerKind::Kizuna4p || socket >= 4 {
-                    return Err(EventError::Unsupported);
-                }
-                self.push_player_pad(at, u32::from(socket), buttons)
-            }
-            HostEventKind::NeoGeoMahjong { rows } => {
-                if self.controller() != ControllerKind::Mahjong {
-                    return Err(EventError::Unsupported);
-                }
-                for (row, raw) in rows.into_iter().enumerate() {
-                    let mask = if row == 2 { 0x1f } else { 0x7f };
-                    let next = raw & mask;
-                    if next != self.mahjong_rows[row] {
-                        self.mahjong_rows[row] = next;
-                        self.submit_input(
-                            at,
-                            Input::MahjongRow {
-                                row: u8::try_from(row).expect("row < 3"),
-                                pressed: next,
-                            },
-                        )?;
-                    }
-                }
-                Ok(())
-            }
-            HostEventKind::Trackball { port, input } => match self.controller() {
-                ControllerKind::IrrMaze if port == 0 => {
-                    let dx = wrap_delta_i8(i32::from(input.delta[0]));
-                    let dy = wrap_delta_i8(i32::from(input.delta[1]));
-                    if dx != 0 {
-                        self.submit_input(at, Input::TrackballDelta { axis: 0, delta: dx })?;
-                    }
-                    if dy != 0 {
-                        self.submit_input(at, Input::TrackballDelta { axis: 1, delta: dy })?;
-                    }
-                    self.submit_input(at, Input::TrackballButtons(input.buttons & 0x0f))
-                }
-                ControllerKind::PopBounceDial if port < 2 => {
-                    let p = u8::try_from(port).expect("port < 2");
-                    let delta = wrap_delta_i8(i32::from(input.delta[0]));
-                    if delta != 0 {
-                        self.submit_input(at, Input::DialDelta { port: p, delta })?;
-                    }
-                    let pressed = (self.pad_pressed[usize::from(p)] & !0x10)
-                        | if input.buttons & 1 != 0 { 0x10 } else { 0 };
-                    if pressed != self.pad_pressed[usize::from(p)] {
-                        self.pad_pressed[usize::from(p)] = pressed;
-                        self.submit_input(at, Input::Pad { port: p, pressed })?;
-                    }
-                    Ok(())
-                }
-                _ => Err(EventError::Unsupported),
-            },
-            HostEventKind::Mouse {
-                port,
-                dx,
-                dy,
-                buttons,
-            } if self.controller() == ControllerKind::IrrMaze && port == 0 => {
-                // `HostEventKind::Mouse` uses +Y up; convert back to screen-down delta.
-                let dx = wrap_delta_i8(dx);
-                let dy = wrap_delta_i8(dy.wrapping_neg());
-                if dx != 0 {
-                    self.submit_input(at, Input::TrackballDelta { axis: 0, delta: dx })?;
-                }
-                if dy != 0 {
-                    self.submit_input(at, Input::TrackballDelta { axis: 1, delta: dy })?;
-                }
-                self.submit_input(at, Input::TrackballButtons(buttons & 0x0f))
-            }
-            HostEventKind::Paddle {
-                port,
-                position,
-                fire,
-            } if self.controller() == ControllerKind::PopBounceDial && port < 2 => {
-                let idx = usize::from(u8::try_from(port).expect("port < 2"));
-                let prev = self.dial_prev[idx].replace(position).unwrap_or(position);
-                let delta = i8::from_le_bytes([position.wrapping_sub(prev)]);
-                if delta != 0 {
-                    self.submit_input(
-                        at,
-                        Input::DialDelta {
-                            port: u8::try_from(idx).expect("idx < 2"),
-                            delta,
-                        },
-                    )?;
-                }
-                let pressed = (self.pad_pressed[idx] & !0x10) | if fire { 0x10 } else { 0 };
-                if pressed != self.pad_pressed[idx] {
-                    self.pad_pressed[idx] = pressed;
-                    self.submit_input(
-                        at,
-                        Input::Pad {
-                            port: u8::try_from(idx).expect("idx < 2"),
-                            pressed,
-                        },
-                    )?;
-                }
-                Ok(())
-            }
-            HostEventKind::Option { key, value } if key == NEOGEO_RUN_AHEAD_KEY => {
-                let depth = match value.as_str() {
-                    "0" => None,
-                    "1" => NonZeroU8::new(1),
-                    "2" => NonZeroU8::new(2),
-                    _ => return Err(EventError::Unsupported),
-                };
-                if depth.is_some() && self.integrity_claim.is_some() {
-                    return Err(EventError::Refused);
-                }
-                self.set_run_ahead(depth);
-                Ok(())
-            }
-            HostEventKind::Option { key, value } if key == NEOGEO_DIP_FREE_PLAY_KEY => {
-                self.set_live_dip_bit(6, value == "on")
-            }
-            HostEventKind::Option { key, value } if key == NEOGEO_DIP_FREEZE_KEY => {
-                self.set_live_dip_bit(7, value == "on")
-            }
-            HostEventKind::Option { key, .. } if key == NEOGEO_CROP_304_KEY => Ok(()),
-            HostEventKind::Reset(ResetKind::Soft) => self.submit_input(at, Input::Reset),
-            HostEventKind::Clock { path, act } => {
-                admit_path(self.cut(), ev.at, path)?;
-                if self.integrity_claim.is_some() {
-                    return Err(EventError::Refused);
-                }
-                if path != DevicePath::CONSOLE {
-                    return Err(EventError::Unsupported);
-                }
-                self.change_clock(act, true)
-            }
-            _ => Err(EventError::Unsupported),
-        }
+        check_live_event(self.integrity_claim, &ev.kind, &LIVE_SWITCHES)?;
+        self.accept_event(ev, false)
     }
 
     fn run_frame<'frame>(
@@ -1926,11 +1676,8 @@ impl PortSet for NeoGeoSession {
     }
 
     fn set_device(&mut self, port: u32, device: u32) -> Result<(), ControlError> {
-        if self.device(port) == Some(device) {
-            Ok(())
-        } else {
-            Err(ControlError::Unsupported)
-        }
+        check_live_port(self.integrity_claim)?;
+        self.plug(port, device)
     }
 }
 
@@ -2191,48 +1938,177 @@ impl NeoGeoSession {
         self.jamma = self.board() == Board::Mvs && self.controller() == ControllerKind::Standard;
     }
 
+    /// An event from the player or, if `fed`, from the movie of a verification.
+    /// Under a claim only that movie changes the clock. A refused event changes
+    /// nothing.
+    #[allow(clippy::too_many_lines)] // Keep host event dispatch and submission together.
+    fn accept_event(&mut self, ev: HostEvent, fed: bool) -> Result<(), EventError> {
+        let at = ev.at.unwrap_or_else(|| self.cut());
+        match ev.kind {
+            HostEventKind::Device { path, input } if self.jamma => {
+                top_host_api::controls::admit_device(&*self, self.cut(), ev.at, path, &input)?;
+                self.jamma_input(at, path, input.actions)
+            }
+            HostEventKind::Pad { port, buttons } => self.push_player_pad(at, port, buttons),
+            HostEventKind::TapPad {
+                socket, buttons, ..
+            } => {
+                if self.controller() != ControllerKind::Kizuna4p || socket >= 4 {
+                    return Err(EventError::Unsupported);
+                }
+                self.push_player_pad(at, u32::from(socket), buttons)
+            }
+            HostEventKind::NeoGeoCabinet(act) => {
+                admit_path(self.cut(), ev.at, DevicePath::CONSOLE)?;
+                self.cabinet_act(act)
+            }
+            HostEventKind::NeoGeoMahjong { rows } => {
+                if self.controller() != ControllerKind::Mahjong {
+                    return Err(EventError::Unsupported);
+                }
+                let (_, held) = self.system.neogeo_held_controls(at.edge);
+                let inputs: Vec<Input> = (0u8..)
+                    .zip(rows)
+                    .map(|(row, raw)| (row, raw & if row == 2 { 0x1f } else { 0x7f }))
+                    .filter(|&(row, pressed)| pressed != held.mahjong_row(usize::from(row)))
+                    .map(|(row, pressed)| Input::MahjongRow { row, pressed })
+                    .collect();
+                self.submit_all(at, &inputs)
+            }
+            HostEventKind::Trackball { port, input } => match self.controller() {
+                ControllerKind::IrrMaze if port == 0 => {
+                    let [dx, dy] = input.delta.map(|delta| wrap_delta_i8(i32::from(delta)));
+                    self.roll_trackball(at, dx, dy, input.buttons)
+                }
+                ControllerKind::PopBounceDial if port < 2 => {
+                    let delta = wrap_delta_i8(i32::from(input.delta[0]));
+                    self.turn_dial(at, usize::from(port == 1), delta, input.buttons & 1 != 0)
+                }
+                _ => Err(EventError::Unsupported),
+            },
+            HostEventKind::Mouse {
+                port,
+                dx,
+                dy,
+                buttons,
+            } if self.controller() == ControllerKind::IrrMaze && port == 0 => {
+                // `HostEventKind::Mouse` uses +Y up; convert back to screen-down delta.
+                let (dx, dy) = (wrap_delta_i8(dx), wrap_delta_i8(dy.wrapping_neg()));
+                self.roll_trackball(at, dx, dy, buttons)
+            }
+            HostEventKind::Paddle {
+                port,
+                position,
+                fire,
+            } if self.controller() == ControllerKind::PopBounceDial && port < 2 => {
+                // The position is that of the counter itself, so the first event
+                // of a host turns the dial to where its control stands.
+                let port = usize::from(port == 1);
+                let (_, held) = self.system.neogeo_held_controls(at.edge);
+                let delta = i8::from_le_bytes([position.wrapping_sub(held.dial()[port])]);
+                self.turn_dial(at, port, delta, fire)
+            }
+            HostEventKind::Option { key, value } if key == NEOGEO_RUN_AHEAD_KEY => {
+                let depth = match value.as_str() {
+                    "0" => None,
+                    "1" => NonZeroU8::new(1),
+                    "2" => NonZeroU8::new(2),
+                    _ => return Err(EventError::Unsupported),
+                };
+                // Run-ahead does not change the machine, so a movie may ask for
+                // it. It stays off under a claim.
+                if depth.is_some() && self.integrity_claim.is_some() && !fed {
+                    return Err(EventError::Refused);
+                }
+                self.set_run_ahead(depth);
+                Ok(())
+            }
+            HostEventKind::Option { key, value } if key == NEOGEO_DIP_FREE_PLAY_KEY => {
+                self.set_live_dip_bit(6, value == "on")
+            }
+            HostEventKind::Option { key, value } if key == NEOGEO_DIP_FREEZE_KEY => {
+                self.set_live_dip_bit(7, value == "on")
+            }
+            HostEventKind::Option { key, .. } if key == NEOGEO_CROP_304_KEY => Ok(()),
+            HostEventKind::Reset(ResetKind::Soft) => self.submit_all(at, &[Input::Reset]),
+            HostEventKind::Clock { path, act } => {
+                admit_path(self.cut(), ev.at, path)?;
+                if self.integrity_claim.is_some() && !fed {
+                    return Err(EventError::Refused);
+                }
+                if path != DevicePath::CONSOLE {
+                    return Err(EventError::Unsupported);
+                }
+                self.change_clock(act)
+            }
+            _ => Err(EventError::Unsupported),
+        }
+    }
+
+    fn roll_trackball(&mut self, at: Time, dx: i8, dy: i8, buttons: u8) -> Result<(), EventError> {
+        let mut inputs = Vec::with_capacity(3);
+        inputs.extend((dx != 0).then_some(Input::TrackballDelta { axis: 0, delta: dx }));
+        inputs.extend((dy != 0).then_some(Input::TrackballDelta { axis: 1, delta: dy }));
+        inputs.push(Input::TrackballButtons(buttons & 0x0f));
+        self.submit_all(at, &inputs)
+    }
+
+    /// Turn the Pop 'n Bounce dial of `port` and set its button, which is A.
+    fn turn_dial(
+        &mut self,
+        at: Time,
+        port: usize,
+        delta: i8,
+        fire: bool,
+    ) -> Result<(), EventError> {
+        let (levels, _) = self.system.neogeo_held_controls(at.edge);
+        let held = levels.pads[port];
+        let pressed = (held & !0x10) | if fire { 0x10 } else { 0 };
+        let port = u8::from(port == 1);
+        let mut inputs = Vec::with_capacity(2);
+        inputs.extend((delta != 0).then_some(Input::DialDelta { port, delta }));
+        inputs.extend((pressed != held).then_some(Input::Pad { port, pressed }));
+        self.submit_all(at, &inputs)
+    }
+
     fn jamma_input(
         &mut self,
         at: Time,
         path: top_host_api::DevicePath,
         actions: u32,
     ) -> Result<(), EventError> {
+        let [switches, starts, ..] = actions.to_le_bytes();
         if path == top_host_api::DevicePath::CONSOLE {
-            let [switches, starts, ..] = actions.to_le_bytes();
-            self.start_select = (starts & 1) | ((starts & 2) << 1);
-            self.submit_input(at, Input::Coins(switches & 15))?;
-            self.submit_input(at, Input::Service(switches & 0x30 != 0))?;
-            self.submit_input(at, Input::Test(switches & 0x40 != 0))?;
-            self.submit_input(at, Input::StartSelect(self.start_select))
+            let inputs = [
+                (Input::Coins(switches & 15), 15),
+                (Input::Service(switches & 0x30 != 0), 1),
+                (Input::Test(switches & 0x40 != 0), 1),
+                // This panel has no select buttons.
+                (Input::StartSelect((starts & 1) | ((starts & 2) << 1)), 5),
+            ];
+            self.hold_all(at, &inputs)
         } else {
             let port = u8::try_from(path.port).map_err(|_| EventError::Unsupported)?;
-            let pressed = actions.to_le_bytes()[0];
-            self.pad_pressed[usize::from(port)] = pressed;
-            self.submit_input(at, Input::Pad { port, pressed })
+            let pressed = switches;
+            self.submit_all(at, &[Input::Pad { port, pressed }])
         }
     }
 
     fn push_player_pad(&mut self, at: Time, port: u32, buttons: u16) -> Result<(), EventError> {
         let port = u8::try_from(port).map_err(|_| EventError::Unsupported)?;
         let (pressed, ss) = pad_bits(buttons);
-        match port {
+        let starts = match port {
             0 | 1 => {
-                self.pad_pressed[usize::from(port)] = pressed;
                 let shift = port * 2;
-                let mask = 0x03u8 << shift;
-                self.start_select = (self.start_select & !mask) | ((ss & 0x03) << shift);
-                self.submit_input(at, Input::Pad { port, pressed })?;
-                self.submit_input(at, Input::StartSelect(self.start_select))
+                (Input::StartSelect((ss & 3) << shift), 3 << shift)
             }
             2 | 3 if self.controller() == ControllerKind::Kizuna4p => {
-                self.pad_pressed[usize::from(port)] = pressed;
-                let bit = 1u8 << (port - 2);
-                self.extra_starts = (self.extra_starts & !bit) | if ss & 1 != 0 { bit } else { 0 };
-                self.submit_input(at, Input::Pad { port, pressed })?;
-                self.submit_input(at, Input::ExtraStarts(self.extra_starts))
+                let shift = port - 2;
+                (Input::ExtraStarts((ss & 1) << shift), 1 << shift)
             }
-            _ => Err(EventError::Unsupported),
-        }
+            _ => return Err(EventError::Unsupported),
+        };
+        self.hold_all(at, &[(Input::Pad { port, pressed }, u8::MAX), starts])
     }
 }
 

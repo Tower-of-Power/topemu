@@ -6,7 +6,9 @@
   counts, and the clock keys, amended by [ADR-0069](0069-session-clock.md).
   Amended 2026-12-24 in §2.4 by [ADR-0070](0070-save-media.md): what the seat
   digests take of save data. Note of 2026-12-25 in §2.4: Mega Drive
-  composition role names, order, and lock-on patch chip representation
+  composition role names, order, and lock-on patch chip representation.
+  Notes of 2026-12-31 for the Neo Geo cut: the cabinet row in the table of
+  L5, the cabinet commands in L7, and its row in §2.13
 - Date: 2026-12-23
 - Deciders: owner, delegated to the architecture guardian, who approved the
   direction, named seven points (revision 2) and accepted revision 3 on
@@ -707,6 +709,7 @@ record := 1 turn:u64 seat:u8 event        ; host event
   | Tape deck key, console switches, pause button | 1, the event of that kind |
   | Real-time-clock values from the host | 1, the event of that kind |
   | What the outside service of a Mobile Adapter GB tells it | 1, `GbMobileService` (wire tag 49) |
+  | Coin, service, test and game-select switches of a Neo Geo cabinet; its memory card goes in, comes out or changes its write protection | 1, `NeoGeoCabinet` (wire tag 50); a card goes in with its bytes. A press is one record: it closes its switch for two fields, whatever else is pressed, and is refused while that switch is closed |
   | Soft reset of a single game, with or without a time inside the field | 1, `Reset` |
   | Reset or power cycle of a seat as a bench operation, at the boundary | 3 |
   | A control is routed to another seat | 2 |
@@ -766,6 +769,11 @@ record := 1 turn:u64 seat:u8 event        ; host event
   message (`crates/top-runtime/src/driver.rs:848`, `:1106`, `:1155`,
   `:1159`). The proper end state is that each becomes a host event with a
   wire tag; refusing is the safe start.
+
+  The commands for the Neo Geo cabinet have reached it: a switch and a card
+  change are `NeoGeoCabinet`, a DIP switch is an `Option`. A session that
+  writes the player's save folder refuses to play a movie; the launch from a
+  manifest starts one that has no folder.
 - Size, from L4 and the latch of §1.2: two pads at 60 fields per second and
   one sample per pad per field are about 8 MB per hour. That is the size class
   of the community's text formats. Version 2 does not compress (§3, F).
@@ -1048,7 +1056,7 @@ counted) and the step each waits for:
 | PC-FX | `pcfx/movie.rs` | 268 | Step 10: it has no event for a port change |
 | Game Boy Advance, link | `gba/movie.rs`, `gba/link/movie.rs` | 463 + 265 | Step 11: it records cheat sets |
 | Jaguar, 3DO | `jag/movie.rs`, `tdo/movie.rs` | 205 + 187 | Step 10, and their profile tags on `main` (#2171) |
-| Neo Geo | part of `neogeo.rs` | inline | |
+| Neo Geo | part of `neogeo.rs` | inline | Done for AES and MVS cartridges. Neo Geo CD and linked cabinets do not record yet |
 
 Each cut also adds the family's manifest producer and its launch from a
 manifest (what step 5 does for the Mega Drive), and moves its tests; the net

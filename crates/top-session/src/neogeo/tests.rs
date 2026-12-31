@@ -6,7 +6,6 @@
 //! - Rewind capture and restore, the saved states reached again, claim refusal
 //!   and durable lineage check.
 //! - Speculative run-ahead leaving retained state and digests identical.
-//! - Identical movie replay with sealed MVS RTC seed verification.
 //! - Single session gate (plan D10) across probes, mutation, cheats,
 //!   Debug DIPs and YM2610 sound-command injection.
 //! - DBG3 (LSPC), DBG5 (YM2610 + VGM capture + sound player) and DBG6
@@ -28,7 +27,7 @@ pub(super) const BASE_CAL: CivilTime = CivilTime::new(1_797_595_200).unwrap();
 /// 2027-01-04 06:30:00.
 const OTHER_CAL: CivilTime = CivilTime::new(1_799_044_200).unwrap();
 const CAB_1: CabinetId = CabinetId([0x11; 16]);
-const CARD_1: CardId = CardId([0xaa; 16]);
+pub(super) const CARD_1: CardId = CardId([0xaa; 16]);
 
 pub(super) fn words(out: &mut [u8], at: usize, code: &[u16]) {
     for (i, word) in code.iter().enumerate() {
@@ -525,56 +524,6 @@ fn a_pause_before_the_first_field_of_an_entered_date_is_made_up_for() {
 }
 
 #[test]
-fn movie_replay_with_sealed_rtc_seed_is_identical_and_rejects_mismatch() {
-    let mut recorder = boot_mvs_with_saves(ClockChoice::Fixed(BASE_CAL));
-    assert_eq!(run_one_field(&mut recorder).0, RunOutcome::FrameDone);
-    recorder.begin_movie().unwrap();
-
-    for field in 0..3u64 {
-        let cut = recorder.cut();
-        recorder
-            .submit_input(
-                cut,
-                Input::Pad {
-                    port: 0,
-                    pressed: u8::try_from(field + 1).unwrap(),
-                },
-            )
-            .unwrap();
-        if field == 1 {
-            recorder.submit_input(cut, Input::Dips(0xbf)).unwrap(); // live bit 6
-            recorder
-                .submit_input(cut, Input::CardWriteProtect(true))
-                .unwrap();
-        }
-        assert_eq!(run_one_field(&mut recorder).0, RunOutcome::FrameDone);
-    }
-    let expected_digests = recorder.digests();
-    let expected_hash = recorder.state_hash().unwrap();
-    let movie = recorder.finish_movie().unwrap();
-    assert!(movie.rtc_seed.is_some());
-
-    // Replay on a fresh session with matching RTC seed.
-    let mut replay = boot_mvs_with_saves(ClockChoice::Fixed(BASE_CAL));
-    movie.restore_start(&mut replay).unwrap();
-    let mut cursor = 0;
-    for _ in 0..3 {
-        movie.replay_due(&mut replay, &mut cursor).unwrap();
-        assert_eq!(run_one_field(&mut replay).0, RunOutcome::FrameDone);
-    }
-    assert_eq!(cursor, movie.entries.len());
-    assert_eq!(replay.digests(), expected_digests);
-    assert_eq!(replay.state_hash().unwrap(), expected_hash);
-
-    // Mismatched RTC seed is refused before loading checkpoint.
-    let mut wrong_rtc = boot_mvs_with_saves(ClockChoice::Fixed(OTHER_CAL));
-    assert_eq!(
-        movie.restore_start(&mut wrong_rtc),
-        Err(StateError::Incompatible)
-    );
-}
-
-#[test]
 fn session_gate_refuses_probes_mutation_cheats_debug_dips_and_sound_commands() {
     let mut session = boot_mvs_with_saves(ClockChoice::Fixed(BASE_CAL));
 
@@ -615,7 +564,6 @@ fn session_gate_refuses_probes_mutation_cheats_debug_dips_and_sound_commands() {
         claimed.set_cheats(top_cheats::Patches::default()),
         Err(DebugError::Refused)
     );
-    assert_eq!(claimed.begin_movie(), Err(StateError::Refused));
     assert_eq!(
         claimed.load_state(StateContext::File, StateSource::Bytes(&[])),
         Err(StateError::Refused)
@@ -1080,7 +1028,7 @@ fn ram_codes_apply_through_the_session_gate_and_preserve_identity() {
     assert_eq!(claimed.mark_cartridge_patched(), Err(DebugError::Refused));
 }
 
-fn boot_mvs_variant_controller(
+pub(super) fn boot_mvs_variant_controller(
     variant: top_core::neogeo::BoardVariant,
     controller: ControllerKind,
 ) -> NeoGeoSession {
@@ -1198,8 +1146,9 @@ fn special_controller_ports_and_push_events_route_to_core_mux() {
             },
         })
         .unwrap();
-    assert_eq!(kizuna.start_select, 0x01);
-    assert_eq!(kizuna.extra_starts, 0x02);
+    let (levels, others) = kizuna.system.neogeo_held_controls(0);
+    assert_eq!(levels.start_select, 0x01);
+    assert_eq!(others.extra_starts(), 0x02);
 
     // Pop 'n Bounce dial: accepts both Trackball and Paddle events on ports 0 and 1.
     let mut dial = boot_mvs_variant_controller(BoardVariant::Mv1, ControllerKind::PopBounceDial);
@@ -1234,53 +1183,41 @@ fn special_controller_ports_and_push_events_route_to_core_mux() {
         },
     })
     .unwrap();
-    assert_eq!(dial.dial_prev, [None, Some(52)]);
+    let (levels, others) = dial.system.neogeo_held_controls(0);
+    assert_eq!(others.dial(), [10, 52]);
+    assert_eq!(levels.pads, [0x10, 0x10]);
 }
 
 #[test]
-fn a_clock_event_is_admitted_recorded_and_replayed() {
+fn a_clock_event_moves_the_calendar_and_no_claim_admits_it() {
     let event = |at, path, act| HostEvent {
         at,
         kind: HostEventKind::Clock { path, act },
     };
     let here = DevicePath::CONSOLE;
     let day = ClockAct::Advance(86_400);
-    let mut recorder = boot_mvs_with_saves(ClockChoice::Fixed(BASE_CAL));
-    recorder.begin_movie().unwrap();
-    run_one_field(&mut recorder);
-    recorder
+    let mut session = boot_mvs_with_saves(ClockChoice::Fixed(BASE_CAL));
+    run_one_field(&mut session);
+    session
         .push_event(event(None, here, ClockAct::Set(OTHER_CAL)))
         .unwrap();
-    recorder.push_event(event(None, here, day)).unwrap();
-    let rtc = recorder.system.neogeo_rtc().unwrap();
+    session.push_event(event(None, here, day)).unwrap();
+    let rtc = session.system.neogeo_rtc().unwrap();
     let calendar = rtc.calendar();
     assert_eq!(
         (calendar.month, calendar.day, calendar.hour, calendar.minute),
         (1, 5, 6, 30)
     );
     assert_eq!(rtc.date_writes(), 1);
-    let cut = recorder.cut();
+    let cut = session.cut();
     let at = |edge| Some(Time { edge, ..cut });
     for (at, path, error) in [
         (at(cut.edge - 1), here, EventError::Past),
         (at(cut.edge + 1), here, EventError::Refused),
         (None, DevicePath::port(0), EventError::Unsupported),
     ] {
-        assert_eq!(recorder.push_event(event(at, path, day)), Err(error));
+        assert_eq!(session.push_event(event(at, path, day)), Err(error));
     }
-    run_one_field(&mut recorder);
-    let movie = recorder.finish_movie().unwrap();
-    assert_eq!(movie.entries.len(), 2);
-
-    let mut replay = boot_mvs_with_saves(ClockChoice::Fixed(BASE_CAL));
-    movie.restore_start(&mut replay).unwrap();
-    let mut cursor = 0;
-    for _ in 0..2 {
-        movie.replay_due(&mut replay, &mut cursor).unwrap();
-        run_one_field(&mut replay);
-    }
-    assert_eq!(cursor, 2);
-    assert_eq!(replay.state_hash().unwrap(), recorder.state_hash().unwrap());
 
     let mut changed = boot_mvs_with_saves(ClockChoice::Fixed(BASE_CAL));
     changed.push_event(event(None, here, day)).unwrap();
@@ -2512,25 +2449,27 @@ fn cycle_capture_seeds_mid_run_restarts_on_load_and_respects_the_gate() {
 #[test]
 fn only_a_successful_card_replacement_restarts_cycle_history() {
     use top_host_api::NeoGeoProbeExt;
+    let card_in = |at| HostEvent {
+        at,
+        kind: HostEventKind::NeoGeoCabinet(CabinetAct::CardIn {
+            image: Box::new([0xbb; MEMCARD_BYTES]),
+            write_protected: false,
+        }),
+    };
     let mut session = boot_mvs_with_saves(ClockChoice::Fixed(BASE_CAL));
     session.set_neogeo_cycle_capture(true).unwrap();
     let initial = session.neogeo_cycle_seed().unwrap();
     assert_eq!(run_one_field(&mut session).0, RunOutcome::FrameDone);
     let cut = session.cut();
-    let replacement = CardId([0xbb; 16]);
-    assert!(
-        session
-            .insert_card_at(cut, replacement, Some(&[]), 0, false)
-            .unwrap()
-            .is_err()
+    let past = Time { edge: 0, ..cut };
+    assert_eq!(
+        session.push_event(card_in(Some(past))),
+        Err(EventError::Past)
     );
     assert_eq!(session.neogeo_cycle_seed().unwrap(), initial);
     let view = session.physical_evidence().unwrap().read().unwrap();
     assert!(!view.records().is_empty());
-    session
-        .insert_card_at(cut, replacement, None, 0, false)
-        .unwrap()
-        .unwrap();
+    session.push_event(card_in(None)).unwrap();
     assert_eq!(session.neogeo_cycle_seed().unwrap().cut, cut);
     let view = session.physical_evidence().unwrap().read().unwrap();
     assert!(view.records().is_empty());
