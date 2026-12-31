@@ -201,7 +201,7 @@ with selectors, bank and stream position cleared.
 |---|---|---|
 | 00, 04 | W | Low and high halves of the program word address. An increment of one addresses two bytes. |
 | 0C | W | Record number relative to the data area. Each directory entry spans 64 bytes. Transfer length can cross records. |
-| 10 | W | Index of the record that locates the start of file data. The position field starts eight bytes into that record. |
+| 10 | W | Index of the record that locates the start of file data. The position field starts eight bytes into that record. The write selects the file stream again. |
 | 14, 18 | W | Low and high halves of a word displacement from the file-data origin. Re-evaluate the selected file stream. |
 | 80 | R/W | PIO word at the program address latch. The references leave the latch stationary. On Type 2 a write at word index 007FFFFF selects bank 0–3 with bits 1–0. |
 
@@ -210,7 +210,9 @@ starts at the data-area base plus 64 bytes per index. File DMA adds the
 record's byte displacement and twice the file offset to that base. Apply
 the bank to the data space, keeping the program socket fixed. The reference
 bounds the local file position to 27 bits. A DMA advance moves the stream,
-leaving the programmed halves available for a later access. Test a new
+leaving the programmed halves available for a later access. The bank enters the
+position at the selector write, so a bank change moves the stream only at the
+next selection. PIO applies the bank of the read. Test a new
 selector between bursts, a bank change before reselect, end of populated
 storage, absent FMEM2 and a half-written pair (U-5911). The reference
 read path for PIO differs from the protected DMA path. Treat them as
@@ -514,7 +516,7 @@ with no imported implementation or lookup data.
 | F1 | `emulator.cpp:460–510` | System capacities and masks |
 | F2 | `hw/holly/sb_mem.cpp:48–127,155–245,317–334` | Area 0, mirrors and wave RAM |
 | F3 | `hw/flashrom/nvmem.cpp:285–293,320–326,352–382` | Persistent devices |
-| F4 | `hw/naomi/awcartridge.cpp:16–93,170–232,410–487` | Ports, metadata and stream state |
+| F4 | `hw/naomi/awcartridge.cpp:16–93,170–232,363–425,410–487` | Ports, metadata and stream state |
 | F5 | `hw/naomi/naomi_cart.cpp:637–645,769–772` | Platform identification |
 | F6 | `hw/naomi/naomi.cpp:118–205` | DMA scheduling and abort |
 | F7 | `build.h:118–122` | Clock model |

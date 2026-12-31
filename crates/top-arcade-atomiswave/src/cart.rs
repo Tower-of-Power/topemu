@@ -15,7 +15,8 @@
 //! ```text
 //! +0x00 / +0x04  W    Program word address low / high (2 bytes per unit)
 //! +0x0C          W    Directory record index (64-byte stride from data_base)
-//! +0x10          W    File-origin record index (reads LE u32 at record +8)
+//! +0x10          W    File-origin record index (reads LE u32 at record +8;
+//!                     re-selects stream)
 //! +0x14 / +0x18  W    File word displacement low / high (re-selects stream)
 //! +0x80          R/W  PIO word at prog_addr * 2 (stationary latch); Type 2
 //!                     write at prog_addr == 0x007F_FFFF latches bank 0..=3
@@ -32,10 +33,16 @@
 //!    models Type 2 8 MiB `FMEM1`/`FMEM2` chips mirrored across 16 MiB slots
 //!    and Type 1 optional upper-half reflection without doubling backing memory
 //!    (`single-source`, U-5911).
-//! 3. **Bank boundary and fixed program space.** Data and file streams mask
-//!    local byte offsets to 27 bits (`LOCAL_DATA_MASK`, 128 MiB) within the
-//!    selected bank, while program PIO and program DMA ignore the bank latch
-//!    (`single-source`, U-5911).
+//! 3. **A selector write places the stream, bank included.** Every write to
+//!    `+0x00`, `+0x04`, `+0x0C`, `+0x10`, `+0x14` or `+0x18` computes the
+//!    physical stream address again, whatever the order of the writes. An
+//!    address at or above the data base gets the bank of that moment. A later
+//!    bank write therefore does not move a stream that is already selected.
+//!    The stream then advances in a straight line, also from one bank into
+//!    the next. The program ROM below the data base is the same in every
+//!    bank. PIO has no stream: it applies the bank at the time of the read.
+//!    Only the file position is cut to 27 bits (`LOCAL_DATA_MASK`)
+//!    (`single-source` \[3], \[4], U-5911).
 //! 4. **PIO reads the ROM, DMA reads the board logic.** PIO (`read_pio`)
 //!    returns the stored word. Every word of a G1 DMA unit passes through the
 //!    [`BoardLogic`] of the board, and so does the longword at record `+8`
@@ -84,6 +91,9 @@ pub const BANK_COUNT: u8 = 4;
 pub const BANK_STRIDE: u32 = 0x0800_0000;
 /// 27-bit local data/file offset mask within a 128 MiB bank (`README.md` §4).
 pub const LOCAL_DATA_MASK: u32 = BANK_STRIDE - 1;
+/// Bits of the program word latch that reach the ROMs in a PIO read: the words
+/// of one 128 MiB bank.
+const PIO_WORD_MASK: u32 = LOCAL_DATA_MASK >> 1;
 /// Program word index whose `+0x80` write latches Type 2 bank bits `1..=0`.
 pub const TYPE2_BANK_SELECT_WORD: u32 = 0x007F_FFFF;
 
@@ -1128,11 +1138,6 @@ impl CartridgeState {
         if !matches!(board, CartridgeBoard::Type2) && self.bank != 0 {
             return Err(StateError::InvalidScalar);
         }
-        if matches!(self.source, StreamSource::Record | StreamSource::File)
-            && self.stream_pos > LOCAL_DATA_MASK as u64
-        {
-            return Err(StateError::InvalidScalar);
-        }
         if self.dma_busy {
             if self.dma_remaining == 0 || self.dma_completed {
                 return Err(StateError::InvalidScalar);
@@ -1316,7 +1321,7 @@ impl Cartridge {
             }
             REG_FILE_RECORD => {
                 self.state.file_record = value;
-                self.state.file_origin = self.read_file_origin();
+                self.select_file_stream();
                 true
             }
             REG_FILE_LO => {
@@ -1361,11 +1366,13 @@ impl Cartridge {
         }
     }
 
-    /// PIO 16-bit read at the latched program word address (`prog_addr * 2`).
-    /// Leaves `prog_addr` stationary and ignores the data bank latch.
+    /// PIO 16-bit read at the latched program word address (`prog_addr * 2`),
+    /// in the current bank when that address is in the data area. Leaves
+    /// `prog_addr` stationary.
     #[must_use]
     pub fn read_pio(&self) -> u16 {
-        self.image.read_u16_le(u64::from(self.state.prog_addr) * 2)
+        let word = self.state.prog_addr & PIO_WORD_MASK;
+        self.image.read_u16_le(self.banked(u64::from(word) * 2))
     }
 
     /// Side-effect-free debugger peek of the current PIO word.
@@ -1377,7 +1384,11 @@ impl Cartridge {
     /// Side-effect-free debugger peek from the active stream without advancing
     /// `stream_pos` or mutating any register.
     pub fn peek_stream(&self, offset_from_cursor: u32, dst: &mut [u8]) {
-        self.read_stream_at(self.state.stream_pos, u64::from(offset_from_cursor), dst);
+        let at = self
+            .state
+            .stream_pos
+            .saturating_add(u64::from(offset_from_cursor));
+        self.image.read_slice(at, dst);
     }
 
     /// The next `len` stream bytes (at most one unit) as the board puts them on
@@ -1391,9 +1402,9 @@ impl Cartridge {
         let skip = usize::from(self.state.stream_pos != start);
         let mut words = [0u8; G1_UNIT_BYTES + 2];
         let window = (skip + len).next_multiple_of(2);
-        self.read_stream_at(start, 0, &mut words[..window]);
+        self.image.read_slice(start, &mut words[..window]);
         for (delta, word) in (0u64..).step_by(2).zip(words[..window].chunks_exact_mut(2)) {
-            let addr = self.resolve_stream_addr(start, delta);
+            let addr = start.saturating_add(delta);
             let stored = u16::from_le_bytes([word[0], word[1]]);
             word.copy_from_slice(&self.logic.dma_word(addr, stored).to_le_bytes());
         }
@@ -1402,11 +1413,10 @@ impl Cartridge {
         unit
     }
 
-    /// Physical byte address of the next stream byte, given the active source
-    /// and bank latch.
+    /// Physical byte address of the next stream byte.
     #[must_use]
     pub const fn current_stream_physical_addr(&self) -> u64 {
-        self.resolve_stream_addr(self.state.stream_pos, 0)
+        self.state.stream_pos
     }
 
     /// Start a G1 DMA transfer on the board timeline (`now` in Arcade ticks).
@@ -1532,7 +1542,7 @@ impl Cartridge {
 
         let dest = self.state.dma_dest;
         out[..unit_usize].copy_from_slice(&self.peek_unit(unit_usize)[..unit_usize]);
-        self.advance_stream(u64::from(unit_len));
+        self.state.stream_pos = self.state.stream_pos.saturating_add(u64::from(unit_len));
 
         self.state.dma_dest = self.state.dma_dest.wrapping_add(unit_len);
         self.state.dma_transferred = self.state.dma_transferred.saturating_add(unit_len);
@@ -1588,18 +1598,25 @@ impl Cartridge {
         dest >= self.state.dma_protect_start && end <= self.state.dma_protect_end
     }
 
+    /// `local` in the selected bank. The program ROM below the data base is
+    /// the same in every bank (quirk 3).
+    const fn banked(&self, local: u64) -> u64 {
+        if local < self.image.data_base as u64 {
+            local
+        } else {
+            local + (self.state.bank as u64) * (BANK_STRIDE as u64)
+        }
+    }
+
     const fn select_program_stream(&mut self) {
         self.state.source = StreamSource::Program;
-        self.state.stream_pos = (self.state.prog_addr as u64) * 2;
+        self.state.stream_pos = self.banked((self.state.prog_addr as u64) * 2);
     }
 
     const fn select_record_stream(&mut self) {
         self.state.source = StreamSource::Record;
-        let offset = self
-            .image
-            .data_base
-            .wrapping_add((self.state.record_index as u32).wrapping_mul(RECORD_BYTES));
-        self.state.stream_pos = (offset & LOCAL_DATA_MASK) as u64;
+        let offset = (self.state.record_index as u64) * (RECORD_BYTES as u64);
+        self.state.stream_pos = self.banked(self.image.data_base as u64 + offset);
     }
 
     fn select_file_stream(&mut self) {
@@ -1612,68 +1629,16 @@ impl Cartridge {
             .wrapping_add(self.state.file_origin)
             .wrapping_add(byte_disp)
             & LOCAL_DATA_MASK;
-        self.state.stream_pos = u64::from(local);
+        self.state.stream_pos = self.banked(u64::from(local));
     }
 
     /// The file origin in the selected directory record of the selected bank,
     /// as the board reads it.
     fn read_file_origin(&self) -> u32 {
-        let local = self
-            .image
-            .data_base
-            .wrapping_add(u32::from(self.state.file_record).wrapping_mul(RECORD_BYTES))
-            .wrapping_add(RECORD_ORIGIN_OFFSET)
-            & LOCAL_DATA_MASK;
-        let addr = u64::from(self.state.bank) * u64::from(BANK_STRIDE) + u64::from(local);
+        let record = u64::from(self.state.file_record) * u64::from(RECORD_BYTES);
+        let addr =
+            self.banked(u64::from(self.image.data_base) + record) + u64::from(RECORD_ORIGIN_OFFSET);
         let word = |at| u32::from(dma_word(&self.image, &self.logic, at));
         word(addr) | (word(addr + 2) << 16)
-    }
-
-    const fn resolve_stream_addr(&self, cursor: u64, delta: u64) -> u64 {
-        match self.state.source {
-            StreamSource::Program => cursor.saturating_add(delta),
-            StreamSource::Record | StreamSource::File => {
-                let bank_base = (self.state.bank as u64) * (BANK_STRIDE as u64);
-                let local = cursor.wrapping_add(delta) & (LOCAL_DATA_MASK as u64);
-                bank_base + local
-            }
-        }
-    }
-
-    fn read_stream_at(&self, cursor: u64, delta: u64, dst: &mut [u8]) {
-        if dst.is_empty() {
-            return;
-        }
-        match self.state.source {
-            StreamSource::Program => {
-                self.image.read_slice(cursor.saturating_add(delta), dst);
-            }
-            StreamSource::Record | StreamSource::File => {
-                let bank_base = u64::from(self.state.bank) * u64::from(BANK_STRIDE);
-                let stride = u64::from(BANK_STRIDE);
-                let mut local = cursor.wrapping_add(delta) & u64::from(LOCAL_DATA_MASK);
-                let mut rem = dst;
-                while !rem.is_empty() {
-                    let avail = usize::try_from(stride - local)
-                        .unwrap_or(rem.len())
-                        .min(rem.len());
-                    self.image.read_slice(bank_base + local, &mut rem[..avail]);
-                    local = (local + avail as u64) & u64::from(LOCAL_DATA_MASK);
-                    rem = &mut rem[avail..];
-                }
-            }
-        }
-    }
-
-    const fn advance_stream(&mut self, bytes: u64) {
-        match self.state.source {
-            StreamSource::Program => {
-                self.state.stream_pos = self.state.stream_pos.saturating_add(bytes);
-            }
-            StreamSource::Record | StreamSource::File => {
-                self.state.stream_pos =
-                    self.state.stream_pos.wrapping_add(bytes) & (LOCAL_DATA_MASK as u64);
-            }
-        }
     }
 }

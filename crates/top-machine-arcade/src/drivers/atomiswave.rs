@@ -45,7 +45,7 @@
 //!    any arbitrary tick produces bit-identical state, frames and audio
 //!    (`choice`, `plan.md` §4).
 //! 2. **G1 cartridge transport and failure isolation.** PIO reads at `+0x80`
-//!    sample the fixed program socket without moving the address latch. G1 DMA
+//!    sample the socket at the program address without moving the latch. G1 DMA
 //!    transfers commit 32-byte units at the provisional 27 core clocks/byte
 //!    comparison rate (`single-source`, U-5910). Reverse transfers (`GDDIR=0`),
 //!    `SB_GDAPRO` denials, mid-transfer cancellation (`GDEN=0`), and reads past
@@ -116,8 +116,7 @@ use top_arcade::{
 use top_arcade_atomiswave::{
     cart::{
         Cartridge, CartridgeBoard, CartridgeImage, CartridgeState, G1_TICKS_PER_UNIT,
-        LOCAL_DATA_MASK, MAX_CART_BYTES, SINGLE_BANK_CART_BYTES, StreamSource, TYPE1_DATA_BASE,
-        TYPE2_DATA_BASE,
+        MAX_CART_BYTES, SINGLE_BANK_CART_BYTES, StreamSource, TYPE1_DATA_BASE, TYPE2_DATA_BASE,
     },
     io::{
         BUS_PERIOD, CORE_PERIOD, CabinetIo, CabinetIoState, DipSwitches, G2_IO_BASE, GRID_HZ,
@@ -485,15 +484,11 @@ impl AtomiswaveG1 {
         if self.cart.image().board() == CartridgeBoard::Unpopulated {
             return u64::MAX;
         }
-        match self.cart.state().source {
-            StreamSource::Program => self
-                .program_limit
-                .saturating_sub(self.cart.state().stream_pos),
-            StreamSource::Record | StreamSource::File => {
-                let phys = self.cart.current_stream_physical_addr();
-                u64::from(self.cart.image().size()).saturating_sub(phys)
-            }
-        }
+        let end = match self.cart.state().source {
+            StreamSource::Program => self.program_limit,
+            StreamSource::Record | StreamSource::File => u64::from(self.cart.image().size()),
+        };
+        end.saturating_sub(self.cart.current_stream_physical_addr())
     }
 }
 
@@ -523,15 +518,7 @@ impl G1Endpoint for AtomiswaveG1 {
             return;
         }
         let mut st = self.cart.save_state();
-        match st.source {
-            StreamSource::Program => {
-                st.stream_pos = st.stream_pos.saturating_add(u64::from(valid_bytes));
-            }
-            StreamSource::Record | StreamSource::File => {
-                st.stream_pos =
-                    st.stream_pos.wrapping_add(u64::from(valid_bytes)) & u64::from(LOCAL_DATA_MASK);
-            }
-        }
+        st.stream_pos = st.stream_pos.saturating_add(u64::from(valid_bytes));
         st.dma_dest = request.memory.wrapping_add(u32::from(valid_bytes));
         st.dma_transferred = st.dma_transferred.saturating_add(u32::from(valid_bytes));
         let _ = self.cart.load_state(st);
