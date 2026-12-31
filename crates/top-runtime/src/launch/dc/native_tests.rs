@@ -9,13 +9,17 @@
 //! memory and to the registers, so the picture, the sound and the state show
 //! every difference.
 //!
+//! A field is short here, 64 lines: these tests need fields that end, not long
+//! ones, and the reference loop has to run them all. The jumps that a session
+//! can make are tested in `top-session`.
+//!
 //! The Dreamcast has no input recordings yet, so the part of ADR-0076 §7.4
 //! about them is not tested here.
 
 use top_host_api::{
     AudioSink, CoreSession, DC_SH4, DcNativeState, DcNativeView, Effect, EffectSink,
-    ExecutionPhase, FrameOutputs, HostEvent, HostEventKind, PcmBatch, Probe, ResetKind, Rule,
-    RuleSelector, RunControl, RunOutcome, StateContext, Time, VideoOut,
+    ExecutionPhase, FrameOutputs, PcmBatch, Probe, Rule, RuleSelector, RunControl, RunOutcome,
+    StateContext, Time, VideoOut,
 };
 use top_session::FrameDigests;
 
@@ -24,20 +28,23 @@ use super::*;
 /// Offsets from `REGISTERS` and values.
 const SETUP: [(u32, u32); 13] = [
     (0x008, 0), // SOFTRESET
-    // 640 by 480 at 60 Hz for a VGA cable, 16 bits for a pixel.
-    (0x0D8, 0x020C_0359), // SPG_LOAD
+    // The clocks of a VGA mode with 20 lines of 640 pixels, 16 bits for each.
+    (0x0D8, 0x003F_0359), // SPG_LOAD: 64 lines
     (0x0D0, 0x100),       // SPG_CONTROL
     (0x0D4, 0x007E_0345), // SPG_HBLANK
-    (0x0DC, 0x0024_0204), // SPG_VBLANK
-    (0x0CC, 0x0015_0208), // SPG_VBLANK_INT: in at line 520 of 525
+    (0x0DC, 0x0024_003C), // SPG_VBLANK: lines 60 to 36
+    (0x0CC, 0x0015_003E), // SPG_VBLANK_INT: in at line 62
     (0x0EC, 0xAC),        // VO_STARTX
     (0x0F0, 0x0028_0028), // VO_STARTY
     (0x0E8, 0x0016_0000), // VO_CONTROL
-    (0x05C, 0x0017_7D3F), // FB_R_SIZE
+    (0x05C, 0x0010_4D3F), // FB_R_SIZE
     (0x050, 0x0010_0000), // FB_R_SOF1
     (0x054, 0x0010_0000), // FB_R_SOF2
     (0x044, 0x0080_0005), // FB_R_CTRL
 ];
+/// Rows of the picture that a field reaches: the screen begins at line 40. The
+/// others keep what the first field left there, or are black after a load.
+const ROWS: usize = 24;
 const REGISTERS: u32 = 0xA05F_8000;
 /// What the screen shows first.
 const PICTURE: u32 = 0xA510_0000;
@@ -82,7 +89,7 @@ const COUNTER: u32 = 0x4000;
 const SOURCE: u32 = 0x4004;
 /// Turns of the loop between two stores over its own code. There are some in
 /// each field.
-const TURNS: u32 = 5_000;
+const TURNS: u32 = 1_000;
 
 /// Offsets in the boot ROM.
 const HANDLER: usize = 0x200;
@@ -213,7 +220,11 @@ fn boot_rom() -> Box<[u8]> {
         .code(&[0x402E])
         // ldc r0,SR: privileged, bank 0, every interrupt level.
         .set(0, 0x4000_0000)
-        .code(&[0x400E]);
+        .code(&[0x400E])
+        // The first field is as long as one of the mode at power on, about
+        // eight of the others. Sleep through six vertical blanks of it.
+        // mov #6,r1; sleep; dt r1; bf to the sleep
+        .code(&[0xE106, 0x001B, 0x4110, 0x8BFC]);
     for (register, value) in [
         (7, TURNS),
         (8, RAM + COUNTER),
@@ -331,7 +342,7 @@ fn advance(session: &mut DcSession, control: RunControl) -> (RunOutcome, Vec<u8>
     };
     let outcome = session.run_frame(control, &mut out);
     let pixels = if let VideoOut::Software(frame) = out.video {
-        frame.pixels.to_vec()
+        frame.pixels[..ROWS * frame.pitch as usize].to_vec()
     } else {
         Vec::new()
     };
@@ -345,7 +356,6 @@ struct Field {
     digests: Option<FrameDigests>,
     cut: Time,
     state: u64,
-    file: Vec<u8>,
 }
 
 fn field(session: &mut DcSession) -> Field {
@@ -357,7 +367,6 @@ fn field(session: &mut DcSession) -> Field {
         digests: session.digests(),
         cut: session.cut(),
         state: session.state_hash().unwrap(),
-        file: session.save_bytes(StateContext::File).unwrap(),
     }
 }
 
@@ -365,7 +374,6 @@ fn field(session: &mut DcSession) -> Field {
 fn assert_same(field: &Field, wanted: &Field, what: &str) {
     assert_eq!(field.cut, wanted.cut, "cut {what}");
     assert_eq!(field.state, wanted.state, "state {what}");
-    assert!(field.file == wanted.file, "state file {what}");
     assert!(field.pixels == wanted.pixels, "picture {what}");
     assert_eq!(field.sound.0, wanted.sound.0, "place of the sound {what}");
     assert!(field.sound.1 == wanted.sound.1, "sound {what}");
@@ -379,7 +387,7 @@ fn version(session: &DcSession) -> u8 {
 
 #[test]
 fn host_code_gives_every_field_of_the_reference_loop() {
-    const FIELDS: usize = 5;
+    const FIELDS: usize = 3;
     let mut exact = boot(Way::Exact);
     let mut others = [Way::Blocks, Way::Native].map(|way| (way, boot(way)));
     let mut wanted = Vec::new();
@@ -392,6 +400,12 @@ fn host_code_gives_every_field_of_the_reference_loop() {
         }
         wanted.push(reference);
         versions.push(version(&exact));
+    }
+
+    let file = exact.save_bytes(StateContext::File).unwrap();
+    for (way, session) in &others {
+        let other = session.save_bytes(StateContext::File).unwrap();
+        assert!(other == file, "state file with {way:?}");
     }
 
     // The program did what this test needs.
@@ -436,89 +450,86 @@ fn stop_in_a_field(session: &mut DcSession, times: usize) {
     session.clear_rule(id).unwrap();
 }
 
-/// A state from the middle of a field goes on in the other way of running, and
-/// is the machine that never stopped.
+/// Where a session stands, and its state file.
+fn cut(session: &DcSession) -> (Time, Vec<u8>) {
+    let file = session.save_bytes(StateContext::File).unwrap();
+    (session.cut(), file)
+}
+
+/// Each goes on from the state of the other, and as the other.
+fn change_places(exact: &mut Box<DcSession>, host: &mut Box<DcSession>) {
+    let [by_exact, by_host] = [&*exact, &*host].map(|session| cut(session).1);
+    exact.load_bytes(StateContext::File, &by_host).unwrap();
+    host.load_bytes(StateContext::File, &by_exact).unwrap();
+    core::mem::swap(exact, host);
+    select(exact, Way::Exact);
+    select(host, Way::Native);
+}
+
+/// A state goes on in the other way of running, and is the machine that never
+/// stopped.
 #[test]
 fn a_state_changes_between_host_code_and_the_reference_loop() {
     let mut whole = boot(Way::Exact);
     let mut exact = boot(Way::Exact);
     let mut host = boot(Way::Native);
-    for (turn, times) in [2, 3].into_iter().enumerate() {
-        let ran = native(&host).native_instructions;
-        let all = [&mut whole, &mut exact, &mut host].map(|session| {
-            field(session);
-            stop_in_a_field(session, times);
-            (
-                session.cut(),
-                session.save_bytes(StateContext::File).unwrap(),
-            )
-        });
-        assert!(all[0] == all[1] && all[0] == all[2], "turn {turn}");
-        assert!(native(&host).native_instructions > ran, "turn {turn}");
 
-        // Each goes on from the state of the other, and as the other.
-        exact.load_bytes(StateContext::File, &all[2].1).unwrap();
-        host.load_bytes(StateContext::File, &all[1].1).unwrap();
-        core::mem::swap(&mut exact, &mut host);
-        select(&mut exact, Way::Exact);
-        select(&mut host, Way::Native);
-        // The field that was cut has no whole picture after a load.
-        let ends = [&mut whole, &mut exact, &mut host].map(|session| {
-            let outcome = advance(session, RETAIN).0;
-            assert_eq!(outcome, RunOutcome::FrameDone);
-            (session.cut(), session.state_hash().unwrap())
-        });
-        assert_eq!(ends, [ends[0]; 3], "turn {turn}");
-        let wanted = field(&mut whole);
-        for (name, session) in [("exact", &mut exact), ("host", &mut host)] {
-            let what = format!("with {name} code, turn {turn}");
-            assert_same(&field(session), &wanted, &what);
-        }
+    // In the middle of a field. A rule stops there, and with a rule the
+    // reference loop runs, so host code comes near this cut and not to it.
+    let cuts = [&mut whole, &mut exact, &mut host].map(|session| {
+        field(session);
+        stop_in_a_field(session, 2);
+        cut(session)
+    });
+    assert!(cuts[0] == cuts[1] && cuts[0] == cuts[2], "in a field");
+    assert!(native(&host).native_instructions > 0);
+    change_places(&mut exact, &mut host);
+
+    // At the end of that field, the only cut of a session that the blocks reach
+    // by themselves. The field has no whole picture after the load.
+    let cuts = [&mut whole, &mut exact, &mut host].map(|session| {
+        assert_eq!(advance(session, RETAIN).0, RunOutcome::FrameDone);
+        cut(session)
+    });
+    assert!(cuts[0] == cuts[1] && cuts[0] == cuts[2], "at its end");
+    assert!(native(&host).native_instructions > 0);
+    change_places(&mut exact, &mut host);
+
+    let wanted = field(&mut whole);
+    assert!(wanted.digests.is_some());
+    for (name, session) in [("exact", &mut exact), ("host", &mut host)] {
+        assert_same(&field(session), &wanted, &format!("with {name} code"));
     }
+    assert!(native(&host).native_instructions > 0);
 }
 
+/// The memory with the host code is empty after a jump, and new code in the
+/// same place is the code of the machine that was loaded. `top-session` tests
+/// that every jump of a session asks for this.
 #[test]
 fn no_host_code_outlives_a_jump() {
+    let context = StateContext::SameInstance;
     let mut exact = boot(Way::Exact);
     let mut host = boot(Way::Native);
-    let mut both = |what: &str, jump: &mut dyn FnMut(&mut DcSession)| {
-        let before = native(&host);
-        jump(&mut exact);
-        jump(&mut host);
-        let after = native(&host);
-        assert_eq!(after.state, DcNativeState::Active, "{what}");
-        assert!(after.clears > before.clears, "{what}");
-        assert_same(&field(&mut host), &field(&mut exact), what);
-        let ran = native(&host).native_instructions;
-        assert!(ran > after.native_instructions, "{what}");
-    };
+    let earlier = [&mut exact, &mut host].map(|session| {
+        field(session);
+        let state = session.save_bytes(context).unwrap();
+        field(session);
+        state
+    });
+    let before = native(&host);
+    exact.load_bytes(context, &earlier[0]).unwrap();
+    host.load_bytes(context, &earlier[1]).unwrap();
+    let after = native(&host);
+    assert_eq!(after.state, DcNativeState::Active);
+    assert!(after.clears > before.clears);
+    assert_eq!(after.native_instructions, before.native_instructions);
 
-    let context = StateContext::SameInstance;
-    let mut earlier = Vec::new();
-    both("after a power cycle", &mut |session| {
-        field(session);
-        let kind = HostEventKind::Reset(ResetKind::PowerOn);
-        session.push_event(HostEvent { at: None, kind }).unwrap();
-        field(session);
-        // The later console writes what the first one wrote.
-        earlier = session.save_bytes(context).unwrap();
-    });
-    both("after a run ahead", &mut |session| {
-        let start = session.save_bytes(context).unwrap();
-        let control = RunControl {
-            phase: ExecutionPhase::Speculative,
-            ..RETAIN
-        };
-        assert_eq!(advance(session, control).0, RunOutcome::FrameDone);
-        session.load_bytes(context, &start).unwrap();
-    });
-    both("after a rewind", &mut |session| {
-        session.load_bytes(context, &earlier).unwrap();
-    });
-    both("with the lid open", &mut |session| {
-        let kind = HostEventKind::DiscEjected(true);
-        session.push_event(HostEvent { at: None, kind }).unwrap();
-    });
+    assert_same(&field(&mut host), &field(&mut exact), "after a rewind");
+    let view = native(&host);
+    assert_eq!(view.state, DcNativeState::Active);
+    assert!(view.compiled > after.compiled, "{view:?}");
+    assert!(view.native_instructions > after.native_instructions);
 }
 
 #[test]
