@@ -11,8 +11,11 @@ use super::*;
 
 /// Where the loop is, in main memory without a cache.
 const LOOP: u32 = 0xAC00_1000;
-/// Turns of the loop between two changes of its first instruction.
-const TURNS: u32 = 30_000;
+/// Turns of the loop between two changes of its first instruction. A turn takes
+/// 6 clocks and a field of [`VGA`] 3.33 million, so there are three changes in a
+/// field. The first comes after half the turns. A field therefore ends far from
+/// a change, and the constant at the end differs from one field to the next.
+const TURNS: u32 = 185_000;
 const ONE: u16 = 0xE201; // mov #1, r2
 const FIVE: u16 = 0xE205; // mov #5, r2
 
@@ -48,7 +51,7 @@ fn counting() -> Box<[u8]> {
     let registers = [
         (3, 0),
         (4, 0xA500_0000),
-        (6, TURNS),
+        (6, TURNS / 2),
         (7, FIVE.into()),
         (8, LOOP),
         (10, TURNS),
@@ -107,9 +110,15 @@ fn same(left: &mut DcSession, right: &mut DcSession, fields: usize) {
     }
 }
 
-/// Runs both together until the loop adds `wanted`.
+/// The constant that comes after this one.
+const fn other(constant: u16) -> u16 {
+    constant ^ ONE ^ FIVE
+}
+
+/// Runs both together until the loop adds `wanted`, normally one field.
+#[track_caller]
 fn until(left: &mut DcSession, right: &mut DcSession, wanted: u16) {
-    for _ in 0..60 {
+    for _ in 0..3 {
         if constant(right) == wanted {
             return;
         }
@@ -127,7 +136,7 @@ fn balanced_is_the_same_machine_and_says_so() {
     assert!(report.valid());
     assert_eq!(report.selected, ExecutionProfile::Play);
     assert_eq!(report.identity, ExecutionReport::EXACT.identity);
-    same(&mut exact, &mut play, 3);
+    same(&mut exact, &mut play, 2);
     assert!(executed(&play) > 1_000, "{}", executed(&play));
 
     // What the player does between two fields.
@@ -138,37 +147,39 @@ fn balanced_is_the_same_machine_and_says_so() {
         session.set_device(1, CONTROLLER).unwrap();
         event(session, HostEventKind::DiscEjected(true)).unwrap();
     }
-    same(&mut exact, &mut play, 2);
+    same(&mut exact, &mut play, 1);
     for session in [&mut exact, &mut play] {
         event(session, HostEventKind::DiscEjected(false)).unwrap();
         event(session, HostEventKind::Reset(ResetKind::PowerOn)).unwrap();
     }
-    same(&mut exact, &mut play, 3);
+    same(&mut exact, &mut play, 1);
 }
 
 #[test]
 fn a_state_goes_from_one_profile_to_the_other_without_stale_blocks() {
     let mut exact = boot(counting(), false);
     let mut play = boot(counting(), true);
-    for context in [StateContext::File, StateContext::SameInstance] {
-        until(&mut exact, &mut play, FIVE);
-        until(&mut exact, &mut play, ONE);
+    // One field changes the constant three times, so the engine has had both.
+    same(&mut exact, &mut play, 1);
+    let saved = constant(&play);
+    let states = [StateContext::File, StateContext::SameInstance].map(|context| {
         let by_exact = exact.save_bytes(context).unwrap();
         let by_play = play.save_bytes(context).unwrap();
         assert!(by_exact == by_play, "the profile is in the file");
-        until(&mut exact, &mut play, FIVE);
+        (context, by_exact, by_play)
+    });
+    for (turn, (context, by_exact, by_play)) in states.into_iter().enumerate() {
         // The engine holds the loop with the other constant.
+        until(&mut exact, &mut play, other(saved));
         exact.load_bytes(context, &by_play).unwrap();
         play.load_bytes(context, &by_exact).unwrap();
-        assert_eq!(constant(&play), ONE);
-        same(&mut exact, &mut play, 2);
+        assert_eq!(constant(&play), saved);
+        same(&mut exact, &mut play, 1);
 
-        // The two change places in the middle of a run.
-        exact.set_play(true);
-        play.set_play(false);
-        same(&mut exact, &mut play, 2);
-        exact.set_play(false);
-        play.set_play(true);
+        // The two change places in the middle of a run, and then back.
+        exact.set_play(turn == 0);
+        play.set_play(turn == 1);
+        same(&mut exact, &mut play, 1);
     }
 }
 
@@ -180,11 +191,11 @@ fn a_speculative_field_leaves_nothing_behind() {
     };
     let mut exact = boot(counting(), false);
     let mut play = boot(counting(), true);
-    until(&mut exact, &mut play, FIVE);
-    until(&mut exact, &mut play, ONE);
+    same(&mut exact, &mut play, 1);
+    let saved = constant(&play);
     let start = play.save_bytes(StateContext::SameInstance).unwrap();
-    for _ in 0..60 {
-        if constant(&play) == FIVE {
+    for _ in 0..3 {
+        if constant(&play) == other(saved) {
             break;
         }
         let mut out = FrameOutputs {
@@ -195,9 +206,10 @@ fn a_speculative_field_leaves_nothing_behind() {
         let outcome = play.run_frame(speculative, &mut out);
         assert_eq!(outcome, RunOutcome::FrameDone);
     }
-    assert_eq!(constant(&play), FIVE);
+    assert_eq!(constant(&play), other(saved));
     play.load_bytes(StateContext::SameInstance, &start).unwrap();
-    same(&mut exact, &mut play, 3);
+    assert_eq!(constant(&play), saved);
+    same(&mut exact, &mut play, 2);
 }
 
 /// A breakpoint and a journal use the reference loop, and the blocks go on
