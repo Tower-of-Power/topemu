@@ -44,6 +44,7 @@ use super::{
     shutter::Shutter,
     state::{BootIdentity, HostInputs, NesHostEvent},
     sunsoft5b::{Sunsoft5bAudio, scale_sunsoft5b},
+    three_d_block::ThreeDBlock,
     vrc7_audio::Vrc7Audio,
     ym2413_audio::Ym2413Audio,
 };
@@ -193,6 +194,8 @@ pub struct NesMachine {
     pub(crate) audio: ExpansionAudio,
     pub(crate) vrc7_audio: Option<Vrc7Audio>,
     pub(crate) ym2413_audio: Option<Ym2413Audio>,
+    /// Address-watching microcontroller of mapper 355.
+    pub(super) three_d_block: Option<Box<ThreeDBlock>>,
     pub(super) boot_identity: Option<BootIdentity>,
     pub(super) initial_battery_ram: Option<Box<[u8]>>,
     pub(super) host: HostInputs,
@@ -345,6 +348,9 @@ impl NesMachine {
         let audio = ExpansionAudio::for_board(&cart);
         let vrc7_audio = cart.has_vrc7_audio().then(Vrc7Audio::cold);
         let ym2413_audio = cart.has_ym2413_audio().then(Ym2413Audio::cold);
+        let three_d_block = cart
+            .mcu_rom()
+            .map(|program| Box::new(ThreeDBlock::new(program)));
         Ok(Self {
             config,
             cpu: RicohCpu::cold(config.profile),
@@ -364,6 +370,7 @@ impl NesMachine {
             audio,
             vrc7_audio,
             ym2413_audio,
+            three_d_block,
             boot_identity: None,
             initial_battery_ram: None,
             host: HostInputs::cold(),
@@ -626,7 +633,11 @@ impl NesMachine {
     /// Active interrupt lines sampled at the CPU φ2 edge (`S-NES-SYS` §6).
     #[must_use]
     pub(crate) fn sample_lines(&self) -> Lines {
-        let mapper_irq = self.cart.irq_asserted();
+        let mapper_irq = self.cart.irq_asserted()
+            || self
+                .three_d_block
+                .as_ref()
+                .is_some_and(|unit| unit.irq_asserted());
         #[cfg(test)]
         let mapper_irq = mapper_irq
             || self
@@ -1465,6 +1476,7 @@ impl NesMachine {
                 audio: &mut self.audio,
                 vrc7_audio: self.vrc7_audio.as_mut(),
                 ym2413_audio: self.ym2413_audio.as_mut(),
+                three_d_block: self.three_d_block.as_deref_mut(),
                 open_bus: &mut self.board.open_bus,
                 m2_cycle: self.board.m2_cycle,
                 profile: self.config.profile,
@@ -1516,6 +1528,11 @@ impl NesMachine {
             last_audio_strobe: None,
         };
         let (outcome, bus_byte, cycle_oe) = self.dma.step_effect(&mut ctx);
+        if let Some(unit) = &mut self.three_d_block
+            && let Some(addr) = outcome.bus_address()
+        {
+            unit.tick(addr);
+        }
         self.audio
             .forward(ctx.last_audio_strobe, self.cart.audio_sample());
         if let DmaStepOutcome::DmcRead(transfer) = outcome
@@ -1762,6 +1779,7 @@ pub(super) struct NesCpuBus<'a> {
     audio: &'a mut ExpansionAudio,
     vrc7_audio: Option<&'a mut Vrc7Audio>,
     ym2413_audio: Option<&'a mut Ym2413Audio>,
+    three_d_block: Option<&'a mut ThreeDBlock>,
     open_bus: &'a mut u8,
     m2_cycle: u64,
     profile: NesConsoleProfile,
@@ -1772,6 +1790,9 @@ pub(super) struct NesCpuBus<'a> {
 impl NesCpuBus<'_> {
     fn transfer(&mut self, proposal: Proposal) -> u8 {
         let addr = proposal.pin_address;
+        if let Some(unit) = self.three_d_block.as_deref_mut() {
+            unit.tick(addr);
+        }
         match proposal.direction {
             Direction::Read => self.read(addr, false),
             Direction::Write(value) => {

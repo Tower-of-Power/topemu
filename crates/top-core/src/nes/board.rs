@@ -312,6 +312,14 @@ impl NesBoard {
         }
     }
 
+    /// Program of the cartridge microcontroller (mapper 355).
+    pub(super) fn mcu_rom(&self) -> Option<&[u8; top_cart::nes::tier2::MCU_ROM_BYTES]> {
+        match self {
+            Self::Tier2(board) => board.mcu_rom(),
+            _ => None,
+        }
+    }
+
     pub(super) const fn has_ym2413_audio(&self) -> bool {
         matches!(self, Self::Tier2(board) if board.has_ym2413_audio())
     }

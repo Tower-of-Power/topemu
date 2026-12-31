@@ -7,6 +7,7 @@
 //! Datach adds NDAT for the reader, leaving NESC unchanged on every board.
 //! J.Y. Company ASIC boards add NJYC, leaving NESC unchanged on every board.
 //! Family Noraebang (mapper 515) adds NOPL for its YM2413 clone, leaving NESC unchanged.
+//! 3D-BLOCK (mapper 355) adds NPIC for its microcontroller, leaving NESC unchanged.
 
 use alloc::{boxed::Box, vec::Vec};
 use core::fmt;
@@ -21,6 +22,7 @@ use top_io::nes::{
 use top_nes::{
     family_basic::{self, FamilyBasicState, NesTapeImage},
     joy::JoyPortsState,
+    three_d_block::{NPIC_CHUNK, NPIC_VERSION, ThreeDBlockState},
     vrc7_audio::{NVRC_CHUNK, NVRC_VERSION, Vrc7AudioState},
     ym2413_audio::{NOPL_CHUNK, NOPL_VERSION, Ym2413AudioState},
 };
@@ -57,6 +59,8 @@ const JY_CHUNK: [u8; 4] = *b"NJYC";
 const JY_VERSION: u16 = 1;
 
 const YM2413_PATH: [u8; 4] = [10, 0, 0, 0];
+
+const PIC_PATH: [u8; 4] = [11, 0, 0, 0];
 
 const CORE1_MAGIC: [u8; 4] = *b"NC1S";
 const CORE1_VERSION: u16 = 6;
@@ -151,6 +155,9 @@ impl Stateful for NesMachine {
             ym2413.load_state(state);
             self.audio.set_sample(ym2413.held_sample());
         }
+        if let (Some(unit), Some(state)) = (&mut self.three_d_block, &src.three_d_block) {
+            unit.load_state(state);
+        }
     }
 
     fn validate(s: &NesSnapshotScalars, config: &NesConfig) -> Result<(), StateError> {
@@ -244,6 +251,12 @@ impl Stateful for NesMachine {
             NOPL_VERSION.put(w);
             Ym2413AudioState::describe(w);
         }
+        if self.three_d_block.is_some() {
+            w.put(&PIC_PATH);
+            w.put(&NPIC_CHUNK);
+            NPIC_VERSION.put(w);
+            ThreeDBlockState::describe(w);
+        }
     }
 
     fn positional_scalar_len(&self) -> usize {
@@ -268,6 +281,11 @@ impl Stateful for NesMachine {
             } else {
                 0
             }
+            + if self.three_d_block.is_some() {
+                ThreeDBlockState::WIRE_LEN
+            } else {
+                0
+            }
     }
 
     fn put_positional<W: Put>(&self, scalars: &NesSnapshotScalars, w: &mut W) {
@@ -282,6 +300,9 @@ impl Stateful for NesMachine {
             state.put(w);
         }
         if let Some(state) = &scalars.ym2413_audio {
+            state.put(w);
+        }
+        if let Some(state) = &scalars.three_d_block {
             state.put(w);
         }
     }
@@ -327,6 +348,13 @@ impl Stateful for NesMachine {
                 top_state::scalar_hash(YM2413_PATH, NOPL_CHUNK, state),
             );
         }
+        if let Some(state) = &scalars.three_d_block {
+            f(
+                PIC_PATH,
+                NPIC_CHUNK,
+                top_state::scalar_hash(PIC_PATH, NPIC_CHUNK, state),
+            );
+        }
     }
 
     fn get_positional<R: Get>(
@@ -349,6 +377,13 @@ impl Stateful for NesMachine {
         }
         scalars.ym2413_audio = self.ym2413_audio.as_ref().map(|_| Ym2413AudioState::cold());
         if let Some(state) = &mut scalars.ym2413_audio {
+            state.get(r)?;
+        }
+        scalars.three_d_block = self
+            .three_d_block
+            .as_ref()
+            .map(|_| ThreeDBlockState::cold());
+        if let Some(state) = &mut scalars.three_d_block {
             state.get(r)?;
         }
         self.validate_mounted(scalars)
@@ -423,7 +458,9 @@ impl NesMachine {
         if scalars.jy.is_some() != self.cart.jy_state().is_some() {
             return Err(StateError::InvalidScalar);
         }
-        if scalars.ym2413_audio.is_some() != self.ym2413_audio.is_some() {
+        if scalars.ym2413_audio.is_some() != self.ym2413_audio.is_some()
+            || scalars.three_d_block.is_some() != self.three_d_block.is_some()
+        {
             return Err(StateError::InvalidScalar);
         }
         if scalars.bus.host.events.iter().any(|event| {
@@ -1330,6 +1367,8 @@ pub struct NesSnapshotScalars {
     jy: Option<JyCompanyState>,
     #[id(5)]
     ym2413_audio: Option<Ym2413AudioState>,
+    #[id(6)]
+    three_d_block: Option<ThreeDBlockState>,
 }
 
 impl NesSnapshotScalars {
@@ -1338,6 +1377,13 @@ impl NesSnapshotScalars {
             || !self.bus.core.cart.tier2.valid_jy(self.jy.as_ref())
         {
             return Err(StateError::InvalidScalar);
+        }
+        let cart = &self.bus.core.cart;
+        if self.three_d_block.is_some() != (cart.kind == 12 && cart.tier2.mapper() == 355) {
+            return Err(StateError::InvalidScalar);
+        }
+        if let Some(state) = &self.three_d_block {
+            state.validate()?;
         }
         if config.family_basic
             && self.bus.core.joy.expansion_device != NesExpansionDevice::Unplugged
@@ -1366,6 +1412,7 @@ impl NesMachine {
                 .ym2413_audio
                 .as_ref()
                 .map(super::ym2413_audio::Ym2413Audio::save_state),
+            three_d_block: self.three_d_block.as_ref().map(|unit| unit.save_state()),
             family_basic: self
                 .family_basic
                 .as_ref()
@@ -1739,6 +1786,12 @@ impl FileMachine for NesMachine {
         }
         if let Some(state) = &mut s.ym2413_audio {
             visit(v, YM2413_PATH, NOPL_CHUNK, NOPL_VERSION, state)?;
+        }
+        if s.three_d_block.is_some() != self.three_d_block.is_some() {
+            return Err(Error::Scalar(StateError::InvalidScalar));
+        }
+        if let Some(state) = &mut s.three_d_block {
+            visit(v, PIC_PATH, NPIC_CHUNK, NPIC_VERSION, state)?;
         }
         self.validate_mounted(s)?;
         Ok(())

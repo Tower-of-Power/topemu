@@ -1866,6 +1866,46 @@ fn nes_noraebang_515_standalone_identity_and_file_round_trip() {
     );
 }
 
+#[test]
+fn nes_3d_block_355_standalone_identity_and_file_round_trip() {
+    use top_core::nes::{
+        NPIC_CHUNK, NPIC_VERSION, Nes, NesConfig, NesConsoleProfile, ThreeDBlockState, prelude::*,
+    };
+
+    assert_eq!((NPIC_CHUNK, NPIC_VERSION), (*b"NPIC", 1));
+    let pic_layout = top_state::file::layout::<ThreeDBlockState>();
+    assert_eq!(pic_layout, 0x5c30_8237_a140_3ac7);
+    top_state::file::assert_locked_layout(*b"NPIC", 1, pic_layout);
+
+    // 32 KiB PRG-ROM of NOPs, 8 KiB CHR-RAM and an erased 1 KiB microcontroller program.
+    let mut rom = vec![0xea_u8; 16 + 0x8000];
+    rom[..16].copy_from_slice(&[
+        b'N', b'E', b'S', 0x1a, 2, 0, 0x31, 0x68, 1, 0, 0, 7, 0, 0, 1, 1,
+    ]);
+    rom[16 + 0x7ffc..16 + 0x7ffe].copy_from_slice(&[0x00, 0x80]);
+    rom.resize(rom.len() + 1024, 0xff);
+
+    let cfg = NesConfig::new(NesConsoleProfile::FamicomRf);
+    let boot = |image: &[u8]| System::<Nes>::nes_power_on_ines(cfg, image, INSTANCE).unwrap();
+    let mut source = boot(&rom);
+    let cut = Time::nes(4_000);
+    assert_eq!(
+        source.nes_run_until_video(&mut Play, cut, &mut ()),
+        RunOutcome::Reached(cut)
+    );
+    let mut tools = source.nes_file_tools().unwrap();
+    let mut bytes = vec![0u8; tools.size_bound()];
+    let len = source.nes_save_file(&mut bytes, &mut tools).unwrap();
+    bytes.truncate(len);
+    let chunks = file_chunks(&bytes);
+    assert!(chunks.contains(&(*b"NESC", 13, 0x5cd7_4390_2226_0545)));
+    assert!(chunks.contains(&(NPIC_CHUNK, NPIC_VERSION, pic_layout)));
+
+    let mut restored = boot(&rom);
+    restored.nes_load_file(&bytes, &mut tools).unwrap();
+    assert_eq!(restored.cut(), cut);
+}
+
 fn file_chunks(bytes: &[u8]) -> Vec<([u8; 4], u16, u64)> {
     // Skip the 22-byte TOPS envelope (MAGIC:4, FORMAT:2, epoch:4, schema:8, reserved:4).
     let mut rest = &bytes[22..];

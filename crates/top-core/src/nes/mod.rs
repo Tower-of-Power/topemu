@@ -649,7 +649,7 @@ pub use top_io::nes::{
     zapper_persistence_dots, zapper_pixel_persistence_ticks, zapper_trigger_release_ticks,
 };
 pub use top_nes::cpu::RicohCpu;
-use top_nes::{joy, profile, sunsoft5b, vrc7_audio, ym2413_audio};
+use top_nes::{joy, profile, sunsoft5b, three_d_block, vrc7_audio, ym2413_audio};
 pub use top_ppu::{
     DotClass, NesVideoEvidence, NesVideoMetadata, PpuRevision, carrier_phase_at_dot, nesv_digest,
 };
@@ -701,6 +701,7 @@ pub use top_nes::nsf::{
 };
 pub use top_nes::profile::{NesConfig, NesConsoleProfile, PowerOnRamPattern};
 pub use top_nes::sunsoft5b::{Sunsoft5bAudio, scale_sunsoft5b};
+pub use top_nes::three_d_block::{NPIC_CHUNK, NPIC_VERSION, ThreeDBlockState};
 pub use top_nes::vrc7_audio::{NVRC_CHUNK, NVRC_VERSION, Vrc7AudioState};
 pub use top_nes::ym2413_audio::{NOPL_CHUNK, NOPL_VERSION, Ym2413AudioState};
 

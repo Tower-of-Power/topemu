@@ -310,6 +310,7 @@ const fn tier2_name(mapper: u16, submapper: u8) -> &'static str {
         (285, 0) => "A65AS",
         (285, 1) => "JY-066",
         (328, _) => "RT-01 test cartridge",
+        (355, _) => "Hwang Shinwei 3D-BLOCK",
         (481, _) => "Subor 045N",
         (497, _) => "Subor LOGO",
         (521, _) => "DREAMTECH01",

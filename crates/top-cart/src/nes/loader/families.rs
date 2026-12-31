@@ -15,7 +15,6 @@ pub(super) const fn unsupported_board(mapper: u16) -> Option<&'static str> {
         170 => "Fujiya Shiko Game Syu",
         258 => "UNL-158B",
         329 => "Keyboard Transformer",
-        355 => "Hwang Shinwei 3D-BLOCK",
         405 => "UMC UM6578 console in enhanced mode",
         440 => "Dongda Sonic REC-9388",
         442 => "Golden Key educational computer",

@@ -755,7 +755,7 @@ fn board_refusals_name_the_family_when_the_census_knows_it() {
         board(405, 0),
         "NES cartridge refused: UMC UM6578 console in enhanced mode, mapper 405.0 is unsupported"
     );
-    for mapper in [170, 258, 329, 355, 440, 442, 517, 559, 602] {
+    for mapper in [170, 258, 329, 440, 442, 517, 559, 602] {
         let image = board_image(mapper, 0, 8, 0);
         let refusal = loader::load(&image, &EMPTY).unwrap_err().to_string();
         let prefix = "NES cartridge refused: ";
@@ -781,6 +781,64 @@ fn board_refusals_name_the_family_when_the_census_knows_it() {
         variant(4, 2),
         "NES cartridge refused: submapper 2 of mapper 4 is unsupported"
     );
+}
+
+#[test]
+fn mapper_355_needs_the_program_of_its_microcontroller() {
+    use alloc::string::ToString;
+
+    let mut image = board_image(355, 0, 2, 0);
+    image[6] |= 1;
+    image[11] = 7;
+    let bare = image.clone();
+    image[14] = 1;
+    image.extend((0..1024_u16).map(|byte| byte.to_le_bytes()[0]));
+
+    let resolved = cart(loader::load(&image, &EMPTY));
+    assert!(resolved.diagnostics.is_empty());
+    assert_eq!(resolved.mcu_rom.unwrap()[..], image[16 + 32 * KIB..]);
+    let board = resolved.to_tier2().unwrap();
+    assert_eq!(board.mcu_rom(), resolved.mcu_rom);
+    assert_eq!((board.prg_ram_len(), board.chr_len()), (0, 0));
+    assert_eq!(
+        board.board_identity_bytes(),
+        [b'T', 0x63, 1, 0, Mirroring::Vertical as u8, 0, 0]
+    );
+    // The payload hash of the image covers PRG-ROM; the mounted one also covers the program.
+    let mut other = image.clone();
+    *other.last_mut().unwrap() ^= 1;
+    let other = cart(loader::load(&other, &EMPTY));
+    assert_eq!(other.payload_sha256, resolved.payload_sha256);
+    let other = other.to_tier2().unwrap().payload_sha256();
+    assert_ne!(other, board.payload_sha256());
+    assert_ne!(other, resolved.payload_sha256);
+
+    let refused = |image: &[u8], count, bytes| {
+        let error = loader::load(image, &EMPTY).unwrap_err();
+        assert_eq!(error, LoadError::MicrocontrollerRom { count, bytes });
+        assert!(error.to_string().contains("Hwang Shinwei 3D-BLOCK"));
+    };
+    refused(&bare, 0, 0);
+    refused(&image[..image.len() - 1], 1, 1023);
+    let mut long = image.clone();
+    long.push(0);
+    refused(&long, 1, 1025);
+    let mut two = image.clone();
+    two[14] = 2;
+    refused(&two, 2, 1024);
+
+    let mut horizontal = image.clone();
+    horizontal[6] &= !1;
+    assert!(matches!(
+        loader::load(&horizontal, &EMPTY),
+        Err(LoadError::Geometry(GeometryError::Mirroring(_)))
+    ));
+    // UNIF has no chunk for the program.
+    let mut image = unif();
+    chunk(&mut image, *b"MAPR", b"3D-BLOCK\0");
+    chunk(&mut image, *b"PRG0", &vec![0; 32 * KIB]);
+    chunk(&mut image, *b"MIRR", &[1]);
+    refused(&image, 0, 0);
 }
 
 #[test]
