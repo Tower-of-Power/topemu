@@ -576,6 +576,7 @@ mod tests {
     }
 
     #[test]
+    #[allow(clippy::result_large_err)] // The error of a boot, returned as it is.
     fn a_cx4_cartridge_boots_with_its_data_rom_only() {
         use top_core::snes::{
             BootError, CANONICAL_CX4_DATA, Cx4FirmwareError, snes_cx4_synthetic_data_rom,
