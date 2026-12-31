@@ -824,6 +824,20 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                 }
             }
             Event::Movie(event) => self.movie_event(event),
+            Event::Renderer(drawn_by) => {
+                let notice = crate::launch::dc::show_renderer(
+                    self.bridge.locale(),
+                    &mut game.board,
+                    &drawn_by,
+                );
+                if let Some(cd) = &mut game.cd {
+                    cd.reading.short.clone_from(&game.board.short);
+                    cd.reading.detail.clone_from(&game.board.full);
+                }
+                if let Some(notice) = notice {
+                    self.notify(notice, 6.);
+                }
+            }
             Event::Stopped(stop) => {
                 let live_m92_error = game
                     .live_m92
@@ -1297,6 +1311,7 @@ fn dreamcast_reset_keeps_the_selected_disc_and_video_mode() {
         date: CivilTime::Y2000,
         render: ResolvedRenderConfig::default(),
         execution: top_host_api::ExecutionProfile::Exact,
+        renderer: None,
     };
     let mut session = start.open().unwrap();
     assert_eq!(session.image_index(), 1);

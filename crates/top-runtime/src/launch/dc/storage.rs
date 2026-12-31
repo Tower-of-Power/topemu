@@ -10,7 +10,7 @@
 use std::{collections::BTreeMap, io, num::NonZeroU64};
 use top_core::dc::{FillProfile, PowerOn, Setup};
 use top_host_api::{
-    CoreSession, DevicePath, ExecutionProfile, FrameRef, PortSet, SaveId, StateError, Time,
+    CoreSession, DevicePath, FrameRef, PortSet, SaveId, StateError, Time,
     clock::{
         self, CivilTime, ClockChoice, ClockOrigin, ClockReading, ClockSource, ClockValue,
         HostInstant,
@@ -18,7 +18,7 @@ use top_host_api::{
 };
 use top_session::{
     DcSession, FrameDigests,
-    dc::{Battery, CONTROLLER, EMPTY, FLASH, VmuConfig, memory_unit, pack_unit_image},
+    dc::{Battery, CONTROLLER, DrawnBy, EMPTY, FLASH, VmuConfig, memory_unit, pack_unit_image},
     save_set::{DetachReason, SaveKey, SaveSet, UnitTag},
 };
 
@@ -209,7 +209,7 @@ impl DcStart {
         )
         .map_err(io::Error::other)?;
         self.select_disc(&mut session)?;
-        session.set_play(self.execution == ExecutionProfile::Play);
+        self.select_execution(&mut session);
         let mut origins = BTreeMap::new();
         for mounted in std::iter::once(flash).chain(mounts) {
             let key = mounted
@@ -321,6 +321,9 @@ impl RuntimeSession for Console {
     }
     fn take_save_store(&mut self) -> Option<SaveStore> {
         self.files.take()
+    }
+    fn take_renderer_news(&mut self) -> Option<DrawnBy> {
+        self.session.take_renderer_news()
     }
     fn finish_field(&mut self) {
         if self.clock_source != ClockSource::Fixed {

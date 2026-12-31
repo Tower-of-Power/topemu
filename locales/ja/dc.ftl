@@ -42,14 +42,14 @@ option-dc-cable-rgb = RGB
 option-dc-cable-vga = VGA
 # Context: Dreamcast Video tab: selects the PowerVR2 3D renderer backend. Room: ~28 characters.
 option-dc-renderer = 3D レンダラー
-    .help = 1× の PowerVR2 ソフトウェア基準レンダラーを使います。GPU 描画は GPU 3D バックエンド有効時のバランスでのみ使われ、利用できない場合はソフトウェアへ戻ります。
+    .help = PowerVR2 の 3D レンダラーを選びます。GPU はバランスで使われ、ソフトウェアと同じ映像を描画します。高精度では常にソフトウェアを使います。
 # Context: Dreamcast renderer choice: exact software reference renderer (top-pvr2). Room: ~28 characters.
 option-dc-renderer-software = ソフトウェア
 # Context: Dreamcast renderer choice: host GPU renderer in Balanced profile. Room: ~28 characters.
 option-dc-renderer-gpu = GPU
 # Context: Dreamcast Video tab: Play-only internal rendering resolution multiplier (1× to 8×). Room: ~28 characters.
 option-dc-internal-resolution = 内部解像度
-    .help = PowerVR2 の内部解像度を 1×〜8× に引き上げます。バランスと GPU レンダラーで有効になり、高精度と最速ではネイティブ 1× に固定されます。整合性モード中は無効です。
+    .help = ネイティブ 1× の解像度です。より高い内部解像度はまだ利用できません。整合性モード中は無効です。
 # Context: Dreamcast internal resolution choice: native 1× resolution. Room: ~28 characters.
 option-dc-internal-resolution-1x = 1× (ネイティブ)
 # Context: Dreamcast internal resolution choice: 2× native resolution. Room: ~12 characters.
@@ -78,6 +78,12 @@ dc-render-fallback-gpu-unavailable = GPU レンダラーは利用できません
 dc-render-fallback-gpu-features = GPU に必要な PowerVR2 機能がありません。ソフトウェアへ戻ります。
 # Context: Dreamcast board status fallback note when the requested internal resolution exceeds GPU limits. Room: ~72 characters.
 dc-render-fallback-gpu-limits = 指定倍率が GPU の上限を超えています。ソフトウェアへ戻ります。
+# Context: Dreamcast board status note when the GPU renderer draws at a lower internal resolution than requested. Room: ~72 characters.
+dc-render-fallback-gpu-scale = GPU レンダラーはこの解像度にまだ対応していません。低い解像度を使用します。
+# Context: Dreamcast board status line. $device is the name of the graphics device that draws, such as Apple M4. Room: ~72 characters.
+dc-renderer-device = GPU: { $device }
+# Context: Notice and Dreamcast board status line when the GPU renderer cannot start or stops during a game. $reason is a technical text in English. Room: ~120 characters.
+dc-renderer-stopped = GPU レンダラーが停止しました ({ $reason })。ソフトウェアで描画します。
 # Context: Saves tab. Console settings shared across games in the same region and video standard. Room: ~30 characters.
 console-memory-dc-flash = 本体フラッシュメモリ
 # Context: Dreamcast settings category for four controller ports and eight VMU sockets. Room: ~32 characters.

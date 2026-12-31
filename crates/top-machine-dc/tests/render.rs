@@ -1,16 +1,21 @@
 // SPDX-License-Identifier: MPL-2.0
-//! The tiles of a render as jobs: the executor of a run changes nothing that
-//! the program or a saved state can see (ADR-0068 §3.5).
+//! Who draws a render: neither the executor of a run (ADR-0068 §3.5) nor
+//! another renderer (ADR-0096) changes anything that the program or a saved
+//! state can see.
 mod common;
 
+use core::cell::Cell;
 use core::num::NonZeroU64;
 use core::sync::atomic::{AtomicUsize, Ordering::Relaxed};
 
 use common::{CORE, CORE_REGS, Program};
 use top_bus::work::{Job, Shuffled, Workers};
-use top_core::{Exec, Play, RunOutcome, WithWorkers};
+use top_core::{Exec, Play, RunOutcome, System, WithWorkers};
 use top_dc::ConsoleProfile;
-use top_machine_dc::{Dc, DcExt};
+use top_machine_dc::run::{RunSinks, TrafficLog};
+use top_machine_dc::{Dc, DcBlockRunner, DcExt, Declined, Drawn, FrameRenderer};
+use top_pvr2::scene::Snapshot;
+use top_pvr2::series::{Canvas, Series};
 use top_state::Scratch;
 use top_time::Time;
 
@@ -140,6 +145,11 @@ fn drawn(exec: &mut impl Exec<Obs = top_core::Silent>) -> (Vec<u8>, Vec<u32>) {
     let target = Time::dc(END);
     let outcome = system.run_dc_with_output(exec, target, &mut recovery, &mut ());
     assert_eq!(outcome, RunOutcome::Reached(target));
+    seen(&system)
+}
+
+/// The state file and the texture memory at the cut.
+fn seen(system: &System<Dc>) -> (Vec<u8>, Vec<u32>) {
     let mut scratch = Scratch::new(system.machine().scalars());
     let (size, _) = system.dc_file_requirements(&mut scratch).unwrap();
     let mut file = vec![0; size];
@@ -194,4 +204,103 @@ fn any_number_of_jobs_in_any_order_gives_the_same_state() {
         assert_eq!(workers.most.into_inner(), width);
         assert_eq!(workers.batches.into_inner(), batches, "width {width}");
     }
+}
+
+/// A renderer that draws like the machine, or declines every frame.
+struct Fake {
+    answer: Option<Declined>,
+    frames: Cell<usize>,
+    stores: Cell<usize>,
+}
+
+impl Fake {
+    fn new(answer: Option<Declined>) -> Self {
+        Self {
+            answer,
+            frames: Cell::new(0),
+            stores: Cell::new(0),
+        }
+    }
+}
+
+impl FrameRenderer for Fake {
+    fn name(&self) -> String {
+        "fake".into()
+    }
+
+    fn render(
+        &self,
+        snapshot: &Snapshot<'_>,
+        store: &mut dyn FnMut(usize, &[u8]),
+    ) -> Result<Drawn, Declined> {
+        self.frames.set(self.frames.get() + 1);
+        if let Some(declined) = &self.answer {
+            return Err(declined.clone());
+        }
+        let mut series = Series::for_snapshot(snapshot);
+        let mut canvas = vec![Canvas::default()];
+        let mut tiles = 0;
+        while !series.deal(snapshot, &mut canvas).is_empty() {
+            tiles += 1;
+            canvas[0].draw(snapshot);
+            series.collect_with(snapshot, &mut canvas, &mut |at, bytes| {
+                self.stores.set(self.stores.get() + 1);
+                store(at, bytes);
+            });
+        }
+        Ok(Drawn {
+            tiles,
+            software_tiles: 0,
+        })
+    }
+}
+
+/// Like [`drawn`], with the block engine and a renderer.
+fn drawn_by(renderer: &dyn FrameRenderer, traffic: bool) -> (Vec<u8>, Vec<u32>) {
+    let setup = drawing().setup(ConsoleProfile::default());
+    let mut system = Dc::power_on(setup, NonZeroU64::MIN).unwrap();
+    let mut recovery = system.slot();
+    let target = Time::dc(END);
+    let mut log = TrafficLog::default();
+    log.history.gdrom.reset(1);
+    let sinks = RunSinks {
+        frame: &mut (),
+        aux: None::<&mut ()>,
+        traffic: traffic.then_some(&mut log),
+    };
+    let mut blocks = DcBlockRunner::default();
+    let outcome = system.run_dc_blocks(
+        &mut Play,
+        target,
+        &mut recovery,
+        sinks,
+        &mut blocks,
+        Some(renderer),
+    );
+    assert_eq!(outcome, RunOutcome::Reached(target));
+    seen(&system)
+}
+
+/// Crate note 20.
+#[test]
+fn another_renderer_gets_each_frame_and_gives_the_same_state() {
+    let expected = drawn(&mut Play);
+    let equal = Fake::new(None);
+    assert!(drawn_by(&equal, false) == expected, "another picture");
+    assert_eq!(equal.frames.get(), 1);
+    assert!(equal.stores.get() > 0);
+
+    for answer in [Declined::Frame, Declined::Lost("gone".into())] {
+        let fake = Fake::new(Some(answer));
+        assert!(drawn_by(&fake, false) == expected, "{:?}", fake.answer);
+        assert_eq!(fake.frames.get(), 1);
+    }
+}
+
+/// The reference loop of a run with a journal draws in software.
+#[test]
+fn a_run_with_a_journal_does_not_ask_the_renderer() {
+    let fake = Fake::new(None);
+    assert!(drawn_by(&fake, true) == drawn(&mut Play), "another picture");
+    assert_eq!(fake.frames.get(), 0);
 }

@@ -11,6 +11,12 @@
 //!    IP.BIN area symbols (`U`, `J`, `E`), defaulting to North America when
 //!    none matches (`choice`).
 //! 3. Render tiles execute on the shared render worker pool (ADR-0068 §7.1).
+//! 4. When Balanced resolves to the GPU renderer, the host opens it on the
+//!    core thread with [`DcStart::renderer`] and the session owns it. A host
+//!    without one, or one that fails to open it, runs in software and the
+//!    session keeps the reason (ADR-0096).
+//! 5. A scale above what the device draws is lowered to the device's limit.
+//!    The GPU renderer stays on.
 
 mod storage;
 
@@ -26,11 +32,14 @@ use top_content::{
     firmware::{Folder, Slot, dc},
 };
 pub use top_core::dc::{Broadcast, Cable, ConsoleProfile, ConsoleRegion};
-use top_core::{CdToc, dc::DiscSet};
+use top_core::{
+    CdToc,
+    dc::{DiscSet, FrameRenderer},
+};
 use top_gfx::{
     draw3d::{
         BackendKind, ExecutionProfile, MetalBackendPlan, MetalFallbackReason, MetalPipelineSpec,
-        MetalProbe, NullMetalProbe, ResolutionScale, TargetDesc, TargetPixelFormat,
+        MetalProbe, ResolutionScale, TargetDesc, TargetPixelFormat,
     },
     pvr2::{Pvr2RenderOptions, TranslateConfig, TranslateError},
 };
@@ -170,16 +179,6 @@ pub const fn validate_render_options(
     Pvr2RenderOptions::new(profile, scale)
 }
 
-/// Whether this host currently has a live Dreamcast GPU 3D backend capable of
-/// exact `PowerVR2` parity (`K-07`, ADR-0096 §2).
-///
-/// Returns `false` until the platform-specific `top-gfx-metal` device crate is
-/// wired into the host.
-#[must_use]
-pub fn host_gpu_available() -> bool {
-    NullMetalProbe.probe().available
-}
-
 /// Explicit reason why the effective Dreamcast renderer or internal resolution
 /// differs from the player's saved preference (`DESK-04`, `K-07`).
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -194,6 +193,8 @@ pub enum RenderFallback {
     /// The reference `top-pvr2` software renderer runs at native `1x` only;
     /// scales above `1x` require the GPU renderer in `Play`.
     SoftwareRendererNativeOnly,
+    /// The GPU renderer draws, at the largest scale that it supports.
+    GpuScaleLimited,
     /// Requested GPU renderer fell back honestly to native `1x` software via
     /// `K-07` [`MetalBackendPlan`] negotiation.
     GpuBackendFallback(MetalFallbackReason),
@@ -210,6 +211,7 @@ impl RenderFallback {
             }
             Self::PlayProfileRequired => "dc-render-fallback-play-only",
             Self::SoftwareRendererNativeOnly => "dc-render-fallback-software-native",
+            Self::GpuScaleLimited => "dc-render-fallback-gpu-scale",
             Self::GpuBackendFallback(MetalFallbackReason::NoMetalDevice) => {
                 "dc-render-fallback-gpu-unavailable"
             }
@@ -238,6 +240,9 @@ impl RenderFallback {
             }
             Self::SoftwareRendererNativeOnly => {
                 "The software renderer runs at 1× native resolution."
+            }
+            Self::GpuScaleLimited => {
+                "The GPU renderer does not support the requested scale; using a lower one."
             }
             Self::GpuBackendFallback(MetalFallbackReason::NoMetalDevice) => {
                 "GPU renderer unavailable; falling back to software."
@@ -347,7 +352,13 @@ impl ResolvedRenderConfig {
             };
         }
 
-        let play_options = Pvr2RenderOptions::play(requested_scale);
+        let device = probe.probe();
+        let limited = device.available && requested_scale > device.max_scale;
+        let play_options = Pvr2RenderOptions::play(if limited {
+            device.max_scale
+        } else {
+            requested_scale
+        });
         let target = TargetDesc::new(
             NEGOTIATION_NATIVE_SIZE.0,
             NEGOTIATION_NATIVE_SIZE.1,
@@ -363,7 +374,7 @@ impl ResolvedRenderConfig {
                 effective_renderer: RendererChoice::Gpu,
                 effective_backend: BackendKind::Metal,
                 render_options: play_options,
-                fallback: None,
+                fallback: limited.then_some(RenderFallback::GpuScaleLimited),
             },
             Ok(plan) => Self {
                 requested_renderer,
@@ -384,22 +395,6 @@ impl ResolvedRenderConfig {
                 )),
             },
         }
-    }
-
-    /// Resolve using the default platform-neutral [`NullMetalProbe`] until a
-    /// live host `top-gfx-metal` device crate is wired.
-    #[must_use]
-    pub fn resolve_host(
-        profile: ExecutionProfile,
-        requested_renderer: RendererChoice,
-        requested_scale: ResolutionScale,
-    ) -> Self {
-        Self::resolve(
-            profile,
-            requested_renderer,
-            requested_scale,
-            &NullMetalProbe,
-        )
     }
 
     /// Effective internal resolution scale after profile and backend checks.
@@ -590,6 +585,10 @@ pub struct DcController {
     pub units: [Option<[u8; 16]>; 2],
 }
 
+/// Opens the renderer of the host. It runs on the core thread, once for each
+/// session, and its error is the reason that the player sees.
+pub type RendererFactory = fn() -> Result<Box<dyn FrameRenderer>, String>;
+
 /// Everything a Dreamcast console starts with. It can start any number of times.
 #[derive(Clone)]
 pub struct DcStart {
@@ -606,6 +605,8 @@ pub struct DcStart {
     pub render: ResolvedRenderConfig,
     /// Balanced runs the block engine. Anything else is Accurate.
     pub execution: ExecutionProfile,
+    /// The GPU renderer of this host. `None` when it has none.
+    pub renderer: Option<RendererFactory>,
 }
 
 impl DcStart {
@@ -626,8 +627,20 @@ impl DcStart {
         )
         .map_err(|error| io::Error::other(format!("Dreamcast: {error}")))?;
         self.select_disc(&mut session)?;
-        session.set_play(self.execution == ExecutionProfile::Play);
+        self.select_execution(&mut session);
         Ok(session)
+    }
+
+    /// Set the profile, and give Balanced the renderer that the player chose.
+    pub(crate) fn select_execution(&self, session: &mut DcSession) {
+        let play = self.execution == ExecutionProfile::Play;
+        session.set_play(play);
+        if play && self.render.effective_renderer == RendererChoice::Gpu {
+            session.set_renderer(self.renderer.map_or_else(
+                || Err("This host has no GPU renderer.".into()),
+                |open| open(),
+            ));
+        }
     }
 
     pub(crate) fn disc_set(&self) -> io::Result<DiscSet> {
@@ -687,6 +700,7 @@ pub(crate) mod tests {
             date: CivilTime::Y2000,
             render: ResolvedRenderConfig::default(),
             execution: ExecutionProfile::Exact,
+            renderer: None,
         }
     }
 
@@ -877,17 +891,18 @@ pub(crate) mod tests {
 
     #[test]
     fn fast_and_unavailable_gpu_fall_back_to_native_software() {
-        use top_gfx::draw3d::{MetalDeviceCapabilities, StaticMetalProbe};
+        use top_gfx::draw3d::{MetalDeviceCapabilities, NullMetalProbe, StaticMetalProbe};
 
         let scale_4x = ResolutionScale::new(4).unwrap();
         let metal_probe = StaticMetalProbe(MetalDeviceCapabilities::APPLE_SILICON_REFERENCE);
 
         // Play + GPU without Metal honestly falls back to native 1x SoftwareReference
         // while preserving requested_scale and the fallback reason.
-        let play_fallback = ResolvedRenderConfig::resolve_host(
+        let play_fallback = ResolvedRenderConfig::resolve(
             ExecutionProfile::Play,
             RendererChoice::Gpu,
             scale_4x,
+            &NullMetalProbe,
         );
         assert_eq!(play_fallback.requested_renderer, RendererChoice::Gpu);
         assert_eq!(play_fallback.requested_scale, scale_4x);
@@ -962,6 +977,71 @@ pub(crate) mod tests {
             play_sw.fallback,
             Some(RenderFallback::SoftwareRendererNativeOnly)
         );
-        assert!(!host_gpu_available());
+    }
+
+    #[test]
+    fn a_scale_above_the_device_keeps_the_gpu_at_its_limit() {
+        use top_gfx::draw3d::{MetalDeviceCapabilities, StaticMetalProbe};
+
+        let native_only = StaticMetalProbe(MetalDeviceCapabilities {
+            max_scale: ResolutionScale::NATIVE,
+            ..MetalDeviceCapabilities::APPLE_SILICON_REFERENCE
+        });
+        let resolve = |factor| {
+            ResolvedRenderConfig::resolve(
+                ExecutionProfile::Play,
+                RendererChoice::Gpu,
+                ResolutionScale::new(factor).unwrap(),
+                &native_only,
+            )
+        };
+        assert_eq!(resolve(1).fallback, None);
+        let limited = resolve(4);
+        assert_eq!(limited.requested_scale, ResolutionScale::new(4).unwrap());
+        assert_eq!(limited.effective_renderer, RendererChoice::Gpu);
+        assert_eq!(limited.effective_backend, BackendKind::Metal);
+        assert_eq!(limited.effective_scale(), ResolutionScale::NATIVE);
+        assert_eq!(limited.fallback, Some(RenderFallback::GpuScaleLimited));
+    }
+
+    /// What draws in a new session, which says it once. A session is large, so
+    /// each has a call of its own on the small stack of a test.
+    fn renderer_of(start: &DcStart) -> Option<top_session::dc::DrawnBy> {
+        let mut session = start.open().unwrap();
+        let drawn_by = session.renderer();
+        assert_eq!(session.take_renderer_news(), drawn_by);
+        assert_eq!(session.take_renderer_news(), None);
+        drawn_by
+    }
+
+    #[test]
+    fn only_balanced_with_the_gpu_choice_opens_the_renderer_of_the_host() {
+        use top_gfx::draw3d::{MetalDeviceCapabilities, StaticMetalProbe};
+        use top_session::dc::DrawnBy;
+
+        let gpu = |profile| {
+            ResolvedRenderConfig::resolve(
+                profile,
+                RendererChoice::Gpu,
+                ResolutionScale::NATIVE,
+                &StaticMetalProbe(MetalDeviceCapabilities::APPLE_SILICON_REFERENCE),
+            )
+        };
+        let mut start = start();
+        start.renderer = Some(|| Err("no device".into()));
+        start.execution = ExecutionProfile::Play;
+        assert_eq!(renderer_of(&start), None, "software choice");
+
+        start.render = gpu(ExecutionProfile::Play);
+        let refused = DrawnBy::Software("no device".into());
+        assert_eq!(renderer_of(&start), Some(refused));
+
+        start.renderer = None;
+        assert!(matches!(renderer_of(&start), Some(DrawnBy::Software(_))));
+
+        start.renderer = Some(|| panic!("Accurate does not open a renderer"));
+        start.execution = ExecutionProfile::Exact;
+        start.render = gpu(ExecutionProfile::Exact);
+        assert_eq!(renderer_of(&start), None);
     }
 }
