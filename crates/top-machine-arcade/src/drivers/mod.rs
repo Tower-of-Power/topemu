@@ -76,6 +76,7 @@ pub static REGISTRY: DriverRegistry = DriverRegistry {
         system32::SPIDMANU,
         system32::HOLO,
         atomiswave::DIAGNOSTIC_GAME,
+        atomiswave::DOLPHIN_GAME,
         naomi::DIAGNOSTIC_GAME,
         midway::MK,
         midway::MKLA4,

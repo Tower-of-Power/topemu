@@ -1171,11 +1171,17 @@ fn atomiswave_refuses_protected_commercial_sets_and_invalid_configs() {
     let with_program = assemble_aw_regions(nop, Some(nop), None);
     let with_data = assemble_aw_regions(nop, None, Some(nop));
 
+    assert!(atomiswave::inventory_only(&atomiswave::DOLPHIN_GAME));
+    assert!(!atomiswave::inventory_only(&atomiswave::NO_CARTRIDGE));
+    assert!(!atomiswave::inventory_only(&atomiswave::DIAGNOSTIC_GAME));
+
     // A cartridge set is refused with its images and without them, and an
     // image under the set of the empty slot is refused too.
     for (game, loaded) in [
         (&COMMERCIAL_GAME, &with_program),
         (&COMMERCIAL_GAME, &regions),
+        (&atomiswave::DOLPHIN_GAME, &with_program),
+        (&atomiswave::DOLPHIN_GAME, &regions),
         (&atomiswave::NO_CARTRIDGE, &with_program),
         (&atomiswave::NO_CARTRIDGE, &with_data),
     ] {

@@ -103,7 +103,7 @@ use crate::{Parameters, Sink};
 use alloc::{boxed::Box, vec, vec::Vec};
 use top_aica::Clock;
 use top_arcade::{
-    BoardId, CabinetInput, CabinetSwitches, GameDef, LoadedRegions, PlayerInput,
+    BoardId, CabinetInput, CabinetSwitches, GameDef, LoadedRegions, PlayerInput, RegionId,
     romset::atomiswave as sets,
 };
 use top_arcade_atomiswave::{
@@ -157,7 +157,7 @@ use top_state::{
 use top_time::Time;
 
 pub use top_arcade::romset::atomiswave::{
-    AWBIOS, AWBIOS_DIAGNOSTIC, DIAGNOSTIC_GAME, DRIVER, NO_CARTRIDGE,
+    AWBIOS, AWBIOS_DIAGNOSTIC, DIAGNOSTIC_GAME, DOLPHIN, DOLPHIN_GAME, DRIVER, NO_CARTRIDGE,
 };
 
 /// Canonical visible framebuffer width (640 px VGA / 15 kHz active window).
@@ -1022,16 +1022,34 @@ pub struct Cabinet {
     scanline: Vec<Output>,
 }
 
+const CART_SOCKETS: [RegionId; 2] = [sets::CART_PROGRAM, sets::CART_DATA];
+
+/// Project-authored diagnostic sets carry no protected image.
+fn is_diagnostic(game: &GameDef) -> bool {
+    game.set.set_name.starts_with("aw_diag")
+}
+
+/// A cartridge set that the files can be checked for, but that cannot start:
+/// its board logic is a protection device that is not emulated (M2).
+#[must_use]
+pub fn inventory_only(game: &GameDef) -> bool {
+    game.driver.board_id == BoardId::Atomiswave
+        && !is_diagnostic(game)
+        && game
+            .set
+            .regions
+            .iter()
+            .any(|r| CART_SOCKETS.contains(&r.id))
+}
+
 /// Returns `true` for project-authored diagnostic sets and for an empty slot.
 /// The slot is empty when the set declares no cartridge socket and none was
 /// loaded: a cartridge set that lost its images is not an empty slot.
 /// Protected cartridges remain refused until M2 verification.
 fn runs_without_protection(game: &GameDef, regions: &LoadedRegions) -> bool {
-    let empty_slot = [sets::CART_PROGRAM, sets::CART_DATA].iter().all(|&socket| {
-        regions.get(socket).is_none() && game.set.regions.iter().all(|r| r.id != socket)
-    });
     game.driver.board_id == BoardId::Atomiswave
-        && (game.set.set_name.starts_with("aw_diag") || empty_slot)
+        && (is_diagnostic(game)
+            || (!inventory_only(game) && CART_SOCKETS.iter().all(|&r| regions.get(r).is_none())))
 }
 
 fn build_boot_memory(
