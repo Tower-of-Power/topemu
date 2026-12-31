@@ -463,19 +463,20 @@ fn gb_pair_movie_replays_the_answers_of_a_phone_service() {
     );
 }
 
-pub(super) fn couple_quad(seats: [Option<System<Gb>>; 4], options: Dmg07Options) -> GbQuadSession {
+/// Consoles in the first and third place.
+pub(super) fn couple_quad([first, third]: [System<Gb>; 2], options: Dmg07Options) -> GbQuadSession {
+    let mut seats: [Option<System<Gb>>; 4] = std::array::from_fn(|_| None);
+    seats[0] = Some(first);
+    seats[2] = Some(third);
     let system = System::<GbQuad>::gb_quad_from_seats(seats, options, NonZeroU64::MIN).unwrap();
     GbQuadSession::from_gb_quad_system(system)
 }
 
-/// Consoles in the first and third place, the third with a battery save.
+/// The same with a battery save in the third place.
 fn open_quad(roms: [&[u8]; 2], save: &[u8], options: Dmg07Options) -> LinkedGbQuad {
-    let [first, mut third] = roms.map(handover);
-    let (_, clock) = CartClock::open(&mut third, Some(save), HOST).unwrap();
-    let mut seats: [Option<System<Gb>>; 4] = std::array::from_fn(|_| None);
-    seats[0] = Some(first);
-    seats[2] = Some(third);
-    let mut quad = couple_quad(seats, options);
+    let mut consoles = roms.map(handover);
+    let (_, clock) = CartClock::open(&mut consoles[1], Some(save), HOST).unwrap();
+    let mut quad = couple_quad(consoles, options);
     quad.set_clock(GbQuadSeat::C, clock);
     LinkedGbQuad::without_saves(quad)
 }

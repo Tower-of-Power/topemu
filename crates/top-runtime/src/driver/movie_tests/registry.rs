@@ -122,8 +122,8 @@ fn linked_cases<'a>([first, second]: [&'a [u8]; 2], lynx: &'a [u8]) -> [Case<'a>
         let pair = gb_link::couple(roms.map(gb_link::handover), GbPairOptions::default());
         record(crate::session::linked_gb(pair))
     };
-    let [one, three] = [first, second].map(|rom| Some(gb_link::handover(rom)));
-    let quad = gb_link::couple_quad([one, None, three, None], Dmg07Options::default());
+    let consoles = [first, second].map(gb_link::handover);
+    let quad = gb_link::couple_quad(consoles, Dmg07Options::default());
     let comlynx = lynx::launch_link(lynx, 2, top_session::LynxSeat::A);
     [
         ("gb-link", pair([first, second]), vec![first, second]),
