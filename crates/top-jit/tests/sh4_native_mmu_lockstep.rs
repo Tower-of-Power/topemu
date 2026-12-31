@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: MPL-2.0
-//! `PERF-08`: Windows CE SH-4 MMU-aware native JIT block compilation,
-//! execution, invalidation, and `top_block::LockstepHarness` acceptance suite
-//! (ADR-0095 §§2–5).
+//! `PERF-08`: blocks in the translated address space of Windows CE, with host
+//! code from [`Sh4NativeBlocks`], in `top_block::LockstepHarness` (ADR-0095
+//! §§2–5, 7).
 //!
-//! Validates Exact `Sh7750` vs Native `Sh4JitEngine` bit-for-bit across:
+//! Validates the Exact `Sh7750` vs the block engine of `top-sh7750` bit-for-bit
+//! across:
 //! 1. `P0` user-mode and `P3` kernel-mode translated loops across 1 KiB, 4 KiB,
 //!    64 KiB, and 1 MiB pages with full `ITLB`/`URC`/`LRUI` parity,
 //! 2. `PTEH.ASID` 1 ↔ 2 switching at the same `P0` virtual PC,
@@ -17,7 +18,8 @@
 //!    `DataTlbProtectionRead`/`Write`, `InstructionTlbProtection`,
 //!    `InstructionAddressError`, `TRAPA` + `RTE`, and TLB multiple-hit reset),
 //! 6. Cross-page delay slots (`0x...3FE` → `0x...400`) in MMU-translated space,
-//! 7. Oversized block on a tiny arena preserving existing hot cached blocks,
+//! 7. A block with more host code than the arena holds, which stays with the
+//!    interpreter and leaves the hot block in the cache,
 //! 8. Mutant divergence checks proving `LockstepHarness` catches skipped ASID
 //!    invalidation, skipped `phys_start` verification, and skipped `ITLB` sync.
 
@@ -32,10 +34,8 @@ use top_block::{
     ExceptionEvent, FallbackReason, LockstepError, LockstepHarness, LockstepStep, LockstepSubject,
     StateDiff, StepTrace,
 };
-use top_jit::sh4::{
-    SHARED_BLOCK_ASID, Sh4JitConfig, Sh4JitEngine, effective_block_asid, effective_sh4_asid,
-    pack_sh4_mode,
-};
+use top_jit::mem::ExecutableArena;
+use top_jit::sh4::{Sh4NativeBlocks, Sh4NativeConfig};
 use top_sh7750::chip::{BURST, External, Sh7750};
 use top_sh7750::cpu::Event;
 use top_sh7750::exception::Exception;
@@ -43,7 +43,10 @@ use top_sh7750::peripherals::ccn::{
     EXPEVT, MMUCR, MMUCR_AT, MMUCR_SV, MMUCR_TI, MMUCR_URB_SHIFT, MMUCR_URC_SHIFT, PTEA, PTEH,
     PTEL, PTEL_D, PTEL_SH, PTEL_V, TEA, TTB,
 };
-use top_sh7750::play::{CodeMemoryPolicy, MAX_SINGLE_STEP_CYCLES, predict_exact_step_cost};
+use top_sh7750::play::{
+    CodeMemoryPolicy, MAX_SINGLE_STEP_CYCLES, Sh4PlayConfig, Sh4PlayEngine, effective_asid,
+    pack_mode, predict_exact_step_cost,
+};
 use top_sh7750::regs::sr;
 use top_time::{DcTimebase, Time};
 
@@ -516,8 +519,8 @@ mod native_mmu_lockstep {
         let mmu = &chip.on_chip.mmu;
         let time = Time::dc(cycles * CYCLE_TICKS);
         let mut snap = ArchStateSnapshot::new(u64::from(regs.pc), cycles, time)
-            .with_mode(pack_sh4_mode(regs, mmu))
-            .with_asid(effective_sh4_asid(regs.pc, mmu))
+            .with_mode(pack_mode(regs, mmu))
+            .with_asid(effective_asid(regs.pc, mmu))
             .with_flags(u64::from(regs.sr))
             .with_reg("clocks", u64::from(chip.cpu.clocks()));
 
@@ -683,22 +686,49 @@ mod native_mmu_lockstep {
         }
     }
 
-    struct JitMmuSubject {
+    /// The settings of both layers. Every segment is host code here, however
+    /// short, so that each case reaches it.
+    #[derive(Clone, Copy, Debug)]
+    struct Setup {
+        play: Sh4PlayConfig,
+        native: Sh4NativeConfig,
+    }
+
+    impl Setup {
+        fn new() -> Self {
+            Self {
+                play: Sh4PlayConfig::new().with_native(true),
+                native: Sh4NativeConfig {
+                    min_instructions: 1,
+                    ..Sh4NativeConfig::new()
+                },
+            }
+        }
+
+        fn engine(self) -> Sh4PlayEngine {
+            let backend = Sh4NativeBlocks::new(self.native).expect("this host runs host code");
+            let mut engine = Sh4PlayEngine::new(self.play);
+            engine.set_native_blocks(Some(Box::new(backend)));
+            engine
+        }
+    }
+
+    struct NativeMmuSubject {
         chip: Sh7750,
         bus: MmuTestBus,
-        engine: Sh4JitEngine,
+        engine: Sh4PlayEngine,
         driver: BlockDriver,
         cycles: u64,
         mutant: MmuMutant,
         fallback_reasons: Vec<FallbackReason>,
     }
 
-    impl JitMmuSubject {
-        fn new(chip: &Sh7750, bus: MmuTestBus, config: Sh4JitConfig) -> Self {
+    impl NativeMmuSubject {
+        fn new(chip: &Sh7750, bus: MmuTestBus, setup: Setup) -> Self {
             Self {
                 chip: *chip,
                 bus,
-                engine: Sh4JitEngine::new(config),
+                engine: setup.engine(),
                 driver: BlockDriver::new(),
                 cycles: 0,
                 mutant: MmuMutant::None,
@@ -712,7 +742,7 @@ mod native_mmu_lockstep {
         }
     }
 
-    impl LockstepSubject for JitMmuSubject {
+    impl LockstepSubject for NativeMmuSubject {
         type Input = MmuInput;
         type Error = Infallible;
 
@@ -724,7 +754,7 @@ mod native_mmu_lockstep {
                     flags,
                 } => {
                     // Intentionally do NOT bump CodePageTracker epoch: healthy
-                    // Sh4JitEngine must still reject the stale cache hit via
+                    // engine must still reject the stale cache hit via
                     // `cached.phys_start == phys_pc`.
                     let _ = self.chip.on_chip.mmu.write(
                         UTLB_DATA | ((slot & 0x3F) << 8),
@@ -762,8 +792,8 @@ mod native_mmu_lockstep {
                 )
                 .with_idle_collapse(budget.allow_idle_collapse);
 
-                // Mutant hooks simulate specific broken MMU JIT implementations
-                // without adding any unsound backdoors to production Sh4JitEngine.
+                // The mutants imitate broken engines from outside, so the engine
+                // itself needs no test hook.
                 let mmu_saved_for_mutant = match self.mutant {
                     MmuMutant::SkipAsidInvalidation {
                         stale_asid,
@@ -800,7 +830,7 @@ mod native_mmu_lockstep {
                             .bind_with_policy(&mut self.chip, &mut self.bus, RamPolicy);
                     self.driver
                         .step(&mut exec, step_budget)
-                        .expect("Sh4JitExecutor must uphold ADR-0095 BlockDriver invariants")
+                        .expect("the engine must uphold the BlockDriver invariants of ADR-0095")
                 };
 
                 if let Some((restore_pteh, restore_utlb, restore_mmu)) = mmu_saved_for_mutant {
@@ -826,6 +856,10 @@ mod native_mmu_lockstep {
                         trace.record_fallback(reason);
                         self.fallback_reasons.push(reason);
                     }
+                }
+                if let BlockExit::IdleWait { cycles_skipped } = scheduled.outcome.exit {
+                    trace.idle_cycles_skipped =
+                        trace.idle_cycles_skipped.saturating_add(cycles_skipped);
                 }
                 if let BlockExit::Exception { vector } = scheduled.outcome.exit {
                     let exc_cycle = self
@@ -877,11 +911,11 @@ mod native_mmu_lockstep {
     fn make_harness(
         chip: &Sh7750,
         bus: &MmuTestBus,
-        config: Sh4JitConfig,
-    ) -> LockstepHarness<ExactMmuSubject, JitMmuSubject> {
+        setup: Setup,
+    ) -> LockstepHarness<ExactMmuSubject, NativeMmuSubject> {
         LockstepHarness::new(
             ExactMmuSubject::new(chip, bus.clone()),
-            JitMmuSubject::new(chip, bus.clone(), config),
+            NativeMmuSubject::new(chip, bus.clone(), setup),
             NonZeroU64::new(CYCLE_TICKS).expect("nonzero"),
         )
     }
@@ -1036,7 +1070,7 @@ mod native_mmu_lockstep {
         let _ = chip.on_chip.mmu.write(PTEH, 1);
         let _ = chip.on_chip.mmu.write(MMUCR, MMUCR_AT);
 
-        let mut harness = make_harness(&chip, &bus, Sh4JitConfig::new());
+        let mut harness = make_harness(&chip, &bus, Setup::new());
         let script = [
             LockstepStep::new(15, 10),
             LockstepStep::new(40, 30),
@@ -1059,11 +1093,11 @@ mod native_mmu_lockstep {
             harness.play().chip.on_chip.mmu
         );
 
-        let stats = harness.play().engine.stats();
+        let native = harness.play().engine.native_stats();
         let cstats = harness.play().engine.cache_stats();
         assert!(
-            stats.native_blocks_executed > 10,
-            "expected native blocks executed > 10 with MMU ON, got {stats:?}"
+            native.runs > 10,
+            "expected more than 10 runs of host code with MMU ON, got {native:?}"
         );
         assert!(
             cstats.hits > 5,
@@ -1124,7 +1158,7 @@ mod native_mmu_lockstep {
         let _ = chip.on_chip.mmu.write(PTEH, 1);
         let _ = chip.on_chip.mmu.write(MMUCR, MMUCR_AT);
 
-        let mut harness = make_harness(&chip, &bus, Sh4JitConfig::new());
+        let mut harness = make_harness(&chip, &bus, Setup::new());
         harness
             .run_script(&[
                 LockstepStep::new(40, 30),
@@ -1135,7 +1169,7 @@ mod native_mmu_lockstep {
 
         assert_eq!(harness.exact().chip.cpu.regs.r[0], 20 + 40 + 20 + 40);
         assert_eq!(harness.play().chip.cpu.regs.r[0], 20 + 40 + 20 + 40);
-        assert!(harness.play().engine.stats().native_blocks_executed >= 8);
+        assert!(harness.play().engine.native_stats().runs >= 8);
         assert!(harness.play().engine.cache_stats().hits >= 4);
     }
 
@@ -1233,7 +1267,7 @@ mod native_mmu_lockstep {
             .mmu
             .write(MMUCR, MMUCR_AT | (2 << MMUCR_URC_SHIFT));
 
-        let mut harness = make_harness(&chip, &bus, Sh4JitConfig::new());
+        let mut harness = make_harness(&chip, &bus, Setup::new());
         harness
             .run_script(&[
                 LockstepStep::new(30, 25),
@@ -1254,7 +1288,9 @@ mod native_mmu_lockstep {
             stats.global_invalidations >= 1,
             "expected MMUCR.TI global invalidation"
         );
-        assert!(stats.arena_resets >= 1, "expected arena reset on MMUCR.TI");
+        let native = harness.play().engine.native_stats();
+        assert!(native.runs > 0);
+        assert!(native.clears >= 1, "expected MMUCR.TI to clear host code");
     }
 
     #[test]
@@ -1275,7 +1311,7 @@ mod native_mmu_lockstep {
         let _ = chip.on_chip.mmu.write(PTEH, 1);
         let _ = chip.on_chip.mmu.write(MMUCR, MMUCR_AT);
 
-        let mut harness = make_harness(&chip, &bus, Sh4JitConfig::new());
+        let mut harness = make_harness(&chip, &bus, Setup::new());
         harness
             .run_script(&[
                 // Step 0: warms BlockCache at (pc=0x10000, asid=1) -> phys_a (+10)
@@ -1345,7 +1381,7 @@ mod native_mmu_lockstep {
             m.load_u32(4, PTEH)
                 .load_u32(5, shared_pc)
                 .load_u32(6, PTEL)
-                // 1. Call SH=1 page under ASID 1 (+11), then ASID 2 (+11 -> SHARED_BLOCK_ASID hit!)
+                // 1. Call SH=1 page under ASID 1 (+11), then ASID 2 (+11)
                 .emit(mov_imm(1, 1))
                 .emit(mov_l_store(1, 4))
                 .words(&[jsr(5), nop()])
@@ -1353,7 +1389,7 @@ mod native_mmu_lockstep {
                 .emit(mov_l_store(1, 4))
                 .words(&[jsr(5), nop()])
                 // 2. Enable MMUCR.SV=1 under ASID 4: kernel calls ASID-3 private page (+19),
-                //    then switches to ASID 5 and calls again (+19 -> SHARED_BLOCK_ASID hit!).
+                //    then switches to ASID 5 and calls again (+19).
                 .load_u32(8, MMUCR)
                 .load_u32(7, MMUCR_AT | MMUCR_SV)
                 .emit(mov_l_store(7, 8))
@@ -1435,13 +1471,7 @@ mod native_mmu_lockstep {
             .mmu
             .write(MMUCR, MMUCR_AT | (4 << MMUCR_URC_SHIFT));
 
-        // Verify shared page resolves to SHARED_BLOCK_ASID under both ASID 1 and ASID 2.
-        assert_eq!(
-            effective_block_asid(shared_pc, &chip.cpu.regs, &chip.on_chip.mmu),
-            SHARED_BLOCK_ASID
-        );
-
-        let mut harness = make_harness(&chip, &bus, Sh4JitConfig::new());
+        let mut harness = make_harness(&chip, &bus, Setup::new());
         harness
             .run_script(&[
                 LockstepStep::new(40, 30),
@@ -1458,7 +1488,9 @@ mod native_mmu_lockstep {
         assert_eq!(harness.play().chip.cpu.regs.r[10], expected_r10);
         assert_eq!(harness.exact().chip.cpu.regs.r[12], 1);
         assert_eq!(harness.play().chip.cpu.regs.r[12], 1);
-        assert!(harness.play().engine.cache_stats().hits >= 3);
+        // The key of a block holds the ASID for shared pages too, so each ASID
+        // has a block of its own.
+        assert!(harness.play().engine.native_stats().runs > 0);
         assert!(harness.play().engine.stats().global_invalidations >= 1);
     }
 
@@ -1702,7 +1734,7 @@ mod native_mmu_lockstep {
             .mmu
             .write(MMUCR, (32 << MMUCR_URB_SHIFT) | MMUCR_AT);
 
-        let mut harness = make_harness(&chip, &bus, Sh4JitConfig::new());
+        let mut harness = make_harness(&chip, &bus, Setup::new());
         let summary = harness
             .run_script(&[
                 LockstepStep::new(40, 30),
@@ -1748,7 +1780,7 @@ mod native_mmu_lockstep {
             0x7500_0007
         );
         assert!(summary.total_exceptions >= 8);
-        assert!(harness.play().engine.stats().native_blocks_executed > 0);
+        assert!(harness.play().engine.native_stats().runs > 0);
     }
 
     #[test]
@@ -1769,7 +1801,7 @@ mod native_mmu_lockstep {
         let _ = chip.on_chip.mmu.write(PTEH, 1);
         let _ = chip.on_chip.mmu.write(MMUCR, MMUCR_AT);
 
-        let mut harness = make_harness(&chip, &bus, Sh4JitConfig::new());
+        let mut harness = make_harness(&chip, &bus, Setup::new());
         let summary = harness
             .run_script(&[LockstepStep::new(16, 4)])
             .expect("TLB multiple-hit manual reset must match Exact bit-for-bit");
@@ -1850,7 +1882,7 @@ mod native_mmu_lockstep {
             .mmu
             .write(MMUCR, MMUCR_AT | (4 << MMUCR_URC_SHIFT));
 
-        let mut harness = make_harness(&chip, &bus, Sh4JitConfig::new());
+        let mut harness = make_harness(&chip, &bus, Setup::new());
         let summary = harness
             .run_script(&[
                 LockstepStep::new(20, 15),
@@ -1873,11 +1905,11 @@ mod native_mmu_lockstep {
             "expected CrossPageDelaySlot fallback, got {:?}",
             harness.play().fallback_reasons
         );
-        assert!(harness.play().engine.stats().native_blocks_executed > 0);
+        assert!(harness.play().engine.native_stats().runs > 0);
     }
 
     // -----------------------------------------------------------------------
-    // 7. Oversized block on tiny arena preserves existing hot cached blocks
+    // 7. A block with more host code than the arena holds
     // -----------------------------------------------------------------------
 
     #[test]
@@ -1892,9 +1924,9 @@ mod native_mmu_lockstep {
         // Small hot block at hot_pc: ADD #3, R0; RTS; NOP
         bus.write_words_phys(phys_hot, &[add_imm(0, 3), rts(), nop()]);
 
-        // 32 consecutive DIV1 instructions at huge_pc: lowers to >20 KiB of
-        // native x86-64 / ARM64 code, exceeding a single 4 KiB / 16 KiB host
-        // page arena capacity!
+        // 32 DIV1 instructions at huge_pc. Their host code does not fit a 4 KiB
+        // page. It does fit the 16 KiB page of some ARM64 hosts, where only the
+        // comparison counts.
         let mut huge_words = [div1(2, 1); 32];
         // Follow with a tiny return stub at huge_pc + 64 (`RTS; NOP`).
         bus.write_words_phys(phys_huge, &huge_words);
@@ -1912,48 +1944,40 @@ mod native_mmu_lockstep {
         let _ = chip.on_chip.mmu.write(PTEH, 1);
         let _ = chip.on_chip.mmu.write(MMUCR, MMUCR_AT);
 
-        let cfg = Sh4JitConfig::new().with_arena_bytes(4096);
-        let mut harness = make_harness(&chip, &bus, cfg);
+        let mut setup = Setup::new();
+        setup.native.arena_bytes = 1;
+        let page = ExecutableArena::new(1).expect("one page").capacity();
+        let too_small = page == 4096;
+        let mut harness = make_harness(&chip, &bus, setup);
 
-        // Step 0: compile & execute the hot block at hot_pc (+3).
+        // Step 0: compile and run the hot block at hot_pc (+3).
         harness
             .step(LockstepStep::new(10, 3))
             .expect("warm hot block");
-        let cached_after_warm = harness.play().engine.cache().len();
-        let resets_after_warm = harness.play().engine.stats().arena_resets;
-        let gen_after_warm = harness.play().engine.arena().expect("arena").generation();
-        let compiled_after_warm = harness.play().engine.stats().blocks_compiled;
-        assert_eq!(cached_after_warm, 1);
+        let warm = harness.play().engine.native_stats();
+        assert_eq!(harness.play().engine.cache().len(), 1);
+        assert_eq!((warm.compiled, warm.refused, warm.clears), (1, 0, 0));
+        assert!(warm.runs > 0);
 
-        // Step 1: jump to the oversized 32-DIV1 block at huge_pc. It exceeds
-        // `arena.capacity()` and must fall back cleanly to Exact WITHOUT
-        // wiping the existing hot block or resetting the arena!
+        // Step 1: jump to the block at huge_pc. The backend starts over, still
+        // has no room, and leaves the block to the interpreter. The hot block
+        // loses its host code, but stays in the cache.
         harness
             .step(LockstepStep::new(12, 4).with_input(MmuInput::SetPcAndPr {
                 pc: huge_pc,
                 pr: hot_pc,
             }))
-            .expect("oversized block must fall back cleanly to Exact");
+            .expect("a block without host code must match Exact");
+        let huge = harness.play().engine.native_stats();
+        if too_small {
+            assert!(huge.refused >= 1, "{huge:?}");
+            assert!(huge.clears >= 1, "{huge:?}");
+            assert_eq!(huge.runs, warm.runs, "{huge:?}");
+        }
 
-        assert_eq!(
-            harness.play().engine.stats().arena_resets,
-            resets_after_warm,
-            "oversized block must NOT reset the arena"
-        );
-        assert_eq!(
-            harness.play().engine.arena().expect("arena").generation(),
-            gen_after_warm,
-            "oversized block must NOT bump arena generation"
-        );
-        assert_eq!(
-            harness.play().engine.cache().len(),
-            cached_after_warm,
-            "oversized block must NOT clear existing cached hot blocks"
-        );
-        assert!(harness.play().engine.stats().exact_fallbacks >= 1);
-
-        // Step 2: return to hot_pc -> must hit the preserved cached native block!
+        // Step 2: return to hot_pc. The block is a hit and gets new host code.
         let hits_before = harness.play().engine.cache_stats().hits;
+        let compiled_before = harness.play().engine.stats().blocks_compiled;
         harness
             .step(LockstepStep::new(10, 3).with_input(MmuInput::SetPcAndPr {
                 pc: hot_pc,
@@ -1963,13 +1987,18 @@ mod native_mmu_lockstep {
 
         assert!(
             harness.play().engine.cache_stats().hits > hits_before,
-            "hot block should still be a cache hit after oversized block fallback"
+            "the hot block must still be in the cache"
         );
         assert_eq!(
             harness.play().engine.stats().blocks_compiled,
-            compiled_after_warm,
-            "hot block must not have been recompiled"
+            compiled_before,
+            "the hot block must not have been decoded again"
         );
+        let back = harness.play().engine.native_stats();
+        assert!(back.runs > huge.runs, "{back:?}");
+        if too_small {
+            assert_eq!(back.compiled, 2, "{back:?}");
+        }
         assert_eq!(harness.exact().chip.cpu.regs.r[0], 6);
         assert_eq!(harness.play().chip.cpu.regs.r[0], 6);
     }
@@ -2002,7 +2031,7 @@ mod native_mmu_lockstep {
 
             let mut h = LockstepHarness::new(
                 ExactMmuSubject::new(&chip, bus.clone()),
-                JitMmuSubject::new(&chip, bus.clone(), Sh4JitConfig::new()).with_mutant(
+                NativeMmuSubject::new(&chip, bus.clone(), Setup::new()).with_mutant(
                     MmuMutant::SkipAsidInvalidation {
                         stale_asid: 1,
                         target_pc: p0_pc,
@@ -2043,7 +2072,7 @@ mod native_mmu_lockstep {
 
             let mut h = LockstepHarness::new(
                 ExactMmuSubject::new(&chip, bus.clone()),
-                JitMmuSubject::new(&chip, bus.clone(), Sh4JitConfig::new()).with_mutant(
+                NativeMmuSubject::new(&chip, bus.clone(), Setup::new()).with_mutant(
                     MmuMutant::SkipPhysStartCheck {
                         slot: 0,
                         stale_ptel: phys_a | page_4k,
@@ -2091,7 +2120,7 @@ mod native_mmu_lockstep {
 
             let mut h = LockstepHarness::new(
                 ExactMmuSubject::new(&chip, bus.clone()),
-                JitMmuSubject::new(&chip, bus.clone(), Sh4JitConfig::new())
+                NativeMmuSubject::new(&chip, bus.clone(), Setup::new())
                     .with_mutant(MmuMutant::SkipItlbSync),
                 NonZeroU64::new(CYCLE_TICKS).expect("nonzero"),
             );
@@ -2185,7 +2214,7 @@ mod native_mmu_lockstep {
         let _ = chip.on_chip.mmu.write(PTEH, 1);
         let _ = chip.on_chip.mmu.write(MMUCR, MMUCR_AT);
 
-        let mut harness = make_harness(&chip, &bus, Sh4JitConfig::new());
+        let mut harness = make_harness(&chip, &bus, Setup::new());
         harness
             .run_script(&[
                 LockstepStep::new(30, 20),
