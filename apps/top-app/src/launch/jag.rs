@@ -1155,6 +1155,31 @@ fn recorded_image(
     images.find(|bytes| Sha256::digest(bytes)[..] == sha256)
 }
 
+/// The firmware that a movie ran, from the files of the player.
+///
+/// # Errors
+/// The player has no such image. The text names its digest.
+fn recorded_firmware(
+    recorded: &RecordedFirmware,
+    config: &Config,
+    folders: &Folders,
+) -> io::Result<Firmware> {
+    let dumps = scan(&folders.path(DataFolder::Bios, config));
+    let image = |slot, sha256| recorded_image(config, &dumps, slot, sha256);
+    let boot_rom = recorded
+        .needs_boot_rom()
+        .then(|| image((Slot::Boot, BOOT_LEN), recorded.boot_rom))
+        .flatten();
+    let wave_rom = image((Slot::Wave, WAVE_LEN), recorded.wave_rom);
+    recorded
+        .resolve(boot_rom.as_deref(), wave_rom.as_deref())
+        .map_err(|error| {
+            // Only a replacement boot ROM has no known SHA-1.
+            let boot_rom = crate::diagnostic_log::hex(&recorded.boot_rom);
+            firmware_refusal(error, Some(format!("SHA-256 {boot_rom}")))
+        })
+}
+
 /// A checked Jaguar session ready to start.
 #[derive(Clone)]
 pub(crate) struct Start {
@@ -1229,16 +1254,7 @@ impl Start {
             return Ok(());
         };
         if !recorded.matches(&self.launch.firmware) {
-            let dumps = scan(&folders.path(DataFolder::Bios, config));
-            let image = |slot, sha256| recorded_image(config, &dumps, slot, sha256);
-            let boot_rom = recorded
-                .needs_boot_rom()
-                .then(|| image((Slot::Boot, BOOT_LEN), recorded.boot_rom))
-                .flatten();
-            let wave_rom = image((Slot::Wave, WAVE_LEN), recorded.wave_rom);
-            self.launch.firmware = recorded
-                .resolve(boot_rom.as_deref(), wave_rom.as_deref())
-                .map_err(firmware_error)?;
+            self.launch.firmware = recorded_firmware(&recorded, config, folders)?;
         }
         self.boot = (BOOT_ROMS.into_iter().chain([TOPEMU_ROM]))
             .find(|rom| rom.2 == recorded.console)
@@ -2025,6 +2041,11 @@ fn usage_error() -> io::Error {
 }
 
 fn firmware_error(error: BootError) -> io::Error {
+    firmware_refusal(error, None)
+}
+
+/// `digest` names an image that has no known SHA-1.
+fn firmware_refusal(error: BootError, digest: Option<String>) -> io::Error {
     let message = match error {
         BootError::Pairing {
             profile,
@@ -2053,9 +2074,11 @@ fn firmware_error(error: BootError) -> io::Error {
                 image = requested,
                 length = expected_len.to_string()
             );
-            let expected = expected_sha1.map_or(expected.clone(), |hash| {
-                format!("{expected} · SHA-1 {hash}")
-            });
+            let digest = expected_sha1.map(|hash| format!("SHA-1 {hash}")).or(digest);
+            let expected = match digest {
+                Some(digest) => format!("{expected} · {digest}"),
+                None => expected,
+            };
             found.map_or_else(
                 || t!("jaguar-firmware-missing", expected = expected.clone()),
                 |(len, hash)| {
@@ -2122,6 +2145,27 @@ pub(crate) mod tests {
             board_source: BoardSource::Catalogue,
         };
         staged(config, folders, staging)
+    }
+
+    #[test]
+    fn a_missing_image_of_a_movie_is_named_by_its_digest() {
+        let root = tempfile::tempdir().unwrap();
+        let folders = Folders::legacy(root.path().into());
+        for (console, digest) in [
+            (Console::Open, format!("SHA-256 {}", "ab".repeat(32))),
+            (Console::SeriesK, format!("SHA-1 {}", BOOT_ROMS[0].3)),
+            (Console::TopEmu, format!("SHA-1 {WAVE_SHA1}")),
+        ] {
+            let recorded = RecordedFirmware {
+                console,
+                standard: JagStandard::Ntsc,
+                boot_rom: [0xab; 32],
+                wave_rom: [0xcd; 32],
+            };
+            let refused = recorded_firmware(&recorded, &Config::default(), &folders);
+            let text = refused.err().expect("no such image").to_string();
+            assert!(text.contains(&digest), "{console:?}: {text}");
+        }
     }
 
     #[test]
