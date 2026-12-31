@@ -91,8 +91,26 @@ impl MetalRenderer {
         snapshot: &Snapshot<'_>,
         memory: &mut [u8],
     ) -> Result<FrameReport, Refusal> {
-        let bytes = VramGeometry::DREAMCAST.bytes_usize();
-        if snapshot.memory.len() != bytes || memory.len() != bytes {
+        if memory.len() != VramGeometry::DREAMCAST.bytes_usize() {
+            return Err(Refusal::Memory);
+        }
+        self.render_with(snapshot, &mut |at, bytes| {
+            memory[at..at + bytes.len()].copy_from_slice(bytes);
+        })
+    }
+
+    /// Like [`Self::render`], with the bytes going to `store` in the order of
+    /// the region array.
+    ///
+    /// # Errors
+    ///
+    /// After a [`Refusal`], `store` was not called.
+    pub fn render_with(
+        &mut self,
+        snapshot: &Snapshot<'_>,
+        store: &mut dyn FnMut(usize, &[u8]),
+    ) -> Result<FrameReport, Refusal> {
+        if snapshot.memory.len() != VramGeometry::DREAMCAST.bytes_usize() {
             return Err(Refusal::Memory);
         }
         if subnormal(snapshot.registers.background_depth & !0xF) {
@@ -114,7 +132,8 @@ impl MetalRenderer {
                 },
             ],
         )?;
-        Ok(self.store(snapshot, &plan, &mut series, memory))
+        // Nothing fails from here on, so a refused frame has stored nothing.
+        Ok(self.store(snapshot, &plan, &mut series, store))
     }
 
     fn upload(&mut self, snapshot: &Snapshot<'_>, plan: &Plan) -> Result<(), MetalError> {
@@ -149,10 +168,8 @@ impl MetalRenderer {
         snapshot: &Snapshot<'_>,
         plan: &Plan,
         series: &mut Series,
-        memory: &mut [u8],
+        mut store: &mut dyn FnMut(usize, &[u8]),
     ) -> FrameReport {
-        let mut store =
-            |at: usize, bytes: &[u8]| memory[at..at + bytes.len()].copy_from_slice(bytes);
         let mut report = FrameReport {
             tiles: plan.jobs.len(),
             software_tiles: 0,

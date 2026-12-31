@@ -18,6 +18,10 @@
 //! 4. The host gives the accumulation buffers to the model's scaler, which
 //!    filters, dithers and packs them into the frame buffer.
 //!
+//! [`open`] gives the renderer to a machine as a
+//! [`FrameRenderer`](top_pvr2::renderer::FrameRenderer). The Dreamcast session
+//! owns it, and the machine calls it when `STARTRENDER` is written.
+//!
 //! ## Why compute and not the raster stages
 //!
 //! The model is defined per pixel: an edge is inclusive on every side, plane
@@ -43,7 +47,8 @@
 //! * **Guard, per device.** [`MetalRenderer::new`] compares the arithmetic of the
 //!   device with [`top_pvr2::number::Real`] and refuses a device that disagrees.
 //! * **Check.** `tests/parity.rs` compares all of the frame memory with the model
-//!   for the parity corpus and for generated scenes.
+//!   for the parity corpus and for generated scenes, and the order of the
+//!   stores.
 //!
 //! ## Known limits
 //!
@@ -60,12 +65,14 @@
 #![cfg(target_os = "macos")]
 
 mod device;
+mod lent;
 mod plan;
 mod probe;
 mod renderer;
 
 use core::fmt;
 
+pub use lent::open;
 pub use probe::SystemMetalProbe;
 pub use renderer::MetalRenderer;
 

@@ -798,6 +798,11 @@ pub fn from_movie(
 ///
 /// The caller has checked the row with [`movie::check_digests`].
 ///
+/// A movie holds the buttons of the player, and the rotation and the followed
+/// flip decide which contacts they press. Both come from the movie always.
+/// `presentation` gives only the picture settings, and without it these also
+/// are the movie's.
+///
 /// # Errors
 /// Refuses a row of another shape, content that the loader refuses, and a
 /// console that is not the movie's in the end, naming the first difference.
@@ -824,9 +829,15 @@ pub fn from_manifest(
         NonZeroU64::MIN,
     )
     .map_err(ReplayLaunchError::Launch)?;
-    if let Some(presentation) = presentation {
-        session.set_presentation(presentation);
-    }
+    let recorded = resolve_presentation(&resolved, |key| {
+        let entry = row.entries.iter().find(|entry| entry.id == key)?;
+        Some(entry.value.as_str())
+    });
+    session.set_presentation(presentation.map_or(recorded, |user| LynxPresentation {
+        rotation: recorded.rotation,
+        follow_flip: recorded.follow_flip,
+        ..user
+    }));
     let live = movie::seat_manifest(&mut session, &row.system, &[])
         .ok_or(ReplayLaunchError::Unsupported)?;
     movie::compare(row, &live).map_err(ReplayLaunchError::Mismatch)?;
@@ -856,6 +867,10 @@ pub fn from_link_movie(
 /// Power on the fused `ComLynx` session that `row` describes (`2..=8` consoles).
 ///
 /// The caller has checked the row with [`movie::check_digests`].
+///
+/// Each console has the rotation of its cartridge. The session has no option
+/// for a rotation or a followed flip that the player set before the recording,
+/// so the manifest does not hold them.
 ///
 /// # Errors
 /// Refuses a row of another shape, mismatched media count/digests, invalid

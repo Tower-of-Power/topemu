@@ -2310,6 +2310,7 @@ mod mars;
 mod md;
 mod md_cdc;
 mod md_chains;
+mod movie;
 pub(crate) mod native;
 mod neogeo;
 mod provenance;

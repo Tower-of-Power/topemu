@@ -392,6 +392,7 @@ impl Log {
             Event::GuestDiagnostic(diagnostic) => {
                 self.detail(format_args!("Guest diagnostic: {diagnostic:?}"));
             }
+            Event::Renderer(drawn_by) => self.detail(format_args!("Renderer: {drawn_by:?}")),
             // The console's Mega Net messages may contain a private gateway or dial string.
             Event::MegaNetDialFailed(_) => self.detail(format_args!("Mega Net: dial failed")),
             _ => {}

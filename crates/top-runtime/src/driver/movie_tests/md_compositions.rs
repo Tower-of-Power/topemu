@@ -191,7 +191,7 @@ fn pbc_card_movie_records_and_replays_from_manifest() {
 }
 
 /// 68000 loop sampling pad 1 into WRAM, with optional battery-backed SRAM.
-fn md_rom(len: usize, save_end: Option<u32>) -> Vec<u8> {
+pub(super) fn md_rom(len: usize, save_end: Option<u32>) -> Vec<u8> {
     let mut rom = vec![0; len];
     rom[..8].copy_from_slice(&[0x00, 0xff, 0x10, 0x00, 0, 0, 2, 0]);
     rom[0x100..0x110].copy_from_slice(b"SEGA MEGA DRIVE ");

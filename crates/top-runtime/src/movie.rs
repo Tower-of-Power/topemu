@@ -18,7 +18,8 @@ use std::{
 use sha2::{Digest as _, Sha256};
 use top_host_api::{entry_binds, wire::Entry};
 pub use top_workbench::{
-    BenchMovie, Divergence, FileError, MAX_MOVIE_FILE_BYTES, MAX_MOVIE_TURNS, MovieStart, Outcome,
+    BenchMovie, Divergence, FileError, MAX_MOVIE_FILE_BYTES, MAX_MOVIE_TURNS, Mark, MovieStart,
+    Outcome,
 };
 use top_workbench::{Console, Manifest, Medium, SeatIdentity, SeatManifest};
 
@@ -44,14 +45,15 @@ pub fn read_file(path: &Path) -> io::Result<Vec<u8>> {
 }
 
 fn read_file_bounded(path: &Path, limit: u64) -> io::Result<Vec<u8>> {
-    let file = fs::File::open(path)?;
-    let meta = file.metadata()?;
-    if !meta.is_file() {
+    // Before the file is opened, because to open a pipe can block.
+    if !fs::metadata(path)?.is_file() {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
             "the movie path is not a regular file",
         ));
     }
+    let file = fs::File::open(path)?;
+    let meta = file.metadata()?;
     if meta.len() > limit {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,

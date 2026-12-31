@@ -18,7 +18,7 @@ const PROGRAM: &[u8] = &[
     0x78, 0xa9, 0x28, 0x8d, 0x1a, 0xc0, 0xe6, 0x80, 0x4c, 0x06, 0xb0,
 ];
 
-fn cartridge() -> [u8; 4096] {
+pub(super) fn cartridge() -> [u8; 4096] {
     let mut image = [0; 4096];
     image[..PROGRAM.len()].copy_from_slice(PROGRAM);
     image
@@ -30,7 +30,7 @@ fn test_bios() -> [u8; 2048] {
     bios
 }
 
-fn console(
+pub(super) fn console(
     image: &[u8],
     config: Config,
     role: FirmwareRole,
@@ -378,4 +378,35 @@ fn older_and_declared_recordings_of_the_same_moves_reach_the_same_state() {
         });
         assert_eq!(ends[0], ends[1], "{unit:?}");
     }
+}
+
+/// The session keeps no count of what its debugger wrote.
+#[test]
+fn a_write_of_the_debugger_ends_the_comparison() {
+    let image = cartridge();
+    let open = || {
+        console(
+            &image,
+            Config::default(),
+            FirmwareRole::Open,
+            None,
+            A5200Seed::Default,
+        )
+    };
+    let clock = VirtualClock::default();
+    let mut rig = rig(&clock, open(), None);
+    rig.record();
+    rig.run(4);
+    let movie = rig.stop();
+
+    let mut player = self::rig(&clock, open(), None);
+    player.play(&movie).unwrap();
+    player.run(2);
+    probe(&mut player, |probe| {
+        probe.edit_memory(top_host_api::AddressSpace(0), 0x1000, &[0x5a])
+    })
+    .unwrap()
+    .unwrap();
+    assert!(player.driver.movie.status().unwrap().unchecked);
+    assert_eq!(player.paused_by(), MovieEvent::Ended(Outcome::Unchecked));
 }

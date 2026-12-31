@@ -27,8 +27,8 @@ mod set_state;
 pub use cps_changer::CpsChangerSession;
 pub mod arcade;
 pub use arcade::ArcadeSession;
-pub mod aux;
-pub use aux::{AuxBank, AuxMonoPalette, AuxSurfacePresenter};
+pub mod aux_screen;
+pub use aux_screen::{AuxBank, AuxMonoPalette, AuxSurfacePresenter};
 mod atari_picture;
 pub use a2600::{
     A2600_AMIGA_MOUSE, A2600_ASPECT_KEY, A2600_ATARI_MOUSE, A2600_BOOSTER_GRIP, A2600_COMPUMATE,

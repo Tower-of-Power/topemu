@@ -187,6 +187,7 @@ fn requested_rate_pause_rewind_debugger_claim_and_movie_exclusions() {
             tainted: false,
             unchecked: false,
             outcome: None,
+            last_match: None,
             verification: None,
         };
         assert!(

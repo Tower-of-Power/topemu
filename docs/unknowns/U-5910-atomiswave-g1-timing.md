@@ -34,5 +34,6 @@ interrupt edges with and without competing reads.
 
 ## Current implementation choice
 
-No driver yet. Use F6 as the provisional throughput reference and distinguish each assumed
-burst boundary from measured timing.
+The driver moves 32 bytes at a time at the F6 rate, 27 core clocks per byte.
+Each unit is visible in RAM as a whole. A cancelled or failed transfer keeps
+the units already moved. None of this is measured.

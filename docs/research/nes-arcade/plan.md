@@ -224,7 +224,7 @@ TopEmu's existing video ADRs cleanly:
      blanked when `DISPMASK` active) drives `VideoOut::Software` (main
      `FrameRef`), while the Z80 instruction/menu screen (`256 × 224` `Rgb888`
      rendered via the `82S129` colour PROMs) is exposed via `CoreSession::aux`
-     using `top-session::aux::AuxBank` ([ADR-0078 §§3, 6](../../adr/0078-auxiliary-screen-parts.md))
+     using `top-session::aux_screen::AuxBank` ([ADR-0078 §§3, 6](../../adr/0078-auxiliary-screen-parts.md))
      at `DevicePath::CONSOLE` (producing its own canonical `AUX1` digest).
      In addition, `ArcadeSession` can offer a host-only `FinalPresentation`
      stacked/side-by-side convenience layout when the host desktop does not yet

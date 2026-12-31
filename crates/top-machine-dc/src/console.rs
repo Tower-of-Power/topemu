@@ -8,7 +8,7 @@ use core::array;
 
 use top_bus::DevicePath;
 use top_bus::av::{AuxAudioBuffer, AuxPart, AuxSink};
-use top_bus::work::{Job, Workers};
+use top_bus::work::{Job, Serial, Workers};
 use top_dc::board::{Board, Memories};
 use top_dc::{ConsoleProfile, graphics, map};
 use top_disc::DiscSet;
@@ -17,6 +17,7 @@ use top_holly::bus_dma::Channel;
 use top_holly::core_regs::{FB_R_CTRL, FbRCtrl};
 use top_holly::render::Duration;
 use top_maple::{Controller, Vmu};
+use top_pvr2::renderer::FrameRenderer;
 use top_pvr2::scene::Snapshot;
 use top_pvr2::series::{Canvas, Series};
 use top_sh7750::chip::{BURST, External, Owed};
@@ -37,6 +38,23 @@ pub const SOCKETS: usize = 2;
 /// does not depend on either (crate note 19).
 const JOB_TILES: usize = 4;
 const JOBS: usize = 16;
+
+/// What a run lends for drawing. The result does not depend on it (crate note
+/// 19), and the machine keeps neither.
+#[derive(Clone, Copy)]
+pub struct Painter<'a> {
+    pub workers: &'a dyn Workers,
+    /// Gets each frame first.
+    pub renderer: Option<&'a dyn FrameRenderer>,
+}
+
+impl Painter<'_> {
+    /// Draws in place, in software.
+    pub const SERIAL: Self = Painter {
+        workers: &Serial,
+        renderer: None,
+    };
+}
 
 pub struct Memory {
     pub boot: Box<[u8]>,
@@ -262,8 +280,9 @@ impl Console {
         !plain
     }
 
-    /// The render that `STARTRENDER` asked for (crate quirk 6).
-    pub fn start_render(&mut self, workers: &dyn Workers) {
+    /// The render that `STARTRENDER` asked for (crate quirk 6). The board gets
+    /// its duration before anything here knows who draws it.
+    pub fn start_render(&mut self, painter: Painter<'_>) {
         let input = graphics::snapshot(&self.board.core, self.memory.texture.bytes());
         let tiles = u32::try_from(input.regions().count()).unwrap_or(u32::MAX);
         let end = tiles.max(1).saturating_mul(schedule::TILE_CLOCKS);
@@ -275,9 +294,19 @@ impl Console {
             return;
         }
         self.frozen.copy_from_slice(self.memory.texture.bytes());
+        let input = graphics::snapshot(&self.board.core, &self.frozen);
+        let mut store = |at: usize, bytes: &[u8]| {
+            let _ = self.memory.texture.write(at, bytes);
+        };
+        // A renderer that declines has stored nothing.
+        if let Some(renderer) = painter.renderer
+            && renderer.render(&input, &mut store).is_ok()
+        {
+            return;
+        }
+        let workers = painter.workers;
         let canvases = workers.width().clamp(1, JOBS) * JOB_TILES;
         let canvases = &mut self.canvases[..canvases];
-        let input = graphics::snapshot(&self.board.core, &self.frozen);
         let mut series = Series::new(&input.registers);
         loop {
             let tiles = series.deal(&input, canvases);
@@ -285,9 +314,7 @@ impl Console {
                 break;
             }
             draw(&input, tiles, workers);
-            series.collect_with(&input, tiles, &mut |at, bytes| {
-                let _ = self.memory.texture.write(at, bytes);
-            });
+            series.collect_with(&input, tiles, &mut store);
         }
     }
 }

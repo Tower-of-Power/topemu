@@ -389,7 +389,14 @@ fn blocks_to(
         aux: None::<&mut ()>,
         traffic: None,
     };
-    system.run_dc_blocks(&mut Play, Time::dc(tick), &mut recovery, sinks, blocks)
+    system.run_dc_blocks(
+        &mut Play,
+        Time::dc(tick),
+        &mut recovery,
+        sinks,
+        blocks,
+        None,
+    )
 }
 
 /// The block engine stops at the same fault, and starts again from it.

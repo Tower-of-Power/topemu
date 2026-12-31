@@ -33,6 +33,7 @@ mod neogeo;
 mod odyssey;
 mod pce;
 mod pippin;
+mod registry;
 mod roll;
 mod sms;
 mod verify;
@@ -41,7 +42,7 @@ mod x32;
 struct Rig<'a> {
     driver: Driver<'a>,
     events: EventReceiver,
-    _commands: mpsc::Sender<Message>,
+    commands: mpsc::Sender<Message>,
     _frames: crate::FrameReceiver,
 }
 
@@ -75,7 +76,7 @@ fn rig<S: RuntimeSession + 'static>(
     Rig {
         driver,
         events,
-        _commands: commands,
+        commands,
         _frames: frames,
     }
 }
@@ -574,6 +575,54 @@ fn commands_that_the_log_cannot_hold_are_refused() {
 }
 
 #[test]
+fn a_refused_command_leaves_the_playback_where_it_was() {
+    let event = |kind| Command::Input(HostEvent { at: None, kind });
+    let clock = VirtualClock::default();
+    let mut rig = rig(&clock, reader(), Some(held_left()));
+    rig.record();
+    rig.run(12);
+    let movie = rig.stop();
+
+    let mut player = self::rig(&clock, reader(), Some(held_left()));
+    player.play(&movie).unwrap();
+    player.run(5);
+    let seen = |player: &mut Rig<'_>| {
+        let turn = player.driver.movie.status().unwrap().turn;
+        (turn, gb::state(player))
+    };
+    let before = seen(&mut player);
+    for command in [
+        Command::Input(pad(&[Button::Start])),
+        event(HostEventKind::Reset(ResetKind::Soft)),
+        event(HostEventKind::Reset(ResetKind::PowerOn)),
+        event(HostEventKind::Option {
+            key: "a".into(),
+            value: "b".into(),
+        }),
+        event(HostEventKind::DiscEjected(true)),
+        event(HostEventKind::DiscIndex(0)),
+        Command::SetPortDevice { port: 0, device: 1 },
+        Command::Palette(top_session::PaletteEdit::ResetLocks),
+        Command::SwipeGbaCards(Vec::new()),
+        Command::ImportPceSave(top_session::pce::PceSaveStore::Bram, Vec::new()),
+        Command::NeoGeoCabinet(crate::NeoGeoCabinetAction::Coin1),
+    ] {
+        let name = format!("{command:?}");
+        assert_eq!(
+            refusal(player.driver.command(command)),
+            MovieRefusal::Active,
+            "{name}"
+        );
+        assert_eq!(seen(&mut player), before, "{name}");
+    }
+    // The controls of the desk are taken, but the log feeds the machine.
+    let desk = Command::Console(crate::input::ConsoleAction::GameReset);
+    player.driver.command(desk).unwrap();
+    assert_eq!(seen(&mut player), before);
+    assert_eq!(player.paused_by(), REPRODUCED);
+}
+
+#[test]
 fn the_status_says_whether_a_recording_can_start() {
     use crate::movie::RecordOffer;
 
@@ -908,4 +957,148 @@ fn a_movie_that_goes_on_after_a_wrong_float_mode_claims_nothing() {
     assert!(rig.driver.movie.status().unwrap().tainted);
     let movie = rig.stop();
     assert_eq!(replay(&movie, false), MovieEvent::Ended(Outcome::Unchecked));
+}
+
+/// `with_probe` on a paused rig.
+fn probe<T: Send + 'static>(
+    rig: &mut Rig<'_>,
+    operation: impl FnOnce(&mut dyn top_host_api::Probe) -> T + Send + 'static,
+) -> Result<T, CommandError> {
+    let (send, receive) = mpsc::channel();
+    let operation = Box::new(move |probe: Result<&mut dyn top_host_api::Probe, _>| {
+        send.send(probe.map(operation)).unwrap();
+    });
+    rig.commands.send(Message::Debug(operation)).unwrap();
+    rig.driver.admit_commands();
+    receive.recv().unwrap()
+}
+
+#[test]
+fn a_state_saved_during_a_playback_seeks_and_a_stop_inside_a_field_is_not_a_turn() {
+    let clock = VirtualClock::default();
+    let mut rig = rig(&clock, reader(), Some(held_left()));
+    rig.record();
+    rig.run(12);
+    let movie = rig.stop();
+
+    let mut player = self::rig(&clock, reader(), None);
+    player.play(&movie).unwrap();
+    // Between two inputs of the movie.
+    player.run(5);
+    let label = "slot".into();
+    let Reply::State(saved) = player.driver.command(Command::Save { label }).unwrap() else {
+        panic!("no state")
+    };
+    let cut = player.driver.session.cut();
+    player.run(5);
+
+    // An instruction into the field, which the next run completes.
+    let turn = |rig: &Rig<'_>| rig.driver.movie.status().unwrap().turn;
+    let master = top_session::M68K;
+    let step = Command::Step(top_host_api::StepUnit::Instruction { master });
+    player.driver.command(step).unwrap();
+    player.driver.run(true);
+    assert!(player.driver.movie.turn_open());
+    assert_eq!(turn(&player), 10);
+    let load = |rig: &mut Rig<'_>| rig.driver.command(Command::Load(saved.clone()));
+    assert_eq!(refusal(load(&mut player)), MovieRefusal::InsideField);
+    player.run(1);
+    assert_eq!(turn(&player), 11);
+
+    load(&mut player).unwrap();
+    assert_eq!((turn(&player), player.driver.session.cut()), (5, cut));
+    assert_eq!(player.paused_by(), REPRODUCED);
+
+    // Another playback did not save it.
+    let mut player = self::rig(&clock, reader(), None);
+    player.play(&movie).unwrap();
+    player.run(1);
+    assert_eq!(refusal(load(&mut player)), MovieRefusal::OffTimeline);
+}
+
+#[test]
+fn a_probe_reads_a_playback_and_its_write_ends_the_comparison() {
+    // Work RAM, where `reader` keeps its sum.
+    let ram = top_host_api::AddressSpace(3);
+    let clock = VirtualClock::default();
+    let mut rig = rig(&clock, reader(), Some(held_left()));
+    rig.record();
+    rig.run(12);
+    let movie = rig.stop();
+
+    let mut player = self::rig(&clock, reader(), None);
+    player.play(&movie).unwrap();
+    player.run(5);
+    let read = |rig: &mut Rig<'_>| {
+        probe(rig, move |probe| {
+            let mut bytes = [0; 4];
+            probe.peek(ram, 0, &mut bytes).unwrap();
+            bytes
+        })
+        .unwrap()
+    };
+    let before = read(&mut player);
+    assert_ne!(before, [0; 4]);
+    player.run(1);
+    assert_ne!(read(&mut player), before);
+    let status = player.driver.movie.status().unwrap();
+    assert_eq!((status.turn, status.last_match), (6, Some(0)));
+    assert!(!status.unchecked);
+    assert_eq!(player.paused_by(), REPRODUCED);
+    // A write after the end is of the live game, and takes nothing back.
+    probe(&mut player, move |probe| {
+        probe.edit_memory(ram, 0x1000, &[1])
+    })
+    .unwrap()
+    .unwrap();
+    let status = player.driver.movie.status().unwrap();
+    assert_eq!(status.outcome, Some(Outcome::Reproduced));
+    assert_eq!(status.last_match, Some(12));
+
+    let mut player = self::rig(&clock, reader(), None);
+    player.play(&movie).unwrap();
+    player.run(5);
+    probe(&mut player, move |probe| {
+        probe.edit_memory(ram, 0x1000, &[1])
+    })
+    .unwrap()
+    .unwrap();
+    assert!(player.driver.movie.status().unwrap().unchecked);
+    assert_eq!(player.paused_by(), MovieEvent::Ended(Outcome::Unchecked));
+}
+
+#[test]
+fn a_write_counts_after_a_cheat_of_the_movie_and_so_does_a_freeze() {
+    const RAM: top_host_api::AddressSpace = top_host_api::AddressSpace(3);
+    let clock = VirtualClock::default();
+    let mut rig = rig(&clock, reader(), None);
+    let cheats = top_cheats::Patches::from_patches([top_cheats::Patch::RamByte {
+        address: 0xff_0010,
+        value: 5,
+    }]);
+    rig.record();
+    rig.driver.command(Command::SetCheats(cheats)).unwrap();
+    rig.run(6);
+    let movie = rig.stop();
+
+    let changes: [fn(&mut dyn top_host_api::Probe); 2] = [
+        |probe| probe.edit_memory(RAM, 0x1000, &[1]).unwrap(),
+        |probe| {
+            probe.add_freeze(RAM, 0x1000, 1).unwrap();
+        },
+    ];
+    for change in changes {
+        let mut player = self::rig(&clock, reader(), None);
+        player.play(&movie).unwrap();
+        player.run(3);
+        for _ in 0..2 {
+            probe(&mut player, |probe| probe.peek(RAM, 0, &mut [0; 4]))
+                .unwrap()
+                .unwrap();
+            assert!(!player.driver.movie.status().unwrap().unchecked);
+        }
+        probe(&mut player, change).unwrap();
+        assert!(player.driver.movie.status().unwrap().unchecked);
+        assert_eq!(player.paused_by(), MovieEvent::Ended(Outcome::Unchecked));
+    }
 }

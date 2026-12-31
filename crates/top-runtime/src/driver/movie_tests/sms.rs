@@ -15,7 +15,7 @@ use crate::launch::sms::{SmsMedia, from_movie, movie_bios};
 const WIRING: Board = Board::sega(SegaWiring::Pages3, Some(SramSize::KiB8));
 
 /// Folds pad port `$DC` into work RAM. `fill` tells two images apart.
-fn reader_rom(fill: u8) -> Vec<u8> {
+pub(super) fn reader_rom(fill: u8) -> Vec<u8> {
     let mut rom = vec![fill; 0x400];
     rom[..13].copy_from_slice(&[
         0x06, 0x00, // ld b,0
@@ -67,7 +67,7 @@ fn witness_rom() -> Vec<u8> {
     rom
 }
 
-fn console(settings: SmsSettings, bios: Option<&SmsBios>) -> SmsSession {
+pub(super) fn console(settings: SmsSettings, bios: Option<&SmsBios>) -> SmsSession {
     console_with(reader_rom(0), settings, bios)
 }
 

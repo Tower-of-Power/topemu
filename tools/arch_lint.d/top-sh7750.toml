@@ -1,0 +1,6 @@
+# SPDX-License-Identifier: MPL-2.0
+[dyn_allowlist]
+NativeBlocks = "host code of the SH-4 block engine, one call per block run (ADR-0095 section 7)"
+
+[dyn_sites."crates/top-sh7750/src/play/native.rs"]
+NativeHost = "engine behind host code, one call per instruction that host code hands back; absent without a backend"

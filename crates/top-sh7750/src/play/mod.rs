@@ -36,17 +36,26 @@
 //!   an illegal/privileged/FPU-disabled/system (`TRAPA`/`SLEEP`/`LDTLB`/`RTE`)
 //!   instruction begins the block, or a deterministic test injects a forced
 //!   guard failure (`FallbackReason::ForcedByTest`).
+//! - **Host code ([`native`]):** the host may give the engine a backend that
+//!   runs cached blocks as host code. The engine keeps its one cache and its one
+//!   tracker, so a block and its host code become invalid together. Whatever the
+//!   backend does not run goes through the same interpreter functions, inside
+//!   the same block. Off by default ([`Sh4PlayConfig::native`]). No backend is
+//!   used for a block that is not in the cache, and a backend that fails is
+//!   removed and reported ([`NativeStatus::Failed`]). [`native`] has the
+//!   contract and its guards.
 //!
 //! # Savestate and determinism invariants (ADR-0095 §3.4)
 //!
 //! Everything in this module is transient runtime state outside `top-state`.
-//! Nothing here enters `schemas/*.lock`, savestates, rewind checkpoints, or
-//! machine identity hashes. Call [`Sh4PlayEngine::on_state_restore`] (or
-//! [`Sh4PlayEngine::reset`]) whenever a savestate is loaded or the chip resets.
+//! That includes host code. Nothing here enters `schemas/*.lock`, savestates,
+//! rewind checkpoints, or machine identity hashes. Call
+//! [`Sh4PlayEngine::on_state_restore`] (or [`Sh4PlayEngine::reset`]) whenever a
+//! savestate is loaded or the chip resets.
 //!
 //! # References
 //!
-//! - `docs/adr/0095-foundation-b-block-execution-and-lockstep.md` §§1–4
+//! - `docs/adr/0095-foundation-b-block-execution-and-lockstep.md` §§1–4, 7
 //! - `docs/process/FAST-PATHS.md`
 //! - `crates/top-sh7750/src/chip.rs` (`Sh7750::step`)
 //! - `crates/top-sh7750/src/cpu.rs` (`Cpu::step`)
@@ -56,13 +65,20 @@
 pub mod block;
 pub mod engine;
 pub mod fast_mem;
+pub mod native;
 
-pub use block::{BlockTail, CompiledBlock, DecodedOp, DelayedPair, IdlePattern, OpKind};
+pub use block::{
+    BlockTail, CachedBlock, CompiledBlock, DecodedOp, DelayedPair, IdlePattern, OpKind,
+};
 pub use engine::{Sh4BlockExecutor, Sh4FastBlockExecutor, Sh4PlayEngine, predict_exact_step_cost};
 pub use fast_mem::{
     CodePageBitmap, FastBusBridge, FastLookup, FastMemError, FastMemTable, FastMemoryBus,
     FastMemoryConfig, FastMemoryStats, FastRamMap, FastRegion, FastRegionDesc, FastRegionKind,
     SlowOnlyBus,
+};
+pub use native::{
+    NativeBlocks, NativeCompile, NativeContext, NativeFailure, NativeHandle, NativeStats,
+    NativeStatus,
 };
 
 use top_block::EvictionPolicy;
@@ -288,6 +304,9 @@ pub struct Sh4PlayConfig {
     pub allow_idle_collapse: bool,
     /// Direct-RAM and Store Queue fast-memory configuration (`PERF-04`).
     pub fast_memory: FastMemoryConfig,
+    /// Runs blocks as host code when the engine has a backend
+    /// ([`Sh4PlayEngine::set_native_blocks`]). Off by default.
+    pub native: bool,
 }
 
 impl Sh4PlayConfig {
@@ -303,6 +322,7 @@ impl Sh4PlayConfig {
             max_block_instructions: MAX_BLOCK_OPS,
             allow_idle_collapse: true,
             fast_memory: FastMemoryConfig::new(),
+            native: false,
         }
     }
 
@@ -356,6 +376,13 @@ impl Sh4PlayConfig {
     #[must_use]
     pub const fn with_fast_memory(mut self, fast_memory: FastMemoryConfig) -> Self {
         self.fast_memory = fast_memory;
+        self
+    }
+
+    /// Switches execution as host code on or off.
+    #[must_use]
+    pub const fn with_native(mut self, native: bool) -> Self {
+        self.native = native;
         self
     }
 }

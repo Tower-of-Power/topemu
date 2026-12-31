@@ -11,7 +11,7 @@ use std::{io, path::Path};
 use top_content::{
     ContentId, DiscFamily, Family, MediumId, MediumScheme, Profile, ResidentDisc, firmware,
 };
-use top_gfx::draw3d::{ExecutionProfile, MetalProbe, NullMetalProbe, ResolutionScale};
+use top_gfx::draw3d::{ExecutionProfile, MetalProbe, ResolutionScale};
 use top_host_api::{DevicePath, EnhancementClass, OptionCategory, OptionDef, OptionValue};
 use top_runtime::{
     Clock, RuntimeOptions,
@@ -23,11 +23,12 @@ use top_runtime::{
         INTERNAL_RESOLUTIONS, REGION_KEY, REGIONS, RENDERER_KEY, RENDERERS, RenderFallback,
         RendererChoice, ResolvedRenderConfig, cable_label, chosen_broadcast, chosen_cable,
         chosen_internal_resolution, chosen_region, chosen_renderer, console_profile, disc_region,
-        host_gpu_available, region_label, renderer_label, resolve_firmware,
+        region_label, renderer_label, resolve_firmware,
     },
     mdcd::CdToc,
     save_units::{Choice, choice_key},
 };
+use top_session::dc::DrawnBy;
 use top_ui::{game_list::System, settings::DataFolder};
 
 use super::{
@@ -39,6 +40,23 @@ use crate::{
     load_error::Problem,
     load_trace::Trace,
 };
+
+/// The GPU renderer of this host (ADR-0096). Tests see a host without one, so
+/// that they give the same results everywhere.
+#[cfg(all(target_os = "macos", not(test)))]
+mod host {
+    use top_runtime::launch::dc::RendererFactory;
+
+    pub(super) use top_gfx_metal::SystemMetalProbe as Probe;
+    pub(super) const RENDERER: Option<RendererFactory> = Some(top_gfx_metal::open);
+}
+#[cfg(not(all(target_os = "macos", not(test))))]
+mod host {
+    use top_runtime::launch::dc::RendererFactory;
+
+    pub(super) use top_gfx::draw3d::NullMetalProbe as Probe;
+    pub(super) const RENDERER: Option<RendererFactory> = None;
+}
 
 const GENERAL: &str = "general";
 const VIDEO: &str = "video";
@@ -130,14 +148,15 @@ pub(crate) fn options() -> (Vec<OptionCategory>, Vec<OptionDef>) {
         .contains(&ExecutionProfile::Play);
     rows.extend(render_options_for_availability(
         play_available,
-        host_gpu_available(),
+        host::Probe.probe().available,
     ));
     (vec![general, ports], rows)
 }
 
 /// Build the Dreamcast Video tab renderer and internal resolution rows for the
 /// given profile and host GPU availability, matching `ngcd_speed_option` so the
-/// UI never advertises unavailable load-time controls.
+/// UI never advertises unavailable load-time controls. No renderer draws above
+/// 1× yet, so that is the only resolution.
 pub(crate) fn render_options_for_availability(
     play_available: bool,
     gpu_available: bool,
@@ -148,26 +167,12 @@ pub(crate) fn render_options_for_availability(
     } else {
         &RENDERERS[..1]
     };
-    let resolution_values: &[(&str, &str)] = if gpu_ready {
-        &INTERNAL_RESOLUTIONS
-    } else {
-        &INTERNAL_RESOLUTIONS[..1]
-    };
-    let (renderer_desc, resolution_desc) = if gpu_ready {
-        (
-            "Chooses the PowerVR2 3D renderer. Accurate always uses the 1× software reference renderer; GPU applies only in Balanced and falls back to software when unavailable. Restart the game to apply changes.",
-            "Multiplies PowerVR2 internal rendering resolution (1× to 8×). Active only in Balanced with the GPU renderer; Accurate and Fastest enforce native 1×. Suspended while integrity mode is on. Restart the game to apply changes.",
-        )
+    let renderer_desc = if gpu_ready {
+        "Chooses the PowerVR2 3D renderer. GPU applies only in Balanced and draws the same picture as Software. Accurate always uses Software. Restart the game to apply changes."
     } else if play_available {
-        (
-            "Uses the 1× PowerVR2 software reference renderer. GPU rendering is unavailable on this host and unlocks once a compatible GPU 3D backend is available. Restart the game to apply changes.",
-            "Native 1× resolution. Internal resolution scaling (2× to 8×) requires a compatible GPU 3D backend in Balanced. Suspended while integrity mode is on. Restart the game to apply changes.",
-        )
+        "Uses the 1× PowerVR2 software reference renderer. This host has no GPU that the GPU renderer supports. Restart the game to apply changes."
     } else {
-        (
-            "Uses the 1× PowerVR2 software reference renderer. GPU rendering unlocks once the Dreamcast Balanced profile and GPU 3D backend are enabled. Restart the game to apply changes.",
-            "Native 1× resolution. Internal resolution scaling (2× to 8×) unlocks once the Dreamcast Balanced profile and GPU 3D backend are enabled. Suspended while integrity mode is on. Restart the game to apply changes.",
-        )
+        "Uses the 1× PowerVR2 software reference renderer. The GPU renderer needs Balanced. Restart the game to apply changes."
     };
     let renderer = OptionDef {
         key: RENDERER_KEY.into(),
@@ -188,9 +193,10 @@ pub(crate) fn render_options_for_availability(
     let internal_resolution = OptionDef {
         key: INTERNAL_RESOLUTION_KEY.into(),
         label: "Internal resolution".into(),
-        description: resolution_desc.into(),
+        description: "Native 1× resolution. Higher internal resolutions are not available yet."
+            .into(),
         category: Some(VIDEO.into()),
-        values: resolution_values
+        values: INTERNAL_RESOLUTIONS[..1]
             .iter()
             .map(|&(key, label)| OptionValue {
                 key: key.into(),
@@ -326,15 +332,45 @@ pub(crate) fn render_config_with_probe(
 }
 
 /// Resolve and validate the Dreamcast renderer and internal resolution for the
-/// configured launch profile using the default platform-neutral host probe.
+/// configured launch profile on this host.
 pub(crate) fn render_config(config: &Config, key: &str) -> ResolvedRenderConfig {
     let profile = config.launch_profile(System::Dc, key);
-    render_config_with_probe(config, key, profile, &NullMetalProbe)
+    render_config_with_probe(config, key, profile, &host::Probe)
 }
 
 /// Localized explanation for an active Dreamcast renderer/resolution fallback.
 pub(crate) fn fallback_text(locale: &top_i18n::LocaleSnapshot, fallback: RenderFallback) -> String {
     locale.t(fallback.message_id())
+}
+
+/// Put in the board status what draws the frames of a session that asked for
+/// the GPU. Returns what to tell the player when that is not the GPU.
+pub(crate) fn show_renderer(
+    locale: &top_i18n::LocaleSnapshot,
+    board: &mut BoardStatus,
+    drawn_by: &DrawnBy,
+) -> Option<String> {
+    let status = |renderer| format!("{} {}", renderer_label(renderer), ResolutionScale::NATIVE);
+    let (line, notice) = match drawn_by {
+        DrawnBy::Device(name) => (
+            top_i18n::t!(locale => "dc-renderer-device", device = name.as_str()),
+            None,
+        ),
+        DrawnBy::Software(reason) => {
+            let (gpu, software) = (
+                status(RendererChoice::Gpu),
+                status(RendererChoice::Software),
+            );
+            for text in [&mut board.short, &mut board.full] {
+                *text = text.replacen(&gpu, &software, 1);
+            }
+            let line = top_i18n::t!(locale => "dc-renderer-stopped", reason = reason.as_str());
+            (line.clone(), Some(line))
+        }
+    };
+    board.full.push('\n');
+    board.full.push_str(&line);
+    notice
 }
 
 struct ConsoleChoice<'a> {
@@ -405,6 +441,7 @@ impl Media {
             date: CivilTime::Y2000,
             render: self.render,
             execution: self.execution,
+            renderer: host::RENDERER,
         }
         .spawn_saved(clock, options, folder.to_owned().into(), choice, self.ports)
         .map(GameRuntime::new)
@@ -568,6 +605,7 @@ pub(crate) mod tests {
     use std::{fs, sync::Arc};
 
     use top_content::{ImportOptions, StreamOptions, stream_disc};
+    use top_gfx::draw3d::NullMetalProbe;
     use top_runtime::launch::dc::Cable;
 
     use super::*;
@@ -663,6 +701,7 @@ pub(crate) mod tests {
             date: CivilTime::Y2000,
             render: media.render,
             execution: ExecutionProfile::Exact,
+            renderer: None,
         };
         let mut old = GameRuntime::new(
             original
@@ -862,7 +901,7 @@ pub(crate) mod tests {
             ["1x"]
         );
 
-        // Unlocked Play + GPU exposes the full renderer choice and 1x..=8x scale ladder.
+        // Play + GPU exposes both renderers. No renderer draws above 1x yet.
         let [unlocked_renderer, unlocked_res] = render_options_for_availability(true, true);
         assert_eq!(
             unlocked_renderer
@@ -878,7 +917,7 @@ pub(crate) mod tests {
                 .iter()
                 .map(|v| v.key.as_str())
                 .collect::<Vec<_>>(),
-            ["1x", "2x", "3x", "4x", "5x", "6x", "7x", "8x"]
+            ["1x"]
         );
 
         let config = Config::default();
@@ -1066,6 +1105,33 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn the_board_status_names_what_draws() {
+        let folders = Folders::legacy("root".into());
+        let mut board = synthetic(&folders, &Config::default()).board;
+        // The test host has no GPU, so say what a host with one says.
+        board.short = board.short.replace("Software 1x", "GPU 1x");
+        board.full = board.full.replace("Software 1x", "GPU 1x");
+        for tag in ["en-US", "de", "es", "ja", "pt-BR"] {
+            let locale = top_i18n::LocaleSnapshot::for_tag(tag);
+            for id in ["dc-renderer-device", "dc-renderer-stopped"] {
+                assert!(locale.has_message(id), "{tag} missing {id}");
+            }
+        }
+        let locale = top_i18n::LocaleSnapshot::source();
+        let device = DrawnBy::Device("Test GPU".into());
+        assert_eq!(show_renderer(&locale, &mut board, &device), None);
+        assert!(board.short.ends_with("GPU 1x"), "{}", board.short);
+        assert!(board.full.contains("Test GPU"), "{}", board.full);
+
+        let lost = DrawnBy::Software("device removed".into());
+        let notice = show_renderer(&locale, &mut board, &lost).unwrap();
+        assert!(notice.contains("device removed"), "{notice}");
+        assert!(board.short.ends_with("Software 1x"), "{}", board.short);
+        assert!(!board.full.contains("GPU 1x"), "{}", board.full);
+        assert!(board.full.ends_with(&notice), "{}", board.full);
+    }
+
+    #[test]
     fn fallback_messages_exist_in_all_shipped_locales() {
         use top_gfx::draw3d::MetalFallbackReason;
 
@@ -1073,6 +1139,7 @@ pub(crate) mod tests {
             RenderFallback::ExactProfileForcesSoftwareNative,
             RenderFallback::PlayProfileRequired,
             RenderFallback::SoftwareRendererNativeOnly,
+            RenderFallback::GpuScaleLimited,
             RenderFallback::GpuBackendFallback(MetalFallbackReason::NoMetalDevice),
             RenderFallback::GpuBackendFallback(MetalFallbackReason::MissingFloat32DepthStencil),
             RenderFallback::GpuBackendFallback(MetalFallbackReason::InvalidTarget),

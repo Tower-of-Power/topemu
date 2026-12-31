@@ -550,6 +550,27 @@ pub fn from_manifest(
     Ok(session)
 }
 
+/// The music of a movie's cartridge, from its file at `path` or next to it.
+/// The board that plays it is the recorded one, because the file alone does not
+/// always name it. `None` for a movie without music.
+pub(super) fn manifest_music(
+    row: &SeatManifest,
+    image: &[u8],
+    path: Option<&Path>,
+) -> Result<Option<Music>, String> {
+    let [console] = &row.consoles[..] else {
+        return Ok(None);
+    };
+    let Ok(boot) = parse_manifest_boot(console) else {
+        return Ok(None);
+    };
+    if !console.media.iter().any(|medium| medium.role == BUPCHIP) {
+        return Ok(None);
+    }
+    let choice = BoardChoice::Explicit(boot.board);
+    cartridge_music(image, choice, Some(boot.board.expansion), path)
+}
+
 struct ManifestBoot {
     region: Region,
     difficulty_a: [bool; 2],
@@ -1828,6 +1849,52 @@ mod tests {
                 FORCED_STANDARD
             ]
         );
+    }
+
+    #[test]
+    fn the_recorded_board_finds_the_music_of_a_raw_image() {
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("raw.bin");
+        for (name, letters) in [("a.smp", b"CSMP"), ("a.ins", b"CINS"), ("a.sng", b"CMUS")] {
+            let pack = [&letters[..], &[0; 4]].concat();
+            std::fs::write(folder.path().join(name), pack).unwrap();
+        }
+        let cdf = "ProSystem\nSUBLET\nT\nraw.bin\nCORETONE\na.smp\na.ins\na.sng";
+        std::fs::write(folder.path().join("raw.cdf"), cdf).unwrap();
+
+        let image = vec![0; 512 * 1024];
+        let board = cdf_board(&image, &path).unwrap();
+        let choice = BoardChoice::Explicit(board);
+        let music = cartridge_music(&image, choice, None, Some(&path)).unwrap();
+        let music = music.unwrap().identity();
+        let mut data = A7800ManifestData {
+            source: A7800ManifestSource::Cartridge,
+            config: top_core::a7800::Config {
+                cartridge: board,
+                ..Default::default()
+            },
+            payload: &image,
+            bios: b"bios",
+            hsc_rom: None,
+            battery: None,
+            hsc: None,
+            eeprom: None,
+            bupchip: Some(music),
+        };
+        let mut session =
+            A7800Session::dma_fixture(top_core::a7800::Config::default(), NonZeroU64::MIN).unwrap();
+        let mut row = movie::seat_manifest(&mut session, "a7800", &[]).unwrap();
+        row.consoles = vec![console(&data)];
+
+        // The image does not say which board it has.
+        let unnamed = cartridge_music(&image, BoardChoice::Auto, None, Some(&path));
+        assert!(unnamed.unwrap().is_none());
+        let found = manifest_music(&row, &image, Some(&path)).unwrap();
+        assert_eq!(found.unwrap().identity(), music);
+
+        data.bupchip = None;
+        row.consoles = vec![console(&data)];
+        assert!(manifest_music(&row, &image, Some(&path)).unwrap().is_none());
     }
 
     #[test]

@@ -14,6 +14,7 @@ use top_core::{
 use top_dc::traffic::Traffic;
 use top_disc::{LidAction, LidError};
 use top_maple::{ControllerCondition, VmuButtons};
+use top_pvr2::renderer::FrameRenderer;
 use top_state::file::{self, Directory, LoadReport, MediaPolicy};
 use top_state::{Scratch, Slot, StateError, Synced};
 use top_time::{DcTimebase, DomainId, Time};
@@ -115,8 +116,8 @@ impl Dc {
     }
 }
 
-/// The kernel as the caller of a run.
-struct Pass<'a, 'x, X: Exec>(&'a mut Execution<'x, X>);
+/// The kernel as the caller of a run, with the renderer that a Play run brings.
+struct Pass<'a, 'x, X: Exec>(&'a mut Execution<'x, X>, Option<&'a dyn FrameRenderer>);
 
 impl<X: Exec> Caller for Pass<'_, '_, X> {
     fn step(&mut self, tick: u64) {
@@ -127,6 +128,10 @@ impl<X: Exec> Caller for Pass<'_, '_, X> {
 
     fn workers(&self) -> &dyn Workers {
         self.0.policy().workers()
+    }
+
+    fn renderer(&self) -> Option<&dyn FrameRenderer> {
+        self.1
     }
 }
 
@@ -187,7 +192,7 @@ fn execute<X: Exec, F: FrameSink>(
 ) -> Result<Time, (Time, RunFault)> {
     let target = Time::dc(exec.target());
     machine
-        .run_with_stop(target, frame, &mut Pass(exec), stop)
+        .run_with_stop(target, frame, &mut Pass(exec, None), stop)
         .map_err(|halt| run_fault(machine, halt))
 }
 
@@ -374,6 +379,9 @@ pub trait DcExt {
     /// [`crate::play`]). Every cut, output and state is the same. An
     /// observed, stepped or counted run and one that keeps a traffic journal
     /// use the reference loop.
+    ///
+    /// `renderer` gets each frame of the picture before the render jobs do
+    /// (crate note 20). The reference loop draws in software.
     fn run_dc_blocks<X: Exec>(
         &mut self,
         exec: &mut X,
@@ -381,6 +389,7 @@ pub trait DcExt {
         recovery: &mut Slot<Machine>,
         sinks: RunSinks<'_, impl FrameSink, impl AuxSink>,
         blocks: &mut DcBlockRunner,
+        renderer: Option<&dyn FrameRenderer>,
     ) -> RunOutcome<<X::Obs as Observer>::Reason>
     where
         X::Obs: Rewind;
@@ -673,6 +682,7 @@ impl DcExt for System<Dc> {
         recovery: &mut Slot<Machine>,
         mut sinks: RunSinks<'_, impl FrameSink, impl AuxSink>,
         blocks: &mut DcBlockRunner,
+        renderer: Option<&dyn FrameRenderer>,
     ) -> RunOutcome<<X::Obs as Observer>::Reason>
     where
         X::Obs: Rewind,
@@ -696,7 +706,7 @@ impl DcExt for System<Dc> {
                         machine,
                         target,
                         frame,
-                        &mut Pass(exec),
+                        &mut Pass(exec, renderer),
                         &mut |_, _, _, _, _| None,
                         None,
                     )

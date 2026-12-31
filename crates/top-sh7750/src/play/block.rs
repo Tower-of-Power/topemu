@@ -11,6 +11,7 @@ use top_block::{FallbackReason, PageSpan};
 use crate::chip::External;
 use crate::decode::{self, Op, flag};
 use crate::play::fast_mem::{FastMemoryBus, SlowOnlyBus};
+use crate::play::native::NativeSlot;
 use crate::play::{CodeMemoryPolicy, MAX_BLOCK_OPS, PAGE_SHIFT, PAGE_SIZE, mode_bits};
 use crate::regs::Registers;
 use crate::timing;
@@ -151,6 +152,16 @@ impl CompiledBlock {
     pub fn ops(&self) -> &[DecodedOp] {
         &self.ops[..usize::from(self.len)]
     }
+}
+
+/// One entry of the block cache: the decoded block, and what a backend made of
+/// it.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct CachedBlock {
+    /// The decoded block. The interpreter runs from it, and it is what host
+    /// code is made from.
+    pub block: CompiledBlock,
+    pub(super) native: NativeSlot,
 }
 
 /// Compiles a pre-decoded SH-4 basic block starting at `(start_pc, phys_start)`
