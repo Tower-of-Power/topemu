@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: MPL-2.0
 use alloc::{vec, vec::Vec};
 use top_core::intv::{Contacts, LEFT, Model, RIGHT, VideoStandard};
-use top_host_api::{ControlError, DeviceInput, DevicePath, keys::KeySet};
+use top_host_api::{
+    ControlError, DeviceInput, DevicePath, IntegrityClaim, entry_list, keys::KeySet,
+};
 
 use super::*;
 
@@ -562,6 +564,56 @@ fn the_button_resets_the_processor_and_the_switch_everything() {
     assert!(session.retained_picture().is_none() && session.digests().is_none());
     run(&mut session);
     assert_eq!(seen(&session), [0, 0]);
+}
+
+#[test]
+fn open_firmware_is_disclosed_and_refused_under_every_claim() {
+    let claims = [
+        IntegrityClaim::Hardcore,
+        IntegrityClaim::Ranked,
+        IntegrityClaim::Verify,
+    ];
+    let admitted = |session: &mut IntvSession| {
+        claims.map(|claim| crate::execution::check_session(session, claim).is_ok())
+    };
+    let mut other = session();
+    assert_eq!(other.value(INTV_FIRMWARE_KEY), Some("auto"));
+    assert_eq!(other.integrity(), IntegrityReport::default());
+    assert_eq!(admitted(&mut other), [true; 3]);
+
+    let grom = vec![0x5a; 2048].into_boxed_slice();
+    for grom in [None, Some(grom)] {
+        let boot = IntvBoot {
+            profile: BoardProfile::default(),
+            firmware: Firmware::open(Model::MasterComponent, grom),
+            units: Units::default(),
+        };
+        let mut open = IntvSession::boot(boot, NonZeroU64::MIN).unwrap();
+        // The switch of the console does not clear it.
+        for _ in 0..2 {
+            assert_eq!(open.value(INTV_FIRMWARE_KEY), Some(INTV_FIRMWARE_OPEN));
+            let report = open.integrity();
+            let options: Vec<_> = report
+                .options
+                .iter()
+                .map(|(key, value)| (key.as_str(), value.as_str()))
+                .collect();
+            assert_eq!(options, [(INTV_FIRMWARE_KEY, INTV_FIRMWARE_OPEN)]);
+            assert_eq!(report.enhancements, [EnhancementClass::MachineAltering]);
+            let entries = entry_list(open.schema(), &report);
+            let altering: Vec<_> = entries
+                .iter()
+                .filter(|entry| entry.class == EnhancementClass::MachineAltering)
+                .map(|entry| entry.id.as_str())
+                .collect();
+            assert_eq!(altering, [INTV_FIRMWARE_KEY]);
+            assert_eq!(admitted(&mut open), [false; 3]);
+            open.reset(ResetKind::PowerOn).unwrap();
+        }
+        // The two do not share states.
+        let saved = open.save_bytes(StateContext::File).unwrap();
+        assert!(other.load_bytes(StateContext::File, &saved).is_err());
+    }
 }
 
 #[test]

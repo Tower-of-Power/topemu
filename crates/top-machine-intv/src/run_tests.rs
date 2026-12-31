@@ -117,7 +117,7 @@ pub(crate) fn hash(system: &mut System<Intellivision>) -> StateHash {
     system.state_hash(&mut scratch, &mut cache).unwrap()
 }
 
-fn save_file(system: &System<Intellivision>) -> (Vec<u8>, usize) {
+pub(crate) fn save_file(system: &System<Intellivision>) -> (Vec<u8>, usize) {
     let mut scratch = system.state_scratch();
     let (bytes, entries) = system.intv_file_requirements(&mut scratch).unwrap();
     let mut file = vec![0; bytes];
@@ -126,7 +126,7 @@ fn save_file(system: &System<Intellivision>) -> (Vec<u8>, usize) {
     (file, entries)
 }
 
-fn load_file(
+pub(crate) fn load_file(
     system: &mut System<Intellivision>,
     (file, entries): &(Vec<u8>, usize),
 ) -> Result<LoadReport, file::Error> {

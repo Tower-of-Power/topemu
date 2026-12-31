@@ -3382,6 +3382,7 @@ fn is_advanced_option(key: &str) -> bool {
             | "ngp.model"
             | "ngp.hle_bios"
             | "lynx.hle_boot"
+            | "intv_firmware"
             | "a2600_power_on"
             | "a2600_fast_load"
             | "a2600_elf_fast"

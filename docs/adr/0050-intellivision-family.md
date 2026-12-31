@@ -1,10 +1,47 @@
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # ADR-0050 — Intellivision family
 
-- Status: Accepted, 2026-12-24. See the [scope note](#scope-note-2026-12-27).
+- Status: Accepted, 2026-12-24. See the scope notes of [2026-12-30](#scope-note-2026-12-30) and [2026-12-27](#scope-note-2026-12-27).
 - Date: 2026-12-24
 - Deciders: the architecture guardian, under the owner's delegation
 - Inputs: [plan](../research/intv/plan.md) (decisions D1 to D14), [hardware research](../research/intv/hardware.md), the specifications in `crates/top-cp1610/src/lib.rs`, `crates/top-stic/src/lib.rs` and `crates/top-intv/src/lib.rs`, [ADR-0002](0002-timebase-and-scheduling.md), [ADR-0041](0041-pluggable-connections-mega-drive.md), [ADR-0045](0045-colecovision-family.md), [ADR-0048](0048-odyssey2-family.md), epic #2861
+
+## Scope note, 2026-12-30
+
+Ticket I4 adds this project's own boot stub and graphics ROM, in
+[`top-intv::open_firmware`](../../crates/top-intv/src/open_firmware.rs). They
+start homebrew that does not call the Executive. §6 is amended as follows:
+
+- The stock Executive and graphics ROM are still the firmware of every launch
+  that finds both, unless the player selects the open ones (below). If one is
+  missing, the open images stand in, but only for a cartridge that has boot ROM
+  or code after its title and no direct jump or call into the stock ROMs:
+  `$1000-$1FFF` other than the reset at `$1000` and the interrupt return at
+  `$1014`, `$3000-$37FF`, and on an Intellivision II `$0400-$04FF`. The
+  check reads the cartridge and knows no titles. Any other cartridge is refused
+  with the names of the missing images, as before.
+- A stock graphics ROM stays in use next to the open boot stub. A stock
+  Executive is not used without its graphics ROM, because that ROM also holds
+  Executive code.
+- With `intv_firmware` at `auto`, a file that the player chose for a slot and
+  that is not its image is still an error, and the open images do not stand in
+  if the BIOS folder is there but cannot be read.
+- The option `intv_firmware` with the value `open` selects the open images for
+  any cartridge, also when the stock ones are present. The console's slots are
+  then not read, so a wrong file in one is not an error.
+- With either value the Intellivoice needs its speech ROM, and the ECS the stock
+  set.
+
+[ADR-0005](0005-presentation-enhancement-integrity.md) §8.2 applies. A session
+with an open image reports `intv_firmware` = `open` as machine-altering, so
+Hardcore, Ranked and Verify refuse it. The board status, the diagnostic log and
+the headless output say so. The images are in the ordinary sockets, and the launch
+identity already holds the hash of each socket (§3), so no chunk, schema or
+existing identity changes. A state loads only on the images it was saved on.
+
+This is not the high-level Executive that §7 leaves out. The stub is a CP1610
+program that the processor fetches like any other, and it has none of the
+routines that games of the original era call.
 
 ## Scope note, 2026-12-27
 

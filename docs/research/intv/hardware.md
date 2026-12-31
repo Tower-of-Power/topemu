@@ -462,8 +462,10 @@ process scheduler, MOB motion and collision dispatch, sound and timer
 services, and hand-controller decoding, which games call at fixed addresses
 \[8]. Modern homebrew written to bypass the Executive needs only the first
 three. A free GROM needs 256 card pictures: a typeface and the documented
-set of shapes, drawn from scratch. The plan treats a "boot stub" for
-Executive-independent homebrew as a later, optional ticket.
+set of shapes, drawn from scratch. The project's own boot stub and
+card pictures for Executive-independent homebrew (ticket I4) are in
+`crates/top-intv/src/open_firmware.rs`; the replacement named above was not
+read for them.
 
 ## 9. Models, regions, library
 

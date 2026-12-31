@@ -47,6 +47,15 @@ option-intv-voice = Intellivoice
 intv-voice-connected = Intellivoice angeschlossen.
 # Context: Board status when the cartridge supports speech but the module is unplugged.
 intv-voice-disconnected = Dieses Modul unterstützt Sprachausgabe. Aktivieren Sie dazu Intellivoice in den Konsoleneinstellungen.
+# Context: Intellivision setting: which boot firmware starts the console, the original ROMs or the free replacement that comes with TopEmu. Hardcore, Ranked and Verify are mode names. Room: ~28 characters.
+option-intv-firmware = Start-Firmware
+    .help = Homebrew, die die Original-ROMs nicht benutzt, kann mit der offenen Start-Firmware von TopEmu starten. Normalerweise springt sie nur ein, wenn diese ROMs fehlen. Spiele aus der damaligen Zeit brauchen sie. Mit der offenen Firmware sind Hardcore, Ranked und Verify nicht verfügbar. Die Änderung gilt ab dem nächsten Start des Spiels.
+# Context: Intellivision boot firmware choice, the default: the original ROMs, and the open firmware only if they are missing and the game can run without them. Room: ~28 characters.
+option-intv-firmware-auto = Original, falls vorhanden
+# Context: Intellivision boot firmware choice: use the open firmware even if the original ROMs are there. Room: ~28 characters.
+option-intv-firmware-open = Immer offen
+# Context: Board status when the console runs on the open boot firmware that comes with TopEmu. Room: a line or two.
+intv-open-firmware = Läuft mit der offenen Start-Firmware von TopEmu statt mit den Original-ROMs. Hardcore, Ranked und Verify sind nicht verfügbar.
 # Context: Controls page: horizontal axis of the Intellivision hand controller's 16-direction disc. Room: ~28 characters.
 control-intv-hand-disc-x = Scheibe, links und rechts
 # Context: Controls page: vertical axis of the Intellivision hand controller's 16-direction disc. Room: ~28 characters.
