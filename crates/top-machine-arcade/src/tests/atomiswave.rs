@@ -1158,7 +1158,7 @@ fn atomiswave_savestate_file_and_rewind_bit_identical_continuation() {
 #[test]
 fn atomiswave_refuses_protected_commercial_sets_and_invalid_configs() {
     static COMMERCIAL_SET: RomSetDef = RomSetDef {
-        regions: &[sets::ic23_region()],
+        regions: &[sets::ic23_region(), sets::cart_program_region(0x1000, 0xFF)],
         ..RomSetDef::empty("dolphin")
     };
     static COMMERCIAL_GAME: GameDef = GameDef {
@@ -1166,11 +1166,33 @@ fn atomiswave_refuses_protected_commercial_sets_and_invalid_configs() {
         driver: &atomiswave::DRIVER,
         set: &COMMERCIAL_SET,
     };
-    let regions = assemble_aw_regions(&[0x09, 0x00], None, None);
+    let nop: &[u8] = &[0x09, 0x00];
+    let regions = assemble_aw_regions(nop, None, None);
+    let with_program = assemble_aw_regions(nop, Some(nop), None);
+    let with_data = assemble_aw_regions(nop, None, Some(nop));
 
-    assert_eq!(
-        Arcade::from_game(&COMMERCIAL_GAME, &regions, &[0], None, NonZeroU64::MIN).err(),
-        Some(StateError::IncompatibleOption(PROTECTED_CART_OPTION))
+    // A cartridge set is refused with its images and without them, and an
+    // image under the set of the empty slot is refused too.
+    for (game, loaded) in [
+        (&COMMERCIAL_GAME, &with_program),
+        (&COMMERCIAL_GAME, &regions),
+        (&atomiswave::NO_CARTRIDGE, &with_program),
+        (&atomiswave::NO_CARTRIDGE, &with_data),
+    ] {
+        assert_eq!(
+            Arcade::from_game(game, loaded, &[0], None, NonZeroU64::MIN).err(),
+            Some(StateError::IncompatibleOption(PROTECTED_CART_OPTION))
+        );
+    }
+    assert!(
+        Arcade::from_game(
+            &atomiswave::NO_CARTRIDGE,
+            &regions,
+            &[0],
+            None,
+            NonZeroU64::MIN
+        )
+        .is_ok()
     );
     assert_eq!(
         Arcade::power_on(BoardId::Atomiswave, &regions, 4, None, NonZeroU64::MIN).err(),

@@ -1023,12 +1023,15 @@ pub struct Cabinet {
 }
 
 /// Returns `true` for project-authored diagnostic sets and for an empty slot.
+/// The slot is empty when the set declares no cartridge socket and none was
+/// loaded: a cartridge set that lost its images is not an empty slot.
 /// Protected cartridges remain refused until M2 verification.
 fn runs_without_protection(game: &GameDef, regions: &LoadedRegions) -> bool {
+    let empty_slot = [sets::CART_PROGRAM, sets::CART_DATA].iter().all(|&socket| {
+        regions.get(socket).is_none() && game.set.regions.iter().all(|r| r.id != socket)
+    });
     game.driver.board_id == BoardId::Atomiswave
-        && (game.set.set_name.starts_with("aw_diag")
-            || (regions.get(sets::CART_PROGRAM).is_none()
-                && regions.get(sets::CART_DATA).is_none()))
+        && (game.set.set_name.starts_with("aw_diag") || empty_slot)
 }
 
 fn build_boot_memory(
