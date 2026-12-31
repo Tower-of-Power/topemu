@@ -443,8 +443,10 @@ interpreter without a back-end pays neither.
   not fold the RAM mirrors of the board. Its bus helpers did not pass on the
   part of an instruction that an access belongs to, so a device access was timed
   as the first part. Each load and store was a full interpreter step without
-  direct RAM, and idle loops were not skipped. It is removed once the Dreamcast
-  runs on §7. Its code generator is kept.
+  direct RAM, and idle loops were not skipped. It was removed once the Dreamcast
+  ran on §7, with the part of its code generator that translated whole blocks
+  with their budget, loads and stores. The translation of single instructions is
+  kept, and its lockstep suites now run on §7.
 
 ## Acceptance tests
 

@@ -9,6 +9,7 @@ use std::{
 
 use serde_json::{Value, json};
 use top_core::dc::{
+    Sh4PlayConfig, Sh4PlayEngine,
     machine::Caller,
     play::census::{Census, Mode},
 };
@@ -16,7 +17,7 @@ use top_gfx::pvr2::{
     GpuTextureAtlas, Pvr2RenderOptions, RendererBudgetReport, TileScalingReport,
     corpus::CensusScene,
 };
-use top_jit::Sh4JitEngine;
+use top_jit::{Sh4NativeBlocks, Sh4NativeConfig};
 
 pub(super) struct Options {
     pub warmup: u32,
@@ -73,9 +74,18 @@ impl Budget {
     }
 }
 
+/// The block engine with host code. Only [`Mode::Native`] uses it.
+fn native_engine() -> Result<Sh4PlayEngine, String> {
+    let backend = Sh4NativeBlocks::new(Sh4NativeConfig::new())
+        .map_err(|e| format!("native SH-4 backend unavailable: {e:?}"))?;
+    let mut engine = Sh4PlayEngine::new(Sh4PlayConfig::new().with_native(true));
+    engine.set_native_blocks(Some(Box::new(backend)));
+    Ok(engine)
+}
+
 fn run_board(
     machine: &mut Census,
-    jit: &mut Sh4JitEngine,
+    engine: &mut Sh4PlayEngine,
     field: u32,
     mut timed: Option<&mut Budget>,
 ) -> Result<FieldState, String> {
@@ -89,7 +99,7 @@ fn run_board(
                 memory,
                 &mut audio,
                 |driver, chip, bus, policy, limit| {
-                    let mut executor = jit.bind_with_policy(chip, bus, policy);
+                    let mut executor = engine.bind_with_policy(chip, bus, policy);
                     Some(
                         driver
                             .step(&mut executor, limit)
@@ -119,10 +129,11 @@ fn measure(
     reference: &mut Reference,
 ) -> Result<(Budget, Value), String> {
     let mut machine = Census::new(mode);
-    let mut jit = Sh4JitEngine::with_defaults();
-    if mode == Mode::Native && !jit.is_native_active() {
-        return Err("native SH-4 backend unavailable".into());
-    }
+    let mut engine = if mode == Mode::Native {
+        native_engine()?
+    } else {
+        Sh4PlayEngine::with_defaults()
+    };
     let mut atlas = GpuTextureAtlas::new();
     let options = Pvr2RenderOptions::play_factor(scale).map_err(|e| e.to_string())?;
     // Enhanced output has its own serial oracle. Only 1x claims Exact parity.
@@ -150,7 +161,12 @@ fn measure(
         .ok_or("too many fields")?;
     for field in 1..=count {
         let timed = field > opts.warmup;
-        let (cuts, pcm) = run_board(&mut machine, &mut jit, field, timed.then_some(&mut budget))?;
+        let (cuts, pcm) = run_board(
+            &mut machine,
+            &mut engine,
+            field,
+            timed.then_some(&mut budget),
+        )?;
         let start = Instant::now();
         if mode == Mode::Exact {
             let pixels = scene.exact();
@@ -188,9 +204,9 @@ fn measure(
         }
     }
     let fast = machine.fast_memory();
-    let native = jit.stats().native_blocks_executed;
+    let native = engine.native_stats().instructions;
     if mode == Mode::Native && (native == 0 || machine.idle_clocks() == 0) {
-        return Err("missing native blocks or ARM idle collapse".into());
+        return Err("no SH-4 host code ran, or the ARM did not collapse its idle loop".into());
     }
     if mode != Mode::Exact
         && (fast.fast_reads == 0
@@ -204,7 +220,7 @@ fn measure(
     let cache = atlas.stats();
     let row = json!({
         "mode": format!("{mode:?}"), "workers": workers, "scale": scale, "ms_per_field": budget.report(opts.fields),
-        "native_blocks": native, "idle_clocks": machine.idle_clocks(), "ram_bursts": fast.sq_fast_ram_bursts,
+        "native_instructions": native, "idle_clocks": machine.idle_clocks(), "ram_bursts": fast.sq_fast_ram_bursts,
         "ta_bursts": fast.sq_slow_bursts, "bitmap_skips": fast.bitmap_skipped_invalidations,
         "atlas_hits": cache.texture_hits, "atlas_misses": cache.texture_decodes,
         "rgba_bytes": cache.rgba_bytes, "cache_bytes": cache.cache_bytes, "mip_chains": cache.mip_chains,
@@ -254,15 +270,14 @@ pub(super) fn run(opts: &Options) -> Result<(), String> {
 
 #[test]
 fn native_board_matches_exact_with_translated_fetch_and_arm_idle() {
-    let mut jit = Sh4JitEngine::with_defaults();
-    if !jit.is_native_active() {
+    let Ok(mut engine) = native_engine() else {
         return;
-    }
-    let exact = run_board(&mut Census::new(Mode::Exact), &mut jit, 1, None).unwrap();
+    };
+    let exact = run_board(&mut Census::new(Mode::Exact), &mut engine, 1, None).unwrap();
     let mut native = Census::new(Mode::Native);
-    let play = run_board(&mut native, &mut jit, 1, None).unwrap();
+    let play = run_board(&mut native, &mut engine, 1, None).unwrap();
     assert_eq!(play.0, exact.0);
     assert_eq!(play.1, exact.1);
-    assert!(jit.stats().native_blocks_executed > 0);
+    assert!(engine.native_stats().instructions > 0);
     assert!(native.idle_clocks() > 0);
 }

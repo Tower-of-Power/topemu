@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
-//! `PERF-05`, `PERF-06` (x86-64), and `PERF-07` (ARM64 W^X) SH-4 native
-//! recompiler cross-target emission, IR-interpreter oracle parity, and
-//! Exact-vs-JIT `top_block::LockstepHarness` acceptance suite (ADR-0095 §§2–5).
+//! `PERF-05`, `PERF-06` (x86-64), and `PERF-07` (ARM64 W^X): the block engine
+//! of `top-sh7750` with host code from [`Sh4NativeBlocks`] against the Exact
+//! `Sh7750`, in `top_block::LockstepHarness` (ADR-0095 §§2–5, 7).
 
 #![deny(unsafe_code)]
 #![allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
@@ -14,19 +14,14 @@ use top_block::{
     EvictionPolicy, ExceptionEvent, FallbackReason, LockstepError, LockstepHarness, LockstepStep,
     LockstepSubject, StateDiff, StepTrace,
 };
-use top_jit::backend::NativeCompiler;
-use top_jit::ir_interp::{NoopHelperHost, interpret_block};
-use top_jit::regalloc::X64Abi;
-use top_jit::sh4::{
-    Sh4JitConfig, Sh4JitEngine, Sh4JitGuestState, Sh4LowerResult, effective_sh4_asid,
-    lower_sh4_words, pack_sh4_mode,
-};
+use top_jit::sh4::{Sh4NativeBlocks, Sh4NativeConfig};
 use top_sh7750::chip::{BURST, External, Sh7750};
 use top_sh7750::cpu::Event;
-use top_sh7750::peripherals::ccn::{CCR, CCR_ICI, MMUCR, MMUCR_AT, MMUCR_SQMD, MMUCR_SV, PTEH};
+use top_sh7750::peripherals::ccn::{CCR, CCR_ICI};
 use top_sh7750::peripherals::dmac::{CHCR0, DAR0, DMAOR, DMATCR0, SAR0};
 use top_sh7750::play::{
-    CodeMemoryPolicy, MAX_SINGLE_STEP_CYCLES, mode_bits, predict_exact_step_cost,
+    CodeMemoryPolicy, MAX_SINGLE_STEP_CYCLES, NativeStatus, Sh4PlayConfig, Sh4PlayEngine,
+    effective_asid, pack_mode, predict_exact_step_cost,
 };
 use top_sh7750::regs::{fpscr, sr};
 use top_time::{DcTimebase, Time};
@@ -55,44 +50,11 @@ const fn nop() -> u16 {
 const fn rts() -> u16 {
     0x000B
 }
-const fn sett() -> u16 {
-    0x0018
-}
-const fn clrt() -> u16 {
-    0x0008
-}
-const fn movt(rn: u16) -> u16 {
-    0x0029 | ((rn & 0xF) << 8)
-}
-const fn mov_imm(rn: u16, imm8: i8) -> u16 {
-    0xE000 | ((rn & 0xF) << 8) | ((imm8 as u8) as u16)
-}
-const fn mov_reg(rm: u16, rn: u16) -> u16 {
-    0x6003 | ((rn & 0xF) << 8) | ((rm & 0xF) << 4)
-}
-const fn mova(disp8: u8) -> u16 {
-    0xC700 | (disp8 as u16)
-}
 const fn swap_b(rm: u16, rn: u16) -> u16 {
     0x6008 | ((rn & 0xF) << 8) | ((rm & 0xF) << 4)
 }
-const fn swap_w(rm: u16, rn: u16) -> u16 {
-    0x6009 | ((rn & 0xF) << 8) | ((rm & 0xF) << 4)
-}
 const fn xtrct(rm: u16, rn: u16) -> u16 {
     0x200D | ((rn & 0xF) << 8) | ((rm & 0xF) << 4)
-}
-const fn exts_b(rm: u16, rn: u16) -> u16 {
-    0x600E | ((rn & 0xF) << 8) | ((rm & 0xF) << 4)
-}
-const fn exts_w(rm: u16, rn: u16) -> u16 {
-    0x600F | ((rn & 0xF) << 8) | ((rm & 0xF) << 4)
-}
-const fn extu_b(rm: u16, rn: u16) -> u16 {
-    0x600C | ((rn & 0xF) << 8) | ((rm & 0xF) << 4)
-}
-const fn extu_w(rm: u16, rn: u16) -> u16 {
-    0x600D | ((rn & 0xF) << 8) | ((rm & 0xF) << 4)
 }
 const fn add_imm(rn: u16, imm8: i8) -> u16 {
     0x7000 | ((rn & 0xF) << 8) | ((imm8 as u8) as u16)
@@ -100,74 +62,11 @@ const fn add_imm(rn: u16, imm8: i8) -> u16 {
 const fn add_reg(rm: u16, rn: u16) -> u16 {
     0x300C | ((rn & 0xF) << 8) | ((rm & 0xF) << 4)
 }
-const fn addc(rm: u16, rn: u16) -> u16 {
-    0x300E | ((rn & 0xF) << 8) | ((rm & 0xF) << 4)
-}
-const fn addv(rm: u16, rn: u16) -> u16 {
-    0x300F | ((rn & 0xF) << 8) | ((rm & 0xF) << 4)
-}
-const fn sub_reg(rm: u16, rn: u16) -> u16 {
-    0x3008 | ((rn & 0xF) << 8) | ((rm & 0xF) << 4)
-}
-const fn subc(rm: u16, rn: u16) -> u16 {
-    0x300A | ((rn & 0xF) << 8) | ((rm & 0xF) << 4)
-}
-const fn subv(rm: u16, rn: u16) -> u16 {
-    0x300B | ((rn & 0xF) << 8) | ((rm & 0xF) << 4)
-}
-const fn neg(rm: u16, rn: u16) -> u16 {
-    0x600B | ((rn & 0xF) << 8) | ((rm & 0xF) << 4)
-}
-const fn negc(rm: u16, rn: u16) -> u16 {
-    0x600A | ((rn & 0xF) << 8) | ((rm & 0xF) << 4)
-}
-const fn cmp_eq(rm: u16, rn: u16) -> u16 {
-    0x3000 | ((rn & 0xF) << 8) | ((rm & 0xF) << 4)
-}
-const fn cmp_hs(rm: u16, rn: u16) -> u16 {
-    0x3002 | ((rn & 0xF) << 8) | ((rm & 0xF) << 4)
-}
-const fn cmp_ge(rm: u16, rn: u16) -> u16 {
-    0x3003 | ((rn & 0xF) << 8) | ((rm & 0xF) << 4)
-}
-const fn cmp_hi(rm: u16, rn: u16) -> u16 {
-    0x3006 | ((rn & 0xF) << 8) | ((rm & 0xF) << 4)
-}
-const fn cmp_gt(rm: u16, rn: u16) -> u16 {
-    0x3007 | ((rn & 0xF) << 8) | ((rm & 0xF) << 4)
-}
-const fn cmp_pz(rn: u16) -> u16 {
-    0x4011 | ((rn & 0xF) << 8)
-}
-const fn cmp_pl(rn: u16) -> u16 {
-    0x4015 | ((rn & 0xF) << 8)
-}
-const fn cmp_str(rm: u16, rn: u16) -> u16 {
-    0x200C | ((rn & 0xF) << 8) | ((rm & 0xF) << 4)
-}
-const fn and_reg(rm: u16, rn: u16) -> u16 {
-    0x2009 | ((rn & 0xF) << 8) | ((rm & 0xF) << 4)
-}
-const fn or_reg(rm: u16, rn: u16) -> u16 {
-    0x200B | ((rn & 0xF) << 8) | ((rm & 0xF) << 4)
-}
 const fn xor_reg(rm: u16, rn: u16) -> u16 {
     0x200A | ((rn & 0xF) << 8) | ((rm & 0xF) << 4)
 }
-const fn not_reg(rm: u16, rn: u16) -> u16 {
-    0x6007 | ((rn & 0xF) << 8) | ((rm & 0xF) << 4)
-}
-const fn tst(rm: u16, rn: u16) -> u16 {
-    0x2008 | ((rn & 0xF) << 8) | ((rm & 0xF) << 4)
-}
 const fn dt(rn: u16) -> u16 {
     0x4010 | ((rn & 0xF) << 8)
-}
-const fn div0u() -> u16 {
-    0x0019
-}
-const fn div1(rm: u16, rn: u16) -> u16 {
-    0x3004 | ((rn & 0xF) << 8) | ((rm & 0xF) << 4)
 }
 const fn mul_l(rm: u16, rn: u16) -> u16 {
     0x0007 | ((rn & 0xF) << 8) | ((rm & 0xF) << 4)
@@ -175,23 +74,8 @@ const fn mul_l(rm: u16, rn: u16) -> u16 {
 const fn dmulu_l(rm: u16, rn: u16) -> u16 {
     0x3005 | ((rn & 0xF) << 8) | ((rm & 0xF) << 4)
 }
-const fn dmuls_l(rm: u16, rn: u16) -> u16 {
-    0x300D | ((rn & 0xF) << 8) | ((rm & 0xF) << 4)
-}
-const fn shll(rn: u16) -> u16 {
-    0x4000 | ((rn & 0xF) << 8)
-}
-const fn shlr(rn: u16) -> u16 {
-    0x4001 | ((rn & 0xF) << 8)
-}
-const fn shar(rn: u16) -> u16 {
-    0x4021 | ((rn & 0xF) << 8)
-}
 const fn shll2(rn: u16) -> u16 {
     0x4008 | ((rn & 0xF) << 8)
-}
-const fn shll8(rn: u16) -> u16 {
-    0x4018 | ((rn & 0xF) << 8)
 }
 const fn shlr2(rn: u16) -> u16 {
     0x4009 | ((rn & 0xF) << 8)
@@ -205,12 +89,6 @@ const fn shld(rm: u16, rn: u16) -> u16 {
 const fn rotl(rn: u16) -> u16 {
     0x4004 | ((rn & 0xF) << 8)
 }
-const fn rotr(rn: u16) -> u16 {
-    0x4005 | ((rn & 0xF) << 8)
-}
-const fn rotcl(rn: u16) -> u16 {
-    0x4024 | ((rn & 0xF) << 8)
-}
 const fn rotcr(rn: u16) -> u16 {
     0x4025 | ((rn & 0xF) << 8)
 }
@@ -219,12 +97,6 @@ const fn sts_mach(rn: u16) -> u16 {
 }
 const fn sts_macl(rn: u16) -> u16 {
     0x001A | ((rn & 0xF) << 8)
-}
-const fn sts_pr(rn: u16) -> u16 {
-    0x002A | ((rn & 0xF) << 8)
-}
-const fn lds_pr(rm: u16) -> u16 {
-    0x402A | ((rm & 0xF) << 8)
 }
 const fn lds_fpscr(rm: u16) -> u16 {
     0x406A | ((rm & 0xF) << 8)
@@ -271,9 +143,6 @@ const fn bsr(disp12: i16) -> u16 {
 const fn jsr(rn: u16) -> u16 {
     0x400B | ((rn & 0xF) << 8)
 }
-const fn bt(disp8: i8) -> u16 {
-    0x8900 | ((disp8 as u8) as u16)
-}
 const fn bf(disp8: i8) -> u16 {
     0x8B00 | ((disp8 as u8) as u16)
 }
@@ -292,12 +161,6 @@ const fn fldi0(rn: u16) -> u16 {
 const fn fldi1(rn: u16) -> u16 {
     0xF09D | ((rn & 0xF) << 8)
 }
-const fn flds(rm: u16) -> u16 {
-    0xF01D | ((rm & 0xF) << 8)
-}
-const fn fsts(rn: u16) -> u16 {
-    0xF00D | ((rn & 0xF) << 8)
-}
 const fn fadd(rm: u16, rn: u16) -> u16 {
     0xF000 | ((rn & 0xF) << 8) | ((rm & 0xF) << 4)
 }
@@ -315,9 +178,6 @@ const fn fmac(rm: u16, rn: u16) -> u16 {
 }
 const fn fcmp_gt(rm: u16, rn: u16) -> u16 {
     0xF005 | ((rn & 0xF) << 8) | ((rm & 0xF) << 4)
-}
-const fn fmov_reg(rm: u16, rn: u16) -> u16 {
-    0xF00C | ((rn & 0xF) << 8) | ((rm & 0xF) << 4)
 }
 const fn fmov_store(rm: u16, rn: u16) -> u16 {
     0xF00A | ((rn & 0xF) << 8) | ((rm & 0xF) << 4)
@@ -503,299 +363,6 @@ impl CodeMemoryPolicy for TestMemoryPolicy {
 }
 
 // ---------------------------------------------------------------------------
-// Cross-Target Emission & IR-Interpreter Oracle Tests (ALL Architectures)
-// ---------------------------------------------------------------------------
-
-#[test]
-fn sh4_block_key_mode_and_asid_packing_covers_all_architectural_bits() {
-    let mut chip = Sh7750::power_on(0, VERSION);
-    chip.cpu.regs.set_sr(sr::MD | sr::RB | sr::BL | sr::FD);
-    chip.cpu
-        .regs
-        .set_fpscr(fpscr::PR | fpscr::SZ | fpscr::FR | fpscr::DN | 0x3);
-    let _ = chip
-        .on_chip
-        .mmu
-        .write(MMUCR, MMUCR_AT | MMUCR_SV | MMUCR_SQMD);
-    let _ = chip.on_chip.mmu.write(PTEH, 0x0000_007B);
-
-    let mode = pack_sh4_mode(&chip.cpu.regs, &chip.on_chip.mmu);
-    assert_ne!(mode & mode_bits::SR_MD, 0);
-    assert_ne!(mode & mode_bits::SR_RB, 0);
-    assert_ne!(mode & mode_bits::SR_BL, 0);
-    assert_ne!(mode & mode_bits::SR_FD, 0);
-    assert_ne!(mode & mode_bits::FPSCR_PR, 0);
-    assert_ne!(mode & mode_bits::FPSCR_SZ, 0);
-    assert_ne!(mode & mode_bits::FPSCR_FR, 0);
-    assert_ne!(mode & mode_bits::FPSCR_DN, 0);
-    assert_eq!(
-        (mode & mode_bits::FPSCR_RM_MASK) >> mode_bits::FPSCR_RM_SHIFT,
-        0x3
-    );
-    assert_ne!(mode & mode_bits::MMUCR_AT, 0);
-    assert_ne!(mode & mode_bits::MMUCR_SV, 0);
-    assert_ne!(mode & mode_bits::MMUCR_SQMD, 0);
-
-    // P0/P3 with MMU on carry PTEH.ASID; P1/P2 carry 0.
-    assert_eq!(effective_sh4_asid(0x0000_1000, &chip.on_chip.mmu), 0x7B);
-    assert_eq!(effective_sh4_asid(0xC000_2000, &chip.on_chip.mmu), 0x7B);
-    assert_eq!(effective_sh4_asid(0x8C00_1000, &chip.on_chip.mmu), 0);
-    assert_eq!(effective_sh4_asid(0xAC00_1000, &chip.on_chip.mmu), 0);
-
-    // MMU off => ASID is always 0.
-    let _ = chip.on_chip.mmu.write(MMUCR, 0);
-    assert_eq!(effective_sh4_asid(0x0000_1000, &chip.on_chip.mmu), 0);
-}
-
-#[test]
-fn cross_target_deterministic_emission_for_sysv_win64_and_aarch64() {
-    let base_mode = mode_bits::SR_MD;
-    let sz64_mode = mode_bits::SR_MD | mode_bits::FPSCR_SZ;
-    let pr64_mode = mode_bits::SR_MD | mode_bits::FPSCR_PR;
-
-    let blocks: &[(&str, u32, &[u16])] = &[
-        (
-            "dt_bf_loop",
-            base_mode,
-            &[add_reg(1, 0), shll2(2), xor_reg(2, 0), dt(4), bf(-6)],
-        ),
-        (
-            "bsr_delay_slot",
-            base_mode,
-            &[
-                mov_imm(1, 7),
-                mul_l(1, 2),
-                sts_macl(3),
-                bsr(4),
-                add_imm(0, 1),
-            ],
-        ),
-        (
-            "rts_delay_slot",
-            base_mode,
-            &[swap_w(0, 1), xtrct(2, 1), shad(3, 1), rts(), add_reg(1, 0)],
-        ),
-        (
-            "fschg_mode_switch",
-            base_mode,
-            &[fldi1(0), fmov_reg(0, 2), fschg()],
-        ),
-        (
-            "fmov_sz64_mode",
-            sz64_mode,
-            &[fmov_reg(0, 2), fmov_reg(1, 3), frchg()],
-        ),
-        (
-            "fpu_pr64_block",
-            pr64_mode,
-            &[fadd(2, 0), fmul(4, 0), fcmp_gt(2, 0), bt(2)],
-        ),
-    ];
-
-    let compilers = [
-        NativeCompiler::X86_64(X64Abi::SysV),
-        NativeCompiler::X86_64(X64Abi::Win64),
-        NativeCompiler::AArch64,
-    ];
-
-    for &(name, mode, words) in blocks {
-        let Sh4LowerResult::Compiled(lowered) = lower_sh4_words(P1_BASE, RAM_BASE, mode, 32, words)
-        else {
-            panic!("block {name} must lower cleanly");
-        };
-        assert!(lowered.op_count > 0, "block {name} must lower >= 1 op");
-
-        for compiler in compilers {
-            let first = compiler
-                .compile(&lowered.ir)
-                .unwrap_or_else(|e| panic!("{name} failed on {compiler:?}: {e}"));
-            let second = compiler
-                .compile(&lowered.ir)
-                .unwrap_or_else(|e| panic!("{name} second compile failed on {compiler:?}: {e}"));
-            assert!(!first.bytes.is_empty(), "{name} emitted empty bytes");
-            assert_eq!(
-                first.bytes, second.bytes,
-                "{name} emission on {compiler:?} must be byte-for-byte deterministic"
-            );
-        }
-    }
-}
-
-#[test]
-#[allow(clippy::too_many_lines)]
-fn ir_interpreter_matches_exact_sh7750_bit_for_bit() {
-    let mut chip = Sh7750::power_on(0, VERSION);
-    chip.cpu.regs.set_sr(sr::MD);
-    chip.cpu.regs.pc = P1_BASE;
-    chip.cpu.regs.r[0] = 0x1234_5678;
-    chip.cpu.regs.r[1] = 0x8000_0001;
-    chip.cpu.regs.r[2] = 0x7FFF_FFFF;
-    chip.cpu.regs.r[3] = 0xFFFF_FFFE; // -2
-    chip.cpu.regs.r[4] = 5;
-    chip.cpu.regs.r[5] = 0x00AB_CDEF;
-    chip.cpu.regs.r[6] = 0x1200_5600;
-    chip.cpu.regs.r[7] = 0x0000_0003;
-    chip.cpu.regs.r[8] = 0xFFFF_FFE0; // -32 (SHAD/SHLD edge case)
-    chip.cpu.regs.pr = P1_BASE + 0x100;
-
-    let program: &[u16] = &[
-        mov_reg(0, 9),
-        swap_b(9, 9),
-        swap_w(9, 10),
-        xtrct(5, 10),
-        exts_b(5, 11),
-        exts_w(5, 12),
-        extu_b(5, 13),
-        extu_w(5, 14),
-        sett(),
-        addc(1, 2),
-        addv(1, 2),
-        subc(2, 1),
-        subv(1, 2),
-        sub_reg(7, 5),
-        neg(3, 11),
-        negc(3, 12),
-        cmp_eq(0, 6),
-        cmp_hs(1, 2),
-        cmp_ge(3, 1),
-        cmp_hi(2, 1),
-        cmp_gt(2, 3),
-        cmp_pz(3),
-        cmp_pl(7),
-        cmp_str(0, 6),
-        movt(13),
-        and_reg(5, 11),
-        or_reg(7, 12),
-        not_reg(11, 14),
-        tst(0, 6),
-        clrt(),
-        shll(5),
-        shlr(5),
-        shar(3),
-        shll8(7),
-        shad(3, 1),
-        shad(8, 1),
-        shld(8, 5),
-        rotl(5),
-        rotr(5),
-        rotcl(5),
-        rotcr(5),
-        dmulu_l(0, 7),
-        dmuls_l(3, 7),
-        sts_pr(14),
-        lds_pr(14),
-        div0u(),
-        div1(7, 0),
-        mova(4),
-        dt(4),
-        bf(-4),
-    ];
-
-    let mut bus = Sh4TestBus::new();
-    bus.write_words_phys(RAM_BASE, program);
-
-    // Lower block in two chunks (max_ops=32) and interpret both via `ir_interp`.
-    let mode = pack_sh4_mode(&chip.cpu.regs, &chip.on_chip.mmu);
-    let mut ir_regs = chip.cpu.regs;
-    let mut total_ir_cycles = 0u64;
-    let mut total_ir_insns = 0u32;
-    let mut cur_pc = P1_BASE;
-    for _ in 0..2 {
-        let offset = ((cur_pc - P1_BASE) / 2) as usize;
-        let Sh4LowerResult::Compiled(lowered) = lower_sh4_words(
-            cur_pc,
-            RAM_BASE + (offset as u32) * 2,
-            mode,
-            32,
-            &program[offset..],
-        ) else {
-            panic!("program chunk must lower cleanly");
-        };
-        assert!(!lowered.has_helpers);
-        let guest_init = Sh4JitGuestState::from_registers(&ir_regs, 500, 64);
-        let mut guest_bytes = guest_init.to_le_bytes();
-        let mut noop = NoopHelperHost;
-        let outcome = interpret_block(&lowered.ir, &mut guest_bytes, 500, &mut noop, 100_000)
-            .expect("IR interpreter");
-        let mut decoded_guest = Sh4JitGuestState::from_le_bytes(&guest_bytes);
-        decoded_guest.pc = outcome.next_pc as u32;
-        decoded_guest.sync_to_registers(&mut ir_regs);
-        total_ir_cycles += outcome.cycles_consumed;
-        total_ir_insns += outcome.instructions_retired;
-        cur_pc = ir_regs.pc;
-    }
-
-    // Step Exact `Sh7750` for the exact same number of instructions.
-    let mut exact_cycles = 0u64;
-    for _ in 0..total_ir_insns {
-        let ev = chip.step(&mut bus);
-        assert_eq!(ev, Event::Executed);
-        exact_cycles += u64::from(chip.cpu.clocks());
-    }
-
-    assert_eq!(total_ir_cycles, exact_cycles);
-    assert_eq!(ir_regs, chip.cpu.regs);
-}
-
-#[test]
-fn ir_interpreter_matches_exact_on_bsr_rts_and_fpu_bit_ops() {
-    let mut chip = Sh7750::power_on(0, VERSION);
-    chip.cpu.regs.set_sr(sr::MD);
-    chip.cpu.regs.set_fpscr(fpscr::SZ); // 64-bit FMOV mode
-    chip.cpu.regs.pc = P1_BASE;
-    chip.cpu.regs.fr[0] = 0x3FF0_0000;
-    chip.cpu.regs.fr[1] = 0x1122_3344;
-    chip.cpu.regs.xf[0] = 0x4000_0000;
-    chip.cpu.regs.xf[1] = 0x5566_7788;
-
-    let program: &[u16] = &[
-        fldi1(4),
-        flds(4),
-        fsts(5),
-        fmov_reg(0, 2), // DR0 -> DR1
-        fmov_reg(1, 3), // XD0 -> XD1
-        bsr(6),
-        add_imm(0, 9), // delay slot
-    ];
-    let mut bus = Sh4TestBus::new();
-    bus.write_words_phys(RAM_BASE, program);
-
-    let mode = pack_sh4_mode(&chip.cpu.regs, &chip.on_chip.mmu);
-    let Sh4LowerResult::Compiled(lowered) = lower_sh4_words(P1_BASE, RAM_BASE, mode, 32, program)
-    else {
-        panic!("program must lower cleanly");
-    };
-
-    let guest_init = Sh4JitGuestState::from_registers(&chip.cpu.regs, 200, 32);
-    let mut guest_bytes = guest_init.to_le_bytes();
-    let mut noop = NoopHelperHost;
-    let outcome = interpret_block(&lowered.ir, &mut guest_bytes, 200, &mut noop, 100_000)
-        .expect("IR interpreter");
-    let mut ir_regs = chip.cpu.regs;
-    let mut decoded_guest = Sh4JitGuestState::from_le_bytes(&guest_bytes);
-    decoded_guest.pc = outcome.next_pc as u32;
-    decoded_guest.sync_to_registers(&mut ir_regs);
-
-    let mut exact_cycles = 0u64;
-    let mut exact_insns = 0u32;
-    while exact_insns < outcome.instructions_retired {
-        let ev = chip.step(&mut bus);
-        exact_cycles += u64::from(chip.cpu.clocks());
-        exact_insns += match ev {
-            Event::Executed => 1,
-            Event::ExecutedPair => 2,
-            other => panic!("unexpected exact event: {other:?}"),
-        };
-    }
-
-    assert_eq!(outcome.cycles_consumed, exact_cycles);
-    assert_eq!(decoded_guest.clocks, chip.cpu.clocks());
-    assert!(u64::from(decoded_guest.clocks) < exact_cycles);
-    assert_eq!(outcome.instructions_retired, exact_insns);
-    assert_eq!(ir_regs, chip.cpu.regs);
-}
-
-// ---------------------------------------------------------------------------
 // Native Host Execution Lockstep Acceptance Suite (`PERF-06` & `PERF-07`)
 // ---------------------------------------------------------------------------
 
@@ -824,8 +391,8 @@ mod native_lockstep {
         let mmu = &chip.on_chip.mmu;
         let time = Time::dc(cycles * CYCLE_TICKS);
         let mut snap = ArchStateSnapshot::new(u64::from(regs.pc), cycles, time)
-            .with_mode(pack_sh4_mode(regs, mmu))
-            .with_asid(effective_sh4_asid(regs.pc, mmu))
+            .with_mode(pack_mode(regs, mmu))
+            .with_asid(effective_asid(regs.pc, mmu))
             .with_flags(u64::from(regs.sr))
             .with_reg("clocks", u64::from(chip.cpu.clocks()));
 
@@ -877,7 +444,7 @@ mod native_lockstep {
     }
 
     #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
-    enum JitMutant {
+    enum NativeMutant {
         #[default]
         None,
         CorruptR0,
@@ -996,36 +563,69 @@ mod native_lockstep {
         }
     }
 
-    struct JitSh4Subject {
+    /// The settings of both layers. Every segment is host code here, however
+    /// short, so that each case reaches it.
+    #[derive(Clone, Copy, Debug)]
+    struct Setup {
+        play: Sh4PlayConfig,
+        native: Sh4NativeConfig,
+    }
+
+    impl Setup {
+        fn new() -> Self {
+            Self {
+                play: Sh4PlayConfig::new().with_native(true),
+                native: Sh4NativeConfig {
+                    min_instructions: 1,
+                    ..Sh4NativeConfig::new()
+                },
+            }
+        }
+
+        fn engine(self) -> Sh4PlayEngine {
+            let backend = Sh4NativeBlocks::new(self.native).expect("this host runs host code");
+            let mut engine = Sh4PlayEngine::new(self.play);
+            engine.set_native_blocks(Some(Box::new(backend)));
+            engine
+        }
+    }
+
+    struct NativeSh4Subject {
         chip: Sh7750,
         bus: Sh4TestBus,
-        engine: Sh4JitEngine,
+        engine: Sh4PlayEngine,
         driver: BlockDriver,
         cycles: u64,
-        mutant: JitMutant,
+        mutant: NativeMutant,
         device_sync_stops: u64,
     }
 
-    impl JitSh4Subject {
-        fn new(chip: &Sh7750, bus: Sh4TestBus, config: Sh4JitConfig) -> Self {
+    impl NativeSh4Subject {
+        fn new(chip: &Sh7750, bus: Sh4TestBus, setup: Setup) -> Self {
             Self {
                 chip: *chip,
                 bus,
-                engine: Sh4JitEngine::new(config),
+                engine: setup.engine(),
                 driver: BlockDriver::new(),
                 cycles: 0,
-                mutant: JitMutant::None,
+                mutant: NativeMutant::None,
                 device_sync_stops: 0,
             }
         }
 
-        fn with_mutant(mut self, mutant: JitMutant) -> Self {
+        fn with_mutant(mut self, mutant: NativeMutant) -> Self {
             self.mutant = mutant;
             self
         }
+
+        /// Guest instructions that ran as host code. A run that the backend
+        /// left at once, because its budget was too small, adds none.
+        fn host_instructions(&self) -> u64 {
+            self.engine.native_stats().instructions
+        }
     }
 
-    impl LockstepSubject for JitSh4Subject {
+    impl LockstepSubject for NativeSh4Subject {
         type Input = Sh4Input;
         type Error = Infallible;
 
@@ -1039,7 +639,7 @@ mod native_lockstep {
                 } => {
                     let slice = &words[..usize::from(count)];
                     self.bus.write_words_phys(phys_addr, slice);
-                    if self.mutant != JitMutant::SkipDmaInvalidation {
+                    if self.mutant != NativeMutant::SkipDmaInvalidation {
                         let _ = self
                             .engine
                             .notify_dma_write(phys_addr, (slice.len() as u32) * 2);
@@ -1099,7 +699,7 @@ mod native_lockstep {
                     );
                     self.driver
                         .step(&mut exec, step_budget)
-                        .expect("Sh4JitExecutor must uphold ADR-0095 BlockDriver invariants")
+                        .expect("the engine must uphold the BlockDriver invariants of ADR-0095")
                 };
 
                 if scheduled.fell_back_to_exact {
@@ -1110,10 +710,17 @@ mod native_lockstep {
                 match scheduled.outcome.exit {
                     BlockExit::Exception { vector } => {
                         exceptions.push(ExceptionEvent {
-                            cycle: self.cycles,
+                            cycle: self
+                                .cycles
+                                .saturating_add(scheduled.outcome.cycles_consumed)
+                                .saturating_sub(u64::from(self.chip.cpu.clocks())),
                             vector,
                             fault_address: None,
                         });
+                    }
+                    BlockExit::IdleWait { cycles_skipped } => {
+                        trace.idle_cycles_skipped =
+                            trace.idle_cycles_skipped.saturating_add(cycles_skipped);
                     }
                     BlockExit::DeviceSync { .. } => {
                         self.device_sync_stops = self.device_sync_stops.saturating_add(1);
@@ -1132,10 +739,10 @@ mod native_lockstep {
                 }
             }
 
-            if self.mutant == JitMutant::CorruptR0 {
+            if self.mutant == NativeMutant::CorruptR0 {
                 self.chip.cpu.regs.r[0] ^= 0x1;
             }
-            if self.mutant == JitMutant::OffByOneCycle {
+            if self.mutant == NativeMutant::OffByOneCycle {
                 self.cycles += 1;
             }
 
@@ -1150,7 +757,7 @@ mod native_lockstep {
         }
 
         fn set_forced_fallback(&mut self, reason: Option<FallbackReason>) {
-            if self.mutant == JitMutant::IgnoreForcedFallback {
+            if self.mutant == NativeMutant::IgnoreForcedFallback {
                 self.engine.set_forced_fallback(None);
             } else {
                 self.engine.set_forced_fallback(reason);
@@ -1168,11 +775,11 @@ mod native_lockstep {
     fn make_harness(
         chip: &Sh7750,
         bus: &Sh4TestBus,
-        config: Sh4JitConfig,
-    ) -> LockstepHarness<ExactSh4Subject, JitSh4Subject> {
+        setup: Setup,
+    ) -> LockstepHarness<ExactSh4Subject, NativeSh4Subject> {
         LockstepHarness::new(
             ExactSh4Subject::new(chip, bus.clone()),
-            JitSh4Subject::new(chip, bus.clone(), config),
+            NativeSh4Subject::new(chip, bus.clone(), setup),
             NonZeroU64::new(CYCLE_TICKS).expect("nonzero"),
         )
     }
@@ -1248,7 +855,7 @@ mod native_lockstep {
         bus.write_words_phys(RAM_BASE, &main_code);
         bus.write_words_phys(RAM_BASE + 0x20, &sub_code);
 
-        let mut harness = make_harness(&chip, &bus, Sh4JitConfig::new());
+        let mut harness = make_harness(&chip, &bus, Setup::new());
         // Mix wide and tight uneven horizons (testing both CheckBudget and remaining_insns).
         let script = [
             LockstepStep::new(3, 2),
@@ -1263,11 +870,11 @@ mod native_lockstep {
             .run_script(&script)
             .expect("native SH-4 integer/BSR/RTS/DT lockstep must pass with 0 divergences");
 
-        let stats = harness.play().engine.stats();
+        let native = harness.play().engine.native_stats();
         let cstats = harness.play().engine.cache_stats();
         assert!(
-            stats.native_blocks_executed > 10,
-            "expected native blocks executed > 10, got {stats:?}"
+            native.instructions > 100,
+            "expected more than 100 instructions of host code, got {native:?}"
         );
         assert!(
             cstats.hits > 5,
@@ -1361,7 +968,7 @@ mod native_lockstep {
         bus.write_words_phys(RAM_BASE, &code);
 
         let fp_ctrl_before = read_host_fp_control();
-        let mut harness = make_harness(&chip, &bus, Sh4JitConfig::new());
+        let mut harness = make_harness(&chip, &bus, Setup::new());
         let script = [
             LockstepStep::new(60, 40),
             LockstepStep::new(80, 50),
@@ -1375,12 +982,14 @@ mod native_lockstep {
 
         assert_eq!(
             fp_ctrl_before, fp_ctrl_after,
-            "native SH-4 JIT must never alter host MXCSR/FPCR"
+            "host code of the SH-4 must never alter host MXCSR/FPCR"
         );
         let stats = harness.play().engine.stats();
-        assert!(stats.native_blocks_executed > 0);
+        let native = harness.play().engine.native_stats();
+        assert!(native.instructions > 0);
         assert!(stats.blocks_compiled >= 5);
-        assert!(stats.helper_calls > 0);
+        // FPU arithmetic is never host code: the interpreter ran it.
+        assert!(stats.block_instructions > native.instructions);
     }
 
     #[test]
@@ -1418,21 +1027,22 @@ mod native_lockstep {
         bus.write_words_phys(RAM_BASE, &caller);
         bus.write_words_phys(RAM_BASE + 0x40, &sub_fn);
 
-        let mut harness = make_harness(&chip, &bus, Sh4JitConfig::new());
+        let mut harness = make_harness(&chip, &bus, Setup::new());
         harness
             .run_script(&[LockstepStep::new(60, 40), LockstepStep::new(40, 20)])
             .expect("same-PC different FPSCR.PR mode lockstep must match Exact");
 
         // Callee at P1_BASE + 0x40 must be compiled TWICE (once for PR=0, once for PR=1).
         assert!(harness.play().engine.cache().len() >= 4);
+        assert!(harness.play().host_instructions() > 0);
     }
 
     // -----------------------------------------------------------------------
-    // 3. Self-modifying code, external DMA, on-chip DMAC, OCBWB, arena reset
+    // 3. Self-modifying code, external DMA, on-chip DMAC, OCBWB, clear
     // -----------------------------------------------------------------------
 
     #[test]
-    fn native_lockstep_self_modifying_code_dma_and_arena_reset() {
+    fn native_lockstep_self_modifying_code_dma_and_clear() {
         let mut chip = make_chip(P1_BASE);
         // R1 points to instruction at P1_BASE + 0x10 (initially `ADD #1, R0`).
         // R2 holds replacement encoding `ADD #5, R0`.
@@ -1486,11 +1096,11 @@ mod native_lockstep {
         let mut bus = Sh4TestBus::new();
         bus.write_words_phys(RAM_BASE, &code);
 
-        // Use a tiny 4 KiB arena to also exercise deterministic arena reset!
-        let cfg = Sh4JitConfig::new()
-            .with_arena_bytes(4096)
-            .with_eviction_policy(EvictionPolicy::Fifo);
-        let mut harness = make_harness(&chip, &bus, cfg);
+        // One page of host memory, so that it can also fill up.
+        let mut setup = Setup::new();
+        setup.play = setup.play.with_eviction_policy(EvictionPolicy::Fifo);
+        setup.native.arena_bytes = 4096;
+        let mut harness = make_harness(&chip, &bus, setup);
 
         let script = [
             // Run first BSR (6), MOV.W+OCBWB (2), second BSR (6), CCR.ICI (1), BRA+NOP (2) = 17 cyc -> PC=0x1C!
@@ -1515,7 +1125,9 @@ mod native_lockstep {
         assert!(stats.write_invalidations >= 2);
         assert!(stats.cache_flush_invalidations >= 2);
         assert!(stats.global_invalidations >= 1);
-        assert!(stats.arena_resets >= 1);
+        let native = harness.play().engine.native_stats();
+        assert!(native.instructions > 0);
+        assert!(native.clears >= 1);
     }
 
     #[test]
@@ -1543,7 +1155,7 @@ mod native_lockstep {
         let _ = chip.on_chip.dmac.write(CHCR0, (0x4 << 8) | (0x3 << 4) | 1);
         let _ = chip.on_chip.dmac.write(DMAOR, 1); // DME = 1
 
-        let mut harness = make_harness(&chip, &bus, Sh4JitConfig::new());
+        let mut harness = make_harness(&chip, &bus, Setup::new());
         let script = [
             // Run cached callee with `ADD #1, R0`.
             LockstepStep::new(16, 10),
@@ -1554,6 +1166,7 @@ mod native_lockstep {
             .run_script(&script)
             .expect("on-chip DMAC code-page overwrite lockstep must match Exact");
         assert!(harness.exact().chip.cpu.regs.r[0] >= 8);
+        assert!(harness.play().host_instructions() > 0);
     }
 
     // -----------------------------------------------------------------------
@@ -1608,7 +1221,7 @@ mod native_lockstep {
         bus.write_words_phys(RAM_BASE + 0x3FE, &[bra(2), add_imm(11, 4)]);
         bus.write_words_phys(RAM_BASE + 0x406, &[bra(-2), nop()]);
 
-        let mut harness = make_harness(&chip, &bus, Sh4JitConfig::new());
+        let mut harness = make_harness(&chip, &bus, Setup::new());
         let script = [
             LockstepStep::new(20, 15),
             LockstepStep::new(30, 20),
@@ -1624,6 +1237,8 @@ mod native_lockstep {
         assert_eq!(harness.exact().chip.cpu.regs.r[11], 5);
         assert_eq!(harness.play().chip.cpu.regs.r[11], 5);
         assert_eq!(harness.play().chip.cpu.regs.r[9], 0xDEAD_BEEF);
+        // At least the branch of the handler with its slot.
+        assert!(harness.play().host_instructions() > 0);
     }
 
     #[test]
@@ -1649,7 +1264,7 @@ mod native_lockstep {
         bus.write_words_phys(RAM_BASE + 0x20, &[mov_l_load(2, 5), rts(), nop()]);
         bus.write_words_phys(RAM_BASE + 0x500, &[add_imm(6, 1), bra(-2), nop()]);
 
-        let mut harness = make_harness(&chip, &bus, Sh4JitConfig::new());
+        let mut harness = make_harness(&chip, &bus, Setup::new());
         let summary = harness
             .run_script(&[LockstepStep::new(40, 30), LockstepStep::new(30, 20)])
             .expect("delay-slot memory op and slot fault must match Exact bit-for-bit");
@@ -1661,6 +1276,8 @@ mod native_lockstep {
         // SPC must hold the address of the faulting delayed branch (`P1_BASE + 0x04`).
         assert_eq!(harness.exact().chip.cpu.regs.spc, P1_BASE + 0x04);
         assert_eq!(harness.play().chip.cpu.regs.spc, P1_BASE + 0x04);
+        // At least the return of the subroutine. A slot that uses memory is a step.
+        assert!(harness.play().host_instructions() > 0);
     }
 
     // -----------------------------------------------------------------------
@@ -1677,24 +1294,22 @@ mod native_lockstep {
         let mut bus = Sh4TestBus::new();
         bus.write_words_phys(RAM_BASE, &code);
 
-        // (a) Master off-switch: Sh4JitConfig::disabled() executes 0 native blocks.
-        let mut disabled_harness = make_harness(&chip, &bus, Sh4JitConfig::disabled());
+        // (a) The switch of the engine: with a backend in place, no block runs.
+        let mut disabled = Setup::new();
+        disabled.play = Sh4PlayConfig::disabled();
+        let mut disabled_harness = make_harness(&chip, &bus, disabled);
         disabled_harness
             .run_script(&[LockstepStep::new(40, 30), LockstepStep::new(40, 30)])
-            .expect("disabled JIT must match Exact bit-for-bit");
-        assert!(!disabled_harness.play().engine.is_native_active());
+            .expect("the disabled engine must match Exact bit-for-bit");
         assert_eq!(
-            disabled_harness
-                .play()
-                .engine
-                .stats()
-                .native_blocks_executed,
-            0
+            disabled_harness.play().engine.native_status(),
+            NativeStatus::Off
         );
+        assert_eq!(disabled_harness.play().engine.native_stats().runs, 0);
         assert!(disabled_harness.play().engine.stats().exact_fallbacks > 0);
 
-        // (b) Enabled JIT with on_state_restore() + FallbackReason::ForcedByTest.
-        let mut harness = make_harness(&chip, &bus, Sh4JitConfig::new());
+        // (b) Host code with on_state_restore() + FallbackReason::ForcedByTest.
+        let mut harness = make_harness(&chip, &bus, Setup::new());
         let script = [
             LockstepStep::new(15, 10),
             LockstepStep::new(12, 8).with_forced_fallback(FallbackReason::ForcedByTest),
@@ -1706,26 +1321,18 @@ mod native_lockstep {
             .expect("forced fallback and state restore must match Exact bit-for-bit");
 
         assert!(summary.play_fallbacks >= 1);
-        let stats = harness.play().engine.stats();
-        assert!(stats.native_blocks_executed > 0);
-        assert!(stats.arena_resets >= 1);
-        assert!(
-            harness
-                .play()
-                .engine
-                .arena()
-                .expect("arena allocated")
-                .generation()
-                >= 2
-        );
+        assert_eq!(harness.play().engine.native_status(), NativeStatus::Active);
+        let native = harness.play().engine.native_stats();
+        assert!(native.instructions > 0);
+        assert!(native.clears >= 1);
     }
 
     // -----------------------------------------------------------------------
-    // 6. Mutant divergence checks proving LockstepHarness catches JIT bugs
+    // 6. Mutant divergence checks proving LockstepHarness catches bugs
     // -----------------------------------------------------------------------
 
     #[test]
-    fn native_lockstep_catches_injected_jit_mutants() {
+    fn native_lockstep_catches_injected_mutants() {
         let mut chip = make_chip(P1_BASE);
         chip.cpu.regs.r[0] = 5;
         chip.cpu.regs.r[4] = 4;
@@ -1737,8 +1344,8 @@ mod native_lockstep {
         // Mutant 1: Corrupt R0.
         let mut h1 = LockstepHarness::new(
             ExactSh4Subject::new(&chip, bus.clone()),
-            JitSh4Subject::new(&chip, bus.clone(), Sh4JitConfig::new())
-                .with_mutant(JitMutant::CorruptR0),
+            NativeSh4Subject::new(&chip, bus.clone(), Setup::new())
+                .with_mutant(NativeMutant::CorruptR0),
             NonZeroU64::new(CYCLE_TICKS).expect("nonzero"),
         );
         let LockstepError::Divergence(r1) = h1.step(LockstepStep::new(20, 15)).unwrap_err();
@@ -1746,26 +1353,30 @@ mod native_lockstep {
             r1.kind,
             DivergenceKind::RegisterMismatch(StateDiff { field: "R0", .. })
         ));
+        assert!(h1.play().host_instructions() > 0);
 
         // Mutant 2: Off-by-one cycle count.
         let mut h2 = LockstepHarness::new(
             ExactSh4Subject::new(&chip, bus.clone()),
-            JitSh4Subject::new(&chip, bus.clone(), Sh4JitConfig::new())
-                .with_mutant(JitMutant::OffByOneCycle),
+            NativeSh4Subject::new(&chip, bus.clone(), Setup::new())
+                .with_mutant(NativeMutant::OffByOneCycle),
             NonZeroU64::new(CYCLE_TICKS).expect("nonzero"),
         );
         let LockstepError::Divergence(r2) = h2.step(LockstepStep::new(20, 15)).unwrap_err();
         assert!(matches!(r2.kind, DivergenceKind::CycleMismatch { .. }));
+        assert!(h2.play().host_instructions() > 0);
 
-        // Mutant 3: Skip DMA code-page invalidation -> executes stale JIT block!
+        // Mutant 3: Skip DMA code-page invalidation -> executes a stale block!
         let mut h3 = LockstepHarness::new(
             ExactSh4Subject::new(&chip, bus.clone()),
-            JitSh4Subject::new(&chip, bus.clone(), Sh4JitConfig::new())
-                .with_mutant(JitMutant::SkipDmaInvalidation),
+            NativeSh4Subject::new(&chip, bus.clone(), Setup::new())
+                .with_mutant(NativeMutant::SkipDmaInvalidation),
             NonZeroU64::new(CYCLE_TICKS).expect("nonzero"),
         );
         h3.step(LockstepStep::new(6, 4))
             .expect("initial step compiles block at P1_BASE");
+        let fresh = h3.play().host_instructions();
+        assert!(fresh > 0);
         let LockstepError::Divergence(r3) = h3
             .step(
                 LockstepStep::new(20, 15).with_input(Sh4Input::DmaWriteWords {
@@ -1779,12 +1390,13 @@ mod native_lockstep {
             r3.kind,
             DivergenceKind::RegisterMismatch(StateDiff { field: "R0", .. })
         ));
+        assert!(h3.play().host_instructions() > fresh);
 
         // Mutant 4: Ignore forced fallback.
         let mut h4 = LockstepHarness::new(
             ExactSh4Subject::new(&chip, bus.clone()),
-            JitSh4Subject::new(&chip, bus.clone(), Sh4JitConfig::new())
-                .with_mutant(JitMutant::IgnoreForcedFallback),
+            NativeSh4Subject::new(&chip, bus.clone(), Setup::new())
+                .with_mutant(NativeMutant::IgnoreForcedFallback),
             NonZeroU64::new(CYCLE_TICKS).expect("nonzero"),
         );
         let LockstepError::Divergence(r4) = h4
@@ -1796,5 +1408,6 @@ mod native_lockstep {
                 requested: FallbackReason::ForcedByTest,
             }
         );
+        assert!(h4.play().host_instructions() > 0);
     }
 }
