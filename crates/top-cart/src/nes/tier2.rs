@@ -21,7 +21,8 @@
 //! has its specification in the header of that file.
 //! See `oeka.rs` for mapper 96's PPU latch and `event2.rs` for mapper 555's
 //! competition timer and MMC3 wiring. See `simple_latches.rs` for 27, 244,
-//! 285, 481, 497, 521, 533 and 553, and `rt01.rs` for 328. See `mmc3_variants.rs` for 123,
+//! 285, 481, 497, 521, 533 and 553, and `rt01.rs` for 328 and
+//! `three_d_block.rs` for 355. See `mmc3_variants.rs` for 123,
 //! 198, 219, 262, 263 and 512. See `huang.rs` for 14, 91.1, 116 and 292.
 //! See `pegasus.rs` for 104, `future_media.rs` for 117 and `education.rs`
 //! for 257.2, 514 and 560. See `t9552.rs` for 4.5 and 249, `microwire_93c66.rs`
@@ -1381,6 +1382,8 @@ mod simple_latches;
 mod small_asics;
 mod sunsoft3;
 mod t9552;
+mod three_d_block;
+pub use three_d_block::MCU_ROM_BYTES;
 mod txc;
 mod unlicensed;
 mod vrc3;
@@ -1500,6 +1503,7 @@ impl Registers {
         match mapper {
             4 | 249 => self.valid_t9552(),
             328 => self.valid_rt01(),
+            355 => self.valid_three_d_block(),
             27 | 244 | 285 | 481 | 497 | 521 | 533 | 553 => {
                 self.valid_simple_latches(mapper, submapper)
             }
@@ -1745,6 +1749,8 @@ pub struct Tier2Board {
     datach: Option<Box<datach::Datach>>,
     jy: Option<Box<jy_company::JyCompany>>,
     qta: Option<Box<qta::Adapter>>,
+    // Program of the 355 microcontroller, which runs outside this crate.
+    mcu_rom: Option<Box<[u8; MCU_ROM_BYTES]>>,
     // Second CPU RAM on 164/198, cartridge nametables on 512 or tile shadow on 560.
     auxiliary: Option<Box<MemBlock>>,
 }
@@ -1880,6 +1886,7 @@ impl Tier2Board {
                 560 => ram_block(4, false, KIB).map(Box::new),
                 _ => None,
             },
+            mcu_rom: None,
             qta: (config.mapper == 547).then(|| Box::new(qta::Adapter::new())),
             datach: (config.mapper == 157).then(datach::Datach::new),
             jy: jy_company::handles(config.mapper).then(|| Box::new(jy_company::JyCompany::new())),
@@ -2244,7 +2251,7 @@ impl Tier2Board {
             89 => [false, false, true, true],
             97 => [true, true, false, false],
             185 => [true, true, true, true],
-            27 | 328 | 497 | 533 | 553 => [true; 4],
+            27 | 328 | 355 | 497 | 533 | 553 => [true; 4],
             104 => {
                 let locked = regs.outer & 8 != 0;
                 [false, false, locked, locked]
@@ -2775,7 +2782,7 @@ impl NesBoardTrait for Tier2Board {
             227 | 242 => self.write_address_latch(addr),
             167 => self.write_mapper167(addr, value),
             27 | 244 | 285 | 481 | 497 | 521 | 533 => self.write_simple_latch(addr, value),
-            328 | 553 => {} // RT-01 and the 3013 have no writable latch.
+            328 | 355 | 553 => {} // RT-01, 3D-BLOCK and the 3013 have no writable latch.
             216 => self.write_mapper216(addr),
             234 => self.latch_maxi15(addr, value),
             252 | 253 => self.write_waixing_vrc4(addr, value),

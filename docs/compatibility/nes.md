@@ -109,9 +109,9 @@ and use the aggregate tier counts and percentages from the report.
 
 ## Implemented tier-2 cartridge mappers
 
-The staged loader and core implement 161 tier-2 mapper IDs. Together with the
+The staged loader and core implement 162 tier-2 mapper IDs. Together with the
 19 Tier 1 Core IDs and five Tier 1 Expansion Audio IDs, these account for
-185 cartridge mapper IDs.
+186 cartridge mapper IDs.
 The census reports `implemented_tier_2` as a count and percentage of all
 scanned files based on mapper ID. Retail file coverage remains unmeasured.
 
@@ -161,6 +161,7 @@ scanned files based on mapper ID. Retail file coverage remains unmeasured.
 | Mi Hun Che, C&E Decathlon, JY-066, Subor 045N and LOGO, DREAMTECH01, A65AS, Sachen 3014 and 3013 | 27.0, 244.0, 285.0/1, 481.0, 497.0, 521.0, 533.0, 553.0 |
 | Small unlicensed latch boards | 38.0, 41.0, 107.0, 133.0, 143.0, 144.0, 145.0, 149.0, 193.0 |
 | RT-01 test cartridge | 328.0 |
+| Hwang Shinwei 3D-BLOCK (NROM with a PIC16C54) | 355.0 |
 | Waixing FS304 and FS305, Nanjing FC-001, Jncota | 162.0, 178.0/1/2, 163.0, 551.0 |
 | Dongda PEC-9588 / Yancheng cy2000-3 and Yancheng YC-03-09 (93C66) | 164.0, 558.0 |
 | RacerMate Challenge II | 168.0 |
@@ -182,8 +183,8 @@ scanned files based on mapper ID. Retail file coverage remains unmeasured.
 ## Accepted mappers and submappers
 
 The loader (`crates/top-cart/src/nes/loader.rs`) and
-tier-2 profile table (`crates/top-cart/src/nes/tier2/geometry.rs`) accept 185
-mapper IDs: 24 Tier 1 IDs (19 Core and five Expansion Audio) and 161 Tier 2
+tier-2 profile table (`crates/top-cart/src/nes/tier2/geometry.rs`) accept 186
+mapper IDs: 24 Tier 1 IDs (19 Core and five Expansion Audio) and 162 Tier 2
 IDs. Mapper 148.0 (reported in [#2131](https://github.com/Tower-of-Power/topemu/issues/2131))
 uses the [tier-2 latch](../../crates/top-cart/src/nes/tier2.rs) added by
 [#2142](https://github.com/Tower-of-Power/topemu/pull/2142). The public
@@ -222,7 +223,7 @@ decode remains [open](../unknowns/U-3455-nes-sachen-sa-008-a-latch-decode.md).
 | 184 (0), 185 (4–7), 187 (0), 188 (0), 189 (0), 190 (0), 191 (0–1), 192 (0), 193 (0) |
 | 194 (0), 195 (0), 198 (0), 199 (0), 207 (0), 208 (0–1), 209 (0), 210 (0–2), 211 (0), 215 (0–1), 216 (0), 219 (0), 224 (0) |
 | 227 (0), 228 (0), 232 (0–1), 234 (0), 240 (0), 241 (0), 242 (0), 243 (0), 244 (0) |
-| 245 (0), 246 (0), 249 (0), 250 (0), 252 (0), 253 (0), 257 (2), 262 (0), 263 (0), 264 (0), 268 (0–3), 285 (0–1), 292 (0), 298 (0), 328 (0), 422 (0–1) |
+| 245 (0), 246 (0), 249 (0), 250 (0), 252 (0), 253 (0), 257 (2), 262 (0), 263 (0), 264 (0), 268 (0–3), 285 (0–1), 292 (0), 298 (0), 328 (0), 355 (0), 422 (0–1) |
 | 481 (0), 497 (0), 512 (0), 513 (0), 514 (0), 515 (0), 516 (0), 518 (0), 519 (0), 521 (0), 523 (0), 533 (0), 534 (0–1) |
 | 542 (0), 544 (0), 547 (0), 551 (0), 552 (0), 553 (0), 555 (0), 558 (0), 560 (0–1) |
 
@@ -336,6 +337,15 @@ so replays and restored states repeat the same values. The loader also accepts
 UNIF `UNL-RT-01`. [U-3925](../unknowns/U-3925-nes-mapper-328-weak-bits.md)
 records what is not known about the cells. Tests use synthetic images only.
 
+[3D-BLOCK](../../crates/top-cart/src/nes/tier2/three_d_block.rs) (`355.0`) covers
+two unlicensed entries. A PIC16C54 on the cartridge watches the CPU address bus
+and drives /IRQ, and TopEmu
+[runs its program](../../crates/top-nes/src/three_d_block.rs). The NES 2.0 image
+must carry that program as one miscellaneous ROM of 1024 bytes. An image without
+it, and any UNIF image, is refused with that reason.
+[U-3926](../unknowns/U-3926-nes-3d-block-pic-clock.md) records the clock phase and
+reset questions. Tests use synthetic programs only; the two games were not run.
+
 [Datach 157.0](../../crates/top-cart/src/nes/tier2/datach.rs) covers seven
 licensed entries. The reader has 8 KiB of unbanked CHR-RAM and a shared
 256-byte EEPROM. NES 2.0 byte 10 describes only the optional 128-byte
@@ -402,7 +412,7 @@ These counts measure header coverage only.
 | Category | Total entries | `console type="0"` entries | Missing mappers (`type="0"`) | Missing entries (`type="0"`) |
 | --- | ---: | ---: | ---: | ---: |
 | Licensed | 3281 | 3212 | 0 | 0 |
-| Unlicensed | 1091 | 1083 | 8 | 10 |
+| Unlicensed | 1091 | 1083 | 7 | 8 |
 
 Every licensed standard-console mapper ID in this census now has a board
 implementation. Submapper coverage and peripheral support are separate.
@@ -411,7 +421,6 @@ implementation. Submapper coverage and peripheral support are separate.
 
 | Mapper | Entries | Dumps | Board family / notes |
 | ---: | ---: | ---: | --- |
-| 355 | 2 | 2 | PIC16C54 microcontroller raises the IRQ. Documented, not implemented yet |
 | 258 | 2 | 1–2 | [U-3917](../unknowns/U-3917-nes-mapper-258-158b-protection.md): protection reads |
 | 170 | 1 | 1 | [U-3916](../unknowns/U-3916-nes-mapper-170-protection.md): protection registers |
 | 329 | 1 | 1 | [U-3918](../unknowns/U-3918-nes-mapper-329-keyboard.md): PC keyboard interface |
@@ -447,13 +456,11 @@ has landed through licensed tranche I and all eleven unlicensed groups
 U1–U11 (with the variant and peripheral gaps listed above). The patched 1.8
 header alone does not establish a new board.
 
-For unlicensed releases, each comma-separated ID below gets its own PR.
-Take the highest counts first within a group. The submapper counts are
-separate from the 10 entries.
+No documented board remains. The submapper counts are separate from the 8
+entries.
 
 | Order | Mappers or variants | Scope and dependencies |
 | --- | --- | --- |
-| 1 | 355 | Account for the PIC16C54 MCU and Misc ROM on 355. |
 | Evidence first | 170, 258, 329, 440, 442, 517, 559, 163.1, 257.1 | Public documentation gives no register map or protocol. Each has an unknown file (U-3916 to U-3924) that says what to measure. Keep them refused. |
 
 For each PR, document the hardware and open questions, exercise synthetic

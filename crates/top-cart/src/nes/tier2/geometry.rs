@@ -102,7 +102,7 @@ impl Profile {
             || (mirroring == Nametables::Fixed(Mirroring::FourScreen)
                 && !matches!(mapper, 75 | 77 | 137 | 262))
             || (mapper == 262 && mirroring != Nametables::Fixed(Mirroring::FourScreen))
-            || (mapper == 168 && mirroring != Nametables::Fixed(Mirroring::Vertical))
+            || (matches!(mapper, 168 | 355) && mirroring != Nametables::Fixed(Mirroring::Vertical))
             || ((super::mmc3_variants::handles(mapper)
                 || (mapper, submapper) == (4, 5)
                 || mapper == 249
@@ -246,6 +246,7 @@ pub(in crate::nes) const fn profile(mapper: u16) -> Option<Profile> {
         // The file order is known only where every scrambled line is connected.
         249 => (1, (256, 256, 512), (256, 256, true)),
         328 => (1, (16, 16, 16), (2, 2, true)),
+        355 => (1, (32, 32, 32), (8, 0, false)),
         115 => (1, (32, 16, 512), (8, 512, true)),
         114 => (3, (32, 16, 256), (8, 512, true)),
         224 => (1, (32, 16, 32768), (8, 0, false)),
@@ -381,7 +382,7 @@ fn validate_prg_memory(board: &BoardProfile, trainer: &[u8]) -> Result<(), LoadE
         (80 | 207, _) => matches!(capacity, 0 | 128),
         (547, _) => ram == 8 * KIB && nvram == 8 * KIB && board.battery.value,
         (552, _) => capacity == 5 * KIB,
-        (27 | 96 | 244 | 285 | 328 | 481 | 515 | 521 | 533 | 553, _) => {
+        (27 | 96 | 244 | 285 | 328 | 355 | 481 | 515 | 521 | 533 | 553, _) => {
             capacity == 0 && !board.battery.value
         }
         (14 | 104 | 116 | 117 | 292, _) | (91, 1) => capacity == 0 && !board.battery.value,

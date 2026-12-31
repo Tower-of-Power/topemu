@@ -192,7 +192,7 @@ impl Tier2Board {
             164 | 558 => return Some(self.microwire_prg_offset(addr)),
             208 => (self.prg_bank_208(), 32 * KIB),
             177 | 240 | 241 => (bank, 32 * KIB),
-            27 | 497 | 533 => (0, 32 * KIB),
+            27 | 355 | 497 | 533 => (0, 32 * KIB),
             244 | 560 => (bank, 32 * KIB),
             285 => (regs.bank_285(self.config.submapper, upper), prg16),
             328 => (0, prg16),

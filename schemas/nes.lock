@@ -46,3 +46,5 @@
 4e4a5943 1 e91ec04bb1f69a52
 # Family Noraebang YM2413-clone (K-663A) independent resonator and OPLL state, mapper 515 (#2131).
 4e4f504c 1 496c74bfc2bc5c89
+# PIC16C54 microcontroller of the 3D-BLOCK cartridge, mapper 355 (#2131).
+4e504943 1 5c308237a1403ac7

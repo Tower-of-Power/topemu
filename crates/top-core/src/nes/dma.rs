@@ -134,6 +134,19 @@ pub enum DmaStepOutcome {
     DmcRead(DmcTransfer),
 }
 
+impl DmaStepOutcome {
+    /// CPU address on the external bus, if DMA owned the cycle.
+    pub(super) const fn bus_address(self) -> Option<u16> {
+        match self {
+            Self::CpuGranted => None,
+            Self::RepeatedRead { held_addr, .. } => Some(held_addr),
+            Self::OamRead { src_addr, .. } => Some(src_addr),
+            Self::OamWrite { .. } => Some(0x2004),
+            Self::DmcRead(transfer) => Some(transfer.address),
+        }
+    }
+}
+
 /// Action fired by a [`ScriptedDmcEvent`] at its scheduled `M2` cycle.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ScriptedDmcAction {
