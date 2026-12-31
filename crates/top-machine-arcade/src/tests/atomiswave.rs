@@ -3,6 +3,8 @@
 //! cabinet I/O, save/restore) and M1 (synthetic cartridge PIO/G1 DMA handoff
 //! and failure modes) verification tests.
 
+mod cart;
+
 use super::{Output, run};
 use crate::{
     Arcade, ArcadeExt, ArcadeMachine, BoardId, CabinetInput, CabinetSwitches as Switch, GameDef,

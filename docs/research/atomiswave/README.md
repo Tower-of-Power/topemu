@@ -214,7 +214,9 @@ leaving the programmed halves available for a later access. Test a new
 selector between bursts, a bank change before reselect, end of populated
 storage, absent FMEM2 and a half-written pair (U-5911). The reference
 read path for PIO differs from the protected DMA path. Treat them as
-separate transactions even when both refer to the same socket.
+separate transactions even when both refer to the same socket. On a
+protected board the file position of a record passes through the board
+logic too, like a DMA word (C 350–377, `single-source`).
 
 ### Boot and protection boundary
 

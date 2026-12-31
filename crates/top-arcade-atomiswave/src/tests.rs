@@ -1550,6 +1550,71 @@ fn m2_protection_device_execution_and_pio_vs_protected_dma_separation() {
     assert_eq!(cart.image().read_u16_le(0), 0x0100);
 }
 
+#[test]
+fn m2_file_origin_passes_through_the_protection_device() {
+    use crate::protection::{ProtectionDevice, ProtectionError};
+
+    const RECORD: u32 = TYPE1_DATA_BASE + 64;
+    const ORIGIN: u32 = 0x0001_0240;
+    let device = SyntheticXorDevice {
+        board: CartridgeBoard::Type1,
+        fail_at: None,
+    };
+    // The XOR of the test device is its own inverse.
+    let seal = |addr: u32, word: u16| {
+        device
+            .transform_dma_word(u64::from(addr), word)
+            .unwrap()
+            .to_le_bytes()
+    };
+    let [lo, hi] = [0x0240u16, 0x0001];
+    let mut data = vec![0u8; 0x1_0400];
+    data[64 + 8..64 + 10].copy_from_slice(&seal(RECORD + 8, lo));
+    data[64 + 10..64 + 12].copy_from_slice(&seal(RECORD + 10, hi));
+    let mut img = CartridgeImage::for_type1(0xFF).unwrap();
+    img.place_socket(TYPE1_DATA_BASE, data.into_boxed_slice())
+        .unwrap();
+    let mut cart = Cartridge::new(img);
+
+    assert!(cart.write_reg_protected(REG_FILE_RECORD, 1, &device));
+    assert_eq!(cart.state().file_origin, ORIGIN);
+    assert!(cart.write_reg_protected(REG_FILE_HI, 0, &device));
+    assert!(cart.write_reg_protected(REG_FILE_LO, 0x20, &device));
+    assert_eq!(
+        cart.current_stream_physical_addr(),
+        u64::from(TYPE1_DATA_BASE + ORIGIN + 0x40)
+    );
+    assert_eq!(cart.check_file_origin(&device), Ok(()));
+
+    // The stored longword is another origin.
+    assert!(cart.write_reg(REG_FILE_RECORD, 1));
+    assert_ne!(cart.state().file_origin, ORIGIN);
+
+    // Neither half of an origin that the device refuses is kept.
+    for fail_at in [RECORD + 8, RECORD + 10] {
+        let refusing = SyntheticXorDevice {
+            board: CartridgeBoard::Type1,
+            fail_at: Some(u64::from(fail_at)),
+        };
+        assert!(cart.write_reg_protected(REG_FILE_RECORD, 1, &refusing));
+        assert_eq!(cart.state().file_origin, 0);
+        assert_eq!(
+            cart.check_file_origin(&refusing),
+            Err(ProtectionError::TransformFailed)
+        );
+    }
+    let other_board = SyntheticXorDevice {
+        board: CartridgeBoard::Type2,
+        fail_at: None,
+    };
+    let mismatch = ProtectionError::BoardMismatch {
+        expected: CartridgeBoard::Type1,
+        actual: CartridgeBoard::Type2,
+    };
+    assert_eq!(cart.check_file_origin(&other_board), Err(mismatch));
+    assert_eq!(cart.peek_unit_protected(32, &other_board), Err(mismatch));
+}
+
 // ---------------------------------------------------------------------------
 // M4: Specialized cabinet control kits (4P, driving, light-gun, relative encoder)
 // ---------------------------------------------------------------------------

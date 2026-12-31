@@ -36,5 +36,11 @@ and reset.
 ## Current implementation choice
 
 A DMA from a slot with no cartridge completes and reads `FF` in every byte; no
-source states this. For partly populated boards, keep physical population separate from archive fill. Use the C addressing model
-for populated data and flag unverified holes.
+source states this. For partly populated boards, keep physical population
+separate from archive fill. Use the C addressing model for populated data and
+flag unverified holes.
+
+A DMA from an absent socket or bank past the last populated byte stops before
+the unit moves. A program DMA also stops at the end of the program flash. It
+raises no error and no completion interrupt. Any other gap reads the erased
+value.
