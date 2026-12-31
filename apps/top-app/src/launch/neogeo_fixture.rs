@@ -14,7 +14,7 @@ use crate::folders::Folders;
 const BIOS: &str = "neogeo-fixture.rom";
 
 fn words(out: &mut [u8], at: usize, code: &[u16]) {
-    for (word, slot) in code.iter().zip(out[at..].chunks_exact_mut(2)) {
+    for (word, slot) in code.iter().zip(out[at..].as_chunks_mut::<2>().0) {
         slot.copy_from_slice(&word.to_be_bytes());
     }
 }
