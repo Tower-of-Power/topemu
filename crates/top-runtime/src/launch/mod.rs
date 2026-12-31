@@ -27,3 +27,4 @@ pub mod sms;
 pub(crate) mod tower;
 pub mod vb;
 pub mod vb_pack;
+pub mod x32;

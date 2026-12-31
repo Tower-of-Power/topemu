@@ -41,6 +41,7 @@ pub(super) fn can_record(game: &Running) -> bool {
         && matches!(
             game.hardware_family,
             top_content::Family::MegaDrive
+                | top_content::Family::S32x
                 | top_content::Family::MasterSystem
                 | top_content::Family::GameGear
                 | top_content::Family::Channelf

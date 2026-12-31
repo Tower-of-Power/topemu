@@ -5,7 +5,7 @@ use alloc::vec::Vec;
 use sha2::{Digest as _, Sha256};
 use top_core::{
     Board, Md, MdMedium, MdMediumRole,
-    cartridge::{Mapper, Save, sms},
+    cartridge::{self, Mapper, Save, sms},
 };
 
 use crate::NativeSession;
@@ -47,6 +47,25 @@ pub enum MdComposition {
     LockOn,
     /// Power Base Converter holding an SMS cartridge or Sega Card.
     Pbc(sms::Board),
+}
+
+/// Whether a cold start from the image and the save leaves out something that
+/// this cartridge holds: a network, a flash memory, a card or tracks.
+pub(crate) fn keeps_outside_state(board: &cartridge::Board) -> bool {
+    board.megasd.is_some()
+        || matches!(board.save, Save::Flash(_))
+        || matches!(
+            board.mapper,
+            Mapper::MegaNet
+                | Mapper::EverDriveX
+                | Mapper::EverDriveV2
+                | Mapper::EverDrivePro
+                | Mapper::CdBackup(_)
+                | Mapper::EverDriveCdRam128
+                | Mapper::EverDriveCdRam256
+                | Mapper::MegaSdSsf2
+                | Mapper::MegaSdWritable
+        )
 }
 
 impl NativeSession<Md> {
@@ -103,7 +122,7 @@ impl NativeSession<Md> {
             return None;
         }
         let board = self.system.cartridge_board().ok()?;
-        if board.megasd.is_some() || matches!(board.save, Save::Flash(_)) {
+        if keeps_outside_state(&board) {
             return None;
         }
         let composition = match board.mapper {
@@ -115,16 +134,7 @@ impl NativeSession<Md> {
             {
                 return None;
             }
-            Mapper::Xband
-            | Mapper::MegaNet
-            | Mapper::EverDriveX
-            | Mapper::EverDriveV2
-            | Mapper::EverDrivePro
-            | Mapper::CdBackup(_)
-            | Mapper::EverDriveCdRam128
-            | Mapper::EverDriveCdRam256
-            | Mapper::MegaSdSsf2
-            | Mapper::MegaSdWritable => return None,
+            Mapper::Xband => return None,
             _ => MdComposition::Cartridge,
         };
         Some((composition, media))
