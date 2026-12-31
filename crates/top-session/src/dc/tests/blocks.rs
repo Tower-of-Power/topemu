@@ -20,7 +20,8 @@ const FIVE: u16 = 0xE205; // mov #5, r2
 /// memory. After [`TURNS`] turns it rewrites the instruction with the constant.
 /// A stale block adds the wrong constant, which every later state shows.
 fn counting() -> Box<[u8]> {
-    const POOL: usize = 0x500;
+    // After the constants of `program`, within reach of a PC-relative load.
+    const POOL: usize = 0x380;
     let mut stores: Vec<_> = OFFSETS
         .map(|offset| REGS + offset)
         .into_iter()
@@ -39,6 +40,7 @@ fn counting() -> Box<[u8]> {
     stores.extend((LOOP..).step_by(4).zip(pairs));
     let mut rom = program(&stores);
     // In place of the sleep: load the registers and enter the loop.
+    assert!(rom[POOL..POOL + 0x20].iter().all(|byte| *byte == 0));
     let sleep = rom
         .chunks_exact(2)
         .position(|word| word == 0x001B_u16.to_le_bytes())

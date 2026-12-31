@@ -21,6 +21,10 @@
 //! the lid write no memory that a block can be built from. The session still
 //! clears the caches for a memory unit and the lid ([`DcBlockRunner::clear`]).
 //!
+//! `MachineAccess::patch_page` also changes none of the three, and it does write
+//! memory. The Dreamcast has no caller of it. A future one, such as cheats or a
+//! host mirror, must call [`DcBlockRunner::clear`] after the write.
+//!
 //! # References
 //!
 //! - `docs/adr/0095-foundation-b-block-execution-and-lockstep.md` §3.4
