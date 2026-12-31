@@ -232,7 +232,7 @@ fn image(medium: &Medium) -> Image<'_> {
     }
 }
 
-fn card(strip: &cards::Strip) -> Image<'static> {
+fn card<'a>(strip: &cards::Strip) -> Image<'a> {
     Image {
         role: cards::STRIP,
         scheme: "SHA-256",
