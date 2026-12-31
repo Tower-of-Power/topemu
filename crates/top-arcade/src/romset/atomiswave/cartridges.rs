@@ -530,7 +530,7 @@ pub const XTRMHUNT: CartridgeSet = CartridgeSet {
     },
 };
 
-/// NeoGeo Battle Coliseum (MAME `dc_atomiswave.cpp:1081`, Flycast `naomi_roms.cpp:6716`).
+/// `NeoGeo` Battle Coliseum (MAME `dc_atomiswave.cpp:1081`, Flycast `naomi_roms.cpp:6716`).
 #[rustfmt::skip]
 pub const NGBC: CartridgeSet = CartridgeSet {
     board: CartridgeKind::Type2,
@@ -556,7 +556,7 @@ pub const NGBC: CartridgeSet = CartridgeSet {
     },
 };
 
-/// NeoGeo Battle Coliseum (Japan) (MAME `dc_atomiswave.cpp:1099`, Flycast `naomi_roms.cpp:6739`).
+/// `NeoGeo` Battle Coliseum (Japan) (MAME `dc_atomiswave.cpp:1099`, Flycast `naomi_roms.cpp:6739`).
 #[rustfmt::skip]
 pub const NGBCJ: CartridgeSet = CartridgeSet {
     board: CartridgeKind::Type2,
@@ -748,7 +748,7 @@ pub const BLOKPONG: CartridgeSet = CartridgeSet {
     },
 };
 
-/// WaiWai Drive (MAME `dc_atomiswave.cpp:1441`, Flycast `naomi_roms.cpp:6998`).
+/// `WaiWai` Drive (MAME `dc_atomiswave.cpp:1441`, Flycast `naomi_roms.cpp:6998`).
 #[rustfmt::skip]
 pub const WAIDRIVE: CartridgeSet = CartridgeSet {
     board: CartridgeKind::Type3,
