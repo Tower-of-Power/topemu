@@ -861,6 +861,67 @@ fn holly_boards_number_their_samples_without_gaps() {
 }
 
 #[test]
+fn naomi_numbers_its_samples_through_a_reset_and_from_a_sample_edge() {
+    const PERIOD: u64 = 11_025_000;
+    let mut session = naomi_session();
+    let mut total = run(&mut session, 2).frames.len() as u64;
+    session.reset(ResetKind::Soft).unwrap();
+    let sound = run(&mut session, 1);
+    assert_eq!(sound.first, [total]);
+    total += sound.frames.len() as u64;
+    assert_eq!(total, session.cut().edge.div_ceil(PERIOD));
+
+    for reset in [false, true] {
+        // The sample of the edge at the cut belongs to the next run.
+        let edge = Time::arcade((total + 10) * PERIOD);
+        session.video.samples.clear();
+        let outcome = session.system.run_arcade_with_output(
+            &mut top_core::Play,
+            edge,
+            &mut session.recovery,
+            &mut session.video,
+        );
+        assert!(matches!(outcome, top_core::RunOutcome::Reached(_)));
+        assert_eq!(session.cut(), edge);
+        assert_eq!(session.video.samples.len(), 10);
+        total += 10;
+        if reset {
+            session.reset(ResetKind::Soft).unwrap();
+        }
+        let sound = run(&mut session, 1);
+        assert_eq!(sound.first, [total]);
+        total += sound.frames.len() as u64;
+        assert_eq!(total, session.cut().edge.div_ceil(PERIOD));
+    }
+}
+
+#[test]
+fn naomi_rewinds_when_the_player_turns_it_on() {
+    let mut session = naomi_session();
+    assert!(!session.rewind_by_default());
+    assert_eq!(session.rewind_storage(), (0, 0, false));
+    // The history has no room for one state of this board.
+    assert!(!session.configure_rewind(1 << 22, 10));
+    assert!(session.configure_rewind(512 << 20, 10));
+    run(&mut session, 1);
+    session.capture_rewind().unwrap();
+    let cut = session.cut();
+    let picture = session.retained_picture().pixels.to_vec();
+    let image = session.save_bytes(StateContext::SameBinary).unwrap();
+    let sound = run(&mut session, 1);
+    session.capture_rewind().unwrap();
+    session.video.pixels.fill(0);
+
+    session.rewind(1).unwrap();
+    assert_eq!(session.cut(), cut);
+    assert!(session.retained_picture().pixels == picture);
+    assert!(session.save_bytes(StateContext::SameBinary).unwrap() == image);
+    let replay = run(&mut session, 1);
+    assert_eq!(replay.first, sound.first);
+    assert_eq!(replay.frames, sound.frames);
+}
+
+#[test]
 fn naomi_cabinet_controls_reach_the_io_board_and_follow_a_slot() {
     const START1: u32 = 1 << 8;
     let switches = |bits: u8| device(DevicePath::CONSOLE, u32::from(bits) | START1);

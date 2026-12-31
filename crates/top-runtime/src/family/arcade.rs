@@ -862,7 +862,7 @@ mod tests {
         std::fs::write(bios.join("naomi_diag.mie"), DIAGNOSTIC_MIE_BYTES).unwrap();
         let row = RUNTIME.scan_set(&folder).unwrap();
         assert_eq!((row.set_name, row.board), ("naomi_diag", "naomi"));
-        let monitor = |config: &Config| {
+        let monitor = |config: &Config| -> Result<Option<String>, String> {
             let content = RUNTIME
                 .whole_set(&folder, &firmware, config, false)
                 .unwrap()
@@ -874,16 +874,19 @@ mod tests {
                     firmware: &firmware,
                     key: "game",
                 })
-                .unwrap();
+                .map_err(|error| error.to_string())?;
             let mut session = start.session().unwrap();
             let rows = session.options();
             assert_eq!(rows.schema().len(), 1);
-            rows.value("arcade_sw1_1").map(str::to_owned)
+            Ok(rows.value("arcade_sw1_1").map(str::to_owned))
         };
         let mut config = Config::default();
-        assert_eq!(monitor(&config).as_deref(), Some("31khz"));
+        assert_eq!(monitor(&config), Ok(Some("31khz".into())));
         config.options.insert("arcade_sw1_1".into(), "15khz".into());
-        assert_eq!(monitor(&config).as_deref(), Some("15khz"));
+        assert_eq!(monitor(&config), Ok(Some("15khz".into())));
+        // A value that no switch has is refused, never read as the default.
+        config.options.insert("arcade_sw1_1".into(), "24khz".into());
+        assert_eq!(monitor(&config), Err("Invalid DIP setting".into()));
     }
 
     #[test]
