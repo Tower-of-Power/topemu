@@ -28,12 +28,12 @@ use crate::{
     },
     memory::{
         BOOT_ROM_BASE, BOOT_ROM_BYTES, BOOT_ROM_END, BoardConfig, BoardGeneration, BoardMemory,
-        BoardMemoryState, BoardRegion, ClxUnit, ELAN_RAM_BASE, ELAN_RAM_END, HOLLY_DMA_B_BASE,
-        HOLLY_DMA_B_END, MAIN_RAM_BASE, MAIN_RAM_END, MAIN_RAM_MIRROR_BASE, MAIN_RAM_MIRROR_END,
-        MemoryError, MemoryTarget, MonitorMode, SRAM_BASE, SRAM_END, SW1_MONITOR_31KHZ_BIT,
-        VRAM_A_NARROW_BASE, VRAM_A_NARROW_END, VRAM_A_WIDE_BASE, VRAM_A_WIDE_END,
-        VRAM_B_NARROW_END, VRAM_B_WIDE_BASE, VRAM_B_WIDE_END, VramView, WAVE_RAM_BASE,
-        WAVE_RAM_END, WriteOutcome, decode_address, narrow_to_wide_vram_offset,
+        BoardMemoryState, ClxUnit, ELAN_RAM_BASE, ELAN_RAM_END, HOLLY_DMA_B_BASE, HOLLY_DMA_B_END,
+        MAIN_RAM_BASE, MAIN_RAM_END, MAIN_RAM_MIRROR_BASE, MAIN_RAM_MIRROR_END, MemoryError,
+        MemoryTarget, MonitorMode, SRAM_BASE, SRAM_END, SW1_MONITOR_31KHZ_BIT, VRAM_A_NARROW_BASE,
+        VRAM_A_NARROW_END, VRAM_A_WIDE_BASE, VRAM_A_WIDE_END, VRAM_B_NARROW_END, VRAM_B_WIDE_BASE,
+        VRAM_B_WIDE_END, VramView, WAVE_RAM_BASE, WAVE_RAM_END, WriteOutcome, decode_address,
+        narrow_to_wide_vram_offset,
     },
 };
 use alloc::{vec, vec::Vec};
@@ -96,35 +96,26 @@ fn board_config_and_generation_capacities_match_spec() {
     assert_eq!(BoardGeneration::Naomi2.total_vram_bytes(), 32 * 1024 * 1024);
     assert_eq!(BoardGeneration::Naomi2.elan_ram_bytes(), 32 * 1024 * 1024);
 
-    let cfg_31 = BoardConfig::new(
-        BoardGeneration::Naomi1,
-        BoardRegion::Japan,
-        MonitorMode::Vga31kHz,
-    );
+    let cfg_31 = BoardConfig::new(BoardGeneration::Naomi1, MonitorMode::Vga31kHz);
     assert_eq!(cfg_31.sw1_bits, SW1_MONITOR_31KHZ_BIT);
     assert!(cfg_31.monitor.sw1_1_high());
     assert!(cfg_31.validate().is_ok());
 
-    let cfg_15 = BoardConfig::new(
-        BoardGeneration::Naomi2,
-        BoardRegion::Export,
-        MonitorMode::Rgb15kHz,
-    );
+    let cfg_15 = BoardConfig::new(BoardGeneration::Naomi2, MonitorMode::Rgb15kHz);
     assert_eq!(cfg_15.sw1_bits, 0);
     assert!(!cfg_15.monitor.sw1_1_high());
     assert!(cfg_15.validate().is_ok());
 
-    let cfg_sw = BoardConfig::with_sw1(BoardGeneration::Naomi1, BoardRegion::Usa, 0b1011).unwrap();
+    let cfg_sw = BoardConfig::with_sw1(BoardGeneration::Naomi1, 0b1011).unwrap();
     assert_eq!(cfg_sw.monitor, MonitorMode::Vga31kHz);
     assert_eq!(
-        BoardConfig::with_sw1(BoardGeneration::Naomi1, BoardRegion::Usa, 0x10),
+        BoardConfig::with_sw1(BoardGeneration::Naomi1, 0x10),
         Err(MemoryError::InvalidConfig)
     );
 
     // Contradictory SW1:1 vs monitor strap rejected.
     let bad = BoardConfig {
         generation: BoardGeneration::Naomi1,
-        region: BoardRegion::Korea,
         monitor: MonitorMode::Vga31kHz,
         sw1_bits: 0,
     };
@@ -137,11 +128,7 @@ fn board_config_and_generation_capacities_match_spec() {
 
 #[test]
 fn first_and_last_byte_of_every_ram_block_and_image_edge_naomi1() {
-    let cfg = BoardConfig::new(
-        BoardGeneration::Naomi1,
-        BoardRegion::Japan,
-        MonitorMode::Vga31kHz,
-    );
+    let cfg = BoardConfig::new(BoardGeneration::Naomi1, MonitorMode::Vga31kHz);
     let mut rom = vec![0xEE; BOOT_ROM_BYTES];
     rom[0] = 0x11;
     rom[BOOT_ROM_BYTES - 1] = 0x99;
@@ -281,11 +268,7 @@ fn holly_dma_b_decodes_consistently_on_naomi1_and_naomi2() {
 
 #[test]
 fn naomi2_decodes_clx_b_and_elan_explicitly_before_aliasing() {
-    let cfg = BoardConfig::new(
-        BoardGeneration::Naomi2,
-        BoardRegion::Japan,
-        MonitorMode::Rgb15kHz,
-    );
+    let cfg = BoardConfig::new(BoardGeneration::Naomi2, MonitorMode::Rgb15kHz);
     let mut mem = BoardMemory::erased(cfg).unwrap();
 
     // Decode check: NAOMI 2 resolves CLX2 B and ELAN explicitly (mirror = false).
@@ -360,11 +343,7 @@ fn naomi2_decodes_clx_b_and_elan_explicitly_before_aliasing() {
 
 #[test]
 fn sram_vs_flash_write_distinction_and_side_effect_free_peek() {
-    let cfg = BoardConfig::new(
-        BoardGeneration::Naomi1,
-        BoardRegion::Export,
-        MonitorMode::Vga31kHz,
-    );
+    let cfg = BoardConfig::new(BoardGeneration::Naomi1, MonitorMode::Vga31kHz);
     let mut rom = vec![0x42; BOOT_ROM_BYTES];
     rom[0] = 0xDE;
     rom[1] = 0xAD;
@@ -548,11 +527,7 @@ fn g1_dma_advancing_aligned_burst_tail_upper_ram_irq_and_mid_burst_restore() {
     img.place_socket(0x0400, rom_data.clone().into_boxed_slice())
         .unwrap();
 
-    let cfg = BoardConfig::new(
-        BoardGeneration::Naomi1,
-        BoardRegion::Japan,
-        MonitorMode::Vga31kHz,
-    );
+    let cfg = BoardConfig::new(BoardGeneration::Naomi1, MonitorMode::Vga31kHz);
     let mut mem = BoardMemory::erased(cfg).unwrap();
 
     let mut cart = Cartridge::new(img);

@@ -1490,6 +1490,17 @@ fn cd_bios_with_catalog(
     make_cd_bios(bytes, region, &dump).map(|bios| (bios, dump))
 }
 
+/// The BIOS of a Mega CD or of a Sega PAC in an image that the caller already
+/// chose, with the status of the catalog. The machine still refuses an image
+/// that its board does not run.
+///
+/// # Errors
+/// Refuses an image of another size.
+pub fn cd_bios_image(bytes: Vec<u8>, region: CdRegion) -> io::Result<top_core::CdBios> {
+    let dump = Dump::identify(PathBuf::new(), &bytes, CATALOG);
+    make_cd_bios(bytes, region, &dump)
+}
+
 fn read_cd_image(path: &Path, catalog: &[Known]) -> io::Result<(Vec<u8>, Dump)> {
     let bytes = images::read_exact(images::open(path)?, top_core::CD_BIOS_LEN as u64)?;
     let dump = Dump::identify(path.to_owned(), &bytes, catalog);

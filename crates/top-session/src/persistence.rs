@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 use alloc::{
+    boxed::Box,
     collections::{BTreeMap, BTreeSet},
     format,
     vec::Vec,
@@ -356,7 +357,6 @@ impl NativeSession<MdCd> {
         self.clear_cheats_for_integrity();
         self.disable_rewind();
         self.palette = None;
-        self.staging.swap_movie = None;
         self.staging.debug = None;
         self.integrity_gate.enter(claim);
         self.system.set_audio_mix(top_core::MdAudioMix::VA3);
@@ -401,7 +401,6 @@ impl NativeSession<MdCd> {
                 self.clear_cheats_for_integrity();
                 self.disable_rewind();
                 self.palette = None;
-                self.staging.swap_movie = None;
                 self.staging.debug = None;
                 self.integrity_gate.force_without_claim();
                 self.system.set_audio_mix(top_core::MdAudioMix::VA3);
@@ -433,6 +432,9 @@ pub struct PcbBatteryWrite {
 
 #[derive(Default)]
 pub(crate) struct PcbBatterySave {
+    /// The whole image at power-on, for the manifest of a movie. Empty for a
+    /// Mega `EverDrive` PRO, which has none.
+    pub(crate) initial: Box<[u8]>,
     pub(crate) live: BTreeSet<usize>,
     staged: BTreeMap<usize, Vec<u8>>,
     needs_write: bool,
@@ -441,6 +443,13 @@ pub(crate) struct PcbBatterySave {
 }
 
 impl PcbBatterySave {
+    pub(crate) fn starting_with(bytes: &[u8]) -> Self {
+        Self {
+            initial: bytes.into(),
+            ..Self::default()
+        }
+    }
+
     fn stage(&mut self, bytes: &[u8]) {
         for page in core::mem::take(&mut self.live) {
             let offset = page * PAGE;

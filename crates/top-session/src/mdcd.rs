@@ -103,6 +103,14 @@ pub(crate) const fn cd_ticks_per_second(pal: bool) -> NonZeroU64 {
     NonZeroU64::new(md_hz * 3).unwrap()
 }
 
+/// What a player does at the drive.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum CdSwap {
+    Tray(bool),
+    /// `image_count` means no disc, matching `MediaControl`.
+    Disc(u32),
+}
+
 impl NativeSession<MdCd> {
     /// The program and ordered discs of this assembly, independent of tray state.
     #[must_use]
@@ -115,15 +123,12 @@ impl NativeSession<MdCd> {
         self.system.cd_expansion_base() == 0
     }
 
-    pub(crate) fn apply_media_event(&mut self, swap: crate::CdSwap) -> Result<(), EventError> {
+    pub(crate) fn apply_media_event(&mut self, swap: CdSwap) -> Result<(), EventError> {
         let at = self.system.cut();
         let media = (self.system.cd_tray_open(), self.system.cd_disc_index());
         match swap {
-            crate::CdSwap::Port { port, device } => {
-                return crate::settings::apply_port_option(self, Some((port, device)));
-            }
-            crate::CdSwap::Tray(open) => self.system.set_cd_tray(at, open),
-            crate::CdSwap::Disc(index) => {
+            CdSwap::Tray(open) => self.system.set_cd_tray(at, open),
+            CdSwap::Disc(index) => {
                 let selected = if index == self.system.cd_disc_count() {
                     None
                 } else {
@@ -138,9 +143,6 @@ impl NativeSession<MdCd> {
         let changed = media != (self.system.cd_tray_open(), self.system.cd_disc_index());
         if let Some(debug) = self.staging.debug.as_mut().filter(|_| changed) {
             debug.chains.disturbed();
-        }
-        if let Some(movie) = &mut self.staging.swap_movie {
-            movie.events.push(crate::CdSwapEvent { at, swap });
         }
         Ok(())
     }
@@ -625,10 +627,10 @@ impl CoreSession for NativeSession<MdCd> {
         }
         match ev.kind {
             HostEventKind::DiscEjected(open) if at == cut => {
-                self.apply_media_event(crate::CdSwap::Tray(open))
+                self.apply_media_event(CdSwap::Tray(open))
             }
             HostEventKind::DiscIndex(index) if at == cut => {
-                self.apply_media_event(crate::CdSwap::Disc(index))
+                self.apply_media_event(CdSwap::Disc(index))
             }
 
             HostEventKind::Pad { port, buttons } if at == cut => self.sample_pad(port, buttons),
@@ -675,7 +677,6 @@ impl CoreSession for NativeSession<MdCd> {
             }
             HostEventKind::Reset(ResetKind::Soft) => {
                 self.system.submit_soft_reset(at).map_err(event_error)?;
-                self.staging.swap_movie = None;
                 if let Some(debug) = &mut self.staging.debug {
                     debug.soft_reset(self.system.cut(), at == cut);
                 }
@@ -892,13 +893,9 @@ mod no_disc_tests {
         );
         let hash = first.state_hash().unwrap();
         let state = first.save_slot("no disc").unwrap();
-        second.begin_swap_movie();
         second.load_slot(&state).unwrap();
         assert_eq!(second.state_hash().unwrap(), hash);
-        assert!(second.finish_swap_movie().is_none());
-        second.begin_swap_movie();
         second.undo_load().unwrap();
-        assert!(second.finish_swap_movie().is_none());
         let mut other = NativeSession::new_no_disc(
             System::power_on_mode2(
                 config(1, CdBiosStatus::Verified),
@@ -910,6 +907,38 @@ mod no_disc_tests {
         .unwrap();
         assert!(other.load_slot(&state).is_err());
     }
+
+    #[test]
+    fn a_temporarily_empty_tray_is_still_a_disc_set_session() {
+        let disc = |marker| {
+            let track = top_core::CdTrack {
+                start: 0,
+                index_one: 150,
+                data: true,
+            };
+            top_core::CdToc::try_new(Box::new([track]), 153)
+                .unwrap()
+                .with_fingerprint([marker; 32])
+        };
+        let system = System::power_on_mode2_with_discs(
+            config(bios(0, CdBiosStatus::Candidate, &[0x60, 0xfe])),
+            Box::default(),
+            NonZeroU64::MIN,
+            vec![disc(1), disc(2)],
+            Some(0),
+        )
+        .unwrap();
+        let mut prepared = NativeSession::new_cd(system).unwrap();
+        // A closed tray takes no disc.
+        assert!(prepared.set_image_index(1).is_err());
+        prepared.set_ejected(true).unwrap();
+        prepared.set_image_index(2).unwrap();
+        assert!(matches!(
+            NativeSession::new_no_disc(prepared.system),
+            Err(top_core::CdLoadError::InvalidProfile)
+        ));
+    }
+
     #[derive(Default)]
     struct Sent(Vec<top_host_api::Effect>);
     impl top_host_api::EffectSink for Sent {

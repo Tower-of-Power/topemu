@@ -384,6 +384,14 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
 
     /// Stage a running game again, if that gives the same game back.
     pub(super) fn restage(&self, running: &Running) -> Result<launch::Staged, String> {
+        if running.companion.is_some() {
+            return Err(t!("shell-notice-lock-media", title = running.title.clone()));
+        }
+        self.restage_file(running)
+    }
+
+    /// [`Self::restage`] for a caller that attaches the companion disc again.
+    pub(super) fn restage_file(&self, running: &Running) -> Result<launch::Staged, String> {
         let other = || t!("shell-notice-lock-media", title = running.title.clone());
         if running.hosted.is_some()
             || running.lighter_execution()
@@ -404,7 +412,8 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                 .staged_profile()
                 .is_none_or(|profile| profile == top_host_api::ExecutionProfile::Exact)
             && !staged.is_libretro()
-            && super::game_switch::staged_disc(&staged).is_some() == running.cd.is_some()
+            && super::game_switch::staged_disc(&staged).is_some()
+                == (running.cd.is_some() && running.companion.is_none())
             && super::game_switch::staged_mdplus(&staged).is_some() == running.mdplus.is_some();
         if same { Ok(staged) } else { Err(other()) }
     }

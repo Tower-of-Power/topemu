@@ -45,7 +45,7 @@
 //!    any arbitrary tick produces bit-identical state, frames and audio
 //!    (`choice`, `plan.md` §4).
 //! 2. **G1 cartridge transport and failure isolation.** PIO reads at `+0x80`
-//!    sample the fixed program socket without moving the address latch. G1 DMA
+//!    sample the socket at the program address without moving the latch. G1 DMA
 //!    transfers commit 32-byte units at the provisional 27 core clocks/byte
 //!    comparison rate (`single-source`, U-5910). Reverse transfers (`GDDIR=0`),
 //!    `SB_GDAPRO` denials, mid-transfer cancellation (`GDEN=0`), and reads past
@@ -53,8 +53,8 @@
 //!    committed bytes or raising `G1_DMA_DONE`. An absent socket or bank past
 //!    the last populated byte is such a bound. DMA words and the file origin of
 //!    a directory record pass through the logic of the cartridge board; PIO
-//!    reads the socket as stored. A word the logic refuses stops the transfer
-//!    before its unit reaches memory (`choice`).
+//!    reads the socket as stored. The logic gives a result for every word, so
+//!    it never stops a transfer, and the readiness poll does not run it.
 //! 3. **Cabinet I/O polarity and Maple FT0 bridge.** Logical inputs are
 //!    active-high; active-low hardware polarity is applied inside `CabinetIo`.
 //!    Maple ports 0 and 1 answer `DeviceRequest`, `AllStatusRequest`,
@@ -65,11 +65,14 @@
 //!    (`0b00` for 31 kHz VGA, `0b10` for 15 kHz RGB) matching the Dreamcast
 //!    comparison sense pending DIP wiring verification (`single-source`,
 //!    U-5905).
-//! 5. **M2 protected media boundary.** Project-authored unprotected
-//!    diagnostic sets execute, and so does the firmware with an empty slot
-//!    (`NO_CARTRIDGE`). Commercial protected sets refuse
-//!    execution cleanly with `StateError::IncompatibleOption` until authorized
-//!    protection-device verification lands in M2 (`plan.md` §5 M2).
+//! 5. **Commercial cartridges are checked once, at power-on.** The catalogue
+//!    gives the board, the ROM addresses and the key of each set. The cabinet
+//!    starts when the restored program adds up to the key, and is refused with
+//!    `StateError::IncompatibleOption` and the reason when it does not
+//!    (`top_arcade_atomiswave::protection`). A set that needs the network
+//!    board, or a cartridge that is not in the catalogue, is refused too.
+//!    Project-authored diagnostic sets and the firmware with an empty slot
+//!    (`NO_CARTRIDGE`) have no key.
 //! 6. **Boot flash during slot DMA.** The boot flash shares the G1 bus with
 //!    the slot and is closed while the DMA runs. The firmware nevertheless
 //!    polls `SB_GDST` from the flash. It turns the instruction cache on first,
@@ -112,8 +115,8 @@ use top_arcade::{
 };
 use top_arcade_atomiswave::{
     cart::{
-        BANK_STRIDE, Cartridge, CartridgeBoard, CartridgeImage, CartridgeState, G1_TICKS_PER_UNIT,
-        LOCAL_DATA_MASK, MAX_CART_BYTES, StreamSource, TYPE1_DATA_BASE, TYPE2_DATA_BASE,
+        Cartridge, CartridgeBoard, CartridgeImage, CartridgeState, G1_TICKS_PER_UNIT,
+        MAX_CART_BYTES, SINGLE_BANK_CART_BYTES, StreamSource, TYPE1_DATA_BASE, TYPE2_DATA_BASE,
     },
     io::{
         BUS_PERIOD, CORE_PERIOD, CabinetIo, CabinetIoState, DipSwitches, G2_IO_BASE, GRID_HZ,
@@ -122,10 +125,6 @@ use top_arcade_atomiswave::{
     memory::{
         BOOT_FLASH_BASE, BootFlashConfig, BootFlashKind, BootFlashState, BootMemory, FLASH_ERASED,
         SRAM_BASE, SRAM_BYTES,
-    },
-    protection::{
-        PassthroughProtection, ProtectionDevice, ProtectionError, ProtectionProfile,
-        ProtectionScheme, verify_execution,
     },
 };
 use top_arm::armv3::Arm60State;
@@ -165,7 +164,8 @@ use top_state::{
 use top_time::Time;
 
 pub use top_arcade::romset::atomiswave::{
-    AWBIOS, AWBIOS_DIAGNOSTIC, DIAGNOSTIC_GAME, DOLPHIN, DOLPHIN_GAME, DRIVER, NO_CARTRIDGE,
+    AWBIOS, AWBIOS_DIAGNOSTIC, CARTRIDGES, CartridgeKind, CartridgeSet, DIAGNOSTIC_GAME, DRIVER,
+    NO_CARTRIDGE,
 };
 
 /// Canonical visible framebuffer width (640 px VGA / 15 kHz active window).
@@ -192,8 +192,10 @@ const FREE_FIELD_BYTES: usize = 40;
 /// `PDTRA` cable sense bits 9:8 for 15 kHz RGB (`0b10`) vs. 31 kHz VGA (`0b00`) (provisional, U-5905).
 const PDTRA_RGB_15KHZ: u32 = 0x0200;
 const PDTRA_CABLE_MASK: u32 = 0x0300;
-/// Refusal label for commercial protected Atomiswave sets prior to M2.
-pub const PROTECTED_CART_OPTION: &str = "Atomiswave cartridge protection";
+/// Refusal of a set that needs the network board of its cabinet.
+pub const NETWORK_BOARD_OPTION: &str = "The Atomiswave network board is not emulated";
+/// Refusal of a cartridge set that is not in [`CARTRIDGES`].
+pub const UNKNOWN_CARTRIDGE_OPTION: &str = "The Atomiswave cartridge has no known key";
 
 /// Chunk tags locked in `schemas/arcade.lock` (plus shared `AR60` in `schemas/shared.lock`).
 pub const CHUNK_BOARD: [u8; 4] = *b"AAWB";
@@ -212,12 +214,15 @@ pub struct Config {
     pub flash_kind: BootFlashKind,
     pub flash_config: BootFlashConfig,
     pub cart_board: CartridgeBoard,
+    /// Key of the board logic, on a commercial cartridge.
+    pub cart_key: Option<u8>,
     pub dips: u8,
 }
 
 impl Config {
     /// Bytes folded into the machine fingerprint to distinguish board revisions
-    /// and cartridge populations even when regions overlap.
+    /// and cartridge populations even when regions overlap. A commercial
+    /// cartridge also folds its `cart_key` in.
     #[must_use]
     pub const fn identity_bytes(self) -> [u8; 3] {
         [self.flash_kind as u8, self.cart_board as u8, self.dips]
@@ -447,114 +452,22 @@ impl MapleEndpoint for AtomiswaveMaple {
     }
 }
 
-/// The logic of the cartridge board, between the sockets and the G1 bus.
-enum BoardLogic {
-    /// A board that puts the stored words on the bus.
-    Unprotected(PassthroughProtection),
-    /// The made-up transform of the diagnostic cartridge.
-    #[cfg(test)]
-    Synthetic(SyntheticLogic),
-}
-
-impl ProtectionDevice for BoardLogic {
-    fn board(&self) -> CartridgeBoard {
-        match self {
-            Self::Unprotected(logic) => logic.board(),
-            #[cfg(test)]
-            Self::Synthetic(logic) => logic.board(),
-        }
-    }
-
-    fn scheme(&self) -> ProtectionScheme {
-        match self {
-            Self::Unprotected(logic) => logic.scheme(),
-            #[cfg(test)]
-            Self::Synthetic(logic) => logic.scheme(),
-        }
-    }
-
-    fn transform_dma_word(&self, cart_addr: u64, raw_word: u16) -> Result<u16, ProtectionError> {
-        match self {
-            Self::Unprotected(logic) => logic.transform_dma_word(cart_addr, raw_word),
-            #[cfg(test)]
-            Self::Synthetic(logic) => logic.transform_dma_word(cart_addr, raw_word),
-        }
-    }
-}
-
-/// Board logic invented for the diagnostic cartridge of the tests. It adds a
-/// constant and both halves of the address to each word, so a word that skips
-/// the logic, or comes from another address, reads wrong. No real board does
-/// this.
-#[cfg(test)]
-#[derive(Clone, Copy)]
-pub(crate) struct SyntheticLogic {
-    pub board: CartridgeBoard,
-    /// The logic refuses the word at this cartridge address.
-    pub refuses: Option<u64>,
-}
-
-#[cfg(test)]
-impl SyntheticLogic {
-    /// What the logic adds to the word at `cart_addr`.
-    pub fn offset(cart_addr: u64) -> u16 {
-        let [a, b, c, d, ..] = cart_addr.to_le_bytes();
-        u16::from_le_bytes([a, b])
-            .wrapping_add(u16::from_le_bytes([c, d]))
-            .wrapping_add(1000)
-    }
-}
-
-#[cfg(test)]
-impl ProtectionDevice for SyntheticLogic {
-    fn board(&self) -> CartridgeBoard {
-        self.board
-    }
-
-    fn scheme(&self) -> ProtectionScheme {
-        ProtectionScheme::BoardLogicTransform
-    }
-
-    fn transform_dma_word(&self, cart_addr: u64, raw_word: u16) -> Result<u16, ProtectionError> {
-        if self.refuses == Some(cart_addr) {
-            return Err(ProtectionError::TransformFailed);
-        }
-        Ok(raw_word.wrapping_add(Self::offset(cart_addr)))
-    }
-}
-
 /// Static G1 DMA adapter connecting [`Cartridge`] to Holly's [`G1Endpoint`].
 pub struct AtomiswaveG1 {
     cart: Cartridge,
     /// Populated program socket limit for `StreamSource::Program` truncation checks.
     program_limit: u64,
-    logic: BoardLogic,
 }
 
 impl AtomiswaveG1 {
-    /// A cartridge whose board has no protection logic, or an empty slot.
-    ///
-    /// # Errors
-    /// Returns the refusal of [`verify_execution`].
-    pub fn unprotected(cart: Cartridge, program_limit: u64) -> Result<Self, ProtectionError> {
-        let profile = ProtectionProfile::unprotected(cart.image().board());
-        let verified = verify_execution(
-            cart.image(),
-            &profile,
-            None,
-            None,
-            None::<&PassthroughProtection>,
-        )?;
-        Ok(Self {
+    /// The cartridge, or the empty slot, on the G1 bus.
+    #[must_use]
+    pub fn new(cart: Cartridge) -> Self {
+        let program_limit = u64::from(cart.image().program_end());
+        Self {
             cart,
             program_limit,
-            logic: BoardLogic::Unprotected(PassthroughProtection::from_verified(verified)?),
-        })
-    }
-
-    #[cfg(test)]
-    pub(crate) const fn fit_synthetic(&mut self, logic: SyntheticLogic) {
-        self.logic = BoardLogic::Synthetic(logic);
+        }
     }
 
     #[must_use]
@@ -566,40 +479,16 @@ impl AtomiswaveG1 {
         &mut self.cart
     }
 
-    /// Writes a cartridge port through the logic of the board.
-    fn write_port(&mut self, offset: u16, value: u16) {
-        let _ = self.cart.write_reg_protected(offset, value, &self.logic);
-    }
-
-    /// Whether the logic of the board refuses the next unit.
-    fn logic_refuses(&self) -> bool {
-        if self.logic.scheme() == ProtectionScheme::Unprotected {
-            return false;
-        }
-        let origin = if self.cart.state().source == StreamSource::File {
-            self.cart.check_file_origin(&self.logic)
-        } else {
-            Ok(())
-        };
-        origin
-            .and_then(|()| self.cart.peek_unit_protected(UNIT_BYTES, &self.logic))
-            .is_err()
-    }
-
     fn stream_remaining(&self) -> u64 {
         // Holly moves the bytes whether or not a cartridge drives them.
         if self.cart.image().board() == CartridgeBoard::Unpopulated {
             return u64::MAX;
         }
-        match self.cart.state().source {
-            StreamSource::Program => self
-                .program_limit
-                .saturating_sub(self.cart.state().stream_pos),
-            StreamSource::Record | StreamSource::File => {
-                let phys = self.cart.current_stream_physical_addr();
-                u64::from(self.cart.image().size()).saturating_sub(phys)
-            }
-        }
+        let end = match self.cart.state().source {
+            StreamSource::Program => self.program_limit,
+            StreamSource::Record | StreamSource::File => u64::from(self.cart.image().size()),
+        };
+        end.saturating_sub(self.cart.current_stream_physical_addr())
     }
 }
 
@@ -608,7 +497,7 @@ impl G1Endpoint for AtomiswaveG1 {
         if !request.to_memory {
             return G1Readiness::Error(G1Fault::UnsupportedDirection);
         }
-        if self.stream_remaining() < UNIT_BYTES as u64 || self.logic_refuses() {
+        if self.stream_remaining() < UNIT_BYTES as u64 {
             return G1Readiness::Error(G1Fault::EndpointFault);
         }
         G1Readiness::Ready {
@@ -620,10 +509,7 @@ impl G1Endpoint for AtomiswaveG1 {
         if !request.to_memory {
             return 0;
         }
-        let Ok(unit) = self.cart.peek_unit_protected(UNIT_BYTES, &self.logic) else {
-            return 0;
-        };
-        *out = unit;
+        *out = self.cart.peek_unit(UNIT_BYTES);
         u8::try_from(UNIT_BYTES).unwrap_or(32)
     }
 
@@ -632,15 +518,7 @@ impl G1Endpoint for AtomiswaveG1 {
             return;
         }
         let mut st = self.cart.save_state();
-        match st.source {
-            StreamSource::Program => {
-                st.stream_pos = st.stream_pos.saturating_add(u64::from(valid_bytes));
-            }
-            StreamSource::Record | StreamSource::File => {
-                st.stream_pos =
-                    st.stream_pos.wrapping_add(u64::from(valid_bytes)) & u64::from(LOCAL_DATA_MASK);
-            }
-        }
+        st.stream_pos = st.stream_pos.saturating_add(u64::from(valid_bytes));
         st.dma_dest = request.memory.wrapping_add(u32::from(valid_bytes));
         st.dma_transferred = st.dma_transferred.saturating_add(u32::from(valid_bytes));
         let _ = self.cart.load_state(st);
@@ -755,7 +633,7 @@ impl BoardEndpoints for AtomiswaveEndpoints {
         let slot = u16::try_from(offset & 0xFC).unwrap_or(0);
         if offset.trailing_zeros() >= 2 {
             let [lo, hi, ..] = value.to_le_bytes();
-            self.g1.write_port(slot, u16::from_le_bytes([lo, hi]));
+            let _ = self.g1.cart.write_reg(slot, u16::from_le_bytes([lo, hi]));
         }
     }
 
@@ -1144,34 +1022,26 @@ pub struct Cabinet {
     scanline: Vec<Output>,
 }
 
-const CART_SOCKETS: [RegionId; 2] = [sets::CART_PROGRAM, sets::CART_DATA];
+/// Regions that hold cartridge ROMs.
+const CART_REGIONS: [RegionId; 3] = [sets::CART_PROGRAM, sets::CART_DATA, sets::CARTRIDGE];
 
-/// Project-authored diagnostic sets carry no protected image.
-fn is_diagnostic(game: &GameDef) -> bool {
-    game.set.set_name.starts_with("aw_diag")
+fn declares(game: &GameDef, region: RegionId) -> bool {
+    game.set.regions.iter().any(|r| r.id == region)
 }
 
-/// A cartridge set that the files can be checked for, but that cannot start:
-/// its board logic is a protection device that is not emulated (M2).
+/// Whether `game` needs the network board of its cabinet, which is not
+/// emulated. Its files can be checked, but it cannot start.
 #[must_use]
-pub fn inventory_only(game: &GameDef) -> bool {
-    game.driver.board_id == BoardId::Atomiswave
-        && !is_diagnostic(game)
-        && game
-            .set
-            .regions
-            .iter()
-            .any(|r| CART_SOCKETS.contains(&r.id))
+pub fn needs_network_board(game: &GameDef) -> bool {
+    game.driver.board_id == BoardId::Atomiswave && declares(game, sets::COMM_MODULE)
 }
 
-/// Returns `true` for project-authored diagnostic sets and for an empty slot.
-/// The slot is empty when the set declares no cartridge socket and none was
-/// loaded: a cartridge set that lost its images is not an empty slot.
-/// Protected cartridges remain refused until M2 verification.
-fn runs_without_protection(game: &GameDef, regions: &LoadedRegions) -> bool {
-    game.driver.board_id == BoardId::Atomiswave
-        && (is_diagnostic(game)
-            || (!inventory_only(game) && CART_SOCKETS.iter().all(|&r| regions.get(r).is_none())))
+/// The board and the key of a commercial cartridge.
+fn catalogued(game: &GameDef) -> Option<&'static CartridgeSet> {
+    CARTRIDGES
+        .iter()
+        .copied()
+        .find(|cartridge| cartridge.game.set.set_name == game.set.set_name)
 }
 
 fn build_boot_memory(
@@ -1195,69 +1065,84 @@ fn build_boot_memory(
     Ok((mem, kind, config))
 }
 
-fn unprotected_g1(image: CartridgeImage, program_limit: u64) -> Result<AtomiswaveG1, StateError> {
-    AtomiswaveG1::unprotected(Cartridge::new(image), program_limit)
-        .map_err(|_| StateError::Identity)
+/// The cartridge that `cartridge` describes, with the ROM bytes of `regions`.
+fn commercial_cartridge(
+    cartridge: &CartridgeSet,
+    regions: &LoadedRegions,
+) -> Result<Cartridge, StateError> {
+    let set = cartridge.game.set;
+    let bytes = regions.get(sets::CARTRIDGE).ok_or(StateError::Identity)?;
+    let erased = set
+        .regions
+        .iter()
+        .find(|r| r.id == sets::CARTRIDGE)
+        .map_or(0xFF, |r| r.erased);
+    let (board, limit) = match cartridge.board {
+        CartridgeKind::Type1 => (CartridgeBoard::Type1, SINGLE_BANK_CART_BYTES),
+        CartridgeKind::Type2 => (CartridgeBoard::Type2, MAX_CART_BYTES),
+        CartridgeKind::Type3 => (CartridgeBoard::Type3, SINGLE_BANK_CART_BYTES),
+        CartridgeKind::Development => (CartridgeBoard::Development, SINGLE_BANK_CART_BYTES),
+    };
+    let size = bytes.len().min(limit);
+    // The header states the data-area base (`Cartridge::keyed`).
+    let mut image =
+        CartridgeImage::new(board, size, 0, erased).map_err(|_| StateError::Identity)?;
+    let mut roms: Vec<_> = set
+        .entries
+        .iter()
+        .filter(|e| e.region == sets::CARTRIDGE)
+        .map(|e| (e.offset, e.offset + e.length))
+        .collect();
+    roms.sort_unstable();
+    // Where two ROMs meet, the socket with the higher address answers.
+    let limits = roms.iter().skip(1).map(|&(base, _)| base).chain([size]);
+    for (&(base, end), limit) in roms.iter().zip(limits) {
+        let rom = bytes
+            .get(base..end.min(limit))
+            .ok_or(StateError::Identity)?;
+        let base = u32::try_from(base).map_err(|_| StateError::Identity)?;
+        image
+            .place_socket(base, rom.into())
+            .map_err(|_| StateError::Identity)?;
+    }
+    Cartridge::keyed(image, cartridge.key)
+        .map_err(|error| StateError::IncompatibleOption(error.reason()))
 }
 
-fn build_cartridge(regions: &LoadedRegions) -> Result<(AtomiswaveG1, CartridgeBoard), StateError> {
-    let prog = regions.get(sets::CART_PROGRAM);
-    let data = regions.get(sets::CART_DATA);
-    match (prog, data) {
-        (None, None) => Ok((
-            unprotected_g1(CartridgeImage::unpopulated(0xFF), 0)?,
-            CartridgeBoard::Unpopulated,
-        )),
-        (Some(prog_bytes), None) => {
-            if prog_bytes.is_empty() || prog_bytes.len() > MAX_CART_BYTES {
-                return Err(StateError::Identity);
-            }
-            let mut img = CartridgeImage::new(
-                CartridgeBoard::Type1,
-                prog_bytes.len(),
-                TYPE1_DATA_BASE,
-                0xFF,
-            )
-            .map_err(|_| StateError::Identity)?;
-            img.place_socket(0, prog_bytes.to_vec().into_boxed_slice())
+/// A diagnostic cartridge: a program region at 0 and a data region at the
+/// data-area base of the smallest board that holds them. A diagnostic that has
+/// only a boot flash leaves the slot empty.
+fn diagnostic_cartridge(regions: &LoadedRegions) -> Result<Cartridge, StateError> {
+    if CART_REGIONS.iter().all(|&r| regions.get(r).is_none()) {
+        return Ok(Cartridge::new(CartridgeImage::unpopulated(0xFF)));
+    }
+    let program = regions.get(sets::CART_PROGRAM).unwrap_or_default();
+    let data = regions.get(sets::CART_DATA).unwrap_or_default();
+    let fits = |data_base: u32, limit: usize| {
+        program.len() <= data_base as usize && data.len() <= limit - data_base as usize
+    };
+    let (board, data_base) = if fits(TYPE1_DATA_BASE, SINGLE_BANK_CART_BYTES) {
+        (CartridgeBoard::Type1, TYPE1_DATA_BASE)
+    } else if fits(TYPE2_DATA_BASE, MAX_CART_BYTES) {
+        (CartridgeBoard::Type2, TYPE2_DATA_BASE)
+    } else {
+        return Err(StateError::Identity);
+    };
+    let size = if data.is_empty() {
+        program.len()
+    } else {
+        data_base as usize + data.len()
+    };
+    let mut image =
+        CartridgeImage::new(board, size, data_base, 0xFF).map_err(|_| StateError::Identity)?;
+    for (base, bytes) in [(0, program), (data_base, data)] {
+        if !bytes.is_empty() {
+            image
+                .place_socket(base, bytes.into())
                 .map_err(|_| StateError::Identity)?;
-            Ok((
-                unprotected_g1(img, prog_bytes.len() as u64)?,
-                CartridgeBoard::Type1,
-            ))
-        }
-        (prog_opt, Some(data_bytes)) => {
-            let prog_len = prog_opt.map_or(0, <[u8]>::len);
-            let (board, data_base) = if prog_len <= TYPE1_DATA_BASE as usize
-                && data_bytes.len() <= (BANK_STRIDE - TYPE1_DATA_BASE) as usize
-            {
-                (CartridgeBoard::Type1, TYPE1_DATA_BASE)
-            } else if prog_len <= TYPE2_DATA_BASE as usize
-                && (TYPE2_DATA_BASE as usize).saturating_add(data_bytes.len()) <= MAX_CART_BYTES
-            {
-                (CartridgeBoard::Type2, TYPE2_DATA_BASE)
-            } else {
-                return Err(StateError::Identity);
-            };
-            let total_size = (data_base as usize)
-                .checked_add(data_bytes.len())
-                .filter(|&n| n <= MAX_CART_BYTES)
-                .ok_or(StateError::Identity)?;
-            let mut img = CartridgeImage::new(board, total_size, data_base, 0xFF)
-                .map_err(|_| StateError::Identity)?;
-            if let Some(prog_bytes) = prog_opt
-                && !prog_bytes.is_empty()
-            {
-                img.place_socket(0, prog_bytes.to_vec().into_boxed_slice())
-                    .map_err(|_| StateError::Identity)?;
-            }
-            if !data_bytes.is_empty() {
-                img.place_socket(data_base, data_bytes.to_vec().into_boxed_slice())
-                    .map_err(|_| StateError::Identity)?;
-            }
-            Ok((unprotected_g1(img, prog_len as u64)?, board))
         }
     }
+    Ok(Cartridge::new(image))
 }
 
 impl Cabinet {
@@ -1265,29 +1150,53 @@ impl Cabinet {
     /// 128 KiB battery SRAM.
     ///
     /// # Errors
-    /// Refuses protected commercial sets (M2 boundary), invalid DIP bits,
-    /// missing boot flash, oversized cartridge regions or wrong-length SRAM.
+    /// Refuses a commercial cartridge whose program does not match its key, a
+    /// set that needs the network board, a cartridge that the catalogue does
+    /// not hold, invalid DIP bits, missing boot flash, oversized cartridge
+    /// regions or wrong-length SRAM.
     pub(crate) fn new(
         game: &'static GameDef,
         regions: &LoadedRegions,
         dips_byte: u8,
         kept_sram: Option<&[u8]>,
     ) -> Result<Box<Self>, StateError> {
-        if !runs_without_protection(game, regions) {
-            return Err(StateError::IncompatibleOption(PROTECTED_CART_OPTION));
-        }
-        if regions.get(sets::COMM_MODULE).is_some() {
-            return Err(StateError::IncompatibleOption(PROTECTED_CART_OPTION));
+        Self::with_cartridge(game, regions, dips_byte, kept_sram, catalogued(game))
+    }
+
+    /// [`Self::new`] with the board and key of the cartridge given.
+    pub(crate) fn with_cartridge(
+        game: &'static GameDef,
+        regions: &LoadedRegions,
+        dips_byte: u8,
+        kept_sram: Option<&[u8]>,
+        cartridge: Option<&CartridgeSet>,
+    ) -> Result<Box<Self>, StateError> {
+        if needs_network_board(game) || regions.get(sets::COMM_MODULE).is_some() {
+            return Err(StateError::IncompatibleOption(NETWORK_BOARD_OPTION));
         }
         let dips = DipSwitches::from_packed(dips_byte).ok_or(StateError::InvalidScalar)?;
         let (memory, flash_kind, flash_config) = build_boot_memory(regions, kept_sram)?;
-        let (g1, cart_board) = build_cartridge(regions)?;
+        let cart = if let Some(cartridge) = cartridge {
+            commercial_cartridge(cartridge, regions)?
+        } else if CART_REGIONS
+            .iter()
+            .all(|&r| !declares(game, r) && regions.get(r).is_none())
+        {
+            Cartridge::new(CartridgeImage::unpopulated(0xFF))
+        } else if game.set.set_name.starts_with("aw_diag") {
+            diagnostic_cartridge(regions)?
+        } else {
+            // A cartridge set that lost its images is not an empty slot.
+            return Err(StateError::IncompatibleOption(UNKNOWN_CARTRIDGE_OPTION));
+        };
         let config = Config {
             flash_kind,
             flash_config,
-            cart_board,
+            cart_board: cart.image().board(),
+            cart_key: cart.logic().key(),
             dips: dips_byte,
         };
+        let g1 = AtomiswaveG1::new(cart);
         let mut board = HollyBoard::power_on(BoardProfile::ATOMISWAVE);
         let endpoints = AtomiswaveEndpoints::new(memory, g1, dips);
         board.sync_lines(&endpoints);

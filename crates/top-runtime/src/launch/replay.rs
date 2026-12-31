@@ -42,13 +42,19 @@ use std::{
 };
 
 use sha2::{Digest as _, Sha256};
-use top_content::{ImportOptions, Source, StreamOptions, firmware::images, mmi::MmiSet};
+use top_content::{
+    ImportOptions, Source, StreamOptions,
+    firmware::images,
+    mmi::{MmiError, MmiSet},
+};
 use top_core::{CdMedia, pippin::DiscSet};
 use top_workbench::{Console, DigestScheme, Manifest, Medium, MovieStart, SeatManifest};
 
 pub use report::{Report, inspect};
 
-use super::{a2600, a5200, a7800, channelf, gb, lynx, md, neogeo, odyssey, pce, sms, snes, x32};
+use super::{
+    a2600, a5200, a7800, channelf, gb, ld, lynx, mcd, md, neogeo, odyssey, pce, sms, snes, x32,
+};
 use crate::{
     FrameReceiver, MonotonicClock, Runtime, RuntimeOptions, RuntimeSession,
     movie::{self, BenchMovie, MovieRefusal},
@@ -66,6 +72,9 @@ const FAMILIES: &[Family] = &[
     Family::new("gb-dmg07", gb_quad),
     Family::new("lynx", lynx),
     Family::new("lynx-link", lynx_link),
+    Family::new("mcd", mega_cd),
+    Family::new("32xcd", x32_cd),
+    Family::new("mld", mega_ld).in_one_file(mcd::LD_SIDE),
     Family::new("neogeo", neogeo).in_one_file_per_slot(),
     Family::new("odyssey", odyssey).without_file(odyssey::CARD),
     Family::new("pce", pce).in_one_file(pce::LD_SIDE),
@@ -275,15 +284,10 @@ fn pce(files: &Files<'_>) -> Opened {
         Some(medium) => hucard(&files.image(0, pce::HUCARD)?, medium)?,
     };
     let firmware = files.firmware(0, pce::FIRMWARE);
-    if let Some(path) = files.path(0, pce::LD_SIDE) {
-        let mmi = MmiSet::open(path, files.given.staging)?;
-        let sides = super::ld::side_media_from_mmi(&mmi);
-        for (side, found) in files.media(0, pce::LD_SIDE).zip(sides) {
-            files.check(side, found.digest, path);
-        }
+    if let Some(mmi) = files.laser_disc(0)? {
         let media = pce::PceLdMedia {
             firmware: &firmware,
-            mmi: Arc::new(mmi),
+            mmi,
             hucard: some(&hucard),
         };
         files.machine(pce::from_ld_movie(files.movie, &media)?)
@@ -384,8 +388,9 @@ fn snes_program(file: Vec<u8>, medium: &Medium) -> Vec<u8> {
         .map_or(file, |content| content.rom.into())
 }
 
-/// A 32X with a cartridge.
-fn x32(files: &Files<'_>) -> Opened {
+/// The boot ROMs of a 32X. All three are looked up first, so that a refusal
+/// names each missing one.
+fn adapter(files: &Files<'_>) -> Result<top_session::S32xFirmware, x32::ReplayLaunchError> {
     fn sized<const N: usize>(
         (role, image): (&'static str, Vec<u8>),
     ) -> Result<Box<[u8; N]>, x32::ReplayLaunchError> {
@@ -394,16 +399,20 @@ fn x32(files: &Files<'_>) -> Opened {
             .map_err(|_| x32::ReplayLaunchError::MissingMedia(role))
     }
 
-    let cartridge = files.image(0, x32::CARTRIDGE)?;
-    let tmss = files.firmware(0, x32::TMSS);
-    // All three are looked up first, so that a refusal names each missing one.
     let [vectors, master, slave] =
         [x32::VECTORS, x32::MASTER, x32::SLAVE].map(|role| (role, files.firmware(0, role)));
-    let firmware = top_session::S32xFirmware {
+    Ok(top_session::S32xFirmware {
         overlay: sized(vectors)?,
         master: sized(master)?,
         slave: sized(slave)?,
-    };
+    })
+}
+
+/// A 32X with a cartridge.
+fn x32(files: &Files<'_>) -> Opened {
+    let cartridge = files.image(0, x32::CARTRIDGE)?;
+    let tmss = files.firmware(0, x32::TMSS);
+    let firmware = adapter(files)?;
     let media = x32::X32Media {
         cartridge: &cartridge,
         tmss: &tmss,
@@ -411,6 +420,50 @@ fn x32(files: &Files<'_>) -> Opened {
     };
     let user = top_session::MdSettings::default();
     files.machine(x32::from_movie(files.movie, media, &user)?)
+}
+
+/// A Mega CD, booted from its disc or from a cartridge.
+fn mega_cd(files: &Files<'_>) -> Opened {
+    let cartridge = files.image(0, mcd::CARTRIDGE)?;
+    let [bios, tmss, svp] = [mcd::BIOS, mcd::TMSS, mcd::SVP].map(|role| files.firmware(0, role));
+    let discs = files.discs(0, mcd::DISC)?;
+    let media = mcd::McdMedia {
+        cartridge: &cartridge,
+        tmss: &tmss,
+        svp: &svp,
+        bios: &bios,
+        adapter: None,
+        discs: &discs,
+    };
+    let user = top_session::MdSettings::default();
+    files.machine(mcd::from_movie(files.movie, media, &user)?)
+}
+
+/// A 32X CD, booted from its disc or from a cartridge.
+fn x32_cd(files: &Files<'_>) -> Opened {
+    let cartridge = files.image(0, mcd::CARTRIDGE)?;
+    let [bios, tmss] = [mcd::BIOS, mcd::TMSS].map(|role| files.firmware(0, role));
+    let adapter = adapter(files)?;
+    let discs = files.discs(0, mcd::DISC)?;
+    let media = mcd::McdMedia {
+        cartridge: &cartridge,
+        tmss: &tmss,
+        svp: &[],
+        bios: &bios,
+        adapter: Some(&adapter),
+        discs: &discs,
+    };
+    let user = top_session::MdSettings::default();
+    files.machine(mcd::from_x32_movie(files.movie, media, &user)?)
+}
+
+/// The Sega PAC of a `LaserActive`.
+fn mega_ld(files: &Files<'_>) -> Opened {
+    let bios = files.firmware(0, mcd::BIOS);
+    let mmi = files.laser_disc(0)?;
+    let media = mcd::MldMedia { bios: &bios, mmi };
+    let user = top_session::MdSettings::default();
+    files.machine(mcd::from_ld_movie(files.movie, media, &user)?)
 }
 
 /// What the user supplies to open a movie.
@@ -735,6 +788,19 @@ impl<'a> Files<'a> {
                 Ok(disc.into_parts().0)
             })
             .collect()
+    }
+
+    /// The set with the sides of a `LaserDisc`, when the movie has one.
+    fn laser_disc(&self, console: usize) -> Result<Option<Arc<MmiSet>>, MmiError> {
+        let Some(path) = self.path(console, ld::LD_SIDE) else {
+            return Ok(None);
+        };
+        let mmi = MmiSet::open(path, self.given.staging)?;
+        let sides = ld::side_media_from_mmi(&mmi);
+        for (side, found) in self.media(console, ld::LD_SIDE).zip(sides) {
+            self.check(side, found.digest, path);
+        }
+        Ok(Some(Arc::new(mmi)))
     }
 
     /// The firmware image that the movie names, from the user's folder. Empty

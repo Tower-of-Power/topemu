@@ -33,6 +33,13 @@
 //! - The budget is checked before each instruction: a backend retires an
 //!   instruction only if it fits [`NativeContext::remaining_cycles`] and
 //!   [`NativeContext::remaining_instructions`]. When in doubt, `step` decides.
+//! - Only register instructions are retired: kinds `Register` and `Mova` of
+//!   [`OpKind`](super::OpKind). They cannot fault, reach memory or a device,
+//!   drop a block or change the mode.
+//! - The engine checks these two only in builds with debug assertions. In a
+//!   release build it believes the backend, so a backend has to hold them by
+//!   construction. The position in the block and the kind of a branch are
+//!   checked in every build.
 //! - Once [`NativeContext::finished`] is `true` the block is over: the budget
 //!   ran out, a device was touched, an exception was taken, or the block wrote
 //!   over itself. The backend returns without another write.
@@ -197,12 +204,16 @@ impl NativeContext<'_> {
         !self.host.finished()
     }
 
-    /// Reports the next `count` instructions as done. They must be straight-line
-    /// instructions that neither end the block nor changed SR or FPSCR mode
-    /// bits, and they must fit the budget.
+    /// Reports the next `count` instructions as done. Each must be a register
+    /// instruction ([`OpKind`](super::OpKind) `Register` or `Mova`), and
+    /// together they must fit the budget. A load, a store, FPU arithmetic, a
+    /// cache instruction or a change of mode always goes through
+    /// [`Self::step`]: it can fault, touch a device or drop this very block,
+    /// and nothing here would notice.
     ///
     /// # Panics
     /// If the block is finished or has fewer than `count` instructions left.
+    /// With debug assertions, also if the budget or a kind does not allow it.
     pub fn retire(&mut self, count: usize) {
         self.host.retire(count);
     }
@@ -213,7 +224,8 @@ impl NativeContext<'_> {
     /// taken, the slot has not run.
     ///
     /// # Panics
-    /// If the block is finished or the next instruction is not a branch.
+    /// If the block is finished or the next instruction is not a branch. With
+    /// debug assertions, also if the budget or the slot does not allow it.
     pub fn retire_branch(&mut self, taken: bool, target: u32) {
         self.host.retire_branch(taken, target);
     }
@@ -242,6 +254,9 @@ pub struct NativeStats {
     pub refused: u64,
     /// Block runs that went through the backend.
     pub runs: u64,
+    /// Guest instructions that the backend retired, so that ran as host code.
+    /// The ones it passed to the interpreter with a step are not in here.
+    pub instructions: u64,
     /// Handles freed one by one.
     pub released: u64,
     /// Times all handles were freed at once.
@@ -374,6 +389,14 @@ impl NativeLink {
         self.running = true;
         self.stats.runs = self.stats.runs.saturating_add(1);
         Some(backend)
+    }
+
+    /// Counts instructions that the running backend retired.
+    pub(super) fn booked(&mut self, instructions: u32) {
+        self.stats.instructions = self
+            .stats
+            .instructions
+            .saturating_add(u64::from(instructions));
     }
 
     /// Takes the backend back after a run.

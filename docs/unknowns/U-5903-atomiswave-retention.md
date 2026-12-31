@@ -34,5 +34,5 @@ on disposable test data.
 
 ## Current implementation choice
 
-No driver yet. Persist the entire SRAM and firmware changes independently. Leave layout and
-clear policy to the BIOS.
+The entire SRAM has a save file for each set. Boot flash changes have none yet
+(U-5902). Leave layout and clear policy to the BIOS.

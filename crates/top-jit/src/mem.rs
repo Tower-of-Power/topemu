@@ -366,7 +366,7 @@ impl ExecutableArena {
 
     /// Returns the base address as `usize` for OS-level diagnostic / W^X
     /// verification tests only. Never expose this value to guest state.
-    #[cfg(test)]
+    #[cfg(all(test, target_os = "linux"))]
     #[must_use]
     pub(crate) fn debug_base_addr(&self) -> usize {
         self.base as usize
@@ -884,8 +884,8 @@ mod os {
             if let Some(Ok(mutex)) = POOL.get() {
                 if let Ok(mut guard) = mutex.lock() {
                     let addr = base as usize;
-                    if addr >= guard.base {
-                        guard.pool.deallocate(addr - guard.base, len);
+                    if let Some(offset) = addr.checked_sub(guard.base) {
+                        guard.pool.deallocate(offset, len);
                     }
                 }
             }

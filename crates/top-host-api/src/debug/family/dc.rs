@@ -3,7 +3,7 @@
 //! Display lists use the 32-bit texture memory path, textures the 64-bit
 //! path. Addresses are byte offsets before mirroring unless given in words.
 
-use alloc::{boxed::Box, vec::Vec};
+use alloc::{boxed::Box, string::String, vec::Vec};
 
 use crate::{AddressSpace, DebugError, Probe, SourceId, Time, TraceEntry};
 
@@ -606,6 +606,40 @@ pub struct DcGdEvent {
     pub byte_count: u16,
 }
 
+/// Whether the host code backend of the SH-4 blocks works.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum DcNativeState {
+    /// The host could not make a backend, for this reason. The cached
+    /// interpreter runs every block.
+    Refused(String),
+    Active,
+    /// The backend gave up in the middle of the session. The cached interpreter
+    /// runs every block since then.
+    Failed,
+}
+
+/// SH-4 blocks that run as host code. It says how the emulator works and
+/// nothing about the console: no value here changes a result or enters a state.
+/// The counters start when the block engine does.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct DcNativeView {
+    pub state: DcNativeState,
+    /// Blocks that got host code.
+    pub compiled: u64,
+    /// Blocks with nothing that pays off as host code.
+    pub refused: u64,
+    /// Block runs that went through the backend.
+    pub runs: u64,
+    /// SH-4 instructions that ran as host code.
+    pub native_instructions: u64,
+    /// SH-4 instructions of all blocks, host code included.
+    pub block_instructions: u64,
+    /// Blocks whose host code was freed alone.
+    pub released: u64,
+    /// Times that all host code was freed at once.
+    pub clears: u64,
+}
+
 /// Passive views of the Dreamcast hardware and controls for debugger storage.
 /// Use [`Probe::peek`] with [`DC_SH4_BUS`] or [`DC_ARM_BUS`] for logical memory,
 /// or [`DC_MAIN_RAM`], [`DC_TEXTURE_RAM`] and [`DC_WAVE_RAM`] for physical bytes.
@@ -615,6 +649,10 @@ pub trait DcProbeExt: Probe {
 
     /// SH-4 MMU control registers, ITLB (4 entries) and UTLB (64 entries).
     fn dc_mmu(&self) -> DcMmuView;
+
+    /// How SH-4 blocks run as host code. `None` if the host did not ask for it
+    /// or the session runs without the block engine.
+    fn dc_native(&self) -> Option<DcNativeView>;
 
     /// Issued instructions in order since the last start or clear, or
     /// `None` while disabled. Sequence numbers start at zero per processor.

@@ -168,7 +168,8 @@ clocks never enter this graph below the facade.
    compatible clone inheritance, e.g. `kofnwj` overriding `kofnw` program
    at zero. Use `archive_parent` for lookup alone where the entire layout
    changes, e.g. `rumblefp` versus `rumblef`. Preserve bad-dump flags.
-   Do not treat a reference model's internal selector as a dumped key file.
+   Do not treat a reference model's internal selector as a dumped key file:
+   the key of the board logic is a cited value of the recipe.
 4. Exercise named directories, ZIP and 7z, split, non-merged and merged
    parents with `arcade_set`. Resolve dependency order and replace complete
    load chains by region/base/lane. Check CRC32, SHA-1 and exact length,
@@ -306,9 +307,9 @@ module does not prevent verification of a digital cabinet.
 | [ ] | R0–R3 | DC witnesses unchanged. Same diagnostic on both small geometries. Verify 0D alias, narrow/wide pixel readback, ARM FIQ and independent endpoints. |
 | [x] | M0a reset | Select IC23 by hash. Boot a synthetic reset program, verify all block boundaries, timers and IRQ masks, then run owner firmware unmodified. Record the first slot probe and no-cart result. Result: [U-5904](../../unknowns/U-5904-atomiswave-post.md). |
 | [ ] | M0b service | With the required medium present, reach the real menu by Test and SW-2. Navigate with Service and both Start durations, run RAM and colour tests, record SPG, RTC and first audio. Keep this gate open if the BIOS requires M2 first: it does, `awbios` holds no menu (U-5904). |
-| [x] | M1 first cart | A project-authored diagnostic loader and synthetic device exercise PIO, records, file offsets, banks, DMA into RAM and an SH-4 handoff. Verify failure on truncation, abort and denied destination. This proves transport only. Result: `crates/top-machine-arcade/src/tests/atomiswave/cart.rs` runs a Type 1 cartridge with the `dolphin` layout and made-up board logic to the handoff. It also covers reset and a savestate inside a DMA, and the Type 2 banks. |
-| [ ] | M2 protected media | Validate matching board and authorized protection-device inputs separately from inventory. Refuse missing or mismatched dependencies. Verify firmware-led header, program transfer and normal handoff with an original Type 1 set. Keep protected sets inventory-only until verified. No distributed keys or substituted results. |
-| [ ] | M3 digital play | Start with `dolphin` for one Type 1 program and five data sockets, then `ggx15` for credit polling and `kofnw` / `kofnwj` for clone handling. Require attract, both coin slots, Start, a repeatable playable interval, service return and a cold boot retaining settings. Verify all five actions on the I/O screen. |
+| [x] | M1 first cart | A project-authored diagnostic loader and synthetic device exercise PIO, records, file offsets, banks, DMA into RAM and an SH-4 handoff. Verify failure on truncation, abort and denied destination. This proves transport only. Result: `crates/top-machine-arcade/src/tests/atomiswave/cart.rs` runs a Type 1 cartridge with the `dolphin` layout behind the board logic of a made-up key to the handoff. It also covers reset and a savestate inside a DMA, and the Type 2 banks. |
+| [ ] | M2 protected media | Restore DMA words with the board logic that the recipe's key selects, and leave PIO words as they are. Check the program checksum once at load, and refuse a mismatch with its reason. By the owner's decision of 2026-12-31 the source holds the tables and keys as cited facts ([§4](README.md#boot-and-protection-boundary)). No key search, default key, patched code or substituted result. Result so far: `protection.rs` and 34 recipes, tested with made-up images. Open: firmware-led header, program transfer and normal handoff with an original Type 1 set. |
+| [ ] | M3 digital play | Start with `dolphin` for one Type 1 program and five data sockets, then `ggx15` for credit polling and `kofnw` / `kofnwj` for clone handling. Require attract, both coin slots, Start, a repeatable playable interval, service return and a cold boot retaining settings. Verify all five actions on the I/O screen. Result so far: a set starts from the headless tool and the desktop library, with both switches in the game's settings, two players, both coin slots, Service and Test, savestates and a file for the battery SRAM. Tested with project-owned programs only. Everything that needs an original set is open. |
 | [ ] | M3b coverage | `ngbc` / `ngbcj` and `mslug6` for Type 2, `blokpong` for Type 3 and rotation, `rumblefp` for a replacement development layout. Check first/last populated data and absent banks. Qualify IC48 independently. |
 | [ ] | M4 controls | `ggisuka` four players and four chutes, `maxspeed` / `ftspeed` pedal and steering sweeps, `sprtshot` gun pulse and offscreen, `basschal` relative counts. Compare both ID readback and guest reports. |
 | [ ] | M4b communications | Separate serial, SAMLAN and Sega-board fixtures. Replay deterministic local links, unplug and reconnect across a cut. Verify `xtrmhnt2` missing board versus present offline before reporting support. |
@@ -332,7 +333,7 @@ switch. M0b can depend on M2, so the no-cart result is a separate gate.
   Compare operator-visible outcomes against S, bus events against the
   named provisional source, and pixels against the shared software model.
   Report skipped media cases explicitly. Keep media, captures containing
-  game data, keys and extracted assets outside issues, commits and PRs.
+  game data and extracted assets outside issues, commits and PRs.
 - **Inspection.** Provide side-effect-free views of SH-4 PC, pending
   transfer and IRQs, Maple phase, cabinet edges, SPG line, audio position
   and flash busy status through `top-host-api/src/debug/family/arcade.rs`.

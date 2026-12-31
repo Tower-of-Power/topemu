@@ -158,8 +158,8 @@ fn check_program(game: &GameDef) -> Result<(), Error> {
     if top_core::arcade::drivers::cps2::inventory_only(game) {
         return Err(Error::UnsupportedCps2Program(game.set.set_name));
     }
-    if top_core::arcade::drivers::atomiswave::inventory_only(game) {
-        return Err(Error::UnsupportedProtection(game.set.set_name));
+    if top_core::arcade::drivers::atomiswave::needs_network_board(game) {
+        return Err(Error::NetworkBoard(game.set.set_name));
     }
     Ok(())
 }
@@ -376,6 +376,7 @@ impl FamilyRuntime for Cabinets {
         let mut rows = option_schema();
         rows.extend(dip_options());
         rows.extend(board_options(BoardId::Frogger));
+        rows.extend(board_options(BoardId::Atomiswave));
         rows.extend(mvs_options());
         rows
     }
@@ -489,7 +490,7 @@ impl Start {
             eeprom_mie.memory.as_deref(),
             NonZeroU64::MIN,
         )
-        .map_err(|e| io::Error::other(format!("Arcade boot: {e:?}")))?;
+        .map_err(|e| boot_error(&e))?;
         if let (Some(why), Some(id)) = (found.detached, save) {
             session.saves().detach(id, why);
         }
@@ -501,6 +502,14 @@ impl Start {
         }
         Ok(Console { session, files })
     }
+}
+/// A board that refuses its set names the reason in words. The player reads
+/// it as it is.
+fn boot_error(error: &top_core::StateError) -> io::Error {
+    io::Error::other(match error {
+        top_core::StateError::IncompatibleOption(reason) => format!("Arcade boot: {reason}"),
+        error => format!("Arcade boot: {error:?}"),
+    })
 }
 impl FamilyStart for Start {
     fn session(&self) -> io::Result<Box<dyn CoreSession>> {
@@ -751,12 +760,12 @@ mod tests {
     }
 
     #[test]
-    fn atomiswave_cartridge_is_listed_and_refused_with_its_reason() {
+    fn atomiswave_cartridges_are_listed_and_only_the_network_set_is_refused() {
         let root = Scratch::new();
         let folder = root.0.join("dolphin");
         std::fs::create_dir(&folder).unwrap();
         assert_eq!(RUNTIME.scan_set(&folder).unwrap().descriptor, b"dolphin");
-        // A missing file is named before the protection is.
+        // A missing file is named.
         let Some(Err(StartError::Content(error))) =
             RUNTIME.whole_set(&folder, &root.0, &Config::default(), false)
         else {
@@ -767,16 +776,29 @@ mod tests {
             Some(Error::Rom(arcade::RomError::Missing("bios0.ic23")))
         ));
 
-        let Err(StartError::Content(error)) = game(b"dolphin") else {
-            panic!("a protected cartridge must not start");
+        assert_eq!(game(b"dolphin").unwrap().set.set_name, "dolphin");
+        let Err(StartError::Content(error)) = game(b"xtrmhnt2") else {
+            panic!("a cartridge with a network board must not start");
         };
         assert!(matches!(
             error.downcast_ref::<Error>(),
-            Some(Error::UnsupportedProtection("dolphin"))
+            Some(Error::NetworkBoard("xtrmhnt2"))
         ));
         assert_eq!(
             error.to_string(),
-            "The protection device of the dolphin cartridge is not emulated"
+            "The network board of the xtrmhnt2 cartridge is not emulated"
+        );
+    }
+
+    #[test]
+    fn a_board_that_refuses_its_set_is_quoted_to_the_player() {
+        assert_eq!(
+            boot_error(&top_core::StateError::IncompatibleOption("Wrong program")).to_string(),
+            "Arcade boot: Wrong program"
+        );
+        assert_eq!(
+            boot_error(&top_core::StateError::InvalidScalar).to_string(),
+            "Arcade boot: InvalidScalar"
         );
     }
 
@@ -1003,5 +1025,114 @@ mod tests {
             rebooted.session.saves().image(MIE_EEPROM).unwrap(),
             &mie_bytes
         );
+    }
+
+    #[test]
+    fn atomiswave_set_starts_from_its_folder_with_firmware_beside_it() {
+        use top_core::arcade::romset::atomiswave::{DIAGNOSTIC_BIOS_BYTES, DIAGNOSTIC_CART_BYTES};
+
+        for name in ["aw_diag", "dolphin"] {
+            let game = REGISTRY.game(name).unwrap();
+            let rows = game_options(&crate::content_key::image(descriptor(game)));
+            let rows: Vec<_> = rows.iter().map(|r| (&*r.key, &*r.default)).collect();
+            assert_eq!(rows, [("arcade_sw1", "15khz"), ("arcade_sw2", "off")]);
+        }
+        let scratch = Scratch::new();
+        let folder = scratch.0.join("aw_diag");
+        let firmware = scratch.0.join("firmware");
+        let bios = firmware.join("awbios_diag");
+        std::fs::create_dir(&folder).unwrap();
+        std::fs::create_dir_all(&bios).unwrap();
+        std::fs::write(folder.join("aw_diag.prog"), DIAGNOSTIC_CART_BYTES).unwrap();
+        let row = RUNTIME.scan_set(&folder).unwrap();
+        assert_eq!((row.set_name, row.board), ("aw_diag", "atomiswave"));
+        let mut config = Config::default();
+        config.options.insert("arcade_sw1".into(), "31khz".into());
+        let load = || {
+            RUNTIME
+                .whole_set(&folder, &firmware, &config, false)
+                .unwrap()
+        };
+        assert!(load().is_err());
+        std::fs::write(bios.join("awbios_diag.ic23"), DIAGNOSTIC_BIOS_BYTES).unwrap();
+        let content = load().unwrap();
+        let start = RUNTIME
+            .prepare(&StartRequest {
+                config: &config,
+                content: &content,
+                firmware: &firmware,
+                key: "game",
+            })
+            .unwrap();
+        assert_eq!(start.expected_save().unwrap().unwrap().1, 131_072);
+        let mut session = start.session().unwrap();
+        assert_eq!(session.options().value("arcade_sw1"), Some("31khz"));
+        assert_eq!(session.options().value("arcade_sw2"), Some("off"));
+    }
+
+    #[test]
+    fn atomiswave_battery_memory_is_a_file_of_the_cabinet() {
+        use top_core::arcade::{
+            LoadOp, RomEntry, RomFlags, RomSetDef, Signature, romset::atomiswave,
+        };
+
+        // mov.l @(2,pc),r1; mov #0,r0; loop: mov.l r0,@r1; add #1,r0;
+        // bra loop; nop; the address of the battery SRAM.
+        let code: Vec<u8> = [
+            0xD102_u16, 0xE000, 0x2102, 0x7001, 0xAFFC, 0x0009, 0x0000, 0xA020,
+        ]
+        .iter()
+        .flat_map(|word| word.to_le_bytes())
+        .collect();
+        let sig = Signature::of(&code);
+        let set = Box::leak(Box::new(RomSetDef {
+            regions: Box::leak(Box::new([atomiswave::ic23_region()])),
+            entries: Box::leak(Box::new([RomEntry {
+                name: "counter.ic23",
+                region: atomiswave::BOOT_FLASH_IC23,
+                offset: 0,
+                length: code.len(),
+                sha1: sig.sha1,
+                crc32: sig.crc32,
+                op: LoadOp::Raw,
+                flags: RomFlags::NONE,
+            }])),
+            ..RomSetDef::empty("aw_diag_counter")
+        }));
+        let regions = assemble_regions(
+            &REGISTRY.resolve(set).unwrap(),
+            &[("counter.ic23", code.as_slice())][..],
+        )
+        .unwrap();
+        let game = REGISTRY.game("aw_diag").unwrap();
+        let start = Start {
+            game,
+            regions: Arc::new(regions),
+            dips: vec![0],
+            digest: image_medium("cartridge", descriptor(game)).digest,
+        };
+        let scratch = Scratch::new();
+        let path = scratch.0.join(start.expected_save().unwrap().unwrap().0);
+        let open = || start.boot(Some(scratch.0.clone().into()));
+
+        let mut console = open().unwrap();
+        let picture = tool::run_frame(&mut console.session, &tool::Frame::default()).unwrap();
+        assert_eq!((picture.width, picture.height), (640, 480));
+        let mut media = SaveMedia::take(&mut console).unwrap().unwrap();
+        media
+            .commit(std::time::Duration::ZERO, &mut console)
+            .unwrap();
+        media.close(&mut console).unwrap();
+        drop(console);
+        let kept = std::fs::read(&path).unwrap();
+        assert_eq!(kept.len(), 131_072);
+        assert_ne!(kept[..4], [0; 4]);
+
+        let id = cabinet_save(game).unwrap();
+        let mut again = open().unwrap();
+        assert_eq!(again.session.saves().image(id), Some(kept.as_slice()));
+        drop(again);
+        std::fs::write(&path, &kept[..32_768]).unwrap();
+        assert!(open().is_err());
     }
 }

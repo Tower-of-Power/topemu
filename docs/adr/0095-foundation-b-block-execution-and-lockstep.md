@@ -368,6 +368,21 @@ The SH-4 is the first user (`crates/top-sh7750/src/play/native.rs`, issue
    tests of the back-end ran there and the retail windows of
    [the Dreamcast measurements](../research/dc/performance.md) gave the same
    digests.
+8. **The host makes the back-end.** For the Dreamcast, `DcStart::native` in
+   `top-runtime` asks for it. The runtime makes it on the thread of the core and
+   hands it to the session, which gives it to the block engine. Only Balanced
+   has blocks, so Accurate ignores it. A host without a back-end for its
+   processor, or without executable memory, runs the interpreter, and the
+   session tells the debugger why. Nothing of this is in a state.
+9. **Owed.** The Dreamcast has no input recordings and no running rewind yet, so
+   that part of ADR-0076 §7.4 is not tested. The change that adds them tests
+   recordings made with host code and replayed without it, and the reverse.
+
+The SH-4 back-end is `crates/top-jit/src/sh4/native.rs`. It cuts a block into
+segments of register instructions, with the closing branch where it can, and
+steps everything between them. A segment works on the registers of the chip in
+place, calls nothing and has no exit before its end, so its cost is known before
+it starts: it runs only if its worst case fits the budget.
 
 `unsafe` stays where §5 puts it: the contract and the engine are safe code.
 
@@ -449,6 +464,12 @@ interpreter without a back-end pays neither.
   failure after any number of blocks and a block given back in the middle all
   equal the interpreter; the whole lockstep suite runs a second time on that
   back-end.
+- `crates/top-jit` compares the SH-4 back-end of §7 with the cached interpreter
+  after each step: every register instruction, every branch and slot, mixed
+  programs under small budgets, translated code, code that patches itself, a
+  flush during a run, a full buffer and a failure. A pull request runs this on
+  x86-64 Linux. `.github/workflows/arm64-jit.yml` runs it on ARM64 Linux, macOS
+  and Windows, by hand.
 - `python3 tools/arch_lint.py` passes with `top-block` registered as
   `layer = "library"`, `#![no_std]`, and `#![forbid(unsafe_code)]`.
 - Future `K-04`/`K-05` PRs must additionally test W^X transitions (verifying a

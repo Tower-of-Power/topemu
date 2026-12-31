@@ -134,6 +134,9 @@ pub struct CompiledBlock {
     pub start_pc: u32,
     /// Starting 29-bit physical address of this block.
     pub phys_start: u32,
+    /// Mode the block was decoded under (`BlockKey::mode`, `mode_bits`). It
+    /// holds while the block runs.
+    pub mode: u32,
     /// Physical code-page span (always a single 1 KiB page).
     pub span: PageSpan,
     /// Number of valid straight-line entries in `ops`.
@@ -211,6 +214,7 @@ pub fn compile_block_fast<E: FastMemoryBus + ?Sized, F: CodeMemoryPolicy>(
     let mut block = CompiledBlock {
         start_pc,
         phys_start: canon_start,
+        mode,
         span: PageSpan::single(phys_page),
         len: 0,
         ops: [DecodedOp::EMPTY; MAX_BLOCK_OPS],

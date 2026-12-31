@@ -161,7 +161,7 @@ fn record_power_on(rig: &mut Rig<'_>) {
     .unwrap();
 }
 
-fn state(rig: &mut Rig<'_>) -> (Time, u64) {
+pub(super) fn state(rig: &mut Rig<'_>) -> (Time, u64) {
     let session = &mut rig.driver.session;
     (session.cut(), session.state_hash().unwrap())
 }

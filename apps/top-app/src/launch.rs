@@ -3568,7 +3568,7 @@ impl Staged {
     ) -> Result<GameRuntime, Refusal> {
         options.content.clone_from(&self.content);
         if let Some(replay::MovieAtStart::Play(movie)) = &self.movie {
-            return self.spawn_replay(clock, options, movie);
+            return self.spawn_replay(clock, options, movie, media);
         }
         let save_path = self.save_enabled.then(|| self.files.save.clone());
         if let Some(path) = &save_path {

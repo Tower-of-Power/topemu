@@ -77,7 +77,13 @@ impl Parameters {
                 hash.update([profile]);
             }
             DriverConfig::Cps2(cfg) => hash.update(cfg.wiring()),
-            DriverConfig::Atomiswave(cfg) => hash.update(cfg.identity_bytes()),
+            DriverConfig::Atomiswave(cfg) => {
+                hash.update(cfg.identity_bytes());
+                // Only a commercial cartridge has one.
+                if let Some(key) = cfg.cart_key {
+                    hash.update([key]);
+                }
+            }
             DriverConfig::Midway(_, wiring) => hash.update([wiring as u8]),
             DriverConfig::Naomi(cfg) => hash.update(cfg.identity_bytes()),
         }
@@ -810,7 +816,7 @@ fn arcade_layouts_are_locked() {
         1,
         file::layout::<top_audio::CdResampler>(),
     );
-    file::assert_locked_layout(naomi::CHUNK_BOARD, 1, file::layout::<naomi::BoardScalars>());
+    file::assert_locked_layout(naomi::CHUNK_BOARD, 2, file::layout::<naomi::BoardScalars>());
     file::assert_locked_layout(naomi::CHUNK_SH4, 1, file::layout::<top_sh7750::Sh7750>());
     file::assert_locked_layout(naomi::CHUNK_HOLLY, 1, file::layout::<naomi::HollyScalars>());
     file::assert_locked_layout(naomi::CHUNK_AUDIO, 1, file::layout::<naomi::AudioScalars>());

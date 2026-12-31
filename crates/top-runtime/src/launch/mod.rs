@@ -18,6 +18,8 @@ pub mod intv;
 pub mod jag;
 pub mod ld;
 pub mod lynx;
+/// Mega CD, 32X CD and Mega LD.
+pub mod mcd;
 pub mod md;
 pub mod n64;
 pub mod neogeo;

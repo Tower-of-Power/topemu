@@ -140,6 +140,20 @@ option-arcade-frogger-dip-7 = Frogger DIP 7
 option-arcade-frogger-dip-7-0 = 0
 # Context: Electrical level of one raw cabinet switch. Room: 1 character.
 option-arcade-frogger-dip-7-1 = 1
+# Context: Atomiswave cabinet switch 1: the scan rate of the monitor. Room: 28 characters.
+option-arcade-sw1 = Monitor Atomiswave
+    .help = Frecuencia de la señal de vídeo en el próximo inicio.
+# Context: Horizontal scan rate of a cabinet monitor. Room: 20 characters.
+option-arcade-sw1-15khz = 15 kHz
+# Context: Horizontal scan rate of a cabinet monitor. Room: 20 characters.
+option-arcade-sw1-31khz = 31 kHz
+# Context: Atomiswave cabinet switch 2: starts the test menu. Room: 28 characters.
+option-arcade-sw2 = Menú de prueba Atomiswave
+    .help = Abre el menú de prueba de la máquina en el próximo inicio.
+# Context: The test menu does not open. Room: 20 characters.
+option-arcade-sw2-off = Desactivado
+# Context: The test menu opens. Room: 20 characters.
+option-arcade-sw2-on = Activado
 
 # Context: Arcade table column for the full game title. Room: 20 characters.
 arcade-column-name = Nombre
@@ -165,3 +179,5 @@ arcade-board-midway-y-unit = Midway Y-Unit
 arcade-board-midway-t-unit = Midway T-Unit
 # Context: Arcade sidebar hardware name. Keep the product name unchanged. Room: 20 characters.
 arcade-board-midway-wolf-unit = Midway Wolf Unit
+# Context: Arcade sidebar hardware name. Keep the product name unchanged. Room: 20 characters.
+arcade-board-atomiswave = Atomiswave

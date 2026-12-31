@@ -635,3 +635,12 @@ committed. It adds a `Workload` variant that loads them with `Firmware::resolve`
 reaches the scene from a fixed input recording, and pins the final state, video
 and audio digests, the duration and the threshold in the same way as the
 synthetic set. A CD scene also names the disc hash and the drive speed.
+
+## Dreamcast
+
+`dc-windows` measures the seven retail windows of
+[the Dreamcast measurements](../research/dc/performance.md), which describe its
+media and commands. `--engine accurate`, `--engine blocks` and `--engine native`
+choose what runs. The exit code is a failure when two engines differ, when a
+digest is not the one of the page, or when the host cannot run host code that
+was asked for. Its state files hold guest memory and stay outside git.

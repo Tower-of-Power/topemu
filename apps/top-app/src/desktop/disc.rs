@@ -24,6 +24,7 @@ use top_ui::game_list::{DiscBadge, DiscChoice, GameId};
 
 pub(super) const UNAVAILABLE: &str = "Rewind, run-ahead and debugger unavailable.";
 
+#[derive(Clone)]
 pub(super) struct Attachment {
     pub cue: PathBuf,
     pub explicit: bool,

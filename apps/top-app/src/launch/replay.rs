@@ -12,10 +12,12 @@ use top_runtime::{
         sms::{self, SmsMedia},
         x32::{self, X32Media},
     },
+    mdcd::{MdCdMedia, NoDiscMedia},
     movie::BenchMovie,
 };
+use top_session::S32xCdProfile;
 
-use super::{Config, Launch, MarsBoard, MdLaunch, Refusal, SmsLaunch, Staged};
+use super::{Config, Launch, MarsBoard, MdLaunch, Refusal, SmsLaunch, Staged, X32CdLaunch};
 use crate::{GameRuntime, folders::Folders};
 
 /// What a start does with a movie.
@@ -43,6 +45,14 @@ impl Staged {
     fn replayer<C: Clock + Send + 'static>(&self) -> Option<&dyn Replays<C>> {
         let replayer: &dyn Replays<C> = match &self.launch {
             Launch::Md(md) if md.replays(self) => &**md,
+            Launch::MegaCd(media) => &**media,
+            // The Play profile is for local play only.
+            Launch::X32Cd(start)
+                if start.media.profile() == S32xCdProfile::Exact && !start.media.uses_pro() =>
+            {
+                &**start
+            }
+            Launch::Mld(media) => &**media,
             Launch::A2600(start) => &**start,
             Launch::A5200(start) => &**start,
             Launch::A7800(start) => &**start,
@@ -115,7 +125,13 @@ impl Staged {
         clock: impl Clock + Send + 'static,
         options: RuntimeOptions,
         movie: &Arc<BenchMovie>,
+        companion: Option<Arc<MdCdMedia>>,
     ) -> Result<GameRuntime, Refusal> {
+        if let Some((md, disc)) = self.md().filter(|md| md.replays(self)).zip(companion) {
+            return md
+                .replay_beside(disc, movie.clone(), clock, options, self.bytes.clone())
+                .map_err(|error| self.refusal(&error));
+        }
         self.replayer()
             .ok_or_else(|| io::Error::other(t!("shell-notice-movie-not-here")))
             .and_then(|start| start.replay(movie.clone(), clock, options, self.bytes.clone()))
@@ -133,6 +149,69 @@ impl MdLaunch {
             && self.xband.is_none()
             && self.pro.is_none()
             && !matches!(self.mars, Some(MarsBoard::Cooperative))
+    }
+
+    fn svp(&self) -> io::Result<Vec<u8>> {
+        let svp = self.firmware.svp.as_deref().map(crate::svp_irom);
+        Ok(svp.transpose()?.unwrap_or_default())
+    }
+
+    /// The cartridge with its companion disc in a Mega CD next to it.
+    fn replay_beside(
+        &self,
+        disc: Arc<MdCdMedia>,
+        movie: Arc<BenchMovie>,
+        clock: impl Clock + Send + 'static,
+        options: RuntimeOptions,
+        bytes: Vec<u8>,
+    ) -> io::Result<GameRuntime> {
+        let settings = self.settings.clone();
+        let tmss = self.firmware.tmss(&settings)?;
+        let svp = self.svp()?;
+        let (send, receive) = std::sync::mpsc::channel();
+        let runtime = Runtime::spawn_with(clock, None, options, move |_| {
+            let session = disc
+                .replay(&movie, &settings, &bytes, &tmss, &svp)
+                .map_err(refused)?;
+            let _ = send.send(session.mounted_media());
+            Ok(session)
+        })?;
+        let mut game = GameRuntime::new(runtime);
+        game.media = receive.recv().ok();
+        Ok(game)
+    }
+}
+
+impl<C: Clock + Send + 'static> Replays<C> for NoDiscMedia {
+    fn replay(
+        &self,
+        movie: Arc<BenchMovie>,
+        clock: C,
+        options: RuntimeOptions,
+        _bytes: Vec<u8>,
+    ) -> io::Result<(Runtime, FrameReceiver)> {
+        let media = self.clone();
+        Runtime::spawn_with(clock, None, options, move |_| {
+            media.replay(&movie).map_err(refused)
+        })
+    }
+}
+
+impl<C: Clock + Send + 'static> Replays<C> for X32CdLaunch {
+    fn replay(
+        &self,
+        movie: Arc<BenchMovie>,
+        clock: C,
+        options: RuntimeOptions,
+        bytes: Vec<u8>,
+    ) -> io::Result<(Runtime, FrameReceiver)> {
+        let media = self.media.clone();
+        let tmss = self.mode1.as_ref().map(|boot| boot.tmss.clone());
+        Runtime::spawn_with(clock, None, options, move |_| {
+            media
+                .replay(&movie, &bytes, tmss.as_deref().unwrap_or_default())
+                .map_err(refused)
+        })
     }
 }
 
@@ -160,10 +239,7 @@ impl<C: Clock + Send + 'static> Replays<C> for MdLaunch {
                 x32::from_movie(&movie, media, &settings).map_err(refused)
             });
         }
-        let svp = match &self.firmware.svp {
-            Some(path) => crate::svp_irom(path)?,
-            None => Vec::new(),
-        };
+        let svp = self.svp()?;
         Runtime::spawn_with(clock, None, options, move |_| {
             let media = MdMedia {
                 cartridge: &bytes,

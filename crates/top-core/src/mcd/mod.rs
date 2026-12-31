@@ -349,13 +349,11 @@
 //!   A session's set remains fixed: adding unrelated media to a running no-disc
 //!   session would change identity and is future work. That session still has
 //!   tray open/close; its disabled Disc action explains how to open a disc set.
-//! - **Movies:** the initial API is `CdSwapMovie`, an identity-bound recording of
-//!   admitted tray/select inputs at exclusive cuts, replayed in recorded order.
-//!   A full general-purpose movie container, netplay, rewind and run-ahead remain
-//!   separate frontend work; `MdCd` currently advertises rewind/run-ahead unavailable.
-//! - Swap recordings bind the starting inserted index and tray state, checked before
-//!   replay event zero. A successful savestate load or admitted reset clears an
-//!   active recording: its discontinuity cannot be represented by swap events.
+//! - **Movies** use the common container (ADR-0042). Tray and select inputs are
+//!   host events of its log. The manifest names every disc of the set by digest
+//!   and binds the starting inserted index and tray state. Netplay, rewind and
+//!   run-ahead remain separate frontend work; `MdCd` currently advertises
+//!   rewind/run-ahead unavailable.
 //! - **Mode 1 / MSU-MD** keeps the same model with a disc set of one CUE.
 //!   An MSU pack may also be a CHD made from it: same fingerprint rule, same
 //!   streaming path. Mode 1 needs no tray UI. A cartridge that opens the
@@ -703,8 +701,12 @@ pub struct CdConfig {
 #[derive(Clone, Copy)]
 pub struct CdMounts<'a> {
     pub board: CdBoard,
+    /// The boot ROM of the CD unit, always [`CD_BIOS_LEN`] bytes.
+    pub bios: CdBiosIdentity,
     pub cartridge: Option<crate::MdMedium>,
     pub discs: &'a [Arc<CdToc>],
+    /// The `LaserDisc` sides of a Sega PAC. Their digital streams are `discs`.
+    pub sides: &'a [crate::LdSide],
 }
 
 impl CdConfig {
@@ -730,8 +732,10 @@ impl CdConfig {
         };
         CdMounts {
             board: self.board,
+            bios: self.bios.identity(),
             cartridge,
             discs: &self.discs,
+            sides: &self.sides,
         }
     }
 
@@ -3118,6 +3122,14 @@ impl System<MdCd> {
     #[must_use]
     pub fn content_hash(&self) -> [u8; 32] {
         self.machine().md.content_hash()
+    }
+
+    /// The cartridge, then the TMSS boot ROM and the internal ROM of the SVP
+    /// when the console runs one. In disc boot the cartridge is the empty
+    /// backing image of the vacant slot.
+    #[must_use]
+    pub fn mounted_media(&self) -> Vec<crate::MdMedium> {
+        self.machine().md.mounted_media()
     }
 
     #[must_use]

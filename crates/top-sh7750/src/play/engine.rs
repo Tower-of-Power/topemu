@@ -1317,13 +1317,11 @@ struct BlockRunState {
     exit: Option<BlockExit>,
 }
 
-/// Whether host code may report `dop` as done. The others change the mode or
-/// drop blocks, so they end the block and need the interpreter.
+/// Whether host code may report `dop` as done: it changes registers and nothing
+/// else. The others can fault, reach a device, drop blocks or change the mode,
+/// so they need the interpreter.
 const fn can_retire(dop: DecodedOp) -> bool {
-    matches!(
-        dop.kind,
-        OpKind::Register | OpKind::Mova | OpKind::FpuArith | OpKind::Memory
-    )
+    matches!(dop.kind, OpKind::Register | OpKind::Mova)
 }
 
 enum OpControl {
@@ -1357,6 +1355,7 @@ impl<E: FastMemoryBus + ?Sized, F: CodeMemoryPolicy> NativeRun<'_, '_, E, F> {
         self.run.consumed += cycles;
         self.run.retired += instructions;
         self.run.committed = true;
+        self.exec.engine.native.booked(instructions);
     }
 }
 
@@ -1412,7 +1411,7 @@ impl<E: FastMemoryBus + ?Sized, F: CodeMemoryPolicy> NativeHost for NativeRun<'_
         let ops = &self.block.ops()[self.run.next..end];
         debug_assert!(
             ops.iter().all(|dop| can_retire(*dop)),
-            "only instructions that let the block go on can be retired"
+            "only register instructions can be retired"
         );
         let Some(last) = ops.last() else {
             return;

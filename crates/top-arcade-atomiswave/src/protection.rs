@@ -1,677 +1,318 @@
 // SPDX-License-Identifier: MPL-2.0
-//! Atomiswave M2 authorized cartridge protection-device boundary.
+//! Atomiswave cartridge board logic: the word transform of the G1 DMA path and
+//! the key that selects it.
 //!
 //! # Overview
 //!
-//! Atomiswave cartridges pair immutable program/data ROM sockets with board
-//! protection logic that performs address-dependent 16-bit data transformation
-//! during G1 DMA transfers (`docs/research/atomiswave/README.md` §4,
-//! `docs/research/atomiswave/plan.md` §5 M2).
+//! The ROMs of a commercial cartridge do not hold plain data. A gate array on
+//! the board restores every 16-bit word that leaves by the G1 DMA path, and
+//! also the file origin that the cartridge port reads for itself. Words read
+//! by PIO leave as they are stored. The logic has one parameter per game: an
+//! 8-bit key that the cartridge CPLD supplies \[1] \[2].
 //!
-//! This module defines the **observable clean-room boundary** only:
+//! The output depends on three things only: the stored word, bits 1 to 16 of
+//! its cartridge byte address, and the key. It is a total function. There is no
+//! word it refuses, so a refusal can only happen once, when the cartridge is
+//! loaded ([`crate::cart::Cartridge::keyed`]).
 //!
-//! - [`ProtectionProfile`] captures immutable inventory metadata describing
-//!   what board and protection scheme a cartridge expects.
-//! - [`ProtectionMaterial`] carries caller-supplied, owner-authorized
-//!   protection input bound by PCB type and SHA-256 digests.
-//! - [`ProtectionDevice`] abstracts an authorized hardware transform unit over
-//!   16-bit G1 DMA words without mutating ROM sockets.
-//! - [`ProtectionError`] explicitly refuses missing, truncated, board-mismatched,
-//!   digest-mismatched, or unverified protection dependencies.
+//! # The transform
 //!
-//! # Clean-room & policy invariants
+//! ```text
+//! key bit   7 6          5 4             3 2 1 0
+//!           bit order    substitution    final XOR constant
+//! ```
 //!
-//! 1. **Zero embedded keys or tables.** This crate contains no encryption keys,
-//!    bit-permutation tables, S-boxes, recovery procedures, or bypasses.
-//! 2. **Inventory vs. execution separation.** Inventory validation
-//!    ([`validate_inventory`]) inspects board and material metadata without
-//!    granting execution readiness. Protected media remains
-//!    [`ProtectionReadiness::InventoryOnly`] until an authorized
-//!    [`ProtectionDevice`] passes [`verify_execution`] (`plan.md` §5 M2).
-//! 3. **Never substitute results.** When protection material or an authorized
-//!    transform device is absent, truncated, or mismatched, every validation
-//!    and DMA transform call returns an explicit [`ProtectionError`] — never
-//!    raw passthrough bytes, zeroes, or synthetic headers.
-//! 4. **Never key by title.** Validation binds exclusively to [`CartridgeBoard`]
-//!    and SHA-256 content digests, never game titles or set names.
-//! 5. **PIO vs. protected DMA separation.** As documented in `README.md` §4,
-//!    PIO reads at `0x005F_7080` and protected G1 DMA transfers are distinct
-//!    transactions even when addressing the same program socket.
+//! 1. Reorder the 16 bits of the stored word. The key picks one of four orders
+//!    (`BIT_ORDERS`).
+//! 2. XOR the result with the low 16 bits of the *word* address, reordered by
+//!    one fixed order (`ADDRESS_ORDER`). The pattern therefore repeats every
+//!    128 KiB, and the bank of a Type 2 board has no part in it.
+//! 3. Split the result into fields of 5, 4, 4 and 3 bits, from bit 0 up, and
+//!    replace each field through its own table. The key picks one of four sets
+//!    of tables (`SUBSTITUTIONS`).
+//! 4. XOR with one of sixteen constants (`FINAL_XOR`).
+//!
+//! Steps 1 and 2 only move bits, so each is the XOR of what its two bytes
+//! give. [`KeyedLogic`] holds them as tables of 256 entries per byte, and
+//! step 3 as one table for bits 0 to 8 and one for bits 9 to 15.
+//!
+//! # The key and the program checksum
+//!
+//! While program words are transferred, the board adds up the restored bytes,
+//! each with its two nibbles exchanged. The low eight bits of the sum must
+//! equal the key. The 256-byte cartridge header is not part of the sum \[1].
+//! The range is the one the header names (program offset at `+0x60`, length at
+//! `+0x68`). `observed`: the rule holds for the 34 dumps listed in both
+//! references, with the key that both give.
+//!
+//! `TopEmu` checks this once, when it loads the cartridge. A wrong key or a
+//! changed program byte is refused with its reason. Nothing is substituted.
+//!
+//! # Rules for keys and tables
+//!
+//! Owner's decision, 2026-12-31: `TopEmu` treats this device as the established
+//! emulators do. The tables below are properties of the chip, and the key of
+//! each game is a property of its cartridge CPLD. Both are cited facts in the
+//! source, as for the Neo Geo cartridges (ADR-0021). This replaces the earlier
+//! rule of this module, which kept both outside the repository.
+//!
+//! - The key is part of the set's recipe, next to the ROM hashes that identify
+//!   the set. It is never searched for or derived from the ROMs, and there is
+//!   no default key.
+//! - No ROM bytes, no restored program and no patched code are in the tree.
+//! - A key that selects a constant nobody has documented is refused.
 //!
 //! # Known unknowns
 //!
-//! - `U-5904` — Exact order of firmware POST diagnostics and ROM rejection.
-//! - `U-5911` — Bank and socket boundary behaviour across PCB populations.
-//! - `U-5912` — Cartridge write capability and flash overlays.
+//! - Five of the sixteen constants of step 4 (1, 6, 12, 14 and 15). No known
+//!   game uses them.
+//! - `U-5913`: on the board the checksum also opens the data ROMs. When it
+//!   does so, and what a closed ROM returns, is not documented.
 //!
 //! # References
 //!
-//! - \[1] `docs/research/atomiswave/README.md:196–226` (Boot and protection
-//!   boundary; `single-source` \[3]\[4], `official` ROM failure contract \[5]).
-//! - \[2] `docs/research/atomiswave/plan.md:274–290` (M2 acceptance criteria).
-//! - \[3] MAME `7713cf7196a5f412c206117ce2c0d01320e5379f`,
-//!   `src/mame/sega/awboard.cpp:26–32`, `dc_atomiswave.cpp:122–126,205–208,864–877`.
-//! - \[4] Flycast `6c97987589022eb883dcdc02c02ed69f1c44d247`,
-//!   `core/hw/naomi/awcartridge.cpp:415–461`.
+//! - \[1] MAME `7713cf7196a5f412c206117ce2c0d01320e5379f`,
+//!   `src/mame/sega/awboard.cpp:22–66` (checksum and data ROM access),
+//!   `:176–270` (transform and tables).
+//! - \[2] Flycast `6c97987589022eb883dcdc02c02ed69f1c44d247`,
+//!   `core/hw/naomi/awcartridge.cpp:235–355`. Its header says it derives from
+//!   MAME, so the two together are one source (`single-source`).
+//! - \[3] `docs/research/atomiswave/README.md` §4.
 
-use crate::cart::{CartridgeBoard, CartridgeImage};
 use alloc::boxed::Box;
-use top_state::Pod;
 
-/// Protection requirement class of a cartridge PCB (`README.md` §4).
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Pod)]
-#[repr(u8)]
-pub enum ProtectionScheme {
-    /// Unprotected media (e.g., project-authored diagnostic ROMs).
-    Unprotected = 0,
-    /// Cartridge board logic applies address-dependent 16-bit transformation
-    /// to G1 DMA reads using authorized external protection material.
-    BoardLogicTransform = 1,
-}
-
-/// Immutable inventory metadata describing a cartridge's protection contract.
-///
-/// Contains no keys, transform tables, or title strings; binds solely to
-/// [`CartridgeBoard`] and optional SHA-256 digests.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct ProtectionProfile {
-    /// Expected cartridge PCB family.
-    pub board: CartridgeBoard,
-    /// Whether authorized protection material and a transform device are needed.
-    pub scheme: ProtectionScheme,
-    /// Optional SHA-256 digest of the mounted program socket image.
-    pub expected_program_digest: Option<[u8; 32]>,
-    /// Optional SHA-256 digest of the authorized external protection material.
-    pub expected_material_digest: Option<[u8; 32]>,
-    /// Minimum valid byte length of external protection material when
-    /// `scheme == ProtectionScheme::BoardLogicTransform`.
-    pub min_material_bytes: usize,
-    /// Observable hardware property (`README.md` §4): PIO reads at `+0x80`
-    /// follow a separate transaction path from protected G1 DMA reads.
-    pub pio_bypasses_transform: bool,
-}
-
-impl ProtectionProfile {
-    /// Profile for unprotected media (such as project-owned diagnostics) on
-    /// `board`.
-    #[must_use]
-    pub const fn unprotected(board: CartridgeBoard) -> Self {
-        Self {
-            board,
-            scheme: ProtectionScheme::Unprotected,
-            expected_program_digest: None,
-            expected_material_digest: None,
-            min_material_bytes: 0,
-            pio_bypasses_transform: true,
-        }
-    }
-
-    /// Profile requiring authorized board-logic protection material of at least
-    /// `min_material_bytes` bytes (clamped to at least 1 byte at validation).
-    #[must_use]
-    pub const fn protected(
-        board: CartridgeBoard,
-        min_material_bytes: usize,
-        expected_program_digest: Option<[u8; 32]>,
-        expected_material_digest: Option<[u8; 32]>,
-    ) -> Self {
-        Self {
-            board,
-            scheme: ProtectionScheme::BoardLogicTransform,
-            expected_program_digest,
-            expected_material_digest,
-            min_material_bytes,
-            pio_bypasses_transform: true,
-        }
-    }
-
-    /// Effective minimum byte length required for external material.
-    #[must_use]
-    pub const fn required_material_bytes(&self) -> usize {
-        match self.scheme {
-            ProtectionScheme::Unprotected => 0,
-            ProtectionScheme::BoardLogicTransform => {
-                if self.min_material_bytes == 0 {
-                    1
-                } else {
-                    self.min_material_bytes
-                }
-            }
-        }
-    }
-}
-
-/// Caller-supplied, owner-authorized external protection material bound to a
-/// specific cartridge PCB and program digest.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct ProtectionMaterial {
-    board: CartridgeBoard,
-    program_digest: [u8; 32],
-    material_digest: [u8; 32],
-    payload: Box<[u8]>,
-}
-
-impl ProtectionMaterial {
-    /// Construct protection material from external bytes, computing its
-    /// deterministic SHA-256 digest immediately.
-    #[must_use]
-    pub fn new(board: CartridgeBoard, program_digest: [u8; 32], payload: Box<[u8]>) -> Self {
-        let material_digest = sha256(&payload);
-        Self {
-            board,
-            program_digest,
-            material_digest,
-            payload,
-        }
-    }
-
-    #[must_use]
-    pub const fn board(&self) -> CartridgeBoard {
-        self.board
-    }
-
-    #[must_use]
-    pub const fn program_digest(&self) -> [u8; 32] {
-        self.program_digest
-    }
-
-    #[must_use]
-    pub const fn material_digest(&self) -> [u8; 32] {
-        self.material_digest
-    }
-
-    #[must_use]
-    pub fn payload(&self) -> &[u8] {
-        &self.payload
-    }
-}
-
-/// Explicit, typed refusal errors at the M2 protection boundary.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum ProtectionError {
-    /// Cartridge is recognized in inventory only; execution is refused until
-    /// an authorized protection device is verified and bound.
-    InventoryOnly,
-    /// Protected cartridge requires external [`ProtectionMaterial`], but none
-    /// was provided.
-    MissingMaterial,
-    /// Unprotected cartridge was unexpectedly given protection material.
-    UnexpectedMaterial,
-    /// Supplied protection material is empty or shorter than required.
-    TruncatedMaterial { expected_min: usize, actual: usize },
-    /// Cartridge PCB family does not match profile, material, or device.
-    BoardMismatch {
-        expected: CartridgeBoard,
-        actual: CartridgeBoard,
-    },
-    /// Mounted program image digest does not match expected or material digest.
-    ProgramDigestMismatch,
-    /// Supplied protection material SHA-256 digest does not match profile.
-    MaterialDigestMismatch,
-    /// No authorized [`ProtectionDevice`] is bound for a protected cartridge.
-    UnverifiedDevice,
-    /// Bound protection device refused a specific G1 DMA word transaction.
-    TransformFailed,
-}
-
-/// Separation between inventory inspection and verified execution readiness.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum ProtectionReadiness {
-    /// Inventory metadata is well-formed, or a required dependency is missing;
-    /// execution MUST remain refused.
-    InventoryOnly(ProtectionError),
-    /// All board, digest, material, and device checks succeeded.
-    Ready(VerifiedProtection),
-}
-
-impl ProtectionReadiness {
-    #[must_use]
-    pub const fn is_ready(&self) -> bool {
-        matches!(self, Self::Ready(_))
-    }
-
-    #[must_use]
-    pub const fn verified(&self) -> Option<VerifiedProtection> {
-        match self {
-            Self::Ready(v) => Some(*v),
-            Self::InventoryOnly(_) => None,
-        }
-    }
-
-    #[must_use]
-    pub const fn refusal(&self) -> Option<ProtectionError> {
-        match self {
-            Self::InventoryOnly(err) => Some(*err),
-            Self::Ready(_) => None,
-        }
-    }
-}
-
-/// Proof token returned only after [`verify_execution`] passes every M2 check.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct VerifiedProtection {
-    board: CartridgeBoard,
-    scheme: ProtectionScheme,
-    program_digest: Option<[u8; 32]>,
-    material_digest: Option<[u8; 32]>,
-    pio_bypasses_transform: bool,
-}
-
-impl VerifiedProtection {
-    #[must_use]
-    pub const fn board(&self) -> CartridgeBoard {
-        self.board
-    }
-
-    #[must_use]
-    pub const fn scheme(&self) -> ProtectionScheme {
-        self.scheme
-    }
-
-    #[must_use]
-    pub const fn program_digest(&self) -> Option<[u8; 32]> {
-        self.program_digest
-    }
-
-    #[must_use]
-    pub const fn material_digest(&self) -> Option<[u8; 32]> {
-        self.material_digest
-    }
-
-    #[must_use]
-    pub const fn pio_bypasses_transform(&self) -> bool {
-        self.pio_bypasses_transform
-    }
-}
-
-/// Authorized hardware protection-device interface for G1 DMA word transforms.
-///
-/// Implementations must never embed unlicensed keys, key on game titles, or
-/// substitute raw bytes when an internal check fails.
-pub trait ProtectionDevice {
-    /// Cartridge PCB family this protection device belongs to.
-    fn board(&self) -> CartridgeBoard;
-
-    /// Protection scheme implemented by this device.
-    ///
-    /// [`PassthroughProtection`] reports [`ProtectionScheme::Unprotected`];
-    /// authorized board-logic hardware devices report
-    /// [`ProtectionScheme::BoardLogicTransform`].
-    fn scheme(&self) -> ProtectionScheme;
-
-    /// Transform one little-endian 16-bit word read from physical cartridge
-    /// byte address `cart_addr` during a G1 DMA transfer.
-    ///
-    /// # Errors
-    /// Returns [`ProtectionError::TransformFailed`] (or another explicit error)
-    /// if the transaction cannot be transformed.
-    fn transform_dma_word(&self, cart_addr: u64, raw_word: u16) -> Result<u16, ProtectionError>;
-}
-
-/// Identity G1 DMA device valid **only** for verified
-/// [`ProtectionScheme::Unprotected`] cartridges.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct PassthroughProtection {
-    board: CartridgeBoard,
-}
-
-impl PassthroughProtection {
-    /// Construct a passthrough device for an already-verified unprotected
-    /// cartridge. Refuses protected cartridges explicitly.
-    ///
-    /// # Errors
-    /// Returns [`ProtectionError::UnverifiedDevice`] if `verified.scheme()` is
-    /// not [`ProtectionScheme::Unprotected`].
-    pub const fn from_verified(verified: VerifiedProtection) -> Result<Self, ProtectionError> {
-        match verified.scheme {
-            ProtectionScheme::Unprotected => Ok(Self {
-                board: verified.board,
-            }),
-            ProtectionScheme::BoardLogicTransform => Err(ProtectionError::UnverifiedDevice),
-        }
-    }
-}
-
-impl ProtectionDevice for PassthroughProtection {
-    fn board(&self) -> CartridgeBoard {
-        self.board
-    }
-
-    fn scheme(&self) -> ProtectionScheme {
-        ProtectionScheme::Unprotected
-    }
-
-    fn transform_dma_word(&self, _cart_addr: u64, raw_word: u16) -> Result<u16, ProtectionError> {
-        Ok(raw_word)
-    }
-}
-
-/// Validate cartridge inventory metadata and optional external protection
-/// material WITHOUT asserting that an execution device is ready.
-///
-/// `actual_program_digest` should be computed from the mounted program socket
-/// bytes (for example via [`sha256`]) whenever a program digest is bound.
-///
-/// # Errors
-/// Explicitly refuses board mismatches, missing/unexpected/truncated material,
-/// or program/material digest mismatches.
-pub fn validate_inventory(
-    image: &CartridgeImage,
-    profile: &ProtectionProfile,
-    actual_program_digest: Option<[u8; 32]>,
-    material: Option<&ProtectionMaterial>,
-) -> Result<(), ProtectionError> {
-    if image.board() != profile.board {
-        return Err(ProtectionError::BoardMismatch {
-            expected: profile.board,
-            actual: image.board(),
-        });
-    }
-
-    if let Some(expected_prog) = profile.expected_program_digest {
-        match actual_program_digest {
-            Some(actual) if actual == expected_prog => {}
-            _ => return Err(ProtectionError::ProgramDigestMismatch),
-        }
-    }
-
-    match profile.scheme {
-        ProtectionScheme::Unprotected => {
-            if material.is_some() {
-                return Err(ProtectionError::UnexpectedMaterial);
-            }
-            Ok(())
-        }
-        ProtectionScheme::BoardLogicTransform => {
-            let Some(mat) = material else {
-                return Err(ProtectionError::MissingMaterial);
-            };
-            if mat.board != profile.board {
-                return Err(ProtectionError::BoardMismatch {
-                    expected: profile.board,
-                    actual: mat.board,
-                });
-            }
-            let min_len = profile.required_material_bytes();
-            if mat.payload.len() < min_len {
-                return Err(ProtectionError::TruncatedMaterial {
-                    expected_min: min_len,
-                    actual: mat.payload.len(),
-                });
-            }
-            if let Some(expected_prog) = profile.expected_program_digest
-                && mat.program_digest != expected_prog
-            {
-                return Err(ProtectionError::ProgramDigestMismatch);
-            }
-            if let Some(actual_prog) = actual_program_digest
-                && mat.program_digest != actual_prog
-            {
-                return Err(ProtectionError::ProgramDigestMismatch);
-            }
-            if let Some(expected_mat) = profile.expected_material_digest
-                && mat.material_digest != expected_mat
-            {
-                return Err(ProtectionError::MaterialDigestMismatch);
-            }
-            Ok(())
-        }
-    }
-}
-
-/// Evaluate whether a cartridge is ready to execute under M2 rules, separating
-/// inventory-only refusal from verified execution readiness.
-///
-/// For [`ProtectionScheme::BoardLogicTransform`], both valid
-/// [`ProtectionMaterial`] and a board-matching authorized [`ProtectionDevice`]
-/// are mandatory. Missing either returns [`ProtectionReadiness::InventoryOnly`].
-#[must_use]
-pub fn evaluate_readiness<D: ProtectionDevice>(
-    image: &CartridgeImage,
-    profile: &ProtectionProfile,
-    actual_program_digest: Option<[u8; 32]>,
-    material: Option<&ProtectionMaterial>,
-    device: Option<&D>,
-) -> ProtectionReadiness {
-    match verify_execution(image, profile, actual_program_digest, material, device) {
-        Ok(verified) => ProtectionReadiness::Ready(verified),
-        Err(err) => ProtectionReadiness::InventoryOnly(err),
-    }
-}
-
-/// Verify full M2 execution readiness for a mounted cartridge.
-///
-/// # Errors
-/// Returns an explicit [`ProtectionError`] on any inventory, material, digest,
-/// board, or device readiness failure. Never falls back to raw passthrough for
-/// protected profiles.
-pub fn verify_execution<D: ProtectionDevice>(
-    image: &CartridgeImage,
-    profile: &ProtectionProfile,
-    actual_program_digest: Option<[u8; 32]>,
-    material: Option<&ProtectionMaterial>,
-    device: Option<&D>,
-) -> Result<VerifiedProtection, ProtectionError> {
-    if matches!(profile.scheme, ProtectionScheme::BoardLogicTransform)
-        && material.is_none()
-        && device.is_none()
-    {
-        return Err(ProtectionError::InventoryOnly);
-    }
-
-    validate_inventory(image, profile, actual_program_digest, material)?;
-
-    match profile.scheme {
-        ProtectionScheme::Unprotected => {
-            if let Some(dev) = device {
-                if dev.board() != profile.board {
-                    return Err(ProtectionError::BoardMismatch {
-                        expected: profile.board,
-                        actual: dev.board(),
-                    });
-                }
-                if dev.scheme() != ProtectionScheme::Unprotected {
-                    return Err(ProtectionError::UnverifiedDevice);
-                }
-            }
-            Ok(VerifiedProtection {
-                board: profile.board,
-                scheme: ProtectionScheme::Unprotected,
-                program_digest: actual_program_digest.or(profile.expected_program_digest),
-                material_digest: None,
-                pio_bypasses_transform: profile.pio_bypasses_transform,
-            })
-        }
-        ProtectionScheme::BoardLogicTransform => {
-            let Some(dev) = device else {
-                return Err(ProtectionError::UnverifiedDevice);
-            };
-            if dev.board() != profile.board {
-                return Err(ProtectionError::BoardMismatch {
-                    expected: profile.board,
-                    actual: dev.board(),
-                });
-            }
-            if dev.scheme() != ProtectionScheme::BoardLogicTransform {
-                return Err(ProtectionError::UnverifiedDevice);
-            }
-            let mat = material.ok_or(ProtectionError::MissingMaterial)?;
-            Ok(VerifiedProtection {
-                board: profile.board,
-                scheme: ProtectionScheme::BoardLogicTransform,
-                program_digest: actual_program_digest.or(profile.expected_program_digest),
-                material_digest: Some(mat.material_digest),
-                pio_bypasses_transform: profile.pio_bypasses_transform,
-            })
-        }
-    }
-}
-
-const SHA256_K: [u32; 64] = [
-    0x428a_2f98,
-    0x7137_4491,
-    0xb5c0_fbcf,
-    0xe9b5_dba5,
-    0x3956_c25b,
-    0x59f1_11f1,
-    0x923f_82a4,
-    0xab1c_5ed5,
-    0xd807_aa98,
-    0x1283_5b01,
-    0x2431_85be,
-    0x550c_7dc3,
-    0x72be_5d74,
-    0x80de_b1fe,
-    0x9bdc_06a7,
-    0xc19b_f174,
-    0xe49b_69c1,
-    0xefbe_4786,
-    0x0fc1_9dc6,
-    0x240c_a1cc,
-    0x2de9_2c6f,
-    0x4a74_84aa,
-    0x5cb0_a9dc,
-    0x76f9_88da,
-    0x983e_5152,
-    0xa831_c66d,
-    0xb003_27c8,
-    0xbf59_7fc7,
-    0xc6e0_0bf3,
-    0xd5a7_9147,
-    0x06ca_6351,
-    0x1429_2967,
-    0x27b7_0a85,
-    0x2e1b_2138,
-    0x4d2c_6dfc,
-    0x5338_0d13,
-    0x650a_7354,
-    0x766a_0abb,
-    0x81c2_c92e,
-    0x9272_2c85,
-    0xa2bf_e8a1,
-    0xa81a_664b,
-    0xc24b_8b70,
-    0xc76c_51a3,
-    0xd192_e819,
-    0xd699_0624,
-    0xf40e_3585,
-    0x106a_a070,
-    0x19a4_c116,
-    0x1e37_6c08,
-    0x2748_774c,
-    0x34b0_bcb5,
-    0x391c_0cb3,
-    0x4ed8_aa4a,
-    0x5b9c_ca4f,
-    0x682e_6ff3,
-    0x748f_82ee,
-    0x78a5_636f,
-    0x84c8_7814,
-    0x8cc7_0208,
-    0x90be_fffa,
-    0xa450_6ceb,
-    0xbef9_a3f7,
-    0xc671_78f2,
+/// Step 1: for each output bit, from bit 0 up, the stored bit it comes from
+/// (\[1] `awboard.cpp:176–270`).
+const BIT_ORDERS: [[u8; 16]; 4] = [
+    [14, 1, 11, 15, 7, 3, 8, 13, 0, 4, 2, 12, 6, 10, 5, 9],
+    [8, 10, 1, 3, 7, 4, 11, 2, 5, 15, 6, 0, 12, 13, 9, 14],
+    [4, 5, 9, 6, 1, 13, 7, 11, 10, 0, 14, 12, 8, 15, 2, 3],
+    [12, 7, 11, 2, 0, 5, 15, 6, 1, 8, 14, 4, 9, 13, 3, 10],
 ];
 
-fn sha256_compress(state: &mut [u32; 8], block: &[u8; 64]) {
-    let mut schedule = [0u32; 64];
-    for (idx, chunk) in block.chunks_exact(4).enumerate() {
-        schedule[idx] = u32::from_be_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]);
-    }
-    for idx in 16..64 {
-        let s0 = schedule[idx - 15].rotate_right(7)
-            ^ schedule[idx - 15].rotate_right(18)
-            ^ (schedule[idx - 15] >> 3);
-        let s1 = schedule[idx - 2].rotate_right(17)
-            ^ schedule[idx - 2].rotate_right(19)
-            ^ (schedule[idx - 2] >> 10);
-        schedule[idx] = schedule[idx - 16]
-            .wrapping_add(s0)
-            .wrapping_add(schedule[idx - 7])
-            .wrapping_add(s1);
-    }
+/// Step 2: the same kind of list for the word address (\[1]).
+const ADDRESS_ORDER: [u8; 16] = [0, 3, 7, 8, 12, 1, 6, 11, 15, 4, 9, 10, 14, 2, 5, 13];
 
-    let [
-        mut v0,
-        mut v1,
-        mut v2,
-        mut v3,
-        mut v4,
-        mut v5,
-        mut v6,
-        mut v7,
-    ] = *state;
-    for idx in 0..64 {
-        let s1 = v4.rotate_right(6) ^ v4.rotate_right(11) ^ v4.rotate_right(25);
-        let ch = (v4 & v5) ^ ((!v4) & v6);
-        let temp1 = v7
-            .wrapping_add(s1)
-            .wrapping_add(ch)
-            .wrapping_add(SHA256_K[idx])
-            .wrapping_add(schedule[idx]);
-        let s0 = v0.rotate_right(2) ^ v0.rotate_right(13) ^ v0.rotate_right(22);
-        let maj = (v0 & v1) ^ (v0 & v2) ^ (v1 & v2);
-        let temp2 = s0.wrapping_add(maj);
-
-        v7 = v6;
-        v6 = v5;
-        v5 = v4;
-        v4 = v3.wrapping_add(temp1);
-        v3 = v2;
-        v2 = v1;
-        v1 = v0;
-        v0 = temp1.wrapping_add(temp2);
-    }
-
-    state[0] = state[0].wrapping_add(v0);
-    state[1] = state[1].wrapping_add(v1);
-    state[2] = state[2].wrapping_add(v2);
-    state[3] = state[3].wrapping_add(v3);
-    state[4] = state[4].wrapping_add(v4);
-    state[5] = state[5].wrapping_add(v5);
-    state[6] = state[6].wrapping_add(v6);
-    state[7] = state[7].wrapping_add(v7);
+/// Step 3: one set of substitution tables, named by the bits they replace.
+struct Substitution {
+    lowest: [u8; 32],
+    lower: [u8; 16],
+    upper: [u8; 16],
+    highest: [u8; 8],
 }
 
-/// Deterministic FIPS 180-4 SHA-256 digest (`no_std`, zero dependencies) for
-/// binding program sockets and external protection material without relying on
-/// title strings.
-#[must_use]
-pub fn sha256(data: &[u8]) -> [u8; 32] {
-    let mut hash: [u32; 8] = [
-        0x6a09_e667,
-        0xbb67_ae85,
-        0x3c6e_f372,
-        0xa54f_f53a,
-        0x510e_527f,
-        0x9b05_688c,
-        0x1f83_d9ab,
-        0x5be0_cd19,
-    ];
+/// Step 3: the four sets of tables (\[1]).
+const SUBSTITUTIONS: [Substitution; 4] = [
+    Substitution {
+        lowest: [
+            11, 8, 6, 25, 2, 7, 23, 28, 5, 10, 21, 20, 1, 26, 17, 19, 14, 27, 22, 30, 15, 4, 9, 24,
+            31, 3, 16, 12, 0, 18, 29, 13,
+        ],
+        lower: [13, 5, 9, 6, 4, 2, 11, 10, 12, 0, 8, 1, 3, 14, 15, 7],
+        upper: [1, 13, 11, 3, 8, 7, 9, 10, 12, 15, 4, 14, 0, 5, 6, 2],
+        highest: [3, 0, 5, 6, 2, 4, 1, 7],
+    },
+    Substitution {
+        lowest: [
+            9, 15, 28, 7, 13, 24, 2, 23, 21, 1, 22, 16, 18, 8, 17, 31, 27, 6, 30, 12, 4, 20, 5, 19,
+            0, 25, 3, 29, 10, 14, 11, 26,
+        ],
+        lower: [5, 2, 13, 11, 8, 6, 12, 1, 4, 3, 0, 10, 14, 15, 7, 9],
+        upper: [11, 6, 10, 0, 12, 1, 8, 14, 2, 9, 13, 3, 7, 4, 15, 5],
+        highest: [1, 5, 6, 2, 4, 7, 3, 0],
+    },
+    Substitution {
+        lowest: [
+            17, 25, 29, 27, 5, 11, 10, 21, 2, 8, 13, 0, 30, 3, 14, 16, 22, 1, 7, 15, 31, 18, 4, 20,
+            9, 19, 26, 24, 23, 28, 12, 6,
+        ],
+        lower: [15, 3, 2, 11, 7, 14, 6, 12, 1, 13, 0, 8, 9, 4, 10, 5],
+        upper: [6, 12, 5, 7, 4, 8, 2, 3, 1, 14, 13, 11, 9, 10, 0, 15],
+        highest: [5, 1, 0, 3, 4, 6, 2, 7],
+    },
+    Substitution {
+        lowest: [
+            7, 21, 9, 20, 10, 28, 31, 11, 16, 15, 14, 30, 27, 23, 5, 25, 0, 22, 24, 2, 6, 17, 3,
+            18, 4, 12, 13, 19, 26, 1, 29, 8,
+        ],
+        lower: [10, 6, 5, 1, 13, 0, 9, 2, 15, 14, 7, 11, 8, 3, 12, 4],
+        upper: [8, 6, 15, 13, 2, 7, 1, 3, 11, 0, 14, 10, 4, 5, 12, 9],
+        highest: [6, 5, 4, 1, 0, 2, 3, 7],
+    },
+];
 
-    let mut chunks = data.chunks_exact(64);
-    for chunk in &mut chunks {
-        let mut block = [0u8; 64];
-        block.copy_from_slice(chunk);
-        sha256_compress(&mut hash, &block);
+/// Step 4: the constants (\[1]). `None` is not documented.
+const FINAL_XOR: [Option<u16>; 16] = [
+    Some(0x0000),
+    None,
+    Some(0x97CF),
+    Some(0x4BE3),
+    Some(0x2255),
+    Some(0x8DD6),
+    None,
+    Some(0xC6A2),
+    Some(0xA1E8),
+    Some(0xB3BF),
+    Some(0x3B1A),
+    Some(0x547A),
+    None,
+    Some(0x935F),
+    None,
+    None,
+];
+
+/// Why a cartridge with a key was refused when it was loaded.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ProtectionError {
+    /// The key selects a constant that is not documented.
+    UnknownConstant {
+        /// The refused key.
+        key: u8,
+    },
+    /// The restored header places the data area outside the cartridge.
+    DataBase {
+        /// Data-area base from the header.
+        base: u32,
+    },
+    /// The restored header names a program range that the program ROMs do not
+    /// hold.
+    ProgramRange {
+        /// Program offset from the header.
+        offset: u32,
+        /// Program length from the header.
+        bytes: u32,
+    },
+    /// The sum of the restored program is not the key.
+    Checksum {
+        /// The key of the recipe.
+        key: u8,
+        /// The sum of the program.
+        sum: u8,
+    },
+}
+
+impl ProtectionError {
+    /// One sentence for the player.
+    #[must_use]
+    pub const fn reason(self) -> &'static str {
+        match self {
+            Self::UnknownConstant { .. } => {
+                "The cartridge key selects a board logic setting that is not documented"
+            }
+            Self::DataBase { .. } | Self::ProgramRange { .. } => {
+                "The cartridge header is not valid with the key of this set"
+            }
+            Self::Checksum { .. } => {
+                "The cartridge program does not match the checksum of its key. \
+                 The ROM files are damaged or belong to another version"
+            }
+        }
+    }
+}
+
+/// The logic between the cartridge ROMs and the G1 DMA path.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum BoardLogic {
+    /// DMA words leave as they are stored: diagnostic cartridges and boards
+    /// without a key.
+    Plain,
+    /// A commercial cartridge.
+    Keyed(Box<KeyedLogic>),
+}
+
+impl BoardLogic {
+    /// Builds the logic that `key` selects.
+    ///
+    /// # Errors
+    ///
+    /// [`ProtectionError::UnknownConstant`] when the key selects one of the
+    /// five constants that are not documented.
+    pub fn keyed(key: u8) -> Result<Self, ProtectionError> {
+        KeyedLogic::new(key).map(|logic| Self::Keyed(Box::new(logic)))
     }
 
-    let rem = chunks.remainder();
-    let mut tail = [0u8; 64];
-    tail[..rem.len()].copy_from_slice(rem);
-    tail[rem.len()] = 0x80;
-    if rem.len() >= 56 {
-        sha256_compress(&mut hash, &tail);
-        tail = [0u8; 64];
+    /// The key, for a commercial cartridge.
+    #[must_use]
+    pub fn key(&self) -> Option<u8> {
+        match self {
+            Self::Plain => None,
+            Self::Keyed(logic) => Some(logic.key),
+        }
     }
-    let bit_len = (data.len() as u64).wrapping_mul(8);
-    tail[56..64].copy_from_slice(&bit_len.to_be_bytes());
-    sha256_compress(&mut hash, &tail);
 
-    let mut out = [0u8; 32];
-    for (dst, word) in out.chunks_exact_mut(4).zip(hash) {
-        dst.copy_from_slice(&word.to_be_bytes());
+    /// The word that the DMA path delivers for `stored`, read from the
+    /// cartridge byte address `cart_addr`.
+    #[must_use]
+    pub fn dma_word(&self, cart_addr: u64, stored: u16) -> u16 {
+        match self {
+            Self::Plain => stored,
+            Self::Keyed(logic) => logic.restore(cart_addr, stored),
+        }
     }
-    out
+}
+
+/// The transform for one key, as lookup tables.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct KeyedLogic {
+    key: u8,
+    /// Step 1, by low and high byte of the stored word.
+    data: [[u16; 256]; 2],
+    /// Step 2, by low and high byte of the word address.
+    address: [[u16; 256]; 2],
+    /// Step 3 for bits 0 to 8.
+    low: [u16; 512],
+    /// Step 3 for bits 9 to 15, in place.
+    high: [u16; 128],
+    /// Step 4.
+    constant: u16,
+}
+
+impl KeyedLogic {
+    fn new(key: u8) -> Result<Self, ProtectionError> {
+        let constant =
+            FINAL_XOR[usize::from(key & 0x0F)].ok_or(ProtectionError::UnknownConstant { key })?;
+        let tables = &SUBSTITUTIONS[usize::from((key >> 4) & 0x03)];
+        Ok(Self {
+            key,
+            data: reorder_tables(&BIT_ORDERS[usize::from(key >> 6)]),
+            address: reorder_tables(&ADDRESS_ORDER),
+            low: core::array::from_fn(|value| {
+                u16::from(tables.lowest[value & 0x1F]) | (u16::from(tables.lower[value >> 5]) << 5)
+            }),
+            high: core::array::from_fn(|value| {
+                (u16::from(tables.upper[value & 0x0F]) << 9)
+                    | (u16::from(tables.highest[value >> 4]) << 13)
+            }),
+            constant,
+        })
+    }
+
+    fn restore(&self, cart_addr: u64, stored: u16) -> u16 {
+        let [data_low, data_high] = stored.to_le_bytes();
+        let [address_low, address_high, ..] = (cart_addr >> 1).to_le_bytes();
+        let mixed = self.data[0][usize::from(data_low)]
+            ^ self.data[1][usize::from(data_high)]
+            ^ self.address[0][usize::from(address_low)]
+            ^ self.address[1][usize::from(address_high)];
+        (self.low[usize::from(mixed & 0x01FF)] | self.high[usize::from(mixed >> 9)]) ^ self.constant
+    }
+}
+
+/// The 16-bit result of `order` for every low byte and for every high byte.
+fn reorder_tables(order: &[u8; 16]) -> [[u16; 256]; 2] {
+    let mut tables = [[0; 256]; 2];
+    for (shift, table) in [0, 8].into_iter().zip(&mut tables) {
+        for (byte, entry) in (0u16..).zip(table.iter_mut()) {
+            *entry = reorder(order, byte << shift);
+        }
+    }
+    tables
+}
+
+/// Moves bit `order[n]` of `value` to bit `n`.
+fn reorder(order: &[u8; 16], value: u16) -> u16 {
+    order
+        .iter()
+        .enumerate()
+        .fold(0, |bits, (to, &from)| bits | (((value >> from) & 1) << to))
 }

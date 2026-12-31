@@ -3200,6 +3200,31 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn atomiswave_set_and_its_firmware_are_one_playable_library_row() {
+        use top_core::arcade::romset::atomiswave::{DIAGNOSTIC_BIOS_BYTES, DIAGNOSTIC_CART_BYTES};
+
+        let directory = tempfile::tempdir().unwrap();
+        let folder = directory.path().join("aw_diag");
+        let firmware = directory.path().join("awbios_diag");
+        fs::create_dir(&folder).unwrap();
+        fs::create_dir(&firmware).unwrap();
+        fs::write(folder.join("aw_diag.prog"), DIAGNOSTIC_CART_BYTES).unwrap();
+        fs::write(firmware.join("awbios_diag.ic23"), DIAGNOSTIC_BIOS_BYTES).unwrap();
+        let roots = [directory.path().to_owned()];
+        let found = scan(&roots, &AtomicBool::new(false)).unwrap();
+        assert_eq!(found.games.len(), 1);
+        let row = &found.games[0];
+        assert_eq!(row.family, Some(Family::Arcade));
+        assert_eq!(row.source, Source::file(&folder));
+        assert_eq!(row.details.arcade_board.as_deref(), Some("atomiswave"));
+        let key = crate::launch::cartridge_key(&row.source).unwrap().unwrap();
+        let config = top_runtime::config::Config::default();
+        let staged = crate::launch::stage(&config, directory.path(), &folder).unwrap();
+        assert_eq!(staged.system_label(), "Arcade");
+        assert_eq!(staged.key, key);
+    }
+
+    #[test]
     fn a_scan_lists_cartridges_and_reports_a_missing_folder() {
         let dir = std::env::temp_dir().join(format!("top-app-library-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);

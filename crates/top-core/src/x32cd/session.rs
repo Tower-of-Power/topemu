@@ -188,6 +188,40 @@ impl System<S32xCd> {
         machine.config.cd.mounts(&machine.md)
     }
 
+    /// The cartridge and the TMSS boot ROM, when the console runs one.
+    #[must_use]
+    pub fn mounted_media(&self) -> alloc::vec::Vec<crate::MdMedium> {
+        self.machine().md.mounted_media()
+    }
+
+    /// The board in the cartridge slot of the adapter.
+    ///
+    /// # Errors
+    /// Refuses a machine without a native cartridge.
+    pub fn cartridge_board(&self) -> Result<top_cart::Board, top_cart::CartError> {
+        self.machine().md.cartridge_board()
+    }
+
+    /// The RAM cartridge in the slot of the adapter, in disc boot.
+    #[must_use]
+    pub const fn pcb_config(&self) -> Option<super::ram_cart::PcbConfig> {
+        self.machine().config.pcb
+    }
+
+    /// Whether the cartridge is a Mega `EverDrive` PRO.
+    #[must_use]
+    pub const fn has_pro(&self) -> bool {
+        self.machine().config.pro.is_some()
+    }
+
+    /// SHA-256 and length of the three adapter ROMs, in the order of
+    /// [`S32xFirmware`](crate::S32xFirmware): 68000 vectors, master SH-2,
+    /// slave SH-2.
+    #[must_use]
+    pub const fn adapter_firmware(&self) -> [([u8; 32], u64); 3] {
+        self.machine().config.adapter_firmware
+    }
+
     /// Tray, selected index and ordered set size at the current cut.
     #[must_use]
     pub fn x32cd_media(&self) -> (bool, Option<u32>, u32) {

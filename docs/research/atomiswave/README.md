@@ -201,7 +201,7 @@ with selectors, bank and stream position cleared.
 |---|---|---|
 | 00, 04 | W | Low and high halves of the program word address. An increment of one addresses two bytes. |
 | 0C | W | Record number relative to the data area. Each directory entry spans 64 bytes. Transfer length can cross records. |
-| 10 | W | Index of the record that locates the start of file data. The position field starts eight bytes into that record. |
+| 10 | W | Index of the record that locates the start of file data. The position field starts eight bytes into that record. The write selects the file stream again. |
 | 14, 18 | W | Low and high halves of a word displacement from the file-data origin. Re-evaluate the selected file stream. |
 | 80 | R/W | PIO word at the program address latch. The references leave the latch stationary. On Type 2 a write at word index 007FFFFF selects bank 0–3 with bits 1–0. |
 
@@ -210,7 +210,9 @@ starts at the data-area base plus 64 bytes per index. File DMA adds the
 record's byte displacement and twice the file offset to that base. Apply
 the bank to the data space, keeping the program socket fixed. The reference
 bounds the local file position to 27 bits. A DMA advance moves the stream,
-leaving the programmed halves available for a later access. Test a new
+leaving the programmed halves available for a later access. The bank enters the
+position at the selector write, so a bank change moves the stream only at the
+next selection. PIO applies the bank of the read. Test a new
 selector between bursts, a bank change before reselect, end of populated
 storage, absent FMEM2 and a half-written pair (U-5911). The reference
 read path for PIO differs from the protected DMA path. Treat them as
@@ -226,8 +228,28 @@ address-dependent 16-bit data transformation with cartridge-specific
 key selection, bit permutations and substitution tables. Keep socket bytes
 immutable and associate the correct protection device with its board.
 A key table used by a reference implementation does not prove a separate
-key ROM socket. This study specifies the observable interface only. It
-provides no keys, transform tables, recovery procedure or bypass.
+key ROM socket. C states that the cartridge CPLD supplies the 8-bit key.
+
+Owner's decision, 2026-12-31: TopEmu handles this board logic as the
+established emulators do. The transform tables are facts of the chip and are
+in `crates/top-arcade-atomiswave/src/protection.rs`, which describes them in
+our own words. The key of each cartridge is a fact of its CPLD and is in the
+recipe of the set, next to the ROM hashes that identify it. Both carry their
+citation, as the Neo Geo cartridges do (ADR-0021). There is no key search, no
+default key, no patched program and no ROM byte in the repository. This
+replaces the earlier rule, which kept keys and tables out.
+
+**C 26–32.** The board adds up the restored program bytes, each with its
+nibbles exchanged. The low eight bits must equal the key. The first 256 bytes
+are outside the sum. The range is the one that the header names. `observed`:
+the rule holds for 34 dumps with the key that both C with M, and F, give for
+them. TopEmu checks it once at load and refuses the set when it fails. On the
+board the same sum opens the data ROMs (U-5913).
+
+The catalogue holds the 34 sets whose socket layout and key are the same in
+both references and whose dump passes that check. `mirstad` and `prem11` are
+not in it, because no dump was at hand to check. `xtrmhnt2` is in it, but it
+is refused: it needs the network board.
 
 The early header occupies the first 256 bytes. F recognizes a System X
 application and reads the following fields from the program stream.
@@ -238,6 +260,8 @@ does not establish an identical on-media format.
 |---|---:|---|
 | 00, 10, 30 | 16, 32, 32 | Board identifier, vendor and title fields |
 | 50, 54, 56 | 4, 2, 2 | Year, month and day |
+| 58 | 4 | Start of the data area, in cartridge bytes (`observed`) |
+| 60, 68 | 4 each | Offset and length of the program (`observed`) |
 | 64, 6C | 4 each | Game and test entry addresses |
 
 **C 26–32, S p. 13.** The cartridge account distinguishes the header
@@ -449,6 +473,7 @@ AICA and transport uncertainties stay with the [Dreamcast research](../dc/README
 - [U-5910](../../unknowns/U-5910-atomiswave-g1-timing.md) — G1 transfer visibility.
 - [U-5911](../../unknowns/U-5911-atomiswave-cart-banks.md) — Bank and socket boundaries.
 - [U-5912](../../unknowns/U-5912-atomiswave-cart-writes.md) — Cartridge write capability.
+- [U-5913](../../unknowns/U-5913-atomiswave-data-gate.md) — When the program checksum opens the data ROMs.
 - [U-5920](../../unknowns/U-5920-atomiswave-maple-bridge.md) — JAMMA bridge replies.
 - [U-5921](../../unknowns/U-5921-atomiswave-coin-outputs.md) — Meters, lockouts and chute levels.
 - [U-5922](../../unknowns/U-5922-atomiswave-extension.md) — Expansion ID and control reports.
@@ -491,7 +516,7 @@ with no imported implementation or lookup data.
 | F1 | `emulator.cpp:460–510` | System capacities and masks |
 | F2 | `hw/holly/sb_mem.cpp:48–127,155–245,317–334` | Area 0, mirrors and wave RAM |
 | F3 | `hw/flashrom/nvmem.cpp:285–293,320–326,352–382` | Persistent devices |
-| F4 | `hw/naomi/awcartridge.cpp:16–93,170–232,410–487` | Ports, metadata and stream state |
+| F4 | `hw/naomi/awcartridge.cpp:16–93,170–232,363–425,410–487` | Ports, metadata and stream state |
 | F5 | `hw/naomi/naomi_cart.cpp:637–645,769–772` | Platform identification |
 | F6 | `hw/naomi/naomi.cpp:118–205` | DMA scheduling and abort |
 | F7 | `build.h:118–122` | Clock model |

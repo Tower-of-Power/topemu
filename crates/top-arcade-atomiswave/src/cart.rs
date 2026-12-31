@@ -15,7 +15,8 @@
 //! ```text
 //! +0x00 / +0x04  W    Program word address low / high (2 bytes per unit)
 //! +0x0C          W    Directory record index (64-byte stride from data_base)
-//! +0x10          W    File-origin record index (reads LE u32 at record +8)
+//! +0x10          W    File-origin record index (reads LE u32 at record +8;
+//!                     re-selects stream)
 //! +0x14 / +0x18  W    File word displacement low / high (re-selects stream)
 //! +0x80          R/W  PIO word at prog_addr * 2 (stationary latch); Type 2
 //!                     write at prog_addr == 0x007F_FFFF latches bank 0..=3
@@ -32,20 +33,28 @@
 //!    models Type 2 8 MiB `FMEM1`/`FMEM2` chips mirrored across 16 MiB slots
 //!    and Type 1 optional upper-half reflection without doubling backing memory
 //!    (`single-source`, U-5911).
-//! 3. **Bank boundary and fixed program space.** Data and file streams mask
-//!    local byte offsets to 27 bits (`LOCAL_DATA_MASK`, 128 MiB) within the
-//!    selected bank, while program PIO and program DMA ignore the bank latch
-//!    (`single-source`, U-5911).
-//! 4. **PIO vs. protected G1 DMA separation.** PIO reads (`read_pio`) and
-//!    protected G1 DMA commits (`commit_dma_unit_protected`) are separate
-//!    transactions. Protected DMA stages and transforms every 16-bit word
-//!    through [`crate::protection::ProtectionDevice`] before mutating output or
-//!    advancing cursors (`README.md` §4, `plan.md` §5 M2). The board logic also
-//!    reads the file origin at record `+8` when a program writes `+0x10`,
-//!    `+0x14` or `+0x18`. On a protected board that longword passes through the
-//!    same transform as the DMA words ([`Cartridge::write_reg_protected`],
-//!    `single-source` \[3] `awboard.cpp:350–377`).
-//! 5. **Presentation rotation metadata.** Vertical cabinets (such as Type 3
+//! 3. **A selector write places the stream, bank included.** Every write to
+//!    `+0x00`, `+0x04`, `+0x0C`, `+0x10`, `+0x14` or `+0x18` computes the
+//!    physical stream address again, whatever the order of the writes. An
+//!    address at or above the data base gets the bank of that moment. A later
+//!    bank write therefore does not move a stream that is already selected.
+//!    The stream then advances in a straight line, also from one bank into
+//!    the next. The program ROM below the data base is the same in every
+//!    bank. PIO has no stream: it applies the bank at the time of the read.
+//!    Only the file position is cut to 27 bits (`LOCAL_DATA_MASK`)
+//!    (`single-source` \[3], \[4], U-5911).
+//! 4. **PIO reads the ROM, DMA reads the board logic.** PIO (`read_pio`)
+//!    returns the stored word. Every word of a G1 DMA unit passes through the
+//!    [`BoardLogic`] of the board, and so does the longword at record `+8`
+//!    that the board reads for itself when a program writes `+0x10`, `+0x14`
+//!    or `+0x18` (`single-source` \[3] `awboard.cpp:284–377`). The logic is a
+//!    total function of the word and its address: once a cartridge is mounted,
+//!    no read of it can fail.
+//! 5. **The header places the data area.** A commercial cartridge states its
+//!    data-area base at header offset `+0x58`. [`Cartridge::keyed`] uses that
+//!    value, not the default of the PCB, after it has checked the program
+//!    against the key (`single-source` \[3], `observed` on 34 dumps).
+//! 6. **Presentation rotation metadata.** Vertical cabinets (such as Type 3
 //!    `blokpong`) store [`DisplayRotation`] on [`CartridgeImage`] as pure
 //!    presentation metadata; ROM/DMA addressing is never altered (`README.md`
 //!    §6, `plan.md` §4).
@@ -55,6 +64,7 @@
 //! - `U-5910` — G1 transfer visibility and cycle-register timing.
 //! - `U-5911` — Bank and socket boundary behaviour across PCB populations.
 //! - `U-5912` — Cartridge write capability and flash overlays.
+//! - `U-5913` — When the program checksum opens the data ROMs.
 //!
 //! # References
 //!
@@ -66,7 +76,7 @@
 
 use crate::{
     io::CORE_PERIOD,
-    protection::{ProtectionDevice, ProtectionError},
+    protection::{BoardLogic, ProtectionError},
 };
 use alloc::{boxed::Box, vec::Vec};
 use top_state::{Pod, StateError};
@@ -81,6 +91,9 @@ pub const BANK_COUNT: u8 = 4;
 pub const BANK_STRIDE: u32 = 0x0800_0000;
 /// 27-bit local data/file offset mask within a 128 MiB bank (`README.md` §4).
 pub const LOCAL_DATA_MASK: u32 = BANK_STRIDE - 1;
+/// Bits of the program word latch that reach the ROMs in a PIO read: the words
+/// of one 128 MiB bank.
+const PIO_WORD_MASK: u32 = LOCAL_DATA_MASK >> 1;
 /// Program word index whose `+0x80` write latches Type 2 bank bits `1..=0`.
 pub const TYPE2_BANK_SELECT_WORD: u32 = 0x007F_FFFF;
 
@@ -140,6 +153,8 @@ pub const DEV_SOCKET_LABELS: [&str; 16] = [
 ];
 /// Directory record stride in bytes.
 pub const RECORD_BYTES: u32 = 64;
+/// Size of the cartridge header, which the program checksum leaves out.
+pub const HEADER_BYTES: u32 = 0x100;
 /// Byte offset of the LE `u32` file-data byte origin inside a directory record.
 pub const RECORD_ORIGIN_OFFSET: u32 = 8;
 /// Standard aligned Holly G1 DMA unit size in bytes.
@@ -326,15 +341,6 @@ pub enum CartError {
     InvalidMirrorSpan,
 }
 
-/// Errors returned when committing a protected G1 DMA unit.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum G1ProtectedError {
-    /// Underlying G1 DMA timing, buffer, or `GDAPRO` failure.
-    Dma(G1Error),
-    /// Protection device board mismatch or transform failure.
-    Protection(ProtectionError),
-}
-
 /// Direction of a Holly G1 DMA request (`GDDIR`).
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Pod)]
 #[repr(u8)]
@@ -402,7 +408,10 @@ pub struct G1Commit {
 }
 
 /// Observational view of the first 256-byte cartridge header (`README.md` §4).
-/// Never used to bypass firmware boot or checksum verification.
+///
+/// The board logic is on the path, so a commercial header reads as the console
+/// sees it. The firmware still checks it: `TopEmu` only takes the data-area
+/// base and the program range from here ([`Cartridge::keyed`]).
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct CartridgeHeader {
     pub board_id: [u8; 16],
@@ -411,19 +420,29 @@ pub struct CartridgeHeader {
     pub year: [u8; 4],
     pub month: [u8; 2],
     pub day: [u8; 2],
+    /// Data-area base in cartridge bytes (`+0x58`).
+    pub data_base: u32,
+    /// Offset of the program in the cartridge (`+0x60`).
+    pub program_offset: u32,
     pub game_entry: u32,
+    /// Length of the program (`+0x68`).
+    pub program_bytes: u32,
     pub test_entry: u32,
 }
 
 impl CartridgeHeader {
-    /// Parse the observational header at byte offset 0 of a cartridge image.
+    /// Parse the header at byte offset 0 of a cartridge image, read through
+    /// `logic`.
     #[must_use]
-    pub fn parse(image: &CartridgeImage) -> Option<Self> {
-        if (image.size() as usize) < 0x100 {
+    pub fn parse(image: &CartridgeImage, logic: &BoardLogic) -> Option<Self> {
+        if image.size() < HEADER_BYTES {
             return None;
         }
         let mut raw = [0u8; 0x70];
-        image.read_slice(0, &mut raw);
+        for (addr, word) in (0u64..).step_by(2).zip(raw.chunks_exact_mut(2)) {
+            word.copy_from_slice(&dma_word(image, logic, addr).to_le_bytes());
+        }
+        let long = |at: usize| u32::from_le_bytes([raw[at], raw[at + 1], raw[at + 2], raw[at + 3]]);
         let mut board_id = [0u8; 16];
         board_id.copy_from_slice(&raw[0x00..0x10]);
         let mut vendor = [0u8; 32];
@@ -436,8 +455,6 @@ impl CartridgeHeader {
         month.copy_from_slice(&raw[0x54..0x56]);
         let mut day = [0u8; 2];
         day.copy_from_slice(&raw[0x56..0x58]);
-        let game_entry = u32::from_le_bytes([raw[0x64], raw[0x65], raw[0x66], raw[0x67]]);
-        let test_entry = u32::from_le_bytes([raw[0x6C], raw[0x6D], raw[0x6E], raw[0x6F]]);
         Some(Self {
             board_id,
             vendor,
@@ -445,35 +462,29 @@ impl CartridgeHeader {
             year,
             month,
             day,
-            game_entry,
-            test_entry,
+            data_base: long(0x58),
+            program_offset: long(0x60),
+            game_entry: long(0x64),
+            program_bytes: long(0x68),
+            test_entry: long(0x6C),
         })
     }
 }
 
-fn check_device_board<D: ProtectionDevice>(
-    image: &CartridgeImage,
-    device: &D,
-) -> Result<(), ProtectionError> {
-    if device.board() == image.board {
-        Ok(())
-    } else {
-        Err(ProtectionError::BoardMismatch {
-            expected: image.board,
-            actual: device.board(),
-        })
-    }
+/// Low eight bits of the sum of the restored bytes `start..end`, each with its
+/// two nibbles exchanged (`protection.rs`).
+fn program_sum(image: &CartridgeImage, logic: &BoardLogic, start: u32, end: u32) -> u8 {
+    (start..end).fold(0, |sum: u8, at| {
+        let at = u64::from(at);
+        let [low, high] = dma_word(image, logic, at & !1).to_le_bytes();
+        let byte = if at & 1 == 0 { low } else { high };
+        sum.wrapping_add(byte.rotate_left(4))
+    })
 }
 
-/// The longword at physical address `addr`, read through `device`.
-fn read_origin_protected<D: ProtectionDevice>(
-    image: &CartridgeImage,
-    addr: u64,
-    device: &D,
-) -> Result<u32, ProtectionError> {
-    check_device_board(image, device)?;
-    let word = |at: u64| device.transform_dma_word(at, image.read_u16_le(at));
-    Ok(u32::from(word(addr)?) | (u32::from(word(addr + 2)?) << 16))
+/// The word at the even physical address `addr` as the DMA path delivers it.
+fn dma_word(image: &CartridgeImage, logic: &BoardLogic, addr: u64) -> u16 {
+    logic.dma_word(addr, image.read_u16_le(addr))
 }
 
 struct SocketSlice {
@@ -900,6 +911,26 @@ impl CartridgeImage {
         self.data_base
     }
 
+    /// End of the program ROM: the bytes populated without a gap from
+    /// cartridge byte 0, at most up to the data area.
+    #[must_use]
+    pub fn program_end(&self) -> u32 {
+        self.program_end_below(self.data_base)
+    }
+
+    fn program_end_below(&self, data_base: u32) -> u32 {
+        let mut end = 0;
+        while end < data_base
+            && let Some(socket) = self
+                .sockets
+                .iter()
+                .find(|socket| socket.base <= end && u64::from(end) < socket.end())
+        {
+            end = u32::try_from(socket.end()).unwrap_or(data_base);
+        }
+        end.min(data_base)
+    }
+
     #[must_use]
     pub const fn erased(&self) -> u8 {
         self.erased
@@ -1107,11 +1138,6 @@ impl CartridgeState {
         if !matches!(board, CartridgeBoard::Type2) && self.bank != 0 {
             return Err(StateError::InvalidScalar);
         }
-        if matches!(self.source, StreamSource::Record | StreamSource::File)
-            && self.stream_pos > LOCAL_DATA_MASK as u64
-        {
-            return Err(StateError::InvalidScalar);
-        }
         if self.dma_busy {
             if self.dma_remaining == 0 || self.dma_completed {
                 return Err(StateError::InvalidScalar);
@@ -1133,17 +1159,64 @@ impl CartridgeState {
 /// with mutable selectors and G1 DMA state.
 pub struct Cartridge {
     image: CartridgeImage,
+    logic: BoardLogic,
     state: CartridgeState,
 }
 
 impl Cartridge {
-    /// Mount a sparse cartridge image in reset state.
+    /// Mount a sparse cartridge image in reset state, on a board whose DMA
+    /// path delivers the words as they are stored.
     #[must_use]
     pub const fn new(image: CartridgeImage) -> Self {
         Self {
             image,
+            logic: BoardLogic::Plain,
             state: CartridgeState::reset_state(),
         }
+    }
+
+    /// Mount a commercial cartridge in reset state, with the board logic that
+    /// `key` selects.
+    ///
+    /// This is the only place that refuses a cartridge for its contents. The
+    /// restored program must add up to the key, as the board requires
+    /// (`protection.rs`, "The key and the program checksum"). The data-area
+    /// base then comes from the restored header (quirk 5).
+    ///
+    /// # Errors
+    ///
+    /// [`ProtectionError`] names what does not agree with the key.
+    pub fn keyed(mut image: CartridgeImage, key: u8) -> Result<Self, ProtectionError> {
+        let logic = BoardLogic::keyed(key)?;
+        let header =
+            CartridgeHeader::parse(&image, &logic).ok_or(ProtectionError::DataBase { base: 0 })?;
+        let base = header.data_base;
+        if base == 0 || base % 2 != 0 || base >= image.size() {
+            return Err(ProtectionError::DataBase { base });
+        }
+        let (offset, bytes) = (header.program_offset, header.program_bytes);
+        let end = offset
+            .checked_add(bytes)
+            .filter(|&end| {
+                offset >= HEADER_BYTES && bytes != 0 && end <= image.program_end_below(base)
+            })
+            .ok_or(ProtectionError::ProgramRange { offset, bytes })?;
+        let sum = program_sum(&image, &logic, offset, end);
+        if sum != key {
+            return Err(ProtectionError::Checksum { key, sum });
+        }
+        image.data_base = base;
+        Ok(Self {
+            image,
+            logic,
+            state: CartridgeState::reset_state(),
+        })
+    }
+
+    /// The logic between the ROMs and the DMA path.
+    #[must_use]
+    pub const fn logic(&self) -> &BoardLogic {
+        &self.logic
     }
 
     /// Reset selectors, bank latch, stream position and DMA state.
@@ -1227,47 +1300,8 @@ impl Cartridge {
     /// Write a 16-bit cartridge port at offset relative to `0x005F_7000`.
     ///
     /// Returns `true` if `offset` maps to a known cartridge register. The file
-    /// origin comes from the socket as stored; a board with protection logic
-    /// uses [`Self::write_reg_protected`].
+    /// origin of a directory record passes through the board logic (quirk 4).
     pub fn write_reg(&mut self, offset: u16, value: u16) -> bool {
-        self.write_reg_with(offset, value, CartridgeImage::read_u32_le)
-    }
-
-    /// [`Self::write_reg`] on a board whose logic is `device`: the file origin
-    /// of a directory record passes through the transform (quirk 4).
-    ///
-    /// An origin the device cannot read latches as zero. The stream it would
-    /// have selected is unusable: see [`Self::check_file_origin`].
-    pub fn write_reg_protected<D: ProtectionDevice>(
-        &mut self,
-        offset: u16,
-        value: u16,
-        device: &D,
-    ) -> bool {
-        self.write_reg_with(offset, value, |image, addr| {
-            read_origin_protected(image, addr, device).unwrap_or(0)
-        })
-    }
-
-    /// Whether `device` can read the file origin of the selected record.
-    ///
-    /// # Errors
-    /// Returns the refusal of the device, or
-    /// [`ProtectionError::BoardMismatch`] when it belongs to another board.
-    pub fn check_file_origin<D: ProtectionDevice>(
-        &self,
-        device: &D,
-    ) -> Result<(), ProtectionError> {
-        let addr = self.record_origin_addr(self.state.file_record);
-        read_origin_protected(&self.image, addr, device).map(|_| ())
-    }
-
-    fn write_reg_with(
-        &mut self,
-        offset: u16,
-        value: u16,
-        read_origin: impl Fn(&CartridgeImage, u64) -> u32,
-    ) -> bool {
         match offset {
             REG_PROG_LO => {
                 self.state.prog_addr = (self.state.prog_addr & 0xFFFF_0000) | u32::from(value);
@@ -1287,19 +1321,19 @@ impl Cartridge {
             }
             REG_FILE_RECORD => {
                 self.state.file_record = value;
-                self.state.file_origin = read_origin(&self.image, self.record_origin_addr(value));
+                self.select_file_stream();
                 true
             }
             REG_FILE_LO => {
                 self.state.file_word_offset =
                     (self.state.file_word_offset & 0xFFFF_0000) | u32::from(value);
-                self.select_file_stream(read_origin);
+                self.select_file_stream();
                 true
             }
             REG_FILE_HI => {
                 self.state.file_word_offset =
                     (self.state.file_word_offset & 0x0000_FFFF) | (u32::from(value) << 16);
-                self.select_file_stream(read_origin);
+                self.select_file_stream();
                 true
             }
             REG_PIO_DATA => {
@@ -1332,11 +1366,13 @@ impl Cartridge {
         }
     }
 
-    /// PIO 16-bit read at the latched program word address (`prog_addr * 2`).
-    /// Leaves `prog_addr` stationary and ignores the data bank latch.
+    /// PIO 16-bit read at the latched program word address (`prog_addr * 2`),
+    /// in the current bank when that address is in the data area. Leaves
+    /// `prog_addr` stationary.
     #[must_use]
     pub fn read_pio(&self) -> u16 {
-        self.image.read_u16_le(u64::from(self.state.prog_addr) * 2)
+        let word = self.state.prog_addr & PIO_WORD_MASK;
+        self.image.read_u16_le(self.banked(u64::from(word) * 2))
     }
 
     /// Side-effect-free debugger peek of the current PIO word.
@@ -1348,52 +1384,39 @@ impl Cartridge {
     /// Side-effect-free debugger peek from the active stream without advancing
     /// `stream_pos` or mutating any register.
     pub fn peek_stream(&self, offset_from_cursor: u32, dst: &mut [u8]) {
-        self.read_stream_at(self.state.stream_pos, u64::from(offset_from_cursor), dst);
+        let at = self
+            .state
+            .stream_pos
+            .saturating_add(u64::from(offset_from_cursor));
+        self.image.read_slice(at, dst);
     }
 
-    /// The next `len` stream bytes (at most one unit) as `device` puts them on
+    /// The next `len` stream bytes (at most one unit) as the board puts them on
     /// the G1 bus. Bytes past `len` are zero. Nothing advances.
-    ///
-    /// # Errors
-    /// Returns the refusal of the device for any word of the unit, or
-    /// [`ProtectionError::BoardMismatch`] when it belongs to another board.
-    pub fn peek_unit_protected<D: ProtectionDevice>(
-        &self,
-        len: usize,
-        device: &D,
-    ) -> Result<[u8; G1_UNIT_BYTES], ProtectionError> {
-        check_device_board(&self.image, device)?;
+    #[must_use]
+    pub fn peek_unit(&self, len: usize) -> [u8; G1_UNIT_BYTES] {
         let len = len.min(G1_UNIT_BYTES);
-        let mut staged = [0u8; G1_UNIT_BYTES];
-        let mut idx = 0usize;
-        while idx < len {
-            let byte_phys = self.resolve_stream_addr(self.state.stream_pos, idx as u64);
-            let aligned_phys = byte_phys & !1;
-            let raw_word = self.image.read_u16_le(aligned_phys);
-            let [lo, hi] = device
-                .transform_dma_word(aligned_phys, raw_word)?
-                .to_le_bytes();
-            if byte_phys & 1 == 0 {
-                staged[idx] = lo;
-                if idx + 1 < len {
-                    staged[idx + 1] = hi;
-                    idx += 2;
-                } else {
-                    idx += 1;
-                }
-            } else {
-                staged[idx] = hi;
-                idx += 1;
-            }
+        // The logic works on aligned words. After an odd length the stream
+        // starts in the second half of one.
+        let start = self.state.stream_pos & !1;
+        let skip = usize::from(self.state.stream_pos != start);
+        let mut words = [0u8; G1_UNIT_BYTES + 2];
+        let window = (skip + len).next_multiple_of(2);
+        self.image.read_slice(start, &mut words[..window]);
+        for (delta, word) in (0u64..).step_by(2).zip(words[..window].chunks_exact_mut(2)) {
+            let addr = start.saturating_add(delta);
+            let stored = u16::from_le_bytes([word[0], word[1]]);
+            word.copy_from_slice(&self.logic.dma_word(addr, stored).to_le_bytes());
         }
-        Ok(staged)
+        let mut unit = [0u8; G1_UNIT_BYTES];
+        unit[..len].copy_from_slice(&words[skip..skip + len]);
+        unit
     }
 
-    /// Physical byte address of the next stream byte, given the active source
-    /// and bank latch.
+    /// Physical byte address of the next stream byte.
     #[must_use]
     pub const fn current_stream_physical_addr(&self) -> u64 {
-        self.resolve_stream_addr(self.state.stream_pos, 0)
+        self.state.stream_pos
     }
 
     /// Start a G1 DMA transfer on the board timeline (`now` in Arcade ticks).
@@ -1481,7 +1504,8 @@ impl Cartridge {
     }
 
     /// Commit one ready G1 DMA unit (up to 32 bytes, or final 1..=31 byte tail)
-    /// into `out` and advance stream/host cursors exactly once.
+    /// into `out`, through the board logic, and advance stream/host cursors
+    /// exactly once.
     ///
     /// Protection violations abort the transfer before copying bytes or
     /// advancing `stream_pos`, `GDSTARD`, or `GDLEND` (`plan.md` §4).
@@ -1517,79 +1541,8 @@ impl Cartridge {
         };
 
         let dest = self.state.dma_dest;
-        self.read_stream_at(self.state.stream_pos, 0, &mut out[..unit_usize]);
-        self.advance_stream(u64::from(unit_len));
-
-        self.state.dma_dest = self.state.dma_dest.wrapping_add(unit_len);
-        self.state.dma_transferred = self.state.dma_transferred.saturating_add(unit_len);
-        self.state.dma_remaining = remaining_after;
-
-        if remaining_after == 0 {
-            self.state.dma_busy = false;
-            self.state.dma_completed = true;
-            self.state.dma_unit_deadline = 0;
-        } else {
-            self.state.dma_unit_deadline = next_deadline;
-        }
-
-        Ok(G1Commit {
-            dest,
-            len: unit_usize,
-            completed: remaining_after == 0,
-        })
-    }
-
-    /// Commit one ready G1 DMA unit through an authorized [`ProtectionDevice`].
-    ///
-    /// Keeps PIO reads (`read_pio`) and immutable socket bytes separate from
-    /// protected G1 DMA reads (`README.md` §4). Every 16-bit LE word in the
-    /// unit is staged and transformed before `out` or any DMA/stream cursor is
-    /// mutated; any protection error fails cleanly without partial mutation.
-    ///
-    /// # Errors
-    /// Returns [`G1ProtectedError::Dma`] on timing, buffer, or `GDAPRO` errors,
-    /// or [`G1ProtectedError::Protection`] on board mismatch or transform
-    /// refusal.
-    pub fn commit_dma_unit_protected<D: ProtectionDevice>(
-        &mut self,
-        now: u64,
-        out: &mut [u8],
-        device: &D,
-    ) -> Result<G1Commit, G1ProtectedError> {
-        check_device_board(&self.image, device).map_err(G1ProtectedError::Protection)?;
-        if !self.state.dma_busy || now < self.state.dma_unit_deadline {
-            return Err(G1ProtectedError::Dma(G1Error::NotReady));
-        }
-        let unit_len = self.next_unit_len();
-        let unit_usize = unit_len as usize;
-        if out.len() < unit_usize {
-            return Err(G1ProtectedError::Dma(G1Error::BufferTooSmall));
-        }
-        if !self.unit_within_protection(self.state.dma_dest, unit_len) {
-            self.state.dma_busy = false;
-            self.state.dma_remaining = 0;
-            self.state.dma_unit_deadline = 0;
-            self.state.dma_completed = false;
-            self.state.dma_error = G1Error::ProtectionViolation;
-            return Err(G1ProtectedError::Dma(G1Error::ProtectionViolation));
-        }
-
-        let remaining_after = self.state.dma_remaining - unit_len;
-        let next_deadline = if remaining_after == 0 {
-            0
-        } else {
-            let next_len = remaining_after.min(Self::unit_bytes_u32());
-            now.checked_add(u64::from(next_len) * G1_TICKS_PER_BYTE)
-                .ok_or(G1ProtectedError::Dma(G1Error::TickOverflow))?
-        };
-
-        let staged = self
-            .peek_unit_protected(unit_usize, device)
-            .map_err(G1ProtectedError::Protection)?;
-
-        let dest = self.state.dma_dest;
-        out[..unit_usize].copy_from_slice(&staged[..unit_usize]);
-        self.advance_stream(u64::from(unit_len));
+        out[..unit_usize].copy_from_slice(&self.peek_unit(unit_usize)[..unit_usize]);
+        self.state.stream_pos = self.state.stream_pos.saturating_add(u64::from(unit_len));
 
         self.state.dma_dest = self.state.dma_dest.wrapping_add(unit_len);
         self.state.dma_transferred = self.state.dma_transferred.saturating_add(unit_len);
@@ -1645,24 +1598,30 @@ impl Cartridge {
         dest >= self.state.dma_protect_start && end <= self.state.dma_protect_end
     }
 
+    /// `local` in the selected bank. The program ROM below the data base is
+    /// the same in every bank (quirk 3).
+    const fn banked(&self, local: u64) -> u64 {
+        if local < self.image.data_base as u64 {
+            local
+        } else {
+            local + (self.state.bank as u64) * (BANK_STRIDE as u64)
+        }
+    }
+
     const fn select_program_stream(&mut self) {
         self.state.source = StreamSource::Program;
-        self.state.stream_pos = (self.state.prog_addr as u64) * 2;
+        self.state.stream_pos = self.banked((self.state.prog_addr as u64) * 2);
     }
 
     const fn select_record_stream(&mut self) {
         self.state.source = StreamSource::Record;
-        let offset = self
-            .image
-            .data_base
-            .wrapping_add((self.state.record_index as u32).wrapping_mul(RECORD_BYTES));
-        self.state.stream_pos = (offset & LOCAL_DATA_MASK) as u64;
+        let offset = (self.state.record_index as u64) * (RECORD_BYTES as u64);
+        self.state.stream_pos = self.banked(self.image.data_base as u64 + offset);
     }
 
-    fn select_file_stream(&mut self, read_origin: impl Fn(&CartridgeImage, u64) -> u32) {
+    fn select_file_stream(&mut self) {
         self.state.source = StreamSource::File;
-        self.state.file_origin =
-            read_origin(&self.image, self.record_origin_addr(self.state.file_record));
+        self.state.file_origin = self.read_file_origin();
         let byte_disp = self.state.file_word_offset.wrapping_mul(2);
         let local = self
             .image
@@ -1670,66 +1629,16 @@ impl Cartridge {
             .wrapping_add(self.state.file_origin)
             .wrapping_add(byte_disp)
             & LOCAL_DATA_MASK;
-        self.state.stream_pos = u64::from(local);
+        self.state.stream_pos = self.banked(u64::from(local));
     }
 
-    /// Physical byte address of the file origin in directory record
-    /// `record_index` of the selected bank.
-    fn record_origin_addr(&self, record_index: u16) -> u64 {
-        let local = self
-            .image
-            .data_base
-            .wrapping_add(u32::from(record_index).wrapping_mul(RECORD_BYTES))
-            .wrapping_add(RECORD_ORIGIN_OFFSET)
-            & LOCAL_DATA_MASK;
-        u64::from(self.state.bank) * u64::from(BANK_STRIDE) + u64::from(local)
-    }
-
-    const fn resolve_stream_addr(&self, cursor: u64, delta: u64) -> u64 {
-        match self.state.source {
-            StreamSource::Program => cursor.saturating_add(delta),
-            StreamSource::Record | StreamSource::File => {
-                let bank_base = (self.state.bank as u64) * (BANK_STRIDE as u64);
-                let local = cursor.wrapping_add(delta) & (LOCAL_DATA_MASK as u64);
-                bank_base + local
-            }
-        }
-    }
-
-    fn read_stream_at(&self, cursor: u64, delta: u64, dst: &mut [u8]) {
-        if dst.is_empty() {
-            return;
-        }
-        match self.state.source {
-            StreamSource::Program => {
-                self.image.read_slice(cursor.saturating_add(delta), dst);
-            }
-            StreamSource::Record | StreamSource::File => {
-                let bank_base = u64::from(self.state.bank) * u64::from(BANK_STRIDE);
-                let stride = u64::from(BANK_STRIDE);
-                let mut local = cursor.wrapping_add(delta) & u64::from(LOCAL_DATA_MASK);
-                let mut rem = dst;
-                while !rem.is_empty() {
-                    let avail = usize::try_from(stride - local)
-                        .unwrap_or(rem.len())
-                        .min(rem.len());
-                    self.image.read_slice(bank_base + local, &mut rem[..avail]);
-                    local = (local + avail as u64) & u64::from(LOCAL_DATA_MASK);
-                    rem = &mut rem[avail..];
-                }
-            }
-        }
-    }
-
-    const fn advance_stream(&mut self, bytes: u64) {
-        match self.state.source {
-            StreamSource::Program => {
-                self.state.stream_pos = self.state.stream_pos.saturating_add(bytes);
-            }
-            StreamSource::Record | StreamSource::File => {
-                self.state.stream_pos =
-                    self.state.stream_pos.wrapping_add(bytes) & (LOCAL_DATA_MASK as u64);
-            }
-        }
+    /// The file origin in the selected directory record of the selected bank,
+    /// as the board reads it.
+    fn read_file_origin(&self) -> u32 {
+        let record = u64::from(self.state.file_record) * u64::from(RECORD_BYTES);
+        let addr =
+            self.banked(u64::from(self.image.data_base) + record) + u64::from(RECORD_ORIGIN_OFFSET);
+        let word = |at| u32::from(dma_word(&self.image, &self.logic, at));
+        word(addr) | (word(addr + 2) << 16)
     }
 }

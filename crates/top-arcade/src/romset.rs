@@ -245,6 +245,7 @@ impl MemberSource for [(&str, &[u8])] {
 
 pub struct LoadedRegions {
     regions: BTreeMap<RegionId, Vec<u8>>,
+    disks: Vec<RegionId>,
     recipe: Recipe,
     pub digest: [u8; 32],
 }
@@ -254,6 +255,7 @@ impl core::fmt::Debug for LoadedRegions {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         f.debug_struct("LoadedRegions")
             .field("regions", &self.regions.keys())
+            .field("disks", &self.disks)
             .field("loads", &self.recipe.loads.len())
             .field("digest", &self.digest)
             .finish()
@@ -287,6 +289,11 @@ impl LoadedRegions {
     #[must_use]
     pub fn get(&self, region: RegionId) -> Option<&[u8]> {
         self.regions.get(&region).map(Vec::as_slice)
+    }
+    /// The regions and disks that the resolved recipe declares, also those
+    /// whose image is optional and absent.
+    pub fn declared(&self) -> impl Iterator<Item = RegionId> {
+        self.regions.keys().chain(&self.disks).copied()
     }
 }
 
@@ -492,6 +499,7 @@ pub fn assemble_regions(
     }
     Ok(LoadedRegions {
         digest: region_digest(&regions, &layout.disks),
+        disks: layout.disks.iter().map(|d| d.region).collect(),
         recipe: layout.recipe.clone(),
         regions,
     })

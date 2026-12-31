@@ -10,7 +10,7 @@ use crate::{
     Arcade, ArcadeExt, ArcadeMachine, BoardId, CabinetInput, CabinetSwitches as Switch, GameDef,
     LoadOp, LoadedRegions, PlayerInput as Player, REGISTRY, RomEntry, RomFlags, RomSetDef,
     Signature, assemble_regions,
-    drivers::atomiswave::{self, HEIGHT, PROTECTED_CART_OPTION, WIDTH},
+    drivers::atomiswave::{self, HEIGHT, NETWORK_BOARD_OPTION, UNKNOWN_CARTRIDGE_OPTION, WIDTH},
 };
 use alloc::{boxed::Box, vec, vec::Vec};
 use core::num::NonZeroU64;
@@ -1158,38 +1158,50 @@ fn atomiswave_savestate_file_and_rewind_bit_identical_continuation() {
 }
 
 #[test]
-fn atomiswave_refuses_protected_commercial_sets_and_invalid_configs() {
-    static COMMERCIAL_SET: RomSetDef = RomSetDef {
-        regions: &[sets::ic23_region(), sets::cart_program_region(0x1000, 0xFF)],
-        ..RomSetDef::empty("dolphin")
+fn atomiswave_refuses_sets_it_cannot_run_and_invalid_configs() {
+    static UNKNOWN_SET: RomSetDef = RomSetDef {
+        regions: &[sets::ic23_region(), sets::cartridge_region(0x1000, 0xFF)],
+        ..RomSetDef::empty("not_in_the_catalogue")
     };
-    static COMMERCIAL_GAME: GameDef = GameDef {
-        title: "Dolphin Blue (commercial placeholder)",
+    static UNKNOWN_GAME: GameDef = GameDef {
+        title: "Cartridge without a key",
         driver: &atomiswave::DRIVER,
-        set: &COMMERCIAL_SET,
+        set: &UNKNOWN_SET,
     };
     let nop: &[u8] = &[0x09, 0x00];
     let regions = assemble_aw_regions(nop, None, None);
     let with_program = assemble_aw_regions(nop, Some(nop), None);
     let with_data = assemble_aw_regions(nop, None, Some(nop));
 
-    assert!(atomiswave::inventory_only(&atomiswave::DOLPHIN_GAME));
-    assert!(!atomiswave::inventory_only(&atomiswave::NO_CARTRIDGE));
-    assert!(!atomiswave::inventory_only(&atomiswave::DIAGNOSTIC_GAME));
+    for cartridge in atomiswave::CARTRIDGES {
+        assert_eq!(
+            atomiswave::needs_network_board(&cartridge.game),
+            cartridge.game.set.set_name == "xtrmhnt2"
+        );
+    }
+    assert!(!atomiswave::needs_network_board(&atomiswave::NO_CARTRIDGE));
+    assert!(!atomiswave::needs_network_board(
+        &atomiswave::DIAGNOSTIC_GAME
+    ));
 
-    // A cartridge set is refused with its images and without them, and an
-    // image under the set of the empty slot is refused too.
-    for (game, loaded) in [
-        (&COMMERCIAL_GAME, &with_program),
-        (&COMMERCIAL_GAME, &regions),
-        (&atomiswave::DOLPHIN_GAME, &with_program),
-        (&atomiswave::DOLPHIN_GAME, &regions),
-        (&atomiswave::NO_CARTRIDGE, &with_program),
-        (&atomiswave::NO_CARTRIDGE, &with_data),
+    // A cartridge set without its images is not an empty slot, and an image
+    // under the set of the empty slot is refused too.
+    let unknown = StateError::IncompatibleOption(UNKNOWN_CARTRIDGE_OPTION);
+    let network = StateError::IncompatibleOption(NETWORK_BOARD_OPTION);
+    for (game, loaded, error) in [
+        (&UNKNOWN_GAME, &with_program, unknown),
+        (&UNKNOWN_GAME, &regions, unknown),
+        (&sets::DOLPHIN.game, &with_program, StateError::Identity),
+        (&sets::DOLPHIN.game, &regions, StateError::Identity),
+        (&sets::XTRMHNT2.game, &regions, network),
+        (&atomiswave::NO_CARTRIDGE, &with_program, unknown),
+        (&atomiswave::NO_CARTRIDGE, &with_data, unknown),
     ] {
         assert_eq!(
             Arcade::from_game(game, loaded, &[0], None, NonZeroU64::MIN).err(),
-            Some(StateError::IncompatibleOption(PROTECTED_CART_OPTION))
+            Some(error),
+            "{}",
+            game.set.set_name
         );
     }
     assert!(

@@ -236,7 +236,12 @@ impl Arcade {
                 );
             }
             BoardId::Naomi => {
-                return Self::from_game(&naomi::DIAGNOSTIC_GAME, regions, &[dips], kept, instance);
+                let game = if regions.get(top_arcade::romset::naomi::CART_ROM).is_some() {
+                    &naomi::DIAGNOSTIC_GAME
+                } else {
+                    &naomi::NO_CARTRIDGE
+                };
+                return Self::from_game(game, regions, &[dips], kept, instance);
             }
             BoardId::Frogger => {
                 return Self::from_game(&frogger::GAME, regions, &[dips], kept, instance);
