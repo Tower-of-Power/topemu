@@ -7,7 +7,9 @@
 //!    result.
 //! 3. A flush of the whole cache in the middle of a run frees everything once,
 //!    after the run.
-//! 4. The switch, a copy of the engine and a new backend leave no handle
+//! 4. Instructions of blocks, of single steps and of skipped idle loops are
+//!    counted apart.
+//! 5. The switch, a copy of the engine and a new backend leave no handle
 //!    behind.
 //!
 //! `lockstep_play.rs` runs its whole suite a second time on the same backend.
@@ -16,8 +18,8 @@ mod support;
 
 use std::num::NonZeroU64;
 
-use support::{FakeNative, Plan, SharedLedger};
-use top_block::{BlockBudget, BlockDriver, ScheduledStep};
+use support::{FakeNative, NO_COMPILE, NO_RUN, Plan, SharedLedger};
+use top_block::{BlockBudget, BlockDriver, FallbackReason, ScheduledStep};
 use top_sh7750::chip::{BURST, External, Sh7750};
 use top_sh7750::peripherals::ccn::{CCR, CCR_ICI};
 use top_sh7750::play::{CodeMemoryPolicy, NativeStatus, Sh4PlayConfig, Sh4PlayEngine};
@@ -37,6 +39,8 @@ const P1: u32 = 0x8C00_0000;
 const LOOP: u32 = 0x1000;
 const OTHER: u32 = 0x1800;
 const PATCHER: u32 = 0x2000;
+/// A branch to itself.
+const IDLE: u32 = 0x2800;
 const DATA: u32 = 0x8000;
 
 const NOP: u16 = 0x0009;
@@ -136,9 +140,9 @@ struct Rig {
 }
 
 impl Rig {
-    /// The chip stands at `start`. Three programs are in RAM: a loop, a pair of
-    /// blocks that jump to each other through R6 and R7, and one that patches
-    /// itself.
+    /// The chip stands at `start`. Four programs are in RAM: a loop, a pair of
+    /// blocks that jump to each other through R6 and R7, one that patches
+    /// itself, and one that waits.
     fn new(start: u32, config: Sh4PlayConfig) -> Self {
         let mut ram = Ram(vec![0; RAM_SIZE]);
         // Straight-line code, a store in the middle, a branch with a slot.
@@ -160,6 +164,7 @@ impl Rig {
             PATCHER,
             &[add(1, 1), STORE_WORD_R5, add(0, 1), bra_back(3), NOP],
         );
+        ram.program(IDLE, &[bra_back(0), NOP]);
 
         let mut chip = Sh7750::power_on(0, VERSION);
         chip.cpu.regs.set_sr(sr::MD);
@@ -241,6 +246,47 @@ fn a_block_runs_as_host_code_and_equals_the_interpreter() {
     assert_eq!((stats.compiled, stats.runs), (1, 10));
     assert_eq!(rig.engine.native_status(), NativeStatus::Active);
     assert_eq!(rig.chip.cpu.regs.r[..4], [10, 20, 30, 10]);
+}
+
+#[test]
+fn blocks_single_steps_and_idle_loops_are_counted_apart() {
+    let (mut rig, ledger) = Rig::native(LOOP, Plan::default());
+    // What the steps report: blocks, single steps, idle loops.
+    let mut wanted = [0; 3];
+    let mut count = |step: ScheduledStep| {
+        let kind = if step.idle_collapsed {
+            2
+        } else {
+            usize::from(step.fell_back_to_exact)
+        };
+        wanted[kind] += u64::from(step.outcome.instructions_retired);
+    };
+    for _ in 0..3 {
+        count(rig.step());
+    }
+    rig.engine
+        .set_forced_fallback(Some(FallbackReason::ForcedByTest));
+    count(rig.step());
+    count(rig.step());
+    rig.engine.set_forced_fallback(None);
+    rig.chip.cpu.regs.pc = P1 + IDLE;
+    for _ in 0..3 {
+        count(rig.step());
+    }
+
+    assert!(wanted[0] >= 18 && wanted[2] > 0, "{wanted:?}");
+    assert_eq!(wanted[1], 2);
+    let stats = rig.engine.stats();
+    let counted = [
+        stats.block_instructions,
+        stats.exact_instructions,
+        stats.idle_instructions,
+    ];
+    assert_eq!(counted, wanted);
+    // Host code runs in blocks, so its share is a share of the first count.
+    let native = rig.engine.native_stats().instructions;
+    assert_eq!(native, ledger.borrow().own);
+    assert!((15..counted[0]).contains(&native), "{native}");
 }
 
 #[test]
@@ -479,13 +525,13 @@ fn a_backend_that_fails_after_some_blocks_changes_no_result() {
                 ..Plan::default()
             };
             let (mut rig, ledger) = same_as_interpreter(start, plan, 8);
-            assert_eq!(rig.engine.native_status(), NativeStatus::Failed);
+            assert_eq!(rig.engine.native_status(), NativeStatus::Failed(NO_RUN));
             assert_eq!(ledger.borrow().runs, blocks + 1, "not called again");
             assert!(ledger.borrow().live.is_empty(), "everything is freed");
             // Later removals have nobody to tell.
             let _ = rig.engine.invalidate_all();
             rig.step();
-            assert_eq!(rig.engine.native_status(), NativeStatus::Failed);
+            assert_eq!(rig.engine.native_status(), NativeStatus::Failed(NO_RUN));
         }
     }
 }
@@ -497,7 +543,8 @@ fn a_backend_that_fails_to_compile_changes_no_result() {
         ..Plan::default()
     };
     let (rig, ledger) = same_as_interpreter(OTHER, plan, 6);
-    assert_eq!(rig.engine.native_status(), NativeStatus::Failed);
+    let status = rig.engine.native_status();
+    assert_eq!(status, NativeStatus::Failed(NO_COMPILE));
     assert_eq!((ledger.borrow().compiles, ledger.borrow().runs), (2, 1));
     assert!(ledger.borrow().live.is_empty());
 }

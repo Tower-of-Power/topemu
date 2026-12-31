@@ -428,6 +428,8 @@ jaguar-start-failed = Jaguar を起動できませんでした。{ $error }
 jaguar-cd-eeprom-size = Jaguar CD の EEPROM イメージはちょうど 128 バイトである必要があります。
 # Context: Launch error for a fixed CD speed. Names the option CD data speed and its value Guest-controlled.
 jaguar-cd-speed-unqualified = CD の固定速度には、検証済みの Jaguar CD ファームウェアが必要です。続けるには「CD データ速度」を「ゲーム制御」にしてください。
+# Context: Message when a saved state does not fit the running game, on any system without its own message. $slot is the slot number. Room: a sentence.
+state-machine-mismatch = スロット{ $slot }は、現在動作中のこのゲームでは使えません。別のバージョンのゲーム、別のマシン設定、または以前のバージョンの TopEmu で保存されています。
 # Context: Message when a saved state belongs to another machine setup. $slot is the slot number.
 jaguar-state-machine-mismatch = スロット { $slot } には、保存時と同じ Jaguar の基板、ファームウェア、メディア、マシン設定が必要です。
 # Context: Message when a saved state needs other save files. EEPROM and Memory Track are save devices.

@@ -353,8 +353,8 @@ The SH-4 is the first user (`crates/top-sh7750/src/play/native.rs`, issue
    block. That makes a refused block, a full code buffer and a failure in the
    middle of a block differ from native execution in speed only.
 4. **Failure is a state.** A back-end that reports a failure is removed, all
-   its handles are freed, and the engine reports `Failed` until the host gives
-   it another one.
+   its handles are freed, and the engine reports `Failed`, with the reason that
+   the back-end gave, until the host gives it another one.
 5. **Borrows.** During a run the back-end is moved out of the engine and the
    running block is a copy. One context has the only mutable access to the chip,
    the bus and the engine, and lends it for one call at a time. A handle removed
@@ -372,8 +372,11 @@ The SH-4 is the first user (`crates/top-sh7750/src/play/native.rs`, issue
    `top-runtime` asks for it. The runtime makes it on the thread of the core and
    hands it to the session, which gives it to the block engine. Only Balanced
    has blocks, so Accurate ignores it. A host without a back-end for its
-   processor, or without executable memory, runs the interpreter, and the
-   session tells the debugger why. Nothing of this is in a state.
+   processor, or without executable memory, runs the interpreter. The session
+   keeps the reason of that, and of a back-end that is lost later, for the
+   debugger (`dc_native`). No page of the debugger shows it yet: today only
+   tests read it, and `dc-windows` prints what the engine and the host say.
+   Nothing of this is in a state.
 9. **Owed.** The Dreamcast has no input recordings and no running rewind yet, so
    that part of ADR-0076 §7.4 is not tested. The change that adds them tests
    recordings made with host code and replayed without it, and the reverse.
@@ -440,8 +443,10 @@ interpreter without a back-end pays neither.
   not fold the RAM mirrors of the board. Its bus helpers did not pass on the
   part of an instruction that an access belongs to, so a device access was timed
   as the first part. Each load and store was a full interpreter step without
-  direct RAM, and idle loops were not skipped. It is removed once the Dreamcast
-  runs on §7. Its code generator is kept.
+  direct RAM, and idle loops were not skipped. It was removed once the Dreamcast
+  ran on §7, with the part of its code generator that translated whole blocks
+  with their budget, loads and stores. The translation of single instructions is
+  kept, and its lockstep suites now run on §7.
 
 ## Acceptance tests
 

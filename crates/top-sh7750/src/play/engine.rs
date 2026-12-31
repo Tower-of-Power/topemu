@@ -28,8 +28,8 @@ use crate::play::fast_mem::{
     CodePageBitmap, FastMemoryBus, FastMemoryConfig, FastMemoryStats, SlowOnlyBus,
 };
 use crate::play::native::{
-    NativeBlocks, NativeContext, NativeHandle, NativeHost, NativeLink, NativeSlot, NativeStats,
-    NativeStatus,
+    NativeBlocks, NativeContext, NativeFailure, NativeHandle, NativeHost, NativeLink, NativeSlot,
+    NativeStats, NativeStatus,
 };
 use crate::play::{
     CACHE_LINE_BYTES, CodeMemoryPolicy, DefaultCodeMemory, MAX_SINGLE_STEP_CYCLES, PAGE_SHIFT,
@@ -224,11 +224,15 @@ impl Sh4PlayEngine {
     }
 
     /// Takes the backend back after a run and frees what the run removed.
-    fn end_native_run(&mut self, backend: Box<dyn NativeBlocks>, failed: bool) {
+    fn end_native_run(
+        &mut self,
+        backend: Box<dyn NativeBlocks>,
+        result: Result<(), NativeFailure>,
+    ) {
         self.native.end_run(backend);
         self.sync_native();
-        if failed {
-            self.native.fail();
+        if let Err(failure) = result {
+            self.native.fail(failure);
             self.cache.set_removal_log(false);
         }
     }
@@ -1284,10 +1288,8 @@ impl<E: FastMemoryBus + ?Sized, F: CodeMemoryPolicy> Sh4FastBlockExecutor<'_, E,
             budget,
             run,
         };
-        let failed = backend
-            .run(handle, &mut NativeContext::new(&mut host))
-            .is_err();
-        self.engine.end_native_run(backend, failed);
+        let result = backend.run(handle, &mut NativeContext::new(&mut host));
+        self.engine.end_native_run(backend, result);
     }
 
     /// Updates `ITLB`, `URC`, and `LRUI` once on the first committed
@@ -1501,10 +1503,10 @@ impl<E: FastMemoryBus + ?Sized, F: CodeMemoryPolicy> BlockScheduler
             .stats
             .idle_cycles_skipped
             .saturating_add(cycles_skipped);
-        self.engine.stats.instructions_retired = self
+        self.engine.stats.idle_instructions = self
             .engine
             .stats
-            .instructions_retired
+            .idle_instructions
             .saturating_add(u64::from(retired));
 
         let end_time = budget.end_time(cycles_skipped).unwrap_or(budget.start);
@@ -1606,10 +1608,10 @@ impl<E: FastMemoryBus + ?Sized, F: CodeMemoryPolicy> BlockScheduler
 
         if run.retired > 0 {
             self.engine.stats.blocks_executed = self.engine.stats.blocks_executed.saturating_add(1);
-            self.engine.stats.instructions_retired = self
+            self.engine.stats.block_instructions = self
                 .engine
                 .stats
-                .instructions_retired
+                .block_instructions
                 .saturating_add(u64::from(run.retired));
         }
 
@@ -1725,10 +1727,10 @@ impl<E: FastMemoryBus + ?Sized, F: CodeMemoryPolicy> BlockScheduler
             Event::Unimplemented(_) => (0_u64, 0_u32, BlockExit::BudgetExhausted, false),
         };
 
-        self.engine.stats.instructions_retired = self
+        self.engine.stats.exact_instructions = self
             .engine
             .stats
-            .instructions_retired
+            .exact_instructions
             .saturating_add(u64::from(retired));
 
         let end_time = budget.end_time(cycles).unwrap_or(budget.start);

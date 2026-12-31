@@ -334,6 +334,8 @@ ereader-card-refused = The card was not scanned. Cards cannot be scanned in Hard
 ereader-card-queue-full = The e-Reader already holds as many strips as it can. Scan some of them first.
 # Context: Launch error for a fixed CD speed. Names the option CD data speed and its value Guest-controlled.
 jaguar-cd-speed-unqualified = A fixed CD speed needs a Jaguar CD firmware verified for it. Set CD data speed to Guest-controlled to continue.
+# Context: Message when a saved state does not fit the running game, on any system without its own message. $slot is the slot number. Room: a sentence.
+state-machine-mismatch = Slot { $slot } does not fit this game as it runs now. It was saved with another game version, other machine settings or an earlier version of TopEmu.
 # Context: Message when a saved state belongs to another machine setup. $slot is the slot number.
 jaguar-state-machine-mismatch = Slot { $slot } requires the original Jaguar board, firmware, media and machine settings.
 # Context: Message when a saved state needs other save files. EEPROM and Memory Track are save devices.

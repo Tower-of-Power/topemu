@@ -4,8 +4,11 @@
 //!
 //! The backend here makes no host code. It keeps a copy of each block that it
 //! was asked for, passes every instruction to the interpreter, and fails the
-//! test when it is asked to run a block that it does not hold. The real backend
-//! has the same tests in `top-runtime`.
+//! test when it is asked to run a block that it does not hold. What only the
+//! memory of the real backend can show is tested in `top-runtime`.
+//!
+//! The program works for a while after each vertical blank and then sleeps. A
+//! loop that never ends has the same blocks and costs a test ten times as much.
 
 use alloc::{collections::BTreeMap, rc::Rc};
 use core::cell::{Cell, RefCell};
@@ -13,9 +16,55 @@ use core::cell::{Cell, RefCell};
 use top_core::dc::{CompiledBlock, NativeCompile, NativeContext, NativeFailure, NativeHandle};
 
 use super::{
-    blocks::{boot, counting, same},
+    blocks::{FIVE, LOOP, ONE, boot, looping, same},
     *,
 };
+
+/// Adds a constant to r3 and stores it in texture memory, 2,000 times. Then it
+/// rewrites the instruction with the constant and sleeps until the vertical
+/// blank. A stale block adds the wrong constant.
+fn waking() -> Box<[u8]> {
+    const TURNS: u32 = 2_000;
+    /// Where an interrupt goes: VBR is zero after a reset.
+    const HANDLER: usize = 0x600;
+    const VBLANK_IN: u32 = 1 << 3;
+    let stores = [
+        (REGS + 0x0CC, pair(21, 100)), // SPG_VBLANK_INT: in at line 100
+        (0xA05F_6930, VBLANK_IN),      // the mask of level 6
+    ];
+    let words = [
+        0x490E, ONE, // ldc r9, sr; loop: mov #1, r2
+        0x332C, 0x2432, // add r2, r3; mov.l r3, @r4
+        0x4610, 0x8BFA, // dt r6; bf loop
+        0x2871, 0x66A3, // mov.w r7, @r8; mov r10, r6
+        0x27BA, 0x001B, // xor r11, r7; sleep
+        0xAFF5, 0x0009, // bra loop; nop
+    ];
+    let registers = [
+        (3, 0),
+        (4, 0xA500_0000),
+        (6, TURNS),
+        (7, FIVE.into()),
+        (8, LOOP + 2),
+        // Every interrupt level, and the bank of registers of the handler.
+        (9, 0x6000_0000),
+        (10, TURNS),
+        (11, u32::from(ONE ^ FIVE)),
+        (13, 0xA05F_6900), // the flags of the interrupts
+        (14, VBLANK_IN),
+    ];
+    let mut rom = looping(&stores, &words, &registers);
+    // mov.l r14, @r13; mov.l @r13, r15; rte; nop
+    let handler = [0x2DE2_u16, 0x6FD2, 0x002B, 0x0009];
+    for (bytes, word) in rom[HANDLER..].chunks_exact_mut(2).zip(handler) {
+        assert_eq!(bytes, [0; 2], "the constants reach the handler");
+        bytes.copy_from_slice(&word.to_le_bytes());
+    }
+    rom
+}
+
+/// Why the backend of these tests gives up.
+const LOST: NativeFailure = NativeFailure("the test took it");
 
 /// What a test can see of the backend that it gave away.
 #[derive(Debug, Default)]
@@ -52,7 +101,7 @@ impl NativeBlocks for Stepping {
         let runs = self.seen.runs.get();
         if self.fail_after == Some(runs) {
             context.step();
-            return Err(NativeFailure);
+            return Err(LOST);
         }
         self.seen.runs.set(runs + 1);
         while context.step() {}
@@ -86,14 +135,18 @@ fn backend(fail_after: Option<u64>) -> (Box<dyn NativeBlocks>, Rc<Seen>) {
     (Box::new(backend), seen)
 }
 
+fn lost() -> DcNativeState {
+    DcNativeState::Failed(LOST.0.into())
+}
+
 fn state(session: &DcSession) -> Option<DcNativeState> {
     session.native_blocks().map(|view| view.state)
 }
 
 #[test]
 fn the_session_says_how_blocks_run() {
-    let mut exact = boot(counting(), false);
-    let mut play = boot(counting(), true);
+    let mut exact = boot(waking(), false);
+    let mut play = boot(waking(), true);
     assert_eq!(state(&play), None, "off unless the host sets it");
 
     // Accurate has no blocks to run.
@@ -120,6 +173,7 @@ fn the_session_says_how_blocks_run() {
         view.native_instructions, 0,
         "it passed on every instruction"
     );
+    assert!(view.exact_instructions > 0, "the sleep is no block");
     let shown = play.probe().unwrap().dc_ext().unwrap().dc_native();
     assert_eq!(shown, Some(view));
 
@@ -132,14 +186,14 @@ fn the_session_says_how_blocks_run() {
 
 #[test]
 fn a_backend_that_fails_leaves_the_machine_as_it_is() {
-    let mut exact = boot(counting(), false);
-    let mut play = boot(counting(), true);
+    let mut exact = boot(waking(), false);
+    let mut play = boot(waking(), true);
     let (failing, seen) = backend(Some(1_000));
     play.set_native_blocks(Ok(failing));
     same(&mut exact, &mut play, 1);
     assert_eq!(seen.runs.get(), 1_000);
     assert!(seen.dropped.get() && seen.held.borrow().is_empty());
-    assert_eq!(state(&play), Some(DcNativeState::Failed));
+    assert_eq!(state(&play), Some(lost()));
     let failed = play.native_blocks().unwrap();
 
     // The state stays, also after a jump, and the interpreter goes on.
@@ -154,7 +208,7 @@ fn a_backend_that_fails_leaves_the_machine_as_it_is() {
         .unwrap();
     same(&mut exact, &mut play, 1);
     let view = play.native_blocks().unwrap();
-    assert_eq!(view.state, DcNativeState::Failed);
+    assert_eq!(view.state, lost());
     assert_eq!(view.runs, failed.runs);
     assert!(view.block_instructions > failed.block_instructions);
 }
@@ -195,8 +249,8 @@ fn no_handle_outlives_a_jump() {
         }),
     ];
 
-    let mut exact = boot(counting(), false);
-    let mut play = boot(counting(), true);
+    let mut exact = boot(waking(), false);
+    let mut play = boot(waking(), true);
     let (working, seen) = backend(None);
     play.set_native_blocks(Ok(working));
     same(&mut exact, &mut play, 1);

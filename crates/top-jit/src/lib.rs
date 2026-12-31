@@ -20,7 +20,7 @@
 //! | [`x86_64`] | Always-compiled x86-64 instruction encoder and IR lowerer (`SysV` AMD64 & Win64 ABIs) (`K-04`) |
 //! | [`aarch64`] | Always-compiled ARM64 (A64) instruction encoder and IR lowerer (AAPCS64 / Darwin) (`K-05`) |
 //! | [`backend`] | Unified [`NativeCompiler`] tying IR validation, register allocation, emission, and W^X execution |
-//! | [`sh4`] | SH-4 recompiler front-end (`PERF-05`), FPU mode tracking, [`Sh4JitEngine`] (`PERF-06`/`PERF-07`), and [`Sh4NativeBlocks`], the backend for the block engine of `top-sh7750` |
+//! | [`sh4`] | SH-4 recompiler front-end (`PERF-05`) and [`Sh4NativeBlocks`], the backend for the block engine of `top-sh7750` (`PERF-06` to `PERF-08`) |
 //!
 //! # Fast-Path Contract (`docs/process/FAST-PATHS.md`)
 //!
@@ -48,7 +48,6 @@
 //!
 //! - [`mem`]: the OS virtual-memory and instruction-cache wrappers, and the only
 //!   C-ABI block-entry trampoline.
-//! - [`sh4::engine`]: its call of that trampoline and the helpers it calls back.
 //! - [`sh4::native`]: its call of that trampoline. It has no helpers.
 //!
 //! # References
@@ -85,9 +84,5 @@ pub use regalloc::{
     HostLocation, HostRegClass, LiveInterval, RegAllocError, RegAllocPlan, TargetArch, X64Abi,
     allocate_registers,
 };
-pub use sh4::{
-    CompiledSh4Block, LoweredSh4Block, Sh4JitConfig, Sh4JitEngine, Sh4JitExecutor,
-    Sh4JitGuestState, Sh4JitStats, Sh4LowerResult, Sh4NativeBlocks, Sh4NativeConfig,
-    Sh4NativeStats, lower_sh4_block, lower_sh4_words,
-};
+pub use sh4::{Sh4NativeBlocks, Sh4NativeConfig, Sh4NativeStats};
 pub use x86_64::{X64Assembler, X64Cond, X64Reg, compile_x86_64};

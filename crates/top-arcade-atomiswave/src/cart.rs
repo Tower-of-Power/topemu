@@ -316,7 +316,8 @@ impl CartridgeBoard {
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Pod)]
 #[repr(u8)]
 pub enum StreamSource {
-    /// Program space at `prog_addr * 2` (fixed socket; bank never applied).
+    /// Program space at `prog_addr * 2`. The bank is added at or above the
+    /// data base; the program socket below it is fixed.
     Program = 0,
     /// Directory record space at `data_base + record_index * 64` (banked).
     Record = 1,

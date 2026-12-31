@@ -293,10 +293,14 @@ impl NativeBlocks for Sh4NativeBlocks {
             _ => return Ok(NativeCompile::Refused),
         };
 
-        self.arena.reopen_for_write().map_err(|_| NativeFailure)?;
+        self.arena
+            .reopen_for_write()
+            .map_err(|_| NativeFailure("the system did not let the code memory be written"))?;
         let written = self.write(&plans, &codes);
         // Sealed again in any case: the blocks before this one still run.
-        self.arena.seal().map_err(|_| NativeFailure)?;
+        self.arena
+            .seal()
+            .map_err(|_| NativeFailure("the system did not let the code memory be executed"))?;
         match written {
             Ok(segments) => {
                 let handle = NativeHandle(self.first_handle + self.blocks.len() as u64);
@@ -305,7 +309,7 @@ impl NativeBlocks for Sh4NativeBlocks {
                 Ok(NativeCompile::Ready(handle))
             }
             Err(MemError::OutOfMemory { .. }) => Ok(NativeCompile::Full),
-            Err(_) => Err(NativeFailure),
+            Err(_) => Err(NativeFailure("the code memory did not take a block")),
         }
     }
 
@@ -314,11 +318,11 @@ impl NativeBlocks for Sh4NativeBlocks {
         handle: NativeHandle,
         context: &mut NativeContext<'_>,
     ) -> Result<(), NativeFailure> {
-        let index = self.index(handle).ok_or(NativeFailure)?;
-        let segments = self.blocks.get(index).ok_or(NativeFailure)?;
-        if segments.is_empty() {
-            return Err(NativeFailure);
-        }
+        let segments = self
+            .index(handle)
+            .and_then(|index| self.blocks.get(index))
+            .filter(|segments| !segments.is_empty())
+            .ok_or(NativeFailure("the engine used a handle without host code"))?;
         for Segment { plan, code } in segments {
             while context.position() < plan.first {
                 if !context.step() {
@@ -387,15 +391,16 @@ fn execute(
     //    starts over. The arena checks its state, the generation and the bounds.
     // 2. `guest` comes from the `&mut Registers` of the caller, which lives past
     //    the call and is not used during it. `lower_segment` reaches the guest
-    //    only through `registers_offset`, so every access is one aligned `u32`
-    //    field of `Registers`. `context` is a local of its own.
+    //    only at the register offsets of `frontend`, so every access is one
+    //    aligned `u32` inside `Registers`. `context` is a local of its own.
     // 3. A segment has no `CallHelper`, so the null helper table is never read.
     //
     // Who holds what: `registers` is lent by the `NativeContext`, which has the
     // only `&mut` to the chip, the bus and the engine and is borrowed for as
     // long. The host code calls nothing, so no second borrow of any of them, or
     // of the block in the cache, can begin before it returns.
-    unsafe { arena.execute(code, &mut context) }.map_err(|_| NativeFailure)?;
+    unsafe { arena.execute(code, &mut context) }
+        .map_err(|_| NativeFailure("the code memory did not run a block"))?;
     Ok(BranchOutcome {
         taken: context.exit_aux == SEGMENT_TAKEN,
         // A guest address has 32 bits.
@@ -406,13 +411,18 @@ fn execute(
 
 #[cfg(test)]
 mod tests {
+    use core::mem::offset_of;
     use std::collections::BTreeMap;
 
+    use top_sh7750::chip::{BURST, External, Sh7750};
+    use top_sh7750::cpu::Event;
     use top_sh7750::decode::{self, Op, flag};
-    use top_sh7750::play::{DelayedPair, mode_bits};
+    use top_sh7750::play::{DelayedPair, mode_bits, pack_mode};
+    use top_sh7750::regs::{fpscr, sr};
 
     use super::*;
-    use crate::ir::IrOp;
+    use crate::ir::{IrBlock, IrOp};
+    use crate::ir_interp::{NoopHelperHost, interpret_block};
     use crate::regalloc::X64Abi;
 
     /// Every supported host, whichever one the test runs on.
@@ -456,6 +466,24 @@ mod tests {
         by_op.into_values().flatten().collect()
     }
 
+    /// Compiles `ir` for every host, twice: the code depends on nothing else.
+    fn assert_compiles(ir: &IrBlock) {
+        assert!(
+            !ir.ops()
+                .iter()
+                .any(|op| matches!(op, IrOp::CallHelper { .. })),
+            "a segment calls a helper: {ir:?}"
+        );
+        for host in HOSTS {
+            let [first, second] = [(); 2].map(|()| {
+                host.compile(ir)
+                    .unwrap_or_else(|error| panic!("{host:?}: {error} in {ir:?}"))
+            });
+            assert!(!first.bytes.is_empty(), "{host:?}: no code for {ir:?}");
+            assert_eq!(first.bytes, second.bytes, "{host:?}: {ir:?}");
+        }
+    }
+
     #[test]
     fn segments_compile_for_every_host_and_call_nothing() {
         let conditional = decoded(0x8902, OpKind::ConditionalBranch).expect("BT");
@@ -476,16 +504,7 @@ mod tests {
             for end in ends {
                 for mode in [mode_bits::SR_MD, mode_bits::SR_MD | mode_bits::FPSCR_SZ] {
                     let ir = lower_segment(PC, mode, &[*op], end).expect("valid IR");
-                    assert!(
-                        !ir.ops()
-                            .iter()
-                            .any(|ir_op| matches!(ir_op, IrOp::CallHelper { .. })),
-                        "{op:?} calls a helper"
-                    );
-                    for host in HOSTS {
-                        let code = host.compile(&ir);
-                        assert!(code.is_ok(), "{op:?} for {host:?}: {code:?}");
-                    }
+                    assert_compiles(&ir);
                 }
             }
         }
@@ -505,5 +524,230 @@ mod tests {
             let op = decoded(word, kind).expect("defined");
             assert!(!is_segment_op(op), "{op:?}");
         }
+    }
+
+    /// Every register with its place in [`Registers`].
+    fn fields(registers: &mut Registers) -> Vec<(usize, &mut u32)> {
+        let arrays = [
+            (offset_of!(Registers, r), registers.r.as_mut_slice()),
+            (
+                offset_of!(Registers, r_bank),
+                registers.r_bank.as_mut_slice(),
+            ),
+            (offset_of!(Registers, fr), registers.fr.as_mut_slice()),
+            (offset_of!(Registers, xf), registers.xf.as_mut_slice()),
+        ];
+        let mut fields = vec![
+            (offset_of!(Registers, pc), &mut registers.pc),
+            (offset_of!(Registers, pr), &mut registers.pr),
+            (offset_of!(Registers, sr), &mut registers.sr),
+            (offset_of!(Registers, ssr), &mut registers.ssr),
+            (offset_of!(Registers, spc), &mut registers.spc),
+            (offset_of!(Registers, sgr), &mut registers.sgr),
+            (offset_of!(Registers, gbr), &mut registers.gbr),
+            (offset_of!(Registers, vbr), &mut registers.vbr),
+            (offset_of!(Registers, dbr), &mut registers.dbr),
+            (offset_of!(Registers, mach), &mut registers.mach),
+            (offset_of!(Registers, macl), &mut registers.macl),
+            (offset_of!(Registers, fpscr), &mut registers.fpscr),
+            (offset_of!(Registers, fpul), &mut registers.fpul),
+        ];
+        for (start, values) in arrays {
+            let places = (start..).step_by(4);
+            fields.extend(places.zip(values));
+        }
+        fields
+    }
+
+    /// Runs the IR of a segment that ends with a taken branch.
+    fn interpret(ir: &IrBlock, registers: &mut Registers) {
+        let mut bytes = vec![0; size_of::<Registers>()];
+        for (at, value) in fields(registers) {
+            bytes[at..at + 4].copy_from_slice(&value.to_le_bytes());
+        }
+        let outcome = interpret_block(ir, &mut bytes, 0, &mut NoopHelperHost, 100_000)
+            .expect("a segment always ends");
+        assert_eq!(outcome.exit_aux, SEGMENT_TAKEN);
+        for (at, value) in fields(registers) {
+            *value = u32::from_le_bytes(bytes[at..at + 4].try_into().expect("four bytes"));
+        }
+        registers.pc = u32::try_from(outcome.next_pc).expect("a guest address");
+    }
+
+    /// A program at [`PC`] that touches no memory.
+    struct Program<'a>(&'a [u16]);
+
+    impl External for Program<'_> {
+        fn read8(&mut self, address: u32) -> u8 {
+            unreachable!("read8 at {address:#x}")
+        }
+        fn read16(&mut self, address: u32) -> u16 {
+            self.0[(address - (PC & 0x1FFF_FFFF)) as usize / 2]
+        }
+        fn read32(&mut self, address: u32) -> u32 {
+            unreachable!("read32 at {address:#x}")
+        }
+        fn read_burst(&mut self, address: u32) -> [u8; BURST] {
+            unreachable!("read_burst at {address:#x}")
+        }
+        fn write8(&mut self, address: u32, _value: u8) {
+            unreachable!("write8 at {address:#x}")
+        }
+        fn write16(&mut self, address: u32, _value: u16) {
+            unreachable!("write16 at {address:#x}")
+        }
+        fn write32(&mut self, address: u32, _value: u32) {
+            unreachable!("write32 at {address:#x}")
+        }
+        fn write_burst(&mut self, address: u32, _data: &[u8; BURST]) {
+            unreachable!("write_burst at {address:#x}")
+        }
+    }
+
+    fn chip() -> Sh7750 {
+        let mut chip = Sh7750::power_on(0, 0x0402_05C1);
+        chip.cpu.regs.set_sr(sr::MD);
+        chip.cpu.regs.pc = PC;
+        chip
+    }
+
+    /// Translates `straight` and `end` into one segment and compares its IR,
+    /// run by the interpreter of this crate, with the reference processor. This
+    /// needs no code for the host, so it also finds a defect of the translation
+    /// that all code generators would share.
+    fn assert_ir_matches_the_reference(
+        chip: &mut Sh7750,
+        words: &[u16],
+        straight: usize,
+        end: SegmentEnd,
+    ) {
+        let ops: Vec<DecodedOp> = words[..straight]
+            .iter()
+            .map(|word| {
+                let is_mova = decode::lookup(*word).is_some_and(|entry| entry.op == Op::Mova);
+                let kind = if is_mova {
+                    OpKind::Mova
+                } else {
+                    OpKind::Register
+                };
+                let op = decoded(*word, kind).expect("defined");
+                assert!(is_segment_op(op), "{op:?}");
+                op
+            })
+            .collect();
+        let mode = pack_mode(&chip.cpu.regs, &chip.on_chip.mmu);
+        let ir = lower_segment(PC, mode, &ops, end).expect("valid IR");
+        assert_compiles(&ir);
+        let mut after = chip.cpu.regs;
+        interpret(&ir, &mut after);
+
+        // The branch and its slot are one step.
+        for _ in 0..=straight {
+            let event = chip.step(&mut Program(words));
+            assert!(
+                matches!(event, Event::Executed | Event::ExecutedPair),
+                "{event:?}"
+            );
+        }
+        assert_eq!(after, chip.cpu.regs);
+    }
+
+    #[test]
+    fn integer_ir_matches_the_reference() {
+        let mut chip = chip();
+        chip.cpu.regs.r[..9].copy_from_slice(&[
+            0x1234_5678,
+            0x8000_0001,
+            0x7FFF_FFFF,
+            0xFFFF_FFFE, // -2
+            5,
+            0x00AB_CDEF,
+            0x1200_5600,
+            3,
+            0xFFFF_FFE0, // -32, an edge of SHAD and SHLD
+        ]);
+        chip.cpu.regs.pr = PC + 0x100;
+        let words = [
+            0x6903, // MOV R0, R9
+            0x6998, // SWAP.B R9, R9
+            0x6A99, // SWAP.W R9, R10
+            0x2A5D, // XTRCT R5, R10
+            0x6B5E, // EXTS.B R5, R11
+            0x6C5F, // EXTS.W R5, R12
+            0x6D5C, // EXTU.B R5, R13
+            0x6E5D, // EXTU.W R5, R14
+            0x0018, // SETT
+            0x321E, // ADDC R1, R2
+            0x321F, // ADDV R1, R2
+            0x312A, // SUBC R2, R1
+            0x321B, // SUBV R1, R2
+            0x3578, // SUB R7, R5
+            0x6B3B, // NEG R3, R11
+            0x6C3A, // NEGC R3, R12
+            0x3600, // CMP/EQ R0, R6
+            0x3212, // CMP/HS R1, R2
+            0x3133, // CMP/GE R3, R1
+            0x3126, // CMP/HI R2, R1
+            0x3327, // CMP/GT R2, R3
+            0x4311, // CMP/PZ R3
+            0x4715, // CMP/PL R7
+            0x260C, // CMP/STR R0, R6
+            0x0D29, // MOVT R13
+            0x2B59, // AND R5, R11
+            0x2C7B, // OR R7, R12
+            0x6EB7, // NOT R11, R14
+            0x2608, // TST R0, R6
+            0x0008, // CLRT
+            0x4500, // SHLL R5
+            0x4501, // SHLR R5
+            0x4321, // SHAR R3
+            0x4718, // SHLL8 R7
+            0x413C, // SHAD R3, R1
+            0x418C, // SHAD R8, R1
+            0x458D, // SHLD R8, R5
+            0x4504, // ROTL R5
+            0x4505, // ROTR R5
+            0x4524, // ROTCL R5
+            0x4525, // ROTCR R5
+            0x3705, // DMULU.L R0, R7
+            0x373D, // DMULS.L R3, R7
+            0x0E2A, // STS PR, R14
+            0x4E2A, // LDS R14, PR
+            0x0019, // DIV0U
+            0x3074, // DIV1 R7, R0
+            0xC704, // MOVA @(16, PC), R0
+            0x4410, // DT R4
+            0x8BFC, // BF, taken: R4 is not zero yet
+        ];
+        let branch = decoded(0x8BFC, OpKind::ConditionalBranch).expect("BF");
+        let straight = words.len() - 1;
+        assert_ir_matches_the_reference(
+            &mut chip,
+            &words,
+            straight,
+            SegmentEnd::Conditional(branch),
+        );
+    }
+
+    #[test]
+    fn fpu_transfer_and_call_ir_matches_the_reference() {
+        let mut chip = chip();
+        chip.cpu.regs.set_fpscr(fpscr::SZ);
+        chip.cpu.regs.fr[..2].copy_from_slice(&[0x3FF0_0000, 0x1122_3344]);
+        chip.cpu.regs.xf[..2].copy_from_slice(&[0x4000_0000, 0x5566_7788]);
+        let words = [
+            0xF49D, // FLDI1 FR4
+            0xF41D, // FLDS FR4, FPUL
+            0xF50D, // FSTS FPUL, FR5
+            0xF20C, // FMOV DR0, DR2
+            0xF31C, // FMOV XD0, XD2
+            0xB006, // BSR
+            0x7009, // ADD #9, R0, in the slot
+        ];
+        let pair = DelayedPair {
+            branch: decoded(0xB006, OpKind::DelayedBranch).expect("BSR"),
+            slot: decoded(0x7009, OpKind::Register).expect("ADD"),
+        };
+        assert_ir_matches_the_reference(&mut chip, &words, 5, SegmentEnd::Delayed(pair));
     }
 }

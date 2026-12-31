@@ -31,6 +31,8 @@ use top_session::{
     save_set::SaveSet,
 };
 
+#[path = "arcade/atomiswave.rs"]
+mod atomiswave;
 #[path = "arcade/cps3.rs"]
 mod cps3;
 #[path = "arcade/mvs.rs"]
@@ -73,6 +75,7 @@ const SAVES: &[SaveDecl] = &[
         extension: "eep",
         first: FirstImage::Fill(0xFF),
     },
+    atomiswave::BOOT_FLASH_CHANGES,
 ];
 const PORTS: &[PortDecl] = &[
     PortDecl {
@@ -342,6 +345,7 @@ fn dips(start: &StartRequest<'_>, game: &GameDef) -> Result<Vec<u8>, StartError>
                         game.driver.board_id,
                         BoardId::Cps1
                             | BoardId::System32
+                            | BoardId::Model1
                             | BoardId::MidwayYUnit
                             | BoardId::MidwayTUnit
                             | BoardId::MidwayWolfUnit
@@ -453,6 +457,9 @@ impl Start {
     fn boot(&self, saves: Option<SaveFolder>) -> io::Result<Console> {
         if self.game.driver.board_id == BoardId::Cps3 {
             return cps3::boot(self, saves);
+        }
+        if self.game.driver.board_id == BoardId::Atomiswave {
+            return atomiswave::boot(self, saves);
         }
         let save = cabinet_save(self.game);
         let mut files = saves
@@ -1071,19 +1078,50 @@ mod tests {
     }
 
     #[test]
-    fn atomiswave_battery_memory_is_a_file_of_the_cabinet() {
+    fn model1_switches_are_read_by_bank() {
+        let game = &top_core::arcade::drivers::model1::RACING;
+        let content = content([("cartridge".to_owned(), Arc::from(descriptor(game)))]);
+        let packed = |key: &str, value: &str| {
+            let mut config = Config::default();
+            config.options.insert(key.into(), value.into());
+            let request = StartRequest {
+                config: &config,
+                content: &content,
+                firmware: Path::new(""),
+                key: "game",
+            };
+            dips(&request, game).unwrap()
+        };
+        // The global page also has a switch 1, of another board.
+        let set = packed("arcade_sw1", "31khz");
+        assert_eq!(set.len(), 3);
+        assert_ne!(packed("arcade_dip_a_sw1", "on"), set);
+    }
+
+    /// An Atomiswave start with authored firmware, which programs `value` at
+    /// 1C123h of its boot flash and then counts in the battery SRAM.
+    fn atomiswave_start(value: u8) -> (Start, Vec<u8>) {
         use top_core::arcade::{
             LoadOp, RomEntry, RomFlags, RomSetDef, Signature, romset::atomiswave,
         };
 
-        // mov.l @(2,pc),r1; mov #0,r0; loop: mov.l r0,@r1; add #1,r0;
-        // bra loop; nop; the address of the battery SRAM.
-        let code: Vec<u8> = [
-            0xD102_u16, 0xE000, 0x2102, 0x7001, 0xAFFC, 0x0009, 0x0000, 0xA020,
+        // Copy the 13 longs from 1Ch to main memory and jump there, because a
+        // busy flash answers with its status. Write AA to 555h, 55 to 2AAh, A0
+        // to 555h and the value to 1C123h of the flash. Then: mov.l r0,@r1;
+        // add #1,r0; bra; nop, with r1 on the SRAM.
+        #[rustfmt::skip]
+        let mut code: Vec<u8> = [
+            0xC706_u16, 0xD105, 0xE20D, 0x6306, 0x2132, 0x7104, 0x4210, 0x8BFA, 0xD101, 0x412B, 0x0009,
+            0x0009, 0x0000, 0xAC00, 0xD108, 0xD209, 0xD309, 0xE4AA, 0x2140, 0xE455, 0x2240, 0xE4A0,
+            0x2140, 0xE45A, 0x2340, 0xD106, 0xE000, 0x2102, 0x7001, 0xAFFC, 0x0009, 0x0009, 0x0555,
+            0xA000, 0x02AA, 0xA000, 0xC123, 0xA001, 0x0000, 0xA020,
         ]
         .iter()
         .flat_map(|word| word.to_le_bytes())
         .collect();
+        // The immediate of mov #5A,r4.
+        assert_eq!(code[46..48], [0x5A, 0xE4]);
+        code[46] = value;
         let sig = Signature::of(&code);
         let set = Box::leak(Box::new(RomSetDef {
             regions: Box::leak(Box::new([atomiswave::ic23_region()])),
@@ -1111,8 +1149,18 @@ mod tests {
             dips: vec![0],
             digest: image_medium("cartridge", descriptor(game)).digest,
         };
+        (start, code)
+    }
+
+    #[test]
+    fn atomiswave_battery_memory_and_flash_changes_are_files_of_the_cabinet() {
+        use top_session::{arcade::BOOT_FLASH, save_set::DetachReason};
+
+        let (start, code) = atomiswave_start(0x5A);
         let scratch = Scratch::new();
         let path = scratch.0.join(start.expected_save().unwrap().unwrap().0);
+        let flash_name = start.files(BOOT_FLASH).unwrap().memory.unwrap();
+        let flash_path = scratch.0.join(flash_name);
         let open = || start.boot(Some(scratch.0.clone().into()));
 
         let mut console = open().unwrap();
@@ -1127,11 +1175,81 @@ mod tests {
         let kept = std::fs::read(&path).unwrap();
         assert_eq!(kept.len(), 131_072);
         assert_ne!(kept[..4], [0; 4]);
+        // The file has the written byte, the digest of the firmware and none
+        // of its code.
+        let written = std::fs::read(&flash_path).unwrap();
+        assert!(written.starts_with(b"TOPW"));
+        assert!(
+            !written
+                .windows(8)
+                .any(|w| code.chunks_exact(8).any(|c| c == w))
+        );
+        let body = written.len() - 32 - 16_385;
+        assert_eq!(written[body + 16_384], 0x5A);
 
-        let id = cabinet_save(game).unwrap();
+        let id = cabinet_save(start.game).unwrap();
         let mut again = open().unwrap();
         assert_eq!(again.session.saves().image(id), Some(kept.as_slice()));
+        assert_eq!(
+            again.session.saves().image(BOOT_FLASH),
+            Some(&written[body..body + 16_385])
+        );
         drop(again);
+
+        // Another firmware does not take the file. The player reads why, and
+        // can start without it.
+        let without = |start: &Start| {
+            let folder = SaveFolder {
+                path: scratch.0.clone(),
+                leave_unfit: true,
+            };
+            let mut console = start.boot(Some(folder)).unwrap();
+            let saves = console.session.saves();
+            let notice = saves.take_notice().unwrap();
+            assert_eq!(
+                (notice.id, notice.detached),
+                (BOOT_FLASH, DetachReason::Unfit)
+            );
+            assert_eq!(saves.image(BOOT_FLASH), Some(&[0; 16_384][..]));
+            assert_eq!(saves.image(id), Some(kept.as_slice()));
+            // The program writes the flash again. The refused file still stays.
+            tool::run_frame(&mut console.session, &tool::Frame::default()).unwrap();
+            let changes = console.session.saves().image(BOOT_FLASH).unwrap();
+            assert_eq!(changes.len(), 16_385);
+            let mut media = SaveMedia::take(&mut console).unwrap().unwrap();
+            media
+                .commit(std::time::Duration::ZERO, &mut console)
+                .unwrap();
+            media.close(&mut console).unwrap();
+            drop(console);
+            std::fs::write(&path, &kept).unwrap();
+        };
+        let (other, _) = atomiswave_start(0x5B);
+        assert_eq!(
+            other.files(BOOT_FLASH).unwrap(),
+            start.files(BOOT_FLASH).unwrap()
+        );
+        let refused = other.boot(Some(scratch.0.clone().into())).err().unwrap();
+        assert_eq!(refused.kind(), io::ErrorKind::InvalidData);
+        assert!(refused.to_string().contains("another original image"));
+        without(&other);
+        assert_eq!(std::fs::read(&flash_path).unwrap(), written);
+
+        // A file of the wrong length, and a whole one with a mark that has no
+        // value.
+        std::fs::write(&flash_path, &written[..written.len() - 1]).unwrap();
+        assert!(open().is_err());
+        let mut short = written[..body + 16_384].to_vec();
+        short[body - 8..body].copy_from_slice(&16_384_u64.to_be_bytes());
+        let checksum = image_medium("file", &short).digest;
+        short.extend(checksum);
+        std::fs::write(&flash_path, &short).unwrap();
+        let refused = open().err().unwrap().to_string();
+        assert!(refused.contains("do not fit the firmware"), "{refused}");
+        without(&start);
+        assert_eq!(std::fs::read(&flash_path).unwrap(), short);
+        std::fs::write(&flash_path, &written).unwrap();
+
         std::fs::write(&path, &kept[..32_768]).unwrap();
         assert!(open().is_err());
     }
