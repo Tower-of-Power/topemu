@@ -76,6 +76,11 @@ fn slot_name(slot: usize) -> String {
     format!("slot{}", slot + 1)
 }
 
+/// The role of a region of the cartridge in `slot`, counted from 0.
+pub(crate) fn region_role(slot: usize, region: &str) -> String {
+    format!("{}.{region}", slot_name(slot))
+}
+
 fn cart_ram_role(slot: usize) -> String {
     format!("{}.ram", slot_name(slot))
 }
@@ -142,6 +147,18 @@ fn firmware_images(firmware: &NeoGeoFirmware) -> [Option<&[u8]>; 4] {
     ]
 }
 
+/// The regions of a cartridge in the order of [`REGIONS`].
+pub(crate) fn regions(cartridge: &Cartridge) -> [Option<&[u8]>; 6] {
+    [
+        Some(&*cartridge.p),
+        Some(&*cartridge.s),
+        Some(&*cartridge.m1),
+        Some(&*cartridge.va),
+        cartridge.vb.as_deref(),
+        Some(&*cartridge.c),
+    ]
+}
+
 /// The attributes of a cartridge, which come with its file. A launch compares
 /// them and does not read them.
 fn attributes(cartridge: &Cartridge) -> Vec<u8> {
@@ -157,21 +174,12 @@ fn attributes(cartridge: &Cartridge) -> Vec<u8> {
 pub(crate) fn console(data: &NeoGeoManifestData<'_>) -> Row {
     let mut media = Vec::new();
     for row in &data.media {
-        let cartridge = row.cartridge;
-        let images = [
-            Some(&*cartridge.p),
-            Some(&*cartridge.s),
-            Some(&*cartridge.m1),
-            Some(&*cartridge.va),
-            cartridge.vb.as_deref(),
-            Some(&*cartridge.c),
-        ];
-        let slot = slot_name(row.slot.into());
+        let images = regions(row.cartridge);
         for ((name, image), digest) in REGIONS.iter().zip(images).zip(row.digests) {
             // An empty `vb` is not an absent one: only the absent one gives the
             // ADPCM-B bus the bytes of `va`.
             if let Some(bytes) = image {
-                media.push(medium(format!("{slot}.{name}"), digest, bytes));
+                media.push(medium(region_role(row.slot.into(), name), digest, bytes));
             }
         }
     }
@@ -341,6 +349,13 @@ fn check_firmware(console: &Row, firmware: &NeoGeoFirmware) -> Result<(), Replay
         }
     }
     Ok(())
+}
+
+/// The board of a row and the number of its cartridge slots. `None` for a row
+/// that this family does not write.
+pub(crate) fn board(console: &Row) -> Option<(NeoGeoBoard, usize)> {
+    let boot = Boot::parse(console)?;
+    Some((boot.wiring.board, boot.start.cart_rams.len()))
 }
 
 /// What a boot record and the durable images say.
