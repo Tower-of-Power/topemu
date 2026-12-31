@@ -2058,7 +2058,7 @@ mod tests {
         let [unlocked_renderer, unlocked_resolution] =
             crate::launch::dc::render_options_for_availability(true, true);
         assert_eq!(unlocked_renderer.values.len(), 2);
-        assert_eq!(unlocked_resolution.values.len(), 1);
+        assert_eq!(unlocked_resolution.values.len(), 4);
     }
 
     const FIELD: Duration = Duration::from_micros(16_683);

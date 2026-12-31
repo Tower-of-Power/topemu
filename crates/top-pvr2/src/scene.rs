@@ -26,6 +26,12 @@
 //! 4. An entry with the code `110` draws nothing. (U-5225)
 //! 5. A walk stops when it has read as many words as the populated VRAM has
 //!    (`geometry.words()`). The chip would not stop. (U-5237)
+//! 6. [`SubPixel`] is not of the chip. A host that shows a finer picture draws
+//!    the frame once for each part of a pixel, as a chip whose pixels are that
+//!    much smaller would sample them. The mip-map level comes from the change
+//!    of the texture coordinates over a whole pixel, calculated at the place of
+//!    the part. The dither pattern is that of the whole pixel. Such a picture
+//!    never goes into the memory of a machine. (`choice`, ADR-0096)
 //!
 //! ## Known unknowns
 //!
@@ -38,6 +44,8 @@
 
 pub use top_pvr2_format::region::{ListPointer, ObjectEntry, RegionEntry, TILE_PIXELS};
 use top_pvr2_format::{VramGeometry, bit};
+
+use crate::number::Real;
 
 /// Raw values of the registers that a render reads.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -90,6 +98,50 @@ pub struct Registers {
     pub scaler: u32,
     /// `Y_COEFF`.
     pub y_coeff: u32,
+    /// Not a register: which part of each pixel the picture shows. A machine
+    /// leaves it at [`SubPixel::WHOLE`].
+    pub sub_pixel: SubPixel,
+}
+
+/// The part of a pixel that a picture shows (quirk 6).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SubPixel {
+    scale: u32,
+    column: u32,
+    row: u32,
+}
+
+impl SubPixel {
+    /// The pixel of the chip.
+    pub const WHOLE: Self = Self {
+        scale: 1,
+        column: 0,
+        row: 0,
+    };
+
+    /// The parts of a pixel that is `scale` parts wide and high, by rows.
+    pub fn all(scale: u32) -> impl Iterator<Item = Self> {
+        (0..scale * scale).map(move |part| Self {
+            scale,
+            column: part % scale,
+            row: part / scale,
+        })
+    }
+
+    /// Where the part is sampled, counted from the corner of the pixel: at its
+    /// centre or at its corner.
+    #[must_use]
+    pub fn point(self, centre: bool) -> [Real; 2] {
+        let inside = if centre { Real::HALF } else { Real::ZERO };
+        [self.column, self.row]
+            .map(|place| (Real::from_whole(place) + inside) / Real::from_whole(self.scale))
+    }
+}
+
+impl Default for SubPixel {
+    fn default() -> Self {
+        Self::WHOLE
+    }
 }
 
 impl Registers {

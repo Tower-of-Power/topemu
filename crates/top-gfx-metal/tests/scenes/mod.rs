@@ -197,6 +197,19 @@ impl Scene {
         scene
     }
 
+    /// Fills the memory from the region array on with entries that each write a
+    /// picture of the first tile. None of them is the last.
+    pub fn flood(&mut self) {
+        for entry in 0..(SIZE - REGIONS) / 24 {
+            for (n, word) in [0, EMPTY, EMPTY, EMPTY, EMPTY, EMPTY]
+                .into_iter()
+                .enumerate()
+            {
+                self.put(REGIONS + 24 * entry + 4 * n as u32, word);
+            }
+        }
+    }
+
     /// Like [`Self::ordinary`], then with random words over a part of the
     /// parameters and the registers.
     pub fn hostile(rng: &mut Rng) -> Self {

@@ -2,17 +2,19 @@
 //! The renderer: uploads a frame, runs the kernels and stores the pictures.
 
 use std::fmt::Write as _;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use top_pvr2::number::Real;
-use top_pvr2::scene::{Snapshot, TILE_PIXELS};
+use top_pvr2::renderer::{Job, RunJobs};
+use top_pvr2::scene::{Registers, Snapshot, SubPixel, TILE_PIXELS};
 use top_pvr2::series::{Canvas, Series};
 use top_pvr2::shade::Accumulators;
 use top_pvr2::texture::{COS_Q64, SIN_ELEV};
 use top_pvr2_format::VramGeometry;
 
 use crate::device::{Buffer, Device, Dispatch, Kernel};
-use crate::plan::{Plan, subnormal, uniforms};
-use crate::{FrameReport, MetalError, Refusal};
+use crate::plan::{MAX_PARTS, Plan, subnormal, uniforms};
+use crate::{FrameReport, MAX_SCALE, MetalError, Refusal};
 
 const PIXELS: usize = (TILE_PIXELS * TILE_PIXELS) as usize;
 /// Bytes of the accumulation buffers of a tile.
@@ -37,7 +39,6 @@ pub struct MetalRenderer {
     set_up: Kernel,
     draw: Kernel,
     buffers: [Buffer; BUFFERS],
-    canvas: Box<Canvas>,
 }
 
 impl MetalRenderer {
@@ -68,7 +69,6 @@ impl MetalRenderer {
             set_up,
             draw,
             buffers,
-            canvas: Box::default(),
         })
     }
 
@@ -94,9 +94,7 @@ impl MetalRenderer {
         if memory.len() != VramGeometry::DREAMCAST.bytes_usize() {
             return Err(Refusal::Memory);
         }
-        self.render_with(snapshot, &mut |at, bytes| {
-            memory[at..at + bytes.len()].copy_from_slice(bytes);
-        })
+        self.render_with(snapshot, &mut into(memory))
     }
 
     /// Like [`Self::render`], with the bytes going to `store` in the order of
@@ -110,6 +108,70 @@ impl MetalRenderer {
         snapshot: &Snapshot<'_>,
         store: &mut dyn FnMut(usize, &[u8]),
     ) -> Result<FrameReport, Refusal> {
+        let mut frame = self.draw(snapshot, &[snapshot.registers.sub_pixel])?;
+        // Nothing fails from here on, so a refused frame has stored nothing.
+        let part = self.drawn(&frame, 0);
+        let software_tiles = part.store(snapshot, &frame.plan, &mut frame.series, store);
+        Ok(FrameReport {
+            tiles: frame.plan.jobs.len(),
+            software_tiles,
+            primitives: frame.plan.primitives(),
+        })
+    }
+
+    /// Draws `snapshot` once for each part of a pixel, as
+    /// [`FrameRenderer::render_parts`](top_pvr2::renderer::FrameRenderer::render_parts)
+    /// says. Returns the tiles that the model drew, counted once for each part.
+    ///
+    /// # Errors
+    ///
+    /// A [`Refusal`] leaves `memories` as they were.
+    pub fn render_parts(
+        &mut self,
+        snapshot: &Snapshot<'_>,
+        scale: u32,
+        memories: &mut [Vec<u8>],
+        run: &RunJobs<'_>,
+    ) -> Result<usize, Refusal> {
+        if !(1..=MAX_SCALE).contains(&scale) {
+            return Err(Refusal::Scale);
+        }
+        let parts: Vec<SubPixel> = SubPixel::all(scale).collect();
+        let bytes = VramGeometry::DREAMCAST.bytes_usize();
+        if memories.len() != parts.len() || memories.iter().any(|memory| memory.len() != bytes) {
+            return Err(Refusal::Memory);
+        }
+        let frame = self.draw(snapshot, &parts)?;
+        let software_tiles = AtomicUsize::new(0);
+        let mut jobs: Vec<_> = memories
+            .iter_mut()
+            .zip(parts)
+            .enumerate()
+            .map(|(index, (memory, sub_pixel))| {
+                let part = self.drawn(&frame, index);
+                let (plan, software_tiles) = (&frame.plan, &software_tiles);
+                let registers = Registers {
+                    sub_pixel,
+                    ..snapshot.registers
+                };
+                move || {
+                    let snapshot = Snapshot {
+                        registers,
+                        ..*snapshot
+                    };
+                    let mut series = Series::for_snapshot(&snapshot);
+                    let tiles = part.store(&snapshot, plan, &mut series, &mut into(memory));
+                    software_tiles.fetch_add(tiles, Ordering::Relaxed);
+                }
+            })
+            .collect();
+        let mut jobs: Vec<_> = jobs.iter_mut().map(|job| job as &mut Job<'_>).collect();
+        run(&mut jobs);
+        Ok(software_tiles.load(Ordering::Relaxed))
+    }
+
+    /// Draws the accumulation buffers of every tile for each of `parts`.
+    fn draw(&mut self, snapshot: &Snapshot<'_>, parts: &[SubPixel]) -> Result<Frame, Refusal> {
         if snapshot.memory.len() != VramGeometry::DREAMCAST.bytes_usize() {
             return Err(Refusal::Memory);
         }
@@ -117,8 +179,8 @@ impl MetalRenderer {
             return Err(Refusal::BackgroundDepth);
         }
         let mut series = Series::for_snapshot(snapshot);
-        let plan = Plan::new(snapshot, &mut series)?;
-        self.upload(snapshot, &plan)?;
+        let plan = Plan::new(snapshot, &mut series, parts.len())?;
+        self.upload(snapshot, &plan, parts)?;
         self.device.run(
             &mut self.buffers,
             &[
@@ -128,30 +190,50 @@ impl MetalRenderer {
                 },
                 Dispatch {
                     kernel: &self.draw,
-                    grid: [PIXELS, plan.jobs.len()],
+                    grid: [PIXELS, plan.jobs.len() * parts.len()],
                 },
             ],
         )?;
-        // Nothing fails from here on, so a refused frame has stored nothing.
-        Ok(self.store(snapshot, &plan, &mut series, store))
+        Ok(Frame { plan, series })
     }
 
-    fn upload(&mut self, snapshot: &Snapshot<'_>, plan: &Plan) -> Result<(), MetalError> {
+    /// What the device drew for the part with this number.
+    fn drawn(&self, frame: &Frame, part: usize) -> Part<'_> {
+        let (jobs, pixels) = (frame.plan.jobs.len(), frame.plan.pictures * PIXELS);
+        Part {
+            pictures: &self.buffers[PICTURES].accumulators()[part * pixels..][..pixels],
+            // A tile that failed the set-up failed for every part.
+            failed: (0..jobs)
+                .map(|job| {
+                    [job, part * jobs + job]
+                        .into_iter()
+                        .any(|index| self.buffers[FAILED].word(index) != 0)
+                })
+                .collect(),
+        }
+    }
+
+    fn upload(
+        &mut self,
+        snapshot: &Snapshot<'_>,
+        plan: &Plan,
+        parts: &[SubPixel],
+    ) -> Result<(), MetalError> {
         self.buffers[MEMORY]
             .bytes_mut()
             .copy_from_slice(snapshot.memory);
         for (index, words) in [
-            (UNIFORMS, &uniforms(snapshot)),
+            (UNIFORMS, &uniforms(snapshot, plan, parts)),
             (PRIMITIVES, &plan.primitive_words),
             (PASSES, &plan.pass_words),
             (JOBS, &plan.job_words),
-            (FAILED, &vec![0; plan.jobs.len()]),
+            (FAILED, &vec![0; plan.jobs.len() * parts.len()]),
         ] {
             self.reserve(index, 4 * words.len())?;
             self.buffers[index].write_words(words);
         }
         self.reserve(COVERS, COVER_BYTES * plan.primitives())?;
-        self.reserve(PICTURES, PICTURE_BYTES * plan.pictures)
+        self.reserve(PICTURES, PICTURE_BYTES * plan.pictures * parts.len())
     }
 
     fn reserve(&mut self, index: usize, bytes: usize) -> Result<(), MetalError> {
@@ -160,25 +242,39 @@ impl MetalRenderer {
         }
         Ok(())
     }
+}
 
+/// A frame on the device: what it was asked to draw, and the series for the
+/// first part.
+struct Frame {
+    plan: Plan,
+    series: Series,
+}
+
+/// What the device drew for one part of a pixel.
+struct Part<'a> {
+    /// The pictures of the plan, one after the other.
+    pictures: &'a [Accumulators],
+    /// The tiles that failed the guard.
+    failed: Vec<bool>,
+}
+
+impl Part<'_> {
     /// Hands every picture to the scaler of the model in region order. The
-    /// model draws the tiles that failed the guard.
+    /// model draws the tiles that failed the guard. Returns how many there are.
     fn store(
-        &mut self,
+        &self,
         snapshot: &Snapshot<'_>,
         plan: &Plan,
         series: &mut Series,
         mut store: &mut dyn FnMut(usize, &[u8]),
-    ) -> FrameReport {
-        let mut report = FrameReport {
-            tiles: plan.jobs.len(),
-            software_tiles: 0,
-            primitives: plan.primitives(),
-        };
-        let mut pictures = self.buffers[PICTURES].accumulators().chunks_exact(PIXELS);
-        for (index, planned) in plan.jobs.iter().enumerate() {
+    ) -> usize {
+        let mut software_tiles = 0;
+        let mut canvas = None;
+        let mut pictures = self.pictures.chunks_exact(PIXELS);
+        for (planned, &failed) in plan.jobs.iter().zip(&self.failed) {
             let drawn = pictures.by_ref().take(planned.pictures.len());
-            if self.buffers[FAILED].word(index) == 0 {
+            if !failed {
                 for (control, picture) in planned.pictures.iter().zip(drawn) {
                     series.store_picture(snapshot, *control, picture, &mut store);
                 }
@@ -186,19 +282,24 @@ impl MetalRenderer {
             }
             // Leaves out the pictures of this tile.
             drawn.for_each(drop);
-            report.software_tiles += 1;
-            self.canvas.begin(planned.job);
+            software_tiles += 1;
+            let canvas = canvas.get_or_insert_with(Box::<Canvas>::default);
+            canvas.begin(planned.job);
             loop {
-                self.canvas.draw(snapshot);
-                let Some((control, picture)) = self.canvas.picture() else {
+                canvas.draw(snapshot);
+                let Some((control, picture)) = canvas.picture() else {
                     break;
                 };
                 series.store_picture(snapshot, control, picture, &mut store);
             }
         }
         series.finish(snapshot, &mut store);
-        report
+        software_tiles
     }
+}
+
+fn into(memory: &mut [u8]) -> impl FnMut(usize, &[u8]) {
+    move |at, bytes| memory[at..at + bytes.len()].copy_from_slice(bytes)
 }
 
 /// The shader with the bump tables of the model.
@@ -210,6 +311,7 @@ fn source() -> String {
         })
     };
     include_str!("shader.metal")
+        .replace("MAX_PARTS", &MAX_PARTS.to_string())
         .replace("/*SIN_ELEVATION*/", &list(&SIN_ELEV))
         .replace("/*COS_QUADRANT*/", &list(&COS_Q64))
 }
