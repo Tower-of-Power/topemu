@@ -140,6 +140,20 @@ option-arcade-frogger-dip-7 = Frogger DIP 7
 option-arcade-frogger-dip-7-0 = 0
 # Context: Electrical level of one raw cabinet switch. Room: 1 character.
 option-arcade-frogger-dip-7-1 = 1
+# Context: Atomiswave cabinet switch 1: the scan rate of the monitor. Room: 28 characters.
+option-arcade-sw1 = Atomiswaveのモニター
+    .help = 次回起動時の映像信号の周波数です。
+# Context: Horizontal scan rate of a cabinet monitor. Room: 20 characters.
+option-arcade-sw1-15khz = 15 kHz
+# Context: Horizontal scan rate of a cabinet monitor. Room: 20 characters.
+option-arcade-sw1-31khz = 31 kHz
+# Context: Atomiswave cabinet switch 2: starts the test menu. Room: 28 characters.
+option-arcade-sw2 = Atomiswaveのテストメニュー
+    .help = 次回起動時に筐体のテストメニューを開きます。
+# Context: The test menu does not open. Room: 20 characters.
+option-arcade-sw2-off = オフ
+# Context: The test menu opens. Room: 20 characters.
+option-arcade-sw2-on = オン
 
 # Context: Arcade table column for the full game title. Room: 20 characters.
 arcade-column-name = 名前
@@ -165,3 +179,7 @@ arcade-board-midway-y-unit = Midway Y-Unit
 arcade-board-midway-t-unit = Midway T-Unit
 # Context: Arcade sidebar hardware name. Keep the product name unchanged. Room: 20 characters.
 arcade-board-midway-wolf-unit = Midway Wolf Unit
+# Context: Arcade sidebar hardware name. Keep the product name unchanged. Room: 20 characters.
+arcade-board-atomiswave = Atomiswave
+# Context: Message when a saved state does not fit the running Arcade cabinet. $slot is the slot number. Room: a sentence.
+arcade-state-machine-mismatch = スロット{ $slot }はこの筐体では使えません。別のセット、別のDIPスイッチ設定、またはこの基板の以前のバージョンで保存されています。

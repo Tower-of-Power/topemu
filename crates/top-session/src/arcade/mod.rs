@@ -13,8 +13,11 @@ use core::num::NonZeroU64;
 use top_core::{
     Slot, System,
     arcade::{
-        Arcade, ArcadeExt, ArcadeMachine, BoardId, GameDef, LoadedRegions, NvramKind, PlayerInput,
-        ScreenOrientation, drivers::cps3, drivers::model1::DrivingInputs, frogger,
+        Arcade, ArcadeExt, ArcadeMachine, BoardId, DipBank, GameDef, LoadedRegions, NvramKind,
+        PlayerInput, ScreenOrientation,
+        drivers::{atomiswave::Saves as AtomiswaveSaves, cps3, model1::DrivingInputs},
+        frogger,
+        romset::atomiswave,
         test_board::RATE,
     },
 };
@@ -44,6 +47,7 @@ pub const CPS3_EEPROM: SaveId = SaveId { decl: 2, ..NVRAM };
 pub const CPS3_FRAM: SaveId = SaveId { decl: 3, ..NVRAM };
 pub const CPS3_SIMMS: SaveId = SaveId { decl: 4, ..NVRAM };
 pub const MIE_EEPROM: SaveId = SaveId { decl: 5, ..NVRAM };
+pub const BOOT_FLASH: SaveId = SaveId { decl: 6, ..NVRAM };
 
 /// Primary cabinet memory. CPS-3 also has cartridge and SIMM saves.
 #[must_use]
@@ -159,6 +163,22 @@ impl ArcadeSession {
         Ok(Self::started(system, &[]))
     }
 
+    /// Mount the battery SRAM of an Atomiswave cabinet and the changes of its
+    /// boot flash.
+    ///
+    /// # Errors
+    /// The board rejects an incompatible cabinet, region, DIP bank or image.
+    pub fn boot_atomiswave(
+        game: &'static GameDef,
+        regions: &LoadedRegions,
+        dips: u8,
+        saves: AtomiswaveSaves<'_>,
+        instance: NonZeroU64,
+    ) -> Result<Self, top_state::StateError> {
+        let system = Arcade::from_atomiswave(game, regions, dips, saves, instance)?;
+        Ok(Self::started(system, &[dips]))
+    }
+
     fn started(system: System<Arcade>, dips: &[u8]) -> Self {
         let game = system.machine().game();
         let mut saves = SaveSet::new();
@@ -178,6 +198,9 @@ impl ArcadeSession {
             }
             saves.add(CPS3_SIMMS, &board.simms());
             flash_revision = board.flash_revision();
+        }
+        if let ArcadeMachine::Atomiswave(board) = system.machine() {
+            saves.add(BOOT_FLASH, &board.boot_flash_changes());
         }
         let screen = game.driver.screen;
         let visible = screen.visible;
@@ -242,10 +265,14 @@ impl ArcadeSession {
         }
     }
 
-    /// Large CPS-3 states await the ADR-0071 capture measurements.
+    /// Large CPS-3 and Atomiswave states await the ADR-0071 capture
+    /// measurements.
     #[must_use]
     pub fn rewind_by_default(&self) -> bool {
-        !matches!(self.system.machine(), ArcadeMachine::Cps3(_))
+        !matches!(
+            self.system.machine(),
+            ArcadeMachine::Cps3(_) | ArcadeMachine::Atomiswave(_)
+        )
     }
 
     #[must_use]
@@ -336,6 +363,11 @@ impl ArcadeSession {
                 record(CPS3_SIMMS, &board.simms());
                 self.flash_revision = board.flash_revision();
             }
+        }
+        // The comparison with the firmware image says what to write. The
+        // machine keeps no mark for the host.
+        if let ArcadeMachine::Atomiswave(board) = machine {
+            record(BOOT_FLASH, &board.boot_flash_changes());
         }
     }
 
@@ -585,34 +617,42 @@ pub fn board_options(board: BoardId) -> Vec<OptionDef> {
     match board {
         BoardId::TestBoard => option_schema(),
         BoardId::Cps1 | BoardId::Model1 => dip_options(),
-        BoardId::Cps2 | BoardId::Cps3 | BoardId::Atomiswave | BoardId::Naomi => Vec::new(),
-        BoardId::Frogger => frogger::DIPS
-            .switches
-            .iter()
-            .enumerate()
-            .map(|(bit, switch)| OptionDef {
-                key: format!("arcade_{}", switch.key),
-                label: format!("Frogger DIP {bit}"),
-                description: String::new(),
-                category: None,
-                values: switch
-                    .settings
-                    .iter()
-                    .map(|setting| OptionValue {
-                        key: setting.key.into(),
-                        label: setting.key.into(),
-                    })
-                    .collect(),
-                default: "0".into(),
-                takes_effect_on_load: true,
-                enhancement: Some(EnhancementClass::Configuration),
-            })
-            .collect(),
+        BoardId::Cps2 | BoardId::Cps3 | BoardId::Naomi => Vec::new(),
+        BoardId::Atomiswave => switch_options(&atomiswave::DIPS, |bit| {
+            ["Atomiswave monitor", "Atomiswave test menu"][bit].into()
+        }),
+        BoardId::Frogger => switch_options(&frogger::DIPS, |bit| format!("Frogger DIP {bit}")),
         BoardId::MidwayYUnit | BoardId::MidwayTUnit | BoardId::MidwayWolfUnit => {
             dip_options().into_iter().take(16).collect()
         }
         BoardId::System32 => dip_options().into_iter().take(4).collect(),
     }
+}
+
+/// One row for each switch of a bank, with the values that the board declares.
+fn switch_options(bank: &DipBank, label: impl Fn(usize) -> String) -> Vec<OptionDef> {
+    let value = |key: &str| OptionValue {
+        key: key.into(),
+        label: key.into(),
+    };
+    bank.switches
+        .iter()
+        .enumerate()
+        .map(|(index, switch)| OptionDef {
+            key: format!("arcade_{}", switch.key),
+            label: label(index),
+            description: String::new(),
+            category: None,
+            values: switch.settings.iter().map(|s| value(s.key)).collect(),
+            default: switch
+                .settings
+                .iter()
+                .find(|s| s.bits == switch.default)
+                .map_or_else(String::new, |s| s.key.into()),
+            takes_effect_on_load: true,
+            enhancement: Some(EnhancementClass::Configuration),
+        })
+        .collect()
 }
 
 /// The options of the test board, with labels in English.

@@ -20,6 +20,13 @@
 //! The picture has the pixels of the narrowest one in the window. Interlaced
 //! fields are woven. The border is part of the picture; blanking is black.
 //!
+//! With a scale each of these pixels is a square of `scale` by `scale`. It shows
+//! the parts that [`super::detail`] has for the pixel, or else one colour. The
+//! rows of a square stay together when fields are woven. A program that draws
+//! only the lines of one field, without the interlaced mode B of the scaler,
+//! therefore gets the parts of its high pixels in squares of half that height
+//! (known limit).
+//!
 //! Nothing here is machine state.
 //!
 //! 1. `KallistiOS`, `kernel/arch/dreamcast/hardware/video.c`,
@@ -27,13 +34,14 @@
 
 use alloc::{vec, vec::Vec};
 
-use top_core::av::{
-    Field, FieldWriter, Parity, PixelCode, SourceId, SourceLine, SourceSpan, VideoStandard,
+use top_core::{
+    av::{Field, FieldWriter, Parity, PixelCode, SourceId, SourceLine, SourceSpan, VideoStandard},
+    work::Job,
 };
 use top_host_api::{FrameRef, PixelFormat, Ratio};
 use top_time::DcTimebase;
 
-use super::ratio;
+use super::{detail::Detail, ratio};
 
 pub(super) const MAX_WIDTH: u32 = 640;
 /// Two fields of 625 lines.
@@ -114,8 +122,10 @@ fn window(field: &Field<'_>) -> Window {
 
 /// The picture on the screen.
 pub(super) struct Screen {
+    /// Native pixels, and the rows and columns of the picture for each.
     width: u32,
     height: u32,
+    scale: u32,
     pixels: Vec<u8>,
     shown: bool,
 }
@@ -125,6 +135,7 @@ impl Screen {
         Self {
             width: MAX_WIDTH,
             height: 480,
+            scale: 1,
             pixels: Vec::new(),
             shown: false,
         }
@@ -136,23 +147,24 @@ impl Screen {
     }
 
     pub(super) const fn size(&self) -> (u32, u32) {
-        (self.width, self.height)
+        (self.width * self.scale, self.height * self.scale)
     }
 
     pub(super) fn frame(&self) -> Option<FrameRef<'_>> {
+        let (width, height) = self.size();
         self.shown.then(|| FrameRef {
             pixels: &self.pixels,
-            width: self.width,
-            height: self.height,
-            pitch: self.width * 4,
+            width,
+            height,
+            pitch: width * 4,
             format: PixelFormat::Xrgb8888,
             aspect: ASPECT,
             field: None,
         })
     }
 
-    /// Draws a field.
-    pub(super) fn show(&mut self, field: &Field<'_>) {
+    /// Draws a field, with `detail` in the scale that it has.
+    pub(super) fn show(&mut self, field: &Field<'_>, detail: Option<&Detail>) {
         let window = window(field);
         let (offset, step) = match field.info.parity {
             Parity::Progressive => (0, 1),
@@ -174,23 +186,44 @@ impl Screen {
             u32::try_from((window.clocks * clock).div_ceil(period))
                 .map_or(MAX_WIDTH, |width| width.min(MAX_WIDTH))
         });
-        let size = (width, window.rows * step);
-        if !self.shown || size != self.size() {
-            (self.width, self.height) = size;
+        let height = window.rows * step;
+        let scale = detail.map_or(1, Detail::scale);
+        // Bytes of the picture for a native line.
+        let line_bytes = (width * scale * scale) as usize * 4;
+        if !self.shown || (width, height, scale) != (self.width, self.height, self.scale) {
+            (self.width, self.height, self.scale) = (width, height, scale);
             self.pixels.clear();
-            self.pixels.resize(width as usize * size.1 as usize * 4, 0);
+            self.pixels.resize(line_bytes * height as usize, 0);
         }
         self.shown = true;
 
+        // A row without a line keeps what it showed.
         let rows = self
             .pixels
-            .chunks_exact_mut(width as usize * 4)
+            .chunks_exact_mut(line_bytes)
             .skip(offset)
-            .step_by(step as usize);
-        // A row without a line keeps what it showed.
-        for (row, line) in rows.zip(lines) {
-            draw(row, field, line, window);
-        }
+            .step_by(step as usize)
+            .zip(lines);
+        let Some(detail) = detail else {
+            for (row, line) in rows {
+                draw(row, field, line, window);
+            }
+            return;
+        };
+        let mut rows: Vec<_> = rows.collect();
+        let share = rows.len().div_ceil(detail.workers().width().max(1)).max(1);
+        let mut jobs: Vec<_> = rows
+            .chunks_mut(share)
+            .map(|rows| {
+                move || {
+                    for (row, line) in rows.iter_mut() {
+                        draw_parts(row, field, line, window, detail);
+                    }
+                }
+            })
+            .collect();
+        let mut jobs: Vec<&mut Job<'_>> = jobs.iter_mut().map(|job| job as _).collect();
+        detail.workers().run(&mut jobs);
     }
 }
 
@@ -199,13 +232,19 @@ fn spans<'a>(field: &Field<'a>, line: &SourceLine) -> &'a [SourceSpan] {
     &field.spans[first..first + line.span_count as usize]
 }
 
-/// Gives each pixel of a row what is under its middle.
-fn draw(row: &mut [u8], field: &Field<'_>, line: &SourceLine, window: Window) {
+/// The middle of each of `width` pixels, in ticks from the start of the line,
+/// and the colour that is there. `None` is blanking.
+fn dots<'a>(
+    field: &'a Field<'_>,
+    line: &SourceLine,
+    window: Window,
+    width: usize,
+) -> impl Iterator<Item = (u64, Option<[u8; 3]>)> + 'a {
     let clock = DcTimebase::VIDEO_CLOCK;
-    let width = row.len() as u64 / 4;
     let mut spans = spans(field, line).iter();
     let mut span = spans.next();
-    for (pixel, x) in row.chunks_exact_mut(4).zip(0..) {
+    let width = width as u64;
+    (0..width).map(move |x| {
         let middle = window.left * clock + (2 * x + 1) * window.clocks * clock / (2 * width);
         while span.is_some_and(|span| middle >= span.start + span.period * u64::from(span.count)) {
             span = spans.next();
@@ -217,7 +256,46 @@ fn draw(row: &mut [u8], field: &Field<'_>, line: &SourceLine, window: Window) {
                 .get(span.first as usize + usize::try_from(into).ok()?)
         });
         let colour = code.and_then(|code| code.rgb_components(SourceId::DcHolly));
-        let [red, green, blue] = colour.unwrap_or_default();
-        pixel.copy_from_slice(&u32::from_be_bytes([0, red, green, blue]).to_ne_bytes());
+        (middle, colour)
+    })
+}
+
+fn bytes([red, green, blue]: [u8; 3]) -> [u8; 4] {
+    u32::from_be_bytes([0, red, green, blue]).to_ne_bytes()
+}
+
+/// Gives each pixel of a row what is under its middle.
+fn draw(row: &mut [u8], field: &Field<'_>, line: &SourceLine, window: Window) {
+    let dots = dots(field, line, window, row.len() / 4);
+    for (pixel, (_, colour)) in row.chunks_exact_mut(4).zip(dots) {
+        pixel.copy_from_slice(&bytes(colour.unwrap_or_default()));
+    }
+}
+
+/// Like [`draw`], for all rows of the picture that belong to a line.
+fn draw_parts(
+    rows: &mut [u8],
+    field: &Field<'_>,
+    line: &SourceLine,
+    window: Window,
+    detail: &Detail,
+) {
+    let scale = detail.scale() as usize;
+    let pitch = rows.len() / scale;
+    let known = detail.line(line.raster);
+    for (x, (middle, native)) in dots(field, line, window, pitch / 4 / scale).enumerate() {
+        let parts = native
+            .zip(known.as_ref())
+            .and_then(|(native, line)| line.parts(middle, native));
+        for (row, pixels) in rows.chunks_exact_mut(pitch).enumerate() {
+            let pixels = pixels[x * scale * 4..].chunks_exact_mut(4).take(scale);
+            for (column, pixel) in pixels.enumerate() {
+                let colour = match &parts {
+                    Some(parts) => parts(row, column),
+                    None => native.unwrap_or_default(),
+                };
+                pixel.copy_from_slice(&bytes(colour));
+            }
+        }
     }
 }

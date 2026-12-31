@@ -22,7 +22,7 @@ use top_ui::{settings::DataFolder, shell::MovieOffer};
 
 #[cfg(not(test))]
 use super::leaving::PATIENCE;
-use super::{Desktop, Dialog, Pending, Running};
+use super::{Desktop, Dialog, Pending, Running, disc::Attachment};
 use crate::launch::{
     Staged,
     neogeo::{SavedCabinet, load_cabinets, stage_cabinet},
@@ -45,6 +45,7 @@ pub(super) fn record_offer(game: &Running) -> Option<MovieOffer> {
     }
     Some(match game.core.runtime.status().record_offer {
         RecordOffer::Unsupported => MovieOffer::NotHere,
+        RecordOffer::Part(part) => MovieOffer::Part(part),
         RecordOffer::OutsideLine => MovieOffer::OutsideLine,
         RecordOffer::Cheats => MovieOffer::Cheats,
         RecordOffer::Modified => MovieOffer::Modified,
@@ -57,7 +58,7 @@ pub(super) fn record_offer(game: &Running) -> Option<MovieOffer> {
 /// `None` also where the machine cannot record at all.
 pub(super) fn start_offer(game: &Running) -> Option<MovieOffer> {
     match record_offer(game)? {
-        MovieOffer::NotHere => None,
+        MovieOffer::NotHere | MovieOffer::Part(_) => None,
         MovieOffer::Ready | MovieOffer::Cheats | MovieOffer::Modified => Some(if restarts(game) {
             MovieOffer::Ready
         } else {
@@ -84,6 +85,15 @@ fn restarts(game: &Running) -> bool {
         && game.xband.is_none()
         && !game.live_m92
         && game.pcb_path.is_none()
+}
+
+/// The disc beside the cartridge, to attach again. A failure is reported and
+/// never answered by a start without it.
+fn companion(game: &Running) -> Option<Attachment> {
+    game.companion.clone().map(|disc| Attachment {
+        explicit: true,
+        ..disc
+    })
 }
 
 /// Record a game that has just been started and did not run yet.
@@ -170,16 +180,21 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         if busy || start_offer(game) != Some(MovieOffer::Ready) {
             return Ok(());
         }
+        let companion = companion(game);
         let mut staged = self.restage_for_movie(game)?;
         staged.record_from_start();
-        self.start_with_movie(staged)
+        self.start_with_movie(staged, companion)
     }
 
-    fn start_with_movie(&mut self, mut staged: Staged) -> io::Result<()> {
+    fn start_with_movie(
+        &mut self,
+        mut staged: Staged,
+        companion: Option<Attachment>,
+    ) -> io::Result<()> {
         self.begin_launch();
         self.load_trace = crate::load_trace::Trace::start();
         staged.trace = self.load_trace.clone();
-        self.switch(staged, None, None)
+        self.switch(staged, companion, None)
     }
 
     pub(super) fn save_movie(&mut self, movie: &BenchMovie) {
@@ -265,16 +280,21 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         if game.patched.is_some() || game.lighter_execution() {
             return Err(io::Error::other(t!("shell-notice-movie-not-here")));
         }
+        let companion = companion(game);
         let mut staged = self.restage_for_movie(game)?;
         staged.set_movie(movie, &self.config.settings, &self.folders)?;
-        self.start_with_movie(staged)
+        self.start_with_movie(staged, companion)
     }
 
     /// Stage the running game again, from its file or its saved cabinet.
     fn restage_for_movie(&self, game: &Running) -> io::Result<Staged> {
         // No single file names a cabinet of several games.
         let Some(cabinet) = self.neogeo_cabinet_of(game) else {
-            return self.restage(game).map_err(io::Error::other);
+            let mut staged = self.restage_file(game).map_err(io::Error::other)?;
+            if game.companion.is_some() {
+                staged.fit_attached_cd();
+            }
+            return Ok(staged);
         };
         stage_cabinet(&self.config.settings, &self.folders, &cabinet)
             .map_err(|refusal| io::Error::other(refusal.problem.message_in(self.bridge.locale())))

@@ -301,7 +301,7 @@ fn a_scheduled_reset_restarts_running_chains_when_it_fires() {
 
 #[test]
 fn a_drive_request_that_changes_nothing_keeps_running_chains() {
-    use crate::CdSwap::{Disc, Tray};
+    use crate::mdcd::CdSwap::{Disc, Tray};
     let mut session = disc();
     session.md_set_transfer_chains(true).unwrap();
     assert!(run(&mut session).is_none());
@@ -332,11 +332,14 @@ fn resets_and_disc_changes_restart_running_chains_only() {
         |session| session.reset(top_host_api::ResetKind::Soft).unwrap(),
         |session| {
             session
-                .apply_media_event(crate::CdSwap::Tray(true))
+                .apply_media_event(crate::mdcd::CdSwap::Tray(true))
                 .unwrap();
         },
         // One past the last disc leaves the drive empty.
-        |session| session.apply_media_event(crate::CdSwap::Disc(1)).unwrap(),
+        |session| {
+            let empty = crate::mdcd::CdSwap::Disc(1);
+            session.apply_media_event(empty).unwrap();
+        },
     ];
     for change in changes {
         assert!(run(&mut session).is_none());

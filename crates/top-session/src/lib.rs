@@ -199,9 +199,11 @@ mod mars_replay;
 pub use mars_debug::{SH_MASTER, SH_MASTER_SPACE, SH_SLAVE, SH_SLAVE_SPACE};
 pub use mdcd::{SUB_68K, SUB_68K_SPACE, WORD_RAM_SPACE};
 pub use settings::X32CD_PROFILE_KEY;
+mod mcd_replay;
 mod md;
 mod md_replay;
 mod mdcd;
+pub use mcd_replay::{CdMovieMedia, CdMovieSlot};
 pub use md_replay::{MdComposition, MdFirmwareIdentity, MediumIdentity};
 pub mod mld;
 pub use mld::MldSession;
@@ -346,11 +348,11 @@ pub use snes::{
     SNES_MULTITAP, SNES_PORT_KEYS, SNES_PORT1_KEY, SNES_PORT2_KEY, SNES_REGION_KEY,
     SNES_RUN_AHEAD_KEY, SNES_SUPER_SCOPE, SNES_XBAND_KEYBOARD, SNES_XBAND_OFFLINE_MODEM_KEY,
     SnesBoot, SnesBootError, SnesCheatError, SnesFirmwareClass, SnesGunInput, SnesInputEvent,
-    SnesMouseInput, SnesMovie, SnesMovieEntry, SnesMovieError, SnesNetplayError, SnesNetplayInput,
-    SnesNetplayMismatch, SnesNetplayOutcome, SnesNetplayPolicy, SnesNetplaySession,
-    SnesPeerIdentity, SnesPeripheral, SnesPort1Input, SnesPort2Input, SnesReplayIdentity,
-    SnesResyncReason, SnesRtcWrite, SnesSaveKey, SnesSession, SnesSgbBoot, SnesXbandBoot,
-    snes_option_schema, snes_pad_from_host_buttons, snes_peripheral_from_option,
+    SnesMouseInput, SnesNetplayError, SnesNetplayInput, SnesNetplayMismatch, SnesNetplayOutcome,
+    SnesNetplayPolicy, SnesNetplaySession, SnesPeerIdentity, SnesPeripheral, SnesPort1Input,
+    SnesPort2Input, SnesReplayIdentity, SnesResyncReason, SnesRtcWrite, SnesSaveKey, SnesSession,
+    SnesSgbBoot, SnesXbandBoot, snes_option_schema, snes_pad_from_host_buttons,
+    snes_peripheral_from_option,
 };
 pub use top_core::cartridge::sms::{
     BatterySave as SmsBatterySave, BoardChoice as SmsBoardChoice,
@@ -844,9 +846,7 @@ impl IntegrityGate {
 
 mod verify;
 pub use verify::{VerifyGate, VerifyHold};
-mod cd_movie;
 mod port_movie;
-pub use cd_movie::{CdSwap, CdSwapEvent, CdSwapMovie, CdSwapReplayError};
 pub use port_movie::{PortChange, PortMovie};
 
 /// A recognized cartridge family for which this session cannot be built.

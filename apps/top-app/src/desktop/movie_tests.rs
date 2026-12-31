@@ -2,14 +2,17 @@
 //! Movies recorded and played from the desktop (ADR-0042 §2.10).
 use top_content::Family;
 use top_host_api::{ExecutionProfile::Play, ExecutionReport};
-use top_runtime::movie::{MovieMode, MovieStart};
+use top_runtime::{
+    Reply,
+    movie::{MovieMode, MovieStart},
+};
 use top_ui::shell::MovieOffer;
 
 use super::*;
 use crate::launch::{mars_fixture, neogeo, neogeo_fixture};
 
 /// The machine has answered every movie command.
-fn answered(app: &mut Desktop) {
+pub(super) fn answered(app: &mut Desktop) {
     deliver_until(app, "the answer to a movie command", |app| {
         let game = app.game.as_ref().unwrap();
         !(game.pending.values()).any(|pending| matches!(pending, Pending::Movie))
@@ -17,7 +20,7 @@ fn answered(app: &mut Desktop) {
     barrier(app);
 }
 
-fn mode(app: &mut Desktop) -> Option<MovieMode> {
+pub(super) fn mode(app: &mut Desktop) -> Option<MovieMode> {
     let status = game(app).core.runtime.status();
     status.movie.map(|movie| movie.mode)
 }
@@ -42,7 +45,7 @@ fn open(app: &mut Desktop, dir: &Path, family: Family) {
 }
 
 /// End the recording and read the file that the notice offers.
-fn saved(app: &mut Desktop) -> top_runtime::movie::BenchMovie {
+pub(super) fn saved(app: &mut Desktop) -> top_runtime::movie::BenchMovie {
     app.toggle_movie().unwrap();
     deliver_until(app, "the saved movie", |app| app.copy_path.is_some());
     barrier(app);
@@ -55,15 +58,29 @@ fn saved(app: &mut Desktop) -> top_runtime::movie::BenchMovie {
 /// The game starts again and is recorded, so it has not run when the movie
 /// begins. The file then plays to its end.
 fn records_from_power_on_and_plays(app: &mut Desktop, what: &str) {
+    let movie = records_from_power_on(app, what, |_| {});
+    plays(app, movie, what);
+}
+
+fn records_from_power_on(
+    app: &mut Desktop,
+    what: &str,
+    during: impl FnOnce(&mut Desktop),
+) -> top_runtime::movie::BenchMovie {
     let before = game(app).id;
     app.record_movie_from_start().unwrap();
     answered(app);
     assert_ne!(game(app).id, before, "{what}");
     assert_eq!(mode(app), Some(MovieMode::Recording), "{what}");
+    during(app);
     run_fields(app, 3);
     let movie = saved(app);
     assert!(matches!(movie.start, MovieStart::PowerOn { .. }), "{what}");
+    movie
+}
 
+/// The file plays to its end on the machine that it was recorded on.
+fn plays(app: &mut Desktop, movie: top_runtime::movie::BenchMovie, what: &str) {
     app.play_movie(movie).unwrap();
     let gone_on = top_i18n::t!("shell-notice-movie-go-on");
     deliver_until(app, "the end of the movie", |app| {
@@ -89,6 +106,7 @@ fn a_game_records_from_power_on_or_from_here_and_plays_the_file() {
         Family::GameBoyColor,
         Family::PcEngine,
         Family::SuperGrafx,
+        Family::Snes,
         Family::NeoGeo,
     ] {
         let scratch = Scratch::new("movie-families");
@@ -117,6 +135,86 @@ fn a_game_records_from_power_on_or_from_here_and_plays_the_file() {
         records_from_power_on_and_plays(&mut app, &format!("{family:?}"));
         app.close().unwrap();
     }
+}
+
+fn disc_state(app: &mut Desktop) -> (bool, u32, u32) {
+    let tray = game(app).core.runtime.status().cd_tray;
+    tray.expect("a drive").state()
+}
+
+fn backup_ram(app: &mut Desktop) -> Vec<u8> {
+    let Reply::State(bytes) = command(&mut game(app).core, Command::ExportCdBram) else {
+        panic!("backup RAM reply");
+    };
+    bytes
+}
+
+/// The movie has the tray and the disc. The playback starts from the movie's
+/// backup RAM and leaves the player's as it is.
+#[test]
+fn a_disc_records_its_tray_and_plays_without_the_players_backup_ram() {
+    for x32cd in [false, true] {
+        let what = if x32cd { "32X CD" } else { "Mega CD" };
+        let scratch = Scratch::new("movie-discs");
+        let config = scratch.0.join("config");
+        let mut app = desktop(&config);
+        crate::launch::no_disc_tests::x32cd_bios(&mut app.config.settings, &scratch.0);
+        crate::disc_target::tests::cue(&scratch.0, "First", x32cd);
+        let (_, second) = crate::disc_target::tests::cue(&scratch.0, "Second", false);
+        let mut track = fs::read(&second).unwrap();
+        track[0x400] = 1;
+        fs::write(&second, track).unwrap();
+        let set = write(&scratch.0, "Set.m3u", b"First.cue\nSecond.cue\n");
+        app.open(&set).unwrap();
+        barrier(&mut app);
+        assert!(app.dialog.is_none(), "{what}");
+        assert_eq!(game(&mut app).cd.as_ref().unwrap().x32cd, x32cd);
+        assert!(movies::can_record(game(&mut app)), "{what}");
+        assert!(movies::can_play(game(&mut app)), "{what}");
+
+        let movie = records_from_power_on(&mut app, what, |app| {
+            run_fields(app, 1);
+            app.game_command(ShellCommand::CdTray(true)).unwrap();
+            app.game_command(ShellCommand::CdDisc(1)).unwrap();
+            run_fields(app, 1);
+            app.game_command(ShellCommand::CdTray(false)).unwrap();
+        });
+        assert_eq!(disc_state(&mut app), (false, 2, 1), "{what}");
+
+        let players = vec![42; top_core::CD_BRAM_LEN];
+        let import = Command::ImportCdBram(players.clone());
+        command(&mut game(&mut app).core, import);
+        plays(&mut app, movie, what);
+        assert_eq!(disc_state(&mut app), (false, 2, 1), "{what}");
+        assert_eq!(game(&mut app).cd.as_ref().unwrap().x32cd, x32cd);
+        assert_ne!(backup_ram(&mut app)[1..], players[1..], "{what}");
+        app.close().unwrap();
+        let file = config.join("Saves/mega-cd-usa.brm");
+        assert_eq!(fs::read(file).unwrap(), players, "{what}");
+    }
+}
+
+/// The game's own file does not name the disc beside it.
+#[test]
+fn a_cartridge_starts_again_with_the_disc_beside_it() {
+    let scratch = Scratch::new("movie-companion");
+    let mut app = desktop(&scratch.0.join("config"));
+    let rom = write(&scratch.0, "Concert.md", &synthetic_cartridge());
+    write(&scratch.0, "Concert.cue", CUE);
+    write(&scratch.0, "track.bin", &[7; 2352]);
+    stand_in(&mut app, &scratch.0);
+    app.open(&rom).unwrap();
+    finish_import(&mut app);
+    barrier(&mut app);
+    assert!(game(&mut app).cd.is_some());
+    let media = game(&mut app).core.media;
+    assert!(media.is_some());
+
+    records_from_power_on_and_plays(&mut app, "companion disc");
+    let running = game(&mut app);
+    assert!(running.cd.is_some() && running.companion.is_some());
+    assert_eq!(running.core.media, media);
+    app.close().unwrap();
 }
 
 /// No single file gives a cabinet of several games again.
@@ -163,7 +261,7 @@ fn a_notice_after_the_saved_movie_offers_no_file() {
 fn what_keeps_a_game_from_a_movie_is_named() {
     let scratch = Scratch::new("movie-offers");
     let mut app = desktop(&scratch.0.join("config"));
-    open(&mut app, &scratch.0, Family::Snes);
+    open(&mut app, &scratch.0, Family::Nes);
     let running = game(&mut app);
     // A family that learns to record moves this test to another one.
     assert_eq!(movies::record_offer(running), Some(MovieOffer::NotHere));

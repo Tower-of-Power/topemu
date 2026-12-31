@@ -42,9 +42,14 @@ struct Uniforms {
     uint clamp_max;
     uint clamp_min;
     uint alpha_reference;
-    uint reserved;
+    // Of the frame. Each part of a pixel has as many again.
+    uint jobs;
+    uint pictures;
     uint palette[1024];
     uint fog_table[128];
+    // For each part of a pixel, where the depth stage and the shading stage
+    // sample it: X and Y of both, counted from the corner of the pixel.
+    float points[4 * MAX_PARTS];
 };
 
 // One region array entry. List `n` is the primitives from `lists[n]` up to
@@ -79,6 +84,8 @@ struct Machine {
     const device uint *memory;
     constant Uniforms *registers;
     bool bad;
+    // Where the shading stage samples a pixel.
+    float2 sample;
 };
 
 static uint bits(uint word, uint low, uint width) { return (word >> low) & ((1u << width) - 1); }
@@ -309,7 +316,7 @@ kernel void set_up(const device uint *memory [[buffer(0)]],
                    device Cover *covers [[buffer(5)]],
                    device atomic_uint *failed [[buffer(7)]],
                    uint2 id [[thread_position_in_grid]]) {
-    Machine m = {memory, &registers, false};
+    Machine m = {memory, &registers, false, float2(0)};
     uint2 primitive = primitives[id.x];
     const device Pass &pass = passes[primitive.y & 0x7FFFFFFF];
     Cover result = {};
@@ -778,8 +785,7 @@ static uint4 shade(thread Machine &m, uint tag, float2 tile, uint2 pixel, bool i
     float3 depths = float3(0);
     Plane depth_plane = {};
     float depth = 0;
-    float half_pixel = bit(m.registers->half_offset, 1) ? 0.5f : 0.0f;
-    float2 point = float2(pixel) + half_pixel;
+    float2 point = float2(pixel) + m.sample;
     if (textured || gouraud || fog_mode == 0 || fog_mode == 3) {
         float2 corners[3];
         for (uint n = 0; n < 3; n++) {
@@ -1021,7 +1027,8 @@ static uint packed(uint4 colour) {
     return colour.x | colour.y << 8 | colour.z << 16 | colour.w << 24;
 }
 
-// Column `id.x` is the pixel of the tile, row `id.y` the tile.
+// Column `id.x` is the pixel of the tile. The rows are all tiles for the first
+// part of a pixel, then all tiles for the next one.
 kernel void draw(const device uint *memory [[buffer(0)]],
                  constant Uniforms &registers [[buffer(1)]],
                  const device Pass *passes [[buffer(3)]],
@@ -1030,14 +1037,19 @@ kernel void draw(const device uint *memory [[buffer(0)]],
                  device uint2 *pictures [[buffer(6)]],
                  device atomic_uint *failed [[buffer(7)]],
                  uint2 id [[thread_position_in_grid]]) {
-    if (atomic_load_explicit(&failed[id.y], memory_order_relaxed) != 0) {
+    uint job = id.y % registers.jobs;
+    uint part = id.y / registers.jobs;
+    // A tile that failed the set-up failed for every part.
+    if (atomic_load_explicit(&failed[job], memory_order_relaxed) != 0 ||
+        atomic_load_explicit(&failed[id.y], memory_order_relaxed) != 0) {
         return;
     }
-    Machine m = {memory, &registers, false};
+    constant float *points = registers.points + 4 * part;
+    Machine m = {memory, &registers, false, float2(points[2], points[3])};
     Pixel p = {};
     p.place = uint2(id.x % TILE, id.x / TILE);
-    p.point = float2(p.place) + (bit(registers.half_offset, 0) ? 0.5f : 0.0f);
-    for (uint n = jobs[id.y].x; n < jobs[id.y].y; n++) {
+    p.point = float2(p.place) + float2(points[0], points[1]);
+    for (uint n = jobs[job].x; n < jobs[job].y; n++) {
         const device Pass &pass = passes[n];
         float2 tile = float2(float(pass.corner[0]), float(pass.corner[1]));
         p.tagged = (pass.flags & PASS_KEEP_Z) == 0;
@@ -1066,7 +1078,8 @@ kernel void draw(const device uint *memory [[buffer(0)]],
             draw_sorted(m, covers, pass, tile, p);
         }
         if ((pass.flags & PASS_FLUSH) != 0) {
-            pictures[pass.picture * PIXELS + id.x] = uint2(packed(p.buffers[0]), packed(p.buffers[1]));
+            uint picture = part * registers.pictures + pass.picture;
+            pictures[picture * PIXELS + id.x] = uint2(packed(p.buffers[0]), packed(p.buffers[1]));
         }
     }
     if (m.bad) {
@@ -1084,7 +1097,7 @@ kernel void arithmetic(const device uint2 *pairs [[buffer(0)]],
     device uint *out = results + 5 * id.x;
     uint rejected = 0;
     for (uint n = 0; n < 4; n++) {
-        Machine m = {nullptr, nullptr, false};
+        Machine m = {nullptr, nullptr, false, float2(0)};
         float a = number(m, pairs[id.x].x);
         float b = number(m, pairs[id.x].y);
         float value = n == 0 ? add(m, a, b) : n == 1 ? sub(m, a, b) : n == 2 ? mul(m, a, b) : divide(m, a, b);

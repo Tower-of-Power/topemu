@@ -100,7 +100,9 @@
 //!     graphics device. It gets the frozen copy of each frame, and the run waits
 //!     until the frame is stored. It must store the bytes that the render jobs
 //!     store. A frame that it declines goes to the jobs. The duration of a
-//!     render does not depend on it, and the machine does not keep it.
+//!     render does not depend on it, and the machine does not keep it. It also
+//!     hears which lines of the frame buffer the display read, so that the host
+//!     can show them in more detail. Nothing comes back from that.
 //!     (ADR-0096, note of 2026-12-31)
 //!
 //! # Known unknowns
@@ -152,7 +154,7 @@ pub use top_maple::{
     ControllerCondition, Header as MapleHeader, VMU_FLASH_LEN, Vmu, VmuButtons,
     format_default_flash,
 };
-pub use top_pvr2::renderer::{Declined, Drawn, FrameRenderer};
+pub use top_pvr2::renderer::{Declined, Drawn, FrameRenderer, MAX_SCALE, RunJobs, ShownLine};
 pub use top_sh7750::mmu::{
     Entry as Sh4TlbEntry, INSTRUCTION as SH4_ITLB_ENTRIES, UNIFIED as SH4_UTLB_ENTRIES,
 };
@@ -171,7 +173,10 @@ pub mod graphics {
     pub use top_holly::core_regs as reg;
     pub use top_pvr2::number::Real;
     pub use top_pvr2::params::Primitive;
-    pub use top_pvr2::scene::{ListPointer, ObjectEntry, Objects, Snapshot, TILE_PIXELS};
+    pub use top_pvr2::readout;
+    pub use top_pvr2::scene::{
+        ListPointer, ObjectEntry, Objects, Registers, Snapshot, SubPixel, TILE_PIXELS,
+    };
     pub use top_pvr2::series::{Canvas, Series};
     pub use top_pvr2::texture::{PixelFormat, Texture, TextureControl, TspWord, palette_colour};
 }

@@ -3,10 +3,14 @@
 "crates/top-machine-dc/src/console.rs" = "divides the tiles of a render into jobs"
 "crates/top-machine-dc/src/machine.rs" = "takes the executor from the caller of a run to the render"
 "crates/top-machine-dc/src/run.rs" = "gives the machine the executor of the policy"
+"crates/top-session/src/dc/detail.rs" = "gives the executor to the stores of the parts of a frame, outside the machine"
 "crates/top-session/src/dc/mod.rs" = "gives the executor of the host to the runs of the session"
+"crates/top-session/src/dc/present.rs" = "divides the rows of an enlarged picture into jobs, outside the machine"
+"crates/top-session/src/dc/renderer.rs" = "takes the executor from the session to the parts of a frame"
 
 [dyn_allowlist]
 FrameRenderer = "renderer of the host, called once per frame of a Play run (ADR-0096)"
 
 [dyn_sites."crates/top-pvr2/src/renderer.rs"]
+Fn = "runs the jobs of the parts of a frame, called a few times per frame"
 FnMut = "stores of a frame, called once per line of a tile"

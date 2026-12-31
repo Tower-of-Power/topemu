@@ -1241,10 +1241,12 @@ mod tests {
         let test = crate::game_key(top_content::arcade::MARKER);
         let cps = crate::game_key(b"sf2ee");
         let frogger = crate::game_key(b"froggers1");
+        let atomiswave = crate::game_key(b"dolphin");
         let mvs = format!("arcade-set-{}", "0".repeat(64));
         for (key, prefix, count) in [
             (&cps, "arcade_dip_", 24),
             (&frogger, "arcade_frogger_dip_", 8),
+            (&atomiswave, "arcade_sw", 2),
             (&test, "arcade_", 2),
             (&mvs, "neogeo_dip_", 7),
         ] {
@@ -1262,6 +1264,8 @@ mod tests {
         let global = desktop.resolve_game(System::Arcade, None).0;
         assert!(global.value("arcade_dip_c_sw8").is_some());
         assert!(global.value("arcade_frogger_dip_7").is_some());
+        assert_eq!(global.value("arcade_sw1"), Some("15khz"));
+        assert_eq!(global.value("arcade_sw2"), Some("off"));
         assert!(global.value("arcade_coinage").is_some());
         assert!(global.value("neogeo_dip_freeze").is_some());
     }
@@ -2054,7 +2058,7 @@ mod tests {
         let [unlocked_renderer, unlocked_resolution] =
             crate::launch::dc::render_options_for_availability(true, true);
         assert_eq!(unlocked_renderer.values.len(), 2);
-        assert_eq!(unlocked_resolution.values.len(), 1);
+        assert_eq!(unlocked_resolution.values.len(), 4);
     }
 
     const FIELD: Duration = Duration::from_micros(16_683);

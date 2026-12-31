@@ -138,7 +138,15 @@ impl Arcade {
                 instance,
             ),
             (BoardId::Atomiswave, [bank]) => Self::start(
-                Machine::Atomiswave(atomiswave::Cabinet::new(game, regions, *bank, kept)?),
+                Machine::Atomiswave(atomiswave::Cabinet::new(
+                    game,
+                    regions,
+                    *bank,
+                    atomiswave::Saves {
+                        sram: kept,
+                        boot_flash: None,
+                    },
+                )?),
                 instance,
             ),
             (BoardId::MidwayYUnit | BoardId::MidwayTUnit | BoardId::MidwayWolfUnit, [a, b]) => {
@@ -176,6 +184,30 @@ impl Arcade {
     ) -> Result<System<Self>, StateError> {
         Self::start(
             Machine::Cps3(crate::drivers::cps3::Cabinet::new(game, regions, saves)?),
+            instance,
+        )
+    }
+
+    /// Mount an Atomiswave cabinet with its battery SRAM and the changes of its
+    /// boot flash.
+    ///
+    /// # Errors
+    /// Refuses another board, invalid SW1 switches, a cartridge that the driver
+    /// refuses, a missing firmware or a save that does not fit it.
+    pub fn from_atomiswave(
+        game: &'static crate::GameDef,
+        regions: &LoadedRegions,
+        dips: u8,
+        saves: atomiswave::Saves<'_>,
+        instance: NonZeroU64,
+    ) -> Result<System<Self>, StateError> {
+        if game.driver.board_id != BoardId::Atomiswave
+            || !game.driver.dips.first().is_some_and(|b| b.accepts(dips))
+        {
+            return Err(StateError::InvalidScalar);
+        }
+        Self::start(
+            Machine::Atomiswave(atomiswave::Cabinet::new(game, regions, dips, saves)?),
             instance,
         )
     }

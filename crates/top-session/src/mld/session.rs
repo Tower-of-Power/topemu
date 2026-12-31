@@ -20,10 +20,11 @@ use top_host_api::{
 
 use super::{Completion, Evidence, Fault, Output, Projection, Request, Worker};
 use crate::{
-    Capture, CdSwap, CdSwapMovie, CdSwapReplayError, EffectJournal, IntegrityClaim, MdSettings,
-    NativeSession, RewindCapture, RewindResult, SaveStoreId, SaveWrite, WriteAck,
+    Capture, EffectJournal, IntegrityClaim, MdSettings, NativeSession, RewindCapture, RewindResult,
+    SaveStoreId, SaveWrite, WriteAck,
     history::History,
     md::{event_error, md_buttons, md_port},
+    mdcd::CdSwap,
     rewind::RewindPicture,
     state::positional_error,
 };
@@ -45,7 +46,6 @@ pub struct MldSession {
     claim_refusal: Option<(IntegrityClaim, ClaimError)>,
     hash_cache: Option<top_state::HashCache>,
     initial_backup: [u8; 32],
-    swap_recording: u64,
 }
 
 struct Prediction {
@@ -63,7 +63,6 @@ struct FieldOutput {
 
 struct RewindField {
     output: FieldOutput,
-    swap_mark: Option<(u64, usize)>,
 }
 
 impl RewindPicture for RewindField {
@@ -183,8 +182,11 @@ impl MldSession {
             claim_refusal: None,
             hash_cache: None,
             initial_backup,
-            swap_recording: 0,
         }
+    }
+
+    pub(crate) const fn console(&self) -> &NativeSession<MdCd> {
+        &self.cd
     }
 
     #[must_use]
@@ -343,7 +345,6 @@ impl MldSession {
         if let Some(history) = &mut self.rewind {
             history.forget();
         }
-        self.cd.staging.swap_movie = None;
         self.restored();
     }
 
@@ -408,14 +409,6 @@ impl MldSession {
         let field = history.rewind(&mut self.cd.system, fields)?;
         self.cd.next_index = history.index();
         self.restored();
-        let mark = field.as_ref().and_then(|field| field.swap_mark);
-        if let Some(movie) = &mut self.cd.staging.swap_movie {
-            if let Some((_, count)) = mark.filter(|(id, _)| *id == self.swap_recording) {
-                movie.events.truncate(count);
-            } else {
-                self.cd.staging.swap_movie = None;
-            }
-        }
         if let Some(field) = field {
             self.output_mut().evidence = field.output.evidence;
             self.remember_field(field.output.picture.clone());
@@ -456,18 +449,12 @@ impl MldSession {
         if history.ends_at(cut) {
             return Ok(history.latest_capture());
         }
-        let swap_mark = self
-            .cd
-            .staging
-            .swap_movie
-            .as_ref()
-            .map(|movie| (self.swap_recording, movie.events.len()));
         let output = self
             .retained_field
             .as_ref()
             .filter(|(at, _)| *at == cut)
             .map_or_else(FieldOutput::default, |(_, output)| output.clone());
-        let field = RewindField { output, swap_mark };
+        let field = RewindField { output };
         let index = self.cd.next_index;
         history.capture_numbered(&mut self.cd.system, index, Some(Arc::new(field)))
     }
@@ -476,30 +463,6 @@ impl MldSession {
         self.rewind
             .as_mut()
             .is_some_and(|history| history.accept(result))
-    }
-
-    pub fn begin_swap_movie(&mut self) {
-        self.swap_recording = self.swap_recording.wrapping_add(1);
-        self.cd.begin_swap_movie();
-    }
-
-    pub fn finish_swap_movie(&mut self) -> Option<CdSwapMovie> {
-        self.cd.finish_swap_movie()
-    }
-
-    /// # Errors
-    /// Refuses a foreign recording, invalid cut or a live source during a claim.
-    pub fn replay_swap_event(
-        &mut self,
-        movie: &CdSwapMovie,
-        index: usize,
-    ) -> Result<(), CdSwapReplayError> {
-        if self.claim.is_some() {
-            return Err(CdSwapReplayError::Event(EventError::Refused));
-        }
-        self.cd.replay_swap_event(movie, index)?;
-        self.cd.integrity_gate.cold_boot_invalidated = true;
-        Ok(())
     }
 
     /// # Errors

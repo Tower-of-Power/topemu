@@ -248,7 +248,7 @@ impl DcBlockRunner {
                     }
                     caller.step(machine.next);
                     if !machine.console.pending.is_empty() {
-                        machine.console.deliver(sink);
+                        machine.console.deliver(sink, caller.renderer());
                     }
                     continue;
                 }
@@ -264,7 +264,7 @@ impl DcBlockRunner {
                 caller.step(machine.next);
             }
             if !machine.console.pending.is_empty() {
-                machine.console.deliver(sink);
+                machine.console.deliver(sink, caller.renderer());
             }
         }
 
@@ -280,7 +280,7 @@ impl DcBlockRunner {
             Err(_) => machine.next,
         };
         machine.console.sound_to(end);
-        machine.console.deliver(sink);
+        machine.console.deliver(sink, caller.renderer());
         if machine.console.has_vmu() {
             machine.console.advance_vmus(end);
         }

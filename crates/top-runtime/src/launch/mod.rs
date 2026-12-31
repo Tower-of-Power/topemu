@@ -18,6 +18,8 @@ pub mod intv;
 pub mod jag;
 pub mod ld;
 pub mod lynx;
+/// Mega CD, 32X CD and Mega LD.
+pub mod mcd;
 pub mod md;
 pub mod n64;
 pub mod neogeo;
@@ -27,6 +29,7 @@ pub mod psx;
 /// Movies of every family, opened from files.
 pub mod replay;
 pub mod sms;
+pub mod snes;
 pub(crate) mod tower;
 pub mod vb;
 pub mod vb_pack;

@@ -8,7 +8,8 @@
   digests take of save data. Note of 2026-12-25 in §2.4: Mega Drive
   composition role names, order, and lock-on patch chip representation.
   Notes of 2026-12-31 for the Neo Geo cut: the cabinet row in the table of
-  L5, the cabinet commands in L7, and its row in §2.13
+  L5, the cabinet commands in L7, and its row in §2.13; and for the Mega CD,
+  32X CD and Mega LD cut: `CdSwapMovie` in §1.2 and its row in §2.13
 - Date: 2026-12-23
 - Deciders: owner, delegated to the architecture guardian, who approved the
   direction, named seven points (revision 2) and accepted revision 3 on
@@ -210,7 +211,7 @@ identity describes, with no checkpoint:
 | `NeoGeoMovie` | `crates/top-session/src/neogeo.rs:482` | no |
 | `NgpMovie` | `crates/top-session/src/ngp.rs:292` | no |
 | `PortMovie` (generic over native sessions; used by the Atari 2600 and Neo Geo Pocket recordings) | `crates/top-session/src/port_movie.rs:17`, `a2600/mod.rs:438`, `ngp.rs:485` | no; port changes only |
-| `CdSwapMovie` (Mega CD, 32X CD, Mega LD) | `crates/top-session/src/cd_movie.rs:27`, `mld/session.rs:474` | no; tray, disc and port changes (`cd_movie.rs:10-18`) |
+| `CdSwapMovie` (Mega CD, 32X CD, Mega LD; now removed) | `cd_movie.rs`, `mld/session.rs` | no; tray, disc and port changes |
 
 The thirteen `movie.rs` files, `port_movie.rs` and `cd_movie.rs` hold 4,525
 lines; the recordings that live inside `neogeo.rs`, `ngp.rs`,
@@ -1046,11 +1047,11 @@ counted) and the step each waits for:
 | Lynx, Lynx link | `lynx/movie.rs`, part of `lynx_link.rs` | 267 + inline | The headless runner uses it; first fused form |
 | XEGS | `a8/movie.rs` | 277 | Third family with `Verify` |
 | Game Boy, pair, quad | `gb/movie.rs`, parts of `gb_pair.rs`, `gb_quad.rs` | 122 + inline | Clock events and the runtime pass-through |
-| Mega CD, 32X CD, Mega LD | `cd_movie.rs` | 283 | Step 10: it holds direct port changes |
+| Mega CD, 32X CD, Mega LD | `cd_movie.rs` | 283 | Done. It waited for step 10: it held direct port changes |
 | Atari 2600 | part of `a2600/mod.rs` | inline | Step 10: it uses `PortMovie` |
 | Neo Geo Pocket | part of `ngp.rs`, then `port_movie.rs` | inline + 210 | Step 10; the last user of `PortMovie` |
 | Atari 7800 | `a7800/movie.rs` | 378 | |
-| SNES | `snes/movie.rs` | 677 | Largest single file |
+| SNES | `snes/movie.rs` | 677 | Done for cartridges. The Super Game Boy, the XBAND, the MSU-1, the Cx4, the ST018, the Satellaview and the Sufami Turbo do not record yet |
 | NES | `nes/movie.rs` | 117 | After the FM2 reader has moved (step 14) |
 | PC Engine | `pce/movie.rs` | 296 | |
 | PC-FX | `pcfx/movie.rs` | 268 | Step 10: it has no event for a port change |
@@ -1408,7 +1409,6 @@ The guardian confirmed decisions 3, 13 and 14 by name at acceptance.
   `crates/top-runtime/src/bench/seat.rs:41-65`;
   `apps/top-app/src/desktop/locked.rs:76-96`.
 - Family recordings: the table of §1.2; `crates/top-session/src/port_movie.rs`,
-  `crates/top-session/src/cd_movie.rs`,
   `crates/top-session/src/gb/movie.rs:81-86`,
   `crates/top-session/src/lynx/movie.rs:56-70`,
   `crates/top-session/src/nes/fm2.rs:55-59`,
@@ -1423,7 +1423,6 @@ The guardian confirmed decisions 3, 13 and 14 by name at acceptance.
   `crates/top-workbench/src/log.rs:152-167`;
   `crates/top-session/src/a8/movie.rs:177-192`,
   `crates/top-session/src/lynx_link.rs:1333`,
-  `crates/top-session/src/cd_movie.rs:10-18`,
   `crates/top-session/src/a2600/mod.rs:438`,
   `crates/top-session/src/ngp.rs:485`,
   `crates/top-session/src/md.rs:83-84`, `:472-496`;

@@ -42,7 +42,7 @@ Measured on an Apple M4: the 12 scenes of the parity corpus and 60 generated
 scenes give the bytes of the model with no tile in software. The timing scenes of
 `tests/speed.rs` (640 by 480) take 3 to 5 ms, against 27 to 75 ms for
 `top_pvr2::frame::render` on one thread. **UNVERIFIED:** other Apple GPUs, frames
-of real programs, and scales above 1×.
+of real programs, and the time per frame at scales above 1×.
 
 3. **The machine borrows it, and the session owns it.**
    `top_pvr2::renderer::FrameRenderer` is the contract between a machine and a
@@ -61,11 +61,40 @@ of real programs, and scales above 1×.
    - **It can decline.** A declined frame has stored nothing. The software draws
      it, and the next frame goes to the renderer again. After a device error the
      session drops the renderer until the next launch and tells the player.
-   - **1× only.** A saved choice above 1× draws at 1×, with a note.
+   - **2× to 4× are for the screen only.** Note 4 says how. A saved choice above
+     4× draws at 4×, with a note.
 
    The cost of the wait is **UNVERIFIED** for real programs, and so is the gain
    over the software on the worker pool. The times above are for the project's
    own scenes and for one software thread.
+
+4. **A scale shows the parts of each pixel (§3.3).** At `n`× the device draws the
+   frame `n * n` more times. Each time it samples another part of every pixel, as
+   a chip with smaller pixels would do. The model has the same option
+   (`top_pvr2::scene::SubPixel`), so the parts have a reference too: they are
+   equal to it byte for byte. The mip-map level comes from the change of the
+   texture coordinates over a whole pixel, calculated at the place of the part.
+   The dither pattern is that of the whole pixel.
+   - **The machine never sees them.** Its memory gets the native frame, drawn as
+     at 1×. The parts are in buffers of the session, which are in no saved state,
+     film or digest. Accurate has no scale.
+   - **They are compared before they are shown,** like the finer dots of ADR-0044.
+     The display tells the session which addresses it read. A pixel shows its
+     parts only while its native colour is the one that the renderer drew.
+     Otherwise the native pixel is shown larger, as for pictures that the program
+     draws by itself.
+   - **They are an informed presentation (ADR-0005).** The session reports
+     `dc.internal_resolution`, so achievements in Hardcore refuse it.
+   - **Limits.** Renders to textures stay native. A frame that the scaler of the
+     chip makes smaller is shown in its native size. The vertical filter for
+     interlaced screens is off in the parts. A program that draws only 240 lines
+     for each interlaced field gets the parts of its high pixels in squares of
+     half that height. After a state load the picture is native until the next
+     frame. With run-ahead it stays native, and the parts are not drawn.
+
+   The cost grows with the number of parts: 4× draws 17 pictures for each frame
+   and keeps as many copies of the texture memory (136 MiB). Whether a device
+   does that in the time of a field is **UNVERIFIED**.
 
 ## Context
 

@@ -14,10 +14,7 @@ use top_state::StateHash;
 
 use crate::state::Buffer;
 
-use super::{
-    SnesFirmwareClass, SnesGunInput, SnesMouseInput, SnesMovieError, SnesPeripheral, SnesSession,
-    movie::{Reader, encode_gun, encode_mouse},
-};
+use super::{SnesFirmwareClass, SnesGunInput, SnesMouseInput, SnesPeripheral, SnesSession};
 
 const WIRE_MODE_TWO_PAD: u8 = 0x00;
 const WIRE_MODE_MULTITAP: u8 = 0x01;
@@ -263,10 +260,7 @@ impl SnesNetplayInput {
         let port1 = if mode & WIRE_PORT1_MOUSE == 0 {
             SnesPort1Input::Standard(decode_opt_pad(bytes, &mut pos)?)
         } else {
-            let mut reader = Reader { bytes, pos };
-            let input = reader.mouse().map_err(peripheral_error)?;
-            pos = reader.pos;
-            SnesPort1Input::Mouse(input)
+            SnesPort1Input::Mouse(decode_mouse(bytes, &mut pos)?)
         };
         let port2 = match mode & !WIRE_PORT1_MOUSE {
             WIRE_MODE_TWO_PAD => SnesPort2Input::Standard(decode_opt_pad(bytes, &mut pos)?),
@@ -277,15 +271,13 @@ impl SnesNetplayInput {
                 }
                 SnesPort2Input::Multitap(subports)
             }
-            tag @ (WIRE_MODE_MOUSE
-            | WIRE_MODE_SCOPE
-            | WIRE_MODE_JUSTIFIER
-            | WIRE_MODE_DUAL_JUSTIFIER) => {
-                let mut reader = Reader { bytes, pos };
-                let input = decode_port2_peripheral(tag, &mut reader).map_err(peripheral_error)?;
-                pos = reader.pos;
-                input
-            }
+            WIRE_MODE_MOUSE => SnesPort2Input::Mouse(decode_mouse(bytes, &mut pos)?),
+            WIRE_MODE_SCOPE => SnesPort2Input::SuperScope(decode_gun(bytes, &mut pos)?),
+            WIRE_MODE_JUSTIFIER => SnesPort2Input::Justifier(decode_gun(bytes, &mut pos)?),
+            WIRE_MODE_DUAL_JUSTIFIER => SnesPort2Input::DualJustifier([
+                decode_gun(bytes, &mut pos)?,
+                decode_gun(bytes, &mut pos)?,
+            ]),
             other => return Err(SnesNetplayError::InvalidMode(other)),
         };
         if pos != bytes.len() {
@@ -299,25 +291,40 @@ impl SnesNetplayInput {
     }
 }
 
-fn decode_port2_peripheral(
-    tag: u8,
-    reader: &mut Reader<'_>,
-) -> Result<SnesPort2Input, SnesMovieError> {
-    Ok(match tag {
-        WIRE_MODE_MOUSE => SnesPort2Input::Mouse(reader.mouse()?),
-        WIRE_MODE_SCOPE => SnesPort2Input::SuperScope(reader.gun()?),
-        WIRE_MODE_JUSTIFIER => SnesPort2Input::Justifier(reader.gun()?),
-        WIRE_MODE_DUAL_JUSTIFIER => SnesPort2Input::DualJustifier([reader.gun()?, reader.gun()?]),
-        other => return Err(SnesMovieError::InvalidTag(other)),
+fn encode_mouse(input: SnesMouseInput, out: &mut Vec<u8>) {
+    out.extend(input.dx.to_be_bytes());
+    out.extend(input.dy.to_be_bytes());
+    out.push(input.buttons);
+}
+
+fn decode_mouse(bytes: &[u8], pos: &mut usize) -> Result<SnesMouseInput, SnesNetplayError> {
+    Ok(SnesMouseInput {
+        dx: i32::from_be_bytes(take(bytes, pos)?),
+        dy: i32::from_be_bytes(take(bytes, pos)?),
+        buttons: take_u8(bytes, pos)?,
     })
 }
 
-fn peripheral_error(error: SnesMovieError) -> SnesNetplayError {
-    if error == SnesMovieError::Truncated {
-        SnesNetplayError::Truncated
-    } else {
-        SnesNetplayError::InvalidPeripheralData
+fn encode_gun(input: SnesGunInput, out: &mut Vec<u8>) {
+    out.push(input.buttons);
+    out.push(u8::from(input.aim.is_some()));
+    if let Some([x, y]) = input.aim {
+        out.extend(x.to_be_bytes());
+        out.extend(y.to_be_bytes());
     }
+}
+
+fn decode_gun(bytes: &[u8], pos: &mut usize) -> Result<SnesGunInput, SnesNetplayError> {
+    let buttons = take_u8(bytes, pos)?;
+    let aim = match take_u8(bytes, pos)? {
+        0 => None,
+        1 => Some([
+            u16::from_be_bytes(take(bytes, pos)?),
+            u16::from_be_bytes(take(bytes, pos)?),
+        ]),
+        _ => return Err(SnesNetplayError::InvalidPeripheralData),
+    };
+    Ok(SnesGunInput { aim, buttons })
 }
 
 fn encode_opt_pad(pad: Option<u16>, out: &mut Vec<u8>) {
@@ -330,10 +337,17 @@ fn encode_opt_pad(pad: Option<u16>, out: &mut Vec<u8>) {
     }
 }
 
+fn take<const N: usize>(bytes: &[u8], pos: &mut usize) -> Result<[u8; N], SnesNetplayError> {
+    let taken = bytes
+        .get(*pos..)
+        .and_then(<[u8]>::first_chunk)
+        .ok_or(SnesNetplayError::Truncated)?;
+    *pos += N;
+    Ok(*taken)
+}
+
 fn take_u8(bytes: &[u8], pos: &mut usize) -> Result<u8, SnesNetplayError> {
-    let b = *bytes.get(*pos).ok_or(SnesNetplayError::Truncated)?;
-    *pos += 1;
-    Ok(b)
+    take(bytes, pos).map(|[byte]| byte)
 }
 
 fn decode_opt_pad(bytes: &[u8], pos: &mut usize) -> Result<Option<u16>, SnesNetplayError> {
@@ -420,7 +434,7 @@ impl SnesSession {
             None => false,
             Some(_) => return Err(StateError::Refused),
         };
-        if self.cut().edge != 0 || self.cold_boot_invalidated || self.movie.is_some() {
+        if self.cut().edge != 0 || self.cold_boot_invalidated {
             return Err(StateError::Refused);
         }
         Ok(crate::execution::PeerEvidence {

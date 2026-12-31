@@ -13,7 +13,7 @@ use super::{
 use crate::{
     Arcade, ArcadeExt, ArcadeMachine, GameDef, LoadOp, LoadedRegions, REGISTRY, RomEntry, RomFlags,
     RomSetDef, Signature, assemble_regions,
-    drivers::atomiswave::{self, AtomiswaveG1, Cabinet, CartridgeKind, CartridgeSet},
+    drivers::atomiswave::{self, AtomiswaveG1, Cabinet, CartridgeKind, CartridgeSet, Saves},
 };
 use alloc::{boxed::Box, vec, vec::Vec};
 use core::num::NonZeroU64;
@@ -330,7 +330,13 @@ struct Fitted {
 
 impl Fitted {
     fn cabinet(&self) -> Result<Box<Cabinet>, StateError> {
-        Cabinet::with_cartridge(&self.set.game, &self.regions, 0, None, Some(self.set))
+        Cabinet::with_cartridge(
+            &self.set.game,
+            &self.regions,
+            0,
+            Saves::default(),
+            Some(self.set),
+        )
     }
 
     fn power_on(&self) -> System<Arcade> {
@@ -678,11 +684,13 @@ fn atomiswave_m1_savestate_inside_a_cartridge_dma_continues_bit_identically() {
 }
 
 #[test]
-fn atomiswave_m1_type2_banks_move_data_and_leave_the_program_in_place() {
+fn atomiswave_type2_selectors_place_the_stream_and_bank_writes_leave_it() {
     const ORIGINS: [u32; 2] = [0x200, 0x400];
     const FILE_OFFSET: u32 = 0x40;
     const RECORDS_AT: [u32; 2] = [0x4000, 0x4100];
     const FILES_AT: [u32; 2] = [0x4200, 0x4300];
+    const HELD_RECORD: u32 = 0x4500;
+    const RECORD_LAST: u32 = 0x4600;
 
     let sealer = Sealer::new();
     let program = program_rom(0x1000, TYPE2_DATA_BASE);
@@ -713,12 +721,24 @@ fn atomiswave_m1_type2_banks_move_data_and_leave_the_program_in_place() {
     }
     loader.program(0);
     loader.dma(PROGRAM_TAIL + 0x300, 32);
+    // A stream selected in bank 1 keeps its place when the bank changes. The
+    // bank select word is latched first, so that no selector follows the record.
+    loader.program(TYPE2_BANK_SELECT_WORD * 2);
+    loader.record(1);
+    loader.port(REG_PIO_DATA, 0);
+    loader.dma(HELD_RECORD, 32);
+    // The record register is the last write, and it alone moves the stream.
+    loader.port(REG_FILE_RECORD, 0);
+    loader.port(REG_FILE_LO, 0);
+    loader.port(REG_FILE_RECORD, 1);
+    loader.dma(RECORD_LAST, 32);
     // No socket answers in bank 3.
     loader.bank(3);
     loader.record(1);
     loader.dma(ABSENT, 32);
     let regions = assemble_aw_regions(&loader.stop(), None, None);
-    let mut board = Cabinet::new(&atomiswave::DIAGNOSTIC_GAME, &regions, 0, None).unwrap();
+    let mut board =
+        Cabinet::new(&atomiswave::DIAGNOSTIC_GAME, &regions, 0, Saves::default()).unwrap();
     *board.slot_mut() = AtomiswaveG1::new(Cartridge::keyed(image, KEY).unwrap());
     let mut system = start(board);
     run_until(&mut system, |s| mark(s) == LOADER_ENDED);
@@ -729,6 +749,9 @@ fn atomiswave_m1_type2_banks_move_data_and_leave_the_program_in_place() {
         assert_eq!(ram(&system, FILES_AT[bank], 32), &data[file..file + 32]);
     }
     assert_eq!(ram(&system, PROGRAM_TAIL + 0x300, 32), &program[..32]);
+    assert_eq!(ram(&system, HELD_RECORD, 32), &banks[1][64..96]);
+    let start = ORIGINS[0] as usize;
+    assert_eq!(ram(&system, RECORD_LAST, 32), &banks[0][start..start + 32]);
     assert_eq!(cabinet(&system).cartridge().state().bank, 3);
     assert_eq!(dma_moved(&system), 0);
     assert_eq!(ram(&system, ABSENT, 32), &[0; 32]);

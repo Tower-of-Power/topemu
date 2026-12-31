@@ -163,7 +163,6 @@ impl MldSession {
         self.depth = None;
         self.cd.clear_cheats_for_integrity();
         self.cd.palette = None;
-        self.cd.staging.swap_movie = None;
         self.cd.integrity_gate.enter(kind);
         self.cd.system.set_audio_mix(top_core::MdAudioMix::VA3);
         self.cd
@@ -283,12 +282,6 @@ impl MldSession {
             .save(&mut claim.rollback)
             .map_err(|_| ClaimError::FrameNotReady)?;
         let settings = self.cd.settings.clone();
-        let movie_len = self
-            .cd
-            .staging
-            .swap_movie
-            .as_ref()
-            .map(|movie| movie.events.len());
         for event in events {
             let accepted = match &event.kind {
                 HostEventKind::Option { key, .. } if !crate::PAD_KEYS.contains(&key.as_str()) => {
@@ -302,9 +295,6 @@ impl MldSession {
                     .load(&mut self.claim.as_mut().unwrap().rollback)
                     .expect("pre-admission PAC Slot");
                 self.cd.settings = settings;
-                if let (Some(movie), Some(len)) = (&mut self.cd.staging.swap_movie, movie_len) {
-                    movie.events.truncate(len);
-                }
                 return Err(ClaimError::Event(error));
             }
         }

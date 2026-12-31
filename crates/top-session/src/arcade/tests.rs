@@ -606,3 +606,139 @@ fn naomi_session_persists_mie_eeprom_and_defaults_erased_without_file() {
     assert_eq!(rebooted.saves().image(MIE_EEPROM).unwrap()[0x2A], 0x5A);
     assert_eq!(rebooted.saves().image(EEPROM).unwrap()[0x2A], 0xFF);
 }
+
+/// Where [`atomiswave_counter`] writes 0x5A in its boot flash.
+const FLASH_CELL: usize = 0x1_C123;
+
+/// An Atomiswave motherboard that programs one byte of its boot flash, then
+/// counts in the first word of the battery SRAM.
+fn atomiswave_counter() -> LoadedRegions {
+    use top_core::arcade::{LoadOp, RomEntry, RomFlags, RomSetDef, Signature};
+
+    // Copy the 13 longs from 1Ch to main memory and jump there, because a
+    // busy flash answers with its status. Write AA to 555h, 55 to 2AAh, A0 to
+    // 555h and 5A to 1C123h of the flash. Then: mov.l r0,@r1; add #1,r0;
+    // bra; nop, with r1 on the SRAM.
+    #[rustfmt::skip]
+    let code: Vec<u8> = [
+        0xC706_u16, 0xD105, 0xE20D, 0x6306, 0x2132, 0x7104, 0x4210, 0x8BFA, 0xD101, 0x412B, 0x0009,
+        0x0009, 0x0000, 0xAC00, 0xD108, 0xD209, 0xD309, 0xE4AA, 0x2140, 0xE455, 0x2240, 0xE4A0,
+        0x2140, 0xE45A, 0x2340, 0xD106, 0xE000, 0x2102, 0x7001, 0xAFFC, 0x0009, 0x0009, 0x0555,
+        0xA000, 0x02AA, 0xA000, 0xC123, 0xA001, 0x0000, 0xA020,
+    ]
+    .iter()
+    .flat_map(|word| word.to_le_bytes())
+    .collect();
+    let sig = Signature::of(&code);
+    let set = Box::leak(Box::new(RomSetDef {
+        regions: Box::leak(Box::new([atomiswave::ic23_region()])),
+        entries: Box::leak(Box::new([RomEntry {
+            name: "counter.ic23",
+            region: atomiswave::BOOT_FLASH_IC23,
+            offset: 0,
+            length: code.len(),
+            sha1: sig.sha1,
+            crc32: sig.crc32,
+            op: LoadOp::Raw,
+            flags: RomFlags::NONE,
+        }])),
+        ..RomSetDef::empty("aw_diag_counter")
+    }));
+    assemble_regions(
+        &REGISTRY.resolve(set).unwrap(),
+        &[("counter.ic23", code.as_slice())][..],
+    )
+    .unwrap()
+}
+
+#[test]
+fn atomiswave_controls_switches_memory_and_state_pass_through_the_session() {
+    let game = REGISTRY.game("aw_diag").unwrap();
+    let regions = atomiswave_counter();
+    let boot = |kept: Option<&[u8]>| {
+        ArcadeSession::boot(game, &regions, &[0b01], kept, NonZeroU64::MIN).unwrap()
+    };
+    let flash = |session: &mut ArcadeSession| session.saves().image(BOOT_FLASH).unwrap().to_vec();
+    let mut session = boot(None);
+    assert_eq!(flash(&mut session), vec![0; 16_384]);
+    let av = session.av_info();
+    assert_eq!((av.width, av.height), (640, 480));
+    assert_eq!(av.aspect, ratio(4, 3));
+    assert!(!session.rewind_by_default());
+    assert_eq!(session.schema().len(), 2);
+    assert_eq!(session.value("arcade_sw1"), Some("31khz"));
+    assert_eq!(session.value("arcade_sw2"), Some("off"));
+
+    // Both coin slots, Service, Test and both Start buttons, then the stick
+    // and the five buttons of each player.
+    let console = 0x353;
+    push(&mut session, device(DevicePath::CONSOLE, console)).unwrap();
+    push(&mut session, device(DevicePath::port(0), 0x1FF)).unwrap();
+    push(&mut session, device(DevicePath::port(1), 0x155)).unwrap();
+    let held = session.system.machine().inputs();
+    assert_eq!(held.switches.bits, 0x53);
+    assert_eq!(held.players[0].bits, 0x1FF | PlayerInput::START);
+    assert_eq!(held.players[1].bits, 0x155 | PlayerInput::START);
+    let shown = |path| session.device_state(path).unwrap().actions;
+    assert_eq!(shown(DevicePath::CONSOLE), console);
+    assert_eq!(shown(DevicePath::port(0)), 0x1FF);
+
+    run(&mut session, 1);
+    let sram = |session: &mut ArcadeSession| session.saves().image(NVRAM).unwrap().to_vec();
+    let kept = sram(&mut session);
+    assert_eq!(kept.len(), 131_072);
+    assert_ne!(kept[..4], [0; 4]);
+    // One mark and the byte that the program wrote.
+    let changes = flash(&mut session);
+    assert_eq!(changes.len(), 16_384 + 1);
+    assert_eq!((changes[FLASH_CELL / 8], changes[16_384]), (1 << 3, 0x5A));
+
+    let bytes = session.save_named_slot("one").unwrap();
+    run(&mut session, 1);
+    let after = (sram(&mut session), session.cut());
+    assert_ne!(after.0, kept);
+    push(&mut session, device(DevicePath::CONSOLE, 0)).unwrap();
+    session
+        .load_state(StateContext::File, StateSource::Bytes(&bytes))
+        .unwrap();
+    assert_eq!(sram(&mut session), kept);
+    assert_eq!(session.system.machine().inputs(), held);
+    run(&mut session, 1);
+    assert_eq!((sram(&mut session), session.cut()), after);
+    assert_eq!(flash(&mut session), changes);
+
+    // A state of another session brings both memories, and both leave their
+    // files alone.
+    let mut other = boot(None);
+    other
+        .load_state(StateContext::File, StateSource::Bytes(&bytes))
+        .unwrap();
+    assert_eq!(sram(&mut other), kept);
+    assert_eq!(flash(&mut other), changes);
+    let detached = other.saves().detached(BOOT_FLASH);
+    assert!(detached.is_some());
+    assert_eq!(detached, other.saves().detached(NVRAM));
+
+    // The battery memory of one session is the start of the next one.
+    assert_eq!(sram(&mut boot(Some(&kept))), kept);
+    let mount = |boot_flash| {
+        let saves = AtomiswaveSaves {
+            sram: Some(&kept),
+            boot_flash: Some(boot_flash),
+        };
+        ArcadeSession::boot_atomiswave(game, &regions, 0b01, saves, NonZeroU64::MIN)
+    };
+    let mut next = mount(&changes).unwrap();
+    assert_eq!(
+        (sram(&mut next), flash(&mut next)),
+        (kept.clone(), changes.clone())
+    );
+    let ArcadeMachine::Atomiswave(board) = next.system.machine() else {
+        panic!("an Atomiswave cabinet");
+    };
+    assert_eq!(board.boot_flash()[FLASH_CELL], 0x5A);
+    assert!(matches!(
+        mount(&[0; 64]).err(),
+        Some(top_state::StateError::IncompatibleOption(_))
+    ));
+}

@@ -945,6 +945,102 @@ fn pod_snapshot_roundtrips_and_validation_refuses_corrupt_state() {
 }
 
 // ---------------------------------------------------------------------------
+// Saved boot flash changes
+// ---------------------------------------------------------------------------
+
+fn flash_command(mem: &mut BootMemory, now: u64, steps: &[(u32, u8)]) {
+    for &(addr, value) in steps {
+        assert!(mem.write_byte(now, addr, value));
+    }
+    mem.settle(now + 1_000);
+}
+
+fn program_flash(mem: &mut BootMemory, now: u64, addr: u32, value: u8) {
+    let steps = [(0x555, 0xAA), (0x2AA, 0x55), (0x555, 0xA0), (addr, value)];
+    flash_command(mem, now, &steps);
+}
+
+#[test]
+fn flash_changes_hold_only_what_was_written_and_fit_one_image() {
+    let cfg = BootFlashConfig {
+        program_ticks: 100,
+        sector_erase_ticks: 500,
+        ..BootFlashConfig::ic23_default()
+    };
+    // No byte of this image is erased.
+    let image: Vec<u8> = (0..IC23_BYTES)
+        .map(|at| u8::try_from(at % 251).unwrap())
+        .collect();
+    let marks = IC23_BYTES / 8;
+    let mut mem = BootMemory::new(cfg, &image, 0).unwrap();
+    assert_eq!(mem.flash_changes(), vec![0; marks]);
+
+    // Programming clears bits: 21 & 1.
+    let at = 0x1_C123_usize;
+    assert_eq!(image[at], 21);
+    program_flash(&mut mem, 0, 0x1_C123, 0x01);
+    let one = mem.flash_changes();
+    assert_eq!(one.len(), marks + 1);
+    assert_eq!((one[at / 8], one[marks]), (1 << 3, 1));
+    // A write that keeps the byte is not a change.
+    program_flash(&mut mem, 2_000, 0x1_0000, 0xFF);
+    assert_eq!(mem.flash_changes(), one);
+
+    // An erased sector shows as erased. The firmware bytes that were there
+    // cannot be read from the changes.
+    let erase = [
+        (0x555, 0xAA),
+        (0x2AA, 0x55),
+        (0x555, 0x80),
+        (0x555, 0xAA),
+        (0x2AA, 0x55),
+        (0x1_8000, 0x30),
+    ];
+    flash_command(&mut mem, 4_000, &erase);
+    let changes = mem.flash_changes();
+    let (written, erased) = changes[marks..].split_last().unwrap();
+    assert_eq!(*written, 1);
+    assert_eq!(erased, vec![FLASH_ERASED; IC23_SECTOR_BYTES]);
+
+    let mut again = BootMemory::new(cfg, &image, 0).unwrap();
+    again.load_flash_changes(&changes).unwrap();
+    assert_eq!(again.flash_bytes(), mem.flash_bytes());
+    assert_eq!(again.flash_changes(), changes);
+    again.load_flash_changes(&vec![0; marks]).unwrap();
+    assert_eq!(again.flash_bytes(), image);
+
+    // Lengths that do not match the marks, and another image.
+    let mut long = changes.clone();
+    long.push(0);
+    let short = &changes[..changes.len() - 1];
+    for wrong in [&[][..], &changes[..marks - 1], short, &long[..]] {
+        let refused = again.load_flash_changes(wrong);
+        assert_eq!(refused, Err(MemoryError::InvalidChanges));
+        assert_eq!(again.flash_bytes(), image);
+    }
+    let mut blank = BootMemory::erased(cfg, 0).unwrap();
+    let refused = blank.load_flash_changes(&changes);
+    assert_eq!(refused, Err(MemoryError::InvalidChanges));
+}
+
+#[test]
+fn flash_changes_cover_the_hidden_slices_of_ic48() {
+    let cfg = BootFlashConfig {
+        program_ticks: 100,
+        ..BootFlashConfig::ic48_default()
+    };
+    let mut mem = BootMemory::erased(cfg, 3).unwrap();
+    program_flash(&mut mem, 0, 0x1_0000, 0x42);
+    mem.set_active_slice(0).unwrap();
+    let changes = mem.flash_changes();
+    assert_eq!(changes.len(), IC48_BYTES / 8 + 1);
+    assert_eq!((changes[0x7_0000 / 8], changes[IC48_BYTES / 8]), (1, 0x42));
+    let mut again = BootMemory::erased(cfg, 0).unwrap();
+    again.load_flash_changes(&changes).unwrap();
+    assert_eq!(again.peek_flash_slice(3, 0x1_0000), Some(0x42));
+}
+
+// ---------------------------------------------------------------------------
 // M3b: IC48 512 KiB boot flash, board revisions & full 4-PCB cartridge suite
 // ---------------------------------------------------------------------------
 
@@ -1124,7 +1220,7 @@ fn m3b_type2_pcb_profile_banks_fmem_mirror_and_boundary_wrap() {
     use crate::cart::TYPE2_FMEM2_BASE;
 
     // 2. Type 2 (`AM3ALW-02`): FMEM1 mirrored, FMEM2 absent, 7 data slots (ngbc-style),
-    // bank 3 absent, and 128 MiB intra-bank boundary wrap.
+    // bank 3 absent, and a stream that runs from one bank into the next.
     let mut t2 = CartridgeImage::for_type2(0xFF).unwrap();
     assert_eq!(t2.pcb_profile().pcb_id, "AM3ALW-02");
     assert!(t2.pcb_profile().supports_bank_select);
@@ -1158,21 +1254,25 @@ fn m3b_type2_pcb_profile_banks_fmem_mirror_and_boundary_wrap() {
         CartridgeImage::type2_data_slot_base(2, 0),
         Some(288 * 1024 * 1024)
     );
-    // Place bytes at the end of bank 0 (`0x07FF_FFF0..0x0800_0000`) to verify
-    // 27-bit bank-boundary wrap stays inside bank 0 rather than bleeding into bank 1!
+    // Bytes at the end of bank 0 (`0x07FF_FFF0..0x0800_0000`), for the stream that
+    // crosses into bank 1.
     t2.place_socket(BANK_STRIDE - 16, vec![0xB0; 16].into_boxed_slice())
         .unwrap();
 
     let mut cart2 = Cartridge::new(t2);
-    // Latch prog_addr = TYPE2_BANK_SELECT_WORD first, then select Record 0.
-    // Writing +0x80 switches bank BEFORE reselect without changing StreamSource::Record!
+    // Latch prog_addr = TYPE2_BANK_SELECT_WORD first, then select record 0. The
+    // bank write that follows leaves the selected stream where it is.
     cart2.write_reg(REG_PROG_HI, (TYPE2_BANK_SELECT_WORD >> 16) as u16);
     cart2.write_reg(REG_PROG_LO, (TYPE2_BANK_SELECT_WORD & 0xFFFF) as u16);
     cart2.write_reg(REG_RECORD, 0);
     let mut peek4 = [0u8; 4];
     cart2.peek_stream(0, &mut peek4);
     assert_eq!(peek4, [0x40; 4]); // bank 0 slot 0
-    cart2.write_reg(REG_PIO_DATA, 1); // switch to bank 1 without reselecting record
+    cart2.write_reg(REG_PIO_DATA, 1);
+    assert_eq!(cart2.state().bank, 1);
+    cart2.peek_stream(0, &mut peek4);
+    assert_eq!(peek4, [0x40; 4]); // still bank 0 slot 0
+    cart2.write_reg(REG_RECORD, 0);
     cart2.peek_stream(0, &mut peek4);
     assert_eq!(peek4, [0x43; 4]); // bank 1 slot 0
 
@@ -1187,17 +1287,53 @@ fn m3b_type2_pcb_profile_banks_fmem_mirror_and_boundary_wrap() {
     cart2.peek_stream(0, &mut peek4);
     assert_eq!(peek4, [0x43; 4]);
 
-    // Verify 128 MiB wrap on bank 0: start DMA at local offset BANK_STRIDE - 16 for 32 bytes.
-    cart2.write_reg(REG_PIO_DATA, 0); // back to bank 0
-    let mut wrap_st = cart2.save_state();
-    wrap_st.source = StreamSource::Record;
-    wrap_st.stream_pos = u64::from(BANK_STRIDE - 16);
-    cart2.load_state(wrap_st).unwrap();
-    let mut wrap_buf = [0u8; 32];
-    cart2.peek_stream(0, &mut wrap_buf);
-    assert_eq!(&wrap_buf[..16], &[0xB0; 16]);
-    // Wrapped 16 bytes read from bank 0 local 0x0000_0000 (FMEM1 repeating 34 12 78 56)!
-    assert_eq!(&wrap_buf[16..20], &[0x34, 0x12, 0x78, 0x56]);
+    // A program address in the data area follows the bank: the stream takes it when
+    // the address is written, PIO when the word is read.
+    let data_word = TYPE2_DATA_BASE / 2;
+    cart2.write_reg(REG_PROG_HI, (data_word >> 16) as u16);
+    cart2.write_reg(REG_PROG_LO, (data_word & 0xFFFF) as u16);
+    assert_eq!(cart2.state().source, StreamSource::Program);
+    cart2.peek_stream(0, &mut peek4);
+    assert_eq!(peek4, [0x43; 4]);
+    assert_eq!(cart2.read_pio(), 0x4343);
+    let mut bank_two = cart2.save_state();
+    bank_two.bank = 2;
+    cart2.load_state(bank_two).unwrap();
+    cart2.peek_stream(0, &mut peek4);
+    assert_eq!(peek4, [0x43; 4]);
+    assert_eq!(cart2.read_pio(), 0x4646);
+
+    // 32 bytes from the last 16 of bank 0 go on into bank 1, where nothing answers at
+    // the first address. They do not start bank 0 again.
+    let mut edge = cart2.save_state();
+    edge.bank = 0;
+    edge.source = StreamSource::Record;
+    edge.stream_pos = u64::from(BANK_STRIDE - 16);
+    cart2.load_state(edge).unwrap();
+    let mut across = [0u8; 32];
+    cart2.peek_stream(0, &mut across);
+    assert_eq!(across[..16], [0xB0; 16]);
+    assert_eq!(across[16..], [0xFF; 16]);
+    cart2
+        .start_dma(
+            0,
+            G1DmaRequest {
+                dest: 0x0C00_0000,
+                length: 32,
+                direction: G1Direction::FromCart,
+                allowed_range: None,
+            },
+        )
+        .unwrap();
+    let mut unit = [0u8; 32];
+    cart2
+        .commit_dma_unit(32 * G1_TICKS_PER_BYTE, &mut unit)
+        .unwrap();
+    assert_eq!(unit, across);
+    assert_eq!(
+        cart2.current_stream_physical_addr(),
+        u64::from(BANK_STRIDE) + 16
+    );
 }
 
 #[test]

@@ -221,6 +221,13 @@ impl Registers {
         self.write_start[second as usize] & 0x01FF_FFFC
     }
 
+    /// Whether the picture goes to the 64-bit path, as a texture, and not to the
+    /// one that the display reads (quirk 1).
+    #[must_use]
+    pub const fn draws_texture(&self) -> bool {
+        bit(self.write_address(), 24)
+    }
+
     /// The stored form of the pixel at a column and row, and its size in bytes.
     fn packed(&self, colour: Colour, [x, y]: [u32; 2]) -> Option<(u32, u32)> {
         let control = self.write_control;

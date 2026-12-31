@@ -35,7 +35,7 @@ use top_holly::core_regs::{self as reg, CoreRegs};
 use top_holly::vo::Picture;
 use top_pvr2::frame;
 use top_pvr2::readout::{self, Output};
-use top_pvr2::scene::{Registers, Snapshot};
+use top_pvr2::scene::{Registers, Snapshot, SubPixel};
 use top_pvr2::series::{Canvas, Series};
 use top_pvr2_format::VramGeometry;
 use top_state::MemBlock;
@@ -68,6 +68,7 @@ pub fn registers(regs: &CoreRegs) -> Registers {
         clip_y: regs.read(reg::FB_Y_CLIP),
         scaler: regs.read(reg::SCALER_CTL),
         y_coeff: regs.read(reg::Y_COEFF),
+        sub_pixel: SubPixel::WHOLE,
     }
 }
 
