@@ -16,7 +16,7 @@ use sha2::{Digest, Sha256};
 use top_sh7750::{Event, Sh7750};
 use top_state::StateError;
 
-/// Reviewed flash revisions, per `docs/research/naomi/README.md:376-389`.
+/// Reviewed flash revisions, per `docs/research/naomi/README.md:377-390`.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Firmware {
     V102,

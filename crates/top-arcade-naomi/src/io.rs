@@ -75,16 +75,19 @@ pub const SH4_EEPROM_DO_BIT: u8 = 1 << 4;
 pub const SH4_EEPROM_CS_BIT: u8 = 1 << 5;
 
 /// MIE GPIO 3 / GPIO 5 bits driving the ×8 93C46 (`README.md` §3).
-pub const MIE_GPIO3_CS_BIT: u8 = 1 << 4;
-pub const MIE_GPIO3_CLK_BIT: u8 = 1 << 5;
-pub const MIE_GPIO3_DI_BIT: u8 = 1 << 6;
+pub const MIE_GPIO3_DI_BIT: u8 = 1 << 4;
+pub const MIE_GPIO3_CS_BIT: u8 = 1 << 5;
+pub const MIE_GPIO3_CLK_BIT: u8 = 1 << 6;
 pub const MIE_GPIO5_DO_BIT: u8 = 1 << 7;
 /// MIE GPIO 5 bit 0 reflects `SW1:1` (`1` = 31 kHz, `0` = 15 kHz; `README.md` §2).
 pub const MIE_GPIO5_MONITOR_31KHZ_BIT: u8 = 1 << 0;
-/// MIE GPIO 5 bit 5 reports active-low cabinet Test switch (`0` = pressed; `README.md` §6).
-pub const MIE_GPIO5_TEST_N_BIT: u8 = 1 << 5;
-/// MIE GPIO 5 bit 6 reports active-low cabinet Service switch (`0` = pressed; `README.md` §6).
-pub const MIE_GPIO5_SERVICE_N_BIT: u8 = 1 << 6;
+/// MIE GPIO 5 bit 4 reports active-low cabinet Test switch (`0` = pressed; `README.md` §6).
+pub const MIE_GPIO5_TEST_N_BIT: u8 = 1 << 4;
+/// MIE GPIO 5 bit 5 reports active-low cabinet Service switch (`0` = pressed; `README.md` §6).
+pub const MIE_GPIO5_SERVICE_N_BIT: u8 = 1 << 5;
+/// MIE GPIO 5 bit 6 is a second active-low Service input. Its purpose is not
+/// certain, so nothing is wired to it and it reads released (`README.md` §6).
+pub const MIE_GPIO5_SERVICE2_N_BIT: u8 = 1 << 6;
 
 /// Provisional 5 V 93C46 programming timing in Arcade ticks (`5 ms` per write /
 /// erase, `10 ms` for whole-chip ops; `U-5642`).
@@ -180,7 +183,7 @@ impl NaomiEeproms {
         }
     }
 
-    /// Drive the MIE ×8 EEPROM via GPIO 3 (`bits 4, 5, 6`).
+    /// Drive the MIE ×8 EEPROM via GPIO 3 (bit 4 = DI, 5 = CS, 6 = SK).
     pub fn write_mie_gpio3(&mut self, now: u64, gpio3: u8) {
         let cs = gpio3 & MIE_GPIO3_CS_BIT != 0;
         let sk = gpio3 & MIE_GPIO3_CLK_BIT != 0;

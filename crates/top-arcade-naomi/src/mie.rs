@@ -1,80 +1,117 @@
 // SPDX-License-Identifier: MPL-2.0
-//! Sega `315-6146` MIE (Maple Interface Engine) hardware controller model,
-//! Z80-bus memory/I/O register map, UART/JVS FIFOs, GPIO (`93C46` ×8 EEPROM,
-//! `SW1` straps, active-low Test/Service, JVS sense), 7-level IM 2 interrupt
-//! controller, Maple host-buffer transfer engine across 32-byte staging
-//! boundaries, and executable `top-z80` controller unit (`README.md` §§2, 3, 6;
-//! `plan.md` §§2.4, 5 M2; `U-5860`).
+//! Sega `315-6146` MIE (Maple Interface Engine): the Z80 view of its memory and
+//! I/O registers, the Maple transfer engine and its 32-byte buffer, the JVS
+//! UART, GPIO (`93C46` ×8 EEPROM, `SW1` straps, Test and Service), the 7-level
+//! IM 2 interrupt controller, and the controller unit that runs a program on
+//! `top-z80` (`README.md` §§2, 3, 6; `plan.md` §§2.4, 5 M2).
 //!
 //! # Register / memory map (Z80 view)
 //!
 //! ```text
 //! Space   Range / Port   Access   Function
-//! Mem     0000..=07FF    R        2 KiB internal program ROM (read-only)
-//! Mem     7000           R/W      Maple transfer control / status
-//! Mem     7001           R/W      Staging chunk word length minus one (0..=7)
-//! Mem     7002           R        Total Maple host request words minus one
-//! Mem     7003           R        Current Maple host request chunk index
-//! Mem     7004..=7023    R/W      32-byte (8 × u32 LE) Maple staging window
-//! Mem     7800..=7FFF    R/W      2 KiB internal controller SRAM
-//! Mem     8000..=FFFF    R/W      Optional 32 KiB external RAM (open-bus 0xFF if absent)
+//! Mem     0000..=07FF    R        2 KiB internal program ROM
+//! Mem     0800..=6FFF    R        Reads FF
+//! Mem     7000..=7002    R/W      Maple control / status, one 24-bit LE word
+//! Mem     7003           R/W      Words left in the transfer, minus one
+//! Mem     7004..=7023    R/W      32-byte (8 × u32 LE) Maple buffer
+//! Mem     7024..=703F    R        Reads 00
+//! Mem     7040..=77FF    -        Images of 7000..=703F
+//! Mem     7800..=7FFF    R/W      2 KiB internal SRAM
+//! Mem     8000..=FFFF    R/W      Optional 32 KiB external RAM (FF if absent)
 //!
-//! I/O     00..=07        R/W      GPIO 0..=7 (GPIO 3 bits 4..=6 = 93C46 ×8 CS/SK/DI;
-//!                                 GPIO 5 bit 0 = SW1:1, bits 1..=3 = SW1:2..=4,
-//!                                 bit 5 = /TEST, bit 6 = /SERVICE, bit 7 = 93C46 DO)
-//! I/O     08             R/W      GPIO direction register
+//! I/O     00..=07        R/W      GPIO ports 0..=7
+//!                                 Port 3 out: bit 4 = 93C46 DI, 5 = CS, 6 = SK
+//!                                 Port 5 in:  bit 0 = SW1:1, 1..=3 = SW1:2..=4,
+//!                                             4 = /TEST, 5 = /SERVICE,
+//!                                             6 = second /SERVICE, 7 = 93C46 DO
+//! I/O     08             R/W      GPIO direction, one bit per port (1 = input)
 //! I/O     0F             R/W      ADC channel select (W) / 8-bit sample (R)
-//! I/O     10             R/W      JVS UART RX FIFO pop (R) / TX FIFO push (W)
-//! I/O     12             R/W      Serial destination / control latch
-//! I/O     13             R/W      Serial line control (bit 7 = flush FIFOs)
-//! I/O     15             R        Serial line status (bit 0 readable, 5 writable, 6 sent)
-//! I/O     30             R/W      7-bit interrupt enable mask (0x7F)
-//! I/O     50             R/W      Maple interrupt priority level (0..=6)
-//! I/O     70             R/W      Interrupt pending (R) / write-1-to-clear ack (W)
-//! I/O     90             R/W      JVS transmit control (DE / commit / FIFO clear)
-//! I/O     91             R/W      JVS sense input (2.5V / 0V / 5V open) & output bit 7
+//! I/O     10             R/W      UART receive (R) / transmit (W) data
+//! I/O     12             R/W      Serial destination latch
+//! I/O     13             R/W      UART line control (bit 7 = divisor access)
+//! I/O     15             R        UART line status (0 readable, 5 writable, 6 sent)
+//! I/O     30             R/W      Interrupt enable (bits 0..=6)
+//! I/O     50             R/W      Interrupt level of the Maple engine
+//! I/O     70             R/W      Interrupt pending
+//! I/O     90             R/W      RS-485 driver enable (bit 0)
+//! I/O     91             R        JVS cable sense (0 = no device, 1 = addressed)
+//! ```
+//!
+//! Bits of the word at `7000`:
+//!
+//! ```text
+//! 000001 TXB    start a reply            001000 RXB   receiving
+//! 000002 CTXB   continue a reply         002000 RFB   receive done
+//! 000004 ENDP   end pattern: last part   004000 TFB   transmit done
+//! 000100 EMP    transmit buffer empty    008000 HRES  reset pattern received
+//! 000200 PERR   parity error             000800 BFOV  buffer overflow
 //! ```
 //!
 //! # Behaviour and quirks
 //!
-//! 1. **7-level IM 2 priority and even vector sequence.** Interrupt enables
-//!    (`0x30`) and pending latches (`0x70`) cover seven priority levels
-//!    (`0..=6`). On Z80 `IACK`, the lowest enabled pending index `n` supplies
-//!    vector byte `0xF2 + 2 * n` (`0xF2..=0xFE`). Pending bits clear only on
-//!    explicit write-1-to-clear to port `0x70` or controller reset
-//!    (`single-source`, `[I 129-179, 264-295]`).
-//! 2. **32-byte Maple staging window continuation.** Requests or replies longer
-//!    than 8 words (`32` bytes) stream through `0x7004..=0x7023` in chunks.
-//!    Writing `XFER_CTRL_RX_NEXT` advances the host request into the staging
-//!    window; writing `XFER_CTRL_TX_START` without `XFER_CTRL_TX_FINAL` sends
-//!    a partial buffer and re-raises the Maple interrupt after the provisional
-//!    `20 µs` wire delay (`10,584,000` Arcade ticks; `U-5860`).
-//! 3. **Two serial timescales.** MIE internal RAM, GPIO, EEPROM shifters and
-//!    interrupts remain live while a JVS reply is shifting on the 115,200 bit/s
-//!    wire (`README.md` §9 quirk 6).
-//! 4. **Side-effect-free inspection.** [`MieBus::peek_mem`] and
-//!    [`MieBus::peek_io`] never pop UART FIFOs, never toggle EEPROM pins and
-//!    never clear pending latches.
+//! 1. **Interrupt acknowledge.** The lowest enabled pending level `n` supplies
+//!    the IM 2 vector byte `F2 + 2 * n`, and the acknowledge cycle clears its
+//!    pending bit. A write to `70` stores the byte: it is not a
+//!    write-1-to-clear register (`single-source`, `[I 264-295]`).
+//! 2. **Only the Maple engine requests an interrupt.** It raises the level in
+//!    `50` when a receive or a reset pattern completes. The end of a transmit
+//!    sets status bits and requests nothing. Reset leaves `FF` in `50`, which
+//!    selects no level. No reference names a source for the other levels, so
+//!    none is connected (`single-source`, `[I 129-179]`, `U-5863`).
+//! 3. **A reply longer than the buffer.** Software writes the whole length to
+//!    `7003`, fills the buffer and sets `TXB`. Each part takes at most eight
+//!    words and leaves `7003` lower by that amount. A part sent without `ENDP`
+//!    drops `CTXB` and sets `EMP`; the next rising edge of `CTXB` sends the
+//!    next one. Only a rising edge of `TXB` or `CTXB` starts a part
+//!    (`single-source`, `[I 129-179]`). Every part, receive and reset takes a
+//!    provisional `20 µs` (`10,584,000` Arcade ticks, `U-5860`).
+//! 4. **The buffer holds eight words of a request.** What the part does with a
+//!    longer one is not known. This model keeps the first eight and sets `BFOV`
+//!    (`U-5863`).
+//! 5. **The deadline belongs to the host.** The MIE has no register that reports
+//!    a Maple timeout. A new request or a reset pattern abandons the reply in
+//!    progress.
+//! 6. **Direction covers a whole GPIO port.** A port set to output shows its
+//!    latch to the Z80 and drives the pins. The latch also reaches the pins at
+//!    the moment the port changes to output. Reset makes every port an input,
+//!    and a port with nothing connected reads `FF` (`single-source`,
+//!    `[I 183-215]`).
+//! 7. **Driver enable frames the JVS packet.** The falling edge of `90` bit 0
+//!    ends the request. Line status always reports the transmitter as writable
+//!    and sent, because software waits for both before it drops the driver. The
+//!    time the request spends on the 115,200 bit/s line is charged from that
+//!    edge ([`crate::jvs`], `U-5861`). While `13` bit 7 is set, port `10` is
+//!    the divisor latch: it reads `00` and moves no JVS data (`single-source`,
+//!    `[I 332-381]`).
+//! 8. **Side-effect-free inspection.** [`MieBus::peek_mem`] and
+//!    [`MieBus::peek_io`] never pop the UART, move an EEPROM pin or acknowledge
+//!    an interrupt.
 //!
 //! # Known unknowns
 //!
-//! - `U-5860` — Exact `315-6146` Z80-equivalent clock rate (`12.76-13.50 MHz`
-//!   vs. `16 MHz` boot-compatibility comparison), instruction timings and
-//!   Maple transfer deadlines.
-//! - `U-5861` — JVS address sense propagation and serial turnaround timing.
+//! - `U-5860` — Z80-equivalent clock (`12.76-13.50 MHz` measured, `16 MHz` for
+//!   boot compatibility), instruction timings and Maple transfer delays.
+//! - `U-5861` — JVS address sense and serial turnaround timing.
+//! - `U-5863` — Requests longer than the buffer, the other interrupt levels and
+//!   what clears the reset flag.
 //!
 //! # References
 //!
 //! - `docs/research/naomi/README.md` §§2, 3, 6 (`MIE processor view`).
 //! - `docs/research/naomi/plan.md` §§2.4, 5 M2.
-//! - MAME `163c0f30944484b8689670514e2d4e06ffbf1f40`:
-//!   `src/mame/sega/mie.cpp:29-73,108-179,243-295,317-381`,
-//!   `src/mame/sega/naomi.cpp:1590-1614,3033-3054` (`single-source`).
+//! - `[I]` MAME `163c0f30944484b8689670514e2d4e06ffbf1f40`:
+//!   `src/mame/sega/mie.cpp:29-73,108-179,183-215,243-295,317-381`,
+//!   `src/mame/sega/mie.h:98-112`,
+//!   `src/mame/sega/naomi.cpp:1590-1614,3033-3054`,
+//!   `src/devices/machine/jvshost.cpp:106-114` (`single-source`). Flycast
+//!   replaces the MIE with a high-level reply builder, so it confirms none of
+//!   these registers or pins.
 
 use crate::{
     io::{
         ANALOG_CENTER, CABINET_SERVICE, CABINET_TEST, GRID_HZ, MIE_GPIO5_MONITOR_31KHZ_BIT,
-        MIE_GPIO5_SERVICE_N_BIT, MIE_GPIO5_TEST_N_BIT, NaomiEeproms, NaomiEepromsState,
+        MIE_GPIO5_SERVICE_N_BIT, MIE_GPIO5_SERVICE2_N_BIT, MIE_GPIO5_TEST_N_BIT, NaomiEeproms,
+        NaomiEepromsState,
     },
     jvs::{JVS_DEFAULT_TIMEOUT_TICKS, JvsBus, JvsBusExchange, JvsBusState, JvsSenseLevel},
     memory::SW1_VALID_MASK,
@@ -94,13 +131,16 @@ pub const MIE_ROM_BASE: u16 = 0x0000;
 pub const MIE_ROM_END: u16 = 0x07FF;
 pub const MIE_ROM_BYTES: usize = 2048;
 
-/// Maple host-buffer transfer register addresses (`0x7000..=0x7003`).
-pub const MIE_XFER_CTRL_ADDR: u16 = 0x7000;
-pub const MIE_XFER_LEN_M1_ADDR: u16 = 0x7001;
-pub const MIE_XFER_TOTAL_M1_ADDR: u16 = 0x7002;
-pub const MIE_XFER_CHUNK_IDX_ADDR: u16 = 0x7003;
+/// Maple engine block (`0x7000..=0x703F`) and its images up to `0x77FF`.
+pub const MIE_MAPLE_BASE: u16 = 0x7000;
+pub const MIE_MAPLE_END: u16 = 0x77FF;
+const MIE_MAPLE_BLOCK_MASK: u16 = 0x003F;
+/// First byte of the 24-bit little-endian control / status word.
+pub const MIE_MAPLE_CONTROL_ADDR: u16 = 0x7000;
+/// Words left in the transfer, minus one.
+pub const MIE_MAPLE_LENGTH_ADDR: u16 = 0x7003;
 
-/// 32-byte (`8 × u32` LE) Maple staging window (`0x7004..=0x7023`).
+/// 32-byte (`8 × u32` LE) Maple buffer (`0x7004..=0x7023`).
 pub const MIE_STAGING_BASE: u16 = 0x7004;
 pub const MIE_STAGING_END: u16 = 0x7023;
 pub const MIE_STAGING_BYTES: usize = 32;
@@ -124,15 +164,27 @@ pub const MIE_ERAM_MEM_ID: MemId = MemId {
     key: 2,
 };
 
-/// `0x7000` transfer control / status register bits.
-pub const XFER_CTRL_TX_START: u8 = 0x01;
-pub const XFER_CTRL_TX_FINAL: u8 = 0x02;
-pub const XFER_CTRL_RX_READY: u8 = 0x04;
-pub const XFER_CTRL_TX_BUSY: u8 = 0x08;
-pub const XFER_CTRL_RX_CONT: u8 = 0x10;
-pub const XFER_CTRL_RX_NEXT: u8 = 0x20;
-pub const XFER_CTRL_TIMEOUT: u8 = 0x40;
-pub const XFER_CTRL_RESET_ACK: u8 = 0x80;
+/// Start a reply (rising edge).
+pub const MAPLE_CTRL_TXB: u32 = 0x00_0001;
+/// Continue a reply sent in parts (rising edge).
+pub const MAPLE_CTRL_CTXB: u32 = 0x00_0002;
+/// Add the end pattern: this part is the last one.
+pub const MAPLE_CTRL_ENDP: u32 = 0x00_0004;
+/// The transmit buffer is empty.
+pub const MAPLE_CTRL_EMP: u32 = 0x00_0100;
+/// Parity error. This model has no parity error to report.
+pub const MAPLE_CTRL_PERR: u32 = 0x00_0200;
+/// The buffer overflowed.
+pub const MAPLE_CTRL_BFOV: u32 = 0x00_0800;
+/// A receive is in progress.
+pub const MAPLE_CTRL_RXB: u32 = 0x00_1000;
+/// The receive is done.
+pub const MAPLE_CTRL_RFB: u32 = 0x00_2000;
+/// The transmit is done.
+pub const MAPLE_CTRL_TFB: u32 = 0x00_4000;
+/// The host sent the reset pattern.
+pub const MAPLE_CTRL_HRES: u32 = 0x00_8000;
+const MAPLE_CTRL_WORD_MASK: u32 = 0xFF_FFFF;
 
 /// MIE Z80 I/O port addresses (`README.md` §6).
 pub const MIE_PORT_GPIO_BASE: u8 = 0x00;
@@ -148,68 +200,61 @@ pub const MIE_PORT_UART_LSR: u8 = 0x15;
 pub const MIE_PORT_IRQ_ENABLE: u8 = 0x30;
 pub const MIE_PORT_MAPLE_LEVEL: u8 = 0x50;
 pub const MIE_PORT_IRQ_PENDING: u8 = 0x70;
-pub const MIE_PORT_JVS_TX_CTRL: u8 = 0x90;
+pub const MIE_PORT_JVS_DRIVER: u8 = 0x90;
 pub const MIE_PORT_JVS_SENSE: u8 = 0x91;
 
-/// Serial line status (`0x15`) bits (`README.md` §6).
+/// UART line status (`0x15`) bits (`README.md` §6).
 pub const UART_LSR_READABLE: u8 = 1 << 0;
 pub const UART_LSR_WRITABLE: u8 = 1 << 5;
 pub const UART_LSR_SENT: u8 = 1 << 6;
-/// Serial line control (`0x13`) bit 7 flushes both UART FIFOs.
-pub const UART_LCR_FIFO_FLUSH: u8 = 1 << 7;
+/// UART line control (`0x13`) bit 7 turns the data port into the divisor latch.
+pub const UART_LCR_DIVISOR_ACCESS: u8 = 1 << 7;
 
-/// JVS transmit control (`0x90`) bits.
-pub const JVS_TX_ENABLE_BIT: u8 = 1 << 0;
-pub const JVS_TX_COMMIT_BIT: u8 = 1 << 1;
-pub const JVS_TX_FIFO_CLEAR_BIT: u8 = 1 << 2;
+/// RS-485 driver enable (`0x90` bit 0). Its falling edge ends the request.
+pub const JVS_DRIVER_ENABLE_BIT: u8 = 1 << 0;
 
-/// JVS sense register (`0x91`) bits.
-pub const JVS_SENSE_2V5_BIT: u8 = 1 << 0;
-pub const JVS_SENSE_0V_BIT: u8 = 1 << 1;
-pub const JVS_SENSE_OPEN_BIT: u8 = 1 << 2;
-pub const JVS_SENSE_OUT_BIT: u8 = 1 << 7;
+/// JVS sense register (`0x91`): no device on the cable.
+pub const JVS_SENSE_ABSENT_BIT: u8 = 1 << 0;
+/// JVS sense register (`0x91`): every device on the cable has an address.
+pub const JVS_SENSE_ADDRESSED_BIT: u8 = 1 << 1;
+/// JVS sense register (`0x91`) bits that read as one.
+pub const JVS_SENSE_FIXED_BITS: u8 = 0x8C;
 
-/// Seven interrupt priority levels (`0..=6`) with IM 2 even vectors `0xF2..=0xFE`.
+/// Seven interrupt levels (`0..=6`) with IM 2 even vectors `0xF2..=0xFE`.
 pub const MIE_IRQ_LEVELS: u8 = 7;
 pub const MIE_IRQ_MASK: u8 = 0x7F;
 pub const MIE_IRQ_VECTOR_BASE: u8 = 0xF2;
-pub const MIE_IRQ_MAPLE_DEFAULT: u8 = 0;
-pub const MIE_IRQ_UART_RX: u8 = 1;
-pub const MIE_IRQ_UART_TX: u8 = 2;
-pub const MIE_IRQ_TIMER: u8 = 3;
-pub const MIE_IRQ_JVS_SENSE: u8 = 4;
-pub const MIE_IRQ_MAPLE_RESET: u8 = 5;
-pub const MIE_IRQ_MAPLE_TIMEOUT: u8 = 6;
+/// Reset value of the Maple level register, which selects no level.
+pub const MIE_IRQ_MAPLE_NONE: u8 = 0xFF;
 
 /// Provisional `16 MHz` MIE Z80-equivalent clock rate (`README.md` §6, `U-5860`).
 pub const MIE_Z80_CLOCK_HZ: u64 = 16_000_000;
 /// Exact Arcade ticks per `16 MHz` MIE Z80 T-state (`529,200,000,000 / 16,000,000`).
 pub const MIE_Z80_TICKS_PER_T: u64 = 33_075;
-/// Provisional `20 µs` Maple transfer delay per staging chunk (`README.md` §6, `U-5860`).
+/// Provisional `20 µs` delay of each Maple receive, reset and reply part
+/// (`README.md` §6, `U-5860`).
 pub const MIE_MAPLE_XFER_TICKS: u64 = 20 * 529_200;
-/// Provisional `2 ms` Maple host reply timeout (`U-5860`).
-pub const MIE_MAPLE_DEFAULT_TIMEOUT_TICKS: u64 = 2_000 * 529_200;
 
 const _: () = {
     assert!(GRID_HZ == MIE_Z80_CLOCK_HZ * MIE_Z80_TICKS_PER_T);
 };
 
-/// UART FIFO and Maple frame buffer capacities.
+/// UART FIFO capacity.
 ///
 /// `520` bytes holds the worst-case escaped JVS wire frame (`1` sync, `2` node,
 /// `2` length, `254 × 2` escaped payload, and `2` escaped checksum = `515` B)
 /// without dropping bytes.
 pub const MIE_FIFO_CAP: usize = 520;
 const MIE_FIFO_CAP_U16: u16 = 520;
-pub const MIE_MAX_MAPLE_WORDS: usize = 64;
+/// Longest Maple frame: one header word and 255 payload words.
+pub const MIE_MAX_MAPLE_WORDS: usize = 256;
+const MIE_MAX_MAPLE_WORDS_U16: u16 = 256;
 
-/// Internal flag bits inside [`MieHardwareState::maple_flags`].
-const MAPLE_FLAG_TX_FINAL: u8 = 0x01;
-const MAPLE_FLAG_OUT_READY: u8 = 0x02;
-const MAPLE_FLAG_TIMED_OUT: u8 = 0x04;
-const MAPLE_FLAG_RESET_OBSERVED: u8 = 0x08;
-const MAPLE_FLAG_TX_SENT: u8 = 0x10;
-const MAPLE_FLAG_VALID_MASK: u8 = 0x1F;
+/// Values of [`MieHardwareState::transfer`].
+const TRANSFER_IDLE: u8 = 0;
+const TRANSFER_RECEIVE: u8 = 1;
+const TRANSFER_TRANSMIT: u8 = 2;
+const TRANSFER_RESET: u8 = 3;
 
 /// Configuration of the `315-6146` MIE hardware board wiring.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Pod)]
@@ -220,11 +265,8 @@ pub struct MieConfig {
     /// Whether external `32 KiB` RAM (`0x8000..=0xFFFF`) is populated (`README.md` §6).
     #[id(2)]
     pub external_ram: bool,
-    /// Host Maple reply timeout budget in Arcade ticks.
-    #[id(3)]
-    pub maple_timeout_ticks: u64,
     /// JVS serial node response timeout budget in Arcade ticks.
-    #[id(4)]
+    #[id(3)]
     pub jvs_timeout_ticks: u64,
 }
 
@@ -234,7 +276,6 @@ impl MieConfig {
         Self {
             sw1_bits,
             external_ram: false,
-            maple_timeout_ticks: MIE_MAPLE_DEFAULT_TIMEOUT_TICKS,
             jvs_timeout_ticks: JVS_DEFAULT_TIMEOUT_TICKS,
         }
     }
@@ -245,16 +286,13 @@ impl MieConfig {
         self
     }
 
-    /// Validate board straps and timeout bounds.
+    /// Validate board straps and the timeout bound.
     ///
     /// # Errors
     /// Returns [`StateError::InvalidScalar`] if undefined `SW1` bits are set or
-    /// either timeout budget is zero.
+    /// the timeout budget is zero.
     pub const fn validate(&self) -> Result<(), StateError> {
-        if self.sw1_bits & !SW1_VALID_MASK != 0
-            || self.maple_timeout_ticks == 0
-            || self.jvs_timeout_ticks == 0
-        {
+        if self.sw1_bits & !SW1_VALID_MASK != 0 || self.jvs_timeout_ticks == 0 {
             return Err(StateError::InvalidScalar);
         }
         Ok(())
@@ -272,14 +310,12 @@ pub enum MieError {
     InvalidMapleLength,
 }
 
-/// Host-visible status of the current Maple transaction on the MIE bridge.
+/// Status of the current Maple transaction as the host end of the wire sees it.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum MieMapleStatus {
     Idle,
     Pending,
     ReplyReady { words: usize },
-    TimedOut,
-    ResetObserved,
 }
 
 /// Fixed-capacity byte FIFO used for MIE UART RX/TX and JVS reply staging.
@@ -403,71 +439,69 @@ pub struct MieHardwareState {
     pub config: MieConfig,
     #[id(2)]
     pub now: u64,
+    /// Control / status word at `0x7000..=0x7002`.
     #[id(3)]
-    pub xfer_ctrl: u8,
+    pub control: u32,
+    /// Length register at `0x7003`.
     #[id(4)]
-    pub xfer_len_m1: u8,
+    pub length_m1: u8,
     #[id(5)]
-    pub xfer_total_m1: u8,
-    #[id(6)]
-    pub xfer_chunk_idx: u8,
-    #[id(7)]
     pub staging: [u8; MIE_STAGING_BYTES],
+    /// Operation of the Maple engine that ends at `transfer_done_at`.
+    #[id(6)]
+    pub transfer: u8,
+    #[id(7)]
+    pub transfer_done_at: Option<u64>,
+    /// Words of the reply part on the wire.
     #[id(8)]
-    pub maple_in_words: [u32; MIE_MAX_MAPLE_WORDS],
+    pub part_words: u8,
+    /// Whether that part carries the end pattern.
     #[id(9)]
-    pub maple_in_len: u8,
+    pub part_is_last: bool,
+    /// A request reached the MIE and no complete reply has left it.
     #[id(10)]
-    pub maple_in_cursor: u8,
+    pub request_open: bool,
     #[id(11)]
-    pub maple_out_words: [u32; MIE_MAX_MAPLE_WORDS],
+    pub reply_words: [u32; MIE_MAX_MAPLE_WORDS],
     #[id(12)]
-    pub maple_out_len: u8,
+    pub reply_len: u16,
     #[id(13)]
-    pub maple_flags: u8,
+    pub reply_ready: bool,
     #[id(14)]
-    pub tx_complete_at: Option<u64>,
-    #[id(15)]
-    pub maple_timeout_at: Option<u64>,
-    #[id(16)]
-    pub maple_reset_count: u32,
-    #[id(17)]
     pub gpio_out: [u8; 8],
-    #[id(18)]
+    #[id(15)]
     pub gpio_in: [u8; 8],
-    #[id(19)]
+    #[id(16)]
     pub gpio_dir: u8,
-    #[id(20)]
+    #[id(17)]
     pub adc_channel: u8,
-    #[id(21)]
+    #[id(18)]
     pub adc_values: [u16; 8],
-    #[id(22)]
+    #[id(19)]
     pub cabinet_switches: u8,
-    #[id(23)]
+    #[id(20)]
     pub uart_in: ByteFifo,
-    #[id(24)]
+    #[id(21)]
     pub uart_out: ByteFifo,
-    #[id(25)]
+    #[id(22)]
     pub uart_dest: u8,
-    #[id(26)]
+    #[id(23)]
     pub uart_lcr: u8,
-    #[id(27)]
-    pub jvs_tx_ctrl: u8,
-    #[id(28)]
-    pub jvs_sense_out: bool,
-    #[id(29)]
+    #[id(24)]
+    pub jvs_driver: u8,
+    #[id(25)]
     pub jvs_pending_reply: ByteFifo,
-    #[id(30)]
+    #[id(26)]
     pub jvs_reply_at: Option<u64>,
-    #[id(31)]
+    #[id(27)]
     pub irq_enable: u8,
-    #[id(32)]
+    #[id(28)]
     pub maple_irq_level: u8,
-    #[id(33)]
+    #[id(29)]
     pub irq_pending: u8,
-    #[id(34)]
+    #[id(30)]
     pub eeproms: NaomiEepromsState,
-    #[id(35)]
+    #[id(31)]
     pub jvs_bus: JvsBusState,
 }
 
@@ -477,23 +511,20 @@ impl MieHardwareState {
         Self {
             config,
             now: 0,
-            xfer_ctrl: 0,
-            xfer_len_m1: 0,
-            xfer_total_m1: 0,
-            xfer_chunk_idx: 0,
+            control: 0,
+            length_m1: 0,
             staging: [0; MIE_STAGING_BYTES],
-            maple_in_words: [0; MIE_MAX_MAPLE_WORDS],
-            maple_in_len: 0,
-            maple_in_cursor: 0,
-            maple_out_words: [0; MIE_MAX_MAPLE_WORDS],
-            maple_out_len: 0,
-            maple_flags: MAPLE_FLAG_TX_SENT,
-            tx_complete_at: None,
-            maple_timeout_at: None,
-            maple_reset_count: 0,
+            transfer: TRANSFER_IDLE,
+            transfer_done_at: None,
+            part_words: 0,
+            part_is_last: false,
+            request_open: false,
+            reply_words: [0; MIE_MAX_MAPLE_WORDS],
+            reply_len: 0,
+            reply_ready: false,
             gpio_out: [0; 8],
-            gpio_in: [0; 8],
-            gpio_dir: 0x70,
+            gpio_in: [0xFF; 8],
+            gpio_dir: 0xFF,
             adc_channel: 0,
             adc_values: [ANALOG_CENTER; 8],
             cabinet_switches: 0,
@@ -501,12 +532,11 @@ impl MieHardwareState {
             uart_out: ByteFifo::empty(),
             uart_dest: 0,
             uart_lcr: 0,
-            jvs_tx_ctrl: 0,
-            jvs_sense_out: false,
+            jvs_driver: 0,
             jvs_pending_reply: ByteFifo::empty(),
             jvs_reply_at: None,
             irq_enable: 0,
-            maple_irq_level: MIE_IRQ_MAPLE_DEFAULT,
+            maple_irq_level: MIE_IRQ_MAPLE_NONE,
             irq_pending: 0,
             eeproms: NaomiEepromsState::reset_state(),
             jvs_bus,
@@ -520,14 +550,13 @@ impl MieHardwareState {
     /// violates hardware bounds.
     pub fn validate(&self) -> Result<(), StateError> {
         self.config.validate()?;
-        if usize::from(self.maple_in_len) > MIE_MAX_MAPLE_WORDS
-            || self.maple_in_cursor > self.maple_in_len
-            || usize::from(self.maple_out_len) > MIE_MAX_MAPLE_WORDS
-            || self.maple_flags & !MAPLE_FLAG_VALID_MASK != 0
+        if self.control & !MAPLE_CTRL_WORD_MASK != 0
+            || self.transfer > TRANSFER_RESET
+            || (self.transfer == TRANSFER_IDLE) != self.transfer_done_at.is_none()
+            || usize::from(self.part_words) > MIE_STAGING_WORDS
+            || self.reply_len > MIE_MAX_MAPLE_WORDS_U16
+            || (self.reply_ready && self.reply_len == 0)
             || self.adc_channel >= 8
-            || self.irq_enable & !MIE_IRQ_MASK != 0
-            || self.irq_pending & !MIE_IRQ_MASK != 0
-            || self.maple_irq_level >= MIE_IRQ_LEVELS
         {
             return Err(StateError::InvalidScalar);
         }
@@ -648,12 +677,7 @@ impl MieHardware {
         self.state.jvs_reply_at
     }
 
-    #[must_use]
-    pub const fn maple_reset_count(&self) -> u32 {
-        self.state.maple_reset_count
-    }
-
-    /// Update cabinet Test/Service switch levels sampled on MIE GPIO 5 bits 5/6
+    /// Update cabinet Test/Service switch levels sampled on MIE GPIO 5 bits 4/5
     /// and optional 8-channel ADC analog inputs sampled on port `0x0F`.
     pub fn set_cabinet_signals(&mut self, cabinet_switches: u8, adc_values: [u16; 8]) {
         self.state.cabinet_switches = cabinet_switches;
@@ -681,22 +705,22 @@ impl MieHardware {
         let cfg = self.state.config;
         let switches = self.state.cabinet_switches;
         let adc = self.state.adc_values;
+        let gpio_in = self.state.gpio_in;
         self.jvs_bus.reset_all_links();
         let mut next = MieHardwareState::reset_state(cfg, self.jvs_bus.save_state());
         next.now = now;
         next.cabinet_switches = switches;
         next.adc_values = adc;
+        next.gpio_in = gpio_in;
         next.eeproms = self.eeproms.save_state();
         self.state = next;
         self.last_jvs_exchange = None;
     }
 
-    /// Host submits a Maple request frame (up to [`MIE_MAX_MAPLE_WORDS`]) at `now`.
+    /// The host puts a request frame on the Maple wire at `now`.
     ///
-    /// Loads the first `<= 8` words (`32` bytes) into the staging window
-    /// (`0x7004..=0x7023`), sets `XFER_CTRL_RX_READY` (and `XFER_CTRL_RX_CONT`
-    /// when spanning multiple 32-byte staging chunks), arms the Maple timeout
-    /// deadline and raises the configured Maple IRQ level.
+    /// The first eight words reach the buffer and the receive completes
+    /// [`MIE_MAPLE_XFER_TICKS`] later. A reply in progress is abandoned.
     ///
     /// # Errors
     /// Returns [`MieError::InvalidMapleLength`] if `words` is empty or exceeds
@@ -707,87 +731,61 @@ impl MieHardware {
         }
         self.advance(now);
 
-        let count = words.len();
-        self.state.maple_in_words[..count].copy_from_slice(words);
-        self.state.maple_in_len = u8::try_from(count).unwrap_or(0);
-        self.state.maple_in_cursor = 0;
-
-        self.state.maple_out_len = 0;
-        self.state.maple_flags &= !(MAPLE_FLAG_TX_FINAL
-            | MAPLE_FLAG_OUT_READY
-            | MAPLE_FLAG_TIMED_OUT
-            | MAPLE_FLAG_RESET_OBSERVED);
-        self.state.tx_complete_at = None;
-        self.state.xfer_total_m1 = u8::try_from(count - 1).unwrap_or(0);
-        self.state.xfer_chunk_idx = 0;
-
-        self.load_staging_rx_chunk();
-        self.state.xfer_ctrl &= !(XFER_CTRL_TX_BUSY | XFER_CTRL_TIMEOUT | XFER_CTRL_RESET_ACK);
-        self.state.maple_timeout_at = Some(
-            self.state
-                .now
-                .saturating_add(self.state.config.maple_timeout_ticks),
-        );
-        self.raise_irq(self.state.maple_irq_level);
+        for (slot, word) in self.state.staging.chunks_exact_mut(4).zip(words) {
+            slot.copy_from_slice(&word.to_le_bytes());
+        }
+        self.state.length_m1 = u8::try_from(words.len() - 1).unwrap_or(u8::MAX);
+        self.state.control &=
+            !(MAPLE_CTRL_HRES | MAPLE_CTRL_TXB | MAPLE_CTRL_TFB | MAPLE_CTRL_RFB | MAPLE_CTRL_BFOV);
+        self.state.control |= MAPLE_CTRL_RXB;
+        if words.len() > MIE_STAGING_WORDS {
+            self.state.control |= MAPLE_CTRL_BFOV;
+        }
+        self.drop_reply();
+        self.state.request_open = true;
+        self.start_transfer(TRANSFER_RECEIVE);
         Ok(())
     }
 
-    /// Host asserts the Maple line reset pattern at `now`, aborting any active
-    /// transfer and raising both `MIE_IRQ_MAPLE_RESET` and the Maple IRQ level.
+    /// The host puts the reset pattern on the Maple wire at `now`. It abandons
+    /// the transfer in progress.
     pub fn host_maple_reset(&mut self, now: u64) {
         self.advance(now);
-        self.state.maple_in_len = 0;
-        self.state.maple_in_cursor = 0;
-        self.state.maple_out_len = 0;
-        self.state.tx_complete_at = None;
-        self.state.maple_timeout_at = None;
-        self.state.xfer_ctrl &=
-            !(XFER_CTRL_RX_READY | XFER_CTRL_RX_CONT | XFER_CTRL_TX_BUSY | XFER_CTRL_TIMEOUT);
-        self.state.xfer_ctrl |= XFER_CTRL_RESET_ACK;
-        self.state.maple_flags &=
-            !(MAPLE_FLAG_TX_FINAL | MAPLE_FLAG_OUT_READY | MAPLE_FLAG_TIMED_OUT);
-        self.state.maple_flags |= MAPLE_FLAG_RESET_OBSERVED;
-        self.state.maple_reset_count = self.state.maple_reset_count.saturating_add(1);
-        self.raise_irq(MIE_IRQ_MAPLE_RESET);
-        self.raise_irq(self.state.maple_irq_level);
+        self.state.control &=
+            !(MAPLE_CTRL_RXB | MAPLE_CTRL_TXB | MAPLE_CTRL_TFB | MAPLE_CTRL_RFB | MAPLE_CTRL_BFOV);
+        self.state.control |= MAPLE_CTRL_HRES;
+        self.drop_reply();
+        self.state.request_open = false;
+        self.start_transfer(TRANSFER_RESET);
     }
 
-    /// Query host-side status of the active Maple transaction.
+    /// Status of the active Maple transaction at the host end of the wire.
     #[must_use]
     pub fn host_maple_status(&self) -> MieMapleStatus {
-        if self.state.maple_flags & MAPLE_FLAG_OUT_READY != 0 {
+        if self.state.reply_ready {
             MieMapleStatus::ReplyReady {
-                words: usize::from(self.state.maple_out_len),
+                words: usize::from(self.state.reply_len),
             }
-        } else if self.state.maple_flags & MAPLE_FLAG_TIMED_OUT != 0 {
-            MieMapleStatus::TimedOut
-        } else if self.state.maple_flags & MAPLE_FLAG_RESET_OBSERVED != 0 {
-            MieMapleStatus::ResetObserved
-        } else if self.state.maple_timeout_at.is_some()
-            || (self.state.xfer_ctrl & (XFER_CTRL_RX_READY | XFER_CTRL_TX_BUSY) != 0)
-        {
+        } else if self.state.request_open {
             MieMapleStatus::Pending
         } else {
             MieMapleStatus::Idle
         }
     }
 
-    /// Consume the completed Maple reply accumulated across one or more 32-byte
-    /// staging chunks.
+    /// Consume the complete reply, all its parts joined.
     pub fn take_host_maple_reply(&mut self) -> Option<Vec<u32>> {
-        if self.state.maple_flags & MAPLE_FLAG_OUT_READY == 0 {
+        if !self.state.reply_ready {
             return None;
         }
-        let count = usize::from(self.state.maple_out_len);
-        let reply = self.state.maple_out_words[..count].to_vec();
-        self.state.maple_out_len = 0;
-        self.state.maple_flags &= !MAPLE_FLAG_OUT_READY;
+        let count = usize::from(self.state.reply_len);
+        let reply = self.state.reply_words[..count].to_vec();
+        self.drop_reply();
         Some(reply)
     }
 
     /// Advance all deterministic hardware deadlines (93C46 programming timers,
-    /// scheduled JVS serial replies, Maple TX chunk completion and host timeout)
-    /// to `now`.
+    /// the scheduled JVS reply and the Maple transfer) to `now`.
     pub fn advance(&mut self, now: u64) {
         if now > self.state.now {
             self.state.now = now;
@@ -802,72 +800,65 @@ impl MieHardware {
             .is_some_and(|reply_at| current >= reply_at)
         {
             self.state.jvs_reply_at = None;
-            if self.pump_jvs_reply_into_uart() {
-                self.raise_irq(MIE_IRQ_UART_RX);
-            }
+            self.pump_jvs_reply_into_uart();
         }
 
-        let timeout_first = match (self.state.maple_timeout_at, self.state.tx_complete_at) {
-            (Some(deadline), Some(tx_done)) => current >= deadline && deadline < tx_done,
-            (Some(deadline), None) => current >= deadline,
-            _ => false,
-        };
-        if timeout_first {
-            self.trigger_maple_timeout();
-        } else {
-            if self
-                .state
-                .tx_complete_at
-                .is_some_and(|tx_done| current >= tx_done)
-            {
-                self.complete_maple_tx_chunk();
-            }
-            if self
-                .state
-                .maple_timeout_at
-                .is_some_and(|deadline| current >= deadline)
-                && (self.state.maple_flags & MAPLE_FLAG_OUT_READY == 0)
-            {
-                self.trigger_maple_timeout();
-            }
+        if self
+            .state
+            .transfer_done_at
+            .is_some_and(|done_at| current >= done_at)
+        {
+            self.finish_transfer();
         }
     }
 
-    fn pump_jvs_reply_into_uart(&mut self) -> bool {
-        let mut pushed_any = false;
+    fn pump_jvs_reply_into_uart(&mut self) {
         while !self.state.uart_in.is_full() {
             let Some(byte) = self.state.jvs_pending_reply.pop() else {
                 break;
             };
             let _ = self.state.uart_in.push(byte);
-            pushed_any = true;
         }
-        pushed_any
     }
 
-    fn complete_maple_tx_chunk(&mut self) {
-        self.state.tx_complete_at = None;
-        self.state.xfer_ctrl &= !XFER_CTRL_TX_BUSY;
-        if self.state.maple_flags & MAPLE_FLAG_TX_FINAL != 0 {
-            self.state.xfer_ctrl &= !(XFER_CTRL_RX_READY | XFER_CTRL_RX_CONT);
-            self.state.maple_in_len = 0;
-            self.state.maple_in_cursor = 0;
-            self.state.maple_flags &= !MAPLE_FLAG_TX_FINAL;
-            self.state.maple_flags |= MAPLE_FLAG_OUT_READY;
-            self.state.maple_timeout_at = None;
+    fn drop_reply(&mut self) {
+        self.state.reply_len = 0;
+        self.state.reply_ready = false;
+    }
+
+    fn start_transfer(&mut self, transfer: u8) {
+        self.state.transfer = transfer;
+        self.state.transfer_done_at = Some(self.state.now.saturating_add(MIE_MAPLE_XFER_TICKS));
+    }
+
+    fn finish_transfer(&mut self) {
+        self.state.transfer_done_at = None;
+        match core::mem::replace(&mut self.state.transfer, TRANSFER_IDLE) {
+            TRANSFER_RECEIVE => {
+                self.state.control &= !MAPLE_CTRL_RXB;
+                self.state.control |= MAPLE_CTRL_RFB;
+                self.raise_irq(self.state.maple_irq_level);
+            }
+            TRANSFER_TRANSMIT => self.finish_reply_part(),
+            TRANSFER_RESET => self.raise_irq(self.state.maple_irq_level),
+            _ => {}
+        }
+    }
+
+    fn finish_reply_part(&mut self) {
+        let words = self.state.part_words;
+        self.state.length_m1 = self.state.length_m1.wrapping_sub(words);
+        self.state.reply_len =
+            (self.state.reply_len + u16::from(words)).min(MIE_MAX_MAPLE_WORDS_U16);
+        self.state.control |= MAPLE_CTRL_EMP;
+        if self.state.part_is_last {
+            self.state.control &= !(MAPLE_CTRL_TXB | MAPLE_CTRL_CTXB);
+            self.state.control |= MAPLE_CTRL_TFB;
+            self.state.reply_ready = true;
+            self.state.request_open = false;
         } else {
-            self.raise_irq(self.state.maple_irq_level);
+            self.state.control &= !MAPLE_CTRL_CTXB;
         }
-    }
-
-    fn trigger_maple_timeout(&mut self) {
-        self.state.maple_timeout_at = None;
-        self.state.tx_complete_at = None;
-        self.state.xfer_ctrl &= !(XFER_CTRL_RX_READY | XFER_CTRL_RX_CONT | XFER_CTRL_TX_BUSY);
-        self.state.xfer_ctrl |= XFER_CTRL_TIMEOUT;
-        self.state.maple_flags &= !MAPLE_FLAG_TX_FINAL;
-        self.state.maple_flags |= MAPLE_FLAG_TIMED_OUT;
-        self.raise_irq(MIE_IRQ_MAPLE_TIMEOUT);
     }
 
     /// Visit all durable (EEPROM) and volatile (internal + optional external RAM)
@@ -914,78 +905,59 @@ impl MieHardware {
         Ok(())
     }
 
-    fn load_staging_rx_chunk(&mut self) {
-        let cursor = usize::from(self.state.maple_in_cursor);
-        let total = usize::from(self.state.maple_in_len);
-        let remaining = total.saturating_sub(cursor);
-        let take = remaining.min(MIE_STAGING_WORDS);
-        self.state.staging = [0; MIE_STAGING_BYTES];
-        for idx in 0..take {
-            let bytes = self.state.maple_in_words[cursor + idx].to_le_bytes();
-            let base = idx * 4;
-            self.state.staging[base..base + 4].copy_from_slice(&bytes);
-        }
-        self.state.xfer_len_m1 = u8::try_from(take.saturating_sub(1)).unwrap_or(0);
-        if take > 0 {
-            self.state.xfer_ctrl |= XFER_CTRL_RX_READY;
-        } else {
-            self.state.xfer_ctrl &= !XFER_CTRL_RX_READY;
-        }
-        if cursor + take < total {
-            self.state.xfer_ctrl |= XFER_CTRL_RX_CONT;
-        } else {
-            self.state.xfer_ctrl &= !XFER_CTRL_RX_CONT;
+    fn write_maple_block(&mut self, addr: u16, value: u8) {
+        match MIE_MAPLE_BASE | (addr & MIE_MAPLE_BLOCK_MASK) {
+            reg @ MIE_MAPLE_CONTROL_ADDR..MIE_MAPLE_LENGTH_ADDR => {
+                self.write_maple_control(reg - MIE_MAPLE_CONTROL_ADDR, value);
+            }
+            MIE_MAPLE_LENGTH_ADDR => self.state.length_m1 = value,
+            reg @ MIE_STAGING_BASE..=MIE_STAGING_END => {
+                self.state.staging[usize::from(reg - MIE_STAGING_BASE)] = value;
+            }
+            _ => {}
         }
     }
 
-    fn write_xfer_ctrl(&mut self, value: u8) {
-        if value & XFER_CTRL_RX_READY != 0 {
-            self.state.xfer_ctrl &= !XFER_CTRL_RX_READY;
-        }
-        if value & XFER_CTRL_TIMEOUT != 0 {
-            self.state.xfer_ctrl &= !XFER_CTRL_TIMEOUT;
-            self.state.maple_flags &= !MAPLE_FLAG_TIMED_OUT;
-        }
-        if value & XFER_CTRL_RESET_ACK != 0 {
-            self.state.xfer_ctrl &= !XFER_CTRL_RESET_ACK;
-            self.state.maple_flags &= !MAPLE_FLAG_RESET_OBSERVED;
-        }
-        if value & XFER_CTRL_RX_NEXT != 0 {
-            let next_cursor = usize::from(self.state.maple_in_cursor)
-                .saturating_add(MIE_STAGING_WORDS)
-                .min(usize::from(self.state.maple_in_len));
-            self.state.maple_in_cursor = u8::try_from(next_cursor).unwrap_or(0);
-            self.state.xfer_chunk_idx = self.state.xfer_chunk_idx.wrapping_add(1);
-            self.load_staging_rx_chunk();
-        }
-        if value & XFER_CTRL_TX_START != 0 {
-            self.start_maple_tx_chunk((value & XFER_CTRL_TX_FINAL) != 0);
+    fn peek_maple_block(&self, addr: u16) -> u8 {
+        match MIE_MAPLE_BASE | (addr & MIE_MAPLE_BLOCK_MASK) {
+            reg @ MIE_MAPLE_CONTROL_ADDR..MIE_MAPLE_LENGTH_ADDR => {
+                self.state.control.to_le_bytes()[usize::from(reg - MIE_MAPLE_CONTROL_ADDR)]
+            }
+            MIE_MAPLE_LENGTH_ADDR => self.state.length_m1,
+            reg @ MIE_STAGING_BASE..=MIE_STAGING_END => {
+                self.state.staging[usize::from(reg - MIE_STAGING_BASE)]
+            }
+            _ => 0x00,
         }
     }
 
-    fn start_maple_tx_chunk(&mut self, is_final: bool) {
-        let words = usize::from(self.state.xfer_len_m1 & 0x07) + 1;
-        let base_out = usize::from(self.state.maple_out_len);
-        let space = MIE_MAX_MAPLE_WORDS.saturating_sub(base_out);
-        let take = words.min(space);
-        for idx in 0..take {
-            let off = idx * 4;
-            let word = u32::from_le_bytes([
-                self.state.staging[off],
-                self.state.staging[off + 1],
-                self.state.staging[off + 2],
-                self.state.staging[off + 3],
-            ]);
-            self.state.maple_out_words[base_out + idx] = word;
+    fn write_maple_control(&mut self, byte: u16, value: u8) {
+        let shift = u32::from(byte) * 8;
+        let before = self.state.control;
+        let after = (before & !(0xFF << shift)) | (u32::from(value) << shift);
+        self.state.control = after;
+        if after & !before & (MAPLE_CTRL_TXB | MAPLE_CTRL_CTXB) != 0 {
+            self.start_reply_part();
         }
-        self.state.maple_out_len = u8::try_from(base_out + take).unwrap_or(0);
-        if is_final {
-            self.state.maple_flags |= MAPLE_FLAG_TX_FINAL;
-        } else {
-            self.state.maple_flags &= !MAPLE_FLAG_TX_FINAL;
+    }
+
+    fn start_reply_part(&mut self) {
+        if self.state.reply_ready {
+            self.drop_reply();
         }
-        self.state.xfer_ctrl |= XFER_CTRL_TX_BUSY;
-        self.state.tx_complete_at = Some(self.state.now.saturating_add(MIE_MAPLE_XFER_TICKS));
+        let words = (usize::from(self.state.length_m1) + 1).min(MIE_STAGING_WORDS);
+        let base = usize::from(self.state.reply_len);
+        for (slot, bytes) in self.state.reply_words[base..]
+            .iter_mut()
+            .zip(self.state.staging.chunks_exact(4).take(words))
+        {
+            *slot = u32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]);
+        }
+        self.state.part_words = u8::try_from(words).unwrap_or(0);
+        self.state.part_is_last = self.state.control & MAPLE_CTRL_ENDP != 0;
+        self.state.control &=
+            !(MAPLE_CTRL_TFB | MAPLE_CTRL_RXB | MAPLE_CTRL_RFB | MAPLE_CTRL_BFOV | MAPLE_CTRL_EMP);
+        self.start_transfer(TRANSFER_TRANSMIT);
     }
 
     fn dispatch_uart_jvs_tx(&mut self) {
@@ -996,8 +968,9 @@ impl MieHardware {
         let exchange =
             self.jvs_bus
                 .transact_timed(self.state.now, &wire, self.state.config.jvs_timeout_ticks);
-        self.state.maple_flags |= MAPLE_FLAG_TX_SENT;
-        self.raise_irq(MIE_IRQ_UART_TX);
+        self.state.uart_in.clear();
+        self.state.jvs_pending_reply.clear();
+        self.state.jvs_reply_at = None;
 
         if let JvsBusExchange::Reply {
             ref reply_wire,
@@ -1005,15 +978,11 @@ impl MieHardware {
             ..
         } = exchange
         {
-            self.state.jvs_pending_reply.clear();
             for &byte in reply_wire {
                 let _ = self.state.jvs_pending_reply.push(byte);
             }
             if complete_at <= self.state.now {
-                self.state.jvs_reply_at = None;
-                if self.pump_jvs_reply_into_uart() {
-                    self.raise_irq(MIE_IRQ_UART_RX);
-                }
+                self.pump_jvs_reply_into_uart();
             } else {
                 self.state.jvs_reply_at = Some(complete_at);
             }
@@ -1039,34 +1008,47 @@ impl MieHardware {
         } else {
             0
         };
-        (monitor_and_sw1 & 0x0E) | sw1_monitor | test_inactive | service_inactive | eeprom_do
+        (monitor_and_sw1 & 0x0E)
+            | sw1_monitor
+            | test_inactive
+            | service_inactive
+            | MIE_GPIO5_SERVICE2_N_BIT
+            | eeprom_do
+    }
+
+    const fn gpio_is_input(&self, port: u8) -> bool {
+        self.state.gpio_dir & (1u8 << port) != 0
+    }
+
+    /// Put the port 3 latch on the EEPROM pins while the port is an output.
+    /// As an input it drives nothing and the pins keep their level.
+    fn drive_eeprom_pins(&mut self) {
+        if !self.gpio_is_input(MIE_PORT_GPIO_EEPROM) {
+            let latch = self.state.gpio_out[usize::from(MIE_PORT_GPIO_EEPROM)];
+            self.eeproms.write_mie_gpio3(self.state.now, latch);
+        }
     }
 
     fn compose_uart_lsr(&self) -> u8 {
-        let mut lsr = 0u8;
-        if !self.state.uart_in.is_empty() {
-            lsr |= UART_LSR_READABLE;
-        }
-        if !self.state.uart_out.is_full() {
-            lsr |= UART_LSR_WRITABLE;
-        }
-        if self.state.uart_out.is_empty() && (self.state.maple_flags & MAPLE_FLAG_TX_SENT != 0) {
-            lsr |= UART_LSR_SENT;
-        }
-        lsr
+        let readable = if self.state.uart_in.is_empty() {
+            0
+        } else {
+            UART_LSR_READABLE
+        };
+        UART_LSR_WRITABLE | UART_LSR_SENT | readable
+    }
+
+    const fn uart_divisor_access(&self) -> bool {
+        self.state.uart_lcr & UART_LCR_DIVISOR_ACCESS != 0
     }
 
     fn compose_jvs_sense(&self) -> u8 {
-        let sense_bits = match self.jvs_bus.sense_level() {
-            JvsSenseLevel::Open5V => JVS_SENSE_OPEN_BIT,
-            JvsSenseLevel::Unaddressed2V5 => JVS_SENSE_2V5_BIT,
-            JvsSenseLevel::Addressed0V => JVS_SENSE_0V_BIT,
-        };
-        if self.state.jvs_sense_out {
-            sense_bits | JVS_SENSE_OUT_BIT
-        } else {
-            sense_bits
-        }
+        JVS_SENSE_FIXED_BITS
+            | match self.jvs_bus.sense_level() {
+                JvsSenseLevel::Open5V => JVS_SENSE_ABSENT_BIT,
+                JvsSenseLevel::Unaddressed2V5 => 0,
+                JvsSenseLevel::Addressed0V => JVS_SENSE_ADDRESSED_BIT,
+            }
     }
 
     fn highest_enabled_irq(&self) -> Option<u8> {
@@ -1087,11 +1069,7 @@ impl MieBus for MieHardware {
     fn write_mem(&mut self, addr: u16, value: u8) {
         match addr {
             MIE_ROM_BASE..=MIE_ROM_END => {}
-            MIE_XFER_CTRL_ADDR => self.write_xfer_ctrl(value),
-            MIE_XFER_LEN_M1_ADDR => self.state.xfer_len_m1 = value & 0x07,
-            MIE_STAGING_BASE..=MIE_STAGING_END => {
-                self.state.staging[usize::from(addr - MIE_STAGING_BASE)] = value;
-            }
+            MIE_MAPLE_BASE..=MIE_MAPLE_END => self.write_maple_block(addr, value),
             MIE_IRAM_BASE..=MIE_IRAM_END => {
                 let written = self
                     .internal_ram
@@ -1110,10 +1088,10 @@ impl MieBus for MieHardware {
 
     fn read_io(&mut self, port: u8) -> u8 {
         match port {
-            MIE_PORT_UART_DATA => {
+            MIE_PORT_UART_DATA if !self.uart_divisor_access() => {
                 let byte = self.state.uart_in.pop().unwrap_or(0x00);
                 if self.state.jvs_reply_at.is_none() && !self.state.jvs_pending_reply.is_empty() {
-                    let _ = self.pump_jvs_reply_into_uart();
+                    self.pump_jvs_reply_into_uart();
                 }
                 byte
             }
@@ -1124,57 +1102,35 @@ impl MieBus for MieHardware {
     fn write_io(&mut self, port: u8, value: u8) {
         match port {
             MIE_PORT_GPIO_BASE..=MIE_PORT_GPIO_END => {
-                let idx = usize::from(port);
-                self.state.gpio_out[idx] = value;
+                self.state.gpio_out[usize::from(port)] = value;
                 if port == MIE_PORT_GPIO_EEPROM {
-                    self.eeproms.write_mie_gpio3(self.state.now, value);
+                    self.drive_eeprom_pins();
                 }
             }
-            MIE_PORT_GPIO_DIR => self.state.gpio_dir = value,
+            MIE_PORT_GPIO_DIR => {
+                let was_input = self.gpio_is_input(MIE_PORT_GPIO_EEPROM);
+                self.state.gpio_dir = value;
+                if was_input {
+                    self.drive_eeprom_pins();
+                }
+            }
             MIE_PORT_ADC => self.state.adc_channel = value & 0x07,
             MIE_PORT_UART_DATA => {
-                let _ = self.state.uart_out.push(value);
-                self.state.maple_flags &= !MAPLE_FLAG_TX_SENT;
+                if !self.uart_divisor_access() {
+                    let _ = self.state.uart_out.push(value);
+                }
             }
             MIE_PORT_UART_DEST => self.state.uart_dest = value,
-            MIE_PORT_UART_LCR => {
-                self.state.uart_lcr = value & !UART_LCR_FIFO_FLUSH;
-                if value & UART_LCR_FIFO_FLUSH != 0 {
-                    self.state.uart_in.clear();
-                    self.state.uart_out.clear();
-                    self.state.jvs_pending_reply.clear();
-                    self.state.jvs_reply_at = None;
-                    self.state.maple_flags |= MAPLE_FLAG_TX_SENT;
-                }
-            }
-            MIE_PORT_IRQ_ENABLE => self.state.irq_enable = value & MIE_IRQ_MASK,
-            MIE_PORT_MAPLE_LEVEL => {
-                let level = value & 0x07;
-                if level < MIE_IRQ_LEVELS {
-                    self.state.maple_irq_level = level;
-                }
-            }
-            MIE_PORT_IRQ_PENDING => {
-                // Write-1-to-clear interrupt acknowledgement latch.
-                self.state.irq_pending &= !(value & MIE_IRQ_MASK);
-            }
-            MIE_PORT_JVS_TX_CTRL => {
-                let prev_enable = self.state.jvs_tx_ctrl & JVS_TX_ENABLE_BIT != 0;
-                self.state.jvs_tx_ctrl = value & JVS_TX_ENABLE_BIT;
-                if value & JVS_TX_FIFO_CLEAR_BIT != 0 {
-                    self.state.uart_in.clear();
-                    self.state.uart_out.clear();
-                    self.state.jvs_pending_reply.clear();
-                    self.state.jvs_reply_at = None;
-                    self.state.maple_flags |= MAPLE_FLAG_TX_SENT;
-                } else if (value & JVS_TX_COMMIT_BIT != 0)
-                    || (prev_enable && (value & JVS_TX_ENABLE_BIT == 0))
-                {
+            MIE_PORT_UART_LCR => self.state.uart_lcr = value,
+            MIE_PORT_IRQ_ENABLE => self.state.irq_enable = value,
+            MIE_PORT_MAPLE_LEVEL => self.state.maple_irq_level = value,
+            MIE_PORT_IRQ_PENDING => self.state.irq_pending = value,
+            MIE_PORT_JVS_DRIVER => {
+                let falling = self.state.jvs_driver & !value & JVS_DRIVER_ENABLE_BIT != 0;
+                self.state.jvs_driver = value;
+                if falling {
                     self.dispatch_uart_jvs_tx();
                 }
-            }
-            MIE_PORT_JVS_SENSE => {
-                self.state.jvs_sense_out = (value & JVS_SENSE_OUT_BIT) != 0;
             }
             _ => {}
         }
@@ -1186,6 +1142,7 @@ impl MieBus for MieHardware {
 
     fn ack_irq_vector(&mut self) -> u8 {
         if let Some(level) = self.highest_enabled_irq() {
+            self.state.irq_pending &= !(1u8 << level);
             MIE_IRQ_VECTOR_BASE.wrapping_add(level.wrapping_mul(2))
         } else {
             0xFF
@@ -1195,13 +1152,7 @@ impl MieBus for MieHardware {
     fn peek_mem(&self, addr: u16) -> u8 {
         match addr {
             MIE_ROM_BASE..=MIE_ROM_END => self.rom[usize::from(addr)],
-            MIE_XFER_CTRL_ADDR => self.state.xfer_ctrl,
-            MIE_XFER_LEN_M1_ADDR => self.state.xfer_len_m1,
-            MIE_XFER_TOTAL_M1_ADDR => self.state.xfer_total_m1,
-            MIE_XFER_CHUNK_IDX_ADDR => self.state.xfer_chunk_idx,
-            MIE_STAGING_BASE..=MIE_STAGING_END => {
-                self.state.staging[usize::from(addr - MIE_STAGING_BASE)]
-            }
+            MIE_MAPLE_BASE..=MIE_MAPLE_END => self.peek_maple_block(addr),
             MIE_IRAM_BASE..=MIE_IRAM_END => {
                 self.internal_ram.bytes()[usize::from(addr - MIE_IRAM_BASE)]
             }
@@ -1215,17 +1166,22 @@ impl MieBus for MieHardware {
 
     fn peek_io(&self, port: u8) -> u8 {
         match port {
-            MIE_PORT_GPIO_STATUS => self.compose_gpio5(),
             MIE_PORT_GPIO_BASE..=MIE_PORT_GPIO_END => {
                 let idx = usize::from(port);
-                (self.state.gpio_out[idx] & self.state.gpio_dir)
-                    | (self.state.gpio_in[idx] & !self.state.gpio_dir)
+                if !self.gpio_is_input(port) {
+                    self.state.gpio_out[idx]
+                } else if port == MIE_PORT_GPIO_STATUS {
+                    self.compose_gpio5()
+                } else {
+                    self.state.gpio_in[idx]
+                }
             }
             MIE_PORT_GPIO_DIR => self.state.gpio_dir,
             MIE_PORT_ADC => {
                 let sample = self.state.adc_values[usize::from(self.state.adc_channel & 0x07)];
                 sample.to_be_bytes()[0]
             }
+            MIE_PORT_UART_DATA if self.uart_divisor_access() => 0x00,
             MIE_PORT_UART_DATA => self.state.uart_in.peek().unwrap_or(0x00),
             MIE_PORT_UART_DEST => self.state.uart_dest,
             MIE_PORT_UART_LCR => self.state.uart_lcr,
@@ -1233,7 +1189,7 @@ impl MieBus for MieHardware {
             MIE_PORT_IRQ_ENABLE => self.state.irq_enable,
             MIE_PORT_MAPLE_LEVEL => self.state.maple_irq_level,
             MIE_PORT_IRQ_PENDING => self.state.irq_pending,
-            MIE_PORT_JVS_TX_CTRL => self.state.jvs_tx_ctrl,
+            MIE_PORT_JVS_DRIVER => self.state.jvs_driver,
             MIE_PORT_JVS_SENSE => self.compose_jvs_sense(),
             _ => 0xFF,
         }

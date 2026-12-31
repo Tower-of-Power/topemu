@@ -72,7 +72,7 @@
 //!
 //! Serial EEPROMs (93C46):
 //!   Mainboard SH-4 port (×16):   bit 2 = SK, bit 3 = DI, bit 4 = DO (R), bit 5 = CS
-//!   MIE GPIO 3/5 (×8):           GPIO 3 bits 4..6 = CS/SK/DI, GPIO 5 bit 7 = DO (R)
+//!   MIE GPIO 3/5 (×8):           GPIO 3 bit 4 = DI, 5 = CS, 6 = SK; GPIO 5 bit 7 = DO
 //!   Monitor strap SW1:1:         MIE GPIO 5 bit 0 (1 = 31 kHz VGA, 0 = 15 kHz RGB)
 //! ```
 //!
@@ -123,13 +123,14 @@
 //! 7. **`315-6146` MIE hardware execution model (`mie.rs`).** Models the Z80
 //!    internal 2 KiB ROM (`0x0000..=0x07FF`), 2 KiB internal RAM
 //!    (`0x7800..=0x7FFF`), optional 32 KiB external RAM (`0x8000..=0xFFFF`),
-//!    32-byte Maple staging window (`0x7004..=0x7023`) with multi-chunk RX/TX
-//!    continuation, `20 µs` provisional transfer timing, Maple reset/timeout
-//!    latches, UART/JVS FIFOs (`0x10..=0x15`, `0x90..=0x91`), GPIO/ADC
+//!    the Maple engine (`0x7000..=0x7023`: control word, length and 32-byte
+//!    buffer) with replies sent in parts of eight words and `20 µs`
+//!    provisional transfer timing, the UART (`0x10..=0x15`) framed by the
+//!    RS-485 driver enable (`0x90`), the cable sense (`0x91`), GPIO/ADC
 //!    (`0x00..=0x0F`, including `93C46` ×8 pins and `SW1`/Test/Service on
 //!    GPIO 5), 7-level IM 2 interrupt priority (`0xF2..=0xFE`), and an
-//!    executable `top-z80` [`mie::MieController`] (`single-source` \[1]\[3],
-//!    `U-5860`).
+//!    executable `top-z80` [`mie::MieController`] (`single-source` \[1],
+//!    `U-5860`, `U-5863`).
 //!
 //! 8. **Populated media and specialised cabinets.** [`cart::population::Board`]
 //!    keeps socket wiring independent of the archive parent. [`protection::PopulatedCart`]
@@ -147,10 +148,12 @@
 //! - `U-5860` — MIE Z80 instruction timing and Maple reply deadlines.
 //! - `U-5861` — JVS address sense timing, turnaround and recovery.
 //! - `U-5862` — Pointer and optical sampling latency.
+//! - `U-5863` — MIE requests longer than the buffer, other interrupt levels and
+//!   the end of the reset flag.
 //!
 //! # References
 //!
-//! - \[1] `docs/research/naomi/README.md:1–748`, hardware survey and evidence
+//! - \[1] `docs/research/naomi/README.md:1–777`, hardware survey and evidence
 //!   index (MAME `163c0f30944484b8689670514e2d4e06ffbf1f40`, Flycast
 //!   `fca27f0acddac84e997ecf4bfb2e6e12a8df8ecc`).
 //! - \[2] `docs/research/naomi/plan.md:1–532`, dependency graph, clock grid,
@@ -159,7 +162,7 @@
 //!   `src/mame/sega/naomi.cpp:32–183,1291–1420,1519–1614,2975–3114`,
 //!   `src/mame/sega/naomibd.cpp:7–75,95–205`,
 //!   `src/mame/sega/naomig1.cpp:7–27,48–64,117–166`,
-//!   `src/mame/sega/mie.cpp:29–73,108–179`,
+//!   `src/mame/sega/mie.cpp:29–73,108–381`,
 //!   `src/mame/sega/jvs13551.cpp:27–53,105–195`,
 //!   `src/devices/bus/jvs/jvs.cpp:181–205`,
 //!   `src/devices/machine/jvsdev.cpp:40–190` (`single-source`).

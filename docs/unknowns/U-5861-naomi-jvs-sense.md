@@ -25,7 +25,11 @@ Each source is `single-source`. Letters and line numbers refer to the
 [pinned references](../research/naomi/README.md#references).
 
 [JD 40–105] models logical assignment. [JH 43–72,117–158] handles framing and
-[I 332–373] exposes status without measuring line turnaround.
+[I 332–373] exposes status without measuring line turnaround. The sense port
+of the MIE is `single-source` too: [I 370–373] reads `8D` with no device, `8C`
+while a device has no address and `8E` when all have one. Flycast has no such
+port. It reports the chain in a status byte of its high-level reply, which
+cannot confirm these values.
 
 ## How it could be settled
 
@@ -35,5 +39,7 @@ and retry at increasing gaps. Include disconnect between polls.
 
 ## Current implementation choice
 
-No NAOMI driver exists at filing. Keep a per-node parser, sense state and
-serial phase. Use the documented comparison order for valid frames.
+Each node has its own parser, address and sense state. The MIE model reads the
+three sense values above at port `91`. Its serial status always reports the
+transmitter as sent, and the time of the request on the line is charged from
+the edge that turns the driver off. Turnaround and timeout are fixed inputs.

@@ -1071,8 +1071,8 @@ fn naomi_m1_mie_jvs_inputs_coins_and_dips() {
     let dip_word = read_u32(addrs.dip + 4).to_le_bytes();
     assert_eq!(dip_word[0], 0x09);
     assert_eq!(dip_word[1] & 0x01, 0x01);
+    assert_eq!(dip_word[1] & (1 << 4), 0);
     assert_eq!(dip_word[1] & (1 << 5), 0);
-    assert_eq!(dip_word[1] & (1 << 6), 0);
 
     let ident_pkt = read_jvs_reply(addrs.ident);
     assert_eq!(ident_pkt.payload[0], JVS_STATUS_OK);

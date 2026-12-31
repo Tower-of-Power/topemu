@@ -221,8 +221,9 @@ access to the same upper-memory sample. See U-5250, U-5253 and U-5259.
 [N 1221–1239,1590–1614,3033–3054], [B 187–205], [DC 174–185].
 The main SH-4 port model drives EEPROM clock, input and select with
 bits 2, 3 and 5, reads data at bit 4 and configures a ×16 93C46.
-MIE has its own ×8 device, driven by GPIO 3 bits 4–6 with return at
-GPIO 5 bit 7. Cartridge identity uses another interface (§4). Keep
+MIE has its own ×8 device. GPIO 3 bit 4 drives its data input, bit 5 its
+select and bit 6 its clock, and the data returns at GPIO 5 bit 7
+(`single-source` [N 1590–1614]). Cartridge identity uses another interface (§4). Keep
 these distinct even when two images have the same size. RTC writes
 use enable, low then high, with the low write restarting the fractional
 counter. Let reset tests distinguish retention from factory defaults.
@@ -415,19 +416,46 @@ remain live while a JVS reply is pending.
 | Space | Range | First comparison |
 |---|---|---|
 | Memory | `0000–07FF` | 2 KiB internal program |
-| Memory | `7000–7003` | Transfer control and length minus one in words |
-| Memory | `7004–7023` | 32-byte staging window. Test continuation before accepting a longer reply. |
+| Memory | `0800–6FFF` | Reads `FF` |
+| Memory | `7000–7002` | Maple control and status, one 24-bit little-endian word (next table) |
+| Memory | `7003` | Words left in the transfer, minus one |
+| Memory | `7004–7023` | 32-byte buffer. `7024–703F` reads `00`. |
+| Memory | `7040–77FF` | Images of `7000–703F` |
 | Memory | `7800–7FFF / 8000–FFFF` | RAM ranges in the model. Check external population per board. |
-| I/O | `00–07,08,0F` | GPIO, direction, ADC. GPIO 5 also reports active-low test and service. |
-| I/O | `10,12,13,15` | Serial data, destination, line control and status. Status bits 0, 5 and 6 indicate readable, writable and sent. |
-| I/O | `30,50,70` | Interrupt enables, Maple level and pending requests |
-| I/O | `90,91` | Transmit control and cable/address sense |
+| I/O | `00–07` | GPIO. Port 3 drives the ×8 93C46: bit 4 data, 5 select, 6 clock. Port 5 reads `SW1:1–4` at bits 0–3, active-low test at 4, active-low service at 5, a second active-low service at 6 and the 93C46 output at 7. |
+| I/O | `08` | Direction, one bit per port. One makes the port an input, which is also the reset state. |
+| I/O | `0F` | ADC channel on write, sample on read |
+| I/O | `10,12,13,15` | Serial data, destination, line control and status. Status bits 0, 5 and 6 indicate readable, writable and sent. Line control bit 7 turns `10` into the divisor latch. |
+| I/O | `30,50,70` | Interrupt enables, Maple level (`FF` after reset: none) and pending requests. A write to `70` stores the byte. |
+| I/O | `90` | Bit 0 enables the RS-485 driver. Its falling edge ends the request. |
+| I/O | `91` | Sense: `8D` with no device, `8C` with one that has no address, `8E` with all addressed |
+
+| Control bit | Name | Meaning |
+|---|---|---|
+| `000001` | TXB | Start a reply, on a rising edge |
+| `000002` | CTXB | Continue a reply, on a rising edge |
+| `000004` | ENDP | Add the end pattern. This part is the last. |
+| `000100` | EMP | Transmit buffer empty |
+| `000200` | PERR | Parity error |
+| `000800` | BFOV | Buffer overflow |
+| `001000` | RXB | Receiving |
+| `002000` | RFB | Receive done |
+| `004000` | TFB | Transmit done |
+| `008000` | HRES | Reset pattern received |
+
+The pins, registers and bits of both tables are `single-source`: only MAME
+runs the MIE program. Flycast answers command `86` at a high level [FJ],
+so it cannot confirm them.
 
 [I 129–179,264–295,332–381]. On receive, latch data and length, then
-signal completion and request the selected interrupt. Transmit supports
-partial and final buffers. The comparison uses a fixed 20 µs delay
-and seven priority levels, with the lowest enabled pending index
-acknowledged first. Its even vector sequence starts at `F2`.
+set RFB and request the interrupt level in `50`. A reset pattern requests
+the same level. The end of a transmit sets status bits and requests nothing.
+A reply longer than eight words is sent in parts. `7003` starts with the
+whole length and each part lowers it by the words it sent. The comparison
+uses a fixed 20 µs delay and seven priority levels, with the lowest enabled
+pending index acknowledged first. The acknowledge cycle clears the pending
+bit. Its even vector sequence starts at `F2`. U-5863 covers a request longer
+than the buffer, the other levels and the end of HRES.
 [N 3035–3045] reports differing Z80-equivalent rates near 12.76–13.50
 MHz and uses 16 MHz for boot compatibility. Neither constant settles
 the real transfer deadline or instruction timings (U-5860).
@@ -680,6 +708,7 @@ in §7 works **inside** one of those views.
 | [U-5860](../../unknowns/U-5860-naomi-mie-timing.md) | Which instruction timings, buffer transitions and reset acknowledgement determine the Maple reply deadline? | high |
 | [U-5861](../../unknowns/U-5861-naomi-jvs-sense.md) | How long do address sense, bus turnaround and recovery take after reset or a truncated frame? | medium |
 | [U-5862](../../unknowns/U-5862-naomi-pointer-sampling.md) | When are position and validity latched relative to the beam, poll and serial reply on each sensor path? | medium |
+| [U-5863](../../unknowns/U-5863-naomi-mie-bridge.md) | What does the MIE do with a request longer than its buffer, what raises its other interrupt levels, and what clears its reset flag? | medium |
 | [U-5870](../../unknowns/U-5870-naomi-clx-grant.md) | How are channel 2, ELAN and host broadcasts ordered when only one CLX2 can accept a transfer? | high |
 | [U-5871](../../unknowns/U-5871-naomi-elan-queue.md) | How deep is the queue and which events release waits, complete commands and signal texture DMA? | high |
 | [U-5872](../../unknowns/U-5872-naomi-elan-config.md) | Which reset values and writable fields appear at ELAN offsets 14 and 1C across revisions? | low |
