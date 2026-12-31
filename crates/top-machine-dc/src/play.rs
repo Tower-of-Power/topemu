@@ -87,7 +87,7 @@ use top_sh7750::play::{
     FastRegionKind, Sh4PlayConfig, Sh4PlayEngine, Sh4PlayStats,
 };
 use top_state::{HashCache, Scratch, StateError, StateHash, Synced, hash};
-use top_time::{DcTimebase, Time};
+use top_time::Time;
 
 use crate::console::Console;
 use crate::machine::{Caller, Halt, Machine, VmuError, VmuMount};

@@ -20,6 +20,7 @@ const FIVE: u16 = 0xE205; // mov #5, r2
 /// memory. After [`TURNS`] turns it rewrites the instruction with the constant.
 /// A stale block adds the wrong constant, which every later state shows.
 fn counting() -> Box<[u8]> {
+    const POOL: usize = 0x500;
     let mut stores: Vec<_> = OFFSETS
         .map(|offset| REGS + offset)
         .into_iter()
@@ -42,7 +43,6 @@ fn counting() -> Box<[u8]> {
         .chunks_exact(2)
         .position(|word| word == 0x001B_u16.to_le_bytes())
         .unwrap();
-    const POOL: usize = 0x500;
     let registers = [
         (3, 0),
         (4, 0xA500_0000),
@@ -226,14 +226,16 @@ fn watching_uses_the_reference_loop() {
     };
     let stops = [&mut exact, &mut play].map(|session| {
         let id = session.set_rule(rule.clone()).unwrap();
-        let mut out = FrameOutputs {
-            video: VideoOut::None,
-            audio: &mut Heard(0, 0),
-            effects: &mut NoEffects,
-        };
-        let cut = (0..60).find_map(|_| match session.run_frame(RETAIN, &mut out) {
-            RunOutcome::Stopped(reason) => Some(reason.cut),
-            _ => None,
+        let cut = (0..60).find_map(|_| {
+            let mut out = FrameOutputs {
+                video: VideoOut::None,
+                audio: &mut Heard(0, 0),
+                effects: &mut NoEffects,
+            };
+            match session.run_frame(RETAIN, &mut out) {
+                RunOutcome::Stopped(reason) => Some(reason.cut),
+                RunOutcome::FrameDone => None,
+            }
         });
         session.clear_rule(id).unwrap();
         (cut.expect("a stop"), session.state_hash().unwrap())
