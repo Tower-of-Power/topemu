@@ -772,7 +772,7 @@ fn translate(
 
 #[cfg(test)]
 mod tests {
-    use top_gfx::{LIGHT_SURFACE, Rect, gun_aim};
+    use top_gfx::{LIGHT_SURFACE, Rect, Rotation, gun_aim};
     use top_host_api::{
         ControlError, DeviceInput, DevicePath, HostEventKind, PortDevice, PortSet, RumbleMotor,
         controls::{Axis, ControlKind, ControlSpec, DeviceControls, Hint, Rest, Side},
@@ -1070,7 +1070,7 @@ mod tests {
                 width: 80,
                 height: 80,
             };
-            Some(gun_aim([40.5, 40.5], window, LIGHT_SURFACE))
+            Some(gun_aim([40.5, 40.5], window, Rotation::R0, LIGHT_SURFACE))
         }
     }
 

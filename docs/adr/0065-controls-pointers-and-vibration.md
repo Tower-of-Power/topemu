@@ -307,6 +307,10 @@ Note of 2026-12-24, from step 6:
   older callers, and a movie gets the same record from either event.
 - The families that do not declare their guns keep the older path and its device
   names in `gun.rs`. Each moves when it declares its devices.
+- A rotated picture is mapped since 2026-12-31 (P1). `gun_aim`,
+  `picture_pixel` and `picture_fraction` take the `Rotation` the picture is
+  drawn with and share one function. The result is in the units of the picture
+  before the turn.
 - Not here yet: the player's own choice of port, a second pointer moved by a
   stick, and a row for the pointer on the Controls page. No declared device has
   a use for them now.

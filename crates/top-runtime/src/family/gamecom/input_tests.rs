@@ -112,7 +112,7 @@ fn touch(console: &Console, image: Rect, point: [f64; 2]) -> PointerInput {
     let geometry = console.software_gun_geometry().unwrap();
     PointerInput {
         buttons: STYLUS_DOWN,
-        ..gun_aim(point, image, geometry)
+        ..gun_aim(point, image, Rotation::R0, geometry)
     }
 }
 

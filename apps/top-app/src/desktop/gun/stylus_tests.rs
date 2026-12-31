@@ -4,7 +4,7 @@
 use std::{num::NonZeroU64, sync::Arc};
 
 use top_core::gamecom::{Media, Model};
-use top_gfx::Rect;
+use top_gfx::{Rect, Rotation};
 use top_host_api::{
     AudioSink, CoreSession, Effect, EffectSink, EventError, ExecutionPhase, FrameOutputs,
     GunGeometry, GunInput, HostEvent, HostEventKind, PcmBatch, RunControl, RunOutcome, VideoOut,
@@ -85,7 +85,7 @@ impl Window {
                 let (contact, position) = sample(
                     ui,
                     Some(self.device),
-                    Some((image, self.geometry)),
+                    Some((image, Rotation::R0, self.geometry)),
                     Some(area),
                     true,
                     &mut self.pointer,
