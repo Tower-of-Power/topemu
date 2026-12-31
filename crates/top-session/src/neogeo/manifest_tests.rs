@@ -334,8 +334,8 @@ fn an_event_that_does_not_fit_in_the_queue_leaves_nothing_behind() {
 
 #[test]
 fn only_the_movie_reaches_a_machine_under_verify() {
+    // Each of these may come twice in a row. A press may not and has its own test.
     for input in [
-        HostEventKind::NeoGeoCabinet(CabinetAct::Press(CabinetSwitch::Coin1)),
         HostEventKind::NeoGeoCabinet(CabinetAct::CardOut),
         HostEventKind::Option {
             key: NEOGEO_DIP_FREEZE_KEY.into(),
@@ -361,6 +361,33 @@ fn only_the_movie_reaches_a_machine_under_verify() {
         only_the_movie_reaches(&mut session, hold, &input, false);
         assert!(!session.holds_verify());
     }
+}
+
+#[test]
+fn only_the_movie_presses_a_switch_under_verify() {
+    let press = |switch| act(CabinetAct::Press(switch));
+    let coin = || press(CabinetSwitch::Coin1);
+    let mut session = boot_mvs_with_saves(ClockChoice::Fixed(BASE_CAL));
+    let hold = session.enter_verify().unwrap();
+    let before = session.state_hash();
+    assert_eq!(session.push_event(coin()), Err(EventError::Refused));
+    assert_eq!(session.state_hash(), before);
+
+    session.feed_verified(&hold, coin()).unwrap();
+    assert_eq!(switches(&session), 1);
+    // The rule for a switch that is closed holds for the movie too.
+    let pressed = session.state_hash();
+    assert_eq!(
+        session.feed_verified(&hold, coin()),
+        Err(EventError::Refused)
+    );
+    assert_eq!(session.state_hash(), pressed);
+
+    // Then the player has the switches again. The first one is still closed.
+    session.leave_verify(hold);
+    assert_eq!(session.push_event(coin()), Err(EventError::Refused));
+    session.push_event(press(CabinetSwitch::Coin2)).unwrap();
+    assert_eq!(switches(&session), 3);
 }
 
 #[test]
