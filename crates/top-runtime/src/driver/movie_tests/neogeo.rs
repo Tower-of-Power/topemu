@@ -195,7 +195,7 @@ fn prepared_file(cartridge: &Cartridge) -> Vec<u8> {
 
 /// An AES, an MVS and a cabinet of two slots, each with the files of its
 /// cartridges from slot 1 on.
-pub(super) fn machines_with_files() -> [(NeoGeoDesktop, Vec<Vec<u8>>); 3] {
+pub(super) fn machines_with_files() -> Vec<(NeoGeoDesktop, Vec<Vec<u8>>)> {
     let [reader, second] = [reader_game(), game_with_ram()].map(complete);
     let two = NeoGeoMedia {
         firmware: firmware(),
@@ -205,7 +205,7 @@ pub(super) fn machines_with_files() -> [(NeoGeoDesktop, Vec<Vec<u8>>); 3] {
     let one = mvs(NeoGeoBoardVariant::Mv1);
     let one = boot(one, media(reader.clone()), &start, Some(seed));
     let files = vec![neo_file(&reader), prepared_file(&second)];
-    [
+    vec![
         (home(home_media(reader.clone())), vec![neo_file(&reader)]),
         (one, vec![prepared_file(&reader)]),
         (two_slots(two), files),
