@@ -543,3 +543,43 @@ fn a_launch_names_what_is_not_the_movies() {
     let other_date = changed("neogeo.rtc", Some(chip.into()));
     assert_eq!(seat_identity(&other_date), seat_identity(row));
 }
+
+#[test]
+fn an_empty_vb_is_not_an_absent_one() {
+    // Without a `vb`, the ADPCM-B bus reads `va`. With an empty one it reads 0.
+    let absent = media(reader_game());
+    let empty = media(Cartridge {
+        vb: Some(Box::default()),
+        ..reader_game()
+    });
+    let recorded = |media: &NeoGeoMedia| {
+        let (start, seed) = start(DATE);
+        let wiring = mvs(NeoGeoBoardVariant::Mv1);
+        let clock = VirtualClock::default();
+        let machine = boot(wiring, media.clone(), &start, Some(seed));
+        let mut rig = rig(&clock, machine, None);
+        rig.record();
+        rig.run(2);
+        stored(&mut rig)
+    };
+    let (without, without_end) = recorded(&absent);
+    let (with, with_end) = recorded(&empty);
+    let roles = |movie: &BenchMovie| -> Vec<_> {
+        let media = &seat(movie).consoles[0].media;
+        media.iter().map(|medium| medium.role.clone()).collect()
+    };
+    let expected = ["p", "s", "m1", "va", "c"].map(|region| format!("slot1.{region}"));
+    assert_eq!(roles(&without), expected);
+    let expected = ["p", "s", "m1", "va", "vb", "c"].map(|region| format!("slot1.{region}"));
+    assert_eq!(roles(&with), expected);
+
+    // The refusal names the first region of the movie that is not in its place.
+    for (movie, other, region) in [(&without, &empty, "slot1.c"), (&with, &absent, "slot1.vb")] {
+        assert_eq!(
+            launch_mismatch(seat(movie), other.clone()),
+            Mismatch::Medium(region.into())
+        );
+    }
+    assert_eq!(replay(&without, absent), (REPRODUCED, without_end));
+    assert_eq!(replay(&with, empty), (REPRODUCED, with_end));
+}

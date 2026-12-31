@@ -6,7 +6,7 @@
 //!
 //! | Part | Content |
 //! | --- | --- |
-//! | `media` `slot<n>.p`, `.s`, `.m1`, `.va`, `.vb`, `.c` | the regions of the cartridge as the board maps them (SHA-256); one that the cartridge does not have is left out |
+//! | `media` `slot<n>.p`, `.s`, `.m1`, `.va`, `.vb`, `.c` | the regions of the cartridge as the board maps them (SHA-256); a `vb` that the cartridge does not have is left out, an empty one is not |
 //! | `firmware` `bios`, `sm1`, `sfix`, `l0` | the images of the board (SHA-256); an AES has no `sm1` and no `sfix` |
 //! | `durable` `backup` | the backup RAM of the cabinet at the start |
 //! | `durable` `card` | the memory card at the start |
@@ -168,7 +168,9 @@ pub(crate) fn console(data: &NeoGeoManifestData<'_>) -> Row {
         ];
         let slot = slot_name(row.slot.into());
         for ((name, image), digest) in REGIONS.iter().zip(images).zip(row.digests) {
-            if let Some(bytes) = image.filter(|bytes| !bytes.is_empty()) {
+            // An empty `vb` is not an absent one: only the absent one gives the
+            // ADPCM-B bus the bytes of `va`.
+            if let Some(bytes) = image {
                 media.push(medium(format!("{slot}.{name}"), digest, bytes));
             }
         }
