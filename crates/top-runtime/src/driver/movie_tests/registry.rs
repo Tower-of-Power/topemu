@@ -259,6 +259,26 @@ fn firmware_is_found_by_its_digest_and_named_when_it_is_missing() {
 }
 
 #[test]
+fn a_32x_takes_its_three_boot_roms_from_the_folder() {
+    let shelf = Shelf::new();
+    let movie = record(x32::console::<true>(&[]));
+    let media = [shelf.file("game.32x", &x32::cartridge())];
+    let boot = crate::tests::mars::firmware();
+    let images = [&boot.overlay[..], &boot.master[..], &boot.slave[..]];
+
+    let text = shelf.refusal(&movie, &media);
+    for image in images {
+        assert!(text.contains(&sha256(image)), "{text}");
+    }
+
+    for (number, image) in images.into_iter().enumerate() {
+        shelf.file(&format!("bios/{number}.bin"), image);
+    }
+    let machine = shelf.open(&movie, &media).unwrap();
+    assert_eq!(play(machine, &movie), REPRODUCED);
+}
+
+#[test]
 fn a_movie_that_no_family_here_opens_says_why() {
     let shelf = Shelf::new();
     let rom = md_compositions::md_rom(0x1000, None);

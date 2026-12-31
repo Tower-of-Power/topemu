@@ -230,8 +230,10 @@ UNSAFE_ALLOWLIST = {
     "top-runtime",
     # Host-only x86-64 and ARM64 W^X executable memory and block-entry trampoline (ADR-0095 §5).
     "top-jit",
+    # macOS-only Metal calls, all in device.rs (ADR-0096 §2.1).
+    "top-gfx-metal",
 }
-DEVICE_CRATES = {"top-gfx-sdl", "top-gfx-gl", "top-shader", "top-platform-sdl", "top-app", "top-rcheevos", "top-achievements"}
+DEVICE_CRATES = {"top-gfx-sdl", "top-gfx-gl", "top-gfx-metal", "top-shader", "top-platform-sdl", "top-app", "top-rcheevos", "top-achievements"}
 SDL_PACKAGES = {"sdl3", "sdl3-sys"}
 # These declare package.links so that the graph has one version of them. They
 # link no native library.

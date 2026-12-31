@@ -46,7 +46,7 @@ use top_workbench::{Console, DigestScheme, Manifest, Medium, MovieStart, SeatMan
 
 pub use report::{Report, inspect};
 
-use super::{a2600, a5200, a7800, channelf, gb, lynx, md, odyssey, pce, sms};
+use super::{a2600, a5200, a7800, channelf, gb, lynx, md, odyssey, pce, sms, x32};
 use crate::{
     FrameReceiver, MonotonicClock, Runtime, RuntimeOptions, RuntimeSession,
     movie::{self, BenchMovie, MovieRefusal},
@@ -68,6 +68,7 @@ const FAMILIES: &[Family] = &[
     Family::new("pce", pce).in_one_file(pce::LD_SIDE),
     Family::new("pippin", pippin),
     Family::new("sms", sms),
+    Family::new("32x", x32),
 ];
 
 fn md(files: &Files<'_>) -> Opened {
@@ -289,6 +290,35 @@ fn sms(files: &Files<'_>) -> Opened {
     // The movie names the board. Only the picture settings come from here.
     let user = SmsSettings::new(SmsBoard::Sms2ExportNtsc);
     files.machine(sms::from_movie(files.movie, media, &user)?)
+}
+
+/// A 32X with a cartridge.
+fn x32(files: &Files<'_>) -> Opened {
+    fn sized<const N: usize>(
+        (role, image): (&'static str, Vec<u8>),
+    ) -> Result<Box<[u8; N]>, x32::ReplayLaunchError> {
+        image
+            .try_into()
+            .map_err(|_| x32::ReplayLaunchError::MissingMedia(role))
+    }
+
+    let cartridge = files.image(0, x32::CARTRIDGE)?;
+    let tmss = files.firmware(0, x32::TMSS);
+    // All three are looked up first, so that a refusal names each missing one.
+    let [vectors, master, slave] =
+        [x32::VECTORS, x32::MASTER, x32::SLAVE].map(|role| (role, files.firmware(0, role)));
+    let firmware = top_session::S32xFirmware {
+        overlay: sized(vectors)?,
+        master: sized(master)?,
+        slave: sized(slave)?,
+    };
+    let media = x32::X32Media {
+        cartridge: &cartridge,
+        tmss: &tmss,
+        firmware: &firmware,
+    };
+    let user = top_session::MdSettings::default();
+    files.machine(x32::from_movie(files.movie, media, &user)?)
 }
 
 /// What the user supplies to open a movie.

@@ -700,7 +700,7 @@ class FrontendRulesTests(FixtureCase):
         write(self.root, "wrapper/Cargo.toml",
               manifest("wrapper", '[dependencies]\nnative = { path = "../external" }'))
         write(self.root, "wrapper/src/lib.rs", CORE_LIB)
-        for package in ("top-runtime", "top-gfx-gl"):
+        for package in ("top-runtime", "top-gfx-gl", "top-gfx-metal"):
             with self.subTest(package=package):
                 self.workspace([f"crates/{package}"], ["external", "wrapper"])
                 self.add_crate(package, '[dependencies]\nwrapper = { path = "../../wrapper" }')
