@@ -1004,6 +1004,16 @@ pub(crate) mod tests {
         assert_eq!(limited.fallback, Some(RenderFallback::GpuScaleLimited));
     }
 
+    /// What draws in a new session, which says it once. A session is large, so
+    /// each has a call of its own on the small stack of a test.
+    fn renderer_of(start: &DcStart) -> Option<top_session::dc::DrawnBy> {
+        let mut session = start.open().unwrap();
+        let drawn_by = session.renderer();
+        assert_eq!(session.take_renderer_news(), drawn_by);
+        assert_eq!(session.take_renderer_news(), None);
+        drawn_by
+    }
+
     #[test]
     fn only_balanced_with_the_gpu_choice_opens_the_renderer_of_the_host() {
         use top_gfx::draw3d::{MetalDeviceCapabilities, StaticMetalProbe};
@@ -1020,24 +1030,18 @@ pub(crate) mod tests {
         let mut start = start();
         start.renderer = Some(|| Err("no device".into()));
         start.execution = ExecutionProfile::Play;
-        assert_eq!(start.open().unwrap().renderer(), None, "software choice");
+        assert_eq!(renderer_of(&start), None, "software choice");
 
         start.render = gpu(ExecutionProfile::Play);
-        let mut session = start.open().unwrap();
         let refused = DrawnBy::Software("no device".into());
-        assert_eq!(session.renderer(), Some(refused.clone()));
-        assert_eq!(session.take_renderer_news(), Some(refused));
-        assert_eq!(session.take_renderer_news(), None);
+        assert_eq!(renderer_of(&start), Some(refused));
 
         start.renderer = None;
-        assert!(matches!(
-            start.open().unwrap().renderer(),
-            Some(DrawnBy::Software(_))
-        ));
+        assert!(matches!(renderer_of(&start), Some(DrawnBy::Software(_))));
 
         start.renderer = Some(|| panic!("Accurate does not open a renderer"));
         start.execution = ExecutionProfile::Exact;
         start.render = gpu(ExecutionProfile::Exact);
-        assert_eq!(start.open().unwrap().renderer(), None);
+        assert_eq!(renderer_of(&start), None);
     }
 }

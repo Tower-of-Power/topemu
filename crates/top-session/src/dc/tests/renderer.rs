@@ -211,7 +211,7 @@ fn the_software_draws_a_declined_frame_and_the_next_one_is_offered_again() {
 fn a_lost_renderer_is_not_asked_again_and_says_so_once() {
     let (mut exact, mut play, _) = both();
     let asked = lend(&mut play, |frame| {
-        if frame == 5 {
+        if frame == 2 {
             Err(Declined::Lost("unplugged".into()))
         } else {
             Ok(())
@@ -220,14 +220,14 @@ fn a_lost_renderer_is_not_asked_again_and_says_so_once() {
     let device = DrawnBy::Device("fake".into());
     assert_eq!(play.take_renderer_news(), Some(device));
     assert_eq!(play.take_renderer_news(), None);
-    same(&mut exact, &mut play, 10);
-    assert_eq!(asked.get(), 6);
+    same(&mut exact, &mut play, 5);
+    assert_eq!(asked.get(), 3);
     let software = DrawnBy::Software("unplugged".into());
     assert_eq!(play.renderer(), Some(software.clone()));
     assert_eq!(play.take_renderer_news(), Some(software));
     same(&mut exact, &mut play, 1);
     assert_eq!(play.take_renderer_news(), None);
-    assert_eq!(play.renderer_counts().unwrap().frames, 5);
+    assert_eq!(play.renderer_counts().unwrap().frames, 2);
 }
 
 #[test]
