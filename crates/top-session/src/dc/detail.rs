@@ -85,7 +85,7 @@ impl Line<'_> {
         // The parts of a line that is shown twice cover both raster lines.
         let first = self.shown.turn as usize * self.scale;
         let repeat = self.shown.repeat.max(1) as usize;
-        known.then_some(move |row, column| {
+        known.then_some(move |row: usize, column: usize| {
             let part = (first + row) / repeat * self.scale + column;
             self.colours[(1 + part) * pixels + dot].colour
         })
