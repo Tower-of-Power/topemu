@@ -2,8 +2,6 @@
 
 use alloc::vec::Vec;
 
-use top_state::{Pod, Put};
-
 use super::{
     CRYSTAL_HZ, Civil, CivilTime, ClockAct, MiscScalars, Rtc4513, RtcBattery, RtcBootPolicy,
     RtcChipKind, RtcPersistRecord, SharpRtc, clock_ratio,
@@ -457,7 +455,7 @@ fn only_date_writes_count_and_only_settings_change_the_settings() {
 
 struct Bytes(Vec<u8>);
 
-impl Put for Bytes {
+impl top_state::Put for Bytes {
     fn put(&mut self, bytes: &[u8]) {
         self.0.extend_from_slice(bytes);
     }
@@ -471,7 +469,7 @@ fn an_older_state_with_an_unwritten_clock_loads_as_the_same_clock() {
     sharp_write(&mut sharp, [0, 3, 5, 4, 3, 2, 1, 3, 12, 4, 2, 10]);
     let wire = |battery: &RtcBattery| {
         let mut bytes = Bytes(Vec::new());
-        Pod::put(battery, &mut bytes);
+        top_state::Pod::put(battery, &mut bytes);
         bytes.0
     };
     let new = wire(&sharp.battery);
@@ -481,11 +479,11 @@ fn an_older_state_with_an_unwritten_clock_loads_as_the_same_clock() {
     let mut old = new.clone();
     old[flag] = 1;
     let mut loaded = SharpRtc::default().battery;
-    Pod::get(&mut loaded, &mut &old[..]).unwrap();
+    top_state::Pod::get(&mut loaded, &mut &old[..]).unwrap();
     assert_eq!(loaded, sharp.battery);
     assert_eq!(wire(&loaded), new);
     old[flag] = 2;
-    assert!(Pod::get(&mut loaded, &mut &old[..]).is_err());
+    assert!(top_state::Pod::get(&mut loaded, &mut &old[..]).is_err());
 }
 
 #[test]

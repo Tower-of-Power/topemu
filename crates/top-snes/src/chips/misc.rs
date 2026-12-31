@@ -1153,7 +1153,7 @@ use super::super::{
     cart::{Cartridge, Mapper, Select, mirror},
     decode::system_bank,
 };
-use top_state::{Get, MemBlock, Pod, Put, StateError, pod_struct};
+use top_state::{MemBlock, pod_struct};
 use top_time::civil::{Civil, CivilTime, ClockAct};
 
 const MIB: usize = 0x10_0000;
@@ -2200,20 +2200,21 @@ pod_struct!(RtcBattery {
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 struct RetiredFlag;
 
-impl Pod for RetiredFlag {
-    const WIRE: u8 = <bool as Pod>::WIRE;
-    const WIRE_LEN: usize = <bool as Pod>::WIRE_LEN;
+// `Pod` is not imported: its `get` would hide the one of the register arrays.
+impl top_state::Pod for RetiredFlag {
+    const WIRE: u8 = <bool as top_state::Pod>::WIRE;
+    const WIRE_LEN: usize = <bool as top_state::Pod>::WIRE_LEN;
 
-    fn put<W: Put>(&self, w: &mut W) {
-        false.put(w);
+    fn put<W: top_state::Put>(&self, w: &mut W) {
+        top_state::Pod::put(&false, w);
     }
 
-    fn get<R: Get>(&mut self, r: &mut R) -> Result<(), StateError> {
-        false.get(r)
+    fn get<R: top_state::Get>(&mut self, r: &mut R) -> Result<(), top_state::StateError> {
+        top_state::Pod::get(&mut false, r)
     }
 
-    fn describe<W: Put>(w: &mut W) {
-        <bool as Pod>::describe(w);
+    fn describe<W: top_state::Put>(w: &mut W) {
+        <bool as top_state::Pod>::describe(w);
     }
 }
 
