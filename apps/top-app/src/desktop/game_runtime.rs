@@ -789,6 +789,14 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                             t!("jaguar-state-invalid", slot = slot.get())
                         });
                     }
+                    (
+                        Some(Pending::Load(slot)),
+                        Err(CommandError::Load(top_session::GuardError::Load(
+                            top_host_api::StateError::Incompatible,
+                        ))),
+                    ) if game.family == top_content::Family::Arcade && game.hosted.is_none() => {
+                        self.report(t!("arcade-state-machine-mismatch", slot = slot.get()));
+                    }
                     // A cartridge can start on another console than the one
                     // that saved the slot, such as after a Region change.
                     (
