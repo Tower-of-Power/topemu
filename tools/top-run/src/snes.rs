@@ -95,7 +95,7 @@ mod tests {
     }
 
     #[test]
-    fn a_super_fx_cartridge_runs_and_a_cx4_asks_for_its_file() {
+    fn a_super_fx_cartridge_runs_and_the_other_chips_ask_for_their_files() {
         let folder = tempfile::tempdir().unwrap();
         let path = folder.path().join("game.sfc");
         std::fs::write(&path, cartridge(0x10_0000, 0x15, 0)).unwrap();
@@ -103,10 +103,16 @@ mod tests {
         let frame = tool::run_frame(&mut session, &Frame::default()).unwrap();
         assert!(frame.picture.is_some());
 
-        std::fs::write(&path, cartridge(0x20_0000, 0xf3, 0x10)).unwrap();
-        for bios in [None, Some(folder.path())] {
-            let error = start(&path, bios).err().unwrap();
-            assert!(error.contains("cx4.data.rom"), "{error}");
+        for (len, kind, subtype, file) in [
+            (0x20_0000, 0xf3, 0x10, "cx4.data.rom"),
+            (0x08_0000, 0x03, 0, "dsp1b.program.rom"),
+            (0x10_0000, 0xf6, 0x01, "st010.program.rom"),
+        ] {
+            std::fs::write(&path, cartridge(len, kind, subtype)).unwrap();
+            for bios in [None, Some(folder.path())] {
+                let error = start(&path, bios).err().unwrap();
+                assert!(error.contains(file), "{error}");
+            }
         }
     }
 }

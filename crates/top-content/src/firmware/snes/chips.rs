@@ -5,22 +5,31 @@
 //! # Contract
 //!
 //! 1. A chip runs its own program or tables. There is no replacement for a
-//!    missing image, so a game with such a chip does not start without it.
+//!    missing image, so a game with such a chip does not start without it, and
+//!    the image of another revision is not used in its place.
 //! 2. Size, SHA-1 and SHA-256 identify an image; its name does not. An image
 //!    is found under any name, loose or in a ZIP archive.
 //! 3. A name is used for one thing: a file that has the expected name and is
 //!    not the image is reported by that name, so that a bad dump is not
 //!    reported as a missing one.
-//! 4. Only names, sizes and digests live here.
+//! 4. A NEC DSP has a program and a data ROM. They are read from one file, the
+//!    program first, or from two. The words of either may be in the other byte
+//!    order, and those of the program padded to four bytes (`nec_dsp.rs`
+//!    note 10). The digests are those of the packed little-endian words.
+//! 5. Only names, sizes and digests live here.
 
 use std::{
+    ffi::OsStr,
     fmt, fs, io,
     path::{Path, PathBuf},
 };
 
 use sha1::{Digest, Sha1};
 use sha2::Sha256;
-use top_cart::snes::{BoardProfile, CANONICAL_CX4_DATA, Cx4FirmwareSpec, Mapper};
+use top_cart::snes::{
+    BoardProfile, CANONICAL_CX4_DATA, Cx4FirmwareSpec, Mapper, NecChip, NecDataEncoding,
+    NecFirmwarePair, NecProgramEncoding, normalize_data, normalize_program,
+};
 
 use crate::firmware::images;
 
@@ -29,51 +38,32 @@ use crate::firmware::images;
 pub enum ChipRom {
     /// Capcom Cx4: 1024 table words of 24 bits.
     Cx4,
-}
-
-/// One image of a chip.
-struct Part {
-    /// The name that the refusals ask for.
-    name: &'static str,
-    bytes: usize,
-    sha1: [u8; 20],
-    sha256: [u8; 32],
-}
-
-const CX4_DATA: Part = Part {
-    name: "cx4.data.rom",
-    bytes: CANONICAL_CX4_DATA.bytes,
-    sha1: CANONICAL_CX4_DATA.sha1,
-    sha256: CANONICAL_CX4_DATA.sha256,
-};
-
-impl Part {
-    fn is(&self, bytes: &[u8]) -> bool {
-        bytes.len() == self.bytes
-            && Sha1::digest(bytes)[..] == self.sha1
-            && Sha256::digest(bytes)[..] == self.sha256
-    }
-
-    fn check(&self, file: &Path, bytes: &[u8]) -> Result<(), ChipFirmwareError> {
-        if self.is(bytes) {
-            Ok(())
-        } else {
-            Err(ChipFirmwareError::Unverified {
-                file: images::label(file),
-                sha1: format!("{:x}", Sha1::digest(bytes)),
-            })
-        }
-    }
+    /// NEC DSP: a program ROM and a data ROM. The DSP-1A has the images of the
+    /// DSP-1, and is that chip here.
+    Nec(NecChip),
 }
 
 impl ChipRom {
-    pub const ALL: [Self; 1] = [Self::Cx4];
+    pub const ALL: [Self; 8] = [
+        Self::Cx4,
+        Self::Nec(NecChip::Dsp1),
+        Self::Nec(NecChip::Dsp1b),
+        Self::Nec(NecChip::Dsp2),
+        Self::Nec(NecChip::Dsp3),
+        Self::Nec(NecChip::Dsp4),
+        Self::Nec(NecChip::St010),
+        Self::Nec(NecChip::St011),
+    ];
 
     /// The chip of `board` that needs an image, if it has one.
     #[must_use]
     pub const fn of(board: &BoardProfile) -> Option<Self> {
-        match board.mapper {
-            Mapper::Cx4 { .. } => Some(Self::Cx4),
+        match (board.mapper, board.nec) {
+            (Mapper::Cx4 { .. }, _) => Some(Self::Cx4),
+            (_, Some(part)) => Some(Self::Nec(match part.chip {
+                NecChip::Dsp1a => NecChip::Dsp1,
+                chip => chip,
+            })),
             _ => None,
         }
     }
@@ -83,6 +73,7 @@ impl ChipRom {
     pub const fn key(self) -> &'static str {
         match self {
             Self::Cx4 => "snes-cx4",
+            Self::Nec(chip) => chip.canonical_pair().stem,
         }
     }
 
@@ -96,6 +87,7 @@ impl ChipRom {
     pub const fn name(self) -> &'static str {
         match self {
             Self::Cx4 => "Capcom Cx4",
+            Self::Nec(chip) => chip.name(),
         }
     }
 
@@ -104,15 +96,224 @@ impl ChipRom {
     pub const fn label(self) -> &'static str {
         match self {
             Self::Cx4 => "Capcom Cx4 data ROM (SNES)",
+            Self::Nec(NecChip::Dsp1 | NecChip::Dsp1a) => "DSP-1 firmware (SNES)",
+            Self::Nec(NecChip::Dsp1b) => "DSP-1B firmware (SNES)",
+            Self::Nec(NecChip::Dsp2) => "DSP-2 firmware (SNES)",
+            Self::Nec(NecChip::Dsp3) => "DSP-3 firmware (SNES)",
+            Self::Nec(NecChip::Dsp4) => "DSP-4 firmware (SNES)",
+            Self::Nec(NecChip::St010) => "SETA ST010 firmware (SNES)",
+            Self::Nec(NecChip::St011) => "SETA ST011 firmware (SNES)",
         }
     }
 
     /// The files that a refusal asks for.
     #[must_use]
-    pub const fn files(self) -> &'static str {
-        match self {
-            Self::Cx4 => "cx4.data.rom (3,072 bytes)",
+    pub fn files(self) -> String {
+        Recipe::of(self).files()
+    }
+}
+
+/// What one file holds.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum Slot {
+    /// Every image of the chip.
+    Whole,
+    Program,
+    Data,
+}
+
+/// The digests of the images of a chip.
+#[derive(Clone, Copy, Debug)]
+enum Images {
+    Cx4(Cx4FirmwareSpec),
+    Nec(NecFirmwarePair),
+}
+
+/// How the images of a chip are named, sized and checked.
+#[derive(Clone, Copy, Debug)]
+struct Recipe {
+    chip: ChipRom,
+    images: Images,
+}
+
+fn is(bytes: &[u8], sha1: &[u8; 20], sha256: &[u8; 32]) -> bool {
+    Sha1::digest(bytes)[..] == *sha1 && Sha256::digest(bytes)[..] == *sha256
+}
+
+/// The packed little-endian program words of `raw`, in any order it may have.
+fn program(pair: &NecFirmwarePair, raw: &[u8]) -> Option<Vec<u8>> {
+    [
+        NecProgramEncoding::PackedLe,
+        NecProgramEncoding::PackedBe,
+        NecProgramEncoding::PaddedBe,
+    ]
+    .into_iter()
+    .filter_map(|encoding| normalize_program(raw, encoding, pair).ok())
+    .find(|words| is(words, &pair.program_sha1, &pair.program_sha256))
+}
+
+/// The packed little-endian data words of `raw`, in either order.
+fn data(pair: &NecFirmwarePair, raw: &[u8]) -> Option<Vec<u8>> {
+    [NecDataEncoding::PackedLe, NecDataEncoding::PackedBe]
+        .into_iter()
+        .filter_map(|encoding| normalize_data(raw, encoding, pair).ok())
+        .find(|words| is(words, &pair.data_sha1, &pair.data_sha256))
+}
+
+/// `8192` as `8,192`.
+fn grouped(bytes: usize) -> String {
+    if bytes < 1000 {
+        bytes.to_string()
+    } else {
+        format!("{},{:03}", bytes / 1000, bytes % 1000)
+    }
+}
+
+impl Recipe {
+    const fn of(chip: ChipRom) -> Self {
+        Self {
+            chip,
+            images: match chip {
+                ChipRom::Cx4 => Images::Cx4(CANONICAL_CX4_DATA),
+                ChipRom::Nec(nec) => Images::Nec(*nec.canonical_pair()),
+            },
         }
+    }
+
+    const fn slots(&self) -> &'static [Slot] {
+        match self.images {
+            Images::Cx4(_) => &[Slot::Whole],
+            Images::Nec(_) => &[Slot::Whole, Slot::Program, Slot::Data],
+        }
+    }
+
+    /// The name that the refusals ask for.
+    fn name(&self, slot: Slot) -> String {
+        let key = self.chip.key();
+        let base = key.strip_prefix("snes-").unwrap_or(key);
+        match (self.images, slot) {
+            (Images::Cx4(_), _) | (_, Slot::Data) => format!("{base}.data.rom"),
+            (_, Slot::Program) => format!("{base}.program.rom"),
+            (_, Slot::Whole) => format!("{base}.rom"),
+        }
+    }
+
+    /// The size of a file with packed words, and of one with padded words.
+    const fn sizes(&self, slot: Slot) -> [usize; 2] {
+        match (&self.images, slot) {
+            (Images::Cx4(spec), _) => [spec.bytes; 2],
+            (Images::Nec(pair), Slot::Data) => [pair.data_bytes; 2],
+            (Images::Nec(pair), Slot::Program) => [pair.program_bytes, pair.padded_program_bytes()],
+            (Images::Nec(pair), Slot::Whole) => [
+                pair.program_bytes + pair.data_bytes,
+                pair.padded_program_bytes() + pair.data_bytes,
+            ],
+        }
+    }
+
+    fn fits(&self, slot: Slot, size: u64) -> bool {
+        self.sizes(slot).iter().any(|&bytes| bytes as u64 == size)
+    }
+
+    fn file(&self, slot: Slot) -> String {
+        let [bytes, _] = self.sizes(slot);
+        format!("{} ({} bytes)", self.name(slot), grouped(bytes))
+    }
+
+    fn files(&self) -> String {
+        match self.images {
+            Images::Cx4(_) => self.file(Slot::Whole),
+            Images::Nec(_) => format!(
+                "{}, or {} and {}",
+                self.file(Slot::Whole),
+                self.file(Slot::Program),
+                self.file(Slot::Data)
+            ),
+        }
+    }
+
+    /// The verified images of `slot` in `raw`, in canonical word order. Those
+    /// of [`Slot::Whole`] follow one another, the program first.
+    fn read(&self, slot: Slot, raw: &[u8]) -> Option<Vec<u8>> {
+        match (&self.images, slot) {
+            (Images::Cx4(spec), _) => is(raw, &spec.sha1, &spec.sha256).then(|| raw.to_vec()),
+            (Images::Nec(pair), Slot::Program) => program(pair, raw),
+            (Images::Nec(pair), Slot::Data) => data(pair, raw),
+            (Images::Nec(pair), Slot::Whole) => {
+                let split = raw.len().checked_sub(pair.data_bytes)?;
+                let (program_raw, data_raw) = raw.split_at(split);
+                let mut whole = program(pair, program_raw)?;
+                whole.extend(data(pair, data_raw)?);
+                Some(whole)
+            }
+        }
+    }
+
+    /// The firmware that the verified bytes of [`Slot::Whole`] make.
+    fn found(&self, mut whole: Vec<u8>, files: Vec<PathBuf>) -> FoundChip {
+        let firmware = match (self.images, self.chip) {
+            (Images::Nec(expected), ChipRom::Nec(chip)) => {
+                let data = whole.split_off(expected.program_bytes);
+                ChipFirmware::Nec {
+                    chip,
+                    expected,
+                    program: whole,
+                    data,
+                }
+            }
+            (Images::Cx4(expected), _) => ChipFirmware::Cx4 {
+                expected,
+                data: whole,
+            },
+            (Images::Nec(_), ChipRom::Cx4) => unreachable!("a recipe has the images of its chip"),
+        };
+        FoundChip { firmware, files }
+    }
+
+    fn missing(&self, files: String) -> ChipFirmwareError {
+        ChipFirmwareError::Missing {
+            chip: self.chip,
+            files,
+        }
+    }
+
+    /// Read the file that the player chose. The other half of a NEC DSP comes
+    /// from the folder of that file.
+    fn read_file(&self, path: &Path) -> Result<FoundChip, ChipFirmwareError> {
+        let sizes = self.slots().iter().flat_map(|&slot| self.sizes(slot));
+        let limit = sizes.max().unwrap_or_default() as u64;
+        let (raw, size) = images::read(path, limit).map_err(|error| unreadable(path, &error))?;
+        let fits = |slot: &Slot| self.fits(*slot, size);
+        if !self.slots().iter().any(fits) {
+            return Err(ChipFirmwareError::WrongSize {
+                file: images::label(path),
+                expected: self.sizes(Slot::Whole)[0],
+                actual: size,
+            });
+        }
+        let Some((slot, bytes)) = self
+            .slots()
+            .iter()
+            .filter(|slot| fits(slot))
+            .find_map(|&slot| Some((slot, self.read(slot, &raw)?)))
+        else {
+            return Err(unverified(path, &raw));
+        };
+        if slot == Slot::Whole {
+            return Ok(self.found(bytes, vec![path.to_owned()]));
+        }
+        let folder = path.ancestors().skip(1).find(|folder| folder.is_dir());
+        let mut scan = folder.map_or_else(ChipFolder::default, |folder| {
+            ChipFolder::scan_recipes(folder, &[*self])
+        });
+        let chosen = Found {
+            key: self.chip.key(),
+            slot,
+            path: path.to_owned(),
+            bytes,
+        };
+        scan.found.insert(0, chosen);
+        scan.assemble(self)
     }
 }
 
@@ -126,14 +327,28 @@ pub enum ChipFirmware {
         expected: Cx4FirmwareSpec,
         data: Vec<u8>,
     },
+    /// Both images in packed little-endian words.
+    Nec {
+        chip: NecChip,
+        expected: NecFirmwarePair,
+        program: Vec<u8>,
+        data: Vec<u8>,
+    },
 }
 
 impl ChipFirmware {
     /// Name and SHA-256 of each image.
     #[must_use]
-    pub fn digests(&self) -> Vec<(&'static str, [u8; 32])> {
+    pub fn digests(&self) -> Vec<(String, [u8; 32])> {
         match self {
-            Self::Cx4 { expected, .. } => vec![("Capcom Cx4 data ROM", expected.sha256)],
+            Self::Cx4 { expected, .. } => vec![("Capcom Cx4 data ROM".into(), expected.sha256)],
+            Self::Nec { chip, expected, .. } => vec![
+                (
+                    format!("{} program ROM", chip.name()),
+                    expected.program_sha256,
+                ),
+                (format!("{} data ROM", chip.name()), expected.data_sha256),
+            ],
         }
     }
 }
@@ -150,6 +365,8 @@ pub struct FoundChip {
 pub enum ChipFirmwareError {
     Missing {
         chip: ChipRom,
+        /// The files that would complete it.
+        files: String,
     },
     WrongSize {
         file: String,
@@ -169,11 +386,10 @@ pub enum ChipFirmwareError {
 impl fmt::Display for ChipFirmwareError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Missing { chip } => write!(
+            Self::Missing { chip, files } => write!(
                 f,
-                "{} firmware is missing. Put {} in the BIOS folder.",
+                "{} firmware is missing. Put {files} in the BIOS folder.",
                 chip.name(),
-                chip.files()
             ),
             Self::WrongSize {
                 file,
@@ -200,11 +416,27 @@ fn unreadable(path: &Path, error: &io::Error) -> ChipFirmwareError {
     }
 }
 
+fn unverified(path: &Path, bytes: &[u8]) -> ChipFirmwareError {
+    ChipFirmwareError::Unverified {
+        file: images::label(path),
+        sha1: format!("{:x}", Sha1::digest(bytes)),
+    }
+}
+
+/// A verified file.
+#[derive(Debug)]
+struct Found {
+    key: &'static str,
+    slot: Slot,
+    path: PathBuf,
+    bytes: Vec<u8>,
+}
+
 /// The chip images of one folder.
 #[derive(Debug, Default)]
 pub struct ChipFolder {
-    found: Vec<(&'static str, PathBuf, Vec<u8>)>,
-    refused: Vec<(&'static str, ChipFirmwareError)>,
+    found: Vec<Found>,
+    refused: Vec<(&'static str, Slot, ChipFirmwareError)>,
 }
 
 impl ChipFolder {
@@ -212,57 +444,88 @@ impl ChipFolder {
     /// has none.
     #[must_use]
     pub fn scan(folder: &Path) -> Self {
-        Self::scan_parts(folder, &[&CX4_DATA])
+        Self::scan_recipes(folder, &ChipRom::ALL.map(Recipe::of))
     }
 
-    fn scan_parts(folder: &Path, parts: &[&Part]) -> Self {
+    fn scan_recipes(folder: &Path, recipes: &[Recipe]) -> Self {
         let mut scan = Self::default();
-        let wanted = |size| parts.iter().any(|part| part.bytes as u64 == size);
+        let slots = || {
+            recipes
+                .iter()
+                .flat_map(|recipe| recipe.slots().iter().map(move |&slot| (recipe, slot)))
+        };
+        let wanted = |size| slots().any(|(recipe, slot)| recipe.fits(slot, size));
         let _ = images::visit(folder, wanted, |image| {
-            for part in parts {
-                if part.is(image.bytes) {
-                    scan.found
-                        .push((part.name, image.path.to_owned(), image.bytes.to_vec()));
-                } else if image.path.file_name() == Some(part.name.as_ref())
-                    && image.bytes.len() == part.bytes
-                    && let Err(error) = part.check(image.path, image.bytes)
-                {
-                    scan.refused.push((part.name, error));
+            for (recipe, slot) in slots() {
+                if !recipe.fits(slot, image.bytes.len() as u64) {
+                    continue;
+                }
+                let key = recipe.chip.key();
+                if let Some(bytes) = recipe.read(slot, image.bytes) {
+                    scan.found.push(Found {
+                        key,
+                        slot,
+                        path: image.path.to_owned(),
+                        bytes,
+                    });
+                } else if image.path.file_name() == Some(OsStr::new(&recipe.name(slot))) {
+                    let error = unverified(image.path, image.bytes);
+                    scan.refused.push((key, slot, error));
                 }
             }
         });
-        for part in parts {
-            let path = folder.join(part.name);
-            if let Ok(file) = fs::metadata(&path)
+        for (recipe, slot) in slots() {
+            let name = recipe.name(slot);
+            if let Ok(file) = fs::metadata(folder.join(&name))
                 && file.is_file()
-                && file.len() != part.bytes as u64
+                && !recipe.fits(slot, file.len())
             {
-                scan.refused.push((
-                    part.name,
-                    ChipFirmwareError::WrongSize {
-                        file: part.name.into(),
-                        expected: part.bytes,
-                        actual: file.len(),
-                    },
-                ));
+                let error = ChipFirmwareError::WrongSize {
+                    file: name,
+                    expected: recipe.sizes(slot)[0],
+                    actual: file.len(),
+                };
+                scan.refused.push((recipe.chip.key(), slot, error));
             }
         }
         scan
     }
 
-    /// The image of `part`. A file that has its name and is not the image is
-    /// the reason when no other file is the image.
-    fn part(&self, chip: ChipRom, part: &Part) -> Result<(PathBuf, Vec<u8>), ChipFirmwareError> {
-        if let Some((_, path, bytes)) = self.found.iter().find(|(name, ..)| *name == part.name) {
-            return Ok((path.clone(), bytes.clone()));
+    /// The firmware of `recipe`. A file that has the name of an image and is
+    /// not it is the reason when no other file is that image.
+    fn assemble(&self, recipe: &Recipe) -> Result<FoundChip, ChipFirmwareError> {
+        let key = recipe.chip.key();
+        let image = |slot| {
+            self.found
+                .iter()
+                .find(|found| found.key == key && found.slot == slot)
+        };
+        if let Some(whole) = image(Slot::Whole) {
+            return Ok(recipe.found(whole.bytes.clone(), vec![whole.path.clone()]));
         }
-        Err(self
-            .refused
-            .iter()
-            .find(|(name, _)| *name == part.name)
-            .map_or(ChipFirmwareError::Missing { chip }, |(_, error)| {
-                error.clone()
-            }))
+        let halves = (image(Slot::Program), image(Slot::Data));
+        if let (Some(program), Some(data)) = halves {
+            return Ok(recipe.found(
+                [program.bytes.as_slice(), &data.bytes].concat(),
+                vec![program.path.clone(), data.path.clone()],
+            ));
+        }
+        for &slot in recipe.slots() {
+            let refused = self
+                .refused
+                .iter()
+                .find(|(of, at, _)| *of == key && *at == slot);
+            if image(slot).is_none()
+                && let Some((_, _, error)) = refused
+            {
+                return Err(error.clone());
+            }
+        }
+        Err(recipe.missing(match halves {
+            (Some(_), None) => recipe.file(Slot::Data),
+            (None, Some(_)) => recipe.file(Slot::Program),
+            _ => recipe.files(),
+        }))
     }
 
     /// The firmware of `chip`.
@@ -270,48 +533,18 @@ impl ChipFolder {
     /// # Errors
     /// Reports a missing image, or the file that has its name and is another.
     pub fn firmware(&self, chip: ChipRom) -> Result<FoundChip, ChipFirmwareError> {
-        match chip {
-            ChipRom::Cx4 => {
-                let (path, data) = self.part(chip, &CX4_DATA)?;
-                Ok(FoundChip {
-                    firmware: ChipFirmware::Cx4 {
-                        expected: CANONICAL_CX4_DATA,
-                        data,
-                    },
-                    files: vec![path],
-                })
-            }
-        }
+        self.assemble(&Recipe::of(chip))
     }
 }
 
-/// Read the file that the player chose for `chip`.
+/// Read the file that the player chose for `chip`. When it holds one image of
+/// two, the other comes from the same folder.
 ///
 /// # Errors
-/// Reports an unreadable file, or one that is not the image.
+/// Reports an unreadable file, one that is not the image, or the image that
+/// the file does not have.
 pub fn read_chip(chip: ChipRom, path: &Path) -> Result<FoundChip, ChipFirmwareError> {
-    let read = |part: &Part| {
-        let (bytes, size) =
-            images::read(path, part.bytes as u64).map_err(|error| unreadable(path, &error))?;
-        if size != part.bytes as u64 {
-            return Err(ChipFirmwareError::WrongSize {
-                file: images::label(path),
-                expected: part.bytes,
-                actual: size,
-            });
-        }
-        part.check(path, &bytes)?;
-        Ok(bytes)
-    };
-    match chip {
-        ChipRom::Cx4 => Ok(FoundChip {
-            firmware: ChipFirmware::Cx4 {
-                expected: CANONICAL_CX4_DATA,
-                data: read(&CX4_DATA)?,
-            },
-            files: vec![path.to_owned()],
-        }),
-    }
+    Recipe::of(chip).read_file(path)
 }
 
 /// The firmware of `chip`: the file the player chose, else the images of
@@ -327,7 +560,7 @@ pub fn resolve_chip(
     match (chosen, folder) {
         (Some(path), _) => read_chip(chip, path),
         (None, Some(folder)) => ChipFolder::scan(folder).firmware(chip),
-        (None, None) => Err(ChipFirmwareError::Missing { chip }),
+        (None, None) => ChipFolder::default().firmware(chip),
     }
 }
 
@@ -335,14 +568,34 @@ pub fn resolve_chip(
 mod tests {
     use super::*;
 
-    /// An image this test made, under the name of the Cx4 data ROM.
-    fn made_up(bytes: &[u8]) -> Part {
-        Part {
-            name: CX4_DATA.name,
-            bytes: bytes.len(),
-            sha1: Sha1::digest(bytes).into(),
-            sha256: Sha256::digest(bytes).into(),
+    const DSP1B: ChipRom = ChipRom::Nec(NecChip::Dsp1b);
+    const PROGRAM: [u8; 6] = [1, 2, 3, 4, 5, 6];
+    const PROGRAM_BE: [u8; 6] = [3, 2, 1, 6, 5, 4];
+    const PROGRAM_PADDED: [u8; 8] = [3, 2, 1, 0xff, 6, 5, 4, 0xff];
+    const DATA: [u8; 4] = [7, 8, 9, 10];
+    const DATA_BE: [u8; 4] = [8, 7, 10, 9];
+
+    /// A chip whose images this test made.
+    fn made_up_nec() -> Recipe {
+        Recipe {
+            chip: DSP1B,
+            images: Images::Nec(NecFirmwarePair {
+                program_bytes: PROGRAM.len(),
+                data_bytes: DATA.len(),
+                program_sha1: Sha1::digest(PROGRAM).into(),
+                program_sha256: Sha256::digest(PROGRAM).into(),
+                data_sha1: Sha1::digest(DATA).into(),
+                data_sha256: Sha256::digest(DATA).into(),
+                ..*NecChip::Dsp1b.canonical_pair()
+            }),
         }
+    }
+
+    fn images_of(found: &FoundChip) -> (&[u8], &[u8]) {
+        let ChipFirmware::Nec { program, data, .. } = &found.firmware else {
+            panic!("{found:?}");
+        };
+        (program, data)
     }
 
     #[test]
@@ -350,29 +603,45 @@ mod tests {
         let folder = tempfile::tempdir().unwrap();
         for folder in [Some(folder.path()), None] {
             let error = resolve_chip(ChipRom::Cx4, None, folder).unwrap_err();
-            assert_eq!(error, ChipFirmwareError::Missing { chip: ChipRom::Cx4 });
-            assert!(error.to_string().contains("cx4.data.rom"));
+            assert_eq!(
+                error.to_string(),
+                "Capcom Cx4 firmware is missing. Put cx4.data.rom (3,072 bytes) in the BIOS folder."
+            );
+            let error = resolve_chip(DSP1B, None, folder).unwrap_err();
+            assert_eq!(
+                error.to_string(),
+                "DSP-1B firmware is missing. Put dsp1b.rom (8,192 bytes), or dsp1b.program.rom (6,144 bytes) and dsp1b.data.rom (2,048 bytes) in the BIOS folder."
+            );
         }
+        assert_eq!(
+            ChipRom::Nec(NecChip::St010).files(),
+            "st010.rom (53,248 bytes), or st010.program.rom (49,152 bytes) and st010.data.rom (4,096 bytes)"
+        );
     }
 
     #[test]
     fn a_wrong_chip_image_is_refused_by_its_file_name() {
         let folder = tempfile::tempdir().unwrap();
-        let path = folder.path().join("cx4.data.rom");
-        fs::write(&path, [0; 100]).unwrap();
-        for chosen in [None, Some(path.as_path())] {
-            let error = resolve_chip(ChipRom::Cx4, chosen, Some(folder.path())).unwrap_err();
-            assert_eq!(
-                error.to_string(),
-                "cx4.data.rom has the wrong size: expected 3072 bytes, found 100 bytes."
-            );
-        }
+        for (chip, name, size) in [
+            (ChipRom::Cx4, "cx4.data.rom", 3072),
+            (DSP1B, "dsp1b.rom", 8192),
+        ] {
+            let path = folder.path().join(name);
+            fs::write(&path, [0; 100]).unwrap();
+            for chosen in [None, Some(path.as_path())] {
+                let error = resolve_chip(chip, chosen, Some(folder.path())).unwrap_err();
+                assert_eq!(
+                    error.to_string(),
+                    format!("{name} has the wrong size: expected {size} bytes, found 100 bytes.")
+                );
+            }
 
-        fs::write(&path, [0; 3072]).unwrap();
-        for chosen in [None, Some(path.as_path())] {
-            let error = resolve_chip(ChipRom::Cx4, chosen, Some(folder.path())).unwrap_err();
-            assert!(matches!(error, ChipFirmwareError::Unverified { .. }));
-            assert!(error.to_string().starts_with("cx4.data.rom is not"));
+            fs::write(&path, vec![0; size]).unwrap();
+            for chosen in [None, Some(path.as_path())] {
+                let error = resolve_chip(chip, chosen, Some(folder.path())).unwrap_err();
+                assert!(matches!(error, ChipFirmwareError::Unverified { .. }));
+                assert!(error.to_string().starts_with(&format!("{name} is not")));
+            }
         }
 
         let absent = folder.path().join("absent.bin");
@@ -383,28 +652,87 @@ mod tests {
     #[test]
     fn an_image_is_found_by_its_digests_under_any_name() {
         let bytes: Vec<u8> = (0..=255).cycle().take(3072).collect();
-        let part = made_up(&bytes);
+        let recipe = Recipe {
+            chip: ChipRom::Cx4,
+            images: Images::Cx4(Cx4FirmwareSpec {
+                sha1: Sha1::digest(&bytes).into(),
+                sha256: Sha256::digest(&bytes).into(),
+                ..CANONICAL_CX4_DATA
+            }),
+        };
         let folder = tempfile::tempdir().unwrap();
         fs::write(folder.path().join("a.bin"), &bytes).unwrap();
         // The bad dump under the expected name does not hide the good one.
-        fs::write(folder.path().join(part.name), [0; 3072]).unwrap();
-        let scan = ChipFolder::scan_parts(folder.path(), &[&part]);
-        let (path, found) = scan.part(ChipRom::Cx4, &part).unwrap();
-        assert_eq!(path, folder.path().join("a.bin"));
-        assert_eq!(found, bytes);
+        fs::write(folder.path().join("cx4.data.rom"), [0; 3072]).unwrap();
+        let scan = ChipFolder::scan_recipes(folder.path(), &[recipe]);
+        let found = scan.assemble(&recipe).unwrap();
+        assert_eq!(found.files, [folder.path().join("a.bin")]);
+        assert!(matches!(found.firmware, ChipFirmware::Cx4 { data, .. } if data == bytes));
 
         fs::remove_file(folder.path().join("a.bin")).unwrap();
-        let scan = ChipFolder::scan_parts(folder.path(), &[&part]);
+        let scan = ChipFolder::scan_recipes(folder.path(), &[recipe]);
         assert!(matches!(
-            scan.part(ChipRom::Cx4, &part),
+            scan.assemble(&recipe),
             Err(ChipFirmwareError::Unverified { .. })
         ));
     }
 
     #[test]
-    fn each_chip_has_its_own_key() {
-        for chip in ChipRom::ALL {
+    fn a_dsp_is_read_from_one_file_or_two_in_either_word_order() {
+        let recipe = made_up_nec();
+        for program in [&PROGRAM[..], &PROGRAM_BE, &PROGRAM_PADDED] {
+            for data in [DATA, DATA_BE] {
+                let whole = [program, &data].concat();
+                for files in [vec![whole.as_slice()], vec![program, &data]] {
+                    let folder = tempfile::tempdir().unwrap();
+                    let paths: Vec<_> = (0..files.len())
+                        .map(|index| folder.path().join(format!("{index}.bin")))
+                        .collect();
+                    for (path, bytes) in paths.iter().zip(&files) {
+                        fs::write(path, bytes).unwrap();
+                    }
+                    let scan = ChipFolder::scan_recipes(folder.path(), &[recipe]);
+                    let found = scan.assemble(&recipe).unwrap();
+                    assert_eq!(images_of(&found), (&PROGRAM[..], &DATA[..]));
+                    assert_eq!(found.files, paths);
+                    // Choosing either file finds the other.
+                    for path in &paths {
+                        assert_eq!(recipe.read_file(path).unwrap(), found);
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn half_of_a_dsp_asks_for_the_other_half() {
+        let recipe = made_up_nec();
+        for (name, bytes, missing) in [
+            ("a.bin", &PROGRAM[..], "Put dsp1b.data.rom (4 bytes) in"),
+            ("b.bin", &DATA[..], "Put dsp1b.program.rom (6 bytes) in"),
+        ] {
+            let folder = tempfile::tempdir().unwrap();
+            let path = folder.path().join(name);
+            fs::write(&path, bytes).unwrap();
+            let scan = ChipFolder::scan_recipes(folder.path(), &[recipe]);
+            for error in [
+                scan.assemble(&recipe).unwrap_err(),
+                recipe.read_file(&path).unwrap_err(),
+            ] {
+                assert!(error.to_string().contains(missing), "{error}");
+            }
+        }
+    }
+
+    #[test]
+    fn each_chip_has_its_own_key_and_names() {
+        for (index, chip) in ChipRom::ALL.into_iter().enumerate() {
             assert_eq!(ChipRom::from_key(chip.key()), Some(chip));
+            for other in &ChipRom::ALL[..index] {
+                assert_ne!(chip.name(), other.name());
+                assert_ne!(chip.label(), other.label());
+                assert_ne!(chip.files(), other.files());
+            }
         }
         assert_eq!(ChipRom::from_key("snes-smp-ipl"), None);
     }

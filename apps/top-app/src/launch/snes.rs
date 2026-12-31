@@ -21,7 +21,7 @@ use top_content::{
         },
     },
     snes::{
-        CopierHeaderKind, HeaderLocation, Mapper, SnesLoadOptions, SnesLoaderKind,
+        BoardProfile, CopierHeaderKind, HeaderLocation, Mapper, SnesLoadOptions, SnesLoaderKind,
         SnesResolvedContent, SnesXbandFingerprints, SramKind, XBAND_SRAM_BYTES,
         XbandFirmwareProfile, XbandFirmwareSpec, identify_snes_xband, normalize_layout,
         read_snes_xband_game, score_headers,
@@ -312,6 +312,15 @@ pub(crate) fn inspect_chip(chip: ChipRom, path: &Path) -> io::Result<()> {
         .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))
 }
 
+/// The wiring of the board, with the NEC DSP on it.
+fn board_name(board: &BoardProfile) -> String {
+    let mapper = mapper_name(board.mapper);
+    match board.nec {
+        Some(part) => format!("{mapper} + {}", part.chip.name()),
+        None => mapper.into(),
+    }
+}
+
 const fn mapper_name(mapper: Mapper) -> &'static str {
     match mapper {
         Mapper::LoRom { .. } => "LoROM",
@@ -369,7 +378,7 @@ fn board_status(
     settings: &ResolvedSettings,
     resolution: FamilyResolution,
 ) -> BoardStatus {
-    let mapper = mapper_name(resolved.board.mapper);
+    let mapper = board_name(&resolved.board);
     let speed = if resolved.board.fast_rom {
         "FastROM"
     } else {
@@ -433,7 +442,7 @@ fn xband_board_status(
     );
     if let Some(game) = game {
         use std::fmt::Write as _;
-        let mapper = mapper_name(game.board.mapper);
+        let mapper = board_name(&game.board);
         let _ = write!(
             full,
             " Fitted game: {mapper}, {}.",
@@ -1098,7 +1107,7 @@ pub(crate) fn cartridge_page(
     let opts = load_options(source);
     match resolve_snes_for_loader(bytes, &opts, SnesLoaderKind::Desktop) {
         Ok(resolved) => {
-            let mapper = mapper_name(resolved.board.mapper);
+            let mapper = board_name(&resolved.board);
             let speed = if resolved.board.fast_rom {
                 "FastROM"
             } else {
@@ -1131,7 +1140,7 @@ pub(crate) fn describe_board_short(source: &Source, bytes: &[u8]) -> Option<Stri
     }
     let opts = load_options(source);
     let resolved = resolve_snes_for_loader(bytes, &opts, SnesLoaderKind::Desktop).ok()?;
-    let mapper = mapper_name(resolved.board.mapper);
+    let mapper = board_name(&resolved.board);
     let speed = if resolved.board.fast_rom {
         "FastROM"
     } else {

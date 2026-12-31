@@ -4,8 +4,15 @@ files-pbc snes data/Saves/pbc-<key>.srm data/States/pbc-<key>.slot1.state
 system nintendo.snes "Nintendo - Super Nintendo" "Super Nintendo" SNES 7e70cc catalog
 page nintendo.snes shader.nintendo.snes layout=Snes console=- controls=- enhanced-psg=false
 options nintendo.snes snes.region=auto snes.board=auto snes.ipl=open-ipl snes.xband_offline_modem=on snes.port1=pad snes.port2=pad snes.run_ahead=0 snes.rtc=host shader=off snes.interlace=weave
-bios nintendo.snes snes-smp-ipl snes-sgb-bios snes-sgb2-bios snes-cx4
+bios nintendo.snes snes-smp-ipl snes-sgb-bios snes-sgb2-bios snes-cx4 snes-dsp1 snes-dsp1b snes-dsp2 snes-dsp3 snes-dsp4 snes-st010 snes-st011
 bios-row snes-cx4 "Capcom Cx4 data ROM (SNES)"
+bios-row snes-dsp1 "DSP-1 firmware (SNES)"
+bios-row snes-dsp1b "DSP-1B firmware (SNES)"
+bios-row snes-dsp2 "DSP-2 firmware (SNES)"
+bios-row snes-dsp3 "DSP-3 firmware (SNES)"
+bios-row snes-dsp4 "DSP-4 firmware (SNES)"
+bios-row snes-st010 "SETA ST010 firmware (SNES)"
+bios-row snes-st011 "SETA ST011 firmware (SNES)"
 bios-row snes-sgb-bios "Super Game Boy (SGB) SNES program BIOS"
 bios-row snes-sgb2-bios "Super Game Boy 2 (SGB2) SNES program BIOS"
 bios-row snes-smp-ipl "SNES stock S-SMP IPL ROM"

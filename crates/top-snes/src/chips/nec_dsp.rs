@@ -346,15 +346,17 @@
 //! 9. **Firmware identity and selection.** D6 requires LLE with separate
 //!    verified user-supplied program and data roles. D8 gives precedence
 //!    to explicit board selection, then manifest, verified identity and
-//!    header heuristic. A header can identify a port family. A firmware
+//!    header heuristic. A header gives the port family by its type and
+//!    map mode, and the part by its title, with DSP-1B for a title that
+//!    is not listed (`top-cart/src/snes/mod.rs` note 11). A firmware
 //!    pair explicitly bound to a cartridge identifies its microcode,
 //!    while PCB evidence identifies its wiring and can distinguish
-//!    DSP-1 from DSP-1A. Merely having a file installed is insufficient
-//!    to resolve an ambiguous pairing. Validate both roles for the same
-//!    revision before construction. Reject missing, mismatched and
-//!    ambiguous bindings with typed diagnostics identifying the affected
-//!    role or choice. No HLE fallback, default-to-1B title rule, mixed
-//!    pair, or file-length-only admission. \[1]\[2]\[3]\[4]\[6]\[11]
+//!    DSP-1 from DSP-1A. The files that are installed never choose the
+//!    part. Validate both roles for the same revision before
+//!    construction. Reject missing, mismatched and ambiguous bindings
+//!    with typed diagnostics identifying the affected role or choice. No
+//!    HLE fallback, mixed pair, or file-length-only admission.
+//!    \[1]\[2]\[3]\[4]\[6]\[11]
 //!
 //!    MAME records the same 524288-byte Japanese Super Mario Kart main
 //!    ROM (SHA-1 `cbb853bf911255c1d8eb27cd34fc7855a0dda218`) on DSP-1

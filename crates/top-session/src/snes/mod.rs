@@ -51,13 +51,13 @@ use top_core::{
     gb::{BootSource, GbPowerOnError},
     snes::{
         Board, BootError, BootMode, Cx4BoardSpec, Cx4FirmwareInput, Cx4FirmwareSpec, DebugRequest,
-        IplIdentity, IplRequest, Machine, Memory, Msu1Source, RtcBootPolicy,
-        SNES_MAX_INTERLACED_HEIGHT, SNES_PRESENT_WIDTH, ST018_SRAM_BYTES, SgbBiosInput,
-        SgbBiosSpec, SgbBootError, SgbComposition, Snes, SnesAvPrefix, SnesAvStage, SnesDebugExt,
-        SnesExt, SnesField, SnesInputExt, SnesLogicalTarget, SnesMemoryWrite, SnesPresentBuffer,
-        SnesPresentationInfo, SnesStateExt, St018FirmwareInput, StopOutcome,
-        XBAND_KEYBOARD_QUEUE_CAP, XbandFirmwareInput, XbandFirmwareSpec, board::PowerOnPolicy,
-        cart::Mapper,
+        IplIdentity, IplRequest, Machine, Memory, Msu1Source, NecBoardSpec, NecFirmwareInput,
+        NecFirmwarePair, RtcBootPolicy, SNES_MAX_INTERLACED_HEIGHT, SNES_PRESENT_WIDTH,
+        ST018_SRAM_BYTES, SgbBiosInput, SgbBiosSpec, SgbBootError, SgbComposition, Snes,
+        SnesAvPrefix, SnesAvStage, SnesDebugExt, SnesExt, SnesField, SnesInputExt,
+        SnesLogicalTarget, SnesMemoryWrite, SnesPresentBuffer, SnesPresentationInfo, SnesStateExt,
+        St018FirmwareInput, StopOutcome, XBAND_KEYBOARD_QUEUE_CAP, XbandFirmwareInput,
+        XbandFirmwareSpec, board::PowerOnPolicy, cart::Mapper,
     },
 };
 use top_host_api::{
@@ -587,6 +587,37 @@ impl SnesSession {
             return Err(SnesBootError::Machine(BootError::CartridgeExtent));
         }
         let system = System::snes_boot_with_cx4_spec(
+            boot.board,
+            spec,
+            core::mem::take(&mut boot.rom),
+            expected,
+            firmware,
+            boot.power,
+            boot.instance,
+            boot.ipl,
+            boot.mode,
+        )
+        .map_err(SnesBootError::Machine)?;
+        Self::finish_boot(system, boot)
+    }
+
+    /// Boot a resolved cartridge with a NEC DSP and its two ROMs, checked
+    /// against `expected`.
+    ///
+    /// # Errors
+    /// Refuses a `spec` of another board, incompatible wiring, invalid firmware,
+    /// IPL or initial SRAM.
+    #[allow(clippy::result_large_err)]
+    pub fn boot_with_nec(
+        mut boot: SnesBoot<'_>,
+        spec: NecBoardSpec,
+        expected: &NecFirmwarePair,
+        firmware: NecFirmwareInput<'_>,
+    ) -> Result<Self, SnesBootError> {
+        if boot.mapper != spec.mapper || boot.sram_len != spec.sram_bytes {
+            return Err(SnesBootError::Machine(BootError::CartridgeExtent));
+        }
+        let system = System::snes_boot_with_nec_pair(
             boot.board,
             spec,
             core::mem::take(&mut boot.rom),

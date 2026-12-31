@@ -53,6 +53,9 @@ impl SnesSession {
         if system.snes_has_msu1() {
             return Some("MSU-1");
         }
+        if let Some(chip) = system.snes_nec_chip() {
+            return Some(chip.name());
+        }
         match system.snes_mapper() {
             Mapper::Sgb { sgb2: false } => Some("Super Game Boy"),
             Mapper::Sgb { sgb2: true } => Some("Super Game Boy 2"),

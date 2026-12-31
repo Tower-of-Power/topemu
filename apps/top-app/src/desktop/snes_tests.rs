@@ -231,6 +231,13 @@ fn snes_firmware_panel_defaults_to_open_ipl_and_refuses_missing_stock_ipl() {
             top_content::firmware::snes::SGB1_BIOS_ID,
             top_content::firmware::snes::SGB2_BIOS_ID,
             "snes-cx4",
+            "snes-dsp1",
+            "snes-dsp1b",
+            "snes-dsp2",
+            "snes-dsp3",
+            "snes-dsp4",
+            "snes-st010",
+            "snes-st011",
         ]
     );
     assert!(bios.rows.iter().all(|row| !row.warning));
@@ -311,6 +318,45 @@ fn a_super_fx_cartridge_starts_and_a_cx4_is_refused_until_its_file_is_there() {
     let page = crate::bios::page(&app.config.settings, &bios);
     let row = page.rows.iter().find(|row| row.key == "snes-cx4").unwrap();
     assert!(row.warning && row.status.contains("not a verified"));
+}
+
+#[test]
+fn a_dsp_cartridge_is_refused_with_the_name_of_its_chip_and_files() {
+    let scratch = Scratch::new("snes-dsp");
+    let app = desktop(&scratch.0.join("config"));
+    for (title, kind, chip, files) in [
+        (
+            b"TOPEMU DSP TEST      ",
+            0x03,
+            "DSP-1B",
+            "Put dsp1b.rom (8,192 bytes), or dsp1b.program.rom",
+        ),
+        (
+            b"DUNGEON MASTER       ",
+            0x05,
+            "DSP-2",
+            "Put dsp2.rom (8,192 bytes), or dsp2.program.rom",
+        ),
+    ] {
+        let mut raw = synthetic_snes_lorom(0x01, false);
+        raw[0x7FC0..0x7FD5].copy_from_slice(title);
+        raw[0x7FD6] = kind;
+        let path = write(&scratch.0, "dsp.sfc", &raw);
+        let source = Source::file(&path);
+        let board = crate::launch::snes::describe_board_short(&source, &raw).unwrap();
+        assert!(board.starts_with(&format!("LoROM + {chip} (")), "{board}");
+
+        let problem =
+            crate::launch::stage_bytes(&app.config.settings, &app.folders, source, raw, None)
+                .err()
+                .expect("a DSP without its ROMs must be refused")
+                .problem;
+        assert!(problem.firmware);
+        assert_eq!(problem.firmware_system, Some(System::Snes));
+        let summary = &problem.summary;
+        assert!(summary.contains(&format!("the {chip} chip")), "{summary}");
+        assert!(summary.contains(files), "{summary}");
+    }
 }
 
 #[test]

@@ -15,3 +15,17 @@ option-snes-interlace-weave = Weave
 option-snes-interlace-single = 単一フィールド
 # Context: BIOS settings row: the data ROM inside the Capcom Cx4 chip of a SNES cartridge. Room: ~40 characters.
 settings-bios-slot-snes-cx4 = Capcom Cx4 データ ROM (SNES)
+# Context: BIOS settings row: the program and data ROMs inside the NEC DSP-1 math chip of a SNES cartridge. Room: ~40 characters.
+settings-bios-slot-snes-dsp1 = DSP-1 ファームウェア (SNES)
+# Context: BIOS settings row: the program and data ROMs inside the NEC DSP-1B math chip of a SNES cartridge. Room: ~40 characters.
+settings-bios-slot-snes-dsp1b = DSP-1B ファームウェア (SNES)
+# Context: BIOS settings row: the program and data ROMs inside the NEC DSP-2 chip of a SNES cartridge. Room: ~40 characters.
+settings-bios-slot-snes-dsp2 = DSP-2 ファームウェア (SNES)
+# Context: BIOS settings row: the program and data ROMs inside the NEC DSP-3 chip of a SNES cartridge. Room: ~40 characters.
+settings-bios-slot-snes-dsp3 = DSP-3 ファームウェア (SNES)
+# Context: BIOS settings row: the program and data ROMs inside the NEC DSP-4 chip of a SNES cartridge. Room: ~40 characters.
+settings-bios-slot-snes-dsp4 = DSP-4 ファームウェア (SNES)
+# Context: BIOS settings row: the program and data ROMs inside the SETA ST010 chip of a SNES cartridge. Room: ~40 characters.
+settings-bios-slot-snes-st010 = SETA ST010 ファームウェア (SNES)
+# Context: BIOS settings row: the program and data ROMs inside the SETA ST011 chip of a SNES cartridge. Room: ~40 characters.
+settings-bios-slot-snes-st011 = SETA ST011 ファームウェア (SNES)
