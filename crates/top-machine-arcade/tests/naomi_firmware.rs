@@ -43,7 +43,7 @@ impl Sink for Pictures {
 }
 
 /// Assembles `set` from the directory in `variable`, or reports the skip.
-fn media(variable: &str, set: &RomSetDef) -> Option<LoadedRegions> {
+fn media(variable: &str, set: &'static RomSetDef) -> Option<LoadedRegions> {
     let Some(directory) = env::var_os(variable) else {
         writeln!(io::stderr(), "SKIP: {variable} is not set").unwrap();
         return None;
