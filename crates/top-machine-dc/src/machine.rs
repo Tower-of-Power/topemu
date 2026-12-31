@@ -17,6 +17,7 @@ use top_disc::{DiscSet, LidAction, LidError, MediaFault};
 use top_maple::{
     Controller, ControllerCondition, VMU_FLASH_LEN, Vmu, VmuButtons, format_default_flash,
 };
+use top_pvr2::renderer::FrameRenderer;
 use top_sh7750::cpg::Reset;
 use top_sh7750::{Event, Op, Sh7750};
 use top_state::file::PowerOn;
@@ -24,7 +25,7 @@ use top_state::{MemBlock, MemClass, MemId};
 use top_time::civil::CivilTime;
 use top_time::{DcTimebase, Time};
 
-use crate::console::{Console, Memory, PORTS, SOCKETS};
+use crate::console::{Console, Memory, PORTS, Painter, SOCKETS};
 use crate::schedule::{self, CORE};
 use crate::state::Parameters;
 
@@ -64,6 +65,19 @@ pub trait Caller {
     /// Who runs the render jobs (crate note 19).
     fn workers(&self) -> &dyn Workers {
         &Serial
+    }
+
+    /// Who draws frames in the place of the render jobs (crate note 20).
+    fn renderer(&self) -> Option<&dyn FrameRenderer> {
+        None
+    }
+}
+
+/// What `caller` lends for drawing.
+fn painter(caller: &impl Caller) -> Painter<'_> {
+    Painter {
+        workers: caller.workers(),
+        renderer: caller.renderer(),
     }
 }
 
@@ -294,7 +308,7 @@ impl Machine {
             due: 0,
         };
         machine.console.board.clock.set(date);
-        machine.refresh(&Serial);
+        machine.refresh(Painter::SERIAL);
         Ok(machine)
     }
 
@@ -372,7 +386,7 @@ impl Machine {
             self.console.board.clock,
         )?;
         machine.console.take_disc(&self.console.disc);
-        machine.refresh(&Serial);
+        machine.refresh(Painter::SERIAL);
         for port in 0..PORTS {
             machine.set_controller(port, self.controller(port));
             for socket in 0..SOCKETS {
@@ -539,7 +553,7 @@ impl Machine {
         self.console.move_lid(action)?;
         // A machine that was loaded at this cut has the same.
         self.console.now = self.next;
-        self.refresh(&Serial);
+        self.refresh(Painter::SERIAL);
         Ok(())
     }
 
@@ -722,7 +736,7 @@ impl Machine {
             });
         }
         if self.console.touched {
-            self.refresh(caller.workers());
+            self.refresh(painter(caller));
         }
         Ok(())
     }
@@ -745,7 +759,7 @@ impl Machine {
             if let Some(kind) = watchdog {
                 self.chip.reset(kind);
             }
-            self.refresh(caller.workers());
+            self.refresh(painter(caller));
         }
         Ok(())
     }
@@ -761,7 +775,7 @@ impl Machine {
         on_dma_write: &mut impl FnMut(u32, u32, bool),
         on_reset: &mut impl FnMut(),
     ) -> Result<(), Halt> {
-        let workers = caller.workers();
+        let painter = painter(caller);
         while self.due <= tick {
             let watchdog = self
                 .console
@@ -777,32 +791,32 @@ impl Machine {
                 self.chip.reset(kind);
                 on_reset();
             }
-            if self.refresh_reporting_reset(workers) {
+            if self.refresh_reporting_reset(painter) {
                 on_reset();
             }
         }
         Ok(())
     }
 
-    /// Runs [`Self::refresh_reporting_reset`] using `caller`'s render worker
-    /// executor so Play code does not name `Workers` directly.
+    /// Runs [`Self::refresh_reporting_reset`] with what
+    /// `caller` lends for drawing, so Play code does not name it.
     pub(crate) fn refresh_for_caller(&mut self, caller: &impl Caller) -> bool {
-        self.refresh_reporting_reset(caller.workers())
+        self.refresh_reporting_reset(painter(caller))
     }
 
     /// Does what the last part or event asked for and finds the next event.
-    fn refresh(&mut self, workers: &dyn Workers) {
-        let _ = self.refresh_reporting_reset(workers);
+    fn refresh(&mut self, painter: Painter<'_>) {
+        let _ = self.refresh_reporting_reset(painter);
     }
 
     /// Like [`Self::refresh`], returning `true` when `SB_SFRES` triggered a
     /// console reset so transient Play caches can flush.
-    pub(crate) fn refresh_reporting_reset(&mut self, workers: &dyn Workers) -> bool {
+    pub(crate) fn refresh_reporting_reset(&mut self, painter: Painter<'_>) -> bool {
         let console = &mut self.console;
         console.touched = false;
         let requests = console.board.take_requests();
         if requests.render {
-            console.start_render(workers);
+            console.start_render(painter);
         }
         let mut did_reset = false;
         if requests.reset {
@@ -839,7 +853,7 @@ fn a_part_runs_the_event_at_its_start() {
     .unwrap();
     let tie = 2 * CORE;
     machine.console.schedule.sample = tie;
-    machine.refresh(&Serial);
+    machine.refresh(Painter::SERIAL);
     machine.run_until(Time::dc(tie)).unwrap();
     assert_eq!((machine.next, machine.due), (tie, tie));
 

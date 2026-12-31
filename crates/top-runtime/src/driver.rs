@@ -2376,6 +2376,9 @@ impl Driver<'_> {
         for diagnostic in self.session.core().take_guest_diagnostics() {
             self.emit(Event::GuestDiagnostic(diagnostic));
         }
+        if let Some(drawn_by) = self.session.take_renderer_news() {
+            self.emit(Event::Renderer(drawn_by));
+        }
         self.status.cut = self.session.cut();
         self.status.dropped_frames = self.io.video.dropped();
         self.status.duplicated_frames = self.io.video.duplicated;

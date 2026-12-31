@@ -351,6 +351,9 @@ pub enum Event {
     /// A known guest-software mistake that real hardware rejects. Each kind
     /// arrives at most once per session; emulation is unaffected.
     GuestDiagnostic(top_host_api::guest::GuestDiagnostic),
+    /// What draws the frames, for a session that asked for the renderer of the
+    /// host. It arrives with the first field, and again if the renderer stops.
+    Renderer(top_session::dc::DrawnBy),
     /// A playback paused the machine.
     Movie(movie::MovieEvent),
 }

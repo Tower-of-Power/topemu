@@ -20,6 +20,12 @@
 //! step or a trace. What it caches is not part of the machine, and is dropped
 //! whenever something other than a block pass can have changed the machine.
 //!
+//! [`DcSession::set_renderer`] gives Balanced a renderer of the host, such as one
+//! on a graphics device. The session owns it and lends it to the block runs. The
+//! run waits in `STARTRENDER` until the frame is stored, with the bytes that the
+//! software renderer gives (ADR-0096), so states, films and digests stay the
+//! same again. The reference loop draws in software.
+//!
 //! [`DcSession::boot_with_vmus`] also fits memory units in the controllers.
 //! Their panels and speakers go to [`CoreSession::aux`] (ADR-0078 step 2).
 //! [`CoreSession::probe`] offers passive memory, register, FPU bank, TLB and
@@ -27,14 +33,14 @@
 //! display list, texture and palette inspection, plus optional execution traces
 //! and Maple and GD-ROM logs.
 
-use alloc::{boxed::Box, vec, vec::Vec};
+use alloc::{boxed::Box, string::String, vec, vec::Vec};
 use core::{fmt, num::NonZeroU64};
 
 use top_core::{
     Play, Slot, System, WithWorkers, av,
     dc::{
-        Broadcast, Cable, ConsoleProfile, Dc, DcBlockRunner, DcExt, DiscSet, LidAction, Machine,
-        OTHER_VMU, PowerOnError, Setup,
+        Broadcast, Cable, ConsoleProfile, Dc, DcBlockRunner, DcExt, DiscSet, FrameRenderer,
+        LidAction, Machine, OTHER_VMU, PowerOnError, Setup,
         run::{RunSinks, TrafficLog},
     },
     work::Workers,
@@ -59,6 +65,7 @@ use crate::{
 mod debug;
 mod input;
 mod present;
+mod renderer;
 mod saves;
 pub use saves::{Battery, CLOCK_PART_LEN, FLASH, memory_unit, pack_unit_image};
 #[cfg(test)]
@@ -67,6 +74,8 @@ mod vmu;
 
 pub use input::{CONTROLLER, CONTROLS, EMPTY, VMU, VMU_CONTROLS};
 use present::{ASPECT, MAX_HEIGHT, MAX_WIDTH, Picture, Screen};
+use renderer::HostRenderer;
+pub use renderer::{DrawnBy, RendererCounts};
 pub use vmu::VmuConfig;
 
 const MAGIC: &[u8; 8] = b"TOPDC\0\0\x01";
@@ -126,6 +135,8 @@ pub struct DcSession {
     workers: &'static dyn Workers,
     /// Absent in Accurate.
     blocks: Option<Box<DcBlockRunner>>,
+    /// Absent when the software draws because the player chose it.
+    renderer: Option<HostRenderer>,
     /// Fields in a second of the usual mode for the cable.
     refresh: Ratio,
     picture: Picture,
@@ -190,6 +201,7 @@ impl DcSession {
             floats,
             workers,
             blocks: None,
+            renderer: None,
             refresh,
             picture: Picture::new(),
             partial: None,
@@ -296,6 +308,34 @@ impl DcSession {
         self.blocks.as_deref()
     }
 
+    /// Draws the frames of Balanced with `device`, or in software for the
+    /// reason that the host gives. The bytes are the same, so this can change at
+    /// any cut. The renderer stays on this thread.
+    pub fn set_renderer(&mut self, device: Result<Box<dyn FrameRenderer>, String>) {
+        self.renderer = Some(HostRenderer::new(device));
+    }
+
+    /// What draws now. `None` in Accurate and when the host set no renderer:
+    /// the software draws then.
+    #[must_use]
+    pub fn renderer(&self) -> Option<DrawnBy> {
+        self.lent().map(HostRenderer::drawn_by)
+    }
+
+    #[must_use]
+    pub fn renderer_counts(&self) -> Option<RendererCounts> {
+        self.lent().map(HostRenderer::counts)
+    }
+
+    /// [`Self::renderer`], once after it was set and once after it was lost.
+    pub fn take_renderer_news(&mut self) -> Option<DrawnBy> {
+        self.lent().and_then(HostRenderer::take_news)
+    }
+
+    fn lent(&self) -> Option<&HostRenderer> {
+        self.renderer.as_ref().filter(|_| self.blocks.is_some())
+    }
+
     /// Cached blocks do not outlive a change that did not come from a run.
     fn drop_blocks(&mut self) {
         if let Some(blocks) = &mut self.blocks {
@@ -358,6 +398,10 @@ impl DcSession {
         let (system, recovery, debugger) =
             (&mut self.system, &mut self.recovery, &mut self.debugger);
         let mut blocks = self.blocks.as_deref_mut();
+        let renderer = self
+            .renderer
+            .as_ref()
+            .map(|renderer| renderer as &dyn FrameRenderer);
         let mut exec = WithWorkers {
             exec: Play,
             workers: self.workers,
@@ -395,7 +439,7 @@ impl DcSession {
                         hit
                     })
                 } else if let Some(blocks) = blocks.as_deref_mut() {
-                    system.run_dc_blocks(&mut exec, target, recovery, sinks, blocks)
+                    system.run_dc_blocks(&mut exec, target, recovery, sinks, blocks, renderer)
                 } else {
                     system.run_dc_with_sinks(&mut exec, target, recovery, sinks)
                 };

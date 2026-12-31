@@ -44,6 +44,29 @@ scenes give the bytes of the model with no tile in software. The timing scenes o
 `top_pvr2::frame::render` on one thread. **UNVERIFIED:** other Apple GPUs, frames
 of real programs, and scales above 1×.
 
+3. **The machine borrows it, and the session owns it.**
+   `top_pvr2::renderer::FrameRenderer` is the contract between a machine and a
+   renderer of the host. The machine and the session know only this trait, and
+   `top-gfx-metal` implements it. `top-app` gives a function that opens the
+   renderer on the core thread. `DcSession` owns the result and lends it to each
+   block run, beside the render workers. The machine does not keep it, and it is
+   in no saved state.
+   - **Play only.** Accurate, and every run that is observed, stepped, counted or
+     keeps a traffic journal, draws in software.
+   - **It blocks at `STARTRENDER`.** The board schedules the end of the render
+     first, from the number of tiles. The renderer then gets the frozen copy of
+     the texture memory, and the run waits until the frame is stored in the order
+     of the region array. When the program continues, memory holds what the
+     software would have stored.
+   - **It can decline.** A declined frame has stored nothing. The software draws
+     it, and the next frame goes to the renderer again. After a device error the
+     session drops the renderer until the next launch and tells the player.
+   - **1× only.** A saved choice above 1× draws at 1×, with a note.
+
+   The cost of the wait is **UNVERIFIED** for real programs, and so is the gain
+   over the software on the worker pool. The times above are for the project's
+   own scenes and for one software thread.
+
 ## Context
 
 `top-gfx` (`crates/top-gfx/src/lib.rs`) currently defines a 2D presentation

@@ -13,6 +13,9 @@ use scenes::{Rng, Scene};
 use top_gfx::draw3d::{BackendKind, MetalProbe};
 use top_gfx::pvr2::{CorpusFallbackStatus, run_pvr2_parity_corpus_on};
 use top_gfx_metal::{MetalError, MetalRenderer, Refusal, SystemMetalProbe};
+use top_pvr2::renderer::{Declined, FrameRenderer};
+use top_pvr2::scene::Snapshot;
+use top_pvr2::series::{Canvas, Series};
 
 fn renderer() -> Option<MetalRenderer> {
     match MetalRenderer::new() {
@@ -100,4 +103,66 @@ fn a_refused_frame_leaves_the_memory_alone() {
     let mut short = vec![0; 1024];
     let refusal = renderer.render(&scene.snapshot(), &mut short);
     assert_eq!(refusal, Err(Refusal::Memory));
+}
+
+/// The renderer as the machine gets it.
+fn lent() -> Option<Box<dyn FrameRenderer>> {
+    renderer()?;
+    Some(top_gfx_metal::open().unwrap())
+}
+
+/// What the software reference stores, call by call.
+fn stores(snapshot: &Snapshot<'_>) -> Vec<(usize, Vec<u8>)> {
+    let mut stores = Vec::new();
+    let mut series = Series::for_snapshot(snapshot);
+    let mut canvas = [Canvas::default()];
+    while !series.deal(snapshot, &mut canvas).is_empty() {
+        canvas[0].draw(snapshot);
+        series.collect_with(snapshot, &mut canvas, &mut |at, bytes| {
+            stores.push((at, bytes.to_vec()));
+        });
+    }
+    stores
+}
+
+/// Also with tiles that go back to the model in between.
+#[test]
+fn a_machine_gets_the_stores_of_the_model_in_their_order() {
+    let Some(renderer) = lent() else {
+        return;
+    };
+    assert!(!renderer.name().is_empty());
+    let mut software = 0;
+    for (seed, build) in [
+        (1, Scene::ordinary as fn(&mut Rng) -> Scene),
+        (2, Scene::hostile),
+    ] {
+        let scene = build(&mut Rng::new(seed));
+        let snapshot = scene.snapshot();
+        let mut actual = Vec::new();
+        let drawn = renderer
+            .render(&snapshot, &mut |at, bytes| {
+                actual.push((at, bytes.to_vec()));
+            })
+            .unwrap();
+        assert!(drawn.tiles > 0);
+        software += drawn.software_tiles;
+        assert!(actual == stores(&snapshot), "seed {seed}");
+    }
+    assert!(software > 0, "no tile went back to the model");
+}
+
+#[test]
+fn a_declined_frame_stores_nothing_and_the_next_one_is_drawn() {
+    let Some(renderer) = lent() else {
+        return;
+    };
+    let mut scene = Scene::ordinary(&mut Rng::new(1));
+    let depth = core::mem::replace(&mut scene.registers.background_depth, 0x0000_0010);
+    let declined = renderer.render(&scene.snapshot(), &mut |_, _| panic!("a store"));
+    assert_eq!(declined, Err(Declined::Frame));
+    scene.registers.background_depth = depth;
+    let mut count = 0;
+    let drawn = renderer.render(&scene.snapshot(), &mut |_, _| count += 1);
+    assert!(drawn.is_ok() && count > 0);
 }

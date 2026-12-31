@@ -20,13 +20,6 @@ const FIVE: u16 = 0xE205; // mov #5, r2
 /// memory. After [`TURNS`] turns it rewrites the instruction with the constant.
 /// A stale block adds the wrong constant, which every later state shows.
 fn counting() -> Box<[u8]> {
-    // After the constants of `program`, within reach of a PC-relative load.
-    const POOL: usize = 0x380;
-    let mut stores: Vec<_> = OFFSETS
-        .map(|offset| REGS + offset)
-        .into_iter()
-        .zip(VGA)
-        .collect();
     let words = [
         ONE, 0x332C, // loop: mov #1, r2; add r2, r3
         0x2432, 0x4610, // mov.l r3, @r4; dt r6
@@ -34,17 +27,6 @@ fn counting() -> Box<[u8]> {
         0x66A3, 0x27BA, // mov r10, r6; xor r11, r7
         0xAFF6, 0x0009, // bra loop; nop
     ];
-    let pairs = words
-        .chunks_exact(2)
-        .map(|pair| u32::from(pair[1]) << 16 | u32::from(pair[0]));
-    stores.extend((LOOP..).step_by(4).zip(pairs));
-    let mut rom = program(&stores);
-    // In place of the sleep: load the registers and enter the loop.
-    assert!(rom[POOL..POOL + 0x20].iter().all(|byte| *byte == 0));
-    let sleep = rom
-        .chunks_exact(2)
-        .position(|word| word == 0x001B_u16.to_le_bytes())
-        .unwrap();
     let registers = [
         (3, 0),
         (4, 0xA500_0000),
@@ -53,11 +35,31 @@ fn counting() -> Box<[u8]> {
         (8, LOOP),
         (10, TURNS),
         (11, u32::from(ONE ^ FIVE)),
-        (12, LOOP),
     ];
+    looping(&[], &words, &registers)
+}
+
+/// Sets the VGA mode, makes `stores`, puts `words` at [`LOOP`], loads the
+/// registers and enters the loop.
+pub(super) fn looping(stores: &[(u32, u32)], words: &[u16], registers: &[(u16, u32)]) -> Box<[u8]> {
+    let mode = OFFSETS.map(|offset| REGS + offset).into_iter().zip(VGA);
+    let mut stores: Vec<_> = mode.chain(stores.iter().copied()).collect();
+    let pairs = words
+        .chunks_exact(2)
+        .map(|pair| u32::from(pair[1]) << 16 | u32::from(pair[0]));
+    stores.extend((LOOP..).step_by(4).zip(pairs));
+    let mut rom = program(&stores);
+    // After the constants of `program`, within reach of a PC-relative load.
+    let pool = 0x300 + 8 * stores.len();
+    let sleep = rom
+        .chunks_exact(2)
+        .position(|word| word == 0x001B_u16.to_le_bytes())
+        .unwrap();
+    // In place of the sleep.
     let mut code = Vec::new();
-    for (n, (register, value)) in registers.into_iter().enumerate() {
-        let place = POOL + 4 * n;
+    let entry = [(12, LOOP)];
+    for (n, &(register, value)) in registers.iter().chain(&entry).enumerate() {
+        let place = pool + 4 * n;
         rom[place..place + 4].copy_from_slice(&value.to_le_bytes());
         let base = ((2 * (sleep + code.len())) & !3) + 4;
         let distance = u16::from(u8::try_from((place - base) / 4).unwrap());
@@ -70,7 +72,7 @@ fn counting() -> Box<[u8]> {
     rom
 }
 
-fn boot(rom: Box<[u8]>, play: bool) -> DcSession {
+pub(super) fn boot(rom: Box<[u8]>, play: bool) -> DcSession {
     let profile = ConsoleProfile {
         cable: Cable::Vga,
         ..ConsoleProfile::default()
@@ -92,7 +94,7 @@ fn constant(session: &DcSession) -> u16 {
 
 /// Runs both for some fields and compares everything after each.
 #[track_caller]
-fn same(left: &mut DcSession, right: &mut DcSession, fields: usize) {
+pub(super) fn same(left: &mut DcSession, right: &mut DcSession, fields: usize) {
     for field in 0..fields {
         let (a, b) = (run(left), run(right));
         assert_eq!(a.0, b.0, "picture of field {field}");

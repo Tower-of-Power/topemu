@@ -708,6 +708,12 @@ pub trait RuntimeSession {
         None
     }
 
+    /// What draws the frames of a session that asked for the renderer of the
+    /// host: once after the start, and once more if the renderer stops.
+    fn take_renderer_news(&mut self) -> Option<top_session::dc::DrawnBy> {
+        None
+    }
+
     /// The declared save media (ADR-0070 §2.10). A family with a list answers
     /// here, and has none of the methods for single stores.
     fn saves(&mut self) -> Option<&mut top_session::save_set::SaveSet> {
@@ -3310,6 +3316,10 @@ impl RuntimeSession for top_session::DcSession {
 
     fn restored_picture(&self) -> Option<top_host_api::FrameRef<'_>> {
         self.retained_picture()
+    }
+
+    fn take_renderer_news(&mut self) -> Option<top_session::dc::DrawnBy> {
+        top_session::DcSession::take_renderer_news(self)
     }
 
     fn frame_digests(&mut self) -> Option<top_session::FrameDigests> {

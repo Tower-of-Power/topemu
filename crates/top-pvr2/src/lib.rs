@@ -36,6 +36,7 @@
 //! | `scale` | horizontal averaging, vertical filtering and interlace |
 //! | [`frame`] | the whole render, and the frame buffer formats |
 //! | [`readout`] | frame buffer pixels to 24-bit colours |
+//! | [`renderer`] | the place of a renderer that draws the same frames on a device |
 //!
 //! ## Known unknowns
 //!
@@ -70,6 +71,7 @@ pub mod number;
 pub mod params;
 pub mod passes;
 pub mod readout;
+pub mod renderer;
 mod scale;
 pub mod scene;
 pub mod series;
