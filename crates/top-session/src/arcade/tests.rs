@@ -907,15 +907,19 @@ fn naomi_rewinds_when_the_player_turns_it_on() {
     session.capture_rewind().unwrap();
     let cut = session.cut();
     let picture = session.retained_picture().pixels.to_vec();
-    let image = session.save_bytes(StateContext::SameBinary).unwrap();
+    // The digest keeps a failure from printing the whole state.
+    let state = |session: &ArcadeSession| {
+        Sha256::digest(session.save_bytes(StateContext::SameBinary).unwrap())
+    };
+    let saved = state(&session);
     let sound = run(&mut session, 1);
     session.capture_rewind().unwrap();
     session.video.pixels.fill(0);
 
     session.rewind(1).unwrap();
     assert_eq!(session.cut(), cut);
-    assert!(session.retained_picture().pixels == picture);
-    assert!(session.save_bytes(StateContext::SameBinary).unwrap() == image);
+    assert_eq!(session.retained_picture().pixels, picture);
+    assert_eq!(state(&session), saved);
     let replay = run(&mut session, 1);
     assert_eq!(replay.first, sound.first);
     assert_eq!(replay.frames, sound.frames);
