@@ -32,6 +32,15 @@ that is chosen. The port window decides which mirrors reach the chip (U-3011).
   `LoROM` board. ares gives the 1B0N board $30–3F, the 1B3B and 1B5B boards
   $20–3F and the 2B3B board $60–6F.
 
+Two of the board rules rest on one source each:
+
+- The step from the upper banks to $60–6F at 1 MiB of ROM is from MAME only.
+  Super Bases Loaded 2 (board 2B3B-01) is the game that Mesen2 names for that
+  window, but Mesen2 does not choose by size. A second reference for the size
+  as the test was not found.
+- That the RAM size field decides whether a DSP board has RAM is from bsnes
+  only. That answer also chooses between $20–3F and $30–3F.
+
 ## How it could be settled
 
 Set the chip marking and the board name of every NEC DSP cartridge beside its
