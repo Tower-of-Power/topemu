@@ -23,6 +23,9 @@ const SOUND_DMA: u32 = 0x005F_7800;
 const GRAPHICS_DMA: u32 = 0x005F_7C00;
 const CORE: u32 = 0x005F_8000;
 
+/// The packet that reads the sector at frame 45,151.
+const READ_SECTOR: [u8; 12] = [0x30, 0x20, 0, 0xB0, 0x5F, 0, 0, 0, 0, 0, 1, 0];
+
 struct Rig {
     board: Board,
     media: CdMedia,
@@ -113,6 +116,17 @@ impl Rig {
             units += 1;
         }
         units
+    }
+
+    /// Sends a packet command to the drive, with its data by DMA.
+    fn packet(&mut self, packet: [u8; 12]) {
+        call!(self.write8(DRIVE + 0x84, 1));
+        call!(self.write8(DRIVE + 0x9C, 0xA0));
+        self.elapse();
+        for pair in packet.chunks_exact(2) {
+            call!(self.write16(DRIVE + 0x80, u16::from_le_bytes([pair[0], pair[1]])));
+        }
+        self.elapse();
     }
 
     fn elapse(&mut self) {
@@ -434,15 +448,8 @@ fn a_sector_from_the_disc() {
     rig.board.with_drive(|drive| drive.settle(Some(media)));
     let command = DRIVE + 0x9C;
     // The first packet fails: the lid was closed. The second reads.
-    let read = [0x30, 0x20, 0, 0xB0, 0x5F, 0, 0, 0, 0, 0, 1, 0];
-    for packet in [[0; 12], read] {
-        call!(rig.write8(DRIVE + 0x84, 1));
-        call!(rig.write8(command, 0xA0));
-        rig.elapse();
-        for pair in packet.chunks_exact(2) {
-            call!(rig.write16(DRIVE + 0x80, u16::from_le_bytes([pair[0], pair[1]])));
-        }
-        rig.elapse();
+    for packet in [[0; 12], READ_SECTOR] {
+        rig.packet(packet);
         if packet[0] == 0 {
             while rig.board.drive.wait().is_some() {
                 rig.elapse();
@@ -479,6 +486,57 @@ fn a_sector_from_the_disc() {
     rig.set(&[(G1 + 0x14, 0)]);
     assert_eq!(rig.get(0), 0x0302_0100);
     assert_eq!(rig.raised(), (0, 0));
+}
+
+/// Quirk 1 of the DMA steps: zeros fill the last unit after the length, and
+/// the drive keeps its bytes for the next transfer.
+#[test]
+fn an_uneven_length_from_the_disc() {
+    let done = (1 << normal::GD_DMA_DONE, 0);
+    let start = |length| {
+        [
+            (G1 + 0x04, MAIN),
+            (G1 + 0x08, length),
+            (G1 + 0x0C, 1),
+            (G1 + 0x14, 1),
+            (G1 + 0x18, 1),
+        ]
+    };
+    for (length, units, words) in [(1, 1, 1), (31, 1, 16), (32, 1, 16), (33, 2, 17)] {
+        let mut rig = Rig::new();
+        rig.elapse();
+        let media = &rig.media;
+        rig.board.with_drive(|drive| drive.settle(Some(media)));
+        rig.packet([0; 12]);
+        while rig.board.drive.wait().is_some() {
+            rig.elapse();
+        }
+        rig.packet(READ_SECTOR);
+        rig.elapse();
+        assert_eq!(rig.board.drive.dma_ready(), 2048);
+        assert!(rig.main.fill(0, 128, 0xFF));
+
+        rig.set(&start(length));
+        assert_eq!(rig.run(Channel::Drive), units, "{length}");
+        assert_eq!(rig.raised(), done, "{length}");
+        assert_eq!(rig.get(G1 + 0x08), length);
+        assert_eq!(rig.get(G1 + 0xF8), units * 32);
+        let (sent, end) = (length as usize, units as usize * 32);
+        let memory = rig.main.bytes();
+        assert!(memory[..sent].iter().all(|&byte| byte == 2), "{length}");
+        assert!(memory[sent..end].iter().all(|&byte| byte == 0), "{length}");
+        assert!(memory[end..128].iter().all(|&byte| byte == 0xFF));
+
+        // The rest of the sector, whose last unit is not full either.
+        let rest = 2048 - words * 2;
+        assert_eq!(rig.board.drive.dma_ready(), rest);
+        rig.set(&start(u32::try_from(rest).expect("a sector")));
+        assert_eq!(rig.run(Channel::Drive) as usize, rest.div_ceil(32));
+        assert_eq!(rig.raised(), done, "{length}");
+        let memory = rig.main.bytes();
+        assert!(memory[..rest].iter().all(|&byte| byte == 2), "{length}");
+        assert_eq!(rig.board.drive.dma_ready(), 0);
+    }
 }
 
 #[test]
