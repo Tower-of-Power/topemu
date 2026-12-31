@@ -238,7 +238,7 @@ impl FrameRenderer for Fake {
             return Err(declined.clone());
         }
         let mut series = Series::for_snapshot(snapshot);
-        let mut canvas = [Canvas::default()];
+        let mut canvas = vec![Canvas::default()];
         let mut tiles = 0;
         while !series.deal(snapshot, &mut canvas).is_empty() {
             tiles += 1;
@@ -286,7 +286,7 @@ fn drawn_by(renderer: &dyn FrameRenderer, traffic: bool) -> (Vec<u8>, Vec<u32>) 
 fn another_renderer_gets_each_frame_and_gives_the_same_state() {
     let expected = drawn(&mut Play);
     let equal = Fake::new(None);
-    assert!(drawn_by(&equal, false) == expected);
+    assert!(drawn_by(&equal, false) == expected, "another picture");
     assert_eq!(equal.frames.get(), 1);
     assert!(equal.stores.get() > 0);
 
@@ -301,6 +301,6 @@ fn another_renderer_gets_each_frame_and_gives_the_same_state() {
 #[test]
 fn a_run_with_a_journal_does_not_ask_the_renderer() {
     let fake = Fake::new(None);
-    assert!(drawn_by(&fake, true) == drawn(&mut Play));
+    assert!(drawn_by(&fake, true) == drawn(&mut Play), "another picture");
     assert_eq!(fake.frames.get(), 0);
 }

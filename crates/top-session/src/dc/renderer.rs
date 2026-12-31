@@ -58,7 +58,7 @@ impl HostRenderer {
         }
     }
 
-    pub const fn counts(&self) -> RendererCounts {
+    pub fn counts(&self) -> RendererCounts {
         self.counts.get()
     }
 
@@ -93,7 +93,7 @@ impl FrameRenderer for HostRenderer {
             Err(declined) => {
                 counts.declined += 1;
                 if let Declined::Lost(reason) = declined {
-                    self.device.replace(Err(reason.clone()));
+                    *self.device.borrow_mut() = Err(reason.clone());
                     self.news.set(true);
                 }
             }

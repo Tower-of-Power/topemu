@@ -107,7 +107,7 @@ impl FrameRenderer for Fake {
         let frame = self.asked.replace(self.asked.get() + 1);
         (self.answer)(frame)?;
         let mut series = Series::for_snapshot(snapshot);
-        let mut canvas = [Canvas::default()];
+        let mut canvas = vec![Canvas::default()];
         let mut tiles = 0;
         while !series.deal(snapshot, &mut canvas).is_empty() {
             tiles += 1;
@@ -131,15 +131,13 @@ fn lend(session: &mut DcSession, answer: Answer) -> Rc<Cell<usize>> {
     asked
 }
 
-const fn draws(_: usize) -> Result<(), Declined> {
-    Ok(())
-}
+const DRAWS: Answer = |_| Ok(());
 
 /// Accurate, and Balanced with a renderer that draws.
 fn both() -> (DcSession, DcSession, Rc<Cell<usize>>) {
     let exact = boot(painting(), false);
     let mut play = boot(painting(), true);
-    let asked = lend(&mut play, draws);
+    let asked = lend(&mut play, DRAWS);
     (exact, play, asked)
 }
 
@@ -266,7 +264,7 @@ fn a_state_goes_from_one_renderer_to_the_other() {
         same(&mut exact, &mut play, 2);
         assert_eq!(asked.get(), before);
         play.set_renderer(Ok(Box::new(Fake {
-            answer: draws,
+            answer: DRAWS,
             asked: Rc::clone(&asked),
         })));
         same(&mut exact, &mut play, 2);

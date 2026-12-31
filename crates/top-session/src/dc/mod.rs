@@ -398,10 +398,7 @@ impl DcSession {
         let (system, recovery, debugger) =
             (&mut self.system, &mut self.recovery, &mut self.debugger);
         let mut blocks = self.blocks.as_deref_mut();
-        let renderer = self
-            .renderer
-            .as_ref()
-            .map(|renderer| renderer as &dyn FrameRenderer);
+        let renderer = self.renderer.as_ref().map(|it| it as &dyn FrameRenderer);
         let mut exec = WithWorkers {
             exec: Play,
             workers: self.workers,
