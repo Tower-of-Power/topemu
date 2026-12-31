@@ -26,6 +26,10 @@
 //! software renderer gives (ADR-0096), so states, films and digests stay the
 //! same again. The reference loop draws in software.
 //!
+//! [`DcSession::set_internal_resolution`] shows more detail with that renderer:
+//! a square of pixels for each native one. It changes the picture on the screen
+//! and nothing else (`detail.rs`), and [`CoreSession::integrity`] reports it.
+//!
 //! [`DcSession::boot_with_vmus`] also fits memory units in the controllers.
 //! Their panels and speakers go to [`CoreSession::aux`] (ADR-0078 step 2).
 //! [`CoreSession::probe`] offers passive memory, register, FPU bank, TLB and
@@ -33,7 +37,7 @@
 //! display list, texture and palette inspection, plus optional execution traces
 //! and Maple and GD-ROM logs.
 
-use alloc::{boxed::Box, string::String, vec, vec::Vec};
+use alloc::{boxed::Box, format, string::String, vec, vec::Vec};
 use core::{fmt, num::NonZeroU64};
 
 use top_core::{
@@ -46,12 +50,12 @@ use top_core::{
     work::Workers,
 };
 use top_host_api::{
-    AuxTap, AvInfo, ControlError, CoreInfo, CoreSession, EventError, ExecutionIdentity,
-    ExecutionPhase, ExecutionProfile, ExecutionReport, FrameOutputs, FrameRef, HostEvent,
-    HostEventKind, IntegrityReport, LayerTap, Level, MediaControl, MemoryDescriptor, MemoryMap,
-    OptionCategory, OptionDef, OptionSet, PcmBatch, PortDevice, PortSet, Probe, Ratio, ResetKind,
-    RunControl, RunOutcome, SessionCaps, StateContext, StateError, StateSink, StateSource,
-    StateToken, StopReason, Time, VideoOut,
+    AuxTap, AvInfo, ControlError, CoreInfo, CoreSession, EnhancementClass, EventError,
+    ExecutionIdentity, ExecutionPhase, ExecutionProfile, ExecutionReport, FrameOutputs, FrameRef,
+    HostEvent, HostEventKind, IntegrityReport, LayerTap, Level, MediaControl, MemoryDescriptor,
+    MemoryMap, OptionCategory, OptionDef, OptionSet, PcmBatch, PortDevice, PortSet, Probe, Ratio,
+    ResetKind, RunControl, RunOutcome, SessionCaps, StateContext, StateError, StateSink,
+    StateSource, StateToken, StopReason, Time, VideoOut,
 };
 use top_state::file::{self, Directory, FillProfile, PowerOn};
 use top_time::{DcTimebase, civil::CivilTime};
@@ -63,6 +67,7 @@ use crate::{
 };
 
 mod debug;
+mod detail;
 mod input;
 mod present;
 mod renderer;
@@ -77,6 +82,10 @@ use present::{ASPECT, MAX_HEIGHT, MAX_WIDTH, Picture, Screen};
 use renderer::HostRenderer;
 pub use renderer::{DrawnBy, RendererCounts};
 pub use vmu::VmuConfig;
+
+/// The option that [`CoreSession::integrity`] reports when the screen shows
+/// more pixels than the console draws.
+pub const INTERNAL_RESOLUTION_KEY: &str = "dc.internal_resolution";
 
 const MAGIC: &[u8; 8] = b"TOPDC\0\0\x01";
 /// More 48 kHz frames than a field of a usual mode has.
@@ -300,6 +309,7 @@ impl DcSession {
     /// different cost, so this can change at any cut.
     pub fn set_play(&mut self, on: bool) {
         self.blocks = on.then(Box::default);
+        self.forget_detail();
     }
 
     /// The block engine of Balanced.
@@ -310,9 +320,25 @@ impl DcSession {
 
     /// Draws the frames of Balanced with `device`, or in software for the
     /// reason that the host gives. The bytes are the same, so this can change at
-    /// any cut. The renderer stays on this thread.
+    /// any cut. The renderer stays on this thread. It starts at the native
+    /// resolution.
     pub fn set_renderer(&mut self, device: Result<Box<dyn FrameRenderer>, String>) {
         self.renderer = Some(HostRenderer::new(device));
+    }
+
+    /// Shows `scale` by `scale` pixels for each one of the console, when the
+    /// renderer of [`Self::set_renderer`] draws. The machine is the same at any
+    /// scale, so this can change at any cut. It does nothing without a renderer.
+    pub fn set_internal_resolution(&mut self, scale: u32) {
+        if let Some(renderer) = &mut self.renderer {
+            renderer.set_scale(scale, self.workers);
+        }
+    }
+
+    /// The scale of the picture now: 1 when the software draws.
+    #[must_use]
+    pub fn internal_resolution(&self) -> u32 {
+        self.lent().map_or(1, HostRenderer::scale)
     }
 
     /// What draws now. `None` in Accurate and when the host set no renderer:
@@ -334,6 +360,14 @@ impl DcSession {
 
     fn lent(&self) -> Option<&HostRenderer> {
         self.renderer.as_ref().filter(|_| self.blocks.is_some())
+    }
+
+    /// The detail of the picture does not follow the machine to another
+    /// timeline.
+    fn forget_detail(&self) {
+        if let Some(renderer) = &self.renderer {
+            renderer.forget();
+        }
     }
 
     /// Cached blocks do not outlive a change that did not come from a run.
@@ -397,8 +431,9 @@ impl DcSession {
         };
         let (system, recovery, debugger) =
             (&mut self.system, &mut self.recovery, &mut self.debugger);
+        let host = self.renderer.as_ref().filter(|_| self.blocks.is_some());
         let mut blocks = self.blocks.as_deref_mut();
-        let renderer = self.renderer.as_ref().map(|it| it as &dyn FrameRenderer);
+        let renderer = host.map(|it| it as &dyn FrameRenderer);
         let mut exec = WithWorkers {
             exec: Play,
             workers: self.workers,
@@ -406,10 +441,8 @@ impl DcSession {
         let collect = show && !self.aux.surfaces().is_empty();
         let record = show && self.traffic.history.enabled();
         let audio = self.aux.audio_buffer();
-        let mark = audio.mark();
-        let before = system.dc_fields_completed();
-        let mut hit = false;
-        let mut stop_target = system.cut();
+        let (mark, before) = (audio.mark(), system.dc_fields_completed());
+        let (mut hit, mut stop_target) = (false, system.cut());
         let result = self.floats.run(system.cut(), || {
             while system.dc_fields_completed() == before {
                 let cut = system.cut();
@@ -480,7 +513,8 @@ impl DcSession {
             }
             stop = Some(reason);
         }
-        self.digests = finish_field(&self.system, writer, &mut self.pcm, &mut self.screen, show)?;
+        let screen = show.then_some((&mut self.screen, host));
+        self.digests = finish_field(&self.system, writer, &mut self.pcm, screen)?;
         if let Some(reason) = &mut stop {
             reason.field_finalized = true;
         }
@@ -491,6 +525,7 @@ impl DcSession {
     fn after_restore(&mut self) {
         self.floats.restored();
         self.drop_blocks();
+        self.forget_detail();
         self.partial = None;
         self.debugger.after_restore();
         self.traffic.history.clear();
@@ -578,8 +613,7 @@ fn finish_field(
     system: &System<Dc>,
     writer: av::FieldWriter<'_>,
     pcm: &mut Pcm,
-    screen: &mut Screen,
-    show: bool,
+    screen: Option<(&mut Screen, Option<&HostRenderer>)>,
 ) -> Result<Option<FrameDigests>, StopReason> {
     let Some(field) = system.dc_finish_field(writer) else {
         let cut = system.cut();
@@ -596,8 +630,9 @@ fn finish_field(
         .map(|(vid2, aud1)| FrameDigests { vid2, aud1 });
     // Every shown field is drawn, even if the host skips it: the next one
     // may hold only the other lines.
-    if show {
-        screen.show(&field);
+    if let Some((screen, host)) = screen {
+        let detail = host.and_then(HostRenderer::detail);
+        screen.show(&field, detail.as_deref());
     }
     Ok(digests)
 }
@@ -640,11 +675,12 @@ impl CoreSession for DcSession {
 
     fn av_info(&self) -> AvInfo {
         let (width, height) = self.screen.size();
+        let scale = self.internal_resolution();
         AvInfo {
             width,
             height,
-            max_width: MAX_WIDTH,
-            max_height: MAX_HEIGHT,
+            max_width: MAX_WIDTH * scale,
+            max_height: MAX_HEIGHT * scale,
             aspect: ASPECT,
             fps: self.refresh,
             sample_rate: PCM_RATE,
@@ -719,6 +755,12 @@ impl CoreSession for DcSession {
         out.video = VideoOut::None;
         let shown = ctl.phase != ExecutionPhase::Speculative;
         let debug = ctl.phase == ExecutionPhase::Retained;
+        // Not when it goes on after a stop of the debugger.
+        if self.partial.is_none()
+            && let Some(renderer) = self.lent()
+        {
+            renderer.begin_field(shown);
+        }
         let stop = match self.run_field(shown, debug) {
             Ok(stop) => stop,
             Err(stop) => return RunOutcome::Stopped(stop),
@@ -774,7 +816,16 @@ impl CoreSession for DcSession {
     }
 
     fn integrity(&self) -> IntegrityReport {
-        IntegrityReport::default()
+        let mut report = IntegrityReport::default();
+        let scale = self.internal_resolution();
+        if scale > 1 {
+            let value = format!("{scale}x");
+            report.options.push((INTERNAL_RESOLUTION_KEY.into(), value));
+            report
+                .enhancements
+                .push(EnhancementClass::InformedPresentation);
+        }
+        report
     }
 
     fn probe(&mut self) -> Option<&mut dyn Probe> {

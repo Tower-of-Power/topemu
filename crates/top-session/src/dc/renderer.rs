@@ -6,11 +6,19 @@
 //! says that it is lost, the session drops it and draws in software until the
 //! next launch. Neither changes a byte of the machine, so nothing here is in a
 //! saved state.
+//!
+//! With a scale the renderer also draws the parts of each pixel for the screen
+//! ([`super::detail`]). They go away with the renderer.
 
 use alloc::{boxed::Box, string::String};
-use core::cell::{Cell, RefCell};
+use core::cell::{Cell, Ref, RefCell};
 
-use top_core::dc::{Declined, Drawn, FrameRenderer, graphics::Snapshot};
+use top_core::{
+    dc::{Declined, Drawn, FrameRenderer, ShownLine, graphics::Snapshot},
+    work::Workers,
+};
+
+use super::detail::Detail;
 
 /// What draws the frames of a session that asked for a renderer of the host.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -37,6 +45,8 @@ pub struct RendererCounts {
 pub(super) struct HostRenderer {
     /// Or why there is none.
     device: RefCell<Result<Box<dyn FrameRenderer>, String>>,
+    /// Absent at the native resolution.
+    detail: Option<RefCell<Detail>>,
     counts: Cell<RendererCounts>,
     /// Nobody has taken the present [`DrawnBy`] yet.
     news: Cell<bool>,
@@ -46,6 +56,7 @@ impl HostRenderer {
     pub fn new(device: Result<Box<dyn FrameRenderer>, String>) -> Self {
         Self {
             device: RefCell::new(device),
+            detail: None,
             counts: Cell::default(),
             news: Cell::new(true),
         }
@@ -65,6 +76,36 @@ impl HostRenderer {
     pub fn take_news(&self) -> Option<DrawnBy> {
         self.news.take().then(|| self.drawn_by())
     }
+
+    /// Shows `scale` by `scale` parts of each pixel. `workers` helps with that.
+    pub fn set_scale(&mut self, scale: u32, workers: &'static dyn Workers) {
+        self.detail = (scale > 1).then(|| RefCell::new(Detail::new(scale, workers)));
+    }
+
+    /// What the screen shows in the place of a native pixel, while there is a
+    /// device.
+    pub fn detail(&self) -> Option<Ref<'_, Detail>> {
+        let detail = self.detail.as_ref()?;
+        self.device.borrow().is_ok().then(|| detail.borrow())
+    }
+
+    pub fn scale(&self) -> u32 {
+        self.detail().map_or(1, |detail| detail.scale())
+    }
+
+    /// See [`Detail::begin_field`].
+    pub fn begin_field(&self, seen: bool) {
+        if let Some(detail) = &self.detail {
+            detail.borrow_mut().begin_field(seen);
+        }
+    }
+
+    /// See [`Detail::forget`].
+    pub fn forget(&self) {
+        if let Some(detail) = &self.detail {
+            detail.borrow_mut().forget();
+        }
+    }
 }
 
 impl FrameRenderer for HostRenderer {
@@ -79,9 +120,10 @@ impl FrameRenderer for HostRenderer {
         snapshot: &Snapshot<'_>,
         store: &mut dyn FnMut(usize, &[u8]),
     ) -> Result<Drawn, Declined> {
-        let result = match &*self.device.borrow() {
-            Ok(device) => device.render(snapshot, store),
-            Err(_) => Err(Declined::Frame),
+        let (result, mut lost) = match (&*self.device.borrow(), &self.detail) {
+            (Ok(device), Some(detail)) => detail.borrow_mut().render(&**device, snapshot, store),
+            (Ok(device), None) => (device.render(snapshot, store), None),
+            (Err(_), _) => (Err(Declined::Frame), None),
         };
         let mut counts = self.counts.get();
         match &result {
@@ -93,12 +135,22 @@ impl FrameRenderer for HostRenderer {
             Err(declined) => {
                 counts.declined += 1;
                 if let Declined::Lost(reason) = declined {
-                    *self.device.borrow_mut() = Err(reason.clone());
-                    self.news.set(true);
+                    lost = Some(reason.clone());
                 }
             }
         }
         self.counts.set(counts);
+        if let Some(reason) = lost {
+            *self.device.borrow_mut() = Err(reason);
+            self.news.set(true);
+            self.forget();
+        }
         result
+    }
+
+    fn shown(&self, lines: &[ShownLine]) {
+        if let Some(detail) = &self.detail {
+            detail.borrow_mut().shown(lines);
+        }
     }
 }

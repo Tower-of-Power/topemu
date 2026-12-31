@@ -7,7 +7,7 @@
 use top_pvr2::isp::{Tile, passes};
 use top_pvr2::number::Real;
 use top_pvr2::params::{Material, Primitive, Tag, Vertex};
-use top_pvr2::scene::{Registers, Snapshot};
+use top_pvr2::scene::{Registers, Snapshot, SubPixel};
 use top_pvr2::setup::{Plane, Setup};
 use top_pvr2_format::param::{DepthCompare, IspTspWord};
 use top_pvr2_format::region::{ListPointer, RegionControl, RegionEntry};
@@ -39,6 +39,7 @@ const CENTRES: Registers = Registers {
     clip_y: 0,
     scaler: 0,
     y_coeff: 0,
+    sub_pixel: SubPixel::WHOLE,
 };
 
 const ALWAYS: u32 = 7 << 29;
@@ -118,6 +119,37 @@ fn coverage_by_sampling_point() {
     assert!(Setup::new(&triangle, [32, 0], &CENTRES).is_none());
     let line = primitive(0, &[[0.0, 0.0, 1.0], [4.0, 4.0, 1.0], [8.0, 8.0, 1.0]]);
     assert!(Setup::new(&line, [0, 0], &CENTRES).is_none());
+}
+
+/// The parts of the pixels are the pixels of the picture drawn larger.
+#[test]
+fn parts_of_a_pixel() {
+    assert!(SubPixel::all(1).eq([SubPixel::WHOLE]));
+    let small = [[0.0, 0.0, 1.0], [5.0, 1.0, 1.0], [2.0, 4.0, 1.0]];
+    for scale in [2_u8, 4] {
+        let factor = f32::from(scale);
+        let large = small.map(|[x, y, z]| [x * factor, y * factor, z]);
+        for half_offset in [0, 7] {
+            let whole = Registers {
+                half_offset,
+                ..CENTRES
+            };
+            let mut parts = Vec::new();
+            for (part, sub_pixel) in (0..).zip(SubPixel::all(scale.into())) {
+                let registers = Registers { sub_pixel, ..whole };
+                let (right, down) = (part % u32::from(scale), part / u32::from(scale));
+                let pixels = covered(&primitive(0, &small), [0, 0], &registers);
+                parts.extend(pixels.into_iter().map(|(column, row)| {
+                    let place = |pixel, part| pixel * u32::from(scale) + part;
+                    (place(row, down), place(column, right))
+                }));
+            }
+            parts.sort_unstable();
+            let expected = covered(&primitive(0, &large), [0, 0], &whole);
+            let expected: Vec<_> = expected.into_iter().map(|(x, y)| (y, x)).collect();
+            assert_eq!(parts, expected, "{scale} {half_offset}");
+        }
+    }
 }
 
 #[test]

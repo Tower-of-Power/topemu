@@ -4,7 +4,7 @@
 use std::cell::RefCell;
 
 use objc2::rc::autoreleasepool;
-use top_pvr2::renderer::{Declined, Drawn, FrameRenderer};
+use top_pvr2::renderer::{Declined, Drawn, FrameRenderer, RunJobs};
 use top_pvr2::scene::Snapshot;
 
 use crate::{MetalRenderer, Refusal};
@@ -42,10 +42,31 @@ impl FrameRenderer for Lent {
                 tiles: report.tiles,
                 software_tiles: report.software_tiles,
             }),
-            Err(Refusal::Device(error)) => Err(Declined::Lost(error.to_string())),
-            Err(Refusal::Memory | Refusal::BackgroundDepth | Refusal::TooManyPrimitives) => {
-                Err(Declined::Frame)
-            }
+            Err(refusal) => Err(declined(refusal)),
         }
+    }
+
+    fn render_parts(
+        &self,
+        snapshot: &Snapshot<'_>,
+        scale: u32,
+        memories: &mut [Vec<u8>],
+        run: &RunJobs<'_>,
+    ) -> Result<(), Declined> {
+        let mut renderer = self.0.borrow_mut();
+        autoreleasepool(|_| renderer.render_parts(snapshot, scale, memories, run))
+            .map(drop)
+            .map_err(declined)
+    }
+}
+
+fn declined(refusal: Refusal) -> Declined {
+    match refusal {
+        Refusal::Device(error) => Declined::Lost(error.to_string()),
+        Refusal::Memory
+        | Refusal::BackgroundDepth
+        | Refusal::TooManyPrimitives
+        | Refusal::TooManyRegions
+        | Refusal::Scale => Declined::Frame,
     }
 }

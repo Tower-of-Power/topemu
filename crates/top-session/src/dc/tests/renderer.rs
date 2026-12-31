@@ -6,11 +6,12 @@ use alloc::rc::Rc;
 use core::cell::Cell;
 
 use top_core::dc::{
-    Declined, Drawn,
-    graphics::{Canvas, Series, Snapshot},
+    Declined, Drawn, RunJobs,
+    graphics::{Canvas, Registers, Series, Snapshot, SubPixel},
 };
 use top_host_api::{
-    DC_SH4, DcCommand, ExecutionReport, FamilyCommand, Rule, RuleSelector, WorkspaceCommand,
+    DC_SH4, DcCommand, EnhancementClass, ExecutionReport, FamilyCommand, Rule, RuleSelector,
+    WorkspaceCommand,
 };
 
 use super::blocks::{boot, looping, same};
@@ -30,6 +31,16 @@ const WAIT: u32 = 20_000;
 /// Draws a background of two tiles again and again, with another colour each
 /// time. A frame that is drawn wrongly, twice or not at all shows.
 fn painting() -> Box<[u8]> {
+    painting_every(WAIT)
+}
+
+/// One frame that stays on the screen.
+fn still() -> Box<[u8]> {
+    painting_every(100_000_000)
+}
+
+/// [`painting`], with this many turns between two renders.
+fn painting_every(wait: u32) -> Box<[u8]> {
     let side = 64.0_f32.to_bits();
     let depth = 0.25_f32.to_bits();
     let background = [
@@ -78,9 +89,9 @@ fn painting() -> Box<[u8]> {
         (3, 0),
         (4, VRAM + 4 * COLOUR),
         (5, REGS + 0x014), // STARTRENDER
-        (6, WAIT),
+        (6, wait),
         (9, 0x0009_1423),
-        (10, WAIT),
+        (10, wait),
     ];
     looping(&stores, &words, &registers)
 }
@@ -88,7 +99,21 @@ fn painting() -> Box<[u8]> {
 /// What a fake does with the frame of this number, from zero.
 type Answer = fn(usize) -> Result<(), Declined>;
 
-/// Draws like the software when `answer` lets it.
+/// Calls `store` like the software.
+fn model(snapshot: &Snapshot<'_>, store: &mut dyn FnMut(usize, &[u8])) -> usize {
+    let mut series = Series::for_snapshot(snapshot);
+    let mut canvas = vec![Canvas::default()];
+    let mut tiles = 0;
+    while !series.deal(snapshot, &mut canvas).is_empty() {
+        tiles += 1;
+        canvas[0].draw(snapshot);
+        series.collect_with(snapshot, &mut canvas, &mut |at, bytes| store(at, bytes));
+    }
+    tiles
+}
+
+/// Draws like the software when `answer` lets it. The parts of a pixel get
+/// their numbers from 1 as colours.
 struct Fake {
     answer: Answer,
     asked: Rc<Cell<usize>>,
@@ -106,18 +131,34 @@ impl FrameRenderer for Fake {
     ) -> Result<Drawn, Declined> {
         let frame = self.asked.replace(self.asked.get() + 1);
         (self.answer)(frame)?;
-        let mut series = Series::for_snapshot(snapshot);
-        let mut canvas = vec![Canvas::default()];
-        let mut tiles = 0;
-        while !series.deal(snapshot, &mut canvas).is_empty() {
-            tiles += 1;
-            canvas[0].draw(snapshot);
-            series.collect_with(snapshot, &mut canvas, &mut |at, bytes| store(at, bytes));
-        }
         Ok(Drawn {
-            tiles,
+            tiles: model(snapshot, store),
             software_tiles: 1,
         })
+    }
+
+    fn render_parts(
+        &self,
+        snapshot: &Snapshot<'_>,
+        scale: u32,
+        memories: &mut [Vec<u8>],
+        _: &RunJobs<'_>,
+    ) -> Result<(), Declined> {
+        for ((number, memory), sub_pixel) in (1..).zip(memories).zip(SubPixel::all(scale)) {
+            let snapshot = Snapshot {
+                registers: Registers {
+                    sub_pixel,
+                    ..snapshot.registers
+                },
+                ..*snapshot
+            };
+            model(&snapshot, &mut |at, bytes| {
+                for pixel in memory[at..at + bytes.len()].chunks_exact_mut(2) {
+                    pixel.copy_from_slice(&[number, 0]);
+                }
+            });
+        }
+        Ok(())
     }
 }
 
@@ -319,4 +360,138 @@ fn watching_draws_in_software() {
     play.clear_rule(id).unwrap();
     same(&mut exact, &mut play, 2);
     assert!(asked.get() > before);
+}
+
+/// Runs both for `fields` fields. The machines are the same, and the pictures
+/// may differ. Returns the last pictures.
+fn same_machine(left: &mut DcSession, right: &mut DcSession, fields: usize) -> [Shown; 2] {
+    let mut shown = None;
+    for field in 0..fields {
+        let (a, b) = (run(left), run(right));
+        assert_eq!((a.1.0, a.1.1), (b.1.0, b.1.1), "sound of field {field}");
+        assert_eq!(left.digests(), right.digests(), "field {field}");
+        let hashes = [left.state_hash().unwrap(), right.state_hash().unwrap()];
+        assert_eq!(hashes[0], hashes[1], "field {field}");
+        shown = Some([a.0, b.0]);
+    }
+    shown.unwrap()
+}
+
+/// The tiles that [`painting`] draws.
+const PAINTED: [usize; 2] = [64, 32];
+
+/// Asserts that `large` is `native` with `scale` by `scale` pixels for each one,
+/// and whether the painted ones show their parts.
+#[track_caller]
+fn enlarged(native: &Shown, large: &Shown, scale: usize, parts: bool) {
+    assert_eq!(large.width, native.width * scale);
+    assert_eq!(large.height, native.height * scale);
+    for y in 0..large.height {
+        for x in 0..large.width {
+            let (column, row) = (x / scale, y / scale);
+            let expected = if parts && column < PAINTED[0] && row < PAINTED[1] {
+                let number = y % scale * scale + x % scale + 1;
+                u32::try_from(number).unwrap() << 3
+            } else {
+                native.at(column, row)
+            };
+            assert_eq!(large.at(x, y), expected, "{x}, {y}");
+        }
+    }
+}
+
+/// Accurate, and Balanced with a renderer and a scale, both with one frame.
+fn scaled(scale: u32) -> (DcSession, DcSession) {
+    let exact = boot(still(), false);
+    let mut play = boot(still(), true);
+    lend(&mut play, DRAWS);
+    play.set_internal_resolution(scale);
+    (exact, play)
+}
+
+#[test]
+fn a_scale_shows_the_parts_of_each_pixel_of_the_same_machine() {
+    let (mut exact, mut play) = scaled(3);
+    assert_eq!(play.internal_resolution(), 3);
+    assert_eq!(play.av_info().max_width, 3 * MAX_WIDTH);
+    let [native, large] = same_machine(&mut exact, &mut play, 3);
+    enlarged(&native, &large, 3, true);
+    let info = play.av_info();
+    assert_eq!([info.width, info.height], [3 * 640, 3 * 480]);
+
+    // It can change at any cut, and the next frame has parts again.
+    play.set_internal_resolution(1);
+    let [native, small] = same_machine(&mut exact, &mut play, 1);
+    assert_eq!(native, small);
+    play.set_internal_resolution(2);
+    let [native, large] = same_machine(&mut exact, &mut play, 1);
+    enlarged(&native, &large, 2, false);
+
+    // Accurate has no renderer, so it has no scale.
+    play.set_play(false);
+    assert_eq!(play.internal_resolution(), 1);
+    let [native, small] = same_machine(&mut exact, &mut play, 1);
+    assert_eq!(native, small);
+}
+
+#[test]
+fn a_scale_changes_no_byte_of_a_machine_that_draws_all_the_time() {
+    let (mut exact, mut play, _) = both();
+    play.set_internal_resolution(2);
+    let [native, large] = same_machine(&mut exact, &mut play, 6);
+    assert_eq!(large.width, 2 * native.width);
+    let context = StateContext::File;
+    let files = [&exact, &play].map(|session| session.save_bytes(context).unwrap());
+    assert!(files[0] == files[1], "the scale is in the file");
+}
+
+#[test]
+fn the_parts_do_not_follow_a_state() {
+    let (mut exact, mut play) = scaled(2);
+    let [native, large] = same_machine(&mut exact, &mut play, 3);
+    enlarged(&native, &large, 2, true);
+    let context = StateContext::SameInstance;
+    let start = play.save_bytes(context).unwrap();
+    ahead(&mut play);
+    play.load_bytes(context, &start).unwrap();
+    let [native, large] = same_machine(&mut exact, &mut play, 2);
+    enlarged(&native, &large, 2, false);
+}
+
+#[test]
+fn a_scale_ends_with_the_renderer() {
+    let (mut exact, mut play, _) = both();
+    lend(&mut play, |frame| {
+        if frame == 2 {
+            Err(Declined::Lost("unplugged".into()))
+        } else {
+            Ok(())
+        }
+    });
+    play.set_internal_resolution(4);
+    assert_eq!(play.internal_resolution(), 4);
+    let [native, small] = same_machine(&mut exact, &mut play, 5);
+    assert_eq!(play.internal_resolution(), 1);
+    assert_eq!(native, small);
+    assert_eq!(play.integrity(), IntegrityReport::default());
+}
+
+#[test]
+fn the_report_names_the_scale() {
+    let mut play = boot(painting(), true);
+    // No renderer to scale.
+    play.set_internal_resolution(2);
+    assert_eq!(play.internal_resolution(), 1);
+    lend(&mut play, DRAWS);
+    assert_eq!(play.integrity(), IntegrityReport::default());
+    play.set_internal_resolution(2);
+    let report = play.integrity();
+    assert_eq!(
+        report.options,
+        [(String::from(INTERNAL_RESOLUTION_KEY), String::from("2x"))]
+    );
+    assert_eq!(
+        report.enhancements,
+        [EnhancementClass::InformedPresentation]
+    );
 }

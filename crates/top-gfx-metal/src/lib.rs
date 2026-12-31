@@ -53,7 +53,10 @@
 //! ## Known limits
 //!
 //! 1. Only the 8 MiB memory of the Dreamcast. The 16 MiB of NAOMI is refused.
-//! 2. Only the native resolution.
+//! 2. [`MetalRenderer::render_parts`] draws a finer picture for the host to show,
+//!    up to [`MAX_SCALE`] times as wide and as high. It is the picture of the
+//!    model for each part of a pixel, so the guards and the check are the same.
+//!    A frame has a limited number of tiles for that ([`Refusal::TooManyRegions`]).
 //!
 //! ## References
 //!
@@ -78,6 +81,9 @@ pub use renderer::MetalRenderer;
 
 #[cfg(doc)]
 use top_pvr2::scene::Snapshot;
+
+/// The finest picture is this many times as wide and as high as the native one.
+pub const MAX_SCALE: u32 = 4;
 
 /// Why there is no renderer.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -108,13 +114,19 @@ impl std::error::Error for MetalError {}
 /// Why a frame has to be drawn in software. The memory is as it was.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Refusal {
-    /// The memory is not the 8 MiB of the Dreamcast.
+    /// A memory is not the 8 MiB of the Dreamcast, or there is not one for each
+    /// part of a pixel.
     Memory,
     /// The background depth is under 2^-126.
     BackgroundDepth,
     /// The lists of all tiles together have more primitives than the buffers
     /// take.
     TooManyPrimitives,
+    /// The region array has more entries than the buffers take, or its tiles
+    /// write more pictures.
+    TooManyRegions,
+    /// The scale is not from 1 to [`MAX_SCALE`].
+    Scale,
     /// The device failed during the frame.
     Device(MetalError),
 }
@@ -125,6 +137,8 @@ impl fmt::Display for Refusal {
             Self::Memory => f.write_str("the memory is not 8 MiB"),
             Self::BackgroundDepth => f.write_str("the background depth is subnormal"),
             Self::TooManyPrimitives => f.write_str("the frame has too many primitives"),
+            Self::TooManyRegions => f.write_str("the frame has too many regions"),
+            Self::Scale => f.write_str("the scale is out of range"),
             Self::Device(error) => error.fmt(f),
         }
     }
