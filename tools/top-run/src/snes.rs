@@ -85,6 +85,8 @@ mod tests {
     /// and `subtype` in the extended header.
     fn cartridge(len: usize, kind: u8, subtype: u8) -> Vec<u8> {
         let mut rom = vec![0; len];
+        // Zeros after the loop would look like the header of a copier.
+        rom[..0x200].fill(0xea);
         rom[..3].copy_from_slice(&[0x78, 0x80, 0xfe]);
         rom[0x7fbf] = subtype;
         rom[0x7fc0..0x7fd5].copy_from_slice(b"TOPEMU RUN TEST      ");
