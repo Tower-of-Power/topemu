@@ -41,6 +41,11 @@
 //! 4. **Side-effect-free debugger peek.** `peek_*` methods read underlying
 //!    flash/SRAM bytes directly without settling busy operations, toggling
 //!    `DQ6`, or advancing the command state machine.
+//! 5. **Saved changes.** [`BootMemory::flash_changes`] gives the bytes that
+//!    differ from the firmware image, as they are now and never as a XOR: an
+//!    erased byte is `0xFF`, and a XOR with it would give the firmware byte
+//!    back. A save file that a player passes on holds no firmware content
+//!    (`choice`, U-5902).
 //!
 //! # Known unknowns
 //!
@@ -54,7 +59,7 @@
 //! - \[4] Flycast `core/hw/flashrom/nvmem.cpp:285–293,320–326,352–382`.
 //! - \[5] Sammy *Atomiswave System Board Instruction Manual*, pp. 20–23.
 
-use alloc::vec;
+use alloc::{vec, vec::Vec};
 use top_state::{MemBlock, MemClass, MemId, Pod, StateError};
 
 /// Physical base address of the 128 KiB boot flash aperture.
@@ -85,6 +90,8 @@ pub const IC48_SECTOR_BYTES: usize = 0x1_0000;
 
 /// Erased flash byte value.
 pub const FLASH_ERASED: u8 = 0xFF;
+/// Bytes that [`BootMemory::flash_changes`] compares at once.
+const CHANGE_CELL: usize = 64;
 /// Starting byte value of fresh battery SRAM (`README.md` §3).
 pub const SRAM_INITIAL: u8 = 0x00;
 
@@ -246,6 +253,8 @@ pub enum MemoryError {
     InvalidSlice,
     /// Flash operation duration must be non-zero.
     InvalidTiming,
+    /// Saved flash changes do not describe the firmware image.
+    InvalidChanges,
 }
 
 /// Flash timing and provisional protection configuration (`U-5902`).
@@ -618,6 +627,67 @@ impl BootMemory {
     #[must_use]
     pub fn flash_bytes(&self) -> &[u8] {
         self.flash.bytes()
+    }
+
+    /// What the machine changed in the firmware image, for a save file.
+    ///
+    /// One bit for each byte of the flash, the first byte in the lowest bit of
+    /// the first mark, then the present value of every marked byte in address
+    /// order. The bytes that still equal the firmware are not in it.
+    #[must_use]
+    pub fn flash_changes(&self) -> Vec<u8> {
+        let present = self.flash.bytes();
+        let image = self.flash.base().unwrap_or_default();
+        let mut changes = vec![0; present.len() / 8];
+        let cells = present.chunks(CHANGE_CELL).zip(image.chunks(CHANGE_CELL));
+        for (index, (present, image)) in cells.enumerate() {
+            if present == image {
+                continue;
+            }
+            let first = index * CHANGE_CELL;
+            for (at, (&value, &original)) in (first..).zip(present.iter().zip(image)) {
+                if value != original {
+                    changes[at / 8] |= 1 << (at % 8);
+                    changes.push(value);
+                }
+            }
+        }
+        changes
+    }
+
+    /// Put saved [`Self::flash_changes`] on the firmware image, at power-on.
+    /// Nothing changes on an error.
+    ///
+    /// # Errors
+    /// Returns [`MemoryError::InvalidChanges`] if the length does not match the
+    /// marks or if a marked byte equals the firmware.
+    pub fn load_flash_changes(&mut self, changes: &[u8]) -> Result<(), MemoryError> {
+        let mut flash = self.flash.base().unwrap_or_default().to_vec();
+        let (marks, values) = changes
+            .split_at_checked(flash.len() / 8)
+            .ok_or(MemoryError::InvalidChanges)?;
+        let mut values = values.iter();
+        for (at, byte) in flash.iter_mut().enumerate() {
+            if marks[at / 8] & (1 << (at % 8)) == 0 {
+                continue;
+            }
+            match values.next() {
+                Some(&value) if value != *byte => *byte = value,
+                _ => return Err(MemoryError::InvalidChanges),
+            }
+        }
+        if values.next().is_some() {
+            return Err(MemoryError::InvalidChanges);
+        }
+        // Pages that keep the firmware stay out of a snapshot.
+        for (index, cell) in flash.chunks(CHANGE_CELL).enumerate() {
+            let at = index * CHANGE_CELL;
+            if self.flash.bytes()[at..at + cell.len()] != *cell {
+                let ok = self.flash.write(at, cell);
+                debug_assert!(ok, "changes have the length of the flash");
+            }
+        }
+        Ok(())
     }
 
     #[must_use]

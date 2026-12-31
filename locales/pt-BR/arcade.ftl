@@ -181,3 +181,5 @@ arcade-board-midway-t-unit = Midway T-Unit
 arcade-board-midway-wolf-unit = Midway Wolf Unit
 # Context: Arcade sidebar hardware name. Keep the product name unchanged. Room: 20 characters.
 arcade-board-atomiswave = Atomiswave
+# Context: Message when a saved state does not fit the running Arcade cabinet. $slot is the slot number. Room: a sentence.
+arcade-state-machine-mismatch = O slot { $slot } não serve para este gabinete. Ele foi salvo com outro conjunto, outras chaves DIP ou uma versão anterior desta placa.

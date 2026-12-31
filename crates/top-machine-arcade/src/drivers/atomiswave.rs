@@ -196,6 +196,9 @@ const PDTRA_CABLE_MASK: u32 = 0x0300;
 pub const NETWORK_BOARD_OPTION: &str = "The Atomiswave network board is not emulated";
 /// Refusal of a cartridge set that is not in [`CARTRIDGES`].
 pub const UNKNOWN_CARTRIDGE_OPTION: &str = "The Atomiswave cartridge has no known key";
+/// Refusal of saved boot flash changes that do not describe the firmware.
+pub const BOOT_FLASH_CHANGES_OPTION: &str =
+    "The saved Atomiswave boot flash changes do not fit the firmware";
 
 /// Chunk tags locked in `schemas/arcade.lock` (plus shared `AR60` in `schemas/shared.lock`).
 pub const CHUNK_BOARD: [u8; 4] = *b"AAWB";
@@ -1044,19 +1047,43 @@ fn catalogued(game: &GameDef) -> Option<&'static CartridgeSet> {
         .find(|cartridge| cartridge.game.set.set_name == game.set.set_name)
 }
 
+/// Retained memories of a cabinet. Each one has its own save file.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Saves<'a> {
+    /// 128 KiB battery SRAM.
+    pub sram: Option<&'a [u8]>,
+    /// [`BootMemory::flash_changes`] of the same firmware image.
+    pub boot_flash: Option<&'a [u8]>,
+}
+
+/// The boot flash that the regions fit, with its firmware image.
+#[must_use]
+pub fn boot_flash_image(regions: &LoadedRegions) -> Option<(BootFlashKind, &[u8])> {
+    let ic23 = regions
+        .get(sets::BOOT_FLASH_IC23)
+        .map(|image| (BootFlashKind::Ic23, image));
+    ic23.or_else(|| {
+        regions
+            .get(sets::BOOT_FLASH_IC48)
+            .map(|image| (BootFlashKind::Ic48, image))
+    })
+}
+
 fn build_boot_memory(
     regions: &LoadedRegions,
-    kept_sram: Option<&[u8]>,
+    saves: Saves<'_>,
 ) -> Result<(BootMemory, BootFlashKind, BootFlashConfig), StateError> {
-    let (kind, config, flash_bytes) = if let Some(ic23) = regions.get(sets::BOOT_FLASH_IC23) {
-        (BootFlashKind::Ic23, BootFlashConfig::ic23_default(), ic23)
-    } else if let Some(ic48) = regions.get(sets::BOOT_FLASH_IC48) {
-        (BootFlashKind::Ic48, BootFlashConfig::ic48_default(), ic48)
-    } else {
-        return Err(StateError::Identity);
+    let (kind, flash_bytes) = boot_flash_image(regions).ok_or(StateError::Identity)?;
+    let config = match kind {
+        BootFlashKind::Ic23 => BootFlashConfig::ic23_default(),
+        BootFlashKind::Ic48 => BootFlashConfig::ic48_default(),
     };
     let mut mem = BootMemory::new(config, flash_bytes, 0).map_err(|_| StateError::Identity)?;
-    if let Some(sram) = kept_sram {
+    if let Some(changes) = saves.boot_flash {
+        mem.load_flash_changes(changes)
+            .map_err(|_| StateError::IncompatibleOption(BOOT_FLASH_CHANGES_OPTION))?;
+    }
+    if let Some(sram) = saves.sram {
         if sram.len() != SRAM_BYTES {
             return Err(StateError::InvalidScalar);
         }
@@ -1146,21 +1173,21 @@ fn diagnostic_cartridge(regions: &LoadedRegions) -> Result<Cartridge, StateError
 }
 
 impl Cabinet {
-    /// Assemble an Atomiswave cabinet from verified regions, DIPs and optional
-    /// 128 KiB battery SRAM.
+    /// Assemble an Atomiswave cabinet from verified regions, DIPs and its
+    /// retained memories.
     ///
     /// # Errors
     /// Refuses a commercial cartridge whose program does not match its key, a
     /// set that needs the network board, a cartridge that the catalogue does
     /// not hold, invalid DIP bits, missing boot flash, oversized cartridge
-    /// regions or wrong-length SRAM.
+    /// regions, wrong-length SRAM or boot flash changes of another image.
     pub(crate) fn new(
         game: &'static GameDef,
         regions: &LoadedRegions,
         dips_byte: u8,
-        kept_sram: Option<&[u8]>,
+        saves: Saves<'_>,
     ) -> Result<Box<Self>, StateError> {
-        Self::with_cartridge(game, regions, dips_byte, kept_sram, catalogued(game))
+        Self::with_cartridge(game, regions, dips_byte, saves, catalogued(game))
     }
 
     /// [`Self::new`] with the board and key of the cartridge given.
@@ -1168,14 +1195,14 @@ impl Cabinet {
         game: &'static GameDef,
         regions: &LoadedRegions,
         dips_byte: u8,
-        kept_sram: Option<&[u8]>,
+        saves: Saves<'_>,
         cartridge: Option<&CartridgeSet>,
     ) -> Result<Box<Self>, StateError> {
         if needs_network_board(game) || regions.get(sets::COMM_MODULE).is_some() {
             return Err(StateError::IncompatibleOption(NETWORK_BOARD_OPTION));
         }
         let dips = DipSwitches::from_packed(dips_byte).ok_or(StateError::InvalidScalar)?;
-        let (memory, flash_kind, flash_config) = build_boot_memory(regions, kept_sram)?;
+        let (memory, flash_kind, flash_config) = build_boot_memory(regions, saves)?;
         let cart = if let Some(cartridge) = cartridge {
             commercial_cartridge(cartridge, regions)?
         } else if CART_REGIONS
@@ -1261,6 +1288,12 @@ impl Cabinet {
     #[must_use]
     pub fn boot_flash(&self) -> &[u8] {
         self.endpoints.boot_memory().flash_bytes()
+    }
+
+    /// What the machine changed in the boot flash ([`BootMemory::flash_changes`]).
+    #[must_use]
+    pub fn boot_flash_changes(&self) -> Vec<u8> {
+        self.endpoints.boot_memory().flash_changes()
     }
 
     /// The cartridge slot, to fit a cartridge that no set describes.
