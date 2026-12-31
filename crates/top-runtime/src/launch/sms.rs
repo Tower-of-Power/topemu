@@ -401,7 +401,7 @@ mod tests {
             |console| {
                 console.boot[1].1 = Board::sega(SegaWiring::Pages3, None)
                     .identity_bytes()
-                    .into()
+                    .into();
             },
             |console| console.durable[0].role = "other".into(),
         ];
