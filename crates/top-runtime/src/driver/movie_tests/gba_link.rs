@@ -411,8 +411,16 @@ fn a_flush_of_the_saves_and_clocks_during_a_recording_does_not_matter() {
         fields(&runtime, 1);
         runtime.commit_save().unwrap().recv().unwrap().unwrap();
         runtime.shutdown().unwrap();
-        let before = contents(folder.path());
-        assert_eq!(before.len(), 4);
+        let files = contents(folder.path());
+        assert_eq!(files.len(), 4);
+        // The game never stores these bytes, so a write shows in each save.
+        let before = [("-s0-", 0x5a_u8), ("-s1-", 0xa5)].map(|(console, fill)| {
+            let mut names = files.keys().filter(|name| name.ends_with(".sav"));
+            let name = names.find(|name| name.contains(console)).unwrap();
+            let bytes = vec![fill; files[name].len()];
+            fs::write(folder.path().join(name), &bytes).unwrap();
+            (name, bytes)
+        });
 
         let (runtime, _frames, _notices) = start();
         let system = "gba".into();
@@ -420,19 +428,23 @@ fn a_flush_of_the_saves_and_clocks_during_a_recording_does_not_matter() {
         ask(&runtime, Command::Movie(record));
         fields(&runtime, 3);
         runtime.commit_save().unwrap().recv().unwrap().unwrap();
-        assert_ne!(contents(folder.path()), before);
+        let written = contents(folder.path());
+        for (name, bytes) in &before {
+            assert!(written[*name] != *bytes, "{name} was not written");
+        }
         fields(&runtime, 3);
         let Reply::Movie(movie) = ask(&runtime, Command::Movie(MovieCommand::Stop)) else {
             panic!("no movie");
         };
         runtime.shutdown().unwrap();
         assert_eq!(movie.end, 6);
-        for console in row(&movie).consoles {
+        // Each console starts with its own save of before the recording.
+        for (console, (name, bytes)) in row(&movie).consoles.iter().zip(&before) {
             let [save] = &console.durable[..] else {
                 panic!("each console has one save");
             };
             assert_eq!(save.role, SAVE);
-            assert!(before.values().any(|file| *file == save.bytes));
+            assert!(save.bytes == *bytes, "{name} is not in its console");
         }
 
         let after = contents(folder.path());
