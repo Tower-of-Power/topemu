@@ -763,22 +763,100 @@ fn tx_autobuffer_fetches_inside_the_second_bit_and_steals_a_clock() {
     }
 }
 
+/// First and last address of each external DM wait zone.
+const DM_ZONES: [(u16, u16); 5] = [
+    (0x0000, 0x03ff),
+    (0x0400, 0x07ff),
+    (0x0800, 0x2fff),
+    (0x3000, 0x33ff),
+    (0x3400, 0x37ff),
+];
+/// `waits` in one field of 3ffe and the complement in the other four.
+fn zone_waits(zone: usize, waits: u16) -> u16 {
+    (0..5).fold(0, |value, n| {
+        let field = if n == zone { waits } else { 7 - waits };
+        value | (field << (3 * n))
+    })
+}
+
+#[test]
+fn external_dm_waits_follow_the_five_zones() {
+    for model in [Model::Adsp2104, Model::Adsp2105, Model::Adsp2115] {
+        let mut bus = Fixture::new(&[]);
+        let mut cpu = Adsp21xx::new(model, ID);
+        let mut check = |cpu: &mut Adsp21xx, address, waits| {
+            cpu.s.wait = 0;
+            cpu.read_dm(&mut bus, address);
+            assert_eq!(cpu.s.wait, waits, "read {address:x}");
+            cpu.write_dm(&mut bus, address, 0);
+            assert_eq!(cpu.s.wait, 2 * waits, "write {address:x}");
+        };
+        for (first, last) in DM_ZONES {
+            check(&mut cpu, first, 7);
+            check(&mut cpu, last, 7);
+        }
+        for (zone, (first, last)) in DM_ZONES.into_iter().enumerate() {
+            for waits in 0..8 {
+                cpu.s.control[30] = zone_waits(zone, waits);
+                check(&mut cpu, first, waits);
+                check(&mut cpu, last, waits);
+            }
+        }
+        cpu.reset_line(true);
+        cpu.reset_line(false);
+        for (first, last) in DM_ZONES {
+            check(&mut cpu, first, 7);
+            check(&mut cpu, last, 7);
+        }
+        // Internal RAM, reserved space and the control registers.
+        for address in [
+            0x3800, 0x38ff, 0x3900, 0x39ff, 0x3a00, 0x3bff, 0x3c00, 0x3fdf, 0x3fe0, 0x3ffd, 0x3ffe,
+            0x3fff,
+        ] {
+            cpu.s.control[30] = 0x7fff;
+            check(&mut cpu, address, 0);
+        }
+    }
+}
+
 #[test]
 fn autobuffer_adds_its_memory_waits_and_delays_the_program() {
-    let (mut cpu, mut bus) = start(&[0, 0, 0, 0, 0, 0]);
-    cpu.write_reg(2, 0, 0x800);
-    cpu.write_dm(&mut bus, 0x3ffe, 2 << 6);
-    cpu.write_dm(&mut bus, 0x3fef, 0x802);
-    cpu.write_dm(&mut bus, 0x3ff2, 0x400f);
-    cpu.write_dm(&mut bus, 0x3fff, 0xc00);
-    cpu.write_dm(&mut bus, 0x3ffe, 2);
-    cpu.write_reg(3, 11, 1);
-    let cycles: Vec<_> = (0..6).map(|_| cpu.step(&mut bus)).collect();
-    let i = Cycle::Instruction;
-    assert_eq!(
-        cycles,
-        [i(0), i(1), Cycle::Wait, Cycle::Wait, Cycle::Wait, i(2)]
-    );
+    let external = DM_ZONES
+        .into_iter()
+        .enumerate()
+        .flat_map(|(zone, (first, last))| [(first, zone, 2), (last, zone, 2)]);
+    // No field reaches internal memory.
+    for (address, zone, waits) in external.chain([(0x3800, 5, 0), (0x39ff, 5, 0)]) {
+        for (auto, due) in [(0x802, 3), (1, 32)] {
+            let (mut cpu, mut bus) = start(&[0]);
+            cpu.write_reg(1, 0, address);
+            cpu.write_reg(2, 0, address);
+            for (register, value) in [
+                (0x3ffe, zone_waits(zone, 2)),
+                (0x3fef, auto),
+                (0x3ff2, 0x400f),
+                (0x3fff, 0xc00),
+            ] {
+                cpu.write_dm(&mut bus, register, value);
+            }
+            if auto == 1 {
+                bus.input = Some(0x5678);
+            } else {
+                cpu.write_reg(3, 11, 1);
+            }
+            for pc in 0..due - 1 {
+                assert_eq!(cpu.step(&mut bus), Cycle::Instruction(pc));
+            }
+            // One clock for the transfer, then the waits of its zone.
+            for _ in 0..=waits {
+                assert_eq!(cpu.step(&mut bus), Cycle::Wait, "{address:x} {auto:x}");
+            }
+            assert_eq!(cpu.step(&mut bus), Cycle::Instruction(due - 1));
+            if auto == 1 {
+                assert_eq!(cpu.read_dm(&mut bus, address), 0x5678);
+            }
+        }
+    }
 }
 
 #[test]
