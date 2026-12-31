@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Movies of running machines (ADR-0042): what a machine says about itself,
 //! and whether it is the one a movie was made on.
+mod cheats;
 mod deck;
 mod roll;
 mod verify;
@@ -23,7 +24,8 @@ pub use top_workbench::{
 };
 use top_workbench::{Console, Manifest, Medium, SeatIdentity, SeatManifest};
 
-pub(crate) use deck::{Deck, Door, MovieState, Playback, SEAT, Turn, cheats_at, door, patches};
+pub(crate) use cheats::Cheats;
+pub(crate) use deck::{Deck, Door, MovieState, Playback, SEAT, Turn, cheats_at, door};
 pub use deck::{MovieCommand, MovieEvent, MovieMode, MovieRefusal, MovieStatus, RecordOffer};
 pub(crate) use verify::{Claim, live_seat, preconditions};
 pub use verify::{Verification, VerifyRefusal};

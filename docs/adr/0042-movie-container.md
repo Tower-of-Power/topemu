@@ -9,7 +9,9 @@
   composition role names, order, and lock-on patch chip representation.
   Notes of 2026-12-31 for the Neo Geo cut: the cabinet row in the table of
   L5, the cabinet commands in L7, and its row in §2.13; and for the Mega CD,
-  32X CD and Mega LD cut: `CdSwapMovie` in §1.2 and its row in §2.13
+  32X CD and Mega LD cut: `CdSwapMovie` in §1.2 and its row in §2.13; and for
+  the Game Boy Advance cut: `GbaMovie` in §1.2, the card row in the table of
+  L5, the cheat list and the card swipe in L7, and its rows in §2.13
 - Date: 2026-12-23
 - Deciders: owner, delegated to the architecture guardian, who approved the
   direction, named seven points (revision 2) and accepted revision 3 on
@@ -195,7 +197,7 @@ identity describes, with no checkpoint:
 | `NesMovie` | `crates/top-session/src/nes/movie.rs:23` | no |
 | `GbMovie` | `crates/top-session/src/gb/movie.rs:22` | no |
 | `GbPairMovie`, `GbQuadMovie` | `crates/top-session/src/gb_pair.rs:766`, `gb_quad.rs:689` | no |
-| `GbaMovie` | `crates/top-session/src/gba/movie.rs:44` | 8-byte magic `GBAMOV…` (`:17`) |
+| `GbaMovie` (now removed) | `gba/movie.rs` | 8-byte magic `GBAMOV…` |
 | `GbaLinkMovie` | `crates/top-session/src/gba/link/movie.rs:33` | `GBLKMOV\x01` (`:16`) |
 | `SnesMovie` | `crates/top-session/src/snes/movie.rs:84` | `TOPSNESM` version 2 (`:24-25`) |
 | `PceMovie` | `crates/top-session/src/pce/movie.rs:32` | `TOPPCEMV\x01` (`:20`) |
@@ -222,7 +224,7 @@ by one pass-through (`crates/top-runtime/src/launch/gb.rs:1161`), by
 re-exports (`crates/top-runtime/src/lib.rs:97-104`) and by tests. The desktop
 application has no command that records or plays.
 
-The Mega Drive has no pad recording. `CdSwapMovie` records what is already a
+The Mega Drive has no pad recording. `CdSwapMovie` recorded what is already a
 host event (`DiscEjected`, `DiscIndex`) and, like `PortMovie`, direct port
 changes.
 
@@ -234,7 +236,7 @@ digests of the initial durable bytes
 (`crates/top-session/src/a2600/mod.rs:310`, `jag/movie.rs:33`), firmware
 digests, the field-cut convention (`crates/top-session/src/nes/movie.rs:11`,
 `gb/movie.rs:9`, `lynx/movie.rs:10`), and, in one family, cheat sets as
-recorded events (`crates/top-session/src/gba/movie.rs:29-33`). Three
+recorded events (the Game Boy Advance, in the removed `gba/movie.rs`). Three
 families already replay under a `Verify` claim. The Lynx compares its own
 cold boot with the recording's checkpoint and never imports it
 (`crates/top-session/src/lynx/movie.rs:56-70`), and its link session accepts
@@ -711,6 +713,7 @@ record := 1 turn:u64 seat:u8 event        ; host event
   | Real-time-clock values from the host | 1, the event of that kind |
   | What the outside service of a Mobile Adapter GB tells it | 1, `GbMobileService` (wire tag 49) |
   | Coin, service, test and game-select switches of a Neo Geo cabinet; its memory card goes in, comes out or changes its write protection | 1, `NeoGeoCabinet` (wire tag 50); a card goes in with its bytes. A press is one record: it closes its switch for two fields, whatever else is pressed, and is refused while that switch is closed |
+  | A dot-code strip goes through the e-Reader of a Game Boy Advance | 1, `GbaCardSwipe` (wire tag 51), one for each strip that the machine takes. It has the length and the digest of the strip and never its dots, so a player needs the card file |
   | Soft reset of a single game, with or without a time inside the field | 1, `Reset` |
   | Reset or power cycle of a seat as a bench operation, at the boundary | 3 |
   | A control is routed to another seat | 2 |
@@ -751,7 +754,7 @@ record := 1 turn:u64 seat:u8 event        ; host event
   | A direct port-device command (§1.2) | recorded as the host event `PortDevice` (§4, step 10) | from the log |
   | Import of a state into an unlinked seat of a bench (ADR-0040 H6) | recorded with its bytes, record 7 | from the log |
   | Load of any other state | refused | refused |
-  | Cheat set change | recorded as the host event `Cheats` (§4, step 11); a Game Boy Advance list is refused until its family has a movie | from the log |
+  | Cheat set change | recorded as the host event `Cheats` (§4, step 11). A Game Boy Advance keeps its list in the machine, so a state of the timeline brings the list back with it, and the state a movie starts from keeps the list it holds | from the log |
   | Memory write by debugger, tool or script | taint record | refused |
   | Any other entry that reaches the machine outside the queue | refused | refused |
   | Save of a state, pause, frame advance, speed | allowed | allowed |
@@ -772,9 +775,12 @@ record := 1 turn:u64 seat:u8 event        ; host event
   wire tag; refusing is the safe start.
 
   The commands for the Neo Geo cabinet have reached it: a switch and a card
-  change are `NeoGeoCabinet`, a DIP switch is an `Option`. A session that
-  writes the player's save folder refuses to play a movie; the launch from a
-  manifest starts one that has no folder.
+  change are `NeoGeoCabinet`, a DIP switch is an `Option`. So have
+  `set_gba_cheats`, which is `Cheats`, and `swipe_gba_cards`, which is a
+  `GbaCardSwipe` for each strip. A recording does not start from the middle of a
+  game with a card in the reader: the start state would need its dots. A session
+  that writes the player's save folder refuses to play a movie; the launch from
+  a manifest starts one that has no folder.
 - Size, from L4 and the latch of §1.2: two pads at 60 fields per second and
   one sample per pad per field are about 8 MB per hour. That is the size class
   of the community's text formats. Version 2 does not compress (§3, F).
@@ -1020,7 +1026,7 @@ Decision: the third.
 - The family **identity** structs stay. They already hold what a replay must
   agree on (`NeoGeoReplayIdentity`, `NgpReplayIdentity`, `SnesReplayIdentity`,
   `JagReplayIdentity`, `TdoReplayIdentity`, `NgcdReplayIdentity`,
-  `A5200Identity`, `GbaMovieManifest`) and become the source of `law`,
+  `A5200Identity`, `GbaIdentity`) and become the source of `law`,
   `boot`, `durable` and `firmware`.
 - The family **tests** are the value of the old code: they prove that Play
   and Exact replay to the same hash, that queued input survives a
@@ -1055,7 +1061,8 @@ counted) and the step each waits for:
 | NES | `nes/movie.rs` | 117 | After the FM2 reader has moved (step 14) |
 | PC Engine | `pce/movie.rs` | 296 | |
 | PC-FX | `pcfx/movie.rs` | 268 | Step 10: it has no event for a port change |
-| Game Boy Advance, link | `gba/movie.rs`, `gba/link/movie.rs` | 463 + 265 | Step 11: it records cheat sets |
+| Game Boy Advance | `gba/movie.rs` | 463 | Done, with cheat lists (step 11) and card swipes |
+| Game Boy Advance, link | `gba/link/movie.rs` | 265 | Consoles on a link cable do not record in the common container yet. The runtime refuses the recording and says why |
 | Jaguar, 3DO | `jag/movie.rs`, `tdo/movie.rs` | 205 + 187 | Step 10, and their profile tags on `main` (#2171) |
 | Neo Geo | part of `neogeo.rs` | inline | Done for AES and MVS cartridges. Neo Geo CD and linked cabinets do not record yet |
 
@@ -1251,8 +1258,8 @@ Mega Drive recording and desktop record and play. No step touches
     `cargo test -p top-host-api` and the port tests of the sessions it
     touches.
 11. **Cheats as a host event.** A new event kind and wire tag for a cheat
-    set change; the door of L7 opens. The Game Boy Advance recording already
-    models this (`crates/top-session/src/gba/movie.rs:29-33`).
+    set change; the door of L7 opens. The Game Boy Advance uses the same event
+    for its lists of instructions.
 12. **Families**, one pull request per row of the table in §2.13: manifest
     producer, launch from a manifest, tests ported, private type deleted. A
     row waits for the step it names. Checks: the family's session tests.

@@ -159,7 +159,7 @@ pub mod video_pak;
 #[cfg(test)]
 mod tests;
 
-use alloc::{boxed::Box, collections::BTreeMap};
+use alloc::{boxed::Box, collections::BTreeMap, vec::Vec};
 #[cfg(any(feature = "board-exceptions", feature = "identify"))]
 use sha1::{Digest, Sha1};
 
@@ -263,6 +263,106 @@ impl CartWiring {
     pub const fn has_sensors(&self) -> bool {
         let pins = self.sensor_pins();
         pins.solar || pins.gyro || pins.rumble || self.tilt
+    }
+
+    /// The wiring as five bytes. The identity of a machine hashes them and a
+    /// movie keeps them, so a new device takes a free bit and the others stay.
+    ///
+    /// | Byte | Content |
+    /// | --- | --- |
+    /// | 0 | backup chip: `0` none, `1` SRAM, `2` Flash 64 KiB, `3` Flash 128 KiB, `4` EEPROM 512 B, `5` EEPROM 8 KiB, `6` EEPROM of unknown size |
+    /// | 1, 2 | manufacturer and device of a Flash chip |
+    /// | 3 | bit 0 mirroring, bit 1 Video Pak mapper, bits 2-3 e-Reader board, bit 4 tilt |
+    /// | 4 | bit 0 GPIO overlay, bit 1 clock, bit 2 merged readback, bit 3 light, bit 4 gyro, bit 5 rumble |
+    #[must_use]
+    pub fn record(&self) -> [u8; 5] {
+        let (chip, manufacturer, device) = match self.save {
+            SaveHardware::None => (0, 0, 0),
+            SaveHardware::Sram32K => (1, 0, 0),
+            SaveHardware::Flash64K(id) => (2, id.manufacturer, id.device),
+            SaveHardware::Flash128K(id) => (3, id.manufacturer, id.device),
+            SaveHardware::Eeprom512B => (4, 0, 0),
+            SaveHardware::Eeprom8K => (5, 0, 0),
+            SaveHardware::EepromUnresolved => (6, 0, 0),
+        };
+        let layout = u8::from(self.mirroring)
+            | u8::from(self.video_pak) << 1
+            | self.ereader.map_or(0, |reader| reader as u8) << 2
+            | u8::from(self.tilt) << 4;
+        let gpio = self.gpio.map_or(0, |gpio| {
+            1 | u8::from(gpio.rtc) << 1
+                | u8::from(gpio.readback == GpioReadback::Merged) << 2
+                | u8::from(gpio.solar) << 3
+                | u8::from(gpio.gyro) << 4
+                | u8::from(gpio.rumble) << 5
+        });
+        [chip, manufacturer, device, layout, gpio]
+    }
+
+    /// `None` for bytes that [`Self::record`] does not write.
+    #[must_use]
+    pub fn from_record(record: [u8; 5]) -> Option<Self> {
+        let [chip, manufacturer, device, layout, gpio] = record;
+        let id = FlashId::new(manufacturer, device);
+        let bit = |byte: u8, bit: u8| byte >> bit & 1 != 0;
+        let wiring = Self {
+            save: match chip {
+                0 => SaveHardware::None,
+                1 => SaveHardware::Sram32K,
+                2 => SaveHardware::Flash64K(id),
+                3 => SaveHardware::Flash128K(id),
+                4 => SaveHardware::Eeprom512B,
+                5 => SaveHardware::Eeprom8K,
+                6 => SaveHardware::EepromUnresolved,
+                _ => return None,
+            },
+            mirroring: bit(layout, 0),
+            gpio: bit(gpio, 0).then(|| GpioWiring {
+                rtc: bit(gpio, 1),
+                solar: bit(gpio, 3),
+                gyro: bit(gpio, 4),
+                rumble: bit(gpio, 5),
+                readback: if bit(gpio, 2) {
+                    GpioReadback::Merged
+                } else {
+                    GpioReadback::Device
+                },
+            }),
+            video_pak: bit(layout, 1),
+            ereader: match layout >> 2 & 3 {
+                0 => None,
+                1 => Some(EReader::Japan),
+                2 => Some(EReader::NorthAmerica),
+                _ => Some(EReader::JapanPlus),
+            },
+            tilt: bit(layout, 4),
+        };
+        (wiring.record() == record).then_some(wiring)
+    }
+}
+
+/// The profile of a board whose wiring is known. The image has no say in it.
+impl From<CartWiring> for BoardProfile {
+    fn from(wiring: CartWiring) -> Self {
+        let pins = wiring.sensor_pins();
+        Self {
+            save: SaveResolution {
+                hardware: wiring.save,
+                source: SaveSource::Explicit,
+                markers: Vec::new(),
+            },
+            mirroring: wiring.mirroring,
+            rtc: wiring.gpio.is_some_and(|gpio| gpio.rtc),
+            rtc_detected: false,
+            video_pak: wiring.video_pak,
+            sensors: Sensors {
+                solar: pins.solar,
+                gyro: pins.gyro,
+                rumble: pins.rumble,
+                tilt: wiring.tilt,
+            },
+            ereader: wiring.ereader,
+        }
     }
 }
 

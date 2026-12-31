@@ -16,8 +16,8 @@
 //! | `undo_user_load` | `UndoLoad` | refused | refused |
 //! | `set_port_device` | `SetPortDevice` | recorded | the log only |
 //! | `set_cheats` | `SetCheats` | recorded | the log only |
-//! | `set_gba_cheats` | `SetGbaCheats` | refused | refused |
-//! | `swipe_gba_cards` | `SwipeGbaCards` | refused | refused |
+//! | `set_gba_cheats` | `SetGbaCheats` | recorded | the log only |
+//! | `core().push_event` with `GbaCardSwipe` | `SwipeGbaCards` | recorded, a record for each strip | the log only |
 //! | `core().push_event` with `Insert` | `InsertUnit` | refused until step 13 of ADR-0070 | refused |
 //! | `edit_palette` | `Palette` | refused | refused |
 //! | `neogeo_cabinet` | `NeoGeoCabinet` that copies the card or lets go of the saves | reads | reads |
@@ -37,7 +37,6 @@
 //! playback that was written to claims nothing.
 //!
 //! The rest reads, presents, captures or acknowledges a write of a save file.
-//! No session with a movie takes the lists of the Game Boy Advance yet.
 //!
 //! The rewind history of a movie starts with it, and the deck keeps the
 //! position of every cut that the history can hold. A cut it does not know is
@@ -45,7 +44,6 @@
 //! playback.
 use std::{collections::VecDeque, fmt};
 
-use top_cheats::{Patch, Patches};
 use top_host_api::{
     EventError, FamilyCommand, HostEventKind, StateError, Time, WorkspaceCommand, Ym2610Command,
 };
@@ -56,7 +54,8 @@ use top_workbench::{
 };
 
 use super::{
-    BadManifest, Claim, Editor, Mismatch, RollCommand, RollError, Verification, VerifyRefusal,
+    BadManifest, Cheats, Claim, Editor, Mismatch, RollCommand, RollError, Verification,
+    VerifyRefusal,
 };
 use crate::{Command, NeoGeoCabinetAction};
 
@@ -148,6 +147,8 @@ pub enum RecordOffer {
     /// This machine cannot record.
     #[default]
     Unsupported,
+    /// See [`MovieRefusal::Linked`].
+    Linked,
     /// See [`MovieRefusal::Part`].
     Part(&'static str),
     /// See [`MovieRefusal::OutsideLine`].
@@ -175,6 +176,12 @@ pub enum MovieRefusal {
     NotAtPowerOn,
     /// The session gives no manifest.
     CannotRecord,
+    /// The session joins several consoles by a cable, and the container has no
+    /// record of such a session yet.
+    Linked,
+    /// A card is in the e-Reader or waits for it. The start state would need
+    /// its data, and a movie holds none.
+    CardInReader,
     /// The machine has this part, which no movie can hold yet.
     Part(&'static str),
     /// A modem line reaches the machine and nothing records it.
@@ -219,6 +226,10 @@ impl fmt::Display for MovieRefusal {
             Self::InsideField => "the machine stands inside a field",
             Self::NotAtPowerOn => "the machine has already run",
             Self::CannotRecord => "this system cannot record movies yet",
+            Self::Linked => "linked consoles cannot record or play a movie yet",
+            Self::CardInReader => {
+                "a card is still in the e-Reader: record after it was read, or from power-on"
+            }
             Self::Part(part) => return write!(f, "movies cannot hold {part} yet"),
             Self::OutsideLine => "a modem is attached",
             Self::Cheats => "cheats are active",
@@ -268,12 +279,12 @@ pub(crate) const fn door(command: &Command) -> Door {
         Command::Input(_)
         | Command::SetPortDevice { .. }
         | Command::SetCheats(_)
+        | Command::SetGbaCheats(_)
+        | Command::SwipeGbaCards(_)
         | Command::NeoGeoCabinet(_) => Door::Event,
         Command::StartGdb { .. } => Door::Write,
         Command::Workspace(action) if writes(action) => Door::Write,
-        Command::SetGbaCheats(_)
-        | Command::SwipeGbaCards(_)
-        | Command::InsertUnit(_)
+        Command::InsertUnit(_)
         | Command::Palette(_)
         | Command::ImportCdBram(_)
         | Command::ImportPceSave(..)
@@ -335,12 +346,6 @@ const fn writes(action: &WorkspaceCommand) -> bool {
         | WorkspaceCommand::NeoSystemLiveDips(_) => true,
         action => action.requires_pause(),
     }
-}
-
-/// The set that a cheat event holds. `None` for a code this build cannot read.
-pub(crate) fn patches(codes: &[String]) -> Option<Patches> {
-    let patches: Result<Vec<Patch>, _> = codes.iter().map(|code| code.parse()).collect();
-    patches.ok().map(Patches::from_patches)
 }
 
 fn tainted(movie: &BenchMovie) -> bool {
@@ -497,14 +502,16 @@ impl MovieState {
         }
     }
 
-    /// The cheats in force where the movie stands. Every movie starts without
-    /// any. `None` without a movie.
-    pub(crate) fn cheats(&self) -> Option<Patches> {
+    /// The cheats that the log has switched on where the movie stands. The
+    /// host has none on when a movie starts, but the start state of a Game Boy
+    /// Advance can hold a list, which stays in the machine. `None` without a
+    /// movie.
+    pub(crate) fn cheats(&self) -> Option<Cheats> {
         Some(cheats_at(self.movie()?, self.position()?))
     }
 }
 
-pub(crate) fn cheats_at(movie: &BenchMovie, at: Position) -> Patches {
+pub(crate) fn cheats_at(movie: &BenchMovie, at: Position) -> Cheats {
     let fed = usize::try_from(at.records).unwrap_or(usize::MAX);
     let mut records = movie.log.records().iter().take(fed).rev();
     let codes = records.find_map(|record| match record {
@@ -514,7 +521,9 @@ pub(crate) fn cheats_at(movie: &BenchMovie, at: Position) -> Patches {
         },
         _ => None,
     });
-    codes.and_then(|codes| patches(codes)).unwrap_or_default()
+    codes
+        .and_then(|codes| Cheats::parse(codes))
+        .unwrap_or_default()
 }
 
 impl MovieState {

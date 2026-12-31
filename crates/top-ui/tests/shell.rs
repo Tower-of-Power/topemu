@@ -6001,6 +6001,7 @@ fn a_movie_command_that_cannot_run_says_why() {
         (MovieOffer::Part("XBAND"), "XBAND"),
         (MovieOffer::LighterExecution, "Accurate"),
         (MovieOffer::OutsideLine, "modem"),
+        (MovieOffer::Linked, "Linked consoles"),
         (MovieOffer::Modified, "debugger"),
         (MovieOffer::NoRestart, "from its file"),
     ] {

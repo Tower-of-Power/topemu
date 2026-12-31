@@ -511,12 +511,9 @@ impl GbaSession {
     /// Enable Exact observation through the shared multiplexer.
     ///
     /// # Errors
-    /// Refuses restricted or movie-controlled sessions.
+    /// Refuses restricted sessions.
     pub fn debugger(&mut self) -> Result<&mut GbaDebugMux, top_host_api::EventError> {
         self.gate.check()?;
-        if self.recording.is_some() || self.replay.is_some() {
-            return Err(top_host_api::EventError::Refused);
-        }
         self.inspected = true;
         Ok(self.debugger.get_or_insert_with(|| GbaDebugMux {
             symbols: self.symbols.clone(),
@@ -528,7 +525,7 @@ impl GbaSession {
     /// The observed write still reaches the mapped device.
     ///
     /// # Errors
-    /// Refuses restricted or movie-controlled sessions.
+    /// Refuses restricted sessions.
     pub fn set_guest_console(&mut self, address: Option<u32>) -> Result<(), DebugError> {
         let capture = &mut self.debugger().map_err(|_| DebugError::Refused)?.capture;
         if address != capture.console_address {
@@ -569,7 +566,7 @@ impl GbaSession {
     /// Writes require an admitted stopped cut and an open integrity gate.
     pub fn debug_write(&mut self, at: GbaCut, write: GbaDebugWrite) -> Result<(), MutationError> {
         self.gate.check().map_err(|_| MutationError::NoAdmission)?;
-        if self.debugger.is_none() || self.recording.is_some() || self.replay.is_some() {
+        if self.debugger.is_none() {
             return Err(MutationError::NoAdmission);
         }
         self.system.debug_write(at, write)?;
@@ -623,7 +620,7 @@ impl GbaSession {
     }
 
     pub(super) fn debugger_permitted(&self) -> bool {
-        self.gate.check().is_ok() && self.recording.is_none() && self.replay.is_none()
+        self.gate.check().is_ok()
     }
 
     pub(super) fn debugger_has_host_stop(&self) -> bool {

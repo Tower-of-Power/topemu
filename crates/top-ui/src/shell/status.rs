@@ -81,6 +81,8 @@ pub enum MovieOffer {
     LighterExecution,
     /// The game talks to an outside line.
     OutsideLine,
+    /// Several consoles run together.
+    Linked,
     /// Only a recording from power-on takes cheats.
     Cheats,
     /// The debugger, or a cheat that is off now, changed the machine.
@@ -97,6 +99,7 @@ impl MovieOffer {
             Self::Part(part) => t!("shell-movie-no-part", part = part),
             Self::LighterExecution => t!("shell-movie-no-lighter"),
             Self::OutsideLine => t!("shell-movie-no-line"),
+            Self::Linked => t!("shell-movie-no-linked"),
             Self::Cheats => t!("shell-movie-no-cheats"),
             Self::Modified => t!("shell-movie-no-modified"),
             Self::NoRestart => t!("shell-movie-no-restart"),

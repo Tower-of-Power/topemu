@@ -104,6 +104,7 @@ fn a_game_records_from_power_on_or_from_here_and_plays_the_file() {
         Family::Atari2600,
         Family::GameBoy,
         Family::GameBoyColor,
+        Family::GameBoyAdvance,
         Family::PcEngine,
         Family::SuperGrafx,
         Family::Snes,

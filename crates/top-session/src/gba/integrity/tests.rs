@@ -3,13 +3,15 @@
 //! direct entry) with the stock-boot qualification forced on. It proves the
 //! gate, not the stock image.
 
-use alloc::boxed::Box;
 use top_core::gba::{CartInput, GbaCut, GbaInput, KeyMask, SensorSample};
-use top_host_api::{CoreSession, EnhancementClass, EventError, StateContext, clock::ClockAct};
+use top_host_api::{
+    CoreSession, DevicePath, EnhancementClass, EventError, HostEvent, HostEventKind, StateContext,
+    clock::ClockAct,
+};
 
-use super::{BOOT, CHEATS, CLAIMED, GbaClaimError, MOVIE, VERIFY};
+use super::{BOOT, CHEATS, CLAIMED, GbaClaimError};
 use crate::{
-    IntegrityClaim,
+    IntegrityClaim, VerifyGate,
     gba::{
         GbaNetplay, GbaNetplayError, GbaNetplayPolicy, GbaSession,
         tests::{launch, run},
@@ -59,10 +61,6 @@ fn evidence_records_the_cold_inputs_and_must_match() {
     assert_eq!(
         session.enter_integrity_claim(IntegrityClaim::Ranked, &other),
         Err(GbaClaimError::Evidence)
-    );
-    assert_eq!(
-        session.enter_integrity_claim(IntegrityClaim::Verify, &evidence),
-        Err(GbaClaimError::Refused(VERIFY))
     );
     assert_eq!(claim(&mut session, IntegrityClaim::Hardcore), Ok(()));
     assert_eq!(session.claim_evidence(), Some(evidence));
@@ -127,37 +125,55 @@ fn touched_sessions_cannot_claim() {
 }
 
 #[test]
-fn verify_replays_from_cold_and_rejects_a_mismatch() {
-    let mut source = admitted(1);
-    source.start_recording().unwrap();
-    source
-        .push_input(GbaCut::new(0), GbaInput::Keys(KeyMask::new(0x20).unwrap()))
-        .unwrap();
-    run(&mut source, false);
-    let movie = source.finish_recording().unwrap();
-    let end = source.state_hash().unwrap();
+fn under_verify_only_the_movie_reaches_the_machine() {
+    let mut session = admitted(1);
+    let hold = session.enter_verify().unwrap();
+    let pad = HostEventKind::Pad {
+        port: 0,
+        buttons: 1 << 3,
+    };
+    let keys = GbaInput::Keys(KeyMask::new(1).unwrap());
+    assert!(session.push_input(GbaCut::new(0), keys).is_err());
+    crate::verify::proof::only_the_movie_reaches(&mut session, hold, &pad, false);
+}
 
-    for (expected, result) in [(end, Ok(true)), (end ^ 1, Err(GbaClaimError::Mismatch))] {
-        let mut verifier = admitted(2);
-        verifier
-            .start_verification(movie.clone(), expected)
-            .unwrap();
+#[test]
+fn a_verification_takes_sensors_clock_and_pad_from_its_movie() {
+    let event = |kind| HostEvent { at: None, kind };
+    let sensors = HostEventKind::GbaSensors {
+        seat: 0,
+        solar: 3,
+        gyro_z: 4,
+        tilt_x: 5,
+        tilt_y: 6,
+    };
+    let clock = HostEventKind::Clock {
+        path: DevicePath::CONSOLE,
+        act: ClockAct::Advance(3_600),
+    };
+    let plug = |port, device| HostEventKind::PortDevice { port, device };
+    let mut free = admitted(1);
+    let mut session = admitted(2);
+    let hold = session.enter_verify().unwrap();
+    for kind in [sensors, clock] {
         assert_eq!(
-            verifier.active_integrity_claim(),
-            Some(IntegrityClaim::Verify)
+            session.push_event(event(kind.clone())),
+            Err(EventError::Refused)
         );
-        assert_eq!(verifier.verification_result(), Ok(false));
-        run(&mut verifier, false);
-        assert_eq!(verifier.verification_result(), result);
-        assert_eq!(verifier.active_integrity_claim().is_some(), result.is_ok());
+        session.feed_verified(&hold, event(kind.clone())).unwrap();
+        free.push_event(event(kind)).unwrap();
     }
-
-    let mut cheated = movie;
-    cheated.events[0].mutation = crate::gba::GbaMutation::Cheats(Box::new([cheat()]));
-    assert_eq!(
-        admitted(3).start_verification(cheated, end),
-        Err(GbaClaimError::Refused(MOVIE))
-    );
+    assert_eq!(session.feed_verified(&hold, event(plug(0, 1))), Ok(()));
+    for (port, device) in [(0, 2), (1, 1)] {
+        assert_eq!(
+            session.feed_verified(&hold, event(plug(port, device))),
+            Err(EventError::Unsupported)
+        );
+    }
+    run(&mut free, false);
+    run(&mut session, false);
+    assert_eq!(session.state_hash().unwrap(), free.state_hash().unwrap());
+    assert!(session.holds_verify());
 }
 
 #[test]
@@ -188,28 +204,18 @@ fn ranked_desync_ends_the_claim_before_resync() {
 }
 
 #[test]
-fn active_claim_refuses_playback() {
-    let mut source = admitted(1);
-    source.start_recording().unwrap();
-    source.set_live_cheats(source.cut(), &[cheat()]).unwrap();
-    run(&mut source, false);
-    let movie = source.finish_recording().unwrap();
-
+fn a_ranked_claim_is_not_replaced_by_another() {
     let mut session = admitted(2);
     claim(&mut session, IntegrityClaim::Ranked).unwrap();
-    assert_eq!(
-        session.start_playback(movie),
-        Err(crate::gba::GbaMovieError::Busy)
-    );
     assert_eq!(
         session.set_integrity_mode(true),
         Err(GbaClaimError::Refused(CLAIMED))
     );
-    session.start_recording().unwrap();
+    assert!(session.enter_verify().is_err());
 }
 
 #[test]
-fn a_clock_change_ends_eligibility_and_only_the_sealed_log_brings_one() {
+fn a_clock_change_ends_eligibility() {
     let act = ClockAct::Advance(3_600);
     for kind in [IntegrityClaim::Hardcore, IntegrityClaim::Ranked] {
         let mut session = admitted(1);
@@ -222,16 +228,4 @@ fn a_clock_change_ends_eligibility_and_only_the_sealed_log_brings_one() {
         claim(&mut changed, IntegrityClaim::Ranked),
         Err(GbaClaimError::RequiresColdBoot)
     );
-
-    let mut source = admitted(3);
-    source.start_recording().unwrap();
-    source.change_clock(act).unwrap();
-    run(&mut source, false);
-    let movie = source.finish_recording().unwrap();
-    let end = source.state_hash().unwrap();
-    let mut verifier = admitted(4);
-    verifier.start_verification(movie, end).unwrap();
-    assert_eq!(verifier.change_clock(act), Err(EventError::Refused));
-    run(&mut verifier, false);
-    assert_eq!(verifier.verification_result(), Ok(true));
 }

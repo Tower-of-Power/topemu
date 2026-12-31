@@ -408,10 +408,7 @@ pub(super) use quiet::{Lead, Overwritten};
 use super::{
     BiosImage, GbaBoot, GbaConsole, GbaContent, GbaCut, GbaIdentity, GbaInput, GbaTimebase,
     MasterCycle, SaveHardware, SeatId, SioSignals,
-    cart::{
-        CartCold, CartError, CartWiring, Cartridge, GpioReadback, GpioWiring, ROM_MAX, RtcSeed,
-        video_pak,
-    },
+    cart::{CartCold, CartError, CartWiring, Cartridge, GpioWiring, ROM_MAX, RtcSeed, video_pak},
     debug::{GbaBeat, GbaEvent, GbaWait, GbaWriter},
     devices::{Devices, Slot},
     dma::Dma,
@@ -499,29 +496,15 @@ pub enum GbaConfigError {
 
 /// The wiring that selects a different machine for the same media.
 fn wiring_record(save: SaveHardware, cart: &GbaCartConfig) -> [u8; 5] {
-    let (chip, manufacturer, device) = match save {
-        SaveHardware::None => (0, 0, 0),
-        SaveHardware::Sram32K => (1, 0, 0),
-        SaveHardware::Flash64K(id) => (2, id.manufacturer, id.device),
-        SaveHardware::Flash128K(id) => (3, id.manufacturer, id.device),
-        SaveHardware::Eeprom512B => (4, 0, 0),
-        SaveHardware::Eeprom8K => (5, 0, 0),
-        SaveHardware::EepromUnresolved => (6, 0, 0),
-    };
-    let gpio = cart.gpio.map_or(0, |gpio| {
-        1 | u8::from(gpio.rtc) << 1
-            | u8::from(gpio.readback == GpioReadback::Merged) << 2
-            | u8::from(gpio.solar) << 3
-            | u8::from(gpio.gyro) << 4
-            | u8::from(gpio.rumble) << 5
-    });
-    // Board layout bits. Zero mapper, reader and tilt bits leave older
-    // fingerprints unchanged.
-    let layout = u8::from(cart.mirroring)
-        | u8::from(cart.video_pak) << 1
-        | cart.ereader.map_or(0, |reader| reader as u8) << 2
-        | u8::from(cart.tilt) << 4;
-    [chip, manufacturer, device, layout, gpio]
+    CartWiring {
+        save,
+        mirroring: cart.mirroring,
+        gpio: cart.gpio,
+        video_pak: cart.video_pak,
+        ereader: cart.ereader,
+        tilt: cart.tilt,
+    }
+    .record()
 }
 
 impl GbaConfig {
