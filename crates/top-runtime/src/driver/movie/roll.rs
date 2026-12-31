@@ -282,10 +282,7 @@ impl Driver<'_> {
             .seek_plan(turn, editor.live)
             .ok_or(MovieRefusal::Roll(RollError::Turn))?;
         let before = checkpoint(&mut *self.session).map_err(MovieRefusal::Hash)?;
-        let cheats = match &self.cheats {
-            Some(super::Cheats::Patches(patches)) => patches.clone(),
-            _ => top_cheats::Patches::default(),
-        };
+        let cheats = self.cheats.clone().unwrap_or_default();
         let result = self.replay_roll(&mut editor.roll, &mut plan);
         if matches!(result, Err(CommandError::Load(GuardError::Restore { .. }))) {
             return result;

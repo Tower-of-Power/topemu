@@ -74,6 +74,8 @@ shell-movie-no-system = このゲームのムービーはまだ記録できま�
 shell-movie-no-lighter = ムービーには「高精度」が必要です。ゲーム設定で「高精度」を選び、ゲームを開き直してください。
 # Context: Tooltip of a disabled menu item that records a movie, also after its name in the command list: the game uses a modem. Room: two lines.
 shell-movie-no-line = モデム回線から届くデータはムービーに記録できません。
+# Context: Tooltip of a disabled menu item that records a movie, also after its name in the command list: several consoles run together over a link cable. Room: two lines.
+shell-movie-no-linked = 接続した本体はまだ記録できません。
 # Context: Tooltip of a disabled menu item that records a movie, also after its name in the command list: cheats are on. Room: two lines.
 shell-movie-no-cheats = チートがこのゲームを変更しました。代わりに電源投入から記録してください。
 # Context: Tooltip of a disabled menu item that records a movie, also after its name in the command list: the user changed the game's memory in the debugger, or used a cheat that is off now. Room: two lines.

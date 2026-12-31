@@ -10,7 +10,7 @@ use top_workbench::{
     BenchMovie, Console, Manifest, Medium, MovieStart, Record, SeatManifest, TaintReason,
 };
 
-use super::{first_of_each_file, hex, scheme, target};
+use super::{cards, first_of_each_file, hex, scheme, target};
 
 /// A movie, for people and tools. Fields are counted from the power-on of the
 /// machine, so a movie that starts from a state does not begin at 0.
@@ -138,7 +138,8 @@ struct Replay<'a> {
     supported: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     reason: Option<String>,
-    /// One file each, in the order to give them.
+    /// One file each, in the order to give them. The strips of e-Reader cards
+    /// come last. A card file that holds several of them is given once.
     media_files: Vec<Image<'a>>,
 }
 
@@ -231,6 +232,15 @@ fn image(medium: &Medium) -> Image<'_> {
     }
 }
 
+fn card(strip: &cards::Strip) -> Image<'static> {
+    Image {
+        role: cards::STRIP,
+        scheme: "SHA-256",
+        digest: hex(&strip.id.sha256),
+        size: strip.id.len,
+    }
+}
+
 fn entry(entry: &Entry) -> EntryRow<'_> {
     EntryRow {
         id: &entry.id,
@@ -277,6 +287,7 @@ fn replay(movie: &BenchMovie) -> Replay<'_> {
             reason: None,
             media_files: first_of_each_file(&family.media(row))
                 .map(|(_, medium)| image(medium))
+                .chain(family.strips(movie).iter().map(card))
                 .collect(),
         },
         Err(reason) => Replay {

@@ -46,6 +46,7 @@ pub(super) fn record_offer(game: &Running) -> Option<MovieOffer> {
     Some(match game.core.runtime.status().record_offer {
         RecordOffer::Unsupported => MovieOffer::NotHere,
         RecordOffer::OutsideLine => MovieOffer::OutsideLine,
+        RecordOffer::Linked => MovieOffer::Linked,
         RecordOffer::Cheats => MovieOffer::Cheats,
         RecordOffer::Modified => MovieOffer::Modified,
         RecordOffer::Ready => MovieOffer::Ready,

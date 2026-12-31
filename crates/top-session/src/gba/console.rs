@@ -80,7 +80,9 @@ impl GbaSession {
         Self::from_config(config)
     }
 
-    pub(super) fn has_log_ports(&self) -> bool {
+    /// Whether the developer log ports are fitted.
+    #[must_use]
+    pub fn has_log_ports(&self) -> bool {
         self.identity().extensions_sha256 == gba_log_ports_extensions()
     }
 

@@ -56,6 +56,26 @@ fn launch_program(instance: u64, program: &[u32]) -> GbaSession {
     .unwrap()
 }
 
+/// The override chose this board. A movie names it instead.
+#[test]
+fn a_named_board_gives_the_machine_of_the_launch() {
+    let mut first = launch(1);
+    let wiring = first.wiring().unwrap();
+    let (boot, bytes) =
+        resolve_gba_firmware(GbaFirmwareSource::Open, GbaEntry::DirectCart, None).unwrap();
+    let rom = [0xeaff_fffe_u32, 0].into_iter().flat_map(u32::to_le_bytes);
+    let mut second = GbaSession::launch(
+        GbaConsole::Agb001,
+        NonZeroU64::new(1).unwrap(),
+        GbaFirmware { boot, bytes },
+        Some(GbaGamePak::on_board(rom.collect(), wiring).unwrap()),
+        first.cold_inputs().clone(),
+    )
+    .unwrap();
+    assert_eq!(second.wiring(), Some(wiring));
+    assert_eq!(second.state_hash(), first.state_hash());
+}
+
 struct Sink;
 
 impl top_host_api::AudioSink for Sink {
@@ -219,9 +239,8 @@ fn run_ahead_only_publishes_future_picture() {
 }
 
 #[test]
-fn cold_movie_records_save_clock_sensor_and_live_mutation() {
+fn cold_inputs_sensor_key_and_live_cheat_reach_the_machine() {
     let mut session = launch(1);
-    session.start_recording().unwrap();
     session
         .push_input(
             GbaCut::new(0),
@@ -232,23 +251,15 @@ fn cold_movie_records_save_clock_sensor_and_live_mutation() {
     let cheat = top_cheats::gba::decode_raw(top_cheats::Kind::Ram, "02000000:12345678").unwrap();
     session.set_live_cheats(session.cut(), &[cheat]).unwrap();
     assert_eq!(run(&mut session, false).0, RunOutcome::FrameDone);
-    let movie = session.finish_recording().unwrap();
-    assert_eq!(movie.manifest.cold.rtc.second, 37);
-    assert_eq!(movie.manifest.cold.save.as_ref().unwrap()[0], 0xa7);
-    let movie = GbaMovie::decode(&movie.encode().unwrap()).unwrap();
-    let mut receiver = launch(2);
-    receiver.start_playback(movie).unwrap();
-    assert_eq!(run(&mut receiver, false).0, RunOutcome::FrameDone);
-    assert!(receiver.playback_finished());
+    assert_eq!(session.cold_inputs().rtc.second, 37);
+    assert_eq!(session.cold_inputs().save.as_ref().unwrap()[0], 0xa7);
     assert_eq!(
-        receiver
-            .debug_peek(receiver.cut(), KEYS, Size::Word)
-            .unwrap(),
+        session.debug_peek(session.cut(), KEYS, Size::Word).unwrap(),
         0x03df
     );
     assert_eq!(
-        receiver
-            .debug_peek(receiver.cut(), 0x0200_0000, Size::Long)
+        session
+            .debug_peek(session.cut(), 0x0200_0000, Size::Long)
             .unwrap(),
         0x1234_5678
     );
@@ -561,12 +572,11 @@ fn timer_irq_stops_at_arm_handler_entry_and_exposes_the_irq_bank() {
 }
 
 #[test]
-fn device_program_runs_in_order_and_survives_file_and_movie_round_trips() {
+fn device_program_runs_in_order_and_survives_a_file_round_trip() {
     use top_cheats::gba::{DeviceFormat, decode_device};
 
     let mut session = launch(1);
     let at = session.cut();
-    session.start_recording().unwrap();
     let mut program = decode_device(DeviceFormat::RawV1, "22000020 02000010").unwrap();
     program.append(decode_device(DeviceFormat::CodeBreaker,
         "82000000 0001\n72000000 0001\n42000004 FFFF\n00010003 0002\nE2000000 0003\n22000000 0080\n62000000 0084"
@@ -580,19 +590,11 @@ fn device_program_runs_in_order_and_survives_file_and_movie_round_trips() {
     );
     session.set_live_cheat_program(at, &program).unwrap();
     assert_eq!(run(&mut session, false).0, RunOutcome::FrameDone);
-    let movie = session.finish_recording().unwrap();
     let file = session.save_bytes(StateContext::File).unwrap();
-
-    let mut replay = launch(2);
-    replay
-        .start_playback(GbaMovie::decode(&movie.encode().unwrap()).unwrap())
-        .unwrap();
-    assert_eq!(run(&mut replay, false).0, RunOutcome::FrameDone);
-    assert!(replay.playback_finished());
 
     let mut restored = launch(3);
     restored.load_bytes(StateContext::File, &file).unwrap();
-    for session in [&session, &replay, &restored] {
+    for session in [&session, &restored] {
         let at = session.cut();
         for (addr, expected) in [
             (0x0200_0000, 0x84),
@@ -1254,7 +1256,7 @@ fn log_ports_print_to_the_console_and_refuse_claims() {
 }
 
 #[test]
-fn a_clock_event_is_admitted_recorded_and_replayed() {
+fn a_clock_event_is_admitted_at_the_present_cut_only() {
     let event = |at, path, act| HostEvent {
         at,
         kind: HostEventKind::Clock { path, act },
@@ -1262,7 +1264,6 @@ fn a_clock_event_is_admitted_recorded_and_replayed() {
     let here = DevicePath::CONSOLE;
     let date = CivilTime::new(1_709_211_909).unwrap();
     let mut session = launch(1);
-    session.start_recording().unwrap();
     run(&mut session, false);
     let before = session.system.gba_rtc().unwrap();
     session
@@ -1288,23 +1289,4 @@ fn a_clock_event_is_admitted_recorded_and_replayed() {
             Err(error)
         );
     }
-    run(&mut session, false);
-    let movie = session.finish_recording().unwrap();
-    assert_eq!(movie.events.len(), 2);
-    let movie = GbaMovie::decode(&movie.encode().unwrap()).unwrap();
-
-    let mut receiver = launch(2);
-    receiver.start_playback(movie).unwrap();
-    assert_eq!(
-        receiver.push_event(event(None, here, ClockAct::Advance(1))),
-        Err(EventError::Refused)
-    );
-    while !receiver.playback_finished() {
-        assert_eq!(run(&mut receiver, false).0, RunOutcome::FrameDone);
-    }
-    assert_eq!(receiver.system.gba_rtc(), session.system.gba_rtc());
-    assert_eq!(
-        receiver.state_hash().unwrap(),
-        session.state_hash().unwrap()
-    );
 }

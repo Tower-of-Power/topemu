@@ -11,10 +11,18 @@ use top_host_api::{CoreSession, FrameRef, PcmBatch, StateContext, StateError};
 use crate::IntegrityClaim;
 
 use super::{
-    GbaCheckpoint, GbaFieldEvidence, GbaMovieManifest, GbaRunError, GbaSession, PCM_RATE, Picture,
+    GbaCartInputs, GbaCheckpoint, GbaFieldEvidence, GbaRunError, GbaSession, PCM_RATE, Picture,
 };
 
-pub type GbaPeerIdentity = crate::execution::PeerEvidence<GbaMovieManifest>;
+/// The machine that both peers start, before any input.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct GbaColdMachine {
+    /// Fingerprint of the effective media, BIOS, resolved wiring and schema.
+    pub machine: [u8; 16],
+    pub cold: GbaCartInputs,
+}
+
+pub type GbaPeerIdentity = crate::execution::PeerEvidence<GbaColdMachine>;
 
 impl GbaSession {
     /// Cold netplay evidence, including the actual opening cut.
@@ -22,11 +30,19 @@ impl GbaSession {
     /// # Errors
     /// Requires a canonical, untouched cold start with a reported schedule.
     pub fn netplay_identity(&mut self) -> Result<GbaPeerIdentity, GbaNetplayError> {
-        if !self.movie_available() {
+        if self.gate.is_tainted(self.cut().edge())
+            || self.system.gba_last_input_seq().is_some()
+            || self.live_cheats()
+            || self.debugger.is_some()
+            || self.saves_detached
+        {
             return Err(GbaNetplayError::Refused);
         }
         Ok(GbaPeerIdentity {
-            machine: self.movie_manifest(),
+            machine: GbaColdMachine {
+                machine: self.system.gba_fingerprint(),
+                cold: self.cold.clone(),
+            },
             execution: self.execution().ok_or(GbaNetplayError::Refused)?,
             initial_durable: Sha256::digest(self.cold.save.as_deref().unwrap_or_default()).into(),
             initial_state: self.state_hash()?,
@@ -323,7 +339,7 @@ impl GbaNetplay {
                     .map_err(GbaNetplayError::Input)?;
             }
             self.session
-                .run_unobserved(None)
+                .run_unobserved()
                 .map_err(GbaNetplayError::Run)?;
             log = core::mem::take(&mut self.session.capture.log);
             let evidence = self

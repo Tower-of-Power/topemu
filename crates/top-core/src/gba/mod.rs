@@ -240,6 +240,9 @@ pub fn new_gba(config: GbaConfig) -> Result<System<Gba>, GbaConfigError> {
     Gba::power_on(config)
 }
 
+/// The first byte of the record of a card scan, see [`GbaInput::to_record`].
+const CARD_SCAN: u8 = 3;
+
 fn queue_seat_input(
     board: &mut board::Machine,
     cut: GbaCut,
@@ -273,7 +276,7 @@ fn queue_seat_input(
             .inputs
             .iter()
             .flatten()
-            .filter(|input| input.record[0] == 3)
+            .filter(|input| input.record[0] == CARD_SCAN)
             .count();
         if scheduled + reader.queued() >= cart::ereader::QUEUE {
             return Err(InputError::QueueFull);
@@ -332,6 +335,11 @@ impl GbaExt for System<Gba> {
             .map_or(&[], cart::Cartridge::backup_bytes)
     }
 
+    fn gba_wiring(&self) -> Option<cart::CartWiring> {
+        let pak = self.machine().devices.cart.0.as_ref()?;
+        Some(pak.wiring())
+    }
+
     fn gba_rtc(&self) -> Option<cart::RtcSeed> {
         self.machine().devices.cart.rtc_at(self.gba_cut())
     }
@@ -381,6 +389,23 @@ impl GbaExt for System<Gba> {
             .0
             .as_ref()
             .is_some_and(|cart| cart.reader.is_some())
+    }
+
+    fn gba_card_waiting(&self) -> bool {
+        let machine = self.machine();
+        let reader = machine
+            .devices
+            .cart
+            .0
+            .as_ref()
+            .and_then(|cart| cart.reader.as_ref());
+        reader.is_some_and(|reader| reader.cards().next().is_some())
+            || machine
+                .board
+                .inputs
+                .iter()
+                .flatten()
+                .any(|input| input.record[0] == CARD_SCAN)
     }
 
     fn gba_has_card(&self, id: CardId) -> bool {

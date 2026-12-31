@@ -10,10 +10,10 @@ use top_workbench::{
     SeatClock, SeatImage, SeatManifest, SeatState,
 };
 
-use super::{Cheats, Command, CommandError, Driver, Event, HostEvent, Reply, StateError};
+use super::{Command, CommandError, Driver, Event, HostEvent, Reply, StateError};
 use crate::movie::{
-    self, Claim, Deck, Door, MovieCommand, MovieEvent, MovieRefusal, Playback, RecordOffer, SEAT,
-    Turn, VerifyRefusal, check_digests,
+    self, Cheats, Claim, Deck, Door, MovieCommand, MovieEvent, MovieRefusal, Playback, RecordOffer,
+    SEAT, Turn, VerifyRefusal, check_digests,
 };
 
 /// A cue of the player that the driver carries out before the turn.
@@ -60,13 +60,15 @@ impl Driver<'_> {
             return Ok(());
         }
         // The set of cheats is looked at when a movie starts, and the claim
-        // of a session is no change of its machine.
-        if door != Door::Write
-            && !matches!(
-                command,
-                Command::SetCheats(_) | Command::SetIntegrityMode(_)
-            )
-        {
+        // of a session is no change of its machine. A Game Boy Advance keeps
+        // its list in the machine, and an empty one leaves a new machine as
+        // it was.
+        let untouched = match command {
+            Command::SetCheats(_) | Command::SetIntegrityMode(_) => true,
+            Command::SetGbaCheats(program) => program.operations().len() == 0,
+            _ => door == Door::Write,
+        };
+        if !untouched {
             self.movie.fresh = false;
         }
         if self.movie.ended() {
@@ -133,12 +135,10 @@ impl Driver<'_> {
 
     /// What keeps this machine from any movie until the user changes it.
     fn movie_obstacle(&self) -> Option<(MovieRefusal, RecordOffer)> {
-        let cheats = match &self.cheats {
-            None => false,
-            Some(Cheats::Patches(patches)) => !patches.is_empty(),
-            Some(Cheats::Gba(_)) => true,
-        };
-        if self.meganet.is_some() {
+        let cheats = self.cheats.as_ref().is_some_and(|list| !list.is_empty());
+        if self.session.linked_consoles() {
+            Some((MovieRefusal::Linked, RecordOffer::Linked))
+        } else if self.meganet.is_some() {
             Some((MovieRefusal::OutsideLine, RecordOffer::OutsideLine))
         } else if cheats {
             Some((MovieRefusal::Cheats, RecordOffer::Cheats))
@@ -151,11 +151,11 @@ impl Driver<'_> {
     }
 
     pub(super) fn record_offer(&self) -> RecordOffer {
-        if !self.movie.recordable {
-            return RecordOffer::Unsupported;
+        match self.movie_obstacle() {
+            Some((_, RecordOffer::Linked)) => RecordOffer::Linked,
+            _ if !self.movie.recordable => RecordOffer::Unsupported,
+            obstacle => obstacle.map_or(RecordOffer::Ready, |(_, offer)| offer),
         }
-        self.movie_obstacle()
-            .map_or(RecordOffer::Ready, |(_, offer)| offer)
     }
 
     fn live_row(&mut self, system: &str) -> Result<SeatManifest, MovieRefusal> {
@@ -203,6 +203,11 @@ impl Driver<'_> {
         self.movie_ready()?;
         if !here && !self.movie.fresh {
             return Err(MovieRefusal::NotAtPowerOn);
+        }
+        if here && self.session.gba_card_waiting() {
+            // The state names the card, and only a swipe event tells a player
+            // of the movie to bring it.
+            return Err(MovieRefusal::CardInReader);
         }
         let manifest = self.live_manifest(system)?;
         let marks = self.marks().map_err(MovieRefusal::Hash)?;
@@ -442,27 +447,36 @@ impl Driver<'_> {
         Ok(())
     }
 
-    /// After going back: the cheats are those of the place in the log. The
-    /// state does not hold them. An equal set is not sent again, because that
-    /// clears the rewind history of some sessions.
+    /// After going back: the cheats are those of the place in the log. Except
+    /// on the Game Boy Advance, the state does not hold them. An equal set is
+    /// not sent again, because that clears the rewind history of some sessions.
     pub(super) fn follow_movie_cheats(&mut self) {
-        let Some(patches) = self.movie.cheats() else {
+        let Some(cheats) = self.movie.cheats() else {
             return;
         };
-        self.apply_movie_cheats(patches);
+        self.apply_movie_cheats(cheats);
     }
 
-    fn apply_movie_cheats(&mut self, patches: top_cheats::Patches) {
-        let same = match &self.cheats {
-            None => patches.is_empty(),
-            Some(Cheats::Patches(live)) => *live == patches,
-            // No movie holds such a list, and none starts with one.
-            Some(Cheats::Gba(_)) => true,
-        };
-        if !same {
-            self.session.set_cheats(patches.clone());
-            self.cheats = Some(Cheats::Patches(patches));
+    fn apply_movie_cheats(&mut self, cheats: Cheats) {
+        if self.cheats.is_none() && cheats.is_empty() {
+            return;
         }
+        let live = self.cheats.take().unwrap_or_default();
+        self.cheats = Some(match (live, cheats) {
+            (live, cheats) if live == cheats => live,
+            // The restored state has the list already.
+            (Cheats::Gba(_), Cheats::Patches(_)) => self.follow_gba_cheats(Box::default()),
+            (_, Cheats::Gba(program)) => self.follow_gba_cheats(program),
+            (Cheats::Patches(_), Cheats::Patches(patches)) => {
+                self.session.set_cheats(patches.clone());
+                Cheats::Patches(patches)
+            }
+        });
+    }
+
+    fn follow_gba_cheats(&mut self, program: Box<top_cheats::gba::Program>) -> Cheats {
+        self.session.follow_gba_cheats(&program);
+        Cheats::Gba(program)
     }
 
     fn load_file(&mut self, bytes: &[u8]) -> Result<(), CommandError> {

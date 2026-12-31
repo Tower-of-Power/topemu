@@ -60,6 +60,10 @@ pub trait GbaExt: Sized {
     #[must_use]
     fn gba_backup_bytes(&self) -> &[u8];
 
+    /// The board of the Game Pak, `None` without one.
+    #[must_use]
+    fn gba_wiring(&self) -> Option<cart::CartWiring>;
+
     /// The running calendar, on boards with an RTC.
     #[must_use]
     fn gba_rtc(&self) -> Option<cart::RtcSeed>;
@@ -81,6 +85,11 @@ pub trait GbaExt: Sized {
 
     #[must_use]
     fn gba_has_ereader(&self) -> bool;
+
+    /// Whether the state names a card: in the reader, waiting for it, or in the
+    /// input queue.
+    #[must_use]
+    fn gba_card_waiting(&self) -> bool;
 
     #[must_use]
     fn gba_has_card(&self, id: CardId) -> bool;

@@ -6000,6 +6000,7 @@ fn a_movie_command_that_cannot_run_says_why() {
         (MovieOffer::NotHere, "cannot be recorded yet"),
         (MovieOffer::LighterExecution, "Accurate"),
         (MovieOffer::OutsideLine, "modem"),
+        (MovieOffer::Linked, "Linked consoles"),
         (MovieOffer::Modified, "debugger"),
         (MovieOffer::NoRestart, "from its file"),
     ] {

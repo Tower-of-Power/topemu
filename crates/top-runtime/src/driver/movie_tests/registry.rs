@@ -151,6 +151,7 @@ fn each_family_opens_its_movie_from_files() {
     let a5200 = a5200::cartridge();
     let game_boy = gb::rom(0, 0, 0, &[0x18, 0xfe]);
     let other_boy = gb::rom(0, 0, 0, &[0x00, 0x18, 0xfd]);
+    let advance = gba::reader();
     let lynx = lynx::bll(lynx::PAD_READER);
     let hucard = pce::reader_rom(0);
     // A copier header is not part of the card.
@@ -177,6 +178,7 @@ fn each_family_opens_its_movie_from_files() {
             vec![&a5200],
         ),
         ("gb", record(gb::boot_dmg(&game_boy)), vec![&game_boy]),
+        ("gba", record(gba::console(&advance)), vec![&advance]),
         (
             "lynx",
             record(lynx::standalone(
@@ -234,6 +236,68 @@ fn each_family_opens_its_movie_from_files() {
             .open(&movie, &media)
             .unwrap_or_else(|error| panic!("{core}: {error}"));
         assert_eq!(play(machine, &movie), REPRODUCED, "{core}");
+    }
+}
+
+/// The movie has only the digests of the strips, so their files are given too.
+#[test]
+fn an_e_reader_takes_its_cards_from_files() {
+    let shelf = Shelf::new();
+    let rom = gba::ereader_rom();
+    let clock = VirtualClock::default();
+    let mut recorder = rig(&clock, gba::ereader(&rom), None);
+    let strips = [0, 4].map(gba::strip);
+    recorder.record();
+    recorder.run(1);
+    // The first strip goes through the reader again later.
+    for swiped in [vec![strips[0].clone()], strips.to_vec()] {
+        let swipe = Command::SwipeGbaCards(swiped);
+        recorder.driver.command(swipe).unwrap();
+        recorder.run(1);
+    }
+    let movie = recorder.stop();
+    assert_eq!(movie.log.records().len(), 3);
+
+    let game = shelf.file("game.gba", &rom);
+    let files = [0, 4].map(gba::card_file);
+    let both = shelf.file("both.raw", &files.concat());
+    let [first, second] = &files;
+    let [first, second] = [("a", first), ("b", second)].map(|(name, file)| shelf.file(name, file));
+    let other = shelf.file("other", &gba::card_file(9));
+
+    // No file at all: the movie says all that it needs.
+    let digests = strips.each_ref().map(|strip| hex(&strip.id().sha256));
+    let text = shelf.refusal(&movie, &[]);
+    let needs = "needs 1 media file(s), then the file(s) of 2 card strip(s), and 0 were given";
+    for part in [needs, &sha256(&rom), &digests[0], &digests[1]] {
+        assert!(text.contains(part), "{part} is not in: {text}");
+    }
+    // The missing strips are all in one text, each with its place, and so is
+    // what a file that helps nothing holds.
+    let text = shelf.refusal(&movie, &[game.clone(), other.clone()]);
+    let unknown = hex(&gba::strip(9).id().sha256);
+    for part in [
+        "2 e-Reader card strip(s)",
+        &digests[0],
+        "first swiped in field 1",
+        &digests[1],
+        "first swiped in field 2",
+        other.to_str().unwrap(),
+        &unknown,
+    ] {
+        assert!(text.contains(part), "{part} is not in: {text}");
+    }
+    let text = shelf.refusal(&movie, &[game.clone(), second.clone()]);
+    assert!(text.contains(&digests[0]), "{text}");
+    assert!(!text.contains(&digests[1]), "{text}");
+    let broken = shelf.file("broken", &[0; 17]);
+    let text = shelf.refusal(&movie, &[game.clone(), broken.clone()]);
+    assert!(text.contains(broken.to_str().unwrap()), "{text}");
+
+    // One file with both strips is enough, and the order of two is free.
+    for media in [vec![game.clone(), both], vec![game, second, first]] {
+        let machine = shelf.open(&movie, &media).unwrap();
+        assert_eq!(play(machine, &movie), REPRODUCED);
     }
 }
 

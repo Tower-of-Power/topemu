@@ -526,19 +526,33 @@ pub trait RuntimeSession {
         Err(top_host_api::DebugError::Unsupported)
     }
 
-    /// Queue card strips on the cartridge reader at the current cut.
-    ///
+    /// The machine was restored to a cut of its movie and already holds this
+    /// list, so only what the session says of its cheats changes.
+    fn follow_gba_cheats(&mut self, _program: &top_cheats::gba::Program) {}
+
+    /// Whether several consoles on one cable run here.
+    fn linked_consoles(&self) -> bool {
+        false
+    }
+
+    /// Whether the e-Reader of the machine holds or waits for a card.
+    fn gba_card_waiting(&self) -> bool {
+        false
+    }
+
     /// Every clock of the machine, for the player (ADR-0069 §8).
     fn clock_readings(&self) -> Vec<ClockReading> {
         Vec::new()
     }
 
+    /// Bring the data of a card strip to the cartridge reader. The swipe
+    /// itself is `HostEventKind::GbaCardSwipe`, which names the strip.
+    ///
     /// # Errors
-    /// Refuses a machine without a reader, a full queue and a session whose
-    /// inputs are claimed.
-    fn swipe_gba_cards(
+    /// Refuses a machine without a reader.
+    fn attach_gba_card(
         &mut self,
-        _cards: &[top_session::gba::cards::Swipe],
+        _card: &top_session::gba::cards::Swipe,
     ) -> Result<(), top_host_api::DebugError> {
         Err(top_host_api::DebugError::Unsupported)
     }

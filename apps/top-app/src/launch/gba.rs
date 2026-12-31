@@ -20,7 +20,7 @@ use top_runtime::{
     launch::gba::{
         self as rt, GBA_BIOS_KEY, GBA_BLEND_KEY, GBA_BOOT_KEY, GBA_CLOCK_KEY, GBA_FIXED_CLOCK,
         GBA_LOG_PORTS_KEY, GBA_RTC_KEY, GBA_SAVE_TYPE_KEY, GBA_SCREEN_KEY, GbaCartridge,
-        GbaDesktop, GbaLaunchParams,
+        GbaDesktop, GbaFirmwareSource, GbaLaunchParams,
     },
 };
 use top_session::gba_symbols::GbaSymbols;
@@ -43,11 +43,18 @@ pub(crate) struct GbaStart {
     /// Why this machine can never hold an integrity claim.
     claim_refusal: Option<&'static str>,
     sensors: GbaSensors,
+    /// The user's stock BIOS, for a movie that was made with it. The BIOS
+    /// setting does not count there.
+    pub(super) movie_bios: Option<Vec<u8>>,
     pub(super) symbols: Arc<GbaSymbols>,
     pub(super) symbol_diagnostics: Vec<String>,
 }
 
 impl GbaStart {
+    pub(super) fn fit_movie(&mut self, stock: Option<Vec<u8>>) {
+        self.movie_bios = stock;
+    }
+
     pub(super) const fn claim_refusal(&self) -> Option<&'static str> {
         self.claim_refusal
     }
@@ -170,6 +177,18 @@ fn params_from(
         ),
         log_ports: option(config, key, GBA_LOG_PORTS_KEY) == Some("on"),
     })
+}
+
+/// The stock BIOS, from the chosen file or the BIOS folder. `None` when there
+/// is none that can be used.
+pub(super) fn stock_bios(config: &Config, bios_dir: &Path) -> Option<Vec<u8>> {
+    let bios = rt::resolve_firmware(
+        GbaFirmwareSource::Stock,
+        rt::GbaEntry::Intro,
+        crate::bios::path(config, Slot::GbaBios.key()),
+        bios_dir,
+    );
+    bios.ok().map(|bios| bios.bytes.into())
 }
 
 /// What a linked console boots with: the settings of the cartridge `key`
@@ -319,6 +338,7 @@ pub(super) fn stage(
             .map(|header| u32::from_le_bytes(header.game_code)),
         claim_refusal,
         sensors: cartridge.profile.sensors,
+        movie_bios: None,
         symbols: Arc::new(symbols),
         symbol_diagnostics,
     };
@@ -414,6 +434,7 @@ fn stage_multiboot(
             game_id: None,
             claim_refusal,
             sensors: GbaSensors::default(),
+            movie_bios: None,
             symbols: Arc::new(GbaSymbols::default()),
             symbol_diagnostics: Vec::new(),
         })),
@@ -509,6 +530,7 @@ pub(crate) fn headless(
         game_id: None,
         claim_refusal: None,
         sensors: cartridge.map_or_else(GbaSensors::default, |cartridge| cartridge.profile.sensors),
+        movie_bios: None,
         symbols: Arc::default(),
         symbol_diagnostics: Vec::new(),
     }

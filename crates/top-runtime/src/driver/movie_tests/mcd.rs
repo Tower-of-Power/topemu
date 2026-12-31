@@ -155,14 +155,14 @@ fn console(movie: &BenchMovie) -> &Console {
     &seats[0].consoles[0]
 }
 
-fn boot<'a>(movie: &'a BenchMovie, key: &str) -> Option<&'a [u8]> {
+pub(super) fn boot<'a>(movie: &'a BenchMovie, key: &str) -> Option<&'a [u8]> {
     let mut boot = console(movie).boot.iter();
     boot.find(|(name, _)| name == key)
         .map(|(_, value)| value.as_slice())
 }
 
 /// The role and the bytes of each image that the console started with.
-fn saves(movie: &BenchMovie) -> Vec<(&str, &[u8])> {
+pub(super) fn saves(movie: &BenchMovie) -> Vec<(&str, &[u8])> {
     console(movie)
         .durable
         .iter()
@@ -171,7 +171,7 @@ fn saves(movie: &BenchMovie) -> Vec<(&str, &[u8])> {
 }
 
 /// `movie` with these of its records, each at the turn given for it.
-fn edited(movie: &BenchMovie, records: &[(usize, u64)]) -> BenchMovie {
+pub(super) fn edited(movie: &BenchMovie, records: &[(usize, u64)]) -> BenchMovie {
     let (manifest, start) = (movie.manifest.clone(), movie.start.clone());
     let mut recorder = Recorder::new(manifest, start, ANCHOR_INTERVAL).unwrap();
     for turn in 0..movie.end {
@@ -199,7 +199,7 @@ fn replay<S: RuntimeSession + 'static>(
     (player.paused_by(), state(&mut player))
 }
 
-fn first_difference(event: &MovieEvent) -> u64 {
+pub(super) fn first_difference(event: &MovieEvent) -> u64 {
     match event {
         MovieEvent::Diverged(divergence) => divergence.at.turns,
         other => panic!("expected a divergence, got {other:?}"),

@@ -74,6 +74,8 @@ shell-movie-no-system = Aún no se pueden grabar películas de este juego.
 shell-movie-no-lighter = Las películas requieren el perfil Preciso. Elige Preciso en los ajustes del juego y vuelve a abrirlo.
 # Context: Tooltip of a disabled menu item that records a movie, also after its name in the command list: the game uses a modem. Room: two lines.
 shell-movie-no-line = Una película no puede guardar lo que llega por la línea del módem.
+# Context: Tooltip of a disabled menu item that records a movie, also after its name in the command list: several consoles run together over a link cable. Room: two lines.
+shell-movie-no-linked = Aún no se pueden grabar consolas conectadas entre sí.
 # Context: Tooltip of a disabled menu item that records a movie, also after its name in the command list: cheats are on. Room: two lines.
 shell-movie-no-cheats = Los trucos modificaron este juego. Graba desde el encendido.
 # Context: Tooltip of a disabled menu item that records a movie, also after its name in the command list: the user changed the game's memory in the debugger, or used a cheat that is off now. Room: two lines.

@@ -2,15 +2,13 @@
 //! Linked cold movies with one admission timeline and ordered seat evidence.
 
 use alloc::vec::Vec;
-use top_core::gba::{GbaCut, GbaInput, GbaInputEvent, GbaLinkExt, GbaLinkStateExt, SeatId};
-use top_host_api::clock::ClockAct;
+use top_core::gba::{
+    GbaCut, GbaInput, GbaInputEvent, GbaLinkExt, GbaLinkStateExt, SeatId, cart::RtcSeed,
+};
+use top_host_api::clock::{CivilTime, ClockAct};
 
 use super::{
-    super::{
-        GbaCartInputs,
-        movie::{Reader, put_clock, put_cold, valid_cold},
-    },
-    GbaLinkSession, GbaLinkSessionError as Error, GbaLinkTopology, MAX_SEATS,
+    super::GbaCartInputs, GbaLinkSession, GbaLinkSessionError as Error, GbaLinkTopology, MAX_SEATS,
 };
 use crate::state::positional_error;
 
@@ -63,7 +61,7 @@ impl GbaLinkMovie {
         bytes.push(self.manifest.topology as u8);
         bytes.push(self.manifest.cold.len().to_le_bytes()[0]);
         for cold in &self.manifest.cold {
-            put_cold(&mut bytes, cold).map_err(|_| Error::InvalidMovie)?;
+            put_cold(&mut bytes, cold)?;
         }
         bytes.extend(self.end.edge().to_le_bytes());
         for entry in &self.events {
@@ -88,47 +86,38 @@ impl GbaLinkMovie {
     /// # Errors
     /// Refuses unknown versions, malformed evidence and invalid records.
     pub fn decode(bytes: &[u8]) -> Result<Self, Error> {
-        let map = |_| Error::InvalidMovie;
         let tagged = bytes.starts_with(MAGIC);
         let magic = if tagged { MAGIC } else { MAGIC_V1 };
         let mut reader = Reader(bytes.strip_prefix(magic).ok_or(Error::IncompatibleMovie)?);
-        let machine = reader.take().map_err(map)?;
-        let topology = match reader.byte().map_err(map)? {
+        let machine = reader.take()?;
+        let topology = match reader.byte()? {
             0 => GbaLinkTopology::Crossed,
             1 => GbaLinkTopology::Chain,
             2 if tagged => GbaLinkTopology::Wireless,
             _ => return Err(Error::InvalidMovie),
         };
-        let count = usize::from(reader.byte().map_err(map)?);
+        let count = usize::from(reader.byte()?);
         if !(2..=MAX_SEATS).contains(&count) {
             return Err(Error::InvalidMovie);
         }
         let cold = (0..count)
-            .map(|_| reader.cold().map_err(map))
+            .map(|_| reader.cold())
             .collect::<Result<_, _>>()?;
-        let end = GbaCut::new(reader.u64().map_err(map)?);
+        let end = GbaCut::new(reader.u64()?);
         let mut events = Vec::new();
         while !reader.0.is_empty() {
-            let admitted_at = GbaCut::new(reader.u64().map_err(map)?);
-            let tag = if tagged {
-                reader.byte().map_err(map)?
-            } else {
-                0
-            };
+            let admitted_at = GbaCut::new(reader.u64()?);
+            let tag = if tagged { reader.byte()? } else { 0 };
             events.push(GbaLinkMovieEvent {
                 admitted_at,
                 mutation: match tag {
                     0 => GbaLinkMutation::Input(GbaInputEvent {
-                        at: GbaCut::new(reader.u64().map_err(map)?),
-                        seat: SeatId(reader.byte().map_err(map)?),
-                        seq: reader.u64().map_err(map)?,
-                        input: GbaInput::from_record(reader.take().map_err(map)?)
-                            .ok_or(Error::InvalidMovie)?,
+                        at: GbaCut::new(reader.u64()?),
+                        seat: SeatId(reader.byte()?),
+                        seq: reader.u64()?,
+                        input: GbaInput::from_record(reader.take()?).ok_or(Error::InvalidMovie)?,
                     }),
-                    1 => GbaLinkMutation::Clock(
-                        SeatId(reader.byte().map_err(map)?),
-                        reader.clock().map_err(map)?,
-                    ),
+                    1 => GbaLinkMutation::Clock(SeatId(reader.byte()?), reader.clock()?),
                     _ => return Err(Error::InvalidMovie),
                 },
             });
@@ -176,6 +165,103 @@ impl GbaLinkMovie {
             *last = Some(order);
         }
         Ok(())
+    }
+}
+
+fn put_clock(bytes: &mut Vec<u8>, act: ClockAct) {
+    let (tag, seconds) = match act {
+        ClockAct::Set(date) => (1, date.seconds()),
+        ClockAct::Advance(seconds) => (2, seconds),
+    };
+    bytes.push(tag);
+    bytes.extend(seconds.to_le_bytes());
+}
+
+fn put_cold(bytes: &mut Vec<u8>, cold: &GbaCartInputs) -> Result<(), Error> {
+    let rtc = cold.rtc;
+    bytes.extend([
+        rtc.year,
+        rtc.month,
+        rtc.day,
+        rtc.weekday,
+        rtc.hour,
+        rtc.minute,
+        rtc.second,
+        rtc.control,
+    ]);
+    bytes.extend(rtc.subsecond.to_le_bytes());
+    let save = cold.save.as_deref().unwrap_or(&[]);
+    bytes.extend(
+        u32::try_from(save.len())
+            .map_err(|_| Error::InvalidMovie)?
+            .to_le_bytes(),
+    );
+    bytes.extend(save);
+    Ok(())
+}
+
+fn valid_cold(cold: &GbaCartInputs) -> bool {
+    cold.rtc.is_valid()
+        && cold
+            .save
+            .as_ref()
+            .is_none_or(|save| valid_save_len(save.len()))
+}
+
+const fn valid_save_len(len: usize) -> bool {
+    matches!(len, 512 | 8_192 | 32_768 | 65_536 | 131_072)
+}
+
+struct Reader<'a>(&'a [u8]);
+
+impl Reader<'_> {
+    fn take<const N: usize>(&mut self) -> Result<[u8; N], Error> {
+        let (head, rest) = self.0.split_first_chunk().ok_or(Error::InvalidMovie)?;
+        self.0 = rest;
+        Ok(*head)
+    }
+
+    fn byte(&mut self) -> Result<u8, Error> {
+        Ok(self.take::<1>()?[0])
+    }
+
+    fn u64(&mut self) -> Result<u64, Error> {
+        Ok(u64::from_le_bytes(self.take()?))
+    }
+
+    fn clock(&mut self) -> Result<ClockAct, Error> {
+        let (tag, seconds) = (self.byte()?, self.u64()?);
+        match tag {
+            1 => CivilTime::new(seconds).map(ClockAct::Set),
+            2 => Some(ClockAct::Advance(seconds)),
+            _ => None,
+        }
+        .ok_or(Error::InvalidMovie)
+    }
+
+    fn cold(&mut self) -> Result<GbaCartInputs, Error> {
+        let [year, month, day, weekday, hour, minute, second, control] = self.take()?;
+        let rtc = RtcSeed {
+            year,
+            month,
+            day,
+            weekday,
+            hour,
+            minute,
+            second,
+            control,
+            subsecond: u32::from_le_bytes(self.take()?),
+        };
+        let len = u32::from_le_bytes(self.take()?) as usize;
+        if len != 0 && !valid_save_len(len) {
+            return Err(Error::InvalidMovie);
+        }
+        let (save, rest) = self.0.split_at_checked(len).ok_or(Error::InvalidMovie)?;
+        self.0 = rest;
+        Ok(GbaCartInputs {
+            rtc,
+            save: (!save.is_empty()).then(|| save.into()),
+        })
     }
 }
 

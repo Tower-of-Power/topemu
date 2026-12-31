@@ -2,7 +2,7 @@
 //! Common host entry points for the standalone GBA session.
 
 use top_core::gba::{
-    CartInput, GbaContent, GbaCut, GbaDebugExt, GbaDebugView, GbaExt, GbaInput, GbaRegion,
+    CardId, CartInput, GbaContent, GbaCut, GbaDebugExt, GbaDebugView, GbaExt, GbaInput, GbaRegion,
     InputError, KeyMask, SensorSample, U12,
 };
 use top_host_api::{
@@ -14,6 +14,7 @@ use top_host_api::{
 };
 
 use super::{ASPECT, FPS, FRAME_HEIGHT, FRAME_WIDTH, GbaSession, JOYPAD, PCM_RATE};
+use crate::verify::{check_live_event, check_live_port};
 
 /// Convert the shared host pad layout to the GBA's active-high key mask.
 #[must_use]
@@ -24,6 +25,71 @@ pub fn gba_keys_from_host_buttons(buttons: u16) -> KeyMask {
         keys |= ((buttons >> input) & 1) << out;
     }
     KeyMask::new(keys).unwrap_or_default()
+}
+
+impl GbaSession {
+    /// An event from the player or, if `fed`, from the movie of a
+    /// verification. Under a claim only that movie brings a sensor sample, a
+    /// card or a clock change.
+    pub(super) fn accept_event(&mut self, ev: &HostEvent, fed: bool) -> Result<(), EventError> {
+        let at = ev
+            .at
+            .map_or(Ok(self.cut()), GbaCut::try_from)
+            .map_err(|_| EventError::Unsupported)?;
+        let input = match ev.kind {
+            HostEventKind::Pad { port: 0, buttons } => {
+                GbaInput::Keys(gba_keys_from_host_buttons(buttons))
+            }
+            HostEventKind::GbaSensors {
+                seat: 0,
+                solar,
+                gyro_z,
+                tilt_x,
+                tilt_y,
+            } => GbaInput::Cartridge(CartInput::Sensors(SensorSample {
+                solar,
+                gyro_z: U12::new(gyro_z).ok_or(EventError::Unsupported)?,
+                tilt_x: U12::new(tilt_x).ok_or(EventError::Unsupported)?,
+                tilt_y: U12::new(tilt_y).ok_or(EventError::Unsupported)?,
+            })),
+            // The event names the card. Its data has to be here already.
+            HostEventKind::GbaCardSwipe {
+                seat: 0,
+                len,
+                sha256,
+            } => {
+                let card = CardId { len, sha256 };
+                if !self.system.gba_has_card(card) {
+                    return Err(EventError::Unsupported);
+                }
+                GbaInput::Cartridge(CartInput::CardScan(card))
+            }
+            HostEventKind::Reset(ResetKind::Soft) => GbaInput::Reset,
+            HostEventKind::Clock { path, act } => {
+                admit_path(self.cut().into(), ev.at, path)?;
+                if path != DevicePath::CONSOLE {
+                    return Err(EventError::Unsupported);
+                }
+                return if fed {
+                    self.apply_clock(act)
+                } else {
+                    self.change_clock(act)
+                };
+            }
+            _ => return Err(EventError::Unsupported),
+        };
+        let queued = if fed {
+            self.next_input(at, input)
+                .and_then(|input| self.system.queue_input(input))
+        } else {
+            self.push_input(at, input)
+        };
+        queued.map_err(|error| match error {
+            InputError::OutsideTimeline | InputError::OutOfOrder => EventError::Past,
+            InputError::QueueFull => EventError::Full,
+            InputError::WrongSeat | InputError::UnsupportedInput => EventError::Unsupported,
+        })
+    }
 }
 
 impl CoreSession for GbaSession {
@@ -67,41 +133,8 @@ impl CoreSession for GbaSession {
     }
 
     fn push_event(&mut self, ev: HostEvent) -> Result<(), EventError> {
-        let at = ev
-            .at
-            .map_or(Ok(self.cut()), GbaCut::try_from)
-            .map_err(|_| EventError::Unsupported)?;
-        let input = match ev.kind {
-            HostEventKind::Pad { port: 0, buttons } => {
-                GbaInput::Keys(gba_keys_from_host_buttons(buttons))
-            }
-            HostEventKind::GbaSensors {
-                seat: 0,
-                solar,
-                gyro_z,
-                tilt_x,
-                tilt_y,
-            } => GbaInput::Cartridge(CartInput::Sensors(SensorSample {
-                solar,
-                gyro_z: U12::new(gyro_z).ok_or(EventError::Unsupported)?,
-                tilt_x: U12::new(tilt_x).ok_or(EventError::Unsupported)?,
-                tilt_y: U12::new(tilt_y).ok_or(EventError::Unsupported)?,
-            })),
-            HostEventKind::Reset(ResetKind::Soft) => GbaInput::Reset,
-            HostEventKind::Clock { path, act } => {
-                admit_path(self.cut().into(), ev.at, path)?;
-                if path != DevicePath::CONSOLE {
-                    return Err(EventError::Unsupported);
-                }
-                return self.change_clock(act);
-            }
-            _ => return Err(EventError::Unsupported),
-        };
-        self.push_input(at, input).map_err(|error| match error {
-            InputError::OutsideTimeline | InputError::OutOfOrder => EventError::Past,
-            InputError::QueueFull => EventError::Full,
-            InputError::WrongSeat | InputError::UnsupportedInput => EventError::Unsupported,
-        })
+        check_live_event(self.active_integrity_claim(), &ev.kind, &[])?;
+        self.accept_event(&ev, false)
     }
 
     fn run_frame<'frame>(
@@ -114,33 +147,20 @@ impl CoreSession for GbaSession {
         let on_before = self.system.gba_motor_on_edges().unwrap_or_default();
         let mut stopped = false;
         let mut failed = false;
-        let complete = if self.replay.is_some() {
-            if let Ok(complete) = self.run_movie_interval() {
-                complete
-            } else {
-                failed = true;
-                // A verification that cannot replay is over.
-                if self.verification.is_some() {
-                    self.leave_integrity_claim();
+        if self.debugger.is_some() && ctl.phase == ExecutionPhase::Retained {
+            match self.run_debug(GbaCut::new(u64::MAX)) {
+                Ok(stop) => {
+                    stopped = !stop.reasons.is_empty() || self.debugger_has_host_stop();
                 }
-                false
+                Err(_) => failed = true,
             }
         } else {
-            if self.debugger.is_some() && ctl.phase == ExecutionPhase::Retained {
-                match self.run_debug(GbaCut::new(u64::MAX)) {
-                    Ok(stop) => {
-                        stopped = !stop.reasons.is_empty() || self.debugger_has_host_stop();
-                    }
-                    Err(_) => failed = true,
-                }
-            } else {
-                failed = self
-                    .run_prefix(None, ctl.phase == ExecutionPhase::Retained)
-                    .is_err();
-            }
-            !failed && self.adopt_field().is_some()
-        };
-        if complete && ctl.phase == ExecutionPhase::Retained && self.replay.is_none() {
+            failed = self
+                .run_live_field(ctl.phase == ExecutionPhase::Retained)
+                .is_err();
+        }
+        let complete = !failed && self.adopt_field().is_some();
+        if complete && ctl.phase == ExecutionPhase::Retained {
             self.retained_cut = self.cut();
         }
         // Only retained fields publish a motor level, read before run-ahead
@@ -270,6 +290,7 @@ impl PortSet for GbaSession {
     }
 
     fn set_device(&mut self, port: u32, device: u32) -> Result<(), ControlError> {
+        check_live_port(self.active_integrity_claim())?;
         if port == 0 && device == JOYPAD {
             Ok(())
         } else {

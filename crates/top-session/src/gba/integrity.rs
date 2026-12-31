@@ -18,8 +18,12 @@
 //! | Unresolved EEPROM, Video Pak, GPIO device other than the clock | allowed | refused | refused | refused |
 //! | Developer log port or hack (`extensions_sha256`) | allowed | refused | refused | refused |
 //! | Live cheats or any outside write | allowed, reported | refused | refused | refused |
-//! | Cable pins, sensor or card input (linked or unqualified device) | allowed | refused | refused | movie refused |
+//! | Cable pins (linked device) | allowed | refused | refused | refused |
+//! | Sensor sample, card or clock change | allowed | refused | refused | from the movie only |
 //! | Linked composition (`GBLK`) | its own machine | no claim | no claim | no claim |
+//!
+//! Under Verify every input comes from the movie ([`VerifyGate`]), and the
+//! public ways in refuse.
 //!
 //! A refusal leaves ordinary play available. The integrity report marks an
 //! altered machine, a non-stock boot and a developer device as
@@ -36,11 +40,16 @@ use top_core::gba::{
     STOCK_BIOS_SHA256, SaveHardware, Sha256,
     cart::{GpioReadback, RtcSeed},
 };
-use top_host_api::{CoreSession, EnhancementClass, IntegrityReport};
-use top_state::StateHash;
+use top_host_api::{
+    CoreSession, DebugError, EnhancementClass, EventError, HostEvent, HostEventKind,
+    IntegrityReport, PortSet,
+};
 
-use super::{GbaMovie, GbaMovieError, GbaMutation, GbaSession};
-use crate::IntegrityClaim;
+use super::GbaSession;
+use crate::{
+    IntegrityClaim, VerifyGate, VerifyHold,
+    verify::{check_fed, check_vacant},
+};
 
 /// The durable cold inputs of a run. Every value is fixed at construction and
 /// does not follow the machine as it runs.
@@ -65,9 +74,16 @@ pub enum GbaClaimError {
     RequiresColdBoot,
     /// The agreed evidence differs from this session's cold inputs.
     Evidence,
-    Movie(GbaMovieError),
-    /// A verification run did not reach the sealed end state.
-    Mismatch,
+}
+
+impl From<GbaClaimError> for DebugError {
+    fn from(error: GbaClaimError) -> Self {
+        match error {
+            GbaClaimError::RequiresColdBoot => Self::IntegrityRequiresColdBoot,
+            GbaClaimError::Refused(reason) => Self::IntegrityOption(reason),
+            GbaClaimError::Evidence => Self::Refused,
+        }
+    }
 }
 
 /// Admission facts that only construction can see.
@@ -95,10 +111,8 @@ const CONTENT: &str = "A GBA claim requires a cartridge with a resolved save typ
 const PERIPHERAL: &str = "This cartridge peripheral is not qualified for a GBA claim.";
 const DEVELOPER: &str = "Developer log ports and hacks are refused under a GBA claim.";
 const CHEATS: &str = "Cheats are refused under a GBA claim.";
-const VERIFY: &str = "GBA Verify replays a sealed movie; use start_verification.";
-const MOVIE: &str = "A verified GBA movie holds only buttons and resets.";
 const CLAIMED: &str = "Leave the active GBA claim first.";
-const BUSY: &str = "Stop recording, playback and debugging before entering a GBA claim.";
+const BUSY: &str = "Stop debugging before entering a GBA claim.";
 
 const fn bios_digest(boot: GbaBoot) -> Sha256 {
     match boot.image() {
@@ -106,19 +120,13 @@ const fn bios_digest(boot: GbaBoot) -> Sha256 {
     }
 }
 
-/// Input that a claimed standalone machine may take.
+/// Live input that a claimed standalone machine may take.
 pub(super) const fn claim_input(input: GbaInput) -> bool {
     !matches!(
         input,
         GbaInput::ExternalSio(_)
             | GbaInput::Cartridge(CartInput::Sensors(_) | CartInput::CardScan(_))
     )
-}
-
-/// The sealed movie being verified and the state it must end on.
-#[derive(Clone, Copy)]
-pub(super) struct Verification {
-    expected: StateHash,
 }
 
 impl GbaSession {
@@ -168,7 +176,7 @@ impl GbaSession {
         if self.gate.active_claim().is_some() {
             return Err(GbaClaimError::Refused(CLAIMED));
         }
-        if self.recording.is_some() || self.replay.is_some() || self.debugger.is_some() {
+        if self.debugger.is_some() {
             return Err(GbaClaimError::Refused(BUSY));
         }
         if self.gate.is_tainted(self.cut().edge())
@@ -184,24 +192,21 @@ impl GbaSession {
     fn start_claim(&mut self, claim: IntegrityClaim) {
         self.prediction = None;
         self.history = None;
-        self.verification = None;
         self.gate.enter(claim);
     }
 
-    /// Enter `Hardcore` or `Ranked` on an untouched cold boot. `evidence` is
-    /// what the caller recorded or, for Ranked, agreed with its peer.
+    /// Enter a claim on an untouched cold boot. `evidence` is what the caller
+    /// recorded or, for Ranked, agreed with its peer. A session that enters
+    /// `Verify` this way takes no input: [`VerifyGate`] gives the right to feed.
     ///
     /// # Errors
-    /// Refuses `Verify`, an unqualified machine, a session that already ran or
+    /// Refuses an unqualified machine, a session that already ran or
     /// was touched, and evidence that does not match the cold inputs.
     pub fn enter_integrity_claim(
         &mut self,
         claim: IntegrityClaim,
         evidence: &GbaClaimEvidence,
     ) -> Result<(), GbaClaimError> {
-        if claim == IntegrityClaim::Verify {
-            return Err(GbaClaimError::Refused(VERIFY));
-        }
         self.check_claim_entry()?;
         if self.claim_evidence() != Some(*evidence) {
             return Err(GbaClaimError::Evidence);
@@ -210,53 +215,6 @@ impl GbaSession {
             .map_err(|error| GbaClaimError::Refused(error.reason()))?;
         self.start_claim(claim);
         Ok(())
-    }
-
-    /// Start a `Verify` claim that replays `movie` from this cold boot and
-    /// must end on `expected`. Poll [`Self::verification_result`].
-    ///
-    /// # Errors
-    /// Refuses what [`Self::enter_integrity_claim`] refuses, a movie with
-    /// cheats or device input, and a movie from other cold inputs.
-    pub fn start_verification(
-        &mut self,
-        movie: GbaMovie,
-        expected: StateHash,
-    ) -> Result<(), GbaClaimError> {
-        self.check_claim_entry()?;
-        if movie.events.iter().any(|event| match event.mutation {
-            GbaMutation::Input(input) => !claim_input(input.input),
-            GbaMutation::Cheats(_) | GbaMutation::CheatProgram(_) => true,
-            GbaMutation::Clock(_) => false,
-        }) {
-            return Err(GbaClaimError::Refused(MOVIE));
-        }
-        crate::execution::check_session(self, IntegrityClaim::Verify)
-            .map_err(|error| GbaClaimError::Refused(error.reason()))?;
-        self.start_playback(movie).map_err(GbaClaimError::Movie)?;
-        self.start_claim(IntegrityClaim::Verify);
-        self.verification = Some(Verification { expected });
-        Ok(())
-    }
-
-    /// `Ok(false)` while the replay runs, `Ok(true)` once it reached the
-    /// sealed end state.
-    ///
-    /// # Errors
-    /// Reports and ends a failed verification.
-    pub fn verification_result(&mut self) -> Result<bool, GbaClaimError> {
-        let Some(verification) = self.verification else {
-            return Err(GbaClaimError::Mismatch);
-        };
-        if !self.playback_finished() {
-            return Ok(false);
-        }
-        if self.state_hash().ok() == Some(verification.expected) {
-            Ok(true)
-        } else {
-            self.leave_integrity_claim();
-            Err(GbaClaimError::Mismatch)
-        }
     }
 
     /// The effective image a Hardcore achievement lookup must hash, or `None`
@@ -309,7 +267,6 @@ impl GbaSession {
 
     /// End the claim. A new one needs a new cold boot.
     pub fn leave_integrity_claim(&mut self) {
-        self.verification = None;
         self.gate.leave();
     }
 
@@ -345,6 +302,37 @@ impl GbaSession {
     #[cfg(test)]
     pub(super) fn admit_synthetic_boot(&mut self) {
         self.qualification.stock_intro = true;
+    }
+}
+
+impl VerifyGate for GbaSession {
+    fn enter_verify(&mut self) -> Result<VerifyHold, DebugError> {
+        check_vacant(self.active_integrity_claim())?;
+        let evidence = self
+            .claim_evidence()
+            .ok_or(GbaClaimError::Refused(CONTENT))?;
+        self.enter_integrity_claim(IntegrityClaim::Verify, &evidence)?;
+        Ok(VerifyHold::mint())
+    }
+
+    fn feed_verified(&mut self, _: &VerifyHold, event: HostEvent) -> Result<(), EventError> {
+        check_fed(self.active_integrity_claim())?;
+        match event.kind {
+            // The pad is built in, so this can only confirm it.
+            HostEventKind::PortDevice { port, device } if self.device(port) != Some(device) => {
+                Err(EventError::Unsupported)
+            }
+            HostEventKind::PortDevice { .. } => Ok(()),
+            _ => self.accept_event(&event, true),
+        }
+    }
+
+    fn leave_verify(&mut self, _: VerifyHold) {
+        self.leave_integrity_claim();
+    }
+
+    fn holds_verify(&self) -> bool {
+        self.active_integrity_claim() == Some(IntegrityClaim::Verify)
     }
 }
 

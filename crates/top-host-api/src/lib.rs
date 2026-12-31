@@ -738,6 +738,15 @@ pub enum HostEventKind {
     /// An act at a Neo Geo cabinet or its memory card slot. Refused when the
     /// board has no such part, and with a time after the cut.
     NeoGeoCabinet(neogeo::CabinetAct),
+    /// One dot-code strip pulled through the e-Reader of the console `seat`.
+    /// The strip is named by its canonical form, never held here: `len` dots
+    /// with this digest. Refused without a reader there, and when the host has
+    /// not given the session the strip itself.
+    GbaCardSwipe {
+        seat: u8,
+        len: u64,
+        sha256: [u8; 32],
+    },
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
