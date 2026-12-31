@@ -20,14 +20,16 @@ pub(super) fn tdo_pointer<B>(
     }
 }
 
-/// Where each screen's picture is, how far it is turned, and its units. The
-/// capture view lays both out like the compare view does, whichever screen
+/// Where a screen's picture is and how far it is turned, and its units.
+type TdoScreen = (Option<(Rect, Rotation)>, Option<GunGeometry>);
+
+/// Pair each screen's picture with its own rotation and units. The capture view lays both out like the compare view does, whichever screen
 /// is active.
 fn tdo_screens(
     output: &top_ui::shell::ShellOutput,
     [one, two]: [Rotation; 2],
     [first, second]: [Option<GunGeometry>; 2],
-) -> [(Option<(Rect, Rotation)>, Option<GunGeometry>); 2] {
+) -> [TdoScreen; 2] {
     [
         (output.video_rect.map(|rect| (rect, one)), first),
         (output.compare_rect.map(|rect| (rect, two)), second),
