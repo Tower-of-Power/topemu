@@ -8,6 +8,10 @@ Across the seven windows, the five changes together removed 35.5–47.7%
 of retired instructions. The first match still took 27.9 seconds of CPU
 time per emulated second on this machine.
 
+Balanced now runs games through the SH-4 block engine and the direct-RAM
+path (#5196). Every figure in the per-window tables below predates that
+change. The seven windows have not been measured with the block engine yet.
+
 ## Repeating the run
 
 - Use the x86-64 release profile (fat LTO, one codegen unit, Rust 1.98.1).

@@ -14,6 +14,12 @@
 //! The set of discs is that of the title. The lid of the drive opens and closes
 //! at a cut, and a disc can be changed while it is open.
 //!
+//! [`DcSession::set_play`] switches the block engine on (the player's Balanced
+//! profile). It is a Proved path, so states, films and digests are the same
+//! with it on or off, and the reference loop still runs under a breakpoint, a
+//! step or a trace. What it caches is not part of the machine, and is dropped
+//! whenever something other than a block pass can have changed the machine.
+//!
 //! [`DcSession::boot_with_vmus`] also fits memory units in the controllers.
 //! Their panels and speakers go to [`CoreSession::aux`] (ADR-0078 step 2).
 //! [`CoreSession::probe`] offers passive memory, register, FPU bank, TLB and
@@ -27,18 +33,19 @@ use core::{fmt, num::NonZeroU64};
 use top_core::{
     Play, Slot, System, WithWorkers, av,
     dc::{
-        Broadcast, Cable, ConsoleProfile, Dc, DcExt, DiscSet, LidAction, Machine, OTHER_VMU,
-        PowerOnError, Setup,
+        Broadcast, Cable, ConsoleProfile, Dc, DcBlockRunner, DcExt, DiscSet, LidAction, Machine,
+        OTHER_VMU, PowerOnError, Setup,
         run::{RunSinks, TrafficLog},
     },
     work::Workers,
 };
 use top_host_api::{
-    AuxTap, AvInfo, ControlError, CoreInfo, CoreSession, EventError, ExecutionPhase, FrameOutputs,
-    FrameRef, HostEvent, HostEventKind, IntegrityReport, LayerTap, Level, MediaControl,
-    MemoryDescriptor, MemoryMap, OptionCategory, OptionDef, OptionSet, PcmBatch, PortDevice,
-    PortSet, Probe, Ratio, ResetKind, RunControl, RunOutcome, SessionCaps, StateContext,
-    StateError, StateSink, StateSource, StateToken, StopReason, Time, VideoOut,
+    AuxTap, AvInfo, ControlError, CoreInfo, CoreSession, EventError, ExecutionIdentity,
+    ExecutionPhase, ExecutionProfile, ExecutionReport, FrameOutputs, FrameRef, HostEvent,
+    HostEventKind, IntegrityReport, LayerTap, Level, MediaControl, MemoryDescriptor, MemoryMap,
+    OptionCategory, OptionDef, OptionSet, PcmBatch, PortDevice, PortSet, Probe, Ratio, ResetKind,
+    RunControl, RunOutcome, SessionCaps, StateContext, StateError, StateSink, StateSource,
+    StateToken, StopReason, Time, VideoOut,
 };
 use top_state::file::{self, Directory, FillProfile, PowerOn};
 use top_time::{DcTimebase, civil::CivilTime};
@@ -117,6 +124,8 @@ pub struct DcSession {
     instance: NonZeroU64,
     floats: FloatMode,
     workers: &'static dyn Workers,
+    /// Absent in Accurate.
+    blocks: Option<Box<DcBlockRunner>>,
     /// Fields in a second of the usual mode for the cable.
     refresh: Ratio,
     picture: Picture,
@@ -180,6 +189,7 @@ impl DcSession {
             instance,
             floats,
             workers,
+            blocks: None,
             refresh,
             picture: Picture::new(),
             partial: None,
@@ -274,6 +284,25 @@ impl DcSession {
         )
     }
 
+    /// Selects Balanced or Accurate. The two run the same machine at a
+    /// different cost, so this can change at any cut.
+    pub fn set_play(&mut self, on: bool) {
+        self.blocks = on.then(Box::default);
+    }
+
+    /// The block engine of Balanced.
+    #[must_use]
+    pub fn blocks(&self) -> Option<&DcBlockRunner> {
+        self.blocks.as_deref()
+    }
+
+    /// Cached blocks do not outlive a change that did not come from a run.
+    fn drop_blocks(&mut self) {
+        if let Some(blocks) = &mut self.blocks {
+            blocks.clear();
+        }
+    }
+
     #[must_use]
     pub const fn ticks_per_second() -> NonZeroU64 {
         const RATE: NonZeroU64 = NonZeroU64::new(DcTimebase::TICKS_PER_SECOND).unwrap();
@@ -328,6 +357,7 @@ impl DcSession {
         };
         let (system, recovery, debugger) =
             (&mut self.system, &mut self.recovery, &mut self.debugger);
+        let mut blocks = self.blocks.as_deref_mut();
         let mut exec = WithWorkers {
             exec: Play,
             workers: self.workers,
@@ -364,6 +394,8 @@ impl DcSession {
                         hit = debugger.matches(machine);
                         hit
                     })
+                } else if let Some(blocks) = blocks.as_deref_mut() {
+                    system.run_dc_blocks(&mut exec, target, recovery, sinks, blocks)
                 } else {
                     system.run_dc_with_sinks(&mut exec, target, recovery, sinks)
                 };
@@ -417,6 +449,7 @@ impl DcSession {
     /// Forgets what belongs to the timeline that was left.
     fn after_restore(&mut self) {
         self.floats.restored();
+        self.drop_blocks();
         self.partial = None;
         self.debugger.after_restore();
         self.traffic.history.clear();
@@ -543,8 +576,17 @@ const fn event_error(error: ControlError) -> EventError {
 }
 
 impl CoreSession for DcSession {
-    fn execution(&self) -> Option<top_host_api::ExecutionReport> {
-        Some(top_host_api::ExecutionReport::EXACT)
+    /// Balanced has only Proved paths, so it keeps the identity of Accurate
+    /// (ADR-0076 §3).
+    fn execution(&self) -> Option<ExecutionReport> {
+        Some(ExecutionReport {
+            selected: if self.blocks.is_some() {
+                ExecutionProfile::Play
+            } else {
+                ExecutionProfile::Exact
+            },
+            identity: ExecutionIdentity::Exact,
+        })
     }
 
     fn info(&self) -> &CoreInfo {
@@ -705,6 +747,7 @@ impl CoreSession for DcSession {
 
 impl DcSession {
     fn move_lid(&mut self, action: LidAction) -> Result<(), ControlError> {
+        self.drop_blocks();
         self.system
             .dc_move_lid(action)
             .ok()

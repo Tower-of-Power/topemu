@@ -380,6 +380,7 @@ pub(super) struct Media {
     fixed: Option<CivilTime>,
     ports: [Option<DcController>; 4],
     render: ResolvedRenderConfig,
+    pub(super) execution: ExecutionProfile,
     pub titles: Vec<String>,
 }
 
@@ -403,6 +404,7 @@ impl Media {
             initial: self.initial,
             date: CivilTime::Y2000,
             render: self.render,
+            execution: self.execution,
         }
         .spawn_saved(clock, options, folder.to_owned().into(), choice, self.ports)
         .map(GameRuntime::new)
@@ -484,6 +486,7 @@ pub(crate) fn stage(
         fixed: super::clock::fixed(config, &key, CLOCK_KEY, Family::Dc),
         ports: controllers(config, &key),
         render: render_config(config, &key),
+        execution: config.launch_profile(System::Dc, &key),
         titles: set.titles,
     };
     Ok(staged(source, key, files, media, choice.source, trace))
@@ -587,6 +590,7 @@ pub(crate) mod tests {
             fixed: Some(CivilTime::Y2000),
             ports: controllers(config, &key),
             render: render_config(config, &key),
+            execution: config.launch_profile(System::Dc, &key),
             titles: vec!["Disc 1".into()],
         };
         let files = save_files(folders, config, &key);
@@ -657,6 +661,7 @@ pub(crate) mod tests {
             initial: media.initial,
             date: CivilTime::Y2000,
             render: media.render,
+            execution: ExecutionProfile::Exact,
         };
         let mut old = GameRuntime::new(
             original
