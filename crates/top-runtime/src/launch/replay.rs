@@ -60,7 +60,7 @@ pub use report::{Report, inspect};
 
 use super::{
     a2600, a5200, a7800, channelf, gb, gba, jag, ld, lynx, mcd, md, neogeo, nes, ngp, odyssey, pce,
-    sms, snes, x32,
+    pcfx, sms, snes, x32,
 };
 use crate::{
     FrameReceiver, MonotonicClock, Runtime, RuntimeOptions, RuntimeSession,
@@ -90,6 +90,7 @@ const FAMILIES: &[Family] = &[
     Family::new("ngp", ngp),
     Family::new("odyssey", odyssey).without_file(odyssey::CARD),
     Family::new("pce", pce).in_one_file(pce::LD_SIDE),
+    Family::new("pcfx", pc_fx),
     Family::new("pippin", pippin),
     Family::new("sms", sms),
     Family::new("snes", snes),
@@ -397,6 +398,32 @@ fn hucard(file: &[u8], medium: &Medium) -> Result<Vec<u8>, top_content::pce::HuC
         .filter_map(|encoding| read(Some(encoding)).ok())
         .find(|rom| sha256(rom) == medium.digest)
         .map_or_else(|| read(None), Ok)
+}
+
+/// A PC-FX or a PC-FXGA, with its discs or with the files of a direct upload.
+fn pc_fx(files: &Files<'_>) -> Opened {
+    use top_content::{firmware::pcfx::resolve_for_board, pcfx::HuExeProgram};
+
+    let start = files.console(0).and_then(pcfx::RecordedStart::of);
+    let start = start.ok_or(pcfx::ReplayLaunchError::Unsupported)?;
+    // It is looked up first, so that a refusal of a disc names it too.
+    let bios = files.firmware(0, pcfx::BIOS);
+    let program = if files.has(0, pcfx::PROGRAM) {
+        let images = files.uploads(0, pcfx::PROGRAM)?;
+        Some(HuExeProgram::parse(images).map_err(io::Error::other)?)
+    } else {
+        None
+    };
+    let discs = files.discs(0, pcfx::DISC)?;
+    let bios = (!bios.is_empty()).then(|| bios.into_boxed_slice());
+    let bios = bios.ok_or(movie::Mismatch::Firmware(pcfx::BIOS.into()))?;
+    let bios = resolve_for_board(start.board, bios).map_err(|error| error.to_string())?;
+    let media = pcfx::PcfxMedia {
+        bios,
+        discs,
+        program,
+    };
+    files.machine(pcfx::from_movie(files.movie, media)?)
 }
 
 fn pippin(files: &Files<'_>) -> Opened {
@@ -916,6 +943,18 @@ impl<'a> Files<'a> {
             self.check(medium, sha256(&bytes), path);
         }
         Ok(bytes)
+    }
+
+    /// The files of a direct upload, in the order of the movie.
+    fn uploads(&self, console: usize, role: &str) -> io::Result<Vec<Vec<u8>>> {
+        self.placed(console, role)
+            .map(|placed| {
+                let path = &self.given.media[placed.file];
+                let bytes = std::fs::read(path).map_err(|error| at(path, &error))?;
+                self.check(placed.medium, sha256(&bytes), path);
+                Ok(bytes)
+            })
+            .collect()
     }
 
     /// The discs of this role, in the order of the movie.

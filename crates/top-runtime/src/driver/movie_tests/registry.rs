@@ -111,9 +111,9 @@ fn sha256(bytes: &[u8]) -> String {
 }
 
 /// These need a retail image that no test may hold: the BIOS of a 7800 and of a
-/// Sega PAC, the ROMs of a Channel F and of a Pippin, and the wave ROM of a
-/// Jaguar. Their files have no test here.
-const RETAIL_FIRMWARE: [&str; 5] = ["a7800", "channelf", "jag", "mld", "pippin"];
+/// Sega PAC, the ROMs of a Channel F and of a Pippin, the wave ROM of a Jaguar,
+/// and the BIOS of a PC-FX. Their files have no test here.
+const RETAIL_FIRMWARE: [&str; 6] = ["a7800", "channelf", "jag", "mld", "pcfx", "pippin"];
 
 /// The core of a machine, its movie and the files of its media.
 type Case<'a> = (&'static str, BenchMovie, Vec<&'a [u8]>);
