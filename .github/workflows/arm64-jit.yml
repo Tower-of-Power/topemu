@@ -38,7 +38,8 @@ jobs:
       - name: Check that the host is ARM64
         # The tests are for the host, so an x86-64 toolchain would prove nothing.
         shell: bash
-        run: rustc -vV | tee -a "$GITHUB_STEP_SUMMARY" | grep '^host: aarch64'
+        run: |
+          rustc -vV | tee -a "$GITHUB_STEP_SUMMARY" | grep '^host: aarch64'
 
       - name: Compare host code with the interpreter
         run: cargo test --locked -p top-jit
