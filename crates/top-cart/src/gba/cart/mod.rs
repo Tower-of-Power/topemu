@@ -159,7 +159,7 @@ pub mod video_pak;
 #[cfg(test)]
 mod tests;
 
-use alloc::{boxed::Box, collections::BTreeMap};
+use alloc::{boxed::Box, collections::BTreeMap, vec::Vec};
 #[cfg(any(feature = "board-exceptions", feature = "identify"))]
 use sha1::{Digest, Sha1};
 
