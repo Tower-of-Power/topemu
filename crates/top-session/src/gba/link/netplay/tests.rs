@@ -98,8 +98,8 @@ fn handshake_binds_version_order_topology_boot_and_cold_evidence() {
         )
         .unwrap();
         let other_identity = other_boot.netplay_identity().unwrap();
-        assert_eq!(other_identity.manifest.cold, identity.manifest.cold);
-        assert_ne!(other_identity.manifest.machine, identity.manifest.machine);
+        assert_eq!(other_identity.cold.seats, identity.cold.seats);
+        assert_ne!(other_identity.cold.machine, identity.cold.machine);
         assert!(matches!(
             GbaLinkNetplay::new(other_boot, &identity, GbaNetplayPolicy::default()),
             Err(Error::Incompatible)
@@ -112,19 +112,19 @@ fn handshake_binds_version_order_topology_boot_and_cold_evidence() {
             Err(Error::Incompatible)
         ));
         remote = identity.clone();
-        remote.manifest.topology = GbaLinkTopology::Chain;
+        remote.cold.topology = GbaLinkTopology::Chain;
         assert!(matches!(
             GbaLinkNetplay::new(session(2, [5, 9]), &remote, GbaNetplayPolicy::default()),
             Err(Error::Incompatible)
         ));
         remote = identity.clone();
-        remote.manifest.cold[1].rtc.second += 1;
+        remote.cold.seats[1].rtc.second += 1;
         assert!(matches!(
             GbaLinkNetplay::new(session(2, [5, 9]), &remote, GbaNetplayPolicy::default()),
             Err(Error::Incompatible)
         ));
         remote = identity.clone();
-        remote.manifest.cold[0].save.as_mut().unwrap()[0] ^= 1;
+        remote.cold.seats[0].save.as_mut().unwrap()[0] ^= 1;
         assert!(matches!(
             GbaLinkNetplay::new(session(2, [5, 9]), &remote, GbaNetplayPolicy::default()),
             Err(Error::Incompatible)

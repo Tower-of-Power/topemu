@@ -27,8 +27,7 @@ use super::{
     PeekError, RunError, SeatId, Sound, cart,
     debug::GbaEngineLatches,
     link::{
-        GbaLinkConfig, GbaLinkError, GbaLinkFileTools, GbaLinkMachine, GbaLinkOutput, GbaLinkSlice,
-        GbaLinkSlot,
+        GbaLinkConfig, GbaLinkError, GbaLinkFileTools, GbaLinkMachine, GbaLinkOutput, GbaLinkSlot,
     },
 };
 
@@ -341,6 +340,10 @@ pub trait GbaLinkExt: Sized {
     #[must_use]
     fn gba_link_backup(&self, seat: SeatId) -> Option<&[u8]>;
 
+    /// The board of one console's Game Pak, `None` without one.
+    #[must_use]
+    fn gba_link_wiring(&self, seat: SeatId) -> Option<cart::CartWiring>;
+
     #[must_use]
     fn gba_link_fingerprint(&self) -> [u8; 16];
 
@@ -382,21 +385,6 @@ pub trait GbaLinkExt: Sized {
     /// there without advancing the PPU or any other seat.
     #[must_use]
     fn gba_link_anchor_picture(&self) -> (u64, bool);
-
-    #[must_use]
-    fn gba_link_slice(&self) -> GbaLinkSlice;
-
-    /// Run the retained slice up to an exclusive admission cut. The boolean
-    /// reports whether the anchor boundary or original ceiling was reached.
-    ///
-    /// # Errors
-    /// Rejects cuts outside the retained interval and provisional state.
-    fn run_gba_link_slice_prefix(
-        &mut self,
-        slice: GbaLinkSlice,
-        limit: GbaCut,
-        out: &mut dyn GbaLinkOutput,
-    ) -> Result<(GbaCut, bool), RunError>;
 }
 
 /// Snapshots and savestate files of linked consoles.

@@ -8,10 +8,8 @@ use top_core::{
     gba::{
         GbaConfigError, GbaConsole, GbaContent, GbaCut, GbaIdentity, GbaInput, GbaInputEvent,
         GbaLinkExt, GbaLinkStateExt, InputError, SeatId,
-        cart::{CartError, RtcSeed},
-        link::{
-            GbaLink, GbaLinkConfig, GbaLinkFileTools, GbaLinkMachine, GbaLinkSlot, GbaLinkTopology,
-        },
+        cart::{CartError, CartWiring, RtcSeed},
+        link::{GbaLink, GbaLinkConfig, GbaLinkFileTools, GbaLinkMachine, GbaLinkTopology},
     },
 };
 use top_host_api::{
@@ -25,26 +23,21 @@ use super::{
 };
 use crate::{history::History, state::file_error};
 
-mod movie;
 mod netplay;
 mod output;
 mod state;
 
-pub use movie::{GbaLinkMovie, GbaLinkMovieEvent, GbaLinkMovieManifest, GbaLinkMutation};
 pub use netplay::{
-    GBA_LINK_NETPLAY_VERSION, GbaLinkConfirmedSlice, GbaLinkFrontier, GbaLinkNetplay,
-    GbaLinkNetplayError, GbaLinkNetplayInput, GbaLinkNetplayMode, GbaLinkNetplaySave,
-    GbaLinkPeerIdentity, GbaLinkResync,
+    GBA_LINK_NETPLAY_VERSION, GbaLinkColdStart, GbaLinkConfirmedSlice, GbaLinkFrontier,
+    GbaLinkNetplay, GbaLinkNetplayError, GbaLinkNetplayInput, GbaLinkNetplayMode,
+    GbaLinkNetplaySave, GbaLinkPeerIdentity, GbaLinkResync,
 };
 pub use output::{GbaLinkPicture, GbaLinkSeatOutput, GbaLinkSliceOutput};
 pub use state::GbaLinkCheckpoint;
 pub use top_core::gba::link::GbaLinkError;
 
 use super::saves::GbaSaveKey;
-use movie::Playback;
 use output::{Capture, VideoState};
-
-const MAX_SEATS: usize = 4;
 
 /// Resolved boot media and cold cartridge inputs for one seat.
 pub struct GbaLinkSeatBoot {
@@ -75,12 +68,7 @@ pub struct GbaLinkSeatIdentity {
 pub enum GbaLinkSessionError {
     Launch(GbaLinkError),
     State(StateError),
-    Input(InputError),
     Run(GbaRunError),
-    Busy,
-    MovieRequiresColdCut,
-    InvalidMovie,
-    IncompatibleMovie,
 }
 
 /// Durable output at the last confirmed cut. The save key also identifies
@@ -101,13 +89,10 @@ pub struct GbaLinkSession {
     scratch: Scratch<GbaLinkMachine>,
     hash: Option<HashCache>,
     file: GbaLinkFileTools,
-    recovery: GbaLinkSlot,
     capture: Capture,
     confirmed: Option<GbaLinkSliceOutput>,
     retained_cut: Option<GbaCut>,
     history: Option<History<GbaLinkMachine, VideoState>>,
-    recording: Option<GbaLinkMovie>,
-    replay: Option<Playback>,
     saves_detached: bool,
     /// The player was told that a save is detached.
     detach_told: bool,
@@ -181,7 +166,6 @@ impl GbaLinkSession {
             .collect::<Vec<_>>();
         let capture = Capture::new(seats.len(), Some(GbaCut::new(0)));
         Ok(Self {
-            recovery: system.gba_link_slot(),
             scratch: system.gba_link_scratch(),
             hash: None,
             file: system
@@ -194,8 +178,6 @@ impl GbaLinkSession {
             confirmed: None,
             retained_cut: None,
             history: None,
-            recording: None,
-            replay: None,
             saves_detached: false,
             detach_told: false,
         })
@@ -214,6 +196,12 @@ impl GbaLinkSession {
     #[must_use]
     pub fn seats(&self) -> &[GbaLinkSeatIdentity] {
         &self.seats
+    }
+
+    /// The board of a seat's Game Pak, `None` without one.
+    #[must_use]
+    pub fn wiring(&self, seat: SeatId) -> Option<CartWiring> {
+        self.system.gba_link_wiring(seat)
     }
 
     /// Latest closed picture for each seat, retained across slices with no
@@ -238,7 +226,7 @@ impl GbaLinkSession {
     /// Whole-composition confirmation gates every seat's durable output.
     #[must_use]
     pub fn confirmed_save(&self, seat: SeatId) -> Option<GbaLinkSave<'_>> {
-        if self.saves_detached || self.replay.is_some() || self.retained_cut != Some(self.cut()) {
+        if self.saves_detached || self.retained_cut != Some(self.cut()) {
             return None;
         }
         self.save_at_cut(seat)
@@ -273,40 +261,19 @@ impl GbaLinkSession {
     }
 
     /// # Errors
-    /// Refuses invalid or unordered input, or live input during playback.
+    /// Refuses invalid or unordered input.
     pub fn queue_input(&mut self, input: GbaInputEvent) -> Result<(), InputError> {
-        if self.replay.is_some() {
-            return Err(InputError::UnsupportedInput);
-        }
-        self.system.queue_gba_link_input(input)?;
-        self.record(GbaLinkMutation::Input(input));
-        Ok(())
+        self.system.queue_gba_link_input(input)
     }
 
     /// Change the clock of one console's Game Pak at the current cut.
     ///
     /// # Errors
-    /// Refuses a seat that is not there, a pak without a clock, and a live
-    /// change during playback.
+    /// Refuses a seat that is not there and a pak without a clock.
     pub fn change_clock(&mut self, seat: SeatId, act: ClockAct) -> Result<(), EventError> {
-        if self.replay.is_some() {
-            return Err(EventError::Refused);
-        }
         self.system
             .gba_link_change_clock(seat, act)
-            .map_err(|_| EventError::Unsupported)?;
-        self.record(GbaLinkMutation::Clock(seat, act));
-        Ok(())
-    }
-
-    fn record(&mut self, mutation: GbaLinkMutation) {
-        let admitted_at = self.cut();
-        if let Some(recording) = &mut self.recording {
-            recording.events.push(GbaLinkMovieEvent {
-                admitted_at,
-                mutation,
-            });
-        }
+            .map_err(|_| EventError::Unsupported)
     }
 
     /// Stamp a typed input using the next sequence on this seat.
@@ -348,23 +315,15 @@ impl GbaLinkSession {
         )
     }
 
-    /// Run one anchor slice and publish only its accepted outputs. A movie
-    /// can end with a shorter slice, or finish at the current cut.
+    /// Run one anchor slice and publish only its accepted outputs.
     ///
     /// # Errors
-    /// Refuses invalid execution state or a movie input the machine cannot admit.
+    /// Refuses invalid execution state.
     pub fn run_slice(&mut self) -> Result<Option<&GbaLinkSliceOutput>, GbaLinkSessionError> {
         let start = self.cut();
-        if self.playback_finished() {
-            return Ok(None);
-        }
-        if self.replay.is_some() {
-            self.run_playback_slice()?;
-        } else {
-            self.system
-                .run_gba_link_slice(&mut self.capture)
-                .map_err(GbaLinkSessionError::Run)?;
-        }
+        self.system
+            .run_gba_link_slice(&mut self.capture)
+            .map_err(GbaLinkSessionError::Run)?;
         let Some(output) = self.finish_slice(start) else {
             return Ok(None);
         };
@@ -381,14 +340,6 @@ impl GbaLinkSession {
         let (index, aligned) = self.system.gba_link_anchor_picture();
         self.capture.anchor(end, index, aligned);
         Some(self.capture.confirm(start, end))
-    }
-
-    fn allow_external_load(&self) -> Result<(), StateError> {
-        if self.replay.is_some() || self.recording.is_some() {
-            Err(StateError::Refused)
-        } else {
-            Ok(())
-        }
     }
 
     fn clear_rewind(&mut self) {
