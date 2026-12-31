@@ -63,7 +63,7 @@ pub use atlas::{
 pub use budget::{RendererBudgetReport, TileScalingReport};
 pub use corpus::{
     CorpusEntry, CorpusFallbackStatus, CorpusReport, run_pvr2_parity_corpus,
-    run_pvr2_parity_corpus_with_probe,
+    run_pvr2_parity_corpus_on, run_pvr2_parity_corpus_with_probe,
 };
 pub use options::{
     Pvr2PlayConfig, Pvr2RenderOptions, Pvr2RenderOutput, Pvr2VramRenderError, Pvr2VramRenderOutput,

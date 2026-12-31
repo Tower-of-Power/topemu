@@ -12,6 +12,11 @@
 //! The caller decides how many canvases there are and may stop between two
 //! calls. The result does not depend on either.
 //!
+//! A renderer that draws tiles by other means takes the same [`Job`]s from
+//! [`Series::next_job`] and gives its accumulation buffers to
+//! [`Series::store_picture`] in the same order. A job that it cannot draw goes
+//! to a [`Canvas`] with [`Canvas::begin`].
+//!
 //! ## Behaviour and quirks
 //!
 //! 1. A tile may have several entries, one after the other. The first one
@@ -96,15 +101,49 @@ impl Series {
     ) -> &'c mut [Canvas] {
         let mut used = 0;
         for canvas in &mut *canvases {
-            let start = self.remaining;
-            let entries = self.remaining.skip_tile(snapshot);
-            if entries == 0 {
+            let Some(job) = self.next_job(snapshot) else {
                 break;
-            }
-            canvas.start(start, entries);
+            };
+            canvas.begin(job);
             used += 1;
         }
         &mut canvases[..used]
+    }
+
+    /// Takes the next tile out of the region array. `None` at the end.
+    ///
+    /// # Panics
+    ///
+    /// When the memory of the snapshot is shorter than the geometry of the
+    /// series.
+    pub fn next_job(&mut self, snapshot: &Snapshot<'_>) -> Option<Job> {
+        let cursor = self.remaining;
+        let entries = self.remaining.skip_tile(snapshot);
+        (entries > 0).then_some(Job { cursor, entries })
+    }
+
+    /// Writes the picture of one region array entry through `store`. The
+    /// pictures must come in region order.
+    ///
+    /// # Panics
+    ///
+    /// When `buffers` is shorter than a tile.
+    pub fn store_picture(
+        &mut self,
+        snapshot: &Snapshot<'_>,
+        control: RegionControl,
+        buffers: &[Accumulators],
+        store: &mut impl FnMut(usize, &[u8]),
+    ) {
+        self.scaler
+            .tile(&snapshot.registers, control, buffers, self.geometry, store);
+    }
+
+    /// Writes the lines that the Y filter still holds, once every picture of
+    /// the series is stored.
+    pub fn finish(&mut self, snapshot: &Snapshot<'_>, store: &mut impl FnMut(usize, &[u8])) {
+        self.scaler
+            .finish(&snapshot.registers, self.geometry, store);
     }
 
     /// Writes the pictures of the last [`Self::deal`] to `memory`, in the
@@ -224,6 +263,21 @@ impl Cursor {
     }
 }
 
+/// One tile of a [`Series`]: its entries in the region array, not drawn yet.
+#[derive(Clone, Copy, Debug)]
+pub struct Job {
+    cursor: Cursor,
+    entries: u32,
+}
+
+impl Job {
+    /// The region array entries of this tile, in order.
+    pub fn entries<'a>(self, snapshot: &'a Snapshot<'_>) -> impl Iterator<Item = RegionEntry> + 'a {
+        let mut cursor = self.cursor;
+        (0..self.entries).map_while(move |_| cursor.entry(snapshot))
+    }
+}
+
 /// The buffers of one tile and the work that is left for it.
 #[derive(Clone, Debug)]
 pub struct Canvas {
@@ -249,12 +303,20 @@ impl Default for Canvas {
 }
 
 impl Canvas {
-    fn start(&mut self, cursor: Cursor, entries: u32) {
-        self.cursor = cursor;
-        self.entries = entries;
+    /// Clears the buffers and takes over `job`.
+    pub fn begin(&mut self, job: Job) {
+        self.cursor = job.cursor;
+        self.entries = job.entries;
         self.tile = Tile::default();
         self.buffers.fill(Accumulators::default());
         self.picture = None;
+    }
+
+    /// The entry whose picture is in the buffers after [`Self::draw`], with
+    /// the buffers. `None` when no entry is left.
+    #[must_use]
+    pub fn picture(&self) -> Option<(RegionControl, &[Accumulators])> {
+        self.picture.map(|control| (control, &self.buffers[..]))
     }
 
     /// Draws up to the next picture that has to be written, or to the end of
