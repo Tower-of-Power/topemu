@@ -1218,6 +1218,24 @@ impl System<Jag> {
         self.machine.sys.params.console == super::Console::TopEmu
     }
 
+    /// The console whose boot ROM the machine started from.
+    #[must_use]
+    pub fn jag_console_class(&self) -> super::Console {
+        self.machine.sys.params.console
+    }
+
+    /// The SHA-256 and the length of the boot ROM and of the wave ROM.
+    #[must_use]
+    pub fn jag_firmware_identities(&self) -> [Option<([u8; 32], u64)>; 2] {
+        [0, 1].map(|image| self.machine.sys.params.image_identity(image))
+    }
+
+    /// The SHA-256 and the length of the fitted cartridge's image.
+    #[must_use]
+    pub fn jag_cartridge_identity(&self) -> Option<([u8; 32], u64)> {
+        self.machine.sys.params.image_identity(3)
+    }
+
     /// Whether this machine was started as a development sideload.
     #[must_use]
     pub fn jag_is_sideload(&self) -> bool {

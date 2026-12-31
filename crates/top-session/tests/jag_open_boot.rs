@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Session-level tests for the TopEmu open Jaguar boot ROM (`Console::TopEmu`,
-//! issue #791, cut J4): integrity claim refusals, cross-ROM state/movie/peer
+//! issue #791, cut J4): integrity claim refusals, cross-ROM state/peer
 //! isolation and start-screen savestate round-trips.
 
 use core::num::NonZeroU64;
@@ -158,7 +158,7 @@ fn topemu_open_boot_refuses_all_three_integrity_claims_with_its_own_text() {
 }
 
 #[test]
-fn states_movies_and_netplay_do_not_cross_between_open_and_other_boot_roms() {
+fn states_and_netplay_do_not_cross_between_open_and_other_boot_roms() {
     let cart = synthetic_cart(1);
     let options = JagOptions::default();
 
@@ -226,22 +226,6 @@ fn states_movies_and_netplay_do_not_cross_between_open_and_other_boot_roms() {
                 .is_ok()
         );
     }
-
-    topemu_a.begin_movie().unwrap();
-    step_frame(&mut topemu_a);
-    let movie = Arc::new(topemu_a.finish_movie().unwrap());
-    let encoded = movie.encode().unwrap();
-
-    assert_eq!(
-        other.play_movie(Arc::clone(&movie)),
-        Err(StateError::Incompatible)
-    );
-    assert!(matches!(
-        other.decode_movie(&encoded),
-        Err(StateError::Incompatible)
-    ));
-    let decoded = topemu_b.decode_movie(&encoded).unwrap();
-    assert!(topemu_b.play_movie(Arc::new(decoded)).is_ok());
 }
 
 #[test]

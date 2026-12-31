@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
-//! Jaguar launch options and shared state, movie and peer admission.
+//! Jaguar launch options and shared state and peer admission.
 
 use alloc::{vec, vec::Vec};
 use sha2::{Digest, Sha256};
@@ -76,7 +76,7 @@ pub const DEVELOPMENT_BOARD_CLAIM_REFUSAL: &str =
 
 pub(super) const MACHINES_CATEGORY: &str = "jag_machine";
 
-/// Compatibility key for a Jaguar movie or a private netplay handshake.
+/// Compatibility key for a Jaguar state or a private netplay handshake.
 /// The fingerprint also covers firmware, media, power-on seed and clocks.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct JagReplayIdentity {
@@ -121,17 +121,15 @@ impl JagSession {
         }
     }
 
-    /// Private peer handshake. Keep the published movie header unchanged.
+    /// Private peer handshake.
     ///
     /// # Errors
-    /// Requires an untouched Exact launch with no pending events or playback.
+    /// Requires an untouched Exact launch with no pending events.
     pub fn netplay_identity(&self) -> Result<PeerEvidence<JagReplayIdentity>, StateError> {
         if self.local_play_only()
             || self.cut().edge != 0
             || self.private
             || self.field.is_some()
-            || self.recording.is_some()
-            || self.playback.is_some()
             || !self.events.is_empty()
         {
             return Err(StateError::Refused);

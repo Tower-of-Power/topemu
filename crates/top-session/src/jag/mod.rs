@@ -37,9 +37,9 @@ mod faults;
 mod input;
 mod keys;
 mod metrics;
-mod movie;
 mod options;
 mod presentation;
+mod replay;
 mod saves;
 mod state;
 mod stops;
@@ -66,7 +66,6 @@ pub const STATE_SAVES: &str = "Jaguar initial save images";
 pub const RUN_AHEAD_KEY: &str = "jag_run_ahead";
 
 pub use keys::KEYPAD;
-pub use movie::JagMovie;
 pub use state::JagCheckpoint;
 
 /// Encoder states one host motion event can queue per axis.
@@ -163,8 +162,8 @@ pub struct JagSession {
     tap_devices: [PortDevice; 2],
     categories: Vec<OptionCategory>,
     options: Vec<OptionDef>,
-    recording: Option<JagMovie>,
-    playback: Option<movie::Playback>,
+    /// Digests of the pages of the last state hash.
+    hash: Option<top_state::HashCache>,
     instance: NonZeroU64,
     slot_owner: Arc<()>,
     slots: BTreeMap<[u8; 16], JagCheckpoint>,
@@ -347,8 +346,7 @@ impl JagSession {
         Self {
             categories,
             options,
-            recording: None,
-            playback: None,
+            hash: None,
             instance,
             slot_owner: Arc::new(()),
             slots: BTreeMap::new(),
@@ -433,7 +431,7 @@ impl JagSession {
     /// # Errors
     /// The image is incompatible with the fitted device or power-on cut.
     pub fn initialize_save(&mut self, kind: SaveKind, bytes: &[u8]) -> Result<(), StateError> {
-        if self.private || self.recording.is_some() || self.playback.is_some() {
+        if self.private {
             return Err(StateError::Refused);
         }
         if self.save_len(kind) != Some(bytes.len()) || !self.system.jag_seed_save(kind, bytes) {
@@ -478,9 +476,7 @@ impl JagSession {
     }
 
     fn next_input(&self) -> Option<(Time, Input)> {
-        self.playback
-            .as_ref()
-            .map_or_else(|| self.events.front().cloned(), movie::Playback::next)
+        self.events.front().cloned()
     }
 
     fn apply_inputs(&mut self) {
@@ -489,18 +485,11 @@ impl JagSession {
             if at != cut {
                 break;
             }
-            if let Some(playback) = &mut self.playback {
-                playback.cursor += 1;
-            } else {
-                self.events.pop_front();
-                if let Some(movie) = &mut self.recording {
-                    movie.events.push((at, input.clone()));
-                }
-            }
+            self.events.pop_front();
             match input {
                 Input::SkunkboardLine(line) => {
-                    // Space was reserved at submission. A malformed recording
-                    // cannot displace a pending line on the board.
+                    // Space was reserved at submission. A line of a malformed
+                    // state cannot displace a pending line on the board.
                     let _ = self.system.jag_skunkboard_queue_input(&line);
                 }
                 Input::Pad { port, buttons } => self.apply_buttons(port, 0, buttons),
@@ -749,11 +738,7 @@ impl JagSession {
         displayed: bool,
     ) -> RunOutcome {
         let start = self.cut();
-        let movie_end = self.playback.as_ref().map(|playback| playback.movie.end());
-        if start.edge == u64::MAX - 1
-            || movie_end == Some(start)
-            || (self.recording.is_some() && ctl.phase != ExecutionPhase::Retained)
-        {
+        if start.edge == u64::MAX - 1 {
             return self.stopped(start);
         }
         let initial_count = self.system.jag_fields_completed();
@@ -761,7 +746,6 @@ impl JagSession {
             .edge
             .saturating_add(2 * self.system.jag_nominal_field_ticks())
             .min(u64::MAX - 1);
-        let cap = movie_end.map_or(cap, |end| cap.min(end.edge));
         let visible =
             ctl.video && displayed && (predicting || ctl.phase == ExecutionPhase::Retained);
         let scale = self.object_resolution.scale().filter(|_| visible);
@@ -1012,9 +996,6 @@ impl CoreSession for JagSession {
     }
 
     fn push_event(&mut self, event: HostEvent) -> Result<(), EventError> {
-        if self.playback.is_some() {
-            return Err(EventError::Refused);
-        }
         // `Keys` runs its own `admit_keys` checks (ADR-0067 N2).
         if let HostEventKind::Keys { path, down } = event.kind {
             return self.push_keys_event(event.at, path, down);

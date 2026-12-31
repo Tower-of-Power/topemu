@@ -99,6 +99,14 @@ pub struct Parameters {
 }
 
 impl Parameters {
+    /// The SHA-256 and the length of an image that the machine started with:
+    /// the console ROM, the wave ROM, the expansion or the cartridge, in this
+    /// order. `None` for an image that is not fitted.
+    pub(super) fn image_identity(&self, index: usize) -> Option<([u8; 32], u64)> {
+        let medium = self.media.get(index).filter(|medium| medium.len != 0)?;
+        Some((medium.hash, medium.len))
+    }
+
     pub(super) fn new(
         firmware: &Firmware,
         cart: Option<&Cartridge>,

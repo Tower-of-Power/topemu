@@ -11,10 +11,7 @@ use top_state::{
     file::{self, Directory, Key, SessionChunk},
 };
 
-use super::{
-    FieldRun, INPUT_LIMIT, Input, InputQueue, JagSession, MOTION_LIMIT, movie::Playback,
-    presentation,
-};
+use super::{FieldRun, INPUT_LIMIT, Input, InputQueue, JagSession, MOTION_LIMIT, presentation};
 use crate::state::{encode_slot, file_error, positional_error, thumbnail};
 
 const KEY: Key = Key {
@@ -28,14 +25,12 @@ const PRIVATE: u8 = 8;
 const MANAGED_LIMIT: usize = 16;
 
 /// A same-session Slot with its queued inputs and retained raster prefix.
-/// During movie replay this also holds the movie and its next input cursor.
 pub struct JagCheckpoint {
     owner: Arc<()>,
     slot: Slot<JagMachine>,
     events: InputQueue,
     field: Option<FieldRun>,
     video: presentation::Video,
-    playback: Option<Playback>,
     save_digests: [[u8; 32]; 3],
     save_policy: u8,
 }
@@ -94,6 +89,19 @@ fn file(context: StateContext) -> Result<bool, StateError> {
 }
 
 impl JagSession {
+    /// The hash of the machine at this cut. It leaves out what only the
+    /// session holds: queued inputs, the open field and the save files.
+    ///
+    /// # Errors
+    /// The machine's state cannot be encoded.
+    pub fn state_hash(&mut self) -> Result<top_state::StateHash, StateError> {
+        let mut scratch = self.system.state_scratch();
+        let cache = self.hash.get_or_insert_with(|| self.system.hash_tools().1);
+        self.system
+            .state_hash(&mut scratch, cache)
+            .map_err(positional_error)
+    }
+
     /// Whether a desktop slot can name a completed field at the live cut.
     #[must_use]
     pub fn slot_ready(&self) -> bool {
@@ -211,18 +219,6 @@ impl JagSession {
         context: StateContext,
         bytes: &[u8],
     ) -> Result<(), StateError> {
-        self.load_image(context, bytes, context == StateContext::Netplay, None)?;
-        self.forget_rewind();
-        Ok(())
-    }
-
-    pub(super) fn load_image(
-        &mut self,
-        context: StateContext,
-        bytes: &[u8],
-        force_private: bool,
-        movie_start: Option<Time>,
-    ) -> Result<(), StateError> {
         let is_file = file(context)?;
         let (journal, core) = if is_file {
             let mut directory = Directory::new(128);
@@ -249,14 +245,7 @@ impl JagSession {
         };
 
         let max_field = 2 * self.system.jag_nominal_field_ticks();
-        let check_cut = |cut| {
-            if movie_start.is_some_and(|start| {
-                start != cut || !journal.events.is_empty() || journal.field.is_some()
-            }) {
-                return Err(top_state::StateError::InvalidScalar);
-            }
-            journal.check_cut(cut, max_field)
-        };
+        let check_cut = |cut| journal.check_cut(cut, max_field);
         if is_file {
             let mut tools = self.system.jag_file_tools().map_err(file_error)?;
             self.system
@@ -282,7 +271,8 @@ impl JagSession {
                 })?;
         }
 
-        self.follow(journal, force_private);
+        self.follow(journal, context == StateContext::Netplay);
+        self.forget_rewind();
         Ok(())
     }
 
@@ -326,8 +316,6 @@ impl JagSession {
         self.prediction = None;
         self.debug
             .restored(self.cut(), self.system.jag_debug_bus_hold());
-        self.recording = None;
-        self.playback = None;
         let _ = self.pause.take_debug_pause();
         let _ = self.pause.take_field_pause();
         self.private = force_private || policy & PRIVATE != 0;
@@ -425,11 +413,8 @@ impl JagSession {
     /// Take a reusable, same-session snapshot at the current exclusive cut.
     ///
     /// # Errors
-    /// Refuses a provisional cut or an active recording.
+    /// Refuses a provisional cut.
     pub fn checkpoint(&mut self) -> Result<JagCheckpoint, StateError> {
-        if self.recording.is_some() {
-            return Err(StateError::Refused);
-        }
         let mut slot = self.system.slot();
         self.system.save(&mut slot).map_err(positional_error)?;
         Ok(JagCheckpoint {
@@ -438,13 +423,12 @@ impl JagSession {
             events: self.events.clone(),
             field: self.field,
             video: self.video.checkpoint(),
-            playback: self.playback.clone(),
             save_digests: self.initial_save_digests(),
             save_policy: self.save_policy(),
         })
     }
 
-    /// Restore a Slot and its matching output prefix and movie cursor.
+    /// Restore a Slot and its matching output prefix.
     ///
     /// # Errors
     /// Refuses a foreign or incompatible checkpoint before changing state.
@@ -457,11 +441,10 @@ impl JagSession {
         self.system
             .load(&mut checkpoint.slot)
             .map_err(positional_error)?;
-        self.restored(checkpoint.save_policy, checkpoint.playback.is_some());
+        self.restored(checkpoint.save_policy, false);
         self.events.clone_from(&checkpoint.events);
         self.field = checkpoint.field;
         self.video = checkpoint.video.checkpoint();
-        self.playback.clone_from(&checkpoint.playback);
         self.forget_rewind();
         Ok(())
     }
