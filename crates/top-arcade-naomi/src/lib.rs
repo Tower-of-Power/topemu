@@ -95,7 +95,8 @@
 //!    data at `+08`) and DMA (`+0C/+10`) maintain independent 32-bit byte-offset
 //!    latches where bit 31 enables advancing mode (`+2` per PIO word, `+unit`
 //!    per DMA unit) and bit 31 = 0 holds fixed-address mode (`single-source`
-//!    \[1]\[3], `U-5842`, `U-5843`). Board DMA count (`+14`, 32-byte blocks),
+//!    \[1]\[3], `U-5842`, `U-5843`). A write to the data port advances the PIO
+//!    latch as a read does, also where only a ROM answers. Board DMA count (`+14`, 32-byte blocks),
 //!    Holly byte length (`GDLEN`) and PIO word accesses are tracked separately.
 //!    DMA commits in 32-byte aligned bursts plus 1..=31 byte final tails at the
 //!    provisional 50 ns/byte (`26,460` Arcade ticks/byte, 1.6 µs per 32-byte
@@ -145,6 +146,7 @@
 //! - `U-5841` — Narrow 16 MiB VRAM bank and page address bit selection.
 //! - `U-5842` — G1 DMA tail bytes and board-count vs. Holly-length conflict.
 //! - `U-5843` — G1 bus ownership, busy edges and transfer timing.
+//! - `U-5846` — The protection port of an M2 board without a `315-5881`.
 //! - `U-5860` — MIE Z80 instruction timing and Maple reply deadlines.
 //! - `U-5861` — JVS address sense timing, turnaround and recovery.
 //! - `U-5862` — Pointer and optical sampling latency.

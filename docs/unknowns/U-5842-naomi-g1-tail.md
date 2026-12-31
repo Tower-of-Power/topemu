@@ -27,7 +27,12 @@ Each source is `single-source`. Letters and line numbers refer to the
 
 [B 21–36,105–125] describes block units and a fixed address mode but does not
 enforce the count in the model. [G 117–159] rounds short lengths and also
-discusses padding.
+discusses padding. It fills the rest of the range with zeros when the source
+ends. Its comment says that one known game needs the tail of an uneven length.
+
+The Flycast revision of the pinned references rounds the Holly length up to 32
+bytes (`core/hw/naomi/naomi.cpp:122`). It stores the cartridge count and does
+not limit a transfer with it either.
 
 ## How it could be settled
 
@@ -37,6 +42,13 @@ final cursor, progress, interrupt and the first word after each request.
 
 ## Current implementation choice
 
-No NAOMI driver exists at filing. Start with aligned matching counts. Keep
-both limits, the last partial burst and the comparison rounding rule visible
-in traces.
+The Holly length alone sets the end of a transfer. The cartridge count at
+`+0x14` is stored and reads back, and limits nothing.
+
+The G1 channel of `top-holly` moves whole units of 32 bytes and ignores bits 4
+to 0 of the length, as the Dreamcast register does. So a length that is not a
+multiple of 32 loses its tail here, and both references move it. A length from
+1 to 31 is taken as 0, which is the maximum. This difference is open.
+
+A source past the last ROM gives all ones, and the transfer goes on to its
+end. The references give zeros there.

@@ -13,8 +13,8 @@ use core::num::NonZeroU64;
 use top_core::{
     Slot, System,
     arcade::{
-        Arcade, ArcadeExt, ArcadeMachine, BoardId, GameDef, LoadedRegions, NvramKind, PlayerInput,
-        ScreenOrientation, drivers::cps3, drivers::model1::DrivingInputs, frogger,
+        Arcade, ArcadeExt, ArcadeMachine, BoardId, GameDef, KeptMemory, LoadedRegions, NvramKind,
+        PlayerInput, ScreenOrientation, drivers::cps3, drivers::model1::DrivingInputs, frogger,
         test_board::RATE,
     },
 };
@@ -44,6 +44,8 @@ pub const CPS3_EEPROM: SaveId = SaveId { decl: 2, ..NVRAM };
 pub const CPS3_FRAM: SaveId = SaveId { decl: 3, ..NVRAM };
 pub const CPS3_SIMMS: SaveId = SaveId { decl: 4, ..NVRAM };
 pub const MIE_EEPROM: SaveId = SaveId { decl: 5, ..NVRAM };
+/// The serial memory of a NAOMI cartridge.
+pub const CART_SERIAL: SaveId = SaveId { decl: 6, ..NVRAM };
 
 /// Primary cabinet memory. CPS-3 also has cartridge and SIMM saves.
 #[must_use]
@@ -126,8 +128,7 @@ impl ArcadeSession {
         Ok(Self::started(system, dips))
     }
 
-    /// Mount retained battery, mainboard EEPROM and secondary serial memory
-    /// (such as NAOMI's MIE ×8 `93C46` EEPROM).
+    /// Mount a retained image for each durable memory of the board.
     ///
     /// # Errors
     /// The board rejects an incompatible cabinet, region, DIP bank or image.
@@ -135,13 +136,10 @@ impl ArcadeSession {
         game: &'static GameDef,
         regions: &LoadedRegions,
         dips: &[u8],
-        kept: Option<&[u8]>,
-        eeprom: Option<&[u8]>,
-        eeprom_mie: Option<&[u8]>,
+        kept: KeptMemory<'_>,
         instance: NonZeroU64,
     ) -> Result<Self, top_state::StateError> {
-        let system =
-            Arcade::from_game_with_saves(game, regions, dips, kept, eeprom, eeprom_mie, instance)?;
+        let system = Arcade::from_game_with_saves(game, regions, dips, kept, instance)?;
         Ok(Self::started(system, dips))
     }
 
@@ -170,6 +168,9 @@ impl ArcadeSession {
         }
         if let Some(bytes) = system.machine().eeprom_mie() {
             saves.add(MIE_EEPROM, bytes);
+        }
+        if let Some(bytes) = system.machine().cart_serial() {
+            saves.add(CART_SERIAL, bytes);
         }
         let mut flash_revision = 0;
         if let ArcadeMachine::Cps3(board) = system.machine() {
@@ -327,6 +328,9 @@ impl ArcadeSession {
         }
         if let Some(bytes) = machine.eeprom_mie() {
             record(MIE_EEPROM, bytes);
+        }
+        if let Some(bytes) = machine.cart_serial() {
+            record(CART_SERIAL, bytes);
         }
         if let ArcadeMachine::Cps3(board) = machine {
             if let Some(fram) = board.fram() {

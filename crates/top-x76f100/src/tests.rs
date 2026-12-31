@@ -341,10 +341,26 @@ fn unsupported_commands_get_no_acknowledge() {
 }
 
 #[test]
-fn deselecting_or_stopping_drops_an_accepted_password() {
+fn a_stop_in_standby_keeps_an_accepted_password() {
+    let mut host = Host::new();
+    host.login(0x81, READ);
+    // The cycle ends between the refused poll and its stop.
+    assert!(!host.command(POLL_PASSWORD));
+    host.wait();
+    host.stop();
+    assert!(host.command(POLL_PASSWORD));
+    assert_eq!(host.receive(false), image()[ARRAY]);
+    // This stop ends the transfer, and the access with it.
+    host.stop();
+    assert!(!host.command(POLL_PASSWORD));
+}
+
+#[test]
+fn deselecting_or_stopping_a_transfer_drops_an_accepted_password() {
     let mut host = Host::new();
     host.login(0x81, READ);
     host.wait();
+    host.start();
     host.stop();
     assert!(!host.command(POLL_PASSWORD));
     host.login(0x81, READ);

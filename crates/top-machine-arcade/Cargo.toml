@@ -33,6 +33,7 @@ top-pvr2 = { path = "../top-pvr2" }
 top-sh7750 = { path = "../top-sh7750" }
 top-state = { path = "../top-state" }
 top-time = { path = "../top-time" }
+top-x76f100 = { path = "../top-x76f100" }
 
 [package.metadata.top-arch]
 layer = "machine"
@@ -56,4 +57,5 @@ deps = [
     "top-maple",
     "top-pvr2",
     "top-sh7750",
+    "top-x76f100",
 ]

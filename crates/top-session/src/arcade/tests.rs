@@ -597,12 +597,91 @@ fn naomi_session_persists_mie_eeprom_and_defaults_erased_without_file() {
         game,
         &regions,
         &[1],
-        None,
-        None,
-        Some(&saved_mie),
+        KeptMemory {
+            eeprom_mie: Some(&saved_mie),
+            ..KeptMemory::default()
+        },
         NonZeroU64::MIN,
     )
     .unwrap();
     assert_eq!(rebooted.saves().image(MIE_EEPROM).unwrap()[0x2A], 0x5A);
     assert_eq!(rebooted.saves().image(EEPROM).unwrap()[0x2A], 0xFF);
+}
+
+/// The diagnostic NAOMI set with an M2 cartridge: an erased mask ROM and the
+/// serial memory `image`, which is made up.
+fn naomi_m2_set(image: &'static [u8]) -> (&'static GameDef, LoadedRegions) {
+    use top_core::arcade::{
+        LoadOp, RomEntry, RomFlags, RomSetDef, Signature,
+        drivers::naomi,
+        romset::naomi::{self as sets, DIAGNOSTIC_BIOS_BYTES, DIAGNOSTIC_MIE_BYTES},
+    };
+
+    let files = [
+        ("boot", DIAGNOSTIC_BIOS_BYTES),
+        ("mie", DIAGNOSTIC_MIE_BYTES),
+        ("serial", image),
+    ];
+    let homes = [sets::BOOT_EPROM, sets::MIE_PROGRAM, sets::CART_SERIAL];
+    let entries: Vec<_> = files
+        .into_iter()
+        .zip(homes)
+        .map(|((name, bytes), region)| {
+            let sig = Signature::of(bytes);
+            RomEntry {
+                name,
+                region,
+                offset: 0,
+                length: bytes.len(),
+                sha1: sig.sha1,
+                crc32: sig.crc32,
+                op: LoadOp::Raw,
+                flags: RomFlags::NONE,
+            }
+        })
+        .collect();
+    let set = Box::leak(Box::new(RomSetDef {
+        regions: Box::leak(Box::new([
+            sets::boot_eprom_region(),
+            sets::mie_program_region(sets::MIE_PROGRAM_BYTES),
+            sets::cart_m2_region(0),
+            sets::cart_serial_region(),
+        ])),
+        entries: Box::leak(entries.into_boxed_slice()),
+        ..RomSetDef::empty("naomi_diag_m2_save")
+    }));
+    let regions = assemble_regions(&REGISTRY.resolve(set).unwrap(), &files[..]).unwrap();
+    let game = Box::leak(Box::new(GameDef {
+        title: "NAOMI cartridge save test",
+        driver: &naomi::DRIVER,
+        set,
+    }));
+    (game, regions)
+}
+
+#[test]
+fn naomi_session_keeps_the_serial_memory_of_a_cartridge() {
+    static IMAGE: [u8; 132] = [0x3C; 132];
+    let (game, regions) = naomi_m2_set(&IMAGE);
+    let boot = |cart_serial| {
+        let kept = KeptMemory {
+            cart_serial,
+            ..KeptMemory::default()
+        };
+        ArcadeSession::boot_with_saves(game, &regions, &[1], kept, NonZeroU64::MIN)
+    };
+    let mut fresh = boot(None).unwrap();
+    let first = fresh.saves().image(CART_SERIAL).unwrap().to_vec();
+    assert_eq!(first[..132], IMAGE);
+    assert_eq!(first[132..], [0]);
+
+    let mut saved = first;
+    saved[40] = 0x5A;
+    let mut rebooted = boot(Some(&saved)).unwrap();
+    assert_eq!(rebooted.saves().image(CART_SERIAL).unwrap(), &saved[..]);
+    run(&mut rebooted, 1);
+    assert_eq!(rebooted.saves().image(CART_SERIAL).unwrap(), &saved[..]);
+    // Every other memory of the cabinet starts erased.
+    assert_eq!(rebooted.saves().image(EEPROM).unwrap(), &[0xFF; 128]);
+    assert!(boot(Some(&saved[1..])).is_err());
 }
