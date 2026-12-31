@@ -270,7 +270,7 @@ session.close      {"session":"ref"}
 | Processors | `cpu.list`, `cpu.registers`, `cpu.write_registers`, `cpu.read_memory`, `cpu.write_memory`, `cpu.disassemble` |
 | Memory | `mem.spaces`, `mem.read`, `mem.write`, `memory.list`, `memory.read`, `memory.write`, `memory.track_writers`, `memory.last_writer` |
 | Transfer provenance | `provenance.control`, `provenance.query`, `provenance.chain` |
-| Mega Drive family | `mcd.overlays`, `mcd.cdc_provenance`, `md.detect_compression`, `md.dump_z80_driver`, `md.dma_provenance`, `md.mars_provenance`, `md.transfer_chains`, `md.svp_state`, `memory.svp_read`, `disasm.ssp1601` |
+| Mega Drive family | `mcd.overlays`, `mcd.cdc_provenance`, `md.detect_compression`, `md.dump_z80_driver`, `md.dma_provenance`, `md.mars_provenance`, `md.segments`, `md.transfer_chains`, `md.svp_state`, `memory.svp_read`, `disasm.ssp1601` |
 | Neo Geo debugger logs | `debug.events`, `debug.faults`, `debug.profile`, `debug.call_history` |
 | Neo Geo AES/MVS and CD | `neogeo.ghidra` |
 | Neo Geo AES/MVS | `neogeo.banks`, `neogeo.system`, `neogeo.driver_fingerprint` |
@@ -444,6 +444,80 @@ neogeo.ghidra {"cpu":"z80","path":"sound.json"}
   the export to that store, generation and physical range, then run e.g.
   `-postScript ghidra_neogeo.py sound.json M1_8000_B06 evidence.json`.
   Use the same capture for both files. Only fake hosts have been tested.
+
+### Mega Drive family segment maps
+
+`md.segments` describes the address space of one Mega Drive, Mega CD, 32X or
+32X CD processor for a disassembler. It reads a stopped session and changes
+nothing. The answer has no memory bytes.
+
+```text
+md.segments {"cpu":"m68k","path":"main.json"}
+md.segments {"cpu":"sh2-master","format":"idc","path":"master.idc"}
+```
+
+Take `cpu` from `cpu.list`. `format` is `json` (the default) for Ghidra or
+`idc` for IDA. Use one program or database for each processor. An answer
+above 256 KiB needs a `path`, and a file can hold up to 8 MiB.
+
+**Blocks.** Default blocks are the mapping at the cut. Overlays are the views
+that software can select, even when one of them is live now:
+
+| View | Name |
+| --- | --- |
+| Cartridge bank `$02` in the window at `$080000` | `ROM_080000_B02` |
+| 32 KiB bank of the Z80 window | `ROM_8000_B1F` |
+| 32X cartridge bank at `$900000` | `ROM_900000_B03` |
+| PRG RAM bank for the main CPU | `PRG_RAM_020000_B01` |
+| Word RAM: 2M, 1M, cell and dot images | `WORD_RAM_200000_2M`, `_1M0`, `_CELL1`, `_DOT0` |
+| 32X frame buffer page | `FRAME_840000_P1`, `FRAME_04000000_P0` |
+
+- `store` and `offset` name the same storage as [v2
+  evidence](#physical-evidence-version-2). `access` is the permission of the
+  storage in `rwx` form.
+- `"linear": false` marks the views whose bytes are not consecutive in the
+  store: Word RAM in 1M mode and byte-wide save RAM. A file offset cannot fill
+  such a block. Read its bytes through the CPU while the view is live.
+- A map has at most 512 blocks. `omitted_views` counts the rest.
+
+**Marks.** `marks` holds names, first bytes of executed instructions, and data
+that never ran. Each mark has the index of its block and a CPU address. Names
+come from `symbols.load`. Code and data come from `cdl.start` or
+`disasm.start`, and `evidence` is null without a capture. Only this
+processor's own accesses count.
+
+- A mark goes to the default block that had the byte at that address, or else
+  to the matching overlay. Code that ran through a mirror goes to the main
+  address of the byte.
+- `superseded_bytes` counts RAM bytes that were replaced before the cut. Use
+  [`mcd.overlays`](#mega-drive-family-ram-overlays) for those. `unplaced_bytes`,
+  `unplaced_names`, `omitted_marks` and `omitted_names` count what has no block
+  or passes a limit (65536 marks of each kind, 16384 names of up to 256 bytes).
+
+**Ghidra.** Run [ghidra_md.py](../../tools/re/ghidra_md.py) with the recipe in
+an empty PyGhidra program of the `language` it names. It creates uninitialized
+blocks with their permissions. Load your bytes, then run it again with
+`main.json --marks` to add labels, instructions and bookmarks. To import v2
+evidence into one linear block, run `ghidra_md.py main.json BLOCK FILE...` as
+for Neo Geo.
+
+**IDA.** Open a database for the processor named in the first line of the
+script. Run the script, load your bytes, then run it again. The first run
+creates the segments and the second one marks the loaded bytes. An overlay
+gets a free linear range, and its selector keeps the CPU address on screen.
+
+The script treats every imported name as text. A name can only appear inside a
+quoted string of printable ASCII, and never in a format string. A name that IDA
+would not accept, or that repeats, becomes a comment. Each address is checked
+against its segment when the script is written and again when it runs. The
+script checks all segments first and changes nothing if one collides with a
+segment you already have. It keeps your names, comments and items.
+
+Left out: device ports, the SVP, SH-2 on-chip RAM and SDRAM mirrors, the
+overwrite image of the frame buffer, the sub CPU's backup RAM, save RAM banks,
+and mappers whose banks need more than one register. Those mappers show only
+the live mapping. Only fake hosts have been tested for Ghidra, and the script
+has not been run in a real IDA.
 
 ### Neo Geo sound-driver fingerprints
 
@@ -3015,7 +3089,8 @@ Known differences:
   `subEntryPoint` null for the same reason.
 - `cdl.export` writes one hexadecimal string of flags per block, not one object
   per byte.
-- `disasm.configure` takes only `start` and `end`. There is no `idc` format.
+- `disasm.configure` takes only `start` and `end`. It has no `idc` format.
+  [`md.segments`](#mega-drive-family-segment-maps) writes IDC for that family.
 - `device.*`, `console.state` and `logpoint.*` do not exist. Use `watch.create`
   for logging without a stop.
 - There is no `address_mask` or `negate` on a breakpoint.

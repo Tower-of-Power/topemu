@@ -160,30 +160,40 @@ fn mirrored_code_moves_to_one_address_and_replaced_code_is_left_out() {
 }
 
 #[test]
-fn hostile_imported_names_reach_the_script_only_as_text() {
+fn imported_names_reach_the_script_only_as_text() {
     let mut server = open("overlays");
-    let input = "200 Start\n\
-                 202 x\");evil();//\n\
-                 204 evil\\\n\
-                 206 */evil();/*\n\
-                 208 %s%n$evil\n\
-                 20A évil\n";
+    let input = "200 Start\n202 Evil.part\n204 .evil\n206 $evil\n208 a$b\n";
     import(&mut server, "m68k", 0x200, input);
     let map = segments(&mut server, "m68k");
     let names = map["marks"]["names"].as_array().unwrap();
-    assert_eq!(names.len(), 6);
-    assert_eq!(names[1][2], "x\");evil();//");
-    let script = script(&mut server, "m68k");
-    assert!(!idc::tests::code(&script).contains("evil"));
-    assert_eq!(script.matches("  topemu_name(0x").count(), 1);
-    assert_eq!(script.matches("  topemu_note(0x").count(), 5);
-    for text in [
+    assert_eq!(names.len(), 5);
+    assert_eq!(names[2][2], ".evil");
+    let text = script(&mut server, "m68k");
+    assert!(!idc::tests::code(&text).to_lowercase().contains("evil"));
+    // IDA has no place for a leading `$` or a dot in a name.
+    assert_eq!(text.matches("  topemu_name(0x").count(), 2);
+    assert_eq!(text.matches("  topemu_note(0x").count(), 3);
+    for line in [
         r#", "Start");"#,
-        r#", "TopEmu name: x\");evil();//");"#,
-        r#", "TopEmu name: evil\\");"#,
-        r#", "TopEmu name: <U+00E9>vil");"#,
+        r#", "a$b");"#,
+        r#", "TopEmu name: Evil.part");"#,
+        r#", "TopEmu name: .evil");"#,
     ] {
-        assert!(script.contains(text), "{text}");
+        assert!(text.contains(line), "{line}");
+    }
+    // The importers refuse the rest. The writer has its own tests for it.
+    let found = json!({"cpu":"m68k", "address":0x200});
+    let scope = call(&mut server, "symbols.scope", found).unwrap()["scope"].clone();
+    for bad in [
+        "200 x\");evil();//",
+        "200 evil\\",
+        "200 */evil();/*",
+        "200 évil",
+    ] {
+        let load = json!({"cpu":"m68k", "scope":scope, "format":"map", "input":bad});
+        let _ = call(&mut server, "symbols.load", load);
+        let text = script(&mut server, "m68k");
+        assert!(!idc::tests::code(&text).to_lowercase().contains("evil"));
     }
     // The other CPU sees the same ROM but not these names.
     let sound = segments(&mut server, "z80");
