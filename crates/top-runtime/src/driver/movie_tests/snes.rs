@@ -3,7 +3,7 @@
 //! describes (ADR-0042 §2.13).
 use std::num::NonZeroU8;
 
-use top_content::snes::SnesLoadOptions;
+use top_content::snes::{SnesLoadOptions, SnesLoaderKind};
 use top_core::snes::{RtcPersistRecord, cart::Mapper};
 use top_host_api::{
     DevicePath, GunInput,
@@ -382,7 +382,7 @@ fn the_clock_of_the_cartridge_comes_from_the_movie() {
 #[test]
 fn a_console_with_a_part_that_no_movie_holds_is_refused_by_name() {
     use crate::snes::{
-        SnesLoaderKind, SnesXbandLaunch, XbandFirmwareProfile, build_snes_xband_session_with_spec,
+        SnesXbandLaunch, XbandFirmwareProfile, build_snes_xband_session_with_spec,
         resolve_snes_for_loader,
     };
     use top_core::snes::{snes_xband_digest_firmware, snes_xband_synthetic_rom};
