@@ -465,6 +465,6 @@ fn apertures(
             0x0400_0000..0x0400_0000 + FRAME,
             0x2400_0000..0x2400_0000 + FRAME,
         ],
-        _ => Vec::new(),
+        Processor::Svp => Vec::new(),
     }
 }

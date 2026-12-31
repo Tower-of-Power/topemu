@@ -478,6 +478,8 @@ that software can select, even when one of them is live now:
 - `"linear": false` marks the views whose bytes are not consecutive in the
   store: Word RAM in 1M mode and byte-wide save RAM. A file offset cannot fill
   such a block. Read its bytes through the CPU while the view is live.
+- Addresses that hold no storage split a block. On Mega CD the horizontal
+  interrupt vector at `$000072` is a register, so the BIOS has two blocks.
 - A map has at most 512 blocks. `omitted_views` counts the rest.
 
 **Marks.** `marks` holds names, first bytes of executed instructions, and data
@@ -490,7 +492,7 @@ processor's own accesses count.
   to the matching overlay. Code that ran through a mirror goes to the main
   address of the byte.
 - `superseded_bytes` counts RAM bytes that were replaced before the cut. Use
-  [`mcd.overlays`](#mega-drive-family-ram-overlays) for those. `unplaced_bytes`,
+  [`mcd.overlays`](#md-family-executable-ram-history) for those. `unplaced_bytes`,
   `unplaced_names`, `omitted_marks` and `omitted_names` count what has no block
   or passes a limit (65536 marks of each kind, 16384 names of up to 256 bytes).
 

@@ -162,8 +162,8 @@ fn mirrored_code_moves_to_one_address_and_replaced_code_is_left_out() {
 #[test]
 fn imported_names_reach_the_script_only_as_text() {
     let mut server = open("overlays");
-    let input = "200 Start\n202 Evil.part\n204 .evil\n206 $evil\n208 a$b\n";
-    import(&mut server, "m68k", 0x200, input);
+    let input = "100 Start\n102 Evil.part\n104 .evil\n106 $evil\n108 a$b\n";
+    import(&mut server, "m68k", 0x100, input);
     let map = segments(&mut server, "m68k");
     let names = map["marks"]["names"].as_array().unwrap();
     assert_eq!(names.len(), 5);
@@ -182,13 +182,13 @@ fn imported_names_reach_the_script_only_as_text() {
         assert!(text.contains(line), "{line}");
     }
     // The importers refuse the rest. The writer has its own tests for it.
-    let found = json!({"cpu":"m68k", "address":0x200});
+    let found = json!({"cpu":"m68k", "address":0x100});
     let scope = call(&mut server, "symbols.scope", found).unwrap()["scope"].clone();
     for bad in [
-        "200 x\");evil();//",
-        "200 evil\\",
-        "200 */evil();/*",
-        "200 évil",
+        "100 x\");evil();//",
+        "100 evil\\",
+        "100 */evil();/*",
+        "100 évil",
     ] {
         let load = json!({"cpu":"m68k", "scope":scope, "format":"map", "input":bad});
         let _ = call(&mut server, "symbols.load", load);
@@ -240,7 +240,9 @@ fn mega_cd_maps_both_68000s_and_each_word_ram_view() {
     for (mut server, board) in [(plain, "mcd"), (mars::open_joint("edges"), "32xcd")] {
         let map = segments(&mut server, "m68k");
         assert_eq!(map["board"], board);
-        assert_block(&map, "BIOS_000000", [0, 0, 0x2_0000], "r-x");
+        // The level 4 vector is a latch of the gate array, not BIOS.
+        assert_block(&map, "BIOS_000000", [0, 0, 0x72], "r-x");
+        assert_block(&map, "BIOS_000074", [0x74, 0x74, 0x1_ff8c], "r-x");
         assert_block(
             &map,
             "PRG_RAM_020000_B03",
