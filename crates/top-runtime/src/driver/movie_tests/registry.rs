@@ -109,9 +109,10 @@ fn sha256(bytes: &[u8]) -> String {
     hex(&Sha256::digest(bytes))
 }
 
-/// These need a retail image that no test may hold: the BIOS of a 7800, and the
-/// ROMs of a Channel F and of a Pippin. Their files have no test here.
-const RETAIL_FIRMWARE: [&str; 3] = ["a7800", "channelf", "pippin"];
+/// These need a retail image that no test may hold: the BIOS of a 7800 and of a
+/// Sega PAC, and the ROMs of a Channel F and of a Pippin. Their files have no
+/// test here.
+const RETAIL_FIRMWARE: [&str; 4] = ["a7800", "channelf", "mld", "pippin"];
 
 /// The core of a machine, its movie and the files of its media.
 type Case<'a> = (&'static str, BenchMovie, Vec<&'a [u8]>);
@@ -209,8 +210,8 @@ fn each_family_opens_its_movie_from_files() {
         ),
     ];
     cases.extend(linked_cases([&game_boy, &other_boy], &lynx));
-    // These have tests of their own, for their boot ROMs.
-    let own = ["32x", "neogeo"];
+    // These have tests of their own, for their boot ROMs and discs.
+    let own = ["32x", "mcd", "32xcd", "neogeo"];
     let tested: Vec<_> = cases.iter().map(|case| case.0).chain(own).collect();
     for core in cores() {
         assert_ne!(
@@ -370,6 +371,63 @@ fn a_neo_geo_takes_its_firmware_from_the_folder_and_one_file_for_each_slot() {
     let files = media.iter().map(|path| path.to_str().unwrap());
     for part in files.chain(["slot1.p", "slot2.p"]) {
         assert!(text.contains(part), "{part} is not in: {text}");
+    }
+}
+
+#[test]
+fn a_mega_cd_takes_its_discs_and_boot_roms_from_files() {
+    let shelf = Shelf::new();
+    let discs = ["first", "second"].map(|name| {
+        shelf.file(
+            &format!("{name}.bin"),
+            &name.repeat(4096).as_bytes()[..8192],
+        );
+        let sheet = format!("FILE {name}.bin BINARY\nTRACK 01 MODE1/2048\nINDEX 01 00:00:00\n");
+        shelf.file(&format!("{name}.cue"), sheet.as_bytes())
+    });
+    let import = |path: &PathBuf| {
+        let streams = top_content::StreamOptions::default();
+        top_content::stream_disc(path, &top_content::ImportOptions::new(), &streams).unwrap()
+    };
+    let tray = || {
+        discs
+            .iter()
+            .map(|path| import(path).into_parts().0)
+            .collect()
+    };
+    let bios = mcd::bios_image();
+    let adapter = crate::tests::mars::firmware();
+    let mega_cd = record(mcd::mega_cd(tray(), Some(0), false, None));
+    let x32_cd = record(mcd::x32_cd(&[], tray(), None));
+
+    let images = [
+        &bios[..],
+        &adapter.overlay[..],
+        &adapter.master[..],
+        &adapter.slave[..],
+    ];
+    let text = shelf.refusal(&mega_cd, &discs);
+    assert!(text.contains(&sha256(&bios)), "{text}");
+    let text = shelf.refusal(&x32_cd, &discs);
+    for image in images {
+        assert!(text.contains(&sha256(image)), "{text}");
+    }
+
+    for (number, image) in images.into_iter().enumerate() {
+        shelf.file(&format!("bios/{number}.bin"), image);
+    }
+    let [first, second] = &discs;
+    let swapped = [second.clone(), first.clone()];
+    for movie in [&mega_cd, &x32_cd] {
+        let machine = shelf.open(movie, &discs).unwrap();
+        assert_eq!(play(machine, movie), REPRODUCED);
+        let text = shelf.refusal(movie, &swapped);
+        for path in &discs {
+            let digest = hex(&import(path).fingerprint());
+            for part in [digest.as_str(), path.to_str().unwrap()] {
+                assert!(text.contains(part), "{part} is not in: {text}");
+            }
+        }
     }
 }
 

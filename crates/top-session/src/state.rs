@@ -893,8 +893,6 @@ impl NativeSession<MdCd> {
     }
 
     pub(crate) fn restored_timeline(&mut self, check_prefix: bool) {
-        // A state/slot/undo load breaks the recorded swap input timeline.
-        self.staging.swap_movie = None;
         self.staging.saves.confirm(self.system.export_save());
         self.staging.restore_cd_bram(&self.system);
         self.loaded(check_prefix);

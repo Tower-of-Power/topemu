@@ -658,8 +658,8 @@ and **58** (PRO cart). Its serial epochs stay at 52–54. Both 32X CD profiles
 share the new epoch `0x3243_440d`. Chunk layouts are unchanged.
 
 Front-panel media inputs are admitted only at the current exclusive cut.
-`CdSwapMovie` records admitted tray and disc-index events in cut/order with
-the machine fingerprint; replay requires that fingerprint and the exact cut.
+A movie records admitted tray and disc-index events as host events of its log
+([ADR-0042](../adr/0042-movie-container.md)).
 Prepared sets remain fixed for one session. Adding unrelated media to an
 already running no-disc session is future work.
 

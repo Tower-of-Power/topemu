@@ -199,9 +199,11 @@ mod mars_replay;
 pub use mars_debug::{SH_MASTER, SH_MASTER_SPACE, SH_SLAVE, SH_SLAVE_SPACE};
 pub use mdcd::{SUB_68K, SUB_68K_SPACE, WORD_RAM_SPACE};
 pub use settings::X32CD_PROFILE_KEY;
+mod mcd_replay;
 mod md;
 mod md_replay;
 mod mdcd;
+pub use mcd_replay::{CdMovieMedia, CdMovieSlot};
 pub use md_replay::{MdComposition, MdFirmwareIdentity, MediumIdentity};
 pub mod mld;
 pub use mld::MldSession;
@@ -844,9 +846,7 @@ impl IntegrityGate {
 
 mod verify;
 pub use verify::{VerifyGate, VerifyHold};
-mod cd_movie;
 mod port_movie;
-pub use cd_movie::{CdSwap, CdSwapEvent, CdSwapMovie, CdSwapReplayError};
 pub use port_movie::{PortChange, PortMovie};
 
 /// A recognized cartridge family for which this session cannot be built.

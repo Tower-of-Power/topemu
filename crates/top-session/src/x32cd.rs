@@ -59,6 +59,8 @@ pub struct Staging {
     pub(crate) bram: CdBramSave,
     pub(crate) cartridge_save: Option<SaveRam>,
     pub(crate) pcb: Option<PcbBatterySave>,
+    /// The disc in the tray at power-on.
+    pub(crate) boot_disc: Option<u32>,
     pub(crate) states: crate::state::X32CdStates,
     fired_video_hacks: u16,
     mutations: crate::debug::mutation::MutationLog,
@@ -84,8 +86,13 @@ impl Staging {
                 .then(|| SaveRam::new(system.export_save())),
             pcb: system
                 .x32cd_pcb_battery()
-                .or_else(|| system.x32cd_pro_battery())
-                .map(|_| PcbBatterySave::default()),
+                .map(PcbBatterySave::starting_with)
+                .or_else(|| {
+                    system
+                        .x32cd_pro_battery()
+                        .map(|_| PcbBatterySave::default())
+                }),
+            boot_disc: system.x32cd_media().1,
             states: crate::state::X32CdStates::default(),
             fired_video_hacks: 0,
             mutations: crate::debug::mutation::MutationLog::default(),

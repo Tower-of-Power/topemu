@@ -65,7 +65,6 @@ pub trait SessionSystem {
     type Media;
     type Settings: top_host_api::OptionSet;
 
-    fn record_port_change(_: &mut Self::Staging, _: crate::PortChange) {}
     /// Install the session's cheat patches on the ROM read path.
     /// Reports which patch kinds this composition can apply.
     fn install_cheats(&mut self, _: &top_cheats::Patches) -> top_cheats::Support {
@@ -477,7 +476,6 @@ pub(crate) enum X32Search {
 pub struct MdCdStaging {
     pub(crate) ld: Option<alloc::boxed::Box<crate::mld::Output>>,
     pub(crate) profiling: Option<crate::profile::Callbacks>,
-    pub(crate) swap_movie: Option<crate::CdSwapMovie>,
     pub(crate) states: crate::state::CdStates,
     pub(crate) saves: crate::persistence::SaveRam,
     pub(crate) bram: crate::persistence::CdBramSave,
@@ -487,6 +485,8 @@ pub struct MdCdStaging {
     pub(crate) fired_video_hacks: u16,
     pub(crate) x32: X32Search,
     pub(crate) media: MountedMedia,
+    /// The disc in the tray at power-on.
+    pub(crate) boot_disc: Option<u32>,
     pub(crate) partial: Option<(FieldInterval, top_core::av::FieldPrefix)>,
     pub(crate) missing_prefix: bool,
     pub(crate) hd: Option<alloc::boxed::Box<crate::hd::Hd>>,
@@ -512,18 +512,6 @@ impl MdCdStaging {
 }
 
 impl SessionSystem for System<MdCd> {
-    fn record_port_change(staging: &mut Self::Staging, change: crate::PortChange) {
-        if let Some(movie) = &mut staging.swap_movie {
-            movie.events.push(crate::CdSwapEvent {
-                at: change.at,
-                swap: crate::CdSwap::Port {
-                    port: change.port,
-                    device: change.device,
-                },
-            });
-        }
-    }
-
     type Composition = MdCd;
     type Interval = FieldInterval;
     type Staging = MdCdStaging;
@@ -569,7 +557,6 @@ impl SessionSystem for System<MdCd> {
         MdCdStaging {
             ld: (self.cd_board() == top_core::CdBoard::SegaPac).then(alloc::boxed::Box::default),
             profiling: None,
-            swap_movie: None,
             states: crate::state::CdStates::new(self),
             saves: crate::persistence::SaveRam::new(self.export_save()),
             bram: crate::persistence::CdBramSave::new(
@@ -589,6 +576,7 @@ impl SessionSystem for System<MdCd> {
                 bios: self.cd_bios_identity(),
                 profile: self.cd_profile(),
             },
+            boot_disc: self.cd_disc_index(),
             partial: None,
             missing_prefix: self.cut() != Time::md(0)
                 && self

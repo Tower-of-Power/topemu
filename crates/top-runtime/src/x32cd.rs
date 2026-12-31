@@ -14,7 +14,9 @@ use top_session::{FrameDigests, MdSettings, NativeSession, WriteAck};
 use crate::{
     CdTrayStatus, RuntimeSession,
     firmware::Dump,
+    launch::mcd::{self, McdMedia, ReplayLaunchError},
     mdcd::{NoDiscMedia, bram_image},
+    movie::BenchMovie,
     session::RuntimeRewind,
 };
 
@@ -311,6 +313,25 @@ impl X32CdMedia {
             })
     }
 
+    /// Power on the machine of `movie` with this firmware and these discs.
+    /// The disc in the tray and every save come from the movie. `cartridge`
+    /// and `tmss` are empty for a console that boots from the disc.
+    ///
+    /// # Errors
+    /// Refuses what [`mcd::from_x32_movie`] refuses.
+    pub fn replay(
+        &self,
+        movie: &BenchMovie,
+        cartridge: &[u8],
+        tmss: &[u8],
+    ) -> Result<NativeSession<S32xCd>, ReplayLaunchError> {
+        let media = McdMedia {
+            adapter: Some(&self.adapter),
+            ..self.cd.movie_media(cartridge, tmss)
+        };
+        mcd::from_x32_movie(movie, media, &self.cd.settings)
+    }
+
     fn firmware(&self) -> S32xCdFirmware {
         S32xCdFirmware {
             cd: self.cd.bios.clone(),
@@ -368,6 +389,18 @@ pub fn erase_pcb_slot(
 }
 
 impl RuntimeSession for NativeSession<S32xCd> {
+    fn state_hash(&mut self) -> Result<u64, StateError> {
+        NativeSession::<S32xCd>::state_hash(self)
+    }
+
+    fn replay_law(&mut self) -> Option<top_workbench::ReplayLaw> {
+        Some(crate::launch::mcd::x32_replay_law(self))
+    }
+
+    fn manifest_consoles(&mut self) -> Option<Vec<top_workbench::Console>> {
+        crate::launch::mcd::x32_console(self).map(|console| vec![console])
+    }
+
     fn content_id(&self) -> Option<top_content::ContentId> {
         crate::launch::tower::cd("sega.32xcd", self.cd_mounts())
     }

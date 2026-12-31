@@ -28,13 +28,13 @@ mod pac_video;
 use pac_video::firmware;
 mod t3;
 
-struct Fixture {
-    media: Arc<MmiSet>,
+pub(crate) struct Fixture {
+    pub(crate) media: Arc<MmiSet>,
     dir: tempfile::TempDir,
 }
 
 impl Fixture {
-    fn new() -> Self {
+    pub(crate) fn new() -> Self {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("t2c.mmi");
         let mut spec = top_mmi_synth::MmiSpec::two_side_reversed_cav_clv();
@@ -75,6 +75,20 @@ fn instance() -> NonZeroU64 {
     static NEXT_INSTANCE: AtomicUsize = AtomicUsize::new(1);
     let id = NEXT_INSTANCE.fetch_add(1, Ordering::Relaxed) as u64;
     NonZeroU64::new(id).unwrap()
+}
+
+/// The authored program in place of the PAC BIOS, for a movie of it.
+pub(crate) fn authored(
+    sides: Vec<LdSide>,
+    first: Option<u32>,
+    worker: Option<Box<dyn Worker>>,
+) -> Result<MldSession, top_core::CdLoadError> {
+    MldSession::from_authored_pac(firmware(true), NonZeroU64::MIN, sides, first, worker)
+}
+
+/// The image of [`authored`].
+pub(crate) fn authored_bios() -> Vec<u8> {
+    firmware(true).bios.bytes().to_vec()
 }
 
 /// A session that plays a disc and draws nothing.
@@ -274,7 +288,6 @@ fn t2c_prediction_and_rewind_match_the_retained_field_and_discard_future() {
     let next = run(&mut straight, true);
     assert_eq!(run(&mut session, true).checkpoint, next.checkpoint);
     let compressed_future = session.capture_rewind().unwrap().unwrap().compress();
-    session.begin_swap_movie();
     session.set_ejected(true).unwrap();
     session.set_image_index(1).unwrap();
     session.set_ejected(false).unwrap();
@@ -286,7 +299,6 @@ fn t2c_prediction_and_rewind_match_the_retained_field_and_discard_future() {
         anchor.rgb.unwrap()
     );
     assert_eq!(session.image_index(), 0);
-    assert_eq!(session.finish_swap_movie(), None);
     if let Some(result) = compressed_future {
         assert!(!session.accept_rewind(result));
     }
@@ -369,51 +381,38 @@ fn t2c_ordered_media_and_vbi_are_load_keys_compositor_only_a_replay_key() {
 }
 
 #[test]
-fn t2c_recorded_tray_and_side_events_use_exact_cuts_and_order() {
+fn t2c_tray_and_side_events_are_refused_out_of_order_and_rewound() {
     let fixture = Fixture::new();
-    let (mut source, _) = fixture.start(true, false);
-    let (mut replay, _) = fixture.start(true, false);
-    run(&mut source, false);
-    run(&mut replay, false);
-    source.begin_swap_movie();
-    assert!(source.set_image_index(1).is_err());
-    let cut = source.cut();
+    let (mut session, _) = fixture.start(true, false);
+    run(&mut session, false);
+    assert!(session.set_image_index(1).is_err());
+    let cut = session.cut();
     assert!(
-        source
+        session
             .push_event(HostEvent {
                 at: Some(Time::md(cut.edge - 1)),
                 kind: HostEventKind::DiscEjected(true)
             })
             .is_err()
     );
-    source.set_ejected(true).unwrap();
-    assert!(source.set_ejected(true).is_err());
-    source.set_image_index(1).unwrap();
-    source.set_ejected(false).unwrap();
-    let movie = source.finish_swap_movie().unwrap();
-    assert_eq!(movie.events.len(), 3);
-    for i in 0..movie.events.len() {
-        assert_eq!(movie.events[i].at, cut);
-        replay.replay_swap_event(&movie, i).unwrap();
-    }
-    assert_eq!(replay.image_index(), 1);
-    assert_eq!(run(&mut source, false), run(&mut replay, false));
+    session.set_ejected(true).unwrap();
+    assert!(session.set_ejected(true).is_err());
+    session.set_image_index(1).unwrap();
+    session.set_ejected(false).unwrap();
+    assert_eq!(session.image_index(), 1);
+    run(&mut session, false);
 
-    assert!(source.configure_rewind(12 * 1024 * 1024, 4));
-    source.begin_swap_movie();
-    source.set_ejected(true).unwrap();
-    let recorded_cut = source.cut();
-    run(&mut source, false);
-    source.set_image_index(0).unwrap();
-    source.set_ejected(false).unwrap();
-    run(&mut source, false);
-    source.rewind(2).unwrap();
-    assert_eq!(source.cut(), recorded_cut);
-    assert!(source.ejected());
-    assert_eq!(source.image_index(), 1);
-    let movie = source.finish_swap_movie().unwrap();
-    assert_eq!(movie.events.len(), 1);
-    assert_eq!(movie.events[0].swap, top_session::CdSwap::Tray(true));
+    assert!(session.configure_rewind(12 * 1024 * 1024, 4));
+    session.set_ejected(true).unwrap();
+    let opened = session.cut();
+    run(&mut session, false);
+    session.set_image_index(0).unwrap();
+    session.set_ejected(false).unwrap();
+    run(&mut session, false);
+    session.rewind(2).unwrap();
+    assert_eq!(session.cut(), opened);
+    assert!(session.ejected());
+    assert_eq!(session.image_index(), 1);
 }
 
 struct KeyLog {

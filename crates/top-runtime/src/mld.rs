@@ -1,6 +1,11 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Immutable MMI binding and exact Mega LD presentation worker.
-use crate::{RuntimeSession, session::RuntimeRewind};
+use crate::{
+    RuntimeSession,
+    launch::mcd::{self, MldMedia, ReplayLaunchError},
+    movie::BenchMovie,
+    session::RuntimeRewind,
+};
 use std::{
     collections::VecDeque,
     io,
@@ -107,6 +112,19 @@ impl Prepared {
             })?;
         }
         Ok(session)
+    }
+
+    /// Power on the machine of `movie` with this firmware and disc set. The
+    /// side in the player and the backup RAM come from the movie.
+    ///
+    /// # Errors
+    /// Refuses what [`mcd::from_ld_movie`] refuses.
+    pub fn replay(self, movie: &BenchMovie) -> Result<MldSession, ReplayLaunchError> {
+        let media = MldMedia {
+            bios: self.bios.bytes(),
+            mmi: self.media,
+        };
+        mcd::from_ld_movie(movie, media, &self.settings)
     }
 }
 
@@ -337,6 +355,18 @@ impl Worker for DecodeWorker {
 }
 
 impl RuntimeSession for MldSession {
+    fn state_hash(&mut self) -> Result<u64, StateError> {
+        MldSession::state_hash(self)
+    }
+
+    fn replay_law(&mut self) -> Option<top_workbench::ReplayLaw> {
+        Some(crate::launch::mcd::ld_replay_law(self))
+    }
+
+    fn manifest_consoles(&mut self) -> Option<Vec<top_workbench::Console>> {
+        crate::launch::mcd::ld_console(self).map(|console| vec![console])
+    }
+
     fn core(&mut self) -> &mut dyn CoreSession {
         self
     }

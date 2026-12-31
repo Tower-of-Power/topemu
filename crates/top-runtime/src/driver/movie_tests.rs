@@ -27,6 +27,7 @@ mod gb;
 mod gb_link;
 pub(crate) mod light;
 mod lynx;
+mod mcd;
 mod md_compositions;
 mod mixed;
 mod neogeo;

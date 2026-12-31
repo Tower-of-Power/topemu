@@ -1246,7 +1246,6 @@ impl NativeSession<MdCd> {
         }
         self.integrity_gate.record_outside_write();
         // The recorded inputs no longer lead to this state.
-        self.staging.swap_movie = None;
         self.port_movie = None;
         Ok(())
     }
