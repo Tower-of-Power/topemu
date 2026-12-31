@@ -267,6 +267,9 @@ fn a_movie_from_here_goes_back_by_rewind_and_by_state() {
     for lead in [0, 2] {
         assert_eq!(replay(&movie, media(&rom, None), lead), (REPRODUCED, end));
     }
+    // The edit itself keeps the turns of a movie that starts from a state.
+    let same = edited(&movie, &without(&movie, usize::MAX));
+    assert_eq!(replay(&same, media(&rom, None), 0), (REPRODUCED, end));
     for dropped in 0..3 {
         let mutant = edited(&movie, &without(&movie, dropped));
         let (event, _) = replay(&mutant, media(&rom, None), 0);
