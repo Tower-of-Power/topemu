@@ -189,12 +189,12 @@ impl Diagnostic {
         ];
         let entries: Vec<_> = parts
             .iter()
-            .map(|(name, region, offset, bytes)| {
+            .map(|&(name, region, offset, ref bytes)| {
                 let signature = Signature::of(bytes);
                 RomEntry {
-                    name: *name,
-                    region: *region,
-                    offset: *offset as usize,
+                    name,
+                    region,
+                    offset: offset as usize,
                     length: bytes.len(),
                     sha1: signature.sha1,
                     crc32: signature.crc32,
