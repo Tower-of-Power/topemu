@@ -2,6 +2,7 @@
 //! SH-4 Play block scheduler, pre-decoded block cache engine, and exact
 //! step-cost predictor (`PERF-01`, `PERF-03`).
 
+use alloc::boxed::Box;
 use core::convert::Infallible;
 use core::num::NonZeroU64;
 
@@ -20,11 +21,15 @@ use crate::isa;
 use crate::mmu::Access;
 use crate::peripherals::{EXTERNAL_MASK, is_store_queue};
 use crate::play::block::{
-    BlockTail, CompiledBlock, DecodedOp, DelayedPair, IdlePattern, OpKind, analyze_idle_from_words,
-    compile_block_fast, eval_pure_cmp,
+    BlockTail, CachedBlock, CompiledBlock, DecodedOp, DelayedPair, IdlePattern, OpKind,
+    analyze_idle_from_words, compile_block_fast, eval_pure_cmp,
 };
 use crate::play::fast_mem::{
     CodePageBitmap, FastMemoryBus, FastMemoryConfig, FastMemoryStats, SlowOnlyBus,
+};
+use crate::play::native::{
+    NativeBlocks, NativeContext, NativeHandle, NativeHost, NativeLink, NativeSlot, NativeStats,
+    NativeStatus,
 };
 use crate::play::{
     CACHE_LINE_BYTES, CodeMemoryPolicy, DefaultCodeMemory, MAX_SINGLE_STEP_CYCLES, PAGE_SHIFT,
@@ -49,7 +54,8 @@ const PRIVILEGED_START: u32 = 0x8000_0000;
 pub struct Sh4PlayEngine {
     config: Sh4PlayConfig,
     tracker: CodePageTracker,
-    cache: BlockCache<CompiledBlock>,
+    cache: BlockCache<CachedBlock>,
+    native: NativeLink,
     code_pages: CodePageBitmap,
     forced_fallback: Option<FallbackReason>,
     stats: Sh4PlayStats,
@@ -66,6 +72,7 @@ impl Sh4PlayEngine {
             config,
             tracker,
             cache,
+            native: NativeLink::default(),
             code_pages: CodePageBitmap::new(),
             forced_fallback: None,
             stats: Sh4PlayStats::default(),
@@ -153,8 +160,77 @@ impl Sh4PlayEngine {
 
     /// Borrows the underlying [`BlockCache`].
     #[must_use]
-    pub const fn cache(&self) -> &BlockCache<CompiledBlock> {
+    pub const fn cache(&self) -> &BlockCache<CachedBlock> {
         &self.cache
+    }
+
+    /// Gives the engine a backend that runs blocks as host code, or takes it
+    /// away with `None`. All handles of the backend before it are freed first.
+    ///
+    /// The backend is used only while [`Sh4PlayConfig::native`] is on. A copy of
+    /// the engine starts without one.
+    pub fn set_native_blocks(&mut self, backend: Option<Box<dyn NativeBlocks>>) {
+        self.cache.set_removal_log(backend.is_some());
+        self.native.replace(backend);
+    }
+
+    /// Switches host code on or off (`FAST-PATHS.md` rule 4). Off leaves the
+    /// blocks to the cached interpreter and keeps their host code.
+    pub const fn set_native_enabled(&mut self, enabled: bool) {
+        self.config.native = enabled;
+    }
+
+    /// Returns whether blocks run as host code, and why not.
+    #[must_use]
+    pub const fn native_status(&self) -> NativeStatus {
+        self.native.status(self.config.native)
+    }
+
+    /// Returns the counters of native execution.
+    #[must_use]
+    pub const fn native_stats(&self) -> NativeStats {
+        self.native.stats()
+    }
+
+    /// Frees the host code of every block that left the cache. Called after
+    /// each operation that can remove blocks. While a block runs, the backend
+    /// is out, and [`Self::end_native_run`] does it instead. Without a backend
+    /// this only empties the log, which a copy of an engine inherits.
+    fn sync_native(&mut self) {
+        if self.native.is_running() {
+            return;
+        }
+        if self.cache.take_flush() {
+            self.native.clear();
+        }
+        while let Some(removed) = self.cache.pop_removed() {
+            self.native.release(removed.native);
+        }
+    }
+
+    /// Returns the host code of the block cached under `key`, or `None` if the
+    /// interpreter runs it.
+    fn native_handle(&mut self, key: &BlockKey) -> Option<NativeHandle> {
+        if !self.config.native || !self.native.has_backend() {
+            return None;
+        }
+        // Without a cache entry nothing would ever free the handle.
+        let cached = self.cache.peek_mut(key)?;
+        let handle = self.native.handle(&mut cached.native, &cached.block);
+        if !self.native.has_backend() {
+            self.cache.set_removal_log(false);
+        }
+        handle
+    }
+
+    /// Takes the backend back after a run and frees what the run removed.
+    fn end_native_run(&mut self, backend: Box<dyn NativeBlocks>, failed: bool) {
+        self.native.end_run(backend);
+        self.sync_native();
+        if failed {
+            self.native.fail();
+            self.cache.set_removal_log(false);
+        }
     }
 
     /// Drops all cached blocks, clears the code-page bitmap, and resets the
@@ -162,6 +238,7 @@ impl Sh4PlayEngine {
     /// ADR-0095 §3.4).
     pub fn reset(&mut self) {
         self.cache.clear();
+        self.sync_native();
         self.tracker.reset();
         self.code_pages.clear();
         self.stats.global_invalidations = self.stats.global_invalidations.saturating_add(1);
@@ -223,6 +300,7 @@ impl Sh4PlayEngine {
         let removed =
             self.cache
                 .invalidate_write(&mut self.tracker, u64::from(phys), u64::from(byte_len));
+        self.sync_native();
         self.code_pages.clear_range(phys, byte_len);
         self.stats.write_invalidations = self.stats.write_invalidations.saturating_add(1);
         removed
@@ -296,6 +374,7 @@ impl Sh4PlayEngine {
             u64::from(line_base),
             u64::from(CACHE_LINE_BYTES),
         );
+        self.sync_native();
         self.code_pages.clear_range(line_base, CACHE_LINE_BYTES);
         self.stats.cache_flush_invalidations =
             self.stats.cache_flush_invalidations.saturating_add(1);
@@ -306,6 +385,7 @@ impl Sh4PlayEngine {
     /// `LDTLB` and single-ASID UTLB/ITLB writes).
     pub fn invalidate_asid(&mut self, asid: u16) -> usize {
         let removed = self.cache.invalidate_asid(&mut self.tracker, asid);
+        self.sync_native();
         self.stats.asid_invalidations = self.stats.asid_invalidations.saturating_add(1);
         removed
     }
@@ -314,6 +394,7 @@ impl Sh4PlayEngine {
     /// shared-page TLB updates).
     pub fn invalidate_all(&mut self) -> usize {
         let removed = self.cache.invalidate_all(&mut self.tracker);
+        self.sync_native();
         self.code_pages.clear();
         self.stats.global_invalidations = self.stats.global_invalidations.saturating_add(1);
         removed
@@ -752,7 +833,7 @@ fn detect_idle_loop_impl<F: CodeMemoryPolicy>(
 
     // Fast path: inspect the already-cached compiled block's pre-analyzed pattern,
     // accepting the hit only if its canonical physical address still matches.
-    if let Some(block) = engine.cache.peek(&key) {
+    if let Some(CachedBlock { block, .. }) = engine.cache.peek(&key) {
         if block.phys_start == canon_phys {
             if let Some(pattern) = block.idle_pattern {
                 return hint_for_pattern_impl(chip, pc, pattern);
@@ -1150,6 +1231,65 @@ impl<E: FastMemoryBus + ?Sized, F: CodeMemoryPolicy> Sh4FastBlockExecutor<'_, E,
         }
     }
 
+    /// Runs the block in the interpreter, or what host code left of it.
+    fn finish_block(
+        &mut self,
+        block: &CompiledBlock,
+        budget: BlockBudget,
+        run: &mut BlockRunState,
+    ) -> BlockExit {
+        if let Some(exit) = run.exit {
+            return exit;
+        }
+        for i in run.next..usize::from(block.len) {
+            let dop = block.ops[i];
+            let cur_pc = self.chip.cpu.regs.pc;
+            if let OpControl::Stop(exit) = self.exec_decoded_op(dop, cur_pc, budget, run) {
+                return exit;
+            }
+        }
+        self.exec_tail(block, budget, run)
+    }
+
+    /// Ends a block after its straight-line instructions.
+    fn exec_tail(
+        &mut self,
+        block: &CompiledBlock,
+        budget: BlockBudget,
+        run: &mut BlockRunState,
+    ) -> BlockExit {
+        if let BlockTail::DelayedBranch(pair) = block.tail {
+            let branch_pc = self.chip.cpu.regs.pc;
+            self.exec_delayed_pair(pair, branch_pc, budget, run)
+        } else {
+            BlockExit::BudgetExhausted
+        }
+    }
+
+    /// Lets the backend run as much of `block` as it wants. What it leaves is
+    /// for the interpreter, and `run` says where that starts.
+    fn run_native(
+        &mut self,
+        handle: NativeHandle,
+        block: &CompiledBlock,
+        budget: BlockBudget,
+        run: &mut BlockRunState,
+    ) {
+        let Some(mut backend) = self.engine.native.begin_run() else {
+            return;
+        };
+        let mut host = NativeRun {
+            exec: self,
+            block,
+            budget,
+            run,
+        };
+        let failed = backend
+            .run(handle, &mut NativeContext::new(&mut host))
+            .is_err();
+        self.engine.end_native_run(backend, failed);
+    }
+
     /// Updates `ITLB`, `URC`, and `LRUI` once on the first committed
     /// instruction of a translated (`P0`/`P3`, `MMUCR.AT = 1`) block.
     fn ensure_translated_fetch(&mut self, pc: u32, translated_fetched: &mut bool) {
@@ -1171,11 +1311,144 @@ struct BlockRunState {
     retired: u32,
     committed: bool,
     translated_fetched: bool,
+    /// Index of the next straight-line instruction.
+    next: usize,
+    /// Why the block ended, once it has.
+    exit: Option<BlockExit>,
+}
+
+/// Whether host code may report `dop` as done. The others change the mode or
+/// drop blocks, so they end the block and need the interpreter.
+const fn can_retire(dop: DecodedOp) -> bool {
+    matches!(
+        dop.kind,
+        OpKind::Register | OpKind::Mova | OpKind::FpuArith | OpKind::Memory
+    )
 }
 
 enum OpControl {
     Continue,
     Stop(BlockExit),
+}
+
+/// The engine side of one native run. It has the only `&mut` to the executor,
+/// and through it to the chip, the bus and the engine. `block` is a copy, so no
+/// borrow of the cache lives across a step.
+struct NativeRun<'r, 'e, E: FastMemoryBus + ?Sized, F: CodeMemoryPolicy> {
+    exec: &'r mut Sh4FastBlockExecutor<'e, E, F>,
+    block: &'r CompiledBlock,
+    budget: BlockBudget,
+    run: &'r mut BlockRunState,
+}
+
+impl<E: FastMemoryBus + ?Sized, F: CodeMemoryPolicy> NativeRun<'_, '_, E, F> {
+    /// Books instructions whose effect on the registers is already there.
+    fn commit(&mut self, instructions: u32, cycles: u64, last_clocks: u64, next_pc: u32) {
+        debug_assert!(
+            cycles <= self.remaining_cycles() && instructions <= self.remaining_instructions(),
+            "native code retired more than the budget holds"
+        );
+        let pc = self.exec.chip.cpu.regs.pc;
+        self.exec
+            .ensure_translated_fetch(pc, &mut self.run.translated_fetched);
+        self.exec.chip.cpu.regs.pc = next_pc;
+        #[allow(clippy::cast_possible_truncation)]
+        self.exec.chip.cpu.set_clocks(last_clocks as u32);
+        self.run.consumed += cycles;
+        self.run.retired += instructions;
+        self.run.committed = true;
+    }
+}
+
+impl<E: FastMemoryBus + ?Sized, F: CodeMemoryPolicy> NativeHost for NativeRun<'_, '_, E, F> {
+    fn block(&self) -> &CompiledBlock {
+        self.block
+    }
+
+    fn position(&self) -> usize {
+        self.run.next
+    }
+
+    fn finished(&self) -> bool {
+        self.run.exit.is_some()
+    }
+
+    fn remaining_cycles(&self) -> u64 {
+        self.budget.max_cycles.saturating_sub(self.run.consumed)
+    }
+
+    fn remaining_instructions(&self) -> u32 {
+        self.budget
+            .max_instructions
+            .saturating_sub(self.run.retired)
+    }
+
+    fn registers(&self) -> &Registers {
+        &self.exec.chip.cpu.regs
+    }
+
+    fn registers_mut(&mut self) -> &mut Registers {
+        &mut self.exec.chip.cpu.regs
+    }
+
+    fn step(&mut self) {
+        if self.run.exit.is_some() {
+            return;
+        }
+        let pc = self.exec.chip.cpu.regs.pc;
+        if let Some(&dop) = self.block.ops().get(self.run.next) {
+            match self.exec.exec_decoded_op(dop, pc, self.budget, self.run) {
+                OpControl::Continue => self.run.next += 1,
+                OpControl::Stop(exit) => self.run.exit = Some(exit),
+            }
+        } else {
+            self.run.exit = Some(self.exec.exec_tail(self.block, self.budget, self.run));
+        }
+    }
+
+    fn retire(&mut self, count: usize) {
+        assert!(self.run.exit.is_none(), "the block is finished");
+        let end = self.run.next + count;
+        let ops = &self.block.ops()[self.run.next..end];
+        debug_assert!(
+            ops.iter().all(|dop| can_retire(*dop)),
+            "only instructions that let the block go on can be retired"
+        );
+        let Some(last) = ops.last() else {
+            return;
+        };
+        let last_clocks = u64::from(last.issue_cycles);
+        let cycles: u64 = ops.iter().map(|dop| u64::from(dop.issue_cycles)).sum();
+        #[allow(clippy::cast_possible_truncation)]
+        let (instructions, bytes) = (count as u32, 2 * count as u32);
+        let next_pc = self.exec.chip.cpu.regs.pc.wrapping_add(bytes);
+        self.commit(instructions, cycles, last_clocks, next_pc);
+        self.run.next = end;
+    }
+
+    fn retire_branch(&mut self, taken: bool, target: u32) {
+        assert!(self.run.exit.is_none(), "the block is finished");
+        let pc = self.exec.chip.cpu.regs.pc;
+        let next = self.block.ops().get(self.run.next);
+        let (instructions, cycles) = match (next, self.block.tail) {
+            (Some(dop), _) if dop.kind == OpKind::ConditionalBranch => {
+                let extra = taken && target != pc.wrapping_add(4);
+                (1, u64::from(dop.issue_cycles) + u64::from(extra))
+            }
+            (None, BlockTail::DelayedBranch(pair)) if taken => {
+                debug_assert!(can_retire(pair.slot), "the delay slot needs a step");
+                let slot = u64::from(pair.slot.issue_cycles);
+                (2, u64::from(pair.branch.issue_cycles) + slot)
+            }
+            (None, BlockTail::DelayedBranch(pair)) => (1, u64::from(pair.branch.issue_cycles)),
+            _ => panic!("the next instruction is not a branch"),
+        };
+        let next_pc = if taken { target } else { pc.wrapping_add(2) };
+        self.commit(instructions, cycles, cycles, next_pc);
+        self.run.exit = Some(BlockExit::Branch {
+            target: u64::from(next_pc),
+        });
+    }
 }
 
 impl<E: FastMemoryBus + ?Sized, F: CodeMemoryPolicy> BlockScheduler
@@ -1274,7 +1547,7 @@ impl<E: FastMemoryBus + ?Sized, F: CodeMemoryPolicy> BlockScheduler
             .engine
             .cache
             .get(&lookup_key)
-            .copied()
+            .map(|cached| cached.block)
             .filter(|b| b.phys_start == canon_phys_pc);
         let block = if let Some(cached) = cached_hit {
             cached
@@ -1299,10 +1572,12 @@ impl<E: FastMemoryBus + ?Sized, F: CodeMemoryPolicy> BlockScheduler
                 }
             }
             self.engine.stats.blocks_compiled = self.engine.stats.blocks_compiled.saturating_add(1);
-            let _ = self
-                .engine
-                .cache
-                .insert(lookup_key, compiled.span, compiled);
+            let cached = CachedBlock {
+                block: compiled,
+                native: NativeSlot::default(),
+            };
+            let _ = self.engine.cache.insert(lookup_key, compiled.span, cached);
+            self.engine.sync_native();
             if self.engine.config.cache_capacity > 0 {
                 self.engine.code_pages.mark_page(phys_page);
             }
@@ -1321,29 +1596,14 @@ impl<E: FastMemoryBus + ?Sized, F: CodeMemoryPolicy> BlockScheduler
             retired: 0,
             committed: false,
             translated_fetched: false,
+            next: 0,
+            exit: None,
         };
-        let mut exit = BlockExit::BudgetExhausted;
-        let mut stopped_early = false;
-
-        for i in 0..usize::from(block.len) {
-            let dop = block.ops[i];
-            let cur_pc = self.chip.cpu.regs.pc;
-            match self.exec_decoded_op(dop, cur_pc, budget, &mut run) {
-                OpControl::Continue => {}
-                OpControl::Stop(stop_exit) => {
-                    exit = stop_exit;
-                    stopped_early = true;
-                    break;
-                }
-            }
+        if let Some(handle) = self.engine.native_handle(&lookup_key) {
+            self.run_native(handle, &block, budget, &mut run);
         }
 
-        if !stopped_early {
-            if let BlockTail::DelayedBranch(pair) = block.tail {
-                let branch_pc = self.chip.cpu.regs.pc;
-                exit = self.exec_delayed_pair(pair, branch_pc, budget, &mut run);
-            }
-        }
+        let exit = self.finish_block(&block, budget, &mut run);
 
         if run.retired > 0 {
             self.engine.stats.blocks_executed = self.engine.stats.blocks_executed.saturating_add(1);

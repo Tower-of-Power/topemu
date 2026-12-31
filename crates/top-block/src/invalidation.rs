@@ -15,7 +15,12 @@
 //! 3. **Zero-leak secondary indices.** Page-to-key and ASID-to-key reverse
 //!    indices are pruned synchronously on every removal, eviction, and surgical
 //!    invalidation.
-//! 4. **Transient only.** Nothing in this module enters `top-state` or
+//! 4. **Every removal can be seen.** With [`BlockCache::set_removal_log`] on,
+//!    each block that leaves the cache is handed out exactly once: by
+//!    [`BlockCache::pop_removed`], or by [`BlockCache::take_flush`] when the
+//!    whole cache was emptied. An owner of resources outside the cache, such as
+//!    native code, frees them from there.
+//! 5. **Transient only.** Nothing in this module enters `top-state` or
 //!    savestate hashes.
 //!
 //! # References
@@ -437,6 +442,9 @@ pub struct BlockCache<V> {
     page_index: BTreeMap<u64, Vec<BlockKey>>,
     asid_index: BTreeMap<u16, Vec<BlockKey>>,
     stats: CacheStats,
+    log_removals: bool,
+    removed: Vec<V>,
+    flushed: bool,
 }
 
 impl<V> BlockCache<V> {
@@ -455,7 +463,35 @@ impl<V> BlockCache<V> {
             page_index: BTreeMap::new(),
             asid_index: BTreeMap::new(),
             stats: CacheStats::default(),
+            log_removals: false,
+            removed: Vec::new(),
+            flushed: false,
         }
+    }
+
+    /// Starts or stops keeping the blocks that leave the cache. Off by default,
+    /// so a cache without outside resources keeps nothing. Both directions
+    /// forget what was logged before.
+    ///
+    /// While the log is on, its owner must empty it after each call that can
+    /// remove blocks, first with [`Self::take_flush`], then with
+    /// [`Self::pop_removed`].
+    pub fn set_removal_log(&mut self, on: bool) {
+        self.log_removals = on;
+        self.removed.clear();
+        self.flushed = false;
+    }
+
+    /// Returns `true` once after the whole cache was emptied. The blocks of
+    /// that flush are not in [`Self::pop_removed`].
+    pub const fn take_flush(&mut self) -> bool {
+        core::mem::replace(&mut self.flushed, false)
+    }
+
+    /// Hands out one block that was evicted, replaced or invalidated.
+    /// [`Self::remove`] returns its block to the caller and logs nothing.
+    pub fn pop_removed(&mut self) -> Option<V> {
+        self.removed.pop()
     }
 
     /// Maximum number of blocks retained at once.
@@ -508,6 +544,11 @@ impl<V> BlockCache<V> {
         self.entries.get(key).map(|entry| &entry.value)
     }
 
+    /// Mutable version of [`Self::peek`].
+    pub fn peek_mut(&mut self, key: &BlockKey) -> Option<&mut V> {
+        self.entries.get_mut(key).map(|entry| &mut entry.value)
+    }
+
     /// Mutable version of [`Self::get`].
     pub fn get_mut(&mut self, key: &BlockKey) -> Option<&mut V> {
         if !self.entries.contains_key(key) {
@@ -529,8 +570,8 @@ impl<V> BlockCache<V> {
         if self.capacity == 0 {
             return None;
         }
-        if self.entries.contains_key(&key) {
-            let _ = self.remove(&key);
+        if let Some(replaced) = self.remove(&key) {
+            self.log_removed(replaced);
         }
 
         let evicted = if self.entries.len() >= self.capacity {
@@ -574,6 +615,10 @@ impl<V> BlockCache<V> {
         self.eviction_order.clear();
         self.page_index.clear();
         self.asid_index.clear();
+        if self.log_removals {
+            self.removed.clear();
+            self.flushed = true;
+        }
         self.stats.invalidations = self.stats.invalidations.saturating_add(count);
         self.stats.full_flushes = self.stats.full_flushes.saturating_add(1);
     }
@@ -594,6 +639,7 @@ impl<V> BlockCache<V> {
                     }
                 }
                 self.remove_from_asid_index(key);
+                self.log_removed(entry.value);
                 removed += 1;
             }
         }
@@ -662,6 +708,7 @@ impl<V> BlockCache<V> {
             if let Some(entry) = self.entries.remove(&key) {
                 self.eviction_order.remove(&entry.order_seq);
                 self.remove_from_page_index(key, entry.span);
+                self.log_removed(entry.value);
                 removed += 1;
             }
         }
@@ -727,6 +774,12 @@ impl<V> BlockCache<V> {
         Ok(())
     }
 
+    fn log_removed(&mut self, value: V) {
+        if self.log_removals {
+            self.removed.push(value);
+        }
+    }
+
     fn alloc_seq(&mut self) -> u64 {
         let seq = self.next_seq;
         self.next_seq = self.next_seq.saturating_add(1);
@@ -748,6 +801,7 @@ impl<V> BlockCache<V> {
         if let Some(entry) = self.entries.remove(&key) {
             self.remove_from_page_index(key, entry.span);
             self.remove_from_asid_index(key);
+            self.log_removed(entry.value);
         }
         self.stats.evictions = self.stats.evictions.saturating_add(1);
         Some(key)
@@ -859,6 +913,68 @@ mod tests {
         assert_eq!(cache.invalidate_write(&mut tracker, 0x9000, 4), 1);
         assert!(cache.is_empty());
         assert_eq!(tracker.global_epoch(), InvalidationEpoch::INITIAL);
+        assert_eq!(cache.verify_internal_consistency(), Ok(()));
+    }
+
+    #[test]
+    fn removal_log_hands_out_each_removed_block_once() {
+        let mut tracker = CodePageTracker::new(12);
+        let mut cache = BlockCache::new(2, EvictionPolicy::Fifo);
+        let insert = |cache: &mut BlockCache<u32>, tracker: &CodePageTracker, page: u64, value| {
+            let key = tracker.key_for(page << 12, 0, 7);
+            let _ = cache.insert(key, PageSpan::single(page), value);
+            key
+        };
+        let drain = |cache: &mut BlockCache<u32>| {
+            let mut out = alloc::vec::Vec::new();
+            while let Some(value) = cache.pop_removed() {
+                out.push(value);
+            }
+            out.sort_unstable();
+            out
+        };
+
+        // Off by default: nothing is kept.
+        insert(&mut cache, &tracker, 1, 10);
+        insert(&mut cache, &tracker, 1, 11);
+        assert!(drain(&mut cache).is_empty());
+
+        cache.set_removal_log(true);
+        // Replacement under the same key.
+        insert(&mut cache, &tracker, 1, 12);
+        assert_eq!(drain(&mut cache), [11]);
+        // Eviction at capacity.
+        insert(&mut cache, &tracker, 2, 20);
+        insert(&mut cache, &tracker, 3, 30);
+        assert_eq!(drain(&mut cache), [12]);
+        // A write to one page.
+        assert_eq!(cache.invalidate_write(&mut tracker, 2 << 12, 4), 1);
+        assert_eq!(drain(&mut cache), [20]);
+        // An explicit removal belongs to the caller.
+        let key = insert(&mut cache, &tracker, 4, 40);
+        assert_eq!(cache.remove(&key), Some(40));
+        assert!(drain(&mut cache).is_empty());
+        // An address space.
+        insert(&mut cache, &tracker, 5, 50);
+        assert_eq!(cache.invalidate_asid(&mut tracker, 7), 2);
+        assert_eq!(drain(&mut cache), [30, 50]);
+        assert!(!cache.take_flush());
+
+        // A flush is one event, and it takes over what was still in the log.
+        insert(&mut cache, &tracker, 6, 60);
+        let _ = cache.invalidate_write(&mut tracker, 6 << 12, 4);
+        insert(&mut cache, &tracker, 6, 61);
+        assert_eq!(cache.invalidate_all(&mut tracker), 1);
+        assert!(cache.take_flush());
+        assert!(!cache.take_flush());
+        assert!(drain(&mut cache).is_empty());
+
+        // A write that wraps the epoch counter is a flush too.
+        insert(&mut cache, &tracker, 8, 80);
+        tracker.set_current_epoch_for_test(u32::MAX);
+        assert_eq!(cache.invalidate_write(&mut tracker, 9 << 12, 4), 1);
+        assert!(cache.take_flush());
+        assert!(drain(&mut cache).is_empty());
         assert_eq!(cache.verify_internal_consistency(), Ok(()));
     }
 

@@ -25,6 +25,10 @@
 //! memory. The Dreamcast has no caller of it. A future one, such as cheats or a
 //! host mirror, must call [`DcBlockRunner::clear`] after the write.
 //!
+//! A caller other than the session that keeps one runner across
+//! `Dc::power_cycle` must call [`DcBlockRunner::clear`] too: the new system
+//! starts its epoch at zero again, so the three can match by chance.
+//!
 //! # References
 //!
 //! - `docs/adr/0095-foundation-b-block-execution-and-lockstep.md` §3.4
