@@ -414,9 +414,9 @@ fn a_flush_of_the_saves_and_clocks_during_a_recording_does_not_matter() {
         let files = contents(folder.path());
         assert_eq!(files.len(), 4);
         // The game never stores these bytes, so a write shows in each save.
-        let before = [("-s0-", 0x5a_u8), ("-s1-", 0xa5)].map(|(console, fill)| {
-            let mut names = files.keys().filter(|name| name.ends_with(".sav"));
-            let name = names.find(|name| name.contains(console)).unwrap();
+        let saves = [("-s0-sram32k.sav", 0x5a_u8), ("-s1-sram32k.sav", 0xa5)];
+        let before = saves.map(|(end, fill)| {
+            let name = files.keys().find(|name| name.ends_with(end)).unwrap();
             let bytes = vec![fill; files[name].len()];
             fs::write(folder.path().join(name), &bytes).unwrap();
             (name, bytes)
