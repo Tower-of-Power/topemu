@@ -10,7 +10,7 @@
 use std::{collections::BTreeMap, io, num::NonZeroU64};
 use top_core::dc::{FillProfile, PowerOn, Setup};
 use top_host_api::{
-    CoreSession, DevicePath, FrameRef, PortSet, SaveId, StateError, Time,
+    CoreSession, DevicePath, ExecutionProfile, FrameRef, PortSet, SaveId, StateError, Time,
     clock::{
         self, CivilTime, ClockChoice, ClockOrigin, ClockReading, ClockSource, ClockValue,
         HostInstant,
@@ -209,6 +209,7 @@ impl DcStart {
         )
         .map_err(io::Error::other)?;
         self.select_disc(&mut session)?;
+        session.set_play(self.execution == ExecutionProfile::Play);
         let mut origins = BTreeMap::new();
         for mounted in std::iter::once(flash).chain(mounts) {
             let key = mounted

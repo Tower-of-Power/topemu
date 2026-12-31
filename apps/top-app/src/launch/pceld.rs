@@ -172,6 +172,7 @@ pub(super) fn stage(
             sms_profile: None,
         },
         svp_cartridge_boot: false,
+        movie: None,
         family: Family::PcEngine,
         disc_targets: Vec::new(),
         machine_key: None,

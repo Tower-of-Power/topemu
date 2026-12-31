@@ -66,6 +66,20 @@ shell-menu-apply-patch-file = Patch-Datei anwenden…
 shell-menu-export-patched-rom = Gepatchtes ROM exportieren…
 # Context: Tools menu item. Starts recording the player's input, with the present state of the game, to a movie file. Room: ~28 characters.
 shell-menu-record-movie = Film ab hier aufnehmen
+# Context: Tools menu item. Starts the running game again and records the player's input from that power-on to a movie file. Room: ~28 characters.
+shell-menu-record-movie-start = Film ab dem Einschalten aufnehmen
+# Context: Tooltip of a disabled menu item that records a movie, also after its name in the command list: this machine has no recording. Room: two lines.
+shell-movie-no-system = Filme dieses Spiels können noch nicht aufgenommen werden.
+# Context: Tooltip of a disabled menu item that records a movie, also after its name in the command list. "Accurate" is the execution profile (execution-exact). Room: two lines.
+shell-movie-no-lighter = Filme erfordern „Präzise“. Wähle „Präzise“ in den Spieleinstellungen und öffne das Spiel erneut.
+# Context: Tooltip of a disabled menu item that records a movie, also after its name in the command list: the game uses a modem. Room: two lines.
+shell-movie-no-line = Ein Film kann nicht festhalten, was über die Modemleitung kommt.
+# Context: Tooltip of a disabled menu item that records a movie, also after its name in the command list: cheats are on. Room: two lines.
+shell-movie-no-cheats = Cheats haben dieses Spiel verändert. Nimm stattdessen ab dem Einschalten auf.
+# Context: Tooltip of a disabled menu item that records a movie, also after its name in the command list: the user changed the game's memory in the debugger, or used a cheat that is off now. Room: two lines.
+shell-movie-no-modified = Der Debugger oder ein Cheat hat dieses Spiel verändert. Nimm stattdessen ab dem Einschalten auf.
+# Context: Tooltip of a disabled menu item that records a movie, also after its name in the command list, for "Record movie from power-on": the game runs from a patch or another source that is not a file alone. Room: two lines.
+shell-movie-no-restart = Dieses Spiel lässt sich nicht aus seiner Datei neu starten. Nimm stattdessen ab hier auf.
 # Context: Tools menu item while a movie records. Ends the recording and writes the file. Room: ~28 characters.
 shell-menu-stop-movie = Film beenden und sichern
 # Context: Tools menu item while a movie plays. Ends the playback; the game goes on live. Room: ~28 characters.
@@ -215,6 +229,8 @@ shell-notice-movie-diverged-go-on = Setze fort, um den Rest ohne Vergleich zu se
 shell-notice-movie-event-refused = Das Spiel lehnte eine Eingabe des Films bei Halbbild { $turn } ab: { $error }
 # Context: Reason why a movie cannot play on the running game. Room: one line.
 shell-notice-movie-not-here = dieses Spiel kann keine Filme abspielen
+# Context: Reason why a movie does not play on the running Magnavox Odyssey game: another game card was in the console. Room: one line.
+shell-notice-movie-other-card = der Film wurde mit einer anderen Karte aufgenommen
 # Context: Reason why a file does not open as a movie; $error is technical. Room: one line.
 shell-notice-movie-unreadable = die Datei ist kein lesbarer Film ({ $error })
 # Context: Notice after something failed while time was locked; $error is the technical reason in English. Room: one or two lines.
@@ -1110,6 +1126,8 @@ shell-ra-rich-presence = Rich Presence: { $presence }
 
 # Context: Button of the notice after a screenshot: opens its folder. Room: ~16 characters.
 shell-notice-show-in-folder = Im Ordner zeigen
+# Context: Button of the notice after a movie was saved: puts the path of the file on the clipboard. Room: ~16 characters.
+shell-notice-copy-path = Pfad kopieren
 # Context: Line of the Developer view's guest diagnostic toast, before Copy prompt. The prompt itself stays in English on purpose. Room: one line.
 shell-guest-prompt-offer = { -product-name } kann einen Prompt schreiben, der deinen KI-Assistenten bittet, es zu beheben.
 # Context: Button of the guest diagnostic toast: copies an English prompt for an AI assistant. Room: ~16 characters.

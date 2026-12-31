@@ -889,7 +889,7 @@ pub fn bump_colour(elevation: u8, rotation: u8, offset: Colour) -> Colour {
 /// `round(sin((pi / 2) * s / 255) * 32768)` for elevation `s` in `0..=255`.
 /// `cos` reuses this table in reverse (`255 - s`).
 #[rustfmt::skip]
-const SIN_ELEV: [u16; 256] = [
+pub const SIN_ELEV: [u16; 256] = [
          0,    202,    404,    606,    807,   1009,   1211,   1413,
       1614,   1816,   2017,   2219,   2420,   2621,   2822,   3023,
       3224,   3425,   3626,   3826,   4027,   4227,   4427,   4627,
@@ -926,7 +926,7 @@ const SIN_ELEV: [u16; 256] = [
 
 /// `round(cos((pi / 2) * i / 64) * 32768)` for quarter-wave azimuth `i` in `0..=64`.
 #[rustfmt::skip]
-const COS_Q64: [u16; 65] = [
+pub const COS_Q64: [u16; 65] = [
     32_768, 32_758, 32_729, 32_679, 32_610, 32_522, 32_413, 32_286,
     32_138, 31_972, 31_786, 31_581, 31_357, 31_114, 30_853, 30_572,
     30_274, 29_957, 29_622, 29_269, 28_899, 28_511, 28_106, 27_684,

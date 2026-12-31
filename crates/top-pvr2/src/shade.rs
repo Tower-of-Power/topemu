@@ -436,12 +436,24 @@ pub fn blend(tsp: TspWord, colour: Colour, buffers: &mut Accumulators) {
 
 impl Registers {
     /// Factor for the colours in area 1, in 1/256 (quirk 8).
-    const fn intensity(&self) -> u32 {
+    #[must_use]
+    pub const fn intensity(&self) -> u32 {
         if self.two_volumes() {
             256
         } else {
             bits(self.shadow_scale, 0, 8)
         }
+    }
+
+    /// `FOG_DENSITY` as a number (quirk 10).
+    #[must_use]
+    pub fn fog_density(&self) -> Real {
+        let [exponent, mantissa, ..] = self.fog_density.to_le_bytes();
+        let exponent = i32::from(i8::from_le_bytes([exponent]));
+        // Two factors, because the exponent alone can leave the range.
+        Real::from_whole(u32::from(mantissa))
+            * Real::power_of_two(-7)
+            * Real::power_of_two(exponent)
     }
 }
 
@@ -449,12 +461,7 @@ impl Snapshot<'_> {
     /// Fog coefficient for a pixel with this 1/W (quirk 10).
     #[must_use]
     pub fn fog(&self, depth: Real) -> u8 {
-        let [exponent, mantissa, ..] = self.registers.fog_density.to_le_bytes();
-        let exponent = i32::from(i8::from_le_bytes([exponent]));
-        // Two factors, because the exponent alone can leave the range.
-        let density = Real::from_whole(u32::from(mantissa))
-            * Real::power_of_two(-7)
-            * Real::power_of_two(exponent);
+        let density = self.registers.fog_density();
         let below_256 = Real::from_bits(0x437F_FFFF);
         let word = Real::ONE.max(depth * density).min(below_256).bits();
         // The exponent of 1.0 is 127, whose low bits are all ones.

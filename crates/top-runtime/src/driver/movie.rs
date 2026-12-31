@@ -12,8 +12,8 @@ use top_workbench::{
 
 use super::{Cheats, Command, CommandError, Driver, Event, HostEvent, Reply, StateError};
 use crate::movie::{
-    self, Claim, Deck, Door, MovieCommand, MovieEvent, MovieRefusal, Playback, SEAT, Turn,
-    VerifyRefusal, check_digests,
+    self, Claim, Deck, Door, MovieCommand, MovieEvent, MovieRefusal, Playback, RecordOffer, SEAT,
+    Turn, VerifyRefusal, check_digests,
 };
 
 /// A cue of the player that the driver carries out before the turn.
@@ -59,8 +59,14 @@ impl Driver<'_> {
         if door == Door::Open {
             return Ok(());
         }
-        // The set of cheats is looked at when a movie starts.
-        if door != Door::Write && !matches!(command, Command::SetCheats(_)) {
+        // The set of cheats is looked at when a movie starts, and the claim
+        // of a session is no change of its machine.
+        if door != Door::Write
+            && !matches!(
+                command,
+                Command::SetCheats(_) | Command::SetIntegrityMode(_)
+            )
+        {
             self.movie.fresh = false;
         }
         if self.movie.ended() {
@@ -115,23 +121,41 @@ impl Driver<'_> {
         if self.movie.ended() {
             self.go_live();
         }
+        if !self.movie.idle() {
+            return Err(MovieRefusal::Active);
+        }
+        if self.movie.turn_open() {
+            return Err(MovieRefusal::InsideField);
+        }
+        self.movie_obstacle()
+            .map_or(Ok(()), |(refusal, _)| Err(refusal))
+    }
+
+    /// What keeps this machine from any movie until the user changes it.
+    fn movie_obstacle(&self) -> Option<(MovieRefusal, RecordOffer)> {
         let cheats = match &self.cheats {
             None => false,
             Some(Cheats::Patches(patches)) => !patches.is_empty(),
             Some(Cheats::Gba(_)) => true,
         };
-        let refusals = [
-            (!self.movie.idle(), MovieRefusal::Active),
-            (self.movie.turn_open(), MovieRefusal::InsideField),
-            (self.meganet.is_some(), MovieRefusal::OutsideLine),
-            (cheats, MovieRefusal::Cheats),
+        if self.meganet.is_some() {
+            Some((MovieRefusal::OutsideLine, RecordOffer::OutsideLine))
+        } else if cheats {
+            Some((MovieRefusal::Cheats, RecordOffer::Cheats))
+        } else if self.status.debug_modified {
             // The flag stays, so a later write could not be seen.
-            (self.status.debug_modified, MovieRefusal::Modified),
-        ];
-        match refusals.into_iter().find(|(refused, _)| *refused) {
-            Some((_, refusal)) => Err(refusal),
-            None => Ok(()),
+            Some((MovieRefusal::Modified, RecordOffer::Modified))
+        } else {
+            None
         }
+    }
+
+    pub(super) fn record_offer(&self) -> RecordOffer {
+        if !self.movie.recordable {
+            return RecordOffer::Unsupported;
+        }
+        self.movie_obstacle()
+            .map_or(RecordOffer::Ready, |(_, offer)| offer)
     }
 
     fn live_row(&mut self, system: &str) -> Result<SeatManifest, MovieRefusal> {

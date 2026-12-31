@@ -3,7 +3,7 @@
 //! that the manifest describes (ADR-0042 §2.13).
 use sha2::{Digest as _, Sha256};
 use top_core::cartridge::sms::{Board, SegaWiring, SramSize};
-use top_host_api::TrackballInput;
+use top_host_api::{GunInput, TrackballInput};
 use top_session::{
     SMS_PORT_KEYS, SMS_SPORTS_PAD, SmsBatterySave, SmsBios, SmsBoard, SmsSaveKey, SmsSession,
     SmsSettings,
@@ -29,8 +29,49 @@ fn reader_rom(fill: u8) -> Vec<u8> {
     rom
 }
 
+/// Keeps in work RAM each low level that it saw on `$DC` and `$DD`, and how
+/// often Pause was pressed. `de` counts the loops since the last reset.
+fn witness_rom() -> Vec<u8> {
+    let mut rom = vec![0; 0x400];
+    rom[..55].copy_from_slice(&[
+        0x31, 0xf0, 0xdf, // ld sp,$dff0
+        0x11, 0x00, 0x00, // ld de,0
+        0x3e, 0x04, 0xd3, 0xbf, 0x3e, 0x80, 0xd3, 0xbf, // VDP register 0: mode 4
+        0x3e, 0x00, 0xd3, 0xbf, 0x3e, 0x81, 0xd3, 0xbf, // VDP register 1: only the backdrop
+        0x3e, 0x10, 0xd3, 0xbf, 0x3e, 0xc0, 0xd3, 0xbf, // CRAM address 16
+        0x3e, 0x3f, 0xd3, 0xbe, // white, which the Light Phaser sees
+        0x21, 0x01, 0xc1, // ld hl,$c101
+        0x36, 0xff, // ld (hl),$ff
+        0x2d, // dec l
+        0x36, 0xff, // ld (hl),$ff
+        // One loop is 76 cycles. A pulse of the Light Phaser is 89.
+        0xdb, 0xdc, // in a,($dc)
+        0xa6, // and (hl)
+        0x77, // ld (hl),a
+        0x2c, // inc l
+        0xdb, 0xdd, // in a,($dd)
+        0xa6, // and (hl)
+        0x77, // ld (hl),a
+        0x2d, // dec l
+        0x13, // inc de
+        0x18, 0xf3, // jr to the first in
+    ]);
+    rom[0x66..0x71].copy_from_slice(&[
+        0xf5, // push af
+        0x3a, 0x02, 0xc1, // ld a,($c102)
+        0x3c, // inc a
+        0x32, 0x02, 0xc1, // ld ($c102),a
+        0xf1, // pop af
+        0xed, 0x45, // retn
+    ]);
+    rom
+}
+
 fn console(settings: SmsSettings, bios: Option<&SmsBios>) -> SmsSession {
-    let rom = reader_rom(0);
+    console_with(reader_rom(0), settings, bios)
+}
+
+fn console_with(rom: Vec<u8>, settings: SmsSettings, bios: Option<&SmsBios>) -> SmsSession {
     let save = vec![0x3c; SramSize::KiB8.bytes()];
     let key = SmsSaveKey {
         system: settings.board().cartridge_system(),
@@ -48,14 +89,14 @@ fn console(settings: SmsSettings, bios: Option<&SmsBios>) -> SmsSession {
         .unwrap()
 }
 
-/// A user whose own console is none of the recorded ones.
 fn replay(movie: &BenchMovie, bios: Option<&SmsBios>) -> (MovieEvent, u64) {
+    replay_with(&reader_rom(0), movie, bios)
+}
+
+/// A user whose own console is none of the recorded ones.
+fn replay_with(cartridge: &[u8], movie: &BenchMovie, bios: Option<&SmsBios>) -> (MovieEvent, u64) {
     let movie = BenchMovie::decode(&movie.encode().unwrap()).unwrap();
-    let rom = reader_rom(0);
-    let media = SmsMedia {
-        cartridge: &rom,
-        bios,
-    };
+    let media = SmsMedia { cartridge, bios };
     let user = SmsSettings::new(SmsBoard::SmsJapanNtsc);
     let clock = VirtualClock::default();
     let mut player = rig(&clock, from_movie(&movie, media, &user).unwrap(), None);
@@ -154,6 +195,55 @@ fn a_controller_that_is_changed_while_recording_replays() {
     let movie = rig.stop();
     assert_eq!(movie.log.records().len(), 3);
     assert_eq!(replay(&movie, None), (REPRODUCED, end));
+}
+
+/// Each input is let go again, so only what the program saw of it is left. The
+/// reset has a movie of its own because it clears the work RAM.
+#[test]
+fn the_light_phaser_pause_and_a_warm_reset_replay() {
+    let clock = VirtualClock::default();
+    let start = || {
+        let settings = SmsSettings::new(SmsBoard::Sms2ExportNtsc).with_device(0, "phaser");
+        rig(&clock, console_with(witness_rom(), settings, None), None)
+    };
+    let phaser = |lit: bool, trigger: bool| HostEventKind::Gun {
+        port: 0,
+        secondary: false,
+        input: GunInput {
+            x: 64,
+            y: 100,
+            offscreen: !lit,
+            buttons: trigger.into(),
+        },
+    };
+    let cases = [
+        (phaser(true, false), Some(phaser(false, false))),
+        (phaser(false, true), Some(phaser(false, false))),
+        (pad(&[Button::Start]).kind, Some(pad(&[]).kind)),
+        (HostEventKind::Reset(ResetKind::Soft), None),
+    ];
+    for (input, release) in cases {
+        let play = |rig: &mut Rig<'_>, used: bool| {
+            for kind in [Some(&input), release.as_ref()] {
+                rig.run(2);
+                if used && let Some(kind) = kind {
+                    let kind = kind.clone();
+                    let event = HostEvent { at: None, kind };
+                    rig.driver.command(Command::Input(event)).unwrap();
+                }
+            }
+            rig.run(2);
+            hash(rig)
+        };
+        let mut recorder = start();
+        recorder.record();
+        let end = play(&mut recorder, true);
+        let movie = recorder.stop();
+        let unused = play(&mut start(), false);
+        assert_ne!(unused, end, "{input:?} reaches the program");
+        let replayed = replay_with(&witness_rom(), &movie, None);
+        assert_eq!(replayed, (REPRODUCED, end), "{input:?}");
+    }
 }
 
 #[test]

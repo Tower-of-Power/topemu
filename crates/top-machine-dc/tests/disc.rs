@@ -12,7 +12,9 @@ use top_core::{Play, RunOutcome, System};
 use top_dc::ConsoleProfile;
 use top_disc::{CdMedia, CdSector, CdTrack, Frame, FrameSource, MediaFault, open_gdi};
 use top_gdrom::Register;
-use top_machine_dc::{Dc, DcExt, DiscSet, LidAction, LidError, Machine, Setup};
+use top_machine_dc::run::RunSinks;
+use top_machine_dc::{Dc, DcBlockRunner, DcExt, DiscSet, LidAction, LidError, Machine, Setup};
+use top_sh7750::play::Sh4PlayConfig;
 use top_state::file::Directory;
 use top_state::{Scratch, StateHash};
 use top_time::Time;
@@ -375,9 +377,82 @@ fn a_run_goes_on_when_the_disc_can_be_read_again() {
     assert_eq!(hash(&mut system), hash(&mut whole));
 }
 
+/// Like [`run_to`], with the block engine.
+fn blocks_to(
+    system: &mut System<Dc>,
+    tick: u64,
+    blocks: &mut DcBlockRunner,
+) -> RunOutcome<core::convert::Infallible> {
+    let mut recovery = system.slot();
+    let sinks = RunSinks {
+        frame: &mut (),
+        aux: None::<&mut ()>,
+        traffic: None,
+    };
+    system.run_dc_blocks(&mut Play, Time::dc(tick), &mut recovery, sinks, blocks)
+}
+
+/// The block engine stops at the same fault, and starts again from it.
+#[test]
+fn blocks_meet_the_same_media_fault_and_go_on_after_it() {
+    let (mut exact, _) = loose(true);
+    let (mut play, lost) = loose(true);
+    let mut blocks = DcBlockRunner::default();
+    let expected = run_to(&mut exact, READ);
+    assert!(matches!(expected, RunOutcome::MediaFault { .. }));
+    for _ in 0..2 {
+        assert_eq!(blocks_to(&mut play, READ, &mut blocks), expected);
+        assert_eq!(play.cut(), exact.cut());
+        assert_eq!(hash(&mut play), hash(&mut exact));
+    }
+    lost.store(false, Ordering::Relaxed);
+    let outcome = blocks_to(&mut play, READ, &mut blocks);
+    assert!(matches!(outcome, RunOutcome::Reached(_)), "{outcome:?}");
+    let (mut whole, _) = loose(false);
+    run_to(&mut whole, READ);
+    assert_eq!(hash(&mut play), hash(&mut whole));
+}
+
+/// ADR-0076 §7.4: a file written at an uneven cut, with a command or a
+/// transfer of the drive pending, loads with the engine switched the other
+/// way. The run ends in the state of one that was never cut.
+#[test]
+fn files_at_uneven_cuts_go_from_blocks_to_the_reference_and_back() {
+    let power_on = || Dc::power_on(setup(&reader(), set(vec![gdrom()])), NonZeroU64::MIN).unwrap();
+    let mut whole = power_on();
+    run_to(&mut whole, READ);
+    let expected = hash(&mut whole);
+    for config in [Sh4PlayConfig::new(), Sh4PlayConfig::disabled()] {
+        let mut blocks = DcBlockRunner::new(config);
+        let mut system = power_on();
+        let mut on = true;
+        let cuts = (0..9).map(|n| SECOND - 12_345_679 + n * ((READ - SECOND) / 9 + 1_237));
+        for cut in cuts.chain([READ]) {
+            let outcome = if on {
+                blocks_to(&mut system, cut, &mut blocks)
+            } else {
+                run_to(&mut system, cut)
+            };
+            assert!(matches!(outcome, RunOutcome::Reached(_)), "{outcome:?}");
+            let mut scratch = system.state_scratch();
+            let (bound, entries) = system.dc_file_requirements(&mut scratch).unwrap();
+            let mut file = vec![0; bound];
+            let length = system.dc_save_file(&mut file, &mut scratch).unwrap();
+            system = power_on();
+            system
+                .dc_load_file(&file[..length], &mut scratch, &mut Directory::new(entries))
+                .unwrap();
+            on = !on;
+        }
+        assert_eq!(hash(&mut system), expected);
+        let executed = blocks.engine().stats().blocks_executed;
+        assert_eq!(executed > 0, config.enabled, "{executed}");
+    }
+}
+
 #[test]
 fn drive_log_commits_only_the_replayed_prefix_and_preserves_it_on_retry() {
-    use top_machine_dc::run::{RunSinks, TrafficLog};
+    use top_machine_dc::run::TrafficLog;
     use top_machine_dc::traffic::Submission;
 
     let (mut system, lost) = loose(true);

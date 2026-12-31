@@ -30,7 +30,8 @@ while changing wait counts and moving a circular buffer between memories.
 ## Current implementation choice
 
 Advance one boot byte per step. Apply programmed waits after external
-accesses. An autobuffer transfer takes one clock from the program (manual
+accesses: SYS bits 2:0 for PM (manual §10.2), the fields of 3ffe for DM.
+An autobuffer transfer takes one clock from the program (manual
 §5.11). The request synchroniser and the vector fetch clock (§5.13.6,
 §5.13.8) are left out. Timing and the point at which a peripheral sees a store remain
 unverified.

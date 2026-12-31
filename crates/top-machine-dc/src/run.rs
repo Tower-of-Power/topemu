@@ -21,6 +21,7 @@ use top_time::{DcTimebase, DomainId, Time};
 use crate::console::Console;
 use crate::machine::{BuildError, Caller, Halt, Machine, Setup, VmuError, VmuMount};
 use crate::output;
+use crate::play::DcBlockRunner;
 use crate::state::{Scalars, TABLE};
 
 /// The processor, the only master.
@@ -185,14 +186,20 @@ fn execute<X: Exec, F: FrameSink>(
     stop: &mut impl FnMut(&Machine) -> bool,
 ) -> Result<Time, (Time, RunFault)> {
     let target = Time::dc(exec.target());
-    match machine.run_with_stop(target, frame, &mut Pass(exec), stop) {
-        Ok(reached) => Ok(reached),
-        Err(Halt::Unimplemented(_)) => Err((
+    machine
+        .run_with_stop(target, frame, &mut Pass(exec), stop)
+        .map_err(|halt| run_fault(machine, halt))
+}
+
+/// Where a halted machine stands and what the kernel calls the halt.
+fn run_fault(machine: &Machine, halt: Halt) -> (Time, RunFault) {
+    match halt {
+        Halt::Unimplemented(_) => (
             machine.now(),
             RunFault::UnknownHardware("SH-4 instruction that is not implemented"),
-        )),
-        Err(Halt::Media(fault)) => Err((machine.before_event(), RunFault::Media(fault))),
-        Err(Halt::Horizon) => unreachable!("a target is before the end of emulated time"),
+        ),
+        Halt::Media(fault) => (machine.before_event(), RunFault::Media(fault)),
+        Halt::Horizon => unreachable!("a target is before the end of emulated time"),
     }
 }
 
@@ -362,6 +369,22 @@ pub trait DcExt {
     where
         X::Obs: Rewind;
 
+    /// Like [`Self::run_dc_with_sinks`], with the block engine and direct RAM
+    /// of `blocks` in place of the reference loop (a Proved path, see
+    /// [`crate::play`]). Every cut, output and state is the same. An
+    /// observed, stepped or counted run and one that keeps a traffic journal
+    /// use the reference loop.
+    fn run_dc_blocks<X: Exec>(
+        &mut self,
+        exec: &mut X,
+        target: Time,
+        recovery: &mut Slot<Machine>,
+        sinks: RunSinks<'_, impl FrameSink, impl AuxSink>,
+        blocks: &mut DcBlockRunner,
+    ) -> RunOutcome<<X::Obs as Observer>::Reason>
+    where
+        X::Obs: Rewind;
+
     /// The first cut after the end of the present field, if the program leaves
     /// the video registers alone. `None` at the end of emulated time.
     fn dc_field_candidate(&self) -> Option<Time>;
@@ -419,13 +442,21 @@ fn vmu_slot(path: DevicePath) -> Option<(usize, usize)> {
     }
 }
 
-fn run_dc_inner<X: Exec, F: FrameSink, A: AuxSink>(
+/// One pass of the kernel. `run` takes the machine to the target of the pass
+/// or to where `stop` holds.
+fn run_dc_inner<X: Exec, F: FrameSink, A: AuxSink, S: FnMut(&Machine) -> bool>(
     system: &mut System<Dc>,
     exec: &mut X,
     target: Time,
     recovery: &mut Slot<Machine>,
     sinks: &mut RunSinks<'_, F, A>,
-    stop: &mut impl FnMut(&Machine) -> bool,
+    stop: &mut S,
+    run: impl FnOnce(
+        &mut Machine,
+        &mut Execution<'_, X>,
+        &mut F,
+        &mut S,
+    ) -> Result<Time, (Time, RunFault)>,
 ) -> RunOutcome<<X::Obs as Observer>::Reason>
 where
     X::Obs: Rewind,
@@ -463,9 +494,8 @@ where
     let mut access = system.access(&owner::KEY);
     access.with_auxiliary(|machine| sinks.begin(machine));
     let mut pass = access.begin_pass();
-    let mut run = Execution::new_reference(exec, target, &TABLE);
-    let mut later = |machine: &Machine| machine.now() != from && stop(machine);
-    let fault = match execute(pass.machine_mut(), &mut run, sinks.frame, &mut later) {
+    let mut execution = Execution::new_reference(exec, target, &TABLE);
+    let fault = match run(pass.machine_mut(), &mut execution, sinks.frame, stop) {
         Ok(reached) => {
             pass.commit(reached);
             access.with_auxiliary(|machine| sinks.finish(machine, true));
@@ -606,7 +636,8 @@ impl DcExt for System<Dc> {
     where
         X::Obs: Rewind,
     {
-        run_dc_inner(self, exec, target, recovery, &mut sinks, &mut never_stop)
+        let mut stop = never_stop;
+        run_dc_inner(self, exec, target, recovery, &mut sinks, &mut stop, execute)
     }
 
     fn run_dc_debug<X: Exec>(
@@ -620,7 +651,63 @@ impl DcExt for System<Dc> {
     where
         X::Obs: Rewind,
     {
-        run_dc_inner(self, exec, target, recovery, &mut sinks, stop)
+        let from = self.cut();
+        run_dc_inner(
+            self,
+            exec,
+            target,
+            recovery,
+            &mut sinks,
+            stop,
+            |machine, exec, frame, stop| {
+                let mut later = |machine: &Machine| machine.now() != from && stop(machine);
+                execute(machine, exec, frame, &mut later)
+            },
+        )
+    }
+
+    fn run_dc_blocks<X: Exec>(
+        &mut self,
+        exec: &mut X,
+        target: Time,
+        recovery: &mut Slot<Machine>,
+        mut sinks: RunSinks<'_, impl FrameSink, impl AuxSink>,
+        blocks: &mut DcBlockRunner,
+    ) -> RunOutcome<<X::Obs as Observer>::Reason>
+    where
+        X::Obs: Rewind,
+    {
+        let watched = X::OBSERVED || <X::Obs as Observer>::ENABLED || X::STEPPED || X::COUNTED;
+        if watched || sinks.traffic.is_some() {
+            return self.run_dc_with_sinks(exec, target, recovery, sinks);
+        }
+        blocks.follow(self.history_stamp());
+        let outcome = run_dc_inner(
+            self,
+            exec,
+            target,
+            recovery,
+            &mut sinks,
+            &mut never_stop,
+            |machine, exec, frame, _| {
+                let target = Time::dc(exec.target());
+                blocks
+                    .run_blocks(
+                        machine,
+                        target,
+                        frame,
+                        &mut Pass(exec),
+                        &mut |_, _, _, _, _| None,
+                        None,
+                    )
+                    .map(|()| target)
+                    .map_err(|halt| run_fault(machine, halt))
+            },
+        );
+        if matches!(outcome, RunOutcome::Reached(_)) {
+            blocks.leave(self.history_stamp());
+        }
+        outcome
     }
 
     fn dc_field_candidate(&self) -> Option<Time> {

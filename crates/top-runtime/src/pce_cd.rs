@@ -15,7 +15,7 @@ use top_core::{
 };
 use top_session::{PceSession, pce::PceLdVideo};
 
-use crate::PceLiveOptions;
+use crate::{PceLiveOptions, launch::pce, movie::BenchMovie};
 
 /// The parts of one PC Engine CD start. The backup RAM is not part of it: the
 /// session's save store supplies it from the host's file.
@@ -154,10 +154,36 @@ impl PreparedPceCd {
                 instance,
             )?
         };
-        session.set_viewport(self.live.viewport);
-        session.set_run_ahead(self.live.run_ahead);
-        session.set_lcd(self.live.lcd);
+        self.live.present(&mut session);
         let _ = session.set_pad_switches(self.live.switches);
+        Ok(session)
+    }
+
+    /// Power on the machine of `movie` with this firmware and disc. The pad
+    /// switches and the backup RAM come from the movie.
+    ///
+    /// # Errors
+    /// Refuses what [`pce::from_cd_movie`] and [`pce::from_ld_movie`] refuse.
+    pub fn replay(&self, movie: &BenchMovie) -> Result<PceSession, pce::ReplayLaunchError> {
+        let mut session = if let Some(mmi) = &self.ld {
+            pce::from_ld_movie(
+                movie,
+                &pce::PceLdMedia {
+                    firmware: &self.firmware,
+                    mmi: Arc::clone(mmi),
+                    hucard: None,
+                },
+            )?
+        } else {
+            pce::from_cd_movie(
+                movie,
+                pce::PceCdMedia {
+                    firmware: &self.firmware,
+                    discs: std::slice::from_ref(&self.disc),
+                },
+            )?
+        };
+        self.live.present(&mut session);
         Ok(session)
     }
 }

@@ -561,14 +561,19 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         let media = self.mounted_media(attachment, core.media, &staged);
         drop(mounted_span);
         let firmware_notice = staged.firmware_notice();
+        let records = staged.records();
         let assemble_span = staged.trace.step("assemble_running");
-        let running = self.assemble_running(
+        let mut running = self.assemble_running(
             staged,
             (core, audio, gate),
             media,
             (diagnostic_run, diagnostic_media, diagnostic_sha1, rom_sha1),
         );
         drop(assemble_span);
+        // Before anything that would take the machine from its power-on.
+        if records && let Err(error) = super::movies::record_power_on(&mut running) {
+            self.report(error);
+        }
         let started = running.locator.to_string();
         let archive_game = running
             .locator
@@ -645,6 +650,8 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         ),
     ) -> Running {
         self.launch_id += 1;
+        // A CD beside a cartridge is not in the movie's machine.
+        let replays = staged.can_replay() && cd.is_some() == staged_disc(&staged).is_some();
         let live_m92 = staged.live_m92();
         let pcb_path = staged.pcb_path().map(Path::to_owned);
         let a7800_stores = staged.a7800_stores();
@@ -749,6 +756,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                 || staged.tdo_titles().is_some_and(<[String]>::is_empty)
                 || staged.pcfx().is_some_and(|(titles, _)| titles.is_empty())
                 || staged.mld().is_some_and(|media| media.titles.is_empty()),
+            replays,
             ngcd: staged.ngcd_titles().is_some(),
             guest_rom: super::guest::rom(&staged),
             guest_image: super::guest::GuestImage::of(&staged),

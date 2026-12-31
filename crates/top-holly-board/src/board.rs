@@ -407,6 +407,18 @@ impl HollyBus {
         shut
     }
 
+    /// A fetch that the instruction cache covers. The boot ROM answers during
+    /// the drive's DMA too: firmware waits for the end of it in a loop that is
+    /// in the cache by then, and that loop never reaches the closed bus.
+    fn fetch_cached16<E: BoardEndpoints>(&mut self, address: u32, endpoints: &mut E) -> u16 {
+        match decode(address, &self.profile) {
+            Target::Boot(at) if self.bus_dma.busy(Channel::Drive) => {
+                u16::from_le_bytes(low_bytes(endpoints.peek_boot(at, 2)))
+            }
+            _ => self.read16(address, endpoints),
+        }
+    }
+
     fn read8<E: BoardEndpoints>(&mut self, address: u32, endpoints: &mut E) -> u8 {
         u8::from_le_bytes(self.read(address, endpoints))
     }
@@ -1635,6 +1647,10 @@ impl<E: BoardEndpoints> External for Sh4External<'_, E> {
         self.bus.read16(address, self.endpoints)
     }
 
+    fn fetch_cached16(&mut self, address: u32) -> u16 {
+        self.bus.fetch_cached16(address, self.endpoints)
+    }
+
     fn read32(&mut self, address: u32) -> u32 {
         self.bus.read32(address, self.endpoints)
     }
@@ -1682,6 +1698,10 @@ impl<E: BoardEndpoints, F: FnMut() -> Owed> External for Sh4ExternalOwed<'_, E, 
 
     fn read16(&mut self, address: u32) -> u16 {
         self.bus.read16(address, self.endpoints)
+    }
+
+    fn fetch_cached16(&mut self, address: u32) -> u16 {
+        self.bus.fetch_cached16(address, self.endpoints)
     }
 
     fn read32(&mut self, address: u32) -> u32 {

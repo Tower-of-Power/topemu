@@ -61,8 +61,9 @@ pub static SG_TABLET: DeviceControls = DeviceControls {
 /// Native Master System or Game Gear session.
 ///
 /// [`ResetKind::Soft`] reapplies the selected boot mode while retaining the
-/// cartridge, battery SRAM and PCM clock. The physical SMS1 Reset button is
-/// a separate pad sample. Construct a new session for [`ResetKind::PowerOn`].
+/// cartridge, battery SRAM, PCM clock, and the devices and held buttons at the
+/// controller ports. The physical SMS1 Reset button is a separate pad sample.
+/// Construct a new session for [`ResetKind::PowerOn`].
 pub type SmsSession = NativeSession<Sms>;
 
 pub struct SmsStaging {
@@ -2099,7 +2100,8 @@ mod tests {
             let pcm = capture(&mut session, ExecutionPhase::Retained);
             assert_eq!(pcm.0[0].0, 802);
             assert_eq!(capture(&mut fresh, ExecutionPhase::Retained), pcm);
-            assert_eq!(session.work_ram()[0x100], 0xff);
+            // The pads are outside the console, so their buttons stay held.
+            assert_eq!(session.work_ram()[0x100], if gg { 0xee } else { 0xae });
             assert_eq!(session.work_ram()[0x102], 0xf0);
         }
     }
@@ -2887,8 +2889,8 @@ mod enhanced_psg_tests {
     fn enhanced_psg_is_part_of_session_identity() {
         let enhanced_id = boot(true).session_identity();
         let accurate_id = boot(false).session_identity();
-        assert_eq!(accurate_id.behaviour_epoch, 19);
-        assert_eq!(enhanced_id.behaviour_epoch, 20);
+        assert_eq!(accurate_id.behaviour_epoch, 22);
+        assert_eq!(enhanced_id.behaviour_epoch, 23);
         assert_eq!(enhanced_id.enhanced_psg, Some(2));
         assert_eq!(accurate_id.enhanced_psg, None);
         assert_eq!(enhanced_id.check(accurate_id), Err("Enhanced PSG"));

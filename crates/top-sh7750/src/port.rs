@@ -64,6 +64,15 @@ pod_struct!(Port {
     5 => pins: u32,
 });
 
+/// Packs the even bits of `word` into its lower half, in order.
+const fn even_bits(word: u32) -> u32 {
+    let pairs = word & 0x5555_5555;
+    let pairs = (pairs | pairs >> 1) & 0x3333_3333;
+    let nibbles = (pairs | pairs >> 2) & 0x0F0F_0F0F;
+    let bytes = (nibbles | nibbles >> 4) & 0x00FF_00FF;
+    (bytes | bytes >> 8) & 0xFFFF
+}
+
 impl Port {
     /// State after a power-on reset, with nothing connected: the pull-ups hold
     /// all pins high. The latches are undefined then; zero is a deterministic
@@ -121,16 +130,8 @@ impl Port {
     /// The pins that are outputs.
     #[must_use]
     pub const fn outputs(&self) -> u32 {
-        let mut outputs = 0;
-        let mut pin = 0;
-        while pin < 16 {
-            outputs |= (self.pctra >> (2 * pin) & 1) << pin;
-            if pin < 4 {
-                outputs |= (self.pctrb >> (2 * pin) & 1) << (16 + pin);
-            }
-            pin += 1;
-        }
-        outputs
+        // Bit 2n of the control registers is the direction of pin n.
+        even_bits(self.pctra) | (even_bits(self.pctrb) & 0xF) << 16
     }
 
     /// The levels of the pins 19 to 0: the latch of an output, the board's
@@ -150,5 +151,32 @@ impl Port {
 impl Default for Port {
     fn default() -> Self {
         Self::new()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn outputs_follow_the_even_bit_of_each_pin() {
+        let mut port = Port::new();
+        for pin in 0..20u32 {
+            let (register, at) = if pin < 16 {
+                (PCTRA, pin)
+            } else {
+                (PCTRB, pin - 16)
+            };
+            port.write(PCTRA, 0);
+            port.write(PCTRB, 0);
+            // The odd bit is the pull-up and makes no output.
+            port.write(register, 2 << (2 * at));
+            assert_eq!(port.outputs(), 0, "pin {pin}");
+            port.write(register, 1 << (2 * at));
+            assert_eq!(port.outputs(), 1 << pin, "pin {pin}");
+        }
+        port.write(PCTRA, u32::MAX);
+        port.write(PCTRB, u32::MAX);
+        assert_eq!(port.outputs(), PINS);
     }
 }

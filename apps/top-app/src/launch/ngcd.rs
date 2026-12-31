@@ -1048,6 +1048,7 @@ pub(crate) fn stage(
         files,
         board,
         svp_cartridge_boot: false,
+        movie: None,
         family: top_content::Family::NeoGeoCd,
         disc_targets: Vec::new(),
         machine_key: None,

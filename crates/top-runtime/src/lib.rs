@@ -664,6 +664,8 @@ pub struct Status {
     pub neogeo: Option<NeoGeoStatus>,
     /// The movie that records or plays.
     pub movie: Option<movie::MovieStatus>,
+    /// Whether a recording can start.
+    pub record_offer: movie::RecordOffer,
 }
 
 /// Live Neo Geo cabinet and memory-card snapshot published in [`Status`].

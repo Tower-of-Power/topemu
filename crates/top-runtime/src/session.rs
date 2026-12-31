@@ -18,7 +18,7 @@ use top_session::{
 use top_workbench::{Console, ReplayLaw};
 
 use crate::{
-    launch::{a2600, a5200, a7800, gb, md, neogeo, odyssey, sms},
+    launch::{a2600, a5200, a7800, gb, md, neogeo, odyssey, sms, x32},
     neogeo_desktop::{CabinetStep, NeoGeoDesktop},
 };
 
@@ -1382,6 +1382,18 @@ impl<const PEER: bool> RuntimeSession
 
     fn diagnostic_machine(&mut self) -> Option<&mut dyn top_core::DiagnosticMachine> {
         Some(self)
+    }
+
+    fn state_hash(&mut self) -> Result<u64, StateError> {
+        top_session::NativeSession::<top_core::S32xProfile<false, true, PEER>>::state_hash(self)
+    }
+
+    fn replay_law(&mut self) -> Option<ReplayLaw> {
+        x32::replay_law(self)
+    }
+
+    fn manifest_consoles(&mut self) -> Option<Vec<Console>> {
+        x32::console(self).map(|console| vec![console])
     }
 
     fn diagnostic_epoch(&self) -> Option<u32> {

@@ -8,7 +8,7 @@
 //! machine of the manifest and without the player's save file.
 use std::{
     io,
-    path::Path,
+    path::{Path, PathBuf},
     sync::mpsc::{Receiver, TryRecvError},
     thread,
     time::{Duration, Instant},
@@ -16,14 +16,17 @@ use std::{
 use top_i18n::t;
 use top_runtime::{
     Command, Event, content_key, input,
-    movie::{BenchMovie, MovieCommand, MovieEvent, MovieMode, Outcome, RollCommand},
+    movie::{BenchMovie, MovieCommand, MovieEvent, MovieMode, Outcome, RecordOffer, RollCommand},
 };
-use top_ui::settings::DataFolder;
+use top_ui::{settings::DataFolder, shell::MovieOffer};
 
 #[cfg(not(test))]
 use super::leaving::PATIENCE;
 use super::{Desktop, Dialog, Pending, Running};
-use crate::launch::neogeo::{SavedCabinet, load_cabinets, stage_cabinet};
+use crate::launch::{
+    Staged,
+    neogeo::{SavedCabinet, load_cabinets, stage_cabinet},
+};
 
 /// The movie to play, or nothing after a cancel.
 pub(super) type Choice = Receiver<io::Result<Option<Box<BenchMovie>>>>;
@@ -31,22 +34,67 @@ pub(super) type Choice = Receiver<io::Result<Option<Box<BenchMovie>>>>;
 const FOLDER: &str = "Movies";
 const EXTENSION: &str = "topmovie";
 
-/// Whether the desktop offers to record this game. The machine itself still
-/// decides, since what is plugged in may keep it from recording.
+/// Whether this game can be recorded from here on, as its machine answers.
+/// `None` without a game in the console.
+pub(super) fn record_offer(game: &Running) -> Option<MovieOffer> {
+    if game.no_disc {
+        return None;
+    }
+    if game.lighter_execution() {
+        return Some(MovieOffer::LighterExecution);
+    }
+    Some(match game.core.runtime.status().record_offer {
+        RecordOffer::Unsupported => MovieOffer::NotHere,
+        RecordOffer::OutsideLine => MovieOffer::OutsideLine,
+        RecordOffer::Cheats => MovieOffer::Cheats,
+        RecordOffer::Modified => MovieOffer::Modified,
+        RecordOffer::Ready => MovieOffer::Ready,
+    })
+}
+
+/// Whether this game can start again and be recorded from its power-on. It
+/// starts without the debugger's changes, and its cheats go in the movie.
+/// `None` also where the machine cannot record at all.
+pub(super) fn start_offer(game: &Running) -> Option<MovieOffer> {
+    match record_offer(game)? {
+        MovieOffer::NotHere => None,
+        MovieOffer::Ready | MovieOffer::Cheats | MovieOffer::Modified => Some(if restarts(game) {
+            MovieOffer::Ready
+        } else {
+            MovieOffer::NoRestart
+        }),
+        other => Some(other),
+    }
+}
+
 pub(super) fn can_record(game: &Running) -> bool {
-    !game.lighter_execution()
+    record_offer(game) == Some(MovieOffer::Ready)
+}
+
+/// Whether a movie can play on this game's media.
+pub(super) fn can_play(game: &Running) -> bool {
+    game.replays && !game.no_disc && !game.lighter_execution() && restarts(game)
+}
+
+/// Whether the game's file alone gives the same game again.
+fn restarts(game: &Running) -> bool {
+    game.patched.is_none()
         && game.hosted.is_none()
-        && game.cd.is_none()
-        && !game.no_disc
         && !game.linked
-        && matches!(
-            game.hardware_family,
-            top_content::Family::MegaDrive
-                | top_content::Family::MasterSystem
-                | top_content::Family::GameGear
-                | top_content::Family::Channelf
-                | top_content::Family::NeoGeo
-        )
+        && game.xband.is_none()
+        && !game.live_m92
+        && game.pcb_path.is_none()
+}
+
+/// Record a game that has just been started and did not run yet.
+pub(super) fn record_power_on(game: &mut Running) -> io::Result<()> {
+    let tag = game
+        .core
+        .send(Command::Movie(MovieCommand::RecordFromPowerOn {
+            system: game.hardware_family.label().into(),
+        }))?;
+    game.pending.insert(tag, Pending::Movie);
+    Ok(())
 }
 
 fn recording(game: &Running) -> bool {
@@ -111,14 +159,42 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         Ok(())
     }
 
+    /// Start the running game again and record it from its power-on.
+    pub(super) fn record_movie_from_start(&mut self) -> io::Result<()> {
+        let Some(game) = &self.game else {
+            return Ok(());
+        };
+        // As in `toggle_movie`: a start or a stop may be on its way.
+        let busy = game.core.runtime.status().movie.is_some()
+            || (game.pending.values()).any(|pending| matches!(pending, Pending::Movie));
+        if busy || start_offer(game) != Some(MovieOffer::Ready) {
+            return Ok(());
+        }
+        let mut staged = self.restage_for_movie(game)?;
+        staged.record_from_start();
+        self.start_with_movie(staged)
+    }
+
+    fn start_with_movie(&mut self, mut staged: Staged) -> io::Result<()> {
+        self.begin_launch();
+        self.load_trace = crate::load_trace::Trace::start();
+        staged.trace = self.load_trace.clone();
+        self.switch(staged, None, None)
+    }
+
     pub(super) fn save_movie(&mut self, movie: &BenchMovie) {
         match self.write_movie(movie) {
-            Ok(file) => self.notify(t!("shell-notice-movie-saved", file = file), 6.),
+            Ok(path) => {
+                let file = path.file_name().unwrap_or_default().to_string_lossy();
+                self.notify(t!("shell-notice-movie-saved", file = file.as_ref()), 12.);
+                self.copy_path = Some(path.display().to_string());
+                self.screenshot_file = Some(path);
+            }
             Err(error) => self.movie_lost(&error),
         }
     }
 
-    fn write_movie(&self, movie: &BenchMovie) -> io::Result<String> {
+    fn write_movie(&self, movie: &BenchMovie) -> io::Result<PathBuf> {
         let bytes = movie
             .encode()
             .map_err(|defect| io::Error::other(format!("{defect:?}")))?;
@@ -131,16 +207,11 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             .as_ref()
             .map_or("TopEmu", |game| game.title.as_str());
         let stamp = top_platform_sdl::screenshot_timestamp()?;
-        let path = crate::folders::save_stamped(&folder, title, &stamp, EXTENSION, &bytes)?;
-        Ok(path
-            .file_name()
-            .unwrap_or_default()
-            .to_string_lossy()
-            .into_owned())
+        crate::folders::save_stamped(&folder, title, &stamp, EXTENSION, &bytes)
     }
 
     pub(super) fn choose_movie(&mut self, window: &top_platform_sdl::Window) -> io::Result<()> {
-        if self.movie_file.is_some() || !self.game.as_ref().is_some_and(can_record) {
+        if self.movie_file.is_some() || !self.game.as_ref().is_some_and(can_play) {
             return Ok(());
         }
         let (send, receive) = std::sync::mpsc::channel();
@@ -186,7 +257,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
 
     /// Start the running game again as the machine of `movie`. If that is
     /// refused, the running game goes on.
-    fn play_movie(&mut self, movie: BenchMovie) -> io::Result<()> {
+    pub(super) fn play_movie(&mut self, movie: BenchMovie) -> io::Result<()> {
         let Some(game) = &self.game else {
             return Ok(());
         };
@@ -194,24 +265,25 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         if game.patched.is_some() || game.lighter_execution() {
             return Err(io::Error::other(t!("shell-notice-movie-not-here")));
         }
-        let mut staged = match self.neogeo_cabinet_of(game) {
-            // No single file names a cabinet of several games.
-            Some(cabinet) => stage_cabinet(&self.config.settings, &self.folders, &cabinet)
-                .map_err(|refusal| {
-                    io::Error::other(refusal.problem.message_in(self.bridge.locale()))
-                })?,
-            None => self.restage(game).map_err(io::Error::other)?,
-        };
+        let mut staged = self.restage_for_movie(game)?;
         staged.set_movie(movie, &self.config.settings, &self.folders)?;
-        self.begin_launch();
-        self.load_trace = crate::load_trace::Trace::start();
-        staged.trace = self.load_trace.clone();
-        self.switch(staged, None, None)
+        self.start_with_movie(staged)
     }
 
-    /// The saved Neo Geo cabinet that `game` runs.
+    /// Stage the running game again, from its file or its saved cabinet.
+    fn restage_for_movie(&self, game: &Running) -> io::Result<Staged> {
+        // No single file names a cabinet of several games.
+        let Some(cabinet) = self.neogeo_cabinet_of(game) else {
+            return self.restage(game).map_err(io::Error::other);
+        };
+        stage_cabinet(&self.config.settings, &self.folders, &cabinet)
+            .map_err(|refusal| io::Error::other(refusal.problem.message_in(self.bridge.locale())))
+    }
+
+    /// The saved Neo Geo cabinet that `game` runs. `None` for a game that does
+    /// not start again from what is saved, which [`Self::restage`] refuses.
     fn neogeo_cabinet_of(&self, game: &Running) -> Option<SavedCabinet> {
-        if game.hardware_family != top_content::Family::NeoGeo {
+        if game.hardware_family != top_content::Family::NeoGeo || !restarts(game) {
             return None;
         }
         load_cabinets(&self.neogeo_store_dir())
@@ -408,7 +480,7 @@ pub(super) fn roll_page(page: top_runtime::movie::RollPage) -> top_ui::input_rol
     }
 }
 
-fn read_movie(path: &Path) -> io::Result<Box<BenchMovie>> {
+pub(super) fn read_movie(path: &Path) -> io::Result<Box<BenchMovie>> {
     let bytes = top_runtime::movie::read_file(path)?;
     BenchMovie::decode(&bytes).map(Box::new).map_err(|error| {
         io::Error::other(t!(

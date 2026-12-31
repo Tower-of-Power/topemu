@@ -223,12 +223,14 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         let notice = if let Some((message, until)) = self.detached_saves.shown() {
             Some(Notice {
                 reveal_screenshot: false,
+                copy_path: None,
                 message,
                 until,
             })
         } else {
             self.notice.as_ref().map(|(message, until)| Notice {
                 reveal_screenshot: self.screenshot_file.is_some(),
+                copy_path: self.copy_path.as_deref(),
                 message,
                 until: *until,
             })
@@ -251,6 +253,12 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             board.as_ref(),
         );
         status_model.saves_detached = saves_detached;
+        // The bench has the machines; its movies are edited in the input roll.
+        if self.bench().is_some() {
+            status_model.record_movie = None;
+            status_model.record_movie_start = None;
+            status_model.can_play_movie = false;
+        }
         status_model.clock = self.game.is_some() && self.clocks.any();
         self.presenter.neogeo_crop_304 = self.neogeo_crop_304();
         status_model.mars_view = self
@@ -1407,7 +1415,9 @@ fn status_bar<'a>(
         });
         model.no_disc = game.is_some_and(|game| game.no_disc);
         model.patched_rom = game.is_some_and(|game| game.patched.is_some());
-        model.can_record_movie = game.is_some_and(super::movies::can_record);
+        model.record_movie = game.and_then(super::movies::record_offer);
+        model.record_movie_start = game.and_then(super::movies::start_offer);
+        model.can_play_movie = game.is_some_and(super::movies::can_play);
         model.sms_vdp = game.is_some_and(|game| {
             game.hosted.is_none()
                 && matches!(

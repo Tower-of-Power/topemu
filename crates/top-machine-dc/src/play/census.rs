@@ -128,7 +128,7 @@ impl Census {
         let cache = HashCache::new(&synced, &mut scratch);
         let mut runner = DcPlayRunner::with_defaults(synced);
         if mode == Mode::Native {
-            runner.census_arm = Some(Box::new(AicaArmPlayEngine::default()));
+            runner.blocks.census_arm = Some(Box::new(AicaArmPlayEngine::default()));
         }
         Self {
             mode,
@@ -179,8 +179,14 @@ impl Census {
         match self.mode {
             Mode::Exact => self.runner.owner.sys.run(target, &mut (), caller)?,
             Mode::Native if !memory => {
-                self.runner
-                    .run_blocks(target, &mut (), caller, &mut native)?;
+                self.runner.blocks.run_blocks(
+                    &mut self.runner.owner.sys,
+                    target,
+                    &mut (),
+                    caller,
+                    &mut native,
+                    None,
+                )?;
             }
             _ => self.runner.run(target, &mut (), caller)?,
         }
@@ -204,6 +210,7 @@ impl Census {
     #[must_use]
     pub fn idle_clocks(&self) -> u64 {
         self.runner
+            .blocks
             .census_arm
             .as_ref()
             .map_or(0, |arm| arm.stats().idle_cycles_skipped)

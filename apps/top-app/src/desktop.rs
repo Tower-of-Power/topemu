@@ -762,6 +762,8 @@ struct Running {
     cheat_sha1: Option<String>,
     channelf_ram: Option<std::ops::Range<u32>>,
     no_disc: bool,
+    /// It can start again as the machine of a movie.
+    replays: bool,
     linked: bool,
     patched: Option<std::sync::Arc<Vec<u8>>>,
     enhanced_psg: Option<bool>,
@@ -1183,6 +1185,8 @@ struct Desktop<I = SdlInput> {
     /// Drawn while no other notice is.
     detached_saves: detached_saves::DetachedSaves,
     screenshot_file: Option<PathBuf>,
+    /// The path that the notice offers for the clipboard.
+    copy_path: Option<String>,
     vdp_exports: (Sender<VdpExportChoice>, Receiver<VdpExportChoice>),
     jag_export_errors: (Sender<io::Error>, Receiver<io::Error>),
     bram_choices: (Sender<bram::Choice>, Receiver<bram::Choice>),
@@ -1453,6 +1457,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             notice: None,
             detached_saves: detached_saves::DetachedSaves::default(),
             screenshot_file: None,
+            copy_path: None,
             vdp_exports: mpsc::channel(),
             jag_export_errors: mpsc::channel(),
             bram_choices: mpsc::channel(),
@@ -1850,6 +1855,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
 
     fn show_notice(&mut self, message: String, seconds: f64) {
         self.screenshot_file = None;
+        self.copy_path = None;
         self.notice = Some((message, self.clock.now().as_secs_f64() + seconds));
     }
     #[allow(clippy::too_many_lines)] // Dispatches shell commands and settings edits.
@@ -2106,6 +2112,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             ShellCommand::ExportPatchedRom => self.export_patched_rom(window)?,
             ShellCommand::InputRoll => self.open_input_roll()?,
             ShellCommand::ToggleMovie => self.toggle_movie()?,
+            ShellCommand::RecordMovieFromStart => self.record_movie_from_start()?,
             ShellCommand::PlayMovie => self.choose_movie(window)?,
             ShellCommand::FindLibraryHack(id, index) => self.find_library_hack(id, index)?,
             ShellCommand::PlayVariant(id, index) => self.play_variant(id, index)?,

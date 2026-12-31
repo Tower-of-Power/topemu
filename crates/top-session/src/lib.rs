@@ -195,6 +195,7 @@ pub mod marty;
 pub use marty::MartySession;
 mod mars;
 mod mars_debug;
+mod mars_replay;
 pub use mars_debug::{SH_MASTER, SH_MASTER_SPACE, SH_SLAVE, SH_SLAVE_SPACE};
 pub use mdcd::{SUB_68K, SUB_68K_SPACE, WORD_RAM_SPACE};
 pub use settings::X32CD_PROFILE_KEY;
@@ -250,6 +251,7 @@ mod ngcd_video;
 mod ngp;
 mod ngp_saves;
 pub use mars::S32xView;
+pub use mars_replay::S32xMedia;
 pub use neogeo::{
     NEOGEO_ACHIEVEMENT_CONSOLE_ID, NEOGEO_ACHIEVEMENT_GUEST_BASE, NEOGEO_ACHIEVEMENT_LEN,
     NEOGEO_BIOS_KEY, NEOGEO_BOARD_KEY, NEOGEO_CONTROLLER_KEY, NEOGEO_CROP_304_KEY,
