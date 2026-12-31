@@ -42,6 +42,12 @@ impl Report<'_> {
         let machine = self.machines.first()?;
         Some((machine.system, machine.consoles.first()?.name))
     }
+
+    /// The core key of the first machine.
+    #[must_use]
+    pub fn core(&self) -> Option<&str> {
+        self.machines.first().map(|machine| machine.core)
+    }
 }
 
 #[derive(Debug, Serialize)]
@@ -123,7 +129,9 @@ struct Note<'a> {
     value: &'a str,
 }
 
-/// Whether [`open`](super::open) can start the movie, and what it asks for.
+/// Whether [`open`](super::open) knows how to start the movie, and what it asks
+/// for. The media, the behaviour epoch and the state schema are compared with
+/// those of a machine, so only when the movie opens.
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct Replay<'a> {

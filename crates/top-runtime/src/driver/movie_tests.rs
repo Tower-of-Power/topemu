@@ -973,3 +973,39 @@ fn a_probe_reads_a_playback_and_its_write_ends_the_comparison() {
     assert!(player.driver.movie.status().unwrap().unchecked);
     assert_eq!(player.paused_by(), MovieEvent::Ended(Outcome::Unchecked));
 }
+
+#[test]
+fn a_write_counts_after_a_cheat_of_the_movie_and_so_does_a_freeze() {
+    const RAM: top_host_api::AddressSpace = top_host_api::AddressSpace(3);
+    let clock = VirtualClock::default();
+    let mut rig = rig(&clock, reader(), None);
+    let cheats = top_cheats::Patches::from_patches([top_cheats::Patch::RamByte {
+        address: 0xff_0010,
+        value: 5,
+    }]);
+    rig.record();
+    rig.driver.command(Command::SetCheats(cheats)).unwrap();
+    rig.run(6);
+    let movie = rig.stop();
+
+    let changes: [fn(&mut dyn top_host_api::Probe); 2] = [
+        |probe| probe.edit_memory(RAM, 0x1000, &[1]).unwrap(),
+        |probe| {
+            probe.add_freeze(RAM, 0x1000, 1).unwrap();
+        },
+    ];
+    for change in changes {
+        let mut player = self::rig(&clock, reader(), None);
+        player.play(&movie).unwrap();
+        player.run(3);
+        for _ in 0..2 {
+            probe(&mut player, |probe| probe.peek(RAM, 0, &mut [0; 4]))
+                .unwrap()
+                .unwrap();
+            assert!(!player.driver.movie.status().unwrap().unchecked);
+        }
+        probe(&mut player, change).unwrap();
+        assert!(player.driver.movie.status().unwrap().unchecked);
+        assert_eq!(player.paused_by(), MovieEvent::Ended(Outcome::Unchecked));
+    }
+}

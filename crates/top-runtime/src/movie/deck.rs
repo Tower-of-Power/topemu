@@ -408,6 +408,11 @@ impl MovieState {
         matches!(&self.deck, Deck::Playing(playback) if playback.ended)
     }
 
+    /// A playback that still has anchors to compare.
+    pub(crate) fn compares(&self) -> bool {
+        matches!(&self.deck, Deck::Playing(playback) if !playback.ended && !playback.unchecked)
+    }
+
     /// The playback is under the claim.
     pub(crate) fn hold(&self) -> Option<&VerifyHold> {
         match &self.deck {

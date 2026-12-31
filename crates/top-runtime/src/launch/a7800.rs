@@ -550,6 +550,14 @@ pub fn from_manifest(
     Ok(session)
 }
 
+/// The cartridge board that the console of a movie was powered on with.
+pub(super) fn manifest_board(row: &SeatManifest) -> Option<BoardConfig> {
+    let [console] = &row.consoles[..] else {
+        return None;
+    };
+    parse_manifest_boot(console).ok().map(|boot| boot.board)
+}
+
 struct ManifestBoot {
     region: Region,
     difficulty_a: [bool; 2],

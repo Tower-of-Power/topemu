@@ -149,7 +149,7 @@ impl Host {
             cabinet: 0,
             info: info(&movie),
             xegs_initial_fields: None,
-            composite: false,
+            composite: replay::inspect(&movie).core() == Some("32x"),
             game: GameRuntime::new(runtime),
             presenter: Presenter::new(Reference::default()),
             last_composed: None,
@@ -336,6 +336,19 @@ mod tests {
         call(&mut server, "input.set", &json!({"buttons": ["start"]})).unwrap();
         let live = call(&mut server, "run.step_frames", &json!({"frames": 9})).unwrap();
         assert_eq!(live["frames"], 9);
+    }
+
+    #[test]
+    fn a_refused_command_after_the_end_leaves_the_movie_too() {
+        let files = files();
+        let mut server = open(&files);
+        call(&mut server, "movie.play", &json!({})).unwrap();
+        let state = files.movie.with_extension("state");
+        std::fs::write(&state, b"not a state").unwrap();
+        call(&mut server, "state.load", &json!({"path": state})).unwrap_err();
+        let status = call(&mut server, "movie.status", &json!({})).unwrap();
+        assert_eq!(status["mode"], "live");
+        call(&mut server, "movie.stop", &json!({})).unwrap();
     }
 
     #[test]

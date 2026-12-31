@@ -569,7 +569,7 @@ impl Session {
                     Event::Command {
                         tag: received,
                         result,
-                    } if received == tag => reply = Some(result.map_err(refusal)?),
+                    } if received == tag => reply = Some(result.map_err(refusal)),
                     Event::Stopped(reason) => stop = Some(reason),
                     Event::Movie(event) => {
                         if let Some(movie) = &mut self.movie {
@@ -583,12 +583,13 @@ impl Session {
                 }
             }
             if let Some(reply) = reply.take() {
-                // The core queues a stop before the reply to the command.
+                // The core queues a stop before the reply to the command. A
+                // refused command can still have left the movie.
                 self.presenter.take(&mut self.game.frames);
                 if let Some(movie) = &mut self.movie {
                     movie.follow(self.game.runtime.status().movie);
                 }
-                return Ok((reply, stop));
+                return reply.map(|reply| (reply, stop));
             }
             if gone {
                 return Err(ToolError::new(

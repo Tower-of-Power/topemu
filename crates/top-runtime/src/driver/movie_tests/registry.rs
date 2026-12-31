@@ -279,6 +279,58 @@ fn a_32x_takes_its_three_boot_roms_from_the_folder() {
 }
 
 #[test]
+fn a_hucard_is_read_in_the_order_that_gives_the_card_of_the_movie() {
+    let shelf = Shelf::new();
+    let mut card = pce::reader_rom(0);
+    // This reset vector is possible in both orders, so the player chose one.
+    card.copy_within(..0x20, 0x7e7);
+    card[0x1ffe..].fill(0xe7);
+    let profile = top_core::pce::PceProfile::default();
+    let accessories = top_core::pce::PceAccessories::default();
+    let movie = record(pce::boot_pce(profile, &card, accessories));
+    let reversed: Vec<u8> = card.iter().map(|byte| byte.reverse_bits()).collect();
+    for (name, file) in [("cpu.pce", &card), ("reversed.pce", &reversed)] {
+        let machine = shelf.open(&movie, &[shelf.file(name, file)]).unwrap();
+        assert_eq!(play(machine, &movie), REPRODUCED, "{name}");
+    }
+}
+
+#[test]
+fn a_souper_board_that_only_a_cdf_names_gets_its_music() {
+    use crate::launch::a7800::{cartridge_music, cdf_board};
+    use top_core::cartridge::a7800::{BoardChoice, resolve_with_music};
+
+    let shelf = Shelf::new();
+    let image = vec![0; 512 * 1024];
+    let path = shelf.file("raw.bin", &image);
+    for (name, letters) in [("a.smp", b"CSMP"), ("a.ins", b"CINS"), ("a.sng", b"CMUS")] {
+        shelf.file(name, &[&letters[..], &[0; 4]].concat());
+    }
+    shelf.file(
+        "raw.cdf",
+        b"ProSystem\nSUBLET\nT\nraw.bin\nCORETONE\na.smp\na.ins\na.sng",
+    );
+    let choice = BoardChoice::Explicit(cdf_board(&image, &path).unwrap());
+    let music = cartridge_music(&image, choice, None, Some(&path)).unwrap();
+    let session = top_session::A7800Session::boot_with_saves(
+        &resolve_with_music(&image, choice, None, true).unwrap(),
+        top_session::a7800::PowerOn::default(),
+        None,
+        None,
+        top_core::a7800::SaveMedia {
+            bupchip: Some(&music.unwrap()),
+            ..Default::default()
+        },
+        top_cheats::Patches::new(),
+        NonZeroU64::MIN,
+    )
+    .unwrap();
+    let movie = record(session);
+    let machine = shelf.open(&movie, &[path]).unwrap();
+    assert_eq!(play(machine, &movie), REPRODUCED);
+}
+
+#[test]
 fn a_movie_that_no_family_here_opens_says_why() {
     let shelf = Shelf::new();
     let rom = md_compositions::md_rom(0x1000, None);

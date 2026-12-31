@@ -125,13 +125,15 @@ fn a7800(files: &Files<'_>) -> Opened {
     let cartridge = files.image(0, a7800::CARTRIDGE)?;
     let bios = files.firmware(0, a7800::BIOS);
     let hsc_rom = files.firmware(0, a7800::HSC_ROM);
-    // The music comes with the cartridge: inside its file or next to it.
-    let music = if files.has(0, a7800::BUPCHIP) {
-        let choice = a7800::BoardChoice::Auto;
-        let path = files.path(0, a7800::CARTRIDGE);
-        a7800::cartridge_music(&cartridge, choice, None, path)?
-    } else {
-        None
+    // The music comes with the cartridge: inside its file or next to it. The
+    // cartridge alone does not always name the board that plays it.
+    let music = match a7800::manifest_board(files.row) {
+        Some(board) if files.has(0, a7800::BUPCHIP) => {
+            let choice = a7800::BoardChoice::Explicit(board);
+            let path = files.path(0, a7800::CARTRIDGE);
+            a7800::cartridge_music(&cartridge, choice, Some(board.expansion), path)?
+        }
+        _ => None,
     };
     let media = a7800::A7800Media {
         cartridge: &cartridge,
@@ -220,14 +222,9 @@ fn odyssey(files: &Files<'_>) -> Opened {
 
 /// A `HuCard`, a CD-ROM² system or the NEC PAC of a `LaserActive`.
 fn pce(files: &Files<'_>) -> Opened {
-    // The console wants the order of the processor, without a copier header.
-    let hucard = files.image(0, pce::HUCARD)?;
-    let hucard = match some(&hucard) {
+    let hucard = match files.media(0, pce::HUCARD).next() {
         None => Vec::new(),
-        Some(bytes) => {
-            let options = top_content::pce::Options::default();
-            top_content::pce::prepare_hucard(bytes, options, &[])?.rom
-        }
+        Some(medium) => hucard(&files.image(0, pce::HUCARD)?, medium)?,
     };
     let firmware = files.firmware(0, pce::FIRMWARE);
     if let Some(path) = files.path(0, pce::LD_SIDE) {
@@ -255,6 +252,26 @@ fn pce(files: &Files<'_>) -> Opened {
             pce::PceMedia { rom: &hucard },
         )?)
     }
+}
+
+/// The card as the console takes it: in the order of the processor, without a
+/// copier header. The player can choose the order of the file, so the one that
+/// gives the movie's card counts. Without one it is the order of a plain start.
+fn hucard(file: &[u8], medium: &Medium) -> Result<Vec<u8>, top_content::pce::HuCardError> {
+    use top_content::pce::{Encoding, Options, prepare_hucard};
+
+    let read = |encoding| {
+        let options = Options {
+            encoding,
+            ..Options::default()
+        };
+        prepare_hucard(file, options, &[]).map(|card| card.rom)
+    };
+    [Encoding::CpuOrder, Encoding::BitReversed]
+        .into_iter()
+        .filter_map(|encoding| read(Some(encoding)).ok())
+        .find(|rom| sha256(rom) == medium.digest)
+        .map_or_else(|| read(None), Ok)
 }
 
 fn pippin(files: &Files<'_>) -> Opened {

@@ -2988,7 +2988,8 @@ recorded can be debugged at the field where it shows.
 1. `movie.inspect` with `path` runs nothing. It reports the system, the digests
    and names of media and firmware, the start, the length in fields, the
    anchors and the edits of a debugger (`taint`). `replay.mediaFiles` lists the
-   files to pass, and `replay.supported` says whether this server opens it.
+   files to pass, and `replay.supported` says whether this server knows the
+   system. `movie.open` then compares the files and the version of the machine.
 2. `movie.open` with `path` and `media`, the game files in the order of
    `replay.mediaFiles`. The same file in two consoles is given once. Firmware is
    found by digest in the `bios` folder, whatever its name. The result is a
