@@ -1123,8 +1123,12 @@ fn commercial_cartridge(
 }
 
 /// A diagnostic cartridge: a program region at 0 and a data region at the
-/// data-area base of the smallest board that holds them.
+/// data-area base of the smallest board that holds them. A diagnostic that has
+/// only a boot flash leaves the slot empty.
 fn diagnostic_cartridge(regions: &LoadedRegions) -> Result<Cartridge, StateError> {
+    if CART_REGIONS.iter().all(|&r| regions.get(r).is_none()) {
+        return Ok(Cartridge::new(CartridgeImage::unpopulated(0xFF)));
+    }
     let program = regions.get(sets::CART_PROGRAM).unwrap_or_default();
     let data = regions.get(sets::CART_DATA).unwrap_or_default();
     let fits = |data_base: u32, limit: usize| {
