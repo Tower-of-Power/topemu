@@ -60,12 +60,13 @@ macro_rules! driver {
     };
 }
 
-// DCS boards: epoch 2 raises SPORT requests at the second bit, epoch 3
-// takes the PM waits from the system control register.
+// Behaviour epochs of the DCS boards: 2 raises SPORT requests at the second
+// bit, 3 takes the PM waits from system control, 4 uses the five DM wait
+// zones of the manual.
 pub const Y_UNIT: DriverInfo = driver!(MidwayYUnit, 1, 100, 32, 0xff, 0xdf);
 pub const T_ADPCM: DriverInfo = driver!(MidwayTUnit, 1, 100, 16, 0x7d, 0xfe);
-pub const T_DCS: DriverInfo = driver!(MidwayTUnit, 3, 100, 16, 0x7d, 0xfc);
-pub const WOLF_UNIT: DriverInfo = driver!(MidwayWolfUnit, 3, 101, 48, 0x7d, 0xfd);
+pub const T_DCS: DriverInfo = driver!(MidwayTUnit, 4, 100, 16, 0x7d, 0xfc);
+pub const WOLF_UNIT: DriverInfo = driver!(MidwayWolfUnit, 4, 101, 48, 0x7d, 0xfd);
 
 pub const PIC: RegionId = RegionId::Other(64);
 pub const PIC_LEN: usize = 4105;

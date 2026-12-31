@@ -54,7 +54,16 @@ impl Adsp21xx {
         self.delay(self.s.control[SYS] & 7);
     }
     fn dm_wait(&mut self, a: u16) {
-        self.delay((self.s.control[WAIT] >> (3 * (a >> 12))) & 7);
+        let zone = match a {
+            0..=0x03ff => 0,
+            0x0400..=0x07ff => 1,
+            0x0800..=0x2fff => 2,
+            0x3000..=0x33ff => 3,
+            0x3400..=0x37ff => 4,
+            // Internal and reserved.
+            _ => return,
+        };
+        self.delay((self.s.control[WAIT] >> (3 * zone)) & 7);
     }
 
     pub fn read_dm(&mut self, bus: &mut impl Adsp21xxBus, address: u16) -> u16 {

@@ -22,7 +22,7 @@
 //! DM 3ff3–3ff6  SPORT0 autobuffer, frame divider, SCLK divider, control
 //! DM 3ff7–3ffa  SPORT0 multichannel enables (2115)
 //! DM 3ffb–3ffd  timer scale, count, period
-//! DM 3ffe       external DM wait states
+//! DM 3ffe       external DM waits, three bits per zone (quirk 17)
 //! DM 3fff       system (12 SPORT0, 11:10 SPORT1, 9 reboot, 2:0 PM waits)
 //! g0 AX0 AX1 MX0 MX1 AY0 AY1 MY0 MY1 SI SE AR MR0 MR1 MR2 SR0 SR1
 //! g1 I0..3 M0..3 L0..3       g2 I4..7 M4..7 L4..7
@@ -91,6 +91,11 @@
 //!     waits in SYS bits 2:0 (PWAIT). Reset sets seven and a software
 //!     reboot keeps the value. The fields of 3ffe serve external DM
 //!     alone. \[1, §10.2, fig. 10.3, §10.3.2, table 9.3]
+//! 17. External DM has five wait zones, DWAIT0 in bits 2:0 of 3ffe up to
+//!     DWAIT4 in bits 14:12. They start at 0000, 0400, 0800, 3000 and
+//!     3400. Reset sets each to seven. DM from 3800 up is internal or
+//!     reserved and adds none. \[1, §10.3.2, fig. 10.11, fig. 10.14]
+//!     The manual predates the 2104, which is given the same zones.
 //!
 //! ## Known unknowns
 //! * U-6474 / U-6331 — first serial word phase. The SPORT enable and
