@@ -8,50 +8,30 @@ pub(super) fn tdo_pointer<B>(
     compare: Option<&super::compare::Compare>,
     enabled: bool,
 ) {
-    let capture_two = if output.game_only {
-        super::compare::Compare::active_two(compare)
-    } else {
-        None
-    };
-    if let Some(game) = capture_two {
-        send_tdo_pointer(
-            ui,
-            Some(game),
-            output
-                .video_rect
-                .map(|rect| (rect, presenter.compare_rotation)),
-            presenter
-                .compare
-                .as_ref()
-                .and_then(|frame| frame.gun_geometry),
-            enabled,
-        );
-        return;
-    }
-    for (game, image, geometry) in [
-        (
-            main,
-            output
-                .video_rect
-                .map(|rect| (rect, presenter.video_rotation)),
-            presenter
-                .picture
-                .as_ref()
-                .and_then(|frame| frame.gun_geometry),
-        ),
-        (
-            compare.map(super::compare::Compare::running),
-            output
-                .compare_rect
-                .map(|rect| (rect, presenter.compare_rotation)),
-            presenter
-                .compare
-                .as_ref()
-                .and_then(|frame| frame.gun_geometry),
-        ),
-    ] {
+    let screens = tdo_screens(
+        output,
+        [presenter.video_rotation, presenter.compare_rotation],
+        [&presenter.picture, &presenter.compare]
+            .map(|frame| frame.as_ref().and_then(|frame| frame.gun_geometry)),
+    );
+    let games = [main, compare.map(super::compare::Compare::running)];
+    for (game, (image, geometry)) in games.into_iter().zip(screens) {
         send_tdo_pointer(ui, game, image, geometry, enabled);
     }
+}
+
+/// Where each screen's picture is, how far it is turned, and its units. The
+/// capture view lays both out like the compare view does, whichever screen
+/// is active.
+fn tdo_screens(
+    output: &top_ui::shell::ShellOutput,
+    [one, two]: [Rotation; 2],
+    [first, second]: [Option<GunGeometry>; 2],
+) -> [(Option<(Rect, Rotation)>, Option<GunGeometry>); 2] {
+    [
+        (output.video_rect.map(|rect| (rect, one)), first),
+        (output.compare_rect.map(|rect| (rect, two)), second),
+    ]
 }
 
 fn send_tdo_pointer(
@@ -913,6 +893,51 @@ mod tests {
             assert!(!aim.offscreen);
             assert_eq!(state.moved(&[PointerMoved(point)]), Some(aim));
             assert!(layout([99., 136.], &mut state).offscreen);
+        }
+    }
+
+    /// Each compare screen aims in its own picture with its own rotation, in
+    /// the capture view too.
+    #[test]
+    fn each_compare_screen_aims_in_its_own_picture() {
+        let (left, _, geometry) = RETINA_PICTURE.unwrap();
+        let right = Rect { x: 860, ..left };
+        for game_only in [false, true] {
+            let output = top_ui::shell::ShellOutput {
+                game_only,
+                video_rect: Some(left),
+                compare_rect: Some(right),
+                ..Default::default()
+            };
+            let screens = tdo_screens(&output, [Rotation::R0, Rotation::R90], [Some(geometry); 2]);
+            // A quarter across and an eighth down each picture.
+            for (point, expected) in [
+                ([260., 136.], [Some([80, 28]), None]),
+                ([1020., 136.], [None, Some([279, 56])]),
+            ] {
+                let mut aims = [None; 2];
+                let mut frame = top_ui::UiBridge::default().run(
+                    top_ui::UiInput {
+                        size: [1600, 600],
+                        scale: 2.,
+                        time: 0.,
+                        focused: true,
+                    },
+                    [top_ui::UiEvent::PointerMoved(point)],
+                    |ui| {
+                        aims = screens.map(|(image, geometry)| {
+                            match tdo_pointer_event(ui, 0, Some(4), image, geometry, true) {
+                                Some(top_host_api::HostEventKind::Gun { input, .. }) => {
+                                    (!input.offscreen).then_some([input.x, input.y])
+                                }
+                                other => panic!("no gun event: {other:?}"),
+                            }
+                        });
+                    },
+                );
+                frame.textures.clear();
+                assert_eq!(aims, expected, "{point:?}, capture: {game_only}");
+            }
         }
     }
 
