@@ -1,0 +1,754 @@
+// SPDX-License-Identifier: MPL-2.0
+//! A movie of any family, opened from the movie itself and the user's files
+//! (ADR-0042 §2.4).
+//!
+//! Each family rebuilds its machine from a manifest with its own `from_movie`.
+//! This module is the one place that knows which family that is and what it is
+//! called with, so a host opens every movie the same way.
+//!
+//! # Adding a family
+//!
+//! One line in [`FAMILIES`]: the core key that the family writes in
+//! `ReplayLaw::core`, and the function below the table that turns [`Files`]
+//! into its session. That function asks for the images by the roles of the
+//! manifest and hands the session to [`Files::machine`].
+//!
+//! # Contract
+//!
+//! 1. **Media** are the user's files, one per medium in the order of the
+//!    manifest, console by console. A medium that is there twice is one file,
+//!    and so are the sides of one `LaserDisc`. Some media are no file of their
+//!    own ([`Family::without_file`]) and are not asked for.
+//! 2. **Firmware** is looked up by its digest in the user's firmware folder. A
+//!    missing image is no error yet: a family that has a free replacement built
+//!    in starts without it.
+//! 3. The powered machine is compared with the row of the movie before it runs.
+//!    Every refusal also names each file whose digest is not the movie's, with
+//!    both digests, and each firmware image that was not found.
+//! 4. No save file of the user is read or written.
+
+mod report;
+
+use std::{
+    cell::RefCell,
+    error::Error,
+    fmt::{self, Write as _},
+    io,
+    num::NonZeroU64,
+    path::{Path, PathBuf},
+    sync::Arc,
+};
+
+use sha2::{Digest as _, Sha256};
+use top_content::{ImportOptions, Source, StreamOptions, firmware::images, mmi::MmiSet};
+use top_core::{CdMedia, pippin::DiscSet};
+use top_workbench::{Console, DigestScheme, Manifest, Medium, MovieStart, SeatManifest};
+
+pub use report::{Report, inspect};
+
+use super::{a2600, a5200, a7800, channelf, gb, lynx, md, odyssey, pce, sms, x32};
+use crate::{
+    FrameReceiver, MonotonicClock, Runtime, RuntimeOptions, RuntimeSession,
+    movie::{self, BenchMovie, MovieRefusal},
+};
+
+/// Every family whose movies can be opened.
+const FAMILIES: &[Family] = &[
+    Family::new("md", md),
+    Family::new("a2600", a2600),
+    Family::new("a5200", a5200),
+    Family::new("a7800", a7800).without_file(a7800::BUPCHIP),
+    Family::new("channelf", channelf),
+    Family::new("gb", gb),
+    Family::new("gb-link", gb_pair),
+    Family::new("gb-dmg07", gb_quad),
+    Family::new("lynx", lynx),
+    Family::new("lynx-link", lynx_link),
+    Family::new("odyssey", odyssey).without_file(odyssey::CARD),
+    Family::new("pce", pce).in_one_file(pce::LD_SIDE),
+    Family::new("pippin", pippin),
+    Family::new("sms", sms),
+    Family::new("32x", x32),
+];
+
+fn md(files: &Files<'_>) -> Opened {
+    let cartridge = files.image(0, md::CARTRIDGE)?;
+    let fitted_cartridge = files.image(0, md::FITTED_CARTRIDGE)?;
+    let card = files.image(0, md::CARD)?;
+    let tmss = files.firmware(0, md::TMSS);
+    let svp = files.firmware(0, md::SVP);
+    let media = md::MdMedia {
+        cartridge: &cartridge,
+        fitted_cartridge: &fitted_cartridge,
+        card: &card,
+        tmss: &tmss,
+        svp: &svp,
+    };
+    let user = top_session::MdSettings::default();
+    files.machine(md::from_movie(files.movie, media, &user)?)
+}
+
+fn a2600(files: &Files<'_>) -> Opened {
+    use top_core::a2600::{Config, TapeMedia};
+
+    let bios = files.firmware(0, a2600::BIOS);
+    let cartridge = files.image(0, a2600::CARTRIDGE)?;
+    let tape = files.image(0, a2600::TAPE)?;
+    let tape = if tape.starts_with(b"RIFF") {
+        TapeMedia::Wav(tape.into())
+    } else {
+        TapeMedia::A26(tape.into())
+    };
+    let media = if files.has(0, a2600::TAPE) {
+        a2600::A2600Media::Supercharger {
+            tape: &tape,
+            bios: &bios,
+        }
+    } else {
+        a2600::A2600Media::Cartridge(&cartridge)
+    };
+    let user = top_session::A2600Settings::new(Config::default());
+    files.machine(a2600::from_movie(files.movie, media, &user)?)
+}
+
+fn a5200(files: &Files<'_>) -> Opened {
+    let cartridge = files.image(0, a5200::CARTRIDGE)?;
+    let firmware = files.firmware(0, a5200::BIOS);
+    let media = a5200::A5200Media {
+        cartridge: &cartridge,
+        firmware: some(&firmware),
+    };
+    files.machine(a5200::from_movie(files.movie, media)?)
+}
+
+fn a7800(files: &Files<'_>) -> Opened {
+    let cartridge = files.image(0, a7800::CARTRIDGE)?;
+    let bios = files.firmware(0, a7800::BIOS);
+    let hsc_rom = files.firmware(0, a7800::HSC_ROM);
+    let path = files.path(0, a7800::CARTRIDGE);
+    let music = a7800::manifest_music(files.row, &cartridge, path)?;
+    let media = a7800::A7800Media {
+        cartridge: &cartridge,
+        bios: &bios,
+        hsc_rom: some(&hsc_rom),
+        bupchip: music.as_ref(),
+    };
+    files.machine(a7800::from_movie(files.movie, media)?)
+}
+
+fn channelf(files: &Files<'_>) -> Opened {
+    use top_content::firmware::channelf::SLOTS;
+    use top_core::channelf::{Firmware, load_cartridge};
+
+    let [first, second] = SLOTS.map(|slot| files.firmware(0, slot.key()));
+    let firmware = Firmware::new(some(&first), some(&second))
+        .map_err(|error| format!("the Channel F firmware is not complete: {error:?}"))?;
+    let none = Path::new("");
+    let (model, firmware, _) = channelf::from_movie(files.movie, &firmware, none, none)?;
+    let cartridge = files.image(0, "cartridge")?;
+    let cartridge = some(&cartridge).map(load_cartridge).transpose()?;
+    let boot = top_session::channelf::ChannelFBoot {
+        model,
+        firmware,
+        cartridge,
+    };
+    let session = top_session::ChannelFSession::boot(boot, NonZeroU64::MIN)
+        .map_err(|error| format!("the Channel F does not start: {error:?}"))?;
+    files.machine(session)
+}
+
+fn gb(files: &Files<'_>) -> Opened {
+    let [console] = &files.gb()?[..] else {
+        return Err(MovieRefusal::Mismatch(movie::Mismatch::Consoles).into());
+    };
+    files.machine(gb::from_movie(files.movie, console.media())?)
+}
+
+fn gb_pair(files: &Files<'_>) -> Opened {
+    let [first, second] = &files.gb()?[..] else {
+        return Err(MovieRefusal::Mismatch(movie::Mismatch::Consoles).into());
+    };
+    let media = [first.media(), second.media()];
+    let pair = gb::link::from_pair_movie(files.movie, media)?;
+    files.machine(crate::session::linked_gb(pair))
+}
+
+fn gb_quad(files: &Files<'_>) -> Opened {
+    let consoles = files.gb()?;
+    let media: Vec<_> = consoles.iter().map(GbFiles::media).collect();
+    let quad = gb::link::from_quad_movie(files.movie, &media)?;
+    files.machine(crate::gb_quad::LinkedGbQuad::without_saves(quad))
+}
+
+fn lynx(files: &Files<'_>) -> Opened {
+    let cartridge = files.image(0, lynx::CARTRIDGE)?;
+    let boot = files.firmware(0, lynx::BOOT);
+    let media = lynx::LynxMedia {
+        cartridge: &cartridge,
+        boot: some(&boot),
+    };
+    files.machine(lynx::from_movie(files.movie, media, None)?)
+}
+
+fn lynx_link(files: &Files<'_>) -> Opened {
+    let consoles = (0..files.row.consoles.len())
+        .map(|console| {
+            let cartridge = files.image(console, lynx::CARTRIDGE)?;
+            Ok((cartridge, files.firmware(console, lynx::BOOT)))
+        })
+        .collect::<io::Result<Vec<_>>>()?;
+    let media: Vec<_> = consoles
+        .iter()
+        .map(|(cartridge, boot)| lynx::LynxMedia {
+            cartridge,
+            boot: some(boot),
+        })
+        .collect();
+    let link = lynx::from_link_movie(files.movie, &media)?;
+    files.machine(crate::session::linked_lynx(link))
+}
+
+fn odyssey(files: &Files<'_>) -> Opened {
+    files.machine(odyssey::from_movie(files.movie)?)
+}
+
+/// A `HuCard`, a CD-ROM² system or the NEC PAC of a `LaserActive`.
+fn pce(files: &Files<'_>) -> Opened {
+    let hucard = match files.media(0, pce::HUCARD).next() {
+        None => Vec::new(),
+        Some(medium) => hucard(&files.image(0, pce::HUCARD)?, medium)?,
+    };
+    let firmware = files.firmware(0, pce::FIRMWARE);
+    if let Some(path) = files.path(0, pce::LD_SIDE) {
+        let mmi = MmiSet::open(path, files.given.staging)?;
+        let sides = super::ld::side_media_from_mmi(&mmi);
+        for (side, found) in files.media(0, pce::LD_SIDE).zip(sides) {
+            files.check(side, found.digest, path);
+        }
+        let media = pce::PceLdMedia {
+            firmware: &firmware,
+            mmi: Arc::new(mmi),
+            hucard: some(&hucard),
+        };
+        files.machine(pce::from_ld_movie(files.movie, &media)?)
+    } else if files.boots_with(0, pce::CD_UNIT) {
+        let discs = files.discs(0, pce::DISC)?;
+        let media = pce::PceCdMedia {
+            firmware: &firmware,
+            discs: &discs,
+        };
+        files.machine(pce::from_cd_movie(files.movie, media)?)
+    } else {
+        files.machine(pce::from_movie(
+            files.movie,
+            pce::PceMedia { rom: &hucard },
+        )?)
+    }
+}
+
+/// The card as the console takes it: in the order of the processor, without a
+/// copier header. The player can choose the order of the file, so the one that
+/// gives the movie's card counts. Without one it is the order of a plain start.
+fn hucard(file: &[u8], medium: &Medium) -> Result<Vec<u8>, top_content::pce::HuCardError> {
+    use top_content::pce::{Encoding, Options, prepare_hucard};
+
+    let read = |encoding| {
+        let options = Options {
+            encoding,
+            ..Options::default()
+        };
+        prepare_hucard(file, options, &[]).map(|card| card.rom)
+    };
+    [Encoding::CpuOrder, Encoding::BitReversed]
+        .into_iter()
+        .filter_map(|encoding| read(Some(encoding)).ok())
+        .find(|rom| sha256(rom) == medium.digest)
+        .map_or_else(|| read(None), Ok)
+}
+
+fn pippin(files: &Files<'_>) -> Opened {
+    let discs = files.discs(0, "disc")?;
+    let discs = if discs.is_empty() {
+        DiscSet::default()
+    } else {
+        DiscSet::new(discs.into()).ok_or("the movie has more discs than the tray takes")?
+    };
+    let folder = files.given.firmware;
+    files.machine(crate::family::pippin::Console::from_movie(
+        files.movie,
+        folder,
+        discs,
+    )?)
+}
+
+/// A Master System or a Game Gear.
+fn sms(files: &Files<'_>) -> Opened {
+    use top_session::{SmsBios, SmsBoard, SmsSettings};
+
+    let cartridge = files.image(0, sms::CARTRIDGE)?;
+    let image = files.firmware(0, sms::BIOS);
+    let bios = sms::movie_bios(files.movie)
+        .zip(some(&image))
+        .map(|((board, _), image)| SmsBios::new(board, image.into()))
+        .transpose()
+        .map_err(|error| format!("the boot ROM does not fit the console: {error:?}"))?;
+    let media = sms::SmsMedia {
+        cartridge: &cartridge,
+        bios: bios.as_ref(),
+    };
+    // The movie names the board. Only the picture settings come from here.
+    let user = SmsSettings::new(SmsBoard::Sms2ExportNtsc);
+    files.machine(sms::from_movie(files.movie, media, &user)?)
+}
+
+/// A 32X with a cartridge.
+fn x32(files: &Files<'_>) -> Opened {
+    fn sized<const N: usize>(
+        (role, image): (&'static str, Vec<u8>),
+    ) -> Result<Box<[u8; N]>, x32::ReplayLaunchError> {
+        image
+            .try_into()
+            .map_err(|_| x32::ReplayLaunchError::MissingMedia(role))
+    }
+
+    let cartridge = files.image(0, x32::CARTRIDGE)?;
+    let tmss = files.firmware(0, x32::TMSS);
+    // All three are looked up first, so that a refusal names each missing one.
+    let [vectors, master, slave] =
+        [x32::VECTORS, x32::MASTER, x32::SLAVE].map(|role| (role, files.firmware(0, role)));
+    let firmware = top_session::S32xFirmware {
+        overlay: sized(vectors)?,
+        master: sized(master)?,
+        slave: sized(slave)?,
+    };
+    let media = x32::X32Media {
+        cartridge: &cartridge,
+        tmss: &tmss,
+        firmware: &firmware,
+    };
+    let user = top_session::MdSettings::default();
+    files.machine(x32::from_movie(files.movie, media, &user)?)
+}
+
+/// What the user supplies to open a movie.
+#[derive(Clone, Copy, Debug)]
+pub struct ReplayFiles<'a> {
+    /// One file for each of the media files in [`Report`], in that order.
+    pub media: &'a [PathBuf],
+    /// The firmware folder. An image is found in it by its digest.
+    pub firmware: &'a Path,
+    /// A folder on disk for parts of a `LaserDisc` archive. Not in memory.
+    pub staging: &'a Path,
+}
+
+/// A machine that was checked against its movie and has not run.
+pub struct ReplayMachine(Box<dyn FnOnce(RuntimeOptions) -> io::Result<Started> + Send>);
+
+type Started = (Runtime, FrameReceiver);
+type Opened = Result<ReplayMachine, Box<dyn Error>>;
+
+impl fmt::Debug for ReplayMachine {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ReplayMachine").finish_non_exhaustive()
+    }
+}
+
+impl ReplayMachine {
+    /// Start the runtime of the machine, paused and with no save file.
+    /// [`MovieCommand::Play`](crate::movie::MovieCommand::Play) then plays the
+    /// movie on it.
+    ///
+    /// # Errors
+    /// Returns the errors of [`Runtime::spawn_with`].
+    pub fn spawn(self, options: RuntimeOptions) -> io::Result<Started> {
+        (self.0)(options)
+    }
+}
+
+/// Why a movie does not open, in one text for the user.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ReplayError(String);
+
+impl fmt::Display for ReplayError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl Error for ReplayError {}
+
+/// Power on the machine that `movie` was made on.
+///
+/// # Errors
+/// Refuses a movie that is damaged, is not bound to one machine or starts from
+/// a state kept elsewhere, a family that is not in the list, a wrong number of
+/// media, media that are not files, and a machine that is not the movie's. The text names what differs,
+/// with the digest that the movie holds and the one that was found.
+pub fn open(movie: &BenchMovie, given: ReplayFiles<'_>) -> Result<ReplayMachine, ReplayError> {
+    let (family, row) = target(movie).map_err(ReplayError)?;
+    let media = family.media(row);
+    let count = file_count(&media);
+    if given.media.len() != count {
+        let mut text = format!(
+            "the movie needs {count} media file(s) and {} were given",
+            given.media.len()
+        );
+        for (number, medium) in first_of_each_file(&media) {
+            let _ = write!(text, "; {}. {}", number + 1, expected(medium));
+        }
+        return Err(ReplayError(text));
+    }
+    // A device has no end and a pipe can block, so neither is opened.
+    if let Some(path) = given.media.iter().find(|path| !path.is_file()) {
+        return Err(ReplayError(format!(
+            "there is no media file at {}",
+            path.display()
+        )));
+    }
+    let files = Files {
+        movie,
+        row,
+        media,
+        given,
+        notes: RefCell::default(),
+    };
+    (family.open)(&files).map_err(|error| {
+        let mut text = error.to_string();
+        for note in files.notes.borrow().iter() {
+            let _ = write!(text, ". {note}");
+        }
+        ReplayError(text)
+    })
+}
+
+/// The core keys whose movies [`open`] accepts.
+pub fn cores() -> impl Iterator<Item = &'static str> {
+    FAMILIES.iter().map(|family| family.core)
+}
+
+/// The family and the machine of a movie that [`open`] can start.
+fn target(movie: &BenchMovie) -> Result<(&'static Family, &SeatManifest), String> {
+    let Manifest::Bound { identity, seats } = &movie.manifest else {
+        return Err("the movie does not say which machine it was made on".into());
+    };
+    movie
+        .check()
+        .map_err(|defect| MovieRefusal::Defect(defect).to_string())?;
+    let [row] = &seats[..] else {
+        return Err(MovieRefusal::Bench.to_string());
+    };
+    if !identity.cables.is_empty() {
+        return Err(MovieRefusal::Bench.to_string());
+    }
+    movie::check_digests(&movie.manifest).map_err(|error| error.to_string())?;
+    if let MovieStart::Reference { sha256, .. } = &movie.start {
+        return Err(format!(
+            "{}: SHA-256 {}",
+            MovieRefusal::StartElsewhere,
+            hex(sha256)
+        ));
+    }
+    let turns = movie.end.saturating_sub(movie.start.turns());
+    if turns > movie::MAX_MOVIE_TURNS {
+        return Err(format!(
+            "it declares {turns} fields, more than the limit of {}",
+            movie::MAX_MOVIE_TURNS
+        ));
+    }
+    let family = FAMILIES
+        .iter()
+        .find(|family| family.core == row.law.core)
+        .ok_or_else(|| {
+            format!(
+                "movies of {} cannot be opened yet; the families are {}",
+                row.law.core,
+                cores().collect::<Vec<_>>().join(", ")
+            )
+        })?;
+    Ok((family, row))
+}
+
+/// How the movies of one core are opened.
+struct Family {
+    /// `ReplayLaw::core` of its movies.
+    core: &'static str,
+    open: fn(&Files<'_>) -> Opened,
+    without_file: Option<&'static str>,
+    in_one_file: Option<&'static str>,
+}
+
+impl Family {
+    const fn new(core: &'static str, open: fn(&Files<'_>) -> Opened) -> Self {
+        Self {
+            core,
+            open,
+            without_file: None,
+            in_one_file: None,
+        }
+    }
+
+    /// Media of this role are not files of their own.
+    const fn without_file(mut self, role: &'static str) -> Self {
+        self.without_file = Some(role);
+        self
+    }
+
+    /// All media of this role in one console come in one file.
+    const fn in_one_file(mut self, role: &'static str) -> Self {
+        self.in_one_file = Some(role);
+        self
+    }
+
+    /// The media that come from files, each with the number of its file.
+    fn media<'a>(&self, row: &'a SeatManifest) -> Vec<Placed<'a>> {
+        let mut media: Vec<Placed<'a>> = Vec::new();
+        for (console, consoles) in row.consoles.iter().enumerate() {
+            for medium in &consoles.media {
+                let role = Some(medium.role.as_str());
+                if role == self.without_file {
+                    continue;
+                }
+                let shared = media.iter().find(|placed| {
+                    placed.medium == medium
+                        || (role == self.in_one_file
+                            && placed.console == console
+                            && placed.medium.role == medium.role)
+                });
+                let file = shared.map_or_else(|| file_count(&media), |placed| placed.file);
+                media.push(Placed {
+                    console,
+                    medium,
+                    file,
+                });
+            }
+        }
+        media
+    }
+}
+
+/// A medium of the movie and the file it comes from.
+struct Placed<'a> {
+    console: usize,
+    medium: &'a Medium,
+    file: usize,
+}
+
+fn file_count(media: &[Placed<'_>]) -> usize {
+    media
+        .iter()
+        .map(|placed| placed.file + 1)
+        .max()
+        .unwrap_or(0)
+}
+
+fn first_of_each_file<'a>(media: &[Placed<'a>]) -> impl Iterator<Item = (usize, &'a Medium)> {
+    (0..file_count(media)).filter_map(|file| {
+        let placed = media.iter().find(|placed| placed.file == file)?;
+        Some((file, placed.medium))
+    })
+}
+
+/// What a family opens its movie with.
+struct Files<'a> {
+    movie: &'a BenchMovie,
+    row: &'a SeatManifest,
+    media: Vec<Placed<'a>>,
+    given: ReplayFiles<'a>,
+    /// What is not as the movie says. It explains a refusal, and is dropped
+    /// when the machine is the movie's after all.
+    notes: RefCell<Vec<String>>,
+}
+
+/// The images of one Game Boy.
+struct GbFiles {
+    cartridge: Vec<u8>,
+    boot: Vec<u8>,
+}
+
+impl GbFiles {
+    fn media(&self) -> gb::GbMedia<'_> {
+        gb::GbMedia {
+            cartridge: &self.cartridge,
+            boot: &self.boot,
+        }
+    }
+}
+
+impl<'a> Files<'a> {
+    fn console(&self, console: usize) -> Option<&'a Console> {
+        self.row.consoles.get(console)
+    }
+
+    fn placed(&self, console: usize, role: &str) -> impl Iterator<Item = &Placed<'a>> {
+        self.media
+            .iter()
+            .filter(move |placed| placed.console == console && placed.medium.role == role)
+    }
+
+    fn media(&self, console: usize, role: &str) -> impl Iterator<Item = &'a Medium> {
+        self.placed(console, role).map(|placed| placed.medium)
+    }
+
+    /// Whether the movie has a medium of this role, with a file or without.
+    fn has(&self, console: usize, role: &str) -> bool {
+        self.console(console)
+            .is_some_and(|row| row.media.iter().any(|medium| medium.role == role))
+    }
+
+    fn boots_with(&self, console: usize, key: &str) -> bool {
+        self.console(console)
+            .is_some_and(|row| row.boot.iter().any(|(name, _)| name == key))
+    }
+
+    /// The file of the medium, when the movie has it.
+    fn path(&self, console: usize, role: &str) -> Option<&'a Path> {
+        let placed = self.placed(console, role).next()?;
+        self.given.media.get(placed.file).map(PathBuf::as_path)
+    }
+
+    /// The bytes of a cartridge, a card or a tape, out of its archive. Empty
+    /// when the movie has no such medium.
+    fn image(&self, console: usize, role: &str) -> io::Result<Vec<u8>> {
+        let (Some(medium), Some(path)) =
+            (self.media(console, role).next(), self.path(console, role))
+        else {
+            return Ok(Vec::new());
+        };
+        let (bytes, _) = Source::file(path)
+            .read_library_payload()
+            .map_err(|error| at(path, &error))?;
+        if medium.scheme == DigestScheme::Sha256 && !holds(&bytes, medium) {
+            self.check(medium, sha256(&bytes), path);
+        }
+        Ok(bytes)
+    }
+
+    /// The discs of this role, in the order of the movie.
+    fn discs(&self, console: usize, role: &str) -> io::Result<Vec<CdMedia>> {
+        self.placed(console, role)
+            .map(|placed| {
+                let path = &self.given.media[placed.file];
+                let options = ImportOptions::new();
+                let disc = top_content::stream_disc(path, &options, &StreamOptions::default())
+                    .map_err(|error| at(path, &error))?;
+                self.check(placed.medium, disc.fingerprint(), path);
+                Ok(disc.into_parts().0)
+            })
+            .collect()
+    }
+
+    /// The firmware image that the movie names, from the user's folder. Empty
+    /// when it names none or the folder does not hold it.
+    fn firmware(&self, console: usize, role: &str) -> Vec<u8> {
+        let row = self.console(console);
+        let Some(medium) =
+            row.and_then(|row| row.firmware.iter().find(|medium| medium.role == role))
+        else {
+            return Vec::new();
+        };
+        let mut found = Vec::new();
+        // Another copy of the image can have the header of a copier.
+        let wanted = |len| len == medium.size || len == medium.size.saturating_add(512);
+        let _ = images::visit(self.given.firmware, wanted, |image| {
+            if found.is_empty() && holds(image.bytes, medium) {
+                found = tail(image.bytes, medium).to_vec();
+            }
+        });
+        if found.is_empty() {
+            self.notes.borrow_mut().push(format!(
+                "The movie's firmware {} is not in {}",
+                expected(medium),
+                self.given.firmware.display()
+            ));
+        }
+        found
+    }
+
+    fn gb(&self) -> io::Result<Vec<GbFiles>> {
+        (0..self.row.consoles.len())
+            .map(|console| {
+                Ok(GbFiles {
+                    cartridge: self.image(console, gb::CARTRIDGE)?,
+                    boot: self.firmware(console, gb::BOOT_ROM),
+                })
+            })
+            .collect()
+    }
+
+    /// Note a file that is not the movie's.
+    fn check(&self, medium: &Medium, digest: [u8; 32], path: &Path) {
+        if digest != medium.digest {
+            self.notes.borrow_mut().push(format!(
+                "The movie's medium is {}; {} has {} {}",
+                expected(medium),
+                path.display(),
+                scheme(medium),
+                hex(&digest)
+            ));
+        }
+    }
+
+    /// The end of every family's function: `session` is the movie's machine,
+    /// or the first difference is the error.
+    fn machine<S: RuntimeSession + Send + 'static>(&self, mut session: S) -> Opened {
+        let live = movie::seat_manifest(&mut session, &self.row.system, &[])
+            .ok_or(MovieRefusal::CannotRecord)?;
+        movie::compare(self.row, &live)?;
+        Ok(ReplayMachine(Box::new(move |options| {
+            Runtime::spawn_with(MonotonicClock::default(), None, options, move |_| {
+                Ok(session)
+            })
+        })))
+    }
+}
+
+fn some(bytes: &[u8]) -> Option<&[u8]> {
+    (!bytes.is_empty()).then_some(bytes)
+}
+
+fn at(path: &Path, error: &dyn fmt::Display) -> io::Error {
+    io::Error::other(format!("{}: {error}", path.display()))
+}
+
+fn sha256(bytes: &[u8]) -> [u8; 32] {
+    Sha256::digest(bytes).into()
+}
+
+/// The last bytes of a file, as many as the medium has. The headers of
+/// cartridge files and of copiers stand before the image, and a manifest
+/// leaves them out.
+fn tail<'b>(bytes: &'b [u8], medium: &Medium) -> &'b [u8] {
+    let size = usize::try_from(medium.size).unwrap_or(usize::MAX);
+    &bytes[bytes.len().saturating_sub(size)..]
+}
+
+/// Whether a file is this medium, with a header or without.
+fn holds(bytes: &[u8], medium: &Medium) -> bool {
+    [bytes, tail(bytes, medium)]
+        .into_iter()
+        .any(|bytes| sha256(bytes) == medium.digest)
+}
+
+fn expected(medium: &Medium) -> String {
+    format!(
+        "{}, {} {} ({} bytes)",
+        medium.role,
+        scheme(medium),
+        hex(&medium.digest),
+        medium.size
+    )
+}
+
+const fn scheme(medium: &Medium) -> &'static str {
+    match medium.scheme {
+        DigestScheme::Sha256 => "SHA-256",
+        DigestScheme::Fingerprint => "fingerprint",
+    }
+}
+
+pub(crate) fn hex(bytes: &[u8]) -> String {
+    bytes.iter().fold(String::new(), |mut out, byte| {
+        let _ = write!(out, "{byte:02x}");
+        out
+    })
+}

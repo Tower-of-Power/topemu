@@ -41,7 +41,7 @@ impl Asm {
 
 /// Synthetic 262-line frame (with +100 overscan lines on odd frames when
 /// `alternate` is set) that reads `SWCHA` into `COLUPF`.
-fn kernel(alternate: bool) -> Vec<u8> {
+pub(super) fn kernel(alternate: bool) -> Vec<u8> {
     let mut a = Asm(Vec::new());
     a.raw(&[0x78, 0xd8, 0xa2, 0xff, 0x9a]); // SEI CLD LDX #$FF TXS
     a.raw(&[0xa9, 0x00, 0x85, 0x80]); // frame counter

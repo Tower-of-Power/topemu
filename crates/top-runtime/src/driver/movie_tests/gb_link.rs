@@ -80,11 +80,11 @@ fn power_on(rom: &[u8], boot: BootSource) -> System<Gb> {
     System::gb_power_on(config, rom.into(), None, NonZeroU64::MIN).unwrap()
 }
 
-fn handover(rom: &[u8]) -> System<Gb> {
+pub(super) fn handover(rom: &[u8]) -> System<Gb> {
     power_on(rom, BootSource::DeterministicHandover)
 }
 
-fn couple(seats: [System<Gb>; 2], options: GbPairOptions) -> GbPairSession {
+pub(super) fn couple(seats: [System<Gb>; 2], options: GbPairOptions) -> GbPairSession {
     let system = System::<GbPair>::gb_pair_from_seats(seats, options, NonZeroU64::MIN).unwrap();
     GbPairSession::from_gb_pair_system(system)
 }
@@ -463,15 +463,20 @@ fn gb_pair_movie_replays_the_answers_of_a_phone_service() {
     );
 }
 
-/// Consoles in the first and third place, the third with a battery save.
-fn open_quad(roms: [&[u8]; 2], save: &[u8], options: Dmg07Options) -> LinkedGbQuad {
-    let [first, mut third] = roms.map(handover);
-    let (_, clock) = CartClock::open(&mut third, Some(save), HOST).unwrap();
+/// Consoles in the first and third place.
+pub(super) fn couple_quad([first, third]: [System<Gb>; 2], options: Dmg07Options) -> GbQuadSession {
     let mut seats: [Option<System<Gb>>; 4] = std::array::from_fn(|_| None);
     seats[0] = Some(first);
     seats[2] = Some(third);
     let system = System::<GbQuad>::gb_quad_from_seats(seats, options, NonZeroU64::MIN).unwrap();
-    let mut quad = GbQuadSession::from_gb_quad_system(system);
+    GbQuadSession::from_gb_quad_system(system)
+}
+
+/// The same with a battery save in the third place.
+fn open_quad(roms: [&[u8]; 2], save: &[u8], options: Dmg07Options) -> LinkedGbQuad {
+    let mut consoles = roms.map(handover);
+    let (_, clock) = CartClock::open(&mut consoles[1], Some(save), HOST).unwrap();
+    let mut quad = couple_quad(consoles, options);
     quad.set_clock(GbQuadSeat::C, clock);
     LinkedGbQuad::without_saves(quad)
 }

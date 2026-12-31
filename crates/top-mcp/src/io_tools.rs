@@ -163,6 +163,20 @@ fn open_machine(
 
 fn open(server: &mut Server, args: &Args, keep_default: bool) -> Result<Output> {
     let path = PathBuf::from(args.text("path").unwrap_or_default());
+    open_with(server, args, keep_default, path.clone(), |server| {
+        open_machine(server, args, &path, keep_default)
+    })
+}
+
+/// Open a session on the machine that `start` gives. `name` and `keep_open`
+/// are checked first.
+pub(crate) fn open_with(
+    server: &mut Server,
+    args: &Args,
+    keep_default: bool,
+    path: PathBuf,
+    start: impl FnOnce(&mut Server) -> Result<Backend>,
+) -> Result<Output> {
     let raw_name = args.text("name");
     let name = match raw_name {
         Some(text) => {
@@ -193,7 +207,7 @@ fn open(server: &mut Server, args: &Args, keep_default: bool) -> Result<Output> 
         }
     }
     // The open games stay when the new one does not start.
-    let machine = open_machine(server, args, &path, keep_default)?;
+    let machine = start(server)?;
     let info = machine.info();
     let frame = machine.initial_fields();
     let handle = server.next_session();
@@ -247,6 +261,9 @@ fn open(server: &mut Server, args: &Args, keep_default: bool) -> Result<Output> 
         Backend::Native(port) => port.describe(&mut value),
         Backend::Mame(reference) => reference.describe(&mut value),
         Backend::Host(_) => {}
+    }
+    if let Some(movie) = session.machine.movie() {
+        value["movie"] = crate::movie::playback_json(&movie);
     }
     if !keep_open && let Some(prev) = server.active.take() {
         server.sessions.remove(&prev);

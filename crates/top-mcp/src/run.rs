@@ -25,8 +25,8 @@ const MAX_FRAMES: u64 = 1_000_000;
 #[derive(Default)]
 pub(crate) struct Outcome {
     pub frames: u64,
-    /// The breakpoint, watchpoint, machine event or failed condition that ended
-    /// the run.
+    /// The breakpoint, watchpoint, machine event, failed condition or movie
+    /// that ended the run.
     pub halt: Option<Value>,
     step: StepEnd,
     pub log_limit: bool,
@@ -91,6 +91,10 @@ impl Session {
                 continue;
             }
             let reason = self.machine.run_field()?;
+            if self.machine.take_movie_pause() {
+                outcome.halt = self.movie_halt();
+                break;
+            }
             self.restored_picture = None;
             self.drain_audio();
             let Some(reason) = reason else {

@@ -15,7 +15,7 @@ const FORCING: &str = "HACK-0009";
 
 /// Turns the adapter on, then folds pad 1 into work RAM and into a word that
 /// the 68000 shares with the SH-2s.
-fn cartridge() -> Vec<u8> {
+pub(super) fn cartridge() -> Vec<u8> {
     mars::cartridge_with_writer(&[
         0x33fc, 0x0003, 0x00a1, 0x5100, // move.w #3,$a15100
         0x13fc, 0x0040, 0x00a1, 0x0009, // move.b #$40,$a10009
@@ -38,7 +38,7 @@ fn settings(options: &[(&str, &str)]) -> MdSettings {
     settings
 }
 
-fn console<const PEER: bool>(options: &[(&str, &str)]) -> X32Session<PEER> {
+pub(super) fn console<const PEER: bool>(options: &[(&str, &str)]) -> X32Session<PEER> {
     settings(options)
         .load_s32x_profile::<PEER>(
             &cartridge(),

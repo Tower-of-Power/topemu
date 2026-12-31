@@ -139,6 +139,12 @@ impl Player {
         self.at
     }
 
+    /// The last anchor that matched.
+    #[must_use]
+    pub const fn last_match(&self) -> Option<Position> {
+        self.last_match
+    }
+
     /// Play on without comparing, as on another execution profile. The outcome
     /// can no longer be [`Outcome::Reproduced`].
     pub const fn stop_comparing(&mut self) {

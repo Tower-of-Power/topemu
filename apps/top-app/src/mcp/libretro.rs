@@ -57,7 +57,7 @@ impl Host {
         crate::bios::set_path(
             &mut config,
             crate::bios::FOLDER,
-            Some(&self.bios_folder(request)?.to_string_lossy()),
+            Some(&self.bios_folder(request.bios.as_deref())?.to_string_lossy()),
         );
         let (folders, scratch) = session_folders(request)?;
         let staged = stage_with_catalog(

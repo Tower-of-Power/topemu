@@ -21,7 +21,7 @@ use crate::{
     input::Layout,
     mame::Mame,
     native::NativeBridge,
-    tools::{self, Tool},
+    tools::{self, Changes, Tool},
 };
 
 /// Preserve unused duration across saves and best-frame searches. A MAME
@@ -230,6 +230,9 @@ impl Session {
         if let Some(tape) = self.machine.tape() {
             value["tape"] = crate::io_tools::deck_json(&tape);
         }
+        if let Some(movie) = self.machine.movie() {
+            value["movie"] = crate::movie::playback_json(&movie);
+        }
         if let Some(ms) = self.virtual_time_ms() {
             value["virtual_time_ms"] = ms.into();
         }
@@ -369,6 +372,44 @@ impl Server {
             .is_some_and(reference)
     }
 
+    /// The session takes its input from a movie, so its machine must not be
+    /// changed (ADR-0042 §2.12).
+    fn plays_movie(&self, handle: Result<String>) -> bool {
+        handle
+            .ok()
+            .and_then(|handle| self.sessions.get(&handle))
+            .and_then(|session| session.machine.movie())
+            .is_some_and(|movie| movie.mode == crate::MovieMode::Playing)
+    }
+
+    /// Refuse a call that would change the machine of a playing movie. This is
+    /// before the tool runs, so a refused call has run no field.
+    fn guard_movie(&self, tool: &Tool, args: &Args) -> Result<()> {
+        let blamed = match tool.changes {
+            Changes::Nothing => None,
+            Changes::Session => self
+                .plays_movie(self.target_handle())
+                .then(|| tool.name.to_owned()),
+            Changes::With(flag) => (args.flag(flag, false)
+                && self.plays_movie(self.target_handle()))
+            .then(|| format!("{} with `{flag}`", tool.name)),
+            Changes::Named(pairs) => pairs
+                .iter()
+                .find(|(change, session)| {
+                    args.has(change)
+                        && args
+                            .text(session)
+                            .is_some_and(|spec| self.plays_movie(self.resolve_session(spec)))
+                })
+                .map(|(change, _)| format!("{} with `{change}`", tool.name)),
+        };
+        blamed.map_or(Ok(()), |call| {
+            Err(ToolError(format!(
+                "{call} would change the machine while the movie plays. Call movie.stop first to go on live from here."
+            )))
+        })
+    }
+
     /// Check the arguments, run the tool and record a call that worked.
     pub(crate) fn call(&mut self, tool: &Tool, given: &Map<String, Value>) -> Result<Output> {
         let args = Args::check(tool.name, tool.params, given)?;
@@ -383,7 +424,9 @@ impl Server {
             }
         }
         let reference = self.references_mame(tool.name, &args);
-        let result = (tool.run)(self, &args);
+        let result = self
+            .guard_movie(tool, &args)
+            .and_then(|()| (tool.run)(self, &args));
         self.target = previous_target;
         let mut output = result?;
         if reference && let Some(object) = output.value.as_object_mut() {
