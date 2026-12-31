@@ -39,7 +39,7 @@
 //! also carry two things no region represents. Thirty-two catalogue entries
 //! have an encrypted Z80 member (`audiocrypt`, 512 KiB) that the protection
 //! step turns into M1 (S-NG-PROT). Four entries have a microcontroller member
-//! for the multi-play board (`mcu`, 4 or 8 KiB). The core does not model that
+//! for the multi-play board (`mcu`, 4 or 8 KiB). The core runs no image of that
 //! controller, so those four entries are unsupported until a recipe says
 //! otherwise \[2].
 //!

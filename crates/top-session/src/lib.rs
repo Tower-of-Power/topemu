@@ -259,7 +259,7 @@ pub use neogeo::{
     NEOGEO_POPBOUNCE_DIAL, NEOGEO_REGION_KEY, NEOGEO_RTC_KEY, NEOGEO_RUN_AHEAD_KEY,
     NeoGeoFirmwareClass, NeoGeoMovie, NeoGeoMovieEntry, NeoGeoReplayIdentity, NeoGeoSession,
     ResolvedNeoGeoSettings, neogeo_achievement_guest, neogeo_achievement_offset,
-    neogeo_option_schema,
+    neogeo_option_schema, pad_bits as neogeo_pad_bits,
 };
 pub use neogeo_saves::{
     FIXED_CLOCK as NEOGEO_FIXED_CLOCK, NeoGeoSaves, NeoGeoStart, OpenError as NeoGeoOpenError,

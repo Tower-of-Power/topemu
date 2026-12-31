@@ -2284,7 +2284,10 @@ const fn wrap_delta_i8(delta: i32) -> i8 {
     i8::from_le_bytes([delta.to_le_bytes()[0]])
 }
 
-fn pad_bits(buttons: u16) -> (u8, u8) {
+/// The Neo Geo levels of a host pad: Up, Down, Left, Right, A, B, C and D from
+/// bit 0, then Start and Select from bit 0.
+#[must_use]
+pub fn pad_bits(buttons: u16) -> (u8, u8) {
     // RETRO_DEVICE_ID_JOYPAD order, mapped by button label (matches NGCD).
     let mut pressed = 0;
     for (wire, id) in [4, 5, 6, 7, 8, 0, 1, 9].into_iter().enumerate() {
