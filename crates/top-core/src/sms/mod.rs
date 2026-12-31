@@ -78,6 +78,9 @@
 //!
 //! **Reset.** The export SMS1 Reset button is a polled active-low $DD bit 4. SMS2, Mark III, Japanese SMS, GG and PBC lack that SMS button. GG $DD bit 4 is a fixed high read bit. For MD host Reset after cartridge entry, see the `PBC warm-reset policy` (`crates/top-md/src/pbc.rs`). The physical reset domains remain unresolved. \[13], `ref: mame@14a711c:src/mame/sega/sms_m.cpp:458-495`, [U-0448] (single-source for button wiring).
 //! **Reset.** The export SMS1 Reset button is a polled active-low $DD bit 4. SMS2, Mark III, Japanese SMS, GG and PBC lack that SMS button. GG $DD bit 4 is a fixed high read bit. For MD host Reset after cartridge entry, see the `PBC warm-reset policy` (`crates/top-md/src/pbc.rs`). The physical reset domains remain unresolved. \[13], `ref: mame@14a711c:src/mame/sega/sms_m.cpp:458-495`, [U-0448] (single-source for button wiring).
+//!
+//! **Warm reset of the machine.** The host's warm reset applies the boot preset to the console again. It does not reach what is outside the console: the device in each port keeps its own state, and pad buttons stay held. The connector carries supply and signals but no reset line (`Peripheral interface`, `crates/top-sms/src/io.rs` §7). $3F returns to $FF, so a Sports Pad sees TH rise if the console was driving it low. The levels of Pause, Start and the SMS1 Reset button restart released and come back with their next sample. This is a project convention, [U-0448].
+//!
 //! #### 3.2 Direct boot through the first fetch
 //!
 //! **Demo policy for both NTSC profiles.** With no supplied BIOS, perform the following once at cold start, before any emulated instruction, I/O strobe, input sampling or raster advance. Cartridge selection and any supplied battery save are inputs to this preset.
@@ -1164,7 +1167,11 @@ impl SmsMachine {
             self.bus.host.rotate_left(1);
             self.bus.host[HOST_SLOTS - 1] = None;
             match change.kind {
-                InputKind::WarmReset => self.apply_boot_preset(at),
+                InputKind::WarmReset => {
+                    let before = self.bus.io;
+                    self.apply_boot_preset(at);
+                    self.bus.io.keep_controllers(before, at);
+                }
                 InputKind::DebugColourSms
                 | InputKind::DebugColourGg
                 | InputKind::DebugColourGgUpper => {

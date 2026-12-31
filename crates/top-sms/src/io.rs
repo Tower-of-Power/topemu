@@ -564,6 +564,18 @@ impl Io {
         }
     }
 
+    /// Carry what is outside the console from `before` into a restarted
+    /// console: the device in each port, its own state and the held pads.
+    ///
+    /// The connector carries supply and signals but no reset line (§7), so a
+    /// device sees the restart only through its signals. A TH line that the
+    /// console was driving low rises when $3F goes back to inputs.
+    pub fn keep_controllers(&mut self, mut before: Self, at: u64) {
+        before.write_control(self.control, at);
+        self.peripherals = before.peripherals;
+        self.pads = before.pads;
+    }
+
     #[must_use]
     pub fn port_device(&self, port: SmsPort) -> Device {
         self.peripherals[port as usize].device
