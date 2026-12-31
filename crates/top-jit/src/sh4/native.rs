@@ -257,6 +257,12 @@ impl Sh4NativeBlocks {
         usize::try_from(handle.0.checked_sub(self.first_handle)?).ok()
     }
 
+    /// Copies the code of all segments of one block into the arena.
+    ///
+    /// The arena can fill up between two segments. The segments written before
+    /// that stay in it without a handle, and only [`NativeBlocks::clear`] gives
+    /// their room back. The caller therefore has to report
+    /// [`NativeCompile::Full`], after which the engine always calls `clear`.
     fn write(
         &mut self,
         plans: &[Plan],
@@ -325,15 +331,16 @@ impl NativeBlocks for Sh4NativeBlocks {
                 return Ok(());
             }
 
+            let before = context.remaining_instructions();
             let branch = execute(&self.arena, *code, context.registers_mut())?;
             context.retire(plan.straight);
             if plan.end != SegmentEnd::Straight {
                 context.retire_branch(branch.taken, branch.target);
             }
-            // The slot of a branch that is not taken has not run.
-            let skipped = !branch.taken && matches!(plan.end, SegmentEnd::Delayed(_));
-            let done = u64::from(plan.instructions) - u64::from(skipped);
-            self.host_instructions = self.host_instructions.wrapping_add(done);
+            // What the context booked. The slot of a branch that is not taken
+            // has not run and is not in it.
+            let booked = before - context.remaining_instructions();
+            self.host_instructions = self.host_instructions.wrapping_add(u64::from(booked));
         }
         Ok(())
     }

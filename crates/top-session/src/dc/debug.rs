@@ -61,11 +61,11 @@ use top_core::dc::{AICA_SLOTS, Arm60Mode, ArmInstruction, SampleFormat, filter_b
 use top_host_api::{
     AddressSpace, DC_AICA_SLOTS, DC_ARM, DC_ARM_BUS, DC_MAIN_RAM, DC_SH4, DC_SH4_BUS,
     DC_TEXTURE_RAM, DC_WAVE_RAM, DcAicaSlotView, DcArmView, DcEnvelope, DcGdEvent, DcList,
-    DcListWord, DcLog, DcMapleEvent, DcMmuView, DcPaletteView, DcPolygonId, DcPolygonView,
-    DcProbeExt, DcRegionView, DcSampleFormat, DcSampleSource, DcSh4View, DcTaView, DcTextureSource,
-    DcTextureView, DcTileMask, DebugCpu, DebugError, LastWriter, ListingLine, Location, Probe,
-    Register, RegisterFlag, Rule, RuleHit, RuleId, RuleStatus, SourceId, StepUnit, Time,
-    TraceEntry,
+    DcListWord, DcLog, DcMapleEvent, DcMmuView, DcNativeView, DcPaletteView, DcPolygonId,
+    DcPolygonView, DcProbeExt, DcRegionView, DcSampleFormat, DcSampleSource, DcSh4View, DcTaView,
+    DcTextureSource, DcTextureView, DcTileMask, DebugCpu, DebugError, LastWriter, ListingLine,
+    Location, Probe, Register, RegisterFlag, Rule, RuleHit, RuleId, RuleStatus, SourceId, StepUnit,
+    Time, TraceEntry,
 };
 
 use super::DcSession;
@@ -91,6 +91,10 @@ impl DcProbeExt for DcSession {
 
     fn dc_mmu(&self) -> DcMmuView {
         sh4::mmu(self.system.machine())
+    }
+
+    fn dc_native(&self) -> Option<DcNativeView> {
+        self.native_blocks()
     }
 
     fn dc_trace_log(&self, source: SourceId) -> Result<Option<DcLog<TraceEntry>>, DebugError> {

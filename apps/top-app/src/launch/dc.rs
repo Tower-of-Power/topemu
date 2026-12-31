@@ -442,6 +442,7 @@ impl Media {
             render: self.render,
             execution: self.execution,
             renderer: host::RENDERER,
+            native: false,
         }
         .spawn_saved(clock, options, folder.to_owned().into(), choice, self.ports)
         .map(GameRuntime::new)
@@ -702,6 +703,7 @@ pub(crate) mod tests {
             render: media.render,
             execution: ExecutionProfile::Exact,
             renderer: None,
+            native: false,
         };
         let mut old = GameRuntime::new(
             original

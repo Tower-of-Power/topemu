@@ -5458,6 +5458,7 @@ dependencies = [
  "top-gfx",
  "top-host-api",
  "top-io",
+ "top-jit",
  "top-libretro-host",
  "top-mame-seat",
  "top-mmi-synth",

@@ -22,7 +22,7 @@ const FIVE: u16 = 0xE205; // mov #5, r2
 /// A loop in main memory that adds a constant to r3 and stores it in texture
 /// memory. After [`TURNS`] turns it rewrites the instruction with the constant.
 /// A stale block adds the wrong constant, which every later state shows.
-fn counting() -> Box<[u8]> {
+pub(super) fn counting() -> Box<[u8]> {
     let words = [
         ONE, 0x332C, // loop: mov #1, r2; add r2, r3
         0x2432, 0x4610, // mov.l r3, @r4; dt r6
