@@ -149,8 +149,12 @@ fn recordings_from_power_on_and_from_a_state_replay_on_the_console_of_the_manife
             assert_eq!(matches!(movie.start, MovieStart::Cut(_)), here);
             assert_ne!(play(&mut start(), false), end, "the pad reaches the state");
 
+            // The game counts its fields in the first byte, so a movie from
+            // here has the save as the game left it, not as it was loaded.
             let session = replayer(&reader_rom(), &movie);
-            assert_eq!(session.battery_ram(), Some(&SAVE[..]));
+            let save = session.battery_ram().unwrap();
+            assert_eq!(save[0] != SAVE[0], here);
+            assert_eq!(save[1..], SAVE[1..]);
             assert_eq!(replay_on(session, &movie), (REPRODUCED, end));
         }
     }
