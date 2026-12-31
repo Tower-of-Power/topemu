@@ -1006,16 +1006,14 @@ fn naomi_refuses_a_set_without_its_mie_program() {
         Arcade::power_on(BoardId::Naomi, &regions, 1, None, NonZeroU64::MIN).err()
     };
     assert_eq!(boot(Some(sets::MIE_PROGRAM_BYTES)), None);
-    assert_eq!(
-        boot(None),
-        Some(StateError::IncompatibleOption(MIE_PROGRAM_OPTION))
-    );
+    // No program, and a socket that is not the 2 KiB of the part.
+    for mie_len in [None, Some(sets::MIE_PROGRAM_BYTES / 2)] {
+        assert_eq!(
+            boot(mie_len),
+            Some(StateError::IncompatibleOption(MIE_PROGRAM_OPTION))
+        );
+    }
     assert!(MIE_PROGRAM_OPTION.contains("315-6146.bin"));
-    // The program is in the socket, but the socket is not the 2 KiB of the part.
-    assert_eq!(
-        boot(Some(sets::MIE_PROGRAM_BYTES / 2)),
-        Some(StateError::Identity)
-    );
 }
 
 /// Commands of `firmware/naomi-mie-diag`.

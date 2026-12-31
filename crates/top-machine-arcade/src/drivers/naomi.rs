@@ -197,7 +197,8 @@ const CONNECTED: [RegionId; 4] = [
 /// Refusal label for a set with a cartridge or media device that is not
 /// connected (M3/M4 boundary).
 pub const PROTECTED_CART_OPTION: &str = "NAOMI cartridge protection";
-/// Refusal label for a set that does not supply the program of the MIE.
+/// Refusal label for a set without the program of the MIE, or with one that
+/// does not have the size of its ROM.
 pub const MIE_PROGRAM_OPTION: &str = "NAOMI MIE program (315-6146.bin)";
 
 /// Chunk tags locked in `schemas/arcade.lock` (plus shared `AR60` in `schemas/shared.lock`).
@@ -897,10 +898,8 @@ fn build_mie(
 ) -> Result<NaomiMie, StateError> {
     let program = regions
         .get(sets::MIE_PROGRAM)
+        .filter(|program| program.len() == sets::MIE_PROGRAM_BYTES)
         .ok_or(StateError::IncompatibleOption(MIE_PROGRAM_OPTION))?;
-    if program.len() != sets::MIE_PROGRAM_BYTES {
-        return Err(StateError::Identity);
-    }
     let eeprom = BoardEeprom::mie(kept_eeprom, DEFAULT_EEPROM_TIMING);
     NaomiMie::new(sw1_bits, program, eeprom)
 }
@@ -912,7 +911,7 @@ impl Cabinet {
     /// # Errors
     /// Refuses a set that declares a device without a model here, such as a
     /// protection device or a DIMM (`StateError::IncompatibleOption`), a set
-    /// without the `315-6146` MIE program (the same error, naming the file),
+    /// without the 2 KiB `315-6146` MIE program (the same error, naming the file),
     /// invalid SW1 bits, missing 2 MiB `IC27` boot EPROM, oversized cartridge
     /// regions or wrong-length saves.
     pub(crate) fn new(

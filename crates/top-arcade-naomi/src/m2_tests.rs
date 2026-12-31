@@ -922,6 +922,44 @@ fn mie_maple_request_beyond_the_buffer_sets_overflow() {
 }
 
 #[test]
+fn mie_abandoned_reply_part_leaves_no_start_bit() {
+    let cfg = MieConfig::standard(0x01);
+    for reset in [false, true] {
+        let mut hw = MieHardware::new(cfg, &[], erased_mie_eeprom(), JvsBus::empty()).unwrap();
+        hw.host_submit_maple(0, &[0x0100_0001]).unwrap();
+        hw.advance(MIE_MAPLE_XFER_TICKS);
+
+        // The second part of a reply is on the wire.
+        hw.write_mem(MIE_MAPLE_LENGTH_ADDR, 23);
+        write_maple_control(&mut hw, MAPLE_CTRL_TXB);
+        hw.advance(2 * MIE_MAPLE_XFER_TICKS);
+        write_maple_control(&mut hw, MAPLE_CTRL_TXB | MAPLE_CTRL_CTXB);
+        let cut = hw.now() + 1_000;
+        let flag = if reset {
+            hw.host_maple_reset(cut);
+            MAPLE_CTRL_HRES
+        } else {
+            hw.host_submit_maple(cut, &[0x0100_0001]).unwrap();
+            MAPLE_CTRL_RXB
+        };
+        assert_eq!(read_maple_control(&hw), flag, "reset {reset}");
+        let idle = cut + MIE_MAPLE_XFER_TICKS;
+        hw.advance(idle);
+        assert_eq!(
+            read_maple_control(&hw) & (MAPLE_CTRL_TXB | MAPLE_CTRL_CTXB),
+            0
+        );
+
+        // So the next CTXB is a rising edge, and its part goes out.
+        fill_maple_buffer(&mut hw, &[0x0700_0000]);
+        hw.write_mem(MIE_MAPLE_LENGTH_ADDR, 0);
+        write_maple_control(&mut hw, MAPLE_CTRL_CTXB | MAPLE_CTRL_ENDP);
+        hw.advance(idle + MIE_MAPLE_XFER_TICKS);
+        assert_eq!(hw.take_host_maple_reply(), Some(vec![0x0700_0000]));
+    }
+}
+
+#[test]
 fn mie_maple_reset_abandons_the_transfer_and_roundtrips() {
     let cfg = MieConfig::standard(0x01);
     let mut hw = MieHardware::new(cfg, &[], erased_mie_eeprom(), JvsBus::empty()).unwrap();
