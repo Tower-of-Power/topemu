@@ -3034,9 +3034,12 @@ The first difference, a refused input and the end stop the run. They come as a
 `breakpoint_hit` without a `handle`, with a `reason`. After a difference
 `movie.play` goes on, but compares nothing more.
 
-While a movie plays, everything that reads the machine works. Input and
-writes are refused, because they would change what the recording shows. Leave
-the movie first.
+While a movie plays, everything that reads the machine works. Input, resets,
+core options, disc and tape changes, and writes are refused, because they would
+change what the recording shows. So are `run.step_frames` with `reset`, and
+`compare.step` with an input for the session that plays. The refusal comes
+before the tool runs any field, and it names `movie.stop`, which leaves the
+movie. A script stops at the refused step. The steps before it have run.
 
 A state keeps its place in the movie, so one saved before the bug saves playing
 up to it again. Save and load between fields: after a breakpoint, `movie.play`

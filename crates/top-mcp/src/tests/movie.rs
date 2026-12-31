@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: MPL-2.0
 //! The movie tools against a made-up playback of six fields on the small
 //! machine, with anchors at the fields 0, 4 and 6.
+use std::collections::BTreeSet;
+
 use super::*;
 use crate::{
     MovieDivergence, MovieMark, MovieMode, MovieOutcome, MoviePlayback, MovieRequest, Picture,
@@ -80,6 +82,11 @@ impl Machine for Film {
         self.fake.run_field()
     }
     fn input(&mut self, event: HostEvent) -> Result<()> {
+        assert_ne!(
+            self.playback.mode,
+            MovieMode::Playing,
+            "input reached the machine of a playing movie: {event:?}"
+        );
         self.fake.input(event)
     }
     fn probe(&mut self, operation: ProbeOperation) -> Result<()> {
@@ -274,15 +281,129 @@ fn writes_wait_until_the_session_is_live() {
     call(&mut server, "movie.stop", json!({})).unwrap();
 }
 
+/// Every call that changes a machine from outside. `session-1` plays the movie
+/// and `live` is another game. A new tool of this kind is marked with
+/// `changes` in the table of tools and joins this list.
+fn changing_calls() -> Vec<(&'static str, Value)> {
+    let write = json!({"address": 0x20, "bytes": [1]});
+    let start = json!({"buttons": ["start"]});
+    vec![
+        ("session.reset", json!({})),
+        ("session.set_option", json!({"key": "a", "value": "b"})),
+        ("run.step_frames", json!({"frames": 2, "reset": true})),
+        ("cpu.write_registers", json!({"values": {"pc": 0}})),
+        ("cpu.write_memory", write.clone()),
+        ("mem.write", write.clone()),
+        ("memory.write", write),
+        ("input.set", start.clone()),
+        ("input.tap", start.clone()),
+        ("input.key", json!({"key": "1"})),
+        ("input.console", json!({"action": "reset"})),
+        ("media.tray", json!({})),
+        ("media.insert", json!({"index": 0})),
+        ("media.tape", json!({"action": "play"})),
+        ("ym2610.send_command", json!({"command": 1})),
+        ("ym2610.hold_68000", json!({"held": true})),
+        ("ym2610.reset_sound", json!({})),
+        (
+            "compare.step",
+            json!({"a": "session-1", "b": "live", "input_a": start}),
+        ),
+        (
+            "compare.step",
+            json!({"a": "live", "b": "session-1", "input_b": start}),
+        ),
+    ]
+}
+
+/// A playing movie with another game open next to it.
+fn film_and_live() -> Server {
+    let mut server = film(None);
+    let other = json!({"path": "fake", "name": "live"});
+    call(&mut server, "session.load_rom", other).unwrap();
+    server
+}
+
+fn on_film(mut arguments: Value) -> Value {
+    arguments["session"] = "session-1".into();
+    arguments
+}
+
 #[test]
-fn every_tool_that_writes_is_guarded() {
-    for tool in crate::tools::TOOLS {
-        let writes = tool.name.contains("write_") && !tool.name.contains("writers")
-            || tool.name.rsplit('.').next() == Some("write")
-            || matches!(
-                tool.name,
-                "ym2610.send_command" | "ym2610.hold_68000" | "ym2610.reset_sound"
-            );
-        assert_eq!(tool.writes, writes, "{}", tool.name);
+fn a_call_that_would_change_a_playing_movie_runs_nothing() {
+    let mut server = film_and_live();
+    call(&mut server, "movie.play", on_film(json!({"to": 2}))).unwrap();
+    let seen = |server: &mut Server| {
+        ["session-1", "live"].map(|session| {
+            let at = json!({"session": session});
+            let bytes = json!({"session": session, "address": 0, "length": 0x40});
+            (
+                call(server, "run.status", at).unwrap(),
+                call(server, "memory.read", bytes).unwrap()["bytes"].clone(),
+            )
+        })
+    };
+    let before = seen(&mut server);
+    for (tool, arguments) in changing_calls() {
+        let error = call(&mut server, tool, on_film(arguments)).unwrap_err();
+        assert!(error.starts_with(tool), "{tool}: {error}");
+        assert!(error.contains("movie.stop"), "{tool}: {error}");
+        assert_eq!(seen(&mut server), before, "{tool}");
     }
+
+    // The same tools without the part that changes the movie.
+    let run = on_film(json!({"reset": false}));
+    call(&mut server, "run.step_frames", run).unwrap();
+    let step = json!({"a": "session-1", "b": "live", "input_b": {"buttons": ["start"]}});
+    call(&mut server, "compare.step", step).unwrap();
+    call(&mut server, "input.set", json!({"buttons": ["start"]})).unwrap();
+
+    let run = call(&mut server, "movie.play", on_film(json!({}))).unwrap();
+    assert_eq!(run["frames"], 2);
+    assert_eq!(run["breakpoint_hit"]["movie"]["outcome"], "reproduced");
+}
+
+#[test]
+fn a_script_stops_at_the_call_that_would_change_the_movie() {
+    let mut server = film(None);
+    let steps = json!([
+        {"tool": "movie.play", "arguments": {"to": 2}},
+        {"tool": "input.tap", "arguments": {"buttons": ["start"]}},
+        {"tool": "movie.play", "arguments": {}},
+    ]);
+    let ran = call(&mut server, "script.run", json!({"steps": steps}));
+    assert!(format!("{ran:?}").contains("movie.stop"), "{ran:?}");
+    let status = call(&mut server, "movie.status", json!({})).unwrap();
+    assert_eq!(status["field"], 2);
+}
+
+#[test]
+fn input_and_resets_work_after_the_movie_is_left() {
+    let mut server = film(None);
+    call(&mut server, "movie.play", json!({"to": 2})).unwrap();
+    call(&mut server, "movie.stop", json!({})).unwrap();
+    for (tool, arguments) in changing_calls() {
+        if matches!(
+            tool,
+            "input.set" | "input.tap" | "session.reset" | "run.step_frames"
+        ) {
+            call(&mut server, tool, arguments).unwrap();
+        } else if !tool.starts_with("compare.")
+            && let Err(error) = call(&mut server, tool, arguments)
+        {
+            // This machine has no such part, which is another refusal.
+            assert!(!error.contains("movie.stop"), "{tool}: {error}");
+        }
+    }
+}
+
+#[test]
+fn every_tool_that_changes_a_machine_is_in_the_list_and_guarded() {
+    let listed: BTreeSet<&str> = changing_calls().into_iter().map(|(tool, _)| tool).collect();
+    let guarded: BTreeSet<&str> = crate::tools::TOOLS
+        .iter()
+        .filter(|tool| tool.changes != crate::tools::Changes::Nothing)
+        .map(|tool| tool.name)
+        .collect();
+    assert_eq!(listed, guarded);
 }

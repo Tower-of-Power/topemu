@@ -7,12 +7,15 @@ use std::{
 };
 
 use sha2::{Digest as _, Sha256};
-use top_core::gb::{BootSource, GbConfig, GbProfile, MONO_BOOT_LEN, pair::GbPairOptions};
+use top_core::gb::{
+    BootSource, GbConfig, GbProfile, MONO_BOOT_LEN, dmg07::Dmg07Options, pair::GbPairOptions,
+};
 use top_session::{Format, GbSession, MdSettings, SmsBios, SmsBoard, SmsSettings};
 
 use super::*;
 use crate::{
     Runtime, RuntimeOptions,
+    gb_quad::LinkedGbQuad,
     launch::replay::{ReplayError, ReplayFiles, ReplayMachine, cores, hex, inspect, open},
 };
 
@@ -106,6 +109,39 @@ fn sha256(bytes: &[u8]) -> String {
     hex(&Sha256::digest(bytes))
 }
 
+/// These need a retail image that no test may hold: the BIOS of a 7800, and the
+/// ROMs of a Channel F and of a Pippin. Their files have no test here.
+const RETAIL_FIRMWARE: [&str; 3] = ["a7800", "channelf", "pippin"];
+
+/// The core of a machine, its movie and the files of its media.
+type Case<'a> = (&'static str, BenchMovie, Vec<&'a [u8]>);
+
+/// Consoles on a cable or an adapter.
+fn linked_cases<'a>([first, second]: [&'a [u8]; 2], lynx: &'a [u8]) -> [Case<'a>; 4] {
+    let pair = |roms: [&[u8]; 2]| {
+        let pair = gb_link::couple(roms.map(gb_link::handover), GbPairOptions::default());
+        record(crate::session::linked_gb(pair))
+    };
+    let [one, three] = [first, second].map(|rom| Some(gb_link::handover(rom)));
+    let quad = gb_link::couple_quad([one, None, three, None], Dmg07Options::default());
+    let comlynx = lynx::launch_link(lynx, 2, top_session::LynxSeat::A);
+    [
+        ("gb-link", pair([first, second]), vec![first, second]),
+        // Two consoles with the same cartridge need its file once.
+        ("gb-link", pair([first, first]), vec![first]),
+        (
+            "gb-dmg07",
+            record(LinkedGbQuad::without_saves(quad)),
+            vec![first, second],
+        ),
+        (
+            "lynx-link",
+            record(crate::session::linked_lynx(comlynx)),
+            vec![lynx],
+        ),
+    ]
+}
+
 #[test]
 fn each_family_opens_its_movie_from_files() {
     let shelf = Shelf::new();
@@ -124,12 +160,8 @@ fn each_family_opens_its_movie_from_files() {
     let pal = SmsBoard::Sms1ExportPal;
     let boot = SmsBios::new(pal, boot.into()).unwrap();
     let console = |board, bios| record(sms::console(SmsSettings::new(board), bios));
-    let pair = |roms: [&[u8]; 2]| {
-        let pair = gb_link::couple(roms.map(gb_link::handover), GbPairOptions::default());
-        record(crate::session::linked_gb(pair))
-    };
 
-    let cases: Vec<(&str, BenchMovie, Vec<&[u8]>)> = vec![
+    let mut cases: Vec<Case<'_>> = vec![
         ("md", record(mega_drive(&md)), vec![&md]),
         ("a2600", record(a2600::reader()), vec![&vcs]),
         (
@@ -144,13 +176,6 @@ fn each_family_opens_its_movie_from_files() {
             vec![&a5200],
         ),
         ("gb", record(gb::boot_dmg(&game_boy)), vec![&game_boy]),
-        (
-            "gb-link",
-            pair([&game_boy, &other_boy]),
-            vec![&game_boy, &other_boy],
-        ),
-        // Two consoles with the same cartridge need its file once.
-        ("gb-link", pair([&game_boy, &game_boy]), vec![&game_boy]),
         (
             "lynx",
             record(lynx::standalone(
@@ -183,6 +208,16 @@ fn each_family_opens_its_movie_from_files() {
             vec![&sms],
         ),
     ];
+    cases.extend(linked_cases([&game_boy, &other_boy], &lynx));
+    // The 32X has a test of its own, for its boot ROMs.
+    let tested: Vec<_> = cases.iter().map(|case| case.0).chain(["32x"]).collect();
+    for core in cores() {
+        assert_ne!(
+            tested.contains(&core),
+            RETAIL_FIRMWARE.contains(&core),
+            "{core}"
+        );
+    }
     for (core, movie, media) in cases {
         let Manifest::Bound { seats, .. } = &movie.manifest else {
             panic!("a recorded movie has a bound manifest");

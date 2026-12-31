@@ -237,7 +237,7 @@ fn link_fixture() -> Vec<u8> {
     bll(&code)
 }
 
-fn launch_link(image: &[u8], count: usize, anchor: LynxSeat) -> LynxLinkSession {
+pub(super) fn launch_link(image: &[u8], count: usize, anchor: LynxSeat) -> LynxLinkSession {
     let mut geometry = Geometry::EMPTY;
     geometry.banks[2] = Bank {
         kind: BankKind::PersistentRam,

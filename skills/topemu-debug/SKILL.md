@@ -43,9 +43,10 @@ movie.play      {"to": 1830}
 ```
 
 `movie.inspect` lists the files that `media` needs, with their digests. Set
-points at any stop and call `movie.play` again. Writes and input are refused
-until `movie.stop`. If `divergence` in `movie.status` is not null, the machine
-left the recording after `lastMatch`, so what you see may not be the bug. See
+points at any stop and call `movie.play` again. Writes, input, resets and option
+changes are refused until `movie.stop`. If `divergence` in `movie.status` is not
+null, the machine left the recording after `lastMatch`, so what you see may not
+be the bug. See
 <https://github.com/Tower-of-Power/topemu/blob/main/docs/tools/mcp.md#movies>.
 
 ## What wrote to this address?

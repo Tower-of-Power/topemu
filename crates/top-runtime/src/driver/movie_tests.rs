@@ -574,6 +574,54 @@ fn commands_that_the_log_cannot_hold_are_refused() {
 }
 
 #[test]
+fn a_refused_command_leaves_the_playback_where_it_was() {
+    let event = |kind| Command::Input(HostEvent { at: None, kind });
+    let clock = VirtualClock::default();
+    let mut rig = rig(&clock, reader(), Some(held_left()));
+    rig.record();
+    rig.run(12);
+    let movie = rig.stop();
+
+    let mut player = self::rig(&clock, reader(), Some(held_left()));
+    player.play(&movie).unwrap();
+    player.run(5);
+    let seen = |player: &mut Rig<'_>| {
+        let turn = player.driver.movie.status().unwrap().turn;
+        (turn, gb::state(player))
+    };
+    let before = seen(&mut player);
+    for command in [
+        Command::Input(pad(&[Button::Start])),
+        event(HostEventKind::Reset(ResetKind::Soft)),
+        event(HostEventKind::Reset(ResetKind::PowerOn)),
+        event(HostEventKind::Option {
+            key: "a".into(),
+            value: "b".into(),
+        }),
+        event(HostEventKind::DiscEjected(true)),
+        event(HostEventKind::DiscIndex(0)),
+        Command::SetPortDevice { port: 0, device: 1 },
+        Command::Palette(top_session::PaletteEdit::ResetLocks),
+        Command::SwipeGbaCards(Vec::new()),
+        Command::ImportPceSave(top_session::pce::PceSaveStore::Bram, Vec::new()),
+        Command::NeoGeoCabinet(crate::NeoGeoCabinetAction::Coin1),
+    ] {
+        let name = format!("{command:?}");
+        assert_eq!(
+            refusal(player.driver.command(command)),
+            MovieRefusal::Active,
+            "{name}"
+        );
+        assert_eq!(seen(&mut player), before, "{name}");
+    }
+    // The controls of the desk are taken, but the log feeds the machine.
+    let desk = Command::Console(crate::input::ConsoleAction::GameReset);
+    player.driver.command(desk).unwrap();
+    assert_eq!(seen(&mut player), before);
+    assert_eq!(player.paused_by(), REPRODUCED);
+}
+
+#[test]
 fn the_status_says_whether_a_recording_can_start() {
     use crate::movie::RecordOffer;
 

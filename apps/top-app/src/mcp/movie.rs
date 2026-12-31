@@ -338,6 +338,51 @@ mod tests {
         assert_eq!(live["frames"], 9);
     }
 
+    /// Calls that would change the machine, as an agent would send them.
+    fn changing_calls() -> [(&'static str, Value); 10] {
+        [
+            ("input.set", json!({"buttons": ["start"]})),
+            ("input.tap", json!({"buttons": ["start"]})),
+            ("session.reset", json!({})),
+            ("run.step_frames", json!({"frames": 2, "reset": true})),
+            ("input.key", json!({"key": "1"})),
+            ("input.console", json!({"action": "reset"})),
+            ("session.set_option", json!({"key": "a", "value": "b"})),
+            ("media.tray", json!({})),
+            ("media.insert", json!({"index": 0})),
+            ("memory.write", json!({"address": "0xff0000", "bytes": [1]})),
+        ]
+    }
+
+    #[test]
+    fn input_and_resets_are_refused_until_the_movie_is_left() {
+        let files = files();
+        let state = files.movie.with_extension("state");
+        let seen = |server: &mut Server| {
+            call(server, "state.save", &json!({"path": state})).unwrap();
+            let status = call(server, "run.status", &json!({})).unwrap();
+            (status, std::fs::read(&state).unwrap())
+        };
+        let mut server = open(&files);
+        call(&mut server, "movie.play", &json!({"to": 2})).unwrap();
+        let before = seen(&mut server);
+        for (tool, arguments) in changing_calls() {
+            let refused = call(&mut server, tool, &arguments).unwrap_err();
+            assert!(refused.contains("movie.stop"), "{tool}: {refused}");
+            assert!(seen(&mut server) == before, "{tool} changed the session");
+        }
+        let played = call(&mut server, "movie.play", &json!({})).unwrap();
+        let status = &played["status"]["movie"];
+        assert_eq!(status["outcome"], "reproduced", "{status}");
+
+        let mut server = open(&files);
+        call(&mut server, "movie.play", &json!({"to": 2})).unwrap();
+        call(&mut server, "movie.stop", &json!({})).unwrap();
+        for (tool, arguments) in &changing_calls()[..4] {
+            call(&mut server, tool, arguments).unwrap();
+        }
+    }
+
     #[test]
     fn a_refused_command_after_the_end_leaves_the_movie_too() {
         let files = files();

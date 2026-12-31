@@ -15,16 +15,26 @@ pub(crate) struct Tool {
     pub help: &'static str,
     pub params: &'static [Param],
     pub run: fn(&mut Server, &Args) -> Result<Output>,
-    /// Changes the machine from outside, so a playing movie refuses it.
-    pub writes: bool,
+    pub changes: Changes,
+}
+
+/// What a call changes of a machine from outside. While a movie plays, such a
+/// call is refused before it runs anything.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum Changes {
+    /// It reads, runs fields, or goes to another place of the same movie.
+    Nothing,
+    /// The called session.
+    Session,
+    /// The called session, when this flag is set.
+    With(&'static str),
+    /// The session that the second argument names, when the first is given.
+    Named(&'static [(&'static str, &'static str)]),
 }
 
 impl Tool {
-    const fn writes(self) -> Self {
-        Self {
-            writes: true,
-            ..self
-        }
+    const fn changes(self, changes: Changes) -> Self {
+        Self { changes, ..self }
     }
 }
 
@@ -39,7 +49,7 @@ const fn tool(
         help,
         params,
         run,
-        writes: false,
+        changes: Changes::Nothing,
     }
 }
 
@@ -439,7 +449,8 @@ pub(crate) const TOOLS: &[Tool] = &[
             "power or soft. Defaults to power.",
         )],
         io_tools::reset,
-    ),
+    )
+    .changes(Changes::Session),
     tool(
         "session.shutdown",
         "Close the targeted session, or all open sessions with `all: true`.",
@@ -458,7 +469,8 @@ pub(crate) const TOOLS: &[Tool] = &[
             Param::new("value", Kind::Text, "Option value.").required(),
         ],
         io_tools::set_option,
-    ),
+    )
+    .changes(Changes::Session),
     tool(
         "run.step_frames",
         "Run frames, then stop. A breakpoint ends the run early and is returned as breakpoint_hit.",
@@ -467,7 +479,8 @@ pub(crate) const TOOLS: &[Tool] = &[
             Param::new("reset", Kind::Boolean, "Power cycle first."),
         ],
         run::step_frames,
-    ),
+    )
+    .changes(Changes::With("reset")),
     tool(
         "run.step_until",
         "Step frames until the picture changes (`change`), stops changing (`stable`), or is no longer a single solid color (`non_solid`).",
@@ -548,7 +561,7 @@ pub(crate) const TOOLS: &[Tool] = &[
         ],
         inspect::write_registers,
     )
-    .writes(),
+    .changes(Changes::Session),
     tool(
         "cpu.read_memory",
         "Read through a processor's bus, without side effects.",
@@ -561,7 +574,7 @@ pub(crate) const TOOLS: &[Tool] = &[
         WRITE,
         inspect::write_tool,
     )
-    .writes(),
+    .changes(Changes::Session),
     tool(
         "symbols.scope",
         "Discover the current MD-family CPU window for symbols.load or symbols.export.",
@@ -696,7 +709,7 @@ pub(crate) const TOOLS: &[Tool] = &[
         WRITE,
         inspect::write_tool,
     )
-    .writes(),
+    .changes(Changes::Session),
     tool(
         "memory.list",
         "Memories of this system, with handles, sizes and which accept writes.",
@@ -715,7 +728,7 @@ pub(crate) const TOOLS: &[Tool] = &[
         WRITE,
         inspect::write_tool,
     )
-    .writes(),
+    .changes(Changes::Session),
     tool(
         "memory.track_writers",
         "Record the last writer of every byte, from now on.",
@@ -1140,7 +1153,8 @@ pub(crate) const TOOLS: &[Tool] = &[
             ),
         ],
         input::set_input,
-    ),
+    )
+    .changes(Changes::Session),
     tool(
         "input.tap",
         "Press and hold buttons for `hold_frames`, release them, and optionally wait `wait_frames`.",
@@ -1173,7 +1187,8 @@ pub(crate) const TOOLS: &[Tool] = &[
             ),
         ],
         input::tap_input,
-    ),
+    )
+    .changes(Changes::Session),
     tool(
         "input.key",
         "Press, release, or tap one Odyssey² keyboard key, CX52/ColecoVision/Intellivision keypad key, or MAME keyboard/digital binding without changing the other held controls.",
@@ -1207,7 +1222,8 @@ pub(crate) const TOOLS: &[Tool] = &[
             ),
         ],
         input::key_input,
-    ),
+    )
+    .changes(Changes::Session),
     tool(
         "input.console",
         "Trigger a cabinet or console switch action (Arcade coin1..coin4, service, test, tilt, start1, start2, or Neo Geo MVS `coin1`, `coin2`, `coin3`, `coin4`, `service`, `test`, `next_game`, `prev_game`, or console buttons like `select`/`reset`/`pause`).",
@@ -1225,7 +1241,8 @@ pub(crate) const TOOLS: &[Tool] = &[
             ),
         ],
         input::console_input,
-    ),
+    )
+    .changes(Changes::Session),
     tool(
         "input.get",
         "Buttons held by input.set.",
@@ -1237,13 +1254,15 @@ pub(crate) const TOOLS: &[Tool] = &[
         "Open or close the disc tray.",
         &[Param::new("open", Kind::Boolean, "Defaults to true.")],
         io_tools::tray,
-    ),
+    )
+    .changes(Changes::Session),
     tool(
         "media.insert",
         "Choose a disc of the set.",
         &[Param::new("index", Kind::Integer, "Disc, from 0.").required()],
         io_tools::insert,
-    ),
+    )
+    .changes(Changes::Session),
     tool(
         "media.tape",
         "Control a cassette. Atari 2600 Supercharger keys take effect when the game next runs. MAME returns the immediate parked result in status.tape with position and length in seconds.",
@@ -1262,7 +1281,8 @@ pub(crate) const TOOLS: &[Tool] = &[
             ),
         ],
         io_tools::tape,
-    ),
+    )
+    .changes(Changes::Session),
     tool(
         "video.screenshot",
         "The last completed frame as PNG, optionally cropped, nearest-neighbor scaled, or overlaid with a pixel coordinate grid.",
@@ -1539,21 +1559,21 @@ pub(crate) const TOOLS: &[Tool] = &[
         &[Param::new("command", Kind::Integer, "Command byte, 0 through 255.").required()],
         ym2610::send_command,
     )
-    .writes(),
+    .changes(Changes::Session),
     tool(
         "ym2610.hold_68000",
         "Park or release the Neo Geo 68000 on subsequent execution.",
         &[Param::new("held", Kind::Boolean, "True to park, false to resume.").required()],
         ym2610::hold_68000,
     )
-    .writes(),
+    .changes(Changes::Session),
     tool(
         "ym2610.reset_sound",
         "Reset the Z80, YM2610 and mailbox without resetting the 68000 or changing its hold.",
         &[],
         ym2610::reset_sound,
     )
-    .writes(),
+    .changes(Changes::Session),
     tool(
         "ym2610.provenance",
         "Trace Neo Geo command posts, Z80 NMI acceptance, mailbox traffic, YM2610 writes, ADPCM requests and the sample bytes the chip read, with sampled producer PCs.",
@@ -1678,7 +1698,8 @@ pub(crate) const TOOLS: &[Tool] = &[
             ),
         ],
         compare::step,
-    ),
+    )
+    .changes(Changes::Named(&[("input_a", "a"), ("input_b", "b")])),
     tool(
         "compare.pixel",
         "Compare one native RGB pixel at the same coordinates on both pictures.",
