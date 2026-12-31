@@ -7,7 +7,7 @@ use top_content::snes::{SnesLoadOptions, SnesLoaderKind};
 use top_core::snes::{RtcPersistRecord, cart::Mapper};
 use top_host_api::{
     DevicePath, GunInput,
-    clock::{CivilTime, ClockAct, ClockChoice, HostInstant},
+    clock::{CivilTime, ClockAct, ClockChoice, ClockStart, HostInstant},
 };
 use top_session::{SNES_PORT_KEYS, SnesBoot, SnesPeripheral, SnesSession};
 use top_workbench::Mark;
@@ -20,6 +20,7 @@ use crate::{
         Board, BootMode, IplRequest, PowerOnPolicy, RtcChipKind, SnesLaunch,
         build_snes_session_from_bytes, rtc_image, start_rtc,
     },
+    tests::Scratch,
 };
 
 const SAVE: [u8; 0x2000] = [0x3c; 0x2000];
@@ -320,10 +321,9 @@ fn run_ahead_changes_nothing_in_a_movie() {
     }
 }
 
-/// The date of a stored clock, the time it was away and what the player sets
-/// while the game runs all come from the movie.
-#[test]
-fn the_clock_of_the_cartridge_comes_from_the_movie() {
+/// A game with an S-RTC that was stored a day ago, as the launcher starts it.
+/// Gives its ROM too, and what the host told the session of its clock.
+fn clock_console() -> (Vec<u8>, SnesSession, ClockStart) {
     let chip = RtcChipKind::SharpSrtc;
     let stored = rtc_image(RtcPersistRecord::set_to(chip, CivilTime::Y2000), 400_000);
     let host = ClockChoice::Host(HostInstant {
@@ -350,8 +350,21 @@ fn the_clock_of_the_cartridge_comes_from_the_movie() {
     let mut session = SnesSession::boot_with_rtc(boot, start.boot).unwrap();
     session.keep_rtc(start.keep.unwrap());
     session.set_clock_origin(start.origin.unwrap());
-    session.set_clock_start(start.start.clone().unwrap());
+    let start = start.start.unwrap();
+    session.set_clock_start(start.clone());
+    (rom, session, start)
+}
 
+fn change_clock(rig: &mut Rig<'_>, act: ClockAct) {
+    let path = DevicePath::CONSOLE;
+    input(rig, HostEventKind::Clock { path, act });
+}
+
+/// The date of a stored clock, the time it was away and what the player sets
+/// while the game runs all come from the movie.
+#[test]
+fn the_clock_of_the_cartridge_comes_from_the_movie() {
+    let (rom, session, start) = clock_console();
     let clock = VirtualClock::default();
     let mut recorder = rig(&clock, session, None);
     recorder.record();
@@ -360,8 +373,7 @@ fn the_clock_of_the_cartridge_comes_from_the_movie() {
         ClockAct::Advance(1),
     ] {
         recorder.run(1);
-        let path = DevicePath::CONSOLE;
-        input(&mut recorder, HostEventKind::Clock { path, act });
+        change_clock(&mut recorder, act);
     }
     recorder.run(2);
     let end = hash(&mut recorder);
@@ -373,14 +385,54 @@ fn the_clock_of_the_cartridge_comes_from_the_movie() {
     };
     let boot = &seats[0].consoles[0].boot;
     assert!(boot.iter().any(|(key, _)| key == RTC));
-    for pair in start.start.as_ref().unwrap().to_boot() {
+    for pair in start.to_boot() {
         assert!(boot.contains(&pair), "{pair:?}");
     }
 
     let session = replayer(&rom, &movie);
-    assert_eq!(session.clock_start(), start.start.as_ref());
+    assert_eq!(session.clock_start(), Some(&start));
     assert_eq!(session.battery_ram(), Some(&SAVE[..]));
     assert_eq!(replay_on(session, &movie), (REPRODUCED, end));
+}
+
+/// The disk answers at the host's time. A replay has no file, so the answer
+/// must not reach the machine.
+#[test]
+fn a_clock_that_goes_to_its_file_while_a_movie_records_replays_without_one() {
+    let (rom, session, _) = clock_console();
+    let dir = Scratch::new();
+    let path = dir.0.join("game.rtc");
+    let clock = VirtualClock::default();
+    let mut recorder = rig(&clock, session, None);
+    let mut file = SaveRam::new(GgSeat::A, SaveWorker::start_writing(path.clone()).unwrap());
+    file.auxiliary = Some(AuxiliarySave::SnesRtc);
+    recorder.driver.saves.push(file);
+    // Whether the clock is on its way to the file.
+    let offered = |rig: &mut Rig<'_>| {
+        rig.driver.poll_save(Duration::ZERO).unwrap();
+        rig.driver.saves[0].pending
+    };
+
+    recorder.record();
+    recorder.run(2);
+    assert!(!offered(&mut recorder), "a tick is no reason to write");
+    let date = CivilTime::new(1_709_251_199).unwrap();
+    change_clock(&mut recorder, ClockAct::Set(date));
+    recorder.run(1);
+    assert!(offered(&mut recorder));
+    let before = hash(&mut recorder);
+    recorder.driver.settle_save();
+    assert_eq!(hash(&mut recorder), before);
+    assert!(!offered(&mut recorder), "the file has the date");
+    assert!(path.exists());
+    recorder.run(3);
+    let end = hash(&mut recorder);
+    let movie = recorder.stop();
+    recorder.driver.close_saves(false).unwrap();
+
+    // The last anchor is after the answer of the disk.
+    assert_eq!(movie.anchors.last().unwrap().at.turns, movie.end);
+    assert_eq!(replay_on(replayer(&rom, &movie), &movie), (REPRODUCED, end));
 }
 
 #[test]

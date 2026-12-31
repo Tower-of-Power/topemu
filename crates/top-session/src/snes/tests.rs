@@ -1936,7 +1936,13 @@ fn the_cartridge_clock_is_offered_when_set_and_its_stamp_makes_up_for_a_pause() 
     // The answer to an older write leaves this one open.
     session.confirm_rtc_flushed(set.generation - 1);
     assert_eq!(session.rtc_write(1010, false), Some(set));
+    // The answer comes at the host's time, so the machine does not see it.
+    let before = session.state_hash().unwrap();
     session.confirm_rtc_flushed(set.generation);
+    assert_eq!(session.state_hash().unwrap(), before);
+    assert_eq!(session.rtc_write(1010, false), None);
+    let mut after = session.new_slot();
+    session.save_slot(&mut after).unwrap();
     for _ in 0..61 {
         let _ = step_field(&mut session, ExecutionPhase::Retained);
     }
@@ -1958,8 +1964,15 @@ fn the_cartridge_clock_is_offered_when_set_and_its_stamp_makes_up_for_a_pause() 
 
     // Back to before the game set its clock, and closed at once.
     session.load_slot(&mut start).unwrap();
-    let again = session.rtc_write(8300, true).unwrap();
+    let again = session.rtc_write(8300, false).unwrap();
     assert_eq!((again.record.nibbles[0], again.stamp), (0, 8300));
+    // And to after it. The answer to the write from before this load is late.
+    session.load_slot(&mut after).unwrap();
+    session.confirm_rtc_flushed(again.generation);
+    let last = session.rtc_write(8300, false).unwrap();
+    assert_eq!((last.record.nibbles[0], last.generation), (5, 1));
+    session.confirm_rtc_flushed(last.generation);
+    assert_eq!(session.rtc_write(8300, false), None);
 
     // Peers whose clocks start differently cannot play together.
     let here = session.peer_identity(false);

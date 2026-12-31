@@ -1479,7 +1479,7 @@ impl SnesSession {
                     .system
                     .snes_change_clock(act)
                     .map_err(|_| EventError::Unsupported)?;
-                self.confirm_rtc();
+                self.moved_rtc();
             }
         }
         self.cold_boot_invalidated = true;

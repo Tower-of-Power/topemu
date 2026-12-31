@@ -1,8 +1,12 @@
 // SPDX-License-Identifier: MPL-2.0
 
+use alloc::vec::Vec;
+
+use top_state::{Pod, Put};
+
 use super::{
-    CRYSTAL_HZ, Civil, CivilTime, ClockAct, MiscScalars, Rtc4513, RtcBootPolicy, RtcChipKind,
-    RtcPersistRecord, SharpRtc, clock_ratio,
+    CRYSTAL_HZ, Civil, CivilTime, ClockAct, MiscScalars, Rtc4513, RtcBattery, RtcBootPolicy,
+    RtcChipKind, RtcPersistRecord, SharpRtc, clock_ratio,
 };
 use crate::{Board, cart::Mapper};
 
@@ -415,15 +419,15 @@ fn the_cells_give_their_date_back() {
 }
 
 #[test]
-fn only_date_writes_count_and_only_changes_are_dirty() {
+fn only_date_writes_count_and_only_settings_change_the_settings() {
     let board = Board::default();
     let mut epson = Rtc4513::new(RtcBootPolicy::FixedEpoch);
+    let settings = |rtc: &Rtc4513| rtc.battery.record(RtcChipKind::EpsonRtc4513).settings();
     let mut write = |index: u8, data: u8| {
+        let before = settings(&epson);
         epson.index = index;
         epson.write_register(board, data);
-        let dirty = epson.battery.dirty();
-        epson.battery.confirm(dirty.generation);
-        (dirty.dirty, dirty.generation)
+        (settings(&epson) != before, epson.battery.generation)
     };
     // `HOLD` on and off, the same interrupt setting, then another one.
     assert_eq!(write(13, 3), (false, 0));
@@ -432,23 +436,56 @@ fn only_date_writes_count_and_only_changes_are_dirty() {
     assert_eq!(write(14, 4), (true, 0));
     assert_eq!(write(14, 4), (false, 0));
     // The second that it already shows, the weekday, `STOP` and `RESET`.
-    assert_eq!(write(0, 0), (true, 1));
-    assert_eq!(write(12, 3), (true, 2));
+    assert_eq!(write(0, 0), (false, 1));
+    assert_eq!(write(12, 3), (false, 2));
     assert_eq!(write(15, 6), (true, 2));
-    assert_eq!(write(15, 7), (true, 3));
+    assert_eq!(write(15, 7).1, 3);
     // 20 hours do not fit the 12-hour mode.
-    assert_eq!(write(5, 2), (true, 4));
-    assert_eq!(write(15, 0), (true, 5));
+    assert_eq!(write(5, 2).1, 4);
+    assert_eq!(write(15, 0).1, 5);
     assert_eq!(write(15, 4), (true, 5));
 
     let mut sharp = SharpRtc::new(RtcBootPolicy::FixedEpoch);
     sharp.advance_edges(board, 22_000_000);
     assert_eq!(sharp.battery.nibbles[0], 1);
-    assert_eq!((sharp.battery.dirty, sharp.battery.generation), (false, 0));
+    assert_eq!(sharp.battery.generation, 0);
     for value in [14, 0, 5, 13] {
         sharp.write(value);
     }
-    assert_eq!((sharp.battery.dirty, sharp.battery.generation), (true, 1));
+    assert_eq!(sharp.battery.generation, 1);
+}
+
+struct Bytes(Vec<u8>);
+
+impl Put for Bytes {
+    fn put(&mut self, bytes: &[u8]) {
+        self.0.extend_from_slice(bytes);
+    }
+}
+
+/// Field 4 of the battery told what the host had written to its file. A state
+/// from then still loads, and gives the same machine as one without it.
+#[test]
+fn an_older_state_with_an_unwritten_clock_loads_as_the_same_clock() {
+    let mut sharp = SharpRtc::default();
+    sharp_write(&mut sharp, [0, 3, 5, 4, 3, 2, 1, 3, 12, 4, 2, 10]);
+    let wire = |battery: &RtcBattery| {
+        let mut bytes = Bytes(Vec::new());
+        Pod::put(battery, &mut bytes);
+        bytes.0
+    };
+    let new = wire(&sharp.battery);
+    let flag = 16 + 2 + 4;
+    assert_eq!((new.len(), new[flag]), (flag + 1 + 8, 0));
+
+    let mut old = new.clone();
+    old[flag] = 1;
+    let mut loaded = SharpRtc::default().battery;
+    Pod::get(&mut loaded, &mut &old[..]).unwrap();
+    assert_eq!(loaded, sharp.battery);
+    assert_eq!(wire(&loaded), new);
+    old[flag] = 2;
+    assert!(Pod::get(&mut loaded, &mut &old[..]).is_err());
 }
 
 #[test]
@@ -456,21 +493,17 @@ fn the_player_changes_the_clock_of_a_running_machine() {
     let date = CivilTime::new(1_709_251_199).unwrap();
     for mapper in [Mapper::Spc7110 { rtc: true }, Mapper::SharpRtc] {
         let mut misc = MiscScalars::new(mapper, RtcBootPolicy::FixedEpoch).unwrap();
-        let (cold, clean) = misc.persistence().unwrap();
+        let (cold, before) = misc.persistence().unwrap();
         assert!(misc.change_clock(ClockAct::Set(date)));
-        let (set, dirty) = misc.persistence().unwrap();
+        let (set, counted) = misc.persistence().unwrap();
         assert_eq!(set, cold.with_date(date));
         // The count tells the session that the date was set.
-        assert_eq!(
-            (dirty.dirty, dirty.generation),
-            (true, clean.generation + 1)
-        );
-        misc.confirm(dirty.generation);
+        assert_eq!(counted, before + 1);
         assert!(misc.change_clock(ClockAct::Advance(1)));
-        let (next, away) = misc.persistence().unwrap();
+        let (next, after) = misc.persistence().unwrap();
         let midnight = CivilTime::new(date.seconds() + 1).unwrap();
         assert_eq!(next, cold.with_date(midnight));
-        assert_eq!((away.dirty, away.generation), (true, dirty.generation));
+        assert_eq!(after, counted);
         assert!(MiscScalars::valid(Some(&misc), mapper, Board::Ntsc3Chip213));
     }
     let mut bare =
