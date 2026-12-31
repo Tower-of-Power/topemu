@@ -740,6 +740,20 @@ mod native_mmu_lockstep {
             self.mutant = mutant;
             self
         }
+
+        /// The exception that ended a step of `consumed` cycles. It starts with
+        /// the last instruction of the step.
+        fn exception_event(&self, vector: u32, consumed: u64) -> ExceptionEvent {
+            ExceptionEvent {
+                cycle: self
+                    .cycles
+                    .saturating_add(consumed)
+                    .saturating_sub(u64::from(self.chip.cpu.clocks())),
+                vector,
+                fault_address: is_address_or_tlb_code(vector)
+                    .then_some(u64::from(self.chip.cpu.tea)),
+            }
+        }
     }
 
     impl LockstepSubject for NativeMmuSubject {
@@ -862,16 +876,8 @@ mod native_mmu_lockstep {
                         trace.idle_cycles_skipped.saturating_add(cycles_skipped);
                 }
                 if let BlockExit::Exception { vector } = scheduled.outcome.exit {
-                    let exc_cycle = self
-                        .cycles
-                        .saturating_add(scheduled.outcome.cycles_consumed)
-                        .saturating_sub(u64::from(self.chip.cpu.clocks()));
-                    exceptions.push(ExceptionEvent {
-                        cycle: exc_cycle,
-                        vector,
-                        fault_address: is_address_or_tlb_code(vector)
-                            .then_some(u64::from(self.chip.cpu.tea)),
-                    });
+                    exceptions
+                        .push(self.exception_event(vector, scheduled.outcome.cycles_consumed));
                 }
 
                 let used = scheduled.outcome.cycles_consumed;
