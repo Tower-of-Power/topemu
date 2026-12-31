@@ -2,7 +2,7 @@
 //! Sega Dreamcast discs (ADR-0060). The console has no cartridges, so no file
 //! name selects the family: the boot sector of the disc does.
 
-use crate::{Colour, FamilyDecl, SystemDecl};
+use crate::{Colour, DeclaredProfile, FamilyDecl, SystemDecl};
 
 pub const SYSTEM: SystemDecl = SystemDecl {
     key: "sega.dc",
@@ -10,6 +10,7 @@ pub const SYSTEM: SystemDecl = SystemDecl {
     short: "Dreamcast",
     mark: "DC",
     colour: Colour::Rgb(230, 108, 44),
+    execution_profiles: &[DeclaredProfile::Exact, DeclaredProfile::Play],
     ..SystemDecl::BASE
 };
 

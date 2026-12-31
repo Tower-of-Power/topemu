@@ -14,6 +14,7 @@ use std::{
     io::{self, Read},
     num::{NonZeroU8, NonZeroU64},
     path::{Path, PathBuf},
+    sync::Arc,
 };
 
 use top_content::{
@@ -21,7 +22,12 @@ use top_content::{
     a2600::{self, MapperSource, ResolveError, Scheme},
     firmware::{a2600 as firmware, images},
 };
-use top_runtime::{Clock, Runtime, RuntimeOptions, config::Config};
+use top_runtime::{
+    Clock, FrameReceiver, Runtime, RuntimeOptions,
+    config::Config,
+    launch::a2600::{self as rt, A2600Media},
+    movie::BenchMovie,
+};
 use top_session::{
     A2600Facts, A2600PowerOnError as PowerOnError, A2600Session, A2600Settings,
     A2600TapeMedia as TapeMedia,
@@ -31,7 +37,11 @@ use top_ui::{
     shell::BoardSource,
 };
 
-use super::{BoardStatus, Launch, Refusal, Staged, system_status};
+use super::{
+    BoardStatus, Launch, Refusal, Staged,
+    replay::{self, Replays},
+    system_status,
+};
 
 mod symbols;
 use crate::{
@@ -626,6 +636,7 @@ fn finish(
         board,
         family: Family::Atari2600,
         svp_cartridge_boot: false,
+        movie: None,
         disc_targets: Vec::new(),
         machine_key: None,
         launch: Launch::A2600(Box::new(A2600Launch {
@@ -672,6 +683,34 @@ impl A2600Launch {
                 eeprom.map(Box::<[u8]>::from),
             )
             .map_err(|error| io::Error::other(error.to_string()))?;
+            session.set_run_ahead(run_ahead);
+            symbols.install(&mut session);
+            Ok(session)
+        })
+    }
+}
+
+impl<C: Clock + Send + 'static> Replays<C> for A2600Launch {
+    fn replay(
+        &self,
+        movie: Arc<BenchMovie>,
+        clock: C,
+        options: RuntimeOptions,
+        bytes: Vec<u8>,
+    ) -> io::Result<(Runtime, FrameReceiver)> {
+        let (settings, run_ahead) = (self.settings, self.run_ahead);
+        let cassette = self.cassette.clone();
+        let symbols = self.symbols.clone();
+        Runtime::spawn_with(clock, None, options, move |_| {
+            let tape = cassette.as_ref().map(|cassette| cassette.media(&bytes));
+            let media = match (&cassette, &tape) {
+                (Some(cassette), Some(tape)) => A2600Media::Supercharger {
+                    tape,
+                    bios: &cassette.bios,
+                },
+                _ => A2600Media::Cartridge(&bytes),
+            };
+            let mut session = rt::from_movie(&movie, media, &settings).map_err(replay::refused)?;
             session.set_run_ahead(run_ahead);
             symbols.install(&mut session);
             Ok(session)

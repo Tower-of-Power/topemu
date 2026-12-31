@@ -826,6 +826,7 @@ pub(crate) fn stage(
         files,
         board,
         svp_cartridge_boot: false,
+        movie: None,
         family: if base == PceBase::SuperGrafx {
             top_content::Family::SuperGrafx
         } else {

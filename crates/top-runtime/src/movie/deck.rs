@@ -140,6 +140,24 @@ pub struct MovieStatus {
     pub verification: Option<Verification>,
 }
 
+/// Whether a recording can start now, in [`crate::Status`]. A host asks this
+/// instead of keeping its own list of systems.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum RecordOffer {
+    /// This machine cannot record.
+    #[default]
+    Unsupported,
+    /// See [`MovieRefusal::OutsideLine`].
+    OutsideLine,
+    /// See [`MovieRefusal::Cheats`]. A recording from power-on takes the
+    /// cheats that come after it.
+    Cheats,
+    /// See [`MovieRefusal::Modified`].
+    Modified,
+    /// A movie that is active now does not change this.
+    Ready,
+}
+
 /// Why a movie command, or another command during a movie, was refused.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum MovieRefusal {
@@ -361,6 +379,8 @@ pub(crate) struct MovieState {
     /// The driver cannot power-cycle its session. Keep its actual boot cut
     /// apart from the evictable cache, never from a file being verified.
     pub(crate) power_on: Option<Vec<u8>>,
+    /// The session gives a manifest. This does not change while it lives.
+    pub(crate) recordable: bool,
     /// The machine is as it was built.
     pub(crate) fresh: bool,
     pub(crate) turn: Turn,
@@ -383,6 +403,7 @@ impl MovieState {
         Self {
             deck: Deck::Idle,
             power_on: None,
+            recordable: false,
             fresh: true,
             turn: Turn::Complete,
             tainted: false,

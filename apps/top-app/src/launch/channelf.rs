@@ -8,6 +8,7 @@ use std::{
     io,
     num::NonZeroU64,
     path::{Path, PathBuf},
+    sync::Arc,
 };
 
 use top_content::{
@@ -16,16 +17,17 @@ use top_content::{
 };
 use top_i18n::t;
 use top_runtime::{
-    Clock, Runtime, RuntimeOptions,
+    Clock, FrameReceiver, Runtime, RuntimeOptions,
     config::Config,
     content_key::CHANNELF_EMPTY,
     family::channelf::{MODEL_KEY, model, model_name},
     launch::channelf as rt,
+    movie::BenchMovie,
 };
 use top_session::channelf::{ChannelFBoot, ChannelFSession};
 use top_ui::{settings::DataFolder, shell::BoardSource};
 
-use super::{BoardStatus, Launch, Refusal, Staged};
+use super::{BoardStatus, Launch, Refusal, Staged, replay::Replays};
 use crate::{
     diagnostic_log::Firmware,
     folders::{Folders, GameFiles},
@@ -38,7 +40,6 @@ use crate::{
 pub(crate) struct ChannelfStart {
     model: Model,
     pub(super) cartridge_ram: Option<std::ops::Range<u32>>,
-    pub(super) movie: Option<std::sync::Arc<top_runtime::movie::BenchMovie>>,
     firmware: Chips,
     bios_dir: PathBuf,
     /// The files of the first and the second chip.
@@ -62,7 +63,6 @@ impl ChannelfStart {
         Ok(Self {
             model,
             cartridge_ram: None,
-            movie: None,
             firmware,
             paths,
             bios_dir: bios_dir.to_owned(),
@@ -70,13 +70,13 @@ impl ChannelfStart {
         })
     }
 
-    pub(super) fn set_movie(&mut self, movie: top_runtime::movie::BenchMovie) -> io::Result<()> {
+    /// Take the console and the firmware of `movie`.
+    pub(super) fn fit_movie(&mut self, movie: &BenchMovie) -> io::Result<()> {
         let (model, firmware, first) =
-            rt::from_movie(&movie, &self.firmware, &self.paths[0], &self.bios_dir)?;
+            rt::from_movie(movie, &self.firmware, &self.paths[0], &self.bios_dir)?;
         self.model = model;
         self.firmware = firmware;
         self.paths[0] = first;
-        self.movie = Some(std::sync::Arc::new(movie));
         Ok(())
     }
 
@@ -121,6 +121,19 @@ impl ChannelfStart {
     ) -> io::Result<(Runtime, top_runtime::FrameReceiver)> {
         let start = self.clone();
         Runtime::spawn_with(clock, None, options, move |_| start.boot(&bytes))
+    }
+}
+
+impl<C: Clock + Send + 'static> Replays<C> for ChannelfStart {
+    fn replay(
+        &self,
+        _: Arc<BenchMovie>,
+        clock: C,
+        options: RuntimeOptions,
+        bytes: Vec<u8>,
+    ) -> io::Result<(Runtime, FrameReceiver)> {
+        // The movie has already been fitted.
+        self.spawn(clock, options, bytes)
     }
 }
 
@@ -186,6 +199,7 @@ fn staged(
         files,
         board,
         svp_cartridge_boot: false,
+        movie: None,
         family: Family::Channelf,
         disc_targets: Vec::new(),
         machine_key: None,
@@ -319,7 +333,6 @@ pub(crate) mod tests {
         ChannelfStart {
             model: Model::FirstNtsc,
             cartridge_ram: None,
-            movie: None,
             firmware: Chips::authored(&[0x90, 0xff]),
             paths: Default::default(),
             bios_dir: PathBuf::new(),

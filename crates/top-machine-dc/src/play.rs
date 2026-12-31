@@ -27,13 +27,13 @@
 //!   `DeviceSync`. When [`FastMemoryConfig::enabled`] is `false`, `DcFastBus`
 //!   installs an empty table and disables `peek16`, guaranteeing zero
 //!   direct-RAM table hits (`FAST-PATHS.md` rule 4).
-//! - **Single-machine cache ownership:** [`DcPlayRunner`] owns its [`Machine`]
-//!   (or [`Synced<Machine>`] via [`DcMachineSlot`]) directly, making it
-//!   impossible to execute cached blocks compiled for one `Machine` instance
-//!   against another without relying on non-deterministic host pointers.
-//!   Replacing the owned machine or performing arbitrary `&mut Machine` edits
-//!   through [`DcPlayRunner::with_machine_mut`] unconditionally flushes the
-//!   transient block cache and code-page bitmap.
+//! - **One machine per cache:** a cached block runs only on the machine it was
+//!   built from, unchanged since the last pass. A session gives the kernel's
+//!   machine to [`DcBlockRunner`], which compares its history stamp before each
+//!   pass (see `play/blocks.rs`). [`DcPlayRunner`], for tests and measurements
+//!   without a kernel, owns its [`Machine`] (or [`Synced<Machine>`] via
+//!   [`DcMachineSlot`]) and flushes when the machine is replaced or edited
+//!   through [`DcPlayRunner::with_machine_mut`].
 //! - **Event & cut boundary guard (ADR-0095 §2.2, §2.6):** Play blocks run
 //!   only while strictly more than [`BOUNDARY_GUARD_CYCLES`] (4 core clocks,
 //!   exceeding the maximum 4-part SH-4 step) remain before `min(target, due)`,
@@ -47,12 +47,13 @@
 //!   and SH-4 DMAC write notifies [`Sh4PlayEngine::notify_dma_write_with_policy`]
 //!   using the live `drive_dma_busy` policy (or `invalidate_all` for Area 7/P4
 //!   DMAC writes or resets).
-//! - **Master off-switch:** [`DcPlayRunner::disabled`] or
-//!   [`FastMemoryConfig::disabled`] disables Play blocks or direct RAM cleanly.
+//! - **Master off-switch:** the player's Accurate profile gives the session no
+//!   runner at all. [`DcPlayRunner::disabled`] or [`FastMemoryConfig::disabled`]
+//!   disables Play blocks or direct RAM cleanly.
 //!
 //! # Savestate and determinism invariants (ADR-0095 §3.4)
 //!
-//! [`DcPlayRunner`] holds its block cache and code-page bitmap as transient
+//! [`DcBlockRunner`] holds its block cache and code-page bitmap as transient
 //! runtime state outside [`Machine`]. Zero fields are added to `Machine`,
 //! `Scalars`, or `schemas/dc.lock`. Call [`DcPlayRunner::on_state_restore`]
 //! whenever a savestate or rewind checkpoint is loaded.
@@ -66,15 +67,17 @@
 //! - `crates/top-machine-dc/src/console.rs` (`Console::reach`, `External for Console`)
 //! - `crates/top-machine-dc/src/events.rs` (`Console::events_with_dma`)
 
+mod blocks;
 pub mod census;
+
+pub use blocks::DcBlockRunner;
 
 use alloc::vec::Vec;
 use core::num::NonZeroU64;
 
-use top_block::{BlockBudget, BlockDriver, BlockExit, FallbackReason};
+use top_block::{BlockExit, FallbackReason, ScheduledStep};
 use top_bus::av::FrameSink;
 use top_dc::map;
-use top_dc::traffic::Instruction;
 use top_disc::{LidAction, LidError};
 use top_holly::bus_dma::Channel;
 use top_maple::{ControllerCondition, VmuButtons};
@@ -83,9 +86,8 @@ use top_sh7750::play::{
     CodeMemoryPolicy, FastMemTable, FastMemoryBus, FastMemoryConfig, FastMemoryStats,
     FastRegionKind, Sh4PlayConfig, Sh4PlayEngine, Sh4PlayStats,
 };
-use top_sh7750::{Event, Sh7750};
 use top_state::{HashCache, Scratch, StateError, StateHash, Synced, hash};
-use top_time::{DcTimebase, Time};
+use top_time::Time;
 
 use crate::console::Console;
 use crate::machine::{Caller, Halt, Machine, VmuError, VmuMount};
@@ -551,6 +553,27 @@ pub struct DcPlayRunSummary {
     pub device_sync_exits: u64,
 }
 
+impl DcPlayRunSummary {
+    fn note(&mut self, step: &ScheduledStep) {
+        if step.fell_back_to_exact {
+            self.fell_back_to_exact = true;
+            self.fallback_reasons.extend(step.fallback_reason);
+        }
+        match step.outcome.exit {
+            BlockExit::IdleWait { cycles_skipped } => {
+                self.idle_cycles_skipped = self.idle_cycles_skipped.saturating_add(cycles_skipped);
+            }
+            BlockExit::DeviceSync { .. } => {
+                self.device_sync_exits = self.device_sync_exits.saturating_add(1);
+            }
+            _ => {}
+        }
+        if step.outcome.cycles_consumed > 0 {
+            self.play_block_steps = self.play_block_steps.saturating_add(1);
+        }
+    }
+}
+
 /// Transient Dreamcast Play execution runner bound to a single owned
 /// [`Machine`] (or [`Synced<Machine>`]), joining [`Sh4PlayEngine`],
 /// [`BlockDriver`], [`DcPlayMemoryPolicy`], and [`DcFastBus`].
@@ -561,13 +584,7 @@ pub struct DcPlayRunSummary {
 /// strictly outside [`Machine`] and `top-state` (`schemas/dc.lock` untouched).
 pub struct DcPlayRunner<M: DcMachineSlot = Machine> {
     owner: M,
-    engine: Sh4PlayEngine,
-    census_arm: Option<alloc::boxed::Box<top_aica::AicaArmPlayEngine>>,
-    driver: BlockDriver,
-    table_idle: FastMemTable,
-    table_drive_dma: FastMemTable,
-    max_block_cycles: u64,
-    max_block_insns: u32,
+    blocks: DcBlockRunner,
 }
 
 impl<M: DcMachineSlot> DcPlayRunner<M> {
@@ -577,13 +594,7 @@ impl<M: DcMachineSlot> DcPlayRunner<M> {
     pub fn new(owner: M, config: Sh4PlayConfig) -> Self {
         Self {
             owner,
-            engine: Sh4PlayEngine::new(config),
-            census_arm: None,
-            driver: BlockDriver::new(),
-            table_idle: dc_fast_mem_table(false),
-            table_drive_dma: dc_fast_mem_table(true),
-            max_block_cycles: DEFAULT_MAX_BLOCK_CYCLES,
-            max_block_insns: DEFAULT_MAX_BLOCK_INSNS,
+            blocks: DcBlockRunner::new(config),
         }
     }
 
@@ -624,7 +635,7 @@ impl<M: DcMachineSlot> DcPlayRunner<M> {
     /// flushing all transient cached blocks and epochs so blocks compiled for
     /// the previous machine can never run on `next`.
     pub fn replace_owner(&mut self, next: M) -> M {
-        self.engine.on_state_restore();
+        self.blocks.engine.on_state_restore();
         core::mem::replace(&mut self.owner, next)
     }
 
@@ -632,7 +643,7 @@ impl<M: DcMachineSlot> DcPlayRunner<M> {
     /// `f` on the owned [`Machine`], ensuring cached blocks cannot survive even
     /// if `f` panics and unwinds.
     pub fn with_machine_mut<R>(&mut self, f: impl FnOnce(&mut Machine) -> R) -> R {
-        self.engine.on_state_restore();
+        self.blocks.engine.on_state_restore();
         f(self.owner.machine_mut())
     }
 
@@ -676,51 +687,51 @@ impl<M: DcMachineSlot> DcPlayRunner<M> {
     /// Borrows the underlying [`Sh4PlayEngine`].
     #[must_use]
     pub const fn engine(&self) -> &Sh4PlayEngine {
-        &self.engine
+        &self.blocks.engine
     }
 
     /// Mutably borrows the underlying [`Sh4PlayEngine`].
     pub fn engine_mut(&mut self) -> &mut Sh4PlayEngine {
-        &mut self.engine
+        &mut self.blocks.engine
     }
 
     /// Returns cumulative SH-4 Play block execution and invalidation telemetry.
     #[must_use]
     pub const fn stats(&self) -> Sh4PlayStats {
-        self.engine.stats()
+        self.blocks.engine.stats()
     }
 
     /// Returns cumulative direct-RAM, Store Queue, and code-page bitmap stats.
     #[must_use]
     pub const fn fast_mem_stats(&self) -> FastMemoryStats {
-        self.engine.fast_mem_stats()
+        self.blocks.engine.fast_mem_stats()
     }
 
     /// Switches Play block execution on or off (`FAST-PATHS.md` rule 4).
     pub const fn set_enabled(&mut self, enabled: bool) {
-        self.engine.set_enabled(enabled);
+        self.blocks.engine.set_enabled(enabled);
     }
 
     /// Updates the direct-RAM / Store Queue fast-memory configuration.
     pub const fn set_fast_memory_config(&mut self, cfg: FastMemoryConfig) {
-        self.engine.set_fast_memory_config(cfg);
+        self.blocks.engine.set_fast_memory_config(cfg);
     }
 
     /// Arms or clears a deterministic forced guard-failure fallback
     /// (ADR-0095 §4.4).
     pub const fn set_forced_fallback(&mut self, reason: Option<FallbackReason>) {
-        self.engine.set_forced_fallback(reason);
+        self.blocks.engine.set_forced_fallback(reason);
     }
 
     /// Drops all transient cached blocks and epochs on reset.
     pub fn reset(&mut self) {
-        self.engine.reset();
+        self.blocks.engine.reset();
     }
 
     /// Drops all transient cached blocks and epochs after loading a savestate
     /// or rewind checkpoint (ADR-0095 §3.4).
     pub fn on_state_restore(&mut self) {
-        self.engine.on_state_restore();
+        self.blocks.engine.on_state_restore();
     }
 
     /// Notifies the block cache of an external DMA write to physical address
@@ -732,7 +743,7 @@ impl<M: DcMachineSlot> DcPlayRunner<M> {
         }
         let phys = phys_addr & map::PHYSICAL_MASK;
         if (phys >> 26) & 7 == 7 || phys_addr >= 0xE000_0000 {
-            self.engine.invalidate_all()
+            self.blocks.engine.invalidate_all()
         } else {
             let drive_dma_busy = self
                 .owner
@@ -742,7 +753,8 @@ impl<M: DcMachineSlot> DcPlayRunner<M> {
                 .bus_dma
                 .busy(Channel::Drive);
             let policy = DcPlayMemoryPolicy::new(drive_dma_busy);
-            self.engine
+            self.blocks
+                .engine
                 .notify_dma_write_with_policy(phys, byte_len, &policy)
         }
     }
@@ -766,7 +778,14 @@ impl<M: DcMachineSlot> DcPlayRunner<M> {
         sink: &mut impl FrameSink,
         caller: &mut impl Caller,
     ) -> Result<(), Halt> {
-        self.run_with_trace(target, sink, caller).map(|_| ())
+        self.blocks.run_blocks(
+            self.owner.machine_mut(),
+            target,
+            sink,
+            caller,
+            &mut |_, _, _, _, _| None,
+            None,
+        )
     }
 
     /// Runs the bound machine to `target` and returns a [`DcPlayRunSummary`]
@@ -780,250 +799,16 @@ impl<M: DcMachineSlot> DcPlayRunner<M> {
         sink: &mut impl FrameSink,
         caller: &mut impl Caller,
     ) -> Result<DcPlayRunSummary, Halt> {
-        self.run_blocks(target, sink, caller, &mut |_, _, _, _, _| None)
-    }
-
-    #[allow(clippy::too_many_lines)]
-    fn run_blocks(
-        &mut self,
-        target: Time,
-        sink: &mut impl FrameSink,
-        caller: &mut impl Caller,
-        native: &mut impl FnMut(
-            &mut BlockDriver,
-            &mut Sh7750,
-            &mut DcFastBus<'_>,
-            DcPlayMemoryPolicy,
-            BlockBudget,
-        ) -> Option<top_block::ScheduledStep>,
-    ) -> Result<DcPlayRunSummary, Halt> {
-        if !DcTimebase.is_live(target) {
-            return Err(Halt::Horizon);
-        }
-        let target = Machine::normalize(target.edge);
         let mut summary = DcPlayRunSummary::default();
-
-        {
-            let machine = self.owner.machine_mut();
-            machine.console.pending.wanted = sink.wants_pixels();
-            machine.console.aux_audio.clear();
-            machine.console.aux_collect = machine.console.retain_aux && machine.console.has_vmu();
-        }
-
-        let mut result = Ok(());
-        while self.owner.machine().next < target && result.is_ok() {
-            let start = self.owner.machine().next;
-            if start >= DcTimebase::HORIZON {
-                result = Err(Halt::Horizon);
-                break;
-            }
-            if self.owner.machine().due <= start {
-                result = self.events_to_notifying(start, caller);
-                if result.is_err() {
-                    break;
-                }
-            }
-
-            let can_play_info = {
-                let machine = self.owner.machine();
-                let limit = target.min(machine.due);
-                let avail_cycles = limit.saturating_sub(machine.next) / CORE;
-                let traffic_sh4 = machine.console.board.traffic.sh4.capacity() != 0;
-                let can_play = avail_cycles > BOUNDARY_GUARD_CYCLES
-                    && !machine.chip.cpu.mid_step()
-                    && !machine.chip.cpu.asleep()
-                    && !machine.chip.has_acceptable_interrupt()
-                    && !traffic_sh4;
-                (can_play, avail_cycles)
-            };
-
-            if can_play_info.0 {
-                let avail_cycles = can_play_info.1;
-                let safe_cycles =
-                    (avail_cycles - (BOUNDARY_GUARD_CYCLES - 1)).min(self.max_block_cycles);
-                let machine = self.owner.machine_mut();
-                let mut budget = BlockBudget::new(
-                    Time::dc(machine.next),
-                    CORE_NZ,
-                    safe_cycles,
-                    self.max_block_insns,
-                );
-                budget.allow_idle_collapse = self.engine.config().allow_idle_collapse;
-
-                let drive_dma_busy = machine.console.board.bus_dma.busy(Channel::Drive);
-                let fast_mem_enabled = self.engine.fast_memory_config().enabled;
-                let policy = DcPlayMemoryPolicy::new(drive_dma_busy);
-                let table = if drive_dma_busy {
-                    self.table_drive_dma
-                } else {
-                    self.table_idle
-                };
-
-                let scheduled = {
-                    let mut bus =
-                        DcFastBus::new(&mut machine.console, machine.next, table, fast_mem_enabled);
-                    if let Some(step) = native(
-                        &mut self.driver,
-                        &mut machine.chip,
-                        &mut bus,
-                        policy,
-                        budget,
-                    ) {
-                        step
-                    } else {
-                        let mut executor =
-                            self.engine.bind_fast(&mut machine.chip, &mut bus, policy);
-                        match self.driver.step(&mut executor, budget) {
-                            Ok(step) => step,
-                            Err(err) => {
-                                let _ = err;
-                                unreachable!("SH-4 Play block scheduler contract violated");
-                            }
-                        }
-                    }
-                };
-
-                let outcome = scheduled.outcome;
-                if scheduled.fell_back_to_exact {
-                    summary.fell_back_to_exact = true;
-                    if let Some(reason) = scheduled.fallback_reason {
-                        summary.fallback_reasons.push(reason);
-                    }
-                }
-                if let BlockExit::IdleWait { cycles_skipped } = outcome.exit {
-                    summary.idle_cycles_skipped =
-                        summary.idle_cycles_skipped.saturating_add(cycles_skipped);
-                }
-                if matches!(outcome.exit, BlockExit::DeviceSync { .. }) {
-                    summary.device_sync_exits = summary.device_sync_exits.saturating_add(1);
-                }
-
-                if outcome.cycles_consumed > 0 {
-                    summary.play_block_steps = summary.play_block_steps.saturating_add(1);
-                    let end_tick = machine.next + outcome.cycles_consumed * CORE;
-                    machine.next = end_tick;
-                    machine.step = end_tick - machine.clocks();
-                    let needs_refresh = machine.console.touched
-                        || matches!(outcome.exit, BlockExit::DeviceSync { .. });
-                    if needs_refresh && machine.refresh_for_caller(caller) {
-                        self.engine.reset();
-                    }
-                    caller.step(machine.next);
-                    if !machine.console.pending.is_empty() {
-                        machine.console.deliver(sink);
-                    }
-                    continue;
-                }
-                // `cycles_consumed == 0` (e.g. unimplemented instruction or
-                // tight single-step budget): fall through to Exact `part`.
-            }
-
-            result = self.exact_part_step(target, caller);
-            if result.is_ok() {
-                summary.exact_part_steps = summary.exact_part_steps.saturating_add(1);
-                caller.step(self.owner.machine().next);
-            }
-            let machine = self.owner.machine_mut();
-            if !machine.console.pending.is_empty() {
-                machine.console.deliver(sink);
-            }
-        }
-
-        if result.is_ok() {
-            if let Some(last) = target.checked_sub(1) {
-                result = self.events_to_notifying(last, caller);
-            }
-        }
-
-        let machine = self.owner.machine_mut();
-        let end = match result {
-            Ok(()) => target,
-            Err(Halt::Media(_)) => machine.before_event().edge,
-            Err(_) => machine.next,
-        };
-        machine.console.sound_to(end);
-        machine.console.deliver(sink);
-        if machine.console.has_vmu() {
-            machine.console.advance_vmus(end);
-        }
-        machine.cut = machine.cut.max(end);
-        machine.console.aux_collect = false;
-        if result.is_err() || !machine.console.retain_aux {
-            machine.console.aux_audio.clear();
-        }
-        machine.console.pending.wanted = false;
-        result.map(|()| summary)
-    }
-
-    fn events_to_notifying(&mut self, tick: u64, caller: &impl Caller) -> Result<(), Halt> {
-        let engine = &mut self.engine;
-        let machine = self.owner.machine_mut();
-        let mut did_reset = false;
-        let res = machine.events_to_for_caller(
-            tick,
+        self.blocks.run_blocks(
+            self.owner.machine_mut(),
+            target,
+            sink,
             caller,
-            self.census_arm.as_deref_mut(),
-            &mut |addr, len, drive_dma_busy| {
-                let phys = addr & map::PHYSICAL_MASK;
-                if (phys >> 26) & 7 == 7 || addr >= 0xE000_0000 {
-                    let _ = engine.invalidate_all();
-                } else {
-                    let policy = DcPlayMemoryPolicy::new(drive_dma_busy);
-                    let _ = engine.notify_dma_write_with_policy(phys, len, &policy);
-                }
-            },
-            &mut || {
-                did_reset = true;
-            },
-        );
-        if did_reset {
-            self.engine.reset();
-        }
-        res
-    }
-
-    fn exact_part_step(&mut self, target: u64, caller: &impl Caller) -> Result<(), Halt> {
-        let start = self.owner.machine().next;
-        if start >= DcTimebase::HORIZON {
-            return Err(Halt::Horizon);
-        }
-        if self.owner.machine().due <= start {
-            self.events_to_notifying(start, caller)?;
-        }
-        let machine = self.owner.machine_mut();
-        if !machine.chip.cpu.mid_step() {
-            machine.step = start;
-            if machine.chip.interrupt().is_some() {
-                machine.next = start + machine.clocks();
-                return Ok(());
-            }
-            if machine.chip.cpu.asleep() {
-                machine.next = Machine::normalize(machine.due).min(target);
-                return Ok(());
-            }
-        }
-        machine.console.now = start;
-        let drive_dma_busy = machine.console.board.bus_dma.busy(Channel::Drive);
-        let policy = DcPlayMemoryPolicy::new(drive_dma_busy);
-        let (event, issued) =
-            self.engine
-                .step_part_with_policy(&mut machine.chip, &mut machine.console, &policy);
-        match event {
-            None => machine.next = start + CORE,
-            Some(Event::Unimplemented(op)) => return Err(Halt::Unimplemented(op)),
-            Some(_) => machine.next = start.max(machine.step + machine.clocks()),
-        }
-        if let Some((pc, word)) = issued {
-            machine.console.board.traffic.sh4.record(|| Instruction {
-                tick: start,
-                pc,
-                opcode: u32::from(word),
-            });
-        }
-        if machine.console.touched && machine.refresh_for_caller(caller) {
-            self.engine.reset();
-        }
-        Ok(())
+            &mut |_, _, _, _, _| None,
+            Some(&mut summary),
+        )?;
+        Ok(summary)
     }
 }
 
@@ -1055,11 +840,6 @@ impl DcPlayRunner<Synced<Machine>> {
         hash(&mut self.owner, cache, scratch)
     }
 }
-
-/// Helper to read `Sh7750` register state for diagnostics (keeps `Sh7750`
-/// import live when compiled without tests).
-#[allow(dead_code)]
-const fn _assert_chip_type(_: &Sh7750) {}
 
 #[cfg(test)]
 mod tests {

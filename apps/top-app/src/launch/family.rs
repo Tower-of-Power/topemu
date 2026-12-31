@@ -358,6 +358,7 @@ fn stage_prepared(
         files,
         board,
         svp_cartridge_boot: false,
+        movie: None,
         family,
         disc_targets: Vec::new(),
         machine_key: None,

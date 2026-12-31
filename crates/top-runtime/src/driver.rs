@@ -609,6 +609,8 @@ fn setup<S: RuntimeSession + 'static>(
     }
     driver.configure_rewind();
     driver.debug_status();
+    driver.movie.recordable =
+        crate::movie::seat_manifest(&mut *driver.session, "", &driver.io.content).is_some();
     driver.publish_status();
     Ok((driver, pause))
 }
@@ -3046,6 +3048,7 @@ impl Driver<'_> {
 
     fn publish_status(&mut self) {
         self.status.movie = self.movie.status();
+        self.status.record_offer = self.record_offer();
         self.refresh_offer();
         self.status.video_rotation = self.session.video_rotation();
         if self.status.event_version.is_some() {

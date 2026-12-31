@@ -604,6 +604,8 @@ pub struct DcStart {
     /// Validated host renderer and internal resolution configuration
     /// (`DESK-04`, ADR-0096 §3.4 — never enters `top-core` or savestate identity).
     pub render: ResolvedRenderConfig,
+    /// Balanced runs the block engine. Anything else is Accurate.
+    pub execution: ExecutionProfile,
 }
 
 impl DcStart {
@@ -624,6 +626,7 @@ impl DcStart {
         )
         .map_err(|error| io::Error::other(format!("Dreamcast: {error}")))?;
         self.select_disc(&mut session)?;
+        session.set_play(self.execution == ExecutionProfile::Play);
         Ok(session)
     }
 
@@ -683,6 +686,7 @@ pub(crate) mod tests {
             initial: 0,
             date: CivilTime::Y2000,
             render: ResolvedRenderConfig::default(),
+            execution: ExecutionProfile::Exact,
         }
     }
 

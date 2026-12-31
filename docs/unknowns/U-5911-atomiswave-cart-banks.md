@@ -35,5 +35,6 @@ and reset.
 
 ## Current implementation choice
 
-No driver yet. Keep physical population separate from archive fill. Use the C addressing model
+A DMA from a slot with no cartridge completes and reads `FF` in every byte; no
+source states this. For partly populated boards, keep physical population separate from archive fill. Use the C addressing model
 for populated data and flag unverified holes.

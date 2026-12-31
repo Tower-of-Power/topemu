@@ -7,7 +7,7 @@
 //! override. The controllers in the jacks and the port count are fixed when
 //! the game starts.
 
-use std::{io, num::NonZeroU64, path::Path};
+use std::{io, num::NonZeroU64, path::Path, sync::Arc};
 
 use top_content::{
     FamilyResolution, Source,
@@ -17,12 +17,13 @@ use top_content::{
 use top_host_api::{EnhancementClass, OptionCategory, OptionDef, OptionValue, a5200::Profile};
 use top_i18n::t;
 use top_runtime::{
-    Clock, Runtime, RuntimeOptions,
+    Clock, FrameReceiver, Runtime, RuntimeOptions,
     config::Config,
     launch::{
         a5200 as rt,
         a5200_board::{self as board, Device, Model},
     },
+    movie::BenchMovie,
 };
 use top_session::{
     A5200_ARTIFACT_KEY, A5200_ASPECT_KEY, A5200_CROP_KEY, A5200_PALETTE_KEY, A5200Presentation,
@@ -30,7 +31,10 @@ use top_session::{
 };
 use top_ui::settings::DataFolder;
 
-use super::{BoardStatus, Launch, Refusal, Staged};
+use super::{
+    BoardStatus, Launch, Refusal, Staged,
+    replay::{self, Replays},
+};
 use crate::{
     folders::{Folders, GameFiles},
     load_error::{self, Problem},
@@ -306,6 +310,28 @@ impl A5200Start {
     }
 }
 
+impl<C: Clock + Send + 'static> Replays<C> for A5200Start {
+    fn replay(
+        &self,
+        movie: Arc<BenchMovie>,
+        clock: C,
+        options: RuntimeOptions,
+        bytes: Vec<u8>,
+    ) -> io::Result<(Runtime, FrameReceiver)> {
+        let start = self.clone();
+        Runtime::spawn_with(clock, None, options, move |_| {
+            let media = rt::A5200Media {
+                cartridge: &bytes,
+                firmware: start.firmware.bytes(),
+            };
+            let mut session = rt::from_movie(&movie, media).map_err(replay::refused)?;
+            session.set_presentation(start.presentation.clone());
+            start.symbols.install(&mut session);
+            Ok(session)
+        })
+    }
+}
+
 /// Stage a cartridge before touching any running game.
 pub(super) fn stage(
     config: &Config,
@@ -368,6 +394,7 @@ pub(super) fn stage(
         files,
         board,
         svp_cartridge_boot: false,
+        movie: None,
         family: resolution.family,
         disc_targets: Vec::new(),
         machine_key: None,

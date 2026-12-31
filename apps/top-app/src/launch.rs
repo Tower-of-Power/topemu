@@ -68,6 +68,7 @@ pub(crate) mod pcfx;
 mod pcfx_symbols;
 pub(crate) mod pro;
 pub(crate) mod psx;
+mod replay;
 mod settings_key;
 pub(crate) mod snes;
 mod source;
@@ -266,6 +267,7 @@ fn stage_tray(
             sms_profile: None,
         },
         svp_cartridge_boot: false,
+        movie: None,
         family: Family::MegaDrive,
         disc_targets: Vec::new(),
         machine_key: None,
@@ -417,6 +419,8 @@ pub(crate) struct Staged {
     pub files: crate::folders::GameFiles,
     pub board: BoardStatus,
     pub svp_cartridge_boot: bool,
+    /// What this start does with a movie.
+    movie: Option<replay::MovieAtStart>,
     pub family: Family,
     pub(crate) disc_targets: Vec<crate::disc_target::Member>,
     /// [`DiscGame::key`] of a Mega CD disc boot.
@@ -519,14 +523,13 @@ impl LinkedLaunch {
 
 pub(crate) struct MdLaunch {
     bram_dir: std::path::PathBuf,
-    mars: MarsBoard,
+    /// The board of a 32X, `None` on a plain Mega Drive.
+    mars: Option<MarsBoard>,
     pub firmware: crate::bios::MdFirmware,
     pub settings: top_session::MdSettings,
     pub symbols: Sidecars,
     xband: Option<xband::Game>,
     pro: Option<top_session::ProMount>,
-    /// The movie to play on the machine of its manifest, without a save.
-    movie: Option<std::sync::Arc<top_runtime::movie::BenchMovie>>,
 }
 
 /// Frozen before preflight. The desktop has only unwired firmware boards.
@@ -717,8 +720,6 @@ struct SmsLaunch {
     settings: SmsSettings,
     bios: Option<top_session::SmsBios>,
     save: Option<(SmsSaveKey, usize)>,
-    /// The movie to play. `bios` is then the one that it runs.
-    movie: Option<std::sync::Arc<top_runtime::movie::BenchMovie>>,
 }
 
 pub(crate) fn system_choice<'a>(config: &'a Config, key: &str) -> Option<&'a str> {
@@ -1823,6 +1824,7 @@ fn stage_x32cd(
             sms_profile: None,
         },
         svp_cartridge_boot: false,
+        movie: None,
         family: Family::MegaDrive,
         disc_targets: Vec::new(),
         machine_key: None,
@@ -2163,9 +2165,9 @@ fn stage_bytes_with_key(
                 .map_err(|error| refuse(Some(&key), load_error::from_start(&error, rom)))?;
         let pro = prepare_cartridge_pro(config, &key, rom, &bytes, false, None)
             .map_err(|error| refuse(Some(&key), pro::media_problem(&error, rom)))?;
-        (board, pro)
+        (Some(board), pro)
     } else {
-        (MarsBoard::Serial, None)
+        (None, None)
     };
     if pro.is_some() {
         let root = folders.path(top_ui::settings::DataFolder::Saves, config);
@@ -2220,7 +2222,7 @@ fn stage_bytes_with_key(
         crate::bios::MdFirmware::resolve(Some(config), &key, rom, Some(&folders.default_bios()));
     drop(span);
     let span = trace.step("core_preflight");
-    let svp_cartridge_boot = if resolution.family == Family::S32x {
+    let svp_cartridge_boot = if let Some(mars) = mars {
         preflight_mars(
             mars,
             &settings,
@@ -2261,6 +2263,7 @@ fn stage_bytes_with_key(
         files,
         board,
         svp_cartridge_boot,
+        movie: None,
         family: resolution.family,
         disc_targets: Vec::new(),
         machine_key: None,
@@ -2272,7 +2275,6 @@ fn stage_bytes_with_key(
             symbols,
             xband: None,
             pro,
-            movie: None,
         })),
         save_enabled,
         bytes,
@@ -2416,6 +2418,7 @@ fn stage_pbc(
         key,
         files,
         svp_cartridge_boot: false,
+        movie: None,
         family: Family::MegaDrive,
         disc_targets: Vec::new(),
         machine_key: None,
@@ -2533,13 +2536,13 @@ fn stage_sms(
         },
         family,
         svp_cartridge_boot: false,
+        movie: None,
         disc_targets: Vec::new(),
         machine_key: None,
         launch: Launch::Sms(SmsLaunch {
             settings: sms,
             bios,
             save,
-            movie: None,
         }),
         save_enabled,
         bytes,
@@ -2735,8 +2738,8 @@ impl Staged {
                             }),
                     );
                 }
-                if self.family == Family::S32x {
-                    info.execution_profile = Some(match md.mars {
+                if let Some(board) = md.mars {
+                    info.execution_profile = Some(match board {
                         MarsBoard::Serial => "Exact",
                         MarsBoard::Cooperative => "Fast",
                     });
@@ -3058,8 +3061,9 @@ impl Staged {
         use top_host_api::ExecutionProfile::{Exact, Fast};
 
         let lighter = match &self.launch {
-            Launch::Md(md) if self.family == Family::S32x => md.mars == MarsBoard::Cooperative,
+            Launch::Md(md) => md.mars? == MarsBoard::Cooperative,
             Launch::X32Cd(cd) => return Some(cd.media.execution_profile()),
+            Launch::Dc(dc) => return Some(dc.execution),
             Launch::Jag(jag) => {
                 jag.launch.machine_options.execution
                     == top_runtime::launch::jag::ExecutionProfile::Play
@@ -3428,102 +3432,6 @@ impl Staged {
             .map(std::sync::Arc::new)
     }
 
-    /// Prepare a replay using the recorded machine and the local media.
-    pub fn set_movie(
-        &mut self,
-        movie: top_runtime::movie::BenchMovie,
-        config: &Config,
-        folders: &crate::folders::Folders,
-    ) -> io::Result<()> {
-        if let Launch::Channelf(start) = &mut self.launch {
-            return start.set_movie(movie);
-        }
-        if let Launch::Sms(sms) = &mut self.launch {
-            let folder = folders.default_bios();
-            sms.bios = top_runtime::launch::sms::movie_bios(&movie).and_then(|(board, sha256)| {
-                crate::bios::sms_movie_firmware(board, sha256, config, &folder)
-            });
-            sms.movie = Some(std::sync::Arc::new(movie));
-            return Ok(());
-        }
-        let unsupported = || io::Error::other(top_i18n::t!("shell-notice-movie-not-here"));
-        if !matches!(self.family, Family::MegaDrive | Family::S32x) || self.mdplus.is_some() {
-            return Err(unsupported());
-        }
-        let Launch::Md(md) = &mut self.launch else {
-            return Err(unsupported());
-        };
-        // The Fast board of the 32X is for local play only.
-        if md.xband.is_some() || md.pro.is_some() || md.mars == MarsBoard::Cooperative {
-            return Err(unsupported());
-        }
-        md.movie = Some(std::sync::Arc::new(movie));
-        Ok(())
-    }
-
-    /// The movie that this start is to play.
-    pub fn movie(&self) -> Option<&top_runtime::movie::BenchMovie> {
-        if let Launch::Channelf(start) = &self.launch {
-            return start.movie.as_deref();
-        }
-        if let Launch::Sms(sms) = &self.launch {
-            return sms.movie.as_deref();
-        }
-        self.md().and_then(|md| md.movie.as_deref())
-    }
-
-    /// Start the console of `movie`. There is no save path: a playback writes
-    /// nothing to the user's files.
-    #[allow(clippy::result_large_err)] // Cold launch-error path.
-    fn spawn_replay(
-        &self,
-        clock: impl Clock + Send + 'static,
-        options: RuntimeOptions,
-        md: &MdLaunch,
-        movie: &std::sync::Arc<top_runtime::movie::BenchMovie>,
-    ) -> Result<GameRuntime, Refusal> {
-        let refuse = |error: io::Error| self.refusal(&error);
-        let movie = movie.clone();
-        let settings = md.settings.clone();
-        let symbols = md.symbols.symbols.clone();
-        let bytes = self.bytes.clone();
-        // Another image than the movie's is left aside by its hash, so what
-        // the user has is offered whatever the settings say.
-        let tmss = md.firmware.tmss(&settings).map_err(refuse)?;
-        if self.family == Family::S32x {
-            let bios = top_runtime::firmware::mars_bios(&md.firmware.mars).map_err(refuse)?;
-            return Runtime::spawn_with(clock, None, options, move |_| {
-                let media = top_runtime::launch::x32::X32Media {
-                    cartridge: &bytes,
-                    tmss: &tmss,
-                    firmware: &bios,
-                };
-                top_runtime::launch::x32::from_movie(&movie, media, &settings)
-                    .map_err(|error| io::Error::other(error.to_string()))
-            })
-            .map(GameRuntime::new)
-            .map_err(refuse);
-        }
-        let svp = match &md.firmware.svp {
-            Some(path) => crate::svp_irom(path).map_err(refuse)?,
-            None => Vec::new(),
-        };
-        Runtime::spawn_with(clock, None, options, move |_| {
-            let media = top_runtime::launch::md::MdMedia {
-                cartridge: &bytes,
-                tmss: &tmss,
-                svp: &svp,
-                ..top_runtime::launch::md::MdMedia::default()
-            };
-            let mut session = top_runtime::launch::md::from_movie(&movie, media, &settings)
-                .map_err(|error| io::Error::other(error.to_string()))?;
-            *session.symbols() = symbols;
-            Ok(session)
-        })
-        .map(GameRuntime::new)
-        .map_err(refuse)
-    }
-
     pub fn is_linked(&self) -> bool {
         matches!(self.launch, Launch::Linked(_))
     }
@@ -3659,6 +3567,9 @@ impl Staged {
         media: Option<std::sync::Arc<top_runtime::mdcd::MdCdMedia>>,
     ) -> Result<GameRuntime, Refusal> {
         options.content.clone_from(&self.content);
+        if let Some(replay::MovieAtStart::Play(movie)) = &self.movie {
+            return self.spawn_replay(clock, options, movie);
+        }
         let save_path = self.save_enabled.then(|| self.files.save.clone());
         if let Some(path) = &save_path {
             fs::create_dir_all(path.parent().expect("save has a folder"))
@@ -3954,19 +3865,6 @@ impl Staged {
             let settings = sms.settings.clone();
             let battery = sms.save;
             let bios = sms.bios.clone();
-            if let Some(movie) = sms.movie.clone() {
-                // No save path: a playback writes nothing to the user's files.
-                return Runtime::spawn_with(clock, None, options, move |_| {
-                    let media = top_runtime::launch::sms::SmsMedia {
-                        cartridge: &bytes,
-                        bios: bios.as_ref(),
-                    };
-                    top_runtime::launch::sms::from_movie(&movie, media, &settings)
-                        .map_err(|error| io::Error::other(error.to_string()))
-                })
-                .map(GameRuntime::new)
-                .map_err(|error| self.refusal(&error));
-            }
             return Runtime::spawn_with(clock, save_path, options, move |save| {
                 let battery = if let Some(((key, expected), bytes)) = battery.zip(save) {
                     if bytes.len() != expected {
@@ -4000,12 +3898,9 @@ impl Staged {
         if let Some(game) = &md.xband {
             return self.spawn_xband(clock, options, game);
         }
-        if let Some(movie) = &md.movie {
-            return self.spawn_replay(clock, options, md, movie);
-        }
         let settings = md.settings.clone();
         let firmware = md.firmware.clone();
-        if self.family == Family::S32x {
+        if let Some(board) = md.mars {
             if media.is_some() {
                 return Err(Refusal::of(
                     self.locator.clone(),
@@ -4017,7 +3912,7 @@ impl Staged {
                 ));
             }
             let pro = md.pro.clone();
-            return match md.mars {
+            return match board {
                 MarsBoard::Serial => Runtime::spawn_with(clock, save_path, options, move |save| {
                     mars_session::<true>(&settings, &bytes, &firmware, pro, save)
                 }),

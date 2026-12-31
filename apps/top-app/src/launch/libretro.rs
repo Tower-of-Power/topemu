@@ -539,6 +539,7 @@ pub(crate) fn stage_with_catalog(
         files,
         board,
         svp_cartridge_boot: false,
+        movie: None,
         family: Family::MegaDrive,
         disc_targets: Vec::new(),
         machine_key: None,

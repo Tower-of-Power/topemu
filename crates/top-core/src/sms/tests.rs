@@ -1526,6 +1526,163 @@ fn sports_pad_program_reads_signed_motion_and_restarts_after_idle() {
     assert_eq!(hash(&mut restored), hash(&mut machine));
 }
 
+/// Run `program` twice, with a warm reset between the runs. `inputs` arrive
+/// at power on, and `later` just before the reset. No input follows it. The
+/// first run is a console that had the device from the start, and the second
+/// must read the same bytes.
+fn rereads_after_a_warm_reset(
+    board: SmsBoard,
+    program: &[u8],
+    inputs: &[SmsInput],
+    later: &[SmsInput],
+    expected: &[u8],
+) {
+    let mut m = boot(board, program);
+    let mut recovery = m.slot();
+    for &input in inputs {
+        m.submit_input(Time::md(0), input).unwrap();
+    }
+    // An odd tick inside a line, so that the console restarts off its grids.
+    let reset = super::FIELD_TICKS * 2 + LINE_TICKS * 40 + 1;
+    run(&mut m, &mut Play, reset - 1, &mut recovery);
+    let results = 0x100..0x100 + expected.len();
+    assert_eq!(&m.sms_wram()[results.clone()], expected, "{board:?}");
+    for &input in later {
+        m.submit_input(Time::md(reset - 1), input).unwrap();
+    }
+    run(&mut m, &mut Play, reset, &mut recovery);
+    m.submit_input(Time::md(reset), SmsInput::WarmReset)
+        .unwrap();
+    run(&mut m, &mut Play, reset + 1, &mut recovery);
+    assert!(
+        m.sms_wram()[results.clone()]
+            .iter()
+            .all(|&byte| byte == 0xf0)
+    );
+    let end = reset + super::FIELD_TICKS * 2;
+    run(&mut m, &mut Play, end, &mut recovery);
+    assert_eq!(&m.sms_wram()[results], expected, "{board:?} after reset");
+}
+
+#[test]
+fn a_light_phaser_stays_plugged_in_across_a_warm_reset() {
+    for (port, th, tl_port, trigger) in [
+        (SmsPort::One, 0x40, 0xdc, 0xef),
+        (SmsPort::Two, 0x80, 0xdd, 0xfb),
+    ] {
+        let mut rom = vec![];
+        write_vdp_register(&mut rom, 0, 4);
+        write_vdp_register(&mut rom, 1, 0);
+        out_port(&mut rom, 0xbf, 0x10);
+        out_port(&mut rom, 0xbf, 0xc0);
+        out_port(&mut rom, 0xbe, 0x3f);
+        in_port(&mut rom, tl_port, 0);
+        rom.extend([0xdb, 0xdd, 0xe6, th, 0x20, 0xfa]); // Poll TH until low.
+        in_port(&mut rom, 0x7f, 1);
+        in_port(&mut rom, 0x7e, 2);
+        rom.push(0x76);
+        let held = SmsInput::Peripheral {
+            port,
+            input: SmsPortInput::LightPhaser {
+                aim: Some((64, 3)),
+                trigger: true,
+            },
+        };
+        // The held trigger, then H and V of the aimed pixel.
+        rereads_after_a_warm_reset(SMS, &rom, &[held], &[], &[trigger, 0x28, 3]);
+    }
+}
+
+#[test]
+fn a_paddle_stays_plugged_in_across_a_warm_reset() {
+    let mut rom = vec![];
+    // The export paddle follows TH and the Japanese one its own clock, so
+    // wait for each TR level and keep the byte that showed it.
+    for (index, control, branch) in [(0, 0xdd, 0x20), (1, 0xfd, 0x28)] {
+        out_port(&mut rom, 0x3f, control);
+        // IN A,($DC); LD B,A; AND $20; JR NZ/Z,-7; LD A,B; LD ($C1xx),A
+        rom.extend([0xdb, 0xdc, 0x47, 0xe6, 0x20, branch, 0xf9]);
+        rom.extend([0x78, 0x32, index, 0xc1]);
+    }
+    rom.push(0x76);
+    let held = SmsInput::Peripheral {
+        port: SmsPort::One,
+        input: SmsPortInput::Paddle {
+            position: 0xb7,
+            fire: true,
+        },
+    };
+    for board in [SmsBoard::SmsJapanNtsc, SMS] {
+        rereads_after_a_warm_reset(board, &rom, &[held], &[], &[0xc7, 0xeb]);
+    }
+}
+
+#[test]
+fn a_sports_pad_stays_plugged_in_across_a_warm_reset() {
+    let mut rom = vec![];
+    for (index, strobe) in [(0, 0xdd), (1, 0xfd), (2, 0xdd), (3, 0xfd)] {
+        out_port(&mut rom, 0x3f, strobe);
+        wait_tstates(&mut rom, 144);
+        in_port(&mut rom, 0xdc, index);
+    }
+    rom.push(0x76);
+    let moved = SmsInput::Peripheral {
+        port: SmsPort::One,
+        input: SmsPortInput::SportsPad {
+            delta: [0x36, -21],
+            buttons: 1,
+        },
+    };
+    // The first report takes the motion, so move again before the reset.
+    let expected = [0xe3, 0xe6, 0xee, 0xeb];
+    rereads_after_a_warm_reset(SMS, &rom, &[moved], &[moved], &expected);
+}
+
+// The restarted console releases TH, and the Sports Pad takes that rise as
+// its next strobe. Its report is not restarted.
+#[test]
+fn a_warm_reset_releases_th_inside_a_sports_pad_report() {
+    let mut rom = vec![];
+    in_port(&mut rom, 0xdc, 0);
+    out_port(&mut rom, 0x3f, 0xdd);
+    rom.push(0x76);
+    let mut m = boot(SMS, &rom);
+    let mut recovery = m.slot();
+    m.submit_input(
+        Time::md(0),
+        SmsInput::Peripheral {
+            port: SmsPort::One,
+            input: SmsPortInput::SportsPad {
+                delta: [0x36, -21],
+                buttons: 1,
+            },
+        },
+    )
+    .unwrap();
+    // The strobe comes about 50 T-states in, and the report idles after 512.
+    let reset = LINE_TICKS;
+    run(&mut m, &mut Play, reset, &mut recovery);
+    m.submit_input(Time::md(reset), SmsInput::WarmReset)
+        .unwrap();
+    run(&mut m, &mut Play, reset * 2, &mut recovery);
+    assert_eq!(m.sms_wram()[0x100], 0xe6); // X low, the second nibble.
+}
+
+#[test]
+fn a_warm_reset_keeps_held_pads_and_releases_the_port_control() {
+    let mut rom = vec![];
+    in_port(&mut rom, 0xdc, 0);
+    in_port(&mut rom, 0xdd, 1);
+    out_port(&mut rom, 0x3f, 0); // Drive TR and TH of both ports low.
+    in_port(&mut rom, 0xdc, 2);
+    in_port(&mut rom, 0xdd, 3);
+    rom.push(0x76);
+    // Port 1 holds up and button 1, port 2 holds down and button 1.
+    let held = [SmsInput::PadA(0x11), SmsInput::PadB(0x12)];
+    let expected = [0x6e, 0xfb, 0x4e, 0x33];
+    rereads_after_a_warm_reset(SMS, &rom, &held, &[], &expected);
+}
+
 // U-0453: the four strobes share one latch, separate from the WRAM
 // responder and its mirrored addresses. GG has no shutter latch.
 #[test]

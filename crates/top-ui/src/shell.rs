@@ -85,8 +85,8 @@ use slots::SlotPicker;
 pub use slots::{SLOT_COUNT, SavedSlot, SlotNumber, SlotThumbnail};
 pub use status::{
     AudioBand, AudioState, BoardReading, BoardSource, DiscKind, DiscReading, HostedCoreReading,
-    MovieMode, MovieReading, NeoGeoBoardReading, PceSave, ShellStatus, SpeedBand, SpeedReading,
-    StartKeys,
+    MovieMode, MovieOffer, MovieReading, NeoGeoBoardReading, PceSave, ShellStatus, SpeedBand,
+    SpeedReading, StartKeys,
 };
 use top_i18n::t;
 
@@ -134,6 +134,8 @@ pub const SAVE_NEEDS_PICTURE_IN_PICKER: &str =
 pub struct Notice<'a> {
     pub message: &'a str,
     pub reveal_screenshot: bool,
+    /// The path of a saved file, offered for the clipboard.
+    pub copy_path: Option<&'a str>,
     /// Absolute deadline in the same clock as `UiInput::time`.
     pub until: f64,
 }
@@ -300,6 +302,7 @@ fn loading_notice<'a>(
         loading.map(|message| Notice {
             message,
             reveal_screenshot: false,
+            copy_path: None,
             until,
         })
     })
@@ -418,6 +421,8 @@ pub enum ShellCommand {
     /// Start a movie recording from here, or end the movie that records or
     /// plays.
     ToggleMovie,
+    /// Start the running game again and record a movie from its power-on.
+    RecordMovieFromStart,
     InputRoll,
     /// Choose a movie of the running game and play it.
     PlayMovie,
@@ -1153,6 +1158,8 @@ pub struct Shell {
     slot: SlotNumber,
     picker: SlotPicker,
     slot_notice_until: f64,
+    /// The button that copies a path says so until then.
+    path_copied_until: f64,
     rewind_key: bool,
     fast_forward_key: bool,
     game_only: bool,
@@ -2871,8 +2878,14 @@ impl Shell {
                             out,
                         );
                     }
-                    if let Some(label) = model.status.movie_label() {
-                        menu_item(ui, &label, true, ShellCommand::ToggleMovie, out);
+                    for item in model.status.movie_items() {
+                        menu_item_or_reason(
+                            ui,
+                            &item.label,
+                            item.refused.as_deref(),
+                            item.command,
+                            out,
+                        );
                     }
                     if model.status.movie.is_some()
                         || self
@@ -2888,7 +2901,7 @@ impl Shell {
                             out,
                         );
                     }
-                    if model.status.can_record_movie {
+                    if model.status.can_play_movie {
                         menu_item(
                             ui,
                             &t!("shell-menu-play-movie"),
@@ -3451,6 +3464,7 @@ impl Shell {
         let message = notice.or_else(|| {
             slot_message.as_deref().map(|message| Notice {
                 reveal_screenshot: false,
+                copy_path: None,
                 message,
                 until: self.slot_notice_until,
             })
@@ -3459,6 +3473,7 @@ impl Shell {
             message,
             until,
             reveal_screenshot,
+            copy_path,
         }) = message
         {
             if let Ok(delay) = std::time::Duration::try_from_secs_f64(until - now) {
@@ -3483,6 +3498,17 @@ impl Shell {
                                 .clicked()
                         {
                             commands.push(ShellCommand::RevealScreenshot);
+                        }
+                        if let Some(path) = copy_path {
+                            let label = if self.path_copied_until > now {
+                                t!("shell-guest-copied")
+                            } else {
+                                t!("shell-notice-copy-path")
+                            };
+                            if ui.add(design::Button::secondary(&label).small()).clicked() {
+                                ui.ctx().copy_text(path.to_owned());
+                                self.path_copied_until = now + 2.;
+                            }
                         }
                         // Read out when it appears, without taking the focus.
                         ui.ctx()
@@ -3747,6 +3773,26 @@ fn menu_item(
         out.push(command);
         ui.close();
     }
+}
+
+/// A menu item that says why it is disabled, where there is a reason.
+fn menu_item_or_reason(
+    ui: &mut Ui,
+    title: &str,
+    refused: Option<&str>,
+    command: ShellCommand,
+    out: &mut Vec<ShellCommand>,
+) {
+    let Some(reason) = refused else {
+        return menu_item(ui, title, true, command, out);
+    };
+    let response = ui
+        .add_enabled(false, Button::new(title))
+        .on_disabled_hover_text(reason);
+    menu_role(ui, &response, Role::MenuItem);
+    ui.ctx().accesskit_node_builder(response.id, |node| {
+        node.set_description(reason);
+    });
 }
 
 /// Game → import and export one save memory of a PC Engine.

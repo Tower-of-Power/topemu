@@ -18,6 +18,10 @@ does the same unless the owner clears `run_checks`. A `v*` tag also runs the
 type-check of the other targets, the measurement build of the core and the
 tests on Windows and macOS.
 
+No check of a pull request has a Metal device. To compare the Metal renderer
+with the software reference, start **Actions → Metal parity → Run workflow** on
+the branch. It fails when the runner has no device that the renderer can use.
+
 | Check | What it proves |
 | --- | --- |
 | `prepare` | Selects packages and assembles the open Mega Drive firmware and diagnostic tools when needed. |

@@ -111,6 +111,12 @@ pub trait External {
     fn fetch16(&mut self, address: u32) -> u16 {
         self.read16(address)
     }
+    /// Instruction fetch that the instruction cache covers. A board whose
+    /// memory can be closed for a time answers from the content behind it: the
+    /// line may be in the cache. Defaults to [`Self::fetch16`].
+    fn fetch_cached16(&mut self, address: u32) -> u16 {
+        self.fetch16(address)
+    }
     /// Side-effect-free inspection of a 16-bit word at a 29-bit external
     /// address, if the bus supports passive reads. Defaults to `None`.
     fn peek16(&self, _address: u32) -> Option<u16> {
@@ -200,6 +206,13 @@ pod_struct!(OnChip {
 });
 
 impl OnChip {
+    /// Whether a fetch from `address` goes through the instruction cache. The
+    /// MMU's own cacheable bit is not looked at: such a fetch counts as not
+    /// cached.
+    const fn cached_fetch(&self, address: u32) -> bool {
+        self.cache.covers_fetch(address) && (address >> 29 == 4 || !self.mmu.on())
+    }
+
     fn new(mode: u32, version: u32) -> Self {
         Self {
             mmu: Mmu::new(),
@@ -1278,7 +1291,10 @@ impl<E: External + ?Sized, S: EffectsSink> Bus for Inside<'_, E, S> {
     fn fetch(&mut self, address: u32) -> Result<u16, Fault> {
         let target = Self::instruction(&mut self.on_chip.mmu, address, self.user)?;
         let word = match target {
-            Target::External(address) => self.external.fetch16(address),
+            Target::External(at) if self.on_chip.cached_fetch(address) => {
+                self.external.fetch_cached16(at)
+            }
+            Target::External(at) => self.external.fetch16(at),
             _ => 0,
         };
         self.fetched = Some((address, word));
@@ -1629,7 +1645,10 @@ impl<E: FastMemoryBus + ?Sized, S: EffectsSink> Bus for InsideFast<'_, E, S> {
         self.begin_part_access();
         let target = Self::instruction(&mut self.on_chip.mmu, address, self.user)?;
         let word = match target {
-            Target::External(address) => self.external.fetch16(address),
+            Target::External(at) if self.on_chip.cached_fetch(address) => {
+                self.external.fetch_cached16(at)
+            }
+            Target::External(at) => self.external.fetch16(at),
             _ => 0,
         };
         self.fetched = Some((address, word));

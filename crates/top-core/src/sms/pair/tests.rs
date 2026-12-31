@@ -518,7 +518,7 @@ fn standalone_schema_state_and_files_match_pre_pair_bytes() {
         let size = restored.sms_save_file(&mut reencoded, &mut tools).unwrap();
         assert_eq!(&reencoded[..size], &bytes[..len]);
 
-        assert_eq!(current.sms_session_identity().behaviour_epoch, 19);
+        assert_eq!(current.sms_session_identity().behaviour_epoch, 22);
         assert_eq!(
             current.sms_decode(&pos, &mut current.state_scratch()),
             Err(StateError::Layout)

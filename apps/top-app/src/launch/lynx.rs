@@ -10,6 +10,7 @@
 use std::{
     fs, io,
     path::{Path, PathBuf},
+    sync::Arc,
 };
 
 use top_content::{
@@ -21,17 +22,22 @@ use top_content::{
     },
 };
 use top_runtime::{
-    Clock, Runtime, RuntimeOptions,
+    Clock, FrameReceiver, Runtime, RuntimeOptions,
     config::Config,
     launch::lynx::{
         self as rt, LYNX_BLL_DIRECT_LOAD_KEY, LYNX_GEOMETRY_KEY, LYNX_HLE_BOOT_KEY, LYNX_MODEL_KEY,
         LynxLaunchParams, LynxModel,
     },
+    movie::BenchMovie,
 };
 use top_session::{LynxInitialSaves, LynxSession};
 use top_ui::settings::DataFolder;
 
-use super::{BoardStatus, Launch, Refusal, Staged, system_status};
+use super::{
+    BoardStatus, Launch, Refusal, Staged,
+    replay::{self, Replays},
+    system_status,
+};
 use crate::{
     folders::{Folders, GameFiles},
     load_error::{self, Problem},
@@ -114,6 +120,25 @@ impl LynxStart {
             options,
             move |initial| rt::boot_session(&params, &bytes, initial),
         )
+    }
+}
+
+impl<C: Clock + Send + 'static> Replays<C> for LynxStart {
+    fn replay(
+        &self,
+        movie: Arc<BenchMovie>,
+        clock: C,
+        options: RuntimeOptions,
+        bytes: Vec<u8>,
+    ) -> io::Result<(Runtime, FrameReceiver)> {
+        let params = self.params.clone();
+        Runtime::spawn_with(clock, None, options, move |_| {
+            let media = rt::LynxMedia {
+                cartridge: &bytes,
+                boot: params.boot_bytes.as_ref().map(<[u8; 512]>::as_slice),
+            };
+            rt::from_movie(&movie, media, Some(params.presentation)).map_err(replay::refused)
+        })
     }
 }
 
@@ -376,6 +401,7 @@ pub(super) fn stage(
         files,
         board,
         svp_cartridge_boot: false,
+        movie: None,
         family: resolution.family,
         disc_targets: Vec::new(),
         machine_key: None,

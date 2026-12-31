@@ -39,6 +39,11 @@
 //!    write back what is in memory already. MOVCA.L is a store.
 //! 5. **Byte order.** The RAM is little endian, the mode of the console.
 //! 6. **Resets** of both kinds clear CCR. The RAM keeps its content.
+//! 7. **Code in a memory that closes.** With ICE set, a loop that fits in lines
+//!    already read runs without the bus. A program in ROM can thus wait for a
+//!    device that keeps the ROM away. The chip has no lines to serve it from, so
+//!    it marks such a fetch and the board answers from the ROM behind the closed
+//!    bus ([`Cache::covers_fetch`], [`crate::chip::External::fetch_cached16`]).
 //!
 //! # Known unknowns
 //!
@@ -46,6 +51,8 @@
 //! - OCBI, OCI and a cleared V bit drop writes that are not in memory yet. Here
 //!   they are, so a program that throws data away finds it in memory. The same
 //!   holds for a chip that reads memory before the program writes it back.
+//! - A fetch marked as cached may be of a line that the program never read. On
+//!   the chip it would go to the closed bus; here it finds the ROM (quirk 7).
 //! - Data written into the arrays outside the RAM lines is lost here.
 //! - The content of the RAM at power-on is undefined; zero here.
 //!
@@ -54,7 +61,7 @@
 //! See the crate root header: \[2] chapter 4.
 use top_state::pod_struct;
 
-use crate::peripherals::ccn::{CCR, CCR_ICI, CCR_OCE, CCR_OCI, CCR_OIX, CCR_ORA};
+use crate::peripherals::ccn::{CCR, CCR_ICE, CCR_ICI, CCR_OCE, CCR_OCI, CCR_OIX, CCR_ORA};
 
 /// Bytes of the operand cache that can be RAM.
 pub const RAM_SIZE: usize = 0x2000;
@@ -125,6 +132,14 @@ impl Cache {
         true
     }
 
+    /// Whether the instruction cache takes part in a fetch from `address`,
+    /// an address of the program. P2 and P4 never use it. With the MMU on, the
+    /// page decides for the other areas; the caller leaves those out.
+    #[must_use]
+    pub const fn covers_fetch(&self, address: u32) -> bool {
+        self.ccr & CCR_ICE != 0 && !matches!(address >> 29, 5 | 7)
+    }
+
     /// The place in the RAM that a data address of the program names, or
     /// `None` when the RAM is off or the address is elsewhere.
     #[must_use]
@@ -193,4 +208,25 @@ const fn array_offset(address: u32) -> Option<usize> {
         return None;
     }
     Some((((address >> 13) & 1) * HALF + ((address % HALF) & !3)) as usize)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn fetches_use_the_cache_only_when_it_is_on_and_outside_p2_and_p4() {
+        let mut cache = Cache::new();
+        assert!(!cache.covers_fetch(0x8000_0000));
+        assert!(cache.write(CCR, CCR_ICE));
+        for (address, covered) in [
+            (0x0000_0000, true),
+            (0x8000_0000, true),
+            (0xA000_0000, false),
+            (0xC000_0000, true),
+            (0xE000_0000, false),
+        ] {
+            assert_eq!(cache.covers_fetch(address), covered, "{address:08X}");
+        }
+    }
 }

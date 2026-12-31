@@ -65,6 +65,20 @@ shell-menu-apply-patch-file = Apply patch file…
 shell-menu-export-patched-rom = Export patched ROM…
 # Context: Tools menu item. Starts recording the player's input, with the present state of the game, to a movie file. Room: ~28 characters.
 shell-menu-record-movie = Record movie from here
+# Context: Tools menu item. Starts the running game again and records the player's input from that power-on to a movie file. Room: ~28 characters.
+shell-menu-record-movie-start = Record movie from power-on
+# Context: Tooltip of a disabled menu item that records a movie, also after its name in the command list: this machine has no recording. Room: two lines.
+shell-movie-no-system = Movies of this game cannot be recorded yet.
+# Context: Tooltip of a disabled menu item that records a movie, also after its name in the command list. "Accurate" is the execution profile (execution-exact). Room: two lines.
+shell-movie-no-lighter = Movies require Accurate. Choose Accurate in Game settings and reopen the game.
+# Context: Tooltip of a disabled menu item that records a movie, also after its name in the command list: the game uses a modem. Room: two lines.
+shell-movie-no-line = A movie cannot hold what comes over the modem line.
+# Context: Tooltip of a disabled menu item that records a movie, also after its name in the command list: cheats are on. Room: two lines.
+shell-movie-no-cheats = Cheats have changed this game. Record from power-on instead.
+# Context: Tooltip of a disabled menu item that records a movie, also after its name in the command list: the user changed the game's memory in the debugger, or used a cheat that is off now. Room: two lines.
+shell-movie-no-modified = The debugger or a cheat changed this game. Record from power-on instead.
+# Context: Tooltip of a disabled menu item that records a movie, also after its name in the command list, for "Record movie from power-on": the game runs from a patch or another source that is not a file alone. Room: two lines.
+shell-movie-no-restart = This game cannot be started again from its file. Record from here instead.
 # Context: Tools menu item while a movie records. Ends the recording and writes the file. Room: ~28 characters.
 shell-menu-stop-movie = Stop and save movie
 # Context: Tools menu item while a movie plays. Ends the playback; the game goes on live. Room: ~28 characters.
@@ -214,6 +228,8 @@ shell-notice-movie-diverged-go-on = Resume to play the rest without comparing.
 shell-notice-movie-event-refused = The game refused an input of the movie at field { $turn }: { $error }
 # Context: Reason why a movie cannot play on the running game. Room: one line.
 shell-notice-movie-not-here = this game cannot play movies
+# Context: Reason why a movie does not play on the running Magnavox Odyssey game: another game card was in the console. Room: one line.
+shell-notice-movie-other-card = the movie was made with another card
 # Context: Reason why a file does not open as a movie; $error is technical. Room: one line.
 shell-notice-movie-unreadable = the file is not a readable movie ({ $error })
 # Context: Notice after something failed while time was locked; $error is the technical reason in English. Room: one or two lines.
@@ -1109,6 +1125,8 @@ shell-ra-rich-presence = Rich Presence: { $presence }
 
 # Context: Button of the notice after a screenshot: opens its folder. Room: ~16 characters.
 shell-notice-show-in-folder = Show in folder
+# Context: Button of the notice after a movie was saved: puts the path of the file on the clipboard. Room: ~16 characters.
+shell-notice-copy-path = Copy path
 # Context: Line of the Developer view's guest diagnostic toast, before Copy prompt. The prompt itself stays in English on purpose. Room: one line.
 shell-guest-prompt-offer = { -product-name } can write a prompt that asks your AI assistant to fix it.
 # Context: Button of the guest diagnostic toast: copies an English prompt for an AI assistant. Room: ~16 characters.

@@ -4,14 +4,20 @@
 //! A card is wiring and holds no program, so all twelve are in the build and
 //! there is no file to open (ADR-0066 §3.1).
 
-use std::{io, num::NonZeroU64, sync::LazyLock};
+use std::{
+    io,
+    num::NonZeroU64,
+    sync::{Arc, LazyLock},
+};
 
 use top_content::{BuiltInId, Family};
 use top_host_api::{OptionCategory, OptionDef};
+use top_i18n::t;
 use top_runtime::{
-    Clock, Runtime, RuntimeOptions,
+    Clock, FrameReceiver, Runtime, RuntimeOptions,
     config::Config,
     launch::odyssey::{self as rt, Card, Console},
+    movie::BenchMovie,
 };
 use top_session::{
     OdysseySession,
@@ -19,7 +25,10 @@ use top_session::{
 };
 use top_ui::{settings::DataFolder, shell::BoardSource};
 
-use super::{BoardStatus, Launch, Refusal, Staged};
+use super::{
+    BoardStatus, Launch, Refusal, Staged,
+    replay::{self, Replays},
+};
 use crate::{
     folders::{Folders, GameFiles},
     library::built_in::Entry,
@@ -171,6 +180,27 @@ impl OdysseyStart {
     }
 }
 
+impl<C: Clock + Send + 'static> Replays<C> for OdysseyStart {
+    fn replay(
+        &self,
+        movie: Arc<BenchMovie>,
+        clock: C,
+        options: RuntimeOptions,
+        _: Vec<u8>,
+    ) -> io::Result<(Runtime, FrameReceiver)> {
+        let links = self.0.links;
+        Runtime::spawn_with(clock, None, options, move |_| {
+            let session = rt::from_movie(&movie).map_err(replay::refused)?;
+            // The movie brings its own card, which is not the running game's.
+            if session.config().links == links {
+                Ok(session)
+            } else {
+                Err(io::Error::other(t!("shell-notice-movie-other-card")))
+            }
+        })
+    }
+}
+
 /// Prepare a card before the running game is touched.
 #[allow(clippy::result_large_err)] // Cold launch-error path.
 fn stage(config: &Config, folders: &Folders, entry: &Entry) -> Result<Staged, Refusal> {
@@ -208,6 +238,7 @@ fn stage(config: &Config, folders: &Folders, entry: &Entry) -> Result<Staged, Re
             sms_profile: None,
         },
         svp_cartridge_boot: false,
+        movie: None,
         family: Family::Odyssey,
         disc_targets: Vec::new(),
         machine_key: None,

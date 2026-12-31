@@ -1566,6 +1566,48 @@ impl Prepared {
             },
         )
     }
+
+    /// Start the machine of `movie` with these files. It has no save path, so
+    /// a playback writes nothing.
+    ///
+    /// # Errors
+    /// Reports what [`from_movie`] refuses.
+    pub fn replay(
+        self,
+        movie: std::sync::Arc<BenchMovie>,
+        clock: impl Clock + Send + 'static,
+        options: RuntimeOptions,
+        symbols: A7800Symbols,
+    ) -> io::Result<(Runtime, FrameReceiver)> {
+        Runtime::spawn_with(clock, None, options, move |_| {
+            let media = A7800Media {
+                cartridge: &self.image,
+                bios: &self.bios,
+                hsc_rom: self.hsc_rom.as_deref(),
+                bupchip: self.music.as_ref(),
+            };
+            let mut session =
+                from_movie(&movie, media).map_err(|error| io::Error::other(error.to_string()))?;
+            self.present(&mut session);
+            if !symbols.is_empty() {
+                session.set_symbols(symbols);
+            }
+            Ok(session)
+        })
+    }
+
+    /// What the host sets that does not bind a movie.
+    fn present(&self, session: &mut A7800Session) {
+        // "From the game" picked while it runs means the header or the
+        // catalogue, not what an override plugged in at this start.
+        if let Ok(authored) = resolve_with_music(&self.image, BoardChoice::Auto, None, true)
+            .or_else(|_| resolve(&self.image, BoardChoice::Header))
+        {
+            session.set_authored_controllers(authored.board().controllers);
+        }
+        session.set_presentation(self.settings.presentation.clone());
+        session.set_run_ahead(self.settings.run_ahead);
+    }
 }
 
 /// Why a 7800 cannot start.
@@ -1617,15 +1659,7 @@ fn boot(
         )
     }
     .map_err(PreflightError::Launch)?;
-    // "From the game" picked while it runs means the header or the catalogue,
-    // not what an override plugged in at this start.
-    if let Ok(authored) = resolve_with_music(&prepared.image, BoardChoice::Auto, None, true)
-        .or_else(|_| resolve(&prepared.image, BoardChoice::Header))
-    {
-        session.set_authored_controllers(authored.board().controllers);
-    }
-    session.set_presentation(prepared.settings.presentation.clone());
-    session.set_run_ahead(prepared.settings.run_ahead);
+    prepared.present(&mut session);
     Ok(session)
 }
 

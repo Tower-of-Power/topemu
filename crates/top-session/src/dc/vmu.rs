@@ -162,6 +162,7 @@ impl DcSession {
             }
             VmuMount::Image(flash)
         };
+        self.drop_blocks();
         self.system
             .dc_insert_vmu(path, unit, mount)
             .map_err(|_| EventError::Refused)?;
@@ -189,6 +190,7 @@ impl DcSession {
             return Ok(());
         };
         let flash = flash.into_owned();
+        self.drop_blocks();
         self.system
             .dc_insert_vmu(path, [0; 32], VmuMount::Empty)
             .map_err(|_| EventError::Refused)?;

@@ -37,5 +37,7 @@ Capture frame sync, data, SCLK and an output flag set by the handler.
 
 Start the TX1 seed on the write, without the synchroniser. Fetch its
 successor one and a half bits later and request IRQ1 on the fetch that
-wraps the index. Keep fractional word progress across snapshots. External
+wraps the index. Keep fractional word progress across snapshots. A divider
+write inside a word moves the later bit positions at once, so `sport_tx_bit`
+can skip edges of that word. `sport_tx` still delivers it whole. External
 DCS timing uses 320 DSP cycles.

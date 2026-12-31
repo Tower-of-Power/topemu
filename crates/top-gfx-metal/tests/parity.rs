@@ -3,7 +3,8 @@
 //!
 //! The tests need a Metal device. Without one they say so and pass. They also
 //! pass on a device that rounds in another way, unless the probe offers it to
-//! the player.
+//! the player. With `TOP_REQUIRE_METAL` set, both cases fail
+//! (`.github/workflows/metal.yml`).
 
 #![cfg(target_os = "macos")]
 
@@ -18,7 +19,8 @@ fn renderer() -> Option<MetalRenderer> {
     match MetalRenderer::new() {
         Ok(renderer) => Some(renderer),
         Err(error @ (MetalError::NoDevice | MetalError::Arithmetic))
-            if !SystemMetalProbe.probe().available =>
+            if !SystemMetalProbe.probe().available
+                && std::env::var_os("TOP_REQUIRE_METAL").is_none() =>
         {
             eprintln!("skipped: {error}");
             None

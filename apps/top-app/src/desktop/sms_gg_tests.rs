@@ -1281,6 +1281,7 @@ fn a_movie_plays_on_the_console_that_recorded_it_whatever_the_player_uses_now() 
         app.config.settings.options.remove(top_host_api::ENHANCED_PSG_KEY);
         let path = write(&scratch.0, name, &cart);
         app.open(&path).unwrap();
+        barrier(&mut app);
         assert!(movies::can_record(game(&mut app)), "{name}");
         let core = &mut game(&mut app).core;
         // Ends on a whole field, where a recording can start.

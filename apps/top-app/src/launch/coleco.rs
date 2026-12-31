@@ -147,6 +147,7 @@ pub(super) fn stage(
             ..super::system_status(resolution)
         },
         svp_cartridge_boot: false,
+        movie: None,
         family: resolution.family,
         disc_targets: Vec::new(),
         machine_key: None,
