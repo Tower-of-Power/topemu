@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
-use alloc::{vec, vec::Vec};
+use alloc::{format, vec, vec::Vec};
 use core::num::NonZeroU64;
 use top_core::nes::prelude::*;
 use top_core::{
@@ -1478,6 +1478,112 @@ fn a_port_change_that_waits_is_in_the_state() {
         });
         assert_eq!(hashes[0], hashes[1], "{profile:?}, {device}");
     }
+}
+
+/// The devices that a console reports queue the same changes in a new one, and
+/// so does a console that starts again.
+#[test]
+fn the_devices_of_a_start_queue_the_same_changes_again() {
+    use super::{
+        NES_FOUR_SCORE as FOUR, NES_HORI_4P as HORI, NES_JOYPAD as PAD, NES_POWER_PAD_A as MAT,
+        NES_SNES_MOUSE as MOUSE, NES_ZAPPER as ZAPPER,
+    };
+    use top_core::nes::{
+        NesConsoleProfile::{AvFamicom, FamicomRf, Nes001},
+        PowerOnRamPattern,
+    };
+    use top_host_api::PortSet;
+
+    // Without a battery, so that both ways of starting give the same RAM.
+    let mut rom = battery_rom();
+    rom[6] = 0;
+    for (profile, chosen, plugged) in [
+        (Nes001, [FOUR, PAD], [FOUR, FOUR]),
+        (Nes001, [PAD, FOUR], [FOUR, FOUR]),
+        (Nes001, [FOUR, FOUR], [FOUR, FOUR]),
+        (Nes001, [ZAPPER, FOUR], [FOUR, FOUR]),
+        (Nes001, [FOUR, ZAPPER], [PAD, ZAPPER]),
+        (Nes001, [FOUR, HORI], [FOUR, FOUR]),
+        (Nes001, [MAT, ZAPPER], [MAT, ZAPPER]),
+        (AvFamicom, [FOUR, HORI], [FOUR, HORI]),
+        (AvFamicom, [FOUR, ZAPPER], [FOUR, ZAPPER]),
+        (AvFamicom, [FOUR, MOUSE], [PAD, MOUSE]),
+        (AvFamicom, [MOUSE, FOUR], [FOUR, FOUR]),
+        (AvFamicom, [MOUSE, HORI], [MOUSE, HORI]),
+        (FamicomRf, [FOUR, HORI], [PAD, HORI]),
+        (FamicomRf, [ZAPPER, FOUR], [PAD, PAD]),
+    ] {
+        let what = format!("{profile:?}, {chosen:?}");
+        let boot = |port_devices, ram_pattern| {
+            let mut config = NesConfig::new(profile);
+            config.ram_pattern = ram_pattern;
+            let options = super::NesBootOptions {
+                port_devices,
+                ..super::NesBootOptions::default()
+            };
+            boot_desktop_session(&rom, config, options, None).unwrap()
+        };
+        let devices =
+            |session: &NesSession| [0, 1].map(|port| PortSet::device(session, port).unwrap());
+        let mut first = boot(chosen, PowerOnRamPattern::AllZero);
+        assert_eq!(devices(&first), plugged, "{what}");
+        let mut second = boot(plugged, PowerOnRamPattern::AllZero);
+        assert_eq!(devices(&second), plugged, "{what}");
+        let hash = first.state_hash().unwrap();
+        assert_eq!(second.state_hash().unwrap(), hash, "{what}");
+
+        push_opt(&mut first, super::NES_POWER_ON_RAM_KEY, "all-ff").unwrap();
+        assert_eq!(devices(&first), plugged, "{what} again");
+        let hash = first.state_hash().unwrap();
+        let mut other = boot(plugged, PowerOnRamPattern::AllFf);
+        assert_eq!(other.state_hash().unwrap(), hash, "{what} again");
+
+        first.run_frame().unwrap();
+        assert_eq!(devices(&first), plugged, "{what} after a field");
+    }
+}
+
+/// An input that needs more than one place in the queue is refused whole.
+#[test]
+fn an_input_that_finds_the_queue_almost_full_leaves_nothing_in_it() {
+    use top_core::nes::NesConsoleProfile::{FamicomRf, Nes001};
+    use top_host_api::PortSet;
+
+    let pad = |port, buttons| HostEvent {
+        at: None,
+        kind: HostEventKind::Pad { port, buttons },
+    };
+    let fill = |profile, port_devices| {
+        let options = super::NesBootOptions {
+            port_devices,
+            ..super::NesBootOptions::default()
+        };
+        let config = NesConfig::new(profile);
+        let mut session = boot_desktop_session(&battery_rom(), config, options, None).unwrap();
+        while session.system().nes_event_room() > 1 {
+            session.push_event(pad(0, 0)).unwrap();
+        }
+        session
+    };
+
+    let mut session = fill(FamicomRf, [super::NES_JOYPAD; 2]);
+    let hash = session.state_hash().unwrap();
+    let microphone = pad(1, 1 << 9);
+    assert_eq!(
+        CoreSession::push_event(&mut session, microphone.clone()),
+        Err(EventError::Full)
+    );
+    assert_eq!(session.state_hash().unwrap(), hash);
+    CoreSession::push_event(&mut session, pad(0, 0)).unwrap();
+    session.run_frame().unwrap();
+    CoreSession::push_event(&mut session, microphone).unwrap();
+
+    let four_score = [super::NES_FOUR_SCORE; 2];
+    let mut session = fill(Nes001, four_score);
+    let hash = session.state_hash().unwrap();
+    assert!(PortSet::set_device(&mut session, 1, super::NES_ZAPPER).is_err());
+    assert_eq!(session.state_hash().unwrap(), hash);
+    assert_eq!(PortSet::device(&session, 1), Some(super::NES_FOUR_SCORE));
 }
 
 #[test]

@@ -822,6 +822,45 @@ impl NesDesktop {
     }
 }
 
+/// Whether a port of this console takes the device. The second port of a
+/// Famicom is its expansion port and, on an AV Famicom, also a jack.
+fn port_takes(profile: NesConsoleProfile, port: usize, device: u32) -> bool {
+    let famicom = profile.has_famicom_expansion();
+    let expansion = famicom && port == 1;
+    let jack = profile != NesConsoleProfile::FamicomRf;
+    match device {
+        NES_JOYPAD => true,
+        NES_FOUR_SCORE => jack,
+        NES_HORI_4P | NES_FAMILY_TRAINER_B | NES_FAMILY_TRAINER_A => expansion,
+        NES_ZAPPER | NES_VAUS => expansion || !famicom,
+        NES_POWER_PAD_B | NES_POWER_PAD_A => !famicom,
+        NES_SNES_MOUSE => expansion || jack,
+        _ => false,
+    }
+}
+
+/// The devices that two choices leave plugged in, as if the second one was made
+/// after the first. A port keeps its pad when it does not take the device.
+///
+/// A Four Score is in both jacks: it takes the place of what was in the first
+/// one, and another device in a jack takes it out of both. The result gives
+/// itself again.
+fn plugged_in(profile: NesConsoleProfile, chosen: [u32; 2]) -> [u32; 2] {
+    let [first, second] = [0, 1].map(|port| {
+        if port_takes(profile, port, chosen[port]) {
+            chosen[port]
+        } else {
+            NES_JOYPAD
+        }
+    });
+    let second_in_jack = !profile.has_famicom_expansion() || second == NES_SNES_MOUSE;
+    match (first, second) {
+        (_, NES_FOUR_SCORE) | (NES_FOUR_SCORE, NES_JOYPAD) => [NES_FOUR_SCORE; 2],
+        (NES_FOUR_SCORE, _) if second_in_jack => [NES_JOYPAD, second],
+        _ => [first, second],
+    }
+}
+
 const fn port_device_id(device: NesPortDevice) -> u32 {
     match device {
         NesPortDevice::Unplugged | NesPortDevice::StandardPad => NES_JOYPAD,
@@ -1115,11 +1154,7 @@ impl NesSession {
             desktop,
         };
         session.sync_extra_sprites();
-        for (port, device) in initial_ports.into_iter().enumerate() {
-            if device != NES_JOYPAD {
-                let _ = session.set_port_device(port, device, None);
-            }
-        }
+        session.plug_in(initial_ports);
         session
     }
 
@@ -1290,6 +1325,19 @@ impl NesSession {
         }
     }
 
+    /// Plug the chosen devices into a console that has not run. Each change
+    /// waits in the state of the machine, so there is one for each device: the
+    /// ports that the console then reports queue the same changes again.
+    fn plug_in(&mut self, chosen: [u32; 2]) {
+        let devices = plugged_in(self.system.nes_config().profile, chosen);
+        for (port, device) in devices.into_iter().enumerate() {
+            let second_half = port == 1 && device == NES_FOUR_SCORE;
+            if device != NES_JOYPAD && !second_half {
+                let _ = self.set_port_device(port, device, None);
+            }
+        }
+    }
+
     /// The devices that later input is for are read back from the machine, so
     /// a session that starts from its state has the same ones.
     fn set_port_device(
@@ -1312,19 +1360,18 @@ impl NesSession {
         if self.gate.active_claim() == Some(IntegrityClaim::Verify) {
             return Err(ControlError::Refused);
         }
-        if port > 1 {
+        let profile = self.system.nes_config().profile;
+        // The most changes that one device needs. Either all of them wait in
+        // the state or none does.
+        if port > 1 || !port_takes(profile, port, device) || self.system.nes_event_room() < 3 {
             return Err(ControlError::Unsupported);
         }
-        let profile = self.system.nes_config().profile;
         let is_famicom = profile.has_famicom_expansion();
         let was_four_score = self.desktop.active_ports[port] == NES_FOUR_SCORE;
         let target = at.unwrap_or_else(|| self.next_topology_cut());
         match device {
             NES_JOYPAD => self.attach_joypad_port(port, profile, was_four_score, target)?,
             NES_FOUR_SCORE => {
-                if profile == NesConsoleProfile::FamicomRf {
-                    return Err(ControlError::Unsupported);
-                }
                 self.push_port_event(
                     Some(target),
                     NesHostEvent::AttachPort {
@@ -1335,9 +1382,6 @@ impl NesSession {
                 .map_err(map_port_event_error)?;
             }
             NES_HORI_4P | NES_FAMILY_TRAINER_B | NES_FAMILY_TRAINER_A => {
-                if !is_famicom || port == 0 {
-                    return Err(ControlError::Unsupported);
-                }
                 let exp = match device {
                     NES_HORI_4P => NesExpansionDevice::Hori4Players,
                     NES_FAMILY_TRAINER_B => NesExpansionDevice::FamilyTrainerSideB,
@@ -1347,9 +1391,6 @@ impl NesSession {
                     .map_err(map_port_event_error)?;
             }
             NES_ZAPPER | NES_VAUS if is_famicom => {
-                if port == 0 {
-                    return Err(ControlError::Unsupported);
-                }
                 let exp = if device == NES_ZAPPER {
                     NesExpansionDevice::Zapper
                 } else {
@@ -1359,9 +1400,6 @@ impl NesSession {
                     .map_err(map_port_event_error)?;
             }
             NES_ZAPPER | NES_VAUS | NES_POWER_PAD_B | NES_POWER_PAD_A => {
-                if is_famicom {
-                    return Err(ControlError::Unsupported);
-                }
                 let jack = match device {
                     NES_ZAPPER => NesPortDevice::Zapper,
                     NES_VAUS => NesPortDevice::Vaus,
@@ -1371,9 +1409,6 @@ impl NesSession {
                 self.attach_jack_replacing_four_score(port, jack, was_four_score, target)?;
             }
             NES_SNES_MOUSE if profile == NesConsoleProfile::FamicomRf => {
-                if port == 0 {
-                    return Err(ControlError::Unsupported);
-                }
                 self.push_port_event(
                     Some(target),
                     NesHostEvent::AttachExpansion(NesExpansionDevice::SnesMousePort2),
@@ -1803,11 +1838,7 @@ impl NesSession {
         self.desktop.sync_wram_mirror(&self.system);
         let desired_ports = self.desktop.active_ports;
         self.desktop.sync_ports(&self.system);
-        for (port, device) in desired_ports.into_iter().enumerate() {
-            if device != NES_JOYPAD {
-                let _ = self.set_port_device(port, device, None);
-            }
-        }
+        self.plug_in(desired_ports);
         Ok(())
     }
     fn push_desktop_pad(
@@ -1818,8 +1849,12 @@ impl NesSession {
     ) -> Result<(), EventError> {
         // Famicom RF controller 2 microphone mapped to X (bit 9) on port 1.
         if port == 1 && self.system.nes_config().profile.has_pad2_mic() {
+            // The microphone and the pad are one input: both go in or none.
+            if self.system.nes_event_room() < 2 {
+                return Err(EventError::Full);
+            }
             let mic = (buttons & (1 << 9)) != 0;
-            let _ = self.push_port_event(at, NesHostEvent::Microphone(mic));
+            self.push_port_event(at, NesHostEvent::Microphone(mic))?;
         }
         let port_idx = usize::try_from(port).map_err(|_| EventError::Unsupported)?;
         let port_u8 = u8::try_from(port).map_err(|_| EventError::Unsupported)?;

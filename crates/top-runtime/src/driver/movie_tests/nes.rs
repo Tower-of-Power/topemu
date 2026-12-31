@@ -5,7 +5,7 @@ use top_host_api::GunInput;
 use top_session::{
     NES_CONSOLE_KEY, NES_EXPANSION_AUDIO_MOD_KEY, NES_JOYPAD, NES_OVERSCAN_CROP_KEY, NES_PORT_KEYS,
     NES_POWER_ON_RAM_KEY, NES_REGION_KEY, NES_SPRITE_LIMIT_KEY, NES_ZAPPER, NesConsoleChoice,
-    NesCropPreset, NesPowerOnRamChoice, NesRegionChoice, NesSession,
+    NesCropPreset, NesPowerOnRamChoice, NesRegionChoice, NesSession, nes_port_device_from_option,
 };
 use top_workbench::Mark;
 
@@ -302,6 +302,58 @@ fn each_device_and_its_change_replay() {
         let end = hash(&mut recorder);
         let movie = recorder.stop();
         assert_eq!(replay(&movie), (REPRODUCED, end), "{what} from here");
+    }
+}
+
+/// The devices that were chosen before the start wait in the queue of the
+/// console, so a replay has to queue the same changes.
+#[test]
+fn devices_that_were_chosen_before_the_start_replay() {
+    use NesConsoleChoice::{AvFamicom, Nes001};
+
+    let tap = |port, socket| HostEventKind::TapPad {
+        ea: port == 0,
+        port,
+        socket,
+        buttons: 1 << (Button::Up as u8),
+    };
+    let alone = devices().into_iter().map(|(console, port, device, used)| {
+        let mut ports = ["pad"; 2];
+        ports[port] = device;
+        (console, ports, used)
+    });
+    let pairs = [
+        (Nes001, ["pad", "four-score"], tap(1, 2)),
+        (Nes001, ["four-score", "four-score"], tap(0, 3)),
+        (Nes001, ["zapper", "four-score"], tap(0, 2)),
+        (Nes001, ["four-score", "zapper"], gun(64, 100)),
+        (Nes001, ["power-pad-a", "zapper"], gun(64, 100)),
+        (AvFamicom, ["four-score", "hori-4p"], tap(0, 2)),
+        (AvFamicom, ["four-score", "zapper"], gun(64, 100)),
+    ];
+    let clock = VirtualClock::default();
+    for (console, ports, used) in alone.chain(pairs) {
+        let what = format!("{console:?}, {ports:?}");
+        let launch = NesLaunch {
+            console,
+            port_devices: ports.map(|device| nes_port_device_from_option(device).unwrap()),
+            ..settings()
+        };
+        let play = |rig: &mut Rig<'_>, given: bool| {
+            rig.run(1);
+            if given {
+                input(rig, used.clone());
+            }
+            rig.run(3);
+            hash(rig)
+        };
+        let mut recorder = rig(&clock, boot(&launch), None);
+        recorder.record();
+        let end = play(&mut recorder, true);
+        let movie = recorder.stop();
+        let mut unused = rig(&clock, boot(&launch), None);
+        assert_ne!(play(&mut unused, false), end, "{what} is used");
+        assert_eq!(replay(&movie), (REPRODUCED, end), "{what}");
     }
 }
 

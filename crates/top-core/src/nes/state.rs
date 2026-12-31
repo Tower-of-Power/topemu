@@ -1237,6 +1237,10 @@ impl HostInputs {
         }
     }
 
+    pub(super) fn room(&self) -> usize {
+        HOST_QUEUE_LEN - usize::from(self.len)
+    }
+
     /// Admit a timestamped event; non-cut attach queueing is caller-gated (`NesSession` enforces `next_topology_cut`).
     pub(super) fn admit(
         &mut self,

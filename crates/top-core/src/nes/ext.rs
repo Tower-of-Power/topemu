@@ -108,6 +108,10 @@ pub trait NesExt: Sized {
     /// Refuses unsupported ports or controls, foreign or past cuts, and a full queue.
     fn nes_push_event(&mut self, at: Time, event: NesHostEvent) -> Result<(), NesHostEventError>;
 
+    /// How many more host inputs the queue takes before the machine runs.
+    #[must_use]
+    fn nes_event_room(&self) -> usize;
+
     /// The FDS board at the retained cut, including its drive and disk delta.
     #[must_use]
     fn nes_fds(&self) -> Option<&FdsBoard>;

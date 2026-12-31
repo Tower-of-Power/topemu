@@ -359,6 +359,10 @@ impl NesExt for System<Nes> {
         )
     }
 
+    fn nes_event_room(&self) -> usize {
+        self.machine().host.room()
+    }
+
     fn nes_fds(&self) -> Option<&FdsBoard> {
         self.machine().cart.fds()
     }
