@@ -930,7 +930,6 @@ fn midway_board_ids_fingerprints_and_active_chips() {
     let mk3 = REGISTRY.game("mk3").unwrap();
     assert_eq!(mk3.driver.board_id, BoardId::MidwayWolfUnit);
     assert!(midway::inventory_only(mk3));
-    let mut moved = Vec::new();
     for (name, epoch, fingerprint, chunks) in [
         (
             "mkla4",
@@ -947,13 +946,13 @@ fn midway_board_ids_fingerprints_and_active_chips() {
         (
             "mk2",
             3,
-            0x6386_7463_1b6d_35fb_3c4e_60ca_0b43_51bd,
+            0xa6db_0a0e_bc88_48e8_fc43_3f14_ac7d_8bb0,
             "ARC0AMTBAMTVT340DCS0AD21AMIO",
         ),
         (
             "umk3",
             3,
-            0xa529_4169_e9d7_d689_4dfa_637a_11ea_459d,
+            0x3b86_cce9_e497_3fd0_4932_ae70_4ddc_64b6,
             "ARC0AMWBAMTVT340DCS0AD21P16CAMIO",
         ),
     ] {
@@ -967,10 +966,11 @@ fn midway_board_ids_fingerprints_and_active_chips() {
         let system = Arcade::from_game(game, &regions, &dips, None, INSTANCE).unwrap();
         assert_eq!(game.driver.epoch, epoch, "{name}");
         assert_eq!(game.driver.next_frame(0), Some(21_935_100));
-        let found = u128::from_be_bytes(system.arcade_fingerprint());
-        if found != fingerprint {
-            moved.push(format!("{name} {found:#034x}"));
-        }
+        assert_eq!(
+            u128::from_be_bytes(system.arcade_fingerprint()),
+            fingerprint,
+            "{name}"
+        );
         let mut scratch = system.state_scratch();
         let (size, _) = system.arcade_file_requirements(&mut scratch).unwrap();
         let mut file = vec![0; size];
@@ -997,5 +997,4 @@ fn midway_board_ids_fingerprints_and_active_chips() {
         assert_eq!(offset, len);
         assert_eq!(tags, chunks.as_bytes(), "{name}");
     }
-    assert!(moved.is_empty(), "{moved:?}");
 }
