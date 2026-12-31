@@ -1,0 +1,506 @@
+// SPDX-License-Identifier: MPL-2.0
+//! Movies of the Neo Geo AES and MVS on the common container (ADR-0042 §2.13).
+//! The scenarios of the removed `NeoGeoMovie` tests are here: three fields with
+//! a switch and a card change between them, a start with another date, and a
+//! change of the clock. Firmware and cartridges are a few instructions written
+//! for these tests.
+use top_core::neogeo::{CartRamProfile, Cartridge, Upd4990a};
+use top_host_api::{
+    DevicePath,
+    clock::{BOOT_START, CivilTime, ClockAct, ClockChoice},
+    neogeo::{CARD_BYTES, CabinetAct, CabinetSwitch},
+};
+use top_session::{
+    NeoGeoBoard, NeoGeoBoardVariant, NeoGeoControllerKind, NeoGeoFirmware, NeoGeoFirmwareClass,
+    NeoGeoPowerOn, NeoGeoRtcSeed, NeoGeoSession, NeoGeoWiring, ResolvedNeoGeoSettings,
+};
+use top_workbench::SeatManifest;
+
+use super::*;
+use crate::{
+    NeoGeoCabinetAction,
+    launch::neogeo::{
+        BOARD, NeoGeoMedia, ReplayLaunchError, TvStandard, from_manifest, from_movie,
+    },
+    movie::{SEAT, Verification},
+    neogeo_desktop::{
+        NeoGeoDesktop,
+        tests::{firmware, game, open, words},
+    },
+};
+
+const DATE: CivilTime = CivilTime::new(806_068_800).unwrap();
+const OTHER_DATE: CivilTime = CivilTime::new(915_246_245).unwrap();
+
+/// It reads the controls, the switches, the coin slots and the card for ever,
+/// and keeps in work RAM a sum that depends on when each of them changed.
+fn reader_game() -> Cartridge {
+    let mut code = vec![0x7000, 0x7200]; // MOVEQ #0,D0; MOVEQ #0,D1
+    let ports = [
+        0x30_0000, // the first player
+        0x30_0001, // the DIP switches
+        0x32_0001, // coins, service and the calendar
+        0x34_0000, // the second player
+        0x38_0000, // start, select and the state of the card slot
+        0x80_0001, // the first byte of the card
+    ];
+    let start = code.len();
+    for port in ports {
+        let [_, high, low @ ..] = u32::to_be_bytes(port);
+        // D1 = 3 * D1 + port. A sum that only rotates comes back to the same
+        // value after 16 passes, so some presses would leave no trace.
+        // MOVE.B port,D0; MOVE.L D1,D2; ADD.L D1,D1; ADD.L D2,D1; ADD.L D0,D1
+        code.extend([0x1039, high.into(), u16::from_be_bytes(low)]);
+        code.extend([0x2401, 0xd281, 0xd282, 0xd280]);
+    }
+    code.extend([0x23c1, 0x0010, 0x0000]); // MOVE.L D1,$100000
+    code.extend([0x13fc, 0, 0x0030, 0x0001]); // the watchdog
+    let back = u16::try_from(2 * (code.len() + 1 - start)).unwrap();
+    code.extend([0x6000, back.wrapping_neg()]); // BRA.W
+    let mut program = vec![0; 0x10_0000];
+    words(&mut program, 0x100, &code);
+    Cartridge {
+        p: program.into(),
+        m1: vec![0x76; 0x1_0000].into(),
+        ..Cartridge::default()
+    }
+}
+
+fn media(cartridge: Cartridge) -> NeoGeoMedia {
+    NeoGeoMedia {
+        firmware: firmware(),
+        cartridges: vec![Some(cartridge)],
+    }
+}
+
+/// An MVS of one slot with a card in its slot and something in its backup RAM.
+fn start(date: CivilTime) -> (NeoGeoPowerOn, NeoGeoRtcSeed) {
+    let seed = NeoGeoRtcSeed::new(ClockChoice::Fixed(date));
+    let mut start = NeoGeoPowerOn::default();
+    start.cabinet.fit = NeoGeoBoardVariant::Mv1.fit();
+    start.cabinet.rtc = seed.rtc;
+    let mut backup = vec![0; 0x1_0000];
+    backup[0x320] = 0x5a;
+    start.cabinet.backup = Some(backup.into());
+    start.card.inserted = true;
+    start.card.image = Some(vec![0x11; CARD_BYTES].into());
+    (start, seed)
+}
+
+const fn mvs(variant: NeoGeoBoardVariant) -> NeoGeoWiring {
+    NeoGeoWiring {
+        board: NeoGeoBoard::Mvs,
+        variant: Some(variant),
+        tv: TvStandard::Ntsc,
+        controller: NeoGeoControllerKind::Standard,
+    }
+}
+
+fn boot(
+    wiring: NeoGeoWiring,
+    media: NeoGeoMedia,
+    start: &NeoGeoPowerOn,
+    seed: Option<NeoGeoRtcSeed>,
+) -> NeoGeoDesktop {
+    let class = NeoGeoFirmwareClass::Stock;
+    let settings = ResolvedNeoGeoSettings::new(wiring.board, class);
+    let NeoGeoMedia {
+        firmware,
+        cartridges,
+    } = media;
+    let session =
+        NeoGeoSession::boot_wired(wiring, firmware, cartridges, start, seed, settings).unwrap();
+    NeoGeoDesktop::new(session, None).unwrap()
+}
+
+fn cabinet_at(date: CivilTime) -> NeoGeoDesktop {
+    let (start, seed) = start(date);
+    let wiring = mvs(NeoGeoBoardVariant::Mv1);
+    boot(wiring, media(reader_game()), &start, Some(seed))
+}
+
+fn cabinet() -> NeoGeoDesktop {
+    cabinet_at(DATE)
+}
+
+fn send(rig: &mut Rig<'_>, kind: HostEventKind) {
+    let event = HostEvent { at: None, kind };
+    rig.driver.command(Command::Input(event)).unwrap();
+}
+
+fn press(rig: &mut Rig<'_>, action: NeoGeoCabinetAction) {
+    rig.driver.command(Command::NeoGeoCabinet(action)).unwrap();
+}
+
+fn hold(rig: &mut Rig<'_>, port: u32, buttons: u16) {
+    send(rig, HostEventKind::Pad { port, buttons });
+}
+
+fn card_in(byte: u8) -> HostEventKind {
+    HostEventKind::NeoGeoCabinet(CabinetAct::CardIn {
+        image: Box::new([byte; CARD_BYTES]),
+        write_protected: false,
+    })
+}
+
+fn stored(rig: &mut Rig<'_>) -> (BenchMovie, u64) {
+    let end = rig.driver.session.state_hash().unwrap();
+    let movie = rig.stop();
+    (BenchMovie::decode(&movie.encode().unwrap()).unwrap(), end)
+}
+
+/// Play `movie` on the machine that its own manifest describes.
+fn replay(movie: &BenchMovie, media: NeoGeoMedia) -> (MovieEvent, u64) {
+    let clock = VirtualClock::default();
+    let mut player = rig(&clock, from_movie(movie, media).unwrap(), None);
+    player.play(movie).unwrap();
+    let event = player.paused_by();
+    (event, player.driver.session.state_hash().unwrap())
+}
+
+/// The movie without the record at `left_out`.
+fn without(movie: &BenchMovie, left_out: usize) -> BenchMovie {
+    let (manifest, start) = (movie.manifest.clone(), movie.start.clone());
+    let mut recorder = Recorder::new(manifest, start, ANCHOR_INTERVAL).unwrap();
+    let first = movie.anchors[0].seats.clone();
+    recorder.anchor(first, None).unwrap();
+    for turn in 0..movie.end {
+        for (index, record) in movie.log.records().iter().enumerate() {
+            if let Record::Input { seat, event, .. } = record
+                && record.turn() == turn
+                && index != left_out
+            {
+                recorder.input(*seat, Time::md(0), event.clone());
+            }
+        }
+        recorder.end_turn();
+    }
+    let last = movie.anchors.last().unwrap().seats.clone();
+    recorder.finish(Some(last)).unwrap()
+}
+
+/// Every control of the cabinet, each some fields after the last one.
+fn everything(rig: &mut Rig<'_>) {
+    rig.run(2);
+    hold(rig, 0, 1 << Button::Left as u8);
+    rig.run(3);
+    press(rig, NeoGeoCabinetAction::Coin1);
+    rig.run(3);
+    press(rig, NeoGeoCabinetAction::Coin2);
+    rig.run(3);
+    press(rig, NeoGeoCabinetAction::Service);
+    rig.run(3);
+    press(rig, NeoGeoCabinetAction::SetLiveDip { bit: 6, on: true });
+    rig.run(3);
+    press(rig, NeoGeoCabinetAction::SetCardWriteProtect(true));
+    rig.run(3);
+    press(rig, NeoGeoCabinetAction::EjectCard);
+    rig.run(3);
+    send(rig, card_in(0x22));
+    rig.run(3);
+}
+
+#[test]
+fn a_cabinet_records_from_power_on_and_replays_with_every_control() {
+    let clock = VirtualClock::default();
+    let mut rig = rig(&clock, cabinet(), None);
+    rig.record();
+    everything(&mut rig);
+    let (movie, end) = stored(&mut rig);
+    assert!(matches!(movie.start, MovieStart::PowerOn { .. }));
+    assert_eq!((movie.end, movie.log.records().len()), (26, 8));
+    assert_eq!(replay(&movie, media(reader_game())), (REPRODUCED, end));
+
+    // The game sees each of them, so a movie without it ends elsewhere.
+    for record in 0..movie.log.records().len() {
+        let (event, _) = replay(&without(&movie, record), media(reader_game()));
+        assert!(
+            matches!(event, MovieEvent::Diverged(_)),
+            "record {record}: {event:?}"
+        );
+    }
+}
+
+#[test]
+fn a_recording_from_a_savestate_replays() {
+    let clock = VirtualClock::default();
+    let mut rig = rig(&clock, cabinet(), None);
+    rig.run(3);
+    // The button is held in the state and nobody presses it again.
+    hold(&mut rig, 0, 1 << Button::Left as u8);
+    rig.run(1);
+    let state = rig.driver.session.save_user("test").unwrap();
+    hold(&mut rig, 0, 0);
+    rig.run(5);
+    rig.driver.command(Command::Load(state)).unwrap();
+    let system = "test".into();
+    rig.movie(MovieCommand::RecordFromHere { system }).unwrap();
+    rig.run(2);
+    press(&mut rig, NeoGeoCabinetAction::Coin1);
+    rig.run(4);
+    let (movie, end) = stored(&mut rig);
+    assert!(matches!(movie.start, MovieStart::Cut(_)));
+    assert_eq!(movie.log.records().len(), 1);
+    assert_eq!(replay(&movie, media(reader_game())), (REPRODUCED, end));
+}
+
+/// The old test of the private recording: three fields after one that is not in
+/// the movie.
+#[test]
+fn three_fields_with_a_switch_and_the_card_replay_and_another_date_is_refused() {
+    let clock = VirtualClock::default();
+    let mut rig = rig(&clock, cabinet(), None);
+    rig.run(1);
+    let system = "test".into();
+    rig.movie(MovieCommand::RecordFromHere { system }).unwrap();
+    for field in 0..3 {
+        hold(&mut rig, 0, 1 << (4 + field));
+        if field == 1 {
+            press(
+                &mut rig,
+                NeoGeoCabinetAction::SetLiveDip { bit: 6, on: true },
+            );
+            press(&mut rig, NeoGeoCabinetAction::SetCardWriteProtect(true));
+        }
+        rig.run(1);
+    }
+    let (movie, end) = stored(&mut rig);
+    assert_eq!(movie.log.records().len(), 5);
+    assert_eq!(replay(&movie, media(reader_game())), (REPRODUCED, end));
+
+    let mut wrong = self::rig(&clock, cabinet_at(OTHER_DATE), None);
+    let before = wrong.driver.session.state_hash().unwrap();
+    assert!(matches!(
+        refusal(wrong.play(&movie)),
+        MovieRefusal::Mismatch(Mismatch::Boot(_))
+    ));
+    assert_eq!(wrong.driver.session.state_hash().unwrap(), before);
+}
+
+#[test]
+fn a_change_of_the_clock_is_in_the_movie() {
+    let clock = VirtualClock::default();
+    let mut rig = rig(&clock, cabinet(), None);
+    rig.record();
+    rig.run(1);
+    for act in [ClockAct::Set(OTHER_DATE), ClockAct::Advance(90)] {
+        let path = DevicePath::CONSOLE;
+        send(&mut rig, HostEventKind::Clock { path, act });
+    }
+    rig.run(2);
+    let (movie, end) = stored(&mut rig);
+    assert_eq!(movie.log.records().len(), 2);
+    assert_eq!(replay(&movie, media(reader_game())), (REPRODUCED, end));
+}
+
+#[test]
+fn a_movie_of_a_cabinet_is_verified() {
+    let clock = VirtualClock::default();
+    let mut recorder = rig(&clock, cabinet(), None);
+    recorder.record();
+    everything(&mut recorder);
+    let (movie, end) = stored(&mut recorder);
+
+    let built = from_movie(&movie, media(reader_game())).unwrap();
+    let mut player = rig(&clock, built, None);
+    let verify = MovieCommand::Verify {
+        movie: Box::new(movie),
+    };
+    player.movie(verify).unwrap();
+    // The hands of the player do not reach the machine.
+    let coin = Command::NeoGeoCabinet(NeoGeoCabinetAction::Coin1);
+    assert!(player.driver.command(coin).is_err());
+    assert_eq!(player.paused_by(), REPRODUCED);
+    let status = player.driver.movie.status().unwrap();
+    assert_eq!(status.verification, Some(Verification::Verified));
+    assert_eq!(player.driver.session.state_hash().unwrap(), end);
+}
+
+#[test]
+fn a_playback_keeps_its_hands_off_the_store_of_the_player() {
+    let dir = tempfile::tempdir().unwrap();
+    let clock = VirtualClock::default();
+    let mut rig = rig(&clock, open(dir.path(), game(0x66)), None);
+    rig.record();
+    rig.run(2);
+    // A card of the store is in the movie with its bytes.
+    press(
+        &mut rig,
+        NeoGeoCabinetAction::InsertCard {
+            id: [7; 16],
+            sealed: None,
+            expected_head: 0,
+            write_protected: true,
+        },
+    );
+    rig.run(2);
+    let active = rig.driver.session.neogeo_status().unwrap().active_card_id;
+    assert_eq!(active, Some([7; 16]));
+    let (movie, end) = stored(&mut rig);
+    assert!(movie.log.records().iter().any(|record| matches!(
+        record,
+        Record::Input {
+            seat: SEAT,
+            event: HostEvent {
+                kind: HostEventKind::NeoGeoCabinet(CabinetAct::CardIn {
+                    write_protected: true,
+                    ..
+                }),
+                ..
+            },
+            ..
+        }
+    )));
+    assert_eq!(refusal(rig.play(&movie)), MovieRefusal::Saves);
+    assert_eq!(replay(&movie, media(game(0x66))), (REPRODUCED, end));
+}
+
+#[test]
+fn a_cabinet_of_several_slots_replays_with_the_change_of_the_game() {
+    let mut second = game(3);
+    second.cart_ram = CartRamProfile::Ram8K;
+    let media = NeoGeoMedia {
+        firmware: firmware(),
+        cartridges: vec![Some(reader_game()), Some(second)],
+    };
+    let (mut start, seed) = start(DATE);
+    start.cabinet.fit = NeoGeoBoardVariant::Mv2F.fit();
+    start.cart_rams = vec![top_core::neogeo::CartRamBoot::default(); 2];
+    start.cart_rams[1].image = Some(vec![0x77; 0x2000].into());
+    let wiring = mvs(NeoGeoBoardVariant::Mv2F);
+    let clock = VirtualClock::default();
+    let machine = boot(wiring, media.clone(), &start, Some(seed));
+    let mut rig = rig(&clock, machine, None);
+    rig.record();
+    rig.run(2);
+    let next = CabinetAct::Press(CabinetSwitch::NextGame);
+    send(&mut rig, HostEventKind::NeoGeoCabinet(next));
+    rig.run(4);
+    let (movie, end) = stored(&mut rig);
+    let console = &seat(&movie).consoles[0];
+    let durable: Vec<_> = console.durable.iter().map(|row| &*row.role).collect();
+    assert_eq!(durable, ["backup", "card", "slot2.ram"]);
+    assert_eq!(replay(&movie, media), (REPRODUCED, end));
+}
+
+#[test]
+fn a_console_replays_and_has_no_cabinet_in_its_row() {
+    let board = firmware();
+    let (bios, l0) = (board.bios().into(), board.l0().into());
+    let media = NeoGeoMedia {
+        firmware: NeoGeoFirmware::new(NeoGeoBoard::Aes, bios, None, None, l0).unwrap(),
+        cartridges: vec![Some(reader_game())],
+    };
+    let wiring = NeoGeoWiring {
+        board: NeoGeoBoard::Aes,
+        variant: Some(NeoGeoBoardVariant::Aes),
+        ..mvs(NeoGeoBoardVariant::Aes)
+    };
+    let clock = VirtualClock::default();
+    let machine = boot(wiring, media.clone(), &NeoGeoPowerOn::default(), None);
+    let mut rig = rig(&clock, machine, None);
+    rig.record();
+    rig.run(2);
+    hold(&mut rig, 1, 1 << Button::Right as u8);
+    send(&mut rig, card_in(0x33));
+    rig.run(3);
+    let (movie, end) = stored(&mut rig);
+    let console = &seat(&movie).consoles[0];
+    let firmware: Vec<_> = console.firmware.iter().map(|row| &*row.role).collect();
+    assert_eq!(firmware, ["bios", "l0"]);
+    let cabinet = |key: &str| matches!(key, "cabinet" | "neogeo.rtc" | BOOT_START);
+    assert!(!console.boot.iter().any(|(key, _)| cabinet(key)));
+    assert_eq!(replay(&movie, media.clone()), (REPRODUCED, end));
+
+    // The firmware of a cabinet does not even fit this board.
+    let other = NeoGeoMedia {
+        firmware: self::firmware(),
+        ..media
+    };
+    assert_eq!(
+        launch_mismatch(seat(&movie), other),
+        Mismatch::Firmware("sm1".into())
+    );
+}
+
+fn seat(movie: &BenchMovie) -> &SeatManifest {
+    let Manifest::Bound { seats, .. } = &movie.manifest else {
+        panic!("a recording is bound")
+    };
+    &seats[0]
+}
+
+fn launch_mismatch(row: &SeatManifest, media: NeoGeoMedia) -> Mismatch {
+    match from_manifest(row, media).map(drop) {
+        Err(ReplayLaunchError::Mismatch(mismatch)) => mismatch,
+        other => panic!("no mismatch: {other:?}"),
+    }
+}
+
+#[test]
+fn a_launch_names_what_is_not_the_movies() {
+    let clock = VirtualClock::default();
+    let mut rig = rig(&clock, cabinet(), None);
+    rig.record();
+    rig.run(1);
+    let movie = rig.stop();
+    let row = seat(&movie);
+
+    let board = firmware();
+    let mut bios = board.bios().to_vec();
+    bios[0x1_0000] ^= 1;
+    let other = NeoGeoFirmware::new(
+        NeoGeoBoard::Mvs,
+        bios.into(),
+        board.sm1().map(Into::into),
+        board.sfix().map(Into::into),
+        board.l0().into(),
+    );
+    let other = NeoGeoMedia {
+        firmware: other.unwrap(),
+        ..media(reader_game())
+    };
+    assert_eq!(
+        launch_mismatch(row, other),
+        Mismatch::Firmware("bios".into())
+    );
+    assert_eq!(
+        launch_mismatch(row, media(game(1))),
+        Mismatch::Medium("slot1.p".into())
+    );
+
+    let changed = |key: &str, value: Option<Vec<u8>>| {
+        let mut row = row.clone();
+        let boot = &mut row.consoles[0].boot;
+        let at = boot.iter().position(|(name, _)| name == key).unwrap();
+        match value {
+            Some(value) => boot[at].1 = value,
+            None => drop(boot.remove(at)),
+        }
+        row
+    };
+    for (key, value) in [
+        (BOARD, Some(vec![2])),
+        ("variant", Some(b"mv-0".to_vec())),
+        ("tv", None),
+        ("panel", Some(vec![2])),
+        ("card", Some(vec![1])),
+        ("cabinet", None),
+        ("neogeo.rtc", Some(vec![0; 3])),
+    ] {
+        let result = from_manifest(&changed(key, value), media(reader_game()));
+        assert!(
+            matches!(result.map(drop), Err(ReplayLaunchError::Unsupported)),
+            "{key}"
+        );
+    }
+    assert_eq!(
+        launch_mismatch(&changed(BOOT_START, Some(vec![9])), media(reader_game())),
+        Mismatch::Boot(BOOT_START.into())
+    );
+
+    // The date of the chip is not in the digest of the seat (ADR-0069 M2).
+    let chip = Upd4990a::inert().to_battery_bytes(0);
+    let other_date = changed("neogeo.rtc", Some(chip.into()));
+    assert_eq!(seat_identity(&other_date), seat_identity(row));
+}

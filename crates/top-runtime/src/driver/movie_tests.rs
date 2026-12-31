@@ -29,6 +29,7 @@ pub(crate) mod light;
 mod lynx;
 mod md_compositions;
 mod mixed;
+mod neogeo;
 mod odyssey;
 mod pce;
 mod pippin;

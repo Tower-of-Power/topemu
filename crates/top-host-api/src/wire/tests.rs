@@ -2,7 +2,7 @@
 use alloc::{boxed::Box, format, string::ToString, vec, vec::Vec};
 
 use super::*;
-use crate::GB_CAMERA_PIXELS;
+use crate::{GB_CAMERA_PIXELS, neogeo::CARD_BYTES};
 
 fn bytes(hex: &str) -> Vec<u8> {
     let digits: Vec<_> = hex.chars().filter(|digit| !digit.is_whitespace()).collect();
@@ -376,6 +376,10 @@ fn golden() -> Vec<(HostEventKind, &'static str)> {
             },
             "0031 01 0003 01020304 0006 0000000000000002 6f6b",
         ),
+        (
+            K::NeoGeoCabinet(CabinetAct::CardProtect(true)),
+            "0032 0004 01",
+        ),
     ]
 }
 
@@ -391,8 +395,18 @@ fn nested() -> Vec<(HostEventKind, &'static str)> {
     };
     let console = |key| a8(a8::Input::Console { key, pressed: true });
     let attach = |device| a8(a8::Input::Attach { port: 0, device });
+    let switch = |switch| K::NeoGeoCabinet(CabinetAct::Press(switch));
     vec![
         (K::AtariTape(TapeKey::Play), "0017 0001"),
+        (switch(CabinetSwitch::Coin1), "0032 0001 0001"),
+        (switch(CabinetSwitch::Coin2), "0032 0001 0002"),
+        (switch(CabinetSwitch::Coin3), "0032 0001 0003"),
+        (switch(CabinetSwitch::Coin4), "0032 0001 0004"),
+        (switch(CabinetSwitch::Service), "0032 0001 0005"),
+        (switch(CabinetSwitch::Test), "0032 0001 0006"),
+        (switch(CabinetSwitch::NextGame), "0032 0001 0007"),
+        (switch(CabinetSwitch::PreviousGame), "0032 0001 0008"),
+        (K::NeoGeoCabinet(CabinetAct::CardOut), "0032 0003"),
         (K::AtariTape(TapeKey::Stop), "0017 0002"),
         (K::AtariTape(TapeKey::Rewind), "0017 0003"),
         (K::Reset(ResetKind::Soft), "001d 0001"),
@@ -456,7 +470,7 @@ fn every_tag_has_its_golden_bytes() {
         assert_eq!(encode(&event), expected, "{event:?}");
         assert_eq!(decode_event(&mut &expected[..]), Ok(event));
     }
-    let all: Vec<u16> = (1..=49).filter(|tag| *tag != 28).collect();
+    let all: Vec<u16> = (1..=50).filter(|tag| *tag != 28).collect();
     assert_eq!(tags, all);
     for (kind, hex) in nested() {
         let event = cut(kind);
@@ -474,6 +488,22 @@ fn a_camera_frame_is_its_seat_and_its_pixels() {
     let mut expected = bytes("00 001c 01");
     expected.extend(pixels.as_slice());
     let event = cut(HostEventKind::GbCameraFrame { seat: 1, pixels });
+    assert_eq!(encode(&event), expected);
+    assert_eq!(decode_event(&mut &expected[..]), Ok(event));
+}
+
+#[test]
+fn a_memory_card_is_its_bytes_and_its_tab() {
+    let mut image = Box::new([0_u8; CARD_BYTES]);
+    image[0] = 1;
+    image[CARD_BYTES - 1] = 2;
+    let mut expected = bytes("00 0032 0002");
+    expected.extend(image.as_slice());
+    expected.push(1);
+    let event = cut(HostEventKind::NeoGeoCabinet(CabinetAct::CardIn {
+        image,
+        write_protected: true,
+    }));
     assert_eq!(encode(&event), expected);
     assert_eq!(decode_event(&mut &expected[..]), Ok(event));
 }
@@ -587,7 +617,9 @@ fn unknown_and_damaged_events_are_refused() {
         refused("00 002d 00000000 000000 0001 0000003afff44180"),
         WireError::Malformed
     );
-    assert_eq!(refused("00 0032"), WireError::UnknownTag(50));
+    assert_eq!(refused("00 0033"), WireError::UnknownTag(51));
+    assert_eq!(refused("00 0032 0005"), WireError::UnknownTag(5));
+    assert_eq!(refused("00 0032 0001 0009"), WireError::UnknownTag(9));
     // The lists of the service are closed, and its data has 254 bytes at most.
     for bytes in [
         "00 0031 00 0000",

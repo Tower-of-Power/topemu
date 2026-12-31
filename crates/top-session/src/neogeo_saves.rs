@@ -30,7 +30,9 @@ use top_core::{
         rtc::{Calendar, Upd4990a},
     },
 };
-use top_host_api::clock::{CivilTime, ClockBase, ClockChoice, ClockOrigin, ClockSource, resolve};
+use top_host_api::clock::{
+    CivilTime, ClockBase, ClockChoice, ClockOrigin, ClockSource, ClockStart, resolve,
+};
 
 use crate::neogeo_persist::{
     BiosChangeNotice, BiosChangePolicy, CabinetBody, CabinetId, Capture, CardBody, CardId,
@@ -48,13 +50,17 @@ const FIXED_DATE: CivilTime = match CivilTime::new(1_767_225_600) {
     None => panic!("in range"),
 };
 
-/// How the calendar chip of a session starts. A movie compares it until the
-/// start record takes its place (ADR-0069 step 8).
+/// How the calendar chip of a session starts: the start record of ADR-0069 for
+/// its one clock, and the chip that came of it. A movie carries both.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct RtcSeed {
     /// Where the date came from. It decides the claims (ADR-0069 I2) and enters
     /// no machine identity.
     pub source: ClockSource,
+    /// The date of the start record. A saved clock that ran on does not take it.
+    pub now: CivilTime,
+    /// The seconds a saved clock was away. `None` if the cabinet had none.
+    pub away: Option<u64>,
     pub start_calendar: Calendar,
     pub phase_ticks: u32,
     pub applied_off_seconds: u64,
@@ -79,19 +85,37 @@ impl RtcSeed {
         };
         let mut rtc = kept.map_or_else(Upd4990a::inert, |(_, rtc)| rtc);
         let origin = ClockOrigin::of(&start, &notices, CLOCK_ROLE);
-        let away = origin.away;
-        match (start.source, away) {
+        match (start.source, origin.away) {
             (ClockSource::Host, Some(away)) => rtc.advance_off_seconds(away),
             _ => rtc.set_date(Calendar::new(start.now)),
         }
-        let seed = Self {
+        (Self::from_start(&start, rtc), origin)
+    }
+
+    /// The start that `start` describes, with the chip as it stood then.
+    #[must_use]
+    pub fn from_start(start: &ClockStart, rtc: Upd4990a) -> Self {
+        let away = start.away(CLOCK_ROLE);
+        Self {
             source: start.source,
+            now: start.now,
+            away,
             start_calendar: rtc.calendar(),
             phase_ticks: rtc.phase_ticks(),
             applied_off_seconds: away.unwrap_or(0),
             rtc,
-        };
-        (seed, origin)
+        }
+    }
+
+    /// The start record of this clock.
+    #[must_use]
+    pub fn start(&self) -> ClockStart {
+        let away = self.away.map(|seconds| (CLOCK_ROLE.into(), seconds));
+        ClockStart {
+            source: self.source,
+            now: self.now,
+            away: away.into_iter().collect(),
+        }
     }
 }
 
@@ -400,6 +424,16 @@ pub fn open(req: &OpenRequest<'_>) -> Result<NeoGeoStart, OpenError> {
     })
 }
 
+/// A card of the store on its way into the slot
+/// ([`NeoGeoSaves::stage_card`]).
+#[derive(Clone, Debug)]
+pub struct StagedCard {
+    /// The image and the write-protect tab to put in.
+    pub card: CardBody,
+    decoded: Option<CardBody>,
+    expected_head: u64,
+}
+
 /// Confirmed-only persistence controller for one Neo Geo session.
 ///
 /// Designed to be owned by `NeoGeoSession` (F-NG-SESSION #897) or driven
@@ -636,26 +670,52 @@ impl NeoGeoSaves {
         self.active_card.take()
     }
 
-    fn mount_card(
-        &mut self,
-        system: &mut System<NeoGeo>,
+    /// Look up the card `card_id` for the slot, without a change of the machine
+    /// or of the store.
+    ///
+    /// If this session already holds a newer confirmed/in-flight/durable copy
+    /// of `card_id` (e.g. after ejecting and reinserting the same card), that
+    /// in-session image wins over `loaded_sealed`. A card that nobody has is
+    /// blank and takes `default_write_protected`.
+    ///
+    /// # Errors
+    /// As [`Self::insert_card`].
+    pub fn stage_card(
+        &self,
         card_id: CardId,
-        decoded: Option<CardBody>,
+        loaded_sealed: Option<&[u8]>,
         expected_head: u64,
         default_write_protected: bool,
-    ) {
-        let effective = if let Some(in_session) = self.writer.newest_card(&card_id) {
-            in_session.clone()
-        } else if let Some(ref card) = decoded {
-            card.clone()
-        } else {
+    ) -> Result<StagedCard, OpenError> {
+        let decoded = loaded_sealed
+            .map(|bytes| decode_card(bytes, card_id, expected_head))
+            .transpose()?;
+        let in_session = self.writer.newest_card(&card_id);
+        let card = in_session.or(decoded.as_ref()).cloned();
+        let card = card.unwrap_or_else(|| {
             let mut blank = CardBody::new_blank(card_id);
             blank.write_protected = default_write_protected;
             blank
-        };
-        self.writer.track_card(card_id, expected_head, decoded);
-        system.neogeo_replace_card(&effective.bytes, effective.write_protected);
-        self.active_card = Some(card_id);
+        });
+        Ok(StagedCard {
+            card,
+            decoded,
+            expected_head,
+        })
+    }
+
+    /// Follow `staged` from now on. Call this once the card is in the slot.
+    pub fn track_card(&mut self, staged: StagedCard) {
+        let id = staged.card.id;
+        self.writer
+            .track_card(id, staged.expected_head, staged.decoded);
+        self.active_card = Some(id);
+    }
+
+    fn mount_card(&mut self, system: &mut System<NeoGeo>, staged: StagedCard) {
+        let card = &staged.card;
+        system.neogeo_replace_card(&card.bytes, card.write_protected);
+        self.track_card(staged);
     }
 
     /// Mount (insert or replace) a memory card user object into the slot.
@@ -675,16 +735,13 @@ impl NeoGeoSaves {
         expected_head: u64,
         default_write_protected: bool,
     ) -> Result<(), OpenError> {
-        let decoded = loaded_sealed
-            .map(|bytes| decode_card(bytes, card_id, expected_head))
-            .transpose()?;
-        self.mount_card(
-            system,
+        let staged = self.stage_card(
             card_id,
-            decoded,
+            loaded_sealed,
             expected_head,
             default_write_protected,
-        );
+        )?;
+        self.mount_card(system, staged);
         Ok(())
     }
 
@@ -703,21 +760,17 @@ impl NeoGeoSaves {
         expected_head: u64,
         default_write_protected: bool,
     ) -> Result<Result<(), OpenError>, SubmitError> {
-        let decoded = match loaded_sealed
-            .map(|bytes| decode_card(bytes, card_id, expected_head))
-            .transpose()
-        {
-            Ok(decoded) => decoded,
+        let staged = match self.stage_card(
+            card_id,
+            loaded_sealed,
+            expected_head,
+            default_write_protected,
+        ) {
+            Ok(staged) => staged,
             Err(err) => return Ok(Err(err)),
         };
         system.submit_neogeo(at, Input::CardInserted(true))?;
-        self.mount_card(
-            system,
-            card_id,
-            decoded,
-            expected_head,
-            default_write_protected,
-        );
+        self.mount_card(system, staged);
         Ok(Ok(()))
     }
 

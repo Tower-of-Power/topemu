@@ -20,6 +20,7 @@ use std::{
     io::{self, Read, Write},
     num::NonZeroU8,
     path::{Path, PathBuf},
+    sync::Arc,
 };
 
 use sha2::{Digest, Sha256};
@@ -39,8 +40,11 @@ use top_runtime::{
     Clock, NEOGEO_BIOS_KEY, NEOGEO_BOARD_KEY, NEOGEO_CONTROLLER_KEY, NEOGEO_CROP_304_KEY,
     NEOGEO_FIXED_CLOCK, NEOGEO_REGION_KEY, NEOGEO_RTC_KEY, NEOGEO_RUN_AHEAD_KEY, NeoGeoBoard,
     NeoGeoBoardVariant, NeoGeoControllerKind, NeoGeoDesktop, NeoGeoFirmware, NeoGeoFirmwareClass,
-    NeoGeoSession, NeoGeoStore, ResolvedNeoGeoSettings, Runtime, RuntimeOptions, config::Config,
+    NeoGeoSession, NeoGeoStore, ResolvedNeoGeoSettings, Runtime, RuntimeOptions,
+    config::Config,
     content_key,
+    launch::neogeo::{NeoGeoMedia, from_movie},
+    movie::BenchMovie,
 };
 use top_session::neogeo_persist::{BiosChangePolicy, CabinetId, CardId, FileError, Files, Store};
 use top_ui::{
@@ -719,6 +723,9 @@ pub(crate) struct NeoGeoStart {
     pub region_label: String,
     pub recipe_supported: bool,
     pub bios_policy: BiosChangePolicy,
+    /// The movie to play. Its manifest then gives the machine, and this start
+    /// only the firmware and the cartridges.
+    pub movie: Option<Arc<BenchMovie>>,
 }
 
 impl NeoGeoStart {
@@ -752,6 +759,19 @@ impl NeoGeoStart {
             .iter()
             .map(|slot| slot.as_ref().map(|c| c.to_core_cartridge(cat)))
             .collect();
+        if let Some(movie) = self.movie.clone() {
+            let mut cartridges = vec![core_cart];
+            cartridges.extend(extra_carts);
+            let media = NeoGeoMedia {
+                firmware,
+                cartridges,
+            };
+            // No store: a playback writes nothing of the player's.
+            return Runtime::spawn_neogeo(clock, options, move || {
+                from_movie(&movie, media).map_err(|error| io::Error::other(error.to_string()))
+            })
+            .map(GameRuntime::new);
+        }
         let bios_sha256 = self.bios_sha256;
         let dips = self.dips;
         let fixed_clock = self.fixed_clock;
@@ -1263,6 +1283,7 @@ pub(super) fn stage(
         region_label,
         recipe_supported,
         bios_policy: BiosChangePolicy::Keep,
+        movie: None,
     };
     Ok(Staged {
         trace: crate::load_trace::Trace::default(),
@@ -1484,6 +1505,7 @@ pub(crate) fn stage_cabinet(
         region_label,
         recipe_supported: all_supported,
         bios_policy: BiosChangePolicy::Keep,
+        movie: None,
     };
     Ok(Staged {
         trace: crate::load_trace::Trace::default(),

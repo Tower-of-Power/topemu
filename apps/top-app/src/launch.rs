@@ -3446,6 +3446,10 @@ impl Staged {
             sms.movie = Some(std::sync::Arc::new(movie));
             return Ok(());
         }
+        if let Launch::NeoGeo(start) = &mut self.launch {
+            start.movie = Some(std::sync::Arc::new(movie));
+            return Ok(());
+        }
         let unsupported = || io::Error::other(top_i18n::t!("shell-notice-movie-not-here"));
         if self.family != Family::MegaDrive || self.mdplus.is_some() {
             return Err(unsupported());
@@ -3467,6 +3471,9 @@ impl Staged {
         }
         if let Launch::Sms(sms) = &self.launch {
             return sms.movie.as_deref();
+        }
+        if let Launch::NeoGeo(start) = &self.launch {
+            return start.movie.as_deref();
         }
         self.md().and_then(|md| md.movie.as_deref())
     }

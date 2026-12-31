@@ -20,6 +20,7 @@ pub mod ld;
 pub mod lynx;
 pub mod md;
 pub mod n64;
+pub mod neogeo;
 pub mod odyssey;
 pub mod pce;
 pub mod psx;

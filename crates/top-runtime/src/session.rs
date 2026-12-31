@@ -18,8 +18,8 @@ use top_session::{
 use top_workbench::{Console, ReplayLaw};
 
 use crate::{
-    launch::{a2600, a5200, a7800, gb, md, odyssey, sms},
-    neogeo_desktop::NeoGeoDesktop,
+    launch::{a2600, a5200, a7800, gb, md, neogeo, odyssey, sms},
+    neogeo_desktop::{CabinetStep, NeoGeoDesktop},
 };
 
 /// A board may expose passive reads internally without permitting a host
@@ -840,10 +840,20 @@ pub trait RuntimeSession {
     fn neogeo_cabinet(
         &mut self,
         _action: crate::NeoGeoCabinetAction,
-    ) -> Result<crate::Reply, crate::CommandError> {
+    ) -> Result<CabinetStep, crate::CommandError> {
         Err(crate::CommandError::Input(
             top_host_api::EventError::Unsupported,
         ))
+    }
+
+    /// The card of a [`CabinetStep::Card`] is in the slot: its changes go to
+    /// the store from now on.
+    fn neogeo_track_card(&mut self, _card: top_session::NeoGeoStagedCard) {}
+
+    /// Whether the session writes to save files of the user by a store of its
+    /// own, which the driver does not see.
+    fn holds_store(&self) -> bool {
+        false
     }
 
     /// Hand a console profile's queued writes to its store and take the
@@ -2159,154 +2169,38 @@ impl RuntimeSession for NeoGeoDesktop {
         })
     }
 
-    #[allow(clippy::too_many_lines)] // Keep cabinet command outcomes with their respective actions.
     fn neogeo_cabinet(
         &mut self,
         action: crate::NeoGeoCabinetAction,
-    ) -> Result<crate::Reply, crate::CommandError> {
-        use crate::{CommandError, NeoGeoCabinetAction, Reply};
-        use top_session::NeoGeoInput;
-        let at = self.session.cut();
-        let field = self.session.field_ticks();
-        let release_at = top_host_api::Time {
-            domain: at.domain,
-            edge: at.edge.saturating_add(field.saturating_mul(2)),
-        };
-        match action {
-            NeoGeoCabinetAction::Coin1 => {
-                self.session
-                    .submit_input(at, NeoGeoInput::Coins(0x01))
-                    .map_err(CommandError::Input)?;
-                self.session
-                    .submit_input(release_at, NeoGeoInput::Coins(0x00))
-                    .map_err(CommandError::Input)?;
-                Ok(Reply::Done)
-            }
-            NeoGeoCabinetAction::Coin2 => {
-                self.session
-                    .submit_input(at, NeoGeoInput::Coins(0x02))
-                    .map_err(CommandError::Input)?;
-                self.session
-                    .submit_input(release_at, NeoGeoInput::Coins(0x00))
-                    .map_err(CommandError::Input)?;
-                Ok(Reply::Done)
-            }
-            NeoGeoCabinetAction::Coin3 => {
-                self.session
-                    .submit_input(at, NeoGeoInput::Coins(0x04))
-                    .map_err(CommandError::Input)?;
-                self.session
-                    .submit_input(release_at, NeoGeoInput::Coins(0x00))
-                    .map_err(CommandError::Input)?;
-                Ok(Reply::Done)
-            }
-            NeoGeoCabinetAction::Coin4 => {
-                self.session
-                    .submit_input(at, NeoGeoInput::Coins(0x08))
-                    .map_err(CommandError::Input)?;
-                self.session
-                    .submit_input(release_at, NeoGeoInput::Coins(0x00))
-                    .map_err(CommandError::Input)?;
-                Ok(Reply::Done)
-            }
-            NeoGeoCabinetAction::NextGame => {
-                // S-NG-MVS slots: status B bit 1 (0x02) = next game button.
-                self.session
-                    .submit_input(at, NeoGeoInput::StartSelect(0x02))
-                    .map_err(CommandError::Input)?;
-                self.session
-                    .submit_input(release_at, NeoGeoInput::StartSelect(0x00))
-                    .map_err(CommandError::Input)?;
-                Ok(Reply::Done)
-            }
-            NeoGeoCabinetAction::PrevGame => {
-                // S-NG-MVS slots: status B bit 3 (0x08) = previous game button.
-                self.session
-                    .submit_input(at, NeoGeoInput::StartSelect(0x08))
-                    .map_err(CommandError::Input)?;
-                self.session
-                    .submit_input(release_at, NeoGeoInput::StartSelect(0x00))
-                    .map_err(CommandError::Input)?;
-                Ok(Reply::Done)
-            }
-            NeoGeoCabinetAction::Test => {
-                self.session
-                    .submit_input(at, NeoGeoInput::Test(true))
-                    .map_err(CommandError::Input)?;
-                self.session
-                    .submit_input(release_at, NeoGeoInput::Test(false))
-                    .map_err(CommandError::Input)?;
-                Ok(Reply::Done)
-            }
-            NeoGeoCabinetAction::Service => {
-                self.session
-                    .submit_input(at, NeoGeoInput::Service(true))
-                    .map_err(CommandError::Input)?;
-                self.session
-                    .submit_input(release_at, NeoGeoInput::Service(false))
-                    .map_err(CommandError::Input)?;
-                Ok(Reply::Done)
-            }
-            NeoGeoCabinetAction::SetLiveDip { bit, on } => {
-                self.session
-                    .set_live_dip_bit(bit, on)
-                    .map_err(CommandError::Input)?;
-                Ok(Reply::Done)
-            }
-            NeoGeoCabinetAction::InsertCard {
-                id,
-                sealed,
-                expected_head,
-                write_protected,
-            } => {
-                if !self.session.has_card_slot() {
-                    return Err(CommandError::Input(top_host_api::EventError::Unsupported));
-                }
-                let card_id = top_session::neogeo_persist::CardId(id);
-                let result = self
-                    .session
-                    .insert_card_at(
-                        at,
-                        card_id,
-                        sealed.as_deref(),
-                        expected_head,
-                        write_protected,
-                    )
-                    .map_err(|_| CommandError::Input(top_host_api::EventError::Unsupported))?;
-                result.map_err(|error| {
-                    CommandError::Io(io::Error::other(format!(
-                        "Could not insert card: {error:?}"
-                    )))
-                })?;
-                Ok(Reply::Done)
-            }
-            NeoGeoCabinetAction::EjectCard => {
-                if self.session.saves().is_some() {
-                    let _ = self
-                        .session
-                        .eject_card(at)
-                        .map_err(|_| CommandError::Input(top_host_api::EventError::Unsupported))?;
-                } else {
-                    self.session
-                        .submit_input(at, NeoGeoInput::CardInserted(false))
-                        .map_err(CommandError::Input)?;
-                }
-                Ok(Reply::Done)
-            }
-            NeoGeoCabinetAction::SetCardWriteProtect(wp) => {
-                self.session
-                    .set_card_write_protect(at, wp)
-                    .map_err(|_| CommandError::Input(top_host_api::EventError::Unsupported))?;
-                Ok(Reply::Done)
-            }
-            NeoGeoCabinetAction::ExportCard => {
-                Ok(Reply::State(self.session.export_card().to_vec()))
-            }
-            NeoGeoCabinetAction::DetachSaves => {
-                self.session.detach_saves();
-                Ok(Reply::Done)
-            }
+    ) -> Result<CabinetStep, crate::CommandError> {
+        self.cabinet_step(action)
+    }
+
+    fn neogeo_track_card(&mut self, card: top_session::NeoGeoStagedCard) {
+        if let Some(saves) = self.session.saves_mut() {
+            saves.track_card(card);
         }
+    }
+
+    fn holds_store(&self) -> bool {
+        self.has_store()
+    }
+
+    fn state_hash(&mut self) -> Result<u64, StateError> {
+        self.session.state_hash()
+    }
+
+    fn replay_law(&mut self) -> Option<ReplayLaw> {
+        Some(neogeo::replay_law(&self.session))
+    }
+
+    fn manifest_consoles(&mut self) -> Option<Vec<Console>> {
+        let data = self.session.manifest_data()?;
+        Some(vec![neogeo::console(&data)])
+    }
+
+    fn verify_gate(&mut self) -> Option<&mut dyn VerifyGate> {
+        Some(&mut self.session)
     }
 }
 

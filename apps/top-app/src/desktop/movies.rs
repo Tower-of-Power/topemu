@@ -15,7 +15,7 @@ use std::{
 };
 use top_i18n::t;
 use top_runtime::{
-    Command, Event, input,
+    Command, Event, content_key, input,
     movie::{BenchMovie, MovieCommand, MovieEvent, MovieMode, Outcome, RollCommand},
 };
 use top_ui::settings::DataFolder;
@@ -23,6 +23,7 @@ use top_ui::settings::DataFolder;
 #[cfg(not(test))]
 use super::leaving::PATIENCE;
 use super::{Desktop, Dialog, Pending, Running};
+use crate::launch::neogeo::{SavedCabinet, load_cabinets, stage_cabinet};
 
 /// The movie to play, or nothing after a cancel.
 pub(super) type Choice = Receiver<io::Result<Option<Box<BenchMovie>>>>;
@@ -44,6 +45,7 @@ pub(super) fn can_record(game: &Running) -> bool {
                 | top_content::Family::MasterSystem
                 | top_content::Family::GameGear
                 | top_content::Family::Channelf
+                | top_content::Family::NeoGeo
         )
 }
 
@@ -192,12 +194,29 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         if game.patched.is_some() || game.lighter_execution() {
             return Err(io::Error::other(t!("shell-notice-movie-not-here")));
         }
-        let mut staged = self.restage(game).map_err(io::Error::other)?;
+        let mut staged = match self.neogeo_cabinet_of(game) {
+            // No single file names a cabinet of several games.
+            Some(cabinet) => stage_cabinet(&self.config.settings, &self.folders, &cabinet)
+                .map_err(|refusal| {
+                    io::Error::other(refusal.problem.message_in(self.bridge.locale()))
+                })?,
+            None => self.restage(game).map_err(io::Error::other)?,
+        };
         staged.set_movie(movie, &self.config.settings, &self.folders)?;
         self.begin_launch();
         self.load_trace = crate::load_trace::Trace::start();
         staged.trace = self.load_trace.clone();
         self.switch(staged, None, None)
+    }
+
+    /// The saved Neo Geo cabinet that `game` runs.
+    fn neogeo_cabinet_of(&self, game: &Running) -> Option<SavedCabinet> {
+        if game.hardware_family != top_content::Family::NeoGeo {
+            return None;
+        }
+        load_cabinets(&self.neogeo_store_dir())
+            .into_iter()
+            .find(|cabinet| content_key::neogeo_cabinet(&cabinet.id) == game.key)
     }
 
     /// The playback paused the game.

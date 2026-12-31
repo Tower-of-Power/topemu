@@ -1449,7 +1449,7 @@ fn status_bar<'a>(
 }
 
 impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
-    fn neogeo_store_dir(&self) -> std::path::PathBuf {
+    pub(super) fn neogeo_store_dir(&self) -> std::path::PathBuf {
         let saves = self.folders.path(DataFolder::Saves, &self.config.settings);
         crate::launch::neogeo::store_dir(&saves)
     }
