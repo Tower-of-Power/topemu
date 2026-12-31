@@ -47,7 +47,7 @@
 //! - Off by default: [`Sh4PlayConfig::native`](super::Sh4PlayConfig::native).
 //! - A [`NativeFailure`] turns the backend off for good. The engine frees all
 //!   handles, goes on with the interpreter and reports
-//!   [`NativeStatus::Failed`].
+//!   [`NativeStatus::Failed`] with the reason that the backend gave.
 //!
 //! # Borrows
 //!
@@ -92,9 +92,9 @@ pub enum NativeCompile {
 }
 
 /// The backend cannot go on, for example because the system refused executable
-/// memory.
+/// memory. It holds the reason, for the person who looks at the status.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct NativeFailure;
+pub struct NativeFailure(pub &'static str);
 
 /// A backend that runs decoded SH-4 blocks as host code.
 pub trait NativeBlocks: fmt::Debug {
@@ -242,7 +242,7 @@ pub enum NativeStatus {
     /// Blocks run as host code where the backend accepts them.
     Active,
     /// The backend failed and was removed. The interpreter runs everything.
-    Failed,
+    Failed(NativeFailure),
 }
 
 /// Counters of native execution. Transient, never serialised.
@@ -280,7 +280,7 @@ pub(super) struct NativeLink {
     running: bool,
     /// Counts the times all handles became invalid at once.
     generation: u64,
-    failed: bool,
+    failed: Option<NativeFailure>,
     stats: NativeStats,
 }
 
@@ -301,8 +301,8 @@ impl NativeLink {
     }
 
     pub(super) const fn status(&self, enabled: bool) -> NativeStatus {
-        if self.failed {
-            NativeStatus::Failed
+        if let Some(failure) = self.failed {
+            NativeStatus::Failed(failure)
         } else if self.backend.is_none() && !self.running {
             NativeStatus::Absent
         } else if enabled {
@@ -325,7 +325,7 @@ impl NativeLink {
     pub(super) fn replace(&mut self, backend: Option<Box<dyn NativeBlocks>>) {
         self.clear();
         self.backend = backend;
-        self.failed = false;
+        self.failed = None;
     }
 
     /// Frees every handle and makes every slot in the cache say nothing.
@@ -371,8 +371,8 @@ impl NativeLink {
                 self.stats.refused = self.stats.refused.saturating_add(1);
                 None
             }
-            Err(NativeFailure) => {
-                self.fail();
+            Err(failure) => {
+                self.fail(failure);
                 return None;
             }
         };
@@ -406,9 +406,9 @@ impl NativeLink {
     }
 
     /// Frees everything and stays without a backend.
-    pub(super) fn fail(&mut self) {
+    pub(super) fn fail(&mut self, failure: NativeFailure) {
         self.clear();
         self.backend = None;
-        self.failed = true;
+        self.failed = Some(failure);
     }
 }

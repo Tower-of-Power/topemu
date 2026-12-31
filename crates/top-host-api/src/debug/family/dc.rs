@@ -613,14 +613,17 @@ pub enum DcNativeState {
     /// interpreter runs every block.
     Refused(String),
     Active,
-    /// The backend gave up in the middle of the session. The cached interpreter
-    /// runs every block since then.
-    Failed,
+    /// The backend gave up in the middle of the session, for this reason. The
+    /// cached interpreter runs every block since then.
+    Failed(String),
 }
 
 /// SH-4 blocks that run as host code. It says how the emulator works and
 /// nothing about the console: no value here changes a result or enters a state.
 /// The counters start when the block engine does.
+///
+/// No page of the debugger shows this yet, so only tests read it. The
+/// `dc-windows` tool has no session and asks the block engine itself.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct DcNativeView {
     pub state: DcNativeState,
@@ -632,8 +635,14 @@ pub struct DcNativeView {
     pub runs: u64,
     /// SH-4 instructions that ran as host code.
     pub native_instructions: u64,
-    /// SH-4 instructions of all blocks, host code included.
+    /// SH-4 instructions that ran in blocks, host code included.
     pub block_instructions: u64,
+    /// SH-4 instructions that the reference interpreter ran one step at a time,
+    /// where no block can. They are not in `block_instructions`.
+    pub exact_instructions: u64,
+    /// SH-4 instructions of idle loops that were skipped. They are in neither of
+    /// the two others.
+    pub idle_instructions: u64,
     /// Blocks whose host code was freed alone.
     pub released: u64,
     /// Times that all host code was freed at once.

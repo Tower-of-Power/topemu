@@ -42,8 +42,8 @@
 //!   backend does not run goes through the same interpreter functions, inside
 //!   the same block. Off by default ([`Sh4PlayConfig::native`]). No backend is
 //!   used for a block that is not in the cache, and a backend that fails is
-//!   removed and reported ([`NativeStatus::Failed`]). [`native`] has the
-//!   contract and its guards.
+//!   removed and reported with its reason ([`NativeStatus::Failed`]).
+//!   [`native`] has the contract and its guards.
 //!
 //! # Savestate and determinism invariants (ADR-0095 §3.4)
 //!
@@ -398,10 +398,18 @@ impl Default for Sh4PlayConfig {
 pub struct Sh4PlayStats {
     pub blocks_compiled: u64,
     pub blocks_executed: u64,
-    pub instructions_retired: u64,
+    /// Instructions that ran in blocks, in the interpreter or as host code.
+    /// This count, [`Self::exact_instructions`] and [`Self::idle_instructions`]
+    /// have no instruction in common. Their sum is all that retired.
+    pub block_instructions: u64,
+    /// Steps of the reference interpreter in place of a block.
     pub exact_fallbacks: u64,
+    /// Instructions of those steps.
+    pub exact_instructions: u64,
     pub idle_collapses: u64,
     pub idle_cycles_skipped: u64,
+    /// Instructions of the idle loop turns that were skipped. None of them ran.
+    pub idle_instructions: u64,
     pub write_invalidations: u64,
     pub cache_flush_invalidations: u64,
     pub asid_invalidations: u64,

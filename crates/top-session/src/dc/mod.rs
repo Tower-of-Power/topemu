@@ -35,7 +35,9 @@
 //! and frees its code with the blocks: after a load, a rewind, a run-ahead, the
 //! power switch, the lid or a memory unit nothing of it is left. A host that
 //! cannot make one gives the reason instead, and the cached interpreter runs
-//! every block. [`DcSession::native_blocks`] says which of the two happens.
+//! every block. [`DcSession::native_blocks`] says which of the two happens, and
+//! the reason of a backend that was lost later. The debugger has it as
+//! `DcProbeExt::dc_native`, but no page shows it yet.
 //!
 //! [`DcSession::boot_with_vmus`] also fits memory units in the controllers.
 //! Their panels and speakers go to [`CoreSession::aux`] (ADR-0078 step 2).
@@ -351,17 +353,20 @@ impl DcSession {
         let state = match (&self.native_refused, engine.native_status()) {
             (Some(reason), _) => DcNativeState::Refused(reason.clone()),
             (None, NativeStatus::Active) => DcNativeState::Active,
-            (None, NativeStatus::Failed) => DcNativeState::Failed,
+            (None, NativeStatus::Failed(failure)) => DcNativeState::Failed(failure.0.into()),
             (None, NativeStatus::Absent | NativeStatus::Off) => return None,
         };
         let counts = engine.native_stats();
+        let blocks = engine.stats();
         Some(DcNativeView {
             state,
             compiled: counts.compiled,
             refused: counts.refused,
             runs: counts.runs,
             native_instructions: counts.instructions,
-            block_instructions: engine.stats().instructions_retired,
+            block_instructions: blocks.block_instructions,
+            exact_instructions: blocks.exact_instructions,
+            idle_instructions: blocks.idle_instructions,
             released: counts.released,
             clears: counts.clears,
         })

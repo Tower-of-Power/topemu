@@ -19,7 +19,9 @@ nor with its blocks as host code, which a launch leaves off (ADR-0095 §7).
 below, with the reference loop, with cached blocks and with blocks as host
 code. It compares the digests with the table of this page and the three end
 states with each other, counts instructions, and prints the counters of the
-block engine and of its host code. It has no sampler, and it opens the disc
+block engine and of its host code, with the reason when the host has none. The
+instructions in blocks, the single steps and the idle loops that were skipped
+are three separate counts. It has no sampler, and it opens the disc
 with the reader of the desktop. The figures of this page come from an earlier
 program with the same conditions.
 

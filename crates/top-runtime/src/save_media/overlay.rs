@@ -94,6 +94,37 @@ impl Overlay {
         image.extend_from_slice(body);
         Some(image)
     }
+
+    /// The digest of the base that a whole file of the same kind was made
+    /// from, if it is not the base of this start.
+    fn other_base(&self, bytes: &[u8]) -> Option<[u8; 32]> {
+        let (payload, checksum) = bytes.split_last_chunk::<32>()?;
+        let (kind, own) = self.identity()?;
+        let named = payload.strip_prefix(kind)?.first_chunk::<32>()?;
+        (named != own && digest(payload) == *checksum).then_some(*named)
+    }
+
+    /// What comes before the digest of the base, and that digest. Its size is
+    /// after it.
+    fn identity(&self) -> Option<(&[u8], &[u8; 32])> {
+        let (header, _size) = self.base.split_last_chunk::<8>()?;
+        header.split_last_chunk::<32>()
+    }
+
+    /// Why [`Self::decode`] refuses a file, for the player.
+    fn refusal(&self, bytes: &[u8]) -> io::Error {
+        let hex = |digest: &[u8; 32]| crate::content_key::hex("", digest);
+        let why = match (self.other_base(bytes), self.identity()) {
+            (Some(named), Some((_, own))) => format!(
+                "This save was made with another original image ({}). This start uses {}. \
+                 Use that image again, or move the save file away.",
+                hex(&named),
+                hex(own)
+            ),
+            _ => "Invalid save overlay".into(),
+        };
+        io::Error::new(io::ErrorKind::InvalidData, why)
+    }
 }
 
 impl SaveStore {
@@ -161,7 +192,7 @@ impl SaveStore {
                 found.clock = None;
                 found.detached = Some(DetachReason::Unfit);
             } else {
-                let error = io::Error::new(io::ErrorKind::InvalidData, "Invalid save overlay");
+                let error = overlay.refusal(&bytes);
                 // A failed mount must not leave the key or its lock behind.
                 let medium = self.media.remove(&key).expect("attached medium");
                 return Err(super::at_path(medium.path().expect("attached file"), error));
@@ -180,10 +211,22 @@ fn family_overlay_rejects_another_base_wrong_length_and_torn_writes() {
     assert_eq!(overlay.decode(&image).as_deref(), Some(&b"patch"[..]));
     assert!(!image.windows(8).any(|w| w == b"original"));
     let other = crate::attachment::image_medium("simms", b"replaced");
-    assert!(Overlay::new("arcade", &other).decode(&image).is_none());
+    let replaced = Overlay::new("arcade", &other);
+    assert!(replaced.decode(&image).is_none());
+    // The player reads which image the file belongs to.
+    let reason = replaced.refusal(&image).to_string();
+    for medium in [&source, &other] {
+        assert!(reason.contains(&crate::attachment::digest_text(medium)));
+    }
+    let damaged = "Invalid save overlay";
+    assert_eq!(replaced.refusal(&image[1..]).to_string(), damaged);
+    assert_eq!(overlay.refusal(&image).to_string(), damaged);
+    let elsewhere = Overlay::new("neogeo", &other);
+    assert_eq!(elsewhere.refusal(&image).to_string(), damaged);
     assert!(overlay.decode(&image[1..]).is_none());
     image[overlay.base.len() + 10] ^= 1;
     assert!(overlay.decode(&image).is_none());
+    assert_eq!(replaced.refusal(&image).to_string(), damaged);
     image[overlay.base.len() + 9] = 4;
     let end = image.len() - 32;
     let checksum = digest(&image[..end]);
