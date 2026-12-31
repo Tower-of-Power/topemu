@@ -54,7 +54,9 @@
 //!    pulse ends any other transfer and drops an accepted password. A pulse
 //!    in the middle of a response only stops it (U-5844), and one during a
 //!    nonvolatile cycle does nothing.
-//! 8. While the part drives SDA it sees neither starts nor stops.
+//! 8. While the part drives SDA it sees neither starts nor stops \[1, page 3].
+//!    A response to reset never ends by itself, so the host raises CS before
+//!    the next command (U-5844).
 //! 9. When SCL and SDA change in the same pin write, the change counts as
 //!    data and never as a start or a stop.
 //!
@@ -70,9 +72,9 @@
 //!
 //! U-5844 tracks what the datasheet leaves open: the attempt that overflows
 //! the counter, whether the counter survives power-off, sectors 14 and 15,
-//! reset pulses without a clock or outside standby, and a stop in standby. The
-//! board supplies the length of the nonvolatile cycle in its own ticks:
-//! typically 5 ms, at most 10 ms \[1].
+//! reset pulses without a clock or outside standby, a stop in standby, and a
+//! stop in a response. The board supplies the length of the nonvolatile cycle
+//! in its own ticks: typically 5 ms, at most 10 ms \[1].
 //!
 //! ## References
 //!

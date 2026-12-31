@@ -478,6 +478,24 @@ fn starts_and_stops_are_not_seen_while_the_part_drives() {
 }
 
 #[test]
+fn only_deselecting_the_part_makes_it_take_a_command_after_a_response() {
+    let mut host = Host::new();
+    pulse_reset(&mut host);
+    assert_eq!(response(&mut host), RESPONSE);
+    // The second round has begun. The start and the stop take one clock each.
+    host.start();
+    host.stop();
+    let bits = u32::from_le_bytes(RESPONSE);
+    for bit in 2..32 {
+        assert_eq!(host.clock(true), bits & (1 << bit) != 0, "bit {bit}");
+    }
+    host.set(CS | SDA);
+    host.set(SDA);
+    assert!(host.open(0x81, READ));
+    assert_eq!(host.receive(false), 0x40);
+}
+
+#[test]
 fn data_changing_with_the_clock_is_not_a_start() {
     let mut host = Host::new();
     host.set(SCL);

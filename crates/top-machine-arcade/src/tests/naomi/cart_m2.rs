@@ -17,9 +17,9 @@ use alloc::{boxed::Box, vec, vec::Vec};
 use core::num::NonZeroU64;
 use top_arcade::romset::naomi as sets;
 use top_arcade_naomi::cart::{
-    ADDR_AUTO_ADVANCE_BIT, CART_ID_CLK_BIT, CART_ID_DATA_BIT, CART_ID_RST_BIT, DMA_ENDPOINT_BIT,
-    M2_MAP_MODE_BIT, MediaProfile, REG_CART_ID_IN, REG_CART_ID_OUT, REG_DMA_ADDR_HI,
-    REG_DMA_ADDR_LO, REG_PIO_ADDR_HI, REG_PIO_ADDR_LO, REG_PIO_DATA,
+    ADDR_AUTO_ADVANCE_BIT, CART_ID_CLK_BIT, CART_ID_CS_BIT, CART_ID_DATA_BIT, CART_ID_RST_BIT,
+    DMA_ENDPOINT_BIT, M2_MAP_MODE_BIT, MediaProfile, REG_CART_ID_IN, REG_CART_ID_OUT,
+    REG_DMA_ADDR_HI, REG_DMA_ADDR_LO, REG_PIO_ADDR_HI, REG_PIO_ADDR_LO, REG_PIO_DATA,
 };
 use top_holly::bus_dma::{
     GDAPRO_KEY, ProtectionRange, SB_GDAPRO, SB_GDDIR, SB_GDEN, SB_GDLEN, SB_GDST, SB_GDSTAR,
@@ -311,7 +311,8 @@ impl SerialHost {
     }
 }
 
-/// Reads the response to reset, with a mark in RAM after half of it.
+/// Reads the response to reset, with a mark in RAM after half of it. The part
+/// would repeat the response and take no start, so CS goes high at the end.
 fn emit_response(host: &mut SerialHost, mark: u32, dest: u32) {
     host.set(CART_ID_DATA_BIT | CART_ID_RST_BIT);
     host.set(CART_ID_DATA_BIT);
@@ -324,6 +325,8 @@ fn emit_response(host: &mut SerialHost, mark: u32, dest: u32) {
             host.0.flush_pool();
         }
     }
+    host.set(CART_ID_CS_BIT | CART_ID_DATA_BIT);
+    host.set(CART_ID_DATA_BIT);
     host.store(dest);
 }
 
