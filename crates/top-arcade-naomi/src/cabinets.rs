@@ -33,7 +33,7 @@
 //!   `core/hw/maple/maple_jvs.cpp:317-329,2212-2218,2456-2473`.
 //! - \[3] Same revision, `core/hw/naomi/touchscreen.cpp:53-60,100-143`,
 //!   `core/hw/naomi/card_reader.cpp:94-124,221-358`.
-//! - \[4] `docs/research/naomi/README.md:444-488`, `plan.md:180-190,398-412`.
+//! - \[4] `docs/research/naomi/README.md:472-516`, `plan.md:180-190,398-412`.
 
 use crate::{
     io::{

@@ -36,6 +36,6 @@ Identify firmware by digest and record oscillator markings.
 
 ## Current implementation choice
 
-No NAOMI driver exists at filing. Use Z80 semantics as a starting point. Keep
-the delay and rate as comparison inputs, without a BIOS-dependent speed
-change.
+The MIE model uses Z80 semantics at 16 MHz and a fixed 20 µs for each receive,
+reset and reply part. No driver runs it yet. Keep the delay and rate as
+comparison inputs, without a BIOS-dependent speed change.

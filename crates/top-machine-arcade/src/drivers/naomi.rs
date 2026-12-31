@@ -37,7 +37,7 @@
 //!
 //! Serial EEPROMs (93C46, 128 B each, distinct durable MemBlocks):
 //!   Mainboard ×16: SH-4 PDTRA bits 2/3/5 = SK/DI/CS, bit 4 = DO
-//!   MIE ×8:        315-6146 GPIO 3 bits 4..6 = CS/SK/DI, GPIO 5 bit 7 = DO
+//!   MIE ×8:        315-6146 GPIO 3 bits 4/5/6 = DI/CS/SK, GPIO 5 bit 7 = DO
 //!   SW1:1 monitor: MIE GPIO 5 bit 0 (1 = 31 kHz VGA, 0 = 15 kHz RGB)
 //! ```
 //!
@@ -86,7 +86,7 @@
 //!
 //! ## References
 //!
-//! - `docs/research/naomi/README.md:1–748` (hardware survey).
+//! - `docs/research/naomi/README.md:1–777` (hardware survey).
 //! - `docs/research/naomi/plan.md:1–532` (reuse, grid, state layout, M1/M3).
 //! - `crates/top-holly-board/src/board.rs:1–1907` (shared SH-4/Holly/PVR2/AICA runner).
 //! - `crates/top-arcade-naomi/src/lib.rs:1–156` (memory, G1 cart, dual EEPROM, JVS).
@@ -107,10 +107,10 @@ use top_arcade_naomi::{
         BUS_PERIOD, CABINET_COIN1, CABINET_COIN2, CABINET_SERVICE, CABINET_TEST, CABINET_TILT,
         CORE_PERIOD, DEFAULT_EEPROM_TIMING, EEPROM_BYTES, GRID_HZ, HOST_SAMPLE_PERIOD, JvsIoNode,
         JvsIoState, MIE_GPIO3_CLK_BIT, MIE_GPIO3_CS_BIT, MIE_GPIO3_DI_BIT,
-        MIE_GPIO5_MONITOR_31KHZ_BIT, MODULE_PERIOD, NATIVE_SAMPLE_PERIOD, NaomiEeproms,
-        NaomiEepromsState, PLAYER_DOWN, PLAYER_LEFT, PLAYER_PUSH1, PLAYER_PUSH2, PLAYER_PUSH3,
-        PLAYER_PUSH4, PLAYER_PUSH5, PLAYER_PUSH6, PLAYER_RIGHT, PLAYER_START, PLAYER_UP, RTC_HZ,
-        SH4_EEPROM_DO_BIT,
+        MIE_GPIO5_MONITOR_31KHZ_BIT, MIE_GPIO5_SERVICE_N_BIT, MIE_GPIO5_TEST_N_BIT, MODULE_PERIOD,
+        NATIVE_SAMPLE_PERIOD, NaomiEeproms, NaomiEepromsState, PLAYER_DOWN, PLAYER_LEFT,
+        PLAYER_PUSH1, PLAYER_PUSH2, PLAYER_PUSH3, PLAYER_PUSH4, PLAYER_PUSH5, PLAYER_PUSH6,
+        PLAYER_RIGHT, PLAYER_START, PLAYER_UP, RTC_HZ, SH4_EEPROM_DO_BIT,
     },
     memory::{
         BOOT_ROM_BYTES, BOOT_ROM_ERASED, BoardConfig, BoardGeneration, BoardMemoryState,
@@ -641,12 +641,18 @@ impl NaomiMieMaple {
                 } else {
                     0
                 };
-                // Active-low Test (bit 5) and Service (bit 6) on MIE GPIO 5 (`README.md` §6).
-                let test_inactive =
-                    u8::from(self.state.held_input.switches.bits & CabinetSwitches::TEST == 0) << 5;
-                let service_inactive =
-                    u8::from(self.state.held_input.switches.bits & CabinetSwitches::SERVICE1 == 0)
-                        << 6;
+                // Active-low Test and Service on MIE GPIO 5 (`README.md` §6).
+                let held = self.state.held_input.switches.bits;
+                let test_inactive = if held & CabinetSwitches::TEST == 0 {
+                    MIE_GPIO5_TEST_N_BIT
+                } else {
+                    0
+                };
+                let service_inactive = if held & CabinetSwitches::SERVICE1 == 0 {
+                    MIE_GPIO5_SERVICE_N_BIT
+                } else {
+                    0
+                };
                 let gpio5 = monitor_bit
                     | test_inactive
                     | service_inactive

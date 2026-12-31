@@ -55,7 +55,7 @@
 //! - U-5853 image retention and validity across resets.
 //!
 //! # References
-//! - \[1] `docs/research/naomi/README.md:230-265,306-375`, `plan.md:165-178,258-274,414-426`.
+//! - \[1] `docs/research/naomi/README.md:231-266,307-376`, `plan.md:165-178,258-274,414-426`.
 //! - \[2] MAME contributors, `163c0f30944484b8689670514e2d4e06ffbf1f40`,
 //!   `src/mame/sega/naomigd.cpp:14-105,380-480,523-564,607-626,675-718,1066-1128`
 //!   and `naomi.cpp:9207-9218,10809-10819` (single-source).

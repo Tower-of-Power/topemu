@@ -151,7 +151,9 @@ pub const NVRAM: &[NvramDecl] = &[
 /// Static NAOMI board driver metadata (`plan.md` §§1, 3, 4).
 pub const DRIVER: DriverInfo = DriverInfo {
     board_id: BoardId::Naomi,
-    epoch: 1,
+    // 2: Test and Service moved to MIE GPIO 5 bits 4 and 5, so the same state
+    // answers a panel read with another word.
+    epoch: 2,
     clock: ClockRatio::new(GRID_HZ, 1),
     screen: ScreenSpec {
         width: 858,

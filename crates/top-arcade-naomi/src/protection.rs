@@ -32,7 +32,7 @@
 //! behind the pins and device internals belong to the supplied models.
 //!
 //! # References
-//! - \[1] `docs/research/naomi/README.md:230-304`, `plan.md:398-412`.
+//! - \[1] `docs/research/naomi/README.md:231-305`, `plan.md:398-412`.
 //!
 //! MAME contributors, revision `163c0f30944484b8689670514e2d4e06ffbf1f40`.
 //! - \[2] `src/mame/sega/naomim2.cpp:140-202`.

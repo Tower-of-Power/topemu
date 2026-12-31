@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 //! NAOMI M2 acceptance tests: `315-6146` MIE hardware registers, `top-z80`
-//! controller execution, multi-chunk Maple transfers/reset/timeout, mid-write
+//! controller execution, multi-part Maple replies and resets, mid-write
 //! dual `93C46` save/restore, two-node JVS daisy-chain and cabinet service mode.
 
 use crate::{
@@ -24,26 +24,29 @@ use crate::{
     },
     memory::{BoardConfig, BoardGeneration, BoardMemory, BoardRegion, MonitorMode, SRAM_BASE},
     mie::{
-        JVS_SENSE_0V_BIT, JVS_SENSE_2V5_BIT, JVS_SENSE_OPEN_BIT, JVS_SENSE_OUT_BIT,
-        JVS_TX_COMMIT_BIT, JVS_TX_FIFO_CLEAR_BIT, MIE_ERAM_BASE, MIE_ERAM_END, MIE_IRAM_BASE,
-        MIE_IRAM_END, MIE_IRQ_MAPLE_DEFAULT, MIE_IRQ_MAPLE_RESET, MIE_IRQ_MAPLE_TIMEOUT,
-        MIE_IRQ_UART_RX, MIE_IRQ_VECTOR_BASE, MIE_MAPLE_XFER_TICKS, MIE_PORT_ADC,
-        MIE_PORT_GPIO_DIR, MIE_PORT_GPIO_EEPROM, MIE_PORT_GPIO_STATUS, MIE_PORT_IRQ_ENABLE,
-        MIE_PORT_IRQ_PENDING, MIE_PORT_JVS_SENSE, MIE_PORT_JVS_TX_CTRL, MIE_PORT_MAPLE_LEVEL,
-        MIE_PORT_UART_DATA, MIE_PORT_UART_LCR, MIE_PORT_UART_LSR, MIE_ROM_BASE, MIE_STAGING_BASE,
-        MIE_XFER_CHUNK_IDX_ADDR, MIE_XFER_CTRL_ADDR, MIE_XFER_LEN_M1_ADDR, MIE_XFER_TOTAL_M1_ADDR,
-        MIE_Z80_TICKS_PER_T, MieBus, MieConfig, MieController, MieControllerState, MieError,
-        MieHardware, MieHardwareState, MieMapleStatus, UART_LCR_FIFO_FLUSH, UART_LSR_READABLE,
-        UART_LSR_SENT, UART_LSR_WRITABLE, XFER_CTRL_RESET_ACK, XFER_CTRL_RX_CONT,
-        XFER_CTRL_RX_NEXT, XFER_CTRL_RX_READY, XFER_CTRL_TIMEOUT, XFER_CTRL_TX_BUSY,
-        XFER_CTRL_TX_FINAL, XFER_CTRL_TX_START,
+        JVS_DRIVER_ENABLE_BIT, MAPLE_CTRL_BFOV, MAPLE_CTRL_CTXB, MAPLE_CTRL_EMP, MAPLE_CTRL_ENDP,
+        MAPLE_CTRL_HRES, MAPLE_CTRL_RFB, MAPLE_CTRL_RXB, MAPLE_CTRL_TFB, MAPLE_CTRL_TXB,
+        MIE_ERAM_BASE, MIE_ERAM_END, MIE_IRAM_BASE, MIE_IRAM_END, MIE_IRQ_MAPLE_NONE,
+        MIE_IRQ_VECTOR_BASE, MIE_MAPLE_CONTROL_ADDR, MIE_MAPLE_LENGTH_ADDR, MIE_MAPLE_XFER_TICKS,
+        MIE_MAX_MAPLE_WORDS, MIE_PORT_ADC, MIE_PORT_GPIO_DIR, MIE_PORT_GPIO_EEPROM,
+        MIE_PORT_GPIO_STATUS, MIE_PORT_IRQ_ENABLE, MIE_PORT_IRQ_PENDING, MIE_PORT_JVS_DRIVER,
+        MIE_PORT_JVS_SENSE, MIE_PORT_MAPLE_LEVEL, MIE_PORT_UART_DATA, MIE_PORT_UART_LCR,
+        MIE_PORT_UART_LSR, MIE_ROM_BASE, MIE_STAGING_BASE, MIE_Z80_TICKS_PER_T, MieBus, MieConfig,
+        MieController, MieControllerState, MieError, MieHardware, MieHardwareState, MieMapleStatus,
+        UART_LCR_DIVISOR_ACCESS, UART_LSR_READABLE, UART_LSR_SENT, UART_LSR_WRITABLE,
     },
 };
 use alloc::{vec, vec::Vec};
 use top_state::{Get, MemId, Pod, Put, StateError};
 
-const IRQ_MASK_MAPLE_DEFAULT: u8 = 0x01;
-const IRQ_MASK_UART_RX: u8 = 1u8 << MIE_IRQ_UART_RX;
+/// Maple interrupt level that the test programs select.
+const TEST_MAPLE_LEVEL: u8 = 0;
+/// GPIO direction with port 3, the EEPROM port, as the only output.
+const GPIO_DIR_EEPROM_OUT: u8 = !(1 << MIE_PORT_GPIO_EEPROM);
+/// Port `0x91` with no device, with an unaddressed one and with all addressed.
+const SENSE_NO_DEVICE: u8 = 0x8D;
+const SENSE_UNADDRESSED: u8 = 0x8C;
+const SENSE_ADDRESSED: u8 = 0x8E;
 
 struct TestSink(Vec<u8>);
 impl Put for TestSink {
@@ -141,15 +144,6 @@ impl Z80Asm {
         self.emit(n);
     }
 
-    fn ld_h_n(&mut self, n: u8) {
-        self.emit(0x26);
-        self.emit(n);
-    }
-
-    fn ld_l_a(&mut self) {
-        self.emit(0x6F);
-    }
-
     fn ld_a_nn(&mut self, nn: u16) {
         self.emit(0x3A);
         self.emit_u16(nn);
@@ -182,11 +176,6 @@ impl Z80Asm {
 
     fn inc_a(&mut self) {
         self.emit(0x3C);
-    }
-
-    fn add_a_n(&mut self, n: u8) {
-        self.emit(0xC6);
-        self.emit(n);
     }
 
     fn and_n(&mut self, n: u8) {
@@ -265,11 +254,13 @@ impl Z80Asm {
         at
     }
 
-    fn jp_placeholder(&mut self) -> usize {
-        self.emit(0xC3);
-        let at = self.code.len();
-        self.emit_u16(0);
-        at
+    /// Spin until `mask` is set in the byte at `addr`.
+    fn emit_wait_mem(&mut self, addr: u16, mask: u8) {
+        let wait = self.pos();
+        self.ld_a_nn(addr);
+        self.and_n(mask);
+        let patch = self.jp_z_placeholder();
+        self.patch_u16(patch, wait);
     }
 
     fn emit_copy_xor(&mut self, src: u16, dst: u16, count: u8, mask: u8) {
@@ -288,12 +279,14 @@ impl Z80Asm {
     }
 
     fn emit_uart_jvs_frame(&mut self, frame: &[u8]) {
+        self.ld_a_n(JVS_DRIVER_ENABLE_BIT);
+        self.out_n_a(MIE_PORT_JVS_DRIVER);
         for &byte in frame {
             self.ld_a_n(byte);
             self.out_n_a(MIE_PORT_UART_DATA);
         }
-        self.ld_a_n(JVS_TX_COMMIT_BIT);
-        self.out_n_a(MIE_PORT_JVS_TX_CTRL);
+        self.ld_a_n(0);
+        self.out_n_a(MIE_PORT_JVS_DRIVER);
     }
 
     fn emit_eeprom_x8_bits(&mut self, bits: u32, width: u8) {
@@ -315,75 +308,33 @@ impl Z80Asm {
     }
 }
 
+/// Answer an 8-word request with 10 words, sent as parts of eight and two.
+/// The first eight are the request XOR `0x5A`; the last two repeat its start.
 fn emit_maple_isr(asm: &mut Z80Asm) -> u16 {
+    let control_low = |bits: u32| bits.to_le_bytes()[0];
+    let control_mid = |bits: u32| bits.to_le_bytes()[1];
+
     let entry = asm.pos();
     asm.push_all();
-    asm.ld_a_nn(MIE_XFER_CTRL_ADDR);
-    asm.and_n(XFER_CTRL_RX_READY);
-    let patch_tx_cont = asm.jp_z_placeholder();
-
-    // Chunk 0 RX (32 B) XOR 0x5A -> 0x7A00..=0x7A1F.
     asm.emit_copy_xor(MIE_STAGING_BASE, 0x7A00, 32, 0x5A);
-    // Advance host RX staging window to chunk 1 (8 B) XOR 0x5A -> 0x7A20..=0x7A27.
-    asm.ld_a_n(XFER_CTRL_RX_READY | XFER_CTRL_RX_NEXT);
-    asm.ld_nn_a(MIE_XFER_CTRL_ADDR);
-    asm.emit_copy_xor(MIE_STAGING_BASE, 0x7A20, 8, 0x5A);
-    asm.ld_a_n(XFER_CTRL_RX_READY);
-    asm.ld_nn_a(MIE_XFER_CTRL_ADDR);
 
-    // Stage chunk 0 (8 words) and start partial TX (without TX_FINAL).
     asm.emit_copy_xor(0x7A00, MIE_STAGING_BASE, 32, 0x00);
-    asm.ld_a_n(7);
-    asm.ld_nn_a(MIE_XFER_LEN_M1_ADDR);
-    asm.ld_a_n(XFER_CTRL_TX_START);
-    asm.ld_nn_a(MIE_XFER_CTRL_ADDR);
-    let patch_maple_done = asm.jp_placeholder();
+    asm.ld_a_n(9);
+    asm.ld_nn_a(MIE_MAPLE_LENGTH_ADDR);
+    asm.ld_a_n(control_low(MAPLE_CTRL_TXB));
+    asm.ld_nn_a(MIE_MAPLE_CONTROL_ADDR);
+    asm.emit_wait_mem(MIE_MAPLE_CONTROL_ADDR + 1, control_mid(MAPLE_CTRL_EMP));
 
-    // Continuation IRQ branch: stage final chunk 1 (2 words) and send TX_FINAL.
-    let tx_cont = asm.pos();
-    asm.patch_u16(patch_tx_cont, tx_cont);
-    asm.emit_copy_xor(0x7A20, MIE_STAGING_BASE, 8, 0x00);
-    asm.ld_a_n(1);
-    asm.ld_nn_a(MIE_XFER_LEN_M1_ADDR);
-    asm.ld_a_n(XFER_CTRL_TX_START | XFER_CTRL_TX_FINAL);
-    asm.ld_nn_a(MIE_XFER_CTRL_ADDR);
+    asm.emit_copy_xor(0x7A00, MIE_STAGING_BASE, 8, 0x00);
+    asm.ld_a_n(control_low(
+        MAPLE_CTRL_TXB | MAPLE_CTRL_CTXB | MAPLE_CTRL_ENDP,
+    ));
+    asm.ld_nn_a(MIE_MAPLE_CONTROL_ADDR);
+    asm.emit_wait_mem(MIE_MAPLE_CONTROL_ADDR + 1, control_mid(MAPLE_CTRL_TFB));
+
     asm.ld_a_nn(0x7B00);
     asm.inc_a();
     asm.ld_nn_a(0x7B00);
-
-    let maple_done = asm.pos();
-    asm.patch_u16(patch_maple_done, maple_done);
-    asm.ld_a_n(IRQ_MASK_MAPLE_DEFAULT);
-    asm.out_n_a(MIE_PORT_IRQ_PENDING);
-    asm.pop_all();
-    asm.ei();
-    asm.reti();
-    entry
-}
-
-fn emit_uart_rx_isr(asm: &mut Z80Asm) -> u16 {
-    let entry = asm.pos();
-    asm.push_all();
-    asm.ld_a_nn(0x7B01);
-    asm.add_a_n(0x10);
-    asm.ld_l_a();
-    asm.ld_h_n(0x7B);
-    let uart_loop = asm.pos();
-    asm.in_a_n(MIE_PORT_UART_LSR);
-    asm.and_n(UART_LSR_READABLE);
-    let patch_uart_done = asm.jp_z_placeholder();
-    asm.in_a_n(MIE_PORT_UART_DATA);
-    asm.ld_hl_ind_a();
-    asm.inc_hl();
-    asm.ld_a_nn(0x7B01);
-    asm.inc_a();
-    asm.ld_nn_a(0x7B01);
-    asm.jp_nn(uart_loop);
-
-    let uart_done = asm.pos();
-    asm.patch_u16(patch_uart_done, uart_done);
-    asm.ld_a_n(IRQ_MASK_UART_RX);
-    asm.out_n_a(MIE_PORT_IRQ_PENDING);
     asm.pop_all();
     asm.ei();
     asm.reti();
@@ -409,39 +360,39 @@ fn build_mie_maple_jvs_rom() -> Vec<u8> {
     let patch_maple_hi = asm.code.len() - 1;
     asm.ld_nn_a(0x79F3);
 
-    asm.ld_a_n(0);
-    let patch_uart_lo = asm.code.len() - 1;
-    asm.ld_nn_a(0x79F4);
-    asm.ld_a_n(0);
-    let patch_uart_hi = asm.code.len() - 1;
-    asm.ld_nn_a(0x79F5);
-
     asm.ld_a_n(0x79);
     asm.ld_i_a();
     asm.im2();
-    asm.ld_a_n(MIE_IRQ_MAPLE_DEFAULT);
+    asm.ld_a_n(TEST_MAPLE_LEVEL);
     asm.out_n_a(MIE_PORT_MAPLE_LEVEL);
-    asm.ld_a_n(IRQ_MASK_MAPLE_DEFAULT | IRQ_MASK_UART_RX);
+    asm.ld_a_n(1u8 << TEST_MAPLE_LEVEL);
     asm.out_n_a(MIE_PORT_IRQ_ENABLE);
     asm.ei();
 
     asm.emit_uart_jvs_frame(&reset_wire);
     asm.emit_uart_jvs_frame(&assign_wire);
 
+    // Poll the cable sense and copy received bytes to 0x7B10 onwards.
+    asm.ld_hl_nn(0x7B10);
     let idle_loop = asm.pos();
     asm.in_a_n(MIE_PORT_JVS_SENSE);
     asm.ld_nn_a(0x7B02);
+    asm.in_a_n(MIE_PORT_UART_LSR);
+    asm.and_n(UART_LSR_READABLE);
+    let patch_nothing = asm.jp_z_placeholder();
+    asm.patch_u16(patch_nothing, idle_loop);
+    asm.in_a_n(MIE_PORT_UART_DATA);
+    asm.ld_hl_ind_a();
+    asm.inc_hl();
+    asm.ld_a_nn(0x7B01);
+    asm.inc_a();
+    asm.ld_nn_a(0x7B01);
     asm.jp_nn(idle_loop);
 
     let maple_isr = emit_maple_isr(&mut asm);
-    let uart_isr = emit_uart_rx_isr(&mut asm);
-
     let maple_bytes = maple_isr.to_le_bytes();
     asm.code[patch_maple_lo] = maple_bytes[0];
     asm.code[patch_maple_hi] = maple_bytes[1];
-    let uart_bytes = uart_isr.to_le_bytes();
-    asm.code[patch_uart_lo] = uart_bytes[0];
-    asm.code[patch_uart_hi] = uart_bytes[1];
     asm.code
 }
 
@@ -450,6 +401,8 @@ fn build_mie_eeprom_writer_rom(addr: u8, value: u8) -> Vec<u8> {
     asm.ld_sp_nn(0x7FFF);
     asm.ld_a_n(0x00);
     asm.ld_nn_a(0x7800);
+    asm.ld_a_n(GPIO_DIR_EEPROM_OUT);
+    asm.out_n_a(MIE_PORT_GPIO_DIR);
     asm.emit_eeprom_x8_bits(0b10_0110_0000, 10);
     let write_cmd = (0b101u32 << 15) | (u32::from(addr & 0x7F) << 8) | u32::from(value);
     asm.emit_eeprom_x8_bits(write_cmd, 18);
@@ -488,6 +441,7 @@ fn write_sh4_x16_word(eeproms: &mut NaomiEeproms, t: &mut u64, word_addr: u8, va
 }
 
 fn write_mie_x8_byte_via_io(hw: &mut MieHardware, addr: u8, value: u8) {
+    hw.write_io(MIE_PORT_GPIO_DIR, GPIO_DIR_EEPROM_OUT);
     let mut clock_bits = |bits: u32, width: u8| {
         hw.write_io(MIE_PORT_GPIO_EEPROM, MIE_GPIO3_CS_BIT);
         for shift in (0..width).rev() {
@@ -510,6 +464,7 @@ fn write_mie_x8_byte_via_io(hw: &mut MieHardware, addr: u8, value: u8) {
 }
 
 fn read_mie_x8_byte_via_io(hw: &mut MieHardware, addr: u8) -> u8 {
+    hw.write_io(MIE_PORT_GPIO_DIR, GPIO_DIR_EEPROM_OUT);
     hw.write_io(MIE_PORT_GPIO_EEPROM, MIE_GPIO3_CS_BIT);
     let read_cmd = (0b110u32 << 7) | u32::from(addr & 0x7F);
     for shift in (0..10u8).rev() {
@@ -536,11 +491,50 @@ fn read_mie_x8_byte_via_io(hw: &mut MieHardware, addr: u8) -> u8 {
     byte
 }
 
-fn mie_uart_exchange(hw: &mut MieHardware, wire: &[u8]) -> Option<Vec<u8>> {
+/// Send `wire` between the two edges of the driver enable.
+fn mie_uart_send(hw: &mut MieHardware, wire: &[u8]) {
+    hw.write_io(MIE_PORT_JVS_DRIVER, JVS_DRIVER_ENABLE_BIT);
     for &byte in wire {
         hw.write_io(MIE_PORT_UART_DATA, byte);
     }
-    hw.write_io(MIE_PORT_JVS_TX_CTRL, JVS_TX_COMMIT_BIT);
+    hw.write_io(MIE_PORT_JVS_DRIVER, 0);
+}
+
+fn read_maple_control(hw: &MieHardware) -> u32 {
+    u32::from_le_bytes([
+        hw.peek_mem(MIE_MAPLE_CONTROL_ADDR),
+        hw.peek_mem(MIE_MAPLE_CONTROL_ADDR + 1),
+        hw.peek_mem(MIE_MAPLE_CONTROL_ADDR + 2),
+        0,
+    ])
+}
+
+fn write_maple_control(hw: &mut MieHardware, bits: u32) {
+    hw.write_mem(MIE_MAPLE_CONTROL_ADDR, bits.to_le_bytes()[0]);
+}
+
+fn fill_maple_buffer(hw: &mut MieHardware, words: &[u32]) {
+    for (addr, byte) in (MIE_STAGING_BASE..).zip(words.iter().flat_map(|w| w.to_le_bytes())) {
+        hw.write_mem(addr, byte);
+    }
+}
+
+fn read_maple_buffer(hw: &MieHardware) -> Vec<u32> {
+    (0..8u16)
+        .map(|word| {
+            let base = MIE_STAGING_BASE + word * 4;
+            u32::from_le_bytes([
+                hw.peek_mem(base),
+                hw.peek_mem(base + 1),
+                hw.peek_mem(base + 2),
+                hw.peek_mem(base + 3),
+            ])
+        })
+        .collect()
+}
+
+fn mie_uart_exchange(hw: &mut MieHardware, wire: &[u8]) -> Option<Vec<u8>> {
+    mie_uart_send(hw, wire);
     if let Some(done_at) = hw.pending_jvs_delivery_at() {
         hw.advance(done_at);
     }
@@ -639,6 +633,16 @@ fn mie_hardware_memory_map_gpio_and_adc() {
     assert_eq!(hw.read_mem(MIE_ERAM_BASE), 0x11);
     assert_eq!(hw.read_mem(MIE_ERAM_END), 0x99);
 
+    // Fixed fills around the Maple block, and its images every 0x40 bytes.
+    assert_eq!(hw.read_mem(0x0800), 0xFF);
+    assert_eq!(hw.read_mem(0x6FFF), 0xFF);
+    assert_eq!(hw.read_mem(0x7024), 0x00);
+    assert_eq!(hw.read_mem(0x703F), 0x00);
+    hw.write_mem(0x7043, 0x07);
+    hw.write_mem(0x77C4, 0x5A);
+    assert_eq!(hw.read_mem(MIE_MAPLE_LENGTH_ADDR), 0x07);
+    assert_eq!(hw.read_mem(MIE_STAGING_BASE), 0x5A);
+
     let mut ids = Vec::new();
     hw.visit_blocks(|blk| ids.push(blk.id()));
     assert_eq!(ids.len(), 4);
@@ -650,6 +654,12 @@ fn mie_hardware_memory_map_gpio_and_adc() {
     assert_ne!(idle_gpio5 & MIE_GPIO5_TEST_N_BIT, 0);
     assert_ne!(idle_gpio5 & MIE_GPIO5_SERVICE_N_BIT, 0);
     assert_ne!(idle_gpio5 & MIE_GPIO5_DO_BIT, 0);
+
+    // Test pulls bit 4 low and Service bit 5. Neither moves another input.
+    hw.set_cabinet_signals(CABINET_TEST, [0; 8]);
+    assert_eq!(hw.read_io(MIE_PORT_GPIO_STATUS), idle_gpio5 & !0x10);
+    hw.set_cabinet_signals(CABINET_SERVICE, [0; 8]);
+    assert_eq!(hw.read_io(MIE_PORT_GPIO_STATUS), idle_gpio5 & !0x20);
 
     hw.set_cabinet_signals(
         CABINET_TEST | CABINET_SERVICE,
@@ -669,10 +679,50 @@ fn mie_hardware_memory_map_gpio_and_adc() {
         assert_eq!(hw.read_io(MIE_PORT_ADC), expected);
     }
 
-    hw.write_io(MIE_PORT_GPIO_DIR, 0x0F);
+    // Each direction bit covers a whole port, and reset makes all of them inputs.
+    assert_eq!(hw.read_io(MIE_PORT_GPIO_DIR), 0xFF);
+    assert_eq!(hw.read_io(1), 0xFF);
     hw.set_gpio_input(1, 0xF0);
     hw.write_io(1, 0x0A);
-    assert_eq!(hw.read_io(1), 0xFA);
+    assert_eq!(hw.read_io(1), 0xF0);
+    hw.write_io(MIE_PORT_GPIO_DIR, !(1 << 1));
+    assert_eq!(hw.read_io(1), 0x0A);
+    assert_eq!(hw.read_io(2), 0xFF);
+}
+
+#[test]
+fn mie_gpio3_drives_di_cs_sk_only_as_an_output() {
+    let mut hw = MieHardware::new(
+        MieConfig::standard(0x01),
+        &[],
+        NaomiEeproms::erased(),
+        JvsBus::empty(),
+    )
+    .unwrap();
+    let ewen_then_write = [
+        (0b10_0110_0000u32, 10u8),
+        ((0b101u32 << 15) | (0x15 << 8) | 0xA7, 18),
+    ];
+    // Literal pins: DI on bit 4, CS on bit 5, SK on bit 6.
+    let clock_all = |hw: &mut MieHardware| {
+        for (bits, width) in ewen_then_write {
+            for shift in (0..width).rev() {
+                let di = if (bits >> shift) & 1 != 0 { 0x10 } else { 0x00 };
+                hw.write_io(MIE_PORT_GPIO_EEPROM, 0x20 | di);
+                hw.write_io(MIE_PORT_GPIO_EEPROM, 0x60 | di);
+            }
+            hw.write_io(MIE_PORT_GPIO_EEPROM, 0x00);
+        }
+    };
+
+    clock_all(&mut hw);
+    assert!(hw.eeproms().mie().busy_until().is_none());
+
+    hw.write_io(MIE_PORT_GPIO_DIR, GPIO_DIR_EEPROM_OUT);
+    clock_all(&mut hw);
+    assert!(hw.eeproms().mie().busy_until().is_some());
+    hw.advance(hw.now() + DEFAULT_EEPROM_TIMING.write + 1);
+    assert_eq!(hw.eeproms().mie_bytes()[0x15], 0xA7);
 }
 
 #[test]
@@ -685,22 +735,25 @@ fn mie_hardware_uart_sense_and_side_effect_free_peek() {
     )
     .unwrap();
 
-    hw.write_io(MIE_PORT_JVS_SENSE, JVS_SENSE_OUT_BIT);
-    assert_eq!(
-        hw.read_io(MIE_PORT_JVS_SENSE),
-        JVS_SENSE_OUT_BIT | JVS_SENSE_2V5_BIT
-    );
+    assert_eq!(hw.read_io(MIE_PORT_JVS_SENSE), SENSE_UNADDRESSED);
 
     let assign_wire = encode_jvs_frame(JVS_BROADCAST_ADDR, &[JVS_CMD_SET_ADDR, 0x01]).unwrap();
+    hw.write_io(MIE_PORT_JVS_DRIVER, JVS_DRIVER_ENABLE_BIT);
     for &byte in &assign_wire {
         hw.write_io(MIE_PORT_UART_DATA, byte);
     }
-    assert_eq!(hw.read_io(MIE_PORT_UART_LSR) & UART_LSR_SENT, 0);
-    assert_ne!(hw.read_io(MIE_PORT_UART_LSR) & UART_LSR_WRITABLE, 0);
-    hw.write_io(MIE_PORT_JVS_TX_CTRL, JVS_TX_COMMIT_BIT);
+    // The transmitter reports sent before the driver goes off, so a program that
+    // waits for it can end the packet. Nothing leaves before the falling edge.
+    assert_eq!(
+        hw.read_io(MIE_PORT_UART_LSR),
+        UART_LSR_WRITABLE | UART_LSR_SENT
+    );
+    assert_eq!(hw.pending_jvs_delivery_at(), None);
+    hw.write_io(MIE_PORT_JVS_DRIVER, 0);
     let done = hw.pending_jvs_delivery_at().unwrap();
     hw.advance(done);
     assert_ne!(hw.read_io(MIE_PORT_UART_LSR) & UART_LSR_READABLE, 0);
+    assert_eq!(hw.read_io(MIE_PORT_JVS_SENSE), SENSE_ADDRESSED);
 
     // Side-effect-free peek never pops UART RX FIFO or mutates state.
     let before_peek = hw.save_state();
@@ -709,19 +762,30 @@ fn mie_hardware_uart_sense_and_side_effect_free_peek() {
     assert_eq!(hw.peek_mem(MIE_IRAM_BASE), 0x00);
     assert_eq!(hw.save_state(), before_peek);
 
-    hw.write_io(MIE_PORT_UART_LCR, UART_LCR_FIFO_FLUSH);
-    assert_eq!(hw.read_io(MIE_PORT_UART_LSR) & UART_LSR_READABLE, 0);
-    hw.write_io(MIE_PORT_UART_DATA, 0xAA);
-    hw.write_io(MIE_PORT_JVS_TX_CTRL, JVS_TX_FIFO_CLEAR_BIT);
-    assert_ne!(hw.read_io(MIE_PORT_UART_LSR) & UART_LSR_SENT, 0);
+    // With divisor access on, port 10 moves no JVS data in either direction.
+    hw.write_io(MIE_PORT_UART_LCR, UART_LCR_DIVISOR_ACCESS);
+    assert_eq!(hw.read_io(MIE_PORT_UART_DATA), 0x00);
+    mie_uart_send(&mut hw, &[0xAA]);
+    assert_eq!(hw.pending_jvs_delivery_at(), None);
+    hw.write_io(MIE_PORT_UART_LCR, 0x03);
+    assert_eq!(hw.read_io(MIE_PORT_UART_DATA), JVS_SYNC);
+
+    let empty = MieHardware::new(
+        MieConfig::standard(0x01),
+        &[],
+        NaomiEeproms::erased(),
+        JvsBus::empty(),
+    )
+    .unwrap();
+    assert_eq!(empty.peek_io(MIE_PORT_JVS_SENSE), SENSE_NO_DEVICE);
 }
 
 // ---------------------------------------------------------------------------
-// 2. MIE 7-level IM 2 interrupt priority, even vector sequence & ack latch
+// 2. MIE 7-level IM 2 interrupt priority, even vector sequence & acknowledge
 // ---------------------------------------------------------------------------
 
 #[test]
-fn mie_irq_priority_vector_sequence_and_explicit_ack() {
+fn mie_irq_acknowledge_supplies_the_vector_and_clears_the_level() {
     let mut hw = MieHardware::new(
         MieConfig::standard(0x01),
         &[],
@@ -738,133 +802,131 @@ fn mie_irq_priority_vector_sequence_and_explicit_ack() {
 
     for level in 0..7u8 {
         assert!(hw.irq_asserted());
-        let expected_vec = MIE_IRQ_VECTOR_BASE + level * 2;
-        assert_eq!(hw.ack_irq_vector(), expected_vec);
-        hw.write_io(MIE_PORT_IRQ_PENDING, 1u8 << level);
+        assert_eq!(hw.ack_irq_vector(), MIE_IRQ_VECTOR_BASE + level * 2);
+        assert_eq!(hw.read_io(MIE_PORT_IRQ_PENDING), 0x7F & (0x7E << level));
     }
     assert!(!hw.irq_asserted());
+
+    // A write to the pending register stores the byte.
+    hw.write_io(MIE_PORT_IRQ_PENDING, 0x12);
+    assert_eq!(hw.read_io(MIE_PORT_IRQ_PENDING), 0x12);
+    hw.write_io(MIE_PORT_IRQ_PENDING, 0x00);
+    assert!(!hw.irq_asserted());
+
+    // After reset the Maple engine has no level, so a request interrupts nothing.
+    assert_eq!(hw.read_io(MIE_PORT_MAPLE_LEVEL), MIE_IRQ_MAPLE_NONE);
+    hw.host_submit_maple(1_000, &[0x0100_0001]).unwrap();
+    hw.advance(1_000 + MIE_MAPLE_XFER_TICKS);
     assert_eq!(hw.read_io(MIE_PORT_IRQ_PENDING), 0x00);
 
     hw.write_io(MIE_PORT_MAPLE_LEVEL, 4);
     hw.write_io(MIE_PORT_IRQ_ENABLE, 1u8 << 4);
-    hw.host_submit_maple(1_000, &[0x0100_0001]).unwrap();
+    let start = hw.now();
+    hw.host_submit_maple(start, &[0x0100_0001]).unwrap();
+    hw.advance(start + MIE_MAPLE_XFER_TICKS - 1);
+    assert!(!hw.irq_asserted());
+    hw.advance(start + MIE_MAPLE_XFER_TICKS);
     assert!(hw.irq_asserted());
     assert_eq!(hw.ack_irq_vector(), MIE_IRQ_VECTOR_BASE + 8);
+    assert!(!hw.irq_asserted());
 }
 
 // ---------------------------------------------------------------------------
-// 3. Maple multi-chunk buffer boundary, reset & timeout
+// 3. Maple receive, multi-part reply and reset
 // ---------------------------------------------------------------------------
 
 #[test]
-fn mie_maple_multichunk_boundary_roundtrip() {
+fn mie_maple_receive_and_two_part_reply() {
     let cfg = MieConfig::standard(0x01);
     let mut hw = MieHardware::new(cfg, &[], NaomiEeproms::erased(), JvsBus::empty()).unwrap();
     hw.write_io(MIE_PORT_IRQ_ENABLE, 0x7F);
+    hw.write_io(MIE_PORT_MAPLE_LEVEL, 2);
 
-    let request: Vec<u32> = (0u32..12).map(|i| 0xA000_0000 | (i * 0x0101)).collect();
+    let request: Vec<u32> = (0u32..8).map(|i| 0xA000_0000 | (i * 0x0101)).collect();
     hw.host_submit_maple(10_000, &request).unwrap();
     assert_eq!(hw.host_maple_status(), MieMapleStatus::Pending);
-    assert_eq!(
-        hw.read_mem(MIE_XFER_CTRL_ADDR) & (XFER_CTRL_RX_READY | XFER_CTRL_RX_CONT),
-        XFER_CTRL_RX_READY | XFER_CTRL_RX_CONT
-    );
-    assert_eq!(hw.read_mem(MIE_XFER_LEN_M1_ADDR), 7);
-    assert_eq!(hw.read_mem(MIE_XFER_TOTAL_M1_ADDR), 11);
-    assert_eq!(hw.read_mem(MIE_XFER_CHUNK_IDX_ADDR), 0);
+    assert_eq!(read_maple_control(&hw), MAPLE_CTRL_RXB);
+    assert!(!hw.irq_asserted());
 
-    for (idx, &expected) in request[..8].iter().enumerate() {
-        let base = MIE_STAGING_BASE + u16::try_from(idx * 4).unwrap();
-        let got = u32::from_le_bytes([
-            hw.read_mem(base),
-            hw.read_mem(base + 1),
-            hw.read_mem(base + 2),
-            hw.read_mem(base + 3),
-        ]);
-        assert_eq!(got, expected);
-    }
+    let received = 10_000 + MIE_MAPLE_XFER_TICKS;
+    hw.advance(received);
+    assert_eq!(read_maple_control(&hw), MAPLE_CTRL_RFB);
+    assert_eq!(hw.read_mem(MIE_MAPLE_LENGTH_ADDR), 7);
+    assert_eq!(read_maple_buffer(&hw), request);
+    assert_eq!(hw.ack_irq_vector(), MIE_IRQ_VECTOR_BASE + 4);
 
-    hw.write_mem(MIE_XFER_CTRL_ADDR, XFER_CTRL_RX_READY | XFER_CTRL_RX_NEXT);
-    assert_eq!(hw.read_mem(MIE_XFER_CTRL_ADDR) & XFER_CTRL_RX_CONT, 0);
-    assert_eq!(hw.read_mem(MIE_XFER_LEN_M1_ADDR), 3);
-    assert_eq!(hw.read_mem(MIE_XFER_CHUNK_IDX_ADDR), 1);
-    for (idx, &expected) in request[8..12].iter().enumerate() {
-        let base = MIE_STAGING_BASE + u16::try_from(idx * 4).unwrap();
-        let got = u32::from_le_bytes([
-            hw.read_mem(base),
-            hw.read_mem(base + 1),
-            hw.read_mem(base + 2),
-            hw.read_mem(base + 3),
-        ]);
-        assert_eq!(got, expected);
-    }
+    // The length register holds the whole reply and counts the parts down.
+    let reply: Vec<u32> = (0u32..12).map(|i| 0x5500_0000 | (i + 1)).collect();
+    fill_maple_buffer(&mut hw, &reply[..8]);
+    hw.write_mem(MIE_MAPLE_LENGTH_ADDR, 11);
+    write_maple_control(&mut hw, MAPLE_CTRL_TXB);
+    assert_eq!(read_maple_control(&hw), MAPLE_CTRL_TXB);
+    // The bit is already set, so writing it again starts nothing.
+    hw.advance(received + 1_000);
+    write_maple_control(&mut hw, MAPLE_CTRL_TXB);
 
-    let expected_reply: Vec<u32> = (0u32..12).map(|i| 0x5500_0000 | (i + 1)).collect();
-    hw.write_io(MIE_PORT_IRQ_PENDING, 0x7F);
-    for (idx, &word) in expected_reply[..8].iter().enumerate() {
-        let base = MIE_STAGING_BASE + u16::try_from(idx * 4).unwrap();
-        for (off, byte) in word.to_le_bytes().into_iter().enumerate() {
-            hw.write_mem(base + u16::try_from(off).unwrap(), byte);
-        }
-    }
-    hw.write_mem(MIE_XFER_LEN_M1_ADDR, 7);
-    hw.write_mem(MIE_XFER_CTRL_ADDR, XFER_CTRL_TX_START);
-    assert_ne!(hw.read_mem(MIE_XFER_CTRL_ADDR) & XFER_CTRL_TX_BUSY, 0);
-
-    let after_chunk_zero = 10_000 + MIE_MAPLE_XFER_TICKS;
-    hw.advance(after_chunk_zero);
-    assert_eq!(hw.read_mem(MIE_XFER_CTRL_ADDR) & XFER_CTRL_TX_BUSY, 0);
+    let first_part = received + MIE_MAPLE_XFER_TICKS;
+    hw.advance(first_part);
+    assert_eq!(read_maple_control(&hw), MAPLE_CTRL_TXB | MAPLE_CTRL_EMP);
+    assert_eq!(hw.read_mem(MIE_MAPLE_LENGTH_ADDR), 3);
     assert_eq!(hw.host_maple_status(), MieMapleStatus::Pending);
-    assert_eq!(hw.ack_irq_vector(), MIE_IRQ_VECTOR_BASE);
+    assert!(!hw.irq_asserted());
 
-    for (idx, &word) in expected_reply[8..12].iter().enumerate() {
-        let base = MIE_STAGING_BASE + u16::try_from(idx * 4).unwrap();
-        for (off, byte) in word.to_le_bytes().into_iter().enumerate() {
-            hw.write_mem(base + u16::try_from(off).unwrap(), byte);
-        }
-    }
-    hw.write_mem(MIE_XFER_LEN_M1_ADDR, 3);
-    hw.write_mem(MIE_XFER_CTRL_ADDR, XFER_CTRL_TX_START | XFER_CTRL_TX_FINAL);
-    hw.advance(after_chunk_zero + MIE_MAPLE_XFER_TICKS);
+    fill_maple_buffer(&mut hw, &reply[8..]);
+    write_maple_control(&mut hw, MAPLE_CTRL_TXB | MAPLE_CTRL_CTXB | MAPLE_CTRL_ENDP);
+    hw.advance(first_part + MIE_MAPLE_XFER_TICKS);
+    assert_eq!(
+        read_maple_control(&hw),
+        MAPLE_CTRL_ENDP | MAPLE_CTRL_EMP | MAPLE_CTRL_TFB
+    );
+    assert!(!hw.irq_asserted());
     assert_eq!(
         hw.host_maple_status(),
         MieMapleStatus::ReplyReady { words: 12 }
     );
-    assert_eq!(hw.take_host_maple_reply(), Some(expected_reply));
+    assert_eq!(hw.take_host_maple_reply(), Some(reply));
     assert_eq!(hw.host_maple_status(), MieMapleStatus::Idle);
 }
 
 #[test]
-fn mie_maple_reset_timeout_and_pod_roundtrip() {
+fn mie_maple_request_beyond_the_buffer_sets_overflow() {
     let cfg = MieConfig::standard(0x01);
     let mut hw = MieHardware::new(cfg, &[], NaomiEeproms::erased(), JvsBus::empty()).unwrap();
-    hw.write_io(MIE_PORT_IRQ_ENABLE, 0x7F);
-
     assert_eq!(
         hw.host_submit_maple(0, &[]),
         Err(MieError::InvalidMapleLength)
     );
+    assert_eq!(
+        hw.host_submit_maple(0, &vec![0; MIE_MAX_MAPLE_WORDS + 1]),
+        Err(MieError::InvalidMapleLength)
+    );
+
+    let request: Vec<u32> = (1u32..=9).collect();
+    hw.host_submit_maple(0, &request).unwrap();
+    hw.advance(MIE_MAPLE_XFER_TICKS);
+    assert_eq!(read_maple_control(&hw), MAPLE_CTRL_RFB | MAPLE_CTRL_BFOV);
+    assert_eq!(hw.read_mem(MIE_MAPLE_LENGTH_ADDR), 8);
+    assert_eq!(read_maple_buffer(&hw), request[..8]);
+
+    hw.host_submit_maple(MIE_MAPLE_XFER_TICKS, &request[..1])
+        .unwrap();
+    assert_eq!(read_maple_control(&hw), MAPLE_CTRL_RXB);
+}
+
+#[test]
+fn mie_maple_reset_abandons_the_transfer_and_roundtrips() {
+    let cfg = MieConfig::standard(0x01);
+    let mut hw = MieHardware::new(cfg, &[], NaomiEeproms::erased(), JvsBus::empty()).unwrap();
+    hw.write_io(MIE_PORT_IRQ_ENABLE, 0x7F);
+    hw.write_io(MIE_PORT_MAPLE_LEVEL, 0);
+
     hw.host_submit_maple(1_000, &[0x1122_3344, 0x5566_7788])
         .unwrap();
     hw.host_maple_reset(1_500);
-    assert_eq!(hw.maple_reset_count(), 1);
-    assert_eq!(hw.host_maple_status(), MieMapleStatus::ResetObserved);
-    assert_ne!(hw.read_mem(MIE_XFER_CTRL_ADDR) & XFER_CTRL_RESET_ACK, 0);
-    assert_ne!(
-        hw.read_io(MIE_PORT_IRQ_PENDING) & (1u8 << MIE_IRQ_MAPLE_RESET),
-        0
-    );
+    assert_eq!(hw.host_maple_status(), MieMapleStatus::Idle);
+    assert_eq!(read_maple_control(&hw), MAPLE_CTRL_HRES);
 
-    hw.write_io(MIE_PORT_IRQ_PENDING, 0x7F);
-    hw.host_submit_maple(10_000, &[0xDEAD_BEEF]).unwrap();
-    hw.advance(10_000 + cfg.maple_timeout_ticks);
-    assert_eq!(hw.host_maple_status(), MieMapleStatus::TimedOut);
-    assert_ne!(hw.read_mem(MIE_XFER_CTRL_ADDR) & XFER_CTRL_TIMEOUT, 0);
-    assert_ne!(
-        hw.read_io(MIE_PORT_IRQ_PENDING) & (1u8 << MIE_IRQ_MAPLE_TIMEOUT),
-        0
-    );
-
+    // Save with the reset on the wire. Both copies finish it at the same time.
     let saved = hw.save_state();
     let rt = roundtrip_pod(
         saved,
@@ -873,7 +935,24 @@ fn mie_maple_reset_timeout_and_pod_roundtrip() {
     assert_eq!(rt, saved);
     let mut restored = MieHardware::new(cfg, &[], NaomiEeproms::erased(), JvsBus::empty()).unwrap();
     restored.load_state(&rt).unwrap();
-    assert_eq!(restored.save_state(), saved);
+    for instance in [&mut hw, &mut restored] {
+        instance.advance(1_000 + MIE_MAPLE_XFER_TICKS);
+        assert!(!instance.irq_asserted());
+        instance.advance(1_500 + MIE_MAPLE_XFER_TICKS);
+        assert_eq!(instance.ack_irq_vector(), MIE_IRQ_VECTOR_BASE);
+        assert_eq!(read_maple_control(instance), MAPLE_CTRL_HRES);
+    }
+    assert_eq!(restored.save_state(), hw.save_state());
+
+    // The next request clears the reset flag.
+    let now = hw.now();
+    hw.host_submit_maple(now, &[0xDEAD_BEEF]).unwrap();
+    assert_eq!(read_maple_control(&hw), MAPLE_CTRL_RXB);
+
+    // A transfer without its deadline is not a state this part can reach.
+    let mut forged = hw.save_state();
+    forged.transfer_done_at = None;
+    assert_eq!(hw.load_state(&forged), Err(StateError::InvalidScalar));
 }
 
 // ---------------------------------------------------------------------------
@@ -887,7 +966,7 @@ fn mie_z80_controller_executes_original_program_over_maple_and_jvs() {
     let mut ctrl =
         MieController::new(cfg, &rom, NaomiEeproms::erased(), JvsBus::single_type1()).unwrap();
 
-    // Execute Z80 boot, JVS reset + F1 01 enumeration, UART RX IM 2 ISR and sense sampling.
+    // Execute Z80 boot, JVS reset + F1 01 enumeration, UART polling and sense sampling.
     ctrl.run_t_states(30_000);
 
     assert_eq!(
@@ -898,7 +977,7 @@ fn mie_z80_controller_executes_original_program_over_maple_and_jvs() {
         ctrl.hardware().jvs_bus().sense_level(),
         JvsSenseLevel::Addressed0V
     );
-    assert_eq!(ctrl.hardware().peek_mem(0x7B02), JVS_SENSE_0V_BIT);
+    assert_eq!(ctrl.hardware().peek_mem(0x7B02), SENSE_ADDRESSED);
 
     let rx_len = usize::from(ctrl.hardware().peek_mem(0x7B01));
     assert_eq!(rx_len, 6);
@@ -913,8 +992,7 @@ fn mie_z80_controller_executes_original_program_over_maple_and_jvs() {
     assert_eq!(decoded_jvs.node, JVS_HOST_ADDR);
     assert_eq!(decoded_jvs.payload, vec![JVS_STATUS_OK, JVS_REPORT_OK]);
 
-    // Submit a 10-word (40-byte) Maple request spanning the 32-byte staging boundary.
-    let maple_req: [u32; 10] = [
+    let maple_req: [u32; 8] = [
         0x0102_0304,
         0x1112_1314,
         0x2122_2324,
@@ -923,14 +1001,24 @@ fn mie_z80_controller_executes_original_program_over_maple_and_jvs() {
         0x5152_5354,
         0x6162_6364,
         0x7172_7374,
-        0x8182_8384,
-        0x9192_9394,
     ];
-    let expected_reply: Vec<u32> = maple_req.iter().map(|&w| w ^ 0x5A5A_5A5A).collect();
+    let expected_reply: Vec<u32> = maple_req
+        .iter()
+        .chain(&maple_req[..2])
+        .map(|&w| w ^ 0x5A5A_5A5A)
+        .collect();
     ctrl.host_submit_maple(&maple_req).unwrap();
 
-    // Mid-execution POD save/restore onto a fresh MieController clone!
-    ctrl.run_t_states(2_000);
+    // Save with the first part of the reply on the wire.
+    let sending = |ctrl: &MieController| read_maple_control(ctrl.hardware()) & MAPLE_CTRL_TXB != 0;
+    for _ in 0..10_000 {
+        if sending(&ctrl) {
+            break;
+        }
+        ctrl.step_t_state();
+    }
+    ctrl.run_t_states(100);
+    assert_eq!(read_maple_control(ctrl.hardware()), MAPLE_CTRL_TXB);
     let mid_state = ctrl.save_state();
     let mut clone =
         MieController::new(cfg, &rom, NaomiEeproms::erased(), JvsBus::single_type1()).unwrap();
@@ -1288,10 +1376,7 @@ fn jvs_missing_io_board_diagnostic() {
     )
     .unwrap();
     assert_eq!(missing_io.jvs_bus().sense_level(), JvsSenseLevel::Open5V);
-    assert_eq!(
-        missing_io.read_io(MIE_PORT_JVS_SENSE) & JVS_SENSE_OPEN_BIT,
-        JVS_SENSE_OPEN_BIT
-    );
+    assert_eq!(missing_io.read_io(MIE_PORT_JVS_SENSE), SENSE_NO_DEVICE);
     let assign_wire = encode_jvs_frame(JVS_BROADCAST_ADDR, &[JVS_CMD_SET_ADDR, 0x01]).unwrap();
     assert_eq!(mie_uart_exchange(&mut missing_io, &assign_wire), None);
     assert!(matches!(
@@ -1425,7 +1510,7 @@ fn jvs_service_mode_2p_analog_sweep_no_double_coin_and_reboot() {
     .unwrap();
 
     // Enumerate JVS node 1 via MIE UART and verify SENSE 2.5V -> 0V.
-    assert_eq!(hw.read_io(MIE_PORT_JVS_SENSE), JVS_SENSE_2V5_BIT);
+    assert_eq!(hw.read_io(MIE_PORT_JVS_SENSE), SENSE_UNADDRESSED);
     let reset_wire =
         encode_jvs_frame(JVS_BROADCAST_ADDR, &[JVS_CMD_RESET, JVS_CMD_RESET_ARG]).unwrap();
     let assign_wire = encode_jvs_frame(JVS_BROADCAST_ADDR, &[JVS_CMD_SET_ADDR, 0x01]).unwrap();
@@ -1437,7 +1522,7 @@ fn jvs_service_mode_2p_analog_sweep_no_double_coin_and_reboot() {
             .payload,
         vec![JVS_STATUS_OK, JVS_REPORT_OK]
     );
-    assert_eq!(hw.read_io(MIE_PORT_JVS_SENSE), JVS_SENSE_0V_BIT);
+    assert_eq!(hw.read_io(MIE_PORT_JVS_SENSE), SENSE_ADDRESSED);
 
     run_service_mode_analog_and_switch_sweep(&mut hw);
 
@@ -1454,10 +1539,10 @@ fn jvs_service_mode_2p_analog_sweep_no_double_coin_and_reboot() {
     hw.reset_controller();
     assert_eq!(hw.jvs_bus().node(0).unwrap().address(), None);
     assert_eq!(hw.jvs_bus().node(0).unwrap().outputs(), 0x00);
-    assert_eq!(hw.read_io(MIE_PORT_JVS_SENSE), JVS_SENSE_2V5_BIT);
+    assert_eq!(hw.read_io(MIE_PORT_JVS_SENSE), SENSE_UNADDRESSED);
 
     assert!(mie_uart_exchange(&mut hw, &assign_wire).is_some());
-    assert_eq!(hw.read_io(MIE_PORT_JVS_SENSE), JVS_SENSE_0V_BIT);
+    assert_eq!(hw.read_io(MIE_PORT_JVS_SENSE), SENSE_ADDRESSED);
     assert_eq!(hw.eeproms().mie_bytes().len(), EEPROM_BYTES);
     assert_eq!(read_mie_x8_byte_via_io(&mut hw, 0x20), 0x3C);
     assert_eq!(hw.eeproms().mainboard_bytes()[20..22], [0x4E, 0x41]);
@@ -1466,7 +1551,7 @@ fn jvs_service_mode_2p_analog_sweep_no_double_coin_and_reboot() {
 
 // ---------------------------------------------------------------------------
 // 8. Edge-case regressions (duplicate broadcast address, compound RESET+SET_ADDR
-//    stall check, Maple timeout vs final TX order, >256 B escaped JVS replies,
+//    stall check, a request over an unfinished reply, >256 B escaped JVS replies,
 //    and Z80 sample-edge IRQ visibility)
 // ---------------------------------------------------------------------------
 
@@ -1535,34 +1620,26 @@ fn jvs_compound_broadcast_reset_then_set_addr_enforces_stall_timeout() {
 }
 
 #[test]
-fn mie_maple_timeout_wins_over_later_final_tx_completion() {
-    let cfg = MieConfig {
-        sw1_bits: 0x01,
-        external_ram: false,
-        maple_timeout_ticks: 10_000,
-        jvs_timeout_ticks: JVS_DEFAULT_TIMEOUT_TICKS,
-    };
+fn mie_new_request_abandons_the_reply_in_progress() {
+    let cfg = MieConfig::standard(0x01);
     let mut hw = MieHardware::new(cfg, &[], NaomiEeproms::erased(), JvsBus::empty()).unwrap();
-    hw.write_io(MIE_PORT_IRQ_ENABLE, 0x7F);
-
-    // Host submits request at t = 1_000 -> timeout deadline at t = 11_000.
     hw.host_submit_maple(1_000, &[0x1234_5678]).unwrap();
-    // Advance to 1 tick BEFORE timeout (t = 10_999) and start final TX (completes at +20 µs).
-    hw.advance(10_999);
-    hw.write_mem(MIE_XFER_LEN_M1_ADDR, 0);
-    hw.write_mem(MIE_XFER_CTRL_ADDR, XFER_CTRL_TX_START | XFER_CTRL_TX_FINAL);
-    assert_ne!(hw.read_mem(MIE_XFER_CTRL_ADDR) & XFER_CTRL_TX_BUSY, 0);
+    let received = 1_000 + MIE_MAPLE_XFER_TICKS;
+    hw.advance(received);
+    write_maple_control(&mut hw, MAPLE_CTRL_TXB | MAPLE_CTRL_ENDP);
 
-    // Jump straight past BOTH timeout (11_000) and TX completion (10_999 + 10_584_000):
-    // earlier timeout MUST win rather than publishing a late final reply!
-    hw.advance(10_999 + MIE_MAPLE_XFER_TICKS + 1_000);
-    assert_eq!(hw.host_maple_status(), MieMapleStatus::TimedOut);
+    // The host gave up and asks again one tick before the reply would end.
+    let retry = received + MIE_MAPLE_XFER_TICKS - 1;
+    hw.host_submit_maple(retry, &[0x9ABC_DEF0]).unwrap();
+    hw.advance(retry + MIE_MAPLE_XFER_TICKS - 1);
+    assert_eq!(hw.host_maple_status(), MieMapleStatus::Pending);
     assert_eq!(hw.take_host_maple_reply(), None);
-    assert_ne!(hw.read_mem(MIE_XFER_CTRL_ADDR) & XFER_CTRL_TIMEOUT, 0);
-    assert_ne!(
-        hw.read_io(MIE_PORT_IRQ_PENDING) & (1u8 << MIE_IRQ_MAPLE_TIMEOUT),
-        0
-    );
+
+    hw.advance(retry + MIE_MAPLE_XFER_TICKS);
+    assert_eq!(read_maple_control(&hw), MAPLE_CTRL_ENDP | MAPLE_CTRL_RFB);
+    write_maple_control(&mut hw, MAPLE_CTRL_TXB | MAPLE_CTRL_ENDP);
+    hw.advance(retry + 2 * MIE_MAPLE_XFER_TICKS);
+    assert_eq!(hw.take_host_maple_reply(), Some(vec![0x9ABC_DEF0]));
 }
 
 #[test]
@@ -1606,37 +1683,37 @@ fn mie_retains_complete_escaped_jvs_reply_beyond_256_bytes() {
     }
 }
 
-fn run_z80_irq_sample_edge_probe(timeout_t_states: u64) -> u16 {
+/// Return address that the interrupt pushes when a request reaches the MIE at
+/// T-state `submit_at`. The request interrupts 320 T-states (20 µs) later.
+fn run_z80_irq_sample_edge_probe(submit_at: u64) -> u16 {
+    const LEVEL: u8 = 6;
     let mut asm = Z80Asm::new();
     asm.ld_sp_nn(0x7FFF); // 0x0000: 10 T -> 10
     asm.ld_a_n(0x79); // 0x0003: 7 T  -> 17
     asm.ld_i_a(); // 0x0005: 9 T  -> 26
     asm.im2(); // 0x0007: 8 T  -> 34
-    asm.ld_a_n(1u8 << MIE_IRQ_MAPLE_TIMEOUT); // 0x0009: 7 T  -> 41
+    asm.ld_a_n(1u8 << LEVEL); // 0x0009: 7 T  -> 41
     asm.out_n_a(MIE_PORT_IRQ_ENABLE); // 0x000B: 11 T -> 52
     asm.ei(); // 0x000D: 4 T  -> 56
-    asm.emit(0x00); // 0x000E: NOP #1 (4 T: 56..60, EI shadow)
-    asm.emit(0x00); // 0x000F: NOP #2 (4 T: 60..64, sample at 63)
-    asm.emit(0x00); // 0x0010: NOP #3 (4 T: 64..68, sample at 67)
-    asm.halt(); // 0x0011: HALT
+    // NOP number k, from 1, is at 0x000D + k and samples INT at edge 55 + 4 * k.
+    for _ in 0..100 {
+        asm.emit(0x00);
+    }
+    asm.halt();
     let isr_addr = asm.pos();
     asm.halt();
 
-    let cfg = MieConfig {
-        sw1_bits: 0x01,
-        external_ram: false,
-        maple_timeout_ticks: timeout_t_states * MIE_Z80_TICKS_PER_T,
-        jvs_timeout_ticks: JVS_DEFAULT_TIMEOUT_TICKS,
-    };
+    let cfg = MieConfig::standard(0x01);
     let mut ctrl =
         MieController::new(cfg, &asm.code, NaomiEeproms::erased(), JvsBus::empty()).unwrap();
     let isr_bytes = isr_addr.to_le_bytes();
     ctrl.hardware_mut().write_mem(0x79FE, isr_bytes[0]);
     ctrl.hardware_mut().write_mem(0x79FF, isr_bytes[1]);
+    ctrl.hardware_mut().write_io(MIE_PORT_MAPLE_LEVEL, LEVEL);
 
-    // Arm Maple timeout IRQ at `timeout_t_states * MIE_Z80_TICKS_PER_T`.
+    ctrl.run_t_states(submit_at);
     ctrl.host_submit_maple(&[0xCAFE_BABE]).unwrap();
-    ctrl.run_t_states(120);
+    ctrl.run_t_states(400);
 
     u16::from_le_bytes([
         ctrl.hardware().peek_mem(0x7FFD),
@@ -1646,10 +1723,11 @@ fn run_z80_irq_sample_edge_probe(timeout_t_states: u64) -> u16 {
 
 #[test]
 fn mie_z80_samples_irq_at_current_edge_not_next_t_state() {
-    // NOP #2 at 0x000F occupies T=60..64 (samples INT at edge 63, ends at 64).
-    // An IRQ due at T=63 IS seen at sample edge 63 -> ISR pushes return PC 0x0010.
-    assert_eq!(run_z80_irq_sample_edge_probe(63), 0x0010);
-    // An IRQ due at T=64 MUST NOT leak into the sample at edge 63 -> Z80 executes
-    // NOP #3 at 0x0010 and takes the IRQ at edge 67 -> ISR pushes return PC 0x0011.
-    assert_eq!(run_z80_irq_sample_edge_probe(64), 0x0011);
+    assert_eq!(MIE_MAPLE_XFER_TICKS, 320 * MIE_Z80_TICKS_PER_T);
+    // NOP 82 at 0x005F samples INT at edge 383. An IRQ due at that edge is seen
+    // there, so the interrupt pushes 0x0060.
+    assert_eq!(run_z80_irq_sample_edge_probe(63), 0x0060);
+    // An IRQ due at edge 384 must not leak into the sample at 383. NOP 83 runs
+    // and takes it at edge 387, so the interrupt pushes 0x0061.
+    assert_eq!(run_z80_irq_sample_edge_probe(64), 0x0061);
 }

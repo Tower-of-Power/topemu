@@ -33,7 +33,7 @@
 //! - U-5854 CF option configuration, command subset and IRQ timing.
 //!
 //! # References
-//! - \[1] `docs/research/naomi/README.md:346-360,376-389`,
+//! - \[1] `docs/research/naomi/README.md:347-361,377-390`,
 //!   `docs/research/naomi/plan.md:108,426-430`.
 //! - \[2] MAME contributors, `163c0f30944484b8689670514e2d4e06ffbf1f40`,
 //!   `src/mame/sega/naomigd.cpp:380-449,1092,1109-1122` (single-source).
