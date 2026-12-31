@@ -594,7 +594,7 @@ fn stage_synthetic_disk(app: &mut Desktop, dir: &Path, disk: &[u8]) -> crate::la
 #[test]
 fn a_movie_of_a_disk_holds_its_side_changes() {
     use super::movie_tests::{answered, mode, saved};
-    use top_runtime::movie::MovieMode;
+    use top_runtime::movie::{MovieMode, Record};
 
     let scratch = Scratch::new("fds-movie");
     let mut app = desktop(&scratch.0.join("config"));
@@ -614,8 +614,22 @@ fn a_movie_of_a_disk_holds_its_side_changes() {
         barrier(&mut app);
     }
     let movie = saved(&mut app);
-    let changes = movie.log.records();
-    assert_eq!(changes.len(), 3, "{changes:?}");
+    // A field that ran before the first change put the pads in the log too.
+    let changes: Vec<_> = (movie.log.records().iter())
+        .filter_map(|record| match record {
+            Record::Input { event, .. } => Some(event.kind.clone()),
+            _ => None,
+        })
+        .filter(|kind| !matches!(kind, HostEventKind::Pad { .. }))
+        .collect();
+    assert_eq!(
+        changes,
+        [
+            HostEventKind::DiscEjected(true),
+            HostEventKind::DiscIndex(1),
+            HostEventKind::DiscEjected(false),
+        ]
+    );
     app.close().unwrap();
 }
 
