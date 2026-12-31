@@ -5,7 +5,9 @@
 //! 1. Whatever removes a block from the cache frees its handle, exactly once.
 //! 2. A backend that refuses, is full, fails or gives a block back changes no
 //!    result.
-//! 3. The switch, a copy of the engine and a new backend leave no handle
+//! 3. A flush of the whole cache in the middle of a run frees everything once,
+//!    after the run.
+//! 4. The switch, a copy of the engine and a new backend leave no handle
 //!    behind.
 //!
 //! `lockstep_play.rs` runs its whole suite a second time on the same backend.
@@ -17,8 +19,13 @@ use std::num::NonZeroU64;
 use support::{FakeNative, Plan, SharedLedger};
 use top_block::{BlockBudget, BlockDriver, ScheduledStep};
 use top_sh7750::chip::{BURST, External, Sh7750};
+use top_sh7750::peripherals::ccn::{CCR, CCR_ICI};
 use top_sh7750::play::{CodeMemoryPolicy, NativeStatus, Sh4PlayConfig, Sh4PlayEngine};
-use top_sh7750::regs::sr;
+#[cfg(debug_assertions)]
+use top_sh7750::play::{
+    CompiledBlock, NativeBlocks, NativeCompile, NativeContext, NativeFailure, NativeHandle,
+};
+use top_sh7750::regs::{RESET_PC, sr};
 use top_time::{DcTimebase, Time};
 
 const VERSION: u32 = 0x0402_05C1;
@@ -347,6 +354,83 @@ fn a_block_that_patches_itself_is_freed_after_its_run() {
     assert!(!ledger.borrow().released.is_empty());
     assert_eq!(ledger.borrow().live.len(), rig.engine.cache().len());
     assert_eq!(rig.chip.cpu.regs.r[0] % 9, 0, "the patched word ran");
+}
+
+/// The first pass flushes the whole cache from inside the native run of the
+/// block that is running. The ledger stays borrowed during a run, so a `clear`
+/// inside it panics.
+fn flushed_during_its_run(prepare: fn(&mut Rig)) -> (Rig, Rig, SharedLedger) {
+    let (mut native, ledger) = Rig::native(LOOP, Plan::default());
+    let mut reference = Rig::new(LOOP, Sh4PlayConfig::new());
+    prepare(&mut native);
+    prepare(&mut reference);
+    assert_same_step(&mut native, &mut reference, 100, 64);
+    {
+        let ledger = ledger.borrow();
+        assert_eq!((ledger.compiles, ledger.runs), (1, 1));
+        assert_eq!(ledger.clears, 1, "all handles go at once");
+        assert!(ledger.released.is_empty(), "none goes a second time");
+        assert!(ledger.live.is_empty());
+    }
+    assert!(native.engine.cache().is_empty());
+    assert_eq!(native.engine.native_status(), NativeStatus::Active);
+    (native, reference, ledger)
+}
+
+#[test]
+fn a_store_that_flushes_the_cache_ends_the_run_cleanly() {
+    let (mut native, mut reference, ledger) = flushed_during_its_run(|rig| {
+        // The store of the loop writes `CCR.ICI`.
+        rig.chip.cpu.regs.r[0] = CCR_ICI - 1;
+        rig.chip.cpu.regs.r[4] = CCR;
+    });
+    assert_eq!(native.chip.cpu.regs.pc, P1 + LOOP + 6, "after the store");
+    for _ in 0..4 {
+        assert_same_step(&mut native, &mut reference, 100, 64);
+    }
+    assert!(ledger.borrow().compiles >= 2, "compiled again");
+    assert_eq!(ledger.borrow().live.len(), native.engine.cache().len());
+}
+
+#[test]
+fn a_chip_reset_ends_the_run_cleanly() {
+    let (native, _reference, _ledger) = flushed_during_its_run(|rig| {
+        // An address error while exceptions are blocked resets the chip.
+        rig.chip.cpu.regs.set_sr(sr::MD | sr::BL);
+        rig.chip.cpu.regs.r[4] += 1;
+    });
+    assert_eq!(native.chip.cpu.regs.pc, RESET_PC);
+}
+
+/// Reports the store in the middle of the loop as done without running it.
+#[cfg(debug_assertions)]
+#[derive(Debug)]
+struct RetiresAStore;
+
+#[cfg(debug_assertions)]
+impl NativeBlocks for RetiresAStore {
+    fn compile(&mut self, _block: &CompiledBlock) -> Result<NativeCompile, NativeFailure> {
+        Ok(NativeCompile::Ready(NativeHandle(0)))
+    }
+    fn run(
+        &mut self,
+        _handle: NativeHandle,
+        context: &mut NativeContext<'_>,
+    ) -> Result<(), NativeFailure> {
+        context.retire(3);
+        Ok(())
+    }
+    fn release(&mut self, _handle: NativeHandle) {}
+    fn clear(&mut self) {}
+}
+
+#[cfg(debug_assertions)]
+#[test]
+#[should_panic(expected = "only register instructions can be retired")]
+fn a_backend_that_retires_a_store_is_stopped() {
+    let mut rig = Rig::new(LOOP, Sh4PlayConfig::new().with_native(true));
+    rig.engine.set_native_blocks(Some(Box::new(RetiresAStore)));
+    rig.step();
 }
 
 #[test]

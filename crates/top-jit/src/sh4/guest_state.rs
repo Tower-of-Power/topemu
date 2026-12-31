@@ -6,6 +6,8 @@
 //! against `core::mem::offset_of!`, and conversion to/from little-endian byte
 //! slices for `crate::ir_interp::interpret_block` is 100% safe.
 
+use core::mem::offset_of;
+
 use top_sh7750::mmu::{Entry, Mmu};
 use top_sh7750::peripherals::ccn::{MMUCR_SV, PTEH_ASID, PTEH_VPN, PTEL_SH, PTEL_V};
 use top_sh7750::play::{effective_asid, is_translated_pc, mode_bits, pack_mode};
@@ -75,6 +77,37 @@ pub const fn fr_offset(n: usize) -> u32 {
 #[allow(clippy::cast_possible_truncation)]
 pub const fn xf_offset(n: usize) -> u32 {
     OFF_XF + (n as u32) * 4
+}
+
+/// Byte offset in [`Registers`] of the register at `offset` in
+/// [`Sh4JitGuestState`], for host code that works on `Registers` in place.
+///
+/// # Panics
+/// If `offset` is not the start of a register. The budget fields have no place
+/// in `Registers`.
+#[must_use]
+#[allow(clippy::cast_possible_truncation)]
+pub(crate) const fn registers_offset(offset: u32) -> u32 {
+    const LAST: u32 = 15 * 4;
+    const R_END: u32 = OFF_R + LAST;
+    const FR_END: u32 = OFF_FR + LAST;
+    const XF_END: u32 = OFF_XF + LAST;
+    assert!(offset % 4 == 0, "not the start of a register");
+    let (field, inside) = match offset {
+        OFF_R..=R_END => (offset_of!(Registers, r), offset - OFF_R),
+        OFF_FR..=FR_END => (offset_of!(Registers, fr), offset - OFF_FR),
+        OFF_XF..=XF_END => (offset_of!(Registers, xf), offset - OFF_XF),
+        OFF_PC => (offset_of!(Registers, pc), 0),
+        OFF_SR => (offset_of!(Registers, sr), 0),
+        OFF_GBR => (offset_of!(Registers, gbr), 0),
+        OFF_PR => (offset_of!(Registers, pr), 0),
+        OFF_MACH => (offset_of!(Registers, mach), 0),
+        OFF_MACL => (offset_of!(Registers, macl), 0),
+        OFF_FPSCR => (offset_of!(Registers, fpscr), 0),
+        OFF_FPUL => (offset_of!(Registers, fpul), 0),
+        _ => panic!("no such register"),
+    };
+    field as u32 + inside
 }
 
 /// `#[repr(C)]` hot SH-4 register file addressed directly by compiled native

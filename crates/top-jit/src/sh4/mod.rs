@@ -33,6 +33,12 @@
 //!   `top_sh7750::fpu::execute_fpu` (`top-softfloat`), keeping host `MXCSR` /
 //!   `FPCR` untouched.
 //!
+//! # Two ways to run
+//!
+//! [`native`] is the backend for the block engine of `top-sh7750`, which keeps
+//! the only block cache (ADR-0095 §7). [`engine`] is an engine of its own with
+//! its own cache. It goes once the Dreamcast runs on the first.
+//!
 //! # References
 //!
 //! - `docs/adr/0095-foundation-b-block-execution-and-lockstep.md` §§2–5
@@ -43,6 +49,7 @@
 pub mod engine;
 pub mod frontend;
 pub mod guest_state;
+pub mod native;
 
 pub use engine::{
     CompiledSh4Block, DEFAULT_ARENA_BYTES, Sh4JitConfig, Sh4JitEngine, Sh4JitExecutor, Sh4JitStats,
@@ -60,3 +67,4 @@ pub use guest_state::{
     effective_sh4_asid, fr_offset, mode_is_double, mode_is_fpu_disabled, mode_is_privileged,
     mode_is_sz64, pack_sh4_mode, reg_offset, translated_pc_is_shared, xf_offset,
 };
+pub use native::{Sh4NativeBlocks, Sh4NativeConfig, Sh4NativeStats};

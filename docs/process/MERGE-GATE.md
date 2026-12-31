@@ -22,6 +22,10 @@ No check of a pull request has a Metal device. To compare the Metal renderer
 with the software reference, start **Actions → Metal parity → Run workflow** on
 the branch. It fails when the runner has no device that the renderer can use.
 
+No check of a pull request runs on ARM64. To run the tests of the recompiler
+(`top-jit`) on ARM64 Linux, macOS and Windows, start **Actions → ARM64
+recompiler → Run workflow** on the branch.
+
 | Check | What it proves |
 | --- | --- |
 | `prepare` | Selects packages and assembles the open Mega Drive firmware and diagnostic tools when needed. |
