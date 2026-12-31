@@ -469,7 +469,7 @@ fn dsp_executes_command_reply_and_independent_acks() {
 fn stereo() -> Board {
     // Internal SPORT1 clock, sixteen bits per word, divider 7.
     let mut program = Vec::new();
-    for (address, value) in [(0x3ff1, 7), (0x3ff2, 0x400f), (0x3fff, 0x800)] {
+    for (address, value) in [(0x3ff1, 7), (0x3ff2, 0x400f), (0x3fff, 0xc00)] {
         program.extend([0x40_0000 | (value << 4), 0x90_0000 | (address << 4)]);
     }
     for value in [0x8001, 0x1234] {
