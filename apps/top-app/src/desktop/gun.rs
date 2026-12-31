@@ -17,7 +17,9 @@ pub(super) fn tdo_pointer<B>(
         send_tdo_pointer(
             ui,
             Some(game),
-            output.video_rect,
+            output
+                .video_rect
+                .map(|rect| (rect, presenter.compare_rotation)),
             presenter
                 .compare
                 .as_ref()
@@ -29,7 +31,9 @@ pub(super) fn tdo_pointer<B>(
     for (game, image, geometry) in [
         (
             main,
-            output.video_rect,
+            output
+                .video_rect
+                .map(|rect| (rect, presenter.video_rotation)),
             presenter
                 .picture
                 .as_ref()
@@ -37,7 +41,9 @@ pub(super) fn tdo_pointer<B>(
         ),
         (
             compare.map(super::compare::Compare::running),
-            output.compare_rect,
+            output
+                .compare_rect
+                .map(|rect| (rect, presenter.compare_rotation)),
             presenter
                 .compare
                 .as_ref()
@@ -51,7 +57,7 @@ pub(super) fn tdo_pointer<B>(
 fn send_tdo_pointer(
     ui: &Ui,
     game: Option<&super::Running>,
-    image: Option<Rect>,
+    image: Option<(Rect, Rotation)>,
     geometry: Option<GunGeometry>,
     enabled: bool,
 ) {
@@ -81,7 +87,7 @@ fn tdo_pointer_event(
     ui: &Ui,
     port: u32,
     device: Option<u32>,
-    image: Option<Rect>,
+    image: Option<(Rect, Rotation)>,
     geometry: Option<GunGeometry>,
     live: bool,
 ) -> Option<top_host_api::HostEventKind> {
@@ -108,9 +114,9 @@ fn tdo_pointer_event(
         Some(2) => {
             let over = point
                 .zip(image)
-                .is_some_and(|(point, image)| contains(image, point));
+                .is_some_and(|(point, (image, _))| contains(image, point));
             let motion = if over {
-                trackball(ui, image, buttons)
+                trackball(ui, image.map(|(image, _)| image), buttons)
             } else {
                 top_host_api::TrackballInput::default()
             };
@@ -124,8 +130,8 @@ fn tdo_pointer_event(
         Some(4) => {
             let mut input = point.zip(image.zip(geometry)).map_or_else(
                 GunInput::default,
-                |(point, (image, geometry))| {
-                    top_gfx::gun_aim(point.map(f64::from), image, geometry)
+                |(point, ((image, rotation), geometry))| {
+                    top_gfx::gun_aim(point.map(f64::from), image, rotation, geometry)
                 },
             );
             input.buttons = buttons;
@@ -144,12 +150,15 @@ mod corpus;
 #[cfg(test)]
 mod stylus_tests;
 
-use top_gfx::Rect;
+use top_gfx::{Rect, Rotation};
 use top_host_api::{
     GunGeometry, GunInput,
     controls::{PointerRole, Surface},
 };
 use top_ui::{CursorIcon, Key, PointerButton, Ui, UiEvent};
+
+/// Where the picture is in the window, how far it is turned there, and its units.
+type Picture = (Rect, Rotation, GunGeometry);
 
 /// A device that measures the light at the pointer (ADR-0065 §4.2).
 const LIGHT_PROBE: &str = "light-probe";
@@ -199,7 +208,7 @@ pub(super) struct PointerState {
     previous_buttons: u8,
     last_aim: [Option<([f32; 2], GunInput)>; 3],
     /// Where the last layout aimed, while no button was down.
-    free: Option<(Rect, GunGeometry)>,
+    free: Option<Picture>,
 }
 
 impl PointerState {
@@ -210,7 +219,7 @@ impl PointerState {
     /// Motion only, and only with no button down. Whether a press belongs to
     /// the game, and what it aims at, is for the layout to say.
     pub fn moved(&self, events: &[UiEvent]) -> Option<GunInput> {
-        let (image, geometry) = self.free?;
+        let (image, rotation, geometry) = self.free?;
         let mut point = None;
         for event in events {
             match event {
@@ -220,7 +229,10 @@ impl PointerState {
                 _ => {}
             }
         }
-        point.map(|point| top_gfx::gun_aim(point.map(|v| f64::from(v.round())), image, geometry))
+        point.map(|point| {
+            let point = point.map(|v| f64::from(v.round()));
+            top_gfx::gun_aim(point, image, rotation, geometry)
+        })
     }
 }
 
@@ -228,6 +240,7 @@ impl PointerState {
 pub(super) struct Presentation {
     device: Option<String>,
     geometry: Option<GunGeometry>,
+    rotation: Rotation,
     sports_pad: bool,
     enabled: bool,
     show_crosshair: bool,
@@ -318,6 +331,7 @@ impl Presentation {
             geometry: app.presenter.picture.as_ref().and_then(|picture| {
                 surface(picture.gun_geometry, pointer.map(|p| p.surface), light)
             }),
+            rotation: app.presenter.video_rotation,
             // A captured pointer reaches the Sports Pad as raw mouse motion,
             // and the picture no longer sees its button releases.
             enabled: focused && !app.ui_owns_input() && !(sports_pad && app.shell.mouse_captured()),
@@ -357,7 +371,9 @@ impl Presentation {
         let (aim, position) = sample(
             ui,
             self.device.as_deref(),
-            image.zip(self.geometry),
+            image
+                .zip(self.geometry)
+                .map(|(image, geometry)| (image, self.rotation, geometry)),
             area,
             self.enabled && unblocked && !top_ui::blocks_game_input(ui),
             &mut self.presses,
@@ -455,7 +471,7 @@ fn trackball(ui: &Ui, image: Option<Rect>, buttons: u8) -> top_host_api::Trackba
 pub(super) fn sample(
     ui: &Ui,
     device: Option<&str>,
-    picture: Option<(Rect, GunGeometry)>,
+    picture: Option<Picture>,
     area: Option<Rect>,
     enabled: bool,
     state: &mut PointerState,
@@ -476,7 +492,9 @@ pub(super) fn sample(
         *state = PointerState::default();
         return (None, None);
     }
-    if let Some((point, (image, geometry))) = ui.input(|i| i.pointer.hover_pos()).zip(picture) {
+    if let Some((point, (image, rotation, geometry))) =
+        ui.input(|i| i.pointer.hover_pos()).zip(picture)
+    {
         let ppp = ui.ctx().pixels_per_point();
         let physical = [(point.x * ppp).round(), (point.y * ppp).round()];
         let blocked = top_ui::game_pointer_blocked(ui, [point.x, point.y]);
@@ -484,7 +502,7 @@ pub(super) fn sample(
         if area.is_some_and(|area| contains(area, physical)) && !blocked {
             ui.ctx().set_cursor_icon(CursorIcon::Default);
         }
-        aim = top_gfx::gun_aim(physical.map(f64::from), image, geometry);
+        aim = top_gfx::gun_aim(physical.map(f64::from), image, rotation, geometry);
         if physical[0] >= image.x as f32
             && physical[1] >= image.y as f32
             && physical[0] < image.x.saturating_add(image.width) as f32
@@ -521,10 +539,12 @@ pub(super) fn sample(
     }
     for (index, tap) in tap_position.into_iter().enumerate() {
         if tapped[index] {
-            state.last_aim[index] = tap.zip(picture).and_then(|(point, (image, geometry))| {
-                let aim = top_gfx::gun_aim(point.map(f64::from), image, geometry);
-                (!aim.offscreen).then_some((point, aim))
-            });
+            state.last_aim[index] =
+                tap.zip(picture)
+                    .and_then(|(point, (image, rotation, geometry))| {
+                        let aim = top_gfx::gun_aim(point.map(f64::from), image, rotation, geometry);
+                        (!aim.offscreen).then_some((point, aim))
+                    });
         } else if active[index] && !state.offscreen[index] && !aim.offscreen {
             state.last_aim[index] = position.map(|point| (point, aim));
         }
@@ -577,9 +597,10 @@ fn aims(device: &str) -> bool {
 
 /// The contact of a stylus: where the held pointer is, or where it went down
 /// if it is already up or gone. It lifts at the edge of the panel.
-fn stylus(point: Option<GunInput>, tap: Option<([f32; 2], (Rect, GunGeometry))>) -> GunInput {
-    let tap = tap
-        .map(|(point, (image, geometry))| top_gfx::gun_aim(point.map(f64::from), image, geometry));
+fn stylus(point: Option<GunInput>, tap: Option<([f32; 2], Picture)>) -> GunInput {
+    let tap = tap.map(|(point, (image, rotation, geometry))| {
+        top_gfx::gun_aim(point.map(f64::from), image, rotation, geometry)
+    });
     [point, tap]
         .into_iter()
         .flatten()
@@ -674,13 +695,14 @@ fn buttons(device: &str, [left, right, middle, start, c]: [bool; 5]) -> u8 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    const RETINA_PICTURE: Option<(Rect, GunGeometry)> = Some((
+    const RETINA_PICTURE: Option<Picture> = Some((
         Rect {
             x: 100,
             y: 80,
             width: 640,
             height: 448,
         },
+        Rotation::R0,
         GunGeometry {
             source: [320, 224],
             active: [0, 0, 320, 224],
@@ -799,7 +821,7 @@ mod tests {
     #[test]
     fn a_light_probe_gets_the_place_in_the_picture() {
         use top_ui::UiEvent::{PointerButton as Click, PointerMoved};
-        let (image, _) = RETINA_PICTURE.unwrap();
+        let (image, ..) = RETINA_PICTURE.unwrap();
         let mut bridge = top_ui::UiBridge::default();
         let mut state = PointerState::default();
         let mut pass = |events: Vec<top_ui::UiEvent>| {
@@ -816,7 +838,7 @@ mod tests {
                     result = sample(
                         ui,
                         Some(LIGHT_PROBE),
-                        Some((image, top_gfx::LIGHT_SURFACE)),
+                        Some((image, Rotation::R0, top_gfx::LIGHT_SURFACE)),
                         Some(image),
                         true,
                         &mut state,
@@ -840,6 +862,58 @@ mod tests {
             modifiers: top_ui::Modifiers::NONE,
         }]);
         assert_eq!((shot.x, shot.y, shot.buttons), (16_383, 16_383, 1));
+    }
+
+    /// A turned picture turns the aim, both at the layout and after it. The
+    /// bars around it stay off-screen.
+    #[test]
+    fn a_turned_picture_turns_the_aim() {
+        use top_ui::UiEvent::PointerMoved;
+        let (image, _, geometry) = RETINA_PICTURE.unwrap();
+        for (rotation, expected) in [
+            (Rotation::R0, [80, 28]),
+            (Rotation::R90, [279, 56]),
+            (Rotation::R180, [239, 195]),
+            (Rotation::R270, [40, 167]),
+        ] {
+            let mut bridge = top_ui::UiBridge::default();
+            let mut state = PointerState::default();
+            let mut layout = |point, state: &mut PointerState| {
+                let mut result = None;
+                let mut frame = bridge.run(
+                    top_ui::UiInput {
+                        size: [900, 600],
+                        scale: 2.,
+                        time: 0.,
+                        focused: true,
+                    },
+                    [PointerMoved(point)],
+                    |ui| {
+                        result = sample(
+                            ui,
+                            Some("justifier"),
+                            Some((image, rotation, geometry)),
+                            Some(image),
+                            true,
+                            state,
+                            false,
+                            [true; 2],
+                            false,
+                        )
+                        .0;
+                    },
+                );
+                frame.textures.clear();
+                result.unwrap()
+            };
+            // A quarter across and an eighth down.
+            let point = [260., 136.];
+            let aim = layout(point, &mut state);
+            assert_eq!([aim.x, aim.y], expected, "{rotation:?}");
+            assert!(!aim.offscreen);
+            assert_eq!(state.moved(&[PointerMoved(point)]), Some(aim));
+            assert!(layout([99., 136.], &mut state).offscreen);
+        }
     }
 
     /// The aim follows motion between two layouts, as the next layout would
@@ -1113,7 +1187,8 @@ mod tests {
                 let mut presentation = Presentation {
                     sports_pad: false,
                     device: Some("justifier".into()),
-                    geometry: RETINA_PICTURE.map(|p| p.1),
+                    geometry: RETINA_PICTURE.map(|p| p.2),
+                    rotation: Rotation::R0,
                     enabled: true,
                     picking: false,
                     show_crosshair: false,
@@ -1286,7 +1361,7 @@ mod tests {
                             width: 900,
                             height: 600,
                         };
-                        let picture = Some((area, RETINA_PICTURE.unwrap().1));
+                        let picture = Some((area, Rotation::R0, RETINA_PICTURE.unwrap().2));
                         let (aim, _) = sample(
                             ui,
                             Some("justifier"),
@@ -1314,7 +1389,8 @@ mod tests {
             let mut presentation = Presentation {
                 sports_pad: false,
                 device: Some("justifier".into()),
-                geometry: RETINA_PICTURE.map(|p| p.1),
+                geometry: RETINA_PICTURE.map(|p| p.2),
+                rotation: Rotation::R0,
                 enabled: true,
                 picking: false,
                 show_crosshair: false,
@@ -1491,6 +1567,7 @@ mod tests {
                 width: 100,
                 height: 100,
             },
+            Rotation::R0,
             GunGeometry {
                 source: [100, 100],
                 active: [0, 0, 100, 100],
@@ -1570,13 +1647,14 @@ mod tests {
 
     #[test]
     fn nes_zapper_mouse_aim_trigger_and_offscreen_reload() {
-        const NES_PICTURE: Option<(Rect, GunGeometry)> = Some((
+        const NES_PICTURE: Option<Picture> = Some((
             Rect {
                 x: 100,
                 y: 80,
                 width: 512,
                 height: 448,
             },
+            Rotation::R0,
             GunGeometry {
                 source: [256, 224],
                 active: [0, 0, 256, 224],

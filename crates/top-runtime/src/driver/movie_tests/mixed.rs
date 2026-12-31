@@ -2,7 +2,7 @@
 //! A machine with a declared device in one port and an older one in the other
 //! records both in one field, and a movie does not know which latch made an
 //! event (ADR-0065 §5).
-use top_gfx::{LIGHT_SURFACE, Rect, gun_aim};
+use top_gfx::{LIGHT_SURFACE, Rect, Rotation, gun_aim};
 
 use super::{
     light::{Lamp, PAD_ID, PROBE_ID},
@@ -28,7 +28,7 @@ impl InputProvider for Players {
             width: 80,
             height: 80,
         };
-        Some(gun_aim([40.5, 40.5], window, LIGHT_SURFACE))
+        Some(gun_aim([40.5, 40.5], window, Rotation::R0, LIGHT_SURFACE))
     }
 }
 

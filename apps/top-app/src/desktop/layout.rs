@@ -706,7 +706,9 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             }
             self.vdp_viewers.pick_picture(
                 ui,
-                output.video_rect,
+                output
+                    .video_rect
+                    .map(|rect| (rect, self.presenter.video_rotation)),
                 self.presenter
                     .picture
                     .as_ref()

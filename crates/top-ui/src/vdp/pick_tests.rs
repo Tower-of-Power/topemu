@@ -130,8 +130,12 @@ impl Harness {
             },
             events,
             |ui| {
-                self.viewers
-                    .pick_picture(ui, Some(picture), Some(attribution), true);
+                self.viewers.pick_picture(
+                    ui,
+                    Some((picture, top_gfx::Rotation::R0)),
+                    Some(attribution),
+                    true,
+                );
                 self.viewers.show(ui);
             },
         );
@@ -427,12 +431,15 @@ fn screen_picker_rejects_background_widgets_over_the_picture() {
                     ];
                     viewers.pick_picture(
                         ui,
-                        Some(top_gfx::Rect {
-                            x: 0,
-                            y: 0,
-                            width: 900,
-                            height: 600,
-                        }),
+                        Some((
+                            top_gfx::Rect {
+                                x: 0,
+                                y: 0,
+                                width: 900,
+                                height: 600,
+                            },
+                            top_gfx::Rotation::R0,
+                        )),
                         Some(&attribution),
                         true,
                     );

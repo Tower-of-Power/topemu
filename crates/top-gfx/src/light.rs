@@ -78,7 +78,7 @@ mod tests {
     use top_host_api::Ratio;
 
     use super::*;
-    use crate::{Rect, gun_aim};
+    use crate::{Rect, Rotation, gun_aim};
 
     const SIZE: [u32; 2] = [320, 240];
 
@@ -118,7 +118,7 @@ mod tests {
             along(image.x, image.width, x, SIZE[0]),
             along(image.y, image.height, y, SIZE[1]),
         ];
-        gun_aim(point, image, LIGHT_SURFACE)
+        gun_aim(point, image, Rotation::R0, LIGHT_SURFACE)
     }
 
     #[test]
@@ -167,7 +167,7 @@ mod tests {
             assert_eq!(light_at(frame(&black), aim(window, point)), 0);
             assert_eq!(light_at(frame(&white), aim(window, point)), u16::MAX);
         }
-        let bar = gun_aim([9., 100.], window, LIGHT_SURFACE);
+        let bar = gun_aim([9., 100.], window, Rotation::R0, LIGHT_SURFACE);
         assert!(bar.offscreen);
         assert_eq!(light_at(frame(&white), bar), 0);
         // A damaged frame is dark where it has no samples.
