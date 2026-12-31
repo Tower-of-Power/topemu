@@ -768,9 +768,9 @@ fn assert_naomi_driver_metadata(game: &top_systems::arcade::GameDef) {
     assert_eq!(game.driver.nvram[1].length, 128);
     assert_eq!(game.driver.nvram[2].length, 128);
     let bank = &game.driver.dips[0];
-    assert_eq!(bank.pack(&[]), Some(1));
-    assert_eq!(bank.pack(&[("sw1_1", "15khz")]), Some(0));
-    assert_eq!(bank.pack(&[("sw1_4", "on")]), Some(9));
+    assert_eq!(bank.pack(&[]), Some(15));
+    assert_eq!(bank.pack(&[("sw1_1", "15khz")]), Some(14));
+    assert_eq!(bank.pack(&[("sw1_4", "on")]), Some(7));
     assert!((0..=255).all(|n| bank.accepts(n) == (n < 16)));
 }
 

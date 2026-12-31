@@ -43,6 +43,7 @@
 //!   Cartridge:     X76F100 of an M2 board, 005F_7078 bits 0/1/2/3 =
 //!                  SDA/SCL/CS/RST, 005F_707C bit 15 = SDA
 //!   SW1:1 monitor: MIE GPIO 5 bit 0 (1 = 31 kHz VGA, 0 = 15 kHz RGB)
+//!   SW1:2 to :4:   MIE GPIO 5 bits 1 to 3 (1 = off, U-5865)
 //! ```
 //!
 //! ## Behaviour and quirks
@@ -120,6 +121,7 @@
 //! - `U-5862` — Pointer and optical sampling latency.
 //! - `U-5863` — MIE requests over eight words, other interrupt levels, reset flag.
 //! - `U-5864` — Type 1 I/O microcontroller program and its reply timing.
+//! - `U-5865` — Function and level of the switches SW1:2 to SW1:4.
 //!
 //! ## References
 //!

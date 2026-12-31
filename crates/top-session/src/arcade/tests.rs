@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 use super::*;
-use top_core::arcade::{REGISTRY, assemble_regions, test_board::GAME};
+use top_core::arcade::{CabinetSwitches, REGISTRY, assemble_regions, test_board::GAME};
 use top_host_api::{AddressSpace, AudioSink, Effect, EffectSink, SourceId};
 fn boot(dips: &[u8]) -> Result<ArcadeSession, top_state::StateError> {
     let regions = assemble_regions(&REGISTRY.resolve(GAME.set).unwrap(), &[][..]).unwrap();
@@ -772,4 +772,100 @@ fn atomiswave_controls_switches_memory_and_state_pass_through_the_session() {
 
     // The battery memory of one session is the start of the next one.
     assert_eq!(sram(&mut boot(Some(&kept))), kept);
+}
+
+fn holly_session(set: &str, files: &[(&str, &[u8])], dips: &[u8]) -> ArcadeSession {
+    let game = REGISTRY.game(set).unwrap();
+    let regions = assemble_regions(&REGISTRY.resolve(game.set).unwrap(), files).unwrap();
+    ArcadeSession::boot(game, &regions, dips, None, NonZeroU64::MIN).unwrap()
+}
+
+fn naomi_session() -> ArcadeSession {
+    use top_core::arcade::romset::naomi::{
+        DIAGNOSTIC_BIOS_BYTES, DIAGNOSTIC_CART_BYTES, DIAGNOSTIC_MIE_BYTES,
+    };
+    let files = [
+        ("naomi_diag.ic27", DIAGNOSTIC_BIOS_BYTES),
+        ("naomi_diag.mie", DIAGNOSTIC_MIE_BYTES),
+        ("naomi_diag.cart", DIAGNOSTIC_CART_BYTES),
+    ];
+    holly_session("naomi_diag", &files, &[15])
+}
+
+#[test]
+fn holly_boards_number_their_samples_without_gaps() {
+    use top_core::arcade::romset::atomiswave::{DIAGNOSTIC_BIOS_BYTES, DIAGNOSTIC_CART_BYTES};
+    let files = [
+        ("awbios_diag.ic23", DIAGNOSTIC_BIOS_BYTES),
+        ("aw_diag.prog", DIAGNOSTIC_CART_BYTES),
+    ];
+    for mut session in [naomi_session(), holly_session("aw_diag", &files, &[0])] {
+        // More than 4 MiB of state and no measurement yet (ADR-0071 §5.4).
+        assert!(!session.rewind_by_default());
+        let mut total = 0;
+        for _ in 0..3 {
+            let sound = run(&mut session, 1);
+            assert_eq!(sound.first, [total]);
+            total += sound.frames.len() as u64;
+            assert_eq!(total, session.cut().edge.div_ceil(11_025_000));
+        }
+    }
+}
+
+#[test]
+fn naomi_cabinet_controls_reach_the_io_board_and_follow_a_slot() {
+    const START1: u32 = 1 << 8;
+    let switches = |bits: u8| device(DevicePath::CONSOLE, u32::from(bits) | START1);
+    // The program on the main board reads this board through the MIE.
+    let board = |session: &ArcadeSession| {
+        let ArcadeMachine::Naomi(cabinet) = session.system.machine() else {
+            panic!("expected the NAOMI");
+        };
+        *cabinet.jvs().unwrap().state()
+    };
+    let held = CabinetSwitches::COIN1 | CabinetSwitches::SERVICE1 | CabinetSwitches::TEST;
+
+    let mut session = naomi_session();
+    push(&mut session, device(DevicePath::port(0), 1 | 1 << 4)).unwrap();
+    let idle = board(&session);
+    let mut seen = Vec::new();
+    for bit in [
+        CabinetSwitches::TEST,
+        CabinetSwitches::SERVICE1,
+        CabinetSwitches::COIN1,
+        CabinetSwitches::COIN2,
+    ] {
+        push(&mut session, switches(bit)).unwrap();
+        let state = board(&session);
+        assert_eq!(state.switches.count_ones(), 1);
+        assert!(!seen.contains(&state.switches));
+        seen.push(state.switches);
+        assert_eq!(state.players[1], idle.players[1]);
+        // The start contact joins the stick and the button of the port.
+        assert_eq!(state.players[0].count_ones(), 3);
+    }
+    assert_eq!(board(&session).coin_counts, [1, 1]);
+
+    push(&mut session, switches(held)).unwrap();
+    run(&mut session, 2);
+    let at_slot = board(&session);
+    assert_eq!(at_slot.coin_counts, [2, 1]);
+    let picture = session.retained_picture().pixels.to_vec();
+    let slot = session.save_named_slot("coin").unwrap();
+    let sound = run(&mut session, 1);
+    let end = session.save_named_slot("end").unwrap();
+
+    let mut other = naomi_session();
+    other
+        .load_state(StateContext::File, StateSource::Bytes(&slot))
+        .unwrap();
+    assert_eq!(board(&other), at_slot);
+    assert_eq!(other.retained_picture().pixels, picture);
+    // The coin that is still held does not count again.
+    push(&mut other, switches(held)).unwrap();
+    assert_eq!(board(&other).coin_counts, [2, 1]);
+    let replay = run(&mut other, 1);
+    assert_eq!(replay.first, sound.first);
+    assert_eq!(replay.frames, sound.frames);
+    assert_eq!(other.save_named_slot("end").unwrap(), end);
 }

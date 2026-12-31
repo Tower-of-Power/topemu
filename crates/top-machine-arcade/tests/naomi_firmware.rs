@@ -65,6 +65,9 @@ fn media(variable: &str, set: &'static RomSetDef) -> Option<LoadedRegions> {
     Some(assemble_regions(&layout, files.as_slice()).expect("every file of the set"))
 }
 
+/// SW1 with all switches off, which selects the 31 kHz monitor.
+const SW1_OFF: u8 = 0x0F;
+
 /// Runs the cabinet for `seconds` and returns the pictures that it showed.
 fn boot(
     game: &'static GameDef,
@@ -72,7 +75,7 @@ fn boot(
     saves: Saves<'_>,
     seconds: u64,
 ) -> (System<Arcade>, BTreeSet<u64>) {
-    let mut system = Arcade::from_naomi(game, regions, 1, saves, NonZeroU64::MIN).unwrap();
+    let mut system = Arcade::from_naomi(game, regions, SW1_OFF, saves, NonZeroU64::MIN).unwrap();
     let mut pictures = Pictures::default();
     let mut slot = system.slot();
     let target = Time::arcade(seconds * SECOND);

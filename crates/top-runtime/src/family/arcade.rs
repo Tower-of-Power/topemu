@@ -391,6 +391,7 @@ impl FamilyRuntime for Cabinets {
         rows.extend(dip_options());
         rows.extend(board_options(BoardId::Frogger));
         rows.extend(board_options(BoardId::Atomiswave));
+        rows.extend(board_options(BoardId::Naomi));
         rows.extend(mvs_options());
         rows
     }
@@ -835,6 +836,47 @@ mod tests {
             error.downcast_ref::<Error>(),
             Some(Error::Rom(arcade::RomError::Missing("315-6146.bin")))
         ));
+    }
+
+    #[test]
+    fn naomi_set_starts_from_its_folder_with_firmware_and_monitor_choice() {
+        use top_core::arcade::romset::naomi::{
+            DIAGNOSTIC_BIOS_BYTES, DIAGNOSTIC_CART_BYTES, DIAGNOSTIC_MIE_BYTES,
+        };
+
+        let scratch = Scratch::new();
+        let folder = scratch.0.join("naomi_diag");
+        let firmware = scratch.0.join("firmware");
+        let bios = firmware.join("naomi_bios_diag");
+        std::fs::create_dir(&folder).unwrap();
+        std::fs::create_dir_all(&bios).unwrap();
+        std::fs::write(folder.join("naomi_diag.cart"), DIAGNOSTIC_CART_BYTES).unwrap();
+        std::fs::write(bios.join("naomi_diag.ic27"), DIAGNOSTIC_BIOS_BYTES).unwrap();
+        std::fs::write(bios.join("naomi_diag.mie"), DIAGNOSTIC_MIE_BYTES).unwrap();
+        let row = RUNTIME.scan_set(&folder).unwrap();
+        assert_eq!((row.set_name, row.board), ("naomi_diag", "naomi"));
+        let monitor = |config: &Config| {
+            let content = RUNTIME
+                .whole_set(&folder, &firmware, config, false)
+                .unwrap()
+                .unwrap();
+            let start = RUNTIME
+                .prepare(&StartRequest {
+                    config,
+                    content: &content,
+                    firmware: &firmware,
+                    key: "game",
+                })
+                .unwrap();
+            let mut session = start.session().unwrap();
+            let rows = session.options();
+            assert_eq!(rows.schema().len(), 1);
+            rows.value("arcade_sw1_1").map(str::to_owned)
+        };
+        let mut config = Config::default();
+        assert_eq!(monitor(&config).as_deref(), Some("31khz"));
+        config.options.insert("arcade_sw1_1".into(), "15khz".into());
+        assert_eq!(monitor(&config).as_deref(), Some("15khz"));
     }
 
     #[test]

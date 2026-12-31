@@ -74,6 +74,9 @@ pub enum CapabilityTier {
 
 /// Filter-board SW1 4-switch DIP bank (`README.md` §2).
 /// `SW1:1` selects monitor scan rate (`0` = 15 kHz RGB, `1` = 31 kHz VGA).
+/// A closed switch pulls its input low, so a switch that is off reads `1`
+/// (`single-source`: MAME `163c0f30944484b8689670514e2d4e06ffbf1f40`,
+/// `src/mame/sega/naomi.cpp:1596–1608`; U-5865).
 pub const DIPS: DipBank = DipBank {
     switches: &[
         DipSwitch {
@@ -94,46 +97,37 @@ pub const DIPS: DipBank = DipBank {
         DipSwitch {
             key: "sw1_2",
             mask: 1 << 1,
-            default: 0,
+            default: 1 << 1,
             settings: &[
                 DipSetting {
                     key: "off",
-                    bits: 0,
-                },
-                DipSetting {
-                    key: "on",
                     bits: 1 << 1,
                 },
+                DipSetting { key: "on", bits: 0 },
             ],
         },
         DipSwitch {
             key: "sw1_3",
             mask: 1 << 2,
-            default: 0,
+            default: 1 << 2,
             settings: &[
                 DipSetting {
                     key: "off",
-                    bits: 0,
-                },
-                DipSetting {
-                    key: "on",
                     bits: 1 << 2,
                 },
+                DipSetting { key: "on", bits: 0 },
             ],
         },
         DipSwitch {
             key: "sw1_4",
             mask: 1 << 3,
-            default: 0,
+            default: 1 << 3,
             settings: &[
                 DipSetting {
                     key: "off",
-                    bits: 0,
-                },
-                DipSetting {
-                    key: "on",
                     bits: 1 << 3,
                 },
+                DipSetting { key: "on", bits: 0 },
             ],
         },
     ],
@@ -433,9 +427,9 @@ mod tests {
         assert_eq!(DRIVER.board_id, BoardId::Naomi);
         assert_eq!(DRIVER.clock, ClockRatio::new(GRID_HZ, 1));
         assert_eq!(DRIVER.dips.len(), 1);
-        assert_eq!(DIPS.pack(&[]), Some(1)); // SW1:1 defaults to 31 kHz
-        assert_eq!(DIPS.pack(&[("sw1_1", "15khz")]), Some(0));
-        assert_eq!(DIPS.pack(&[("sw1_1", "31khz"), ("sw1_4", "on")]), Some(9));
+        assert_eq!(DIPS.pack(&[]), Some(15)); // 31 kHz and all switches off
+        assert_eq!(DIPS.pack(&[("sw1_1", "15khz")]), Some(14));
+        assert_eq!(DIPS.pack(&[("sw1_1", "31khz"), ("sw1_4", "on")]), Some(7));
         assert!(DIPS.accepts(0));
         assert!(DIPS.accepts(0x0F));
         assert!(!DIPS.accepts(0x10));

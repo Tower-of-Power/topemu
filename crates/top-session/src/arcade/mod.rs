@@ -14,8 +14,12 @@ use top_core::{
     Slot, System,
     arcade::{
         Arcade, ArcadeExt, ArcadeMachine, BoardId, DipBank, GameDef, KeptMemory, LoadedRegions,
-        NvramKind, PlayerInput, ScreenOrientation, drivers::cps3, drivers::model1::DrivingInputs,
-        frogger, romset::atomiswave, test_board::RATE,
+        NvramKind, PlayerInput, ScreenOrientation,
+        drivers::cps3,
+        drivers::model1::DrivingInputs,
+        frogger,
+        romset::{atomiswave, naomi},
+        test_board::RATE,
     },
 };
 use top_host_api::{
@@ -243,13 +247,13 @@ impl ArcadeSession {
         }
     }
 
-    /// Large CPS-3 and Atomiswave states await the ADR-0071 capture
+    /// Large CPS-3, Atomiswave and NAOMI states await the ADR-0071 capture
     /// measurements.
     #[must_use]
     pub fn rewind_by_default(&self) -> bool {
         !matches!(
             self.system.machine(),
-            ArcadeMachine::Cps3(_) | ArcadeMachine::Atomiswave(_)
+            ArcadeMachine::Cps3(_) | ArcadeMachine::Atomiswave(_) | ArcadeMachine::Naomi(_)
         )
     }
 
@@ -482,10 +486,11 @@ impl CoreSession for ArcadeSession {
         if ctl.audio && !pcm.is_empty() {
             let scaled = u128::from(cut.edge) * u128::from(RATE);
             let clock = u128::from(self.clock.get());
-            // CPS-2 samples on edge zero. Count edges strictly before
-            // this cut, including the first one of a partial period.
+            // CPS-2 and the Holly boards sample on edge zero. Count edges
+            // strictly before this cut, including the first one of a partial
+            // period.
             let first = match self.system.machine().game().driver.board_id {
-                BoardId::Cps2 => scaled.div_ceil(clock),
+                BoardId::Cps2 | BoardId::Atomiswave | BoardId::Naomi => scaled.div_ceil(clock),
                 // CPS-3 emits after one full interval. An edge at the cut is pending.
                 BoardId::Cps3
                 | BoardId::MidwayYUnit
@@ -593,10 +598,16 @@ pub fn board_options(board: BoardId) -> Vec<OptionDef> {
     match board {
         BoardId::TestBoard => option_schema(),
         BoardId::Cps1 | BoardId::Model1 => dip_options(),
-        BoardId::Cps2 | BoardId::Cps3 | BoardId::Naomi => Vec::new(),
+        BoardId::Cps2 | BoardId::Cps3 => Vec::new(),
         BoardId::Atomiswave => switch_options(&atomiswave::DIPS, |bit| {
             ["Atomiswave monitor", "Atomiswave test menu"][bit].into()
         }),
+        BoardId::Naomi => {
+            // No source gives a function for SW1:2 to SW1:4 (U-5865).
+            let mut rows = switch_options(&naomi::DIPS, |_| "NAOMI monitor".into());
+            rows.truncate(1);
+            rows
+        }
         BoardId::Frogger => switch_options(&frogger::DIPS, |bit| format!("Frogger DIP {bit}")),
         BoardId::MidwayYUnit | BoardId::MidwayTUnit | BoardId::MidwayWolfUnit => {
             dip_options().into_iter().take(16).collect()

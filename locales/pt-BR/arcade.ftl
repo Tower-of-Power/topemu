@@ -154,6 +154,13 @@ option-arcade-sw2 = Menu de teste do Atomiswave
 option-arcade-sw2-off = Desativado
 # Context: The test menu opens. Room: 20 characters.
 option-arcade-sw2-on = Ativado
+# Context: NAOMI filter board switch 1: the scan rate of the monitor. Room: 28 characters.
+option-arcade-sw1-1 = Monitor do NAOMI
+    .help = Frequência do sinal de vídeo na próxima inicialização.
+# Context: Horizontal scan rate of a cabinet monitor. Room: 20 characters.
+option-arcade-sw1-1-15khz = 15 kHz
+# Context: Horizontal scan rate of a cabinet monitor. Room: 20 characters.
+option-arcade-sw1-1-31khz = 31 kHz
 
 # Context: Arcade table column for the full game title. Room: 20 characters.
 arcade-column-name = Nome
@@ -181,3 +188,5 @@ arcade-board-midway-t-unit = Midway T-Unit
 arcade-board-midway-wolf-unit = Midway Wolf Unit
 # Context: Arcade sidebar hardware name. Keep the product name unchanged. Room: 20 characters.
 arcade-board-atomiswave = Atomiswave
+# Context: Arcade sidebar hardware name. Keep the product name unchanged. Room: 20 characters.
+arcade-board-naomi = NAOMI
