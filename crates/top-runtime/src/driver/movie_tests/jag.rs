@@ -18,7 +18,7 @@ use crate::launch::jag::{
     JagLaunch, JagRuntime,
     replay::{
         BOOT_ROM, CARTRIDGE, CLOCK_SCALE, CONSOLE, EEPROM, IDLE_LOOP_SKIP, PORTS, RecordedFirmware,
-        ReplayLaunchError, STANDARD, cartridge, from_manifest, from_movie,
+        ReplayLaunchError, STANDARD, cartridge, cartridge_of_movie, from_manifest, from_movie,
     },
 };
 
@@ -409,6 +409,9 @@ fn a_file_without_a_boot_header_is_fitted_as_in_the_movie() {
             let movie = short_movie(JagLaunch::bare(firmware, wanted.clone()));
             let found = cartridge(&row(&movie).consoles[0], &file).unwrap();
             assert_eq!(found.bytes(), wanted.bytes());
+            let found = cartridge_of_movie(&movie, &file).unwrap();
+            assert_eq!(found.bytes(), wanted.bytes());
+            assert!(cartridge_of_movie(&movie, &file[2..]).is_none());
         }
     });
 }

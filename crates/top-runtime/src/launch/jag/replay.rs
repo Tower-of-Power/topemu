@@ -252,25 +252,39 @@ fn identity(cartridge: &Cartridge) -> MediumIdentity {
 }
 
 /// The cartridge in `file`, fitted the way that gives the image of `row`: as
-/// it is, or behind the filler of a missing boot header. Another file is fitted
-/// as it is, for [`from_manifest`] to refuse it.
-///
-/// # Errors
-/// The file is no cartridge.
-pub fn cartridge(row: &Row, file: &[u8]) -> io::Result<Cartridge> {
+/// it is, or behind the filler of a missing boot header. `None` for another
+/// file.
+fn recorded_cartridge(row: &Row, file: &[u8]) -> Option<Cartridge> {
     let recorded = |cartridge: &Cartridge| {
         let image = medium(CARTRIDGE, identity(cartridge));
         row.media.first() == Some(&image)
     };
-    let plain = Cartridge::parse(file, CartridgeFormat::Raw);
-    if plain.as_ref().is_ok_and(recorded) {
-        return plain.map_err(io::Error::other);
-    }
-    let headerless = Executable::headerless(file).ok();
-    let fitted = headerless.and_then(|image| image.cartridge());
-    match fitted.filter(recorded) {
+    let plain = Cartridge::parse(file, CartridgeFormat::Raw).ok();
+    plain.filter(recorded).or_else(|| {
+        let headerless = Executable::headerless(file).ok()?;
+        headerless.cartridge().filter(recorded)
+    })
+}
+
+/// The cartridge of `movie` in `file`, whichever way the host fits it for
+/// play. `None` when the file is not the game of the movie.
+#[must_use]
+pub fn cartridge_of_movie(movie: &BenchMovie, file: &[u8]) -> Option<Cartridge> {
+    let Manifest::Bound { seats, .. } = &movie.manifest else {
+        return None;
+    };
+    recorded_cartridge(seats.first()?.consoles.first()?, file)
+}
+
+/// The cartridge in `file`, fitted as in `row`. Another file is fitted as it
+/// is, for [`from_manifest`] to refuse it.
+///
+/// # Errors
+/// The file is no cartridge.
+pub fn cartridge(row: &Row, file: &[u8]) -> io::Result<Cartridge> {
+    match recorded_cartridge(row, file) {
         Some(cartridge) => Ok(cartridge),
-        None => plain.map_err(io::Error::other),
+        None => Cartridge::parse(file, CartridgeFormat::Raw).map_err(io::Error::other),
     }
 }
 

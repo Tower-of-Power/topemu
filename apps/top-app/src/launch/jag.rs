@@ -46,7 +46,7 @@ use top_runtime::{
         Console, Executable, ExecutableFormat, ExecutionProfile, Expansion, Firmware, JagLaunch,
         JagOptions, JagStandard, MAX_EXECUTABLE_LEN, MemoryTrack, OPEN_BOOT_SHA1, Profile, Role,
         Sideload, SideloadError,
-        replay::{RecordedFirmware, from_movie},
+        replay::{RecordedFirmware, cartridge_of_movie, from_movie},
     },
     movie::BenchMovie,
 };
@@ -1234,8 +1234,8 @@ impl Start {
             }
     }
 
-    /// Take the boot ROM and the wave ROM that `movie` ran, whatever the
-    /// settings say.
+    /// Take the boot ROM, the wave ROM and the form of the cartridge that
+    /// `movie` ran, whatever the settings and the name of the file say.
     ///
     /// # Errors
     /// The host has no such image. The text names it.
@@ -1245,7 +1245,9 @@ impl Start {
         config: &Config,
         folders: &Folders,
     ) -> io::Result<()> {
-        if let Some(cartridge) = self.headerless() {
+        // The name of a file can decide how it is fitted for play.
+        let recorded = cartridge_of_movie(movie, self.program_bytes());
+        if let Some(cartridge) = recorded.or_else(|| self.headerless()) {
             self.launch.cartridge = Some(cartridge);
             self.launch.sideload = None;
         }
@@ -2109,7 +2111,7 @@ pub(crate) mod tests {
     }
 
     /// Stage a cartridge file on the boot ROM that TopEmu carries, with a blank
-    /// wave ROM. The real one is never in the tree.
+    /// wave ROM. The real one is never in the tree. A `.rom` has no boot header.
     pub(crate) fn stage_authored(
         config: &Config,
         folders: &Folders,
@@ -2121,6 +2123,11 @@ pub(crate) mod tests {
         let files = folders.game(config, &key, None).unwrap();
         let saves = folders.path(DataFolder::Saves, config);
         let (_, boot, console, boot_sha1) = TOPEMU_ROM;
+        let cartridge = if path.extension().is_some_and(|name| name == "rom") {
+            Executable::headerless(&bytes).unwrap().cartridge().unwrap()
+        } else {
+            Cartridge::parse(&bytes, format_of(path)).unwrap()
+        };
         let staging = Staging {
             source,
             name: label(Board::Cart),
@@ -2132,7 +2139,7 @@ pub(crate) mod tests {
                 boot_fallback: Some(BootFallback::NoBootRom),
                 memory_track: None,
             },
-            cartridge: Some(Cartridge::parse(&bytes, format_of(path)).unwrap()),
+            cartridge: Some(cartridge),
             sideload: None,
             save_paths: [
                 files.save.clone(),
