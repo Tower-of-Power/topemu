@@ -9,8 +9,8 @@ use super::{
     main_ram_word, run, run_until_done,
 };
 use crate::{
-    Arcade, ArcadeExt, GameDef, KeptMemory, LoadOp, LoadedRegions, REGISTRY, RomEntry, RomFlags,
-    RomSetDef, Signature, assemble_regions,
+    Arcade, GameDef, KeptMemory, LoadOp, LoadedRegions, REGISTRY, RomEntry, RomFlags, RomSetDef,
+    Signature, assemble_regions,
     drivers::naomi::{self, CART_SERIAL_BYTES, CART_SERIAL_OPTION, Saves},
 };
 use alloc::{boxed::Box, vec, vec::Vec};
@@ -418,6 +418,8 @@ fn naomi_refuses_an_m2_board_without_its_serial_memory_image() {
 fn naomi_savestate_in_the_middle_of_a_cartridge_serial_transfer() {
     const STEP: u64 = MILLISECOND / 500;
     const MARK: u32 = 0x0C00_0304;
+    type Reached = dyn Fn(&top_core::System<Arcade>) -> bool;
+
     let mut host = SerialHost::new();
     emit_response(&mut host, 0xA000_0000 | MARK, P2_RAM_LO + 0x300);
     emit_write_sector(&mut host);
@@ -431,7 +433,7 @@ fn naomi_savestate_in_the_middle_of_a_cartridge_serial_transfer() {
         let state = cabinet(system).scalars().cart_serial;
         state.busy_until().is_some()
     };
-    let cuts: [&dyn Fn(&top_core::System<Arcade>) -> bool; 2] = [&in_response, &in_cycle];
+    let cuts: [&Reached; 2] = [&in_response, &in_cycle];
     for reached in cuts {
         let mut live = boot();
         (1..=5_000)
@@ -480,9 +482,9 @@ fn naomi_rejects_a_state_whose_serial_memory_does_not_match_the_cartridge() {
     };
     assert_eq!(fitted.validate_cut(&plain_config, plain.cut()), Ok(()));
     fitted.cart_serial = good.cart_serial;
-    for (state, config) in [(moved, config), (fitted, plain_config)] {
+    for (state, config) in [(&moved, &config), (&fitted, &plain_config)] {
         assert_eq!(
-            state.validate_cut(&config, system.cut()),
+            state.validate_cut(config, system.cut()),
             Err(StateError::InvalidScalar)
         );
     }
