@@ -378,8 +378,13 @@ mod tests {
         let mut server = open(&files);
         call(&mut server, "movie.play", &json!({"to": 2})).unwrap();
         call(&mut server, "movie.stop", &json!({})).unwrap();
-        for (tool, arguments) in &changing_calls()[..4] {
-            call(&mut server, tool, arguments).unwrap();
+        // A Mega Drive takes no power-on reset while it runs, in any session.
+        for (tool, arguments) in [
+            ("input.set", json!({"buttons": ["start"]})),
+            ("input.tap", json!({"buttons": ["start"]})),
+            ("session.reset", json!({"kind": "soft"})),
+        ] {
+            call(&mut server, tool, &arguments).unwrap_or_else(|error| panic!("{tool}: {error}"));
         }
     }
 
