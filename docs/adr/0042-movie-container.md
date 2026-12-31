@@ -200,7 +200,7 @@ identity describes, with no checkpoint:
 | `GbMovie` | `crates/top-session/src/gb/movie.rs:22` | no |
 | `GbPairMovie`, `GbQuadMovie` | `crates/top-session/src/gb_pair.rs:766`, `gb_quad.rs:689` | no |
 | `GbaMovie` (now removed) | `gba/movie.rs` | 8-byte magic `GBAMOV…` |
-| `GbaLinkMovie` | `crates/top-session/src/gba/link/movie.rs:33` | `GBLKMOV\x01` (`:16`) |
+| `GbaLinkMovie` (now removed) | `gba/link/movie.rs` | `GBLKMOV\x01` |
 | `SnesMovie` | `crates/top-session/src/snes/movie.rs:84` | `TOPSNESM` version 2 (`:24-25`) |
 | `PceMovie` | `crates/top-session/src/pce/movie.rs:32` | `TOPPCEMV\x01` (`:20`) |
 | `PcfxMovie` | `crates/top-session/src/pcfx/movie.rs:32` | `TOPPCFXM` version 1 (`:15-16`) |
@@ -1067,7 +1067,7 @@ counted) and the step each waits for:
 | PC Engine | `pce/movie.rs` | 296 | |
 | PC-FX | `pcfx/movie.rs` | 268 | Step 10: it has no event for a port change |
 | Game Boy Advance | `gba/movie.rs` | 463 | Done, with cheat lists (step 11) and card swipes |
-| Game Boy Advance, link | `gba/link/movie.rs` | 265 | Consoles on a link cable do not record in the common container yet. The runtime refuses the recording and says why |
+| Game Boy Advance, link | `gba/link/movie.rs` | 265 | Done, for two to four consoles in the fused form. The link window has no control for it yet, as the other link windows have none |
 | Jaguar | `jag/movie.rs` | 219 | Done for cartridges on their own board, in the Exact profile. The machines that do not record yet are named below |
 | 3DO | `tdo/movie.rs` | 187 | Step 10 |
 | Neo Geo | part of `neogeo.rs` | inline | Done for AES and MVS cartridges. Neo Geo CD and linked cabinets do not record yet |

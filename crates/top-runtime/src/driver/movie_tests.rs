@@ -26,6 +26,7 @@ mod channelf;
 mod gb;
 mod gb_link;
 mod gba;
+mod gba_link;
 mod jag;
 pub(crate) mod light;
 mod lynx;

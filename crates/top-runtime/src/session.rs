@@ -542,11 +542,6 @@ pub trait RuntimeSession {
     /// list, so only what the session says of its cheats changes.
     fn follow_gba_cheats(&mut self, _program: &top_cheats::gba::Program) {}
 
-    /// Whether several consoles on one cable run here.
-    fn linked_consoles(&self) -> bool {
-        false
-    }
-
     /// Whether the e-Reader of the machine holds or waits for a card.
     fn gba_card_waiting(&self) -> bool {
         false
