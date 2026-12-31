@@ -393,8 +393,8 @@ fn a_movie_from_here_keeps_the_list_of_its_start_state() {
             set(&mut player, Box::default());
         }
         player.play(&movie).unwrap();
-        let played = (player.paused_by(), state(&mut player));
-        assert_eq!(played, (REPRODUCED, end), "{switched_off}");
+        let result = (player.paused_by(), state(&mut player));
+        assert_eq!(result, (REPRODUCED, end), "{switched_off}");
         assert!(holds_a_list(&save(&mut player)));
     }
 }
