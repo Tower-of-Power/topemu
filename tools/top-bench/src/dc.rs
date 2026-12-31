@@ -204,9 +204,9 @@ fn measure(
         }
     }
     let fast = machine.fast_memory();
-    let native = engine.native_stats().runs;
+    let native = engine.native_stats().instructions;
     if mode == Mode::Native && (native == 0 || machine.idle_clocks() == 0) {
-        return Err("missing native blocks or ARM idle collapse".into());
+        return Err("no SH-4 host code ran, or the ARM did not collapse its idle loop".into());
     }
     if mode != Mode::Exact
         && (fast.fast_reads == 0
@@ -220,7 +220,7 @@ fn measure(
     let cache = atlas.stats();
     let row = json!({
         "mode": format!("{mode:?}"), "workers": workers, "scale": scale, "ms_per_field": budget.report(opts.fields),
-        "native_blocks": native, "idle_clocks": machine.idle_clocks(), "ram_bursts": fast.sq_fast_ram_bursts,
+        "native_instructions": native, "idle_clocks": machine.idle_clocks(), "ram_bursts": fast.sq_fast_ram_bursts,
         "ta_bursts": fast.sq_slow_bursts, "bitmap_skips": fast.bitmap_skipped_invalidations,
         "atlas_hits": cache.texture_hits, "atlas_misses": cache.texture_decodes,
         "rgba_bytes": cache.rgba_bytes, "cache_bytes": cache.cache_bytes, "mip_chains": cache.mip_chains,
@@ -278,6 +278,6 @@ fn native_board_matches_exact_with_translated_fetch_and_arm_idle() {
     let play = run_board(&mut native, &mut engine, 1, None).unwrap();
     assert_eq!(play.0, exact.0);
     assert_eq!(play.1, exact.1);
-    assert!(engine.native_stats().runs > 0);
+    assert!(engine.native_stats().instructions > 0);
     assert!(native.idle_clocks() > 0);
 }

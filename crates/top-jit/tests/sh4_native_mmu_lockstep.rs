@@ -741,6 +741,12 @@ mod native_mmu_lockstep {
             self
         }
 
+        /// Guest instructions that ran as host code. A run that the backend
+        /// left at once, because its budget was too small, adds none.
+        fn host_instructions(&self) -> u64 {
+            self.engine.native_stats().instructions
+        }
+
         /// The exception that ended a step of `consumed` cycles. It starts with
         /// the last instruction of the step.
         fn exception_event(&self, vector: u32, consumed: u64) -> ExceptionEvent {
@@ -1102,8 +1108,8 @@ mod native_mmu_lockstep {
         let native = harness.play().engine.native_stats();
         let cstats = harness.play().engine.cache_stats();
         assert!(
-            native.runs > 10,
-            "expected more than 10 runs of host code with MMU ON, got {native:?}"
+            native.instructions > 50,
+            "expected more than 50 instructions of host code with MMU ON, got {native:?}"
         );
         assert!(
             cstats.hits > 5,
@@ -1175,7 +1181,8 @@ mod native_mmu_lockstep {
 
         assert_eq!(harness.exact().chip.cpu.regs.r[0], 20 + 40 + 20 + 40);
         assert_eq!(harness.play().chip.cpu.regs.r[0], 20 + 40 + 20 + 40);
-        assert!(harness.play().engine.native_stats().runs >= 8);
+        // At least the loop of the routine, six instructions, in all four calls.
+        assert!(harness.play().host_instructions() >= 4 * 6);
         assert!(harness.play().engine.cache_stats().hits >= 4);
     }
 
@@ -1295,7 +1302,7 @@ mod native_mmu_lockstep {
             "expected MMUCR.TI global invalidation"
         );
         let native = harness.play().engine.native_stats();
-        assert!(native.runs > 0);
+        assert!(native.instructions > 0);
         assert!(native.clears >= 1, "expected MMUCR.TI to clear host code");
     }
 
@@ -1334,6 +1341,8 @@ mod native_mmu_lockstep {
 
         assert_eq!(harness.exact().chip.cpu.regs.r[0], 65);
         assert_eq!(harness.play().chip.cpu.regs.r[0], 65);
+        // Both routines ran as host code, three instructions each.
+        assert_eq!(harness.play().host_instructions(), 6);
     }
 
     // -----------------------------------------------------------------------
@@ -1496,7 +1505,7 @@ mod native_mmu_lockstep {
         assert_eq!(harness.play().chip.cpu.regs.r[12], 1);
         // The key of a block holds the ASID for shared pages too, so each ASID
         // has a block of its own.
-        assert!(harness.play().engine.native_stats().runs > 0);
+        assert!(harness.play().host_instructions() > 0);
         assert!(harness.play().engine.stats().global_invalidations >= 1);
     }
 
@@ -1786,7 +1795,7 @@ mod native_mmu_lockstep {
             0x7500_0007
         );
         assert!(summary.total_exceptions >= 8);
-        assert!(harness.play().engine.native_stats().runs > 0);
+        assert!(harness.play().host_instructions() > 0);
     }
 
     #[test]
@@ -1911,7 +1920,7 @@ mod native_mmu_lockstep {
             "expected CrossPageDelaySlot fallback, got {:?}",
             harness.play().fallback_reasons
         );
-        assert!(harness.play().engine.native_stats().runs > 0);
+        assert!(harness.play().host_instructions() > 0);
     }
 
     // -----------------------------------------------------------------------
@@ -1963,7 +1972,7 @@ mod native_mmu_lockstep {
         let warm = harness.play().engine.native_stats();
         assert_eq!(harness.play().engine.cache().len(), 1);
         assert_eq!((warm.compiled, warm.refused, warm.clears), (1, 0, 0));
-        assert!(warm.runs > 0);
+        assert!(warm.instructions > 0);
 
         // Step 1: jump to the block at huge_pc. The backend starts over, still
         // has no room, and leaves the block to the interpreter. The hot block
@@ -2001,7 +2010,7 @@ mod native_mmu_lockstep {
             "the hot block must not have been decoded again"
         );
         let back = harness.play().engine.native_stats();
-        assert!(back.runs > huge.runs, "{back:?}");
+        assert!(back.instructions > huge.instructions, "{back:?}");
         if too_small {
             assert_eq!(back.compiled, 2, "{back:?}");
         }
@@ -2066,6 +2075,7 @@ mod native_mmu_lockstep {
                 h.play().chip.cpu.regs.r[0],
                 "stale ASID-1 block must have diverged R0 (+10 instead of +55)"
             );
+            assert_eq!(h.play().host_instructions(), 6);
         }
 
         // Mutant 2: Skipped `phys_start` verification after UTLB remap + ITLB eviction.
@@ -2114,6 +2124,7 @@ mod native_mmu_lockstep {
                 h.play().chip.cpu.regs.r[0],
                 "stale phys_a block must have diverged R0 (+10 instead of +55)"
             );
+            assert_eq!(h.play().host_instructions(), 6);
         }
 
         // Mutant 3: Skipped ITLB / LRUI / URC sync on pure-native translated block.
@@ -2142,6 +2153,7 @@ mod native_mmu_lockstep {
                 "expected ITLB/MMUCR divergence on skipped ITLB sync, got {:?}",
                 report.kind
             );
+            assert_eq!(h.play().host_instructions(), 3);
         }
     }
 
@@ -2235,6 +2247,7 @@ mod native_mmu_lockstep {
             harness.play().engine.stats().global_invalidations >= 1,
             "cold-ITLB URC bump into SH=1 slot 6 must trigger global invalidation"
         );
+        assert!(harness.play().host_instructions() > 0);
     }
 
     // Silence unused-helper warnings if any encoder isn't used in a future cfg.

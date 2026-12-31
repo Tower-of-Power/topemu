@@ -617,6 +617,12 @@ mod native_lockstep {
             self.mutant = mutant;
             self
         }
+
+        /// Guest instructions that ran as host code. A run that the backend
+        /// left at once, because its budget was too small, adds none.
+        fn host_instructions(&self) -> u64 {
+            self.engine.native_stats().instructions
+        }
     }
 
     impl LockstepSubject for NativeSh4Subject {
@@ -867,8 +873,8 @@ mod native_lockstep {
         let native = harness.play().engine.native_stats();
         let cstats = harness.play().engine.cache_stats();
         assert!(
-            native.runs > 10,
-            "expected more than 10 runs of host code, got {native:?}"
+            native.instructions > 100,
+            "expected more than 100 instructions of host code, got {native:?}"
         );
         assert!(
             cstats.hits > 5,
@@ -980,7 +986,7 @@ mod native_lockstep {
         );
         let stats = harness.play().engine.stats();
         let native = harness.play().engine.native_stats();
-        assert!(native.runs > 0);
+        assert!(native.instructions > 0);
         assert!(stats.blocks_compiled >= 5);
         // FPU arithmetic is never host code: the interpreter ran it.
         assert!(stats.block_instructions > native.instructions);
@@ -1028,6 +1034,7 @@ mod native_lockstep {
 
         // Callee at P1_BASE + 0x40 must be compiled TWICE (once for PR=0, once for PR=1).
         assert!(harness.play().engine.cache().len() >= 4);
+        assert!(harness.play().host_instructions() > 0);
     }
 
     // -----------------------------------------------------------------------
@@ -1119,7 +1126,7 @@ mod native_lockstep {
         assert!(stats.cache_flush_invalidations >= 2);
         assert!(stats.global_invalidations >= 1);
         let native = harness.play().engine.native_stats();
-        assert!(native.runs > 0);
+        assert!(native.instructions > 0);
         assert!(native.clears >= 1);
     }
 
@@ -1159,6 +1166,7 @@ mod native_lockstep {
             .run_script(&script)
             .expect("on-chip DMAC code-page overwrite lockstep must match Exact");
         assert!(harness.exact().chip.cpu.regs.r[0] >= 8);
+        assert!(harness.play().host_instructions() > 0);
     }
 
     // -----------------------------------------------------------------------
@@ -1229,6 +1237,8 @@ mod native_lockstep {
         assert_eq!(harness.exact().chip.cpu.regs.r[11], 5);
         assert_eq!(harness.play().chip.cpu.regs.r[11], 5);
         assert_eq!(harness.play().chip.cpu.regs.r[9], 0xDEAD_BEEF);
+        // At least the branch of the handler with its slot.
+        assert!(harness.play().host_instructions() > 0);
     }
 
     #[test]
@@ -1266,6 +1276,8 @@ mod native_lockstep {
         // SPC must hold the address of the faulting delayed branch (`P1_BASE + 0x04`).
         assert_eq!(harness.exact().chip.cpu.regs.spc, P1_BASE + 0x04);
         assert_eq!(harness.play().chip.cpu.regs.spc, P1_BASE + 0x04);
+        // At least the return of the subroutine. A slot that uses memory is a step.
+        assert!(harness.play().host_instructions() > 0);
     }
 
     // -----------------------------------------------------------------------
@@ -1311,7 +1323,7 @@ mod native_lockstep {
         assert!(summary.play_fallbacks >= 1);
         assert_eq!(harness.play().engine.native_status(), NativeStatus::Active);
         let native = harness.play().engine.native_stats();
-        assert!(native.runs > 0);
+        assert!(native.instructions > 0);
         assert!(native.clears >= 1);
     }
 
@@ -1341,6 +1353,7 @@ mod native_lockstep {
             r1.kind,
             DivergenceKind::RegisterMismatch(StateDiff { field: "R0", .. })
         ));
+        assert!(h1.play().host_instructions() > 0);
 
         // Mutant 2: Off-by-one cycle count.
         let mut h2 = LockstepHarness::new(
@@ -1351,6 +1364,7 @@ mod native_lockstep {
         );
         let LockstepError::Divergence(r2) = h2.step(LockstepStep::new(20, 15)).unwrap_err();
         assert!(matches!(r2.kind, DivergenceKind::CycleMismatch { .. }));
+        assert!(h2.play().host_instructions() > 0);
 
         // Mutant 3: Skip DMA code-page invalidation -> executes a stale block!
         let mut h3 = LockstepHarness::new(
@@ -1361,6 +1375,8 @@ mod native_lockstep {
         );
         h3.step(LockstepStep::new(6, 4))
             .expect("initial step compiles block at P1_BASE");
+        let fresh = h3.play().host_instructions();
+        assert!(fresh > 0);
         let LockstepError::Divergence(r3) = h3
             .step(
                 LockstepStep::new(20, 15).with_input(Sh4Input::DmaWriteWords {
@@ -1374,6 +1390,7 @@ mod native_lockstep {
             r3.kind,
             DivergenceKind::RegisterMismatch(StateDiff { field: "R0", .. })
         ));
+        assert!(h3.play().host_instructions() > fresh);
 
         // Mutant 4: Ignore forced fallback.
         let mut h4 = LockstepHarness::new(
@@ -1391,5 +1408,6 @@ mod native_lockstep {
                 requested: FallbackReason::ForcedByTest,
             }
         );
+        assert!(h4.play().host_instructions() > 0);
     }
 }
