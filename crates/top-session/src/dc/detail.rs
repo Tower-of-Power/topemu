@@ -15,23 +15,29 @@
 //!    program drew by itself, the native pixel is shown larger.
 //! 2. A frame that has no parts makes all of them unknown: one that the software
 //!    drew, one for a field that nobody sees, and one that rule 3 leaves out. So
-//!    does a jump to another timeline, and run-ahead therefore shows no parts. A
-//!    render to a texture does not, and it has no parts, so its texels stay
-//!    native.
+//!    does a jump to another timeline. A render to a texture does not, and it has
+//!    no parts, so its texels stay native.
 //! 3. The parts need a pixel of the frame buffer for each pixel drawn. A frame
 //!    that the scaler makes narrower or lower is shown in its native size. The
 //!    vertical filter for interlaced screens (a step of `0x401`) is off in the
 //!    parts, since it mixes lines that are no longer next to each other.
 //! 4. The size of the picture does not depend on what has parts. It is `n` times
 //!    the native one until the renderer is lost.
+//! 5. Run-ahead jumps back after each field, so parts would be gone before the
+//!    display reads them. The field after one that nobody saw is taken for a
+//!    part of run-ahead, and its frames have no parts. When run-ahead ends, the
+//!    parts come back with the first frame of the second field.
+//! 6. The memories stay allocated while they are unknown. The next frame with
+//!    parts then clears the pieces that have been written.
 //!
 //! [`DcSession::integrity`]: super::DcSession
 
 use alloc::{string::String, vec, vec::Vec};
+use core::mem;
 
 use top_core::{
     dc::{
-        Declined, Drawn, FrameRenderer, ShownLine,
+        Declined, Drawn, FrameRenderer, MAX_SCALE, ShownLine,
         graphics::{Registers, Snapshot, readout},
     },
     work::Workers,
@@ -45,8 +51,9 @@ const ONE: u32 = 0x400;
 const FILTERED: u32 = 0x401;
 /// Every other line, with the interlaced mode B.
 const FIELD: u32 = 0x2_0800;
-/// `FB_W_SOF1` has this bit for a render to a texture.
-const TO_TEXTURE: u32 = 1 << 24;
+/// Bytes of a memory that are cleared together. A line of the frame buffer
+/// takes less, with the gaps that the other bank leaves in it.
+const PIECE: usize = 1 << 16;
 
 pub(super) struct Detail {
     scale: u32,
@@ -55,11 +62,57 @@ pub(super) struct Detail {
     seen: bool,
     /// The present field drew a frame or showed a line with this renderer.
     used: bool,
-    /// Texture memories that got only what the renderer drew: the copy of the
-    /// native frames, then each part. Empty when all of it is unknown.
-    memories: Vec<Vec<u8>>,
+    /// Nobody saw the last field.
+    guessed: bool,
+    memories: Memories,
     /// Lines of the present field, in the order of the raster.
     lines: Vec<ShownLine>,
+}
+
+/// Texture memories that got only what the renderer drew.
+#[derive(Default)]
+struct Memories {
+    /// The copy of the native frames, then each part. Empty before the first
+    /// frame.
+    all: Vec<Vec<u8>>,
+    /// They have the frames of the present timeline, and zeros elsewhere.
+    known: bool,
+    /// How many of `all` were written since they had only zeros.
+    written: usize,
+    /// The pieces that the native frames wrote since then.
+    pieces: Vec<bool>,
+}
+
+impl Memories {
+    /// Makes `count` memories of `len` bytes known. They have only zeros if
+    /// they were not.
+    fn begin(&mut self, count: usize, len: usize) {
+        if mem::replace(&mut self.known, true) {
+            return;
+        }
+        if self.all.is_empty() {
+            // One by one: the system then gives the pages when they are written.
+            self.all = (0..count).map(|_| vec![0; len]).collect();
+            self.pieces = vec![false; len.div_ceil(PIECE)];
+        }
+        let pieces = self.pieces.len();
+        for piece in 0..pieces {
+            if !mem::take(&mut self.pieces[piece]) {
+                continue;
+            }
+            // The parts can have a line more than the native frame, since the
+            // vertical filter leaves out the last one. The end of one bank is
+            // before the start of the other.
+            for piece in [piece, (piece + 1) % pieces] {
+                for memory in &mut self.all[..self.written] {
+                    if let Some(bytes) = memory.chunks_mut(PIECE).nth(piece) {
+                        bytes.fill(0);
+                    }
+                }
+            }
+        }
+        self.written = 0;
+    }
 }
 
 /// The colours of one line of the frame buffer: native, then each part.
@@ -103,13 +156,16 @@ const fn scaler(registers: &Registers) -> Option<u32> {
 }
 
 impl Detail {
-    pub(super) const fn new(scale: u32, workers: &'static dyn Workers) -> Self {
+    /// A scale above [`MAX_SCALE`] is lowered to it, so that the memories have a
+    /// limit.
+    pub(super) fn new(scale: u32, workers: &'static dyn Workers) -> Self {
         Self {
-            scale,
+            scale: scale.clamp(1, MAX_SCALE),
             workers,
             seen: true,
             used: true,
-            memories: Vec::new(),
+            guessed: false,
+            memories: Memories::default(),
             lines: Vec::new(),
         }
     }
@@ -124,7 +180,13 @@ impl Detail {
 
     /// All parts are unknown.
     pub(super) fn forget(&mut self) {
-        self.memories = Vec::new();
+        self.memories.known = false;
+        self.lines.clear();
+    }
+
+    /// All parts are unknown, and none will come soon.
+    pub(super) fn free(&mut self) {
+        self.memories = Memories::default();
         self.lines.clear();
     }
 
@@ -134,7 +196,8 @@ impl Detail {
         if !self.used {
             self.forget();
         }
-        self.seen = seen;
+        let ahead = mem::replace(&mut self.guessed, !seen);
+        self.seen = seen && !ahead;
         self.used = false;
         self.lines.clear();
     }
@@ -155,25 +218,30 @@ impl Detail {
         store: &mut dyn FnMut(usize, &[u8]),
     ) -> (Result<Drawn, Declined>, Option<String>) {
         self.used = true;
-        if snapshot.registers.write_start[0] & TO_TEXTURE != 0 {
+        if snapshot.registers.draws_texture() {
             return (device.render(snapshot, store), None);
         }
         let Some(scaler) = scaler(&snapshot.registers).filter(|_| self.seen) else {
             self.forget();
             return (device.render(snapshot, store), None);
         };
-        if self.memories.is_empty() {
-            let len = snapshot.memory.len();
-            self.memories = (0..=self.scale * self.scale)
-                .map(|_| vec![0; len])
-                .collect();
-        }
-        let (copy, parts) = self.memories.split_at_mut(1);
+        let count = 1 + (self.scale * self.scale) as usize;
+        self.memories.begin(count, snapshot.memory.len());
+        let Memories {
+            all,
+            written,
+            pieces,
+            ..
+        } = &mut self.memories;
+        let (copy, parts) = all.split_at_mut(1);
         let copy = &mut copy[0][..];
         let result = device.render(snapshot, &mut |at, bytes| {
+            let end = at + bytes.len();
             store(at, bytes);
-            copy[at..at + bytes.len()].copy_from_slice(bytes);
+            copy[at..end].copy_from_slice(bytes);
+            pieces[at / PIECE..end.div_ceil(PIECE)].fill(true);
         });
+        *written = (*written).max(1);
         let mut snapshot = *snapshot;
         snapshot.registers.scaler = scaler;
         let detail = result.is_ok().then(|| {
@@ -181,7 +249,10 @@ impl Detail {
             device.render_parts(&snapshot, self.scale, parts, &|jobs| workers.run(jobs))
         });
         let lost = match detail {
-            Some(Ok(())) => return (result, None),
+            Some(Ok(())) => {
+                *written = count;
+                return (result, None);
+            }
             Some(Err(Declined::Lost(reason))) => Some(reason),
             Some(Err(Declined::Frame)) | None => None,
         };
@@ -191,17 +262,14 @@ impl Detail {
 
     /// Reads the parts of a raster line of the present field.
     pub(super) fn line(&self, raster: u16) -> Option<Line<'_>> {
-        if self.memories.is_empty() {
+        if !self.memories.known {
             return None;
         }
+        let memories = &self.memories.all;
         let shown = self.lines.iter().find(|line| line.raster == raster)?;
         let pixels = shown.pixels as usize;
-        let mut colours = vec![readout::Output::default(); self.memories.len() * pixels];
-        for (memory, colours) in self
-            .memories
-            .iter()
-            .zip(colours.chunks_exact_mut(pixels.max(1)))
-        {
+        let mut colours = vec![readout::Output::default(); memories.len() * pixels];
+        for (memory, colours) in memories.iter().zip(colours.chunks_exact_mut(pixels.max(1))) {
             readout::read_line(memory, shown.control, shown.address, colours);
         }
         Some(Line {
@@ -227,9 +295,13 @@ mod tests {
     const OTHER: [u8; 3] = [0, 0, 10 << 3];
     /// The blue of each part.
     const PARTS: Option<[u8; 4]> = Some([1, 2, 3, 4]);
+    /// A start of a render to a texture.
+    const TO_TEXTURE: u32 = 1 << 24;
 
-    /// Draws two pixels. The parts have their numbers as colours.
+    /// Draws two pixels at a place in the memory. The parts have their numbers
+    /// as colours.
     struct Fixed {
+        place: usize,
         parts: Result<(), Declined>,
         scaler: Cell<Option<u32>>,
     }
@@ -244,8 +316,8 @@ mod tests {
             _: &Snapshot<'_>,
             store: &mut dyn FnMut(usize, &[u8]),
         ) -> Result<Drawn, Declined> {
-            store(0, &[9, 0]);
-            store(2, &[9, 0]);
+            store(self.place, &[9, 0]);
+            store(self.place + 2, &[9, 0]);
             Ok(Drawn {
                 tiles: 1,
                 software_tiles: 0,
@@ -263,7 +335,7 @@ mod tests {
             self.scaler.set(Some(snapshot.registers.scaler));
             self.parts.clone()?;
             for (number, memory) in (1..).zip(memories) {
-                memory[..4].copy_from_slice(&[number, 0, number, 0]);
+                memory[self.place..][..4].copy_from_slice(&[number, 0, number, 0]);
             }
             Ok(())
         }
@@ -271,6 +343,7 @@ mod tests {
 
     fn fixed(parts: Result<(), Declined>) -> Fixed {
         Fixed {
+            place: 0,
             parts,
             scaler: Cell::new(None),
         }
@@ -282,13 +355,22 @@ mod tests {
 
     /// Draws a frame. The machine gets it whatever happens to the parts.
     fn draw(detail: &mut Detail, device: &Fixed, start: u32, scaler: u32) -> Option<String> {
+        draw_to(detail, device, [start; 2], scaler)
+    }
+
+    fn draw_to(
+        detail: &mut Detail,
+        device: &Fixed,
+        write_start: [u32; 2],
+        scaler: u32,
+    ) -> Option<String> {
         let memory = vec![0; 8 << 20];
         let snapshot = Snapshot {
             memory: &memory,
             palette: &[0; 1024],
             fog_table: &[0; 128],
             registers: Registers {
-                write_start: [start; 2],
+                write_start,
                 scaler,
                 ..Registers::default()
             },
@@ -298,7 +380,8 @@ mod tests {
             stored.push((at, bytes.to_vec()));
         });
         assert_eq!(drawn.unwrap().tiles, 1);
-        assert_eq!(stored, [(0, vec![9, 0]), (2, vec![9, 0])]);
+        let place = device.place;
+        assert_eq!(stored, [(place, vec![9, 0]), (place + 2, vec![9, 0])]);
         lost
     }
 
@@ -382,7 +465,9 @@ mod tests {
         detail.begin_field(true);
         assert_eq!(shows(&mut detail), None, "nobody saw the field");
 
+        detail.begin_field(true);
         draw(&mut detail, &device, 0, ONE);
+        assert_eq!(shows(&mut detail), PARTS);
         detail.begin_field(true);
         detail.begin_field(true);
         assert_eq!(shows(&mut detail), None, "a field without the renderer");
@@ -394,9 +479,106 @@ mod tests {
         draw(&mut detail, &fixed(Ok(())), 0, ONE);
         let declined = fixed(Err(Declined::Frame));
         assert_eq!(draw(&mut detail, &declined, 0, ONE), None);
-        assert!(detail.memories.is_empty());
+        assert!(!detail.memories.known);
         let lost = fixed(Err(Declined::Lost("gone".into())));
         let reason = draw(&mut detail, &lost, 0, ONE);
         assert_eq!(reason.as_deref(), Some("gone"));
+    }
+
+    #[test]
+    fn the_start_in_use_tells_a_texture_from_a_picture() {
+        const SECOND: u32 = FIELD | 1 << 18;
+        for (starts, scaler, parts) in [
+            ([0, TO_TEXTURE], FIELD, true),
+            ([TO_TEXTURE, 0], FIELD, false),
+            ([0, TO_TEXTURE], SECOND, false),
+            ([TO_TEXTURE, 0], SECOND, true),
+        ] {
+            let (mut detail, device) = (detail(), fixed(Ok(())));
+            draw_to(&mut detail, &device, starts, scaler);
+            let asked = device.scaler.get().is_some();
+            assert_eq!(asked, parts, "{starts:x?} {scaler:#x}");
+        }
+    }
+
+    #[test]
+    fn the_scale_has_a_limit() {
+        for (asked, scale) in [(0, 1), (1, 1), (3, 3), (4, 4), (5, 4), (u32::MAX, 4)] {
+            assert_eq!(Detail::new(asked, &Serial).scale(), scale);
+        }
+    }
+
+    #[test]
+    fn unknown_memories_are_used_again_without_their_old_frames() {
+        let (mut detail, mut device) = (detail(), fixed(Ok(())));
+        draw(&mut detail, &device, 0, ONE);
+        let buffers = |detail: &Detail| -> Vec<_> {
+            let memories = detail.memories.all.iter();
+            memories.map(|memory| memory.as_ptr()).collect()
+        };
+        let before = buffers(&detail);
+        detail.forget();
+        detail.shown(&[line(7, 0, 1)]);
+        assert_eq!(blue(&detail, 105, NATIVE), None);
+
+        // The next frame is elsewhere, so nothing is known of this one.
+        device.place = 5 * PIECE;
+        draw(&mut detail, &device, 0, ONE);
+        assert_eq!(buffers(&detail), before);
+        assert_eq!(blue(&detail, 105, NATIVE), None);
+        assert_eq!(blue(&detail, 105, [0; 3]), Some([0; 4]));
+        for memory in &detail.memories.all {
+            let written = memory.iter().filter(|&&byte| byte != 0).count();
+            assert_eq!(written, 2);
+        }
+        detail.free();
+        assert!(detail.memories.all.is_empty());
+    }
+
+    #[test]
+    fn the_line_after_a_native_frame_is_cleared_too() {
+        let mut memories = Memories::default();
+        memories.begin(3, 4 * PIECE);
+        for (piece, after) in [(1, 2 * PIECE), (3, 0)] {
+            memories.pieces[piece] = true;
+            memories.written = 3;
+            memories.all[2][after] = 7;
+            memories.begin(3, 4 * PIECE);
+            assert_eq!(memories.all[2][after], 7, "still known");
+            memories.known = false;
+            memories.begin(3, 4 * PIECE);
+            assert_eq!(memories.all[2][after], 0);
+            assert!(!memories.pieces.contains(&true));
+        }
+    }
+
+    #[test]
+    fn declined_parts_leave_only_the_copy_to_clear() {
+        let (mut detail, declined) = (detail(), fixed(Err(Declined::Frame)));
+        for _ in 0..2 {
+            draw(&mut detail, &declined, 0, ONE);
+            assert_eq!(detail.memories.written, 1);
+        }
+        draw(&mut detail, &fixed(Ok(())), 0, ONE);
+        assert_eq!(detail.memories.written, 5);
+        detail.shown(&[line(7, 0, 1)]);
+        assert_eq!(blue(&detail, 105, NATIVE), PARTS);
+    }
+
+    #[test]
+    fn run_ahead_draws_no_parts() {
+        let (mut detail, device) = (detail(), fixed(Ok(())));
+        let mut asks = |seen| {
+            detail.begin_field(seen);
+            device.scaler.set(None);
+            draw(&mut detail, &device, 0, ONE);
+            device.scaler.get().is_some()
+        };
+        assert!(asks(true));
+        // One field ahead, then two.
+        for seen in [false, true, false, true, false, false, true] {
+            assert!(!asks(seen));
+        }
+        assert!(asks(true), "run-ahead is over");
     }
 }

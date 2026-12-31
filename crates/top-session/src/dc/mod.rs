@@ -309,7 +309,10 @@ impl DcSession {
     /// different cost, so this can change at any cut.
     pub fn set_play(&mut self, on: bool) {
         self.blocks = on.then(Box::default);
-        self.forget_detail();
+        // Accurate shows native pixels.
+        if let Some(renderer) = &self.renderer {
+            renderer.free();
+        }
     }
 
     /// The block engine of Balanced.
@@ -329,6 +332,7 @@ impl DcSession {
     /// Shows `scale` by `scale` pixels for each one of the console, when the
     /// renderer of [`Self::set_renderer`] draws. The machine is the same at any
     /// scale, so this can change at any cut. It does nothing without a renderer.
+    /// A scale above [`MAX_SCALE`](top_core::dc::MAX_SCALE) is lowered to it.
     pub fn set_internal_resolution(&mut self, scale: u32) {
         if let Some(renderer) = &mut self.renderer {
             renderer.set_scale(scale, self.workers);

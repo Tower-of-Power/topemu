@@ -78,12 +78,10 @@ use core::fmt;
 pub use lent::open;
 pub use probe::SystemMetalProbe;
 pub use renderer::MetalRenderer;
+pub use top_pvr2::renderer::MAX_SCALE;
 
 #[cfg(doc)]
 use top_pvr2::scene::Snapshot;
-
-/// The finest picture is this many times as wide and as high as the native one.
-pub const MAX_SCALE: u32 = 4;
 
 /// Why there is no renderer.
 #[derive(Clone, Debug, PartialEq, Eq)]

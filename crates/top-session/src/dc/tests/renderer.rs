@@ -447,15 +447,19 @@ fn a_scale_changes_no_byte_of_a_machine_that_draws_all_the_time() {
 
 #[test]
 fn the_parts_do_not_follow_a_state() {
-    let (mut exact, mut play) = scaled(2);
-    let [native, large] = same_machine(&mut exact, &mut play, 3);
-    enlarged(&native, &large, 2, true);
-    let context = StateContext::SameInstance;
-    let start = play.save_bytes(context).unwrap();
-    ahead(&mut play);
-    play.load_bytes(context, &start).unwrap();
-    let [native, large] = same_machine(&mut exact, &mut play, 2);
-    enlarged(&native, &large, 2, false);
+    for fields_ahead in 0..2 {
+        let (mut exact, mut play) = scaled(2);
+        let [native, large] = same_machine(&mut exact, &mut play, 3);
+        enlarged(&native, &large, 2, true);
+        let context = StateContext::SameInstance;
+        let start = play.save_bytes(context).unwrap();
+        for _ in 0..fields_ahead {
+            ahead(&mut play);
+        }
+        play.load_bytes(context, &start).unwrap();
+        let [native, large] = same_machine(&mut exact, &mut play, 2);
+        enlarged(&native, &large, 2, false);
+    }
 }
 
 #[test]
@@ -494,4 +498,7 @@ fn the_report_names_the_scale() {
         report.enhancements,
         [EnhancementClass::InformedPresentation]
     );
+    // The memories have a limit whatever the host asks for.
+    play.set_internal_resolution(u32::MAX);
+    assert_eq!(play.internal_resolution(), top_core::dc::MAX_SCALE);
 }

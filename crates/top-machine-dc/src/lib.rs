@@ -154,7 +154,7 @@ pub use top_maple::{
     ControllerCondition, Header as MapleHeader, VMU_FLASH_LEN, Vmu, VmuButtons,
     format_default_flash,
 };
-pub use top_pvr2::renderer::{Declined, Drawn, FrameRenderer, RunJobs, ShownLine};
+pub use top_pvr2::renderer::{Declined, Drawn, FrameRenderer, MAX_SCALE, RunJobs, ShownLine};
 pub use top_sh7750::mmu::{
     Entry as Sh4TlbEntry, INSTRUCTION as SH4_ITLB_ENTRIES, UNIFIED as SH4_UTLB_ENTRIES,
 };

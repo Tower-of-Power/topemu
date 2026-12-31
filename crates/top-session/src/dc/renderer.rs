@@ -106,6 +106,13 @@ impl HostRenderer {
             detail.borrow_mut().forget();
         }
     }
+
+    /// See [`Detail::free`].
+    pub fn free(&self) {
+        if let Some(detail) = &self.detail {
+            detail.borrow_mut().free();
+        }
+    }
 }
 
 impl FrameRenderer for HostRenderer {
@@ -143,7 +150,7 @@ impl FrameRenderer for HostRenderer {
         if let Some(reason) = lost {
             *self.device.borrow_mut() = Err(reason);
             self.news.set(true);
-            self.forget();
+            self.free();
         }
         result
     }

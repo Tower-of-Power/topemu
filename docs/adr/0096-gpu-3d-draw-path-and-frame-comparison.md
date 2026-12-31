@@ -88,8 +88,8 @@ of real programs, and the time per frame at scales above 1×.
      chip makes smaller is shown in its native size. The vertical filter for
      interlaced screens is off in the parts. A program that draws only 240 lines
      for each interlaced field gets the parts of its high pixels in squares of
-     half that height. After a state load, and with run-ahead, the picture is
-     native until the next frame.
+     half that height. After a state load the picture is native until the next
+     frame. With run-ahead it stays native, and the parts are not drawn.
 
    The cost grows with the number of parts: 4× draws 17 pictures for each frame
    and keeps as many copies of the texture memory (136 MiB). Whether a device

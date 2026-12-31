@@ -57,6 +57,9 @@ pub struct ShownLine {
     pub control: u32,
 }
 
+/// The finest picture is this many times as wide and as high as the native one.
+pub const MAX_SCALE: u32 = 4;
+
 /// A piece of work for another thread. It is called once.
 pub type Job<'a> = dyn FnMut() + Send + 'a;
 
@@ -94,7 +97,7 @@ pub trait FrameRenderer {
     /// [`SubPixel::all`](crate::scene::SubPixel::all)`(scale)`. Each picture goes
     /// to its own element of `memories`, in the layout and with the bytes that
     /// [`crate::frame::render`] gives for that part. What the frame does not
-    /// write stays as it was.
+    /// write stays as it was. `scale` is not above [`MAX_SCALE`].
     ///
     /// # Errors
     ///
