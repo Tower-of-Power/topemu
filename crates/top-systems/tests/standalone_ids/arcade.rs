@@ -945,13 +945,13 @@ fn midway_board_ids_fingerprints_and_active_chips() {
         ),
         (
             "mk2",
-            2,
+            3,
             0x6386_7463_1b6d_35fb_3c4e_60ca_0b43_51bd,
             "ARC0AMTBAMTVT340DCS0AD21AMIO",
         ),
         (
             "umk3",
-            2,
+            3,
             0xa529_4169_e9d7_d689_4dfa_637a_11ea_459d,
             "ARC0AMWBAMTVT340DCS0AD21P16CAMIO",
         ),

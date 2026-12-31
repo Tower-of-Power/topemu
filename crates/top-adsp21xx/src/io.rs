@@ -34,7 +34,7 @@ impl Adsp21xx {
             let b = self.ram.bytes();
             u32::from_be_bytes([0, b[i], b[i + 1], b[i + 2]])
         } else {
-            self.delay((self.s.control[WAIT] >> 12) & 7);
+            self.pm_wait();
             bus.read_pm(a) & 0xff_ffff
         }
     }
@@ -46,9 +46,12 @@ impl Adsp21xx {
                 .write(usize::from(a) * 3, &value.to_be_bytes()[1..]);
             debug_assert!(ok);
         } else {
-            self.delay((self.s.control[WAIT] >> 12) & 7);
+            self.pm_wait();
             bus.write_pm(a, value & 0xff_ffff);
         }
+    }
+    fn pm_wait(&mut self) {
+        self.delay(self.s.control[SYS] & 7);
     }
     fn dm_wait(&mut self, a: u16) {
         self.delay((self.s.control[WAIT] >> (3 * (a >> 12))) & 7);
