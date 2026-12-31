@@ -274,7 +274,8 @@ pub const DOLPHIN: RomSetDef = RomSetDef {
     ..RomSetDef::empty("dolphin")
 };
 
-/// Dolphin Blue. Not in the game list until its protection device runs.
+/// Dolphin Blue. Its files are checked, and the start is refused until the
+/// protection device of the cartridge is emulated.
 pub const DOLPHIN_GAME: GameDef = GameDef {
     title: "Dolphin Blue",
     driver: &DRIVER,

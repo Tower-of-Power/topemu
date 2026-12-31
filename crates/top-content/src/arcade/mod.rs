@@ -40,6 +40,7 @@ pub enum Error {
     InvalidMarker,
     UnsupportedCartridge(&'static str),
     UnsupportedCps2Program(&'static str),
+    UnsupportedProtection(&'static str),
     MissingDisk(&'static str),
     WrongDisk(&'static str),
 }
@@ -59,6 +60,12 @@ impl fmt::Display for Error {
             }
             Self::UnsupportedCps2Program(set) => {
                 write!(f, "Unsupported protected CPS-2 program for {set}")
+            }
+            Self::UnsupportedProtection(set) => {
+                write!(
+                    f,
+                    "The protection device of the {set} cartridge is not emulated"
+                )
             }
             Self::MissingDisk(name) => write!(f, "Missing disk {name}.chd"),
             Self::WrongDisk(name) => write!(f, "Wrong disk {name}.chd"),

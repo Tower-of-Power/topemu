@@ -158,6 +158,9 @@ fn check_program(game: &GameDef) -> Result<(), Error> {
     if top_core::arcade::drivers::cps2::inventory_only(game) {
         return Err(Error::UnsupportedCps2Program(game.set.set_name));
     }
+    if top_core::arcade::drivers::atomiswave::inventory_only(game) {
+        return Err(Error::UnsupportedProtection(game.set.set_name));
+    }
     Ok(())
 }
 fn content(media: impl IntoIterator<Item = (String, Arc<[u8]>)>) -> Content {
@@ -745,6 +748,36 @@ mod tests {
         assert!(game(b"ssf2tbd").is_err());
         assert!(game(b"ecofghtrd").is_err());
         assert!(game(b"qsound").is_err());
+    }
+
+    #[test]
+    fn atomiswave_cartridge_is_listed_and_refused_with_its_reason() {
+        let root = Scratch::new();
+        let folder = root.0.join("dolphin");
+        std::fs::create_dir(&folder).unwrap();
+        assert_eq!(RUNTIME.scan_set(&folder).unwrap().descriptor, b"dolphin");
+        // A missing file is named before the protection is.
+        let Some(Err(StartError::Content(error))) =
+            RUNTIME.whole_set(&folder, &root.0, &Config::default(), false)
+        else {
+            panic!("a set without files must not resolve");
+        };
+        assert!(matches!(
+            error.downcast_ref::<Error>(),
+            Some(Error::Rom(arcade::RomError::Missing("bios0.ic23")))
+        ));
+
+        let Err(StartError::Content(error)) = game(b"dolphin") else {
+            panic!("a protected cartridge must not start");
+        };
+        assert!(matches!(
+            error.downcast_ref::<Error>(),
+            Some(Error::UnsupportedProtection("dolphin"))
+        ));
+        assert_eq!(
+            error.to_string(),
+            "The protection device of the dolphin cartridge is not emulated"
+        );
     }
 
     #[test]
