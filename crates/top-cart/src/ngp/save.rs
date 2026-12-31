@@ -344,25 +344,22 @@ mod tests {
 
     #[test]
     fn the_base_comes_out_of_a_save_and_goes_back_in() {
-        let mut base = vec![0xff; 0x8_0000];
-        for (at, byte) in base.iter_mut().enumerate() {
-            *byte = (at % 251) as u8;
-        }
+        let base: Vec<u8> = (0..251).cycle().take(0x8_0000).collect();
         let mut now = base.clone();
-        now[0x2_0010] = 0x42;
-        now[0x7_c000] = 0;
+        now[0x2_0010] ^= 0x42;
+        now[0x7_c000] ^= 0xff;
         let save = FlashSave::capture(id(), &one_chip(), [Some(&base), None], [Some(&now), None]);
         assert_eq!(save.records.len(), 2);
         let images = [Some(base.as_slice()), None];
-        let bare = save.clone().xor_base(&one_chip(), images).unwrap();
+        let patch = save.clone().xor_base(&one_chip(), images).unwrap();
         // Only what the console changed is left.
-        for (record, at) in bare.records.iter().zip([0x10_usize, 0]) {
+        for (record, at) in patch.records.iter().zip([0x10_usize, 0]) {
             assert_ne!(record.data[at], 0);
             let left = record.data.iter().filter(|&&byte| byte != 0);
             assert_eq!(left.count(), 1);
         }
-        assert_eq!(bare.identity, save.identity);
-        let decoded = FlashSave::from_body(&bare.to_body(), &id(), &one_chip()).unwrap();
+        assert_eq!(patch.identity, save.identity);
+        let decoded = FlashSave::from_body(&patch.to_body(), &id(), &one_chip()).unwrap();
         assert_eq!(decoded.xor_base(&one_chip(), images), Some(save.clone()));
         // A base that is absent or too short.
         assert_eq!(save.clone().xor_base(&one_chip(), [None, None]), None);

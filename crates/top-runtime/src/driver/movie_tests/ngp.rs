@@ -195,8 +195,8 @@ fn keys_the_clock_and_the_power_button_replay_with_run_ahead() {
     timed.at = Some(Time::ngp(cut.edge + 100_000));
     recorder.driver.command(Command::Input(timed)).unwrap();
     recorder.run(1);
-    let date = CivilTime::new(CivilTime::Y2000.seconds() + 86_400).unwrap();
-    for act in [ClockAct::Set(date), ClockAct::Advance(90)] {
+    let next_day = CivilTime::new(CivilTime::Y2000.seconds() + 86_400).unwrap();
+    for act in [ClockAct::Set(next_day), ClockAct::Advance(90)] {
         let path = DevicePath::CONSOLE;
         send(&mut recorder, HostEventKind::Clock { path, act });
     }
