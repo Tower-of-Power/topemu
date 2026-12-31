@@ -162,6 +162,11 @@ over normal and build dependencies:
     each with a licence from the font allowlist and a matching SHA-256.
   * `PaintCallback` is not named in `top-ui` or `top-devtools`.
 
+File names:
+  * Every tracked path can be checked out on Windows: no device name (`aux`,
+    `con`, ...) with any extension, no refused character, and no two paths
+    that differ only in case.
+
 Hack-registry rule:
   * Every `id` in docs/hacks/REGISTRY.toml has exactly one
     docs/hacks/HACK-NNNN-*.md file, and every such file (except
@@ -2896,6 +2901,28 @@ def check_inspect_mux(root: Path, errors: list[str]) -> None:
                         )
 
 
+# Device names of Windows, which refuses them as a file or directory name with
+# any extension.
+WINDOWS_NAME_RE = re.compile(r"(?:con|prn|aux|nul|com[0-9]|lpt[0-9])(?:\..*)?", re.IGNORECASE)
+
+
+def check_file_names(root: Path, errors: list[str]) -> None:
+    """Every tracked path can be checked out on Windows."""
+    if not (root / ".git").exists():
+        return
+    listing = subprocess.run(["git", "-C", str(root), "ls-files", "-z"],
+                             check=True, capture_output=True, text=True).stdout
+    seen: dict[str, str] = {}
+    for path in filter(None, listing.split("\0")):
+        for part in path.split("/"):
+            if (WINDOWS_NAME_RE.fullmatch(part) or part[-1] in " ."
+                    or re.search(r'[<>:"|?*\\\x00-\x1f]', part)):
+                errors.append(f"{path}: Windows refuses the name {part!r}")
+        other = seen.setdefault(path.lower(), path)
+        if other != path:
+            errors.append(f"{path}: differs from {other} only in case")
+
+
 def check_hacks(root: Path, errors: list[str]) -> None:
     registry_path = root / "docs" / "hacks" / "REGISTRY.toml"
     hacks_dir = root / "docs" / "hacks"
@@ -2993,6 +3020,7 @@ def run_checks(root: Path, target_dir: Path | None) -> int:
     check_inspect_mux(root, errors)
     check_render_jobs(root, errors)
     check_render_pool(root, errors)
+    check_file_names(root, errors)
     check_hacks(root, errors)
     unknowns_index.check(root, errors)
 

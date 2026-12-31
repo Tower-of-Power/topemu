@@ -127,7 +127,7 @@ Maple bus timing.
 
 ### 3. Auxiliary screen contract (canonical vs presentation)
 
-1. **Canonical types (`top_bus::av::aux`, re-exported from `top_bus::av`).**
+1. **Canonical types (`top_bus::av::aux_screen`, re-exported from `top_bus::av`).**
    - `AuxPixelFormat`: `Mono = 0` (1 byte per dot, strictly `0` unlit or `1`
      lit; values above 1 are invalid), `Gray8 = 1` (1 byte per dot, linear
      shade `0..=255`), `Rgb888 = 2` (3 bytes per pixel `[R, G, B]`).

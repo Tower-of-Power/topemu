@@ -151,6 +151,28 @@ class FixtureCase(unittest.TestCase):
             write(self.root, f"crates/{name}/src/{rel}", content)
 
 
+class FileNameTests(FixtureCase):
+    def test_tracked_paths_can_be_checked_out_on_windows(self) -> None:
+        subprocess.run(["git", "init", "-q", str(self.root)], check=True)
+        for path, valid in [("src/aux.rs", False), ("src/AUX", False), ("nul/a.rs", False),
+                            ("com1.tar.gz", False), ("a:b", False), ("end.", False),
+                            ("src/aux_screen.rs", True), ("src/auxiliary.rs", True),
+                            ("com.rs", True), ("src/x.aux", True), (".gitignore", True)]:
+            with self.subTest(path=path):
+                write(self.root, path, "")
+                self.assertEqual(self.errors_of(arch_lint.check_file_names), [])
+                subprocess.run(["git", "-C", str(self.root), "add", path], check=True)
+                self.assertEqual(not self.errors_of(arch_lint.check_file_names), valid)
+                subprocess.run(["git", "-C", str(self.root), "rm", "-qf", path], check=True)
+
+    def test_paths_that_differ_only_in_case_are_reported(self) -> None:
+        with mock.patch.object(arch_lint.subprocess, "run") as run:
+            write(self.root, ".git/HEAD", "")
+            run.return_value.stdout = "docs/A.md\0docs/a.md\0docs/b.md\0"
+            self.assertEqual(self.errors_of(arch_lint.check_file_names),
+                             ["docs/a.md: differs from docs/A.md only in case"])
+
+
 class HackDefaultTests(FixtureCase):
     def test_registry_requires_a_boolean_default(self) -> None:
         write(self.root, "docs/hacks/HACK-0001-fixture.md", "fixture")

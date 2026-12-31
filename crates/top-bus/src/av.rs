@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Native video-source observations (ADR-0005 §§3, 7).
-pub mod aux;
+pub mod aux_screen;
 pub mod draw;
 mod frame_step;
 pub mod jag;
@@ -9,7 +9,7 @@ pub mod md_raster;
 pub mod pcfx;
 mod views;
 
-pub use aux::{
+pub use aux_screen::{
     AuxAspect, AuxAudioBatch, AuxAudioBuffer, AuxAudioMark, AuxPart, AuxPixelFormat, AuxRotation,
     AuxScreenDesc, AuxScreenRef, AuxSink, MAX_AUX_ICONS, aux_audio_digest,
 };

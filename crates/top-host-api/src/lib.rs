@@ -8,7 +8,7 @@ extern crate alloc;
 use alloc::{boxed::Box, string::String, vec::Vec};
 
 pub mod achievements;
-pub mod aux;
+pub mod aux_screen;
 mod av;
 pub mod clock;
 pub mod controls;
@@ -29,7 +29,7 @@ pub mod wire;
 pub mod wswan;
 
 pub use achievements::{AchievementConsole, AchievementMemory};
-pub use aux::{
+pub use aux_screen::{
     AuxAudioSink, AuxCorner, AuxDeclarationError, AuxPicture, AuxPlacement, AuxSide,
     AuxSurfaceInfo, AuxTap, AuxView,
 };
