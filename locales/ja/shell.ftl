@@ -75,9 +75,9 @@ shell-movie-no-lighter = ムービーには「高精度」が必要です。ゲ�
 # Context: Tooltip of a disabled menu item that records a movie, also after its name in the command list: the game uses a modem. Room: two lines.
 shell-movie-no-line = モデム回線から届くデータはムービーに記録できません。
 # Context: Tooltip of a disabled menu item that records a movie, also after its name in the command list: cheats are on. Room: two lines.
-shell-movie-no-cheats = チートをオフにするか、電源投入から記録してください。
-# Context: Tooltip of a disabled menu item that records a movie, also after its name in the command list: the user changed the game's memory in the debugger. Room: two lines.
-shell-movie-no-modified = デバッガーがこのゲームを変更しました。代わりに電源投入から記録してください。
+shell-movie-no-cheats = チートがこのゲームを変更しました。代わりに電源投入から記録してください。
+# Context: Tooltip of a disabled menu item that records a movie, also after its name in the command list: the user changed the game's memory in the debugger, or used a cheat that is off now. Room: two lines.
+shell-movie-no-modified = デバッガーまたはチートがこのゲームを変更しました。代わりに電源投入から記録してください。
 # Context: Tooltip of a disabled menu item that records a movie, also after its name in the command list, for "Record movie from power-on": the game runs from a patch or another source that is not a file alone. Room: two lines.
 shell-movie-no-restart = このゲームはファイルから起動し直せません。代わりにここから記録してください。
 # Context: Tools menu item while a movie records. Ends the recording and writes the file. Room: ~28 characters.

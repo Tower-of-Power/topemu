@@ -81,7 +81,7 @@ pub enum MovieOffer {
     OutsideLine,
     /// Only a recording from power-on takes cheats.
     Cheats,
-    /// The debugger changed the machine.
+    /// The debugger, or a cheat that is off now, changed the machine.
     Modified,
     /// The game cannot be started again from its file.
     NoRestart,

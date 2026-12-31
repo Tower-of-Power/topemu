@@ -75,9 +75,9 @@ shell-movie-no-lighter = Filme erfordern „Präzise“. Wähle „Präzise“ i
 # Context: Tooltip of a disabled menu item that records a movie, also after its name in the command list: the game uses a modem. Room: two lines.
 shell-movie-no-line = Ein Film kann nicht festhalten, was über die Modemleitung kommt.
 # Context: Tooltip of a disabled menu item that records a movie, also after its name in the command list: cheats are on. Room: two lines.
-shell-movie-no-cheats = Schalte die Cheats aus oder nimm ab dem Einschalten auf.
-# Context: Tooltip of a disabled menu item that records a movie, also after its name in the command list: the user changed the game's memory in the debugger. Room: two lines.
-shell-movie-no-modified = Der Debugger hat dieses Spiel verändert. Nimm stattdessen ab dem Einschalten auf.
+shell-movie-no-cheats = Cheats haben dieses Spiel verändert. Nimm stattdessen ab dem Einschalten auf.
+# Context: Tooltip of a disabled menu item that records a movie, also after its name in the command list: the user changed the game's memory in the debugger, or used a cheat that is off now. Room: two lines.
+shell-movie-no-modified = Der Debugger oder ein Cheat hat dieses Spiel verändert. Nimm stattdessen ab dem Einschalten auf.
 # Context: Tooltip of a disabled menu item that records a movie, also after its name in the command list, for "Record movie from power-on": the game runs from a patch or another source that is not a file alone. Room: two lines.
 shell-movie-no-restart = Dieses Spiel lässt sich nicht aus seiner Datei neu starten. Nimm stattdessen ab hier auf.
 # Context: Tools menu item while a movie records. Ends the recording and writes the file. Room: ~28 characters.

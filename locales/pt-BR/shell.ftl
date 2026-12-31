@@ -75,9 +75,9 @@ shell-movie-no-lighter = Filmes exigem o perfil Preciso. Selecione Preciso nas c
 # Context: Tooltip of a disabled menu item that records a movie, also after its name in the command list: the game uses a modem. Room: two lines.
 shell-movie-no-line = Um filme não guarda o que chega pela linha do modem.
 # Context: Tooltip of a disabled menu item that records a movie, also after its name in the command list: cheats are on. Room: two lines.
-shell-movie-no-cheats = Desative as trapaças ou grave desde o início.
-# Context: Tooltip of a disabled menu item that records a movie, also after its name in the command list: the user changed the game's memory in the debugger. Room: two lines.
-shell-movie-no-modified = O depurador alterou este jogo. Grave desde o início.
+shell-movie-no-cheats = As trapaças alteraram este jogo. Grave desde o início.
+# Context: Tooltip of a disabled menu item that records a movie, also after its name in the command list: the user changed the game's memory in the debugger, or used a cheat that is off now. Room: two lines.
+shell-movie-no-modified = O depurador ou uma trapaça alterou este jogo. Grave desde o início.
 # Context: Tooltip of a disabled menu item that records a movie, also after its name in the command list, for "Record movie from power-on": the game runs from a patch or another source that is not a file alone. Room: two lines.
 shell-movie-no-restart = Não é possível iniciar este jogo de novo a partir do arquivo. Grave daqui.
 # Context: Tools menu item while a movie records. Ends the recording and writes the file. Room: ~28 characters.

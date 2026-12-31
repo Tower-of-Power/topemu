@@ -5985,7 +5985,7 @@ fn a_movie_command_that_cannot_run_says_why() {
     assert!(here.is_disabled());
     assert_eq!(
         here.description(),
-        Some("Turn the cheats off, or record from power-on.")
+        Some("Cheats have changed this game. Record from power-on instead.")
     );
     let (_, start) = tools.node(Role::MenuItem, START);
     assert!(!start.is_disabled());

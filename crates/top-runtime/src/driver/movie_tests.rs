@@ -592,11 +592,13 @@ fn the_status_says_whether_a_recording_can_start() {
     let cheats = top_cheats::Patches::from_patches([patch]);
     assert_eq!(offer(Some(Command::SetCheats(cheats))), RecordOffer::Cheats);
     let none = top_cheats::Patches::default();
-    assert_eq!(offer(Some(Command::SetCheats(none))), RecordOffer::Ready);
-    let write = WorkspaceCommand::Write(top_host_api::AddressSpace(3), 0x1000, vec![1]);
+    // What the cheat wrote stays, so the machine is not the stock one again.
+    let off = Command::SetCheats(none);
+    assert_eq!(offer(Some(off)), RecordOffer::Modified);
+    let system = "test".into();
     assert_eq!(
-        offer(Some(Command::Workspace(write))),
-        RecordOffer::Modified
+        refusal(rig.movie(MovieCommand::RecordFromHere { system })),
+        MovieRefusal::Modified
     );
 }
 
@@ -606,7 +608,9 @@ fn a_session_under_a_claim_records_from_power_on() {
     let mut rig = rig(&clock, reader(), None);
     rig.driver.command(Command::SetIntegrityMode(true)).unwrap();
     rig.record();
-    rig.run(2);
+    // A claim refuses single fields, so they run as in a game that plays.
+    rig.driver.run(false);
+    rig.driver.run(false);
     assert_eq!(replay(&rig.stop(), false), REPRODUCED);
 }
 
