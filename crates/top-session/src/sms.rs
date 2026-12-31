@@ -2889,8 +2889,8 @@ mod enhanced_psg_tests {
     fn enhanced_psg_is_part_of_session_identity() {
         let enhanced_id = boot(true).session_identity();
         let accurate_id = boot(false).session_identity();
-        assert_eq!(accurate_id.behaviour_epoch, 19);
-        assert_eq!(enhanced_id.behaviour_epoch, 20);
+        assert_eq!(accurate_id.behaviour_epoch, 22);
+        assert_eq!(enhanced_id.behaviour_epoch, 23);
         assert_eq!(enhanced_id.enhanced_psg, Some(2));
         assert_eq!(accurate_id.enhanced_psg, None);
         assert_eq!(enhanced_id.check(accurate_id), Err("Enhanced PSG"));
