@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Movies recorded and played from the desktop (ADR-0042 §2.10).
 use top_content::Family;
-use top_host_api::{ExecutionProfile::Play, ExecutionReport};
+use top_host_api::{ExecutionProfile::Play, ExecutionReport, HostEventKind};
 use top_runtime::{
     Reply,
-    movie::{MovieMode, MovieStart},
+    movie::{MovieMode, MovieStart, Record},
 };
 use top_ui::shell::MovieOffer;
 
@@ -53,6 +53,26 @@ pub(super) fn saved(app: &mut Desktop) -> top_runtime::movie::BenchMovie {
     assert_eq!(app.copy_path, Some(path.display().to_string()));
     assert_eq!(path.extension().unwrap(), "topmovie");
     *movies::read_movie(&path).unwrap()
+}
+
+/// The movie holds one change to the second side and no other input. The fields
+/// that ran meanwhile put the pads in the log too.
+pub(super) fn assert_side_change(movie: &top_runtime::movie::BenchMovie) {
+    let changes: Vec<_> = (movie.log.records().iter())
+        .filter_map(|record| match record {
+            Record::Input { event, .. } => Some(event.kind.clone()),
+            _ => None,
+        })
+        .filter(|kind| !matches!(kind, HostEventKind::Pad { .. }))
+        .collect();
+    assert_eq!(
+        changes,
+        [
+            HostEventKind::DiscEjected(true),
+            HostEventKind::DiscIndex(1),
+            HostEventKind::DiscEjected(false),
+        ]
+    );
 }
 
 /// The game starts again and is recorded, so it has not run when the movie
