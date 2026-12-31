@@ -255,6 +255,7 @@ impl core::fmt::Debug for LoadedRegions {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         f.debug_struct("LoadedRegions")
             .field("regions", &self.regions.keys())
+            .field("disks", &self.disks)
             .field("loads", &self.recipe.loads.len())
             .field("digest", &self.digest)
             .finish()
