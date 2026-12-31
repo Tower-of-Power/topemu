@@ -1479,11 +1479,11 @@ fn naomi_mainboard_eeprom_starts_with_its_factory_contents() {
 
     let mut factory = [0u8; EEPROM_BYTES];
     factory[10..12].copy_from_slice(&[0x12, 0x34]);
-    let mut battery = [0u8; EEPROM_BYTES];
-    battery[10..12].copy_from_slice(&[0x56, 0x78]);
+    let mut written = [0u8; EEPROM_BYTES];
+    written[10..12].copy_from_slice(&[0x56, 0x78]);
     let regions = assemble_with_factory_eeprom(&boot.finish(), &factory);
 
-    for (eeprom_main, word) in [(None, 0x1234), (Some(&battery[..]), 0x5678)] {
+    for (eeprom_main, word) in [(None, 0x1234), (Some(&written[..]), 0x5678)] {
         let saves = Saves {
             eeprom_main,
             ..Default::default()
