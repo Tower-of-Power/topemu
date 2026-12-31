@@ -520,6 +520,7 @@ pub(super) fn stage(
         board,
         family: resolution.family,
         svp_cartridge_boot: false,
+        movie: None,
         disc_targets: Vec::new(),
         machine_key: None,
         launch: Launch::Ngp(Box::new(start)),

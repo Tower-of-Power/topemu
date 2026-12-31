@@ -66,6 +66,20 @@ shell-menu-apply-patch-file = パッチファイルを適用…
 shell-menu-export-patched-rom = パッチ適用済み ROM をエクスポート…
 # Context: Tools menu item. Starts recording the player's input, with the present state of the game, to a movie file. Room: ~28 characters.
 shell-menu-record-movie = ここからムービーを記録
+# Context: Tools menu item. Starts the running game again and records the player's input from that power-on to a movie file. Room: ~28 characters.
+shell-menu-record-movie-start = 電源投入からムービーを記録
+# Context: Tooltip of a disabled menu item that records a movie, also after its name in the command list: this machine has no recording. Room: two lines.
+shell-movie-no-system = このゲームのムービーはまだ記録できません。
+# Context: Tooltip of a disabled menu item that records a movie, also after its name in the command list. "Accurate" is the execution profile (execution-exact). Room: two lines.
+shell-movie-no-lighter = ムービーには「高精度」が必要です。ゲーム設定で「高精度」を選び、ゲームを開き直してください。
+# Context: Tooltip of a disabled menu item that records a movie, also after its name in the command list: the game uses a modem. Room: two lines.
+shell-movie-no-line = モデム回線から届くデータはムービーに記録できません。
+# Context: Tooltip of a disabled menu item that records a movie, also after its name in the command list: cheats are on. Room: two lines.
+shell-movie-no-cheats = チートをオフにするか、電源投入から記録してください。
+# Context: Tooltip of a disabled menu item that records a movie, also after its name in the command list: the user changed the game's memory in the debugger. Room: two lines.
+shell-movie-no-modified = デバッガーがこのゲームを変更しました。代わりに電源投入から記録してください。
+# Context: Tooltip of a disabled menu item that records a movie, also after its name in the command list, for "Record movie from power-on": the game runs from a patch or another source that is not a file alone. Room: two lines.
+shell-movie-no-restart = このゲームはファイルから起動し直せません。代わりにここから記録してください。
 # Context: Tools menu item while a movie records. Ends the recording and writes the file. Room: ~28 characters.
 shell-menu-stop-movie = ムービーを停止して保存
 # Context: Tools menu item while a movie plays. Ends the playback; the game goes on live. Room: ~28 characters.
@@ -214,6 +228,8 @@ shell-notice-movie-diverged-go-on = 再開すると、残りを比較せずに�
 shell-notice-movie-event-refused = フィールド { $turn } で、ゲームがムービーの入力を拒否しました: { $error }
 # Context: Reason why a movie cannot play on the running game. Room: one line.
 shell-notice-movie-not-here = このゲームではムービーを再生できません
+# Context: Reason why a movie does not play on the running Magnavox Odyssey game: another game card was in the console. Room: one line.
+shell-notice-movie-other-card = このムービーは別のカードで記録されています
 # Context: Reason why a file does not open as a movie; $error is technical. Room: one line.
 shell-notice-movie-unreadable = ファイルはムービーとして読み込めません ({ $error })
 # Context: Notice after something failed while time was locked; $error is the technical reason in English. Room: one or two lines.
@@ -1103,6 +1119,8 @@ shell-ra-rich-presence = Rich Presence: { $presence }
 
 # Context: Button of the notice after a screenshot: opens its folder. Room: ~16 characters.
 shell-notice-show-in-folder = フォルダーに表示
+# Context: Button of the notice after a movie was saved: puts the path of the file on the clipboard. Room: ~16 characters.
+shell-notice-copy-path = パスをコピー
 # Context: Line of the Developer view's guest diagnostic toast, before Copy prompt. The prompt itself stays in English on purpose. Room: one line.
 shell-guest-prompt-offer = { -product-name } は、AI アシスタントに修正を依頼するプロンプトを作成できます。
 # Context: Button of the guest diagnostic toast: copies an English prompt for an AI assistant. Room: ~16 characters.

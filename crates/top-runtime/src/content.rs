@@ -530,6 +530,15 @@ pub struct PceLiveOptions {
     pub switches: top_session::PcePadSwitches,
 }
 
+impl PceLiveOptions {
+    /// Set what does not bind a movie, so everything but the pad switches.
+    pub(crate) fn present(&self, session: &mut top_session::PceSession) {
+        session.set_viewport(self.viewport);
+        session.set_run_ahead(self.run_ahead);
+        session.set_lcd(self.lcd);
+    }
+}
+
 /// Normalized `HuCard` media and the physical profile selected for launch.
 #[derive(Clone, Debug)]
 pub struct PreparedPce {
@@ -648,11 +657,25 @@ impl PreparedPce {
             accessories,
             instance,
         )?;
-        session.set_viewport(self.live.viewport);
-        session.set_run_ahead(self.live.run_ahead);
-        session.set_lcd(self.live.lcd);
+        self.live.present(&mut session);
         // Queued at the first cut of an empty queue.
         let _ = session.set_pad_switches(self.live.switches);
+        Ok(session)
+    }
+
+    /// Power on the machine of `movie` with this card. The pad switches and
+    /// the backup RAM come from the movie.
+    ///
+    /// # Errors
+    /// Refuses what [`from_movie`](crate::launch::pce::from_movie) refuses.
+    pub fn replay(
+        &self,
+        movie: &crate::movie::BenchMovie,
+    ) -> Result<top_session::PceSession, crate::launch::pce::ReplayLaunchError> {
+        use crate::launch::pce;
+        let rom = &self.card.rom;
+        let mut session = pce::from_movie(movie, pce::PceMedia { rom })?;
+        self.live.present(&mut session);
         Ok(session)
     }
 }

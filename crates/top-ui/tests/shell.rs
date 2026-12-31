@@ -335,6 +335,7 @@ fn fullscreen_picture_and_overlay() {
     fullscreen.integer_scaling = true;
     fullscreen.notice = Some(Notice {
         reveal_screenshot: false,
+        copy_path: None,
         message: "Saved state",
         until: 1.,
     });
@@ -617,6 +618,7 @@ fn library_game_and_osd() {
     let until = f64::from(script.tick + 5) / 60.;
     model.notice = Some(Notice {
         reveal_screenshot: false,
+        copy_path: None,
         message: "Screenshot saved.",
         until,
     });
@@ -1403,6 +1405,7 @@ fn osd_is_announced_politely() {
     let mut model = running(&EMPTY);
     model.notice = Some(Notice {
         reveal_screenshot: false,
+        copy_path: None,
         message: "Saved to slot 1.",
         until: 10.,
     });
@@ -3505,6 +3508,7 @@ fn game_only_capture_ignores_chrome_notices_and_pointer_motion() {
         model.notice = Some(Notice {
             message: "Not part of the recording",
             reveal_screenshot: false,
+            copy_path: None,
             until: 30.,
         });
         let frame = script.frame(model, [UiEvent::PointerMoved([12., 1.])]);
@@ -5954,4 +5958,96 @@ fn each_of_two_machines_has_its_own_status_bar() {
     script.frame(model, [press(true)]);
     let clicked = script.frame(model, [press(false)]);
     assert_eq!(clicked.output.commands, [ShellCommand::OpenAchievements]);
+}
+
+/// The movie commands of the Tools menu: one that cannot run says why, and a
+/// movie that is active leaves only the command that ends it.
+#[test]
+fn a_movie_command_that_cannot_run_says_why() {
+    use top_ui::shell::{MovieMode, MovieOffer, MovieReading};
+
+    const HERE: &str = "Record movie from here";
+    const START: &str = "Record movie from power-on";
+    let mut model = running(&EMPTY);
+    let tools = menu_of(model, "Tools", |_| {});
+    for item in [HERE, START, "Play movie…"] {
+        assert!(tools.find(Role::MenuItem, item).is_none(), "{item}");
+    }
+
+    model.status.record_movie = Some(MovieOffer::Cheats);
+    model.status.record_movie_start = Some(MovieOffer::Ready);
+    model.status.can_play_movie = true;
+    let mut script = UiScript::default();
+    let closed = script.frame(model, []);
+    script.frame(model, [closed.click("Tools")]);
+    let tools = script.frame(model, []);
+    let (_, here) = tools.node(Role::MenuItem, HERE);
+    assert!(here.is_disabled());
+    assert_eq!(
+        here.description(),
+        Some("Turn the cheats off, or record from power-on.")
+    );
+    let (_, start) = tools.node(Role::MenuItem, START);
+    assert!(!start.is_disabled());
+    assert_eq!(start.description(), None);
+    tools.node(Role::MenuItem, "Play movie…");
+    assert_eq!(
+        script.frame(model, [tools.click(START)]).output.commands,
+        [ShellCommand::RecordMovieFromStart]
+    );
+
+    for (offer, reason) in [
+        (MovieOffer::NotHere, "cannot be recorded yet"),
+        (MovieOffer::LighterExecution, "Accurate"),
+        (MovieOffer::OutsideLine, "modem"),
+        (MovieOffer::Modified, "debugger"),
+        (MovieOffer::NoRestart, "from its file"),
+    ] {
+        model.status.record_movie = Some(offer);
+        let tools = menu_of(model, "Tools", |_| {});
+        let (_, here) = tools.node(Role::MenuItem, HERE);
+        assert!(here.is_disabled());
+        assert!(here.description().unwrap().contains(reason), "{offer:?}");
+    }
+
+    model.status.movie = Some(MovieReading {
+        mode: MovieMode::Recording,
+        turn: 1,
+        end: 1,
+        rerecords: 0,
+        tainted: false,
+        unchecked: false,
+        diverged: false,
+    });
+    let tools = menu_of(model, "Tools", |_| {});
+    tools.node(Role::MenuItem, "Stop and save movie");
+    assert!(tools.find(Role::MenuItem, HERE).is_none());
+    assert!(tools.find(Role::MenuItem, START).is_none());
+}
+
+#[test]
+fn the_notice_of_a_saved_movie_shows_its_folder_and_copies_its_path() {
+    let path = "/Movies/Game.topmovie";
+    let mut model = running(&EMPTY);
+    model.notice = Some(Notice {
+        message: "Movie saved",
+        reveal_screenshot: true,
+        copy_path: Some(path),
+        until: 1e9,
+    });
+    let mut script = UiScript::default();
+    script.frame(model, []);
+    let shown = script.frame(model, []);
+    let revealed = script.frame(model, [shown.click("Show in folder")]);
+    assert_eq!(revealed.output.commands, [ShellCommand::RevealScreenshot]);
+    let copied = script.frame(model, [shown.click("Copy path")]);
+    assert_eq!(copied.clipboard.as_deref(), Some(path));
+    assert!(copied.output.commands.is_empty());
+    let after = script.frame(model, []);
+    after.node(Role::Button, "Copied");
+    // Without a file there is nothing to copy.
+    model.notice.as_mut().unwrap().copy_path = None;
+    let plain = script.frame(model, []);
+    assert!(plain.find(Role::Button, "Copy path").is_none());
+    assert!(plain.find(Role::Button, "Copied").is_none());
 }

@@ -66,6 +66,20 @@ shell-menu-apply-patch-file = Aplicar archivo de parche…
 shell-menu-export-patched-rom = Exportar ROM parcheada…
 # Context: Tools menu item. Starts recording the player's input, with the present state of the game, to a movie file. Room: ~28 characters.
 shell-menu-record-movie = Grabar película desde aquí
+# Context: Tools menu item. Starts the running game again and records the player's input from that power-on to a movie file. Room: ~28 characters.
+shell-menu-record-movie-start = Grabar película desde el encendido
+# Context: Tooltip of a disabled menu item that records a movie, also after its name in the command list: this machine has no recording. Room: two lines.
+shell-movie-no-system = Aún no se pueden grabar películas de este juego.
+# Context: Tooltip of a disabled menu item that records a movie, also after its name in the command list. "Accurate" is the execution profile (execution-exact). Room: two lines.
+shell-movie-no-lighter = Las películas requieren el perfil Preciso. Elige Preciso en los ajustes del juego y vuelve a abrirlo.
+# Context: Tooltip of a disabled menu item that records a movie, also after its name in the command list: the game uses a modem. Room: two lines.
+shell-movie-no-line = Una película no puede guardar lo que llega por la línea del módem.
+# Context: Tooltip of a disabled menu item that records a movie, also after its name in the command list: cheats are on. Room: two lines.
+shell-movie-no-cheats = Desactiva los trucos o graba desde el encendido.
+# Context: Tooltip of a disabled menu item that records a movie, also after its name in the command list: the user changed the game's memory in the debugger. Room: two lines.
+shell-movie-no-modified = El depurador modificó este juego. Graba desde el encendido.
+# Context: Tooltip of a disabled menu item that records a movie, also after its name in the command list, for "Record movie from power-on": the game runs from a patch or another source that is not a file alone. Room: two lines.
+shell-movie-no-restart = Este juego no se puede iniciar de nuevo desde su archivo. Graba desde aquí.
 # Context: Tools menu item while a movie records. Ends the recording and writes the file. Room: ~28 characters.
 shell-menu-stop-movie = Parar y guardar película
 # Context: Tools menu item while a movie plays. Ends the playback; the game goes on live. Room: ~28 characters.
@@ -215,6 +229,8 @@ shell-notice-movie-diverged-go-on = Reanuda para ver el resto sin comparar.
 shell-notice-movie-event-refused = El juego rechazó una entrada de la película en el campo { $turn }: { $error }
 # Context: Reason why a movie cannot play on the running game. Room: one line.
 shell-notice-movie-not-here = este juego no puede reproducir películas
+# Context: Reason why a movie does not play on the running Magnavox Odyssey game: another game card was in the console. Room: one line.
+shell-notice-movie-other-card = la película se grabó con otra tarjeta
 # Context: Reason why a file does not open as a movie; $error is technical. Room: one line.
 shell-notice-movie-unreadable = el archivo no es una película legible ({ $error })
 # Context: Notice after something failed while time was locked; $error is the technical reason in English. Room: one or two lines.
@@ -1110,6 +1126,8 @@ shell-ra-rich-presence = Rich Presence: { $presence }
 
 # Context: Button of the notice after a screenshot: opens its folder. Room: ~16 characters.
 shell-notice-show-in-folder = Mostrar en carpeta
+# Context: Button of the notice after a movie was saved: puts the path of the file on the clipboard. Room: ~16 characters.
+shell-notice-copy-path = Copiar ruta
 # Context: Line of the Developer view's guest diagnostic toast, before Copy prompt. The prompt itself stays in English on purpose. Room: one line.
 shell-guest-prompt-offer = { -product-name } puede escribir un prompt que pida a tu asistente de IA que lo arregle.
 # Context: Button of the guest diagnostic toast: copies an English prompt for an AI assistant. Room: ~16 characters.

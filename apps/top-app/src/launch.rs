@@ -68,6 +68,7 @@ pub(crate) mod pcfx;
 mod pcfx_symbols;
 pub(crate) mod pro;
 pub(crate) mod psx;
+mod replay;
 mod settings_key;
 pub(crate) mod snes;
 mod source;
@@ -266,6 +267,7 @@ fn stage_tray(
             sms_profile: None,
         },
         svp_cartridge_boot: false,
+        movie: None,
         family: Family::MegaDrive,
         disc_targets: Vec::new(),
         machine_key: None,
@@ -417,6 +419,8 @@ pub(crate) struct Staged {
     pub files: crate::folders::GameFiles,
     pub board: BoardStatus,
     pub svp_cartridge_boot: bool,
+    /// What this start does with a movie.
+    movie: Option<replay::MovieAtStart>,
     pub family: Family,
     pub(crate) disc_targets: Vec<crate::disc_target::Member>,
     /// [`DiscGame::key`] of a Mega CD disc boot.
@@ -525,8 +529,6 @@ pub(crate) struct MdLaunch {
     pub symbols: Sidecars,
     xband: Option<xband::Game>,
     pro: Option<top_session::ProMount>,
-    /// The movie to play on the machine of its manifest, without a save.
-    movie: Option<std::sync::Arc<top_runtime::movie::BenchMovie>>,
 }
 
 /// Frozen before preflight. The desktop has only unwired firmware boards.
@@ -1821,6 +1823,7 @@ fn stage_x32cd(
             sms_profile: None,
         },
         svp_cartridge_boot: false,
+        movie: None,
         family: Family::MegaDrive,
         disc_targets: Vec::new(),
         machine_key: None,
@@ -2259,6 +2262,7 @@ fn stage_bytes_with_key(
         files,
         board,
         svp_cartridge_boot,
+        movie: None,
         family: resolution.family,
         disc_targets: Vec::new(),
         machine_key: None,
@@ -2270,7 +2274,6 @@ fn stage_bytes_with_key(
             symbols,
             xband: None,
             pro,
-            movie: None,
         })),
         save_enabled,
         bytes,
@@ -2414,6 +2417,7 @@ fn stage_pbc(
         key,
         files,
         svp_cartridge_boot: false,
+        movie: None,
         family: Family::MegaDrive,
         disc_targets: Vec::new(),
         machine_key: None,
@@ -2531,6 +2535,7 @@ fn stage_sms(
         },
         family,
         svp_cartridge_boot: false,
+        movie: None,
         disc_targets: Vec::new(),
         machine_key: None,
         launch: Launch::Sms(SmsLaunch {
@@ -3425,70 +3430,6 @@ impl Staged {
             .map(std::sync::Arc::new)
     }
 
-    /// Prepare a replay using the recorded machine and the local media.
-    pub fn set_movie(&mut self, movie: top_runtime::movie::BenchMovie) -> io::Result<()> {
-        if let Launch::Channelf(start) = &mut self.launch {
-            return start.set_movie(movie);
-        }
-        let unsupported = || io::Error::other(top_i18n::t!("shell-notice-movie-not-here"));
-        if self.family != Family::MegaDrive || self.mdplus.is_some() {
-            return Err(unsupported());
-        }
-        let Launch::Md(md) = &mut self.launch else {
-            return Err(unsupported());
-        };
-        if md.xband.is_some() || md.pro.is_some() {
-            return Err(unsupported());
-        }
-        md.movie = Some(std::sync::Arc::new(movie));
-        Ok(())
-    }
-
-    /// The movie that this start is to play.
-    pub fn movie(&self) -> Option<&top_runtime::movie::BenchMovie> {
-        if let Launch::Channelf(start) = &self.launch {
-            return start.movie.as_deref();
-        }
-        self.md().and_then(|md| md.movie.as_deref())
-    }
-
-    #[allow(clippy::result_large_err)] // Cold launch-error path.
-    fn spawn_replay(
-        &self,
-        clock: impl Clock + Send + 'static,
-        options: RuntimeOptions,
-        md: &MdLaunch,
-        movie: &std::sync::Arc<top_runtime::movie::BenchMovie>,
-    ) -> Result<GameRuntime, Refusal> {
-        let refuse = |error: io::Error| self.refusal(&error);
-        let movie = movie.clone();
-        let settings = md.settings.clone();
-        let symbols = md.symbols.symbols.clone();
-        let bytes = self.bytes.clone();
-        // Another image than the movie's is left aside by its hash, so what
-        // the user has is offered whatever the settings say.
-        let tmss = md.firmware.tmss(&settings).map_err(refuse)?;
-        let svp = match &md.firmware.svp {
-            Some(path) => crate::svp_irom(path).map_err(refuse)?,
-            None => Vec::new(),
-        };
-        // No save path: a playback writes nothing to the user's files.
-        Runtime::spawn_with(clock, None, options, move |_| {
-            let media = top_runtime::launch::md::MdMedia {
-                cartridge: &bytes,
-                tmss: &tmss,
-                svp: &svp,
-                ..top_runtime::launch::md::MdMedia::default()
-            };
-            let mut session = top_runtime::launch::md::from_movie(&movie, media, &settings)
-                .map_err(|error| io::Error::other(error.to_string()))?;
-            *session.symbols() = symbols;
-            Ok(session)
-        })
-        .map(GameRuntime::new)
-        .map_err(refuse)
-    }
-
     pub fn is_linked(&self) -> bool {
         matches!(self.launch, Launch::Linked(_))
     }
@@ -3624,6 +3565,9 @@ impl Staged {
         media: Option<std::sync::Arc<top_runtime::mdcd::MdCdMedia>>,
     ) -> Result<GameRuntime, Refusal> {
         options.content.clone_from(&self.content);
+        if let Some(replay::MovieAtStart::Play(movie)) = &self.movie {
+            return self.spawn_replay(clock, options, movie);
+        }
         let save_path = self.save_enabled.then(|| self.files.save.clone());
         if let Some(path) = &save_path {
             fs::create_dir_all(path.parent().expect("save has a folder"))
@@ -3951,9 +3895,6 @@ impl Staged {
         let md = self.md().expect("staged Mega Drive");
         if let Some(game) = &md.xband {
             return self.spawn_xband(clock, options, game);
-        }
-        if let Some(movie) = &md.movie {
-            return self.spawn_replay(clock, options, md, movie);
         }
         let settings = md.settings.clone();
         let firmware = md.firmware.clone();

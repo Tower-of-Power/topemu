@@ -39,11 +39,11 @@ use top_content::{
 };
 use top_host_api::{EnhancementClass, OptionCategory, OptionDef, OptionValue};
 use top_runtime::{
-    Clock, PCE_AVENUE3_SWITCH_KEY, PCE_AVENUE6_MODE_KEY, PCE_LCD_KEY, PCE_RUN_AHEAD_KEY,
-    PCE_TURBO_I_KEY, PCE_TURBO_II_KEY, PCE_VIEWPORT_KEY, PceAccessories, PceBase, PceController,
-    PceDevice, PceLaunchOptions, PceLiveOptions, PcePadSwitches, PceRegion, PceSaveStore,
-    PceViewport, PreparedPce, PreparedPceCd, Runtime, RuntimeOptions, config::Config,
-    pce_save_filename,
+    Clock, FrameReceiver, PCE_AVENUE3_SWITCH_KEY, PCE_AVENUE6_MODE_KEY, PCE_LCD_KEY,
+    PCE_RUN_AHEAD_KEY, PCE_TURBO_I_KEY, PCE_TURBO_II_KEY, PCE_VIEWPORT_KEY, PceAccessories,
+    PceBase, PceController, PceDevice, PceLaunchOptions, PceLiveOptions, PcePadSwitches, PceRegion,
+    PceSaveStore, PceViewport, PreparedPce, PreparedPceCd, Runtime, RuntimeOptions, config::Config,
+    movie::BenchMovie, pce_save_filename,
 };
 use top_session::pce_symbols::{ImageLayout, PceSymbols};
 use top_ui::settings::DataFolder;
@@ -51,6 +51,7 @@ use top_ui::settings::DataFolder;
 use super::{
     BoardSource, BoardStatus, Launch, Refusal, Staged,
     pcecd::{PCE_CD_UNIT_KEY, PCE_SYSTEM_CARD_KEY},
+    replay::{self, Replays},
     system_status,
 };
 use crate::{
@@ -233,6 +234,28 @@ impl PceStart {
                     .boot_with_accessories(accessories, NonZeroU64::MIN),
             }
             .map_err(|error| io::Error::other(format!("PC Engine launch: {error:?}")))?;
+            session.set_pce_symbols(symbols);
+            Ok(session)
+        })
+    }
+}
+
+impl<C: Clock + Send + 'static> Replays<C> for PceStart {
+    fn replay(
+        &self,
+        movie: Arc<BenchMovie>,
+        clock: C,
+        options: RuntimeOptions,
+        _: Vec<u8>,
+    ) -> io::Result<(Runtime, FrameReceiver)> {
+        let machine = self.machine.clone();
+        let symbols = Arc::clone(&self.symbols);
+        Runtime::spawn_with(clock, None, options, move |_| {
+            let mut session = match &machine {
+                Machine::Card(prepared) => prepared.replay(&movie),
+                Machine::Disc(disc) => disc.prepared.replay(&movie),
+            }
+            .map_err(replay::refused)?;
             session.set_pce_symbols(symbols);
             Ok(session)
         })
@@ -682,6 +705,7 @@ pub(crate) fn stage(
         files,
         board,
         svp_cartridge_boot: false,
+        movie: None,
         family: resolution.family,
         disc_targets: Vec::new(),
         machine_key: None,

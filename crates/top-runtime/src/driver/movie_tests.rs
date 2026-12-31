@@ -571,6 +571,46 @@ fn commands_that_the_log_cannot_hold_are_refused() {
 }
 
 #[test]
+fn the_status_says_whether_a_recording_can_start() {
+    use crate::movie::RecordOffer;
+
+    let clock = VirtualClock::default();
+    let mut rig = rig(&clock, reader(), None);
+    let mut offer = |command: Option<Command>| {
+        if let Some(command) = command {
+            rig.driver.command(command).unwrap();
+        }
+        rig.driver.debug_status();
+        rig.driver.publish_status();
+        rig.driver.status.record_offer
+    };
+    assert_eq!(offer(None), RecordOffer::Ready);
+    let patch = top_cheats::Patch::RamByte {
+        address: 0xff_0010,
+        value: 5,
+    };
+    let cheats = top_cheats::Patches::from_patches([patch]);
+    assert_eq!(offer(Some(Command::SetCheats(cheats))), RecordOffer::Cheats);
+    let none = top_cheats::Patches::default();
+    assert_eq!(offer(Some(Command::SetCheats(none))), RecordOffer::Ready);
+    let write = WorkspaceCommand::Write(top_host_api::AddressSpace(3), 0x1000, vec![1]);
+    assert_eq!(
+        offer(Some(Command::Workspace(write))),
+        RecordOffer::Modified
+    );
+}
+
+#[test]
+fn a_session_under_a_claim_records_from_power_on() {
+    let clock = VirtualClock::default();
+    let mut rig = rig(&clock, reader(), None);
+    rig.driver.command(Command::SetIntegrityMode(true)).unwrap();
+    rig.record();
+    rig.run(2);
+    assert_eq!(replay(&rig.stop(), false), REPRODUCED);
+}
+
+#[test]
 fn a_debugger_write_taints_the_recording_and_is_refused_while_playing() {
     let write = || {
         Command::Workspace(WorkspaceCommand::Write(

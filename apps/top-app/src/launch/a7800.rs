@@ -7,22 +7,25 @@
 //! start needs the region's console BIOS, and powers on once before it
 //! replaces a running game, so that a refusal keeps that game.
 
-use std::{io, path::Path};
+use std::{io, path::Path, sync::Arc};
 
 use top_content::{Source, firmware::Slot};
 use top_runtime::{
-    Clock, Runtime, RuntimeOptions,
+    Clock, FrameReceiver, Runtime, RuntimeOptions,
     config::Config,
     launch::a7800::{
         self as rt, A7800_BOARDS, A7800_FROM_CATALOGUE, A7800_FROM_HEADER, BoardChoice,
         BoardConfig, Expansion, Image, LaunchError, Mapper, Pokey, PowerOnError, PreflightError,
         Region, Resolution, ResolveError, Window,
     },
+    movie::BenchMovie,
 };
 use top_session::{AUTO_BOARD, a7800::debug::symbols::A7800Symbols};
 use top_ui::settings::{CartridgePage, DataFolder};
 
-use super::{BoardSource, BoardStatus, Launch, Refusal, Staged, pbc_option, system_status};
+use super::{
+    BoardSource, BoardStatus, Launch, Refusal, Staged, pbc_option, replay::Replays, system_status,
+};
 use crate::{
     folders::{Folders, GameFiles},
     load_error::{A7800Problem, Problem, ProblemKind},
@@ -88,6 +91,20 @@ impl A7800Start {
         self.prepared
             .clone()
             .spawn_with_symbols(clock, options, self.symbols.clone())
+    }
+}
+
+impl<C: Clock + Send + 'static> Replays<C> for A7800Start {
+    fn replay(
+        &self,
+        movie: Arc<BenchMovie>,
+        clock: C,
+        options: RuntimeOptions,
+        _: Vec<u8>,
+    ) -> io::Result<(Runtime, FrameReceiver)> {
+        self.prepared
+            .clone()
+            .replay(movie, clock, options, self.symbols.clone())
     }
 }
 
@@ -447,6 +464,7 @@ pub(super) fn stage(
         files,
         board,
         svp_cartridge_boot: false,
+        movie: None,
         family: resolution.family,
         disc_targets: Vec::new(),
         machine_key: None,
@@ -517,6 +535,7 @@ pub(super) fn stage_2600_cart(
         board,
         family: top_content::Family::Atari2600,
         svp_cartridge_boot: false,
+        movie: None,
         disc_targets: Vec::new(),
         machine_key: None,
         launch: Launch::A7800(Box::new(A7800Start {

@@ -69,6 +69,46 @@ pub enum MovieMode {
     Ended,
 }
 
+/// Whether a command that records a movie can run, or why it cannot.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum MovieOffer {
+    Ready,
+    /// This machine cannot record.
+    NotHere,
+    /// Another execution profile than Accurate runs.
+    LighterExecution,
+    /// The game talks to an outside line.
+    OutsideLine,
+    /// Only a recording from power-on takes cheats.
+    Cheats,
+    /// The debugger changed the machine.
+    Modified,
+    /// The game cannot be started again from its file.
+    NoRestart,
+}
+
+impl MovieOffer {
+    fn reason(self) -> Option<String> {
+        Some(match self {
+            Self::Ready => return None,
+            Self::NotHere => t!("shell-movie-no-system"),
+            Self::LighterExecution => t!("shell-movie-no-lighter"),
+            Self::OutsideLine => t!("shell-movie-no-line"),
+            Self::Cheats => t!("shell-movie-no-cheats"),
+            Self::Modified => t!("shell-movie-no-modified"),
+            Self::NoRestart => t!("shell-movie-no-restart"),
+        })
+    }
+}
+
+/// A movie command as the Tools menu and the palette list it.
+pub(super) struct MovieItem {
+    pub(super) label: String,
+    /// Why the command cannot run now.
+    pub(super) refused: Option<String>,
+    pub(super) command: super::ShellCommand,
+}
+
 /// Where the movie that records or plays stands.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct MovieReading {
@@ -102,8 +142,12 @@ pub struct ShellStatus<'a> {
     pub no_disc: bool,
     /// The running game started from a patched ROM the host still holds.
     pub patched_rom: bool,
-    /// The running game's machine can be recorded in a movie.
-    pub can_record_movie: bool,
+    /// Recording the running game from here on. `None` without a game.
+    pub record_movie: Option<MovieOffer>,
+    /// Starting the running game again and recording from its power-on.
+    pub record_movie_start: Option<MovieOffer>,
+    /// The running game can start again as the machine of a movie.
+    pub can_play_movie: bool,
     /// The movie that records or plays.
     pub movie: Option<MovieReading>,
     pub can_link_handhelds: bool,
@@ -172,15 +216,32 @@ pub struct ShellStatus<'a> {
 }
 
 impl ShellStatus<'_> {
-    /// The name of the command that starts a recording or ends the movie, where
-    /// there is one.
-    pub(super) fn movie_label(&self) -> Option<String> {
-        match self.movie {
-            Some(movie) if movie.mode == MovieMode::Editing => Some(t!("shell-roll-finish")),
-            Some(movie) if movie.mode == MovieMode::Recording => Some(t!("shell-menu-stop-movie")),
-            Some(_) => Some(t!("shell-menu-stop-playback")),
-            None => self.can_record_movie.then(|| t!("shell-menu-record-movie")),
+    /// The commands that start a recording, or the one that ends the movie.
+    pub(super) fn movie_items(&self) -> Vec<MovieItem> {
+        use super::ShellCommand::{RecordMovieFromStart, ToggleMovie};
+        if let Some(movie) = self.movie {
+            let label = match movie.mode {
+                MovieMode::Editing => t!("shell-roll-finish"),
+                MovieMode::Recording => t!("shell-menu-stop-movie"),
+                MovieMode::Playing | MovieMode::Ended => t!("shell-menu-stop-playback"),
+            };
+            return vec![MovieItem {
+                label,
+                refused: None,
+                command: ToggleMovie,
+            }];
         }
+        let here = self.record_movie.map(|offer| MovieItem {
+            label: t!("shell-menu-record-movie"),
+            refused: offer.reason(),
+            command: ToggleMovie,
+        });
+        let start = self.record_movie_start.map(|offer| MovieItem {
+            label: t!("shell-menu-record-movie-start"),
+            refused: offer.reason(),
+            command: RecordMovieFromStart,
+        });
+        here.into_iter().chain(start).collect()
     }
 
     /// The running Atari 2600's console switches.
