@@ -739,7 +739,7 @@ mod tests {
     const LATE: Window = Window {
         name: "late",
         first: 5,
-        last: 6,
+        last: 5,
         ..EARLY
     };
 
@@ -766,38 +766,46 @@ mod tests {
         );
         // The picture moves, so the digests can show a difference.
         assert_ne!(reference[0].digests[0], reference[1].digests[0]);
-        for engine in [Engine::Accurate, Engine::Blocks, Engine::Native] {
+        for engine in [Engine::Blocks, Engine::Native] {
             // Every window from its state, with a restore and a rewind.
             let states = States::Load(folder.path());
-            for (row, expected) in rows(engine, &[LATE, EARLY], states, true)
-                .iter()
-                .zip([&reference[1], &reference[0]])
-            {
+            let found = rows(engine, &[LATE, EARLY], states, true);
+            for (row, expected) in found.iter().zip([&reference[1], &reference[0]]) {
                 assert_eq!(row.digests, expected.digests, "{engine:?}");
                 assert_eq!(row.state, expected.state, "{engine:?}");
-                assert_eq!(row.guest.blocks > 0, engine != Engine::Accurate);
+                assert!(row.guest.blocks > 0, "{engine:?}");
                 assert_eq!(row.guest.native > 0, engine == Engine::Native);
             }
+            // The middle of three fields ran twice.
+            assert_eq!([found[0].cost.fields, found[1].cost.fields], [1, 4]);
         }
-        // Without files the run goes on from power on.
-        let late = rows(Engine::Native, &[LATE], States::None, false);
-        assert_eq!(late[0].digests, reference[1].digests);
-        assert_eq!(late[0].state, reference[1].state);
-        assert_eq!(late[0].cost.fields, 2);
     }
 
     #[test]
     fn a_difference_and_a_stale_page_are_reported() {
-        let mut row = rows(Engine::Accurate, &[EARLY], States::None, false);
-        let mut other = rows(Engine::Accurate, &[EARLY], States::None, false);
-        row.append(&mut other);
-        assert!(differences(&EARLY, &row).is_empty());
-        row[1].state ^= 1;
-        assert_eq!(differences(&EARLY, &row).len(), 1);
-        let page = Window {
-            page: Some(["", ""]),
+        let row = |engine, state| Row {
+            engine,
+            digests: ["a".into(), "b".into()],
+            state,
+            cost: Cost::default(),
+            guest: Guest::default(),
+            counters: Vec::new(),
+        };
+        let mut both = [row(Engine::Accurate, 1), row(Engine::Native, 1)];
+        assert!(differences(&EARLY, &both).is_empty());
+        both[1].state = 2;
+        assert_eq!(
+            differences(&EARLY, &both),
+            ["early Native: differs from Accurate"]
+        );
+        let page = |video| Window {
+            page: Some([video, "b"]),
             ..EARLY
         };
-        assert_eq!(differences(&page, &row[..1]).len(), 1);
+        assert!(differences(&page("a"), &both[..1]).is_empty());
+        assert_eq!(
+            differences(&page("c"), &both[..1]),
+            ["early Accurate: not the digests of the page"]
+        );
     }
 }

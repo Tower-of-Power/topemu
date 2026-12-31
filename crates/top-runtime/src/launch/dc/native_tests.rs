@@ -274,8 +274,9 @@ fn select(session: &mut DcSession, way: Way) {
     }
 }
 
-fn boot(way: Way) -> DcSession {
-    let mut session = DcSession::boot_console(
+/// On the heap: several consoles do not fit on the stack of a test thread.
+fn boot(way: Way) -> Box<DcSession> {
+    let session = DcSession::boot_console(
         ConsoleProfile {
             cable: Cable::Vga,
             ..ConsoleProfile::default()
@@ -287,6 +288,7 @@ fn boot(way: Way) -> DcSession {
         render_pool(),
     )
     .unwrap();
+    let mut session = Box::new(session);
     select(&mut session, way);
     session
 }
