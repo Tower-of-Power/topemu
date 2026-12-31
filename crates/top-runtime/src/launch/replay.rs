@@ -125,16 +125,8 @@ fn a7800(files: &Files<'_>) -> Opened {
     let cartridge = files.image(0, a7800::CARTRIDGE)?;
     let bios = files.firmware(0, a7800::BIOS);
     let hsc_rom = files.firmware(0, a7800::HSC_ROM);
-    // The music comes with the cartridge: inside its file or next to it. The
-    // cartridge alone does not always name the board that plays it.
-    let music = match a7800::manifest_board(files.row) {
-        Some(board) if files.has(0, a7800::BUPCHIP) => {
-            let choice = a7800::BoardChoice::Explicit(board);
-            let path = files.path(0, a7800::CARTRIDGE);
-            a7800::cartridge_music(&cartridge, choice, Some(board.expansion), path)?
-        }
-        _ => None,
-    };
+    let path = files.path(0, a7800::CARTRIDGE);
+    let music = a7800::manifest_music(files.row, &cartridge, path)?;
     let media = a7800::A7800Media {
         cartridge: &cartridge,
         bios: &bios,
