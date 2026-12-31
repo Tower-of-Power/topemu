@@ -2,13 +2,16 @@
 //! Movies of a 32X cartridge, replayed on the console that the manifest
 //! describes (ADR-0042 §2.13).
 use top_core::cartridge::Format;
-use top_session::{MD_REGION_KEY, MdSettings, X32_FAST_CARTRIDGE_ROM_KEY};
+use top_session::{MD_REGION_KEY, MdSettings};
 
 use super::*;
 use crate::{
     launch::x32::{X32Media, X32Session, from_movie},
     tests::mars,
 };
+
+/// VDP debug forcing: on by default, and part of the machine on this board.
+const FORCING: &str = "HACK-0009";
 
 /// Turns the adapter on, then folds pad 1 into work RAM and into a word that
 /// the 68000 shares with the SH-2s.
@@ -84,13 +87,7 @@ fn replay(movie: &BenchMovie) -> (MovieEvent, u64) {
 fn recordings_from_power_on_and_from_a_state_replay_on_the_console_of_the_manifest() {
     let cases: [(&[(&str, &str)], bool); 2] = [
         (&[(MD_REGION_KEY, "usa")], false),
-        (
-            &[
-                (MD_REGION_KEY, "europe"),
-                (X32_FAST_CARTRIDGE_ROM_KEY, "on"),
-            ],
-            true,
-        ),
+        (&[(MD_REGION_KEY, "europe"), (FORCING, "off")], true),
     ];
     for (options, here) in cases {
         let clock = VirtualClock::default();
@@ -137,11 +134,11 @@ fn a_dropped_record_diverges_and_another_console_is_refused() {
     let empty = empty.finish(Some(last)).unwrap();
     assert!(matches!(replay(&empty).0, MovieEvent::Diverged(_)));
 
-    let other = console::<true>(&[(X32_FAST_CARTRIDGE_ROM_KEY, "on")]);
+    let other = console::<true>(&[(FORCING, "off")]);
     let mut wrong = rig(&clock, other, None);
     assert_eq!(
         refusal(wrong.play(&movie)),
-        MovieRefusal::Mismatch(Mismatch::Entry(X32_FAST_CARTRIDGE_ROM_KEY.into()))
+        MovieRefusal::Mismatch(Mismatch::Entry(FORCING.into()))
     );
 
     // The Fast board is for local play only.

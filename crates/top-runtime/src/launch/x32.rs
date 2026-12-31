@@ -14,6 +14,9 @@
 //! | `boot` `straps` | the console board, region included, as a plain Mega Drive writes it |
 //! | `entries` | the controllers and the options |
 //!
+//! Fast cartridge ROM access exists on the Fast board only. The Exact board
+//! leaves it out, so a row always gives it as off, whatever the user chose.
+//!
 //! The Fast profile (`32x-play`) is for local play only (ADR-0076 §4). It has
 //! no row, so it neither records nor plays a movie, and a row that names it is
 //! refused. The serial board without the peer contract has no row either: it
@@ -225,6 +228,9 @@ mod tests {
     use super::*;
     use crate::tests::mars;
 
+    /// VDP debug forcing: on by default, and part of the machine on this board.
+    const FORCING: &str = "HACK-0009";
+
     fn settings(options: &[(&str, &str)]) -> MdSettings {
         let mut settings = MdSettings::default();
         settings.add_s32x_hacks();
@@ -281,7 +287,7 @@ mod tests {
         let options = [
             (MD_REGION_KEY, "europe"),
             (TMSS_KEY, "on"),
-            (X32_FAST_CARTRIDGE_ROM_KEY, "on"),
+            (FORCING, "off"),
         ];
         let row = record(&options, Some(&save));
         let console = &row.consoles[0];
@@ -298,9 +304,16 @@ mod tests {
         let session = start(&row, &mars::cartridge(), &bios, &user).unwrap();
         assert!(session.is_pal());
         assert_eq!(session.persisted_save(), save);
-        let fast = session.settings().value(X32_FAST_CARTRIDGE_ROM_KEY);
-        assert_eq!(fast, Some("on"));
+        assert_eq!(session.settings().value(FORCING), Some("off"));
         assert_eq!(user.value(MD_REGION_KEY), Some("japan"));
+    }
+
+    #[test]
+    fn fast_cartridge_rom_does_not_reach_the_row_of_the_exact_board() {
+        let asked = record(&[(X32_FAST_CARTRIDGE_ROM_KEY, "on")], None);
+        assert_eq!(asked, record(&[], None));
+        let user = settings(&[(X32_FAST_CARTRIDGE_ROM_KEY, "on")]);
+        start(&asked, &mars::cartridge(), &mars::firmware(), &user).unwrap();
     }
 
     #[test]
