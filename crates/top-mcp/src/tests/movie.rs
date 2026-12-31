@@ -278,7 +278,7 @@ fn writes_wait_until_the_session_is_live() {
 fn every_tool_that_writes_is_guarded() {
     for tool in crate::tools::TOOLS {
         let writes = tool.name.contains("write_") && !tool.name.contains("writers")
-            || tool.name.ends_with(".write")
+            || tool.name.rsplit('.').next() == Some("write")
             || matches!(
                 tool.name,
                 "ym2610.send_command" | "ym2610.hold_68000" | "ym2610.reset_sound"
