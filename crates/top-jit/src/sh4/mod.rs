@@ -4,10 +4,11 @@
 //! (ADR-0095 §7).
 //!
 //! [`native`] is the backend and says what it replaces and how it is guarded
-//! (`docs/process/FAST-PATHS.md`). The private module `frontend` turns SH-4 instructions into the
-//! IR of this crate. The block cache, its keys, invalidation, the budget and
-//! everything that touches memory or the FPU stay in `top_sh7750::play`, so
-//! nothing here enters `top-state` or `schemas/*.lock`.
+//! (`docs/process/FAST-PATHS.md`). The private module `frontend` turns SH-4
+//! instructions into the IR of this crate. The block cache, its keys,
+//! invalidation, the budget and everything that touches memory or the FPU stay
+//! in `top_sh7750::play`, so nothing here enters `top-state` or
+//! `schemas/*.lock`.
 //!
 //! The code never holds a host floating-point instruction, so the host `MXCSR`
 //! and `FPCR` stay as they are (ADR-0095 §5.4).
