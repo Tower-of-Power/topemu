@@ -1546,6 +1546,42 @@ fn a_soft_reset_switches_a_stock_bios_on_again() {
 }
 
 #[test]
+fn a_command_that_does_not_fit_in_the_queue_leaves_nothing_behind() {
+    type Command = fn(&mut NgpSession) -> Result<(), EventError>;
+    let (_, loaded) = empty_store(&game());
+    // Pads far ahead, until `limit` or until the queue is full.
+    let fill = |s: &mut NgpSession, limit: usize| {
+        let far = s.cut().edge + 1_000 * FIELD;
+        let pads = (far..).take(limit);
+        pads.take_while(|&at| s.submit_input(Time::ngp(at), Input::Pad(1)).is_ok())
+            .count()
+    };
+    let commands: [(&str, usize, Command); 3] = [
+        ("reset", 3, |s| s.reset(ResetKind::Soft)),
+        ("power", 2, NgpSession::press_power),
+        ("close", 2, NgpSession::request_close),
+    ];
+    for loaded in [None, Some(&loaded)] {
+        let boot = || boot_with(Model::Ngpc, bios(false), game(), host(NOW), loaded);
+        let room = fill(&mut boot(), usize::MAX);
+        for (name, places, command) in commands {
+            let mut s = boot();
+            fill(&mut s, room - places + 1);
+            let before = s.state_hash().unwrap();
+            assert_eq!(command(&mut s), Err(EventError::Full), "{name}");
+            assert_eq!(s.state_hash().unwrap(), before, "{name}");
+            if let Some(saves) = s.saves_mut() {
+                assert_eq!(saves.writer().fence().deadline(), None, "{name}");
+            }
+
+            let mut s = boot();
+            fill(&mut s, room - places);
+            assert_eq!(command(&mut s), Ok(()), "{name}");
+        }
+    }
+}
+
+#[test]
 fn power_switches_a_waiting_console_on_without_closing_it() {
     let game = game();
     let (_, loaded) = empty_store(&game);

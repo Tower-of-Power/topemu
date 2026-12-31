@@ -1336,6 +1336,13 @@ pub trait NgpExt: Sized {
     /// Refuses invalid, retroactive or excess events before changing the queue.
     fn submit_ngp(&mut self, at: Time, input: Input) -> Result<(), SubmitError>;
 
+    /// Queue every one of `inputs`, in order, or none of them.
+    ///
+    /// # Errors
+    /// The refusal of the first input that does not fit. The queue is then as
+    /// it was.
+    fn submit_ngp_all(&mut self, inputs: &[(Time, Input)]) -> Result<(), SubmitError>;
+
     /// Change the clock at the present cut (ADR-0069 A5).
     ///
     /// # Errors
@@ -1578,6 +1585,12 @@ impl NgpExt for System<Ngp> {
             .admit_with(|_| SubmitError::Invalid, |m| m.submit(cut, at, input))
     }
 
+    fn submit_ngp_all(&mut self, inputs: &[(Time, Input)]) -> Result<(), SubmitError> {
+        let cut = self.cut();
+        self.access(&KEY)
+            .admit_with(|_| SubmitError::Invalid, |m| m.submit_all(cut, inputs))
+    }
+
     fn run_ngp_with_audio<X: Exec>(
         &mut self,
         exec: &mut X,
@@ -1765,6 +1778,18 @@ impl Machine {
         let index = queue.partition_point(|e| e.is_some_and(|e| e.at <= at.edge));
         queue[index..].rotate_right(1);
         queue[index] = Some(board::Change::new(at.edge, input));
+        Ok(())
+    }
+
+    /// See [`NgpExt::submit_ngp_all`].
+    fn submit_all(&mut self, cut: Time, inputs: &[(Time, Input)]) -> Result<(), SubmitError> {
+        let before = self.board.events;
+        for &(at, input) in inputs {
+            if let Err(error) = self.submit(cut, at, input) {
+                self.board.events = before;
+                return Err(error);
+            }
+        }
         Ok(())
     }
 

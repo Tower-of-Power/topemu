@@ -124,7 +124,9 @@ use top_host_api::{
 
 use crate::{
     FrameDigests, IntegrityClaim, Pcm, VerifyGate, VerifyHold,
-    ngp_saves::{CLOCK_ROLE, Confirmed, NgpSaves, OpenError, boot_clock, open, open_factory},
+    ngp_saves::{
+        CLOCK_ROLE, Confirmed, NgpSaves, OpenError, boot_clock, open, open_factory, power_press,
+    },
     system::stopped,
     verify::{check_fed, check_live, check_live_event, check_vacant, port_error},
 };
@@ -589,15 +591,10 @@ impl NgpSession {
         // Before the session captures anything, so that a cold-boot claim and
         // every state of this machine include the press.
         if !system.ngp_hle() {
-            let down = persist::POWER_ON_TICKS;
-            for (at, input) in [
-                (down, Input::Power(true)),
-                (down + persist::RELEASE_TICKS, Input::Power(false)),
-            ] {
-                system
-                    .submit_ngp(Time::ngp(at), input)
-                    .expect("a fresh machine has an empty event queue");
-            }
+            let press = power_press(persist::POWER_ON_TICKS, persist::RELEASE_TICKS);
+            system
+                .submit_ngp_all(&press)
+                .expect("a fresh machine has an empty event queue");
         }
         let mut session = Self::from_system(system);
         session.cold = Some(cold);
@@ -838,6 +835,14 @@ impl NgpSession {
         Ok(())
     }
 
+    /// The inputs of one command. A refused command leaves none of them behind:
+    /// a movie does not hold it.
+    fn accept_inputs(&mut self, inputs: &[(Time, Input)]) -> Result<(), EventError> {
+        self.system.submit_ngp_all(inputs).map_err(event_error)?;
+        self.cold_boot_invalidated = true;
+        Ok(())
+    }
+
     fn change_clock(&mut self, act: ClockAct) -> Result<(), EventError> {
         self.system.ngp_change_clock(act).map_err(event_error)?;
         self.cold_boot_invalidated = true;
@@ -861,13 +866,7 @@ impl NgpSession {
         } else {
             let at = self.system.cut().edge;
             self.system
-                .submit_ngp(Time::ngp(at), Input::Power(true))
-                .map_err(event_error)?;
-            self.system
-                .submit_ngp(
-                    Time::ngp(at + persist::CLOSE_HOLD_TICKS),
-                    Input::Power(false),
-                )
+                .submit_ngp_all(&power_press(at, persist::CLOSE_HOLD_TICKS))
                 .map_err(event_error)?;
         }
         self.cold_boot_invalidated = true;
@@ -892,20 +891,19 @@ impl NgpSession {
         self.hold_power(self.cut().edge)
     }
 
-    /// Hold Power from tick `at` for long enough that the BIOS accepts it. The
-    /// release goes first, so a full queue never leaves the button down.
+    /// Hold Power from tick `at` for long enough that the BIOS accepts it.
     fn hold_power(&mut self, at: u64) -> Result<(), EventError> {
-        self.accept_input(Time::ngp(at + persist::RELEASE_TICKS), Input::Power(false))?;
-        self.accept_input(Time::ngp(at), Input::Power(true))
+        self.accept_inputs(&power_press(at, persist::RELEASE_TICKS))
     }
 
     /// Reset the machine and, with a real BIOS, switch it on again.
     fn soft_reset(&mut self, at: Time) -> Result<(), EventError> {
-        self.accept_input(at, Input::Reset)?;
         if self.system.ngp_hle() {
-            return Ok(());
+            return self.accept_input(at, Input::Reset);
         }
-        self.hold_power(at.edge + persist::POWER_ON_TICKS)
+        let on = at.edge.saturating_add(persist::POWER_ON_TICKS);
+        let [press, release] = power_press(on, persist::RELEASE_TICKS);
+        self.accept_inputs(&[(at, Input::Reset), press, release])
     }
 
     /// Replace the session's enabled cheat patches. Only RAM codes apply, and

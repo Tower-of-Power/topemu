@@ -260,6 +260,14 @@ fn open_with(
     })
 }
 
+/// A press of Power at tick `at` that lasts `hold` ticks.
+pub(crate) const fn power_press(at: u64, hold: u64) -> [(Time, Input); 2] {
+    [
+        (Time::ngp(at), Input::Power(true)),
+        (Time::ngp(at.saturating_add(hold)), Input::Power(false)),
+    ]
+}
+
 fn decode_flash(
     bytes: &[u8],
     identity: &SaveIdentity,
@@ -385,11 +393,7 @@ impl NgpSaves {
     /// The Power events could not be queued.
     pub fn request_close(&mut self, system: &mut System<Ngp>) -> Result<(), SubmitError> {
         let at = system.cut().edge;
-        system.submit_ngp(Time::ngp(at), Input::Power(true))?;
-        system.submit_ngp(
-            Time::ngp(at + persist::CLOSE_HOLD_TICKS),
-            Input::Power(false),
-        )?;
+        system.submit_ngp_all(&power_press(at, persist::CLOSE_HOLD_TICKS))?;
         self.writer.close(at);
         Ok(())
     }
