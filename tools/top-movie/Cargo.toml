@@ -5,7 +5,7 @@ version = "0.1.0"
 edition.workspace = true
 license.workspace = true
 rust-version.workspace = true
-description = "Describe and strip TopEmu movies."
+description = "Describe, strip and import TopEmu movies."
 
 [[bin]]
 name = "top-movie"
@@ -15,4 +15,5 @@ path = "src/main.rs"
 workspace = true
 
 [dependencies]
+top-host-api = { path = "../../crates/top-host-api" }
 top-workbench = { path = "../../crates/top-workbench" }

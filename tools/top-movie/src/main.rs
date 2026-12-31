@@ -1,9 +1,11 @@
 // SPDX-License-Identifier: MPL-2.0
-//! `top-movie`: describe a movie, or drop what is not part of it
-//! (ADR-0042 §2.14).
+//! `top-movie`: describe a movie, drop what is not part of it, or make one of
+//! another program's (ADR-0042 §2.14).
 //!
 //! The tool reads the container only. It knows no machine, so it cannot say
 //! whether a movie plays. Text that comes from a file is printed escaped.
+mod fm2;
+
 use std::ffi::OsString;
 use std::fmt::Write as _;
 use std::fs::{File, OpenOptions};
@@ -17,7 +19,10 @@ use top_workbench::{
 
 const USAGE: &str = "Usage:
   top-movie info <movie.topmovie>
-  top-movie strip <movie.topmovie> -o out.topmovie  (out must not exist)";
+  top-movie strip <movie.topmovie> -o out.topmovie  (out must not exist)
+  top-movie import fm2 <movie.fm2> -o out.topmovie  (out must not exist)
+
+An imported movie belongs to no machine yet and has nothing to compare with.";
 
 fn main() -> ExitCode {
     let args: Vec<OsString> = std::env::args_os().skip(1).collect();
@@ -38,6 +43,13 @@ fn run(args: &[OsString]) -> Result<String, String> {
         [command, input] if command == "info" => read(Path::new(input)).map(|movie| info(&movie)),
         [command, input, flag, output] if command == "strip" && flag == "-o" => {
             let bytes = strip(read(Path::new(input))?)?;
+            write(Path::new(output), &bytes)?;
+            Ok(String::new())
+        }
+        [command, format, input, flag, output]
+            if command == "import" && format == "fm2" && flag == "-o" =>
+        {
+            let bytes = import_fm2(Path::new(input))?;
             write(Path::new(output), &bytes)?;
             Ok(String::new())
         }
@@ -89,6 +101,19 @@ fn write(path: &Path, bytes: &[u8]) -> Result<(), String> {
         .open(path)
         .and_then(|mut file| file.write_all(bytes))
         .map_err(|error| format!("{}: {error}", path.display()))
+}
+
+fn import_fm2(path: &Path) -> Result<Vec<u8>, String> {
+    let name = path.display();
+    let bytes =
+        read_bounded(path, MAX_MOVIE_FILE_BYTES).map_err(|error| format!("{name}: {error}"))?;
+    let text = String::from_utf8(bytes).map_err(|_| format!("{name}: not an FM2 text"))?;
+    let movie = fm2::parse_fm2(&text)
+        .and_then(|movie| fm2::import(&movie))
+        .map_err(|error| format!("{name}: {error}"))?;
+    movie
+        .encode()
+        .map_err(|defect| format!("the movie cannot be written: {defect:?}"))
 }
 
 /// Keep the manifest, the start, the end and the log.
@@ -278,6 +303,32 @@ mod tests {
     fn a_wrong_command_line_shows_the_usage() {
         assert!(run(&[]).unwrap_err().starts_with("Usage:"));
         assert!(run(&["strip".into(), "a".into()]).is_err());
+    }
+
+    #[test]
+    fn an_fm2_movie_becomes_a_movie_file_and_a_refused_one_writes_nothing() {
+        let dir = std::env::temp_dir().join(format!("top-movie-fm2-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let import = |text: &str, output: &std::path::Path| {
+            let input = dir.join("in.fm2");
+            std::fs::write(&input, text).unwrap();
+            let args = ["import".into(), "fm2".into(), input.into(), "-o".into()];
+            run(&[&args[..], &[output.into()]].concat())
+        };
+        let good = dir.join("good.topmovie");
+        let done = import(
+            "version 3\npalFlag 0\nport0 1\nport1 1\n|0|.......A|........||\n",
+            &good,
+        );
+        let movie = super::read(&good);
+        let bad = dir.join("bad.topmovie");
+        let refused = import("version 3\npalFlag 0\nport0 1\nport1 1\nFDS 1\n", &bad);
+        let written = bad.exists();
+        let _ = std::fs::remove_dir_all(&dir);
+        done.unwrap();
+        assert_eq!(movie.unwrap().end, 1);
+        assert!(refused.unwrap_err().contains("Disk System"));
+        assert!(!written);
     }
 
     #[test]

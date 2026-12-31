@@ -1137,6 +1137,18 @@ impl FdsBoard {
         self.disk.image_hash()
     }
 
+    /// Digest of the mounted BIOS.
+    #[must_use]
+    pub const fn bios_sha256(&self) -> [u8; 32] {
+        *self.bios.digest()
+    }
+
+    /// Whether the write-protect tab of the disk is out.
+    #[must_use]
+    pub const fn write_protected(&self) -> bool {
+        self.disk.write_protected
+    }
+
     /// Number of bytes in the original container.
     #[must_use]
     pub const fn image_len(&self) -> u64 {

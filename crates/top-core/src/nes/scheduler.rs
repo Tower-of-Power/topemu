@@ -445,6 +445,18 @@ impl NesExt for System<Nes> {
         self.machine().joy.expansion_device
     }
 
+    fn nes_effective_devices(
+        &self,
+    ) -> (
+        [top_io::nes::NesPortDevice; 2],
+        top_io::nes::NesExpansionDevice,
+    ) {
+        let machine = self.machine();
+        machine
+            .host
+            .effective_devices(machine.config.profile, &machine.joy)
+    }
+
     fn nes_zapper_state(&self, port: usize) -> Option<top_io::nes::ZapperState> {
         if self.machine().joy.zapper_attached(port) {
             Some(self.machine().joy.zappers[port])

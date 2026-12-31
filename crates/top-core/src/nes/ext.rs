@@ -165,6 +165,16 @@ pub trait NesExt: Sized {
     #[must_use]
     fn nes_expansion_device(&self) -> top_io::nes::NesExpansionDevice;
 
+    /// The devices of both controller jacks and of the expansion port, after
+    /// folding every host change that is already admitted.
+    #[must_use]
+    fn nes_effective_devices(
+        &self,
+    ) -> (
+        [top_io::nes::NesPortDevice; 2],
+        top_io::nes::NesExpansionDevice,
+    );
+
     /// Live Zapper state on buffer `port` (`0` = `$4016`, `1` = `$4017`), if attached.
     #[must_use]
     fn nes_zapper_state(&self, port: usize) -> Option<top_io::nes::ZapperState>;
@@ -326,6 +336,10 @@ pub trait NesStateExt: Sized {
     /// Initial battery RAM used in the boot identity.
     #[must_use]
     fn nes_initial_battery_ram(&self) -> Option<&[u8]>;
+
+    /// Digests of the patches of the medium, in the order of the boot identity.
+    #[must_use]
+    fn nes_patch_digests(&self) -> &[[u8; 32]];
 
     /// Recorded power-on RAM seed.
     #[must_use]

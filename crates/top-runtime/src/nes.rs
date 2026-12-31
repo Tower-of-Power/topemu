@@ -869,10 +869,8 @@ pub fn build_nes_session_from_bytes(
     let profile = resolve_console_profile(&cart, launch.region, launch.console)
         .ok_or(NesLaunchError::IncompatibleConsoleTiming)?;
     let config = launch_config(profile, launch);
-    let conflicting_board_override = !matches!(launch.board_choice, NesBoardChoice::Auto)
-        && (cart.board.mapper.conflicting_hints
-            || cart.board.submapper.conflicting_hints
-            || cart.board.bus_conflicts.conflicting_hints);
+    let conflicting_board_override =
+        !matches!(launch.board_choice, NesBoardChoice::Auto) && conflicting_board(&cart);
 
     check_runtime_integrity(config, conflicting_board_override, launch)
         .map_err(NesLaunchError::Integrity)?;
@@ -892,6 +890,14 @@ pub fn build_nes_session_from_bytes(
         launch.instance,
     )
     .map_err(NesLaunchError::Boot)
+}
+
+/// Whether the file says another board than the one that was chosen.
+pub(crate) const fn conflicting_board(cart: &ResolvedCartridge<'_>) -> bool {
+    let board = &cart.board;
+    board.mapper.conflicting_hints
+        || board.submapper.conflicting_hints
+        || board.bus_conflicts.conflicting_hints
 }
 
 fn launch_config(profile: NesConsoleProfile, launch: &NesLaunch<'_>) -> NesConfig {
@@ -1245,4 +1251,4 @@ mod tests {
 }
 
 #[cfg(test)]
-mod fds_tests;
+pub(crate) mod fds_tests;

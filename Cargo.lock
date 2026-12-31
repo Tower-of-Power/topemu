@@ -5014,6 +5014,7 @@ dependencies = [
 name = "top-movie"
 version = "0.1.0"
 dependencies = [
+ "top-host-api",
  "top-workbench",
 ]
 

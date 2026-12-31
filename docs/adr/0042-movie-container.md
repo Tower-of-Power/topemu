@@ -245,7 +245,9 @@ Atari 5200 and the XEGS start cold from the identity
 
 There is an FM2 reader for the NES inside `top-session`
 (`crates/top-session/src/nes/fm2.rs`, 898 lines, tests 700). It depends on the
-NES session and kernel types (`:55-59`).
+NES session and kernel types (`:55-59`). It moved to
+`tools/top-movie/src/fm2.rs` with the NES cut and writes movies of this
+container now.
 
 **Linked consoles.** A fused link session is one session that hosts several
 consoles and takes each console's input by port number: port `n` is seat `n`
@@ -1052,7 +1054,7 @@ counted) and the step each waits for:
 | Neo Geo Pocket | part of `ngp.rs`, then `port_movie.rs` | inline + 210 | Step 10; the last user of `PortMovie` |
 | Atari 7800 | `a7800/movie.rs` | 378 | |
 | SNES | `snes/movie.rs` | 677 | Done for cartridges. The Super Game Boy, the XBAND, the MSU-1, the Cx4, the ST018, the Satellaview and the Sufami Turbo do not record yet |
-| NES | `nes/movie.rs` | 117 | After the FM2 reader has moved (step 14) |
+| NES | `nes/movie.rs` | 117 | Done for cartridges and the Famicom Disk System. Family BASIC does not record yet; the loader has no Famicom Network System, VS. System or PlayChoice-10 |
 | PC Engine | `pce/movie.rs` | 296 | |
 | PC-FX | `pcfx/movie.rs` | 268 | Step 10: it has no event for a port change |
 | Game Boy Advance, link | `gba/movie.rs`, `gba/link/movie.rs` | 463 + 265 | Step 11: it records cheat sets |
@@ -1088,7 +1090,7 @@ first; after them the order is free among the rows whose step has landed.
 - Export refuses what the target cannot say (a timed event inside a field, a
   device change the format has no column for, several seats) and names it.
   It never approximates.
-- Order: the FM2 reader moves out of `top-session` first (it exists), then
+- Order: the FM2 reader moves out of `top-session` first (done), then
   `.gmv` for the Mega Drive, then `.bk2` one system at a time. Each is its
   own pull request and none blocks §4, steps 1 to 13.
 

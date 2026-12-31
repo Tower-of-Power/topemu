@@ -177,6 +177,8 @@ pub enum MovieRefusal {
     CannotRecord,
     /// The machine has this part, which no movie can hold yet.
     Part(&'static str),
+    /// The command turns the console off and on again.
+    Restart,
     /// A modem line reaches the machine and nothing records it.
     OutsideLine,
     /// Cheats are active.
@@ -220,6 +222,7 @@ impl fmt::Display for MovieRefusal {
             Self::NotAtPowerOn => "the machine has already run",
             Self::CannotRecord => "this system cannot record movies yet",
             Self::Part(part) => return write!(f, "movies cannot hold {part} yet"),
+            Self::Restart => "this starts the console again, which no movie can hold yet",
             Self::OutsideLine => "a modem is attached",
             Self::Cheats => "cheats are active",
             Self::Modified => "the debugger has changed the machine",

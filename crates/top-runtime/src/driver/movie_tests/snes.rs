@@ -246,7 +246,7 @@ fn a_soft_reset_replays() {
 
 /// The movie with another anchor in the middle, and each record at the turn
 /// that `turn` gives for its own. `None` drops it.
-fn edited(
+pub(super) fn edited(
     movie: &BenchMovie,
     (middle, marks): (u64, &[Option<Mark>]),
     turn: impl Fn(u64) -> Option<u64>,

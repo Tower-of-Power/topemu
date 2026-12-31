@@ -60,6 +60,7 @@ impl Staged {
             Launch::Gb(start) if !start.super_game_boy() => &**start,
             Launch::Lynx(start) => &**start,
             Launch::NeoGeo(start) => &**start,
+            Launch::Nes(start) => &**start,
             Launch::Odyssey(start) => &**start,
             Launch::Pce(start) => &**start,
             // An SG-1000 or SC-3000 starts the same way and has no row.

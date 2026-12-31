@@ -27,8 +27,8 @@ manifest). To convert a row into records we need, per format and per system:
    contents, a save file, a savestate of that emulator) and whether a start
    of that kind can be rebuilt on our machine.
 
-The formats in scope are FM2 (already read for the NES inside the session
-crate), GMV for the Mega Drive and BK2 per system.
+The formats in scope are FM2 (already read for the NES by
+`tools/top-movie`), GMV for the Mega Drive and BK2 per system.
 
 ## Why it matters
 
@@ -44,13 +44,12 @@ is only noted here.
 
 ## What the references say
 
-- Our code: the FM2 reader maps rows to NES host events and refuses what it
+- Our code: the FM2 converter maps rows to host events and refuses what it
   cannot reproduce (binary logs, savestate anchors, disk commands and more;
-  `crates/top-session/src/nes/fm2.rs:172-205`). It places frame `k` at tick
-  `k` times the full frame length of the target timing and states that
-  lag-frame polling differences from the recording emulator are not
-  modelled (`crates/top-session/src/nes/fm2.rs:13-17`). Confidence: as
-  stated there.
+  `tools/top-movie/src/fm2.rs:131-156`). It admits row `k` before our field
+  `k` runs and states that the lag frames of the recording emulator are not
+  modelled (`tools/top-movie/src/fm2.rs:16-18`). Confidence: as stated
+  there.
 - GMV and BK2: not researched. The format descriptions published by the
   tool-assisted speedrun community are the first source; the behaviour of
   the recording emulators is the second; their source may be read but not

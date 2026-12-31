@@ -53,7 +53,7 @@ use top_workbench::{Console, DigestScheme, Manifest, Medium, MovieStart, SeatMan
 pub use report::{Report, inspect};
 
 use super::{
-    a2600, a5200, a7800, channelf, gb, ld, lynx, mcd, md, neogeo, odyssey, pce, sms, snes, x32,
+    a2600, a5200, a7800, channelf, gb, ld, lynx, mcd, md, neogeo, nes, odyssey, pce, sms, snes, x32,
 };
 use crate::{
     FrameReceiver, MonotonicClock, Runtime, RuntimeOptions, RuntimeSession,
@@ -76,6 +76,7 @@ const FAMILIES: &[Family] = &[
     Family::new("32xcd", x32_cd),
     Family::new("mld", mega_ld).in_one_file(mcd::LD_SIDE),
     Family::new("neogeo", neogeo).in_one_file_per_slot(),
+    Family::new("nes", nes),
     Family::new("odyssey", odyssey).without_file(odyssey::CARD),
     Family::new("pce", pce).in_one_file(pce::LD_SIDE),
     Family::new("pippin", pippin),
@@ -386,6 +387,22 @@ fn snes_program(file: Vec<u8>, medium: &Medium) -> Vec<u8> {
     }
     resolve_snes_bytes(&file, &SnesLoadOptions::default())
         .map_or(file, |content| content.rom.into())
+}
+
+/// A cartridge or a disk.
+fn nes(files: &Files<'_>) -> Opened {
+    let role = if files.has(0, nes::DISK) {
+        nes::DISK
+    } else {
+        nes::CARTRIDGE
+    };
+    let image = files.image(0, role)?;
+    let bios = files.firmware(0, nes::BIOS);
+    let media = nes::NesMedia {
+        image: &image,
+        bios: &bios,
+    };
+    files.machine(nes::from_movie(files.movie, media)?)
 }
 
 /// The boot ROMs of a 32X. All three are looked up first, so that a refusal

@@ -14,6 +14,9 @@ use crate::{
     state::{file_error, positional_error},
 };
 
+/// Exclusive start-of-`VBlank` field convention in ADR-0029.
+pub const NES_FRAME_CONVENTION: u8 = 1;
+
 /// Compatibility identity exchanged before accepting peer inputs or states.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct NesPeerIdentity {
@@ -87,7 +90,7 @@ impl NesSession {
             fingerprint,
             behaviour_epoch,
             schema,
-            frame_convention: super::NES_FRAME_CONVENTION,
+            frame_convention: NES_FRAME_CONVENTION,
         }
     }
 
@@ -224,7 +227,6 @@ impl NesSession {
         self.retained.clear();
         self.invalidate_prediction();
         self.opening = self.cut();
-        self.movie = None;
         self.observed_field = false;
         self.saves.reset_field(self.system.nes_battery_ram());
         self.saves.reset_disk(self.system.nes_fds());

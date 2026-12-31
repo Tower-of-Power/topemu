@@ -99,6 +99,8 @@ fn four_score_4p_serial_and_atomic_attach_detach() {
     // Before consuming cut, old standard pads are still attached.
     assert_eq!(sys.nes_port_device(0), NesPortDevice::StandardPad);
     assert_eq!(sys.nes_port_device(1), NesPortDevice::StandardPad);
+    let devices = ([NesPortDevice::FourScore; 2], NesExpansionDevice::Unplugged);
+    assert_eq!(sys.nes_effective_devices(), devices);
 
     let cut2 = run_to_frame_cut(&mut sys);
     assert_eq!(sys.nes_port_device(0), NesPortDevice::FourScore);

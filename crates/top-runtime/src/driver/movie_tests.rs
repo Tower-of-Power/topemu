@@ -31,6 +31,7 @@ mod mcd;
 mod md_compositions;
 mod mixed;
 mod neogeo;
+mod nes;
 mod odyssey;
 mod pce;
 mod pippin;
