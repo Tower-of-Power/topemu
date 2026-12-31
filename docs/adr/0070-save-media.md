@@ -824,7 +824,9 @@ of N4 comes with the first family of units whose card has one; the PlayStation's
 none. The Neo Geo's card has a switch, and its own store keeps it
 (`neogeo_saves.rs`), but the card is not a unit here yet: the family has no save
 declaration and no slot for units, and its session takes the card by events of its
-own and not by `Insert`.
+own and not by `Insert`. Those events are the card acts of `NeoGeoCabinet`
+(wire tag 50); if the card becomes a unit, new recordings use `Insert` (46) and
+`Attach` (43), and the card acts of tag 50 stay readable.
 
 The runtime part of step 6 has the factory reset of one medium and the command of
 *Keep these saves*. The Game.com's extended RAM is the first console memory, one file
