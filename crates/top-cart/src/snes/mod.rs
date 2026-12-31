@@ -7,8 +7,9 @@
 //! Super Nintendo and Super Famicom cartridge identification, library scanning
 //! and launch. BS-X memory packs and Sufami Turbo slot cartridges are inputs to
 //! named compositions. Runtime address decoding and the MSU-1 revision 2 ABI
-//! live in `top-snes/src/cart.rs`. Milestone 1 admits plain ROM and SRAM
-//! boards. Enhancement parts and slot compositions are later cuts \[1].
+//! live in `top-snes/src/cart.rs`. The header resolves plain ROM and SRAM
+//! boards and the enhancement boards of notes 4, 10 and 11. Slot media need a named
+//! composition (note 7).
 //!
 //! # Overview
 //!
@@ -146,8 +147,10 @@
 //!    plain `LoROM` or `HiROM` fallback is limited to 4 MiB. $22
 //!    and a plausible header at $407FC0 are evidence of possible `ExLoROM`
 //!    and return an unsupported mapper diagnostic if that is the winning
-//!    interpretation. Resolve chip-dependent or otherwise unsupported
-//!    wiring by a stronger source. For standard type $00/$01/$02, treat
+//!    interpretation. The type point is also given to the type bytes of
+//!    the chips a header identifies (notes 10, 11), at the map mode of their
+//!    board. A chip without such a rule is refused by its name and needs
+//!    a stronger source. For standard type $00/$01/$02, treat
 //!    $00 as ROM, $01 as ROM with volatile RAM, and $02 as ROM with
 //!    battery RAM. Reject inconsistent RAM presence/geometry in fallback.
 //!    Take actual ROM extent from canonical bytes. An exponent is evidence
@@ -283,17 +286,79 @@
 //!    The S-RTC 32.768 kHz oscillator is a provisional board-survey
 //!    identification (U-1578) \[12]. Use a user-supplied RTC seed as
 //!    required by the RTC spec. Firmware bindings obey D6 even where Mesen2
-//!    guesses a DSP from the title, accepts embedded firmware by length,
-//!    or supplies Cx4 constants internally. Verify role, canonical size,
-//!    digest and silicon compatibility before constructing the device.
-//!    A DSP-family match by PRG hash alone still requires independent
-//!    revision evidence (verified component digests or explicit PCB
-//!    revision evidence with matching firmware). Combined or padded
+//!    accepts embedded firmware by length or supplies Cx4 constants
+//!    internally. Verify role, canonical size, digest and silicon
+//!    compatibility before constructing the device. The board, not the
+//!    firmware that is installed, chooses the DSP: a header gives it by
+//!    the rule of note 11, and an explicit board, manifest or hash row
+//!    wins over that rule. Combined or padded
 //!    files need an explicit, verified segmentation/encoding recipe,
 //!    including verification of each extracted role. Report missing,
 //!    mismatched or ambiguous roles with typed diagnostics. No silent
 //!    HLE. DSP-1A needs the same separate-role sizes as the rest of the
 //!    DSP-1 family, with its own verified identities (U-1574).
+//!
+//! 10. **Super FX and Cx4 from the header.** Both sit on `LoROM` boards of map
+//!     mode $20.
+//!
+//!     - Super FX: type $13, $14, $15 or $1A (consensus \[2]\[5]\[6]). Type
+//!       $15 has a battery (consensus \[2]\[5]), and so has $1A
+//!       (single-source Mesen2 \[2]). The RAM size is the
+//!       expansion RAM exponent at -$03, and the ordinary exponent at +$18
+//!       does not count (consensus). Mesen2 reads values 1–7 whether the
+//!       extended header is present or not (single-source Mesen2). bsnes
+//!       requires the old licensee code $33 first. With no size declared,
+//!       Mesen2 gives 64 KiB and bsnes 32 KiB. `TopEmu` follows Mesen2,
+//!       except for type $13: Star Fox has no extended header and its
+//!       1C0N board carries 32 KiB \[4]\[9].
+//!     - The header does not name the Super FX package. A ROM above 1 MiB
+//!       needs the GSU-2 (its board has the address lines). At or below
+//!       1 MiB, type $13 with 32 KiB is the MARIO CHIP 1 and everything else a
+//!       GSU-1 (single-source MAME \[6]). GSU-1A and GSU-2-SP1 behave as
+//!       GSU-1 and GSU-2 here, so only the MARIO CHIP 1 choice changes what
+//!       a program sees (U-3029).
+//!     - Cx4: type $F3 with subtype $10 at -$01 (consensus \[2]\[5]). The
+//!       1.5 MiB image is the two-ROM board 2DC0N and any other size the
+//!       single-ROM board 1DC0N (boards \[4]\[9]). The chip's 3 KiB of RAM
+//!       is internal and volatile, so the board has no save. Its data ROM
+//!       is a firmware role that the player supplies (note 9).
+//!
+//! 11. **NEC DSP from the header.** Type $03, $04 or $05 says that a DSP-n is
+//!     present, and type $F6 with subtype $01 at -$01 an `ST01x` (consensus
+//!     \[2]\[5]\[6]). No field says which part, so the title does. It is
+//!     compared whole, without its trailing spaces.
+//!
+//!     ```text
+//!     Title                                   Part     Evidence
+//!     PILOTWINGS                              DSP-1    consensus [2][5]
+//!     DUNGEON MASTER                          DSP-2    consensus [2][5]
+//!     SD Gundam GX (half-width katakana)      DSP-3    consensus [2][5]
+//!     PLANETS CHAMP TG3000, TOP GEAR 3000     DSP-4    consensus [2][5]
+//!     Any other, type $03-$05                 DSP-1B   consensus [2][5]
+//!     2DAN MORITA SHOUGI, type $F6            ST011    consensus [2][5]
+//!     Any other, type $F6                     ST010    consensus [2][5]
+//!     ```
+//!
+//!     - Many cartridges of the DSP-1B row left the factory with a DSP-1 or
+//!       a DSP-1A (note 8). The two references take the later part for them
+//!       and the first one for Pilotwings. The usual reason is that the
+//!       demonstration flight of that game goes wrong with the results of
+//!       the DSP-1B. That is a common report, not measured here (U-3075).
+//!       MAME gives DSP-1 to all of them and separates DSP-2, 3 and 4 by
+//!       the map mode and the licensee (single-source \[6]).
+//!     - A `HiROM` board of mode $21 has the ports at $6000 and $7000. A
+//!       `LoROM` board of mode $20 above 1 MiB has them at $60-6F, because
+//!       its ROM fills the upper banks (single-source MAME \[6], board 2B3B
+//!       \[4]). At or below 1 MiB they are at $30-3F, and at $20-3F on a board
+//!       with RAM (1B3B and 1B5B \[4], `nec_dsp.rs` note 1). The header does
+//!       not name the board (U-3075).
+//!     - The RAM size field decides whether a DSP-n board has RAM (single-source
+//!       bsnes \[5]). Type $05 has a battery (consensus \[2]\[5]).
+//!       An `ST01x` board has no RAM of its own, and its battery keeps the
+//!       4 KiB inside the chip.
+//!     - The player supplies the program and the data of the part (note 9).
+//!       A cartridge asks for its own part. The images of another DSP-1
+//!       revision do not replace it.
 //!
 //! # Known unknowns
 //!
@@ -304,6 +369,8 @@
 //! - U-1576 — ST011 and ST018 clock measurements.
 //! - U-1577 — Super FX clock selection by silicon and region.
 //! - U-1578 — Sharp S-RTC oscillator identification.
+//! - U-3029 — Super FX package and RAM size when the header does not declare them.
+//! - U-3075 — DSP-1 revision and `LoROM` port window of a cartridge known by its header only.
 //!
 //! # References
 //!
@@ -312,7 +379,8 @@
 //!    <https://github.com/Tower-of-Power/topemu/issues/859>.
 //! 2. `SourMesen`, Mesen2 `20ba206cef5ba207c21203176d02cb9f43dda9fb`,
 //!    <https://github.com/SourMesen/Mesen2/tree/20ba206cef5ba207c21203176d02cb9f43dda9fb>.
-//!    `Core/SNES/CartTypes.h:5–27`, `Core/SNES/BaseCartridge.cpp:60–99,125–340,450–525`,
+//!    `Core/SNES/CartTypes.h:5–27`, `Core/SNES/BaseCartridge.cpp:60–99,125–340,450–525`
+//!    (header rules of notes 10 and 11 at 230–334),
 //!    `Core/Shared/FirmwareHelper.h:130–149`. Under `Core/SNES/Coprocessors/`:
 //!    `DSP/NecDsp.cpp:26–68,98–114`, `SA1/Sa1.cpp:40–69,576–582,675–708`,
 //!    `GSU/Gsu.cpp:45–91,310–330,570`, `ST018/St018.cpp:13–46,58–85`,
@@ -326,9 +394,9 @@
 //!    `mia/Database/Super Famicom Boards.bml:115–272,283–399,440–470,532–565,604–969`.
 //! 5. Near, bsnes v115 `8e80d2f8a43e34a82931e25143b279e5fbcfaedc`,
 //!    <https://github.com/bsnes-emu/bsnes/tree/v115>.
-//!    `bsnes/heuristics/super-famicom.cpp:38–58,515–571`,
+//!    `bsnes/heuristics/super-famicom.cpp:38–58,243–310,497–571`,
 //!    `bsnes/target-bsnes/program/game.cpp:121–143,208–288`.
-//! 6. MAME 0.289, `src/devices/bus/snes/snes_slot.cpp:364–394,398–535,925–951,1268–1279`,
+//! 6. MAME 0.289, `src/devices/bus/snes/snes_slot.cpp:364–394,398–640,925–951,1268–1279`,
 //!    <https://github.com/mamedev/mame/blob/mame0289/src/devices/bus/snes/snes_slot.cpp>.
 //!    The local `mame-for-ai` checkout `38d342ae00aeed50494d00697b8ca14d56c7bdc1`
 //!    is automation. Its installed MAME reports 0.289. Source comparisons use the upstream tag.
@@ -381,7 +449,7 @@
 //!   BPS/UPS endpoint or patch CRC fails without publishing a result.
 //! - Compose mock board candidates at all four tiers. Remove each higher
 //!   tier in turn and observe the next board. Same PRG with two valid
-//!   DSP revisions requires role evidence. Removing its data role fails
+//!   DSP revisions takes the one its board names. Removing its data role fails
 //!   before construction. Bare `.bs` and `.st` require the named host.
 
 mod bsx;
@@ -425,12 +493,12 @@ pub use msu1::{
 pub use nec::verify_nec_firmware;
 pub use nec::{
     CANONICAL_NEC_PAIRS, NecBoardSpec, NecBusMap, NecBusTarget, NecChip, NecContainerEncoding,
-    NecDataEncoding, NecFirmwareError, NecFirmwareInput, NecFirmwarePair, NecProgramEncoding,
-    NecRoleExpectation, NecRoleKind, PAIR_DSP1, PAIR_DSP1B, PAIR_DSP2, PAIR_DSP3, PAIR_DSP4,
-    PAIR_ST010, PAIR_ST011, UPD7725_DATA_BYTES, UPD7725_PADDED_PROG_BYTES, UPD7725_PROG_BYTES,
-    UPD7725_RAM_BYTES, UPD96050_DATA_BYTES, UPD96050_PADDED_PROG_BYTES, UPD96050_PROG_BYTES,
-    UPD96050_RAM_BYTES, VerifiedNecFirmware, container_split_bytes, normalize_data,
-    normalize_program, resolve_nec_revision, verify_nec_firmware_with_hasher,
+    NecDataEncoding, NecFirmwareError, NecFirmwareInput, NecFirmwarePair, NecPart,
+    NecProgramEncoding, NecRoleExpectation, NecRoleKind, PAIR_DSP1, PAIR_DSP1B, PAIR_DSP2,
+    PAIR_DSP3, PAIR_DSP4, PAIR_ST010, PAIR_ST011, UPD7725_DATA_BYTES, UPD7725_PADDED_PROG_BYTES,
+    UPD7725_PROG_BYTES, UPD7725_RAM_BYTES, UPD96050_DATA_BYTES, UPD96050_PADDED_PROG_BYTES,
+    UPD96050_PROG_BYTES, UPD96050_RAM_BYTES, VerifiedNecFirmware, container_split_bytes,
+    normalize_data, normalize_program, resolve_nec_revision, verify_nec_firmware_with_hasher,
 };
 pub use resolve::{
     BANK_64K, BLOCK_32K, BoardProfile, BoardTier, COPIER_HEADER_LEN, CopierHeaderKind,

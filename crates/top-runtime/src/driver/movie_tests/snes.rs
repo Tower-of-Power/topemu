@@ -3,8 +3,14 @@
 //! describes (ADR-0042 §2.13).
 use std::num::NonZeroU8;
 
-use top_content::snes::{SnesLoadOptions, SnesLoaderKind};
-use top_core::snes::{RtcPersistRecord, cart::Mapper};
+use top_content::{
+    firmware::snes::chips::ChipFirmware,
+    snes::{SnesLoadOptions, SnesLoaderKind},
+};
+use top_core::snes::{
+    NecChip, RtcPersistRecord, cart::Mapper, snes_cx4_synthetic_data_rom,
+    snes_nec_digest_firmware_pair,
+};
 use top_host_api::{
     DevicePath, GunInput,
     clock::{CivilTime, ClockAct, ClockChoice, ClockStart, HostInstant},
@@ -14,7 +20,7 @@ use top_workbench::Mark;
 
 use super::*;
 use crate::{
-    launch::snes::{RTC, SnesMedia, from_movie},
+    launch::snes::{CHIP_DATA, CHIP_PROGRAM, NEC, RTC, ReplayLaunchError, SnesMedia, from_movie},
     movie::RecordOffer,
     snes::{
         Board, BootMode, IplRequest, PowerOnPolicy, RtcChipKind, SnesLaunch,
@@ -86,7 +92,7 @@ fn replayer(cartridge: &[u8], movie: &BenchMovie) -> SnesSession {
         &movie,
         SnesMedia {
             cartridge,
-            ipl: &[],
+            ..SnesMedia::default()
         },
     )
     .unwrap()
@@ -433,6 +439,114 @@ fn a_clock_that_goes_to_its_file_while_a_movie_records_replays_without_one() {
     // The last anchor is after the answer of the disk.
     assert_eq!(movie.anchors.last().unwrap().at.turns, movie.end);
     assert_eq!(replay_on(replayer(&rom, &movie), &movie), (REPRODUCED, end));
+}
+
+/// A cartridge with a chip and the images made for it, which have digests of
+/// their own.
+fn chip_cartridges() -> [(Vec<u8>, ChipFirmware); 2] {
+    let mut dsp = reader_rom();
+    dsp[0x7fd6] = 0x05;
+    let chip = NecChip::Dsp1b;
+    let pair = chip.canonical_pair();
+    // The DSP counts through its program, which does nothing.
+    let (program, data) = (vec![0; pair.program_bytes], vec![1; pair.data_bytes]);
+    let nec = ChipFirmware::Nec {
+        chip,
+        expected: snes_nec_digest_firmware_pair(
+            pair.stem,
+            pair.program_role_id,
+            pair.data_role_id,
+            &program,
+            &data,
+        ),
+        program,
+        data,
+    };
+
+    let mut cx4 = reader_rom();
+    cx4.resize(0x20_0000, 0);
+    // Type $F3 with subtype $10, 2 MiB and no RAM.
+    cx4[0x7fbf] = 0x10;
+    cx4[0x7fd6..0x7fd9].copy_from_slice(&[0xf3, 0x0b, 0]);
+    let (data, expected) = snes_cx4_synthetic_data_rom(&[0x12_3456]);
+    [(dsp, nec), (cx4, ChipFirmware::Cx4 { expected, data })]
+}
+
+/// The movie has the chip, its ports and the digests of its images.
+#[test]
+fn a_cartridge_with_a_chip_replays_on_its_own_images_only() {
+    for (rom, firmware) in chip_cartridges() {
+        let (program, data) = match &firmware {
+            ChipFirmware::Nec { program, data, .. } => (&program[..], &data[..]),
+            ChipFirmware::Cx4 { data, .. } => (&[][..], &data[..]),
+        };
+        let is_nec = !program.is_empty();
+        let launch = SnesLaunch {
+            power: PowerOnPolicy::Seeded(7),
+            initial_sram: is_nec.then_some(&SAVE[..]),
+            chip: Some(&firmware),
+            ..SnesLaunch::default()
+        };
+        for here in [false, true] {
+            let options = SnesLoadOptions::default();
+            let (session, _) = build_snes_session_from_bytes(&rom, &options, &launch).unwrap();
+            let clock = VirtualClock::default();
+            let mut recorder = rig(&clock, session, None);
+            if here {
+                recorder.run(2);
+                let system = "test".into();
+                let command = MovieCommand::RecordFromHere { system };
+                recorder.movie(command).unwrap();
+            } else {
+                recorder.record();
+            }
+            let end = play(&mut recorder, true);
+            let movie = recorder.stop();
+
+            let Manifest::Bound { seats, .. } = &movie.manifest else {
+                panic!("a recorded movie has a bound manifest");
+            };
+            let console = &seats[0].consoles[0];
+            let roles: Vec<_> = console.firmware.iter().map(|image| &image.role).collect();
+            let boot = &console.boot;
+            let nec = boot.iter().find(|(key, _)| key == NEC);
+            if is_nec {
+                assert_eq!(roles, [CHIP_PROGRAM, CHIP_DATA]);
+                // The DSP-1B in $20-3F.
+                assert_eq!(nec.map(|(_, value)| &value[..]), Some(&[2, 1][..]));
+            } else {
+                assert_eq!(roles, [CHIP_DATA]);
+                assert_eq!(nec, None);
+            }
+
+            let media = SnesMedia {
+                cartridge: &rom,
+                chip_program: program,
+                chip_data: data,
+                ..SnesMedia::default()
+            };
+            let session = from_movie(&movie, media).unwrap();
+            assert_eq!(replay_on(session, &movie), (REPRODUCED, end));
+
+            let missing = SnesMedia {
+                chip_data: &[],
+                ..media
+            };
+            assert!(matches!(
+                from_movie(&movie, missing),
+                Err(ReplayLaunchError::MissingMedia(CHIP_DATA))
+            ));
+            let zeros = vec![0; data.len()];
+            let other = SnesMedia {
+                chip_data: &zeros,
+                ..media
+            };
+            assert!(matches!(
+                from_movie(&movie, other),
+                Err(ReplayLaunchError::Mismatch(Mismatch::Firmware(role))) if role == CHIP_DATA
+            ));
+        }
+    }
 }
 
 #[test]

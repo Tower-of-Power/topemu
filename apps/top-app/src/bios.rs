@@ -7,7 +7,7 @@ use std::{
     sync::mpsc::{self, Receiver, Sender},
 };
 
-use top_content::PcfxBoard;
+use top_content::{PcfxBoard, firmware::snes::chips::ChipRom};
 use top_host_api::{OptionDef, OptionSet, OptionValue};
 use top_i18n::t;
 use top_platform_sdl::{Window, choose_firmware, choose_folder};
@@ -18,7 +18,7 @@ use top_runtime::{
 use top_session::{CdRegion, MdSettings, SmsBios, SmsBoard, TMSS_KEY};
 use top_ui::settings::{AlternativeBoot, BiosEdit, BiosImage, BiosImages, BiosPage, BiosRow};
 
-use crate::launch::{a2600, gb, jag, neogeo, ngcd, ngp, pcecd, pceld, pcfx, tdo};
+use crate::launch::{a2600, gb, jag, neogeo, ngcd, ngp, pcecd, pceld, pcfx, snes, tdo};
 
 /// The PC-FX board whose BIOS `key` names.
 fn pcfx_board(key: &str) -> Option<PcfxBoard> {
@@ -579,6 +579,7 @@ enum Picker {
     NeoGeo(top_content::firmware::neogeo::Role),
     PceCard(pcecd::Card),
     NecPac,
+    SnesChip(ChipRom),
 }
 
 type Choice = (Picker, io::Result<Option<PathBuf>>);
@@ -729,7 +730,8 @@ impl Settings {
                     .or_else(|| ngp::bios_role(key).map(Picker::Pocket))
                     .or_else(|| neogeo::bios_role(key).map(Picker::NeoGeo))
                     .or_else(|| pcecd::Card::from_key(key).map(Picker::PceCard))
-                    .or_else(|| (key == pceld::BIOS).then_some(Picker::NecPac));
+                    .or_else(|| (key == pceld::BIOS).then_some(Picker::NecPac))
+                    .or_else(|| ChipRom::from_key(key).map(Picker::SnesChip));
             }
             BiosEdit::DirectBoot(key) => self.store(config, key, Some(false.into()))?,
             BiosEdit::UseOpenGb(key) => {
@@ -770,7 +772,8 @@ impl Settings {
             | Picker::Pocket(_)
             | Picker::NeoGeo(_)
             | Picker::PceCard(_)
-            | Picker::NecPac => {
+            | Picker::NecPac
+            | Picker::SnesChip(_) => {
                 choose_firmware(window, finished)?;
             }
         }
@@ -808,6 +811,7 @@ impl Settings {
             Picker::NeoGeo(role) => neogeo::bios_key(role),
             Picker::PceCard(card) => card.key(),
             Picker::NecPac => pceld::BIOS,
+            Picker::SnesChip(chip) => chip.key(),
         };
         let result = match picker {
             Picker::Folder => fs::read_dir(path).map(|_| ()),
@@ -833,6 +837,7 @@ impl Settings {
             Picker::NeoGeo(role) => neogeo::inspect_bios(role, path),
             Picker::PceCard(card) => pcecd::inspect_bios(card, path),
             Picker::NecPac => pceld::inspect_bios(path),
+            Picker::SnesChip(chip) => snes::inspect_chip(chip, path),
         };
         let value = result.and_then(|()| {
             path.to_str()
@@ -874,6 +879,7 @@ impl Settings {
             || tdo::Slot::from_key(key).is_some()
             || jag::Slot::from_key(key).is_some()
             || pcfx_board(key).is_some()
+            || ChipRom::from_key(key).is_some()
         {
             self.rescan(&config.settings);
         } else if let Some(slot) = PacSlot::from_key(key) {
@@ -1065,7 +1071,10 @@ pub(crate) fn bios_row_belongs_to(system: top_ui::game_list::System, key: &str) 
         System::GameBoyAdvance => key == Slot::GbaBios.key(),
         System::PcEngineCd => pcecd::Card::from_key(key).is_some(),
         System::Snes => {
-            key == Slot::SnesIpl.key() || key == Slot::SgbBios.key() || key == Slot::Sgb2Bios.key()
+            key == Slot::SnesIpl.key()
+                || key == Slot::SgbBios.key()
+                || key == Slot::Sgb2Bios.key()
+                || ChipRom::from_key(key).is_some()
         }
         System::Fds => key == Slot::FdsBios.key(),
         System::NeoGeoPocket => ngp::bios_role(key) == Some(top_content::firmware::ngp::Role::Ngp),
@@ -1335,6 +1344,7 @@ fn snapshot(config: &Config, default_folder: &Path) -> BiosPage {
     page.rows.extend(neogeo::bios_rows(config, directory));
     page.rows.extend(pcecd::bios_rows(config, directory));
     page.rows.push(pceld::bios_row(config, directory));
+    page.rows.extend(snes::bios_rows(config, directory));
     page
 }
 

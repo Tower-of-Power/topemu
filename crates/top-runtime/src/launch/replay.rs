@@ -50,7 +50,7 @@ use std::{
 use sha2::{Digest as _, Sha256};
 use top_content::{
     ImportOptions, Source, StreamOptions,
-    firmware::images,
+    firmware::{images, snes::chips},
     mmi::{MmiError, MmiSet},
 };
 use top_core::{CdMedia, pippin::DiscSet};
@@ -402,11 +402,23 @@ fn snes(files: &Files<'_>) -> Opened {
         Some(medium) => snes_program(files.image(0, snes::CARTRIDGE)?, medium),
     };
     let ipl = files.firmware(0, snes::IPL);
+    let [chip_program, chip_data] = [snes::CHIP_PROGRAM, snes::CHIP_DATA]
+        .map(|role| files.firmware_from(0, role, |_, size| chips::is_stored(size), chip_image));
     let media = snes::SnesMedia {
         cartridge: &cartridge,
         ipl: &ipl,
+        chip_program: &chip_program,
+        chip_data: &chip_data,
     };
     files.machine(snes::from_movie(files.movie, media)?)
+}
+
+/// The image of a cartridge chip, which a file can store in another word order
+/// or beside the other one.
+fn chip_image(medium: &Medium, file: &[u8]) -> Option<Vec<u8>> {
+    chips::stored_images(file)
+        .into_iter()
+        .find(|image| sha256(image) == medium.digest)
 }
 
 /// The program as the console takes it: in the order of the bus, without a

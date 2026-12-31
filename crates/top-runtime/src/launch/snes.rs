@@ -7,9 +7,12 @@
 //! | `name` | `snes` |
 //! | `media` `cartridge` | the normalized program: no copier header, not interleaved (SHA-256) |
 //! | `firmware` `ipl` | the boot ROM of the sound processor (SHA-256); left out when the free replacement runs |
+//! | `firmware` `chip.program` | the program ROM of a NEC DSP on the cartridge, in packed little-endian words (SHA-256); left out without one |
+//! | `firmware` `chip.data` | the data ROM of a NEC DSP or of a Cx4, likewise |
 //! | `durable` `save` | what the battery keeps, at the start; left out for a cartridge without one |
 //! | `boot` `board` | the name of the console board ([`Board::name`]), which is its revision and region |
 //! | `boot` `mapper` | 1 byte: the wiring of the cartridge ([`Mapper::identity`]), also when it was inferred |
+//! | `boot` `nec` | 2 bytes: the NEC DSP on the cartridge ([`NecChip::identity`]) and where its ports are ([`NecBusMap::identity`]); left out without one |
 //! | `boot` `sram` | 5 bytes: the RAM on the cartridge in bytes, big-endian, then `1` when a battery keeps the save |
 //! | `boot` `power` | 9 bytes: how RAM looks at power-on, `0` seeded or `1` zeros, then the seed, big-endian |
 //! | `boot` `snes.rtc` | the clock of the cartridge at tick 0, see below; left out without one. The date is in it, so it does not enter the digest of the seat (ADR-0069 M2) |
@@ -26,7 +29,11 @@
 use std::{fmt, num::NonZeroU64};
 
 use sha2::{Digest as _, Sha256};
-use top_core::snes::{IplIdentity, RtcPersistRecord, cart::Mapper};
+use top_core::snes::{
+    CANONICAL_CX4_DATA, Cx4FirmwareInput, IplIdentity, NecBoardSpec, NecBusMap, NecChip,
+    NecDataEncoding, NecFirmwareInput, NecProgramEncoding, RtcPersistRecord, SnesDebugExt as _,
+    cart::Mapper, snes_cx4_digest_data_rom, snes_nec_digest_firmware_pair,
+};
 use top_host_api::clock::{ClockOrigin, ClockStart};
 use top_session::{
     SNES_PORT_KEYS, SnesBoot, SnesBootError, SnesPeripheral, SnesSession,
@@ -48,9 +55,12 @@ use crate::{
 /// Names in the manifest. They are part of the movie format.
 pub const CARTRIDGE: &str = "cartridge";
 pub const IPL: &str = "ipl";
+pub const CHIP_PROGRAM: &str = "chip.program";
+pub const CHIP_DATA: &str = "chip.data";
 pub const SAVE: &str = "save";
 pub const BOARD: &str = "board";
 pub const MAPPER: &str = "mapper";
+pub const NEC: &str = "nec";
 pub const SRAM: &str = "sram";
 pub const POWER: &str = "power";
 /// A key of the start (ADR-0069 M2), as its last part says.
@@ -64,6 +74,11 @@ pub struct SnesMedia<'a> {
     /// The boot ROM of the sound processor. It is left aside when the movie
     /// ran the free one. Empty when the host has none.
     pub ipl: &'a [u8],
+    /// The program ROM of a NEC DSP on the cartridge, in packed little-endian
+    /// words. Empty when the host has none.
+    pub chip_program: &'a [u8],
+    /// The data ROM of a NEC DSP or of a Cx4, likewise.
+    pub chip_data: &'a [u8],
 }
 
 #[derive(Debug)]
@@ -117,10 +132,27 @@ pub(crate) fn console(session: &SnesSession) -> Option<Row> {
         digest,
         size,
     };
-    let firmware = match session.ipl_identity() {
+    let mut firmware = match session.ipl_identity() {
         IplIdentity::OpenIpl(_) => Vec::new(),
         IplIdentity::StockIpl(digest) => vec![medium(IPL, digest, 64)],
     };
+    let system = session.system();
+    let nec = system.snes_nec_boot_identity();
+    let images = [
+        (CHIP_PROGRAM, system.snes_nec_prog_rom()),
+        (
+            CHIP_DATA,
+            system
+                .snes_nec_data_rom()
+                .or_else(|| system.snes_cx4_data_rom()),
+        ),
+    ];
+    for (role, image) in images {
+        if let Some(image) = image {
+            let digest = Sha256::digest(image).into();
+            firmware.push(medium(role, digest, image.len() as u64));
+        }
+    }
     let save = session.battery_ram().map(|save| DurableImage {
         role: SAVE.into(),
         sha256: Sha256::digest(save).into(),
@@ -137,6 +169,10 @@ pub(crate) fn console(session: &SnesSession) -> Option<Row> {
         (SRAM.into(), sram),
         (POWER.into(), power),
     ];
+    if let Some(nec) = nec {
+        let part = vec![nec.chip.identity(), nec.bus_map.identity()];
+        boot.push((NEC.into(), part));
+    }
     if let Some(policy) = identity.rtc_boot {
         boot.push((RTC.into(), clock_bytes(policy)));
     }
@@ -193,7 +229,8 @@ fn clock_policy(chip: RtcChipKind, bytes: &[u8]) -> Option<RtcBootPolicy> {
     }
 }
 
-/// The wirings that a row can have. The others need an image of their own.
+/// The wirings that a row can have. The others have a part that no row
+/// describes.
 fn mapper(tag: u8) -> Option<Mapper> {
     let lorom = |lower_rom, full_sram| Mapper::LoRom {
         lower_rom,
@@ -214,16 +251,48 @@ fn mapper(tag: u8) -> Option<Mapper> {
         Mapper::Obc1 { mirrors: false },
         Mapper::Obc1 { mirrors: true },
         Mapper::SharpRtc,
+        Mapper::Cx4 { two_rom: false },
+        Mapper::Cx4 { two_rom: true },
     ]
     .into_iter()
     .find(|mapper| mapper.identity() == tag)
     .or_else(|| Mapper::from_super_fx_identity(tag))
 }
 
+/// The NEC DSP that two tags name.
+fn nec(tags: &[u8]) -> Option<(NecChip, NecBusMap)> {
+    let &[chip, bus_map] = tags else {
+        return None;
+    };
+    let chips = [
+        NecChip::Dsp1,
+        NecChip::Dsp1a,
+        NecChip::Dsp1b,
+        NecChip::Dsp2,
+        NecChip::Dsp3,
+        NecChip::Dsp4,
+        NecChip::St010,
+        NecChip::St011,
+    ];
+    let maps = [
+        NecBusMap::LoRomUpper,
+        NecBusMap::LoRomUpperWide,
+        NecBusMap::LoRomLower,
+        NecBusMap::LoRomMesenDual,
+        NecBusMap::HiRom,
+        NecBusMap::Seta,
+    ];
+    Some((
+        chips.into_iter().find(|part| part.identity() == chip)?,
+        maps.into_iter().find(|map| map.identity() == bus_map)?,
+    ))
+}
+
 /// What a boot record says.
 struct Boot {
     board: Board,
     mapper: Mapper,
+    nec: Option<(NecChip, NecBusMap)>,
     sram_len: usize,
     battery: bool,
     power: PowerOnPolicy,
@@ -249,6 +318,10 @@ impl Boot {
             return None;
         };
         let mapper = mapper(tag)?;
+        let nec = match value(NEC) {
+            Some(tags) => Some(nec(tags)?),
+            None => None,
+        };
         let (sram_len, battery) = value(SRAM)?.split_first_chunk()?;
         let battery = match battery {
             [0] => false,
@@ -269,6 +342,7 @@ impl Boot {
         Some(Self {
             board: Board::parse(std::str::from_utf8(value(BOARD)?).ok()?)?,
             mapper,
+            nec,
             sram_len: u32::from_be_bytes(*sram_len).try_into().ok()?,
             battery,
             power,
@@ -296,6 +370,69 @@ pub fn needs_ipl(movie: &BenchMovie) -> bool {
         let mut images = row.consoles.iter().flat_map(|console| &console.firmware);
         images.any(|image| image.role == IPL)
     })
+}
+
+/// The image that the host has for `role`, when the row names one.
+fn image<'a>(
+    console: &Row,
+    role: &'static str,
+    held: &'a [u8],
+) -> Result<Option<&'a [u8]>, ReplayLaunchError> {
+    let Some(image) = console.firmware.iter().find(|image| image.role == role) else {
+        return Ok(None);
+    };
+    if held.is_empty() {
+        return Err(ReplayLaunchError::MissingMedia(role));
+    }
+    if is_other(held, image) {
+        let firmware = Mismatch::Firmware(role.into());
+        return Err(ReplayLaunchError::Mismatch(firmware));
+    }
+    Ok(Some(held))
+}
+
+fn is_other(held: &[u8], medium: &Medium) -> bool {
+    medium.digest != *Sha256::digest(held)
+}
+
+/// Boot the cartridge with the images of its chip. [`image`] has compared them
+/// with the row, so boot checks them against their own digests.
+#[allow(clippy::result_large_err)]
+fn power_on(
+    boot: SnesBoot<'_>,
+    nec: Option<(NecChip, NecBusMap)>,
+    [program, data]: [Option<&[u8]>; 2],
+    clock: RtcBootPolicy,
+) -> Result<SnesSession, SnesBootError> {
+    if let Some((chip, bus_map)) = nec {
+        let spec = NecBoardSpec {
+            chip,
+            bus_map,
+            mapper: boot.mapper,
+            sram_bytes: boot.sram_len,
+            pcb: None,
+        };
+        let pair = chip.canonical_pair();
+        let expected = snes_nec_digest_firmware_pair(
+            pair.stem,
+            pair.program_role_id,
+            pair.data_role_id,
+            program.unwrap_or_default(),
+            data.unwrap_or_default(),
+        );
+        let firmware = NecFirmwareInput::Split {
+            program,
+            program_encoding: NecProgramEncoding::PackedLe,
+            data,
+            data_encoding: NecDataEncoding::PackedLe,
+        };
+        SnesSession::boot_with_nec(boot, spec, &expected, firmware)
+    } else if let (Mapper::Cx4 { .. }, Some(data)) = (boot.mapper, data) {
+        let expected = snes_cx4_digest_data_rom(CANONICAL_CX4_DATA.role_id, data);
+        SnesSession::boot_with_cx4(boot, &expected, Cx4FirmwareInput::Single(data))
+    } else {
+        SnesSession::boot_with_rtc(boot, clock)
+    }
 }
 
 /// Power on the console that `movie` was made on, once its manifest agrees
@@ -342,24 +479,21 @@ pub fn from_manifest(
     if media.cartridge.is_empty() {
         return Err(ReplayLaunchError::MissingMedia(CARTRIDGE));
     }
-    // Another cartridge or boot ROM may not even start, and then the refusal
+    // Another cartridge or firmware may not even start, and then the refusal
     // would not name it.
-    let other = |image: &[u8], medium: &Medium| medium.digest != *Sha256::digest(image);
-    if other(media.cartridge, cartridge) {
+    if is_other(media.cartridge, cartridge) {
         let medium = Mismatch::Medium(CARTRIDGE.into());
         return Err(ReplayLaunchError::Mismatch(medium));
     }
-    let ipl = match &console.firmware[..] {
-        [] => IplRequest::OpenIpl,
-        [_] if media.ipl.is_empty() => return Err(ReplayLaunchError::MissingMedia(IPL)),
-        [image] if image.role != IPL || other(media.ipl, image) => {
-            let firmware = Mismatch::Firmware(image.role.clone());
-            return Err(ReplayLaunchError::Mismatch(firmware));
-        }
-        [_] => IplRequest::StockIpl(Some(media.ipl)),
-        _ => return Err(ReplayLaunchError::Unsupported),
+    let ipl = match image(console, IPL, media.ipl)? {
+        None => IplRequest::OpenIpl,
+        ipl => IplRequest::StockIpl(ipl),
     };
-    let mut session = SnesSession::boot_with_rtc(
+    let chip = [
+        image(console, CHIP_PROGRAM, media.chip_program)?,
+        image(console, CHIP_DATA, media.chip_data)?,
+    ];
+    let mut session = power_on(
         SnesBoot {
             board: boot.board,
             mapper: boot.mapper,
@@ -374,6 +508,8 @@ pub fn from_manifest(
             peripherals: ports(row),
             machine_altering_options: Vec::new(),
         },
+        boot.nec,
+        chip,
         boot.clock,
     )
     .map_err(|error| ReplayLaunchError::Boot(Box::new(error)))?;
@@ -445,7 +581,7 @@ mod tests {
             row,
             SnesMedia {
                 cartridge,
-                ipl: &[],
+                ..SnesMedia::default()
             },
         )
     }
@@ -484,14 +620,28 @@ mod tests {
         for &tag in &tags {
             assert_eq!(mapper(tag).unwrap().identity(), tag);
         }
-        // LoROM to ExHiROM, SA-1, Super FX, S-DD1 to the S-RTC.
+        // LoROM to ExHiROM, SA-1, Cx4, Super FX, S-DD1 to the S-RTC.
         let expected: Vec<_> = (0..=5)
             .chain(0x20..=0x21)
+            .chain(0x30..=0x31)
             .chain([0x40])
             .chain(0x42..=0x49)
             .chain(0x50..=0x55)
             .collect();
         assert_eq!(tags, expected);
+    }
+
+    #[test]
+    fn each_nec_dsp_is_read_back() {
+        for chip in 0..8 {
+            for bus_map in 0..6 {
+                let (part, map) = nec(&[chip, bus_map]).unwrap();
+                assert_eq!((part.identity(), map.identity()), (chip, bus_map));
+            }
+        }
+        for tags in [&[][..], &[0], &[8, 0], &[0, 6], &[0, 0, 0]] {
+            assert_eq!(nec(tags), None);
+        }
     }
 
     #[test]
@@ -551,6 +701,7 @@ mod tests {
         let media = SnesMedia {
             cartridge: &rom(),
             ipl: &[0; 64],
+            ..SnesMedia::default()
         };
         assert!(matches!(
             from_manifest(&other, media),

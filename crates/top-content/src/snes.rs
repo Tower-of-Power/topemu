@@ -734,6 +734,19 @@ pub const fn snes_xband_mapper_board_status(mapper: Mapper) -> SnesXbandBoardSta
     }
 }
 
+/// Classify a resolved board, with its NEC DSP if it has one
+/// ([`xband_compatible_nec`]).
+#[must_use]
+pub fn snes_xband_board_status(board: &BoardProfile) -> SnesXbandBoardStatus {
+    match board.nec {
+        Some(part) if xband_compatible_nec(part.chip, part.bus_map, board.mapper) => {
+            SnesXbandBoardStatus::SupportedNecDsp
+        }
+        Some(part) => SnesXbandBoardStatus::IncompatibleBoard(part.chip.name()),
+        None => snes_xband_mapper_board_status(board.mapper),
+    }
+}
+
 fn classify_unsupported_header(canonical: &[u8]) -> Option<SnesXbandGameInfo> {
     let candidates = score_headers(canonical);
     let best_score = candidates.iter().map(|header| header.score).max()?;
@@ -759,47 +772,6 @@ fn classify_unsupported_header(canonical: &[u8]) -> Option<SnesXbandGameInfo> {
             board: snes_xband_mapper_board_status(mapper),
             fingerprint: None,
         });
-    }
-    if winner.location == HeaderLocation::LoRom && winner.cart_type == 0xf6 && subtype == Some(0x01)
-    {
-        let board = if xband_compatible_nec(
-            NecChip::St010,
-            NecBusMap::Seta,
-            Mapper::LoRom {
-                lower_rom: false,
-                full_sram: false,
-            },
-        ) {
-            SnesXbandBoardStatus::SupportedNecDsp
-        } else {
-            SnesXbandBoardStatus::IncompatibleBoard("ST010 / ST011")
-        };
-        return Some(SnesXbandGameInfo {
-            board,
-            fingerprint: None,
-        });
-    }
-    if matches!(winner.cart_type, 0x03..=0x05) {
-        let nec_board = match (winner.location, mode) {
-            (HeaderLocation::LoRom, 0x20) => Some((
-                Mapper::LoRom {
-                    lower_rom: false,
-                    full_sram: false,
-                },
-                NecBusMap::LoRomUpper,
-                false,
-            )),
-            (HeaderLocation::HiRom, 0x21) => Some((Mapper::HiRom, NecBusMap::HiRom, true)),
-            _ => None,
-        };
-        if let Some((mapper, bus_map, hirom)) = nec_board
-            && xband_compatible_nec(NecChip::Dsp1, bus_map, mapper)
-        {
-            return Some(SnesXbandGameInfo {
-                board: SnesXbandBoardStatus::SupportedNecDsp,
-                fingerprint: snes_xband_header_fingerprint(canonical, hirom),
-            });
-        }
     }
     let label = if winner.location == HeaderLocation::ExLoRom || mode == 0x22 {
         "ExLoROM"
@@ -850,8 +822,8 @@ pub fn inspect_snes_xband_game(bytes: &[u8], file_name: Option<&str>) -> Option<
     };
     match resolve_snes_bytes(bytes, &opts) {
         Ok(resolved) => {
-            let board = snes_xband_mapper_board_status(resolved.board.mapper);
-            let fingerprint = (board == SnesXbandBoardStatus::Supported)
+            let board = snes_xband_board_status(&resolved.board);
+            let fingerprint = (!matches!(board, SnesXbandBoardStatus::IncompatibleBoard(_)))
                 .then(|| snes_xband_fingerprint_for_mapper(&resolved.rom, resolved.board.mapper))
                 .flatten();
             Some(SnesXbandGameInfo { board, fingerprint })
@@ -1606,6 +1578,7 @@ mod tests {
                 lower_rom: true,
                 full_sram: false,
             },
+            nec: None,
             sram: SramKind::Battery(0x8000),
             fast_rom: true,
             pcb: Some("SHVC-1A3M"),
@@ -1616,6 +1589,7 @@ mod tests {
                 lower_rom: false,
                 full_sram: false,
             },
+            nec: None,
             sram: SramKind::Battery(0x4000),
             fast_rom: false,
             pcb: Some("SHVC-1A1M"),
@@ -1626,6 +1600,7 @@ mod tests {
                 lower_rom: false,
                 full_sram: true,
             },
+            nec: None,
             sram: SramKind::Battery(0x2000),
             fast_rom: false,
             pcb: Some("SHVC-1A1B"),
@@ -1806,6 +1781,16 @@ mod tests {
                 .unwrap()
                 .board,
             SnesXbandBoardStatus::SupportedNecDsp
+        );
+
+        let mut seta = synth_lorom(2, 0x00, 0xf6);
+        seta[0x7FBF] = 0x01;
+        compute_checksum(&mut seta, 0x7FC0);
+        assert_eq!(
+            inspect_snes_xband_game(&seta, Some("seta.sfc"))
+                .unwrap()
+                .board,
+            SnesXbandBoardStatus::IncompatibleBoard("ST010")
         );
 
         // read_snes_xband_game accepts plain LoROM and refuses SA-1 with its board name.
