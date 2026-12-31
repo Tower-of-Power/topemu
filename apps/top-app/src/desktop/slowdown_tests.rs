@@ -219,7 +219,8 @@ fn an_exact_32x_plays_its_movie_whatever_the_player_uses_now_and_fast_has_none()
     app.open(&rom).unwrap();
     assert!(movies::can_record(game(&mut app)));
     let core = &mut game(&mut app).core;
-    command(core, Command::Pause);
+    // Ends on a whole field, where a recording can start.
+    command(core, Command::UserPause);
     let system = "test".into();
     let record = MovieCommand::RecordFromHere { system };
     command(core, Command::Movie(record));
