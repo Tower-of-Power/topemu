@@ -939,7 +939,9 @@ mod tests {
 
     #[test]
     fn naomi_runtime_persists_mie_eeprom_and_defaults_erased_without_file() {
-        use top_core::arcade::romset::naomi::{DIAGNOSTIC_BIOS_BYTES, DIAGNOSTIC_CART_BYTES};
+        use top_core::arcade::romset::naomi::{
+            DIAGNOSTIC_BIOS_BYTES, DIAGNOSTIC_CART_BYTES, DIAGNOSTIC_MIE_BYTES,
+        };
 
         let scratch = Scratch::new();
         let game = REGISTRY.game("naomi_diag").unwrap();
@@ -947,6 +949,7 @@ mod tests {
             &REGISTRY.resolve(game.set).unwrap(),
             &[
                 ("naomi_diag.ic27", DIAGNOSTIC_BIOS_BYTES),
+                ("naomi_diag.mie", DIAGNOSTIC_MIE_BYTES),
                 ("naomi_diag.cart", DIAGNOSTIC_CART_BYTES),
             ][..],
         )
