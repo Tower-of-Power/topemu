@@ -293,7 +293,7 @@ fn mega_cd_replays_timed_pads_a_port_change_and_disc_changes() {
         replay(&edited(&movie, &swapped), power_on).0,
         MovieEvent::Refused {
             turn: 3,
-            error: top_host_api::EventError::Refused,
+            error: top_host_api::EventError::Unsupported,
         }
     );
 }

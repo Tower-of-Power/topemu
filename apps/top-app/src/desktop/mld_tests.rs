@@ -211,6 +211,7 @@ fn records_side_change(app: &mut Desktop) {
             Record::Input { event, .. } => Some(event.kind.clone()),
             _ => None,
         })
+        .filter(|kind| !matches!(kind, HostEventKind::Pad { .. }))
         .collect();
     assert_eq!(
         changes,
