@@ -84,8 +84,5 @@ pub use regalloc::{
     HostLocation, HostRegClass, LiveInterval, RegAllocError, RegAllocPlan, TargetArch, X64Abi,
     allocate_registers,
 };
-pub use sh4::{
-    LoweredSh4Block, Sh4JitGuestState, Sh4LowerResult, Sh4NativeBlocks, Sh4NativeConfig,
-    Sh4NativeStats, lower_sh4_block, lower_sh4_words,
-};
+pub use sh4::{Sh4NativeBlocks, Sh4NativeConfig, Sh4NativeStats};
 pub use x86_64::{X64Assembler, X64Cond, X64Reg, compile_x86_64};

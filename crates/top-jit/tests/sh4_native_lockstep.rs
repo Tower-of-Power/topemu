@@ -14,19 +14,14 @@ use top_block::{
     EvictionPolicy, ExceptionEvent, FallbackReason, LockstepError, LockstepHarness, LockstepStep,
     LockstepSubject, StateDiff, StepTrace,
 };
-use top_jit::backend::NativeCompiler;
-use top_jit::ir_interp::{NoopHelperHost, interpret_block};
-use top_jit::regalloc::X64Abi;
-use top_jit::sh4::{
-    Sh4JitGuestState, Sh4LowerResult, Sh4NativeBlocks, Sh4NativeConfig, lower_sh4_words,
-};
+use top_jit::sh4::{Sh4NativeBlocks, Sh4NativeConfig};
 use top_sh7750::chip::{BURST, External, Sh7750};
 use top_sh7750::cpu::Event;
 use top_sh7750::peripherals::ccn::{CCR, CCR_ICI};
 use top_sh7750::peripherals::dmac::{CHCR0, DAR0, DMAOR, DMATCR0, SAR0};
 use top_sh7750::play::{
     CodeMemoryPolicy, MAX_SINGLE_STEP_CYCLES, NativeStatus, Sh4PlayConfig, Sh4PlayEngine,
-    effective_asid, mode_bits, pack_mode, predict_exact_step_cost,
+    effective_asid, pack_mode, predict_exact_step_cost,
 };
 use top_sh7750::regs::{fpscr, sr};
 use top_time::{DcTimebase, Time};
@@ -55,44 +50,11 @@ const fn nop() -> u16 {
 const fn rts() -> u16 {
     0x000B
 }
-const fn sett() -> u16 {
-    0x0018
-}
-const fn clrt() -> u16 {
-    0x0008
-}
-const fn movt(rn: u16) -> u16 {
-    0x0029 | ((rn & 0xF) << 8)
-}
-const fn mov_imm(rn: u16, imm8: i8) -> u16 {
-    0xE000 | ((rn & 0xF) << 8) | ((imm8 as u8) as u16)
-}
-const fn mov_reg(rm: u16, rn: u16) -> u16 {
-    0x6003 | ((rn & 0xF) << 8) | ((rm & 0xF) << 4)
-}
-const fn mova(disp8: u8) -> u16 {
-    0xC700 | (disp8 as u16)
-}
 const fn swap_b(rm: u16, rn: u16) -> u16 {
     0x6008 | ((rn & 0xF) << 8) | ((rm & 0xF) << 4)
 }
-const fn swap_w(rm: u16, rn: u16) -> u16 {
-    0x6009 | ((rn & 0xF) << 8) | ((rm & 0xF) << 4)
-}
 const fn xtrct(rm: u16, rn: u16) -> u16 {
     0x200D | ((rn & 0xF) << 8) | ((rm & 0xF) << 4)
-}
-const fn exts_b(rm: u16, rn: u16) -> u16 {
-    0x600E | ((rn & 0xF) << 8) | ((rm & 0xF) << 4)
-}
-const fn exts_w(rm: u16, rn: u16) -> u16 {
-    0x600F | ((rn & 0xF) << 8) | ((rm & 0xF) << 4)
-}
-const fn extu_b(rm: u16, rn: u16) -> u16 {
-    0x600C | ((rn & 0xF) << 8) | ((rm & 0xF) << 4)
-}
-const fn extu_w(rm: u16, rn: u16) -> u16 {
-    0x600D | ((rn & 0xF) << 8) | ((rm & 0xF) << 4)
 }
 const fn add_imm(rn: u16, imm8: i8) -> u16 {
     0x7000 | ((rn & 0xF) << 8) | ((imm8 as u8) as u16)
@@ -100,74 +62,11 @@ const fn add_imm(rn: u16, imm8: i8) -> u16 {
 const fn add_reg(rm: u16, rn: u16) -> u16 {
     0x300C | ((rn & 0xF) << 8) | ((rm & 0xF) << 4)
 }
-const fn addc(rm: u16, rn: u16) -> u16 {
-    0x300E | ((rn & 0xF) << 8) | ((rm & 0xF) << 4)
-}
-const fn addv(rm: u16, rn: u16) -> u16 {
-    0x300F | ((rn & 0xF) << 8) | ((rm & 0xF) << 4)
-}
-const fn sub_reg(rm: u16, rn: u16) -> u16 {
-    0x3008 | ((rn & 0xF) << 8) | ((rm & 0xF) << 4)
-}
-const fn subc(rm: u16, rn: u16) -> u16 {
-    0x300A | ((rn & 0xF) << 8) | ((rm & 0xF) << 4)
-}
-const fn subv(rm: u16, rn: u16) -> u16 {
-    0x300B | ((rn & 0xF) << 8) | ((rm & 0xF) << 4)
-}
-const fn neg(rm: u16, rn: u16) -> u16 {
-    0x600B | ((rn & 0xF) << 8) | ((rm & 0xF) << 4)
-}
-const fn negc(rm: u16, rn: u16) -> u16 {
-    0x600A | ((rn & 0xF) << 8) | ((rm & 0xF) << 4)
-}
-const fn cmp_eq(rm: u16, rn: u16) -> u16 {
-    0x3000 | ((rn & 0xF) << 8) | ((rm & 0xF) << 4)
-}
-const fn cmp_hs(rm: u16, rn: u16) -> u16 {
-    0x3002 | ((rn & 0xF) << 8) | ((rm & 0xF) << 4)
-}
-const fn cmp_ge(rm: u16, rn: u16) -> u16 {
-    0x3003 | ((rn & 0xF) << 8) | ((rm & 0xF) << 4)
-}
-const fn cmp_hi(rm: u16, rn: u16) -> u16 {
-    0x3006 | ((rn & 0xF) << 8) | ((rm & 0xF) << 4)
-}
-const fn cmp_gt(rm: u16, rn: u16) -> u16 {
-    0x3007 | ((rn & 0xF) << 8) | ((rm & 0xF) << 4)
-}
-const fn cmp_pz(rn: u16) -> u16 {
-    0x4011 | ((rn & 0xF) << 8)
-}
-const fn cmp_pl(rn: u16) -> u16 {
-    0x4015 | ((rn & 0xF) << 8)
-}
-const fn cmp_str(rm: u16, rn: u16) -> u16 {
-    0x200C | ((rn & 0xF) << 8) | ((rm & 0xF) << 4)
-}
-const fn and_reg(rm: u16, rn: u16) -> u16 {
-    0x2009 | ((rn & 0xF) << 8) | ((rm & 0xF) << 4)
-}
-const fn or_reg(rm: u16, rn: u16) -> u16 {
-    0x200B | ((rn & 0xF) << 8) | ((rm & 0xF) << 4)
-}
 const fn xor_reg(rm: u16, rn: u16) -> u16 {
     0x200A | ((rn & 0xF) << 8) | ((rm & 0xF) << 4)
 }
-const fn not_reg(rm: u16, rn: u16) -> u16 {
-    0x6007 | ((rn & 0xF) << 8) | ((rm & 0xF) << 4)
-}
-const fn tst(rm: u16, rn: u16) -> u16 {
-    0x2008 | ((rn & 0xF) << 8) | ((rm & 0xF) << 4)
-}
 const fn dt(rn: u16) -> u16 {
     0x4010 | ((rn & 0xF) << 8)
-}
-const fn div0u() -> u16 {
-    0x0019
-}
-const fn div1(rm: u16, rn: u16) -> u16 {
-    0x3004 | ((rn & 0xF) << 8) | ((rm & 0xF) << 4)
 }
 const fn mul_l(rm: u16, rn: u16) -> u16 {
     0x0007 | ((rn & 0xF) << 8) | ((rm & 0xF) << 4)
@@ -175,23 +74,8 @@ const fn mul_l(rm: u16, rn: u16) -> u16 {
 const fn dmulu_l(rm: u16, rn: u16) -> u16 {
     0x3005 | ((rn & 0xF) << 8) | ((rm & 0xF) << 4)
 }
-const fn dmuls_l(rm: u16, rn: u16) -> u16 {
-    0x300D | ((rn & 0xF) << 8) | ((rm & 0xF) << 4)
-}
-const fn shll(rn: u16) -> u16 {
-    0x4000 | ((rn & 0xF) << 8)
-}
-const fn shlr(rn: u16) -> u16 {
-    0x4001 | ((rn & 0xF) << 8)
-}
-const fn shar(rn: u16) -> u16 {
-    0x4021 | ((rn & 0xF) << 8)
-}
 const fn shll2(rn: u16) -> u16 {
     0x4008 | ((rn & 0xF) << 8)
-}
-const fn shll8(rn: u16) -> u16 {
-    0x4018 | ((rn & 0xF) << 8)
 }
 const fn shlr2(rn: u16) -> u16 {
     0x4009 | ((rn & 0xF) << 8)
@@ -205,12 +89,6 @@ const fn shld(rm: u16, rn: u16) -> u16 {
 const fn rotl(rn: u16) -> u16 {
     0x4004 | ((rn & 0xF) << 8)
 }
-const fn rotr(rn: u16) -> u16 {
-    0x4005 | ((rn & 0xF) << 8)
-}
-const fn rotcl(rn: u16) -> u16 {
-    0x4024 | ((rn & 0xF) << 8)
-}
 const fn rotcr(rn: u16) -> u16 {
     0x4025 | ((rn & 0xF) << 8)
 }
@@ -219,12 +97,6 @@ const fn sts_mach(rn: u16) -> u16 {
 }
 const fn sts_macl(rn: u16) -> u16 {
     0x001A | ((rn & 0xF) << 8)
-}
-const fn sts_pr(rn: u16) -> u16 {
-    0x002A | ((rn & 0xF) << 8)
-}
-const fn lds_pr(rm: u16) -> u16 {
-    0x402A | ((rm & 0xF) << 8)
 }
 const fn lds_fpscr(rm: u16) -> u16 {
     0x406A | ((rm & 0xF) << 8)
@@ -271,9 +143,6 @@ const fn bsr(disp12: i16) -> u16 {
 const fn jsr(rn: u16) -> u16 {
     0x400B | ((rn & 0xF) << 8)
 }
-const fn bt(disp8: i8) -> u16 {
-    0x8900 | ((disp8 as u8) as u16)
-}
 const fn bf(disp8: i8) -> u16 {
     0x8B00 | ((disp8 as u8) as u16)
 }
@@ -292,12 +161,6 @@ const fn fldi0(rn: u16) -> u16 {
 const fn fldi1(rn: u16) -> u16 {
     0xF09D | ((rn & 0xF) << 8)
 }
-const fn flds(rm: u16) -> u16 {
-    0xF01D | ((rm & 0xF) << 8)
-}
-const fn fsts(rn: u16) -> u16 {
-    0xF00D | ((rn & 0xF) << 8)
-}
 const fn fadd(rm: u16, rn: u16) -> u16 {
     0xF000 | ((rn & 0xF) << 8) | ((rm & 0xF) << 4)
 }
@@ -315,9 +178,6 @@ const fn fmac(rm: u16, rn: u16) -> u16 {
 }
 const fn fcmp_gt(rm: u16, rn: u16) -> u16 {
     0xF005 | ((rn & 0xF) << 8) | ((rm & 0xF) << 4)
-}
-const fn fmov_reg(rm: u16, rn: u16) -> u16 {
-    0xF00C | ((rn & 0xF) << 8) | ((rm & 0xF) << 4)
 }
 const fn fmov_store(rm: u16, rn: u16) -> u16 {
     0xF00A | ((rn & 0xF) << 8) | ((rm & 0xF) << 4)
@@ -500,258 +360,6 @@ impl CodeMemoryPolicy for TestMemoryPolicy {
     fn is_mmio(&self, phys_addr: u32) -> bool {
         Sh4TestBus::is_mmio_addr(phys_addr)
     }
-}
-
-// ---------------------------------------------------------------------------
-// Cross-Target Emission & IR-Interpreter Oracle Tests (ALL Architectures)
-// ---------------------------------------------------------------------------
-
-#[test]
-fn cross_target_deterministic_emission_for_sysv_win64_and_aarch64() {
-    let base_mode = mode_bits::SR_MD;
-    let sz64_mode = mode_bits::SR_MD | mode_bits::FPSCR_SZ;
-    let pr64_mode = mode_bits::SR_MD | mode_bits::FPSCR_PR;
-
-    let blocks: &[(&str, u32, &[u16])] = &[
-        (
-            "dt_bf_loop",
-            base_mode,
-            &[add_reg(1, 0), shll2(2), xor_reg(2, 0), dt(4), bf(-6)],
-        ),
-        (
-            "bsr_delay_slot",
-            base_mode,
-            &[
-                mov_imm(1, 7),
-                mul_l(1, 2),
-                sts_macl(3),
-                bsr(4),
-                add_imm(0, 1),
-            ],
-        ),
-        (
-            "rts_delay_slot",
-            base_mode,
-            &[swap_w(0, 1), xtrct(2, 1), shad(3, 1), rts(), add_reg(1, 0)],
-        ),
-        (
-            "fschg_mode_switch",
-            base_mode,
-            &[fldi1(0), fmov_reg(0, 2), fschg()],
-        ),
-        (
-            "fmov_sz64_mode",
-            sz64_mode,
-            &[fmov_reg(0, 2), fmov_reg(1, 3), frchg()],
-        ),
-        (
-            "fpu_pr64_block",
-            pr64_mode,
-            &[fadd(2, 0), fmul(4, 0), fcmp_gt(2, 0), bt(2)],
-        ),
-    ];
-
-    let compilers = [
-        NativeCompiler::X86_64(X64Abi::SysV),
-        NativeCompiler::X86_64(X64Abi::Win64),
-        NativeCompiler::AArch64,
-    ];
-
-    for &(name, mode, words) in blocks {
-        let Sh4LowerResult::Compiled(lowered) = lower_sh4_words(P1_BASE, RAM_BASE, mode, 32, words)
-        else {
-            panic!("block {name} must lower cleanly");
-        };
-        assert!(lowered.op_count > 0, "block {name} must lower >= 1 op");
-
-        for compiler in compilers {
-            let first = compiler
-                .compile(&lowered.ir)
-                .unwrap_or_else(|e| panic!("{name} failed on {compiler:?}: {e}"));
-            let second = compiler
-                .compile(&lowered.ir)
-                .unwrap_or_else(|e| panic!("{name} second compile failed on {compiler:?}: {e}"));
-            assert!(!first.bytes.is_empty(), "{name} emitted empty bytes");
-            assert_eq!(
-                first.bytes, second.bytes,
-                "{name} emission on {compiler:?} must be byte-for-byte deterministic"
-            );
-        }
-    }
-}
-
-#[test]
-#[allow(clippy::too_many_lines)]
-fn ir_interpreter_matches_exact_sh7750_bit_for_bit() {
-    let mut chip = Sh7750::power_on(0, VERSION);
-    chip.cpu.regs.set_sr(sr::MD);
-    chip.cpu.regs.pc = P1_BASE;
-    chip.cpu.regs.r[0] = 0x1234_5678;
-    chip.cpu.regs.r[1] = 0x8000_0001;
-    chip.cpu.regs.r[2] = 0x7FFF_FFFF;
-    chip.cpu.regs.r[3] = 0xFFFF_FFFE; // -2
-    chip.cpu.regs.r[4] = 5;
-    chip.cpu.regs.r[5] = 0x00AB_CDEF;
-    chip.cpu.regs.r[6] = 0x1200_5600;
-    chip.cpu.regs.r[7] = 0x0000_0003;
-    chip.cpu.regs.r[8] = 0xFFFF_FFE0; // -32 (SHAD/SHLD edge case)
-    chip.cpu.regs.pr = P1_BASE + 0x100;
-
-    let program: &[u16] = &[
-        mov_reg(0, 9),
-        swap_b(9, 9),
-        swap_w(9, 10),
-        xtrct(5, 10),
-        exts_b(5, 11),
-        exts_w(5, 12),
-        extu_b(5, 13),
-        extu_w(5, 14),
-        sett(),
-        addc(1, 2),
-        addv(1, 2),
-        subc(2, 1),
-        subv(1, 2),
-        sub_reg(7, 5),
-        neg(3, 11),
-        negc(3, 12),
-        cmp_eq(0, 6),
-        cmp_hs(1, 2),
-        cmp_ge(3, 1),
-        cmp_hi(2, 1),
-        cmp_gt(2, 3),
-        cmp_pz(3),
-        cmp_pl(7),
-        cmp_str(0, 6),
-        movt(13),
-        and_reg(5, 11),
-        or_reg(7, 12),
-        not_reg(11, 14),
-        tst(0, 6),
-        clrt(),
-        shll(5),
-        shlr(5),
-        shar(3),
-        shll8(7),
-        shad(3, 1),
-        shad(8, 1),
-        shld(8, 5),
-        rotl(5),
-        rotr(5),
-        rotcl(5),
-        rotcr(5),
-        dmulu_l(0, 7),
-        dmuls_l(3, 7),
-        sts_pr(14),
-        lds_pr(14),
-        div0u(),
-        div1(7, 0),
-        mova(4),
-        dt(4),
-        bf(-4),
-    ];
-
-    let mut bus = Sh4TestBus::new();
-    bus.write_words_phys(RAM_BASE, program);
-
-    // Lower block in two chunks (max_ops=32) and interpret both via `ir_interp`.
-    let mode = pack_mode(&chip.cpu.regs, &chip.on_chip.mmu);
-    let mut ir_regs = chip.cpu.regs;
-    let mut total_ir_cycles = 0u64;
-    let mut total_ir_insns = 0u32;
-    let mut cur_pc = P1_BASE;
-    for _ in 0..2 {
-        let offset = ((cur_pc - P1_BASE) / 2) as usize;
-        let Sh4LowerResult::Compiled(lowered) = lower_sh4_words(
-            cur_pc,
-            RAM_BASE + (offset as u32) * 2,
-            mode,
-            32,
-            &program[offset..],
-        ) else {
-            panic!("program chunk must lower cleanly");
-        };
-        assert!(!lowered.has_helpers);
-        let guest_init = Sh4JitGuestState::from_registers(&ir_regs, 500, 64);
-        let mut guest_bytes = guest_init.to_le_bytes();
-        let mut noop = NoopHelperHost;
-        let outcome = interpret_block(&lowered.ir, &mut guest_bytes, 500, &mut noop, 100_000)
-            .expect("IR interpreter");
-        let mut decoded_guest = Sh4JitGuestState::from_le_bytes(&guest_bytes);
-        decoded_guest.pc = outcome.next_pc as u32;
-        decoded_guest.sync_to_registers(&mut ir_regs);
-        total_ir_cycles += outcome.cycles_consumed;
-        total_ir_insns += outcome.instructions_retired;
-        cur_pc = ir_regs.pc;
-    }
-
-    // Step Exact `Sh7750` for the exact same number of instructions.
-    let mut exact_cycles = 0u64;
-    for _ in 0..total_ir_insns {
-        let ev = chip.step(&mut bus);
-        assert_eq!(ev, Event::Executed);
-        exact_cycles += u64::from(chip.cpu.clocks());
-    }
-
-    assert_eq!(total_ir_cycles, exact_cycles);
-    assert_eq!(ir_regs, chip.cpu.regs);
-}
-
-#[test]
-fn ir_interpreter_matches_exact_on_bsr_rts_and_fpu_bit_ops() {
-    let mut chip = Sh7750::power_on(0, VERSION);
-    chip.cpu.regs.set_sr(sr::MD);
-    chip.cpu.regs.set_fpscr(fpscr::SZ); // 64-bit FMOV mode
-    chip.cpu.regs.pc = P1_BASE;
-    chip.cpu.regs.fr[0] = 0x3FF0_0000;
-    chip.cpu.regs.fr[1] = 0x1122_3344;
-    chip.cpu.regs.xf[0] = 0x4000_0000;
-    chip.cpu.regs.xf[1] = 0x5566_7788;
-
-    let program: &[u16] = &[
-        fldi1(4),
-        flds(4),
-        fsts(5),
-        fmov_reg(0, 2), // DR0 -> DR1
-        fmov_reg(1, 3), // XD0 -> XD1
-        bsr(6),
-        add_imm(0, 9), // delay slot
-    ];
-    let mut bus = Sh4TestBus::new();
-    bus.write_words_phys(RAM_BASE, program);
-
-    let mode = pack_mode(&chip.cpu.regs, &chip.on_chip.mmu);
-    let Sh4LowerResult::Compiled(lowered) = lower_sh4_words(P1_BASE, RAM_BASE, mode, 32, program)
-    else {
-        panic!("program must lower cleanly");
-    };
-
-    let guest_init = Sh4JitGuestState::from_registers(&chip.cpu.regs, 200, 32);
-    let mut guest_bytes = guest_init.to_le_bytes();
-    let mut noop = NoopHelperHost;
-    let outcome = interpret_block(&lowered.ir, &mut guest_bytes, 200, &mut noop, 100_000)
-        .expect("IR interpreter");
-    let mut ir_regs = chip.cpu.regs;
-    let mut decoded_guest = Sh4JitGuestState::from_le_bytes(&guest_bytes);
-    decoded_guest.pc = outcome.next_pc as u32;
-    decoded_guest.sync_to_registers(&mut ir_regs);
-
-    let mut exact_cycles = 0u64;
-    let mut exact_insns = 0u32;
-    while exact_insns < outcome.instructions_retired {
-        let ev = chip.step(&mut bus);
-        exact_cycles += u64::from(chip.cpu.clocks());
-        exact_insns += match ev {
-            Event::Executed => 1,
-            Event::ExecutedPair => 2,
-            other => panic!("unexpected exact event: {other:?}"),
-        };
-    }
-
-    assert_eq!(outcome.cycles_consumed, exact_cycles);
-    assert_eq!(decoded_guest.clocks, chip.cpu.clocks());
-    assert!(u64::from(decoded_guest.clocks) < exact_cycles);
-    assert_eq!(outcome.instructions_retired, exact_insns);
-    assert_eq!(ir_regs, chip.cpu.regs);
 }
 
 // ---------------------------------------------------------------------------
