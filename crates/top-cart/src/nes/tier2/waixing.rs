@@ -16,6 +16,7 @@
 //! 163.0   2 MiB, 32 KiB banks   8 KiB RAM, auto 4 KiB  header     8 KiB, one bank
 //! 178.0   8 MiB, 16/32 KiB      8 KiB RAM              register   up to 32 KiB, 8 KiB banks
 //! 178.1   8 MiB, 16/32 KiB      8 KiB RAM              register   none (IR sensor at $5000/$6000)
+//! 178.2   as 178.0, with an LPC speech chip at $5000-$5FFF
 //! 551.0   8 MiB, 16/32 KiB      ROM, 8 KiB banks       header     8 KiB, one bank
 //! ```
 //!
@@ -35,6 +36,9 @@
 //! $4801 W  .... .LLL  PRG A16-A14
 //! $4802 W  HHHH HHHH  PRG A24-A17
 //! $4803 W  BBBB BBBB  178: 8 KiB RAM bank.  551: 8 KiB CHR-ROM bank
+//! $5000-$5FFF, 178.2 only
+//!       R  .R.. ....  R = 1: the speech chip takes data
+//!       W  .R.R DDDD  D = LPC data, both R set: run, both clear: reset the chip
 //!
 //! SS   $8000-$BFFF   $C000-$FFFF
 //! 0    32 KiB bank, CPU A14 replaces PRG A14
@@ -75,6 +79,9 @@
 //! 8. **Bank wrap (`TopEmu policy`).** ROM and RAM banks wrap to the populated
 //!    size. An iNES 1.0 header cannot state the RAM of mapper `178`; TopEmu
 //!    then mounts 32 KiB, so that no bank is lost.
+//! 9. **Speech of mapper `178.2`.** The chip takes TMS5220C data \[5]. It stays
+//!    silent: writes have no effect, and `R` always reads 1, so that a program
+//!    never waits for it (`TopEmu policy`, `U-3913`).
 //!
 //! Register storage. `162`, `163`: `prg[0]` = `$5000`, `prg[1]` = `$5100` or
 //! `F` in bit 2, `outer` = `$5200`, `mode` = `$5300`, and `select` holds PPU
@@ -85,8 +92,9 @@
 //! # Known unknowns
 //!
 //! - `U-3478`: the address decode of mappers `178` and `551`.
-//! - Submapper `1` of mapper `163` (ADPCM) and submappers `2` to `3` of mapper
-//!   `178` (speech chip, solder pads) are refused. Submapper `1` of mapper `178`
+//! - `U-3913`: the sound and the ready timing of the speech chip of `178.2`.
+//! - Submapper `1` of mapper `163` (ADPCM, `U-3923`) and submapper `3` of mapper
+//!   `178` (solder pads) are refused. Submapper `1` of mapper `178`
 //!   mounts with its `$6000-$7FFF` IR IRQ enable latch (bit 7, set at power-on)
 //!   and `$5000-$5FFF` bit-0 sensor readback held idle (`0`, `U-3913`).
 //!
@@ -96,6 +104,7 @@
 //! 2. `NESdev` Wiki, iNES Mapper 163, <https://www.nesdev.org/wiki/INES_Mapper_163> (revision `24182`).
 //! 3. `NESdev` Wiki, iNES Mapper 178, <https://www.nesdev.org/wiki/INES_Mapper_178> (revision `22866`).
 //! 4. `NESdev` Wiki, NES 2.0 Mapper 551, <https://www.nesdev.org/wiki/NES_2.0_Mapper_551> (revision `8189`).
+//! 5. `NESdev` Wiki, iNES Mapper 241, "LPC Speech Chip", <https://www.nesdev.org/wiki/INES_Mapper_241>.
 //!
 //! # Provenance
 //!
@@ -114,6 +123,17 @@ const FEEDBACK: u8 = 4;
 /// `Registers::select` bits of the pattern-table switch.
 const PPU_A13: u8 = 1;
 const LATCHED_A9: u8 = 2;
+
+/// Ready bit of the LPC speech chip on mapper `178.2`.
+const SPEECH_READY: u8 = 0x40;
+
+pub(super) const fn speech_ready(addr: u16) -> Option<u8> {
+    if matches!(addr, 0x5000..0x6000) {
+        Some(SPEECH_READY)
+    } else {
+        None
+    }
+}
 
 impl Registers {
     pub(super) fn valid_waixing(self, mapper: u16, submapper: u8) -> bool {

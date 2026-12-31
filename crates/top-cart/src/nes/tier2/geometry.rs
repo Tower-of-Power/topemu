@@ -105,6 +105,7 @@ impl Profile {
             || (mapper == 168 && mirroring != Nametables::Fixed(Mirroring::Vertical))
             || ((super::mmc3_variants::handles(mapper)
                 || (mapper, submapper) == (4, 5)
+                || mapper == 249
                 || (mapper, submapper) == (91, 1)
                 || matches!(
                     mapper,
@@ -133,7 +134,7 @@ pub(in crate::nes) const fn profile(mapper: u16) -> Option<Profile> {
         157 => (1, (32, 16, 256), (8, 0, false)),
         27 => (1, (32, 32, 32), (8, 8, true)),
         244 => (1, (128, 128, 128), (64, 64, true)),
-        285 => (2, (128, 128, 512), (8, 0, false)),
+        285 => (3, (128, 128, 512), (8, 0, false)),
         481 => (1, (256, 256, 256), (8, 0, false)),
         497 => (1, (32, 32, 32), (8, 0, false)),
         521 => (1, (144, 144, 144), (8, 0, false)),
@@ -242,6 +243,9 @@ pub(in crate::nes) const fn profile(mapper: u16) -> Option<Profile> {
         191 => (3, (32, 8, 256), (8, 256, true)),
         194 => (1, (32, 8, 512), (1, 256, true)),
         245 => (1, (32, 8, 1024), (8, 0, false)),
+        // The file order is known only where every scrambled line is connected.
+        249 => (1, (256, 256, 512), (256, 256, true)),
+        328 => (1, (16, 16, 16), (2, 2, true)),
         115 => (1, (32, 16, 512), (8, 512, true)),
         114 => (3, (32, 16, 256), (8, 512, true)),
         224 => (1, (32, 16, 32768), (8, 0, false)),
@@ -257,7 +261,7 @@ pub(in crate::nes) const fn profile(mapper: u16) -> Option<Profile> {
         165 => (1, (32, 8, 512), (4, 512, true)),
         167 => (1, (32, 16, 1024), (8, 0, false)),
         168 => (1, (64, 64, 64), (8, 0, false)),
-        178 => (3, (32, 32, 8192), (8, 0, false)),
+        178 => (7, (32, 32, 8192), (8, 0, false)),
         208 => (3, (32, 32, 512), (8, 256, true)),
         513 => (1, (512, 512, 2048), (8, 0, false)),
         551 => (1, (32, 32, 8192), (8, 2048, true)),
@@ -312,7 +316,7 @@ pub(in crate::nes) const fn always_conflicts(mapper: u16) -> bool {
 pub(in crate::nes) const fn mapper_mirroring(mapper: u16, submapper: u8) -> bool {
     matches!(
         (mapper, submapper),
-        (12 | 14 | 16 | 18 | 27 | 28 | 33 | 37 | 41 | 45 | 47 | 48 | 64 | 65 | 67 | 68 | 74 | 75 | 78 | 80 | 83 | 89 | 90 | 95 | 97 | 105 | 112..=119 | 121 | 123 | 126 | 137..=139 | 141 | 150 | 152..=154 | 156..=159 | 164 | 165 | 167 | 172 | 176..=178 | 187..=189 | 191..=195 | 198 | 199 | 207 | 208 | 209 | 211 | 215 | 219 | 224 | 227 | 228 | 234 | 242 | 243 | 245 | 250 | 252 | 253 | 257 | 263 | 264 | 268 | 285 | 292 | 298 | 422 | 512 | 513 | 514 | 516 | 518 | 519 | 534 | 542 | 544 | 547 | 552 | 555, _) | (4, 5) | (32, 0) | (91, 1) | (210, 2)
+        (12 | 14 | 16 | 18 | 27 | 28 | 33 | 37 | 41 | 45 | 47 | 48 | 64 | 65 | 67 | 68 | 74 | 75 | 78 | 80 | 83 | 89 | 90 | 95 | 97 | 105 | 112..=119 | 121 | 123 | 126 | 137..=139 | 141 | 150 | 152..=154 | 156..=159 | 164 | 165 | 167 | 172 | 176..=178 | 187..=189 | 191..=195 | 198 | 199 | 207 | 208 | 209 | 211 | 215 | 219 | 224 | 227 | 228 | 234 | 242 | 243 | 245 | 249 | 250 | 252 | 253 | 257 | 263 | 264 | 268 | 285 | 292 | 298 | 422 | 512 | 513 | 514 | 516 | 518 | 519 | 534 | 542 | 544 | 547 | 552 | 555, _) | (4, 5) | (32, 0) | (91, 1) | (210, 2)
     )
 }
 
@@ -330,7 +334,7 @@ pub(in crate::nes) const fn memory_aperture(
         (190 | 198 | 257 | 497 | 512 | 514 | 523 | 544 | 560, _) => 8 * KIB,
         (199, _) => return Some((0x5000, 0x3000, 32 * KIB)),
         (176, 2) => return Some((0x5000, 0x3000, 32 * KIB)),
-        (4, 5) => 8 * KIB,
+        (4, 5) | (249, _) => 8 * KIB,
         (16, 0 | 5) => 256,
         (157 | 159, _) => 128,
         (164, _) => 512,
@@ -343,7 +347,7 @@ pub(in crate::nes) const fn memory_aperture(
         (162 | 163 | 551, _) => 8 * KIB,
         (165, _) => 8 * KIB,
         (167, _) => 8 * KIB,
-        (178, 0) => 32 * KIB,
+        (178, 0 | 2) => 32 * KIB,
         (74 | 192, _) => 8 * KIB,
         (195, _) => 8 * KIB,
         (156 | 518, _) => 8 * KIB,
@@ -367,7 +371,7 @@ fn validate_prg_memory(board: &BoardProfile, trainer: &[u8]) -> Result<(), LoadE
     let submapper = board.submapper.value;
     let capacity = ram.max(nvram);
     let allowed = match (mapper, submapper) {
-        (4, 5) => matches!(capacity, 0 | 8192),
+        (4, 5) | (249, _) => matches!(capacity, 0 | 8192),
         (16, 0) => ram == 0 && nvram == 256,
         (16, 5) => ram == 0 && matches!(nvram, 0 | 256),
         (157, _) => ram == 0 && matches!(nvram, 0 | 128),
@@ -377,7 +381,7 @@ fn validate_prg_memory(board: &BoardProfile, trainer: &[u8]) -> Result<(), LoadE
         (80 | 207, _) => matches!(capacity, 0 | 128),
         (547, _) => ram == 8 * KIB && nvram == 8 * KIB && board.battery.value,
         (552, _) => capacity == 5 * KIB,
-        (27 | 96 | 244 | 285 | 481 | 515 | 521 | 533 | 553, _) => {
+        (27 | 96 | 244 | 285 | 328 | 481 | 515 | 521 | 533 | 553, _) => {
             capacity == 0 && !board.battery.value
         }
         (14 | 104 | 116 | 117 | 292, _) | (91, 1) => capacity == 0 && !board.battery.value,
@@ -397,7 +401,7 @@ fn validate_prg_memory(board: &BoardProfile, trainer: &[u8]) -> Result<(), LoadE
         (558, _) => (ram == 0 && matches!(nvram, 0 | 512 | 8192)) || (nvram == 0 && ram == 8192),
         (165, _) => matches!(capacity, 0 | 8192),
         (167, _) => matches!(capacity, 0 | 8192),
-        (178, 0) => matches!(capacity, 0 | 8192 | 16384 | 32768),
+        (178, 0 | 2) => matches!(capacity, 0 | 8192 | 16384 | 32768),
         (199, _) => matches!(capacity, 0 | 8192 | 32768),
         (195, _) => matches!(capacity, 0 | 8192),
         (156 | 518, _) => matches!(capacity, 0 | 8192),

@@ -109,9 +109,9 @@ and use the aggregate tier counts and percentages from the report.
 
 ## Implemented tier-2 cartridge mappers
 
-The staged loader and core implement 159 tier-2 mapper IDs. Together with the
+The staged loader and core implement 161 tier-2 mapper IDs. Together with the
 19 Tier 1 Core IDs and five Tier 1 Expansion Audio IDs, these account for
-183 cartridge mapper IDs.
+185 cartridge mapper IDs.
 The census reports `implemented_tier_2` as a count and percentage of all
 scanned files based on mapper ID. Retail file coverage remains unmeasured.
 
@@ -158,12 +158,13 @@ scanned files based on mapper ID. Retail file coverage remains unmeasured.
 | Namco 3433/3443, 3453, 175 and 340 | 88.0, 154.0, 210.0/1/2 |
 | Namcot 3446 and 3425 | 76.0, 95.0 |
 | Camerica Quattro | 232.0/1 |
-| Mi Hun Che, C&E Decathlon, JY-066, Subor 045N and LOGO, DREAMTECH01, Sachen 3014 and 3013 | 27.0, 244.0, 285.1, 481.0, 497.0, 521.0, 533.0, 553.0 |
+| Mi Hun Che, C&E Decathlon, JY-066, Subor 045N and LOGO, DREAMTECH01, A65AS, Sachen 3014 and 3013 | 27.0, 244.0, 285.0/1, 481.0, 497.0, 521.0, 533.0, 553.0 |
 | Small unlicensed latch boards | 38.0, 41.0, 107.0, 133.0, 143.0, 144.0, 145.0, 149.0, 193.0 |
-| Waixing FS304 and FS305, Nanjing FC-001, Jncota | 162.0, 178.0/1, 163.0, 551.0 |
+| RT-01 test cartridge | 328.0 |
+| Waixing FS304 and FS305, Nanjing FC-001, Jncota | 162.0, 178.0/1/2, 163.0, 551.0 |
 | Dongda PEC-9588 / Yancheng cy2000-3 and Yancheng YC-03-09 (93C66) | 164.0, 558.0 |
 | RacerMate Challenge II | 168.0 |
-| Waixing MMC3 + T9552, Gouder Street Fighter IV / JJ-01 and Sachen SA-9602B | 4.5, 208.0/1, 513.0 |
+| Waixing MMC3 + T9552, Gouder Street Fighter IV / JJ-01 and Sachen SA-9602B | 4.5, 249.0, 208.0/1, 513.0 |
 | Sachen 8259A/B/C/D | 141.0, 138.0, 139.0, 137.0 |
 | Sachen SA-015/SA-630 and SA-020A | 150.0, 243.0 |
 | TXC 05-00002-010 and JV001 boards | 36.0, 132.0, 173.0, 136.0, 147.0, 172.0 |
@@ -181,8 +182,8 @@ scanned files based on mapper ID. Retail file coverage remains unmeasured.
 ## Accepted mappers and submappers
 
 The loader (`crates/top-cart/src/nes/loader.rs`) and
-tier-2 profile table (`crates/top-cart/src/nes/tier2/geometry.rs`) accept 183
-mapper IDs: 24 Tier 1 IDs (19 Core and five Expansion Audio) and 159 Tier 2
+tier-2 profile table (`crates/top-cart/src/nes/tier2/geometry.rs`) accept 185
+mapper IDs: 24 Tier 1 IDs (19 Core and five Expansion Audio) and 161 Tier 2
 IDs. Mapper 148.0 (reported in [#2131](https://github.com/Tower-of-Power/topemu/issues/2131))
 uses the [tier-2 latch](../../crates/top-cart/src/nes/tier2.rs) added by
 [#2142](https://github.com/Tower-of-Power/topemu/pull/2142). The public
@@ -217,11 +218,11 @@ decode remains [open](../unknowns/U-3455-nes-sachen-sa-008-a-latch-decode.md).
 | 121 (0), 123 (0), 126 (0), 132 (0), 133 (0), 136 (0), 137 (0), 138 (0), 139 (0) |
 | 140 (0), 141 (0), 143 (0), 144 (0), 145 (0), 147 (0), 148 (0), 149 (0) |
 | 150 (0), 152 (0), 153 (0), 154 (0), 156 (0), 157 (0), 158 (0), 159 (0), 162 (0), 163 (0) |
-| 164 (0), 165 (0), 167 (0), 168 (0), 172 (0), 173 (0), 176 (0–5), 177 (0), 178 (0–1), 180 (0–2) |
+| 164 (0), 165 (0), 167 (0), 168 (0), 172 (0), 173 (0), 176 (0–5), 177 (0), 178 (0–2), 180 (0–2) |
 | 184 (0), 185 (4–7), 187 (0), 188 (0), 189 (0), 190 (0), 191 (0–1), 192 (0), 193 (0) |
 | 194 (0), 195 (0), 198 (0), 199 (0), 207 (0), 208 (0–1), 209 (0), 210 (0–2), 211 (0), 215 (0–1), 216 (0), 219 (0), 224 (0) |
 | 227 (0), 228 (0), 232 (0–1), 234 (0), 240 (0), 241 (0), 242 (0), 243 (0), 244 (0) |
-| 245 (0), 246 (0), 250 (0), 252 (0), 253 (0), 257 (2), 262 (0), 263 (0), 264 (0), 268 (0–3), 285 (1), 292 (0), 298 (0), 422 (0–1) |
+| 245 (0), 246 (0), 249 (0), 250 (0), 252 (0), 253 (0), 257 (2), 262 (0), 263 (0), 264 (0), 268 (0–3), 285 (0–1), 292 (0), 298 (0), 328 (0), 422 (0–1) |
 | 481 (0), 497 (0), 512 (0), 513 (0), 514 (0), 515 (0), 516 (0), 518 (0), 519 (0), 521 (0), 523 (0), 533 (0), 534 (0–1) |
 | 542 (0), 544 (0), 547 (0), 551 (0), 552 (0), 553 (0), 555 (0), 558 (0), 560 (0–1) |
 
@@ -266,12 +267,14 @@ only.
 [Gouder 208 and Sachen SA-9602B](../../crates/top-cart/src/nes/tier2/mmc3_extra.rs)
 cover 28 unlicensed entries across seven board families (plus the documented
 `208.1` variant). Mapper `4.5` mounts in `Tier2Board` so Tier 1 `MMC3` state is
-unchanged. Mappers `164.0` and `558.0` share the 512-byte 93C66 (`ORG = GND`)
+unchanged. Mapper `249.0` is the same board with the ROM file in another order;
+it mounts with 256 or 512 KiB PRG-ROM and 256 KiB CHR-ROM. Mappers `164.0` and `558.0` share the 512-byte 93C66 (`ORG = GND`)
 Microwire EEPROM engine; `164.0` also supports simultaneous volatile 2 or 8 KiB
 work RAM and 1 bpp pattern-table addressing, while `558.0` distinguishes 512-byte
 EEPROM and 8 KiB battery SRAM populations by PRG-NVRAM size. Mappers `168.0`
 and `513.0` (`UNL-SA-9602B`) track durable CHR-NVRAM; RacerMate's exercise-bike
-peripheral (`0x2C`) and `178.1`'s live infrared receiver remain unimplemented.
+peripheral (`0x2C`), `178.1`'s live infrared receiver and the sound of the LPC
+speech chip on `178.2` remain unimplemented. That chip always reports ready.
 [U-3913](../unknowns/U-3913-nes-microwire-t9552-racermate-and-mmc3-extra.md)
 records the remaining reset, timing and wiring assumptions. Tests use synthetic
 images only.
@@ -321,10 +324,17 @@ wiring and reset questions. Tests use synthetic images only.
 [Unlicensed discrete boards](../../crates/top-cart/src/nes/tier2/simple_latches.rs)
 cover nine entries in the census below. Mapper 27 accepts the 32 KiB PRG
 and 8 KiB CHR layout assigned to Mi Hun Che. Mapper 285 accepts JY-066
-(submapper 1) with 128 or 512 KiB PRG and no work RAM. The loader also
+(submapper 1) and A65AS (submapper 0) with 128 or 512 KiB PRG and no work RAM. The loader also
 recognizes the unambiguous UNIF names `BMC-GF-401CD` and `DREAMTECH01`.
 [U-3908](../unknowns/U-3908-nes-discrete-latch-wiring.md) records limits of
 the register evidence. Only synthetic cartridges are covered by the tests.
+
+[RT-01](../../crates/top-cart/src/nes/tier2/rt01.rs) (`328.0`) covers one
+Russian test cartridge. Two areas of its EPROM have unstable bits, and the
+program checks that they change. TopEmu makes them from a saved read counter,
+so replays and restored states repeat the same values. The loader also accepts
+UNIF `UNL-RT-01`. [U-3925](../unknowns/U-3925-nes-mapper-328-weak-bits.md)
+records what is not known about the cells. Tests use synthetic images only.
 
 [Datach 157.0](../../crates/top-cart/src/nes/tier2/datach.rs) covers seven
 licensed entries. The reader has 8 KiB of unbanked CHR-RAM and a shared
@@ -392,7 +402,7 @@ These counts measure header coverage only.
 | Category | Total entries | `console type="0"` entries | Missing mappers (`type="0"`) | Missing entries (`type="0"`) |
 | --- | ---: | ---: | ---: | ---: |
 | Licensed | 3281 | 3212 | 0 | 0 |
-| Unlicensed | 1091 | 1083 | 9 | 11 |
+| Unlicensed | 1091 | 1083 | 8 | 10 |
 
 Every licensed standard-console mapper ID in this census now has a board
 implementation. Submapper coverage and peripheral support are separate.
@@ -401,17 +411,24 @@ implementation. Submapper coverage and peripheral support are separate.
 
 | Mapper | Entries | Dumps | Board family / notes |
 | ---: | ---: | ---: | --- |
-| 258, 355 | 2 each | 1–2 each | Two-entry boards |
-| 170, 328, 329, 440, 442, 517, 559 | 1 each | 1 each | Unlicensed single-entry boards |
+| 355 | 2 | 2 | PIC16C54 microcontroller raises the IRQ. Documented, not implemented yet |
+| 258 | 2 | 1–2 | [U-3917](../unknowns/U-3917-nes-mapper-258-158b-protection.md): protection reads |
+| 170 | 1 | 1 | [U-3916](../unknowns/U-3916-nes-mapper-170-protection.md): protection registers |
+| 329 | 1 | 1 | [U-3918](../unknowns/U-3918-nes-mapper-329-keyboard.md): PC keyboard interface |
+| 440 | 1 | 1 | [U-3919](../unknowns/U-3919-nes-mapper-440-rec-9388.md): register map |
+| 442 | 1 | 1 | [U-3920](../unknowns/U-3920-nes-mapper-442-golden-key.md): register map |
+| 517 | 1 | 1 | [U-3921](../unknowns/U-3921-nes-mapper-517-microphone-adc.md): microphone converter |
+| 559 | 1 | 1 | [U-3922](../unknowns/U-3922-nes-mapper-559-sanguo-zhi-2.md): register map |
+
+The loader refuses each of these with the name of the board.
 
 ### Missing submappers of mounted mappers (`console type="0"`)
 
 | Mapper.submapper | Category | Entries | Dumps | Notes |
 | --- | --- | ---: | ---: | --- |
 | 1.8 | Licensed | 1 | 1 | Single patched dump |
-| 163.1 | Unlicensed | 1 | 1 | Nanjing NJ-YUYIN0106 with ADPCM |
-| 178.2 | Unlicensed | 1 | 1 | LPC speech |
-| 257.1 | Unlicensed | 1 | 1 | Russian PEC-586, undocumented register layout |
+| 163.1 | Unlicensed | 1 | 1 | Nanjing NJ-YUYIN0106, [U-3923](../unknowns/U-3923-nes-mapper-163-1-adpcm.md): connection of the ADPCM chip |
+| 257.1 | Unlicensed | 1 | 1 | Russian PEC-586, [U-3924](../unknowns/U-3924-nes-pec-586-russian.md): register map |
 
 ### Entries outside `console type="0"`
 
@@ -432,13 +449,12 @@ header alone does not establish a new board.
 
 For unlicensed releases, each comma-separated ID below gets its own PR.
 Take the highest counts first within a group. The submapper counts are
-separate from the 11 entries.
+separate from the 10 entries.
 
 | Order | Mappers or variants | Scope and dependencies |
 | --- | --- | --- |
 | 1 | 355 | Account for the PIC16C54 MCU and Misc ROM on 355. |
-| 2 | 329, 440, 442, 517, 163.1, 178.2 | Peripheral and educational boards, then separate ADPCM and LPC speech implementations. |
-| Research first | 258, 170, 257.1, 328, 559 | Confirm the tentative 258 assignment, obtain register evidence for 170, 257.1 and 559, and establish what drives RT-01 reads. Keep unresolved boards refused. |
+| Evidence first | 170, 258, 329, 440, 442, 517, 559, 163.1, 257.1 | Public documentation gives no register map or protocol. Each has an unknown file (U-3916 to U-3924) that says what to measure. Keep them refused. |
 
 For each PR, document the hardware and open questions, exercise synthetic
 images through the loader and a save/load cycle, and remove only the refusal

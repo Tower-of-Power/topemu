@@ -4,9 +4,9 @@
 //! ## Used in
 //!
 //! Eight standard-console mapper IDs from the release census in #2131.
-//! Only the 32 + 8 KiB Mi Hun Che assignment of 27 and the JY-066 wiring
-//! of 285 are covered. The older VRC assignment and ambiguous A65AS UNIF
-//! name do not identify these boards reliably \[1]\[3]\[9].
+//! Only the 32 + 8 KiB Mi Hun Che assignment of 27 is covered, and both
+//! wirings of 285. The older VRC assignment and the A65AS UNIF name, shared
+//! by both wirings, do not identify a board reliably \[1]\[3]\[9].
 //!
 //! ## Overview
 //!
@@ -18,6 +18,7 @@
 //! Board                  PRG ROM   CHR ROM/RAM  CPU RAM  CIRAM
 //!  27 Mi Hun Che              32       8 / -       -     latch
 //! 244 C&E Decathlon          128      64 / -       -     pads
+//! 285.0 A65AS             128/512      - / 8       -     latch
 //! 285.1 JY-066            128/512      - / 8       -     latch
 //! 481 Subor 045N             256       - / 8       -     pads
 //! 497 Subor LOGO              32       - / 32      8     pads
@@ -33,7 +34,8 @@
 //!  27 $8000       W    .......C  C drives CHR A12 and CIRAM A10
 //!     $8001-FFFF  W    ........  CPU A0 drives those same two pins
 //! 244 $8000-FFFF  W    .SSSTBBB  permute bank B, T=0 PRG, T=1 CHR
-//! 285 $8000-FFFF  W    SPQOHBBB  S,Q,H mirroring, P,Q,O,B banking
+//! 285.0 $8000-FFFF W   SPMOOBBB  S,M mirroring, P,O,B banking
+//! 285.1 $8000-FFFF W   SPQOHBBB  S,Q,H mirroring, P,Q,O,B banking
 //! 481 $8000-FFFF  W    O....BBB  outer 128 KiB O, inner 16 KiB B
 //! 497 $6000-7FFF  RW   RRRRRRRR  unbanked work RAM
 //!     $8000-FFFF  W    ......MM  pattern RAM mode
@@ -54,11 +56,12 @@
 //!    bits, S1 exchanges them. For CHR apply the swaps 0/1, 1/2, 2/0 in
 //!    order for S0, S1, S2. Code 7 complements all three bits instead.
 //!    PRG and CHR windows are 32 and 8 KiB respectively \[2].
-//! 3. JY-066 selects the 128 KiB block with Q:O. With P clear, $8000
+//! 3. JY-066 selects the 128 KiB block with Q:O, A65AS with its two O
+//!    bits (D4 is PRG A18). On both, with P clear, $8000
 //!    selects B, $C000 selects 7. With P set, CPU A14 replaces B0.
-//!    S clear selects vertical/horizontal via H. S set selects one
-//!    screen via Q. Smaller chips omit unconnected high lines \[3].
-//!    Keeping Q:O in paired mode on the large chip is policy (U-3908).
+//!    S clear selects vertical/horizontal via H on JY-066 and via M on
+//!    A65AS. S set selects one screen via Q or M. Smaller chips omit unconnected high lines \[3].
+//!    Keeping the block in paired mode on the large chip is policy (U-3908).
 //! 4. On 481 both windows follow O. The upper one always selects
 //!    inner bank 7, even when the lower one is also on 7 \[4].
 //! 5. On 497 the lower 4 KiB always uses page 0. Modes 0/1 map page 1
@@ -75,13 +78,13 @@
 //! 8. On 553 only $C000-$FFFF selects ROM. The 74LS244 drives $3A on
 //!    the other half. No writes affect either output \[8].
 //! 9. Use existing tier-2 registers only. Save bank numbers, the full
-//!    JY-066 latch in `prg[0]` and the full 3014 nibble in `chr[0]`.
+//!    285 latch in `prg[0]` and the full 3014 nibble in `chr[0]`.
 //!    Cold latches are zero and CPU reset preserves them (policy).
 //!
 //! ## Known unknowns
 //!
 //! U-3908 covers latch startup, undocumented conflicts, the 27 assignment,
-//! unused 244 code 6, JY-066 outer lines, LOGO edge cases and 3014 contention.
+//! unused 244 code 6, 285 outer lines, LOGO edge cases and 3014 contention.
 //!
 //! ## References
 //!
@@ -113,9 +116,10 @@
 
 use super::{Mirroring, Registers, Tier2Board, hv, one_screen};
 
-fn jy066_mirroring(latch: u8) -> Mirroring {
+fn mirroring_285(submapper: u8, latch: u8) -> Mirroring {
     if latch & 0x80 == 0 {
-        hv(latch & 8 != 0)
+        let horizontal = if submapper == 0 { 0x20 } else { 8 };
+        hv(latch & horizontal != 0)
     } else {
         one_screen(latch & 0x20 != 0)
     }
@@ -131,7 +135,7 @@ fn exchange(bank: u8, a: u8, b: u8) -> u8 {
 }
 
 impl Registers {
-    pub(super) fn valid_simple_latches(self, mapper: u16) -> bool {
+    pub(super) fn valid_simple_latches(self, mapper: u16, submapper: u8) -> bool {
         match mapper {
             27 => {
                 self.only_latches(0, [1, 0]) && self.mirroring == one_screen(self.chr[0] != 0) as u8
@@ -139,7 +143,7 @@ impl Registers {
             244 => self.only_latches(3, [7, 0]),
             285 => {
                 self.only_latches(u8::MAX, [0, 0])
-                    && self.mirroring == jy066_mirroring(self.prg[0]) as u8
+                    && self.mirroring == mirroring_285(submapper, self.prg[0]) as u8
             }
             481 | 521 => self.only_latches(15, [0, 0]),
             497 => self.mode <= 1 && Self { mode: 0, ..self }.only_latches(0, [3, 3]),
@@ -176,9 +180,9 @@ impl Registers {
     }
 
     /// The two upper PRG lines remain common to both 16 KiB slots.
-    pub(super) fn jy066_bank(&self, upper: bool) -> usize {
+    pub(super) fn bank_285(&self, submapper: u8, upper: bool) -> usize {
         let latch = self.prg[0];
-        let block = (latch >> 1) & 0x18;
+        let block = (latch >> u8::from(submapper != 0)) & 0x18;
         let inner = if latch & 0x40 != 0 {
             (latch & 6) | u8::from(upper)
         } else if upper {
@@ -209,6 +213,7 @@ impl Registers {
 
 impl Tier2Board {
     pub(super) fn write_simple_latch(&mut self, addr: u16, value: u8) {
+        let submapper = self.config.submapper;
         let regs = &mut self.state.regs;
         match (self.config.mapper, addr) {
             (27, 0x8000..) => {
@@ -223,7 +228,7 @@ impl Tier2Board {
             (244, 0x8000..) => regs.latch_decathlon(value),
             (285, 0x8000..) => {
                 regs.prg[0] = value;
-                self.set_mirroring(jy066_mirroring(value));
+                self.set_mirroring(mirroring_285(submapper, value));
             }
             (481, 0x8000..) => regs.prg[0] = ((value >> 4) & 8) | (value & 7),
             (497, 0x8000..) => regs.chr[0] = value & 3,
@@ -240,26 +245,36 @@ mod tests {
 
     #[test]
     fn simple_latches_reject_unwired_state_and_inconsistent_outputs() {
-        for mapper in [27, 244, 285, 481, 497, 521, 533, 553] {
+        for (mapper, sub) in [
+            (27, 0),
+            (244, 0),
+            (285, 0),
+            (285, 1),
+            (481, 0),
+            (497, 0),
+            (521, 0),
+            (533, 0),
+            (553, 0),
+        ] {
             let mut regs = Registers::cold(if mapper == 27 {
                 Mirroring::OneScreenLow
             } else {
                 Mirroring::Vertical
             });
-            assert!(regs.valid_simple_latches(mapper));
+            assert!(regs.valid_simple_latches(mapper, sub));
             regs.select = 1;
-            assert!(!regs.valid_simple_latches(mapper));
+            assert!(!regs.valid_simple_latches(mapper, sub));
             regs.select = 0;
             match mapper {
                 27 => regs.chr[0] = 1,
                 244 => regs.chr[0] = 8,
-                285 => regs.prg[0] = 8,
+                285 => regs.prg[0] = if sub == 0 { 0x20 } else { 8 },
                 481 | 521 => regs.prg[0] = 16,
                 497 => regs.mode = 2,
                 533 => regs.chr[0] = 16,
                 _ => regs.prg[0] = 1,
             }
-            assert!(!regs.valid_simple_latches(mapper));
+            assert!(!regs.valid_simple_latches(mapper, sub));
         }
     }
 }
