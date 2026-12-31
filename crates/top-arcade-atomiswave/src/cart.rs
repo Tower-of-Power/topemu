@@ -1186,7 +1186,7 @@ impl Cartridge {
         let header =
             CartridgeHeader::parse(&image, &logic).ok_or(ProtectionError::DataBase { base: 0 })?;
         let base = header.data_base;
-        if base == 0 || !base.is_multiple_of(2) || base >= image.size() {
+        if base == 0 || base % 2 != 0 || base >= image.size() {
             return Err(ProtectionError::DataBase { base });
         }
         let (offset, bytes) = (header.program_offset, header.program_bytes);
