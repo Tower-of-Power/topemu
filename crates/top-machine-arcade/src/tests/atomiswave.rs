@@ -668,6 +668,66 @@ fn atomiswave_m1_cartridge_pio_g1_dma_and_sh4_handoff() {
     assert_eq!(cab.board().irq().read(SB_ISTERR).unwrap_or(0), 0);
 }
 
+/// Starts a slot DMA from the boot ROM and polls `SB_GDST` in the ROM, the way
+/// firmware does, with the instruction cache on. `area` is where the code runs.
+fn boot_rom_dma_poll(area: u32) -> Vec<u8> {
+    const CCR: u32 = 0xFF00_001C;
+    const ICACHE_ON: u32 = 0x0900;
+    let mut asm = Sh4Asm::new();
+    asm.write32(CCR, ICACHE_ON);
+    asm.write32(
+        P2_G1 + SB_GDAPRO,
+        ProtectionRange::encode(GDAPRO_KEY, 0x40, 0x4F),
+    );
+    asm.write32(P2_G1 + SB_GDSTAR, 0x0C00_5000);
+    asm.write32(P2_G1 + SB_GDLEN, 64);
+    asm.write32(P2_G1 + SB_GDDIR, 1);
+    asm.write32(P2_G1 + SB_GDEN, 1);
+    asm.mov_l_imm(3, P2_G1 + SB_GDST);
+    let after_jump = u32::try_from((asm.code.len() + 3) * 2).unwrap();
+    asm.mov_l_imm(7, area + after_jump);
+    asm.jmp(7);
+    asm.nop();
+    asm.write32(P2_G1 + SB_GDST, 1);
+    asm.load32(1, 3);
+    asm.emit(0x2118); // TST R1,R1
+    asm.emit(0x8BFC); // BF to the load
+    asm.write32(P2_RAM + 0x9000, 0x600D_F00D);
+    asm.sleep_loop();
+    asm.finish()
+}
+
+#[test]
+fn atomiswave_empty_slot_dma_completes_under_a_cached_poll_loop() {
+    const ROM_CLOSED: u32 = 1 << sb_err::G1_ROM_FLASH_ACCESS_DURING_DMA;
+    for (area, cached) in [(0x8000_0000, true), (0xA000_0000, false)] {
+        let regions = assemble_aw_regions(&boot_rom_dma_poll(area), None, None);
+        let mut system =
+            Arcade::power_on(BoardId::Atomiswave, &regions, 0, None, NonZeroU64::MIN).unwrap();
+        run(&mut system, G1_TICKS_PER_UNIT * 8);
+        let board = cabinet(&system).board();
+        let ram = board.main_ram().bytes();
+        let errors = board.irq().read(SB_ISTERR).unwrap();
+        if cached {
+            // Nothing drives the bus of an empty slot, and the DMA ends.
+            assert_eq!(&ram[0x5000..0x5040], &[0xFF; 64]);
+            assert_eq!(&ram[0x5040..0x5060], &[0; 32]);
+            assert_ne!(
+                board.irq().read(SB_ISTNRM).unwrap() & (1 << sb_nrm::G1_DMA_DONE),
+                0
+            );
+            assert_eq!(&ram[0x9000..0x9004], &0x600D_F00Du32.to_le_bytes());
+            assert_eq!(errors & ROM_CLOSED, 0);
+            assert_eq!(board.sh4().cpu.expevt, 0);
+        } else {
+            // From P2 the loop needs the bus that the DMA holds.
+            assert_ne!(errors & ROM_CLOSED, 0);
+            assert_eq!(&ram[0x9000..0x9004], &[0; 4]);
+            assert_eq!(board.sh4().cpu.expevt, 0x20);
+        }
+    }
+}
+
 #[test]
 fn atomiswave_m1_g1_dma_denied_and_truncated_failures() {
     let cart_prog = vec![0xAAu8; 0x1000];

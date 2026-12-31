@@ -165,6 +165,33 @@ pub const fn comm_module_region(length: usize, erased: u8) -> RomRegion {
     }
 }
 
+/// Sammy firmware set, `IC23` first listing (`README.md` §3, `single-source`).
+///
+/// The dump holds little-endian instruction words in address order, so it
+/// loads [`LoadOp::Raw`]. The second listing differs from this one in six
+/// bytes and stays outside the recipe until a revision can be selected.
+pub const AWBIOS: RomSetDef = RomSetDef {
+    regions: &[ic23_region()],
+    entries: &[RomEntry {
+        name: "bios0.ic23",
+        region: BOOT_FLASH_IC23,
+        offset: 0,
+        length: BOOT_FLASH_IC23_BYTES,
+        sha1: AWBIOS_IC23_REV1_SHA1,
+        crc32: 0x719b_2b0b,
+        op: LoadOp::Raw,
+        flags: RomFlags::NONE,
+    }],
+    ..RomSetDef::empty("awbios")
+};
+
+/// The motherboard with its firmware and an empty cartridge slot.
+pub const NO_CARTRIDGE: GameDef = GameDef {
+    title: "Atomiswave (no cartridge)",
+    driver: &DRIVER,
+    set: &AWBIOS,
+};
+
 /// Project-owned synthetic diagnostic BIOS payload for media-free CI testing.
 pub const DIAGNOSTIC_BIOS_BYTES: &[u8] = b"TopEmu Atomiswave diagnostic BIOS\n";
 /// Project-owned synthetic diagnostic cartridge payload for media-free CI testing.
@@ -262,6 +289,25 @@ mod tests {
         assert_eq!(regions[1].length, 524_288);
         assert_eq!(regions[3].length, 320 * 1024 * 1024);
         assert_eq!(regions[3].erased, 0x00);
+    }
+
+    #[test]
+    fn firmware_recipe_fills_ic23_and_names_no_cartridge() {
+        const FIRMWARE: DriverRegistry = DriverRegistry {
+            games: &[NO_CARTRIDGE],
+            auxiliary: &[AWBIOS],
+        };
+        let layout = FIRMWARE.resolve(&AWBIOS).unwrap();
+        assert_eq!(layout.sets.len(), 1);
+        assert_eq!(layout.sets[0].set_name, "awbios");
+        assert_eq!(AWBIOS.regions[0].id, BOOT_FLASH_IC23);
+        assert_eq!(AWBIOS.entries[0].length, BOOT_FLASH_IC23_BYTES);
+        // A file with another content does not pass as the firmware.
+        let other = [0u8; BOOT_FLASH_IC23_BYTES];
+        assert_eq!(
+            assemble_regions(&layout, &[("bios0.ic23", &other[..])][..]).unwrap_err(),
+            RomError::Missing("bios0.ic23")
+        );
     }
 
     #[test]
