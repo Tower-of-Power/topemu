@@ -30,3 +30,5 @@ Trace reset pins on a named MD/PBC combination, start from distinctive RAM and m
 ## Current implementation choice
 
 Only expose the SMS1 polled Reset on appropriate boards. Keep physical MD host reset-domain mapping unresolved. §3.2 applies only to direct boot.
+
+The host's warm reset of an emulated console restarts everything inside it and leaves the devices in the controller ports alone, with their own counters and latches, because the connector has no reset line. Whether the supply on pin 5 dips on a real restart, and whether a Paddle or Sports Pad would then restart too, is not known.

@@ -727,6 +727,13 @@ fn enhanced_state_resumes_at_opening_and_mid_attack_and_echo() {
             baseline.sms_decode(&bytes, &mut baseline.state_scratch()),
             Err(top_state::StateError::IncompatibleOption("Enhanced PSG"))
         );
+        // An image from before the last epoch still names the option.
+        let mut older = bytes.clone();
+        older[10..14].copy_from_slice(&20_u32.to_be_bytes());
+        assert_eq!(
+            baseline.sms_decode(&older, &mut baseline.state_scratch()),
+            Err(top_state::StateError::IncompatibleOption("Enhanced PSG"))
+        );
         assert_eq!(hash(&mut baseline), original_off);
         let mut expected = Pcm::default();
         run(&mut system, &mut recovery, &mut expected, end);

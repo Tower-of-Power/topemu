@@ -507,6 +507,11 @@ and grid phase. Older compatible Files migrate at the new gain. The GG
 pair requires its exact epoch and Enhanced PSG requires its matching
 revision.
 
+A warm reset of a single Sega 8-bit console now keeps the devices and the
+held buttons at its controller ports. That advances SMS/GG to epoch **22**,
+Enhanced PSG to **23** and SG/SC to **24**. No chunk layout changes, and Files
+of the earlier epochs load as `Migrated`. The linked GG pair stays at 2.
+
 MACH v7 records the shared fast VDP DMA and first-rise six-button timing
 on native MD and cartridge 32X. It reads the v6 payload as-is and reports
 `Migrated`. Positional images bind MD epoch **12** and 32X epochs **37**
