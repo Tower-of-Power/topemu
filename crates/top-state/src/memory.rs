@@ -115,6 +115,12 @@ impl MemBlock {
         &self.data
     }
 
+    /// The image that a media-backed block started from.
+    #[must_use]
+    pub fn base(&self) -> Option<&[u8]> {
+        self.base.as_deref()
+    }
+
     #[must_use]
     pub fn get(&self, i: usize) -> Option<u8> {
         self.data.get(i).copied()

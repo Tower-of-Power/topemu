@@ -945,6 +945,116 @@ fn pod_snapshot_roundtrips_and_validation_refuses_corrupt_state() {
 }
 
 // ---------------------------------------------------------------------------
+// Saved boot flash changes
+// ---------------------------------------------------------------------------
+
+fn flash_command(mem: &mut BootMemory, now: u64, steps: &[(u32, u8)]) {
+    for &(addr, value) in steps {
+        assert!(mem.write_byte(now, addr, value));
+    }
+    mem.settle(now + 1_000);
+}
+
+fn program_flash(mem: &mut BootMemory, now: u64, addr: u32, value: u8) {
+    let steps = [(0x555, 0xAA), (0x2AA, 0x55), (0x555, 0xA0), (addr, value)];
+    flash_command(mem, now, &steps);
+}
+
+#[test]
+fn flash_changes_hold_only_what_was_written_and_fit_one_image() {
+    let cfg = BootFlashConfig {
+        program_ticks: 100,
+        sector_erase_ticks: 500,
+        ..BootFlashConfig::ic23_default()
+    };
+    // No byte of this image is erased.
+    let image: Vec<u8> = (0..IC23_BYTES)
+        .map(|at| u8::try_from(at % 251).unwrap())
+        .collect();
+    let marks = IC23_BYTES / 8;
+    let mut mem = BootMemory::new(cfg, &image, 0).unwrap();
+    assert_eq!(mem.flash_changes(), vec![0; marks]);
+    let started = mem.flash_revision();
+
+    // Programming clears bits: 21 & 1.
+    let at = 0x1_C123_usize;
+    assert_eq!(image[at], 21);
+    program_flash(&mut mem, 0, 0x1_C123, 0x01);
+    let written = mem.flash_revision();
+    assert_ne!(written, started);
+    let one = mem.flash_changes();
+    assert_eq!(one.len(), marks + 1);
+    assert_eq!((one[at / 8], one[marks]), (1 << 3, 1));
+    // A write that keeps the byte is not a change.
+    program_flash(&mut mem, 2_000, 0x1_0000, 0xFF);
+    assert_eq!(mem.flash_changes(), one);
+
+    // An erased sector shows as erased. The firmware bytes that were there
+    // cannot be read from the changes.
+    let erase = [
+        (0x555, 0xAA),
+        (0x2AA, 0x55),
+        (0x555, 0x80),
+        (0x555, 0xAA),
+        (0x2AA, 0x55),
+        (0x1_8000, 0x30),
+    ];
+    flash_command(&mut mem, 4_000, &erase);
+    let erased = mem.flash_revision();
+    assert_ne!(erased, written);
+    // Reads, the SRAM and a command that is not complete leave the flash alone.
+    assert!(mem.read_byte(6_000, 0x1_C123).is_some());
+    assert!(mem.write_byte(6_000, SRAM_BASE, 1));
+    assert!(mem.write_byte(6_000, 0x555, 0xAA));
+    mem.reset_command_fsm();
+    assert_eq!(mem.flash_revision(), erased);
+    // A restored state can bring other bytes.
+    mem.load_state(mem.save_state(), 6_000).unwrap();
+    assert_ne!(mem.flash_revision(), erased);
+    let changes = mem.flash_changes();
+    let (written, erased) = changes[marks..].split_last().unwrap();
+    assert_eq!(*written, 1);
+    assert_eq!(erased, vec![FLASH_ERASED; IC23_SECTOR_BYTES]);
+
+    let mut again = BootMemory::new(cfg, &image, 0).unwrap();
+    again.load_flash_changes(&changes).unwrap();
+    assert_eq!(again.flash_bytes(), mem.flash_bytes());
+    assert_eq!(again.flash_changes(), changes);
+    again.load_flash_changes(&vec![0; marks]).unwrap();
+    assert_eq!(again.flash_bytes(), image);
+
+    // Lengths that do not match the marks, and another image.
+    let mut long = changes.clone();
+    long.push(0);
+    let short = &changes[..changes.len() - 1];
+    for wrong in [&[][..], &changes[..marks - 1], short, &long[..]] {
+        let refused = again.load_flash_changes(wrong);
+        assert_eq!(refused, Err(MemoryError::InvalidChanges));
+        assert_eq!(again.flash_bytes(), image);
+    }
+    let mut blank = BootMemory::erased(cfg, 0).unwrap();
+    let refused = blank.load_flash_changes(&changes);
+    assert_eq!(refused, Err(MemoryError::InvalidChanges));
+}
+
+#[test]
+fn flash_changes_cover_the_hidden_slices_of_ic48() {
+    let cfg = BootFlashConfig {
+        program_ticks: 100,
+        ..BootFlashConfig::ic48_default()
+    };
+    let mut mem = BootMemory::erased(cfg, 3).unwrap();
+    program_flash(&mut mem, 0, 0x1_0000, 0x42);
+    mem.set_active_slice(0).unwrap();
+    let changes = mem.flash_changes();
+    assert_eq!(changes.len(), IC48_BYTES / 8 + 1);
+    assert_eq!((changes[0x7_0000 / 8], changes[IC48_BYTES / 8]), (1, 0x42));
+    let mut again = BootMemory::erased(cfg, 0).unwrap();
+    again.load_flash_changes(&changes).unwrap();
+    assert_eq!(again.peek_flash_slice(3, 0x1_0000), Some(0x42));
+}
+
+// ---------------------------------------------------------------------------
 // M3b: IC48 512 KiB boot flash, board revisions & full 4-PCB cartridge suite
 // ---------------------------------------------------------------------------
 

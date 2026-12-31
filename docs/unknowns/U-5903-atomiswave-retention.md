@@ -34,5 +34,5 @@ on disposable test data.
 
 ## Current implementation choice
 
-The entire SRAM has a save file for each set. Boot flash changes have none yet
-(U-5902). Leave layout and clear policy to the BIOS.
+The entire SRAM has a save file for each set, and the changes of the boot flash
+have another one (U-5902). Leave layout and clear policy to the BIOS.
