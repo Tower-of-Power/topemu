@@ -202,7 +202,7 @@ mod tests {
     fn call(
         server: &mut Server,
         tool: &str,
-        arguments: Value,
+        arguments: &Value,
     ) -> std::result::Result<Value, String> {
         let request = json!({
             "jsonrpc": "2.0", "id": 1, "method": "tools/call",
@@ -247,7 +247,7 @@ mod tests {
         let opened = call(
             &mut server,
             "movie.open",
-            json!({"path": files.movie, "media": [files.game]}),
+            &json!({"path": files.movie, "media": [files.game]}),
         )
         .unwrap();
         assert_eq!(opened["movie"]["mode"], "playing");
@@ -260,13 +260,13 @@ mod tests {
     fn a_recording_opens_plays_to_a_breakpoint_and_goes_on_live() {
         let files = files();
         let mut server = super::super::server(&[]).unwrap();
-        let report = call(&mut server, "movie.inspect", json!({"path": files.movie})).unwrap();
+        let report = call(&mut server, "movie.inspect", &json!({"path": files.movie})).unwrap();
         assert_eq!(report["fields"], FIELDS);
         assert_eq!(report["replay"]["supported"], true);
         assert_eq!(report["replay"]["mediaFiles"].as_array().unwrap().len(), 1);
 
         let mut server = open(&files);
-        let played = call(&mut server, "movie.play", json!({"to": 2})).unwrap();
+        let played = call(&mut server, "movie.play", &json!({"to": 2})).unwrap();
         assert_eq!(
             (&played["reached"], &played["frames"]),
             (&true.into(), &2.into())
@@ -277,64 +277,64 @@ mod tests {
         let point = call(
             &mut server,
             "breakpoint.create",
-            json!({"address": "0x202"}),
+            &json!({"address": "0x202"}),
         )
         .unwrap();
-        let played = call(&mut server, "movie.play", json!({})).unwrap();
+        let played = call(&mut server, "movie.play", &json!({})).unwrap();
         assert_eq!(played["breakpoint_hit"]["handle"], point["handle"]);
         assert_eq!(played["reached"], false);
         // It stands inside the third field.
         assert_eq!(played["status"]["movie"]["field"], 2);
-        call(&mut server, "cpu.registers", json!({})).unwrap();
-        call(&mut server, "video.screenshot", json!({})).unwrap();
+        call(&mut server, "cpu.registers", &json!({})).unwrap();
+        call(&mut server, "video.screenshot", &json!({})).unwrap();
         let read = json!({"address": "0xff0000", "length": 4});
-        let counted = call(&mut server, "memory.read", read).unwrap();
+        let counted = call(&mut server, "memory.read", &read).unwrap();
         assert_ne!(counted["bytes"], json!([0, 0, 0, 0]), "{counted}");
         let write = json!({"address": "0xff0000", "bytes": [1]});
-        let refused = call(&mut server, "memory.write", write.clone()).unwrap_err();
+        let refused = call(&mut server, "memory.write", &write).unwrap_err();
         assert!(refused.contains("movie.stop"), "{refused}");
 
         call(
             &mut server,
             "breakpoint.delete",
-            json!({"handle": point["handle"]}),
+            &json!({"handle": point["handle"]}),
         )
         .unwrap();
-        let played = call(&mut server, "movie.play", json!({})).unwrap();
+        let played = call(&mut server, "movie.play", &json!({})).unwrap();
         assert_eq!(played["reached"], true);
         let status = &played["status"]["movie"];
         assert_eq!(status["mode"], "ended");
         assert_eq!(status["outcome"], "reproduced", "{status}");
         assert_eq!(status["lastMatch"], FIELDS);
 
-        let live = call(&mut server, "run.step_frames", json!({"frames": 2})).unwrap();
+        let live = call(&mut server, "run.step_frames", &json!({"frames": 2})).unwrap();
         assert_eq!(live["frames"], 2);
-        let status = call(&mut server, "movie.status", json!({})).unwrap();
+        let status = call(&mut server, "movie.status", &json!({})).unwrap();
         assert_eq!(status["mode"], "live");
         assert_eq!(status["outcome"], "reproduced");
-        call(&mut server, "memory.write", write).unwrap();
+        call(&mut server, "memory.write", &write).unwrap();
     }
 
     #[test]
     fn a_session_leaves_the_movie_when_asked() {
         let mut server = open(&files());
-        call(&mut server, "movie.play", json!({"fields": 1})).unwrap();
+        call(&mut server, "movie.play", &json!({"fields": 1})).unwrap();
         // A state keeps its place in the movie.
-        call(&mut server, "state.save", json!({"slot": "a"})).unwrap();
-        call(&mut server, "movie.play", json!({"fields": 2})).unwrap();
-        let loaded = call(&mut server, "state.load", json!({"slot": "a"})).unwrap();
+        call(&mut server, "state.save", &json!({"slot": "a"})).unwrap();
+        call(&mut server, "movie.play", &json!({"fields": 2})).unwrap();
+        let loaded = call(&mut server, "state.load", &json!({"slot": "a"})).unwrap();
         assert_eq!(
             (&loaded["movie"]["mode"], &loaded["movie"]["field"]),
             (&"playing".into(), &1.into())
         );
-        call(&mut server, "movie.stop", json!({})).unwrap();
-        let status = call(&mut server, "movie.status", json!({})).unwrap();
+        call(&mut server, "movie.stop", &json!({})).unwrap();
+        let status = call(&mut server, "movie.status", &json!({})).unwrap();
         assert_eq!(
             (&status["mode"], &status["field"]),
             (&"live".into(), &1.into())
         );
-        call(&mut server, "input.set", json!({"buttons": ["start"]})).unwrap();
-        let live = call(&mut server, "run.step_frames", json!({"frames": 9})).unwrap();
+        call(&mut server, "input.set", &json!({"buttons": ["start"]})).unwrap();
+        let live = call(&mut server, "run.step_frames", &json!({"frames": 9})).unwrap();
         assert_eq!(live["frames"], 9);
     }
 
@@ -350,7 +350,7 @@ mod tests {
         std::fs::write(&files.movie, files.recorded.encode().unwrap()).unwrap();
 
         let mut server = open(&files);
-        let played = call(&mut server, "movie.play", json!({})).unwrap();
+        let played = call(&mut server, "movie.play", &json!({})).unwrap();
         assert_eq!(played["breakpoint_hit"]["handle"], Value::Null);
         let status = &played["status"]["movie"];
         assert_eq!(status["lastMatch"], 0);
@@ -359,7 +359,7 @@ mod tests {
         assert_eq!(divergence["field"], FIELDS);
         assert_eq!(divergence["expected"]["state"], format!("{forged:016x}"));
         assert_eq!(divergence["found"]["state"], format!("{recorded:016x}"));
-        let played = call(&mut server, "movie.play", json!({})).unwrap();
+        let played = call(&mut server, "movie.play", &json!({})).unwrap();
         assert_eq!(played["status"]["movie"]["mode"], "ended");
         assert_eq!(played["status"]["movie"]["divergence"], *divergence);
     }
@@ -374,10 +374,10 @@ mod tests {
         let refused = call(
             &mut server,
             "movie.open",
-            json!({"path": files.movie, "media": [files.game]}),
+            &json!({"path": files.movie, "media": [files.game]}),
         )
         .unwrap_err();
-        let report = call(&mut server, "movie.inspect", json!({"path": files.movie})).unwrap();
+        let report = call(&mut server, "movie.inspect", &json!({"path": files.movie})).unwrap();
         let expected = report["replay"]["mediaFiles"][0]["digest"]
             .as_str()
             .unwrap();

@@ -13,7 +13,7 @@ use top_session::{Format, GbSession, MdSettings};
 use super::*;
 use crate::{
     Runtime, RuntimeOptions,
-    launch::replay::{ReplayError, ReplayFiles, ReplayMachine, cores, inspect, open},
+    launch::replay::{ReplayError, ReplayFiles, ReplayMachine, cores, hex, inspect, open},
 };
 
 /// A folder for media with another one for firmware in it.
@@ -100,10 +100,6 @@ fn mega_drive(rom: &[u8]) -> DebugSession {
             None,
         )
         .unwrap()
-}
-
-fn hex(bytes: &[u8]) -> String {
-    bytes.iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
 fn sha256(bytes: &[u8]) -> String {

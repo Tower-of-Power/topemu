@@ -39,7 +39,7 @@ mod verify;
 struct Rig<'a> {
     driver: Driver<'a>,
     events: EventReceiver,
-    _commands: mpsc::Sender<Message>,
+    commands: mpsc::Sender<Message>,
     _frames: crate::FrameReceiver,
 }
 
@@ -73,7 +73,7 @@ fn rig<S: RuntimeSession + 'static>(
     Rig {
         driver,
         events,
-        _commands: commands,
+        commands,
         _frames: frames,
     }
 }
@@ -873,7 +873,7 @@ fn probe<T: Send + 'static>(
     let operation = Box::new(move |probe: Result<&mut dyn top_host_api::Probe, _>| {
         send.send(probe.map(operation)).unwrap();
     });
-    rig._commands.send(Message::Debug(operation)).unwrap();
+    rig.commands.send(Message::Debug(operation)).unwrap();
     rig.driver.admit_commands();
     receive.recv().unwrap()
 }
