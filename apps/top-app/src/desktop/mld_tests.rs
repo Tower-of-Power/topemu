@@ -1,8 +1,12 @@
 // SPDX-License-Identifier: MPL-2.0
-use super::*;
+use super::{
+    movie_tests::{answered, mode, saved},
+    *,
+};
 use std::sync::atomic::AtomicBool;
 use top_host_api::{FrameRef, HostEvent, HostEventKind, PixelFormat};
 use top_mmi_synth::{MmiSpec, write_mmi_to_path};
+use top_runtime::movie::{MovieMode, Record};
 
 fn fixture(path: &Path) {
     let mut spec = MmiSpec::two_side_reversed_cav_clv();
@@ -180,7 +184,6 @@ fn check_replay(runtime: &top_runtime::Runtime, evidence: Option<top_session::ml
 fn flip_side(app: &mut Desktop) {
     let runtime = &game(app).core.runtime;
     assert_eq!(runtime.status().cd_tray.unwrap().state(), (false, 2, 0));
-    mld_reply(runtime.with_mld(top_session::mld::MldSession::begin_swap_movie));
     for (command, tray) in [
         (ShellCommand::CdTray(true), (true, 2, 0)),
         (ShellCommand::CdDisc(1), (true, 2, 1)),
@@ -193,25 +196,6 @@ fn flip_side(app: &mut Desktop) {
             tray
         );
     }
-    let movie = mld_reply(
-        game(app)
-            .core
-            .runtime
-            .with_mld(top_session::mld::MldSession::finish_swap_movie),
-    )
-    .unwrap();
-    assert_eq!(
-        movie
-            .events
-            .iter()
-            .map(|event| event.swap)
-            .collect::<Vec<_>>(),
-        [
-            top_session::CdSwap::Tray(true),
-            top_session::CdSwap::Disc(1),
-            top_session::CdSwap::Tray(false)
-        ]
-    );
 }
 
 fn laserdisc_picture(picture: FrameRef<'_>) -> bool {
@@ -322,7 +306,27 @@ fn mld_headless_desktop_reaches_laserdisc_video() {
             .mld
             .is_some_and(|mld| mld.core_ms.is_some() && mld.compositor_p95_ms.is_some())
     );
+    // The recording has the side change.
+    app.toggle_movie().unwrap();
+    answered(&mut app);
+    assert_eq!(mode(&mut app), Some(MovieMode::Recording));
     flip_side(&mut app);
+    command(&mut game(&mut app).core, Command::RunField);
+    let movie = saved(&mut app);
+    let changes: Vec<_> = (movie.log.records().iter())
+        .filter_map(|record| match record {
+            Record::Input { event, .. } => Some(event.kind.clone()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        changes,
+        [
+            HostEventKind::DiscEjected(true),
+            HostEventKind::DiscIndex(1),
+            HostEventKind::DiscEjected(false),
+        ]
+    );
     let running = game(&mut app);
     command(
         &mut running.core,

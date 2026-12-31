@@ -82,7 +82,7 @@ Extend [ADR-0003 §§3, 5, 10](0003-state-model.md) Slot, Positional and version
 
 Validate schema, identity, ranges, deadlines, side membership and all referenced media before commit. Failure leaves the running session and persistence intact. Rebind sources on load. Under hold resolve the saved **held** key even on a cold cache with a different current picture. Media bytes, VBI table contents, decoded pictures, completed output and worker queues stay outside machine state. Retain or regenerate a stopped pass's prefix with all tracks together.
 
-Expose open and close through `MediaControl`. While open, accept a manifest side index or the empty sentinel. A flip selects another side in that set. Record accepted events with their emulated cut and acceptance order against the initial tray, selection and ordered manifest, following [`CdSwapMovie`](../../crates/top-session/src/cd_movie.rs). Reject foreign sides, past events and invalid transitions without mutation. A different set requires a new session.
+Expose open and close through `MediaControl`. While open, accept a manifest side index or the empty sentinel. A flip selects another side in that set. Record accepted events with their emulated cut and acceptance order against the initial tray, selection and ordered manifest, as host events of the common movie log ([ADR-0042](0042-movie-container.md)). Reject foreign sides, past events and invalid transitions without mutation. A different set requires a new session.
 
 The current [`NativeSession<MdCd>`](../../crates/top-session/src/mdcd.rs) lacks run-ahead. Provide a PAC-specific `CoreSession` in `top-session` over the same composition. **Land both drivers before desktop exposure.**
 

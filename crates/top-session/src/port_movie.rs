@@ -74,7 +74,6 @@ where
         if let Some(movie) = &mut self.port_movie {
             movie.events.push(change);
         }
-        System::<C>::record_port_change(&mut self.staging, change);
     }
 
     /// After restoring the start, advance to each cut and replay the entries

@@ -488,7 +488,8 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         refusal: launch::Refusal,
         resume: bool,
     ) -> Option<String> {
-        if let Some(cd) = attachment {
+        // A movie that is refused says nothing about the disc.
+        if let Some(cd) = attachment.filter(|_| staged.movie().is_none()) {
             let message = format!("{}: {}", cd.cue.display(), refusal.problem.detail);
             self.disc_error(staged, &message);
             if !cd.explicit {
@@ -557,6 +558,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             self.report(error);
         }
         drop(mode1_span);
+        let companion = attachment.clone();
         let mounted_span = staged.trace.step("mounted_media");
         let media = self.mounted_media(attachment, core.media, &staged);
         drop(mounted_span);
@@ -570,6 +572,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             (diagnostic_run, diagnostic_media, diagnostic_sha1, rom_sha1),
         );
         drop(assemble_span);
+        running.companion = companion.filter(|_| running.cd.is_some());
         // Before anything that would take the machine from its power-on.
         if records && let Err(error) = super::movies::record_power_on(&mut running) {
             self.report(error);
@@ -650,8 +653,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         ),
     ) -> Running {
         self.launch_id += 1;
-        // A CD beside a cartridge is not in the movie's machine.
-        let replays = staged.can_replay() && cd.is_some() == staged_disc(&staged).is_some();
+        let replays = staged.can_replay();
         let live_m92 = staged.live_m92();
         let pcb_path = staged.pcb_path().map(Path::to_owned);
         let a7800_stores = staged.a7800_stores();
@@ -789,6 +791,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                 .unwrap_or_default(),
             typing: None,
             cd,
+            companion: None,
             palette_notice_seen: false,
             last_port_two_device: None,
             id: GameId(self.launch_id),

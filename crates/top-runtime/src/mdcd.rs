@@ -19,7 +19,12 @@ use std::{
 use top_host_api::{CoreSession, PortSet, StateError};
 use top_session::{Format, MdSettings, NativeSession, WriteAck};
 
-use crate::{RuntimeSession, firmware, session::RuntimeRewind};
+use crate::{
+    RuntimeSession, firmware,
+    launch::mcd::{self, McdMedia, ReplayLaunchError},
+    movie::BenchMovie,
+    session::RuntimeRewind,
+};
 
 /// Admitted disc-boot firmware and an empty or prepared disc set. BRAM is checked before a
 /// replacement session is published and persisted through the regional store.
@@ -322,6 +327,30 @@ impl NoDiscMedia {
                 .map_err(|e| io::Error::other(format!("Invalid backup RAM: {e:?}")))?;
         }
         Ok(session)
+    }
+
+    /// Power on the machine of `movie` with this BIOS and these discs. The
+    /// disc in the tray and the backup RAM come from the movie.
+    ///
+    /// # Errors
+    /// Refuses what [`mcd::from_movie`] refuses.
+    pub fn replay(
+        &self,
+        movie: &BenchMovie,
+    ) -> Result<NativeSession<top_core::MdCd>, ReplayLaunchError> {
+        mcd::from_movie(movie, self.movie_media(&[], &[]), &self.settings)
+    }
+
+    /// The files of a movie. The cartridge and its boot ROM can be empty.
+    pub(crate) fn movie_media<'a>(&'a self, cartridge: &'a [u8], tmss: &'a [u8]) -> McdMedia<'a> {
+        McdMedia {
+            cartridge,
+            tmss,
+            svp: &[],
+            bios: self.bios.bytes(),
+            adapter: None,
+            discs: &self.discs,
+        }
     }
 }
 
@@ -798,9 +827,46 @@ impl MdCdMedia {
         }
         result.map_err(|error| io::Error::other(format!("Mode 1 launch refused: {error:?}")))
     }
+
+    /// Power on the machine of `movie` with this BIOS and disc next to
+    /// `cartridge`. The saves come from the movie. `tmss` and `svp` can be
+    /// empty.
+    ///
+    /// # Errors
+    /// Refuses what [`mcd::from_movie`] refuses.
+    pub fn replay(
+        &self,
+        movie: &BenchMovie,
+        settings: &MdSettings,
+        cartridge: &[u8],
+        tmss: &[u8],
+        svp: &[u8],
+    ) -> Result<NativeSession<top_core::MdCd>, ReplayLaunchError> {
+        let media = McdMedia {
+            cartridge,
+            tmss,
+            svp,
+            bios: self.bios.bytes(),
+            adapter: None,
+            discs: std::slice::from_ref(&self.toc),
+        };
+        mcd::from_movie(movie, media, settings)
+    }
 }
 
 impl RuntimeSession for NativeSession<top_core::MdCd> {
+    fn state_hash(&mut self) -> Result<u64, StateError> {
+        NativeSession::<top_core::MdCd>::state_hash(self)
+    }
+
+    fn replay_law(&mut self) -> Option<top_workbench::ReplayLaw> {
+        Some(crate::launch::mcd::replay_law(self))
+    }
+
+    fn manifest_consoles(&mut self) -> Option<Vec<top_workbench::Console>> {
+        crate::launch::mcd::console(self).map(|console| vec![console])
+    }
+
     fn content_id(&self) -> Option<top_content::ContentId> {
         crate::launch::tower::cd("sega.mcd", self.cd_mounts())
     }
