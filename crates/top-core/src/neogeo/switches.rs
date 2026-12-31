@@ -40,6 +40,12 @@ pub(super) fn level(queue: &Queue, source: InputSource, applied: u8, at: u64) ->
 ///
 /// A switch that is closed and has its opening in the queue is under a
 /// [`press`]: it stays closed until then and follows `change.data` after it.
+///
+/// Precondition: a host gives its samples of one input in time order. The queue
+/// holds levels and not who set them, so a sample that comes after a later one
+/// takes that one for the end of a press, or writes over it. The order of the
+/// calls still decides the result, so a replay of the same calls agrees.
+///
 /// The queue may hold a part of the change when this fails.
 pub(super) fn hold(
     queue: &mut Queue,
