@@ -642,7 +642,7 @@ struct NativeTwin {
 impl NativeTwin {
     fn new(chip: &Sh7750, bus: Sh4TestBus, config: Sh4PlayConfig) -> Self {
         let mut subject = PlaySh4Subject::alone(chip, bus, config.with_native(true));
-        let (backend, ledger) = FakeNative::new(Plan::default());
+        let (backend, ledger) = FakeNative::boxed(Plan::default());
         subject.engine.set_native_blocks(Some(backend));
         Self {
             subject: Box::new(subject),

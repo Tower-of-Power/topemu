@@ -179,7 +179,7 @@ impl Rig {
 
     fn native_with(start: u32, plan: Plan, config: Sh4PlayConfig) -> (Self, SharedLedger) {
         let mut rig = Self::new(start, config.with_native(true));
-        let (backend, ledger) = FakeNative::new(plan);
+        let (backend, ledger) = FakeNative::boxed(plan);
         rig.engine.set_native_blocks(Some(backend));
         (rig, ledger)
     }
@@ -318,7 +318,8 @@ fn a_replaced_block_frees_its_handle() {
 
 #[test]
 fn a_flush_frees_all_handles_at_once() {
-    let flushes: [(&str, fn(&mut Sh4PlayEngine)); 3] = [
+    type Flush = fn(&mut Sh4PlayEngine);
+    let flushes: [(&str, Flush); 3] = [
         ("reset", Sh4PlayEngine::reset),
         ("state restore", Sh4PlayEngine::on_state_restore),
         ("global invalidation", |engine| {
@@ -435,7 +436,7 @@ fn the_interpreter_finishes_a_block_that_is_given_back() {
 fn host_code_is_off_by_default_and_can_be_switched() {
     let mut rig = Rig::new(LOOP, Sh4PlayConfig::new());
     assert_eq!(rig.engine.native_status(), NativeStatus::Absent);
-    let (backend, ledger) = FakeNative::new(Plan::default());
+    let (backend, ledger) = FakeNative::boxed(Plan::default());
     rig.engine.set_native_blocks(Some(backend));
     assert_eq!(rig.engine.native_status(), NativeStatus::Off);
     rig.step();
@@ -479,7 +480,7 @@ fn a_copy_of_the_engine_owns_no_host_code() {
     // A backend of the copy does not get the handles of the original.
     let original = std::mem::replace(&mut rig.engine, Sh4PlayEngine::with_defaults());
     rig.engine = original.clone();
-    let (backend, second) = FakeNative::new(Plan::default());
+    let (backend, second) = FakeNative::boxed(Plan::default());
     rig.engine.set_native_blocks(Some(backend));
     rig.step();
     assert_eq!((second.borrow().compiles, second.borrow().runs), (1, 1));
@@ -491,7 +492,7 @@ fn a_new_backend_starts_without_the_handles_of_the_old_one() {
     let (mut rig, first) = Rig::native(OTHER, Plan::default());
     rig.step();
     rig.step();
-    let (backend, second) = FakeNative::new(Plan::default());
+    let (backend, second) = FakeNative::boxed(Plan::default());
     rig.engine.set_native_blocks(Some(backend));
     assert!(first.borrow().live.is_empty());
     rig.step();

@@ -64,7 +64,7 @@ pub struct FakeNative {
 
 impl FakeNative {
     /// Returns the backend for the engine and the ledger for the test.
-    pub fn new(plan: Plan) -> (Box<dyn NativeBlocks>, SharedLedger) {
+    pub fn boxed(plan: Plan) -> (Box<dyn NativeBlocks>, SharedLedger) {
         let ledger = SharedLedger::default();
         let backend = Self {
             plan,

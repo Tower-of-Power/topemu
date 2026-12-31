@@ -371,6 +371,12 @@ The SH-4 is the first user (`crates/top-sh7750/src/play/native.rs`, issue
 
 `unsafe` stays where §5 puts it: the contract and the engine are safe code.
 
+The contract uses two trait objects in a chip crate, which ADR-0004 §8 allows
+only with a reason. The back-end is one, called once per block. The engine
+behind the context is the other: host code is not generic over the bus of a
+machine, so each instruction it hands back costs an indirect call. The
+interpreter without a back-end pays neither.
+
 ## Consequences
 
 - **Savestate identity:** none. `top-block` does not depend on `top-state`,
