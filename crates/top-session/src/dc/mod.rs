@@ -341,16 +341,16 @@ impl DcSession {
             (None, NativeStatus::Failed) => DcNativeState::Failed,
             (None, NativeStatus::Absent | NativeStatus::Off) => return None,
         };
-        let stats = engine.native_stats();
+        let counts = engine.native_stats();
         Some(DcNativeView {
             state,
-            compiled: stats.compiled,
-            refused: stats.refused,
-            runs: stats.runs,
-            native_instructions: stats.instructions,
+            compiled: counts.compiled,
+            refused: counts.refused,
+            runs: counts.runs,
+            native_instructions: counts.instructions,
             block_instructions: engine.stats().instructions_retired,
-            released: stats.released,
-            clears: stats.clears,
+            released: counts.released,
+            clears: counts.clears,
         })
     }
 
