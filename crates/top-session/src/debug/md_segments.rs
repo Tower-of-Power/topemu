@@ -10,8 +10,8 @@
 //!    of the same store is a different address and keeps its own.
 //! 3. Overlays list the views software can select, whether or not a view is
 //!    the live one. Cartridge windows of 512 KiB, the four 32X banks, PRG RAM
-//!    banks, Word RAM views, frame buffer pages and the 32 KiB window of the
-//!    Z80. Only a bank wholly described by its number appears: mappers with
+//!    banks, Word RAM views, frame buffer pages, the 32 KiB window of the Z80,
+//!    and sound RAM while the main CPU holds the Z80 bus. Only a bank wholly described by its number appears: mappers with
 //!    outer registers or save banks are represented by the live mapping.
 //! 4. The 1M views of Word RAM and byte-lane save RAM do not advance
 //!    linearly. Those segments carry the physical offset of every address.
@@ -373,6 +373,13 @@ pub(crate) fn map(
     result.defaults(&runs);
     match cpu {
         Processor::Main => {
+            let sound = Run {
+                store: mars::SOUND,
+                address: 0xa0_0000,
+                offset: 0,
+                len: size(mars::SOUND).min(0x2000),
+            };
+            result.push(sound, Some((String::from("BUS"), None)), Vec::new());
             if let Some(base) = expansion {
                 for bank in 0..4 {
                     let stored = size(mcd::PRG);

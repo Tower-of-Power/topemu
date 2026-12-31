@@ -470,6 +470,7 @@ that software can select, even when one of them is live now:
 | 32X cartridge bank at `$900000` | `ROM_900000_B03` |
 | PRG RAM bank for the main CPU | `PRG_RAM_020000_B01` |
 | Word RAM: 2M, 1M, cell and dot images | `WORD_RAM_200000_2M`, `_1M0`, `_CELL1`, `_DOT0` |
+| Sound RAM while the 68000 holds the Z80 bus | `SOUND_RAM_A00000_BUS` |
 | 32X frame buffer page | `FRAME_840000_P1`, `FRAME_04000000_P0` |
 
 - `store` and `offset` name the same storage as [v2

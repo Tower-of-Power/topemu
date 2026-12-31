@@ -3,6 +3,7 @@
 
 use super::*;
 use crate::debug::md_evidence::{CDC, STAMP, WORD};
+use alloc::format;
 use top_host_api::{MdWordView, MdWordWriter, WriterOrigin};
 
 fn writers(machine: &NativeSession<MdCd>, offset: u64) -> [Option<MdWordWriter>; 2] {

@@ -246,8 +246,8 @@ pub(crate) fn export(server: &mut Server, args: &Args) -> Result<Output> {
         if plane.producer != map.producer {
             continue;
         }
-        let place = placer.place(plane.store, at.physical_offset(), Some(at.logical()));
-        let Some(key) = place else {
+        let found = placer.place(plane.store, at.physical_offset(), Some(at.logical()));
+        let Some(key) = found else {
             unplaced_names += 1;
             continue;
         };

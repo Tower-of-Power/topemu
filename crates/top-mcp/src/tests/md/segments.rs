@@ -250,6 +250,7 @@ fn mega_cd_maps_both_68000s_and_each_word_ram_view() {
             "rwx",
         );
         assert_block(&map, "WORD_RAM_200000_2M", [0x20_0000, 0, 0x4_0000], "rwx");
+        assert_block(&map, "SOUND_RAM_A00000_BUS", [0xa0_0000, 0, 0x2000], "rw-");
         for (name, base, offset) in [
             ("WORD_RAM_200000_1M0", 0x20_0000, 0),
             ("WORD_RAM_200000_1M1", 0x20_0000, 2),
