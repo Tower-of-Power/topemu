@@ -306,7 +306,7 @@ mod tests {
         let other = [0u8; BOOT_FLASH_IC23_BYTES];
         assert_eq!(
             assemble_regions(&layout, &[("bios0.ic23", &other[..])][..]).unwrap_err(),
-            RomError::Missing("bios0.ic23")
+            RomError::WrongHash("bios0.ic23")
         );
     }
 
