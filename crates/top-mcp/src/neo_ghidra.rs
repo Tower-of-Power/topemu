@@ -10,49 +10,19 @@ use top_host_api::{AddressSpace, DebugError, NeoSystemDebug, NgcdOverlay, Probe}
 use top_probe::neogeo::SymbolStore;
 
 use crate::{
-    Result, Server, ToolError, args::Args, inspect::write_file, neo_symbols, server::Output,
+    Result, Server, ToolError,
+    args::Args,
+    neo_symbols,
+    recipe::{Blocks, Limit, MAX_BYTES},
+    server::Output,
 };
 
-const MAX_BLOCKS: usize = 512;
-const MAX_BYTES: usize = 256 * 1024;
 const MIB: u64 = 0x10_0000;
+const SYSTEM: &str = "Neo Geo";
 
-#[derive(Default)]
-struct Blocks(Vec<Value>);
+struct Map(Blocks);
 
-impl Blocks {
-    fn add(
-        &mut self,
-        name: &str,
-        store: u16,
-        base: u64,
-        offset: u64,
-        length: u64,
-        overlay: bool,
-    ) -> Result<&mut Value> {
-        if self.0.len() >= MAX_BLOCKS || length == 0 {
-            return Err(ToolError::new("Invalid or oversized Neo Geo block map."));
-        }
-        self.0.push(json!({"name":name, "store":store, "base":base,
-            "offset":offset, "length":length, "overlay":overlay}));
-        self.0.last_mut().ok_or(DebugError::Unavailable.into())
-    }
-
-    fn bank(
-        &mut self,
-        prefix: &str,
-        store: u16,
-        base: u64,
-        offset: u64,
-        length: u64,
-        bank: u64,
-    ) -> Result<()> {
-        let name = format!("{prefix}_{base:04X}_B{bank:02X}");
-        let block = self.add(&name, store, base, offset, length, true)?;
-        block["bank"] = bank.to_string().into();
-        Ok(())
-    }
-
+impl Map {
     // Every selector is independent, even when the cartridge mirrors M1.
     // Split a window at each physical wrap, including the fixed window.
     fn sound(&mut self, probe: &dyn Probe, store: u16) -> Result<()> {
@@ -71,7 +41,7 @@ impl Blocks {
                         let offset = (bank * width + done) % size;
                         let length = (width - done).min(size - offset);
                         if start == 0 {
-                            self.add(
+                            self.0.add(
                                 &format!("M1_FIXED_{done:04X}"),
                                 store,
                                 done,
@@ -80,7 +50,8 @@ impl Blocks {
                                 false,
                             )?;
                         } else {
-                            self.bank("M1", store, start + done, offset, length, bank)?;
+                            self.0
+                                .bank("M1", store, start + done, offset, length, bank)?;
                         }
                         done += length;
                     }
@@ -89,9 +60,9 @@ impl Blocks {
         }
         let sm1 = probe.memory_len(AddressSpace(14)).unwrap_or(0).min(0x8000);
         if sm1 != 0 {
-            self.add("SM1", 3, 0, 0, sm1, true)?;
+            self.0.add("SM1", 3, 0, 0, sm1, true)?;
         }
-        self.add("Z80_RAM", 4, 0xf800, 0, 0x800, false)?;
+        self.0.add("Z80_RAM", 4, 0xf800, 0, 0x800, false)?;
         Ok(())
     }
 
@@ -99,14 +70,14 @@ impl Blocks {
         let size = probe.memory_len(AddressSpace(5)).unwrap_or(0);
         let plain = view.protection.chip == "None" && view.banks.link_status.is_none();
         if plain && size != 0 {
-            self.add("P_FIXED", store, 0, 0, size.min(MIB), false)?;
+            self.0.add("P_FIXED", store, 0, 0, size.min(MIB), false)?;
             let first = if size <= MIB { 0 } else { MIB };
             for bank in 0..8 {
                 let offset = first + bank * MIB;
                 if offset >= size {
                     break;
                 }
-                self.bank(
+                self.0.bank(
                     "P",
                     store,
                     0x20_0000,
@@ -131,9 +102,9 @@ impl Blocks {
                 Some(SymbolStore::PvcRam) => "PVC_RAM",
                 Some(SymbolStore::P) if !plain => {
                     if let Some(bank) = mapping.bank {
-                        self.bank("P", id, base, offset, length, bank)?;
+                        self.0.bank("P", id, base, offset, length, bank)?;
                     } else {
-                        self.add(
+                        self.0.add(
                             &format!("P_FIXED_{base:06X}"),
                             id,
                             base,
@@ -146,7 +117,7 @@ impl Blocks {
                 }
                 _ => continue,
             };
-            self.add(name, id, base, offset, length, false)?;
+            self.0.add(name, id, base, offset, length, false)?;
         }
         Ok(())
     }
@@ -156,7 +127,7 @@ impl Blocks {
         let span = image.span;
         let store = span.store.0;
         let name = format!("CD_{store}_S{}_G{}", id.segment.0, id.ordinal);
-        let block = self.add(
+        let block = self.0.add(
             &name,
             store,
             span.start,
@@ -179,7 +150,7 @@ impl Blocks {
 }
 
 fn recipe(probe: &dyn Probe, sound: bool) -> Result<Value> {
-    let mut blocks = Blocks::default();
+    let mut blocks = Map(Blocks::new(SYSTEM));
     let language = if sound {
         "z80:LE:16:default"
     } else {
@@ -191,10 +162,10 @@ fn recipe(probe: &dyn Probe, sound: bool) -> Result<Value> {
         result["board"] = "cd".into();
         result["cut"] = state.cut.edge.to_string().into();
         if sound {
-            blocks.add("Z80_RAM", 8, 0, 0, 0x1_0000, false)?;
+            blocks.0.add("Z80_RAM", 8, 0, 0, 0x1_0000, false)?;
         } else {
-            blocks.add("PROGRAM_RAM", 2, 0, 0, 2 * MIB, false)?;
-            blocks.add("BIOS", 3, 0xc0_0000, 0, 0x8_0000, false)?["generation"] = "0".into();
+            blocks.0.add("PROGRAM_RAM", 2, 0, 0, 2 * MIB, false)?;
+            blocks.0.add("BIOS", 3, 0xc0_0000, 0, 0x8_0000, false)?["generation"] = "0".into();
         }
         match cd.ngcd_overlays() {
             Ok(history) => {
@@ -227,11 +198,11 @@ fn recipe(probe: &dyn Probe, sound: bool) -> Result<Value> {
         } else {
             blocks.main(probe, &view, store)?;
         }
-        for block in &mut blocks.0 {
+        for block in blocks.0.rows_mut() {
             block["generation"] = "1".into();
         }
     }
-    result["blocks"] = Value::Array(blocks.0);
+    result["blocks"] = blocks.0.into();
     Ok(result)
 }
 
@@ -243,29 +214,10 @@ pub(crate) fn export(server: &mut Server, args: &Args) -> Result<Output> {
     };
     let value = server.session()?.probe(move |probe| recipe(probe, sound))?;
     let document = value.to_string();
-    if document.len() > MAX_BYTES {
-        return Err(ToolError::new("Neo Geo recipe exceeds 256 KiB."));
-    }
-    if let Some(path) = args.text("path") {
-        write_file(path, document.as_bytes())?;
-        return Ok(json!({"path":path,"language":value["language"],"bytes":document.len()}).into());
-    }
-    Ok(value.into())
-}
-
-#[cfg(test)]
-mod tests {
-    use super::{Blocks, MAX_BLOCKS};
-
-    #[test]
-    fn excessive_wraps_refuse_the_whole_map() {
-        let mut blocks = Blocks::default();
-        for index in 0..MAX_BLOCKS {
-            blocks
-                .add(&format!("PART_{index}"), 257, index as u64, 0, 1, false)
-                .unwrap();
-        }
-        assert!(blocks.add("EXTRA", 257, 0, 0, 1, true).is_err());
-        assert_eq!(blocks.0.len(), MAX_BLOCKS);
-    }
+    let limit = Limit {
+        system: SYSTEM,
+        inline: MAX_BYTES,
+        file: MAX_BYTES,
+    };
+    limit.deliver(args, &value["language"], &document, || value.clone())
 }

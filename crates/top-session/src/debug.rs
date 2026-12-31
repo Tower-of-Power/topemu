@@ -48,6 +48,7 @@ mod md_dma;
 mod md_edges;
 pub(crate) mod md_evidence;
 pub(crate) mod md_overlays;
+pub(crate) mod md_segments;
 pub(crate) mod md_symbols;
 pub(crate) mod memory_search;
 pub(crate) mod mutation;
@@ -2421,6 +2422,23 @@ impl top_host_api::MdProbeExt for DebugSession {
             },
             source,
             pc,
+            |master, at| self.system.debug_symbol_byte(master, at),
+        )
+    }
+
+    fn md_segments(&self, source: SourceId) -> Result<top_host_api::MdSegments, DebugError> {
+        self.admit_debug()?;
+        if self.is_pbc() {
+            return Err(DebugError::Unsupported);
+        }
+        crate::debug::md_segments::map(
+            self,
+            top_probe::md::Board {
+                cd: false,
+                mars: false,
+            },
+            source,
+            self.system.cartridge_board().ok().map(|board| board.mapper),
             |master, at| self.system.debug_symbol_byte(master, at),
         )
     }

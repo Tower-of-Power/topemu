@@ -36,7 +36,7 @@ use top_host_api::{
 };
 use top_probe::md::{Board, PORTS, Processor};
 
-fn storage(lane: Byte) -> Option<(StoreId, u32)> {
+pub(super) fn storage(lane: Byte) -> Option<(StoreId, u32)> {
     match lane {
         Byte::Program { offset, .. } => Some((mars::PROGRAM, offset)),
         Byte::Sram(offset) => Some((mars::SRAM, offset)),
@@ -46,7 +46,7 @@ fn storage(lane: Byte) -> Option<(StoreId, u32)> {
     }
 }
 
-fn descriptor(
+pub(super) fn descriptor(
     md: &dyn MdProbeExt,
     board: Board,
     source: SourceId,
@@ -150,7 +150,7 @@ pub(crate) fn scope(
 
 const SH_CART: u32 = 0x0200_0000;
 const SH_SDRAM: u32 = 0x0600_0000;
-const CACHE_THROUGH: u32 = 0x2000_0000;
+pub(super) const CACHE_THROUGH: u32 = 0x2000_0000;
 const CART_WINDOW: u32 = 0x40_0000;
 /// The standard mapper has eight banks, and an image smaller than the window
 /// repeats. Only one below 64 KiB repeats more often than this. Its remaining

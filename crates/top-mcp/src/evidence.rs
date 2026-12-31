@@ -41,6 +41,7 @@ use crate::{
 mod mars;
 mod md_layout;
 pub(crate) mod md_overlays;
+pub(crate) mod md_segments;
 mod neo;
 mod placement;
 mod sega2asm;
@@ -809,6 +810,22 @@ impl Prefix {
             .binary_search_by_key(&(store, generation), |i| (i.store, i.generation))
             .ok()?;
         self.images.get(i)
+    }
+
+    /// Is this byte of an MD installation still the one in the whole image?
+    fn survives(&self, store: StoreId, generation: u64, physical: u64, image: &[u8]) -> bool {
+        let Some(piece) = self.overlays.get(&(store, generation)) else {
+            return false;
+        };
+        let live = piece
+            .active
+            .iter()
+            .any(|span| (span.start..span.end).contains(&physical));
+        let byte = |bytes: &[u8], at: u64| bytes.get(usize::try_from(at).ok()?).copied();
+        live && physical
+            .checked_sub(piece.span.start)
+            .and_then(|at| byte(&piece.bytes, at))
+            .is_some_and(|value| byte(image, physical) == Some(value))
     }
 
     /// Physical start and length of the bytes a window can map. MD RAM

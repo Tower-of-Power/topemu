@@ -11,6 +11,10 @@
 Run the scripts from a checkout of this repository. They share
 `tools/re/topemu_interchange.py` and read the schemas in `docs/tools`.
 
+To create the memory blocks first, use the segment maps of the
+[Mega Drive family](mcp.md#mega-drive-family-segment-maps) or
+[Neo Geo](mcp.md#neo-geo-ghidra-recipes).
+
 **UNVERIFIED**: the tests use fake hosts. Neither script has been run in a real
 Ghidra or IDA yet. Work on a copy of your project or database.
 

@@ -3,6 +3,7 @@
 
 use super::*;
 use crate::debug::md_evidence::{CDC, STAMP, WORD};
+use alloc::format;
 use top_host_api::{MdWordView, MdWordWriter, WriterOrigin};
 
 fn writers(machine: &NativeSession<MdCd>, offset: u64) -> [Option<MdWordWriter>; 2] {
@@ -475,5 +476,40 @@ fn non_owner_cannot_replace_the_writer_even_without_cdl() {
     assert_eq!(
         machine.md_word_writers(WORD_RAM_SPACE, 0x4_0000),
         Err(DebugError::InvalidTarget)
+    );
+}
+
+/// The live window of each CPU is one of the views the map lists for it.
+#[test]
+fn segment_views_agree_with_the_live_word_ram_decode() {
+    let (mut machine, _) = swap();
+    let check = |machine: &NativeSession<MdCd>, views: [(SourceId, u32, &str); 4]| {
+        for (cpu, base, view) in views {
+            let map = machine.md_segments(cpu).unwrap();
+            let live: Vec<_> = map
+                .segments
+                .iter()
+                .filter(|s| !s.overlay && s.store == WORD)
+                .collect();
+            let name = format!("WORD_RAM_{base:06X}_{view}");
+            let overlay = map.segments.iter().find(|s| s.name == name).unwrap();
+            assert!(overlay.overlay);
+            for address in base..base + overlay.len {
+                let live = live.iter().find_map(|s| s.physical(address));
+                assert_eq!(live, overlay.physical(address), "{name} {address:x}");
+            }
+        }
+    };
+    start(&mut machine);
+    assert!(run(&mut machine).is_none());
+    // RET=1: Main has bank 1 and Sub has bank 0.
+    check(
+        &machine,
+        [
+            (M68K, 0x20_0000, "1M1"),
+            (M68K, 0x22_0000, "CELL1"),
+            (SUB_68K, 0x8_0000, "DOT0"),
+            (SUB_68K, 0xc_0000, "1M0"),
+        ],
     );
 }
