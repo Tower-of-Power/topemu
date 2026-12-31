@@ -1110,6 +1110,24 @@ fn normalize(role: Role, mut bytes: Vec<u8>) -> Box<[u8]> {
     bytes.into_boxed_slice()
 }
 
+/// What the core receives for the file `stored` of `role`: the normalized image,
+/// and of an L0 only the part with the zoom table, as [`Firmware::to_core`]
+/// gives it. `None` when no file of this role has that size.
+///
+/// The catalogue does not take part. This is for a caller that knows the
+/// digest of the image it wants.
+#[must_use]
+pub fn core_image(role: Role, stored: &[u8]) -> Option<Box<[u8]>> {
+    if !role.stored_lengths().contains(&stored.len()) {
+        return None;
+    }
+    let image = normalize(role, stored.to_vec());
+    Some(match role {
+        Role::L0 => image[..ZOOM_BYTES].into(),
+        Role::Bios | Role::Sm1 | Role::Sfix => image,
+    })
+}
+
 /// Resolve explicitly supplied firmware by size and SHA-1 for one board row.
 ///
 /// The first failing role in [`Role::ALL`] order is reported. A role the row
@@ -1369,6 +1387,25 @@ mod tests {
             Some(Sha256::digest(&f.l0).into())
         );
         assert!(resolved.vendor_claims());
+    }
+
+    #[test]
+    fn a_core_image_is_what_the_resolved_set_gives_the_core() {
+        let f = fixture();
+        for bios in [&f.mvs, &f.mask_rom] {
+            let resolved = f.resolve(Row::Mvs, f.inputs(bios)).unwrap();
+            let core = resolved.firmware.to_core(Board::Mvs).unwrap();
+            for (role, stored, expected) in [
+                (Role::Bios, bios, Some(core.bios())),
+                (Role::Sm1, &f.sm1, core.sm1()),
+                (Role::Sfix, &f.sfix, core.sfix()),
+                (Role::L0, &f.l0, Some(core.l0())),
+            ] {
+                assert_eq!(core_image(role, stored).as_deref(), expected, "{role:?}");
+                assert_eq!(core_image(role, &stored[1..]), None, "{role:?}");
+            }
+        }
+        assert_eq!(core_image(Role::L0, &f.mask_rom), None);
     }
 
     #[test]

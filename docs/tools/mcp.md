@@ -2991,9 +2991,11 @@ recorded can be debugged at the field where it shows.
    files to pass, and `replay.supported` says whether this server knows the
    system. `movie.open` then compares the files and the version of the machine.
 2. `movie.open` with `path` and `media`, the game files in the order of
-   `replay.mediaFiles`. The same file in two consoles is given once. Firmware is
-   found by digest in the `bios` folder, whatever its name. The result is a
-   session that rests at the start of the movie.
+   `replay.mediaFiles`. The same file in two consoles is given once. A Neo Geo
+   takes one file for each slot with a cartridge: a `.neo` file, a prepared
+   image or the zip of a set. The list names it by its first region, such as
+   `slot1.p`. Firmware is found by digest in the `bios` folder, whatever its
+   name. The result is a session that rests at the start of the movie.
 3. `movie.play` with `to` for a field of the movie, `fields` for a number of
    fields, or neither for the end. A breakpoint or watchpoint stops it as usual.
    Call `movie.play` again to go on. `run.step_frames` and `run.step` play the

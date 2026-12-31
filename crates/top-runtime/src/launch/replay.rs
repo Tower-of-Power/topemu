@@ -17,11 +17,13 @@
 //!
 //! 1. **Media** are the user's files, one per medium in the order of the
 //!    manifest, console by console. A medium that is there twice is one file,
-//!    and so are the sides of one `LaserDisc`. Some media are no file of their
-//!    own ([`Family::without_file`]) and are not asked for.
+//!    and so are the sides of one `LaserDisc` and the regions of the cartridge
+//!    in one Neo Geo slot. Some media are no file of their own
+//!    ([`Family::without_file`]) and are not asked for.
 //! 2. **Firmware** is looked up by its digest in the user's firmware folder. A
-//!    missing image is no error yet: a family that has a free replacement built
-//!    in starts without it.
+//!    file that stores the image in another form is converted first. A missing
+//!    image is no error yet: a family that has a free replacement built in
+//!    starts without it.
 //! 3. The powered machine is compared with the row of the movie before it runs.
 //!    Every refusal also names each file whose digest is not the movie's, with
 //!    both digests, and each firmware image that was not found.
@@ -50,7 +52,7 @@ use top_workbench::{Console, DigestScheme, Manifest, Medium, MovieStart, SeatMan
 
 pub use report::{Report, inspect};
 
-use super::{a2600, a5200, a7800, channelf, gb, ld, lynx, mcd, md, odyssey, pce, sms, x32};
+use super::{a2600, a5200, a7800, channelf, gb, ld, lynx, mcd, md, neogeo, odyssey, pce, sms, x32};
 use crate::{
     FrameReceiver, MonotonicClock, Runtime, RuntimeOptions, RuntimeSession,
     movie::{self, BenchMovie, MovieRefusal},
@@ -71,6 +73,7 @@ const FAMILIES: &[Family] = &[
     Family::new("mcd", mega_cd),
     Family::new("32xcd", x32_cd),
     Family::new("mld", mega_ld).in_one_file(mcd::LD_SIDE),
+    Family::new("neogeo", neogeo).in_one_file_per_slot(),
     Family::new("odyssey", odyssey).without_file(odyssey::CARD),
     Family::new("pce", pce).in_one_file(pce::LD_SIDE),
     Family::new("pippin", pippin),
@@ -213,6 +216,58 @@ fn lynx_link(files: &Files<'_>) -> Opened {
         .collect();
     let link = lynx::from_link_movie(files.movie, &media)?;
     files.machine(crate::session::linked_lynx(link))
+}
+
+/// An AES or an MVS. Each slot with a cartridge has one file.
+fn neogeo(files: &Files<'_>) -> Opened {
+    use top_content::firmware::neogeo::{Role, core_image};
+
+    let row = files.console(0).and_then(neogeo::board);
+    let (board, slots) = row.ok_or(neogeo::ReplayLaunchError::Unsupported)?;
+    // The movie has the images as the board reads them. A file stores the words
+    // of the BIOS low byte first, and more of the L0 than the board uses. All
+    // four are looked up first, so that a refusal names each missing one.
+    let [bios, sm1, sfix, l0] = std::array::from_fn(|index| {
+        let (role, name) = (Role::ALL[index], neogeo::FIRMWARE[index]);
+        let stored = |_: &Medium, size| {
+            let mut lengths = role.stored_lengths().iter();
+            lengths.any(|&length| length as u64 == size)
+        };
+        files.firmware_from(0, name, stored, |medium, file| {
+            let image = core_image(role, file)?;
+            (sha256(&image) == medium.digest).then(|| image.into())
+        })
+    });
+    let cartridges = (0..slots)
+        .map(|slot| neogeo_cartridge(files, slot))
+        .collect::<io::Result<Vec<_>>>()?;
+    let [sm1, sfix] = [sm1, sfix].map(|image| some(&image).map(Into::into));
+    let firmware = top_session::NeoGeoFirmware::new(board, bios.into(), sm1, sfix, l0.into())
+        .map_err(|error| format!("the Neo Geo firmware is not complete: {error:?}"))?;
+    let media = neogeo::NeoGeoMedia {
+        firmware,
+        cartridges,
+    };
+    files.machine(neogeo::from_movie(files.movie, media)?)
+}
+
+/// The cartridge in a slot, counted from 0. `None` when the slot is empty.
+fn neogeo_cartridge(files: &Files<'_>, slot: usize) -> io::Result<Option<neogeo::Cartridge>> {
+    use top_content::neogeo::{import_path, recipe};
+
+    let role = |region| neogeo::region_role(slot, region);
+    let Some(path) = files.path(0, &role(neogeo::REGIONS[0])) else {
+        return Ok(None);
+    };
+    let imported = import_path(path, files.given.firmware).map_err(|error| at(path, &error))?;
+    let cartridge = imported.cartridge.to_core_cartridge(recipe::builtin().ok());
+    for (region, image) in neogeo::REGIONS.into_iter().zip(neogeo::regions(&cartridge)) {
+        let medium = files.media(0, &role(region)).next();
+        if let (Some(medium), Some(image)) = (medium, image) {
+            files.check(medium, sha256(image), path);
+        }
+    }
+    Ok(Some(cartridge))
 }
 
 fn odyssey(files: &Files<'_>) -> Opened {
@@ -526,6 +581,7 @@ struct Family {
     open: fn(&Files<'_>) -> Opened,
     without_file: Option<&'static str>,
     in_one_file: Option<&'static str>,
+    in_one_file_per_slot: bool,
 }
 
 impl Family {
@@ -535,6 +591,7 @@ impl Family {
             open,
             without_file: None,
             in_one_file: None,
+            in_one_file_per_slot: false,
         }
     }
 
@@ -550,20 +607,35 @@ impl Family {
         self
     }
 
+    /// The media of one slot in one console come in one file. The part of the
+    /// role before the dot names the slot.
+    const fn in_one_file_per_slot(mut self) -> Self {
+        self.in_one_file_per_slot = true;
+        self
+    }
+
+    /// Whether two media of one console come in one file.
+    fn share_a_file(&self, first: &str, second: &str) -> bool {
+        fn slot(role: &str) -> &str {
+            role.split_once('.').map_or(role, |(slot, _)| slot)
+        }
+
+        (first == second && self.in_one_file == Some(first))
+            || (self.in_one_file_per_slot && slot(first) == slot(second))
+    }
+
     /// The media that come from files, each with the number of its file.
     fn media<'a>(&self, row: &'a SeatManifest) -> Vec<Placed<'a>> {
         let mut media: Vec<Placed<'a>> = Vec::new();
         for (console, consoles) in row.consoles.iter().enumerate() {
             for medium in &consoles.media {
-                let role = Some(medium.role.as_str());
-                if role == self.without_file {
+                if self.without_file == Some(medium.role.as_str()) {
                     continue;
                 }
                 let shared = media.iter().find(|placed| {
                     placed.medium == medium
-                        || (role == self.in_one_file
-                            && placed.console == console
-                            && placed.medium.role == medium.role)
+                        || (placed.console == console
+                            && self.share_a_file(&placed.medium.role, &medium.role))
                 });
                 let file = shared.map_or_else(|| file_count(&media), |placed| placed.file);
                 media.push(Placed {
@@ -704,28 +776,45 @@ impl<'a> Files<'a> {
     /// The firmware image that the movie names, from the user's folder. Empty
     /// when it names none or the folder does not hold it.
     fn firmware(&self, console: usize, role: &str) -> Vec<u8> {
+        // Another copy of the image can have the header of a copier.
+        let wanted =
+            |medium: &Medium, len| len == medium.size || len == medium.size.saturating_add(512);
+        self.firmware_from(console, role, wanted, |medium, file| {
+            holds(file, medium).then(|| tail(file, medium).to_vec())
+        })
+    }
+
+    /// [`Self::firmware`] for images that files store in a form of their own.
+    /// `wanted` says by its size whether a file is read, and `read` gives the
+    /// image of the movie when the file has it.
+    fn firmware_from(
+        &self,
+        console: usize,
+        role: &str,
+        wanted: impl Fn(&Medium, u64) -> bool,
+        read: impl Fn(&Medium, &[u8]) -> Option<Vec<u8>>,
+    ) -> Vec<u8> {
         let row = self.console(console);
         let Some(medium) =
             row.and_then(|row| row.firmware.iter().find(|medium| medium.role == role))
         else {
             return Vec::new();
         };
-        let mut found = Vec::new();
-        // Another copy of the image can have the header of a copier.
-        let wanted = |len| len == medium.size || len == medium.size.saturating_add(512);
+        let mut found = None;
+        let wanted = |len| wanted(medium, len);
         let _ = images::visit(self.given.firmware, wanted, |image| {
-            if found.is_empty() && holds(image.bytes, medium) {
-                found = tail(image.bytes, medium).to_vec();
+            if found.is_none() {
+                found = read(medium, image.bytes);
             }
         });
-        if found.is_empty() {
+        if found.is_none() {
             self.notes.borrow_mut().push(format!(
                 "The movie's firmware {} is not in {}",
                 expected(medium),
                 self.given.firmware.display()
             ));
         }
-        found
+        found.unwrap_or_default()
     }
 
     fn gb(&self) -> io::Result<Vec<GbFiles>> {
