@@ -53,7 +53,7 @@ fn program() -> Vec<u8> {
     // Clear waits. Set an I0/M0/L0 ring and fill it using immediate stores.
     body.extend([0x40_0000, 0x93_ffe0, 0x37_8000, 0x34_0014, 0x34_0048]);
     body.extend([0xa8_0000, 0xaf_fff0, 0xa0_0000, 0xa7_fff0]);
-    for (a, value) in [(0x3fef, 2), (0x3ff1, 9), (0x3ff2, 0x400f), (0x3fff, 0x800)] {
+    for (a, value) in [(0x3fef, 2), (0x3ff1, 9), (0x3ff2, 0x400f), (0x3fff, 0xc00)] {
         body.extend([0x40_0000 | (value << 4), 0x90_0000 | (a << 4)]);
     }
     // Seed TX1 from DM(I0,M0), enable IRQ2 and sleep.

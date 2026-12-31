@@ -24,10 +24,10 @@ pub const GRID_HZ: u64 = 1_200_000_000;
 pub const RASTER_TICKS: u64 = (GRID_HZ / 8_000_000) * 506 * 289;
 
 macro_rules! driver {
-    ($id:ident, $x:literal, $kb:literal, $lo:literal, $hi:literal) => {
+    ($id:ident, $epoch:literal, $x:literal, $kb:literal, $lo:literal, $hi:literal) => {
         DriverInfo {
             board_id: BoardId::$id,
-            epoch: 1,
+            epoch: $epoch,
             clock: ClockRatio::new(GRID_HZ, 1),
             screen: ScreenSpec {
                 width: 506,
@@ -60,10 +60,11 @@ macro_rules! driver {
     };
 }
 
-pub const Y_UNIT: DriverInfo = driver!(MidwayYUnit, 100, 32, 0xff, 0xdf);
-pub const T_ADPCM: DriverInfo = driver!(MidwayTUnit, 100, 16, 0x7d, 0xfe);
-pub const T_DCS: DriverInfo = driver!(MidwayTUnit, 100, 16, 0x7d, 0xfc);
-pub const WOLF_UNIT: DriverInfo = driver!(MidwayWolfUnit, 101, 48, 0x7d, 0xfd);
+// Epoch 2 of the DCS boards: SPORT requests at the second bit.
+pub const Y_UNIT: DriverInfo = driver!(MidwayYUnit, 1, 100, 32, 0xff, 0xdf);
+pub const T_ADPCM: DriverInfo = driver!(MidwayTUnit, 1, 100, 16, 0x7d, 0xfe);
+pub const T_DCS: DriverInfo = driver!(MidwayTUnit, 2, 100, 16, 0x7d, 0xfc);
+pub const WOLF_UNIT: DriverInfo = driver!(MidwayWolfUnit, 2, 101, 48, 0x7d, 0xfd);
 
 pub const PIC: RegionId = RegionId::Other(64);
 pub const PIC_LEN: usize = 4105;

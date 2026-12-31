@@ -9,7 +9,7 @@ fn schema() {
 extern crate alloc;
 use alloc::vec::Vec;
 use core::num::NonZeroU64;
-use top_state::{MachineIdentity, Slot, Synced, load, save};
+use top_state::{MachineIdentity, Put, Slot, Synced, load, save};
 
 const ID: MemId = MemId {
     path: *b"AD21",
@@ -22,6 +22,7 @@ struct Fixture {
     input: Option<u16>,
     pm: u32,
     dm: u16,
+    period: u32,
 }
 impl Fixture {
     fn new(words: &[u32]) -> Self {
@@ -37,6 +38,7 @@ impl Fixture {
             input: None,
             pm: 0,
             dm: 0,
+            period: 0,
         }
     }
 }
@@ -64,6 +66,9 @@ impl Adsp21xxBus for Fixture {
     }
     fn sport_rx(&mut self, _: u8) -> Option<u16> {
         self.input.take()
+    }
+    fn external_period(&self, _: u8) -> u32 {
+        self.period
     }
 }
 fn start(words: &[u32]) -> (Adsp21xx, Fixture) {
@@ -289,7 +294,7 @@ fn serial(cpu: &mut Adsp21xx, bus: &mut Fixture) {
     cpu.write_dm(bus, 0x3fef, 0x803);
     cpu.write_dm(bus, 0x3ff1, 9);
     cpu.write_dm(bus, 0x3ff2, 0x400f);
-    cpu.write_dm(bus, 0x3fff, 0x800);
+    cpu.write_dm(bus, 0x3fff, 0xc00);
     cpu.write_reg(3, 11, 0x5555);
     cpu.write_reg(3, 3, 4);
 }
@@ -298,16 +303,19 @@ fn sport_tx_rx_and_wrap_irq() {
     let (mut cpu, mut bus) = start(&[0x02_8000]);
     serial(&mut cpu, &mut bus);
     bus.input = Some(0x5678);
-    for _ in 0..319 {
-        cpu.step(&mut bus);
+    for clock in 1..=640 {
+        let cycle = cpu.step(&mut bus);
+        match clock {
+            // Both transfers steal one clock. The second fetch wraps.
+            30 | 320 | 350 => assert_eq!(cycle, Cycle::Wait, "{clock}"),
+            351 => assert_eq!(cycle, Cycle::Instruction(16)),
+            2..=349 => assert_eq!(cycle, Cycle::Idle, "{clock}"),
+            _ => {}
+        }
+        assert_eq!(bus.tx.len(), clock / 320, "{clock}");
+        let received = cpu.read_dm(&mut bus, 0x3900);
+        assert_eq!(received, if clock < 320 { 0 } else { 0x5678 });
     }
-    assert!(bus.tx.is_empty());
-    cpu.step(&mut bus);
-    assert_eq!(cpu.read_dm(&mut bus, 0x3900), 0x5678);
-    for _ in 0..319 {
-        cpu.step(&mut bus);
-    }
-    assert_eq!(cpu.step(&mut bus), Cycle::Instruction(16));
     assert_eq!(cpu.read_reg(2, 0), 0x3800);
     assert_eq!(bus.tx, [(1, 0x5555), (1, 0xabcd)]);
     cpu.write_dm(&mut bus, 0x3fff, 0);
@@ -366,11 +374,15 @@ fn sport0_only_on_dual_port_part() {
         cpu.write_dm(&mut bus, 0x3fff, 0x1000);
         cpu.write_reg(3, 9, 0xc001);
         cpu.write_reg(3, 3, 16);
-        for _ in 0..63 {
+        for _ in 0..5 {
+            cpu.step(&mut bus);
+        }
+        let next = cpu.step(&mut bus);
+        for _ in 6..63 {
             cpu.step(&mut bus);
         }
         assert!(bus.tx.is_empty());
-        let next = cpu.step(&mut bus);
+        cpu.step(&mut bus);
         if model == Model::Adsp2115 {
             assert_eq!(next, Cycle::Instruction(8));
             assert_eq!(bus.tx, [(0, 0xc001)]);
@@ -448,7 +460,7 @@ fn indirect_call_flags_and_conditional_execution() {
 fn sport_write_mid_word_preserves_both_words_across_restore() {
     let (mut cpu, mut bus) = start(&[0x02_8000]);
     cpu.write_dm(&mut bus, 0x3ff2, 0x400f);
-    cpu.write_dm(&mut bus, 0x3fff, 0x800);
+    cpu.write_dm(&mut bus, 0x3fff, 0xc00);
     cpu.write_reg(3, 11, 0xffff);
     for _ in 0..16 {
         cpu.step(&mut bus);
@@ -513,7 +525,7 @@ fn sport_rx_reboot_suppresses_stale_instruction_issue() {
     cpu.write_reg(1, 0, 0x3fff); // I0 points at system control
     cpu.write_dm(&mut bus, 0x3fef, 1);
     cpu.write_dm(&mut bus, 0x3ff2, 0x400f);
-    cpu.write_dm(&mut bus, 0x3fff, 0x800);
+    cpu.write_dm(&mut bus, 0x3fff, 0xc00);
     bus.input = Some(0x200);
     for _ in 0..31 {
         cpu.step(&mut bus);
@@ -521,7 +533,7 @@ fn sport_rx_reboot_suppresses_stale_instruction_issue() {
     assert_eq!(cpu.read_reg(0, 0), 0x1234);
     assert_eq!(cpu.step(&mut bus), Cycle::Boot);
     assert_eq!(cpu.pc(), 0);
-    assert_eq!(cpu.read_reg(0, 0), 0);
+    assert_eq!(cpu.read_reg(0, 0), 0x1234); // survives a software reboot
     assert_eq!(cpu.s.boot, Some(0));
     for _ in 0..32 {
         assert_eq!(cpu.step(&mut bus), Cycle::Boot);
@@ -535,7 +547,7 @@ fn sport_tx_word_matches_serial_bits_at_each_width() {
     for width in 3..=16 {
         let (mut cpu, mut bus) = start(&[0x02_8000]);
         cpu.write_dm(&mut bus, 0x3ff2, 0x4000 | (width - 1));
-        cpu.write_dm(&mut bus, 0x3fff, 0x800);
+        cpu.write_dm(&mut bus, 0x3fff, 0xc00);
         cpu.write_reg(3, 11, 0xabcd);
         for _ in 0..2 * width {
             cpu.step(&mut bus);
@@ -602,5 +614,392 @@ fn internal_data_ram_boundary_by_model() {
         }
         assert_eq!(bus.dm, 0xa55a);
         assert_eq!(cpu.s.wait, 0);
+    }
+}
+
+/// SPORT1 on a sleeping 2105 with zeroed internal memory.
+fn sport1(ctrl: u16, sclkdiv: u16, rfsdiv: u16, auto: u16) -> (Adsp21xx, Fixture) {
+    let (mut cpu, mut bus) = start(&[0x02_8000]);
+    cpu.write_reg(2, 0, 0x3800);
+    cpu.write_reg(2, 4, 1);
+    for (address, value) in [
+        (0x3fef, auto),
+        (0x3ff0, rfsdiv),
+        (0x3ff1, sclkdiv),
+        (0x3ff2, ctrl),
+        (0x3fff, 0xc00),
+    ] {
+        cpu.write_dm(&mut bus, address, value);
+    }
+    (cpu, bus)
+}
+
+/// Control, SCLKDIV, external word period, request clock, word clocks.
+const TX_CLOCKS: [(u16, u16, u32, usize, usize); 7] = [
+    (0x400f, 9, 0, 30, 320),   // internal clock, unframed
+    (0x4a9f, 9, 0, 30, 320),   // internal clock and frame, as the DCS sets it
+    (0x4c0f, 1, 0, 6, 64),     // internal clock, external frame
+    (0x4007, 0, 0, 3, 16),     // eight bits at the fastest clock
+    (0x000f, 0, 320, 30, 320), // external clock, unframed
+    (0x0a0f, 0, 256, 24, 256), // external clock, internal frame
+    (0x000f, 0, 250, 24, 250), // the half bit rounds up to a core clock
+];
+
+#[test]
+fn tx_interrupt_is_due_inside_the_second_bit() {
+    for (ctrl, div, period, request, word) in TX_CLOCKS {
+        // A long receive frame has no effect on the transmitter.
+        let (mut cpu, mut bus) = sport1(ctrl, div, 255, 0);
+        bus.period = period;
+        cpu.write_reg(3, 11, 0x1234);
+        cpu.write_reg(3, 3, 4);
+        for clock in 1..=2 * word {
+            let cycle = cpu.step(&mut bus);
+            if clock == request {
+                assert_eq!(cycle, Cycle::Instruction(16), "{ctrl:x} {period}");
+                assert_eq!(bus.bits.len(), 1);
+                // The successor queued here follows without a gap.
+                cpu.write_reg(3, 11, 0x5678);
+                cpu.write_reg(3, 3, 0);
+            }
+            let due = clock >= word + request;
+            assert_eq!(cpu.s.pending & 4 != 0, due, "{ctrl:x} {clock}");
+            if clock > 1 && clock < request {
+                assert_eq!(cycle, Cycle::Idle, "{ctrl:x} {clock}");
+            }
+            assert_eq!(bus.tx.len(), clock / word, "{ctrl:x} {clock}");
+        }
+        for _ in 0..word {
+            cpu.step(&mut bus);
+        }
+        assert_eq!(bus.tx.len(), 2, "an empty transmitter stops");
+    }
+}
+
+#[test]
+fn tx_autobuffer_fetches_inside_the_second_bit_and_steals_a_clock() {
+    for (ctrl, div, period, request, word) in TX_CLOCKS {
+        let (mut cpu, mut bus) = sport1(ctrl, div, 255, 0x802);
+        bus.period = period;
+        cpu.write_reg(2, 8, 3);
+        for i in 0..3 {
+            cpu.write_dm(&mut bus, 0x3800 + i, 0x11 * (i + 1));
+        }
+        cpu.write_reg(3, 11, 0x7f);
+        for clock in 1..=4 * word {
+            let cycle = cpu.step(&mut bus);
+            let fetches = (clock + word - request) / word;
+            if clock % word == request {
+                assert_eq!(cycle, Cycle::Wait, "{ctrl:x} {clock}");
+            } else if clock > 1 {
+                assert_eq!(cycle, Cycle::Idle, "{ctrl:x} {clock}");
+            }
+            assert_eq!(usize::from(cpu.s.index[4] - 0x3800), fetches % 3);
+            // The third fetch wraps, a word before its data has gone out.
+            assert_eq!(cpu.s.pending, if fetches >= 3 { 4 } else { 0 });
+        }
+        assert_eq!(bus.tx, [(1, 0x7f), (1, 0x11), (1, 0x22), (1, 0x33)]);
+    }
+}
+
+#[test]
+fn autobuffer_adds_its_memory_waits_and_delays_the_program() {
+    let (mut cpu, mut bus) = start(&[0, 0, 0, 0, 0, 0]);
+    cpu.write_reg(2, 0, 0x800);
+    cpu.write_dm(&mut bus, 0x3ffe, 2 << 6);
+    cpu.write_dm(&mut bus, 0x3fef, 0x802);
+    cpu.write_dm(&mut bus, 0x3ff2, 0x400f);
+    cpu.write_dm(&mut bus, 0x3fff, 0xc00);
+    cpu.write_dm(&mut bus, 0x3ffe, 2);
+    cpu.write_reg(3, 11, 1);
+    let cycles: Vec<_> = (0..6).map(|_| cpu.step(&mut bus)).collect();
+    let i = Cycle::Instruction;
+    assert_eq!(
+        cycles,
+        [i(0), i(1), Cycle::Wait, Cycle::Wait, Cycle::Wait, i(2)]
+    );
+}
+
+#[test]
+fn rx_request_stays_at_the_end_of_the_word() {
+    for (ctrl, period, due) in [
+        (0x400f, 0, 32),    // internal clock, unframed
+        (0x610f, 0, 80),    // internal receive frame of RFSDIV + 1 = 40
+        (0x420f, 0, 32),    // ITFS leaves the receiver alone
+        (0x000f, 320, 320), // external clock
+        (0x210f, 320, 320),
+    ] {
+        for auto in [0, 1] {
+            let (mut cpu, mut bus) = sport1(ctrl, 0, 39, auto);
+            cpu.write_reg(1, 0, 0x3900);
+            bus.period = period;
+            for frame in 1..=2 {
+                bus.input = Some(0x5678 + frame);
+                for clock in 1..=due {
+                    // A transmit write cannot move the receiver.
+                    if clock == 7 {
+                        cpu.write_reg(3, 11, 0);
+                    }
+                    cpu.s.pending = 0;
+                    let cycle = cpu.step(&mut bus);
+                    assert_eq!(bus.input.is_none(), clock == due, "{ctrl:x} {clock}");
+                    assert_eq!(cpu.s.pending & 2 != 0, clock == due && auto == 0);
+                    assert_eq!(cycle == Cycle::Wait, clock == due && auto == 1);
+                }
+                assert_eq!(cpu.read_reg(3, 10), 0x5678 + frame);
+                if auto == 1 {
+                    assert_eq!(cpu.read_dm(&mut bus, 0x3900), 0x5678 + frame);
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn continuous_rx_request_leads_tx_by_a_bit_and_a_half() {
+    let (mut cpu, mut bus) = sport1(0x400f, 1, 0, 0);
+    cpu.write_reg(3, 11, 1);
+    let mut events = Vec::new();
+    for clock in 1..=134 {
+        if clock == 10 {
+            cpu.write_reg(3, 11, 2);
+        }
+        if clock == 80 {
+            cpu.write_reg(3, 11, 3);
+        }
+        bus.input = Some(0);
+        cpu.step(&mut bus);
+        if cpu.s.pending != 0 {
+            events.push((clock, cpu.s.pending));
+            cpu.s.pending = 0;
+        }
+    }
+    assert_eq!(events, [(6, 4), (64, 2), (70, 4), (128, 2), (134, 4)]);
+}
+
+#[test]
+fn tx_register_reads_back_and_autobuffer_replaces_it() {
+    let (mut cpu, mut bus) = sport1(0x400f, 0, 0, 0x802);
+    cpu.write_dm(&mut bus, 0x3800, 0xaaaa);
+    cpu.write_reg(3, 11, 1);
+    cpu.step(&mut bus);
+    cpu.write_reg(3, 11, 2);
+    assert_eq!(cpu.read_reg(3, 11), 2);
+    for _ in 1..64 {
+        cpu.step(&mut bus);
+    }
+    assert_eq!(cpu.read_reg(3, 11), 0);
+    assert_eq!(bus.tx, [(1, 1), (1, 0xaaaa)]);
+}
+
+#[test]
+fn sport1_needs_its_serial_configuration() {
+    let (mut cpu, mut bus) = sport1(0x400f, 0, 0, 0);
+    assert_eq!(State::power_on().control[31], 0x041f);
+    cpu.write_dm(&mut bus, 0x3fff, 0x800);
+    cpu.write_reg(3, 11, 1);
+    for _ in 0..64 {
+        cpu.step(&mut bus);
+    }
+    assert!(bus.bits.is_empty());
+    assert_eq!(cpu.s.pending, 0);
+}
+
+#[test]
+fn software_reboot_keeps_registers_ports_and_timer() {
+    let (mut cpu, mut bus) = sport1(0x400f, 0, 0, 0x803);
+    cpu.write_reg(0, 0, 0x1234);
+    cpu.write_reg(3, 1, TIMER);
+    cpu.write_reg(3, 3, 63);
+    cpu.write_reg(3, 15, 5);
+    cpu.write_dm(&mut bus, 0x3ffc, 9);
+    cpu.write_dm(&mut bus, 0x3ffd, 99);
+    cpu.write_reg(3, 11, 0xbeef);
+    cpu.write_dm(&mut bus, 0x3fff, 0xe00);
+    for clock in 1..=32 {
+        assert_eq!(cpu.step(&mut bus), Cycle::Boot);
+        // Autobuffering is off again, so TX raises a plain request.
+        let latched = u16::from(clock >= 10) | if clock >= 3 { 4 } else { 0 };
+        assert_eq!(cpu.s.pending, latched, "{clock}");
+    }
+    assert_eq!(bus.tx, [(1, 0xbeef)]);
+    assert_eq!(cpu.read_dm(&mut bus, 0x3fff), 0xc00);
+    assert_eq!(cpu.read_dm(&mut bus, 0x3fef), 0x800);
+    assert_eq!(cpu.read_reg(0, 0), 0x1234);
+    assert_eq!(cpu.read_reg(3, 1), TIMER);
+    assert_eq!(cpu.read_reg(3, 2), 0x55);
+    assert_eq!(cpu.read_reg(3, 3), 0);
+    assert_eq!(cpu.step(&mut bus), Cycle::Instruction(0));
+}
+
+#[test]
+fn timer_expiry_follows_count_period_and_scale() {
+    let (mut cpu, mut bus) = start(&[0x02_8000]);
+    for (address, value) in [(0x3ffb, 2), (0x3ffc, 3), (0x3ffd, 4)] {
+        cpu.write_dm(&mut bus, address, value);
+    }
+    cpu.write_reg(3, 1, TIMER);
+    let mut expired = Vec::new();
+    for clock in 1..=42 {
+        cpu.step(&mut bus);
+        if cpu.s.pending != 0 {
+            expired.push(clock);
+            cpu.s.pending = 0;
+        }
+    }
+    assert_eq!(expired, [12, 27, 42]);
+}
+
+#[test]
+fn a_faster_divider_mid_word_cannot_skip_the_tx_request() {
+    // Sixteen bits: the request is late but inside the word. Eight bits:
+    // the word is over at once and still asks before TX is taken.
+    for (ctrl, left, word) in [(0x400f, 3, 32), (0x4007, 1, 16)] {
+        for auto in [0, 0x802] {
+            let (mut cpu, mut bus) = sport1(ctrl, 9, 0, auto);
+            cpu.write_dm(&mut bus, 0x3800, 0x55);
+            cpu.write_reg(3, 11, 1);
+            for _ in 0..29 {
+                cpu.step(&mut bus);
+            }
+            assert_eq!((cpu.s.pending, cpu.s.index[4]), (0, 0x3800));
+            cpu.write_dm(&mut bus, 0x3ff1, 0);
+            let cycle = cpu.step(&mut bus);
+            if auto == 0 {
+                assert_eq!(cpu.s.pending, 4);
+                continue;
+            }
+            assert_eq!(cycle, Cycle::Wait);
+            assert_eq!(cpu.s.index[4], 0x3801);
+            for _ in 1..left {
+                cpu.step(&mut bus);
+            }
+            assert_eq!(bus.tx, [(1, 1)]);
+            for _ in 0..word {
+                cpu.step(&mut bus);
+            }
+            assert_eq!(bus.tx, [(1, 1), (1, 0x55)]);
+            assert_eq!(cpu.s.index[4], 0x3802);
+        }
+    }
+}
+
+#[test]
+fn a_slower_divider_mid_word_cannot_repeat_the_tx_request() {
+    for auto in [0, 0x802] {
+        let (mut cpu, mut bus) = sport1(0x400f, 0, 0, auto);
+        cpu.write_reg(3, 11, 1);
+        let mut requests = Vec::new();
+        for clock in 1..=350 {
+            let index = cpu.s.index[4];
+            cpu.step(&mut bus);
+            if cpu.s.pending != 0 || cpu.s.index[4] != index {
+                requests.push(clock);
+                cpu.s.pending = 0;
+                if auto == 0 {
+                    cpu.write_reg(3, 11, 2);
+                }
+            }
+            if clock == 10 {
+                cpu.write_dm(&mut bus, 0x3ff1, 9);
+            }
+        }
+        assert_eq!(requests, [3, 350]);
+        assert_eq!(bus.tx, [(1, 1)]);
+    }
+}
+
+#[test]
+fn both_ports_autobuffer_in_the_same_clock() {
+    let mut cpu = Adsp21xx::new(Model::Adsp2115, ID);
+    let mut bus = Fixture::new(&[0x02_8000]);
+    for _ in 0..32 {
+        cpu.step(&mut bus);
+    }
+    cpu.write_reg(2, 4, 1); // M4
+    cpu.write_reg(2, 0, 0x3800); // I4 feeds SPORT0
+    cpu.write_reg(2, 1, 0x3900); // I5 feeds SPORT1
+    cpu.write_dm(&mut bus, 0x3800, 0x1111);
+    cpu.write_dm(&mut bus, 0x3900, 0x2222);
+    for (address, value) in [
+        (0x3ff3, 0x802),
+        (0x3ff6, 0x400f),
+        (0x3fef, 0xa02),
+        (0x3ff2, 0x400f),
+        (0x3fff, 0x1c00),
+    ] {
+        cpu.write_dm(&mut bus, address, value);
+    }
+    cpu.write_reg(3, 9, 1);
+    cpu.write_reg(3, 11, 2);
+    let cycles: Vec<_> = (0..5).map(|_| cpu.step(&mut bus)).collect();
+    // Each transfer takes its own clock.
+    assert_eq!(
+        cycles[1..],
+        [Cycle::Idle, Cycle::Wait, Cycle::Wait, Cycle::Idle]
+    );
+    assert_eq!(cpu.s.index[4..6], [0x3801, 0x3901]);
+    for _ in 5..64 {
+        cpu.step(&mut bus);
+    }
+    assert_eq!(bus.tx, [(0, 1), (1, 2), (0, 0x1111), (1, 0x2222)]);
+}
+
+#[test]
+fn slowest_divider_keeps_exact_request_and_word_clocks() {
+    let (mut cpu, mut bus) = sport1(0x610f, 0xffff, 0xffff, 0);
+    cpu.write_reg(3, 11, 0xbeef);
+    let (request, word) = (3 << 16, 32 << 16);
+    for clock in 1..=word {
+        cpu.step(&mut bus);
+        assert_eq!(cpu.s.pending != 0, clock >= request);
+        assert_eq!(bus.tx.is_empty(), clock < word);
+    }
+    // The longest receive frame, 2^33 clocks, is still a valid state.
+    cpu.s.ports[1].rx_phase = (1 << 33) - 1;
+    assert_eq!(Adsp21xx::validate(&cpu.s, &cpu.model), Ok(()));
+    bus.input = Some(7);
+    cpu.step(&mut bus);
+    assert_eq!(cpu.read_reg(3, 10), 7);
+}
+
+struct Wire(Vec<u8>);
+impl Put for Wire {
+    fn put(&mut self, bytes: &[u8]) {
+        self.0.extend_from_slice(bytes);
+    }
+}
+
+#[test]
+fn restore_after_the_request_does_not_ask_again() {
+    for auto in [0, 0x802] {
+        let (mut cpu, mut bus) = sport1(0x400f, 1, 0, auto);
+        cpu.write_reg(3, 11, 1);
+        for _ in 0..20 {
+            cpu.step(&mut bus);
+        }
+        cpu.s.pending = 0;
+        let mut file = Wire(Vec::new());
+        cpu.s.put_file(&mut file);
+        let mut runs = Vec::new();
+        for restore in [false, true] {
+            if restore {
+                cpu.reset_line(true);
+                let mut cut = State::power_on();
+                cut.get_file(&mut &file.0[..]).unwrap();
+                assert_eq!(Adsp21xx::validate(&cut, &cpu.model), Ok(()));
+                cpu.load_scalars(&cut);
+                bus.tx.clear();
+            }
+            for clock in 21..=70 {
+                cpu.step(&mut bus);
+                assert_eq!(cpu.s.pending, 0);
+                let fetched = usize::from(cpu.s.index[4] - 0x3800);
+                let due = if clock < 70 { 1 } else { 2 };
+                assert_eq!(fetched, if auto == 0 { 0 } else { due }, "{clock}");
+            }
+            runs.push((cpu.s, bus.tx.clone()));
+        }
+        assert_eq!(runs[0], runs[1]);
     }
 }
