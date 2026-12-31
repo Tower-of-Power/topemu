@@ -1742,7 +1742,7 @@ fn gate_p_conformance_ngp() {
         s.enter_integrity_claim(claim).unwrap();
         assert_eq!(s.active_integrity_claim(), Some(claim));
         assert!(s.integrity_mode());
-        let mut saved = Buffer(Vec::new());
+        let mut saved = Bytes::default();
         assert_eq!(
             s.save_state(StateContext::SameBinary, &mut saved),
             Ok(StateToken::Unmanaged)

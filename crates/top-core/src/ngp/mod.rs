@@ -900,8 +900,8 @@ impl Cartridge {
         Ok((profile, identity))
     }
 
-    /// The body of `save` without a byte of the game: every record XORed with
-    /// the image of the cartridge. It is what a movie carries.
+    /// The body of `save` without a byte of the game: every record is combined
+    /// by XOR with the image of the cartridge. It is what a movie carries.
     ///
     /// # Errors
     /// The image fits no flash profile, or the save is of another cartridge.
