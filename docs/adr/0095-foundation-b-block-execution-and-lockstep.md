@@ -333,6 +333,44 @@ these rules so `CORE_LAYER` stays 100% safe and `no_std`:
    acceptance, and MMU-aware Windows CE blocks, followed by adoption in N64
    and other high-clock families.
 
+### 7. One cache with optional host code (amended 2026-12-31)
+
+This section says how a recompiler back-end joins the block engine of a chip.
+The SH-4 is the first user (`crates/top-sh7750/src/play/native.rs`, issue
+[#5196](https://github.com/Tower-of-Power/topemu/issues/5196)).
+
+1. **The engine of the chip keeps the only cache and the only tracker.** A
+   cached block may carry one opaque native handle. Host code has no
+   validity rules of its own: when a block leaves the cache, for whatever
+   reason, the engine frees its handle, exactly once. The back-end owns host
+   code and nothing else.
+2. **The interpreter stays the authority inside a block.** Host code runs the
+   instructions it knows. For every other one it asks the engine for one step,
+   which goes through the same functions as the cached interpreter: the same
+   budget check, bus timing, faults, device synchronisation and invalidation.
+   The engine computes PC, clocks and counts from its own decoded block.
+3. **A back-end may stop after any instruction.** The interpreter finishes the
+   block. That makes a refused block, a full code buffer and a failure in the
+   middle of a block differ from native execution in speed only.
+4. **Failure is a state.** A back-end that reports a failure is removed, all
+   its handles are freed, and the engine reports `Failed` until the host gives
+   it another one.
+5. **Borrows.** During a run the back-end is moved out of the engine and the
+   running block is a copy. One context has the only mutable access to the chip,
+   the bus and the engine, and lends it for one call at a time. A handle removed
+   during a run is freed after the back-end returned.
+6. **Room for direct RAM.** Host code that reads and writes RAM without a step
+   gets the RAM table and the code-page bitmap from that same context, in a
+   later change. What is lent ends at the next step, because a step can write
+   RAM and drop blocks. The back-end contract does not change for it.
+7. **Off by default.** `Sh4PlayConfig::native` is a switch of its own, under the
+   one of the block engine. It stays off for a host platform until the lockstep
+   tests of the back-end ran there and the retail windows of
+   [the Dreamcast measurements](../research/dc/performance.md) gave the same
+   digests.
+
+`unsafe` stays where §5 puts it: the contract and the engine are safe code.
+
 ## Consequences
 
 - **Savestate identity:** none. `top-block` does not depend on `top-state`,
@@ -373,6 +411,16 @@ these rules so `CORE_LAYER` stays 100% safe and `no_std`:
   frame digests detect divergence hundreds of thousands of instructions after
   the root cause. Block-boundary architectural and bus-event lockstep pinpoints
   the exact PC, cycle, and register on the first diverging step.
+- **A native engine beside the block engine, with a cache of its own**
+  (`Sh4JitEngine` in `crates/top-jit`, written for `PERF-05`). Rejected on
+  2026-12-31, before any machine used it. Two caches need two sets of
+  invalidation rules, and the second set was incomplete: nothing told that
+  engine about DMA or about stores of the interpreter, and its invalidation did
+  not fold the RAM mirrors of the board. Its bus helpers did not pass on the
+  part of an instruction that an access belongs to, so a device access was timed
+  as the first part. Each load and store was a full interpreter step without
+  direct RAM, and idle loops were not skipped. It is removed once the Dreamcast
+  runs on §7. Its code generator is kept.
 
 ## Acceptance tests
 
@@ -390,6 +438,11 @@ these rules so `CORE_LAYER` stays 100% safe and `no_std`:
   - `LockstepHarness` catching injected Play mutants and reporting the exact
     step index, PC, cycle, and first differing register, flag, bus event, or
     exception.
+- `crates/top-sh7750` tests §7 with a back-end that has no host code: every way
+  a block leaves the cache frees its handle once; a refusal, a full buffer, a
+  failure after any number of blocks and a block given back in the middle all
+  equal the interpreter; the whole lockstep suite runs a second time on that
+  back-end.
 - `python3 tools/arch_lint.py` passes with `top-block` registered as
   `layer = "library"`, `#![no_std]`, and `#![forbid(unsafe_code)]`.
 - Future `K-04`/`K-05` PRs must additionally test W^X transitions (verifying a

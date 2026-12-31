@@ -20,12 +20,19 @@
 //!    cross-page delay slots, MMIO `DeviceSync`, and UBC breakpoint fallback,
 //! 7. Deliberate Play mutant divergence tests proving the harness immediately
 //!    pinpoints the exact PC, cycle, register, bus event, or exception mismatch.
+//!
+//! Each Play subject also drives a twin that runs its blocks through a native
+//! backend (`support::FakeNative`), and compares with it after every step. So
+//! each script here is a test of the contract in `top_sh7750::play::native` too.
 
 #![allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+
+mod support;
 
 use std::convert::Infallible;
 use std::num::NonZeroU64;
 
+use support::{FakeNative, Plan, SharedLedger};
 use top_block::{
     ArchStateSnapshot, BlockBudget, BlockDriver, BlockExit, BusEvent, BusEventKind, DivergenceKind,
     EvictionPolicy, ExceptionEvent, FallbackReason, LockstepError, LockstepHarness, LockstepStep,
@@ -613,7 +620,7 @@ impl LockstepSubject for ExactSh4Subject {
     }
 }
 
-#[derive(Clone, Debug)]
+#[derive(Debug)]
 struct PlaySh4Subject {
     chip: Sh7750,
     bus: Sh4TestBus,
@@ -622,10 +629,50 @@ struct PlaySh4Subject {
     cycles: u64,
     forced_fallback: Option<FallbackReason>,
     mutant: PlayMutant,
+    twin: Option<NativeTwin>,
+}
+
+/// The same subject with a native backend.
+#[derive(Debug)]
+struct NativeTwin {
+    subject: Box<PlaySh4Subject>,
+    ledger: SharedLedger,
+}
+
+impl NativeTwin {
+    fn new(chip: &Sh7750, bus: Sh4TestBus, config: Sh4PlayConfig) -> Self {
+        let mut subject = PlaySh4Subject::alone(chip, bus, config.with_native(true));
+        let (backend, ledger) = FakeNative::new(Plan::default());
+        subject.engine.set_native_blocks(Some(backend));
+        Self {
+            subject: Box::new(subject),
+            ledger,
+        }
+    }
+
+    /// Runs the twin as far as `play` just ran, and compares.
+    fn follow(&mut self, budget: BlockBudget, trace: &StepTrace) {
+        let Ok(own) = self.subject.run_to_horizon(budget);
+        assert_eq!(&own, trace, "a native backend changed the run");
+        // Every block that ran is cached with a handle, or is gone with it.
+        assert_eq!(
+            self.ledger.borrow().live.len(),
+            self.subject.engine.cache().len(),
+            "handles and cached blocks differ"
+        );
+    }
 }
 
 impl PlaySh4Subject {
     fn new(chip: &Sh7750, bus: Sh4TestBus, config: Sh4PlayConfig) -> Self {
+        let twin = NativeTwin::new(chip, bus.clone(), config);
+        Self {
+            twin: Some(twin),
+            ..Self::alone(chip, bus, config)
+        }
+    }
+
+    fn alone(chip: &Sh7750, bus: Sh4TestBus, config: Sh4PlayConfig) -> Self {
         Self {
             chip: *chip,
             bus,
@@ -634,11 +681,15 @@ impl PlaySh4Subject {
             cycles: 0,
             forced_fallback: None,
             mutant: PlayMutant::None,
+            twin: None,
         }
     }
 
     fn with_mutant(mut self, mutant: PlayMutant) -> Self {
         self.mutant = mutant;
+        if let Some(twin) = &mut self.twin {
+            twin.subject.mutant = mutant;
+        }
         self
     }
 }
@@ -648,6 +699,9 @@ impl LockstepSubject for PlaySh4Subject {
     type Error = Infallible;
 
     fn apply_input(&mut self, input: Self::Input) {
+        if let Some(twin) = &mut self.twin {
+            twin.subject.apply_input(input);
+        }
         self.bus.current_cycle = self.cycles;
         match input {
             Sh4Input::DmaWriteWords {
@@ -812,6 +866,11 @@ impl LockstepSubject for PlaySh4Subject {
         trace.snapshot = snapshot_sh4(&self.chip, self.cycles);
         trace.bus_events = core::mem::take(&mut self.bus.bus_log);
         trace.exceptions = exceptions;
+        if let Some(twin) = &mut self.twin {
+            twin.follow(budget, &trace);
+            assert_eq!(twin.subject.chip, self.chip);
+            assert!(twin.subject.bus.ram == self.bus.ram, "RAM differs");
+        }
         Ok(trace)
     }
 
@@ -821,6 +880,9 @@ impl LockstepSubject for PlaySh4Subject {
 
     fn set_forced_fallback(&mut self, reason: Option<FallbackReason>) {
         self.forced_fallback = reason;
+        if let Some(twin) = &mut self.twin {
+            twin.subject.forced_fallback = reason;
+        }
     }
 }
 
@@ -984,6 +1046,14 @@ fn lockstep_tight_integer_branch_delay_slot_and_bsr_rts() {
                     .cache()
                     .verify_internal_consistency()
                     .is_ok()
+            );
+            let twin = harness.play().twin.as_ref().expect("native twin");
+            let ledger = twin.ledger.borrow();
+            assert!(
+                ledger.own > 50 && ledger.stepped > 10,
+                "expected work on both sides, got {} and {}",
+                ledger.own,
+                ledger.stepped
             );
         }
         // Verify disabled off-switch fell back on every step.
