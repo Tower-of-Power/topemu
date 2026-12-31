@@ -17,6 +17,7 @@ use crate::{
     Runtime, RuntimeOptions,
     gb_quad::LinkedGbQuad,
     launch::replay::{ReplayError, ReplayFiles, ReplayMachine, cores, hex, inspect, open},
+    nes::fds_tests as fds,
 };
 
 /// A folder for media with another one for firmware in it.
@@ -159,6 +160,7 @@ fn each_family_opens_its_movie_from_files() {
     let snes = snes::reader_rom();
     // Neither is it part of a cartridge.
     let copied = [&[0; 512][..], &snes].concat();
+    let nes = nes::reader_rom();
     let sms = sms::reader_rom(0);
     let boot = sms::reader_rom(1);
     shelf.file("bios/boot.bin", &boot);
@@ -218,6 +220,7 @@ fn each_family_opens_its_movie_from_files() {
             record(snes::console(crate::snes::Board::default())),
             vec![&copied],
         ),
+        ("nes", record(nes::console()), vec![&nes]),
     ];
     cases.extend(linked_cases([&game_boy, &other_boy], &lynx));
     // These have tests of their own, for their boot ROMs and discs.
@@ -346,6 +349,48 @@ fn another_super_nintendo_cartridge_is_named_with_both_digests() {
         for part in [&sha256(&rom), &sha256(&file), path.to_str().unwrap()] {
             assert!(text.contains(part), "{part} is not in: {text}");
         }
+    }
+}
+
+#[test]
+fn another_nes_cartridge_is_named_with_both_digests() {
+    let shelf = Shelf::new();
+    let rom = nes::reader_rom();
+    let movie = record(nes::console());
+    let mut other = rom.clone();
+    other[0x2000] ^= 1;
+    // The header is part of the file, and it says how the board is wired.
+    let mut mirrored = rom.clone();
+    mirrored[6] ^= 1;
+    let no_cartridge = vec![0x5a; 0x123];
+    for file in [other, mirrored, no_cartridge] {
+        let path = shelf.file("other.nes", &file);
+        let text = shelf.refusal(&movie, std::slice::from_ref(&path));
+        for part in [&sha256(&rom), &sha256(&file), path.to_str().unwrap()] {
+            assert!(text.contains(part), "{part} is not in: {text}");
+        }
+    }
+}
+
+#[test]
+fn a_disk_takes_the_bios_of_its_adapter_from_the_folder() {
+    let shelf = Shelf::new();
+    let disk = fds::disk();
+    let movie = record(fds::session(&disk, None));
+    let media = [shelf.file("game.fds", &disk)];
+    let text = shelf.refusal(&movie, &media);
+    assert!(text.contains(&sha256(&fds::bios())), "{text}");
+
+    shelf.file("bios/disksys.rom", &fds::bios());
+    let machine = shelf.open(&movie, &media).unwrap();
+    assert_eq!(play(machine, &movie), REPRODUCED);
+
+    let mut other = disk.clone();
+    other[16] ^= 1;
+    let path = shelf.file("other.fds", &other);
+    let text = shelf.refusal(&movie, std::slice::from_ref(&path));
+    for part in [&sha256(&disk), &sha256(&other), path.to_str().unwrap()] {
+        assert!(text.contains(part), "{part} is not in: {text}");
     }
 }
 

@@ -4,16 +4,13 @@
 mod cheats;
 mod debug;
 mod desktop;
-mod fm2;
 mod host;
-mod movie;
+mod replay;
 mod saves;
 mod state;
 
 #[cfg(test)]
 mod board_apu_view_tests;
-#[cfg(test)]
-mod fm2_tests;
 #[cfg(test)]
 mod ppu_view_tests;
 #[cfg(test)]
@@ -56,11 +53,9 @@ pub use desktop::{
     NesPaletteMode, NesPowerOnRamChoice, NesRegionChoice, encode_pal_hex, nes_option_schema,
     nes_port_device_from_option, nes_port_device_key,
 };
-pub use fm2::{Fm2Error, Fm2Frame, Fm2Header, Fm2Movie, Fm2Unsupported, import_fm2, parse_fm2};
 pub use host::NesOutput;
-pub use movie::{NES_FRAME_CONVENTION, NesMovie, NesMovieEntry};
 pub use saves::NesSaveWrite;
-pub use state::NesPeerIdentity;
+pub use state::{NES_FRAME_CONVENTION, NesPeerIdentity};
 pub use top_core::nes::{
     ApuDebugSnapshot, ApuDmcView, ApuEnvelopeView, ApuFrameCounterView, ApuNoiseView, ApuPulseView,
     ApuStems, ApuTriangleView, NesApuRevision, NesApuSnapshot, NesBoardIrqState, NesBoardKind,
@@ -100,7 +95,6 @@ pub struct NesSession {
     rewind: Option<History<NesMachine, StoredPicture>>,
     prediction: Option<Box<state::Prediction>>,
     run_ahead: Option<NonZeroU8>,
-    movie: Option<NesMovie>,
     saves: saves::Saves,
     cheats: top_cheats::Patches,
     rom_sha1: Option<[u8; 20]>,

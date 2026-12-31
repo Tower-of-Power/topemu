@@ -1237,6 +1237,10 @@ impl HostInputs {
         }
     }
 
+    pub(super) fn room(&self) -> usize {
+        HOST_QUEUE_LEN - usize::from(self.len)
+    }
+
     /// Admit a timestamped event; non-cut attach queueing is caller-gated (`NesSession` enforces `next_topology_cut`).
     pub(super) fn admit(
         &mut self,
@@ -1318,6 +1322,37 @@ impl HostInputs {
             }
         }
         (count, side, inserted)
+    }
+
+    /// The devices of the jacks and of the expansion port once every waiting
+    /// change is made.
+    pub(super) fn effective_devices(
+        &self,
+        profile: NesConsoleProfile,
+        joy: &JoyPortsState,
+    ) -> ([NesPortDevice; 2], NesExpansionDevice) {
+        let mut jacks = joy.port_devices;
+        let mut expansion = joy.expansion_device;
+        for queued in &self.events[..usize::from(self.len)] {
+            let (port, device) = match queued.event(profile) {
+                Some(NesHostEvent::Attach { port, connected }) => {
+                    let device = if connected {
+                        NesPortDevice::StandardPad
+                    } else {
+                        NesPortDevice::Unplugged
+                    };
+                    (port, device)
+                }
+                Some(NesHostEvent::AttachPort { port, device }) => (port, device),
+                Some(NesHostEvent::AttachExpansion(device)) => {
+                    expansion = device;
+                    continue;
+                }
+                _ => continue,
+            };
+            jacks = JoyPortsState::jacks_after(jacks, usize::from(port), device);
+        }
+        (jacks, expansion)
     }
 
     fn validate(&self, config: NesConfig) -> Result<(), StateError> {
@@ -2145,6 +2180,11 @@ impl NesStateExt for System<Nes> {
 
     fn nes_initial_battery_ram(&self) -> Option<&[u8]> {
         self.machine().initial_battery_ram.as_deref()
+    }
+
+    fn nes_patch_digests(&self) -> &[[u8; 32]] {
+        let identity = self.machine().boot_identity.as_ref();
+        identity.map_or(&[], |identity| &identity.patches)
     }
 
     fn nes_seed(&self) -> u64 {

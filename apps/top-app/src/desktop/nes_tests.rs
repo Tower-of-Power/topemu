@@ -569,32 +569,62 @@ fn fds_bios_diagnostics_report_missing_wrong_size_and_unverified_hash() {
     app.close().unwrap();
 }
 
-#[test]
-fn fds_disk_side_selection_eject_swap_and_insert_update_desktop_state() {
-    let scratch = Scratch::new("fds-disk-sides");
-    let mut app = desktop(&scratch.0.join("config"));
-
-    let (bios_bytes, bios_sha256) = synthetic_fds_bios();
-    let bios_path = write(&scratch.0, "synthetic_fds_bios.rom", &bios_bytes);
+/// A disk with the BIOS of the project instead of the one of the adapter.
+fn stage_synthetic_disk(app: &mut Desktop, dir: &Path, disk: &[u8]) -> crate::launch::Staged {
+    let (bios, bios_sha256) = synthetic_fds_bios();
+    let bios_path = write(dir, "synthetic_fds_bios.rom", &bios);
     crate::bios::set_path(
         &mut app.config.settings,
         top_runtime::nes::FDS_BIOS_ID,
         bios_path.to_str(),
     );
-
-    let disk_bytes = synthetic_fds_disk(2, true);
-    let disk_path = write(&scratch.0, "two_sides.fds", &disk_bytes);
-    let key = game_key(&disk_bytes);
-
-    let staged = crate::launch::nes::stage_fds_for_test(
+    let disk_path = write(dir, "two_sides.fds", disk);
+    crate::launch::nes::stage_fds_for_test(
         &app.config.settings,
         &app.folders,
         Source::file(&disk_path),
-        key.clone(),
-        disk_bytes.clone(),
+        game_key(disk),
+        disk.to_vec(),
         bios_sha256,
     )
-    .expect("synthetic FDS disk should stage cleanly with matching BIOS");
+    .expect("synthetic FDS disk should stage cleanly with matching BIOS")
+}
+
+/// A player turns the disk over while a movie records.
+#[test]
+fn a_movie_of_a_disk_holds_its_side_changes() {
+    use super::movie_tests::{answered, assert_side_change, mode, saved};
+    use top_runtime::movie::MovieMode;
+
+    let scratch = Scratch::new("fds-movie");
+    let mut app = desktop(&scratch.0.join("config"));
+    let disk = synthetic_fds_disk(2, true);
+    let staged = stage_synthetic_disk(&mut app, &scratch.0, &disk);
+    app.switch(staged, None, None).unwrap();
+    barrier(&mut app);
+    app.toggle_movie().unwrap();
+    answered(&mut app);
+    assert_eq!(mode(&mut app), Some(MovieMode::Recording));
+    for change in [
+        ShellCommand::CdTray(true),
+        ShellCommand::CdDisc(1),
+        ShellCommand::CdTray(false),
+    ] {
+        app.game_command(change).unwrap();
+        barrier(&mut app);
+    }
+    assert_side_change(&saved(&mut app));
+    app.close().unwrap();
+}
+
+#[test]
+fn fds_disk_side_selection_eject_swap_and_insert_update_desktop_state() {
+    let scratch = Scratch::new("fds-disk-sides");
+    let mut app = desktop(&scratch.0.join("config"));
+    let disk_bytes = synthetic_fds_disk(2, true);
+    let disk_path = scratch.0.join("two_sides.fds");
+    let key = game_key(&disk_bytes);
+    let staged = stage_synthetic_disk(&mut app, &scratch.0, &disk_bytes);
     assert_eq!(staged.family, Family::Fds);
     assert_eq!(
         staged.fds_titles(),

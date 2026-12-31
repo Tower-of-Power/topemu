@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
-use alloc::{vec, vec::Vec};
+use alloc::{format, vec, vec::Vec};
 use core::num::NonZeroU64;
 use top_core::nes::prelude::*;
 use top_core::{
@@ -172,86 +172,47 @@ fn a_rewind_shows_the_picture_of_its_cut_and_leaves_the_machine_alone() {
 }
 
 #[test]
-fn movie_replays_pending_inputs_and_same_tick_attach_reset_and_pad_order() {
-    let mut writer = session();
+fn a_file_state_keeps_pending_input_and_the_order_of_events_at_one_time() {
     let event_at = Time::nes(300);
+    let pad = |port, buttons| NesHostEvent::Pad { port, buttons };
+    let attach = |connected| NesHostEvent::Attach { port: 0, connected };
+    let mut writer = session();
     writer
-        .push_port_event(
-            Some(event_at),
-            NesHostEvent::Pad {
-                port: 1,
-                buttons: 0xff,
-            },
-        )
+        .push_port_event(Some(event_at), pad(1, 0xff))
         .unwrap();
-    writer.begin_movie().unwrap();
-    writer
-        .push_event(HostEvent {
-            at: Some(event_at),
-            kind: HostEventKind::Pad {
-                port: 0,
-                buttons: 1 << 8,
-            },
-        })
-        .unwrap();
-    writer
-        .push_port_event(
-            Some(event_at),
-            NesHostEvent::Attach {
-                port: 0,
-                connected: false,
-            },
-        )
-        .unwrap();
-    writer
-        .push_port_event(Some(event_at), NesHostEvent::Reset)
-        .unwrap();
-    writer
-        .push_port_event(
-            Some(event_at),
-            NesHostEvent::Attach {
-                port: 0,
-                connected: true,
-            },
-        )
-        .unwrap();
-    writer
-        .push_port_event(
-            Some(event_at),
-            NesHostEvent::Pad {
-                port: 0,
-                buttons: 0x55,
-            },
-        )
-        .unwrap();
-    assert!(!writer.advance_to(Time::nes(100)).unwrap());
-    assert_eq!(
-        writer.push_port_event(Some(Time::nes(99)), NesHostEvent::Reset),
-        Err(EventError::Past)
-    );
-    writer
-        .push_port_event(
-            Some(event_at),
-            NesHostEvent::Pad {
-                port: 1,
-                buttons: 0x43,
-            },
-        )
-        .unwrap();
-    assert!(!writer.advance_to(Time::nes(1200)).unwrap());
-
-    let movie = writer.finish_movie().unwrap();
-    assert_eq!(movie.entries.len(), 6);
+    let start = writer.save_bytes(StateContext::File).unwrap();
     let mut reader = session();
-    movie.restore_start(&mut reader).unwrap();
-    let mut cursor = 0;
-    movie.replay_due(&mut reader, &mut cursor).unwrap();
-    assert_eq!(cursor, 5);
-    assert!(!reader.advance_to(Time::nes(100)).unwrap());
-    movie.replay_due(&mut reader, &mut cursor).unwrap();
-    assert_eq!(cursor, 6);
-    assert!(!reader.advance_to(Time::nes(1200)).unwrap());
-    assert_eq!(reader.state_hash().unwrap(), writer.state_hash().unwrap());
+    reader.load_bytes(StateContext::File, &start).unwrap();
+    let hashes = [&mut writer, &mut reader].map(|session| {
+        session
+            .push_event(HostEvent {
+                at: Some(event_at),
+                kind: HostEventKind::Pad {
+                    port: 0,
+                    buttons: 1 << 8,
+                },
+            })
+            .unwrap();
+        for event in [
+            attach(false),
+            NesHostEvent::Reset,
+            attach(true),
+            pad(0, 0x55),
+        ] {
+            session.push_port_event(Some(event_at), event).unwrap();
+        }
+        assert!(!session.advance_to(Time::nes(100)).unwrap());
+        assert_eq!(
+            session.push_port_event(Some(Time::nes(99)), NesHostEvent::Reset),
+            Err(EventError::Past)
+        );
+        session
+            .push_port_event(Some(event_at), pad(1, 0x43))
+            .unwrap();
+        assert!(!session.advance_to(Time::nes(1200)).unwrap());
+        session.state_hash().unwrap()
+    });
+    assert_eq!(hashes[0], hashes[1]);
 }
 
 #[test]
@@ -280,7 +241,7 @@ fn peer_identity_binds_patch_order_and_initial_battery_bytes() {
 }
 
 #[test]
-fn claims_gate_user_load_rewind_prediction_and_movie_dispatch() {
+fn claims_gate_user_load_rewind_and_prediction() {
     for claim in [
         IntegrityClaim::Hardcore,
         IntegrityClaim::Ranked,
@@ -302,7 +263,6 @@ fn claims_gate_user_load_rewind_prediction_and_movie_dispatch() {
             Err(StateError::Refused)
         );
         assert_eq!(session.set_run_ahead(1), Err(EventError::Refused));
-        assert_eq!(session.begin_movie(), Err(StateError::Refused));
         assert!(
             session
                 .push_port_event(
@@ -473,24 +433,6 @@ fn nes_session_cheats_track_outside_writes_and_respect_integrity_claims() {
     );
     assert_eq!(claimed.set_cheats(rom_only), top_cheats::Support::NONE);
     assert!(claimed.cheats().is_empty());
-}
-
-#[test]
-fn switching_cheats_on_or_off_ends_the_recording() {
-    let rom = banked_board_rom(1, 0x07);
-    let ram = top_cheats::Patches::from_patches([top_cheats::Patch::RamByte {
-        address: 0x10,
-        value: 5,
-    }]);
-    let system =
-        System::<Nes>::nes_power_on_ines(NesConfig::ntsc(), &rom, NonZeroU64::MIN).unwrap();
-    let mut session = NesSession::from_system(system);
-    let none = top_cheats::Patches::new;
-    for (set, kept) in [(none(), true), (ram, false), (none(), false)] {
-        session.begin_movie().unwrap();
-        session.set_cheats(set);
-        assert_eq!(session.finish_movie().is_some(), kept);
-    }
 }
 
 fn banked_board_rom(mapper: u8, prg_ram_byte: u8) -> Vec<u8> {
@@ -1483,4 +1425,263 @@ fn desktop_famicom_hori_and_family_trainer_mapping_and_savestate_sync() {
         fc.system().nes_expansion_device(),
         NesExpansionDevice::Hori4Players
     );
+}
+
+/// A device that was plugged in between two fields waits for the next one. A
+/// session that starts from that state gives later input to the same device.
+#[test]
+fn a_port_change_that_waits_is_in_the_state() {
+    use top_core::nes::NesConsoleProfile::{FamicomRf, Nes001};
+    use top_host_api::{GunInput, PortSet};
+
+    let gun = HostEventKind::Gun {
+        port: 1,
+        secondary: false,
+        input: GunInput {
+            x: 40,
+            y: 100,
+            offscreen: false,
+            buttons: 1,
+        },
+    };
+    let tap = |port| HostEventKind::TapPad {
+        ea: port == 0,
+        port,
+        socket: 3,
+        buttons: 1,
+    };
+    for (profile, port, device, used) in [
+        (Nes001, 1, super::NES_ZAPPER, gun.clone()),
+        (Nes001, 0, super::NES_FOUR_SCORE, tap(0)),
+        (FamicomRf, 1, super::NES_ZAPPER, gun),
+        (FamicomRf, 1, super::NES_HORI_4P, tap(1)),
+    ] {
+        let boot = || {
+            let options = super::NesBootOptions::default();
+            boot_desktop_session(&battery_rom(), NesConfig::new(profile), options, None).unwrap()
+        };
+        let devices = |session: &NesSession| [0, 1].map(|port| PortSet::device(session, port));
+        let mut writer = boot();
+        writer.run_frame().unwrap();
+        PortSet::set_device(&mut writer, port, device).unwrap();
+        let state = writer.save_bytes(StateContext::File).unwrap();
+
+        let mut reader = boot();
+        reader.load_bytes(StateContext::File, &state).unwrap();
+        assert_eq!(PortSet::device(&reader, port), Some(device));
+        assert_eq!(devices(&reader), devices(&writer));
+        let hashes = [&mut writer, &mut reader].map(|session| {
+            let kind = used.clone();
+            CoreSession::push_event(session, HostEvent { at: None, kind }).unwrap();
+            session.run_frame().unwrap();
+            session.state_hash().unwrap()
+        });
+        assert_eq!(hashes[0], hashes[1], "{profile:?}, {device}");
+    }
+}
+
+/// The devices that a console reports queue the same changes in a new one, and
+/// so does a console that starts again.
+#[test]
+fn the_devices_of_a_start_queue_the_same_changes_again() {
+    use super::{
+        NES_FOUR_SCORE as FOUR, NES_HORI_4P as HORI, NES_JOYPAD as PAD, NES_POWER_PAD_A as MAT,
+        NES_SNES_MOUSE as MOUSE, NES_ZAPPER as ZAPPER,
+    };
+    use top_core::nes::{
+        NesConsoleProfile::{AvFamicom, FamicomRf, Nes001},
+        PowerOnRamPattern,
+    };
+    use top_host_api::PortSet;
+
+    // Without a battery, so that both ways of starting give the same RAM.
+    let mut rom = battery_rom();
+    rom[6] = 0;
+    for (profile, chosen, plugged) in [
+        (Nes001, [FOUR, PAD], [FOUR, FOUR]),
+        (Nes001, [PAD, FOUR], [FOUR, FOUR]),
+        (Nes001, [FOUR, FOUR], [FOUR, FOUR]),
+        (Nes001, [ZAPPER, FOUR], [FOUR, FOUR]),
+        (Nes001, [FOUR, ZAPPER], [PAD, ZAPPER]),
+        (Nes001, [FOUR, HORI], [FOUR, FOUR]),
+        (Nes001, [MAT, ZAPPER], [MAT, ZAPPER]),
+        (AvFamicom, [FOUR, HORI], [FOUR, HORI]),
+        (AvFamicom, [FOUR, ZAPPER], [FOUR, ZAPPER]),
+        (AvFamicom, [FOUR, MOUSE], [PAD, MOUSE]),
+        (AvFamicom, [MOUSE, FOUR], [FOUR, FOUR]),
+        (AvFamicom, [MOUSE, HORI], [MOUSE, HORI]),
+        (FamicomRf, [FOUR, HORI], [PAD, HORI]),
+        (FamicomRf, [ZAPPER, FOUR], [PAD, PAD]),
+    ] {
+        let what = format!("{profile:?}, {chosen:?}");
+        let boot = |port_devices, ram_pattern| {
+            let mut config = NesConfig::new(profile);
+            config.ram_pattern = ram_pattern;
+            let options = super::NesBootOptions {
+                port_devices,
+                ..super::NesBootOptions::default()
+            };
+            boot_desktop_session(&rom, config, options, None).unwrap()
+        };
+        let devices =
+            |session: &NesSession| [0, 1].map(|port| PortSet::device(session, port).unwrap());
+        let mut first = boot(chosen, PowerOnRamPattern::AllZero);
+        assert_eq!(devices(&first), plugged, "{what}");
+        let mut second = boot(plugged, PowerOnRamPattern::AllZero);
+        assert_eq!(devices(&second), plugged, "{what}");
+        let hash = first.state_hash().unwrap();
+        assert_eq!(second.state_hash().unwrap(), hash, "{what}");
+
+        push_opt(&mut first, super::NES_POWER_ON_RAM_KEY, "all-ff").unwrap();
+        assert_eq!(devices(&first), plugged, "{what} again");
+        let hash = first.state_hash().unwrap();
+        let mut other = boot(plugged, PowerOnRamPattern::AllFf);
+        assert_eq!(other.state_hash().unwrap(), hash, "{what} again");
+
+        first.run_frame().unwrap();
+        assert_eq!(devices(&first), plugged, "{what} after a field");
+    }
+}
+
+/// An input that needs more than one place in the queue is refused whole.
+#[test]
+fn an_input_that_finds_the_queue_almost_full_leaves_nothing_in_it() {
+    use top_core::nes::NesConsoleProfile::{FamicomRf, Nes001};
+    use top_host_api::PortSet;
+
+    let pad = |port, buttons| HostEvent {
+        at: None,
+        kind: HostEventKind::Pad { port, buttons },
+    };
+    let fill = |profile, port_devices| {
+        let options = super::NesBootOptions {
+            port_devices,
+            ..super::NesBootOptions::default()
+        };
+        let config = NesConfig::new(profile);
+        let mut session = boot_desktop_session(&battery_rom(), config, options, None).unwrap();
+        while session.system().nes_event_room() > 1 {
+            session.push_event(pad(0, 0)).unwrap();
+        }
+        session
+    };
+
+    let mut session = fill(FamicomRf, [super::NES_JOYPAD; 2]);
+    let hash = session.state_hash().unwrap();
+    let microphone = pad(1, 1 << 9);
+    assert_eq!(
+        CoreSession::push_event(&mut session, microphone.clone()),
+        Err(EventError::Full)
+    );
+    assert_eq!(session.state_hash().unwrap(), hash);
+    CoreSession::push_event(&mut session, pad(0, 0)).unwrap();
+    session.run_frame().unwrap();
+    CoreSession::push_event(&mut session, microphone).unwrap();
+
+    let four_score = [super::NES_FOUR_SCORE; 2];
+    let mut session = fill(Nes001, four_score);
+    let hash = session.state_hash().unwrap();
+    assert!(PortSet::set_device(&mut session, 1, super::NES_ZAPPER).is_err());
+    assert_eq!(session.state_hash().unwrap(), hash);
+    assert_eq!(PortSet::device(&session, 1), Some(super::NES_FOUR_SCORE));
+}
+
+/// The second port of an AV Famicom is a jack and the expansion port. What is
+/// chosen for it last is what it has.
+#[test]
+fn a_device_for_the_jack_takes_the_one_in_the_expansion_port_out() {
+    use super::{
+        NES_FOUR_SCORE as FOUR, NES_HORI_4P as HORI, NES_JOYPAD as PAD, NES_SNES_MOUSE as MOUSE,
+        NES_ZAPPER as ZAPPER,
+    };
+    use top_core::nes::{NesConsoleProfile::AvFamicom, NesPortDevice};
+    use top_host_api::PortSet;
+
+    for (before, port, device, after) in [
+        ([PAD, ZAPPER], 1, MOUSE, [PAD, MOUSE]),
+        ([PAD, HORI], 1, FOUR, [FOUR, FOUR]),
+        ([FOUR, HORI], 1, PAD, [PAD, PAD]),
+        ([FOUR, HORI], 1, MOUSE, [PAD, MOUSE]),
+        ([PAD, HORI], 0, FOUR, [FOUR, HORI]),
+        ([PAD, HORI], 0, MOUSE, [MOUSE, HORI]),
+    ] {
+        let config = NesConfig::new(AvFamicom);
+        let options = super::NesBootOptions {
+            port_devices: before,
+            ..super::NesBootOptions::default()
+        };
+        let mut session = boot_desktop_session(&battery_rom(), config, options, None).unwrap();
+        session.run_frame().unwrap();
+        PortSet::set_device(&mut session, port, device).unwrap();
+        for field in 0..2 {
+            let devices = [0, 1].map(|port| PortSet::device(&session, port).unwrap());
+            assert_eq!(devices, after, "{before:?}, field {field}");
+            session.run_frame().unwrap();
+        }
+        if after[0] == PAD {
+            let jack = session.system().nes_port_device(0);
+            assert_eq!(jack, NesPortDevice::StandardPad, "{before:?}");
+        }
+        if after[1] == MOUSE {
+            let kind = HostEventKind::Mouse {
+                port: 1,
+                dx: 5,
+                dy: 4,
+                buttons: 1,
+            };
+            CoreSession::push_event(&mut session, HostEvent { at: None, kind }).unwrap();
+        }
+    }
+}
+
+/// Two eyes side by side double the width of the picture.
+#[test]
+fn the_picture_moves_neither_the_aim_of_a_gun_nor_the_machine() {
+    use crate::NtscFilter;
+    use top_host_api::ExecutionPhase::Retained;
+
+    let mut plain = shutter_session(2);
+    let mut other = shutter_session(2);
+    let crop = plain.crop_preset();
+    assert_ne!(crop, super::NesCropPreset::Off);
+    other.set_picture(&super::NesBootOptions {
+        crop: super::NesCropPreset::Off,
+        filter: NtscFilter::Composite,
+        stereo: super::Nes3dView::SideBySide,
+        ..super::NesBootOptions::default()
+    });
+    for _ in 0..6 {
+        shutter_frame(&mut plain, Retained);
+        shutter_frame(&mut other, Retained);
+    }
+    let [flat, wide] = [&plain, &other].map(|session| session.gun_geometry().unwrap());
+    assert_eq!(wide.source, [2 * flat.source[0], flat.source[1]]);
+    assert_eq!(wide.active, flat.active);
+    assert_eq!(wide.beam, flat.beam);
+    assert_eq!(other.crop_preset(), crop);
+    assert_eq!(plain.state_hash().unwrap(), other.state_hash().unwrap());
+}
+
+#[test]
+fn a_console_that_starts_again_has_the_confirmed_save_at_power_on() {
+    use top_host_api::OptionSet;
+
+    let config = NesConfig::ntsc();
+    let options = super::NesBootOptions::default();
+    let mut session = boot_desktop_session(&battery_rom(), config, options, None).unwrap();
+    assert_eq!(session.power_on_save(), Some(&[0; 0x2000][..]));
+    session.run_frame().unwrap();
+    session.run_frame().unwrap();
+    assert_eq!(session.power_on_save().unwrap()[0], 0);
+    push_opt(&mut session, super::NES_REGION_KEY, "pal").unwrap();
+    assert_eq!(session.power_on_save().unwrap()[0], 0x42);
+
+    // Without the file of its cartridge this one cannot start again, and it
+    // does not say that it is of another region.
+    let mut fixed = self::session();
+    assert_eq!(
+        push_opt(&mut fixed, super::NES_REGION_KEY, "pal"),
+        Err(EventError::Unsupported)
+    );
+    assert_eq!(fixed.value(super::NES_REGION_KEY), Some("auto"));
 }

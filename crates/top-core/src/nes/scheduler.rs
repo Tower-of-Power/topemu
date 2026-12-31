@@ -359,6 +359,10 @@ impl NesExt for System<Nes> {
         )
     }
 
+    fn nes_event_room(&self) -> usize {
+        self.machine().host.room()
+    }
+
     fn nes_fds(&self) -> Option<&FdsBoard> {
         self.machine().cart.fds()
     }
@@ -443,6 +447,18 @@ impl NesExt for System<Nes> {
 
     fn nes_expansion_device(&self) -> top_io::nes::NesExpansionDevice {
         self.machine().joy.expansion_device
+    }
+
+    fn nes_effective_devices(
+        &self,
+    ) -> (
+        [top_io::nes::NesPortDevice; 2],
+        top_io::nes::NesExpansionDevice,
+    ) {
+        let machine = self.machine();
+        machine
+            .host
+            .effective_devices(machine.config.profile, &machine.joy)
     }
 
     fn nes_zapper_state(&self, port: usize) -> Option<top_io::nes::ZapperState> {

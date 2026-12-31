@@ -8,7 +8,7 @@ use top_core::{
 };
 use top_host_api::{EventError, HostEvent, HostEventKind, ResetKind, Time};
 
-use super::{NesMovieEntry, NesSession};
+use super::NesSession;
 
 /// Canonical source spans and contiguous PCM from a retained or predicted field.
 #[derive(Clone, Default)]
@@ -134,8 +134,7 @@ impl NesSession {
         at: Option<Time>,
         event: NesHostEvent,
     ) -> Result<(), EventError> {
-        let accepted_at = self.cut();
-        let at = at.unwrap_or(accepted_at);
+        let at = at.unwrap_or(self.cut());
         self.system
             .nes_push_event(at, event)
             .map_err(|error| match error {
@@ -143,13 +142,6 @@ impl NesSession {
                 NesHostEventError::Full => EventError::Full,
                 NesHostEventError::Unsupported => EventError::Unsupported,
             })?;
-        if let Some(movie) = &mut self.movie {
-            movie.entries.push(NesMovieEntry {
-                accepted_at,
-                at,
-                event,
-            });
-        }
         if let Some(debug) = &mut self.debugger {
             debug.admitted_event();
             if event == NesHostEvent::Reset {

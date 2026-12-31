@@ -108,6 +108,10 @@ pub trait NesExt: Sized {
     /// Refuses unsupported ports or controls, foreign or past cuts, and a full queue.
     fn nes_push_event(&mut self, at: Time, event: NesHostEvent) -> Result<(), NesHostEventError>;
 
+    /// How many more host inputs the queue takes before the machine runs.
+    #[must_use]
+    fn nes_event_room(&self) -> usize;
+
     /// The FDS board at the retained cut, including its drive and disk delta.
     #[must_use]
     fn nes_fds(&self) -> Option<&FdsBoard>;
@@ -164,6 +168,16 @@ pub trait NesExt: Sized {
     /// Currently attached peripheral on the Famicom DA-15 expansion port.
     #[must_use]
     fn nes_expansion_device(&self) -> top_io::nes::NesExpansionDevice;
+
+    /// The devices of both controller jacks and of the expansion port, after
+    /// folding every host change that is already admitted.
+    #[must_use]
+    fn nes_effective_devices(
+        &self,
+    ) -> (
+        [top_io::nes::NesPortDevice; 2],
+        top_io::nes::NesExpansionDevice,
+    );
 
     /// Live Zapper state on buffer `port` (`0` = `$4016`, `1` = `$4017`), if attached.
     #[must_use]
@@ -326,6 +340,10 @@ pub trait NesStateExt: Sized {
     /// Initial battery RAM used in the boot identity.
     #[must_use]
     fn nes_initial_battery_ram(&self) -> Option<&[u8]>;
+
+    /// Digests of the patches of the medium, in the order of the boot identity.
+    #[must_use]
+    fn nes_patch_digests(&self) -> &[[u8; 32]];
 
     /// Recorded power-on RAM seed.
     #[must_use]
