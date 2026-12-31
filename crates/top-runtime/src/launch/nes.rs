@@ -212,27 +212,21 @@ fn board_bytes(fields: &HardwareFields) -> Option<Vec<u8>> {
     ])
 }
 
+/// `None` for bytes that [`board_bytes`] does not write.
 fn board_fields(bytes: &[u8]) -> Option<HardwareFields> {
-    /// The outer `None` is for a tag that is not in the list.
-    fn tagged<T: Copy>(tag: u8, all: &[T]) -> Option<Option<T>> {
-        if tag == u8::MAX {
-            return Some(None);
-        }
-        all.get(usize::from(tag)).copied().map(Some)
-    }
-
     let &[timing, console, high, low, submapper, conflicts] = bytes else {
         return None;
     };
     let mapper = u16::from_be_bytes([high, low]);
-    Some(HardwareFields {
-        timing: tagged(timing, &TIMINGS)?,
-        console: tagged(console, &CONSOLES)?,
+    let fields = HardwareFields {
+        timing: TIMINGS.get(usize::from(timing)).copied(),
+        console: CONSOLES.get(usize::from(console)).copied(),
         mapper: (mapper != u16::MAX).then_some(mapper),
         submapper: (submapper != u8::MAX).then_some(submapper),
-        bus_conflicts: tagged(conflicts, &[false, true])?,
+        bus_conflicts: [false, true].get(usize::from(conflicts)).copied(),
         ..HardwareFields::default()
-    })
+    };
+    (board_bytes(&fields)?[..] == *bytes).then_some(fields)
 }
 
 /// `None` for bytes that [`NesConfig::identity_bytes`] does not write.
@@ -319,12 +313,13 @@ impl Boot {
             },
             _ => return None,
         };
-        let (patches, rest) = value(PATCHES).unwrap_or_default().as_chunks();
-        rest.is_empty().then_some(())?;
+        let patches = value(PATCHES).unwrap_or_default().chunks(32);
         Some(Self {
             config: config(value(CONFIG)?)?,
             slot,
-            patches: patches.to_vec(),
+            patches: patches
+                .map(|digest| digest.try_into().ok())
+                .collect::<Option<_>>()?,
             crop: NesCropPreset::parse(std::str::from_utf8(value(CROP)?).ok()?)?,
         })
     }
@@ -418,9 +413,9 @@ pub fn from_manifest(
     Ok(session)
 }
 
-const fn power_on_media<'a>(boot: &'a Boot, save: Option<&'a [u8]>) -> NesBootMedia<'a> {
+fn power_on_media<'a>(boot: &'a Boot, save: Option<&'a [u8]>) -> NesBootMedia<'a> {
     NesBootMedia {
-        patch_digests: boot.patches.as_slice(),
+        patch_digests: &boot.patches,
         battery_ram: save,
         tape: None,
     }
