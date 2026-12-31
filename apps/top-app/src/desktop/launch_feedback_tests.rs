@@ -185,18 +185,19 @@ fn a_detached_save_says_why_and_the_game_goes_on() {
     }
 }
 
-/// A slot of another set, of other switches or of an earlier board version.
+/// A slot of another machine setup or of an earlier version of the emulator.
 #[test]
-fn an_arcade_slot_that_does_not_fit_the_cabinet_says_why() {
+fn a_slot_that_does_not_fit_the_machine_says_why() {
+    use top_content::Family;
     use top_host_api::StateError;
     let dir = tempfile::tempdir().unwrap();
     let mut app = desktop(dir.path());
     let rom = write(dir.path(), "sample.bin", &counter(b'A'));
     app.open(&rom).unwrap();
-    // Inject the answer without a second arcade set.
-    game(&mut app).family = top_content::Family::Arcade;
     let slot = SlotNumber::new(3).unwrap();
-    let mut refuse = |error| {
+    // Inject the answer without a second machine of each family.
+    let mut refuse = |family, error| {
+        game(&mut app).family = family;
         game(&mut app).pending.insert(10_001, Pending::Load(slot));
         app.event(Event::Command {
             tag: 10_001,
@@ -206,12 +207,15 @@ fn an_arcade_slot_that_does_not_fit_the_cabinet_says_why() {
         });
         app.notice.take().unwrap().0
     };
-    let message = refuse(StateError::Incompatible);
+    let message = refuse(Family::Arcade, StateError::Incompatible);
     assert!(message.starts_with("Slot 3 does not fit this cabinet."), "{message}");
     assert!(message.contains("another set, other DIP switches"), "{message}");
+    // A system without its own message gets the general one.
+    let message = refuse(Family::Snes, StateError::Incompatible);
+    assert!(message.starts_with("Slot 3 does not fit this game"), "{message}");
     // Damage has another cause.
-    let message = refuse(StateError::Invalid);
-    assert!(!message.contains("cabinet"), "{message}");
+    let message = refuse(Family::Arcade, StateError::Invalid);
+    assert!(!message.contains("does not fit"), "{message}");
     app.close().unwrap();
 }
 

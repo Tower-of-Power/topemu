@@ -430,6 +430,8 @@ jaguar-start-failed = Não foi possível iniciar o Jaguar. { $error }
 jaguar-cd-eeprom-size = A imagem da EEPROM do Jaguar CD precisa ter exatamente 128 bytes.
 # Context: Launch error for a fixed CD speed. Names the option CD data speed and its value Guest-controlled.
 jaguar-cd-speed-unqualified = Uma velocidade fixa de CD exige um firmware de Jaguar CD verificado para isso. Defina Velocidade de dados do CD como Controlada pelo jogo para continuar.
+# Context: Message when a saved state does not fit the running game, on any system without its own message. $slot is the slot number. Room: a sentence.
+state-machine-mismatch = O slot { $slot } não serve para este jogo como ele está rodando agora. Ele foi salvo com outra versão do jogo, outras configurações da máquina ou uma versão anterior do TopEmu.
 # Context: Message when a saved state belongs to another machine setup. $slot is the slot number.
 jaguar-state-machine-mismatch = O slot { $slot } exige a placa, o firmware, a mídia e as configurações de máquina originais do Jaguar.
 # Context: Message when a saved state needs other save files. EEPROM and Memory Track are save devices.
