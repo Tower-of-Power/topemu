@@ -229,6 +229,24 @@ impl Firmware {
         self
     }
 
+    /// The board and the television standard.
+    #[must_use]
+    pub const fn profile(&self) -> Profile {
+        self.profile
+    }
+
+    /// Whose boot ROM the console has.
+    #[must_use]
+    pub const fn console(&self) -> Console {
+        self.console_class
+    }
+
+    /// The SHA-256 of the boot ROM and of the wave ROM.
+    #[must_use]
+    pub const fn digests(&self) -> [[u8; 32]; 2] {
+        [self.console.medium.hash, self.wave.medium.hash]
+    }
+
     /// An NTSC cartridge board with project-authored console bytes and a
     /// blank wave ROM, for benchmarks and fixtures. `console` is loaded at
     /// the start of the 128 KiB socket and the rest reads all ones. No

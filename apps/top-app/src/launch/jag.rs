@@ -29,6 +29,7 @@ use std::{
 };
 
 use sha1::{Digest as _, Sha1};
+use sha2::Sha256;
 use top_content::{
     FamilyResolution, ResidentDisc, Source,
     firmware::images,
@@ -37,7 +38,7 @@ use top_content::{
 use top_host_api::{EnhancementClass, OptionCategory, OptionDef, OptionValue};
 use top_i18n::t;
 use top_runtime::{
-    Clock, RuntimeOptions,
+    Clock, FrameReceiver, Runtime, RuntimeOptions,
     config::Config,
     content_key,
     launch::jag::{
@@ -45,7 +46,9 @@ use top_runtime::{
         Console, Executable, ExecutableFormat, ExecutionProfile, Expansion, Firmware, JagLaunch,
         JagOptions, JagStandard, MAX_EXECUTABLE_LEN, MemoryTrack, OPEN_BOOT_SHA1, Profile, Role,
         Sideload, SideloadError,
+        replay::{RecordedFirmware, from_movie},
     },
+    movie::BenchMovie,
 };
 use top_session::jag::{CARTRIDGE_BOARD_KEY, EXECUTION_PROFILE_KEY};
 use top_ui::{
@@ -54,7 +57,9 @@ use top_ui::{
 };
 
 use super::{
-    BoardSource, BoardStatus, GameRuntime, Launch, Problem, Refusal, Staged, ngcd::option,
+    BoardSource, BoardStatus, GameRuntime, Launch, Problem, Refusal, Staged,
+    ngcd::option,
+    replay::{Replays, refused},
 };
 use crate::{
     bios,
@@ -1132,6 +1137,24 @@ fn firmware_summary(error: &BootError) -> String {
     }
 }
 
+/// The image with this SHA-256 among the file chosen in Settings → BIOS and
+/// those of the BIOS folder. A movie can need another boot ROM than the one the
+/// settings name.
+fn recorded_image(
+    config: &Config,
+    dumps: &[Dump],
+    (slot, len): (Slot, u64),
+    sha256: [u8; 32],
+) -> Option<Vec<u8>> {
+    let chosen = bios::path(config, slot.key());
+    let found = dumps.iter().map(|dump| dump.path.as_path());
+    let mut images = chosen
+        .into_iter()
+        .chain(found)
+        .filter_map(|path| read_bounded(path, len).ok());
+    images.find(|bytes| Sha256::digest(bytes)[..] == sha256)
+}
+
 /// A checked Jaguar session ready to start.
 #[derive(Clone)]
 pub(crate) struct Start {
@@ -1164,6 +1187,67 @@ impl Start {
         }
     }
 
+    /// The image without its boot header that an upload is made from. In a
+    /// movie it is a cartridge.
+    fn headerless(&self) -> Option<Cartridge> {
+        let executable = self.launch.sideload.as_ref()?.executable();
+        match executable.format() {
+            ExecutableFormat::Headerless => executable.cartridge(),
+            _ => None,
+        }
+    }
+
+    /// A cartridge on its own board. What else no movie holds, the runtime
+    /// names when it is asked to record.
+    pub(super) fn replays(&self) -> bool {
+        let standard = |cartridge: &Cartridge| cartridge.board() == CartridgeBoard::Standard;
+        self.discs.is_empty()
+            && self.launch.machine_options.execution == ExecutionProfile::Exact
+            && match &self.launch.cartridge {
+                Some(cartridge) => standard(cartridge),
+                None => self.headerless().is_some(),
+            }
+    }
+
+    /// Take the boot ROM and the wave ROM that `movie` ran, whatever the
+    /// settings say.
+    ///
+    /// # Errors
+    /// The host has no such image. The text names it.
+    pub(super) fn fit_movie(
+        &mut self,
+        movie: &BenchMovie,
+        config: &Config,
+        folders: &Folders,
+    ) -> io::Result<()> {
+        if let Some(cartridge) = self.headerless() {
+            self.launch.cartridge = Some(cartridge);
+            self.launch.sideload = None;
+        }
+        // The launch refuses a movie of another machine.
+        let Some(recorded) = RecordedFirmware::of_movie(movie) else {
+            return Ok(());
+        };
+        if !recorded.matches(&self.launch.firmware) {
+            let dumps = scan(&folders.path(DataFolder::Bios, config));
+            let image = |slot, sha256| recorded_image(config, &dumps, slot, sha256);
+            let boot_rom = recorded
+                .needs_boot_rom()
+                .then(|| image((Slot::Boot, BOOT_LEN), recorded.boot_rom))
+                .flatten();
+            let wave_rom = image((Slot::Wave, WAVE_LEN), recorded.wave_rom);
+            self.launch.firmware = recorded
+                .resolve(boot_rom.as_deref(), wave_rom.as_deref())
+                .map_err(firmware_error)?;
+        }
+        self.boot = (BOOT_ROMS.into_iter().chain([TOPEMU_ROM]))
+            .find(|rom| rom.2 == recorded.console)
+            .map(|(_, name, _, sha1)| (name, sha1));
+        // The movie asks for its boot ROM.
+        self.boot_fallback = None;
+        Ok(())
+    }
+
     /// # Errors
     /// The core, a save store or the runtime refused startup.
     pub(super) fn spawn(
@@ -1176,6 +1260,21 @@ impl Start {
                 .clone()
                 .spawn_with_discs(Arc::clone(&self.discs), clock, options)?;
         Ok(GameRuntime::new((runtime, frames)))
+    }
+}
+
+impl<C: Clock + Send + 'static> Replays<C> for Start {
+    fn replay(
+        &self,
+        movie: Arc<BenchMovie>,
+        clock: C,
+        options: RuntimeOptions,
+        _bytes: Vec<u8>,
+    ) -> io::Result<(Runtime, FrameReceiver)> {
+        let launch = self.launch.clone();
+        Runtime::spawn_with(clock, None, options, move |_| {
+            from_movie(&movie, launch).map_err(refused)
+        })
     }
 }
 
@@ -1974,8 +2073,56 @@ fn firmware_error(error: BootError) -> io::Error {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
+
+    /// A program of this project behind a blank boot header: a jump to itself.
+    pub(crate) fn authored_cartridge() -> Vec<u8> {
+        let mut image = vec![0xff; 0x8_0000];
+        image[0x400..0x404].fill(4);
+        image[0x404..0x408].copy_from_slice(&0x0080_2000_u32.to_be_bytes());
+        image[0x2000..0x2006].copy_from_slice(&[0x4e, 0xf9, 0x00, 0x80, 0x20, 0x00]);
+        image
+    }
+
+    /// Stage a cartridge file on the boot ROM that TopEmu carries, with a blank
+    /// wave ROM. The real one is never in the tree.
+    pub(crate) fn stage_authored(
+        config: &Config,
+        folders: &Folders,
+        path: &Path,
+    ) -> Result<Staged, Refusal> {
+        let bytes = std::fs::read(path).unwrap();
+        let key = crate::game_key(&bytes);
+        let source = Source::file(path);
+        let files = folders.game(config, &key, None).unwrap();
+        let saves = folders.path(DataFolder::Saves, config);
+        let (_, boot, console, boot_sha1) = TOPEMU_ROM;
+        let staging = Staging {
+            source,
+            name: label(Board::Cart),
+            machine: Machine {
+                firmware: Firmware::synthetic_topemu(region(config, &key)),
+                boot,
+                boot_sha1,
+                console,
+                boot_fallback: Some(BootFallback::NoBootRom),
+                memory_track: None,
+            },
+            cartridge: Some(Cartridge::parse(&bytes, format_of(path)).unwrap()),
+            sideload: None,
+            save_paths: [
+                files.save.clone(),
+                saves.join("jag-cd-butch2-eeprom.srm"),
+                saves.join("jag-cd-butch2-memory-track-absent.srm"),
+            ],
+            files,
+            key,
+            discs: Arc::from([]),
+            board_source: BoardSource::Catalogue,
+        };
+        staged(config, folders, staging)
+    }
 
     #[test]
     fn port_rows_offer_mice_on_port_two_only_and_default_to_pads() {
@@ -2329,10 +2476,7 @@ mod tests {
         // The scan also finds images inside a ZIP.
         let wave = read_bounded(&wave, WAVE_LEN).unwrap();
         std::fs::write(bare.join("wave.rom"), wave).unwrap();
-        let mut whole = vec![0xff; 0x8_0000];
-        whole[0x400..0x404].fill(4);
-        whole[0x404..0x408].copy_from_slice(&0x0080_2000_u32.to_be_bytes());
-        whole[0x2000..0x2006].copy_from_slice(&[0x4e, 0xf9, 0x00, 0x80, 0x20, 0x00]);
+        let whole = authored_cartridge();
         let image = root.path().join("game.j64");
         std::fs::write(&image, &whole).unwrap();
         let mut config = Config::default();

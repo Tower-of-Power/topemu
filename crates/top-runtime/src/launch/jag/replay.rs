@@ -198,6 +198,18 @@ impl RecordedFirmware {
         Self::of(seats.first()?.consoles.first()?)
     }
 
+    /// Whether a console with `firmware` is the one of the movie.
+    #[must_use]
+    pub fn matches(&self, firmware: &Firmware) -> bool {
+        let profile = Profile {
+            board: Board::Cart,
+            region: self.standard,
+        };
+        firmware.profile() == profile
+            && firmware.console() == self.console
+            && firmware.digests() == [self.boot_rom, self.wave_rom]
+    }
+
     /// Whether the boot ROM is a file of the user. The one of `TopEmu` is part
     /// of this program.
     #[must_use]

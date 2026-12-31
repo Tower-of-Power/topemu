@@ -63,6 +63,7 @@ impl Staged {
             Launch::Channelf(start) => &**start,
             Launch::Gb(start) if !start.super_game_boy() => &**start,
             Launch::Gba(start) => &**start,
+            Launch::Jag(start) if start.replays() => &**start,
             Launch::Lynx(start) => &**start,
             Launch::NeoGeo(start) => &**start,
             Launch::Nes(start) => &**start,
@@ -107,6 +108,9 @@ impl Staged {
             }
             let folder = folders.path(DataFolder::Bios, config);
             start.fit_movie(super::gba::stock_bios(config, &folder));
+        }
+        if let Launch::Jag(start) = &mut self.launch {
+            start.fit_movie(&movie, config, folders)?;
         }
         if let Launch::Ngp(start) = &mut self.launch {
             start.fit_movie(&movie, config, folders)?;

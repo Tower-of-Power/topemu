@@ -206,7 +206,7 @@ identity describes, with no checkpoint:
 | `PcfxMovie` | `crates/top-session/src/pcfx/movie.rs:32` | `TOPPCFXM` version 1 (`:15-16`) |
 | `LynxMovie` | `crates/top-session/src/lynx/movie.rs:27` | `TOPLYNXM` version 1 (`:12-13`) |
 | `LynxLinkMovie` | `crates/top-session/src/lynx_link.rs:1210` | `TOPLXLKM` (`:46`) |
-| `JagMovie` | `crates/top-session/src/jag/movie.rs:40` | `TOPJAGM\x01` (`:13`) |
+| `JagMovie` (now removed) | `jag/movie.rs` | `TOPJAGM\x01` |
 | `TdoMovie` | `crates/top-session/src/tdo/movie.rs:20` | `TOPTDOM\x01` (`:16`) |
 | `A2600Movie` | `crates/top-session/src/a2600/mod.rs:303` | no |
 | `A5200Movie` | `crates/top-session/src/a5200/movie.rs:80` | `TOPA52MV` versions 1 and 2 (`:25-26`) |
@@ -261,9 +261,9 @@ on the bench as one seat with several screens until its family's cable moves
 to the bench (`docs/adr/0040-multi-machine-bench.md:416-418`); the Game Boy
 Advance link stays fused for now (`:407`).
 
-**Execution profiles.** Pull request #2171, open while this is written, makes
-the Jaguar's Play an execution profile beside Exact, with the permanent tag
-`jag-play`, its own behaviour epoch range and its own save slots; a File state
+**Execution profiles.** Pull request #2171, open when this was written and
+merged since, makes the Jaguar's Play an execution profile beside Exact, with
+the permanent tag `jag-play`, its own behaviour epoch range and its own save slots; a File state
 of one profile names the profile it needs before it loads, and integrity
 claims require Exact. A 3DO profile is planned in the same form. This is not
 the `Play` and `Inspect` execution policies of the kernel, which give equal
@@ -1068,8 +1068,22 @@ counted) and the step each waits for:
 | PC-FX | `pcfx/movie.rs` | 268 | Step 10: it has no event for a port change |
 | Game Boy Advance | `gba/movie.rs` | 463 | Done, with cheat lists (step 11) and card swipes |
 | Game Boy Advance, link | `gba/link/movie.rs` | 265 | Consoles on a link cable do not record in the common container yet. The runtime refuses the recording and says why |
-| Jaguar, 3DO | `jag/movie.rs`, `tdo/movie.rs` | 205 + 187 | Step 10, and their profile tags on `main` (#2171) |
+| Jaguar | `jag/movie.rs` | 219 | Done for cartridges on their own board, in the Exact profile. The machines that do not record yet are named below |
+| 3DO | `tdo/movie.rs` | 187 | Step 10 |
 | Neo Geo | part of `neogeo.rs` | inline | Done for AES and MVS cartridges. Neo Geo CD and linked cabinets do not record yet |
+
+The runtime refuses to record these machines of the Jaguar and names the part:
+
+- A **Jaguar CD**. A movie of one needs the discs of the set in the manifest,
+  the ROM of the CD unit, the ROM and the chip of a Memory Track cartridge, and
+  the saves of the unit and of that cartridge next to the EEPROM of a game
+  cartridge. The desktop, the headless runner and MCP then have to find the
+  discs again. None of that is decided here.
+- A **development upload** and the **Skunkboard** and **GameDrive** boards. They
+  read files of a connected computer or of a memory card while the game runs,
+  or start at a point that no cartridge has, and no part of the manifest
+  describes that.
+- The **Play** profile, as in every family (§2.4).
 
 Each cut also adds the family's manifest producer and its launch from a
 manifest (what step 5 does for the Mega Drive), and moves its tests; the net
@@ -1379,8 +1393,8 @@ The guardian confirmed decisions 3, 13 and 14 by name at acceptance.
 - The meaning of a frame, a lag frame and a reset in every community format
   (U-3796).
 - How a Play profile treats a host event timed inside a field. The rounding
-  rule of L3 is ADR-0002's; the Jaguar profile of #2171 was not read, and
-  that pull request is not on `main`.
+  rule of L3 is ADR-0002's; the Jaguar profile of #2171 was not read for this
+  decision, and it does not record.
 - That every fused link session addresses its consoles by event port alone.
   Read for the Game Gear pair and the Lynx link; the Game Boy pair and quad
   and the Game Boy Advance link were not read.

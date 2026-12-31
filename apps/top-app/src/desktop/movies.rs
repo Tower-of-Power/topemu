@@ -187,7 +187,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         self.start_with_movie(staged, companion)
     }
 
-    fn start_with_movie(
+    pub(super) fn start_with_movie(
         &mut self,
         mut staged: Staged,
         companion: Option<Attachment>,
