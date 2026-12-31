@@ -174,7 +174,7 @@ pub(super) fn saves(movie: &BenchMovie) -> Vec<(&str, &[u8])> {
 pub(super) fn edited(movie: &BenchMovie, records: &[(usize, u64)]) -> BenchMovie {
     let (manifest, start) = (movie.manifest.clone(), movie.start.clone());
     let mut recorder = Recorder::new(manifest, start, ANCHOR_INTERVAL).unwrap();
-    for turn in 0..movie.end {
+    for turn in movie.start.turns()..movie.end {
         for (index, _) in records.iter().filter(|(_, at)| *at == turn) {
             let Record::Input { seat, event, .. } = &movie.log.records()[*index] else {
                 panic!("not an input");
