@@ -683,8 +683,10 @@ impl CoreSession for DcSession {
         AvInfo {
             width,
             height,
-            max_width: MAX_WIDTH * scale,
-            max_height: MAX_HEIGHT * scale,
+            // The last picture stays until the next field, also after a change
+            // to a lower scale.
+            max_width: (MAX_WIDTH * scale).max(width),
+            max_height: (MAX_HEIGHT * scale).max(height),
             aspect: ASPECT,
             fps: self.refresh,
             sample_rate: PCM_RATE,

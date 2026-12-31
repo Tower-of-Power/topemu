@@ -72,8 +72,9 @@ of real programs, and the time per frame at scales above 1×.
    frame `n * n` more times. Each time it samples another part of every pixel, as
    a chip with smaller pixels would do. The model has the same option
    (`top_pvr2::scene::SubPixel`), so the parts have a reference too: they are
-   equal to it byte for byte. The mip-map level and the dither pattern stay those
-   of the whole pixel.
+   equal to it byte for byte. The mip-map level comes from the change of the
+   texture coordinates over a whole pixel, calculated at the place of the part.
+   The dither pattern is that of the whole pixel.
    - **The machine never sees them.** Its memory gets the native frame, drawn as
      at 1×. The parts are in buffers of the session, which are in no saved state,
      film or digest. Accurate has no scale.

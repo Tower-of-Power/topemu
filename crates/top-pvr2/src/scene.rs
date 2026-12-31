@@ -28,9 +28,10 @@
 //!    (`geometry.words()`). The chip would not stop. (U-5237)
 //! 6. [`SubPixel`] is not of the chip. A host that shows a finer picture draws
 //!    the frame once for each part of a pixel, as a chip whose pixels are that
-//!    much smaller would sample them. The mip-map level and the dither pattern
-//!    stay those of the whole pixel. Such a picture never goes into the memory
-//!    of a machine. (`choice`, ADR-0096)
+//!    much smaller would sample them. The mip-map level comes from the change
+//!    of the texture coordinates over a whole pixel, calculated at the place of
+//!    the part. The dither pattern is that of the whole pixel. Such a picture
+//!    never goes into the memory of a machine. (`choice`, ADR-0096)
 //!
 //! ## Known unknowns
 //!

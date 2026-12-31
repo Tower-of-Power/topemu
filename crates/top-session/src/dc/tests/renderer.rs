@@ -421,8 +421,11 @@ fn a_scale_shows_the_parts_of_each_pixel_of_the_same_machine() {
 
     // It can change at any cut, and the next frame has parts again.
     play.set_internal_resolution(1);
+    let info = play.av_info();
+    assert_eq!([info.width, info.max_width], [3 * 640; 2], "still shown");
     let [native, small] = same_machine(&mut exact, &mut play, 1);
     assert_eq!(native, small);
+    assert_eq!(play.av_info().max_width, MAX_WIDTH);
     play.set_internal_resolution(2);
     let [native, large] = same_machine(&mut exact, &mut play, 1);
     enlarged(&native, &large, 2, false);

@@ -51,8 +51,7 @@ const ONE: u32 = 0x400;
 const FILTERED: u32 = 0x401;
 /// Every other line, with the interlaced mode B.
 const FIELD: u32 = 0x2_0800;
-/// Bytes of a memory that are cleared together. A line of the frame buffer
-/// takes less, with the gaps that the other bank leaves in it.
+/// Bytes of a memory that are cleared together.
 const PIECE: usize = 1 << 16;
 
 pub(super) struct Detail {
@@ -79,7 +78,7 @@ struct Memories {
     known: bool,
     /// How many of `all` were written since they had only zeros.
     written: usize,
-    /// The pieces that the native frames wrote since then.
+    /// The pieces that can have been written since then.
     pieces: Vec<bool>,
 }
 
@@ -95,22 +94,16 @@ impl Memories {
             self.all = (0..count).map(|_| vec![0; len]).collect();
             self.pieces = vec![false; len.div_ceil(PIECE)];
         }
-        let pieces = self.pieces.len();
-        for piece in 0..pieces {
-            if !mem::take(&mut self.pieces[piece]) {
-                continue;
-            }
-            // The parts can have a line more than the native frame, since the
-            // vertical filter leaves out the last one. The end of one bank is
-            // before the start of the other.
-            for piece in [piece, (piece + 1) % pieces] {
-                for memory in &mut self.all[..self.written] {
-                    if let Some(bytes) = memory.chunks_mut(PIECE).nth(piece) {
-                        bytes.fill(0);
-                    }
-                }
+        for memory in &mut self.all[..self.written] {
+            for (bytes, _) in memory
+                .chunks_mut(PIECE)
+                .zip(&self.pieces)
+                .filter(|(_, written)| **written)
+            {
+                bytes.fill(0);
             }
         }
+        self.pieces.fill(false);
         self.written = 0;
     }
 }
@@ -243,7 +236,7 @@ impl Detail {
         });
         *written = (*written).max(1);
         let mut snapshot = *snapshot;
-        snapshot.registers.scaler = scaler;
+        let native = mem::replace(&mut snapshot.registers.scaler, scaler);
         let detail = result.is_ok().then(|| {
             let workers = self.workers;
             device.render_parts(&snapshot, self.scale, parts, &|jobs| workers.run(jobs))
@@ -251,6 +244,11 @@ impl Detail {
         let lost = match detail {
             Some(Ok(())) => {
                 *written = count;
+                // The parts are in the places of the native pixels. But the
+                // filter can leave out a line, which the parts then have.
+                if native & SCALER == FILTERED {
+                    pieces.fill(true);
+                }
                 return (result, None);
             }
             Some(Err(Declined::Lost(reason))) => Some(reason),
@@ -302,6 +300,8 @@ mod tests {
     /// as colours.
     struct Fixed {
         place: usize,
+        /// A place that only the parts write.
+        extra: Option<usize>,
         parts: Result<(), Declined>,
         scaler: Cell<Option<u32>>,
     }
@@ -336,6 +336,9 @@ mod tests {
             self.parts.clone()?;
             for (number, memory) in (1..).zip(memories) {
                 memory[self.place..][..4].copy_from_slice(&[number, 0, number, 0]);
+                if let Some(extra) = self.extra {
+                    memory[extra] = number;
+                }
             }
             Ok(())
         }
@@ -344,6 +347,7 @@ mod tests {
     fn fixed(parts: Result<(), Declined>) -> Fixed {
         Fixed {
             place: 0,
+            extra: None,
             parts,
             scaler: Cell::new(None),
         }
@@ -536,20 +540,19 @@ mod tests {
     }
 
     #[test]
-    fn the_line_after_a_native_frame_is_cleared_too() {
-        let mut memories = Memories::default();
-        memories.begin(3, 4 * PIECE);
-        for (piece, after) in [(1, 2 * PIECE), (3, 0)] {
-            memories.pieces[piece] = true;
-            memories.written = 3;
-            memories.all[2][after] = 7;
-            memories.begin(3, 4 * PIECE);
-            assert_eq!(memories.all[2][after], 7, "still known");
-            memories.known = false;
-            memories.begin(3, 4 * PIECE);
-            assert_eq!(memories.all[2][after], 0);
-            assert!(!memories.pieces.contains(&true));
-        }
+    fn a_line_that_only_the_parts_have_is_cleared_too() {
+        let (mut detail, mut device) = (detail(), fixed(Ok(())));
+        device.extra = Some(5 * PIECE);
+        draw(&mut detail, &device, 0, FILTERED);
+        let extra = |detail: &Detail| -> Vec<_> {
+            let memories = detail.memories.all.iter();
+            memories.map(|memory| memory[5 * PIECE]).collect()
+        };
+        assert_eq!(extra(&detail), [0, 1, 2, 3, 4]);
+        detail.forget();
+        device.extra = None;
+        draw(&mut detail, &device, 0, FILTERED);
+        assert_eq!(extra(&detail), [0; 5]);
     }
 
     #[test]
