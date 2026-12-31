@@ -180,9 +180,9 @@ pub fn from_movie(
 /// The caller has checked the row with [`movie::check_digests`].
 ///
 /// # Errors
-/// Refuses a row of another shape, a missing cartridge, a save that does not
-/// fit, and a console that is not the movie's in the end, naming the first
-/// difference.
+/// Refuses a row of another shape, a missing cartridge or boot ROM, a save that
+/// does not fit, and a console that is not the movie's in the end, naming the
+/// first difference.
 pub fn from_manifest(
     row: &SeatManifest,
     media: SmsMedia<'_>,
@@ -230,7 +230,13 @@ pub fn from_manifest(
         .map_err(ReplayLaunchError::Load)?;
     let live = movie::seat_manifest(&mut session, &row.system, &[])
         .ok_or(ReplayLaunchError::Unsupported)?;
-    movie::compare(row, &live).map_err(ReplayLaunchError::Mismatch)?;
+    movie::compare(row, &live).map_err(|mismatch| match mismatch {
+        // The host has no image, so none of them is the wrong one.
+        Mismatch::Firmware(role) if role == BIOS && media.bios.is_none() => {
+            ReplayLaunchError::MissingMedia(BIOS)
+        }
+        other => ReplayLaunchError::Mismatch(other),
+    })?;
     Ok(session)
 }
 
@@ -355,7 +361,7 @@ mod tests {
     }
 
     #[test]
-    fn a_boot_rom_that_the_movie_did_not_run_is_left_aside_or_named() {
+    fn a_boot_rom_that_is_not_the_movies_is_left_aside_or_named() {
         let board = SmsBoard::Sms2ExportNtsc;
         let (own, other) = (bios(board, 0), bios(board, 1));
         let direct = row(SmsSettings::new(board), None, None);
@@ -363,10 +369,12 @@ mod tests {
         assert_eq!(session.bios_identity(), None);
 
         let booted = row(SmsSettings::new(board), None, Some(own));
-        for found in [None, Some(&other)] {
-            let mismatch = refused(&booted, media(found));
-            assert_eq!(mismatch, Mismatch::Firmware(BIOS.into()));
-        }
+        let mismatch = refused(&booted, media(Some(&other)));
+        assert_eq!(mismatch, Mismatch::Firmware(BIOS.into()));
+        assert!(matches!(
+            from_manifest(&booted, media(None), &user()),
+            Err(ReplayLaunchError::MissingMedia(BIOS))
+        ));
     }
 
     #[test]
