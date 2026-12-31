@@ -36,7 +36,7 @@ use top_runtime::{
     config::Config,
     launch::ngp::{NgpMedia, from_movie, movie_bios},
     movie::BenchMovie,
-    ngp_desktop::FIXED_CLOCK,
+    ngp_desktop::{CartridgeFacts, FIXED_CLOCK},
     ngp_store::ngp_store_dir,
 };
 use top_session::{
@@ -46,7 +46,7 @@ use top_session::{
 use top_ui::settings::{BiosRow, DataFolder};
 
 use super::{
-    Launch, Refusal, Staged,
+    BoardStatus, Launch, Refusal, Staged,
     replay::{Replays, refused},
     system_status,
 };
@@ -493,6 +493,36 @@ impl<C: Clock + Send + 'static> Replays<C> for NgpStart {
     }
 }
 
+/// What the game's page says about its console and its save.
+fn board_status(
+    resolution: top_content::FamilyResolution,
+    role: Role,
+    hle: bool,
+    facts: &CartridgeFacts,
+) -> BoardStatus {
+    let mut board = system_status(resolution);
+    board.short = match role {
+        Role::Ngp => "NGP",
+        Role::Ngpc => "NGPC",
+    }
+    .into();
+    board.full = format!("Runs on the {}. {}", console(role), board.full);
+    if hle {
+        board.full.push_str(
+            " Using the optional HLE BIOS (no setup screens, limited shutdown and resume, BIOS-dependent titles may differ; refused under Hardcore, Ranked and Verify).",
+        );
+    }
+    if let Some(reason) = facts.read_only {
+        let _ = write!(board.full, " Saving is off. {reason}");
+    }
+    if !facts.color && role == Role::Ngpc {
+        board
+            .full
+            .push_str(" A monochrome game: the console's BIOS chooses its palette.");
+    }
+    board
+}
+
 /// Stage a Pocket cartridge: check it, pick the console and the BIOS.
 pub(super) fn stage(
     config: &Config,
@@ -536,26 +566,7 @@ pub(super) fn stage(
     } else {
         Some(load_bios(config, folders, role).map_err(|problem| refuse(false, problem))?)
     };
-    let mut board = system_status(resolution);
-    board.short = match role {
-        Role::Ngp => "NGP",
-        Role::Ngpc => "NGPC",
-    }
-    .into();
-    board.full = format!("Runs on the {}. {}", console(role), board.full);
-    if hle {
-        board.full.push_str(
-            " Using the optional HLE BIOS (no setup screens, limited shutdown and resume, BIOS-dependent titles may differ; refused under Hardcore, Ranked and Verify).",
-        );
-    }
-    if let Some(reason) = facts.read_only {
-        let _ = write!(board.full, " Saving is off. {reason}");
-    }
-    if !facts.color && role == Role::Ngpc {
-        board
-            .full
-            .push_str(" A monochrome game: the console's BIOS chooses its palette.");
-    }
+    let board = board_status(resolution, role, hle, &facts);
     let saves = folders.path(DataFolder::Saves, config);
     let files = crate::folders::GameFiles {
         save: ngp_store_dir(&saves),

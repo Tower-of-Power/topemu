@@ -1210,8 +1210,8 @@ fn a_console_starts_again_from_what_it_started_with() {
         flash: None,
         ..cold.clone()
     };
-    let bare = again(&bare, Some(game())).unwrap();
-    let fresh = again(&cold, Some(game())).unwrap();
+    let mut bare = again(&bare, Some(game())).unwrap();
+    let mut fresh = again(&cold, Some(game())).unwrap();
     assert_ne!(bare.state_hash().unwrap(), fresh.state_hash().unwrap());
 
     // The save belongs to its cartridge.
