@@ -281,9 +281,14 @@ pub const MIE: RomSetDef = RomSetDef {
 /// 3784–3789`, `single-source`).
 ///
 /// The region of the board is a byte of the boot EPROM, so this entry selects
-/// it. The EPROM dump holds little-endian instruction words in address order,
-/// and the EEPROM dump holds each word high byte first, as the part model
-/// does. Both load [`LoadOp::Raw`].
+/// it. Both files load [`LoadOp::Raw`]:
+///
+/// - The EPROM dump holds little-endian instruction words in address order. A
+///   count in the dump itself shows it: the SH-4 `rts` word is at 1752 even
+///   offsets in file order and at 15 with the bytes of each word swapped, and
+///   `SEGA` occurs 12 times against 0.
+/// - The EEPROM dump holds each word high byte first, as the part model does
+///   (`single-source`). It has no code to count.
 pub const NAOMI: RomSetDef = RomSetDef {
     device_sets: &["mie"],
     regions: &[boot_eprom_region(), factory_eeprom_region()],
