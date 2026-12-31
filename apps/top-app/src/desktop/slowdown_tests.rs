@@ -217,6 +217,7 @@ fn an_exact_32x_plays_its_movie_whatever_the_player_uses_now_and_fast_has_none()
     fs::rename(scratch.0.join("fixture.md"), &rom).unwrap();
     let mut app = desktop(&scratch.0);
     app.open(&rom).unwrap();
+    barrier(&mut app);
     assert!(movies::can_record(game(&mut app)));
     let core = &mut game(&mut app).core;
     // Ends on a whole field, where a recording can start.

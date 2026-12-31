@@ -28,7 +28,7 @@ use top_content::{
 };
 use top_host_api::clock::CivilTime;
 use top_runtime::{
-    Clock, Runtime, RuntimeOptions,
+    Clock, FrameReceiver, Runtime, RuntimeOptions,
     config::Config,
     firmware::Slot,
     launch::gb::{
@@ -39,6 +39,7 @@ use top_runtime::{
         GbScreen, ResolveError, SgbModel, UnsupportedMapper,
     },
     launch::gba::GBA_SCREEN_KEY,
+    movie::BenchMovie,
     snes::{
         Board as SnesBoard, BootMode as SnesBootMode, IplRequest,
         PowerOnPolicy as SnesPowerOnPolicy, SgbBiosInput, SnesLaunch, build_snes_sgb_session,
@@ -47,7 +48,11 @@ use top_runtime::{
 use top_session::{SNES_BOARD_KEY, SNES_IPL_KEY, SnesPeripheral, SnesSession};
 use top_ui::settings::{AlternativeBoot, BiosRow, DataFolder};
 
-use super::{Launch, Refusal, Staged, clock, system_status};
+use super::{
+    Launch, Refusal, Staged, clock,
+    replay::{self, Replays},
+    system_status,
+};
 use crate::{
     folders::{Folders, GameFiles},
     load_error::{self, Problem},
@@ -523,6 +528,11 @@ impl GbStart {
         matches!(self.params.profile, GbProfile::Agb)
     }
 
+    /// Whether the cartridge runs in a Super Nintendo.
+    pub(super) const fn super_game_boy(&self) -> bool {
+        self.sgb.is_some()
+    }
+
     pub(super) const fn console(&self) -> &'static str {
         rt::profile_display_name(self.params.profile)
     }
@@ -638,6 +648,21 @@ impl GbStart {
             let clock = clock::start(fixed_clock)?;
             GbDesktop::open(params, bytes, initial_save, clock)
                 .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))
+        })
+    }
+}
+
+impl<C: Clock + Send + 'static> Replays<C> for GbStart {
+    fn replay(
+        &self,
+        movie: Arc<BenchMovie>,
+        clock: C,
+        options: RuntimeOptions,
+        bytes: Vec<u8>,
+    ) -> io::Result<(Runtime, FrameReceiver)> {
+        let params = self.params.clone();
+        Runtime::spawn_with(clock, None, options, move |_| {
+            GbDesktop::replay(&movie, &params, &bytes).map_err(replay::refused)
         })
     }
 }
@@ -891,6 +916,7 @@ pub(super) fn stage(
         files,
         board: board_status,
         svp_cartridge_boot: false,
+        movie: None,
         family: resolution.family,
         disc_targets: Vec::new(),
         machine_key: None,

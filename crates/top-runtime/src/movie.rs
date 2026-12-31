@@ -18,12 +18,12 @@ use std::{
 use sha2::{Digest as _, Sha256};
 use top_host_api::{entry_binds, wire::Entry};
 pub use top_workbench::{
-    BenchMovie, Divergence, FileError, MAX_MOVIE_FILE_BYTES, MAX_MOVIE_TURNS, Outcome,
+    BenchMovie, Divergence, FileError, MAX_MOVIE_FILE_BYTES, MAX_MOVIE_TURNS, MovieStart, Outcome,
 };
 use top_workbench::{Console, Manifest, Medium, SeatIdentity, SeatManifest};
 
 pub(crate) use deck::{Deck, Door, MovieState, Playback, SEAT, Turn, cheats_at, door, patches};
-pub use deck::{MovieCommand, MovieEvent, MovieMode, MovieRefusal, MovieStatus};
+pub use deck::{MovieCommand, MovieEvent, MovieMode, MovieRefusal, MovieStatus, RecordOffer};
 pub(crate) use verify::{Claim, live_seat, preconditions};
 pub use verify::{Verification, VerifyRefusal};
 

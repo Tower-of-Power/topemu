@@ -37,6 +37,8 @@ mod game_clock;
 mod memory_cards;
 #[path = "mld_tests.rs"]
 mod mld;
+#[path = "movie_tests.rs"]
+mod movie_tests;
 #[path = "nes_tests.rs"]
 mod nes;
 #[path = "ngcd_tests.rs"]

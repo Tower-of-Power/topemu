@@ -549,6 +549,7 @@ fn notice_and_guest_card_are_translated() {
     model.notice = Some(Notice {
         message: &saved,
         reveal_screenshot: true,
+        copy_path: Some("/Movies/Game.topmovie"),
         until: 1e9,
     });
     let mut script = Script::pseudo();
@@ -563,6 +564,7 @@ fn notice_and_guest_card_are_translated() {
     );
     let frame = script.settled(&model);
     frame.assert_shows("shell-notice-show-in-folder");
+    frame.assert_shows("shell-notice-copy-path");
     frame.assert_shows("shell-guest-copy-prompt");
     frame.assert_translated("notice and guest card", &library);
 }

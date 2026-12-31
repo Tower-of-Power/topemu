@@ -690,6 +690,7 @@ fn staged(
             sms_profile: None,
         },
         svp_cartridge_boot: false,
+        movie: None,
         family: top_content::Family::Pcfx,
         disc_targets: Vec::new(),
         machine_key: None,

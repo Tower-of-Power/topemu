@@ -1541,17 +1541,66 @@ impl GbDesktop {
         }
         .map_err(|error| GbLaunchError::SaveImport(format!("{error:?}")))?;
         session.set_save_epoch(now_unix_seconds());
-        let _ = session.set_presentation(params.presentation);
-        if params.run_ahead > 0 {
-            let _ = session.set_run_ahead(params.run_ahead.min(2));
-        }
-        Ok(Self {
+        Ok(Self::present(
             session,
-            presentation: params.presentation,
-            custom_palette: params.custom_palette,
-            palette_auto: params.palette_auto,
+            params.presentation,
+            params.custom_palette,
+            params.palette_auto,
+            params.run_ahead,
             last_import,
-        })
+        ))
+    }
+
+    /// Power on the machine of `movie`. Its battery and its clock come from
+    /// the movie; `params` gives the boot ROM image and the picture.
+    ///
+    /// # Errors
+    /// Refuses what [`from_movie`] refuses.
+    pub fn replay(
+        movie: &BenchMovie,
+        params: &GbLaunchParams,
+        rom: &[u8],
+    ) -> Result<Self, ReplayLaunchError> {
+        let boot: &[u8] = match &params.boot {
+            BootSource::Official(bytes) | BootSource::Open(bytes) | BootSource::TestStub(bytes) => {
+                bytes
+            }
+            BootSource::DeterministicHandover => &[],
+        };
+        let media = GbMedia {
+            cartridge: rom,
+            boot,
+        };
+        Ok(Self::present(
+            from_movie(movie, media)?,
+            params.presentation,
+            params.custom_palette,
+            params.palette_auto,
+            params.run_ahead,
+            None,
+        ))
+    }
+
+    /// The options that do not bind a movie.
+    fn present(
+        mut session: GbSession,
+        presentation: GbPresentation,
+        custom_palette: [[u8; 3]; 4],
+        palette_auto: bool,
+        run_ahead: u8,
+        last_import: Option<DurableImport>,
+    ) -> Self {
+        let _ = session.set_presentation(presentation);
+        if run_ahead > 0 {
+            let _ = session.set_run_ahead(run_ahead.min(2));
+        }
+        Self {
+            session,
+            presentation,
+            custom_palette,
+            palette_auto,
+            last_import,
+        }
     }
 
     /// Borrow the underlying [`GbSession`].

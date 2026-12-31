@@ -292,6 +292,7 @@ fn staged(
             sms_profile: None,
         },
         svp_cartridge_boot: false,
+        movie: None,
         family: Family::Psx,
         disc_targets: Vec::new(),
         machine_key: None,

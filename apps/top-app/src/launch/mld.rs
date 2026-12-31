@@ -214,6 +214,7 @@ fn stage_with(
             sms_profile: None,
         },
         svp_cartridge_boot: false,
+        movie: None,
         family: Family::MegaDrive,
         disc_targets: Vec::new(),
         machine_key: None,

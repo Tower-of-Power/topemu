@@ -563,8 +563,12 @@ impl Shell {
                 ShellCommand::ExportPatchedRom,
             );
         }
-        if let Some(label) = model.status.movie_label() {
-            list.player(Tools, label, true, ShellCommand::ToggleMovie);
+        for item in model.status.movie_items() {
+            let label = match &item.refused {
+                Some(reason) => format!("{} · {reason}", item.label),
+                None => item.label,
+            };
+            list.player(Tools, label, item.refused.is_none(), item.command);
         }
         if model.status.movie.is_some()
             || self
@@ -574,7 +578,7 @@ impl Shell {
         {
             list.player(Tools, t!("shell-roll-title"), true, ShellCommand::InputRoll);
         }
-        if model.status.can_record_movie {
+        if model.status.can_play_movie {
             list.player(
                 Tools,
                 t!("shell-menu-play-movie"),
