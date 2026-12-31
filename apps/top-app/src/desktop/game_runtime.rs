@@ -1312,6 +1312,7 @@ fn dreamcast_reset_keeps_the_selected_disc_and_video_mode() {
         render: ResolvedRenderConfig::default(),
         execution: top_host_api::ExecutionProfile::Exact,
         renderer: None,
+        native: false,
     };
     let mut session = start.open().unwrap();
     assert_eq!(session.image_index(), 1);

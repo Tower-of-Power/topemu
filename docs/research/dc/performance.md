@@ -10,9 +10,25 @@ time per emulated second on this machine.
 
 Balanced now runs games through the SH-4 block engine and the direct-RAM
 path (#5196). Every figure in the per-window tables below predates that
-change. The seven windows have not been measured with the block engine yet.
+change. The seven windows have not been measured with the block engine yet,
+nor with its blocks as host code, which a launch leaves off (ADR-0095 §7).
 
 ## Repeating the run
+
+`dc-windows` in `tools/top-bench` runs the seven windows under the conditions
+below, with the reference loop, with cached blocks and with blocks as host
+code. It compares the digests with the table of this page and the three end
+states with each other, counts instructions, and prints the counters of the
+block engine and of its host code. It has no sampler, and it opens the disc
+with the reader of the desktop. The figures of this page come from an earlier
+program with the same conditions.
+
+```sh
+cargo build --release -p top-bench --bin dc-windows
+dc-windows --boot BOOT --disc DISC --save-states DIR     # once: the reference loop
+dc-windows --boot BOOT --disc DISC --states DIR          # the cost of each engine
+dc-windows --boot BOOT --disc DISC --states DIR --cut    # a restore and a rewind in each window
+```
 
 - Use the x86-64 release profile (fat LTO, one codegen unit, Rust 1.98.1).
   This run used a Ryzen 5 PRO 4650GE under concurrent build load.

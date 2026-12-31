@@ -14,11 +14,16 @@ use top_content::{
     Family, Source,
     mmi::{MediaInfo, MmiSet},
 };
-use top_runtime::{Clock, Runtime, RuntimeOptions, config::Config, content_key};
+use top_runtime::{
+    Clock, FrameReceiver, Runtime, RuntimeOptions, config::Config, content_key, movie::BenchMovie,
+};
 use top_session::{CdRegion, mld::MldSession};
 use top_ui::{settings::DataFolder, shell::BoardSource};
 
-use super::{BoardStatus, Launch, Refusal, Staged};
+use super::{
+    BoardStatus, Launch, Refusal, Staged,
+    replay::{Replays, refused},
+};
 use crate::{
     GameRuntime,
     bios::PacSlot,
@@ -55,9 +60,14 @@ struct FirmwareChoice {
     boot: Boot,
 }
 
-type Boot = Arc<
-    dyn Fn(Option<Arc<MmiSet>>, NonZeroU64, Option<&[u8]>) -> io::Result<MldSession> + Send + Sync,
->;
+type Boot = Arc<dyn Fn(Option<Arc<MmiSet>>, Start<'_>) -> io::Result<MldSession> + Send + Sync>;
+
+/// What the machine starts from.
+enum Start<'a> {
+    /// The player's backup RAM, with an ID for this session.
+    Player(NonZeroU64, Option<&'a [u8]>),
+    Movie(&'a BenchMovie),
+}
 
 pub(crate) struct Media {
     pub title: String,
@@ -99,9 +109,25 @@ impl Media {
             None,
             Some(bram_path.to_owned()),
             options,
-            move |_, bram| boot(media, id, bram),
+            move |_, bram| boot(media, Start::Player(id, bram)),
         )
         .map(GameRuntime::new)
+    }
+}
+
+impl<C: Clock + Send + 'static> Replays<C> for Media {
+    fn replay(
+        &self,
+        movie: Arc<BenchMovie>,
+        clock: C,
+        options: RuntimeOptions,
+        _bytes: Vec<u8>,
+    ) -> io::Result<(Runtime, FrameReceiver)> {
+        let boot = Arc::clone(&self.boot);
+        let media = self.set.clone();
+        Runtime::spawn_with(clock, None, options, move |_| {
+            boot(media, Start::Movie(&movie))
+        })
     }
 }
 
@@ -126,9 +152,13 @@ pub(crate) fn stage(
             Ok(FirmwareChoice {
                 name,
                 sha256,
-                boot: Arc::new(move |media, id, bram| {
-                    top_runtime::mld::Prepared::new(settings.clone(), bios.clone(), media)
-                        .session(id, bram)
+                boot: Arc::new(move |media, from| {
+                    let prepared =
+                        top_runtime::mld::Prepared::new(settings.clone(), bios.clone(), media);
+                    match from {
+                        Start::Player(id, bram) => prepared.session(id, bram),
+                        Start::Movie(movie) => prepared.replay(movie).map_err(refused),
+                    }
                 }),
             })
         },
@@ -358,7 +388,11 @@ pub(crate) fn stage_authored(
             Ok(FirmwareChoice {
                 name: "Synthetic Sega PAC firmware".into(),
                 sha256: fixture.bios.identity().sha256,
-                boot: Arc::new(move |media, id, bram| {
+                boot: Arc::new(move |media, from| {
+                    // A movie starts only on the BIOS of a retail PAC.
+                    let Start::Player(id, bram) = from else {
+                        return Err(io::Error::other("authored firmware"));
+                    };
                     let (sides, worker, inserted) = if let Some(media) = &media {
                         (
                             media.sides().iter().map(top_core::LdSide::from).collect(),

@@ -3606,6 +3606,7 @@ dependencies = [
  "top-jit",
  "top-runtime",
  "top-session",
+ "top-state",
  "top-systems",
 ]
 
@@ -5459,6 +5460,7 @@ dependencies = [
  "top-gfx",
  "top-host-api",
  "top-io",
+ "top-jit",
  "top-libretro-host",
  "top-mame-seat",
  "top-mmi-synth",

@@ -3511,10 +3511,12 @@ mod tests {
             cabinet(2, "sf2hf", Some("sf2ce"), "cps1"),
             cabinet(3, "radm", None, "system32"),
             played(4, System::MegaDrive, None),
+            cabinet(5, "dolphin", None, "atomiswave"),
         ]);
         list.choose_system(System::Arcade);
         assert!(list.sidebar.boards_open);
-        assert_eq!(list.counts.boards.len(), 2);
+        assert_eq!(list.counts.boards.len(), 3);
+        assert_eq!(list.counts.boards["arcade-board-atomiswave"], 1);
         assert_eq!(list.counts.boards["arcade-board-cps1"], 2);
         assert_eq!(list.counts.boards["arcade-board-system32"], 1);
         list.select_board("arcade-board-system32");
@@ -3526,9 +3528,11 @@ mod tests {
         list.refresh();
         assert_eq!(list.rows, [GameId(1), GameId(2)]);
         assert_eq!(list.table_view().visible().count(), 3);
+        list.select_board("arcade-board-atomiswave");
+        assert_eq!(list.rows, [GameId(5)]);
         list.choose_system(System::Arcade);
         assert_eq!(list.sidebar.board, None);
-        assert_eq!(list.rows.len(), 3);
+        assert_eq!(list.rows.len(), 4);
     }
 
     #[test]

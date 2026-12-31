@@ -4,7 +4,7 @@ use crate::{
     cart::{
         Cartridge, CartridgeBoard, CartridgeHeader, CartridgeImage, G1_TICKS_PER_BYTE, G1Direction,
         G1DmaRequest, HEADER_BYTES, REG_FILE_HI, REG_FILE_LO, REG_FILE_RECORD, REG_PIO_DATA,
-        REG_PROG_HI, REG_PROG_LO, REG_RECORD,
+        REG_PROG_HI, REG_PROG_LO, REG_RECORD, StreamSource,
     },
     protection::{BoardLogic, ProtectionError},
 };
@@ -339,7 +339,7 @@ fn dma_words_are_restored_and_pio_words_are_not() {
 }
 
 #[test]
-fn file_origin_is_restored_and_a_new_record_does_not_move_the_stream() {
+fn file_origin_is_restored_and_every_file_register_places_the_stream() {
     let plain = plain_cartridge();
     let mut cart = mount(&plain, KEY).unwrap();
     let file = |record: usize, word: usize| {
@@ -352,14 +352,24 @@ fn file_origin_is_restored_and_a_new_record_does_not_move_the_stream() {
     cart.write_reg(REG_FILE_LO, 3);
     assert_eq!(cart.peek_unit(32)[..], *file(0, 3));
 
-    // The record write latches its origin. The stream keeps its place until
-    // the file offset is written again.
+    // The record register after the offset: the stream moves at once, with the
+    // offset that the latch holds.
     cart.write_reg(REG_FILE_RECORD, 1);
     assert_eq!(cart.state().file_origin as usize, ORIGINS[1]);
-    assert_eq!(cart.peek_unit(32)[..], *file(0, 3));
-    assert_eq!(dma(&mut cart, 32), file(0, 3));
+    assert_eq!(cart.peek_unit(32)[..], *file(1, 3));
+    assert_eq!(dma(&mut cart, 32), file(1, 3));
+    // The DMA moved the stream, not the latches. The same record starts again.
+    cart.write_reg(REG_FILE_RECORD, 1);
+    assert_eq!(dma(&mut cart, 32), file(1, 3));
+    // The offset after the record register.
     cart.write_reg(REG_FILE_LO, 5);
     assert_eq!(dma(&mut cart, 32), file(1, 5));
+
+    // The record register alone takes the source from another selector.
+    cart.write_reg(REG_PROG_LO, 0);
+    cart.write_reg(REG_FILE_RECORD, 0);
+    assert_eq!(cart.state().source, StreamSource::File);
+    assert_eq!(dma(&mut cart, 32), file(0, 5));
 }
 
 #[test]

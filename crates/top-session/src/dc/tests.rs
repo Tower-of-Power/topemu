@@ -17,6 +17,7 @@ use super::*;
 mod blocks;
 mod debug;
 mod graphics;
+mod native;
 mod renderer;
 mod sh4;
 mod trace;

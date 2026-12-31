@@ -624,7 +624,7 @@ fn atomiswave_board_eight_identity_chunks_and_file_restore() {
         (8, "atomiswave")
     );
     assert_eq!(game.driver.board_id, BoardId::Atomiswave);
-    assert_eq!(game.driver.epoch, 1);
+    assert_eq!(game.driver.epoch, 2);
     assert_eq!(game.driver.clock.numerator.get(), 529_200_000_000);
     assert_eq!(game.driver.dips.len(), 1);
     assert_eq!(game.driver.nvram.len(), 2);

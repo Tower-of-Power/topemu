@@ -26,6 +26,13 @@
 //! software renderer gives (ADR-0096), so states, films and digests stay the
 //! same again. The reference loop draws in software.
 //!
+//! [`DcSession::set_native_blocks`] gives Balanced a backend of the host that
+//! runs cached SH-4 blocks as host code (ADR-0095 §7). The block engine owns it
+//! and frees its code with the blocks: after a load, a rewind, a run-ahead, the
+//! power switch, the lid or a memory unit nothing of it is left. A host that
+//! cannot make one gives the reason instead, and the cached interpreter runs
+//! every block. [`DcSession::native_blocks`] says which of the two happens.
+//!
 //! [`DcSession::boot_with_vmus`] also fits memory units in the controllers.
 //! Their panels and speakers go to [`CoreSession::aux`] (ADR-0078 step 2).
 //! [`CoreSession::probe`] offers passive memory, register, FPU bank, TLB and
@@ -40,18 +47,18 @@ use top_core::{
     Play, Slot, System, WithWorkers, av,
     dc::{
         Broadcast, Cable, ConsoleProfile, Dc, DcBlockRunner, DcExt, DiscSet, FrameRenderer,
-        LidAction, Machine, OTHER_VMU, PowerOnError, Setup,
+        LidAction, Machine, NativeBlocks, NativeStatus, OTHER_VMU, PowerOnError, Setup,
         run::{RunSinks, TrafficLog},
     },
     work::Workers,
 };
 use top_host_api::{
-    AuxTap, AvInfo, ControlError, CoreInfo, CoreSession, EventError, ExecutionIdentity,
-    ExecutionPhase, ExecutionProfile, ExecutionReport, FrameOutputs, FrameRef, HostEvent,
-    HostEventKind, IntegrityReport, LayerTap, Level, MediaControl, MemoryDescriptor, MemoryMap,
-    OptionCategory, OptionDef, OptionSet, PcmBatch, PortDevice, PortSet, Probe, Ratio, ResetKind,
-    RunControl, RunOutcome, SessionCaps, StateContext, StateError, StateSink, StateSource,
-    StateToken, StopReason, Time, VideoOut,
+    AuxTap, AvInfo, ControlError, CoreInfo, CoreSession, DcNativeState, DcNativeView, EventError,
+    ExecutionIdentity, ExecutionPhase, ExecutionProfile, ExecutionReport, FrameOutputs, FrameRef,
+    HostEvent, HostEventKind, IntegrityReport, LayerTap, Level, MediaControl, MemoryDescriptor,
+    MemoryMap, OptionCategory, OptionDef, OptionSet, PcmBatch, PortDevice, PortSet, Probe, Ratio,
+    ResetKind, RunControl, RunOutcome, SessionCaps, StateContext, StateError, StateSink,
+    StateSource, StateToken, StopReason, Time, VideoOut,
 };
 use top_state::file::{self, Directory, FillProfile, PowerOn};
 use top_time::{DcTimebase, civil::CivilTime};
@@ -135,6 +142,8 @@ pub struct DcSession {
     workers: &'static dyn Workers,
     /// Absent in Accurate.
     blocks: Option<Box<DcBlockRunner>>,
+    /// Why the host has no backend for host code, if it was asked for one.
+    native_refused: Option<String>,
     /// Absent when the software draws because the player chose it.
     renderer: Option<HostRenderer>,
     /// Fields in a second of the usual mode for the cable.
@@ -201,6 +210,7 @@ impl DcSession {
             floats,
             workers,
             blocks: None,
+            native_refused: None,
             renderer: None,
             refresh,
             picture: Picture::new(),
@@ -297,9 +307,51 @@ impl DcSession {
     }
 
     /// Selects Balanced or Accurate. The two run the same machine at a
-    /// different cost, so this can change at any cut.
+    /// different cost, so this can change at any cut. The block engine starts
+    /// empty and without host code.
     pub fn set_play(&mut self, on: bool) {
         self.blocks = on.then(Box::default);
+        self.native_refused = None;
+    }
+
+    /// Runs the blocks of Balanced as host code with `backend`, or with the
+    /// interpreter for the reason that the host gives. The machine is the same,
+    /// so this can change at any cut. In Accurate there are no blocks, and the
+    /// backend is dropped. It works on the thread that runs the session.
+    pub fn set_native_blocks(&mut self, backend: Result<Box<dyn NativeBlocks>, String>) {
+        let Some(blocks) = &mut self.blocks else {
+            return;
+        };
+        let (backend, refused) = match backend {
+            Ok(backend) => (Some(backend), None),
+            Err(reason) => (None, Some(reason)),
+        };
+        blocks.set_native_blocks(backend);
+        self.native_refused = refused;
+    }
+
+    /// How blocks run as host code. `None` in Accurate and when the host set
+    /// nothing: the interpreter runs every block then.
+    #[must_use]
+    pub fn native_blocks(&self) -> Option<DcNativeView> {
+        let engine = self.blocks.as_ref()?.engine();
+        let state = match (&self.native_refused, engine.native_status()) {
+            (Some(reason), _) => DcNativeState::Refused(reason.clone()),
+            (None, NativeStatus::Active) => DcNativeState::Active,
+            (None, NativeStatus::Failed) => DcNativeState::Failed,
+            (None, NativeStatus::Absent | NativeStatus::Off) => return None,
+        };
+        let counts = engine.native_stats();
+        Some(DcNativeView {
+            state,
+            compiled: counts.compiled,
+            refused: counts.refused,
+            runs: counts.runs,
+            native_instructions: counts.instructions,
+            block_instructions: engine.stats().instructions_retired,
+            released: counts.released,
+            clears: counts.clears,
+        })
     }
 
     /// The block engine of Balanced.

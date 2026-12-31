@@ -13,9 +13,9 @@ use core::num::NonZeroU64;
 use top_core::{
     Slot, System,
     arcade::{
-        Arcade, ArcadeExt, ArcadeMachine, BoardId, GameDef, KeptMemory, LoadedRegions, NvramKind,
-        PlayerInput, ScreenOrientation, drivers::cps3, drivers::model1::DrivingInputs, frogger,
-        test_board::RATE,
+        Arcade, ArcadeExt, ArcadeMachine, BoardId, DipBank, GameDef, KeptMemory, LoadedRegions,
+        NvramKind, PlayerInput, ScreenOrientation, drivers::cps3, drivers::model1::DrivingInputs,
+        frogger, romset::atomiswave, test_board::RATE,
     },
 };
 use top_host_api::{
@@ -243,10 +243,14 @@ impl ArcadeSession {
         }
     }
 
-    /// Large CPS-3 states await the ADR-0071 capture measurements.
+    /// Large CPS-3 and Atomiswave states await the ADR-0071 capture
+    /// measurements.
     #[must_use]
     pub fn rewind_by_default(&self) -> bool {
-        !matches!(self.system.machine(), ArcadeMachine::Cps3(_))
+        !matches!(
+            self.system.machine(),
+            ArcadeMachine::Cps3(_) | ArcadeMachine::Atomiswave(_)
+        )
     }
 
     #[must_use]
@@ -589,34 +593,42 @@ pub fn board_options(board: BoardId) -> Vec<OptionDef> {
     match board {
         BoardId::TestBoard => option_schema(),
         BoardId::Cps1 | BoardId::Model1 => dip_options(),
-        BoardId::Cps2 | BoardId::Cps3 | BoardId::Atomiswave | BoardId::Naomi => Vec::new(),
-        BoardId::Frogger => frogger::DIPS
-            .switches
-            .iter()
-            .enumerate()
-            .map(|(bit, switch)| OptionDef {
-                key: format!("arcade_{}", switch.key),
-                label: format!("Frogger DIP {bit}"),
-                description: String::new(),
-                category: None,
-                values: switch
-                    .settings
-                    .iter()
-                    .map(|setting| OptionValue {
-                        key: setting.key.into(),
-                        label: setting.key.into(),
-                    })
-                    .collect(),
-                default: "0".into(),
-                takes_effect_on_load: true,
-                enhancement: Some(EnhancementClass::Configuration),
-            })
-            .collect(),
+        BoardId::Cps2 | BoardId::Cps3 | BoardId::Naomi => Vec::new(),
+        BoardId::Atomiswave => switch_options(&atomiswave::DIPS, |bit| {
+            ["Atomiswave monitor", "Atomiswave test menu"][bit].into()
+        }),
+        BoardId::Frogger => switch_options(&frogger::DIPS, |bit| format!("Frogger DIP {bit}")),
         BoardId::MidwayYUnit | BoardId::MidwayTUnit | BoardId::MidwayWolfUnit => {
             dip_options().into_iter().take(16).collect()
         }
         BoardId::System32 => dip_options().into_iter().take(4).collect(),
     }
+}
+
+/// One row for each switch of a bank, with the values that the board declares.
+fn switch_options(bank: &DipBank, label: impl Fn(usize) -> String) -> Vec<OptionDef> {
+    let value = |key: &str| OptionValue {
+        key: key.into(),
+        label: key.into(),
+    };
+    bank.switches
+        .iter()
+        .enumerate()
+        .map(|(index, switch)| OptionDef {
+            key: format!("arcade_{}", switch.key),
+            label: label(index),
+            description: String::new(),
+            category: None,
+            values: switch.settings.iter().map(|s| value(s.key)).collect(),
+            default: switch
+                .settings
+                .iter()
+                .find(|s| s.bits == switch.default)
+                .map_or_else(String::new, |s| s.key.into()),
+            takes_effect_on_load: true,
+            enhancement: Some(EnhancementClass::Configuration),
+        })
+        .collect()
 }
 
 /// The options of the test board, with labels in English.

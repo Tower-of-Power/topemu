@@ -10,6 +10,7 @@ deps = [
     "top-families",
     "top-gfx",
     "top-host-api",
+    "top-jit",
     "top-libretro-host",
     "top-mame-seat",
     "top-media",

@@ -781,6 +781,8 @@ struct Running {
     typing: Option<top_host_api::DevicePath>,
     locator: top_content::Locator,
     cd: Option<disc::Mounted>,
+    /// The disc beside a cartridge, which the game's own file does not name.
+    companion: Option<disc::Attachment>,
     mdplus: Option<mdplus::Mounted>,
     xband: Option<crate::launch::xband::Mounted>,
     palette_notice_seen: bool,

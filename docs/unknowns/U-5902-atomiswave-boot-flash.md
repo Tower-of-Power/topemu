@@ -33,5 +33,7 @@ across resets.
 
 ## Current implementation choice
 
-No driver yet. Start with IC23 and a separate overlay. Treat the F3 split as provisional and
-defer IC48 writes until its wiring is known.
+The driver starts from IC23 and applies command writes to a copy of the dump.
+That copy is part of a savestate. No save file holds it yet, so a cold boot
+starts again from the dump. Only the battery SRAM has a file. Treat the F3
+split as provisional and defer IC48 writes until its wiring is known.
