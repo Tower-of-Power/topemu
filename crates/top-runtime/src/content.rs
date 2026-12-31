@@ -532,7 +532,7 @@ pub struct PceLiveOptions {
 
 impl PceLiveOptions {
     /// Set what does not bind a movie, so everything but the pad switches.
-    pub(crate) fn present(&self, session: &mut top_session::PceSession) {
+    pub(crate) fn present(self, session: &mut top_session::PceSession) {
         session.set_viewport(self.viewport);
         session.set_run_ahead(self.run_ahead);
         session.set_lcd(self.lcd);
