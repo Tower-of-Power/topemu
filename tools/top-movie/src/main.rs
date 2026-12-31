@@ -305,12 +305,23 @@ mod tests {
         assert!(run(&["strip".into(), "a".into()]).is_err());
     }
 
+    /// A folder of one test, which goes also when the test panics.
+    struct Scratch(std::path::PathBuf);
+
+    impl Drop for Scratch {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
     #[test]
     fn an_fm2_movie_becomes_a_movie_file_and_a_refused_one_writes_nothing() {
         let dir = std::env::temp_dir().join(format!("top-movie-fm2-{}", std::process::id()));
         // A run that was stopped may have left it.
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir(&dir).unwrap();
+        let scratch = Scratch(dir);
+        let dir = &scratch.0;
         let import = |text: &str, output: &std::path::Path| {
             let input = dir.join("in.fm2");
             std::fs::write(&input, text).unwrap();
@@ -326,7 +337,6 @@ mod tests {
         let bad = dir.join("bad.topmovie");
         let refused = import("version 3\npalFlag 0\nport0 1\nport1 1\nFDS 1\n", &bad);
         let written = bad.exists();
-        let _ = std::fs::remove_dir_all(&dir);
         done.unwrap();
         assert_eq!(movie.unwrap().end, 1);
         assert!(refused.unwrap_err().contains("Disk System"));
