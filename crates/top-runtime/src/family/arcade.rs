@@ -1212,6 +1212,17 @@ mod tests {
             );
             assert_eq!(saves.image(BOOT_FLASH), Some(&[0; 16_384][..]));
             assert_eq!(saves.image(id), Some(kept.as_slice()));
+            // The program writes the flash again. The refused file still stays.
+            tool::run_frame(&mut console.session, &tool::Frame::default()).unwrap();
+            let changes = console.session.saves().image(BOOT_FLASH).unwrap();
+            assert_eq!(changes.len(), 16_385);
+            let mut media = SaveMedia::take(&mut console).unwrap().unwrap();
+            media
+                .commit(std::time::Duration::ZERO, &mut console)
+                .unwrap();
+            media.close(&mut console).unwrap();
+            drop(console);
+            std::fs::write(&path, &kept).unwrap();
         };
         let (other, _) = atomiswave_start(0x5B);
         assert_eq!(

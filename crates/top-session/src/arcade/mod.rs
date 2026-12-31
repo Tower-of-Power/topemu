@@ -201,6 +201,7 @@ impl ArcadeSession {
         }
         if let ArcadeMachine::Atomiswave(board) = system.machine() {
             saves.add(BOOT_FLASH, &board.boot_flash_changes());
+            flash_revision = board.boot_flash_revision();
         }
         let screen = game.driver.screen;
         let visible = screen.visible;
@@ -364,10 +365,11 @@ impl ArcadeSession {
                 self.flash_revision = board.flash_revision();
             }
         }
-        // The comparison with the firmware image says what to write. The
-        // machine keeps no mark for the host.
-        if let ArcadeMachine::Atomiswave(board) = machine {
+        if let ArcadeMachine::Atomiswave(board) = machine
+            && (restored.is_some() || self.flash_revision != board.boot_flash_revision())
+        {
             record(BOOT_FLASH, &board.boot_flash_changes());
+            self.flash_revision = board.boot_flash_revision();
         }
     }
 

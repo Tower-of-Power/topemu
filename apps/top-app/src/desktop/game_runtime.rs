@@ -811,6 +811,12 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                     {
                         self.report(t!("md-state-machine-mismatch", slot = slot.get()));
                     }
+                    (
+                        Some(Pending::Load(slot)),
+                        Err(CommandError::Load(top_session::GuardError::Load(
+                            top_host_api::StateError::Incompatible,
+                        ))),
+                    ) => self.report(t!("state-machine-mismatch", slot = slot.get())),
                     // The cut moved between the check and the save: at a
                     // Developer stop inside a field, say why; anywhere
                     // else, wait for the next completed field (UX-A3).

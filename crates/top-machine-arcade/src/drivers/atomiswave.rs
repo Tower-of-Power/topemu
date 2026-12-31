@@ -1290,6 +1290,12 @@ impl Cabinet {
         self.endpoints.boot_memory().flash_bytes()
     }
 
+    /// Host cache token of the boot flash ([`BootMemory::flash_revision`]).
+    #[must_use]
+    pub fn boot_flash_revision(&self) -> u64 {
+        self.endpoints.boot_memory().flash_revision()
+    }
+
     /// What the machine changed in the boot flash ([`BootMemory::flash_changes`]).
     #[must_use]
     pub fn boot_flash_changes(&self) -> Vec<u8> {

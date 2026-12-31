@@ -185,6 +185,40 @@ fn a_detached_save_says_why_and_the_game_goes_on() {
     }
 }
 
+/// A slot of another machine setup or of an earlier version of the emulator.
+#[test]
+fn a_slot_that_does_not_fit_the_machine_says_why() {
+    use top_content::Family;
+    use top_host_api::StateError;
+    let dir = tempfile::tempdir().unwrap();
+    let mut app = desktop(dir.path());
+    let rom = write(dir.path(), "sample.bin", &counter(b'A'));
+    app.open(&rom).unwrap();
+    let slot = SlotNumber::new(3).unwrap();
+    // Inject the answer without a second machine of each family.
+    let mut refuse = |family, error| {
+        game(&mut app).family = family;
+        game(&mut app).pending.insert(10_001, Pending::Load(slot));
+        app.event(Event::Command {
+            tag: 10_001,
+            result: Err(top_runtime::CommandError::Load(
+                top_session::GuardError::Load(error),
+            )),
+        });
+        app.notice.take().unwrap().0
+    };
+    let message = refuse(Family::Arcade, StateError::Incompatible);
+    assert!(message.starts_with("Slot 3 does not fit this cabinet."), "{message}");
+    assert!(message.contains("another set, other DIP switches"), "{message}");
+    // A system without its own message gets the general one.
+    let message = refuse(Family::Snes, StateError::Incompatible);
+    assert!(message.starts_with("Slot 3 does not fit this game"), "{message}");
+    // Damage has another cause.
+    let message = refuse(Family::Arcade, StateError::Invalid);
+    assert!(!message.contains("does not fit"), "{message}");
+    app.close().unwrap();
+}
+
 /// The core reports the lost file before it answers the load.
 #[test]
 fn a_detached_save_comes_back_after_the_loaded_slot_notice() {
