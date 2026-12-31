@@ -855,7 +855,7 @@ impl Scalars {
 
     /// The pins of the serial memory follow the board ID latch, and a cycle
     /// ends within its length of the cut. Without the part nothing runs.
-    fn validate_cart_serial(&self, config: &Config, tick: u64) -> Result<(), StateError> {
+    fn validate_cart_serial(&self, config: Config, tick: u64) -> Result<(), StateError> {
         let state = &self.cart_serial;
         let consistent = if config.cart.profile == MediaProfile::M2 {
             X76F100::validate(state, &())?;
@@ -885,7 +885,7 @@ impl Scalars {
             return Err(StateError::InvalidScalar);
         }
         self.cart.validate()?;
-        self.validate_cart_serial(config, tick)?;
+        self.validate_cart_serial(*config, tick)?;
         validate_mainboard_eeprom(&self.eeprom_main)?;
         self.mie
             .validate(&self.mie_cpu, config.board.sw1_bits, tick)?;
