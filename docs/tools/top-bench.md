@@ -642,5 +642,7 @@ synthetic set. A CD scene also names the disc hash and the drive speed.
 [the Dreamcast measurements](../research/dc/performance.md), which describe its
 media and commands. `--engine accurate`, `--engine blocks` and `--engine native`
 choose what runs. The exit code is a failure when two engines differ, when a
-digest is not the one of the page, or when the host cannot run host code that
-was asked for. Its state files hold guest memory and stay outside git.
+digest is not the one of the page, or when the host refused host code that was
+asked for or lost it in the middle of a run. The tool prints the reason and still
+compares the other engines. Its state files hold guest memory and stay outside
+git.

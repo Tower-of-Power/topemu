@@ -293,10 +293,14 @@ impl NativeBlocks for Sh4NativeBlocks {
             _ => return Ok(NativeCompile::Refused),
         };
 
-        self.arena.reopen_for_write().map_err(|_| NativeFailure)?;
+        self.arena
+            .reopen_for_write()
+            .map_err(|_| NativeFailure("the system did not let the code memory be written"))?;
         let written = self.write(&plans, &codes);
         // Sealed again in any case: the blocks before this one still run.
-        self.arena.seal().map_err(|_| NativeFailure)?;
+        self.arena
+            .seal()
+            .map_err(|_| NativeFailure("the system did not let the code memory be executed"))?;
         match written {
             Ok(segments) => {
                 let handle = NativeHandle(self.first_handle + self.blocks.len() as u64);
@@ -305,7 +309,7 @@ impl NativeBlocks for Sh4NativeBlocks {
                 Ok(NativeCompile::Ready(handle))
             }
             Err(MemError::OutOfMemory { .. }) => Ok(NativeCompile::Full),
-            Err(_) => Err(NativeFailure),
+            Err(_) => Err(NativeFailure("the code memory did not take a block")),
         }
     }
 
@@ -314,11 +318,11 @@ impl NativeBlocks for Sh4NativeBlocks {
         handle: NativeHandle,
         context: &mut NativeContext<'_>,
     ) -> Result<(), NativeFailure> {
-        let index = self.index(handle).ok_or(NativeFailure)?;
-        let segments = self.blocks.get(index).ok_or(NativeFailure)?;
-        if segments.is_empty() {
-            return Err(NativeFailure);
-        }
+        let segments = self
+            .index(handle)
+            .and_then(|index| self.blocks.get(index))
+            .filter(|segments| !segments.is_empty())
+            .ok_or(NativeFailure("the engine used a handle without host code"))?;
         for Segment { plan, code } in segments {
             while context.position() < plan.first {
                 if !context.step() {
@@ -395,7 +399,8 @@ fn execute(
     // only `&mut` to the chip, the bus and the engine and is borrowed for as
     // long. The host code calls nothing, so no second borrow of any of them, or
     // of the block in the cache, can begin before it returns.
-    unsafe { arena.execute(code, &mut context) }.map_err(|_| NativeFailure)?;
+    unsafe { arena.execute(code, &mut context) }
+        .map_err(|_| NativeFailure("the code memory did not run a block"))?;
     Ok(BranchOutcome {
         taken: context.exit_aux == SEGMENT_TAKEN,
         // A guest address has 32 bits.

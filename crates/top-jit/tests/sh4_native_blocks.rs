@@ -126,6 +126,8 @@ impl CodeMemoryPolicy for Board {
     }
 }
 
+const LOST: NativeFailure = NativeFailure("the test takes the backend away");
+
 /// The backend, with a second owner so that a test can read its counters.
 #[derive(Debug)]
 struct Shared {
@@ -147,7 +149,7 @@ impl NativeBlocks for Shared {
     ) -> Result<(), NativeFailure> {
         if self.fail_after == Some(self.runs) {
             context.step();
-            return Err(NativeFailure);
+            return Err(LOST);
         }
         self.runs += 1;
         self.backend.borrow_mut().run(handle, context)
@@ -743,7 +745,8 @@ fn a_failure_in_the_middle_of_a_session_changes_no_result() {
         let mut pair = Pair::with(Sh4NativeConfig::new(), Some(runs));
         looping(&mut pair);
         step_all(&mut pair, 10);
-        assert_eq!(pair.native.engine.native_status(), NativeStatus::Failed);
+        let status = pair.native.engine.native_status();
+        assert_eq!(status, NativeStatus::Failed(LOST));
         assert_eq!(pair.stats().blocks, 0, "everything is freed");
     }
 }

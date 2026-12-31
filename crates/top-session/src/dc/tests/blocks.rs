@@ -10,14 +10,14 @@ use top_host_api::{
 use super::*;
 
 /// Where the loop is, in main memory without a cache.
-const LOOP: u32 = 0xAC00_1000;
+pub(super) const LOOP: u32 = 0xAC00_1000;
 /// Turns of the loop between two changes of its first instruction. A turn takes
 /// 6 clocks and a field of [`VGA`] 3.33 million, so there are three changes in a
 /// field. The first comes after half the turns. A field therefore ends far from
 /// a change, and the constant at the end differs from one field to the next.
 const TURNS: u32 = 185_000;
-const ONE: u16 = 0xE201; // mov #1, r2
-const FIVE: u16 = 0xE205; // mov #5, r2
+pub(super) const ONE: u16 = 0xE201; // mov #1, r2
+pub(super) const FIVE: u16 = 0xE205; // mov #5, r2
 
 /// A loop in main memory that adds a constant to r3 and stores it in texture
 /// memory. After [`TURNS`] turns it rewrites the instruction with the constant.

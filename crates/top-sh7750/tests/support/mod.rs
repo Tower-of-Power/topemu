@@ -21,6 +21,10 @@ use top_sh7750::play::{
 };
 use top_sh7750::regs::sr;
 
+/// Why a planned `compile` or `run` fails.
+pub const NO_COMPILE: NativeFailure = NativeFailure("the test wants no compilation");
+pub const NO_RUN: NativeFailure = NativeFailure("the test wants no run");
+
 /// When the backend does something other than run whole blocks.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Plan {
@@ -80,7 +84,7 @@ impl NativeBlocks for FakeNative {
         let call = ledger.compiles;
         ledger.compiles += 1;
         if self.plan.fail_compile == Some(call) {
-            return Err(NativeFailure);
+            return Err(NO_COMPILE);
         }
         if self.plan.refuse {
             return Ok(NativeCompile::Refused);
@@ -128,7 +132,7 @@ impl NativeBlocks for FakeNative {
             ledger.own += own;
             done += 1;
         }
-        if fails { Err(NativeFailure) } else { Ok(()) }
+        if fails { Err(NO_RUN) } else { Ok(()) }
     }
 
     fn release(&mut self, handle: NativeHandle) {

@@ -22,9 +22,15 @@
 //! back to that state and runs the middle third again. The digests must not
 //! change. The cost per field then counts the fields that ran twice.
 //!
+//! Each window of the engine `native` says whether its blocks ran as host code.
+//! When the host refuses to make a backend, that engine is left out, with the
+//! reason. When the backend is lost in the middle of a run, the interpreter runs
+//! the rest, and the reason stands under that window and all later ones. The
+//! other engines are compared in both cases.
+//!
 //! The exit code is a failure when an engine differs from the first one, when
 //! a digest is not the one of the page, or when host code was asked for and
-//! the host has none. A digest that differs from the page in the reference
+//! was refused or lost. A digest that differs from the page in the reference
 //! loop too means that the page is out of date, or that the media are others.
 
 use std::{
@@ -45,7 +51,8 @@ use top_core::{
     av::{FrameSink, PcmBatch, PixelCode, Span},
     dc::{
         ConsoleProfile, ConsoleRegion, ControllerCondition, Dc, DcBlockRunner, DcExt, DiscSet,
-        FillProfile, Machine, NativeStatus, PowerOn, Setup, run::RunSinks,
+        FillProfile, Machine, NativeBlocks, NativeFailure, NativeStatus, PowerOn, Setup,
+        run::RunSinks,
     },
 };
 use top_host_api::DevicePath;
@@ -196,12 +203,32 @@ impl Cost {
     }
 }
 
-/// SH-4 instructions: all that blocks ran, and those that host code ran.
+/// Counts of SH-4 instructions.
 #[derive(Clone, Copy, Default)]
 struct Guest {
+    /// Ran in blocks, as host code or not.
     blocks: u64,
+    /// Those of the blocks that ran as host code.
     native: u64,
+    /// Single steps of the reference interpreter, where no block can run.
+    exact: u64,
+    /// Turns of idle loops that were skipped.
+    idle: u64,
 }
+
+impl Guest {
+    const fn since(self, start: Self) -> Self {
+        Self {
+            blocks: self.blocks - start.blocks,
+            native: self.native - start.native,
+            exact: self.exact - start.exact,
+            idle: self.idle - start.idle,
+        }
+    }
+}
+
+/// Makes the backend for host code, or says why the host has none.
+type MakeNative = fn() -> Result<Box<dyn NativeBlocks>, String>;
 
 /// What one engine gave for one window.
 struct Row {
@@ -211,6 +238,8 @@ struct Row {
     state: u64,
     cost: Cost,
     guest: Guest,
+    /// Whether blocks ran as host code. `None` for the other engines.
+    native: Option<NativeStatus>,
     /// Counters of the block engine since power on.
     counters: Vec<String>,
 }
@@ -225,7 +254,13 @@ struct Rig {
 }
 
 impl Rig {
-    fn new(engine: Engine, boot: &[u8], discs: DiscSet) -> Result<Self, String> {
+    /// The engine `Native` needs the backend. The others have none.
+    fn new(
+        engine: Engine,
+        backend: Option<Box<dyn NativeBlocks>>,
+        boot: &[u8],
+        discs: DiscSet,
+    ) -> Result<Self, String> {
         let disc = !discs.discs().is_empty();
         let setup = Setup {
             profile: ConsoleProfile::retail(ConsoleRegion::NorthAmerica),
@@ -241,10 +276,8 @@ impl Rig {
         let system = Dc::power_on(setup, NonZeroU64::MIN)
             .map_err(|error| format!("no console: {error:?}"))?;
         let mut blocks = (engine != Engine::Accurate).then(DcBlockRunner::default);
-        if let (Engine::Native, Some(blocks)) = (engine, &mut blocks) {
-            let backend =
-                native_blocks().map_err(|reason| format!("no host code for blocks: {reason}"))?;
-            blocks.set_native_blocks(Some(backend));
+        if let Some(blocks) = &mut blocks {
+            blocks.set_native_blocks(backend);
         }
         Ok(Self {
             recovery: system.slot(),
@@ -361,9 +394,12 @@ impl Rig {
             .as_ref()
             .map(|blocks| {
                 let engine = blocks.engine();
+                let stats = engine.stats();
                 Guest {
-                    blocks: engine.stats().instructions_retired,
+                    blocks: stats.block_instructions,
                     native: engine.native_stats().instructions,
+                    exact: stats.exact_instructions,
+                    idle: stats.idle_instructions,
                 }
             })
             .unwrap_or_default()
@@ -378,7 +414,7 @@ impl Rig {
                     format!("{:?}", engine.stats()),
                     format!("{:?}", engine.fast_mem_stats()),
                     format!("{:?}", engine.cache_stats()),
-                    format!("{:?} {:?}", engine.native_status(), engine.native_stats()),
+                    format!("{:?}", engine.native_stats()),
                 ]
             })
             .unwrap_or_default()
@@ -409,13 +445,6 @@ impl Rig {
             cost.add(wall, instructions);
             fields.push([&sink.video, &sink.pcm].map(|bytes| Sha256::digest(bytes).into()));
         }
-        if self
-            .blocks
-            .as_ref()
-            .is_some_and(|blocks| blocks.engine().native_status() == NativeStatus::Failed)
-        {
-            return Err(format!("host code failed in window {}", window.name));
-        }
         let digests = [0, 1].map(|part| {
             let mut all = Sha256::new();
             for field in &fields {
@@ -423,16 +452,15 @@ impl Rig {
             }
             format!("{:x}", all.finalize())[..16].to_owned()
         });
-        let end = self.guest();
+        let blocks = self.blocks.as_ref();
+        let native = blocks.map(|blocks| blocks.engine().native_status());
         Ok(Row {
             engine,
             digests,
+            guest: self.guest().since(start),
+            native: native.filter(|_| engine == Engine::Native),
             state: self.hash()?,
             cost,
-            guest: Guest {
-                blocks: end.blocks - start.blocks,
-                native: end.native - start.native,
-            },
             counters: self.counters(),
         })
     }
@@ -446,16 +474,14 @@ enum States<'a> {
     Load(&'a Path),
 }
 
-/// Runs `windows`, in the order of their fields, in one console.
+/// Runs `windows`, in the order of their fields, in the console of `rig`.
 fn measure(
+    mut rig: Rig,
     engine: Engine,
-    boot: &[u8],
-    discs: DiscSet,
     windows: &[Window],
     states: States<'_>,
     cut: bool,
 ) -> Result<Vec<Row>, String> {
-    let mut rig = Rig::new(engine, boot, discs)?;
     let mut rows = Vec::new();
     for window in windows {
         let file = |folder: &Path| folder.join(format!("{}.state", window.name));
@@ -493,6 +519,9 @@ fn differences(window: &Window, rows: &[Row]) -> Vec<String> {
         if window.page.is_some_and(|page| row.digests != page) {
             found.push(format!("{name}: not the digests of the page"));
         }
+        if let Some(NativeStatus::Failed(NativeFailure(reason))) = row.native {
+            found.push(format!("{name}: lost its host code: {reason}"));
+        }
     }
     found
 }
@@ -520,13 +549,26 @@ fn print(window: &Window, row: &Row) {
         "  {fields} fields: {cost}, {:.1} ms/field",
         (row.cost.wall / fields).as_secs_f64() * 1000.0
     );
-    if let Some(share) = (row.guest.native * 1000).checked_div(row.guest.blocks) {
+    let guest = row.guest;
+    if let Some(share) = (guest.native * 1000).checked_div(guest.blocks) {
         println!(
             "  {} SH-4 instructions in blocks, {}.{} % of them as host code",
-            row.guest.blocks,
+            guest.blocks,
             share / 10,
             share % 10
         );
+        println!(
+            "  {} more in single steps, {} in idle loops that were skipped",
+            guest.exact, guest.idle
+        );
+    }
+    match row.native {
+        None => {}
+        Some(NativeStatus::Active) => println!("  host code: active"),
+        Some(NativeStatus::Failed(NativeFailure(reason))) => {
+            println!("  host code: lost, {reason}");
+        }
+        Some(status) => println!("  host code: {status:?}"),
     }
     for line in &row.counters {
         println!("  since power on: {line}");
@@ -611,6 +653,45 @@ impl Options {
     }
 }
 
+/// Runs `windows` with every engine of the options and prints them. Gives
+/// everything that is wrong.
+fn compare(
+    options: &Options,
+    boot: &[u8],
+    discs: &DiscSet,
+    windows: &[Window],
+    make: MakeNative,
+) -> Result<Vec<String>, String> {
+    let states = match (&options.states, &options.save_states) {
+        (Some(folder), _) => States::Load(folder),
+        (_, Some(folder)) => States::Save(folder),
+        _ => States::None,
+    };
+    let mut wrong = Vec::new();
+    let mut table: Vec<Vec<Row>> = windows.iter().map(|_| Vec::new()).collect();
+    for &engine in &options.engines {
+        let backend = match (engine == Engine::Native).then(make).transpose() {
+            Ok(backend) => backend,
+            Err(reason) => {
+                let line = format!("{engine:?}: the host refused host code: {reason}");
+                println!("{line}");
+                wrong.push(line);
+                continue;
+            }
+        };
+        let rig = Rig::new(engine, backend, boot, discs.clone())?;
+        let rows = measure(rig, engine, windows, states, options.cut)?;
+        for ((window, all), row) in windows.iter().zip(&mut table).zip(rows) {
+            print(window, &row);
+            all.push(row);
+        }
+    }
+    for (window, rows) in windows.iter().zip(&table) {
+        wrong.extend(differences(window, rows));
+    }
+    Ok(wrong)
+}
+
 /// Runs what the options ask for. Gives everything that is wrong.
 fn run(options: &Options) -> Result<Vec<String>, String> {
     let path = options.boot.as_deref().ok_or("--boot is missing")?;
@@ -629,26 +710,10 @@ fn run(options: &Options) -> Result<Vec<String>, String> {
     } else if !options.windows.is_empty() && !options.windows(true).is_empty() {
         return Err("a window that was named needs --disc".into());
     }
-    let states = match (&options.states, &options.save_states) {
-        (Some(folder), _) => States::Load(folder),
-        (_, Some(folder)) => States::Save(folder),
-        _ => States::None,
-    };
     let mut wrong = Vec::new();
     for (discs, windows) in runs {
-        if windows.is_empty() {
-            continue;
-        }
-        let mut table: Vec<Vec<Row>> = windows.iter().map(|_| Vec::new()).collect();
-        for &engine in &options.engines {
-            let rows = measure(engine, &boot, discs.clone(), &windows, states, options.cut)?;
-            for ((window, all), row) in windows.iter().zip(&mut table).zip(rows) {
-                print(window, &row);
-                all.push(row);
-            }
-        }
-        for (window, rows) in windows.iter().zip(&table) {
-            wrong.extend(differences(window, rows));
+        if !windows.is_empty() {
+            wrong.extend(compare(options, &boot, &discs, &windows, native_blocks)?);
         }
     }
     Ok(wrong)
@@ -675,84 +740,101 @@ fn main() -> ExitCode {
 
 #[cfg(all(test, any(target_arch = "x86_64", target_arch = "aarch64")))]
 mod tests {
+    use top_core::dc::{CompiledBlock, NativeCompile, NativeContext, NativeHandle};
+
     use super::*;
 
-    /// Shows a picture of 640 by 480, and writes a new first pixel all the
-    /// time from a loop in main memory.
+    /// Shows a picture in short fields of 64 lines. A loop in main memory writes
+    /// a new first pixel 4,096 times after each vertical blank and then sleeps.
+    /// The short fields and the sleep keep the time of the tests down.
     fn boot_rom() -> Vec<u8> {
-        const STORES: [(u32, u32); 16] = [
+        const STORES: [(u32, u32); 21] = [
             (0xA05F_8008, 0),           // SOFTRESET
-            (0xA05F_80D8, 0x020C_0359), // SPG_LOAD
+            (0xA05F_80D8, 0x003F_0359), // SPG_LOAD: 64 lines
             (0xA05F_80D0, 0x100),       // SPG_CONTROL
             (0xA05F_80D4, 0x007E_0345), // SPG_HBLANK
-            (0xA05F_80DC, 0x0024_0204), // SPG_VBLANK
-            (0xA05F_80CC, 0x0015_0208), // SPG_VBLANK_INT
+            (0xA05F_80DC, 0x0008_003C), // SPG_VBLANK: lines 60 to 8
+            (0xA05F_80CC, 0x0015_003E), // SPG_VBLANK_INT: in at line 62
             (0xA05F_80EC, 0xAC),        // VO_STARTX
-            (0xA05F_80F0, 0x0028_0028), // VO_STARTY
+            (0xA05F_80F0, 0x000A_000A), // VO_STARTY
             (0xA05F_80E8, 0x0016_0000), // VO_CONTROL
-            (0xA05F_805C, 0x0017_7D3F), // FB_R_SIZE
+            (0xA05F_805C, 0x0010_7D3F), // FB_R_SIZE: 32 lines
             (0xA05F_8050, 0x0010_0000), // FB_R_SOF1
             (0xA05F_8054, 0x0010_0000), // FB_R_SOF2
             (0xA05F_8044, 0x0080_0005), // FB_R_CTRL
-            (LOOP, 0x220A_7001),        // add #1,r0; xor r0,r2
-            (LOOP + 4, 0x2132_332C),    // add r2,r3; mov.l r3,@r1
-            (LOOP + 8, 0x0009_AFFA),    // bra to the start; nop
+            (0xA05F_6930, 1 << 3),      // the interrupt of the vertical blank
+            (LOOP, 0xE710_440E),        // ldc r4,sr; mov #16,r7
+            (LOOP + 4, 0x7001_4718),    // shll8 r7; add #1,r0
+            (LOOP + 8, 0x332C_220A),    // xor r0,r2; add r2,r3
+            (LOOP + 12, 0x4710_2132),   // mov.l r3,@r1; dt r7
+            (LOOP + 16, 0x001B_8BF9),   // bf to the addition; sleep
+            (LOOP + 20, 0x0009_AFF5),   // bra to the second instruction; nop
+            (LOOP + 24, 0),
         ];
         const LOOP: u32 = 0xAC00_1000;
         const PICTURE: u32 = 0xA510_0000;
         const CONSTANTS: usize = 0x200;
-        let mut rom = vec![0; 0x20_0000];
-        let mut at = 0;
-        // Each store takes its value in r0 and its address in r1. The last
-        // pair is the entry of the loop and the address of the pixel.
-        let pairs = STORES.into_iter().chain([(PICTURE, LOOP)]);
-        for (index, (address, value)) in pairs.enumerate() {
-            let last = index == STORES.len();
-            for (register, value) in [(0, value), (1, address)] {
-                let constant = CONSTANTS + 8 * index + 4 * register;
-                rom[constant..constant + 4].copy_from_slice(&value.to_le_bytes());
-                // mov.l @(distance,PC),register
-                rom[at] = u8::try_from((constant - ((at & !3) + 4)) / 4).unwrap();
-                rom[at + 1] = [0xD0, 0xD1][register];
-                at += 2;
-            }
-            // jmp @r0; nop, or mov.l r0,@r1
-            let end: &[u8] = if last {
-                &[0x2B, 0x40, 0x09, 0x00]
-            } else {
-                &[0x02, 0x21]
-            };
-            rom[at..at + end.len()].copy_from_slice(end);
-            at += end.len();
+        /// Where an interrupt goes: VBR is zero after a reset.
+        const HANDLER: usize = 0x600;
+        /// What the loop and the handler find in the registers.
+        const REGISTERS: [(u16, u32); 5] = [
+            (0, LOOP),
+            (1, PICTURE),
+            (4, 0x6000_0000), // SR: every interrupt, and the same registers
+            (5, 0xA05F_6900), // the flags of the interrupts
+            (6, 1 << 3),
+        ];
+        let mut code = Vec::new();
+        let mut constants = Vec::new();
+        // mov.l @(distance,PC),register
+        let mut set = |code: &mut Vec<u16>, register: u16, value: u32| {
+            let distance = (CONSTANTS + constants.len() - (((2 * code.len()) & !3) + 4)) / 4;
+            constants.extend(value.to_le_bytes());
+            code.push(0xD000 | register << 8 | u16::from(u8::try_from(distance).unwrap()));
+        };
+        for (address, value) in STORES {
+            set(&mut code, 0, value);
+            set(&mut code, 1, address);
+            code.push(0x2102); // mov.l r0,@r1
         }
-        assert!(at <= CONSTANTS);
+        for (register, value) in REGISTERS {
+            set(&mut code, register, value);
+        }
+        code.extend([0x402B, 0x0009]); // jmp @r0; nop
+        assert!(2 * code.len() <= CONSTANTS && CONSTANTS + constants.len() <= HANDLER);
+
+        // mov.l r6,@r5 clears the flag; mov.l @r5,r8 waits for it; rte; nop
+        let handler = [0x2562, 0x6852, 0x002B, 0x0009];
+        let mut rom = vec![0; 0x20_0000];
+        rom[CONSTANTS..][..constants.len()].copy_from_slice(&constants);
+        for (at, words) in [(0, &code[..]), (HANDLER, &handler[..])] {
+            for (bytes, word) in rom[at..].chunks_exact_mut(2).zip(words) {
+                bytes.copy_from_slice(&word.to_le_bytes());
+            }
+        }
         rom
     }
 
+    /// The first run ends where a field of the mode at power on would, and has
+    /// eight short fields or so. From then on they come one by one.
     const EARLY: Window = Window {
         name: "early",
         disc: false,
-        first: 2,
-        last: 4,
+        first: 12,
+        last: 14,
         page: None,
     };
     const LATE: Window = Window {
         name: "late",
-        first: 5,
-        last: 5,
+        first: 15,
+        last: 15,
         ..EARLY
     };
 
     fn rows(engine: Engine, windows: &[Window], states: States<'_>, cut: bool) -> Vec<Row> {
-        measure(
-            engine,
-            &boot_rom(),
-            DiscSet::default(),
-            windows,
-            states,
-            cut,
-        )
-        .unwrap()
+        let backend = (engine == Engine::Native).then(|| native_blocks().unwrap());
+        let rig = Rig::new(engine, backend, &boot_rom(), DiscSet::default()).unwrap();
+        measure(rig, engine, windows, states, cut).unwrap()
     }
 
     #[test]
@@ -774,11 +856,59 @@ mod tests {
                 assert_eq!(row.digests, expected.digests, "{engine:?}");
                 assert_eq!(row.state, expected.state, "{engine:?}");
                 assert!(row.guest.blocks > 0, "{engine:?}");
+                // At least the sleep and the end of the interrupt.
+                assert!(row.guest.exact > 0, "{engine:?}");
                 assert_eq!(row.guest.native > 0, engine == Engine::Native);
+                let active = (engine == Engine::Native).then_some(NativeStatus::Active);
+                assert_eq!(row.native, active);
             }
             // The middle of three fields ran twice.
             assert_eq!([found[0].cost.fields, found[1].cost.fields], [1, 4]);
         }
+    }
+
+    /// Runs one instruction of a block and gives up.
+    #[derive(Debug)]
+    struct Lost;
+
+    impl NativeBlocks for Lost {
+        fn compile(&mut self, _: &CompiledBlock) -> Result<NativeCompile, NativeFailure> {
+            Ok(NativeCompile::Ready(NativeHandle(0)))
+        }
+
+        fn run(
+            &mut self,
+            _: NativeHandle,
+            context: &mut NativeContext<'_>,
+        ) -> Result<(), NativeFailure> {
+            context.step();
+            Err(NativeFailure("the test took it"))
+        }
+
+        fn release(&mut self, _: NativeHandle) {}
+
+        fn clear(&mut self) {}
+    }
+
+    #[test]
+    fn a_backend_that_is_refused_or_lost_is_reported_with_the_reason() {
+        let options = |engines: Vec<Engine>| Options {
+            engines,
+            ..Options::default()
+        };
+        let compare = |engines: Vec<Engine>, make: MakeNative| {
+            let discs = DiscSet::default();
+            compare(&options(engines), &boot_rom(), &discs, &[EARLY], make).unwrap()
+        };
+        assert_eq!(
+            compare(vec![Engine::Native], || Err("no memory".into())),
+            ["Native: the host refused host code: no memory"]
+        );
+        // The rest ran in the interpreter and is no other difference.
+        assert_eq!(
+            compare(vec![Engine::Blocks, Engine::Native], || Ok(Box::new(Lost))),
+            ["early Native: lost its host code: the test took it"]
+        );
     }
 
     #[test]
@@ -789,6 +919,7 @@ mod tests {
             state,
             cost: Cost::default(),
             guest: Guest::default(),
+            native: None,
             counters: Vec::new(),
         };
         let mut both = [row(Engine::Accurate, 1), row(Engine::Native, 1)];
