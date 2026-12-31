@@ -655,7 +655,7 @@ fn dispatch(args: impl Iterator<Item = OsString>) -> Result<(), String> {
 fn main() -> ExitCode {
     if env::args_os().nth(1).is_some_and(|arg| arg == "--help") {
         println!(
-            "{USAGE}\n       {}\n       {}\n       {}\n       {}\n       {}\n       {}\n       {}\n       {}\n       {}",
+            "{USAGE}\n       {}\n       {}\n       {}\n       {}\n       {}\n       {}\n       {}\n       {}\n       {}\n       {}",
             ngcd::USAGE,
             neogeo::USAGE,
             neogeo_qualify::USAGE,
