@@ -265,6 +265,12 @@ impl Pair {
         assert_eq!(ours, theirs, "{}", what());
         assert!(native.chip == reference.chip, "chip: {}", what());
         assert!(native.ram.0 == reference.ram.0, "RAM: {}", what());
+        assert_eq!(
+            native.engine.native_stats().instructions,
+            self.stats().host_instructions,
+            "engine and backend count the same: {}",
+            what()
+        );
         self.stats().host_instructions - before
     }
 

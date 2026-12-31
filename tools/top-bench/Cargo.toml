@@ -17,6 +17,7 @@ top-content = { optional = true, path = "../../crates/top-content" }
 top-core = { package = "top-systems", path = "../../crates/top-systems" }
 top-runtime = { optional = true, path = "../../crates/top-runtime", default-features = false }
 top-session = { optional = true, path = "../../crates/top-session", features = ["a7800-bench", "rewind-bench"] }
+top-state = { path = "../../crates/top-state" }
 top-host-api = { path = "../../crates/top-host-api" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
@@ -34,6 +35,11 @@ required-features = ["sessions"]
 [[bin]]
 name = "n64-field"
 path = "src/bin/n64-field.rs"
+required-features = ["sessions"]
+
+[[bin]]
+name = "dc-windows"
+path = "src/bin/dc-windows.rs"
 required-features = ["sessions"]
 
 [[test]]

@@ -1355,6 +1355,7 @@ impl<E: FastMemoryBus + ?Sized, F: CodeMemoryPolicy> NativeRun<'_, '_, E, F> {
         self.run.consumed += cycles;
         self.run.retired += instructions;
         self.run.committed = true;
+        self.exec.engine.native.booked(instructions);
     }
 }
 

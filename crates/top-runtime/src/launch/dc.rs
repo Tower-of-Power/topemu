@@ -17,7 +17,14 @@
 //!    session keeps the reason (ADR-0096).
 //! 5. A scale above what the device draws is lowered to the device's limit.
 //!    The GPU renderer stays on.
+//! 6. With [`DcStart::native`] Balanced also runs SH-4 blocks as host code. The
+//!    host makes the backend on the core thread ([`native_blocks`]). When the
+//!    system refuses the memory or has no backend, the interpreter runs every
+//!    block and the session keeps the reason (ADR-0095 §7). Off for every
+//!    player until it was measured. The player has no setting for it.
 
+#[cfg(all(test, any(target_arch = "x86_64", target_arch = "aarch64")))]
+mod native_tests;
 mod storage;
 
 use std::{
@@ -34,7 +41,7 @@ use top_content::{
 pub use top_core::dc::{Broadcast, Cable, ConsoleProfile, ConsoleRegion};
 use top_core::{
     CdToc,
-    dc::{DiscSet, FrameRenderer},
+    dc::{DiscSet, FrameRenderer, NativeBlocks},
 };
 use top_gfx::{
     draw3d::{
@@ -43,6 +50,7 @@ use top_gfx::{
     },
     pvr2::{Pvr2RenderOptions, TranslateConfig, TranslateError},
 };
+use top_jit::sh4::{Sh4NativeBlocks, Sh4NativeConfig};
 use top_session::DcSession;
 pub use top_time::civil::CivilTime;
 
@@ -607,6 +615,21 @@ pub struct DcStart {
     pub execution: ExecutionProfile,
     /// The GPU renderer of this host. `None` when it has none.
     pub renderer: Option<RendererFactory>,
+    /// Balanced runs SH-4 blocks as host code (rule 6). Accurate ignores it.
+    pub native: bool,
+}
+
+/// Makes the backend that runs SH-4 blocks as host code. Call it on the thread
+/// that runs the session.
+///
+/// # Errors
+/// Says why this host has none: no backend for its processor, or no executable
+/// memory from the system.
+pub fn native_blocks() -> Result<Box<dyn NativeBlocks>, String> {
+    match Sh4NativeBlocks::new(Sh4NativeConfig::new()) {
+        Ok(backend) => Ok(Box::new(backend)),
+        Err(error) => Err(error.to_string()),
+    }
 }
 
 impl DcStart {
@@ -631,7 +654,8 @@ impl DcStart {
         Ok(session)
     }
 
-    /// Set the profile, and give Balanced the renderer that the player chose.
+    /// Set the profile, and give Balanced the renderer that the player chose
+    /// and the host code of the launch.
     pub(crate) fn select_execution(&self, session: &mut DcSession) {
         let play = self.execution == ExecutionProfile::Play;
         session.set_play(play);
@@ -640,6 +664,9 @@ impl DcStart {
                 || Err("This host has no GPU renderer.".into()),
                 |open| open(),
             ));
+        }
+        if play && self.native {
+            session.set_native_blocks(native_blocks());
         }
     }
 
@@ -701,6 +728,7 @@ pub(crate) mod tests {
             render: ResolvedRenderConfig::default(),
             execution: ExecutionProfile::Exact,
             renderer: None,
+            native: false,
         }
     }
 

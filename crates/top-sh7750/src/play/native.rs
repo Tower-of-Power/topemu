@@ -254,6 +254,9 @@ pub struct NativeStats {
     pub refused: u64,
     /// Block runs that went through the backend.
     pub runs: u64,
+    /// Guest instructions that the backend retired, so that ran as host code.
+    /// The ones it passed to the interpreter with a step are not in here.
+    pub instructions: u64,
     /// Handles freed one by one.
     pub released: u64,
     /// Times all handles were freed at once.
@@ -386,6 +389,14 @@ impl NativeLink {
         self.running = true;
         self.stats.runs = self.stats.runs.saturating_add(1);
         Some(backend)
+    }
+
+    /// Counts instructions that the running backend retired.
+    pub(super) fn booked(&mut self, instructions: u32) {
+        self.stats.instructions = self
+            .stats
+            .instructions
+            .saturating_add(u64::from(instructions));
     }
 
     /// Takes the backend back after a run.

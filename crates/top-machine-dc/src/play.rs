@@ -49,12 +49,14 @@
 //!   DMAC writes or resets).
 //! - **Master off-switch:** the player's Accurate profile gives the session no
 //!   runner at all. [`DcPlayRunner::disabled`] or [`FastMemoryConfig::disabled`]
-//!   disables Play blocks or direct RAM cleanly.
+//!   disables Play blocks or direct RAM cleanly. Host code is a switch of its
+//!   own below that one, off unless the host gives a backend to
+//!   [`DcBlockRunner::set_native_blocks`].
 //!
 //! # Savestate and determinism invariants (ADR-0095 §3.4)
 //!
-//! [`DcBlockRunner`] holds its block cache and code-page bitmap as transient
-//! runtime state outside [`Machine`]. Zero fields are added to `Machine`,
+//! [`DcBlockRunner`] holds its block cache, code-page bitmap and host code as
+//! transient runtime state outside [`Machine`]. Zero fields are added to `Machine`,
 //! `Scalars`, or `schemas/dc.lock`. Call [`DcPlayRunner::on_state_restore`]
 //! whenever a savestate or rewind checkpoint is loaded.
 //!
