@@ -61,10 +61,21 @@
 //!    (`0b00` for 31 kHz VGA, `0b10` for 15 kHz RGB) matching the Dreamcast
 //!    comparison sense pending DIP wiring verification (`single-source`,
 //!    U-5905).
-//! 5. **M2 protected media boundary.** Only project-authored unprotected
-//!    diagnostic sets execute in M0a/M1. Commercial protected sets refuse
+//! 5. **M2 protected media boundary.** Project-authored unprotected
+//!    diagnostic sets execute, and so does the firmware with an empty slot
+//!    (`NO_CARTRIDGE`). Commercial protected sets refuse
 //!    execution cleanly with `StateError::IncompatibleOption` until authorized
 //!    protection-device verification lands in M2 (`plan.md` §5 M2).
+//! 6. **Boot flash during slot DMA.** The boot flash shares the G1 bus with
+//!    the slot and is closed while the DMA runs. The firmware nevertheless
+//!    polls `SB_GDST` from the flash. It turns the instruction cache on first,
+//!    and the poll loop fits in the 32-byte line that starts the DMA, so the
+//!    loop needs no bus. A fetch that the cache covers therefore reads the
+//!    flash behind the closed bus (`observed` on `awbios`; the cached line
+//!    itself is not modelled, see `top_sh7750::cache` quirk 7).
+//! 7. **Empty slot.** Holly completes a DMA from an empty slot, and every byte
+//!    reads `FF` (`choice`, U-5911). The firmware reads 256 bytes at program
+//!    offset 0, finds no header and stops at its fatal cartridge error (U-5904).
 //!
 //! ## Known unknowns
 //!
@@ -145,7 +156,9 @@ use top_state::{
 };
 use top_time::Time;
 
-pub use top_arcade::romset::atomiswave::{AWBIOS_DIAGNOSTIC, DIAGNOSTIC_GAME, DRIVER};
+pub use top_arcade::romset::atomiswave::{
+    AWBIOS, AWBIOS_DIAGNOSTIC, DIAGNOSTIC_GAME, DRIVER, NO_CARTRIDGE,
+};
 
 /// Canonical visible framebuffer width (640 px VGA / 15 kHz active window).
 pub const WIDTH: usize = 640;
@@ -452,6 +465,10 @@ impl AtomiswaveG1 {
     }
 
     fn stream_remaining(&self) -> u64 {
+        // Holly moves the bytes whether or not a cartridge drives them.
+        if self.cart.image().board() == CartridgeBoard::Unpopulated {
+            return u64::MAX;
+        }
         match self.cart.state().source {
             StreamSource::Program => self
                 .program_limit
@@ -1005,10 +1022,16 @@ pub struct Cabinet {
     scanline: Vec<Output>,
 }
 
-/// Returns `true` only for unprotected project-authored diagnostic sets.
-/// Protected commercial sets remain refused until M2 verification.
-fn is_unprotected_diagnostic(game: &GameDef) -> bool {
-    game.driver.board_id == BoardId::Atomiswave && game.set.set_name.starts_with("aw_diag")
+/// Returns `true` for project-authored diagnostic sets and for an empty slot.
+/// The slot is empty when the set declares no cartridge socket and none was
+/// loaded: a cartridge set that lost its images is not an empty slot.
+/// Protected cartridges remain refused until M2 verification.
+fn runs_without_protection(game: &GameDef, regions: &LoadedRegions) -> bool {
+    let empty_slot = [sets::CART_PROGRAM, sets::CART_DATA].iter().all(|&socket| {
+        regions.get(socket).is_none() && game.set.regions.iter().all(|r| r.id != socket)
+    });
+    game.driver.board_id == BoardId::Atomiswave
+        && (game.set.set_name.starts_with("aw_diag") || empty_slot)
 }
 
 fn build_boot_memory(
@@ -1108,7 +1131,7 @@ impl Cabinet {
         dips_byte: u8,
         kept_sram: Option<&[u8]>,
     ) -> Result<Box<Self>, StateError> {
-        if !is_unprotected_diagnostic(game) {
+        if !runs_without_protection(game, regions) {
             return Err(StateError::IncompatibleOption(PROTECTED_CART_OPTION));
         }
         if regions.get(sets::COMM_MODULE).is_some() {
@@ -1360,7 +1383,10 @@ impl Cabinet {
         if render > self.schedule.render {
             let passed = render - self.schedule.render;
             self.schedule.render = render;
-            self.board.advance_render(clocks(passed), &self.endpoints);
+            // Without a render in progress the time has no effect.
+            if self.board.render_control().next_event().is_some() {
+                self.board.advance_render(clocks(passed), &self.endpoints);
+            }
         }
     }
 
@@ -1369,7 +1395,6 @@ impl Cabinet {
         self.settle_continuous(start, sink);
         if !self.board.sh4().cpu.mid_step() {
             self.schedule.step_start = start;
-            self.board.sync_lines(&self.endpoints);
             if self.board.sh4_mut().interrupt().is_some() {
                 let step_ticks = u64::from(self.board.sh4().cpu.clocks().max(1)) * CORE_PERIOD;
                 self.schedule.next_cpu = start + step_ticks;
@@ -1587,8 +1612,6 @@ impl Cabinet {
             dmac_ready,
             now.saturating_add(BUS_PERIOD),
         );
-
-        self.board.sync_lines(&self.endpoints);
     }
 
     fn due(&self) -> u64 {
