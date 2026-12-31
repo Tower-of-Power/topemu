@@ -564,6 +564,41 @@ pub fn resolve_chip(
     }
 }
 
+/// Whether an image of a chip can be in a file of `size` bytes.
+#[must_use]
+pub fn is_stored(size: u64) -> bool {
+    ChipRom::ALL.into_iter().map(Recipe::of).any(|recipe| {
+        let mut slots = recipe.slots().iter();
+        slots.any(|&slot| recipe.fits(slot, size))
+    })
+}
+
+/// Every form in which `file` can be read as images of a chip, each image on
+/// its own and in canonical word order. The caller knows the digest of the one
+/// it wants.
+#[must_use]
+pub fn stored_images(file: &[u8]) -> Vec<Vec<u8>> {
+    images_in(file, &ChipRom::ALL.map(Recipe::of))
+}
+
+fn images_in(file: &[u8], recipes: &[Recipe]) -> Vec<Vec<u8>> {
+    recipes
+        .iter()
+        .flat_map(|recipe| recipe.slots().iter().map(move |&slot| (recipe, slot)))
+        .filter(|(recipe, slot)| recipe.fits(*slot, file.len() as u64))
+        .filter_map(|(recipe, slot)| {
+            let mut first = recipe.read(slot, file)?;
+            let second = match (&recipe.images, slot) {
+                (Images::Nec(pair), Slot::Whole) => Some(first.split_off(pair.program_bytes)),
+                _ => None,
+            };
+            Some([Some(first), second])
+        })
+        .flatten()
+        .flatten()
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -702,6 +737,20 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn each_image_of_a_file_is_given_in_canonical_order() {
+        let recipes = [made_up_nec()];
+        let whole = [&PROGRAM_PADDED[..], &DATA_BE].concat();
+        assert_eq!(images_in(&whole, &recipes), [&PROGRAM[..], &DATA[..]]);
+        assert_eq!(images_in(&PROGRAM_BE, &recipes), [PROGRAM]);
+        assert_eq!(images_in(&DATA, &recipes), [DATA]);
+        assert!(images_in(&[0; 4], &recipes).is_empty());
+
+        assert!(stored_images(&[0; 8192]).is_empty());
+        assert!(is_stored(3072) && is_stored(8192) && is_stored(53_248));
+        assert!(!is_stored(100));
     }
 
     #[test]

@@ -657,7 +657,7 @@ mod tests {
             data: data.clone(),
         };
         let mut session = boot(Some(&chip)).unwrap();
-        assert_eq!(session.unrecordable_part(), Some("Cx4"));
+        assert_eq!(session.unrecordable_part(), None);
         let frame = crate::tool::run_frame(&mut session, &crate::tool::Frame::default()).unwrap();
         assert!(frame.picture.is_some());
 
@@ -680,6 +680,7 @@ mod tests {
         use top_core::snes::{
             CANONICAL_CX4_DATA, SnesDebugExt as _, snes_nec_digest_firmware_pair,
         };
+        use top_session::SnesNetplayMismatch;
 
         // The DSP waits on a jump to itself (`JP $000`).
         let program: Vec<u8> = [0x00, 0x00, 0xa0].repeat(2048);
@@ -725,8 +726,30 @@ mod tests {
                 data: data.clone(),
             };
             let mut session = boot(Some(&firmware(chip, expected))).unwrap();
-            assert_eq!(session.unrecordable_part(), Some(chip.name()));
+            assert_eq!(session.unrecordable_part(), None);
             assert_eq!(session.system().snes_nec_chip(), Some(chip));
+            // Two players with other images of one chip do not have one machine.
+            let own = boot(Some(&firmware(chip, expected))).unwrap();
+            let other_data = vec![1; data.len()];
+            let other = ChipFirmware::Nec {
+                chip,
+                expected: snes_nec_digest_firmware_pair(
+                    pair.stem,
+                    pair.program_role_id,
+                    pair.data_role_id,
+                    &program,
+                    &other_data,
+                ),
+                program: program.clone(),
+                data: other_data,
+            };
+            let other = boot(Some(&other)).unwrap();
+            let peer = session.peer_identity(false);
+            assert_eq!(peer.compatible_with(&own.peer_identity(false)), Ok(()));
+            assert_eq!(
+                peer.compatible_with(&other.peer_identity(false)),
+                Err(SnesNetplayMismatch::MachineFingerprint)
+            );
             let frame =
                 crate::tool::run_frame(&mut session, &crate::tool::Frame::default()).unwrap();
             assert!(frame.picture.is_some());

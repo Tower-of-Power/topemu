@@ -699,6 +699,13 @@ impl SnesStart {
         };
         let (_, game_source, resolved_game) = read_snes_xband_game(game_source)
             .map_err(|error| refuse(Problem::new(error.to_string(), error.to_string())))?;
+        if let Some(part) = resolved_game.board.nec {
+            let chip = part.chip.name();
+            return Err(refuse(Problem::new(
+                format!("The XBAND modem does not run games with the {chip} chip yet."),
+                format!("No XBAND session with a {chip}."),
+            )));
+        }
         let default_region = match modem.spec.profile {
             XbandFirmwareProfile::UsaV101 => SnesRegion::NtscU,
             XbandFirmwareProfile::Japan => SnesRegion::NtscJ,
@@ -978,11 +985,19 @@ impl<C: Clock + Send + 'static> Replays<C> for SnesStart {
     ) -> io::Result<(Runtime, FrameReceiver)> {
         let cartridge: Box<[u8]> = self.canonical_rom_bytes().into();
         let stock_ipl = self.stock_ipl;
+        let chip = self.chip.clone();
         let run_ahead = self.run_ahead;
         Runtime::spawn_with(clock, None, options, move |_| {
+            let (chip_program, chip_data) = match &chip {
+                Some(ChipFirmware::Nec { program, data, .. }) => (&program[..], &data[..]),
+                Some(ChipFirmware::Cx4 { data, .. }) => (&[][..], &data[..]),
+                None => (&[][..], &[][..]),
+            };
             let media = SnesMedia {
                 cartridge: &cartridge,
                 ipl: stock_ipl.as_ref().map_or(&[][..], |ipl| &ipl[..]),
+                chip_program,
+                chip_data,
             };
             let mut session = from_movie(&movie, media).map_err(refused)?;
             session.set_run_ahead(run_ahead);

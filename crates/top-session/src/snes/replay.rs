@@ -53,8 +53,12 @@ impl SnesSession {
         if system.snes_has_msu1() {
             return Some("MSU-1");
         }
-        if let Some(chip) = system.snes_nec_chip() {
-            return Some(chip.name());
+        // The names of boards are not in a manifest. No launcher gives one to
+        // a board with a NEC DSP.
+        if let Some(nec) = system.snes_nec_boot_identity()
+            && nec.pcb.is_some()
+        {
+            return Some(nec.chip.name());
         }
         match system.snes_mapper() {
             Mapper::Sgb { sgb2: false } => Some("Super Game Boy"),
@@ -62,7 +66,6 @@ impl SnesSession {
             Mapper::Bsx { .. } => Some("Satellaview"),
             Mapper::SufamiTurbo { .. } => Some("Sufami Turbo"),
             Mapper::St018 => Some("ST018"),
-            Mapper::Cx4 { .. } => Some("Cx4"),
             Mapper::LoRom { .. }
             | Mapper::HiRom
             | Mapper::ExHiRom
@@ -71,7 +74,8 @@ impl SnesSession {
             | Mapper::Spc7110 { .. }
             | Mapper::Obc1 { .. }
             | Mapper::SharpRtc
-            | Mapper::SuperFx { .. } => None,
+            | Mapper::SuperFx { .. }
+            | Mapper::Cx4 { .. } => None,
         }
     }
 
