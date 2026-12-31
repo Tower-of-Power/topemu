@@ -295,7 +295,7 @@ pub use ngp::{
 };
 pub use ngp_saves::{
     Confirmed as NgpConfirmed, NgpSaves, NgpStart, OpenError as NgpOpenError,
-    cartridge_key as ngp_cartridge_key, open as ngp_open_saves,
+    cartridge_key as ngp_cartridge_key, clock_inputs as ngp_clock_inputs, open as ngp_open_saves,
     open_factory as ngp_open_factory_saves,
 };
 pub use top_core::neogeo::{

@@ -49,6 +49,18 @@ use crate::NgpSession;
 /// The role of the console's clock in the start record (ADR-0070 M1).
 pub(crate) const CLOCK_ROLE: &str = "console";
 
+/// What the console takes from the start record of its clock. The record of a
+/// movie holds both, and they must agree.
+#[must_use]
+pub fn clock_inputs(start: &ClockStart) -> Inputs {
+    let now = calendar(start.now);
+    if start.source == ClockSource::Host {
+        Inputs::host(now, start.away(CLOCK_ROLE).unwrap_or(0))
+    } else {
+        Inputs::fixed(now)
+    }
+}
+
 /// The clock inputs of a boot, and the start record they come from. `retained`
 /// is the profile it starts from, with the anchor of that profile.
 pub(crate) fn boot_clock(
@@ -64,18 +76,14 @@ pub(crate) fn boot_clock(
         unreachable!("there is one role")
     };
     let origin = ClockOrigin::of(&start, &notices, CLOCK_ROLE);
-    let now = calendar(start.now);
-    if start.source != ClockSource::Host {
-        return (Inputs::fixed(now), start, origin);
-    }
-    if let (None, Some((_, profile))) = (origin.away, retained) {
+    let inputs = clock_inputs(&start);
+    if let (ClockSource::Host, None, Some((_, profile))) = (start.source, origin.away, retained) {
         profile.rtc = Backup {
-            fields: now,
+            fields: inputs.seed,
             phase: 0,
             ..profile.rtc
         };
     }
-    let inputs = Inputs::host(now, origin.away.unwrap_or(0));
     (inputs, start, origin)
 }
 

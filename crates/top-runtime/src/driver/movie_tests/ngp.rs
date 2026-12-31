@@ -325,7 +325,17 @@ fn the_manifest_names_the_cartridge_the_bios_and_the_clock() {
             Mismatch::Firmware(BIOS.into())
         );
     }
+    // The date is in two keys. A movie that has two dates does not start.
     let later = CivilTime::new(CivilTime::Y2000.seconds() + 60).unwrap();
+    let mut two_dates = row(&movie);
+    let record = &mut two_dates.consoles[0].boot;
+    let start = record.iter_mut().find(|(key, _)| key == "clock.start");
+    let (_, value) = start.unwrap();
+    value[1..].copy_from_slice(&later.seconds().to_be_bytes());
+    assert_eq!(
+        mismatch(from_manifest(&two_dates, media(&rom, Some(&bios)))),
+        Mismatch::Boot(RTC.into())
+    );
     let live = open(Model::Ngpc, Some(&bios), &rom, ClockChoice::Fixed(later));
     let clock = VirtualClock::default();
     let mut player = rig(&clock, live, None);
@@ -407,16 +417,28 @@ fn a_movie_starts_with_the_players_saves_and_leaves_their_store_alone() {
     assert_eq!(files(store.path()), before);
 }
 
-/// The host closes a game that switches the console off. A movie goes on.
+/// What the driver says of the power of the console in one pass of its loop.
+fn power_events(rig: &mut Rig<'_>, clock: &VirtualClock) -> Vec<ConsoleOff> {
+    rig.driver.poll_save(clock.now()).unwrap();
+    std::iter::from_fn(|| rig.events.try_recv().ok())
+        .filter_map(|event| match event {
+            Event::ConsoleOff(off) => Some(off),
+            _ => None,
+        })
+        .collect()
+}
+
+/// The host closes a game that switches the console off. A movie goes on, and
+/// the player who goes on after it finds the console off.
 #[test]
-fn a_console_that_switches_off_in_a_movie_does_not_end_the_playback() {
+fn a_console_that_switches_off_in_a_movie_ends_the_game_after_the_playback() {
     let (rom, bios) = (caller(), stub(Routine::Shutdown));
     let clock = VirtualClock::default();
     let mut recorder = rig(&clock, stubbed(Routine::Shutdown, &rom), None);
     recorder.record();
     recorder.run(6);
-    let off = recorder.driver.session.console_off();
-    assert_eq!(off, Some(ConsoleOff::PoweredOff));
+    let off = [ConsoleOff::PoweredOff];
+    assert_eq!(power_events(&mut recorder, &clock), off);
     let end = state(&mut recorder);
     let movie = recorder.stop();
     assert_eq!(movie.end, 6);
@@ -424,6 +446,12 @@ fn a_console_that_switches_off_in_a_movie_does_not_end_the_playback() {
     let desktop = from_movie(&movie, media(&rom, Some(&bios))).unwrap();
     let mut player = rig(&clock, desktop, None);
     player.play(&movie).unwrap();
+    player.run(5);
+    assert_eq!(power_events(&mut player, &clock), []);
     assert_eq!((player.paused_by(), state(&mut player)), (REPRODUCED, end));
-    assert_eq!(player.driver.session.console_off(), None);
+    assert_eq!(power_events(&mut player, &clock), []);
+    player.run(1);
+    assert_eq!(player.mode(), None);
+    assert_eq!(power_events(&mut player, &clock), off);
+    assert_eq!(power_events(&mut player, &clock), []);
 }

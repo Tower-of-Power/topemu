@@ -25,8 +25,9 @@
 //! 4. **Close.** Quitting presses Power for the guest, runs fields (without
 //!    pictures or sound) until the console is off or the budget is spent, and
 //!    waits for the worker. It never discards confirmed images.
-//! 5. **Movie.** A console of a movie has no store, and one that switches off
-//!    does not end the game: the movie goes on to its last field.
+//! 5. **Movie.** A console of a movie has no store. The driver does not ask for
+//!    [`ConsoleOff`] during a playback, so the movie goes on to its last field.
+//!    A console that is off ends the game when the player goes on from there.
 //!
 //! # Known unknowns
 //!
@@ -244,10 +245,7 @@ impl NgpDesktop {
 
     /// Wrap the console of a movie (behaviour 5).
     pub(crate) fn of_movie(session: NgpSession) -> Self {
-        Self {
-            reported: true,
-            ..Self::new(session, None)
-        }
+        Self::new(session, None)
     }
 
     fn now_seconds() -> u64 {

@@ -10,7 +10,7 @@
 //! | `durable` `flash` | the cartridge save at the start, as the difference to the image ([`Cartridge::save_patch`]). Left out for the pristine base |
 //! | `boot` `model` | 1 byte: `0` Neo Geo Pocket, `1` Neo Geo Pocket Color |
 //! | `boot` `hle_bios` | byte `1` when the HLE BIOS runs; left out otherwise |
-//! | `boot` `ngp.rtc` | 16 bytes, [`Inputs::to_bytes`]: how the clock starts. The date is in it, so it does not enter the digest of the seat (ADR-0069 M2) |
+//! | `boot` `ngp.rtc` | 16 bytes, [`Inputs::to_bytes`]: how the clock starts. The date is in it, so it does not enter the digest of the seat (ADR-0069 M2). It must agree with `clock.*` |
 //! | `boot` `ngp.rtc_backup` | only with a `profile`, 18 bytes, [`Backup::to_bytes`]: the clock that the battery kept |
 //! | `boot` `clock.*` | [`ClockStart::to_boot`] pairs of the start of the clock (ADR-0069 M1) |
 //! | `entries` | cheats, and what makes a session leave the stock machine |
@@ -30,7 +30,7 @@ use std::{fmt, io, num::NonZeroU64};
 use sha2::{Digest as _, Sha256};
 use top_core::ngp::{BIOS_LEN, Backup, Cartridge, ConsoleProfile, Inputs, Model, Start};
 use top_host_api::clock::ClockStart;
-use top_session::{NgpBootError, NgpCold, NgpFirmwareClass, NgpSession};
+use top_session::{NgpBootError, NgpCold, NgpFirmwareClass, NgpSession, ngp_clock_inputs};
 use top_workbench::{
     BenchMovie, Console as Row, DigestScheme, DurableImage, Manifest, Medium, ReplayLaw,
     SeatManifest,
@@ -204,6 +204,10 @@ pub fn from_manifest(row: &SeatManifest, media: NgpMedia) -> Result<NgpDesktop, 
     let clock = ClockStart::from_boot(&console.boot)
         .map_err(|bad| Mismatch::Boot(bad.0))?
         .ok_or(ReplayLaunchError::Unsupported)?;
+    // Both hold the date. The machine takes one and the player sees the other.
+    if boot.start.rtc != ngp_clock_inputs(&clock) {
+        return Err(Mismatch::Boot(RTC.into()).into());
+    }
     // The images come first: a wrong one may not even start, and then the
     // refusal would not name it.
     let image = Sha256::digest(&media.image).into();

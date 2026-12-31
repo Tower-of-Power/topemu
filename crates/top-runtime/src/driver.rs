@@ -833,7 +833,10 @@ impl Driver<'_> {
             return Ok(None);
         }
         self.session.poll_durable();
-        if let Some(off) = self.session.console_off() {
+        // A movie goes on to its last field, also with the console off.
+        if !self.movie.playing()
+            && let Some(off) = self.session.console_off()
+        {
             self.emit(Event::ConsoleOff(off));
         }
         if self.status.rewinding {

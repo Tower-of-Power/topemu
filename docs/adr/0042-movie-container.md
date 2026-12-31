@@ -1059,7 +1059,7 @@ counted) and the step each waits for:
 | XEGS | `a8/movie.rs` | 277 | Third family with `Verify` |
 | Game Boy, pair, quad | `gb/movie.rs`, parts of `gb_pair.rs`, `gb_quad.rs` | 122 + inline | Clock events and the runtime pass-through |
 | Mega CD, 32X CD, Mega LD | `cd_movie.rs` | 283 | Done. It waited for step 10: it held direct port changes |
-| Atari 2600 | part of `a2600/mod.rs` | inline | Step 10: it uses `PortMovie` |
+| Atari 2600 | part of `a2600/mod.rs` | inline | Done |
 | Neo Geo Pocket | part of `ngp.rs`, then `port_movie.rs` | inline + 210 | Done for one console with a cartridge, `PortMovie` included. Linked consoles and a console without a cartridge do not record yet |
 | Atari 7800 | `a7800/movie.rs` | 378 | |
 | SNES | `snes/movie.rs` | 677 | Done for cartridges. The Super Game Boy, the XBAND, the MSU-1, the ST018, the Satellaview and the Sufami Turbo do not record yet |
@@ -1420,7 +1420,7 @@ The guardian confirmed decisions 3, 13 and 14 by name at acceptance.
   `:327`, `:419`; `crates/top-runtime/src/bench/mod.rs:129`;
   `crates/top-runtime/src/bench/seat.rs:41-65`;
   `apps/top-app/src/desktop/locked.rs:76-96`.
-- Family recordings: the table of §1.2; `crates/top-session/src/port_movie.rs`,
+- Family recordings: the table of §1.2;
   `crates/top-session/src/gb/movie.rs:81-86`,
   `crates/top-session/src/lynx/movie.rs:56-70`,
   `crates/top-session/src/nes/fm2.rs:55-59`,
