@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Movies of the Jaguar with a cartridge, replayed on the console that the
 //! manifest describes (ADR-0042 §2.13). The boot ROMs are of this project.
-use std::{fs, num::NonZeroU8, thread};
+use std::{fs, thread};
 
 use top_core::jag::{
     Cartridge, CartridgeFormat, ClockScale, Console as Class, Controller, Executable,
@@ -266,6 +266,9 @@ fn a_movie_from_here_goes_back_by_rewind_and_by_state() {
         for lead in [0, 2] {
             assert_eq!(replay(&movie, launch(false), lead), (REPRODUCED, end));
         }
+        // The edit itself keeps the turns of a movie that starts from a state.
+        let same = edited(&movie, &without(&movie, usize::MAX));
+        assert_eq!(replay(&same, launch(false), 0), (REPRODUCED, end));
         for dropped in 0..3 {
             let mutant = edited(&movie, &without(&movie, dropped));
             let (event, _) = replay(&mutant, launch(false), 0);

@@ -368,7 +368,7 @@ fn cartridge_and_cd_bind_the_schedule_before_peer_and_claim_admission() {
                 boot(options)
             }
         };
-        let mut exact = start(JagOptions::default());
+        let exact = start(JagOptions::default());
         let mut play = start(JagOptions {
             execution: top_core::jag::ExecutionProfile::Play,
             ..Default::default()
@@ -416,8 +416,9 @@ fn cartridge_and_cd_bind_the_schedule_before_peer_and_claim_admission() {
 
 #[test]
 fn equal_cut_tray_and_disc_changes_repeat_and_a_peer_state_keeps_saves_private() {
-    let mut runs = [cd([152, 153]), cd([152, 153])];
-    for session in &mut runs {
+    let mut first = cd([152, 153]);
+    let mut second = cd([152, 153]);
+    for session in [&mut first, &mut second] {
         session.set_ejected(true).unwrap();
         session.set_image_index(1).unwrap();
         frame(session);
@@ -426,7 +427,6 @@ fn equal_cut_tray_and_disc_changes_repeat_and_a_peer_state_keeps_saves_private()
         frame(session);
         assert_eq!(session.system.jag_cd_tray(), Some((false, Some(1))));
     }
-    let [mut first, second] = runs;
     assert_eq!(native(&first), native(&second));
 
     let peer = image(&mut first, StateContext::Netplay);
