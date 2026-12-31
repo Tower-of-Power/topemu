@@ -9,8 +9,8 @@ use super::{
     main_ram_word, run, run_until_done,
 };
 use crate::{
-    Arcade, GameDef, KeptMemory, LoadOp, LoadedRegions, REGISTRY, RomEntry, RomFlags, RomSetDef,
-    Signature, assemble_regions,
+    Arcade, ArcadeExt, GameDef, KeptMemory, LoadOp, LoadedRegions, REGISTRY, RomEntry, RomFlags,
+    RomSetDef, Signature, assemble_regions,
     drivers::naomi::{self, CART_SERIAL_BYTES, CART_SERIAL_OPTION, Saves},
 };
 use alloc::{boxed::Box, vec, vec::Vec};
@@ -451,6 +451,33 @@ fn naomi_savestate_in_the_middle_of_a_cartridge_serial_transfer() {
         let bytes = cabinet(&last).cart_serial().unwrap();
         assert_eq!(bytes[SECTOR_3..SECTOR_3 + 8], SECTOR);
     }
+}
+
+/// The program pulses RST once after a reset. In the middle of a transfer the
+/// part would take that pulse as the end of the transfer and not answer.
+#[test]
+fn naomi_board_reset_drops_a_cartridge_serial_transfer() {
+    const STEP: u64 = MILLISECOND / 500;
+    const MARK: u32 = 0x0C00_0304;
+    let mut host = SerialHost::new();
+    emit_response(&mut host, 0xA000_0000 | MARK, P2_RAM_LO + 0x300);
+    let set = m2_set(&host.finish(), Some(&serial_image()));
+    let mut system = start(&set, None).unwrap();
+    let step = (1..=5_000)
+        .find(|step| {
+            run(&mut system, step * STEP);
+            main_ram_word(&system, MARK) == 1
+        })
+        .expect("half of the response");
+    assert_eq!(main_ram_word(&system, DONE_FLAG), 0);
+
+    system.arcade_reset().unwrap();
+    run(&mut system, step * STEP + 30 * MILLISECOND);
+    assert_eq!(main_ram_word(&system, DONE_FLAG), 1);
+    assert_eq!(
+        main_ram_word(&system, 0x0C00_0300),
+        u32::from_le_bytes(RESPONSE)
+    );
 }
 
 #[test]

@@ -50,8 +50,9 @@
 //! 6. An unknown command, and a sector above 13 (U-5844), gets no acknowledge
 //!    and returns the part to standby.
 //! 7. The response to reset is sent LSB first. RST falling presents the first
-//!    bit and each later falling SCL the next, repeating after 32 bits. An
-//!    RST pulse during a transfer only aborts it, and one during a
+//!    bit and each later falling SCL the next, repeating after 32 bits. The
+//!    pulse ends any other transfer and drops an accepted password. A pulse
+//!    in the middle of a response only stops it (U-5844), and one during a
 //!    nonvolatile cycle does nothing.
 //! 8. While the part drives SDA it sees neither starts nor stops.
 //! 9. When SCL and SDA change in the same pin write, the change counts as
@@ -69,9 +70,9 @@
 //!
 //! U-5844 tracks what the datasheet leaves open: the attempt that overflows
 //! the counter, whether the counter survives power-off, sectors 14 and 15,
-//! reset pulses without a clock, and a stop in standby. The board supplies the
-//! length of the nonvolatile cycle in its own ticks: typically 5 ms, at most
-//! 10 ms \[1].
+//! reset pulses without a clock or outside standby, and a stop in standby. The
+//! board supplies the length of the nonvolatile cycle in its own ticks:
+//! typically 5 ms, at most 10 ms \[1].
 //!
 //! ## References
 //!
@@ -450,9 +451,9 @@ impl X76F100 {
         if state.deadline.is_some() {
             return;
         }
-        let ready = state.phase == Phase::Idle && state.grant == Grant::Nothing;
+        let interrupted = state.phase == Phase::Response && state.index != 0;
         state.abort();
-        if ready {
+        if !interrupted {
             state.phase = Phase::Response;
         }
     }

@@ -96,12 +96,14 @@
 //!    save always replaces it. Without either, the part is erased (`0xFF`).
 //! 7. **Cartridge serial memory.** The four outputs of the board ID latch are
 //!    the pins of the `X76F100`, and the ID port returns only its SDA output
-//!    (`single-source`, \[M]). A board reset clears the latch, which selects the
-//!    part and drops a transfer (`choice`). A set with an M2 board and without
-//!    the image of this part is refused by name: a blank part would answer the
-//!    program with other passwords. The first contents are the image of the set
-//!    and a save always replaces them. The recipes hold a generic image and not
-//!    a dump of the cartridge (U-5847).
+//!    (`single-source`, \[M]). A board reset leaves the part in standby with
+//!    all pins low (`single-source`, \[X]). A nonvolatile cycle goes on
+//!    (`choice`). A set with an M2 board and without the image of this part is
+//!    refused by name: a blank part would answer the program with other
+//!    passwords. The first contents are the image of the set and a save always
+//!    replaces them. The recipes hold a generic image and not a dump of the
+//!    cartridge (U-5847). A cabinet without the part writes its chunk too, in
+//!    the reset state.
 //!
 //! ## Known unknowns
 //!
@@ -128,6 +130,7 @@
 //! - \[N] MAME `163c0f30944484b8689670514e2d4e06ffbf1f40`,
 //!   `src/mame/sega/naomi.cpp:1221–1239` (SH-4 port), `:3464–3512` (region byte).
 //! - \[M] The same revision, `src/mame/sega/naomibd.cpp:186–199` (board ID pins).
+//! - \[X] The same revision, `src/devices/machine/x76f100.cpp:83–99` (reset).
 
 use crate::{Parameters, Sink};
 use alloc::{boxed::Box, vec, vec::Vec};
@@ -388,6 +391,14 @@ impl NaomiEndpoints {
         if let Some(part) = &mut self.cart_serial {
             part.drive(now, pins);
         }
+    }
+
+    /// A board reset drops the transfer, also when the latch was clear.
+    fn reset_cart_serial(&mut self, now: u64) {
+        if let Some(part) = &mut self.cart_serial {
+            part.drive(now, top_x76f100::CS);
+        }
+        self.drive_cart_serial(now);
     }
 
     /// The word of a G1 board port. With a serial memory on the board, its
@@ -1177,7 +1188,7 @@ impl Cabinet {
     pub(crate) fn reset(&mut self) {
         let pixel_before = self.pixel_period();
         self.board.reset(&mut self.endpoints);
-        self.endpoints.drive_cart_serial(self.schedule.tick);
+        self.endpoints.reset_cart_serial(self.schedule.tick);
         self.keep_pace(pixel_before);
         self.schedule.reset_devices();
         self.arm_devices(self.schedule.tick);
@@ -1481,7 +1492,7 @@ impl Cabinet {
         if req.reset {
             let pixel_before = self.pixel_period();
             self.board.reset(&mut self.endpoints);
-            self.endpoints.drive_cart_serial(tick);
+            self.endpoints.reset_cart_serial(tick);
             self.keep_pace(pixel_before);
             self.schedule.reset_devices();
             self.schedule.next_cpu = tick.div_ceil(CORE_PERIOD) * CORE_PERIOD;
