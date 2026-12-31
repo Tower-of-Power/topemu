@@ -198,6 +198,30 @@ fn flip_side(app: &mut Desktop) {
     }
 }
 
+/// Flip the side in a recording, which has the change.
+fn records_side_change(app: &mut Desktop) {
+    app.toggle_movie().unwrap();
+    answered(app);
+    assert_eq!(mode(app), Some(MovieMode::Recording));
+    flip_side(app);
+    command(&mut game(app).core, Command::RunField);
+    let movie = saved(app);
+    let changes: Vec<_> = (movie.log.records().iter())
+        .filter_map(|record| match record {
+            Record::Input { event, .. } => Some(event.kind.clone()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        changes,
+        [
+            HostEventKind::DiscEjected(true),
+            HostEventKind::DiscIndex(1),
+            HostEventKind::DiscEjected(false),
+        ]
+    );
+}
+
 fn laserdisc_picture(picture: FrameRef<'_>) -> bool {
     assert_eq!(picture.format, PixelFormat::Xrgb8888);
     assert!(matches!(picture.width, 1280 | 1495));
@@ -306,27 +330,7 @@ fn mld_headless_desktop_reaches_laserdisc_video() {
             .mld
             .is_some_and(|mld| mld.core_ms.is_some() && mld.compositor_p95_ms.is_some())
     );
-    // The recording has the side change.
-    app.toggle_movie().unwrap();
-    answered(&mut app);
-    assert_eq!(mode(&mut app), Some(MovieMode::Recording));
-    flip_side(&mut app);
-    command(&mut game(&mut app).core, Command::RunField);
-    let movie = saved(&mut app);
-    let changes: Vec<_> = (movie.log.records().iter())
-        .filter_map(|record| match record {
-            Record::Input { event, .. } => Some(event.kind.clone()),
-            _ => None,
-        })
-        .collect();
-    assert_eq!(
-        changes,
-        [
-            HostEventKind::DiscEjected(true),
-            HostEventKind::DiscIndex(1),
-            HostEventKind::DiscEjected(false),
-        ]
-    );
+    records_side_change(&mut app);
     let running = game(&mut app);
     command(
         &mut running.core,
