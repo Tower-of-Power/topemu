@@ -8,7 +8,7 @@ use top_core::{
     Accessory, Attachment, Board, GunInput, InputEvent, MasterSlot, Md, MdMachine, Play, PortId,
     RunOutcome, Slot, System, Time, buttons,
 };
-use top_gfx::Rect;
+use top_gfx::{Rect, Rotation};
 use top_host_api::GunGeometry;
 use top_platform_sdl::SdlInput;
 use top_runtime::input::InputProvider;
@@ -47,6 +47,7 @@ impl DesktopInput {
                             width: 640,
                             height: 480,
                         },
+                        Rotation::R0,
                         GunGeometry {
                             source: [256, 224],
                             active: [0, 0, 256, 224],

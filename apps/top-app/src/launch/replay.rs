@@ -7,12 +7,15 @@ use top_content::Family;
 use top_i18n::t;
 use top_runtime::{
     Clock, FrameReceiver, Runtime, RuntimeOptions,
-    launch::md::{self, MdMedia},
+    launch::{
+        md::{self, MdMedia},
+        sms::{self, SmsMedia},
+    },
     movie::BenchMovie,
 };
 
-use super::{Launch, MdLaunch, Refusal, Staged};
-use crate::GameRuntime;
+use super::{Config, Launch, MdLaunch, Refusal, SmsLaunch, Staged};
+use crate::{GameRuntime, folders::Folders};
 
 /// What a start does with a movie.
 pub(crate) enum MovieAtStart {
@@ -47,6 +50,8 @@ impl Staged {
             Launch::Lynx(start) => &**start,
             Launch::Odyssey(start) => &**start,
             Launch::Pce(start) => &**start,
+            // An SG-1000 or SC-3000 starts the same way and has no row.
+            Launch::Sms(start) if !start.settings.board().is_discrete_ti() => start,
             _ => return None,
         };
         Some(replayer)
@@ -58,12 +63,23 @@ impl Staged {
     }
 
     /// Prepare a replay using the recorded machine and the local media.
-    pub(crate) fn set_movie(&mut self, movie: BenchMovie) -> io::Result<()> {
+    pub(crate) fn set_movie(
+        &mut self,
+        movie: BenchMovie,
+        config: &Config,
+        folders: &Folders,
+    ) -> io::Result<()> {
         if !self.can_replay() {
             return Err(io::Error::other(t!("shell-notice-movie-not-here")));
         }
         if let Launch::Channelf(start) = &mut self.launch {
             start.fit_movie(&movie)?;
+        }
+        if let Launch::Sms(start) = &mut self.launch {
+            let folder = folders.default_bios();
+            start.bios = sms::movie_bios(&movie).and_then(|(board, sha256)| {
+                crate::bios::sms_movie_firmware(board, sha256, config, &folder)
+            });
         }
         self.movie = Some(MovieAtStart::Play(Arc::new(movie)));
         Ok(())
@@ -136,6 +152,26 @@ impl<C: Clock + Send + 'static> Replays<C> for MdLaunch {
             let mut session = md::from_movie(&movie, media, &settings).map_err(refused)?;
             *session.symbols() = symbols;
             Ok(session)
+        })
+    }
+}
+
+impl<C: Clock + Send + 'static> Replays<C> for SmsLaunch {
+    fn replay(
+        &self,
+        movie: Arc<BenchMovie>,
+        clock: C,
+        options: RuntimeOptions,
+        bytes: Vec<u8>,
+    ) -> io::Result<(Runtime, FrameReceiver)> {
+        let settings = self.settings.clone();
+        let bios = self.bios.clone();
+        Runtime::spawn_with(clock, None, options, move |_| {
+            let media = SmsMedia {
+                cartridge: &bytes,
+                bios: bios.as_ref(),
+            };
+            sms::from_movie(&movie, media, &settings).map_err(refused)
         })
     }
 }

@@ -192,9 +192,10 @@ impl Tier2Board {
             164 | 558 => return Some(self.microwire_prg_offset(addr)),
             208 => (self.prg_bank_208(), 32 * KIB),
             177 | 240 | 241 => (bank, 32 * KIB),
-            27 | 497 | 533 => (0, 32 * KIB),
+            27 | 355 | 497 | 533 => (0, 32 * KIB),
             244 | 560 => (bank, 32 * KIB),
-            285 => (regs.jy066_bank(upper), prg16),
+            285 => (regs.bank_285(self.config.submapper, upper), prg16),
+            328 => (0, prg16),
             481 => (if upper { bank | 7 } else { bank }, prg16),
             // The 128 KiB chip wraps independently of the 16 KiB vector ROM.
             521 => (if upper { 8 } else { bank & 7 }, prg16),
@@ -216,7 +217,7 @@ impl Tier2Board {
         match self.config.mapper {
             547 => regs.qta_prg_bank(slot),
             555 => self.event2_prg_bank(slot),
-            4 => self.t9552_prg_bank(slot),
+            4 | 249 => self.t9552_prg_bank(slot),
             513 => self.prg_bank_513(slot),
             14 | 116 => self.state.huang_prg(slot, count),
             118 | 119 | 292 => self.state.mmc3.prg_bank(slot, count),

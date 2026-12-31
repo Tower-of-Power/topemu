@@ -12,12 +12,15 @@
 pub(super) const fn unsupported_board(mapper: u16) -> Option<&'static str> {
     Some(match mapper {
         99 => "Nintendo Vs. System",
-        328 => "RT-01 test cartridge",
+        170 => "Fujiya Shiko Game Syu",
+        258 => "UNL-158B",
         329 => "Keyboard Transformer",
-        355 => "Hwang Shinwei 3D-BLOCK",
+        405 => "UMC UM6578 console in enhanced mode",
         440 => "Dongda Sonic REC-9388",
         442 => "Golden Key educational computer",
         517 => "Kkachi karaoke",
+        559 => "Subor Sanguo Zhi II",
+        602 => "Subor SB-2000 computer",
         _ => return None,
     })
 }
@@ -28,10 +31,9 @@ pub(super) const fn unsupported_variant(mapper: u16, submapper: u8) -> Option<&'
         (1, 6) => "Famicom Network System 2ME",
         (116, 3) => "Gouder Huang-1 reset multicart",
         (163, 1) => "Nanjing NJ-YUYIN0106",
-        (178, 2) => "Mapper 178 with LPC speech",
+        (178, 3) => "Waixing FS305 multicart with solder pads",
         (185, 0) => "Nintendo CNROM with an unlisted CHR-ROM enable value",
         (257, 1) => "Dongda PEC-586 (Russian)",
-        (285, 0) => "A65AS",
         _ => return None,
     })
 }

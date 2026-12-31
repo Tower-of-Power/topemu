@@ -17,7 +17,9 @@ RE = Path(__file__).resolve().parents[1] / "re"
 sys.path.insert(0, str(RE))
 try:
     import ghidra_import
-    import ghidra_neogeo as neo
+    import ghidra_md as md
+    import ghidra_neogeo
+    import ghidra_recipe
     import ida_import
     import topemu_interchange as interchange
 finally:
@@ -610,7 +612,9 @@ class NeoGeoRecipes(unittest.TestCase):
     def validate(self, rows):
         recipe = dict(schema="topemu.neogeo.ghidra/1", board="aes",
                       language=self.language, blocks=rows, cut="42")
-        return neo.validate(json.dumps(recipe).encode(), self.language)
+        return ghidra_recipe.validate(
+            json.dumps(recipe).encode(), self.language, ghidra_neogeo.FORM
+        )
 
     def test_refuse_collisions_bad_extents_and_script_text(self):
         for rows in (
@@ -626,7 +630,9 @@ class NeoGeoRecipes(unittest.TestCase):
             with self.subTest(row=rows[-1]), self.assertRaises(Refused):
                 self.validate(rows)
         with self.assertRaises(Refused):
-            neo.validate(b" " * (neo.MAX_BYTES + 1), self.language)
+            ghidra_recipe.validate(
+                b" " * (256 * 1024 + 1), self.language, ghidra_neogeo.FORM
+            )
 
     def test_create_distinct_spaces_and_escape_guest_comments(self):
         program = FakeProgram()
@@ -647,7 +653,7 @@ class NeoGeoRecipes(unittest.TestCase):
         rows = [dict(name=f"CD_8_S1_G{i}", store=8, base=0, length=2, offset=0,
                      generation=str(i), segment="1", overlay=True, request_label=label)
                 for i in (1, 2)]
-        neo.create(ghidra(program), self.validate(rows)["blocks"])
+        ghidra_recipe.create(ghidra(program), self.validate(rows)["blocks"])
         self.assertEqual(program.transactions, [(5, True)])
         self.assertEqual(len(comments), 2)
         for text in comments.values():
@@ -655,7 +661,7 @@ class NeoGeoRecipes(unittest.TestCase):
             self.assertNotIn("\x00", text)
             self.assertEqual(json.loads(text.removeprefix("TopEmu "))["request_label"], label)
         with self.assertRaises(Refused):
-            neo.create(ghidra(program), rows)
+            ghidra_recipe.create(ghidra(program), rows)
         self.assertEqual(program.transactions[-1], (5, False))
 
     def test_filtered_v2_rows_use_the_block_origin_even_above_64k(self):
@@ -669,15 +675,141 @@ class NeoGeoRecipes(unittest.TestCase):
         row = dict(self.row, store=2, generation="8")
         recipe = self.validate([row])
         with self.assertRaisesRegex(Refused, "different cuts"):
-            neo.bind_block(document, recipe, row)
+            ghidra_recipe.bind_block(document, recipe, row)
         recipe["cut"] = page["snapshot"]["cut"]["edge"]
-        work = interchange.plan(document, neo.bind_block(document, recipe, row))
+        work = interchange.plan(document, ghidra_recipe.bind_block(document, recipe, row))
         self.assertEqual(set(work.notes), {Address(row["name"], 0x8000),
                                            Address(row["name"], 0x8001)})
         with self.assertRaises(Refused):
-            neo.bind_block(document, recipe, dict(row, length=1))
+            ghidra_recipe.bind_block(document, recipe, dict(row, length=1))
         with self.assertRaises(Refused):
-            neo.bind_block(document, recipe, dict(row, generation="7"))
+            ghidra_recipe.bind_block(document, recipe, dict(row, generation="7"))
+
+
+class MegaDriveRecipes(unittest.TestCase):
+    LANGUAGE = "68000:BE:32:default"
+
+    def recipe(self, **fields):
+        rows = [
+            dict(name="ROM_000000", store=1, base=0, offset=0, length=0x1000,
+                 overlay=False, access="r-x", generation="0"),
+            dict(name="ROM_000000_B01", store=1, base=0, offset=0x1000, length=0x1000,
+                 overlay=True, access="r-x", bank="1"),
+            dict(name="WORD_RAM_001000_1M0", store=6, base=0x1000, offset=0, length=0x100,
+                 overlay=True, access="rwx", linear=False, generation="8"),
+        ]
+        recipe = dict(schema="topemu.md.ghidra/1", board="mcd", language=self.LANGUAGE,
+                      cut="42", evidence=dict(cut="42"), blocks=rows,
+                      marks=dict(names=[], code=[], data=[]))
+        return {**recipe, **fields}
+
+    def validate(self, recipe):
+        return ghidra_recipe.validate(json.dumps(recipe).encode(), self.LANGUAGE, md.FORM)
+
+    def program(self):
+        return FakeProgram(spaces=("ram", "ROM_000000_B01", "WORD_RAM_001000_1M0"))
+
+    def test_refuse_unknown_fields_access_and_linear_values(self):
+        self.validate(self.recipe())
+        for change in (dict(access="rwz"), dict(access=7), dict(linear=True),
+                       dict(linear=0), dict(bank="-1"), dict(request_label="x"),
+                       dict(length=(1 << 24) + 1)):
+            recipe = self.recipe()
+            recipe["blocks"][0].update(change)
+            with self.subTest(change=change), self.assertRaises(Refused):
+                self.validate(recipe)
+        for change in (dict(board="aes"), dict(evidence=dict(cut="x")), dict(cut=42)):
+            with self.subTest(change=change), self.assertRaises(Refused):
+                self.validate(self.recipe(**change))
+
+    def test_create_sets_permissions(self):
+        program = FakeProgram()
+        made = {}
+        program.getBlock = made.get
+
+        def create(name, base, size, overlay):
+            space = SimpleNamespace(getName=lambda: name)
+            block = made[name] = SimpleNamespace(
+                getStart=lambda: SimpleNamespace(getAddressSpace=lambda: space))
+            for key in ("Read", "Write", "Execute", "Comment"):
+                setattr(block, f"set{key}", lambda v, key=key: setattr(block, key, v))
+            return block
+
+        program.createUninitializedBlock = create
+        ghidra_recipe.create(ghidra(program), self.validate(self.recipe())["blocks"])
+        self.assertEqual(program.transactions, [(5, True)])
+        self.assertEqual(
+            {name: (b.Read, b.Write, b.Execute) for name, b in made.items()},
+            {"ROM_000000": (True, False, True), "ROM_000000_B01": (True, False, True),
+             "WORD_RAM_001000_1M0": (True, True, True)},
+        )
+
+    def test_marks_go_to_their_block_and_repeat_without_change(self):
+        hostile = 'x"); evil(\n'
+        recipe = self.validate(self.recipe(marks=dict(
+            names=[[0, 0x10, "Start"], [1, 0x10, "Banked"], [2, 0x1002, "bad name"],
+                   [0, 0x20, hostile]],
+            code=[[0, 0x10], [1, 0x10]],
+            data=[[0, 0x20, 4]],
+        )))
+        program = self.program()
+        host = ghidra(program)
+        md.apply_marks(host, recipe)
+        self.assertEqual(program.transactions, [(5, True)])
+        self.assertEqual(program.symbols, {
+            ("ram", 0x10): [("Start", "IMPORTED")],
+            ("ROM_000000_B01", 0x10): [("Banked", "IMPORTED")],
+        })
+        self.assertEqual(program.instructions,
+                         {("ram", 0x10), ("ROM_000000_B01", 0x10)})
+        notes = {(key[0], key[2]): text for key, text in program.bookmarks.items()}
+        self.assertEqual(notes[("ram", 0x20), f"{md.SCHEMA} observed"], "data length=4")
+        self.assertEqual(notes[("ram", 0x20), f"{md.SCHEMA} user"],
+                         f"label={json.dumps(hostile)}")
+        self.assertEqual(notes[("WORD_RAM_001000_1M0", 0x1002), f"{md.SCHEMA} user"],
+                         'label="bad name"')
+        before = len(program.writes)
+        md.apply_marks(host, recipe)
+        self.assertEqual(len(program.writes), before)
+
+    def test_bad_marks_change_nothing(self):
+        for marks in (
+            None,
+            dict(names=[], code=[]),
+            dict(names=[], code=[[0, 0x1000]], data=[]),
+            dict(names=[], code=[[3, 0]], data=[]),
+            dict(names=[], code=[[-1, 0]], data=[]),
+            dict(names=[], code=[[0, True]], data=[]),
+            dict(names=[], code=[[0, 1], [0, 1]], data=[]),
+            dict(names=[], code=[], data=[[0, 0xFFF, 2]]),
+            dict(names=[], code=[], data=[[0, 0, 0]]),
+            dict(names=[[0, 0, ""]], code=[], data=[]),
+            dict(names=[[0, 0, "a" * 257]], code=[], data=[]),
+            dict(names=[[0, 0, 7]], code=[], data=[]),
+        ):
+            program = self.program()
+            with self.subTest(marks=marks), self.assertRaises(Refused):
+                md.apply_marks(ghidra(program), self.recipe(marks=marks))
+            self.assertEqual((program.writes, program.transactions), ([], []))
+        program = FakeProgram(size=0x10)
+        marks = dict(names=[[0, 0x10, "Start"]], code=[], data=[])
+        with self.assertRaisesRegex(Refused, "Create the blocks first"):
+            md.apply_marks(ghidra(program), self.recipe(marks=marks))
+        self.assertEqual(program.writes, [])
+
+    def test_v2_evidence_needs_its_cut_and_a_linear_block(self):
+        page = cdl()
+        document = interchange.load([page])
+        recipe = self.recipe(evidence=dict(cut=page["snapshot"]["cut"]["edge"]))
+        row = dict(recipe["blocks"][0], store=2, generation="8")
+        length = int(page["snapshot"]["stores"][0]["byte_len"])
+        row["length"] = min(0x1000, length)
+        bound = ghidra_recipe.bind_block(document, recipe, row)
+        self.assertEqual(bound, {(2, 8): Address("", 0)})
+        with self.assertRaisesRegex(Refused, "not consecutive"):
+            ghidra_recipe.bind_block(document, recipe, dict(row, linear=False))
+        with self.assertRaisesRegex(Refused, "different cuts"):
+            ghidra_recipe.bind_block(document, self.recipe(), row)
 
 
 class Hosts(unittest.TestCase):

@@ -43,7 +43,7 @@ fn sound_rom() -> Arc<[u8]> {
         let bits = u16::from_le_bytes(sample.to_le_bytes());
         program.push(0xa0_0000 | (u32::from(bits) << 4));
     }
-    for (address, value) in [(0x3ff2, 0x400f), (0x3ff1, 9), (0x3fef, 2), (0x3fff, 0x800)] {
+    for (address, value) in [(0x3ff2, 0x400f), (0x3ff1, 9), (0x3fef, 2), (0x3fff, 0xc00)] {
         program.extend([0x40_0000 | (value << 4), 0x90_0000 | (address << 4)]);
     }
     // Read the first word with postincrement, start TX1, enable IRQ2.

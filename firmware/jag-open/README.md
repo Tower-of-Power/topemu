@@ -93,9 +93,20 @@ The image hash is part of the machine identity, so a savestate or movie made wit
 
 ## Checked
 
-In MAME 0.289, NTSC, with small project-written cartridges: 32-bit and 8-bit headers, the short start, the three refusal screens, the registers and memory at the jump, and the default handler over 60 fields (60 services). The PAL path ran on the same NTSC machine with the region bit forced: its register values and picture were checked, its real timing was not. That was version 1. Version 3 ran all 14 cartridges of `testroms/jag` in MAME 0.289, NTSC, without a real wave ROM: the nine that start report no failed check, and the five refusals never run the cartridge. On TopEmu's own core, deterministic media-free unit and session tests (`crates/top-core/src/jag/open_boot/tests.rs` and `crates/top-session/tests/jag_open_boot.rs`) verify the full NTSC/PAL hardware register and memory hand-over contract, all six `MEMCON1` width/speed configurations, alternate entry addresses, blank headers, interrupts (custom and default `$100` handlers), raster/audio setup, the fault handler, all three refusal screens, Exact/Play parity, savestate/movie/peer separation, and integrity-claim refusal. The external J2 test-cartridge suite (`crates/top-core/tests/jag_open_boot.rs`) covers all 14 assembled cartridges from `testroms/jag`. It has not run on a console, and no retail or demo cartridge has been compared under it and a stock ROM. A cartridge that starts under a stock ROM and not under this one is a finding: file it by hash against the unknown it belongs to.
+In MAME 0.289, NTSC, with small project-written cartridges: 32-bit and 8-bit headers, the short start, the three refusal screens, the registers and memory at the jump, and the default handler over 60 fields (60 services). The PAL path ran on the same NTSC machine with the region bit forced: its register values and picture were checked, its real timing was not. That was version 1. Version 3 ran all 14 cartridges of `testroms/jag` in MAME 0.289, NTSC, without a real wave ROM: the nine that start report no failed check, and the five refusals never run the cartridge. On TopEmu's own core, deterministic media-free unit and session tests (`crates/top-core/src/jag/open_boot/tests.rs` and `crates/top-session/tests/jag_open_boot.rs`) verify the full NTSC/PAL hardware register and memory hand-over contract, all six `MEMCON1` width/speed configurations, alternate entry addresses, blank headers, interrupts (custom and default `$100` handlers), raster/audio setup, the fault handler, all three refusal screens, Exact/Play parity, savestate/movie/peer separation, and integrity-claim refusal. The external J2 test-cartridge suite (`crates/top-core/tests/jag_open_boot.rs`) covers all 14 assembled cartridges from `testroms/jag`. It has not run on a console. A cartridge that starts under a stock ROM and not under this one is a finding: file it by hash against the unknown it belongs to.
 
-**Still open for [#791](https://github.com/Tower-of-Power/topemu/issues/791):** start the demo cartridges of [#785](https://github.com/Tower-of-Power/topemu/issues/785) under this ROM and record each result here, with the SHA-1 of the cartridge and the version of the ROM. The cartridges are not fixtures and are not committed. No result is recorded yet.
+### Demo cartridges
+
+The cartridges of [#785](https://github.com/Tower-of-Power/topemu/issues/785), run on TopEmu at 07caba27f without a window, under version 3 of this ROM and under the stock Series K ROM (SHA-1 `f8991b0c385f4e5002fa2a7e2f5e61e8c5213356`). The picture was captured every 360 frames, and Start, A and B were pressed from frame 1,800. The sound was not checked. The cartridges are not fixtures and are not committed.
+
+| Cartridge | SHA-1 | This ROM, version 3 | Stock Series K |
+|---|---|---|---|
+| Alien vs Predator | `fd8c89250ebc1e403838b2e589d1f69e3fe2fe02` | Starts: title, main menu, character select | Starts: title. The run ended before any input |
+| Doom | `20ddf412e42a50d526cbbb6411bf0ec4516db283` | Starts: title, attract demo, menu, a level | Starts: title. The run ended before any input |
+| Rayman | `d22912992fd966365a1221886e0fc5303ef04a59` | Not finished: publisher logo at frame 360, then the run was stopped | Starts: title, introduction, player select |
+| Tempest 2000 | `3828d2f953224d06b5fe7ab3644d6a75fdfe79e3` | Not run | Not run |
+
+**Still open for [#791](https://github.com/Tower-of-Power/topemu/issues/791):** Rayman to its menu, and Tempest 2000, under this ROM.
 
 ## License
 

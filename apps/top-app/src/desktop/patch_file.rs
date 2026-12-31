@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Applies an IPS, BPS, UPS or xdelta file from the player's disk to a game, in
-//! memory. The file may be a ZIP that holds one of them. The patched image
+//! memory. The file may be a ZIP or 7z that holds one of them. The patched image
 //! starts the way an entry of the ROM hacks browser does, so its own hash names
 //! its saves, states and settings, and neither the game's file nor the patch is
 //! written.

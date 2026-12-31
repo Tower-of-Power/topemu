@@ -82,6 +82,25 @@ fn neogeo_view(mut frame: FrameRef<'_>, crop_304: bool) -> FrameRef<'_> {
     frame
 }
 
+/// The shape `view` has on screen once turned. On its side, its width and
+/// height change places. `lines` is its height for integer scaling.
+fn turned_video(view: FrameRef<'_>, rotation: Rotation, lines: u32) -> GameVideo {
+    if !matches!(rotation, Rotation::R90 | Rotation::R270) {
+        return GameVideo {
+            aspect: view.aspect,
+            native_height: lines,
+        };
+    }
+    GameVideo {
+        aspect: top_host_api::Ratio {
+            numerator: view.aspect.denominator.get(),
+            denominator: std::num::NonZeroU64::new(view.aspect.numerator)
+                .unwrap_or(std::num::NonZeroU64::MIN),
+        },
+        native_height: view.width,
+    }
+}
+
 /// Keep a mailbox packet's picture in `picture`, recycling the one it
 /// replaces. Returns whether the picture changed, and the packet's ticket.
 fn keep_packet(
@@ -251,9 +270,12 @@ impl<B: GfxBackend> Presenter<B> {
     }
 
     pub fn compare_video(&self) -> Option<GameVideo> {
-        self.compare.as_ref().map(|picture| GameVideo {
-            aspect: picture.as_frame().aspect,
-            native_height: picture.integer_lines(),
+        self.compare.as_ref().map(|picture| {
+            turned_video(
+                picture.as_frame(),
+                self.compare_rotation,
+                picture.integer_lines(),
+            )
         })
     }
 
@@ -263,25 +285,7 @@ impl<B: GfxBackend> Presenter<B> {
                 gg_view(picture.as_frame(), self.gg_view),
                 self.neogeo_crop_304,
             );
-            let sideways = matches!(self.video_rotation, Rotation::R90 | Rotation::R270);
-            let aspect = if sideways {
-                top_host_api::Ratio {
-                    numerator: view.aspect.denominator.get(),
-                    denominator: std::num::NonZeroU64::new(view.aspect.numerator)
-                        .unwrap_or(std::num::NonZeroU64::MIN),
-                }
-            } else {
-                view.aspect
-            };
-            let native_height = if sideways {
-                view.width
-            } else {
-                picture.integer_lines()
-            };
-            GameVideo {
-                aspect,
-                native_height,
-            }
+            turned_video(view, self.video_rotation, picture.integer_lines())
         })
     }
 
@@ -931,6 +935,73 @@ mod tests {
             let audio = model.audio.unwrap();
             assert_eq!(audio.band, shell::AudioBand::PitchChanging);
             assert!(!audio.muted);
+        }
+    }
+}
+
+#[cfg(test)]
+mod turned_video_tests {
+    use super::*;
+    use std::num::NonZeroU64;
+
+    const PIXELS: [u8; 8 * 2 * 4] = [0; 8 * 2 * 4];
+
+    fn view(numerator: u64) -> FrameRef<'static> {
+        FrameRef {
+            pixels: &PIXELS,
+            width: 8,
+            height: 2,
+            pitch: 32,
+            format: top_host_api::PixelFormat::Xrgb8888,
+            aspect: top_host_api::Ratio {
+                numerator,
+                denominator: NonZeroU64::new(3).unwrap(),
+            },
+            field: None,
+        }
+    }
+
+    fn shape(video: GameVideo) -> (u64, u64, u32) {
+        let aspect = video.aspect;
+        (
+            aspect.numerator,
+            aspect.denominator.get(),
+            video.native_height,
+        )
+    }
+
+    #[test]
+    fn a_picture_on_its_side_swaps_width_and_height() {
+        for (rotation, numerator, expected) in [
+            (Rotation::R0, 4, (4, 3, 5)),
+            (Rotation::R90, 4, (3, 4, 8)),
+            (Rotation::R180, 4, (4, 3, 5)),
+            (Rotation::R270, 4, (3, 4, 8)),
+            // No ratio can be turned over from zero: the divisor becomes 1.
+            (Rotation::R0, 0, (0, 3, 5)),
+            (Rotation::R90, 0, (3, 1, 8)),
+            (Rotation::R180, 0, (0, 3, 5)),
+            (Rotation::R270, 0, (3, 1, 8)),
+        ] {
+            let video = turned_video(view(numerator), rotation, 5);
+            assert_eq!(shape(video), expected, "{rotation:?}, {numerator}/3");
+        }
+    }
+
+    #[test]
+    fn each_compare_screen_has_the_shape_of_its_own_rotation() {
+        let mut presenter = Presenter::new(top_gfx::reference::Reference::default());
+        presenter.picture.set(Some(view(4).into()));
+        presenter.compare.set(Some(view(4).into()));
+        let (flat, side) = ((4, 3, 2), (3, 4, 8));
+        for (one, two, expected) in [
+            (Rotation::R0, Rotation::R90, [flat, side]),
+            (Rotation::R270, Rotation::R0, [side, flat]),
+        ] {
+            presenter.video_rotation = one;
+            presenter.compare_rotation = two;
+            let videos = [presenter.game_video(), presenter.compare_video()];
+            assert_eq!(videos.map(|video| shape(video.unwrap())), expected);
         }
     }
 }

@@ -50,6 +50,8 @@ fn saved(app: &mut Desktop) -> top_runtime::movie::BenchMovie {
 fn a_game_records_from_power_on_or_from_here_and_plays_the_file() {
     for family in [
         Family::MegaDrive,
+        Family::MasterSystem,
+        Family::GameGear,
         Family::Atari2600,
         Family::GameBoy,
         Family::GameBoyColor,

@@ -167,6 +167,12 @@ impl SmsBios {
         self.sha256
     }
 
+    /// The size of the image in bytes.
+    #[must_use]
+    pub const fn size(&self) -> u64 {
+        self.bytes.len() as u64
+    }
+
     /// The catalogued revision for these exact bytes, independent of the selected board.
     #[must_use]
     pub fn revision(&self) -> Option<&'static str> {

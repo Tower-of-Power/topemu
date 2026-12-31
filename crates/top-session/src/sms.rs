@@ -31,6 +31,7 @@ use crate::{
 };
 
 mod keys;
+mod replay;
 mod rewind;
 pub use keys::{SC_KEYBOARD, SC_RESET};
 pub(crate) use rewind::SmsHistory;

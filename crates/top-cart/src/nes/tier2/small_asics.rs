@@ -243,8 +243,13 @@ impl Tier2Board {
         };
     }
 
-    /// Speech status register of mapper `518`.
+    /// Speech status register of mappers `518` and `178.2`. The chip is silent
+    /// and always ready.
     pub(super) fn speech_status(&self, addr: u16) -> Option<u8> {
-        (self.config.mapper == 518 && addr == 0x5300).then_some(SPEECH_IDLE)
+        match (self.config.mapper, self.config.submapper) {
+            (518, _) => (addr == 0x5300).then_some(SPEECH_IDLE),
+            (178, 2) => super::waixing::speech_ready(addr),
+            _ => None,
+        }
     }
 }

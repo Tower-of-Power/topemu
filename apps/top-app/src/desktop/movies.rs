@@ -262,7 +262,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             return Err(io::Error::other(t!("shell-notice-movie-not-here")));
         }
         let mut staged = self.restage(game).map_err(io::Error::other)?;
-        staged.set_movie(movie)?;
+        staged.set_movie(movie, &self.config.settings, &self.folders)?;
         self.start_with_movie(staged)
     }
 

@@ -261,7 +261,11 @@ impl Scalars {
                     [$unit, 0, 0, 0],
                     &Schema {
                         tag: $tag,
-                        version: 1,
+                        version: if $tag == Adsp21xx::CHUNK {
+                            Adsp21xx::VERSION
+                        } else {
+                            1
+                        },
                         previous: None,
                     },
                     &mut $body,

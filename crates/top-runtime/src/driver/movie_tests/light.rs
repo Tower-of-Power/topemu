@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 //! The light that a probe measured is input like any other: a movie holds it,
 //! and a playback does not look at the host again (ADR-0065 §4.2).
-use top_gfx::{LIGHT_SURFACE, Rect, gun_aim};
+use top_gfx::{LIGHT_SURFACE, Rect, Rotation, gun_aim};
 use top_host_api::{
     AvInfo, ControlError, CoreInfo, DeviceInput, DevicePath, EventError, FrameRef, IntegrityReport,
     LayerTap, Level, MediaControl, MemoryMap, OptionSet, PixelFormat, PortDevice, PortSet, Probe,
@@ -297,7 +297,7 @@ impl InputProvider for Sweep {
         self.field += 1;
         Some(GunInput {
             buttons: u8::from(self.field.is_multiple_of(5)),
-            ..gun_aim(point, self.window, LIGHT_SURFACE)
+            ..gun_aim(point, self.window, Rotation::R0, LIGHT_SURFACE)
         })
     }
 }

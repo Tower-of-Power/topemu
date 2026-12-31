@@ -10,6 +10,7 @@ mod noraebang;
 mod oeka;
 mod qta;
 mod simple_latches;
+mod three_d_block;
 mod unlicensed_tranche6;
 mod wired_boards;
 

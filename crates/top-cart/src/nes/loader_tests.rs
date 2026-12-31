@@ -752,13 +752,23 @@ fn board_refusals_name_the_family_when_the_census_knows_it() {
     let variant =
         |mapper, submapper| LoadError::UnsupportedSubmapper { mapper, submapper }.to_string();
     assert_eq!(
-        board(328, 0),
-        "NES cartridge refused: RT-01 test cartridge, mapper 328.0 is unsupported"
+        board(405, 0),
+        "NES cartridge refused: UMC UM6578 console in enhanced mode, mapper 405.0 is unsupported"
     );
+    for mapper in [170, 258, 329, 440, 442, 517, 559, 602] {
+        let image = board_image(mapper, 0, 8, 0);
+        let refusal = loader::load(&image, &EMPTY).unwrap_err().to_string();
+        let prefix = "NES cartridge refused: ";
+        assert!(refusal.starts_with(prefix), "{refusal}");
+        assert!(
+            !refusal.starts_with("NES cartridge refused: mapper"),
+            "mapper {mapper} has no board name"
+        );
+    }
     assert!(variant(257, 1).contains("Russian"));
     assert!(variant(116, 3).contains("Huang-1 reset multicart"));
     assert!(variant(163, 1).contains("NJ-YUYIN0106"));
-    assert!(variant(178, 2).contains("LPC speech"));
+    assert!(variant(178, 3).contains("solder pads"));
     assert_eq!(
         board(1024, 0),
         "NES cartridge refused: mapper 1024.0 is unsupported"
@@ -771,6 +781,64 @@ fn board_refusals_name_the_family_when_the_census_knows_it() {
         variant(4, 2),
         "NES cartridge refused: submapper 2 of mapper 4 is unsupported"
     );
+}
+
+#[test]
+fn mapper_355_needs_the_program_of_its_microcontroller() {
+    use alloc::string::ToString;
+
+    let mut image = board_image(355, 0, 2, 0);
+    image[6] |= 1;
+    image[11] = 7;
+    let bare = image.clone();
+    image[14] = 1;
+    image.extend((0..1024_u16).map(|byte| byte.to_le_bytes()[0]));
+
+    let resolved = cart(loader::load(&image, &EMPTY));
+    assert!(resolved.diagnostics.is_empty());
+    assert_eq!(resolved.mcu_rom.unwrap()[..], image[16 + 32 * KIB..]);
+    let board = resolved.to_tier2().unwrap();
+    assert_eq!(board.mcu_rom(), resolved.mcu_rom);
+    assert_eq!((board.prg_ram_len(), board.chr_len()), (0, 0));
+    assert_eq!(
+        board.board_identity_bytes(),
+        [b'T', 0x63, 1, 0, Mirroring::Vertical as u8, 0, 0]
+    );
+    // The payload hash of the image covers PRG-ROM; the mounted one also covers the program.
+    let mut other = image.clone();
+    *other.last_mut().unwrap() ^= 1;
+    let other = cart(loader::load(&other, &EMPTY));
+    assert_eq!(other.payload_sha256, resolved.payload_sha256);
+    let other = other.to_tier2().unwrap().payload_sha256();
+    assert_ne!(other, board.payload_sha256());
+    assert_ne!(other, resolved.payload_sha256);
+
+    let refused = |image: &[u8], count, bytes| {
+        let error = loader::load(image, &EMPTY).unwrap_err();
+        assert_eq!(error, LoadError::MicrocontrollerRom { count, bytes });
+        assert!(error.to_string().contains("Hwang Shinwei 3D-BLOCK"));
+    };
+    refused(&bare, 0, 0);
+    refused(&image[..image.len() - 1], 1, 1023);
+    let mut long = image.clone();
+    long.push(0);
+    refused(&long, 1, 1025);
+    let mut two = image.clone();
+    two[14] = 2;
+    refused(&two, 2, 1024);
+
+    let mut horizontal = image.clone();
+    horizontal[6] &= !1;
+    assert!(matches!(
+        loader::load(&horizontal, &EMPTY),
+        Err(LoadError::Geometry(GeometryError::Mirroring(_)))
+    ));
+    // UNIF has no chunk for the program.
+    let mut image = unif();
+    chunk(&mut image, *b"MAPR", b"3D-BLOCK\0");
+    chunk(&mut image, *b"PRG0", &vec![0; 32 * KIB]);
+    chunk(&mut image, *b"MIRR", &[1]);
+    refused(&image, 0, 0);
 }
 
 #[test]
@@ -1300,20 +1368,21 @@ fn oeka_and_event2_refuse_incompatible_chip_sizes_and_variants() {
 
 #[test]
 fn simple_latches_mount_census_chips_and_reject_wrong_variants() {
-    // PRG and CHR ROM units, PRG and CHR RAM shifts, conflict flag.
-    for (mapper, prg, chr, ram, cram, conflicts) in [
-        (27u16, 2, 1, 0, 0, false),
-        (244, 8, 8, 0, 0, true),
-        (285, 8, 0, 0, 7, false),
-        (285, 32, 0, 0, 7, false),
-        (481, 16, 0, 0, 7, false),
-        (497, 2, 0, 7, 9, false),
-        (521, 9, 0, 0, 7, false),
-        (533, 2, 2, 0, 0, true),
-        (553, 1, 1, 0, 0, false),
+    // Submapper, PRG and CHR ROM units, PRG and CHR RAM shifts, conflict flag.
+    for (mapper, sub, prg, chr, ram, cram, conflicts) in [
+        (27u16, 0u8, 2, 1, 0, 0, false),
+        (244, 0, 8, 8, 0, 0, true),
+        (285, 0, 8, 0, 0, 7, false),
+        (285, 0, 32, 0, 0, 7, false),
+        (285, 1, 8, 0, 0, 7, false),
+        (285, 1, 32, 0, 0, 7, false),
+        (481, 0, 16, 0, 0, 7, false),
+        (497, 0, 2, 0, 7, 9, false),
+        (521, 0, 9, 0, 0, 7, false),
+        (533, 0, 2, 2, 0, 0, true),
+        (553, 0, 1, 1, 0, 0, false),
     ] {
         let [lo, hi] = mapper.to_le_bytes();
-        let sub = u8::from(mapper == 285);
         let mut image = ines(true);
         image[4..9].copy_from_slice(&[prg, chr, lo << 4, (lo & 0xf0) | 8, hi | (sub << 4)]);
         image[10] = ram;
@@ -1354,7 +1423,7 @@ fn simple_latches_mount_census_chips_and_reject_wrong_variants() {
             (5, chr + 1),
             (6, image[6] | 8),
             (6, image[6] | 2),
-            (8, image[8] ^ 0x10),
+            (8, image[8] | 0x20),
             (10, ram ^ 7),
             (11, cram ^ 7),
             (11, cram | 0x70),
@@ -1376,13 +1445,6 @@ fn simple_latches_mount_census_chips_and_reject_wrong_variants() {
 
 #[test]
 fn simple_latches_accept_only_unambiguous_unif_names() {
-    use alloc::string::ToString;
-
-    let variant = LoadError::UnsupportedSubmapper {
-        mapper: 285,
-        submapper: 0,
-    };
-    assert!(variant.to_string().contains("A65AS"));
     for (name, prg, mapper, sub) in [
         ("DREAMTECH01", 144, 521, 0),
         ("BMC-GF-401CD", 512, 285, 1),
@@ -1835,6 +1897,68 @@ fn pec586_size_inference_keeps_the_russian_variant_refused() {
     image[8] |= 0x20;
     let explicit = cart(loader::load(&image, &EMPTY));
     assert_eq!(explicit.to_tier2().unwrap().board_identity_bytes(), id);
+}
+
+#[test]
+fn last_census_boards_validate_chips_saves_and_unif_name() {
+    // 249 needs every scrambled address line: 256 or 512 KiB PRG, 256 KiB CHR.
+    for (prg, chr, ok) in [
+        (16, 32, true),
+        (32, 32, true),
+        (8, 32, false),
+        (16, 16, false),
+        (16, 64, false),
+    ] {
+        let image = board_image(249, 0, prg, chr);
+        assert_eq!(loader::load(&image, &EMPTY).is_ok(), ok, "{prg} {chr}");
+    }
+    let mut image = board_image(249, 0, 16, 32);
+    image[6] |= 2;
+    image[10] = 0x70;
+    let saved = cart(loader::load(&image, &EMPTY));
+    assert!(saved.battery_ram().is_some());
+    assert_eq!(saved.to_tier2().unwrap().prg_ram_len(), 8 * KIB);
+    image[10] = 0x90;
+    assert!(loader::load(&image, &EMPTY).is_err());
+    // A legacy header cannot state the RAM: mount 8 KiB.
+    image[7] &= 0xf0;
+    image[10] = 0;
+    let legacy = cart(loader::load(&image, &EMPTY));
+    assert_eq!(legacy.to_tier2().unwrap().prg_ram_len(), 8 * KIB);
+
+    // 178.2 has the chips of 178.0.
+    let mut image = board_image(178, 2, 128, 0);
+    image[11] = 7;
+    for (byte, ram, ok) in [
+        (0, 0, true),
+        (0x70, 8, true),
+        (0x90, 32, true),
+        (0x60, 0, false),
+    ] {
+        image[10] = byte;
+        image[6] = (image[6] & !2) | if byte == 0 { 0 } else { 2 };
+        let result = loader::load(&image, &EMPTY);
+        assert_eq!(result.is_ok(), ok, "{byte:02x}");
+        if ok {
+            assert_eq!(cart(result).to_tier2().unwrap().prg_ram_len(), ram * KIB);
+        }
+    }
+
+    // 328 has 16 + 2 KiB, which only the NES 2.0 exponent form or UNIF can state.
+    let mut image = unif();
+    chunk(&mut image, *b"MAPR", b"UNL-RT-01\0");
+    chunk(&mut image, *b"PRG0", &vec![0; 16 * KIB]);
+    chunk(&mut image, *b"CHR0", &vec![0; 2 * KIB]);
+    chunk(&mut image, *b"MIRR", &[1]);
+    let resolved = cart(loader::load(&image, &EMPTY));
+    assert_eq!(resolved.board.mapper.value, 328);
+    assert!(resolved.battery_ram().is_none());
+    let board = resolved.to_tier2().unwrap();
+    assert_eq!(
+        board.board_identity_bytes(),
+        [b'T', 0x48, 1, 0, Mirroring::Vertical as u8, 0, 0]
+    );
+    assert_eq!(board.prg_ram_len(), 0);
 }
 
 #[test]

@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Synthetic bus tests for unlicensed Tranche 6 boards:
-//! `4.5` (T9552), `164.0` (PEC-9588/cy2000-3), `558.0` (YC-03-09),
-//! `168.0` (`RacerMate` Challenge II), `178.1` (Waixing IR sensor),
-//! `208.0/1` (Gouder SF IV / JJ-01), and `513.0` (Sachen SA-9602B).
+//! `4.5` and `249` (T9552), `164.0` (PEC-9588/cy2000-3), `558.0` (YC-03-09),
+//! `168.0` (`RacerMate` Challenge II), `178.1` (Waixing IR sensor), `178.2` (LPC speech),
+//! `328` (RT-01), `208.0/1` (Gouder SF IV / JJ-01), and `513.0` (Sachen SA-9602B).
 
 use alloc::vec::Vec;
 
@@ -180,6 +180,61 @@ fn t9552_scrambles_prg_chr_preserves_fixed_banks_and_runs_mmc3_irq_and_wram() {
         cart.reset_m2_only();
         assert!(!cart.irq_asserted());
     });
+}
+
+#[test]
+fn mapper_249_keeps_the_scrambled_file_order_and_runs_mmc3_irq_and_wram() {
+    // 256 KiB PRG (32x8K), 256 KiB CHR (256x1K), 8 KiB battery WRAM.
+    let rom = nes2(249, 0, 16, 32, 0x70, 0, false);
+    let view = exercise(&rom, true, |cart| {
+        for (select, value) in [(6, 2), (7, 9), (2, 0x20)] {
+            write(cart, 0x8000, select);
+            write(cart, 0x8001, value);
+        }
+        // Pattern 0 reads the file in its own order.
+        assert_prg_pages(cart, [2, 9, 30, 31]);
+        assert_eq!(chr_page(cart, 0x1000), Some(0x20));
+
+        // Pattern 2: MMC3 A14 goes to file A16, so bank 2 is file bank 8.
+        write(cart, 0x5fff, 2);
+        let CpuReadResult::Driven(page) = cart.peek_cpu(0x8001, 0) else {
+            panic!("PRG-ROM drives the bus");
+        };
+        assert_eq!(page, 8);
+        assert_eq!(cart.peek_cpu(0xc001, 0), CpuReadResult::Driven(30));
+        assert_eq!(cart.peek_cpu(0xe001, 0), CpuReadResult::Driven(31));
+        assert_ne!(chr_page(cart, 0x1000), Some(0x20));
+
+        // PRG mode swap keeps the fixed bank at $8000.
+        write(cart, 0x8000, 0x46);
+        assert_eq!(cart.peek_cpu(0x8001, 0), CpuReadResult::Driven(30));
+        assert_eq!(cart.peek_cpu(0xc001, 0), CpuReadResult::Driven(8));
+
+        write(cart, 0xa000, 0);
+        assert_eq!(cart.mirroring(), Mirroring::Vertical);
+        write(cart, 0xa000, 1);
+        assert_eq!(cart.mirroring(), Mirroring::Horizontal);
+
+        write(cart, 0xa001, 0xc0); // enabled, write-protected
+        write(cart, 0x6000, 0x42);
+        assert_eq!(cart.peek_cpu(0x6000, 0), CpuReadResult::Driven(0));
+        assert!(!cart.nvram_dirty());
+        write(cart, 0xa001, 0x80);
+        write(cart, 0x6000, 0x42);
+        assert_eq!(cart.peek_cpu(0x6000, 0), CpuReadResult::Driven(0x42));
+        assert!(cart.nvram_dirty());
+
+        write(cart, 0xc000, 1);
+        write(cart, 0xc001, 0);
+        write(cart, 0xe001, 0);
+        clock_a12(cart);
+        assert!(!cart.irq_asserted());
+        clock_a12(cart);
+        assert!(cart.irq_asserted());
+        write(cart, 0xe000, 0);
+        assert!(!cart.irq_asserted());
+    });
+    assert_eq!(view.kind.name(), "MMC3 + T9552 (249)");
 }
 
 #[test]
@@ -394,6 +449,53 @@ fn mapper_178_submapper_1_exposes_ir_sensor_port_and_enable_latch() {
 }
 
 #[test]
+fn mapper_178_submapper_2_banks_save_ram_and_reports_speech_ready() {
+    let rom = nes2(178, 2, 32, 0, 0x90, 7, false);
+    let view = exercise(&rom, true, |cart| {
+        write(cart, 0x4800, 3);
+        write(cart, 0x4801, 2);
+        write(cart, 0x4802, 1);
+        assert_eq!(cart.mirroring(), Mirroring::Horizontal);
+        assert_prg_pages(cart, [20, 21, 30, 31]);
+        write(cart, 0x4800, 0);
+        assert_eq!(cart.mirroring(), Mirroring::Vertical);
+
+        // Four 8 KiB RAM banks.
+        for bank in 0..4 {
+            write(cart, 0x4803, bank);
+            write(cart, 0x6123, 0x50 | bank);
+        }
+        for bank in 0..4 {
+            write(cart, 0x4803, bank);
+            assert_eq!(cart.peek_cpu(0x6123, 0), CpuReadResult::Driven(0x50 | bank));
+        }
+        assert!(cart.nvram_dirty());
+
+        // The chip always takes data, and its writes change nothing.
+        let before = cart.save_state();
+        for value in [0, 0x5f, 0xff] {
+            write(cart, 0x5000, value);
+            for addr in [0x5000, 0x5fff] {
+                let read = cart.peek_cpu(addr, 0);
+                assert!(
+                    matches!(
+                        read,
+                        CpuReadResult::Partial {
+                            value: 0x40,
+                            mask: 0x40
+                        }
+                    ),
+                    "{read:?}"
+                );
+            }
+        }
+        assert_eq!(cart.save_state(), before);
+        assert!(!cart.irq_asserted());
+    });
+    assert_eq!(view.kind.name(), "Waixing FS305 (LPC speech)");
+}
+
+#[test]
 fn mapper_208_submappers_zero_and_one_bank_prg_protect_ram_and_run_mmc3_irq() {
     // Submapper 0: Gouder Street Fighter IV (128 KiB PRG, 256 KiB CHR).
     let rom0 = nes2(208, 0, 8, 32, 0, 0, false);
@@ -501,4 +603,59 @@ fn mapper_513_sa9602b_outer_prg_fixed_block_zero_and_battery_chr_ram() {
         cart.reset_m2_only();
         assert!(!cart.irq_asserted());
     });
+}
+
+#[test]
+fn mapper_328_weak_areas_change_between_passes_and_replay_from_a_state() {
+    // 16 KiB PRG and 2 KiB CHR, the latter in the exponent form (2^11).
+    let mut rom = nes2(328, 0, 1, 0, 0, 0, true);
+    rom[5] = 11 << 2;
+    rom[9] = 0xf0;
+    rom.extend((0..2048u16).map(|at| at.to_le_bytes()[1]));
+    let view = exercise(&rom, false, |cart| {
+        let ciram = CIRAM;
+        let pass = |cart: &mut NesBoard, base: u16| -> u32 {
+            (base..base + 0x80)
+                .map(|addr| {
+                    let CpuReadResult::Driven(value) = cart.read_cpu(addr, 0, 0) else {
+                        panic!("the ROM drives the bus");
+                    };
+                    assert_eq!(value & 0xf2, 0xf2);
+                    u32::from(value)
+                })
+                .sum()
+        };
+        assert_eq!(cart.mirroring(), Mirroring::Vertical);
+        // Both chips repeat. Outside the weak areas the ROM is constant.
+        assert_prg_pages(cart, [0, 1, 0, 1]);
+        for addr in [0x0400, 0x0c00, 0x1400, 0x1c00] {
+            assert_eq!(cart.peek_ppu(addr, &ciram), 4);
+        }
+        let cold = cart.save_state();
+        for (addr, offset) in [(0xce7f, 0x0e7f), (0xcf00, 0x0f00), (0xff00, 0x3f00)] {
+            let byte = cart.prg_rom_byte(offset).unwrap();
+            assert_eq!(cart.read_cpu(addr, 0, 0), CpuReadResult::Driven(byte));
+        }
+        // A debugger peek and a write change nothing.
+        assert_eq!(cart.peek_cpu(0xce80, 0), cart.peek_cpu(0xce80, 0));
+        write(cart, 0xce80, 0);
+        write(cart, 0x6000, 0xff);
+        assert_eq!(cart.save_state(), cold);
+
+        // The program repeats a pass until its sum changes.
+        let first = [pass(cart, 0xce80), pass(cart, 0xce80), pass(cart, 0xfe80)];
+        assert_ne!(first[0], first[1]);
+        let later = cart.save_state();
+        let next = pass(cart, 0xfe80);
+        assert_ne!(first[2], next);
+
+        cart.load_state(&later).unwrap();
+        assert_eq!(pass(cart, 0xfe80), next);
+        cart.reset_m2_only();
+        assert_eq!(cart.save_state(), cold);
+        assert_eq!(pass(cart, 0xce80), first[0]);
+        assert_eq!(cart.peek_cpu(0x6000, 0), CpuReadResult::OpenBus);
+        assert!(!cart.irq_asserted());
+    });
+    assert_eq!(view.kind.name(), "RT-01 test cartridge");
 }

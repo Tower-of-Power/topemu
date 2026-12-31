@@ -26,6 +26,7 @@ use super::{
     n163::{N163AudioLevel, N163Board, N163Config, N163LoadError},
     nrom::{NromBoard, NromLoadError, NromPrgRamPolicy},
     save::{BatteryRam, SaveKey},
+    tier2::MCU_ROM_BYTES,
     vrc6::{Vrc6Board, Vrc6Config, Vrc6LoadError, Vrc6Variant},
     vrc7::{Vrc7Board, Vrc7Config, Vrc7LoadError, Vrc7Variant},
     vrc24::{Vrc24Board, Vrc24Config, Vrc24LoadError, Vrc24Variant},
@@ -152,10 +153,24 @@ pub enum LoadError {
     OtherMedia(OtherMedia),
     InvalidCorrection(TableError),
     UnsupportedConsole(UnsupportedConsole),
-    UnsupportedBoard { mapper: u16, submapper: u8 },
+    UnsupportedBoard {
+        mapper: u16,
+        submapper: u8,
+    },
     UnsupportedUnifBoard(String),
-    UnsupportedSubmapper { mapper: u16, submapper: u8 },
-    UnsupportedMiscRoms { count: u8 },
+    UnsupportedSubmapper {
+        mapper: u16,
+        submapper: u8,
+    },
+    UnsupportedMiscRoms {
+        count: u8,
+    },
+    /// Mapper 355 needs the 1024-byte program of its `PIC16C54` as one
+    /// miscellaneous ROM.
+    MicrocontrollerRom {
+        count: u8,
+        bytes: usize,
+    },
     Geometry(GeometryError),
     Nrom(NromLoadError),
 }
@@ -191,6 +206,12 @@ impl fmt::Display for LoadError {
                     "submapper {submapper} of mapper {mapper} is unsupported"
                 )
             }
+            Self::MicrocontrollerRom { count, bytes } => write!(
+                out,
+                "NES cartridge refused: Hwang Shinwei 3D-BLOCK, mapper 355 needs the PIC16C54 \
+                 program as one NES 2.0 miscellaneous ROM of 1024 bytes; \
+                 the image has {count} of them and {bytes} bytes"
+            ),
             other => write!(out, "NES cartridge refused: {other:?}"),
         }
     }
@@ -217,6 +238,8 @@ pub struct ResolvedCartridge<'a> {
     pub container_sha256: [u8; 32],
     pub chips: RomChips<'a>,
     pub trainer: &'a [u8],
+    /// Program of the cartridge microcontroller (mapper 355), otherwise absent.
+    pub mcu_rom: Option<&'a [u8; MCU_ROM_BYTES]>,
     pub timing: Resolved<Timing>,
     pub effective_timing: Resolved<Timing>,
     pub console: Resolved<Console>,
@@ -1005,7 +1028,7 @@ impl ResolvedCartridge<'_> {
                 0,
             )
         };
-        super::tier2::Tier2Board::new(
+        let mut mounted = super::tier2::Tier2Board::new(
             self.chips.prg.concat().into_boxed_slice(),
             self.chips.chr.concat().into_boxed_slice(),
             super::tier2::WiringProfile {
@@ -1021,7 +1044,11 @@ impl ResolvedCartridge<'_> {
                 payload_sha256: self.payload_sha256,
             },
             self.trainer,
-        )
+        )?;
+        if let Some(program) = self.mcu_rom {
+            mounted.mount_mcu_rom(program);
+        }
+        Ok(mounted)
     }
 }
 
@@ -1135,6 +1162,9 @@ struct Parsed<'a> {
     digest: [u8; 32],
     chips: RomChips<'a>,
     trainer: &'a [u8],
+    misc_rom_count: u8,
+    /// Everything after CHR-ROM: miscellaneous ROMs or unknown bytes.
+    tail: &'a [u8],
     diagnostics: Vec<Diagnostic>,
 }
 
@@ -1144,13 +1174,8 @@ impl<'a> Parsed<'a> {
         table: &'static [Correction],
     ) -> Result<Self, LoadError> {
         validate_console(image.class)?;
-        if image.misc_rom_count != 0 {
-            return Err(LoadError::UnsupportedMiscRoms {
-                count: image.misc_rom_count,
-            });
-        }
         let mut diagnostics = Vec::new();
-        if !image.tail.is_empty() {
+        if image.misc_rom_count == 0 && !image.tail.is_empty() {
             diagnostics.push(Diagnostic::TrailingBytes {
                 count: image.tail.len(),
             });
@@ -1175,6 +1200,8 @@ impl<'a> Parsed<'a> {
             digest,
             chips: image.chips,
             trainer: image.trainer,
+            misc_rom_count: image.misc_rom_count,
+            tail: image.tail,
             diagnostics,
         })
     }
@@ -1205,6 +1232,8 @@ impl<'a> Parsed<'a> {
                 },
             },
             trainer: &[],
+            misc_rom_count: 0,
+            tail: &[],
             diagnostics: Vec::new(),
         })
     }
@@ -1319,6 +1348,7 @@ fn resolve<'a>(
         timing
     };
     let board = resolve_board(&inputs, &input)?;
+    let mcu_rom = microcontroller_rom(board.mapper.value, input.misc_rom_count, input.tail)?;
     let console = inputs.pick(
         |f| f.console,
         default_console(effective_timing.value, board.expansion_audio.value),
@@ -1352,6 +1382,7 @@ fn resolve<'a>(
         container_sha256,
         chips: input.chips,
         trainer: input.trainer,
+        mcu_rom,
         timing,
         effective_timing,
         console,
@@ -1360,6 +1391,23 @@ fn resolve<'a>(
         battery_ram,
         internal_battery_ram,
     })
+}
+
+/// Take the miscellaneous ROM of the one supported board that has it.
+fn microcontroller_rom(
+    mapper: u16,
+    count: u8,
+    tail: &[u8],
+) -> Result<Option<&[u8; MCU_ROM_BYTES]>, LoadError> {
+    match (mapper, count) {
+        (355, 1) if let Ok(program) = tail.try_into() => Ok(Some(program)),
+        (355, _) => Err(LoadError::MicrocontrollerRom {
+            count,
+            bytes: tail.len(),
+        }),
+        (_, 0) => Ok(None),
+        _ => Err(LoadError::UnsupportedMiscRoms { count }),
+    }
 }
 
 fn device_console(device: u8) -> Option<Console> {
@@ -1655,7 +1703,7 @@ fn tier2_legacy_memory(
         (74 | 192, _) if legacy => split_memory(8 * KIB, battery),
         (195, _) if legacy => split_memory(8 * KIB, battery),
         (176, _) if legacy => split_memory(8 * KIB, battery),
-        (191 | 194 | 245, _) if legacy => split_memory(8 * KIB, battery),
+        (191 | 194 | 245 | 249, _) if legacy => split_memory(8 * KIB, battery),
         (156 | 518, _) if legacy => split_memory(8 * KIB, battery),
         (198, _) if legacy => (4 * KIB, 8 * KIB),
         (199, _) if legacy => split_memory(32 * KIB, battery),
@@ -1890,6 +1938,8 @@ fn tier2_unif_board(name: &str) -> Option<(u16, u8)> {
         "UNL-22211" => (132, 0),
         "UNL-YOKO" => (264, 0),
         "UNL-DANCE2000" => (518, 0),
+        "UNL-RT-01" => (328, 0),
+        "3D-BLOCK" => (355, 0),
         "UNL-EH8813A" => (519, 0),
         "BMC-GF-401CD" => (285, 1),
         "DREAMTECH01" => (521, 0),

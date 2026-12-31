@@ -370,3 +370,55 @@ impl GfxBackend for Reference {
         Ok(ImageInfo { size: t.size })
     }
 }
+
+#[cfg(test)]
+mod pointer_tests {
+    use super::*;
+    use top_host_api::Ratio;
+
+    /// The pointer names the source pixel that is drawn under it.
+    #[test]
+    fn a_pointer_reads_back_the_pixel_that_the_turned_picture_shows() {
+        const SOURCE: [u32; 2] = [7, 5];
+        let pixels: Vec<u8> = (0..SOURCE[1])
+            .flat_map(|y| (0..SOURCE[0]).flat_map(move |x| (x << 16 | y << 8).to_ne_bytes()))
+            .collect();
+        let frame = FrameRef {
+            pixels: &pixels,
+            width: SOURCE[0],
+            height: SOURCE[1],
+            pitch: SOURCE[0] * 4,
+            format: PixelFormat::Xrgb8888,
+            aspect: Ratio {
+                numerator: 4,
+                denominator: core::num::NonZeroU64::new(3).unwrap(),
+            },
+            field: None,
+        };
+        for (rotation, [width, height]) in [
+            (Rotation::R0, [21, 10]),
+            (Rotation::R90, [10, 21]),
+            (Rotation::R180, [21, 10]),
+            (Rotation::R270, [10, 21]),
+        ] {
+            let mut target = Image::new([30, 30]).unwrap();
+            let image = Rect {
+                x: 4,
+                y: 6,
+                width,
+                height,
+            };
+            blit(&mut target, frame, image, rotation).unwrap();
+            for y in image.y..image.y + height {
+                for x in image.x..image.x + width {
+                    let [red, green, ..] = target.pixels[target.offset(x, y)];
+                    assert_eq!(
+                        crate::picture_pixel([x, y].map(f64::from), image, rotation, SOURCE),
+                        Some([red, green].map(u32::from)),
+                        "{rotation:?} at {x}, {y}"
+                    );
+                }
+            }
+        }
+    }
+}

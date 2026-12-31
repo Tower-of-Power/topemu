@@ -5090,6 +5090,7 @@ dependencies = [
  "top-cart",
  "top-cheats",
  "top-io",
+ "top-pic16c5x",
  "top-state",
  "top-time",
  "top-ym2413",
