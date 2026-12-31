@@ -169,7 +169,7 @@ impl Machine {
     }
 }
 
-fn record(source: &Source, bytes: &[u8], fields: u32) -> io::Result<BenchMovie> {
+pub(crate) fn record(source: &Source, bytes: &[u8], fields: u32) -> io::Result<BenchMovie> {
     let config = Config::default();
     let resolved = launch::resolve(source, bytes, &config, "")
         .map_err(|error| io::Error::other(format!("{error:?}")))?;

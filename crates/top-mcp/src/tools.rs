@@ -4,8 +4,8 @@
 use crate::{
     Result, Server,
     args::{Args, Kind, Param},
-    audio, breakpoints, compare, coverage, input, inspect, io_tools, lspc, native, neo_debug,
-    neogeo, ngcd, provenance, run, script,
+    audio, breakpoints, compare, coverage, input, inspect, io_tools, lspc, movie, native,
+    neo_debug, neogeo, ngcd, provenance, run, script,
     server::Output,
     symbols, trace, ym2610,
 };
@@ -15,6 +15,17 @@ pub(crate) struct Tool {
     pub help: &'static str,
     pub params: &'static [Param],
     pub run: fn(&mut Server, &Args) -> Result<Output>,
+    /// Changes the machine from outside, so a playing movie refuses it.
+    pub writes: bool,
+}
+
+impl Tool {
+    const fn writes(self) -> Self {
+        Self {
+            writes: true,
+            ..self
+        }
+    }
 }
 
 const fn tool(
@@ -28,6 +39,7 @@ const fn tool(
         help,
         params,
         run,
+        writes: false,
     }
 }
 
@@ -236,6 +248,10 @@ const OPTIONS: Param = Param::new(
     Kind::Any,
     "Core options applied on load. Set odyssey2.model to odyssey2 (NTSC), g7000 (PAL), c52 or brazil. Example {\"neogeo_board\": \"aes\"}.",
 );
+
+const MOVIE: Param = Param::new("path", Kind::Text, "The .topmovie file.")
+    .or(&["movie"])
+    .required();
 
 const ROM_PARAMS: &[Param] = &[
     Param::new(
@@ -531,7 +547,8 @@ pub(crate) const TOOLS: &[Tool] = &[
             Param::new("values", Kind::Any, "Object of register name to value.").required(),
         ],
         inspect::write_registers,
-    ),
+    )
+    .writes(),
     tool(
         "cpu.read_memory",
         "Read through a processor's bus, without side effects.",
@@ -543,7 +560,8 @@ pub(crate) const TOOLS: &[Tool] = &[
         "Write memory and read it back. `verified` says whether it took.",
         WRITE,
         inspect::write_tool,
-    ),
+    )
+    .writes(),
     tool(
         "symbols.scope",
         "Discover the current MD-family CPU window for symbols.load or symbols.export.",
@@ -677,7 +695,8 @@ pub(crate) const TOOLS: &[Tool] = &[
         "Write and verify bytes in a memory or native region.",
         WRITE,
         inspect::write_tool,
-    ),
+    )
+    .writes(),
     tool(
         "memory.list",
         "Memories of this system, with handles, sizes and which accept writes.",
@@ -695,7 +714,8 @@ pub(crate) const TOOLS: &[Tool] = &[
         "Write memory and read it back. `verified` says whether it took.",
         WRITE,
         inspect::write_tool,
-    ),
+    )
+    .writes(),
     tool(
         "memory.track_writers",
         "Record the last writer of every byte, from now on.",
@@ -1508,19 +1528,22 @@ pub(crate) const TOOLS: &[Tool] = &[
         "Post one command to the Neo Geo Z80 mailbox. Step explicitly to run its handler.",
         &[Param::new("command", Kind::Integer, "Command byte, 0 through 255.").required()],
         ym2610::send_command,
-    ),
+    )
+    .writes(),
     tool(
         "ym2610.hold_68000",
         "Park or release the Neo Geo 68000 on subsequent execution.",
         &[Param::new("held", Kind::Boolean, "True to park, false to resume.").required()],
         ym2610::hold_68000,
-    ),
+    )
+    .writes(),
     tool(
         "ym2610.reset_sound",
         "Reset the Z80, YM2610 and mailbox without resetting the 68000 or changing its hold.",
         &[],
         ym2610::reset_sound,
-    ),
+    )
+    .writes(),
     tool(
         "ym2610.provenance",
         "Trace Neo Geo command posts, Z80 NMI acceptance, mailbox traffic, YM2610 writes, ADPCM requests and the sample bytes the chip read, with sampled producer PCs.",
@@ -1918,6 +1941,65 @@ pub(crate) const TOOLS: &[Tool] = &[
             ),
         ],
         io_tools::load_state,
+    ),
+    tool(
+        "movie.inspect",
+        "Describe a .topmovie recording without running it: system, digests and names of the media and firmware, start, length in fields, anchors, options, debugger taint, and which files movie.open needs.",
+        &[MOVIE],
+        movie::inspect,
+    ),
+    tool(
+        "movie.open",
+        "Open a .topmovie recording as a session, stopped at its start. The recorded input then drives every run, and all tools that read work at any stop.",
+        &[
+            MOVIE,
+            Param::new(
+                "media",
+                Kind::Strings,
+                "The game files, in the order of `replay.mediaFiles` in movie.inspect, which gives their digests.",
+            ),
+            Param::new(
+                "bios",
+                Kind::Text,
+                "A firmware folder, or an image in it. Images are found by digest.",
+            ),
+            SESSION_NAME,
+            Param::new(
+                "keep_open",
+                Kind::Boolean,
+                "Keep existing sessions open alongside this one. Defaults to true when `name` is set, false otherwise.",
+            ),
+        ],
+        movie::open,
+    ),
+    tool(
+        "movie.play",
+        "Play the movie to a field, or to its end. A breakpoint or the first difference from the recording stops it, and another call goes on.",
+        &[
+            Param::new(
+                "to",
+                Kind::Integer,
+                "Stop after this field of the movie. Defaults to its end.",
+            ),
+            Param::new(
+                "fields",
+                Kind::Integer,
+                "Play this many fields, instead of `to`.",
+            ),
+        ],
+        movie::play,
+    ),
+    tool(
+        "movie.status",
+        "Where the movie stands, the last anchor that matched and the first that differs, with the hashes expected and found.",
+        &[],
+        movie::status,
+    ),
+    tool(
+        "movie.stop",
+        "Leave the movie at this point. The session goes on live and accepts input and writes.",
+        &[],
+        movie::stop,
     ),
     tool(
         "script.run",

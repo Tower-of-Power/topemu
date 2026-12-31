@@ -9,7 +9,8 @@
 //! |---|---|---|---|
 //! | `run_field` | the turn | counted | after the records of the turn |
 //! | `core().push_event` | input latch, `Input` | recorded | the log only |
-//! | `core().probe()` | `Workspace` edits, `with_probe`, GDB | taint | refused |
+//! | `core().probe()` | `Workspace` edits, GDB | taint | refused |
+//! | `core().probe()` | `with_probe` | a write is a taint | reads; a write ends the comparison |
 //! | `load_user` | `Load` | goes back to the anchor of that state file | seeks to it |
 //! | `RuntimeRewind::rewind` | `Rewind`, `RewindHold` | goes back | seeks |
 //! | `undo_user_load` | `UndoLoad` | refused | refused |
@@ -30,6 +31,10 @@
 //! other way in is refused by the gate of the session too, and what goes back
 //! or takes over is refused with [`MovieRefusal::Claim`].
 //!
+//! `with_probe` gives the whole probe, so the driver cannot refuse a write
+//! through it. Its caller does (§2.12), and the driver sees to it that a
+//! playback that was written to claims nothing.
+//!
 //! The rest reads, presents, captures or acknowledges a write of a save file.
 //! No session with a movie takes the lists of the Game Boy Advance yet.
 //!
@@ -45,8 +50,8 @@ use top_host_api::{
 };
 use top_session::VerifyHold;
 use top_workbench::{
-    BenchMovie, Divergence, MovieDefect, Outcome, Player, Position, Record, Recorder, SeatIndex,
-    TaintReason,
+    Anchor, BenchMovie, Divergence, MovieDefect, Outcome, Player, Position, Record, Recorder,
+    SeatIndex, TaintReason,
 };
 
 use super::{
@@ -116,7 +121,8 @@ pub enum MovieMode {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct MovieStatus {
     pub mode: MovieMode,
-    /// Complete turns, counted as the movie counts them.
+    /// Complete turns, counted as the movie counts them. A turn that stopped
+    /// inside its field is not one yet.
     pub turn: u64,
     /// The turn where the movie ends. While recording this is `turn`.
     pub end: u64,
@@ -127,6 +133,8 @@ pub struct MovieStatus {
     pub unchecked: bool,
     /// Known at the end, or from the first difference on.
     pub outcome: Option<Outcome>,
+    /// The turn of the last anchor that a playback matched.
+    pub last_match: Option<u64>,
     /// How the claim of [`MovieCommand::Verify`] stands. `None` for any other
     /// movie.
     pub verification: Option<Verification>,
@@ -320,6 +328,9 @@ pub(crate) struct Playback {
     #[allow(clippy::option_option)] // The outer one says whether it differed.
     pub(crate) diverged: Option<Option<Position>>,
     pub(crate) claim: Claim,
+    /// Where the states saved during this playback were taken. The movie has no
+    /// anchor for them.
+    pub(crate) saved: Vec<Anchor>,
 }
 
 #[derive(Default)]
@@ -387,6 +398,10 @@ impl MovieState {
 
     pub(crate) const fn playing(&self) -> bool {
         matches!(self.deck, Deck::Playing(_) | Deck::Editing(_))
+    }
+
+    pub(crate) const fn editing(&self) -> bool {
+        matches!(self.deck, Deck::Editing(_))
     }
 
     pub(crate) fn ended(&self) -> bool {
@@ -571,6 +586,15 @@ impl MovieState {
         }
     }
 
+    /// A probe wrote to the machine of a playback, which then compares nothing
+    /// more. The cheats of the movie also count as a change of the machine and
+    /// do not come here. What a playback has shown by its end stays shown.
+    pub(crate) fn written(&mut self) {
+        if matches!(self.deck, Deck::Playing(_)) && !self.ended() {
+            self.lost();
+        }
+    }
+
     pub(crate) fn status(&self) -> Option<MovieStatus> {
         let rerecords = |movie: &BenchMovie| {
             let counters = movie.counters.as_ref();
@@ -586,6 +610,7 @@ impl MovieState {
                 tainted: self.tainted,
                 unchecked: editor.live.is_none(),
                 outcome: None,
+                last_match: None,
                 verification: None,
             }),
             Deck::Recording(recorder) => {
@@ -598,6 +623,7 @@ impl MovieState {
                     tainted: self.tainted,
                     unchecked: false,
                     outcome: None,
+                    last_match: None,
                     verification: None,
                 })
             }
@@ -609,12 +635,15 @@ impl MovieState {
                     } else {
                         MovieMode::Playing
                     },
-                    turn: player.position().turns,
+                    // The player counts a turn when it starts.
+                    turn: (player.position().turns)
+                        .saturating_sub(u64::from(self.turn == Turn::Open)),
                     end: player.movie().end,
                     rerecords: rerecords(player.movie()),
                     tainted: self.tainted,
                     unchecked: playback.unchecked || playback.diverged.is_some(),
                     outcome: player.outcome(),
+                    last_match: player.last_match().map(|at| at.turns),
                     verification: playback.claim.status(),
                 })
             }

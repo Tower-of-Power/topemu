@@ -1,0 +1,288 @@
+// SPDX-License-Identifier: MPL-2.0
+//! The movie tools against a made-up playback of six fields on the small
+//! machine, with anchors at the fields 0, 4 and 6.
+use super::*;
+use crate::{
+    MovieDivergence, MovieMark, MovieMode, MovieOutcome, MoviePlayback, MovieRequest, Picture,
+};
+
+const ANCHORS: [u64; 3] = [0, 4, 6];
+const END: u64 = 6;
+
+struct Film {
+    fake: Fake,
+    /// The anchor that does not match.
+    forged: Option<u64>,
+    playback: MoviePlayback,
+    pause: bool,
+}
+
+impl Film {
+    /// What the runtime does before a field of a movie.
+    fn turn(&mut self) {
+        let movie = &mut self.playback;
+        if movie.divergence.is_none() && ANCHORS.contains(&movie.field) {
+            if self.forged == Some(movie.field) {
+                let mark = |state| MovieMark {
+                    edge: movie.field,
+                    state,
+                    output: None,
+                };
+                movie.outcome = Some(MovieOutcome::Diverged);
+                movie.divergence = Some(MovieDivergence {
+                    field: movie.field,
+                    machine: 0,
+                    expected: Some(mark(0xab)),
+                    found: Some(mark(0xcd)),
+                });
+                self.pause = true;
+                return;
+            }
+            movie.last_match = Some(movie.field);
+        }
+        if movie.field == movie.end {
+            movie.mode = MovieMode::Ended;
+            movie.outcome.get_or_insert(MovieOutcome::Reproduced);
+            self.pause = true;
+        }
+    }
+}
+
+impl Machine for Film {
+    fn info(&self) -> MachineInfo {
+        self.fake.info()
+    }
+    fn cut(&self) -> Time {
+        self.fake.cut()
+    }
+    fn movie(&self) -> Option<MoviePlayback> {
+        Some(self.playback.clone())
+    }
+    fn take_movie_pause(&mut self) -> bool {
+        std::mem::take(&mut self.pause)
+    }
+    fn stop_movie(&mut self) -> Result<()> {
+        self.playback.mode = MovieMode::Live;
+        Ok(())
+    }
+    fn run_field(&mut self) -> Result<Option<StopReason>> {
+        match self.playback.mode {
+            MovieMode::Playing => {
+                self.turn();
+                if self.pause {
+                    return Ok(None);
+                }
+                self.playback.field += 1;
+            }
+            MovieMode::Ended => self.playback.mode = MovieMode::Live,
+            MovieMode::Live => {}
+        }
+        self.fake.run_field()
+    }
+    fn input(&mut self, event: HostEvent) -> Result<()> {
+        self.fake.input(event)
+    }
+    fn probe(&mut self, operation: ProbeOperation) -> Result<()> {
+        self.fake.probe(operation)
+    }
+    fn picture(&mut self) -> Result<Picture> {
+        self.fake.picture()
+    }
+    fn save_state(&mut self) -> Result<Vec<u8>> {
+        self.fake.save_state()
+    }
+    fn load_state(&mut self, state: Vec<u8>) -> Result<()> {
+        self.fake.load_state(state)
+    }
+}
+
+struct Projector {
+    forged: Option<u64>,
+}
+
+impl Opener for Projector {
+    fn open(&mut self, _: &LoadRequest) -> Result<Box<dyn Machine>> {
+        Ok(Box::new(Fake::new()))
+    }
+    fn inspect_movie(&self, path: &std::path::Path) -> Result<Value> {
+        Ok(json!({"read": path}))
+    }
+    fn open_movie(&mut self, request: &MovieRequest) -> Result<Box<dyn Machine>> {
+        if request.media != [std::path::PathBuf::from("game.md")] {
+            return Err(ToolError::new("The cartridge is another one."));
+        }
+        assert_eq!(request.bios.as_deref(), Some(std::path::Path::new("bios")));
+        Ok(Box::new(Film {
+            fake: Fake::new(),
+            forged: self.forged,
+            playback: MoviePlayback {
+                end: END,
+                ..MoviePlayback::default()
+            },
+            pause: false,
+        }))
+    }
+}
+
+fn film(forged: Option<u64>) -> Server {
+    let mut server = Server::new(Box::new(Projector { forged }));
+    let opened = call(
+        &mut server,
+        "movie.open",
+        json!({"path": "bug.topmovie", "media": ["game.md"], "bios": "bios"}),
+    )
+    .unwrap();
+    assert_eq!(opened["cpus"], json!(["m68k"]));
+    assert_eq!(opened["movie"]["mode"], "playing");
+    assert_eq!(opened["movie"]["endField"], END);
+    server
+}
+
+#[test]
+fn a_host_without_movies_and_a_game_without_one_say_so() {
+    let mut server = open();
+    for tool in ["movie.inspect", "movie.open"] {
+        assert_eq!(
+            call(&mut server, tool, json!({"path": "a"})).unwrap_err(),
+            "Movies are unavailable."
+        );
+    }
+    for tool in ["movie.play", "movie.status", "movie.stop"] {
+        let error = call(&mut server, tool, json!({})).unwrap_err();
+        assert!(error.contains("movie.open"), "{error}");
+    }
+}
+
+#[test]
+fn inspect_reads_a_file_with_no_session_open() {
+    let mut server = Server::new(Box::new(Projector { forged: None }));
+    let report = call(&mut server, "movie.inspect", json!({"path": "a"})).unwrap();
+    assert_eq!(report["read"], "a");
+}
+
+#[test]
+fn a_refused_movie_keeps_the_open_game() {
+    let mut server = film(None);
+    let wrong = json!({"path": "bug.topmovie", "media": ["other.md"]});
+    let error = call(&mut server, "movie.open", wrong).unwrap_err();
+    assert_eq!(error, "The cartridge is another one.");
+    let status = call(&mut server, "movie.status", json!({})).unwrap();
+    assert_eq!(status["session"], "session-1");
+}
+
+#[test]
+fn a_movie_plays_to_a_field_field_by_field_and_to_its_end() {
+    let mut server = film(None);
+    let run = call(&mut server, "movie.play", json!({"to": 3})).unwrap();
+    assert_eq!(run["frames"], 3);
+    assert_eq!(run["reached"], true);
+    assert_eq!(run["breakpoint_hit"], Value::Null);
+    let run = call(&mut server, "movie.play", json!({"fields": 1})).unwrap();
+    assert_eq!(run["status"]["movie"]["field"], 4);
+    // The ordinary run plays the movie too.
+    let run = call(&mut server, "run.step_frames", json!({})).unwrap();
+    assert_eq!(run["status"]["movie"]["field"], 5);
+    assert_eq!(run["status"]["movie"]["lastMatch"], 4);
+
+    let run = call(&mut server, "movie.play", json!({})).unwrap();
+    assert_eq!(run["frames"], 1);
+    assert_eq!(run["reached"], true);
+    assert_eq!(run["breakpoint_hit"]["movie"]["outcome"], "reproduced");
+    assert_eq!(run["status"]["frame"], END);
+    assert_eq!(run["status"]["movie"]["mode"], "ended");
+    assert_eq!(run["status"]["movie"]["lastMatch"], END);
+
+    let error = call(&mut server, "movie.play", json!({})).unwrap_err();
+    assert!(error.contains("run.step_frames"), "{error}");
+    let run = call(&mut server, "run.step_frames", json!({"frames": 2})).unwrap();
+    assert_eq!(run["frames"], 2);
+    assert_eq!(run["status"]["movie"]["mode"], "live");
+}
+
+#[test]
+fn play_refuses_a_field_that_it_cannot_reach() {
+    let mut server = film(None);
+    call(&mut server, "movie.play", json!({"to": 3})).unwrap();
+    for (arguments, part) in [
+        (json!({"to": 2}), "already at field 3"),
+        (json!({"to": 7}), "ends at field 6"),
+        (json!({"fields": 4}), "ends at field 6"),
+        (json!({"to": 4, "fields": 1}), "not both"),
+    ] {
+        let error = call(&mut server, "movie.play", arguments).unwrap_err();
+        assert!(error.contains(part), "{error}");
+    }
+}
+
+#[test]
+fn a_breakpoint_stops_the_movie_and_playing_goes_on() {
+    let mut server = film(None);
+    let point = call(&mut server, "breakpoint.create", json!({"address": "0x24"})).unwrap();
+    let run = call(&mut server, "movie.play", json!({})).unwrap();
+    assert_eq!(run["frames"], 2);
+    assert_eq!(run["reached"], false);
+    assert_eq!(run["breakpoint_hit"]["handle"], point["handle"]);
+    assert_eq!(run["status"]["movie"]["mode"], "playing");
+    let run = call(&mut server, "movie.play", json!({})).unwrap();
+    assert_eq!(run["frames"], 4);
+    assert_eq!(run["breakpoint_hit"]["movie"]["outcome"], "reproduced");
+}
+
+#[test]
+fn the_first_difference_stops_the_movie_once_and_is_reported() {
+    let mut server = film(Some(4));
+    let run = call(&mut server, "movie.play", json!({})).unwrap();
+    assert_eq!(run["frames"], 4);
+    assert_eq!(run["reached"], false);
+    let reason = run["breakpoint_hit"]["reason"].as_str().unwrap();
+    assert!(reason.contains("at field 4"), "{reason}");
+    assert!(reason.contains("matched is at field 0"), "{reason}");
+
+    let status = call(&mut server, "movie.status", json!({})).unwrap();
+    assert_eq!(status["lastMatch"], 0);
+    assert_eq!(status["divergence"]["field"], 4);
+    assert_eq!(
+        status["divergence"]["expected"]["state"],
+        "00000000000000ab"
+    );
+    assert_eq!(status["divergence"]["found"]["state"], "00000000000000cd");
+
+    let run = call(&mut server, "movie.play", json!({})).unwrap();
+    assert_eq!(run["frames"], 2);
+    let end = &run["breakpoint_hit"]["movie"];
+    assert_eq!(end["mode"], "ended");
+    assert_eq!(end["outcome"], "diverged");
+    assert_eq!(end["lastMatch"], 0);
+}
+
+#[test]
+fn writes_wait_until_the_session_is_live() {
+    let mut server = film(None);
+    call(&mut server, "movie.play", json!({"to": 2})).unwrap();
+    let write = json!({"address": 0x20, "bytes": [1]});
+    let error = call(&mut server, "cpu.write_memory", write.clone()).unwrap_err();
+    assert!(error.contains("movie.stop"), "{error}");
+    call(&mut server, "cpu.read_memory", json!({"address": 0x20})).unwrap();
+
+    let status = call(&mut server, "movie.stop", json!({})).unwrap();
+    assert_eq!(status["movie"]["mode"], "live");
+    assert_eq!(status["movie"]["field"], 2);
+    call(&mut server, "cpu.write_memory", write).unwrap();
+    let run = call(&mut server, "run.step_frames", json!({"frames": 9})).unwrap();
+    assert_eq!(run["frames"], 9);
+    // Again changes nothing.
+    call(&mut server, "movie.stop", json!({})).unwrap();
+}
+
+#[test]
+fn every_tool_that_writes_is_guarded() {
+    for tool in crate::tools::TOOLS {
+        let writes = tool.name.contains("write_") && !tool.name.contains("writers")
+            || tool.name.ends_with(".write")
+            || matches!(
+                tool.name,
+                "ym2610.send_command" | "ym2610.hold_68000" | "ym2610.reset_sound"
+            );
+        assert_eq!(tool.writes, writes, "{}", tool.name);
+    }
+}

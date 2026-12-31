@@ -33,7 +33,7 @@ const RUN_HOST_BIT: u16 = 1 << 3;
 
 /// A small synthetic `HuCard` ROM that maps I/O and WRAM and latches pressed
 /// joypad buttons into `$2000`.
-fn reader_rom(fill: u8) -> Vec<u8> {
+pub(super) fn reader_rom(fill: u8) -> Vec<u8> {
     let mut rom = vec![fill; 0x2000];
     let program = [
         0xa9, 0xff, // LDA #$FF
@@ -52,7 +52,7 @@ fn reader_rom(fill: u8) -> Vec<u8> {
     rom
 }
 
-fn boot_pce(profile: PceProfile, rom: &[u8], accessories: PceAccessories) -> PceSession {
+pub(super) fn boot_pce(profile: PceProfile, rom: &[u8], accessories: PceAccessories) -> PceSession {
     PceSession::boot_with_accessories(profile, rom, accessories, NonZeroU64::MIN).unwrap()
 }
 

@@ -230,6 +230,9 @@ impl Session {
         if let Some(tape) = self.machine.tape() {
             value["tape"] = crate::io_tools::deck_json(&tape);
         }
+        if let Some(movie) = self.machine.movie() {
+            value["movie"] = crate::movie::playback_json(&movie);
+        }
         if let Some(ms) = self.virtual_time_ms() {
             value["virtual_time_ms"] = ms.into();
         }
@@ -369,6 +372,16 @@ impl Server {
             .is_some_and(reference)
     }
 
+    /// The called session takes its input from a movie, so its machine must not
+    /// be changed (ADR-0042 §2.12).
+    fn plays_movie(&self) -> bool {
+        self.target_handle()
+            .ok()
+            .and_then(|handle| self.sessions.get(&handle))
+            .and_then(|session| session.machine.movie())
+            .is_some_and(|movie| movie.mode == crate::MovieMode::Playing)
+    }
+
     /// Check the arguments, run the tool and record a call that worked.
     pub(crate) fn call(&mut self, tool: &Tool, given: &Map<String, Value>) -> Result<Output> {
         let args = Args::check(tool.name, tool.params, given)?;
@@ -383,7 +396,14 @@ impl Server {
             }
         }
         let reference = self.references_mame(tool.name, &args);
-        let result = (tool.run)(self, &args);
+        let result = if tool.writes && self.plays_movie() {
+            Err(ToolError(format!(
+                "{} would change the machine while the movie plays. Call movie.stop first to go on live from here.",
+                tool.name
+            )))
+        } else {
+            (tool.run)(self, &args)
+        };
         self.target = previous_target;
         let mut output = result?;
         if reference && let Some(object) = output.value.as_object_mut() {

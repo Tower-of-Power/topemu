@@ -1029,7 +1029,8 @@ impl Driver<'_> {
                     self.publish_status();
                 }
                 Ok(Message::Debug(operation)) => {
-                    let probe = if self.movie.playing() {
+                    let modified = self.status.debug_modified;
+                    let probe = if self.movie.editing() {
                         Err(MovieRefusal::Active.into())
                     } else if self.status.paused && !self.status.rewinding {
                         self.probe()
@@ -1038,6 +1039,9 @@ impl Driver<'_> {
                     };
                     operation(probe);
                     self.debug_status();
+                    if self.status.debug_modified && !modified {
+                        self.movie.written();
+                    }
                     self.publish_status();
                 }
                 Ok(Message::CommitSave(reply)) => {

@@ -18,7 +18,7 @@ use std::{
 use sha2::{Digest as _, Sha256};
 use top_host_api::{entry_binds, wire::Entry};
 pub use top_workbench::{
-    BenchMovie, Divergence, FileError, MAX_MOVIE_FILE_BYTES, MAX_MOVIE_TURNS, Outcome,
+    BenchMovie, Divergence, FileError, MAX_MOVIE_FILE_BYTES, MAX_MOVIE_TURNS, Mark, Outcome,
 };
 use top_workbench::{Console, Manifest, Medium, SeatIdentity, SeatManifest};
 

@@ -30,6 +30,7 @@ mod md;
 mod md_annotations;
 mod md_cdc;
 mod md_chains;
+mod movie;
 mod native;
 mod neo_annotations;
 mod neo_debug;
@@ -135,6 +136,71 @@ pub struct LoadRequest {
     pub options: BTreeMap<String, String>,
 }
 
+/// What `movie.open` asks the host to open.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct MovieRequest {
+    pub path: PathBuf,
+    /// The game files, in the order that `movie.inspect` lists them.
+    pub media: Vec<PathBuf>,
+    /// A firmware folder, or an image in it.
+    pub bios: Option<PathBuf>,
+}
+
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum MovieMode {
+    /// The input comes from the movie.
+    #[default]
+    Playing,
+    /// At the end of the movie. The next field goes on live.
+    Ended,
+    /// The movie is over or was stopped, and the session went on without it.
+    Live,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum MovieOutcome {
+    /// Every anchor matched, the last one included.
+    Reproduced,
+    Diverged,
+    /// Nothing contradicts the movie and not enough confirms it.
+    Unchecked,
+}
+
+/// What an anchor compares of one machine.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct MovieMark {
+    pub edge: u64,
+    pub state: u64,
+    /// Video and audio digests of the last field, where the anchor has them.
+    pub output: Option<(u64, u64)>,
+}
+
+/// The first anchor that the machine did not reproduce.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct MovieDivergence {
+    pub field: u64,
+    /// Counted from 0, for a movie of several machines.
+    pub machine: usize,
+    pub expected: Option<MovieMark>,
+    pub found: Option<MovieMark>,
+}
+
+/// Where the playback of a movie stands.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct MoviePlayback {
+    pub mode: MovieMode,
+    /// Complete fields, counted as the movie counts them. For a live session,
+    /// the field where it left the movie.
+    pub field: u64,
+    pub end: u64,
+    /// The field of the last anchor that matched.
+    pub last_match: Option<u64>,
+    pub divergence: Option<MovieDivergence>,
+    pub outcome: Option<MovieOutcome>,
+    /// The machine refused an input of the movie, which ended the playback.
+    pub refused: Option<String>,
+}
+
 /// Exact nominal video/audio rates and native geometry reported by a session.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct AvSummary {
@@ -226,6 +292,25 @@ pub trait Machine {
     /// The cassette deck at the current cut, for a game that loads from one.
     fn tape(&self) -> Option<TapeStatus> {
         None
+    }
+
+    /// The movie this session was opened from, also after it went live.
+    fn movie(&self) -> Option<MoviePlayback> {
+        None
+    }
+
+    /// The last [`Self::run_field`] ran nothing, because the playback ended or
+    /// found a difference. Clears the notice.
+    fn take_movie_pause(&mut self) -> bool {
+        false
+    }
+
+    /// Leave the movie at the current cut and go on live.
+    ///
+    /// # Errors
+    /// The session plays no movie or refused.
+    fn stop_movie(&mut self) -> Result<()> {
+        Err(ToolError::new("This session plays no movie."))
     }
 
     /// Drain canonical stereo PCM batches captured since the previous call.
@@ -325,6 +410,23 @@ pub trait Opener {
         _request: &LoadRequest,
     ) -> Result<Box<dyn Machine>> {
         Err(ToolError::new("Libretro hosting is unavailable."))
+    }
+
+    /// Describe a movie file without running it.
+    ///
+    /// # Errors
+    /// The file is no readable movie, or the host plays none.
+    fn inspect_movie(&self, _path: &Path) -> Result<serde_json::Value> {
+        Err(ToolError::new("Movies are unavailable."))
+    }
+
+    /// Open a movie stopped at its start.
+    ///
+    /// # Errors
+    /// The media, the firmware or the machine are not those of the movie. The
+    /// message says which, with the digests expected and found.
+    fn open_movie(&mut self, _request: &MovieRequest) -> Result<Box<dyn Machine>> {
+        Err(ToolError::new("Movies are unavailable."))
     }
 
     /// Open a stopped game at its initial cut or after explicit scripted fields.

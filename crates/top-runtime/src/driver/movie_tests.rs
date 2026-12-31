@@ -32,6 +32,7 @@ mod mixed;
 mod odyssey;
 mod pce;
 mod pippin;
+mod registry;
 mod roll;
 mod verify;
 
@@ -861,4 +862,112 @@ fn a_movie_that_goes_on_after_a_wrong_float_mode_claims_nothing() {
     assert!(rig.driver.movie.status().unwrap().tainted);
     let movie = rig.stop();
     assert_eq!(replay(&movie, false), MovieEvent::Ended(Outcome::Unchecked));
+}
+
+/// `with_probe` on a paused rig.
+fn probe<T: Send + 'static>(
+    rig: &mut Rig<'_>,
+    operation: impl FnOnce(&mut dyn top_host_api::Probe) -> T + Send + 'static,
+) -> Result<T, CommandError> {
+    let (send, receive) = mpsc::channel();
+    let operation = Box::new(move |probe: Result<&mut dyn top_host_api::Probe, _>| {
+        send.send(probe.map(operation)).unwrap();
+    });
+    rig._commands.send(Message::Debug(operation)).unwrap();
+    rig.driver.admit_commands();
+    receive.recv().unwrap()
+}
+
+#[test]
+fn a_state_saved_during_a_playback_seeks_and_a_stop_inside_a_field_is_not_a_turn() {
+    let clock = VirtualClock::default();
+    let mut rig = rig(&clock, reader(), Some(held_left()));
+    rig.record();
+    rig.run(12);
+    let movie = rig.stop();
+
+    let mut player = self::rig(&clock, reader(), None);
+    player.play(&movie).unwrap();
+    // Between two inputs of the movie.
+    player.run(5);
+    let label = "slot".into();
+    let Reply::State(saved) = player.driver.command(Command::Save { label }).unwrap() else {
+        panic!("no state")
+    };
+    let cut = player.driver.session.cut();
+    player.run(5);
+
+    // An instruction into the field, which the next run completes.
+    let turn = |rig: &Rig<'_>| rig.driver.movie.status().unwrap().turn;
+    let master = top_session::M68K;
+    let step = Command::Step(top_host_api::StepUnit::Instruction { master });
+    player.driver.command(step).unwrap();
+    player.driver.run(true);
+    assert!(player.driver.movie.turn_open());
+    assert_eq!(turn(&player), 10);
+    let load = |rig: &mut Rig<'_>| rig.driver.command(Command::Load(saved.clone()));
+    assert_eq!(refusal(load(&mut player)), MovieRefusal::InsideField);
+    player.run(1);
+    assert_eq!(turn(&player), 11);
+
+    load(&mut player).unwrap();
+    assert_eq!((turn(&player), player.driver.session.cut()), (5, cut));
+    assert_eq!(player.paused_by(), REPRODUCED);
+
+    // Another playback did not save it.
+    let mut player = self::rig(&clock, reader(), None);
+    player.play(&movie).unwrap();
+    player.run(1);
+    assert_eq!(refusal(load(&mut player)), MovieRefusal::OffTimeline);
+}
+
+#[test]
+fn a_probe_reads_a_playback_and_its_write_ends_the_comparison() {
+    // Work RAM, where `reader` keeps its sum.
+    let ram = top_host_api::AddressSpace(3);
+    let clock = VirtualClock::default();
+    let mut rig = rig(&clock, reader(), Some(held_left()));
+    rig.record();
+    rig.run(12);
+    let movie = rig.stop();
+
+    let mut player = self::rig(&clock, reader(), None);
+    player.play(&movie).unwrap();
+    player.run(5);
+    let read = |rig: &mut Rig<'_>| {
+        probe(rig, move |probe| {
+            let mut bytes = [0; 4];
+            probe.peek(ram, 0, &mut bytes).unwrap();
+            bytes
+        })
+        .unwrap()
+    };
+    let before = read(&mut player);
+    assert_ne!(before, [0; 4]);
+    player.run(1);
+    assert_ne!(read(&mut player), before);
+    let status = player.driver.movie.status().unwrap();
+    assert_eq!((status.turn, status.last_match), (6, Some(0)));
+    assert!(!status.unchecked);
+    assert_eq!(player.paused_by(), REPRODUCED);
+    // A write after the end is of the live game, and takes nothing back.
+    probe(&mut player, move |probe| {
+        probe.edit_memory(ram, 0x1000, &[1])
+    })
+    .unwrap()
+    .unwrap();
+    let status = player.driver.movie.status().unwrap();
+    assert_eq!(status.outcome, Some(Outcome::Reproduced));
+    assert_eq!(status.last_match, Some(12));
+
+    let mut player = self::rig(&clock, reader(), None);
+    player.play(&movie).unwrap();
+    player.run(5);
+    probe(&mut player, move |probe| {
+        probe.edit_memory(ram, 0x1000, &[1])
+    })
+    .unwrap()
+    .unwrap();
+    assert!(player.driver.movie.status().unwrap().unchecked);
+    assert_eq!(player.paused_by(), MovieEvent::Ended(Outcome::Unchecked));
 }

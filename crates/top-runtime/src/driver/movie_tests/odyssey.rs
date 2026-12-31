@@ -8,7 +8,7 @@ use top_session::OdysseySession;
 use super::*;
 use crate::launch::odyssey::from_movie;
 
-fn console(card: Card, lock: VerticalLock) -> OdysseySession {
+pub(super) fn console(card: Card, lock: VerticalLock) -> OdysseySession {
     let config = Config {
         links: card.links(),
         lock,

@@ -80,11 +80,11 @@ fn power_on(rom: &[u8], boot: BootSource) -> System<Gb> {
     System::gb_power_on(config, rom.into(), None, NonZeroU64::MIN).unwrap()
 }
 
-fn handover(rom: &[u8]) -> System<Gb> {
+pub(super) fn handover(rom: &[u8]) -> System<Gb> {
     power_on(rom, BootSource::DeterministicHandover)
 }
 
-fn couple(seats: [System<Gb>; 2], options: GbPairOptions) -> GbPairSession {
+pub(super) fn couple(seats: [System<Gb>; 2], options: GbPairOptions) -> GbPairSession {
     let system = System::<GbPair>::gb_pair_from_seats(seats, options, NonZeroU64::MIN).unwrap();
     GbPairSession::from_gb_pair_system(system)
 }

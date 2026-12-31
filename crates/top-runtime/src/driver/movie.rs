@@ -5,7 +5,7 @@ mod roll;
 
 use top_session::{GuardError, slot_file, xxh64};
 use top_workbench::{
-    ANCHOR_INTERVAL, BenchFile, BenchIdentity, BenchMovie, Cue, InputRouter, LAW_REVISION,
+    ANCHOR_INTERVAL, Anchor, BenchFile, BenchIdentity, BenchMovie, Cue, InputRouter, LAW_REVISION,
     Manifest, Mark, MovieStart, Outcome, PlacedSeat, Player, Position, Record, Recorder, Route,
     SeatClock, SeatImage, SeatManifest, SeatState,
 };
@@ -295,6 +295,7 @@ impl Driver<'_> {
             ended: false,
             diverged: None,
             claim: Claim::Held(hold),
+            saved: Vec::new(),
         })));
         self.debug_status();
         self.configure_rewind();
@@ -352,13 +353,15 @@ impl Driver<'_> {
             ended: false,
             diverged: None,
             claim: Claim::None,
+            saved: Vec::new(),
         })));
         self.configure_rewind();
         Ok(())
     }
 
     /// Load a state file. During a movie it must be one that was saved on its
-    /// timeline, and the movie goes on from there.
+    /// timeline, while it was recorded or during this playback, and the movie
+    /// goes on from there.
     pub(super) fn load_state(&mut self, bytes: &[u8]) -> Result<(), CommandError> {
         let refused = |error| CommandError::Load(GuardError::Load(error));
         let slot = crate::slot::open(bytes).map_err(refused)?;
@@ -377,7 +380,12 @@ impl Driver<'_> {
         }
         // Known before the machine is touched.
         let file = Some(xxh64(0, bytes));
-        let anchor = movie.anchors.iter().rev().find(|a| a.saved == file);
+        let saved = match &self.movie.deck {
+            Deck::Playing(playback) => &playback.saved[..],
+            _ => &[],
+        };
+        let anchors = movie.anchors.iter().chain(saved);
+        let anchor = anchors.rev().find(|anchor| anchor.saved == file);
         let Some(anchor) = anchor.cloned() else {
             return Err(MovieRefusal::OffTimeline.into());
         };
@@ -437,19 +445,29 @@ impl Driver<'_> {
         }
     }
 
-    /// Save a state. A recording remembers the session's file, so that it can go
-    /// back to it. The label and picture around the file are not part of that.
+    /// Save a state. A movie remembers the session's file, so that it can go
+    /// back to it. A recording keeps that place, a playback forgets it at its end. The label and picture around the file are not part of that.
     pub(super) fn save_state(&mut self, label: &str) -> Result<Reply, CommandError> {
-        let marks = if self.movie.recorder().is_some() && !self.movie.turn_open() {
+        let marks = if !self.movie.idle() && !self.movie.turn_open() {
             self.marks().ok()
         } else {
             None
         };
         let bytes = self.session.save_user(label).map_err(CommandError::State)?;
-        if let (Some(marks), Some(recorder)) = (marks, self.movie.recorder())
-            && let Err(error) = recorder.anchor(marks, Some(xxh64(0, &bytes)))
-        {
-            crate::diagnostic_log(&format!("movie anchor: {error:?}"));
+        if let Some(seats) = marks {
+            let saved = Some(xxh64(0, &bytes));
+            match &mut self.movie.deck {
+                Deck::Recording(recorder) => {
+                    if let Err(error) = recorder.anchor(seats, saved) {
+                        crate::diagnostic_log(&format!("movie anchor: {error:?}"));
+                    }
+                }
+                Deck::Playing(playback) => {
+                    let at = playback.player.position();
+                    playback.saved.push(Anchor { at, saved, seats });
+                }
+                Deck::Idle | Deck::Editing(_) => {}
+            }
         }
         crate::session::listable_with_thumb(
             &mut *self.session,

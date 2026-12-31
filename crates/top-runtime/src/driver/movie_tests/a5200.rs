@@ -18,7 +18,7 @@ const PROGRAM: &[u8] = &[
     0x78, 0xa9, 0x28, 0x8d, 0x1a, 0xc0, 0xe6, 0x80, 0x4c, 0x06, 0xb0,
 ];
 
-fn cartridge() -> [u8; 4096] {
+pub(super) fn cartridge() -> [u8; 4096] {
     let mut image = [0; 4096];
     image[..PROGRAM.len()].copy_from_slice(PROGRAM);
     image
@@ -30,7 +30,7 @@ fn test_bios() -> [u8; 2048] {
     bios
 }
 
-fn console(
+pub(super) fn console(
     image: &[u8],
     config: Config,
     role: FirmwareRole,

@@ -3,6 +3,7 @@
 //! core thread that only advances when a tool asks.
 
 mod libretro;
+mod movie;
 
 use std::{
     ffi::OsString,
@@ -21,8 +22,8 @@ use top_host_api::{
     Ym2610VgmCapture,
 };
 use top_mcp::{
-    AudioChunk, AvSummary, LoadRequest, Machine, MachineInfo, Opener, OptionSummary, Picture,
-    ProbeOperation, Result, Server, ToolError, VgmExport,
+    AudioChunk, AvSummary, LoadRequest, Machine, MachineInfo, MoviePlayback, MovieRequest, Opener,
+    OptionSummary, Picture, ProbeOperation, Result, Server, ToolError, VgmExport,
 };
 use top_music::vgm::{self, OpnbBank, Ym2610Capture, Ym2610CaptureWrite};
 use top_runtime::{
@@ -31,6 +32,7 @@ use top_runtime::{
     config::Config,
     content::{CARTRIDGE_SYSTEM, CARTRIDGE_SYSTEMS},
     input::ConsoleAction,
+    movie::MovieCommand,
 };
 use top_ui::settings::DataFolder;
 
@@ -157,10 +159,10 @@ impl Host {
 
     /// The firmware folder: the call's, then the command line's, then the
     /// one the desktop uses.
-    fn bios_folder(&self, request: &LoadRequest) -> Result<PathBuf> {
-        if let Some(bios) = &request.bios {
+    fn bios_folder(&self, bios: Option<&Path>) -> Result<PathBuf> {
+        if let Some(bios) = bios {
             if bios.is_dir() {
-                return Ok(bios.clone());
+                return Ok(bios.to_owned());
             }
             if !bios.is_file() {
                 return Err(ToolError(format!(
@@ -315,6 +317,7 @@ impl Host {
             presenter: Presenter::new(Reference::default()),
             last_composed: None,
             pcm_buf,
+            movie: None,
             _scratch: None,
         }))
     }
@@ -392,7 +395,7 @@ impl Opener for Host {
         crate::bios::set_path(
             &mut config,
             crate::bios::FOLDER,
-            Some(&self.bios_folder(request)?.to_string_lossy()),
+            Some(&self.bios_folder(request.bios.as_deref())?.to_string_lossy()),
         );
         let source = Source::file(&request.path);
         apply_launch_options(&mut config, &source, request, asked)?;
@@ -410,6 +413,14 @@ impl Opener for Host {
         .map_err(format_refusal)?;
         check_system(asked, &staged)?;
         start(request, &staged, scratch)
+    }
+
+    fn inspect_movie(&self, path: &Path) -> Result<serde_json::Value> {
+        movie::inspect(path)
+    }
+
+    fn open_movie(&mut self, request: &MovieRequest) -> Result<Box<dyn Machine>> {
+        self.start_movie(request)
     }
 
     fn libretro_cores(&self) -> Result<Vec<top_mcp::LibretroCore>> {
@@ -472,6 +483,7 @@ fn start(
         presenter: Presenter::new(Reference::default()),
         last_composed: None,
         pcm_buf,
+        movie: None,
         _scratch: scratch,
     }))
 }
@@ -510,6 +522,8 @@ struct Session {
     /// the same native 320x224 dimensions instead of falling back to 1280x224.
     last_composed: Option<Picture>,
     pcm_buf: PcmQueue,
+    /// The movie that the session was opened from.
+    movie: Option<movie::Playback>,
     _scratch: Option<TempDir>,
 }
 
@@ -518,6 +532,7 @@ fn refusal(error: CommandError) -> ToolError {
         CommandError::Debug(error) => error.into(),
         CommandError::MustBePaused => ToolError::new("The game is running."),
         CommandError::Io(error) => ToolError(error.to_string()),
+        CommandError::Movie(error) => ToolError(format!("The session refused: {error}.")),
         error => ToolError(format!("The session refused: {error:?}")),
     }
 }
@@ -556,6 +571,11 @@ impl Session {
                         result,
                     } if received == tag => reply = Some(result.map_err(refusal)?),
                     Event::Stopped(reason) => stop = Some(reason),
+                    Event::Movie(event) => {
+                        if let Some(movie) = &mut self.movie {
+                            movie.paused(event);
+                        }
+                    }
                     Event::InputFailed(error) => {
                         return Err(ToolError(format!("The input was refused: {error:?}")));
                     }
@@ -565,6 +585,9 @@ impl Session {
             if let Some(reply) = reply.take() {
                 // The core queues a stop before the reply to the command.
                 self.presenter.take(&mut self.game.frames);
+                if let Some(movie) = &mut self.movie {
+                    movie.follow(self.game.runtime.status().movie);
+                }
                 return Ok((reply, stop));
             }
             if gone {
@@ -606,7 +629,9 @@ impl Machine for Session {
     }
 
     fn initial_fields(&self) -> u64 {
-        self.xegs_initial_fields.unwrap_or(0)
+        self.xegs_initial_fields
+            .or(self.movie.as_ref().map(movie::Playback::start))
+            .unwrap_or(0)
     }
 
     fn field_digests(&self) -> Option<(u64, u64)> {
@@ -634,6 +659,18 @@ impl Machine for Session {
 
     fn tape(&self) -> Option<TapeStatus> {
         self.game.runtime.status().tape
+    }
+
+    fn movie(&self) -> Option<MoviePlayback> {
+        self.movie.as_ref().map(movie::Playback::report)
+    }
+
+    fn take_movie_pause(&mut self) -> bool {
+        self.movie.as_mut().is_some_and(movie::Playback::take_pause)
+    }
+
+    fn stop_movie(&mut self) -> Result<()> {
+        self.command(Command::Movie(MovieCommand::Stop)).map(drop)
     }
 
     fn take_audio(&mut self) -> Vec<AudioChunk> {

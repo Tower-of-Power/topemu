@@ -30,21 +30,21 @@ use crate::launch::lynx::{
 /// Latches the latest non-zero `JOYSTICK` (`$FCB0`) byte into `$80` so both
 /// dropped and reordered pad inputs persist in the final `state_hash` after
 /// the buttons are released.
-const PAD_READER: &[u8] = &[
+pub(super) const PAD_READER: &[u8] = &[
     0xad, 0xb0, 0xfc, // LDA JOYSTICK ($FCB0)
     0xf0, 0x02, // BEQ +2 (keep last non-zero)
     0x85, 0x80, // STA $80
     0x80, 0xf7, // BRA $0200
 ];
 
-fn bll(code: &[u8]) -> Vec<u8> {
+pub(super) fn bll(code: &[u8]) -> Vec<u8> {
     let len = u16::try_from(10 + code.len()).unwrap().to_be_bytes();
     let mut image = vec![0x80, 8, 2, 0, len[0], len[1], b'B', b'S', b'9', b'3'];
     image.extend_from_slice(code);
     image
 }
 
-fn standalone(image: &[u8], config: LynxConfig) -> LynxSession {
+pub(super) fn standalone(image: &[u8], config: LynxConfig) -> LynxSession {
     let cart = resolve(image, ResolveOptions::default()).unwrap();
     LynxSession::boot(
         &cart,
