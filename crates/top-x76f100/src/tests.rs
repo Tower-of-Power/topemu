@@ -341,10 +341,26 @@ fn unsupported_commands_get_no_acknowledge() {
 }
 
 #[test]
-fn deselecting_or_stopping_drops_an_accepted_password() {
+fn a_stop_in_standby_keeps_an_accepted_password() {
+    let mut host = Host::new();
+    host.login(0x81, READ);
+    // The cycle ends between the refused poll and its stop.
+    assert!(!host.command(POLL_PASSWORD));
+    host.wait();
+    host.stop();
+    assert!(host.command(POLL_PASSWORD));
+    assert_eq!(host.receive(false), image()[ARRAY]);
+    // This stop ends the transfer, and the access with it.
+    host.stop();
+    assert!(!host.command(POLL_PASSWORD));
+}
+
+#[test]
+fn deselecting_or_stopping_a_transfer_drops_an_accepted_password() {
     let mut host = Host::new();
     host.login(0x81, READ);
     host.wait();
+    host.start();
     host.stop();
     assert!(!host.command(POLL_PASSWORD));
     host.login(0x81, READ);
@@ -383,21 +399,68 @@ fn response_to_reset_is_sent_low_bit_first_and_repeats() {
     assert!((0..32).all(|_| host.clock(true)));
 }
 
+fn response(host: &mut Host) -> [u8; 4] {
+    [(); 4].map(|()| (0..8).fold(0, |byte, bit| byte | (u8::from(host.clock(true)) << bit)))
+}
+
 #[test]
-fn a_reset_pulse_aborts_a_transfer_and_waits_for_a_cycle() {
+fn a_reset_pulse_answers_unless_it_interrupts_a_response_or_a_cycle() {
+    const SILENT: [u8; 4] = [0xff; 4];
     let mut host = Host::new();
-    assert!(host.open(0x81, READ));
+    // In a command, in a password and in data of both directions.
+    host.start();
+    host.clock(true);
     pulse_reset(&mut host);
-    assert!((0..32).all(|_| host.clock(true)));
+    assert_eq!(response(&mut host), RESPONSE);
+    host.set(CS | SDA);
+    host.set(SDA);
+    assert!(host.command(0x81));
+    assert!(host.send(READ[0]));
+    pulse_reset(&mut host);
+    assert_eq!(response(&mut host), RESPONSE);
+    // One whole response has ended, so the next pulse gives another.
+    pulse_reset(&mut host);
+    assert_eq!(response(&mut host), RESPONSE);
+    for (command, password) in [(0x81, READ), (0x80, WRITE)] {
+        host.set(CS | SDA);
+        host.set(SDA);
+        assert!(host.open(command, password));
+        pulse_reset(&mut host);
+        assert_eq!(response(&mut host), RESPONSE);
+    }
+
+    // The pulse in the middle stops the response, and the next one answers.
+    host.clock(true);
+    pulse_reset(&mut host);
+    assert_eq!(response(&mut host), SILENT);
+    pulse_reset(&mut host);
+    assert_eq!(response(&mut host), RESPONSE);
+
+    // In a cycle the pulse does nothing at all.
+    host.set(CS | SDA);
+    host.set(SDA);
     host.login(0x81, READ);
     pulse_reset(&mut host);
-    assert!((0..32).all(|_| host.clock(true)));
+    assert_eq!(response(&mut host), SILENT);
     host.wait();
     assert!(host.command(POLL_PASSWORD));
     assert_eq!(host.receive(false), 0x40);
+    assert_eq!(host.array(), &image()[ARRAY..]);
+}
+
+#[test]
+fn a_reset_pulse_answers_in_standby_with_an_accepted_password() {
+    let mut host = Host::new();
+    host.login(0x81, READ);
+    assert!(!host.command(POLL_PASSWORD));
+    host.wait();
+    host.stop();
     pulse_reset(&mut host);
-    assert!(!host.clock(true));
-    assert!(host.clock(true));
+    assert_eq!(response(&mut host), RESPONSE);
+    // The pulse resets the part, so the password is gone.
+    host.set(CS | SDA);
+    host.set(SDA);
+    assert!(!host.command(POLL_PASSWORD));
 }
 
 #[test]
@@ -412,6 +475,24 @@ fn starts_and_stops_are_not_seen_while_the_part_drives() {
     for expected in [true, false, false, false, false, false, false] {
         assert_eq!(host.clock(true), expected);
     }
+}
+
+#[test]
+fn only_deselecting_the_part_makes_it_take_a_command_after_a_response() {
+    let mut host = Host::new();
+    pulse_reset(&mut host);
+    assert_eq!(response(&mut host), RESPONSE);
+    // The second round has begun. The start and the stop take one clock each.
+    host.start();
+    host.stop();
+    let bits = u32::from_le_bytes(RESPONSE);
+    for bit in 2..32 {
+        assert_eq!(host.clock(true), bits & (1 << bit) != 0, "bit {bit}");
+    }
+    host.set(CS | SDA);
+    host.set(SDA);
+    assert!(host.open(0x81, READ));
+    assert_eq!(host.receive(false), 0x40);
 }
 
 #[test]

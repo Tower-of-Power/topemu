@@ -13,11 +13,11 @@ use core::num::NonZeroU64;
 use top_core::{
     Slot, System,
     arcade::{
-        Arcade, ArcadeExt, ArcadeMachine, BoardId, DipBank, GameDef, LoadedRegions, NvramKind,
-        PlayerInput, ScreenOrientation,
+        Arcade, ArcadeExt, ArcadeMachine, BoardId, DipBank, GameDef, KeptMemory, LoadedRegions,
+        NvramKind, PlayerInput, ScreenOrientation,
         drivers::{atomiswave::Saves as AtomiswaveSaves, cps3, model1::DrivingInputs},
         frogger,
-        romset::atomiswave,
+        romset::{atomiswave, naomi},
         test_board::RATE,
     },
 };
@@ -48,6 +48,8 @@ pub const CPS3_FRAM: SaveId = SaveId { decl: 3, ..NVRAM };
 pub const CPS3_SIMMS: SaveId = SaveId { decl: 4, ..NVRAM };
 pub const MIE_EEPROM: SaveId = SaveId { decl: 5, ..NVRAM };
 pub const BOOT_FLASH: SaveId = SaveId { decl: 6, ..NVRAM };
+/// The serial memory of a NAOMI cartridge.
+pub const CART_SERIAL: SaveId = SaveId { decl: 7, ..NVRAM };
 
 /// Primary cabinet memory. CPS-3 also has cartridge and SIMM saves.
 #[must_use]
@@ -130,8 +132,7 @@ impl ArcadeSession {
         Ok(Self::started(system, dips))
     }
 
-    /// Mount retained battery, mainboard EEPROM and secondary serial memory
-    /// (such as NAOMI's MIE ×8 `93C46` EEPROM).
+    /// Mount a retained image for each durable memory of the board.
     ///
     /// # Errors
     /// The board rejects an incompatible cabinet, region, DIP bank or image.
@@ -139,13 +140,10 @@ impl ArcadeSession {
         game: &'static GameDef,
         regions: &LoadedRegions,
         dips: &[u8],
-        kept: Option<&[u8]>,
-        eeprom: Option<&[u8]>,
-        eeprom_mie: Option<&[u8]>,
+        kept: KeptMemory<'_>,
         instance: NonZeroU64,
     ) -> Result<Self, top_state::StateError> {
-        let system =
-            Arcade::from_game_with_saves(game, regions, dips, kept, eeprom, eeprom_mie, instance)?;
+        let system = Arcade::from_game_with_saves(game, regions, dips, kept, instance)?;
         Ok(Self::started(system, dips))
     }
 
@@ -190,6 +188,9 @@ impl ArcadeSession {
         }
         if let Some(bytes) = system.machine().eeprom_mie() {
             saves.add(MIE_EEPROM, bytes);
+        }
+        if let Some(bytes) = system.machine().cart_serial() {
+            saves.add(CART_SERIAL, bytes);
         }
         let mut flash_revision = 0;
         if let ArcadeMachine::Cps3(board) = system.machine() {
@@ -266,13 +267,13 @@ impl ArcadeSession {
         }
     }
 
-    /// Large CPS-3 and Atomiswave states await the ADR-0071 capture
+    /// Large CPS-3, Atomiswave and NAOMI states await the ADR-0071 capture
     /// measurements.
     #[must_use]
     pub fn rewind_by_default(&self) -> bool {
         !matches!(
             self.system.machine(),
-            ArcadeMachine::Cps3(_) | ArcadeMachine::Atomiswave(_)
+            ArcadeMachine::Cps3(_) | ArcadeMachine::Atomiswave(_) | ArcadeMachine::Naomi(_)
         )
     }
 
@@ -355,6 +356,9 @@ impl ArcadeSession {
         }
         if let Some(bytes) = machine.eeprom_mie() {
             record(MIE_EEPROM, bytes);
+        }
+        if let Some(bytes) = machine.cart_serial() {
+            record(CART_SERIAL, bytes);
         }
         if let ArcadeMachine::Cps3(board) = machine {
             if let Some(fram) = board.fram() {
@@ -508,10 +512,11 @@ impl CoreSession for ArcadeSession {
         if ctl.audio && !pcm.is_empty() {
             let scaled = u128::from(cut.edge) * u128::from(RATE);
             let clock = u128::from(self.clock.get());
-            // CPS-2 samples on edge zero. Count edges strictly before
-            // this cut, including the first one of a partial period.
+            // CPS-2 and the Holly boards sample on edge zero. Count edges
+            // strictly before this cut, including the first one of a partial
+            // period.
             let first = match self.system.machine().game().driver.board_id {
-                BoardId::Cps2 => scaled.div_ceil(clock),
+                BoardId::Cps2 | BoardId::Atomiswave | BoardId::Naomi => scaled.div_ceil(clock),
                 // CPS-3 emits after one full interval. An edge at the cut is pending.
                 BoardId::Cps3
                 | BoardId::MidwayYUnit
@@ -619,10 +624,16 @@ pub fn board_options(board: BoardId) -> Vec<OptionDef> {
     match board {
         BoardId::TestBoard => option_schema(),
         BoardId::Cps1 | BoardId::Model1 => dip_options(),
-        BoardId::Cps2 | BoardId::Cps3 | BoardId::Naomi => Vec::new(),
+        BoardId::Cps2 | BoardId::Cps3 => Vec::new(),
         BoardId::Atomiswave => switch_options(&atomiswave::DIPS, |bit| {
             ["Atomiswave monitor", "Atomiswave test menu"][bit].into()
         }),
+        BoardId::Naomi => {
+            // No source gives a function for SW1:2 to SW1:4 (U-5865).
+            let mut rows = switch_options(&naomi::DIPS, |_| "NAOMI monitor".into());
+            rows.truncate(1);
+            rows
+        }
         BoardId::Frogger => switch_options(&frogger::DIPS, |bit| format!("Frogger DIP {bit}")),
         BoardId::MidwayYUnit | BoardId::MidwayTUnit | BoardId::MidwayWolfUnit => {
             dip_options().into_iter().take(16).collect()

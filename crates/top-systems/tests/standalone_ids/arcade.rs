@@ -737,6 +737,7 @@ fn assert_naomi_v2_directory(file: &[u8]) {
             (*b"AR60", [5, 0, 1, 0], 1),
             (*b"ANMR", [5, 0, 2, 0], 1),
             (*b"ANMC", [6, 0, 0, 0], 1),
+            (*b"X76F", [6, 0, 1, 0], 1),
             (*b"ANME", [8, 0, 0, 0], 2),
             (*b"ANMM", [8, 0, 1, 0], 2),
             (*b"Z80 ", [8, 0, 2, 0], 4),
@@ -759,7 +760,7 @@ fn assert_naomi_v2_directory(file: &[u8]) {
 fn assert_naomi_driver_metadata(game: &top_systems::arcade::GameDef) {
     assert_eq!((BoardId::Naomi as u16, BoardId::Naomi.key()), (9, "naomi"));
     assert_eq!(game.driver.board_id, BoardId::Naomi);
-    assert_eq!(game.driver.epoch, 4);
+    assert_eq!(game.driver.epoch, 5);
     assert_eq!(game.driver.clock.numerator.get(), 529_200_000_000);
     assert_eq!(game.driver.dips.len(), 1);
     assert_eq!(game.driver.nvram.len(), 3);
@@ -767,9 +768,9 @@ fn assert_naomi_driver_metadata(game: &top_systems::arcade::GameDef) {
     assert_eq!(game.driver.nvram[1].length, 128);
     assert_eq!(game.driver.nvram[2].length, 128);
     let bank = &game.driver.dips[0];
-    assert_eq!(bank.pack(&[]), Some(1));
-    assert_eq!(bank.pack(&[("sw1_1", "15khz")]), Some(0));
-    assert_eq!(bank.pack(&[("sw1_4", "on")]), Some(9));
+    assert_eq!(bank.pack(&[]), Some(15));
+    assert_eq!(bank.pack(&[("sw1_1", "15khz")]), Some(14));
+    assert_eq!(bank.pack(&[("sw1_4", "on")]), Some(7));
     assert!((0..=255).all(|n| bank.accepts(n) == (n < 16)));
 }
 
@@ -820,7 +821,7 @@ fn naomi_board_nine_identity_chunks_and_file_restore() {
 
     let mut scratch = live.state_scratch();
     let (size, count) = live.arcade_file_requirements(&mut scratch).unwrap();
-    assert_eq!(count, 19);
+    assert_eq!(count, 20);
     let mut file = vec![0u8; size];
     let len = live.arcade_save_file(&mut file, &mut scratch, &[]).unwrap();
     file.truncate(len);
@@ -847,6 +848,7 @@ fn naomi_board_nine_identity_chunks_and_file_restore() {
             sram: Some(&dirty_sram),
             eeprom_main: Some(&dirty_main),
             eeprom_mie: Some(&dirty_mie),
+            ..naomi::Saves::default()
         },
         INSTANCE,
     )

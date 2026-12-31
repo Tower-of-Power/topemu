@@ -15,6 +15,7 @@ use crate::{
     ScreenOrientation, ScreenSpec, VisibleRect,
 };
 
+pub mod cartridges;
 mod mie_diag;
 
 pub use mie_diag::DIAGNOSTIC_MIE_BYTES;
@@ -41,6 +42,10 @@ pub const MIE_PROGRAM: RegionId = RegionId::Other(3);
 pub const IO_MCU_PROGRAM: RegionId = RegionId::Other(4);
 pub const SECURITY_PIC: RegionId = RegionId::Other(5);
 pub const DIMM_FLASH: RegionId = RegionId::Other(6);
+/// ROMs of a `171-7919A` M2 board, in socket order.
+pub const CART_M2: RegionId = RegionId::Other(7);
+/// Image of the `X76F100` serial memory of an M2 board.
+pub const CART_SERIAL: RegionId = RegionId::Other(8);
 pub const GD_DISK: RegionId = RegionId::Disk;
 /// Key material of a protected cartridge (the `315-5881`, or the M1 board).
 pub const CART_KEY: RegionId = RegionId::Key;
@@ -69,6 +74,9 @@ pub enum CapabilityTier {
 
 /// Filter-board SW1 4-switch DIP bank (`README.md` §2).
 /// `SW1:1` selects monitor scan rate (`0` = 15 kHz RGB, `1` = 31 kHz VGA).
+/// A closed switch pulls its input low, so a switch that is off reads `1`
+/// (`single-source`: MAME `163c0f30944484b8689670514e2d4e06ffbf1f40`,
+/// `src/mame/sega/naomi.cpp:1596–1608`; U-5865).
 pub const DIPS: DipBank = DipBank {
     switches: &[
         DipSwitch {
@@ -89,46 +97,37 @@ pub const DIPS: DipBank = DipBank {
         DipSwitch {
             key: "sw1_2",
             mask: 1 << 1,
-            default: 0,
+            default: 1 << 1,
             settings: &[
                 DipSetting {
                     key: "off",
-                    bits: 0,
-                },
-                DipSetting {
-                    key: "on",
                     bits: 1 << 1,
                 },
+                DipSetting { key: "on", bits: 0 },
             ],
         },
         DipSwitch {
             key: "sw1_3",
             mask: 1 << 2,
-            default: 0,
+            default: 1 << 2,
             settings: &[
                 DipSetting {
                     key: "off",
-                    bits: 0,
-                },
-                DipSetting {
-                    key: "on",
                     bits: 1 << 2,
                 },
+                DipSetting { key: "on", bits: 0 },
             ],
         },
         DipSwitch {
             key: "sw1_4",
             mask: 1 << 3,
-            default: 0,
+            default: 1 << 3,
             settings: &[
                 DipSetting {
                     key: "off",
-                    bits: 0,
-                },
-                DipSetting {
-                    key: "on",
                     bits: 1 << 3,
                 },
+                DipSetting { key: "on", bits: 0 },
             ],
         },
     ],
@@ -167,7 +166,8 @@ pub const DRIVER: DriverInfo = DriverInfo {
     // and at other times.
     // 4: the SH-4 port no longer reports the monitor switch on bits 9:8, so the
     // same state answers a port read with another word.
-    epoch: 4,
+    // 5: a write to the cartridge data port advances the PIO address.
+    epoch: 5,
     clock: ClockRatio::new(GRID_HZ, 1),
     screen: ScreenSpec {
         width: 858,
@@ -185,6 +185,28 @@ pub const DRIVER: DriverInfo = DriverInfo {
     dips: &[DIPS],
     nvram: NVRAM,
 };
+
+/// Region descriptor for a `171-7919A` board: the program socket and then the
+/// first `data_sockets` mask ROM sockets. An empty socket holds `0xFF`, which
+/// is what an empty select reads, so a set may stop at its last mask ROM.
+#[must_use]
+pub const fn cart_m2_region(data_sockets: usize) -> RomRegion {
+    RomRegion {
+        id: CART_M2,
+        length: cartridges::M2_PROGRAM_BYTES + data_sockets * cartridges::M2_DATA_BYTES,
+        erased: 0xFF,
+    }
+}
+
+/// Region descriptor for the `X76F100` of an M2 board.
+#[must_use]
+pub const fn cart_serial_region() -> RomRegion {
+    RomRegion {
+        id: CART_SERIAL,
+        length: cartridges::SERIAL_IMAGE_BYTES,
+        erased: 0xFF,
+    }
+}
 
 /// Region descriptor for the read-only 2 MiB `IC27` boot EPROM (`0xFF` erased).
 #[must_use]
@@ -287,8 +309,15 @@ pub const MIE: RomSetDef = RomSetDef {
 ///   count in the dump itself shows it: the SH-4 `rts` word is at 1752 even
 ///   offsets in file order and at 15 with the bytes of each word swapped, and
 ///   `SEGA` occurs 12 times against 0.
-/// - The EEPROM dump holds each word high byte first, as the part model does
-///   (`single-source`). It has no code to count.
+/// - The EEPROM dump holds each word high byte first, as the part model does.
+///   Its first word is a checksum over the 46 bytes that follow (seed
+///   `DEBDEB00`, polynomial `10210000`, high 16 bits). Those bytes are equal in
+///   pairs, so the sum is the same in both orders and only the checksum word
+///   itself can tell them apart. The image of the cartridge `X76F100` holds the
+///   same 48-byte record at offset 20, and that part is a byte device. The two
+///   records are equal when each EEPROM word is read high byte first and stored
+///   as a little-endian halfword (`observed`). That the firmware stores
+///   halfwords is an assumption that only a run of it can prove.
 pub const NAOMI: RomSetDef = RomSetDef {
     device_sets: &["mie"],
     regions: &[boot_eprom_region(), factory_eeprom_region()],
@@ -398,9 +427,9 @@ mod tests {
         assert_eq!(DRIVER.board_id, BoardId::Naomi);
         assert_eq!(DRIVER.clock, ClockRatio::new(GRID_HZ, 1));
         assert_eq!(DRIVER.dips.len(), 1);
-        assert_eq!(DIPS.pack(&[]), Some(1)); // SW1:1 defaults to 31 kHz
-        assert_eq!(DIPS.pack(&[("sw1_1", "15khz")]), Some(0));
-        assert_eq!(DIPS.pack(&[("sw1_1", "31khz"), ("sw1_4", "on")]), Some(9));
+        assert_eq!(DIPS.pack(&[]), Some(15)); // 31 kHz and all switches off
+        assert_eq!(DIPS.pack(&[("sw1_1", "15khz")]), Some(14));
+        assert_eq!(DIPS.pack(&[("sw1_1", "31khz"), ("sw1_4", "on")]), Some(7));
         assert!(DIPS.accepts(0));
         assert!(DIPS.accepts(0x0F));
         assert!(!DIPS.accepts(0x10));
@@ -426,6 +455,8 @@ mod tests {
             io_mcu_region(0x4000),
             security_pic_region(0x1000),
             dimm_flash_region(),
+            cart_m2_region(cartridges::M2_DATA_SOCKETS),
+            cart_serial_region(),
         ];
         for (i, a) in regions.iter().enumerate() {
             for b in &regions[i + 1..] {
@@ -436,6 +467,8 @@ mod tests {
         assert_eq!(regions[0].length, 2 * 1024 * 1024);
         assert_eq!(regions[1].length, 512 * 1024 * 1024);
         assert_eq!(regions[5].length, 2 * 1024 * 1024);
+        assert_eq!(regions[6].length, 172 * 1024 * 1024);
+        assert_eq!(regions[7].length, 132);
     }
 
     #[test]
@@ -461,6 +494,8 @@ mod tests {
         }
         let sockets = [
             CART_ROM,
+            CART_M2,
+            CART_SERIAL,
             CART_KEY,
             SECURITY_PIC,
             DIMM_FLASH,

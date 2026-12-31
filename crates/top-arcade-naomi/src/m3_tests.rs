@@ -9,11 +9,11 @@ use crate::{
         TRACK_BYTES, Touch,
     },
     cart::{
-        CART_ID_CLK_BIT, CART_ID_CS_BIT, CART_ID_DATA_BIT, CART_ID_RETURN_BIT, CART_ID_RST_BIT,
-        CartridgeDescriptor, G1_TICKS_PER_UNIT, G1Direction, G1DmaRequest, G1Error,
-        M2_MAP_MODE_BIT, M2_STACK_SELECT_BIT, ProtectionDevice, ProtectionMaterial, REG_CART_ID_IN,
-        REG_CART_ID_OUT, REG_DMA_ADDR_HI, REG_DMA_ADDR_LO, REG_PIO_ADDR_HI, REG_PIO_ADDR_LO,
-        REG_PIO_DATA,
+        ADDR_AUTO_ADVANCE_BIT, CART_ID_CLK_BIT, CART_ID_CS_BIT, CART_ID_DATA_BIT,
+        CART_ID_RETURN_BIT, CART_ID_RST_BIT, Cartridge, CartridgeDescriptor, DMA_ENDPOINT_BIT,
+        G1_TICKS_PER_UNIT, G1Direction, G1DmaRequest, G1Error, M2_MAP_MODE_BIT,
+        M2_STACK_SELECT_BIT, ProtectionDevice, ProtectionMaterial, REG_CART_ID_IN, REG_CART_ID_OUT,
+        REG_DMA_ADDR_HI, REG_DMA_ADDR_LO, REG_PIO_ADDR_HI, REG_PIO_ADDR_LO, REG_PIO_DATA,
         population::{Board, Inventory, Layout, PopulationError, SerialPart, Socket},
     },
     io::{decode_jvs_frame, encode_jvs_frame},
@@ -860,4 +860,136 @@ fn single_source_m2_pio_strap_controls_dma_selection_and_protection() {
     assert_eq!(cart.progress(), Progress::default());
     assert!(!cart.state().dma_busy);
     assert_eq!(out, [0xff; 2]);
+}
+
+/// A `171-7919A` whose ROMs hold the number of their socket, with the end of
+/// each one marked.
+fn mask_board(program_mib: usize) -> Cartridge {
+    let mut pcb = Board::new(Layout::Mask7919A, Some(SerialPart::X76F100)).unwrap();
+    let mut program = chip(program_mib, 0x40);
+    program[0] = 0x4e;
+    pcb.fit(Socket::Program, program).unwrap();
+    for (socket, value) in [(0, 0x01), (1, 0x02), (20, 0x21)] {
+        let mut rom = chip(8, value);
+        rom[4 * MIB as usize] = value | 0x80;
+        pcb.fit(Socket::Data(socket), rom).unwrap();
+    }
+    Cartridge::populated(pcb).unwrap()
+}
+
+fn latch(cart: &mut Cartridge, dma: bool, value: u32) {
+    let [lo, mid, high, top] = value.to_le_bytes();
+    let (hi_port, lo_port) = if dma {
+        (REG_DMA_ADDR_HI, REG_DMA_ADDR_LO)
+    } else {
+        (REG_PIO_ADDR_HI, REG_PIO_ADDR_LO)
+    };
+    assert!(cart.write_reg(hi_port, u16::from_le_bytes([high, top])));
+    assert!(cart.write_reg(lo_port, u16::from_le_bytes([lo, mid])));
+}
+
+fn pio_word(cart: &mut Cartridge, address: u32) -> u16 {
+    latch(cart, false, address);
+    cart.read_reg(REG_PIO_DATA).unwrap().unwrap()
+}
+
+fn dma_bytes(cart: &mut Cartridge, address: u32) -> [u8; 4] {
+    latch(cart, true, address);
+    let mut out = [0; 4];
+    cart.peek_dma_bytes(0, &mut out);
+    out
+}
+
+#[test]
+fn single_source_populated_m2_cartridge_decodes_both_bank_sizes() {
+    const LINEAR: u32 = M2_MAP_MODE_BIT;
+    let mut cart = mask_board(2);
+    assert_eq!(
+        cart.descriptor().check_dma_access(),
+        Ok(()),
+        "a board without a protection device is open"
+    );
+    // Offset, word with 8 MiB banks, word with 4 MiB banks.
+    for (offset, linear, small) in [
+        (0, 0x404e_u16, 0x404e_u16),
+        // The 2 MiB program repeats inside its 4 MiB select.
+        (2 * MIB, 0x404e, 0x404e),
+        (4 * MIB, 0xffff, 0x0101),
+        (8 * MIB, 0x0101, 0x0202),
+        (12 * MIB, 0x0181, 0xffff),
+        (16 * MIB, 0x0202, 0xffff),
+        // The last socket of the board, in each mode.
+        (84 * MIB, 0xffff, 0x2121),
+        (168 * MIB, 0x2121, 0xffff),
+        // Bit 27 repeats the small banks.
+        (132 * MIB, 0xffff, 0x0101),
+        // No second board is fitted.
+        (M2_STACK_SELECT_BIT, 0xffff, 0xffff),
+    ] {
+        assert_eq!(pio_word(&mut cart, LINEAR | offset), linear, "{offset:x}");
+        // The PIO latch selects the bank size for DMA too.
+        let bytes = dma_bytes(&mut cart, ADDR_AUTO_ADVANCE_BIT | offset);
+        assert_eq!(bytes[..2], linear.to_le_bytes(), "{offset:x}");
+        assert_eq!(pio_word(&mut cart, offset), small, "{offset:x}");
+        let bytes = dma_bytes(&mut cart, ADDR_AUTO_ADVANCE_BIT | LINEAR | offset);
+        assert_eq!(bytes[..2], small.to_le_bytes(), "{offset:x}");
+    }
+}
+
+#[test]
+fn single_source_populated_m2_latches_advance_apart() {
+    let mut cart = mask_board(4);
+    // DMA with a fixed address repeats one word.
+    assert_eq!(dma_bytes(&mut cart, 0), [0x4e, 0x40, 0x4e, 0x40]);
+    assert_eq!(
+        dma_bytes(&mut cart, ADDR_AUTO_ADVANCE_BIT),
+        [0x4e, 0x40, 0x40, 0x40]
+    );
+    let start = ADDR_AUTO_ADVANCE_BIT | M2_MAP_MODE_BIT;
+    latch(&mut cart, false, start);
+    // The ROM ignores the write, and the latch moves on as after a read.
+    assert!(cart.write_reg(REG_PIO_DATA, 0x1234));
+    assert_eq!(cart.state().pio_addr, start + 2);
+    assert_eq!(cart.read_reg(REG_PIO_DATA), Ok(Some(0x4040)));
+    assert_eq!(cart.state().pio_addr, start + 4);
+    assert_eq!(cart.state().dma_addr, ADDR_AUTO_ADVANCE_BIT);
+    // With a fixed address neither access moves it.
+    latch(&mut cart, false, M2_MAP_MODE_BIT);
+    assert!(cart.write_reg(REG_PIO_DATA, 0x1234));
+    assert_eq!(cart.read_reg(REG_PIO_DATA), Ok(Some(0x404e)));
+    assert_eq!(cart.state().pio_addr, M2_MAP_MODE_BIT);
+}
+
+#[test]
+fn a_board_without_a_protection_device_answers_ones_on_its_port() {
+    let mut cart = mask_board(4);
+    for address in [DMA_ENDPOINT_BIT, DMA_ENDPOINT_BIT | 0x1_fffe] {
+        assert_eq!(pio_word(&mut cart, address), 0xffff);
+        assert_eq!(dma_bytes(&mut cart, address), [0xff; 4]);
+        assert_eq!(
+            dma_bytes(&mut cart, ADDR_AUTO_ADVANCE_BIT | address),
+            [0xff; 4]
+        );
+    }
+    // The bit of one latch does not move the other host to the port.
+    latch(&mut cart, false, DMA_ENDPOINT_BIT);
+    assert_eq!(dma_bytes(&mut cart, 0)[0], 0x4e);
+}
+
+#[test]
+fn only_an_m2_board_with_a_program_runs_without_a_device() {
+    for layout in [Layout::Paired7978B, Layout::Nfs8346C] {
+        assert_eq!(
+            Cartridge::populated(board_without_program(layout)).err(),
+            Some(PopulationError::NeedsDevice)
+        );
+    }
+    assert_eq!(
+        Cartridge::populated(board_without_program(Layout::Mask7919A)).err(),
+        Some(PopulationError::MissingProgram)
+    );
+}
+
+fn board_without_program(layout: Layout) -> Board {
+    Board::new(layout, None).unwrap()
 }

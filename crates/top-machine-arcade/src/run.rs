@@ -26,6 +26,32 @@ static TABLE: ResourceTable =
 
 pub struct Arcade;
 
+/// What the durable memories of a board held when it was last off. A memory
+/// without an image starts as its set or its driver says.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct KeptMemory<'a> {
+    /// The memory that the driver declares first, a battery RAM on most boards.
+    pub battery: Option<&'a [u8]>,
+    /// The mainboard serial EEPROM.
+    pub eeprom: Option<&'a [u8]>,
+    /// The serial EEPROM of the NAOMI MIE.
+    pub eeprom_mie: Option<&'a [u8]>,
+    /// The serial memory of a NAOMI cartridge.
+    pub cart_serial: Option<&'a [u8]>,
+}
+
+impl KeptMemory<'_> {
+    /// Whether the board has every memory with an image, apart from the battery
+    /// RAM, which each driver checks.
+    fn fits(&self, board: BoardId) -> bool {
+        match board {
+            BoardId::Naomi => true,
+            BoardId::Model1 => self.eeprom_mie.is_none() && self.cart_serial.is_none(),
+            _ => self.eeprom.is_none() && self.eeprom_mie.is_none() && self.cart_serial.is_none(),
+        }
+    }
+}
+
 impl Arcade {
     /// Start a game after validating all DIP banks in declaration order.
     ///
@@ -54,11 +80,15 @@ impl Arcade {
         eeprom: Option<&[u8]>,
         instance: NonZeroU64,
     ) -> Result<System<Self>, StateError> {
-        Self::from_game_with_saves(game, regions, dips, kept, eeprom, None, instance)
+        let kept = KeptMemory {
+            battery: kept,
+            eeprom,
+            ..KeptMemory::default()
+        };
+        Self::from_game_with_saves(game, regions, dips, kept, instance)
     }
 
-    /// Start with independent retained battery, mainboard EEPROM and optional
-    /// secondary serial memory (such as NAOMI's MIE ×8 `93C46` EEPROM).
+    /// Start with an independent image for each durable memory of the board.
     ///
     /// # Errors
     /// Rejects incompatible storage, switches, media or state layout.
@@ -66,17 +96,18 @@ impl Arcade {
         game: &'static crate::GameDef,
         regions: &LoadedRegions,
         dips: &[u8],
-        kept: Option<&[u8]>,
-        eeprom: Option<&[u8]>,
-        eeprom_mie: Option<&[u8]>,
+        saves: KeptMemory<'_>,
         instance: NonZeroU64,
     ) -> Result<System<Self>, StateError> {
-        if eeprom.is_some() && !matches!(game.driver.board_id, BoardId::Model1 | BoardId::Naomi) {
+        if !saves.fits(game.driver.board_id) {
             return Err(StateError::InvalidScalar);
         }
-        if eeprom_mie.is_some() && game.driver.board_id != BoardId::Naomi {
-            return Err(StateError::InvalidScalar);
-        }
+        let KeptMemory {
+            battery: kept,
+            eeprom,
+            eeprom_mie,
+            cart_serial,
+        } = saves;
         if crate::REGISTRY
             .game(game.set.set_name)
             .is_some_and(|known| known.driver.board_id != game.driver.board_id)
@@ -137,37 +168,28 @@ impl Arcade {
                 )?),
                 instance,
             ),
-            (BoardId::Atomiswave, [bank]) => Self::start(
-                Machine::Atomiswave(atomiswave::Cabinet::new(
-                    game,
-                    regions,
-                    *bank,
-                    atomiswave::Saves {
-                        sram: kept,
-                        boot_flash: None,
-                    },
-                )?),
-                instance,
-            ),
+            (BoardId::Atomiswave, [bank]) => {
+                let saves = atomiswave::Saves {
+                    sram: kept,
+                    boot_flash: None,
+                };
+                Self::from_atomiswave(game, regions, *bank, saves, instance)
+            }
             (BoardId::MidwayYUnit | BoardId::MidwayTUnit | BoardId::MidwayWolfUnit, [a, b]) => {
                 Self::start(
                     crate::drivers::midway::mount(game, regions, [*a, *b], kept)?,
                     instance,
                 )
             }
-            (BoardId::Naomi, [bank]) => Self::start(
-                Machine::Naomi(naomi::Cabinet::new(
-                    game,
-                    regions,
-                    *bank,
-                    naomi::Saves {
-                        sram: kept,
-                        eeprom_main: eeprom,
-                        eeprom_mie,
-                    },
-                )?),
-                instance,
-            ),
+            (BoardId::Naomi, [bank]) => {
+                let saves = naomi::Saves {
+                    sram: kept,
+                    eeprom_main: eeprom,
+                    eeprom_mie,
+                    cart_serial,
+                };
+                Self::from_naomi(game, regions, *bank, saves, instance)
+            }
             _ => Err(StateError::InvalidScalar),
         }
     }
@@ -212,8 +234,8 @@ impl Arcade {
         )
     }
 
-    /// Mount a NAOMI cabinet with independent 32 KiB battery SRAM and dual
-    /// 93C46 EEPROM saves (mainboard ×16 and MIE ×8).
+    /// Mount a NAOMI cabinet with independent saves of the 32 KiB battery SRAM,
+    /// both 93C46 EEPROMs (mainboard ×16 and MIE ×8) and the cartridge `X76F100`.
     ///
     /// # Errors
     /// Refuses protected commercial sets, invalid SW1 switches, missing boot

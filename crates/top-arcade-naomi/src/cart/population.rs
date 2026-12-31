@@ -15,17 +15,24 @@
 //! 2. Scatter M1 words before applying the repeated range. The mixed
 //!    population also exposes the first member of its final pair linearly.
 //!    These are distinct recipe views, not universal Actel wiring \[2].
+//!    The two references decode an M2 address the same way \[1]\[3]. They
+//!    differ where nothing answers: \[3] gives zeros past the last ROM, and
+//!    zeros or an early end for a DMA that runs past it.
 //! 3. Enabled program storage takes priority over flash. Physical serial
 //!    storage and host ID pins are separate \[2]. Confidence: single-source.
 //!
 //! # Known unknowns
-//! U-5842 covers partial G1 units. No verified 171-7885B decode in \[2].
+//! U-5842 covers partial G1 units, U-5843 the address latches and U-5846 bit 30
+//! on a board without the 315-5881. No verified 171-7885B decode in \[2].
 //! The 837-13551-92 sticker identifies a cabinet board.
 //!
 //! # References
 //! MAME contributors, revision `163c0f30944484b8689670514e2d4e06ffbf1f40`.
 //! - \[1] `src/mame/sega/naomim2.cpp:9-102,156-165`.
 //! - \[2] `src/mame/sega/naomi.cpp:233-276,319-344,477-520,552-578,631-659,902-904,5185-5212,5815-5840`.
+//!
+//! Flycast contributors, revision `fca27f0acddac84e997ecf4bfb2e6e12a8df8ecc`.
+//! - \[3] `core/hw/naomi/naomi_cart.cpp:806-878,942-1019,1030-1135`.
 
 use super::{
     CART_OFFSET_MASK, M2_MAP_MODE_BIT, M2_STACK_SELECT_BIT, MediaProfile, ProtectionDevice,
@@ -80,6 +87,8 @@ pub enum PopulationError {
     InvalidStack,
     MissingProgram,
     MissingLane,
+    /// The board always carries a protection device.
+    NeedsDevice,
 }
 
 /// A single PCB. A stack is a second independent set of socket selects.
