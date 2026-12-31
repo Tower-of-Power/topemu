@@ -109,6 +109,17 @@ impl super::CdIsland {
     }
 }
 
+/// Physical Word RAM byte behind a CPU address in a view software can
+/// select. `bank` is the 1M bank of that CPU, `None` the 2M view. The live
+/// view takes no part.
+#[must_use]
+pub fn word_view_byte(sub: bool, bank: Option<bool>, address: u32) -> Option<u32> {
+    use super::gate::Port;
+    let port = if sub { Port::Sub } else { Port::Main };
+    let offset = top_mcd::word::Mode::selectable(port, bank, address)?;
+    u32::try_from(offset).ok()
+}
+
 impl System<MdCd> {
     /// Physical lane selected by the live gate and cartridge.
     #[must_use]

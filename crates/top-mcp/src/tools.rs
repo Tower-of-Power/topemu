@@ -1366,6 +1366,16 @@ pub(crate) const TOOLS: &[Tool] = &[
         crate::md_chains::chains,
     ),
     tool(
+        "md.segments",
+        "Export a byte-free segment map of one MD, Mega CD, 32X or 32X CD processor for Ghidra (JSON) or IDA (IDC), with banks and shared windows as overlays and the names, code and data known so far.",
+        &[
+            Param::new("cpu", Kind::Text, "Processor ID from cpu.list.").required(),
+            Param::new("format", Kind::Text, "json (default), the recipe of tools/re/ghidra_md.py, or idc, a script for IDA."),
+            Param::new("path", Kind::Text, "Write the file locally instead of returning it inline. Required above 256 KiB."),
+        ],
+        crate::evidence::md_segments::export,
+    ),
+    tool(
         "mcd.overlays",
         "Page retained MD, Mega CD, 32X or 32X CD RAM installations oldest first. Start with cdl.start.",
         &[

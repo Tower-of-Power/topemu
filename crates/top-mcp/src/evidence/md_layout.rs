@@ -158,23 +158,10 @@ impl<'a> Unit<'a> {
 
     /// Is this byte of an installation still the one in the whole image?
     fn survives(&self, generation: u64, physical: u64) -> bool {
-        let Some(piece) = self
-            .prefix
-            .overlays
-            .get(&(self.identity.store, generation))
-            .filter(|_| self.installation.is_none())
-        else {
-            return false;
-        };
-        let live = piece
-            .active
-            .iter()
-            .any(|span| (span.start..span.end).contains(&physical));
-        let byte = |bytes: &[u8], at: u64| bytes.get(usize::try_from(at).ok()?).copied();
-        live && physical
-            .checked_sub(piece.span.start)
-            .and_then(|at| byte(&piece.bytes, at))
-            .is_some_and(|value| byte(self.bytes, physical) == Some(value))
+        self.installation.is_none()
+            && self
+                .prefix
+                .survives(self.identity.store, generation, physical, self.bytes)
     }
 
     fn claims(&self, projection: &Projection) -> Vec<ByteClaim> {

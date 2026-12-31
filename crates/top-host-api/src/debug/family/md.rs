@@ -5,6 +5,7 @@ use crate::evidence::{EvidenceCut, EvidenceImage, EvidenceOrigin, EvidenceView, 
 use crate::{DebugError, Probe, SourceId, Time, observe::Sh2TraceEvent};
 use alloc::{
     collections::VecDeque,
+    string::String,
     sync::{Arc, Weak},
     vec::Vec,
 };
@@ -249,6 +250,59 @@ pub struct MdSh2Map {
     pub producer: crate::evidence::ProducerId,
     pub vbr: u32,
     pub windows: Vec<MdSh2Window>,
+}
+
+/// Most segments of one processor. A map that needs more counts the rest.
+pub const MAX_MD_SEGMENTS: usize = 512;
+
+/// One range of a processor's address space over one physical store.
+/// Every segment is readable.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct MdSegment {
+    /// `[A-Z0-9_]`, unique within the map.
+    pub name: String,
+    pub store: crate::evidence::StoreId,
+    pub address: u32,
+    /// Physical offset of the first byte.
+    pub offset: u32,
+    pub len: u32,
+    pub write: bool,
+    pub execute: bool,
+    /// Value that selects an overlay, where the hardware numbers them.
+    pub bank: Option<u16>,
+    /// A selectable view. Default segments are the mapping at the cut.
+    pub overlay: bool,
+    /// Physical offset behind each address when the view does not advance
+    /// linearly, `u32::MAX` for an undriven lane. Empty for a linear segment.
+    pub lanes: Vec<u32>,
+}
+
+impl MdSegment {
+    /// The stored byte this segment puts at a CPU address.
+    #[must_use]
+    pub fn physical(&self, address: u32) -> Option<u32> {
+        let at = address.checked_sub(self.address)?;
+        if at >= self.len {
+            return None;
+        }
+        if self.lanes.is_empty() {
+            return self.offset.checked_add(at);
+        }
+        self.lanes
+            .get(at as usize)
+            .copied()
+            .filter(|&lane| lane != u32::MAX)
+    }
+}
+
+/// Segments one processor can reach. Device ports are not storage and have
+/// no segment. Mirrors inside one aperture are left out.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct MdSegments {
+    pub producer: crate::evidence::ProducerId,
+    pub segments: Vec<MdSegment>,
+    /// Views left out by [`MAX_MD_SEGMENTS`].
+    pub omitted: u32,
 }
 
 /// MD-family trace and physical CDL selection, distinct from the sub 68000.
@@ -577,6 +631,14 @@ pub trait MdProbeExt: Probe {
     /// # Errors
     /// Unsupported without a 32X, refused in integrity mode.
     fn md_sh2_maps(&self) -> Result<[MdSh2Map; 2], DebugError> {
+        Err(DebugError::Unsupported)
+    }
+
+    /// Default segments and selectable views of one processor at the cut.
+    ///
+    /// # Errors
+    /// Unsupported processor or board, refused in integrity mode.
+    fn md_segments(&self, _source: SourceId) -> Result<MdSegments, DebugError> {
         Err(DebugError::Unsupported)
     }
 

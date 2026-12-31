@@ -248,6 +248,26 @@ impl Mode {
         (!dot).then_some(physical + (address & 1) as usize)
     }
 
+    /// Debugger use only: the stored byte behind one lane of a view that
+    /// software can select. `bank` is the 1M bank wired to this port, `None`
+    /// the 2M view. The live latches take no part. A dot lane names the byte
+    /// that holds its nibble.
+    pub fn selectable(port: Port, bank: Option<bool>, address: u32) -> Option<usize> {
+        let sub = port == Port::Sub;
+        let mode = Self {
+            split: bank.is_some(),
+            sub_owner: sub,
+            main_bank: bank.unwrap_or(false) != sub,
+            ..Self::POWER
+        };
+        let (physical, dot) = mode.mapping(port, address).ok()?;
+        Some(if dot {
+            physical
+        } else {
+            physical + (address & 1) as usize
+        })
+    }
+
     /// Side-effect-free read of the lower 128 KiB Main-CPU Word RAM window
     /// (`$200000..$21FFFF`) in native guest byte order.
     ///

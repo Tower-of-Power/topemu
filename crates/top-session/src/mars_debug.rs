@@ -1354,6 +1354,20 @@ impl<const PEER: bool> MdProbeExt for NativeSession<top_core::S32xProfile<false,
         )
     }
 
+    fn md_segments(&self, source: SourceId) -> Result<top_host_api::MdSegments, DebugError> {
+        self.admit_s32x_debug()?;
+        crate::debug::md_segments::map(
+            self,
+            top_probe::md::Board {
+                cd: false,
+                mars: true,
+            },
+            source,
+            self.system.debug_mars_mapper(),
+            |master, at| self.system.debug_symbol_byte(master, at),
+        )
+    }
+
     fn md_trace_byte(&self, seq: u64) -> Option<top_host_api::MdTraceByte> {
         self.admit_s32x_debug().ok()?;
         self.staging.debugger.trace.as_ref()?.md_byte(

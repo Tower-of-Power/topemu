@@ -295,6 +295,20 @@ impl MdProbeExt for NativeSession<S32xCd> {
         )
     }
 
+    fn md_segments(&self, source: SourceId) -> Result<top_host_api::MdSegments, DebugError> {
+        self.admit_x32cd_inspection()?;
+        crate::debug::md_segments::map(
+            self,
+            top_probe::md::Board {
+                cd: true,
+                mars: true,
+            },
+            source,
+            self.system.debug_mars_mapper(),
+            |master, at| self.system.debug_symbol_byte(master, at),
+        )
+    }
+
     fn md_sh2_maps(&self) -> Result<[top_host_api::MdSh2Map; 2], DebugError> {
         self.admit_x32cd_inspection()?;
         Ok(crate::debug::md_symbols::sh2_maps(
