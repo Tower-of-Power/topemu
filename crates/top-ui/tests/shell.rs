@@ -5998,6 +5998,7 @@ fn a_movie_command_that_cannot_run_says_why() {
 
     for (offer, reason) in [
         (MovieOffer::NotHere, "cannot be recorded yet"),
+        (MovieOffer::Part("XBAND"), "XBAND"),
         (MovieOffer::LighterExecution, "Accurate"),
         (MovieOffer::OutsideLine, "modem"),
         (MovieOffer::Modified, "debugger"),

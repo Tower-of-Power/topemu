@@ -667,7 +667,7 @@ impl Machine {
                 caller.step(self.next);
             }
             if !self.console.pending.is_empty() {
-                self.console.deliver(sink);
+                self.console.deliver(sink, caller.renderer());
             }
         }
         if result.is_ok()
@@ -681,7 +681,7 @@ impl Machine {
             Err(_) => self.next,
         };
         self.console.sound_to(end);
-        self.console.deliver(sink);
+        self.console.deliver(sink, caller.renderer());
         if self.console.has_vmu() {
             self.console.advance_vmus(end);
             if result.is_ok() && collect_aux {

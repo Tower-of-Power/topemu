@@ -16,7 +16,8 @@
 //!    without one, or one that fails to open it, runs in software and the
 //!    session keeps the reason (ADR-0096).
 //! 5. A scale above what the device draws is lowered to the device's limit.
-//!    The GPU renderer stays on.
+//!    The GPU renderer stays on. The session gets the scale with the renderer,
+//!    and shows native pixels when the software draws.
 //! 6. With [`DcStart::native`] Balanced also runs SH-4 blocks as host code. The
 //!    host makes the backend on the core thread ([`native_blocks`]). When the
 //!    system refuses the memory or has no backend, the interpreter runs every
@@ -52,6 +53,9 @@ use top_gfx::{
 };
 use top_jit::sh4::{Sh4NativeBlocks, Sh4NativeConfig};
 use top_session::DcSession;
+/// The settings key of the internal resolution, only for Balanced with the GPU
+/// renderer (`DESK-04`, `GPU-07`, ADR-0096 §3.3).
+pub use top_session::dc::INTERNAL_RESOLUTION_KEY;
 pub use top_time::civil::CivilTime;
 
 use crate::{Clock, FrameReceiver, Runtime, RuntimeOptions, render_pool};
@@ -84,9 +88,6 @@ pub const RENDERER_KEY: &str = "dc.renderer";
 /// The values of [`RENDERER_KEY`] and their names.
 pub const RENDERERS: [(&str, &str); 2] = [("software", "Software"), ("gpu", "GPU")];
 
-/// The settings key of the `Play`-only internal resolution multiplier
-/// (`DESK-04`, `GPU-07`, ADR-0096 §3.3).
-pub const INTERNAL_RESOLUTION_KEY: &str = "dc.internal_resolution";
 /// The values of [`INTERNAL_RESOLUTION_KEY`] and their names, matching
 /// [`Pvr2RenderOptions::SUPPORTED_FACTORS`] (`1x`..=`8x`).
 pub const INTERNAL_RESOLUTIONS: [(&str, &str); 8] = [
@@ -664,6 +665,7 @@ impl DcStart {
                 || Err("This host has no GPU renderer.".into()),
                 |open| open(),
             ));
+            session.set_internal_resolution(self.render.effective_scale().factor().into());
         }
         if play && self.native {
             session.set_native_blocks(native_blocks());
@@ -1071,5 +1073,53 @@ pub(crate) mod tests {
         start.execution = ExecutionProfile::Exact;
         start.render = gpu(ExecutionProfile::Exact);
         assert_eq!(renderer_of(&start), None);
+    }
+
+    /// The scale of a new session, in a call of its own as in [`renderer_of`].
+    fn scale_of(start: &DcStart) -> u32 {
+        start.open().unwrap().internal_resolution()
+    }
+
+    /// A renderer that never has to draw.
+    struct Idle;
+
+    impl FrameRenderer for Idle {
+        fn name(&self) -> String {
+            "idle".into()
+        }
+
+        fn render(
+            &self,
+            _: &top_core::dc::graphics::Snapshot<'_>,
+            _: &mut dyn FnMut(usize, &[u8]),
+        ) -> Result<top_core::dc::Drawn, top_core::dc::Declined> {
+            Err(top_core::dc::Declined::Frame)
+        }
+    }
+
+    #[test]
+    fn the_session_gets_the_scale_that_the_device_draws() {
+        use top_gfx::draw3d::{MetalDeviceCapabilities, StaticMetalProbe};
+
+        let mut start = start();
+        start.execution = ExecutionProfile::Play;
+        let probe = StaticMetalProbe(MetalDeviceCapabilities {
+            max_scale: ResolutionScale::new(4).unwrap(),
+            ..MetalDeviceCapabilities::APPLE_SILICON_REFERENCE
+        });
+        for (chosen, renderer, expected) in [
+            (1, RendererChoice::Gpu, 1),
+            (3, RendererChoice::Gpu, 3),
+            (8, RendererChoice::Gpu, 4),
+            (3, RendererChoice::Software, 1),
+        ] {
+            let chosen = ResolutionScale::new(chosen).unwrap();
+            start.render =
+                ResolvedRenderConfig::resolve(ExecutionProfile::Play, renderer, chosen, &probe);
+            start.renderer = Some(|| Ok(Box::new(Idle)));
+            assert_eq!(scale_of(&start), expected, "{chosen} {renderer:?}");
+            start.renderer = Some(|| Err("no device".into()));
+            assert_eq!(scale_of(&start), 1);
+        }
     }
 }

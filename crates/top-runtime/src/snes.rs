@@ -23,7 +23,7 @@ use top_core::{
 };
 use top_host_api::{
     OptionCategory, OptionDef,
-    clock::{CivilTime, ClockChoice, ClockOrigin, resolve},
+    clock::{CivilTime, ClockChoice, ClockOrigin, ClockStart, resolve},
 };
 use top_session::{
     SnesBoot, SnesBootError, SnesPeripheral, SnesSession, SnesSgbBoot, SnesXbandBoot,
@@ -181,6 +181,9 @@ pub fn build_snes_session_with_rtc(
     }
     if let Some(origin) = rtc.origin {
         session.set_clock_origin(origin);
+    }
+    if let Some(start) = rtc.start {
+        session.set_clock_start(start);
     }
     Ok(session)
 }
@@ -356,13 +359,13 @@ pub const fn cartridge_rtc(mapper: Mapper) -> Option<RtcChipKind> {
 const RTC_MAGIC: &[u8; 8] = b"TOPSNRTC";
 
 /// The role of the cartridge's clock in the start record (ADR-0070 M1).
-const CLOCK_ROLE: &str = "cartridge";
+pub(crate) const CLOCK_ROLE: &str = "cartridge";
 
 /// Where the option "fixed" starts the clock.
 pub const FIXED_CLOCK: ClockChoice = ClockChoice::Fixed(CivilTime::Y2000);
 
 /// How the clock of a cartridge starts.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub struct SnesRtcStart {
     pub boot: RtcBootPolicy,
     /// The host's time at the start, for [`SnesSession::keep_rtc`]. `None` if
@@ -370,6 +373,8 @@ pub struct SnesRtcStart {
     pub keep: Option<u64>,
     /// For the player. `None` without a clock.
     pub origin: Option<ClockOrigin>,
+    /// What the host gave, for a movie. `None` without a clock.
+    pub start: Option<ClockStart>,
 }
 
 impl SnesRtcStart {
@@ -378,6 +383,7 @@ impl SnesRtcStart {
         boot: RtcBootPolicy::FactoryCold,
         keep: None,
         origin: None,
+        start: None,
     };
 }
 
@@ -429,6 +435,7 @@ pub fn start_rtc(
         boot,
         keep,
         origin: Some(ClockOrigin::of(&start, &notices, CLOCK_ROLE)),
+        start: Some(start),
     })
 }
 

@@ -13,7 +13,7 @@ use super::{
 use crate::{
     Arcade, ArcadeExt, ArcadeMachine, GameDef, LoadOp, LoadedRegions, REGISTRY, RomEntry, RomFlags,
     RomSetDef, Signature, assemble_regions,
-    drivers::atomiswave::{self, AtomiswaveG1, Cabinet, CartridgeKind, CartridgeSet},
+    drivers::atomiswave::{self, AtomiswaveG1, Cabinet, CartridgeKind, CartridgeSet, Saves},
 };
 use alloc::{boxed::Box, vec, vec::Vec};
 use core::num::NonZeroU64;
@@ -330,7 +330,13 @@ struct Fitted {
 
 impl Fitted {
     fn cabinet(&self) -> Result<Box<Cabinet>, StateError> {
-        Cabinet::with_cartridge(&self.set.game, &self.regions, 0, None, Some(self.set))
+        Cabinet::with_cartridge(
+            &self.set.game,
+            &self.regions,
+            0,
+            Saves::default(),
+            Some(self.set),
+        )
     }
 
     fn power_on(&self) -> System<Arcade> {
@@ -731,7 +737,8 @@ fn atomiswave_type2_selectors_place_the_stream_and_bank_writes_leave_it() {
     loader.record(1);
     loader.dma(ABSENT, 32);
     let regions = assemble_aw_regions(&loader.stop(), None, None);
-    let mut board = Cabinet::new(&atomiswave::DIAGNOSTIC_GAME, &regions, 0, None).unwrap();
+    let mut board =
+        Cabinet::new(&atomiswave::DIAGNOSTIC_GAME, &regions, 0, Saves::default()).unwrap();
     *board.slot_mut() = AtomiswaveG1::new(Cartridge::keyed(image, KEY).unwrap());
     let mut system = start(board);
     run_until(&mut system, |s| mark(s) == LOADER_ENDED);

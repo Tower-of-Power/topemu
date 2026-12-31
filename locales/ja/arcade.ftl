@@ -190,3 +190,5 @@ arcade-board-midway-wolf-unit = Midway Wolf Unit
 arcade-board-atomiswave = Atomiswave
 # Context: Arcade sidebar hardware name. Keep the product name unchanged. Room: 20 characters.
 arcade-board-naomi = NAOMI
+# Context: Message when a saved state does not fit the running Arcade cabinet. $slot is the slot number. Room: a sentence.
+arcade-state-machine-mismatch = スロット{ $slot }はこの筐体では使えません。別のセット、別のDIPスイッチ設定、またはこの基板の以前のバージョンで保存されています。

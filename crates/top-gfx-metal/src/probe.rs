@@ -5,6 +5,7 @@ use std::sync::OnceLock;
 
 use top_gfx::draw3d::{InternalScale, MetalDeviceCapabilities, MetalProbe};
 
+use crate::MAX_SCALE;
 use crate::device::Device;
 
 /// Side of the largest texture that an Apple device of family 7 or later takes
@@ -30,7 +31,10 @@ impl MetalProbe for SystemMetalProbe {
                     programmable_blending: true,
                     float32_depth_stencil: true,
                     max_texture_dim: MAX_TEXTURE_DIM,
-                    max_scale: InternalScale::NATIVE,
+                    max_scale: u8::try_from(MAX_SCALE)
+                        .ok()
+                        .and_then(|scale| InternalScale::new(scale).ok())
+                        .unwrap_or_default(),
                     device_name: "",
                 },
                 device.name(),

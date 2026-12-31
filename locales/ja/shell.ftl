@@ -70,6 +70,8 @@ shell-menu-record-movie = ここからムービーを記録
 shell-menu-record-movie-start = 電源投入からムービーを記録
 # Context: Tooltip of a disabled menu item that records a movie, also after its name in the command list: this machine has no recording. Room: two lines.
 shell-movie-no-system = このゲームのムービーはまだ記録できません。
+# Context: Tooltip of a disabled menu item that records a movie, also after its name in the command list. $part is the name of an accessory or a chip, such as "XBAND" or "Super Game Boy", and is not translated. Room: two lines.
+shell-movie-no-part = { $part } を使うゲームのムービーはまだ記録できません。
 # Context: Tooltip of a disabled menu item that records a movie, also after its name in the command list. "Accurate" is the execution profile (execution-exact). Room: two lines.
 shell-movie-no-lighter = ムービーには「高精度」が必要です。ゲーム設定で「高精度」を選び、ゲームを開き直してください。
 # Context: Tooltip of a disabled menu item that records a movie, also after its name in the command list: the game uses a modem. Room: two lines.

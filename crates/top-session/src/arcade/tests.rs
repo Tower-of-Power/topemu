@@ -686,15 +686,24 @@ fn naomi_session_keeps_the_serial_memory_of_a_cartridge() {
     assert!(boot(Some(&saved[1..])).is_err());
 }
 
-/// An Atomiswave motherboard whose boot flash counts in the first word of the
-/// battery SRAM.
+/// Where [`atomiswave_counter`] writes 0x5A in its boot flash.
+const FLASH_CELL: usize = 0x1_C123;
+
+/// An Atomiswave motherboard that programs one byte of its boot flash, then
+/// counts in the first word of the battery SRAM.
 fn atomiswave_counter() -> LoadedRegions {
     use top_core::arcade::{LoadOp, RomEntry, RomFlags, RomSetDef, Signature};
 
-    // mov.l @(2,pc),r1; mov #0,r0; loop: mov.l r0,@r1; add #1,r0; bra loop;
-    // nop; the address of the SRAM.
+    // Copy the 13 longs from 1Ch to main memory and jump there, because a
+    // busy flash answers with its status. Write AA to 555h, 55 to 2AAh, A0 to
+    // 555h and 5A to 1C123h of the flash. Then: mov.l r0,@r1; add #1,r0;
+    // bra; nop, with r1 on the SRAM.
+    #[rustfmt::skip]
     let code: Vec<u8> = [
-        0xD102_u16, 0xE000, 0x2102, 0x7001, 0xAFFC, 0x0009, 0x0000, 0xA020,
+        0xC706_u16, 0xD105, 0xE20D, 0x6306, 0x2132, 0x7104, 0x4210, 0x8BFA, 0xD101, 0x412B, 0x0009,
+        0x0009, 0x0000, 0xAC00, 0xD108, 0xD209, 0xD309, 0xE4AA, 0x2140, 0xE455, 0x2240, 0xE4A0,
+        0x2140, 0xE45A, 0x2340, 0xD106, 0xE000, 0x2102, 0x7001, 0xAFFC, 0x0009, 0x0009, 0x0555,
+        0xA000, 0x02AA, 0xA000, 0xC123, 0xA001, 0x0000, 0xA020,
     ]
     .iter()
     .flat_map(|word| word.to_le_bytes())
@@ -728,7 +737,9 @@ fn atomiswave_controls_switches_memory_and_state_pass_through_the_session() {
     let boot = |kept: Option<&[u8]>| {
         ArcadeSession::boot(game, &regions, &[0b01], kept, NonZeroU64::MIN).unwrap()
     };
+    let flash = |session: &mut ArcadeSession| session.saves().image(BOOT_FLASH).unwrap().to_vec();
     let mut session = boot(None);
+    assert_eq!(flash(&mut session), vec![0; 16_384]);
     let av = session.av_info();
     assert_eq!((av.width, av.height), (640, 480));
     assert_eq!(av.aspect, ratio(4, 3));
@@ -756,6 +767,10 @@ fn atomiswave_controls_switches_memory_and_state_pass_through_the_session() {
     let kept = sram(&mut session);
     assert_eq!(kept.len(), 131_072);
     assert_ne!(kept[..4], [0; 4]);
+    // One mark and the byte that the program wrote.
+    let changes = flash(&mut session);
+    assert_eq!(changes.len(), 16_384 + 1);
+    assert_eq!((changes[FLASH_CELL / 8], changes[16_384]), (1 << 3, 0x5A));
 
     let bytes = session.save_named_slot("one").unwrap();
     run(&mut session, 1);
@@ -769,9 +784,42 @@ fn atomiswave_controls_switches_memory_and_state_pass_through_the_session() {
     assert_eq!(session.system.machine().inputs(), held);
     run(&mut session, 1);
     assert_eq!((sram(&mut session), session.cut()), after);
+    assert_eq!(flash(&mut session), changes);
+
+    // A state of another session brings both memories, and both leave their
+    // files alone.
+    let mut other = boot(None);
+    other
+        .load_state(StateContext::File, StateSource::Bytes(&bytes))
+        .unwrap();
+    assert_eq!(sram(&mut other), kept);
+    assert_eq!(flash(&mut other), changes);
+    let detached = other.saves().detached(BOOT_FLASH);
+    assert!(detached.is_some());
+    assert_eq!(detached, other.saves().detached(NVRAM));
 
     // The battery memory of one session is the start of the next one.
     assert_eq!(sram(&mut boot(Some(&kept))), kept);
+    let mount = |boot_flash| {
+        let saves = AtomiswaveSaves {
+            sram: Some(&kept),
+            boot_flash: Some(boot_flash),
+        };
+        ArcadeSession::boot_atomiswave(game, &regions, 0b01, saves, NonZeroU64::MIN)
+    };
+    let mut next = mount(&changes).unwrap();
+    assert_eq!(
+        (sram(&mut next), flash(&mut next)),
+        (kept.clone(), changes.clone())
+    );
+    let ArcadeMachine::Atomiswave(board) = next.system.machine() else {
+        panic!("an Atomiswave cabinet");
+    };
+    assert_eq!(board.boot_flash()[FLASH_CELL], 0x5A);
+    assert!(matches!(
+        mount(&[0; 64]).err(),
+        Some(top_state::StateError::IncompatibleOption(_))
+    ));
 }
 
 fn holly_session(set: &str, files: &[(&str, &[u8])], dips: &[u8]) -> ArcadeSession {

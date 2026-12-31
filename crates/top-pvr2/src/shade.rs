@@ -95,9 +95,9 @@
 //!    `core/rend/gles/gles.cpp` (`pp_BumpMap` offset and vertex-fog rules).
 //!    <https://github.com/flyinghead/flycast>
 
+use top_pvr2_format::bits;
 use top_pvr2_format::param::{BlendFactor, FogMode, ShadeMode, TspWord};
 use top_pvr2_format::region::TILE_PIXELS;
-use top_pvr2_format::{bit, bits};
 
 use crate::cache::TextureCache;
 use crate::isp::{PIXELS, Tile};
@@ -180,7 +180,7 @@ pub struct Shader<'a> {
     depth: Plane,
     areas: [Area<'a>; 2],
     /// Where a pixel is sampled.
-    sample: Real,
+    sample: [Real; 2],
     /// `ISP/TSP.dcalc_ctrl`: accurate mip-map `D` equation for oblique polygons.
     dcalc_exact: bool,
 }
@@ -223,13 +223,16 @@ impl<'a> Shader<'a> {
             depth: Plane::through(corners, depths),
             // Area 1 is the same for a polygon that ignores modifier volumes.
             areas: [first, if primitive.shadow { area(1) } else { first }],
-            sample: if bit(registers.half_offset, 1) {
-                Real::HALF
-            } else {
-                Real::ZERO
-            },
+            sample: registers.shading_sample(),
             dcalc_exact: isp.dcalc_ctrl(),
         }
+    }
+
+    fn point(&self, column: u32, row: u32) -> [Real; 2] {
+        [
+            Real::from_whole(column) + self.sample[0],
+            Real::from_whole(row) + self.sample[1],
+        ]
     }
 
     /// Mip-map level and trilinear blend weight selected at a pixel of the
@@ -241,7 +244,7 @@ impl<'a> Shader<'a> {
         if !texture.is_mipmapped() {
             return Some(MipSelection::BASE);
         }
-        let point = [column, row].map(|place| Real::from_whole(place) + self.sample);
+        let point = self.point(column, row);
         let depth = self.depth.at(point[0], point[1]);
         let uv = position.map(|plane| plane.at(point[0], point[1]) / depth);
         let jacobian = uv_jacobian(*position, self.depth, uv, depth);
@@ -280,7 +283,7 @@ impl<'a> Shader<'a> {
         cache: Option<&mut TextureCache>,
     ) -> (Colour, TspWord) {
         let area = &self.areas[usize::from(inside)];
-        let point = [column, row].map(|place| Real::from_whole(place) + self.sample);
+        let point = self.point(column, row);
         let depth = self.depth.at(point[0], point[1]);
         let darker = |part: u8| saturated((u32::from(part) * area.intensity) >> 8);
         let is_bump = area
