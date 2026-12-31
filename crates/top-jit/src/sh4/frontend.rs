@@ -36,20 +36,26 @@
 //! - **Exact budget & instruction-limit accounting:** Every instruction checks
 //!   both `remaining_cycles` (`IrOp::CheckBudget`) and `remaining_insns`
 //!   before committing any side effect and updates both atomically on commit.
+//!
+//! [`crate::sh4::native`] uses the same instruction lowering for shorter pieces
+//! that leave the budget, the memory and the FPU arithmetic to the block engine
+//! of `top-sh7750` (`lower_segment`).
 
 use top_block::{FallbackReason, PageSpan};
 use top_sh7750::chip::External;
 use top_sh7750::decode::{self, Op, flag};
-use top_sh7750::play::{CodeMemoryPolicy, MAX_BLOCK_OPS, PAGE_SHIFT, PAGE_SIZE};
+use top_sh7750::play::{
+    CodeMemoryPolicy, DecodedOp, DelayedPair, MAX_BLOCK_OPS, OpKind, PAGE_SHIFT, PAGE_SIZE,
+};
 use top_sh7750::regs::{fpscr, sr};
 use top_sh7750::timing;
 
 use crate::context::{ExitKind, HelperId};
-use crate::ir::{Cond, IrBlock, IrBuilder, IrOp, LabelId, VReg, Width};
+use crate::ir::{Cond, IrBlock, IrBuilder, IrOp, IrValidateError, LabelId, VReg, Width};
 use crate::sh4::guest_state::{
     OFF_CLOCKS, OFF_FPSCR, OFF_FPUL, OFF_GBR, OFF_MACH, OFF_MACL, OFF_PC, OFF_PR,
     OFF_REMAINING_INSNS, OFF_SR, fr_offset, mode_is_double, mode_is_fpu_disabled,
-    mode_is_privileged, mode_is_sz64, reg_offset, xf_offset,
+    mode_is_privileged, mode_is_sz64, reg_offset, registers_offset, xf_offset,
 };
 
 /// Core cycles added by a synchronous SH-4 exception entry (`cpu::ENTRY_CLOCKS`).
@@ -279,7 +285,7 @@ fn lower_sh4_with_fetch(
     let page_end = page_base.wrapping_add(PAGE_SIZE);
     let phys_page = u64::from(phys_start) >> PAGE_SHIFT;
 
-    let mut emitter = Sh4IrEmitter::new(mode, sz64);
+    let mut emitter = Sh4IrEmitter::new(GuestLayout::JitState, mode, sz64);
     let mut cur_pc = start_pc;
     let mut cur_phys = phys_start;
     let mut op_count = 0u8;
@@ -488,9 +494,81 @@ fn lower_sh4_with_fetch(
     })
 }
 
+/// How a segment ends (see [`lower_segment`]).
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum SegmentEnd {
+    /// After its last straight-line instruction.
+    Straight,
+    /// With `BT` or `BF`.
+    Conditional(DecodedOp),
+    /// With a delayed branch and its slot.
+    Delayed(DelayedPair),
+}
+
+/// `exit_aux` of a segment whose branch was taken.
+pub(crate) const SEGMENT_TAKEN: u64 = 1;
+
+/// Whether [`lower_segment`] can translate `op` as a straight-line instruction
+/// or as a delay slot. It then reads and writes `Registers` only.
+pub(crate) const fn is_segment_op(op: DecodedOp) -> bool {
+    matches!(op.kind, OpKind::Register | OpKind::Mova)
+        && matches!(classify_op(op.op, op.flags), LowerKind::Native)
+}
+
+/// Lowers a run of register instructions, starting at `pc`, that works on
+/// `top_sh7750::regs::Registers` in place. The guest pointer of the code is a
+/// `*mut Registers`.
+///
+/// The code calls no helper, checks no budget and counts nothing: the caller
+/// knows the cost beforehand and books it afterwards. It never writes PC.
+/// `next_pc` and `exit_aux` ([`SEGMENT_TAKEN`] or 0) say where a branch goes.
+///
+/// `ops`, and the slot of a delayed branch, must pass [`is_segment_op`].
+///
+/// # Errors
+/// Returns [`IrValidateError`] if the result is not valid IR, which would be a
+/// defect of this function.
+pub(crate) fn lower_segment(
+    pc: u32,
+    mode: u32,
+    ops: &[DecodedOp],
+    end: SegmentEnd,
+) -> Result<IrBlock, IrValidateError> {
+    let mut emitter = Sh4IrEmitter::new(GuestLayout::Registers, mode, mode_is_sz64(mode));
+    let mut at = pc;
+    for op in ops {
+        emitter.emit_native_op(at, op.op, op.word);
+        at = at.wrapping_add(2);
+    }
+    let fall_through = BranchTarget::Static(at.wrapping_add(2));
+    match end {
+        SegmentEnd::Straight => emitter.emit_branch_exit(BranchTarget::Static(at), 0),
+        SegmentEnd::Conditional(branch) => {
+            let not_taken = emitter.emit_not_taken_jump(branch.op);
+            let target = BranchTarget::Static(decode::branch8_target(at, branch.word));
+            emitter.emit_branch_exit(target, SEGMENT_TAKEN);
+            emitter.b.bind_label(not_taken);
+            emitter.emit_branch_exit(fall_through, 0);
+        }
+        SegmentEnd::Delayed(DelayedPair { branch, slot }) => {
+            let not_taken = matches!(branch.op, Op::Bts | Op::Bfs)
+                .then(|| emitter.emit_not_taken_jump(branch.op));
+            let target = emitter.latch_branch_target(at, branch.op, branch.word);
+            emitter.emit_native_op(at.wrapping_add(2), slot.op, slot.word);
+            emitter.emit_branch_exit(target, SEGMENT_TAKEN);
+            if let Some(not_taken) = not_taken {
+                emitter.b.bind_label(not_taken);
+                emitter.emit_branch_exit(fall_through, 0);
+            }
+        }
+    }
+    emitter.b.build()
+}
+
 /// Stateful IR builder helper for one SH-4 basic block.
 struct Sh4IrEmitter {
     b: IrBuilder,
+    layout: GuestLayout,
     mode: u32,
     sz64: bool,
     has_helpers: bool,
@@ -498,10 +576,27 @@ struct Sh4IrEmitter {
     dynamic_exits: Vec<(LabelId, ExitKind)>,
 }
 
+/// Where the emitted code finds the guest registers.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum GuestLayout {
+    /// `Sh4JitGuestState`, a copy with the budget of the block.
+    JitState,
+    /// `top_sh7750::regs::Registers` in place. It holds no budget.
+    Registers,
+}
+
+/// Target of a delayed branch, read before the slot runs.
+#[derive(Clone, Copy, Debug)]
+enum BranchTarget {
+    Static(u32),
+    Dynamic(VReg),
+}
+
 impl Sh4IrEmitter {
-    fn new(mode: u32, sz64: bool) -> Self {
+    fn new(layout: GuestLayout, mode: u32, sz64: bool) -> Self {
         Self {
             b: IrBuilder::new(),
+            layout,
             mode,
             sz64,
             has_helpers: false,
@@ -549,13 +644,23 @@ impl Sh4IrEmitter {
         lbl
     }
 
+    /// Maps an `OFF_*` offset of `Sh4JitGuestState` to the layout in use.
+    const fn guest_offset(&self, offset: u32) -> u32 {
+        match self.layout {
+            GuestLayout::JitState => offset,
+            GuestLayout::Registers => registers_offset(offset),
+        }
+    }
+
     fn load_guest32(&mut self, offset: u32) -> VReg {
+        let offset = self.guest_offset(offset);
         let dst = self.b.vreg();
         self.b.push(IrOp::LoadGuest32 { dst, offset });
         dst
     }
 
     fn store_guest32(&mut self, offset: u32, src: VReg) {
+        let offset = self.guest_offset(offset);
         self.b.push(IrOp::StoreGuest32 { offset, src });
     }
 
@@ -640,6 +745,27 @@ impl Sh4IrEmitter {
         });
     }
 
+    /// Tests T for `BT`, `BF`, `BT/S` or `BF/S` and jumps to the returned label
+    /// when the branch is not taken.
+    fn emit_not_taken_jump(&mut self, op: Op) -> LabelId {
+        let t = self.get_t();
+        let zero = self.b.const_u32(0);
+        let not_taken = self.b.label();
+        let cond = if matches!(op, Op::Bt | Op::Bts) {
+            Cond::Eq
+        } else {
+            Cond::Ne
+        };
+        self.b.push(IrOp::CondBranch {
+            width: Width::W32,
+            cond,
+            lhs: t,
+            rhs: zero,
+            target: not_taken,
+        });
+        not_taken
+    }
+
     /// Lowers a non-delayed conditional branch (`BT` / `BF`) with exact
     /// taken/not-taken cycle accounting (`issue + (taken && target != pc + 4)`).
     fn emit_conditional_branch(&mut self, cur_pc: u32, op: Op, word: u16, issue: u8) {
@@ -648,17 +774,7 @@ impl Sh4IrEmitter {
         let taken_cycles = u32::from(issue) + u32::from(target != cur_pc.wrapping_add(4));
         let not_taken_cycles = u32::from(issue);
 
-        let t = self.get_t();
-        let zero = self.b.const_u32(0);
-        let not_taken_lbl = self.b.label();
-        let branch_not_taken_cond = if op == Op::Bt { Cond::Eq } else { Cond::Ne };
-        self.b.push(IrOp::CondBranch {
-            width: Width::W32,
-            cond: branch_not_taken_cond,
-            lhs: t,
-            rhs: zero,
-            target: not_taken_lbl,
-        });
+        let not_taken_lbl = self.emit_not_taken_jump(op);
 
         // Taken path.
         self.emit_budget_check(cur_pc, taken_cycles, 1);
@@ -680,8 +796,64 @@ impl Sh4IrEmitter {
         });
     }
 
+    /// Reads the target of a delayed branch and writes PR for a call. Both
+    /// happen before the slot.
+    fn latch_branch_target(&mut self, branch_pc: u32, op: Op, word: u16) -> BranchTarget {
+        let after_slot = branch_pc.wrapping_add(4);
+        let n = decode::n(word);
+        match op {
+            Op::Bts | Op::Bfs => BranchTarget::Static(decode::branch8_target(branch_pc, word)),
+            Op::Bra => BranchTarget::Static(decode::branch12_target(branch_pc, word)),
+            Op::Bsr => {
+                self.store_return_address(after_slot);
+                BranchTarget::Static(decode::branch12_target(branch_pc, word))
+            }
+            Op::Braf | Op::Bsrf => {
+                let rn = self.load_r(n);
+                let base = self.b.const_u32(after_slot);
+                let dst = self.b.vreg();
+                self.b.push(IrOp::Add {
+                    width: Width::W32,
+                    dst,
+                    lhs: base,
+                    rhs: rn,
+                });
+                if op == Op::Bsrf {
+                    self.store_return_address(after_slot);
+                }
+                BranchTarget::Dynamic(dst)
+            }
+            Op::Jmp | Op::Jsr => {
+                let rn = self.load_r(n);
+                if op == Op::Jsr {
+                    self.store_return_address(after_slot);
+                }
+                BranchTarget::Dynamic(rn)
+            }
+            Op::Rts => BranchTarget::Dynamic(self.load_guest32(OFF_PR)),
+            _ => unreachable!("non-delayed or exact-only branch excluded before emission"),
+        }
+    }
+
+    fn store_return_address(&mut self, address: u32) {
+        let pr_val = self.b.const_u32(address);
+        self.store_guest32(OFF_PR, pr_val);
+    }
+
+    fn emit_branch_exit(&mut self, target: BranchTarget, aux: u64) {
+        let kind = ExitKind::Branch;
+        self.b.push(match target {
+            BranchTarget::Static(pc) => IrOp::Exit {
+                kind,
+                next_pc: u64::from(pc),
+                aux,
+            },
+            BranchTarget::Dynamic(next_pc) => IrOp::ExitDynamic { kind, next_pc, aux },
+        });
+    }
+
     /// Lowers a delayed branch with a pure native delay slot.
-    #[allow(clippy::too_many_arguments, clippy::too_many_lines)]
+    #[allow(clippy::too_many_arguments)]
     fn emit_native_delayed_pair(
         &mut self,
         branch_pc: u32,
@@ -692,115 +864,19 @@ impl Sh4IrEmitter {
         slot_word: u16,
         slot_issue: u8,
     ) {
-        let not_taken_lbl = if matches!(branch_op, Op::Bts | Op::Bfs) {
-            let t = self.get_t();
-            let zero = self.b.const_u32(0);
-            let lbl = self.b.label();
-            let cond = if branch_op == Op::Bts {
-                Cond::Eq
-            } else {
-                Cond::Ne
-            };
-            self.b.push(IrOp::CondBranch {
-                width: Width::W32,
-                cond,
-                lhs: t,
-                rhs: zero,
-                target: lbl,
-            });
-            Some(lbl)
-        } else {
-            None
-        };
+        let not_taken_lbl =
+            matches!(branch_op, Op::Bts | Op::Bfs).then(|| self.emit_not_taken_jump(branch_op));
 
         let pair_cycles = u32::from(branch_issue) + u32::from(slot_issue);
         self.emit_budget_check(branch_pc, pair_cycles, 2);
 
-        let after_slot = branch_pc.wrapping_add(4);
-        let static_target: Option<u32>;
-        let dyn_target: Option<VReg>;
-        let n = decode::n(branch_word);
-
-        match branch_op {
-            Op::Bts | Op::Bfs => {
-                static_target = Some(decode::branch8_target(branch_pc, branch_word));
-                dyn_target = None;
-            }
-            Op::Bra => {
-                static_target = Some(decode::branch12_target(branch_pc, branch_word));
-                dyn_target = None;
-            }
-            Op::Bsr => {
-                let pr_val = self.b.const_u32(after_slot);
-                self.store_guest32(OFF_PR, pr_val);
-                static_target = Some(decode::branch12_target(branch_pc, branch_word));
-                dyn_target = None;
-            }
-            Op::Braf => {
-                let rn = self.load_r(n);
-                let base = self.b.const_u32(after_slot);
-                let dst = self.b.vreg();
-                self.b.push(IrOp::Add {
-                    width: Width::W32,
-                    dst,
-                    lhs: base,
-                    rhs: rn,
-                });
-                static_target = None;
-                dyn_target = Some(dst);
-            }
-            Op::Bsrf => {
-                let rn = self.load_r(n);
-                let base = self.b.const_u32(after_slot);
-                let dst = self.b.vreg();
-                self.b.push(IrOp::Add {
-                    width: Width::W32,
-                    dst,
-                    lhs: base,
-                    rhs: rn,
-                });
-                let pr_val = self.b.const_u32(after_slot);
-                self.store_guest32(OFF_PR, pr_val);
-                static_target = None;
-                dyn_target = Some(dst);
-            }
-            Op::Jmp => {
-                let rn = self.load_r(n);
-                static_target = None;
-                dyn_target = Some(rn);
-            }
-            Op::Jsr => {
-                let rn = self.load_r(n);
-                let pr_val = self.b.const_u32(after_slot);
-                self.store_guest32(OFF_PR, pr_val);
-                static_target = None;
-                dyn_target = Some(rn);
-            }
-            Op::Rts => {
-                let pr = self.load_guest32(OFF_PR);
-                static_target = None;
-                dyn_target = Some(pr);
-            }
-            _ => unreachable!("non-delayed or exact-only branch excluded before emission"),
-        }
+        let target = self.latch_branch_target(branch_pc, branch_op, branch_word);
 
         // Execute the delay slot (target and PR were latched above).
         self.emit_native_op(branch_pc.wrapping_add(2), slot_op, slot_word);
         self.emit_commit(pair_cycles, 2);
 
-        if let Some(target) = static_target {
-            self.b.push(IrOp::Exit {
-                kind: ExitKind::Branch,
-                next_pc: u64::from(target),
-                aux: 0,
-            });
-        } else if let Some(target_reg) = dyn_target {
-            self.b.push(IrOp::ExitDynamic {
-                kind: ExitKind::Branch,
-                next_pc: target_reg,
-                aux: 0,
-            });
-        }
+        self.emit_branch_exit(target, 0);
 
         if let Some(lbl) = not_taken_lbl {
             self.b.bind_label(lbl);
