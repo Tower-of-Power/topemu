@@ -44,8 +44,12 @@ observed on the first listing of IC23:
    00, before the cartridge is looked at.
 4. It compares the first 16 bytes of the header. An empty slot fails here,
    and the firmware stops at error 01 for a fatal cartridge fault.
+5. The error text stays for 180 fields. Then a crosshatch for monitor
+   adjustment appears. By the code it alternates with a second picture every
+   600 fields, without end; the run stopped before the first change.
 
-This path reads neither Test nor SW-2, and the firmware has no menu text. The
+This path reads neither Test nor SW-2, and a run with both set ends on the
+same picture. The firmware has no menu text. The
 service menu therefore has to come from cartridge software: M0b waits for M2.
 Still open: the other firmware listings, and the order of the errors on a
 board with a damaged cartridge or a new backup memory.
