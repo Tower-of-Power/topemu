@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 use super::*;
-use top_core::arcade::{REGISTRY, assemble_regions, test_board::GAME};
+use top_core::arcade::{CabinetSwitches, REGISTRY, assemble_regions, test_board::GAME};
 use top_host_api::{AddressSpace, AudioSink, Effect, EffectSink, SourceId};
 fn boot(dips: &[u8]) -> Result<ArcadeSession, top_state::StateError> {
     let regions = assemble_regions(&REGISTRY.resolve(GAME.set).unwrap(), &[][..]).unwrap();
@@ -597,14 +597,93 @@ fn naomi_session_persists_mie_eeprom_and_defaults_erased_without_file() {
         game,
         &regions,
         &[1],
-        None,
-        None,
-        Some(&saved_mie),
+        KeptMemory {
+            eeprom_mie: Some(&saved_mie),
+            ..KeptMemory::default()
+        },
         NonZeroU64::MIN,
     )
     .unwrap();
     assert_eq!(rebooted.saves().image(MIE_EEPROM).unwrap()[0x2A], 0x5A);
     assert_eq!(rebooted.saves().image(EEPROM).unwrap()[0x2A], 0xFF);
+}
+
+/// The diagnostic NAOMI set with an M2 cartridge: an erased mask ROM and the
+/// serial memory `image`, which is made up.
+fn naomi_m2_set(image: &'static [u8]) -> (&'static GameDef, LoadedRegions) {
+    use top_core::arcade::{
+        LoadOp, RomEntry, RomFlags, RomSetDef, Signature,
+        drivers::naomi,
+        romset::naomi::{self as sets, DIAGNOSTIC_BIOS_BYTES, DIAGNOSTIC_MIE_BYTES},
+    };
+
+    let files = [
+        ("boot", DIAGNOSTIC_BIOS_BYTES),
+        ("mie", DIAGNOSTIC_MIE_BYTES),
+        ("serial", image),
+    ];
+    let homes = [sets::BOOT_EPROM, sets::MIE_PROGRAM, sets::CART_SERIAL];
+    let entries: Vec<_> = files
+        .into_iter()
+        .zip(homes)
+        .map(|((name, bytes), region)| {
+            let sig = Signature::of(bytes);
+            RomEntry {
+                name,
+                region,
+                offset: 0,
+                length: bytes.len(),
+                sha1: sig.sha1,
+                crc32: sig.crc32,
+                op: LoadOp::Raw,
+                flags: RomFlags::NONE,
+            }
+        })
+        .collect();
+    let set = Box::leak(Box::new(RomSetDef {
+        regions: Box::leak(Box::new([
+            sets::boot_eprom_region(),
+            sets::mie_program_region(sets::MIE_PROGRAM_BYTES),
+            sets::cart_m2_region(0),
+            sets::cart_serial_region(),
+        ])),
+        entries: Box::leak(entries.into_boxed_slice()),
+        ..RomSetDef::empty("naomi_diag_m2_save")
+    }));
+    let regions = assemble_regions(&REGISTRY.resolve(set).unwrap(), &files[..]).unwrap();
+    let game = Box::leak(Box::new(GameDef {
+        title: "NAOMI cartridge save test",
+        driver: &naomi::DRIVER,
+        set,
+    }));
+    (game, regions)
+}
+
+#[test]
+fn naomi_session_keeps_the_serial_memory_of_a_cartridge() {
+    static IMAGE: [u8; 132] = [0x3C; 132];
+    let (game, regions) = naomi_m2_set(&IMAGE);
+    let boot = |cart_serial| {
+        let kept = KeptMemory {
+            cart_serial,
+            ..KeptMemory::default()
+        };
+        ArcadeSession::boot_with_saves(game, &regions, &[1], kept, NonZeroU64::MIN)
+    };
+    let mut fresh = boot(None).unwrap();
+    let first = fresh.saves().image(CART_SERIAL).unwrap().to_vec();
+    assert_eq!(first[..132], IMAGE);
+    assert_eq!(first[132..], [0]);
+
+    let mut saved = first;
+    saved[40] = 0x5A;
+    let mut rebooted = boot(Some(&saved)).unwrap();
+    assert_eq!(rebooted.saves().image(CART_SERIAL).unwrap(), &saved[..]);
+    run(&mut rebooted, 1);
+    assert_eq!(rebooted.saves().image(CART_SERIAL).unwrap(), &saved[..]);
+    // Every other memory of the cabinet starts erased.
+    assert_eq!(rebooted.saves().image(EEPROM).unwrap(), &[0xFF; 128]);
+    assert!(boot(Some(&saved[1..])).is_err());
 }
 
 /// Where [`atomiswave_counter`] writes 0x5A in its boot flash.
@@ -764,4 +843,168 @@ fn atomiswave_controls_switches_memory_and_state_pass_through_the_session() {
         mount(&[0; 64]).err(),
         Some(top_state::StateError::IncompatibleOption(_))
     ));
+}
+
+fn holly_session(set: &str, files: &[(&str, &[u8])], dips: &[u8]) -> ArcadeSession {
+    let game = REGISTRY.game(set).unwrap();
+    let regions = assemble_regions(&REGISTRY.resolve(game.set).unwrap(), files).unwrap();
+    ArcadeSession::boot(game, &regions, dips, None, NonZeroU64::MIN).unwrap()
+}
+
+fn naomi_session() -> ArcadeSession {
+    use top_core::arcade::romset::naomi::{
+        DIAGNOSTIC_BIOS_BYTES, DIAGNOSTIC_CART_BYTES, DIAGNOSTIC_MIE_BYTES,
+    };
+    let files = [
+        ("naomi_diag.ic27", DIAGNOSTIC_BIOS_BYTES),
+        ("naomi_diag.mie", DIAGNOSTIC_MIE_BYTES),
+        ("naomi_diag.cart", DIAGNOSTIC_CART_BYTES),
+    ];
+    holly_session("naomi_diag", &files, &[15])
+}
+
+#[test]
+fn holly_boards_number_their_samples_without_gaps() {
+    use top_core::arcade::romset::atomiswave::{DIAGNOSTIC_BIOS_BYTES, DIAGNOSTIC_CART_BYTES};
+    let files = [
+        ("awbios_diag.ic23", DIAGNOSTIC_BIOS_BYTES),
+        ("aw_diag.prog", DIAGNOSTIC_CART_BYTES),
+    ];
+    for mut session in [naomi_session(), holly_session("aw_diag", &files, &[0])] {
+        // More than 4 MiB of state and no measurement yet (ADR-0071 §5.4).
+        assert!(!session.rewind_by_default());
+        let mut total = 0;
+        for _ in 0..3 {
+            let sound = run(&mut session, 1);
+            assert_eq!(sound.first, [total]);
+            total += sound.frames.len() as u64;
+            assert_eq!(total, session.cut().edge.div_ceil(11_025_000));
+        }
+    }
+}
+
+#[test]
+fn naomi_numbers_its_samples_through_a_reset_and_from_a_sample_edge() {
+    const PERIOD: u64 = 11_025_000;
+    let mut session = naomi_session();
+    let mut total = run(&mut session, 2).frames.len() as u64;
+    session.reset(ResetKind::Soft).unwrap();
+    let sound = run(&mut session, 1);
+    assert_eq!(sound.first, [total]);
+    total += sound.frames.len() as u64;
+    assert_eq!(total, session.cut().edge.div_ceil(PERIOD));
+
+    for reset in [false, true] {
+        // The sample of the edge at the cut belongs to the next run.
+        let edge = Time::arcade((total + 10) * PERIOD);
+        session.video.samples.clear();
+        let outcome = session.system.run_arcade_with_output(
+            &mut top_core::Play,
+            edge,
+            &mut session.recovery,
+            &mut session.video,
+        );
+        assert!(matches!(outcome, top_core::RunOutcome::Reached(_)));
+        assert_eq!(session.cut(), edge);
+        assert_eq!(session.video.samples.len(), 10);
+        total += 10;
+        if reset {
+            session.reset(ResetKind::Soft).unwrap();
+        }
+        let sound = run(&mut session, 1);
+        assert_eq!(sound.first, [total]);
+        total += sound.frames.len() as u64;
+        assert_eq!(total, session.cut().edge.div_ceil(PERIOD));
+    }
+}
+
+#[test]
+fn naomi_rewinds_when_the_player_turns_it_on() {
+    use sha2::{Digest, Sha256};
+
+    let mut session = naomi_session();
+    assert!(!session.rewind_by_default());
+    assert_eq!(session.rewind_storage(), (0, 0, false));
+    // The history has no room for one state of this board.
+    assert!(!session.configure_rewind(1 << 22, 10));
+    assert!(session.configure_rewind(512 << 20, 10));
+    // The first frame ends before the board finishes a picture.
+    run(&mut session, 2);
+    session.capture_rewind().unwrap();
+    let cut = session.cut();
+    let picture = session.retained_picture().pixels.to_vec();
+    // The digest keeps a failure from printing the whole state.
+    let state = |session: &ArcadeSession| {
+        Sha256::digest(session.save_bytes(StateContext::SameBinary).unwrap())
+    };
+    let saved = state(&session);
+    let sound = run(&mut session, 1);
+    session.capture_rewind().unwrap();
+    session.video.pixels.fill(0);
+
+    session.rewind(1).unwrap();
+    assert_eq!(session.cut(), cut);
+    assert_eq!(session.retained_picture().pixels, picture);
+    assert_eq!(state(&session), saved);
+    let replay = run(&mut session, 1);
+    assert_eq!(replay.first, sound.first);
+    assert_eq!(replay.frames, sound.frames);
+}
+
+#[test]
+fn naomi_cabinet_controls_reach_the_io_board_and_follow_a_slot() {
+    const START1: u32 = 1 << 8;
+    let switches = |bits: u8| device(DevicePath::CONSOLE, u32::from(bits) | START1);
+    // The program on the main board reads this board through the MIE.
+    let board = |session: &ArcadeSession| {
+        let ArcadeMachine::Naomi(cabinet) = session.system.machine() else {
+            panic!("expected the NAOMI");
+        };
+        *cabinet.jvs().unwrap().state()
+    };
+    let held = CabinetSwitches::COIN1 | CabinetSwitches::SERVICE1 | CabinetSwitches::TEST;
+
+    let mut session = naomi_session();
+    push(&mut session, device(DevicePath::port(0), 1 | 1 << 4)).unwrap();
+    let idle = board(&session);
+    let mut seen = Vec::new();
+    for bit in [
+        CabinetSwitches::TEST,
+        CabinetSwitches::SERVICE1,
+        CabinetSwitches::COIN1,
+        CabinetSwitches::COIN2,
+    ] {
+        push(&mut session, switches(bit)).unwrap();
+        let state = board(&session);
+        assert_eq!(state.switches.count_ones(), 1);
+        assert!(!seen.contains(&state.switches));
+        seen.push(state.switches);
+        assert_eq!(state.players[1], idle.players[1]);
+        // The start contact joins the stick and the button of the port.
+        assert_eq!(state.players[0].count_ones(), 3);
+    }
+    assert_eq!(board(&session).coin_counts, [1, 1]);
+
+    push(&mut session, switches(held)).unwrap();
+    run(&mut session, 2);
+    let at_slot = board(&session);
+    assert_eq!(at_slot.coin_counts, [2, 1]);
+    let picture = session.retained_picture().pixels.to_vec();
+    let slot = session.save_named_slot("coin").unwrap();
+    let sound = run(&mut session, 1);
+    let end = session.save_named_slot("end").unwrap();
+
+    let mut other = naomi_session();
+    other
+        .load_state(StateContext::File, StateSource::Bytes(&slot))
+        .unwrap();
+    assert_eq!(board(&other), at_slot);
+    assert_eq!(other.retained_picture().pixels, picture);
+    // The coin that is still held does not count again.
+    push(&mut other, switches(held)).unwrap();
+    assert_eq!(board(&other).coin_counts, [2, 1]);
+    let replay = run(&mut other, 1);
+    assert_eq!(replay.first, sound.first);
+    assert_eq!(replay.frames, sound.frames);
+    assert_eq!(other.save_named_slot("end").unwrap(), end);
 }

@@ -24,6 +24,7 @@ pub(super) fn board(game: &Game) -> Option<&'static str> {
         "midway_wolf_unit" => "arcade-board-midway-wolf-unit",
         "frogger" => "arcade-board-frogger",
         "atomiswave" => "arcade-board-atomiswave",
+        "naomi" => "arcade-board-naomi",
         _ => return None,
     })
 }

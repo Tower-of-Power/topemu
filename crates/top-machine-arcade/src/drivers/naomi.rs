@@ -7,8 +7,9 @@
 //! main SDRAM, 16 MiB CLX2 VRAM, 8 MiB AICA wave RAM on the `529_200_000_000 Hz`
 //! `DomainId::Arcade` rational grid) with a static [`NaomiEndpoints`] adapter
 //! backed by `top-arcade-naomi` ([`BootMemory`] 2 MiB read-only `IC27` EPROM +
-//! 32 KiB direct battery-backed SRAM, [`Cartridge`] G1 word-latched PIO/DMA, the
-//! mainboard `93C46` [`BoardEeprom`], and the `315-6146` MIE [`NaomiMie`] with
+//! 32 KiB direct battery-backed SRAM, [`Cartridge`] G1 word-latched PIO/DMA with
+//! the [`X76F100`] serial memory of an M2 board, the mainboard `93C46`
+//! [`BoardEeprom`], and the `315-6146` MIE [`NaomiMie`] with
 //! its own `93C46` and a Type 1 `837-13551` JVS board)
 //! (`docs/research/naomi/README.md` §§1–4, 6; `docs/research/naomi/plan.md`
 //! §§1–5 M1–M2).
@@ -39,7 +40,10 @@
 //!   Mainboard ×16: SH-4 PDTRA bits 2/3/5 = SK/DI/CS, bit 4 = DO; the other
 //!                  inputs of the port read 0 (U-5845)
 //!   MIE ×8:        315-6146 GPIO 3 bits 4/5/6 = DI/CS/SK, GPIO 5 bit 7 = DO
+//!   Cartridge:     X76F100 of an M2 board, 005F_7078 bits 0/1/2/3 =
+//!                  SDA/SCL/CS/RST, 005F_707C bit 15 = SDA
 //!   SW1:1 monitor: MIE GPIO 5 bit 0 (1 = 31 kHz VGA, 0 = 15 kHz RGB)
+//!   SW1:2 to :4:   MIE GPIO 5 bits 1 to 3 (1 = off, U-5865)
 //! ```
 //!
 //! ## Behaviour and quirks
@@ -61,7 +65,10 @@
 //!    (`+0x00/+0x04/+0x08`) and DMA (`+0x0C/+0x10/+0x14`) keep separate 32-bit
 //!    latches where bit 31 enables auto-advance (`+2` per PIO word, `+32` per
 //!    DMA burst) and bit 31 = 0 holds fixed-address mode (`single-source`,
-//!    U-5842, U-5843). Debugger peeks never advance PIO or touch serial pins.
+//!    U-5842, U-5843). A write to the PIO data port advances its latch too.
+//!    Debugger peeks never advance PIO or touch serial pins.
+//!    An M2 board (`171-7919A`) decodes its own sockets
+//!    ([`top_arcade_naomi::cart::population`]).
 //!    A set runs when each region that it declares is a part that this driver
 //!    connects. A set that declares another device (the key of an M1 board or
 //!    of a `315-5881`, an M4 `PIC16C621A`, a GD-ROM/DIMM) is refused with
@@ -88,6 +95,16 @@
 //!    them, and both persist independently of the SRAM (`README.md` §3). The
 //!    first contents of the mainboard part are the factory image of the set. A
 //!    save always replaces it. Without either, the part is erased (`0xFF`).
+//! 7. **Cartridge serial memory.** The four outputs of the board ID latch are
+//!    the pins of the `X76F100`, and the ID port returns only its SDA output
+//!    (`single-source`, \[M]). A board reset leaves the part in standby with
+//!    all pins low (`single-source`, \[X]). A nonvolatile cycle goes on
+//!    (`choice`). A set with an M2 board and without the image of this part is
+//!    refused by name: a blank part would answer the program with other
+//!    passwords. The first contents are the image of the set and a save always
+//!    replaces them. The recipes hold a generic image and not a dump of the
+//!    cartridge (U-5847). A cabinet without the part writes its chunk too, in
+//!    the reset state.
 //!
 //! ## Known unknowns
 //!
@@ -95,12 +112,16 @@
 //! - `U-5841` — Narrow 16 MiB VRAM bank and page address bit selection.
 //! - `U-5842` — G1 DMA tail bytes and board-count vs. Holly-length conflict.
 //! - `U-5843` — G1 bus ownership, busy edges and transfer timing.
+//! - `U-5844` — X76F100 behaviour outside the documented sequences.
 //! - `U-5845` — What the board drives on the other SH-4 port pins.
+//! - `U-5846` — Address bit 30 on an M2 board without the `315-5881`.
+//! - `U-5847` — Whether a game checks the contents of its `X76F100`.
 //! - `U-5860` — MIE Z80 instruction timing and Maple reply deadlines.
 //! - `U-5861` — JVS address sense timing, turnaround and recovery.
 //! - `U-5862` — Pointer and optical sampling latency.
 //! - `U-5863` — MIE requests over eight words, other interrupt levels, reset flag.
 //! - `U-5864` — Type 1 I/O microcontroller program and its reply timing.
+//! - `U-5865` — Function and level of the switches SW1:2 to SW1:4.
 //!
 //! ## References
 //!
@@ -110,6 +131,8 @@
 //! - `crates/top-arcade-naomi/src/lib.rs:1–156` (memory, G1 cart, dual EEPROM, JVS).
 //! - \[N] MAME `163c0f30944484b8689670514e2d4e06ffbf1f40`,
 //!   `src/mame/sega/naomi.cpp:1221–1239` (SH-4 port), `:3464–3512` (region byte).
+//! - \[M] The same revision, `src/mame/sega/naomibd.cpp:186–199` (board ID pins).
+//! - \[X] The same revision, `src/devices/machine/x76f100.cpp:83–99` (reset).
 
 use crate::{Parameters, Sink};
 use alloc::{boxed::Box, vec, vec::Vec};
@@ -117,8 +140,10 @@ use top_aica::Clock;
 use top_arcade::{BoardId, CabinetInput, GameDef, LoadedRegions, RegionId, romset::naomi as sets};
 use top_arcade_naomi::{
     cart::{
-        CART_OFFSET_MASK, Cartridge, CartridgeDescriptor, CartridgeImage, CartridgeState,
-        G1_TICKS_PER_UNIT, MAX_CART_BYTES,
+        CART_ID_OUT_MASK, CART_ID_RETURN_BIT, CART_OFFSET_MASK, Cartridge, CartridgeDescriptor,
+        CartridgeImage, CartridgeState, G1_TICKS_PER_UNIT, MAX_CART_BYTES, MediaProfile,
+        REG_CART_ID_IN, REG_CART_ID_OUT,
+        population::{Board, Layout, SerialPart, Socket},
     },
     io::{
         BUS_PERIOD, BoardEeprom, BoardEepromState, CORE_PERIOD, DEFAULT_EEPROM_TIMING,
@@ -157,17 +182,19 @@ use top_sh7750::{
     cpg::{Block, Overflow},
 };
 use top_state::{
-    MemBlock, Pod, Put, StateError,
+    MemBlock, MemId, Pod, Put, StateError, Stateful,
     file::{Error as FileError, Schema, Visitor},
     scalar_hash,
 };
 use top_time::Time;
+use top_x76f100::X76F100;
 
 mod mie;
 
 pub use mie::{MieScalars, NaomiMie};
 pub use top_arcade::romset::naomi::{
     DIAGNOSTIC_GAME, DRIVER, MIE, NAOMI, NAOMI_BIOS_DIAGNOSTIC, NO_CARTRIDGE,
+    cartridges::VIRNBA_GAME,
 };
 
 /// Canonical visible framebuffer width (640 px VGA / 15 kHz active window).
@@ -187,12 +214,23 @@ const G2_UNIT: u64 = 64 * BUS_PERIOD;
 const LONGEST_STEP: u64 = 0x1_0000;
 /// The parts of a set that this driver connects. Any other region that a set
 /// declares is a device without a model here.
-const CONNECTED: [RegionId; 4] = [
+const CONNECTED: [RegionId; 6] = [
     sets::BOOT_EPROM,
     sets::FACTORY_EEPROM,
     sets::MIE_PROGRAM,
     sets::CART_ROM,
+    sets::CART_M2,
+    sets::CART_SERIAL,
 ];
+/// The `X76F100` of the cartridge.
+const CART_SERIAL_MEM_ID: MemId = MemId {
+    path: [6, 0, 1, 0],
+    key: 1,
+};
+/// Typical nonvolatile cycle of the `X76F100`, `5 ms`.
+const CART_SERIAL_WRITE: u64 = 5_000 * 529_200;
+/// Bytes in a save of the `X76F100`.
+pub const CART_SERIAL_BYTES: usize = top_x76f100::STORE_LEN;
 
 /// Refusal label for a set with a cartridge or media device that is not
 /// connected (M3/M4 boundary).
@@ -200,8 +238,11 @@ pub const PROTECTED_CART_OPTION: &str = "NAOMI cartridge protection";
 /// Refusal label for a set without the program of the MIE, or with one that
 /// does not have the size of its ROM.
 pub const MIE_PROGRAM_OPTION: &str = "NAOMI MIE program (315-6146.bin)";
+/// Refusal label for an M2 board without the image of its serial memory.
+pub const CART_SERIAL_OPTION: &str = "NAOMI cartridge serial memory (x76f100_eeprom.bin)";
 
-/// Chunk tags locked in `schemas/arcade.lock` (plus shared `AR60` in `schemas/shared.lock`).
+/// Chunk tags locked in `schemas/arcade.lock` (plus shared `AR60` and `X76F` in
+/// `schemas/shared.lock`).
 pub const CHUNK_BOARD: [u8; 4] = *b"ANMB";
 pub const CHUNK_SH4: [u8; 4] = *b"ANMS";
 pub const CHUNK_HOLLY: [u8; 4] = *b"ANMH";
@@ -209,6 +250,7 @@ pub const CHUNK_AUDIO: [u8; 4] = *b"ANMA";
 pub const CHUNK_ARM: [u8; 4] = *b"AR60";
 pub const CHUNK_RESAMPLER: [u8; 4] = *b"ANMR";
 pub const CHUNK_CART: [u8; 4] = *b"ANMC";
+pub const CHUNK_CART_SERIAL: [u8; 4] = X76F100::CHUNK;
 pub const CHUNK_EEPROMS: [u8; 4] = *b"ANME";
 pub const CHUNK_MIE: [u8; 4] = *b"ANMM";
 
@@ -221,6 +263,8 @@ pub struct Saves<'a> {
     pub eeprom_main: Option<&'a [u8]>,
     /// 128 B MIE ×8 `93C46` serial EEPROM (`315-6146` GPIO 3/5).
     pub eeprom_mie: Option<&'a [u8]>,
+    /// 133 B `X76F100` of the cartridge (its image and the password counter).
+    pub cart_serial: Option<&'a [u8]>,
 }
 
 /// Immutable NAOMI cabinet configuration bound into machine identity.
@@ -311,6 +355,8 @@ pub struct NaomiEndpoints {
     g1: NaomiG1,
     eeprom_main: BoardEeprom,
     maple: NaomiMie,
+    /// Its pins always equal the board ID latch of the cartridge.
+    cart_serial: Option<X76F100>,
 }
 
 impl NaomiEndpoints {
@@ -320,12 +366,14 @@ impl NaomiEndpoints {
         g1: NaomiG1,
         eeprom_main: BoardEeprom,
         maple: NaomiMie,
+        cart_serial: Option<X76F100>,
     ) -> Self {
         Self {
             memory,
             g1,
             eeprom_main,
             maple,
+            cart_serial,
         }
     }
 
@@ -337,6 +385,38 @@ impl NaomiEndpoints {
     #[must_use]
     pub const fn cartridge(&self) -> &Cartridge {
         self.g1.cartridge()
+    }
+
+    /// Put the board ID latch on the pins of the serial memory.
+    fn drive_cart_serial(&mut self, now: u64) {
+        let [pins, _] = self.g1.cartridge().state().cart_id_out.to_le_bytes();
+        if let Some(part) = &mut self.cart_serial {
+            part.drive(now, pins);
+        }
+    }
+
+    /// A board reset drops the transfer, also when the latch was clear.
+    fn reset_cart_serial(&mut self, now: u64) {
+        if let Some(part) = &mut self.cart_serial {
+            part.drive(now, top_x76f100::CS);
+        }
+        self.drive_cart_serial(now);
+    }
+
+    /// The word of a G1 board port. With a serial memory on the board, its
+    /// output is the ID return.
+    fn g1_word(&self, slot: u16, latched: Option<u16>) -> u32 {
+        let word = match &self.cart_serial {
+            Some(part) if slot == REG_CART_ID_IN => {
+                if part.data_out() {
+                    CART_ID_RETURN_BIT
+                } else {
+                    0
+                }
+            }
+            _ => latched.unwrap_or(0),
+        };
+        u32::from(word)
     }
 }
 
@@ -399,20 +479,15 @@ impl BoardEndpoints for NaomiEndpoints {
 
     fn read_g1_reg(&mut self, offset: u32, _width: u8, _now: u64) -> u32 {
         let slot = u16::try_from(offset & 0xFC).unwrap_or(0);
-        let word = if offset.trailing_zeros() >= 2 {
-            self.g1
-                .cartridge_mut()
-                .read_reg(slot)
-                .ok()
-                .flatten()
-                .map_or(0, u32::from)
+        let latched = if offset.trailing_zeros() >= 2 {
+            self.g1.cartridge_mut().read_reg(slot).ok().flatten()
         } else {
-            self.g1.cartridge().peek_reg(slot).map_or(0, u32::from)
+            self.g1.cartridge().peek_reg(slot)
         };
-        word >> ((offset & 3) * 8)
+        self.g1_word(slot, latched) >> ((offset & 3) * 8)
     }
 
-    fn write_g1_reg(&mut self, offset: u32, _width: u8, value: u32, _now: u64) {
+    fn write_g1_reg(&mut self, offset: u32, _width: u8, value: u32, now: u64) {
         let slot = u16::try_from(offset & 0xFC).unwrap_or(0);
         if offset.trailing_zeros() >= 2 {
             let [lo, hi, ..] = value.to_le_bytes();
@@ -420,13 +495,15 @@ impl BoardEndpoints for NaomiEndpoints {
                 .g1
                 .cartridge_mut()
                 .write_reg(slot, u16::from_le_bytes([lo, hi]));
+            if slot == REG_CART_ID_OUT {
+                self.drive_cart_serial(now);
+            }
         }
     }
 
     fn peek_g1_reg(&self, offset: u32, _width: u8) -> u32 {
         let slot = u16::try_from(offset & 0xFC).unwrap_or(0);
-        let word = self.g1.cartridge().peek_reg(slot).map_or(0, u32::from);
-        word >> ((offset & 3) * 8)
+        self.g1_word(slot, self.g1.cartridge().peek_reg(slot)) >> ((offset & 3) * 8)
     }
 
     fn g1(&self) -> &Self::G1 {
@@ -460,14 +537,22 @@ impl BoardEndpoints for NaomiEndpoints {
     }
 
     fn next_event_at(&self) -> Option<u64> {
-        self.eeprom_main.busy_until()
+        let serial = self.cart_serial.as_ref().and_then(X76F100::busy_until);
+        [self.eeprom_main.busy_until(), serial]
+            .into_iter()
+            .flatten()
+            .min()
     }
 
     fn step_to(&mut self, now: u64) {
         self.eeprom_main.advance(now);
+        if let Some(part) = &mut self.cart_serial {
+            part.advance(now);
+        }
         self.maple.run_until(now);
     }
 
+    // The caller knows the time and drives the serial memory after this.
     fn reset(&mut self) {
         self.g1.cartridge_mut().reset();
         self.maple.reset();
@@ -665,6 +750,9 @@ pub struct Scalars {
     pub mie: MieScalars,
     #[id(10)]
     pub mie_cpu: Z80State,
+    /// The reset state on a cabinet without this part.
+    #[id(11)]
+    pub cart_serial: top_x76f100::State,
 }
 
 macro_rules! instances {
@@ -682,6 +770,13 @@ macro_rules! instances {
             $s.resampler
         );
         $each!([6, 0, 0, 0], CHUNK_CART, 1_u16, CartridgeState, $s.cart);
+        $each!(
+            CART_SERIAL_MEM_ID.path,
+            CHUNK_CART_SERIAL,
+            X76F100::VERSION,
+            top_x76f100::State,
+            $s.cart_serial
+        );
         $each!(
             [8, 0, 0, 0],
             CHUNK_EEPROMS,
@@ -771,6 +866,22 @@ impl Scalars {
         Ok(())
     }
 
+    /// The pins of the serial memory follow the board ID latch, and a cycle
+    /// ends within its length of the cut. Without the part nothing runs.
+    fn validate_cart_serial(&self, config: Config, tick: u64) -> Result<(), StateError> {
+        let state = &self.cart_serial;
+        let consistent = if config.cart.profile == MediaProfile::M2 {
+            X76F100::validate(state, &())?;
+            u16::from(state.pins()) == self.cart.cart_id_out & CART_ID_OUT_MASK
+                && state
+                    .busy_until()
+                    .is_none_or(|end| end >= tick && end - tick <= CART_SERIAL_WRITE)
+        } else {
+            *state == top_x76f100::State::reset()
+        };
+        consistent.then_some(()).ok_or(StateError::InvalidScalar)
+    }
+
     /// Validate all NAOMI scalar invariants at published `cut`.
     ///
     /// # Errors
@@ -787,6 +898,7 @@ impl Scalars {
             return Err(StateError::InvalidScalar);
         }
         self.cart.validate()?;
+        self.validate_cart_serial(*config, tick)?;
         validate_mainboard_eeprom(&self.eeprom_main)?;
         self.mie
             .validate(&self.mie_cpu, config.board.sw1_bits, tick)?;
@@ -832,8 +944,8 @@ fn check_population(game: &GameDef, regions: &LoadedRegions) -> Result<(), State
     if declared.any(|id| !CONNECTED.contains(&id)) {
         return Err(StateError::IncompatibleOption(PROTECTED_CART_OPTION));
     }
-    let has_cartridge = set.regions.iter().any(|r| r.id == sets::CART_ROM);
-    if has_cartridge && regions.get(sets::CART_ROM).is_none() {
+    let lost = |id| set.regions.iter().any(|r| r.id == id) && regions.get(id).is_none();
+    if lost(sets::CART_ROM) || lost(sets::CART_M2) {
         return Err(StateError::Identity);
     }
     Ok(())
@@ -860,14 +972,37 @@ fn build_boot_memory(
     Ok(mem)
 }
 
-fn build_cartridge(
-    regions: &LoadedRegions,
-    descriptor: CartridgeDescriptor,
-) -> Result<NaomiG1, StateError> {
-    let Some(cart_bytes) = regions.get(sets::CART_ROM) else {
-        return Ok(NaomiG1::new(Cartridge::new(CartridgeImage::unpopulated(
-            0xFF,
-        ))));
+/// Fit the ROMs of an M2 board. The region holds the program socket and then
+/// whole mask ROM sockets in order.
+fn build_m2_board(roms: &[u8]) -> Result<Cartridge, StateError> {
+    let refused = |_| StateError::Identity;
+    let (program, data) = roms
+        .split_at_checked(sets::cartridges::M2_PROGRAM_BYTES)
+        .ok_or(StateError::Identity)?;
+    let mut board = Board::new(Layout::Mask7919A, Some(SerialPart::X76F100)).map_err(refused)?;
+    board
+        .fit(Socket::Program, program.into())
+        .map_err(refused)?;
+    for (socket, rom) in (0..=u8::MAX).zip(data.chunks(sets::cartridges::M2_DATA_BYTES)) {
+        board
+            .fit(Socket::Data(socket), rom.into())
+            .map_err(refused)?;
+    }
+    Cartridge::populated(board).map_err(refused)
+}
+
+fn build_cartridge(regions: &LoadedRegions) -> Result<NaomiG1, StateError> {
+    let descriptor = CartridgeDescriptor::plain();
+    let cart_bytes = match (regions.get(sets::CART_ROM), regions.get(sets::CART_M2)) {
+        (None, None) => {
+            return Ok(NaomiG1::new(Cartridge::new(CartridgeImage::unpopulated(
+                0xFF,
+            ))));
+        }
+        (Some(bytes), None) => bytes,
+        (None, Some(roms)) => return build_m2_board(roms).map(NaomiG1::new),
+        // There is one connector.
+        (Some(_), Some(_)) => return Err(StateError::Identity),
     };
     if cart_bytes.is_empty() {
         let img = CartridgeImage::new(descriptor, 0, 0xFF).map_err(|_| StateError::Identity)?;
@@ -881,6 +1016,32 @@ fn build_cartridge(
     img.place_socket(0, cart_bytes.to_vec().into_boxed_slice())
         .map_err(|_| StateError::Identity)?;
     Ok(NaomiG1::new(Cartridge::new(img)))
+}
+
+/// Fit the serial memory of an M2 board, with the levels of the ID latch at
+/// power-on. There is no substitute for a set without its image.
+fn build_cart_serial(
+    regions: &LoadedRegions,
+    kept: Option<&[u8]>,
+) -> Result<Option<X76F100>, StateError> {
+    let image = regions.get(sets::CART_SERIAL);
+    if regions.get(sets::CART_M2).is_none() {
+        // The part is on that board and nowhere else.
+        return match (image, kept) {
+            (None, None) => Ok(None),
+            (Some(_), _) => Err(StateError::Identity),
+            (None, Some(_)) => Err(StateError::InvalidScalar),
+        };
+    }
+    let image = image
+        .and_then(|bytes| bytes.try_into().ok())
+        .ok_or(StateError::IncompatibleOption(CART_SERIAL_OPTION))?;
+    let store = kept.map_or(Ok(X76F100::store_from_image(image)), |bytes| {
+        bytes.try_into().map_err(|_| StateError::InvalidScalar)
+    })?;
+    let mut part = X76F100::new(CART_SERIAL_MEM_ID, CART_SERIAL_WRITE, &store);
+    part.drive(0, 0);
+    Ok(Some(part))
 }
 
 /// The contents of an EEPROM at power-on, erased without an image.
@@ -906,14 +1067,16 @@ fn build_mie(
 
 impl Cabinet {
     /// Assemble a NAOMI cabinet from verified regions, 4-bit SW1 DIPs and
-    /// optional 32 KiB SRAM + dual 93C46 EEPROM saves.
+    /// optional saves of the 32 KiB SRAM, both 93C46 EEPROMs and the serial
+    /// memory of the cartridge.
     ///
     /// # Errors
     /// Refuses a set that declares a device without a model here, such as a
     /// protection device or a DIMM (`StateError::IncompatibleOption`), a set
-    /// without the 2 KiB `315-6146` MIE program (the same error, naming the file),
-    /// invalid SW1 bits, missing 2 MiB `IC27` boot EPROM, oversized cartridge
-    /// regions or wrong-length saves.
+    /// without the 2 KiB `315-6146` MIE program or an M2 board without the image
+    /// of its serial memory (the same error, naming the file), invalid SW1 bits,
+    /// missing 2 MiB `IC27` boot EPROM, cartridge regions that do not fit the
+    /// board, or saves of the wrong length or for a part that is not there.
     pub(crate) fn new(
         game: &'static GameDef,
         regions: &LoadedRegions,
@@ -924,8 +1087,8 @@ impl Cabinet {
         let board_config = BoardConfig::with_sw1(BoardGeneration::Naomi1, dips_byte)
             .map_err(|_| StateError::InvalidScalar)?;
         let memory = build_boot_memory(board_config, regions, saves.sram)?;
-        let descriptor = CartridgeDescriptor::plain();
-        let g1 = build_cartridge(regions, descriptor)?;
+        let g1 = build_cartridge(regions)?;
+        let cart_serial = build_cart_serial(regions, saves.cart_serial)?;
         let factory = regions.get(sets::FACTORY_EEPROM);
         let main_contents = kept_eeprom(saves.eeprom_main.or(factory))?;
         let eeprom_main = BoardEeprom::mainboard(&main_contents, DEFAULT_EEPROM_TIMING);
@@ -936,10 +1099,10 @@ impl Cabinet {
         )?;
         let config = Config {
             board: board_config,
-            cart: descriptor,
+            cart: g1.cartridge().descriptor(),
         };
         let mut board = HollyBoard::power_on(BoardProfile::NAOMI);
-        let endpoints = NaomiEndpoints::new(memory, g1, eeprom_main, mie);
+        let endpoints = NaomiEndpoints::new(memory, g1, eeprom_main, mie, cart_serial);
         board.sync_lines(&endpoints);
         let params = Parameters::naomi(game.driver, dips_byte, regions, config);
         Ok(Box::new(Self {
@@ -1010,6 +1173,12 @@ impl Cabinet {
         self.endpoints.maple.eeprom().bytes()
     }
 
+    /// The `X76F100` of the cartridge as it is saved, on a board that has one.
+    #[must_use]
+    pub fn cart_serial(&self) -> Option<&[u8]> {
+        self.endpoints.cart_serial.as_ref().map(X76F100::bytes)
+    }
+
     pub(crate) fn set_inputs(&mut self, held: CabinetInput) {
         self.endpoints.maple.set_inputs(held);
     }
@@ -1021,6 +1190,7 @@ impl Cabinet {
     pub(crate) fn reset(&mut self) {
         let pixel_before = self.pixel_period();
         self.board.reset(&mut self.endpoints);
+        self.endpoints.reset_cart_serial(self.schedule.tick);
         self.keep_pace(pixel_before);
         self.schedule.reset_devices();
         self.arm_devices(self.schedule.tick);
@@ -1028,6 +1198,10 @@ impl Cabinet {
 
     pub(crate) fn scalars(&self) -> Scalars {
         let hb = self.board.save_state();
+        let mut cart_serial = top_x76f100::State::reset();
+        if let Some(part) = &self.endpoints.cart_serial {
+            part.save_scalars(&mut cart_serial);
+        }
         Scalars {
             board: BoardScalars {
                 schedule: self.schedule,
@@ -1060,6 +1234,7 @@ impl Cabinet {
             eeprom_main: self.endpoints.eeprom_main.save_state(),
             mie: self.endpoints.maple.save_state(),
             mie_cpu: self.endpoints.maple.save_cpu(),
+            cart_serial,
         }
     }
 
@@ -1075,6 +1250,9 @@ impl Cabinet {
         debug_assert!(res.is_ok(), "validated BoardEepromState");
         let res = self.endpoints.maple.load_state(&s.mie, &s.mie_cpu);
         debug_assert!(res.is_ok(), "validated MieScalars");
+        if let Some(part) = &mut self.endpoints.cart_serial {
+            part.load_scalars(&s.cart_serial);
+        }
         self.schedule = s.board.schedule;
         self.board.sync_lines(&self.endpoints);
         self.refresh_frame_from_vram();
@@ -1083,6 +1261,9 @@ impl Cabinet {
     pub(crate) fn blocks(&self, mut f: impl FnMut(&MemBlock)) {
         self.board.blocks(&mut f);
         f(self.endpoints.memory.sram_block());
+        if let Some(part) = &self.endpoints.cart_serial {
+            part.blocks(&mut f);
+        }
         self.endpoints.eeprom_main.visit_blocks(&mut f);
         self.endpoints.maple.visit_blocks(f);
     }
@@ -1090,6 +1271,9 @@ impl Cabinet {
     pub(crate) fn blocks_mut(&mut self, mut f: impl FnMut(&mut MemBlock)) {
         self.board.blocks_mut(&mut f);
         f(self.endpoints.memory.sram_block_mut());
+        if let Some(part) = &mut self.endpoints.cart_serial {
+            part.blocks_mut(&mut f);
+        }
         self.endpoints.eeprom_main.visit_blocks_mut(&mut f);
         self.endpoints.maple.visit_blocks_mut(f);
     }
@@ -1310,6 +1494,7 @@ impl Cabinet {
         if req.reset {
             let pixel_before = self.pixel_period();
             self.board.reset(&mut self.endpoints);
+            self.endpoints.reset_cart_serial(tick);
             self.keep_pace(pixel_before);
             self.schedule.reset_devices();
             self.schedule.next_cpu = tick.div_ceil(CORE_PERIOD) * CORE_PERIOD;

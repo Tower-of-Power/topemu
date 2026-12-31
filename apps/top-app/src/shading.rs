@@ -1242,11 +1242,13 @@ mod tests {
         let cps = crate::game_key(b"sf2ee");
         let frogger = crate::game_key(b"froggers1");
         let atomiswave = crate::game_key(b"dolphin");
+        let naomi = crate::game_key(b"virnba");
         let mvs = format!("arcade-set-{}", "0".repeat(64));
         for (key, prefix, count) in [
             (&cps, "arcade_dip_", 24),
             (&frogger, "arcade_frogger_dip_", 8),
             (&atomiswave, "arcade_sw", 2),
+            (&naomi, "arcade_sw1_1", 1),
             (&test, "arcade_", 2),
             (&mvs, "neogeo_dip_", 7),
         ] {
@@ -1266,6 +1268,7 @@ mod tests {
         assert!(global.value("arcade_frogger_dip_7").is_some());
         assert_eq!(global.value("arcade_sw1"), Some("15khz"));
         assert_eq!(global.value("arcade_sw2"), Some("off"));
+        assert_eq!(global.value("arcade_sw1_1"), Some("31khz"));
         assert!(global.value("arcade_coinage").is_some());
         assert!(global.value("neogeo_dip_freeze").is_some());
     }

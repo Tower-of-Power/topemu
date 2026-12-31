@@ -15,7 +15,10 @@ use top_content::{
     Profile, Source,
     arcade::{self, CPS3_MARKER, Error, MARKER},
 };
-use top_core::arcade::{BoardId, GameDef, LoadedRegions, REGISTRY, assemble_regions};
+use top_core::arcade::{
+    BoardId, GameDef, KeptMemory, LoadedRegions, REGISTRY, assemble_regions,
+    drivers::naomi::CART_SERIAL_BYTES, romset::naomi::CART_SERIAL as CART_SERIAL_REGION,
+};
 use top_host_api::{
     CoreSession, DevicePath, FrameRef, OptionDef, PortSet, SaveDecl, StateError, Time,
     saves::{ClockPart, FirstImage, SaveForm, SaveOwner, SaveSize},
@@ -23,8 +26,8 @@ use top_host_api::{
 use top_session::{
     ArcadeSession, PauseHandle,
     arcade::{
-        BANK_KEYS, EEPROM, JOYSTICK, MIE_EEPROM, WHEEL, board_options, cabinet_options,
-        cabinet_save,
+        BANK_KEYS, CART_SERIAL, EEPROM, JOYSTICK, MIE_EEPROM, WHEEL, board_options,
+        cabinet_options, cabinet_save,
         devices::{ARCADE_CABINET, ARCADE_P1, ARCADE_P2, ARCADE_P3, ARCADE_P4, DRIVING},
         dip_options, option_schema,
     },
@@ -76,6 +79,17 @@ const SAVES: &[SaveDecl] = &[
         first: FirstImage::Fill(0xFF),
     },
     atomiswave::BOOT_FLASH_CHANGES,
+    SaveDecl {
+        key: "cart-serial",
+        label: "Cartridge serial memory",
+        owner: SaveOwner::Content { role: "cartridge" },
+        size: SaveSize::Fixed(133),
+        form: SaveForm::Raw,
+        clock: ClockPart::None,
+        extension: "eep",
+        // The set supplies the first image.
+        first: FirstImage::Generated,
+    },
 ];
 const PORTS: &[PortDecl] = &[
     PortDecl {
@@ -381,6 +395,7 @@ impl FamilyRuntime for Cabinets {
         rows.extend(dip_options());
         rows.extend(board_options(BoardId::Frogger));
         rows.extend(board_options(BoardId::Atomiswave));
+        rows.extend(board_options(BoardId::Naomi));
         rows.extend(mvs_options());
         rows
     }
@@ -488,13 +503,25 @@ impl Start {
             }
             _ => (Attached::default(), Attached::default()),
         };
+        let cart_serial = match &mut files {
+            Some(store) if self.regions.get(CART_SERIAL_REGION).is_some() => store.attach(
+                CART_SERIAL,
+                &self.files(CART_SERIAL)?,
+                FileSize::Exactly(CART_SERIAL_BYTES as u64),
+            )?,
+            _ => Attached::default(),
+        };
+        let kept = KeptMemory {
+            battery: found.memory.as_deref(),
+            eeprom: eeprom_main.memory.as_deref(),
+            eeprom_mie: eeprom_mie.memory.as_deref(),
+            cart_serial: cart_serial.memory.as_deref(),
+        };
         let mut session = ArcadeSession::boot_with_saves(
             self.game,
             &self.regions,
             &self.dips,
-            found.memory.as_deref(),
-            eeprom_main.memory.as_deref(),
-            eeprom_mie.memory.as_deref(),
+            kept,
             NonZeroU64::MIN,
         )
         .map_err(|e| boot_error(&e))?;
@@ -506,6 +533,9 @@ impl Start {
         }
         if let Some(why) = eeprom_mie.detached {
             session.saves().detach(MIE_EEPROM, why);
+        }
+        if let Some(why) = cart_serial.detached {
+            session.saves().detach(CART_SERIAL, why);
         }
         Ok(Console { session, files })
     }
@@ -798,6 +828,68 @@ mod tests {
     }
 
     #[test]
+    fn a_naomi_cartridge_is_listed_and_names_a_missing_firmware_file() {
+        let root = Scratch::new();
+        let folder = root.0.join("virnba");
+        std::fs::create_dir(&folder).unwrap();
+        assert_eq!(RUNTIME.scan_set(&folder).unwrap().descriptor, b"virnba");
+        assert_eq!(game(b"virnba").unwrap().set.set_name, "virnba");
+        let Some(Err(StartError::Content(error))) =
+            RUNTIME.whole_set(&folder, &root.0, &Config::default(), false)
+        else {
+            panic!("a set without files must not resolve");
+        };
+        assert!(matches!(
+            error.downcast_ref::<Error>(),
+            Some(Error::Rom(arcade::RomError::Missing("315-6146.bin")))
+        ));
+    }
+
+    #[test]
+    fn naomi_set_starts_from_its_folder_with_firmware_and_monitor_choice() {
+        use top_core::arcade::romset::naomi::{
+            DIAGNOSTIC_BIOS_BYTES, DIAGNOSTIC_CART_BYTES, DIAGNOSTIC_MIE_BYTES,
+        };
+
+        let scratch = Scratch::new();
+        let folder = scratch.0.join("naomi_diag");
+        let firmware = scratch.0.join("firmware");
+        let bios = firmware.join("naomi_bios_diag");
+        std::fs::create_dir(&folder).unwrap();
+        std::fs::create_dir_all(&bios).unwrap();
+        std::fs::write(folder.join("naomi_diag.cart"), DIAGNOSTIC_CART_BYTES).unwrap();
+        std::fs::write(bios.join("naomi_diag.ic27"), DIAGNOSTIC_BIOS_BYTES).unwrap();
+        std::fs::write(bios.join("naomi_diag.mie"), DIAGNOSTIC_MIE_BYTES).unwrap();
+        let row = RUNTIME.scan_set(&folder).unwrap();
+        assert_eq!((row.set_name, row.board), ("naomi_diag", "naomi"));
+        let monitor = |config: &Config| -> Result<Option<String>, String> {
+            let content = RUNTIME
+                .whole_set(&folder, &firmware, config, false)
+                .unwrap()
+                .unwrap();
+            let start = RUNTIME
+                .prepare(&StartRequest {
+                    config,
+                    content: &content,
+                    firmware: &firmware,
+                    key: "game",
+                })
+                .map_err(|error| error.to_string())?;
+            let mut session = start.session().unwrap();
+            let rows = session.options();
+            assert_eq!(rows.schema().len(), 1);
+            Ok(rows.value("arcade_sw1_1").map(str::to_owned))
+        };
+        let mut config = Config::default();
+        assert_eq!(monitor(&config), Ok(Some("31khz".into())));
+        config.options.insert("arcade_sw1_1".into(), "15khz".into());
+        assert_eq!(monitor(&config), Ok(Some("15khz".into())));
+        // A value that no switch has is refused, never read as the default.
+        config.options.insert("arcade_sw1_1".into(), "24khz".into());
+        assert_eq!(monitor(&config), Err("Invalid DIP setting".into()));
+    }
+
+    #[test]
     fn a_board_that_refuses_its_set_is_quoted_to_the_player() {
         assert_eq!(
             boot_error(&top_core::StateError::IncompatibleOption("Wrong program")).to_string(),
@@ -851,6 +943,10 @@ mod tests {
         let mut console = open();
         check_ports(NATIVE_PORTS, &console.session).unwrap();
         check_saves("arcade", SAVES).unwrap();
+        let serial = &SAVES[usize::from(CART_SERIAL.decl)];
+        assert_eq!(serial.key, "cart-serial");
+        let length = u32::try_from(CART_SERIAL_BYTES).unwrap();
+        assert_eq!(serial.size, SaveSize::Fixed(length));
         console
             .session
             .push_event(HostEvent {
@@ -1031,6 +1127,82 @@ mod tests {
         assert_eq!(
             rebooted.session.saves().image(MIE_EEPROM).unwrap(),
             &mie_bytes
+        );
+    }
+
+    #[test]
+    fn naomi_runtime_keeps_the_serial_memory_of_a_cartridge() {
+        use top_core::arcade::{
+            LoadOp, RomEntry, RomFlags, RomSetDef, Signature,
+            drivers::naomi,
+            romset::naomi::{self as sets, DIAGNOSTIC_BIOS_BYTES, DIAGNOSTIC_MIE_BYTES},
+        };
+        static IMAGE: [u8; 132] = [0x3C; 132];
+
+        let entry = |name, region, bytes: &[u8]| {
+            let sig = Signature::of(bytes);
+            RomEntry {
+                name,
+                region,
+                offset: 0,
+                length: bytes.len(),
+                sha1: sig.sha1,
+                crc32: sig.crc32,
+                op: LoadOp::Raw,
+                flags: RomFlags::NONE,
+            }
+        };
+        let set = Box::leak(Box::new(RomSetDef {
+            regions: Box::leak(Box::new([
+                sets::boot_eprom_region(),
+                sets::mie_program_region(sets::MIE_PROGRAM_BYTES),
+                sets::cart_m2_region(0),
+                sets::cart_serial_region(),
+            ])),
+            entries: Box::leak(Box::new([
+                entry("boot", sets::BOOT_EPROM, DIAGNOSTIC_BIOS_BYTES),
+                entry("mie", sets::MIE_PROGRAM, DIAGNOSTIC_MIE_BYTES),
+                entry("serial", sets::CART_SERIAL, &IMAGE),
+            ])),
+            ..RomSetDef::empty("naomi_diag_m2_save")
+        }));
+        let regions = assemble_regions(
+            &REGISTRY.resolve(set).unwrap(),
+            &[
+                ("boot", DIAGNOSTIC_BIOS_BYTES),
+                ("mie", DIAGNOSTIC_MIE_BYTES),
+                ("serial", &IMAGE[..]),
+            ][..],
+        )
+        .unwrap();
+        let game = Box::leak(Box::new(GameDef {
+            title: "NAOMI cartridge save test",
+            driver: &naomi::DRIVER,
+            set,
+        }));
+        let start = Start {
+            game,
+            regions: Arc::new(regions),
+            dips: vec![1],
+            digest: image_medium("cartridge", descriptor(game)).digest,
+        };
+        let scratch = Scratch::new();
+        let boot = || start.boot(Some(scratch.0.clone().into()));
+
+        let mut first = boot().unwrap();
+        let image = first.session.saves().image(CART_SERIAL).unwrap().to_vec();
+        assert_eq!(image[..132], IMAGE);
+        drop(first);
+
+        let mut kept = image;
+        kept[60] = 0xA5;
+        let name = start.files(CART_SERIAL).unwrap().memory.unwrap();
+        assert!(name.ends_with("-cart-serial.eep"), "{name}");
+        std::fs::write(scratch.0.join(name), &kept).unwrap();
+        let mut second = boot().unwrap();
+        assert_eq!(
+            second.session.saves().image(CART_SERIAL).unwrap(),
+            &kept[..]
         );
     }
 

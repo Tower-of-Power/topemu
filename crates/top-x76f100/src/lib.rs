@@ -36,7 +36,9 @@
 //!    The host sends a start and the poll command. An acknowledge means the
 //!    password matched, and the data phase follows in the same transfer.
 //! 2. No byte is acknowledged during a nonvolatile cycle. Starts are still
-//!    seen then, since polling needs them, but stops are not.
+//!    seen then, since polling needs them, but stops are not. A stop in
+//!    standby does nothing either (U-5844), so it does not matter whether the
+//!    cycle ends before or after the stop that follows a refused poll.
 //! 3. A read crosses into the next sector and wraps after sector 13. The
 //!    host acknowledges each byte it wants to follow with another.
 //! 4. A write or a password change needs exactly eight bytes and a stop.
@@ -48,10 +50,13 @@
 //! 6. An unknown command, and a sector above 13 (U-5844), gets no acknowledge
 //!    and returns the part to standby.
 //! 7. The response to reset is sent LSB first. RST falling presents the first
-//!    bit and each later falling SCL the next, repeating after 32 bits. An
-//!    RST pulse during a transfer only aborts it, and one during a
+//!    bit and each later falling SCL the next, repeating after 32 bits. The
+//!    pulse ends any other transfer and drops an accepted password. A pulse
+//!    in the middle of a response only stops it (U-5844), and one during a
 //!    nonvolatile cycle does nothing.
-//! 8. While the part drives SDA it sees neither starts nor stops.
+//! 8. While the part drives SDA it sees neither starts nor stops \[1, page 3].
+//!    A response to reset never ends by itself, so the host raises CS before
+//!    the next command (U-5844).
 //! 9. When SCL and SDA change in the same pin write, the change counts as
 //!    data and never as a start or a stop.
 //!
@@ -67,8 +72,9 @@
 //!
 //! U-5844 tracks what the datasheet leaves open: the attempt that overflows
 //! the counter, whether the counter survives power-off, sectors 14 and 15,
-//! and reset pulses without a clock. The board supplies the length of the
-//! nonvolatile cycle in its own ticks: typically 5 ms, at most 10 ms \[1].
+//! reset pulses without a clock or outside standby, a stop in standby, and a
+//! stop in a response. The board supplies the length of the nonvolatile cycle
+//! in its own ticks: typically 5 ms, at most 10 ms \[1].
 //!
 //! ## References
 //!
@@ -218,6 +224,18 @@ impl State {
         }
     }
 
+    /// Levels last driven, for a board that keeps them in a latch of its own.
+    #[must_use]
+    pub const fn pins(&self) -> u8 {
+        self.pins
+    }
+
+    /// End of the running nonvolatile cycle.
+    #[must_use]
+    pub const fn busy_until(&self) -> Option<u64> {
+        self.deadline
+    }
+
     /// Return to standby. A nonvolatile cycle keeps running.
     const fn standby(&mut self) {
         self.phase = Phase::Idle;
@@ -347,7 +365,7 @@ impl X76F100 {
 
     #[must_use]
     pub const fn busy_until(&self) -> Option<u64> {
-        self.state.deadline
+        self.state.busy_until()
     }
 
     /// Level the part leaves on SDA: false when it pulls the line low. A
@@ -435,9 +453,9 @@ impl X76F100 {
         if state.deadline.is_some() {
             return;
         }
-        let ready = state.phase == Phase::Idle && state.grant == Grant::Nothing;
+        let interrupted = state.phase == Phase::Response && state.index != 0;
         state.abort();
-        if ready {
+        if !interrupted {
             state.phase = Phase::Response;
         }
     }
@@ -502,7 +520,7 @@ impl X76F100 {
 
     fn stop(&mut self, now: u64) {
         let state = &mut self.state;
-        if state.deadline.is_some() {
+        if state.deadline.is_some() || state.phase == Phase::Idle {
             return;
         }
         // The clock that carries the stop has already shifted one bit in.

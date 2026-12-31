@@ -10,7 +10,8 @@
 //! - the MIE runs the diagnostic program of `firmware/naomi-mie-diag`: panel pins, its EEPROM and
 //!   the JVS line to the Type 1 I/O board (buttons, coins without double-coin, DIPs),
 //! - 32 KiB battery SRAM and dual independent `93C46` EEPROM persistence (mainboard ×16 & MIE ×8),
-//! - Bit-identical savestate file and rewind round-trip, also in the middle of a Maple reply.
+//! - Bit-identical savestate file and rewind round-trip, also in the middle of a Maple reply,
+//! - an M2 cartridge board with its serial memory (`cart_m2`).
 
 use super::{Output, run};
 use crate::{
@@ -54,6 +55,8 @@ use top_holly_board::BoardEndpoints;
 use top_maple::frame::Command;
 use top_state::{StateError, file::Directory};
 use top_time::Time;
+
+mod cart_m2;
 
 const P2_BOOT: u32 = 0xA000_0000;
 const P2_SRAM: u32 = 0xA020_0000;
@@ -1414,6 +1417,7 @@ fn naomi_m1_sram_and_dual_93c46_eeprom_persistence() {
             sram: Some(&saved_sram),
             eeprom_main: Some(&saved_main),
             eeprom_mie: Some(&saved_mie),
+            ..Saves::default()
         },
         NonZeroU64::MIN,
     )
@@ -1628,8 +1632,22 @@ fn naomi_savestate_in_the_middle_of_a_maple_reply() {
             mie.reply_len == 8 && !mie.reply_ready && mie.jvs_reply_at.is_some()
         })
         .expect("a cut between the two parts of a reply");
-    let end = cut + 4 * MILLISECOND;
+    let last = assert_resumes_from_cut(boot, live, cut + 4 * MILLISECOND);
+    assert_eq!(main_ram_word(&last, DONE_FLAG), 1);
+    assert_eq!(
+        fetched_jvs_payload(&last, REPLY),
+        [JVS_STATUS_OK, JVS_REPORT_OK]
+    );
+}
 
+/// Saves `live` where it is and runs it to `end`. A run without a stop, a
+/// rewind and a restored file must give the same run. Returns the last one.
+fn assert_resumes_from_cut(
+    boot: impl Fn() -> top_core::System<Arcade>,
+    mut live: top_core::System<Arcade>,
+    end: u64,
+) -> top_core::System<Arcade> {
+    let cut = live.cut();
     let mut scratch = live.state_scratch();
     let mut rewind = vec![0u8; live.arcade_positional_len()];
     live.arcade_encode(&mut rewind, &mut scratch).unwrap();
@@ -1646,11 +1664,6 @@ fn naomi_savestate_in_the_middle_of_a_maple_reply() {
 
     let tail = run(&mut live, end);
     let last = save(&live);
-    assert_eq!(main_ram_word(&live, DONE_FLAG), 1);
-    assert_eq!(
-        fetched_jvs_payload(&live, REPLY),
-        [JVS_STATUS_OK, JVS_REPORT_OK]
-    );
 
     // A run without a stop is the same run.
     let mut whole = boot();
@@ -1658,7 +1671,7 @@ fn naomi_savestate_in_the_middle_of_a_maple_reply() {
     assert_eq!(save(&whole), last);
 
     live.arcade_decode(&rewind, &mut scratch).unwrap();
-    assert_eq!(live.cut(), Time::arcade(cut));
+    assert_eq!(live.cut(), cut);
     assert_eq!(run(&mut live, end), tail);
     assert_eq!(save(&live), last);
 
@@ -1666,10 +1679,11 @@ fn naomi_savestate_in_the_middle_of_a_maple_reply() {
     restored
         .arcade_load_file(&file, &mut scratch, &mut Directory::new(count))
         .unwrap();
-    assert_eq!(restored.cut(), Time::arcade(cut));
+    assert_eq!(restored.cut(), cut);
     assert_eq!(save(&restored), file);
     assert_eq!(run(&mut restored, end), tail);
     assert_eq!(save(&restored), last);
+    restored
 }
 
 #[test]

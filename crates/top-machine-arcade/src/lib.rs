@@ -10,7 +10,7 @@ pub mod drivers;
 mod run;
 mod state;
 pub use drivers::{ArcadeMachine, MACHINE_TAG, REGISTRY, Sink, frogger, test_board};
-pub use run::{Arcade, ArcadeExt};
+pub use run::{Arcade, ArcadeExt, KeptMemory};
 pub use state::{Parameters, Scalars};
 
 #[cfg(test)]

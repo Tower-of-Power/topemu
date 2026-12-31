@@ -836,6 +836,11 @@ fn arcade_layouts_are_locked() {
         file::layout::<top_arcade_naomi::cart::CartridgeState>(),
     );
     file::assert_locked_layout(
+        naomi::CHUNK_CART_SERIAL,
+        1,
+        file::layout::<top_x76f100::State>(),
+    );
+    file::assert_locked_layout(
         naomi::CHUNK_EEPROMS,
         2,
         file::layout::<top_arcade_naomi::io::BoardEepromState>(),

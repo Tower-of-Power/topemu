@@ -112,6 +112,7 @@ pub static REGISTRY: DriverRegistry = DriverRegistry {
         aw_sets::RUMBLF2P.game,
         aw_sets::SUSHIBAR.game,
         naomi::DIAGNOSTIC_GAME,
+        naomi::VIRNBA_GAME,
         midway::MK,
         midway::MKLA4,
         midway::MK2,
@@ -240,6 +241,14 @@ impl ArcadeMachine {
     pub fn eeprom_mie(&self) -> Option<&[u8]> {
         match self {
             Self::Naomi(c) => Some(c.eeprom_mie()),
+            _ => None,
+        }
+    }
+    /// The serial memory of a cartridge that has one.
+    #[must_use]
+    pub fn cart_serial(&self) -> Option<&[u8]> {
+        match self {
+            Self::Naomi(c) => c.cart_serial(),
             _ => None,
         }
     }

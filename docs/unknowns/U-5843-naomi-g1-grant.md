@@ -28,6 +28,16 @@ Each source is `single-source`. Letters and line numbers refer to the
 [B 30–48] reports mutually exclusive modes. [G 117–166] moves bytes before an
 estimated completion. [L 4–16,399–411] leaves G1 service incomplete.
 
+The references do not agree on the address latches of the cartridge:
+
+- [B] has one current address for PIO and DMA, loaded at the first access after
+  a write to an offset register. The offset registers do not read back. A DMA
+  in the fixed address mode stops the emulator with an error.
+- The Flycast revision of the pinned references
+  (`core/hw/naomi/naomi_cart.cpp`) has an address for PIO and another for DMA.
+  It drops bit 31 of the DMA address and always advances. The offset registers
+  read back the address that the transfer reached.
+
 ## How it could be settled
 
 Capture chip selects, read strobes and completion against SH-4 timer reads.
@@ -37,5 +47,11 @@ cancellation.
 
 ## Current implementation choice
 
-No NAOMI driver exists at filing. Use one saved owner and account per burst.
-Treat 50 ns per byte as a reference estimate only.
+PIO and DMA have separate address latches, and both read back the address that
+they reached. Bit 31 selects the advancing mode for both. Without it a DMA
+repeats the word at its address.
+
+Nothing arbitrates between PIO and DMA: a PIO access during a DMA gets its data
+at once. A DMA moves one unit of 32 bytes at a time, and each unit is visible
+in RAM when it moves. The time of 50 ns per byte is an estimate of the
+references.
