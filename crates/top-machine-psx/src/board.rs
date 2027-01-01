@@ -8,12 +8,11 @@ use top_disc::{CdMedia, DiscSet, Frame, Lid, LidAction, LidError, MediaFault};
 use top_mdec::Mdec;
 use top_psx::{
     Access, ConsoleProfile, ConsoleRegion, ControllerPort, Device, DigitalPad, Dma, Expansion2,
-    FrontSockets, GpuGeneration, InterruptController, MemoryCard, MemoryControl, ParallelPort,
-    Region, SerialPort, SerialTransceiver, Source, Timers, VideoStandard,
+    FrontSockets, GpuGeneration, InterruptController, MemoryCard, MemoryControl, MemoryProfile,
+    ParallelPort, Region, SerialPort, SerialTransceiver, Source, Timers, VideoStandard,
     card::CardMemory,
     clock::{Board as Model, SAMPLE_DIVIDER},
-    decode,
-    map::{RAM_LEN, SCRATCHPAD_LEN},
+    map::SCRATCHPAD_LEN,
     timers::{ClockSource, Hits, Which},
     translate,
 };
@@ -38,6 +37,9 @@ pub(crate) const PART: u32 = 512;
 /// Clocks before the drive reads a frame from which on the host fetches it
 /// (crate note 18). No part of a step and no stretch is this long.
 pub(crate) const FETCH_AHEAD: u32 = 0x1_0000;
+
+/// The RAM and the firmware of every console.
+const MEMORIES: MemoryProfile = MemoryProfile::RETAIL;
 
 /// Extra clocks of a load (crate note 2).
 const RAM_LOAD: u32 = 5;
@@ -240,7 +242,7 @@ impl Board {
         let first = discs.disc(0).map(|_| 0);
         let lid = Lid::from_parts(&discs, false, first).unwrap_or_default();
         Self {
-            ram: MemBlock::new(RAM_ID, MemClass::Volatile, RAM_LEN as usize),
+            ram: MemBlock::new(RAM_ID, MemClass::Volatile, MEMORIES.ram_len() as usize),
             scratchpad: MemBlock::new(SCRATCHPAD_ID, MemClass::Volatile, SCRATCHPAD_LEN as usize),
             firmware,
             video_memory: VideoMemory::new(VIDEO_ID),
@@ -812,19 +814,7 @@ impl Board {
         let Access::Bus { physical, .. } = translate(address) else {
             return Err(BusFault);
         };
-        let region = decode(physical);
-        let present = match region {
-            Region::Ram(_) => physical < self.memory.ram_banks().end(),
-            Region::Unmapped => false,
-            _ => self.memory.in_window(region),
-        };
-        if present {
-            return Ok(region);
-        }
-        if let Some(register) = MemoryControl::governing(region) {
-            self.memory.flag_address_error(register);
-        }
-        Err(BusFault)
+        MEMORIES.select(&mut self.memory, physical).ok_or(BusFault)
     }
 
     /// Clocks a load from a region adds (crate note 2).
