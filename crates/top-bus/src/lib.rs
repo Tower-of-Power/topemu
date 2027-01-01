@@ -48,6 +48,7 @@ pub mod diagnostic;
 pub mod fault;
 pub mod guest;
 mod line;
+pub mod measure;
 pub mod observe;
 mod path;
 pub mod pce_observe;

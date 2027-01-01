@@ -541,7 +541,9 @@ impl XIsland {
     ) {
         #[cfg(test)]
         exec.path_hit(crate::exec::SchedulerPath::X32MainWait);
+        top_bus::measure::count("main.waits", 1);
         if self.cooperative.reload_on_wait(at, service) {
+            top_bus::measure::count("main.offers", 1);
             #[cfg(test)]
             exec.path_hit(crate::exec::SchedulerPath::X32MainService);
             #[cfg(test)]
@@ -592,6 +594,7 @@ impl XIsland {
         // Only these turns run the two CPUs until this returns, so each keeps
         // its last fetched line from turn to turn, and none outlives the call.
         let mut lines = self.pair.play_lines();
+        top_bus::measure::count("catch-ups", 1);
         self.cooperative
             .turns
             .catch_up(at, |chip, state, start, end| {
@@ -607,6 +610,13 @@ impl XIsland {
                     probes,
                 );
                 board.debit(outcome);
+                let clocks = (outcome - start) / u64::from(top_time::SH2_TICKS);
+                top_bus::measure::count(["turns.master", "turns.slave"][chip], 1);
+                top_bus::measure::count(["clocks.master", "clocks.slave"][chip], clocks);
+                top_bus::measure::span(["turn.master", "turn.slave"][chip], clocks.min(64));
+                if outcome == end {
+                    top_bus::measure::count(["cut.master", "cut.slave"][chip], 1);
+                }
                 outcome
             });
         board.clock(at);
@@ -735,6 +745,7 @@ impl XIsland {
         let irq = next_irq(&link.irq_edges);
         let mut window = self.play_window(&mut link.map, overlay, service);
         let mut cursor = at;
+        top_bus::measure::count("md.windows", 1);
         exec.fault_window(at, limit.min(irq), |exec, start| {
             cursor = run(md, exec, start, &mut window);
         });

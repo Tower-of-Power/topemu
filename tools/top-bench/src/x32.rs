@@ -400,12 +400,14 @@ fn run() {
     println!("READY {}", std::process::id());
     handshake();
     let timer = Instant::now();
+    let _ = top_core::measure::take("");
     for i in 0..fields {
         input(&mut session, row, movie.as_ref(), warmup + i);
         let before = per_field
             .as_mut()
             .map(|(counter, _)| (counter.read().unwrap(), session.benchmark_retirements()));
         pixels += field_control(&mut session, &mut audio, CONTROL, row != "corpus");
+        eprint!("{}", top_core::measure::take(&format!("M {}", warmup + i)));
         if let Some((counter, rows)) = &mut per_field {
             let (count, [master, slave]) = before.unwrap();
             let count = counter.read().unwrap() - count;

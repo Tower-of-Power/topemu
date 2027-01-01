@@ -806,6 +806,7 @@ impl CdPlayView<'_> {
                 break;
             }
             let mut slice = self.next_play_slice(&t, md_at, exec.target, cd_limit, target);
+            top_bus::measure::count("cd.slices", 1);
 
             // Phase 1: Main (MD island) runs first to `md_end` with deferred CD audio mixing.
             md.set_defer_cd_mix(true);

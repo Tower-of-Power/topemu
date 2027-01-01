@@ -20,6 +20,28 @@ use crate::cache::{self, RAM_LEN, RAM_MASK};
 use crate::decode::{decode, range};
 use crate::isa::Load;
 use crate::master::Sh7604;
+use top_bus::measure;
+
+pub(super) fn registers(r: &crate::isa::Registers) -> measure::Regs {
+    let mut out = [0; measure::REGS];
+    out[..16].copy_from_slice(&r.r);
+    out[16..22].copy_from_slice(&[r.sr, r.pr, r.gbr, r.vbr, r.mach, r.macl]);
+    out
+}
+
+/// A literal of the program is not an input of its loop.
+pub(super) fn literal(word: u16) -> bool {
+    matches!(word >> 12, 9 | 13)
+}
+
+pub(super) fn region(address: u32) -> u32 {
+    match address & 0x1fff_ffff {
+        0x4020..=0x402f => address & 0xffff_fff0,
+        0x4000..=0x43ff => address & 0xffff_fffe,
+        _ if address >> 29 == 7 => address,
+        _ => address & 0xfffc_0000,
+    }
+}
 
 impl Sh7604 {
     /// Issue up to `limit` instructions. Returns how many were issued and the
@@ -36,7 +58,10 @@ impl Sh7604 {
         // Keep the last retired word in a register; only the exit latches
         // need the word or its deferral class.
         let mut last_word = 0;
+        let unit = self.config.master;
+        let now = s.now;
         let (phase, fetched) = loop {
+            let from = pc;
             if retired == limit {
                 break (Phase::Issue, last_word);
             }
@@ -96,6 +121,9 @@ impl Sh7604 {
                     break (Phase::Execute, word);
                 };
                 last_word = word;
+                if !literal(word) {
+                    measure::load(unit, addr, region(addr));
+                }
                 hint.cached_access(addr);
                 load.postincrement(&mut s.regs, word, addr);
                 let value = cache::get(&self.data, cache::index(way, addr), operand.size);
@@ -103,6 +131,9 @@ impl Sh7604 {
                 pc = slot.take().unwrap_or(pc.wrapping_add(2));
             }
             retired += 1;
+            measure::step(unit, from, pc, now + u64::from(retired) * TICK, || {
+                registers(&s.regs)
+            });
         };
         // Only a fetched word resets the operand latch. An immediate fetch
         // miss must preserve the incoming latches, including IRQ deferral.
@@ -119,6 +150,18 @@ impl Sh7604 {
         *line = hint;
         // Only the last issue can be waiting for its fetch or execution.
         let issued = retired + u8::from(phase != Phase::Issue);
+        measure::count("quiet.runs", 1);
+        measure::count("quiet.retired", u64::from(retired));
+        measure::span("quiet.limit", u64::from(limit));
+        measure::span("quiet.issued", u64::from(issued));
+        measure::count(
+            match phase {
+                Phase::Issue => "quiet.end.limit",
+                Phase::Fetch => "quiet.end.fetch-miss",
+                _ => "quiet.end.leave",
+            },
+            1,
+        );
         (issued, phase)
     }
 

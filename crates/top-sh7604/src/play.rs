@@ -18,6 +18,8 @@ use crate::decode::{class, classes, decode};
 use crate::isa::Load;
 use top_state::{pod_enum, pod_struct};
 
+use top_bus::measure;
+
 const TICK: u64 = top_time::SH2_TICKS as u64;
 
 /// Admission is separate from the effect. In particular a retry never
@@ -524,6 +526,13 @@ impl Sh7604 {
                             let operand = load.address(&s.regs, s.word, base);
                             load.postincrement(&mut s.regs, s.word, operand.address);
                             let addr = operand.address;
+                            if !quiet::literal(s.word) {
+                                measure::load(self.config.master, addr, quiet::region(addr));
+                            }
+                            measure::count(
+                                if addr >> 29 == 1 { "slow.load.uncached" } else { "slow.load" },
+                                1,
+                            );
                             if addr >> 29 == 0
                                 && s.cache.ccr & 1 != 0
                                 && let Some(way) = s.cache.play_hit(addr)
@@ -550,6 +559,12 @@ impl Sh7604 {
                     } else if kind & class::STORE != 0 {
                         if s.operand == 0 {
                             let operand = s.regs.store_operand(op, s.word);
+                            let addr = operand.address;
+                            measure::store(self.config.master, addr, quiet::region(addr));
+                            measure::count(
+                                if addr >> 29 == 1 { "slow.store.uncached" } else { "slow.store" },
+                                1,
+                            );
                             let Some(value) = p.immediate_sdram(port, operand, s.now) else {
                                 p.begin(operand, Phase::Execute);
                                 continue;
@@ -569,6 +584,13 @@ impl Sh7604 {
                             self.config.isa,
                         ) {
                             Action::Access(operand) => {
+                                let (addr, unit) = (operand.address, self.config.master);
+                                if operand.kind.is_write() {
+                                    measure::store(unit, addr, quiet::region(addr));
+                                } else {
+                                    measure::load(unit, addr, quiet::region(addr));
+                                }
+                                measure::count("slow.other-access", 1);
                                 p.begin(operand, Phase::Execute);
                                 continue;
                             }
@@ -588,6 +610,17 @@ impl Sh7604 {
                     }
                     s.irq_defer = kind & class::SYSTEM_TRANSFER != 0;
                     self.retired = self.retired.wrapping_add(1);
+                    measure::count("slow.retired", 1);
+                    if kind & (class::REGISTER | class::BRANCH) != 0 {
+                        measure::count("slow.register-or-branch", 1);
+                    }
+                    measure::step(
+                        self.config.master,
+                        pc,
+                        s.regs.pc,
+                        s.now,
+                        || quiet::registers(&s.regs),
+                    );
                     if P::OBSERVED && !asleep {
                         port.retired(s.now);
                     }
@@ -859,6 +892,7 @@ impl Sh7604 {
             }
         }
         if p.beat == Beat::Filled {
+            measure::count("line-fills", 1);
             let way = usize::from(p.fill.expect("victim"));
             let base = cache::index(way, addr & !15);
             for (i, v) in p.line.into_iter().enumerate() {

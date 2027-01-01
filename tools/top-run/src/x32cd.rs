@@ -469,6 +469,12 @@ fn run(
             )
         };
         let completed = result.map_err(|error| Error::Run { field, last, error })?;
+        if expected.is_none() && field + 1 == options.range.start {
+            let _ = top_core::measure::take("");
+        }
+        if expected.is_none() && options.range.contains(&field) {
+            print!("{}", top_core::measure::take(&format!("M {field}")));
+        }
         let state = session
             .x32cd_state_hash()
             .map_err(|error| Error::State(completed.end, error))?;
@@ -534,6 +540,9 @@ pub fn dispatch(args: impl Iterator<Item = OsString>) -> Result<(), Error> {
         options.range.end,
     );
     let (expected, _) = run(session, &options, &script, None, None)?;
+    if std::env::var_os("TOP_ONE_PASS").is_some() {
+        return Ok(());
+    }
     run(
         launch.replay(&start)?,
         &options,

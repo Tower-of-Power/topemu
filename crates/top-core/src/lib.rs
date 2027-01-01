@@ -143,5 +143,6 @@ pub use top_state::file::{
     Compatibility, Error as FileError, Key as FileChunkKey, LoadReport, SessionChunk,
 };
 
+pub use top_bus::measure;
 pub use top_bus::observe;
 pub use top_m68000::Registers as M68kRegisters;

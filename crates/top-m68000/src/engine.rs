@@ -1238,6 +1238,14 @@ impl<P: Profile> Cpu<P> {
         if !self.allowed(bus, limit) {
             return;
         }
+        top_bus::measure::step(self.cfg.master, self.st.instr_pc, pc, self.st.now, || {
+            let r = self.registers();
+            let mut out = [0; top_bus::measure::REGS];
+            out[..8].copy_from_slice(&r.d);
+            out[8..15].copy_from_slice(&r.a);
+            out[15..18].copy_from_slice(&[r.usp, r.ssp, r.sr.into()]);
+            out
+        });
         let st = &mut self.st;
         st.retiring = true;
         st.instr_pc = pc;
@@ -1335,6 +1343,7 @@ impl<P: Profile> Cpu<P> {
                     {
                         self.completion_coverage.plain_done += 1;
                     }
+                    self.measure_access(&req);
                     self.st.now = cycle.end;
                     self.st.seq = self.st.seq.wrapping_add(1);
                     self.st.accesses = self.st.accesses.saturating_add(1);
@@ -1425,6 +1434,7 @@ impl<P: Profile> Cpu<P> {
         } else {
             0
         };
+        self.measure_access(&req);
         self.st.now = result.end;
         self.st.seq = self.st.seq.wrapping_add(1);
         if uop.kind.is_iack() && self.st.inl == 7 {
@@ -1461,6 +1471,22 @@ impl<P: Profile> Cpu<P> {
             s.data = data;
         }
         self.commit_latches(uop, data, uop.kind.is_iack());
+    }
+
+    fn measure_access(&self, req: &CycleReq) {
+        let region = match req.addr {
+            0xa1_0000..=0xa1_ffff | 0xff_8000..=0xff_81ff | 0xc0_0000..=0xc0_001f => req.addr,
+            a => a & 0xff_0000,
+        };
+        match req.kind {
+            CycleKind::Read | CycleKind::RmwRead => {
+                top_bus::measure::load(self.cfg.master, req.addr, region);
+            }
+            CycleKind::Write | CycleKind::RmwWrite => {
+                top_bus::measure::store(self.cfg.master, req.addr, region);
+            }
+            _ => {}
+        }
     }
 
     fn commit_latches(&mut self, uop: Uop<P::Act>, data: u32, iack: bool) {
