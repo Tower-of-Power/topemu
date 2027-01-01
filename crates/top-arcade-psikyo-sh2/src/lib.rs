@@ -12,6 +12,10 @@
 //! Single-source \[1].
 //!
 //! # Modules
+//! `board` is the PS3-V1 board and its event loop. `bus` decodes the
+//! external bus and owns accesses in progress, `bsc` gives their length,
+//! `input` the contacts and `video` the memory of the video chip. The
+//! picture and the sound are not connected yet.
 //! `profile` says which video chip, raster and wiring can go together.
 //! `clock` holds the tick grid, its conversions and the beam. `event` holds
 //! the order of events that share a tick, the owners of the interrupt pins
@@ -39,10 +43,22 @@
 #![forbid(unsafe_code)]
 #![deny(clippy::float_arithmetic)]
 
+extern crate alloc;
+
+mod board;
+mod bsc;
+mod bus;
 mod clock;
 mod event;
+mod input;
 mod profile;
+#[cfg(test)]
+mod tests;
+mod video;
 
+pub use board::{Board, BoardError};
+pub use bus::{Counters, Media};
 pub use clock::{Beam, Clock, FM_CLOCKS, SAMPLE_CLOCKS};
 pub use event::{Event, Irq, Owner, Pending};
+pub use input::{Contacts, Region};
 pub use profile::{BoardKind, Harness, Profile, ProfileError, Raster, VideoChip};
