@@ -22,8 +22,9 @@
 //! covers the status and the frames. Where a run is cut never changes the state,
 //! and neither does a caller that drops the frames.
 //!
-//! This version has the ports, the timers and the wavetable part. FM registers
-//! are stored and read back, and the FM part adds silence to the outputs.
+//! A frame carries the FM update finished at its end or last before it, so 21 of
+//! 171 frames skip one update. The FM counters follow the update number, which a
+//! reset does not move.
 //!
 //! ## Register / port map
 //!
@@ -42,7 +43,19 @@
 //! FM register      bits 7..0
 //! 002, 003         timer A and timer B reload
 //! 004              RABxxxba  clear, mask A, mask B, start B, start A
+//! 008              -n------  note select
+//! 0BD              avrbstch  deep tremolo, deep vibrato, rhythm, rhythm keys
+//! 104              --pppppp  four-operator pairs, channels 0-2 then 9-11
 //! 105              ------2N  N: OPL3 mode (NEW), 2: wavetable part (NEW2)
+//! 020+o            tvekmmmm  tremolo, vibrato, hold, key scale rate, multiple
+//! 040+o            kkllllll  key scale level, total level
+//! 060+o            aaaadddd  attack, decay
+//! 080+o            llllrrrr  sustain level, release
+//! 0A0+c            ffffffff  F-number low
+//! 0B0+c            --kbbbff  key, block, F-number high
+//! 0C0+c            dcbafffn  outputs D to A, feedback, additive
+//! 0E0+o            -----www  waveform
+//! o = 00-05, 08-0D, 10-15   c = 0-8   the high bank holds the other half
 //!
 //! wave register    bits 7..0
 //! 02               001bbbtm  device, header bank, memory type, memory open
@@ -75,11 +88,12 @@
 //! 3. **Status.** The first read after NEW2 is first set since reset has bit 1
 //!    set once. Measured \[4]. \[1] instead returns a mode number on the first
 //!    read after reset and after every rise of NEW2. BUSY and LD read as zero
-//!    with NEW2 clear \[1]. BUSY lasts 56 clocks after an FM select or write, 88
-//!    after a wavetable select or write, 28 after a write to 03..06 and 38 after
-//!    a read of them. LD lasts 10,000 clocks, which \[3] measured as 2 to 4% too
-//!    long. \[1] uses 13 frames (9,984 clocks). The header itself is read at the
-//!    write. U-6520.
+//!    with NEW2 clear \[1]. The one-time bit is the exception: it waits for its
+//!    read even if NEW2 falls first \[4]. BUSY lasts 56 clocks after an FM
+//!    select or write, 88 after a wavetable select or write, 28 after a write
+//!    to 03..06 and 38 after a read of them. LD lasts 10,000 clocks, which \[3]
+//!    measured as 2 to 4% too long. \[1] uses 13 frames (9,984 clocks). The
+//!    header itself is read at the write. U-6520.
 //! 4. **Timers.** Periods are (256 − register) × 2,736 clocks for A and × 10,944
 //!    for B. Consensus \[1]\[2]\[5]. An overflow reloads the current register
 //!    value. Starting a running timer changes nothing. The first B interval is
@@ -109,8 +123,8 @@
 //!    48 to 12 dB, then 63. Pseudo-reverb replaces every decay rate with 20 from
 //!    18 dB. Measured \[6].
 //! 9. **Modulation.** An 18-bit phase per slot gains 1, 12, 19, 25, 31, 35, 37 or
-//!    42 per frame. Vibrato bends the F-number by up to 0, 2, 3, 4, 6, 12, 24 or
-//!    48 in 64 steps a turn. Tremolo adds up to 11.9 dB in 256 steps. Holding
+//!    42 per frame. Vibrato bends the F-number by up to 0, 2, 3, 5, 7, 15, 30 or
+//!    60 in 64 steps a turn. Tremolo adds up to 11.9 dB in 256 steps. Holding
 //!    the LFO also stops both. Measured \[6].
 //! 10. **Level.** Without the direct bit the level moves one 0.375 dB step in 27
 //!     frames toward quieter and two toward louder. Code 7F runs on to FF.
@@ -119,21 +133,52 @@
 //!     steps, and code 7 is silent. Pins DO0 and DO1 carry the secondary FM and
 //!     wavetable pairs and DO2 the mix of the primary pairs \[1]. Each output
 //!     saturates to 16 bits after its sum. Gain rounding is provisional, U-6521.
+//! 12. **FM latches.** Output enables and waveforms act when written. With NEW
+//!     clear, a write enables A and B and keeps two waveform bits. A later mode
+//!     change leaves both, and the four-operator pairs, as they are. Measured
+//!     \[4].
+//! 13. **FM pitch.** The step is F-number × 2^block × multiple, in 1/1024 of a
+//!     phase unit, 1024 units a turn. Multiples 11, 13 and 14 act as 10, 12 and
+//!     15, and 0 as a half. Vibrato moves the F-number by its top three bits in
+//!     eight steps of 1,024 updates. Tremolo is a triangle of 13,440 updates, 4.8
+//!     or 1.2 dB deep. Consensus \[1]\[4].
+//! 14. **FM envelope.** Ten bits of 3/32 dB. The rate is four times the code plus
+//!     the key code, or a quarter of it. Code 0 stands still. A rate of 62 or 63
+//!     ends the attack at the key edge and never moves it later. A new key keeps
+//!     the level it finds and restarts the phase. Consensus \[2]\[4]. Key edges
+//!     act at the write \[4]. \[2] sees only the key at each update.
+//! 15. **FM operators.** Losses add in the log domain and one table turns the sum
+//!     into 14 bits. Eight waveforms all derive from a quarter sine, except the
+//!     square and the log saw. Feedback is the sum of the last two outputs.
+//!     Consensus \[1]\[4]. A negative amplitude is the one's complement of the
+//!     positive one, and a loss of 78 dB or more gives zero. Measured \[4].
+//! 16. **Four operators.** The first channel gives pitch, key and feedback. The
+//!     two additive bits select 1→2→3→4, (1→2)+(3→4), 1+(2→3→4) or 1+(2→3)+4.
+//!     Each carrier leaves through the enables of its own channel \[4]. \[2] uses
+//!     those of the first channel for all. U-6521.
+//! 17. **Rhythm.** Channels 6 to 8 sound at twice the level. The bass drum drops
+//!     its first operator when additive. Hi-hat, snare and cymbal take their
+//!     phase from operators 13 and 17 and from a 23-bit noise register that steps
+//!     once an update. Consensus \[2]\[4].
+//! 18. **FM level.** One full operator is a quarter of full scale. The sum is not
+//!     limited before the mixer gain \[1]. Single-source.
 //!
 //! ## Known unknowns
 //!
 //! - U-6520: latches, first status reads, BUSY and LD times, first timer tick.
-//! - U-6521: interpolation, loops, reserved format, gain rounding.
+//! - U-6521: interpolation, loops, reserved format, gain rounding, output
+//!   enables of four-operator pairs.
 //! - U-6522: which pins a board connects.
 //!
 //! ## References
 //!
-//! - \[1] Aaron Giles, ymfm, `3rdparty/ymfm/src/ymfm_opl.cpp:1640-1936`.
+//! - \[1] Aaron Giles, ymfm, `3rdparty/ymfm/src/ymfm_opl.cpp:45-375,1640-1936`.
 //!   <https://github.com/mamedev/mame/blob/mame0289/3rdparty/ymfm/src/ymfm_opl.cpp>
-//! - \[2] The same, `ymfm_fm.ipp:1474-1589` and `ymfm_opl.h:119-137,204-222`.
+//! - \[2] The same, `ymfm_fm.ipp:43-168,532-800,900-1167,1340-1589` and
+//!   `ymfm_opl.h:119-137,204-222`.
 //! - \[3] openMSX, `src/sound/YMF278B.cc:10-212`.
 //!   <https://github.com/openMSX/openMSX/blob/23a88c296ce52a38b14b7f492475572dfede7663/src/sound/YMF278B.cc>
-//! - \[4] The same, `YMF262.cc:526-559,1058-1149,1513-1523`.
+//! - \[4] The same, `YMF262.cc:60-960,1058-1523`.
 //! - \[5] The same, `EmuTimer.cc:50-63`.
 //! - \[6] The same, `YMF278.cc:54-860`.
 //! - \[7] Aaron Giles, ymfm, `3rdparty/ymfm/src/ymfm_pcm.cpp:210-715`.
@@ -145,10 +190,12 @@
 
 use top_state::{MemBlock, StateError, Stateful, pod_struct};
 
+mod fm;
 #[cfg(test)]
 mod tests;
 mod wave;
 
+use fm::Fm;
 use wave::{STEP_GAIN, Wave};
 
 /// Input clocks per FM update.
@@ -188,6 +235,26 @@ pub struct Frame {
     pub do2: [i16; 2],
 }
 
+impl Frame {
+    /// Sum of the left and of the right half of every output, not limited.
+    ///
+    /// PS4 boards send the left sum to the second speaker and the right sum to
+    /// the first \[8], U-6522.
+    #[must_use]
+    pub fn sides(&self) -> [i32; 2] {
+        [0, 1].map(|side| {
+            i32::from(self.do0[side]) + i32::from(self.do1[side]) + i32::from(self.do2[side])
+        })
+    }
+
+    /// Sum of all six halves, not limited, as on PS3, PS5 and PS5V2 \[8], U-6522.
+    #[must_use]
+    pub fn mono(&self) -> i32 {
+        let [left, right] = self.sides();
+        left + right
+    }
+}
+
 /// Chip state. The board saves its own bank selectors.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct State {
@@ -204,6 +271,7 @@ pub struct State {
     wave_address: u8,
     fm: [u8; 512],
     wave: Wave,
+    synthesis: Fm,
 }
 
 pod_struct!(State {
@@ -218,6 +286,7 @@ pod_struct!(State {
     9 => wave_address: u8,
     10 => fm: [u8; 512],
     11 => wave: Wave,
+    12 => synthesis: Fm,
 });
 
 impl State {
@@ -236,6 +305,7 @@ impl State {
             wave_address: 0,
             fm: [0; 512],
             wave: Wave::RESET,
+            synthesis: Fm::RESET,
         }
     }
 
@@ -245,6 +315,7 @@ impl State {
             && self.flags & !(FLAG_A | FLAG_B) == 0
             && self.fm_address < 512
             && self.wave.valid()
+            && self.synthesis.valid()
     }
 
     fn frames(&self) -> u64 {
@@ -319,6 +390,7 @@ impl State {
             return;
         }
         self.fm[register] = data;
+        self.synthesis.written(&self.fm, register);
         if register == 0x105 && self.wave_enabled() && !self.announced {
             self.announce = true;
             self.announced = true;
@@ -326,12 +398,16 @@ impl State {
     }
 
     fn mix(&self, [primary, secondary]: [[i32; 2]; 2]) -> Frame {
-        let [_, wave] = self.wave.mixer();
-        let mixed = |side: usize| (primary[side] * STEP_GAIN[usize::from(wave[side])]) >> 5;
+        let [fm_codes, wave_codes] = self.wave.mixer();
+        let [a, b, c, d] = self.synthesis.output;
+        let mixed = |fm: i32, side: usize| {
+            let gain = |code: u8| STEP_GAIN[usize::from(code)];
+            (fm * gain(fm_codes[side]) + primary[side] * gain(wave_codes[side])) >> 5
+        };
         Frame {
-            do0: [0; 2],
+            do0: [c, d].map(saturate),
             do1: secondary.map(saturate),
-            do2: [mixed(0), mixed(1)].map(saturate),
+            do2: [mixed(a, 0), mixed(b, 1)].map(saturate),
         }
     }
 }
@@ -426,13 +502,23 @@ impl Ymf278b {
         if time <= self.state.now {
             return;
         }
-        let first = self.state.frames();
-        self.state.run_timers(time);
-        self.state.now = time;
-        for frame in first..self.state.frames() {
-            let pairs = self.state.wave.frame(frame, bus);
-            output(self.state.mix(pairs));
+        let state = &mut self.state;
+        let (first, mut updates) = (state.frames(), state.fm_updates());
+        state.run_timers(time);
+        state.now = time;
+        let mut update_through = |state: &mut State, time: u64| {
+            for index in updates..time / FM_CLOCKS {
+                state.synthesis.update(&state.fm, index);
+            }
+            updates = time / FM_CLOCKS;
+        };
+        for frame in first..state.frames() {
+            // An update on the same clock comes first.
+            update_through(state, (frame + 1) * FRAME_CLOCKS);
+            let pairs = state.wave.frame(frame, bus);
+            output(state.mix(pairs));
         }
+        update_through(state, time);
     }
 
     /// Complete a write at the current time. It follows any event of this clock.
@@ -523,7 +609,7 @@ impl Stateful for Ymf278b {
     type Scalars = State;
     type Config = ();
     const CHUNK: [u8; 4] = *b"OPL4";
-    const VERSION: u16 = 1;
+    const VERSION: u16 = 2;
 
     fn config(&self) -> &() {
         &()

@@ -485,7 +485,9 @@ mod tests {
         let mut session = Rig::of_player_one([PADDLES, STICK], 1).session;
         let status = crate::PortStatus::read(session.ports());
         assert_eq!(status.hints, [None; 8]);
-        assert_eq!(binding_ports(&status).as_ptr(), PORTS.as_ptr());
+        for port in binding_ports(&status) {
+            assert_eq!(port.devices[1].controls, Some(&A2600_PADDLE_PAIR));
+        }
 
         for (jack, hints) in [
             (0, [&A2600_PLAYER_ONE_SECOND, &A2600_PLAYER_TWO_PAIR]),
