@@ -718,7 +718,7 @@ fn pending_dots_keep_writes_in_beam_order() {
             10 | 11 => (0x60_0000 + offset, byte),
             12..=14 => (0x61_0000 + offset % 128, byte),
             _ if lo & 1 == 0 => (0xc0_000e, byte),
-            _ => (0xc0_001c, if lo & 14 == 0 { 4 } else { 6 }),
+            _ => (0xc0_001c, if lo & 0x0e == 0 { 4 } else { 6 }),
         };
         write_byte(&mut code, addr, byte);
     }
