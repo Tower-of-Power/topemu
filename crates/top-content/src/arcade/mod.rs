@@ -17,6 +17,7 @@ use top_core::arcade::{
     assemble_regions, drivers::cps2,
 };
 
+pub mod gd;
 pub mod mvs;
 #[cfg(test)]
 mod tests;
@@ -44,6 +45,8 @@ pub enum Error {
     NetworkBoard(&'static str),
     MissingDisk(&'static str),
     WrongDisk(&'static str),
+    /// A disk with the right identity whose game cannot be read, and why.
+    UnreadableDisk(&'static str, String),
 }
 impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -70,6 +73,9 @@ impl fmt::Display for Error {
             }
             Self::MissingDisk(name) => write!(f, "Missing disk {name}.chd"),
             Self::WrongDisk(name) => write!(f, "Wrong disk {name}.chd"),
+            Self::UnreadableDisk(name, reason) => {
+                write!(f, "Cannot read the game on disk {name}.chd: {reason}")
+            }
         }
     }
 }

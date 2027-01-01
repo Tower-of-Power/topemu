@@ -6,7 +6,7 @@
 
 pub mod population;
 
-use crate::io::CORE_PERIOD;
+use crate::{dimm::retained::Memory, io::CORE_PERIOD};
 use alloc::{boxed::Box, vec::Vec};
 use population::{Board, PopulationError};
 use top_state::{Pod, StateError};
@@ -28,6 +28,9 @@ pub const REG_PIO_DATA: u16 = 0x08;
 pub const REG_DMA_ADDR_HI: u16 = 0x0C;
 pub const REG_DMA_ADDR_LO: u16 = 0x10;
 pub const REG_DMA_COUNT: u16 = 0x14;
+/// First and last register of the mailbox of a DIMM media board.
+pub const REG_MAILBOX_FIRST: u16 = 0x3C;
+pub const REG_MAILBOX_LAST: u16 = 0x4C;
 pub const REG_CART_ID_OUT: u16 = 0x78;
 pub const REG_CART_ID_IN: u16 = 0x7C;
 
@@ -619,6 +622,8 @@ enum Media {
     Linear(CartridgeImage),
     /// The ROM sockets of a real board.
     Board(Board),
+    /// The game memory of a DIMM media board.
+    Memory(Memory),
 }
 
 /// NAOMI G1 cartridge endpoint combining immutable media with mutable PIO/DMA
@@ -656,6 +661,22 @@ impl Cartridge {
         })
     }
 
+    /// Mount the memory of a DIMM media board, in reset state.
+    #[must_use]
+    pub const fn retained(memory: Memory) -> Self {
+        Self {
+            media: Media::Memory(memory),
+            state: CartridgeState::reset_state(),
+        }
+    }
+
+    /// The level of a mailbox register with nothing at work on the other side.
+    fn mailbox(&self, offset: u16) -> Option<u16> {
+        (matches!(self.media, Media::Memory(_))
+            && (REG_MAILBOX_FIRST..=REG_MAILBOX_LAST).contains(&offset))
+        .then_some(0xFFFF)
+    }
+
     /// Reset latches, serial pins and open transfers.
     ///
     /// If a G1 DMA transfer was open at reset, it is cleanly aborted and
@@ -678,6 +699,7 @@ impl Cartridge {
                 ProtectionDevice::None,
                 ProtectionMaterial::NotRequired,
             ),
+            Media::Memory(_) => CartridgeDescriptor::plain(),
         }
     }
 
@@ -848,7 +870,7 @@ impl Cartridge {
             } else {
                 0
             })),
-            _ => Ok(None),
+            _ => Ok(self.mailbox(offset)),
         }
     }
 
@@ -906,7 +928,7 @@ impl Cartridge {
             } else {
                 0
             }),
-            _ => None,
+            _ => self.mailbox(offset),
         }
     }
 
@@ -917,6 +939,7 @@ impl Cartridge {
         match &self.media {
             Media::Linear(image) => image.read_u16_le(u64::from(addr)),
             Media::Board(board) => self.board_word(board, self.state.pio_addr, addr),
+            Media::Memory(memory) => memory.word(addr),
         }
     }
 
@@ -1152,12 +1175,18 @@ impl Cartridge {
                         *slot = self.board_byte(board, self.state.dma_addr, at);
                     }
                 }
+                Media::Memory(memory) => {
+                    for (at, slot) in (base.wrapping_add(delta)..).zip(dst) {
+                        *slot = memory.byte(at);
+                    }
+                }
             }
         } else {
             // Fixed-address mode repeats the 16-bit LE word at `base`.
             let word = match &self.media {
                 Media::Linear(image) => image.read_u16_le(u64::from(base)),
                 Media::Board(board) => self.board_word(board, self.state.dma_addr, base),
+                Media::Memory(memory) => memory.word(base),
             }
             .to_le_bytes();
             for (i, slot) in dst.iter_mut().enumerate() {

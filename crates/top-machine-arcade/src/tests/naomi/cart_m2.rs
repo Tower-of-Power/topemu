@@ -55,7 +55,7 @@ const fn ramp(first: u8) -> [u8; 32] {
     bytes
 }
 
-fn serial_image() -> [u8; sets::cartridges::SERIAL_IMAGE_BYTES] {
+pub(super) fn serial_image() -> [u8; sets::cartridges::SERIAL_IMAGE_BYTES] {
     let mut image = [0; sets::cartridges::SERIAL_IMAGE_BYTES];
     image[..4].copy_from_slice(&RESPONSE);
     image[4..12].copy_from_slice(&WRITE_PASSWORD);
@@ -128,7 +128,7 @@ fn emit_latch(asm: &mut Sh4Asm, high: u16, low: u16, value: u32) {
     asm.write16(P2_CART + u32::from(low), u16::from_le_bytes([b0, b1]));
 }
 
-fn emit_pio_word(asm: &mut Sh4Asm, latch: u32, dest: u32) {
+pub(super) fn emit_pio_word(asm: &mut Sh4Asm, latch: u32, dest: u32) {
     emit_latch(asm, REG_PIO_ADDR_HI, REG_PIO_ADDR_LO, latch);
     asm.mov_l_imm(0, P2_CART + u32::from(REG_PIO_DATA));
     asm.load16(3, 0);
@@ -138,7 +138,7 @@ fn emit_pio_word(asm: &mut Sh4Asm, latch: u32, dest: u32) {
 }
 
 /// Copies 32 bytes to `dest` and waits for the end.
-fn emit_dma(asm: &mut Sh4Asm, latch: u32, dest: u32) {
+pub(super) fn emit_dma(asm: &mut Sh4Asm, latch: u32, dest: u32) {
     emit_latch(asm, REG_DMA_ADDR_HI, REG_DMA_ADDR_LO, latch);
     asm.write32(P2_G1 + SB_GDSTAR, dest);
     asm.write32(P2_G1 + SB_GDLEN, 32);

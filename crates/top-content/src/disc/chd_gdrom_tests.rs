@@ -199,3 +199,25 @@ fn compressed_gdrom_matches_gdi_and_identifies_dreamcast() {
         }
     }
 }
+
+#[test]
+fn gd_sectors_are_read_by_their_address_on_the_whole_disc() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("disc.chd");
+    for codec_tag in [*b"cdzl", *b"cdzs"] {
+        std::fs::write(&path, packed_chd(*b"CHGD", codec_tag)).unwrap();
+        let disc = GdSectors::open(&path).unwrap();
+        let first = disc.read(45_000).unwrap();
+        assert!(first.starts_with(b"SEGA SEGAKATANA "));
+        assert_eq!(disc.read(45_007).unwrap(), [0; 2048]);
+        // An audio track, the space between the areas, and the end of the disc.
+        for lba in [4, 20_000, 45_008, u32::MAX] {
+            assert!(disc.read(lba).is_err(), "{lba}");
+        }
+    }
+    let compact = dir.path().join("compact.chd");
+    let track =
+        "TRACK:1 TYPE:MODE1 SUBTYPE:NONE FRAMES:4 PREGAP:0 PGTYPE:MODE1 PGSUB:NONE POSTGAP:0";
+    crate::disc::chd_fixture::synthetic(&compact, &[track], 4);
+    assert!(GdSectors::open(&compact).is_err());
+}

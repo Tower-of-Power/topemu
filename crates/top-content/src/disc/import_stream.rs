@@ -15,6 +15,7 @@ use crate::disc::stream::{DataTrackHasher, DataTrackHashes};
 
 #[path = "chd.rs"]
 mod chd;
+pub(crate) use chd::GdSectors;
 
 /// Host streaming policy. Neither read-ahead nor cache location enters identity.
 #[derive(Clone)]

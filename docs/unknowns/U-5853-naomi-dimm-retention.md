@@ -35,5 +35,7 @@ with known battery state and interruption during transfer.
 
 ## Current implementation choice
 
-No NAOMI driver exists at filing. Keep volatile pages in snapshots. Do not
-promise persistent warm boot until the power-domain behaviour is established.
+The low-level board model keeps volatile pages in snapshots and promises no
+persistent warm boot. A GD-ROM set starts with the game already in the memory
+of the board ([U-5855](U-5855-naomi-dimm-warm-start.md)), which assumes that the
+whole game range survived the last power-off.

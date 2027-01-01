@@ -16,6 +16,7 @@ use crate::{
 };
 
 pub mod cartridges;
+pub mod discs;
 mod mie_diag;
 
 pub use mie_diag::DIAGNOSTIC_MIE_BYTES;

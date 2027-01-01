@@ -3,7 +3,8 @@
 //!
 //! # Used in
 //! NAOMI and NAOMI 2, GD option board with FLEX PCI IDE and PIC16C622A.
-//! See [`NetDimm`] for the optional [Ethernet](net) and [ATA](cf) paths.
+//! See [`NetDimm`] for the optional [Ethernet](net) and [ATA](cf) paths, and
+//! [`retained`] for a board that starts with its game in memory.
 //!
 //! # Overview
 //! A second SH7750 (provisional 200 MHz) runs its own flash program.
@@ -67,10 +68,12 @@
 
 mod bridge;
 pub mod cf;
+mod des;
 mod ide;
 mod media;
 pub mod net;
 mod options;
+pub mod retained;
 
 pub use options::{Boot, Firmware, MountError, NetDimm, OptionCheckpoint, OptionProfile};
 

@@ -246,7 +246,10 @@ impl MemberSource for [(&str, &[u8])] {
 pub struct LoadedRegions {
     regions: BTreeMap<RegionId, Vec<u8>>,
     disks: Vec<RegionId>,
+    contents: BTreeMap<RegionId, Vec<u8>>,
     recipe: Recipe,
+    /// The digest without the contents of the disks.
+    regions_digest: [u8; 32],
     pub digest: [u8; 32],
 }
 
@@ -256,6 +259,7 @@ impl core::fmt::Debug for LoadedRegions {
         f.debug_struct("LoadedRegions")
             .field("regions", &self.regions.keys())
             .field("disks", &self.disks)
+            .field("contents", &self.contents.keys())
             .field("loads", &self.recipe.loads.len())
             .field("digest", &self.digest)
             .finish()
@@ -268,7 +272,29 @@ impl LoadedRegions {
     /// was audited. The region bytes and the recipe are immutable to callers.
     #[must_use]
     pub fn assembled_from(&self, layout: &Layout) -> bool {
-        self.recipe == layout.recipe && self.digest == region_digest(&self.regions, &layout.disks)
+        let digest = region_digest(&self.regions, &layout.disks);
+        self.recipe == layout.recipe && self.digest == contents_digest(digest, &self.contents)
+    }
+
+    /// Supply what the board reads from a declared disk, for a board that
+    /// takes it as a whole. The digest covers these bytes too.
+    ///
+    /// # Errors
+    /// [`RomError::UnknownRegion`] for a disk that the recipe does not declare
+    /// or that has its contents already.
+    pub fn with_disk_contents(mut self, disk: RegionId, bytes: Vec<u8>) -> Result<Self, RomError> {
+        if !self.disks.contains(&disk) || self.contents.contains_key(&disk) {
+            return Err(RomError::UnknownRegion(disk));
+        }
+        self.contents.insert(disk, bytes);
+        self.digest = contents_digest(self.regions_digest, &self.contents);
+        Ok(self)
+    }
+
+    /// The bytes from [`Self::with_disk_contents`].
+    #[must_use]
+    pub fn disk_contents(&self, disk: RegionId) -> Option<&[u8]> {
+        self.contents.get(&disk).map(Vec::as_slice)
     }
 
     /// Require exactly the supplied socket population, including empty regions.
@@ -497,9 +523,12 @@ pub fn assemble_regions(
             }
         }
     }
+    let digest = region_digest(&regions, &layout.disks);
     Ok(LoadedRegions {
-        digest: region_digest(&regions, &layout.disks),
+        regions_digest: digest,
+        digest,
         disks: layout.disks.iter().map(|d| d.region).collect(),
+        contents: BTreeMap::new(),
         recipe: layout.recipe.clone(),
         regions,
     })
@@ -519,4 +548,17 @@ fn region_digest(regions: &BTreeMap<RegionId, Vec<u8>>, disks: &[&ChdEntry]) -> 
         hash.update(disk.sha1);
     }
     hash.finalize().into()
+}
+
+/// Without contents, the digest of the regions stays as it is.
+fn contents_digest(regions: [u8; 32], contents: &BTreeMap<RegionId, Vec<u8>>) -> [u8; 32] {
+    contents.iter().fold(regions, |digest, (id, bytes)| {
+        let mut hash = Sha256::new();
+        hash.update(b"Arcade disk contents v1");
+        hash.update(digest);
+        hash.update(id.code().to_be_bytes());
+        hash.update((bytes.len() as u64).to_be_bytes());
+        hash.update(bytes);
+        hash.finalize().into()
+    })
 }
