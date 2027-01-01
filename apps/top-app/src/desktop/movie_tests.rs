@@ -51,6 +51,8 @@ fn open(app: &mut Desktop, dir: &Path, family: Family) {
 
 /// End the recording and read the file that the notice offers.
 pub(super) fn saved(app: &mut Desktop) -> top_runtime::movie::BenchMovie {
+    // The notice of an earlier movie may still be up.
+    app.copy_path = None;
     app.toggle_movie().unwrap();
     deliver_until(app, "the saved movie", |app| app.copy_path.is_some());
     barrier(app);
