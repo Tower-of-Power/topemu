@@ -18,7 +18,8 @@ use top_state::{Get, ScalarState};
 use top_state::{
     MachineIdentity, MemBlock, Pod, Put, StateError, Stateful,
     file::{
-        self, FileMachine, FillProfile, Identity, IdentityField, Medium, PowerOn, Schema, Visitor,
+        self, FileMachine, FillProfile, Identity, IdentityField, Medium, PowerOn, Prior, Schema,
+        Visitor,
     },
 };
 use top_time::Time;
@@ -35,7 +36,7 @@ pub(crate) enum DriverConfig {
     Atomiswave(atomiswave::Config),
     Naomi(naomi::Config),
     Midway(mid::Config, midway::Wiring),
-    AtariSystem2(sys2::Config),
+    AtariSystem2(sys2::Config, atarisy2::Panel),
 }
 
 #[derive(Clone, Copy)]
@@ -74,7 +75,7 @@ impl Parameters {
             DriverConfig::Test
             | DriverConfig::Frogger(_)
             | DriverConfig::System32(_)
-            | DriverConfig::AtariSystem2(_)
+            | DriverConfig::AtariSystem2(..)
             | DriverConfig::Cps3(_) => {}
             DriverConfig::Cps1(_, profile) | DriverConfig::Model1(_, profile) => {
                 hash.update([profile]);
@@ -107,7 +108,7 @@ impl Parameters {
             continuations: match config {
                 DriverConfig::Midway(..)
                 | DriverConfig::Test
-                | DriverConfig::AtariSystem2(_)
+                | DriverConfig::AtariSystem2(..)
                 | DriverConfig::Atomiswave(_) => [0; 2],
                 DriverConfig::Cps3(_) => [Cps3Config::cpu_revisions(), 0],
                 DriverConfig::Cps1(..) | DriverConfig::Cps2(_) | DriverConfig::Model1(..) => {
@@ -183,7 +184,7 @@ impl Parameters {
                 name: "dips",
                 bytes: &self.banks[..1],
             },
-            DriverConfig::Midway(..) | DriverConfig::AtariSystem2(_) => IdentityField {
+            DriverConfig::Midway(..) | DriverConfig::AtariSystem2(..) => IdentityField {
                 name: "dips",
                 bytes: &self.banks[..2],
             },
@@ -368,6 +369,23 @@ const ATARI_INPUT: [u8; 4] = *b"A2IO";
 /// After the instances of the board.
 const ATARI_INPUT_PATH: [u8; 4] = [11, 0, 0, 0];
 
+fn upgrade_atari_input(prior: Prior<'_>, held: &mut atarisy2::Held) -> Result<(), file::Error> {
+    let mut old = atarisy2::HeldV1 {
+        input: held.input,
+        axes: held.axes,
+    };
+    prior.decode(
+        &Schema {
+            tag: ATARI_INPUT,
+            version: 1,
+            previous: None,
+        },
+        &mut old,
+    )?;
+    *held = old.upgrade();
+    Ok(())
+}
+
 fn describe<T: Pod>(w: &mut impl Put, path: u8, tag: [u8; 4]) {
     w.put(&[path, 0, 0, 0]);
     w.put(&tag);
@@ -385,7 +403,7 @@ impl Parameters {
             continuations: match p.config {
                 DriverConfig::Midway(..)
                 | DriverConfig::Test
-                | DriverConfig::AtariSystem2(_)
+                | DriverConfig::AtariSystem2(..)
                 | DriverConfig::Atomiswave(_) => &[],
                 DriverConfig::Cps3(_) | DriverConfig::System32(_) | DriverConfig::Naomi(_) => {
                     &p.continuations[..1]
@@ -528,8 +546,8 @@ impl Stateful for ArcadeMachine {
                     _ => Err(StateError::Identity),
                 }
             }
-            (Driver::AtariSystem2(state), DriverConfig::AtariSystem2(cfg))
-                if state.held.input.valid() && state.board.inputs() == state.held.pins() =>
+            (Driver::AtariSystem2(state), DriverConfig::AtariSystem2(cfg, panel))
+                if state.held.input.valid() && state.board.inputs() == state.held.pins(*panel) =>
             {
                 sys2::Board::validate_cut(&state.board, cfg, Time::arcade(s.header.tick))
             }
@@ -790,8 +808,8 @@ impl FileMachine for ArcadeMachine {
                     ATARI_INPUT_PATH,
                     &Schema {
                         tag: ATARI_INPUT,
-                        version: 1,
-                        previous: None,
+                        version: 2,
+                        previous: Some(upgrade_atari_input),
                     },
                     &mut state.held,
                 )
@@ -817,7 +835,8 @@ impl FileMachine for ArcadeMachine {
 #[test]
 fn arcade_layouts_are_locked() {
     file::assert_locked_layout(MIDWAY_INPUT, 1, file::layout::<CabinetInput>());
-    file::assert_locked_layout(ATARI_INPUT, 1, file::layout::<atarisy2::Held>());
+    file::assert_locked_layout(ATARI_INPUT, 1, file::layout::<atarisy2::HeldV1>());
+    file::assert_locked_layout(ATARI_INPUT, 2, file::layout::<atarisy2::Held>());
     file::assert_locked_layout(*b"ARC0", 1, file::layout::<Header>());
     file::assert_locked_layout(*b"ARCT", 1, file::layout::<test_board::State>());
     file::assert_locked_layout(
@@ -972,4 +991,19 @@ fn atari_system_2_rejects_controls_that_the_board_does_not_hold() {
     };
     state.held.axes[0] ^= 1;
     assert_eq!(validate(&image), Err(StateError::InvalidScalar));
+}
+
+#[test]
+fn atari_system_2_first_control_file_holds_the_wheels_still() {
+    let old = atarisy2::HeldV1 {
+        input: CabinetInput::IDLE,
+        axes: [0x10, 0xf0, 0xff, 0xff],
+    };
+    let pins = old.upgrade().pins(atarisy2::Panel::Paperboy);
+    let expected = sys2::Inputs {
+        analog: old.axes,
+        ..sys2::Inputs::RELEASED
+    };
+    assert!(pins == expected);
+    assert_eq!(old.upgrade().wheels, [atarisy2::WHEEL_REST; 4]);
 }

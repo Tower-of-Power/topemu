@@ -265,6 +265,77 @@ control-arcade-yoke-y = 前後
 control-arcade-yoke-b1 = 左ボタン
 # Context: Handlebar of the Paperboy cabinet. Room: 24 characters.
 control-arcade-yoke-b2 = 右ボタン
+# Context: Arcade DIP switch of an Atari System 2 game. Value of a coin in any slot. Room: 28 characters.
+option-arcade-atarisy2-coin-multiplier = コインの価値
+    .help = 次回起動時に反映されます。
+# Context: Setting of an Atari System 2 DIP switch. Value of a coin in any slot. Room: 28 characters.
+option-arcade-atarisy2-coin-multiplier-x1 = 1枚として数える
+# Context: Setting of an Atari System 2 DIP switch. Value of a coin in any slot. Room: 28 characters.
+option-arcade-atarisy2-coin-multiplier-x2 = 2枚として数える
+# Context: Setting of an Atari System 2 DIP switch. Value of a coin in any slot. Room: 28 characters.
+option-arcade-atarisy2-coin-multiplier-x3 = 3枚として数える
+# Context: Setting of an Atari System 2 DIP switch. Value of a coin in any slot. Room: 28 characters.
+option-arcade-atarisy2-coin-multiplier-x4 = 4枚として数える
+# Context: Setting of an Atari System 2 DIP switch. Value of a coin in any slot. Room: 28 characters.
+option-arcade-atarisy2-coin-multiplier-x5 = 5枚として数える
+# Context: Setting of an Atari System 2 DIP switch. Value of a coin in any slot. Room: 28 characters.
+option-arcade-atarisy2-coin-multiplier-x6 = 6枚として数える
+# Context: Setting of an Atari System 2 DIP switch. Value of a coin in any slot. Room: 28 characters.
+option-arcade-atarisy2-coin-multiplier-x7 = 7枚として数える
+# Context: Setting of an Atari System 2 DIP switch. Value of a coin in any slot. Room: 28 characters.
+option-arcade-atarisy2-coin-multiplier-x8 = 8枚として数える
+# Context: Arcade DIP switch of an Atari System 2 game. Difficulty of the races. Room: 28 characters.
+option-arcade-sprint-difficulty = 難易度
+    .help = 次回起動時に反映されます。
+# Context: Setting of an Atari System 2 DIP switch. Difficulty of the races. Room: 28 characters.
+option-arcade-sprint-difficulty-easy = やさしい
+# Context: Setting of an Atari System 2 DIP switch. Difficulty of the races. Room: 28 characters.
+option-arcade-sprint-difficulty-medium = ふつう
+# Context: Setting of an Atari System 2 DIP switch. Difficulty of the races. Room: 28 characters.
+option-arcade-sprint-difficulty-medium-hard = やや難しい
+# Context: Setting of an Atari System 2 DIP switch. Difficulty of the races. Room: 28 characters.
+option-arcade-sprint-difficulty-hard = 難しい
+# Context: Arcade DIP switch of an Atari System 2 game. How difficult the obstacles on the track are. Room: 28 characters.
+option-arcade-sprint-obstacles = 障害物
+    .help = 次回起動時に反映されます。
+# Context: Setting of an Atari System 2 DIP switch. How difficult the obstacles on the track are. Room: 28 characters.
+option-arcade-sprint-obstacles-easy = やさしい
+# Context: Setting of an Atari System 2 DIP switch. How difficult the obstacles on the track are. Room: 28 characters.
+option-arcade-sprint-obstacles-medium = ふつう
+# Context: Setting of an Atari System 2 DIP switch. How difficult the obstacles on the track are. Room: 28 characters.
+option-arcade-sprint-obstacles-medium-hard = やや難しい
+# Context: Setting of an Atari System 2 DIP switch. How difficult the obstacles on the track are. Room: 28 characters.
+option-arcade-sprint-obstacles-hard = 難しい
+# Context: Arcade DIP switch of an Atari System 2 game. Number of golden wrenches that the player collects for a car upgrade. Room: 28 characters.
+option-arcade-sprint-wrenches = 強化に必要なレンチ数
+    .help = 次回起動時に反映されます。
+# Context: Setting of an Atari System 2 DIP switch. Number of golden wrenches that the player collects for a car upgrade. Room: 28 characters.
+option-arcade-sprint-wrenches-2 = 2
+# Context: Setting of an Atari System 2 DIP switch. Number of golden wrenches that the player collects for a car upgrade. Room: 28 characters.
+option-arcade-sprint-wrenches-3 = 3
+# Context: Setting of an Atari System 2 DIP switch. Number of golden wrenches that the player collects for a car upgrade. Room: 28 characters.
+option-arcade-sprint-wrenches-4 = 4
+# Context: Setting of an Atari System 2 DIP switch. Number of golden wrenches that the player collects for a car upgrade. Room: 28 characters.
+option-arcade-sprint-wrenches-5 = 5
+# Context: Arcade DIP switch of an Atari System 2 game. Automatic reset of the high score table. Room: 28 characters.
+option-arcade-csprint-score-reset = ハイスコアの自動消去
+    .help = オン：2,000回プレイするとハイスコアが消去されます。次回起動時に反映されます。
+# Context: Setting of an Atari System 2 DIP switch. Automatic reset of the high score table. Room: 28 characters.
+option-arcade-csprint-score-reset-on = オン
+# Context: Setting of an Atari System 2 DIP switch. Automatic reset of the high score table. Room: 28 characters.
+option-arcade-csprint-score-reset-off = オフ
+# Context: Controls of driver 1 of the Super Sprint cabinet. Room: 24 characters.
+control-arcade-wheel-p1-wheel = ハンドル
+# Context: Controls of driver 1 of the Super Sprint cabinet. Room: 24 characters.
+control-arcade-wheel-p1-pedal = アクセル
+# Context: Controls of driver 2 of the Super Sprint cabinet. Room: 24 characters.
+control-arcade-wheel-p2-wheel = ハンドル
+# Context: Controls of driver 2 of the Super Sprint cabinet. Room: 24 characters.
+control-arcade-wheel-p2-pedal = アクセル
+# Context: Controls of driver 3 of the Super Sprint cabinet. Room: 24 characters.
+control-arcade-wheel-p3-wheel = ハンドル
+# Context: Controls of driver 3 of the Super Sprint cabinet. Room: 24 characters.
+control-arcade-wheel-p3-pedal = アクセル
 # Context: Arcade table column for the full game title. Room: 20 characters.
 arcade-column-name = 名前
 # Context: Arcade table column for the short ROM set identifier. Room: 16 characters.

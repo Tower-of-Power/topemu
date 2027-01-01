@@ -254,6 +254,45 @@ fn paperboy_handlebar_switches_and_pcm_indices_follow_a_restore() {
 }
 
 #[test]
+fn sprint_drivers_have_a_wheel_and_a_pedal_each() {
+    let programs = atarisy2::diagnostic_programs();
+    let [a, b, c, d] = programs.each_ref().map(Vec::as_slice);
+    let regions = assemble_regions(
+        &REGISTRY.resolve(atarisy2::DIAGNOSTIC.set).unwrap(),
+        &[("boot", a), ("main", b), ("sound", c), ("vectors", d)][..],
+    )
+    .unwrap();
+    for (game, drivers, options) in [(&atarisy2::SSPRINT, 3, 6), (&atarisy2::CSPRINT, 2, 7)] {
+        let mut session =
+            ArcadeSession::boot(game, &regions, &[0x04, 0x10], None, NonZeroU64::MIN).unwrap();
+        assert_eq!(session.integrity().options.len(), options);
+        assert_eq!(session.value("arcade_atarisy2_coin_multiplier"), Some("x2"));
+        assert_eq!(session.value("arcade_sprint_wrenches"), Some("2"));
+        assert_eq!(session.device(drivers), None);
+        for port in 0..drivers {
+            let path = DevicePath::port(port);
+            assert_eq!(session.device(port), Some(FREE_WHEEL));
+            assert!(session.devices(port).iter().any(|d| d.id == FREE_WHEEL));
+            session.controls(path).unwrap().validate().unwrap();
+            assert_eq!(session.device_state(path).unwrap().axes[..2], [0x80, 0]);
+            let mut input = DeviceInput::default();
+            input.axes[..2].copy_from_slice(&[0xff, 0x3f]);
+            push(&mut session, HostEventKind::Device { path, input }).unwrap();
+            assert_eq!(session.device_state(path).unwrap(), input);
+            input.axes[1] = 0x40;
+            assert!(push(&mut session, HostEventKind::Device { path, input }).is_err());
+        }
+        run(&mut session, 1);
+        let ArcadeMachine::AtariSystem2(cabinet) = session.system.machine() else {
+            panic!("wrong board");
+        };
+        for count in &cabinet.counts()[..drivers as usize] {
+            assert_eq!(*count, 4);
+        }
+    }
+}
+
+#[test]
 fn cps2_pcm_indices_and_picture_survive_restore() {
     let game = REGISTRY.game("cps2_test").unwrap();
     let regions = top_core::arcade::romset::cps2::diagnostic_regions(&REGISTRY).unwrap();
