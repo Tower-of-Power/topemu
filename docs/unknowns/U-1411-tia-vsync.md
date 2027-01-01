@@ -15,4 +15,4 @@ impact_note: a misplaced frame cut changes when input is sampled and audio is sp
 
 **How it could be settled** — Sweep assertion and release across line wrap and HSYNC for pulses of one to three lines. Record vertical retrace on named CRTs and capture devices, including missing and held sync.
 
-**Current implementation choice** — [ADR-0020](../adr/0020-atari-2600-family.md) cuts on the fall after two wraps and forces a boundary at 675 wraps if no fall qualifies. The receiver threshold remains unmeasured.
+**Current implementation choice** — [ADR-0020](../adr/0020-atari-2600-family.md) cuts on the fall of a pulse of at least one line, ignores another fall before the 20th horizontal wrap after it, and forces a boundary at 675 wraps if no fall qualifies. Commercial cartridges set the floor: two hold VSYNC for 1.03 and 1.11 lines. The receiver threshold and the length of its retrace remain unmeasured.

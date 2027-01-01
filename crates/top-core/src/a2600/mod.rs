@@ -417,7 +417,9 @@ fn cold_cpu(power: PowerOn) -> Cpu<M6507> {
         a: byte(2, 0),
         x: byte(3, 0),
         y: byte(4, 0),
-        s: byte(5, 0),
+        // The reset sequence steps S down three times, to $FD. A random S
+        // breaks the title of Centipede, which never sets it (U-1406).
+        s: 0,
         p: byte(6, 0),
     });
     cpu.reset(true);
@@ -1073,7 +1075,7 @@ impl A2600 {
             instance,
             &MachineIdentity {
                 fingerprint,
-                behaviour_epoch: 3,
+                behaviour_epoch: 4,
                 tables: TABLE.fingerprint(),
                 continuations: &[],
                 host_event_capacity: HOST_SLOTS,

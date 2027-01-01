@@ -1,0 +1,38 @@
+---
+system: arcade
+component: "Psikyo panel encoding and switch contacts"
+question: "How do simultaneous keys, unselected rows, diagnostic switches and the G-Taste adapter behave electrically?"
+impact: medium
+filed_from: "[Psikyo SH-2 research](../research/psikyo-sh2/README.md) (issue #5275)"
+---
+<!-- SPDX-License-Identifier: MPL-2.0 -->
+# U-6533 — Psikyo panel encoding and switch contacts
+
+## Question
+
+How do simultaneous keys, unselected rows, diagnostic switches and the G-Taste adapter
+behave electrically?
+
+## Why it matters
+
+First-key selection can hide ghosting. A shared selector could lose one player or generate
+extra credits.
+
+## What the references say
+
+Single-source. S:395–516 describes an undumped SK-G001 controller and selects one key.
+S:752–762 inherits more buttons than described. D:170–181,307–335,420–432 combines rows
+and leaves debug effects uncertain.
+
+[Source keys and pinned revisions](../research/psikyo-sh2/README.md#references). The hardware answer is unknown.
+
+## How it could be settled
+
+Trace encoded JAMMA contacts and PS4 returns for every row, row pairs, simultaneous
+presses on both panels, held start and release. Compare service input displays with each
+switch level and harness.
+
+## Current implementation choice
+
+No Psikyo driver yet. Keep raw contacts and panel selection as state. Do not impose an
+arbitrary host key priority.

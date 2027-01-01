@@ -37,7 +37,8 @@
 //!    (`choice`). The name of the region may stand anywhere after the maker
 //!    (`single-source (Mednafen)` \[2]): a North American disc of 1995 has
 //!    `of America` there (measured on the image with the SHA-1
-//!    `0737af9c6531e7a141666c63a1e3c7e78baeb693`).
+//!    `0737af9c6531e7a141666c63a1e3c7e78baeb693`). A place counts before
+//!    `Inc.`, which can end the name of any company (`choice`).
 //! 2. A disc with another text or none gets no characters. The drive then
 //!    refuses it as it refuses a copy.
 //! 3. The text is not what the drive of a real console reads. A disc whose
@@ -69,10 +70,11 @@ const SECTOR: u32 = 4;
 const TEXT: usize = 0x46;
 /// The text up to the region, without spaces.
 const MAKER: &[u8] = b"LicensedbySonyComputerEntertainment";
+/// In the order of the search.
 const REGIONS: [(&[u8], [u8; 4]); 3] = [
-    (b"Inc.", *b"SCEI"),
     (b"America", *b"SCEA"),
     (b"Europe", *b"SCEE"),
+    (b"Inc.", *b"SCEI"),
 ];
 
 fn characters(user: &[u8]) -> Option<[u8; 4]> {
@@ -201,6 +203,7 @@ mod tests {
             (b"Sony Computer Entertainment Amer  ica ", b"SCEA"),
             (b"Sony Computer Entertainment of America", b"SCEA"),
             (b"Sony Computer Entertainment Euro pe   ", b"SCEE"),
+            (b"Sony Computer EntertainmentEuropeInc.", b"SCEE"),
         ] {
             assert_eq!(wobble(line), Some(*characters));
         }

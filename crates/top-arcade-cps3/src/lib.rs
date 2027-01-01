@@ -32,6 +32,8 @@
 //!    and its upper bank share one 17-bit index space (single-source \[1]).
 //! 4. The board supplies widths, waits, flash latencies and DMA service
 //!    periods explicitly. No Sega bus timing is inherited.
+//!    Between line starts, PCM strobes and output samples the loop visits
+//!    only CPU edges. The result is that of a visit to every tick.
 //! 5. The diagnostic cabinet pulses SH-2 reset on the next CPU edge.
 //!    Flash, contacts, display and sound keep their clocks and contents.
 //!    The pending pin is saved before the CPU samples it (model, U-5681).
@@ -251,28 +253,67 @@ impl Board {
 
     fn run(&mut self, ticks: u64, stop_at_blank: bool, mut emit: impl FnMut(u64, Event)) -> bool {
         let target = self.tick().saturating_add(ticks).min(HORIZON);
-        while self.regs.tick < target {
-            let at = self.tick();
-            let mut blank = false;
-            if at % CLOCK == 0 {
-                self.bus_edge(&mut emit);
-            }
-            self.regs.phase += CRYSTAL_HZ;
-            if self.regs.phase > GRID_HZ {
-                self.regs.phase -= GRID_HZ;
-                blank = self.video.crystal(at, &mut emit);
-                if blank {
-                    self.set_irq(self.regs.irqs | 2, &mut emit);
-                }
-                self.audio.clock(at, &self.flash, &mut emit);
-            }
-            self.audio.project(at, &mut emit);
-            self.regs.tick += 1;
-            if stop_at_blank && blank {
-                return true;
+        let mut blank = false;
+        self.video.begin();
+        while self.regs.tick < target && !blank {
+            let event = self.next_event();
+            self.coast(event.min(target), &mut emit);
+            if event < target {
+                blank = self.step(&mut emit) && stop_at_blank;
             }
         }
-        false
+        self.video.draw();
+        self.audio.settle(self.regs.tick);
+        blank
+    }
+
+    /// First tick from now on with a line start, a PCM strobe or the end
+    /// of an output sample. Bus activity cannot move any of them.
+    fn next_event(&self) -> u64 {
+        let periods = self.video.line_left().min(self.audio.strobe_left());
+        let grid = u64::from(periods) * u64::from(GRID_HZ) - u64::from(self.regs.phase);
+        (self.regs.tick + grid / u64::from(CRYSTAL_HZ)).min(self.audio.next_output())
+    }
+
+    /// Process the CPU edges before `until`. Between events a crystal
+    /// period only moves the beam and the PCM divider.
+    fn coast(&mut self, until: u64, emit: &mut impl FnMut(u64, Event)) {
+        while self.regs.tick < until {
+            let at = self.regs.tick;
+            if at % CLOCK == 0 {
+                self.bus_edge(emit);
+            }
+            let next = (at / CLOCK * CLOCK + CLOCK).min(until);
+            // At most seven ticks, far inside the range of the phase.
+            self.regs.phase += u32::try_from(next - at).unwrap_or(0) * CRYSTAL_HZ;
+            while self.regs.phase > GRID_HZ {
+                self.regs.phase -= GRID_HZ;
+                self.video.coast();
+                self.audio.coast();
+            }
+            self.regs.tick = next;
+        }
+    }
+
+    /// Process one tick in full.
+    fn step(&mut self, emit: &mut impl FnMut(u64, Event)) -> bool {
+        let at = self.tick();
+        let mut blank = false;
+        if at % CLOCK == 0 {
+            self.bus_edge(emit);
+        }
+        self.regs.phase += CRYSTAL_HZ;
+        if self.regs.phase > GRID_HZ {
+            self.regs.phase -= GRID_HZ;
+            blank = self.video.crystal(at, emit);
+            if blank {
+                self.set_irq(self.regs.irqs | 2, emit);
+            }
+            self.audio.clock(at, &self.flash, emit);
+        }
+        self.audio.project(at, emit);
+        self.regs.tick += 1;
+        blank
     }
 }
 
