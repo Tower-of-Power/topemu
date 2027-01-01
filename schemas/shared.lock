@@ -158,3 +158,5 @@
 58373646 1 54bfee3e34031682
 # Sega 315-5881: stream position, decoder stage and the two line buffers.
 35383831 1 106d101cbdfe49fb
+# DEC T-11: registers, mode word, status, request latches and WAIT.
+44543131 1 bead893fb7f1d6c8
