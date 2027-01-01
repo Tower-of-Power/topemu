@@ -11,6 +11,8 @@ use crate::WriteAck;
 /// generation observed when that store opened (ADR-0035).
 pub(super) struct Journal {
     pub initial_digest: [u8; 32],
+    /// The image that the machine started with.
+    pub initial: Vec<u8>,
     generation: u64,
     confirmed: Vec<u8>,
     durable: Vec<u8>,
@@ -22,6 +24,7 @@ impl Journal {
     pub fn new(image: SaveImage<'_>) -> Self {
         Self {
             initial_digest: Sha256::digest(image.bytes).into(),
+            initial: image.bytes.to_vec(),
             generation: image.generation,
             confirmed: image.bytes.to_vec(),
             durable: image.bytes.to_vec(),

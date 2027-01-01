@@ -9,7 +9,7 @@ use top_runtime::{
 use top_ui::shell::MovieOffer;
 
 use super::*;
-use crate::launch::{mars_fixture, neogeo, neogeo_fixture};
+use crate::launch::{jag, mars_fixture, neogeo, neogeo_fixture};
 
 /// The machine has answered every movie command.
 pub(super) fn answered(app: &mut Desktop) {
@@ -107,6 +107,11 @@ fn records_from_power_on(
 /// The file plays to its end on the machine that it was recorded on.
 fn plays(app: &mut Desktop, movie: top_runtime::movie::BenchMovie, what: &str) {
     app.play_movie(movie).unwrap();
+    reproduces(app, what);
+}
+
+/// The movie that has just been started ends as it was recorded.
+fn reproduces(app: &mut Desktop, what: &str) {
     let gone_on = top_i18n::t!("shell-notice-movie-go-on");
     deliver_until(app, "the end of the movie", |app| {
         let ended = |(said, _): &(String, f64)| said.contains(&gone_on);
@@ -167,6 +172,66 @@ fn a_game_records_from_power_on_or_from_here_and_plays_the_file() {
         records_from_power_on_and_plays(&mut app, &format!("{family:?}"));
         app.close().unwrap();
     }
+}
+
+/// No Jaguar starts without its wave ROM, which no test may hold, so these
+/// games are staged on a blank one.
+#[test]
+fn a_jaguar_cartridge_plays_on_the_console_of_the_movie() {
+    let scratch = Scratch::new("movie-jaguar");
+    let mut app = desktop(&scratch.0.join("config"));
+    let rom = write(&scratch.0, "a.j64", &jag::tests::authored_cartridge());
+    let stage = |app: &Desktop| {
+        let staged = jag::tests::stage_authored(&app.config.settings, &app.folders, &rom);
+        staged.unwrap_or_else(|refusal| panic!("{}", refusal.problem.summary))
+    };
+    let staged = stage(&app);
+    app.finish_open(Ok(staged)).unwrap();
+    barrier(&mut app);
+    let running = game(&mut app);
+    assert!(movies::can_record(running));
+    assert_eq!(movies::start_offer(running), Some(MovieOffer::Ready));
+    assert!(movies::can_play(running));
+    run_fields(&mut app, 2);
+    app.toggle_movie().unwrap();
+    answered(&mut app);
+    run_fields(&mut app, 2);
+    let here = saved(&mut app);
+    assert!(matches!(here.start, MovieStart::Cut(_)));
+
+    let mut staged = stage(&app);
+    staged.record_from_start();
+    app.start_with_movie(staged, None).unwrap();
+    answered(&mut app);
+    assert_eq!(mode(&mut app), Some(MovieMode::Recording));
+    run_fields(&mut app, 3);
+    let start = saved(&mut app);
+    assert!(matches!(start.start, MovieStart::PowerOn { .. }));
+
+    // The devices and the options are the movie's and not the player's.
+    let options = &mut app.config.settings.options;
+    options.insert(jag::PORTS[1].into(), "tap".into());
+    options.insert("jag_clock_scale".into(), "5/4".into());
+    for (what, movie) in [("from here", here), ("from power-on", start.clone())] {
+        let mut staged = stage(&app);
+        let folders = &app.folders;
+        staged
+            .set_movie(movie, &app.config.settings, folders)
+            .unwrap();
+        assert_eq!(staged.jag_boot_fallback(), None, "{what}");
+        app.start_with_movie(staged, None).unwrap();
+        reproduces(&mut app, what);
+    }
+
+    // The console of the other standard is not the movie's, and there is no
+    // wave ROM to build that one from.
+    let options = &mut app.config.settings.options;
+    options.insert("jag_region".into(), "pal".into());
+    let mut staged = stage(&app);
+    let refused = staged.set_movie(start, &app.config.settings, &app.folders);
+    let text = refused.unwrap_err().to_string();
+    assert!(text.contains("58117e11fd6478c521fbd3fdbe157f39567552f0"));
+    app.close().unwrap();
 }
 
 fn disc_state(app: &mut Desktop) -> (bool, u32, u32) {

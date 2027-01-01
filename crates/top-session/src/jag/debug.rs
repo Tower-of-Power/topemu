@@ -189,11 +189,7 @@ impl JagProbeExt for JagSession {
         self.admit_debugger().ok()?;
         self.system.jag_host_files_generation()?;
         Some(JagHostView {
-            input_space: if self.playback.is_none() {
-                self.skunkboard_input_space()
-            } else {
-                None
-            },
+            input_space: self.skunkboard_input_space(),
             files: if export {
                 self.system.jag_host_files()
             } else {
@@ -204,9 +200,6 @@ impl JagProbeExt for JagSession {
 
     fn jag_skunkboard_line(&mut self, line: &str) -> Result<(), DebugError> {
         self.admit_debugger()?;
-        if self.playback.is_some() {
-            return Err(DebugError::Refused);
-        }
         if self
             .skunkboard_input_space()
             .ok_or(DebugError::Unavailable)?

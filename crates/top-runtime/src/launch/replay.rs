@@ -59,8 +59,8 @@ use top_workbench::{Console, DigestScheme, Manifest, Medium, MovieStart, SeatMan
 pub use report::{Report, inspect};
 
 use super::{
-    a2600, a5200, a7800, channelf, gb, gba, ld, lynx, mcd, md, neogeo, nes, ngp, odyssey, pce, sms,
-    snes, x32,
+    a2600, a5200, a7800, channelf, gb, gba, jag, ld, lynx, mcd, md, neogeo, nes, ngp, odyssey, pce,
+    sms, snes, x32,
 };
 use crate::{
     FrameReceiver, MonotonicClock, Runtime, RuntimeOptions, RuntimeSession,
@@ -79,6 +79,7 @@ const FAMILIES: &[Family] = &[
     Family::new("gb-dmg07", gb_quad),
     Family::new("gba", gba).with_cards(),
     Family::new("gba-link", gba_link),
+    Family::new("jag", jaguar),
     Family::new("lynx", lynx),
     Family::new("lynx-link", lynx_link),
     Family::new("mcd", mega_cd),
@@ -241,6 +242,28 @@ fn gba_link(files: &Files<'_>) -> Opened {
         .map(|console| gba_media(files, console, CARTRIDGE))
         .collect::<io::Result<_>>()?;
     files.machine(link::from_link_movie(files.movie, media)?)
+}
+
+/// A Jaguar with a cartridge. The boot ROM of `TopEmu` is part of this program,
+/// and the wave ROM is always a file. Both are looked up first, so that a
+/// refusal names each missing one.
+fn jaguar(files: &Files<'_>) -> Opened {
+    use jag::replay;
+
+    let row = files.console(0);
+    let row = row.ok_or(replay::ReplayLaunchError::Unsupported)?;
+    let recorded = replay::RecordedFirmware::of(row);
+    let recorded = recorded.ok_or(replay::ReplayLaunchError::Unsupported)?;
+    let boot_rom = if recorded.needs_boot_rom() {
+        files.firmware(0, replay::BOOT_ROM)
+    } else {
+        Vec::new()
+    };
+    let wave_rom = files.firmware(0, replay::WAVE_ROM);
+    let cartridge = replay::cartridge(row, &files.image(0, replay::CARTRIDGE)?)?;
+    let firmware = recorded.resolve(some(&boot_rom), some(&wave_rom))?;
+    let host = jag::JagLaunch::bare(firmware, cartridge);
+    files.machine(replay::from_movie(files.movie, host)?)
 }
 
 fn lynx(files: &Files<'_>) -> Opened {

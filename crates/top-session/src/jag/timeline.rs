@@ -40,11 +40,7 @@ impl JagSession {
     }
 
     pub(super) fn predict(&mut self, depth: NonZeroU8) -> bool {
-        if self.field.is_some()
-            || self.debug.active()
-            || self.recording.is_some()
-            || self.playback.is_some()
-        {
+        if self.field.is_some() || self.debug.active() {
             return false;
         }
         let mut prediction = self.prediction.take().unwrap_or_else(|| Prediction {
@@ -127,7 +123,7 @@ impl JagSession {
     /// # Errors
     /// The current cut could not be encoded.
     pub fn capture_rewind(&mut self) -> Result<Option<RewindCapture>, StateError> {
-        if !self.slot_ready() || self.recording.is_some() || self.playback.is_some() {
+        if !self.slot_ready() {
             return Ok(None);
         }
         let journal = self.journal();
@@ -148,11 +144,8 @@ impl JagSession {
     /// Restore a prior field and continue with private EEPROM and flash.
     ///
     /// # Errors
-    /// The requested history is unavailable, or a movie owns the timeline.
+    /// The requested history is unavailable.
     pub fn rewind(&mut self, fields: usize) -> Result<(), StateError> {
-        if self.recording.is_some() || self.playback.is_some() {
-            return Err(StateError::Refused);
-        }
         let history = self.history.as_mut().ok_or(StateError::Invalid)?;
         let kept = history.rewind(&mut self.system, fields)?;
         let kept = kept.ok_or(StateError::Invalid)?;
