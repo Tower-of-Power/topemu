@@ -266,7 +266,7 @@ fn a_timer_write_contends_for_its_whole_cycle_at_any_cut() {
     let events = trace(&mut m.sys, CONTEST);
     let reference = digest(&m.sys);
     assert_eq!(result(&m.sys, 0x7f4), 1, "the program ends");
-    let counts = |from| (0..32).map(move |i| from + 4 * i);
+    let counts = |from: usize| (from..from + 128).step_by(4);
     let written = counts(0).filter(|&i| result(&m.sys, i) >= 16).count();
     assert!((1..32).contains(&written), "{written} counts written");
     let missed = counts(128).filter(|&i| result(&m.sys, i) >= 32).count();
