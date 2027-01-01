@@ -136,9 +136,9 @@ Read the power-on PC and SP at 0 and 4. A manual reset with NMI low
 uses 8 and 12 and preserves selected bus control state. A board reset
 button alone does not establish that pin condition [H §4, T:52–59,
 **official**]. **Media observation.** After the §6 lane assembly, all
-23 available sets have an initial PC in the first MiB and a stack pointer
+24 sets have an initial PC in the first MiB and a stack pointer
 in or at the upper boundary of work RAM. The second pair repeats the
-first for the six PS3-V1 sets, both Gunbird sets and seven available
+first for the six PS3-V1 sets, both Gunbird sets and all eight
 PS4 sets. For all three Strikers III sets and the five PS5V2 sets,
 the second pair differs and fails this address-class check. This makes
 the choice of reset pins testable. It does not identify their wiring.
@@ -404,9 +404,10 @@ quiz control case [U-6523](../../unknowns/U-6523-ps4-samples.md).
 **Media observation, 2027-01-01.** Compared decompressed member lengths
 and SHA-1 against active declarations in S:926–1376 and D:583–783.
 Searched each merged parent by digest including nested clone members.
-All members matched for 23 sets. **hotgmck3.zip was absent**. Its row
-uses declarations only. Matching a substituted bad dump does not validate
-the original device. This is a layout check, with no playability claim.
+All declared members matched for all 24 sets, including the ignored
+tails in the full BM1045 input lengths. Matching a substituted bad dump
+does not validate the original device. This is a layout check, with no
+playability claim.
 
 The program column identifies each revision by SHA-1 prefixes of the
 **whole input members** for lanes +0 and +2, in that order. Paired sets

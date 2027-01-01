@@ -8,8 +8,10 @@ contiguous 32 MiB graphics, full sample device and known 256-byte seed
 were verified locally. There is no auxiliary data socket to debug. Two
 buttons and one screen suffice. Its service and late-stage row effects
 make better early checks than a static title screen. Require a synthetic
-diagnostic first. Follow with Gunbird 2 to exercise the relocated ports
-and data ROM, then TGM2 to expose fractional timing. Start PS4 with
+diagnostic first. Target the first game at step 13 through a headless
+board harness. Only this set needs a recipe at that point. Follow with
+Gunbird 2 to exercise the relocated ports and data ROM, then TGM2 to
+expose fractional timing. Start PS4 with
 `hotdebut` for two heads, four answer panels and one 4 MiB sound ROM
 [hardware §§1, 3, 5–7](README.md).
 
@@ -49,7 +51,8 @@ and proposed changes. Hardware confidence and external citations are in the
 | `top-sh7604/src/cache.rs:8–32`, `dma.rs:4–30`, `peripherals.rs:12–34,197–210`, `master.rs:1170–1367,1519–1569` | 4 KiB cache, arrays, purge and aliases, two DMAC channels, INTC, DIVU, FRT, WDT, BSC/refresh, SCI and UBC | Honor programmed devices even during idle, including CPU/DMA non-coherence. Characterize which ports the titles actually touch. No demonstrated external SCI peer, FRT capture, DREQ source, break or WDT feedback |
 | `top-arcade-cps3/src/bus.rs:212–326,332–385`, `state.rs:22–56`, `lib.rs:172–177` | Example of `Bus<ProcessorTime>`, outstanding grants, strobes, watchdog service, `run_dma_at` and CPU limits | Build Psikyo decode and ownership. CPS-3 disables fast paths and installs a fetch mask. Its waits, video DMA priorities and flash protocol are board-specific |
 | `top-sh7604/src/master.rs:1041–1167,1396–1492,2130,2363`, `play.rs:1–55`, `Cargo.toml:18–31` | Decode reuse, private instruction prefix, guarded folds and peripheral calendars. `set_fast_paths(false)` provides a control | The private prefix can certify as little as one queued register instruction. Cartridge `PlayPort` has MD retry semantics. No ready SH7604 `top-block` executor or dependency. Qualify any new path on this bus |
-| `top-block/src/lib.rs:2–25`, [ADR-0095](../../adr/0095-foundation-b-block-execution-and-lockstep.md) | Block keys, execution budgets, page epochs, fallback and lockstep tools | If profiling warrants blocks, add an SH-2 implementation with delay slots, cache/array writes, CPU and DMA code changes, observer exits and deadline proofs |
+| `top-block/src/lib.rs:2–25`, [ADR-0095](../../adr/0095-foundation-b-block-execution-and-lockstep.md) | Block keys, execution budgets, page epochs, fallback and lockstep tools | Step 14 adds a shared SH-2 executor with delay slots, cache/array writes, CPU and DMA code changes, observer exits and deadline proofs |
+| `top-multipcm/src/lib.rs:10–33,42–82,108–124,170–185,209–285`, `dynamics.rs:36–154` | Board-resolved sample reads, 12-byte directory, packed samples, envelope, LFO and level ramp | Compare wave formats and dynamics first at step 07. Share proven arithmetic through a library. Keep chip ports, rates and state separate |
 | `top-eeprom-93c46/src/lib.rs:5–48,73–101,188–221,244–339`, `top-cart/src/microwire.rs:28–38,56–78` | Reuse the first crate's `drive`, `data_out`, `advance`, `busy_until` contract and command engine | 128 bytes and 7/6 address clocks in the first. Jaguar 93C56 is 128 × 16 with eight clocks. Introduce 256 × 8 with nine shifted bits, eight cell bits and a new state tag. Audit shifter widths and special commands |
 | `top-arcade/src/driver.rs:9–135`, `video.rs:5–32`, `nvram.rs:4–18` | `BoardId`, `GameDef`, `DriverInfo`, `DriverRegistry`, `ScreenSpec`, `NvramDecl` | Append next stable board ID and key, profile-specific driver rows, `Eeprom93c56`, geometry, refresh, epochs and DIP declarations. Keep one Arcade family |
 | `top-arcade/src/romset.rs:20–98,120–135,197–208,325–365,387–548` | Parent resolution, `Signature`, `MemberSource`, `Layout`, `assemble_regions`, region digest and `LoadedRegions` | Add `romset/psikyo_sh2.rs`, swapped halfword lanes and explicit ignored input tails as described below |
@@ -101,9 +104,21 @@ Bind the selected ratio and conversion to the profile. For TGM use
 57,272,727 / (8 × 443 × 262) Hz. The ordinary 60 Hz profile remains
 provisional [U-6500](../../unknowns/U-6500-psikyo-raster.md).
 
-* Advance to the earliest pending strobe, line or blank edge, timer,
+Use the event loop and line composition in CPS-3
+[#5284](https://github.com/Tower-of-Power/topemu/pull/5284) as design
+precedents. At `5a67c07304600dbb932ed59b578f327e88007f2e`, see
+`crates/top-arcade-cps3/src/lib.rs:254–299` and
+`video/scan.rs:4–11,17–63,103–110`. These are repository observations.
+The Psikyo fetch points remain provisional
+[U-6504](../../unknowns/U-6504-psikyo-fetch.md).
+
+* Run event to event from the first diagnostic. The grid represents time.
+  Never walk its ticks in the production board loop. Advance to the
+  earliest pending strobe, line or blank edge, timer,
   header completion, audio sample, EEPROM commit, reset, internal deadline
-  or caller cut. Round absolute edges using `DriverInfo::next_frame`.
+  or caller cut. Budget SH-2 execution to that boundary. Yield on an
+  earlier bus request and recalculate deadlines after a device write or
+  pin change. Round absolute edges using `DriverInfo::next_frame`.
   Preserve residue in both directions. The full model must stop inside a
   field, even when the host only requests whole frames.
 * Until U-6501–6504 are settled, use this tie order in synthetic tests.
@@ -111,6 +126,15 @@ provisional [U-6500](../../unknowns/U-6500-psikyo-raster.md).
   recompute level pins, then admit DMA and CPU work. Trace ties separately.
   Retrying a posted transaction cannot read a serial pin or increment a
   wave address twice. A masked IRQ stays pending at its source.
+* Compose by line. Walk the captured object list once for an unchanged
+  line and emit clipped spans. Generate layer rows from their own scroll,
+  scale and bank. Keep list position, priority and ordered blend inputs
+  until resolving colours. One final palette index cannot express a
+  translucent stack. Commit passed dots before a visible change or cut.
+  A palette write can change remaining colours without repeating the
+  object walk. Invalidate affected future spans on live source changes.
+  Delay changes to latched data until the model's next capture. Test
+  against a simple dot renderer and rebuild derived spans after restore.
 * Keep six native Yamaha outputs until board mixing. Resample
   deterministically to the Arcade 48 kHz sink
   (`top-machine-arcade/src/drivers/test_board.rs:39`). Save interpolation
@@ -146,6 +170,22 @@ Shooter GoGo [MAME 0.289, `src/devices/bus/msx/cart/moonsound.cpp:51–87`,
 `src/mame/metro/metro.cpp:45–49,447–454`, single-source]. Keep external
 storage and clock selection with the consuming board. A future stand-alone
 YMF262 needs its own dividers and mode tests.
+
+**Wave reuse at step 07.** Start with `top-multipcm` and its fixtures
+(`src/tests.rs:86–144,162–302,311–355`, revision in §2). Compare the
+22-bit start, loop, negated length, five defaults, signed bytes and both
+halves of packed 12-bit pairs against [the OPL4 format](README.md#synthesis-and-wave-memory).
+Extract matching field and sample arithmetic into a pure library under
+[the layer rules](../../../CONTRIBUTING.md#registering-family-chip-library-and-os-crates).
+Keep both chips' saved layouts independent. Test that existing MultiPCM
+vectors and state witnesses survive the extraction.
+
+MultiPCM ignores header bit 23 and advances 28 voices every 224 clocks.
+OPL4 uses both format bits, adds signed 16-bit samples and banked headers,
+and advances 24 slots every 768 clocks. Retain OPL4 readback, damping and
+pseudo-reverb. Compare envelope transitions, LFO phase and level ramps
+at equal physical times before sharing any dynamics. MultiPCM's provisional
+rates and interpolation (U-5741, U-5792) cannot settle U-6521.
 
 **One window.** `DriverInfo` has one screen and `Sink::frame` carries
 one packed raster. Use a logical 640 × 224 or 640 × 240 PS4 canvas,
@@ -185,100 +225,161 @@ Use `locales/<lang>/arcade.ftl` for family labels.
 ## 5. Work order
 
 Each row is one proposed ticket. S is a bounded change, M spans a device
-or integration surface, L needs a subsystem and its own oracle. The
-dependency column lists prerequisites. Rows with their prerequisites
-met can proceed in parallel. The lane names identify shared files that
-should land in sequence. All tests below are future acceptance criteria.
+or integration surface, L needs a subsystem and its own oracle. The last
+column is the CI contract. Use generated programs, data and contacts
+throughout. Host timing and game runs are separate evidence below. Each
+ticket that adds state updates its locks and witnesses.
 
-| ID | Lane and deliverable | Size | Needs | Testable exit |
+### First game
+
+| ID | Deliverable | Size | Needs | Synthetic CI exit |
 |---|---|---|---|---|
-| 01 | Contracts. Freeze profile schema, bus events, traces, device ownership and ADR scope | S | — | A synthetic fixture names every field, clock conversion and signal owner. Reject an incompatible video and harness combination |
-| 02 | Media. Add halfword swap with stride and ignored tails | M | 01 | Alternating labelled lanes, reloads, parent overrides and ignored bytes yield exact expected regions. Reject odd lengths, overflow and tampered tails |
-| 03 | Serial. Add 93C56 ×8 and shared state | M | 01 | Shift both top-bit values, cells 00/FF, enable/disable, all commands, abort and timed completion. Restore mid-bit and mid-busy. Old 93C46 witnesses stay unchanged |
-| 04 | Board. SH7604 bus, memory, pin scheduler and diagnostic ROM | L | 01 | Synthetic reset enters ROM, runs cached and uncached RAM code, services both levels, exercises a timer and DMA, and resumes a posted split transfer exactly once |
-| 05 | Audio. Shared YMF278B ports, modes, deadlines and timers | M | 01 | Log first and subsequent status, masks, simultaneous overflow, IRQ release and reload clocks with output disabled. Save on the preceding edge |
-| 06 | FM. OPL3-compatible operators, modulation, rhythm and buses | L | 05 | Synthetic key/release, feedback, four-operator and rhythm traces match independent channel and routing vectors before board mixing |
-| 07 | Wave. External bus, header loads, all 24 slots, envelopes and LFO | L | 05 | Synthetic 8/12/16-bit ramps cross loops and 1 MiB boundaries. Assert odd sample, header 383/384, memory readback, damp and key retrigger |
-| 08 | Audio. Combine clocks, output pins and board routes | M | 06, 07 | Exactly 192 FM updates per 171 native samples. Isolate each pin, test mono and two-head routing and compare one long run with uneven cuts |
-| 09 | Audio. Independent chip qualification | M | 08 | Compare timer edges, bus reads and unmixed synthetic channel captures. Log each mismatch under U-6520–6522 and label comparison-only vectors |
-| 10 | Media. Declare the 24 sets and profile selectors | M | 02 | All names resolve to the §6 matrix. Split and merged synthetic clones agree. Detect a missing seed, wrong parent, mirrored lane and borrowed parts |
-| 11 | Video A. PS6406B RAM, register lanes, objects and scale | L | 01 | Bound unterminated lists. Check last-entry draw, sign extension, both depths, flips, clipped 2 × 2 tile object, unity and fractional steps |
-| 12 | Video B. Tile banks, line parameters and colour effects | L | 01 | Switch scroll, scale, priority, alpha and bank on consecutive lines. Verify map wrap, tall bank transition, zero pen, BF/C0/FF and fill/overlay extremes |
-| 13 | Video A. Compose PS6406B and connect raster timing | L | 04, 11, 12 | Cross both priority fields with reversed list order. Check tied overlay and row swaps. Writes either side of the comparison blank produce the predicted distinct fields |
-| 14 | Arcade. Register the diagnostic, settings, state, host input and movie path | L | 03, 04, 08, 10, 13 | Headless synthetic boot produces picture, PCM and serial writes. Restore mid-DMA, reload a save, rewind and replay the same inputs to equal hashes. Reject wrong board, seed, DIP and epoch |
-| 15 | PS3-V1. First commercial comparison and portrait output | M | 09, 14 | With verified s1945ii reach service, attract, coin, start and play. Compare row effects and sound IRQs. Confirm top-left marker, aspect and held inputs across reload |
-| 16 | PS3-V1. Remaining five sets | M | 15 | Verify Sol Divide graphics byte order and Korean region, Daraku auxiliary data, four buttons and flash, both Space Bomber revisions and settings isolation |
-| 17 | PS5. New decode and international jumpers | M | 15 | Exercise relocated I/O and data reads on both Gunbird sets and Strikers III. Compare A/B labels, voice differences and ROM checks with disposable saves |
-| 18 | PS5V2. Sparse banks, operator settings and high refresh | M | 17 | Dragon Blaze and Gunbarich read the expected populated pages. For both TGM revisions verify 464,264 clocks per comparison field, four-way input, no long-run drift and separate saves |
-| 19 | Controls. Mahjong actions, harness option, encoder and multiplexers | M | 03, 04 | Round-trip every key and Start through device state. Assert no-row, multiple-row and two-player returns. Separate joystick from encoded G-Taste contacts |
-| 20 | PS5V2. G-Taste integration | M | 18, 19 | Verify swapped factory seed, persistent settings, both harnesses, recorded panel actions and correct sparse graphics pages |
-| 21 | PS4 video. PS6807 list, shared graphics, independent scanouts | L | 01 | Synthetic objects share a tile and colour across both heads. Verify destination, skip/end, order, independent flip, clear and gain at both heights |
-| 22 | PS4 board. Decode, interrupt, four bank selectors and four players | M | 04, 08, 21 | Exactly one level-4 request per paired field. Compare all nibble lanes, masked byte writes, active voice bank changes and both sets of controls |
-| 23 | PS4 host. Composite, head selection, restoration and Hot Debut | M | 14, 22 | Verify answer and credit routing for P1–P4, first-frame restore, view changes and paired-frame hashes. Cropping leaves both board and PCM hashes invariant |
-| 24 | PS4 sets. Mahjong games and Lode Runner revisions | L | 19, 23 | Run both panels, Integral mirrors and 4 Ever page checks. Record A/B sample diagnostics independently. Report missing media and unresolved checks explicitly |
-| 25 | Conversions. BM1045 and SK000420 evidence and profiles | L | 17 | Match verified chip inventory, program/data overlap, zoom addresses and test RAM. Compare list visibility with observation enabled and disabled. Keep unresolved boards unavailable with precise reasons |
-| 26 | Performance. Balanced cost census and correctness controls | M | 15, 17, 18, 23 | Record per-board profiles and worst fields as below. Flag any missed deadline. Repeat on remaining profiles as 16, 20, 24 and 25 land |
-| 27 | Qualification. Complete the compatibility and replay matrix | M | 16, 20, 24, 25, 26 | Each set has a hash-qualified result or a specific missing prerequisite. Repeat cold/warm, save, movie, reset, presentation and performance checks for every supported profile |
+| 01 | Freeze profiles, event ownership, traces and ADR scope | S | — | Check clock conversions and signal owners. Reject incompatible video and harness combinations |
+| 02 | Load swapped halfwords with stride and support ignored tails | M | 01 | Labelled lanes, reloads, parent overrides and skipped bytes yield exact regions. Reject odd lengths, overflow and tampered tails |
+| 03 | Add 93C56 ×8 and shared state | M | 01 | Shift both top-bit values and cells 00/FF. Test all commands, disabled writes, abort and timed completion. Restore mid-bit and mid-busy. Keep 93C46 witnesses unchanged |
+| 04 | Run SH7604 and PS3-V1 bus event to event with a diagnostic ROM | L | 01 | Compare timestamps and state to a tick oracle across reset, cached and uncached code, both IRQ levels, timer, DMA, blank and uneven cuts. A write advances the next deadline and a split transfer completes once |
+| 05 | Measure the diagnostic and publish the first cost breakdown (§6) | M | 04 | Fixed runs give identical digests and work counts with counters on and off. A long idle interval visits only due events and cuts |
+| 06 | Implement shared YMF278B ports, modes, deadlines and timers | M | 01 | Check first and subsequent status, masks, simultaneous overflow, IRQ release and reload clocks with output disabled. Save on the preceding edge |
+| 07 | Compare MultiPCM first, then implement the wave bus and 24 slots | L | 06 | Exercise §4 shared vectors, 8/12/16-bit ramps, odd samples, loops, 1 MiB crossings, headers 383/384, readback, envelope, LFO, level ramp, damp and retrigger |
+| 08 | Implement OPL3-compatible FM operators and buses | L | 06 | Key/release, feedback, four-operator and rhythm traces match independent channel and routing vectors before board mixing |
+| 09 | Combine audio clocks, output pins and board routes | M | 07, 08 | Exactly 192 FM updates per 171 native samples. Isolate each pin, test mono and paired routing and compare one long run with uneven cuts |
+| 10 | Declare only the s1945ii recipe and wire the PS3-V1 diagnostic harness | M | 02, 03, 05 | Load generated sibling fixtures through the same lane and seed operations. Assert cold and saved boot precedence, serial commit, two-button contacts, test, coin and start at the board port |
+| 11 | Emit PS6406B object spans by line | L | 01 | Count one list walk per unchanged line. Bound unterminated lists. Check last draw, signed origin, both depths, flips and clipped 2 × 2 tiles with unity and fractional steps against a dot oracle |
+| 12 | Generate PS6406B background rows by line | L | 01 | Change scroll, scale, priority, alpha and bank on consecutive rows. Compare wrap, tall bank transition, zero pen, BF/C0/FF and fill/overlay extremes to the dot oracle |
+| 13 | Compose PS6406B by line and connect the first complete PS3-V1 harness | L | 09, 10, 11, 12 | Diagnostic reaches service and play markers with picture, PCM and sound IRQs. Reverse list order, tie priorities and swap rows. Compare to the dot oracle across live palette writes, cuts and list writes bracketing blank |
 
-**Parallel work.** After 01, loader, serial, SH-2, sound, both PS6406B
-lanes and PS6807 can progress independently. 06 and 07 share only the
-port contract. 19 and 22 can prepare synthetic cabinet traces before the
-first retail launch. Serialize shared schema and registry edits at
-integration. After 15, PS3 completion and PS5 bring-up can overlap PS4.
-25 can gather evidence immediately. Its unresolved hardware does not
-block original boards. Every ticket that adds state updates the relevant
-locks and witnesses in that ticket.
+Step 13 is the first **s1945ii** comparison. Drive the board directly
+with timed contacts and capture native scan order. This avoids waiting
+for host presentation, movie support, other sets or independent audio
+qualification. Repeat the cost check with the complete board.
+
+### Shared execution, host and remaining boards
+
+| ID | Deliverable | Size | Needs | Synthetic CI exit |
+|---|---|---|---|---|
+| 14 | Implement the shared SH-2 block engine on `top-block` and qualify the Psikyo bus | L | 05 | Lockstep with Exact through delay slots, IRQs, timer and cut boundaries. Modify code through cache arrays, aliases, DMA and CPU stores. Check observer exits, safe fallback and unchanged bus effects. Compare execution counts with 05 |
+| 15 | Qualify OPL4 independently | M | 13 | Compare timer edges, bus reads and unmixed synthetic channel captures. Label comparison-only vectors and record unresolved discrepancies under U-6520–6522 |
+| 16 | Register the Arcade driver, first game and save attachment | M | 13 | Test registry lookup, driver dispatch, frame, PCM, reset and 256-byte primary save via a test-only recipe. Reject misassembled regions and wrong save lengths |
+| 17 | Add machine state, restore and rewind | M | 16 | Restore mid-DMA, during a serial write and midway through a blended line. Compare image, audio and state hashes after rewind. Reject wrong profile, seed identity and epoch before mutation |
+| 18 | Connect host contacts, operator options and portrait presentation | M | 16 | Assert active-low port reads for held and released keys, region and test contacts. A top-left marker moves to bottom left at 224 × 320 and 3:4 on live and recovered frames |
+| 19 | Record and replay Arcade movies | M | 17, 18 | Replay a save-backed start, held controls, reset and settings to equal hashes. Reject mismatched media, DIP, seat manifest and options before mutation |
+| 20 | Add remaining five PS3-V1 recipes and controls | M | 18 | Check asymmetric graphics words in upper banks, forced region, auxiliary data boundary, fourth buttons and flash blend. Synthetic split and merged clones agree and keep distinct saves |
+| 21 | Add three PS5 originals, relocated decode and jumpers | M | 14, 18 | A probe ROM writes each moved port and verifies that the old address no longer selects it. Read both ends of labelled data, exercise both A/B encodings and compare block and Exact traces |
+| 22 | Add four PS5V2 recipes, sparse banks and high refresh | M | 21 | Probe populated pages and holes, both seed orders and conflicting four-way input. Count 464,264 clocks per TGM field across uneven cuts and many fields. Distinct clone saves survive reset |
+| 23 | Add Mahjong device, encoder and multiplexers | M | 18 | Round-trip every key and Start through device state. Assert no-row, multiple-row and two-player returns. Separate joystick from encoded G-Taste contacts |
+| 24 | Add G-Taste recipe and harness selection | M | 19, 22, 23 | A labelled seed swaps once, a user save survives reset, and a probe sees only the selected harness. Replay each panel action and verify sparse graphics boundaries |
+| 25 | Compose PS6807 lists by line on two heads | L | 14 | Both heads share a tile and colour. Compare destination, skip/end, order, independent flip, clear and gain to a dot oracle at both heights |
+| 26 | Add PS4 decode, IRQ, sample selectors and four players | M | 09, 25 | One level-4 request per paired field. Check every bank nibble, masked writes, active voice crossings and all four player bytes in both execution modes |
+| 27 | Add Hot Debut recipe, paired presentation and view selection | M | 19, 26 | Drive four answer and credit inputs. Restore midway through an update and compare both heads. Cropping leaves state and PCM hashes invariant |
+| 28 | Add five PS4 Mahjong recipes | M | 23, 27 | Scan two panels independently, replay simultaneous keys, mirror each labelled Integral lane and test the last populated and first empty 4 Ever page |
+| 29 | Add both Lode Runner revisions | M | 27 | Distinct generated program pairs select separate saves. Check JP4, retry and four coin lines. Read unique tags through every sample window and check bank order after restore |
+| 30 | Catalogue BM1045 and SK000420 separately | L | 21 | Synthetic signatures distinguish borrowed parts, ignored tails, logic records, program/data overlap, zoom and test RAM. Reject unsupported profiles with a specific reason |
+| 31 | Qualify Balanced performance on all original profiles | M | 15, 20, 24, 28, 29 | Repeat 05 with loaded video and sound fixtures for every raster. Assert event, sample, frame and state equality against Exact. Apply §6 timing limits separately |
+| 32 | Complete the compatibility and replay matrix | M | 30, 31 | Resolve exactly the 24 names in the study, with explicit support status. Generated equivalents of each supported profile pass cold/warm, save, movie, reset and presentation checks |
+
+**Parallel work.** After 01, loader, serial, SH-2, sound and both
+PS6406B paths can proceed independently. Split 07 and 08 after 06.
+Start 14 as soon as 05 supplies the baseline. It can overlap the first
+game and must land before either PS5 or PS4. After 13, run 15 alongside
+registration. Split state and host work after 16. PS3-V1 completion,
+PS5, panels and PS4 can overlap once their prerequisites land. Serialize
+shared registry and schema edits. Evidence gathering for 30 can start
+immediately. Unresolved conversions do not block the original boards.
+
+### Separate evidence from commercial media
+
+Use verified local media and disposable settings. Record the full media
+identity, profile, input timeline, milestone, comparison and open unknowns.
+A missing run stays unverified. CI can exercise each contract without
+a commercial archive. A passing fixture alone establishes no game status.
+
+| Step | Evidence to collect outside CI |
+|---|---|
+| 13, 16–19 | Start with s1945ii service, attract, coin, start and play. Compare late row effects and sound IRQs. Repeat in portrait through Arcade, save, reset and movie playback |
+| 20 | Check Sol Divide graphics and Korean region, Daraku data, four buttons and flash, both Space Bomber versions and isolated settings |
+| 21 | Start with Gunbird 2, compare its two sets and voices, then Strikers III. Check international labels and ROM diagnostics |
+| 22 | Compare Dragon Blaze and Gunbarich pages and both TGM revisions' cadence, controls, saves and logic polls |
+| 24 | Compare G-Taste factory and retained settings, both harnesses, recorded panel actions and graphics pages |
+| 27 | Check Hot Debut answers, credits, audio and paired images for all four seats |
+| 28 | Exercise both panels on all five Mahjong games. Check Integral mirrors and 4 Ever pages |
+| 29 | Record versions A and B and their sample diagnostics independently, including bank writes and reads under U-6523 |
+| 30 | Check chip inventory and compare sprite visibility with observation enabled and disabled. Retain U-6531 until resolved |
+| 31–32 | Repeat the cost and replay protocol for supported sets. Record a hash-qualified result or a specific blocker for every set |
 
 ## 6. Intel N100 estimate and risks
 
-**Planning estimate, low confidence.** No Psikyo implementation or
-matching N100 trace exists in this study. These are sensitivity estimates
-for one worker in Balanced, excluding presentation and archive loading.
-The target is **at most 16.683 ms per field**, also check the native
-16.667 ms at 60 Hz and 16.212 ms at the TGM rate. Use the tighter
-deadline for sustained playback.
+**Measured warning.** [#5280](https://github.com/Tower-of-Power/topemu/issues/5280)
+reports about 242 processor seconds for 20 emulated seconds of CPS-3
+`sfiii3n` in a headless release build on desktop x86-64. That is about
+12.1 times the available time, equivalent to about 202 ms per nominal
+60 Hz interval. This single observation covers the whole CPS-3 board,
+including its own fetch transformation, video, audio and scheduler.
+It gives no isolated cost for the shared SH-2 and no N100 measurement.
 
-At 60 Hz the CPU has about 477,273 clocks. Assume 25–50 ns of host
-time per emulated clock including bus and scheduler. That costs 11.9–23.9
-ms. At 443 × 262 it costs 11.6–23.2 ms. A 60 Hz field contains about
-698 FM updates × 36 operators and 621 wave updates × 24 slots. Allow
-25–60 ns per operator or slot update, or 1.0–2.4 ms total before final
-mix. Allow 0.4–0.9 ms for mixing, staging and other I/O. These unit costs
-are explicit assumptions to replace with counters. They are independent
-of guest clock claims in [§§1 and 5](README.md).
+**Planning estimate, low confidence.** Assume every original board risks
+missing real time with instruction dispatch alone. Measure the SH-2,
+cache, bus and scheduler first. The defensible figures before step 05
+are work per field and the maximum time available for it. In Balanced,
+allow at most **16.683 ms per field** on an Intel N100. Sustained playback
+also has to meet the native period. Use the tighter limit below, based
+on the provisional [clock and raster profiles](README.md#raster-and-interrupt-contract).
 
-| Board | Assumed video time | Approximate total ms/field | Main risk after CPU |
-|---|---:|---:|---|
-| PS3-V1 | 1–3 ms | 14.3–30.2 | Daraku overlap and line blending |
-| PS5 | 1–3.5 ms | 14.3–30.7 | Dense scaled objects, palette and priority reads |
-| PS5V2, 224 lines | 1–3.5 ms | 14.3–30.7 | Similar hardware envelope. Sparse media alone adds no pixel work |
-| PS5V2, 240 lines | 1.1–3.8 ms | 14.1–30.3 | Extra rows, tighter native deadline and list saturation |
-| PS4, both heads | 0.8–2.5 ms | 14.1–29.7 | Up to 153,600 output pixels and two views, simpler objects |
-| BM1045 / SK000420 | PS5 proxy only | 14.3–30.7 conditional | Re-estimate when CPU clock, logic and sound are identified |
+| Board | SH-2 clocks per field, approx. | Active pixels | Native ms | Likely additional cost |
+|---|---:|---:|---:|---|
+| PS3-V1 | 477,273 | 71,680 | 16.667 | Row scaling, Daraku overlap and blending |
+| PS5 | 477,273 | 71,680 | 16.667 | Dense scaled objects, palette and priority reads |
+| PS5V2, 224 lines | 477,273 | 71,680 | 16.667 | Same composition load at equal coverage despite sparse media |
+| PS5V2, TGM | 464,264 | 76,800 | 16.212 | More rows, tighter deadline and logic polls |
+| PS4 Mahjong | 477,273 | 143,360 | 16.667 | Two scanouts with independent gain |
+| PS4 quiz and Lode Runner | 477,273 | 153,600 | 16.667 | Largest output and two views, simpler objects |
+| BM1045 and SK000420 | Unknown | 71,680 in comparison | Unknown | Establish CPU, logic and sound before extrapolating |
 
-The video allowances correspond roughly to 3–10 ns per candidate pixel
-for four 320 × 224 layer visits plus object work, or two to three
-visits per output pixel on PS4. Heavier overdraw can exceed
-these estimates. One extra 10 ns per CPU clock adds **4.77 ms**. With
-4 ms spent elsewhere, 60 Hz leaves about **26.5 ns per CPU clock**.
-The folded CPU and board scheduling are the first profiling targets.
-Full speed is at risk on every revision.
+At 60 Hz the shared sound workload is about 698 FM updates × 36 operators
+and 621 wave updates × 24 slots. Four full background rows per scanline
+on a 224-line PS6406B field mean 286,720 candidate pixels before objects.
+Dividing the entire native period by the SH-2 clock count gives an
+absolute ceiling of **34.9 ns per clock** with nothing left for other
+work. For each profile, subtract the measured video, sound and other
+costs from its deadline before dividing by its clock count. A change of
+10 ns per clock moves the 60 Hz total by 4.77 ms. These are budget
+calculations. Only measurements can establish attainable rates.
 
-Measure fixed input sequences for boot, attract, service, crowded play,
-a line-effect scene, a two-head update and high polyphony. Pin one
-N100 core, record revision, preset, execution report, compiler, warm-up,
-at least 600 measured fields, mean, p95, maximum and missed deadlines.
-Compare native and host sample counts and state digests with Exact.
-Report CPU retirements, grants, waits, DMA beats, IRQs, decoded objects,
-covered pixels and active slots. Keep wall time outside the emulated
-machine. Follow [top-bench](../../tools/top-bench.md).
+### Measurement and execution gates
 
-If over budget, first remove redundant scheduler visits and derived
-tile decodes without changing observable events. Then qualify guarded
-CPU prefixes or blocks against the unaccelerated model, invalidating
-on code changes, mode switches, IRQ, observation or unsafe bus access.
-Fallback precedes side effects. Keep failure cases as reproducible
-traces. Never elide the TGM logic polls identified in §6 of the study.
+1. **05, before integration.** Run the step 04 ROM in release mode on a
+   desktop and the baseline N100. Separate cached arithmetic, uncached
+   fetches, bus waits, DMA contention, timer wakeups and idle intervals.
+   Record retirements, grants, waits, DMA beats, IRQs, scheduler visits
+   and elapsed time per field. Report the gap to real time even when the
+   CPU and bus alone exceed the deadline. Identify the largest cost and
+   carry that workload into 14. Keep timers outside the guest.
+2. **13 and 14.** Add separate video and audio loads and a combined
+   replay. Count list walks, row rebuilds, covered pixels and active slots.
+   Compare the same ROM with and without blocks. Report time saved, block
+   hits, exit reasons and time still needed. Repeat the combined run once
+   both steps land. Require a desktop real-time result before claiming
+   playable speed. Keep over-budget profiles visible in the report.
+3. **Each new board and 31.** Repeat with native raster and sample
+   deadlines. Include boot, attract, service, crowded play, line effects,
+   paired updates and high polyphony as applicable. Report misses for
+   each profile separately. A passing mean cannot waive a late field.
+
+Adapt the [top-bench protocol](../../tools/top-bench.md) to the Arcade
+fixture. Pin one core and record revision, compiler, preset, execution
+report and input identity. Warm up for 120 fields and measure at least
+600, reporting mean, p95, maximum and misses. Measure plain wall time
+separately from stage attribution. Compare event order, native and host
+sample counts, frame, PCM and state digests with Exact. Keep host timing
+thresholds out of shared CI.
+
+**Block safety.** Limit each block to the earliest observable event.
+Key it by execution mode and visible instruction bytes, respecting
+stale cache contents when DMA changes backing RAM. Invalidate on changes
+to visible code or cache mapping. Handle delay slots and interrupt
+sampling at the same boundaries as Exact. Exit before an unproved bus
+effect, observer or deadline. Discard compiled state on restore. Enable
+only paths qualified under [FAST-PATHS](../../process/FAST-PATHS.md).
+Never elide the TGM logic polls identified in §6 of the study.
 
 **Release risks.** PS6406B fetch and priority are the largest visual
 uncertainties. OPL4 timing and the sample bus can stall boot even with
