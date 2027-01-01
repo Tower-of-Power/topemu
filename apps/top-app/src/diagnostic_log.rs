@@ -20,6 +20,7 @@ use std::{
 
 use field_time::FieldTimes;
 use sha2::{Digest, Sha256};
+use top_activity::{Area, Level};
 use top_content::{Source, firmware::images};
 use top_runtime::{
     Command, Event, Status,
@@ -61,13 +62,13 @@ struct Writer {
 }
 
 #[derive(Default)]
-struct Redactor {
+pub(crate) struct Redactor {
     paths: Vec<String>,
     account: Option<String>,
 }
 
 impl Redactor {
-    fn home() -> Self {
+    pub(crate) fn home() -> Self {
         let Some(home) = std::env::home_dir() else {
             return Self::default();
         };
@@ -103,7 +104,7 @@ impl Redactor {
         Self { paths, account }
     }
 
-    fn redact(&self, mut text: String) -> String {
+    pub(crate) fn redact(&self, mut text: String) -> String {
         for home in &self.paths {
             let mut end = 0;
             while let Some(at) = find_path(&text[end..], home) {
@@ -414,6 +415,7 @@ pub(crate) fn attach_console(log: &Log) {
 
 pub(crate) fn console(message: fmt::Arguments<'_>) {
     let _ = writeln!(io::stderr().lock(), "{message}");
+    top_activity::report(Level::Warn, Area::App, message);
     copy_console(message);
 }
 
@@ -428,7 +430,10 @@ fn copy_console(message: fmt::Arguments<'_>) {
 }
 
 pub(crate) fn runtime_console() {
-    top_runtime::set_diagnostic_log_sink(|message| copy_console(format_args!("{message}")));
+    top_runtime::set_diagnostic_log_sink(|message| {
+        top_activity::report(Level::Info, Area::Runtime, format_args!("{message}"));
+        copy_console(format_args!("{message}"));
+    });
 }
 
 /// Launch requests and outcomes, appended beside the per-run logs while

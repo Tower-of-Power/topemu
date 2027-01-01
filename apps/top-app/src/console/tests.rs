@@ -1,0 +1,210 @@
+// SPDX-License-Identifier: MPL-2.0
+use super::*;
+
+fn args(args: &[&str]) -> Vec<OsString> {
+    args.iter().map(OsString::from).collect()
+}
+
+fn line(text: &str) -> Record {
+    Record::line(12, Level::Info, Area::App, text.into())
+}
+
+/// What the window would read from `bytes`.
+fn records(bytes: &[u8]) -> Vec<Record> {
+    let mut records = Vec::new();
+    wire::read(bytes, |record| records.push(record)).unwrap();
+    records
+}
+
+#[test]
+fn records_survive_the_pipe() {
+    let sent = [
+        Record::line(
+            1_234,
+            Level::Warn,
+            Area::Firmware,
+            "Read \"a\nb\"\t\u{fc}".into(),
+        ),
+        Record::Dropped { count: 7 },
+        Record::Language {
+            setting: "pt-BR".into(),
+        },
+        Record::End { error: None },
+        Record::End {
+            error: Some("No video device".into()),
+        },
+    ];
+    let mut bytes = Vec::new();
+    for record in &sent {
+        wire::write(&mut bytes, record).unwrap();
+    }
+    assert_eq!(bytes.iter().filter(|&&byte| byte == b'\n').count(), 5);
+    assert_eq!(records(&bytes), sent);
+}
+
+#[test]
+fn a_record_cut_short_is_skipped() {
+    let mut bytes = b"not a record\n".to_vec();
+    wire::write(&mut bytes, &line("whole")).unwrap();
+    bytes.extend_from_slice(b"{\"line\":{\"ms\":1");
+    assert_eq!(records(&bytes), [line("whole")]);
+}
+
+#[test]
+fn a_full_queue_never_blocks_and_counts_what_it_leaves_out() {
+    let (feed, items) = Feed::new(2);
+    for text in ["one", "two", "three", "four"] {
+        feed.send(line(text));
+    }
+    let dropped = Arc::clone(&feed.dropped);
+    drop(feed);
+    let mut bytes = Vec::new();
+    write_items(&items, &dropped, &mut bytes).unwrap();
+    assert_eq!(
+        records(&bytes),
+        [line("one"), line("two"), Record::Dropped { count: 2 }]
+    );
+}
+
+#[test]
+fn the_end_waits_for_a_bounded_time() {
+    // Nobody reads this queue.
+    let (feed, _items) = Feed::new(1);
+    feed.send(line("one"));
+    let started = Instant::now();
+    feed.end(None, Duration::from_millis(20));
+    feed.flush(Duration::from_millis(20));
+    assert!(started.elapsed() < Duration::from_secs(5));
+}
+
+#[test]
+fn a_closed_window_stops_the_feed() {
+    struct Closed;
+    impl Write for Closed {
+        fn write(&mut self, _: &[u8]) -> io::Result<usize> {
+            Err(io::ErrorKind::BrokenPipe.into())
+        }
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+    let (feed, items) = Feed::new(4);
+    feed.send(line("one"));
+    assert!(write_items(&items, &feed.dropped, Closed).is_err());
+    drop(items);
+    // The program goes on, and this counts nothing as left out.
+    feed.send(line("two"));
+    feed.flush(Duration::from_secs(5));
+    assert_eq!(feed.dropped.load(Ordering::Relaxed), 0);
+}
+
+/// A process that stands in for the window.
+#[cfg(unix)]
+fn stand_in(script: &str) -> Child {
+    Command::new("sh")
+        .args(["-c", script])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap()
+}
+
+#[cfg(unix)]
+#[test]
+fn the_window_process_gets_every_line_and_the_end() {
+    use std::io::Read as _;
+    let mut child = stand_in("cat");
+    let mut output = child.stdout.take().unwrap();
+    let (feed, items) = Feed::new(8);
+    let dropped = Arc::clone(&feed.dropped);
+    let writer = thread::spawn(move || feed_window(child, &items, &dropped));
+    feed.send(line("one"));
+    feed.end(Some("It failed".into()), Duration::from_secs(20));
+    drop(feed);
+    let mut bytes = Vec::new();
+    output.read_to_end(&mut bytes).unwrap();
+    writer.join().unwrap().unwrap();
+    assert_eq!(
+        records(&bytes),
+        [
+            line("one"),
+            Record::End {
+                error: Some("It failed".into())
+            }
+        ]
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn a_window_process_that_closes_first_ends_the_feed() {
+    let child = stand_in("exit 0");
+    let (feed, items) = Feed::new(8);
+    let dropped = Arc::clone(&feed.dropped);
+    let writer = thread::spawn(move || feed_window(child, &items, &dropped));
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while !writer.is_finished() && Instant::now() < deadline {
+        feed.send(line("Is anybody there?"));
+        thread::sleep(Duration::from_millis(5));
+    }
+    assert!(writer.is_finished());
+    assert!(writer.join().unwrap().is_err());
+}
+
+#[test]
+fn lines_are_bounded_and_carry_no_credentials() {
+    assert_eq!(
+        line_text("token=abc123 done".into()),
+        "token=<redacted> done"
+    );
+    let long = line_text("\u{e9}".repeat(MAX_LINE));
+    assert!(long.len() < MAX_LINE + 16);
+    assert!(long.ends_with("\u{e9} [...]"));
+}
+
+#[test]
+fn the_option_is_taken_out_and_the_last_one_counts() {
+    assert_eq!(
+        take_option(&args(&["--console", "game.md", "--no-console"])),
+        (args(&["game.md"]), Some(false))
+    );
+    assert_eq!(
+        take_option(&args(&["--no-console", "--console"])),
+        (args(&[]), Some(true))
+    );
+    assert_eq!(
+        take_option(&args(&["--living-room", "game.md"])),
+        (args(&["--living-room", "game.md"]), None)
+    );
+}
+
+#[test]
+fn only_the_internal_option_alone_is_the_window() {
+    assert!(is_window(&args(&["--console-window"])));
+    assert!(!is_window(&args(&["--console"])));
+    assert!(!is_window(&args(&["--console-window", "game.md"])));
+    assert!(!is_window(&args(&[])));
+}
+
+/// The option belongs to the modes with a window: the others refuse it.
+#[test]
+fn modes_without_a_window_do_not_know_the_option() {
+    for option in ["--console", "--no-console", "--console-window"] {
+        assert!(crate::parse_desktop_args(&args(&[option])).is_err());
+    }
+    let (rest, _) = take_option(&args(&["--headless", "--console"]));
+    assert!(crate::parse_desktop_args(&rest).is_err());
+}
+
+#[test]
+fn the_preference_is_on_unless_the_file_says_off() {
+    let folder = tempfile::tempdir().unwrap();
+    let file = folder.path().join("new").join("console.toml");
+    assert!(preference::read(&file));
+    preference::write(&file, false).unwrap();
+    assert!(!preference::read(&file));
+    preference::write(&file, true).unwrap();
+    assert!(preference::read(&file));
+    std::fs::write(&file, "enabled = maybe").unwrap();
+    assert!(preference::read(&file));
+}

@@ -1628,6 +1628,7 @@ mod settings {
                         master_volume: self.master_volume.clone(),
                         audio_latency: None,
                         save_diagnostic_logs: None,
+                        console_window: None,
                         folders: None,
                         options,
                         running_options: None,
