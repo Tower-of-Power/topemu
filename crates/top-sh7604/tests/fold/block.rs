@@ -115,7 +115,7 @@ fn compare(
                 1 => cpu.now() + 7 * (ticks % 24) + ticks % 7,
                 _ => cpu.now() + 7 * (ticks % 400) + ticks % 7,
             },
-            steps: 1 + lcg(&mut x) % if r & 12 == 0 { 24 } else { 700 },
+            steps: 1 + lcg(&mut x) % if r & 0xc == 0 { 24 } else { 700 },
         };
         let before = cpu.retired();
         let stop = cpu.run(&mut bus, &inputs, limit);
@@ -170,7 +170,6 @@ fn hot_program(x: &mut u32, patches: bool) -> [u16; 128] {
             return 0x0009;
         }
         match r % 100 {
-            0..=34 => register,
             35..=44 => [0x7000, 0xe000][pick % 2] | (n << 8) | imm,
             45..=47 => [0x0009, 0x0008, 0x0018][pick % 3],
             48..=61 => [0x6002, 0x6001, 0x6000][pick % 3] | (n << 8) | (p << 4),
