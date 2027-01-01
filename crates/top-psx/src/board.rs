@@ -196,7 +196,7 @@ pub struct CommonBoard<E> {
     firmware: Box<[u8]>,
     pub video_memory: VideoMemory,
     pub sound_memory: SoundMemory,
-    memory: MemoryControl,
+    pub(crate) memory: MemoryControl,
     /// First physical address after RAM. It follows from `memory` and is not
     /// part of the state.
     ram_end: u32,
