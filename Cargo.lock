@@ -3538,6 +3538,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "top-arcade-psx"
+version = "0.1.0"
+dependencies = [
+ "top-state",
+]
+
+[[package]]
 name = "top-arcade-system32"
 version = "0.1.0"
 dependencies = [
