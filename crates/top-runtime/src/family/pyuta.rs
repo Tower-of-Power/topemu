@@ -101,11 +101,11 @@ fn invalid(reason: &'static str) -> StartError {
     StartError::Content(Box::new(io::Error::new(io::ErrorKind::InvalidData, reason)))
 }
 
-fn plug_in(role: &str, Medium::Bytes(bytes): &Medium) -> Result<Cartridge, StartError> {
+fn plug_in(role: &str, medium: &Medium) -> Result<Cartridge, StartError> {
     if role != CARTRIDGE {
         return Err(StartError::NoSlot { role: role.into() });
     }
-    cartridge(bytes.clone()).map_err(|error| match error {
+    cartridge(medium.bytes_for(role)?.clone()).map_err(|error| match error {
         MediaError::AmbiguousBoard => invalid("The Pyūta Jr. system ROM belongs in the BIOS slot"),
         _ => invalid("Expected an 8, 16 or 32 KiB Pyūta Jr. cartridge"),
     })

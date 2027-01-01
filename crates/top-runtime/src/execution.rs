@@ -15,6 +15,17 @@ pub const fn launch_limit(system: System) -> ExecutionProfile {
     }
 }
 
+/// The limit of one game, or of the settings that all games of a system share.
+/// Boards of one system can have fewer choices than the system declares.
+#[must_use]
+pub fn game_limit(system: System, game: Option<&str>) -> ExecutionProfile {
+    system
+        .family()
+        .and_then(crate::family::runtime)
+        .and_then(|runtime| runtime.profile_limit(game))
+        .unwrap_or_else(|| launch_limit(system))
+}
+
 /// Map every declared variant explicitly. A board may only remove a suffix.
 #[must_use]
 pub fn profiles(system: System, ceiling: ExecutionProfile) -> Vec<ExecutionProfile> {

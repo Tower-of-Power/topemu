@@ -49,6 +49,7 @@
 
 use crate::bus::load;
 use alloc::{boxed::Box, vec, vec::Vec};
+use top_state::MemBlock;
 
 /// Visible dots of a line.
 pub(crate) const WIDTH: usize = 320;
@@ -303,9 +304,10 @@ fn pens(graphics: &[u8], tile: u32, deep: bool, row: usize) -> [u8; 16] {
     pens
 }
 
-/// The picture of one field and what is needed to go on drawing it.
+/// Progress through one field and the objects of its lines. The dots are in
+/// a memory block of three bytes each, and everything here can be found again
+/// from the memories and the place of the beam.
 pub(crate) struct Picture {
-    dots: Box<[u32]>,
     /// Dots of this field that are final.
     drawn: usize,
     /// Objects in list order, and for each line the ones that cover it.
@@ -320,7 +322,6 @@ pub(crate) struct Picture {
 impl Picture {
     pub(crate) fn new(height: usize) -> Self {
         Self {
-            dots: vec![0; WIDTH * height].into_boxed_slice(),
             drawn: 0,
             objects: Vec::new(),
             first: vec![0; height + 1].into_boxed_slice(),
@@ -330,13 +331,9 @@ impl Picture {
         }
     }
 
-    pub(crate) fn dots(&self) -> &[u32] {
-        &self.dots
-    }
-
     /// Draw the dots before number `passed` that are still missing.
-    pub(crate) fn draw(&mut self, source: &Source, passed: usize) {
-        let passed = passed.min(self.dots.len());
+    pub(crate) fn draw(&mut self, source: &Source, passed: usize, frame: &mut MemBlock) {
+        let passed = passed.min(frame.len() / 3);
         if self.drawn >= passed {
             return;
         }
@@ -347,15 +344,15 @@ impl Picture {
             let line = self.drawn / WIDTH;
             let start = line * WIDTH;
             let end = passed.min(start + WIDTH);
-            self.line(source, line, self.drawn - start, end - start);
+            self.line(source, line, self.drawn - start, end - start, frame);
             self.drawn = end;
         }
     }
 
     /// Dots up to `passed` are about to see a change.
-    pub(crate) fn flush(&mut self, source: &Source, passed: usize) {
+    pub(crate) fn flush(&mut self, source: &Source, passed: usize, frame: &mut MemBlock) {
         self.counters.flushes += u64::from(self.drawn < passed);
-        self.draw(source, passed);
+        self.draw(source, passed, frame);
     }
 
     /// Objects or their scales changed.
@@ -366,6 +363,12 @@ impl Picture {
     /// The next dot is the first one of a field.
     pub(crate) fn restart(&mut self) {
         self.drawn = 0;
+        self.stale = true;
+    }
+
+    /// The memories came from a saved state, with `passed` final dots.
+    pub(crate) fn resume(&mut self, passed: usize) {
+        self.drawn = passed;
         self.stale = true;
     }
 
@@ -408,18 +411,18 @@ impl Picture {
     }
 
     /// Draw dots `from..to` of a line.
-    fn line(&mut self, source: &Source, line: usize, from: usize, to: usize) {
+    fn line(&mut self, source: &Source, line: usize, from: usize, to: usize, frame: &mut MemBlock) {
         let Self {
-            dots,
             objects,
             first,
             members,
             counters,
             ..
         } = self;
+        let mut dots = [0; WIDTH];
         let mut run = Run {
             source,
-            dots: &mut dots[line * WIDTH + from..line * WIDTH + to],
+            dots: &mut dots[..to - from],
             from: i32::try_from(from).unwrap_or(0),
             order: [0; WIDTH],
             counters,
@@ -454,6 +457,12 @@ impl Picture {
                 run.overlay(overlay);
             }
         }
+        let written = frame.update((line * WIDTH + from) * 3, (to - from) * 3, |bytes| {
+            for (rgb, dot) in bytes.chunks_exact_mut(3).zip(dots) {
+                rgb.copy_from_slice(&dot.to_be_bytes()[1..]);
+            }
+        });
+        debug_assert!(written);
     }
 }
 

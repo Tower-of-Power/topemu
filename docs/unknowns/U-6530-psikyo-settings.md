@@ -35,5 +35,6 @@ hashes and visible errors.
 
 ## Current implementation choice
 
-No Psikyo driver yet. Preserve full verified factory data separately from user changes.
-Let the guest decide validity.
+The PS3-V1 driver starts from the factory image of the set when no EEPROM was kept, and
+from the kept 256 bytes afterwards. The factory image is never changed. The driver checks
+only the length. The guest decides validity.

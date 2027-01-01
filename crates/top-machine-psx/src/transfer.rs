@@ -141,7 +141,8 @@ impl Board {
     }
 
     /// End of a word's bus time, or of a wait for FIFO space. In either
-    /// case the processor is still stopped, so no other channel can run.
+    /// case the processor is still stopped, so no other channel can run. The
+    /// caller copies the request levels to the interrupt controller.
     pub(crate) fn transfer_gpu_word(&mut self) {
         let Some(mut transfer) = self.gpu_transfer.take() else {
             return;
@@ -163,7 +164,6 @@ impl Board {
             };
             let Ok(word) = self.read_word(address) else {
                 self.dma.bus_error(device);
-                self.sync_interrupts();
                 return;
             };
             if let Some(wait) = self.write_gpu(word) {
@@ -175,7 +175,6 @@ impl Board {
             if transfer.sent < transfer.words {
                 self.gpu_transfer = Some(transfer);
                 self.stop(transfer.next_clocks(), 0);
-                self.sync_interrupts();
                 return;
             }
         }
@@ -185,7 +184,6 @@ impl Board {
             Plan::Burst { chop, .. } => self.finish_burst(device, transfer.words, chop, 0),
             _ => unreachable!("only a running DMA write can own the FIFO"),
         }
-        self.sync_interrupts();
     }
 
     /// The request lines of the channels in `started`, one bit each. No other

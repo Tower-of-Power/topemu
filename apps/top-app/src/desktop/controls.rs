@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 use std::fmt::Write as _;
+use top_activity::{Area, Level};
 use top_i18n::t;
 use top_platform_sdl::{key_label, ui_key_for_usage};
 use top_runtime::{
@@ -1070,7 +1071,11 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         } else {
             return;
         };
-        self.diagnostic(format_args!("Living room: {note}"));
+        self.diagnostic_as(
+            Level::Info,
+            Area::Input,
+            format_args!("Living room: {note}"),
+        );
     }
 
     /// The living room's "Swap with …" for the running game.
@@ -1083,7 +1088,11 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         } else {
             return;
         };
-        self.diagnostic(format_args!("Living room: {note}"));
+        self.diagnostic_as(
+            Level::Info,
+            Area::Input,
+            format_args!("Living room: {note}"),
+        );
     }
 
     /// The controller of each player: of the declared rows, on a port that

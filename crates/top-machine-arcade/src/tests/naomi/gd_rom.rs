@@ -3,8 +3,8 @@
 //! is a ramp from this file, as [`naomi::retained::image`] would return it.
 
 use super::{
-    MILLISECOND, P2_CART, P2_G1, P2_RAM_LO, Sh4Asm, boot_from_ram_trampoline, cabinet,
-    cart_m2::{emit_dma, emit_pio_word, serial_image},
+    MILLISECOND, P2_G1, P2_RAM_LO, Sh4Asm, boot_from_ram_trampoline, cabinet,
+    cart_m2::{emit_dma, emit_pio_word, emit_port_read, serial_image},
     declared_game, emit_done, main_ram_word, run, run_until_done,
 };
 use crate::{
@@ -109,11 +109,7 @@ fn naomi_reads_the_game_of_a_disc_from_the_memory_of_the_media_board() {
         emit_pio_word(&mut asm, ADDR_AUTO_ADVANCE_BIT | at, dest);
     }
     for (slot, mailbox) in (0..).zip([REG_MAILBOX_FIRST, REG_MAILBOX_LAST]) {
-        asm.mov_l_imm(0, P2_CART + u32::from(mailbox));
-        asm.load16(3, 0);
-        asm.mov_l_imm(5, P2_RAM_LO + 0x8100 + slot * 4);
-        asm.store16(5, 3);
-        asm.flush_pool();
+        emit_port_read(&mut asm, mailbox, P2_RAM_LO + 0x8100 + slot * 4);
     }
     asm.write32(
         P2_G1 + SB_GDAPRO,
