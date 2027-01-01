@@ -77,6 +77,20 @@ fn a_long_step_raises_all() {
 }
 
 #[test]
+fn the_size_of_the_steps_leaves_no_trace() {
+    let mut at_once = Bench::new();
+    let mut in_steps = Bench::new();
+    assert!(at_once.start());
+    assert!(in_steps.start());
+    at_once.after(180);
+    for _ in 0..6 {
+        in_steps.after(30);
+    }
+    assert_eq!(in_steps.control.next_event(), None);
+    assert_eq!(at_once.control, in_steps.control);
+}
+
+#[test]
 fn a_start_before_the_end_of_the_tsp_needs_a_reset() {
     let mut bench = Bench::new();
     assert!(bench.start());
