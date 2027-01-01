@@ -23,6 +23,10 @@ pub enum BoardId {
     AtariSystem2 = 14,
 }
 
+/// The boards with Proved fast paths. A board enters this list with the arms
+/// of `ArcadeMachine::balanced` and `ArcadeExt::arcade_set_balanced`.
+const BALANCED: &[BoardId] = &[];
+
 impl BoardId {
     #[must_use]
     pub const fn key(self) -> &'static str {
@@ -42,6 +46,13 @@ impl BoardId {
             Self::IremM52 => "irem_m52",
             Self::AtariSystem2 => "atari_system2",
         }
+    }
+
+    /// The board has Proved fast paths, so the player can choose Balanced
+    /// (ADR-0076). Every other board runs the Accurate model alone.
+    #[must_use]
+    pub fn offers_balanced(self) -> bool {
+        BALANCED.contains(&self)
     }
 }
 
