@@ -35,7 +35,11 @@
 //! - \[2] `top-arcade-atarisy2/src/lib.rs` and
 //!   docs/research/atari-system-2/README.md.
 
-use crate::{Parameters, Sink, state::DriverConfig};
+use crate::{
+    Parameters, Sink,
+    debug::{self, Cpu, Debuggable, EditError, Isa, Space, report_access, report_instruction},
+    state::DriverConfig,
+};
 use alloc::{boxed::Box, vec, vec::Vec};
 use top_arcade::{
     BoardId, CabinetInput, CabinetSwitches, ClockRatio, DipBank, DipSetting, DipSwitch, DriverInfo,
@@ -43,9 +47,10 @@ use top_arcade::{
     VisibleRect, romset::atarisy2 as sets,
 };
 use top_arcade_atarisy2::{
-    Board, FIELD, HEIGHT, Inputs, MASTER_HZ, Part, Profile, Regions, Scalars, WIDTH, color,
+    self as board, Access, Board, FIELD, HEIGHT, Inputs, MASTER_HZ, Part, Processor, Profile,
+    Regions, Scalars, WIDTH, Watch, color,
 };
-use top_core::{Exec, Execution};
+use top_core::{Exec, Execution, Size};
 use top_state::{Pod, StateError, Stateful};
 
 pub use top_arcade_atarisy2::SAMPLE;
@@ -387,6 +392,10 @@ impl Cabinet {
         if target <= before {
             return;
         }
+        if X::OBSERVED {
+            self.advance_watched(exec, sink);
+            return;
+        }
         while self.board.tick() < target {
             let frame = self.game.driver.next_frame(self.board.tick());
             let end = target.min(frame.unwrap_or(u64::MAX));
@@ -400,5 +409,159 @@ impl Cabinet {
         }
         exec.note_commit(0, target - 1);
         exec.count(|c| c.masters[0].steps += target - before);
+    }
+    /// The same with a report of each instruction and access. The observer
+    /// can lower the target.
+    fn advance_watched<X: Exec>(&mut self, exec: &mut Execution<'_, X>, sink: &mut impl Sink) {
+        while self.board.tick() < exec.target() {
+            let frame = self.game.driver.next_frame(self.board.tick());
+            let mut watch = Reports {
+                exec,
+                end: frame.unwrap_or(u64::MAX),
+            };
+            self.board
+                .run_watched(&mut watch, |tick, sample| sink.audio(tick, sample));
+            self.refresh();
+            if frame == Some(self.board.tick()) {
+                sink.frame(self.board.tick() - 1, &self.pixels);
+            }
+        }
+    }
+}
+
+/// Turns the reports of the board into events of the kernel.
+struct Reports<'a, 'x, X: Exec> {
+    exec: &'a mut Execution<'x, X>,
+    /// End of the field.
+    end: u64,
+}
+
+/// Index of the T-11 bus in [`SPACES`]. That of the 6502 is next.
+const MAIN_BUS: u8 = board::Space::MainBus as u8;
+
+impl<X: Exec> Watch for Reports<'_, '_, X> {
+    const ACTIVE: bool = true;
+
+    fn end(&self) -> u64 {
+        self.exec.target().min(self.end)
+    }
+
+    fn instruction(&mut self, processor: Processor, pc: u16, stack: u16, at: u64) {
+        report_instruction(self.exec, processor as u8, pc, stack, at);
+    }
+
+    fn access(&mut self, access: &Access) {
+        let access = debug::Access {
+            master: access.processor as u8,
+            bus: MAIN_BUS + access.processor as u8,
+            address: access.address.into(),
+            place: access.place.map(|(space, at)| (space as u8, at)),
+            size: if access.word { Size::Word } else { Size::Byte },
+            data: access.data.into(),
+            write: access.write,
+            pc: access.pc.map(u32::from),
+            at: access.at,
+        };
+        report_access(self.exec, &access);
+    }
+}
+
+static CPUS: [Cpu; 2] = [
+    Cpu {
+        name: "T-11",
+        isa: Isa::T11,
+        bus: MAIN_BUS,
+    },
+    Cpu {
+        name: "6502",
+        isa: Isa::Mos6502,
+        bus: MAIN_BUS + 1,
+    },
+];
+
+/// The spaces of the board, in its order.
+static SPACES: [Space; board::Space::ALL.len()] = {
+    const NAMES: [&str; board::Space::ALL.len()] = [
+        "EEPROM",
+        "T-11 bus",
+        "6502 bus",
+        "Work RAM",
+        "Palette RAM",
+        "Alphanumerics RAM",
+        "Motion object RAM",
+        "Playfield RAM",
+        "Sound RAM",
+        "Banked ROM",
+    ];
+    let mut spaces = [Space {
+        name: "",
+        size: 0,
+        memory: false,
+    }; NAMES.len()];
+    let mut index = 0;
+    while index < spaces.len() {
+        let space = board::Space::ALL[index];
+        spaces[index] = Space {
+            name: NAMES[index],
+            size: space.size(),
+            memory: space.is_memory(),
+        };
+        index += 1;
+    }
+    spaces
+};
+
+fn space(index: u8) -> Option<board::Space> {
+    board::Space::ALL.get(usize::from(index)).copied()
+}
+
+const fn processor(index: u8) -> Processor {
+    if index == 0 {
+        Processor::Main
+    } else {
+        Processor::Sound
+    }
+}
+
+impl Debuggable for Cabinet {
+    fn cpus(&self) -> &'static [Cpu] {
+        &CPUS
+    }
+
+    fn spaces(&self) -> &'static [Space] {
+        &SPACES
+    }
+
+    fn peek(&self, index: u8, address: u32) -> Option<u8> {
+        self.board.peek(space(index)?, address)
+    }
+
+    fn poke(&mut self, index: u8, address: u32, data: u8) -> bool {
+        space(index).is_some_and(|space| self.board.poke(space, address, data))
+    }
+
+    fn registers(&self, cpu: u8) -> Vec<(&'static str, u16)> {
+        self.board.registers(processor(cpu))
+    }
+
+    fn set_register(&mut self, cpu: u8, name: &str, value: u32) -> Result<(), EditError> {
+        self.board
+            .set_register(processor(cpu), name, value)
+            .map_err(|error| match error {
+                board::EditError::Invalid => EditError::Invalid,
+                board::EditError::Busy => EditError::Busy,
+            })
+    }
+
+    fn between_instructions(&self, cpu: u8) -> bool {
+        self.board.between_instructions(processor(cpu))
+    }
+
+    fn next_at(&self, cpu: u8) -> u64 {
+        self.board.next_at(processor(cpu))
+    }
+
+    fn beam(&self) -> (u16, u16) {
+        self.board.beam()
     }
 }

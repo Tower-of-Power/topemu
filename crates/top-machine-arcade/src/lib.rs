@@ -6,6 +6,7 @@
 extern crate alloc;
 pub use top_arcade::*;
 
+pub mod debug;
 pub mod drivers;
 mod run;
 mod state;

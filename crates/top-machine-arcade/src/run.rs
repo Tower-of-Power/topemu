@@ -5,13 +5,16 @@
 use crate::{
     ArcadeMachine as Machine, BoardId, CabinetInput, LoadedRegions, Parameters, Scalars, Sink,
     atarisy2,
+    debug::{Debuggable, EditError, Retain, Stops},
     drivers::{atomiswave, model1, naomi},
     frogger, test_board,
 };
+use alloc::vec::Vec;
 use core::num::NonZeroU64;
 use top_core::{
-    Composition, Exec, Execution, MachineOwner, Observer, Resource, ResourceTable, Rewind,
-    RunOutcome, System, TableKind,
+    Composition, Exec, Execution, Inspect, MachineOwner, Observer, Resource, ResourceTable, Rewind,
+    RuleMatch, RunOutcome, System, TableKind,
+    run::{StopWorkspace, run_stoppable},
 };
 use top_state::{
     Form, Scratch, Slot, StateError, Synced,
@@ -417,6 +420,33 @@ pub trait ArcadeExt {
     where
         X::Obs: Rewind;
 
+    /// Runs to the exclusive target or to the first stop that the observer
+    /// asks for.
+    ///
+    /// The run is refused as a policy error for a board without debugger
+    /// access.
+    fn run_arcade_stoppable<O, R, S>(
+        &mut self,
+        inspect: &mut Inspect<O>,
+        target: Time,
+        workspace: StopWorkspace<'_, Machine>,
+        output: &mut S,
+    ) -> RunOutcome<R>
+    where
+        O: Observer<Reason = Vec<RuleMatch<R>>> + Rewind,
+        S: Retain;
+
+    /// Changes memories or registers at the cut.
+    ///
+    /// # Errors
+    /// Returns the error of `edit`, or `Busy` for a provisional machine and
+    /// `Invalid` for a board without debugger access. `edit` must leave the
+    /// board as it was when it fails.
+    fn arcade_edit(
+        &mut self,
+        edit: impl FnOnce(&mut dyn Debuggable) -> Result<(), EditError>,
+    ) -> Result<(), EditError>;
+
     /// Buffer length and directory entries of a state file.
     ///
     /// # Errors
@@ -555,6 +585,39 @@ impl ArcadeExt for System<Arcade> {
         pass.machine_mut().advance(&mut run, sink);
         pass.commit(target);
         RunOutcome::Reached(target)
+    }
+
+    fn run_arcade_stoppable<O, R, S>(
+        &mut self,
+        inspect: &mut Inspect<O>,
+        target: Time,
+        workspace: StopWorkspace<'_, Machine>,
+        output: &mut S,
+    ) -> RunOutcome<R>
+    where
+        O: Observer<Reason = Vec<RuleMatch<R>>> + Rewind,
+        S: Retain,
+    {
+        if self.machine().debuggable().is_none() {
+            return RunOutcome::InvalidPolicy;
+        }
+        let mut stops = Stops { output };
+        run_stoppable(self, &owner::KEY, inspect, target, workspace, &mut stops)
+    }
+
+    fn arcade_edit(
+        &mut self,
+        edit: impl FnOnce(&mut dyn Debuggable) -> Result<(), EditError>,
+    ) -> Result<(), EditError> {
+        let mut result = Err(EditError::Busy);
+        // A provisional machine is refused before the edit runs.
+        let _ = self.access(&owner::KEY).admit(|machine| {
+            result = machine
+                .debuggable_mut()
+                .map_or(Err(EditError::Invalid), edit);
+            result.map_err(|_| StateError::InvalidScalar)
+        });
+        result
     }
 
     fn arcade_file_requirements(

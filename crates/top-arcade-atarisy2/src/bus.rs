@@ -84,10 +84,17 @@ impl Main {
         self.requests = self.requests & !source | self.enables & source;
     }
 
-    pub(crate) fn end_conversion(&mut self, at: u64) {
+    /// The result that the converter holds.
+    const fn conversion(&self, at: u64) -> u8 {
         if self.converted_at <= at {
-            self.converted = self.converting;
+            self.converting
+        } else {
+            self.converted
         }
+    }
+
+    fn end_conversion(&mut self, at: u64) {
+        self.converted = self.conversion(at);
     }
 }
 
@@ -155,24 +162,31 @@ impl Hardware {
         }
     }
 
-    fn register(&mut self, address: u16) -> u16 {
+    fn register(&self, address: u16) -> u16 {
         match address & 0x0c00 {
             0 => word(self.video.palette.bytes(), usize::from(address >> 1 & 0xff)),
             0x0400 if address & 0x0380 == 0 => {
-                self.main.end_conversion(self.main.at);
-                0xff00 | u16::from(self.main.converted)
+                0xff00 | u16::from(self.main.conversion(self.main.at))
             }
             0x0800 => {
                 self.inputs.switches & !0x30
                     | u16::from(self.main.response_pending) << 4
                     | u16::from(self.main.command_pending) << 5
             }
+            0x0c00 => 0xff00 | u16::from(self.main.response),
+            _ => 0xffff,
+        }
+    }
+
+    /// What the read of a register changes.
+    fn register_was_read(&mut self, address: u16) {
+        match address & 0x0c00 {
+            0x0400 if address & 0x0380 == 0 => self.main.end_conversion(self.main.at),
             0x0c00 => {
                 self.main.requests &= !RESPONSE_WRITTEN;
                 self.main.response_pending = false;
-                0xff00 | u16::from(self.main.response)
             }
-            _ => 0xffff,
+            _ => {}
         }
     }
 
@@ -217,7 +231,9 @@ impl Hardware {
         }
     }
 
-    fn load(&mut self, address: u16) -> u16 {
+    /// The word that answers at an even address. It changes nothing.
+    #[inline]
+    pub(crate) fn look(&self, address: u16) -> u16 {
         let offset = usize::from(address & 0x1fff);
         match address >> 12 {
             0 => word(self.work.bytes(), offset / 2),
@@ -248,7 +264,10 @@ impl Hardware {
 impl top_t11::Bus for Hardware {
     #[inline]
     fn read(&mut self, address: u16) -> u16 {
-        let data = self.load(address);
+        let data = self.look(address);
+        if address >> 12 == 1 {
+            self.register_was_read(address);
+        }
         self.slapstic.access(address >> 1, address & 0x8000 != 0);
         data
     }

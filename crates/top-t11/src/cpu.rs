@@ -162,6 +162,13 @@ impl T11 {
         self.waiting && !self.is_due()
     }
 
+    /// Whether the next step is an instruction, not an entry or a poll of
+    /// `WAIT`.
+    #[must_use]
+    pub fn starts_instruction(&self) -> bool {
+        !(self.waiting || self.requests != 0 && self.is_due())
+    }
+
     /// Clocks of the whole polls that cover `clocks`, when nothing ends the
     /// `WAIT` before. The caller then treats them as a step.
     #[inline]
