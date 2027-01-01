@@ -67,6 +67,67 @@ fn a_full_queue_never_blocks_and_counts_what_it_leaves_out() {
 }
 
 #[test]
+fn a_full_queue_loses_neither_an_error_nor_the_language() {
+    let (feed, items) = Feed::new(1, None);
+    feed.send(line("one"));
+    feed.send(line("two"));
+    for number in 0..=KEPT_ERRORS {
+        feed.send_error(line(&number.to_string()));
+    }
+    feed.set_language("ja");
+    feed.set_language("de");
+    let shared = Arc::clone(&feed.shared);
+    drop(feed);
+    let mut bytes = Vec::new();
+    write_items(&items, &shared, &mut bytes).unwrap();
+    let mut expected = vec![line("one")];
+    expected.extend((0..KEPT_ERRORS).map(|number| line(&number.to_string())));
+    expected.push(Record::Language {
+        setting: "de".into(),
+    });
+    // The second line and the last error.
+    expected.push(Record::Dropped { count: 2 });
+    assert_eq!(records(&bytes), expected);
+}
+
+#[test]
+fn a_window_that_does_not_read_holds_no_sender_back() {
+    struct Pipe<'a>(&'a Shared, Vec<u8>);
+    impl Write for Pipe<'_> {
+        fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+            assert!(self.0.errors.try_lock().is_ok());
+            assert!(self.0.language.try_lock().is_ok());
+            self.1.write(bytes)
+        }
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+    let shared = Shared::default();
+    lock(&shared.errors).extend([line("one"), line("two")]);
+    *lock(&shared.language) = Some("ja".into());
+    let mut pipe = Pipe(&shared, Vec::new());
+    write_batch(&mut pipe, std::iter::empty(), &shared).unwrap();
+    assert_eq!(records(&pipe.1).len(), 3);
+}
+
+#[test]
+fn the_language_reaches_an_idle_writer() {
+    let (feed, items) = Feed::new(4, None);
+    feed.set_language("ja");
+    let shared = Arc::clone(&feed.shared);
+    drop(feed);
+    let mut bytes = Vec::new();
+    write_items(&items, &shared, &mut bytes).unwrap();
+    assert_eq!(
+        records(&bytes),
+        [Record::Language {
+            setting: "ja".into()
+        }]
+    );
+}
+
+#[test]
 fn the_end_waits_for_a_bounded_time() {
     // Nobody reads this queue.
     let (feed, _items) = Feed::new(1, None);

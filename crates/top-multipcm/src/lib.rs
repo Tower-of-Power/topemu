@@ -99,6 +99,7 @@
 #![deny(clippy::float_arithmetic)]
 
 use top_state::{MemBlock, StateError, Stateful, pod_struct};
+use top_synth::wave::{self, ADDRESS_MASK, Format, HEADER_BYTES};
 
 mod dynamics;
 pub use dynamics::Stage;
@@ -121,7 +122,6 @@ impl<F: FnMut(u32) -> u8> SampleBus for F {
 pub const DIVIDER: u8 = 224;
 pub const VOICES: usize = 28;
 const UNIT: u64 = 1 << 18;
-const ADDRESS_MASK: u32 = 0x3f_ffff;
 
 /// Non-consuming view of a voice. Position is in source samples (Q18).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -168,18 +168,17 @@ impl Voice {
 
     #[must_use]
     pub fn length(&self) -> u32 {
-        65536 - u32::from(u16::from_be_bytes([self.descriptor[5], self.descriptor[6]]))
+        wave::length(&self.descriptor)
     }
 
     #[must_use]
     pub fn loop_start(&self) -> u16 {
-        u16::from_be_bytes([self.descriptor[3], self.descriptor[4]])
+        wave::loop_start(&self.descriptor)
     }
 
     #[must_use]
     pub fn start_address(&self) -> u32 {
-        let [a, b, c, ..] = self.descriptor;
-        u32::from_be_bytes([0, a, b, c]) & ADDRESS_MASK
+        wave::start_address(&self.descriptor)
     }
 
     fn playable(&self) -> bool {
@@ -214,8 +213,8 @@ impl Voice {
         match register {
             1 => {
                 let index = u16::from_be_bytes([self.registers[2] & 1, data]);
-                let base = u32::from(index) * 12;
-                for (offset, byte) in (0..12).zip(&mut self.descriptor) {
+                let base = u32::from(index) * HEADER_BYTES;
+                for (offset, byte) in (0..HEADER_BYTES).zip(&mut self.descriptor) {
                     *byte = bus.read_sample(base + offset);
                 }
                 self.loaded = true;
@@ -240,18 +239,14 @@ impl Voice {
 
     fn fetch(&self, bus: &mut impl SampleBus) -> i16 {
         let index = u32::try_from(self.position / UNIT).expect("sample index fits in 16 bits");
-        let mut read = |offset| bus.read_sample((self.start_address() + offset) & ADDRESS_MASK);
-        let bytes = if self.descriptor[0] & 0x40 == 0 {
-            [read(index), 0]
+        let format = if self.descriptor[0] & 0x40 == 0 {
+            Format::Eight
         } else {
-            let pair = index / 2 * 3;
-            if index & 1 == 0 {
-                [read(pair), read(pair + 1) << 4]
-            } else {
-                [read(pair + 2), read(pair + 1) & 0xf0]
-            }
+            Format::Twelve
         };
-        i16::from_be_bytes(bytes)
+        wave::sample(format, index, |offset| {
+            bus.read_sample((self.start_address() + offset) & ADDRESS_MASK)
+        })
     }
 
     fn advance(&mut self, step: u64, sample: i16) {
