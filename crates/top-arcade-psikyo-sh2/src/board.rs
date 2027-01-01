@@ -19,7 +19,7 @@
 //! - `docs/research/psikyo-sh2/plan.md` §3, scheduling.
 
 use crate::{
-    Beam, BoardKind, Clock, Event, Pending, Profile,
+    BoardKind, Event, Pending, Profile, VideoCounters,
     bsc::Bsc,
     bus::{Counters, Io, Media, Slot},
     clock::LOCAL,
@@ -137,11 +137,8 @@ impl Board {
             path: [device, 0, 0, 0],
             key: 1,
         };
-        let raster = profile.raster();
         let io = Io::new(
-            Clock::new(raster),
-            Beam::new(raster),
-            u64::from(raster.lines()),
+            profile.raster(),
             region,
             media,
             MemBlock::new(id(1), MemClass::Volatile, MIB),
@@ -214,6 +211,19 @@ impl Board {
     #[must_use]
     pub fn captured_objects(&self) -> &[u8] {
         self.io.video.captured()
+    }
+
+    /// Rows of 320 dots, 00RRGGBB, before the monitor is turned. Dots that
+    /// the beam has not reached yet are from the field before. At an entry
+    /// to vertical blank the whole picture is from one field.
+    pub fn picture(&mut self) -> &[u32] {
+        let clock = self.io.clock.clock_from(self.tick);
+        self.io.picture(clock)
+    }
+
+    #[must_use]
+    pub const fn video_counters(&self) -> VideoCounters {
+        self.io.video.counters()
     }
 
     #[must_use]
