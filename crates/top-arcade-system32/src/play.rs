@@ -24,6 +24,10 @@
 //!    write it goes back to the model, clock by clock, because the write can
 //!    change the interrupt level that the CPU samples. It also does so while
 //!    the reset line is low or its last edge is still to be taken.
+//! 4. Between two edges the main CPU moves whole transfers in its ROM, work
+//!    RAM and sprite lists (`top_v60::Direct`). Its interrupt input holds
+//!    for that time, because only a device, the sound side or a write to the
+//!    controller can change it. The run stops before any of them.
 
 use crate::{Board, Event, Hardware, bus::Ear};
 use top_v60::V60;
@@ -50,6 +54,10 @@ pub(super) fn run(board: &mut Board, ticks: u64, emit: impl FnMut(u64, [i16; 2])
         hw.lag.wake = wake.min(end.saturating_add(1));
         let mut tick = (hw.clock.tick + 2) & !1;
         while tick < hw.lag.wake {
+            tick += hw.private(main, tick);
+            if tick >= hw.lag.wake {
+                break;
+            }
             hw.clock.tick = tick;
             hw.strobe(main, &mut sound);
             tick += 2;
@@ -77,10 +85,30 @@ pub(super) fn run(board: &mut Board, ticks: u64, emit: impl FnMut(u64, [i16; 2])
 }
 
 impl Hardware {
+    /// Whether the main CPU would take source 2 if the sound side raised it.
+    const fn open(&self) -> bool {
+        (self.irq[6] | self.irq[7]) & 4 == 0
+    }
+
+    /// Let the main CPU work in its own memory from the strobe at `tick` and
+    /// return the ticks that passed. See guard 4.
+    fn private(&mut self, cpu: &mut V60, tick: u64) -> u64 {
+        let wake = self.lag.wake;
+        let stop = if self.open() {
+            wake.min(self.lag.reply + 1)
+        } else {
+            wake
+        };
+        if stop <= tick {
+            return 0;
+        }
+        cpu.set_int(self.vector().is_some());
+        2 * cpu.run(self, (stop - tick).div_ceil(2))
+    }
+
     /// One edge of the main CPU, after the sound side if it can see it.
     fn strobe(&mut self, cpu: &mut V60, sound: &mut impl Ear) {
-        let open = (self.irq[6] | self.irq[7]) & 4 == 0;
-        if open && self.clock.tick > self.lag.reply {
+        if self.open() && self.clock.tick > self.lag.reply {
             sound.hear(self);
         }
         self.main_edge(cpu, sound, &mut |_| {});

@@ -63,3 +63,5 @@
 # CPS-3 SCSI controller, and the CD-ROM drive of a cabinet that installs from a disc.
 41433353 1 91e615beca0fa75f
 41433344 1 f7c2232b0e5913ac
+# Psikyo SH-2 PS3-V1 board: bus grants, requests, interrupt pins and contacts.
+41505342 1 98ff397084e53878

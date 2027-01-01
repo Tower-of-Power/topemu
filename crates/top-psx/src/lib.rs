@@ -18,6 +18,7 @@
 //! |---|---|
 //! | [`map`] | address segments, the physical memory map and the bus decode |
 //! | [`memctl`] | memory control registers and the RAM size register |
+//! | [`memory`] | the RAM and the program ROM that a board fits |
 //! | [`irq`] | `I_STAT` and `I_MASK` |
 //! | [`dma`] | the seven DMA channels with their control and interrupt registers |
 //! | [`timers`] | the three 16-bit timers |
@@ -68,6 +69,7 @@ pub mod irq;
 pub mod link;
 pub mod map;
 pub mod memctl;
+pub mod memory;
 pub mod pad;
 pub mod sio0;
 pub mod sio1;
@@ -83,6 +85,7 @@ pub use irq::{InterruptController, Source};
 pub use link::SerialPins;
 pub use map::{Access, Region, Segment, decode, segment, translate};
 pub use memctl::{AccessTime, CommonDelay, DelaySize, MemoryControl, RamBanks, Register};
+pub use memory::MemoryProfile;
 pub use pad::DigitalPad;
 pub use sio0::ControllerPort;
 pub use sio1::{SerialPort, SerialTransceiver};

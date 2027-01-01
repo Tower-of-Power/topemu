@@ -5,7 +5,7 @@
 use crate::{
     ArcadeMachine as Machine, BoardId, CabinetInput, LoadedRegions, Parameters, Scalars, Sink,
     atarisy2,
-    drivers::{atomiswave, model1, naomi},
+    drivers::{atomiswave, model1, naomi, psikyo_sh2},
     frogger, irem_m52, test_board,
 };
 use core::num::NonZeroU64;
@@ -204,6 +204,10 @@ impl Arcade {
                 };
                 Self::from_naomi(game, regions, *bank, saves, instance)
             }
+            (BoardId::PsikyoSh2, [bank]) => Self::start(
+                Machine::PsikyoSh2(psikyo_sh2::Cabinet::new(game, regions, *bank, kept)?),
+                instance,
+            ),
             _ => Err(StateError::InvalidScalar),
         }
     }
@@ -298,7 +302,8 @@ impl Arcade {
             | BoardId::MidwayTUnit
             | BoardId::MidwayWolfUnit
             | BoardId::IremM52
-            | BoardId::AtariSystem2 => {
+            | BoardId::AtariSystem2
+            | BoardId::PsikyoSh2 => {
                 return Err(StateError::InvalidScalar);
             }
             BoardId::Atomiswave => {
