@@ -91,6 +91,9 @@ pub(super) struct Order {
 
 /// Build the session. Runs on the helper thread.
 fn build(staged: &launch::Staged, order: Order) -> Result<(NewCore, Vec<Entry>), launch::Refusal> {
+    if top_activity::enabled() {
+        staged.diagnostic_media(order.media.as_deref()).report();
+    }
     let startup = staged.trace.step("runtime_startup");
     let core = staged.spawn_with_media(order.clock, order.options, order.media)?;
     drop(startup);

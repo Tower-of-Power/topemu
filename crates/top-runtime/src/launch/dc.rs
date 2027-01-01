@@ -570,7 +570,7 @@ pub fn resolve_firmware(
     let path = explicit
         .map(Path::to_owned)
         .or_else(|| {
-            let folder = Folder::scan(bios_dir).ok()?;
+            let folder = Folder::scan_for(bios_dir, &[slot]).ok()?;
             folder.detected(slot).map(|dump| dump.path.clone())
         })
         .ok_or(FirmwareError::Missing)?;

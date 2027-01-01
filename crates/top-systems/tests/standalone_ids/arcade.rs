@@ -183,6 +183,96 @@ fn arcade_frogger_board_and_dual_cpu_file_identity() {
 }
 
 #[test]
+fn irem_m52_board_and_file_identity() {
+    use top_systems::arcade::irem_m52;
+    let game = REGISTRY.game("m52_diag").unwrap();
+    assert_eq!(game.driver.board_id as u16, 13);
+    assert_eq!(game.driver.board_id.key(), "irem_m52");
+    assert_eq!(game.driver.epoch, 1);
+    let [main, sound, vector, colour] = irem_m52::diagnostic_programs();
+    let regions = assemble_regions(
+        &REGISTRY.resolve(game.set).unwrap(),
+        &[
+            ("main", main.as_slice()),
+            ("sound", sound.as_slice()),
+            ("vector", vector.as_slice()),
+            ("colour", colour.as_slice()),
+        ][..],
+    )
+    .unwrap();
+    let boot = || Arcade::from_game(game, &regions, &[0xfe, 0xfd], None, INSTANCE).unwrap();
+    let mut system = boot();
+    let mut recovery = system.slot();
+    let cut = Time::arcade(51_239);
+    assert_eq!(
+        system.run_until(&mut Play, cut, &mut recovery),
+        RunOutcome::Reached(cut)
+    );
+    let mut scratch = system.state_scratch();
+    let (size, count) = system.arcade_file_requirements(&mut scratch).unwrap();
+    let mut file = vec![0; size];
+    let len = system
+        .arcade_save_file(&mut file, &mut scratch, &[])
+        .unwrap();
+    let mut restored = boot();
+    restored
+        .arcade_load_file(&file[..len], &mut scratch, &mut Directory::new(count))
+        .unwrap();
+    assert_eq!(restored.cut(), cut);
+    assert_eq!(
+        format!(
+            "{:032x} {:016x}",
+            u128::from_be_bytes(restored.arcade_fingerprint()),
+            xxh64(0, &file[..len])
+        ),
+        "db6ea31d96279de3578134d539a074bd e089ba2af3b8b1d6"
+    );
+}
+
+#[test]
+fn atari_system_2_board_and_file_identity() {
+    use top_systems::arcade::atarisy2;
+    let game = REGISTRY.game("atarisy2_diag").unwrap();
+    assert_eq!(game.driver.board_id as u16, 14);
+    assert_eq!(game.driver.board_id.key(), "atari_system2");
+    assert_eq!(game.driver.epoch, 1);
+    let programs = atarisy2::diagnostic_programs();
+    let [a, b, c, d] = programs.each_ref().map(Vec::as_slice);
+    let regions = assemble_regions(
+        &REGISTRY.resolve(game.set).unwrap(),
+        &[("boot", a), ("main", b), ("sound", c), ("vectors", d)][..],
+    )
+    .unwrap();
+    let boot = || Arcade::from_game(game, &regions, &[0, 0xc0], None, INSTANCE).unwrap();
+    let mut system = boot();
+    let mut recovery = system.slot();
+    let cut = Time::arcade(51_234_567);
+    assert_eq!(
+        system.run_until(&mut Play, cut, &mut recovery),
+        RunOutcome::Reached(cut)
+    );
+    let mut scratch = system.state_scratch();
+    let (size, count) = system.arcade_file_requirements(&mut scratch).unwrap();
+    let mut file = vec![0; size];
+    let len = system
+        .arcade_save_file(&mut file, &mut scratch, &[])
+        .unwrap();
+    let mut restored = boot();
+    restored
+        .arcade_load_file(&file[..len], &mut scratch, &mut Directory::new(count))
+        .unwrap();
+    assert_eq!(restored.cut(), cut);
+    assert_eq!(
+        format!(
+            "{:032x} {:016x}",
+            u128::from_be_bytes(restored.arcade_fingerprint()),
+            xxh64(0, &file[..len])
+        ),
+        "a7b8f68867fb9494631a0ac783b5a241 55c1a10e6953d37e"
+    );
+}
+
+#[test]
 fn cps2_arcade_identity_directory_and_resumed_file() {
     use top_systems::arcade::romset::cps2;
     let game = REGISTRY.game("cps2_test").unwrap();
@@ -356,7 +446,7 @@ fn cps3_arcade_identity_and_file_restore_bind_the_mounted_lanes() {
     let game = REGISTRY.game("cps3_test").unwrap();
     assert_eq!((BoardId::Cps3 as u16, BoardId::Cps3.key()), (5, "cps3"));
     assert_eq!(game.driver.board_id, BoardId::Cps3);
-    assert_eq!(game.driver.epoch, 1);
+    assert_eq!(game.driver.epoch, 2);
     let regions = assemble_regions(&REGISTRY.resolve(game.set).unwrap(), &[][..]).unwrap();
     let boot = |battery: Option<&[u8]>| Arcade::from_game(game, &regions, &[], battery, INSTANCE);
     assert!(boot(Some(&[0; 127])).is_err());
@@ -365,7 +455,7 @@ fn cps3_arcade_identity_and_file_restore_bind_the_mounted_lanes() {
     assert_eq!(system.arcade_fingerprint(), other.arcade_fingerprint());
     assert_eq!(
         u128::from_be_bytes(system.arcade_fingerprint()),
-        0x5267_675a_ffa0_02c0_e200_108c_0934_7913
+        0xe3f5_e92b_edb3_75f6_4c63_7481_7691_bc62
     );
     let mut input = CabinetInput::IDLE;
     input.players[0].bits = PlayerInput::LEFT | PlayerInput::BUTTONS;
@@ -624,7 +714,7 @@ fn atomiswave_board_eight_identity_chunks_and_file_restore() {
         (8, "atomiswave")
     );
     assert_eq!(game.driver.board_id, BoardId::Atomiswave);
-    assert_eq!(game.driver.epoch, 4);
+    assert_eq!(game.driver.epoch, 5);
     assert_eq!(game.driver.clock.numerator.get(), 529_200_000_000);
     assert_eq!(game.driver.dips.len(), 1);
     assert_eq!(game.driver.nvram.len(), 2);
@@ -762,7 +852,7 @@ fn assert_naomi_v2_directory(file: &[u8]) {
 fn assert_naomi_driver_metadata(game: &top_systems::arcade::GameDef) {
     assert_eq!((BoardId::Naomi as u16, BoardId::Naomi.key()), (9, "naomi"));
     assert_eq!(game.driver.board_id, BoardId::Naomi);
-    assert_eq!(game.driver.epoch, 12);
+    assert_eq!(game.driver.epoch, 13);
     assert_eq!(game.driver.clock.numerator.get(), 529_200_000_000);
     assert_eq!(game.driver.dips.len(), 1);
     assert_eq!(game.driver.nvram.len(), 3);

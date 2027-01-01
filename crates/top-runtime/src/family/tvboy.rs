@@ -202,7 +202,7 @@ fn read_mask(start: &StartRequest<'_>, image: Image) -> Result<(Firmware, PathBu
     let path = start
         .chosen_firmware(image.slot)
         .or_else(|| {
-            let folder = Folder::scan(start.firmware).ok()?;
+            let folder = Folder::scan_for(start.firmware, &[image.slot]).ok()?;
             Some(folder.detected(image.slot)?.path.clone())
         })
         .ok_or_else(missing)?;
