@@ -622,6 +622,8 @@ settings-bios-cloud =
 settings-bios-row-cloud = { $file } · クラウドにのみあります。最後に読み込みます。
 # Context: BIOS row, in place of the status until the files of the folder are read. Room: ~30 characters.
 settings-bios-row-checking = 確認中…
+# Context: BIOS section, in place of the progress when the check of the BIOS files stopped. "Rescan" is settings-bios-rescan. Room: two lines.
+settings-bios-check-failed = BIOS ファイルの確認を完了できませんでした。「{ settings-bios-rescan }」でもう一度お試しください。
 # Context: BIOS row button: take the file from the BIOS folder again. Room: ~14 characters; two buttons share 180 pt.
 settings-bios-use-folder = フォルダーを使う
 # Context: BIOS row, accessible name of "Use folder". $slot is the row's name, such as Mega Drive TMSS boot ROM. Read by screen readers only.

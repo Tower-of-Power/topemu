@@ -331,6 +331,17 @@ pub(crate) struct ProfileStatus {
     pub universe_cdz_blank_card: bool,
 }
 
+impl ProfileStatus {
+    /// Why it is not known what a game starts with.
+    pub(crate) fn unknown(text: String) -> Self {
+        Self {
+            text,
+            speed: speed_option(None),
+            universe_cdz_blank_card: false,
+        }
+    }
+}
+
 pub(crate) fn profile_status(
     config: &Config,
     key: &str,
@@ -822,6 +833,20 @@ pub(crate) struct Candidate {
 }
 
 impl Candidate {
+    /// Look at a disc again, for a launch that used the first look.
+    pub(crate) fn inspect(path: &Path, folders: &Folders, config: &Config) -> Option<Self> {
+        let probe = inspect(
+            path,
+            &ImportOptions::new(),
+            &launch_options(folders, config),
+        )
+        .ok()?;
+        Some(Self {
+            path: path.to_owned(),
+            probe,
+        })
+    }
+
     pub(crate) fn open(self, streaming: &StreamOptions) -> Result<Choice, top_content::DiscError> {
         let Inspected {
             preload: _,

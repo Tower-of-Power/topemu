@@ -5,9 +5,10 @@
 //! this disk. A worker therefore reads it in short rounds and sends the page
 //! after each one: first what earlier starts remembered, then the files of
 //! this disk, and last the files that are only in the cloud. A newer request
-//! ends the work of an older one at its next round.
+//! ends the work of an older one at its next round. A worker that panics or
+//! does not start answers too, so that the page never waits for it in vain.
 use std::{
-    fs, io,
+    fs,
     path::{Path, PathBuf},
     sync::{
         Arc,
@@ -18,7 +19,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use top_activity::step;
+use top_activity::{Area, Level, step};
 use top_i18n::{LocaleSnapshot, t};
 use top_runtime::{
     config::Config,
@@ -39,9 +40,38 @@ const SAVE_INTERVAL: Duration = Duration::from_secs(5);
 
 pub(crate) type Wake = Arc<dyn Fn() + Send + Sync>;
 
+/// An answer, by the number of its request. `None`: the work failed.
 pub(super) enum Update {
-    Page(u64, BiosPage),
-    Ngcd(u64, ngcd::ProfileStatus),
+    Page(u64, Option<BiosPage>),
+    Ngcd(u64, Option<ngcd::ProfileStatus>),
+}
+
+/// Sends its answer when it is dropped, however the work ends.
+pub(super) struct Anyway {
+    answer: Option<Update>,
+    send: Sender<Update>,
+    wake: Wake,
+}
+
+impl Drop for Anyway {
+    fn drop(&mut self) {
+        if let Some(answer) = self.answer.take()
+            && self.send.send(answer).is_ok()
+        {
+            (self.wake)();
+        }
+    }
+}
+
+/// Start a worker. If that fails, the dropped work gives its answer.
+fn spawn(name: &str, work: impl FnOnce() + Send + 'static) {
+    if let Err(error) = thread::Builder::new().name(name.into()).spawn(work) {
+        top_activity::report(
+            Level::Error,
+            Area::Firmware,
+            format_args!("{name}: {error}"),
+        );
+    }
 }
 
 pub(super) struct Background {
@@ -54,8 +84,10 @@ pub(super) struct Background {
     receive: Receiver<Update>,
 }
 
-struct Job {
+pub(super) struct Job {
     number: u64,
+    /// Says that the work failed, until it ends.
+    failure: Anyway,
     newest: Arc<AtomicU64>,
     config: Config,
     default_folder: PathBuf,
@@ -81,9 +113,24 @@ impl Background {
     }
 
     /// Ask for the page, in the language of this thread.
-    pub fn scan(&self, config: &Config, default_folder: &Path) -> io::Result<()> {
-        let job = Job {
-            number: self.newest.fetch_add(1, Ordering::Relaxed) + 1,
+    pub fn scan(&self, config: &Config, default_folder: &Path) {
+        let job = self.job(config, default_folder);
+        spawn("BIOS scan", move || job.run());
+    }
+
+    pub fn answer_anyway(&self, answer: Update) -> Anyway {
+        Anyway {
+            answer: Some(answer),
+            send: self.send.clone(),
+            wake: Arc::clone(&self.wake),
+        }
+    }
+
+    pub fn job(&self, config: &Config, default_folder: &Path) -> Job {
+        let number = self.newest.fetch_add(1, Ordering::Relaxed) + 1;
+        Job {
+            number,
+            failure: self.answer_anyway(Update::Page(number, None)),
             newest: Arc::clone(&self.newest),
             config: config.clone(),
             default_folder: default_folder.to_owned(),
@@ -91,11 +138,12 @@ impl Background {
             cache: self.cache.clone(),
             send: self.send.clone(),
             wake: Arc::clone(&self.wake),
-        };
-        thread::Builder::new()
-            .name("BIOS scan".into())
-            .spawn(move || job.run())
-            .map(drop)
+        }
+    }
+
+    /// Keep what is known of the files for the next start.
+    pub fn save(&self) {
+        save(self.cache.as_deref());
     }
 
     /// Ask what a Neo Geo CD game starts with.
@@ -106,19 +154,15 @@ impl Background {
         game: &str,
         directory: &Path,
         save_dir: &Path,
-    ) -> io::Result<()> {
+    ) {
         let (config, game) = (config.clone(), game.to_owned());
         let (directory, save_dir) = (directory.to_owned(), save_dir.to_owned());
-        let (send, wake) = (self.send.clone(), Arc::clone(&self.wake));
-        thread::Builder::new()
-            .name("Neo Geo CD profile".into())
-            .spawn(move || {
-                let status = ngcd::profile_status(&config, &game, &directory, &save_dir);
-                if send.send(Update::Ngcd(number, status)).is_ok() {
-                    wake();
-                }
-            })
-            .map(drop)
+        let anyway = self.answer_anyway(Update::Ngcd(number, None));
+        spawn("Neo Geo CD profile", move || {
+            let mut anyway = anyway;
+            let status = ngcd::profile_status(&config, &game, &directory, &save_dir);
+            anyway.answer = Some(Update::Ngcd(number, Some(status)));
+        });
     }
 
     /// The next answer that is still wanted.
@@ -141,7 +185,12 @@ impl Job {
         self.newest.load(Ordering::Relaxed) == self.number
     }
 
-    fn run(&self) {
+    fn run(mut self) {
+        self.check();
+        self.failure.answer = None;
+    }
+
+    fn check(&self) {
         let _step = step!(Firmware, "Check the BIOS folder");
         let blank = top_i18n::with_locale(&self.locale, || self.blank_rows());
         let mut gradual = Gradual::default();
@@ -166,10 +215,11 @@ impl Job {
                 }
             }
             if complete || saved.elapsed() >= SAVE_INTERVAL {
-                self.save();
+                save(self.cache.as_deref());
                 saved = Instant::now();
             }
-            if self.send.send(Update::Page(self.number, page)).is_err() {
+            let page = Update::Page(self.number, Some(page));
+            if self.send.send(page).is_err() {
                 return;
             }
             (self.wake)();
@@ -194,17 +244,17 @@ impl Job {
             .round(Limit::Known, || snapshot(&config, &nowhere))
             .rows
     }
+}
 
-    /// The next start reads every file again if this fails, and no more.
-    fn save(&self) {
-        if let Some(file) = &self.cache
-            && let Some(bytes) = identity::export()
-            && file
-                .parent()
-                .is_none_or(|folder| fs::create_dir_all(folder).is_ok())
-        {
-            let _ = top_runtime::atomic_replace(file, &bytes);
-        }
+/// The next start reads every file again if this fails, and no more.
+fn save(cache: Option<&Path>) {
+    if let Some(file) = cache
+        && let Some(bytes) = identity::export()
+        && file
+            .parent()
+            .is_none_or(|folder| fs::create_dir_all(folder).is_ok())
+    {
+        let _ = top_runtime::atomic_replace(file, &bytes);
     }
 }
 

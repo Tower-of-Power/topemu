@@ -9,9 +9,12 @@
 //! dates, the list of diagnostic logs, the libretro cores and the font pack.
 //!
 //! [`Desktop::in_background`] does the work of one such read. A newer request
-//! with the same name makes the answer of an older one unwanted.
+//! with the same name makes the answer of an older one unwanted. Every read
+//! answers, also one whose thread panics or does not start, so that nothing
+//! waits for it in vain.
 use std::{
     collections::HashMap,
+    io,
     path::PathBuf,
     sync::{Arc, mpsc},
     thread,
@@ -20,11 +23,15 @@ use std::{
 use top_activity::step;
 use top_ui::settings::DataFolder;
 
-use super::{Desktop, diagnostics, fonts, library_meta};
+use super::{
+    Desktop, diagnostics, fonts,
+    library_meta::{self, LibraryMeta},
+};
 use crate::launch::libretro as launch_libretro;
 
 /// The names of the reads, as the console shows them.
 const LIBRARY: &str = "Read the saved library";
+const FAVOURITES: &str = "Read the favourites and dates";
 pub(super) const LIBRETRO: &str = "Look for libretro cores";
 pub(super) const LOGS: &str = "List the diagnostic logs";
 const FONT_PACK: &str = "Read the font pack";
@@ -40,8 +47,67 @@ struct Answer<I> {
     apply: Apply<I>,
 }
 
+/// A read whose answer is sent when this is dropped: without a result if the
+/// thread panicked or did not start.
+struct Pending<I, T, A>
+where
+    I: 'static,
+    T: Send + 'static,
+    A: FnOnce(&mut Desktop<I>, Option<T>) + Send + 'static,
+{
+    name: &'static str,
+    number: u64,
+    result: Option<T>,
+    apply: Option<A>,
+    send: mpsc::Sender<Answer<I>>,
+    wake: Wake,
+}
+
+impl<I, T, A> Pending<I, T, A>
+where
+    I: 'static,
+    T: Send + 'static,
+    A: FnOnce(&mut Desktop<I>, Option<T>) + Send + 'static,
+{
+    fn run(mut self, work: impl FnOnce() -> T) {
+        self.result = Some(work());
+    }
+}
+
+impl<I, T, A> Drop for Pending<I, T, A>
+where
+    I: 'static,
+    T: Send + 'static,
+    A: FnOnce(&mut Desktop<I>, Option<T>) + Send + 'static,
+{
+    fn drop(&mut self) {
+        let (result, Some(apply)) = (self.result.take(), self.apply.take()) else {
+            return;
+        };
+        let answer = Answer {
+            name: self.name,
+            number: self.number,
+            apply: Box::new(move |desktop: &mut Desktop<I>| apply(desktop, result)),
+        };
+        if self.send.send(answer).is_ok() {
+            (self.wake)();
+        }
+    }
+}
+
+type Work = Box<dyn FnOnce() + Send>;
+
+fn spawn(name: &'static str, work: Work) -> io::Result<()> {
+    thread::Builder::new()
+        .name(name.into())
+        .spawn(work)
+        .map(drop)
+}
+
 pub(super) struct Reads<I> {
     started: bool,
+    /// Starts a thread. It drops the work if it cannot.
+    spawn: fn(&'static str, Work) -> io::Result<()>,
     /// Wakes the event loop for an answer. Without one, as in most tests,
     /// the work is done in place.
     wake: Option<Wake>,
@@ -59,6 +125,7 @@ impl<I> Default for Reads<I> {
         let (send, receive) = mpsc::channel();
         Self {
             started: false,
+            spawn,
             wake: None,
             identities: None,
             wants_font_pack: false,
@@ -80,7 +147,19 @@ impl<I> Reads<I> {
     fn next(&self) -> Option<Answer<I>> {
         self.receive
             .try_iter()
-            .find(|answer| self.newest.get(answer.name) == Some(&answer.number))
+            .find(|answer| self.is_wanted(answer))
+    }
+
+    /// The answer under this name, if it is there. Those of the other reads
+    /// are lost: this is for the end of the program.
+    fn last(&self, name: &str) -> Option<Answer<I>> {
+        self.receive
+            .try_iter()
+            .find(|answer| answer.name == name && self.is_wanted(answer))
+    }
+
+    fn is_wanted(&self, answer: &Answer<I>) -> bool {
+        self.newest.get(answer.name) == Some(&answer.number)
     }
 }
 
@@ -93,6 +172,7 @@ impl<I: super::input::InputProvider + Clone + 'static> Desktop<I> {
         }
         self.reads.wake.clone_from(&self.frame_wake);
         // First, so a dialog about the library is the one that stays.
+        self.read_favourites();
         self.read_library();
         self.read_bios_folder();
         self.read_libretro_cores();
@@ -101,11 +181,12 @@ impl<I: super::input::InputProvider + Clone + 'static> Desktop<I> {
     }
 
     /// Do `work` on a worker thread, then `apply` its result on this one.
+    /// There is none if the work failed, which is reported already.
     pub(super) fn in_background<T: Send + 'static>(
         &mut self,
         name: &'static str,
         work: impl FnOnce() -> T + Send + 'static,
-        apply: impl FnOnce(&mut Self, T) + Send + 'static,
+        apply: impl FnOnce(&mut Self, Option<T>) + Send + 'static,
     ) {
         let number = self.reads.supersede(name);
         let work = move || {
@@ -114,23 +195,26 @@ impl<I: super::input::InputProvider + Clone + 'static> Desktop<I> {
         };
         let Some(wake) = self.reads.wake.clone() else {
             let result = work();
-            apply(self, result);
+            apply(self, Some(result));
             return;
         };
-        let send = self.reads.send.clone();
-        let spawned = thread::Builder::new().name(name.into()).spawn(move || {
-            let result = work();
-            let answer = Answer {
-                name,
-                number,
-                apply: Box::new(move |desktop: &mut Self| apply(desktop, result)),
-            };
-            if send.send(answer).is_ok() {
-                wake();
-            }
-        });
-        if let Err(error) = spawned {
-            self.report(format!("Could not start a background read: {error}"));
+        let pending = Pending {
+            name,
+            number,
+            result: None,
+            apply: Some(move |desktop: &mut Self, result: Option<T>| {
+                if result.is_none() {
+                    desktop.report(format_args!("This step did not finish: {name}."));
+                }
+                apply(desktop, result);
+            }),
+            send: self.reads.send.clone(),
+            wake,
+        };
+        let started = (self.reads.spawn)(name, Box::new(move || pending.run(work)));
+        if let Err(error) = started {
+            // The dropped work has answered.
+            self.diagnostic(format_args!("{name}: {error}"));
         }
     }
 
@@ -160,7 +244,11 @@ impl<I: super::input::InputProvider + Clone + 'static> Desktop<I> {
         self.in_background(
             LIBRETRO,
             move || launch_libretro::scan_catalog(&folders, &config),
-            |app, catalog| app.libretro.catalog = catalog,
+            |app, catalog| {
+                if let Some(catalog) = catalog {
+                    app.libretro.catalog = catalog;
+                }
+            },
         );
     }
 
@@ -173,8 +261,10 @@ impl<I: super::input::InputProvider + Clone + 'static> Desktop<I> {
             LOGS,
             move || diagnostics::SavedLogs::read(&folders, &directory),
             |app, logs| {
-                app.take_report_logs(logs);
-                app.publish_library();
+                if let Some(logs) = logs {
+                    app.take_report_logs(logs);
+                    app.publish_library();
+                }
             },
         );
     }
@@ -192,7 +282,10 @@ impl<I: super::input::InputProvider + Clone + 'static> Desktop<I> {
                 let (faces, problem) = fonts::cjk_fallbacks(tag, &packs);
                 (tag, faces, problem.map(|problem| problem.to_string()))
             },
-            |app, (tag, faces, problem)| {
+            |app, pack| {
+                let Some((tag, faces, problem)) = pack else {
+                    return;
+                };
                 // The language may have changed since.
                 if app.bridge.locale().locale().tag() == tag {
                     app.bridge.set_font_fallbacks(faces);
@@ -204,33 +297,69 @@ impl<I: super::input::InputProvider + Clone + 'static> Desktop<I> {
         );
     }
 
-    /// Read the saved library, with the favourites and dates of its games.
+    /// Read the saved library. If that fails, its folders are scanned.
     pub(super) fn read_library(&mut self) {
         self.library_waits.get_or_insert_default();
         let cache = self.library_cache_path();
         let roots = self.config.settings.content_paths.clone();
-        let meta = self
-            .folders
-            .path(DataFolder::Root, &self.config.settings)
-            .join(library_meta::FILE);
         self.in_background(
             LIBRARY,
-            move || {
-                (
-                    crate::library::Saved::read(cache, &roots),
-                    library_meta::LibraryMeta::load(meta),
-                )
-            },
-            |app, (saved, (meta, problem))| {
-                app.library_meta.adopt(meta);
+            move || crate::library::Saved::read(cache, &roots),
+            |app, saved| {
+                let saved = saved
+                    .unwrap_or_else(|| crate::library::Saved::nothing(app.library_cache_path()));
                 app.restore_library(saved);
-                if let Some(error) = problem {
-                    app.report(format_args!(
-                        "Could not read the library's favourites and dates. {error}"
-                    ));
-                }
             },
         );
+    }
+
+    fn favourites_path(&self) -> PathBuf {
+        self.folders
+            .path(DataFolder::Root, &self.config.settings)
+            .join(library_meta::FILE)
+    }
+
+    /// Read the favourites and dates of the games. It is a small file, so it
+    /// does not wait for the saved library.
+    pub(super) fn read_favourites(&mut self) {
+        let path = self.favourites_path();
+        self.in_background(
+            FAVOURITES,
+            move || LibraryMeta::load(path),
+            |app, loaded| {
+                let Some((meta, problem)) = loaded else {
+                    app.library_meta.give_up();
+                    return;
+                };
+                app.library_meta.adopt(meta);
+                if let Some(error) = problem {
+                    let message =
+                        format!("Could not read the library's favourites and dates. {error}");
+                    app.diagnostic(format_args!("{message}"));
+                    app.report(message);
+                }
+                app.publish_library();
+            },
+        );
+    }
+
+    /// The program ends. Add what the player did before the favourites and
+    /// dates were read to their file, if that needs no download and the file
+    /// can be read.
+    pub(super) fn keep_early_records(&mut self) {
+        if !self.library_meta.has_early_records() {
+            return;
+        }
+        if let Some(answer) = self.reads.last(FAVOURITES) {
+            (answer.apply)(self);
+            return;
+        }
+        match LibraryMeta::load_here(self.favourites_path()) {
+            Ok(loaded) => self.library_meta.adopt(loaded),
+            Err(error) => self.diagnostic(format_args!(
+                "The favourites and dates of this session are not saved. {error}"
+            )),
+        }
     }
 }
 
@@ -238,6 +367,7 @@ impl<I: super::input::InputProvider + Clone + 'static> Desktop<I> {
 mod tests {
     use std::{fs, path::Path, sync::mpsc, time::Duration};
 
+    use top_content::{Locator, Source};
     use top_gfx_sdl::SdlBackend;
     use top_platform_sdl::SdlInput;
     use top_runtime::{
@@ -249,6 +379,17 @@ mod tests {
     use crate::{folders::Folders, library::tests::mixed_library};
 
     const CLOUD_FILE: &str = "only in the cloud.bin";
+    const CLOUD_FOLDER: &str = "only in the cloud";
+
+    /// The tests of this process share one answer.
+    fn use_test_cloud() {
+        replace_cloud_test(|path, _| {
+            path.ends_with(CLOUD_FILE)
+                || path
+                    .parent()
+                    .is_some_and(|folder| folder.ends_with(CLOUD_FOLDER))
+        });
+    }
 
     /// A desktop as the program has it before its first frame.
     fn assembled(root: &Path) -> Desktop {
@@ -279,7 +420,7 @@ mod tests {
 
     #[test]
     fn the_first_frame_opens_no_firmware_file() {
-        replace_cloud_test(|path, _| path.ends_with(CLOUD_FILE));
+        use_test_cloud();
         let root = tempfile::tempdir().unwrap();
         let mut app = assembled(root.path());
         let folder = app.folders.default_bios();
@@ -369,5 +510,121 @@ mod tests {
         app.reads.send.send(answer).ok().unwrap();
         assert!(!app.poll_reads());
         assert!(app.libretro.last_error.is_none());
+    }
+
+    #[test]
+    fn a_read_that_panics_answers_that_it_failed() {
+        let root = tempfile::tempdir().unwrap();
+        let mut app = assembled(root.path());
+        let (woken, wakes) = mpsc::channel();
+        let woken = std::sync::Mutex::new(woken);
+        app.reads.wake = Some(Arc::new(move || {
+            let _ = woken.lock().unwrap().send(());
+        }));
+        let missing = root.path().join("missing");
+        app.in_background(
+            LIBRETRO,
+            move || assert!(missing.exists(), "this test wants a panic"),
+            |app, result: Option<()>| app.libretro.last_error = Some(format!("{result:?}")),
+        );
+        wakes.recv_timeout(Duration::from_mins(1)).unwrap();
+        assert!(app.poll_reads());
+        assert_eq!(app.libretro.last_error.as_deref(), Some("None"));
+    }
+
+    #[test]
+    fn a_library_that_cannot_be_read_is_scanned_and_its_favourites_stay() {
+        let root = tempfile::tempdir().unwrap();
+        let mut app = assembled(root.path());
+        let roms = root.path().join("roms");
+        let games = mixed_library(&roms);
+        app.add_folders(vec![roms.clone()]);
+        let file = app.favourites_path();
+        let before = favourites(&file, "an older one.md");
+
+        app.frame_wake = Some(Arc::new(|| {}));
+        app.reads.spawn = |_, _| Err(io::Error::other("this test starts no thread"));
+        app.read_after_first_frame();
+        app.poll_choices();
+        assert!(app.library_waits.is_none() && !app.library_meta.is_waiting());
+        assert!(app.library.scanning(), "the folder that waited");
+        while app.library.scanning() {
+            app.poll_choices();
+            thread::yield_now();
+        }
+        assert!(app.library.covered(&roms));
+        assert!(!app.library.listed().is_empty());
+
+        app.library_meta
+            .toggle_favourite(&Source::file(&games[0]).into());
+        app.keep_early_records();
+        app.library_meta.flush().unwrap();
+        assert_eq!(fs::read_to_string(&file).unwrap(), before);
+    }
+
+    /// Write a file with this favourite. Returns its text.
+    fn favourites(file: &Path, name: &str) -> String {
+        let (mut meta, problem) = LibraryMeta::load(file.to_owned());
+        assert!(problem.is_none());
+        meta.toggle_favourite(&Source::file(name).into());
+        meta.flush().unwrap();
+        fs::read_to_string(file).unwrap()
+    }
+
+    fn is_favourite(file: &Path, name: &str) -> bool {
+        let (mut meta, problem) = LibraryMeta::load(file.to_owned());
+        assert!(problem.is_none());
+        meta.observe(&Source::file(name).into(), 1).favourite
+    }
+
+    #[test]
+    fn a_favourite_from_before_the_file_is_read_survives_a_quick_close() {
+        let early = Locator::from(Source::file("early.md"));
+        for answered in [false, true] {
+            let root = tempfile::tempdir().unwrap();
+            let mut app = assembled(root.path());
+            let file = app.favourites_path();
+            favourites(&file, "an older one.md");
+            app.library_meta.toggle_favourite(&early);
+            app.library_meta.flush().unwrap();
+            assert!(!is_favourite(&file, "early.md"));
+            if answered {
+                let (woken, wakes) = mpsc::channel();
+                let woken = std::sync::Mutex::new(woken);
+                app.reads.wake = Some(Arc::new(move || {
+                    let _ = woken.lock().unwrap().send(());
+                }));
+                app.read_favourites();
+                wakes.recv_timeout(Duration::from_mins(1)).unwrap();
+            }
+
+            app.keep_early_records();
+            app.library_meta.flush().unwrap();
+            assert!(is_favourite(&file, "early.md"));
+            assert!(is_favourite(&file, "an older one.md"));
+        }
+    }
+
+    #[test]
+    fn a_quick_close_leaves_a_damaged_or_cloud_only_file_alone() {
+        use_test_cloud();
+        let scratch = tempfile::tempdir().unwrap();
+        for folder in ["here", CLOUD_FOLDER] {
+            let root = scratch.path().join(folder);
+            fs::create_dir(&root).unwrap();
+            let mut app = assembled(&root);
+            let file = app.favourites_path();
+            let before = if folder == CLOUD_FOLDER {
+                favourites(&file, "an older one.md")
+            } else {
+                fs::write(&file, "[games").unwrap();
+                "[games".to_owned()
+            };
+            app.library_meta
+                .toggle_favourite(&Source::file("early.md").into());
+            app.keep_early_records();
+            app.library_meta.flush().unwrap();
+            assert_eq!(fs::read_to_string(&file).unwrap(), before);
+        }
     }
 }

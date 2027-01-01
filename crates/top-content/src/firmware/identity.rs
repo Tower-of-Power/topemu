@@ -22,10 +22,17 @@
 //! 6. [`Gradual`] limits what its work may read on the current thread. What
 //!    was not read is listed, and the work runs again later.
 //! 7. [`observed`] tells a host what its thread waits for.
+//! 8. Other content can come with the same size and time: a tool that extracts
+//!    files can give all of them one fixed date. So kept digests are never the
+//!    reason for a missing image. [`local_first`] forgets those of the local
+//!    files it relied on and looks once more before it gives up, and
+//!    [`forget`] serves a player who asks for a new check.
+//! 9. Content that is read whole and does not match its kept digests makes
+//!    them forgotten. [`second_look`] then repeats work that failed.
 
 use std::{
     any::Any,
-    cell::RefCell,
+    cell::{Cell, RefCell},
     collections::{BTreeMap, HashMap, HashSet},
     fs::{self, Metadata},
     io, mem,
@@ -372,6 +379,17 @@ impl Store {
             .retain(|path, listing| listing.used || !path.starts_with(folder));
         self.changed |= count != self.images.len() + self.archives.len();
     }
+
+    /// Drop what is known of a file, of the members of an archive or of the
+    /// files below a folder. The path of a member also drops the directory of
+    /// its archive.
+    fn forget(&mut self, path: &Path) {
+        let count = self.images.len() + self.archives.len();
+        self.images.retain(|image, _| !image.starts_with(path));
+        self.archives
+            .retain(|archive, _| !archive.starts_with(path) && !path.starts_with(archive));
+        self.changed |= count != self.images.len() + self.archives.len();
+    }
 }
 
 static STORE: LazyLock<Mutex<Store>> = LazyLock::new(Mutex::default);
@@ -409,8 +427,16 @@ pub fn forget_unused(folder: &Path) {
     store().forget_unused(folder);
 }
 
+/// Drop what is known of a file, of an archive or of every file below a
+/// folder, so that the next search reads them again.
+pub fn forget(path: &Path) {
+    store().forget(path);
+}
+
 thread_local! {
     static SCOPE: RefCell<Option<Scope>> = const { RefCell::new(None) };
+    /// How many files this thread found replaced: see [`replaced`].
+    static REPLACED: Cell<u64> = const { Cell::new(0) };
 }
 
 /// What the work of [`Gradual::round`] may read.
@@ -436,6 +462,8 @@ struct Scope {
     done: HashSet<PathBuf>,
     failed: HashSet<PathBuf>,
     deferred: BTreeMap<PathBuf, bool>,
+    /// The local files of which this round used kept digests.
+    trusted: HashSet<PathBuf>,
     /// What [`SETTLED`] keeps out of the store.
     fresh: Store,
     /// The files of each folder in this round.
@@ -453,6 +481,7 @@ impl Scope {
         self.until = time.map(|time| Instant::now() + time);
         self.started = false;
         self.deferred.clear();
+        self.trusted.clear();
         self.folders.clear();
     }
 
@@ -537,9 +566,11 @@ impl Gradual {
 /// Run work that reads firmware from the files of this disk, and from
 /// cloud-only files only when that is not enough.
 ///
-/// `work` runs a second time when `is_enough` refuses its first result and a
-/// cloud-only file was left out of it. A file whose digests are known is never
-/// left out: the work finds it, and reading it downloads it.
+/// `work` runs again when `is_enough` refuses its result: first without the
+/// kept digests of the local files it used, which can be those of an older
+/// content, then with the cloud-only files that were left out. A cloud-only
+/// file whose digests are known is never left out: the work finds it, and
+/// reading it downloads it.
 ///
 /// Inside a [`Gradual::round`] the limit of the round counts, and `work` runs
 /// once.
@@ -549,11 +580,57 @@ pub fn local_first<T>(mut work: impl FnMut() -> T, is_enough: impl Fn(&T) -> boo
     }
     let mut gradual = Gradual::default();
     gradual.scope.loads = true;
-    let first = gradual.round(Limit::Local(NO_HURRY), &mut work);
-    if gradual.is_complete() || is_enough(&first) {
-        first
-    } else {
+    let mut found = gradual.round(Limit::Local(NO_HURRY), &mut work);
+    if is_enough(&found) {
+        return found;
+    }
+    let trusted = mem::take(&mut gradual.scope.trusted);
+    if !trusted.is_empty() {
+        for file in &trusted {
+            forget(file);
+        }
+        found = gradual.round(Limit::Local(NO_HURRY), &mut work);
+        if is_enough(&found) {
+            return found;
+        }
+    }
+    if gradual.is_complete() { found } else { work() }
+}
+
+/// Run `work`, and once more if it failed after it read a file whose content
+/// was not the one its kept digests promised. They are forgotten by then, so
+/// the second run finds the image where it is now.
+///
+/// # Errors
+/// Those of the last run.
+pub fn second_look<T, E>(mut work: impl FnMut() -> Result<T, E>) -> Result<T, E> {
+    let before = REPLACED.get();
+    let first = work();
+    if first.is_err() && REPLACED.get() != before {
         work()
+    } else {
+        first
+    }
+}
+
+/// Note that the kept digests of `file` are not those of its content.
+pub(super) fn replaced(file: &Path) {
+    forget(file);
+    REPLACED.set(REPLACED.get() + 1);
+}
+
+/// Note that kept digests stand for the content of `source` in this round. A
+/// file that the round itself has read needs no second look.
+pub(super) fn trust(source: &Source) {
+    if scope(|scope| !scope.done.contains(&source.path)) == Some(true) {
+        trust_in_part(source);
+    }
+}
+
+/// [`trust`] for an archive of which this round read other members.
+pub(super) fn trust_in_part(source: &Source) {
+    if !source.cloud {
+        scope(|scope| scope.trusted.insert(source.path.clone()));
     }
 }
 
@@ -870,6 +947,46 @@ mod tests {
         assert!(!store.images.contains_key(Path::new("/bios/a.bin")));
         assert!(store.images.contains_key(Path::new("/other/b.bin")));
         assert!(store.archives.contains_key(Path::new("/bios/set.zip")));
+    }
+
+    #[test]
+    fn a_folder_a_file_and_a_member_can_be_forgotten() {
+        let saved = store_with("/bios/a.bin", 7).export().unwrap();
+        let other = store_with("/bios/set.zip/a.bin", 7).export().unwrap();
+        let after = |path: &str| {
+            let mut store = Store::default();
+            assert!(store.restore(&saved) && store.restore(&other));
+            store.forget(Path::new(path));
+            (store.images.len(), store.archives.len(), store.changed)
+        };
+        assert_eq!(after("/other"), (2, 1, false));
+        assert_eq!(after("/bios"), (0, 0, true));
+        assert_eq!(after("/bios/a.bin"), (1, 1, true));
+        assert_eq!(after("/bios/set.zip"), (1, 0, true));
+        assert_eq!(after("/bios/set.zip/a.bin"), (1, 0, true));
+    }
+
+    #[test]
+    fn only_a_replaced_file_gives_failed_work_a_second_look() {
+        let count = Cell::new(0);
+        let run = |replaces: bool, succeeds_at: u32| {
+            count.set(0);
+            second_look(|| {
+                count.set(count.get() + 1);
+                if replaces {
+                    replaced(Path::new("/nowhere/a.bin"));
+                }
+                (count.get() >= succeeds_at).then_some(()).ok_or(())
+            })
+        };
+        assert!(run(false, 2).is_err());
+        assert_eq!(count.get(), 1);
+        assert!(run(true, 1).is_ok());
+        assert_eq!(count.get(), 1);
+        assert!(run(true, 2).is_ok());
+        assert_eq!(count.get(), 2);
+        assert!(run(true, 9).is_err());
+        assert_eq!(count.get(), 2);
     }
 
     #[test]

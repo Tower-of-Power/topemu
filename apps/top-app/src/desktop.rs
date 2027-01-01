@@ -459,6 +459,8 @@ impl shutdown::Shutdown for Desktop {
         let gba_link = self.gba_link.stop();
         self.audio.shutdown();
         let close = Desktop::close(self);
+        self.keep_early_records();
+        self.bios.save_identities();
         let library_meta = self.library_meta.flush();
         self.library_data.finish_hashes();
         let recording = self
@@ -1524,7 +1526,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             audience,
             motion,
             presentation: top_ui::living_room::Presentation::default(),
-            library_meta: library_meta::LibraryMeta::default(),
+            library_meta: library_meta::LibraryMeta::waiting(),
             pending_continue: None,
             living_room_launch: None,
             tv_window: living_room::TvWindow::default(),

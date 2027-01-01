@@ -477,18 +477,20 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
                 drop(queued);
                 let fallback = fallback.as_ref().map(|(key, files)| (key.as_str(), files));
                 let _prepare = trace.step("prepare_total");
-                let staged = if let (Reopen::Mvs, Locator::File(source)) = (&request, &owned) {
-                    launch::stage_mvs(&config, &folders, source, &trace)
-                } else {
-                    launch::stage_located(
-                        &config,
-                        &folders,
-                        &owned,
-                        entry.as_ref(),
-                        fallback,
-                        &trace,
-                    )
-                };
+                let staged = identity::second_look(|| {
+                    if let (Reopen::Mvs, Locator::File(source)) = (&request, &owned) {
+                        launch::stage_mvs(&config, &folders, source, &trace)
+                    } else {
+                        launch::stage_located(
+                            &config,
+                            &folders,
+                            &owned,
+                            entry.as_ref(),
+                            fallback,
+                            &trace,
+                        )
+                    }
+                });
                 let mut staged = match staged {
                     Ok(staged) => staged,
                     Err(refusal) => {
@@ -527,7 +529,9 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
         let source = rom
             .clone()
             .unwrap_or_else(|| Source::file(core_path.clone()));
-        self.request_disc(source, move |config, folders, source, trace| {
+        // Not `request_disc`: a core keeps the game it was given, and uses no
+        // firmware of the BIOS page.
+        self.request_preparation(source, move |config, folders, source, trace| {
             let lookup = launch::libretro::CoreLookup::scan(folders, config);
             let path = lookup.resolve(&core_path).map_err(|error| {
                 let error = top_libretro_host::LoadError::Path(error);
@@ -547,7 +551,7 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
                 &std::collections::BTreeMap::new(),
             )?;
             staged.trace = trace.clone();
-            Ok(staged)
+            Ok(Prepared::Game(Box::new(staged)))
         });
     }
 
@@ -593,7 +597,7 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
         &mut self,
         disc: Option<(Source, launch::ngcd::Candidate, top_content::DiscFamily)>,
     ) {
-        let (source, imported, family) = disc.map_or_else(
+        let (source, mut imported, family) = disc.map_or_else(
             || {
                 (
                     Source::file(launch::ngcd::PLAYER),
@@ -603,8 +607,12 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
             },
             |(source, imported, family)| (source, Some(imported), family),
         );
+        let path = imported.as_ref().map(|imported| imported.path.clone());
         self.request_disc(source, move |config, folders, source, trace| {
-            launch::stage_selected_disc(config, folders, source, imported, family, trace)
+            let disc = imported
+                .take()
+                .or_else(|| launch::ngcd::Candidate::inspect(path.as_deref()?, folders, config));
+            launch::stage_selected_disc(config, folders, source, disc, family, trace)
         });
     }
 
@@ -664,15 +672,18 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
         });
     }
 
+    /// `prepare` runs again if it read firmware that was replaced by a file
+    /// with the same size and time.
     fn request_disc(
         &mut self,
         source: Source,
-        prepare: impl FnOnce(&Config, &crate::folders::Folders, &Source, &Trace) -> Result
+        mut prepare: impl FnMut(&Config, &crate::folders::Folders, &Source, &Trace) -> Result
         + Send
         + 'static,
     ) {
         self.request_preparation(source, move |config, folders, source, trace| {
-            prepare(config, folders, source, trace).map(|staged| Prepared::Game(Box::new(staged)))
+            identity::second_look(|| prepare(config, folders, source, trace))
+                .map(|staged| Prepared::Game(Box::new(staged)))
         });
     }
 

@@ -152,6 +152,15 @@ impl Saved {
             completed,
         }
     }
+
+    /// An empty library that is saved at `path` from now on.
+    pub(crate) fn nothing(path: PathBuf) -> Self {
+        Self {
+            path,
+            files: cache::Files::default(),
+            completed: Vec::new(),
+        }
+    }
 }
 
 impl Scanner {

@@ -189,6 +189,9 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                         } else {
                             self.library.relocate(self.library_cache_path());
                         }
+                        if self.library_meta.is_waiting() {
+                            self.read_favourites();
+                        }
                     }
                     self.library_scan_finished();
                     self.invalidate_library_details();
@@ -207,8 +210,12 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                     DataFolder::Bios | DataFolder::Root | DataFolder::Config
                 ) {
                     let () = top_i18n::with_locale(self.bridge.locale(), || {
-                        self.bios
-                            .refresh(&self.config.settings, self.folders.default_bios());
+                        let (config, folder) = (&self.config.settings, self.folders.default_bios());
+                        if location == DataFolder::Bios {
+                            self.bios.check_again(config, folder);
+                        } else {
+                            self.bios.refresh(config, folder);
+                        }
                     });
                 }
                 if matches!(location, DataFolder::Root | DataFolder::Config) {

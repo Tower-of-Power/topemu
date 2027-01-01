@@ -823,6 +823,29 @@ impl Settings {
         self.rescan(config);
     }
 
+    /// [`Self::refresh`] for a player who chose the folder or asked for a
+    /// check: what earlier checks learned of these files does not count.
+    pub fn check_again(&mut self, config: &Config, default_folder: PathBuf) {
+        self.default_folder = default_folder;
+        self.forget_identities(config);
+        self.rescan(config);
+    }
+
+    /// Forget the BIOS folder and the files chosen outside it.
+    fn forget_identities(&self, config: &Config) {
+        identity::forget(path(config, FOLDER).unwrap_or(&self.default_folder));
+        for file in config.bios.keys().filter_map(|key| path(config, key)) {
+            identity::forget(file);
+        }
+    }
+
+    /// Keep for the next start what the launches of this one learned.
+    pub fn save_identities(&self) {
+        if let Some(background) = &self.background {
+            background.save();
+        }
+    }
+
     fn rescan(&mut self, config: &Config) {
         self.ngcd_status = None;
         self.pcfx_rejection = None;
@@ -835,17 +858,15 @@ impl Settings {
 
     /// Ask the worker for the page. `false` if there is none.
     fn request_page(&mut self, config: &Config) -> bool {
-        let asked = self
-            .background
-            .as_ref()
-            .is_some_and(|background| background.scan(config, &self.default_folder).is_ok());
-        if asked {
-            let folder = path(config, FOLDER);
-            self.page.folder_overridden = folder.is_some();
-            self.page.folder = folder.unwrap_or(&self.default_folder).display().to_string();
-            self.page.scan.get_or_insert_default();
-        }
-        asked
+        let Some(background) = &self.background else {
+            return false;
+        };
+        background.scan(config, &self.default_folder);
+        let folder = path(config, FOLDER);
+        self.page.folder_overridden = folder.is_some();
+        self.page.folder = folder.unwrap_or(&self.default_folder).display().to_string();
+        self.page.scan.get_or_insert_default();
+        true
     }
 
     pub(crate) fn refresh_channelf(&mut self, config: &Config) {
@@ -919,16 +940,17 @@ impl Settings {
             let directory = path(config, FOLDER).unwrap_or(&self.default_folder);
             self.ngcd_requests += 1;
             let number = self.ngcd_requests;
-            let asked = self.background.as_ref().is_some_and(|background| {
-                background
-                    .ngcd_status(number, config, game, directory, save_dir)
-                    .is_ok()
-            });
+            let status = if let Some(background) = &self.background {
+                background.ngcd_status(number, config, game, directory, save_dir);
+                None
+            } else {
+                Some(ngcd::profile_status(config, game, directory, save_dir))
+            };
             self.ngcd_status = Some(NgcdStatus {
                 options,
                 save_dir: save_dir.to_path_buf(),
                 number,
-                status: (!asked).then(|| ngcd::profile_status(config, game, directory, save_dir)),
+                status,
             });
         }
         self.ngcd_status.as_ref()?.status.as_ref()
@@ -937,10 +959,15 @@ impl Settings {
     /// Take what the worker found. Returns whether something is new.
     fn receive_updates(&mut self, locale: &top_i18n::LocaleSnapshot) -> bool {
         let mut changed = false;
+        let failed = || locale.format("settings-bios-check-failed", None);
         while let Some(update) = self.background.as_ref().and_then(Background::poll) {
             changed = true;
             match update {
-                Update::Page(_, page) => {
+                Update::Page(_, None) => {
+                    self.page.scan = None;
+                    self.page.note = Some(self.notice.clone().unwrap_or_else(failed));
+                }
+                Update::Page(_, Some(page)) => {
                     self.page = page;
                     if let Some(notice) = &self.notice {
                         self.page.note = Some(notice.clone());
@@ -951,7 +978,8 @@ impl Settings {
                     if let Some(status) = &mut self.ngcd_status
                         && status.number == number
                     {
-                        status.status = Some(answer);
+                        status.status =
+                            Some(answer.unwrap_or_else(|| ngcd::ProfileStatus::unknown(failed())));
                     }
                 }
             }
@@ -967,7 +995,9 @@ impl Settings {
                 let choice = toml::Table::from_iter([("builtin".into(), true.into())]);
                 self.store(config, Slot::Tmss.key(), Some(choice.into()))?;
             }
-            BiosEdit::Rescan => self.rescan(&config.settings),
+            BiosEdit::Rescan => {
+                self.check_again(&config.settings, self.default_folder.clone());
+            }
             BiosEdit::BrowseFile(key) => {
                 self.pending = slot(key)
                     .map(Picker::Slot)
@@ -1145,6 +1175,9 @@ impl Settings {
             || pcfx_board(key).is_some()
             || ChipRom::from_key(key).is_some()
         {
+            if key == FOLDER {
+                self.forget_identities(&config.settings);
+            }
             self.rescan(&config.settings);
         } else if let Some(slot) = PacSlot::from_key(key) {
             let folder = Folder::scan_for(
@@ -1865,6 +1898,85 @@ mod tests {
                 Some("Other firmware selection")
             );
         }
+    }
+
+    #[test]
+    fn a_check_that_fails_ends_the_wait_and_can_be_repeated() {
+        let scratch = launch::tests::Scratch::new("bios-check-fails");
+        let config = Config::default();
+        let locale = top_i18n::LocaleSnapshot::for_tag("de");
+        let background = Background::new(Arc::new(|| {}), None);
+        // A worker that panics or does not start drops its job.
+        drop(background.job(&config, &scratch.0));
+        drop(background.answer_anyway(Update::Ngcd(1, None)));
+        let mut settings = Settings::waiting(&config, scratch.0.clone());
+        settings.background = Some(background);
+        settings.ngcd_status = Some(NgcdStatus {
+            options: ngcd::profile_options(&config, ""),
+            save_dir: scratch.0.clone(),
+            number: 1,
+            status: None,
+        });
+        assert!(settings.page.scan.is_some());
+
+        assert!(settings.receive_updates(&locale));
+        let message = locale.format("settings-bios-check-failed", None);
+        assert!(settings.page.scan.is_none());
+        assert_eq!(settings.page.note.as_ref(), Some(&message));
+        let status = settings.ngcd_status(&config, "", &scratch.0).unwrap();
+        assert_eq!(status.text, message);
+
+        settings.check_again(&config, scratch.0.clone());
+        while settings.page.scan.is_some() {
+            settings.receive_updates(&locale);
+            std::thread::yield_now();
+        }
+        assert!(settings.page.note.is_none() && !settings.page.rows.is_empty());
+    }
+
+    #[test]
+    fn a_check_asked_for_by_the_player_trusts_no_older_check() {
+        let scratch = launch::tests::Scratch::new("bios-check-again");
+        let folder = scratch.0.join("BIOS");
+        fs::create_dir(&folder).unwrap();
+        let (inside, outside) = (folder.join("any.bin"), scratch.0.join("chosen.bin"));
+        let mut config = ConfigFile::open(scratch.0.join("config.toml")).unwrap();
+        set_path(
+            &mut config.settings,
+            Slot::Tmss.key(),
+            Some(outside.to_str().unwrap()),
+        );
+        // A tool can give every file it extracts the same date.
+        let date = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_000_000_000);
+        let write = |fill: u8| {
+            for file in [&inside, &outside] {
+                fs::write(file, [fill; 64]).unwrap();
+                fs::File::options()
+                    .write(true)
+                    .open(file)
+                    .unwrap()
+                    .set_modified(date)
+                    .unwrap();
+            }
+        };
+        let reads = |fill: u8| {
+            [&inside, &outside]
+                .map(|file| images::identify(file).unwrap() == identity::Identity::of(&[fill; 64]))
+        };
+        write(1);
+        let mut settings = Settings::new(&config.settings, folder.clone());
+        assert_eq!(reads(1), [true; 2]);
+        write(2);
+        assert_eq!(reads(2), [false; 2], "the kept digests");
+        settings.edit(BiosEdit::Rescan, &mut config).unwrap();
+        assert_eq!(reads(2), [true; 2]);
+
+        write(3);
+        assert_eq!(reads(3), [false; 2]);
+        settings
+            .choose(&mut config, Picker::Folder, &folder)
+            .unwrap();
+        assert_eq!(reads(3), [true; 2]);
     }
 
     #[test]
