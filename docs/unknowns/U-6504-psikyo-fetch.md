@@ -34,5 +34,6 @@ synchronized capture.
 
 ## Current implementation choice
 
-No Psikyo driver yet. Retain distinct live and captured state in the proposed model. Keep
-the comparison boundary replaceable.
+`crates/top-arcade-psikyo-sh2/src/video.rs` copies the first 16 KiB of the object banks at the
+entry to vertical blank. Other banks, colours, zoom and control are live. The copy costs no bus
+time.

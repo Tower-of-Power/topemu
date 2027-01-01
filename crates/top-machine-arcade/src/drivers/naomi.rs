@@ -1577,6 +1577,10 @@ impl Cabinet {
             let cost =
                 u64::from(unit.bytes.div_ceil(8)) * if both { 2 * BUS_PERIOD } else { BUS_PERIOD };
             self.schedule.dmac = Some(tick.saturating_add(cost));
+            if unit.channel == top_holly_board::TA_DMA_CHANNEL && unit.destination.is_none() {
+                // Holly has its unit, and asks for the next one.
+                self.schedule.demanded = false;
+            }
         }
 
         self.keep_pace(pixel_before);

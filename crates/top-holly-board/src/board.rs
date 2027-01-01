@@ -1232,12 +1232,10 @@ impl HollyBoard {
         self.sh4.horizon()
     }
 
-    /// Services one SH-4 DMAC unit (demanding channel 2 automatically when
-    /// Holly TA channel 2 DMA is active).
+    /// Services one SH-4 DMAC unit. The caller makes the requests of Holly for
+    /// channel 2, one for each unit: a request that is left over would start
+    /// the next transfer before Holly takes its data.
     pub fn step_sh4_dmac<E: BoardEndpoints>(&mut self, endpoints: &mut E) -> Option<Unit> {
-        if self.bus.ta_dma.channel_2().is_some() {
-            let _ = self.sh4.on_chip.dmac.demand(TA_DMA_CHANNEL);
-        }
         if !self.sh4.on_chip.cpg.clocked(Block::Dmac) || !self.sh4.on_chip.dmac.pending() {
             return None;
         }

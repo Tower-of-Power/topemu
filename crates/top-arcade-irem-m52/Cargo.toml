@@ -1,0 +1,21 @@
+# SPDX-License-Identifier: MPL-2.0
+[package]
+name = "top-arcade-irem-m52"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+description = "Irem M52, M57 and M58 arcade boards and their sound board"
+
+[lints]
+workspace = true
+
+[dependencies]
+top-ay = { path = "../top-ay" }
+top-m6801 = { path = "../top-m6801" }
+top-msm5205 = { path = "../top-msm5205" }
+top-state = { path = "../top-state" }
+
+[package.metadata.top-arch]
+layer = "family"
+deps = ["top-ay", "top-m6801", "top-msm5205"]

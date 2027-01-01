@@ -3491,6 +3491,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "top-arcade-irem-m52"
+version = "0.1.0"
+dependencies = [
+ "top-ay",
+ "top-m6801",
+ "top-msm5205",
+ "top-state",
+]
+
+[[package]]
 name = "top-arcade-ki"
 version = "0.1.0"
 dependencies = [
@@ -3556,6 +3566,9 @@ name = "top-arcade-psikyo-sh2"
 version = "0.1.0"
 dependencies = [
  "top-bus",
+ "top-eeprom-93c46",
+ "top-sh7604",
+ "top-state",
  "top-time",
 ]
 
@@ -5076,6 +5089,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "top-msm5205"
+version = "0.1.0"
+dependencies = [
+ "top-state",
+]
+
+[[package]]
 name = "top-msm6295"
 version = "0.1.0"
 dependencies = [
@@ -5244,6 +5264,7 @@ dependencies = [
  "top-huc6280",
  "top-hucpsg",
  "top-laseractive",
+ "top-msm5205",
  "top-state",
  "top-time",
 ]
