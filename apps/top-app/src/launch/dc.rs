@@ -61,6 +61,10 @@ mod host {
 const GENERAL: &str = "general";
 const VIDEO: &str = "video";
 const CLOCK_KEY: &str = "dc.rtc";
+/// `on` lets Balanced run SH-4 blocks as host code (ADR-0095 §7.7). It has no
+/// row in the settings until it was measured with games: a launch without a
+/// window sets it, and `run.status` shows what came of it.
+const HOST_CODE_KEY: &str = "dc.host_code";
 const PORTS: &str = "dc.ports";
 const PORT_KEYS: [(&str, [&str; 2]); 4] = [
     ("dc.port_a", ["dc.vmu_a1", "dc.vmu_a2"]),
@@ -423,6 +427,10 @@ fn console<'a>(config: &'a Config, key: &str, disc: &CdToc) -> ConsoleChoice<'a>
     }
 }
 
+fn host_code(config: &Config, key: &str) -> bool {
+    ngcd::option(config, key, HOST_CODE_KEY) == Some("on")
+}
+
 /// An admitted console with its discs, ready to start any number of times.
 pub(super) struct Media {
     profile: ConsoleProfile,
@@ -434,6 +442,8 @@ pub(super) struct Media {
     ports: [Option<DcController>; 4],
     render: ResolvedRenderConfig,
     pub(super) execution: ExecutionProfile,
+    /// Whether the host asks for SH-4 blocks as host code.
+    native: bool,
     pub titles: Vec<String>,
 }
 
@@ -459,7 +469,7 @@ impl Media {
             render: self.render,
             execution: self.execution,
             renderer: host::RENDERER,
-            native: false,
+            native: self.native,
         }
         .spawn_saved(clock, options, folder.to_owned().into(), choice, self.ports)
         .map(GameRuntime::new)
@@ -542,6 +552,7 @@ pub(crate) fn stage(
         ports: controllers(config, &key),
         render: render_config(config, &key),
         execution: config.launch_profile(System::Dc, &key),
+        native: host_code(config, &key),
         titles: set.titles,
     };
     Ok(staged(source, key, files, media, choice.source, trace))
@@ -648,6 +659,7 @@ pub(crate) mod tests {
             ports: controllers(config, &key),
             render: render_config(config, &key),
             execution: config.launch_profile(System::Dc, &key),
+            native: host_code(config, &key),
             titles: vec!["Disc 1".into()],
         };
         let files = save_files(folders, config, &key);
@@ -865,6 +877,18 @@ pub(crate) mod tests {
         let staged = synthetic(&folders, &Config::default());
         assert_eq!(staged.dc_titles().unwrap(), ["Disc 1"]);
         assert!(!staged.save_enabled);
+    }
+
+    #[test]
+    fn host_code_is_off_and_has_no_row_in_the_settings() {
+        let mut config = Config::default();
+        assert!(!host_code(&config, "game"));
+        for (value, on) in [("on", true), ("off", false), ("", false)] {
+            config.options.insert(HOST_CODE_KEY.into(), value.into());
+            assert_eq!(host_code(&config, "game"), on);
+        }
+        let (_, rows) = options();
+        assert!(rows.iter().all(|row| row.key != HOST_CODE_KEY));
     }
 
     #[test]

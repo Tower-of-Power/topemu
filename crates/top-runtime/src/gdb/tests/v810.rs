@@ -13,9 +13,7 @@ use super::super::{
     GdbConfig,
     server::{Handler, PacketAction},
 };
-
-#[path = "../../../../../testroms/pcfx/v810.rs"]
-mod fixture;
+use crate::v810_fixture as fixture;
 
 struct Silent;
 
@@ -36,12 +34,7 @@ fn session() -> PcfxSession {
     asm.op32(0x37, 1, 2, 0);
     asm.op16(0x1a, 0, 0);
     let bios = fixture::boot_image(&asm.finish()).into_boxed_slice();
-    let boot = PcfxBoot {
-        bios: PcfxBios::synthetic(bios).unwrap(),
-        fxbmp: false,
-        discs: Vec::new(),
-        program: None,
-    };
+    let boot = PcfxBoot::disc(PcfxBios::synthetic(bios).unwrap(), false, Vec::new());
     PcfxSession::boot(boot, NonZeroU64::MIN).unwrap()
 }
 

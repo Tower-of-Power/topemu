@@ -32,6 +32,10 @@ dc-windows --boot BOOT --disc DISC --states DIR          # the cost of each engi
 dc-windows --boot BOOT --disc DISC --states DIR --cut    # a restore and a rewind in each window
 ```
 
+The first command runs more than 3,600 fields in the reference loop. To split
+it, name one window at a time in the order of the table, such as
+`--window arcade`: it goes on from the latest earlier state in the folder.
+
 - Use the x86-64 release profile (fat LTO, one codegen unit, Rust 1.98.1).
   This run used a Ryzen 5 PRO 4650GE under concurrent build load.
 - Power on `Dc` with the North American retail profile, composite cable,

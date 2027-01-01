@@ -20,6 +20,11 @@ use top_arcade_naomi::{
 use top_holly::maple::{MapleEndpoint, MapleReplyPoll, Pattern};
 use top_state::{MemBlock, Pod, StateError};
 
+/// The part as the motherboard wires it, with the 32 KiB SRAM on its bus.
+const fn board_config(sw1_bits: u8) -> MieConfig {
+    MieConfig::standard(sw1_bits).with_external_ram(true)
+}
+
 /// Path `[8, 0, 1, 0]` (`ANMM`): the MIE with its ×8 EEPROM pins and the JVS
 /// board, and the controls the player holds. The Z80 of the MIE is the
 /// instance `[8, 0, 2, 0]`.
@@ -44,7 +49,7 @@ impl MieScalars {
         let node = &hardware.jvs_bus.nodes[0];
         let switches = map_switches_to_jvs(self.held_input.switches);
         if !self.held_input.valid()
-            || hardware.config != MieConfig::standard(sw1_bits)
+            || hardware.config != board_config(sw1_bits)
             || self.controller.z80_clock != tick.div_ceil(MIE_Z80_TICKS_PER_T)
             || hardware.jvs_bus.node_count != 1
             || node.profile != JvsNodeProfile::Type1Standard
@@ -139,7 +144,7 @@ impl NaomiMie {
     /// Returns [`StateError::Identity`] if the program does not fit its ROM.
     pub fn new(sw1_bits: u8, program: &[u8], eeprom: BoardEeprom) -> Result<Self, StateError> {
         let controller = MieController::new(
-            MieConfig::standard(sw1_bits),
+            board_config(sw1_bits),
             program,
             eeprom,
             JvsBus::single_type1(),
@@ -216,12 +221,12 @@ impl NaomiMie {
         Ok(())
     }
 
-    /// Visit the ×8 EEPROM and the internal RAM.
+    /// Visit the ×8 EEPROM, the internal RAM and the external RAM.
     pub fn visit_blocks(&self, visit: impl FnMut(&MemBlock)) {
         self.controller.visit_blocks(visit);
     }
 
-    /// Mutably visit the ×8 EEPROM and the internal RAM.
+    /// Mutably visit the ×8 EEPROM, the internal RAM and the external RAM.
     pub fn visit_blocks_mut(&mut self, visit: impl FnMut(&mut MemBlock)) {
         self.controller.visit_blocks_mut(visit);
     }

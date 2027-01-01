@@ -25,7 +25,7 @@ pub(super) fn mode(app: &mut Desktop) -> Option<MovieMode> {
     status.movie.map(|movie| movie.mode)
 }
 
-fn run_fields(app: &mut Desktop, fields: usize) {
+pub(super) fn run_fields(app: &mut Desktop, fields: usize) {
     let core = &mut game(app).core;
     command(core, Command::Pause);
     for _ in 0..fields {
@@ -51,6 +51,8 @@ fn open(app: &mut Desktop, dir: &Path, family: Family) {
 
 /// End the recording and read the file that the notice offers.
 pub(super) fn saved(app: &mut Desktop) -> top_runtime::movie::BenchMovie {
+    // The notice of an earlier movie may still be up.
+    app.copy_path = None;
     app.toggle_movie().unwrap();
     deliver_until(app, "the saved movie", |app| app.copy_path.is_some());
     barrier(app);
@@ -111,7 +113,7 @@ fn plays(app: &mut Desktop, movie: top_runtime::movie::BenchMovie, what: &str) {
 }
 
 /// The movie that has just been started ends as it was recorded.
-fn reproduces(app: &mut Desktop, what: &str) {
+pub(super) fn reproduces(app: &mut Desktop, what: &str) {
     let gone_on = top_i18n::t!("shell-notice-movie-go-on");
     deliver_until(app, "the end of the movie", |app| {
         let ended = |(said, _): &(String, f64)| said.contains(&gone_on);
@@ -234,7 +236,35 @@ fn a_jaguar_cartridge_plays_on_the_console_of_the_movie() {
     app.close().unwrap();
 }
 
-fn disc_state(app: &mut Desktop) -> (bool, u32, u32) {
+/// The name of a file decides how the desktop fits it, and the movie wins.
+#[test]
+fn a_jaguar_file_without_a_boot_header_plays_under_another_name() {
+    let scratch = Scratch::new("movie-jaguar-name");
+    let mut app = desktop(&scratch.0.join("config"));
+    let program = &jag::tests::authored_cartridge()[0x2000..];
+    let stage = |app: &Desktop, name| {
+        let path = write(&scratch.0, name, program);
+        let staged = jag::tests::stage_authored(&app.config.settings, &app.folders, &path);
+        staged.unwrap_or_else(|refusal| panic!("{}", refusal.problem.summary))
+    };
+    let mut staged = stage(&app, "a.rom");
+    staged.record_from_start();
+    app.start_with_movie(staged, None).unwrap();
+    answered(&mut app);
+    run_fields(&mut app, 2);
+    let movie = saved(&mut app);
+
+    let mut staged = stage(&app, "a.j64");
+    let folders = &app.folders;
+    staged
+        .set_movie(movie, &app.config.settings, folders)
+        .unwrap();
+    app.start_with_movie(staged, None).unwrap();
+    reproduces(&mut app, "another name");
+    app.close().unwrap();
+}
+
+pub(super) fn disc_state(app: &mut Desktop) -> (bool, u32, u32) {
     let tray = game(app).core.runtime.status().cd_tray;
     tray.expect("a drive").state()
 }

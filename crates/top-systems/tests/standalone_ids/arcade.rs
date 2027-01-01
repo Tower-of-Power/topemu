@@ -753,6 +753,7 @@ fn assert_naomi_v2_directory(file: &[u8]) {
             ([8, 0, 0, 0], 1),
             ([8, 0, 1, 0], 1),
             ([8, 0, 3, 0], 1),
+            ([8, 0, 3, 0], 2),
         ]
     );
 }
@@ -760,7 +761,7 @@ fn assert_naomi_v2_directory(file: &[u8]) {
 fn assert_naomi_driver_metadata(game: &top_systems::arcade::GameDef) {
     assert_eq!((BoardId::Naomi as u16, BoardId::Naomi.key()), (9, "naomi"));
     assert_eq!(game.driver.board_id, BoardId::Naomi);
-    assert_eq!(game.driver.epoch, 6);
+    assert_eq!(game.driver.epoch, 7);
     assert_eq!(game.driver.clock.numerator.get(), 529_200_000_000);
     assert_eq!(game.driver.dips.len(), 1);
     assert_eq!(game.driver.nvram.len(), 3);
@@ -821,7 +822,7 @@ fn naomi_board_nine_identity_chunks_and_file_restore() {
 
     let mut scratch = live.state_scratch();
     let (size, count) = live.arcade_file_requirements(&mut scratch).unwrap();
-    assert_eq!(count, 20);
+    assert_eq!(count, 21);
     let mut file = vec![0u8; size];
     let len = live.arcade_save_file(&mut file, &mut scratch, &[]).unwrap();
     file.truncate(len);

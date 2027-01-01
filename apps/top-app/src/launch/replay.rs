@@ -70,6 +70,7 @@ impl Staged {
             Launch::Ngp(start) => &**start,
             Launch::Odyssey(start) => &**start,
             Launch::Pce(start) => &**start,
+            Launch::Pcfx(media) => &**media,
             // An SG-1000 or SC-3000 starts the same way and has no row.
             Launch::Sms(start) if !start.settings.board().is_discrete_ti() => start,
             Launch::Snes(start) if start.replays() => &**start,
@@ -114,6 +115,9 @@ impl Staged {
         }
         if let Launch::Ngp(start) = &mut self.launch {
             start.fit_movie(&movie, config, folders)?;
+        }
+        if let Launch::Pcfx(media) = &mut self.launch {
+            media.fit_movie(&movie, config, folders)?;
         }
         if let Launch::Snes(start) = &mut self.launch {
             start.fit_movie(&movie, config, folders)?;

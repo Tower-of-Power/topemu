@@ -284,7 +284,7 @@ fn compare_console(movie: &Console, live: &Console) -> Result<(), Mismatch> {
 
 /// The first element of `movie` that `live` does not have at its place, or the
 /// first one that `live` has besides.
-fn first_difference<'a, T: PartialEq>(movie: &'a [T], live: &'a [T]) -> Option<&'a T> {
+pub(crate) fn first_difference<'a, T: PartialEq>(movie: &'a [T], live: &'a [T]) -> Option<&'a T> {
     let at = movie.iter().zip(live).take_while(|(a, b)| a == b).count();
     movie.get(at).or_else(|| live.get(at))
 }

@@ -5,15 +5,15 @@
 use std::{cell::RefCell, fs, num::NonZeroU64, rc::Rc};
 
 use serde_json::json;
-use top_core::{a8, a2600, a5200, cartridge, coleco, dc, intv, odyssey2, psx};
+use top_core::{a8, a2600, a5200, cartridge, coleco, intv, odyssey2, psx};
 use top_host_api::{
     AudioSink, CoreSession, DeviceInput, DevicePath, Effect, EffectSink, ExecutionPhase,
     FrameOutputs, HostEvent, KeySet, PcmBatch, RunControl, RunOutcome, StopReason, TapeStatus,
     Time, VideoOut,
 };
 use top_session::{
-    A8Session, A2600Session, A2600Settings, A5200Seed, A5200Session, ColecoSession, DcSession,
-    IntvSession, Odyssey2Session, PsxSession,
+    A8Session, A2600Session, A2600Settings, A5200Seed, A5200Session, ColecoSession, IntvSession,
+    Odyssey2Session, PsxSession,
     a8::{A8Boot, A8FirmwareOrigin},
     coleco::ColecoBoot,
     intv::IntvBoot,
@@ -257,21 +257,6 @@ fn supercharger() -> A2600Session {
     .unwrap()
 }
 
-fn dreamcast() -> DcSession {
-    let mut boot = vec![0; 0x20_0000];
-    // BRA to the reset vector, NOP in its delay slot.
-    boot[..4].copy_from_slice(&[0xfe, 0xaf, 0x09, 0x00]);
-    DcSession::boot_console(
-        dc::ConsoleProfile::default(),
-        boot.into(),
-        dc::DiscSet::default(),
-        top_host_api::clock::CivilTime::Y2000,
-        INSTANCE,
-        &top_core::work::Serial,
-    )
-    .unwrap()
-}
-
 fn playstation() -> PsxSession {
     PsxSession::boot(
         psx::ConsoleProfile::new(psx::MainBoard::Pu18, psx::ConsoleRegion::NorthAmerica),
@@ -300,6 +285,27 @@ impl Host {
             clock,
             record: self.0.clone(),
         })
+    }
+
+    /// With `blocks` in Balanced, on a host that has no host code.
+    fn dreamcast(&self, blocks: bool) -> Box<dyn Machine> {
+        let mut boot = vec![0; 0x20_0000];
+        // BRA to the reset vector, NOP in its delay slot.
+        boot[..4].copy_from_slice(&[0xfe, 0xaf, 0x09, 0x00]);
+        let mut core = top_session::DcSession::boot_console(
+            top_core::dc::ConsoleProfile::default(),
+            boot.into(),
+            top_core::dc::DiscSet::default(),
+            top_host_api::clock::CivilTime::Y2000,
+            INSTANCE,
+            &top_core::work::Serial,
+        )
+        .unwrap();
+        if blocks {
+            core.set_play(true);
+            core.set_native_blocks(Err("no executable memory".into()));
+        }
+        self.board("Dreamcast", core, top_session::DcSession::cut)
     }
 }
 
@@ -336,7 +342,8 @@ impl Opener for Host {
                 self.board("Atari 5200", core, A5200Session::cut)
             }
             "a8" => self.board("Atari XEGS", xegs(request)?, A8Session::cut),
-            "dc" => self.board("Dreamcast", dreamcast(), DcSession::cut),
+            "dc" => self.dreamcast(false),
+            "dc-blocks" => self.dreamcast(true),
             "psx" => self.board("PlayStation", playstation(), PsxSession::cut),
             "coleco" => {
                 let mut core = ColecoSession::boot(
@@ -563,6 +570,22 @@ fn playstation_pad_takes_the_retropad_names() {
     ] {
         assert!(call(&mut server, "input.set", refused).is_err());
     }
+}
+
+#[test]
+fn status_says_how_a_dreamcast_runs_host_code() {
+    let (mut exact, _) = open("dc");
+    let status = call(&mut exact, "run.status", json!({})).unwrap();
+    assert!(status.get("host_code").is_none());
+
+    let (mut blocks, _) = open("dc-blocks");
+    call(&mut blocks, "run.step_frames", json!({"frames": 1})).unwrap();
+    let status = call(&mut blocks, "run.status", json!({})).unwrap();
+    let view = &status["host_code"];
+    assert_eq!(view["state"], "refused");
+    assert_eq!(view["reason"], "no executable memory");
+    assert_eq!(view["runs"], 0);
+    assert!(view["block_instructions"].is_u64());
 }
 
 // Write work RAM and upper 2M Word RAM, then read the latter through a mirror.

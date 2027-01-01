@@ -37,7 +37,8 @@
 //! cannot make one gives the reason instead, and the cached interpreter runs
 //! every block. [`DcSession::native_blocks`] says which of the two happens, and
 //! the reason of a backend that was lost later. The debugger has it as
-//! `DcProbeExt::dc_native`, but no page shows it yet.
+//! `DcProbeExt::dc_native` and `run.status` shows it over MCP, but no page does
+//! yet.
 //!
 //! [`DcSession::boot_with_vmus`] also fits memory units in the controllers.
 //! Their panels and speakers go to [`CoreSession::aux`] (ADR-0078 step 2).

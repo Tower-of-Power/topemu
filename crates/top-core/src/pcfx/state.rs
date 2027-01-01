@@ -781,6 +781,13 @@ impl System<Pcfx> {
         self.machine.sys.params.fingerprint()
     }
 
+    /// SHA-256 and length of the BIOS image in the machine.
+    #[must_use]
+    pub fn pcfx_bios_identity(&self) -> ([u8; 32], u64) {
+        let bios = &self.machine.sys.params.medium[0];
+        (bios.hash, bios.len)
+    }
+
     /// # Errors
     /// Refuses a provisional cut or short output buffer.
     pub fn pcfx_encode(

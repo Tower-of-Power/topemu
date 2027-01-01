@@ -87,6 +87,15 @@
 //! 8. **Side-effect-free inspection.** [`MieBus::peek_mem`] and
 //!    [`MieBus::peek_io`] never pop the UART, move an EEPROM pin or acknowledge
 //!    an interrupt.
+//! 9. **External RAM belongs to the board.** The NAOMI motherboard has two
+//!    `62256` parts: the battery SRAM of the SH-4 and one for this part. The
+//!    Sega program (SHA-1 `864d14d58732dd4e2ee538ccc71fa8df7013ba06`) needs the
+//!    second one. It tests `8000-FFFF` and writes the result to `F000`. Its
+//!    stack starts at `FFFF`. The host can upload a program, which starts at
+//!    `8010`. Without the RAM the upload is lost, and the Z80 executes `FF`
+//!    (`RST 38h`) and never answers (`single-source` for the population,
+//!    `[I 29-73]`, `naomi.cpp:41-74,118-150`. A run of the program shows the
+//!    rest).
 //!
 //! # Known unknowns
 //!
@@ -103,7 +112,7 @@
 //! - `[I]` MAME `163c0f30944484b8689670514e2d4e06ffbf1f40`:
 //!   `src/mame/sega/mie.cpp:29-73,108-179,183-215,243-295,317-381`,
 //!   `src/mame/sega/mie.h:98-112`,
-//!   `src/mame/sega/naomi.cpp:1590-1614,3033-3054`,
+//!   `src/mame/sega/naomi.cpp:41-74,118-150,1590-1614,3033-3054`,
 //!   `src/devices/machine/jvshost.cpp:106-114` (`single-source`). Flycast
 //!   replaces the MIE with a high-level reply builder, so it confirms none of
 //!   these registers or pins.

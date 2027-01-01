@@ -167,7 +167,8 @@ pub const DRIVER: DriverInfo = DriverInfo {
     // 4: the SH-4 port no longer reports the monitor switch on bits 9:8, so the
     // same state answers a port read with another word.
     // 5: a write to the cartridge data port advances the PIO address.
-    epoch: 6,
+    // 7: the MIE has its 32 KiB external RAM.
+    epoch: 7,
     clock: ClockRatio::new(GRID_HZ, 1),
     screen: ScreenSpec {
         width: 858,

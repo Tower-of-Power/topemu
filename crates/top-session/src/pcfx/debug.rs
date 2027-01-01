@@ -239,7 +239,7 @@ impl PcfxSession {
     }
 
     fn admit_debug(&self) -> Result<(), DebugError> {
-        if self.integrity_mode() || self.playback.is_some() {
+        if self.integrity_mode() {
             return Err(DebugError::Refused);
         }
         Ok(())
@@ -302,7 +302,6 @@ impl PcfxSession {
     /// rewindable observer. A/V and observer output use the same replay mark.
     pub(super) fn debugger_run(&mut self, target: Time) -> Result<Option<StopReason>, StopReason> {
         if self.integrity_mode()
-            || self.playback.is_some()
             || self
                 .debug
                 .as_deref()
@@ -920,7 +919,6 @@ impl Probe for PcfxSession {
 
     fn armed(&self) -> bool {
         !self.integrity_mode()
-            && self.playback.is_none()
             && self.debug.as_deref().is_some_and(|debug| {
                 debug.collecting() || debug.exec.obs.step().is_some() || !debug.freezes.is_empty()
             })
