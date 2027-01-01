@@ -6,6 +6,7 @@
 //! The high-water mark of the cursor is the exact file length.
 
 pub mod atomiswave;
+pub mod capcom_zn;
 pub mod cps1;
 pub mod cps2;
 pub mod cps3;
