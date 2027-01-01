@@ -408,12 +408,14 @@ fn run() {
         let before = per_field
             .as_mut()
             .map(|(counter, _)| (counter.read().unwrap(), session.benchmark_retirements()));
+        let wall = Instant::now();
         pixels += field_control(&mut session, &mut audio, CONTROL, row != "corpus");
+        let wall = u64::try_from(wall.elapsed().as_nanos()).unwrap();
         if let Some((counter, rows)) = &mut per_field {
             let (count, [master, slave]) = before.unwrap();
             let count = counter.read().unwrap() - count;
             let after = session.benchmark_retirements();
-            rows.push([count, after[0] - master, after[1] - slave]);
+            rows.push([count, after[0] - master, after[1] - slave, wall]);
         }
         if validate {
             hashes.push(format!("{:016x}", session.state_hash().unwrap()));
