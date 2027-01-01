@@ -37,13 +37,13 @@ pub struct CartridgeSet {
     pub set: RomSetDef,
 }
 
-/// *Street Fighter III 3rd Strike* (MAME `cps3.cpp:900`).
+/// `sfiii3` and its variants (MAME `cps3.cpp:900`).
 const THIRD_STRIKE: Security = Security {
     key: [0xa554_32b4, 0x0c12_9981],
     plain_operands: false,
 };
 
-/// *JoJo's Bizarre Adventure* (MAME `cps3.cpp:901`).
+/// `jojoba` and its variants (MAME `cps3.cpp:901`).
 const BIZARRE_ADVENTURE: Security = Security {
     key: [0x2332_3ee3, 0x0302_1972],
     plain_operands: false,
