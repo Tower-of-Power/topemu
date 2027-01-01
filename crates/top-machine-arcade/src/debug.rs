@@ -60,7 +60,7 @@ pub const STACK: u8 = 0xff;
 /// The address of an access as an event carries it.
 #[must_use]
 pub const fn event_address(space: u8, address: u32) -> u32 {
-    (space as u32) << 24 | address
+    ((space as u32) << 24) | address
 }
 
 /// A board that a debugger can enter. Reads have no effect on it.
@@ -129,6 +129,9 @@ pub(crate) struct Access {
 }
 
 pub(crate) fn report_access<X: Exec>(run: &mut Execution<'_, X>, access: &Access) {
+    if !X::OBSERVED {
+        return;
+    }
     let bus = Some((access.bus, access.address));
     for (space, address) in [bus, access.place].into_iter().flatten() {
         run.probe(&ProbeEvent::After {
@@ -154,6 +157,9 @@ pub(crate) fn report_instruction<X: Exec>(
     stack: u16,
     at: u64,
 ) {
+    if !X::OBSERVED {
+        return;
+    }
     run.probe(&ProbeEvent::After {
         master,
         addr: event_address(STACK, 0),
