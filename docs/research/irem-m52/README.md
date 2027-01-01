@@ -104,6 +104,10 @@ The resistor networks are 1 kΩ, 470 Ω, 220 Ω for three-bit and 470 Ω, 220 Ω
 - **Road.** 64 × 32 cells of 8 × 8 at three bits: code, then attribute (bits 7–6 code high, 5 flip
   X, 4 flip Y, 3–0 colour). 9000 and A000 hold a nine-bit scroll for the first 192 lines. The last
   64 lines do not scroll (`travrusa.cpp:294,316,396`).
+  The axes of the two flip bits were first written here the other way round. The helper that the
+  reference uses takes bit 1 of its argument as X and bit 0 as Y (`src/emu/tilemap.h:813`), and it
+  gets attribute bits 5–4. The pictures agree: with the axes exchanged, the left edge of the road,
+  the Shot Rider logo and the Tropical Angel title differ from the reference (confidence: high).
 - **Priority.** Pens 6 and 7 of colour 15 cover sprites, which gives the tunnels. All else is behind
   them ([U-6587](../../unknowns/U-6587-travrusa-tunnel-priority.md)). Sprites only show on the first
   192 lines and pen 0 is transparent (`travrusa.cpp:316,337,373`).
