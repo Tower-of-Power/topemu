@@ -194,7 +194,7 @@ impl Cabinet {
     }
 
     pub(crate) fn set_inputs(&mut self, held: CabinetInput) {
-        let mut contacts = Contacts::default();
+        let mut contacts = Contacts::NONE;
         for (closed, player) in contacts.players.iter_mut().zip(held.players) {
             for (bit, contact) in KEYS {
                 if player.bits & bit != 0 {

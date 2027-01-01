@@ -373,10 +373,7 @@ impl Registers {
             level_id: 0,
             reset_id: 0,
             reset_since: 0,
-            contacts: Contacts {
-                players: [0; 2],
-                cabinet: 0,
-            },
+            contacts: Contacts::NONE,
         }
     }
 

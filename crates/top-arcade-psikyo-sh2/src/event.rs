@@ -82,7 +82,7 @@ impl Irq {
 }
 
 /// Sources that hold their request. Nothing here knows the CPU mask.
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Pending {
     sources: u8,
 }
