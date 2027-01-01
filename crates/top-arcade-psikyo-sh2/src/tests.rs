@@ -155,12 +155,17 @@ fn in_order(mut trace: Trace) -> Trace {
     trace
 }
 
+/// First place where two long lists differ. Printing them would not help.
+fn difference<T: PartialEq>(a: &[T], b: &[T]) -> Option<usize> {
+    (0..a.len().max(b.len())).find(|&i| a.get(i) != b.get(i))
+}
+
 fn same(a: &Board, b: &Board) {
     assert_eq!(a.tick(), b.tick());
-    assert!(a.work_ram() == b.work_ram());
-    assert!(a.video_banks() == b.video_banks());
-    assert!(a.captured_objects() == b.captured_objects());
-    assert!(a.eeprom() == b.eeprom());
+    assert_eq!(difference(a.work_ram(), b.work_ram()), None);
+    assert_eq!(difference(a.video_banks(), b.video_banks()), None);
+    assert_eq!(difference(a.captured_objects(), b.captured_objects()), None);
+    assert_eq!(difference(a.eeprom(), b.eeprom()), None);
     assert_eq!(a.pending(), b.pending());
     assert_eq!(a.cpu().state().regs, b.cpu().state().regs);
 }
@@ -191,8 +196,7 @@ fn compare(
     };
     let (board, trace) = run(&[u64::MAX / 2], false, true);
     let (oracle, expected) = run(&[7], true, true);
-    if let Some(i) = (0..trace.len().max(expected.len())).find(|&i| trace.get(i) != expected.get(i))
-    {
+    if let Some(i) = difference(&trace, &expected) {
         panic!(
             "event {i}: {:?}, expected {:?}",
             trace.get(i),
@@ -201,7 +205,7 @@ fn compare(
     }
     same(&board, &oracle);
     let (uneven, other) = run(&[1, 5, 13, 701, 21, 40_000], false, true);
-    assert!(other == expected);
+    assert_eq!(difference(&other, &expected), None);
     same(&uneven, &oracle);
     let (silent, none) = run(&[u64::MAX / 2], false, false);
     assert!(none.is_empty());
