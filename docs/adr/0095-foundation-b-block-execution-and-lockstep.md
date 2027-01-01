@@ -183,6 +183,9 @@ x86-64 and ARM64 recompiler back-ends (`K-04`, `K-05`, `PERF-05`..`PERF-08`).
      epoch of every touched page in O(pages touched) and surgically evicts all
      cached blocks whose `PageSpan` intersects those pages (including blocks
      that span a page boundary).
+     An engine that keeps the exact bytes its blocks were decoded from may leave
+     a page alone when a write touches none of them: a program whose variables
+     share a page with its code would otherwise lose the page at every store.
    - **Explicit cache maintenance:** Instructions such as `ICBI`, `OCBWB`,
      `CCR.ICI` (`crates/top-sh7750/src/cache.rs:19–25`), ARM instruction-cache
      invalidation, or MIPS `CACHE` invalidate either the addressed page span or

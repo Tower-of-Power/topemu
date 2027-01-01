@@ -849,6 +849,81 @@ fn fast_ram_mirrors_64bit_fmov_cross_mirror_smc_and_bitmap() {
 }
 
 #[test]
+fn a_variable_next_to_code_leaves_the_blocks_alone() {
+    let mut chip = Sh7750::power_on(0, VERSION);
+    let mut mem = PlatformMemory::new();
+    chip.cpu.regs.pc = P1_RAM + 0x1000;
+    chip.cpu.regs.sr = sr::MD | sr::BL;
+    chip.cpu.regs.r[1] = P1_RAM + 0x1014; // the variable, right after the code
+    chip.cpu.regs.r[7] = P1_RAM + 0x1002; // the instruction that is patched
+    chip.cpu.regs.r[8] = u32::from(add_imm(0, 5));
+    chip.cpu.regs.r[9] = 100;
+    mem.write_ram_words(
+        0x1000,
+        &[
+            mov_l_store(0, 1),
+            add_imm(0, 1), // patched to ADD #5, R0
+            mov_l_load(1, 2),
+            add_reg(2, 3),
+            dt(9),
+            bf(-7), // 0x1000
+            mov_w_store(8, 7),
+            mov_imm(9, 8),
+            bra(-10), // 0x1000
+            nop(),
+        ],
+    );
+
+    let mut harness = make_harness(&chip, mem, Sh4PlayConfig::new(), Mutant::None);
+    for _ in 0..4 {
+        harness.step(LockstepStep::new(40, 64)).expect("lockstep");
+    }
+    let turns = harness.exact().chip.cpu.regs.r[0];
+    assert!((10..100).contains(&turns), "{turns} turns");
+    let engine = &harness.play().engine;
+    let (stats, fast) = (engine.stats(), engine.fast_mem_stats());
+    assert_eq!(stats.write_invalidations, 0);
+    assert_eq!(fast.bitmap_triggered_invalidations, 0);
+    assert!(fast.bitmap_skipped_invalidations >= u64::from(turns));
+    // At most one block for each instruction of the loop where a step can stop.
+    assert!(stats.blocks_compiled <= 6, "{stats:?}");
+
+    // A store to an instruction of the same page still drops the blocks.
+    for _ in 0..12 {
+        harness.step(LockstepStep::new(200, 320)).expect("lockstep");
+    }
+    assert_eq!(
+        harness.exact().mem.ram[0x1002..0x1004],
+        add_imm(0, 5).to_le_bytes()
+    );
+    assert!(harness.play().engine.stats().write_invalidations > 0);
+    assert_eq!(harness.exact().mem.ram, harness.play().mem.ram);
+}
+
+#[test]
+fn a_store_into_the_running_block_ends_it_with_and_without_a_cache() {
+    for config in [
+        Sh4PlayConfig::new(),
+        Sh4PlayConfig::new().with_cache_capacity(0),
+    ] {
+        let mut chip = Sh7750::power_on(0, VERSION);
+        let mut mem = PlatformMemory::new();
+        chip.cpu.regs.pc = P1_RAM + 0x1000;
+        chip.cpu.regs.sr = sr::MD | sr::BL;
+        chip.cpu.regs.r[0] = 0;
+        chip.cpu.regs.r[7] = P1_RAM + 0x1004;
+        chip.cpu.regs.r[8] = u32::from(add_imm(0, 5));
+        mem.write_ram_words(
+            0x1000,
+            &[mov_w_store(8, 7), nop(), add_imm(0, 1), bra(-2), nop()],
+        );
+        let mut harness = make_harness(&chip, mem, config, Mutant::None);
+        harness.step(LockstepStep::new(20, 32)).expect("lockstep");
+        assert_eq!(harness.play().chip.cpu.regs.r[0], 5);
+    }
+}
+
+#[test]
 fn fast_store_queue_ram_smc_ta_fifo_mmu_and_sqmd_fault() {
     let mut chip = Sh7750::power_on(0, VERSION);
     let mut mem = PlatformMemory::new();

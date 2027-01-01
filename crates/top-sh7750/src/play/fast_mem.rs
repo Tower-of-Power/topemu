@@ -27,10 +27,12 @@
 //!   code-page invalidation; non-RAM targets (PVR2 TA FIFO `0x1000_0000`, YUV,
 //!   VRAM) forward cleanly through [`External::write_burst`].
 //! - **Code-page presence bitmap ([`CodePageBitmap`]):** Tracks which 1 KiB
-//!   canonical physical pages currently hold compiled blocks so data writes to
-//!   stack/heap/buffer pages skip `CodePageTracker::invalidate_write` in one
-//!   bit-test while writes to cached code pages (including mirror aliases)
-//!   always invalidate surgically.
+//!   canonical physical pages currently hold compiled blocks, and which
+//!   instruction words of those pages the blocks were made from. A data write to
+//!   a page without code skips `CodePageTracker::invalidate_write` in one
+//!   bit-test. A write next to code, such as a variable or a stack in the same
+//!   page, skips it after a second look. A write to a compiled word (including
+//!   mirror aliases) always invalidates the page.
 //! - **Operand-cache coherence:** On-chip OC-RAM (`0x7C00_0000..=0x7FFF_FFFF`
 //!   with `CCR.OCE && CCR.ORA`) and P4 cache/TLB arrays (`0xF0..=0xFF`) are
 //!   resolved before external memory in [`crate::chip`], so this fast path
@@ -53,13 +55,14 @@
 
 use alloc::boxed::Box;
 use alloc::vec;
+use alloc::vec::Vec;
 use core::fmt;
 
 use top_state::MemBlock;
 
 use crate::chip::{BURST, External, Owed};
 use crate::peripherals::EXTERNAL_MASK;
-use crate::play::PAGE_SHIFT;
+use crate::play::{PAGE_SHIFT, PAGE_SIZE};
 
 /// Maximum number of physical fast regions registered in a [`FastMemTable`] or
 /// [`FastRamMap`].
@@ -168,8 +171,8 @@ pub struct FastMemoryStats {
     /// `PREF @Rn` 32-byte Store Queue bursts forwarded through
     /// [`External::write_burst`] (e.g. Area 4 TA FIFO, YUV, VRAM, or disabled).
     pub sq_slow_bursts: u64,
-    /// Data writes whose target canonical code page(s) held zero cached blocks
-    /// and were skipped in O(1) by [`CodePageBitmap`].
+    /// Data writes that touched no compiled instruction word and were skipped
+    /// by [`CodePageBitmap`].
     pub bitmap_skipped_invalidations: u64,
     /// Data writes that matched [`CodePageBitmap`] and triggered surgical
     /// `CodePageTracker` invalidation.
@@ -1120,16 +1123,28 @@ impl<E: External + ?Sized> FastMemoryBus for FastBusBridge<'_, E> {
     }
 }
 
-/// Dense 1-bit-per-page presence bitmap over all 524,288 1 KiB SH-4 physical
-/// code pages (`64 KiB`, transient runtime state, never serialised).
+/// `u64` lanes that hold one bit for each instruction word of a code page.
+const PAGE_LANES: usize = PAGE_SIZE as usize / 2 / 64;
+
+/// Which instruction words of the 29-bit physical address space hold compiled
+/// code (transient runtime state, never serialised).
 ///
-/// Allows data stores and Store Queue bursts to test in one shift and bitmask
-/// whether `[phys, phys + len)` intersects any page that currently holds
-/// compiled code blocks before invoking `CodePageTracker` invalidation.
+/// The first level is one bit for each of the 524,288 1 KiB pages (`64 KiB`), so
+/// a data store or Store Queue burst to a page without code costs one shift and
+/// one mask. Only a page with code has a second level, one bit for each 16-bit
+/// word. It lets a write next to code leave the blocks alone: the decoded form of
+/// a block depends on the words of its instructions and on nothing else.
+///
+/// Bits are only ever removed a page at a time, together with every block of that
+/// page, so a word of a live block is always marked.
 #[derive(Clone, Debug)]
 pub struct CodePageBitmap {
     words: Box<[u64]>,
     marked_pages: u32,
+    /// Index into `code` for each page that is marked. Stale for the others.
+    slots: Box<[u32]>,
+    code: Vec<[u64; PAGE_LANES]>,
+    free: Vec<u32>,
 }
 
 impl CodePageBitmap {
@@ -1139,6 +1154,9 @@ impl CodePageBitmap {
         Self {
             words: vec![0_u64; BITMAP_WORDS].into_boxed_slice(),
             marked_pages: 0,
+            slots: vec![0_u32; PHYSICAL_CODE_PAGES].into_boxed_slice(),
+            code: Vec::new(),
+            free: Vec::new(),
         }
     }
 
@@ -1154,25 +1172,54 @@ impl CodePageBitmap {
         if self.marked_pages != 0 {
             self.words.fill(0);
             self.marked_pages = 0;
+            self.code.clear();
+            self.free.clear();
         }
     }
 
-    /// Marks canonical physical 1 KiB `page` as holding at least one cached
-    /// block.
-    #[inline]
+    /// Marks every word of canonical physical 1 KiB `page` as compiled code.
     pub fn mark_page(&mut self, page: u64) {
         let Ok(idx) = usize::try_from(page) else {
             return;
         };
-        if idx >= PHYSICAL_CODE_PAGES {
+        if idx < PHYSICAL_CODE_PAGES {
+            let slot = self.slot_for(idx);
+            self.code[slot] = [u64::MAX; PAGE_LANES];
+        }
+    }
+
+    /// Marks the instruction words that intersect
+    /// `[canon_phys, canon_phys + byte_len)` as compiled code. The range must not
+    /// leave the 1 KiB page of `canon_phys`, which no block does.
+    pub fn mark_code(&mut self, canon_phys: u32, byte_len: u32) {
+        if byte_len == 0 {
             return;
         }
+        let start = canon_phys & EXTERNAL_MASK;
+        let first = start & (PAGE_SIZE - 1);
+        let last = first + (byte_len - 1);
+        debug_assert!(last < PAGE_SIZE, "a block stays inside one page");
+        let slot = self.slot_for((start >> PAGE_SHIFT) as usize);
+        for (lane, mask) in lanes(first, last.min(PAGE_SIZE - 1)) {
+            self.code[slot][lane] |= mask;
+        }
+    }
+
+    /// The second level of page `idx`, empty when the page had no code.
+    fn slot_for(&mut self, idx: usize) -> usize {
         let word = &mut self.words[idx >> 6];
         let mask = 1_u64 << (idx & 63);
         if *word & mask == 0 {
             *word |= mask;
             self.marked_pages = self.marked_pages.saturating_add(1);
+            let slot = self.free.pop().unwrap_or_else(|| {
+                self.code.push([0; PAGE_LANES]);
+                u32::try_from(self.code.len() - 1).expect("at most one slot for each page")
+            });
+            self.code[slot as usize] = [0; PAGE_LANES];
+            self.slots[idx] = slot;
         }
+        self.slots[idx] as usize
     }
 
     /// Clears canonical physical 1 KiB `page` after every cached block on it
@@ -1190,6 +1237,7 @@ impl CodePageBitmap {
         if *word & mask != 0 {
             *word &= !mask;
             self.marked_pages = self.marked_pages.saturating_sub(1);
+            self.free.push(self.slots[idx]);
         }
     }
 
@@ -1209,9 +1257,8 @@ impl CodePageBitmap {
         (self.words[idx >> 6] >> (idx & 63)) & 1 != 0
     }
 
-    /// Returns `true` if any canonical 1 KiB physical page intersecting
-    /// `[canon_phys, canon_phys + byte_len)` (modulo the 29-bit external
-    /// address space) holds cached code.
+    /// Returns `true` if `[canon_phys, canon_phys + byte_len)` (modulo the
+    /// 29-bit external address space) touches a compiled instruction word.
     #[inline]
     #[must_use]
     pub fn intersects_range(&self, canon_phys: u32, byte_len: u32) -> bool {
@@ -1223,38 +1270,34 @@ impl CodePageBitmap {
         }
         let start = canon_phys & EXTERNAL_MASK;
         let end = start.wrapping_add(byte_len - 1) & EXTERNAL_MASK;
-        let first_page = u64::from(start) >> PAGE_SHIFT;
-        let last_page = u64::from(end) >> PAGE_SHIFT;
         if end < start {
-            // Range wrapped the 29-bit physical space: check both tail and head.
-            let mut page = first_page;
-            let total_pages = PHYSICAL_CODE_PAGES as u64;
-            while page < total_pages {
-                if self.has_code(page) {
-                    return true;
-                }
-                page += 1;
-            }
-            let mut head = 0_u64;
-            while head <= last_page {
-                if self.has_code(head) {
-                    return true;
-                }
-                head += 1;
-            }
-            return false;
+            // The range wrapped the 29-bit physical space.
+            return self.touches_code(start, EXTERNAL_MASK) || self.touches_code(0, end);
         }
-        if first_page == last_page {
-            return self.has_code(first_page);
-        }
-        let mut page = first_page;
-        while page <= last_page {
-            if self.has_code(page) {
-                return true;
+        self.touches_code(start, end)
+    }
+
+    /// [`Self::intersects_range`] for `start..=end` without a wrap.
+    #[inline]
+    fn touches_code(&self, start: u32, end: u32) -> bool {
+        let (first, last) = (start >> PAGE_SHIFT, end >> PAGE_SHIFT);
+        (first..=last).any(|page| {
+            if !self.has_code(u64::from(page)) {
+                return false;
             }
-            page += 1;
-        }
-        false
+            let from = if page == first {
+                start & (PAGE_SIZE - 1)
+            } else {
+                0
+            };
+            let to = if page == last {
+                end & (PAGE_SIZE - 1)
+            } else {
+                PAGE_SIZE - 1
+            };
+            let code = &self.code[self.slots[page as usize] as usize];
+            lanes(from, to).any(|(lane, mask)| code[lane] & mask != 0)
+        })
     }
 
     /// Clears every canonical 1 KiB page intersecting
@@ -1294,6 +1337,18 @@ impl CodePageBitmap {
             page += 1;
         }
     }
+}
+
+/// The lanes and masks of the instruction words that hold the bytes
+/// `first..=last` of a page.
+#[inline]
+fn lanes(first: u32, last: u32) -> impl Iterator<Item = (usize, u64)> {
+    let (from, to) = (first >> 1, last >> 1);
+    (from >> 6..=to >> 6).map(move |lane| {
+        let low = if lane == from >> 6 { from & 63 } else { 0 };
+        let high = if lane == to >> 6 { to & 63 } else { 63 };
+        (lane as usize, (u64::MAX << low) & (u64::MAX >> (63 - high)))
+    })
 }
 
 impl Default for CodePageBitmap {
@@ -1459,6 +1514,44 @@ mod tests {
         assert!(mirror_map.write_burst(0x0C00_0FE0, &[0x11; BURST]));
         assert!(!mirror_map.write_burst(0x0C00_0FF0, &[0x22; BURST]));
         assert_eq!(mirror_map.read32(0x0C00_0FFE), None);
+    }
+
+    #[test]
+    fn code_page_bitmap_tells_code_from_the_data_next_to_it() {
+        let mut bitmap = CodePageBitmap::new();
+        // Six instructions at 0x0C00_1078, across two lanes of the page.
+        bitmap.mark_code(0x0C00_1078, 12);
+        assert_eq!(bitmap.marked_pages(), 1);
+        assert!(bitmap.has_code(u64::from(0x0C00_1078_u32) >> 10));
+        for byte in 0x1078..0x1084 {
+            assert!(bitmap.intersects_range(0x0C00_0000 + byte, 1), "{byte:#x}");
+        }
+        assert!(!bitmap.intersects_range(0x0C00_1000, 0x78));
+        assert!(!bitmap.intersects_range(0x0C00_1084, 0x37C));
+        assert!(bitmap.intersects_range(0x0C00_1076, 4));
+        assert!(bitmap.intersects_range(0x0C00_1082, 4));
+        assert!(bitmap.intersects_range(0x0C00_0C00, 0xC00));
+        assert!(!bitmap.intersects_range(0x0C00_0C00, 0x478));
+
+        // Another block of the page adds its words, one of another page does not.
+        bitmap.mark_code(0x0C00_13FC, 4);
+        bitmap.mark_code(0x0C00_1400, 2);
+        assert_eq!(bitmap.marked_pages(), 2);
+        assert!(bitmap.intersects_range(0x0C00_1078, 2));
+        assert!(bitmap.intersects_range(0x0C00_13FE, 1));
+        assert!(!bitmap.intersects_range(0x0C00_1402, 4));
+
+        // The blocks of a page go together, and so do its bits. The room of the
+        // page is used again without what it held.
+        bitmap.clear_range(0x0C00_1078, 1);
+        assert_eq!(bitmap.marked_pages(), 1);
+        assert!(!bitmap.intersects_range(0x0C00_1000, 0x400));
+        bitmap.mark_code(0x0C00_2000, 2);
+        assert!(bitmap.intersects_range(0x0C00_2000, 1));
+        assert!(!bitmap.intersects_range(0x0C00_2002, 0x3FE));
+        assert!(bitmap.intersects_range(0x0C00_1400, 2));
+        bitmap.clear();
+        assert!(!bitmap.intersects_range(0, 0x2000_0000));
     }
 
     #[test]
