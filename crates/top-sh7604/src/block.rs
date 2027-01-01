@@ -444,7 +444,7 @@ impl Sh7604 {
         let mut ex = first_at;
         let mut issue = first_at;
         // From the ID of a branch target to its EX.
-        let mut lead = 0;
+        let mut since_id = 0;
         let mut spent = 0;
         let mut retired = 0_u64;
         let mut latch = None;
@@ -477,7 +477,7 @@ impl Sh7604 {
                 let place = half + k;
                 let decoded = &block.pairs[(place >> 1) & 7][place & 1];
                 let here = pc.wrapping_add(2 * u32::from(k.to_le_bytes()[0]));
-                let shared = if k == 0 { shares } else { op.shares };
+                let joined = if k == 0 { shares } else { op.shares };
                 match op.kind {
                     Kind::Register => {
                         self.s.regs.apply_register_form(decoded.op, decoded.word);
@@ -500,18 +500,18 @@ impl Sh7604 {
                         }
                         latch = Some(operand);
                         qualified_at = id;
-                        ex = if shared { ma } else { now };
+                        ex = if joined { ma } else { now };
                         id = ex;
-                        issue = now - lead;
-                        lead = 0;
-                        ma = if shared { now } else { now + TICK };
+                        issue = now - since_id;
+                        since_id = 0;
+                        ma = if joined { now } else { now + TICK };
                         now = ma + TICK;
                         spent += 3;
                         k += 1;
                         continue;
                     }
                     Kind::Branch | Kind::Delayed | Kind::Jump => {
-                        let link = self.s.regs.pr;
+                        let old_pr = self.s.regs.pr;
                         self.s.regs.pc = here;
                         let (after, slot, slots) =
                             self.s.regs.branch_flow(decoded.op, decoded.word, false);
@@ -523,13 +523,13 @@ impl Sh7604 {
                             let Some(target_head) =
                                 (target & 1 == 0).then(|| self.peek_code(target)).flatten()
                             else {
-                                self.s.regs.pr = link;
+                                self.s.regs.pr = old_pr;
                                 break Some(GUARD);
                             };
                             let mut target_next = 0;
                             if target & 2 != 0 {
                                 let Some(code) = self.peek_code(ahead) else {
-                                    self.s.regs.pr = link;
+                                    self.s.regs.pr = old_pr;
                                     break Some(GUARD);
                                 };
                                 target_next = code;
@@ -540,7 +540,7 @@ impl Sh7604 {
                                 let load = Load::decode(slot.op).expect("decoded slot load");
                                 let operand = load.address(&self.s.regs, slot.word, ahead);
                                 let Some(way) = self.load_way(&operand) else {
-                                    self.s.regs.pr = link;
+                                    self.s.regs.pr = old_pr;
                                     break Some(GUARD);
                                 };
                                 Some((load, operand, way))
@@ -555,12 +555,12 @@ impl Sh7604 {
                             self.cached_fetch_index(target);
                             self.s.fetch_addr = target;
                             self.s.fetch_pair = true;
-                            now += if shared { TICK } else { 2 * TICK };
+                            now += if joined { TICK } else { 2 * TICK };
                             qualified_at = now;
                             ex = now;
                             id = now;
                             issue = now;
-                            lead = 0;
+                            since_id = 0;
                             if load.is_none() {
                                 self.s.regs.register_effect(slot.op, slot.word);
                             }
@@ -608,16 +608,15 @@ impl Sh7604 {
                                 self.latch_block_fetch(here.wrapping_add(4), true);
                             }
                             qualified_at = id;
-                            ex = if shared { ma } else { now };
-                            issue = now - lead;
-                            lead = 0;
-                            now += if shared { 0 } else { TICK };
+                            ex = if joined { ma } else { now };
+                            issue = now - since_id;
+                            now += if joined { 0 } else { TICK };
                             spent += 2;
                             retired += k as u64 + 1;
                             last = Last {
                                 decoded: *decoded,
                                 load: false,
-                                external_slots: u16::from(shared),
+                                external_slots: u16::from(joined),
                             };
                             pc = after;
                             queued = false;
@@ -641,7 +640,7 @@ impl Sh7604 {
                                 self.latch_block_fetch(ahead, false);
                             }
                             id = now + TICK;
-                            lead = TICK;
+                            since_id = TICK;
                             now = id + TICK;
                             shares = false;
                             continue 'chain;
@@ -654,11 +653,11 @@ impl Sh7604 {
                     touched = true;
                 }
                 qualified_at = id;
-                ex = if shared { ma } else { now };
+                ex = if joined { ma } else { now };
                 id = ex;
-                issue = now - lead;
-                lead = 0;
-                now += if shared { 0 } else { TICK };
+                issue = now - since_id;
+                since_id = 0;
+                now += if joined { 0 } else { TICK };
                 spent += 2;
                 k += 1;
             };
@@ -669,7 +668,7 @@ impl Sh7604 {
                 retired += k as u64;
                 let place = half + k - 1;
                 let load = block.ops[k - 1].kind == Kind::Load;
-                let shared = if k == 1 {
+                let joined = if k == 1 {
                     shares
                 } else {
                     block.ops[k - 1].shares
@@ -677,7 +676,7 @@ impl Sh7604 {
                 last = Last {
                     decoded: block.pairs[(place >> 1) & 7][place & 1],
                     load,
-                    external_slots: if load { 2 } else { u16::from(shared) },
+                    external_slots: if load { 2 } else { u16::from(joined) },
                 };
                 pc = pc.wrapping_add(2 * u32::from(k.to_le_bytes()[0]));
                 let place = half + k;
