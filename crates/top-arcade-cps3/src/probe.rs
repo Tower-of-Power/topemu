@@ -11,8 +11,16 @@ use std::{
 };
 
 static DIR: LazyLock<Option<String>> = LazyLock::new(|| env::var("CPS3_TRACE").ok());
+/// `ref` and `old` visit every tick. `old` also settles the clocks inside a
+/// timer write, as the loop before #5321 did.
 pub static REFERENCE: LazyLock<bool> =
-    LazyLock::new(|| env::var("CPS3_LOOP").is_ok_and(|v| v == "ref"));
+    LazyLock::new(|| env::var("CPS3_LOOP").is_ok_and(|v| v == "ref" || v == "old"));
+pub static OLD: LazyLock<bool> =
+    LazyLock::new(|| env::var("CPS3_LOOP").is_ok_and(|v| v == "old"));
+/// Host interval in ticks: `CPS3_CHUNK`.
+pub static CHUNK: LazyLock<u64> = LazyLock::new(|| {
+    env::var("CPS3_CHUNK").map_or(u64::MAX, |v| v.parse().unwrap())
+});
 static OUT: LazyLock<Mutex<Option<BufWriter<File>>>> = LazyLock::new(|| {
     Mutex::new(DIR.as_ref().map(|d| {
         let file = OpenOptions::new().create(true).append(true).open(format!("{d}/log"));

@@ -305,6 +305,20 @@ impl Board {
     }
 
     fn run(&mut self, ticks: u64, stop_at_blank: bool, mut emit: impl FnMut(u64, Event)) -> bool {
+        let end = self.tick().saturating_add(ticks).min(HORIZON);
+        loop {
+            let left = end - self.tick();
+            if self.run_part(left.min(*probe::CHUNK), stop_at_blank, &mut emit) {
+                return true;
+            }
+            if self.tick() >= end {
+                return false;
+            }
+            self.settle_disc();
+        }
+    }
+
+    fn run_part(&mut self, ticks: u64, stop_at_blank: bool, mut emit: impl FnMut(u64, Event)) -> bool {
         let target = self.tick().saturating_add(ticks).min(HORIZON);
         let mut blank = false;
         probe::begin();

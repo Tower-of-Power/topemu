@@ -489,7 +489,7 @@ impl Board {
                 && p.req.kind == CycleKind::IoWrite
                 && (0xffff_fe10..=0xffff_fe19).contains(&p.req.addr)
         });
-        let settle = cut && !timer_write || reset || clocks;
+        let settle = cut && (!timer_write || *crate::probe::OLD) || reset || clocks;
         if settle && self.cpu.service_watchdog(&mut bus, &inputs, at) || reset {
             bus.regs.reset_words = 0;
         }
