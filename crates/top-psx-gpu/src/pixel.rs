@@ -181,7 +181,8 @@ impl<'a> Canvas<'a> {
             texels.fill(MASK);
         }
         if self.rule.check {
-            for (texel, old) in texels.iter_mut().zip(self.memory.part(at, texels.len())) {
+            let line = self.memory.part(at, texels.len());
+            for (texel, old) in texels.iter_mut().zip(line) {
                 if old & MASK != 0 {
                     *texel = 0;
                 }
