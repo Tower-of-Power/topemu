@@ -75,6 +75,7 @@ impl Probe for TvBoySession {
         match self.board().mcu().variant() {
             Variant::Mc6801U4 => &[U4],
             Variant::Hd6801V0P => &[V0P],
+            Variant::Mc6803 => &[],
         }
     }
 
@@ -82,6 +83,7 @@ impl Probe for TvBoySession {
         match self.board().mcu().variant() {
             Variant::Mc6801U4 => &[(TVBOY_CPU, U4.name)],
             Variant::Hd6801V0P => &[(TVBOY_CPU, V0P.name)],
+            Variant::Mc6803 => &[],
         }
     }
 

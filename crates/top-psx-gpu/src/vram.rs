@@ -40,6 +40,18 @@ impl VideoMemory {
         assert!(self.0.write(at * 2, &value.to_le_bytes()));
     }
 
+    /// `count` pixels from `at` on, which lie in one line.
+    pub(crate) fn part(&self, at: usize, count: usize) -> impl Iterator<Item = u16> + '_ {
+        let pairs = self.0.bytes()[at * 2..][..count * 2].chunks_exact(2);
+        pairs.map(|pair| u16::from_le_bytes([pair[0], pair[1]]))
+    }
+
+    /// Hands the bytes of the same pixels to `op`. All of them count as
+    /// written.
+    pub(crate) fn edit(&mut self, at: usize, count: usize, op: impl FnOnce(&mut [u8])) {
+        assert!(self.0.update(at * 2, count * 2, op));
+    }
+
     /// All of them in order.
     pub fn iter(&self) -> impl Iterator<Item = u16> + '_ {
         let pairs = self.0.bytes().chunks_exact(2);

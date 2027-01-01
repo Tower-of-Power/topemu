@@ -1164,7 +1164,7 @@ impl A2600 {
             instance,
             &MachineIdentity {
                 fingerprint,
-                behaviour_epoch: 4,
+                behaviour_epoch: 5,
                 tables: TABLE.fingerprint(),
                 continuations: &[],
                 host_event_capacity: HOST_SLOTS,
