@@ -5,7 +5,8 @@ use std::{collections::BTreeMap, io, num::NonZeroU64};
 
 #[derive(Deserialize)]
 pub(super) struct Game {
-    pub issue_number: NonZeroU64,
+    /// Only a game with a problem has an issue.
+    pub issue_number: Option<NonZeroU64>,
     pub title: String,
 }
 

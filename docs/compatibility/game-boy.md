@@ -87,13 +87,12 @@ Name the hardware profile, build, boot ROM role/class, and cartridge by SHA-1.
 Never attach ROM or boot ROM bytes.
 
 Per-game results belong in
-[Tower-of-Power/games](https://github.com/Tower-of-Power/games): one issue per
-system, game, and region. Titles are `[GB] Game` or `[GBC] Game (Region)`.
-Omit `(World)`. Labels are `sys:gb` and `sys:gbc`. Open a
-[new game entry](https://github.com/Tower-of-Power/games/issues/new?template=new-game.yml)
-or comment on the canonical issue with a
-[test report](https://github.com/Tower-of-Power/games/issues/new?template=test-report.yml).
-The library's report action fills the new-game form with `sys:gb` or `sys:gbc`.
+[Tower-of-Power/games](https://github.com/Tower-of-Power/games):
+one record per dump in `compat/`, changed with a pull request. Open an issue only
+for a game with a problem, one for each system, game and region. Use the
+[problem form](https://github.com/Tower-of-Power/games/issues/new?template=new-game.yml).
+Titles are `[GB] Game` or `[GBC] Game (Region)`. Omit `(World)`. Labels are `sys:gb` and `sys:gbc`.
+The library's report action fills the form with `sys:gb` or `sys:gbc`.
 List CRC32, MD5, SHA-1, and the file size in bytes for each dump, with no ROM,
 boot ROM, or private paths.
 
