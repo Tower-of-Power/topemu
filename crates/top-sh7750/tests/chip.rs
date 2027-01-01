@@ -26,6 +26,8 @@ struct Pins {
     ram: Vec<u8>,
     writes: Vec<(u32, usize)>,
     reads: Vec<(u32, usize)>,
+    /// The reads that a cache covers; `reads` has them too.
+    cached: Vec<(u32, usize)>,
     device: Vec<(usize, Vec<u8>)>,
     serial: Vec<u8>,
 }
@@ -36,6 +38,7 @@ impl Pins {
             ram: vec![0; SIZE],
             writes: Vec::new(),
             reads: Vec::new(),
+            cached: Vec::new(),
             device: Vec::new(),
             serial: Vec::new(),
         }
@@ -44,6 +47,10 @@ impl Pins {
         assert!(address < 0x1C00_0000, "{address:08X}");
         self.reads.push((address, N));
         self.peek(address)
+    }
+    fn read_cached<const N: usize>(&mut self, address: u32) -> [u8; N] {
+        self.cached.push((address, N));
+        self.read(address)
     }
     fn write(&mut self, address: u32, data: &[u8]) {
         assert!(address < 0x1C00_0000, "{address:08X}");
@@ -72,6 +79,15 @@ impl External for Pins {
     }
     fn read32(&mut self, address: u32) -> u32 {
         u32::from_le_bytes(self.read(address))
+    }
+    fn read_cached8(&mut self, address: u32) -> u8 {
+        self.read_cached::<1>(address)[0]
+    }
+    fn read_cached16(&mut self, address: u32) -> u16 {
+        u16::from_le_bytes(self.read_cached(address))
+    }
+    fn read_cached32(&mut self, address: u32) -> u32 {
+        u32::from_le_bytes(self.read_cached(address))
     }
     fn read_burst(&mut self, address: u32) -> [u8; BURST] {
         self.read(address)
@@ -248,6 +264,30 @@ fn operand_cache_ram() {
     assert_eq!(bench.load(0x7C00_1000), 0xAABB_CCDD);
     // The data array shows it at line 128.
     assert_eq!(bench.load(0xF500_1000), 0xAABB_CCDD);
+}
+
+#[test]
+fn reads_through_the_operand_cache_are_marked() {
+    // MOV.B, MOV.W and MOV.L @R1,R2.
+    const LOADS: [(u16, usize); 3] = [(0x6210, 1), (0x6211, 2), (0x6212, 4)];
+    let mut bench = Bench::new();
+    for (ccr, logical, marked) in [
+        (0, 0x8C00_8000, false),
+        (1, 0x8C00_8000, true),
+        (1, 0x0C00_8000, true),
+        (1, 0xAC00_8000, false),
+    ] {
+        bench.set(CCR, ccr);
+        for (word, bytes) in LOADS {
+            bench.pins.cached.clear();
+            bench.chip.cpu.regs.r[1] = logical;
+            assert_eq!(bench.run(word), Event::Executed);
+            let access = [(DATA, bytes)];
+            assert_eq!(bench.pins.reads, access, "{ccr} {logical:08X}");
+            let expected: &[_] = if marked { &access } else { &[] };
+            assert_eq!(bench.pins.cached, expected, "{ccr} {logical:08X}");
+        }
+    }
 }
 
 #[test]

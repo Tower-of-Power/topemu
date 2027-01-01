@@ -315,6 +315,237 @@ fn frogger_file_and_rewind_resume_both_cpus_mid_scanline() {
 }
 
 #[test]
+fn irem_m52_sets_fill_their_sockets_and_read_every_switch() {
+    use crate::{RegionId, irem_m52};
+    for (name, own) in [("mpatrol", 16), ("mpatrolw", 7), ("mranger", 3)] {
+        let game = REGISTRY.game(name).unwrap();
+        assert_eq!(game.driver.board_id, BoardId::IremM52);
+        assert_eq!(game.set.entries.len(), own);
+        let layout = REGISTRY.resolve(game.set).unwrap();
+        assert_eq!(layout.loads().len(), 16);
+        for (region, start, end) in [
+            (RegionId::MainCpu, 0, 0x4000),
+            (RegionId::AudioCpu, 0x7000, 0x8000),
+            (RegionId::Other(0), 0, 0x2000),
+            (RegionId::Other(1), 0, 0x2000),
+            (RegionId::Other(2), 0, 0x3000),
+            (RegionId::Other(3), 0, 0x340),
+        ] {
+            let mut parts: Vec<_> = layout
+                .loads()
+                .iter()
+                .map(|load| load.entry)
+                .filter(|entry| entry.region == region)
+                .map(|entry| (entry.offset, entry.length))
+                .collect();
+            parts.sort_unstable();
+            let reached = parts.iter().fold(start, |at, &(offset, length)| {
+                assert_eq!(offset, at, "{name} {region:?}");
+                at + length
+            });
+            assert_eq!(reached, end, "{name} {region:?}");
+        }
+        // The open switches, as the ports read them.
+        let open: Vec<_> = game
+            .driver
+            .dips
+            .iter()
+            .map(|bank| bank.pack(&[]).unwrap())
+            .collect();
+        assert_eq!(open, [0xfe, 0xfd]);
+    }
+    let regions = irem_regions();
+    let boot = |dips: &[u8]| {
+        Arcade::from_game(&irem_m52::DIAGNOSTIC, &regions, dips, None, NonZeroU64::MIN)
+    };
+    assert!(boot(&[0xfe]).is_err());
+    // No coinage has this code.
+    assert!(boot(&[0x8e, 0xfd]).is_err());
+    assert!(boot(&[0xfe, 0xfc]).is_ok());
+}
+
+fn irem_regions() -> crate::LoadedRegions {
+    use crate::irem_m52;
+    let [main, sound, vector, colour] = irem_m52::diagnostic_programs();
+    assemble_regions(
+        &REGISTRY.resolve(irem_m52::DIAGNOSTIC.set).unwrap(),
+        &[
+            ("main", main.as_slice()),
+            ("sound", sound.as_slice()),
+            ("vector", vector.as_slice()),
+            ("colour", colour.as_slice()),
+        ][..],
+    )
+    .unwrap()
+}
+
+#[test]
+fn irem_m52_file_and_rewind_resume_both_cpus_mid_scanline() {
+    use crate::irem_m52::{self, FRAME_TICKS};
+    let regions = irem_regions();
+    let boot = |dips: [u8; 2]| {
+        Arcade::from_game(
+            &irem_m52::DIAGNOSTIC,
+            &regions,
+            &dips,
+            None,
+            NonZeroU64::MIN,
+        )
+        .unwrap()
+    };
+    let mut system = boot([0xfe, 0xfd]);
+    let mut input = CabinetInput::IDLE;
+    input.players[0].bits = Player::RIGHT | Player::START | 0x10;
+    input.players[1].bits = Player::LEFT | 0x20;
+    input.switches.bits = Switch::COIN2 | Switch::SERVICE1;
+    assert_eq!(irem_m52::contacts(input).ports, [0x05, 0x81, 0x32]);
+    system.arcade_set_inputs(input).unwrap();
+    run(&mut system, 51_239);
+    let mut scratch = system.state_scratch();
+    let mut rewind = vec![0; system.arcade_positional_len()];
+    system.arcade_encode(&mut rewind, &mut scratch).unwrap();
+    let (size, count) = system.arcade_file_requirements(&mut scratch).unwrap();
+    let mut file = vec![0; size];
+    let len = system
+        .arcade_save_file(&mut file, &mut scratch, &[])
+        .unwrap();
+    let mut directory = Directory::new(count);
+    let expected = run(&mut system, FRAME_TICKS * 2);
+    assert_eq!(expected.frames.len(), 2);
+    assert_eq!(expected.frames[1].0, FRAME_TICKS + 274 * 384 - 1);
+    // Opaque text, then the backdrop.
+    assert_eq!(expected.frames[1].1[49 * 240], 0xff00_0000);
+    assert_eq!(expected.frames[1].1[50 * 240], 0xff00_c800);
+    assert!(expected.samples.iter().any(|(_, s)| s[0] != 0));
+    system.arcade_reset().unwrap();
+    system.arcade_decode(&rewind, &mut scratch).unwrap();
+    assert_eq!(run(&mut system, FRAME_TICKS * 2), expected);
+    let mut other = boot([0xfe, 0xfd]);
+    other
+        .arcade_load_file(&file[..len], &mut scratch, &mut directory)
+        .unwrap();
+    assert_eq!(other.machine().inputs(), input);
+    assert_eq!(run(&mut other, FRAME_TICKS * 2), expected);
+    let mut wrong = boot([0xfe, 0xfc]);
+    assert!(
+        wrong
+            .arcade_load_file(&file[..len], &mut scratch, &mut directory)
+            .is_err()
+    );
+    assert!(wrong.arcade_decode(&rewind, &mut scratch).is_err());
+    assert_eq!(wrong.cut(), Time::arcade(0));
+}
+
+#[test]
+fn paperboy_sets_fill_their_sockets_and_start_with_their_switches() {
+    use crate::RegionId;
+    for (name, own) in [("paperboy", 27), ("paperboyr2", 3), ("paperboyr1", 9)] {
+        let game = REGISTRY.game(name).unwrap();
+        assert_eq!(game.driver.board_id, BoardId::AtariSystem2);
+        let layout = REGISTRY.resolve(game.set).unwrap();
+        let names: Vec<_> = game.set.entries.iter().map(|e| e.name).collect();
+        assert_eq!(names.iter().filter(|name| !name.is_empty()).count(), own);
+        // A revision replaces sockets and never adds one.
+        assert_eq!(layout.loads().len(), 27);
+        for (region, bytes) in [
+            (RegionId::MainCpu, 0x2_8000),
+            (RegionId::AudioCpu, 0xc000),
+            (RegionId::Graphics, 0x1_8000),
+            (RegionId::Other(0), 0x4_0000),
+            (RegionId::Other(1), 0x2000),
+            (RegionId::NvramDefault, 0x200),
+        ] {
+            let loads = layout.loads().iter().map(|load| load.entry);
+            let sum: usize = loads
+                .filter(|entry| entry.region == region)
+                .map(|entry| entry.length)
+                .sum();
+            assert_eq!(sum, bytes, "{name} {region:?}");
+        }
+        let banks = game.driver.dips.iter();
+        let dips: Vec<_> = banks.map(|bank| bank.pack(&[]).unwrap()).collect();
+        assert_eq!(dips, [0x00, 0xc0]);
+    }
+}
+
+fn atari_regions() -> crate::LoadedRegions {
+    use crate::atarisy2;
+    let [boot, main, sound, vectors] = atarisy2::diagnostic_programs();
+    assemble_regions(
+        &REGISTRY.resolve(atarisy2::DIAGNOSTIC.set).unwrap(),
+        &[
+            ("boot", boot.as_slice()),
+            ("main", main.as_slice()),
+            ("sound", sound.as_slice()),
+            ("vectors", vectors.as_slice()),
+        ][..],
+    )
+    .unwrap()
+}
+
+#[test]
+fn atari_system_2_file_and_rewind_resume_with_the_handlebar() {
+    use crate::{ArcadeMachine, atarisy2};
+    use top_arcade_atarisy2::{FIELD, color};
+    let regions = atari_regions();
+    let boot = |dips: &[u8], kept: Option<&[u8]>| {
+        Arcade::from_game(&atarisy2::DIAGNOSTIC, &regions, dips, kept, NonZeroU64::MIN)
+    };
+    assert!(boot(&[0], None).is_err());
+    assert!(boot(&[0, 0xc0], Some(&[0; 511])).is_err());
+    let kept = boot(&[0, 0xc0], Some(&[0x5a; 512])).unwrap();
+    assert_eq!(kept.machine().nvram(), &[0x5a; 512]);
+    let mut system = boot(&[0, 0xc0], None).unwrap();
+    assert_eq!(system.machine().nvram(), &[0xff; 512]);
+    let mut input = CabinetInput::IDLE;
+    input.players[0].bits = 0x10;
+    input.switches.bits = Switch::COIN2 | Switch::TEST;
+    system.arcade_set_inputs(input).unwrap();
+    system.arcade_set_yoke([0x40, 0xc0]).unwrap();
+    // In the middle of a line of the second field.
+    run(&mut system, FIELD + 20_123_456);
+    let mut scratch = system.state_scratch();
+    let mut rewind = vec![0; system.arcade_positional_len()];
+    system.arcade_encode(&mut rewind, &mut scratch).unwrap();
+    let (size, count) = system.arcade_file_requirements(&mut scratch).unwrap();
+    let mut file = vec![0; size];
+    let len = system
+        .arcade_save_file(&mut file, &mut scratch, &[])
+        .unwrap();
+    let mut directory = Directory::new(count);
+    let expected = run(&mut system, FIELD * 3);
+    assert_eq!(expected.frames.len(), 2);
+    assert_eq!(expected.frames[1].0, FIELD * 3 - 1);
+    let [red, green, blue] = color(0xc04f);
+    let backdrop = u32::from_be_bytes([255, red, green, blue]);
+    let picture = &expected.frames[1].1;
+    assert_eq!(picture.len(), 512 * 384);
+    assert!(picture.iter().all(|&pixel| pixel == backdrop));
+    assert!(expected.samples.iter().any(|(_, s)| s[0] != 0));
+    system.arcade_reset().unwrap();
+    system.arcade_decode(&rewind, &mut scratch).unwrap();
+    assert_eq!(run(&mut system, FIELD * 3), expected);
+    let mut other = boot(&[0, 0xc0], None).unwrap();
+    other
+        .arcade_load_file(&file[..len], &mut scratch, &mut directory)
+        .unwrap();
+    assert_eq!(other.machine().inputs(), input);
+    let ArcadeMachine::AtariSystem2(cabinet) = other.machine() else {
+        panic!("wrong board");
+    };
+    assert_eq!(cabinet.yoke(), [0x40, 0xc0]);
+    assert_eq!(run(&mut other, FIELD * 3), expected);
+    let mut wrong = boot(&[1, 0xc0], None).unwrap();
+    assert!(
+        wrong
+            .arcade_load_file(&file[..len], &mut scratch, &mut directory)
+            .is_err()
+    );
+    assert!(wrong.arcade_decode(&rewind, &mut scratch).is_err());
+    assert_eq!(wrong.cut(), Time::arcade(0));
+}
+
+#[test]
 fn cps2_boot_signatures_kick_harness_and_stereo_scanout() {
     use crate::{ArcadeMachine, NvramKind, romset::cps2};
     use top_arcade_cps2::FRAME_TICKS;
@@ -481,8 +712,10 @@ fn cps3_exact_split_at_reset_mid_scan_and_blank_preserves_stereo_and_pixels() {
     let (at, pixels) = &trace.frames[0];
     assert_eq!(*at, blank);
     assert_eq!(pixels.len(), 384 * 224);
-    assert_eq!(pixels[0], 0xfff8_0000);
-    assert_ne!(pixels[1], pixels[0]);
+    // The program leaves the text scroll at zero. The first dot shows
+    // column 111 - 10 = 101, so the cell of column 104 begins at dot 3.
+    assert_eq!(pixels[3], 0xfff8_0000);
+    assert_ne!(pixels[4], pixels[3]);
     assert!(trace.samples.iter().any(|(_, s)| *s == [4096, 2048]));
     assert!(trace.samples.iter().any(|(_, s)| *s == [-4096, -2048]));
     assert_eq!(

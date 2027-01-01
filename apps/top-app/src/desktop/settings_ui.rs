@@ -240,6 +240,23 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         }
     }
 
+    /// Where the font packs are.
+    pub(super) fn font_packs(&self) -> std::path::PathBuf {
+        self.folders
+            .path(top_ui::settings::DataFolder::Root, &self.config.settings)
+            .join("fonts")
+            .join("packs")
+    }
+
+    /// The fallback faces of the first frame: those of the system. A pack is
+    /// in the player's data folder, so it is read after that frame.
+    pub(super) fn set_system_fonts(&mut self) {
+        let tag = self.bridge.locale().locale().tag();
+        let (faces, wants_pack) = super::fonts::system_fallbacks(tag);
+        self.bridge.set_font_fallbacks(faces);
+        self.reads.wants_font_pack = wants_pack;
+    }
+
     /// Install the CJK fallback faces for the interface locale: the system
     /// faces with the locale's script first, and a verified font pack from
     /// `<data root>/fonts/packs/` when the host lacks that script. Offline:
@@ -247,12 +264,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
     /// bundled Japanese face and the system faces in place.
     pub(super) fn refresh_font_fallbacks(&self) {
         let tag = self.bridge.locale().locale().tag();
-        let dir = self
-            .folders
-            .path(top_ui::settings::DataFolder::Root, &self.config.settings)
-            .join("fonts")
-            .join("packs");
-        let packs = super::fonts::PackCache::new(dir, &super::fonts::Offline);
+        let packs = super::fonts::PackCache::new(self.font_packs(), &super::fonts::Offline);
         let (faces, problem) = super::fonts::cjk_fallbacks(tag, &packs);
         self.bridge.set_font_fallbacks(faces);
         if let Some(problem) = problem {

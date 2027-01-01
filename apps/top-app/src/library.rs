@@ -46,7 +46,7 @@ use std::{
 
 use cache::FileEntry;
 pub(crate) use cache::Stamp;
-pub(crate) use scanner::Scanner;
+pub(crate) use scanner::{Saved, Scanner};
 #[cfg(test)]
 use std::thread;
 

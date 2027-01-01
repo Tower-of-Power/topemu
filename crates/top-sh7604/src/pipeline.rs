@@ -687,6 +687,11 @@ impl Decoded {
             Self::new(u16::from_be_bytes([c, d])),
         ]
     }
+    /// The longword the pair was decoded from, as the decoder received it.
+    #[inline]
+    pub fn code(pair: &[Self; 2]) -> u32 {
+        (u32::from(pair[0].word) << 16) | u32::from(pair[1].word)
+    }
 }
 
 #[cfg(test)]

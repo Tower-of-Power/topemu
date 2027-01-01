@@ -289,7 +289,7 @@ fn load_cartridge(opts: &Options) -> Result<System<Md>, String> {
     let bios = opts
         .bios_dir
         .as_deref()
-        .map(Folder::scan)
+        .map(|dir| Folder::scan_for(dir, &[Slot::Tmss]))
         .transpose()
         .map_err(|error| format!("BIOS folder: {error}"))?
         .unwrap_or_default();

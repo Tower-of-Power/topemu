@@ -140,6 +140,128 @@ option-arcade-frogger-dip-7 = Frogger DIP 7
 option-arcade-frogger-dip-7-0 = 0
 # Context: Electrical level of one raw cabinet switch. Room: 1 character.
 option-arcade-frogger-dip-7-1 = 1
+# Context: Arcade DIP switch of an Irem game. Number of lives in a game. Room: 28 characters.
+option-arcade-mpatrol-lives = Vidas
+    .help = Se aplica en el próximo inicio.
+# Context: Setting of an Irem DIP switch: number of lives. Room: 28 characters.
+option-arcade-mpatrol-lives-1 = 1
+# Context: Setting of an Irem DIP switch: number of lives. Room: 28 characters.
+option-arcade-mpatrol-lives-2 = 2
+# Context: Setting of an Irem DIP switch: number of lives. Room: 28 characters.
+option-arcade-mpatrol-lives-3 = 3
+# Context: Setting of an Irem DIP switch: number of lives. Room: 28 characters.
+option-arcade-mpatrol-lives-5 = 5
+# Context: Arcade DIP switch of an Irem game. Number of lives in a game. Room: 28 characters.
+option-arcade-mpatrol-lives-w = Vidas (Williams)
+    .help = Se aplica en el próximo inicio.
+# Context: Setting of an Irem DIP switch: number of lives. Room: 28 characters.
+option-arcade-mpatrol-lives-w-2 = 2
+# Context: Setting of an Irem DIP switch: number of lives. Room: 28 characters.
+option-arcade-mpatrol-lives-w-3 = 3
+# Context: Setting of an Irem DIP switch: number of lives. Room: 28 characters.
+option-arcade-mpatrol-lives-w-4 = 4
+# Context: Setting of an Irem DIP switch: number of lives. Room: 28 characters.
+option-arcade-mpatrol-lives-w-5 = 5
+# Context: Arcade DIP switch of an Irem game. Scores that give an extra life. Room: 28 characters.
+option-arcade-mpatrol-bonus = Vida extra
+    .help = Se aplica en el próximo inicio.
+# Context: Setting of an Irem DIP switch: scores. Room: 28 characters.
+option-arcade-mpatrol-bonus-10-30-50 = 10 000, 30 000, 50 000
+# Context: Setting of an Irem DIP switch: scores. Room: 28 characters.
+option-arcade-mpatrol-bonus-20-40-60 = 20 000, 40 000, 60 000
+# Context: Setting of an Irem DIP switch: score. Room: 28 characters.
+option-arcade-mpatrol-bonus-10 = 10 000
+# Context: Setting of an Irem DIP switch: no extra life. Room: 28 characters.
+option-arcade-mpatrol-bonus-none = Ninguna
+# Context: Arcade DIP switch of an Irem game. Coins for each credit. Room: 28 characters.
+option-arcade-irem-coinage = Monedas y créditos
+    .help = Créditos por moneda en el modo 1.
+# Context: Setting of an Irem DIP switch: price of a credit. Room: 28 characters.
+option-arcade-irem-coinage-1c1 = 1 moneda, 1 crédito
+# Context: Setting of an Irem DIP switch: price of a credit. Room: 28 characters.
+option-arcade-irem-coinage-2c1 = 2 monedas, 1 crédito
+# Context: Setting of an Irem DIP switch: price of a credit. Room: 28 characters.
+option-arcade-irem-coinage-3c1 = 3 monedas, 1 crédito
+# Context: Setting of an Irem DIP switch: price of a credit. Room: 28 characters.
+option-arcade-irem-coinage-4c1 = 4 monedas, 1 crédito
+# Context: Setting of an Irem DIP switch: price of a credit. Room: 28 characters.
+option-arcade-irem-coinage-5c1 = 5 monedas, 1 crédito
+# Context: Setting of an Irem DIP switch: price of a credit. Room: 28 characters.
+option-arcade-irem-coinage-6c1 = 6 monedas, 1 crédito
+# Context: Setting of an Irem DIP switch: price of a credit. Room: 28 characters.
+option-arcade-irem-coinage-7c1 = 7 monedas, 1 crédito
+# Context: Setting of an Irem DIP switch: price of a credit. Room: 28 characters.
+option-arcade-irem-coinage-1c2 = 1 moneda, 2 créditos
+# Context: Setting of an Irem DIP switch: price of a credit. Room: 28 characters.
+option-arcade-irem-coinage-1c3 = 1 moneda, 3 créditos
+# Context: Setting of an Irem DIP switch: price of a credit. Room: 28 characters.
+option-arcade-irem-coinage-1c4 = 1 moneda, 4 créditos
+# Context: Setting of an Irem DIP switch: price of a credit. Room: 28 characters.
+option-arcade-irem-coinage-1c5 = 1 moneda, 5 créditos
+# Context: Setting of an Irem DIP switch: price of a credit. Room: 28 characters.
+option-arcade-irem-coinage-1c6 = 1 moneda, 6 créditos
+# Context: Setting of an Irem DIP switch: price of a credit. Room: 28 characters.
+option-arcade-irem-coinage-1c7 = 1 moneda, 7 créditos
+# Context: Setting of an Irem DIP switch: price of a credit. Room: 28 characters.
+option-arcade-irem-coinage-1c8 = 1 moneda, 8 créditos
+# Context: Setting of an Irem DIP switch: no coin is necessary. Room: 28 characters.
+option-arcade-irem-coinage-free = Juego gratis
+# Context: Arcade DIP switch of an Irem game. Turns the picture by 180 degrees. Room: 28 characters.
+option-arcade-irem-flip = Girar pantalla
+    .help = Se aplica en el próximo inicio.
+# Context: Setting of an Irem DIP switch: disabled. Room: 28 characters.
+option-arcade-irem-flip-off = No
+# Context: Setting of an Irem DIP switch: enabled. Room: 28 characters.
+option-arcade-irem-flip-on = Sí
+# Context: Arcade DIP switch of an Irem game. Type of cabinet. Room: 28 characters.
+option-arcade-irem-cabinet = Mueble
+    .help = Se aplica en el próximo inicio.
+# Context: Setting of an Irem DIP switch: players stand, one set of controls. Room: 28 characters.
+option-arcade-irem-cabinet-upright = Vertical
+# Context: Setting of an Irem DIP switch: table with a player on each side. Room: 28 characters.
+option-arcade-irem-cabinet-cocktail = De mesa
+# Context: Arcade DIP switch of an Irem game. Mode 2 gives each coin slot its own price. Room: 28 characters.
+option-arcade-irem-coin-mode = Modo de monedas
+    .help = Modo 2: precio propio por ranura.
+# Context: Setting of an Irem DIP switch: mode number. Room: 28 characters.
+option-arcade-irem-coin-mode-1 = 1
+# Context: Setting of an Irem DIP switch: mode number. Room: 28 characters.
+option-arcade-irem-coin-mode-2 = 2
+# Context: Arcade DIP switch of an Irem game. Switch 4 of bank 2. Room: 28 characters.
+option-arcade-mpatrol-sw2-4 = Interruptor 2:4
+    .help = Sin función conocida.
+# Context: Setting of an Irem DIP switch: disabled. Room: 28 characters.
+option-arcade-mpatrol-sw2-4-off = No
+# Context: Setting of an Irem DIP switch: enabled. Room: 28 characters.
+option-arcade-mpatrol-sw2-4-on = Sí
+# Context: Arcade DIP switch of an Irem game. A test aid: the start button of player 2 freezes the game and the one of player 1 resumes it. Room: 28 characters.
+option-arcade-irem-stop = Modo de pausa
+    .help = Start 2 congela, Start 1 reanuda.
+# Context: Setting of an Irem DIP switch: disabled. Room: 28 characters.
+option-arcade-irem-stop-off = No
+# Context: Setting of an Irem DIP switch: enabled. Room: 28 characters.
+option-arcade-irem-stop-on = Sí
+# Context: Arcade DIP switch of an Irem game. A test aid: choose the first sector. Room: 28 characters.
+option-arcade-mpatrol-sector = Elegir sector
+    .help = Se aplica en el próximo inicio.
+# Context: Setting of an Irem DIP switch: disabled. Room: 28 characters.
+option-arcade-mpatrol-sector-off = No
+# Context: Setting of an Irem DIP switch: enabled. Room: 28 characters.
+option-arcade-mpatrol-sector-on = Sí
+# Context: Arcade DIP switch of an Irem game. A test aid: the player cannot lose a life. Room: 28 characters.
+option-arcade-irem-invulnerable = Invulnerabilidad
+    .help = Se aplica en el próximo inicio.
+# Context: Setting of an Irem DIP switch: disabled. Room: 28 characters.
+option-arcade-irem-invulnerable-off = No
+# Context: Setting of an Irem DIP switch: enabled. Room: 28 characters.
+option-arcade-irem-invulnerable-on = Sí
+# Context: Arcade DIP switch of an Irem game. Starts the test screens of the cabinet. Room: 28 characters.
+option-arcade-irem-service = Modo de servicio
+    .help = Se aplica en el próximo inicio.
+# Context: Setting of an Irem DIP switch: disabled. Room: 28 characters.
+option-arcade-irem-service-off = No
+# Context: Setting of an Irem DIP switch: enabled. Room: 28 characters.
+option-arcade-irem-service-on = Sí
 # Context: Atomiswave cabinet switch 1: the scan rate of the monitor. Room: 28 characters.
 option-arcade-sw1 = Monitor Atomiswave
     .help = Frecuencia de la señal de vídeo en el próximo inicio.
@@ -162,6 +284,109 @@ option-arcade-sw1-1-15khz = 15 kHz
 # Context: Horizontal scan rate of a cabinet monitor. Room: 20 characters.
 option-arcade-sw1-1-31khz = 31 kHz
 
+# Context: Arcade DIP switch of an Atari System 2 game. Coins for one credit. Room: 28 characters.
+option-arcade-atarisy2-coinage = Valor de las monedas
+    .help = En el próximo inicio.
+# Context: Setting of an Atari System 2 DIP switch. Coins for one credit. Room: 28 characters.
+option-arcade-atarisy2-coinage-1c1 = 1 moneda, 1 crédito
+# Context: Setting of an Atari System 2 DIP switch. Coins for one credit. Room: 28 characters.
+option-arcade-atarisy2-coinage-2c1 = 2 monedas, 1 crédito
+# Context: Setting of an Atari System 2 DIP switch. Coins for one credit. Room: 28 characters.
+option-arcade-atarisy2-coinage-3c1 = 3 monedas, 1 crédito
+# Context: Setting of an Atari System 2 DIP switch. Coins for one credit. Room: 28 characters.
+option-arcade-atarisy2-coinage-4c1 = 4 monedas, 1 crédito
+# Context: Arcade DIP switch of an Atari System 2 game. Value of a coin in the right slot. Room: 28 characters.
+option-arcade-atarisy2-right-coin = Valor a la derecha
+    .help = En el próximo inicio.
+# Context: Setting of an Atari System 2 DIP switch. Value of a coin in the right slot. Room: 28 characters.
+option-arcade-atarisy2-right-coin-x1 = Cuenta como 1
+# Context: Setting of an Atari System 2 DIP switch. Value of a coin in the right slot. Room: 28 characters.
+option-arcade-atarisy2-right-coin-x4 = Cuenta como 4
+# Context: Setting of an Atari System 2 DIP switch. Value of a coin in the right slot. Room: 28 characters.
+option-arcade-atarisy2-right-coin-x5 = Cuenta como 5
+# Context: Setting of an Atari System 2 DIP switch. Value of a coin in the right slot. Room: 28 characters.
+option-arcade-atarisy2-right-coin-x6 = Cuenta como 6
+# Context: Arcade DIP switch of an Atari System 2 game. Value of a coin in the left slot. Room: 28 characters.
+option-arcade-atarisy2-left-coin = Valor a la izquierda
+    .help = En el próximo inicio.
+# Context: Setting of an Atari System 2 DIP switch. Value of a coin in the left slot. Room: 28 characters.
+option-arcade-atarisy2-left-coin-x1 = Cuenta como 1
+# Context: Setting of an Atari System 2 DIP switch. Value of a coin in the left slot. Room: 28 characters.
+option-arcade-atarisy2-left-coin-x2 = Cuenta como 2
+# Context: Arcade DIP switch of an Atari System 2 game. Extra coins that the game adds after a number of inserted coins. Room: 28 characters.
+option-arcade-atarisy2-bonus-coins = Monedas extra
+    .help = En el próximo inicio.
+# Context: Setting of an Atari System 2 DIP switch. Extra coins that the game adds after a number of inserted coins. Room: 28 characters.
+option-arcade-atarisy2-bonus-coins-none = Ninguna
+# Context: Setting of an Atari System 2 DIP switch. Extra coins that the game adds after a number of inserted coins. Room: 28 characters.
+option-arcade-atarisy2-bonus-coins-1-2 = 1 cada 2 monedas
+# Context: Setting of an Atari System 2 DIP switch. Extra coins that the game adds after a number of inserted coins. Room: 28 characters.
+option-arcade-atarisy2-bonus-coins-1-3 = 1 cada 3 monedas
+# Context: Setting of an Atari System 2 DIP switch. Extra coins that the game adds after a number of inserted coins. Room: 28 characters.
+option-arcade-atarisy2-bonus-coins-1-4 = 1 cada 4 monedas
+# Context: Setting of an Atari System 2 DIP switch. Extra coins that the game adds after a number of inserted coins. Room: 28 characters.
+option-arcade-atarisy2-bonus-coins-1-5 = 1 cada 5 monedas
+# Context: Setting of an Atari System 2 DIP switch. Extra coins that the game adds after a number of inserted coins. Room: 28 characters.
+option-arcade-atarisy2-bonus-coins-2-4 = 2 cada 4 monedas
+# Context: Setting of an Atari System 2 DIP switch. Extra coins that the game adds after a number of inserted coins. Room: 28 characters.
+option-arcade-atarisy2-bonus-coins-c0 = Código C0
+# Context: Setting of an Atari System 2 DIP switch. Extra coins that the game adds after a number of inserted coins. Room: 28 characters.
+option-arcade-atarisy2-bonus-coins-free = Juego gratis
+# Context: Arcade DIP switch of an Atari System 2 game. Difficulty. Room: 28 characters.
+option-arcade-paperboy-difficulty = Dificultad
+    .help = En el próximo inicio.
+# Context: Setting of an Atari System 2 DIP switch. Difficulty. Room: 28 characters.
+option-arcade-paperboy-difficulty-easy = Fácil
+# Context: Setting of an Atari System 2 DIP switch. Difficulty. Room: 28 characters.
+option-arcade-paperboy-difficulty-medium = Media
+# Context: Setting of an Atari System 2 DIP switch. Difficulty. Room: 28 characters.
+option-arcade-paperboy-difficulty-medium-hard = Media alta
+# Context: Setting of an Atari System 2 DIP switch. Difficulty. Room: 28 characters.
+option-arcade-paperboy-difficulty-hard = Difícil
+# Context: Arcade DIP switch of an Atari System 2 game. Points for an extra life. Room: 28 characters.
+option-arcade-paperboy-bonus-life = Vida extra
+    .help = En el próximo inicio.
+# Context: Setting of an Atari System 2 DIP switch. Points for an extra life. Room: 28 characters.
+option-arcade-paperboy-bonus-life-10000 = 10.000
+# Context: Setting of an Atari System 2 DIP switch. Points for an extra life. Room: 28 characters.
+option-arcade-paperboy-bonus-life-15000 = 15.000
+# Context: Setting of an Atari System 2 DIP switch. Points for an extra life. Room: 28 characters.
+option-arcade-paperboy-bonus-life-20000 = 20.000
+# Context: Setting of an Atari System 2 DIP switch. Points for an extra life. Room: 28 characters.
+option-arcade-paperboy-bonus-life-none = Ninguna
+# Context: Arcade DIP switch of an Atari System 2 game. Number of lives in a game. Room: 28 characters.
+option-arcade-paperboy-lives = Vidas
+    .help = En el próximo inicio.
+# Context: Setting of an Atari System 2 DIP switch. Number of lives in a game. Room: 28 characters.
+option-arcade-paperboy-lives-3 = 3
+# Context: Setting of an Atari System 2 DIP switch. Number of lives in a game. Room: 28 characters.
+option-arcade-paperboy-lives-4 = 4
+# Context: Setting of an Atari System 2 DIP switch. Number of lives in a game. Room: 28 characters.
+option-arcade-paperboy-lives-5 = 5
+# Context: Setting of an Atari System 2 DIP switch. Number of lives in a game. Room: 28 characters.
+option-arcade-paperboy-lives-infinite = Infinitas
+# Context: Arcade DIP switch of an Atari System 2 game. Switch without a known effect. 5/6A is a board position. Room: 28 characters.
+option-arcade-paperboy-sw2 = Interruptor 5/6A:2
+    .help = No se conoce su efecto. En el próximo inicio.
+# Context: Setting of an Atari System 2 DIP switch. Switch without a known effect. 5/6A is a board position. Room: 28 characters.
+option-arcade-paperboy-sw2-off = Desactivado
+# Context: Setting of an Atari System 2 DIP switch. Switch without a known effect. 5/6A is a board position. Room: 28 characters.
+option-arcade-paperboy-sw2-on = Activado
+# Context: Arcade DIP switch of an Atari System 2 game. Switch without a known effect. 5/6A is a board position. Room: 28 characters.
+option-arcade-paperboy-sw1 = Interruptor 5/6A:1
+    .help = No se conoce su efecto. En el próximo inicio.
+# Context: Setting of an Atari System 2 DIP switch. Switch without a known effect. 5/6A is a board position. Room: 28 characters.
+option-arcade-paperboy-sw1-off = Desactivado
+# Context: Setting of an Atari System 2 DIP switch. Switch without a known effect. 5/6A is a board position. Room: 28 characters.
+option-arcade-paperboy-sw1-on = Activado
+# Context: Handlebar of the Paperboy cabinet. Room: 24 characters.
+control-arcade-yoke-x = Girar
+# Context: Handlebar of the Paperboy cabinet. Room: 24 characters.
+control-arcade-yoke-y = Inclinar
+# Context: Handlebar of the Paperboy cabinet. Room: 24 characters.
+control-arcade-yoke-b1 = Botón izquierdo
+# Context: Handlebar of the Paperboy cabinet. Room: 24 characters.
+control-arcade-yoke-b2 = Botón derecho
 # Context: Arcade table column for the full game title. Room: 20 characters.
 arcade-column-name = Nombre
 # Context: Arcade table column for the short ROM set identifier. Room: 16 characters.
@@ -190,5 +415,9 @@ arcade-board-midway-wolf-unit = Midway Wolf Unit
 arcade-board-atomiswave = Atomiswave
 # Context: Arcade sidebar hardware name. Keep the product name unchanged. Room: 20 characters.
 arcade-board-naomi = NAOMI
+# Context: Arcade sidebar hardware name. Keep the product name unchanged. Room: 20 characters.
+arcade-board-irem-m52 = Irem M52
+# Context: Arcade sidebar hardware name. Keep the product name unchanged. Room: 20 characters.
+arcade-board-atari-system2 = Atari System 2
 # Context: Message when a saved state does not fit the running Arcade cabinet. $slot is the slot number. Room: a sentence.
 arcade-state-machine-mismatch = La ranura { $slot } no sirve para este mueble. Se guardó con otro conjunto, otros interruptores DIP o una versión anterior de esta placa.
