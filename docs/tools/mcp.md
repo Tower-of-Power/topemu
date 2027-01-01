@@ -123,6 +123,7 @@ MAME 0.289 executable and one local ROM directory. The server supplies a fixed
 Lua bootstrap and gives each child a private working and writable directory.
 The child has the user's file access. Only enable this for trusted clients
 and scripts. Embedders opt in with `Server::with_native_ports()`.
+The child needs no display and opens no window.
 
 These are illustrative arguments. Replace the driver, device tags, channels
 and input fields with those of the selected machine. No stock driver has

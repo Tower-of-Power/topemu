@@ -299,6 +299,9 @@ impl Peer {
             ])
             .arg(launch.executable.canonicalize()?)
             .current_dir(&directory.0)
+            // SDL starts its video even with `-video none`, and fails on a
+            // machine without a display. Its dummy driver opens no window.
+            .env("SDL_VIDEODRIVER", "dummy")
             .args(args)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
