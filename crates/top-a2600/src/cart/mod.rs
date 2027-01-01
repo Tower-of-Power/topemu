@@ -372,7 +372,11 @@
 //!     including A12=0 cycles and excluding repeated unchanged addresses.
 //!     If the destination is mapped RAM and
 //!     the cycle is a read, store the held byte before returning RAM data;
-//!     otherwise the pending write expires. Save the hold register, address
+//!     otherwise the pending write expires. A destination in $1000–10FF does
+//!     not latch its own address: Communist Mutants from Space (SHA-1
+//!     9a113bacc576d1d1f80a26622359c49df97b16bc) clears $F000–F07F in a loop
+//!     of two reads, and a latch there would write over the loop itself
+//!     (high). Save the hold register, address
 //!     history and phase. A $1FF8 access applies the held byte and cancels
 //!     the pending write. A control read returns the byte from the old
 //!     window before applying the new mapping, as in MAME. Stella applies
@@ -795,7 +799,8 @@
 //!       itself does not count. The transaction lands on the fifth cycle whose
 //!       address differs from the one before it, and only if that cycle is a
 //!       read of mapped RAM, which stores the held byte before it returns the
-//!       RAM data. Any other fifth cycle lets it expire, and a $1FF8 access or
+//!       RAM data. That read captures nothing, also in $1000–10FF. Any other
+//!       fifth cycle lets it expire, and a $1FF8 access or
 //!       a $1FF9 read with the BIOS mapped cancels it earlier. With upper RAM
 //!       mapped a $1FF9 read is an ordinary RAM cycle: it counts, and it can
 //!       be the destination. A $1FF8 access applies the held byte after the

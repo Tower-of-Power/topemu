@@ -19,7 +19,8 @@ use top_arcade::romset::naomi as sets;
 use top_arcade_naomi::cart::{
     ADDR_AUTO_ADVANCE_BIT, CART_ID_CLK_BIT, CART_ID_CS_BIT, CART_ID_DATA_BIT, CART_ID_RST_BIT,
     DMA_ENDPOINT_BIT, M2_MAP_MODE_BIT, MediaProfile, REG_CART_ID_IN, REG_CART_ID_OUT,
-    REG_DMA_ADDR_HI, REG_DMA_ADDR_LO, REG_PIO_ADDR_HI, REG_PIO_ADDR_LO, REG_PIO_DATA,
+    REG_DMA_ADDR_HI, REG_DMA_ADDR_LO, REG_DMA_COUNT, REG_MAILBOX_FIRST, REG_MAILBOX_LAST,
+    REG_PIO_ADDR_HI, REG_PIO_ADDR_LO, REG_PIO_DATA,
 };
 use top_holly::bus_dma::{
     GDAPRO_KEY, ProtectionRange, SB_GDAPRO, SB_GDDIR, SB_GDEN, SB_GDLEN, SB_GDST, SB_GDSTAR,
@@ -130,7 +131,11 @@ pub(super) fn emit_latch(asm: &mut Sh4Asm, high: u16, low: u16, value: u32) {
 
 pub(super) fn emit_pio_word(asm: &mut Sh4Asm, latch: u32, dest: u32) {
     emit_latch(asm, REG_PIO_ADDR_HI, REG_PIO_ADDR_LO, latch);
-    asm.mov_l_imm(0, P2_CART + u32::from(REG_PIO_DATA));
+    emit_port_read(asm, REG_PIO_DATA, dest);
+}
+
+pub(super) fn emit_port_read(asm: &mut Sh4Asm, port: u16, dest: u32) {
+    asm.mov_l_imm(0, P2_CART + u32::from(port));
     asm.load16(3, 0);
     asm.mov_l_imm(5, dest);
     asm.store16(5, 3);
@@ -198,6 +203,34 @@ fn naomi_m2_board_answers_pio_and_dma_in_both_bank_sizes() {
     let ram = cabinet(&system).board().main_ram().bytes();
     assert_eq!(ram[0x9000..0x9020], DATA_HIGH);
     assert_eq!(ram[0x9100..0x9120], DATA_LOW);
+}
+
+#[test]
+fn naomi_cartridge_ports_without_a_part_read_all_ones() {
+    // A communication board, the DIMM mailbox and a multiboard link.
+    let open = [0x18, REG_MAILBOX_FIRST, 0x40, REG_MAILBOX_LAST, 0x5C, 0x74];
+    let mut asm = Sh4Asm::new();
+    for (slot, port) in (0..).zip(open) {
+        emit_port_read(&mut asm, port, P2_RAM_LO + 0x8000 + slot * 4);
+    }
+    emit_port_read(&mut asm, REG_DMA_COUNT, P2_RAM_LO + 0x8100);
+    emit_done(&mut asm);
+
+    let boot = boot_from_ram_trampoline(None, &asm.finish());
+    let board = m2_set(&boot, Some(&serial_image()));
+    let empty = (&naomi::NO_CARTRIDGE, assemble_naomi_regions(&boot, None));
+    for set in [board, empty] {
+        let mut system = start(&set, None).unwrap();
+        run_until_done(&mut system);
+        for (slot, port) in (0..).zip(open) {
+            let read = main_ram_word(&system, 0x0C00_8000 + slot * 4) & 0xFFFF;
+            assert_eq!(read, 0xFFFF, "{} port {port:02x}", set.0.set.set_name);
+            let peek = cabinet(&system).endpoints().peek_g1_reg(port.into(), 2);
+            assert_eq!(peek, 0xFFFF, "{} port {port:02x}", set.0.set.set_name);
+        }
+        let count = main_ram_word(&system, 0x0C00_8100) & 0xFFFF;
+        assert_eq!(count, 0, "a latch is not an open port");
+    }
 }
 
 /// A boot program that moves the pins of the serial memory. It runs from the

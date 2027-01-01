@@ -11,11 +11,11 @@ use crate::{
 use alloc::{boxed::Box, format, string::String, vec, vec::Vec};
 use core::num::NonZeroU64;
 use top_core::{
-    Slot, System,
+    CdMedia, Slot, System,
     arcade::{
         Arcade, ArcadeExt, ArcadeMachine, BoardId, DipBank, GameDef, KeptMemory, LoadedRegions,
         NvramKind, PlayerInput, ScreenOrientation, atarisy2,
-        drivers::{atomiswave::Saves as AtomiswaveSaves, cps3, model1::DrivingInputs},
+        drivers::{atomiswave::Saves as AtomiswaveSaves, cps3, model1::DrivingInputs, psikyo_sh2},
         frogger, irem_m52,
         romset::{atomiswave, naomi},
         test_board::RATE,
@@ -23,13 +23,16 @@ use top_core::{
 };
 use top_host_api::{
     AvInfo, ControlError, CoreInfo, CoreSession, DeviceControls, DeviceInput, DevicePath,
-    EnhancementClass, EventError, ExecutionPhase, FrameOutputs, FrameRef, HostEvent, HostEventKind,
+    EnhancementClass, EventError, ExecutionAlternative, ExecutionIdentity, ExecutionPhase,
+    ExecutionProfile, ExecutionReport, FrameOutputs, FrameRef, HostEvent, HostEventKind,
     IntegrityReport, LayerTap, Level, MediaControl, MemoryMap, OptionCategory, OptionDef,
     OptionSet, OptionValue, PcmBatch, PortDevice, PortSet, Probe, Ratio, ResetKind, RunControl,
     RunOutcome, SaveId, SessionCaps, StateContext, StateError, StateSink, StateSource, StateToken,
     StopReason, Time, VideoOut, controls::admit_device,
 };
 mod debug;
+#[cfg(test)]
+mod debug_tests;
 pub mod devices;
 mod state;
 #[cfg(test)]
@@ -50,6 +53,12 @@ pub const MIE_EEPROM: SaveId = SaveId { decl: 5, ..NVRAM };
 pub const BOOT_FLASH: SaveId = SaveId { decl: 6, ..NVRAM };
 /// The serial memory of a NAOMI cartridge.
 pub const CART_SERIAL: SaveId = SaveId { decl: 7, ..NVRAM };
+
+/// Balanced adds Proved paths alone, so it keeps the identity of the model.
+const BALANCED: ExecutionReport = ExecutionReport {
+    selected: ExecutionProfile::Play,
+    identity: ExecutionIdentity::Exact,
+};
 
 /// Primary cabinet memory. CPS-3 also has cartridge and SIMM saves.
 #[must_use]
@@ -110,7 +119,8 @@ fn picture_aspect(board: BoardId, width: u16, height: u16) -> Ratio {
         | BoardId::MidwayYUnit
         | BoardId::MidwayTUnit
         | BoardId::MidwayWolfUnit
-        | BoardId::AtariSystem2 => {
+        | BoardId::AtariSystem2
+        | BoardId::PsikyoSh2 => {
             if height > width {
                 ratio(3, 4)
             } else {
@@ -135,6 +145,7 @@ pub struct ArcadeSession {
     saves: SaveSet,
     flash_revision: u64,
     history: Option<state::Timeline>,
+    debugger: debug::Debugger,
     dips: Vec<u8>,
     clock: NonZeroU64,
     fps: Ratio,
@@ -186,17 +197,20 @@ impl ArcadeSession {
         Ok(Self::started(system, dips))
     }
 
-    /// Mount independently owned cabinet settings, cartridge FRAM and SIMMs.
+    /// Mount independently owned cabinet settings, cartridge FRAM and SIMMs,
+    /// with the disc of a set that installs from one.
     ///
     /// # Errors
-    /// Rejects an unsupported cartridge, mismatched base or malformed save.
+    /// Rejects an unsupported cartridge, mismatched base, malformed save or a
+    /// missing disc.
     pub fn boot_cps3(
         game: &'static GameDef,
         regions: &LoadedRegions,
         saves: cps3::Saves<'_>,
+        disc: Option<CdMedia>,
         instance: NonZeroU64,
     ) -> Result<Self, top_state::StateError> {
-        let system = Arcade::from_cps3(game, regions, saves, instance)?;
+        let system = Arcade::from_cps3(game, regions, saves, disc, instance)?;
         Ok(Self::started(system, &[]))
     }
 
@@ -254,6 +268,7 @@ impl ArcadeSession {
         let clock = game.driver.clock.numerator;
         let refresh = screen.refresh;
         let aspect = picture_aspect(game.driver.board_id, width, height);
+        let debugger = debug::Debugger::new(system.machine());
         Self {
             recovery: Box::new(system.slot()),
             system,
@@ -305,6 +320,7 @@ impl ArcadeSession {
             saves,
             flash_revision,
             history: None,
+            debugger,
             dips: dips.to_vec(),
         }
     }
@@ -376,6 +392,7 @@ impl ArcadeSession {
     }
 
     fn restored(&mut self, picture: Option<&crate::HostedRewindPicture>, lineage: Lineage) {
+        self.debugger.timeline_changed();
         self.video.samples.clear();
         match self.system.machine() {
             ArcadeMachine::System32(c) => self.video.width = c.visible_width(),
@@ -428,31 +445,62 @@ impl ArcadeSession {
         }
     }
 
-    fn advance(&mut self) -> Result<(), StopReason> {
-        let from = self.cut();
-        let next = self
+    /// The end of the frame that the cut is in.
+    fn frame_end(&self) -> Option<Time> {
+        let driver = self.system.machine().game().driver;
+        driver.next_frame(self.cut().edge).map(Time::arcade)
+    }
+
+    fn advance(&mut self, end: Time) -> Result<(), StopReason> {
+        self.video.samples.clear();
+        debug::play(
+            &mut self.system,
+            &mut self.debugger,
+            end,
+            &mut self.recovery,
+            &mut self.video,
+        )
+    }
+}
+impl CoreSession for ArcadeSession {
+    fn execution(&self) -> Option<ExecutionReport> {
+        Some(if self.system.machine().balanced() {
+            BALANCED
+        } else {
+            ExecutionReport::EXACT
+        })
+    }
+
+    fn lighter_execution(&self) -> Option<ExecutionAlternative> {
+        let machine = self.system.machine();
+        (machine.game().driver.board_id.offers_balanced() && !machine.balanced()).then_some(
+            ExecutionAlternative {
+                report: BALANCED,
+                saving: "execution-play-saving",
+                differences: &[],
+            },
+        )
+    }
+
+    fn switch_proved(&mut self, choice: ExecutionProfile) -> Result<(), EventError> {
+        if !self
             .system
             .machine()
             .game()
             .driver
-            .next_frame(from.edge)
-            .ok_or_else(|| stopped(from, from))?;
-        let target = Time::arcade(next);
-        self.video.samples.clear();
-        match self.system.run_arcade_with_output(
-            &mut top_core::Play,
-            target,
-            &mut self.recovery,
-            &mut self.video,
-        ) {
-            top_core::RunOutcome::Reached(_) => Ok(()),
-            _ => Err(stopped(self.cut(), target)),
+            .board_id
+            .offers_balanced()
+        {
+            return Err(EventError::Unsupported);
         }
-    }
-}
-impl CoreSession for ArcadeSession {
-    fn execution(&self) -> Option<top_host_api::ExecutionReport> {
-        Some(top_host_api::ExecutionReport::EXACT)
+        let on = match choice {
+            ExecutionProfile::Exact => false,
+            ExecutionProfile::Play => true,
+            ExecutionProfile::Fast => return Err(EventError::Unsupported),
+        };
+        self.system
+            .arcade_set_balanced(on)
+            .map_err(|_| EventError::Refused)
     }
 
     fn info(&self) -> &CoreInfo {
@@ -550,7 +598,11 @@ impl CoreSession for ArcadeSession {
                 }
             }
             HostEventKind::Reset(ResetKind::Soft) => {
-                return self.system.arcade_reset().map_err(|_| EventError::Refused);
+                self.system
+                    .arcade_reset()
+                    .map_err(|_| EventError::Refused)?;
+                self.debugger.timeline_changed();
+                return Ok(());
             }
             _ => return Err(EventError::Unsupported),
         }
@@ -570,7 +622,10 @@ impl CoreSession for ArcadeSession {
         if retained && self.pause.take_debug_pause() {
             return RunOutcome::Stopped(stopped(cut, cut));
         }
-        let result = self.advance();
+        let Some(end) = self.frame_end() else {
+            return RunOutcome::Stopped(stopped(cut, cut));
+        };
+        let mut stop = self.advance(end).err();
         let pcm = &self.video.samples;
         if ctl.audio && !pcm.is_empty() {
             let scaled = u128::from(cut.edge) * u128::from(RATE);
@@ -599,22 +654,23 @@ impl CoreSession for ArcadeSession {
         if ctl.phase != ExecutionPhase::Speculative {
             self.save_media(None);
         }
-        if let Err(stop) = result {
-            return RunOutcome::Stopped(stop);
-        }
-        let pause = retained && self.pause.take_field_pause();
         let cut = self.cut();
-        if ctl.video {
+        let done = cut == end;
+        if done {
+            self.debugger.expire_step(end, &mut stop);
+            // The player's pause keeps the frame it finished.
+            if retained && self.pause.take_field_pause() {
+                stop.get_or_insert_with(|| stopped(cut, cut));
+            }
+        }
+        if let Some(stop) = &mut stop {
+            stop.field_finalized = done;
+            self.locate(stop);
+        }
+        if done && ctl.video {
             out.video = VideoOut::Software(self.video.frame());
         }
-        if pause {
-            // The player's pause keeps the frame it finished.
-            return RunOutcome::Stopped(StopReason {
-                field_finalized: true,
-                ..stopped(cut, cut)
-            });
-        }
-        RunOutcome::FrameDone
+        stop.map_or(RunOutcome::FrameDone, RunOutcome::Stopped)
     }
 
     fn save_state(
@@ -737,6 +793,7 @@ pub fn board_options(board: BoardId) -> Vec<OptionDef> {
             }
             rows
         }
+        BoardId::PsikyoSh2 => switch_options(&psikyo_sh2::DIPS, |_| "Psikyo region".into()),
     }
 }
 

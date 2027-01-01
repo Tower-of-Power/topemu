@@ -8,6 +8,7 @@
 //!   sample formats it can name.
 //! - [`envelope`]: the eight-step patterns that spread fractional envelope
 //!   rates over time.
+//! - [`fm`]: the sine and exponent tables of the FM operators.
 //!
 //! ## References
 //!
@@ -19,10 +20,15 @@
 //!   <https://github.com/mamedev/mame/tree/mame0289/3rdparty/ymfm/src>
 //! - \[3] openMSX, `src/sound/YMF278.cc:54-128,443-480,615-650`.
 //!   <https://github.com/openMSX/openMSX/blob/23a88c296ce52a38b14b7f492475572dfede7663/src/sound/YMF278.cc>
+//! - \[4] TopEmu, `crates/top-ym2413/src/lib.rs`, claim C17a, and
+//!   `crates/top-ym2151/src/lib.rs`, note 4, at
+//!   `1aa9a7abe9ac435af2296c0ba6799c1d43a5b3f0`.
+//! - \[5] Aaron Giles, ymfm, `3rdparty/ymfm/src/ymfm_fm.ipp:43-133`.
 
 #![no_std]
 #![forbid(unsafe_code)]
 #![deny(clippy::float_arithmetic)]
 
 pub mod envelope;
+pub mod fm;
 pub mod wave;

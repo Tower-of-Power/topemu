@@ -756,6 +756,18 @@ impl Machine for Session {
         reply.recv_timeout(TIMEOUT).ok()?
     }
 
+    fn a2600_gun(&self, port: u32) -> Option<[u16; 2]> {
+        let status = self.game.runtime.status();
+        let device = match port {
+            0 => status.port_one_device,
+            1 => status.port_two_device,
+            _ => None,
+        };
+        (device == Some(top_session::A2600_LIGHT_GUN))
+            .then_some(status.a2600_gun)
+            .flatten()
+    }
+
     fn run_field(&mut self) -> Result<Option<StopReason>> {
         let (_, stop) = self.command(Command::RunField)?;
         if self.cabinet != 0 {

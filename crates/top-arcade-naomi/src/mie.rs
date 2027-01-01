@@ -84,24 +84,31 @@
 //!    and a port with nothing connected reads `FF` (`single-source`,
 //!    `[I 183-215]`).
 //! 7. **Driver enable frames the JVS packet.** The falling edge of `90` bit 0
-//!    ends the request. Line status always reports the transmitter as writable
-//!    and sent, because software waits for both before it drops the driver. The
-//!    time the request spends on the 115,200 bit/s line is charged from that
-//!    edge ([`crate::jvs`], `U-5861`). While `13` bit 7 is set, port `10` is
-//!    the divisor latch: it reads `00` and moves no JVS data (`single-source`,
+//!    ends the request. While `13` bit 7 is set, port `10` is the divisor
+//!    latch: it reads `00` and moves no JVS data (`single-source`,
 //!    `[I 332-381]`).
-//! 8. **Side-effect-free inspection.** [`MieBus::peek_mem`] and
+//! 8. **Each serial byte takes its time.** The line runs at 115,200 bit/s, so a
+//!    byte takes `86.8 µs` in both directions. Status bit 5 is set when the last
+//!    byte written has gone to the shift register, and bit 6 when it has left.
+//!    Software waits for bit 6 before it drops the driver. A received byte is
+//!    readable when it has arrived, before the rest of the packet. A program
+//!    that a game uploads (`virnba`) gives up if the first byte of an answer
+//!    does not come in about `1.6 ms`, and the name of an I/O board takes more
+//!    than `5 ms` to arrive whole (`observed`). The answer starts after the
+//!    last byte of the request or the falling edge, whichever is later
+//!    (`choice`, `U-5861`). MAME has no time on this line (`[I 332-381]`).
+//! 9. **Side-effect-free inspection.** [`MieBus::peek_mem`] and
 //!    [`MieBus::peek_io`] never pop the UART, move an EEPROM pin or acknowledge
 //!    an interrupt.
-//! 9. **External RAM belongs to the board.** The NAOMI motherboard has two
-//!    `62256` parts: the battery SRAM of the SH-4 and one for this part. The
-//!    Sega program (SHA-1 `864d14d58732dd4e2ee538ccc71fa8df7013ba06`) needs the
-//!    second one. It tests `8000-FFFF` and writes the result to `F000`. Its
-//!    stack starts at `FFFF`. The host can upload a program, which starts at
-//!    `8010`. Without the RAM the upload is lost, and the Z80 executes `FF`
-//!    (`RST 38h`) and never answers (`single-source` for the population,
-//!    `[I 29-73]`, `naomi.cpp:41-74,118-150`. A run of the program shows the
-//!    rest).
+//! 10. **External RAM belongs to the board.** The NAOMI motherboard has two
+//!     `62256` parts: the battery SRAM of the SH-4 and one for this part. The
+//!     Sega program (SHA-1 `864d14d58732dd4e2ee538ccc71fa8df7013ba06`) needs the
+//!     second one. It tests `8000-FFFF` and writes the result to `F000`. Its
+//!     stack starts at `FFFF`. The host can upload a program, which starts at
+//!     `8010`. Without the RAM the upload is lost, and the Z80 executes `FF`
+//!     (`RST 38h`) and never answers (`single-source` for the population,
+//!     `[I 29-73]`, `naomi.cpp:41-74,118-150`. A run of the program shows the
+//!     rest).
 //!
 //! # Known unknowns
 //!
@@ -130,7 +137,10 @@ use crate::{
         MIE_GPIO5_MONITOR_31KHZ_BIT, MIE_GPIO5_SERVICE_N_BIT, MIE_GPIO5_SERVICE2_N_BIT,
         MIE_GPIO5_TEST_N_BIT,
     },
-    jvs::{JVS_DEFAULT_TIMEOUT_TICKS, JvsBus, JvsBusExchange, JvsBusState, JvsSenseLevel},
+    jvs::{
+        JVS_DEFAULT_TIMEOUT_TICKS, JVS_TICKS_PER_BYTE, JvsBus, JvsBusExchange, JvsBusState,
+        JvsSenseLevel,
+    },
     memory::SW1_VALID_MASK,
 };
 use alloc::{boxed::Box, vec, vec::Vec};
@@ -512,8 +522,10 @@ pub struct MieHardwareState {
     pub uart_lcr: u8,
     #[id(24)]
     pub jvs_driver: u8,
+    /// Bytes of the answer that have not arrived yet.
     #[id(25)]
     pub jvs_pending_reply: ByteFifo,
+    /// Arrival of the next of them.
     #[id(26)]
     pub jvs_reply_at: Option<u64>,
     #[id(27)]
@@ -526,6 +538,9 @@ pub struct MieHardwareState {
     pub eeprom: Eeprom93c46State,
     #[id(31)]
     pub jvs_bus: JvsBusState,
+    /// When the last byte written to the transmitter has left it.
+    #[id(32)]
+    pub uart_sent_at: u64,
 }
 
 impl MieHardwareState {
@@ -563,6 +578,7 @@ impl MieHardwareState {
             irq_pending: 0,
             eeprom: Eeprom93c46State::reset(Organization::X8),
             jvs_bus,
+            uart_sent_at: 0,
         }
     }
 
@@ -580,6 +596,7 @@ impl MieHardwareState {
             || self.reply_len > MIE_MAX_MAPLE_WORDS_U16
             || (self.reply_ready && self.reply_len == 0)
             || self.adc_channel >= 8
+            || self.jvs_reply_at.is_none() != self.jvs_pending_reply.is_empty()
         {
             return Err(StateError::InvalidScalar);
         }
@@ -589,6 +606,13 @@ impl MieHardwareState {
         Eeprom93c46::validate(&self.eeprom, &Organization::X8)?;
         self.jvs_bus.validate()
     }
+}
+
+/// Time of `bytes` on the JVS line.
+fn line_ticks(bytes: usize) -> u64 {
+    u64::try_from(bytes)
+        .unwrap_or(u64::MAX)
+        .saturating_mul(JVS_TICKS_PER_BYTE)
 }
 
 /// Complete Sega `315-6146` MIE hardware register, memory, FIFO, GPIO/EEPROM,
@@ -691,6 +715,7 @@ impl MieHardware {
         self.last_jvs_exchange.as_ref()
     }
 
+    /// Arrival of the next byte of a JVS answer.
     #[must_use]
     pub const fn pending_jvs_delivery_at(&self) -> Option<u64> {
         self.state.jvs_reply_at
@@ -834,7 +859,7 @@ impl MieHardware {
     }
 
     /// Advance all deterministic hardware deadlines (93C46 programming timers,
-    /// the scheduled JVS reply and the Maple transfer) to `now`.
+    /// the bytes of a JVS answer and the Maple transfer) to `now`.
     pub fn advance(&mut self, now: u64) {
         if now > self.state.now {
             self.state.now = now;
@@ -843,13 +868,12 @@ impl MieHardware {
 
         self.eeprom.advance(current);
 
-        if self
-            .state
-            .jvs_reply_at
-            .is_some_and(|reply_at| current >= reply_at)
-        {
-            self.state.jvs_reply_at = None;
-            self.pump_jvs_reply_into_uart();
+        while let Some(arrival) = self.state.jvs_reply_at.filter(|&at| current >= at) {
+            if let Some(byte) = self.state.jvs_pending_reply.pop() {
+                let _ = self.state.uart_in.push(byte);
+            }
+            self.state.jvs_reply_at = (!self.state.jvs_pending_reply.is_empty())
+                .then(|| arrival.saturating_add(JVS_TICKS_PER_BYTE));
         }
 
         if self
@@ -858,15 +882,6 @@ impl MieHardware {
             .is_some_and(|done_at| current >= done_at)
         {
             self.finish_transfer();
-        }
-    }
-
-    fn pump_jvs_reply_into_uart(&mut self) {
-        while !self.state.uart_in.is_full() {
-            let Some(byte) = self.state.jvs_pending_reply.pop() else {
-                break;
-            };
-            let _ = self.state.uart_in.push(byte);
         }
     }
 
@@ -1024,9 +1039,12 @@ impl MieHardware {
             return;
         }
         let wire = self.state.uart_out.drain_to_vec();
-        let exchange =
-            self.jvs_bus
-                .transact_timed(self.state.now, &wire, self.state.config.jvs_timeout_ticks);
+        let wire_end = self.state.uart_sent_at.max(self.state.now);
+        let exchange = self.jvs_bus.transact_timed(
+            wire_end.saturating_sub(line_ticks(wire.len())),
+            &wire,
+            self.state.config.jvs_timeout_ticks,
+        );
         self.state.uart_in.clear();
         self.state.jvs_pending_reply.clear();
         self.state.jvs_reply_at = None;
@@ -1040,11 +1058,10 @@ impl MieHardware {
             for &byte in reply_wire {
                 let _ = self.state.jvs_pending_reply.push(byte);
             }
-            if complete_at <= self.state.now {
-                self.pump_jvs_reply_into_uart();
-            } else {
-                self.state.jvs_reply_at = Some(complete_at);
-            }
+            self.state.jvs_reply_at = reply_wire
+                .len()
+                .checked_sub(1)
+                .map(|rest| complete_at.saturating_sub(line_ticks(rest)));
         }
         self.last_jvs_exchange = Some(exchange);
     }
@@ -1094,7 +1111,14 @@ impl MieHardware {
         } else {
             UART_LSR_READABLE
         };
-        UART_LSR_WRITABLE | UART_LSR_SENT | readable
+        let left = self.state.uart_sent_at.saturating_sub(self.state.now);
+        let writable = if left <= JVS_TICKS_PER_BYTE {
+            UART_LSR_WRITABLE
+        } else {
+            0
+        };
+        let sent = if left == 0 { UART_LSR_SENT } else { 0 };
+        readable | writable | sent
     }
 
     const fn uart_divisor_access(&self) -> bool {
@@ -1148,11 +1172,7 @@ impl MieBus for MieHardware {
     fn read_io(&mut self, port: u8) -> u8 {
         match port {
             MIE_PORT_UART_DATA if !self.uart_divisor_access() => {
-                let byte = self.state.uart_in.pop().unwrap_or(0x00);
-                if self.state.jvs_reply_at.is_none() && !self.state.jvs_pending_reply.is_empty() {
-                    self.pump_jvs_reply_into_uart();
-                }
-                byte
+                self.state.uart_in.pop().unwrap_or(0x00)
             }
             _ => self.peek_io(port),
         }
@@ -1175,8 +1195,12 @@ impl MieBus for MieHardware {
             }
             MIE_PORT_ADC => self.state.adc_channel = value & 0x07,
             MIE_PORT_UART_DATA => {
-                if !self.uart_divisor_access() {
-                    let _ = self.state.uart_out.push(value);
+                if !self.uart_divisor_access() && self.state.uart_out.push(value) {
+                    self.state.uart_sent_at = self
+                        .state
+                        .uart_sent_at
+                        .max(self.state.now)
+                        .saturating_add(JVS_TICKS_PER_BYTE);
                 }
             }
             MIE_PORT_UART_DEST => self.state.uart_dest = value,

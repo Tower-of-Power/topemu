@@ -571,6 +571,7 @@ pub fn toggle_fullscreen(window: &Window) -> std::io::Result<()> {
 }
 
 pub use sdl3::{AudioSubsystem, Sdl, VideoSubsystem, render::WindowCanvas, video::Window};
+use top_activity::activity;
 use top_gfx::{GfxBackend, Loss, SurfaceConfig};
 use top_gfx_sdl::SdlBackend;
 use top_ui::UiInput;
@@ -937,8 +938,18 @@ pub fn create_canvas(window: &Window, renderer: Option<&CStr>) -> io::Result<Win
     let canvas = sdl3::render::create_renderer(handle, renderer).map_err(io::Error::other)?;
     match configure_vsync(&canvas) {
         Ok(0) => {}
-        Ok(interval) => eprintln!("topemu: renderer started with vsync interval {interval}"),
-        Err(error) => eprintln!("topemu: renderer vsync unavailable: {error}"),
+        Ok(interval) => {
+            eprintln!("topemu: renderer started with vsync interval {interval}");
+            activity!(
+                Info,
+                Video,
+                "Renderer started with vsync interval {interval}"
+            );
+        }
+        Err(error) => {
+            eprintln!("topemu: renderer vsync unavailable: {error}");
+            activity!(Warn, Video, "Renderer vsync unavailable: {error}");
+        }
     }
     Ok(canvas)
 }

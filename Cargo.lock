@@ -3576,6 +3576,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "top-arcade-psx"
+version = "0.1.0"
+dependencies = [
+ "sha1",
+ "top-bus",
+ "top-dsp16",
+ "top-qsound",
+ "top-state",
+ "top-time",
+ "top-z80",
+]
+
+[[package]]
 name = "top-arcade-system32"
 version = "0.1.0"
 dependencies = [
@@ -4497,6 +4510,7 @@ dependencies = [
  "top-arcade-midway",
  "top-arcade-model1",
  "top-arcade-naomi",
+ "top-arcade-psikyo-sh2",
  "top-arcade-system32",
  "top-arm",
  "top-audio",
@@ -6202,6 +6216,7 @@ name = "top-ym2151"
 version = "0.1.0"
 dependencies = [
  "top-state",
+ "top-synth",
 ]
 
 [[package]]
@@ -6209,6 +6224,7 @@ name = "top-ym2413"
 version = "0.1.0"
 dependencies = [
  "top-state",
+ "top-synth",
 ]
 
 [[package]]

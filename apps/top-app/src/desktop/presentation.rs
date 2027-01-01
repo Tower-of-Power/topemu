@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 use std::{io, path::PathBuf, time::Duration};
+use top_activity::{Area, Level};
 use top_gfx::hdr::{AutoHdrMode, DEFAULT_PAPER_WHITE_NITS, HdrOutputSpace, HdrSettings};
 use top_gfx::{BackendCaps, GfxBackend, Loss, PresentFeedback, Rect, Vsync};
 use top_gfx_sdl::HdrStatus;
@@ -102,9 +103,11 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             Err(error) => {
                 // Negotiation failures normally restore the SDR canvas in
                 // the backend. Only a failed restoration reaches the shell.
-                self.diagnostic(format_args!(
-                    "SDL display recovery after HDR change: {error:?}"
-                ));
+                self.diagnostic_as(
+                    Level::Warn,
+                    Area::Video,
+                    format_args!("SDL display recovery after HDR change: {error:?}"),
+                );
                 self.set_refresh(None)?;
                 recover_renderer(
                     window,
@@ -312,9 +315,11 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             top_platform_sdl::RenderEvent::DeviceLost,
             None,
         );
-        self.diagnostic(format_args!(
-            "SDL renderer fallback after OpenGL stopped: {result:?}"
-        ));
+        self.diagnostic_as(
+            Level::Warn,
+            Area::Video,
+            format_args!("SDL renderer fallback after OpenGL stopped: {result:?}"),
+        );
         if let Err(error) = result {
             self.report(error);
         }
@@ -451,7 +456,11 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                 Ok(false)
             }
             Err(DrawError::Surface(error)) => {
-                self.diagnostic(format_args!("SDL renderer surface stopped: {error:?}"));
+                self.diagnostic_as(
+                    Level::Warn,
+                    Area::Video,
+                    format_args!("SDL renderer surface stopped: {error:?}"),
+                );
                 let _recovery = self.load_trace.step("gpu_device_recovery");
                 // A failed begin may have discarded egui's texture deltas.
                 // Recreate the canvas and requeue the atlas and slot preview.
@@ -463,7 +472,11 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                     top_platform_sdl::RenderEvent::DeviceLost,
                     None,
                 );
-                self.diagnostic(format_args!("SDL renderer recovery: {recovered:?}"));
+                self.diagnostic_as(
+                    Level::Warn,
+                    Area::Video,
+                    format_args!("SDL renderer recovery: {recovered:?}"),
+                );
                 recovered?;
                 self.bridge.reset_device(&mut self.presenter.painter);
                 self.shell.reset_device();

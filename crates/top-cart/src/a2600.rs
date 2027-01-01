@@ -473,6 +473,14 @@ mod mapper_tests {
     }
 
     #[test]
+    fn a2600_catalogue_puts_the_light_gun_in_the_left_port_of_sentinel() {
+        let row = lookup_sha1("fcf5f8a7d6e59a339c2002e3d4084d87deb670fe").unwrap();
+        assert_eq!(row.ports, ["LIGHTGUN", "JOYSTICK?"]);
+        let guns = catalogue().filter(|row| row.ports.contains(&"LIGHTGUN"));
+        assert_eq!(guns.count(), 1);
+    }
+
+    #[test]
     fn a2600_mapper_precedence_and_typed_failures() {
         let mut image = alloc::vec![0xea; 8192];
         image[4096] = 0x55;

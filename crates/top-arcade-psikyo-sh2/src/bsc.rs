@@ -32,6 +32,8 @@
 //! - \[1] Hitachi SH7604 hardware manual ADE-602-085C §7.
 //! - `docs/research/psikyo-sh2/README.md` §2, waits.
 
+use top_state::pod_struct;
+
 const KEY: u32 = 0xa55a;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -41,6 +43,13 @@ pub(crate) struct Bsc {
     wcr: u16,
     mcr: u16,
 }
+
+pod_struct!(Bsc {
+    1 => bcr1: u16,
+    2 => bcr2: u16,
+    3 => wcr: u16,
+    4 => mcr: u16,
+});
 
 /// Clocks and lanes of one access before it is placed in time.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

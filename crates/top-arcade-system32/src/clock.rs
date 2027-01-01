@@ -16,6 +16,9 @@ const COMMAND: u64 = SECOND / 20_000;
 const FRAME: u64 = SECOND / 60;
 const COUNTS: [u64; 2] = [UNIT * 4096, SECOND / 50_000_000 * 4096];
 const INACTIVE: u64 = u64::MAX;
+/// The first tick that a saved board cannot have, over 4,500 years after
+/// power-on. No sum of a tick and a wait wraps below it.
+pub(super) const MAX_TICK: u64 = 1 << 62;
 const DOTS: u32 = 416 * 262;
 const VISIBLE: u32 = 416 * 224;
 const _: () = assert!(PIXEL * DOTS as u64 == FRAME);
@@ -54,8 +57,9 @@ impl Clock {
         self.dot as usize
     }
 
-    pub fn valid(self) -> bool {
-        let now = u128::from(self.tick) * u128::from(UNIT);
+    /// The counters at `tick`, with both timers stopped.
+    pub fn at(tick: u64) -> Self {
+        let now = u128::from(tick) * u128::from(UNIT);
         let phase = |period: u64| u64::try_from(now % u128::from(period)).unwrap_or_default();
         let elapsed = phase(FRAME);
         let command = if now >= u128::from(FRAME) && elapsed < COMMAND {
@@ -63,14 +67,25 @@ impl Clock {
         } else {
             INACTIVE
         };
-        u64::from(self.dot) == elapsed / PIXEL
-            && self.due[..4]
-                == [
-                    PIXEL - phase(PIXEL),
-                    command,
-                    PCM - phase(PCM),
-                    SAMPLES - phase(SAMPLES),
-                ]
+        Self {
+            tick,
+            dot: u32::try_from(elapsed / PIXEL).unwrap_or_default(),
+            due: [
+                PIXEL - phase(PIXEL),
+                command,
+                PCM - phase(PCM),
+                SAMPLES - phase(SAMPLES),
+                INACTIVE,
+                INACTIVE,
+            ],
+        }
+    }
+
+    pub fn valid(self) -> bool {
+        let grid = Self::at(self.tick);
+        self.tick < MAX_TICK
+            && self.dot == grid.dot
+            && self.due[..4] == grid.due[..4]
             && self.due[4..]
                 .iter()
                 .zip(COUNTS)

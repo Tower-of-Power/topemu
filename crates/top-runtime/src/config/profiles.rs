@@ -36,7 +36,7 @@ impl Config {
         if matches!(system, System::S32x | System::X32Cd) && strict.is_some_and(|s| s == "on") {
             ExecutionProfile::Exact
         } else {
-            crate::execution::launch_limit(system)
+            crate::execution::game_limit(system, game)
         }
     }
 
@@ -45,7 +45,11 @@ impl Config {
     /// so it can refuse the combination instead of silently changing boards.
     #[must_use]
     pub fn launch_profile(&self, system: System, game: &str) -> ExecutionProfile {
-        self.execution_profile(system, Some(game), crate::execution::launch_limit(system))
+        self.execution_profile(
+            system,
+            Some(game),
+            crate::execution::game_limit(system, Some(game)),
+        )
     }
 
     /// Resolve the game before the system. An unsupported winner means

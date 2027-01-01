@@ -293,11 +293,45 @@ have other shares there.
    access or an invalidation, should remove most of it.
 3. **Memory instructions.** 22% in Boot, 13% in Stage 1. Every access builds a
    record of effects, also for plain RAM, where nearly all of it stays empty.
-4. **Size of the block cache.** The 4,096 entries are too few after loading
-   and in Stage 1, where about 5,000 blocks per field leave and are compiled
-   again. Removing them is 4.3% in Stage 1. The new lookups and compilations
-   come on top of that and are small.
-5. **Host code.** Worth measuring again after 2 and 3. Until then it stays off.
+4. **Host code.** Worth measuring again after 2 and 3. Until then it stays off.
+
+### Size of the block cache
+
+Stage 1, cached blocks, `dc-windows --window stage1 --cache-blocks N` from the
+state before it, 60 fields, an executable without link-time optimisation. All
+four sizes gave the same picture, sound and end state.
+
+| Blocks kept | Built per field | Evicted per field | Host instructions per field |
+|---:|---:|---:|---:|
+| 4,096 (before) | 5,166 | 5,098 | 4,761 M |
+| 8,192 | 3,711 | 3,574 | 4,829 M |
+| 16,384 (default) | 347 | 74 | 4,531 M |
+| 32,768 | 328 | 0 | 4,521 M |
+
+The window builds 19,660 blocks when none has to leave. With 8,192 most of them
+still leave before their next use, and each removal cost more than with 4,096,
+because it walked every block of the address space. Since this measurement a
+removal looks up the one block, so its cost no longer grows with the cache.
+
+Before and after, for all windows: `dc-windows --cut` of the same kind of
+executable, at `71125a425` with 4,096 blocks (the table above) and at
+`55b30a066` with 16,384 and the cheaper removal. Each figure is the host
+instructions per field divided by those of the reference loop in the same run.
+The three engines agreed in picture, sound and end state again.
+
+| Phase | Blocks | Blocks, worst field | Host code | Host code, worst field |
+|---|---:|---:|---:|---:|
+| Boot | 0.84 → 0.83 | 1.23 → 1.22 | 0.88 → 0.87 | 1.26 → 1.25 |
+| ROM menu | 0.78 → 0.77 | 0.78 → 0.77 | 0.80 → 0.79 | 0.85 → 0.84 |
+| Disc boot | 0.72 → 0.71 | 0.72 → 0.71 | 0.74 → 0.73 | 0.79 → 0.78 |
+| Arcade menu | 0.79 → 0.78 | 0.79 → 0.78 | 0.80 → 0.79 | 0.82 → 0.81 |
+| Selection | 0.83 → 0.82 | 0.84 → 0.83 | 0.85 → 0.84 | 0.90 → 0.89 |
+| After loading | 0.84 → 0.78 | 0.87 → 0.78 | 0.92 → 0.80 | 0.97 → 0.84 |
+| Stage 1 | 0.86 → 0.81 | 0.92 → 0.89 | 0.93 → 0.83 | 0.97 → 0.90 |
+
+The gain is in the two windows that lost blocks before. The change of about
+0.01 in the others also has the work that reached main between the two builds.
+In these runs only Stage 1 still evicts: 1,105 blocks in 80 fields.
 
 ## Media-free speed census (PERF-09 and PERF-10)
 

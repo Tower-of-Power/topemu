@@ -289,6 +289,8 @@ pub struct Launching {
     pub game: Option<GameId>,
     /// Seconds since the launch was requested.
     pub elapsed: f64,
+    /// The name of the file it waits for while a cloud service downloads it.
+    pub cloud_file: Option<String>,
 }
 
 /// The host's notice, or else a launch in progress, for the fullscreen OSD.
@@ -309,13 +311,21 @@ fn loading_notice<'a>(
 }
 
 /// The status chip's label: "Loading <title>…", with whole seconds once
-/// the load has taken more than a second.
+/// the load has taken more than a second. A file that comes from the cloud
+/// is named: that wait can take minutes.
 #[must_use]
 pub fn launching_label(launching: &Launching) -> String {
-    if launching.elapsed >= 1. {
-        // Truncation: the counter shows completed seconds.
-        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-        let seconds = launching.elapsed as u64;
+    // Truncation: the counter shows completed seconds.
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    let seconds = launching.elapsed as u64;
+    if let Some(file) = &launching.cloud_file {
+        t!(
+            "shell-chip-loading-cloud",
+            title = launching.title.as_str(),
+            file = file.as_str(),
+            seconds = seconds
+        )
+    } else if launching.elapsed >= 1. {
         t!(
             "shell-chip-loading-seconds",
             title = launching.title.as_str(),
@@ -469,6 +479,8 @@ pub enum ShellCommand {
     OpenGame,
     /// Open a ROM file and choose a hosted libretro core to run it.
     OpenWithLibretroCore,
+    /// Give up the launch in progress. The game that runs goes on.
+    CancelLaunch,
     CloseGame,
     Reset,
     /// Press the Neo Geo Pocket's Power switch. The BIOS shuts the console

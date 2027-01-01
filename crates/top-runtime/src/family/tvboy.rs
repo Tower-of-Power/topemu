@@ -87,11 +87,11 @@ impl FamilyRuntime for TvBoy {
         true
     }
 
-    fn check_medium(&self, role: &str, Medium::Bytes(bytes): &Medium) -> Result<(), StartError> {
+    fn check_medium(&self, role: &str, medium: &Medium) -> Result<(), StartError> {
         if role != "cartridge" {
             return Err(StartError::NoSlot { role: role.into() });
         }
-        if bytes.len() != size_of::<top_core::tvboy::cpu::Rom>() {
+        if medium.bytes_for(role)?.len() != size_of::<top_core::tvboy::cpu::Rom>() {
             return Err(invalid("TV Boy requires a 4096-byte cartridge program"));
         }
         Ok(())

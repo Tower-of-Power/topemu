@@ -3,3 +3,5 @@
 Debuggable = "debugger view of a board, opened by the session"
 [dyn_sites."crates/top-machine-arcade/src/run.rs"]
 Debuggable = "debugger edit, once per edit of the user"
+[inspect_observers]
+ArcadeObserver = ["crates/top-session/src/arcade/debug.rs"]

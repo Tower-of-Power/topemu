@@ -84,6 +84,8 @@ const P2_RAM_MIRROR_HI: u32 = 0xAF00_0000;
 const P4_QACR0: u32 = 0xFF00_0038;
 const P4_PCTRA: u32 = 0xFF80_002C;
 const P4_PDTRA: u32 = 0xFF80_0030;
+const P4_TSTR: u32 = 0xFFD8_0004;
+const P4_TCNT0: u32 = 0xFFD8_000C;
 
 /// Compact project-authored SH-4 little-endian assembler for synthetic
 /// NAOMI diagnostic `IC27` EPROM and cartridge programs.
@@ -1122,20 +1124,21 @@ fn emit_jvs_send(asm: &mut Sh4Asm, table_phys: u32, wire: &[u8], ack: u32) {
     emit_maple_table_run(asm, table_phys, &[(0, ack, request)]);
 }
 
-/// Asks the MIE for the received JVS bytes until there are some. The answer of
-/// the I/O board reaches the MIE whole, so the first bytes come with the last.
+/// Waits until the I/O board has sent its whole answer, then asks the MIE for
+/// the received JVS bytes. They reach the MIE one at a time.
 fn emit_jvs_fetch(asm: &mut Sh4Asm, table_phys: u32, reply: u32) {
-    let request = mie_request(MIE_JVS_FETCH, &[]);
-    emit_maple_table(asm, table_phys, &[(0, reply, request)]);
-    let again = asm.code.len();
-    emit_maple_start(asm);
-    asm.mov_l_imm(0, 0xA000_0000 | (reply + 4));
-    asm.load32(0, 0);
-    asm.emit(0xC8FF); // TST #0xFF, r0: the count is the first byte
-    let back = u8::try_from(asm.code.len() + 2 - again).unwrap();
-    asm.emit(0x8900 | u16::from(back.wrapping_neg())); // BT again
+    // Channel 0 of the timer counts from 30,000 to zero in 2.4 ms.
+    asm.write8(P4_TSTR, 0);
+    asm.write32(P4_TCNT0, 30_000);
+    asm.write8(P4_TSTR, 1);
+    asm.mov_l_imm(0, P4_TCNT0);
+    asm.load32(1, 0);
+    asm.emit(0x4111); // CMP/PZ r1: the count goes from zero to TCOR, all ones
+    asm.emit(0x89FC); // BT to the load
     asm.nop();
     asm.flush_pool();
+    let request = mie_request(MIE_JVS_FETCH, &[]);
+    emit_maple_table_run(asm, table_phys, &[(0, reply, request)]);
 }
 
 /// Says that the program has finished, and sleeps.
@@ -1635,6 +1638,9 @@ fn naomi_savestate_in_the_middle_of_a_maple_reply() {
     let mut asm = Sh4Asm::new();
     emit_maple_enable(&mut asm);
     emit_jvs_send(&mut asm, TABLE, &address, ACK);
+    // This one is early and gets no byte. The cut is in its reply.
+    let early = mie_request(MIE_JVS_FETCH, &[]);
+    emit_maple_table_run(&mut asm, TABLE, &[(0, REPLY, early)]);
     emit_jvs_fetch(&mut asm, TABLE, REPLY);
     emit_done(&mut asm);
     let regions = assemble_naomi_regions(&asm.finish(), None);
@@ -1649,7 +1655,7 @@ fn naomi_savestate_in_the_middle_of_a_maple_reply() {
             mie.reply_len == 8 && !mie.reply_ready && mie.jvs_reply_at.is_some()
         })
         .expect("a cut between the two parts of a reply");
-    let last = assert_resumes_from_cut(boot, live, cut + 4 * MILLISECOND);
+    let last = assert_resumes_from_cut(boot, live, cut + 5 * MILLISECOND);
     assert_eq!(main_ram_word(&last, DONE_FLAG), 1);
     assert_eq!(
         fetched_jvs_payload(&last, REPLY),
