@@ -1577,6 +1577,7 @@ mod settings {
             self.pass([], true)
         }
 
+        #[allow(clippy::too_many_lines)] // One literal names every field of the settings model.
         fn pass(&mut self, events: impl IntoIterator<Item = UiEvent>, capture: bool) -> State {
             let mut changes = Vec::new();
             let size = [820, if self.short { 320 } else { 560 }];
