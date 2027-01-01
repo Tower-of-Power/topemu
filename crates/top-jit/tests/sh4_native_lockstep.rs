@@ -1215,6 +1215,28 @@ mod native_lockstep {
     }
 
     #[test]
+    fn native_lockstep_icbi_drops_the_live_host_code() {
+        let mut chip = make_chip(P1_BASE);
+        chip.cpu.regs.r[9] = 1000;
+        let mut bus = Sh4TestBus::new();
+        bus.write_words_phys(RAM_BASE, &slot_and_constant_loop(nop()));
+
+        let mut harness = make_harness(&chip, &bus, Setup::new());
+        harness.step(LockstepStep::new(50, 64)).expect("lockstep");
+        let before = harness.play().engine.native_stats();
+        assert!(before.instructions > 0);
+
+        harness
+            .step(LockstepStep::new(50, 64).with_input(Sh4Input::Icbi(RAM_BASE)))
+            .expect("lockstep");
+        let after = harness.play().engine.native_stats();
+        assert!(after.released > before.released, "{after:?}");
+        assert!(after.compiled > before.compiled, "{after:?}");
+        assert!(after.instructions > before.instructions, "{after:?}");
+        assert!(harness.exact().chip.cpu.regs.r[0] > 8);
+    }
+
+    #[test]
     fn native_lockstep_on_chip_dmac_overwrites_code_page() {
         let mut chip = make_chip(P1_BASE);
         chip.cpu.regs.r[0] = 0;
