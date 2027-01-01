@@ -87,9 +87,8 @@ pub(super) fn sounds() -> Program {
 fn means(levels: &[i32], end: u64) -> Vec<(u64, [i16; 2])> {
     // In 1/320 ticks an output sample lasts 1,336,363 and a frame 768 clocks.
     let (sample, frame) = (1_336_363, 768 * 7 * 320);
-    (1..)
+    (1..(end * 320).div_ceil(sample))
         .map(|n| n * sample)
-        .take_while(|&edge| edge < end * 320)
         .map(|edge| {
             let mut at = edge - sample;
             let mut sum = 0;
@@ -159,7 +158,7 @@ fn sound_interrupts_and_samples_match_a_chip_driven_by_hand() {
         .map(ticks);
     assert_eq!(rises, overflows.collect::<Vec<_>>());
     let log = log(&board);
-    let count = |level| log.iter().filter(|&&entry| entry == level).count();
+    let count = |level| -> usize { log.iter().map(|&entry| usize::from(entry == level)).sum() };
     assert_eq!((count(12), count(4)), (rises.len(), 1), "{log:?}");
 
     assert_eq!(difference(&samples, &means(&levels, ticks(END))), None);

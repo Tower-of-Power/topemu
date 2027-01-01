@@ -188,7 +188,7 @@ impl Board {
         if let Some(last) = cut.checked_sub(1) {
             self.io.settle(last);
         }
-        self.io.draw(cut);
+        self.io.draw(tick);
         self.io.sound.cut(tick, &self.io.media.samples);
         self.io.regs.tick = tick;
     }
