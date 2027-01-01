@@ -20,6 +20,8 @@
 //!    beat, a grant, a flash or video deadline, a DMAC start or a watchdog
 //!    event. The CPU runs its private cycles up to the next one. Each
 //!    skipped edge is one where this model would leave its state unchanged.
+//!    The watchdog and the DMAC run at a visited edge only when they are
+//!    due, and at every cut.
 //!
 //! # Known unknowns
 //! U-5680/5681/5682/5691. Priority, idle insertion, IO latency and
@@ -347,7 +349,7 @@ impl Board {
     pub(super) fn bus_edge(&mut self, last: u64, emit: &mut impl FnMut(u64, Event)) -> u64 {
         let at = self.tick();
         let near = at + CLOCK;
-        let stop = self.visit(emit);
+        let stop = self.visit(at >= last, emit);
         let inputs = self.regs.pins();
         if at >= last
             || self.cpu.external_reset_pending(&inputs)
@@ -427,7 +429,9 @@ impl Board {
         }
     }
 
-    fn visit(&mut self, emit: &mut impl FnMut(u64, Event)) -> Stop {
+    /// One CPU edge. The on-chip clocks and the DMAC are brought up to date
+    /// when they have work here, and at a cut, which has to save them.
+    fn visit(&mut self, cut: bool, emit: &mut impl FnMut(u64, Event)) -> Stop {
         let at = self.tick();
         self.flash.settle(at);
         let mut tas = self.cpu.state().tas_between_transfers();
@@ -465,12 +469,21 @@ impl Board {
             held: self.video.busy() || tas,
             until: limit.until,
         };
-        if self.cpu.service_watchdog(&mut bus, &inputs, at)
-            || self.cpu.external_reset_pending(&inputs)
-        {
+        let reset = self.cpu.external_reset_pending(&inputs);
+        // A serial edge can raise the request that starts the DMAC.
+        let clocks = [self.cpu.next_watchdog_event(), self.cpu.next_sci_edge()]
+            .into_iter()
+            .flatten()
+            .any(|edge| edge <= at);
+        if (cut || reset || clocks) && self.cpu.service_watchdog(&mut bus, &inputs, at) || reset {
             bus.regs.reset_words = 0;
         }
-        self.cpu.run_dma_at(&mut bus, 1, limit, at);
+        // `dma_due` leaves out a unit that the program stopped with no beat
+        // open. A beat ends and the next one starts at the same visit here,
+        // so that takes a loaded state. The DMAC then lets go of the bus.
+        if cut || self.cpu.dma_retains_bus() || self.cpu.dma_due(at, at + 1) {
+            self.cpu.run_dma_at(&mut bus, 1, limit, at);
+        }
         let retained = self.cpu.dma_retains_bus();
         let video_blocked =
             bus.held || retained || bus.regs.free > at || (servicing_video && waiting);

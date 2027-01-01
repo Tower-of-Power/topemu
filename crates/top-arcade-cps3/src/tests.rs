@@ -221,7 +221,7 @@ fn replay(board: Board, ticks: u64) -> Board {
     assert_eq!(events, reference);
     assert_eq!(digest(&m.sys), expected);
     load(&mut m, &mut slot).unwrap();
-    assert!(every_tick(&mut m.sys, ticks) == reference);
+    assert_eq!(every_tick(&mut m.sys, ticks), reference);
     assert_eq!(digest(&m.sys), expected);
     load(&mut m, &mut slot).unwrap();
     silent(&mut m.sys, ticks);

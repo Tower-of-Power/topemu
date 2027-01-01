@@ -53,6 +53,47 @@ fn back(p: &mut Program, start: usize) {
     p.op(0x8b00 | u16::try_from(256 - words).unwrap());
 }
 
+/// Load channel 1. The program has to see the end flag before it clears it.
+fn channel(p: &mut Program, source: u32, target: u32, count: u32, control: u32) {
+    p.read(0xffff_ff9c, 2, 0x724);
+    for (register, value) in [
+        (0x90, source),
+        (0x94, target),
+        (0x98, count),
+        (0x9c, control),
+    ] {
+        p.long(0xffff_ff00 + register, value);
+    }
+}
+
+/// Stop the DMAC at many points of its four-longword units, then let a
+/// serial edge start it: the first frame has to end before the second byte
+/// leaves the transmit register and the register asks for data.
+fn stopped_and_serial_transfers(p: &mut Program) {
+    channel(p, RAM, RAM + 0x5800, 64, 0x5e01);
+    for n in 0..10 {
+        p.long(0xffff_ffb0, 0);
+        p.pause(n);
+        p.long(0xffff_ffb0, 1);
+    }
+    work(p, 60);
+    p.long(RAM + THROUGH + 0x740, 0x1357_9bdf);
+    p.long(RAM + THROUGH + 0x6000, 0);
+    p.byte(0xffff_fe00, 0x80); // synchronous, 128 clocks for each bit
+    p.byte(0xffff_fe01, 7);
+    p.byte(0xffff_fe02, 0x20);
+    for data in [0x55, 0xaa] {
+        p.byte(0xffff_fe03, data);
+        p.read(0xffff_fe04, 0, 0x724);
+        p.byte(0xffff_fe04, 0x7f);
+    }
+    p.byte(0xffff_fe72, 2);
+    channel(p, RAM + 0x740, RAM + 0x6000, 1, 0x5801);
+    p.read(RAM + THROUGH + 0x6000, 2, 0x728);
+    work(p, 60);
+    p.read(RAM + THROUGH + 0x6000, 2, 0x72c);
+}
+
 fn firmware() -> Board {
     let mut p = Program::new();
     handler(&mut p, 69, 0x2000, 0, |p| p.long(0x0511_0000, 0));
@@ -91,6 +132,7 @@ fn firmware() -> Board {
         p.long(0xffff_ff00 + register, value);
     }
     work(&mut p, 60);
+    stopped_and_serial_transfers(&mut p);
     // Both video engines against the same code.
     for (i, word) in [31, 32, 0x20_0000, 1 << 24].into_iter().enumerate() {
         p.long(TILE + 4 * u32::try_from(i).unwrap(), word);
@@ -178,6 +220,11 @@ fn the_firmware_reaches_every_client_of_the_bus() {
     assert_eq!(done, [true; 3]);
     assert!(vectors > 1, "the watchdog restarts the program");
     assert!(dmac >= 320, "{dmac} DMAC strobes");
+    assert_eq!(
+        [0x728, 0x72c].map(|i| result(&b, i)),
+        [0, 0x1357_9bdf],
+        "the DMAC waits for the serial edge"
+    );
     assert_eq!(b.flash.cells.get(0), Some(255));
     for (i, name) in ["engine", "blank", "timer", "DMAC"].iter().enumerate() {
         assert_ne!(result(&b, 0x700 + 4 * i), 0, "{name} interrupt");
