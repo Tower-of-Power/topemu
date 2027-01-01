@@ -275,6 +275,27 @@ impl Host {
             record: self.0.clone(),
         })
     }
+
+    /// With `blocks` in Balanced, on a host that has no host code.
+    fn dreamcast(&self, blocks: bool) -> Box<dyn Machine> {
+        let mut boot = vec![0; 0x20_0000];
+        // BRA to the reset vector, NOP in its delay slot.
+        boot[..4].copy_from_slice(&[0xfe, 0xaf, 0x09, 0x00]);
+        let mut core = top_session::DcSession::boot_console(
+            top_core::dc::ConsoleProfile::default(),
+            boot.into(),
+            top_core::dc::DiscSet::default(),
+            top_host_api::clock::CivilTime::Y2000,
+            INSTANCE,
+            &top_core::work::Serial,
+        )
+        .unwrap();
+        if blocks {
+            core.set_play(true);
+            core.set_native_blocks(Err("no executable memory".into()));
+        }
+        self.board("Dreamcast", core, top_session::DcSession::cut)
+    }
 }
 
 impl Opener for Host {
@@ -310,25 +331,8 @@ impl Opener for Host {
                 self.board("Atari 5200", core, A5200Session::cut)
             }
             "a8" => self.board("Atari XEGS", xegs(request)?, A8Session::cut),
-            system @ ("dc" | "dc-blocks") => {
-                let mut boot = vec![0; 0x20_0000];
-                // BRA to the reset vector, NOP in its delay slot.
-                boot[..4].copy_from_slice(&[0xfe, 0xaf, 0x09, 0x00]);
-                let mut core = top_session::DcSession::boot_console(
-                    top_core::dc::ConsoleProfile::default(),
-                    boot.into(),
-                    top_core::dc::DiscSet::default(),
-                    top_host_api::clock::CivilTime::Y2000,
-                    INSTANCE,
-                    &top_core::work::Serial,
-                )
-                .unwrap();
-                if system == "dc-blocks" {
-                    core.set_play(true);
-                    core.set_native_blocks(Err("no executable memory".into()));
-                }
-                self.board("Dreamcast", core, top_session::DcSession::cut)
-            }
+            "dc" => self.dreamcast(false),
+            "dc-blocks" => self.dreamcast(true),
             "coleco" => {
                 let mut core = ColecoSession::boot(
                     ColecoBoot {
