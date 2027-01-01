@@ -64,37 +64,57 @@ impl Cache {
         count as u32
     }
 
-    /// Fetch from the cache block containing this windowed coordinate.
-    /// Returns the colour and the half clocks spent on a miss.
-    pub(crate) fn sample(
+    /// Reads one texel for each pair of windowed coordinates that
+    /// `coordinates` gives, in order. Returns the half clocks spent on
+    /// misses.
+    pub(crate) fn read(
         &mut self,
         memory: &VideoMemory,
         texture: &Texture,
-        u: u8,
-        v: u8,
-    ) -> (u16, u32) {
-        let (pixels, stride) = match texture.depth {
-            Depth::Four => (4, 4),
-            Depth::Eight => (2, 4),
-            Depth::Direct => (1, 8),
-        };
-        let (x, y) = texture.page;
-        let at = index(x + u32::from(u) / pixels, y + u32::from(v));
-        let column = at % WIDTH / WORDS;
-        let row = at / WIDTH;
-        let slot = (row * stride + column % stride) % ENTRIES;
-        let base = at - at % WORDS;
-        let miss = self.tags[slot] != base as u32;
-        if miss {
-            self.tags[slot] = base as u32;
-            self.lines[slot] = core::array::from_fn(|i| memory.get(base + i));
+        texels: &mut [u16],
+        coordinates: impl FnMut() -> [u8; 2],
+    ) -> u32 {
+        match texture.depth {
+            Depth::Four => {
+                self.read_as::<2, 4>(memory, texture, texels, coordinates, |colours, word, u| {
+                    colours[usize::from(word >> ((u % 4) * 4) & 15)]
+                })
+            }
+            Depth::Eight => {
+                self.read_as::<1, 4>(memory, texture, texels, coordinates, |colours, word, u| {
+                    colours[usize::from(word >> ((u % 2) * 8) & 255)]
+                })
+            }
+            Depth::Direct => {
+                self.read_as::<0, 8>(memory, texture, texels, coordinates, |_, word, _| word)
+            }
         }
-        let word = self.lines[slot][at % WORDS];
-        let colour = match texture.depth {
-            Depth::Four => self.colours[usize::from(word >> ((u % 4) * 4) & 15)],
-            Depth::Eight => self.colours[usize::from(word >> ((u % 2) * 8) & 255)],
-            Depth::Direct => word,
-        };
-        (colour, u32::from(miss) * 4)
+    }
+
+    /// The same for texels of which `1 << SHIFT` share a word of video
+    /// memory, in a cache with `STRIDE` entries for a line.
+    fn read_as<const SHIFT: u32, const STRIDE: usize>(
+        &mut self,
+        memory: &VideoMemory,
+        texture: &Texture,
+        texels: &mut [u16],
+        mut coordinates: impl FnMut() -> [u8; 2],
+        colour: impl Fn(&[u16; 256], u16, u8) -> u16,
+    ) -> u32 {
+        let (x, y) = texture.page;
+        let mut work = 0;
+        for texel in texels {
+            let [u, v] = coordinates();
+            let at = index(x + (u32::from(u) >> SHIFT), y + u32::from(v));
+            let slot = (at / WIDTH * STRIDE + at % WIDTH / WORDS % STRIDE) % ENTRIES;
+            let base = at - at % WORDS;
+            if self.tags[slot] != base as u32 {
+                self.tags[slot] = base as u32;
+                self.lines[slot] = core::array::from_fn(|i| memory.get(base + i));
+                work += 4;
+            }
+            *texel = colour(&self.colours, self.lines[slot][at % WORDS], u);
+        }
+        work
     }
 }

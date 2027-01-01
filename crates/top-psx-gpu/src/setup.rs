@@ -4,6 +4,7 @@
 //! another renderer can start from a [`Primitive`] too.
 
 use crate::gpu::{Environment, Packet, signed11};
+use crate::vram::{HEIGHT, WIDTH};
 
 /// A corner of a shape.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
@@ -53,8 +54,23 @@ pub struct Texture {
 impl Texture {
     /// Only the first bank has a chip on retail boards (note 18).
     pub(crate) fn mapped(&self) -> bool {
-        self.page.1 < crate::HEIGHT as u32
-            && (self.depth == Depth::Direct || self.palette.1 < crate::HEIGHT as u32)
+        self.page.1 < HEIGHT as u32
+            && (self.depth == Depth::Direct || self.palette.1 < HEIGHT as u32)
+    }
+
+    /// Whether its page has any of the `count` pixels of one line from
+    /// index `at` on.
+    pub(crate) fn overlaps(&self, at: usize, count: usize) -> bool {
+        let (left, top) = (self.page.0 as usize, self.page.1 as usize);
+        let width = match self.depth {
+            Depth::Four => 64,
+            Depth::Eight => 128,
+            Depth::Direct => 256,
+        };
+        // Distances to the right and down, since a page wraps at the edges.
+        let right = (at % WIDTH + WIDTH - left) % WIDTH;
+        let down = (at / WIDTH + HEIGHT - top) % HEIGHT;
+        down < 256 && (right < width || right + count > WIDTH)
     }
 }
 
