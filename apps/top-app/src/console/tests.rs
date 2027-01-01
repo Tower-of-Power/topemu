@@ -38,7 +38,7 @@ fn records_survive_the_pipe() {
     for record in &sent {
         wire::write(&mut bytes, record).unwrap();
     }
-    assert_eq!(bytes.iter().filter(|&&byte| byte == b'\n').count(), 5);
+    assert_eq!(bytes.split_inclusive(|&byte| byte == b'\n').count(), 5);
     assert_eq!(records(&bytes), sent);
 }
 

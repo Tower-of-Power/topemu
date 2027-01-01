@@ -329,7 +329,13 @@ pub(crate) fn parse_headless_libretro_args(
 }
 
 fn main() -> ExitCode {
-    match run() {
+    let args: Vec<_> = env::args_os().skip(1).collect();
+    let result = if console::is_window(&args) {
+        desktop::console_window::run()
+    } else {
+        run(&args)
+    };
+    match result {
         Ok(()) => {
             console::finish(None);
             ExitCode::SUCCESS
@@ -342,11 +348,7 @@ fn main() -> ExitCode {
     }
 }
 
-fn run() -> io::Result<()> {
-    let args: Vec<_> = env::args_os().skip(1).collect();
-    if console::is_window(&args) {
-        return desktop::console_window::run();
-    }
+fn run(args: &[OsString]) -> io::Result<()> {
     #[cfg(windows)]
     if args.len() > 1
         || args
@@ -356,7 +358,7 @@ fn run() -> io::Result<()> {
         top_platform_sdl::attach_parent_console();
     }
 
-    match args.as_slice() {
+    match args {
         [option] if option == "--help" || option == "-h" => {
             println!("{USAGE_HELP}");
             println!("{}", launch::jag::usage());
@@ -445,7 +447,7 @@ fn run() -> io::Result<()> {
         [mode, xband, flag, game, rest @ ..] if mode == "--headless" && flag == "--xband-game" => {
             run_headless_xband_args(xband, game, rest)
         }
-        _ => run_other_mode(&args),
+        _ => run_other_mode(args),
     }
 }
 
