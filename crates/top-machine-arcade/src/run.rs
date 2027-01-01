@@ -409,6 +409,13 @@ pub trait ArcadeExt {
     /// Refuses a provisional machine or a different board.
     fn arcade_set_yoke(&mut self, axes: [u8; 2]) -> Result<(), StateError>;
 
+    /// Turns the Proved paths of the board on or off at this cut. It is a
+    /// host choice: inputs, state and identity stay the same.
+    ///
+    /// # Errors
+    /// Refuses a provisional machine and a board without such paths.
+    fn arcade_set_balanced(&mut self, on: bool) -> Result<(), StateError>;
+
     /// Presses the reset button.
     ///
     /// # Errors
@@ -522,6 +529,11 @@ impl ArcadeExt for System<Arcade> {
             c.set_yoke(axes);
             Ok(())
         })
+    }
+
+    fn arcade_set_balanced(&mut self, _on: bool) -> Result<(), StateError> {
+        // No board has such paths yet.
+        Err(StateError::Identity)
     }
 
     fn arcade_reset(&mut self) -> Result<(), StateError> {

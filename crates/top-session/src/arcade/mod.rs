@@ -23,7 +23,8 @@ use top_core::{
 };
 use top_host_api::{
     AvInfo, ControlError, CoreInfo, CoreSession, DeviceControls, DeviceInput, DevicePath,
-    EnhancementClass, EventError, ExecutionPhase, FrameOutputs, FrameRef, HostEvent, HostEventKind,
+    EnhancementClass, EventError, ExecutionAlternative, ExecutionIdentity, ExecutionPhase,
+    ExecutionProfile, ExecutionReport, FrameOutputs, FrameRef, HostEvent, HostEventKind,
     IntegrityReport, LayerTap, Level, MediaControl, MemoryMap, OptionCategory, OptionDef,
     OptionSet, OptionValue, PcmBatch, PortDevice, PortSet, Probe, Ratio, ResetKind, RunControl,
     RunOutcome, SaveId, SessionCaps, StateContext, StateError, StateSink, StateSource, StateToken,
@@ -50,6 +51,12 @@ pub const MIE_EEPROM: SaveId = SaveId { decl: 5, ..NVRAM };
 pub const BOOT_FLASH: SaveId = SaveId { decl: 6, ..NVRAM };
 /// The serial memory of a NAOMI cartridge.
 pub const CART_SERIAL: SaveId = SaveId { decl: 7, ..NVRAM };
+
+/// Balanced adds Proved paths alone, so it keeps the identity of the model.
+const BALANCED: ExecutionReport = ExecutionReport {
+    selected: ExecutionProfile::Play,
+    identity: ExecutionIdentity::Exact,
+};
 
 /// Primary cabinet memory. CPS-3 also has cartridge and SIMM saves.
 #[must_use]
@@ -430,8 +437,44 @@ impl ArcadeSession {
     }
 }
 impl CoreSession for ArcadeSession {
-    fn execution(&self) -> Option<top_host_api::ExecutionReport> {
-        Some(top_host_api::ExecutionReport::EXACT)
+    fn execution(&self) -> Option<ExecutionReport> {
+        Some(if self.system.machine().balanced() {
+            BALANCED
+        } else {
+            ExecutionReport::EXACT
+        })
+    }
+
+    fn lighter_execution(&self) -> Option<ExecutionAlternative> {
+        let machine = self.system.machine();
+        (machine.game().driver.board_id.offers_balanced() && !machine.balanced()).then_some(
+            ExecutionAlternative {
+                report: BALANCED,
+                saving: "execution-play-saving",
+                differences: &[],
+            },
+        )
+    }
+
+    fn switch_proved(&mut self, choice: ExecutionProfile) -> Result<(), EventError> {
+        if !self
+            .system
+            .machine()
+            .game()
+            .driver
+            .board_id
+            .offers_balanced()
+        {
+            return Err(EventError::Unsupported);
+        }
+        let on = match choice {
+            ExecutionProfile::Exact => false,
+            ExecutionProfile::Play => true,
+            ExecutionProfile::Fast => return Err(EventError::Unsupported),
+        };
+        self.system
+            .arcade_set_balanced(on)
+            .map_err(|_| EventError::Refused)
     }
 
     fn info(&self) -> &CoreInfo {

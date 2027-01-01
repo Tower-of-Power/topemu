@@ -1290,6 +1290,8 @@ execution-fast = Am schnellsten
 execution-help = Präzise verwendet das Referenzmodell. Leichtere Profile können die CPU entlasten. Änderungen gelten ab dem nächsten Start.
 # Context: Slowdown banner, potential saving before listing the timing differences.
 execution-fast-saving = Kann die CPU entlasten.
+# Context: Slowdown banner, potential saving of Balanced. That profile has no timing differences to list.
+execution-play-saving = Kann die CPU entlasten.
 # Context: Settings and slowdown banner, approximate timing on a 32X cartridge. Keep TAS/FRC.
 execution-fast-note-s32x = Auf dem 32X nähert „Am schnellsten“ bei kooperativer Ausführung die TAS/FRC-Arbitrierung und das Autofill-Timing an.
 # Context: Settings and slowdown banner, approximate timing on 32X CD. Keep TAS/FRC.

@@ -121,20 +121,42 @@ impl MemoryProfile {
         self.program
     }
 
+    /// The first physical address after RAM while the register selects
+    /// `enabled` (quirk 3).
+    #[must_use]
+    #[inline]
+    pub const fn ram_end(&self, enabled: RamBanks) -> u32 {
+        let end = enabled.end();
+        if end < self.ram_limit {
+            end
+        } else {
+            self.ram_limit
+        }
+    }
+
+    /// The byte of RAM at a physical address before [`Self::ram_end`], while
+    /// the register selects `enabled` (quirks 1 and 2).
+    #[must_use]
+    #[inline]
+    pub const fn ram_fold(&self, physical: u32, enabled: RamBanks) -> u32 {
+        let [first, second] = self.banks;
+        if second == 0 || physical < enabled.first {
+            physical & (first - 1)
+        } else {
+            first + ((physical - enabled.first) & (second - 1))
+        }
+    }
+
     /// The byte of RAM at a physical address while the register selects
     /// `enabled`, or `None` where no RAM answers (quirks 1 to 3).
     #[must_use]
     #[inline]
     pub const fn ram_offset(&self, physical: u32, enabled: RamBanks) -> Option<u32> {
-        if physical >= self.ram_limit || physical >= enabled.end() {
-            return None;
-        }
-        let [first, second] = self.banks;
-        Some(if second == 0 || physical < enabled.first {
-            physical & (first - 1)
+        if physical < self.ram_end(enabled) {
+            Some(self.ram_fold(physical, enabled))
         } else {
-            first + ((physical - enabled.first) & (second - 1))
-        })
+            None
+        }
     }
 
     /// The region that a physical address reaches on this board with the

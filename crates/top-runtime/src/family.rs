@@ -26,8 +26,8 @@ use std::{collections::BTreeSet, io, path::Path, ptr};
 
 use top_content::{ContentId, Family};
 use top_host_api::{
-    DeviceControls, DeviceKeys, DevicePath, EnhancementClass, OptionDef, OptionValue, PortSet,
-    SaveDecl, SaveId,
+    DeviceControls, DeviceKeys, DevicePath, EnhancementClass, ExecutionProfile, OptionDef,
+    OptionValue, PortSet, SaveDecl, SaveId,
     clock::{CivilTime, ClockChoice, ClockDecl, ClockKind},
     controls::ControlSpec,
     saves::{SaveForm, SaveOwner},
@@ -111,6 +111,13 @@ pub trait FamilyRuntime: Sync {
     /// The devices each port takes, the console's own controls included. An
     /// empty list is a family with a mapping page from before this trait.
     fn ports(&self) -> &'static [PortDecl];
+
+    /// The lightest execution profile of this game, when the boards of one
+    /// system differ (ADR-0076 §1). Without a game, the one that all of them
+    /// have. `None` leaves the whole list that the system declares.
+    fn profile_limit(&self, _game: Option<&str>) -> Option<ExecutionProfile> {
+        None
+    }
 
     /// Every clock that its machines can have (ADR-0069 §8). A clock that some
     /// cartridges have as a counter and others with a date is one row with a

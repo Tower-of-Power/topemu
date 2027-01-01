@@ -151,6 +151,7 @@ mod tests {
     use std::{fs, time::Duration};
     use top_content::arcade::{CPS3_MARKER, Error};
     use top_core::arcade::{REGISTRY, assemble_regions};
+    use top_host_api::ExecutionProfile;
 
     #[test]
     fn cps3_sets_start_from_their_simms_and_refuse_a_disc_installation() {
@@ -214,6 +215,7 @@ mod tests {
             regions: regions.into(),
             digest: crate::attachment::image_medium("cartridge", CPS3_MARKER).digest,
             dips: vec![],
+            profile: ExecutionProfile::Exact,
         };
         let open = || start.boot(Some(scratch.0.clone().into()));
         let mut console = open().unwrap();
