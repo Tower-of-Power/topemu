@@ -5624,6 +5624,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "top-slapstic"
+version = "0.1.0"
+dependencies = [
+ "top-state",
+]
+
+[[package]]
 name = "top-sm83"
 version = "0.1.0"
 dependencies = [
