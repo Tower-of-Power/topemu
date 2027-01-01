@@ -347,6 +347,14 @@ are U-6546.
 
 Single-source [B 347–471, 808–1118]. An unused ADC or LETA input reads `FF`.
 
+**Calibration in the program.** *Paperboy* and *APB* do not trust the travel of a potentiometer. They keep
+the lowest and the highest value that they have read from each channel, and they scale a new value between
+those two. *Paperboy* also moves both limits towards each other by one from time to time, so that they
+follow an old part. After a start, the centre of the yoke therefore counts as the centre only when each
+axis has been to both ends once, and the *APB* pedal works only after it has been up once. A player does
+this without a thought; a script must do it. Confidence: high (program of the sets in our corpus and play
+on our board).
+
 **Wheels.** The Sprint wheels and the *APB* wheel turn without an end and have no centre. The board sees a
 free 8-bit count. The program takes the difference between two reads, so only the speed of the wheel
 matters. MAME counts one step for four units of its dial.
