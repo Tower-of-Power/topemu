@@ -3,7 +3,7 @@ extern crate std;
 
 use super::{CODE_BITS, CODES, Cipher, Fill, KEY_MASK, LINE, Sega315_5881, Stage, State};
 use std::vec::Vec;
-use top_state::{Pod, Put};
+use top_state::{Pod, Put, Stateful};
 
 const KEY: u32 = 0x0123_4567;
 
@@ -191,7 +191,8 @@ fn a_saved_position_continues_and_an_impossible_one_is_refused() {
         let mut state = State::reset();
         state.get(&mut image.0.as_slice()).unwrap();
         let mut other = Sega315_5881::new(KEY);
-        other.load(&state).unwrap();
+        Sega315_5881::validate(&state, &()).unwrap();
+        other.load_scalars(&state);
         for _ in 0..7 {
             let word = pattern(chip.state().source());
             assert_eq!(chip.clock(word), other.clock(word));
@@ -220,8 +221,7 @@ fn a_saved_position_continues_and_an_impossible_one_is_refused() {
         },
     ];
     for state in bad {
-        assert!(chip.load(&state).is_err());
-        assert_eq!(*chip.state(), good);
+        assert!(Sega315_5881::validate(&state, &()).is_err());
     }
 }
 

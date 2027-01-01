@@ -30,6 +30,7 @@ top-holly = { path = "../top-holly" }
 top-holly-board = { path = "../top-holly-board" }
 top-maple = { path = "../top-maple" }
 top-pvr2 = { path = "../top-pvr2" }
+top-sega-315-5881 = { path = "../top-sega-315-5881" }
 top-sh7750 = { path = "../top-sh7750" }
 top-state = { path = "../top-state" }
 top-time = { path = "../top-time" }
@@ -56,6 +57,7 @@ deps = [
     "top-holly-board",
     "top-maple",
     "top-pvr2",
+    "top-sega-315-5881",
     "top-sh7750",
     "top-x76f100",
 ]

@@ -59,6 +59,7 @@ use top_maple::frame::Command;
 use top_state::{StateError, file::Directory};
 use top_time::Time;
 
+mod cart_cipher;
 mod cart_m2;
 mod gd_rom;
 mod mie_ram;
@@ -1717,6 +1718,7 @@ fn naomi_m1_rejects_past_deadlines_on_restore() {
         board: *cab.boot_memory().config(),
         cart: cab.cartridge().descriptor(),
         cart_serial: false,
+        cart_key: None,
     };
     let good = cab.scalars();
     assert_eq!(

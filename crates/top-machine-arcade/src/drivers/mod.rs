@@ -13,7 +13,7 @@ pub mod system32;
 pub mod test_board;
 
 use crate::Parameters;
-use top_arcade::romset::atomiswave as aw_sets;
+use top_arcade::romset::{atomiswave as aw_sets, naomi::cartridges as naomi_carts};
 use top_arcade::{CabinetInput, DipBank, DriverRegistry, GameDef};
 use top_core::{Exec, Execution};
 use top_state::StateError;
@@ -92,7 +92,8 @@ const LISTED: DriverRegistry = DriverRegistry {
         aw_sets::RUMBLF2P.game,
         aw_sets::SUSHIBAR.game,
         naomi::DIAGNOSTIC_GAME,
-        naomi::VIRNBA_GAME,
+        naomi_carts::VIRNBA.game,
+        naomi_carts::PSTONE.game,
         naomi::IKARUGA_GAME,
         midway::MK,
         midway::MKLA4,

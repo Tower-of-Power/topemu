@@ -106,10 +106,11 @@
 //! 4. **Side-effect-free peek (`memory.rs`, `cart.rs`, `io.rs`).** Debugger
 //!    peeks never advance the G1 PIO latch, never toggle cartridge ID serial
 //!    pins, never mutate EEPROM shifters and never count coin edges.
-//! 5. **Security boundary without keys (`cart.rs`).** M1, M2 (`315-5881`) and
-//!    M4 (`PIC16C621A`) media profiles validate declared vs. attached protection
+//! 5. **Security boundary (`cart.rs`).** A `315-5881` on an M2 board runs as a
+//!    device with the key of its set ([`cart::cipher`]). M1 and M4
+//!    (`PIC16C621A`) media profiles validate declared vs. attached protection
 //!    devices and return explicit missing, mismatched, readout-only or
-//!    unsupported errors rather than substituting raw bytes or carrying keys.
+//!    unsupported errors rather than substituting raw bytes.
 //! 6. **JVS wire framing, multi-node daisy-chain and single-edge coin counting
 //!    (`io.rs`, `jvs.rs`).** JVS frames start with unescaped `0xE0`, escape
 //!    `0xD0`/`0xE0` in body and checksum as `0xD0, byte - 1`, and count length
@@ -147,6 +148,7 @@
 //! - `U-5842` — G1 DMA tail bytes and board-count vs. Holly-length conflict.
 //! - `U-5843` — G1 bus ownership, busy edges and transfer timing.
 //! - `U-5846` — The protection port of an M2 board without a `315-5881`.
+//! - `U-5848` — The `315-5881` outside its data port, and its speed.
 //! - `U-5860` — MIE Z80 instruction timing and Maple reply deadlines.
 //! - `U-5861` — JVS address sense timing, turnaround and recovery.
 //! - `U-5862` — Pointer and optical sampling latency.

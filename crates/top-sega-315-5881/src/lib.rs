@@ -87,7 +87,7 @@
 
 use cipher::Cipher;
 use tables::{CODE_BITS, CODES};
-use top_state::{StateError, pod_enum, pod_struct};
+use top_state::{MemBlock, StateError, Stateful, pod_enum, pod_struct};
 
 mod cipher;
 mod tables;
@@ -199,6 +199,12 @@ impl State {
     #[must_use]
     pub const fn source(&self) -> u32 {
         self.source
+    }
+
+    /// Sequence key of the stream.
+    #[must_use]
+    pub const fn sequence(&self) -> u16 {
+        self.sequence
     }
 
     fn valid(&self) -> bool {
@@ -393,17 +399,37 @@ impl Sega315_5881 {
             }
         }
     }
+}
 
-    /// Continue from a saved position.
-    ///
-    /// # Errors
-    /// Rejects a position that the decoder cannot reach, without a change.
-    pub fn load(&mut self, state: &State) -> Result<(), StateError> {
-        if !state.valid() {
-            return Err(StateError::InvalidScalar);
-        }
+impl Stateful for Sega315_5881 {
+    type Scalars = State;
+    type Config = ();
+
+    const CHUNK: [u8; 4] = *b"5881";
+    const VERSION: u16 = 1;
+
+    fn config(&self) -> &() {
+        &()
+    }
+
+    fn save_scalars(&self, out: &mut State) {
+        *out = self.state;
+    }
+
+    fn load_scalars(&mut self, state: &State) {
         self.cipher = Cipher::new(self.key, state.sequence);
         self.state = *state;
-        Ok(())
     }
+
+    fn validate(state: &State, (): &()) -> Result<(), StateError> {
+        if state.valid() {
+            Ok(())
+        } else {
+            Err(StateError::InvalidScalar)
+        }
+    }
+
+    fn blocks<F: FnMut(&MemBlock)>(&self, _: F) {}
+
+    fn blocks_mut<F: FnMut(&mut MemBlock)>(&mut self, _: F) {}
 }
