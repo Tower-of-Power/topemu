@@ -5,14 +5,18 @@
 use alloc::{vec, vec::Vec};
 use core::num::NonZeroU64;
 
+use top_pokey::PokeyState;
 use top_state::{
-    Form, MachineIdentity, Scratch, StateError, Stateful, Synced, decode, encode, size_bound,
+    Form, MachineIdentity, Put, Scratch, StateError, Stateful, Synced, decode, encode, size_bound,
 };
 use top_t11::Bus;
 use top_time::Time;
 
 use super::*;
-use crate::bus::{CONVERSION, bank};
+use crate::{
+    bus::{CONVERSION, bank},
+    state::MAX_TICK,
+};
 
 const PAPERBOY: Profile = Profile {
     slapstic: Part::P105,
@@ -307,6 +311,48 @@ fn a_saved_board_replays_the_same_with_other_cuts() {
         decode(&mut other, Form::Positional, &saved, &mut scratch),
         Err(StateError::Identity)
     );
+}
+
+/// Collects an encoding.
+struct Bytes(Vec<u8>);
+
+impl Put for Bytes {
+    fn put(&mut self, bytes: &[u8]) {
+        self.0.extend_from_slice(bytes);
+    }
+}
+
+#[test]
+fn a_saved_tick_has_an_upper_limit() {
+    // Powered on at `tick`. Everything else in the state agrees with it.
+    let at = |tick: u64| {
+        let mut board = Roms::new(&[INCREMENT, 0x0200, STOP]).board(PAPERBOY);
+        board.hw.main.tick = tick;
+        board.hw.sound.registers.speech_at = tick - 1;
+        for pokey in &mut board.hw.sound.pokeys {
+            // The half clocks are the first field.
+            let mut state = PokeyState::default();
+            pokey.save_scalars(&mut state);
+            let mut bytes = Bytes(Vec::new());
+            state.put(&mut bytes);
+            bytes.0[..8].copy_from_slice(&((tick - 1) / HALF_CLOCK).to_be_bytes());
+            state.get(&mut bytes.0.as_slice()).unwrap();
+            pokey.load_scalars(&state);
+        }
+        board.reset();
+        board
+    };
+    let check = |board: &Board| Board::validate(&board.scalars(), board.config());
+
+    let mut board = at(MAX_TICK - 1);
+    assert_eq!(check(&board), Ok(()));
+    let mut samples = 0;
+    board.run_until(MAX_TICK - 1 + FIELD, |_, _| samples += 1);
+    assert_eq!(board.tick(), MAX_TICK - 1 + FIELD);
+    assert_eq!(samples, FIELD.div_ceil(SAMPLE));
+    assert_eq!(work(&board, 0x200), 1);
+    assert_eq!(check(&board), Err(StateError::InvalidScalar));
+    assert_eq!(check(&at(MAX_TICK)), Err(StateError::InvalidScalar));
 }
 
 #[test]

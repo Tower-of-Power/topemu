@@ -3294,6 +3294,7 @@ fn the_pocket_bios_settings_controls_and_refusal_screens() {
     };
     let bios = BiosPage {
         images: vec![],
+        scan: None,
         folder: "/home/player/TopEmu/BIOS".into(),
         folder_overridden: false,
         note: None,
@@ -5651,6 +5652,7 @@ fn the_game_boy_bios_settings_controls_and_refusal_screens() {
     let (global, per_game) = (BTreeMap::new(), BTreeMap::new());
     let bios = BiosPage {
         images: vec![],
+        scan: None,
         folder: "/home/player/TopEmu/BIOS".into(),
         folder_overridden: false,
         note: Some(
@@ -7031,6 +7033,7 @@ fn jaguar_bios_settings_and_controls_screens() {
     // A first start: nothing is in the BIOS folder yet.
     let bios = BiosPage {
         images: vec![],
+        scan: None,
         folder: "/home/player/TopEmu/BIOS".into(),
         folder_overridden: false,
         note: None,

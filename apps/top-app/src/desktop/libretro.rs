@@ -246,6 +246,7 @@ pub(crate) fn project_settings_page(
 
 impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
     pub(super) fn rescan_libretro_cores(&mut self) {
+        self.reads.supersede(super::after_first_frame::LIBRETRO);
         self.libretro.catalog = launch_libretro::scan_catalog(&self.folders, &self.config.settings);
         self.libretro.last_error = None;
     }

@@ -198,7 +198,7 @@ mod icache;
 mod state;
 
 pub use cpu::{Bus, BusFault, Coprocessor, Cpu, Exception, Step, Width};
-pub use decode::{Class, Op, Word, decode};
+pub use decode::{Op, Word, decode};
 pub use disasm::{Disassembly, REGISTER_NAMES, cop0_name};
 pub use icache::{CACHE_LINES, CACHE_WORDS, ICache};
 pub use state::{Load, Snapshot};

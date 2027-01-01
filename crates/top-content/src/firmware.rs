@@ -328,6 +328,7 @@ pub mod fds;
 pub mod gamecom;
 pub mod gb;
 pub mod gba;
+pub mod identity;
 pub mod images;
 pub mod intv;
 pub mod lynx;
@@ -346,8 +347,8 @@ pub mod tvboy;
 
 use top_cart::a7800::Firmware as A7800Firmware;
 
+use identity::Identity;
 use sha1::{Digest, Sha1};
-use sha2::Sha256;
 use std::{
     io,
     path::{Path, PathBuf},
@@ -679,12 +680,16 @@ impl Slot {
         self.read_and_identify(path).map(|(bytes, _)| bytes)
     }
 
-    /// Inspect a file chosen for this slot.
+    /// Inspect a file chosen for this slot, without opening it when its
+    /// digests are known ([`identity`]). [`Self::read`] verifies what it reads.
     ///
     /// # Errors
     /// Reports an unreadable file, a wrong size or a match for a different slot.
     pub fn inspect(self, path: &Path) -> io::Result<Dump> {
-        self.read_and_identify(path).map(|(_, dump)| dump)
+        let identity = images::identify_sized(path, self.size())?;
+        let dump = Dump::identify(path.to_owned(), &identity, CATALOG);
+        dump.validate_slot(self)?;
+        Ok(dump)
     }
 
     /// [`Self::read`] with what is known of the image.
@@ -697,7 +702,7 @@ impl Slot {
 
     fn read_and_identify(self, path: &Path) -> io::Result<(Vec<u8>, Dump)> {
         let bytes = images::read_exact(images::open(path)?, self.size())?;
-        let dump = Dump::identify(path.to_owned(), &bytes, CATALOG);
+        let dump = Dump::identify(path.to_owned(), &Identity::of(&bytes), CATALOG);
         dump.validate_slot(self)?;
         Ok((bytes, dump))
     }
@@ -1148,15 +1153,19 @@ pub struct Dump {
 }
 
 impl Dump {
-    fn identify(path: PathBuf, bytes: &[u8], catalog: &[Known]) -> Self {
-        let size = bytes.len() as u64;
-        let hash = format!("{:x}", Sha1::digest(bytes));
-        let sha256_digest = Sha256::digest(bytes);
+    /// The dump of a file with these bytes that no catalogue knows.
+    #[cfg(test)]
+    fn unknown(path: &str, bytes: &[u8]) -> Self {
+        Self::identify(path.into(), &Identity::of(bytes), &[])
+    }
+
+    fn identify(path: PathBuf, identity: &Identity, catalog: &[Known]) -> Self {
+        let size = identity.size;
+        let hash = identity.sha1_hex();
         let sha256_hex = (size == snes::STOCK_IPL_LEN
             || size == snes::SGB1_BIOS_LEN
             || size == snes::SGB2_BIOS_LEN)
-            .then(|| format!("{sha256_digest:x}"));
-        let sha256_bytes: [u8; 32] = sha256_digest.into();
+            .then(|| identity.sha256_hex());
         let known = catalog
             .iter()
             .find(|entry| entry.slot.size() == size && entry.sha1 == hash)
@@ -1177,10 +1186,10 @@ impl Dump {
                     .as_deref()
                     .and_then(|sha256| snes::identify(size, &hash, sha256))
             })
-            .or_else(|| fds::identify(size, sha256_bytes));
+            .or_else(|| fds::identify(size, identity.sha256));
         let pac = known
             .filter(|row| row.cd.is_some_and(|cd| cd.model == CdClass::LaserActive))
-            .and_then(|_| SegaPacBios::identify(sha256_bytes));
+            .and_then(|_| SegaPacBios::identify(identity.sha256));
         Self {
             path,
             size,
@@ -1332,16 +1341,44 @@ impl Folder {
     /// # Errors
     /// Reports failure to open the folder.
     pub fn scan(path: &Path) -> io::Result<Self> {
-        Self::scan_with(path, CATALOG)
+        Self::scan_with(path, Slot::ALL, CATALOG)
     }
 
-    fn scan_with(path: &Path, catalog: &[Known]) -> io::Result<Self> {
+    /// [`Self::scan`] for a launch that needs an image in each of `slots`.
+    /// Files of the other sizes are not read, and cloud-only files are read
+    /// only when the others do not fill every slot.
+    ///
+    /// # Errors
+    /// Reports failure to open the folder.
+    pub fn scan_for(path: &Path, slots: &[Slot]) -> io::Result<Self> {
+        Self::scan_until(path, slots, |folder| {
+            slots.iter().all(|&slot| folder.detected(slot).is_some())
+        })
+    }
+
+    /// [`Self::scan_for`] with another answer to when no cloud-only file is
+    /// needed.
+    ///
+    /// # Errors
+    /// Reports failure to open the folder.
+    pub fn scan_until(
+        path: &Path,
+        slots: &[Slot],
+        is_enough: impl Fn(&Self) -> bool,
+    ) -> io::Result<Self> {
+        identity::local_first(
+            || Self::scan_with(path, slots, CATALOG),
+            |found| found.as_ref().ok().is_none_or(&is_enough),
+        )
+    }
+
+    fn scan_with(path: &Path, slots: &[Slot], catalog: &[Known]) -> io::Result<Self> {
         let mut dumps: Vec<Dump> = Vec::new();
         images::visit(
             path,
-            |size| Slot::ALL.iter().any(|slot| slot.size() == size),
+            |size| slots.iter().any(|slot| slot.size() == size),
             |image| {
-                let dump = Dump::identify(image.path.to_owned(), image.bytes, catalog);
+                let dump = Dump::identify(image.path.to_owned(), &image.identity, catalog);
                 if !image.archived
                     || (dump.known.is_some() && dumps.iter().all(|other| other.sha1 != dump.sha1))
                 {
@@ -1497,13 +1534,13 @@ fn cd_bios_with_catalog(
 /// # Errors
 /// Refuses an image of another size.
 pub fn cd_bios_image(bytes: Vec<u8>, region: CdRegion) -> io::Result<top_core::CdBios> {
-    let dump = Dump::identify(PathBuf::new(), &bytes, CATALOG);
+    let dump = Dump::identify(PathBuf::new(), &Identity::of(&bytes), CATALOG);
     make_cd_bios(bytes, region, &dump)
 }
 
 fn read_cd_image(path: &Path, catalog: &[Known]) -> io::Result<(Vec<u8>, Dump)> {
     let bytes = images::read_exact(images::open(path)?, top_core::CD_BIOS_LEN as u64)?;
-    let dump = Dump::identify(path.to_owned(), &bytes, catalog);
+    let dump = Dump::identify(path.to_owned(), &Identity::of(&bytes), catalog);
     Ok((bytes, dump))
 }
 
@@ -1528,6 +1565,30 @@ fn make_cd_bios(bytes: Vec<u8>, region: CdRegion, dump: &Dump) -> io::Result<top
 /// Refuses unreadable files, unknown or mismatched firmware, and PAL slots.
 pub fn sega_pac_bios(path: &Path, region: CdRegion) -> io::Result<(top_core::CdBios, Dump)> {
     let (bytes, dump) = read_cd_image(path, CATALOG)?;
+    check_sega_pac(&dump, region)?;
+    let bios = top_core::CdBios::new(
+        bytes.into_boxed_slice(),
+        region,
+        top_core::CdModel::Model1,
+        top_core::CdBiosStatus::Verified,
+    )
+    .map_err(|error| io::Error::other(format!("Sega PAC BIOS rejected: {error:?}")))?;
+    Ok((bios, dump))
+}
+
+/// [`sega_pac_bios`] for a list: what the image is, without reading a file
+/// that is known.
+///
+/// # Errors
+/// As [`sega_pac_bios`].
+pub fn inspect_sega_pac_bios(path: &Path, region: CdRegion) -> io::Result<Dump> {
+    let identity = images::identify_sized(path, top_core::CD_BIOS_LEN as u64)?;
+    let dump = Dump::identify(path.to_owned(), &identity, CATALOG);
+    check_sega_pac(&dump, region)?;
+    Ok(dump)
+}
+
+fn check_sega_pac(dump: &Dump, region: CdRegion) -> io::Result<()> {
     let pac = dump.pac.ok_or_else(|| {
         io::Error::other(format!("Unrecognized Sega PAC BIOS (SHA-1 {}).", dump.sha1))
     })?;
@@ -1543,14 +1604,7 @@ pub fn sega_pac_bios(path: &Path, region: CdRegion) -> io::Result<(top_core::CdB
             label(region)
         )));
     }
-    let bios = top_core::CdBios::new(
-        bytes.into_boxed_slice(),
-        region,
-        top_core::CdModel::Model1,
-        top_core::CdBiosStatus::Verified,
-    )
-    .map_err(|error| io::Error::other(format!("Sega PAC BIOS rejected: {error:?}")))?;
-    Ok((bios, dump))
+    Ok(())
 }
 
 fn read_mars_image<const N: usize>(
@@ -1750,7 +1804,7 @@ mod tests {
             sha1: Box::leak(digest.into_boxed_str()),
             ..*known
         };
-        let folder = Folder::scan_with(dir.path(), &[fixture]).unwrap();
+        let folder = Folder::scan_with(dir.path(), Slot::ALL, &[fixture]).unwrap();
         let selected = folder.detected(slot).unwrap();
         assert_eq!(selected.path, path);
         selected.validate_slot(slot).unwrap();
@@ -1803,7 +1857,7 @@ mod tests {
     }
 
     fn forged(name: &str, selection: CdSelection, slot: Slot) -> Dump {
-        let mut dump = Dump::identify(name.into(), &vec![0; 131_072], &[]);
+        let mut dump = Dump::identify(name.into(), &Identity::of(&vec![0; 131_072]), &[]);
         dump.known = Some(Known {
             slot,
             sha1: "67dfd19f3eb3649d6f3f6631e44d0bd36b8d8d19",
@@ -1932,7 +1986,7 @@ mod tests {
             .unwrap();
         }
         fs::write(scratch.0.join("unknown"), vec![0xff; 131_072]).unwrap();
-        let scan = || Folder::scan_with(&scratch.0, &catalog).unwrap();
+        let scan = || Folder::scan_with(&scratch.0, Slot::ALL, &catalog).unwrap();
         assert_eq!(
             scan().detected(Slot::CdJapan).unwrap().path,
             scratch.0.join("d-other-region")
@@ -1998,7 +2052,7 @@ mod tests {
         }
         zip.finish().unwrap();
 
-        let folder = Folder::scan_with(dir.path(), &catalog).unwrap();
+        let folder = Folder::scan_with(dir.path(), Slot::ALL, &catalog).unwrap();
         let slot = catalog[0].slot;
         let member = archive.join("any name");
         assert_eq!(folder.detected(slot).unwrap().path, member);
@@ -2008,7 +2062,7 @@ mod tests {
 
         let loose = dir.path().join("z loose.bin");
         fs::write(&loose, &known).unwrap();
-        let folder = Folder::scan_with(dir.path(), &catalog).unwrap();
+        let folder = Folder::scan_with(dir.path(), Slot::ALL, &catalog).unwrap();
         assert_eq!(folder.detected(slot).unwrap().path, loose);
         assert_eq!(folder.candidates(slot).count(), 1);
     }
@@ -2194,7 +2248,7 @@ mod tests {
             cd: None,
             revision: "Synthetic Japan",
         }];
-        let dump = Dump::identify("stand-in".into(), &bytes, &catalog);
+        let dump = Dump::identify("stand-in".into(), &Identity::of(&bytes), &catalog);
         dump.validate_slot(Slot::CdJapan).unwrap();
         let reason = dump.validate_slot(Slot::CdUsa).unwrap_err().to_string();
         assert!(reason.contains("mega_cd_japan") && reason.contains("mega_cd_usa"));
@@ -2221,7 +2275,7 @@ mod tests {
         let svp = write("svp.bin", &[0; 2048]);
         let slave = write("no-extension", &[0; 1024]);
         let dir = &scratch.0;
-        let folder = Folder::scan_with(dir, &known).unwrap();
+        let folder = Folder::scan_with(dir, Slot::ALL, &known).unwrap();
         assert_eq!(folder.detected(Slot::Tmss).unwrap().path, tmss);
         assert_eq!(
             folder.detected(Slot::Tmss).unwrap().revision(),
@@ -2257,7 +2311,7 @@ mod tests {
                 revision: "Test SVP",
             },
         ];
-        let folder = Folder::scan_with(dir, &catalog_with_svp).unwrap();
+        let folder = Folder::scan_with(dir, Slot::ALL, &catalog_with_svp).unwrap();
         assert_eq!(
             folder.resolve(Slot::Svp, None, Some(&rom)),
             Some(verified_svp)

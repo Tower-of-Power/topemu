@@ -4,6 +4,7 @@
 
 use std::{io, path::Path};
 
+use top_activity::{small_step, step};
 use top_content::{Family, FamilyResolution, MediumId, Profile, Source};
 use top_runtime::{
     attachment::{Change, Placed, image_medium, read_image, slot_stem},
@@ -192,10 +193,12 @@ pub(super) fn stage_saturn_disc(
         )?
     };
     let key = top_runtime::content_key::saturn_disc(probe.disc.fingerprint());
+    let firmware = step!(Firmware, "Find and read the {} firmware", family.label());
     let disc = top_runtime::family::starting(family)
         .expect("a declared start")
         .prepare_disc(config, &folders.path(DataFolder::Bios, config), &probe.disc)
         .map_err(|error| Refusal::new(source, Some(key.clone()), Problem::family(family, error)))?;
+    drop(firmware);
     let automatic = probe.evidence.identification
         == top_content::DiscIdentification::Identified(top_content::DiscFamily::Saturn);
     stage_prepared(
@@ -240,6 +243,7 @@ fn stage_content(
     let runtime = top_runtime::family::starting(family).expect("a declared start");
     let refuse = |problem| Refusal::new(&source, Some(key.clone()), problem);
     let failed = |error: io::Error| refuse(load_error::from_start(&error, &source.path));
+    let firmware = small_step!(Firmware, "Find and read the {} firmware", family.label());
     let start = runtime
         .prepare(&StartRequest {
             config,
@@ -251,6 +255,7 @@ fn stage_content(
             StartError::Start(error) => failed(error),
             error => refuse(Problem::family(family, error)),
         })?;
+    drop(firmware);
     let line = crate::family::of(family)
         .medium_line(config, &key, &content)
         .map(|(line, _)| line);
@@ -297,7 +302,9 @@ fn stage_prepared(
         start.set_clock(super::clock::start(fixed).map_err(&failed)?);
     }
     // A trial start, so that a refusal leaves the running game alone.
+    let trial = step!(Game, "Try to build the {}", family.label());
     start.session().map_err(&failed)?;
+    drop(trial);
     // MVS shares the Neo Geo settings namespace. Only the legacy folder
     // journal needs a plain digest. Cabinet/card data stays in the MVS store.
     let folder_key = if family == Family::Arcade && content_id.media.iter().any(|m| m.role == "mvs")
@@ -316,6 +323,7 @@ fn stage_prepared(
             .map_err(&failed)?;
     }
 
+    let saves = small_step!(States, "Check the saves of the game");
     let mut unfit = None;
     for (name, expected) in start.expected_saves().map_err(&failed)? {
         let dir = folders.path(DataFolder::Saves, config);
@@ -324,6 +332,7 @@ fn stage_prepared(
             break;
         }
     }
+    drop(saves);
 
     let mut board = super::system_status(resolution);
     let facts = start.facts();
