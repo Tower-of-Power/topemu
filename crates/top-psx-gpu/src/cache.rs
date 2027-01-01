@@ -3,8 +3,10 @@
 
 use crate::{
     Depth, Texture, VideoMemory, WIDTH,
+    pixel::{LANES, Lanes},
     vram::{PIXELS, index},
 };
+use core::array::from_fn;
 use top_state::pod_struct;
 
 const EMPTY: u32 = u32::MAX;
@@ -64,15 +66,15 @@ impl Cache {
         count as u32
     }
 
-    /// Reads one texel for each pair of windowed coordinates that
-    /// `coordinates` gives, in order. Returns the half clocks spent on
-    /// misses.
+    /// Reads the texels at the windowed coordinates that `coordinates` gives,
+    /// in order, for a group of pixels at a time. Returns the half clocks spent
+    /// on misses.
     pub(crate) fn read(
         &mut self,
         memory: &VideoMemory,
         texture: &Texture,
         texels: &mut [u16],
-        coordinates: impl FnMut() -> [u8; 2],
+        coordinates: impl FnMut() -> [Lanes; 2],
     ) -> u32 {
         match texture.depth {
             Depth::Four => {
@@ -98,22 +100,30 @@ impl Cache {
         memory: &VideoMemory,
         texture: &Texture,
         texels: &mut [u16],
-        mut coordinates: impl FnMut() -> [u8; 2],
-        colour: impl Fn(&[u16; 256], u16, u8) -> u16,
+        mut coordinates: impl FnMut() -> [Lanes; 2],
+        colour: impl Fn(&[u16; 256], u16, u16) -> u16,
     ) -> u32 {
         let (x, y) = texture.page;
         let mut work = 0;
-        for texel in texels {
+        for texels in texels.chunks_mut(LANES) {
             let [u, v] = coordinates();
-            let at = index(x + (u32::from(u) >> SHIFT), y + u32::from(v));
-            let slot = (at / WIDTH * STRIDE + at % WIDTH / WORDS % STRIDE) % ENTRIES;
-            let base = at - at % WORDS;
-            if self.tags[slot] != base as u32 {
-                self.tags[slot] = base as u32;
-                self.lines[slot] = core::array::from_fn(|i| memory.get(base + i));
-                work += 4;
+            let places: [u32; LANES] =
+                from_fn(|i| index(x + u32::from(u[i] >> SHIFT), y + u32::from(v[i])) as u32);
+            let slots = places.map(|at| {
+                let (line, column) = (at / WIDTH as u32, at % WIDTH as u32);
+                line * STRIDE as u32 + column / WORDS as u32 % STRIDE as u32
+            });
+            let places = places.iter().zip(&slots).zip(&u);
+            for (texel, ((&at, &slot), &u)) in texels.iter_mut().zip(places) {
+                let (at, slot) = (at as usize, slot as usize % ENTRIES);
+                let base = at - at % WORDS;
+                if self.tags[slot] != base as u32 {
+                    self.tags[slot] = base as u32;
+                    self.lines[slot] = from_fn(|i| memory.get(base + i));
+                    work += 4;
+                }
+                *texel = colour(&self.colours, self.lines[slot][at % WORDS], u);
             }
-            *texel = colour(&self.colours, self.lines[slot][at % WORDS], u);
         }
         work
     }

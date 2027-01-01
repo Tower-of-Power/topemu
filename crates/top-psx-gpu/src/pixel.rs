@@ -6,7 +6,7 @@ use crate::cache::Cache;
 use crate::gpu::{Environment, Generation};
 use crate::setup::{Blend, Paint, Vertex};
 use crate::vram::{MASK, MaskRule, VideoMemory, WIDTH, index};
-use core::ops::Range;
+use core::{array::from_fn, ops::Range};
 
 /// The dither pattern, by line and column modulo 4.
 const DITHER: [[i32; 4]; 4] = [
@@ -21,8 +21,14 @@ pub(crate) const FRACTION: u32 = 12;
 /// One half in that format.
 const HALF: i32 = 1 << (FRACTION - 1);
 
-/// Pixels that [`Canvas::row`] handles at a time.
-const PART: usize = 64;
+/// Pixels that go through each step together. Every step is a plain loop over
+/// one of these groups, which a compiler can turn into vector instructions.
+pub(crate) const LANES: usize = 8;
+/// A 16-bit value for each pixel of a group.
+pub(crate) type Lanes = [u16; LANES];
+
+/// Groups that [`Canvas::row`] handles at a time.
+const GROUPS: usize = 8;
 
 /// Red, green, blue, u and v at one pixel, as fixed-point numbers of which
 /// the eight integer bits count.
@@ -42,12 +48,46 @@ impl Sample {
         }
     }
 
-    /// The colour a number of steps away.
-    fn colour(&self, slope: &[i32; 5], steps: i32) -> [i32; 3] {
-        let part = |part: usize| {
-            self.0[part].wrapping_add(slope[part].wrapping_mul(steps)) >> FRACTION & 0xff
-        };
-        [part(0), part(1), part(2)]
+    /// The first group of some of the parts.
+    fn groups<const N: usize>(&self, slope: &Slope, first: usize) -> Groups<N> {
+        Groups {
+            first: from_fn(|n| self.0[first + n]),
+            offsets: from_fn(|n| slope.offsets[first + n]),
+            stride: from_fn(|n| slope.step[first + n].wrapping_mul(LANES as i32)),
+        }
+    }
+}
+
+/// The change of a sample from one pixel to the next.
+pub(crate) struct Slope {
+    step: [i32; 5],
+    /// The change from the first pixel of a group to each of them.
+    offsets: [[i32; LANES]; 5],
+}
+
+impl Slope {
+    pub(crate) fn new(step: [i32; 5]) -> Self {
+        let offsets = step.map(|step| from_fn(|i| step.wrapping_mul(i as i32)));
+        Self { step, offsets }
+    }
+}
+
+/// `N` parts of the samples along a row, a group at a time.
+struct Groups<const N: usize> {
+    first: [i32; N],
+    offsets: [[i32; LANES]; N],
+    stride: [i32; N],
+}
+
+impl<const N: usize> Groups<N> {
+    /// The eight bits that count of each part in the next group.
+    #[inline]
+    fn next(&mut self) -> [Lanes; N] {
+        from_fn(|part| {
+            let first = self.first[part];
+            self.first[part] = first.wrapping_add(self.stride[part]);
+            self.offsets[part].map(|offset| (first.wrapping_add(offset) >> FRACTION & 0xff) as u16)
+        })
     }
 }
 
@@ -139,13 +179,7 @@ impl<'a> Canvas<'a> {
 
     /// Draws pixels of one line, all inside the drawing area. `sample` is
     /// the first of them and `slope` the change to the next.
-    pub(crate) fn row(
-        &mut self,
-        columns: &Range<i32>,
-        y: i32,
-        mut sample: Sample,
-        slope: &[i32; 5],
-    ) {
+    pub(crate) fn row(&mut self, columns: &Range<i32>, y: i32, mut sample: Sample, slope: &Slope) {
         let mut left = columns.len();
         let mut at = index(columns.start as u32, y as u32);
         let part = match (&self.paint.texture, &self.cache) {
@@ -153,35 +187,45 @@ impl<'a> Canvas<'a> {
             (Some(_), None) => return,
             // A miss reads what the pixels before it have left.
             (Some(texture), _) if texture.overlaps(at, left) => 1,
-            _ => PART,
+            _ => GROUPS * LANES,
         };
-        let mut texels = [0; PART];
+        let mut texels = [[0; LANES]; GROUPS];
         while left > 0 {
             let count = left.min(part);
-            self.part(at, &mut texels[..count], sample, slope);
-            sample.advance(slope, count as i32);
+            self.part(at, count, &mut texels, &sample, slope);
+            sample.advance(&slope.step, count as i32);
             at += count;
             left -= count;
         }
     }
 
-    /// Draws as many pixels as `texels` has room for. A texel of zero is not
-    /// drawn, and one with bit 15 set mixes. Without a texture all do.
-    fn part(&mut self, at: usize, texels: &mut [u16], sample: Sample, slope: &[i32; 5]) {
+    /// Draws `count` pixels. A texel of zero is not drawn, and one with bit 15
+    /// set mixes. Without a texture all do. The groups have room for the texels
+    /// of these pixels; what the places after the last pixel hold has no effect.
+    fn part(
+        &mut self,
+        at: usize,
+        count: usize,
+        groups: &mut [Lanes; GROUPS],
+        sample: &Sample,
+        slope: &Slope,
+    ) {
+        let texels = &mut groups.as_flattened_mut()[..count];
         if let (Some(texture), Some(cache)) = (&self.paint.texture, &mut self.cache) {
             let [keep, set] = self.window;
-            let ([.., mut u, mut v], [.., across, down]) = (sample.0, *slope);
+            let mut places = sample.groups::<2>(slope, 3);
             self.work += cache.read(self.memory, texture, texels, || {
-                let texel = [(u >> FRACTION) as u8, (v >> FRACTION) as u8];
-                u = u.wrapping_add(across);
-                v = v.wrapping_add(down);
-                [(texel[0] & keep[0]) | set[0], (texel[1] & keep[1]) | set[1]]
+                let [u, v] = places.next();
+                [
+                    u.map(|u| (u & u16::from(keep[0])) | u16::from(set[0])),
+                    v.map(|v| (v & u16::from(keep[1])) | u16::from(set[1])),
+                ]
             });
         } else {
             texels.fill(MASK);
         }
         if self.rule.check {
-            let line = self.memory.part(at, texels.len());
+            let line = self.memory.part(at, count);
             for (texel, old) in texels.iter_mut().zip(line) {
                 if old & MASK != 0 {
                     *texel = 0;
@@ -192,77 +236,136 @@ impl<'a> Canvas<'a> {
         if texels.iter().all(|&texel| texel == 0) {
             return;
         }
-        let pattern = if self.paint.dither {
-            DITHER[at / WIDTH % 4]
+
+        let dither = if self.paint.dither {
+            let pattern = DITHER[at / WIDTH % 4];
+            from_fn(|i| pattern[(at + i) % 4] as i16)
         } else {
-            [0; 4]
+            [0; LANES]
         };
-        let dither = |i: usize| pattern[(at + i) % 4];
+        let mut values = *groups;
+        let used = &mut values[..count.div_ceil(LANES)];
+        let mut colours = sample.groups::<3>(slope, 0);
         match &self.paint.texture {
-            Some(texture) if !texture.modulated => self.write(at, texels, |texel, _| texel),
+            Some(texture) if !texture.modulated => {}
             Some(_) => {
-                let generation = self.generation;
-                self.write(at, texels, |texel, i| {
-                    modulate(generation, texel, sample.colour(slope, i as i32), dither(i))
-                });
+                for value in used {
+                    *value = modulate(self.generation, value, &colours.next(), &dither);
+                }
             }
-            None if slope[..3] == [0; 3] && !self.paint.dither => {
-                let value = pack(sample.colour(slope, 0), 0);
-                self.write(at, texels, |_, _| value);
+            None if slope.step[..3] == [0; 3] && !self.paint.dither => {
+                used.fill(pack(&colours.next(), &dither));
             }
-            None => self.write(at, texels, |_, i| {
-                pack(sample.colour(slope, i as i32), dither(i))
-            }),
+            None => {
+                for value in used {
+                    *value = pack(&colours.next(), &dither);
+                }
+            }
         }
+        self.write(at, count, groups, &values);
     }
 
-    /// Writes the pixels whose texel is not zero. `value` gives the new
-    /// pixel for a texel and its position.
-    fn write(&mut self, at: usize, texels: &[u16], value: impl Fn(u16, usize) -> u16) {
+    /// Writes the pixels whose texel is not zero, with their new values.
+    fn write(
+        &mut self,
+        at: usize,
+        count: usize,
+        texels: &[Lanes; GROUPS],
+        values: &[Lanes; GROUPS],
+    ) {
+        const BYTES: usize = 2 * LANES;
         let set = if self.rule.set { MASK } else { 0 };
         let blend = self.paint.blend;
-        self.memory.edit(at, texels.len(), |line| {
-            for (i, (pixel, &texel)) in line.chunks_exact_mut(2).zip(texels).enumerate() {
-                if texel == 0 {
-                    continue;
+        self.memory.edit(at, count, |line| {
+            let groups = texels.iter().zip(values);
+            for (pixels, (texels, values)) in line.chunks_mut(BYTES).zip(groups) {
+                if pixels.len() == BYTES {
+                    merge(pixels, texels, values, blend, set);
+                } else {
+                    let mut last = [0; BYTES];
+                    last[..pixels.len()].copy_from_slice(pixels);
+                    merge(&mut last, texels, values, blend, set);
+                    pixels.copy_from_slice(&last[..pixels.len()]);
                 }
-                let mut new = value(texel, i);
-                if let Some(blend) = blend
-                    && texel & MASK != 0
-                {
-                    let old = u16::from_le_bytes([pixel[0], pixel[1]]);
-                    new = (new & MASK) | mix(blend, old, new);
-                }
-                pixel.copy_from_slice(&(new | set).to_le_bytes());
             }
         });
     }
 }
 
-/// Multiplies a texel by a colour (note 19).
-fn modulate(generation: Generation, texel: u16, colour: [i32; 3], dither: i32) -> u16 {
-    let product = |part: usize| {
-        let texel = i32::from(texel >> (5 * part) & 0x1f);
-        match generation {
-            Generation::Early => (colour[part] >> 3) * texel / 2,
-            Generation::Later => colour[part] * texel / 16,
+/// Puts the new values of one group into its pixels, unless the texel is zero.
+/// Bit 15 of a texel makes it mix.
+#[inline]
+fn merge(pixels: &mut [u8], texels: &Lanes, values: &Lanes, blend: Option<Blend>, set: u16) {
+    let mut old = [0; LANES];
+    for (old, pair) in old.iter_mut().zip(pixels.chunks_exact(2)) {
+        *old = u16::from_le_bytes([pair[0], pair[1]]);
+    }
+    let mut new = *values;
+    if let Some(blend) = blend {
+        let mixed = mix_group(blend, &old, values);
+        for i in 0..LANES {
+            if texels[i] & MASK != 0 {
+                new[i] = (values[i] & MASK) | mixed[i];
+            }
         }
-    };
-    (texel & MASK) | pack([product(0), product(1), product(2)], dither)
+    }
+    for i in 0..LANES {
+        new[i] = if texels[i] == 0 { old[i] } else { new[i] | set };
+    }
+    for (pair, new) in pixels.chunks_exact_mut(2).zip(new) {
+        pair.copy_from_slice(&new.to_le_bytes());
+    }
 }
 
-/// Adds the dither to 8-bit colour parts and cuts them to five bits.
-fn pack([red, green, blue]: [i32; 3], dither: i32) -> u16 {
-    let cut = |part: i32| ((part + dither).clamp(0, 0xff) >> 3) as u16;
-    cut(red) | cut(green) << 5 | cut(blue) << 10
+/// Multiplies texels by colours (note 19).
+#[inline]
+fn modulate(
+    generation: Generation,
+    texels: &Lanes,
+    colours: &[Lanes; 3],
+    dither: &[i16; LANES],
+) -> Lanes {
+    let products = from_fn(|part| {
+        let colour = &colours[part];
+        let texel = texels.map(|texel| texel >> (5 * part) & 0x1f);
+        match generation {
+            Generation::Early => from_fn(|i| (colour[i] >> 3) * texel[i] / 2),
+            Generation::Later => from_fn(|i| colour[i] * texel[i] / 16),
+        }
+    });
+    let packed = pack(&products, dither);
+    from_fn(|i| (texels[i] & MASK) | packed[i])
+}
+
+/// Adds the dither to 8-bit colour parts and cuts them to five bits. A part
+/// may be up to nine bits long before.
+#[inline]
+fn pack(parts: &[Lanes; 3], dither: &[i16; LANES]) -> Lanes {
+    let [red, green, blue] = from_fn(|part| -> Lanes {
+        let part = &parts[part];
+        from_fn(|i| (part[i] as i16 + dither[i]).clamp(0, 0xff) as u16 >> 3)
+    });
+    from_fn(|i| red[i] | green[i] << 5 | blue[i] << 10)
+}
+
+/// Mixes the pixels of a group. Each way to mix has a loop of its own.
+#[inline]
+fn mix_group(blend: Blend, old: &Lanes, new: &Lanes) -> Lanes {
+    match blend {
+        Blend::Average => from_fn(|i| mix(Blend::Average, old[i], new[i])),
+        Blend::Add => from_fn(|i| mix(Blend::Add, old[i], new[i])),
+        Blend::Subtract => from_fn(|i| mix(Blend::Subtract, old[i], new[i])),
+        Blend::AddQuarter => from_fn(|i| mix(Blend::AddQuarter, old[i], new[i])),
+    }
 }
 
 /// Mixes the colours of two pixels (note 20). Bit 15 of the result is zero.
+#[inline]
 fn mix(blend: Blend, old: u16, new: u16) -> u16 {
     let part = |shift: u32| {
         let (old, new) = (old >> shift & 0x1f, new >> shift & 0x1f);
         let mixed = match blend {
-            Blend::Average => u16::midpoint(old, new),
+            Blend::Average => (old + new) / 2,
             Blend::Add => (old + new).min(0x1f),
             Blend::Subtract => old.saturating_sub(new),
             Blend::AddQuarter => (old + new / 4).min(0x1f),
