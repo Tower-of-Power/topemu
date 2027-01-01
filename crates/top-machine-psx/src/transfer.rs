@@ -60,7 +60,11 @@ impl Board {
         if self.window > 0 || self.stopped > 0 {
             return;
         }
-        let Some(device) = self.dma.winner(self.requests()) else {
+        let started = self.busy_channels();
+        if started == 0 {
+            return;
+        }
+        let Some(device) = self.dma.winner(self.requests(started)) else {
             return;
         };
         let channel = self.dma.channel(device);
@@ -184,9 +188,14 @@ impl Board {
         self.sync_interrupts();
     }
 
-    /// The request lines. A burst that has begun goes on without one.
-    fn requests(&self) -> [bool; CHANNELS] {
+    /// The request lines of the channels in `started`, one bit each. No other
+    /// channel can run. A burst that has begun goes on without a request.
+    pub(crate) fn requests(&self, started: u8) -> [bool; CHANNELS] {
         Device::ALL.map(|device| {
+            let bit = 1 << device.index();
+            if started & bit == 0 {
+                return false;
+            }
             let request = match device {
                 Device::MdecIn => self.mdec.input_request(),
                 Device::MdecOut => self.mdec.output_request(),
@@ -196,7 +205,7 @@ impl Board {
                 // Nothing in the parallel port yet.
                 Device::Expansion | Device::OrderingTable => false,
             };
-            request || self.open & 1 << device.index() != 0
+            request || self.open & bit != 0
         })
     }
 

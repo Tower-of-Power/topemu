@@ -2,6 +2,7 @@
 //! MSM5205 playback and 64 KiB sample RAM. See the register map in `cd.rs`
 //! and the slot, decoder and DMA contracts in `audio.rs` (§8–9, U-1668–1669).
 
+use top_msm5205::{Decoder, Overflow};
 use top_state::{MemBlock, MemClass, MemId, Pod};
 use top_time::PceTimebase as Grid;
 
@@ -22,12 +23,6 @@ const MIDPOINT: u16 = 2048;
 const BASE_PERIOD: u64 = Grid::ADPCM_UNIT;
 const SERVICE: u64 = Grid::CD_SERVICE;
 const RAM_CYCLE: u64 = 72 * Grid::MASTER;
-const STEPS: [i16; 49] = [
-    16, 17, 19, 21, 23, 25, 28, 31, 34, 37, 41, 45, 50, 55, 60, 66, 73, 80, 88, 97, 107, 118, 130,
-    143, 157, 173, 190, 209, 230, 253, 279, 307, 337, 371, 408, 449, 494, 544, 598, 658, 724, 796,
-    876, 963, 1060, 1166, 1282, 1411, 1552,
-];
-const INDEX_DELTA: [i8; 8] = [-1, -1, -1, -1, 2, 4, 6, 8];
 
 /// Live ADPCM registers, decoder and pending transfers. Deadlines are on the
 /// PCE reference grid. A set `phase_at` marks an active playback clock.
@@ -217,18 +212,13 @@ impl AdpcmView {
     }
 
     fn decode(&mut self, nibble: u8) -> u16 {
-        let magnitude = nibble & 7;
-        let step = STEPS[usize::from(self.step_index)];
-        let delta = step / 8
-            + step * i16::from(magnitude >> 2)
-            + (step / 2) * i16::from((magnitude >> 1) & 1)
-            + (step / 4) * i16::from(magnitude & 1);
-        let signed = if nibble & 8 == 0 { delta } else { -delta };
-        self.predictor = ((self.predictor + signed + 2048) & 0x0fff) - 2048;
-        self.step_index = self
-            .step_index
-            .saturating_add_signed(INDEX_DELTA[usize::from(magnitude)])
-            .min(48);
+        let mut decoder = Decoder {
+            signal: self.predictor,
+            step: self.step_index,
+        };
+        decoder.decode(nibble, Overflow::Wrap);
+        self.predictor = decoder.signal;
+        self.step_index = decoder.step;
         (self.predictor + 2048).unsigned_abs()
     }
 }

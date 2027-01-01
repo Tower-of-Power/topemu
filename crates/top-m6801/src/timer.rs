@@ -222,7 +222,7 @@ impl Timer {
                 self.control = (self.control & !9) | ((data & 2) << 2) | (data & 1);
                 self.enable = (self.enable & !PRIMARY) | ((data & 0x10) << 2) | (data & 0x0c);
             }
-            9 if part == Variant::Hd6801V0P => self.count = 0xfff8,
+            9 if part != Variant::Mc6801U4 => self.count = 0xfff8,
             0x0b | 0x0c | 0x1a..=0x1d => {
                 let index = Self::compare_index(address);
                 self.clear(COMPARE << index);
