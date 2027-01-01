@@ -47,5 +47,6 @@ starts with an empty memory, so it first needs a start with a kept one.
 
 ## Current implementation choice
 
-`dimm::retained` reads `FFFF` from the whole mailbox, ignores host writes and
-wraps at the game size rounded up to a power of two, with zeros past the end.
+`dimm::retained` reads `FFFF` from the whole mailbox and ignores host writes. It
+holds the game in whole sectors of 2,048 bytes, wraps at that size rounded up to
+a power of two, and reads zeros only past the last sector.

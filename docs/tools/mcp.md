@@ -1128,7 +1128,7 @@ and `{"key":"1","pressed":false}` to release it. Port numbers start at 0.
 | System | Controls in addition to up, down, left and right | `input.console` |
 | --- | --- | --- |
 | Arcade driving cabinet | `left` and `right` turn the wheel, `r` and `l` press the accelerator and the brake fully, `b` for lights, `a` for the wiper, `start`. No up and down. | `coin1`–`coin4`, `start1`, `service`, `test` |
-| `a26` | `b` for fire | `reset`, `select` |
+| `a26` | `b` for fire. With paddles, `b` and `a` are their buttons, and `knobs` places them (see below). | `reset`, `select`, and for the switches that stay in place `left_difficulty_a`, `left_difficulty_b`, `right_difficulty_a`, `right_difficulty_b` |
 | `a52` | `fire` (lower), `upper-fire`, digits, `*`, `#`, `start`, `pause`, `reset` | `start`, `pause`, `reset` on the first CX52 |
 | `a8` | `fire`, `start`, `select`, `option`, `reset` | `start`, `select`, `option`, `reset` |
 | `coleco` | `fire` (left), `right-fire`, digits, `*`, `#` | None |
@@ -1136,6 +1136,12 @@ and `{"key":"1","pressed":false}` to release it. Port numbers start at 0.
 | `intv` | One of the 16 compass points (`n`, `nne`, `ne`, …), `top`, `bottom-left`, `bottom-right`, digits, `clear`, `enter` | None |
 | `odyssey2` | `fire` and keyboard digits on port 0. Use `input.key` for letters and other key labels. | None |
 | PlayStation (auto-detected disc) | `start`, `select`, RetroPad `b`, `a`, `y`, `x` for Cross, Circle, Square, Triangle respectively, `l`, `r`, `l2`, `r2` | None |
+
+A 2600 jack with paddles takes `knobs`, as in
+`{"buttons":["b"],"knobs":[20000,32768]}`: the places of its two paddles,
+0 through 65535. They stay there until the next `knobs`, and start in the
+middle. To hold `left` or `right` keeps the first paddle at that end, and
+`up` or `down` the second.
 
 A wheel has a travel time. It starts to turn after the first field and needs
 eight more fields from the centre to a stop, and the same time back, as with a

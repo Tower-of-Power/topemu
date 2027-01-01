@@ -4,10 +4,12 @@
 //! diagnostic ROM set recipe (`docs/research/naomi/README.md` §§1–4,
 //! `docs/research/naomi/plan.md` §§1, 3–5).
 //!
-//! No copyrighted ROM, BIOS, PIC or key material is stored here, only names and
-//! hashes. A recipe declares a region for every device of its cartridge. The
-//! driver refuses a set with a device that it cannot connect, so a device that
-//! has no usable image must be declared too (`plan.md` §1 D6).
+//! No copyrighted ROM, BIOS or PIC contents are stored here, only names and
+//! hashes, and the key of each `315-5881` as a property of its chip
+//! ([`cartridges`]). A recipe declares a region for every device of its
+//! cartridge that has an image. The driver refuses a set with a device that it
+//! cannot connect, so a device that has no usable image must be declared too
+//! (`plan.md` §1 D6).
 
 use super::{LoadOp, RegionId, RomEntry, RomFlags, RomRegion, RomSetDef, sha1};
 use crate::{
@@ -48,7 +50,7 @@ pub const CART_M2: RegionId = RegionId::Other(7);
 /// Image of the `X76F100` serial memory of an M2 board.
 pub const CART_SERIAL: RegionId = RegionId::Other(8);
 pub const GD_DISK: RegionId = RegionId::Disk;
-/// Key material of a protected cartridge (the `315-5881`, or the M1 board).
+/// Key of an M1 board. The key of a `315-5881` is in the recipe ([`cartridges`]).
 pub const CART_KEY: RegionId = RegionId::Key;
 /// Contents of the motherboard `93C46` as the board leaves the factory.
 pub const FACTORY_EEPROM: RegionId = RegionId::NvramDefault;
@@ -170,7 +172,8 @@ pub const DRIVER: DriverInfo = DriverInfo {
     // 5: a write to the cartridge data port advances the PIO address.
     // 7: the MIE has its 32 KiB external RAM.
     // 8: the MIE finishes a reply that a request or a reset pattern meets.
-    epoch: 8,
+    // 9: an M2 board can have a 315-5881, and a cabinet has a chunk for it.
+    epoch: 9,
     clock: ClockRatio::new(GRID_HZ, 1),
     screen: ScreenSpec {
         width: 858,
