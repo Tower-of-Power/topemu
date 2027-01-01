@@ -590,7 +590,7 @@ fn atomiswave_interlaced_fields_fill_alternate_rows() {
         (reg::FB_R_SOF2, FRAME + LINE_BYTES),
         (reg::FB_R_SIZE, (33 << 20) | (1 << 10) | 31), // 2 lines in a field
         (reg::VO_CONTROL, 0),
-        (reg::VO_STARTY, (20 << 16) | 20),
+        (reg::VO_STARTY, 0x0014_0014), // line 20 in both fields
     ] {
         asm.write32(P2_CORE + offset, value);
     }
