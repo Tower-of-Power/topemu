@@ -99,7 +99,7 @@ fn receive(log: &mut ConsoleLog, messages: VecDeque<Message>, redactor: &Redacto
                 level,
                 area,
                 text,
-            }) => log.push(Line {
+            }) => log.push(&Line {
                 ms,
                 level: Level::from_name(&level).unwrap_or(Level::Info),
                 area: Area::from_name(&area).unwrap_or(Area::App),

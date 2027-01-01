@@ -121,13 +121,13 @@ impl Default for ConsoleLog {
 }
 
 impl ConsoleLog {
-    pub fn push(&mut self, line: Line) {
+    pub fn push(&mut self, line: &Line) {
         let mut parts = line.text.lines();
         let first = parts.next().unwrap_or_default().to_owned();
         let rest: Vec<_> = parts.map(str::to_owned).collect();
-        self.push_row(&line, first, false);
+        self.push_row(line, first, false);
         for text in rest {
-            self.push_row(&line, text, true);
+            self.push_row(line, text, true);
         }
     }
 
@@ -161,7 +161,7 @@ impl ConsoleLog {
     pub fn dropped(&mut self, count: u64) {
         self.dropped = self.dropped.saturating_add(count);
         let ms = self.rows.back().map_or(0, |row| row.ms);
-        self.push(Line {
+        self.push(&Line {
             ms,
             level: Level::Warn,
             area: Area::App,
@@ -175,7 +175,7 @@ impl ConsoleLog {
             return;
         }
         let ms = self.rows.back().map_or(0, |row| row.ms);
-        self.push(Line {
+        self.push(&Line {
             ms,
             level: Level::Error,
             area: Area::App,
@@ -467,7 +467,7 @@ mod tests {
     fn log(lines: &[(Level, Area, &str)]) -> ConsoleLog {
         let mut log = ConsoleLog::default();
         for &(level, area, text) in lines {
-            log.push(line(level, area, text));
+            log.push(&line(level, area, text));
         }
         log
     }
@@ -508,8 +508,8 @@ mod tests {
         log.set_filter(filter(Level::Debug, None, "one"));
         assert_eq!(shown(&log), ["Read One.bin", "Start one"]);
         // New lines go through the same filter.
-        log.push(line(Level::Info, Area::App, "Nothing"));
-        log.push(line(Level::Info, Area::App, "ONE more"));
+        log.push(&line(Level::Info, Area::App, "Nothing"));
+        log.push(&line(Level::Info, Area::App, "ONE more"));
         assert_eq!(shown(&log), ["Read One.bin", "Start one", "ONE more"]);
     }
 
@@ -517,7 +517,7 @@ mod tests {
     fn a_pause_keeps_the_view_and_loses_no_line() {
         let mut log = log(&[(Level::Info, Area::App, "one")]);
         log.paused = Some(log.next());
-        log.push(line(Level::Info, Area::App, "two"));
+        log.push(&line(Level::Info, Area::App, "two"));
         assert_eq!(shown(&log), ["one"]);
         log.paused = None;
         assert_eq!(shown(&log), ["one", "two"]);
@@ -528,7 +528,7 @@ mod tests {
         let mut log = ConsoleLog::default();
         log.set_filter(filter(Level::Debug, None, "5"));
         for number in 0..KEPT + 10 {
-            log.push(line(Level::Info, Area::App, &format!("row {number}")));
+            log.push(&line(Level::Info, Area::App, &format!("row {number}")));
         }
         assert_eq!(log.rows.len(), KEPT);
         let rows = shown(&log);
@@ -544,7 +544,7 @@ mod tests {
         let mut log = log(&[(Level::Info, Area::App, "one")]);
         log.paused = Some(log.next());
         log.clear();
-        log.push(line(Level::Info, Area::App, "two"));
+        log.push(&line(Level::Info, Area::App, "two"));
         assert!(shown(&log).is_empty());
         log.paused = None;
         assert_eq!(shown(&log), ["two"]);
@@ -592,7 +592,7 @@ mod tests {
         };
         draw(&mut log);
         for level in Level::ALL {
-            log.push(line(level, Area::Start, "one\ntwo"));
+            log.push(&line(level, Area::Start, "one\ntwo"));
         }
         log.paused = Some(log.next());
         log.dropped(2);
