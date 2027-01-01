@@ -152,6 +152,8 @@ fn a_plain_block_gives_its_bytes_and_the_next_one_starts_at_a_word() {
     chip.begin(0xffff, 0x1234);
     let bytes = read_bytes(&mut chip, |at| rom[at as usize - 0xffff], 8);
     assert_eq!(bytes, [1, 2, 3, 4, 5, 6, 0xa1, 0xb2]);
+    // The word after the stream was offered and not taken.
+    assert_eq!(chip.state().source() as usize - 0xffff, rom.len() - 1);
 }
 
 #[test]
@@ -179,6 +181,7 @@ fn runs_repeat_a_byte_or_copy_the_line_above_with_its_neighbours() {
     assert_eq!(read_bytes(&mut chip, fetch, 8), last);
     assert_eq!(read_bytes(&mut chip, fetch, 2), [0x55, 0x66]);
     assert_eq!(read_bytes(&mut chip, fetch, 8), last);
+    assert_eq!(chip.state().source() as usize, rom.len() - 1);
 }
 
 #[test]
