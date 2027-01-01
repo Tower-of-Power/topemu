@@ -1300,6 +1300,8 @@ execution-fast = Fastest
 execution-help = Accurate runs the reference model. Lighter profiles can reduce CPU load. Changes apply at the next start.
 # Context: Slowdown banner, potential saving before listing the timing differences.
 execution-fast-saving = Fastest can reduce CPU load.
+# Context: Slowdown banner, potential saving of Balanced. That profile has no timing differences to list.
+execution-play-saving = Balanced can reduce CPU load.
 # Context: Settings and slowdown banner, approximate timing on a 32X cartridge. Keep TAS/FRC.
 execution-fast-note-s32x = On 32X, Fastest uses cooperative scheduling that approximates TAS/FRC arbitration and autofill timing.
 # Context: Settings and slowdown banner, approximate timing on 32X CD. Keep TAS/FRC.

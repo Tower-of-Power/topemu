@@ -50,7 +50,7 @@ pub struct SoundRegisters {
     areas: [i32; 4],
     /// The last clock edge of the speech chip.
     #[id(8)]
-    speech_at: u64,
+    pub(crate) speech_at: u64,
     #[id(9)]
     coupling: [i32; 2],
 }
@@ -154,9 +154,12 @@ impl Sound {
     }
 
     /// Runs the sound chips up to and including `at`.
+    ///
+    /// A stop for the debugger can ask for a tick that the chips have passed.
+    /// Nothing runs then, and the debugger repeats the run.
     pub(crate) fn settle(&mut self, at: u64, speech: bool) {
         let clocks = at / HALF_CLOCK;
-        let elapsed = clocks - self.pokeys[0].half_clock();
+        let elapsed = clocks.saturating_sub(self.pokeys[0].half_clock());
         if elapsed != 0 {
             let (music, effects) = self.registers.areas.split_at_mut(2);
             for (pokey, area) in self.pokeys.iter_mut().zip(effects) {
@@ -178,7 +181,7 @@ impl Sound {
         }
         if speech {
             let clock = self.registers.speech_clock();
-            let clocks = (at - self.registers.speech_at) / clock;
+            let clocks = at.saturating_sub(self.registers.speech_at) / clock;
             self.registers.speech_at += clocks * clock;
             self.speech.advance(u32::try_from(clocks).unwrap_or(0));
         }
@@ -279,6 +282,21 @@ impl Hardware {
     }
 
     pub(crate) fn sound_read(&mut self, at: u64, address: u16) -> u8 {
+        let register = address < 0x4000 && address & 0x1fff >= 0x1800;
+        if register && matches!(address >> 4 & 7, 0 | 3..=5) {
+            self.sound.settle(at, self.config.speech);
+        }
+        let data = self.look_sound(address);
+        if register && address >> 4 & 7 == 6 {
+            self.main.command_pending = false;
+            self.main.latch(COMMAND_READ);
+        }
+        data
+    }
+
+    /// The byte that answers at an address, with the sound chips as they
+    /// are. It changes nothing.
+    pub(crate) fn look_sound(&self, address: u16) -> u8 {
         if address >= 0x4000 {
             return self.rom.sound[usize::from(address - 0x4000)];
         }
@@ -286,20 +304,16 @@ impl Hardware {
         match offset {
             0..0x1000 => self.sound.work.bytes()[offset],
             0x1000..0x1800 => self.sound.eeprom.bytes()[offset & 0x1ff],
-            _ => self.read_sound_register(at, address),
+            _ => self.look_sound_register(address),
         }
     }
 
-    fn read_sound_register(&mut self, at: u64, address: u16) -> u8 {
+    fn look_sound_register(&self, address: u16) -> u8 {
         let register = address.to_le_bytes()[0] & 0x0f;
         match address >> 4 & 7 {
-            0 | 3 => {
-                self.sound.settle(at, self.config.speech);
-                self.sound.pokeys[usize::from(address >> 5 & 1)].read(register)
-            }
+            0 | 3 => self.sound.pokeys[usize::from(address >> 5 & 1)].read(register),
             1 => self.inputs.counters[usize::from(address & 3)],
             4 => {
-                self.sound.settle(at, self.config.speech);
                 let busy = !self.config.speech || !self.sound.speech.is_ready();
                 u8::from(self.main.command_pending)
                     | u8::from(self.main.response_pending) << 1
@@ -307,15 +321,8 @@ impl Hardware {
                     | u8::from(!self.self_test()) << 4
                     | self.inputs.coins & 0xe0
             }
-            5 => {
-                self.sound.settle(at, self.config.speech);
-                self.sound.music.read(register)
-            }
-            6 => {
-                self.main.command_pending = false;
-                self.main.latch(COMMAND_READ);
-                self.main.command
-            }
+            5 => self.sound.music.read(register),
+            6 => self.main.command,
             _ => 0,
         }
     }

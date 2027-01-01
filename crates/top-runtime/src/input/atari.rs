@@ -13,7 +13,9 @@
 //! spread over the field, one per event, instead of landing at one tick. The
 //! `MindLink` keeps a sensor position that the mouse or the left and right
 //! keys move, and reloads its word at every field, because the device never
-//! wraps and a guest reads a word once per frame. The `CompuMate`
+//! wraps and a guest reads a word once per frame. The XG-1 light gun aims with
+//! the pointer over the picture, and the mouse button or fire pulls its
+//! trigger. The `CompuMate`
 //! keyboard reads the captured physical keyboard and sends only the keys whose
 //! level changed.
 //!
@@ -21,7 +23,11 @@
 //! while a pad button or a console command asks for them, and the latched
 //! switches flip from the level the machine reports, so a loaded state or a
 //! rewind never leaves the desktop out of step.
-use super::{Button, Control, Input, a8, a7800::Tap, apply_change, pad_masks};
+use super::{
+    Button, Control, Input, a8,
+    a7800::{Tap, gun_sample},
+    apply_change, pad_masks,
+};
 use std::collections::BTreeSet;
 use top_core::a2600::LINE_TICKS;
 use top_host_api::{EventError, HostEvent, HostEventKind, Time, TrackballInput};
@@ -147,6 +153,8 @@ pub(super) const fn takes_mouse(device: u32) -> bool {
 #[derive(Clone, Debug)]
 pub(super) struct State {
     console: Option<ConsoleSwitches>,
+    /// The raster of the field where the picture starts, for the light gun.
+    picture_top: u16,
     taps: [u8; 2],
     flips: [bool; 3],
     wheel: [i32; 2],
@@ -166,6 +174,7 @@ impl Default for State {
     fn default() -> Self {
         Self {
             console: None,
+            picture_top: 0,
             taps: [0; 2],
             flips: [false; 3],
             wheel: [0; 2],
@@ -226,6 +235,11 @@ impl Input {
         self.atari.console = console;
     }
 
+    /// The rasters of the picture that the light gun aims at: first and count.
+    pub(crate) fn observe_a2600_gun(&mut self, window: Option<[u16; 2]>) {
+        self.atari.picture_top = window.map_or(0, |[first, _]| first);
+    }
+
     #[allow(clippy::too_many_lines)] // One sample per jack and the switches, in cut order.
     pub(super) fn latch_atari(
         &mut self,
@@ -239,6 +253,7 @@ impl Input {
         });
         let masks = pad_masks(&self.bindings, &self.pressed, false);
         let mouse = self.provider.mouse();
+        let gun = self.provider.gun();
         self.note_attaches(devices);
         // An event at `offset` ticks past the cut.
         let mut event = |offset: u64, kind| {
@@ -314,6 +329,11 @@ impl Input {
                         fire: bit(Button::B) || mouse.buttons & 1 != 0,
                     }
                 }
+                top_session::A2600_LIGHT_GUN => HostEventKind::Gun {
+                    port: jack,
+                    secondary: false,
+                    input: gun_sample(gun, self.atari.picture_top, bit(Button::B)),
+                },
                 top_session::A2600_KEYPAD => HostEventKind::AtariKeypad {
                     port: jack,
                     rows: keypad_rows(&self.pressed),
@@ -514,12 +534,14 @@ mod tests {
     use super::*;
     use crate::input::{Binding, ControlChange, InputProvider, Layout, Port, ScriptedInput};
     use std::collections::VecDeque;
+    use top_host_api::GunInput;
 
     /// A mouse and a keyboard that hand over one entry per field.
     #[derive(Default)]
     struct Rig {
         mice: VecDeque<TrackballInput>,
         keys: VecDeque<Vec<ControlChange>>,
+        gun: Option<GunInput>,
     }
 
     impl InputProvider for Rig {
@@ -531,6 +553,9 @@ mod tests {
         }
         fn mouse(&mut self) -> TrackballInput {
             self.mice.pop_front().unwrap_or_default()
+        }
+        fn gun(&mut self) -> Option<GunInput> {
+            self.gun
         }
     }
 
@@ -673,6 +698,33 @@ mod tests {
         // Flipped once: the next field has nothing left to send.
         input.observe_console(Some(switches(true)));
         assert!(collect(&mut input, 1, [None, None]).is_empty());
+    }
+
+    #[test]
+    fn the_light_gun_aims_from_the_first_raster_of_the_picture() {
+        let aimed = GunInput {
+            x: 80,
+            y: 96,
+            offscreen: false,
+            buttons: 1,
+        };
+        for (gun, y) in [(Some(aimed), 130), (None, 0)] {
+            let mut input = rigged(Rig {
+                gun,
+                ..Rig::default()
+            });
+            input.observe_a2600_gun(Some([34, 210]));
+            let events = collect(&mut input, 0, [Some(1), Some(top_session::A2600_LIGHT_GUN)]);
+            let want = gun.unwrap_or_default();
+            assert_eq!(
+                events[1],
+                HostEventKind::Gun {
+                    port: 1,
+                    secondary: false,
+                    input: GunInput { y, ..want },
+                }
+            );
+        }
     }
 
     #[test]

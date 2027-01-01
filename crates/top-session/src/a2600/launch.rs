@@ -26,6 +26,8 @@ pub struct A2600Facts<'a> {
     pub window: &'a str,
     /// The device each jack carried, in the catalogue's words.
     pub ports: [&'a str; 2],
+    /// The jack, from 0, whose second paddle is the one of player one.
+    pub player_one_second: Option<usize>,
 }
 
 /// The standard the catalogue gives, without its inference mark.
@@ -46,6 +48,7 @@ fn catalogue_controller(word: &str) -> Controller {
         "DRIVING" => Controller::Driving,
         "KEYBOARD" => Controller::Keypad,
         "BOOSTERGRIP" => Controller::BoosterGrip,
+        "LIGHTGUN" => Controller::LightGun,
         _ => Controller::Joystick,
     }
 }
@@ -115,6 +118,7 @@ pub fn a2600_settings<'a>(
     };
     let mut settings = A2600Settings::new(config);
     settings.forced_standard = forced_standard;
+    settings.player_one_second = facts.and_then(|facts| facts.player_one_second);
     settings.catalogue_window = facts.and_then(|facts| Window::from_catalogue(facts.window));
     settings.layout = facts.and_then(|facts| match facts.display {
         "PAL60" => Some(Layout::Hz60),
@@ -154,6 +158,7 @@ mod tests {
         display: "PAL",
         window: "34+228",
         ports: ["PADDLES", "JOYSTICK?"],
+        player_one_second: Some(0),
     };
 
     fn none(_: &str) -> Option<&'static str> {
@@ -187,6 +192,7 @@ mod tests {
             })
         );
         assert_eq!(settings.layout, None);
+        assert_eq!(settings.player_one_second, Some(0));
     }
 
     #[test]
@@ -262,6 +268,19 @@ mod tests {
     }
 
     #[test]
+    fn the_catalogue_can_name_the_light_gun() {
+        let facts = A2600Facts {
+            ports: ["LIGHTGUN", "JOYSTICK?"],
+            ..PAL_PADDLES
+        };
+        let settings = a2600_settings(Scheme::F6, Some(facts), &none);
+        assert_eq!(
+            settings.config.controllers,
+            [Controller::LightGun, Controller::Joystick]
+        );
+    }
+
+    #[test]
     fn a_keyboard_in_either_jack_takes_both() {
         for key in ["a2600_port_1", "a2600_port_2"] {
             let option = |name: &str| (name == key).then_some("compumate");
@@ -277,6 +296,7 @@ mod tests {
             display,
             window: "?",
             ports: ["JOYSTICK", "JOYSTICK"],
+            player_one_second: None,
         };
         let pal60 = a2600_settings(Scheme::Rom4K, Some(facts("PAL60")), &none);
         assert_eq!(pal60.layout, Some(Layout::Hz60));

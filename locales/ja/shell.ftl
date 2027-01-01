@@ -887,6 +887,12 @@ shell-chip-loading = { $title } を読み込み中…
 shell-chip-loading-seconds = { $title } を読み込み中… { $seconds } 秒
 # Context: Description of the Loading chip; $title is the game's title. Room: a sentence or two.
 shell-chip-loading-description = { -product-name } は { $title } を準備しています。準備ができしだい始まります。始められない場合は理由をダイアログで知らせます。
+# Context: Status line chip while a game waits for a file that a cloud service (iCloud, OneDrive) downloads; $title is the game's title, $seconds whole seconds, $file the file's name, never translated. Room: ~60 characters with the names.
+shell-chip-loading-cloud = { $title } を読み込み中… { $seconds } 秒、{ $file } をクラウドからダウンロード中
+# Context: Description of the same chip; $file is the file's name, $title the game's title. Room: a sentence or two.
+shell-chip-loading-cloud-description = { $file } はクラウドにのみあり、このコンピューターにはありません。ダウンロードが終わると { $title } が始まります。
+# Context: Description of the Cancel launch button beside the Loading chip; $title is the game's title. Room: a sentence or two.
+shell-chip-cancel-launch-description = { $title } を待つのをやめます。実行中のゲームはそのまま続きます。
 # Context: Status line chip after writes of the game's save memory failed; $count is how many. Room: ~32 characters.
 shell-chip-save-failures = { $count ->
        *[other] セーブ RAM: 書き込み失敗 { $count } 回

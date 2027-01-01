@@ -1,6 +1,6 @@
 # Z80 action, revision and allowed conditions (ADR-0003 §6.2)
 # behaviour_rev <revision> [<new digest> <same-continuation reason>]
-behaviour_rev 2 f243762ed88d494a RE-NG-21 (#4947) only reports NMI acceptance to observers. CPU timing and saved continuations are unchanged.
+behaviour_rev 2 95d039d1dfd18f7a System 32 (#5279) only reads whether the last reset edge was taken. CPU timing and saved continuations are unchanged.
 AdcByteDataStep2 1 Next
 AdcByteDataStep4 1 Next
 AdcByteDisplacementStep2 1 Next

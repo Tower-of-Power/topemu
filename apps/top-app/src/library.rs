@@ -46,11 +46,15 @@ use std::{
 
 use cache::FileEntry;
 pub(crate) use cache::Stamp;
-pub(crate) use scanner::Scanner;
+pub(crate) use scanner::{Saved, Scanner};
 #[cfg(test)]
 use std::thread;
 
-use crate::pairing::{Overrides, Pair};
+use crate::{
+    launch::report::file_name,
+    pairing::{Overrides, Pair},
+};
+use top_activity::small_step;
 use top_content::{
     ArchiveFormat, DiscFamily, Family, FamilyCandidates, FamilyError, Foreign, HEAD, Source,
     identify,
@@ -301,6 +305,7 @@ fn inspect(
         }
         return found;
     }
+    let _step = small_step!(Library, "Look into {}", file_name(path));
     let mut found = FileEntry {
         stamp,
         revision: options.revision,
@@ -698,6 +703,13 @@ fn sibling_sets(
 fn list_sets(found: &mut FileEntry, game: Listed, merged_sets: MergedSets) {
     let path = &game.source.path;
     let directory = path.is_dir();
+    // Before the sets are read, so that a change in between is seen next time.
+    if game.family == Some(Family::Arcade) {
+        let folders = top_runtime::family::arcade::disk_folders(path);
+        found
+            .dependencies
+            .extend(folders.into_iter().map(cache::Dependency::new));
+    }
     let children = if game.family == Some(Family::Arcade) && game.size != 0 {
         merged_sets(path).unwrap_or_else(|_| {
             found.stamp = None;
@@ -4100,6 +4112,30 @@ mod metadata_tests {
                 Source::file(&other),
             ]
         );
+    }
+
+    #[test]
+    fn a_disc_added_later_makes_the_archive_of_its_set_read_again() {
+        let dir = tempfile::tempdir().unwrap();
+        let archive = dir.path().join("jojoba.zip");
+        let folder = dir.path().join("jojoba");
+        pack(&archive, &[("unrelated", vec![0])]);
+        fs::create_dir(&folder).unwrap();
+        let (family, info) = top_runtime::family::scan_set(&archive).unwrap();
+        let game = set_row(Source::file(&archive), 1, family, &info);
+        let mut found = FileEntry::default();
+        list_sets(&mut found, game, |_| Ok(Vec::new()));
+        let unchanged = || found.dependencies.iter().all(cache::Dependency::unchanged);
+        assert!(!found.dependencies.is_empty());
+        assert!(unchanged());
+        fs::write(folder.join("disc.chd"), [0]).unwrap();
+        // The time of a folder can be too coarse for two quick changes.
+        #[cfg(unix)]
+        fs::File::open(&folder)
+            .unwrap()
+            .set_modified(std::time::SystemTime::UNIX_EPOCH)
+            .unwrap();
+        assert!(!unchanged());
     }
 
     #[test]

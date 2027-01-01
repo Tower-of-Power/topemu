@@ -5,14 +5,18 @@
 use alloc::{vec, vec::Vec};
 use core::num::NonZeroU64;
 
+use top_pokey::PokeyState;
 use top_state::{
-    Form, MachineIdentity, Scratch, StateError, Stateful, Synced, decode, encode, size_bound,
+    Form, MachineIdentity, Put, Scratch, StateError, Stateful, Synced, decode, encode, size_bound,
 };
 use top_t11::Bus;
 use top_time::Time;
 
 use super::*;
-use crate::bus::{CONVERSION, bank};
+use crate::{
+    bus::{CONVERSION, bank},
+    state::MAX_TICK,
+};
 
 const PAPERBOY: Profile = Profile {
     slapstic: Part::P105,
@@ -309,6 +313,48 @@ fn a_saved_board_replays_the_same_with_other_cuts() {
     );
 }
 
+/// Collects an encoding.
+struct Bytes(Vec<u8>);
+
+impl Put for Bytes {
+    fn put(&mut self, bytes: &[u8]) {
+        self.0.extend_from_slice(bytes);
+    }
+}
+
+#[test]
+fn a_saved_tick_has_an_upper_limit() {
+    // Powered on at `tick`. Everything else in the state agrees with it.
+    let at = |tick: u64| {
+        let mut board = Roms::new(&[INCREMENT, 0x0200, STOP]).board(PAPERBOY);
+        board.hw.main.tick = tick;
+        board.hw.sound.registers.speech_at = tick - 1;
+        for pokey in &mut board.hw.sound.pokeys {
+            // The half clocks are the first field.
+            let mut state = PokeyState::default();
+            pokey.save_scalars(&mut state);
+            let mut bytes = Bytes(Vec::new());
+            state.put(&mut bytes);
+            bytes.0[..8].copy_from_slice(&((tick - 1) / HALF_CLOCK).to_be_bytes());
+            state.get(&mut bytes.0.as_slice()).unwrap();
+            pokey.load_scalars(&state);
+        }
+        board.reset();
+        board
+    };
+    let check = |board: &Board| Board::validate(&board.scalars(), board.config());
+
+    let mut board = at(MAX_TICK - 1);
+    assert_eq!(check(&board), Ok(()));
+    let mut samples = 0;
+    board.run_until(MAX_TICK - 1 + FIELD, |_, _| samples += 1);
+    assert_eq!(board.tick(), MAX_TICK - 1 + FIELD);
+    assert_eq!(samples, FIELD.div_ceil(SAMPLE));
+    assert_eq!(work(&board, 0x200), 1);
+    assert_eq!(check(&board), Err(StateError::InvalidScalar));
+    assert_eq!(check(&at(MAX_TICK)), Err(StateError::InvalidScalar));
+}
+
 #[test]
 fn the_watchdog_restarts_the_program() {
     let mut idle = Roms::new(&[INCREMENT, 0x0200, STOP]).board(PAPERBOY);
@@ -397,6 +443,139 @@ fn the_sound_bus_reads_its_inputs() {
         hw.sound_write(at, base + 15, 3);
         hw.sound_write(at, base + 11, 0);
         assert_eq!(hw.sound_read(at + 1140 * SOUND_CYCLE, base + 8), dips);
+    }
+}
+
+/// Keeps every report and stops at the one that `stop` names.
+struct Journal {
+    end: u64,
+    stop: Option<(Processor, u16)>,
+    instructions: Vec<(Processor, u16, u64)>,
+    accesses: Vec<Access>,
+}
+
+impl Journal {
+    fn new(end: u64, stop: Option<(Processor, u16)>) -> Self {
+        Self {
+            end,
+            stop,
+            instructions: Vec::new(),
+            accesses: Vec::new(),
+        }
+    }
+
+    fn made(&self, processor: Processor, address: u16, write: bool) -> Vec<(u16, Option<u16>)> {
+        self.accesses
+            .iter()
+            .filter(|a| a.processor == processor && a.address == address && a.write == write)
+            .map(|a| (a.data, a.pc))
+            .collect()
+    }
+}
+
+impl Watch for Journal {
+    const ACTIVE: bool = true;
+    fn end(&self) -> u64 {
+        self.end
+    }
+    fn instruction(&mut self, instruction: &Instruction) {
+        let &Instruction {
+            processor, pc, at, ..
+        } = instruction;
+        self.instructions.push((processor, pc, at));
+        if self.stop == Some((processor, pc)) {
+            self.end = self.end.min(at);
+        }
+    }
+    fn access(&mut self, access: &Access) {
+        self.accesses.push(*access);
+    }
+}
+
+#[test]
+fn a_watched_run_reports_and_changes_nothing() {
+    let end = 100_000_000;
+    let mut plain = synced(handshake().board(PAPERBOY), 1);
+    run(&mut plain.sys, end);
+    let mut watched = synced(handshake().board(PAPERBOY), 2);
+    let mut journal = Journal::new(end, None);
+    watched.sys.run_watched(&mut journal, |_, _| {});
+    assert_eq!(snapshot(&mut plain), snapshot(&mut watched));
+
+    // The command crosses to the 6502, and the response comes back.
+    let sent = CODE + 2 * (2 + 4 * 3 + 2 + 1);
+    assert_eq!(
+        journal.made(Processor::Main, 0x1680, true),
+        [(0x41, Some(sent))]
+    );
+    assert_eq!(
+        journal.made(Processor::Sound, 0x1860, false),
+        [(0x41, Some(0xf101))]
+    );
+    assert_eq!(
+        journal.made(Processor::Sound, 0x1874, true),
+        [(0x42, Some(0xf107))]
+    );
+    assert_eq!(
+        journal.made(Processor::Main, 0x1c00, false),
+        [(0xff42, Some(0x8240))]
+    );
+    // An entry stacks without an instruction. The operands are no reads.
+    assert_eq!(journal.made(Processor::Main, 0x0efe, true)[0].1, None);
+    assert!(journal.made(Processor::Main, 0x8242, false).is_empty());
+    let counted = journal
+        .accesses
+        .iter()
+        .find(|a| a.processor == Processor::Sound && a.address == 0x0200 && a.write)
+        .unwrap();
+    assert_eq!(counted.place, Some((Space::SoundWork, 0x200)));
+    assert_eq!((counted.data, counted.pc), (1, Some(0xf203)));
+}
+
+#[test]
+fn a_watch_stops_before_an_instruction() {
+    for stop in [(Processor::Main, 0x8246), (Processor::Sound, 0xf206)] {
+        let mut journal = Journal::new(100_000_000, Some(stop));
+        let mut board = handshake().board(PAPERBOY);
+        board.run_watched(&mut journal, |_, _| {});
+        let &(processor, pc, at) = journal.instructions.last().unwrap();
+        assert_eq!((processor, pc), stop);
+        let mut board = handshake().board(PAPERBOY);
+        run(&mut board, at);
+        assert_eq!(board.next_at(processor), at);
+        let registers = board.registers(processor);
+        assert!(registers.contains(&("PC", pc)));
+    }
+}
+
+#[test]
+fn a_debugger_reads_and_edits_a_stopped_board() {
+    let mut board = handshake().board(PAPERBOY);
+    run(&mut board, 100_000_000);
+    let main = board.hw.main;
+    for space in Space::ALL {
+        assert!(board.peek(space, space.size() - 1).is_some());
+        assert_eq!(board.peek(space, space.size()), None);
+        assert_eq!(board.poke(space, 2, 0x5a), space != Space::BankedRom);
+        for address in 0..space.size().min(0x2000) {
+            let _ = board.peek(space, address);
+        }
+    }
+    assert_eq!(board.peek(Space::MainBus, 2), Some(0x5a));
+    assert_eq!(board.peek(Space::MainBus, 0x101), Some(0xff));
+    assert_eq!(board.peek(Space::SoundBus, 0x1202), Some(0x5a));
+    // Edits of work memory touch no register of the board.
+    assert_eq!(board.hw.main, main);
+    assert!(!board.poke(Space::MainBus, 0x1600, 0));
+    assert!(!board.poke(Space::SoundBus, 0x1874, 0));
+
+    assert_eq!(board.set_register(Processor::Main, "R3", 0x1234), Ok(()));
+    assert!(board.registers(Processor::Main).contains(&("R3", 0x1234)));
+    for (name, value) in [("PC", 0x8181), ("PS", 0x100), ("R9", 0)] {
+        assert_eq!(
+            board.set_register(Processor::Main, name, value),
+            Err(EditError::Invalid)
+        );
     }
 }
 

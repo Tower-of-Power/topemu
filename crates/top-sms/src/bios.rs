@@ -179,14 +179,26 @@ impl SmsBios {
         revision(&self.sha256)
     }
 
+    /// [`Self::revision`] for the SHA-256 of an image.
+    #[must_use]
+    pub fn revision_of(sha256: &[u8; 32]) -> Option<&'static str> {
+        revision(sha256)
+    }
+
     /// The revision name or a diagnostic identifying an unknown dump.
     #[must_use]
     pub fn notice(&self) -> String {
-        if let Some(name) = self.revision() {
+        Self::notice_of(&self.sha256)
+    }
+
+    /// [`Self::notice`] for the SHA-256 of an image.
+    #[must_use]
+    pub fn notice_of(sha256: &[u8; 32]) -> String {
+        if let Some(name) = revision(sha256) {
             return String::from(name);
         }
         let mut text = String::from("Unrecognized BIOS (SHA-256 ");
-        for byte in self.sha256 {
+        for byte in sha256 {
             let _ = write!(text, "{byte:02x}");
         }
         text.push(')');

@@ -134,7 +134,12 @@ impl Machine {
     }
 
     fn step(&mut self) -> Step {
-        self.cpu.step(&mut self.ram, &mut self.cop2)
+        let step = self.cpu.step(&mut self.ram, &mut self.cop2);
+        // What the CPU keeps beside its state follows from the state.
+        let mut rebuilt = Cpu::new();
+        rebuilt.restore(self.cpu.snapshot()).unwrap();
+        assert!(rebuilt == self.cpu, "after {step:x?}");
+        step
     }
 
     fn steps(&mut self, count: usize) -> Step {
@@ -428,6 +433,39 @@ fn loads_arrive_one_instruction_late() {
     assert_eq!((machine.reg(3), machine.reg(4)), (7, 0x1234_5678));
     assert_eq!((machine.reg(5), machine.reg(6)), (0x1234_5678, 0x1234_5678));
     assert_eq!(machine.reg(7), 9);
+}
+
+/// The second load of a register replaces the first one only if it succeeds.
+#[test]
+fn a_load_lands_when_the_next_load_of_its_register_fails() {
+    let data = BASE + 0x100;
+    let mut machine = Machine::new(&with(
+        &[(1, data), (2, 7), (4, 0x9000_0000)],
+        &[i(0x23, 1, 2, 0), i(0x23, 4, 2, 0)],
+    ));
+    machine.load(data, &[0x1234_5678]);
+    machine.steps(7);
+    assert_eq!(machine.reg(2), 7);
+    assert!(machine.step().exception.is_some());
+    assert_eq!(machine.reg(2), 0x1234_5678);
+    assert_eq!(machine.cpu.load_in_flight(), None);
+}
+
+/// The value on its way to register 0 is part of the state, and the register
+/// stays zero.
+#[test]
+fn a_load_of_register_zero_merges_in_flight() {
+    let data = BASE + 0x100;
+    let mut machine = Machine::new(&with(
+        &[(1, data)],
+        &[i(0x23, 1, 0, 4), i(0x26, 1, 0, 1), NOP],
+    ));
+    machine.load(data, &[0x4433_2211, 0x8877_6655]);
+    machine.steps(4);
+    let load = machine.cpu.load_in_flight().expect("a load in flight");
+    assert_eq!((load.register(), load.value()), (0, 0x8844_3322));
+    machine.step();
+    assert_eq!(machine.reg(0), 0);
 }
 
 #[test]
@@ -856,6 +894,64 @@ fn cache_refill_extent() {
     assert_eq!(refill(TWO, 1), [1, 2, 3]);
     // Disabled: every fetch is a single bus access.
     assert_eq!(refill(0, 0), [0]);
+}
+
+/// A loop of nine instructions that runs five times, after the steps that
+/// prepare it. They clear r20, so that `control` stays in no register.
+fn counting_loop(control: u32) -> Machine {
+    let mut program = cache_control(control);
+    program.extend(with(
+        &[(20, 0), (8, 5), (9, 0x8000_6000), (10, 3), (1, 0x0401)],
+        &[mtc0(1, 12)],
+    ));
+    let steps = program.len();
+    program.extend([
+        r(0x21, 11, 10, 11),
+        r(0x18, 11, 8, 0),
+        i(0x2b, 9, 11, 0),
+        i(0x23, 9, 12, 0),
+        r(0x12, 0, 0, 13),
+        r(0x21, 14, 12, 14),
+        i(0x09, 8, 8, 0xffff),
+        i(0x05, 8, 0, 0xfff8),
+        r(0x21, 15, 13, 15),
+    ]);
+    let mut machine = Machine::new(&program);
+    machine.steps(steps);
+    machine
+}
+
+#[test]
+fn a_cached_loop_does_what_an_uncached_one_does() {
+    let mut cached = counting_loop(0x900);
+    let mut plain = counting_loop(0);
+    for step in 0..45 {
+        if step == 9 {
+            cached.ram.log.clear();
+            plain.ram.log.clear();
+        }
+        assert_eq!(cached.step(), plain.step());
+        assert_eq!(cached.cpu.registers(), plain.cpu.registers());
+    }
+    // 3 + 6 + 9 + 12 + 15, then the products with 5, 4, 3, 2 and 1.
+    assert_eq!((cached.reg(14), cached.reg(15)), (45, 105));
+    // From the second pass on, only the uncached one fetches.
+    assert_eq!(cached.ram.fetches().len(), 0);
+    assert_eq!(plain.ram.fetches().len(), 36);
+}
+
+#[test]
+fn a_cached_loop_still_sees_interrupts_and_the_mode() {
+    let mut machine = counting_loop(0x900);
+    machine.steps(13);
+    machine.cpu.set_irq(true);
+    let code = |step: Step| step.exception.map(|exception| exception.code);
+    assert_eq!(code(machine.step()), Some(Excode::Interrupt));
+
+    let mut machine = counting_loop(0x900);
+    machine.steps(13);
+    machine.cpu.set_cop0(12, cop0::SR_KUC);
+    assert_eq!(code(machine.step()), Some(Excode::AddressLoad));
 }
 
 #[test]

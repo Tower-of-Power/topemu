@@ -371,7 +371,7 @@ fn pointer_event(trackball: bool, port: u32, delta: [i16; 2], fire: bool) -> Hos
 
 /// The board's gun sample: the aim moved down to the native beam line, and
 /// the trigger from the mouse's primary button or the pad's fire.
-fn gun_sample(aim: Option<GunInput>, picture_top: u16, fire: bool) -> GunInput {
+pub(super) fn gun_sample(aim: Option<GunInput>, picture_top: u16, fire: bool) -> GunInput {
     let mut sample = aim.unwrap_or_default();
     if !sample.offscreen {
         sample.y = sample.y.saturating_add(picture_top);

@@ -15,6 +15,7 @@ pub struct Load {
 impl Load {
     /// A load of `value` into general register `reg`.
     #[must_use]
+    #[inline]
     pub const fn new(reg: u8, value: u32) -> Self {
         Self {
             reg: reg & 31,

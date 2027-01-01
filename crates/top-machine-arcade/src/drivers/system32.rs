@@ -34,8 +34,8 @@ use top_arcade::{
     ScreenOrientation, ScreenSpec, VisibleRect, romset::system32 as sets,
 };
 use top_arcade_system32::{
-    Board, Cabinet as Wiring, DOT_HZ, EepromTiming, Event, HEIGHT, Inputs, MASTER_HZ, Outputs,
-    Regions, WIDTH,
+    Board, Cabinet as Wiring, DOT_HZ, EepromTiming, HEIGHT, Inputs, MASTER_HZ, Outputs, Regions,
+    WIDTH,
 };
 use top_core::{Exec, Execution};
 use top_state::{StateError, Stateful};
@@ -296,11 +296,8 @@ impl Cabinet {
             let now = self.board.tick();
             let boundary = self.game.driver.next_frame(now);
             let stop = boundary.map_or(target, |at| at.min(target));
-            self.board.advance(stop - now, |tick, event| {
-                if let Event::Stereo(sample) = event {
-                    sink.audio(tick - 1, sample);
-                }
-            });
+            self.board
+                .play(stop - now, |tick, sample| sink.audio(tick - 1, sample));
             if boundary == Some(stop) {
                 for (pixel, rgb) in self
                     .pixels

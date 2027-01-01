@@ -121,6 +121,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use ::chd::map::{CompressionTypeV5, Map, MapEntry};
 use ::chd::{Chd, header::Header};
 use sha2::{Digest, Sha256};
+use top_activity::activity;
 use top_core::{
     EvidenceHasher, Frame, FrameSource, IndexEvidence, MainChannelEvidence, MediaFault,
     SectorEvidence, SectorEvidenceSource, SectorKind, SubcodeEvidence, q_position_index,
@@ -129,7 +130,7 @@ use top_core::{
 use super::super::{
     Anomalies, BuiltTrack, CANCEL_STRIDE, CANON_SCHEMA, CdToc, DiscError, ErrorKind, File,
     ImportOptions, Path, PathBuf, Read, ResidentDisc, SECTOR, changed, checked, coding,
-    ensure_running, io_at, manifest,
+    ensure_running, identity_step, io_at, manifest,
 };
 use super::{CachedIdentity, StreamOptions, read_identity_cache, write_identity_cache};
 use crate::disc::gdi::{GDROM_SCHEMA, gdrom_built_disc};
@@ -1336,6 +1337,7 @@ fn hash_source(
     options: &ImportOptions<'_>,
 ) -> Result<HashedSource, DiscError> {
     let path = &source.path;
+    let mut step = identity_step(source.built.lead_out);
     let mut canonical = coding::fingerprint_prefix(&source.built, toc)?;
     let mut media = Sha256::new();
     let mut evidence = EvidenceHasher::new(source.built.lead_out);
@@ -1393,15 +1395,19 @@ fn hash_source(
     }
     options.report(source.built.lead_out, source.built.lead_out);
     file.seek(SeekFrom::Start(0)).map_err(|e| io_at(path, &e))?;
+    step.next("Hash the disc image file");
     let mut container = Sha256::new();
     let mut buffer = vec![0; 64 * 1024];
+    let mut hashed = 0;
     loop {
         ensure_running(options)?;
+        top_activity::progress(hashed, source.size);
         let count = file.read(&mut buffer).map_err(|e| io_at(path, &e))?;
         if count == 0 {
             break;
         }
         container.update(&buffer[..count]);
+        hashed += count as u64;
     }
     Ok((
         canonical.finalize().into(),
@@ -1654,6 +1660,7 @@ pub(super) fn import(
         .flatten();
     let (fingerprint, digest, evidence_digest, data_track, hashes, anomalies) =
         if let Some(cached) = cached {
+            activity!(Debug, Files, "The identity of this disc is in the cache");
             (
                 cached.fingerprint,
                 cached.digest,

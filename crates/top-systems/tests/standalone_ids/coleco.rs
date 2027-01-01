@@ -167,7 +167,7 @@ fn em1_has_a_distinct_identity_and_the_2600_bus_trace() {
     });
     let expected = (
         0x5429_cffb_17c7_4176_8be6_70d0_fc8f_d979,
-        0x3748_20fe_f691_8ec5,
+        0x44cd_43cd_3fce_f959,
     );
     assert_eq!(ids, [expected; 3]);
 }
