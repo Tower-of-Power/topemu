@@ -127,7 +127,7 @@ fn whole_transfers_leave_the_state_of_single_strobes() {
         for _ in 0..40 {
             let [pins, short, long, _] = noise(&mut seed).to_le_bytes();
             for side in [&mut cpu, &mut model] {
-                side.set_int(pins & 3 == 0);
+                side.set_int(pins.trailing_zeros() >= 2);
                 side.set_nmi(pins >> 4 == 0);
             }
             let budget = 1 + u64::from(if pins & 4 == 0 { short & 7 } else { long });
