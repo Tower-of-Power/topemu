@@ -3452,9 +3452,12 @@ version = "0.1.0"
 dependencies = [
  "top-audio",
  "top-bus",
+ "top-disc",
+ "top-scsi-cdrom",
  "top-sh7604",
  "top-state",
  "top-time",
+ "top-wd33c93",
 ]
 
 [[package]]
@@ -3540,6 +3543,14 @@ dependencies = [
  "top-state",
  "top-time",
  "top-z80",
+]
+
+[[package]]
+name = "top-arcade-psikyo-sh2"
+version = "0.1.0"
+dependencies = [
+ "top-bus",
+ "top-time",
 ]
 
 [[package]]

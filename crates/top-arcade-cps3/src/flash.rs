@@ -117,7 +117,7 @@ pub struct FlashState {
     #[id(2)]
     pub(super) latch: u16,
     #[id(3)]
-    next: u64,
+    pub(super) next: u64,
 }
 
 impl FlashState {
