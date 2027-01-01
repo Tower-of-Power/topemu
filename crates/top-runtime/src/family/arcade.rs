@@ -450,6 +450,7 @@ impl FamilyRuntime for Cabinets {
         let mut rows = option_schema();
         rows.extend(dip_options());
         rows.extend(board_options(BoardId::Frogger));
+        rows.extend(board_options(BoardId::IremM52));
         rows.extend(board_options(BoardId::AtariSystem2));
         rows.extend(board_options(BoardId::Atomiswave));
         rows.extend(board_options(BoardId::Naomi));
@@ -1135,6 +1136,49 @@ mod tests {
         assert!(frame.visible && frame.peak > 0);
         std::fs::write(sound_path, vec![0; sound.len()]).unwrap();
         assert!(load().is_err());
+    }
+
+    #[test]
+    fn irem_m52_folder_boots_with_its_switches() {
+        let scratch = Scratch::new();
+        for (set, lives) in [
+            ("mpatrol", "arcade_mpatrol_lives"),
+            ("mpatrolw", "arcade_mpatrol_lives_w"),
+        ] {
+            let options = game_options(&crate::content_key::image(set.as_bytes()));
+            assert_eq!(options.len(), 11);
+            assert_eq!(options[0].key, lives);
+        }
+        let folder = scratch.0.join("m52_diag");
+        std::fs::create_dir(&folder).unwrap();
+        let programs = top_core::arcade::irem_m52::diagnostic_programs();
+        for (name, program) in ["a", "b", "c", "d"].iter().zip(programs) {
+            std::fs::write(folder.join(name), program).unwrap();
+        }
+        let mut config = Config::default();
+        config
+            .options
+            .insert("arcade_irem_coinage".into(), "free".into());
+        let content = RUNTIME
+            .whole_set(&folder, &scratch.0, &config, false)
+            .unwrap()
+            .unwrap();
+        let start = RUNTIME
+            .prepare(&StartRequest {
+                config: &config,
+                content: &content,
+                firmware: &scratch.0,
+                key: "game",
+            })
+            .unwrap();
+        assert!(start.expected_save().unwrap().is_none());
+        let mut session = start.session().unwrap();
+        let options = session.options();
+        assert_eq!(options.value("arcade_irem_coinage"), Some("free"));
+        assert_eq!(options.value("arcade_irem_flip"), Some("off"));
+        let frame = tool::run_frame(session.as_mut(), &tool::Frame::default()).unwrap();
+        assert_eq!((frame.width, frame.height), (240, 252));
+        assert!(frame.visible && frame.peak > 0);
     }
 
     #[test]

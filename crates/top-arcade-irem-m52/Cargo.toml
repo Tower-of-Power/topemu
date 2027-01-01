@@ -12,10 +12,13 @@ workspace = true
 
 [dependencies]
 top-ay = { path = "../top-ay" }
+top-bus = { path = "../top-bus" }
 top-m6801 = { path = "../top-m6801" }
 top-msm5205 = { path = "../top-msm5205" }
 top-state = { path = "../top-state" }
+top-time = { path = "../top-time" }
+top-z80 = { path = "../top-z80" }
 
 [package.metadata.top-arch]
 layer = "family"
-deps = ["top-ay", "top-m6801", "top-msm5205"]
+deps = ["top-ay", "top-m6801", "top-msm5205", "top-z80"]

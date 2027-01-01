@@ -140,6 +140,128 @@ option-arcade-frogger-dip-7 = Frogger DIP 7
 option-arcade-frogger-dip-7-0 = 0
 # Context: Electrical level of one raw cabinet switch. Room: 1 character.
 option-arcade-frogger-dip-7-1 = 1
+# Context: Arcade DIP switch of an Irem game. Number of lives in a game. Room: 28 characters.
+option-arcade-mpatrol-lives = Vidas
+    .help = Se aplica en el próximo inicio.
+# Context: Setting of an Irem DIP switch: number of lives. Room: 28 characters.
+option-arcade-mpatrol-lives-1 = 1
+# Context: Setting of an Irem DIP switch: number of lives. Room: 28 characters.
+option-arcade-mpatrol-lives-2 = 2
+# Context: Setting of an Irem DIP switch: number of lives. Room: 28 characters.
+option-arcade-mpatrol-lives-3 = 3
+# Context: Setting of an Irem DIP switch: number of lives. Room: 28 characters.
+option-arcade-mpatrol-lives-5 = 5
+# Context: Arcade DIP switch of an Irem game. Number of lives in a game. Room: 28 characters.
+option-arcade-mpatrol-lives-w = Vidas (Williams)
+    .help = Se aplica en el próximo inicio.
+# Context: Setting of an Irem DIP switch: number of lives. Room: 28 characters.
+option-arcade-mpatrol-lives-w-2 = 2
+# Context: Setting of an Irem DIP switch: number of lives. Room: 28 characters.
+option-arcade-mpatrol-lives-w-3 = 3
+# Context: Setting of an Irem DIP switch: number of lives. Room: 28 characters.
+option-arcade-mpatrol-lives-w-4 = 4
+# Context: Setting of an Irem DIP switch: number of lives. Room: 28 characters.
+option-arcade-mpatrol-lives-w-5 = 5
+# Context: Arcade DIP switch of an Irem game. Scores that give an extra life. Room: 28 characters.
+option-arcade-mpatrol-bonus = Vida extra
+    .help = Se aplica en el próximo inicio.
+# Context: Setting of an Irem DIP switch: scores. Room: 28 characters.
+option-arcade-mpatrol-bonus-10-30-50 = 10 000, 30 000, 50 000
+# Context: Setting of an Irem DIP switch: scores. Room: 28 characters.
+option-arcade-mpatrol-bonus-20-40-60 = 20 000, 40 000, 60 000
+# Context: Setting of an Irem DIP switch: score. Room: 28 characters.
+option-arcade-mpatrol-bonus-10 = 10 000
+# Context: Setting of an Irem DIP switch: no extra life. Room: 28 characters.
+option-arcade-mpatrol-bonus-none = Ninguna
+# Context: Arcade DIP switch of an Irem game. Coins for each credit. Room: 28 characters.
+option-arcade-irem-coinage = Monedas y créditos
+    .help = Créditos por moneda en el modo 1.
+# Context: Setting of an Irem DIP switch: price of a credit. Room: 28 characters.
+option-arcade-irem-coinage-1c1 = 1 moneda, 1 crédito
+# Context: Setting of an Irem DIP switch: price of a credit. Room: 28 characters.
+option-arcade-irem-coinage-2c1 = 2 monedas, 1 crédito
+# Context: Setting of an Irem DIP switch: price of a credit. Room: 28 characters.
+option-arcade-irem-coinage-3c1 = 3 monedas, 1 crédito
+# Context: Setting of an Irem DIP switch: price of a credit. Room: 28 characters.
+option-arcade-irem-coinage-4c1 = 4 monedas, 1 crédito
+# Context: Setting of an Irem DIP switch: price of a credit. Room: 28 characters.
+option-arcade-irem-coinage-5c1 = 5 monedas, 1 crédito
+# Context: Setting of an Irem DIP switch: price of a credit. Room: 28 characters.
+option-arcade-irem-coinage-6c1 = 6 monedas, 1 crédito
+# Context: Setting of an Irem DIP switch: price of a credit. Room: 28 characters.
+option-arcade-irem-coinage-7c1 = 7 monedas, 1 crédito
+# Context: Setting of an Irem DIP switch: price of a credit. Room: 28 characters.
+option-arcade-irem-coinage-1c2 = 1 moneda, 2 créditos
+# Context: Setting of an Irem DIP switch: price of a credit. Room: 28 characters.
+option-arcade-irem-coinage-1c3 = 1 moneda, 3 créditos
+# Context: Setting of an Irem DIP switch: price of a credit. Room: 28 characters.
+option-arcade-irem-coinage-1c4 = 1 moneda, 4 créditos
+# Context: Setting of an Irem DIP switch: price of a credit. Room: 28 characters.
+option-arcade-irem-coinage-1c5 = 1 moneda, 5 créditos
+# Context: Setting of an Irem DIP switch: price of a credit. Room: 28 characters.
+option-arcade-irem-coinage-1c6 = 1 moneda, 6 créditos
+# Context: Setting of an Irem DIP switch: price of a credit. Room: 28 characters.
+option-arcade-irem-coinage-1c7 = 1 moneda, 7 créditos
+# Context: Setting of an Irem DIP switch: price of a credit. Room: 28 characters.
+option-arcade-irem-coinage-1c8 = 1 moneda, 8 créditos
+# Context: Setting of an Irem DIP switch: no coin is necessary. Room: 28 characters.
+option-arcade-irem-coinage-free = Juego gratis
+# Context: Arcade DIP switch of an Irem game. Turns the picture by 180 degrees. Room: 28 characters.
+option-arcade-irem-flip = Girar pantalla
+    .help = Se aplica en el próximo inicio.
+# Context: Setting of an Irem DIP switch: disabled. Room: 28 characters.
+option-arcade-irem-flip-off = No
+# Context: Setting of an Irem DIP switch: enabled. Room: 28 characters.
+option-arcade-irem-flip-on = Sí
+# Context: Arcade DIP switch of an Irem game. Type of cabinet. Room: 28 characters.
+option-arcade-irem-cabinet = Mueble
+    .help = Se aplica en el próximo inicio.
+# Context: Setting of an Irem DIP switch: players stand, one set of controls. Room: 28 characters.
+option-arcade-irem-cabinet-upright = Vertical
+# Context: Setting of an Irem DIP switch: table with a player on each side. Room: 28 characters.
+option-arcade-irem-cabinet-cocktail = De mesa
+# Context: Arcade DIP switch of an Irem game. Mode 2 gives each coin slot its own price. Room: 28 characters.
+option-arcade-irem-coin-mode = Modo de monedas
+    .help = Modo 2: precio propio por ranura.
+# Context: Setting of an Irem DIP switch: mode number. Room: 28 characters.
+option-arcade-irem-coin-mode-1 = 1
+# Context: Setting of an Irem DIP switch: mode number. Room: 28 characters.
+option-arcade-irem-coin-mode-2 = 2
+# Context: Arcade DIP switch of an Irem game. Switch 4 of bank 2. Room: 28 characters.
+option-arcade-mpatrol-sw2-4 = Interruptor 2:4
+    .help = Sin función conocida.
+# Context: Setting of an Irem DIP switch: disabled. Room: 28 characters.
+option-arcade-mpatrol-sw2-4-off = No
+# Context: Setting of an Irem DIP switch: enabled. Room: 28 characters.
+option-arcade-mpatrol-sw2-4-on = Sí
+# Context: Arcade DIP switch of an Irem game. A test aid: the start button of player 2 freezes the game and the one of player 1 resumes it. Room: 28 characters.
+option-arcade-irem-stop = Modo de pausa
+    .help = Start 2 congela, Start 1 reanuda.
+# Context: Setting of an Irem DIP switch: disabled. Room: 28 characters.
+option-arcade-irem-stop-off = No
+# Context: Setting of an Irem DIP switch: enabled. Room: 28 characters.
+option-arcade-irem-stop-on = Sí
+# Context: Arcade DIP switch of an Irem game. A test aid: choose the first sector. Room: 28 characters.
+option-arcade-mpatrol-sector = Elegir sector
+    .help = Se aplica en el próximo inicio.
+# Context: Setting of an Irem DIP switch: disabled. Room: 28 characters.
+option-arcade-mpatrol-sector-off = No
+# Context: Setting of an Irem DIP switch: enabled. Room: 28 characters.
+option-arcade-mpatrol-sector-on = Sí
+# Context: Arcade DIP switch of an Irem game. A test aid: the player cannot lose a life. Room: 28 characters.
+option-arcade-irem-invulnerable = Invulnerabilidad
+    .help = Se aplica en el próximo inicio.
+# Context: Setting of an Irem DIP switch: disabled. Room: 28 characters.
+option-arcade-irem-invulnerable-off = No
+# Context: Setting of an Irem DIP switch: enabled. Room: 28 characters.
+option-arcade-irem-invulnerable-on = Sí
+# Context: Arcade DIP switch of an Irem game. Starts the test screens of the cabinet. Room: 28 characters.
+option-arcade-irem-service = Modo de servicio
+    .help = Se aplica en el próximo inicio.
+# Context: Setting of an Irem DIP switch: disabled. Room: 28 characters.
+option-arcade-irem-service-off = No
+# Context: Setting of an Irem DIP switch: enabled. Room: 28 characters.
+option-arcade-irem-service-on = Sí
 # Context: Atomiswave cabinet switch 1: the scan rate of the monitor. Room: 28 characters.
 option-arcade-sw1 = Monitor Atomiswave
     .help = Frecuencia de la señal de vídeo en el próximo inicio.
@@ -491,6 +613,8 @@ arcade-board-midway-wolf-unit = Midway Wolf Unit
 arcade-board-atomiswave = Atomiswave
 # Context: Arcade sidebar hardware name. Keep the product name unchanged. Room: 20 characters.
 arcade-board-naomi = NAOMI
+# Context: Arcade sidebar hardware name. Keep the product name unchanged. Room: 20 characters.
+arcade-board-irem-m52 = Irem M52
 # Context: Arcade sidebar hardware name. Keep the product name unchanged. Room: 20 characters.
 arcade-board-atari-system2 = Atari System 2
 # Context: Message when a saved state does not fit the running Arcade cabinet. $slot is the slot number. Room: a sentence.

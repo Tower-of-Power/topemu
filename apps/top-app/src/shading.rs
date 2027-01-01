@@ -1241,6 +1241,7 @@ mod tests {
         let test = crate::game_key(top_content::arcade::MARKER);
         let cps = crate::game_key(b"sf2ee");
         let frogger = crate::game_key(b"froggers1");
+        let patrol = crate::game_key(b"mpatrol");
         let paperboy = crate::game_key(b"paperboy");
         let sprint = crate::game_key(b"ssprint");
         let skate = crate::game_key(b"720");
@@ -1251,6 +1252,7 @@ mod tests {
         for (key, prefix, count) in [
             (&cps, "arcade_dip_", 24),
             (&frogger, "arcade_frogger_dip_", 8),
+            (&patrol, "arcade_", 11),
             (&paperboy, "arcade_", 9),
             (&sprint, "arcade_", 6),
             (&skate, "arcade_", 8),

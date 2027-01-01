@@ -128,6 +128,32 @@ fn frogger_mcp_stdio_load_input_portrait_and_audio() {
 }
 
 #[test]
+fn irem_m52_script_loads_a_folder_with_picture_and_sound() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let folder = root.join("m52_diag");
+    fs::create_dir(&folder).unwrap();
+    let programs = top_core::arcade::irem_m52::diagnostic_programs();
+    for (name, program) in ["main", "sound", "vector", "colour"].iter().zip(programs) {
+        fs::write(folder.join(name), program).unwrap();
+    }
+    let script = json!([
+        {"tool": "session.load_rom", "arguments": {"path": "m52_diag", "system": "arcade"},
+         "expect": {"system": "Arcade"}},
+        {"tool": "input.console", "arguments": {"action": "coin1"}, "expect": {"accepted": true}},
+        {"tool": "run.step_frames", "arguments": {"frames": 3}, "expect": {"frames": 3}},
+        {"tool": "video.screenshot", "arguments": {"path": "picture.png"},
+         "expect": {"width": 240, "height": 252}},
+        {"tool": "audio.analyze", "expect": {"sample_rate": 48000}}
+    ]);
+    let mut command = Command::new(env!("CARGO_BIN_EXE_topemu"));
+    command.env("TOP_DATA_DIR", root.join("data"));
+    let report = run(root, &mut command, &script);
+    assert_eq!(report["completed"], 5);
+    assert!(report["results"][4]["result"]["peak_l"].as_u64().unwrap() > 0);
+}
+
+#[test]
 fn atari_system_2_script_loads_a_folder_with_picture_and_sound() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();

@@ -7,6 +7,7 @@ pub mod cps1;
 pub mod cps2;
 pub mod cps3;
 pub mod frogger;
+pub mod irem_m52;
 pub mod midway;
 pub mod model1;
 pub mod naomi;
@@ -53,6 +54,10 @@ const LISTED: DriverRegistry = DriverRegistry {
         frogger::SEGA_1,
         frogger::SEGA_2,
         frogger::DIAGNOSTIC,
+        irem_m52::MPATROL,
+        irem_m52::MPATROLW,
+        irem_m52::MRANGER,
+        irem_m52::DIAGNOSTIC,
         system32::RADM,
         system32::SPIDMAN,
         system32::SPIDMANU,
@@ -197,6 +202,7 @@ pub enum ArcadeMachine {
     Cps2(alloc::boxed::Box<cps2::Cabinet>),
     Cps3(alloc::boxed::Box<cps3::Cabinet>),
     Frogger(alloc::boxed::Box<frogger::Frogger>),
+    IremM52(alloc::boxed::Box<irem_m52::Cabinet>),
     System32(alloc::boxed::Box<system32::Cabinet>),
     Model1(alloc::boxed::Box<model1::Cabinet>),
     Atomiswave(alloc::boxed::Box<atomiswave::Cabinet>),
@@ -216,6 +222,7 @@ impl ArcadeMachine {
             Self::Cps2(c) => c.game,
             Self::Cps3(c) => c.game,
             Self::Frogger(c) => c.game,
+            Self::IremM52(c) => c.game,
             Self::System32(c) => c.game,
             Self::Model1(c) => c.game,
             Self::Atomiswave(c) => c.game,
@@ -234,6 +241,7 @@ impl ArcadeMachine {
             Self::Cps2(c) => Time::arcade(c.board.tick()),
             Self::Cps3(c) => Time::arcade(c.board.tick()),
             Self::Frogger(c) => Time::arcade(c.board.tick()),
+            Self::IremM52(c) => Time::arcade(c.board.tick()),
             Self::System32(c) => Time::arcade(c.board.tick()),
             Self::Model1(c) => Time::arcade(c.board.tick()),
             Self::Atomiswave(c) => Time::arcade(c.tick()),
@@ -252,6 +260,7 @@ impl ArcadeMachine {
             Self::Cps2(c) => Some(c.board.frame_rgb()),
             Self::Cps3(c) => Some(c.board.frame_rgb()),
             Self::Frogger(c) => Some(c.board.frame_rgb()),
+            Self::IremM52(c) => Some(c.board.frame_rgb()),
             Self::System32(c) => Some(c.board.frame_rgb()),
             Self::Model1(c) => Some(c.board.frame_rgb()),
             Self::Atomiswave(c) => Some(c.frame_rgb()),
@@ -266,7 +275,7 @@ impl ArcadeMachine {
     pub fn nvram(&self) -> &[u8] {
         match self {
             Self::TestBoard(board) => &board.state.nvram,
-            Self::Cps1(_) | Self::Frogger(_) => &[],
+            Self::Cps1(_) | Self::Frogger(_) | Self::IremM52(_) => &[],
             Self::Cps2(c) => c.board.nvram(),
             Self::Cps3(c) => c.board.settings(),
             Self::System32(c) => c.board.eeprom(),
@@ -310,6 +319,7 @@ impl ArcadeMachine {
             Self::Cps2(c) => c.inputs(),
             Self::Cps3(c) => c.inputs(),
             Self::Frogger(c) => c.input,
+            Self::IremM52(c) => c.input,
             Self::System32(c) => c.inputs(),
             Self::Model1(c) => c.inputs(),
             Self::Atomiswave(c) => c.inputs(),
@@ -327,6 +337,7 @@ impl ArcadeMachine {
             Self::Cps2(c) => &c.params,
             Self::Cps3(c) => &c.params,
             Self::Frogger(c) => &c.params,
+            Self::IremM52(c) => &c.params,
             Self::System32(c) => &c.params,
             Self::Model1(c) => &c.params,
             Self::Atomiswave(c) => &c.params,
@@ -347,6 +358,7 @@ impl ArcadeMachine {
             Self::Cps2(c) => c.set_inputs(inputs),
             Self::Cps3(c) => c.set_inputs(inputs),
             Self::Frogger(c) => c.set_inputs(inputs),
+            Self::IremM52(c) => c.set_inputs(inputs),
             Self::System32(c) => c.set_inputs(inputs),
             Self::Model1(c) => c.set_inputs(inputs),
             Self::Atomiswave(c) => c.set_inputs(inputs),
@@ -365,6 +377,7 @@ impl ArcadeMachine {
             Self::Cps2(c) => c.board.reset(),
             Self::Cps3(c) => c.board.reset(),
             Self::Frogger(c) => c.board.reset(),
+            Self::IremM52(c) => c.board.reset(),
             Self::System32(c) => c.board.reset(),
             Self::Model1(c) => c.board.reset(),
             Self::Atomiswave(c) => c.reset(),
@@ -382,6 +395,7 @@ impl ArcadeMachine {
             Self::Cps2(c) => c.advance(exec, sink),
             Self::Cps3(c) => c.advance(exec, sink),
             Self::Frogger(c) => c.advance(exec, sink),
+            Self::IremM52(c) => c.advance(exec, sink),
             Self::System32(c) => c.advance(exec, sink),
             Self::Model1(c) => c.advance(exec, sink),
             Self::Atomiswave(c) => c.advance(exec, sink),
