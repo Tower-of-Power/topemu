@@ -154,8 +154,8 @@ pub(crate) fn stage_set(
                 Problem::family(family, error),
             )
         })?;
-        let bytes = match content.medium(FIRST) {
-            Some(Medium::Bytes(image)) => image.to_vec(),
+        let bytes = match content.medium(FIRST).and_then(Medium::bytes) {
+            Some(image) => image.to_vec(),
             None => Vec::new(),
         };
         let key = saved_key.map_or_else(|| primary_key(&content), str::to_owned);
@@ -448,8 +448,8 @@ pub(crate) fn headless_set(
 }
 
 fn primary_key(content: &Content) -> String {
-    match content.medium(FIRST) {
-        Some(Medium::Bytes(image)) => crate::game_key(image),
+    match content.medium(FIRST).and_then(Medium::bytes) {
+        Some(image) => crate::game_key(image),
         None => content.id.set_key(content.id.profile.key()),
     }
 }

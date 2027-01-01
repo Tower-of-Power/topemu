@@ -197,7 +197,7 @@ pub const fn translate(address: u32) -> Access {
 /// offset inside its block.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Region {
-    /// Main RAM, offset already folded into 2 MiB.
+    /// Main RAM, by the byte in the chips.
     Ram(u32),
     Expansion1(u32),
     Scratchpad(u32),
@@ -222,19 +222,28 @@ pub enum Region {
     Unmapped,
 }
 
-/// Decodes a physical address with the layout the firmware sets up
-/// (quirk 1). The board applies the RAM window and the region sizes of
-/// [`crate::memctl`] on top of this.
+/// Decodes a physical address of a console with the layout the firmware sets
+/// up (quirk 1). [`crate::MemoryProfile`] applies the RAM window, the region
+/// sizes of [`crate::memctl`] and the memories of other boards.
 #[must_use]
 pub const fn decode(physical: u32) -> Region {
     match physical {
         0..=0x007f_ffff => Region::Ram(physical & (RAM_LEN - 1)),
+        0x1fc0_0000..=0x1fc7_ffff => Region::Firmware(physical - FIRMWARE_BASE),
+        _ => decode_outside_memories(physical),
+    }
+}
+
+/// Decodes a physical address outside main RAM and the program ROM. No
+/// board can move these regions.
+#[must_use]
+pub(crate) const fn decode_outside_memories(physical: u32) -> Region {
+    match physical {
         0x1f00_0000..=0x1f7f_ffff => Region::Expansion1(physical - EXPANSION1_BASE),
         0x1f80_0000..=0x1f80_03ff => Region::Scratchpad(physical - SCRATCHPAD_BASE),
         0x1f80_1000..=0x1f80_1fff => decode_io(physical - IO_BASE),
         0x1f80_2000..=0x1f80_3fff => Region::Expansion2(physical - EXPANSION2_BASE),
         0x1fa0_0000..=0x1fbf_ffff => Region::Expansion3(physical - EXPANSION3_BASE),
-        0x1fc0_0000..=0x1fc7_ffff => Region::Firmware(physical - FIRMWARE_BASE),
         _ => Region::Unmapped,
     }
 }

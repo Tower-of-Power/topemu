@@ -56,13 +56,15 @@ use crate::{
 use alloc::{boxed::Box, vec::Vec};
 use top_bus::{Access, AsyncIn, Bus, Cycle, CycleKind, CycleStatus, Finish, Received, SampleAt};
 use top_eeprom_93c46::Eeprom93c56;
-use top_sh7604::{Inputs, ProcessorRequest, ProcessorTime};
-use top_state::MemBlock;
+use top_sh7604::{Inputs, ProcessorRequest, ProcessorTime, Scalars};
+use top_state::{MemBlock, pod_struct};
 
 const CPU: usize = 0;
 const DMA: usize = 1;
 /// No access has left an area selected.
 const NO_AREA: u8 = 4;
+/// More clocks than any access or wait for a grant takes.
+pub(crate) const AHEAD: u64 = 4096;
 
 /// Amount of work done. It never feeds back into the board.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
@@ -100,7 +102,7 @@ pub struct Media {
 }
 
 /// An access that owns a port and has not been delivered yet.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub(crate) struct Slot {
     sequence: u32,
     kind: CycleKind,
@@ -118,6 +120,21 @@ pub(crate) struct Slot {
     first: u16,
     rest: u16,
 }
+
+pod_struct!(Slot {
+    1 => sequence: u32,
+    2 => kind: CycleKind,
+    3 => address: u32,
+    4 => size: u8 => 1..5,
+    5 => width: u8 => 1..5,
+    6 => done: u8 => 0..5,
+    7 => local: bool,
+    8 => watched: bool,
+    9 => data: u32,
+    10 => start: u64,
+    11 => first: u16 => 1..13,
+    12 => rest: u16 => 0..13,
+});
 
 impl Slot {
     const fn beats(self) -> u8 {
@@ -162,11 +179,57 @@ impl Slot {
             status: CycleStatus::Ok,
         }
     }
+
+    /// Whether this is what the board keeps at a cut for a request that it
+    /// granted.
+    fn valid(self, r: &ProcessorRequest, next: u64, cut: u64) -> bool {
+        let widths = self.width.is_power_of_two()
+            && self.size.is_power_of_two()
+            && self.width <= self.size
+            && self.done <= self.beats();
+        if !widths || self.start > cut + AHEAD {
+            return false;
+        }
+        let end = self.end();
+        let same = self.sequence == r.seq
+            && self.kind == r.kind
+            && self.address == r.addr
+            && self.size == r.size as u8
+            && self.local == internal(r.kind)
+            && self.start * LOCAL >= r.request.edge;
+        if !same || end < cut || end * LOCAL != next {
+            return false;
+        }
+        if self.local {
+            return !self.watched
+                && self.width == self.size
+                && (self.done, self.rest) == (0, 0)
+                && self.first == register_clocks(r.addr, r.data, r.kind)
+                && self.data == r.data;
+        }
+        let settled = (0..self.beats()).filter(|&beat| self.beat_end(beat) < cut);
+        // A read holds the lanes that it has seen and nothing else.
+        let seen = {
+            let all = u32::MAX >> (32 - 8 * u32::from(self.size));
+            let missing = 8 * u32::from(self.size - self.done * self.width);
+            all & u32::MAX.checked_shl(missing).unwrap_or(0)
+        };
+        self.rest != 0
+            && settled.count() == usize::from(self.done)
+            && self.watched == watched(physical(r.addr))
+            && if r.kind.is_write() {
+                self.data == r.data
+            } else {
+                self.data & !seen == 0
+            }
+    }
 }
 
 /// Registers of the board outside its chips.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) struct Registers {
+    /// Where the last call stopped. Everything there is still pending.
+    pub tick: u64,
     /// Accesses in progress of the CPU and the DMAC.
     pub slots: [Option<Slot>; 2],
     /// Requests of both that found the bus taken.
@@ -187,18 +250,37 @@ pub(crate) struct Registers {
     /// Presses of the reset button and the clock of the last one.
     reset_id: u64,
     reset_since: u64,
-    /// Next start of the beam, its clock and the clock of the next blank.
-    line: u64,
-    line_at: u64,
-    pub blank_at: u64,
     contacts: Contacts,
 }
+
+pod_struct!(Registers {
+    1 => tick: u64,
+    2 => slots: [Option<Slot>; 2],
+    3 => waiting: [bool; 2],
+    4 => hold: bool,
+    5 => free: u64,
+    6 => area: u8 => 0..5,
+    7 => read: bool,
+    8 => bsc: Bsc,
+    9 => pending: Pending,
+    10 => level: u8,
+    11 => level_since: u64,
+    12 => level_id: u64,
+    13 => reset_id: u64,
+    14 => reset_since: u64,
+    15 => contacts: Contacts,
+});
 
 /// Everything on the far side of the CPU pins.
 pub(crate) struct Io {
     pub clock: Clock,
     beam: Beam,
     lines: u64,
+    /// Next start of the beam, its clock and the clock of the next blank.
+    /// All three follow from the tick.
+    line: u64,
+    line_at: u64,
+    pub blank_at: u64,
     region: Region,
     pub media: Media,
     pub work: MemBlock,
@@ -275,8 +357,9 @@ const fn watched(address: u32) -> bool {
 }
 
 impl Registers {
-    pub(crate) fn power(clock: Clock, beam: Beam, lines: u64) -> Self {
+    const fn power() -> Self {
         Self {
+            tick: 0,
             slots: [None; 2],
             waiting: [false; 2],
             hold: false,
@@ -290,11 +373,63 @@ impl Registers {
             level_id: 0,
             reset_id: 0,
             reset_since: 0,
-            line: 1,
-            line_at: clock.clock_from(beam.start(1)),
-            blank_at: clock.clock_from(beam.start(lines)),
-            contacts: Contacts::default(),
+            contacts: Contacts::NONE,
         }
+    }
+
+    pub(crate) const fn contacts(&self) -> Contacts {
+        self.contacts
+    }
+
+    /// Whether these can be the registers at a cut of this CPU.
+    pub(crate) fn valid(&self, cpu: &Scalars, cut: u64) -> bool {
+        let mut external = 0;
+        for (master, pending) in cpu.pending_transfers().into_iter().enumerate() {
+            let waiting = self.waiting[master];
+            let Some(p) = pending else {
+                if waiting || self.slots[master].is_some() {
+                    return false;
+                }
+                continue;
+            };
+            let r = &p.req;
+            let kind = match r.kind {
+                CycleKind::Read | CycleKind::Write => true,
+                CycleKind::Fetch
+                | CycleKind::RmwRead
+                | CycleKind::RmwWrite
+                | CycleKind::IoRead
+                | CycleKind::IoWrite => master == CPU,
+                CycleKind::Iack | CycleKind::Pin => false,
+            };
+            if !kind
+                || usize::from(r.master) != master
+                || r.addr % r.size as u32 != 0
+                || r.request.edge % LOCAL != 0
+                || waiting && p.granted
+                || self.slots[master].is_some() != p.granted
+            {
+                return false;
+            }
+            if let Some(slot) = self.slots[master] {
+                if !slot.valid(r, p.next, cut) || (master == DMA && slot.local) {
+                    return false;
+                }
+                if !slot.local {
+                    external += 1;
+                    if self.free != slot.end() {
+                        return false;
+                    }
+                }
+            }
+        }
+        let since = self.level_since.max(self.reset_since);
+        external < 2
+            && self.free <= cut + AHEAD
+            && (!self.read || self.area != NO_AREA)
+            && self.level == self.pending.level()
+            && since <= cut
+            && (self.reset_id != 0 || self.reset_since == 0)
     }
 }
 
@@ -308,21 +443,41 @@ impl Io {
     ) -> Self {
         let (clock, beam) = (Clock::new(raster), Beam::new(raster));
         let lines = u64::from(raster.lines());
-        Self {
+        let mut io = Self {
             clock,
             beam,
             lines,
+            line: 0,
+            line_at: 0,
+            blank_at: 0,
             region,
             media,
             work,
             video: Video::new(usize::from(raster.visible_lines())),
             eeprom,
-            regs: Registers::power(clock, beam, lines),
+            regs: Registers::power(),
             counters: Counters::default(),
             trace: None,
             now: 0,
             until: 0,
-        }
+        };
+        io.resume();
+        io
+    }
+
+    /// Rebuild what follows from the registers and the memories.
+    pub(crate) fn resume(&mut self) {
+        let cut = self.clock.clock_from(self.regs.tick);
+        let past = cut
+            .checked_sub(1)
+            .map_or(0, |last| self.clock.tick_of_clock(last) + 1);
+        // Power-on is the start of line 0.
+        self.line = self.beam.pending(past).max(1);
+        let at = |line| self.clock.clock_from(self.beam.start(line));
+        self.line_at = at(self.line);
+        self.blank_at = at(self.line.next_multiple_of(self.lines));
+        let passed = self.passed(self.regs.tick);
+        self.video.resume(passed);
     }
 
     pub(crate) fn set_contacts(&mut self, contacts: Contacts) {
@@ -396,38 +551,40 @@ impl Io {
 
     /// Process the starts of the beam before a clock.
     pub(crate) fn settle_beam(&mut self, clock: u64) {
-        while self.regs.line_at < clock {
-            let (line, at) = (self.regs.line, self.regs.line_at);
+        while self.line_at < clock {
+            let (line, at) = (self.line, self.line_at);
             if self.beam.enters_blank(line) {
                 self.video.capture(&self.media.graphics);
                 self.regs.pending = self.regs.pending.with(Irq::VerticalBlank, true);
-                self.regs.blank_at = self.clock.clock_from(self.beam.start(line + self.lines));
+                self.blank_at = self.clock.clock_from(self.beam.start(line + self.lines));
                 self.counters.fields += 1;
                 self.emit(at, Event::VerticalBlank);
             } else if let Some(row) = self.beam.row(line) {
                 self.emit(at, Event::Row(row));
             }
-            self.regs.line = line + 1;
-            self.regs.line_at = self.clock.clock_from(self.beam.start(line + 1));
+            self.line = line + 1;
+            self.line_at = self.clock.clock_from(self.beam.start(line + 1));
         }
     }
 
-    /// Visible dots of this field before a clock. The starts of the beam
-    /// before it are settled.
-    fn passed(&self, at: u64) -> usize {
-        let line = self.regs.line - 1;
+    /// Visible dots of this field before a board tick. The starts of the beam
+    /// before it are settled. A line begins on a clock, but a dot can begin
+    /// between two, so the tick of a cut is not rounded.
+    fn passed(&self, tick: u64) -> usize {
+        let line = self.line - 1;
         let Some(row) = self.beam.row(line) else {
             return 0;
         };
-        let elapsed = at - self.clock.clock_from(self.beam.start(line));
-        let dots = self.beam.dots(self.clock.tick_of_clock(elapsed));
+        let start = self.clock.clock_from(self.beam.start(line));
+        let dots = self.beam.dots(tick - self.clock.tick_of_clock(start));
         usize::from(row) * WIDTH + usize::try_from(dots).unwrap_or(WIDTH).min(WIDTH)
     }
 
-    /// The picture as the beam leaves it at a clock.
-    pub(crate) fn picture(&mut self, at: u64) -> &[u32] {
-        let passed = self.passed(at);
-        self.video.picture(&self.media.graphics, passed)
+    /// Draw what the beam has passed at the tick of a cut. The starts before
+    /// it are settled.
+    pub(crate) fn draw(&mut self, tick: u64) {
+        let passed = self.passed(tick);
+        self.video.draw(&self.media.graphics, passed);
     }
 
     fn beat(&mut self, master: usize, slot: &mut Slot) {
@@ -510,7 +667,7 @@ impl Io {
                 let offset = address & 0x7_ffff;
                 self.settle_beam(at);
                 if self.video.shows(offset, width, value) {
-                    let passed = self.passed(at);
+                    let passed = self.passed(self.clock.tick_of_clock(at));
                     self.video.flush(&self.media.graphics, passed);
                 }
                 if !self.video.write(offset, width, value) {

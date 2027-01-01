@@ -12,6 +12,8 @@ workspace = true
 
 [dependencies]
 top-state = { path = "../top-state" }
+top-synth = { path = "../top-synth" }
 
 [package.metadata.top-arch]
 layer = "chip"
+deps = ["top-synth"]

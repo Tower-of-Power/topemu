@@ -10,7 +10,7 @@ use top_bus::{
     SampleAt, Stop, Timing, Transaction,
 };
 use top_time::DomainId;
-use top_v60::{Kind, Reply, Step, V60};
+use top_v60::{Direct, Kind, Reply, Step, V60};
 use top_z80::{Z80, Z80Inputs};
 
 impl Hardware {
@@ -216,6 +216,46 @@ impl Hardware {
             _ => cpu.now().max(self.lag.edge) + 4,
         };
         4 * (clock + 1)
+    }
+}
+
+fn load(memory: &[u8], at: usize, bytes: u8) -> Option<u64> {
+    let memory = memory.get(at..)?;
+    Some(match bytes {
+        1 => u64::from(*memory.first()?),
+        2 => u64::from(u16::from_le_bytes(*memory.first_chunk()?)),
+        4 => u64::from(u32::from_le_bytes(*memory.first_chunk()?)),
+        _ => u64::from_le_bytes(*memory.first_chunk()?),
+    })
+}
+
+/// Memory that no device changes between two edges of the field side. Writes
+/// go only where neither the beam nor the sound CPU looks before the next
+/// edge. A transfer across the end of a mirror is refused.
+impl Direct for Hardware {
+    fn read(&mut self, address: u32, bytes: u8) -> Option<u64> {
+        let addr = address as usize;
+        match addr >> 20 {
+            0 | 1 => load(self.rom.program.get(..0x20_0000)?, addr, bytes),
+            2 => load(self.work.bytes(), addr & 0xffff, bytes),
+            3 => load(self.video.ram.bytes(), addr & 0x1_ffff, bytes),
+            4 => load(self.video.list.bytes(), addr & 0x1_ffff, bytes),
+            15 => load(self.rom.program.get(..0x10_0000)?, addr & 0xf_ffff, bytes),
+            _ => None,
+        }
+    }
+
+    fn write(&mut self, address: u32, bytes: u8, data: u64) -> bool {
+        let addr = address as usize;
+        let data = data.to_le_bytes();
+        let Some(data) = data.get(..usize::from(bytes)) else {
+            return false;
+        };
+        match addr >> 20 {
+            2 => self.work.write(addr & 0xffff, data),
+            4 => self.video.list.write(addr & 0x1_ffff, data),
+            _ => false,
+        }
     }
 }
 
