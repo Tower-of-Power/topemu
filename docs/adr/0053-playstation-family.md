@@ -161,6 +161,11 @@ The processor drives the board, one instruction per step.
    that cut with the kernel's media fault. The frame and the fault are not
    state.
 
+*Amended 2027-01-01:* a run without a debugger lets devices fall behind over
+several instructions. They catch up before the processor reaches one of them,
+at the next event of any of them, and at the target of the run. The result of
+items 1 to 6 is the same (crate note 22 of `top-machine-psx`).
+
 Item 5 is a `choice`: no source orders these units within one system clock.
 Item 1 is `doc (psx-spx)`, and item 2 applies the wait model of
 `top-psx::memctl`. Item 4 is what both reference emulators do. The hardware
