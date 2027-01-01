@@ -52,7 +52,9 @@ jobs:
       - name: Limit the whole-program links that run together
         if: ${{ inputs.optimised }}
         # Each one holds the code of a whole executable in memory.
-        run: echo 'CARGO_BUILD_JOBS=2' >> "$GITHUB_ENV"
+        run: |
+          echo 'CARGO_BUILD_JOBS=2' >> "$GITHUB_ENV"
+          echo 'CARGO_PROFILE_RELEASE_DEBUG=line-tables-only' >> "$GITHUB_ENV"
 
       - name: Cache m68k, SH-2 and Z80 binutils
         id: sdk
@@ -103,15 +105,14 @@ jobs:
           TOP_OPEN_TMSS_BUILD: ${{ runner.temp }}/md-tmss.bin
           TOP_MD_SOUND_RUNTIME: ${{ runner.temp }}/md-sound
         run: |
-          cargo build --locked --release \
-            -p top-app --bin topemu \
-            -p top-run --bin top-run \
-            -p top-bench --bin top-bench --bin dc-windows --bin n64-field
+          cargo build --locked --release -p top-run --bin top-run
+          cp target/release/top-run "$RUNNER_TEMP/"
+          cargo build --locked --release -p top-bench --features x32-peer --bin x32-bench
 
       - name: Collect
         run: |
           mkdir dist
-          cp target/release/{topemu,top-run,top-bench,dc-windows,n64-field} dist/
+          cp "$RUNNER_TEMP/top-run" target/release/x32-bench dist/
           git rev-parse HEAD > dist/COMMIT
           # Artifacts drop the executable bit, an archive keeps it.
           tar -I 'zstd -19 -T0' -cf "$ARTIFACT.tar.zst" -C dist .
