@@ -251,7 +251,7 @@ fn events_name_the_bus_the_memory_and_the_instruction() {
             [
                 ProbeEvent::After { addr, data, .. },
                 ProbeEvent::Insn { pc, .. },
-            ] if addr == event_address(STACK, 0) && pc == STORE.into() => Some(data >> 16),
+            ] if addr == event_address(STACK, 0) && pc == u32::from(STORE) => Some(data >> 16),
             _ => None,
         })
         .collect();
