@@ -158,3 +158,5 @@
 58373646 1 54bfee3e34031682
 # Sega 315-5881: stream position, decoder stage and the two line buffers.
 35383831 1 106d101cbdfe49fb
+# Yamaha YMF278B (OPL4): ports, timers and the wavetable slots.
+4f504c34 1 3feb1522cd67e4e2

@@ -5056,6 +5056,7 @@ name = "top-multipcm"
 version = "0.1.0"
 dependencies = [
  "top-state",
+ "top-synth",
 ]
 
 [[package]]
@@ -5785,6 +5786,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "top-synth"
+version = "0.1.0"
+
+[[package]]
 name = "top-systems"
 version = "0.1.0"
 dependencies = [
@@ -6116,6 +6121,14 @@ name = "top-ym2413"
 version = "0.1.0"
 dependencies = [
  "top-state",
+]
+
+[[package]]
+name = "top-ymf278b"
+version = "0.1.0"
+dependencies = [
+ "top-state",
+ "top-synth",
 ]
 
 [[package]]
