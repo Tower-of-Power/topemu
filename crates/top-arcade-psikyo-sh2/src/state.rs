@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Saved layouts of a PS3-V1 board. Path 1 is the board, 2 the CPU, 3 the
-//! video chip and 5 the EEPROM. Path 4 is kept for the sound chip.
+//! video chip, 4 the sound chip, 5 the EEPROM and 6 the speaker.
 //!
 //! # Behaviour and quirks
 //! 1. The place of the beam follows from the tick, so it is not saved. The
@@ -13,11 +13,13 @@
 //! 4. ROMs are not saved. The machine compares their hashes.
 
 use crate::{
-    Board, Clock, Profile, Region,
+    Board, Clock, Irq, Profile, Region,
     board::{CPU, SERIAL},
     bus::{AHEAD, Registers},
     clock::LOCAL,
+    sound::Sound,
 };
+use top_audio::StereoBox;
 use top_eeprom_93c46::{Bytes256, Eeprom93c56, State56};
 use top_sh7604::Sh7604;
 use top_state::{
@@ -25,9 +27,9 @@ use top_state::{
     file::{self, FileMachine, Schema, Visitor},
 };
 use top_time::Time;
+use top_ymf278b::Ymf278b;
 
-/// Last tick of a saved state. It leaves room for every sum of times.
-const HORIZON: u64 = 1 << 62;
+const SPEAKER: [u8; 4] = *b"APSR";
 
 /// What is fixed while a board lives.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -64,6 +66,10 @@ pub struct Scalars {
     pub(crate) cpu: top_sh7604::Scalars,
     #[id(3)]
     pub(crate) eeprom: State56,
+    #[id(4)]
+    pub(crate) sound: top_ymf278b::State,
+    #[id(5)]
+    pub(crate) speaker: StereoBox,
 }
 
 impl Board {
@@ -73,10 +79,13 @@ impl Board {
         self.cpu.save_scalars(&mut cpu);
         let mut eeprom = State56::reset();
         self.io.eeprom.save_scalars(&mut eeprom);
+        let (sound, speaker) = self.io.sound.save();
         Scalars {
             board: self.io.regs,
             cpu,
             eeprom,
+            sound,
+            speaker,
         }
     }
 }
@@ -92,12 +101,20 @@ macro_rules! instances {
             Sh7604::VERSION
         );
         $visit!(
+            sound,
+            top_ymf278b::State,
+            [4, 0, 0, 0],
+            Ymf278b::CHUNK,
+            Ymf278b::VERSION
+        );
+        $visit!(
             eeprom,
             State56,
             [5, 0, 0, 0],
             Eeprom93c56::CHUNK,
             Eeprom93c56::VERSION
         );
+        $visit!(speaker, StereoBox, [6, 0, 0, 0], SPEAKER, 1_u16);
     };
 }
 
@@ -119,15 +136,18 @@ impl Stateful for Board {
         self.io.regs = s.board;
         self.cpu.load_scalars(&s.cpu);
         self.io.eeprom.load_scalars(&s.eeprom);
+        self.io.sound.load(&s.sound, s.speaker);
         self.io.resume();
     }
 
     fn validate(s: &Scalars, config: &Config) -> Result<(), StateError> {
         let tick = s.board.tick;
-        if tick > HORIZON {
+        let clock = Clock::new(config.profile.raster());
+        let irq = s.board.pending.has(Irq::Sound);
+        if !Sound::valid(&s.sound, s.speaker, clock, tick, irq) {
             return Err(StateError::InvalidScalar);
         }
-        let cut = Clock::new(config.profile.raster()).clock_from(tick);
+        let cut = clock.clock_from(tick);
         Sh7604::validate_cut(&s.cpu, &CPU, Time::arcade(tick))?;
         Eeprom93c56::validate(&s.eeprom, &Bytes256)?;
         let programs = s

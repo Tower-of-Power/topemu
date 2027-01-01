@@ -60,3 +60,5 @@
 4149524d 1 93f482ddd9658f05
 # Psikyo SH-2 PS3-V1 board: bus grants, requests, interrupt pins and contacts.
 41505342 1 98ff397084e53878
+# Psikyo SH-2 output resampler.
+41505352 1 6a2b3297a6ad7c95

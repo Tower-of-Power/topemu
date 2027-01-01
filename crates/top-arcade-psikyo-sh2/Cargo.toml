@@ -11,12 +11,14 @@ description = "Psikyo SH-2 arcade boards"
 workspace = true
 
 [dependencies]
+top-audio = { path = "../top-audio" }
 top-bus = { path = "../top-bus" }
 top-eeprom-93c46 = { path = "../top-eeprom-93c46" }
 top-sh7604 = { path = "../top-sh7604" }
 top-state = { path = "../top-state" }
 top-time = { path = "../top-time" }
+top-ymf278b = { path = "../top-ymf278b" }
 
 [package.metadata.top-arch]
 layer = "family"
-deps = ["top-eeprom-93c46", "top-sh7604"]
+deps = ["top-audio", "top-eeprom-93c46", "top-sh7604", "top-ymf278b"]

@@ -33,5 +33,6 @@ clipping.
 ## Current implementation choice
 
 `crates/top-ymf278b` delivers all three serial outputs in every frame. `Frame::mono` and
-`Frame::sides` add them without limiting, and the board crate picks one and assigns the
-speakers. No DAC is modelled.
+`Frame::sides` add them without limiting. `crates/top-arcade-psikyo-sh2` sends the mono sum,
+limited to 16 bits, to the one speaker of a PS3-V1 board and holds each frame until the
+next. No DAC or filter is modelled.

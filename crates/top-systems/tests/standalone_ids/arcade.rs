@@ -1064,7 +1064,7 @@ fn psikyo_board_id_fingerprints_and_chips() {
         (14, "psikyo_sh2")
     );
     assert_eq!(S1945II.driver.board_id, BoardId::PsikyoSh2);
-    assert_eq!(S1945II.driver.epoch, 1);
+    assert_eq!(S1945II.driver.epoch, 2);
     assert_eq!(S1945II.driver.next_frame(0), Some(3_340_908));
     let program = diagnostic_program();
     let regions = assemble_regions(
@@ -1076,8 +1076,8 @@ fn psikyo_board_id_fingerprints_and_chips() {
         Arcade::from_game(&DIAGNOSTIC, &regions, &[region], kept, INSTANCE).unwrap()
     };
     for (region, fingerprint) in [
-        (0, 0x04b3_267e_2cc0_c902_d2a5_532a_3723_cb21_u128),
-        (1, 0x88d6_a091_016b_40e2_69f9_dad5_c43a_7fb6),
+        (0, 0xf0e6_b58f_01e3_aeca_77dd_6386_8274_489f_u128),
+        (1, 0x16b5_be3c_3443_4bc1_d6c7_d98e_7a72_12c1),
     ] {
         let system = boot(region, None);
         assert_eq!(
@@ -1117,7 +1117,9 @@ fn psikyo_board_id_fingerprints_and_chips() {
             (*b"ARC0", 0, 1),
             (*b"APSB", 1, 1),
             (*b"SH2 ", 2, 8),
+            (*b"OPL4", 4, 2),
             (*b"E956", 5, 1),
+            (*b"APSR", 6, 1),
         ]
     );
 
