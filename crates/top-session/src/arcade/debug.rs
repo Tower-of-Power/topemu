@@ -21,7 +21,10 @@
 //! A stop inside a frame keeps the sound so far, and the next run continues
 //! the same frame.
 use super::ArcadeSession;
-use crate::{debug::STEP_FIELDS, system::stopped};
+use crate::{
+    debug::STEP_FIELDS,
+    system::{cd_outcome, stopped},
+};
 use alloc::{
     boxed::Box,
     collections::{BTreeMap, VecDeque},
@@ -622,7 +625,7 @@ pub(super) fn play(
     });
     let target = timed.map_or(end, |(_, at)| at);
     let mut stops = Vec::new();
-    let reached = match &mut debugger.inspect {
+    match &mut debugger.inspect {
         Some(inspect) if inspect.obs.stopping() => {
             let equality = debugger
                 .equality
@@ -643,22 +646,17 @@ pub(super) fn play(
             );
             inspect.obs.seen = Some(system.cut());
             match outcome {
-                top_core::RunOutcome::Reached(cut) => cut == target,
                 top_core::RunOutcome::Stopped { stops: found, .. } => {
                     inspect.resume.replace(&found);
                     stops = found;
-                    true
                 }
-                _ => false,
+                outcome => cd_outcome(outcome, system.cut(), target, 0)?,
             }
         }
         _ => {
             let outcome = system.run_arcade_with_output(&mut Play, target, recovery, output);
-            outcome == top_core::RunOutcome::Reached(target)
+            cd_outcome(outcome, system.cut(), target, 0)?;
         }
-    };
-    if !reached {
-        return Err(stopped(system.cut(), end));
     }
     let mut stops: Vec<_> = stops
         .into_iter()
