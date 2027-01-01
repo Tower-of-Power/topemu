@@ -8,12 +8,11 @@ use top_disc::{CdMedia, DiscSet, Frame, Lid, LidAction, LidError, MediaFault};
 use top_mdec::Mdec;
 use top_psx::{
     Access, ConsoleProfile, ConsoleRegion, ControllerPort, Device, DigitalPad, Dma, Expansion2,
-    FrontSockets, GpuGeneration, InterruptController, MemoryCard, MemoryControl, ParallelPort,
-    Region, SerialPort, SerialTransceiver, Source, Timers, VideoStandard,
+    FrontSockets, GpuGeneration, InterruptController, MemoryCard, MemoryControl, MemoryProfile,
+    ParallelPort, Region, SerialPort, SerialTransceiver, Source, Timers, VideoStandard,
     card::CardMemory,
     clock::{Board as Model, SAMPLE_DIVIDER},
-    decode,
-    map::{PHYSICAL_LIMIT, RAM_LEN, RAM_WINDOW, SCRATCHPAD_LEN, Segment, segment},
+    map::{PHYSICAL_LIMIT, SCRATCHPAD_LEN, Segment, segment},
     timers::{ClockSource, Hits, Which},
     translate,
 };
@@ -38,6 +37,9 @@ pub(crate) const PART: u32 = 512;
 /// Clocks before the drive reads a frame from which on the host fetches it
 /// (crate note 18). No part of a step and no stretch is this long.
 pub(crate) const FETCH_AHEAD: u32 = 0x1_0000;
+
+/// The RAM and the firmware of every console.
+const MEMORIES: MemoryProfile = MemoryProfile::RETAIL;
 
 /// Extra clocks of a load (crate note 2).
 const RAM_LOAD: u32 = 5;
@@ -215,11 +217,32 @@ fn poke_masked(memory: &mut MemBlock, offset: u32, value: u32, mask: u32) {
     poke(memory, offset, Width::Word, old & !mask | value & mask);
 }
 
-/// First physical address after RAM: the end of the banks, and no more than
-/// the range in which the map has RAM.
+/// First physical address after RAM on a console.
 const fn ram_end(memory: &MemoryControl) -> u32 {
-    let end = memory.ram_banks().end();
-    if end < RAM_WINDOW { end } else { RAM_WINDOW }
+    MEMORIES.ram_end(memory.ram_banks())
+}
+
+/// Where in the RAM of `memories` a processor address is. `end` is the first
+/// physical address after RAM, which follows from `control`. This is the
+/// answer of the full decode for RAM in one step; `None` leaves everything
+/// else, and every error, to it.
+#[inline]
+const fn ram_offset(
+    memories: &MemoryProfile,
+    control: &MemoryControl,
+    end: u32,
+    address: u32,
+) -> Option<u32> {
+    let physical = match segment(address) {
+        Segment::Kuseg => address,
+        Segment::Kseg0 | Segment::Kseg1 => address & (PHYSICAL_LIMIT - 1),
+        Segment::Kseg2 => return None,
+    };
+    if physical < end {
+        Some(memories.ram_fold(physical, control.ram_banks()))
+    } else {
+        None
+    }
 }
 
 /// The CD controller of a console (crate note 11).
@@ -269,7 +292,7 @@ impl Board {
         let lid = Lid::from_parts(&discs, false, first).unwrap_or_default();
         let memory = MemoryControl::new();
         Self {
-            ram: MemBlock::new(RAM_ID, MemClass::Volatile, RAM_LEN as usize),
+            ram: MemBlock::new(RAM_ID, MemClass::Volatile, MEMORIES.ram_len() as usize),
             scratchpad: MemBlock::new(SCRATCHPAD_ID, MemClass::Volatile, SCRATCHPAD_LEN as usize),
             firmware,
             video_memory: VideoMemory::new(VIDEO_ID),
@@ -893,18 +916,12 @@ impl Board {
         self.ram_end = ram_end(&self.memory);
     }
 
-    /// Where in RAM a processor address is. This is the answer of `locate`
-    /// for RAM in one step; `None` leaves everything else, and every error,
-    /// to it.
+    /// The short way to RAM, in front of `locate`. The one bank of a console
+    /// is a constant here, so the bank registers are not read.
     #[inline]
     fn ram_offset(&self, address: u32) -> Option<u32> {
         debug_assert_eq!(self.ram_end, ram_end(&self.memory));
-        let physical = match segment(address) {
-            Segment::Kuseg => address,
-            Segment::Kseg0 | Segment::Kseg1 => address & (PHYSICAL_LIMIT - 1),
-            Segment::Kseg2 => return None,
-        };
-        (physical < self.ram_end).then_some(physical & (RAM_LEN - 1))
+        ram_offset(&MEMORIES, &self.memory, self.ram_end, address)
     }
 
     /// Finds the region of an address and checks its window.
@@ -912,19 +929,7 @@ impl Board {
         let Access::Bus { physical, .. } = translate(address) else {
             return Err(BusFault);
         };
-        let region = decode(physical);
-        let present = match region {
-            Region::Ram(_) => physical < self.memory.ram_banks().end(),
-            Region::Unmapped => false,
-            _ => self.memory.in_window(region),
-        };
-        if present {
-            return Ok(region);
-        }
-        if let Some(register) = MemoryControl::governing(region) {
-            self.memory.flag_address_error(register);
-        }
-        Err(BusFault)
+        MEMORIES.select(&mut self.memory, physical).ok_or(BusFault)
     }
 
     /// Clocks a load from a region adds (crate note 2).
@@ -1323,10 +1328,13 @@ mod tests {
     use alloc::{boxed::Box, vec};
 
     use top_disc::DiscSet;
-    use top_psx::{Board as Model, ConsoleProfile, ConsoleRegion, Region, map::FIRMWARE_LEN};
+    use top_psx::{
+        Access, Board as Model, ConsoleProfile, ConsoleRegion, MemoryControl, MemoryProfile,
+        Region, map::FIRMWARE_LEN, translate,
+    };
     use top_r3000::{Bus, Width};
 
-    use super::Board;
+    use super::{Board, ram_offset};
 
     fn board() -> Board {
         let profile = ConsoleProfile::new(Model::Pu18, ConsoleRegion::NorthAmerica);
@@ -1372,6 +1380,45 @@ mod tests {
                     let reached = address & 0x1fff_ffff < end.min(0x0080_0000)
                         && matches!(segment, 0 | 0x8000_0000 | 0xa000_0000);
                     assert_eq!(short.is_some(), reached, "{value:#x} {address:#x}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn the_short_way_to_two_banks_agrees_with_the_decoder() {
+        const MIB: u32 = 1 << 20;
+        let memories = MemoryProfile::board([2 * MIB, 2 * MIB], 4 * MIB).unwrap();
+        // The first bank alone, then two windows of 2, 4 and 8 MiB. Each
+        // has the address where the second bank starts.
+        for (value, second) in [
+            (0x0888, None),
+            (0x0c88, Some(2 * MIB)),
+            (0x0788, Some(4 * MIB)),
+            (0x0f88, Some(8 * MIB)),
+        ] {
+            let mut control = MemoryControl::new();
+            control.write_ram_size(value);
+            let end = memories.ram_end(control.ram_banks());
+            assert_eq!(end, second.map_or(2 * MIB, |second| 2 * second));
+            let short = |address| ram_offset(&memories, &control, end, address);
+            if let Some(second) = second {
+                assert_eq!(short(second - 4), Some(2 * MIB - 4), "{value:#x}");
+                assert_eq!(short(second), Some(2 * MIB), "{value:#x}");
+            }
+            for top in 0..8_u32 {
+                for edge in (0..=16).flat_map(|at| [at * MIB, at * MIB + MIB - 4]) {
+                    let address = top << 29 | edge;
+                    let mut registers = control;
+                    let found = match translate(address) {
+                        Access::Bus { physical, .. } => memories.select(&mut registers, physical),
+                        _ => None,
+                    };
+                    let expected = match found {
+                        Some(Region::Ram(offset)) => Some(offset),
+                        _ => None,
+                    };
+                    assert_eq!(short(address), expected, "{value:#x} {address:#x}");
                 }
             }
         }
