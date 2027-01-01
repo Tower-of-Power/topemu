@@ -3530,6 +3530,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "top-arcade-psikyo-sh2"
+version = "0.1.0"
+dependencies = [
+ "top-bus",
+ "top-time",
+]
+
+[[package]]
 name = "top-arcade-system32"
 version = "0.1.0"
 dependencies = [
