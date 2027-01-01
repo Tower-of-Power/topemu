@@ -582,7 +582,7 @@ fn skate_stick_turns_by_the_shorter_way_and_counts_the_top() {
     }
 }
 
-fn atari_regions() -> crate::LoadedRegions {
+pub(crate) fn atari_regions() -> crate::LoadedRegions {
     use crate::atarisy2;
     let [boot, main, sound, vectors] = atarisy2::diagnostic_programs();
     assemble_regions(
