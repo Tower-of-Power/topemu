@@ -419,7 +419,7 @@ const PAPERBOY_CABINET: DriverInfo = driver(PAPERBOY_DIPS, ScreenOrientation::Ro
 const SUPER_SPRINT_CABINET: DriverInfo = driver(SUPER_SPRINT_DIPS, ScreenOrientation::Rot0);
 const CHAMPIONSHIP_CABINET: DriverInfo = driver(CHAMPIONSHIP_DIPS, ScreenOrientation::Rot0);
 const SKATE_CABINET: DriverInfo = driver(SKATE_DIPS, ScreenOrientation::Rot0);
-const APB_CABINET: DriverInfo = driver(APB_DIPS, ScreenOrientation::Rot270);
+const APB_CABINET: DriverInfo = driver(APB_DIPS, ScreenOrientation::Rot90);
 
 macro_rules! game {
     ($set:ident, $title:literal, $driver:ident) => {

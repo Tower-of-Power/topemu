@@ -493,7 +493,7 @@ fn skate_and_police_sets_fill_their_sockets_and_start_with_their_switches() {
         let (image, dips, orientation) = if skate {
             (1, [0, 0x55], ScreenOrientation::Rot0)
         } else {
-            (0, [0, 0], ScreenOrientation::Rot270)
+            (0, [0, 0], ScreenOrientation::Rot90)
         };
         for (region, sockets) in [
             (RegionId::MainCpu, 8),

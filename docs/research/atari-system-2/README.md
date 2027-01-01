@@ -274,7 +274,7 @@ Single-source [V 19–265], [M 375–520], [B 1130–1175] in the whole section.
 
 ### 6.1 Raster
 
-512 x 384 visible dots in 640 x 416. The cabinet of *APB* turns the picture by 270 degrees.
+512 x 384 visible dots in 640 x 416. The cabinet of *APB* turns the picture by 90 degrees counterclockwise.
 
 ### 6.2 Layers
 
