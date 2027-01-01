@@ -4,12 +4,11 @@
 //! The ROM contents and the key are made up.
 
 use super::super::{
-    Cartridge, REG_DMA_ADDR_HI, REG_DMA_ADDR_LO, REG_PIO_ADDR_HI, REG_PIO_ADDR_LO, REG_PIO_DATA,
+    ADDR_AUTO_ADVANCE_BIT, Cartridge, DMA_ENDPOINT_BIT, REG_DMA_ADDR_HI, REG_DMA_ADDR_LO,
+    REG_PIO_ADDR_HI, REG_PIO_ADDR_LO, REG_PIO_DATA,
     population::{Layout, Socket},
 };
-use super::{
-    ADDR_AUTO_ADVANCE_BIT, Board, DMA_ENDPOINT_BIT, M2_MAP_MODE_BIT, RAM_SELECT_BIT, Sega315_5881,
-};
+use super::{Board, M2_MAP_MODE_BIT, RAM_SELECT_BIT, Sega315_5881};
 use alloc::vec::Vec;
 
 const KEY: u32 = 0x0123_4567;
@@ -137,6 +136,25 @@ fn each_register_starts_a_stream_and_no_other_offset_moves_it() {
         assert_eq!(bytes, [0xff; 4]);
     }
     assert_eq!(*cart.cipher().unwrap().chip().state(), place);
+}
+
+#[test]
+fn address_bits_18_to_29_select_nothing_for_reads_either() {
+    let mut cart = cart();
+    begin(&mut cart, 0x1000, 0x5a5a);
+    let plain = read(&mut cart, PORT, 13);
+    cart.reset();
+    begin(&mut cart, 0x1000, 0x5a5a);
+    let mut words = Vec::new();
+    for bit in 18..30 {
+        words.extend(read(&mut cart, PORT | (1 << bit), 1));
+        assert_eq!(cart.peek_reg(REG_PIO_DATA), Some(plain[words.len()]));
+    }
+    assert_eq!(words, plain[..12]);
+    assert_eq!(
+        read(&mut cart, PORT | (1 << 29) | RAM_SELECT_BIT, 1),
+        [0xffff]
+    );
 }
 
 #[test]
