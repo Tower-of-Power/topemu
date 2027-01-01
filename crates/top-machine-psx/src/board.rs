@@ -985,7 +985,7 @@ impl Board {
     }
 
     /// One bit for each DMA channel that is started.
-    fn busy_channels(&self) -> u8 {
+    pub(crate) fn busy_channels(&self) -> u8 {
         top_psx::Device::ALL
             .into_iter()
             .filter(|&device| self.dma.channel(device).busy())

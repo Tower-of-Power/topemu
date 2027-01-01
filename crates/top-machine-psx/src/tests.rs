@@ -321,6 +321,34 @@ fn the_ordering_table_takes_its_documented_time() {
 }
 
 #[test]
+fn only_a_started_channel_needs_its_request_line() {
+    use top_psx::dma::{CHANNELS, CHCR_TRIGGER};
+    let (mut machine, _) = Program::start().build(ConsoleRegion::Asia);
+    let board = machine.board_mut();
+    // The sound and graphics chips ask, and every channel is enabled.
+    board.store(0x1f80_1daa, Width::Half, 0x0020).unwrap();
+    board.store(0x1f80_1814, Width::Word, 0x0400_0001).unwrap();
+    board.store(0x1f80_10f0, Width::Word, 0x0fed_cba9).unwrap();
+    for started in 0..1_u32 << CHANNELS {
+        for channel in 0..CHANNELS as u32 {
+            let on = (started >> channel & 1) * (CHCR_BUSY | CHCR_TRIGGER);
+            // Channel 1 is in request mode, channel 2 follows a list.
+            let mode = [0, 1, 2, 0, 0, 0, 0][channel as usize] << 9;
+            board.dma.write(channel * 16 + 8, on | mode);
+        }
+        for open in [0, 0x55, 0x7f] {
+            board.open = open;
+            assert_eq!(u32::from(board.busy_channels()), started);
+            assert_eq!(
+                board.dma.winner(board.requests(board.busy_channels())),
+                board.dma.winner(board.requests(0x7f)),
+                "{started:#x} {open:#x}"
+            );
+        }
+    }
+}
+
+#[test]
 fn a_command_list_fills_the_picture() {
     let mut program = Program::start();
     // Two nodes: a fill of 16 by 2 pixels, then an empty one.
