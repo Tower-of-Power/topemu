@@ -27,6 +27,7 @@ use sha2::{Digest, Sha256};
 use top_content::{
     Family, FamilyResolution, Source,
     firmware::{
+        identity::local_first,
         images,
         neogeo::{self as fw, Cause, Class, Diagnostic, Entry, Paths, Role, Row},
     },
@@ -330,6 +331,15 @@ fn bios_matches(entry: Entry, bios_pref: &str) -> bool {
         "debug" => entry.class == Class::Development,
         _ => true,
     }
+}
+
+/// The images of the BIOS folder for a start. Cloud-only files are read only
+/// when the others are not enough.
+fn launch_scan(
+    folder: &Path,
+    is_enough: impl Fn(&[(Entry, PathBuf)]) -> bool,
+) -> Vec<(Entry, PathBuf)> {
+    local_first(|| fw::scan(folder), |found| is_enough(found))
 }
 
 fn pick_firmware_path(
@@ -1109,7 +1119,16 @@ pub(super) fn stage(
     let bios_pref = option(config, &key, NEOGEO_BIOS_KEY).unwrap_or("auto");
     let region_pref = option(config, &key, NEOGEO_REGION_KEY).unwrap_or("auto");
     let row = firmware_row_for_controller(board, bios_pref, controller);
-    let inventory = fw::scan(&bios_dir);
+    let inventory = launch_scan(&bios_dir, |found| {
+        let required = |role| board == NeoGeoBoard::Mvs || matches!(role, Role::Bios | Role::L0);
+        Role::ALL
+            .into_iter()
+            .filter(|&role| required(role))
+            .all(|role| {
+                pick_firmware_path(config, found, row, role, region_pref, bios_pref, controller)
+                    .is_some()
+            })
+    });
     let bios_path = pick_firmware_path(
         config,
         &inventory,
@@ -1333,8 +1352,21 @@ pub(crate) fn stage_cabinet(
     let extra_cartridges: Vec<Option<ng_content::Cartridge>> = iter.collect();
     let bios_pref = option(config, &key, NEOGEO_BIOS_KEY).unwrap_or("auto");
     let region_pref = option(config, &key, NEOGEO_REGION_KEY).unwrap_or("auto");
-    let inventory = fw::scan(&bios_dir);
     let controller = NeoGeoControllerKind::Standard;
+    let inventory = launch_scan(&bios_dir, |found| {
+        Role::ALL.into_iter().all(|role| {
+            pick_firmware_path(
+                config,
+                found,
+                Row::Mvs,
+                role,
+                region_pref,
+                bios_pref,
+                controller,
+            )
+            .is_some()
+        })
+    });
     let bios_path = pick_firmware_path(
         config,
         &inventory,

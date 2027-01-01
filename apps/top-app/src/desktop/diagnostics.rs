@@ -22,6 +22,22 @@ pub(super) struct ReportLogs {
     files: HashMap<String, PathBuf>,
 }
 
+/// What the data folder says about earlier logs.
+pub(super) struct SavedLogs {
+    salt: io::Result<[u8; 32]>,
+    files: HashMap<String, PathBuf>,
+}
+
+impl SavedLogs {
+    /// Opens every log.
+    pub(super) fn read(folders: &crate::folders::Folders, directory: &Path) -> Self {
+        Self {
+            salt: folders.diagnostic_log_salt(),
+            files: diagnostic_log::recent(directory),
+        }
+    }
+}
+
 impl ReportLogs {
     pub(super) fn filename(
         &mut self,
@@ -77,6 +93,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
     }
 
     pub(super) fn load_report_logs(&mut self) {
+        self.reads.supersede(super::after_first_frame::LOGS);
         if !self.config.settings.save_diagnostic_logs {
             self.report_logs.files.clear();
             return;
@@ -91,6 +108,18 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             }
         }
         self.report_logs.files = diagnostic_log::recent(&self.diagnostic_directory());
+    }
+
+    pub(super) fn take_report_logs(&mut self, logs: SavedLogs) {
+        match logs.salt {
+            Ok(salt) => {
+                self.report_logs.salt = Some(salt);
+                self.report_logs.files = logs.files;
+            }
+            Err(error) => {
+                self.report(format!("Could not prepare diagnostic log lookup: {error}"));
+            }
+        }
     }
 
     pub(super) fn diagnostic_directory(&self) -> PathBuf {

@@ -638,14 +638,13 @@ fn complete(
 /// # Errors
 /// Reports errors opening or reading the file.
 pub fn inspect(path: &Path) -> std::io::Result<Option<Entry>> {
-    let file = images::open(path)?;
-    let len = file.size();
+    let len = images::size(path)?;
     let role = [Role::System, Role::Zoom]
         .into_iter()
         .find(|role| len == role.size() as u64);
     let Some(role) = role else { return Ok(None) };
-    let bytes = images::read_exact(file, len)?;
-    Ok(identify(CATALOG, role, bytes.len(), &digest(&bytes)))
+    let digest = images::identify(path)?.sha1_hex();
+    Ok(identify(CATALOG, role, role.size(), &digest))
 }
 
 /// Read bounded firmware inputs from host paths and resolve them by hash.
@@ -696,11 +695,12 @@ pub fn scan(folder: &Path) -> Vec<(Entry, PathBuf)> {
     images::scan(
         folder,
         |len| ROLES.iter().any(|role| len == role.size() as u64),
-        |bytes| {
-            let digest = digest(bytes);
+        |image| {
+            let digest = image.identity.sha1_hex();
             ROLES
                 .into_iter()
-                .find_map(|role| identify(CATALOG, role, bytes.len(), &digest))
+                .filter(|role| role.size() as u64 == image.identity.size)
+                .find_map(|role| identify(CATALOG, role, role.size(), &digest))
         },
     )
 }

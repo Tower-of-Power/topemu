@@ -13,6 +13,8 @@ use std::{
     time::{Duration, Instant},
 };
 
+use top_activity::{Area, Step};
+
 /// A launch that takes longer than this, from the request to the started
 /// game, reports its slow steps.
 const SLOW_LAUNCH: Duration = Duration::from_secs(1);
@@ -69,6 +71,55 @@ pub(crate) struct Span {
     name: &'static str,
     started: Instant,
     aggregate: bool,
+    /// The same step in the console window.
+    _shown: Step,
+}
+
+/// A step in the words of the console window. Silent for one that waits for
+/// the player or for a step that is shown itself.
+fn shown(name: &str) -> Step {
+    if !top_activity::enabled() {
+        return Step::off();
+    }
+    let (main, words) = match name {
+        "file_dialog"
+        | "launch_log_write"
+        | "prepared_result_wait"
+        | "first_game_presented_while_shader_builds" => return Step::off(),
+        "prepare_total" => (true, "Prepare the game"),
+        "disc_system" => (true, "Find out which system the disc is for"),
+        "disc_open" => (true, "Open the disc"),
+        "file_read_unpack" => (true, "Read and unpack the game"),
+        "mmi_validation" => (true, "Check the LaserDisc image"),
+        "msu_disc_import" | "mdplus_pack_import" => (true, "Open the music of the game"),
+        "core_preflight" => (true, "Try to build the machine"),
+        "hold_and_flush_previous" => (true, "Pause the last game and write its saves"),
+        "runtime_startup" => (true, "Build the machine and start its thread"),
+        "close_previous_runtime_and_stream" => (true, "Close the last game"),
+        "first_frame_wait" => (true, "Wait for the first picture of the game"),
+        "sha256" => (false, "Hash the game"),
+        "system_resolution" => (false, "Find out which system the game is for"),
+        "settings_and_save_paths" => (false, "Read the settings of the game"),
+        "board_profile" => (false, "Find the board of the cartridge"),
+        "sram_read" => (false, "Read the save memory"),
+        "firmware_scan" => (false, "Look for the firmware"),
+        "attached_search" => (false, "Look for what is attached to the game"),
+        "companion_discovery" => (false, "Look for files beside the game"),
+        "savestate_slots" => (false, "Read the saved states"),
+        _ => (false, ""),
+    };
+    let other;
+    let words = if words.is_empty() {
+        other = name.replace('_', " ");
+        other.as_str()
+    } else {
+        words
+    };
+    if main {
+        Step::begin(Area::Game, format_args!("{words}"))
+    } else {
+        Step::begin_small(Area::Game, format_args!("{words}"))
+    }
 }
 
 impl Trace {
@@ -164,12 +215,18 @@ impl Trace {
     }
 
     pub fn step(&self, name: &'static str) -> Option<Span> {
+        self.span(name, false)
+    }
+
+    fn span(&self, name: &'static str, aggregate: bool) -> Option<Span> {
         let load = self.active()?;
         Some(Span {
             load: Arc::clone(load),
             name,
             started: (load.clock)(),
-            aggregate: false,
+            aggregate,
+            // One of many is not worth a line.
+            _shown: if aggregate { Step::off() } else { shown(name) },
         })
     }
 
@@ -189,9 +246,7 @@ impl Trace {
     }
 
     pub fn repeated(&self, name: &'static str) -> Option<Span> {
-        let mut span = self.step(name)?;
-        span.aggregate = true;
-        Some(span)
+        self.span(name, true)
     }
 
     pub fn presented(&mut self, waiting_for_shader: bool) {
