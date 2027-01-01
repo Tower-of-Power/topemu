@@ -228,12 +228,12 @@ impl Hardware {
                 1 => 0xffff,
                 half => word(
                     self.video.playfield.bytes(),
-                    usize::from(half & 1) << 12 | offset / 2,
+                    (usize::from(half & 1) << 12) | (offset / 2),
                 ),
             },
             window @ 4..=7 => {
                 let bank = self.main.banks[usize::from(window >> 1 & 1)];
-                self.rom.banked[usize::from(bank) << 12 | offset / 2]
+                self.rom.banked[(usize::from(bank) << 12) | (offset / 2)]
             }
             _ => self.rom.program[usize::from(address & 0x7fff) / 2],
         }

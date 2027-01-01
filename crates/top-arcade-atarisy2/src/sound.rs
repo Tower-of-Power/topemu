@@ -201,10 +201,10 @@ impl Sound {
         };
         core::array::from_fn(|side| {
             // The DAC of a POKEY pulls its pin down.
-            let mixed = ((level[side] * music) >> 15) - ((level[side + 2] * effects) >> 15) + words;
+            let sum = ((level[side] * music) >> 15) - ((level[side + 2] * effects) >> 15) + words;
             let coupling = &mut registers.coupling[side];
-            *coupling += mixed - (*coupling >> COUPLING);
-            let output = mixed - (*coupling >> COUPLING);
+            *coupling += sum - (*coupling >> COUPLING);
+            let output = sum - (*coupling >> COUPLING);
             i16::try_from(output.clamp(-32_768, 32_767)).unwrap_or(0)
         })
     }
