@@ -1,7 +1,7 @@
 ---
 system: arcade
 component: "NAOMI 315-6146 MIE"
-question: "What does the MIE do with a request longer than its buffer, what raises its other interrupt levels, what clears its reset flag, and what do its flags show after an abandoned reply?"
+question: "What does the MIE do with a request longer than its buffer, what raises its other interrupt levels, what clears its reset flag, and what happens to a reply that a request or a reset pattern meets?"
 impact: medium
 impact_note: "Uploads to the MIE, and recovery after the host resets the Maple bus"
 filed_from: "[NAOMI hardware research](../research/naomi/README.md) (issue #5199)"
@@ -19,15 +19,16 @@ Four parts of the Maple engine have no documented behaviour:
    that the Maple engine uses?
 3. What clears the reset flag (HRES) in the control word at `7000`?
 4. A request or a reset pattern can arrive while a part of a reply is on the
-   wire. What do the start bits (TXB, CTXB) and the empty flag (EMP) show then?
+   wire. Does the part finish the reply, and what do the start bits (TXB, CTXB)
+   and the end flags (EMP, TFB) show then?
 
 ## Why it matters
 
 A host that uploads a program to the MIE sends long frames. If the engine
 interrupts once per eight words and this model interrupts once per frame, the
 program loses the rest. A reset flag that never clears can look like a second
-reset. A start bit that stays set after an abandoned reply hides the rising edge
-that starts the next part.
+reset. A program that waits for the end of its reply stops for ever if the end
+flag never comes.
 
 ## What the references say
 
@@ -49,12 +50,24 @@ leaves CTXB set. The end of that transfer then also sends the abandoned part. Th
 looks like a case that the source does not handle, and not like an observation of
 the part.
 
+The Sega program of the MIE (SHA-1 `864d14d58732dd4e2ee538ccc71fa8df7013ba06`)
+waits for EMP and TFB in loops that have no time limit and no other exit, with
+its interrupts off. The motherboard firmware asks for the device every 300 µs
+until an answer comes, and the MIE answers only after the RAM test, about 0.47 s
+after a reset. The first reply therefore starts at any point of that period, and
+a request can meet it. A run of both programs on an earlier version of this model
+did this: the request cleared TXB, TFB never came, and the MIE stopped
+answering. So the part must set TFB after such a reply. This is an inference from
+the program, not a measurement. It may also be the cause that [I 90–106] looks
+for.
+
 ## How it could be settled
 
 On a board, send requests of 8, 9, 16 and 17 words and log the control word, the
 length register and the interrupt line of the MIE. Send the reset pattern and
 read the control word until the flag clears, with and without a later request.
-Do the same while the second part of a long reply is on the wire.
+Do the same while the second part of a long reply is on the wire, and record the
+Maple lines to see whether the reply continues.
 The unmodified MIE program, run on this model, shows which levels it enables and
 which vectors it fills.
 
@@ -62,6 +75,8 @@ which vectors it fills.
 
 The first eight words of a request reach the buffer, the length register holds
 the whole length, and the overflow bit is set. Only the Maple engine requests an
-interrupt. A new request clears HRES. A request and a reset pattern
-both clear TXB and CTXB, because no part is on the wire any more, and leave EMP
-as it is. The program image is never changed.
+interrupt. A new request clears HRES. A reply that has started always ends and
+sets EMP and TFB. The part misses a request that arrives before that end, and the
+host does not get the reply. A reset pattern sets HRES at once and requests its
+interrupt at the end of the reply. TFB stays set until the next reply starts. The
+program image is never changed.

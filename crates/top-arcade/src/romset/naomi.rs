@@ -168,7 +168,8 @@ pub const DRIVER: DriverInfo = DriverInfo {
     // same state answers a port read with another word.
     // 5: a write to the cartridge data port advances the PIO address.
     // 7: the MIE has its 32 KiB external RAM.
-    epoch: 7,
+    // 8: the MIE finishes a reply that a request or a reset pattern meets.
+    epoch: 8,
     clock: ClockRatio::new(GRID_HZ, 1),
     screen: ScreenSpec {
         width: 858,
