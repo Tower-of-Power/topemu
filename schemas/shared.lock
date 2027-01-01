@@ -160,6 +160,8 @@
 35383831 1 106d101cbdfe49fb
 # Microwire 93C56, 256 bytes.
 45393536 1 e63af8ec82044ca0
+# Atari slapstic: part, sequence stage, bank and work register.
+534c4150 1 ab2a3b8f82466b7d
 # DEC T-11: registers, mode word, status, request latches and WAIT.
 44543131 1 bead893fb7f1d6c8
 # Atari slapstic: part, sequence stage, bank and work register.
