@@ -748,9 +748,9 @@ fn plan(jobs: Vec<(Job, Arc<AtomicBool>)>, stop: &AtomicBool) -> Option<Vec<Plan
             continue;
         }
         let folder = file_name(&job.root);
-        let step = step!(Library, "List the files of the game folder {folder}");
+        let listing = step!(Library, "List the files of the game folder {folder}");
         let mut walk = walk(&job.root, stop)?;
-        drop(step);
+        drop(listing);
         walk.paths.retain(|path| is_candidate(path));
         activity!(
             Info,
