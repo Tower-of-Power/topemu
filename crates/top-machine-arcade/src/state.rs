@@ -952,7 +952,7 @@ fn atari_system_2_rejects_controls_that_the_board_does_not_hold() {
     use core::num::NonZeroU64;
 
     let programs = atarisy2::diagnostic_programs();
-    let [a, b, c, d] = programs.each_ref().map(|program| program.as_slice());
+    let [a, b, c, d] = programs.each_ref().map(alloc::vec::Vec::as_slice);
     let regions = assemble_regions(
         &REGISTRY.resolve(atarisy2::DIAGNOSTIC.set).unwrap(),
         &[("boot", a), ("main", b), ("sound", c), ("vectors", d)][..],
