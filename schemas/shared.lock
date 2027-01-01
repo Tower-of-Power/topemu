@@ -164,7 +164,5 @@
 534c4150 1 ab2a3b8f82466b7d
 # DEC T-11: registers, mode word, status, request latches and WAIT.
 44543131 1 bead893fb7f1d6c8
-# Atari slapstic: part, sequence stage, bank and work register.
-534c4150 1 ab2a3b8f82466b7d
 # TMS5220C: FIFO, handshake, frame, parameters and filter.
 54353232 1 be314ac64fff1a47
