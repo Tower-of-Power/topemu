@@ -201,7 +201,7 @@ fn a_stretch_ends_at_an_event_of_the_endpoint() {
     assert_eq!(requests(&board), 0);
     board.finish(0);
     assert_eq!(board.endpoint.elapsed, EVENT);
-    assert_eq!(requests(&board), u32::from(Source::Lightpen.bit()));
+    assert_eq!(requests(&board), u32::from(Source::EXPANSION.bit()));
 }
 
 #[test]

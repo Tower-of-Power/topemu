@@ -627,7 +627,7 @@ impl<E: Endpoint> CommonBoard<E> {
             (Source::Controller, self.controller.interrupt()),
             (Source::Serial, lines.serial),
             (Source::Spu, self.spu.interrupt()),
-            (Source::Lightpen, lines.expansion),
+            (Source::EXPANSION, lines.expansion),
         ] {
             self.interrupts.set_line(source, level);
         }
