@@ -1080,7 +1080,7 @@ mod revision_tests {
             .insert(top_runtime::content::CARTRIDGE_SYSTEM.into(), "sms".into());
 
         // The saved row of a file that is another one now is for a scan.
-        fs::write(&changed, [bytes.as_slice(), &[0; 0x8000]].concat()).unwrap();
+        fs::write(&changed, bytes.repeat(2)).unwrap();
         let mut scan = Scanner::default();
         for path in [&kept, &changed] {
             scan.update_cartridge(&Source::file(path), &bytes, &config);
