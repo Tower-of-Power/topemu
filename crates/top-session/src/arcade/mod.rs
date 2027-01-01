@@ -16,7 +16,7 @@ use top_core::{
         Arcade, ArcadeExt, ArcadeMachine, BoardId, DipBank, GameDef, KeptMemory, LoadedRegions,
         NvramKind, PlayerInput, ScreenOrientation, atarisy2,
         drivers::{atomiswave::Saves as AtomiswaveSaves, cps3, model1::DrivingInputs},
-        frogger,
+        frogger, irem_m52,
         romset::{atomiswave, naomi},
         test_board::RATE,
     },
@@ -111,6 +111,8 @@ fn picture_aspect(board: BoardId, width: u16, height: u16) -> Ratio {
                 ratio(4, 3)
             }
         }
+        // The raster is taller than wide, but the monitor is not on its side.
+        BoardId::IremM52 => ratio(4, 3),
         BoardId::Frogger => ratio(7, 8),
         BoardId::Model1 => ratio(u64::from(width), u64::from(height)),
     }
@@ -559,6 +561,8 @@ impl CoreSession for ArcadeSession {
                 | BoardId::MidwayTUnit
                 | BoardId::MidwayWolfUnit
                 | BoardId::AtariSystem2 => scaled.saturating_sub(1) / clock,
+                // A sample waits for the end of a cycle of the sound CPU.
+                BoardId::IremM52 => irem_m52::samples(cut.edge).into(),
                 _ => scaled / clock,
             };
             out.audio.push(PcmBatch {
@@ -639,6 +643,9 @@ impl CoreSession for ArcadeSession {
 /// a board ID but expose different power-up settings.
 #[must_use]
 pub fn cabinet_options(game: &GameDef) -> Vec<OptionDef> {
+    if game.driver.board_id == BoardId::IremM52 {
+        return irem_options(game.driver.dips);
+    }
     if game.driver.board_id == BoardId::AtariSystem2 {
         return atari_options(game.driver.dips);
     }
@@ -679,8 +686,39 @@ pub fn board_options(board: BoardId) -> Vec<OptionDef> {
             dip_options().into_iter().take(16).collect()
         }
         BoardId::System32 => dip_options().into_iter().take(4).collect(),
+        BoardId::IremM52 => {
+            // The switches of every cabinet, each once.
+            let mut rows = irem_options(irem_m52::DIPS);
+            for row in irem_options(irem_m52::DIPS_WILLIAMS) {
+                if rows.iter().all(|other| other.key != row.key) {
+                    rows.push(row);
+                }
+            }
+            rows
+        }
         BoardId::AtariSystem2 => atari_options(atarisy2::PAPERBOY_DIPS),
     }
+}
+
+/// The switches of an Irem cabinet, with labels in English.
+fn irem_options(banks: &[DipBank]) -> Vec<OptionDef> {
+    let label = |key: &str| match key {
+        "mpatrol_lives" | "mpatrol_lives_w" => "Lives",
+        "mpatrol_bonus" => "Bonus life",
+        "irem_coinage" => "Coinage",
+        "irem_flip" => "Flip screen",
+        "irem_cabinet" => "Cabinet",
+        "irem_coin_mode" => "Coin mode",
+        "irem_stop" => "Stop mode",
+        "mpatrol_sector" => "Sector selection",
+        "irem_invulnerable" => "Invulnerability",
+        "irem_service" => "Service mode",
+        _ => "Switch 2:4",
+    };
+    banks
+        .iter()
+        .flat_map(|bank| switch_options(bank, |index| label(bank.switches[index].key).into()))
+        .collect()
 }
 
 /// The switches of an Atari System 2 cabinet, with labels in English.

@@ -31,7 +31,8 @@ Follow [CONTRIBUTING.md](CONTRIBUTING.md). In addition:
 - No ROM, BIOS, disc image, extracted asset or memory dump in commits, issues
   or pull requests. Refer to media by hash.
 - Savestate identity is append-only. Bump the chunk version or epoch, append
-  layouts to `schemas/<family>.lock` (shared chips use `schemas/shared.lock`),
+  layouts to `schemas/<family>.lock` (a new shared chip gets its own
+  `schemas/<crate>.lock`),
   and refresh `crates/top-systems/tests/standalone_ids/<family>.rs` for families
   whose identity tests already live there. Other families keep using
   `crates/top-core/tests/standalone_ids.rs`.

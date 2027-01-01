@@ -9,7 +9,9 @@ pub use top_arcade::*;
 pub mod drivers;
 mod run;
 mod state;
-pub use drivers::{ArcadeMachine, MACHINE_TAG, REGISTRY, Sink, atarisy2, frogger, test_board};
+pub use drivers::{
+    ArcadeMachine, MACHINE_TAG, REGISTRY, Sink, atarisy2, frogger, irem_m52, test_board,
+};
 pub use run::{Arcade, ArcadeExt, KeptMemory};
 pub use state::{Parameters, Scalars};
 

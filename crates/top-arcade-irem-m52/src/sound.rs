@@ -92,6 +92,10 @@ pub enum Layout {
     Large,
 }
 
+/// Saved counts of cycles and ticks stay below this. It is out of reach of a
+/// real run, and leaves room to count on.
+pub(crate) const MAX_COUNT: u64 = 1 << 62;
+
 /// Q8 levels of the filters.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Pod)]
 struct Filter {
@@ -258,8 +262,9 @@ impl SoundBoard {
     }
 
     /// Run whole CPU cycles. `rom` holds [`ROM_SIZE`] bytes, and a missing
-    /// byte reads as an empty socket.
-    pub fn run(&mut self, rom: &[u8], cycles: u32, mut emit: impl FnMut(i16)) {
+    /// byte reads as an empty socket. Each sample comes with the count of
+    /// [`Self::cycles`] that completes it.
+    pub fn run(&mut self, rom: &[u8], cycles: u32, mut emit: impl FnMut(u64, i16)) {
         for _ in 0..cycles {
             self.cpu_cycle(rom);
             self.regs.cycles += 1;
@@ -273,7 +278,7 @@ impl SoundBoard {
             if self.regs.phase >= MSM_DEN {
                 self.regs.phase -= MSM_DEN;
                 if let Some(sample) = self.voice_clock() {
-                    emit(sample);
+                    emit(self.regs.cycles, sample);
                 }
             }
         }
@@ -433,7 +438,8 @@ impl SoundBoard {
         let r = &s.regs;
         let clocks = u128::from(r.cycles) * u128::from(MSM_NUM);
         let den = u128::from(MSM_DEN);
-        if clocks % den != u128::from(r.phase)
+        if r.cycles >= MAX_COUNT
+            || clocks % den != u128::from(r.phase)
             || clocks / den % u128::from(DIVIDER) != u128::from(r.divider)
             || r.ay_phase >= AY_STEP
             || r.pending > r.ay_phase
@@ -470,8 +476,22 @@ impl SoundBoard {
 }
 
 #[cfg(test)]
+impl Snapshot {
+    /// A small board after reset, at a cycle of the sound CPU.
+    pub(crate) fn at(cycles: u64) -> Self {
+        let mut saved = SoundBoard::new(Layout::Small).snapshot();
+        let clocks = u128::from(cycles) * u128::from(MSM_NUM);
+        let den = u128::from(MSM_DEN);
+        saved.regs.cycles = cycles;
+        saved.regs.phase = (clocks % den).try_into().unwrap();
+        saved.regs.divider = (clocks / den % u128::from(DIVIDER)).try_into().unwrap();
+        saved
+    }
+}
+
+#[cfg(test)]
 mod tests {
-    use super::{Filter, Layout, SoundBoard};
+    use super::{Filter, Layout, MAX_COUNT, Snapshot, SoundBoard};
     use crate::tests::program;
 
     #[test]
@@ -489,12 +509,24 @@ mod tests {
                 saved.regs.filter = filter;
                 let mut board = SoundBoard::from_snapshot(layout, &saved).unwrap();
                 let mut samples = 0;
-                board.run(&rom, 2_000, |_| samples += 1);
+                board.run(&rom, 2_000, |_, _| samples += 1);
                 assert!(samples > 100);
                 // It moves towards the signal, so the next save loads too.
                 assert!(SoundBoard::from_snapshot(layout, &board.snapshot()).is_ok());
                 assert_ne!(board.regs.filter, filter);
             }
+        }
+    }
+
+    #[test]
+    fn a_state_at_the_cycle_limit_is_refused() {
+        let rom = program(0x10);
+        let at = |cycles| SoundBoard::from_snapshot(Layout::Small, &Snapshot::at(cycles));
+        let mut board = at(MAX_COUNT - 1).unwrap();
+        board.run(&rom, 2_000, |_, _| {});
+        assert_eq!(board.cycles(), MAX_COUNT + 1_999);
+        for cycles in [MAX_COUNT, u64::MAX] {
+            assert!(at(cycles).is_err());
         }
     }
 }
