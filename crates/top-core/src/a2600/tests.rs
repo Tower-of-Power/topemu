@@ -905,6 +905,21 @@ fn a2600_tier2_synthetic_boots_and_split_restores() {
 }
 
 #[test]
+fn a2600_program_starts_with_the_stack_at_fd() {
+    // TSX, STX $80, then jam.
+    let rom = program(&[0xba, 0x86, 0x80, 0x02]);
+    for seed in [0, 1, 0x5eed] {
+        let config = Config {
+            seed,
+            ..Config::default()
+        };
+        let mut machine = boot(config, &rom);
+        play(&mut machine, 20 * CPU_TICKS);
+        assert_eq!(machine.a2600_peek(0x80), 0xfd, "seed {seed}");
+    }
+}
+
+#[test]
 fn a2600_multicart_slice_advances_on_each_power_cycle() {
     // Each 2 KiB slice stores its own tag and loops.
     let mut rom = vec![0xea; 4 * 2048];
