@@ -255,8 +255,9 @@ impl SoundBoard {
     }
 
     /// Run whole CPU cycles. `rom` holds [`ROM_SIZE`] bytes, and a missing
-    /// byte reads as an empty socket.
-    pub fn run(&mut self, rom: &[u8], cycles: u32, mut emit: impl FnMut(i16)) {
+    /// byte reads as an empty socket. Each sample comes with the count of
+    /// [`Self::cycles`] that completes it.
+    pub fn run(&mut self, rom: &[u8], cycles: u32, mut emit: impl FnMut(u64, i16)) {
         for _ in 0..cycles {
             self.cpu_cycle(rom);
             self.regs.cycles += 1;
@@ -270,7 +271,7 @@ impl SoundBoard {
             if self.regs.phase >= MSM_DEN {
                 self.regs.phase -= MSM_DEN;
                 if let Some(sample) = self.voice_clock() {
-                    emit(sample);
+                    emit(self.regs.cycles, sample);
                 }
             }
         }
