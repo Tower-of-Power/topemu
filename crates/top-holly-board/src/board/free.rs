@@ -70,7 +70,8 @@ impl HollyBoard {
     }
 
     /// Brings the free clocks and the endpoints up to the present, and the
-    /// lines with them. The on-chip modules keep what they are owed.
+    /// lines with them. The on-chip modules keep what they are owed, also in a
+    /// saved state: save the counts with the board.
     pub fn settle_free<E: BoardEndpoints>(&mut self, endpoints: &mut E, mut free: FreeClocks<'_>) {
         self.bus.settle_free(&mut free, endpoints);
         self.sync_lines(endpoints);
@@ -78,6 +79,11 @@ impl HollyBoard {
 
     /// Executes one SH-4 part like [`Self::part_cpu_with_owed`] at the time of
     /// [`Self::move_to`], and settles `free` only when the part needs it.
+    ///
+    /// Any of the free clocks can be behind after the part, touched or not. So
+    /// the scheduler computes the raster, render and on-chip events from its
+    /// own [`FreeClocks`] counts, and not from [`Self::next_event_at`], which
+    /// counts a render from the present.
     pub fn part_cpu_free<E: BoardEndpoints>(
         &mut self,
         endpoints: &mut E,

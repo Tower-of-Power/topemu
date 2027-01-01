@@ -94,6 +94,22 @@ fn matching_uses_the_canonical_issue_then_base_digest() {
         ["Alternate edition", "Arcade colors"]
     );
     assert!(entries[0].base_title.is_none());
+
+    // So does a dump that compat lists without an issue, and its title is used.
+    cache_file(
+        dir.path(),
+        &format!("{ROOT}compat/md.json"),
+        &serde_json::to_vec(&json!({"schema_version":1,"system":"md","games":{
+            "a".repeat(40):{"title":"Color Quest (Japan)"},
+        }}))
+        .unwrap(),
+    );
+    let entries = lookup(&cache, "md", &"a".repeat(40)).unwrap();
+    assert_eq!(entries.len(), 2);
+    assert_eq!(
+        entries[0].base_title.as_deref(),
+        Some("Color Quest (Japan)")
+    );
 }
 
 #[test]

@@ -35,6 +35,12 @@ cabinets! {
     SSF2JR1, SixButton, UPRIGHT, "Super Street Fighter II: The New Challengers (Japan 930911)";
     SSF2JR2, SixButton, UPRIGHT, "Super Street Fighter II: The New Challengers (Japan 930910)";
     SSF2H, SixButton, UPRIGHT, "Super Street Fighter II: The New Challengers (Hispanic 930911)";
+    ECOFGHTR, ThreeButton, UPRIGHT, "Eco Fighters (World 931203)";
+    ECOFGHTRU, ThreeButton, UPRIGHT, "Eco Fighters (USA 940215)";
+    ECOFGHTRU1, ThreeButton, UPRIGHT, "Eco Fighters (USA 931203)";
+    UECOLOGY, ThreeButton, UPRIGHT, "Ultimate Ecology (Japan 931203)";
+    ECOFGHTRA, ThreeButton, UPRIGHT, "Eco Fighters (Asia 931203)";
+    ECOFGHTRH, ThreeButton, UPRIGHT, "Eco Fighters (Hispanic 931203)";
     DDTOD, FourPlayer, UPRIGHT, "Dungeons & Dragons: Tower of Doom (Europe 940412)";
     DDTODR1, FourPlayer, UPRIGHT, "Dungeons & Dragons: Tower of Doom (Europe 940113)";
     DDTODU, FourPlayer, UPRIGHT, "Dungeons & Dragons: Tower of Doom (USA 940125)";
@@ -106,6 +112,9 @@ cabinets! {
     VHUNTJR1S, SixButton, UPRIGHT, "Vampire Hunter: Darkstalkers' Revenge (Japan 950307 stop version)";
     VHUNTJR1, SixButton, UPRIGHT, "Vampire Hunter: Darkstalkers' Revenge (Japan 950307)";
     VHUNTJR2, SixButton, UPRIGHT, "Vampire Hunter: Darkstalkers' Revenge (Japan 950302)";
+    CYBOTS, FourButtonHarness, UPRIGHT, "Cyberbots: Fullmetal Madness (Europe 950424)";
+    CYBOTSU, FourButtonHarness, UPRIGHT, "Cyberbots: Fullmetal Madness (USA 950424)";
+    CYBOTSJ, FourButtonHarness, UPRIGHT, "Cyberbots: Fullmetal Madness (Japan 950420)";
     SFA, SixButton, UPRIGHT, "Street Fighter Alpha: Warriors' Dreams (Europe 950727)";
     SFAR1, SixButton, UPRIGHT, "Street Fighter Alpha: Warriors' Dreams (Europe 950718)";
     SFAR2, SixButton, UPRIGHT, "Street Fighter Alpha: Warriors' Dreams (Europe 950627)";
@@ -178,6 +187,7 @@ cabinets! {
     MEGAMAN2A, ThreeButton, UPRIGHT, "Mega Man 2: The Power Fighters (Asia 960708)";
     ROCKMAN2J, ThreeButton, UPRIGHT, "Rockman 2: The Power Fighters (Japan 960708)";
     MEGAMAN2H, ThreeButton, UPRIGHT, "Mega Man 2: The Power Fighters (Hispanic 960712)";
+    QNDREAM, FourSwitch, UPRIGHT, "Quiz Nanairo Dreams: Nijiirochou no Kiseki (Japan 960826)";
     XMVSF, SixButton, UPRIGHT, "X-Men Vs. Street Fighter (Europe 961004)";
     XMVSFR1, SixButton, UPRIGHT, "X-Men Vs. Street Fighter (Europe 960910)";
     XMVSFU, SixButton, UPRIGHT, "X-Men Vs. Street Fighter (USA 961023)";
@@ -194,6 +204,9 @@ cabinets! {
     XMVSFAR3, SixButton, UPRIGHT, "X-Men Vs. Street Fighter (Asia 960910)";
     XMVSFH, SixButton, UPRIGHT, "X-Men Vs. Street Fighter (Hispanic 961004)";
     XMVSFB, SixButton, UPRIGHT, "X-Men Vs. Street Fighter (Brazil 961023)";
+    BATCIR, FourPlayerTwoButton, UPRIGHT, "Battle Circuit (Europe 970319)";
+    BATCIRA, FourPlayerTwoButton, UPRIGHT, "Battle Circuit (Asia 970319)";
+    BATCIRJ, FourPlayerTwoButton, UPRIGHT, "Battle Circuit (Japan 970319)";
     VSAV, SixButton, UPRIGHT, "Vampire Savior: The Lord of Vampire (Europe 970519)";
     VSAVU, SixButton, UPRIGHT, "Vampire Savior: The Lord of Vampire (USA 970519)";
     VSAVJ, SixButton, UPRIGHT, "Vampire Savior: The Lord of Vampire (Japan 970519)";
@@ -238,11 +251,15 @@ cabinets! {
     SFA3U, SixButton, UPRIGHT, "Street Fighter Alpha 3 (USA 980904)";
     SFA3UR1, SixButton, UPRIGHT, "Street Fighter Alpha 3 (USA 980629)";
     SFA3US, SixButton, UPRIGHT, "Street Fighter Alpha 3 (USA 980616, SAMPLE Version)";
+    SFA3H, SixButtonTicket, UPRIGHT, "Street Fighter Alpha 3 (Hispanic 980904)";
+    SFA3HR1, SixButtonTicket, UPRIGHT, "Street Fighter Alpha 3 (Hispanic 980629)";
+    SFA3B, SixButtonTicket, UPRIGHT, "Street Fighter Alpha 3 (Brazil 980629)";
     SFZ3J, SixButton, UPRIGHT, "Street Fighter Zero 3 (Japan 980904)";
     SFZ3JR1, SixButton, UPRIGHT, "Street Fighter Zero 3 (Japan 980727)";
     SFZ3JR2, SixButton, UPRIGHT, "Street Fighter Zero 3 (Japan 980629)";
     SFZ3A, SixButton, UPRIGHT, "Street Fighter Zero 3 (Asia 980904)";
     SFZ3AR1, SixButton, UPRIGHT, "Street Fighter Zero 3 (Asia 980701)";
+    JYANGOKU, SoloTwoButton, UPRIGHT, "Jyangokushi: Haoh no Saihai (Japan 990527)";
     HSF2, SixButton, UPRIGHT, "Hyper Street Fighter II: The Anniversary Edition (USA 040202)";
     HSF2A, SixButton, UPRIGHT, "Hyper Street Fighter II: The Anniversary Edition (Asia 040202)";
     HSF2J, SixButton, UPRIGHT, "Hyper Street Fighter II: The Anniversary Edition (Japan 040202)";
@@ -253,6 +270,20 @@ cabinets! {
     GIGAWINGA, TwoButton, UPRIGHT, "Giga Wing (Asia 990222)";
     GIGAWINGH, TwoButton, UPRIGHT, "Giga Wing (Hispanic 990222)";
     GIGAWINGB, TwoButton, UPRIGHT, "Giga Wing (Brazil 990222)";
+    MMATRIX, OneButtonReversedLock, UPRIGHT, "Mars Matrix: Hyper Solid Shooting (USA 000412)";
+    MMATRIXA, OneButtonReversedLock, UPRIGHT, "Mars Matrix: Hyper Solid Shooting (Asia 000412)";
+    MMATRIXJ, OneButtonReversedLock, UPRIGHT, "Mars Matrix: Hyper Solid Shooting (Japan 000412)";
+    MPANG, OneButton, UPRIGHT, "Mighty! Pang (Europe 001010)";
+    MPANGR1, OneButton, UPRIGHT, "Mighty! Pang (Europe 000925)";
+    MPANGU, OneButton, UPRIGHT, "Mighty! Pang (USA 001010)";
+    MPANGJ, OneButton, UPRIGHT, "Mighty! Pang (Japan 001011)";
+    MPANGA, OneButton, UPRIGHT, "Mighty! Pang (Asia 001010)";
+    PZLOOP2, OneButtonPaddle, UPRIGHT, "Puzz Loop 2 (Europe 010302)";
+    PZLOOP2J, OneButtonPaddle, UPRIGHT, "Puzz Loop 2 (Japan 010226)";
+    PZLOOP2JR1, OneButtonPaddle, UPRIGHT, "Puzz Loop 2 (Japan 010205)";
+    PZLOOP2JP, OneButtonPaddle, PHOENIX, "Puzz Loop 2 (Japan 010201 Publicity)";
+    CHOKO, SoloThreeButton, UPRIGHT, "Janpai Puzzle Choukou (Japan 010820)";
+    CHOKOP, SoloThreeButton, PHOENIX, "Janpai Puzzle Choukou (Japan 010820 Publicity)";
     DIMAHOO, ThreeButton, ROTATED, "Dimahoo (Europe 000121)";
     DIMAHOOU, ThreeButton, ROTATED, "Dimahoo (USA 000121)";
     GMAHOU, ThreeButton, ROTATED, "Great Mahou Daisakusen (Japan 000121)";
@@ -263,6 +294,7 @@ cabinets! {
     PROGEARJ, ThreeButton, UPRIGHT, "Progear no Arashi (Japan 010117)";
     PROGEARA, ThreeButton, UPRIGHT, "Progear (Asia 010117)";
     DDTODD, FourPlayer, PHOENIX, "Dungeons & Dragons: Tower of Doom (Europe 940412 Phoenix Edition) (bootleg)";
+    ECOFGHTRD, ThreeButton, PHOENIX, "Eco Fighters (World 931203 Phoenix Edition) (bootleg)";
     SSF2UD, SixButton, PHOENIX, "Super Street Fighter II: The New Challengers (USA 930911 Phoenix Edition) (bootleg)";
     ARMWAR1D, ThreePlayer, PHOENIX, "Armored Warriors (Europe 941011 Phoenix Edition) (bootleg)";
     AVSPD, ThreePlayer, PHOENIX, "Alien vs. Predator (Europe 940520 Phoenix Edition) (bootleg)";
@@ -272,6 +304,8 @@ cabinets! {
     SSF2XJR1D, SixButton, PHOENIX, "Super Street Fighter II X: Grand Master Challenge (Japan 940223 Phoenix Edition) (bootleg)";
     XMCOTAR1D, SixButton, PHOENIX, "X-Men: Children of the Atom (Europe 950105 Phoenix Edition) (bootleg)";
     MSHUD, SixButton, PHOENIX, "Marvel Super Heroes (USA 951024 Phoenix Edition) (bootleg)";
+    CYBOTSUD, FourButtonHarness, PHOENIX, "Cyberbots: Fullmetal Madness (USA 950424 Phoenix Edition) (bootleg)";
+    CYBOTSJD, FourButtonHarness, PHOENIX, "Cyberbots: Fullmetal Madness (Japan 950424) (decrypted bootleg)";
     NWARRUD, SixButton, PHOENIX, "Night Warriors: Darkstalkers' Revenge (USA 950406 Phoenix Edition) (bootleg)";
     SFAD, SixButton, PHOENIX, "Street Fighter Alpha: Warriors' Dreams (Europe 950727 Phoenix Edition) (bootleg)";
     NINETEEN_XXD, TwoButton, PHOENIX_ROTATED, "19XX: The War Against Destiny (USA 951207 Phoenix Edition) (bootleg)";
@@ -283,6 +317,7 @@ cabinets! {
     SPF2XJD, TwoButton, PHOENIX, "Super Puzzle Fighter II X (Japan 960531 Phoenix Edition) (bootleg)";
     SFZ2ALD, SixButton, PHOENIX, "Street Fighter Zero 2 Alpha (Asia 960826 Phoenix Edition) (bootleg)";
     XMVSFU1D, SixButton, PHOENIX, "X-Men Vs. Street Fighter (USA 961004 Phoenix Edition) (bootleg)";
+    BATCIRD, FourPlayerTwoButton, PHOENIX, "Battle Circuit (Europe 970319 Phoenix Edition) (bootleg)";
     CSCLUB1D, ThreeButton, PHOENIX, "Capcom Sports Club (Europe 970722 Phoenix Edition) (bootleg)";
     MSHVSFU1D, SixButton, PHOENIX, "Marvel Super Heroes Vs. Street Fighter (USA 970625 Phoenix Edition) (bootleg)";
     SGEMFD, ThreeButton, PHOENIX, "Super Gem Fighter: Mini Mix (USA 970904 Phoenix Edition) (bootleg)";
@@ -296,8 +331,10 @@ cabinets! {
     GIGAWINGJD, TwoButton, PHOENIX, "Giga Wing (Japan 990223 Phoenix Edition) (bootleg)";
     NINETEEN_44D, TwoButton, PHOENIX, "1944: The Loop Master (USA 000620 Phoenix Edition) (bootleg)";
     DIMAHOUD, ThreeButton, PHOENIX_ROTATED, "Dimahoo (USA 000121 Phoenix Edition) (bootleg)";
+    MMATRIXD, OneButtonReversedLock, PHOENIX, "Mars Matrix: Hyper Solid Shooting (USA 000412 Phoenix Edition) (bootleg)";
     PROGEARUD, ThreeButton, PHOENIX, "Progear (USA 010117 Phoenix Edition) (bootleg)";
     PROGEARJD, ThreeButton, PHOENIX, "Progear no Arashi (Japan 010117 Phoenix Edition) (bootleg)";
     PROGEARJBL, ThreeButton, PHOENIX, "Progear no Arashi (Japan 010117) (decrypted bootleg)";
+    PZLOOP2JD, OneButtonPaddle, PHOENIX, "Puzz Loop 2 (Japan 010226 Phoenix Edition) (bootleg)";
     HSF2D, SixButton, PHOENIX, "Hyper Street Fighter II: The Anniversary Edition (Asia 040202 Phoenix Edition) (bootleg)";
 }

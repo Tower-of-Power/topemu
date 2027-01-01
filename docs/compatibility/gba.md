@@ -96,13 +96,12 @@ emulator setup used during development is described in
 ## How to report
 
 Per-game results belong in
-[Tower-of-Power/games](https://github.com/Tower-of-Power/games), with one issue
-per system, game and region. Titles are `[GBA] Game (Region)`, without
-`(World)`; the label is `sys:gba`. Translations and hacks have their own
-issues. Open a
-[new game entry](https://github.com/Tower-of-Power/games/issues/new?template=new-game.yml)
-or comment on the existing issue with a
-[test report](https://github.com/Tower-of-Power/games/issues/new?template=test-report.yml).
+[Tower-of-Power/games](https://github.com/Tower-of-Power/games):
+one record per dump in `compat/`, changed with a pull request. Open an issue only
+for a game with a problem, one for each system, game and region. Use the
+[problem form](https://github.com/Tower-of-Power/games/issues/new?template=new-game.yml).
+Titles are `[GBA] Game (Region)`. Omit `(World)`. The label is `sys:gba`.
+Translations and hacks have their own records.
 File emulator bugs in the
 [TopEmu tracker](https://github.com/Tower-of-Power/topemu/issues) and link the
 game report. Give CRC32, MD5, SHA-1 and byte size for each dump, the TopEmu

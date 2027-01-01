@@ -113,14 +113,12 @@ Name the board profile, the build, and the BIOS and cartridge member SHA-1s.
 Leave ROMs, BIOS files and private paths out of the report.
 
 Per-game results belong in
-[Tower-of-Power/games](https://github.com/Tower-of-Power/games): one issue
-per system, game and region. Titles are `[NEO] Game` or
-`[NEO] Game (Region)`. Omit `(World)`. Label is `sys:neogeo`.
-Open a
-[new game entry](https://github.com/Tower-of-Power/games/issues/new?template=new-game.yml)
-or comment on the canonical issue with a
-[test report](https://github.com/Tower-of-Power/games/issues/new?template=test-report.yml).
-The library's report action fills the new-game form with `sys:neogeo`.
+[Tower-of-Power/games](https://github.com/Tower-of-Power/games):
+one record per dump in `compat/`, changed with a pull request. Open an issue only
+for a game with a problem, one for each system, game and region. Use the
+[problem form](https://github.com/Tower-of-Power/games/issues/new?template=new-game.yml).
+Titles are `[NEO] Game` or `[NEO] Game (Region)`. Omit `(World)`.
+The label is `sys:neogeo`, and the library's report action fills the form with it.
 List CRC32, MD5, SHA-1 and the file size in bytes for each member dump.
 Leave ROMs, BIOS files, dumps and private paths out of the report.
 

@@ -214,6 +214,58 @@ pub static GIGAWINGB: RomSetDef = RomSetDef {
     ..RomSetDef::empty("gigawingb")
 };
 
+// [1] cps2.cpp:4918-4944,12827.
+#[rustfmt::skip]
+pub static MMATRIX: RomSetDef = RomSetDef {
+    device_sets: &[QSOUND.set_name],
+    regions: &regions(32, 8),
+    entries: &[
+        chip(program(0), "mmxu.03", 0xab65_b599, b"d4c35f5a6cf0b37a35c466f0e347a660b2e0b21b"),
+        chip(program(1), "mmxu.04", 0x0135_fc6c, b"e40c8fa51dcb300b3ee72dc7de137e0b39dea490"),
+        chip(program(2), "mmxu.05", 0xf1fd_2b84, b"d34816eff4af98009f94f5dd14097b39426e0468"),
+        chip(SECURITY, "mmatrix.key", 0x8ed6_6bc4, b"324d7bf9d95220ecab140b1385eba7087f1a9669"),
+        chip(Z80, "mmx.01", 0xc57e_8171, b"dedb92af1910d38727f816e6f507d25148f31b74"),
+        BANKS,
+        chip(pcm(0, 4), "mmx.11m", 0x4180_b39f, b"cabb1c358eae1bb6cfed07f5b92e4acd38650667"),
+        chip(pcm(1, 4), "mmx.12m", 0x95e2_2a59, b"b3431d170c0a1a0d826ad0af21300b9180e3f114"),
+        chip(words(0, 0, 4096), "mmx.13m", 0x0474_8718, b"d2e84d9dcc779c08469d815ccd709f30705954b8"),
+        chip(words(0, 1, 4096), "mmx.15m", 0x3807_4f44, b"2002c4862c156b314bc4f3372b713c48e0667ec3"),
+        chip(words(0, 2, 4096), "mmx.17m", 0xe463_5e35, b"48ef7a82df83b981ddd6138c241ca129ab770e8e"),
+        chip(words(0, 3, 4096), "mmx.19m", 0x4400_a3f2, b"d0aa805ccbb153896e5983da1c398d1df4f40371"),
+        chip(words(16, 0, 4096), "mmx.14m", 0xd52b_f491, b"2398895cfdcf86fc485472e33df2cc446539e977"),
+        chip(words(16, 1, 4096), "mmx.16m", 0x23f7_0780, b"691ee8964815b0ce54704e7feb59ca79b634f26d"),
+        chip(words(16, 2, 4096), "mmx.18m", 0x2562_c9d5, b"e7defc3d33db632c4035ae069f2f2332c58afaf5"),
+        chip(words(16, 3, 4096), "mmx.20m", 0x583a_9687, b"1d0b08b1e88509245db3c2090f0201938fd750b4"),
+    ],
+    ..RomSetDef::empty("mmatrix")
+};
+
+// [1] cps2.cpp:4946-4972,12828.
+#[rustfmt::skip]
+pub static MMATRIXA: RomSetDef = RomSetDef {
+    parent: Some("mmatrix"),
+    entries: &[
+        chip(program(0), "mmxa.03", 0x1d67_0ed7, b"10d1ae8f9586c658f73b2b27344c3c868fa2cb89"),
+        chip(program(1), "mmxa.04", 0x43be_66d2, b"e5b772c15320c7f8804d6fc6f8f2edc53012fce2"),
+        chip(program(2), "mmxa.05", 0x9bfe_3082, b"6119dee8e84e80243659ce43e90675a7a4409615"),
+        chip(SECURITY, "mmatrixa.key", 0xf6a9_44b4, b"f76aa23c0c19a1a220be9cf3c55a8617b3c3dce5"),
+    ],
+    ..RomSetDef::empty("mmatrixa")
+};
+
+// [1] cps2.cpp:4974-5000,12829.
+#[rustfmt::skip]
+pub static MMATRIXJ: RomSetDef = RomSetDef {
+    parent: Some("mmatrix"),
+    entries: &[
+        chip(program(0), "mmxj.03", 0x1d5d_e213, b"2d7ad9cb50540a14aa0ac564d4ab84a3779d595c"),
+        chip(program(1), "mmxj.04", 0xd943_a339, b"ae3d217b35f92fc727bda3b14f13f3658dab3dd8"),
+        chip(program(2), "mmxj.05", 0x0c8b_4abb, b"c136186b9f57d68c0b36f5a4273347f696a227c0"),
+        chip(SECURITY, "mmatrixj.key", 0x3b50_d889, b"fb749a5da0a799322ec131a15a017971e586c5fc"),
+    ],
+    ..RomSetDef::empty("mmatrixj")
+};
+
 // [1] cps2.cpp:3966-3990,12847.
 #[rustfmt::skip]
 pub static DIMAHOO: RomSetDef = RomSetDef {
@@ -374,6 +426,19 @@ pub static DIMAHOUD: RomSetDef = RomSetDef {
         PHOENIX,
     ],
     ..RomSetDef::empty("dimahoud")
+};
+
+// [1] cps2.cpp:12195-12221,12903.
+#[rustfmt::skip]
+pub static MMATRIXD: RomSetDef = RomSetDef {
+    parent: Some("mmatrix"),
+    entries: &[
+        chip(program(0), "mmxud.03", 0x3671_1e60, b"a192e786798f69320761017437ee4d2d47dc80c5"),
+        chip(program(1), "mmxud.04", 0x4687_226f, b"b831582f578eb1e40bce1d1cbf231e4c27f510cd"),
+        chip(program(2), "mmxud.05", 0x5212_4398, b"0a18b9d2a7e3335ddf7ff9ac5c5f8298951f8c67"),
+        PHOENIX,
+    ],
+    ..RomSetDef::empty("mmatrixd")
 };
 
 // [1] cps2.cpp:11906-11933,12905.
