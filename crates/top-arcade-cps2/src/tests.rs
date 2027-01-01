@@ -752,6 +752,38 @@ fn protected_program_space_is_deciphered_and_data_space_is_not() {
 }
 
 #[test]
+fn byte_reads_select_the_space_and_then_the_lane() {
+    let mut r = regions();
+    words(
+        &mut r.program,
+        0x100,
+        &[
+            0x103a, 0xfe, 0x13c0, 0xff, 0, // move.b ($200,pc),($ff0000).l by d0
+            0x103a, 0xf5, 0x13c0, 0xff, 1, // move.b ($201,pc),($ff0001).l by d0
+            0x1039, 0, 0x200, 0x13c0, 0xff, 2, // the same two bytes as data
+            0x1039, 0, 0x201, 0x13c0, 0xff, 3, // (upper, then lower)
+            0x60fe, 0x4e71,
+        ],
+    );
+    words(&mut r.program, 0x200, &[0x1122]);
+    let (mut media, hashes) = r.prepare(Profile::Synthetic).unwrap();
+    media.plain = media.program.clone();
+    words(&mut media.plain, 0x200, &[0xcafe]);
+    let mut b = Board::power_on(
+        Profile::Protected,
+        Panel::SixButton,
+        (media, hashes),
+        TIMING,
+        &[0xff; 128],
+    );
+    advance(&mut b, 2 * LINE_TICKS);
+    assert_eq!(
+        [b.peek_word(0xff_0000), b.peek_word(0xff_0002)],
+        [0xcafe, 0x1122]
+    );
+}
+
+#[test]
 fn configuration_takes_part_in_identity_and_cannot_be_missing_or_erased() {
     let program = [0; 0x100];
     let mut first = 1;
