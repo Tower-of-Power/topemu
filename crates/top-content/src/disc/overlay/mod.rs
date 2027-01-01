@@ -107,8 +107,8 @@ use super::{
     coding::{self, PAYLOAD, SECTOR, TimelineHasher},
     family,
     import::{
-        Anomalies, CANCEL_STRIDE, CachedIdentity, ensure_running, read_identity_cache,
-        write_identity_cache,
+        Anomalies, CANCEL_STRIDE, CachedIdentity, ensure_running, identity_step,
+        read_identity_cache, write_identity_cache,
     },
     model::{BuiltDisc, BuiltTrack},
     stream::{DataTrackHasher, DataTrackHashes},
@@ -799,6 +799,7 @@ fn hash(
     built: &BuiltDisc,
     options: &ImportOptions<'_>,
 ) -> Result<Identity, DiscError> {
+    let _step = identity_step(built.lead_out);
     let mut timeline = TimelineHasher::new(built, &disc.beneath)?;
     let mut evidence = disc
         .beneath

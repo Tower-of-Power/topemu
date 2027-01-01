@@ -743,6 +743,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         );
         Running {
             slowdown: super::slowdown::Suggestions::default(),
+            speed_line: super::speed_line::SpeedLine::default(),
             gba_sensors: staged.gba_sensors(),
             live_m92,
             diagnostic_run,

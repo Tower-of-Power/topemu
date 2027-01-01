@@ -69,6 +69,7 @@ mod pcfx_symbols;
 pub(crate) mod pro;
 pub(crate) mod psx;
 mod replay;
+pub(crate) mod report;
 mod settings_key;
 pub(crate) mod snes;
 mod source;
@@ -1038,6 +1039,7 @@ pub(crate) fn stage_game_traced(
     fallback: Option<(&str, &crate::folders::GameFiles)>,
     trace: &crate::load_trace::Trace,
 ) -> Result<Staged, Refusal> {
+    report::file(source);
     let paired = mode1::saved_at_source(config, source).is_some();
     if source.member.is_none() && mld::is_mmi(&source.path) {
         if let Ok(info) = top_content::mmi::MediaInfo::probe(&source.path)
@@ -1236,12 +1238,15 @@ pub(crate) fn stage_disc(
     };
     let path = top_runtime::mdcd::disc_image_path(&source.path)
         .map_err(|error| refuse(error.to_string()))?;
+    let span = trace.step("disc_system");
     let probe = ngcd::inspect(
         &path,
         &top_content::ImportOptions::new(),
         &ngcd::launch_options(folders, config),
     )
     .map_err(|error| refuse(error.to_string()))?;
+    drop(span);
+    report::disc(&probe.evidence);
     // An explicit Mega CD for a disc of another system (ADR-0064 §6.3, rule 5).
     if retry_mega_cd
         && let DiscIdentification::Identified(
@@ -1398,12 +1403,14 @@ pub(crate) fn stage_selected_disc(
     {
         streaming.preload = Some(game);
     }
+    let open = trace.step("disc_open");
     let imported = imported
         .map(|choice| choice.open(&streaming))
         .transpose()
         .map_err(|error| {
             Refusal::new(source, None, Problem::new(error.to_string(), "Disc import"))
         })?;
+    drop(open);
     let mut staged = match family {
         top_content::DiscFamily::NeoGeoCd => ngcd::stage(config, folders, source, imported, trace),
         top_content::DiscFamily::Sega => {
