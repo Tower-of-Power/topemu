@@ -16,6 +16,10 @@
 //! 3. Cartridge reads retain the request class, including line fills.
 //!    Array reads and flash command responses take distinct paths. The
 //!    cipher is in `cartridge.rs`.
+//! 4. The model visits only the CPU edges where the board has work: a bus
+//!    beat, a grant, a flash or video deadline, a DMAC start or a watchdog
+//!    event. The CPU runs its private cycles up to the next one. Each
+//!    skipped edge is one where this model would leave its state unchanged.
 //!
 //! # Known unknowns
 //! U-5680/5681/5682/5691. Priority, idle insertion, IO latency and
@@ -32,7 +36,7 @@
 use crate::{Board, CLOCK, Event, cartridge::AccessClass, state::Registers};
 use top_bus::{
     Access, AsyncIn, Bus, Cycle, CycleKind, CycleStatus, Finish, Limit, Master, Received, SampleAt,
-    Size,
+    Size, Stop,
 };
 use top_sh7604::{Inputs, ProcessorRequest, ProcessorTime, Scalars};
 use top_state::Pod;
@@ -123,6 +127,11 @@ impl Slot {
 
     fn period(self) -> u64 {
         u64::from(self.clocks) * CLOCK
+    }
+
+    /// First beat of an open slot after an edge.
+    fn next_beat(self, at: u64) -> u64 {
+        self.start + (at.saturating_sub(self.start) / self.period() + 1) * self.period()
     }
 
     fn timing(self) -> Access {
@@ -239,13 +248,15 @@ struct Pins<'a> {
     bcr2: u16,
     wcr: u16,
     held: bool,
+    until: u64,
 }
 
 impl Bus<ProcessorTime> for Pins<'_> {
     fn cycle(&mut self, r: &ProcessorRequest) -> Access {
         // The Arcade grid has seven ticks per SH-2 clock too.
         debug_assert_eq!(r.request.edge % CLOCK, 0);
-        let at = self.regs.tick;
+        // A new request can come from an edge that the board did not visit.
+        let at = self.regs.tick.max(r.request.edge);
         let slot = &mut self.regs.slots[usize::from(r.master)];
         if slot.width != 0 {
             debug_assert_eq!(slot.seq, r.seq);
@@ -321,7 +332,7 @@ impl Bus<ProcessorTime> for Pins<'_> {
     }
     fn dismiss(&mut self, _: u8, _: u64) {}
     fn until(&self) -> u64 {
-        self.regs.tick + 1
+        self.until
     }
     fn charge(&mut self, nominal: u16) -> u32 {
         u32::from(nominal)
@@ -329,7 +340,94 @@ impl Bus<ProcessorTime> for Pins<'_> {
 }
 
 impl Board {
-    pub(super) fn bus_edge(&mut self, emit: &mut impl FnMut(u64, Event)) {
+    /// Process the CPU edge at the current tick, then let the CPU run its
+    /// private cycles. Returns the next edge where the board has work, at
+    /// most `last`. From `last` on the caller decides, so the answer there
+    /// is the following edge.
+    pub(super) fn bus_edge(&mut self, last: u64, emit: &mut impl FnMut(u64, Event)) -> u64 {
+        let at = self.tick();
+        let near = at + CLOCK;
+        let stop = self.visit(emit);
+        let inputs = self.regs.pins();
+        if at >= last
+            || self.cpu.external_reset_pending(&inputs)
+            || self.cpu.state().tas_between_transfers()
+        {
+            return near;
+        }
+        let mut next = self.horizon(last);
+        if stop == Stop::Dormant {
+            next = next.min(self.wake());
+        } else if self.cpu.now() < next && self.cpu.state().pending_transfers()[0].is_none() {
+            // No client can start before `next`, so arbitration stays as the
+            // edge left it. A register write ends the run at its own slot.
+            let limit = Limit {
+                until: next,
+                steps: u32::MAX,
+            };
+            let mut bus = Pins {
+                timing: self.config.timing,
+                bcr2: self.cpu.state().peripherals.bcr2(),
+                wcr: self.cpu.state().peripherals.wcr(),
+                held: self.video.busy() || self.cpu.dma_retains_bus(),
+                until: next,
+                regs: &mut self.regs,
+            };
+            if self.cpu.run(&mut bus, &inputs, limit) == Stop::Dormant {
+                next = next.min(self.wake());
+            }
+            next = next.min(self.transfer(0));
+        }
+        next.max(near).next_multiple_of(CLOCK)
+    }
+
+    /// First work of the board after this edge, except what the CPU asks
+    /// for on the way. An early answer only costs a visit.
+    fn horizon(&self, last: u64) -> u64 {
+        let near = self.tick() + CLOCK;
+        let mut next = last
+            .min(self.flash.regs.next)
+            .min(self.video.deadline())
+            .min(self.transfer(0))
+            .min(self.transfer(1));
+        if self.video.waiting() {
+            next = next.min(near.max(self.regs.free));
+        }
+        [
+            self.cpu.next_dma_start(near),
+            self.cpu.next_sci_edge(),
+            self.cpu.next_watchdog_event(),
+        ]
+        .into_iter()
+        .flatten()
+        .fold(next, u64::min)
+    }
+
+    /// Next beat of a granted transfer, or the first edge that can grant a
+    /// posted one. An open video beat holds the port until its deadline.
+    fn transfer(&self, master: usize) -> u64 {
+        match self.cpu.state().pending_transfers()[master] {
+            Some(p) if p.granted => self.regs.slots[master].next_beat(self.tick()),
+            Some(_) if self.video.busy() => self.video.deadline(),
+            Some(p) => self
+                .regs
+                .free
+                .max(self.tick().max(p.req.request.edge) + CLOCK),
+            None => u64::MAX,
+        }
+    }
+
+    /// Next edge that can wake a sleeping CPU. The interrupt pins pass a
+    /// filter of five samples, after which only the chip's own clocks count.
+    fn wake(&self) -> u64 {
+        if self.cpu.now() < self.regs.irl_since + 5 * CLOCK {
+            0
+        } else {
+            self.cpu.dormant_deadline()
+        }
+    }
+
+    fn visit(&mut self, emit: &mut impl FnMut(u64, Event)) -> Stop {
         let at = self.tick();
         self.flash.settle(at);
         let mut tas = self.cpu.state().tas_between_transfers();
@@ -365,6 +463,7 @@ impl Board {
             bcr2: self.cpu.state().peripherals.bcr2(),
             wcr: self.cpu.state().peripherals.wcr(),
             held: self.video.busy() || tas,
+            until: limit.until,
         };
         if self.cpu.service_watchdog(&mut bus, &inputs, at)
             || self.cpu.external_reset_pending(&inputs)
@@ -380,7 +479,7 @@ impl Board {
         }
         bus.held = self.video.busy() || (retained && !tas);
         self.cpu.skip_to(at);
-        self.cpu.run(&mut bus, &inputs, limit);
+        self.cpu.run(&mut bus, &inputs, limit)
     }
 
     fn strobe(&mut self, req: ProcessorRequest, emit: &mut impl FnMut(u64, Event)) {

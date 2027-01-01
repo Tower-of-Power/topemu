@@ -276,21 +276,24 @@ impl Board {
     }
 
     /// Process the CPU edges before `until`. Between events a crystal
-    /// period only moves the beam and the PCM divider.
+    /// period only moves the beam and the PCM divider. The last edge is
+    /// always visited, so a cut finds every clock up to date.
     fn coast(&mut self, until: u64, emit: &mut impl FnMut(u64, Event)) {
+        let last = until.saturating_sub(1) / CLOCK * CLOCK;
         while self.regs.tick < until {
             let at = self.regs.tick;
-            if at % CLOCK == 0 {
-                self.bus_edge(emit);
+            let next = if at % CLOCK == 0 {
+                self.bus_edge(last, emit)
+            } else {
+                at.next_multiple_of(CLOCK)
             }
-            let next = (at / CLOCK * CLOCK + CLOCK).min(until);
-            // At most seven ticks, far inside the range of the phase.
-            self.regs.phase += u32::try_from(next - at).unwrap_or(0) * CRYSTAL_HZ;
-            while self.regs.phase > GRID_HZ {
-                self.regs.phase -= GRID_HZ;
-                self.video.coast();
-                self.audio.coast();
-            }
+            .min(until);
+            let phase = u64::from(self.regs.phase) + (next - at) * u64::from(CRYSTAL_HZ);
+            let periods = (phase - 1) / u64::from(GRID_HZ);
+            // The rest is in 1..=GRID_HZ. No line ends before the event.
+            self.regs.phase = u32::try_from(phase - periods * u64::from(GRID_HZ)).unwrap_or(1);
+            self.video.coast(u32::try_from(periods).unwrap_or(0));
+            self.audio.coast(periods);
             self.regs.tick = next;
         }
     }
@@ -300,7 +303,7 @@ impl Board {
         let at = self.tick();
         let mut blank = false;
         if at % CLOCK == 0 {
-            self.bus_edge(emit);
+            self.bus_edge(at, emit);
         }
         self.regs.phase += CRYSTAL_HZ;
         if self.regs.phase > GRID_HZ {
