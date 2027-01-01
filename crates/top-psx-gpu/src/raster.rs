@@ -3,13 +3,8 @@
 //! each of them (crate header, notes 14 to 17).
 
 use crate::gpu::signed11;
-use crate::pixel::Canvas;
+use crate::pixel::{Canvas, FRACTION, Sample};
 use crate::setup::{Shape, Vertex};
-
-/// Fraction bits of an interpolated value.
-const FRACTION: u32 = 12;
-/// One half in that format.
-const HALF: i32 = 1 << (FRACTION - 1);
 
 /// Draws one shape.
 pub(crate) fn draw(canvas: &mut Canvas<'_>, shape: &Shape, shaded: bool) {
@@ -23,30 +18,6 @@ pub(crate) fn draw(canvas: &mut Canvas<'_>, shape: &Shape, shaded: bool) {
 /// Division by a positive number, rounded up.
 const fn ceil_div(value: i32, by: i32) -> i32 {
     -(-value).div_euclid(by)
-}
-
-/// The colour and the texture coordinates at one pixel, as fixed-point
-/// numbers of which the eight integer bits count.
-#[derive(Clone, Copy)]
-struct Sample([i32; 5]);
-
-impl Sample {
-    fn of(vertex: &Vertex) -> Self {
-        Self(vertex.parts().map(|part| (part << FRACTION) + HALF))
-    }
-
-    /// Moves by a number of steps. Overflow only touches bits above the
-    /// eight that count.
-    fn advance(&mut self, slope: &[i32; 5], steps: i32) {
-        for (value, slope) in self.0.iter_mut().zip(slope) {
-            *value = value.wrapping_add(slope.wrapping_mul(steps));
-        }
-    }
-
-    fn parts(self) -> ([u8; 3], [u8; 2]) {
-        let [red, green, blue, column, row] = self.0.map(|value| (value >> FRACTION) as u8);
-        ([red, green, blue], [column, row])
-    }
 }
 
 /// The colour and texture gradients of a triangle (note 16).
@@ -126,11 +97,9 @@ fn triangle(canvas: &mut Canvas<'_>, corners: &[Vertex; 3], shaded: bool) {
         let shift = signed11(left as u32) - left;
         let columns = canvas.columns(left + shift, long.max(short) + shift);
         canvas.span(&columns, false, shaded);
-        let mut sample = plane.at(columns.start - shift, y);
-        for x in columns {
-            let (colour, texel) = sample.parts();
-            canvas.plot(x, line, colour, texel);
-            sample.advance(&plane.across, 1);
+        if !columns.is_empty() {
+            let sample = plane.at(columns.start - shift, y);
+            canvas.row(&columns, line, sample, &plane.across);
         }
     }
 }
@@ -158,8 +127,9 @@ fn line(canvas: &mut Canvas<'_>, [mut start, mut end]: [Vertex; 2]) {
             y += (2 * step * dy.abs() + steps) / (2 * steps) * dy.signum();
         }
         let (x, y) = (signed11(x as u32), signed11(y as u32));
-        if canvas.has_line(y) && !canvas.columns(x, x + 1).is_empty() {
-            canvas.plot(x, y, sample.parts().0, [0; 2]);
+        let columns = canvas.columns(x, x + 1);
+        if canvas.has_line(y) && !columns.is_empty() {
+            canvas.row(&columns, y, sample, &slope);
         }
         sample.advance(&slope, 1);
     }
@@ -171,27 +141,23 @@ fn rectangle(
     (width, height): (i32, i32),
     flip: (bool, bool),
 ) {
-    let [first_u, first_v] = corner.texel;
-    let texel = |first: u8, distance: i32, backwards: bool| {
-        let distance = distance as u8;
-        if backwards {
-            first.wrapping_sub(distance)
-        } else {
-            first.wrapping_add(distance)
-        }
-    };
+    let mut first = *corner;
     // Backwards, u starts at the odd column of its pair (note 14).
-    let first_u = first_u | u8::from(flip.0);
+    first.texel[0] |= u8::from(flip.0);
+    let step = |backwards: bool| (if backwards { -1 } else { 1 }) << FRACTION;
+    let across = [0, 0, 0, step(flip.0), 0];
+    let down = [0, 0, 0, 0, step(flip.1)];
     for y in corner.y..corner.y + height {
         if !canvas.has_line(y) {
             continue;
         }
-        let v = texel(first_v, y - corner.y, flip.1);
         let columns = canvas.columns(corner.x, corner.x + width);
         canvas.span(&columns, true, false);
-        for x in columns {
-            let u = texel(first_u, x - corner.x, flip.0);
-            canvas.plot(x, y, corner.colour, [u, v]);
+        if !columns.is_empty() {
+            let mut sample = Sample::of(&first);
+            sample.advance(&across, columns.start - corner.x);
+            sample.advance(&down, y - corner.y);
+            canvas.row(&columns, y, sample, &across);
         }
     }
 }

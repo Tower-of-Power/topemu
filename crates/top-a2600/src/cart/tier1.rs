@@ -952,7 +952,11 @@ impl Cartridge for Mapper {
         match self.scheme {
             Scheme::Fe if self.latches.fe_armed => {
                 self.latches.fe_armed = false;
-                self.select_rom(cycle, 0, u8::from(byte & 0x20 == 0));
+                // D7 and D6 gate the switch, whatever the cycle carries: a code
+                // address, an opcode or data.
+                if byte & 0xc0 == 0xc0 {
+                    self.select_rom(cycle, 0, u8::from(byte & 0x20 == 0));
+                }
             }
             Scheme::Fe => self.latches.fe_armed = cycle.pin_address == 0x01fe,
             Scheme::ThreeF

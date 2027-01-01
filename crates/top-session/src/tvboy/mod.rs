@@ -361,6 +361,8 @@ impl OptionSet for TvBoySession {
         (key == MCU_KEY).then(|| match self.system.machine().board().mcu().variant() {
             Variant::Mc6801U4 => "u4",
             Variant::Hd6801V0P => "v0p",
+            // No cartridge has it.
+            Variant::Mc6803 => "mc6803",
         })
     }
 }

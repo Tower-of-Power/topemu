@@ -5,7 +5,7 @@
 use crate::{
     ArcadeMachine as Machine, BoardId, CabinetInput, LoadedRegions, Parameters, Scalars, Sink,
     drivers::{atomiswave, model1, naomi},
-    frogger, test_board,
+    frogger, irem_m52, test_board,
 };
 use core::num::NonZeroU64;
 use top_core::{
@@ -158,6 +158,10 @@ impl Arcade {
                 Machine::Frogger(frogger::Frogger::new(game, regions, *bank)?),
                 instance,
             ),
+            (BoardId::IremM52, [a, b]) if kept.is_none() => Self::start(
+                Machine::IremM52(irem_m52::Cabinet::new(game, regions, [*a, *b])?),
+                instance,
+            ),
             (BoardId::Model1, [a, b, c]) => Self::start(
                 Machine::Model1(model1::Cabinet::new(
                     game,
@@ -277,7 +281,8 @@ impl Arcade {
             | BoardId::Model1
             | BoardId::MidwayYUnit
             | BoardId::MidwayTUnit
-            | BoardId::MidwayWolfUnit => {
+            | BoardId::MidwayWolfUnit
+            | BoardId::IremM52 => {
                 return Err(StateError::InvalidScalar);
             }
             BoardId::Atomiswave => {
@@ -593,4 +598,17 @@ impl ArcadeExt for System<Arcade> {
         self.access(&owner::KEY)
             .replace_state(|state| top_state::decode(state, Form::Positional, input, scratch))
     }
+}
+
+/// Makes an Atomiswave cabinet bring every clock up to the present before each
+/// part, as the reference for its clocks that run free.
+#[cfg(test)]
+pub(crate) fn settle_atomiswave_each_part(system: &mut System<Arcade>) -> Result<(), StateError> {
+    system.access(&owner::KEY).edit(|machine| {
+        let Machine::Atomiswave(cabinet) = machine else {
+            return Err(StateError::InvalidScalar);
+        };
+        cabinet.settle_each_part = true;
+        Ok(((), false))
+    })
 }
