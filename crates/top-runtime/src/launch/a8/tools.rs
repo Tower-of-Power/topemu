@@ -286,7 +286,14 @@ impl Options {
             .as_ref()
             .map(|path| {
                 let path = base.join(path);
-                Folder::scan(&path).map_err(|error| ToolLaunchError::File { path, error })
+                let slots = [
+                    Slot::A8XegsCombined,
+                    Slot::A8XegsOs,
+                    Slot::A8Basic,
+                    Slot::A8XegsGame,
+                ];
+                Folder::scan_for(&path, &slots)
+                    .map_err(|error| ToolLaunchError::File { path, error })
             })
             .transpose()?
             .unwrap_or_default();

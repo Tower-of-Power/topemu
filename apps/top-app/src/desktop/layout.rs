@@ -159,8 +159,10 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                     self.settings_window.game().unwrap_or_default(),
                     &save_dir,
                 );
-                self.options.set_ngcd_status(status);
-                status.universe_cdz_blank_card
+                status.is_some_and(|status| {
+                    self.options.set_ngcd_status(status);
+                    status.universe_cdz_blank_card
+                })
             } else {
                 false
             };

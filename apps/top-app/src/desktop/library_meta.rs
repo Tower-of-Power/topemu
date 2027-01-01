@@ -134,6 +134,28 @@ impl LibraryMeta {
         }
     }
 
+    /// Take the place of records that were kept before the file was read, and
+    /// add to `loaded` what the player did in that time.
+    pub(super) fn adopt(&mut self, loaded: Self) {
+        let early = std::mem::replace(self, loaded);
+        for (records, early) in [
+            (&mut self.games, early.games),
+            (&mut self.builtin, early.builtin),
+        ] {
+            for (key, early) in early {
+                // Its date added only says when it was first drawn.
+                if !early.favourite && early.played.is_none() && early.system.is_none() {
+                    continue;
+                }
+                let record = records.entry(key).or_default();
+                record.favourite |= early.favourite;
+                record.played = record.played.max(early.played);
+                record.system = early.system.or(record.system.take());
+                self.dirty = true;
+            }
+        }
+    }
+
     /// The record of a title, made if there is none.
     fn record(&mut self, locator: &Locator) -> &mut Record {
         match locator {
@@ -286,6 +308,34 @@ mod tests {
 
     fn gone(name: &str) -> Locator {
         Source::file(PathBuf::from("no-such-folder-for-library-meta").join(name)).into()
+    }
+
+    #[test]
+    fn what_the_player_did_before_the_file_was_read_is_added_to_it() {
+        let known = gone("known.md");
+        let new = gone("new.md");
+        let drawn = gone("drawn.md");
+        let mut saved = LibraryMeta {
+            path: Some("library-meta.toml".into()),
+            ..LibraryMeta::default()
+        };
+        saved.observe(&known, 10);
+        saved.played(&known, 20);
+        saved.dirty = false;
+
+        let mut meta = LibraryMeta::default();
+        meta.observe(&known, 100);
+        meta.observe(&drawn, 100);
+        meta.played(&known, 101);
+        meta.toggle_favourite(&new);
+        meta.adopt(saved);
+
+        assert!(meta.dirty && meta.path.is_some());
+        let record = meta.games[&key(known.file().unwrap())].clone();
+        assert_eq!((record.added, record.played), (Some(10), Some(101)));
+        assert!(meta.games[&key(new.file().unwrap())].favourite);
+        // The date of a first look at an empty library is no date added.
+        assert!(!meta.games.contains_key(&key(drawn.file().unwrap())));
     }
 
     #[test]

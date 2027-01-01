@@ -179,7 +179,11 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                         self.library.forget(removed, current);
                     }
                     if location == DataFolder::Root {
-                        self.library.relocate(self.library_cache_path());
+                        if self.library_waits.is_some() {
+                            self.read_library();
+                        } else {
+                            self.library.relocate(self.library_cache_path());
+                        }
                     }
                     let added = current
                         .iter()
@@ -216,6 +220,27 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             Err(error) => self.report(error),
         }
     }
+}
+
+/// Where this machine keeps what the app can make again. No cloud service
+/// synchronises it, unlike the data folder.
+pub(super) fn cache_directory() -> io::Result<PathBuf> {
+    let set = |name| env::var_os(name).filter(|path| !path.is_empty());
+    let folder = if cfg!(target_os = "windows") {
+        set("LOCALAPPDATA").map(|path| PathBuf::from(path).join("TopEmu").join("Cache"))
+    } else if cfg!(target_os = "macos") {
+        set("HOME").map(|home| {
+            PathBuf::from(home)
+                .join("Library/Caches")
+                .join("org.topemu.tower-of-power")
+        })
+    } else {
+        set("XDG_CACHE_HOME")
+            .map(PathBuf::from)
+            .or_else(|| set("HOME").map(|home| PathBuf::from(home).join(".cache")))
+            .map(|path| path.join("topemu"))
+    };
+    folder.ok_or_else(|| io::Error::other("no cache directory"))
 }
 
 pub(super) fn config_directory() -> io::Result<PathBuf> {

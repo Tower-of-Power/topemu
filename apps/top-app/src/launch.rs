@@ -2216,11 +2216,9 @@ fn stage_bytes_with_key(
         .map_err(|error| refuse(Some(&key), load_error::from_start(&error, &files.save)))?
         .flatten();
     drop(span);
-    let span = trace.step("firmware_scan");
     // The same build the runtime makes, so its refusal arrives now.
     let firmware =
         crate::bios::MdFirmware::resolve(Some(config), &key, rom, Some(&folders.default_bios()));
-    drop(span);
     let span = trace.step("core_preflight");
     let svp_cartridge_boot = if let Some(mars) = mars {
         preflight_mars(
@@ -2322,7 +2320,7 @@ pub(crate) fn mars_session<const PEER: bool>(
     pro: Option<top_session::ProMount>,
     save: Option<&[u8]>,
 ) -> io::Result<top_session::NativeSession<top_session::S32xProfile<false, true, PEER>>> {
-    let bios = top_runtime::firmware::mars_bios(&firmware.mars)?;
+    let bios = top_runtime::firmware::mars_bios(firmware.mars())?;
     if let Some(pro) = pro {
         return settings
             .load_s32x_pro_profile::<PEER>(bytes, firmware.tmss(settings)?, bios, pro, save)
@@ -2731,10 +2729,9 @@ impl Staged {
                 if md.settings.value(top_session::TMSS_KEY) == Some("on") {
                     info.firmware.push(
                         md.firmware
-                            .tmss
-                            .as_ref()
+                            .tmss_path()
                             .map_or_else(crate::bios::diagnostic_open_tmss, |path| {
-                                Firmware::File("TMSS boot ROM", path.clone())
+                                Firmware::File("TMSS boot ROM", path.to_owned())
                             }),
                     );
                 }
@@ -2749,7 +2746,7 @@ impl Staged {
                         "32X slave SH-2 BIOS",
                     ]
                     .into_iter()
-                    .zip(&md.firmware.mars)
+                    .zip(md.firmware.mars())
                     {
                         if let Some(path) = image {
                             info.firmware.push(Firmware::File(name, path.clone()));
@@ -2757,10 +2754,10 @@ impl Staged {
                     }
                 }
                 if self.board.short.contains("SVP")
-                    && let Some(path) = &md.firmware.svp
+                    && let Some(path) = md.firmware.svp()
                 {
                     info.firmware
-                        .push(Firmware::File("SVP internal ROM", path.clone()));
+                        .push(Firmware::File("SVP internal ROM", path.to_owned()));
                 }
                 if let Some(attached) = attached {
                     info.system = "Mega Drive + Mega CD";
@@ -3968,7 +3965,7 @@ impl Staged {
                     rom: &bytes,
                     format: Format::Auto,
                     tmss: firmware.tmss(&settings)?,
-                    svp_path: firmware.svp.as_deref(),
+                    svp_path: firmware.svp(),
                     save,
                     instance: std::num::NonZeroU64::MIN,
                 })?;
@@ -4623,10 +4620,7 @@ pub(crate) mod tests {
             .insert("svp".into(), picked.to_str().unwrap().into());
         let staged = stage(&config, &scratch.0, &cart).unwrap();
         assert!(!staged.svp_cartridge_boot);
-        assert_eq!(
-            staged.md().unwrap().firmware.svp.as_deref(),
-            Some(picked.as_path())
-        );
+        assert_eq!(staged.md().unwrap().firmware.svp(), Some(picked.as_path()));
     }
 
     #[test]

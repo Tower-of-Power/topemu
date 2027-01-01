@@ -32,7 +32,7 @@ use sha1::{Digest as _, Sha1};
 use sha2::Sha256;
 use top_content::{
     FamilyResolution, ResidentDisc, Source,
-    firmware::images,
+    firmware::{identity::local_first, images},
     jaguar::{self, Media},
 };
 use top_host_api::{EnhancementClass, OptionCategory, OptionDef, OptionValue};
@@ -684,9 +684,15 @@ impl Slot {
         let fits = match self.accepted() {
             // A dump of a real board carries that board's serial number.
             Some((len, _)) if self == Self::Skunkboard => {
-                skunkboard_image(&read_bounded(path, len)?)
+                images::size(path)? == len
+                    && images::fact(path, "jag-skunkboard", |bytes| {
+                        skunkboard_image(bytes).to_string()
+                    })? == "true"
             }
-            Some((len, hashes)) => hashes.contains(&sha1_hex(&read_bounded(path, len)?).as_str()),
+            Some((len, hashes)) => {
+                images::size(path)? == len
+                    && hashes.contains(&images::identify(path)?.sha1_hex().as_str())
+            }
             None => Cartridge::parse(&read_bounded(path, MAX_CARTRIDGE)?, format_of(path)).is_ok(),
         };
         if fits {
@@ -744,11 +750,17 @@ fn scan(folder: &Path) -> Vec<Dump> {
     images::scan(
         folder,
         |len| [BOOT_LEN, WAVE_LEN, CD_LEN, SKUNKBOARD_LEN].contains(&len),
-        |bytes| Some(sha1_hex(bytes)),
+        |image| Some(image.identity.sha1_hex()),
     )
     .into_iter()
     .map(|(sha1, path)| Dump { path, sha1 })
     .collect()
+}
+
+/// [`scan`] for a start: cloud-only files are read only when the others are
+/// not enough.
+fn launch_scan(folder: &Path, is_enough: impl Fn(&[Dump]) -> bool) -> Vec<Dump> {
+    local_first(|| scan(folder), |dumps| is_enough(dumps))
 }
 
 fn find(dumps: &[Dump], sha1: &str) -> Option<PathBuf> {
@@ -778,8 +790,8 @@ fn skunkboard_firmware(config: &Config, folder: &Path) -> Result<Vec<u8>, Box<Pr
     let path = bios::path(config, slot.key())
         .map(Path::to_owned)
         .or_else(|| {
-            let dumps = scan(folder);
-            SKUNKBOARD_SHA1.iter().find_map(|sha1| find(&dumps, sha1))
+            let newest = |dumps: &[Dump]| SKUNKBOARD_SHA1.iter().find_map(|sha1| find(dumps, sha1));
+            newest(&launch_scan(folder, |dumps| newest(dumps).is_some()))
         })
         .ok_or_else(|| {
             let folder = folder.display().to_string();
@@ -1018,7 +1030,6 @@ fn machine(
 ) -> Result<Machine, Box<Problem>> {
     let cd = board == Board::Cd;
     let system = if cd { System::JaguarCd } else { System::Jaguar };
-    let dumps = scan(folder);
     let image = |slot: Slot, path: Option<PathBuf>, len: u64| {
         path.map(|path| {
             read_bounded(&path, len).map_err(|error| {
@@ -1036,15 +1047,30 @@ fn machine(
     let wanted = boot_setting(config, game)?;
     let chosen_boot = image(Slot::Boot, chosen(Slot::Boot), BOOT_LEN)?;
     let chosen_sha1 = chosen_boot.as_deref().map(sha1_hex);
-    let ((_, boot_name, console, boot_sha1), boot_fallback) = select_rom(
-        program,
-        cd,
-        wanted,
-        chosen_sha1.as_deref(),
-        &dumps,
-        hardcore(config),
-    )
-    .ok_or_else(|| need_development_rom(folder))?;
+    let unit = if cd {
+        expansion(config, game)
+    } else {
+        Expansion::Retail
+    };
+    let cd_image = match unit {
+        Expansion::Retail => (Slot::CdRetail, CD_RETAIL_SHA1),
+        Expansion::Developer => (Slot::CdDeveloper, CD_DEVELOPER_SHA1),
+    };
+    let hardcore = hardcore(config);
+    let select =
+        |dumps: &[Dump]| select_rom(program, cd, wanted, chosen_sha1.as_deref(), dumps, hardcore);
+    let dumps = launch_scan(folder, |dumps| {
+        let has = |sha1: &str| find(dumps, sha1).is_some();
+        let boot = select(dumps).is_some_and(|((key, _, console, sha1), fallback)| {
+            fallback.is_none()
+                && wanted.is_none_or(|wanted| wanted == "auto" || wanted == key)
+                && (console == Console::TopEmu || chosen_sha1.as_deref() == Some(sha1) || has(sha1))
+        });
+        boot && (chosen(Slot::Wave).is_some() || has(WAVE_SHA1))
+            && (!cd || chosen(cd_image.0).is_some() || has(cd_image.1))
+    });
+    let ((_, boot_name, console, boot_sha1), boot_fallback) =
+        select(&dumps).ok_or_else(|| need_development_rom(folder))?;
     // An upload may need another ROM than the one chosen for cartridges.
     let boot_bytes = match chosen_boot {
         _ if console == Console::TopEmu => None,
@@ -1058,16 +1084,8 @@ fn machine(
         chosen(Slot::Wave).or_else(|| find(&dumps, WAVE_SHA1)),
         WAVE_LEN,
     )?;
-    let unit = if cd {
-        expansion(config, game)
-    } else {
-        Expansion::Retail
-    };
     let cd_bytes = if cd {
-        let (slot, sha1) = match unit {
-            Expansion::Retail => (Slot::CdRetail, CD_RETAIL_SHA1),
-            Expansion::Developer => (Slot::CdDeveloper, CD_DEVELOPER_SHA1),
-        };
+        let (slot, sha1) = cd_image;
         image(slot, chosen(slot).or_else(|| find(&dumps, sha1)), CD_LEN)?
     } else {
         None
@@ -1164,20 +1182,21 @@ fn recorded_firmware(
     config: &Config,
     folders: &Folders,
 ) -> io::Result<Firmware> {
-    let dumps = scan(&folders.path(DataFolder::Bios, config));
-    let image = |slot, sha256| recorded_image(config, &dumps, slot, sha256);
-    let boot_rom = recorded
-        .needs_boot_rom()
-        .then(|| image((Slot::Boot, BOOT_LEN), recorded.boot_rom))
-        .flatten();
-    let wave_rom = image((Slot::Wave, WAVE_LEN), recorded.wave_rom);
-    recorded
-        .resolve(boot_rom.as_deref(), wave_rom.as_deref())
-        .map_err(|error| {
-            // Only a replacement boot ROM has no known SHA-1.
-            let boot_rom = crate::diagnostic_log::hex(&recorded.boot_rom);
-            firmware_refusal(error, Some(format!("SHA-256 {boot_rom}")))
-        })
+    let resolve = || {
+        let dumps = scan(&folders.path(DataFolder::Bios, config));
+        let image = |slot, sha256| recorded_image(config, &dumps, slot, sha256);
+        let boot_rom = recorded
+            .needs_boot_rom()
+            .then(|| image((Slot::Boot, BOOT_LEN), recorded.boot_rom))
+            .flatten();
+        let wave_rom = image((Slot::Wave, WAVE_LEN), recorded.wave_rom);
+        recorded.resolve(boot_rom.as_deref(), wave_rom.as_deref())
+    };
+    local_first(resolve, Result::is_ok).map_err(|error| {
+        // Only a replacement boot ROM has no known SHA-1.
+        let boot_rom = crate::diagnostic_log::hex(&recorded.boot_rom);
+        firmware_refusal(error, Some(format!("SHA-256 {boot_rom}")))
+    })
 }
 
 /// A checked Jaguar session ready to start.

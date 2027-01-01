@@ -13,7 +13,7 @@ use std::{
 
 use sha2::{Digest, Sha256};
 
-use super::{Folder, Known, Slot, images};
+use super::{Folder, Known, Slot, identity::local_first, images};
 
 pub use top_cart::nes::fds::{FDS_BIOS_LEN, FDS_BIOS_SHA256, FdsLoadError};
 
@@ -145,7 +145,7 @@ pub fn resolve_fds_bios_with_expected(
         return load_verified_bios_file(path, expected_sha256);
     }
     let detected = if expected_sha256 == FDS_BIOS_SHA256 {
-        Folder::scan(bios_dir)
+        Folder::scan_for(bios_dir, &[Slot::FdsBios])
             .ok()
             .and_then(|folder| folder.detected(Slot::FdsBios).map(|dump| dump.path.clone()))
     } else {
@@ -160,14 +160,17 @@ pub fn resolve_fds_bios_with_expected(
 }
 
 fn scan_folder_for_sha256(bios_dir: &Path, expected_sha256: [u8; 32]) -> Option<PathBuf> {
-    images::scan(
-        bios_dir,
-        |len| len == FDS_BIOS_SIZE,
-        |bytes| (Sha256::digest(bytes)[..] == expected_sha256).then_some(()),
-    )
-    .into_iter()
-    .next()
-    .map(|((), path)| path)
+    let find = || {
+        images::scan(
+            bios_dir,
+            |len| len == FDS_BIOS_SIZE,
+            |image| (image.identity.sha256 == expected_sha256).then_some(()),
+        )
+    };
+    local_first(find, |found| !found.is_empty())
+        .into_iter()
+        .next()
+        .map(|((), path)| path)
 }
 
 fn load_verified_bios_file(
@@ -211,7 +214,7 @@ fn load_verified_bios_file(
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use super::{super::identity::Identity, *};
     use crate::firmware::{Dump, Folder};
     use std::fs;
 
@@ -232,7 +235,8 @@ mod tests {
         let empty = Folder::default();
         assert!(empty.resolve(Slot::FdsBios, None, None).is_none());
 
-        let unverified = Dump::identify("disksys.rom".into(), &[0; FDS_BIOS_LEN], &[]);
+        let unverified =
+            Dump::identify("disksys.rom".into(), &Identity::of(&[0; FDS_BIOS_LEN]), &[]);
         assert!(unverified.validate_slot(Slot::FdsBios).is_err());
         let folder = Folder {
             dumps: vec![unverified],

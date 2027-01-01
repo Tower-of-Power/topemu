@@ -4,7 +4,10 @@ use std::{
     borrow::Cow,
     fs, io,
     path::{Path, PathBuf},
-    sync::mpsc::{self, Receiver, Sender},
+    sync::{
+        Arc, OnceLock,
+        mpsc::{self, Receiver, Sender},
+    },
 };
 
 use top_content::{PcfxBoard, firmware::snes::chips::ChipRom};
@@ -13,12 +16,21 @@ use top_i18n::t;
 use top_platform_sdl::{Window, choose_firmware, choose_folder};
 use top_runtime::{
     config::{Config, ConfigFile},
-    firmware::{Dump, Folder, Slot, images},
+    firmware::{Dump, Folder, Slot, identity, images},
 };
 use top_session::{CdRegion, MdSettings, SmsBios, SmsBoard, TMSS_KEY};
-use top_ui::settings::{AlternativeBoot, BiosEdit, BiosImage, BiosImages, BiosPage, BiosRow};
+use top_ui::settings::{
+    AlternativeBoot, BiosEdit, BiosImage, BiosImages, BiosPage, BiosRow, BiosScan,
+};
 
 use crate::launch::{a2600, gb, jag, neogeo, ngcd, ngp, pcecd, pceld, pcfx, snes, tdo};
+
+// Git ignores every folder named `bios`.
+#[path = "bios_scan.rs"]
+mod scan;
+
+pub(crate) use scan::Wake;
+use scan::{Background, Update};
 
 /// The PC-FX board whose BIOS `key` names.
 fn pcfx_board(key: &str) -> Option<PcfxBoard> {
@@ -38,8 +50,18 @@ pub(crate) fn x32cd_firmware(
     default_folder: &Path,
     settings: &MdSettings,
 ) -> Result<(top_session::S32xCdFirmware, Dump), top_runtime::firmware::S32xCdFirmwareError> {
-    let folder = path(config, FOLDER).unwrap_or(default_folder);
-    let folder = Folder::scan(folder).unwrap_or_default();
+    let directory = path(config, FOLDER).unwrap_or(default_folder);
+    let cd = settings.cd_region().map(Slot::for_cd);
+    let mars: Vec<_> = MARS
+        .into_iter()
+        .filter(|slot| path(config, slot.key()).is_none())
+        .collect();
+    let slots: Vec<_> = cd.iter().chain(&mars).copied().collect();
+    let folder = Folder::scan_until(directory, &slots, |folder| {
+        mars.iter().all(|&slot| folder.detected(slot).is_some())
+            && cd.is_none_or(|slot| has_cd_image(config, folder, game, slot))
+    })
+    .unwrap_or_default();
     let chosen = settings
         .cd_region()
         .map(|region| {
@@ -104,6 +126,11 @@ fn cd_image(
                 MissingChoice(t!("md-bios-missing-for-game", hash = short_hash(own))),
             )
         })
+}
+
+/// Whether the files of `folder` are enough for [`cd_image`].
+fn has_cd_image(config: &Config, folder: &Folder, game: &str, slot: Slot) -> bool {
+    matches!(cd_image(config, folder, game, slot), Ok(Some(_)))
 }
 
 /// The image a game chose for itself is gone. Its text is the whole refusal.
@@ -269,11 +296,12 @@ const SMS_BIOS_BOARDS: [SmsBoard; 4] = [
     SmsBoard::GameGear3155378Ntsc,
 ];
 
+const SMS_BIOS_SIZE: &str = "The BIOS file size does not fit this board profile.";
+
 fn read_sms_bios(board: SmsBoard, path: &Path) -> io::Result<SmsBios> {
     let read = || {
         let (bytes, _) = images::read(path, board.bios_capacity() as u64 + 1)?;
-        SmsBios::new(board, bytes.into_boxed_slice())
-            .map_err(|_| io::Error::other("The BIOS file size does not fit this board profile."))
+        SmsBios::new(board, bytes.into_boxed_slice()).map_err(|_| io::Error::other(SMS_BIOS_SIZE))
     };
     read().map_err(|error| io::Error::new(error.kind(), format!("{}: {error}", path.display())))
 }
@@ -298,22 +326,28 @@ fn sms_revisions(board: SmsBoard) -> &'static [&'static str] {
 }
 
 /// A BIOS for `board` in the folder or its archives, whatever its name.
-fn find_sms_bios(board: SmsBoard, folder: &Path) -> Option<(SmsBios, PathBuf)> {
+fn find_sms_path(board: SmsBoard, folder: &Path) -> Option<PathBuf> {
     let revisions = sms_revisions(board);
-    let found = images::scan(
-        folder,
-        |len| matches!(len, 0x400 | 0x2000 | 0x2_0000 | 0x4_0000),
-        |bytes| {
-            let bios = SmsBios::new(board, bytes.into()).ok()?;
-            let name = bios.revision()?;
-            let rank = revisions.iter().position(|revision| *revision == name)?;
-            Some((rank, bios))
+    let found = identity::local_first(
+        || {
+            images::scan(
+                folder,
+                |len| {
+                    matches!(len, 0x400 | 0x2000 | 0x2_0000 | 0x4_0000)
+                        && len <= board.bios_capacity() as u64
+                },
+                |image| {
+                    let name = SmsBios::revision_of(&image.identity.sha256)?;
+                    revisions.iter().position(|revision| *revision == name)
+                },
+            )
         },
+        |found| !found.is_empty(),
     );
     found
         .into_iter()
-        .min_by_key(|((rank, _), _)| *rank)
-        .map(|((_, bios), path)| (bios, path))
+        .min_by_key(|(rank, _)| *rank)
+        .map(|(_, path)| path)
 }
 
 pub(crate) fn sms_firmware(
@@ -340,12 +374,19 @@ pub(crate) fn sms_movie_firmware(
         .and_then(|file| read_sms_bios(board, file).ok())
         .filter(wanted);
     chosen.or_else(|| {
-        let found = images::scan(
-            path(config, FOLDER).unwrap_or(default_folder),
-            |len| len <= board.bios_capacity() as u64,
-            |bytes| SmsBios::new(board, bytes.into()).ok().filter(wanted),
+        let found = identity::local_first(
+            || {
+                images::scan(
+                    path(config, FOLDER).unwrap_or(default_folder),
+                    |len| len <= board.bios_capacity() as u64,
+                    |image| (image.identity.sha256 == sha256).then_some(()),
+                )
+            },
+            |found| !found.is_empty(),
         );
-        found.into_iter().next().map(|(bios, _)| bios)
+        found
+            .into_iter()
+            .find_map(|((), path)| read_sms_bios(board, &path).ok().filter(wanted))
     })
 }
 
@@ -370,8 +411,49 @@ fn located_sms_firmware(
     };
     let named = folder.join(name);
     match read_sms_bios(board, &named) {
-        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(find_sms_bios(board, folder)),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            let found = find_sms_path(board, folder)
+                .and_then(|path| Some((read_sms_bios(board, &path).ok()?, path)));
+            Ok(found.filter(|(bios, _)| bios.revision().is_some()))
+        }
         result => result.map(|bios| Some((bios, named))),
+    }
+}
+
+/// The file that [`located_sms_firmware`] takes and its digest, from what is
+/// known of each file.
+fn identified_sms_firmware(
+    board: SmsBoard,
+    config: &Config,
+    default_folder: &Path,
+) -> io::Result<Option<([u8; 32], PathBuf)>> {
+    let Some(name) = board.bios_filename() else {
+        return Ok(None);
+    };
+    if config.bios.get(name).and_then(toml::Value::as_bool) == Some(false) {
+        return Ok(None);
+    }
+    let identify = |path: &Path| {
+        let digest = || {
+            let size = images::size(path)?;
+            if size == 0 || size > board.bios_capacity() as u64 {
+                return Err(io::Error::other(SMS_BIOS_SIZE));
+            }
+            Ok(images::identify(path)?.sha256)
+        };
+        digest()
+            .map_err(|error| io::Error::new(error.kind(), format!("{}: {error}", path.display())))
+    };
+    if let Some(selected) = path(config, name) {
+        return identify(selected).map(|digest| Some((digest, selected.to_owned())));
+    }
+    let folder = path(config, FOLDER).unwrap_or(default_folder);
+    let named = folder.join(name);
+    match identify(&named) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            Ok(find_sms_path(board, folder).and_then(|path| Some((identify(&path).ok()?, path))))
+        }
+        result => result.map(|digest| Some((digest, named))),
     }
 }
 
@@ -394,7 +476,7 @@ pub(crate) fn snes_stock_ipl(
     let Some(dir) = path(config, FOLDER).or(default_folder) else {
         return Ok(None);
     };
-    let folder = Folder::scan(dir).unwrap_or_default();
+    let folder = Folder::scan_for(dir, &[Slot::SnesIpl]).unwrap_or_default();
     let Some(found) = folder.resolve(Slot::SnesIpl, None, None) else {
         return Ok(None);
     };
@@ -411,6 +493,9 @@ pub(crate) fn snes_stock_ipl(
 /// Mega CD regions in the order Automatic prefers them.
 const CD_REGIONS: [CdRegion; 3] = [CdRegion::Usa, CdRegion::Japan, CdRegion::Europe];
 
+/// The boot ROMs of a 32X.
+const MARS: [Slot; 3] = [Slot::Mars68k, Slot::MarsMaster, Slot::MarsSlave];
+
 /// [`x32cd_firmware`] for a 32X cartridge with the CD unit attached, with the
 /// rule of [`MdFirmware::fit_attached_cd`].
 pub(crate) fn attached_x32cd_firmware(
@@ -425,23 +510,72 @@ pub(crate) fn attached_x32cd_firmware(
 }
 
 /// Firmware for one launch. Both the preflight and the runtime use these paths.
-#[derive(Clone)]
+///
+/// Each image is looked for when it is first asked for, so a launch reads only
+/// the files that can hold firmware of its own machine.
+#[derive(Clone, Default)]
 pub(crate) struct MdFirmware {
-    pub tmss: Option<PathBuf>,
-    pub svp: Option<PathBuf>,
+    /// `None` has no firmware at all.
+    search: Option<Arc<Search>>,
+    tmss: OnceLock<Option<PathBuf>>,
+    svp: OnceLock<Option<PathBuf>>,
+    mars: OnceLock<[Option<PathBuf>; 3]>,
     /// By [`CD_REGIONS`]. The error is why the game's own choice is unusable.
-    cd: [Result<Option<PathBuf>, String>; 3],
-    pub mars: [Option<PathBuf>; 3],
+    cd: [OnceLock<Result<Option<PathBuf>, String>>; 3],
 }
 
-impl Default for MdFirmware {
-    fn default() -> Self {
-        Self {
-            tmss: None,
-            svp: None,
-            cd: [Ok(None), Ok(None), Ok(None)],
-            mars: [None, None, None],
-        }
+/// Where [`MdFirmware`] looks.
+struct Search {
+    config: Option<Config>,
+    game: String,
+    cart: PathBuf,
+    folder: Option<PathBuf>,
+}
+
+impl Search {
+    /// The file the player chose for `slot`.
+    fn chosen(&self, slot: Slot) -> Option<&Path> {
+        path(self.config.as_ref()?, slot.key())
+    }
+
+    fn scan(&self, slots: &[Slot], is_enough: impl Fn(&Folder) -> bool) -> Folder {
+        self.folder
+            .as_deref()
+            .filter(|_| !slots.is_empty())
+            .and_then(|folder| Folder::scan_until(folder, slots, is_enough).ok())
+            .unwrap_or_default()
+    }
+
+    fn find<const N: usize>(&self, slots: [Slot; N]) -> [Option<PathBuf>; N] {
+        let open: Vec<_> = slots
+            .into_iter()
+            .filter(|&slot| self.chosen(slot).is_none())
+            .collect();
+        let found = |folder: &Folder, slot| {
+            folder.resolve(slot, self.chosen(slot), Some(self.cart.as_path()))
+        };
+        let folder = self.scan(&open, |folder| {
+            open.iter().all(|&slot| found(folder, slot).is_some())
+        });
+        slots.map(|slot| found(&folder, slot))
+    }
+
+    fn cd(&self, region: CdRegion) -> Result<Option<PathBuf>, String> {
+        let slot = Slot::for_cd(region);
+        let Some(config) = &self.config else {
+            let [path] = self.find([slot]);
+            return Ok(path);
+        };
+        // A game's own choice is a digest, which only the folder can answer.
+        let slots = if has_cd_image(config, &Folder::default(), &self.game, slot) {
+            Vec::new()
+        } else {
+            vec![slot]
+        };
+        let folder = self.scan(&slots, |folder| {
+            has_cd_image(config, folder, &self.game, slot)
+        });
+        cd_image(config, &folder, &self.game, slot).map_err(|error| error.to_string())
     }
 }
 
@@ -452,43 +586,73 @@ impl MdFirmware {
         cart: &Path,
         default_folder: Option<&Path>,
     ) -> Self {
-        let folder = config
-            .and_then(|config| path(config, FOLDER))
-            .or(default_folder)
-            .and_then(|dir| Folder::scan(dir).ok())
-            .unwrap_or_default();
-        let resolve = |slot: Slot| {
-            folder.resolve(
-                slot,
-                config.and_then(|config| path(config, slot.key())),
-                Some(cart),
-            )
-        };
         Self {
-            tmss: if config.is_some_and(builtin_tmss) {
-                None
-            } else {
-                resolve(Slot::Tmss)
-            },
-            svp: resolve(Slot::Svp),
-            mars: [Slot::Mars68k, Slot::MarsMaster, Slot::MarsSlave].map(resolve),
-            cd: CD_REGIONS.map(|region| {
-                let slot = Slot::for_cd(region);
-                config.map_or_else(
-                    || Ok(resolve(slot)),
-                    |config| {
-                        cd_image(config, &folder, game, slot).map_err(|error| error.to_string())
-                    },
-                )
-            }),
+            search: Some(Arc::new(Search {
+                config: config.cloned(),
+                game: game.to_owned(),
+                cart: cart.to_owned(),
+                folder: config
+                    .and_then(|config| path(config, FOLDER))
+                    .or(default_folder)
+                    .map(Path::to_owned),
+            })),
+            ..Self::default()
         }
     }
 
+    fn find<const N: usize>(&self, slots: [Slot; N]) -> [Option<PathBuf>; N] {
+        self.search
+            .as_ref()
+            .map_or_else(|| [const { None }; N], |search| search.find(slots))
+    }
+
+    /// The TMSS boot ROM, or `None` for the built-in one.
+    pub(crate) fn tmss_path(&self) -> Option<&Path> {
+        let builtin = self
+            .search
+            .as_ref()
+            .and_then(|search| search.config.as_ref())
+            .is_some_and(builtin_tmss);
+        self.tmss
+            .get_or_init(|| {
+                if builtin {
+                    return None;
+                }
+                let [path] = self.find([Slot::Tmss]);
+                path
+            })
+            .as_deref()
+    }
+
+    pub(crate) fn svp(&self) -> Option<&Path> {
+        self.svp
+            .get_or_init(|| {
+                let [path] = self.find([Slot::Svp]);
+                path
+            })
+            .as_deref()
+    }
+
+    /// The boot ROMs of the 32X, in the order of [`MARS`].
+    pub(crate) fn mars(&self) -> &[Option<PathBuf>; 3] {
+        self.mars.get_or_init(|| self.find(MARS))
+    }
+
+    pub(crate) fn set_mars(&mut self, paths: [Option<PathBuf>; 3]) {
+        self.mars = paths.into();
+    }
+
     fn cd_for(&self, region: CdRegion) -> Result<Option<&PathBuf>, &String> {
-        CD_REGIONS
-            .iter()
-            .position(|&other| other == region)
-            .map_or(Ok(None), |at| self.cd[at].as_ref().map(Option::as_ref))
+        let (Some(search), Some(at)) = (
+            &self.search,
+            CD_REGIONS.iter().position(|&other| other == region),
+        ) else {
+            return Ok(None);
+        };
+        self.cd[at]
+            .get_or_init(|| search.cd(region))
+            .as_ref()
+            .map(Option::as_ref)
     }
 
     /// A cartridge with the CD unit attached boots on its own, so under
@@ -531,7 +695,7 @@ impl MdFirmware {
         if settings.value(TMSS_KEY) != Some("on") {
             return Ok(Box::new([]));
         }
-        let Some(path) = &self.tmss else {
+        let Some(path) = self.tmss_path() else {
             return Ok(Box::default());
         };
         Slot::Tmss
@@ -539,7 +703,7 @@ impl MdFirmware {
             .map(Vec::into_boxed_slice)
             .map_err(|error| {
                 io::Error::other(TmssError {
-                    path: path.clone(),
+                    path: path.to_owned(),
                     error,
                 })
             })
@@ -587,13 +751,21 @@ type Choice = (Picker, io::Result<Option<PathBuf>>);
 struct NgcdStatus {
     options: [Option<String>; 3],
     save_dir: PathBuf,
-    status: ngcd::ProfileStatus,
+    /// Tells a late answer from the one that is waited for.
+    number: u64,
+    status: Option<ngcd::ProfileStatus>,
 }
 
 pub(crate) struct Settings {
     pub page: BiosPage,
     default_folder: PathBuf,
+    /// Builds the page on a worker. Without it each change reads the folder
+    /// at once.
+    background: Option<Background>,
     ngcd_status: Option<NgcdStatus>,
+    ngcd_requests: u64,
+    /// Why the last chosen file was refused. A page that arrives keeps it.
+    notice: Option<String>,
     /// Keep a refused selection separate from the configured image. Switching
     /// language must not depend on the rejected file still being there.
     pcfx_rejection: Option<(String, crate::load_error::LaunchMessage)>,
@@ -603,18 +775,47 @@ pub(crate) struct Settings {
 }
 
 impl Settings {
+    /// The page with every file checked.
+    #[cfg(test)]
     pub fn new(config: &Config, default_folder: PathBuf) -> Self {
+        let mut settings = Self::waiting(config, default_folder);
+        settings.rescan(config);
+        settings
+    }
+
+    /// The page before the BIOS folder is read: nothing is opened. Call
+    /// [`Self::start`] or [`Self::refresh`] to fill it in.
+    pub fn waiting(config: &Config, default_folder: PathBuf) -> Self {
         let (send, receive) = mpsc::channel();
-        let page = snapshot(config, &default_folder);
+        let page = BiosPage {
+            folder: path(config, FOLDER)
+                .unwrap_or(&default_folder)
+                .display()
+                .to_string(),
+            folder_overridden: path(config, FOLDER).is_some(),
+            scan: Some(BiosScan::default()),
+            ..BiosPage::default()
+        };
         Self {
             page,
             default_folder,
+            background: None,
             ngcd_status: None,
+            ngcd_requests: 0,
+            notice: None,
             pcfx_rejection: None,
             send,
             receive,
             pending: None,
         }
+    }
+
+    /// Fill the page in on a worker, now and after each change. `wake` runs
+    /// when [`Self::poll`] has something new. `cache` is the file that keeps
+    /// the identities of the firmware files between two starts.
+    pub fn start(&mut self, config: &Config, wake: Wake, cache: Option<PathBuf>) {
+        self.background = Some(Background::new(wake, cache));
+        self.rescan(config);
     }
 
     pub fn refresh(&mut self, config: &Config, default_folder: PathBuf) {
@@ -625,25 +826,51 @@ impl Settings {
     fn rescan(&mut self, config: &Config) {
         self.ngcd_status = None;
         self.pcfx_rejection = None;
-        self.page = snapshot(config, &self.default_folder);
+        self.notice = None;
+        self.page.note = None;
+        if !self.request_page(config) {
+            self.page = snapshot(config, &self.default_folder);
+        }
+    }
+
+    /// Ask the worker for the page. `false` if there is none.
+    fn request_page(&mut self, config: &Config) -> bool {
+        let asked = self
+            .background
+            .as_ref()
+            .is_some_and(|background| background.scan(config, &self.default_folder).is_ok());
+        if asked {
+            let folder = path(config, FOLDER);
+            self.page.folder_overridden = folder.is_some();
+            self.page.folder = folder.unwrap_or(&self.default_folder).display().to_string();
+            self.page.scan.get_or_insert_default();
+        }
+        asked
     }
 
     pub(crate) fn refresh_channelf(&mut self, config: &Config) {
+        if self.request_page(config) {
+            return;
+        }
+        let slots = &top_content::firmware::channelf::SLOTS;
         let directory = path(config, FOLDER).unwrap_or(&self.default_folder);
-        let folder = Folder::scan(directory).unwrap_or_default();
-        self.replace_rows(slot_rows(
-            config,
-            &folder,
-            &top_content::firmware::channelf::SLOTS,
-        ));
+        let folder = Folder::scan_for(directory, slots).unwrap_or_default();
+        self.replace_rows(slot_rows(config, &folder, slots));
     }
 
     pub(crate) fn refresh_tdo(&mut self, config: &Config) {
+        if self.request_page(config) {
+            return;
+        }
         let directory = path(config, FOLDER).unwrap_or(&self.default_folder);
         self.replace_rows(tdo::bios_rows(config, directory));
     }
 
     pub(crate) fn refresh_pcfx(&mut self, config: &Config) {
+        if self.request_page(config) {
+            self.localize_pcfx_rejection();
+            return;
+        }
         let directory = path(config, FOLDER).unwrap_or(&self.default_folder);
         self.replace_rows(pcfx::bios_rows(config, directory));
         self.localize_pcfx_rejection();
@@ -676,12 +903,13 @@ impl Settings {
         self.ngcd_status = None;
     }
 
+    /// What a Neo Geo CD game starts with, or `None` while that is looked up.
     pub fn ngcd_status(
         &mut self,
         config: &Config,
         game: &str,
         save_dir: &Path,
-    ) -> &ngcd::ProfileStatus {
+    ) -> Option<&ngcd::ProfileStatus> {
         let options = ngcd::profile_options(config, game);
         if self
             .ngcd_status
@@ -689,17 +917,46 @@ impl Settings {
             .is_none_or(|status| status.options != options || status.save_dir != save_dir)
         {
             let directory = path(config, FOLDER).unwrap_or(&self.default_folder);
+            self.ngcd_requests += 1;
+            let number = self.ngcd_requests;
+            let asked = self.background.as_ref().is_some_and(|background| {
+                background
+                    .ngcd_status(number, config, game, directory, save_dir)
+                    .is_ok()
+            });
             self.ngcd_status = Some(NgcdStatus {
                 options,
                 save_dir: save_dir.to_path_buf(),
-                status: ngcd::profile_status(config, game, directory, save_dir),
+                number,
+                status: (!asked).then(|| ngcd::profile_status(config, game, directory, save_dir)),
             });
         }
-        &self
-            .ngcd_status
-            .as_ref()
-            .expect("resolved profile status")
-            .status
+        self.ngcd_status.as_ref()?.status.as_ref()
+    }
+
+    /// Take what the worker found. Returns whether something is new.
+    fn receive_updates(&mut self, locale: &top_i18n::LocaleSnapshot) -> bool {
+        let mut changed = false;
+        while let Some(update) = self.background.as_ref().and_then(Background::poll) {
+            changed = true;
+            match update {
+                Update::Page(_, page) => {
+                    self.page = page;
+                    if let Some(notice) = &self.notice {
+                        self.page.note = Some(notice.clone());
+                    }
+                    let () = top_i18n::with_locale(locale, || self.localize_pcfx_rejection());
+                }
+                Update::Ngcd(number, answer) => {
+                    if let Some(status) = &mut self.ngcd_status
+                        && status.number == number
+                    {
+                        status.status = Some(answer);
+                    }
+                }
+            }
+        }
+        changed
     }
 
     pub fn edit(&mut self, edit: BiosEdit, config: &mut ConfigFile) -> io::Result<()> {
@@ -785,8 +1042,9 @@ impl Settings {
         config: &mut ConfigFile,
         locale: &top_i18n::LocaleSnapshot,
     ) -> io::Result<bool> {
+        let updated = self.receive_updates(locale);
         let Ok((picker, choice)) = self.receive.try_recv() else {
-            return Ok(false);
+            return Ok(updated);
         };
         if let Some(path) = choice? {
             top_i18n::with_locale(locale, || self.choose(config, picker, &path))?;
@@ -824,13 +1082,16 @@ impl Settings {
             Picker::Jag(slot) => slot.inspect(path),
             Picker::Pcfx(board) => {
                 if let Err(reason) = pcfx::inspect(path, board) {
+                    self.notice = None;
                     self.pcfx_rejection = Some((images::label(path), reason));
                     self.localize_pcfx_rejection();
                     return Ok(());
                 }
                 Ok(())
             }
-            Picker::Pac(slot) => top_runtime::firmware::sega_pac_bios(path, slot.0).map(|_| ()),
+            Picker::Pac(slot) => {
+                top_runtime::firmware::inspect_sega_pac_bios(path, slot.0).map(|_| ())
+            }
             Picker::Supercharger => a2600::inspect_bios(path),
             Picker::GameBoy(role) => gb::inspect_bios(role, path),
             Picker::Pocket(role) => ngp::inspect_bios(role, path),
@@ -847,7 +1108,9 @@ impl Settings {
             Ok(value) => self.store(config, key, Some(value.into())),
             Err(error) => {
                 self.pcfx_rejection = None;
-                self.page.note = Some(format!("Could not use {}. {error}", path.display()));
+                let notice = format!("Could not use {}. {error}", path.display());
+                self.page.note = Some(notice.clone());
+                self.notice = Some(notice);
                 Ok(())
             }
         }
@@ -868,7 +1131,8 @@ impl Settings {
         let saved = config.save_preserving_defaults();
         if saved.is_err() {
             config.settings.bios = previous;
-        } else if key == FOLDER
+        } else if self.background.is_some()
+            || key == FOLDER
             || key == a2600::BIOS_KEY
             || gb::bios_role(key).is_some()
             || ngp::bios_role(key).is_some()
@@ -883,9 +1147,11 @@ impl Settings {
         {
             self.rescan(&config.settings);
         } else if let Some(slot) = PacSlot::from_key(key) {
-            let folder =
-                Folder::scan(path(&config.settings, FOLDER).unwrap_or(&self.default_folder))
-                    .unwrap_or_default();
+            let folder = Folder::scan_for(
+                path(&config.settings, FOLDER).unwrap_or(&self.default_folder),
+                &CD_REGIONS.map(Slot::for_cd),
+            )
+            .unwrap_or_default();
             if let Some(row) = self.page.rows.iter_mut().find(|row| row.key == key) {
                 *row = slot.row(&config.settings, &folder);
             }
@@ -898,6 +1164,7 @@ impl Settings {
             }
         } else {
             self.pcfx_rejection = None;
+            self.notice = None;
             let cached_sms_rows = self.page.rows.split_off(Slot::ALL.len());
             self.page = page_with_sms_rows(&config.settings, &self.default_folder, cached_sms_rows);
         }
@@ -938,10 +1205,13 @@ impl PacSlot {
         path(config, self.key())
             .map(Path::to_owned)
             .or_else(|| {
-                Folder::scan(dir)
-                    .ok()?
-                    .detected_sega_pac(self.0)
-                    .map(|dump| dump.path.clone())
+                let slots = CD_REGIONS.map(Slot::for_cd);
+                Folder::scan_until(dir, &slots, |folder| {
+                    folder.detected_sega_pac(self.0).is_some()
+                })
+                .ok()?
+                .detected_sega_pac(self.0)
+                .map(|dump| dump.path.clone())
             })
             .ok_or_else(|| io::Error::other(format!("Choose {} in Settings → BIOS.", self.label())))
     }
@@ -972,8 +1242,8 @@ impl PacSlot {
             )
         };
         if let Some(path) = picked {
-            match top_runtime::firmware::sega_pac_bios(path, self.0) {
-                Ok((_, dump)) => row.status = report(&dump),
+            match top_runtime::firmware::inspect_sega_pac_bios(path, self.0) {
+                Ok(dump) => row.status = report(&dump),
                 Err(error) => {
                     row.status = format!("Unavailable · {} · {error}", path.display());
                     row.warning = true;
@@ -1114,6 +1384,7 @@ fn filtered(full: &BiosPage, keep: impl Fn(&str) -> bool) -> BiosPage {
         folder: full.folder.clone(),
         folder_overridden: full.folder_overridden,
         note: full.note.clone(),
+        scan: full.scan.clone(),
         rows: full
             .rows
             .iter()
@@ -1371,6 +1642,7 @@ fn page_with_sms_rows(
         folder: dir.display().to_string(),
         folder_overridden: path(config, FOLDER).is_some(),
         note: folder_error,
+        scan: None,
         rows,
         images: CD_REGIONS
             .map(|region| cd_images(config, &folder, region))
@@ -1533,16 +1805,15 @@ fn slot_rows(config: &Config, folder: &Folder, slots: &[Slot]) -> Vec<BiosRow> {
 
 fn sms_row(board: SmsBoard, config: &Config, default_folder: &Path) -> BiosRow {
     let key = board.bios_filename().expect("SMS firmware slot");
-    let (status, warning, supplied) =
-        match located_sms_firmware(board, config, Some(default_folder)) {
-            Ok(Some((bios, path))) => (
-                format!("{} · {}", name(&path), bios.notice()),
-                bios.revision().is_none(),
-                true,
-            ),
-            Ok(None) => ("Direct cartridge boot".into(), false, false),
-            Err(error) => (format!("Unavailable · {error}"), true, true),
-        };
+    let (status, warning, supplied) = match identified_sms_firmware(board, config, default_folder) {
+        Ok(Some((digest, path))) => (
+            format!("{} · {}", name(&path), SmsBios::notice_of(&digest)),
+            SmsBios::revision_of(&digest).is_none(),
+            true,
+        ),
+        Ok(None) => ("Direct cartridge boot".into(), false, false),
+        Err(error) => (format!("Unavailable · {error}"), true, true),
+    };
     BiosRow {
         key,
         label: board.label(),

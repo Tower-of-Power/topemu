@@ -153,13 +153,16 @@ pub(crate) fn find_bios(config: &Config, folder: &Path, role: Role) -> Option<Pa
     if let Some(chosen) = crate::bios::path(config, bios_key(role)) {
         return Some(chosen.to_owned());
     }
-    let found = firmware::scan(folder);
-    let inventory: Vec<_> = found.iter().map(|(entry, _)| *entry).collect();
-    let chosen = firmware::select(role, None, &inventory).ok()?;
-    found
-        .into_iter()
-        .find(|(entry, _)| *entry == chosen)
-        .map(|(_, path)| path)
+    let find = || {
+        let found = firmware::scan(folder);
+        let inventory: Vec<_> = found.iter().map(|(entry, _)| *entry).collect();
+        let chosen = firmware::select(role, None, &inventory).ok()?;
+        found
+            .into_iter()
+            .find(|(entry, _)| *entry == chosen)
+            .map(|(_, path)| path)
+    };
+    local_first(find, Option::is_some)
 }
 
 /// The BIOS with this digest: the file the player chose, else one of the BIOS
@@ -171,13 +174,16 @@ fn recorded_bios(
     role: Role,
     sha256: [u8; 32],
 ) -> Option<Box<[u8]>> {
-    let chosen = crate::bios::path(config, bios_key(role)).map(Path::to_owned);
-    let found = firmware::scan(folder).into_iter().map(|(_, path)| path);
-    let images = chosen.into_iter().chain(found);
-    images
-        .filter_map(|path| read_bios(&path).ok())
-        .find(|bytes| Sha256::digest(bytes)[..] == sha256)
-        .map(Vec::into_boxed_slice)
+    let chosen = crate::bios::path(config, bios_key(role));
+    let find = || {
+        let found = firmware::scan(folder).into_iter().map(|(_, path)| path);
+        let images = chosen.map(Path::to_owned).into_iter().chain(found);
+        images
+            .filter_map(|path| read_bios(&path).ok())
+            .find(|bytes| Sha256::digest(bytes)[..] == sha256)
+            .map(Vec::into_boxed_slice)
+    };
+    local_first(find, Option::is_some)
 }
 
 fn read_bios(path: &Path) -> io::Result<Vec<u8>> {

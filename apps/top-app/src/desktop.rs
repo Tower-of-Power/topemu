@@ -2,6 +2,7 @@
 mod a5200;
 mod a8;
 mod achievements;
+mod after_first_frame;
 mod attached;
 mod audio;
 mod bram;
@@ -352,7 +353,7 @@ fn run_desktop(launch: crate::DesktopArgs, jaguar: Option<launch::jag::Args>) ->
         top_platform_sdl::prefer_audio_driver("");
         sdl.audio()
     });
-    let mut app = Desktop::new(
+    let mut app = Desktop::assemble(
         config,
         folders,
         backend,
@@ -369,9 +370,12 @@ fn run_desktop(launch: crate::DesktopArgs, jaguar: Option<launch::jag::Args>) ->
     app.library_data.repaint = Some(std::sync::Arc::clone(&waker));
     app.library.set_wake(std::sync::Arc::clone(&waker));
     app.frame_wake = Some(waker);
+    app.reads.identities = data_folders::cache_directory()
+        .ok()
+        .map(|folder| folder.join("firmware.json"));
     app.gdb = launch.gdb;
     app.shell.hotkeys = hotkeys;
-    app.refresh_font_fallbacks();
+    app.set_system_fonts();
     // `--living-room` or "Start in living room" (UX-D5): full screen from
     // the first pass.
     if living_room::starts_in_living_room(launch.living_room, &app.config.settings) {
@@ -728,6 +732,10 @@ fn event_loop(
                 redraw = Instant::now();
             }
         }
+        // A window that is hidden from the start paints nothing.
+        if painted || !drawable {
+            app.read_after_first_frame();
+        }
         // The synchronized swap already waited. Wait on SDL events instead of
         // sleeping blindly so OS input and newly posted frames wake at once.
         // A held acknowledgement goes out after the next pump, at once.
@@ -1074,6 +1082,10 @@ struct Desktop<I = SdlInput> {
     /// The Continue playing shelf's save-thumbnail query (UX-C2).
     continue_playing: recent_saves::ContinuePlaying,
     frame_wake: Option<std::sync::Arc<dyn Fn() + Send + Sync>>,
+    /// What the first frame does not wait for.
+    reads: after_first_frame::Reads<I>,
+    /// The folders to scan once the saved library is read. `None`: it is.
+    library_waits: Option<Vec<PathBuf>>,
     loading: Option<loading::Load>,
     /// The launch after `loading`: its session is being built.
     starting: Option<starting::Starting>,
@@ -1249,8 +1261,24 @@ fn save_debug_export(window: &Window, name: &str, bytes: Vec<u8>, ext: &str) -> 
 }
 
 impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
-    #[allow(clippy::too_many_lines)] // Assemble the desktop shell and its host-owned services.
+    /// A desktop that has read all it reads at the start.
+    #[cfg(test)]
     fn new(
+        config: ConfigFile,
+        folders: Folders,
+        backend: SdlBackend,
+        audio: Result<AudioSubsystem, String>,
+        input: I,
+    ) -> Self {
+        let mut app = Self::assemble(config, folders, backend, audio, input);
+        app.read_after_first_frame();
+        app
+    }
+
+    /// A desktop that can draw its first frame. It opens no file of the
+    /// player: see [`after_first_frame`].
+    #[allow(clippy::too_many_lines)] // Assemble the desktop shell and its host-owned services.
+    fn assemble(
         mut config: ConfigFile,
         folders: Folders,
         backend: SdlBackend,
@@ -1285,14 +1313,9 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             buffer_target: config.settings.audio_buffer_target,
             ..AudioConfig::default()
         };
-        let (library_meta, library_meta_error) = library_meta::LibraryMeta::load(
-            folders
-                .path(DataFolder::Root, &config.settings)
-                .join(library_meta::FILE),
-        );
         let locale = settings_ui::interface_locale(&config.settings.language);
         let bios = top_i18n::with_locale(&locale, || {
-            crate::bios::Settings::new(&config.settings, folders.default_bios())
+            crate::bios::Settings::waiting(&config.settings, folders.default_bios())
         });
         let mut options = DesktopOptions::default();
         options.localize_tdo(&locale);
@@ -1400,6 +1423,8 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             library_data: library_data::LibraryData::default(),
             continue_playing: recent_saves::ContinuePlaying::default(),
             frame_wake: None,
+            reads: after_first_frame::Reads::default(),
+            library_waits: Some(Vec::new()),
             loading: None,
             starting: None,
             queued: None,
@@ -1469,7 +1494,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             audience,
             motion,
             presentation: top_ui::living_room::Presentation::default(),
-            library_meta,
+            library_meta: library_meta::LibraryMeta::default(),
             pending_continue: None,
             living_room_launch: None,
             tv_window: living_room::TvWindow::default(),
@@ -1485,14 +1510,9 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         };
         app.audio
             .configure(audio::Wanted::from_config(&app.config.settings));
-        app.rescan_libretro_cores();
-        app.load_report_logs();
-        app.restore_library();
-        if let Some(error) = library_meta_error {
-            app.report(format_args!(
-                "Could not read the library's favourites and dates. {error}"
-            ));
-        }
+        app.library
+            .add_built_in(crate::library::built_in::entries());
+        app.publish_library();
         app
     }
 
@@ -1609,6 +1629,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
     #[allow(clippy::too_many_lines)] // Keep desktop dialog completions and their actions together.
     fn poll_choices(&mut self) -> bool {
         let mut changed = self.poll_config_save(self.clock.now());
+        changed |= self.poll_reads();
         changed |= self.poll_load();
         changed |= self.poll_start();
         changed |= self.poll_screen_two();

@@ -26,8 +26,12 @@ use std::{
 use sha2::Sha256;
 use top_content::{
     DiscError, PceCdEvidence, ResidentDisc, Source,
-    firmware::images,
-    pce::{GamesExpressBootError, Options as HuCardOptions, prepare_hucard, resolve_games_express},
+    firmware::{identity::local_first, images},
+    neogeo::qualify::hex_lower,
+    pce::{
+        GamesExpressBootError, KNOWN_DUMPS, KnownDump, Options as HuCardOptions, prepare_hucard,
+        resolve_games_express,
+    },
 };
 use top_i18n::t;
 use top_runtime::{
@@ -185,6 +189,46 @@ impl Card {
     }
 }
 
+/// The boot card that an image is.
+#[derive(Clone, Copy, Debug)]
+struct Identified {
+    card: Card,
+    name: &'static str,
+}
+
+impl Identified {
+    fn new(known: &KnownDump) -> Option<Self> {
+        let card = Card::ALL
+            .into_iter()
+            .find(|card| card.dumps().contains(&known.name))?;
+        Some(Self {
+            card,
+            name: known.name,
+        })
+    }
+
+    /// From what [`normalized`] says of the file.
+    fn from_fact(fact: &str) -> Option<Self> {
+        let (len, sha1) = fact.split_once(' ')?;
+        let len: usize = len.parse().ok()?;
+        KNOWN_DUMPS
+            .iter()
+            .find(|known| known.len == len && hex_lower(&known.sha1) == sha1)
+            .and_then(Self::new)
+    }
+}
+
+/// The name of the question that [`normalized`] answers.
+const NORMALIZED: &str = "pce-normalized";
+
+/// The length and SHA-1 of a card image without a copier header and in CPU
+/// order. Empty for a file that is no card image.
+fn normalized(bytes: &[u8]) -> String {
+    prepare_hucard(bytes, HuCardOptions::default(), &[])
+        .map(|card| format!("{} {}", card.identity.len, hex_lower(&card.identity.sha1)))
+        .unwrap_or_default()
+}
+
 /// An identified boot card image, in CPU order.
 struct Dump {
     card: Card,
@@ -224,40 +268,47 @@ fn plausible_size(length: u64) -> bool {
         .any(|&size| length == size || length == size + 512)
 }
 
-fn identify(path: &Path) -> Result<Dump, Fault> {
-    let read = |error: io::Error| Fault::Read(error.to_string());
-    let length = images::size(path).map_err(read)?;
+fn read_fault(error: io::Error) -> Fault {
+    Fault::Read(error.to_string())
+}
+
+fn identify(path: &Path) -> Result<Identified, Fault> {
+    let length = images::size(path).map_err(read_fault)?;
     if !plausible_size(length) {
         return Err(Fault::Size(length));
     }
-    let (bytes, _) = images::read(path, length).map_err(read)?;
-    identify_bytes(&bytes)
+    let fact = images::fact(path, NORMALIZED, normalized).map_err(read_fault)?;
+    Identified::from_fact(&fact).ok_or(Fault::Unknown)
 }
 
-fn identify_bytes(bytes: &[u8]) -> Result<Dump, Fault> {
-    let prepared =
-        prepare_hucard(bytes, HuCardOptions::default(), &[]).map_err(|_| Fault::Unknown)?;
-    let name = prepared.known.ok_or(Fault::Unknown)?.name;
-    let card = Card::ALL
-        .into_iter()
-        .find(|card| card.dumps().contains(&name))
-        .ok_or(Fault::Unknown)?;
-    Ok(Dump {
-        card,
-        name,
-        sha1: prepared.identity.sha1,
-        rom: prepared.rom,
-    })
-}
-
-fn inspect_slot(card: Card, path: &Path) -> Result<Dump, Fault> {
-    let length = images::size(path).map_err(|error| Fault::Read(error.to_string()))?;
+/// Check a file for a slot, without reading a file that is known.
+fn inspect_slot(card: Card, path: &Path) -> Result<Identified, Fault> {
+    let length = images::size(path).map_err(read_fault)?;
     let fits = length == card.size() || length == card.size() + 512;
     match identify(path) {
-        Ok(dump) if dump.card == card => Ok(dump),
-        Ok(dump) => Err(Fault::Other(dump.name)),
+        Ok(found) if found.card == card => Ok(found),
+        Ok(found) => Err(Fault::Other(found.name)),
         Err(Fault::Unknown | Fault::Size(_)) if !fits => Err(Fault::Size(length)),
         Err(fault) => Err(fault),
+    }
+}
+
+/// Read the image for a slot and check the bytes that the console gets.
+fn read_slot(card: Card, path: &Path) -> Result<Dump, Fault> {
+    inspect_slot(card, path)?;
+    let length = images::size(path).map_err(read_fault)?;
+    let (bytes, _) = images::read(path, length).map_err(read_fault)?;
+    let prepared =
+        prepare_hucard(&bytes, HuCardOptions::default(), &[]).map_err(|_| Fault::Unknown)?;
+    let found = prepared.known.and_then(Identified::new);
+    match found.ok_or(Fault::Unknown)? {
+        found if found.card == card => Ok(Dump {
+            card,
+            name: found.name,
+            sha1: prepared.identity.sha1,
+            rom: prepared.rom,
+        }),
+        other => Err(Fault::Other(other.name)),
     }
 }
 
@@ -276,9 +327,9 @@ struct Inventory(Vec<(Card, &'static str, PathBuf)>);
 
 impl Inventory {
     fn scan(folder: &Path) -> Self {
-        let found = images::scan(folder, plausible_size, |bytes| {
-            let dump = identify_bytes(bytes).ok()?;
-            Some((dump.card, dump.name))
+        let found = images::scan(folder, plausible_size, |image| {
+            let found = Identified::from_fact(&image.fact(NORMALIZED, normalized)?)?;
+            Some((found.card, found.name))
         });
         Self(
             found
@@ -672,7 +723,6 @@ fn machine(
     source: &Source,
     evidence: PceCdEvidence,
 ) -> Result<Machine, Box<Problem>> {
-    let inventory = Inventory::scan(folder);
     let request = Request {
         console: pce::chosen_console(config, key),
         name_region: pce::us_name(source),
@@ -680,7 +730,15 @@ fn machine(
         card: card_choice(pce::option(config, key, PCE_SYSTEM_CARD_KEY)),
         games_express_disc: evidence.games_express.is_some() && !evidence.licensed,
     };
-    let plan = compose(request, |card| inventory.has(config, card)).map_err(|unfit| {
+    let (inventory, plan) = local_first(
+        || {
+            let inventory = Inventory::scan(folder);
+            let plan = compose(request, |card| inventory.has(config, card));
+            (inventory, plan)
+        },
+        |(_, plan)| plan.is_ok(),
+    );
+    let plan = plan.map_err(|unfit| {
         let detail = format!("{unfit:?}\n{}", folder.display());
         Box::new(match unfit {
             Unfit::Missing(_) => firmware_problem(unfit.message(), detail),
@@ -695,7 +753,7 @@ fn machine(
                 folder.display().to_string(),
             ))
         })?;
-    let dump = inspect_slot(plan.card, path).map_err(|fault| {
+    let dump = read_slot(plan.card, path).map_err(|fault| {
         Box::new(firmware_problem(
             t!(
                 "pce-cd-card-invalid",

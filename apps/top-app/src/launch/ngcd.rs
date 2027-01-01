@@ -10,6 +10,7 @@ use top_content::{
     DiscEvidence, DiscFamily, DiscIdentification, ImportOptions, IsoDiagnostic, OperaDiagnostic,
     ResidentDisc, Source, StreamOptions,
     firmware::{
+        identity::local_first,
         images,
         ngcd::{
             self, Board, Cause, Diagnostic, Entry, Region, Request, Resolved, Revision, Role,
@@ -336,8 +337,7 @@ pub(crate) fn profile_status(
     directory: &Path,
     save_dir: &Path,
 ) -> ProfileStatus {
-    let inventory = Inventory::scan(directory);
-    let resolved = resolve(config, key, &inventory);
+    let resolved = resolve_from(config, key, directory);
     let universe_cdz_blank_card = resolved.as_ref().is_ok_and(|resolved| {
         is_universe_cdz(resolved)
             && top_runtime::ngcd_card_is_blank(save_dir, resolved.profile).unwrap_or(false)
@@ -375,8 +375,7 @@ pub(crate) fn stage_universe_card_prep(
     bios_dir: &Path,
     save_dir: PathBuf,
 ) -> Result<PreparedUniverseCardJob, Problem> {
-    let inventory = Inventory::scan(bios_dir);
-    let resolved = resolve(config, key, &inventory)?;
+    let resolved = resolve_from(config, key, bios_dir)?;
     if !is_universe_cdz(&resolved) {
         return Err(Problem::new(
             "Select CDZ and Universe BIOS in Neo Geo CD settings before preparing a card.",
@@ -469,6 +468,16 @@ fn drive_options(config: &Config, key: &str, board: Board, hash: [u8; 32]) -> Ng
             .unwrap_or_default(),
         ..NgcdOptions::default()
     }
+}
+
+/// [`resolve`] with the BIOS folder `directory`. Cloud-only files are read only
+/// when the others are not enough.
+#[expect(clippy::result_large_err, reason = "Cold launch-error path.")]
+fn resolve_from(config: &Config, key: &str, directory: &Path) -> Result<Resolved, Problem> {
+    local_first(
+        || resolve(config, key, &Inventory::scan(directory)),
+        Result::is_ok,
+    )
 }
 
 #[allow(clippy::result_large_err)] // Cold launch-error path.
@@ -993,9 +1002,8 @@ pub(crate) fn stage(
         problem: Box::new(problem),
     };
     let folder = folders.default_bios();
-    let inventory =
-        Inventory::scan(crate::bios::path(config, crate::bios::FOLDER).unwrap_or(&folder));
-    let resolved = resolve(config, &key, &inventory).map_err(refuse)?;
+    let bios_dir = crate::bios::path(config, crate::bios::FOLDER).unwrap_or(&folder);
+    let resolved = resolve_from(config, &key, bios_dir).map_err(refuse)?;
     let symbols = mounted
         .as_ref()
         .map_or_else(NeoSidecars::default, |choice| {

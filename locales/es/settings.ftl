@@ -606,6 +606,20 @@ settings-bios-reset-name = Restablecer la carpeta de BIOS al valor predeterminad
 settings-bios-rescan = Volver a buscar
 # Context: BIOS section, accessible name of "Rescan". Read by screen readers only.
 settings-bios-rescan-name = Volver a buscar archivos de BIOS
+# Context: BIOS section, shown while the files of the BIOS folder are looked up, before their number is known. Room: one line.
+settings-bios-checking = Comprobando los archivos de BIOS…
+# Context: BIOS section, shown while the files of the BIOS folder are read. $done of $total files are read. Room: one line.
+settings-bios-checking-count = Comprobando los archivos de BIOS: { $done } de { $total }
+# Context: BIOS section, while the files are read. $count files are in a cloud folder (such as iCloud Drive) and not on this computer, so they must be downloaded. $names lists up to three of them. Room: two lines.
+settings-bios-cloud =
+    { $count ->
+        [one] { $count } archivo está solo en la nube y se lee al final: { $names }
+       *[other] { $count } archivos están solo en la nube y se leen al final: { $names }
+    }
+# Context: BIOS row, in place of the status of a chosen file that is in a cloud folder and not on this computer yet. $file is its name. Room: ~60 characters.
+settings-bios-row-cloud = { $file } · Solo en la nube. Se lee al final.
+# Context: BIOS row, in place of the status until the files of the folder are read. Room: ~30 characters.
+settings-bios-row-checking = Comprobando…
 # Context: BIOS row button: take the file from the BIOS folder again. Room: ~14 characters; two buttons share 180 pt.
 settings-bios-use-folder = Usar carpeta
 # Context: BIOS row, accessible name of "Use folder". $slot is the row's name, such as Mega Drive TMSS boot ROM. Read by screen readers only.

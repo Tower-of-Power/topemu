@@ -10,9 +10,7 @@
 //! `$0100–$01FF`; packed 2,048-byte images are rejected rather than hashed as
 //! conventional images. Never substitute one role's image for another.
 
-use super::images;
-use sha1::{Digest, Sha1};
-use sha2::Sha256;
+use super::{identity::Identity, images};
 use std::path::{Path, PathBuf};
 
 /// Stored length of each monochrome Game Boy boot ROM (`$0000–$00FF`).
@@ -268,23 +266,23 @@ impl Diagnostic {
     }
 }
 
-fn identify_bytes(bytes: &[u8]) -> Result<Entry, Cause> {
-    if bytes.len() != MONO_BIOS_LEN && bytes.len() != COLOR_BIOS_LEN {
+fn identify(image: &Identity) -> Result<Entry, Cause> {
+    let len = usize::try_from(image.size).unwrap_or(usize::MAX);
+    if len != MONO_BIOS_LEN && len != COLOR_BIOS_LEN {
         return Err(Cause::WrongLength {
             expected: MONO_BIOS_LEN,
-            found: bytes.len(),
+            found: len,
         });
     }
-    let sha1 = format!("{:x}", Sha1::digest(bytes));
+    let sha1 = image.sha1_hex();
     let Some(entry) = CATALOG
         .into_iter()
-        .find(|entry| entry.len == bytes.len() && entry.sha1 == sha1)
+        .find(|entry| entry.len == len && entry.sha1 == sha1)
     else {
         return Err(Cause::Unknown(sha1));
     };
     if let Some(expected_sha256) = entry.sha256 {
-        let sha256 = format!("{:x}", Sha256::digest(bytes));
-        if sha256 != expected_sha256 {
+        if image.sha256_hex() != expected_sha256 {
             return Err(Cause::Unknown(sha1));
         }
     }
@@ -314,7 +312,7 @@ pub fn resolve(role: Role, bytes: Option<&[u8]>) -> Result<Entry, Diagnostic> {
             },
         });
     }
-    match identify_bytes(bytes) {
+    match identify(&Identity::of(bytes)) {
         Ok(entry) if entry.role == role => Ok(entry),
         Ok(entry) => Err(Diagnostic {
             role,
@@ -329,13 +327,11 @@ pub fn resolve(role: Role, bytes: Option<&[u8]>) -> Result<Entry, Diagnostic> {
 /// # Errors
 /// Reports filesystem failures. Wrong-size or unrecognized files return `Ok(None)`.
 pub fn inspect(path: &Path) -> std::io::Result<Option<Entry>> {
-    let file = images::open(path)?;
-    let len = file.size();
+    let len = images::size(path)?;
     if len != MONO_BIOS_LEN as u64 && len != COLOR_BIOS_LEN as u64 {
         return Ok(None);
     }
-    let bytes = images::read_exact(file, len)?;
-    Ok(identify_bytes(&bytes).ok())
+    Ok(identify(&images::identify(path)?).ok())
 }
 
 /// The catalogued images of the BIOS folder and its ZIP archives, loose files
@@ -345,7 +341,7 @@ pub fn scan(folder: &Path) -> Vec<(Entry, PathBuf)> {
     images::scan(
         folder,
         |len| len == MONO_BIOS_LEN as u64 || len == COLOR_BIOS_LEN as u64,
-        |bytes| identify_bytes(bytes).ok(),
+        |image| identify(&image.identity).ok(),
     )
 }
 

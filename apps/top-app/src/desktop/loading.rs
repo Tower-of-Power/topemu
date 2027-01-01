@@ -22,7 +22,13 @@ use std::{
 };
 
 use top_content::{Locator, Source};
-use top_runtime::{Clock as _, attachment::Attachment, config::Config, input::InputProvider};
+use top_runtime::{
+    Clock as _,
+    attachment::Attachment,
+    config::Config,
+    firmware::identity::{self, Activity, Guard},
+    input::InputProvider,
+};
 use top_ui::game_list::GameId;
 
 use super::Desktop;
@@ -92,25 +98,25 @@ impl Load {
             .spawn(move || {
                 // A panic still answers, with its message, so the dialog and
                 // the log can name it.
-                let result =
-                    panic::catch_unwind(AssertUnwindSafe(prepare)).unwrap_or_else(|payload| {
-                        Err(launch::Refusal {
-                            locator: Box::new(failed),
-                            key: None,
-                            choose_system: false,
-                            disc_choice: None,
-                            lynx_geometry: None,
-                            libretro_choice: None,
-                            a5200_scheme: None,
-                            a8_type: None,
-                            nes_board: None,
-                            pce_order: None,
-                            a7800_board: None,
-                            problem: Box::new(Problem::worker_stopped(panic_message(
-                                payload.as_ref(),
-                            ))),
-                        })
-                    });
+                let result = panic::catch_unwind(AssertUnwindSafe(|| {
+                    identity::observed(firmware_steps(&worker), prepare)
+                }))
+                .unwrap_or_else(|payload| {
+                    Err(launch::Refusal {
+                        locator: Box::new(failed),
+                        key: None,
+                        choose_system: false,
+                        disc_choice: None,
+                        lynx_geometry: None,
+                        libretro_choice: None,
+                        a5200_scheme: None,
+                        a8_type: None,
+                        nes_board: None,
+                        pce_order: None,
+                        a7800_board: None,
+                        problem: Box::new(Problem::worker_stopped(panic_message(payload.as_ref()))),
+                    })
+                });
                 // A closed receiver is a superseded load, already logged.
                 let _ = send.send((result, worker.step("prepared_result_wait")));
             })?;
@@ -173,6 +179,20 @@ impl Load {
         let (send, receive) = mpsc::channel();
         assert!(send.send((result, None)).is_ok());
         self.receive = receive;
+    }
+}
+
+/// Time each search for firmware of a launch, whichever family makes it, and
+/// each firmware file that is downloaded from the cloud.
+fn firmware_steps(trace: &Trace) -> impl Fn(Activity<'_>) -> Guard + 'static {
+    let trace = trace.clone();
+    move |activity| {
+        let step = match activity {
+            Activity::Search(_) => "firmware_scan",
+            Activity::Read { cloud: true, .. } => "firmware_download",
+            Activity::Read { cloud: false, .. } => return None,
+        };
+        Some(Box::new(trace.step(step)?))
     }
 }
 
@@ -749,6 +769,26 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_launch_times_every_search_for_firmware() {
+        let folder = tempfile::tempdir().unwrap();
+        std::fs::write(folder.path().join("bios.bin"), vec![1; 0x2_0000]).unwrap();
+        let started = std::time::Instant::now();
+        let ticks = std::sync::atomic::AtomicU64::new(0);
+        let trace = crate::load_trace::Trace::with_clock(move || {
+            started + Duration::from_secs(ticks.fetch_add(1, std::sync::atomic::Ordering::Relaxed))
+        });
+        identity::observed(firmware_steps(&trace), || {
+            let _ = top_runtime::firmware::Folder::scan(folder.path());
+        });
+        let slow = trace.launched().expect("every reading takes a second");
+        assert!(
+            slow.steps.iter().any(|step| step.name == "firmware_scan"),
+            "{:?}",
+            slow.steps
+        );
+    }
 
     #[test]
     fn a_blocked_load_can_be_polled_and_abandoned_without_waiting() {
