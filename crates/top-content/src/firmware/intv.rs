@@ -73,7 +73,7 @@ mod tests {
             assert_eq!(slot.size(), image.bytes as u64);
             assert_eq!(identify(slot.size(), image.sha1).unwrap().slot, slot);
             assert!(identify(slot.size() + 1, image.sha1).is_none());
-            let unknown = Dump::identify("rom.bin".into(), &vec![0; image.bytes], &[]);
+            let unknown = Dump::unknown("rom.bin", &vec![0; image.bytes]);
             assert!(unknown.validate_slot(slot).is_err());
         }
         assert!(image(Slot::Tmss).is_none());

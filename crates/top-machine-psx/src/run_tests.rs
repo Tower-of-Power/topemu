@@ -59,7 +59,7 @@ impl FrameSink for Log {
 /// Keeps every device busy: noise, a chopped burst to the sound chip, a long
 /// ordering table, a list for the graphics chip, a timer, a byte to the pad
 /// and a command of the CD controller.
-fn busy() -> Program {
+pub(crate) fn busy() -> Program {
     let mut program = Program::start();
     program.store(0x1f80_1014, 0x2009_31e1);
     program.store(0x1f80_1018, 0x0002_0843);

@@ -7,9 +7,11 @@ use super::{
     DecodedSectors, DiscError, ErrorKind, File, FileKind, ImportOptions, PCM_POLICY, Path, PathBuf,
     Prepared, Read, ResidentDisc, SECTOR, TRIM_POLICY, admit_streaming_cue, allocate, assemble,
     budget, changed, check_budget, checked, coding, cue, cue_raw, cue_ready_prefix, decode,
-    ensure_running, fill_one, io_at, lone_binary_member, manifest, normalize, plan_member, prepare,
-    store_decoded, timeline,
+    ensure_running, fill_one, identity_step, io_at, lone_binary_member, manifest, normalize,
+    plan_member, prepare, store_decoded, timeline,
 };
+
+use top_activity::activity;
 
 use crate::disc::stream::{DataTrackHasher, DataTrackHashes};
 
@@ -289,6 +291,7 @@ fn stream_cue(
         .flatten();
     let cached = cache_key.and_then(|key| read_identity_cache(streaming, key, prepared.len()));
     let (fingerprint, digest, evidence_digest, data_track) = if let Some(cached) = cached {
+        activity!(Debug, Files, "The identity of this disc is in the cache");
         for (file, hash) in prepared.iter_mut().zip(cached.hashes) {
             file.hash = hash;
         }
@@ -477,6 +480,7 @@ fn hash_stream(
 ) -> Result<IdentityHashes, DiscError> {
     use sha2::{Digest, Sha256};
     let built = &storage.built;
+    let _step = identity_step(built.lead_out);
     let widths: Vec<u32> = prepared
         .iter()
         .map(|file| {

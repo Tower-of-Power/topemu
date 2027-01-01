@@ -33,5 +33,5 @@ every source transition.
 
 ## Current implementation choice
 
-No Psikyo driver yet. Keep horizontal row scale separate from two-axis object zoom.
-Require evidence before adding a rotation field.
+`crates/top-arcade-psikyo-sh2/src/picture.rs` keeps ten fractional bits and starts at the corner
+of the first source dot. A step of 0 hides the object. Layers scale only across.

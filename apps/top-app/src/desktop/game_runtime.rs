@@ -74,6 +74,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         };
         let status = game.core.runtime.status();
         self.presenter.video_rotation = status.video_rotation;
+        game.speed_line.report(&status);
         if game.core.diagnostic_log.is_some() {
             game.diagnostic_run.sample(&status);
         }

@@ -34,5 +34,7 @@ masks and resets at several divider phases.
 
 ## Current implementation choice
 
-No Psikyo driver yet. Expose pending deadlines and latches. Keep disputed read and timer
-behaviour in separate test vectors.
+`crates/top-ymf278b` keeps separate FM and wavetable latches. Reads work in every mode and
+writes to the wavetable part need NEW2. The first status read after NEW2 is first set
+reports it once. BUSY and LD follow B, and the first B interval follows FM. Notes 1 to 4 of
+the crate header list every value, and each has its own test.

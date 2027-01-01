@@ -55,6 +55,26 @@ fn heavy_systems_offer_accurate_and_fastest_in_both_settings_scopes() {
 }
 
 #[test]
+fn an_arcade_board_without_proved_paths_shows_no_choice() {
+    use top_ui::game_list::System::Arcade;
+
+    let scratch = Scratch::new("execution-arcade");
+    let mut app = desktop(&scratch.0.join("config"));
+    let key = top_runtime::content_key::image(b"frogger");
+    assert!(app.profile_page(Arcade, None).is_none());
+    assert!(app.profile_page(Arcade, Some(&key)).is_none());
+    let edit = ExecutionEdit::Choose {
+        system: Arcade,
+        game: Some(key.clone()),
+        choice: Some(Play),
+        restart: false,
+    };
+    assert!(app.edit_profile(edit).is_err());
+    let settings = &app.config.settings;
+    assert_eq!(settings.launch_profile(Arcade, &key), Exact);
+}
+
+#[test]
 fn strict_video_keeps_a_conflicting_preference_visible_until_repaired() {
     use top_ui::game_list::System::X32Cd;
 

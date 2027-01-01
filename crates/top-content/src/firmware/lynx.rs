@@ -62,7 +62,7 @@ mod tests {
         }
         let folder = Folder::default();
         assert!(folder.resolve(Slot::LynxBoot, None, None).is_none());
-        let unknown = Dump::identify("lynxboot.img".into(), &[0; 512], &[]);
+        let unknown = Dump::unknown("lynxboot.img", &[0; 512]);
         assert!(unknown.validate_slot(Slot::LynxBoot).is_err());
         let folder = Folder {
             dumps: vec![unknown],

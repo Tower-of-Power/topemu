@@ -20,16 +20,18 @@ use top_core::arcade::{
     drivers::naomi::CART_SERIAL_BYTES,
     romset::naomi::{CART_SERIAL as CART_SERIAL_REGION, GD_DISK},
 };
+use top_families::System;
 use top_host_api::{
-    CoreSession, DevicePath, FrameRef, OptionDef, PortSet, SaveDecl, StateError, Time,
+    CoreSession, DevicePath, ExecutionProfile, FrameRef, OptionDef, PortSet, SaveDecl, StateError,
+    Time,
     saves::{ClockPart, FirstImage, SaveForm, SaveOwner, SaveSize},
 };
 use top_session::{
     ArcadeSession, PauseHandle,
     arcade::{
-        BANK_KEYS, CART_SERIAL, EEPROM, JOYSTICK, MIE_EEPROM, WHEEL, board_options,
+        BANK_KEYS, CART_SERIAL, EEPROM, JOYSTICK, MIE_EEPROM, WHEEL, YOKE, board_options,
         cabinet_options, cabinet_save,
-        devices::{ARCADE_CABINET, ARCADE_P1, ARCADE_P2, ARCADE_P3, ARCADE_P4, DRIVING},
+        devices::{self, ARCADE_CABINET, ARCADE_P1, ARCADE_P2, ARCADE_P3, ARCADE_P4, DRIVING},
         dip_options, option_schema,
     },
     save_set::SaveSet,
@@ -137,6 +139,12 @@ const NATIVE_PORTS: &[PortDecl] = &[
                 id: WHEEL,
                 label: "Driving panel",
                 controls: Some(&DRIVING),
+                keys: None,
+            },
+            DeviceDecl {
+                id: YOKE,
+                label: "Yoke",
+                controls: Some(&devices::YOKE),
                 keys: None,
             },
         ],
@@ -403,10 +411,26 @@ impl FamilyRuntime for Cabinets {
             .find(|game| crate::content_key::image(descriptor(game)) == key)
             .map_or("", cps3::cabinet)
     }
+    fn profile_limit(&self, game: Option<&str>) -> Option<ExecutionProfile> {
+        let balanced = game.is_some_and(|key| {
+            REGISTRY
+                .games
+                .iter()
+                .filter(|game| game.driver.board_id.offers_balanced())
+                .any(|game| crate::content_key::image(descriptor(game)) == key)
+        });
+        Some(if balanced {
+            ExecutionProfile::Play
+        } else {
+            ExecutionProfile::Exact
+        })
+    }
     fn options(&self) -> Vec<OptionDef> {
         let mut rows = option_schema();
         rows.extend(dip_options());
         rows.extend(board_options(BoardId::Frogger));
+        rows.extend(board_options(BoardId::IremM52));
+        rows.extend(board_options(BoardId::AtariSystem2));
         rows.extend(board_options(BoardId::Atomiswave));
         rows.extend(board_options(BoardId::Naomi));
         rows.extend(mvs_options());
@@ -457,6 +481,7 @@ impl FamilyRuntime for Cabinets {
             regions: Arc::new(regions),
             dips: dips(start, game)?,
             digest,
+            profile: start.config.launch_profile(System::Arcade, start.key),
         }))
     }
 }
@@ -471,6 +496,7 @@ struct Start {
     regions: Arc<LoadedRegions>,
     dips: Vec<u8>,
     digest: [u8; 32],
+    profile: ExecutionProfile,
 }
 impl Start {
     fn files(&self, id: top_host_api::SaveId) -> io::Result<SaveFiles> {
@@ -483,12 +509,20 @@ impl Start {
         .map_err(|e| io::Error::other(format!("Cabinet save name: {e:?}")))
     }
     fn boot(&self, saves: Option<SaveFolder>) -> io::Result<Console> {
-        if self.game.driver.board_id == BoardId::Cps3 {
-            return cps3::boot(self, saves);
+        let mut console = match self.game.driver.board_id {
+            BoardId::Cps3 => cps3::boot(self, saves),
+            BoardId::Atomiswave => atomiswave::boot(self, saves),
+            _ => self.boot_cabinet(saves),
+        }?;
+        if self.profile != ExecutionProfile::Exact {
+            console
+                .session
+                .switch_proved(self.profile)
+                .map_err(|e| io::Error::other(format!("Arcade profile: {e:?}")))?;
         }
-        if self.game.driver.board_id == BoardId::Atomiswave {
-            return atomiswave::boot(self, saves);
-        }
+        Ok(console)
+    }
+    fn boot_cabinet(&self, saves: Option<SaveFolder>) -> io::Result<Console> {
         let save = cabinet_save(self.game);
         let mut files = saves
             .filter(|_| save.is_some())
@@ -656,8 +690,9 @@ mod tests {
         tests::Scratch,
         tool,
     };
+    use sha2::{Digest as _, Sha256};
     use top_core::arcade::test_board::NVRAM_LEN;
-    use top_host_api::{AddressSpace, DeviceInput, HostEvent, HostEventKind};
+    use top_host_api::{AddressSpace, DeviceInput, HostEvent, HostEventKind, PixelFormat};
 
     fn board() -> Start {
         let game = REGISTRY.game("test_board").unwrap();
@@ -668,7 +703,32 @@ mod tests {
             ),
             dips: vec![0],
             digest: image_medium("cartridge", MARKER).digest,
+            profile: ExecutionProfile::Exact,
         }
+    }
+
+    /// A stored choice cannot start a board in a profile that it does not have.
+    #[test]
+    fn only_boards_with_proved_paths_offer_balanced() {
+        use ExecutionProfile::{Exact, Play};
+        let mut config = Config::default();
+        assert!(config.set_launch_profile(System::Arcade, None, Play, Some(Play)));
+        assert_eq!(config.profile_ceiling(System::Arcade, None), Exact);
+        for game in REGISTRY.games {
+            let key = crate::content_key::image(descriptor(game));
+            let limit = if game.driver.board_id.offers_balanced() {
+                Play
+            } else {
+                Exact
+            };
+            let name = game.set.set_name;
+            assert_eq!(config.profile_ceiling(System::Arcade, Some(&key)), limit);
+            assert_eq!(config.launch_profile(System::Arcade, &key), limit, "{name}");
+            let default = Config::default().launch_profile(System::Arcade, &key);
+            assert_eq!(default, Exact, "{name}");
+        }
+        let unknown = crate::content_key::image(b"unknown");
+        assert_eq!(config.launch_profile(System::Arcade, &unknown), Exact);
     }
 
     #[test]
@@ -721,6 +781,7 @@ mod tests {
             ),
             dips: vec![13],
             digest: image_medium("cartridge", descriptor(game)).digest,
+            profile: ExecutionProfile::Exact,
         }
     }
 
@@ -943,6 +1004,7 @@ mod tests {
             ),
             dips: Vec::new(),
             digest: image_medium("cartridge", descriptor(game)).digest,
+            profile: ExecutionProfile::Exact,
         };
         let (name, len) = start.expected_save().unwrap().unwrap();
         assert_eq!(len, 128);
@@ -1094,6 +1156,106 @@ mod tests {
     }
 
     #[test]
+    fn irem_m52_folder_boots_with_its_switches() {
+        let scratch = Scratch::new();
+        for (set, lives) in [
+            ("mpatrol", "arcade_mpatrol_lives"),
+            ("mpatrolw", "arcade_mpatrol_lives_w"),
+        ] {
+            let options = game_options(&crate::content_key::image(set.as_bytes()));
+            assert_eq!(options.len(), 11);
+            assert_eq!(options[0].key, lives);
+        }
+        let folder = scratch.0.join("m52_diag");
+        std::fs::create_dir(&folder).unwrap();
+        let programs = top_core::arcade::irem_m52::diagnostic_programs();
+        for (name, program) in ["a", "b", "c", "d"].iter().zip(programs) {
+            std::fs::write(folder.join(name), program).unwrap();
+        }
+        let mut config = Config::default();
+        config
+            .options
+            .insert("arcade_irem_coinage".into(), "free".into());
+        let content = RUNTIME
+            .whole_set(&folder, &scratch.0, &config, false)
+            .unwrap()
+            .unwrap();
+        let start = RUNTIME
+            .prepare(&StartRequest {
+                config: &config,
+                content: &content,
+                firmware: &scratch.0,
+                key: "game",
+            })
+            .unwrap();
+        assert!(start.expected_save().unwrap().is_none());
+        let mut session = start.session().unwrap();
+        let options = session.options();
+        assert_eq!(options.value("arcade_irem_coinage"), Some("free"));
+        assert_eq!(options.value("arcade_irem_flip"), Some("off"));
+        let frame = tool::run_frame(session.as_mut(), &tool::Frame::default()).unwrap();
+        assert_eq!((frame.width, frame.height), (240, 252));
+        assert!(frame.visible && frame.peak > 0);
+    }
+
+    #[test]
+    fn atari_system_2_folder_boots_with_its_switches_and_eeprom() {
+        let scratch = Scratch::new();
+        for set in ["paperboy", "paperboyr1", "paperboyr2"] {
+            let options = game_options(&crate::content_key::image(set.as_bytes()));
+            assert_eq!(options.len(), 9);
+            assert_eq!(options[6].key, "arcade_paperboy_lives");
+            assert_eq!(options[6].default, "4");
+        }
+        let folder = scratch.0.join("atarisy2_diag");
+        std::fs::create_dir(&folder).unwrap();
+        let programs = top_core::arcade::atarisy2::diagnostic_programs();
+        for (name, program) in ["a", "b", "c", "d"].iter().zip(programs) {
+            std::fs::write(folder.join(name), program).unwrap();
+        }
+        let mut config = Config::default();
+        config
+            .options
+            .insert("arcade_atarisy2_coinage".into(), "2c1".into());
+        let content = RUNTIME
+            .whole_set(&folder, &scratch.0, &config, false)
+            .unwrap();
+        let start = RUNTIME
+            .prepare(&StartRequest {
+                config: &config,
+                content: &content.unwrap(),
+                firmware: &scratch.0,
+                key: "game",
+            })
+            .unwrap();
+        let (name, length) = start.expected_save().unwrap().unwrap();
+        assert_eq!(name.rsplit('.').next(), Some("eep"), "{name}");
+        assert_eq!(length, 512);
+        let mut session = start.session().unwrap();
+        let options = session.options();
+        assert_eq!(options.value("arcade_atarisy2_coinage"), Some("2c1"));
+        assert_eq!(
+            options.value("arcade_paperboy_difficulty"),
+            Some("medium_hard")
+        );
+        let first = tool::run_frame(session.as_mut(), &tool::Frame::default()).unwrap();
+        let frame = tool::run_frame(session.as_mut(), &first).unwrap();
+        assert_eq!((frame.width, frame.height), (512, 384));
+        // The program turns the handlebar at rest, 80 and 80, into the palette
+        // word 808F. It fills the whole screen from the second field on.
+        let mut picture = Sha256::new();
+        for word in [512, 384, PixelFormat::Xrgb8888 as u32] {
+            picture.update(word.to_le_bytes());
+        }
+        for _ in 0..512 * 384 {
+            picture.update(0xffa0_00a0_u32.to_ne_bytes());
+        }
+        let picture: [u8; 32] = picture.finalize().into();
+        assert_eq!(frame.picture, Some(picture), "picture");
+        assert!(frame.peak > 0, "sound");
+    }
+
+    #[test]
     fn naomi_runtime_persists_mie_eeprom_and_defaults_erased_without_file() {
         use top_core::arcade::romset::naomi::{
             DIAGNOSTIC_BIOS_BYTES, DIAGNOSTIC_CART_BYTES, DIAGNOSTIC_MIE_BYTES,
@@ -1115,6 +1277,7 @@ mod tests {
             regions: Arc::new(regions),
             dips: vec![1],
             digest: image_medium("cartridge", descriptor(game)).digest,
+            profile: ExecutionProfile::Exact,
         };
 
         // 1. Fresh boot without any saved files succeeds with erased EEPROMs (0xFF).
@@ -1216,6 +1379,7 @@ mod tests {
             regions: Arc::new(regions),
             dips: vec![1],
             digest: image_medium("cartridge", descriptor(game)).digest,
+            profile: ExecutionProfile::Exact,
         };
         let scratch = Scratch::new();
         let boot = || start.boot(Some(scratch.0.clone().into()));
@@ -1351,6 +1515,7 @@ mod tests {
             regions: Arc::new(regions),
             dips: vec![0],
             digest: image_medium("cartridge", descriptor(game)).digest,
+            profile: ExecutionProfile::Exact,
         };
         (start, code)
     }

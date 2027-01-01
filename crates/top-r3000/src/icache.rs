@@ -61,9 +61,11 @@ impl ICache {
     /// The cached word for `address`, if its line holds that address and
     /// the word is valid.
     #[must_use]
+    #[inline]
     pub fn lookup(&self, address: u32) -> Option<u32> {
+        let valid = valid_bit(address);
         let entry = self.tags[line_index(address)];
-        let hit = entry & TAG_ADDRESS == address & TAG_ADDRESS && entry & valid_bit(address) != 0;
+        let hit = entry & (TAG_ADDRESS | valid) == (address & TAG_ADDRESS) | valid;
         hit.then(|| self.data[word_index(address)])
     }
 

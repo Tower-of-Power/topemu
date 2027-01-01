@@ -24,8 +24,7 @@
 //! - `docs/research/psikyo-sh2/plan.md` §3, scheduling.
 
 use crate::{
-    Beam, BoardKind, Clock, Event, Pending, Profile,
-    bsc::Bsc,
+    BoardKind, Event, Pending, Profile, VideoCounters,
     bus::{Counters, Io, Media, Slot},
     clock::LOCAL,
     input::{Contacts, Region},
@@ -145,11 +144,8 @@ impl Board {
             path: [device, 0, 0, 0],
             key: 1,
         };
-        let raster = profile.raster();
         let io = Io::new(
-            Clock::new(raster),
-            Beam::new(raster),
-            u64::from(raster.lines()),
+            profile.raster(),
             region,
             media,
             MemBlock::new(id(1), MemClass::Volatile, MIB),
@@ -222,6 +218,19 @@ impl Board {
     #[must_use]
     pub fn captured_objects(&self) -> &[u8] {
         self.io.video.captured()
+    }
+
+    /// Rows of 320 dots, 00RRGGBB, before the monitor is turned. Dots that
+    /// the beam has not reached yet are from the field before. At an entry
+    /// to vertical blank the whole picture is from one field.
+    pub fn picture(&mut self) -> &[u32] {
+        let clock = self.io.clock.clock_from(self.tick);
+        self.io.picture(clock)
+    }
+
+    #[must_use]
+    pub const fn video_counters(&self) -> VideoCounters {
+        self.io.video.counters()
     }
 
     #[must_use]
@@ -317,12 +326,11 @@ impl Board {
         }
         let bsc = self.io.regs.bsc;
         self.io.until = clock + 1;
-        if self.cpu.service_watchdog(&mut self.io, inputs, now) {
-            let kept = &self.cpu.state().peripherals;
-            if !Bsc::POWER.agrees(kept.bcr2(), kept.wcr()) {
-                // A manual reset keeps the bus controller.
-                self.io.regs.bsc = bsc;
-            }
+        if self.cpu.service_watchdog(&mut self.io, inputs, now)
+            && self.cpu.state().peripherals.watchdog_reset_is_manual()
+        {
+            // The bus dropped the bus controller, as in any other reset.
+            self.io.regs.bsc = bsc;
         }
     }
 

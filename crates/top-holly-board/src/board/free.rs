@@ -20,8 +20,8 @@
 //!    [`BoardEndpoints::boot_reads_array`] holds, the window is memory: no clock
 //!    changes what it gives, and a read changes nothing. A read on the bus also
 //!    needs the G1 bus free, because the ROM is closed while the drive's DMA
-//!    runs and a read then raises an error. A fetch that the instruction cache
-//!    covers does not go out on the bus.
+//!    runs and a read then raises an error. An access that a cache covers does
+//!    not go out on the bus, so neither condition counts for it.
 //! 2. **`SPG_STATUS`.** The register is the raster position compared with other
 //!    registers, and reading it changes nothing. So the raster alone comes up to
 //!    the present. That is invisible as long as it stays before
@@ -37,7 +37,7 @@ use top_holly::sb::Interrupts;
 use top_sh7750::chip::{BURST, External, Owed};
 use top_sh7750::cpu::Event;
 
-use super::{HollyBoard, HollyBus, TA_DMA_CHANNEL, low_bytes};
+use super::{HollyBoard, HollyBus, TA_DMA_CHANNEL, boot_content};
 use crate::endpoints::BoardEndpoints;
 use crate::map::{Target, decode};
 use crate::profile::{BoardClocks, BoardProfile};
@@ -244,17 +244,14 @@ impl<E: BoardEndpoints> FreeExternal<'_, '_, E> {
         }
     }
 
-    /// A read of up to one word. `cached` tells that the instruction cache
-    /// covers it.
-    fn read<const N: usize>(&mut self, address: u32, cached: bool) -> [u8; N] {
+    /// A read of up to one word.
+    fn read<const N: usize>(&mut self, address: u32) -> [u8; N] {
         match decode(address, &self.bus.profile) {
             Target::MainRam(_) | Target::Texture64(_) | Target::Texture32(_) => {}
             Target::Boot(at)
-                if self.endpoints.boot_reads_array()
-                    && (cached || !self.bus.bus_dma.busy(Channel::Drive)) =>
+                if self.endpoints.boot_reads_array() && !self.bus.bus_dma.busy(Channel::Drive) =>
             {
-                let width = u8::try_from(N).unwrap_or(4);
-                return low_bytes(self.endpoints.peek_boot(at, width));
+                return boot_content(at, self.endpoints);
             }
             // After a device access of this part everything is up to date, and
             // the pixel clock can be another one.
@@ -265,29 +262,43 @@ impl<E: BoardEndpoints> FreeExternal<'_, '_, E> {
         }
         self.bus.read(address, self.endpoints)
     }
+
+    /// A read of up to one word that a cache covers.
+    fn read_cached<const N: usize>(&mut self, address: u32) -> [u8; N] {
+        match decode(address, &self.bus.profile) {
+            Target::Boot(at) => boot_content(at, self.endpoints),
+            _ => self.read(address),
+        }
+    }
 }
 
 impl<E: BoardEndpoints> External for FreeExternal<'_, '_, E> {
     fn read8(&mut self, address: u32) -> u8 {
-        u8::from_le_bytes(self.read(address, false))
+        u8::from_le_bytes(self.read(address))
     }
 
     fn read16(&mut self, address: u32) -> u16 {
-        u16::from_le_bytes(self.read(address, false))
+        u16::from_le_bytes(self.read(address))
     }
 
     fn fetch_cached16(&mut self, address: u32) -> u16 {
-        if matches!(decode(address, &self.bus.profile), Target::Boot(_))
-            && !self.endpoints.boot_reads_array()
-        {
-            self.reach_device();
-            return self.bus.fetch_cached16(address, self.endpoints);
-        }
-        u16::from_le_bytes(self.read(address, true))
+        u16::from_le_bytes(self.read_cached(address))
+    }
+
+    fn read_cached8(&mut self, address: u32) -> u8 {
+        u8::from_le_bytes(self.read_cached(address))
+    }
+
+    fn read_cached16(&mut self, address: u32) -> u16 {
+        u16::from_le_bytes(self.read_cached(address))
+    }
+
+    fn read_cached32(&mut self, address: u32) -> u32 {
+        u32::from_le_bytes(self.read_cached(address))
     }
 
     fn read32(&mut self, address: u32) -> u32 {
-        u32::from_le_bytes(self.read(address, false))
+        u32::from_le_bytes(self.read(address))
     }
 
     fn read_burst(&mut self, address: u32) -> [u8; BURST] {
