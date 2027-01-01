@@ -278,7 +278,8 @@ impl Stateful for Board {
         let video = cfg.fitted()?;
         let clock = video.clock(regs.tick);
         let sound = SoundBoard::from_snapshot(video.sound(), &src.sound)?;
-        if sound.cycles() != sound_cycles(regs.tick)
+        if regs.tick >= MAX_COUNT
+            || sound.cycles() != sound_cycles(regs.tick)
             || regs.video[map::FLIP] > 1
             || !bus::valid(&regs.bus, clock)
         {
