@@ -866,6 +866,13 @@ impl PeripheralState {
     pub fn watchdog_output(&self) -> bool {
         self.wdt.pulse != 0
     }
+
+    /// RSTCSR.RSTS: the reset of the watchdog is a manual one, which keeps
+    /// the bus controller (H table 4.5). The bit survives that reset.
+    #[must_use]
+    pub const fn watchdog_reset_is_manual(&self) -> bool {
+        self.wdt.reset & 32 != 0
+    }
     pub(crate) fn wdt_selector(&self) -> usize {
         usize::from(self.wdt.control & 7)
     }

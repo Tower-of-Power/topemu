@@ -41,8 +41,9 @@ fn mask_known_answers_for_made_up_keys() {
 }
 
 /// Boot firmware calls a routine in SIMM 1 twice with the cache on, then
-/// copies a routine into the data array and calls that.
-fn run(mode: Mode) {
+/// copies a routine into the data array and calls that. Returns the board
+/// with the words that it has to leave in RAM.
+fn firmware(mode: Mode) -> (Board, [u32; 5]) {
     let mut line = [0; 16];
     for (out, op) in line.chunks_exact_mut(2).zip([
         0xd301_u16, // MOV.L @(8,PC),R3
@@ -95,14 +96,44 @@ fn run(mode: Mode) {
     let mut boot = p.finish();
     seal(&mut boot, 0);
     let cart = Cartridge::keyed(KEY, mode);
-    let mut b = Board::new(boot, chips.into(), Some(cart), TIMING, false).unwrap();
+    let b = Board::new(boot, chips.into(), Some(cart), TIMING, false).unwrap();
+    let raw = u32::from_be_bytes(line[..4].try_into().unwrap());
+    (b, [LITERAL, LITERAL, 42, words[0], raw])
+}
+
+fn run(mode: Mode) {
+    let (mut b, expected) = firmware(mode);
     silent(&mut b, 2000);
     let b = replay(b, 60_000);
-    let raw = u32::from_be_bytes(line[..4].try_into().unwrap());
-    assert_eq!(
-        [0, 4, 8, 12, 16].map(|i| result(&b, i)),
-        [LITERAL, LITERAL, 42, words[0], raw]
-    );
+    assert_eq!([0, 4, 8, 12, 16].map(|i| result(&b, i)), expected);
+}
+
+/// Each part starts from a state that the previous setting saved.
+#[test]
+fn balanced_processor_matches_the_model_from_uneven_cuts() {
+    const PARTS: [u64; 10] = [1, 6, 2003, 777, 1009, 5501, 350, 9_999, 20_011, 22_343];
+    for mode in [Mode::Program, Mode::Fetch] {
+        let (board, expected) = firmware(mode);
+        let mut m = synced(board);
+        let mut start = Slot::new(&m, m.sys.scalars());
+        save(&mut m, &mut start).unwrap();
+        let model = PARTS.map(|ticks| (trace(&mut m.sys, ticks), digest(&m.sys)));
+        assert_eq!([0, 4, 8, 12, 16].map(|i| result(&m.sys, i)), expected);
+        for switches in [!0_u32, 0x155, 0x2aa, 0x0f3] {
+            load(&mut m, &mut start).unwrap();
+            for (i, ticks) in PARTS.into_iter().enumerate() {
+                let mut slot = Slot::new(&m, m.sys.scalars());
+                save(&mut m, &mut slot).unwrap();
+                let on = switches >> i & 1 != 0;
+                m.sys.set_balanced(on);
+                load(&mut m, &mut slot).unwrap();
+                assert_eq!(m.sys.balanced(), on);
+                assert_eq!(trace(&mut m.sys, ticks), model[i].0, "{switches:#x} {i}");
+                assert_eq!(digest(&m.sys), model[i].1, "{switches:#x} {i}");
+                m.set_cut(Time::arcade(m.sys.tick()));
+            }
+        }
+    }
 }
 
 #[test]

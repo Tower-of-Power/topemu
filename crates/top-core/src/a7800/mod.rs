@@ -13,7 +13,7 @@
 //! | XM expansion module: RAM, POKEY, YM2151 | cartridge slot, passes a game cartridge through | `top_a7800::expansion`, `top-pokey`, `top-ym2151` | No |
 //! | Atari 2600 cartridge | cartridge slot, in 2600 mode | `top_a2600::cart`; accepted schemes in `top_a7800::cart` | No |
 //! | Console switches, joysticks, `ProLine` pads, SNES2Atari and the Atari 2600 devices | front panel and the two controller jacks | `top_a7800::ports` over `top_a2600::io` (specified in `top_a7800::io`); `input` (host queue) | No for the pin models; yes for the queue |
-//! | XG-1 light gun | a controller jack | `top_a7800::gun` | No |
+//! | XG-1 light gun | a controller jack | `top_a2600::gun` | No |
 //! | `SaveKey` or `AtariVox` EEPROM | the right controller jack | `top_a7800::eeprom` over `top_a2600::eeprom` | No |
 //!
 //! `mod`, `slots`, `batch` and `state` hold the composition: execution,
@@ -121,7 +121,7 @@ pub use top_tia::SoundView as TiaSoundView;
 pub use top_time::A7800TimingProfile;
 
 pub const MACHINE_TAG: [u8; 4] = *b"A780";
-pub const BEHAVIOUR_EPOCH: u32 = 6;
+pub const BEHAVIOUR_EPOCH: u32 = 7;
 pub const TIE_REVISION: u16 = 2;
 pub const POSITIONAL_REVISION: u16 = 9;
 pub const FRAME_CUT_REVISION: u16 = 3;

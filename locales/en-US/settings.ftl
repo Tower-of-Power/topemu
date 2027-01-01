@@ -358,6 +358,10 @@ settings-diagnostics = Diagnostics
 settings-diagnostic-logs = Save diagnostic logs
 # Context: Folders page, help under "Save diagnostic logs". ~ stands for the home folder. Room: two lines.
 settings-diagnostic-logs-help = Saves one log per game run in the Logs folder. Paths in your home folder are shown as ~. Attach a log when reporting a problem.
+# Context: Folders page, Diagnostics: check box that opens a second window, like a terminal, which lists what the program does. Room: ~28 characters.
+settings-console-window = Open the console window
+# Context: Folders page, help under "Open the console window". Room: two lines.
+settings-console-window-help = A separate window lists everything { -product-name } does, and for how long, from the moment it opens. Use it to find what is slow or what failed.
 
 ## Hotkeys page.
 
@@ -603,6 +607,24 @@ settings-bios-reset-name = Reset BIOS folder to default
 settings-bios-rescan = Rescan
 # Context: BIOS section, accessible name of "Rescan". Read by screen readers only.
 settings-bios-rescan-name = Rescan BIOS files
+# Context: BIOS section, shown while the files of the BIOS folder are looked up, before their number is known. Room: one line.
+settings-bios-checking = Checking the BIOS files…
+# Context: BIOS section, shown while the files of the BIOS folder are read. $done of $total files are read. Room: one line.
+settings-bios-checking-count = Checking the BIOS files: { $done } of { $total }
+# Context: BIOS section, while the files are read. $count files are in a cloud folder (such as iCloud Drive) and not on this computer, so they must be downloaded. $names lists up to three of them. Room: two lines.
+settings-bios-cloud =
+    { $count ->
+        [one] { $count } file is only in the cloud and is read last: { $names }
+       *[other] { $count } files are only in the cloud and are read last: { $names }
+    }
+# Context: BIOS row, in place of the status of a chosen file that is in a cloud folder and not on this computer yet. $file is its name. Room: ~60 characters.
+settings-bios-row-cloud = { $file } · Only in the cloud. It is read last.
+# Context: BIOS row, in place of the status until the files of the folder are read. Room: ~30 characters.
+settings-bios-row-checking = Checking…
+# Context: BIOS row, in place of the status when the check stopped before the file was read. Room: ~30 characters.
+settings-bios-row-unchecked = Not checked
+# Context: BIOS section, in place of the progress when the check of the BIOS files stopped. "Rescan" is settings-bios-rescan. Room: two lines.
+settings-bios-check-failed = The check of the BIOS files did not finish. Choose “{ settings-bios-rescan }” to try again.
 # Context: BIOS row button: take the file from the BIOS folder again. Room: ~14 characters; two buttons share 180 pt.
 settings-bios-use-folder = Use folder
 # Context: BIOS row, accessible name of "Use folder". $slot is the row's name, such as Mega Drive TMSS boot ROM. Read by screen readers only.

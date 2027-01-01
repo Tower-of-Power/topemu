@@ -348,6 +348,12 @@ pub trait Machine {
         None
     }
 
+    /// The picture that a light gun of the Atari 2600 on `port` aims at: its
+    /// first raster in the field and its height. `None` without that gun.
+    fn a2600_gun(&self, _port: u32) -> Option<[u16; 2]> {
+        None
+    }
+
     /// Run to the end of the current field, or to a stop before it.
     ///
     /// # Errors

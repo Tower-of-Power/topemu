@@ -159,6 +159,19 @@ pub(super) fn system_cjk_for_locale(tag: &str) -> Vec<(Vec<u8>, u32)> {
     into_fallbacks(faces)
 }
 
+/// The system faces in the locale's order, and whether a pack is wanted for a
+/// script that none of them covers (quirk 3).
+pub(super) fn system_fallbacks(tag: &str) -> (Vec<(Vec<u8>, u32)>, bool) {
+    let preferred = CjkScript::for_locale(tag);
+    let mut faces = discover();
+    sort_faces(&mut faces, CjkScript::order(preferred));
+    let wants_pack = preferred.is_some_and(|script| {
+        FONT_PACKS.iter().any(|spec| spec.script == script)
+            && !faces.iter().any(|face| face.scripts.contains(&script))
+    });
+    (into_fallbacks(faces), wants_pack)
+}
+
 /// The fallback faces for an interface locale: the system faces in the
 /// locale's order, and a verified pack first when the host lacks the
 /// locale's script (quirk 3). A pack that could not be used is returned as

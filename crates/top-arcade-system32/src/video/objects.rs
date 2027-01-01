@@ -26,6 +26,9 @@
 //! 163c0f30944484b8689670514e2d4e06ffbf1f40,
 //! src/mame/sega/segas32_v.cpp:307-336,1349-1385,1429-1784.
 
+#[cfg(test)]
+mod tests;
+
 use super::{Control, HEIGHT, Video, WIDTH, signed, word};
 use top_state::MemBlock;
 
@@ -46,20 +49,20 @@ impl Control {
 }
 
 impl Video {
-    pub(super) fn object(&self, mut x: usize, mut y: usize) -> (u16, u8) {
+    pub(super) fn object(&self, x: usize, y: usize) -> (u16, u8) {
+        self.object_row(y).at(x)
+    }
+
+    pub(super) fn object_row(&self, mut y: usize) -> Row<'_> {
         let c = &self.control;
-        if x >= c.width() {
-            return (0xffff, 0xff);
-        }
-        if c.latched[2] & 1 != 0 {
-            x = c.width() - 1 - x;
-        }
         if c.latched[2] & 2 != 0 {
             y = HEIGHT - 1 - y;
         }
-        let bytes = self.buffers[usize::from(c.front)].bytes();
-        let at = (y * WIDTH + x) * 3;
-        (word(bytes, at), bytes[at + 2])
+        Row {
+            bytes: &self.buffers[usize::from(c.front)].bytes()[y * WIDTH * 3..],
+            width: c.width(),
+            mirrored: c.latched[2] & 1 != 0,
+        }
     }
 
     pub(crate) fn service(&mut self, rom: &[u8]) -> Option<bool> {
@@ -96,6 +99,25 @@ impl Video {
     }
 }
 
+/// Displayed line of the front surface, with the pixels' blend flags.
+pub(super) struct Row<'a> {
+    bytes: &'a [u8],
+    width: usize,
+    mirrored: bool,
+}
+
+impl Row<'_> {
+    #[inline]
+    pub fn at(&self, x: usize) -> (u16, u8) {
+        if x >= self.width {
+            return (0xffff, 0xff);
+        }
+        let at = 3 * if self.mirrored { self.width - 1 - x } else { x };
+        let pixel = &self.bytes[at..at + 3];
+        (word(pixel, 0), pixel[2])
+    }
+}
+
 struct Pass<'a> {
     ram: &'a [u8],
     rom: &'a [u8],
@@ -119,15 +141,37 @@ fn anchor(position: i32, size: i32, mode: u16) -> i32 {
         }
 }
 
-fn sample(distance: i32, extent: i32, source: usize, flip: bool) -> usize {
-    let index = if flip {
-        extent - distance - 1
-    } else {
-        distance
-    };
-    let step = (source << 16) / usize::try_from(extent).unwrap_or(1);
-    (usize::try_from(index).unwrap_or_default() * step) >> 16
+/// 16.16 source position of each step of the output on one axis.
+#[derive(Clone, Copy)]
+struct Axis {
+    extent: usize,
+    step: usize,
+    flip: bool,
 }
+
+impl Axis {
+    fn new(extent: i32, source: usize, flip: bool) -> Self {
+        let extent = usize::try_from(extent).unwrap_or(1);
+        Self {
+            extent,
+            step: (source << 16) / extent,
+            flip,
+        }
+    }
+
+    fn sample(self, distance: i32) -> usize {
+        let distance = usize::try_from(distance).unwrap_or_default();
+        let index = if self.flip {
+            self.extent - distance - 1
+        } else {
+            distance
+        };
+        (index * self.step) >> 16
+    }
+}
+
+/// Longest source row, 63 groups of eight dots.
+const LONGEST: usize = 504;
 
 impl Pass<'_> {
     fn run(&mut self) -> bool {
@@ -196,29 +240,43 @@ impl Pass<'_> {
         }
         let width = pitch * if wide { 4 } else { 8 };
         let source = usize::from(item[6]) | (usize::from(item[2] & 0xf000) << 4);
+        let down = Axis::new(h, rows, flags & 128 != 0);
+        let across = Axis::new(w, width, flags & 64 != 0);
+        let shadow = flags & 0x800 != 0 && self.control.latched[5] & 1 != 0;
+        let [_, blend] = item[7].to_le_bytes();
+        // A magnified object shows the same source row on several lines.
+        let mut line = [None; LONGEST];
+        let mut held = None;
         for dy in y.max(0).max(top)..(y + h).min(224).min(bottom + 1) {
-            let sy = sample(dy - y, h, rows, flags & 128 != 0);
-            let line = self.row(item, source + pitch * sy, width, table);
-            for dx in columns.clone() {
-                if (et..=eb).contains(&dy) && (el..=er).contains(&dx) {
-                    continue;
-                }
-                let sx = sample(dx - x, w, width, flags & 64 != 0);
-                if let Some(value) = line[sx] {
-                    let index = usize::try_from(dy * 416 + dx).unwrap_or_default() * 3;
-                    if flags & 0x800 != 0 && self.control.latched[5] & 1 != 0 {
-                        let previous = self.back.bytes()[index + 1];
-                        assert!(self.back.set(index + 1, previous & 127));
+            let sy = down.sample(dy - y);
+            if held != Some(sy) {
+                self.row(item, source + pitch * sy, &mut line[..width], table);
+                held = Some(sy);
+            }
+            let holed = (et..=eb).contains(&dy);
+            let start = usize::try_from(dy * 416 + columns.start).unwrap_or_default() * 3;
+            let drawn = self.back.update(start, columns.len() * 3, |surface| {
+                for (dx, pixel) in columns.clone().zip(surface.chunks_exact_mut(3)) {
+                    let Some(value) = line[across.sample(dx - x)] else {
+                        continue;
+                    };
+                    if holed && (el..=er).contains(&dx) {
+                        continue;
+                    }
+                    if shadow {
+                        pixel[1] &= 127;
                     } else {
                         let [lo, hi] = value.to_le_bytes();
-                        assert!(self.back.write(index, &[lo, hi, item[7].to_le_bytes()[1]]));
+                        pixel.copy_from_slice(&[lo, hi, blend]);
                     }
                 }
-            }
+            });
+            assert!(drawn);
         }
     }
 
-    fn row(&self, item: [u16; 8], source: usize, width: usize, table: usize) -> [Option<u16>; 504] {
+    /// Decode one source row. Dots after an end code stay clear.
+    fn row(&self, item: [u16; 8], source: usize, row: &mut [Option<u16>], table: usize) {
         let flags = item[0];
         let wide = flags & 512 != 0;
         let indirect = flags & 0x2000 != 0;
@@ -227,14 +285,21 @@ impl Pass<'_> {
         let last = if wide { 3 } else { 7 };
         let bank = usize::from((item[3] >> 11 & 1) | (item[3] >> 13 & 2));
         let base = (bank % (self.rom.len() >> 22)) << 22;
-        let mut row = [None; 504];
-        for (x, out) in row[..width].iter_mut().enumerate() {
+        let (memory, wrap) = if flags & 0x400 != 0 {
+            (self.ram, 0x1_ffff)
+        } else {
+            (&self.rom[base..], 0x3f_ffff)
+        };
+        let force = if self.control.mix(0x4c) & 15 < 4 {
+            0
+        } else {
+            0x8000
+        };
+        let colour = (item[7] & !mask) | force;
+        row.fill(None);
+        for (x, out) in row.iter_mut().enumerate() {
             let pos = source * 4 + if wide { x } else { x / 2 };
-            let byte = if flags & 0x400 != 0 {
-                self.ram[pos & 0x1_ffff]
-            } else {
-                self.rom[base + (pos & 0x3f_ffff)]
-            };
+            let byte = memory[pos & wrap];
             let pen = u16::from(if wide {
                 byte
             } else {
@@ -250,18 +315,12 @@ impl Pass<'_> {
             if pen == 0 && !(indirect && edge && end_codes) {
                 continue;
             }
-            if indirect {
-                *out = self.translate(table, wide, pen);
+            *out = if indirect {
+                self.translate(table, wide, pen)
             } else {
-                let force = if self.control.mix(0x4c) & 15 < 4 {
-                    0
-                } else {
-                    0x8000
-                };
-                *out = Some((item[7] & !mask) | pen | force);
-            }
+                Some(colour | pen)
+            };
         }
-        row
     }
 
     fn translate(&self, table: usize, wide: bool, pen: u16) -> Option<u16> {

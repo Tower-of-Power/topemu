@@ -225,7 +225,9 @@ pub(crate) fn open_with(
         stopped: None,
         seen: BTreeMap::new(),
         pads: BTreeMap::new(),
+        axes: BTreeMap::new(),
         turning: std::collections::BTreeSet::new(),
+        wheels: BTreeMap::new(),
         states: BTreeMap::new(),
         evidence: crate::evidence::Cache::default(),
         gen_evidence: crate::evidence::Cache::default(),
@@ -634,6 +636,8 @@ pub(crate) fn save_state(server: &mut Server, args: &Args) -> Result<Output> {
             frame: session.frame,
             time_remainder_frames: session.time_remainder_frames,
             pads: session.pads.clone(),
+            axes: session.axes.clone(),
+            wheels: session.wheels.clone(),
             picture,
         },
     );
@@ -671,41 +675,46 @@ pub(crate) fn load_state(server: &mut Server, args: &Args) -> Result<Output> {
     if let Backend::Native(port) = &session.machine {
         port.require("state")?;
     }
-    let (state, frame, remainder, restored_pads, restored_picture) = if let Some(path) =
-        args.text("path")
-    {
-        if args.has("slot") {
-            return Err(ToolError::new("Give either `path` or `slot`."));
-        }
-        let state = match session.machine {
-            Backend::Native(_) => NativeBridge::read_state_file(path)?,
-            Backend::Mame(_) => return Err(ToolError::new("MAME checkpoints are in-memory only.")),
-            Backend::Host(_) => std::fs::read(path)
-                .map_err(|error| ToolError(format!("Could not read {path}: {error}")))?,
+    let (state, frame, remainder, restored_pads, axes, wheels, restored_picture) =
+        if let Some(path) = args.text("path") {
+            if args.has("slot") {
+                return Err(ToolError::new("Give either `path` or `slot`."));
+            }
+            let state = match session.machine {
+                Backend::Native(_) => NativeBridge::read_state_file(path)?,
+                Backend::Mame(_) => {
+                    return Err(ToolError::new("MAME checkpoints are in-memory only."));
+                }
+                Backend::Host(_) => std::fs::read(path)
+                    .map_err(|error| ToolError(format!("Could not read {path}: {error}")))?,
+            };
+            // Only a native port reports the restored frame on the wire.
+            (
+                state,
+                args.int("frame").unwrap_or(session.frame),
+                FrameRemainder::Zero,
+                BTreeMap::new(),
+                BTreeMap::new(),
+                BTreeMap::new(),
+                None,
+            )
+        } else {
+            let slot = args.text("slot").unwrap_or("default");
+            let saved = session
+                .states
+                .get(slot)
+                .cloned()
+                .ok_or_else(|| ToolError(format!("No state is saved in the slot `{slot}`.")))?;
+            (
+                saved.data,
+                saved.frame,
+                saved.time_remainder_frames,
+                saved.pads,
+                saved.axes,
+                saved.wheels,
+                saved.picture,
+            )
         };
-        // Only a native port reports the restored frame on the wire.
-        (
-            state,
-            args.int("frame").unwrap_or(session.frame),
-            FrameRemainder::Zero,
-            BTreeMap::new(),
-            None,
-        )
-    } else {
-        let slot = args.text("slot").unwrap_or("default");
-        let saved = session
-            .states
-            .get(slot)
-            .cloned()
-            .ok_or_else(|| ToolError(format!("No state is saved in the slot `{slot}`.")))?;
-        (
-            saved.data,
-            saved.frame,
-            saved.time_remainder_frames,
-            saved.pads,
-            saved.picture,
-        )
-    };
     session.frame = match &mut session.machine {
         Backend::Native(bridge) => {
             let checkpoint = (!args.has("path")).then_some((frame, restored_picture.as_ref()));
@@ -725,6 +734,8 @@ pub(crate) fn load_state(server: &mut Server, args: &Args) -> Result<Output> {
     session.forget_condition_faults();
     session.seen.clear();
     // Release any ports held after the checkpoint and restore checkpoint pad state.
+    session.axes = axes;
+    session.wheels = wheels;
     let mut ports_to_sync: Vec<u32> = session.pads.keys().copied().collect();
     for &port in restored_pads.keys() {
         if !ports_to_sync.contains(&port) {

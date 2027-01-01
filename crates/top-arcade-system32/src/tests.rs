@@ -3,6 +3,7 @@
 //! expectations refer to the hardware notes in the implementing modules.
 
 use super::*;
+use crate::clock::MAX_TICK;
 use alloc::{vec, vec::Vec};
 use core::num::NonZeroU64;
 use top_multipcm::SampleBus;
@@ -29,6 +30,15 @@ fn regions() -> Regions {
     };
     rom.audio[0] = 0x76;
     rom
+}
+
+fn rom_copy(rom: &Regions) -> Regions {
+    Regions {
+        program: rom.program.clone(),
+        audio: rom.audio.clone(),
+        tiles: rom.tiles.clone(),
+        sprites: rom.sprites.clone(),
+    }
 }
 
 fn board(cabinet: Cabinet) -> Board {
@@ -590,6 +600,37 @@ fn profile_socket_and_clock_validation_precede_mutation() {
 }
 
 #[test]
+fn a_saved_tick_has_a_limit() {
+    let stand = |tick| {
+        let mut b = board(Cabinet::Standard);
+        b.hw.clock = Clock::at(tick);
+        b.reset();
+        b.scalars()
+    };
+    let load = |state: &Scalars| {
+        let mut b = board(Cabinet::Standard);
+        b.load_scalars(state);
+        synced(b, 1)
+    };
+    let last = stand(MAX_TICK - 1);
+    let config = *board(Cabinet::Standard).config();
+    assert_eq!(Board::validate(&last, &config), Ok(()));
+    for tick in [MAX_TICK, u64::MAX] {
+        assert_eq!(
+            Board::validate(&stand(tick), &config),
+            Err(StateError::InvalidScalar),
+            "tick {tick}"
+        );
+    }
+    // The last one still has room to run.
+    let (mut fast, mut model) = (load(&last), load(&last));
+    fast.sys.play(2000, |_, _| {});
+    run(&mut model.sys, 2000);
+    assert_eq!(fast.sys.tick(), MAX_TICK + 1999);
+    assert_eq!(snapshot(&mut fast), snapshot(&mut model));
+}
+
+#[test]
 fn reset_pin_during_z80_cycles_keeps_every_cut_restorable() {
     let mut rom = regions();
     // Load from the paged area, store to shared RAM and repeat.
@@ -674,4 +715,272 @@ fn z80_effect_on_next_edge_is_saved_and_retired_once() {
         }
     }
     panic!("missing first Z80 fetch");
+}
+
+/// Two boards about to run `code` from work RAM just before the end of the
+/// first field.
+fn against_model(rom: &Regions, code: &[u8], list: &[u8]) -> [Synced<Board>; 2] {
+    [1, 2].map(|id| {
+        let mut b = Board::new(Cabinet::Standard, rom_copy(rom), 5, TIMING).unwrap();
+        // The CPU halts and the display is off for the first field.
+        run(&mut b, u64::from(MASTER_HZ / 60) - 200);
+        assert!(b.hw.work.write(0, code));
+        assert!(b.hw.video.list.write(0, list));
+        b.main.reset();
+        synced(b, id)
+    })
+}
+
+/// Play on the first board gives the samples and the savestate of the model
+/// on the second one after each run. Returns the events of the model.
+fn compare(boards: &mut [Synced<Board>; 2], runs: &[u64]) -> Vec<(u64, Event)> {
+    let mut seen = Vec::new();
+    let [play, model] = boards;
+    for &ticks in runs {
+        let at = model.sys.tick();
+        let mut samples = Vec::new();
+        play.sys
+            .play(ticks, |at, pins| samples.push((at, Event::Stereo(pins))));
+        let first = seen.len();
+        model.sys.advance(ticks, |at, event| seen.push((at, event)));
+        let wanted = seen[first..]
+            .iter()
+            .filter(|(_, event)| matches!(event, Event::Stereo(_)));
+        assert!(wanted.eq(&samples), "samples after {ticks} ticks at {at}");
+        let same = snapshot(play) == snapshot(model);
+        assert!(same, "state after {ticks} ticks at {at}");
+    }
+    seen
+}
+
+#[test]
+fn pending_dots_keep_writes_in_beam_order() {
+    let mut seed = 0x5279_u32;
+    let mut noise = move || {
+        seed ^= seed << 13;
+        seed ^= seed >> 17;
+        seed ^= seed << 5;
+        seed
+    };
+    let mut rom = regions();
+    reset_to_ram(&mut rom);
+    for byte in rom.tiles.iter_mut().chain(&mut rom.sprites[..0x1000]) {
+        *byte = noise().to_le_bytes()[0];
+    }
+    // Pokes into everything that the beam reads, about one in three dots.
+    let mut code = Vec::new();
+    for (addr, byte) in [
+        (0x31_ff03, 0),
+        (0x31_ff02, 0),
+        (0xc0_001e, 0x88),
+        (0xc0_001c, 6),
+    ] {
+        write_byte(&mut code, addr, byte);
+    }
+    for _ in 0..3000 {
+        let [kind, lo, hi, byte] = noise().to_le_bytes();
+        let offset = u32::from(lo) | u32::from(hi) << 8;
+        let (addr, byte) = match kind & 15 {
+            0..=4 => (0x31_ff10 + offset % 0x70, byte),
+            5..=9 => (0x30_0000 + offset * 2 % 0x1_ff00, byte),
+            10 | 11 => (0x60_0000 + offset, byte),
+            12..=14 => (0x61_0000 + offset % 128, byte),
+            _ if lo & 1 == 0 => (0xc0_000e, byte),
+            _ => (0xc0_001c, if lo & 0x0e == 0 { 4 } else { 6 }),
+        };
+        write_byte(&mut code, addr, byte);
+    }
+    code.push(0);
+    // Every colour differs, so that a wrong dot shows.
+    let colours: Vec<u8> = (0..0x8000).map(|_| noise().to_le_bytes()[0]).collect();
+    let object = [0x000a_u16, 0x2008, 64, 200, 0, 5, 0, 0x1230, 0xc000];
+    let mut boards = against_model(&rom, &code, &object.map(u16::to_le_bytes).concat());
+    for board in &mut boards {
+        assert!(board.sys.hw.video.palette.write(0, &colours));
+    }
+    compare(&mut boards, &[2100, 1, 7, 20_000, 999, 30_000]);
+    let picture = boards[0].sys.frame_rgb();
+    // The comparison means something only if the compared lines show colour.
+    let beam = boards[0].sys.hw.clock.beam();
+    let lit: Vec<usize> = picture[..beam * 3]
+        .chunks_exact(WIDTH * 3)
+        .map(|line| line.iter().filter(|&&c| c != 0).count())
+        .collect();
+    let share = 100 * lit.iter().sum::<usize>() / (beam * 3);
+    assert!(
+        lit.len() > 20 && lit.iter().all(|&n| n > 100) && share > 40,
+        "{share} % of the components up to dot {beam}, by line {lit:?}"
+    );
+}
+
+/// Clock bits into the EEPROM: data, clock and select on bits 7, 6 and 5.
+fn shift(code: &mut Vec<u8>, data: u16, count: u32) {
+    for bit in (0..count).rev() {
+        let line = 32 | u8::from(data & (1 << bit) != 0) << 7;
+        write_byte(code, 0xc0_0006, line);
+        write_byte(code, 0xc0_0006, line | 64);
+    }
+}
+
+#[test]
+fn quiet_ticks_keep_every_device_edge() {
+    let mut rom = regions();
+    reset_to_ram(&mut rom);
+    // FM A: both timers short and running, all keys on. The Z80 then reads
+    // the FM status, and so follows every slot.
+    let mut z80 = vec![0x31, 0, 0xff];
+    for (port, value) in [
+        (0xd0, 0),
+        (0xd3, 0),
+        (0x80, 0x24),
+        (0x81, 0xff),
+        (0x80, 0x25),
+        (0x81, 3),
+        (0x80, 0x26),
+        (0x81, 0xff),
+        (0x80, 0x27),
+        (0x81, 0x3f),
+    ] {
+        z80.extend([0x3e, value, 0xd3, port]);
+    }
+    z80.extend([0xdb, 0x80, 0x32, 0, 0xe1, 0x18, 0xf9]);
+    rom.audio[..z80.len()].copy_from_slice(&z80);
+    let mut code = Vec::new();
+    write_byte(&mut code, 0xc0_001e, 0x88);
+    write_byte(&mut code, 0xc0_001c, 6);
+    // Write enable, then two words of the EEPROM.
+    shift(&mut code, 0x130, 9);
+    for (command, data) in [(0x145, 0x5683), (0x146, 0x1279)] {
+        write_byte(&mut code, 0xc0_0006, 0);
+        shift(&mut code, command, 9);
+        shift(&mut code, data, 16);
+        // Select it again and sample the busy line into work RAM.
+        write_byte(&mut code, 0xc0_0006, 0);
+        write_byte(&mut code, 0xc0_0006, 32);
+        for _ in 0..4 {
+            code.extend([0x09, 0x80, 0xf3]);
+            code.extend(0xc0_000a_u32.to_le_bytes());
+            code.push(0xf3);
+            code.extend(0x20_8000_u32.to_le_bytes());
+        }
+    }
+    write_byte(&mut code, 0xc0_0006, 0);
+    for round in 0..60_u8 {
+        write_byte(&mut code, 0xd0_0009, 0);
+        write_byte(&mut code, 0xd0_0008, 1 + (round & 3));
+        write_byte(&mut code, 0xd0_000b, 0);
+        write_byte(&mut code, 0xd0_000a, 1 + (round & 7));
+        write_byte(&mut code, 0x31_ff5e, round);
+    }
+    code.push(0);
+    let mut boards = against_model(&rom, &code, &0xc000_u16.to_le_bytes());
+    let field = u64::from(MASTER_HZ / 60);
+    let mut runs: Vec<u64> = (1..60).collect();
+    runs.extend([5000, 1, 1, 1, 70_001, 2 * field]);
+    let events = compare(&mut boards, &runs);
+    assert_eq!(&boards[0].sys.eeprom()[10..14], &[0x56, 0x83, 0x12, 0x79]);
+    for timer in 0..2 {
+        assert!(events.iter().any(|&(_, e)| e == Event::Timer(timer)));
+    }
+    let count = |wanted: fn(Event) -> bool| events.iter().filter(|&&(_, e)| wanted(e)).count();
+    assert!(count(|e| matches!(e, Event::Objects { .. })) >= 2);
+    assert!(count(|e| matches!(e, Event::Sound(CycleKind::IoRead, _, _))) > 1000);
+}
+
+#[test]
+fn random_programs_meet_at_the_same_ticks() {
+    for seed in 1..=10_u32 {
+        let mut state = seed.wrapping_mul(0x9e37_79b9);
+        let mut noise = move || {
+            state ^= state << 13;
+            state ^= state >> 17;
+            state ^= state << 5;
+            state
+        };
+        let mut rom = regions();
+        reset_to_ram(&mut rom);
+        // Every interrupt vector leads to the handler in work RAM.
+        for entry in rom.program[0x100..0x500].chunks_exact_mut(4) {
+            entry.copy_from_slice(&0x20_f000_u32.to_le_bytes());
+        }
+        for byte in &mut rom.audio[..] {
+            *byte = noise().to_le_bytes()[1];
+        }
+        // The Z80 opens its own interrupts, starts both FM timers and then
+        // runs noise: half of the seeds from ROM, half from shared RAM.
+        let mut z80 = vec![0x31, 0, 0xf0, 0xed, 0x56];
+        for (port, value) in [
+            (0xd0, 0),
+            (0xd1, 1),
+            (0xd3, 0),
+            (0x80, 0x24),
+            (0x81, 0xfe),
+            (0x80, 0x26),
+            (0x81, 0xff),
+            (0x80, 0x27),
+            (0x81, 0x3f),
+        ] {
+            z80.extend([0x3e, value, 0xd3, port]);
+        }
+        z80.extend([0xfb, 0xc3, 0, if seed % 2 == 0 { 0x10 } else { 0xe1 }]);
+        rom.audio[..z80.len()].copy_from_slice(&z80);
+        // Acknowledge, answer with a reply source and come back.
+        rom.audio[0x38..0x48].copy_from_slice(&[
+            0xf5, 0x3e, 0, 0xd3, 0xc5, 0x3a, 0, 0xe0, 0x3c, 0x32, 0, 0xe0, 0xf1, 0xfb, 0xed, 0x4d,
+        ]);
+
+        let mut code = vec![
+            0x2d, 0x3f, 0xf4, 0, 0xf0, 0x20, 0, // stack below the handler
+            0x13, 0x80, 0xf4, 0, 0, 4, 0, 0xf4, 0, 0, 4, 0, // enable IRQ
+        ];
+        write_byte(&mut code, 0xc0_001c, 6);
+        // Timer 0 with the shortest period. The first 400 writes leave the
+        // timers alone, so that it runs out at least once.
+        write_byte(&mut code, 0xd0_0009, 0);
+        write_byte(&mut code, 0xd0_0008, 1);
+        for step in 0..4500 {
+            let [kind, lo, hi, byte] = noise().to_le_bytes();
+            let offset = u32::from(lo) | u32::from(hi) << 8;
+            match kind {
+                0..=99 => write_byte(&mut code, 0x70_0000 | offset & 0x1fff, byte),
+                100..=179 => {
+                    code.extend([0x09, 0x80, 0xf3]);
+                    code.extend((0x70_0000 | offset & 0x1fff).to_le_bytes());
+                    code.push(0xf3);
+                    code.extend((0x20_f800 | offset & 0xff).to_le_bytes());
+                }
+                180..=239 => {
+                    let ports = if step < 400 { 7 } else { 15 };
+                    write_byte(&mut code, 0xd0_0000 | offset & ports, byte);
+                }
+                240..=252 => write_byte(&mut code, 0x31_ff00 | offset & 0xff, byte),
+                // Hold the sound CPU in reset for a moment.
+                _ => {
+                    write_byte(&mut code, 0xc0_001c, 2);
+                    if lo & 1 == 0 {
+                        write_byte(&mut code, 0x70_0100, byte);
+                    }
+                    write_byte(&mut code, 0xc0_001c, 6);
+                }
+            }
+        }
+        code.extend([0, 0x6a, 0xff]); // halt again after an interrupt
+        assert!(code.len() < 0xe000);
+        let mut handler = Vec::new();
+        write_byte(&mut handler, 0xd0_0007, 0);
+        write_byte(&mut handler, 0xd0_000c, 0);
+        handler.extend([0xea, 0xe0]); // RETIU 0
+
+        let mut boards = against_model(&rom, &code, &0xc000_u16.to_le_bytes());
+        for board in &mut boards {
+            assert!(board.sys.hw.work.write(0xf000, &handler));
+        }
+        let runs: Vec<u64> = (0..40).map(|_| 1 + u64::from(noise() % 9000)).collect();
+        let events = compare(&mut boards, &runs);
+        let count = |wanted: fn(Event) -> bool| events.iter().filter(|&&(_, e)| wanted(e)).count();
+        assert!(count(|e| matches!(e, Event::Sound(..))) > 1000);
+        assert!(count(|e| matches!(e, Event::Main(..))) > 10_000);
+        assert!(count(|e| matches!(e, Event::Timer(_))) > 0);
+        assert_eq!(count(|e| matches!(e, Event::Unsupported { .. })), 0);
+    }
 }

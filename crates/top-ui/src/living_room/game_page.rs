@@ -181,7 +181,10 @@ pub(super) fn draw(
         right - text_left,
     );
     let status = if page.model.launching == Some(id) {
-        Some(t!("living-room-starting"))
+        Some(match page.model.cloud_file {
+            Some(file) => t!("living-room-downloading", file = file),
+            None => t!("living-room-starting"),
+        })
     } else if favourite {
         Some(t!("living-room-favourite-badge"))
     } else {
@@ -248,9 +251,14 @@ pub(super) fn draw(
         );
         clicked = clicked.or(hit);
     }
+    let back = if page.model.launching.is_some() {
+        t!("living-room-hint-cancel")
+    } else {
+        t!("living-room-hint-back")
+    };
     tv.hint_bar(&[
         (PadControl::South, t!("living-room-hint-select")),
-        (PadControl::East, t!("living-room-hint-back")),
+        (PadControl::East, back),
     ]);
     (pictures, clicked)
 }

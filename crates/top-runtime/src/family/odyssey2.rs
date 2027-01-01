@@ -192,7 +192,8 @@ impl FamilyRuntime for Odyssey2 {
         true
     }
 
-    fn check_medium(&self, role: &str, Medium::Bytes(dump): &Medium) -> Result<(), StartError> {
+    fn check_medium(&self, role: &str, medium: &Medium) -> Result<(), StartError> {
+        let dump = medium.bytes_for(role)?;
         if role == odyssey2::SPEECH_ROLE {
             if dump.is_empty() || dump.len() > CARTRIDGE_SPEECH_MAX_LEN {
                 return Err(StartError::Content(Box::new(SpeechSizeError(dump.len()))));
@@ -209,13 +210,14 @@ impl FamilyRuntime for Odyssey2 {
         if let Some(speech) = speech {
             self.check_medium(odyssey2::SPEECH_ROLE, speech)?;
         }
-        let speech = speech.map(|Medium::Bytes(bytes)| bytes.as_ref());
+        let speech = speech.and_then(Medium::bytes).map(|bytes| &**bytes);
         // A dump that fits no board, or a missing/mismatching speech ROM, is
         // refused before the console ROMs are asked for: they would not help.
         let cartridge = start
             .content
             .medium("cartridge")
-            .map(|Medium::Bytes(dump)| {
+            .map(|medium| {
+                let dump = medium.bytes_for("cartridge")?;
                 cartridge_with_speech(dump, speech, voice)
                     .map_err(|error| StartError::Content(Box::new(error)))
             })

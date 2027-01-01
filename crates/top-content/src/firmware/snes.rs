@@ -399,7 +399,7 @@ mod tests {
         assert!(empty.resolve(Slot::SnesIpl, None, None).is_none());
         assert!(stock_ipl(&empty, None).is_err());
 
-        let unverified = Dump::identify("spc700.rom".into(), &[0; 64], &[]);
+        let unverified = Dump::unknown("spc700.rom", &[0; 64]);
         assert!(unverified.validate_slot(Slot::SnesIpl).is_err());
         let folder = Folder {
             dumps: vec![unverified],

@@ -100,6 +100,7 @@ fn model<'a>(
         master_volume: None,
         audio_latency: None,
         save_diagnostic_logs: None,
+        console_window: None,
         enhanced_psg_running: None,
         ngcd_card_prep: None,
         achievements: None,
@@ -1061,6 +1062,7 @@ impl SettingsFixture {
             },
             bios: BiosPage {
                 images: vec![],
+                scan: None,
                 folder: "/home/player/TopEmu/BIOS".into(),
                 folder_overridden: false,
                 note: None,
@@ -1232,6 +1234,7 @@ impl SettingsFixture {
             }),
             audio_latency: None,
             save_diagnostic_logs: Some(false),
+            console_window: Some(false),
             enhanced_psg_running: None,
             ngcd_card_prep: None,
             achievements: Some(&self.achievements),

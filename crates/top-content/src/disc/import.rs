@@ -195,6 +195,7 @@ impl<'a> ImportOptions<'a> {
     }
 
     pub(super) fn report(&self, completed: u32, total: u32) {
+        top_activity::progress(completed.into(), total.into());
         if let Some(progress) = self.progress {
             progress(completed, total);
         }
@@ -203,6 +204,15 @@ impl<'a> ImportOptions<'a> {
     pub(super) fn is_cancelled(&self) -> bool {
         (self.cancelled)()
     }
+}
+
+/// Hashing every sector is the long part of a first launch.
+/// [`ImportOptions::report`] writes how far it is.
+pub(super) fn identity_step(sectors: u32) -> top_activity::Step {
+    top_activity::step!(
+        Files,
+        "Read the whole disc to identify it ({sectors} sectors)"
+    )
 }
 
 fn never_cancelled() -> bool {

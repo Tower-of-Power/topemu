@@ -6,11 +6,12 @@ use std::{
     time::Duration,
 };
 
+use top_activity::{Area, Level, step};
 use top_content::Source;
 use top_runtime::{Status, input};
 use top_ui::{game_list::GameId, settings::DataFolder};
 
-use super::{Desktop, Running, performance, playback};
+use super::{Desktop, Running, after_first_frame::LOGS, performance, playback};
 use crate::diagnostic_log::{self, Log};
 
 #[derive(Default)]
@@ -18,6 +19,12 @@ pub(super) struct ReportLogs {
     salt: Option<[u8; 32]>,
     // Scanner IDs keep their source for the lifetime of the scanner.
     keys: HashMap<GameId, String>,
+    files: HashMap<String, PathBuf>,
+}
+
+/// What the data folder says about earlier logs.
+pub(super) struct SavedLogs {
+    salt: io::Result<[u8; 32]>,
     files: HashMap<String, PathBuf>,
 }
 
@@ -54,6 +61,15 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         self.sync_diagnostic_setting();
     }
 
+    /// Open or close the console window now, and at every later start.
+    pub(super) fn set_console_window(&mut self, enabled: bool) {
+        if let Err(error) = crate::console::set_wanted(enabled) {
+            self.report(format!(
+                "Could not save the setting of the console window: {error}"
+            ));
+        }
+    }
+
     pub(super) fn sync_diagnostic_setting(&mut self) {
         if self.config.settings.save_diagnostic_logs {
             self.enable_diagnostic_log();
@@ -66,21 +82,47 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         self.publish_library();
     }
 
+    /// List the logs on a worker thread, which opens every one of them, and
+    /// delete the oldest when there are too many.
     pub(super) fn load_report_logs(&mut self) {
+        self.reads.supersede(LOGS);
         if !self.config.settings.save_diagnostic_logs {
             self.report_logs.files.clear();
             return;
         }
-        if self.report_logs.salt.is_none() {
-            match self.folders.diagnostic_log_salt() {
-                Ok(salt) => self.report_logs.salt = Some(salt),
-                Err(error) => {
-                    self.report(format!("Could not prepare diagnostic log lookup: {error}"));
-                    return;
+        let (folders, directory) = (self.folders.clone(), self.diagnostic_directory());
+        let salt = self.report_logs.salt;
+        let current = self
+            .game
+            .as_ref()
+            .and_then(|game| game.diagnostic_run.path.clone());
+        self.in_background(
+            LOGS,
+            move || SavedLogs {
+                salt: salt.map_or_else(|| folders.diagnostic_log_salt(), Ok),
+                files: diagnostic_log::tidy(&directory, current.as_deref()),
+            },
+            |app, logs| {
+                if let Some(logs) = logs {
+                    app.take_report_logs(logs);
+                    app.publish_library();
                 }
+            },
+        );
+    }
+
+    fn take_report_logs(&mut self, logs: SavedLogs) {
+        match logs.salt {
+            Ok(salt) => {
+                self.report_logs.salt = Some(salt);
+                self.report_logs.files = logs.files;
             }
+            Err(error) => self.report_salt_error(&error),
         }
-        self.report_logs.files = diagnostic_log::recent(&self.diagnostic_directory());
+    }
+
+    fn report_salt_error(&mut self, error: &io::Error) {
+        self.report(format!("Could not prepare diagnostic log lookup: {error}"));
     }
 
     pub(super) fn diagnostic_directory(&self) -> PathBuf {
@@ -92,7 +134,10 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             return;
         }
         if self.report_logs.salt.is_none() {
-            self.load_report_logs();
+            match self.folders.diagnostic_log_salt() {
+                Ok(salt) => self.report_logs.salt = Some(salt),
+                Err(error) => self.report_salt_error(&error),
+            }
         }
         let directory = self.diagnostic_directory();
         let backend = self.diagnostic_backend();
@@ -121,6 +166,13 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
     }
 
     pub(super) fn diagnostic(&self, message: std::fmt::Arguments<'_>) {
+        self.diagnostic_as(Level::Info, Area::App, message);
+    }
+
+    /// Like [`Self::diagnostic`], with the place of the line in the console
+    /// window.
+    pub(super) fn diagnostic_as(&self, level: Level, area: Area, message: std::fmt::Arguments<'_>) {
+        top_activity::report(level, area, message);
         if let Some(log) = self
             .game
             .as_ref()
@@ -156,9 +208,11 @@ impl Running {
         } else {
             &self.title
         };
+        let mut part = step!(Game, "Create the diagnostic log");
         let log =
             self.diagnostic_run
                 .enable(directory, title, key.as_deref(), &status, |log| {
+                    part.next("Log what this computer is");
                     log.detail(format_args!("App version: {}", env!("TOP_APP_VERSION")));
                     log.detail(format_args!("Git commit: {}", env!("TOP_GIT_COMMIT")));
                     log.detail(format_args!(
@@ -183,17 +237,11 @@ impl Running {
                         "Region: {}",
                         self.diagnostic_media.region.as_deref().unwrap_or("unknown")
                     ));
-                    let sha1 = self.diagnostic_sha1.take().or_else(|| {
-                        if self.diagnostic_media.is_disc_boot {
-                            self.diagnostic_media.content_sha1()
-                        } else if let Some(bytes) = &self.patched {
-                            Some(crate::games_index::rom_sha1(bytes))
-                        } else {
-                            let (bytes, _) = crate::launch::read(self.locator.file()?).ok()?;
-                            (crate::game_key(&bytes) == self.key)
-                                .then(|| crate::games_index::rom_sha1(&bytes))
-                        }
-                    });
+                    let sha1 = if self.diagnostic_media.is_disc_boot {
+                        self.diagnostic_media.content_sha1()
+                    } else {
+                        self.diagnostic_sha1.take()
+                    };
                     log.detail(format_args!(
                         "Content SHA-1: {}",
                         sha1.as_deref().unwrap_or(if self.no_disc {
@@ -212,7 +260,9 @@ impl Running {
                             .behaviour_epoch
                             .map_or_else(|| "unknown".into(), |epoch| epoch.to_string()),
                     ));
+                    part.next("Log the firmware and the discs");
                     self.diagnostic_media.write(log);
+                    part.next("Log the settings of the machine");
                     Self::write_emulation_settings(&self.core.runtime, log, &status, playback);
                     log.detail(format_args!("\nSession events"));
                 })?;

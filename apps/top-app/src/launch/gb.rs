@@ -174,7 +174,7 @@ fn bios_row(config: &Config, folder: &Path, role: Role) -> BiosRow {
     let overridden = config.bios.contains_key(key);
 
     if forced_open {
-        let (_, open_file) = rt::scan_role_in_folder(folder, role);
+        let (_, open_file) = rt::scan_role_in_folder(folder, role, firmware::Class::Open);
         let status = match open_file {
             Some(path) => format!("{} · Verified open boot ROM", images::label(&path)),
             None => "Open boot ROM (no official dump required)".into(),
@@ -205,7 +205,7 @@ fn bios_row(config: &Config, folder: &Path, role: Role) -> BiosRow {
         };
     }
 
-    let (official, open) = rt::scan_role_in_folder(folder, role);
+    let (official, open) = rt::scan_role_in_folder(folder, role, firmware::Class::Official);
     let (status, offer_open) = if let Some(path) = official {
         (
             format!("{} · Verified official", images::label(&path)),

@@ -38,7 +38,7 @@ use std::{
 use sha2::{Digest as _, Sha256};
 use top_content::{
     Family,
-    firmware::{gb as firmware, images, snes as firmware_snes},
+    firmware::{gb as firmware, identity::local_first, images, snes as firmware_snes},
 };
 pub use top_core::cartridge::gb::{ResolveError, UnsupportedMapper};
 pub use top_core::gb::{BootClass, BootSource, GbProfile};
@@ -1052,7 +1052,11 @@ pub fn resolve_sgb_firmware(
     let (scanned, scan_err) = if folder.as_os_str().is_empty() {
         (top_content::firmware::Folder::default(), None)
     } else {
-        match top_content::firmware::Folder::scan(folder) {
+        let program = match model {
+            SgbModel::Sgb1 => top_content::firmware::Slot::SgbBios,
+            SgbModel::Sgb2 => top_content::firmware::Slot::Sgb2Bios,
+        };
+        match top_content::firmware::Folder::scan_for(folder, &[program]) {
             Ok(found) => (found, None),
             Err(error) if error.kind() == io::ErrorKind::NotFound => {
                 (top_content::firmware::Folder::default(), None)
@@ -1167,24 +1171,32 @@ fn read_firmware_bytes(path: &Path) -> io::Result<(Vec<u8>, u64)> {
 }
 
 /// Scan `folder` for catalogued Game Boy boot ROM images matching `role`,
-/// returning `(official, open)` paths, loose files before archive members.
+/// returning `(official, open)` paths in [`images::visit`] order. Cloud-only files
+/// are read only if the others have no image of the class `wanted`.
 #[must_use]
 pub fn scan_role_in_folder(
     folder: &Path,
     role: firmware::Role,
+    wanted: firmware::Class,
 ) -> (Option<PathBuf>, Option<PathBuf>) {
-    let mut official = None;
-    let mut open = None;
-    for (entry, path) in firmware::scan(folder) {
-        if entry.role == role {
-            match entry.class {
-                firmware::Class::Official if official.is_none() => official = Some(path),
-                firmware::Class::Open if open.is_none() => open = Some(path),
-                _ => {}
+    let find = || {
+        let mut official = None;
+        let mut open = None;
+        for (entry, path) in firmware::scan(folder) {
+            if entry.role == role {
+                match entry.class {
+                    firmware::Class::Official if official.is_none() => official = Some(path),
+                    firmware::Class::Open if open.is_none() => open = Some(path),
+                    _ => {}
+                }
             }
         }
-    }
-    (official, open)
+        (official, open)
+    };
+    local_first(find, |(official, open)| match wanted {
+        firmware::Class::Official => official.is_some(),
+        firmware::Class::Open => open.is_some(),
+    })
 }
 
 fn make_firmware_error(role: firmware::Role, kind: GbFirmwareErrorKind) -> GbFirmwareError {
@@ -1294,7 +1306,7 @@ pub fn resolve_firmware(
             {
                 return Ok(resolved);
             }
-            let (_, open) = scan_role_in_folder(folder, role);
+            let (_, open) = scan_role_in_folder(folder, role, firmware::Class::Open);
             if let Some(path) = open
                 && let Ok(resolved) = load_verified_file(role, &path, false)
             {
@@ -1306,7 +1318,7 @@ pub fn resolve_firmware(
             if let Some(path) = explicit {
                 return load_verified_file(role, path, false);
             }
-            let (official, open) = scan_role_in_folder(folder, role);
+            let (official, open) = scan_role_in_folder(folder, role, firmware::Class::Official);
             if let Some(path) = official {
                 return load_verified_file(role, &path, true);
             }
@@ -1319,7 +1331,7 @@ pub fn resolve_firmware(
             if let Some(path) = explicit {
                 return load_verified_file(role, path, true);
             }
-            let (official, _) = scan_role_in_folder(folder, role);
+            let (official, _) = scan_role_in_folder(folder, role, firmware::Class::Official);
             match official {
                 Some(path) => load_verified_file(role, &path, true),
                 None => Err(make_firmware_error(
