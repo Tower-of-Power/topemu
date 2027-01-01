@@ -658,6 +658,7 @@ pub fn board_options(board: BoardId) -> Vec<OptionDef> {
                 irem_m52::DIPS_YARD_VS,
                 irem_m52::DIPS_TRAVERSE,
                 irem_m52::DIPS_SHOT,
+                irem_m52::DIPS_ANGEL,
             ] {
                 for row in irem_options(banks) {
                     if rows.iter().all(|other| other.key != row.key) {
@@ -675,7 +676,7 @@ fn irem_options(banks: &[DipBank]) -> Vec<OptionDef> {
     let label = |key: &str| match key {
         "mpatrol_lives" | "mpatrol_lives_w" => "Lives",
         "mpatrol_bonus" => "Bonus life",
-        "irem_coinage" | "zippy_coinage" => "Coinage",
+        "irem_coinage" | "zippy_coinage" | "angel_coinage" => "Coinage",
         "irem_flip" => "Flip screen",
         "irem_cabinet" | "shot_cabinet" => "Cabinet",
         "irem_coin_mode" => "Coin mode",
@@ -693,6 +694,9 @@ fn irem_options(banks: &[DipBank]) -> Vec<OptionDef> {
         "zippy_continue" => "Continue",
         "zippy_speed" | "shot_speed" => "Speed unit",
         "zippy_title" => "Title",
+        "angel_time" => "Time for each course",
+        "angel_crash" => "Seconds lost in a crash",
+        "angel_sound" => "Background sound",
         "shot_coin_a" => "Coin A",
         "shot_coin_b" => "Coin B",
         _ => "Switch 2:4",
