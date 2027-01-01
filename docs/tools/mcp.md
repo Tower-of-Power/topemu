@@ -1171,6 +1171,10 @@ less 1, and both are needed. An `input.set` without `axes` points the gun away f
 screen. Put the gun in a jack with the option `a2600_port_1` or `a2600_port_2`
 set to `lightgun`; a game that the catalogue lists with the gun has it already.
 
+In a `libretro` session `axes` with `x` and `y` aims the light gun of any port at
+a pixel of the core's picture, and `b` is its trigger from then on: a later call
+without `axes` points it away from the screen. The other buttons stay on the pad.
+
 A Saturn, Nintendo 64 or CD-i port takes the RetroPad names of the buttons
 that its device declares. The Nintendo 64 stick stays centred, and a CD-i
 pointer does not move.

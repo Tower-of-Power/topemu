@@ -2,7 +2,7 @@
 //! Exercise the JSON tools against real sessions with synthetic blank images.
 //! Sample each completed field before the tool has a chance to release a key.
 
-use std::{cell::RefCell, fs, num::NonZeroU64, rc::Rc};
+use std::{cell::RefCell, fs, num::NonZeroU64, path::Path, rc::Rc};
 
 use serde_json::json;
 use top_core::{
@@ -11,7 +11,7 @@ use top_core::{
     a5200, cartridge, coleco, intv, odyssey2, psx,
 };
 use top_host_api::{
-    AudioSink, CoreSession, DeviceInput, DevicePath, Effect, EffectSink, ExecutionPhase,
+    AudioSink, CoreSession, DeviceInput, DevicePath, DomainId, Effect, EffectSink, ExecutionPhase,
     FrameOutputs, GunInput, HostEvent, HostEventKind, KeySet, PcmBatch, RunControl, RunOutcome,
     StateContext, StateSource, StopReason, TapeStatus, Time, VideoOut,
 };
@@ -372,6 +372,10 @@ fn atari_2600(controllers: [Controller; 2]) -> A2600Session {
 }
 
 impl Opener for Host {
+    fn open_libretro(&mut self, _: &Path, _: &LoadRequest) -> Result<Box<dyn Machine>> {
+        Ok(Box::new(Hosted(self.0.clone())))
+    }
+
     fn open(&mut self, request: &LoadRequest) -> Result<Box<dyn Machine>> {
         Ok(match request.system.as_deref().unwrap() {
             "mcd" => self.cd_board(MCD_PROGRAM),
@@ -733,6 +737,118 @@ fn atari_2600_light_gun_aims_at_a_pixel_of_the_picture() {
     assert_eq!(last(), sample(0, 0, true, 1));
     // The stick in the other jack has no place.
     assert!(set(json!({"port":0,"axes":{"x":0,"y":0}})).is_err());
+}
+
+/// A libretro core that declares 160 x 200 pixels and shows 320 x 200.
+struct Hosted(Record);
+
+impl Machine for Hosted {
+    fn info(&self) -> MachineInfo {
+        MachineInfo {
+            system: "libretro".into(),
+            game: "fixture".into(),
+        }
+    }
+    fn cut(&self) -> Time {
+        Time {
+            domain: DomainId::Md,
+            edge: self.0.borrow().fields.len() as u64,
+        }
+    }
+    fn av_info(&self) -> Option<AvSummary> {
+        Some(AvSummary {
+            width: 160,
+            height: 200,
+            ..AvSummary::default()
+        })
+    }
+    fn input(&mut self, event: HostEvent) -> Result<()> {
+        self.0.borrow_mut().events.push(event.kind);
+        Ok(())
+    }
+    fn probe(&mut self, _: ProbeOperation) -> Result<()> {
+        Err(ToolError::new("A hosted core has no debugger."))
+    }
+    fn run_field(&mut self) -> Result<Option<StopReason>> {
+        self.0.borrow_mut().fields.push(Sample::default());
+        Ok(None)
+    }
+    fn picture(&mut self) -> Result<Picture> {
+        if self.0.borrow().fields.is_empty() {
+            return Err(ToolError::new("No picture yet."));
+        }
+        Ok(Picture {
+            width: 320,
+            height: 200,
+            rgb: vec![0; 320 * 200 * 3],
+        })
+    }
+    fn save_state(&mut self) -> Result<Vec<u8>> {
+        Ok(Vec::new())
+    }
+    fn load_state(&mut self, _: Vec<u8>) -> Result<()> {
+        Ok(())
+    }
+}
+
+/// Issue #5400. The host scales the gun by the size that the core declares.
+#[test]
+fn libretro_light_gun_aims_at_a_pixel_of_the_picture() {
+    let record = Record::default();
+    let mut server = Server::new(Box::new(Host(record.clone())));
+    let mut tool = |name: &str, input: serde_json::Value| call(&mut server, name, input);
+    let taken = || std::mem::take(&mut record.borrow_mut().events);
+    let pad = |port, buttons| HostEventKind::Pad { port, buttons };
+    let gun = |aim: Option<[u16; 2]>, buttons| {
+        let [x, y] = aim.unwrap_or_default();
+        HostEventKind::Gun {
+            port: 1,
+            secondary: false,
+            input: GunInput {
+                x,
+                y,
+                offscreen: aim.is_none(),
+                buttons,
+            },
+        }
+    };
+    let open = json!({"system":"libretro","core":"demo","rom":"-"});
+    tool("session.open", open).unwrap();
+
+    // A port without `axes` is a pad.
+    tool("input.set", json!({"port":1,"buttons":["b"]})).unwrap();
+    assert_eq!(taken(), [pad(1, 1)]);
+    tool("state.save", json!({"slot":"pad"})).unwrap();
+    // Before the first picture, the limits are what the core declares.
+    let refused = tool("input.set", json!({"port":1,"axes":{"x":160,"y":0}})).unwrap_err();
+    assert!(refused.contains("x (0 through 159)"), "{refused}");
+    tool("run.step_frames", json!({"frames":1})).unwrap();
+    for refused in [
+        json!({"x":320,"y":0}),
+        json!({"x":0,"y":200}),
+        json!({"x":0}),
+    ] {
+        let error = tool("input.set", json!({"port":1,"axes":refused})).unwrap_err();
+        assert!(
+            error.contains("x (0 through 319) and y (0 through 199)"),
+            "{error}"
+        );
+    }
+    assert!(taken().is_empty());
+
+    let aimed = json!({"port":1,"buttons":["b"],"axes":{"x":319,"y":96}});
+    let held = tool("input.set", aimed).unwrap();
+    assert_eq!(held["axes"], json!({"x":319,"y":96}));
+    assert_eq!(taken(), [pad(1, 0), gun(Some([159, 96]), 1)]);
+    tool("input.set", json!({"port":1,"axes":{"x":80,"y":0}})).unwrap();
+    assert_eq!(taken(), [pad(1, 0), gun(Some([40, 0]), 0)]);
+    // Without a place the gun points away from the screen, also from a slot.
+    tool("input.set", json!({"port":1,"buttons":["b","start"]})).unwrap();
+    assert_eq!(taken(), [pad(1, 8), gun(None, 1)]);
+    tool("state.load", json!({"slot":"pad"})).unwrap();
+    assert_eq!(taken(), [pad(1, 0), gun(None, 1)]);
+    tool("input.set", json!({"port":0,"buttons":["b"]})).unwrap();
+    assert_eq!(taken(), [pad(0, 1)]);
 }
 
 /// Issues #5363 and #5388. The first step is there at once, and then one comes
