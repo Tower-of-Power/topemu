@@ -296,13 +296,19 @@ fn stops_leave_the_output_and_the_state_as_they_were() {
     let mut whole = Run::new(Want::Nothing);
     whole.to(FIELD * 2);
     let expected = state(&mut whole.system);
+    let picture = whole.system.machine().frame_rgb();
     for want in [Want::Pc(0, STORE), Want::Write(WORD)] {
         let mut run = Run::new(want);
         let mut stops = 0;
         while !run.to(FIELD * 2).is_empty() {
+            if stops == 0 {
+                // A later read must not give this part of a picture again.
+                assert_ne!(run.system.machine().frame_rgb(), picture);
+            }
             stops += 1;
         }
         assert!(stops > 2);
+        assert_eq!(run.system.machine().frame_rgb(), picture);
         assert_eq!(state(&mut run.system), expected);
         assert_eq!(run.output, whole.output);
         assert_eq!(run.inspect.obs.journal, whole.inspect.obs.journal);

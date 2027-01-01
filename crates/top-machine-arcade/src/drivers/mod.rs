@@ -238,7 +238,7 @@ impl ArcadeMachine {
             Self::MidwayYUnit(c) => Some(&c.rgb),
             Self::MidwayTUnit(c) => Some(&c.rgb),
             Self::MidwayWolfUnit(c) => Some(&c.rgb),
-            Self::AtariSystem2(c) => Some(&c.rgb),
+            Self::AtariSystem2(c) => Some(c.frame_rgb()),
         }
     }
     #[must_use]
