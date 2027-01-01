@@ -57,16 +57,25 @@ impl Opn2 {
                 let word = data | (u16::from(eg) << 14) | (((s.phase_serial & 1) as u16) << 15);
                 word.to_be_bytes()[usize::from(s.test21 >> 7)]
             };
-            s.host.retention = match self.config.variant {
-                Variant::Ym2612 => 300_000,
-                Variant::Ym3438 => 40_000_000,
-            };
+            self.stamp_status_read(0);
         }
+        let s = &self.state;
         if s.host.retention == 0 {
             0
         } else {
             s.host.status
         }
+    }
+
+    /// Count the retention from a live status read `slots` slots ago. For a
+    /// board that read the same byte then, see [`Opn2::still_status`].
+    pub fn stamp_status_read(&mut self, slots: u64) {
+        let full: u32 = match self.config.variant {
+            Variant::Ym2612 => 300_000,
+            Variant::Ym3438 => 40_000_000,
+        };
+        let gone = u32::try_from(slots).unwrap_or(u32::MAX);
+        self.state.host.retention = full.saturating_sub(gone);
     }
 
     /// Phase 2: sample the strobes and advance the busy chain. Any newly
