@@ -79,7 +79,11 @@ fn cell(row: usize, column: usize) -> usize {
 fn the_sky_stays_the_coast_wraps_and_the_sea_bends() {
     let mut board = boot(&[0x76]);
     assert_eq!(board.frame_rgb().len(), 240 * 240 * 3);
-    put(&mut board, cell(1, 1), &[0x40, 1, 0x70, 1, 1, 2, 0x50, 1, 0x60, 1]);
+    put(
+        &mut board,
+        cell(1, 1),
+        &[0x40, 1, 0x70, 1, 1, 2, 0x50, 1, 0x60, 1],
+    );
     put(&mut board, cell(8, 1), &[0x40, 1]);
     put(&mut board, cell(16, 1), &[0x40, 1]);
     put(&mut board, cell(16, 30), &[0, 2]);
