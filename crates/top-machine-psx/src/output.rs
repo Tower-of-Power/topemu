@@ -122,9 +122,10 @@ impl Picture {
             if dots > 0 {
                 border = place;
                 let line = shown.memory_line(beam.row(), beam.odd_field());
-                let colours = shown.colours(memory, line, dots as usize);
-                self.codes
-                    .extend(colours.map(|colour| PixelCode::rgb888(SOURCE, Some(colour))));
+                self.codes.resize(first + dots as usize, BLANK);
+                shown.colours(memory, line, &mut self.codes[first..], |colour| {
+                    PixelCode::rgb888(SOURCE, Some(colour))
+                });
             }
         }
         self.rows.push(Row {

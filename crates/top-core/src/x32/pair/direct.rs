@@ -243,6 +243,10 @@ impl<H: Host, P: Probes, M: Hooks> PlayPort for Port<'_, '_, H, P, M> {
 }
 
 impl Sh2Pair {
+    /// The fetch lines of both CPUs at the start of a series of turns.
+    pub(in crate::x32) fn play_lines(&self) -> [FetchLine; super::CHIP] {
+        core::array::from_fn(|chip| self.cpu[chip].play_line())
+    }
     pub(in crate::x32) fn direct_end(&mut self, at: u64) {
         self.edge = at;
     }
@@ -372,7 +376,7 @@ mod tests {
             dev: &mut Devices::default(),
         };
         let mut state = PlayState::default();
-        let mut line = FetchLine::default();
+        let mut line = pair.cpu[0].play_line();
         let mut trace = LoopTrace::default();
         let mut at = 0;
         let end = 300 * u64::from(SH2_TICKS);

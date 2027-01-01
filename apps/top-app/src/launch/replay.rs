@@ -177,7 +177,7 @@ impl MdLaunch {
     }
 
     fn svp(&self) -> io::Result<Vec<u8>> {
-        let svp = self.firmware.svp.as_deref().map(crate::svp_irom);
+        let svp = self.firmware.svp().map(crate::svp_irom);
         Ok(svp.transpose()?.unwrap_or_default())
     }
 
@@ -274,7 +274,7 @@ impl<C: Clock + Send + 'static> Replays<C> for MdLaunch {
         // the user has is offered whatever the settings say.
         let tmss = self.firmware.tmss(&settings)?;
         if self.mars.is_some() {
-            let firmware = top_runtime::firmware::mars_bios(&self.firmware.mars)?;
+            let firmware = top_runtime::firmware::mars_bios(self.firmware.mars())?;
             return Runtime::spawn_with(clock, None, options, move |_| {
                 let media = X32Media {
                     cartridge: &bytes,

@@ -50,7 +50,7 @@ use std::{
 use sha2::{Digest as _, Sha256};
 use top_content::{
     ImportOptions, Source, StreamOptions,
-    firmware::{images, snes::chips},
+    firmware::{identity::local_first, images, snes::chips},
     mmi::{MmiError, MmiSet},
 };
 use top_core::{CdMedia, pippin::DiscSet};
@@ -1011,13 +1011,17 @@ impl<'a> Files<'a> {
         else {
             return Vec::new();
         };
-        let mut found = None;
-        let wanted = |len| wanted(medium, len);
-        let _ = images::visit(self.given.firmware, wanted, |image| {
-            if found.is_none() {
-                found = read(medium, image.bytes);
-            }
-        });
+        let find = || {
+            let mut found = None;
+            let wanted = |len| wanted(medium, len);
+            let _ = images::visit(self.given.firmware, wanted, |image| {
+                if found.is_none() {
+                    found = image.bytes().and_then(|bytes| read(medium, bytes));
+                }
+            });
+            found
+        };
+        let found = local_first(find, Option::is_some);
         if found.is_none() {
             self.notes.borrow_mut().push(format!(
                 "The movie's firmware {} is not in {}",

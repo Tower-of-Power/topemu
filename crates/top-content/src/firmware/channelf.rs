@@ -152,7 +152,7 @@ mod tests {
                 assert_eq!((known.slot, known.revision), (slot, image.name));
                 assert!(identify(1025, image.sha1).is_none());
             }
-            let unknown = Dump::identify("rom.bin".into(), &[0; 1024], &[]);
+            let unknown = Dump::unknown("rom.bin", &[0; 1024]);
             assert!(unknown.validate_slot(slot).is_err());
         }
     }

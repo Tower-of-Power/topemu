@@ -1062,6 +1062,7 @@ impl SettingsFixture {
             },
             bios: BiosPage {
                 images: vec![],
+                scan: None,
                 folder: "/home/player/TopEmu/BIOS".into(),
                 folder_overridden: false,
                 note: None,

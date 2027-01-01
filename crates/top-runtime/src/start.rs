@@ -330,7 +330,8 @@ impl StartRequest<'_> {
         images: &[Image],
     ) -> Result<Vec<(Vec<u8>, PathBuf)>, FirmwareError> {
         let refuse = |fault| FirmwareError { family, fault };
-        let folder = Folder::scan(self.firmware).unwrap_or_default();
+        let slots: Vec<_> = images.iter().map(|image| image.slot).collect();
+        let folder = Folder::scan_for(self.firmware, &slots).unwrap_or_default();
         let mut missing = Vec::new();
         let mut found = Vec::new();
         for &image in images {
