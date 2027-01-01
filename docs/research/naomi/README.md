@@ -421,7 +421,7 @@ remain live while a JVS reply is pending.
 | Memory | `7003` | Words left in the transfer, minus one |
 | Memory | `7004–7023` | 32-byte buffer. `7024–703F` reads `00`. |
 | Memory | `7040–77FF` | Images of `7000–703F` |
-| Memory | `7800–7FFF / 8000–FFFF` | RAM ranges in the model. Check external population per board. |
+| Memory | `7800–7FFF / 8000–FFFF` | Internal 2 KiB RAM, and the external 32 KiB RAM. The motherboard has the external part [N 41–74,118–150], and the program keeps its stack and the uploaded code there. Check the population of other boards. |
 | I/O | `00–07` | GPIO. Port 3 drives the ×8 93C46: bit 4 data, 5 select, 6 clock. Port 5 reads `SW1:1–4` at bits 0–3, active-low test at 4, active-low service at 5, a second active-low service at 6 and the 93C46 output at 7. |
 | I/O | `08` | Direction, one bit per port. One makes the port an input, which is also the reset state. |
 | I/O | `0F` | ADC channel on write, sample on read |
