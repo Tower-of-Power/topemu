@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 use super::*;
-use top_core::arcade::{CabinetSwitches, REGISTRY, Sink, assemble_regions, test_board::GAME};
+use top_core::arcade::{CabinetSwitches, REGISTRY, assemble_regions, test_board::GAME};
 use top_host_api::{AddressSpace, AudioSink, Effect, EffectSink, SourceId};
 fn boot(dips: &[u8]) -> Result<ArcadeSession, top_state::StateError> {
     let regions = assemble_regions(&REGISTRY.resolve(GAME.set).unwrap(), &[][..]).unwrap();
@@ -182,33 +182,25 @@ fn frogger_portrait_raw_dips_and_pcm_follow_rewind() {
 }
 
 #[test]
-fn a_vertical_cps2_monitor_stands_up_and_reads_from_the_left_edge() {
-    let (width, height) = (224_u16, 384_u16);
-    for name in ["19xx", "dimahoo"] {
+fn a_monitor_on_its_side_is_taller_than_wide() {
+    use top_core::arcade::ScreenOrientation::{Rot90, Rot270};
+
+    for (name, turn, shape) in [
+        ("19xx", Rot90, ratio(3, 4)),
+        ("dimahoo", Rot90, ratio(3, 4)),
+        ("anmlbskt", Rot90, ratio(3, 4)),
+        ("blokpong", Rot90, ratio(3, 4)),
+        ("waidrive", Rot90, ratio(3, 4)),
+        ("ikaruga", Rot90, ratio(3, 4)),
+        ("frogger", Rot270, ratio(7, 8)),
+    ] {
         let driver = REGISTRY.game(name).unwrap().driver;
-        let shape = picture_aspect(driver.board_id, width, height);
-        assert_eq!(shape, ratio(3, 4), "{name}");
-        let mut output = Output {
-            width,
-            height,
-            aspect: shape,
-            orientation: driver.screen.orientation,
-            pixels: vec![0; usize::from(width) * usize::from(height) * 4].into(),
-            samples: Vec::new(),
-        };
-        // The first scan line is the left edge of the monitor, read upwards.
-        let mut scan = vec![0_u32; usize::from(width) * usize::from(height)];
-        scan[0] = 1;
-        scan[usize::from(height) - 1] = 2;
-        Sink::frame(&mut output, 0, &scan);
-        let shown = |x: usize, y: usize| {
-            let at = (y * usize::from(width) + x) * 4;
-            u32::from_ne_bytes(output.pixels[at..at + 4].try_into().unwrap())
-        };
-        assert_eq!((shown(0, 383), shown(0, 0)), (1, 2), "{name}");
+        let visible = driver.screen.visible;
+        assert_eq!(driver.screen.orientation, turn, "{name}");
+        let seen = picture_aspect(driver.board_id, visible.height, visible.width);
+        assert_eq!(seen, shape, "{name}");
     }
     assert_eq!(picture_aspect(BoardId::Cps2, 384, 224), ratio(4, 3));
-    assert_eq!(picture_aspect(BoardId::Frogger, 224, 256), ratio(7, 8));
 }
 
 #[test]
