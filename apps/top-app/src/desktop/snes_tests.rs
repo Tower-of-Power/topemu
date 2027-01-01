@@ -103,7 +103,7 @@ fn snes_library_scan_identifies_all_extensions_and_canonical_hashes() {
         )
         .unwrap();
         assert_eq!(staged.family, Family::Snes);
-        assert_eq!(staged.rom_sha1(), expected_sha1);
+        assert_eq!(staged.rom_sha1().as_deref(), Some(&*expected_sha1));
     }
 }
 

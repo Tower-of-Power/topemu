@@ -1171,11 +1171,13 @@ fn read_firmware_bytes(path: &Path) -> io::Result<(Vec<u8>, u64)> {
 }
 
 /// Scan `folder` for catalogued Game Boy boot ROM images matching `role`,
-/// returning `(official, open)` paths, loose files before archive members.
+/// returning `(official, open)` paths in [`images::visit`] order. Cloud-only files
+/// are read only if the others have no image of the class `wanted`.
 #[must_use]
 pub fn scan_role_in_folder(
     folder: &Path,
     role: firmware::Role,
+    wanted: firmware::Class,
 ) -> (Option<PathBuf>, Option<PathBuf>) {
     let find = || {
         let mut official = None;
@@ -1191,7 +1193,10 @@ pub fn scan_role_in_folder(
         }
         (official, open)
     };
-    local_first(find, |(official, _)| official.is_some())
+    local_first(find, |(official, open)| match wanted {
+        firmware::Class::Official => official.is_some(),
+        firmware::Class::Open => open.is_some(),
+    })
 }
 
 fn make_firmware_error(role: firmware::Role, kind: GbFirmwareErrorKind) -> GbFirmwareError {
@@ -1301,7 +1306,7 @@ pub fn resolve_firmware(
             {
                 return Ok(resolved);
             }
-            let (_, open) = scan_role_in_folder(folder, role);
+            let (_, open) = scan_role_in_folder(folder, role, firmware::Class::Open);
             if let Some(path) = open
                 && let Ok(resolved) = load_verified_file(role, &path, false)
             {
@@ -1313,7 +1318,7 @@ pub fn resolve_firmware(
             if let Some(path) = explicit {
                 return load_verified_file(role, path, false);
             }
-            let (official, open) = scan_role_in_folder(folder, role);
+            let (official, open) = scan_role_in_folder(folder, role, firmware::Class::Official);
             if let Some(path) = official {
                 return load_verified_file(role, &path, true);
             }
@@ -1326,7 +1331,7 @@ pub fn resolve_firmware(
             if let Some(path) = explicit {
                 return load_verified_file(role, path, true);
             }
-            let (official, _) = scan_role_in_folder(folder, role);
+            let (official, _) = scan_role_in_folder(folder, role, firmware::Class::Official);
             match official {
                 Some(path) => load_verified_file(role, &path, true),
                 None => Err(make_firmware_error(

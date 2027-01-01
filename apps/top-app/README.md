@@ -189,8 +189,8 @@ Choose **Game → Start console without a game → Mega LD (USA)** or
 **Mega LD (Japan)** to use the empty player. To change sides in a loaded set,
 open **Game → Disc**, choose **Open tray**, select a side under
 **Flip side**, then choose **Close tray**. To load another set, open its
-MMI file. Launch validates the disc using staging files under the app's
-data folder in `Cache/mega-ld`. **View → Performance** shows the field
+MMI file. Launch validates the disc using staging files in `mega-ld`, in the
+cache folder of this computer. **View → Performance** shows the field
 and compositor timings alongside the cumulative decode misses and
 prefetch hits for the session.
 

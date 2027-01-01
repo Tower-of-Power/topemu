@@ -13,7 +13,7 @@ use std::{
     collections::HashMap,
     fmt,
     fs::{self, File, OpenOptions},
-    io::{self, BufRead, BufReader, Read, Seek, Write},
+    io::{self, Read, Seek, Write},
     path::{Path, PathBuf},
     sync::{Arc, Mutex, Weak},
     time::{Instant, SystemTime, UNIX_EPOCH},
@@ -23,7 +23,10 @@ use field_time::FieldTimes;
 pub(crate) use lines::{received, sent};
 use sha2::{Digest, Sha256};
 use top_activity::{Area, Level, activity};
-use top_content::{Source, firmware::images};
+use top_content::{
+    Source,
+    firmware::{identity::is_cloud_only, images},
+};
 use top_runtime::{
     Status,
     diagnostics::{Entry as RuntimeEntry, Sink, Stamp},
@@ -34,6 +37,8 @@ const LEGACY_PREFIX: &str = "Tower of Power diagnostic log";
 const MAX_BYTES: u64 = 20_000_000;
 const FOOTER_BYTES: u64 = 1024;
 const MAX_FILES: usize = 50;
+/// Enough for the prefix and the library key of a log.
+const HEAD_BYTES: u64 = 256;
 const TRUNCATED: &str = "[Detail limit reached]\n";
 
 #[derive(Clone)]
@@ -457,61 +462,79 @@ pub(crate) fn hex(bytes: &[u8]) -> String {
     text
 }
 
-type Entry = ((u64, u32), PathBuf);
+/// A log in the folder that can be opened without a download.
+struct Entry {
+    /// When it was started, and its number among those of that second.
+    order: (u64, u32),
+    path: PathBuf,
+    key: Option<String>,
+}
 
+/// The logs of earlier games, oldest first. One that is only in the cloud is
+/// left out: to read its first lines would be to download it.
 fn entries(dir: &Path) -> Vec<Entry> {
     let mut entries: Vec<_> = fs::read_dir(dir)
         .into_iter()
         .flatten()
         .flatten()
         .filter_map(|entry| {
-            if !entry.file_type().ok()?.is_file() {
-                return None;
-            }
             let name = entry.file_name();
             let (stem, seconds) = name.to_str()?.strip_suffix(".log")?.rsplit_once(' ')?;
+            let seconds = seconds.parse().ok()?;
             let sequence = stem
                 .strip_suffix(')')
                 .and_then(|stem| stem.rsplit_once(" ("))
                 .and_then(|(_, n)| n.parse().ok())
                 .unwrap_or(1);
             let path = entry.path();
-            let mut prefix = [0; LEGACY_PREFIX.len()];
-            File::open(&path).ok()?.read_exact(&mut prefix).ok()?;
-            ((prefix.starts_with(PREFIX.as_bytes()) && prefix[PREFIX.len()] == b'\n')
-                || prefix == LEGACY_PREFIX.as_bytes())
-            .then_some(((seconds.parse().ok()?, sequence), path))
+            let meta = entry.metadata().ok()?;
+            if !meta.is_file() || is_cloud_only(&path, &meta) {
+                return None;
+            }
+            let mut head = Vec::new();
+            File::open(&path)
+                .ok()?
+                .take(HEAD_BYTES)
+                .read_to_end(&mut head)
+                .ok()?;
+            let current = head
+                .strip_prefix(PREFIX.as_bytes())
+                .is_some_and(|rest| rest.starts_with(b"\n"));
+            if !current && !head.starts_with(LEGACY_PREFIX.as_bytes()) {
+                return None;
+            }
+            let key = head
+                .split(|byte| *byte == b'\n')
+                .nth(1)
+                .and_then(|line| line.strip_prefix(b"Library key: v2:"))
+                .and_then(|key| str::from_utf8(key).ok())
+                .map(|key| key.trim_end_matches('\r').to_owned());
+            Some(Entry {
+                order: (seconds, sequence),
+                path,
+                key,
+            })
         })
         .collect();
-    entries.sort_unstable();
+    entries.sort_unstable_by(|a, b| (a.order, &a.path).cmp(&(b.order, &b.path)));
     entries
 }
 
-fn prune(dir: &Path, current: &Path, limit: usize) {
+/// The newest log of each game, by its library key. The oldest logs above
+/// [`MAX_FILES`] are deleted, but never `current`. This opens every log, so
+/// it is for a worker thread.
+pub(crate) fn tidy(dir: &Path, current: Option<&Path>) -> HashMap<String, PathBuf> {
     let entries = entries(dir);
-    let mut excess = entries.len().saturating_sub(limit);
-    for (_, path) in entries {
-        if excess == 0 {
-            break;
-        }
-        if path != current && fs::remove_file(path).is_ok() {
+    let mut excess = entries.len().saturating_sub(MAX_FILES);
+    let mut newest = HashMap::new();
+    for Entry { path, key, .. } in entries {
+        if excess > 0 && current != Some(&*path) && fs::remove_file(&path).is_ok() {
             excess -= 1;
+        } else if let Some(key) = key {
+            newest.insert(key, path);
         }
     }
-}
-
-pub(crate) fn recent(dir: &Path) -> HashMap<String, PathBuf> {
-    entries(dir)
-        .into_iter()
-        .filter_map(|(_, path)| {
-            let file = File::open(&path).ok()?;
-            let mut lines = BufReader::new(file.take(256)).lines();
-            lines.next()?.ok()?;
-            let line = lines.next()?.ok()?;
-            let key = line.strip_prefix("Library key: v2:")?;
-            Some((key.to_owned(), path))
-        })
-        .collect()
+    newest
 }
 
 #[derive(Default)]
@@ -825,7 +848,6 @@ impl Run {
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .detail_mode = DetailMode::Events;
-            prune(directory, &path, MAX_FILES);
             self.path = Some(path);
             self.log = Some(log.clone());
             log
@@ -1067,12 +1089,29 @@ mod tests {
         let other = directory.join("Other 2.log");
         fs::write(&other, "personal file").unwrap();
         let current = directory.join(format!("Game {}.log", MAX_FILES + 2));
-        prune(directory, &current, MAX_FILES);
+        let newest = tidy(directory, Some(&current));
+        assert_eq!(newest["test"], current);
         assert_eq!(entries(directory).len(), MAX_FILES);
         assert!(!directory.join("Game 1.log").exists());
         assert!(!directory.join("Game 2.log").exists());
         assert!(directory.join("Game 3.log").exists());
         assert!(other.exists());
-        assert_eq!(recent(directory)["test"], current);
+    }
+
+    #[test]
+    fn a_log_that_is_only_in_the_cloud_is_not_opened_or_deleted() {
+        crate::desktop::use_test_cloud();
+        let dir = tempfile::tempdir().unwrap();
+        let cloud = dir.path().join(crate::desktop::CLOUD_FOLDER);
+        fs::create_dir(&cloud).unwrap();
+        for stamp in 1..=MAX_FILES + 2 {
+            fs::write(
+                cloud.join(format!("Game {stamp}.log")),
+                format!("{PREFIX}\nLibrary key: v2:test\n"),
+            )
+            .unwrap();
+        }
+        assert!(tidy(&cloud, None).is_empty());
+        assert_eq!(fs::read_dir(&cloud).unwrap().count(), MAX_FILES + 2);
     }
 }
