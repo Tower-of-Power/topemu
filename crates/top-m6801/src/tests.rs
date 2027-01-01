@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Original short programs. Only the MCU and synthetic bus inputs are present.
 
-use crate::Variant::{Hd6801V0P, Mc6801U4};
+use crate::Variant::{Hd6801V0P, Mc6801U4, Mc6803};
 use crate::alu::{C, H, I, N, V, Z};
 use crate::{Execution, Inputs, M6801, Phase, Registers, Rom, Signals, Target, Variant};
 
@@ -868,5 +868,78 @@ fn byte_operations_agree_across_accumulators_and_addressing_modes() {
                 assert_eq!((actual, r.regs().cc), (result, 0xd0 | flags), "{op:02x}");
             }
         }
+    }
+}
+
+/// Feed a part without mask ROM from a program at F000.
+fn external(chip: &M6801, rom: &Rom, input: Inputs) -> Inputs {
+    let (address, _, target) = chip.bus();
+    let p3 = if target == Target::External && address >= 0xf000 {
+        rom[usize::from(address & 0xfff)]
+    } else {
+        0xff
+    };
+    Inputs { p3, ..input }
+}
+
+#[test]
+fn the_6803_has_an_external_program_and_reads_mode_two() {
+    let chip = M6801::new(Mc6803);
+    for address in [4, 5, 6, 7, 15, 0x20, 0x7f, 0x100, 0xf000, 0xffff] {
+        assert_eq!(chip.target(address), Target::External, "{address:04x}");
+    }
+    assert_eq!(chip.target(0x80), Target::Ram);
+    assert_eq!(chip.target(0), Target::Registers);
+    let signals = chip.signals();
+    assert_eq!((signals.p4.mask, signals.p4.value), (0xff, 0xff));
+    assert_eq!(signals.address, 0xfffe);
+    let input = Inputs {
+        p2: 0,
+        ..Inputs::default()
+    };
+    assert_eq!(chip.peek(3, &[0; 4096], input), 0x40);
+    let mut chip = chip;
+    assert!(!chip.reset(6));
+    assert!(chip.reset(2));
+    assert!(M6801::from_snapshot(Mc6803, &chip.snapshot()).is_ok());
+    assert!(M6801::from_snapshot(Hd6801V0P, &chip.snapshot()).is_err());
+}
+
+#[test]
+fn a_whole_cycle_equals_four_clocks() {
+    // Ports, timer, serial, RAM and both interrupts, in a loop.
+    let code = [
+        0x8e, 0, 0xff, 0x86, 0x1f, 0x97, 1, 0x97, 0, 0x86, 0x0a, 0x97, 0x11, 0x86, 0x08, 0x97,
+        0x08, 0x0e, 0x97, 2, 0x97, 3, 0x97, 0x13, 0x97, 0x80, 0xdc, 9, 0xc3, 0, 60, 0xdd, 0x0b,
+        0xd6, 8, 0xd6, 2, 0x4c, 0x20, 0xea,
+    ];
+    for part in [Mc6801U4, Hd6801V0P, Mc6803] {
+        let mut rom = [0x3b; 4096];
+        rom[..code.len()].copy_from_slice(&code);
+        for vector in rom[0xff0..].chunks_exact_mut(2) {
+            vector.copy_from_slice(&[0xf0, 0x80]);
+        }
+        // Clear the compare flag and return.
+        rom[0x80..0x85].copy_from_slice(&[0x96, 8, 0xdd, 0x0b, 0x3b]);
+        rom[0xffe..].copy_from_slice(&[0xf0, 0]);
+        let mut fine = M6801::new(part);
+        let mut whole = fine.clone();
+        for n in 0_u32..20_000 {
+            let input = Inputs {
+                p1: 0xa5,
+                p2: if n % 37 < 11 { 0x1f } else { 0x08 },
+                irq1_low: n % 911 < 5,
+                nmi_low: n % 223 < 100,
+                ..Inputs::default()
+            };
+            let input = external(&fine, &rom, input);
+            for _ in 0..4 {
+                fine.clock(&rom, input);
+            }
+            whole.cycle(&rom, input);
+            assert_eq!(fine, whole, "{part:?} cycle {n}");
+        }
+        assert!(whole.registers().pc >= 0xf000);
+        assert_eq!(whole.signals().p1.mask, 0x1f);
     }
 }

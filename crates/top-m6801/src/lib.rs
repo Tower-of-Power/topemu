@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
-//! Motorola MC6801U4 and Hitachi HD6801V0P microcontrollers.
+//! Motorola MC6801U4 and MC6803, and Hitachi HD6801V0P microcontrollers.
 //!
 //! # Used in
 //!
@@ -7,6 +7,7 @@
 //! cartridge, including its mask program. Board fit is single-source \[3].
 //! This chip implements expanded multiplexed mode 6, the working strap
 //! configuration in \[4]. The board supplies memory and electrical inputs.
+//! The MC6803 is the sound CPU of Irem arcade boards \[6].
 //!
 //! # Overview
 //!
@@ -108,6 +109,13 @@
 //!    an ignored zero write. Follow \[5] for software clearing WU and for
 //!    high readback of the six unused RAM control bits marked X in
 //!    \[1] p. 3-153 and \[2] p. 881 (single-source, MAME).
+//! 8. The MC6803 has no mask ROM, so F000–FFFF and the vectors are external.
+//!    P22..20 = 010 selects mode 2: RAM at 0080–00FF, P3 the multiplexed bus
+//!    and P4 always A15..8. Addresses 0004–0007 and 000F are external, and P2
+//!    reads mode 010 above P24..20. One compare and one capture channel, a
+//!    counter write presets FFF8, and NMI is accepted from reset.
+//!    Single-source \[6]. Serial details follow the U4, without its second
+//!    divider row. Mode 3, without internal RAM, is outside this model.
 //!
 //! # Known unknowns
 //!
@@ -131,6 +139,9 @@
 //!    `docs/research/tvboy/plan.md:149–151`.
 //! 5. [MAME MCU registers](https://github.com/mamedev/mame/blob/801aa73f243cf457d6fb1b2c6e82e7b2387ebadd/src/devices/cpu/m6800/m6801.cpp#L2497-L2554),
 //!    revision in \[3], `src/devices/cpu/m6800/m6801.cpp:2497–2513,2551–2554`.
+//! 6. MAME `f34f02505e32c1993c6a782b6814232cbfc74e36`,
+//!    `src/devices/cpu/m6800/m6801.cpp:12–20,255–278,2155–2158` and
+//!    `src/mame/irem/irem.cpp:366–371,466–540`.
 
 #![no_std]
 #![forbid(unsafe_code)]
