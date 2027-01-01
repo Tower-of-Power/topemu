@@ -987,10 +987,16 @@ fn random_programs_meet_at_the_same_ticks() {
 
 #[test]
 fn a_waiting_program_meets_every_interrupt_at_its_tick() {
-    // A loop that tests a flag in work RAM, or a halt. Then clear the flag
-    // and look at the sound side through the shared RAM.
+    // A loop that tests a flag in work RAM, one that takes it, one that gives
+    // up after 300 turns, or a halt. Then clear the flag and look at the
+    // sound side through the shared RAM.
     let flag = [0xf0, 0xf3, 0, 0x80, 0x20, 0, 0x64, 0xfa];
-    for (round, wait) in [&flag[..], &[0]].into_iter().enumerate() {
+    let take = [0xa7, 0x80, 0xe0, 0xf3, 0, 0x80, 0x20, 0, 0x64, 0xf8];
+    let timeout = [
+        0x2d, 0x21, 0xf4, 44, 1, 0, 0, 0xf0, 0xf3, 0, 0x80, 0x20, 0, 0xc6, 0x41, 0xfa, 0xff,
+    ];
+    let waits = [&flag[..], &take, &timeout, &[0]];
+    for (round, wait) in waits.into_iter().enumerate() {
         // Source 2 open, and masked.
         for mask in [0, 4] {
             let mut rom = regions();

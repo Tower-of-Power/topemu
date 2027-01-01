@@ -19,9 +19,15 @@
 //! 3. A transfer that does not fit in the run, or that has begun before it,
 //!    also takes its strobes one by one. So do I/O and acknowledges.
 //! 4. [`V60::period`] follows a copy of the CPU from one instruction to the
-//!    same one. It gives a length only if every register, flag and input
-//!    came back and the copy wrote nothing. The same memory then gives the
-//!    same turn again, so whole turns change nothing but the time.
+//!    same one. It gives a turn only if every register, flag and input came
+//!    back and the copy wrote only what the memory held already. The same
+//!    memory then gives the same turn again, so whole turns change nothing
+//!    but the time.
+//! 5. One register may count the turns of guard 4 down. Only one
+//!    decrement-and-branch may name it, and the turn may have only
+//!    instructions whose descriptors name every register that they use
+//!    (`plain`). Nothing but that branch then depends on the count, and it
+//!    decides the same way until the count reaches zero, where the turns end.
 
 use crate::{Kind, Phase, State, V60, state::Flight};
 
@@ -55,6 +61,17 @@ impl Default for Turns {
     }
 }
 
+/// A turn of a loop in which the program only waits.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct Turn {
+    /// Strobes of one turn.
+    pub strobes: u64,
+    /// How many such turns follow if nothing changes from outside.
+    pub most: u64,
+    /// Register that counts them down.
+    counter: Option<u8>,
+}
+
 impl Turns {
     /// Short loops that do work end before this many turns.
     const FIRST: u8 = 8;
@@ -82,7 +99,7 @@ impl Turns {
             self.count = self.need - 1;
         } else {
             self.count = 0;
-            self.need = (self.need * 2).min(Self::LAST);
+            self.need = self.need.saturating_mul(2).min(Self::LAST);
         }
     }
 }
@@ -132,30 +149,62 @@ impl V60 {
         }
     }
 
-    /// Strobes after which the CPU is again in its present state, if it gets
-    /// there within `most` strobes with the present input levels and without
-    /// a write. The CPU does not move.
-    pub fn period(&mut self, memory: &mut impl Direct, most: u64) -> Option<u64> {
-        let period = self.state.period(memory, most);
-        self.turns.asked(period.is_some());
-        period
+    /// The turn that brings the CPU back to its present state, if there is
+    /// one of at most `strobes` strobes with the present input levels. A
+    /// count of the turns may differ. See guards 4 and 5. The CPU does not
+    /// move.
+    pub fn period(&mut self, memory: &mut impl Direct, strobes: u64) -> Option<Turn> {
+        let turn = self.state.period(memory, strobes);
+        self.turns.asked(turn.is_some());
+        turn
+    }
+
+    /// Let `count` turns pass, at most [`Turn::most`]. Only the register
+    /// that counts them changes.
+    pub fn pass(&mut self, turn: Turn, count: u64) {
+        debug_assert!(count <= turn.most);
+        if let Some(id) = turn.counter {
+            let register = &mut self.state.regs.r[usize::from(id)];
+            *register = register.wrapping_sub(u32::try_from(count).unwrap_or_default());
+        }
     }
 }
 
+/// Opcodes that use no register outside their descriptors: branches, bit
+/// operations, compare, decrement-and-branch, no operation and test.
+const fn plain(op: u8) -> bool {
+    matches!(
+        op,
+        0x60..=0x7f | 0x87 | 0x97 | 0xa7 | 0xb7 | 0xb8..=0xbd | 0xc6 | 0xc7 | 0xcd | 0xf0..=0xf5
+    )
+}
+
 impl State {
-    fn period(&self, memory: &mut impl Direct, most: u64) -> Option<u64> {
+    fn period(&self, memory: &mut impl Direct, most: u64) -> Option<Turn> {
         let mut state = *self;
-        let mut passed = 0;
+        let mut strobes = 0;
+        let (mut named, mut simple, mut counter) = (0_u32, true, None);
         loop {
             state.begin();
             let phase = state.flight.phase;
             if matches!(phase, Phase::Idle | Phase::Stopped) {
                 break;
             }
-            if phase.kind() == Some(Kind::Write) {
+            if phase.kind() == Some(Kind::Write) && !state.repeats(memory)? {
                 return None;
             }
-            passed += state.transfer(memory, phase, most - passed)?;
+            strobes += state.transfer(memory, phase, most - strobes)?;
+            let [byte, ..] = state.flight.bus.data.to_le_bytes();
+            let id = byte & 31;
+            match phase {
+                Phase::Opcode => simple &= plain(byte),
+                Phase::Format | Phase::Mode | Phase::Indexed => named |= 1 << id,
+                // The test of a register for zero does not count it.
+                Phase::LoopReg if state.flight.op & 1 != 0 && byte >> 5 == 5 => named |= 1 << id,
+                Phase::LoopReg if counter.is_some() => return None,
+                Phase::LoopReg => counter = Some(id),
+                _ => {}
+            }
             state.advance(phase);
             if state.flight.phase == Phase::Idle {
                 state.flight = Flight::IDLE;
@@ -164,8 +213,29 @@ impl State {
                 }
             }
         }
+        let mut turns = u64::MAX;
+        if let Some(id) = counter {
+            if !simple || named >> id & 1 != 0 {
+                return None;
+            }
+            let id = usize::from(id);
+            state.regs.r[id] = state.regs.r[id].wrapping_add(1);
+            turns = u64::from(self.regs.r[id].wrapping_sub(1));
+        }
         // A halted or stopped CPU repeats at every strobe.
-        (state == *self).then_some(passed.max(1))
+        (state == *self).then_some(Turn {
+            strobes: strobes.max(1),
+            most: turns,
+            counter,
+        })
+    }
+
+    /// Whether the memory already holds what the open write brings.
+    fn repeats(&self, memory: &mut impl Direct) -> Option<bool> {
+        let bus = &self.flight.bus;
+        let (_, mask) = self.pins(Kind::Write);
+        let held = memory.read(bus.address & mask, bus.bytes)?;
+        Some((held ^ bus.data) << (64 - 8 * u32::from(bus.bytes)) == 0)
     }
 
     /// Complete the open transfer within `left` strobes and count them.

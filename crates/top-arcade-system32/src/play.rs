@@ -30,10 +30,11 @@
 //!    controller can change it. The run stops before any of them.
 //! 5. While the main CPU only waits in that memory, whole turns of its loop
 //!    pass at once (`V60::period`). Nothing that it reads changes before the
-//!    next edge, and it writes nothing that the sound side could see, so the
-//!    sound side may run ahead of it up to that edge. If source 2 is open,
-//!    the sound side stays before the port write that raises it, and the
-//!    turns end at that write too.
+//!    next edge, and it changes nothing that the sound side could see, so the
+//!    sound side may run ahead of it up to that edge, or up to the last turn
+//!    if the program counts them. If source 2 is open, the sound side stays
+//!    before the port write that raises it, and the turns end at that write
+//!    too.
 
 use crate::{Board, Event, Hardware, bus::Ear};
 use top_v60::V60;
@@ -138,16 +139,18 @@ impl Hardware {
             sound.hear(self);
         }
         cpu.set_int(self.vector().is_some());
-        let Some(period) = cpu.period(self, LONGEST) else {
+        let Some(turn) = cpu.period(self, LONGEST) else {
             return 0;
         };
-        let mut stop = self.lag.wake;
+        let last = tick.saturating_add(turn.most.saturating_mul(2 * turn.strobes));
+        let mut stop = self.lag.wake.min(last);
         if self.open() {
             self.hear(sound.cpu, stop - 1, true, &mut sound.emit);
             stop = stop.min(self.lag.reply + 1);
         }
-        let strobes = stop.saturating_sub(tick).div_ceil(2);
-        2 * (strobes / period * period)
+        let count = stop.saturating_sub(tick).div_ceil(2) / turn.strobes;
+        cpu.pass(turn, count);
+        2 * count * turn.strobes
     }
 
     /// One edge of the main CPU, after the sound side if it can see it.
