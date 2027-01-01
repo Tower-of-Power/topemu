@@ -127,7 +127,7 @@ fn random_objects_match_the_dots_of_the_notes() {
         let [pick, rest @ ..] = noise(&mut seed).to_le_bytes();
         let [a, b, c] = rest;
         group.copy_from_slice(&[a, b, c, if pick < 24 { 0xff } else { pick & 0xfe }]);
-        if pick & 7 == 0 {
+        if pick.trailing_zeros() >= 3 {
             group[usize::from(pick >> 6)] = 0;
         }
     }
