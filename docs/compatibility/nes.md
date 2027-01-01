@@ -11,11 +11,12 @@ Owner-verified results: none recorded yet.
 ## How to report
 
 Search [Tower-of-Power/games](https://github.com/Tower-of-Power/games) by the
-full SHA-1 and catalogue title. Comment on the existing game issue using the
+full SHA-1 and catalogue title. A result is one record per dump in `compat/`,
+changed with a pull request. Open an issue only for a game with a problem, with the
+[problem form](https://github.com/Tower-of-Power/games/issues/new?template=new-game.yml).
+Open one issue per system, game and region, omit `(World)` from the title, and list
+revisions in the issue body. If the game has an issue, comment there with the
 [test report template](https://github.com/Tower-of-Power/games/blob/main/templates/test-report.md).
-Use the [game entry form](https://github.com/Tower-of-Power/games/issues/new?template=new-game.yml)
-if the game is missing. Open one issue per system, game and region, omit
-`(World)` from the title, and list revisions in the issue body.
 
 | System | Issue title | Games label |
 | --- | --- | --- |
