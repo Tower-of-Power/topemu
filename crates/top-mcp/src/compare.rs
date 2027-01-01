@@ -708,6 +708,7 @@ fn restore_find_snapshot(
     ss.stopped = None;
     ss.forget_condition_faults();
     ss.seen.clear();
+    ss.turning.extend(ss.pads.keys().copied());
     if matches!(ss.machine, Backend::Native(_)) {
         for (port, mask) in ss.pads.clone() {
             ss.send_pad(port, mask)?;
