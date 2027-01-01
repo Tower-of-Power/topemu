@@ -123,6 +123,7 @@ MAME 0.289 executable and one local ROM directory. The server supplies a fixed
 Lua bootstrap and gives each child a private working and writable directory.
 The child has the user's file access. Only enable this for trusted clients
 and scripts. Embedders opt in with `Server::with_native_ports()`.
+The child needs no display and opens no window.
 
 These are illustrative arguments. Replace the driver, device tags, channels
 and input fields with those of the selected machine. No stock driver has
@@ -1127,7 +1128,7 @@ and `{"key":"1","pressed":false}` to release it. Port numbers start at 0.
 
 | System | Controls in addition to up, down, left and right | `input.console` |
 | --- | --- | --- |
-| `a26` | `b` for fire | `reset`, `select` |
+| `a26` | `b` for fire. With paddles, `b` and `a` are their buttons, and `knobs` places them (see below). | `reset`, `select`, and for the switches that stay in place `left_difficulty_a`, `left_difficulty_b`, `right_difficulty_a`, `right_difficulty_b` |
 | `a52` | `fire` (lower), `upper-fire`, digits, `*`, `#`, `start`, `pause`, `reset` | `start`, `pause`, `reset` on the first CX52 |
 | `a8` | `fire`, `start`, `select`, `option`, `reset` | `start`, `select`, `option`, `reset` |
 | `coleco` | `fire` (left), `right-fire`, digits, `*`, `#` | None |
@@ -1135,6 +1136,12 @@ and `{"key":"1","pressed":false}` to release it. Port numbers start at 0.
 | `intv` | One of the 16 compass points (`n`, `nne`, `ne`, …), `top`, `bottom-left`, `bottom-right`, digits, `clear`, `enter` | None |
 | `odyssey2` | `fire` and keyboard digits on port 0. Use `input.key` for letters and other key labels. | None |
 | PlayStation (auto-detected disc) | `start`, `select`, RetroPad `b`, `a`, `y`, `x` for Cross, Circle, Square, Triangle respectively, `l`, `r`, `l2`, `r2` | None |
+
+A 2600 jack with paddles takes `knobs`, as in
+`{"buttons":["b"],"knobs":[20000,32768]}`: the places of its two paddles,
+0 through 65535. They stay there until the next `knobs`, and start in the
+middle. To hold `left` or `right` keeps the first paddle at that end, and
+`up` or `down` the second.
 
 Atari console presses last for `step_frames` (1 through 600, default 1).
 The release is submitted at the stopping cut, even on a breakpoint.
