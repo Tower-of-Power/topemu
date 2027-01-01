@@ -54,7 +54,7 @@ fn the_set_resolves_and_only_its_own_sockets_start_it() {
     assert_eq!(game.driver.board_id, BoardId::PsikyoSh2);
     assert_eq!(
         (BoardId::PsikyoSh2 as u16, BoardId::PsikyoSh2.key()),
-        (14, "psikyo_sh2")
+        (15, "psikyo_sh2")
     );
     assert_eq!(REGISTRY.resolve(game.set).unwrap().loads().len(), 12);
     let regions = regions();

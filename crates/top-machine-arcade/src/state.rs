@@ -9,13 +9,16 @@ use sha2::{Digest, Sha256};
 use top_arcade_atarisy2 as sys2;
 use top_arcade_cps1::{Board, Config, Scalars as CpsState};
 use top_arcade_cps2::{Board as Cps2Board, Scalars as Cps2State};
-use top_arcade_cps3::{Board as Cps3Board, Config as Cps3Config, Scalars as Cps3State};
+use top_arcade_cps3::{
+    Board as Cps3Board, Config as Cps3Config, DiscScalars, Scalars as Cps3State,
+};
 use top_arcade_frogger::Board as FroggerBoard;
 use top_arcade_irem_m52::Board as IremM52Board;
 use top_arcade_midway as mid;
 use top_arcade_model1 as model1;
 use top_arcade_psikyo_sh2 as psikyo;
 use top_arcade_system32 as sys32;
+use top_core::CdMedia;
 use top_state::{Get, ScalarState};
 use top_state::{
     MachineIdentity, MemBlock, Pod, Put, StateError, Stateful,
@@ -24,6 +27,9 @@ use top_state::{
     },
 };
 use top_time::Time;
+
+/// Bytes of a disc frame, subcode included.
+const FRAME_BYTES: u64 = 2_448;
 
 #[derive(Clone, Copy)]
 pub(crate) enum DriverConfig {
@@ -51,6 +57,8 @@ pub struct Parameters {
     continuations: [u64; 2],
     digest: [u8; 32],
     length: u64,
+    /// Digest and length of the disc of a CPS-3 that installs from one.
+    disc: Option<([u8; 32], u64)>,
     epoch: u32,
     fingerprint: [u8; 16],
 }
@@ -131,19 +139,29 @@ impl Parameters {
             },
             digest: regions.digest,
             length: regions.byte_len(),
+            disc: None,
             epoch: driver.epoch,
             fingerprint,
         }
     }
 
-    pub(crate) fn cps3(driver: &DriverInfo, regions: &LoadedRegions, config: Cps3Config) -> Self {
+    pub(crate) fn cps3(
+        driver: &DriverInfo,
+        regions: &LoadedRegions,
+        config: Cps3Config,
+        disc: Option<&CdMedia>,
+    ) -> Self {
         let mut params = Self::new(driver, &[], regions, DriverConfig::Cps3(config));
+        params.disc = disc.map(disc_medium);
         let mut hash = Sha256::new();
         hash.update(params.fingerprint);
         hash.update(config.identity().to_be_bytes());
         // IDEN compares the machine fingerprint even at instruction
         // boundaries where the SH-2 has no live continuation key.
         hash.update(params.continuations[0].to_be_bytes());
+        if let Some((digest, _)) = params.disc {
+            hash.update(digest);
+        }
         params.fingerprint.copy_from_slice(&hash.finalize()[..16]);
         params
     }
@@ -217,6 +235,19 @@ impl Parameters {
                 }
             }
         };
+        let regions = Medium {
+            hash: self.digest,
+            len: self.length,
+        };
+        let with_disc;
+        let without_disc;
+        let manifest: &[Medium] = if let Some((hash, len)) = self.disc {
+            with_disc = [regions, Medium { hash, len }];
+            &with_disc
+        } else {
+            without_disc = [regions];
+            &without_disc
+        };
         f(&Identity {
             major: 0,
             release: self.epoch,
@@ -235,12 +266,24 @@ impl Parameters {
                 },
                 controls,
             ],
-            manifest: &[Medium {
-                hash: self.digest,
-                len: self.length,
-            }],
+            manifest,
         })
     }
+}
+
+/// A disc by what the program can read of it, whatever file it came from.
+fn disc_medium(disc: &CdMedia) -> ([u8; 32], u64) {
+    let mut hash = Sha256::new();
+    hash.update(b"CPS-3 disc");
+    hash.update(disc.media_digest());
+    hash.update(disc.lead_out().to_be_bytes());
+    for track in disc.tracks() {
+        hash.update(track.start.to_be_bytes());
+        hash.update(track.index_one.to_be_bytes());
+        hash.update([u8::from(track.data)]);
+    }
+    let bytes = u64::from(disc.lead_out()) * FRAME_BYTES;
+    (hash.finalize().into(), bytes)
 }
 
 #[derive(Clone, Copy, Pod)]
@@ -276,14 +319,16 @@ enum Driver {
     IremM52(irem_m52::State),
     AtariSystem2(atarisy2::State),
     Midway(mid::Scalars, CabinetInput),
+    Cps3Disc(Cps3State, DiscScalars),
     PsikyoSh2(psikyo::Scalars),
 }
 
 // Keep the variable TMS34010 continuation stack last (ADR-0097). Other drivers
-// retain their exact positional encodings. FileMachine visits individual
-// chunks below, never the outer enum or inactive drivers.
+// retain their exact positional encodings. A driver in two parts puts the
+// board last, so that the order is the same for all of them. FileMachine
+// visits individual chunks below, never the outer enum or inactive drivers.
 macro_rules! active {
-    ($driver:expr, $value:ident => $op:expr, $board:ident, $held:ident => $midway:expr) => {
+    ($driver:expr, $value:ident => $op:expr, $board:ident, $held:ident => $pair:expr) => {
         match $driver {
             Driver::Test($value) => $op,
             Driver::Cps1($value) => $op,
@@ -297,7 +342,8 @@ macro_rules! active {
             Driver::IremM52($value) => $op,
             Driver::AtariSystem2($value) => $op,
             Driver::PsikyoSh2($value) => $op,
-            Driver::Midway($board, $held) => $midway,
+            Driver::Midway($board, $held) => $pair,
+            Driver::Cps3Disc($board, $held) => $pair,
         }
     };
 }
@@ -316,6 +362,7 @@ macro_rules! describe_snapshots {
         naomi::Scalars::$describe($w);
         irem_m52::State::$describe($w);
         atarisy2::State::$describe($w);
+        DiscScalars::$describe($w);
         psikyo::Scalars::$describe($w);
         CabinetInput::$describe($w);
         mid::Scalars::$describe($w);
@@ -437,7 +484,10 @@ impl ArcadeMachine {
                 Self::TestBoard(b) => Driver::Test(b.state),
                 Self::Cps1(b) => Driver::Cps1(b.board.scalars()),
                 Self::Cps2(b) => Driver::Cps2(b.board.scalars()),
-                Self::Cps3(b) => Driver::Cps3(b.board.scalars()),
+                Self::Cps3(b) => match b.board.disc_scalars() {
+                    Some(disc) => Driver::Cps3Disc(b.board.scalars(), disc),
+                    None => Driver::Cps3(b.board.scalars()),
+                },
                 Self::System32(b) => Driver::System32(b.board.scalars()),
                 Self::Model1(b) => Driver::Model1(b.board.scalars()),
                 Self::Atomiswave(b) => Driver::Atomiswave(b.scalars()),
@@ -483,6 +533,10 @@ impl Stateful for ArcadeMachine {
             (Self::Cps1(b), Driver::Cps1(state)) => b.board.load_scalars(state),
             (Self::Cps2(b), Driver::Cps2(state)) => b.board.load_scalars(state),
             (Self::Cps3(b), Driver::Cps3(state)) => b.board.load_scalars(state),
+            (Self::Cps3(b), Driver::Cps3Disc(state, disc)) => {
+                b.board.load_scalars(state);
+                b.board.load_disc(disc).expect("validated disc drive");
+            }
             (Self::System32(b), Driver::System32(state)) => b.board.load_scalars(state),
             (Self::Model1(b), Driver::Model1(state)) => b.board.load_scalars(state),
             (Self::Atomiswave(b), Driver::Atomiswave(state)) => b.load_scalars(state),
@@ -531,7 +585,11 @@ impl Stateful for ArcadeMachine {
             (Driver::Cps2(c), DriverConfig::Cps2(cfg)) => {
                 Cps2Board::validate_cut(c, cfg, Time::arcade(s.header.tick))
             }
-            (Driver::Cps3(c), DriverConfig::Cps3(cfg)) => {
+            (Driver::Cps3(c), DriverConfig::Cps3(cfg)) if p.disc.is_none() => {
+                Cps3Board::validate_cut(c, cfg, Time::arcade(s.header.tick))
+            }
+            (Driver::Cps3Disc(c, disc), DriverConfig::Cps3(cfg)) if p.disc.is_some() => {
+                disc.validate()?;
                 Cps3Board::validate_cut(c, cfg, Time::arcade(s.header.tick))
             }
             (Driver::System32(c), DriverConfig::System32(cfg)) => {
@@ -594,7 +652,9 @@ impl Stateful for ArcadeMachine {
             | (Self::Naomi(_), Driver::Naomi(_)) => Ok(()),
             (Self::Cps1(b), Driver::Cps1(c)) => b.board.validate_attachments(c),
             (Self::Cps2(b), Driver::Cps2(c)) => b.board.validate_attachments(c),
-            (Self::Cps3(b), Driver::Cps3(c)) => b.board.validate_attachments(c),
+            (Self::Cps3(b), Driver::Cps3(c) | Driver::Cps3Disc(c, _)) => {
+                b.board.validate_attachments(c)
+            }
             (Self::Frogger(b), Driver::Frogger(s)) => b.board.validate_attachments(&s.board),
             (Self::IremM52(b), Driver::IremM52(s)) => b.board.validate_attachments(&s.board),
             (Self::System32(b), Driver::System32(s)) => b.board.validate_attachments(s),
@@ -678,8 +738,11 @@ impl Stateful for ArcadeMachine {
                 describe::<Header>(w, 0, Self::CHUNK);
                 describe::<Cps2State>(w, 1, Cps2Board::CHUNK);
             }
-            Self::Cps3(_) => {
+            Self::Cps3(b) => {
                 describe::<Header>(w, 0, Self::CHUNK);
+                if b.board.disc_scalars().is_some() {
+                    DiscScalars::describe_instances(w);
+                }
                 Cps3Board::describe_instances(w);
             }
             Self::PsikyoSh2(_) => {
@@ -728,7 +791,10 @@ impl Stateful for ArcadeMachine {
                 Self::IremM52(_) => irem_m52::State::WIRE_LEN,
                 Self::AtariSystem2(_) => atarisy2::State::WIRE_LEN,
                 Self::Cps2(_) => Cps2State::WIRE_LEN,
-                Self::Cps3(_) => Cps3State::WIRE_LEN,
+                Self::Cps3(b) => {
+                    Cps3State::WIRE_LEN
+                        + b.board.disc_scalars().map_or(0, |_| DiscScalars::WIRE_LEN)
+                }
                 Self::System32(_) => sys32::Scalars::WIRE_LEN,
                 Self::Model1(_) => model1::Scalars::WIRE_LEN,
                 Self::Atomiswave(_) => atomiswave::Scalars::WIRE_LEN,
@@ -753,6 +819,10 @@ impl Stateful for ArcadeMachine {
             Driver::Cps1(c) => c.hashes(Board::CHUNK, f),
             Driver::Cps2(c) => c.hashes(f),
             Driver::Cps3(c) => Cps3Board::scalar_instances(c, f),
+            Driver::Cps3Disc(c, disc) => {
+                Cps3Board::scalar_instances(c, &mut f);
+                disc.hashes(f);
+            }
             Driver::System32(c) => c.hashes(f),
             Driver::Model1(c) => c.hashes(f),
             Driver::Atomiswave(c) => c.hashes(f),
@@ -848,6 +918,10 @@ impl FileMachine for ArcadeMachine {
             Driver::Cps1(c) => c.visit_file(Board::CHUNK, v),
             Driver::Cps2(c) => c.visit_file(v),
             Driver::Cps3(c) => Cps3Board::visit(c, v),
+            Driver::Cps3Disc(c, disc) => {
+                Cps3Board::visit(c, v)?;
+                disc.visit_file(v)
+            }
             Driver::System32(c) => c.visit_file(v),
             Driver::Model1(c) => c.visit_file(v),
             Driver::Atomiswave(c) => c.visit_file(v),

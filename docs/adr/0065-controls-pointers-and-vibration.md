@@ -932,6 +932,10 @@ The pair on one plug is one device: two knobs with `Rest::Stays` and two buttons
   before, to one percent. New: each source has a sensitivity, and a stick places a knob.
 - **Shared types.** `FamilyRuntime::control_defaults` gets the rows of the older
   table, empty for a family without one.
+- **Player one on the second paddle** (2027-01-01, #5363). The catalogue says so
+  for some games. The session then answers `PortSet::binding_hints` with a table
+  that has the same controls and other hints, and the default sources of the two
+  paddles change places. It changes no event, state or movie.
 
 ## Consequences
 

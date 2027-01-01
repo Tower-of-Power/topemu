@@ -32,5 +32,6 @@ clipping.
 
 ## Current implementation choice
 
-No Psikyo driver yet. Preserve all chip outputs and keep both board mixes configurable in
-the research fixture.
+`crates/top-ymf278b` delivers all three serial outputs in every frame. `Frame::mono` and
+`Frame::sides` add them without limiting, and the board crate picks one and assigns the
+speakers. No DAC is modelled.
