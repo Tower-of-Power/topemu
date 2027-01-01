@@ -171,7 +171,7 @@ impl Program {
     /// Goes on at the next instruction through another segment.
     fn through(&mut self, segment: u32) {
         let next = u32::try_from(self.0.len()).unwrap() + 4;
-        self.set(T9, segment | 0x1fc0_0000 | next * 4);
+        self.set(T9, segment | 0x1fc0_0000 | (next * 4));
         self.0.extend([jr(T9), NOP]);
     }
 
@@ -545,8 +545,14 @@ fn check(scene: &Scene, golden: &Golden) {
         restored.inspect.obs.0 == first.inspect.obs.0[events..],
         "other events after a load"
     );
-    assert!(restored.output.picture == first.output.picture[picture..]);
-    assert!(restored.output.sound == first.output.sound[sound..]);
+    assert!(
+        restored.output.picture == first.output.picture[picture..],
+        "another picture after a load"
+    );
+    assert!(
+        restored.output.sound == first.output.sound[sound..],
+        "another sound after a load"
+    );
     assert!(restored.file().0 == last, "another end after a load");
 
     let found = Golden {
@@ -1024,19 +1030,21 @@ fn the_pad_and_a_frame_of_the_card() {
 /// and the status of the graphics chip while they are shown.
 #[test]
 fn an_interlaced_picture() {
+    let point = |x: u32, y: u32| y << 16 | x;
     let mut program = Program::start();
     program.store(0x1f80_1814, 0x0800_0024);
     for word in [
-        0xe400_0000 | 479 << 10 | 639,
+        // The drawing area ends at 639, 479.
+        0xe407_7e7f,
         0x0240_2010,
         0,
-        480 << 16 | 640,
+        point(640, 480),
         0x3000_00ff,
-        20 << 16 | 20,
+        point(20, 20),
         0x0000_ff00,
-        60 << 16 | 600,
+        point(600, 60),
         0x00ff_0000,
-        400 << 16 | 300,
+        point(300, 400),
     ] {
         program.store(0x1f80_1810, word);
     }
