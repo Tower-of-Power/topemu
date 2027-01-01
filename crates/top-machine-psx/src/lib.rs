@@ -181,6 +181,8 @@ mod transfer;
 mod run_tests;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod witness_tests;
 
 pub use beam::Beam;
 pub use board::Board;
