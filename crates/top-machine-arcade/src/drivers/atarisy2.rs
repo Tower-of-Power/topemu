@@ -414,6 +414,7 @@ impl Cabinet {
     /// The same with a report of each instruction and access. The observer
     /// can lower the target.
     fn advance_watched<X: Exec>(&mut self, exec: &mut Execution<'_, X>, sink: &mut impl Sink) {
+        let before = self.board.tick();
         while self.board.tick() < exec.target() {
             let frame = self.game.driver.next_frame(self.board.tick());
             let mut watch = Reports {
@@ -427,6 +428,8 @@ impl Cabinet {
                 sink.frame(self.board.tick() - 1, &self.pixels);
             }
         }
+        let steps = self.board.tick() - before;
+        exec.count(|c| c.masters[0].steps += steps);
     }
 }
 
