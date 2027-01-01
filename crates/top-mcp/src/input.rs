@@ -105,6 +105,13 @@ const DISC: [&str; 16] = [
     "nnw",
 ];
 const DISC_SHIFT: u32 = 32;
+/// The places of the two knobs of a paddle jack, 16 bits each, and the bit
+/// that says they were given. No button of the 2600 is up there, so they
+/// travel with the held pad. Without that bit both knobs are in the middle.
+const KNOB_SHIFT: [u32; 2] = [16, 32];
+const KNOBS_GIVEN: u64 = 1 << 48;
+const KNOBS: u64 = KNOBS_GIVEN | (0xffff_ffff << KNOB_SHIFT[0]);
+const KNOB_MIDDLE: i32 = 32_768;
 const XEGS_KEYS: u64 = (1 << 2) | (1 << 3) | (1 << 9) | (1 << 16);
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -366,6 +373,43 @@ fn declared_input(controls: &DeviceControls, mut mask: u64) -> Result<DeviceInpu
     Ok(input)
 }
 
+/// A pair of paddles. A held direction keeps its knob at that end.
+fn paddles(port: u32, mask: u64) -> HostEventKind {
+    let mut input = DeviceInput {
+        actions: u32::try_from(mask & (FIRE | SECOND)).unwrap_or_default(),
+        ..DeviceInput::default()
+    };
+    for (knob, left) in [6, 4].into_iter().enumerate() {
+        input.axes[knob] = match (mask >> left) & 3 {
+            1 => i32::from(u16::MAX),
+            2 => 0,
+            _ if mask & KNOBS_GIVEN != 0 => {
+                i32::try_from((mask >> KNOB_SHIFT[knob]) & 0xffff).unwrap_or_default()
+            }
+            _ => KNOB_MIDDLE,
+        };
+    }
+    HostEventKind::Device {
+        path: DevicePath::port(port),
+        input,
+    }
+}
+
+fn knob_places(value: &Value) -> Result<u64> {
+    let places = value.as_array().filter(|places| places.len() == 2);
+    places
+        .and_then(|places| {
+            places
+                .iter()
+                .zip(KNOB_SHIFT)
+                .try_fold(KNOBS_GIVEN, |mask, (place, shift)| {
+                    let place = place.as_u64().filter(|&place| place <= 0xffff)?;
+                    Some(mask | (place << shift))
+                })
+        })
+        .ok_or_else(|| ToolError::new("Give `knobs` as two places from 0 through 65535."))
+}
+
 fn disc(mask: u64) -> Result<DeviceInput> {
     let points = mask >> DISC_SHIFT;
     let axes = if points == 0 {
@@ -467,7 +511,12 @@ impl Session {
             }
             _ => None,
         };
-        self.push(layout.controller(port, mask)?)?;
+        let sent = self.push(layout.controller(port, mask)?);
+        if layout == Layout::Atari2600 && sent.is_err() {
+            // A jack with paddles takes no pad.
+            return self.push(paddles(port, mask)).or(sent);
+        }
+        sent?;
         if let Some(keys) = secondary
             && let Err(error) = self.push(keys)
         {
@@ -479,7 +528,10 @@ impl Session {
         Ok(())
     }
 
-    pub fn set_pad(&mut self, port: u32, mask: u64) -> Result<()> {
+    pub fn set_pad(&mut self, port: u32, mut mask: u64) -> Result<()> {
+        if self.layout() == Layout::Atari2600 && mask & KNOBS_GIVEN == 0 {
+            mask |= self.held(port) & KNOBS;
+        }
         self.send_pad(port, mask)?;
         self.pads.insert(port, mask);
         Ok(())
@@ -490,6 +542,10 @@ impl Session {
             Backend::Native(bridge) => pressed(bridge.buttons(), mask),
             Backend::Host(_) | Backend::Mame(_) => self.layout().names(mask),
         };
+        if self.layout() == Layout::Atari2600 && mask & KNOBS_GIVEN != 0 {
+            let knobs = KNOB_SHIFT.map(|shift| (mask >> shift) & 0xffff);
+            return json!({"port":port,"buttons":names,"mask":mask & !KNOBS,"knobs":knobs});
+        }
         json!({"port":port,"buttons":names,"mask":mask})
     }
 }
@@ -503,8 +559,19 @@ pub(crate) fn set_input(server: &mut Server, args: &Args) -> Result<Output> {
         args.any("neogeo_buttons"),
     )?;
     let session = server.session()?;
-    session.set_pad(port, buttons)?;
-    Ok(session.pad(port, buttons).into())
+    if let Some(knobs) = args.any("knobs") {
+        if session.layout() != Layout::Atari2600 {
+            return Err(ToolError::new(
+                "`knobs` needs the paddles of an Atari 2600.",
+            ));
+        }
+        let mask = buttons | knob_places(knobs)?;
+        session.push(paddles(port, mask))?;
+        session.pads.insert(port, mask);
+    } else {
+        session.set_pad(port, buttons)?;
+    }
+    Ok(session.pad(port, session.held(port)).into())
 }
 
 pub(crate) fn tap_input(server: &mut Server, args: &Args) -> Result<Output> {
@@ -744,6 +811,24 @@ impl Session {
                     difficulty_a: [switches.left_a, switches.right_a],
                 };
                 self.pulse(levels(true), levels(false), frames)
+            }
+            (
+                Layout::Atari2600,
+                "left_difficulty_a" | "left_difficulty_b" | "right_difficulty_a"
+                | "right_difficulty_b",
+            ) => {
+                let switches = self.probe(|probe| Ok(probe.a2600_view()?.riot.switches()))?;
+                let mut difficulty_a = [switches.left_a, switches.right_a];
+                difficulty_a[usize::from(action.starts_with("right"))] = action.ends_with("_a");
+                // This switch stays where it is put. The buttons are up: the
+                // release of the last pulse may still be on its way.
+                self.push(HostEventKind::AtariSwitches {
+                    reset: false,
+                    select: false,
+                    color: switches.colour,
+                    difficulty_a,
+                })?;
+                self.run(frames, None)
             }
             (Layout::Atari5200, "start" | "pause" | "reset" | "game_reset") => {
                 let key = match action {
