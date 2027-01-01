@@ -251,10 +251,12 @@ impl Video {
         let pens = &mut pens[fine..fine + WIDTH];
         self.draw_characters(line, pens);
         let palette = self.palette.bytes();
+        let colors: [[u8; 2]; 256] = core::array::from_fn(|i| [palette[i * 2], palette[i * 2 + 1]]);
         let written = self.frame.update(line * WIDTH * 2, WIDTH * 2, |picture| {
             for (dot, &pen) in picture.chunks_exact_mut(2).zip(pens.iter()) {
-                let at = usize::from(pen) * 2;
-                dot.copy_from_slice(&palette[at..at + 2]);
+                let [low, high] = colors[usize::from(pen)];
+                dot[0] = low;
+                dot[1] = high;
             }
         });
         assert!(written);
@@ -330,25 +332,38 @@ impl Video {
     }
 }
 
+/// Level of each color step, for each intensity.
+static LEVELS: [[u8; 16]; 16] = {
+    const RESISTORS: [usize; 4] = [9, 17, 37, 78];
+    let mut levels = [[0; 16]; 16];
+    let mut intensity = 1;
+    while intensity < 16 {
+        let mut sum = 115;
+        let mut bit = 0;
+        while bit < 4 {
+            sum += RESISTORS[bit] * (intensity >> bit & 1);
+            bit += 1;
+        }
+        let mut code = 0;
+        while code < 16 {
+            let step = match code {
+                0 => 0,
+                1..=11 => code + 2,
+                12 | 13 => 14,
+                _ => 15,
+            };
+            levels[intensity][code] = ((step * sum) >> 4).to_le_bytes()[0];
+            code += 1;
+        }
+        intensity += 1;
+    }
+    levels
+};
+
 /// Red, green and blue levels of a palette word (U-6546).
 #[must_use]
+#[inline]
 pub fn color(word: u16) -> [u8; 3] {
-    const RESISTORS: [u16; 4] = [9, 17, 37, 78];
-    let intensity = word & 15;
-    let level = if intensity == 0 {
-        0
-    } else {
-        (0..4)
-            .filter(|bit| intensity >> bit & 1 != 0)
-            .fold(115, |sum, bit| sum + RESISTORS[bit])
-    };
-    [12, 8, 4].map(|shift| {
-        let step = match word >> shift & 15 {
-            0 => 0,
-            code @ 1..=11 => code + 2,
-            12 | 13 => 14,
-            _ => 15,
-        };
-        ((step * level) >> 4).to_le_bytes()[0]
-    })
+    let levels = &LEVELS[usize::from(word & 15)];
+    [12, 8, 4].map(|shift| levels[usize::from(word >> shift & 15)])
 }
