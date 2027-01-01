@@ -263,9 +263,9 @@ impl Sh4PlayEngine {
     /// invalidating both `CodePageTracker` and [`CodePageBitmap`] so their
     /// tracked pages never diverge.
     ///
-    /// When [`FastMemoryConfig::use_code_page_bitmap`] is enabled and none of
-    /// the touched pages contain cached code, skips `CodePageTracker` work in
-    /// O(1).
+    /// When [`FastMemoryConfig::use_code_page_bitmap`] is enabled and the range
+    /// touches no word that a block was made from, nothing is dropped and the
+    /// `CodePageTracker` is left alone.
     pub fn invalidate_write(&mut self, phys_addr: u32, byte_len: u32) -> usize {
         if byte_len == 0 {
             return 0;
@@ -373,6 +373,15 @@ impl Sh4PlayEngine {
     /// `phys_addr` (for `ICBI`, `OCBWB`, `OCBI`, `OCBP`).
     pub fn invalidate_icbi(&mut self, phys_addr: u32) -> usize {
         let line_base = (phys_addr & EXTERNAL_MASK) & !(CACHE_LINE_BYTES - 1);
+        self.stats.cache_flush_invalidations =
+            self.stats.cache_flush_invalidations.saturating_add(1);
+        if self.config.fast_memory.use_code_page_bitmap
+            && !self
+                .code_pages
+                .intersects_range(line_base, CACHE_LINE_BYTES)
+        {
+            return 0;
+        }
         let removed = self.cache.invalidate_cache_flush(
             &mut self.tracker,
             u64::from(line_base),
@@ -380,8 +389,6 @@ impl Sh4PlayEngine {
         );
         self.sync_native();
         self.code_pages.clear_range(line_base, CACHE_LINE_BYTES);
-        self.stats.cache_flush_invalidations =
-            self.stats.cache_flush_invalidations.saturating_add(1);
         removed
     }
 
@@ -555,9 +562,10 @@ impl Sh4PlayEngine {
     }
 
     /// Applies all write, cache-maintenance, TLB, and reset invalidations
-    /// recorded in `effects`. Returns `true` if `active_page` (the executing
-    /// block's own canonical physical page) was written or globally
-    /// invalidated.
+    /// recorded in `effects`. Returns `true` if the blocks of `active_page` (the
+    /// executing block's own canonical physical page) were dropped, so the
+    /// executing block must not go on. A write to that page that touches no
+    /// compiled word drops nothing.
     fn apply_effects_with_policy<F: CodeMemoryPolicy>(
         &mut self,
         effects: MemoryEffects,
@@ -598,7 +606,10 @@ impl Sh4PlayEngine {
                 let span = self
                     .tracker
                     .span_for_range(u64::from(canon_start), u64::from(len));
-                if span.contains_page(page) {
+                if span.contains_page(page)
+                    && (!self.config.fast_memory.use_code_page_bitmap
+                        || self.code_pages.intersects_range(canon_start, len))
+                {
                     self_invalidated = true;
                 }
             }
@@ -1579,9 +1590,11 @@ impl<E: FastMemoryBus + ?Sized, F: CodeMemoryPolicy> BlockScheduler
             };
             let _ = self.engine.cache.insert(lookup_key, compiled.span, cached);
             self.engine.sync_native();
-            if self.engine.config.cache_capacity > 0 {
-                self.engine.code_pages.mark_page(phys_page);
-            }
+            // Also without a cache: a store of the running block into its own
+            // code has to end it.
+            self.engine
+                .code_pages
+                .mark_code(compiled.phys_start, compiled.byte_len());
             compiled
         };
 

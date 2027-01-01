@@ -155,6 +155,18 @@ impl CompiledBlock {
     pub fn ops(&self) -> &[DecodedOp] {
         &self.ops[..usize::from(self.len)]
     }
+
+    /// Bytes of guest code this block was made from, from [`Self::phys_start`]
+    /// on: its straight-line instructions, and the branch with its delay slot.
+    #[must_use]
+    pub const fn byte_len(&self) -> u32 {
+        let tail = if matches!(self.tail, BlockTail::DelayedBranch(_)) {
+            2
+        } else {
+            0
+        };
+        2 * (self.len as u32 + tail)
+    }
 }
 
 /// One entry of the block cache: the decoded block, and what a backend made of
