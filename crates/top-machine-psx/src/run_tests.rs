@@ -403,7 +403,7 @@ fn a_stretch_keeps_the_time_of_the_disc() {
     let tick = plain().board().timebase().system_clock();
     let end = reading().now().edge + 2_500_000 * tick;
     let system = check_stretches(reading, end, 400_009 * tick);
-    assert!(system.machine().board().cd_sector(0).is_some());
+    assert!(system.machine().cd_sector(0).is_some());
 }
 
 /// A console with nothing to do stops for display edges and sound samples.
@@ -535,7 +535,7 @@ fn the_host_changes_the_machine_at_a_cut() {
     system.psx_set_buttons(1, button::CROSS).unwrap();
     system.psx_move_lid(LidAction::Open).unwrap().unwrap();
     assert!(system.psx_move_lid(LidAction::Insert(0)).unwrap().is_err());
-    let pads = system.machine().board().front.pads();
+    let pads = system.machine().board().endpoint.front.pads();
     let mut pressed = DigitalPad::new();
     pressed.set_buttons(button::CROSS);
     assert_eq!(pads, [Some(pressed), None]);
@@ -554,7 +554,7 @@ fn the_host_changes_the_machine_at_a_cut() {
     assert_eq!(hash(&mut system), with_card);
 
     system.psx_set_pad(0, false).unwrap();
-    assert_eq!(system.machine().board().front.pads(), [None; 2]);
+    assert_eq!(system.machine().board().endpoint.front.pads(), [None; 2]);
 }
 
 /// A disc image that cannot always be read.

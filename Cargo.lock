@@ -3568,11 +3568,13 @@ dependencies = [
 name = "top-arcade-psikyo-sh2"
 version = "0.1.0"
 dependencies = [
+ "top-audio",
  "top-bus",
  "top-eeprom-93c46",
  "top-sh7604",
  "top-state",
  "top-time",
+ "top-ymf278b",
 ]
 
 [[package]]
@@ -3982,6 +3984,13 @@ dependencies = [
 
 [[package]]
 name = "top-eeprom-93c46"
+version = "0.1.0"
+dependencies = [
+ "top-state",
+]
+
+[[package]]
+name = "top-eeprom-at28c16"
 version = "0.1.0"
 dependencies = [
  "top-state",

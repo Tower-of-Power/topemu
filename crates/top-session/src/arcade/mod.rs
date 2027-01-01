@@ -621,8 +621,9 @@ impl CoreSession for ArcadeSession {
             // period.
             let first = match self.system.machine().game().driver.board_id {
                 BoardId::Cps2 | BoardId::Atomiswave | BoardId::Naomi => scaled.div_ceil(clock),
-                // CPS-3 emits after one full interval. An edge at the cut is pending.
+                // These emit after one full interval. An edge at the cut is pending.
                 BoardId::Cps3
+                | BoardId::PsikyoSh2
                 | BoardId::MidwayYUnit
                 | BoardId::MidwayTUnit
                 | BoardId::MidwayWolfUnit
