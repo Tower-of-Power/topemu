@@ -508,9 +508,21 @@ The [plan](plan.md) distinguishes layout tests from play verification.
 ### Inventory support
 
 The [socket catalogue](../../../crates/top-arcade/src/romset/cps2/inventory.rs)
-and [cabinet assignments](../../../crates/top-machine-arcade/src/drivers/cps2.rs)
-cover the 13 sets above plus `1944`, `ddtod`, `dstlk`, `gigawing`, `msh` and
-`spf2t`. All of them run through the cipher of the board.
+and [cabinet assignments](../../../crates/top-machine-arcade/src/drivers/cps2/cabinets.rs)
+cover every revision in [D] that has the standard board and one of the six
+control panels of `Panel`: 275 sets. All the originals run through the cipher of
+the board. A revision lists only the sockets that differ from its parent.
+
+The other sets are not registered:
+
+| Sets | What they need |
+|---|---|
+| `ecofghtr*`, `uecology`, `pzloop2*` | A spinner or a paddle next to the buttons (U-5670) |
+| `cybots*`, `batcir*`, `jyangoku`, `qndream`, `choko*`, `mpang*`, `mmatrix*`, `sfa3h*`, `sfa3b` | Their own wiring of the switches (U-5670) |
+| `ssf2tb*` | The link adapter between cabinets |
+| `mvscjsing` | The single board, which does not decipher with this scheme |
+| `gigaman2` | The sound board with an MCU and an OKI, and no key |
+
 Automatic discovery requires the set's own program sockets to match, even in a
 named directory or archive. An explicit audit can also diagnose missing members
 of an incomplete named set. Arcade resolves the separate `qsound` device. The
@@ -518,10 +530,9 @@ independent
 `cps2_test` diagnostic uses its own DSP and EEPROM timings.
 
 **Digital Phoenix cabinets** (single-source [D 1378–1403, 1867–1872,
-11050–11059, 11877–11904, 11958–11992, 12865, 12904]). The distinct
-`ssf2ud` and `progearud` recipes replace every main program member of
-`ssf2` and `progear`, respectively. The former also replaces the Z80
-socket. Both require the exact 20-byte `phoenix.key` for the media audit
+11050–11059, 11877–11904, 11958–11992, 12865–12905]). Their recipes replace
+the main program members that hold instructions. Most keep the members of the
+parent that hold only data. `ssf2ud` also replaces the Z80 socket. All require the exact 20-byte `phoenix.key` for the media audit
 and the complete original DL-1425 device. The board sees only the already
 plain program. Instruction and data cycles read the same words. FFFFF0..FFFFFB
 selects the six OBJ output words at 400000..40000B on this profile alone.
@@ -529,10 +540,8 @@ CPU-space acknowledges retain their normal meaning.
 
 Startup uses the generic ×16 EEPROM delays from the comparison model
 ([D 1835], same revision, `src/devices/machine/eeprom.cpp:42–45`, single-source).
-Production timings, original firmware operation and playability remain
-unverified. Other conversions, single PCB, link and rotary cabinets are
-unregistered. The keyless `gigaman2` bootleg has different sound hardware
-(MCU and OKI, single-source [D 4900–4916]).
+Production timings remain unverified. `gigaman2` is described in [D 4900–4916]
+(single-source).
 
 ## 10. Known unknowns
 

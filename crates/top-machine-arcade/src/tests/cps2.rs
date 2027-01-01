@@ -7,6 +7,7 @@ use crate::{
     GameDef, Layout, LoadOp, RegionId, RomFlags, ScreenOrientation, drivers::cps2::wiring,
     romset::cps2 as sets,
 };
+use alloc::collections::BTreeSet;
 use top_arcade_cps2::{DEVICE_LEN, DEVICE_SHA1, Panel, Profile};
 
 const MIB: usize = 1 << 20;
@@ -16,7 +17,6 @@ fn cps2_registered_panels_refuse_the_media_of_another_set() {
     let regions = sets::diagnostic_regions(&REGISTRY).unwrap();
     let test = REGISTRY.game("cps2_test").unwrap();
     assert_eq!(wiring(test), Some((Profile::Synthetic, Panel::SixButton)));
-    let mut count = 0;
     for (panel, names) in [
         (
             Panel::SixButton,
@@ -32,7 +32,6 @@ fn cps2_registered_panels_refuse_the_media_of_another_set() {
     ] {
         for &name in names {
             let game = REGISTRY.game(name).unwrap();
-            count += 1;
             assert_eq!(game.driver.board_id, BoardId::Cps2);
             assert!(game.driver.dips.is_empty() && game.driver.nvram.len() == 1);
             assert_eq!(wiring(game), Some((Profile::Protected, panel)), "{name}");
@@ -53,14 +52,90 @@ fn cps2_registered_panels_refuse_the_media_of_another_set() {
             assert_eq!(wiring(&mixed), None);
         }
     }
-    assert_eq!(
-        REGISTRY
-            .games
+}
+
+#[test]
+fn cps2_every_revision_resolves_to_a_whole_board() {
+    let mut names = BTreeSet::new();
+    let mut count = 0;
+    for game in REGISTRY.games {
+        let name = game.set.set_name;
+        assert!(names.insert(name), "{name} is declared twice");
+        if game.driver.board_id != BoardId::Cps2 || name == "cps2_test" {
+            continue;
+        }
+        count += 1;
+        let (profile, _) = wiring(game).unwrap();
+        let rotated = ["19xx", "dimaho", "gmahou"]
             .iter()
-            .filter(|g| g.driver.board_id == BoardId::Cps2)
-            .count(),
-        count + 3
-    );
+            .any(|family| name.starts_with(family));
+        let orientation = if rotated {
+            ScreenOrientation::Rot270
+        } else {
+            ScreenOrientation::Rot0
+        };
+        assert_eq!(game.driver.screen.orientation, orientation, "{name}");
+
+        let layout = REGISTRY.resolve(game.set).unwrap();
+        let sockets = |id| layout.loads().iter().filter(move |l| l.entry.region == id);
+        let mut programs = sockets(RegionId::MainCpu)
+            .map(|l| {
+                assert_eq!(l.entry.op, LoadOp::Word16Swap, "{name}");
+                (l.entry.offset, l.signature.unwrap().length)
+            })
+            .collect::<Vec<_>>();
+        programs.sort_unstable();
+        assert!((1..=8).contains(&programs.len()), "{name}");
+        for (i, &socket) in programs.iter().enumerate() {
+            assert_eq!(socket, (i * 0x8_0000, 0x8_0000), "{name}");
+        }
+
+        let keys = sockets(RegionId::Key).collect::<Vec<_>>();
+        assert_eq!(keys.len(), 1, "{name}");
+        assert_eq!(keys[0].signature.unwrap().length, 20, "{name}");
+        assert_eq!(
+            keys[0].entry.name == "phoenix.key",
+            profile == Profile::Phoenix,
+            "{name}"
+        );
+        assert_eq!(sockets(sets::DEVICE).count(), 1, "{name}");
+        let mut sound = sockets(RegionId::AudioCpu)
+            .map(|l| (l.entry.offset, l.signature.unwrap().length))
+            .collect::<Vec<_>>();
+        sound.sort_unstable();
+        assert!(
+            [&[(0, 0x2_0000)][..], &[(0, 0x2_0000), (0x2_8000, 0x2_0000)]].contains(&&sound[..]),
+            "{name}"
+        );
+
+        // Every sample byte comes from one chip. A graphics bank has all
+        // of its lanes or none, and two chips never share a lane.
+        let length = |id| {
+            let mut regions = layout.sets.iter().rev().flat_map(|s| s.regions);
+            regions.find(|r| r.id == id).unwrap().length
+        };
+        let samples: usize = sockets(RegionId::Samples)
+            .map(|l| l.signature.unwrap().length)
+            .sum();
+        assert_eq!(samples, length(RegionId::Samples), "{name}");
+        let mut lanes = vec![0_u8; length(RegionId::Graphics) / 0x8_0000];
+        for load in sockets(RegionId::Graphics) {
+            let LoadOp::Group { width, .. } = load.entry.op else {
+                assert_eq!(load.entry.op, LoadOp::Fill(0), "{name}");
+                continue;
+            };
+            let lane = load.entry.offset % 8;
+            let mask = ((1_u8 << width) - 1) << lane;
+            let first = load.entry.offset / 0x8_0000;
+            let span = load.signature.unwrap().length * 8 / usize::from(width) / 0x8_0000;
+            for bank in &mut lanes[first..first + span] {
+                assert_eq!(*bank & mask, 0, "{name}");
+                *bank |= mask;
+            }
+        }
+        assert!(lanes.iter().all(|&l| l == 0 || l == 0xff), "{name}");
+    }
+    assert_eq!(count, crate::drivers::cps2::GAMES.len());
 }
 
 #[test]
