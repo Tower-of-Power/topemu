@@ -78,6 +78,15 @@ impl Raster {
         }
     }
 
+    /// Dots of one line, blank included.
+    #[must_use]
+    pub const fn line_dots(self) -> u16 {
+        match self {
+            Self::Single240 => 443,
+            Self::Single224 | Self::Dual224 | Self::Dual240 => 512,
+        }
+    }
+
     #[must_use]
     pub const fn visible_lines(self) -> u16 {
         match self {
