@@ -61,7 +61,7 @@ pub fn cabinet_save(game: &GameDef) -> Option<SaveId> {
     Some(SaveId {
         decl: u8::from(matches!(
             part.kind,
-            NvramKind::Eeprom93c46 | NvramKind::ParallelEeprom
+            NvramKind::Eeprom93c46 | NvramKind::Eeprom93c56 | NvramKind::ParallelEeprom
         )),
         ..NVRAM
     })

@@ -1180,9 +1180,10 @@
 //!     ≥350 lines (`AbsoluteMaxScanlines`) if the previous frame was
 //!     synced, or past `min(349, TotalScanlines)` in continuing
 //!     unsynced state. \[2\] (single-source (Gopher2600))
-//!     80a. **Project contract (ADR-0020).** Count horizontal wraps
-//!     while VSYNC is high. The second qualifies the pulse. Cut on
-//!     the subsequent fall even mid-line. Independently force a marked
+//!     80a. **Project contract (ADR-0020).** A pulse of one whole line,
+//!     228 colour clocks, qualifies at any phase. Cut on its fall even
+//!     mid-line, unless it comes before the 20th horizontal wrap
+//!     after a qualified one (retrace). Independently force a marked
 //!     cut at 675 wraps since the previous cut, counting every wrap
 //!     regardless of VBLANK or acquisition state. A coincident qualified
 //!     fall wins. Only presentation uses the selected visible window.

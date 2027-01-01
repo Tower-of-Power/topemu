@@ -137,7 +137,7 @@ fn em1_has_a_distinct_identity_and_the_2600_bus_trace() {
         assert_ne!(fingerprint, stock.state().identity_fingerprint());
         assert_ne!(fingerprint, host.identity().fingerprint);
         assert_eq!(unit.state().schema_digest(), stock.state().schema_digest());
-        assert_eq!(run(&mut unit, kind, 1), 0xa17a_7549_422e_948c);
+        assert_eq!(run(&mut unit, kind, 1), 0x207a_d990_533a_09b6);
         let mut slot = unit.slot();
         unit.save(&mut slot).unwrap();
         assert_eq!(stock.load(&mut slot), Err(top_state::StateError::Identity));
@@ -167,7 +167,7 @@ fn em1_has_a_distinct_identity_and_the_2600_bus_trace() {
     });
     let expected = (
         0x5429_cffb_17c7_4176_8be6_70d0_fc8f_d979,
-        0x8d89_91bb_8002_aab5,
+        0xfe91_380c_a75c_c31b,
     );
     assert_eq!(ids, [expected; 3]);
 }
