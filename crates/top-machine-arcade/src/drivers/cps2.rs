@@ -12,14 +12,15 @@
 //!    board supplies absolute PCM timestamps starting at tick zero.
 //! 3. Only the 128-byte array survives power loss. Pin state and busy
 //!    deadlines belong to the running board.
-//! 4. The original commercial entries require the protected program bus.
-//!    They advertise no save files. Never apply diagnostic EEPROM timings
-//!    or mount a different set because a security member is absent.
+//! 4. The original cabinets boot through the cipher of the board, with the
+//!    20-byte configuration of their own revision. Never mount a different
+//!    set because that member is absent.
 //!    Only 19XX rotates the native scanout in this group (single-source).
 //! 5. The two digital Phoenix cabinets have separate program identities.
-//!    Use the generic ×16 device model with single-source busy intervals
-//!    of 1.75 ms for a write, 1 ms for an erase and 8 ms for either bulk
-//!    operation. These are comparison defaults pending U-5642.
+//! 6. Every production cabinet uses the generic ×16 EEPROM with
+//!    single-source busy intervals of 1.75 ms for a write, 1 ms for an erase
+//!    and 8 ms for either bulk operation. These are comparison defaults
+//!    pending U-5642.
 //!
 //! ## Known unknowns
 //! U-5642 covers production EEPROM timings. The diagnostic has its own
@@ -42,8 +43,8 @@ use top_arcade::{
     VisibleRect, romset::cps2 as sets,
 };
 use top_arcade_cps2::{
-    Board, EepromTiming, Event, FRAME_TICKS, HEIGHT, Inputs, MASTER_HZ, Pad, Panel, Profile,
-    Regions, WIDTH,
+    Board, EepromTiming, Event, FRAME_TICKS, HEIGHT, Inputs, KEY_LEN, MASTER_HZ, Pad, Panel,
+    Profile, Regions, WIDTH,
 };
 use top_core::{Exec, Execution};
 use top_state::{StateError, Stateful};
@@ -105,10 +106,7 @@ pub const PROGEARUD: GameDef = GameDef {
     set: &sets::PROGEARUD,
 };
 
-static UPRIGHT: DriverInfo = DriverInfo {
-    nvram: &[],
-    ..DRIVER
-};
+static UPRIGHT: DriverInfo = DriverInfo { ..DRIVER };
 static ROTATED: DriverInfo = DriverInfo {
     screen: ScreenSpec {
         orientation: ScreenOrientation::Rot270,
@@ -172,13 +170,6 @@ pub fn wiring(game: &GameDef) -> Option<(Profile, Panel)> {
         .map(|&(_, panel)| (Profile::Protected, panel))
 }
 
-/// Inventory entries may be audited but cannot boot.
-#[must_use]
-pub fn inventory_only(game: &GameDef) -> bool {
-    game.driver.board_id == BoardId::Cps2
-        && wiring(game).is_none_or(|(profile, _)| !profile.supported())
-}
-
 /// Automatic discovery of real cabinets requires their own program sockets.
 #[must_use]
 pub fn requires_program_match(game: &GameDef) -> bool {
@@ -201,7 +192,7 @@ impl Cabinet {
         let (profile, panel) = wiring(game).ok_or(StateError::Identity)?;
         let timing = match profile {
             Profile::Synthetic if sets::is_diagnostic(regions) => DIAGNOSTIC_TIMING,
-            Profile::Phoenix => {
+            Profile::Protected | Profile::Phoenix => {
                 let layout = crate::REGISTRY
                     .resolve(game.set)
                     .map_err(|_| StateError::Identity)?;
@@ -209,9 +200,6 @@ impl Cabinet {
                     return Err(StateError::Identity);
                 }
                 CABINET_TIMING
-            }
-            Profile::Protected => {
-                return Err(StateError::IncompatibleOption("CPS-2 protected program"));
             }
             _ => return Err(StateError::Identity),
         };
@@ -221,11 +209,21 @@ impl Cabinet {
             .try_into()
             .map_err(|_| StateError::InvalidScalar)?;
         let get = |id| regions.get(id).map(Box::from).ok_or(StateError::Identity);
+        // The staging area of the configuration ends in padding.
+        let key = match profile {
+            Profile::Protected => regions
+                .get(RegionId::Key)
+                .and_then(|area| area.get(..KEY_LEN))
+                .map(Box::from)
+                .ok_or(StateError::Identity)?,
+            _ => Box::default(),
+        };
         let board = Board::new(
             profile,
             panel,
             Regions {
                 program: get(RegionId::MainCpu)?,
+                key,
                 graphics: get(RegionId::Graphics)?,
                 audio: get(RegionId::AudioCpu)?,
                 samples: get(RegionId::Samples)?,

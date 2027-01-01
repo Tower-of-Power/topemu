@@ -50,13 +50,14 @@ and mechanical compatibility class. Use an explicit revision for the single PCB
 Battery-retained security state belongs to the protected main program. Instruction
 fetches and data reads have distinct views. Operator EEPROM, audio program and
 QSound firmware are separate resources. The catalogue's 20-byte key member is
-opaque external media (§9). Its size does not describe the internal storage.
+that state. The header of the
+[cipher module](../../../crates/top-arcade-cps2/src/cipher.rs) specifies its
+fields, the cipher and the address range.
 An explicitly unprotected program and a modified Phoenix release such as `ssf2ud`
 need distinct identities. The latter can have different address decoding.
 Never infer either profile from a missing key or treat one as a replacement
-for its parent. This specification covers media validation and the observable
-bus boundary only. Return an unsupported-profile error when the required
-execution capability is absent. Keep keys out of fixtures, traces and states.
+for its parent. Keep the configuration of real games out of fixtures, traces
+and states.
 
 ## 2. Clocks, raster and interrupts
 
@@ -509,11 +510,11 @@ The [plan](plan.md) distinguishes layout tests from play verification.
 The [socket catalogue](../../../crates/top-arcade/src/romset/cps2/inventory.rs)
 and [cabinet assignments](../../../crates/top-machine-arcade/src/drivers/cps2.rs)
 cover the 13 sets above plus `1944`, `ddtod`, `dstlk`, `gigawing`, `msh` and
-`spf2t`. These are **audit only**. All require a protected program bus.
+`spf2t`. All of them run through the cipher of the board.
 Automatic discovery requires the set's own program sockets to match, even in a
 named directory or archive. An explicit audit can also diagnose missing members
-of an incomplete named set. Arcade resolves the separate `qsound` device and
-refuses execution of these sets before attaching saves. The independent
+of an incomplete named set. Arcade resolves the separate `qsound` device. The
+independent
 `cps2_test` diagnostic uses its own DSP and EEPROM timings.
 
 **Digital Phoenix cabinets** (single-source [D 1378–1403, 1867–1872,
@@ -540,6 +541,7 @@ unregistered. The keyless `gigaman2` bootleg has different sound hardware
 | [U-5640](../../unknowns/U-5640-cps2-waits.md) | Sync, DTACK, refresh and audio bus grant timing |
 | [U-5641](../../unknowns/U-5641-cps2-decode.md) | Power-on values, aliases, startup strobe and empty banks |
 | [U-5642](../../unknowns/U-5642-cps2-eeprom.md) | EEPROM site selection, sequential read and busy times |
+| [U-5643](../../unknowns/U-5643-cps2-cipher-watchdog.md) | Deadline and effect of the cipher watchdog |
 | [U-5650](../../unknowns/U-5650-cps2-raster.md) | Raster phase, palette transfer and priority sampling |
 | [U-5651](../../unknowns/U-5651-cps2-objects.md) | OBJ control words, wrap, arbitration and line limits |
 | [U-5652](../../unknowns/U-5652-cps2-colour.md) | Colour transfer, black level and legacy masks |

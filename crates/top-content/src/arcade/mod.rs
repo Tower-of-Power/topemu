@@ -40,7 +40,6 @@ pub enum Error {
     UnknownSet(String),
     InvalidMarker,
     UnsupportedCartridge(&'static str),
-    UnsupportedCps2Program(&'static str),
     /// The cartridge needs the network board, which is not emulated.
     NetworkBoard(&'static str),
     MissingDisk(&'static str),
@@ -61,9 +60,6 @@ impl fmt::Display for Error {
             Self::InvalidMarker => f.write_str("Invalid Arcade test board marker"),
             Self::UnsupportedCartridge(set) => {
                 write!(f, "Unsupported security cartridge for {set}")
-            }
-            Self::UnsupportedCps2Program(set) => {
-                write!(f, "Unsupported protected CPS-2 program for {set}")
             }
             Self::NetworkBoard(set) => {
                 write!(

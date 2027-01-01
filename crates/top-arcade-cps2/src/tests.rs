@@ -33,6 +33,7 @@ fn program_dsp(regions: &mut Regions, code: &[u16]) {
 fn regions() -> Regions {
     let mut r = Regions {
         program: vec![0; 0x400].into_boxed_slice(),
+        key: Box::default(),
         graphics: vec![0; 0x20_0000].into_boxed_slice(),
         audio: vec![0xff; 0x5_0000].into_boxed_slice(),
         samples: vec![0; 0x2_0000].into_boxed_slice(),
@@ -592,11 +593,7 @@ fn reset_and_state_validation_at_arbitrary_cpu_edges() {
 #[test]
 fn profiles_device_length_and_whole_member_identity_are_distinct() {
     let build = |profile, r| Board::new(profile, Panel::Jamma, r, TIMING, &[0; 128]);
-    assert_eq!(
-        build(Profile::Protected, regions()).err(),
-        Some(RegionError::UnsupportedProfile(Profile::Protected))
-    );
-    for profile in [Profile::Unprotected, Profile::Phoenix] {
+    for profile in [Profile::Unprotected, Profile::Protected, Profile::Phoenix] {
         let mut missing = regions();
         missing.device = Box::default();
         assert_eq!(
@@ -636,6 +633,87 @@ fn profiles_device_length_and_whole_member_identity_are_distinct() {
         Board::validate(&b.scalars(), board().config()),
         Err(StateError::Identity)
     );
+}
+
+// A made-up configuration (key 0123456789abcdef, one encrypted block) and a
+// project-authored program that an independent script enciphered with it.
+const CONFIGURATION: [u8; KEY_LEN] = [
+    0xff, 0x00, 0x02, 0x40, 0x00, 0x0b, 0x33, 0x31, 0x11, 0x12, 0x22, 0x23, 0x9a, 0x8b, 0x12, 0x03,
+    0xde, 0xcf, 0x56, 0x47,
+];
+
+fn protected_fixture() -> Board {
+    let mut r = regions();
+    r.program = vec![0; 0x8000].into_boxed_slice();
+    // Reset vectors 00fff000 and 00000100.
+    words(&mut r.program, 0, &[0xaa1a, 0x1e28, 0xcffd, 0xe623]);
+    // The TRAP #0 vector is a data read and stays plain.
+    words(&mut r.program, 0x80, &[0, 0x180]);
+    words(
+        &mut r.program,
+        0x100,
+        &[
+            0x9083, 0xe047, 0x32fc, // move.w ($200).l,d0
+            0xead9, 0xd7b2, 0xcdf3, // move.w d0,($ff0000).l
+            0xbd15, 0x8fb9, // move.w ($200,pc),d0
+            0xd92d, 0x628d, 0xd267, // move.w d0,($ff0002).l
+            0x1426, // trap #0
+            0x986c, 0x7ff7, // bra.s to itself
+        ],
+    );
+    // move.w #$600d,($ff0004).l and rte.
+    words(
+        &mut r.program,
+        0x180,
+        &[0xa04b, 0xeca6, 0xb331, 0x4c5c, 0xa0b6, 0xc59a],
+    );
+    words(&mut r.program, 0x200, &[0x2b7a]);
+    words(&mut r.program, 0x4000, &[0x4e71]);
+    let (mut media, mut hashes) = r.prepare(Profile::Synthetic).unwrap();
+    media.plain = media::open(&media.program, &CONFIGURATION, &mut hashes[0]).unwrap();
+    Board::power_on(
+        Profile::Protected,
+        Panel::SixButton,
+        (media, hashes),
+        TIMING,
+        &[0xff; 128],
+    )
+}
+
+#[test]
+fn protected_program_space_is_deciphered_and_data_space_is_not() {
+    let mut live = synced(protected_fixture());
+    advance(&mut live.sys, 1);
+    replay(&mut live, protected_fixture(), 2 * LINE_TICKS);
+    let b = &live.sys;
+    assert_eq!(b.peek_word(0xff_0000), 0x2b7a);
+    assert_eq!(b.peek_word(0xff_0002), 0xcafe);
+    assert_eq!(b.peek_word(0xff_0004), 0x600d);
+    assert_eq!(
+        [b.peek_word(0x100), b.peek_program(0x100)],
+        [0x9083, 0x3039]
+    );
+    // The next block and everything outside the sockets is plain.
+    assert_eq!(b.peek_program(0x4000), 0x4e71);
+    assert_eq!(b.peek_program(0xff_0000), 0x2b7a);
+}
+
+#[test]
+fn configuration_takes_part_in_identity_and_cannot_be_missing_or_erased() {
+    let program = [0; 0x100];
+    let mut first = 1;
+    let mut second = 1;
+    let mut other = CONFIGURATION;
+    other[5] ^= 1;
+    media::open(&program, &CONFIGURATION, &mut first).unwrap();
+    media::open(&program, &other, &mut second).unwrap();
+    assert_ne!(first, second);
+    for bad in [&[][..], &CONFIGURATION[..19], &[0xff; KEY_LEN]] {
+        assert_eq!(
+            media::open(&program, bad, &mut first),
+            Err(RegionError::Key)
+        );
+    }
 }
 
 // Exercise the address decoder with project-authored programs downstream

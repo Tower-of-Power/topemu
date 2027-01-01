@@ -22,7 +22,8 @@
 //!    host makes the backend on the core thread ([`native_blocks`]). When the
 //!    system refuses the memory or has no backend, the interpreter runs every
 //!    block and the session keeps the reason (ADR-0095 §7). Off for every
-//!    player until it was measured. The player has no setting for it.
+//!    player until it was measured. The player has no setting for it: only a
+//!    launch over MCP asks for it, with the option `dc.host_code`.
 
 #[cfg(all(test, any(target_arch = "x86_64", target_arch = "aarch64")))]
 mod native_tests;

@@ -622,7 +622,7 @@ pub enum DcNativeState {
 /// nothing about the console: no value here changes a result or enters a state.
 /// The counters start when the block engine does.
 ///
-/// No page of the debugger shows this yet, so only tests read it. The
+/// No page of the debugger shows this yet. `run.status` over MCP does. The
 /// `dc-windows` tool has no session and asks the block engine itself.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct DcNativeView {
