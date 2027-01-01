@@ -51,6 +51,7 @@ impl HeldWheel {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use alloc::vec::Vec;
 
     fn steps(wheel: &mut HeldWheel, held: &[i16]) -> Vec<i16> {
         held.iter()
