@@ -15,6 +15,11 @@ struct TestMemory<const PRO: bool> {
 }
 type Memory = TestMemory<false>;
 
+/// A turn that starts with no fetch line.
+fn no_line() -> FetchLine {
+    FetchLine::NONE
+}
+
 impl<const PRO: bool> PlayPort for TestMemory<PRO> {
     const OBSERVED: bool = false;
     const PRO_CART: bool = PRO;
@@ -88,7 +93,7 @@ fn sdram_snapshot_survives_every_cut_in_the_twelve_clock_tail() {
             ..Memory::default()
         }; // MOV #42,R0
         assert_eq!(
-            cpu.play_turn(&mut p, &mut bus, &mut FetchLine::NONE, 0, cut, true),
+            cpu.play_turn(&mut p, &mut bus, &mut no_line(), 0, cut, true),
             cut
         );
         assert!(p.matches_cpu(&cpu.s, cut));
@@ -96,7 +101,7 @@ fn sdram_snapshot_survives_every_cut_in_the_twelve_clock_tail() {
         bus.backing = 0xe011_0009;
         let mut at = cut;
         while at < 14 * TICK {
-            at = cpu.play_turn(&mut p, &mut bus, &mut FetchLine::NONE, at, 14 * TICK, true);
+            at = cpu.play_turn(&mut p, &mut bus, &mut no_line(), at, 14 * TICK, true);
         }
         assert_eq!(bus.captures.get(), 1);
         assert_eq!(
@@ -114,7 +119,7 @@ fn cart_fill_reads_eight_ascending_words_then_charges_one_tail() {
         ..Memory::default()
     };
     for cut in 1..=61 * TICK {
-        cpu.play_turn(&mut p, &mut bus, &mut FetchLine::NONE, cut - 1, cut, true);
+        cpu.play_turn(&mut p, &mut bus, &mut no_line(), cut - 1, cut, true);
         assert!(p.matches_cpu(&cpu.s, cut));
         assert_eq!(cpu.retired, 0);
     }
@@ -122,14 +127,7 @@ fn cart_fill_reads_eight_ascending_words_then_charges_one_tail() {
     for (i, &word) in (0u32..).zip(&bus.words) {
         assert_eq!(word, (0x0200_0000 + i * 2, (7 + 6 * u64::from(i)) * TICK));
     }
-    cpu.play_turn(
-        &mut p,
-        &mut bus,
-        &mut FetchLine::NONE,
-        61 * TICK,
-        62 * TICK,
-        true,
-    );
+    cpu.play_turn(&mut p, &mut bus, &mut no_line(), 61 * TICK, 62 * TICK, true);
     assert_eq!(cpu.retired, 1);
 }
 
@@ -158,7 +156,7 @@ fn pro_rv_invalid_word_and_bytes_survive_a_cut_during_the_two_clocks() {
             ..TestMemory::default()
         };
         assert_eq!(
-            cpu.play_turn(&mut p, &mut bus, &mut FetchLine::NONE, 0, TICK, true),
+            cpu.play_turn(&mut p, &mut bus, &mut no_line(), 0, TICK, true),
             TICK
         );
         assert_eq!((cpu.s.now, p.owed, cpu.s.operand), (2 * TICK, 2, 0));
@@ -176,7 +174,7 @@ fn pro_rv_invalid_word_and_bytes_survive_a_cut_during_the_two_clocks() {
         restored.play_turn(
             &mut continuation,
             &mut bus,
-            &mut FetchLine::NONE,
+            &mut no_line(),
             TICK,
             2 * TICK + 1,
             true,
@@ -202,7 +200,7 @@ fn tas_bypasses_a_stale_hit_and_finishes_before_the_next_offer() {
         ..Memory::default()
     };
     assert_eq!(
-        cpu.play_turn(&mut p, &mut bus, &mut FetchLine::NONE, 0, 12 * TICK, true),
+        cpu.play_turn(&mut p, &mut bus, &mut no_line(), 0, 12 * TICK, true),
         TICK
     );
     assert_eq!((cpu.s.regs.sr & 1, bus.backing), (0, 0x84));
@@ -301,7 +299,7 @@ fn immediate_sdram_keeps_the_completion_latches_at_the_next_cut() {
                 ..Memory::default()
             };
             assert_eq!(
-                cpu.play_turn(&mut p, &mut bus, &mut FetchLine::NONE, 0, TICK, true),
+                cpu.play_turn(&mut p, &mut bus, &mut no_line(), 0, TICK, true),
                 TICK
             );
             assert!(p.matches_cpu(&cpu.s, TICK));
@@ -331,7 +329,7 @@ fn sleep_repeats_until_sampled_irq_without_skipping_the_issue_clock() {
         p.irq = irq;
         let mut bus = Memory::default();
         assert_eq!(
-            cpu.play_turn(&mut p, &mut bus, &mut FetchLine::NONE, 0, TICK, true),
+            cpu.play_turn(&mut p, &mut bus, &mut no_line(), 0, TICK, true),
             TICK
         );
         assert_eq!(cpu.s.regs.pc, pc + if irq { 2 } else { 0 });
@@ -353,7 +351,7 @@ fn a_free_line_leaves_the_state_of_its_eight_free_words() {
             };
             let mut at = 0;
             while at < cut {
-                at = cpu.play_turn(&mut p, &mut bus, &mut FetchLine::NONE, at, cut, true);
+                at = cpu.play_turn(&mut p, &mut bus, &mut no_line(), at, cut, true);
             }
             (
                 bus.words.len(),
@@ -640,7 +638,7 @@ fn observed_timer_interrupt_follows_the_retiring_instruction() {
     }
     cpu.s.peripherals.play_step(8);
     bus.ram.0[0x10f4..0x10f8].copy_from_slice(&0x0600_0100_u32.to_be_bytes());
-    cpu.play_turn(&mut p, &mut bus, &mut FetchLine::NONE, 0, TICK + 1, true);
+    cpu.play_turn(&mut p, &mut bus, &mut no_line(), 0, TICK + 1, true);
     assert_eq!(bus.log, [Some(0x0600_0000), None]);
     assert_eq!(bus.accepted, [TICK]);
     assert_eq!(bus.handlers, [(0x0600_0100, TICK)]);
@@ -1073,7 +1071,7 @@ fn quiet_fetch_wraps_the_data_array_like_the_turn_loop() {
     assert!(cpu.data.write(cache::RAM_LEN - 1, &[0xe3]));
     assert!(cpu.data.write(0, &[0x2a]));
     let word = cache::get(&cpu.data, cache::RAM_LEN - 1, Size::Word);
-    let (issued, phase) = cpu.quiet_run(&mut FetchLine::NONE, 1);
+    let (issued, phase) = cpu.quiet_run(&mut no_line(), 1);
     assert!(phase == Phase::Issue);
     assert_eq!((issued, cpu.retired, cpu.s.regs.r[3]), (1, 1, 42));
     assert_eq!(u32::from(cpu.s.word), word);
