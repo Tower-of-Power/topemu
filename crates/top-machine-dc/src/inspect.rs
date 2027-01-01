@@ -11,7 +11,7 @@
 //!
 //! | Physical range | View |
 //! |---|---|
-//! | `00000000..0021FFFF` | Boot and flash, subject to drive DMA |
+//! | `00000000..0021FFFF` | Boot and flash, subject to drive DMA (quirk 3) |
 //! | `005F6800..0071000B` | Board registers and holes |
 //! | `00800000..009FFFFF` | Sound memory with the main-side inhibit |
 //! | `04000000`, `05000000` | Wide and narrow texture paths |
@@ -24,6 +24,9 @@
 //! 2. Use the board decoder for images and byte lanes. A flash status read
 //!    toggles bits on a copy. Reading the drive or AICA leaves transfers,
 //!    interrupts and the monitored loop latch alone. (model \[2], high)
+//! 3. An address that goes through a cache shows the content of the boot ROM
+//!    during the drive's DMA too, because the processor gets it (crate note
+//!    21).
 //!
 //! ## Known unknowns
 //!
@@ -49,15 +52,18 @@ use crate::Machine;
 impl Machine {
     /// Logical data bytes, up to the end of the 32-bit address space.
     pub fn peek_sh4(&self, address: u32, out: &mut [u8]) {
-        self.processor()
-            .peek_data(address, out, |at| self.peek_board(at));
+        let processor = self.processor();
+        let cached = processor.on_chip.cached_read(address);
+        processor.peek_data(address, out, |at| self.peek_board(at, cached));
     }
 
     /// The word at a logical instruction address, if accessible.
     #[must_use]
     pub fn sh4_opcode(&self, pc: u32) -> Option<u16> {
-        self.processor().peek_instruction(pc, |at| {
-            u16::from_le_bytes([self.peek_board(at), self.peek_board(at + 1)])
+        let processor = self.processor();
+        let cached = processor.on_chip.cached_fetch(pc);
+        processor.peek_instruction(pc, |at| {
+            u16::from_le_bytes([self.peek_board(at, cached), self.peek_board(at + 1, cached)])
         })
     }
 
@@ -86,15 +92,17 @@ impl Machine {
         }
     }
 
-    fn peek_board(&self, address: u32) -> u8 {
+    /// A byte of the board. `cached` says that the access goes through a cache.
+    fn peek_board(&self, address: u32, cached: bool) -> u8 {
         let board = self.board();
+        let shut = board.bus_dma.busy(Channel::Drive);
         match decode(address) {
             Target::MainRam(at) => self.main_memory()[at as usize],
             Target::Texture64(at) => self.texture_memory()[Path::Wide.place(at)],
             Target::Texture32(at) => self.texture_memory()[Path::Narrow.place(at)],
             Target::SoundRam(at) => board.sound.read_memory(at, self.sound_memory()),
-            Target::BootRom(_) | Target::Flash(_) if board.bus_dma.busy(Channel::Drive) => 0,
-            Target::BootRom(at) => self.console.memory.boot[at as usize],
+            Target::BootRom(at) if cached || !shut => self.console.memory.boot[at as usize],
+            Target::BootRom(_) | Target::Flash(_) if shut => 0,
             Target::Flash(at) => {
                 let mut flash = board.flash;
                 flash.read(board.now, at, self.flash())

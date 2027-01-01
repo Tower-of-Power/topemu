@@ -222,13 +222,15 @@ impl OnChip {
     /// Whether a fetch from `address` goes through the instruction cache. The
     /// MMU's own cacheable bit is not looked at: such a fetch counts as not
     /// cached.
-    const fn cached_fetch(&self, address: u32) -> bool {
+    #[must_use]
+    pub const fn cached_fetch(&self, address: u32) -> bool {
         self.cache.covers_fetch(address) && (address >> 29 == 4 || !self.mmu.on())
     }
 
     /// Whether a data read from `address` goes through the operand cache, with
     /// the same exception.
-    const fn cached_read(&self, address: u32) -> bool {
+    #[must_use]
+    pub const fn cached_read(&self, address: u32) -> bool {
         self.cache.covers_read(address) && (address >> 29 == 4 || !self.mmu.on())
     }
 
