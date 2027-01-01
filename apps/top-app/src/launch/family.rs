@@ -123,7 +123,7 @@ pub(crate) fn stage_set(
     saved_key: Option<&str>,
 ) -> Option<Result<Staged, Refusal>> {
     let firmware = folders.path(DataFolder::Bios, config);
-    let cache = super::ngcd::stream_options(folders, config).cache_dir;
+    let cache = super::ngcd::stream_options(folders).cache_dir;
     let cache = cache.as_deref();
     let (family, result) = if source.merged_set_name().is_some() {
         if forced.is_some_and(|family| family != Family::Arcade) {

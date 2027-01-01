@@ -560,7 +560,6 @@ impl Stateful for ArcadeMachine {
             (Self::AtariSystem2(b), Driver::AtariSystem2(state)) => {
                 b.board.load_scalars(&state.board);
                 b.held = state.held;
-                b.refresh();
             }
             (Self::Frogger(b), Driver::Frogger(state)) => {
                 b.input = state.input;
@@ -1084,7 +1083,7 @@ fn arcade_layouts_are_locked() {
         2,
         file::layout::<top_arcade_naomi::io::BoardEepromState>(),
     );
-    file::assert_locked_layout(naomi::CHUNK_MIE, 2, file::layout::<naomi::MieScalars>());
+    file::assert_locked_layout(naomi::CHUNK_MIE, 3, file::layout::<naomi::MieScalars>());
 }
 
 #[test]

@@ -162,6 +162,13 @@ impl T11 {
         self.waiting && !self.is_due()
     }
 
+    /// Whether the next step is an instruction, not an entry or a poll of
+    /// `WAIT`.
+    #[must_use]
+    pub fn starts_instruction(&self) -> bool {
+        !(self.waiting || self.requests != 0 && self.is_due())
+    }
+
     fn is_due(&self) -> bool {
         self.requests & !CODED != 0
             || PRIORITIES[usize::from(self.requests & CODED)] > self.status >> 5
