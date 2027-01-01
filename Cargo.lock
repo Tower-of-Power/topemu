@@ -3292,6 +3292,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "top-activity"
+version = "0.1.0"
+
+[[package]]
 name = "top-adb"
 version = "0.1.0"
 dependencies = [
@@ -3369,6 +3373,7 @@ dependencies = [
  "tempfile",
  "toml 0.9.12+spec-1.1.0",
  "top-achievements",
+ "top-activity",
  "top-cheats",
  "top-content",
  "top-gfx",
@@ -3775,6 +3780,7 @@ dependencies = [
  "symphonia",
  "tempfile",
  "toml 0.9.12+spec-1.1.0",
+ "top-activity",
  "top-cart",
  "top-disc",
  "top-families",
@@ -5277,6 +5283,7 @@ dependencies = [
  "objc2-open-gl",
  "sdl3",
  "sdl3-sys",
+ "top-activity",
  "top-gfx",
  "top-gfx-sdl",
  "top-host-api",
@@ -5962,6 +5969,7 @@ dependencies = [
  "sha2 0.10.9",
  "tempfile",
  "toml 0.9.12+spec-1.1.0",
+ "top-activity",
  "top-cheats",
  "top-families",
  "top-gfx",

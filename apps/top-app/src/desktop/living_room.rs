@@ -346,6 +346,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                     audio_output: audio_output_page.as_ref(),
                     audio_latency: None,
                     save_diagnostic_logs: None,
+                    console_window: None,
                     enhanced_psg_running: None,
                     ngcd_card_prep: None,
                     achievements: None,
