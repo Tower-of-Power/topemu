@@ -76,13 +76,16 @@
 //!    board, or a cartridge that is not in the catalogue, is refused too.
 //!    Project-authored diagnostic sets and the firmware with an empty slot
 //!    (`NO_CARTRIDGE`) have no key.
-//! 6. **Boot flash during slot DMA.** The boot flash shares the G1 bus with
-//!    the slot and is closed while the DMA runs. The firmware nevertheless
-//!    polls `SB_GDST` from the flash. It turns the instruction cache on first,
-//!    and the poll loop fits in the 32-byte line that starts the DMA, so the
-//!    loop needs no bus. A fetch that the cache covers therefore reads the
-//!    flash behind the closed bus (`observed` on `awbios`; the cached line
-//!    itself is not modelled, see `top_sh7750::cache` quirk 7).
+//! 6. **Firmware in a flash that does not answer.** The boot flash shares the
+//!    G1 bus with the slot and is closed while the slot's DMA runs, and it
+//!    gives its status instead of its content while it erases or programs. The
+//!    firmware nevertheless polls `SB_GDST` from the flash, and before it
+//!    starts a game it erases the sectors at `10000`, `18000` and `1C000` and
+//!    writes the first 64 bytes of the game's header to `18000`, all with code
+//!    and constants in the same flash. It turns both caches on first, and its
+//!    loops fit in lines already read. An access that a cache covers therefore
+//!    gets the content of the flash (`observed` on `awbios`; the lines
+//!    themselves are not modelled, see `top_sh7750::cache` quirk 7).
 //! 7. **Empty slot.** Holly completes a DMA from an empty slot, and every byte
 //!    reads `FF` (`choice`, U-5911). The firmware reads 256 bytes at program
 //!    offset 0, finds no header and stops at its fatal cartridge error (U-5904).

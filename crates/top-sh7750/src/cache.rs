@@ -39,11 +39,13 @@
 //!    write back what is in memory already. MOVCA.L is a store.
 //! 5. **Byte order.** The RAM is little endian, the mode of the console.
 //! 6. **Resets** of both kinds clear CCR. The RAM keeps its content.
-//! 7. **Code in a memory that closes.** With ICE set, a loop that fits in lines
-//!    already read runs without the bus. A program in ROM can thus wait for a
-//!    device that keeps the ROM away. The chip has no lines to serve it from, so
-//!    it marks such a fetch and the board answers from the ROM behind the closed
-//!    bus ([`Cache::covers_fetch`], [`crate::chip::External::fetch_cached16`]).
+//! 7. **A program in a memory that stops answering.** With ICE set, a loop that
+//!    fits in lines already read runs without the bus, and with OCE set so do
+//!    its constants. A program in ROM can thus wait for a device that keeps the
+//!    ROM away, and a program in flash can erase a part of that flash. The chip
+//!    has no lines to serve them from, so it marks such an access and the board
+//!    answers with the content of the memory ([`Cache::covers_fetch`],
+//!    [`Cache::covers_read`], [`crate::chip::External::fetch_cached16`]).
 //!
 //! # Known unknowns
 //!
@@ -51,8 +53,8 @@
 //! - OCBI, OCI and a cleared V bit drop writes that are not in memory yet. Here
 //!   they are, so a program that throws data away finds it in memory. The same
 //!   holds for a chip that reads memory before the program writes it back.
-//! - A fetch marked as cached may be of a line that the program never read. On
-//!   the chip it would go to the closed bus; here it finds the ROM (quirk 7).
+//! - An access marked as cached may be of a line that the program never read. On
+//!   the chip it would go out on the bus; here it finds the content (quirk 7).
 //! - Data written into the arrays outside the RAM lines is lost here.
 //! - The content of the RAM at power-on is undefined; zero here.
 //!
@@ -140,6 +142,13 @@ impl Cache {
         self.ccr & CCR_ICE != 0 && !matches!(address >> 29, 5 | 7)
     }
 
+    /// Whether a data read from `address` goes through the operand cache. The
+    /// rules are those of [`Self::covers_fetch`].
+    #[must_use]
+    pub const fn covers_read(&self, address: u32) -> bool {
+        self.ccr & CCR_OCE != 0 && !matches!(address >> 29, 5 | 7)
+    }
+
     /// The place in the RAM that a data address of the program names, or
     /// `None` when the RAM is off or the address is elsewhere.
     #[must_use]
@@ -215,10 +224,14 @@ mod tests {
     use super::*;
 
     #[test]
-    fn fetches_use_the_cache_only_when_it_is_on_and_outside_p2_and_p4() {
-        let mut cache = Cache::new();
-        assert!(!cache.covers_fetch(0x8000_0000));
-        assert!(cache.write(CCR, CCR_ICE));
+    fn accesses_use_a_cache_only_when_it_is_on_and_outside_p2_and_p4() {
+        let [mut code, mut data] = [Cache::new(); 2];
+        assert!(!code.covers_fetch(0x8000_0000));
+        assert!(!data.covers_read(0x8000_0000));
+        assert!(code.write(CCR, CCR_ICE));
+        assert!(data.write(CCR, CCR_OCE));
+        assert!(!code.covers_read(0x8000_0000));
+        assert!(!data.covers_fetch(0x8000_0000));
         for (address, covered) in [
             (0x0000_0000, true),
             (0x8000_0000, true),
@@ -226,7 +239,8 @@ mod tests {
             (0xC000_0000, true),
             (0xE000_0000, false),
         ] {
-            assert_eq!(cache.covers_fetch(address), covered, "{address:08X}");
+            assert_eq!(code.covers_fetch(address), covered, "{address:08X}");
+            assert_eq!(data.covers_read(address), covered, "{address:08X}");
         }
     }
 }

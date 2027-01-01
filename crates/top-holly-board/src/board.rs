@@ -415,15 +415,18 @@ impl HollyBus {
         shut
     }
 
-    /// A fetch that the instruction cache covers. The boot ROM answers during
-    /// the drive's DMA too: firmware waits for the end of it in a loop that is
-    /// in the cache by then, and that loop never reaches the closed bus.
-    fn fetch_cached16<E: BoardEndpoints>(&mut self, address: u32, endpoints: &mut E) -> u16 {
+    /// A fetch or a data read, of up to one word, that a cache covers. The boot
+    /// window gives its content during the drive's DMA and while a flash is
+    /// busy too: firmware waits for the end of both in loops that are in the
+    /// cache by then, and those never reach the closed bus or the flash.
+    fn read_cached<E: BoardEndpoints, const N: usize>(
+        &mut self,
+        address: u32,
+        endpoints: &mut E,
+    ) -> [u8; N] {
         match decode(address, &self.profile) {
-            Target::Boot(at) if self.bus_dma.busy(Channel::Drive) => {
-                u16::from_le_bytes(low_bytes(endpoints.peek_boot(at, 2)))
-            }
-            _ => self.read16(address, endpoints),
+            Target::Boot(at) => boot_content(at, endpoints),
+            _ => self.read(address, endpoints),
         }
     }
 
@@ -1660,7 +1663,19 @@ impl<E: BoardEndpoints> External for Sh4External<'_, E> {
     }
 
     fn fetch_cached16(&mut self, address: u32) -> u16 {
-        self.bus.fetch_cached16(address, self.endpoints)
+        u16::from_le_bytes(self.bus.read_cached(address, self.endpoints))
+    }
+
+    fn read_cached8(&mut self, address: u32) -> u8 {
+        u8::from_le_bytes(self.bus.read_cached(address, self.endpoints))
+    }
+
+    fn read_cached16(&mut self, address: u32) -> u16 {
+        u16::from_le_bytes(self.bus.read_cached(address, self.endpoints))
+    }
+
+    fn read_cached32(&mut self, address: u32) -> u32 {
+        u32::from_le_bytes(self.bus.read_cached(address, self.endpoints))
     }
 
     fn read32(&mut self, address: u32) -> u32 {
@@ -1713,7 +1728,19 @@ impl<E: BoardEndpoints, F: FnMut() -> Owed> External for Sh4ExternalOwed<'_, E, 
     }
 
     fn fetch_cached16(&mut self, address: u32) -> u16 {
-        self.bus.fetch_cached16(address, self.endpoints)
+        u16::from_le_bytes(self.bus.read_cached(address, self.endpoints))
+    }
+
+    fn read_cached8(&mut self, address: u32) -> u8 {
+        u8::from_le_bytes(self.bus.read_cached(address, self.endpoints))
+    }
+
+    fn read_cached16(&mut self, address: u32) -> u16 {
+        u16::from_le_bytes(self.bus.read_cached(address, self.endpoints))
+    }
+
+    fn read_cached32(&mut self, address: u32) -> u32 {
+        u32::from_le_bytes(self.bus.read_cached(address, self.endpoints))
     }
 
     fn read32(&mut self, address: u32) -> u32 {
@@ -1904,6 +1931,12 @@ fn load_slice<const N: usize>(memory: &[u8], at: u32, missing: u8) -> [u8; N] {
 
 fn store_block(memory: &mut MemBlock, at: u32, data: &[u8]) {
     let _ = memory.write(at as usize, data);
+}
+
+/// Up to one word of the boot window, whatever the state of the bus and of a
+/// flash there.
+fn boot_content<E: BoardEndpoints, const N: usize>(at: u32, endpoints: &E) -> [u8; N] {
+    low_bytes(endpoints.peek_boot(at, u8::try_from(N).unwrap_or(4)))
 }
 
 fn low_bytes<const N: usize>(value: u32) -> [u8; N] {
