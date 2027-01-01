@@ -4,6 +4,7 @@
 pub enum NvramKind {
     BatterySram,
     Eeprom93c46,
+    Eeprom93c56,
     Flash,
     RtcNvram,
     Fram,

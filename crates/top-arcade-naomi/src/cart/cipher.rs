@@ -30,6 +30,9 @@
 //!    that the host selects with bit 29 does not reach it \[1]\[2].
 //! 3. The source of a stream wraps in the 64 KiB of work RAM \[1]\[2].
 //! 4. A word is ready as soon as the host reads the port (`choice`, U-5848).
+//! 5. Address bits 18 to 29 select nothing. For writes this is `consensus`
+//!    \[1]\[2]. For reads it is a `choice` (U-5848): one decoder serves both
+//!    directions here, while \[1] and \[2] know no read but 4001 fffe.
 //!
 //! # Known unknowns
 //! U-5848: reads at other offsets and by DMA, which answer all ones here, and
@@ -41,7 +44,7 @@
 //! - \[2] Flycast fca27f0acddac84e997ecf4bfb2e6e12a8df8ecc,
 //!   `core/hw/naomi/naomi_cart.cpp:1040–1113`.
 
-use super::{ADDR_AUTO_ADVANCE_BIT, DMA_ENDPOINT_BIT, M2_MAP_MODE_BIT, population::Board};
+use super::{M2_MAP_MODE_BIT, population::Board};
 use top_sega_315_5881::Sega315_5881;
 use top_state::{MemBlock, MemClass, MemId};
 
@@ -144,7 +147,7 @@ impl CipherPort {
 }
 
 const fn selects_data(latch: u32) -> bool {
-    latch & !ADDR_AUTO_ADVANCE_BIT == (DMA_ENDPOINT_BIT | DATA)
+    latch & (RAM_SELECT_BIT | REGISTER_MASK) == DATA
 }
 
 fn next_word(chip: &mut Sega315_5881, ram: &MemBlock, board: &Board) -> u16 {
