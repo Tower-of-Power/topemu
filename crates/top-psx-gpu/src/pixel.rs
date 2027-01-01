@@ -262,7 +262,7 @@ fn mix(blend: Blend, old: u16, new: u16) -> u16 {
     let part = |shift: u32| {
         let (old, new) = (old >> shift & 0x1f, new >> shift & 0x1f);
         let mixed = match blend {
-            Blend::Average => (old + new) / 2,
+            Blend::Average => u16::midpoint(old, new),
             Blend::Add => (old + new).min(0x1f),
             Blend::Subtract => old.saturating_sub(new),
             Blend::AddQuarter => (old + new / 4).min(0x1f),
