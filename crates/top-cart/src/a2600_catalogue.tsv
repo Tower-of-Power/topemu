@@ -29,6 +29,7 @@
 # corpus region tags, and explicitly unverified fallbacks. A bare scheme value
 # whose scheme= evidence is solely R: is a static classification guess for
 # that digest, even without a trailing ?. A known scheme value is a boot candidate.
+# T:<lines> is a TopEmu run: the lines that the program makes in every field.
 # Field-specific evidence keys: scheme, ports (both), L, R, tv (includes format), crop.
 sha1	sets	bytes	scheme	left	right	console_tv	display_format	visible_window	evidence
 005a6a53f5a856f0bdbca519af1ef236aaa1494d	M	16384	F6	JOYSTICK?	JOYSTICK?	NTSC?	NTSC?	?	scheme=M:a2600/trackfld/cart;L=R:fire-read-pattern+S:ControllerDetector/105;R=R:fire-read-pattern+S:ControllerDetector/105;tv=R:archive-market;crop=R:no-absolute-window
@@ -418,7 +419,7 @@ sha1	sets	bytes	scheme	left	right	console_tv	display_format	visible_window	evide
 6e6daa34878d3e331c630359c7125a4ffba1b22d	M	16384	F6SC	JOYSTICK?	JOYSTICK?	NTSC?	NTSC?	?	scheme=M:a2600/shootarc/cart+R:ram-padding;L=R:fire-read-pattern+S:ControllerDetector/105;R=R:default-unverified;tv=R:archive-market;crop=R:no-absolute-window
 6e6e37ec8d66aea1c13ed444863e3db91497aa35	M	4096	4K	JOYSTICK?	JOYSTICK?	NTSC?	NTSC?	?	scheme=R:size;L=R:fire-read-pattern+S:ControllerDetector/105;R=R:default-unverified;tv=R:archive-market;crop=R:no-absolute-window
 6ea10b4409225b2de0f130837e7d0e3b164a1652	M	4096	4K	JOYSTICK?	JOYSTICK?	PAL?	PAL?	?	scheme=R:size;L=R:fire-read-pattern+S:ControllerDetector/105;R=R:default-unverified;tv=S:3575:title-format-tag;crop=R:no-absolute-window
-6ee0a26af4643ff250198dfc1c2b7c6568b4f207	M	4096	4K	JOYSTICK?	JOYSTICK?	PAL	PAL	?	scheme=R:size;L=R:fire-read-pattern+S:ControllerDetector/105;R=R:fire-read-pattern+S:ControllerDetector/105;tv=M:a2600/crackpot/cart;crop=R:no-absolute-window
+6ee0a26af4643ff250198dfc1c2b7c6568b4f207	M	4096	4K	JOYSTICK?	JOYSTICK?	NTSC	NTSC	?	scheme=R:size;L=R:fire-read-pattern+S:ControllerDetector/105;R=R:fire-read-pattern+S:ControllerDetector/105;tv=T:262;crop=R:no-absolute-window
 6ef3c2e8bb0d361d5a99afd95f4e29a69b61bc4a	M	4096	4K	JOYSTICK?	JOYSTICK?	PAL?	PAL?	?	scheme=R:size;L=R:fire-read-pattern+S:ControllerDetector/105;R=R:default-unverified;tv=S:851:title-format-tag;crop=R:no-absolute-window
 702c1c7d985d0d22f935265bd284d1ed50df2527	M	8192	F8	JOYSTICK?	JOYSTICK?	NTSC?	NTSC?	?	scheme=M:a2600/rstennis/cart;L=R:fire-read-pattern+S:ControllerDetector/105;R=R:fire-read-pattern+S:ControllerDetector/105;tv=R:archive-market;crop=R:no-absolute-window
 70afc2cc870be546dc976fa0c6811f7e01ebc471	M	8192	F8	JOYSTICK?	JOYSTICK?	NTSC?	NTSC?	?	scheme=M:a2600/porkys/cart;L=R:fire-read-pattern+S:ControllerDetector/105;R=R:default-unverified;tv=R:archive-market;crop=R:no-absolute-window
