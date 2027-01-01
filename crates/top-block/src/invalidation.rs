@@ -8,10 +8,10 @@
 //!    strictly monotonic `u32` counter shared across global flushes, per-ASID
 //!    TLB bumps, and per-page write bumps. If the counter wraps at `u32::MAX`,
 //!    a full cache flush is signalled and epochs reset cleanly to `1`.
-//! 2. **Bounded deterministic eviction.** [`BlockCache`] uses ordered
-//!    `BTreeMap` indices and a logical access counter for [`EvictionPolicy::Fifo`]
-//!    and [`EvictionPolicy::Lru`], with zero randomised hashing or host-address
-//!    dependence.
+//! 2. **Bounded deterministic eviction.** [`BlockCache`] links its blocks in
+//!    eviction order: [`EvictionPolicy::Fifo`] appends on insertion,
+//!    [`EvictionPolicy::Lru`] also moves a block to the end when it is used.
+//!    There is no randomised hashing and no host-address dependence.
 //! 3. **Zero-leak secondary indices.** Page-to-key and ASID-to-key reverse
 //!    indices are pruned synchronously on every removal, eviction, and surgical
 //!    invalidation.
@@ -20,7 +20,12 @@
 //!    [`BlockCache::pop_removed`], or by [`BlockCache::take_flush`] when the
 //!    whole cache was emptied. An owner of resources outside the cache, such as
 //!    native code, frees them from there.
-//! 5. **Transient only.** Nothing in this module enters `top-state` or
+//! 5. **A hint never decides.** A lookup first tries the slot that the last
+//!    lookup with the same address bits found, and takes it only if that slot
+//!    still holds exactly this key. The ordered index answers otherwise. So
+//!    removing a block needs no change to the hints, and they change neither
+//!    the result nor the eviction order.
+//! 6. **Transient only.** Nothing in this module enters `top-state` or
 //!    savestate hashes.
 //!
 //! # References
@@ -28,6 +33,7 @@
 //! - `docs/adr/0095-foundation-b-block-execution-and-lockstep.md` §3
 
 use alloc::collections::BTreeMap;
+use alloc::vec;
 use alloc::vec::Vec;
 
 use crate::key::BlockKey;
@@ -423,11 +429,20 @@ pub struct CacheStats {
     pub full_flushes: u64,
 }
 
+/// No slot: the end of the eviction order.
+const NO_SLOT: usize = usize::MAX;
+
+/// Upper bound of the hint table.
+const MAX_HINTS: usize = 4096;
+
 #[derive(Clone, Debug)]
 struct CacheEntry<V> {
+    key: BlockKey,
     value: V,
     span: PageSpan,
-    order_seq: u64,
+    /// Neighbours in eviction order.
+    older: usize,
+    newer: usize,
 }
 
 /// Bounded, deterministic block cache with O(pages touched) surgical
@@ -436,9 +451,16 @@ struct CacheEntry<V> {
 pub struct BlockCache<V> {
     capacity: usize,
     policy: EvictionPolicy,
-    next_seq: u64,
-    entries: BTreeMap<BlockKey, CacheEntry<V>>,
-    eviction_order: BTreeMap<u64, BlockKey>,
+    /// Slot of each block in `slots`.
+    entries: BTreeMap<BlockKey, usize>,
+    slots: Vec<Option<CacheEntry<V>>>,
+    free: Vec<usize>,
+    /// Ends of the eviction order.
+    oldest: usize,
+    newest: usize,
+    /// Slot of the last lookup for some bits of the address (invariant 5). The
+    /// length is a power of two.
+    hints: Vec<u32>,
     page_index: BTreeMap<u64, Vec<BlockKey>>,
     asid_index: BTreeMap<u16, Vec<BlockKey>>,
     stats: CacheStats,
@@ -457,9 +479,12 @@ impl<V> BlockCache<V> {
         Self {
             capacity,
             policy,
-            next_seq: 0,
             entries: BTreeMap::new(),
-            eviction_order: BTreeMap::new(),
+            slots: Vec::new(),
+            free: Vec::new(),
+            oldest: NO_SLOT,
+            newest: NO_SLOT,
+            hints: vec![u32::MAX; capacity.clamp(1, MAX_HINTS).next_power_of_two()],
             page_index: BTreeMap::new(),
             asid_index: BTreeMap::new(),
             stats: CacheStats::default(),
@@ -527,39 +552,27 @@ impl<V> BlockCache<V> {
     /// Looks up `key` without updating LRU recency or hit/miss stats.
     #[must_use]
     pub fn peek(&self, key: &BlockKey) -> Option<&V> {
-        self.entries.get(key).map(|entry| &entry.value)
+        let slot = self.slot_of(key)?;
+        self.slots[slot].as_ref().map(|entry| &entry.value)
     }
 
     /// Looks up `key`, updating hit/miss counters and (under
     /// [`EvictionPolicy::Lru`]) refreshing its deterministic recency rank.
     pub fn get(&mut self, key: &BlockKey) -> Option<&V> {
-        if !self.entries.contains_key(key) {
-            self.stats.misses = self.stats.misses.saturating_add(1);
-            return None;
-        }
-        self.stats.hits = self.stats.hits.saturating_add(1);
-        if self.policy == EvictionPolicy::Lru {
-            self.touch_lru(*key);
-        }
-        self.entries.get(key).map(|entry| &entry.value)
+        let slot = self.use_slot(key)?;
+        self.slots[slot].as_ref().map(|entry| &entry.value)
     }
 
     /// Mutable version of [`Self::peek`].
     pub fn peek_mut(&mut self, key: &BlockKey) -> Option<&mut V> {
-        self.entries.get_mut(key).map(|entry| &mut entry.value)
+        let slot = self.slot_of(key)?;
+        self.slots[slot].as_mut().map(|entry| &mut entry.value)
     }
 
     /// Mutable version of [`Self::get`].
     pub fn get_mut(&mut self, key: &BlockKey) -> Option<&mut V> {
-        if !self.entries.contains_key(key) {
-            self.stats.misses = self.stats.misses.saturating_add(1);
-            return None;
-        }
-        self.stats.hits = self.stats.hits.saturating_add(1);
-        if self.policy == EvictionPolicy::Lru {
-            self.touch_lru(*key);
-        }
-        self.entries.get_mut(key).map(|entry| &mut entry.value)
+        let slot = self.use_slot(key)?;
+        self.slots[slot].as_mut().map(|entry| &mut entry.value)
     }
 
     /// Inserts `value` for `key` covering `span`.
@@ -580,16 +593,22 @@ impl<V> BlockCache<V> {
             None
         };
 
-        let seq = self.alloc_seq();
-        self.entries.insert(
+        let entry = CacheEntry {
             key,
-            CacheEntry {
-                value,
-                span,
-                order_seq: seq,
-            },
-        );
-        self.eviction_order.insert(seq, key);
+            value,
+            span,
+            older: NO_SLOT,
+            newer: NO_SLOT,
+        };
+        let slot = if let Some(slot) = self.free.pop() {
+            self.slots[slot] = Some(entry);
+            slot
+        } else {
+            self.slots.push(Some(entry));
+            self.slots.len() - 1
+        };
+        self.entries.insert(key, slot);
+        self.append(slot);
         for page in span.pages() {
             self.page_index.entry(page).or_default().push(key);
         }
@@ -600,8 +619,7 @@ impl<V> BlockCache<V> {
 
     /// Removes `key` and prunes all secondary page and ASID index entries.
     pub fn remove(&mut self, key: &BlockKey) -> Option<V> {
-        let entry = self.entries.remove(key)?;
-        self.eviction_order.remove(&entry.order_seq);
+        let entry = self.take_entry(key)?;
         self.remove_from_page_index(*key, entry.span);
         self.remove_from_asid_index(*key);
         Some(entry.value)
@@ -612,7 +630,10 @@ impl<V> BlockCache<V> {
     pub fn clear(&mut self) {
         let count = self.entries.len() as u64;
         self.entries.clear();
-        self.eviction_order.clear();
+        self.slots.clear();
+        self.free.clear();
+        self.oldest = NO_SLOT;
+        self.newest = NO_SLOT;
         self.page_index.clear();
         self.asid_index.clear();
         if self.log_removals {
@@ -631,8 +652,7 @@ impl<V> BlockCache<V> {
         };
         let mut removed = 0usize;
         for key in keys {
-            if let Some(entry) = self.entries.remove(&key) {
-                self.eviction_order.remove(&entry.order_seq);
+            if let Some(entry) = self.take_entry(&key) {
                 for other_page in entry.span.pages() {
                     if other_page != page {
                         self.remove_key_from_page_bucket(other_page, key);
@@ -705,8 +725,7 @@ impl<V> BlockCache<V> {
         };
         let mut removed = 0usize;
         for key in keys {
-            if let Some(entry) = self.entries.remove(&key) {
-                self.eviction_order.remove(&entry.order_seq);
+            if let Some(entry) = self.take_entry(&key) {
                 self.remove_from_page_index(key, entry.span);
                 self.log_removed(entry.value);
                 removed += 1;
@@ -731,26 +750,40 @@ impl<V> BlockCache<V> {
     /// # Errors
     /// Returns a static diagnostic describing the first broken invariant.
     pub fn verify_internal_consistency(&self) -> Result<(), &'static str> {
-        if self.entries.len() != self.eviction_order.len() {
-            return Err("entries and eviction_order length mismatch");
-        }
         if self.entries.len() > self.capacity {
             return Err("entries exceeded capacity");
         }
-        for (&seq, &key) in &self.eviction_order {
-            let Some(entry) = self.entries.get(&key) else {
-                return Err("eviction_order references missing entry");
+        if self.entries.len() + self.free.len() != self.slots.len() {
+            return Err("a slot is neither in use nor free");
+        }
+        let mut linked = 0usize;
+        let (mut older, mut slot) = (NO_SLOT, self.oldest);
+        while slot != NO_SLOT {
+            let Some(entry) = self.slots.get(slot).and_then(Option::as_ref) else {
+                return Err("eviction order references an empty slot");
             };
-            if entry.order_seq != seq {
-                return Err("eviction_order sequence mismatch");
+            if entry.older != older {
+                return Err("eviction order links disagree");
             }
+            if self.entries.get(&entry.key) != Some(&slot) {
+                return Err("eviction order references missing entry");
+            }
+            linked += 1;
+            if linked > self.entries.len() {
+                return Err("eviction order has a loop");
+            }
+            (older, slot) = (slot, entry.newer);
+        }
+        if older != self.newest || linked != self.entries.len() {
+            return Err("entries and eviction order length mismatch");
         }
         for (&page, keys) in &self.page_index {
             if keys.is_empty() {
                 return Err("empty page_index bucket leaked");
             }
             for &key in keys {
-                let Some(entry) = self.entries.get(&key) else {
+                let slot = self.entries.get(&key).copied();
+                let Some(entry) = slot.and_then(|slot| self.slots[slot].as_ref()) else {
                     return Err("page_index references missing entry");
                 };
                 if !entry.span.contains_page(page) {
@@ -780,25 +813,86 @@ impl<V> BlockCache<V> {
         }
     }
 
-    fn alloc_seq(&mut self) -> u64 {
-        let seq = self.next_seq;
-        self.next_seq = self.next_seq.saturating_add(1);
-        seq
+    /// Place of `key` in the hint table. Instructions have two or four bytes,
+    /// so the lowest bit says nothing.
+    #[allow(clippy::cast_possible_truncation)]
+    fn hint_index(&self, key: &BlockKey) -> usize {
+        (((key.pc >> 1) ^ (key.pc >> 13)) as usize) & (self.hints.len() - 1)
     }
 
-    fn touch_lru(&mut self, key: BlockKey) {
-        let new_seq = self.alloc_seq();
-        if let Some(entry) = self.entries.get_mut(&key) {
-            let old_seq = entry.order_seq;
-            entry.order_seq = new_seq;
-            self.eviction_order.remove(&old_seq);
-            self.eviction_order.insert(new_seq, key);
+    /// The slot that holds `key`, without leaving a trace.
+    #[inline]
+    fn slot_of(&self, key: &BlockKey) -> Option<usize> {
+        let hint = self.hints[self.hint_index(key)] as usize;
+        if let Some(Some(entry)) = self.slots.get(hint)
+            && entry.key == *key
+        {
+            return Some(hint);
+        }
+        self.entries.get(key).copied()
+    }
+
+    /// The slot that holds `key`, counted and ranked as a use.
+    #[inline]
+    fn use_slot(&mut self, key: &BlockKey) -> Option<usize> {
+        let Some(slot) = self.slot_of(key) else {
+            self.stats.misses = self.stats.misses.saturating_add(1);
+            return None;
+        };
+        self.stats.hits = self.stats.hits.saturating_add(1);
+        let index = self.hint_index(key);
+        self.hints[index] = u32::try_from(slot).unwrap_or(u32::MAX);
+        if self.policy == EvictionPolicy::Lru && slot != self.newest {
+            self.unlink(slot);
+            self.append(slot);
+        }
+        Some(slot)
+    }
+
+    /// Takes `key` out of its slot, the index and the eviction order.
+    fn take_entry(&mut self, key: &BlockKey) -> Option<CacheEntry<V>> {
+        let slot = self.entries.remove(key)?;
+        self.unlink(slot);
+        self.free.push(slot);
+        self.slots[slot].take()
+    }
+
+    /// Puts an unlinked slot at the newest end of the eviction order.
+    fn append(&mut self, slot: usize) {
+        let older = core::mem::replace(&mut self.newest, slot);
+        if let Some(entry) = &mut self.slots[slot] {
+            entry.older = older;
+            entry.newer = NO_SLOT;
+        }
+        self.set_newer(older, slot);
+    }
+
+    /// Takes a slot out of the eviction order.
+    fn unlink(&mut self, slot: usize) {
+        let Some(entry) = &self.slots[slot] else {
+            return;
+        };
+        let (older, newer) = (entry.older, entry.newer);
+        self.set_newer(older, newer);
+        if let Some(Some(entry)) = self.slots.get_mut(newer) {
+            entry.older = older;
+        } else {
+            self.newest = older;
+        }
+    }
+
+    /// `newer` follows `slot`, or is the oldest when there is no such slot.
+    fn set_newer(&mut self, slot: usize, newer: usize) {
+        if let Some(Some(entry)) = self.slots.get_mut(slot) {
+            entry.newer = newer;
+        } else {
+            self.oldest = newer;
         }
     }
 
     fn evict_one(&mut self) -> Option<BlockKey> {
-        let (_, key) = self.eviction_order.pop_first()?;
-        if let Some(entry) = self.entries.remove(&key) {
+        let key = self.slots.get(self.oldest)?.as_ref()?.key;
+        if let Some(entry) = self.take_entry(&key) {
             self.remove_from_page_index(key, entry.span);
             self.remove_from_asid_index(key);
             self.log_removed(entry.value);
@@ -838,7 +932,10 @@ impl<V> BlockCache<V> {
 
 #[cfg(test)]
 mod tests {
+    use alloc::vec::Vec;
+
     use super::{BlockCache, CodePageTracker, EvictionPolicy, InvalidationEpoch, PageSpan};
+    use crate::key::BlockKey;
 
     #[test]
     fn fifo_and_lru_eviction_are_deterministic_and_leak_free() {
@@ -868,6 +965,100 @@ mod tests {
         assert_eq!(lru.peek(&k2), None);
         assert_eq!(lru.peek(&k3), Some(&"b3"));
         assert_eq!(lru.verify_internal_consistency(), Ok(()));
+    }
+
+    /// A cache as a plain list in eviction order, oldest first.
+    struct ListCache {
+        capacity: usize,
+        policy: EvictionPolicy,
+        blocks: Vec<(BlockKey, PageSpan, u32)>,
+    }
+
+    impl ListCache {
+        fn take(&mut self, key: BlockKey) -> Option<(BlockKey, PageSpan, u32)> {
+            let at = self.blocks.iter().position(|block| block.0 == key)?;
+            Some(self.blocks.remove(at))
+        }
+
+        fn get(&mut self, key: BlockKey) -> Option<u32> {
+            if self.policy == EvictionPolicy::Lru {
+                let block = self.take(key)?;
+                self.blocks.push(block);
+            }
+            let found = self.blocks.iter().find(|block| block.0 == key);
+            found.map(|block| block.2)
+        }
+
+        fn insert(&mut self, key: BlockKey, span: PageSpan, value: u32) -> Option<BlockKey> {
+            let _ = self.take(key);
+            let full = self.blocks.len() >= self.capacity;
+            let evicted = full.then(|| self.blocks.remove(0).0);
+            self.blocks.push((key, span, value));
+            evicted
+        }
+
+        fn drop_where(&mut self, gone: impl Fn(&(BlockKey, PageSpan, u32)) -> bool) -> usize {
+            let before = self.blocks.len();
+            self.blocks.retain(|block| !gone(block));
+            before - self.blocks.len()
+        }
+    }
+
+    /// Drives a cache and [`ListCache`] with the same calls. Few addresses share
+    /// the hints, two modes and two address spaces share an address.
+    fn compare_with_a_list(capacity: usize, policy: EvictionPolicy) {
+        let mut cache = BlockCache::new(capacity, policy);
+        let mut list = ListCache {
+            capacity,
+            policy,
+            blocks: Vec::new(),
+        };
+        let mut random = 0x1234_5678_u32;
+        for step in 0..20_000_u32 {
+            random = random.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            let bits = random >> 8;
+            let pc = u64::from(bits & 0x1F) * 0x404;
+            let mode = (bits >> 5) & 1;
+            let asid = u16::from((bits >> 6) & 1 != 0);
+            let key = BlockKey::new(pc, mode, asid, 1);
+            let span = PageSpan::from_range(pc, 0x200, 10);
+            match (bits >> 8) & 0xFF {
+                0 => {
+                    let gone = list.drop_where(|block| block.1.contains_page(span.first_page));
+                    assert_eq!(cache.invalidate_page(span.first_page), gone, "step {step}");
+                }
+                1 => {
+                    let gone = list.drop_where(|block| block.0.asid == asid);
+                    let mut tracker = CodePageTracker::new(10);
+                    assert_eq!(cache.invalidate_asid(&mut tracker, asid), gone);
+                }
+                2 => assert_eq!(cache.remove(&key), list.take(key).map(|block| block.2)),
+                3 if step.is_multiple_of(7) => {
+                    cache.clear();
+                    list.blocks.clear();
+                }
+                3..=100 => {
+                    let evicted = list.insert(key, span, step);
+                    assert_eq!(cache.insert(key, span, step), evicted, "step {step}");
+                }
+                _ => {
+                    let found = list.get(key);
+                    assert_eq!(cache.peek(&key).copied(), found, "step {step}");
+                    assert_eq!(cache.get(&key).copied(), found, "step {step}");
+                }
+            }
+            assert_eq!(cache.len(), list.blocks.len(), "step {step}");
+            assert_eq!(cache.verify_internal_consistency(), Ok(()), "step {step}");
+        }
+        assert!(cache.stats().evictions > 100 && cache.stats().hits > 100);
+    }
+
+    #[test]
+    fn lookups_and_evictions_equal_those_of_a_plain_list() {
+        for policy in [EvictionPolicy::Fifo, EvictionPolicy::Lru] {
+            compare_with_a_list(5, policy);
+            compare_with_a_list(48, policy);
+        }
     }
 
     #[test]
