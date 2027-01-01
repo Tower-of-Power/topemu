@@ -9,7 +9,6 @@
 //! Board-specific admission delegates to `PcfxBios` in `top-core`.
 
 use super::images;
-use sha1::{Digest, Sha1};
 use std::fmt;
 use std::path::{Path, PathBuf};
 pub use top_core::pcfx::PcfxBiosQualification;
@@ -76,7 +75,7 @@ pub fn scan(folder: &Path) -> Vec<(PcfxFirmware, PathBuf)> {
     images::scan(
         folder,
         |len| CATALOG.iter().any(|entry| entry.size as u64 == len),
-        |bytes| identify(bytes.len() as u64, &format!("{:x}", Sha1::digest(bytes))),
+        |image| identify(image.identity.size, &image.identity.sha1_hex()),
     )
 }
 
@@ -115,6 +114,36 @@ pub fn load(path: Option<&Path>) -> Result<PcfxBios, PcfxLoadError> {
 pub fn load_for_board(board: PcfxBoard, path: Option<&Path>) -> Result<PcfxBios, PcfxLoadError> {
     let bytes = read_bios(path.ok_or(PcfxLoadError::Refused(PcfxBiosError::Missing))?)?;
     resolve_for_board(board, bytes).map_err(PcfxLoadError::Refused)
+}
+
+/// What [`load_for_board`] says of a file, from what is known of its content.
+/// It loads nothing: a start still checks the bytes that it uses.
+///
+/// # Errors
+/// As [`load_for_board`].
+pub fn inspect_for_board(board: PcfxBoard, path: &Path) -> Result<(), PcfxLoadError> {
+    let unreadable = |error: std::io::Error| PcfxLoadError::Unreadable(error.to_string());
+    let size = images::size(path).map_err(unreadable)?;
+    let identity = if size == PCFX_BIOS_SIZE as u64 {
+        images::identify(path).map_err(unreadable)?
+    } else {
+        let size = usize::try_from(size).unwrap_or(usize::MAX);
+        return Err(PcfxLoadError::Refused(PcfxBiosError::Size(size)));
+    };
+    let role = identify(identity.size, &identity.sha1_hex()).map(|entry| entry.role);
+    let refusal = match (board, role) {
+        (PcfxBoard::Console, Some(PcfxFirmwareRole::ConsoleV100))
+        | (PcfxBoard::Fxga, Some(PcfxFirmwareRole::FxgaCard)) => return Ok(()),
+        (PcfxBoard::Console, Some(PcfxFirmwareRole::ConsoleV101)) => {
+            PcfxBiosError::Unqualified(PcfxBiosRevision::V101)
+        }
+        (PcfxBoard::Console, Some(PcfxFirmwareRole::FxgaCard)) => PcfxBiosError::FxgaBoard,
+        (PcfxBoard::Fxga, Some(PcfxFirmwareRole::ConsoleV100 | PcfxFirmwareRole::ConsoleV101)) => {
+            PcfxBiosError::ProfileMismatch
+        }
+        (_, Some(PcfxFirmwareRole::FxScsi) | None) => PcfxBiosError::Unknown,
+    };
+    Err(PcfxLoadError::Refused(refusal))
 }
 
 /// Read one exact-size image for a host that retains the bytes for restarts.
@@ -182,6 +211,10 @@ mod tests {
                 load_for_board(board, Some(&path)),
                 Err(PcfxLoadError::Refused(PcfxBiosError::Unknown))
             ));
+            assert_eq!(
+                inspect_for_board(board, &path),
+                Err(PcfxLoadError::Refused(PcfxBiosError::Unknown))
+            );
         }
         std::fs::write(&path, [0; 16]).unwrap();
         assert!(matches!(

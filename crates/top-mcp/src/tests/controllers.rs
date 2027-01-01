@@ -5,7 +5,11 @@
 use std::{cell::RefCell, fs, num::NonZeroU64, rc::Rc};
 
 use serde_json::json;
-use top_core::{a8, a2600, a5200, cartridge, coleco, intv, odyssey2, psx};
+use top_core::{
+    a8,
+    a2600::{self, Controller},
+    a5200, cartridge, coleco, intv, odyssey2, psx,
+};
 use top_host_api::{
     AudioSink, CoreSession, DeviceInput, DevicePath, Effect, EffectSink, ExecutionPhase,
     FrameOutputs, HostEvent, HostEventKind, KeySet, PcmBatch, RunControl, RunOutcome, StopReason,
@@ -43,6 +47,8 @@ struct Readings {
     fields: Vec<Sample>,
     /// The `Device` events that the session took.
     sent: Vec<DeviceInput>,
+    /// Every event that it took.
+    events: Vec<HostEventKind>,
 }
 
 type Record = Rc<RefCell<Readings>>;
@@ -148,11 +154,13 @@ impl<C: CoreSession> Machine for Board<C> {
             HostEventKind::Device { input, .. } => Some(*input),
             _ => None,
         };
+        let kind = event.kind.clone();
         core.push_event(event)
             .map_err(|error| ToolError(format!("Input({error:?})")))?;
         let mut record = self.record.borrow_mut();
         record.now = sample(core, self.system);
         record.sent.extend(sent);
+        record.events.push(kind);
         Ok(())
     }
 
@@ -281,6 +289,10 @@ impl Host {
         self.board("Mega CD", mega_cd(program), top_session::NativeSession::cut)
     }
 
+    fn atari_2600(&self, controllers: [Controller; 2]) -> Box<dyn Machine> {
+        self.board("Atari 2600", atari_2600(controllers), A2600Session::cut)
+    }
+
     fn board<C: CoreSession + 'static>(
         &self,
         system: &'static str,
@@ -317,10 +329,9 @@ impl Host {
     }
 }
 
-/// Paddles in the left jack and a joystick in the right one.
-fn paddles() -> A2600Session {
+fn atari_2600(controllers: [Controller; 2]) -> A2600Session {
     let config = a2600::Config {
-        controllers: [a2600::Controller::Paddles, a2600::Controller::Joystick],
+        controllers,
         ..a2600::Config::default()
     };
     let rom = vec![0xea; 4096];
@@ -346,7 +357,9 @@ impl Opener for Host {
                         .unwrap();
                 self.board("Atari 2600", core, A2600Session::cut)
             }
-            "a26-paddles" => self.board("Atari 2600", paddles(), A2600Session::cut),
+            "a26-paddles" => self.atari_2600([Controller::Paddles, Controller::Joystick]),
+            "a26-driving" => self.atari_2600([Controller::Driving; 2]),
+            "a26-keypads" => self.atari_2600([Controller::Keypad; 2]),
             "supercharger" => self.board("Atari 2600", supercharger(), A2600Session::cut),
             "a52" => {
                 let core = A5200Session::boot(
@@ -643,6 +656,77 @@ fn atari_2600_paddles_take_knobs_and_directions() {
 
     let (mut xegs, _) = open("a8");
     assert!(call(&mut xegs, "input.set", json!({"buttons":[],"knobs":[0, 0]})).is_err());
+}
+
+/// Issue #5363. The wheel moves after each field, so a game sees every step.
+#[test]
+fn atari_2600_driving_controllers_turn_while_a_direction_is_held() {
+    for port in [0, 1] {
+        let (mut server, record) = open("a26-driving");
+        let mut tool = |name: &str, input: serde_json::Value| call(&mut server, name, input);
+        let taken = || std::mem::take(&mut record.borrow_mut().events);
+        let wheel = |steps, fire| HostEventKind::AtariDriving { port, steps, fire };
+
+        // Two calls at one cut do not turn it.
+        for _ in 0..2 {
+            let held = json!({"port":port,"buttons":["right","b"]});
+            tool("input.set", held).unwrap();
+        }
+        assert_eq!(taken(), [wheel(0, true), wheel(0, true)]);
+        tool("run.step_frames", json!({"frames":3})).unwrap();
+        assert_eq!(taken(), [wheel(1, true), wheel(1, true), wheel(1, true)]);
+        let left = json!({"port":port,"buttons":["left"],"hold_frames":2,"wait_frames":2});
+        tool("input.tap", left).unwrap();
+        assert_eq!(
+            taken(),
+            [
+                wheel(0, false),
+                wheel(-1, false),
+                wheel(-1, false),
+                wheel(0, false)
+            ]
+        );
+        // The keys of a keypad are not on this device.
+        assert!(tool("input.set", json!({"port":port,"buttons":["5"]})).is_err());
+    }
+}
+
+/// Issue #5363.
+#[test]
+fn atari_2600_keypads_take_their_twelve_keys() {
+    let keys = ["1", "2", "3", "4", "5", "6", "7", "8", "9", "*", "0", "#"];
+    for port in [0, 1] {
+        let (mut server, record) = open("a26-keypads");
+        let mut tool = |name: &str, input: serde_json::Value| call(&mut server, name, input);
+        let last = || record.borrow().events.last().cloned();
+        let rows = |rows| Some(HostEventKind::AtariKeypad { port, rows });
+
+        for (place, key) in keys.into_iter().enumerate() {
+            let held = tool("input.set", json!({"port":port,"buttons":[key]})).unwrap();
+            assert_eq!(held["buttons"], json!([key]));
+            assert_eq!(held["mask"], 0);
+            let mut down = [0; 4];
+            down[place / 3] = 1 << (place % 3);
+            assert_eq!(last(), rows(down), "{key}");
+        }
+        tool("input.key", json!({"port":port,"key":"1"})).unwrap();
+        assert_eq!(last(), rows([1, 0, 0, 4]));
+        tool(
+            "input.key",
+            json!({"port":port,"key":"hash","pressed":false}),
+        )
+        .unwrap();
+        assert_eq!(last(), rows([1, 0, 0, 0]));
+        for refused in [json!(["b"]), json!(["5", "b"]), json!(["12"])] {
+            let refused = json!({"port":port,"buttons":refused});
+            assert!(tool("input.set", refused).is_err());
+        }
+        tool("input.set", json!({"port":port,"buttons":[]})).unwrap();
+        assert_eq!(last(), rows([0; 4]));
+    }
+    // A joystick has no keys.
+    let (mut server, _) = open("a26");
+    assert!(call(&mut server, "input.key", json!({"key":"1"})).is_err());
 }
 
 #[test]

@@ -138,6 +138,16 @@
 //!     of the disc. While a channel can run, it is one instruction. Memory,
 //!     picture, sound and the saved state are those of a machine that stops
 //!     after each instruction.
+//! 23. **Words for the graphics chip.** While a DMA write to GP0 stops the
+//!     processor, the other devices and the graphics chip meet only at a
+//!     display edge: there the video memory is read and the chip learns the
+//!     line. Between two edges the chip therefore takes its words one after
+//!     the other, each at its own clock (note 9), and the other devices then
+//!     pass the same time at once. This ends with the write, the target of
+//!     the run, the last word before the edge, and the clock at which another
+//!     device does something or the host has to read a frame of the disc.
+//!     Interrupt requests are levels that only the processor takes back, so
+//!     they reach the interrupt controller together.
 //!
 //! Debugger events and stops: [`debug`].
 //!
@@ -193,6 +203,8 @@ mod transfer;
 mod run_tests;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod witness_tests;
 
 pub use beam::Beam;
 pub use board::Board;

@@ -12,6 +12,7 @@ use std::{
     time::{Duration, Instant},
 };
 
+use top_activity::{activity, step};
 use top_content::{Locator, Source};
 use top_ui::game_list::{GameId, System};
 
@@ -19,6 +20,7 @@ use super::{
     FileEntry, FolderScan, Listed, Overrides, ScanOptions, Stamp, Walk, built_in, cache, inspect,
     open, walk,
 };
+use crate::launch::report::file_name;
 
 type Wake = Arc<dyn Fn() + Send + Sync>;
 
@@ -135,10 +137,53 @@ pub(crate) struct Scanner {
     built_in: Vec<(GameId, built_in::Entry)>,
 }
 
-impl Scanner {
-    pub(crate) fn load(path: PathBuf, roots: &[PathBuf]) -> Self {
+/// The library as an earlier start saved it.
+pub(crate) struct Saved {
+    path: PathBuf,
+    files: cache::Files,
+    completed: Vec<PathBuf>,
+}
+
+impl Saved {
+    /// A file that is missing or damaged gives an empty library.
+    pub(crate) fn read(path: PathBuf, roots: &[PathBuf]) -> Self {
         let (files, completed) = cache::read(&path, roots).unwrap_or_default();
-        let folders = completed
+        Self {
+            path,
+            files,
+            completed,
+        }
+    }
+
+    /// An empty library that is saved at `path` from now on.
+    pub(crate) fn nothing(path: PathBuf) -> Self {
+        Self {
+            path,
+            files: cache::Files::default(),
+            completed: Vec::new(),
+        }
+    }
+}
+
+impl Scanner {
+    #[cfg(test)]
+    pub(crate) fn load(path: PathBuf, roots: &[PathBuf]) -> Self {
+        let mut scanner = Self::default();
+        scanner.adopt(Saved::read(path, roots), roots);
+        scanner
+    }
+
+    /// List what `saved` has under `roots`, which may have changed since it
+    /// was read. No scan may have run before. The ids given out stay.
+    pub(crate) fn adopt(&mut self, saved: Saved, roots: &[PathBuf]) {
+        let Saved {
+            path,
+            mut files,
+            mut completed,
+        } = saved;
+        completed.retain(|root| roots.contains(root));
+        files.retain(|path, _| roots.iter().any(|root| path.starts_with(root)));
+        self.folders = completed
             .iter()
             .cloned()
             .map(|root| FolderScan {
@@ -147,12 +192,9 @@ impl Scanner {
                 error: None,
             })
             .collect();
-        let mut scanner = Self::default();
-        scanner.covered = completed.into_iter().collect();
-        scanner.folders = folders;
-        scanner.files = Arc::new(files);
-        scanner.cache_path = Some(path);
-        scanner
+        self.covered = completed.into_iter().collect();
+        self.files = Arc::new(files);
+        self.cache_path = Some(path);
     }
 
     pub(crate) fn relocate(&mut self, path: PathBuf) {
@@ -426,6 +468,11 @@ impl Scanner {
                         self.covered.insert(root.clone());
                     }
                     summary.games = listed_under(&self.files, &summary.path);
+                    let folder = file_name(&summary.path);
+                    if let Some(error) = &summary.error {
+                        activity!(Warn, Library, "{folder}: {error}");
+                    }
+                    activity!(Info, Library, "{folder}: {} games", summary.games);
                     self.folders.retain(|folder| folder.path != summary.path);
                     self.folders.push(summary);
                     self.dirty = true;
@@ -740,8 +787,17 @@ fn plan(jobs: Vec<(Job, Arc<AtomicBool>)>, stop: &AtomicBool) -> Option<Vec<Plan
         if removed.load(Ordering::Relaxed) {
             continue;
         }
+        let folder = file_name(&job.root);
+        let listing = step!(Library, "List the files of the game folder {folder}");
         let mut walk = walk(&job.root, stop)?;
+        drop(listing);
         walk.paths.retain(|path| is_candidate(path));
+        activity!(
+            Info,
+            Library,
+            "{folder}: {} files may be games",
+            walk.paths.len()
+        );
         for cue in walk.paths.iter().filter(|path| extension(path, "cue")) {
             if stop.load(Ordering::Relaxed) {
                 return None;
@@ -817,6 +873,11 @@ fn scan_batch(
         if !publish(Event::Started(job.root.clone())) {
             return;
         }
+        let _step = step!(
+            Library,
+            "Look for games in the folder {}",
+            file_name(&job.root)
+        );
         for path in walk.paths {
             if stop.load(Ordering::Relaxed) {
                 return;
@@ -844,6 +905,7 @@ fn scan_batch(
                     scanned.insert(path.clone(), entry.clone());
                 }
                 number += 1;
+                top_activity::progress(number as u64, (number + pending.len()) as u64);
                 entry
             };
             if !publish(Event::File(path, entry)) {

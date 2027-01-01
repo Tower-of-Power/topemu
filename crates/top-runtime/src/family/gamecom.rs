@@ -84,7 +84,8 @@ fn cartridges(model: Model, content: &Content) -> Result<Cartridges, StartError>
     }
     let mut slots = [None, None];
     let mut next = 0;
-    for (id, Medium::Bytes(image)) in content.id.media.iter().zip(&content.media) {
+    for (id, medium) in content.id.media.iter().zip(&content.media) {
+        let image = medium.bytes_for(&id.role)?;
         let index = checked_slot(model, &id.role, image)?;
         if index < next {
             return Err(invalid());
@@ -181,9 +182,9 @@ impl FamilyRuntime for Gamecom {
         true
     }
 
-    fn check_medium(&self, role: &str, Medium::Bytes(image): &Medium) -> Result<(), StartError> {
+    fn check_medium(&self, role: &str, medium: &Medium) -> Result<(), StartError> {
         // An attachment can be chosen before the model is known.
-        checked_slot(Model::Original, role, image).map(drop)
+        checked_slot(Model::Original, role, medium.bytes_for(role)?).map(drop)
     }
 
     fn prepare(&self, start: &StartRequest<'_>) -> Result<Box<dyn FamilyStart>, StartError> {
@@ -514,7 +515,9 @@ mod tests {
                     1 => id.digest[31] ^= 1,
                     2 => id.scheme = MediumScheme::Fingerprint,
                     _ => {
-                        let Medium::Bytes(bytes) = &mut input.media[index];
+                        let Medium::Bytes(bytes) = &mut input.media[index] else {
+                            panic!("no image in {role}");
+                        };
                         Arc::make_mut(bytes)[IMAGE.len() - 1] ^= 1;
                     }
                 }

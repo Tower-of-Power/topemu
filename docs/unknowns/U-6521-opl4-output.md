@@ -21,7 +21,10 @@ Interpolation and attenuation errors survive even when address and timer tests a
 
 Single-source alternatives. A:310–344,546–569 fetches an integer sample and handles
 remaining formats as packed data. M:439–480,515–566 interpolates between samples and
-distinguishes attenuation stages. O:1895–1936 treats the FM mix as provisional.
+distinguishes attenuation stages. O:1895–1936 treats the FM mix as provisional. The
+second carrier of a four-operator pair leaves through the enables of its own channel in
+openMSX (`YMF262.cc:1356-1395`) and through those of the first channel in ymfm
+(`ymfm_fm.ipp:969-1075`).
 
 [Source keys and pinned revisions](../research/psikyo-sh2/README.md#references). The hardware answer is unknown.
 
@@ -29,9 +32,13 @@ distinguishes attenuation stages. O:1895–1936 treats the FM mix as provisional
 
 Load synthetic impulses, ramps and short loops into a writable test fixture. Sweep pitch
 through fractional boundaries, pan and mixer levels, then capture the three digital pairs
-with and without simultaneous FM.
+with and without simultaneous FM. Key a four-operator pair with different outputs
+enabled in its two channels.
 
 ## Current implementation choice
 
-No Psikyo driver yet. Keep internal precision and clocks explicit. Require a recorded
-oracle before claiming bit-exact output.
+`crates/top-ymf278b` follows M: linear interpolation, separate envelope and level stages,
+loop overshoot kept once and a silent reserved format. Gain steps are 3/4 and 1/2, rounded
+down for each slot, and the pins saturate after the sum. Notes 7 to 11 of the crate header
+list them. Four-operator pairs follow openMSX. The FM sum is not limited before its gain
+(note 18). No output is claimed to be bit-exact without a recorded oracle.

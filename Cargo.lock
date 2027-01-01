@@ -3495,9 +3495,12 @@ name = "top-arcade-irem-m52"
 version = "0.1.0"
 dependencies = [
  "top-ay",
+ "top-bus",
  "top-m6801",
  "top-msm5205",
  "top-state",
+ "top-time",
+ "top-z80",
 ]
 
 [[package]]
@@ -4484,11 +4487,13 @@ dependencies = [
  "sha2 0.10.9",
  "top-aica",
  "top-arcade",
+ "top-arcade-atarisy2",
  "top-arcade-atomiswave",
  "top-arcade-cps1",
  "top-arcade-cps2",
  "top-arcade-cps3",
  "top-arcade-frogger",
+ "top-arcade-irem-m52",
  "top-arcade-midway",
  "top-arcade-model1",
  "top-arcade-naomi",
@@ -5107,6 +5112,7 @@ name = "top-multipcm"
 version = "0.1.0"
 dependencies = [
  "top-state",
+ "top-synth",
 ]
 
 [[package]]
@@ -5845,6 +5851,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "top-synth"
+version = "0.1.0"
+
+[[package]]
 name = "top-systems"
 version = "0.1.0"
 dependencies = [
@@ -6192,6 +6202,7 @@ name = "top-ym2151"
 version = "0.1.0"
 dependencies = [
  "top-state",
+ "top-synth",
 ]
 
 [[package]]
@@ -6199,6 +6210,15 @@ name = "top-ym2413"
 version = "0.1.0"
 dependencies = [
  "top-state",
+ "top-synth",
+]
+
+[[package]]
+name = "top-ymf278b"
+version = "0.1.0"
+dependencies = [
+ "top-state",
+ "top-synth",
 ]
 
 [[package]]

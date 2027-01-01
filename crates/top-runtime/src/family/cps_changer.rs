@@ -80,11 +80,11 @@ impl FamilyRuntime for Home {
                 .map_err(|error| StartError::Content(Box::new(error))),
         )
     }
-    fn check_medium(&self, role: &str, Medium::Bytes(bytes): &Medium) -> Result<(), StartError> {
+    fn check_medium(&self, role: &str, medium: &Medium) -> Result<(), StartError> {
         if role != "cartridge" {
             return Err(StartError::NoSlot { role: role.into() });
         }
-        game(bytes).map(drop)
+        game(medium.bytes_for(role)?).map(drop)
     }
     fn prepare(&self, start: &StartRequest<'_>) -> Result<Box<dyn FamilyStart>, StartError> {
         let Some(Medium::Bytes(bytes)) = start.content.medium("cartridge") else {

@@ -50,6 +50,7 @@ use top_core::pippin::{Model, ROM_BYTES};
 use super::catalogue::{
     self, Choice, Class, Diagnostic, Image, Inventory, Kind, Requirement, Role, Set, Target,
 };
+use super::identity::local_first;
 
 /// One selectable board. Only the catalogue defines accepted digests.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -196,9 +197,12 @@ fn load(
     revision: &'static str,
     folder: &Path,
 ) -> Result<Box<[u8]>, LoadError> {
-    let mut inventory = Inventory::default();
-    let paths = inventory.scan(folder, rows)?;
-    assemble(rows, target, revision, &inventory, &paths)
+    let find = || {
+        let mut inventory = Inventory::default();
+        let paths = inventory.scan(folder, rows)?;
+        assemble(rows, target, revision, &inventory, &paths)
+    };
+    local_first(find, Result::is_ok)
 }
 
 /// [`load`] that names every missing part and no console.
@@ -208,9 +212,16 @@ fn load_any(
     revision: &'static str,
     folder: &Path,
 ) -> io::Result<Box<[u8]>> {
-    let mut inventory = Inventory::default();
-    let paths = inventory.scan(folder, rows)?;
-    assemble(rows, target, revision, &inventory, &paths).map_err(|error| {
+    let find = || {
+        let mut inventory = Inventory::default();
+        let paths = inventory.scan(folder, rows)?;
+        let image = assemble(rows, target, revision, &inventory, &paths);
+        Ok::<_, io::Error>((paths, image))
+    };
+    let (paths, image) = local_first(find, |found| {
+        found.as_ref().is_ok_and(|(_, image)| image.is_ok())
+    })?;
+    image.map_err(|error| {
         if let LoadError::Io(error) = error {
             return error;
         }

@@ -17,6 +17,7 @@ use top_core::arcade::{
     assemble_regions, drivers::cps2,
 };
 
+pub mod cd;
 pub mod gd;
 pub mod mvs;
 #[cfg(test)]
@@ -39,13 +40,11 @@ pub enum Error {
     Rom(RomError),
     UnknownSet(String),
     InvalidMarker,
-    /// The set installs from a disc, and the drive is not emulated.
-    DiscInstallation(&'static str),
     /// The cartridge needs the network board, which is not emulated.
     NetworkBoard(&'static str),
     MissingDisk(&'static str),
     WrongDisk(&'static str),
-    /// A disk with the right identity whose game cannot be read, and why.
+    /// A disk with the right identity that cannot be read, and why.
     UnreadableDisk(&'static str, String),
 }
 impl fmt::Display for Error {
@@ -59,9 +58,6 @@ impl fmt::Display for Error {
             Self::Rom(e) => write!(f, "Invalid ROM set: {e:?}"),
             Self::UnknownSet(name) => write!(f, "Unknown ROM set: {name}"),
             Self::InvalidMarker => f.write_str("Invalid Arcade test board marker"),
-            Self::DiscInstallation(set) => {
-                write!(f, "The disc installation of {set} is not emulated")
-            }
             Self::NetworkBoard(set) => {
                 write!(
                     f,
@@ -71,7 +67,7 @@ impl fmt::Display for Error {
             Self::MissingDisk(name) => write!(f, "Missing disk {name}.chd"),
             Self::WrongDisk(name) => write!(f, "Wrong disk {name}.chd"),
             Self::UnreadableDisk(name, reason) => {
-                write!(f, "Cannot read the game on disk {name}.chd: {reason}")
+                write!(f, "Cannot read disk {name}.chd: {reason}")
             }
         }
     }
