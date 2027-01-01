@@ -250,6 +250,8 @@ pub enum Step {
 pub struct V60 {
     variant: Variant,
     state: State,
+    /// A hint for the board, never saved.
+    turns: direct::Turns,
 }
 
 impl V60 {
@@ -258,6 +260,7 @@ impl V60 {
         Self {
             variant,
             state: State::reset(variant),
+            turns: direct::Turns::default(),
         }
     }
 

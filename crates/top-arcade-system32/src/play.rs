@@ -28,10 +28,19 @@
 //!    RAM and sprite lists (`top_v60::Direct`). Its interrupt input holds
 //!    for that time, because only a device, the sound side or a write to the
 //!    controller can change it. The run stops before any of them.
+//! 5. While the main CPU only waits in that memory, whole turns of its loop
+//!    pass at once (`V60::period`). Nothing that it reads changes before the
+//!    next edge, and it writes nothing that the sound side could see, so the
+//!    sound side may run ahead of it up to that edge. If source 2 is open,
+//!    the sound side stays before the port write that raises it, and the
+//!    turns end at that write too.
 
 use crate::{Board, Event, Hardware, bus::Ear};
 use top_v60::V60;
 use top_z80::Z80;
+
+/// Longest turn of a waiting loop, in strobes.
+const LONGEST: u64 = 256;
 
 struct Sound<'a, F> {
     cpu: &'a mut Z80,
@@ -40,7 +49,7 @@ struct Sound<'a, F> {
 
 impl<F: FnMut(u64, [i16; 2])> Ear for Sound<'_, F> {
     fn hear(&mut self, hw: &mut Hardware) {
-        hw.hear(self.cpu, hw.clock.tick - 1, &mut self.emit);
+        hw.hear(self.cpu, hw.clock.tick - 1, false, &mut self.emit);
     }
 }
 
@@ -54,7 +63,7 @@ pub(super) fn run(board: &mut Board, ticks: u64, emit: impl FnMut(u64, [i16; 2])
         hw.lag.wake = wake.min(end.saturating_add(1));
         let mut tick = (hw.clock.tick + 2) & !1;
         while tick < hw.lag.wake {
-            tick += hw.private(main, tick);
+            tick += hw.private(main, &mut sound, tick);
             if tick >= hw.lag.wake {
                 break;
             }
@@ -78,7 +87,7 @@ pub(super) fn run(board: &mut Board, ticks: u64, emit: impl FnMut(u64, [i16; 2])
         }
     }
     hw.clock.tick = end;
-    hw.hear(sound.cpu, end, &mut sound.emit);
+    hw.hear(sound.cpu, end, false, &mut sound.emit);
     hw.settle_sound(end);
     hw.sound.follow(end / 24, &mut |_| {});
     hw.scan();
@@ -92,7 +101,12 @@ impl Hardware {
 
     /// Let the main CPU work in its own memory from the strobe at `tick` and
     /// return the ticks that passed. See guard 4.
-    fn private(&mut self, cpu: &mut V60, tick: u64) -> u64 {
+    fn private<F: FnMut(u64, [i16; 2])>(
+        &mut self,
+        cpu: &mut V60,
+        sound: &mut Sound<'_, F>,
+        tick: u64,
+    ) -> u64 {
         let wake = self.lag.wake;
         let stop = if self.open() {
             wake.min(self.lag.reply + 1)
@@ -103,7 +117,37 @@ impl Hardware {
             return 0;
         }
         cpu.set_int(self.vector().is_some());
-        2 * cpu.run(self, (stop - tick).div_ceil(2))
+        let passed = 2 * cpu.run(self, (stop - tick).div_ceil(2));
+        if cpu.looping() && tick + passed < wake {
+            passed + self.wait(cpu, sound, tick + passed)
+        } else {
+            passed
+        }
+    }
+
+    /// Let whole turns of a waiting loop pass from the strobe at `tick` and
+    /// return their ticks. Only the sound side moves. See guard 5.
+    fn wait<F: FnMut(u64, [i16; 2])>(
+        &mut self,
+        cpu: &mut V60,
+        sound: &mut Sound<'_, F>,
+        tick: u64,
+    ) -> u64 {
+        self.clock.tick = tick;
+        if self.open() && tick > self.lag.reply {
+            sound.hear(self);
+        }
+        cpu.set_int(self.vector().is_some());
+        let Some(period) = cpu.period(self, LONGEST) else {
+            return 0;
+        };
+        let mut stop = self.lag.wake;
+        if self.open() {
+            self.hear(sound.cpu, stop - 1, true, &mut sound.emit);
+            stop = stop.min(self.lag.reply + 1);
+        }
+        let strobes = stop.saturating_sub(tick).div_ceil(2);
+        2 * (strobes / period * period)
     }
 
     /// One edge of the main CPU, after the sound side if it can see it.
@@ -114,12 +158,21 @@ impl Hardware {
         self.main_edge(cpu, sound, &mut |_| {});
     }
 
-    /// Run the sound side through every edge up to `until`.
-    fn hear(&mut self, cpu: &mut Z80, until: u64, emit: &mut impl FnMut(u64, [i16; 2])) {
+    /// Run the sound side through every edge up to `until`. With `hold` it
+    /// stays before a port write that raises source 2.
+    fn hear(
+        &mut self,
+        cpu: &mut Z80,
+        until: u64,
+        hold: bool,
+        emit: &mut impl FnMut(u64, [i16; 2]),
+    ) {
         loop {
             let wake = self.sound_wake();
             let stop = until.min(wake - 1) / 4;
-            self.listen(cpu, stop);
+            if self.listen(cpu, stop, hold) {
+                break;
+            }
             if self.lag.edge < stop || self.sound_wake() != wake {
                 continue;
             }

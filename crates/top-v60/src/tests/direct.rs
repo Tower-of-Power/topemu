@@ -153,6 +153,12 @@ fn whole_transfers_leave_the_state_of_single_strobes() {
                 retired += u32::from(model.step(&mut reference) == Step::Retired);
             }
             assert_eq!(cpu.snapshot(), model.snapshot(), "round {round}");
+            if let Some(turn) = cpu.period(&mut memory, 256) {
+                for _ in 0..turn {
+                    model.step(&mut reference);
+                }
+                assert_eq!(cpu.snapshot(), model.snapshot(), "round {round}");
+            }
             if cpu.state.halted || cpu.state.flight.phase == Phase::Stopped {
                 // Go on from somewhere else with the same registers.
                 let pc = noise(&mut seed);
@@ -175,4 +181,108 @@ fn whole_transfers_leave_the_state_of_single_strobes() {
         "{retired} {refused} {stopped}"
     );
     assert!(reads > 5_000 && writes > 100, "{reads} {writes}");
+}
+
+/// Flat memory of zeroes with a program at 100 hex.
+fn waiting(program: &[u8]) -> (V60, Flat) {
+    let mut cpu = V60::new(SMALL);
+    cpu.state.regs.pc = 0x100;
+    cpu.state.regs.r[1] = 100;
+    let mut bytes: Vec<u8> = core::iter::repeat_n(0, SIZE).collect();
+    bytes[0x100..0x100 + program.len()].copy_from_slice(program);
+    let flat = Flat {
+        bytes,
+        source: 0,
+        refused: 0,
+    };
+    (cpu, flat)
+}
+
+/// Strobes until the model is back in its present state.
+fn turn_of_the_model(cpu: &V60, memory: &Flat, most: u64) -> Option<u64> {
+    let mut model = V60::new(SMALL);
+    model.load_scalars(&cpu.snapshot());
+    let mut memory = memory.clone();
+    (1..=most).find(|_| {
+        model.step(&mut memory);
+        model.snapshot() == cpu.snapshot()
+    })
+}
+
+/// Test a byte and branch back while it is zero.
+const FLAG: [u8; 8] = [0xf0, 0xf3, 0, 2, 0, 0, 0x64, 0xfa];
+
+#[test]
+fn a_period_is_one_turn_of_the_model() {
+    let (mut cpu, mut memory) = waiting(&FLAG);
+    let turn = turn_of_the_model(&cpu, &memory, 256);
+    assert!(turn.is_some());
+    assert_eq!(cpu.period(&mut memory, 256), turn);
+    assert_eq!(cpu.period(&mut memory, turn.unwrap()), turn);
+    assert_eq!(cpu.period(&mut memory, turn.unwrap() - 1), None);
+    // An interrupt or an edge of NMI ends the wait, a masked one does not.
+    cpu.set_int(true);
+    assert_eq!(cpu.period(&mut memory, 256), turn);
+    cpu.state.regs.psw |= IE;
+    assert_eq!(cpu.period(&mut memory, 256), None);
+    cpu.set_int(false);
+    assert_eq!(cpu.period(&mut memory, 256), turn);
+    cpu.set_nmi(true);
+    assert_eq!(cpu.period(&mut memory, 256), None);
+
+    // Within an instruction there is no turn to take.
+    let (mut cpu, mut memory) = waiting(&FLAG);
+    cpu.step(&mut memory);
+    assert_eq!(cpu.period(&mut memory, 256), None);
+    // The flag is set, so the program goes on to a halt.
+    let (mut cpu, mut memory) = waiting(&FLAG);
+    memory.bytes[0x200] = 1;
+    assert_eq!(cpu.period(&mut memory, 256), None);
+    // The board refuses the address of this flag.
+    let (mut cpu, mut memory) = waiting(&[0xf0, 0xf3, 0, 0x18, 0, 0, 0x64, 0xfa]);
+    assert!(turn_of_the_model(&cpu, &memory, 256).is_some());
+    assert_eq!(cpu.period(&mut memory, 256), None);
+    // A loop that counts a register, and one that writes the same byte.
+    for program in [
+        &[0xc6, 0xa1, 0, 0][..],
+        &[0x09, 0x80, 0xf4, 0, 0xf3, 0, 2, 0, 0, 0x6a, 0xf7],
+    ] {
+        let (mut cpu, mut memory) = waiting(program);
+        assert_eq!(cpu.period(&mut memory, 256), None);
+    }
+    // A halt repeats at every strobe until an interrupt comes.
+    let (mut cpu, mut memory) = waiting(&[0]);
+    assert_eq!(cpu.period(&mut memory, 256), None);
+    cpu.step(&mut memory);
+    assert!(cpu.looping());
+    assert_eq!(cpu.period(&mut memory, 256), Some(1));
+    cpu.state.regs.psw |= IE;
+    cpu.set_int(true);
+    assert_eq!(cpu.period(&mut memory, 256), None);
+}
+
+#[test]
+fn a_run_stops_where_a_loop_begins_again() {
+    let (mut cpu, mut memory) = waiting(&FLAG);
+    let turn = turn_of_the_model(&cpu, &memory, 256).unwrap();
+    assert!(!cpu.looping());
+    let passed = cpu.run(&mut memory, 10_000);
+    assert!(cpu.looping() && passed % turn == 0 && passed < 20 * turn);
+    assert_eq!(cpu.registers().pc, 0x100);
+    // After a proof one more turn is enough to ask again.
+    assert_eq!(cpu.period(&mut memory, 256), Some(turn));
+    assert!(!cpu.looping());
+    assert_eq!(cpu.run(&mut memory, 10_000), turn);
+    assert!(cpu.looping());
+
+    // A loop that works is asked less and less often.
+    let (mut cpu, mut memory) = waiting(&[0xc6, 0xa1, 0, 0]);
+    cpu.state.regs.r[1] = u32::MAX;
+    let mut last = 0;
+    for _ in 0..4 {
+        let passed = cpu.run(&mut memory, 10_000);
+        assert!(cpu.looping() && passed > last);
+        last = passed;
+        assert_eq!(cpu.period(&mut memory, 256), None);
+    }
 }
