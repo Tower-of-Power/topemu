@@ -1,0 +1,19 @@
+# SPDX-License-Identifier: MPL-2.0
+[package]
+name = "top-ymf278b"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+description = "Yamaha YMF278B (OPL4) FM and wavetable sound chip for TopEmu"
+
+[lints]
+workspace = true
+
+[dependencies]
+top-state = { path = "../top-state" }
+top-synth = { path = "../top-synth" }
+
+[package.metadata.top-arch]
+layer = "chip"
+deps = ["top-synth"]

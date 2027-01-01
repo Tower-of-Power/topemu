@@ -148,12 +148,10 @@ pub fn resolve(
 /// # Errors
 /// Reports filesystem failures. Unrecognized or wrong-size images are skipped.
 pub fn inspect(path: &Path) -> std::io::Result<Option<Entry>> {
-    let file = images::open(path)?;
-    if file.size() != BIOS_LEN as u64 {
+    if images::size(path)? != BIOS_LEN as u64 {
         return Ok(None);
     }
-    let bytes = images::read_exact(file, BIOS_LEN as u64)?;
-    Ok(identify(bytes.len(), &format!("{:x}", Sha1::digest(&bytes))).ok())
+    Ok(identify(BIOS_LEN, &images::identify(path)?.sha1_hex()).ok())
 }
 
 /// The catalogued images of the BIOS folder and its ZIP archives, loose files
@@ -163,7 +161,7 @@ pub fn scan(folder: &Path) -> Vec<(Entry, PathBuf)> {
     images::scan(
         folder,
         |len| len == BIOS_LEN as u64,
-        |bytes| identify(bytes.len(), &format!("{:x}", Sha1::digest(bytes))).ok(),
+        |image| identify(BIOS_LEN, &image.identity.sha1_hex()).ok(),
     )
 }
 

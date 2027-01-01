@@ -597,9 +597,7 @@ impl GameRuntime {
 
     fn send(&mut self, command: top_runtime::Command) -> io::Result<u64> {
         self.tag += 1;
-        if let Some(log) = &self.diagnostic_log {
-            log.command(self.tag, &command);
-        }
+        diagnostic_log::sent(self.diagnostic_log.as_ref(), self.tag, &command);
         self.runtime.send(self.tag, command)?;
         Ok(self.tag)
     }
@@ -724,7 +722,7 @@ fn native(
         || loaded
             .as_ref()
             .is_ok_and(DebugSession::using_svp_cartridge_boot);
-    let loaded = if wants_svp && let Some(path) = &firmware.svp {
+    let loaded = if wants_svp && let Some(path) = firmware.svp() {
         load(tmss, &svp_irom(path)?)
     } else {
         loaded

@@ -495,7 +495,7 @@ impl Stateful for Machine {
         board.clock = s.board.clock;
         board.open = s.board.open;
         board.window = s.board.window;
-        board.memory = s.board.memory;
+        board.set_memory(s.board.memory);
         board.interrupts = s.board.interrupts;
         board.timers = s.board.timers;
         board.dma = s.board.dma;

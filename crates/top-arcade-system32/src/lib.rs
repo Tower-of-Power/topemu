@@ -58,12 +58,13 @@ mod bus;
 mod clock;
 mod io;
 pub mod multi;
+mod play;
 mod state;
 mod video;
 
 use alloc::boxed::Box;
 use audio::Sound;
-use clock::Clock;
+use clock::{Clock, Lag};
 use io::Io;
 use top_bus::CycleKind;
 use top_state::MemBlock;
@@ -160,6 +161,8 @@ struct Hardware {
     io: Io,
     video: Video,
     sound: Sound,
+    /// The lag of `play.rs`, none at a public cut and never saved.
+    lag: Lag,
 }
 
 impl Board {
@@ -210,28 +213,31 @@ impl Board {
 
     /// Advance crystal ticks. Observers see each event at the first public
     /// cut at or after its edge, in sub-tick order.
+    ///
+    /// This is the model: every device at every tick, every dot as the beam
+    /// passes it and every strobe in order. [`Self::play`] leaves the same
+    /// state, picture and sound.
     pub fn advance(&mut self, ticks: u64, mut emit: impl FnMut(u64, Event)) {
         let end = self.tick().saturating_add(ticks);
+        self.hw.catch_up();
         while self.tick() < end {
             self.hw.clock.tick += 1;
             let tick = self.tick();
             let mut output = |event| emit(tick, event);
             self.hw.io.memory.advance(tick);
-            self.hw.devices(&mut output);
+            self.hw.devices::<true, true>(tick, &mut output);
             if tick % 2 == 0 {
-                self.hw.main_edge(&mut self.main, &mut output);
+                self.hw.main_edge(&mut self.main, &mut (), &mut output);
             }
             if tick % 4 == 0 {
-                self.hw.sound_edge(&mut self.z80, &mut output);
+                self.hw.sound_edge(&mut self.z80, tick / 4 - 1, &mut output);
             }
         }
-        self.hw.scan();
     }
 
-    /// Draw each dot as the beam passes it, which is the reference for the
-    /// spans of `video/span.rs`. Both give the same picture and state.
-    pub fn draw_by_dot(&mut self, by_dot: bool) {
-        self.hw.video.by_dot = by_dot;
+    /// Advance crystal ticks and give only the output samples. See `play.rs`.
+    pub fn play(&mut self, ticks: u64, emit: impl FnMut(u64, [i16; 2])) {
+        play::run(self, ticks, emit);
     }
 }
 

@@ -636,6 +636,44 @@ impl Opn2 {
         self.state.timer_a.flag || self.state.timer_b.flag
     }
 
+    /// Coming slots in which the interrupt output keeps its level, unless a
+    /// port is written first. A board can let the chip fall that far behind.
+    /// The count is exact for a timer that runs to its overflow, and zero
+    /// while a write, a carry or a reload is on its way.
+    #[must_use]
+    pub fn quiet_irq_slots(&self) -> u64 {
+        let s = &self.state;
+        let (a, b) = (&s.timer_a, &s.timer_b);
+        let moving = s.host.address_strobe
+            || s.host.data_strobe
+            || s.test21 & 4 != 0
+            || s.timer_control & 0x30 != 0
+            || a.carry
+            || a.reload
+            || b.carry
+            || b.reload
+            || a.running != (s.timer_control & 1 != 0)
+            || b.running != (s.timer_control & 2 != 0);
+        if moving {
+            return 0;
+        }
+        if self.irq() {
+            return u64::MAX;
+        }
+        // Both timers count at slot 1, B at the wrap of its divider. The
+        // flag follows the carry by a slot.
+        let first = (25 - u64::from(s.slot)) % 24 + 1;
+        let mut quiet = u64::MAX;
+        if a.running && s.timer_control & 4 != 0 {
+            quiet = first + 24 * (0x3ff - u64::from(a.count));
+        }
+        if b.running && s.timer_control & 8 != 0 {
+            let frames = 16 * (0xff - u64::from(b.count)) + 15 - u64::from(s.b_divider);
+            quiet = quiet.min(first + 24 * frames);
+        }
+        quiet
+    }
+
     /// Advance by MD-domain reference ticks. Each completed slot emits one
     /// stereo pin sample. The board mixer converts this stream to the ADR-0005
     /// 48 kHz grid. Call this up to each bus boundary before accessing a port.
