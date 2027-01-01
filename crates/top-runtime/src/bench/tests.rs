@@ -1333,6 +1333,7 @@ mod keyed_bench_fixture {
                     low: 0,
                     high: 200,
                     rest: Rest::Springs(REST_AXIS),
+                    travel: None,
                 },
                 hint: Hint::Stick {
                     index: 0,

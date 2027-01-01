@@ -660,6 +660,7 @@ fn a_pad_button_that_a_key_has_drives_no_axis() {
                 low: 0,
                 high: 255,
                 rest: Rest::Springs(0),
+                travel: None,
             },
             hint: Hint::Trigger(Side::Left),
         }],
@@ -1047,6 +1048,7 @@ const STICK_AND_BUTTON: DeviceControls = DeviceControls {
                 low: -128,
                 high: 127,
                 rest: Rest::Springs(0),
+                travel: None,
             },
             hint: Hint::Stick {
                 index: 0,
@@ -1061,6 +1063,7 @@ const STICK_AND_BUTTON: DeviceControls = DeviceControls {
                 low: 0,
                 high: 255,
                 rest: Rest::Springs(0),
+                travel: None,
             },
             hint: Hint::Trigger(Side::Right),
         },

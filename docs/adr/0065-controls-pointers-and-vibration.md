@@ -433,6 +433,19 @@ older rows no longer reach the control. This is a transition. It ends for a
 family when its other devices are declared too, and its older table is read once
 like that of the Atari 5200. It comes with the first device that needs it.
 
+Note of 2027-01-01, on controls with a travel time. `Absolute` gains
+`travel: Option<u16>`, the most guest counts that the control moves in one field.
+It describes the mechanics of a control that a hand cannot throw from end to end.
+The first is the wheel of the System 32 driving panel: Rad Mobile drops a reading
+more than 64 counts from the last one it took, so a key that jumped to the stop
+never turned it. The latch applies the limit after quantisation (M2), to every
+source and to the way back to rest. It steps from the value that the machine
+accepted last and, where M3 reads the machine again, from `device_state`. So the
+position is no new state: a movie holds the values that reached the machine, and a
+saved state has nothing to add. When a route goes away, the neutral sample leaves
+such a control where it is, and the next samples bring it back. `None` is a control
+as before.
+
 ### 6. Determinism, movies and rewind
 
 - R1. **Only integers in guest units cross the door.** Dead zone, sensitivity,
