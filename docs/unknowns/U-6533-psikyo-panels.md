@@ -34,5 +34,7 @@ switch level and harness.
 
 ## Current implementation choice
 
-No Psikyo driver yet. Keep raw contacts and panel selection as state. Do not impose an
-arbitrary host key priority.
+The PS3-V1 board has a direct JAMMA harness and no panel selection. Its driver keeps the
+closed contacts as state and passes every combination, opposite directions included. The
+third button of the harness stays open in Strikers 1945 II. The mahjong panels and the
+G-Taste adapter have no driver yet. Do not impose an arbitrary host key priority there.

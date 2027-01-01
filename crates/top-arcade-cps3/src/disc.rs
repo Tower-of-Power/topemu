@@ -37,7 +37,10 @@
 use crate::GRID_HZ;
 use top_disc::{CdMedia, MediaFault};
 use top_scsi_cdrom::{CdDrive, Profile, State, standard};
-use top_state::{MemBlock, MemId, Pod, StateError};
+use top_state::{
+    MemBlock, MemId, Pod, Put, StateError,
+    file::{self, Schema, Visitor},
+};
 use top_wd33c93::Wd33c93;
 
 /// SCSI number of the drive.
@@ -85,6 +88,12 @@ impl Clock {
     }
 }
 
+/// Path and tag of each part of [`DiscScalars`] in a file, after the parts of
+/// the board.
+const CONTROLLER_CHUNK: ([u8; 4], [u8; 4]) = ([6, 0, 0, 0], *b"AC3S");
+const DRIVE_CHUNK: ([u8; 4], [u8; 4]) = ([7, 0, 0, 0], *b"AC3D");
+const VERSION: u16 = 1;
+
 /// State of the controller and the drive at the tick of the board.
 #[derive(Clone, Copy, Pod)]
 pub struct DiscScalars {
@@ -104,6 +113,50 @@ impl DiscScalars {
             Err(StateError::InvalidScalar)
         }
     }
+
+    pub fn describe_instances<W: Put>(w: &mut W) {
+        fn describe<T: Pod>(w: &mut impl Put, (path, tag): ([u8; 4], [u8; 4])) {
+            w.put(&path);
+            w.put(&tag);
+            VERSION.put(w);
+            T::describe(w);
+        }
+        describe::<Wd33c93>(w, CONTROLLER_CHUNK);
+        describe::<State>(w, DRIVE_CHUNK);
+    }
+
+    pub fn hashes<F: FnMut([u8; 4], [u8; 4], u64)>(&self, mut f: F) {
+        let (path, tag) = CONTROLLER_CHUNK;
+        f(
+            path,
+            tag,
+            top_state::scalar_hash(path, tag, &self.controller),
+        );
+        let (path, tag) = DRIVE_CHUNK;
+        f(path, tag, top_state::scalar_hash(path, tag, &self.drive));
+    }
+
+    /// # Errors
+    /// Those of the visitor.
+    pub fn visit_file<V: Visitor>(&mut self, v: &mut V) -> Result<(), file::Error> {
+        fn schema<T: Pod>(tag: [u8; 4]) -> Schema<T> {
+            Schema {
+                tag,
+                version: VERSION,
+                previous: None,
+            }
+        }
+        let (path, tag) = CONTROLLER_CHUNK;
+        v.instance(path, &schema(tag), &mut self.controller)?;
+        let (path, tag) = DRIVE_CHUNK;
+        v.instance(path, &schema(tag), &mut self.drive)
+    }
+}
+
+#[test]
+fn disc_layouts_are_locked() {
+    file::assert_locked_layout(CONTROLLER_CHUNK.1, VERSION, file::layout::<Wd33c93>());
+    file::assert_locked_layout(DRIVE_CHUNK.1, VERSION, file::layout::<State>());
 }
 
 pub(super) struct Disc {

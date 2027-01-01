@@ -19,15 +19,16 @@
 //! 2. Control registers read back what was written. Holes read 0.
 //! 3. A page beyond the fitted graphics ROMs reads 0.
 //! 4. A dot shows what the memories held when the beam passed it. Dots are
-//!    drawn in one go at the next vertical blank, or before a write that
-//!    changes something they use. Both orders give the same picture.
+//!    drawn in one go at the next vertical blank, before a write that
+//!    changes something they use, or at a cut of the caller. All orders give
+//!    the same picture.
 //!
 //! # References
 //! - \[1] `docs/research/psikyo-sh2/README.md` §§2, 3.
 
 use crate::{
     bus::{load, store},
-    picture::{Picture, Source, VideoCounters},
+    picture::{Picture, Source, VideoCounters, WIDTH},
 };
 use top_state::{MemBlock, MemClass, MemId};
 
@@ -44,6 +45,8 @@ pub(crate) struct Video {
     /// Banks, colours, zoom and control.
     memory: [MemBlock; 4],
     captured: MemBlock,
+    /// Rows of 320 dots, red, green and blue.
+    frame: MemBlock,
     picture: Picture,
 }
 
@@ -88,6 +91,7 @@ impl Video {
                 block(4, SIZES[3]),
             ],
             captured: block(5, OBJECTS),
+            frame: block(6, WIDTH * height * 3),
             picture: Picture::new(height),
         }
     }
@@ -137,15 +141,32 @@ impl Video {
     /// Draw the first `passed` dots of the field before a change.
     pub(crate) fn flush(&mut self, graphics: &[u8], passed: usize) {
         let source = source(&self.memory, &self.captured, graphics);
-        self.picture.flush(&source, passed);
+        self.picture.flush(&source, passed, &mut self.frame);
     }
 
-    /// The picture with its first `passed` dots from the current field. The
-    /// others are from the field before.
-    pub(crate) fn picture(&mut self, graphics: &[u8], passed: usize) -> &[u32] {
+    /// Bring the frame to where its first `passed` dots are from the current
+    /// field. The others are from the field before.
+    pub(crate) fn draw(&mut self, graphics: &[u8], passed: usize) {
         let source = source(&self.memory, &self.captured, graphics);
-        self.picture.draw(&source, passed);
-        self.picture.dots()
+        self.picture.draw(&source, passed, &mut self.frame);
+    }
+
+    pub(crate) fn frame(&self) -> &[u8] {
+        self.frame.bytes()
+    }
+
+    /// The memories came from a saved state.
+    pub(crate) fn resume(&mut self, passed: usize) {
+        self.picture.resume(passed);
+    }
+
+    pub(crate) fn blocks(&self) -> impl Iterator<Item = &MemBlock> {
+        self.memory.iter().chain([&self.captured, &self.frame])
+    }
+
+    pub(crate) fn blocks_mut(&mut self) -> impl Iterator<Item = &mut MemBlock> {
+        let rest = [&mut self.captured, &mut self.frame];
+        self.memory.iter_mut().chain(rest)
     }
 
     pub(crate) const fn counters(&self) -> VideoCounters {
@@ -164,7 +185,7 @@ impl Video {
     /// Entry to vertical blank: the field ends and the chip takes the
     /// objects of the next one.
     pub(crate) fn capture(&mut self, graphics: &[u8]) {
-        self.picture(graphics, usize::MAX);
+        self.draw(graphics, usize::MAX);
         let taken = self.captured.write(0, &self.memory[0].bytes()[..OBJECTS]);
         debug_assert!(taken);
         self.picture.restart();

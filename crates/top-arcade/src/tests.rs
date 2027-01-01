@@ -534,6 +534,92 @@ fn disk_metadata_is_inherited_and_changes_content_identity() {
 }
 
 #[test]
+fn psikyo_sockets_fill_their_lanes() {
+    use alloc::{boxed::Box, vec, vec::Vec};
+    use romset::psikyo_sh2::S1945II;
+    let registry = DriverRegistry {
+        games: &[],
+        auxiliary: &[S1945II],
+    };
+    let layout = registry.resolve(registry.set("s1945ii").unwrap()).unwrap();
+    assert_eq!(layout.loads().len(), 12);
+    assert_eq!(layout.loads()[0].entry.crc32, 0x4c0f_e85e);
+
+    // The same recipe at 1/131072 of its size. The EEPROM keeps its size.
+    // Each byte holds the number of its socket and its place in it.
+    let small = |size: usize| {
+        if size < 0x2_0000 { size } else { size >> 17 }
+    };
+    let mut regions = S1945II.regions.to_vec();
+    for region in &mut regions {
+        region.length = small(region.length);
+    }
+    let mut entries = S1945II.entries.to_vec();
+    let mut sockets = Vec::new();
+    for (number, entry) in (0_u8..).zip(&mut entries) {
+        entry.offset = small(entry.offset & !2) | entry.offset & 2;
+        entry.length = small(entry.length);
+        let bytes: Vec<u8> = (0..16)
+            .cycle()
+            .take(entry.length)
+            .map(|place| number << 4 | place)
+            .collect();
+        let sig = Signature::of(&bytes);
+        entry.crc32 = sig.crc32;
+        entry.sha1 = sig.sha1;
+        sockets.push((entry.name, bytes));
+    }
+    let members: Vec<_> = sockets.iter().map(|(n, b)| (*n, b.as_slice())).collect();
+    let set = Box::leak(Box::new(RomSetDef {
+        regions: Box::leak(regions.into_boxed_slice()),
+        entries: Box::leak(entries.into_boxed_slice()),
+        ..S1945II
+    }));
+    let layout = Layout::new(vec![set]).unwrap();
+    let loaded = assemble_regions(&layout, &members[..]).unwrap();
+    let get = |id| loaded.get(id).unwrap();
+    assert_eq!(get(RegionId::MainCpu), [1, 0, 0x11, 0x10, 3, 2, 0x13, 0x12]);
+    let graphics = get(RegionId::Graphics);
+    assert_eq!(graphics.len(), 0x100);
+    for (low, pair) in (2_u8..).step_by(2).zip(graphics.chunks_exact(0x40)) {
+        let [low, high] = [low << 4, (low + 1) << 4];
+        assert_eq!(
+            pair[..8],
+            [
+                low,
+                low | 1,
+                high,
+                high | 1,
+                low | 2,
+                low | 3,
+                high | 2,
+                high | 3
+            ]
+        );
+    }
+    assert_eq!(get(RegionId::Samples), sockets[10].1);
+    assert_eq!(get(RegionId::NvramDefault), sockets[11].1);
+}
+
+#[test]
+fn psikyo_diagnostic_program_matches_its_socket() {
+    use romset::psikyo_sh2::{DIAGNOSTIC, diagnostic_program};
+    let program = diagnostic_program();
+    let registry = DriverRegistry {
+        games: &[],
+        auxiliary: &[DIAGNOSTIC],
+    };
+    let set = registry.set("psikyo_sh2_diag").unwrap();
+    let layout = registry.resolve(set).unwrap();
+    assert_eq!(layout.loads()[0].signature, Some(Signature::of(&program)));
+    let members = [("program", program.as_slice())];
+    let loaded = assemble_regions(&layout, &members[..]).unwrap();
+    let main = loaded.get(RegionId::MainCpu).unwrap();
+    assert_eq!(main[..program.len()], program);
+    assert!(main[program.len()..].iter().all(|&byte| byte == 0xff));
+}
+
+#[test]
 fn midway_complete_recipes_and_pic_audit() {
     use romset::midway::{MK, MK2, MK3, MKLA4, PIC, PIC_LEN, UMK3};
     let registry = DriverRegistry {

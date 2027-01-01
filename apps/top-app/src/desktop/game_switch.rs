@@ -6,6 +6,7 @@ use std::{
     sync::mpsc,
     time::{Duration, Instant},
 };
+use top_activity::{Area, Level};
 use top_content::{Locator, MemberId, Source};
 use top_host_api::saves::SaveOwner;
 use top_platform_sdl::SdlAudio;
@@ -1064,7 +1065,11 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             match game.core.runtime.start_gdb(gdb.addr, config) {
                 Ok(bound) => {
                     let _ = writeln!(io::stdout().lock(), "gdb: listening on {bound}");
-                    self.diagnostic(format_args!("gdb: listening on {bound}"));
+                    self.diagnostic_as(
+                        Level::Info,
+                        Area::Network,
+                        format_args!("gdb: listening on {bound}"),
+                    );
                 }
                 Err(top_runtime::CommandError::Debug(top_host_api::DebugError::Unsupported)) => {
                     self.report("This session does not expose a GDB target.");

@@ -312,16 +312,18 @@ impl Machine {
         Ok(())
     }
 
-    /// Runs one part of a step like [`Machine::advance`], or a stretch of
-    /// instructions in place of one: all that no device takes part in, up to
-    /// the first that reaches `target`, a tick of the time grid (crate note
-    /// 22). Returns the number of parts that it stands for.
+    /// Runs one part of a step like [`Machine::advance`], or many in place of
+    /// one: a stretch of instructions that no device takes part in, or words
+    /// of a write to the graphics chip, up to the first that reaches `target`,
+    /// a tick of the time grid (crate notes 22 and 23). Returns the number of
+    /// parts that it stands for.
     pub(crate) fn advance_to(&mut self, target: u64) -> Result<u32, Halt> {
-        if self.board.stopped > 0 {
-            self.advance()?;
-            return Ok(1);
-        }
         self.ready()?;
+        if self.board.stopped > 0 {
+            let parts = self.board.pass_words(target);
+            self.board.end_part();
+            return Ok(parts);
+        }
         self.board.begin_stretch(target);
         self.cpu.set_irq(self.board.cpu_line());
         let steps = self.cpu.run(&mut self.board, &mut self.geometry);

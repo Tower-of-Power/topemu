@@ -132,11 +132,11 @@ impl FamilyRuntime for WonderSwan {
         true
     }
 
-    fn check_medium(&self, role: &str, Medium::Bytes(image): &Medium) -> Result<(), StartError> {
+    fn check_medium(&self, role: &str, medium: &Medium) -> Result<(), StartError> {
         if role != "cartridge" {
             return Err(StartError::NoSlot { role: role.into() });
         }
-        footer(image).map(drop)
+        footer(medium.bytes_for(role)?).map(drop)
     }
 
     fn prepare(&self, request: &StartRequest<'_>) -> Result<Box<dyn FamilyStart>, StartError> {

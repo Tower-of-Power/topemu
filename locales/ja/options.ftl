@@ -1290,6 +1290,8 @@ execution-fast = 最速
 execution-help = 「高精度」は基準モデルを使用します。軽量なプロファイルでは CPU 負荷を軽減できます。変更は次回起動時に反映されます。
 # Context: Slowdown banner, potential saving before listing the timing differences.
 execution-fast-saving = 「最速」にすると CPU 負荷を軽減できます。
+# Context: Slowdown banner, potential saving of Balanced. That profile has no timing differences to list.
+execution-play-saving = 「バランス」にすると CPU 負荷を軽減できます。
 # Context: Settings and slowdown banner, approximate timing on a 32X cartridge. Keep TAS/FRC.
 execution-fast-note-s32x = 32X の「最速」では協調スケジューリングを使い、TAS/FRC の調停と自動塗りつぶしのタイミングを近似します。
 # Context: Settings and slowdown banner, approximate timing on 32X CD. Keep TAS/FRC.
