@@ -89,7 +89,7 @@ The resistor networks are 1 kΩ, 470 Ω, 220 Ω for three-bit and 470 Ω, 220 Ω
 ## M57: Tropical Angel
 
 - **Sea.** 32 × 32 cells of 8 × 8 at three bits, two bytes per cell: attribute (bits 7–6 code high,
-  5 flip Y, 4 flip X, 3–0 colour), then code. Lines 0–63 are fixed and 64–127 share byte 40 of the
+  5 flip X, 4 flip Y, 3–0 colour), then code. Lines 0–63 are fixed and 64–127 share byte 40 of the
   scroll memory, wrapping at 256. From line 128 each line has a signed 16-bit offset, low bytes in
   9000–90ff and high bytes in 9100–91ff. There the line does not wrap: past either edge the edge
   pixel repeats ([U-6586](../../unknowns/U-6586-m57-line-scroll-edges.md), `m57.cpp:212,273`).
@@ -100,7 +100,7 @@ The resistor networks are 1 kΩ, 470 Ω, 220 Ω for three-bit and 470 Ω, 220 Ω
 ## Traverse USA and Shot Rider
 
 - **Road.** 64 × 32 cells of 8 × 8 at three bits: code, then attribute (bits 7–6 code high, 5 flip
-  Y, 4 flip X, 3–0 colour). 9000 and A000 hold a nine-bit scroll for the first 192 lines. The last
+  X, 4 flip Y, 3–0 colour). 9000 and A000 hold a nine-bit scroll for the first 192 lines. The last
   64 lines do not scroll (`travrusa.cpp:294,316,396`).
 - **Priority.** Pens 6 and 7 of colour 15 cover sprites, which gives the tunnels. All else is behind
   them ([U-6587](../../unknowns/U-6587-travrusa-tunnel-priority.md)). Sprites only show on the first
