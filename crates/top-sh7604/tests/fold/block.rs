@@ -12,6 +12,13 @@ const AVAILABLE: bool = !cfg!(feature = "phase-measurement");
 /// program adds to it, so each store leaves another legal ADD.
 const PATCH: u32 = 0x7001;
 
+/// As in the other random tests, the environment can ask for more.
+fn seeds(default: u32) -> u32 {
+    std::env::var("SH2_FUZZ_SEEDS").map_or(default, |value| {
+        value.parse().expect("SH2_FUZZ_SEEDS count")
+    })
+}
+
 fn block_copy(cpu: &Sh7604, mask: Option<FetchMask>) -> Sh7604 {
     let mut copy = copy_masked(cpu, mask);
     assert_eq!(copy.set_blocks(true), AVAILABLE);
@@ -117,7 +124,8 @@ fn compare(
             },
             steps: 1 + lcg(&mut x) % if r & 0xc == 0 { 24 } else { 700 },
         };
-        let before = cpu.retired();
+        // A reloaded core counts from zero.
+        let (before, peer_before) = (cpu.retired(), copy.retired());
         let stop = cpu.run(&mut bus, &inputs, limit);
         let place = || format!("{context} cut {cut} {limit:?}");
         assert_eq!(stop, copy.run(&mut peer, &inputs, limit), "{}", place());
@@ -126,7 +134,8 @@ fn compare(
         assert_eq!(cpu.state().regs.r, copy.state().regs.r, "{}", place());
         assert_eq!(hash(&cpu), hash(&copy), "{}", place());
         assert_eq!(cpu.cache_data(), copy.cache_data(), "{}", place());
-        assert_eq!(cpu.retired(), copy.retired(), "{}", place());
+        let retired = (cpu.retired() - before, copy.retired() - peer_before);
+        assert_eq!(retired.0, retired.1, "{}", place());
         assert_eq!(bus.bytes, peer.bytes, "{}", place());
         assert_eq!(bus.cycles, peer.cycles, "{}", place());
         assert_eq!(bus.pending, peer.pending, "{}", place());
@@ -279,7 +288,7 @@ fn hot_machine(seed: u32, patches: bool, mask: Option<FetchMask>) -> (Sh7604, Ra
 
 fn compare_hot_programs(patches: bool, mask: Option<FetchMask>, share: u64) {
     let mut totals = Totals::default();
-    for seed in 1..=48 {
+    for seed in 1..=seeds(48) {
         let (cpu, bus, x) = hot_machine(seed, patches, mask);
         compare(
             &cpu,
@@ -313,7 +322,7 @@ fn blocks_match_on_legal_programs() {
     for mask in [None, Some(PLACE_MASK)] {
         let mut totals = Totals::default();
         // Cached programs under the branch rule that blocks support.
-        for seed in (2..=96).step_by(2).filter(|seed| seed % 3 != 0) {
+        for seed in (2..=seeds(96)).step_by(2).filter(|seed| seed % 3 != 0) {
             let (mut cpu, mut bus, x) = legal_machine(seed);
             if let Some(mask) = mask {
                 encipher(&mut bus, mask, 0x80..0x200);
