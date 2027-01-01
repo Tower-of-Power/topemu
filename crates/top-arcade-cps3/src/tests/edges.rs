@@ -230,3 +230,60 @@ fn the_firmware_reaches_every_client_of_the_bus() {
         assert_ne!(result(&b, 0x700 + 4 * i), 0, "{name} interrupt");
     }
 }
+
+/// Write the count, or compare A, at 32 distances from a compare match that
+/// clears the timer. Each result is the count soon after the write.
+fn timer_contest() -> Board {
+    let mut p = Program::new();
+    for (register, value) in [(0x14, 0), (0x15, 31), (0x12, 0), (0x13, 0), (0x11, 1)] {
+        p.byte(0xffff_fe00 + register, value);
+    }
+    let mut slot = 0;
+    for (register, value) in [(0x13, 16), (0x15, 31)] {
+        for count in 0..32 {
+            p.byte(0xffff_fe12, 0);
+            p.byte(0xffff_fe13, count);
+            p.byte(0xffff_fe00 + register, value);
+            p.read(0xffff_fe12, 0, 0x7f0);
+            p.read(0xffff_fe13, 0, slot);
+            slot += 4;
+        }
+    }
+    p.long(RAM + THROUGH + 0x7f4, 1);
+    p.board(vec![])
+}
+
+/// A match inside the write cycle clears the count and the write is lost,
+/// or compare A is written and the match does not count (SH7604 §11.7). No
+/// visit of the board can make that cycle shorter.
+#[test]
+fn a_timer_write_contends_for_its_whole_cycle_at_any_cut() {
+    const TICKS: u64 = 600_000;
+    let mut m = synced(timer_contest());
+    let mut slot = Slot::new(&m, m.sys.scalars());
+    save(&mut m, &mut slot).unwrap();
+    let events = trace(&mut m.sys, TICKS);
+    let reference = digest(&m.sys);
+    assert_eq!(result(&m.sys, 0x7f4), 1, "the program ends");
+    let counts = |from| (0..32).map(move |i| from + 4 * i);
+    let written = counts(0).filter(|&i| result(&m.sys, i) >= 16).count();
+    assert!((1..32).contains(&written), "{written} counts written");
+    let missed = counts(128).filter(|&i| result(&m.sys, i) >= 32).count();
+    assert!((1..32).contains(&missed), "{missed} matches missed");
+    for step in [2 * CLOCK, 3 * CLOCK + 2, 10 * CLOCK] {
+        load(&mut m, &mut slot).unwrap();
+        let mut cut = Vec::new();
+        for from in (0..TICKS).step_by(usize::try_from(step).unwrap()) {
+            m.sys
+                .advance(step.min(TICKS - from), |at, e| cut.push((at, e)));
+        }
+        assert!(cut == events, "events at cuts of {step} ticks");
+        assert_eq!(digest(&m.sys), reference, "cuts of {step} ticks");
+    }
+    load(&mut m, &mut slot).unwrap();
+    assert!(
+        every_tick(&mut m.sys, TICKS) == events,
+        "events at every tick"
+    );
+    assert_eq!(digest(&m.sys), reference, "every tick");
+}
