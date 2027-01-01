@@ -1590,6 +1590,8 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                     // to bind.
                     if layout == Layout::Atari7800 {
                         device == "none" || (port == 1 && device == "atarivox")
+                    } else if layout == Layout::Atari2600 && device == "lightgun" {
+                        false
                     } else {
                         !matches!(device, "3" | "pad")
                     }

@@ -353,17 +353,25 @@ impl Ports {
     /// `dark` has the bit of each jack clear when its sensor pulled the pin
     /// low in any clock of the run: INPT4/5 latch a pulse that ended inside it.
     fn publish_guns(&mut self, dark: u8, blank: u8) {
-        // The jack of a gun is an open one, so pin 6 is high but for the gun.
-        // Both levels are high for a jack with no gun, which keeps its own.
-        let fitted = self.guns.map(|gun| u8::from(gun.is_some()));
-        let open = self.pins.triggers.levels(0) | fitted[0] | (fitted[1] << 1);
+        let open = self.open_triggers();
         self.pins.triggers.publish(open & dark, blank);
         self.pins
             .triggers
             .publish(open & sensors(&self.guns), blank);
     }
 
+    /// Pin 6 of both jacks without the guns. The jack of a gun is an open one,
+    /// so it is high. A jack with no gun keeps its level.
+    fn open_triggers(&self) -> u8 {
+        let fitted = self.guns.map(|gun| u8::from(gun.is_some()));
+        self.pins.triggers.levels(0) | fitted[0] | (fitted[1] << 1)
+    }
+
     fn vblank(&mut self, config: Config, outputs: u8, at: u64, data: u8) {
+        // The guns already ran this clock. A latch that closes now must take
+        // the level they left, not the one of the clock before.
+        let live = self.open_triggers() & sensors(&self.guns);
+        self.pins.triggers.publish(live, 0);
         self.pins.triggers.vblank(data);
         self.publish(config, outputs, at, data);
     }

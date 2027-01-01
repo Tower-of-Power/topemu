@@ -1160,8 +1160,8 @@ axes of the port and their ranges.
 An Atari 2600 jack with the XG-1 light gun takes `axes` too:
 `{"buttons":["b"],"axes":{"x":80,"y":96}}` aims at that pixel of the picture,
 counted from the top left corner of a screenshot without scaling, and pulls
-the trigger. `x` is 0 through 159, `y` ends at the height of the picture, and
-both are needed. An `input.set` without `axes` points the gun away from the
+the trigger. `x` is 0 through 159, `y` is 0 through the height of the picture
+less 1, and both are needed. An `input.set` without `axes` points the gun away from the
 screen. Put the gun in a jack with the option `a2600_port_1` or `a2600_port_2`
 set to `lightgun`; a game that the catalogue lists with the gun has it already.
 

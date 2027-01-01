@@ -1518,6 +1518,26 @@ fn a2600_light_gun_pulls_pin_6_28_clocks_after_its_aim_is_lit() {
 }
 
 #[test]
+fn a2600_latch_closed_on_the_clock_a_light_pulse_ends_reads_high() {
+    let config = with_devices(Controller::LightGun, Controller::Joystick);
+    let lit = PixelCode(0x2e >> 1);
+    // The pulse of an aim at column 80 is low in clocks 169 to 183.
+    for (closes, high) in [(183, 0), (184, 1)] {
+        let mut ports = Ports::new(config, None);
+        ports.guns[0].as_mut().unwrap().input(80, 100, false, false);
+        for x in 0..=closes {
+            let seen = ports.guns[0].as_mut().unwrap().colour_clock(x, 100, lit);
+            let blank = if x == closes { 0x40 } else { 0 };
+            if x == closes {
+                ports.vblank(config, 0xff, u64::from(x) * COLOUR_TICKS, blank);
+            }
+            ports.publish_guns(3 & !u8::from(seen), blank);
+        }
+        assert_eq!(ports.pins.triggers.levels(0x40), 2 | high, "{closes}");
+    }
+}
+
+#[test]
 fn a2600_light_gun_trigger_drives_pin_1_high() {
     let rom = program(&[0x02]);
     let mut system = boot(
