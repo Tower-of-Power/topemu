@@ -83,7 +83,7 @@ fn firmware(config: &Config, key: &str, bios_dir: &Path) -> Result<rt::SelectedB
     let folder = if choice == rt::BiosChoice::Open || explicit.is_some() {
         Folder::default()
     } else {
-        match Folder::scan(bios_dir) {
+        match Folder::scan_for(bios_dir, &[Slot::A5200Stock]) {
             Ok(folder) => folder,
             Err(error) if error.kind() == io::ErrorKind::NotFound => Folder::default(),
             Err(error) => return Err(Problem::a5200_bios_unusable(&error)),

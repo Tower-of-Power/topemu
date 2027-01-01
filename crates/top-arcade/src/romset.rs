@@ -5,6 +5,7 @@
 //! grouping. Fill ends the chain.
 //! The high-water mark of the cursor is the exact file length.
 
+pub mod atarisy2;
 pub mod atomiswave;
 pub mod cps1;
 pub mod cps2;

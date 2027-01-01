@@ -219,7 +219,7 @@ pub fn firmware(
     let folder = if explicit.is_some() {
         Folder::default()
     } else {
-        match Folder::scan(bios_dir) {
+        match Folder::scan_for(bios_dir, &[slot]) {
             Ok(folder) => folder,
             Err(error) if error.kind() == io::ErrorKind::NotFound => Folder::default(),
             Err(error) => return Err(unusable(error)),

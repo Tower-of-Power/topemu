@@ -4,7 +4,8 @@
 
 use crate::{
     ArcadeMachine as Machine, BoardId, CabinetInput, LoadedRegions, Parameters, Scalars, Sink,
-    drivers::{atomiswave, model1, naomi},
+    atarisy2,
+    drivers::{atomiswave, model1, naomi, psikyo_sh2},
     frogger, irem_m52, test_board,
 };
 use core::num::NonZeroU64;
@@ -52,8 +53,8 @@ impl KeptMemory<'_> {
     }
 }
 
-/// Whether the driver has as many DIP banks and accepts each setting.
-fn takes_switches(game: &crate::GameDef, dips: &[u8]) -> bool {
+/// Whether there is a byte for each bank of switches, and each bank has it.
+fn accepts_dips(game: &crate::GameDef, dips: &[u8]) -> bool {
     let banks = game.driver.dips;
     banks.len() == dips.len()
         && banks
@@ -124,7 +125,7 @@ impl Arcade {
         {
             return Err(StateError::Identity);
         }
-        if !takes_switches(game, dips) {
+        if !accepts_dips(game, dips) {
             return Err(StateError::InvalidScalar);
         }
         match (game.driver.board_id, dips) {
@@ -189,6 +190,10 @@ impl Arcade {
                     instance,
                 )
             }
+            (BoardId::AtariSystem2, [a, b]) => Self::start(
+                Machine::AtariSystem2(atarisy2::Cabinet::new(game, regions, [*a, *b], kept)?),
+                instance,
+            ),
             (BoardId::Naomi, [bank]) => {
                 let saves = naomi::Saves {
                     sram: kept,
@@ -199,9 +204,7 @@ impl Arcade {
                 Self::from_naomi(game, regions, *bank, saves, instance)
             }
             (BoardId::PsikyoSh2, [bank]) => Self::start(
-                Machine::PsikyoSh2(crate::drivers::psikyo_sh2::Cabinet::new(
-                    game, regions, *bank, kept,
-                )?),
+                Machine::PsikyoSh2(psikyo_sh2::Cabinet::new(game, regions, *bank, kept)?),
                 instance,
             ),
             _ => Err(StateError::InvalidScalar),
@@ -293,6 +296,7 @@ impl Arcade {
             | BoardId::MidwayTUnit
             | BoardId::MidwayWolfUnit
             | BoardId::IremM52
+            | BoardId::AtariSystem2
             | BoardId::PsikyoSh2 => {
                 return Err(StateError::InvalidScalar);
             }
@@ -404,6 +408,12 @@ pub trait ArcadeExt {
     /// Rejects provisional machines and cabinets without the driving panel.
     fn arcade_set_driving_inputs(&mut self, axes: model1::DrivingInputs) -> Result<(), StateError>;
 
+    /// Sets the two axes of an Atari System 2 handlebar, X first.
+    ///
+    /// # Errors
+    /// Refuses a provisional machine or a different board.
+    fn arcade_set_yoke(&mut self, axes: [u8; 2]) -> Result<(), StateError>;
+
     /// Presses the reset button.
     ///
     /// # Errors
@@ -506,6 +516,16 @@ impl ArcadeExt for System<Arcade> {
         self.access(&owner::KEY).admit(|machine| match machine {
             Machine::Model1(c) => c.set_driving_inputs(axes),
             _ => Err(StateError::InvalidScalar),
+        })
+    }
+
+    fn arcade_set_yoke(&mut self, axes: [u8; 2]) -> Result<(), StateError> {
+        self.access(&owner::KEY).admit(|machine| {
+            let Machine::AtariSystem2(c) = machine else {
+                return Err(StateError::Identity);
+            };
+            c.set_yoke(axes);
+            Ok(())
         })
     }
 

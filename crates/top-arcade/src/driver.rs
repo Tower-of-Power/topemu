@@ -20,7 +20,8 @@ pub enum BoardId {
     MidwayTUnit = 11,
     MidwayWolfUnit = 12,
     IremM52 = 13,
-    PsikyoSh2 = 14,
+    AtariSystem2 = 14,
+    PsikyoSh2 = 15,
 }
 
 impl BoardId {
@@ -40,6 +41,7 @@ impl BoardId {
             Self::MidwayTUnit => "midway_t_unit",
             Self::MidwayWolfUnit => "midway_wolf_unit",
             Self::IremM52 => "irem_m52",
+            Self::AtariSystem2 => "atari_system2",
             Self::PsikyoSh2 => "psikyo_sh2",
         }
     }

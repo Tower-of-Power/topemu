@@ -164,7 +164,7 @@ pub fn from_movie(
     if matches(SLOTS[0], first, one) {
         return Ok((model, selected.clone(), first_path.to_owned()));
     }
-    let folder = Folder::scan(bios_dir).map_err(|_| missing(SLOTS[0]))?;
+    let folder = Folder::scan_for(bios_dir, &SLOTS[..1]).map_err(|_| missing(SLOTS[0]))?;
     for dump in folder.candidates(SLOTS[0]) {
         if !channelf::accepted(model, SLOTS[0]).any(|image| image.sha1 == dump.sha1) {
             continue;

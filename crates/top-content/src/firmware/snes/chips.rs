@@ -31,7 +31,10 @@ use top_cart::snes::{
     NecFirmwarePair, NecProgramEncoding, normalize_data, normalize_program,
 };
 
-use crate::firmware::images;
+use crate::firmware::{
+    identity::{self, local_first},
+    images,
+};
 
 /// A cartridge chip that needs an image from the player.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -169,6 +172,9 @@ fn grouped(bytes: usize) -> String {
     }
 }
 
+/// The answer to [`Recipe::question`] for a file with the images.
+const HOLDS: &str = "yes";
+
 impl Recipe {
     const fn of(chip: ChipRom) -> Self {
         Self {
@@ -232,6 +238,24 @@ impl Recipe {
         }
     }
 
+    /// The question "do these bytes hold the images of `slot`" for
+    /// [`images::Image::fact`]. It names the digests that answer it.
+    fn question(&self, slot: Slot) -> String {
+        let digests = match &self.images {
+            Images::Cx4(spec) => identity::hex(&spec.sha256),
+            Images::Nec(pair) => format!(
+                "{}+{}",
+                identity::hex(&pair.program_sha256),
+                identity::hex(&pair.data_sha256)
+            ),
+        };
+        format!("snes-chip {slot:?} {digests}")
+    }
+
+    fn answer(&self, slot: Slot, raw: &[u8]) -> String {
+        self.read(slot, raw).map_or("no", |_| HOLDS).to_owned()
+    }
+
     /// The verified images of `slot` in `raw`, in canonical word order. Those
     /// of [`Slot::Whole`] follow one another, the program first.
     fn read(&self, slot: Slot, raw: &[u8]) -> Option<Vec<u8>> {
@@ -277,32 +301,55 @@ impl Recipe {
         }
     }
 
-    /// Read the file that the player chose. The other half of a NEC DSP comes
-    /// from the folder of that file.
-    fn read_file(&self, path: &Path) -> Result<FoundChip, ChipFirmwareError> {
-        let sizes = self.slots().iter().flat_map(|&slot| self.sizes(slot));
-        let limit = sizes.max().unwrap_or_default() as u64;
-        let (raw, size) = images::read(path, limit).map_err(|error| unreadable(path, &error))?;
-        let fits = |slot: &Slot| self.fits(*slot, size);
-        if !self.slots().iter().any(fits) {
+    /// The slots that a file of `size` bytes can have.
+    fn slots_of(&self, path: &Path, size: u64) -> Result<Vec<Slot>, ChipFirmwareError> {
+        let slots = self.slots().iter().copied();
+        let fitting: Vec<_> = slots.filter(|&slot| self.fits(slot, size)).collect();
+        if fitting.is_empty() {
             return Err(ChipFirmwareError::WrongSize {
                 file: images::label(path),
                 expected: self.sizes(Slot::Whole)[0],
                 actual: size,
             });
         }
-        let Some((slot, bytes)) = self
-            .slots()
-            .iter()
-            .filter(|slot| fits(slot))
-            .find_map(|&slot| Some((slot, self.read(slot, &raw)?)))
-        else {
+        Ok(fitting)
+    }
+
+    /// Read the file that the player chose. The other half of a NEC DSP comes
+    /// from the folder of that file.
+    fn read_file(&self, path: &Path) -> Result<FoundChip, ChipFirmwareError> {
+        let (raw, size) = self.read_raw(path)?;
+        let slots = self.slots_of(path, size)?;
+        let read = |slot| Some((slot, self.read(slot, &raw)?));
+        let Some((slot, bytes)) = slots.into_iter().find_map(read) else {
             return Err(unverified(path, &raw));
         };
-        if slot == Slot::Whole {
-            return Ok(self.found(bytes, vec![path.to_owned()]));
+        self.with_chosen(path, slot, Some(bytes)).assemble(self)
+    }
+
+    /// The files that [`Self::read_file`] uses, from what is known of them.
+    fn inspect_file(&self, path: &Path) -> Result<Vec<PathBuf>, ChipFirmwareError> {
+        let unreadable = |error: io::Error| unreadable(path, &error);
+        let size = images::size(path).map_err(unreadable)?;
+        for slot in self.slots_of(path, size)? {
+            let answer = images::fact(path, &self.question(slot), |raw| self.answer(slot, raw));
+            if answer.map_err(unreadable)? == HOLDS {
+                return self.with_chosen(path, slot, None).files_of(self);
+            }
         }
-        let folder = path.ancestors().skip(1).find(|folder| folder.is_dir());
+        Err(ChipFirmwareError::Unverified {
+            file: images::label(path),
+            sha1: images::identify(path).map_err(unreadable)?.sha1_hex(),
+        })
+    }
+
+    /// The images of the folder of `path`, after the one in that file.
+    fn with_chosen(&self, path: &Path, slot: Slot, bytes: Option<Vec<u8>>) -> ChipFolder {
+        let folder = path
+            .ancestors()
+            .skip(1)
+            .find(|folder| folder.is_dir())
+            .filter(|_| slot != Slot::Whole);
         let mut scan = folder.map_or_else(ChipFolder::default, |folder| {
             ChipFolder::scan_recipes(folder, &[*self])
         });
@@ -313,7 +360,13 @@ impl Recipe {
             bytes,
         };
         scan.found.insert(0, chosen);
-        scan.assemble(self)
+        scan
+    }
+
+    fn read_raw(&self, path: &Path) -> Result<(Vec<u8>, u64), ChipFirmwareError> {
+        let sizes = self.slots().iter().flat_map(|&slot| self.sizes(slot));
+        let limit = sizes.max().unwrap_or_default() as u64;
+        images::read(path, limit).map_err(|error| unreadable(path, &error))
     }
 }
 
@@ -429,10 +482,12 @@ struct Found {
     key: &'static str,
     slot: Slot,
     path: PathBuf,
-    bytes: Vec<u8>,
+    /// The images, when they were read already.
+    bytes: Option<Vec<u8>>,
 }
 
-/// The chip images of one folder.
+/// The chip images of one folder. It has their paths: [`Self::firmware`]
+/// reads and verifies those it uses.
 #[derive(Debug, Default)]
 pub struct ChipFolder {
     found: Vec<Found>,
@@ -440,7 +495,7 @@ pub struct ChipFolder {
 }
 
 impl ChipFolder {
-    /// Read the images once, for every chip. A folder that cannot be opened
+    /// Find the images of every chip. A folder that cannot be opened
     /// has none.
     #[must_use]
     pub fn scan(folder: &Path) -> Self {
@@ -457,19 +512,24 @@ impl ChipFolder {
         let wanted = |size| slots().any(|(recipe, slot)| recipe.fits(slot, size));
         let _ = images::visit(folder, wanted, |image| {
             for (recipe, slot) in slots() {
-                if !recipe.fits(slot, image.bytes.len() as u64) {
+                if !recipe.fits(slot, image.identity.size) {
                     continue;
                 }
                 let key = recipe.chip.key();
-                if let Some(bytes) = recipe.read(slot, image.bytes) {
+                let answer = image.fact(&recipe.question(slot), |raw| recipe.answer(slot, raw));
+                let Some(answer) = answer else { continue };
+                if answer == HOLDS {
                     scan.found.push(Found {
                         key,
                         slot,
                         path: image.path.to_owned(),
-                        bytes,
+                        bytes: None,
                     });
                 } else if image.path.file_name() == Some(OsStr::new(&recipe.name(slot))) {
-                    let error = unverified(image.path, image.bytes);
+                    let error = ChipFirmwareError::Unverified {
+                        file: images::label(image.path),
+                        sha1: image.identity.sha1_hex(),
+                    };
                     scan.refused.push((key, slot, error));
                 }
             }
@@ -491,9 +551,10 @@ impl ChipFolder {
         scan
     }
 
-    /// The firmware of `recipe`. A file that has the name of an image and is
-    /// not it is the reason when no other file is that image.
-    fn assemble(&self, recipe: &Recipe) -> Result<FoundChip, ChipFirmwareError> {
+    /// The files with the images of `recipe`, the program first. A file that
+    /// has the name of an image and is not it is the reason when no other file
+    /// is that image.
+    fn pick(&self, recipe: &Recipe) -> Result<Vec<&Found>, ChipFirmwareError> {
         let key = recipe.chip.key();
         let image = |slot| {
             self.found
@@ -501,14 +562,11 @@ impl ChipFolder {
                 .find(|found| found.key == key && found.slot == slot)
         };
         if let Some(whole) = image(Slot::Whole) {
-            return Ok(recipe.found(whole.bytes.clone(), vec![whole.path.clone()]));
+            return Ok(vec![whole]);
         }
         let halves = (image(Slot::Program), image(Slot::Data));
         if let (Some(program), Some(data)) = halves {
-            return Ok(recipe.found(
-                [program.bytes.as_slice(), &data.bytes].concat(),
-                vec![program.path.clone(), data.path.clone()],
-            ));
+            return Ok(vec![program, data]);
         }
         for &slot in recipe.slots() {
             let refused = self
@@ -526,6 +584,34 @@ impl ChipFolder {
             (None, Some(_)) => recipe.file(Slot::Program),
             _ => recipe.files(),
         }))
+    }
+
+    fn files_of(&self, recipe: &Recipe) -> Result<Vec<PathBuf>, ChipFirmwareError> {
+        let files = self.pick(recipe)?;
+        Ok(files.into_iter().map(|found| found.path.clone()).collect())
+    }
+
+    /// Read the firmware of `recipe` and verify it.
+    fn assemble(&self, recipe: &Recipe) -> Result<FoundChip, ChipFirmwareError> {
+        let mut images = Vec::new();
+        for found in self.pick(recipe)? {
+            if let Some(bytes) = &found.bytes {
+                images.extend_from_slice(bytes);
+            } else {
+                let (raw, _) = recipe.read_raw(&found.path)?;
+                let read = recipe.read(found.slot, &raw);
+                images.extend(read.ok_or_else(|| unverified(&found.path, &raw))?);
+            }
+        }
+        Ok(recipe.found(images, self.files_of(recipe)?))
+    }
+
+    /// The files with the images of `chip`, without reading them again.
+    ///
+    /// # Errors
+    /// As [`Self::firmware`].
+    pub fn files(&self, chip: ChipRom) -> Result<Vec<PathBuf>, ChipFirmwareError> {
+        self.files_of(&Recipe::of(chip))
     }
 
     /// The firmware of `chip`.
@@ -547,6 +633,14 @@ pub fn read_chip(chip: ChipRom, path: &Path) -> Result<FoundChip, ChipFirmwareEr
     Recipe::of(chip).read_file(path)
 }
 
+/// The files that [`read_chip`] uses, without reading those that are known.
+///
+/// # Errors
+/// As [`read_chip`].
+pub fn inspect_chip(chip: ChipRom, path: &Path) -> Result<Vec<PathBuf>, ChipFirmwareError> {
+    Recipe::of(chip).inspect_file(path)
+}
+
 /// The firmware of `chip`: the file the player chose, else the images of
 /// `folder`.
 ///
@@ -559,7 +653,10 @@ pub fn resolve_chip(
 ) -> Result<FoundChip, ChipFirmwareError> {
     match (chosen, folder) {
         (Some(path), _) => read_chip(chip, path),
-        (None, Some(folder)) => ChipFolder::scan(folder).firmware(chip),
+        (None, Some(folder)) => local_first(
+            || ChipFolder::scan_recipes(folder, &[Recipe::of(chip)]).firmware(chip),
+            Result::is_ok,
+        ),
         (None, None) => ChipFolder::default().firmware(chip),
     }
 }
@@ -732,6 +829,7 @@ mod tests {
                     assert_eq!(found.files, paths);
                     // Choosing either file finds the other.
                     for path in &paths {
+                        assert_eq!(recipe.inspect_file(path).unwrap(), found.files);
                         assert_eq!(recipe.read_file(path).unwrap(), found);
                     }
                 }
@@ -766,6 +864,7 @@ mod tests {
             let scan = ChipFolder::scan_recipes(folder.path(), &[recipe]);
             for error in [
                 scan.assemble(&recipe).unwrap_err(),
+                recipe.inspect_file(&path).unwrap_err(),
                 recipe.read_file(&path).unwrap_err(),
             ] {
                 assert!(error.to_string().contains(missing), "{error}");

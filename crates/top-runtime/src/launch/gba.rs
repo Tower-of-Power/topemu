@@ -350,7 +350,7 @@ pub fn resolve_firmware(
         GbaFirmwareSource::Open => None,
         GbaFirmwareSource::Auto | GbaFirmwareSource::Stock => {
             explicit.map(Path::to_path_buf).or_else(|| {
-                Folder::scan(bios_dir)
+                Folder::scan_for(bios_dir, &[Slot::GbaBios])
                     .ok()
                     .and_then(|folder| folder.detected(Slot::GbaBios).map(|dump| dump.path.clone()))
             })
