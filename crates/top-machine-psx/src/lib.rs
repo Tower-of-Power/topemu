@@ -151,6 +151,10 @@
 //!     device does something or the host has to read a frame of the disc.
 //!     Interrupt requests are levels that only the processor takes back, so
 //!     they reach the interrupt controller together.
+//! 24. **Two parts of the board.** [`CommonBoard`] has what every PlayStation
+//!     design has. The CD drive, the front panel, the second serial port and
+//!     the expansion connectors are the [`Console`], which stands behind
+//!     [`Endpoint`]. Another design has its own endpoint, memories included.
 //!
 //! Debugger events and stops: [`debug`].
 //!
@@ -194,7 +198,9 @@ extern crate alloc;
 
 mod beam;
 pub mod board;
+mod console;
 pub mod debug;
+pub mod endpoint;
 mod link;
 mod machine;
 mod output;
@@ -203,6 +209,8 @@ mod state;
 mod transfer;
 
 #[cfg(test)]
+mod endpoint_tests;
+#[cfg(test)]
 mod run_tests;
 #[cfg(test)]
 mod tests;
@@ -210,7 +218,9 @@ mod tests;
 mod witness_tests;
 
 pub use beam::Beam;
-pub use board::Board;
+pub use board::CommonBoard;
+pub use console::{Board, Console};
+pub use endpoint::Endpoint;
 pub use link::{LINK_SLICE_CLOCKS, LinkError, LinkedPsx};
 pub use machine::{BuildError, Halt, Machine};
 pub use run::{PowerOnError, Psx, PsxExt};

@@ -2,7 +2,7 @@
 //! Service of the DMA channels (crate note 8, `top_psx::dma`).
 
 use top_psx::{
-    Channel, Device, Direction, Plan, Region, Register, decode,
+    Channel, Device, Direction, Plan, Register,
     dma::{
         CD_WORD_CLOCKS_FIRMWARE, CD_WORD_CLOCKS_USUAL, CHANNELS, Chop, MADR_MASK, list_ends,
         list_header, list_header_clocks, ordering_table_word, transfer_clocks,
@@ -11,7 +11,10 @@ use top_psx::{
 };
 use top_state::Pod;
 
-use crate::board::{Board, PART};
+use crate::{
+    board::{CommonBoard, PART},
+    endpoint::Endpoint,
+};
 
 /// An address outside the RAM window.
 struct OutsideRam;
@@ -51,7 +54,7 @@ impl GpuTransfer {
     }
 }
 
-impl Board {
+impl<E: Endpoint> CommonBoard<E> {
     /// Moves the words of one uninterrupted part of a transfer, if a channel
     /// can run, and stops the processor for its time. The registers and the
     /// interrupt change at once except on writes to the GPU (note 9).
@@ -199,9 +202,8 @@ impl Board {
                 Device::MdecOut => self.mdec.output_request(),
                 Device::Gpu => self.gpu.dma_request(),
                 Device::Spu => self.spu.dma_request(),
-                Device::Cdrom => self.cdc.transferring(),
-                // Nothing in the parallel port yet.
-                Device::Expansion | Device::OrderingTable => false,
+                Device::Cdrom | Device::Expansion => self.endpoint.dma_request(device),
+                Device::OrderingTable => false,
             };
             request || self.open & bit != 0
         })
@@ -232,12 +234,10 @@ impl Board {
 
     /// The place of a word in main RAM.
     fn ram_place(&self, address: u32) -> Result<usize, OutsideRam> {
-        match decode(address) {
-            Region::Ram(offset) if address < self.memory.ram_banks().end() => {
-                Ok((offset & !3) as usize)
-            }
-            _ => Err(OutsideRam),
-        }
+        E::MEMORIES
+            .ram_offset(address, self.memory.ram_banks())
+            .map(|offset| (offset & !3) as usize)
+            .ok_or(OutsideRam)
     }
 
     fn read_word(&self, address: u32) -> Result<u32, OutsideRam> {
@@ -299,11 +299,8 @@ impl Board {
                 (word, 0)
             }
             Device::Spu => (self.spu.dma_read(&self.sound_memory), 0),
-            Device::Cdrom => {
-                let bytes = [0; 4].map(|_: u8| self.cdc.read_data(&self.sectors));
-                (u32::from_le_bytes(bytes), 0)
-            }
-            Device::MdecIn | Device::Expansion | Device::OrderingTable => (0, 0),
+            Device::Cdrom | Device::Expansion => (self.endpoint.dma_take(device), 0),
+            Device::MdecIn | Device::OrderingTable => (0, 0),
         }
     }
 
