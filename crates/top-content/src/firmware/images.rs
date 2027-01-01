@@ -673,12 +673,12 @@ mod tests {
         age(&loose, 4);
         assert_eq!(digests(dir.path()), [sha1(4), sha1(2), sha1(3)]);
         assert_eq!(identify(&loose).unwrap().sha1, sha1(4));
-        assert_eq!(watch.take(), [loose.clone()]);
+        assert_eq!(watch.take(), [loose.as_path()]);
         fs::write(&loose, [4; 65]).unwrap();
         age(&loose, 4);
         assert_eq!(digests(dir.path()), [sha1(2), sha1(3)]);
         assert_eq!(identify(&loose).unwrap(), Identity::of(&[4; 65]));
-        assert_eq!(watch.take(), [loose.clone()]);
+        assert_eq!(watch.take(), [loose.as_path()]);
         fs::remove_file(&loose).unwrap();
         assert_eq!(
             identify(&loose).unwrap_err().kind(),
@@ -719,7 +719,7 @@ mod tests {
         assert_eq!(facts(), ["1"]);
         assert_eq!(facts(), ["1"]);
         assert_eq!(fact(&path, "first", first).unwrap(), "1");
-        assert_eq!(watch.take(), [path.clone()]);
+        assert_eq!(watch.take(), [path.as_path()]);
 
         // The same size and time with other content: no scan can see it, but
         // whoever asks for the bytes does not get them for the old digests.
@@ -803,7 +803,7 @@ mod tests {
         );
         assert!(gradual.is_complete());
         assert_eq!(gradual.files_read(), 2);
-        assert_eq!(watch.take(), [cloud.clone()]);
+        assert_eq!(watch.take(), [cloud.as_path()]);
 
         // Known now, so a launch finds it and only then downloads it.
         assert_eq!(digests(dir.path()), [sha1(1), sha1(2)]);
