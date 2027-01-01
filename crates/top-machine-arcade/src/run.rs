@@ -576,9 +576,14 @@ impl ArcadeExt for System<Arcade> {
         })
     }
 
-    fn arcade_set_balanced(&mut self, _on: bool) -> Result<(), StateError> {
-        // No board has such paths yet.
-        Err(StateError::Identity)
+    fn arcade_set_balanced(&mut self, on: bool) -> Result<(), StateError> {
+        self.access(&owner::KEY).admit(|machine| {
+            let Machine::Cps3(c) = machine else {
+                return Err(StateError::Identity);
+            };
+            c.board.set_balanced(on);
+            Ok(())
+        })
     }
 
     fn arcade_reset(&mut self) -> Result<(), StateError> {

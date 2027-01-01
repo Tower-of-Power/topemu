@@ -69,8 +69,9 @@ directly from Exact while Play (Balanced) remains unqualified.
 An arcade board offers Play (Balanced) only when it has Proved paths, and
 declares this in `BoardId::offers_balanced`. Its Play keeps the tag `exact`,
 so states and movies are valid in both profiles and a running game can change
-at the next cut. No arcade board has such paths yet: all run Exact alone and
-show no choice.
+at the next cut. CPS-3 is the only one: its paths are those of the SH-2
+(`crates/top-arcade-cps3/src/lib.rs`, "Fast path"). The other arcade boards
+run Exact alone and show no choice.
 
 The existing schedules keep their published tags and parameters. The
 cartridge uses `32x-play`, the CD tower uses `32xcd-play`, 3DO uses

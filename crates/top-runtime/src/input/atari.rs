@@ -3,9 +3,10 @@
 //!
 //! One sample per jack goes out at every field cut, shaped by the device that
 //! is plugged in at that cut: a stick, a Booster Grip, a Joystick 2B+ or a
-//! Mega Drive pad share the pad rows, the driving controller turns the wheel
-//! one Gray-code step at a time, and the keypad reads fixed keys. A jack with
-//! paddles is not read here: they have declared controls ([`super::mixed`]).
+//! Mega Drive pad share the pad rows, the driving controller turns with the
+//! mouse or with a held direction ([`HeldWheel`]), and the keypad reads fixed
+//! keys. A jack with paddles is not read here: they have declared controls
+//! ([`super::mixed`]).
 //!
 //! The pointing devices (Trak-Ball, Atari mouse and Amiga mouse) take the
 //! mouse or the direction keys as encoder counts. A guest only sees the
@@ -31,7 +32,7 @@ use super::{
 use std::collections::BTreeSet;
 use top_core::a2600::LINE_TICKS;
 use top_host_api::{EventError, HostEvent, HostEventKind, Time, TrackballInput};
-use top_session::ConsoleSwitches;
+use top_session::{ConsoleSwitches, HeldWheel};
 
 /// A console switch the desktop operates, as opposed to a pad button.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -157,7 +158,7 @@ pub(super) struct State {
     picture_top: u16,
     taps: [u8; 2],
     flips: [bool; 3],
-    wheel: [i32; 2],
+    wheel: [Wheel; 2],
     /// Mouse counts per jack that do not yet make an encoder count.
     counts: [[i32; 2]; 2],
     /// The button level last sent to each pointing device, or `None` when it
@@ -177,7 +178,7 @@ impl Default for State {
             picture_top: 0,
             taps: [0; 2],
             flips: [false; 3],
-            wheel: [0; 2],
+            wheel: [Wheel::default(); 2],
             counts: [[0; 2]; 2],
             pointer_fire: [Some(false); 2],
             mind_position: [i32::from(MINDLINK_POWER_ON); 2],
@@ -193,7 +194,7 @@ impl State {
     pub(super) fn loaded(&mut self) {
         self.taps = [0; 2];
         self.flips = [false; 3];
-        self.wheel = [0; 2];
+        self.wheel = [Wheel::default(); 2];
         self.counts = [[0; 2]; 2];
         self.pointer_fire = [None; 2];
         self.mate.modifiers = None;
@@ -322,10 +323,10 @@ impl Input {
                     extra: [bit(Button::A), bit(Button::Y)],
                 },
                 top_session::A2600_DRIVING => {
-                    let from_keys = i32::from(bit(Button::Right)) - i32::from(bit(Button::Left));
+                    let from_keys = i16::from(bit(Button::Right)) - i16::from(bit(Button::Left));
                     HostEventKind::AtariDriving {
                         port: jack,
-                        steps: wheel_steps(&mut self.atari.wheel[port], mouse.delta[0], from_keys),
+                        steps: self.atari.wheel[port].steps(mouse.delta[0], from_keys),
                         fire: bit(Button::B) || mouse.buttons & 1 != 0,
                     }
                 }
@@ -478,13 +479,22 @@ pub(super) fn pointer_steps(rest: &mut [i32; 2], mouse: [i16; 2], keys: [i32; 2]
     steps
 }
 
-/// Driving-wheel steps for one field, with the part of a step the mouse has
-/// not completed kept in `rest`.
-pub(super) fn wheel_steps(rest: &mut i32, mouse: i16, keys: i32) -> i16 {
-    *rest += i32::from(mouse);
-    let from_mouse = *rest / DRIVING_MOUSE_COUNTS;
-    *rest -= from_mouse * DRIVING_MOUSE_COUNTS;
-    i16::try_from(from_mouse + keys).unwrap_or(0)
+/// What turns a driving controller of the 2600 or the 7800.
+#[derive(Clone, Copy, Debug, Default)]
+pub(super) struct Wheel {
+    /// Mouse motion short of a whole step.
+    rest: i32,
+    held: HeldWheel,
+}
+
+impl Wheel {
+    /// The steps for one field. `keys` is the direction held in it.
+    pub(super) fn steps(&mut self, mouse: i16, keys: i16) -> i16 {
+        self.rest += i32::from(mouse);
+        let from_mouse = self.rest / DRIVING_MOUSE_COUNTS;
+        self.rest -= from_mouse * DRIVING_MOUSE_COUNTS;
+        i16::try_from(from_mouse + i32::from(self.held.field(keys))).unwrap_or(0)
+    }
 }
 
 fn pointer_event(port: u32, delta: [i16; 2], fire: bool) -> HostEventKind {
@@ -698,6 +708,54 @@ mod tests {
         // Flipped once: the next field has nothing left to send.
         input.observe_console(Some(switches(true)));
         assert!(collect(&mut input, 1, [None, None]).is_empty());
+    }
+
+    /// The steps of each field on a driving controller in the left jack.
+    fn wheel_steps(input: &mut Input, fields: u64) -> Vec<i16> {
+        (0..fields)
+            .map(|field| {
+                let devices = [Some(top_session::A2600_DRIVING), None];
+                let events = collect(input, field, devices);
+                let [HostEventKind::AtariDriving { port: 0, steps, .. }] = events[..] else {
+                    panic!("{events:?}");
+                };
+                steps
+            })
+            .collect()
+    }
+
+    /// Issue #5388.
+    #[test]
+    fn a_held_direction_turns_the_wheel_every_four_fields() {
+        const RIGHT: u16 = 0x4f;
+        const LEFT: u16 = 0x50;
+        let mut script = ScriptedInput::default();
+        for (field, usage, pressed) in [
+            (0, RIGHT, true),
+            (9, RIGHT, false),
+            (10, RIGHT, true),
+            (12, RIGHT, false),
+            (12, LEFT, true),
+        ] {
+            script.push(field, key(usage, pressed));
+        }
+        assert_eq!(
+            wheel_steps(&mut input(script), 17),
+            [1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 1, 0, -1, 0, 0, 0, -1]
+        );
+    }
+
+    #[test]
+    fn the_mouse_turns_the_wheel_as_far_as_it_moves() {
+        let moved = TrackballInput {
+            delta: [2 * 6 + 3, 0],
+            buttons: 0,
+        };
+        let mut input = rigged(Rig {
+            mice: [moved; 4].into(),
+            ..Rig::default()
+        });
+        assert_eq!(wheel_steps(&mut input, 5), [2, 3, 2, 3, 0]);
     }
 
     #[test]
