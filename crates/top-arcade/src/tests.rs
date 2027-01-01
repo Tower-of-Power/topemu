@@ -420,9 +420,9 @@ fn disk_metadata_is_inherited_and_changes_content_identity() {
     assert_ne!(loaded.digest, load().digest);
     assert_ne!(loaded.digest, with(b"gamf").unwrap().digest);
     assert!(load().disk_contents(RegionId::Disk).is_none());
-    let twice = loaded.with_disk_contents(RegionId::Disk, Vec::new());
+    let twice = loaded.with_disk_contents(RegionId::Disk, [].into());
     assert_eq!(twice.err(), Some(RomError::UnknownRegion(RegionId::Disk)));
-    let absent = load().with_disk_contents(RegionId::MainCpu, Vec::new());
+    let absent = load().with_disk_contents(RegionId::MainCpu, [].into());
     assert_eq!(
         absent.err(),
         Some(RomError::UnknownRegion(RegionId::MainCpu))
