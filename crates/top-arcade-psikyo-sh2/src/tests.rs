@@ -342,29 +342,34 @@ fn a_colour_that_changes_in_a_line_splits_it_at_the_right_dot() {
         p
     };
     let (mut board, trace) = compare(counting, 2 * BLANK + 10, 1000, |_| {});
-    let mut colours = trace.iter().filter_map(|&(tick, event)| match event {
+    // The port has 16 bits, so each store changes the colour in two beats.
+    let mut beats = trace.iter().filter_map(|&(tick, event)| match event {
         Event::Strobe {
-            address: 0x0304_0004,
+            address: address @ (0x0304_0004 | 0x0304_0006),
             kind: CycleKind::Write,
             data,
             ..
-        } => Some((tick, data >> 8)),
+        } => Some((tick, address, data)),
         _ => None,
     });
-    let mut next = colours.next();
-    let mut colour = 0;
+    let mut next = beats.next();
+    let mut entry = 0;
     let mut changes = 0;
     for (at, &dot) in board.picture().iter().enumerate() {
         // Field 2 starts after 256 lines, 32 of them blank.
         let line = 256 + 32 + at as u64 / 320;
         let start = (line * 200_454_450).div_ceil(60 * 256).div_ceil(7) * 7;
         let tick = start + at as u64 % 320 * 200_454_450 / (60 * 256 * 512);
-        while let Some((_, value)) = next.filter(|&(change, _)| change <= tick) {
-            colour = value;
+        while let Some((_, address, half)) = next.filter(|&(change, ..)| change <= tick) {
+            entry = if address == 0x0304_0004 {
+                half << 16 | entry & 0xffff
+            } else {
+                entry & 0xffff_0000 | half
+            };
             changes += 1;
-            next = colours.next();
+            next = beats.next();
         }
-        assert_eq!(dot, colour, "dot {} of row {}", at % 320, at / 320);
+        assert_eq!(dot, entry >> 8, "dot {} of row {}", at % 320, at / 320);
     }
     assert!(changes > 5_000, "{changes}");
     assert!(board.video_counters().flushes > 2_000);

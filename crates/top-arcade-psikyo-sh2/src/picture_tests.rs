@@ -29,8 +29,8 @@ fn get(block: &[u8], at: usize) -> u32 {
 }
 
 impl Scene {
-    /// Black, without layers, and with one object far outside. Colour n is
-    /// n in every component.
+    /// Black, without layers, and with one object far outside. The
+    /// components of colour n are the low byte of n.
     fn new() -> Self {
         let mut scene = Self {
             banks: vec![0; 0x1_0000],
@@ -41,7 +41,7 @@ impl Scene {
             graphics: vec![0; 0x2_0000],
         };
         for (colour, value) in scene.colours.chunks_exact_mut(4).zip(0u32..) {
-            put(colour, 0, value * 0x0101_0100);
+            put(colour, 0, (value & 0xff) * 0x0101_0100);
         }
         put(&mut scene.control, 0x1c, 0x0800_0000);
         // Overlay priority 7, classes 0 to 3 at 0, 2, 4 and 6.
