@@ -1119,6 +1119,7 @@ mod tests {
             .insert("arcade_irem_coinage".into(), "free".into());
         let content = RUNTIME
             .whole_set(&folder, &scratch.0, &config, false)
+            .unwrap()
             .unwrap();
         let start = RUNTIME
             .prepare(&StartRequest {
