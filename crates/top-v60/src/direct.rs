@@ -75,27 +75,28 @@ pub struct Turn {
 impl Turns {
     /// Short loops that do work end before this many turns.
     const FIRST: u8 = 8;
-    /// A loop that does work is asked again after this many turns.
-    const LAST: u8 = 128;
+    /// Each refusal doubles the turns before the next question up to this
+    /// count, whichever loop comes next. A program that only works then
+    /// spends at most one turn in so many on questions.
+    const LAST: u8 = 64;
 
     /// Note an instruction that led from one address to another. Returns
     /// whether the program has now come back often enough.
-    fn retired(&mut self, from: u32, to: u32) -> bool {
+    pub(super) fn retired(&mut self, from: u32, to: u32) -> bool {
         if to > from {
             return false;
         }
         if to != self.pc {
-            *self = Self {
-                pc: to,
-                ..Self::default()
-            };
+            self.pc = to;
+            self.count = 0;
         }
         self.count = self.count.saturating_add(1);
         self.count >= self.need
     }
 
-    fn asked(&mut self, waits: bool) {
+    pub(super) fn asked(&mut self, waits: bool) {
         if waits {
+            self.need = Self::FIRST;
             self.count = self.need - 1;
         } else {
             self.count = 0;

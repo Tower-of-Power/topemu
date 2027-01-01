@@ -356,9 +356,17 @@ fn a_run_stops_where_a_loop_begins_again() {
 
     // A loop that works is asked less and less often, but still asked.
     let (mut cpu, mut memory) = waiting(&[0xdd, 0x62, 0x6a, 0xfe]);
-    for turns in [8, 16, 32, 64, 128, 128, 128] {
+    for turns in [8, 16, 32, 64, 64, 64] {
         assert_eq!(cpu.run(&mut memory, 10_000), turns * 4);
         assert!(cpu.looping());
         assert_eq!(cpu.period(&mut memory, 256), None);
     }
+    // The next loop waits as long for its question. A proof ends that.
+    for need in [64, 1] {
+        assert!((1..need).all(|_| !cpu.turns.retired(9, 5)));
+        assert!(cpu.turns.retired(9, 5));
+        cpu.turns.asked(true);
+    }
+    assert!((1..8).all(|_| !cpu.turns.retired(9, 4)));
+    assert!(cpu.turns.retired(9, 4));
 }
