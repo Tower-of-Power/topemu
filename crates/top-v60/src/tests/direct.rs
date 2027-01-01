@@ -245,7 +245,7 @@ fn compare_turns(program: &[u8], counter: u32) -> u64 {
             assert_eq!(walk(&mut model, &mut reference), turn.strobes);
         }
         assert_eq!(cpu.snapshot(), model.snapshot(), "{program:x?} {count}");
-        assert!(memory.bytes == reference.bytes);
+        assert_eq!(memory.bytes, reference.bytes);
         if count == turn.most {
             // The count is at its end, so the program goes on.
             for _ in 0..turn.strobes {
