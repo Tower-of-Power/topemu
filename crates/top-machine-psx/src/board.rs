@@ -1342,7 +1342,7 @@ mod tests {
             board.store(address, width, 0xaabb_ccdd).unwrap();
             assert_eq!(board.load(0x0ffc, Width::Word), Ok(left));
             assert_eq!(board.load(address, width), Ok(read));
-            assert_eq!(board.fetch(0x0ffc), Ok(left));
+            assert_eq!(Bus::fetch(&mut board, 0x0ffc), Ok(left));
         }
         fill(&mut board).unwrap();
         board
