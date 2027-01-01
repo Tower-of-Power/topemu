@@ -50,7 +50,7 @@ pub struct SoundRegisters {
     areas: [i32; 4],
     /// The last clock edge of the speech chip.
     #[id(8)]
-    speech_at: u64,
+    pub(crate) speech_at: u64,
     #[id(9)]
     coupling: [i32; 2],
 }
