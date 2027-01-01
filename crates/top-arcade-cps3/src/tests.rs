@@ -14,6 +14,7 @@ use top_time::Time;
 mod cartridge;
 mod disc;
 mod display;
+mod edges;
 mod sound;
 mod storage;
 
@@ -166,6 +167,17 @@ fn trace(board: &mut Board, ticks: u64) -> Vec<(u64, Event)> {
     events
 }
 
+/// Reference for the event loop: visit the board at every tick.
+fn every_tick(board: &mut Board, ticks: u64) -> Vec<(u64, Event)> {
+    let mut events = Vec::new();
+    board.video.begin();
+    for _ in 0..ticks {
+        board.step(&mut |at, e| events.push((at, e)));
+    }
+    board.video.draw();
+    events
+}
+
 fn silent(board: &mut Board, ticks: u64) {
     board.advance(ticks, |_, _| {});
 }
@@ -194,7 +206,8 @@ fn digest(b: &Board) -> u64 {
 }
 
 // Compare every timestamp and observable effect, then every scalar and RAM
-// byte, with two distinct sets of caller boundaries and a silent replay.
+// byte, with two distinct sets of caller boundaries, a silent replay and
+// the loop that visits every tick.
 fn replay(board: Board, ticks: u64) -> Board {
     let mut m = synced(board);
     let mut slot = Slot::new(&m, m.sys.scalars());
@@ -207,6 +220,9 @@ fn replay(board: Board, ticks: u64) -> Board {
         m.sys.advance(n, |at, e| events.push((at, e)));
     }
     assert_eq!(events, reference);
+    assert_eq!(digest(&m.sys), expected);
+    load(&mut m, &mut slot).unwrap();
+    assert_eq!(every_tick(&mut m.sys, ticks), reference);
     assert_eq!(digest(&m.sys), expected);
     load(&mut m, &mut slot).unwrap();
     silent(&mut m.sys, ticks);
