@@ -4,7 +4,8 @@
 
 use crate::{
     Art, Board, Hardware, RegionError, Regions, Video, bus, m52, m58, map, sound,
-    sound::SoundBoard, sound_cycles,
+    sound::{MAX_COUNT, SoundBoard},
+    sound_cycles,
 };
 use core::num::NonZeroU32;
 use top_bus::Transaction;
