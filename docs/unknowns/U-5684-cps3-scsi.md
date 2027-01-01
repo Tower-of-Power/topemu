@@ -28,4 +28,10 @@ Record phase edges, controller status, IRQ, DREQ, command names, counts and timi
 
 ## Current implementation choice
 
-No driver yet. Use a separate initiator and a provisional asynchronous target profile. Do not declare a drive or unsupported track layout compatible on header identity alone.
+The controller is [`top-wd33c93`](../../crates/top-wd33c93/src/lib.rs). No board uses it yet. Use a provisional asynchronous target profile with it. Do not declare a drive or unsupported track layout compatible on header identity alone.
+
+Three choices of the controller wait for a measurement:
+
+- Bytes that the program has not taken from the FIFO hold back the next phase and the interrupt. The boot ROM stops reading when it sees the interrupt, so the chip or the board must do something like this.
+- Arbitration takes 42 clocks, the answer to a target 10 and a byte 4.
+- A transfer information command that the target stops early ends with 48 plus the phase. [W] reports 18 plus the phase.
