@@ -787,6 +787,81 @@ fn atomiswave_empty_slot_dma_completes_under_a_cached_poll_loop() {
     }
 }
 
+/// Writes `commands` to the boot flash through P2.
+fn emit_flash_commands(asm: &mut Sh4Asm, commands: &[(u32, u32)]) {
+    for &(at, value) in commands {
+        asm.mov_l_imm(5, 0xA000_0000 + at);
+        asm.mov_l_imm(6, value);
+        asm.store8(5, 6);
+    }
+}
+
+/// The firmware erases and programs the flash that it runs from.
+#[test]
+fn atomiswave_code_in_the_cache_rewrites_its_own_flash() {
+    const CCR: u32 = 0xFF00_001C;
+    const CACHES_ON: u32 = 0x0909;
+    const MARK: u32 = 0x600D_F00D;
+    for (area, cached) in [(0x8000_0000, true), (0xA000_0000, false)] {
+        let mut asm = Sh4Asm::new();
+        asm.write32(CCR, CACHES_ON);
+        asm.mov_l_imm(2, P2_RAM + 0x9000);
+        let after_jump = u32::try_from((asm.code.len() + 3) * 2).unwrap();
+        asm.mov_l_imm(7, area + after_jump);
+        asm.jmp(7);
+        asm.nop();
+        emit_flash_commands(
+            &mut asm,
+            &[
+                (0x555, 0xAA),
+                (0x2AA, 0x55),
+                (0x555, 0xA0),
+                (0x1_0000, 0x5A),
+            ],
+        );
+        // The flash is busy when this constant is read from it.
+        asm.mov_l_imm(7, MARK);
+        asm.store32(2, 7);
+        asm.mov_l_imm(3, 2_000);
+        asm.emit(0x4310); // DT R3
+        asm.emit(0x8BFD); // BF to the DT
+        emit_flash_commands(
+            &mut asm,
+            &[
+                (0x555, 0xAA),
+                (0x2AA, 0x55),
+                (0x555, 0x80),
+                (0x555, 0xAA),
+                (0x2AA, 0x55),
+                (0x1_4000, 0x30),
+            ],
+        );
+        // Count the polls in the second word.
+        asm.emit(0xE400); // MOV #0,R4
+        asm.load8(0, 5);
+        asm.emit(0x7401); // ADD #1,R4
+        asm.store32_disp(2, 1, 4);
+        asm.bra_back(5);
+        asm.nop();
+        let regions = assemble_aw_regions(&asm.finish(), None, None);
+        let mut system =
+            Arcade::power_on(BoardId::Atomiswave, &regions, 0, None, NonZeroU64::MIN).unwrap();
+        run(&mut system, 100_000_000);
+        let board = cabinet(&system).board();
+        let word = |at: usize| {
+            u32::from_le_bytes(board.main_ram().bytes()[at..at + 4].try_into().unwrap())
+        };
+        assert_eq!(word(0x9000) == MARK, cached, "{area:08X}");
+        if cached {
+            let flash = cabinet(&system).endpoints().boot_memory();
+            assert_eq!(flash.peek_flash_byte(0x1_0000), Some(0x5A));
+            assert!(flash.is_busy(), "the erase goes on");
+            assert!(word(0x9004) > 100, "{} polls", word(0x9004));
+            assert_eq!(board.sh4().cpu.expevt, 0);
+        }
+    }
+}
+
 #[test]
 fn atomiswave_channel_2_transfers_in_a_row_keep_every_unit() {
     let regions = assemble_aw_regions(&channel_2::program(), None, None);

@@ -724,7 +724,7 @@ fn native(
         || loaded
             .as_ref()
             .is_ok_and(DebugSession::using_svp_cartridge_boot);
-    let loaded = if wants_svp && let Some(path) = &firmware.svp {
+    let loaded = if wants_svp && let Some(path) = firmware.svp() {
         load(tmss, &svp_irom(path)?)
     } else {
         loaded

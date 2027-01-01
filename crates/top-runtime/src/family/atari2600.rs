@@ -12,6 +12,15 @@
 //! 3. The left stick places the first knob and the right stick the second, on the
 //!    controller that the player's rows name for the jack. Both do it from side to
 //!    side: a knob turns to the left and to the right, and each hand has one.
+//!
+//! Some games give player one the second paddle of a pair, in the right jack for
+//! one of them. The catalogue has that fact, and the session then names another
+//! table of the same controls ([`PortSet::binding_hints`]). There the two paddles
+//! of the jack of player one change places in the list above, and that jack has the
+//! rows of the first player and the mouse. A row that the player made for a
+//! paddle stays with that paddle.
+//!
+//! [`PortSet::binding_hints`]: top_host_api::PortSet::binding_hints
 
 use top_host_api::{
     DeviceControls, DevicePath,
@@ -20,7 +29,8 @@ use top_host_api::{
 use top_session::{
     A2600_AMIGA_MOUSE, A2600_ATARI_MOUSE, A2600_BOOSTER_GRIP, A2600_COMPUMATE, A2600_DRIVING,
     A2600_JOYSTICK, A2600_JOYSTICK_2B, A2600_KEYPAD, A2600_LIGHT_GUN, A2600_MEGA_DRIVE_PAD,
-    A2600_MINDLINK, A2600_PADDLE_PAIR, A2600_PADDLES, A2600_TRACKBALL,
+    A2600_MINDLINK, A2600_PADDLE_PAIR, A2600_PADDLES, A2600_PLAYER_ONE_SECOND,
+    A2600_PLAYER_TWO_PAIR, A2600_TRACKBALL,
 };
 
 use super::{DeviceDecl, FamilyRuntime, PortDecl};
@@ -47,17 +57,20 @@ const fn device(id: u32, label: &'static str) -> DeviceDecl {
     DeviceDecl {
         id,
         label,
-        controls: if id == A2600_PADDLES {
-            Some(&A2600_PADDLE_PAIR)
-        } else {
-            None
-        },
+        controls: None,
         keys: None,
     }
 }
 
-/// The last two are for the right jack only.
-const DEVICES: &[DeviceDecl] = &[
+/// The devices of a jack whose paddles have this table. The last two are for the
+/// right jack only.
+const fn devices(pair: &'static DeviceControls) -> [DeviceDecl; 16] {
+    let mut devices = DEVICES;
+    devices[1].controls = Some(pair);
+    devices
+}
+
+const DEVICES: [DeviceDecl; 16] = [
     device(A2600_JOYSTICK, "Joystick"),
     device(A2600_PADDLES, "Paddles"),
     device(A2600_DRIVING, "Driving controller"),
@@ -76,18 +89,42 @@ const DEVICES: &[DeviceDecl] = &[
     device(ATARI_VOX, "AtariVox"),
 ];
 
-const PORTS: &[PortDecl] = &[
-    PortDecl {
-        path: DevicePath::port(0),
-        label: "Left jack",
-        devices: DEVICES.split_at(DEVICES.len() - 2).0,
-    },
-    PortDecl {
-        path: DevicePath::port(1),
-        label: "Right jack",
-        devices: DEVICES,
-    },
-];
+const PLAIN: &[DeviceDecl] = &devices(&A2600_PADDLE_PAIR);
+const PLAYER_ONE: &[DeviceDecl] = &devices(&A2600_PLAYER_ONE_SECOND);
+const PLAYER_TWO: &[DeviceDecl] = &devices(&A2600_PLAYER_TWO_PAIR);
+
+const fn jacks(left: &'static [DeviceDecl], right: &'static [DeviceDecl]) -> [PortDecl; 2] {
+    [
+        PortDecl {
+            path: DevicePath::port(0),
+            label: "Left jack",
+            devices: left.split_at(left.len() - 2).0,
+        },
+        PortDecl {
+            path: DevicePath::port(1),
+            label: "Right jack",
+            devices: right,
+        },
+    ]
+}
+
+const PORTS: &[PortDecl] = &jacks(PLAIN, PLAIN);
+const LEFT_SECOND: &[PortDecl] = &jacks(PLAYER_ONE, PLAYER_TWO);
+const RIGHT_SECOND: &[PortDecl] = &jacks(PLAYER_TWO, PLAYER_ONE);
+
+/// The jacks with the tables that the running game gives their paddles, for a
+/// page that shows the default mapping.
+#[must_use]
+pub fn binding_ports(status: &crate::PortStatus) -> &'static [PortDecl] {
+    let second = |jack: usize| status.hints[jack] == Some(&A2600_PLAYER_ONE_SECOND);
+    if second(0) {
+        LEFT_SECOND
+    } else if second(1) {
+        RIGHT_SECOND
+    } else {
+        PORTS
+    }
+}
 
 impl FamilyRuntime for Atari2600 {
     fn ports(&self) -> &'static [PortDecl] {
@@ -102,9 +139,17 @@ impl FamilyRuntime for Atari2600 {
         first_of_kind: bool,
         older: &[Binding],
     ) -> Option<Vec<HostSource>> {
-        if device != &A2600_PADDLE_PAIR {
+        // The player whose older rows the pair follows, whether it has the mouse,
+        // and the paddle that comes first.
+        let (player, mouse, main) = if device == &A2600_PADDLE_PAIR {
+            (path.port, first_of_kind, 0)
+        } else if device == &A2600_PLAYER_ONE_SECOND {
+            (0, true, 1)
+        } else if device == &A2600_PLAYER_TWO_PAIR {
+            (1, false, 0)
+        } else {
             return None;
-        }
+        };
         let turned = |source, sensitivity| AxisBinding {
             source,
             sensitivity,
@@ -116,17 +161,17 @@ impl FamilyRuntime for Atari2600 {
                 // The controller of the player's rows, when they have one.
                 let slot = older
                     .iter()
-                    .filter(|row| row.port as u32 == path.port)
+                    .filter(|row| row.port as u32 == player)
                     .find_map(|row| row.control.slot())
-                    .unwrap_or_else(|| u8::try_from(path.port).unwrap_or(0));
-                let (stick, axis, ends) = if knob == 0 {
+                    .unwrap_or_else(|| u8::try_from(player).unwrap_or(0));
+                let (stick, axis, ends) = if knob == main {
                     (Side::Left, Axis::X, [Button::Left, Button::Right])
                 } else {
                     (Side::Right, Axis::Y, [Button::Up, Button::Down])
                 };
                 let like = turned(AxisSource::None, HELD);
-                row.extend(older_pairs(older, path.port, ends, like));
-                if first_of_kind {
+                row.extend(older_pairs(older, player, ends, like));
+                if mouse {
                     row.push(HostSource::Axis(turned(AxisSource::Mouse(axis), MOUSE)));
                 }
                 row.push(HostSource::Axis(
@@ -139,10 +184,11 @@ impl FamilyRuntime for Atari2600 {
                 ));
             }
             ControlKind::Action { bit, .. } => {
-                let button = if bit == 0 { Button::B } else { Button::A };
-                row.extend(older_controls(older, path.port, button).map(HostSource::Control));
-                if first_of_kind {
-                    let button = u8::from(bit != 0);
+                let other = u8::from(bit != 0) != main;
+                let button = if other { Button::A } else { Button::B };
+                row.extend(older_controls(older, player, button).map(HostSource::Control));
+                if mouse {
+                    let button = u8::from(other);
                     row.push(HostSource::Axis(AxisSource::MouseButton(button).into()));
                 }
             }
@@ -260,11 +306,25 @@ mod tests {
 
     impl Rig {
         fn new(controllers: [Controller; 2]) -> Self {
+            Self::with(session(controllers, false))
+        }
+
+        /// A game whose player one has the second paddle of this jack.
+        fn of_player_one(controllers: [Controller; 2], jack: usize) -> Self {
+            let mut settings = A2600Settings::new(Config {
+                controllers,
+                ..Config::default()
+            });
+            settings.player_one_second = Some(jack);
+            let rom = vec![0xea; 4096];
+            Self::with(A2600Session::new(settings, rom.into(), None, NonZeroU64::MIN).unwrap())
+        }
+
+        fn with(session: A2600Session) -> Self {
             let desk = Desk::default();
             let layout = Layout::Atari2600;
             let input = Input::for_layout(desk.clone(), layout.defaults(), layout)
                 .declares(Declares::Mixed);
-            let session = session(controllers, false);
             Self {
                 desk,
                 input,
@@ -361,6 +421,88 @@ mod tests {
         assert_eq!(samples.len(), 1);
         assert_eq!((samples[0].0, samples[0].1.actions), (0, 1));
         assert_near(&samples[0].1, [29_368, 32_768]);
+    }
+
+    /// Issue #5363: the mouse, the first button and the keys of the first player
+    /// are for the paddle that the game gives player one.
+    #[test]
+    fn the_mouse_turns_the_paddle_of_player_one() {
+        for (controllers, jack) in [
+            ([PADDLES, STICK], 0),
+            ([PADDLES, PADDLES], 0),
+            ([STICK, PADDLES], 1),
+            ([PADDLES, PADDLES], 1),
+        ] {
+            let mut rig = Rig::of_player_one(controllers, jack as usize);
+            let ports = controllers.iter().filter(|&&held| held == PADDLES).count();
+            assert_eq!(rig.field().len(), ports);
+            rig.mouse([10, 0], 1);
+            let samples = rig.field();
+            assert_eq!(samples.len(), 1, "jack {jack}");
+            assert_eq!((samples[0].0, samples[0].1.actions), (jack, 0x100));
+            assert_near(&samples[0].1, [32_768, 29_368]);
+            rig.mouse([0, 10], 2);
+            let samples = rig.field();
+            assert_eq!((samples[0].0, samples[0].1.actions), (jack, 1));
+            assert_near(&samples[0].1, [29_368, 29_368]);
+
+            // The right key and the left stick of the first player.
+            rig.press(Control::Key(0x4f), true);
+            let samples = rig.field();
+            let turned = samples.iter().find(|sample| sample.0 == jack).unwrap();
+            assert_near(&turned.1, [29_368, 27_868]);
+            rig.press(Control::Key(0x4f), false);
+            rig.desk.0.lock().unwrap().sticks[0] = [i16::MAX, 0, 0, 0];
+            let samples = rig.field();
+            let turned = samples.iter().find(|sample| sample.0 == jack).unwrap();
+            assert_eq!(turned.1.axes[1], 0);
+        }
+    }
+
+    /// The fact is a default: a row of the player's own stays with its paddle.
+    #[test]
+    fn an_own_row_wins_over_the_paddle_of_player_one() {
+        let mut rig = Rig::of_player_one([PADDLES, STICK], 0);
+        let key = option_key(DevicePath::port(0), A2600_PADDLE_PAIR.key, "first-knob");
+        let mouse = HostSource::Axis(AxisSource::Mouse(Axis::X).into());
+        let mut profiles = ProfileBindings::default();
+        let row = serde_json::to_string(&mouse).unwrap();
+        assert!(profiles.declared.read(&key, &row));
+        let key = option_key(DevicePath::port(0), A2600_PADDLE_PAIR.key, "second-knob");
+        assert!(profiles.declared.read(&key, "null"));
+        rig.input.configure(Layout::Atari2600.defaults(), profiles);
+        rig.field();
+        rig.mouse([10, 0], 0);
+        let sample = rig.field()[0].1;
+        assert!(sample.axes[0] < 32_768);
+        assert_eq!(sample.axes[1], 32_768);
+    }
+
+    /// Without paddles in the jack of player one, the fact changes nothing, and
+    /// the tables of a page are those of the session.
+    #[test]
+    fn the_fact_needs_paddles_in_its_jack() {
+        let mut session = Rig::of_player_one([PADDLES, STICK], 1).session;
+        let status = crate::PortStatus::read(session.ports());
+        assert_eq!(status.hints, [None; 8]);
+        assert_eq!(binding_ports(&status).as_ptr(), PORTS.as_ptr());
+
+        for (jack, hints) in [
+            (0, [&A2600_PLAYER_ONE_SECOND, &A2600_PLAYER_TWO_PAIR]),
+            (1, [&A2600_PLAYER_TWO_PAIR, &A2600_PLAYER_ONE_SECOND]),
+        ] {
+            let mut session = Rig::of_player_one([PADDLES; 2], jack).session;
+            let status = crate::PortStatus::read(session.ports());
+            assert_eq!(status.hints[..2], hints.map(Some));
+            for (port, hints) in binding_ports(&status).iter().zip(hints) {
+                assert_eq!(port.devices[1].controls, Some(hints));
+                assert_eq!(hints.validate(), Ok(()));
+                assert_eq!(hints.key, A2600_PADDLE_PAIR.key);
+                for (one, other) in hints.controls.iter().zip(A2600_PADDLE_PAIR.controls) {
+                    assert_eq!((one.key, one.kind), (other.key, other.kind));
+                }
+            }
+        }
     }
 
     /// A row of the older table drives the knob until the paddle has a row of

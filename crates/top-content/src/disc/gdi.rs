@@ -16,7 +16,8 @@ use super::coding::TimelineHasher;
 use super::cue;
 use super::error::{DiscError, ErrorKind};
 use super::import::{
-    CANCEL_STRIDE, ImportOptions, ResidentDisc, ensure_running, io_at, manifest_without_members,
+    CANCEL_STRIDE, ImportOptions, ResidentDisc, ensure_running, identity_step, io_at,
+    manifest_without_members,
 };
 use super::model::{BuiltDisc, BuiltTrack, FileRecord, IndexPoint};
 use super::preload::ImageReader;
@@ -180,6 +181,7 @@ pub(super) fn open(
     let toc = gdi_layout(&rows, &lengths).map_err(|error| invalid(path, error))?;
     let built = gdrom_built_disc(&toc);
     let sidecar = sidecar::load(path, None, &built)?;
+    let step = identity_step(toc.lead_out());
     let mut hashes = TimelineHasher::new(&built, &toc)?;
     let mut files = Vec::new();
     for (index, ((track, row), member)) in
@@ -229,6 +231,7 @@ pub(super) fn open(
         });
     }
     options.report(toc.lead_out(), toc.lead_out());
+    drop(step);
     ensure_running(options)?;
     if bytes != cue::read_bounded(path)? {
         return Err(source_changed(path));

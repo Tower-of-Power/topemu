@@ -459,6 +459,8 @@ pub struct PortStatus {
     pub console: Option<top_host_api::controls::DeviceInput>,
     /// The declared control that the host pointer drives.
     pub pointer: Option<HostPointer>,
+    /// The other default mapping that the session asks for, by port.
+    pub hints: [Option<&'static top_host_api::DeviceControls>; Self::PORTS],
 }
 
 /// What the host pointer is for the machine: the first pointer that a device in
@@ -516,6 +518,9 @@ impl PortStatus {
         {
             *device = ports.device(port);
             *levels = ports.device_state(DevicePath::port(port));
+        }
+        for (port, hints) in (0..).zip(&mut status.hints) {
+            *hints = ports.binding_hints(DevicePath::port(port));
         }
         for (port, units) in (0..).zip(&mut status.units) {
             for (socket, unit) in (1..).zip(units) {

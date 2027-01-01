@@ -3,13 +3,15 @@
 //! driver owns its additional banks, state and chip continuations.
 
 use crate::CabinetInput;
-use crate::drivers::{atomiswave, frogger, midway, naomi, test_board};
+use crate::drivers::{atarisy2, atomiswave, frogger, irem_m52, midway, naomi, test_board};
 use crate::{ArcadeMachine, BoardId, DriverInfo, LoadedRegions, MACHINE_TAG};
 use sha2::{Digest, Sha256};
+use top_arcade_atarisy2 as sys2;
 use top_arcade_cps1::{Board, Config, Scalars as CpsState};
 use top_arcade_cps2::{Board as Cps2Board, Scalars as Cps2State};
 use top_arcade_cps3::{Board as Cps3Board, Config as Cps3Config, Scalars as Cps3State};
 use top_arcade_frogger::Board as FroggerBoard;
+use top_arcade_irem_m52::Board as IremM52Board;
 use top_arcade_midway as mid;
 use top_arcade_model1 as model1;
 use top_arcade_system32 as sys32;
@@ -34,6 +36,8 @@ pub(crate) enum DriverConfig {
     Atomiswave(atomiswave::Config),
     Naomi(naomi::Config),
     Midway(mid::Config, midway::Wiring),
+    IremM52(top_arcade_irem_m52::Config),
+    AtariSystem2(sys2::Config),
 }
 
 #[derive(Clone, Copy)]
@@ -71,7 +75,9 @@ impl Parameters {
         match config {
             DriverConfig::Test
             | DriverConfig::Frogger(_)
+            | DriverConfig::IremM52(_)
             | DriverConfig::System32(_)
+            | DriverConfig::AtariSystem2(_)
             | DriverConfig::Cps3(_) => {}
             DriverConfig::Cps1(_, profile) | DriverConfig::Model1(_, profile) => {
                 hash.update([profile]);
@@ -102,15 +108,16 @@ impl Parameters {
             banks,
             config,
             continuations: match config {
-                DriverConfig::Midway(..) | DriverConfig::Test | DriverConfig::Atomiswave(_) => {
-                    [0; 2]
-                }
+                DriverConfig::Midway(..)
+                | DriverConfig::Test
+                | DriverConfig::AtariSystem2(_)
+                | DriverConfig::Atomiswave(_) => [0; 2],
                 DriverConfig::Cps3(_) => [Cps3Config::cpu_revisions(), 0],
                 DriverConfig::Cps1(..) | DriverConfig::Cps2(_) | DriverConfig::Model1(..) => {
                     top_core::cpu_identity::continuation_identity()
                 }
                 DriverConfig::Frogger(_) => [top_core::cpu_identity::z80_continuations(); 2],
-                DriverConfig::System32(_) | DriverConfig::Naomi(_) => {
+                DriverConfig::IremM52(_) | DriverConfig::System32(_) | DriverConfig::Naomi(_) => {
                     [top_core::cpu_identity::z80_continuations(), 0]
                 }
             },
@@ -179,10 +186,12 @@ impl Parameters {
                 name: "dips",
                 bytes: &self.banks[..1],
             },
-            DriverConfig::Midway(..) => IdentityField {
-                name: "dips",
-                bytes: &self.banks[..2],
-            },
+            DriverConfig::Midway(..) | DriverConfig::IremM52(_) | DriverConfig::AtariSystem2(_) => {
+                IdentityField {
+                    name: "dips",
+                    bytes: &self.banks[..2],
+                }
+            }
             DriverConfig::Cps1(..) | DriverConfig::Model1(..) => IdentityField {
                 name: "dips",
                 bytes: &self.banks,
@@ -255,6 +264,8 @@ enum Driver {
     Model1(model1::Scalars),
     Atomiswave(atomiswave::Scalars),
     Naomi(naomi::Scalars),
+    IremM52(irem_m52::State),
+    AtariSystem2(atarisy2::State),
     Midway(mid::Scalars, CabinetInput),
 }
 
@@ -273,6 +284,8 @@ macro_rules! active {
             Driver::Model1($value) => $op,
             Driver::Atomiswave($value) => $op,
             Driver::Naomi($value) => $op,
+            Driver::IremM52($value) => $op,
+            Driver::AtariSystem2($value) => $op,
             Driver::Midway($board, $held) => $midway,
         }
     };
@@ -290,6 +303,8 @@ macro_rules! describe_snapshots {
         model1::Scalars::$describe($w);
         atomiswave::Scalars::$describe($w);
         naomi::Scalars::$describe($w);
+        irem_m52::State::$describe($w);
+        atarisy2::State::$describe($w);
         CabinetInput::$describe($w);
         mid::Scalars::$describe($w);
     };
@@ -357,6 +372,9 @@ impl ScalarState for Scalars {
 
 const MIDWAY_INPUT: [u8; 4] = *b"AMIO";
 const INPUT_PATH: [u8; 4] = [8, 0, 0, 0];
+const ATARI_INPUT: [u8; 4] = *b"A2IO";
+/// After the instances of the board.
+const ATARI_INPUT_PATH: [u8; 4] = [11, 0, 0, 0];
 
 fn describe<T: Pod>(w: &mut impl Put, path: u8, tag: [u8; 4]) {
     w.put(&[path, 0, 0, 0]);
@@ -373,10 +391,14 @@ impl Parameters {
             behaviour_epoch: p.epoch,
             tables: ArcadeMachine::resource_table().fingerprint(),
             continuations: match p.config {
-                DriverConfig::Midway(..) | DriverConfig::Test | DriverConfig::Atomiswave(_) => &[],
-                DriverConfig::Cps3(_) | DriverConfig::System32(_) | DriverConfig::Naomi(_) => {
-                    &p.continuations[..1]
-                }
+                DriverConfig::Midway(..)
+                | DriverConfig::Test
+                | DriverConfig::AtariSystem2(_)
+                | DriverConfig::Atomiswave(_) => &[],
+                DriverConfig::Cps3(_)
+                | DriverConfig::System32(_)
+                | DriverConfig::Naomi(_)
+                | DriverConfig::IremM52(_) => &p.continuations[..1],
                 DriverConfig::Cps1(..)
                 | DriverConfig::Cps2(_)
                 | DriverConfig::Frogger(_)
@@ -410,7 +432,15 @@ impl ArcadeMachine {
                 Self::MidwayYUnit(b) => Driver::Midway(b.board.scalars(), b.held),
                 Self::MidwayTUnit(b) => Driver::Midway(b.board.scalars(), b.held),
                 Self::MidwayWolfUnit(b) => Driver::Midway(b.board.scalars(), b.held),
+                Self::AtariSystem2(b) => Driver::AtariSystem2(atarisy2::State {
+                    held: b.held,
+                    board: b.board.scalars(),
+                }),
                 Self::Frogger(b) => Driver::Frogger(frogger::State {
+                    input: b.input,
+                    board: b.board.scalars(),
+                }),
+                Self::IremM52(b) => Driver::IremM52(irem_m52::State {
                     input: b.input,
                     board: b.board.scalars(),
                 }),
@@ -458,7 +488,16 @@ impl Stateful for ArcadeMachine {
                 b.held = *held;
                 b.refresh();
             }
+            (Self::AtariSystem2(b), Driver::AtariSystem2(state)) => {
+                b.board.load_scalars(&state.board);
+                b.held = state.held;
+                b.refresh();
+            }
             (Self::Frogger(b), Driver::Frogger(state)) => {
+                b.input = state.input;
+                b.board.load_scalars(&state.board);
+            }
+            (Self::IremM52(b), Driver::IremM52(state)) => {
                 b.input = state.input;
                 b.board.load_scalars(&state.board);
             }
@@ -506,10 +545,20 @@ impl Stateful for ArcadeMachine {
                     _ => Err(StateError::Identity),
                 }
             }
+            (Driver::AtariSystem2(state), DriverConfig::AtariSystem2(cfg))
+                if state.held.input.valid() && state.board.inputs() == state.held.pins() =>
+            {
+                sys2::Board::validate_cut(&state.board, cfg, Time::arcade(s.header.tick))
+            }
             (Driver::Frogger(state), DriverConfig::Frogger(cfg))
                 if state.input.valid() && state.board.holds(frogger::contacts(state.input)) =>
             {
                 FroggerBoard::validate_cut(&state.board, cfg, Time::arcade(s.header.tick))
+            }
+            (Driver::IremM52(state), DriverConfig::IremM52(cfg))
+                if state.input.valid() && state.board.holds(irem_m52::contacts(state.input)) =>
+            {
+                IremM52Board::validate_cut(&state.board, cfg, Time::arcade(s.header.tick))
             }
             _ => Err(StateError::InvalidScalar),
         }
@@ -529,7 +578,11 @@ impl Stateful for ArcadeMachine {
             (Self::Cps2(b), Driver::Cps2(c)) => b.board.validate_attachments(c),
             (Self::Cps3(b), Driver::Cps3(c)) => b.board.validate_attachments(c),
             (Self::Frogger(b), Driver::Frogger(s)) => b.board.validate_attachments(&s.board),
+            (Self::IremM52(b), Driver::IremM52(s)) => b.board.validate_attachments(&s.board),
             (Self::System32(b), Driver::System32(s)) => b.board.validate_attachments(s),
+            (Self::AtariSystem2(b), Driver::AtariSystem2(s)) => {
+                b.board.validate_attachments(&s.board)
+            }
             (Self::Model1(b), Driver::Model1(s)) => b.board.validate_attachments(s),
             (Self::MidwayYUnit(b), Driver::Midway(s, _)) => b.board.validate_attachments(s),
             (Self::MidwayTUnit(b), Driver::Midway(s, _)) => b.board.validate_attachments(s),
@@ -542,6 +595,7 @@ impl Stateful for ArcadeMachine {
             Self::TestBoard(_) => {}
             Self::Cps1(b) => b.board.blocks(f),
             Self::Frogger(b) => b.board.blocks(f),
+            Self::IremM52(b) => b.board.blocks(f),
             Self::Cps2(b) => b.board.blocks(f),
             Self::Cps3(b) => b.board.blocks(f),
             Self::System32(b) => b.board.blocks(f),
@@ -551,6 +605,7 @@ impl Stateful for ArcadeMachine {
             Self::MidwayYUnit(b) => b.board.blocks(f),
             Self::MidwayTUnit(b) => b.board.blocks(f),
             Self::MidwayWolfUnit(b) => b.board.blocks(f),
+            Self::AtariSystem2(b) => b.board.blocks(f),
         }
     }
     fn blocks_mut<F: FnMut(&mut MemBlock)>(&mut self, f: F) {
@@ -558,6 +613,7 @@ impl Stateful for ArcadeMachine {
             Self::TestBoard(_) => {}
             Self::Cps1(b) => b.board.blocks_mut(f),
             Self::Frogger(b) => b.board.blocks_mut(f),
+            Self::IremM52(b) => b.board.blocks_mut(f),
             Self::Cps2(b) => b.board.blocks_mut(f),
             Self::Cps3(b) => b.board.blocks_mut(f),
             Self::System32(b) => b.board.blocks_mut(f),
@@ -567,6 +623,7 @@ impl Stateful for ArcadeMachine {
             Self::MidwayYUnit(b) => b.board.blocks_mut(f),
             Self::MidwayTUnit(b) => b.board.blocks_mut(f),
             Self::MidwayWolfUnit(b) => b.board.blocks_mut(f),
+            Self::AtariSystem2(b) => b.board.blocks_mut(f),
         }
     }
     // This static hook describes the original test board only. The positional
@@ -587,6 +644,14 @@ impl Stateful for ArcadeMachine {
             Self::Frogger(_) => {
                 describe::<Header>(w, 0, Self::CHUNK);
                 describe::<frogger::State>(w, 1, FroggerBoard::CHUNK);
+            }
+            Self::IremM52(_) => {
+                describe::<Header>(w, 0, Self::CHUNK);
+                describe::<irem_m52::State>(w, 1, IremM52Board::CHUNK);
+            }
+            Self::AtariSystem2(_) => {
+                describe::<Header>(w, 0, Self::CHUNK);
+                describe::<atarisy2::State>(w, 1, sys2::Board::CHUNK);
             }
             Self::Cps2(_) => {
                 describe::<Header>(w, 0, Self::CHUNK);
@@ -635,6 +700,8 @@ impl Stateful for ArcadeMachine {
                 Self::TestBoard(_) => test_board::State::WIRE_LEN,
                 Self::Cps1(_) => CpsState::WIRE_LEN,
                 Self::Frogger(_) => frogger::State::WIRE_LEN,
+                Self::IremM52(_) => irem_m52::State::WIRE_LEN,
+                Self::AtariSystem2(_) => atarisy2::State::WIRE_LEN,
                 Self::Cps2(_) => Cps2State::WIRE_LEN,
                 Self::Cps3(_) => Cps3State::WIRE_LEN,
                 Self::System32(_) => sys32::Scalars::WIRE_LEN,
@@ -672,9 +739,23 @@ impl Stateful for ArcadeMachine {
                     top_state::scalar_hash(INPUT_PATH, MIDWAY_INPUT, held),
                 );
             }
+            Driver::AtariSystem2(state) => {
+                state.board.hashes(&mut f);
+                f(
+                    ATARI_INPUT_PATH,
+                    ATARI_INPUT,
+                    top_state::scalar_hash(ATARI_INPUT_PATH, ATARI_INPUT, &state.held),
+                );
+            }
             Driver::Frogger(state) => {
                 let path = [1, 0, 0, 0];
                 let tag = FroggerBoard::CHUNK;
+                f(path, tag, top_state::scalar_hash(path, tag, &state.file()));
+                state.board.cpu_hashes(f);
+            }
+            Driver::IremM52(state) => {
+                let path = [1, 0, 0, 0];
+                let tag = IremM52Board::CHUNK;
                 f(path, tag, top_state::scalar_hash(path, tag, &state.file()));
                 state.board.cpu_hashes(f);
             }
@@ -693,6 +774,23 @@ struct FroggerFile {
 impl frogger::State {
     fn file(&self) -> FroggerFile {
         FroggerFile {
+            input: self.input,
+            board: self.board.latches(),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Pod)]
+struct IremM52File {
+    #[id(1)]
+    input: crate::CabinetInput,
+    #[id(2)]
+    board: top_arcade_irem_m52::Latches,
+}
+
+impl irem_m52::State {
+    fn file(&self) -> IremM52File {
+        IremM52File {
             input: self.input,
             board: self.board.latches(),
         }
@@ -739,6 +837,18 @@ impl FileMachine for ArcadeMachine {
                     held,
                 )
             }
+            Driver::AtariSystem2(state) => {
+                state.board.visit_file(v)?;
+                v.instance(
+                    ATARI_INPUT_PATH,
+                    &Schema {
+                        tag: ATARI_INPUT,
+                        version: 1,
+                        previous: None,
+                    },
+                    &mut state.held,
+                )
+            }
             Driver::Frogger(state) => {
                 let mut file = state.file();
                 v.instance(
@@ -754,12 +864,28 @@ impl FileMachine for ArcadeMachine {
                 state.board.set_latches(file.board);
                 state.board.visit_cpus(v)
             }
+            Driver::IremM52(state) => {
+                let mut file = state.file();
+                v.instance(
+                    [1, 0, 0, 0],
+                    &Schema {
+                        tag: IremM52Board::CHUNK,
+                        version: IremM52Board::VERSION,
+                        previous: None,
+                    },
+                    &mut file,
+                )?;
+                state.input = file.input;
+                state.board.set_latches(file.board);
+                state.board.visit_cpus(v)
+            }
         }
     }
 }
 #[test]
 fn arcade_layouts_are_locked() {
     file::assert_locked_layout(MIDWAY_INPUT, 1, file::layout::<CabinetInput>());
+    file::assert_locked_layout(ATARI_INPUT, 1, file::layout::<atarisy2::Held>());
     file::assert_locked_layout(*b"ARC0", 1, file::layout::<Header>());
     file::assert_locked_layout(*b"ARCT", 1, file::layout::<test_board::State>());
     file::assert_locked_layout(
@@ -885,5 +1011,80 @@ fn frogger_rejects_mismatched_cabinet_and_tick_before_restore() {
     state.input.switches.bits = CabinetSwitches::COIN1;
     assert_eq!(validate(&image), Err(StateError::InvalidScalar));
     image.driver = Driver::Test(test_board::State::new([0; test_board::NVRAM_LEN]));
+    assert_eq!(validate(&image), Err(StateError::InvalidScalar));
+}
+
+#[test]
+fn irem_m52_layout_is_locked() {
+    file::assert_locked_layout(
+        IremM52Board::CHUNK,
+        IremM52Board::VERSION,
+        file::layout::<IremM52File>(),
+    );
+}
+
+#[test]
+fn irem_m52_rejects_a_mismatched_cabinet_before_restore() {
+    use crate::{Arcade, CabinetSwitches, REGISTRY, assemble_regions};
+    use core::num::NonZeroU64;
+
+    let [main, sound, vector, colour] = irem_m52::diagnostic_programs();
+    let regions = assemble_regions(
+        &REGISTRY.resolve(irem_m52::DIAGNOSTIC.set).unwrap(),
+        &[
+            ("main", main.as_slice()),
+            ("sound", sound.as_slice()),
+            ("vector", vector.as_slice()),
+            ("colour", colour.as_slice()),
+        ][..],
+    )
+    .unwrap();
+    let system = Arcade::from_game(
+        &irem_m52::DIAGNOSTIC,
+        &regions,
+        &[0xfe, 0xfd],
+        None,
+        NonZeroU64::MIN,
+    )
+    .unwrap();
+    let machine = system.machine();
+    let mut image = machine.scalars();
+    let validate = |s: &Scalars| ArcadeMachine::validate(s, machine.config());
+    assert_eq!(validate(&image), Ok(()));
+    image.header.tick += 1;
+    assert_eq!(validate(&image), Err(StateError::InvalidScalar));
+    image.header.tick = 0;
+    let Driver::IremM52(state) = &mut image.driver else {
+        panic!("wrong driver");
+    };
+    state.input.switches.bits = CabinetSwitches::COIN1;
+    assert_eq!(validate(&image), Err(StateError::InvalidScalar));
+}
+
+#[test]
+fn atari_system_2_rejects_controls_that_the_board_does_not_hold() {
+    use crate::{Arcade, REGISTRY, assemble_regions, atarisy2};
+    use core::num::NonZeroU64;
+
+    let programs = atarisy2::diagnostic_programs();
+    let [a, b, c, d] = programs.each_ref().map(alloc::vec::Vec::as_slice);
+    let regions = assemble_regions(
+        &REGISTRY.resolve(atarisy2::DIAGNOSTIC.set).unwrap(),
+        &[("boot", a), ("main", b), ("sound", c), ("vectors", d)][..],
+    )
+    .unwrap();
+    let game = &atarisy2::DIAGNOSTIC;
+    let system = Arcade::from_game(game, &regions, &[0, 0xc0], None, NonZeroU64::MIN).unwrap();
+    let machine = system.machine();
+    let mut image = machine.scalars();
+    let validate = |s: &Scalars| ArcadeMachine::validate(s, machine.config());
+    assert_eq!(validate(&image), Ok(()));
+    image.header.tick += 1;
+    assert_eq!(validate(&image), Err(StateError::InvalidScalar));
+    image.header.tick = 0;
+    let Driver::AtariSystem2(state) = &mut image.driver else {
+        panic!("wrong driver");
+    };
+    state.held.axes[0] ^= 1;
     assert_eq!(validate(&image), Err(StateError::InvalidScalar));
 }

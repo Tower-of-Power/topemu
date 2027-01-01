@@ -430,6 +430,39 @@ fn loads_arrive_one_instruction_late() {
     assert_eq!(machine.reg(7), 9);
 }
 
+/// The second load of a register replaces the first one only if it succeeds.
+#[test]
+fn a_load_lands_when_the_next_load_of_its_register_fails() {
+    let data = BASE + 0x100;
+    let mut machine = Machine::new(&with(
+        &[(1, data), (2, 7), (4, 0x9000_0000)],
+        &[i(0x23, 1, 2, 0), i(0x23, 4, 2, 0)],
+    ));
+    machine.load(data, &[0x1234_5678]);
+    machine.steps(7);
+    assert_eq!(machine.reg(2), 7);
+    assert!(machine.step().exception.is_some());
+    assert_eq!(machine.reg(2), 0x1234_5678);
+    assert_eq!(machine.cpu.load_in_flight(), None);
+}
+
+/// The value on its way to register 0 is part of the state, and the register
+/// stays zero.
+#[test]
+fn a_load_of_register_zero_merges_in_flight() {
+    let data = BASE + 0x100;
+    let mut machine = Machine::new(&with(
+        &[(1, data)],
+        &[i(0x23, 1, 0, 4), i(0x26, 1, 0, 1), NOP],
+    ));
+    machine.load(data, &[0x4433_2211, 0x8877_6655]);
+    machine.steps(4);
+    let load = machine.cpu.load_in_flight().expect("a load in flight");
+    assert_eq!((load.register(), load.value()), (0, 0x8844_3322));
+    machine.step();
+    assert_eq!(machine.reg(0), 0);
+}
+
 #[test]
 fn narrow_loads_extend() {
     let data = BASE + 0x100;
