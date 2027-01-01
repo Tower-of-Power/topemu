@@ -114,6 +114,7 @@ pub(super) fn boot(start: &Start, folder: Option<SaveFolder>) -> io::Result<Cons
                 fram: cart.memory.as_deref(),
                 simms,
             },
+            None,
             NonZeroU64::MIN,
         )
         .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, format!("CPS-3 boot: {e:?}")))

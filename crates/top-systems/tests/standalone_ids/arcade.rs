@@ -508,6 +508,7 @@ fn cps3_arcade_identity_and_file_restore_bind_the_mounted_lanes() {
                 simms: Some(&patch),
                 ..Default::default()
             },
+            None,
             INSTANCE,
         )
         .is_err()

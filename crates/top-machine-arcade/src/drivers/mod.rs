@@ -17,7 +17,7 @@ pub mod test_board;
 use crate::Parameters;
 use top_arcade::romset::{atomiswave as aw_sets, naomi::cartridges as naomi_carts};
 use top_arcade::{CabinetInput, DipBank, DriverRegistry, GameDef};
-use top_core::{Exec, Execution};
+use top_core::{Exec, Execution, MediaFault};
 use top_state::StateError;
 use top_time::Time;
 
@@ -356,6 +356,13 @@ impl ArcadeMachine {
             Self::MidwayTUnit(c) => c.board.reset(),
             Self::MidwayWolfUnit(c) => c.board.reset(),
             Self::AtariSystem2(c) => c.board.reset(),
+        }
+    }
+    /// Why the host could not read the disc of the cabinet.
+    pub(crate) fn media_fault(&self) -> Option<&MediaFault> {
+        match self {
+            Self::Cps3(c) => c.board.media_fault(),
+            _ => None,
         }
     }
     pub(crate) fn advance<X: Exec>(&mut self, exec: &mut Execution<'_, X>, sink: &mut impl Sink) {

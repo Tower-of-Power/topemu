@@ -6,12 +6,12 @@ use crate::{
     md::NoMemory,
     save_set::{Lineage, SaveSet},
     set_output::Output,
-    system::stopped,
+    system::{cd_outcome, stopped},
 };
 use alloc::{boxed::Box, format, string::String, vec, vec::Vec};
 use core::num::NonZeroU64;
 use top_core::{
-    Slot, System,
+    CdMedia, Slot, System,
     arcade::{
         Arcade, ArcadeExt, ArcadeMachine, BoardId, DipBank, GameDef, KeptMemory, LoadedRegions,
         NvramKind, PlayerInput, ScreenOrientation, atarisy2,
@@ -180,17 +180,20 @@ impl ArcadeSession {
         Ok(Self::started(system, dips))
     }
 
-    /// Mount independently owned cabinet settings, cartridge FRAM and SIMMs.
+    /// Mount independently owned cabinet settings, cartridge FRAM and SIMMs,
+    /// with the disc of a set that installs from one.
     ///
     /// # Errors
-    /// Rejects an unsupported cartridge, mismatched base or malformed save.
+    /// Rejects an unsupported cartridge, mismatched base, malformed save or a
+    /// missing disc.
     pub fn boot_cps3(
         game: &'static GameDef,
         regions: &LoadedRegions,
         saves: cps3::Saves<'_>,
+        disc: Option<CdMedia>,
         instance: NonZeroU64,
     ) -> Result<Self, top_state::StateError> {
-        let system = Arcade::from_cps3(game, regions, saves, instance)?;
+        let system = Arcade::from_cps3(game, regions, saves, disc, instance)?;
         Ok(Self::started(system, &[]))
     }
 
@@ -418,15 +421,13 @@ impl ArcadeSession {
             .ok_or_else(|| stopped(from, from))?;
         let target = Time::arcade(next);
         self.video.samples.clear();
-        match self.system.run_arcade_with_output(
+        let outcome = self.system.run_arcade_with_output(
             &mut top_core::Play,
             target,
             &mut self.recovery,
             &mut self.video,
-        ) {
-            top_core::RunOutcome::Reached(_) => Ok(()),
-            _ => Err(stopped(self.cut(), target)),
-        }
+        );
+        cd_outcome(outcome, self.cut(), target, 0)
     }
 }
 impl CoreSession for ArcadeSession {

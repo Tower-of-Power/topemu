@@ -10,7 +10,7 @@ use crate::{
 };
 use core::num::NonZeroU64;
 use top_core::{
-    Composition, Exec, Execution, MachineOwner, Observer, Resource, ResourceTable, Rewind,
+    CdMedia, Composition, Exec, Execution, MachineOwner, Observer, Resource, ResourceTable, Rewind,
     RunOutcome, System, TableKind,
 };
 use top_state::{
@@ -157,6 +157,7 @@ impl Arcade {
                     eeprom: kept,
                     ..Default::default()
                 },
+                None,
                 instance,
             ),
             (BoardId::Frogger, [bank]) if kept.is_none() => Self::start(
@@ -207,18 +208,23 @@ impl Arcade {
         }
     }
 
-    /// Mount the cabinet settings and cartridge images before the first SH-2 edge.
+    /// Mount the cabinet settings and cartridge images before the first SH-2
+    /// edge, with the disc of a set that installs from one.
     ///
     /// # Errors
-    /// Rejects unsupported cartridges, mismatched regions and invalid saves.
+    /// Rejects unsupported cartridges, mismatched regions, invalid saves, a
+    /// missing disc and a disc for a set without one.
     pub fn from_cps3(
         game: &'static crate::GameDef,
         regions: &LoadedRegions,
         saves: crate::drivers::cps3::Saves<'_>,
+        disc: Option<CdMedia>,
         instance: NonZeroU64,
     ) -> Result<System<Self>, StateError> {
         Self::start(
-            Machine::Cps3(crate::drivers::cps3::Cabinet::new(game, regions, saves)?),
+            Machine::Cps3(crate::drivers::cps3::Cabinet::new(
+                game, regions, saves, disc,
+            )?),
             instance,
         )
     }
@@ -416,6 +422,10 @@ pub trait ArcadeExt {
     fn arcade_reset(&mut self) -> Result<(), StateError>;
 
     /// Runs to the exclusive target and gives picture and sound to `sink`.
+    ///
+    /// When the host cannot read the disc, the outcome is a media fault at the
+    /// target: the cabinet has run up to there with its drive standing still.
+    /// Every later run ends the same way until a state is loaded.
     fn run_arcade_with_output<X: Exec>(
         &mut self,
         exec: &mut X,
@@ -562,8 +572,12 @@ impl ArcadeExt for System<Arcade> {
         let mut pass = access.begin_pass();
         let mut run = Execution::new_reference(exec, target, &TABLE);
         pass.machine_mut().advance(&mut run, sink);
+        let fault = pass.machine_mut().media_fault().cloned();
         pass.commit(target);
-        RunOutcome::Reached(target)
+        match fault {
+            Some(fault) => RunOutcome::MediaFault { cut: target, fault },
+            None => RunOutcome::Reached(target),
+        }
     }
 
     fn arcade_file_requirements(
