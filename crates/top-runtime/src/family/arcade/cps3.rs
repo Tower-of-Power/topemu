@@ -13,7 +13,7 @@ use std::{io, num::NonZeroU64};
 use top_content::{MediumId, MediumScheme};
 use top_core::arcade::{GameDef, NvramKind, drivers::cps3::Saves};
 use top_host_api::{
-    SaveDecl, SaveId,
+    CoreSession, ExecutionProfile, SaveDecl, SaveId,
     saves::{ClockPart, FirstImage, SaveForm, SaveOwner, SaveSize},
 };
 use top_session::{
@@ -130,6 +130,11 @@ pub(super) fn boot(start: &Start, folder: Option<SaveFolder>) -> io::Result<Cons
             session.saves().detach(id, why);
         }
     }
+    if start.profile == ExecutionProfile::Play {
+        session
+            .switch_proved(start.profile)
+            .map_err(|e| io::Error::other(format!("CPS-3 profile: {e:?}")))?;
+    }
     Ok(Console {
         session,
         files: store,
@@ -149,7 +154,7 @@ mod tests {
         tool,
     };
     use std::{fs, time::Duration};
-    use top_content::arcade::{CPS3_MARKER, Error};
+    use top_content::arcade::{CPS3_MARKER, Error, MARKER};
     use top_core::arcade::{REGISTRY, assemble_regions};
 
     #[test]
@@ -205,6 +210,54 @@ mod tests {
     }
 
     #[test]
+    fn only_cps3_sets_offer_balanced_and_start_in_it() {
+        use ExecutionProfile::{Exact, Play};
+        use top_families::System::Arcade;
+        let scratch = Scratch::new();
+        let marker = scratch.0.join("diagnostic.arc");
+        fs::write(&marker, CPS3_MARKER).unwrap();
+        let mut config = Config::default();
+        assert!(config.set_launch_profile(Arcade, None, Play, Some(Play)));
+        for name in [&b"sfiii3n"[..], b"jojoba", CPS3_MARKER] {
+            let key = crate::content_key::image(name);
+            let limit = config.profile_ceiling(Arcade, Some(&key));
+            assert_eq!(
+                crate::execution::profiles(Arcade, limit),
+                [Exact, Play],
+                "{name:?}"
+            );
+            assert_eq!(Config::default().launch_profile(Arcade, &key), Exact);
+            assert_eq!(config.launch_profile(Arcade, &key), Play);
+        }
+        // The stored choice cannot start a board that has no such profile.
+        assert_eq!(config.profile_ceiling(Arcade, None), Exact);
+        for name in [&b"frogger"[..], b"mk2", MARKER, b"unknown"] {
+            let key = crate::content_key::image(name);
+            assert_eq!(config.profile_ceiling(Arcade, Some(&key)), Exact);
+            assert_eq!(config.launch_profile(Arcade, &key), Exact);
+        }
+        let key = crate::content_key::image(CPS3_MARKER);
+        for (config, profile) in [(Config::default(), Exact), (config, Play)] {
+            let content = RUNTIME
+                .whole_set(&marker, &scratch.0, &config, false)
+                .unwrap()
+                .unwrap();
+            let start = RUNTIME
+                .prepare(&StartRequest {
+                    config: &config,
+                    content: &content,
+                    firmware: &scratch.0,
+                    key: &key,
+                })
+                .unwrap();
+            let mut session = start.session().unwrap();
+            assert_eq!(session.execution().unwrap().selected, profile);
+            let frame = tool::run_frame(&mut *session, &tool::Frame::default()).unwrap();
+            assert_eq!((frame.width, frame.height, frame.peak), (384, 224, 4096));
+        }
+    }
+
+    #[test]
     fn cps3_confirmed_saves_round_trip_and_reject_a_corrupt_overlay() {
         let scratch = Scratch::new();
         let game = game(CPS3_MARKER).unwrap();
@@ -214,6 +267,7 @@ mod tests {
             regions: regions.into(),
             digest: crate::attachment::image_medium("cartridge", CPS3_MARKER).digest,
             dips: vec![],
+            profile: ExecutionProfile::Exact,
         };
         let open = || start.boot(Some(scratch.0.clone().into()));
         let mut console = open().unwrap();

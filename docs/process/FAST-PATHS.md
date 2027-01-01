@@ -66,6 +66,13 @@ Jaguar and Jaguar CD also offer Fast (Fastest). Their selectors and
 slowdown offers disclose the approximations below. Each can offer Fast
 directly from Exact while Play (Balanced) remains unqualified.
 
+CPS-3 offers Play (Balanced) and no Fast. Its Play adds only Proved paths
+in the SH-2: `crates/top-arcade-cps3/src/lib.rs`, "Fast path". It keeps the
+tag `exact`, so states and movies are valid in both profiles and a running
+game can change at the next cut. A board declares this in
+`BoardId::offers_balanced`. The other arcade boards run Exact alone and show
+no choice.
+
 The existing schedules keep their published tags and parameters. The
 cartridge uses `32x-play`, the CD tower uses `32xcd-play`, 3DO uses
 `tdo-play`, and both Jaguar boards use `jag-play`. The old name in a

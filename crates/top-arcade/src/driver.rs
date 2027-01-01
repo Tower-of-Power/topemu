@@ -39,6 +39,13 @@ impl BoardId {
             Self::MidwayWolfUnit => "midway_wolf_unit",
         }
     }
+
+    /// The board has Proved fast paths, so the player can choose Balanced
+    /// (ADR-0076). Every other board runs the Accurate model alone.
+    #[must_use]
+    pub const fn offers_balanced(self) -> bool {
+        matches!(self, Self::Cps3)
+    }
 }
 
 #[derive(Debug)]
