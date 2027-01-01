@@ -32,7 +32,7 @@
 //!
 //! - `docs/adr/0095-foundation-b-block-execution-and-lockstep.md` §3
 
-use alloc::collections::BTreeMap;
+use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::vec;
 use alloc::vec::Vec;
 
@@ -463,7 +463,9 @@ pub struct BlockCache<V> {
     /// length is a power of two.
     hints: Vec<u32>,
     page_index: BTreeMap<u64, Vec<BlockKey>>,
-    asid_index: BTreeMap<u16, Vec<BlockKey>>,
+    /// One address space can hold every block of the cache, so taking out one
+    /// key must not walk the others.
+    asid_index: BTreeMap<u16, BTreeSet<BlockKey>>,
     stats: CacheStats,
     log_removals: bool,
     removed: Vec<V>,
@@ -613,7 +615,7 @@ impl<V> BlockCache<V> {
         for page in span.pages() {
             self.page_index.entry(page).or_default().push(key);
         }
-        self.asid_index.entry(key.asid).or_default().push(key);
+        self.asid_index.entry(key.asid).or_default().insert(key);
         self.stats.insertions = self.stats.insertions.saturating_add(1);
         evicted
     }
@@ -922,7 +924,7 @@ impl<V> BlockCache<V> {
     fn remove_from_asid_index(&mut self, key: BlockKey) {
         let mut remove_bucket = false;
         if let Some(keys) = self.asid_index.get_mut(&key.asid) {
-            keys.retain(|&k| k != key);
+            keys.remove(&key);
             remove_bucket = keys.is_empty();
         }
         if remove_bucket {
