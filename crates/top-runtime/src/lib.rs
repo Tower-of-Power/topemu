@@ -141,8 +141,8 @@ use std::{
     time::Duration,
 };
 use top_host_api::{
-    DebugError, Effect, EventError, HostEvent, Level, Rule, RuleId, StateError, StepUnit,
-    StopReason, Time,
+    DebugError, DeviceControls, DeviceInput, DevicePath, Effect, EventError, HostEvent, Level,
+    PortSet, Rule, RuleId, StateError, StepUnit, StopReason, Time,
 };
 use top_session::{GuardError, PauseHandle};
 
@@ -726,6 +726,13 @@ type Inspection = Box<dyn FnOnce(Option<&dyn top_host_api::Probe>, Inspected) + 
 
 pub type EventPacket = std::sync::Weak<top_host_api::observe::ObservationPacket>;
 
+/// What a device declares and the levels that the machine holds for it.
+pub type DeviceReading = (&'static DeviceControls, DeviceInput);
+
+fn read_device(ports: &dyn PortSet, path: DevicePath) -> Option<DeviceReading> {
+    ports.controls(path).zip(ports.device_state(path))
+}
+
 enum Message {
     WatchProfile(Option<ProfileWatch>),
     AnswerProfile(ProfileOffer, bool, mpsc::Sender<ProfileReply>),
@@ -735,6 +742,7 @@ enum Message {
     Mld(MldOperation),
     Debug(DebugOperation),
     ReadEvents(mpsc::Sender<Option<EventPacket>>),
+    Device(DevicePath, mpsc::Sender<Option<DeviceReading>>),
     HostedSnapshot(mpsc::Sender<Option<libretro::HostedCoreSnapshot>>),
     HostedMemory(HostedMemoryRead),
     SetVsync(Option<top_host_api::Ratio>),
@@ -1347,6 +1355,17 @@ impl Runtime {
         self.send_message(Message::HostedMemory(Box::new(move |view| {
             let _ = send.send(read(view));
         })))?;
+        Ok(receive)
+    }
+
+    /// The declared controls of a device and the levels the machine holds,
+    /// read at the next command boundary.
+    ///
+    /// # Errors
+    /// Returns an error if the core thread has exited.
+    pub fn device(&self, path: DevicePath) -> io::Result<mpsc::Receiver<Option<DeviceReading>>> {
+        let (send, receive) = mpsc::channel();
+        self.send_message(Message::Device(path, send))?;
         Ok(receive)
     }
 
