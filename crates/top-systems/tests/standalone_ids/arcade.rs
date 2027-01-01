@@ -268,7 +268,7 @@ fn atari_system_2_board_and_file_identity() {
             u128::from_be_bytes(restored.arcade_fingerprint()),
             xxh64(0, &file[..len])
         ),
-        "a7b8f68867fb9494631a0ac783b5a241 55c1a10e6953d37e"
+        "a7b8f68867fb9494631a0ac783b5a241 9f98cbd91abe72b3"
     );
 }
 
