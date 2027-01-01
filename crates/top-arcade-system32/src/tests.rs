@@ -902,7 +902,11 @@ fn random_programs_meet_at_the_same_ticks() {
             0x13, 0x80, 0xf4, 0, 0, 4, 0, 0xf4, 0, 0, 4, 0, // enable IRQ
         ];
         write_byte(&mut code, 0xc0_001c, 6);
-        for _ in 0..4500 {
+        // Timer 0 with the shortest period. The first 400 writes leave the
+        // timers alone, so that it runs out at least once.
+        write_byte(&mut code, 0xd0_0009, 0);
+        write_byte(&mut code, 0xd0_0008, 1);
+        for step in 0..4500 {
             let [kind, lo, hi, byte] = noise().to_le_bytes();
             let offset = u32::from(lo) | u32::from(hi) << 8;
             match kind {
@@ -913,7 +917,10 @@ fn random_programs_meet_at_the_same_ticks() {
                     code.push(0xf3);
                     code.extend((0x20_f800 | offset & 0xff).to_le_bytes());
                 }
-                180..=239 => write_byte(&mut code, 0xd0_0000 | offset & 15, byte),
+                180..=239 => {
+                    let ports = if step < 400 { 7 } else { 15 };
+                    write_byte(&mut code, 0xd0_0000 | offset & ports, byte);
+                }
                 240..=252 => write_byte(&mut code, 0x31_ff00 | offset & 0xff, byte),
                 // Hold the sound CPU in reset for a moment.
                 _ => {
