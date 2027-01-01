@@ -9,9 +9,11 @@ description = "Operator-step YM2413 synthesizer for TopEmu."
 
 [dependencies]
 top-state = { path = "../top-state" }
+top-synth = { path = "../top-synth" }
 
 [lints]
 workspace = true
 
 [package.metadata.top-arch]
 layer = "chip"
+deps = ["top-synth"]
