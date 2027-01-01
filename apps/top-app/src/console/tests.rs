@@ -71,7 +71,7 @@ fn a_full_queue_loses_neither_an_error_nor_the_language() {
     let (feed, items) = Feed::new(1, None);
     feed.send(line("one"));
     feed.send(line("two"));
-    for number in 0..KEPT_ERRORS + 1 {
+    for number in 0..=KEPT_ERRORS {
         feed.send_error(line(&number.to_string()));
     }
     feed.set_language("ja");
