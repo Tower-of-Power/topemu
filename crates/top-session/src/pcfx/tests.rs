@@ -19,17 +19,12 @@ fn bios() -> PcfxBios {
 }
 
 fn boot(fxbmp: bool) -> PcfxSession {
-    let boot = PcfxBoot {
-        program: None,
-        bios: bios(),
-        fxbmp,
-        discs: Vec::new(),
-    };
+    let boot = PcfxBoot::disc(bios(), fxbmp, Vec::new());
     PcfxSession::boot(boot, NonZeroU64::MIN).unwrap()
 }
 
-/// A console with two discs that differ only in length.
-fn boot_discs() -> PcfxSession {
+/// Two discs that differ only in length.
+fn discs() -> Vec<top_core::CdMedia> {
     let disc = |lead_out| {
         let track = top_core::CdTrack {
             start: 0,
@@ -38,12 +33,11 @@ fn boot_discs() -> PcfxSession {
         };
         top_core::CdMedia::try_new(vec![track].into_boxed_slice(), lead_out).unwrap()
     };
-    let boot = PcfxBoot {
-        program: None,
-        bios: bios(),
-        fxbmp: false,
-        discs: vec![disc(152), disc(153)],
-    };
+    vec![disc(152), disc(153)]
+}
+
+fn boot_discs() -> PcfxSession {
+    let boot = PcfxBoot::disc(bios(), false, discs());
     PcfxSession::boot(boot, NonZeroU64::MIN).unwrap()
 }
 
@@ -191,23 +185,67 @@ fn discs_are_swapped_through_the_tray() {
 }
 
 #[test]
-fn a_movie_replays_a_disc_change() {
-    let mut session = boot_discs();
-    session.begin_movie().unwrap();
+fn a_console_powers_on_with_the_chosen_disc_and_devices() {
+    let ports = [PcfxPortDevice::Mouse, PcfxPortDevice::Pad];
+    let start = |first| {
+        let boot = PcfxBoot::disc(bios(), false, discs()).starting_with(ports, first);
+        PcfxSession::boot(boot, NonZeroU64::MIN)
+    };
+    let mut session = start(1).unwrap();
+    assert!(!session.ejected());
+    assert_eq!(session.image_index(), 1);
+    assert_eq!((session.device(0), session.device(1)), (Some(2), Some(1)));
+
+    // A power cycle queues the same start, in the same order.
+    let before = session.state_hash().unwrap();
+    field(&mut session);
+    assert_eq!(session.image_index(), 1);
+    session.reset(ResetKind::PowerOn).unwrap();
+    assert_eq!(session.state_hash().unwrap(), before);
+
+    assert_eq!(start(2).err(), Some(PcfxBiosError::DiscSet));
+    let empty = PcfxBoot::disc(bios(), false, Vec::new()).starting_with(ports, 1);
+    let refused = PcfxSession::boot(empty, NonZeroU64::MIN).err();
+    assert_eq!(refused, Some(PcfxBiosError::DiscSet));
+}
+
+#[test]
+fn a_movie_gets_what_the_console_started_with() {
+    let mut card = vec![0; PcfxSaveStore::FxBmp.capacity()];
+    card[7] = 9;
+    let formatted = boot(true);
+    let internal = formatted.backup(PcfxSaveStore::Internal).unwrap().0;
+    let named: Vec<_> = (1u8..)
+        .zip(discs())
+        .map(|(seed, disc)| disc.with_fingerprint([seed; 32]))
+        .collect();
+    let ports = [PcfxPortDevice::Pad, PcfxPortDevice::Mouse];
+    let mut session = PcfxSession::boot_with_backups(
+        PcfxBoot::disc(bios(), true, named).starting_with(ports, 1),
+        NonZeroU64::MIN,
+        Some(internal),
+        Some(&card),
+    )
+    .unwrap();
+    let media = session.movie_media().unwrap();
+    assert_eq!(media.discs, [([1; 32], 152), ([2; 32], 153)]);
+    assert_eq!((media.first, media.ports), (Some(1), ports));
+    // A memory that starts as the console formats it is no save.
+    assert_eq!(media.saves, [None, Some(card.into_boxed_slice())]);
+    assert_eq!(media.bios.bytes, 1 << 20);
+
+    // Later changes are records of the movie.
+    session.set_device(0, 0).unwrap();
     session.set_ejected(true).unwrap();
     field(&mut session);
-    session.set_image_index(1).unwrap();
-    session.set_ejected(false).unwrap();
-    field(&mut session);
-    let movie = session.finish_movie().unwrap();
-    let movie = PcfxMovie::decode(&movie.encode().unwrap()).unwrap();
-    let mut replay = boot_discs();
-    replay.play_movie(&movie).unwrap();
-    while replay.cut().edge < movie.end().edge {
-        field(&mut replay);
-    }
-    assert_eq!(replay.image_index(), 1);
-    assert_eq!(replay.state_hash().unwrap(), session.state_hash().unwrap());
+    session.reset(ResetKind::PowerOn).unwrap();
+    assert_eq!(session.movie_media().unwrap(), media);
+    assert_eq!(session.unrecordable_part(), None);
+
+    // Nothing tells which file a disc without a fingerprint is.
+    let unnamed = boot_discs();
+    assert_eq!(unnamed.movie_media(), None);
+    assert!(unnamed.unrecordable_part().is_some());
 }
 
 #[test]
@@ -324,56 +362,6 @@ fn run_ahead_leaves_the_retained_timeline_unchanged() {
 }
 
 #[test]
-fn a_movie_replays_inputs_device_swaps_and_resets() {
-    let mut session = boot(false);
-    session.begin_movie().unwrap();
-    pad(&mut session, 1 << 3).unwrap();
-    session.set_device(1, 2).unwrap();
-    field(&mut session);
-    session.reset(ResetKind::Soft).unwrap();
-    assert_eq!(session.reset(ResetKind::PowerOn), Err(EventError::Refused));
-    // An input stamped after the next cut.
-    session
-        .submit_input(
-            Time::pcfx(session.cut().edge + 1_232),
-            PcfxHostEvent::Pad {
-                port: 0,
-                buttons: 2,
-            },
-        )
-        .unwrap();
-    field(&mut session);
-    // A recording is not thrown away for a playback.
-    let earlier = session.finish_movie().unwrap();
-    session.begin_movie().unwrap();
-    assert_eq!(session.play_movie(&earlier), Err(StateError::Refused));
-    assert!(session.finish_movie().is_some());
-    let movie = earlier;
-    let expected = (session.cut(), session.state_hash().unwrap());
-
-    let movie = PcfxMovie::decode(&movie.encode().unwrap()).unwrap();
-    assert_eq!(movie.entries().len(), 4);
-    let mut replay = boot(false);
-    replay.play_movie(&movie).unwrap();
-    assert_eq!(pad(&mut replay, 1), Err(EventError::Refused));
-    assert_eq!(
-        replay.save_bytes(StateContext::File),
-        Err(StateError::Refused)
-    );
-    assert_eq!(replay.play_movie(&movie), Err(StateError::Refused));
-    while replay.cut().edge < movie.end().edge {
-        field(&mut replay);
-    }
-    assert_eq!((replay.cut(), replay.state_hash().unwrap()), expected);
-    field(&mut replay);
-    assert!(!replay.playing_movie());
-
-    let mut corrupt: Vec<u8> = movie.encode().unwrap();
-    corrupt[20] ^= 1;
-    assert!(PcfxMovie::decode(&corrupt).is_err());
-}
-
-#[test]
 fn power_cycle_keeps_what_is_plugged_in() {
     let mut session = boot(true);
     session.set_device(1, 2).unwrap();
@@ -422,22 +410,14 @@ fn upload(first: u8, last: u8) -> PcfxSession {
 }
 
 #[test]
-fn fxga_upload_states_rewind_movies_and_power_cycle_share_launch_identity() {
+fn fxga_upload_states_rewind_and_power_cycle_share_launch_identity() {
     let mut session = upload(1, 2);
     let initial = session.save_bytes(StateContext::File).unwrap();
     let mut different = upload(2, 1);
     assert_ne!(session.launch_fingerprint(), different.launch_fingerprint());
     assert!(different.load_bytes(StateContext::File, &initial).is_err());
 
-    session.begin_movie().unwrap();
     field(&mut session);
-    let movie = session.finish_movie().unwrap();
-    assert!(different.play_movie(&movie).is_err());
-    let mut replay = upload(1, 2);
-    replay.play_movie(&movie).unwrap();
-    field(&mut replay);
-    assert_eq!(replay.state_hash().unwrap(), session.state_hash().unwrap());
-
     assert!(session.configure_rewind(32 << 20, 8));
     let before = session.state_hash().unwrap();
     let capture = session.capture_rewind().unwrap().unwrap();
@@ -520,7 +500,6 @@ fn fxga_debugger_inspects_buffers_and_shares_opt_in_command_capture() {
     assert!(captured.any(|event| *event == fifo.recent_commands[0]));
 }
 
-/// A movie recorded with run-ahead on stays standard.
 #[test]
 fn run_ahead_does_not_alter_the_machine() {
     let mut session = boot(false);
@@ -536,4 +515,15 @@ fn run_ahead_does_not_alter_the_machine() {
             .iter()
             .any(|entry| entry.class == top_host_api::EnhancementClass::InformedPresentation)
     );
+    // A movie binds to the configuration, so run-ahead is not part of it.
+    session.set_run_ahead(None).unwrap();
+    let plain = top_host_api::entry_list(&[], &session.integrity());
+    let configuration = |entries: &[top_host_api::wire::Entry]| {
+        entries
+            .iter()
+            .filter(|entry| entry.class == top_host_api::EnhancementClass::Configuration)
+            .map(|entry| entry.id.clone())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(configuration(&entries), configuration(&plain));
 }

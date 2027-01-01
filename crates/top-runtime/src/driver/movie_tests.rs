@@ -38,6 +38,7 @@ mod nes;
 mod ngp;
 mod odyssey;
 mod pce;
+mod pcfx;
 mod pippin;
 mod registry;
 mod roll;

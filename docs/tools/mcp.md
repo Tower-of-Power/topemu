@@ -210,8 +210,10 @@ session.close      {"session":"ref"}
   or taps (`hold_frames`, optional `wait_frames`) one bound MAME key by its
   binding `key`, `token` or RetroPad name without changing other held controls.
   `input.console {"action":"coin1"}` pulses one unambiguous mapped token for
-  one field and restores held levels. `session.reset {"kind":"soft"}` applies
-  on the next field. Reopen for power-on.
+  one field and restores held levels. An arcade switch stays down for all of
+  `step_frames`. Give a coin about six, because a program that debounces the
+  input ignores a one-field press. `session.reset {"kind":"soft"}` applies on
+  the next field. Reopen for power-on.
 - For `zx81`, open with `"media":{"cass":"/absolute/path/to/program.p"}`.
   The tape starts stopped. After entering `LOAD ""`, send
   `media.tape {"action":"play"}` and advance fields. Actions `status`, `play`,

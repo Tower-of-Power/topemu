@@ -1,9 +1,14 @@
 // SPDX-License-Identifier: MPL-2.0
-use super::*;
+use super::{
+    movie_tests::{answered, disc_state, mode, reproduces, run_fields, saved},
+    *,
+};
 use crate::{launch::pcfx as console, library::ListedDisc};
 use std::sync::atomic::AtomicBool;
 use top_content::{DiscFamily, PcfxBoard};
+use top_runtime::movie::{MovieMode, MovieStart};
 use top_session::{PcfxBiosError, PcfxBiosRevision, PcfxSaveStore, pcfx_backup_filename};
+use top_ui::shell::{DiscKind, MovieOffer};
 
 #[path = "../../../../testroms/pcfx/v810.rs"]
 mod v810;
@@ -161,7 +166,7 @@ fn audio_cd_can_be_opened_explicitly_as_pcfx() {
 
 /// Open both backup write gates, increment one low-lane cell in each
 /// store by a different amount, then spin at a known breakpoint.
-fn boot(app: &mut Desktop) -> u32 {
+fn backup_image() -> (Vec<u8>, u32) {
     let mut asm = v810::Asm::new();
     asm.op16(0x10, 3, 2);
     asm.op32(0x3c, 0, 2, 0x0c80);
@@ -173,7 +178,11 @@ fn boot(app: &mut Desktop) -> u32 {
     }
     let pc = v810::BOOT_BASE + u32::try_from(asm.offset()).unwrap();
     asm.branch(5, 0);
-    let image = v810::boot_image(&asm.finish());
+    (v810::boot_image(&asm.finish()), pc)
+}
+
+fn boot(app: &mut Desktop) -> u32 {
+    let (image, pc) = backup_image();
     let staged = console::tests::synthetic(&app.config.settings, &app.folders, image);
     app.switch(staged, None, None).unwrap();
     assert!(app.dialog.is_none());
@@ -318,5 +327,87 @@ fn slot_round_trip_and_v810_instruction_breakpoint() {
     assert!(stop.stops.iter().any(|hit| {
         hit.source == top_session::PCFX_V810 && hit.detail == StopDetail::Instruction { pc }
     }));
+    app.close().unwrap();
+}
+
+/// The movie has the card, the devices, the disc in the tray and the saves. A
+/// playback leaves the saves of the player as they are.
+#[test]
+fn a_movie_plays_on_the_console_it_was_made_on() {
+    let scratch = Scratch::new("pcfx-movie");
+    let mut app = desktop(&scratch.0.join("config"));
+    let discs = ["First", "Second"].map(|name| {
+        let mut blocks = [[0; 2048]; 4];
+        blocks[0][..name.len()].copy_from_slice(name.as_bytes());
+        let [cue, _] = write_disc_formats(&scratch.0, name, &[Some(&blocks)]);
+        cue
+    });
+    let stage = |app: &Desktop| {
+        let (image, _) = backup_image();
+        let config = &app.config.settings;
+        console::tests::synthetic_discs(config, &app.folders, &discs, image)
+    };
+    let options = &mut app.config.settings.options;
+    options.insert(top_session::PCFX_FXBMP_KEY.into(), "on".into());
+    options.insert(console::PORTS[1].into(), "mouse".into());
+    let staged = stage(&app);
+    app.switch(staged, None, None).unwrap();
+    assert!(app.dialog.is_none());
+    barrier(&mut app);
+    let running = game(&mut app);
+    assert!(movies::can_record(running));
+    assert_eq!(movies::start_offer(running), Some(MovieOffer::Ready));
+    assert!(movies::can_play(running));
+    let internal = running.files.save.clone();
+    let card = internal.with_file_name(pcfx_backup_filename(PcfxSaveStore::FxBmp));
+    run_fields(&mut app, 2);
+    app.toggle_movie().unwrap();
+    answered(&mut app);
+    run_fields(&mut app, 2);
+    let here = saved(&mut app);
+    assert!(matches!(here.start, MovieStart::Cut(_)));
+
+    let mut staged = stage(&app);
+    staged.record_from_start();
+    app.start_with_movie(staged, None).unwrap();
+    answered(&mut app);
+    assert_eq!(mode(&mut app), Some(MovieMode::Recording));
+    run_fields(&mut app, 1);
+    app.game_command(ShellCommand::CdTray(true)).unwrap();
+    app.game_command(ShellCommand::CdDisc(0)).unwrap();
+    run_fields(&mut app, 1);
+    app.game_command(ShellCommand::CdTray(false)).unwrap();
+    run_fields(&mut app, 3);
+    let start = saved(&mut app);
+    assert!(matches!(start.start, MovieStart::PowerOn { .. }));
+
+    // The settings of the player are other ones by now.
+    let options = &mut app.config.settings.options;
+    options.insert(top_session::PCFX_FXBMP_KEY.into(), "off".into());
+    options.insert(console::PORTS[0].into(), "mouse".into());
+    options.insert(console::PORTS[1].into(), "none".into());
+    for (what, movie, disc) in [("from here", here, 1), ("from power-on", start, 0)] {
+        let mut staged = stage(&app);
+        let folders = &app.folders;
+        staged
+            .set_movie(movie, &app.config.settings, folders)
+            .unwrap();
+        app.start_with_movie(staged, None).unwrap();
+        reproduces(&mut app, what);
+        assert_eq!(disc_state(&mut app), (false, 2, disc), "{what}");
+        let running = game(&mut app);
+        let mounted = running.cd.as_ref().unwrap();
+        assert!(matches!(
+            mounted.reading.kind,
+            DiscKind::PcFx { fxbmp: true }
+        ));
+        let status = running.core.runtime.status();
+        assert_eq!(status.port_one_device, Some(top_session::PCFX_PAD));
+        assert_eq!(status.port_two_device, Some(top_session::PCFX_MOUSE));
+        // Two starts of the player wrote to the files, and no playback did.
+        for (path, value) in [(&internal, 2), (&card, 4)] {
+            assert_eq!(fs::read(path).unwrap()[4096], value, "{what}");
+        }
+    }
     app.close().unwrap();
 }

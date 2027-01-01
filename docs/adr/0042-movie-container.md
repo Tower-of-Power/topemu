@@ -13,7 +13,8 @@
   the Game Boy Advance cut: `GbaMovie` in §1.2, the card row in the table of
   L5, the cheat list and the card swipe in L7, and its rows in §2.13; and for
   the Neo Geo Pocket cut: `NgpMovie` and `PortMovie` in §1.2 and its row in
-  §2.13
+  §2.13; and for the PC-FX cut: the note on port changes and `PcfxMovie` in
+  §1.2 and its row in §2.13
 - Date: 2026-12-23
 - Deciders: owner, delegated to the architecture guardian, who approved the
   direction, named seven points (revision 2) and accepted revision 3 on
@@ -156,7 +157,9 @@ the session's port control directly and pushes no event
 (`crates/top-runtime/src/driver.rs:1144`, `:1407-1420`,
 `crates/top-runtime/src/session.rs:187-192`). Some families change a port
 through an option or attach event instead; the 3DO and the PC-FX have no
-event for it. A recorder that listened only at the two event sites would
+event for it (the PC-FX got one since: step 10 of
+[ADR-0065](0065-controls-pointers-and-vibration.md) made its port change the `PortDevice`
+event). A recorder that listened only at the two event sites would
 miss such a change. The driver also accepts a command's event while the
 machine stands inside a field at a debugger stop, where the bench refuses
 (`crates/top-workbench/src/bench.rs:417-424`, `:994-999`).
@@ -203,7 +206,7 @@ identity describes, with no checkpoint:
 | `GbaLinkMovie` (now removed) | `gba/link/movie.rs` | `GBLKMOV\x01` |
 | `SnesMovie` | `crates/top-session/src/snes/movie.rs:84` | `TOPSNESM` version 2 (`:24-25`) |
 | `PceMovie` | `crates/top-session/src/pce/movie.rs:32` | `TOPPCEMV\x01` (`:20`) |
-| `PcfxMovie` | `crates/top-session/src/pcfx/movie.rs:32` | `TOPPCFXM` version 1 (`:15-16`) |
+| `PcfxMovie` (now removed) | `pcfx/movie.rs` | `TOPPCFXM` version 1 |
 | `LynxMovie` | `crates/top-session/src/lynx/movie.rs:27` | `TOPLYNXM` version 1 (`:12-13`) |
 | `LynxLinkMovie` | `crates/top-session/src/lynx_link.rs:1210` | `TOPLXLKM` (`:46`) |
 | `JagMovie` (now removed) | `jag/movie.rs` | `TOPJAGM\x01` |
@@ -1065,7 +1068,7 @@ counted) and the step each waits for:
 | SNES | `snes/movie.rs` | 677 | Done for cartridges. The Super Game Boy, the XBAND, the MSU-1, the ST018, the Satellaview and the Sufami Turbo do not record yet |
 | NES | `nes/movie.rs` | 117 | Done for cartridges and the Famicom Disk System. Family BASIC does not record yet; the loader has no Famicom Network System, VS. System or PlayChoice-10 |
 | PC Engine | `pce/movie.rs` | 296 | |
-| PC-FX | `pcfx/movie.rs` | 268 | Step 10: it has no event for a port change |
+| PC-FX | `pcfx/movie.rs` | 268 | Done for the PC-FX and the PC-FXGA, with discs, a direct upload or an empty tray. The desktop does not offer a movie for an empty tray |
 | Game Boy Advance | `gba/movie.rs` | 463 | Done, with cheat lists (step 11) and card swipes |
 | Game Boy Advance, link | `gba/link/movie.rs` | 265 | Done, for two to four consoles in the fused form. The link window has no control for it yet, as the other link windows have none |
 | Jaguar | `jag/movie.rs` | 219 | Done for cartridges on their own board, in the Exact profile. The machines that do not record yet are named below |

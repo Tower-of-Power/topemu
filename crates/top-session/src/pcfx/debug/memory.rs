@@ -187,14 +187,6 @@ impl PcfxSession {
         (space != PCFX_BIOS && address < bytes.len() as u64).then_some((space, address))
     }
 
-    fn admit_mutation(&self) -> Result<(), DebugError> {
-        self.admit_debug()?;
-        if self.recording.is_some() {
-            return Err(DebugError::Refused);
-        }
-        Ok(())
-    }
-
     pub(super) fn timed_debug_write(
         &mut self,
         space: AddressSpace,
@@ -203,7 +195,7 @@ impl PcfxSession {
         value: u64,
         at: Time,
     ) -> Result<(), DebugError> {
-        self.admit_mutation()?;
+        self.admit_debug()?;
         let bus = match space {
             PCFX_MEMORY => PcfxSpace::Memory,
             PCFX_IO => PcfxSpace::Io,
@@ -252,7 +244,7 @@ impl PcfxSession {
         bytes: &[u8],
         at: Time,
     ) -> Result<(), DebugError> {
-        self.admit_mutation()?;
+        self.admit_debug()?;
         let cut = self.cut();
         if at.domain != cut.domain || at.edge > cut.edge {
             return Err(DebugError::InvalidTarget);
@@ -294,7 +286,7 @@ impl PcfxSession {
         bytes: &[u8],
         origin: MutationOrigin,
     ) -> Result<(), DebugError> {
-        self.admit_mutation()?;
+        self.admit_debug()?;
         storage_kind(space)?;
         if bytes.is_empty() || bytes.len() > MAX_SINGLE_TXN_BYTES {
             return Err(DebugError::InvalidTarget);
@@ -318,7 +310,7 @@ impl PcfxSession {
         &mut self,
         pokes: &[RegisterPoke],
     ) -> Result<(), DebugError> {
-        self.admit_mutation()?;
+        self.admit_debug()?;
         if pokes.len() > v810::GPRS.len() + v810::SYSTEM_REGISTERS.len() + 1 {
             return Err(DebugError::InvalidTarget);
         }
@@ -482,7 +474,7 @@ impl PcfxSession {
     }
 
     pub(super) fn debug_undo_redo(&mut self, undo: bool) -> Result<(), DebugError> {
-        self.admit_mutation()?;
+        self.admit_debug()?;
         let debug = self.debug.as_deref().ok_or(DebugError::Unavailable)?;
         let batch = debug.journal.head_batch(self.cut(), debug.epoch);
         let head = batch.first().ok_or(DebugError::Unavailable)?;
@@ -521,7 +513,7 @@ impl PcfxSession {
         address: u64,
         len: u64,
     ) -> Result<u64, DebugError> {
-        self.admit_mutation()?;
+        self.admit_debug()?;
         storage_kind(space)?;
         let len = usize::try_from(len)
             .ok()
@@ -639,7 +631,7 @@ impl PcfxSession {
         revision: &MemorySearchRevision,
         address: u64,
     ) -> Result<u64, DebugError> {
-        self.admit_mutation()?;
+        self.admit_debug()?;
         let search = self
             .debug
             .as_deref()
