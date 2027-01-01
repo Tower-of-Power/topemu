@@ -1673,3 +1673,8 @@ fn diagnostic_log(message: &str) {
 
 #[cfg(test)]
 mod tests;
+
+// The V810 program builder that the PC-FX tests of this crate share.
+#[cfg(test)]
+#[path = "../../../testroms/pcfx/v810.rs"]
+mod v810_fixture;

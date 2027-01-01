@@ -13,7 +13,7 @@ use top_core::{
 use top_host_api::{StateContext, StateError, StateToken};
 use top_state::{HashCache, Put, Scratch, StateHash, Xxh64, file};
 
-use super::{PcfxSession, movie::Playback, present::Capture, present::PcfxPresentation};
+use super::{PcfxSession, present::Capture, present::PcfxPresentation};
 use crate::{
     FrameDigests, RewindCapture, RewindResult,
     history::History,
@@ -61,7 +61,6 @@ pub struct PcfxCheckpoint {
     capture: Option<Capture>,
     picture: PcfxPresentation,
     digests: Option<FrameDigests>,
-    playback: Option<Playback>,
     private: bool,
     selected: u8,
 }
@@ -93,13 +92,12 @@ impl PcfxSession {
             capture: self.capture_open.then(|| self.capture.clone()),
             picture: self.picture.clone(),
             digests: self.digests,
-            playback: self.playback.clone(),
             private: self.private,
             selected: self.selected,
         })
     }
 
-    /// Restore a same-instance checkpoint, including any movie replay cursor.
+    /// Restore a same-instance checkpoint.
     ///
     /// # Errors
     /// Refuses integrity claims and Slots from another instance.
@@ -121,7 +119,6 @@ impl PcfxSession {
         }
         self.picture.clone_from(&checkpoint.picture);
         self.digests = checkpoint.digests;
-        self.playback.clone_from(&checkpoint.playback);
         self.private = checkpoint.private;
         self.selected = checkpoint.selected;
         Ok(())
@@ -167,12 +164,8 @@ impl PcfxSession {
     /// partial cut the output prefix stays with the running session.
     ///
     /// # Errors
-    /// Refuses unsupported contexts, a movie with inputs left to replay (the
-    /// envelope holds no replay cursor; checkpoints do) and provisional cuts.
+    /// Refuses unsupported contexts and provisional cuts.
     pub fn save_bytes(&mut self, context: StateContext) -> Result<Vec<u8>, StateError> {
-        if self.replaying() {
-            return Err(StateError::Refused);
-        }
         let mut bytes = Vec::new();
         bytes.extend_from_slice(MAGIC);
         let header = [
@@ -203,7 +196,7 @@ impl PcfxSession {
     }
 
     /// Restore an external state. A refused image leaves the session unchanged.
-    /// Rewind history, recording and playback end with a successful load.
+    /// The rewind history ends with a successful load.
     ///
     /// # Errors
     /// Refuses claims, incompatible identity or malformed state.
@@ -261,8 +254,6 @@ impl PcfxSession {
         self.debugger_discontinuity();
         self.backups.rebase(&self.system);
         self.gate.invalidate_cold_boot();
-        self.recording = None;
-        self.playback = None;
         self.clear_output();
     }
 
@@ -349,12 +340,7 @@ impl PcfxSession {
     /// # Errors
     /// Returns a native state encoding error.
     pub fn capture_rewind(&mut self) -> Result<Option<RewindCapture>, StateError> {
-        if self.integrity_mode()
-            || !self.slot_ready()
-            || self.private
-            || self.recording.is_some()
-            || self.playback.is_some()
-        {
+        if self.integrity_mode() || !self.slot_ready() || self.private {
             return Ok(None);
         }
         let cut = self.cut();
@@ -379,9 +365,9 @@ impl PcfxSession {
     /// Restore a retained field and branch the history.
     ///
     /// # Errors
-    /// Refuses claims, playback and unavailable history.
+    /// Refuses claims and unavailable history.
     pub fn rewind(&mut self, fields: usize) -> Result<(), StateError> {
-        if self.integrity_mode() || self.playback.is_some() {
+        if self.integrity_mode() {
             return Err(StateError::Refused);
         }
         let history = self.history.as_mut().ok_or(StateError::Invalid)?;

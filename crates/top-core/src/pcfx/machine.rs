@@ -5,6 +5,7 @@ use alloc::boxed::Box;
 use core::num::NonZeroU64;
 
 use sha1::{Digest, Sha1};
+use sha2::Sha256;
 use top_bus::{
     Observer,
     av::{FrameSink, PcmBatch},
@@ -195,6 +196,17 @@ impl PcfxBios {
             PcfxBiosRevision::Fxga => PcfxBoard::Fxga,
             _ => PcfxBoard::Console,
         }
+    }
+
+    #[must_use]
+    pub const fn revision(&self) -> PcfxBiosRevision {
+        self.revision
+    }
+
+    /// SHA-256 and length of the image.
+    #[must_use]
+    pub fn identity(&self) -> ([u8; 32], u64) {
+        (Sha256::digest(&self.bytes).into(), self.bytes.len() as u64)
     }
 
     /// Use a project-authored fixture as boot firmware.

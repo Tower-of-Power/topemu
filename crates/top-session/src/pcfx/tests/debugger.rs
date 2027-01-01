@@ -18,12 +18,8 @@ const PORT: u32 = 0x0c80;
 fn program(assemble: impl FnOnce(&mut fixture::Asm)) -> PcfxSession {
     let mut asm = fixture::Asm::new();
     assemble(&mut asm);
-    let load = PcfxBoot {
-        program: None,
-        bios: PcfxBios::synthetic(fixture::boot_image(&asm.finish()).into_boxed_slice()).unwrap(),
-        fxbmp: false,
-        discs: Vec::new(),
-    };
+    let bios = fixture::boot_image(&asm.finish()).into_boxed_slice();
+    let load = PcfxBoot::disc(PcfxBios::synthetic(bios).unwrap(), false, Vec::new());
     PcfxSession::boot(load, NonZeroU64::MIN).unwrap()
 }
 

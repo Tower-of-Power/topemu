@@ -28,6 +28,8 @@ pub mod nes;
 pub mod ngp;
 pub mod odyssey;
 pub mod pce;
+/// PC-FX and PC-FXGA.
+pub mod pcfx;
 pub mod psx;
 /// Movies of every family, opened from files.
 pub mod replay;
