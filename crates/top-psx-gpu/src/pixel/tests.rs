@@ -5,7 +5,7 @@ use super::{Canvas, DITHER, FRACTION, Sample, mix};
 use crate::cache::Cache;
 use crate::gpu::{Environment, Generation};
 use crate::setup::{Blend, Depth, Paint, Texture};
-use crate::vram::{MASK, PIXELS, VideoMemory, index, write};
+use crate::vram::{HEIGHT, MASK, PIXELS, VideoMemory, index, write};
 use top_state::MemId;
 
 /// One pixel: fetch, test for transparency, colour, mix, write.
@@ -81,7 +81,7 @@ impl Numbers {
         Texture {
             depth: [Depth::Four, Depth::Eight, Depth::Direct][self.below(3) as usize],
             page: (self.below(16) * 64, self.below(2) * 256),
-            palette: (self.below(64) * 16, self.below(512)),
+            palette: (self.below(64) * 16, self.below(HEIGHT as u32)),
             modulated: self.flag(),
         }
     }
@@ -137,7 +137,7 @@ fn a_row_equals_its_pixels_one_at_a_time() {
             draw_mode: 0,
             texture_window: if numbers.flag() { numbers.next() } else { 0 },
             area_first: 0,
-            area_last: 1023 | (511 << 10),
+            area_last: 1023 | ((HEIGHT as u32 - 1) << 10),
             offset: 0,
             mask: numbers.below(4),
         };
@@ -149,7 +149,7 @@ fn a_row_equals_its_pixels_one_at_a_time() {
         let start = numbers.below(1024) as i32;
         let limit = if numbers.flag() { 8 } else { 400 };
         let columns = start..(start + numbers.below(limit) as i32).min(1024);
-        let y = numbers.below(512) as i32;
+        let y = numbers.below(HEIGHT as u32) as i32;
         let sample = Sample([(); 5].map(|()| numbers.next() as i32));
         let slope = numbers.slope();
 
