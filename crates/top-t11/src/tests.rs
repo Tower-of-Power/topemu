@@ -747,7 +747,7 @@ fn reset_instruction_pulses_the_bus() {
 
 #[test]
 fn state_layout_is_registered() {
-    let lock = include_str!("../../../schemas/shared.lock");
+    let lock = include_str!("../../../schemas/top-t11.lock");
     let digest = top_state::file::layout::<T11>();
     let row = format!("44543131 {} {digest:016x}", T11::VERSION);
     assert!(lock.lines().any(|entry| entry == row), "{row}");
