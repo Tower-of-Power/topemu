@@ -80,7 +80,7 @@ fn the_road_scrolls_and_the_instruments_stay() {
     assert_eq!(board.frame_rgb().len(), 240 * 256 * 3);
     // The first visible cell of lines 0 and 192.
     put(&mut board, 0x8002, &[1, 0x40, 2, 0x01]);
-    put(&mut board, 0x8c02, &[1, 0x70]);
+    put(&mut board, 0x8c02, &[1, 0x70, 1, 0x50, 1, 0x60]);
     show(&mut board);
     assert_eq!(pixel(&board, 0, 0), RED);
     assert_eq!(pixel(&board, 1, 0), BLACK);
@@ -89,6 +89,9 @@ fn the_road_scrolls_and_the_instruments_stay() {
     assert_eq!(pixel(&board, 16, 0), BLACK);
     assert_eq!(pixel(&board, 7, 199), RED);
     assert_eq!(pixel(&board, 0, 192), BLACK);
+    // Bit 4 alone turns a cell upside down and bit 5 alone exchanges its sides.
+    assert_eq!(pixel(&board, 8, 199), RED);
+    assert_eq!(pixel(&board, 23, 192), RED);
     // Three pixels to the left of the wrap.
     put(&mut board, 0x9000, &[253]);
     put(&mut board, 0xa000, &[0xff]);

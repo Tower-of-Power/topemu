@@ -15,7 +15,7 @@
 //! ```text
 //! 0000–7fff R    program
 //! 8000–8fff RW   cells of the road: code, then attribute (bits 0–3 colour,
-//!                bit 4 flip X, bit 5 flip Y, bits 6–7 code bits 8–9)
+//!                bit 4 flip Y, bit 5 flip X, bits 6–7 code bits 8–9)
 //! 9000, a000 W   road X, low byte and bit 8
 //! c800–c9ff W    sprites
 //! e000–efff RW   work RAM
@@ -202,8 +202,8 @@ fn road(hw: &Hardware, art: &Art, line: usize, pens: &mut Line) {
         let [code, attribute] = [0, 1].map(|byte| hw.text.bytes()[cell * 2 + byte]);
         let code = usize::from(code) | usize::from(attribute & 0xc0) << 2;
         let colours = (attribute & 15) << 3;
-        let mirror = if attribute & 0x10 != 0 { 7 } else { 0 };
-        let row = line % 8 ^ if attribute & 0x20 != 0 { 7 } else { 0 };
+        let mirror = if attribute & 0x20 != 0 { 7 } else { 0 };
+        let row = line % 8 ^ if attribute & 0x10 != 0 { 7 } else { 0 };
         let source = &art.tiles[code * 64 + row * 8..][..8];
         let first = column % 8;
         for (column, pen) in (first..8).zip(&mut pens[x..]) {
