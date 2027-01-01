@@ -1105,8 +1105,16 @@ mod native_lockstep {
         let script = [
             // Run first BSR (6), MOV.W+OCBWB (2), second BSR (6), CCR.ICI (1), BRA+NOP (2) = 17 cyc -> PC=0x1C!
             LockstepStep::new(17, 20),
-            // External DMA overwrites 0x14 with `ADD #9, R0` before BSR at 0x1C runs!
+            // External DMA overwrites 0x14 with `ADD #9, R0` before the BSR at 0x1C
+            // runs. CCR.ICI has just dropped every block, so none holds 0x14 yet.
             LockstepStep::new(30, 20).with_input(Sh4Input::DmaWriteWords {
+                phys_addr: RAM_BASE + 0x14,
+                words: [add_imm(0, 9), rts()],
+                count: 2,
+            }),
+            // The BSR has compiled and run 0x14. The same DMA again drops that live
+            // block. R0 stays, because the code is in its last loop now.
+            LockstepStep::new(20, 10).with_input(Sh4Input::DmaWriteWords {
                 phys_addr: RAM_BASE + 0x14,
                 words: [add_imm(0, 9), rts()],
                 count: 2,
@@ -1122,9 +1130,8 @@ mod native_lockstep {
         assert_eq!(harness.play().chip.cpu.regs.r[0], 10 + 1 + 5 + 9);
 
         let stats = harness.play().engine.stats();
-        // The store into the callee. The DMA comes right after the flush, when no
-        // block holds the callee, so it has nothing to drop.
-        assert!(stats.write_invalidations >= 1);
+        // The MOV.W and the second DMA. The first DMA finds no live block.
+        assert!(stats.write_invalidations >= 2);
         assert!(stats.cache_flush_invalidations >= 2);
         assert!(stats.global_invalidations >= 1);
         let native = harness.play().engine.native_stats();
