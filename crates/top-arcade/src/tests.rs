@@ -62,6 +62,8 @@ fn raw_lanes_word_swap_groups_and_fill() {
     check!(LoadOp::Byte16High, b".a.b.c.d");
     check!(LoadOp::Word16Swap, b"badc");
     check!(LoadOp::Byte32(3), b"...a...b...c...d");
+    check!(LoadOp::Word32Swap(0), b"ba..dc..");
+    check!(LoadOp::Word32Swap(2), b"..ba..dc");
     check!(LoadOp::Group { width: 2, skip: 1 }, b"ab.cd");
     check!(LoadOp::Fill(b'!'), b"!!!!");
 }
@@ -101,12 +103,83 @@ fn continue_and_reload_keep_lane_and_validate_the_whole_file() {
 }
 
 #[test]
+fn skipped_bytes_are_verified_but_never_placed() {
+    const ENTRIES: &[RomEntry] = &[
+        RomEntry {
+            op: LoadOp::Word32Swap(2),
+            length: 2,
+            ..ROM
+        },
+        RomEntry {
+            op: LoadOp::Skip,
+            length: 2,
+            offset: usize::MAX,
+            ..ROM
+        },
+        RomEntry {
+            op: LoadOp::Reload,
+            length: 4,
+            offset: 8,
+            ..ROM
+        },
+    ];
+    const TAIL: RomSetDef = RomSetDef {
+        entries: ENTRIES,
+        ..SET
+    };
+    let regions = load(&TAIL).unwrap();
+    assert_eq!(regions.get(REGION.id).unwrap(), b"..ba......ba..dc");
+    let layout = EMPTY.resolve(&TAIL).unwrap();
+    let tampered: &[(&str, &[u8])] = &[("part", b"abcx")];
+    assert_eq!(
+        assemble_regions(&layout, tampered).unwrap_err(),
+        RomError::WrongHash("part")
+    );
+    let short: &[(&str, &[u8])] = &[("part", b"ab")];
+    assert_eq!(
+        assemble_regions(&layout, short).unwrap_err(),
+        RomError::WrongLength("part")
+    );
+}
+
+#[test]
+fn a_clone_replaces_one_swapped_lane() {
+    const CLONE: RomSetDef = RomSetDef {
+        parent: Some("parent"),
+        entries: &[RomEntry {
+            op: LoadOp::Word32Swap(2),
+            ..ALT
+        }],
+        ..RomSetDef::empty("clone")
+    };
+    const REGISTRY: DriverRegistry = DriverRegistry {
+        games: &[],
+        auxiliary: &[RomSetDef {
+            entries: &[
+                RomEntry {
+                    op: LoadOp::Word32Swap(0),
+                    ..ROM
+                },
+                RomEntry {
+                    op: LoadOp::Word32Swap(2),
+                    ..ROM
+                },
+            ],
+            ..SET
+        }],
+    };
+    let layout = REGISTRY.resolve(&CLONE).unwrap();
+    let regions = assemble_regions(&layout, MEMBERS).unwrap();
+    assert_eq!(regions.get(REGION.id).unwrap(), b"baxwdczy........");
+}
+
+#[test]
 fn reject_orphans_bad_lanes_partial_groups_and_overflow() {
     macro_rules! reject {
-        ($entry:expr) => {{
+        ($($entry:expr),+) => {{
             assert!(
                 load(&RomSetDef {
-                    entries: &[$entry],
+                    entries: &[$($entry),+],
                     ..SET
                 })
                 .is_err()
@@ -122,9 +195,40 @@ fn reject_orphans_bad_lanes_partial_groups_and_overflow() {
         ..ROM
     });
     reject!(RomEntry {
+        op: LoadOp::Skip,
+        ..ROM
+    });
+    reject!(RomEntry {
         op: LoadOp::Byte32(4),
         ..ROM
     });
+    reject!(RomEntry {
+        op: LoadOp::Word32Swap(1),
+        ..ROM
+    });
+    reject!(RomEntry {
+        op: LoadOp::Word32Swap(4),
+        ..ROM
+    });
+    // The second halfword has no room.
+    reject!(RomEntry {
+        op: LoadOp::Word32Swap(2),
+        offset: 12,
+        ..ROM
+    });
+    // The whole file is even, its first part is not.
+    reject!(
+        RomEntry {
+            op: LoadOp::Word32Swap(0),
+            length: 3,
+            ..ROM
+        },
+        RomEntry {
+            op: LoadOp::Skip,
+            length: 1,
+            ..ROM
+        }
+    );
     reject!(RomEntry {
         op: LoadOp::Group { width: 0, skip: 2 },
         ..ROM

@@ -59,7 +59,10 @@ pub fn cabinet_save(game: &GameDef) -> Option<SaveId> {
         return Some(CPS3_EEPROM);
     }
     Some(SaveId {
-        decl: u8::from(part.kind == NvramKind::Eeprom93c46),
+        decl: u8::from(matches!(
+            part.kind,
+            NvramKind::Eeprom93c46 | NvramKind::Eeprom93c56
+        )),
         ..NVRAM
     })
 }
@@ -82,6 +85,33 @@ const fn ratio(numerator: u64, denominator: u64) -> Ratio {
     Ratio {
         numerator,
         denominator: NonZeroU64::new(denominator).unwrap(),
+    }
+}
+
+/// Shape of the picture after the cabinet turns it. `width` and `height`
+/// are the turned raster, so a monitor on its side is the taller one.
+fn picture_aspect(board: BoardId, width: u16, height: u16) -> Ratio {
+    match board {
+        BoardId::TestBoard => ASPECT,
+        BoardId::Cps1
+        | BoardId::Cps2
+        | BoardId::Cps3
+        | BoardId::System32
+        | BoardId::Atomiswave
+        | BoardId::Naomi
+        | BoardId::MidwayYUnit
+        | BoardId::MidwayTUnit
+        | BoardId::MidwayWolfUnit => {
+            if height > width {
+                ratio(3, 4)
+            } else {
+                ratio(4, 3)
+            }
+        }
+        // The raster is taller than wide, but the monitor is not on its side.
+        BoardId::IremM52 => ratio(4, 3),
+        BoardId::Frogger => ratio(7, 8),
+        BoardId::Model1 => ratio(u64::from(width), u64::from(height)),
     }
 }
 
@@ -214,21 +244,7 @@ impl ArcadeSession {
         };
         let clock = game.driver.clock.numerator;
         let refresh = screen.refresh;
-        let aspect = match game.driver.board_id {
-            BoardId::TestBoard => ASPECT,
-            BoardId::Cps1
-            | BoardId::Cps2
-            | BoardId::Cps3
-            | BoardId::System32
-            | BoardId::Atomiswave
-            | BoardId::Naomi
-            | BoardId::MidwayYUnit
-            | BoardId::MidwayTUnit
-            | BoardId::MidwayWolfUnit
-            | BoardId::IremM52 => ratio(4, 3),
-            BoardId::Frogger => ratio(7, 8),
-            BoardId::Model1 => ratio(u64::from(width), u64::from(height)),
-        };
+        let aspect = picture_aspect(game.driver.board_id, width, height);
         Self {
             recovery: Box::new(system.slot()),
             system,

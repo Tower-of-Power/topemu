@@ -239,6 +239,28 @@ fn irem_m52_switches_and_pcm_indices_follow_a_restore() {
 }
 
 #[test]
+fn a_monitor_on_its_side_is_taller_than_wide() {
+    use top_core::arcade::ScreenOrientation::{Rot90, Rot270};
+
+    for (name, turn, shape) in [
+        ("19xx", Rot90, ratio(3, 4)),
+        ("dimahoo", Rot90, ratio(3, 4)),
+        ("anmlbskt", Rot90, ratio(3, 4)),
+        ("blokpong", Rot90, ratio(3, 4)),
+        ("waidrive", Rot90, ratio(3, 4)),
+        ("ikaruga", Rot90, ratio(3, 4)),
+        ("frogger", Rot270, ratio(7, 8)),
+    ] {
+        let driver = REGISTRY.game(name).unwrap().driver;
+        let visible = driver.screen.visible;
+        assert_eq!(driver.screen.orientation, turn, "{name}");
+        let seen = picture_aspect(driver.board_id, visible.height, visible.width);
+        assert_eq!(seen, shape, "{name}");
+    }
+    assert_eq!(picture_aspect(BoardId::Cps2, 384, 224), ratio(4, 3));
+}
+
+#[test]
 fn cps2_pcm_indices_and_picture_survive_restore() {
     let game = REGISTRY.game("cps2_test").unwrap();
     let regions = top_core::arcade::romset::cps2::diagnostic_regions(&REGISTRY).unwrap();

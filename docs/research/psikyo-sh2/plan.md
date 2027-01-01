@@ -126,6 +126,19 @@ The Psikyo fetch points remain provisional
   recompute level pins, then admit DMA and CPU work. Trace ties separately.
   Retrying a posted transaction cannot read a serial pin or increment a
   wave address twice. A masked IRQ stays pending at its source.
+* `crates/top-arcade-psikyo-sh2` holds the grid, the beam and the owner
+  order (`clock.rs`, `event.rs`). Power-on is the entry to vertical blank.
+  Blank lines come first, so blank entries fall on the frame edges of
+  `DriverInfo::next_frame`. The phase is a model choice (U-6500).
+* The sound chip counts its own input clocks as an absolute `u64` from
+  power-on and never sees board ticks. Clock n falls on tick n ×
+  `ticks_per_clock`. The chip reports the earliest clock at which its IRQ
+  level, status or sample output changes without an access. An access at
+  clock t first settles the chip through t, t included. A cut settles it
+  through the last clock strictly before the cut. Where a caller cuts a run
+  must never change the state. Wave reads go through a bus trait with a
+  22-bit address, which the board resolves. The IRQ is a level. Native
+  samples end every 768 clocks and FM updates every 684, listener or not.
 * Compose by line. Walk the captured object list once for an unchanged
   line and emit clipped spans. Generate layer rows from their own scroll,
   scale and bank. Keep list position, priority and ordered blend inputs
