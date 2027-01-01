@@ -15,9 +15,7 @@ use crate::{
 use alloc::{boxed::Box, vec, vec::Vec};
 use core::num::NonZeroU64;
 use top_arcade::romset::naomi as sets;
-use top_arcade_naomi::cart::{
-    ADDR_AUTO_ADVANCE_BIT, REG_MAILBOX_FIRST, REG_MAILBOX_LAST, REG_PIO_ADDR_HI,
-};
+use top_arcade_naomi::cart::{ADDR_AUTO_ADVANCE_BIT, REG_MAILBOX_FIRST, REG_MAILBOX_LAST};
 use top_holly::bus_dma::{GDAPRO_KEY, ProtectionRange, SB_GDAPRO};
 use top_state::{StateError, file::Directory};
 
