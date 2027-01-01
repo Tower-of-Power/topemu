@@ -15,4 +15,6 @@ pub use run::{Arcade, ArcadeExt, KeptMemory};
 pub use state::{Parameters, Scalars};
 
 #[cfg(test)]
+mod debug_tests;
+#[cfg(test)]
 mod tests;

@@ -410,6 +410,7 @@ impl Cabinet {
         exec.note_commit(0, target - 1);
         exec.count(|c| c.masters[0].steps += target - before);
     }
+
     /// The same with a report of each instruction and access. The observer
     /// can lower the target.
     fn advance_watched<X: Exec>(&mut self, exec: &mut Execution<'_, X>, sink: &mut impl Sink) {
