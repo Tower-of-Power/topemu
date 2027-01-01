@@ -46,7 +46,7 @@
 //!
 //! # Behaviour and quirks
 //!
-//! 1. Power-up selects bank 3. \[1] 329-469 (single-source).
+//! 1. Power-up selects bank 3. \[1] 270-469 (single-source).
 //! 2. A selected access to address 0 in the middle of a sequence starts
 //!    over. \[1] 971-1260 (single-source).
 //! 3. A wrong access at (b) or (c) of the alternate sequence returns to the
@@ -74,7 +74,7 @@
 //! No official description is known.
 //!
 //! - \[1] MAME 0.284, commit `7b4d4c14e943847628522d5b9ea053600ac4faf1`,
-//!   `src/mame/atari/slapstic.cpp`: description 70-190, tables 329-469,
+//!   `src/mame/atari/slapstic.cpp`: description 70-190, tables 270-469,
 //!   states 848-1260. Read for behaviour and for the secret addresses,
 //!   which are contents of the chips. No code copied.
 #![no_std]

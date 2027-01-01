@@ -163,7 +163,7 @@ fn bitwise_sequence() {
         select(&mut chip, &[block + 0x15]);
         assert_eq!(chip.bank(), 1, "{part:?}");
 
-        // From bank 1: set 1 (odd), clear 0 (even), clear 1 (odd), set 1,
+        // From bank 1: set 1 (odd), clear 0 (even), clear 1 (odd), set 1
         // (even), set 0 (odd), set 0 (even), clear 0 (odd).
         select(&mut chip, &[0, block, banks[3]]);
         for (code, bank) in [(3, 3), (3, 2), (2, 0), (0, 2), (1, 3), (2, 3), (0, 2)] {
