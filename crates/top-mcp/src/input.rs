@@ -6,12 +6,12 @@
 use serde_json::{Value, json};
 use top_host_api::{
     DeviceControls, DeviceInput, DevicePath, DomainId, HostEvent, HostEventKind, KeySet, a5200,
-    keys::KeySpec,
+    controls::ControlKind, keys::KeySpec,
 };
 use top_session::{A5200_KEYPAD, coleco, intv, odyssey2};
 
 use crate::{
-    Result, Server, ToolError,
+    MovieMode, Result, Server, ToolError,
     args::Args,
     run::Outcome,
     server::{Backend, Output, Session},
@@ -97,6 +97,9 @@ pub(crate) fn pressed(names: &[impl AsRef<str>], mask: u64) -> Vec<&str> {
         .collect()
 }
 
+const START: u64 = 1 << 3;
+const LEFT: u64 = 1 << 6;
+const RIGHT: u64 = 1 << 7;
 const DIRECTIONS: u64 = 0xf0;
 const FIRE: u64 = 1;
 const SECOND: u64 = 1 << 8;
@@ -342,9 +345,10 @@ fn device(path: DevicePath, actions: u32) -> HostEventKind {
 
 /// Use the same positions and spring values as the desktop. A digital
 /// shoulder press pulls its trigger all the way. The D-pad is independent
-/// of the stick, whose zero position would be the upper left corner.
+/// of the stick, whose zero position would be the upper left corner. Without
+/// a D-pad, left and right push the stick to its stops.
 fn declared_input(controls: &DeviceControls, mut mask: u64) -> Result<DeviceInput> {
-    use top_host_api::controls::{ControlKind, Hint, Rest, Side};
+    use top_host_api::controls::{Axis, Hint, Rest, Side};
 
     let mut input = DeviceInput::default();
     for control in controls.controls {
@@ -367,10 +371,53 @@ fn declared_input(controls: &DeviceControls, mut mask: u64) -> Result<DeviceInpu
             _ => {}
         }
     }
+    for control in controls.controls {
+        if let (
+            Hint::Stick {
+                index: 0,
+                axis: Axis::X,
+            },
+            ControlKind::Absolute {
+                slot, low, high, ..
+            },
+        ) = (control.hint, control.kind)
+        {
+            match mask & (LEFT | RIGHT) {
+                LEFT => input.axes[usize::from(slot)] = low,
+                RIGHT => input.axes[usize::from(slot)] = high,
+                _ => {}
+            }
+            mask &= !(LEFT | RIGHT);
+        }
+    }
     if mask != 0 {
         return Err(ToolError::new("Unsupported button on this controller."));
     }
     Ok(input)
+}
+
+/// Bring every control with a travel time at most `fields` fields from `now`
+/// towards the position in `input`.
+fn travel(
+    controls: &DeviceControls,
+    now: &DeviceInput,
+    mut input: DeviceInput,
+    fields: i32,
+) -> DeviceInput {
+    for control in controls.controls {
+        if let ControlKind::Absolute {
+            slot,
+            travel: Some(most),
+            ..
+        } = control.kind
+        {
+            let slot = usize::from(slot);
+            let most = i32::from(most) * fields;
+            let way = (input.axes[slot] - now.axes[slot]).clamp(-most, most);
+            input.axes[slot] = now.axes[slot] + way;
+        }
+    }
+    input
 }
 
 /// A pair of paddles. A held direction keeps its knob at that end.
@@ -477,6 +524,63 @@ impl Session {
         pad_mask(value, names)
     }
 
+    /// The device of a port that takes device samples and has no layout of its
+    /// own. The switches of an arcade player arrive as a pad.
+    fn sampled(&self, port: u32) -> Option<(&'static DeviceControls, DeviceInput)> {
+        let domain = self.machine.cut().domain;
+        if !matches!(self.machine, Backend::Host(_))
+            || !matches!(
+                domain,
+                DomainId::Arcade | DomainId::Saturn | DomainId::N64 | DomainId::Cdi
+            )
+        {
+            return None;
+        }
+        let (controls, now) = self.machine.device(DevicePath::port(port))?;
+        let analog = || {
+            controls
+                .controls
+                .iter()
+                .any(|control| matches!(control.kind, ControlKind::Absolute { .. }))
+        };
+        (domain != DomainId::Arcade || analog()).then_some((controls, now))
+    }
+
+    /// The sample that `mask` asks for. Start is a switch of the cabinet, not
+    /// of the panel of an arcade game.
+    fn sample(&self, controls: &DeviceControls, mask: u64) -> Result<DeviceInput> {
+        let arcade = self.machine.cut().domain == DomainId::Arcade;
+        declared_input(controls, if arcade { mask & !START } else { mask })
+    }
+
+    /// After a completed field, move the controls that have a travel time one
+    /// step. Games reject a wheel that jumps, and the desktop limits it too.
+    pub(crate) fn turn(&mut self) -> Result<()> {
+        if self.turning.is_empty()
+            || self
+                .machine
+                .movie()
+                .is_some_and(|movie| movie.mode != MovieMode::Live)
+        {
+            return Ok(());
+        }
+        for port in std::mem::take(&mut self.turning) {
+            let Some((controls, now)) = self.sampled(port) else {
+                continue;
+            };
+            let target = self.sample(controls, self.held(port))?;
+            let input = travel(controls, &now, target, 1);
+            if input != now {
+                let path = DevicePath::port(port);
+                self.push(HostEventKind::Device { path, input })?;
+            }
+            if input != target {
+                self.turning.insert(port);
+            }
+        }
+        Ok(())
+    }
+
     fn held(&self, port: u32) -> u64 {
         self.pads.get(&port).copied().unwrap_or_default()
     }
@@ -484,6 +588,21 @@ impl Session {
     pub fn send_pad(&mut self, port: u32, mask: u64) -> Result<()> {
         if let Backend::Native(bridge) = &mut self.machine {
             return bridge.set_pad(port, mask);
+        }
+        if let Some((controls, now)) = self.sampled(port) {
+            let target = self.sample(controls, mask)?;
+            // Two calls at one cut must not make two steps. `turn` moves it.
+            let input = travel(controls, &now, target, 0);
+            if self.machine.cut().domain == DomainId::Arcade {
+                let buttons = u16::try_from(mask & START).unwrap_or_default();
+                self.push(HostEventKind::Pad { port, buttons })?;
+            }
+            let path = DevicePath::port(port);
+            self.push(HostEventKind::Device { path, input })?;
+            if input != target {
+                self.turning.insert(port);
+            }
+            return Ok(());
         }
         let layout = self.layout();
         let held = self.held(port);

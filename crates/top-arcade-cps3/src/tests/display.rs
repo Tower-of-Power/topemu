@@ -117,6 +117,10 @@ fn four_live_map_strips_effect_or_and_final_ss_nibble() {
     p.byte(TILE + 6 * 256 + 6, 1);
     p.word(COLOUR + 2 * 0x1_a000, 0x7c00);
     p.word(COLOUR + 2 * 5, 0x03e0);
+    // Scroll -101 and -24 put column 0 and row 0 at the first dot.
+    for (register, value) in [(7, 0x9b), (8, 0xff), (16, 0xe8), (17, 0xff)] {
+        p.byte(0x0505_0001 + 2 * register, value);
+    }
     p.byte(0x0504_0001, 1);
     p.byte(0x0504_0000 + 2 * (0x4000 + 32 + 3) + 1, 0x50);
     capture(&mut p);

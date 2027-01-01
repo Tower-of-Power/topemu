@@ -3,9 +3,12 @@ use std::{
     fmt::{self, Write as _},
     time::Duration,
 };
+use top_host_api::DevicePath;
 use top_runtime::{
     AudioBand, AudioStatus,
-    diagnostics::{Buttons, DiagnosticEvent, Drive, DriveStatus, Entry, InputSource, Stamp},
+    diagnostics::{
+        AxisLevel, Buttons, DiagnosticEvent, Drive, DriveStatus, Entry, InputSource, Stamp,
+    },
 };
 
 use super::{
@@ -109,13 +112,8 @@ impl Writer {
                 }
             }
             Entry::Buttons(buttons) => self.detail(format_args!("{}", Input(buttons))),
-            Entry::Controller {
-                port,
-                device: Some(device),
-            } => self.detail(format_args!("Controller P{port}: device {device}")),
-            Entry::Controller { port, device: None } => {
-                self.detail(format_args!("Controller P{port}: disconnected"));
-            }
+            Entry::Axis(level) => self.axis(level),
+            Entry::Controller { port, device } => self.controller(port, device),
             Entry::AudioBand(band) => {
                 // The first entry of a run only names the current band.
                 self.band_changes += u64::from(self.summary.band.is_some_and(|last| last != band));
@@ -141,6 +139,23 @@ impl Writer {
             }
             Entry::Rewind(activity) => self.detail(format_args!("{activity}")),
             Entry::Pictures(activity) => self.detail(format_args!("{activity}")),
+        }
+    }
+
+    fn axis(&mut self, AxisLevel { path, label, value }: AxisLevel) {
+        if path == DevicePath::CONSOLE {
+            self.detail(format_args!("Input console {label} {value}"));
+        } else {
+            let player = path.port.saturating_add(1);
+            self.detail(format_args!("Input P{player} {label} {value}"));
+        }
+    }
+
+    fn controller(&mut self, port: u8, device: Option<u32>) {
+        if let Some(device) = device {
+            self.detail(format_args!("Controller P{port}: device {device}"));
+        } else {
+            self.detail(format_args!("Controller P{port}: disconnected"));
         }
     }
 

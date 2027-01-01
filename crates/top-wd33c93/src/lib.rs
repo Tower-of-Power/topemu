@@ -187,7 +187,7 @@ pub mod register {
 }
 
 /// The lines that the controller drives.
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Pod)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Pod)]
 #[expect(clippy::struct_excessive_bools, reason = "independent signal lines")]
 struct Lines {
     #[id(1)]
@@ -201,6 +201,17 @@ struct Lines {
     drives: bool,
     #[id(5)]
     data: u8,
+}
+
+impl Lines {
+    /// The controller drives nothing.
+    const RELEASED: Self = Self {
+        sel: false,
+        atn: false,
+        ack: false,
+        drives: false,
+        data: 0,
+    };
 }
 
 /// The controller.
@@ -278,13 +289,7 @@ impl Wd33c93 {
             timer: 0,
             connected: false,
             phase: ScsiPhase::BusFree as u8,
-            lines: Lines {
-                sel: false,
-                atn: false,
-                ack: false,
-                drives: false,
-                data: 0,
-            },
+            lines: Lines::RELEASED,
             aborting: false,
         }
     }
