@@ -1227,10 +1227,46 @@ const NOT_YET: Golden = Golden {
     state_at_cut: 0,
     state_at_end: 0,
 };
-const RESET: Golden = NOT_YET;
-const DELAYS: Golden = NOT_YET;
+const RESET: Golden = Golden {
+    cut: 0x057a_9dd3,
+    end: 0x0a54_4ceb,
+    events: 0xf439_71a2_cd15_4b8d,
+    picture: 0x00d0_96d0_8d7d_c323,
+    sound: 0x22f0_43fc_54f1_9c0f,
+    ram: 0x493a_00f8_267a_6fa6,
+    scratchpad: 0xdbb3_0945_91e7_29cc,
+    video_memory: 0x87d2_a1b6_e116_3ef1,
+    sound_memory: 0x091a_b0b4_b605_c552,
+    state_at_cut: 0xc4bd_801c_cdfc_eab2,
+    state_at_end: 0xd03a_e704_465f_3daf,
+};
+const DELAYS: Golden = Golden {
+    cut: 0x120c_8d54,
+    end: 0x14cd_8e49,
+    events: 0x9834_4958_3648_a0b8,
+    picture: 0xe5d0_c4a3_f58c_26aa,
+    sound: 0xe15b_5c54_1095_df19,
+    ram: 0x8d41_d9e4_8c2f_1b94,
+    scratchpad: 0x2774_2888_f085_accd,
+    video_memory: 0x87d2_a1b6_e116_3ef1,
+    sound_memory: 0x091a_b0b4_b605_c552,
+    state_at_cut: 0x2662_4d03_9505_0ab8,
+    state_at_end: 0xc258_32c1_be2a_5ec7,
+};
 const GEOMETRY: Golden = NOT_YET;
-const TIMERS: Golden = NOT_YET;
+const TIMERS: Golden = Golden {
+    cut: 0x0df5_6aec,
+    end: 0x5e80_9257,
+    events: 0xdbd5_7cf4_55ef_a9ca,
+    picture: 0x8a15_aed5_30c2_5c7a,
+    sound: 0x3cf2_e409_5406_f6ab,
+    ram: 0x827e_2532_d7c7_5f5e,
+    scratchpad: 0x2774_2888_f085_accd,
+    video_memory: 0x87d2_a1b6_e116_3ef1,
+    sound_memory: 0x091a_b0b4_b605_c552,
+    state_at_cut: 0xd4c1_c7c7_dbef_7a43,
+    state_at_end: 0x9ad4_f0bc_c5bb_0e33,
+};
 const LIST: Golden = Golden {
     cut: 0x03ee_5d65,
     end: 0xc441_3b5f,
@@ -1244,7 +1280,19 @@ const LIST: Golden = Golden {
     state_at_cut: 0x30f0_2000_4f21_32d6,
     state_at_end: 0xf867_1b64_b41f_c1db,
 };
-const STORE: Golden = NOT_YET;
+const STORE: Golden = Golden {
+    cut: 0x0978_f493,
+    end: 0x9f3b_dae0,
+    events: 0x8ed6_3666_80a6_7e4e,
+    picture: 0x5743_f16a_5924_022b,
+    sound: 0xf491_29d1_50d3_76ff,
+    ram: 0x03f3_2377_20de_fecd,
+    scratchpad: 0x2774_2888_f085_accd,
+    video_memory: 0x196c_7555_55b1_db52,
+    sound_memory: 0x091a_b0b4_b605_c552,
+    state_at_cut: 0x5a59_ab0c_fff7_5487,
+    state_at_end: 0x82e3_1b30_c802_310c,
+};
 const COPIES: Golden = Golden {
     cut: 0x0826_299e,
     end: 0x0f6b_f927,
