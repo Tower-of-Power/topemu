@@ -21,7 +21,7 @@ const CLEAR: u8 = 0x0f;
 const CELLS: usize = 65;
 
 /// The scroll registers and the progress of the beam.
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Pod)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Pod)]
 pub struct Control {
     #[id(1)]
     x_scroll: u16,
@@ -36,6 +36,13 @@ pub struct Control {
 }
 
 impl Control {
+    const POWER_ON: Self = Self {
+        x_scroll: 0,
+        y_scroll: 0,
+        offset: 0,
+        drawn: 0,
+    };
+
     /// `line` is where the last event before the cut left the beam.
     pub(crate) fn valid(self, line: u16) -> bool {
         let drawn = usize::from(self.drawn);
@@ -147,7 +154,7 @@ fn walk(memory: &[u8], list: &mut Vec<Object>) {
 impl Video {
     pub(crate) fn new(tiles: &[u8], sprites: &[u8], characters: &[u8]) -> Self {
         Self {
-            control: Control::default(),
+            control: Control::POWER_ON,
             palette: ram(1, 2, 0x200),
             characters: ram(1, 3, 0x1800),
             objects: ram(1, 4, 0x800),
