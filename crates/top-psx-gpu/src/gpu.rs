@@ -6,7 +6,7 @@ use crate::cache::Cache;
 use crate::framing::{Framing, Role};
 use crate::pixel::Canvas;
 use crate::raster;
-use crate::setup::Primitive;
+use crate::setup::{Primitive, REACH};
 use crate::vram::{self, MaskRule, Transfer, VideoMemory};
 use crate::{PACKET_WORDS, QUEUE_WORDS};
 use top_state::{StateError, pod_enum, pod_struct};
@@ -265,9 +265,9 @@ pub struct State {
     generation: Generation,
 }
 
-// Two triangles of at most 1023 x 511 each, six units per pixel even
+// Two triangles of the largest size (`REACH`), six units per pixel even
 // if every fetch misses, plus setup, palette and vertically clipped rows.
-const WORK_LIMIT: u32 = 2 * 1023 * 511 * 6 + 4096;
+const WORK_LIMIT: u32 = 2 * (REACH.0 * REACH.1) as u32 * 6 + 4096;
 
 pod_struct!(State {
     1 => environment: Environment, 2 => display: Display, 3 => queue: [u32; QUEUE_WORDS],
