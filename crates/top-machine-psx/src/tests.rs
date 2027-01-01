@@ -9,6 +9,7 @@ use top_psx::{
     card::{CARD_LEN, FRAME_LEN},
     dma::{CHCR_BUSY, LIST_END, ordering_table_word, transfer_clocks},
     map::FIRMWARE_LEN,
+    output::Sound,
     pad::button,
 };
 use top_r3000::{
@@ -16,7 +17,7 @@ use top_r3000::{
     cop0::{Excode, SR_IEC},
 };
 
-use crate::{BuildError, Halt, Machine, output::Sound};
+use crate::{BuildError, Halt, Machine};
 
 const T0: u32 = 8;
 const T1: u32 = 9;

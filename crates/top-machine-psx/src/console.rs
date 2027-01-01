@@ -1,15 +1,19 @@
 // SPDX-License-Identifier: MPL-2.0
 //! The parts that only a console has: the CD drive, the front panel, the
-//! second serial port and the empty expansion connectors (crate notes 3, 11
-//! and 16 to 20).
+//! second serial port and the empty expansion connectors (crate notes 11 and
+//! 16 to 20).
 
 use alloc::{boxed::Box, vec::Vec};
 
 use top_disc::{CdMedia, DiscSet, Frame, Lid, LidAction, LidError, MediaFault};
 use top_psx::{
-    ConsoleProfile, ConsoleRegion, Device, DigitalPad, Expansion2, FrontSockets, GpuGeneration,
-    MemoryCard, MemoryProfile, ParallelPort, SerialPort, SerialTransceiver, VideoStandard,
-    card::CardMemory, clock::Board as Model,
+    CommonBoard, ConsoleProfile, ConsoleRegion, Device, DigitalPad, Endpoint, Expansion2,
+    FrontSockets, GpuGeneration, MemoryCard, MemoryProfile, ParallelPort, SerialPort,
+    SerialTransceiver, VideoStandard,
+    board::SOUND_ID,
+    card::CardMemory,
+    clock::Board as Model,
+    endpoint::{Lines, Place, Window, bytes, lane},
 };
 use top_psx_cdc::{Area, Cdc, Controller, Identity, Loaded, SectorMemory};
 use top_psx_gpu::Generation;
@@ -17,11 +21,7 @@ use top_r3000::Width;
 use top_state::MemId;
 use top_time::{PsxTimebase, PsxTimingProfile, Time};
 
-use crate::{
-    board::{CommonBoard, SOUND_ID},
-    debug::{CdEvent, mode2},
-    endpoint::{Endpoint, Lines, Place, Window, bytes, lane},
-};
+use crate::debug::{CdEvent, mode2};
 
 /// The board of a console.
 pub type Board = CommonBoard<Console>;
@@ -359,7 +359,7 @@ impl Console {
     }
 }
 
-/// The CD controller's register for byte `index` of an access (crate note 3).
+/// The CD controller's register for byte `index` of an access ([`top_psx::board`], note 3).
 const fn disc_port(at: Place, index: u32) -> u8 {
     ((at.offset + if at.steps { index } else { 0 }) & 3) as u8
 }

@@ -241,7 +241,7 @@ fn adopt(machine: Machine, cut: u64) -> System<Psx> {
 
 /// Runs one machine with a stop after each instruction and the other in
 /// stretches with cuts at the multiples of `period`. They must give the same
-/// (crate notes 22 and 23). Returns the second at tick `end`.
+/// (notes 22 and 23 of `top_psx::board`). Returns the second at tick `end`.
 fn check_stretches(start: impl Fn() -> Machine, end: u64, period: u64) -> System<Psx> {
     let mut expected = Log::default();
     let mut slow = start();

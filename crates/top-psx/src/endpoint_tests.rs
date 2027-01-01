@@ -4,14 +4,15 @@
 use alloc::{boxed::Box, vec, vec::Vec};
 use core::cell::Cell;
 
-use top_psx::{Device, MemoryProfile, Source, clock::SAMPLE_DIVIDER, memctl::FIRMWARE_VALUES};
 use top_psx_gpu::Generation;
 use top_r3000::{Bus, Width};
 use top_time::{PsxTimebase, PsxTimingProfile};
 
 use crate::{
-    CommonBoard, Endpoint,
+    CommonBoard, Device, Endpoint, MemoryProfile, Source,
+    clock::SAMPLE_DIVIDER,
     endpoint::{Lines, Place, Window},
+    memctl::FIRMWARE_VALUES,
 };
 
 const MIB: u32 = 1 << 20;
