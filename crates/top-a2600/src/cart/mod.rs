@@ -42,7 +42,7 @@
 //! F6/F6SC    16               4 x 4 KiB, A $1FF6–1FF9                  — / SC                         0
 //! F4/F4SC    32               8 x 4 KiB, A $1FF4–1FFB                  — / SC                         0
 //! FA         12               3 x 4 KiB, A $1FF8–1FFA                  RAM+                           2
-//! FE         8                2 x 4 KiB, A $01FE then next-cycle D5     —                              0
+//! FE         8                2 x 4 KiB, A $01FE then next-cycle D7–D5  —                              0
 //! E0         8                8 x 1 KiB, A $1FE0–1FF7, see note 3      —                              4/5/6/7
 //! E7         8/12/16          2 KiB halves, A $1FE0–1FEB, see note 3    E7                             0/last; RAM 0
 //! 3F         8–512            2 KiB halves, W $0000–003F, data         —                              0/last
@@ -157,16 +157,20 @@
 //!    and the bank is already 14 or 15, A6 selects between them. The real
 //!    TIA/RIOT cycle still completes. For FE, a cycle at $01FE arms a
 //!    one-cycle latch. Resolve the following cycle using the old mapping,
-//!    then set bank 0 if observed D5 is high or bank 1 if it is low.
-//!    That cycle consumes the arm, even if its address is $01FE again.
+//!    then, if observed D7 and D6 are both high, set bank 0 if D5 is high
+//!    or bank 1 if it is low. Any other byte keeps the bank. That cycle
+//!    consumes the arm, even if its address is $01FE again.
 //!    This captures target PCH in a JSR or stacked PCH in an RTS. The next
 //!    cycle may be anywhere on the bus. Gopher2600 accepts only D7–D5
 //!    values 111/110. MAME ignores the first $01FE during reset; Stella
-//!    starts in bank 0 and its CPU does not perform that reset sequence.
-//!    Use Stella's mapping, with actual reset bus cycles reaching the
-//!    latch. Qualify Decathlon's reset behavior separately (U-1436).
+//!    uses D5 alone, starts in bank 0 and its CPU does not perform that
+//!    reset sequence. The reset bus cycles reach the latch here: with S
+//!    at $00 the third one is $01FE, and the next byte is the low half of
+//!    the vector. That byte is $00 in Decathlon, and its bank 1 has no
+//!    valid vector, so $00 must not select bank 1 (U-1436).
 //!    \[2]\[7]\[8] (consensus on FE's one-cycle delay and X07 decode;
-//!    high, single-source (Stella) on FE D5-only and UA mirrors).
+//!    medium on FE's D7/D6 condition; high, single-source (Stella) on UA
+//!    mirrors).
 //!
 //! 5. **Tigervision and its RAM extensions.** A 3F write in $0000–003F
 //!    selects the lower 2 KiB ROM bank by data modulo bank count. The top

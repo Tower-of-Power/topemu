@@ -5,33 +5,54 @@ name: Headless tools
 # which cannot be on a runner: the app (`topemu --mcp`), `top-run`, and the
 # workloads of `top-bench`. Started by hand, on the branch to check.
 #
-# It skips the whole-program link of a published build, so it is much faster.
-# The code runs somewhat slower: do not compare its speed with a published build.
+# By default it skips the whole-program link of a published build, so the job is
+# much faster and the code runs somewhat slower: do not compare its speed with a
+# published build. To measure speed, set `optimised`: the executables then use
+# the release profile of Cargo.toml without a change, as a published build does.
+#   gh workflow run headless.yml --ref <branch> -f optimised=true
 on:
   workflow_dispatch:
+    inputs:
+      optimised:
+        description: Use the profile of a published build, to measure speed. Much slower to build.
+        type: boolean
+        default: false
 
 permissions:
   contents: read
 
 concurrency:
-  group: headless-${{ github.ref }}
+  group: headless-${{ inputs.optimised && 'optimised-' || '' }}${{ github.ref }}
   cancel-in-progress: true
 
 env:
   CARGO_TERM_COLOR: always
   CARGO_INCREMENTAL: "0"
-  CARGO_PROFILE_RELEASE_LTO: "off"
-  CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "16"
-  # Keeps the artifact small. Function names stay in the symbol table.
-  CARGO_PROFILE_RELEASE_DEBUG: "0"
 
 jobs:
   build:
     name: Linux x86-64
     runs-on: ubuntu-24.04
-    timeout-minutes: 60
+    timeout-minutes: ${{ inputs.optimised && 180 || 60 }}
+    env:
+      ARTIFACT: headless-${{ inputs.optimised && 'optimised-' || '' }}linux-x86_64
     steps:
       - uses: actions/checkout@v4
+
+      - name: Select the quick profile
+        if: ${{ !inputs.optimised }}
+        run: |
+          {
+            echo 'CARGO_PROFILE_RELEASE_LTO=off'
+            echo 'CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16'
+            # Keeps the artifact small. Function names stay in the symbol table.
+            echo 'CARGO_PROFILE_RELEASE_DEBUG=0'
+          } >> "$GITHUB_ENV"
+
+      - name: Limit the whole-program links that run together
+        if: ${{ inputs.optimised }}
+        # Each one holds the code of a whole executable in memory.
+        run: echo 'CARGO_BUILD_JOBS=2' >> "$GITHUB_ENV"
 
       - name: Cache m68k, SH-2 and Z80 binutils
         id: sdk
@@ -75,7 +96,7 @@ jobs:
 
       - uses: Swatinem/rust-cache@v2
         with:
-          key: headless
+          key: headless${{ inputs.optimised && '-optimised' || '' }}
 
       - name: Build
         env:
@@ -93,13 +114,13 @@ jobs:
           cp target/release/{topemu,top-run,top-bench,dc-windows,n64-field} dist/
           git rev-parse HEAD > dist/COMMIT
           # Artifacts drop the executable bit, an archive keeps it.
-          tar -I 'zstd -19 -T0' -cf headless-linux-x86_64.tar.zst -C dist .
-          ls -l dist headless-linux-x86_64.tar.zst
+          tar -I 'zstd -19 -T0' -cf "$ARTIFACT.tar.zst" -C dist .
+          ls -l dist "$ARTIFACT.tar.zst"
 
       - uses: actions/upload-artifact@v4
         with:
-          name: headless-linux-x86_64
-          path: headless-linux-x86_64.tar.zst
+          name: ${{ env.ARTIFACT }}
+          path: ${{ env.ARTIFACT }}.tar.zst
           compression-level: 0
           retention-days: 7
           if-no-files-found: error

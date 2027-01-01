@@ -28,7 +28,8 @@ pub const FM_CLOCKS: u64 = 684;
 /// Input clocks per native output sample of the YMF278B.
 pub const SAMPLE_CLOCKS: u64 = 768;
 
-const LOCAL: u64 = SH2_TICKS as u64;
+/// Local ticks of the CPU core per clock.
+pub(crate) const LOCAL: u64 = SH2_TICKS as u64;
 
 /// Conversions of one profile.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

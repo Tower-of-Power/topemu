@@ -36,5 +36,6 @@ pair-swapped seeds.
 ## Current implementation choice
 
 `crates/top-eeprom-93c46` models the ×8 Microchip 93C56: nine address clocks, eight of them
-index a byte, and sequential reads go on past the last cell. The board chooses the program
-times. No Psikyo driver uses it yet. Apply any file normalization once.
+index a byte, and sequential reads go on past the last cell. The board uses the
+longest times of that part (`crates/top-arcade-psikyo-sh2/src/board.rs`). Apply any file
+normalization once.

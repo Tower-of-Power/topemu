@@ -202,7 +202,7 @@ fn read_mask(start: &StartRequest<'_>, image: Image) -> Result<(Firmware, PathBu
     let path = start
         .chosen_firmware(image.slot)
         .or_else(|| {
-            let folder = Folder::scan(start.firmware).ok()?;
+            let folder = Folder::scan_for(start.firmware, &[image.slot]).ok()?;
             Some(folder.detected(image.slot)?.path.clone())
         })
         .ok_or_else(missing)?;
@@ -274,6 +274,7 @@ impl FamilyStart for Start {
             model: Some(match self.cartridge.variant() {
                 Variant::Mc6801U4 => "TV Boy (MC6801U4)",
                 Variant::Hd6801V0P => "TV Boy (HD6801V0P)",
+                Variant::Mc6803 => "MC6803",
             }),
             firmware: vec![(self.image, Some(self.path.clone()))],
             hardware: vec![(MCU_KEY, self.source.clone())],

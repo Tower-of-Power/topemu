@@ -8,7 +8,7 @@ use crate::{
     Board, CPU, Cabinet, Hardware, RegionError, Regions,
     audio::{self, Sound},
     bus,
-    clock::Clock,
+    clock::{Clock, Lag},
     io::{Io, Pins},
     video::{Control, Video},
 };
@@ -253,6 +253,7 @@ impl Board {
                 io: Io::new(timing),
                 video: Video::new(),
                 sound: Sound::new(),
+                lag: Lag::default(),
             },
         })
     }
@@ -309,6 +310,7 @@ impl Stateful for Board {
         self.hw.clock = src.clock;
         self.hw.irq = src.irq;
         self.hw.video.control = src.video;
+        self.hw.video.seek(src.clock.beam());
         self.hw.io.pins = src.io;
         self.hw.io.memory.load_scalars(&src.serial);
         self.hw.sound.regs = src.audio;
@@ -317,6 +319,7 @@ impl Stateful for Board {
         for (chip, state) in self.hw.sound.fm.iter_mut().zip(&src.fm) {
             chip.load_scalars(state);
         }
+        self.hw.catch_up();
     }
 
     fn validate(src: &Scalars, cfg: &Config) -> Result<(), StateError> {

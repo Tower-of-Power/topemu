@@ -192,7 +192,7 @@ impl Serial {
                 }
                 self.status = (self.status & 0xe0) | (data & 0x1f);
                 if (part == Variant::Hd6801V0P && data & RX == 0)
-                    || (part == Variant::Mc6801U4 && self.rx.marks >= 88)
+                    || (part != Variant::Hd6801V0P && self.rx.marks >= 88)
                 {
                     self.status &= !WAKE;
                 }
@@ -261,7 +261,7 @@ impl Serial {
             self.receive = self.rx.shift;
             self.status |= FULL;
         } else {
-            if part == Variant::Mc6801U4 {
+            if part != Variant::Hd6801V0P {
                 self.receive = self.rx.shift;
             }
             self.status |= ERROR;
@@ -281,7 +281,7 @@ impl Serial {
             } else {
                 0
             };
-            let idle = if part == Variant::Mc6801U4 { 88 } else { 80 };
+            let idle = if part == Variant::Hd6801V0P { 80 } else { 88 };
             if self.rx.marks >= idle {
                 self.status &= !WAKE;
             }
