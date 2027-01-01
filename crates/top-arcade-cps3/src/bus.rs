@@ -500,13 +500,14 @@ impl Board {
                 steps: u32::MAX,
             };
             let mut bus = Pins {
-                arrays: (*crate::probe::PART & 1 != 0).then(|| Arrays {
+                arrays: Some(Arrays {
                     cartridge: &self.cartridge,
                     boot: &self.boot,
                     work: &mut self.work,
                     flash: &mut self.flash,
                     bank: self.video.bank(),
-                }),
+                })
+                .filter(|_| *crate::probe::PART & 1 != 0),
                 emit: &mut *emit,
                 timing: self.config.timing,
                 bcr2: self.cpu.state().peripherals.bcr2(),
@@ -519,11 +520,8 @@ impl Board {
                 next = next.min(self.wake());
             }
         }
-<<<<<<< HEAD
         crate::probe::visit(self, "ran");
-=======
         next = next.min(self.transfer(0));
->>>>>>> b94fae474 (CPS-3: Run the CPU once for each visit of the board)
         next.max(near).next_multiple_of(CLOCK)
     }
 
