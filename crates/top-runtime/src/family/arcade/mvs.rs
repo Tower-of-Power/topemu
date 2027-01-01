@@ -6,7 +6,7 @@ use crate::{
     NeoGeoControllerKind, NeoGeoDesktop, NeoGeoFirmware, NeoGeoFirmwareClass, NeoGeoOpenRequest,
     NeoGeoSession, NeoGeoStore, ResolvedNeoGeoSettings, Runtime, RuntimeOptions, neogeo_open_saves,
     save_media::SaveFolder,
-    start::{Content, FamilyStart, Medium, StartError, StartFacts, StartRequest},
+    start::{Content, FamilyStart, StartError, StartFacts, StartRequest},
 };
 use sha2::{Digest, Sha256};
 use std::io;
@@ -40,10 +40,7 @@ pub(super) fn prepare(
     start: &StartRequest<'_>,
     image: &[u8],
 ) -> Result<Box<dyn FamilyStart>, StartError> {
-    let bytes = |role| {
-        let Medium::Bytes(bytes) = start.content.medium(role)?;
-        Some(bytes.to_vec())
-    };
+    let bytes = |role| Some(start.content.medium(role)?.bytes()?.to_vec());
     let resolved = fw::resolve(
         Row::Mvs,
         fw::Inputs {
