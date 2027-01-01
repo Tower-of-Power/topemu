@@ -1224,7 +1224,7 @@ impl<B: GfxBackend> Runner<'_, B> {
         pro: Option<top_session::ProMount>,
     ) -> io::Result<()> {
         let save_path = if let Some(files) = adapter {
-            firmware.mars = [Some(files.m68k), Some(files.master), Some(files.slave)];
+            firmware.set_mars([Some(files.m68k), Some(files.master), Some(files.slave)]);
             files.sram
         } else {
             None
@@ -1531,7 +1531,7 @@ impl<B: GfxBackend> Runner<'_, B> {
             rom: &rom,
             format: top_session::Format::Auto,
             tmss: firmware.tmss(&settings)?,
-            svp_path: firmware.svp.as_deref(),
+            svp_path: firmware.svp(),
             save: None,
             cue: &cue,
             streaming: &streaming,

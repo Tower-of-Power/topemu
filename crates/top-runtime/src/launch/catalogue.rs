@@ -13,6 +13,7 @@ use top_content::Family;
 use top_content::firmware::{
     Slot,
     catalogue::{Choice, Inventory, Measured, Set, read_verified, resolve},
+    identity::local_first,
     images,
 };
 
@@ -53,22 +54,27 @@ pub(crate) fn load(
             chosen.insert(slot.key(), (path, bytes));
         }
     }
-    let paths = if chosen.len() == slots.len() {
-        BTreeMap::new()
-    } else {
-        match inventory.scan(folder, rows) {
-            Ok(paths) => paths,
-            Err(error) if error.kind() == io::ErrorKind::NotFound => BTreeMap::new(),
-            Err(error) => return Err(read(slots[0], error)),
-        }
-    };
-    let resolved =
-        resolve(rows, rows[0].target, Choice::Automatic, &inventory).map_err(|diagnostic| {
+    let find = || {
+        let mut inventory = inventory.clone();
+        let paths = if chosen.len() == slots.len() {
+            BTreeMap::new()
+        } else {
+            match inventory.scan(folder, rows) {
+                Ok(paths) => paths,
+                Err(error) if error.kind() == io::ErrorKind::NotFound => BTreeMap::new(),
+                Err(error) => return Err(read(slots[0], error)),
+            }
+        };
+        let resolved = resolve(rows, rows[0].target, Choice::Automatic, &inventory);
+        let resolved = resolved.map_err(|diagnostic| {
             Error::Catalogue(FirmwareError {
                 family,
                 fault: FirmwareFault::Catalogue(diagnostic),
             })
         })?;
+        Ok((paths, resolved))
+    };
+    let (paths, resolved) = local_first(find, Result::is_ok)?;
     if !resolved
         .present
         .iter()

@@ -77,7 +77,11 @@ fn identify(bytes: &[u8]) -> Result<Entry, Cause> {
     if bytes.len() != BIOS_LEN {
         return Err(Cause::WrongLength(bytes.len()));
     }
-    let digest = format!("{:x}", Sha1::digest(bytes));
+    identify_digest(format!("{:x}", Sha1::digest(bytes)))
+}
+
+/// Identify an image of [`BIOS_LEN`] bytes.
+fn identify_digest(digest: String) -> Result<Entry, Cause> {
     CATALOG
         .into_iter()
         .find(|entry| entry.sha1 == digest)
@@ -112,12 +116,10 @@ pub fn resolve(region: Region, bytes: Option<&[u8]>) -> Result<Entry, Diagnostic
 /// # Errors
 /// Reports filesystem failures. A wrong-size or unrecognized file is `None`.
 pub fn inspect(path: &Path) -> std::io::Result<Option<Entry>> {
-    let file = images::open(path)?;
-    if file.size() != BIOS_LEN as u64 {
+    if images::size(path)? != BIOS_LEN as u64 {
         return Ok(None);
     }
-    let bytes = images::read_exact(file, BIOS_LEN as u64)?;
-    Ok(identify(&bytes).ok())
+    Ok(identify_digest(images::identify(path)?.sha1_hex()).ok())
 }
 
 /// The catalogued images of the BIOS folder and its ZIP archives, loose files
@@ -127,7 +129,7 @@ pub fn scan(folder: &Path) -> Vec<(Entry, PathBuf)> {
     images::scan(
         folder,
         |len| len == BIOS_LEN as u64,
-        |bytes| identify(bytes).ok(),
+        |image| identify_digest(image.identity.sha1_hex()).ok(),
     )
 }
 
