@@ -848,6 +848,15 @@ pub struct FoldCoverage {
     pub store_special: [u64; 8],
 }
 
+/// A cipher between the fetch path and the decoder.
+#[derive(Clone, Copy)]
+pub struct FetchMask {
+    pub key: [u32; 2],
+    /// The mask of both halfwords of a longword, from the key and the address
+    /// of that longword. Zero leaves the word as it arrives.
+    pub word: fn([u32; 2], u32) -> u16,
+}
+
 pub struct Sh7604 {
     // Derived calendar leaves; never serialized or hashed. All external chip
     // mutation entries invalidate before touching canonical producers. Clock

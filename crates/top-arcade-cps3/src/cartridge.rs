@@ -32,7 +32,7 @@
 //!    an operand that hits it still reads raw.
 //! 4. Flash identification and status bytes are not stored data. The board
 //!    returns them without the cipher. So does the 04200000 aperture.
-//! 5. The bootleg cartridge has no cipher. So has the diagnostic.
+//! 5. The bootleg cartridge and the diagnostic have no cipher.
 //!
 //! # Known unknowns
 //! U-5680, the silicon that holds the key. It also decides whether the array
