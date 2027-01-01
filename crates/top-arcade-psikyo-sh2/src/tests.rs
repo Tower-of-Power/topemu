@@ -357,19 +357,56 @@ fn a_busy_program_matches_the_oracle() {
     assert!(counters.visits * 20 < counters.inline, "{counters:?}");
 }
 
+/// Layer 0 takes its parameters from bank 0A and shows tile 0, whose dots all
+/// have the colour at 040004.
+fn one_colour() -> Program {
+    let mut p = Program::new();
+    p.bus();
+    for (offset, value) in [
+        (0x5_fffc, 0x0800_8000),
+        (0x5_fff8, 0x0a00_0000),
+        (0x57f0, 12),
+    ] {
+        p.store(VIDEO + THROUGH + offset, Size::Long, value);
+    }
+    p
+}
+
+#[test]
+fn a_cut_between_two_clocks_shows_only_the_dots_before_it() {
+    let program = || {
+        let mut p = one_colour();
+        p.store(VIDEO + THROUGH + 0x4_0004, Size::Long, 0xffff_ff00);
+        p.sleep();
+        p
+    };
+    let lit = |board: &Board| {
+        let dots = board.frame_rgb().chunks_exact(3);
+        dots.filter(|rgb| **rgb == [0xff; 3]).count() as u64
+    };
+    // 32 blank lines come first. A line starts on a clock, and its dots every
+    // 200,454,450 / (60 * 256 * 512) = 25.49 ticks.
+    let start = (32_u64 * 200_454_450).div_ceil(60 * 256).div_ceil(7) * 7;
+    let mut board = program().board();
+    board.run_to(start);
+    assert_eq!(lit(&board), 0);
+    let mut resumed = restored(&board, program);
+    for elapsed in 1..=180 {
+        let expected = (elapsed * 60 * 256 * 512_u64).div_ceil(200_454_450);
+        board.run_to(start + elapsed);
+        assert_eq!(lit(&board), expected, "tick {elapsed}");
+        // Each restore has to find the same place of the beam.
+        resumed.run_to(start + elapsed);
+        assert_eq!(lit(&resumed), expected, "restored, tick {elapsed}");
+        resumed = restored(&resumed, program);
+    }
+    same(&resumed, &board);
+}
+
 #[test]
 fn a_colour_that_changes_in_a_line_splits_it_at_the_right_dot() {
     let counting = || {
-        let mut p = Program::new();
-        p.bus();
-        // Layer 0 takes its parameters from bank 0A and shows tile 0.
-        for (offset, value) in [
-            (0x5_fffc, 0x0800_8000),
-            (0x5_fff8, 0x0a00_0000),
-            (0x57f0, 12),
-        ] {
-            p.store(VIDEO + THROUGH + offset, Size::Long, value);
-        }
+        let mut p = one_colour();
         p.load(1, VIDEO + THROUGH + 0x4_0004);
         p.load(3, 0);
         // r0 = r3 << 8, store it, add 1 to r3 and again.

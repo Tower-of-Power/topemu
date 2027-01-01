@@ -476,7 +476,7 @@ impl Io {
         let at = |line| self.clock.clock_from(self.beam.start(line));
         self.line_at = at(self.line);
         self.blank_at = at(self.line.next_multiple_of(self.lines));
-        let passed = self.passed(cut);
+        let passed = self.passed(self.regs.tick);
         self.video.resume(passed);
     }
 
@@ -567,22 +567,23 @@ impl Io {
         }
     }
 
-    /// Visible dots of this field before a clock. The starts of the beam
-    /// before it are settled.
-    fn passed(&self, at: u64) -> usize {
+    /// Visible dots of this field before a board tick. The starts of the beam
+    /// before it are settled. A line begins on a clock, but a dot can begin
+    /// between two, so the tick of a cut is not rounded.
+    fn passed(&self, tick: u64) -> usize {
         let line = self.line - 1;
         let Some(row) = self.beam.row(line) else {
             return 0;
         };
-        let elapsed = at - self.clock.clock_from(self.beam.start(line));
-        let dots = self.beam.dots(self.clock.tick_of_clock(elapsed));
+        let start = self.clock.clock_from(self.beam.start(line));
+        let dots = self.beam.dots(tick - self.clock.tick_of_clock(start));
         usize::from(row) * WIDTH + usize::try_from(dots).unwrap_or(WIDTH).min(WIDTH)
     }
 
-    /// Draw what the beam has passed at a cut. The starts before it are
-    /// settled.
-    pub(crate) fn draw(&mut self, cut: u64) {
-        let passed = self.passed(cut);
+    /// Draw what the beam has passed at the tick of a cut. The starts before
+    /// it are settled.
+    pub(crate) fn draw(&mut self, tick: u64) {
+        let passed = self.passed(tick);
         self.video.draw(&self.media.graphics, passed);
     }
 
@@ -666,7 +667,7 @@ impl Io {
                 let offset = address & 0x7_ffff;
                 self.settle_beam(at);
                 if self.video.shows(offset, width, value) {
-                    let passed = self.passed(at);
+                    let passed = self.passed(self.clock.tick_of_clock(at));
                     self.video.flush(&self.media.graphics, passed);
                 }
                 if !self.video.write(offset, width, value) {
