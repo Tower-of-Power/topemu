@@ -383,7 +383,9 @@ fn a_sleeping_field_costs_a_few_visits() {
     let after = board.counters();
     assert_eq!(after.fields - before.fields, 10);
     assert!(log(&board).len() >= 10);
-    assert!(after.visits - before.visits < 160, "{after:?}");
+    // The filter of the pins takes ten visits in a field, five for each
+    // change of level.
+    assert!(after.visits - before.visits < 250, "{after:?}");
 }
 
 #[test]
