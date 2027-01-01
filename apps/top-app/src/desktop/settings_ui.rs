@@ -200,6 +200,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             .clone_into(&mut self.config.settings.language);
         self.save_config();
         let locale = interface_locale(&self.config.settings.language);
+        crate::console::set_language(&self.config.settings.language);
         self.options.localize_tdo(&locale);
         let () = top_i18n::with_locale(&locale, || {
             self.bios.refresh_channelf(&self.config.settings);
@@ -447,6 +448,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             SettingsEdit::BrowseShaderFile => self.pick_shader = true,
             SettingsEdit::ClearShaderFile => self.set_shader_file(None),
             SettingsEdit::SaveDiagnosticLogs(enabled) => self.set_diagnostic_logs(enabled),
+            SettingsEdit::ConsoleWindow(enabled) => self.set_console_window(enabled),
             SettingsEdit::AudioMuted(muted) => {
                 self.set_master_volume(top_runtime::MasterVolume::new(
                     self.config.settings.master_volume.percent(),

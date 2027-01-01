@@ -114,12 +114,7 @@ fn board_events_match_the_loop_that_visits_every_tick() {
     // Past the first vertical blank and onto every alignment of the cut.
     for ticks in [2_750_000, 40_000, 40_001, 40_003, 40_006, 3645, 3646] {
         load(&mut m, &mut slot).unwrap();
-        let mut expected = Vec::new();
-        m.sys.video.begin();
-        for _ in 0..ticks {
-            m.sys.step(&mut |at, e| expected.push((at, e)));
-        }
-        m.sys.video.draw();
+        let expected = every_tick(&mut m.sys, ticks);
         let reference = digest(&m.sys);
         load(&mut m, &mut slot).unwrap();
         assert!(trace(&mut m.sys, ticks) == expected, "{ticks} ticks");

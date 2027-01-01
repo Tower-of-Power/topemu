@@ -16,7 +16,8 @@
 //!    20-byte configuration of their own revision. Never mount a different
 //!    set because that member is absent.
 //!    Only the 19XX and Dimahoo cabinets rotate the native scanout
-//!    (single-source).
+//!    (single-source), by a quarter turn counterclockwise. The reference
+//!    writes that turn as 270 degrees because it counts clockwise.
 //! 5. The digital Phoenix cabinets have separate program identities.
 //! 6. Every production cabinet uses the generic ×16 EEPROM with
 //!    single-source busy intervals of 1.75 ms for a write, 1 ms for an erase
@@ -102,7 +103,7 @@ pub const GAME: GameDef = GameDef {
 static UPRIGHT: DriverInfo = DriverInfo { ..DRIVER };
 static ROTATED: DriverInfo = DriverInfo {
     screen: ScreenSpec {
-        orientation: ScreenOrientation::Rot270,
+        orientation: ScreenOrientation::Rot90,
         ..DRIVER.screen
     },
     ..UPRIGHT

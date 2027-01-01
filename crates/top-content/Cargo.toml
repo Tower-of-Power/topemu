@@ -21,6 +21,7 @@ sha1 = { version = "0.10.7", default-features = false }
 sha2 = { version = "0.10", default-features = false }
 # mp3-gapless-v1 and vorbis-granule-v1. Scalar only: no default features and no opt-simd*.
 symphonia = { version = "=0.6.1", default-features = false, features = ["wav", "pcm", "flac", "mp3", "vorbis"] }
+top-activity = { path = "../top-activity" }
 top-cart = { path = "../top-cart", features = ["identify"] }
 top-core = { package = "top-systems", path = "../top-systems" }
 top-disc = { path = "../top-disc" }

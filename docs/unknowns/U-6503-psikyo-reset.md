@@ -38,5 +38,6 @@ recovery.
 
 ## Current implementation choice
 
-No Psikyo driver yet. Separate the external supervisor from on-chip WDT. No arbitrary host
-timeout.
+`crates/top-arcade-psikyo-sh2` connects the reset button to the CPU alone. Video, EEPROM and
+interrupt requests keep their state. Reads that feed the supervisor are only counted, and it
+never expires. The watchdog of the CPU is separate and works.
