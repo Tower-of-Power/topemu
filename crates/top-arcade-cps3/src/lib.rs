@@ -56,6 +56,7 @@
 #![deny(clippy::float_arithmetic)]
 
 extern crate alloc;
+extern crate std;
 
 mod audio;
 mod bus;
@@ -63,6 +64,7 @@ mod cartridge;
 mod disc;
 mod flash;
 mod input;
+mod probe;
 mod state;
 mod video;
 
@@ -275,6 +277,7 @@ impl Board {
         if before != level {
             self.regs.irl_since = self.tick();
             self.regs.irl_id = self.regs.irl_id.wrapping_add(1);
+            crate::probe::bus(self, if level == 0 { "irq 0" } else if level < 12 { "irq low" } else { "irq high" });
             emit(self.tick(), Event::Irq(level));
         }
     }
@@ -304,7 +307,15 @@ impl Board {
     fn run(&mut self, ticks: u64, stop_at_blank: bool, mut emit: impl FnMut(u64, Event)) -> bool {
         let target = self.tick().saturating_add(ticks).min(HORIZON);
         let mut blank = false;
+        probe::begin();
+        let mut emit = |at, e| {
+            probe::event(at, e);
+            emit(at, e);
+        };
         self.video.begin();
+        while *probe::REFERENCE && self.regs.tick < target && !blank {
+            blank = self.step(&mut emit) && stop_at_blank;
+        }
         while self.regs.tick < target && !blank {
             let event = self.next_event();
             self.coast(event.min(target), &mut emit);
@@ -314,6 +325,8 @@ impl Board {
         }
         self.video.draw();
         self.audio.settle(self.regs.tick);
+        probe::visit(self, "end");
+        probe::end();
         blank
     }
 

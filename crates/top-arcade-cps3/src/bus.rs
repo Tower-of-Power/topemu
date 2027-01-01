@@ -99,7 +99,7 @@ fn io_clocks(addr: u32, data: u32, kind: CycleKind) -> u16 {
     }
 }
 
-#[derive(Clone, Copy, Eq, PartialEq, Pod)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Pod)]
 pub(super) struct Slot {
     #[id(1)]
     start: u64,
@@ -354,7 +354,9 @@ impl Board {
     pub(super) fn bus_edge(&mut self, last: u64, emit: &mut impl FnMut(u64, Event)) -> u64 {
         let at = self.tick();
         let near = at + CLOCK;
+        crate::probe::visit(self, "before");
         let stop = self.visit(at >= last, emit);
+        crate::probe::visit(self, "after");
         let inputs = self.regs.pins();
         if at >= last
             || self.cpu.external_reset_pending(&inputs)
@@ -385,6 +387,7 @@ impl Board {
             }
             next = next.min(self.transfer(0));
         }
+        crate::probe::visit(self, "ran");
         next.max(near).next_multiple_of(CLOCK)
     }
 
@@ -546,6 +549,13 @@ impl Board {
             2 => Size::Word,
             _ => Size::Long,
         };
+        crate::probe::bus(
+            self,
+            &alloc::format!(
+                "bus {} {:?} {address:08x} {value:08x} seq {}",
+                req.master, req.kind, req.seq
+            ),
+        );
         emit(
             at,
             Event::Strobe {
