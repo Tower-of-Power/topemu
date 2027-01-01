@@ -624,7 +624,7 @@ fn atomiswave_board_eight_identity_chunks_and_file_restore() {
         (8, "atomiswave")
     );
     assert_eq!(game.driver.board_id, BoardId::Atomiswave);
-    assert_eq!(game.driver.epoch, 3);
+    assert_eq!(game.driver.epoch, 4);
     assert_eq!(game.driver.clock.numerator.get(), 529_200_000_000);
     assert_eq!(game.driver.dips.len(), 1);
     assert_eq!(game.driver.nvram.len(), 2);
@@ -762,7 +762,7 @@ fn assert_naomi_v2_directory(file: &[u8]) {
 fn assert_naomi_driver_metadata(game: &top_systems::arcade::GameDef) {
     assert_eq!((BoardId::Naomi as u16, BoardId::Naomi.key()), (9, "naomi"));
     assert_eq!(game.driver.board_id, BoardId::Naomi);
-    assert_eq!(game.driver.epoch, 10);
+    assert_eq!(game.driver.epoch, 11);
     assert_eq!(game.driver.clock.numerator.get(), 529_200_000_000);
     assert_eq!(game.driver.dips.len(), 1);
     assert_eq!(game.driver.nvram.len(), 3);
