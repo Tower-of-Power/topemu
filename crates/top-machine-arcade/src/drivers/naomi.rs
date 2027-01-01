@@ -1504,8 +1504,8 @@ impl Cabinet {
             // EEPROM. Only an on-chip access or a reset moves them, and the
             // part ignores pins that stay. `arm_devices` refreshes DO (bit 4)
             // before the next instruction.
-            let port = &self.board.sh4().on_chip.port;
-            let driven = (port.outputs() & port.levels()).to_le_bytes()[0];
+            let pins = &self.board.sh4().on_chip.port;
+            let driven = (pins.outputs() & pins.levels()).to_le_bytes()[0];
             self.endpoints.eeprom_main.write_port(start, driven);
         }
         if part.event.is_none() {
