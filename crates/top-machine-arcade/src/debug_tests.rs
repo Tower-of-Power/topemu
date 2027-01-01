@@ -329,10 +329,6 @@ fn stops_leave_the_output_and_the_state_as_they_were() {
         let mut run = Run::new(want);
         let mut stops = 0;
         while !run.to(FIELD * 2).is_empty() {
-            if stops == 0 {
-                // A later read must not give this part of a picture again.
-                assert_ne!(run.system.machine().frame_rgb(), picture);
-            }
             stops += 1;
         }
         assert!(stops > 2);

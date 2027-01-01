@@ -15,6 +15,7 @@ pub mod system32;
 pub mod test_board;
 
 use crate::Parameters;
+use alloc::borrow::Cow;
 use top_arcade::romset::{atomiswave as aw_sets, naomi::cartridges as naomi_carts};
 use top_arcade::{CabinetInput, DipBank, DriverRegistry, GameDef};
 use top_core::{Exec, Execution};
@@ -238,23 +239,24 @@ impl ArcadeMachine {
         }
     }
     #[must_use]
-    pub fn frame_rgb(&self) -> Option<&[u8]> {
-        match self {
-            Self::TestBoard(_) => None,
-            Self::Cps1(c) => Some(c.board.frame_rgb()),
-            Self::Cps2(c) => Some(c.board.frame_rgb()),
-            Self::Cps3(c) => Some(c.board.frame_rgb()),
-            Self::Frogger(c) => Some(c.board.frame_rgb()),
-            Self::IremM52(c) => Some(c.board.frame_rgb()),
-            Self::System32(c) => Some(c.board.frame_rgb()),
-            Self::Model1(c) => Some(c.board.frame_rgb()),
-            Self::Atomiswave(c) => Some(c.frame_rgb()),
-            Self::Naomi(c) => Some(c.frame_rgb()),
-            Self::MidwayYUnit(c) => Some(&c.rgb),
-            Self::MidwayTUnit(c) => Some(&c.rgb),
-            Self::MidwayWolfUnit(c) => Some(&c.rgb),
-            Self::AtariSystem2(c) => Some(c.frame_rgb()),
-        }
+    pub fn frame_rgb(&self) -> Option<Cow<'_, [u8]>> {
+        let rgb: &[u8] = match self {
+            Self::TestBoard(_) => return None,
+            Self::Cps1(c) => c.board.frame_rgb(),
+            Self::Cps2(c) => c.board.frame_rgb(),
+            Self::Cps3(c) => c.board.frame_rgb(),
+            Self::Frogger(c) => c.board.frame_rgb(),
+            Self::IremM52(c) => c.board.frame_rgb(),
+            Self::System32(c) => c.board.frame_rgb(),
+            Self::Model1(c) => c.board.frame_rgb(),
+            Self::Atomiswave(c) => c.frame_rgb(),
+            Self::Naomi(c) => c.frame_rgb(),
+            Self::MidwayYUnit(c) => &c.rgb,
+            Self::MidwayTUnit(c) => &c.rgb,
+            Self::MidwayWolfUnit(c) => &c.rgb,
+            Self::AtariSystem2(c) => return Some(c.frame_rgb().into()),
+        };
+        Some(rgb.into())
     }
     #[must_use]
     pub fn nvram(&self) -> &[u8] {
