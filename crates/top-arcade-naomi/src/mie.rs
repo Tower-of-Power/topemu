@@ -68,10 +68,16 @@
 //! 4. **The buffer holds eight words of a request.** What the part does with a
 //!    longer one is not known. This model keeps the first eight and sets `BFOV`
 //!    (`U-5863`).
-//! 5. **The deadline belongs to the host.** The MIE has no register that reports
-//!    a Maple timeout. A new request or a reset pattern abandons the reply in
-//!    progress. It clears `TXB` and `CTXB`, because no part is left on the wire
-//!    and the next one needs a rising edge (`choice`, `U-5863`).
+//! 5. **A reply always runs to its end.** The deadline belongs to the host: the
+//!    MIE has no register that reports a Maple timeout. So a request or a reset
+//!    pattern can arrive while `TXB` is set. The Sega program waits for `EMP`
+//!    and `TFB` with no time limit (`02F5`, `0317`, `0327`, `037B`, `040B`), so
+//!    the part must still set them (`observed`). In this model it finishes the
+//!    reply, all parts included, and the reply reaches no one. The wire carries
+//!    one frame at a time, so the part misses the request and the host sends it
+//!    again. A reset pattern sets `HRES` at once and requests its interrupt when
+//!    the reply ends. `TFB` stays set until the next reply starts (`choice`,
+//!    `U-5863`).
 //! 6. **Direction covers a whole GPIO port.** A port set to output shows its
 //!    latch to the Z80 and drives the pins. The latch also reaches the pins at
 //!    the moment the port changes to output. Reset makes every port an input,
@@ -103,7 +109,8 @@
 //!   boot compatibility), instruction timings and Maple transfer delays.
 //! - `U-5861` — JVS address sense and serial turnaround timing.
 //! - `U-5863` — Requests longer than the buffer, the other interrupt levels,
-//!   what clears the reset flag and the flags of an abandoned reply.
+//!   what clears the reset flag, and what a request or a reset pattern does to
+//!   the reply on the wire.
 //!
 //! # References
 //!
@@ -189,9 +196,8 @@ pub const MAPLE_CTRL_PERR: u32 = 0x00_0200;
 /// The buffer overflowed.
 pub const MAPLE_CTRL_BFOV: u32 = 0x00_0800;
 /// The flags that a new request and a reset pattern both clear: they describe
-/// the transfer that came before.
-const MAPLE_CTRL_LAST_TRANSFER: u32 =
-    MAPLE_CTRL_TXB | MAPLE_CTRL_CTXB | MAPLE_CTRL_TFB | MAPLE_CTRL_RFB | MAPLE_CTRL_BFOV;
+/// the receive that came before.
+const MAPLE_CTRL_LAST_RECEIVE: u32 = MAPLE_CTRL_RFB | MAPLE_CTRL_BFOV;
 /// A receive is in progress.
 pub const MAPLE_CTRL_RXB: u32 = 0x00_1000;
 /// The receive is done.
@@ -474,7 +480,8 @@ pub struct MieHardwareState {
     /// Whether that part carries the end pattern.
     #[id(9)]
     pub part_is_last: bool,
-    /// A request reached the MIE and no complete reply has left it.
+    /// The host waits for the reply to a request that the MIE has received or
+    /// is receiving.
     #[id(10)]
     pub request_open: bool,
     #[id(11)]
@@ -732,7 +739,8 @@ impl MieHardware {
     /// The host puts a request frame on the Maple wire at `now`.
     ///
     /// The first eight words reach the buffer and the receive completes
-    /// [`MIE_MAPLE_XFER_TICKS`] later. A reply in progress is abandoned.
+    /// [`MIE_MAPLE_XFER_TICKS`] later. While a reply is on the wire the part
+    /// misses the request, and the host does not get that reply.
     ///
     /// # Errors
     /// Returns [`MieError::InvalidMapleLength`] if `words` is empty or exceeds
@@ -742,12 +750,16 @@ impl MieHardware {
             return Err(MieError::InvalidMapleLength);
         }
         self.advance(now);
+        if self.reply_on_the_wire() {
+            self.state.request_open = false;
+            return Ok(());
+        }
 
         for (slot, word) in self.state.staging.chunks_exact_mut(4).zip(words) {
             slot.copy_from_slice(&word.to_le_bytes());
         }
         self.state.length_m1 = u8::try_from(words.len() - 1).unwrap_or(u8::MAX);
-        self.state.control &= !(MAPLE_CTRL_HRES | MAPLE_CTRL_LAST_TRANSFER);
+        self.state.control &= !(MAPLE_CTRL_HRES | MAPLE_CTRL_LAST_RECEIVE);
         self.state.control |= MAPLE_CTRL_RXB;
         if words.len() > MIE_STAGING_WORDS {
             self.state.control |= MAPLE_CTRL_BFOV;
@@ -759,14 +771,24 @@ impl MieHardware {
     }
 
     /// The host puts the reset pattern on the Maple wire at `now`. It abandons
-    /// the transfer in progress.
+    /// a receive in progress. A reply on the wire runs to its end first, and
+    /// does not reach the host.
     pub fn host_maple_reset(&mut self, now: u64) {
         self.advance(now);
-        self.state.control &= !(MAPLE_CTRL_RXB | MAPLE_CTRL_LAST_TRANSFER);
         self.state.control |= MAPLE_CTRL_HRES;
-        self.drop_reply();
         self.state.request_open = false;
+        if self.reply_on_the_wire() {
+            return;
+        }
+        self.state.control &= !(MAPLE_CTRL_RXB | MAPLE_CTRL_LAST_RECEIVE);
+        self.drop_reply();
         self.start_transfer(TRANSFER_RESET);
+    }
+
+    /// Whether a reply has started and its last part has not ended. `TXB` stays
+    /// set between the parts.
+    const fn reply_on_the_wire(&self) -> bool {
+        self.state.control & MAPLE_CTRL_TXB != 0 || self.state.transfer == TRANSFER_TRANSMIT
     }
 
     /// Status of the active Maple transaction at the host end of the wire.
@@ -881,8 +903,14 @@ impl MieHardware {
         if self.state.part_is_last {
             self.state.control &= !(MAPLE_CTRL_TXB | MAPLE_CTRL_CTXB);
             self.state.control |= MAPLE_CTRL_TFB;
-            self.state.reply_ready = true;
+            self.state.reply_ready = self.state.request_open;
             self.state.request_open = false;
+            if !self.state.reply_ready {
+                self.drop_reply();
+            }
+            if self.state.control & MAPLE_CTRL_HRES != 0 {
+                self.raise_irq(self.state.maple_irq_level);
+            }
         } else {
             self.state.control &= !MAPLE_CTRL_CTXB;
         }
@@ -971,6 +999,10 @@ impl MieHardware {
     fn start_reply_part(&mut self) {
         if self.state.reply_ready {
             self.drop_reply();
+        }
+        if self.state.transfer == TRANSFER_RECEIVE {
+            // The reply meets the request on the wire, and both are lost.
+            self.state.request_open = false;
         }
         let words = (usize::from(self.state.length_m1) + 1).min(MIE_STAGING_WORDS);
         let base = usize::from(self.state.reply_len);

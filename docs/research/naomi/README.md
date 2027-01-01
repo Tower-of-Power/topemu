@@ -460,7 +460,8 @@ whole length and each part lowers it by the words it sent. The comparison
 uses a fixed 20 µs delay and seven priority levels, with the lowest enabled
 pending index acknowledged first. The acknowledge cycle clears the pending
 bit. Its even vector sequence starts at `F2`. U-5863 covers a request longer
-than the buffer, the other levels and the end of HRES.
+than the buffer, the other levels, the end of HRES and a request that meets
+a reply.
 [N 3035–3045] reports differing Z80-equivalent rates near 12.76–13.50
 MHz and uses 16 MHz for boot compatibility. Neither constant settles
 the real transfer deadline or instruction timings (U-5860).
