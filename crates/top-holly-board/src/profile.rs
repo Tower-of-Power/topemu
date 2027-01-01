@@ -45,7 +45,7 @@
 //! - \[2] `docs/research/naomi/plan.md:62–145,253–289`.
 //! - \[3] `docs/adr/0060-dreamcast-family.md` §2 (exact integer tick grids).
 
-use top_aica::WaveRamGeometry;
+use top_aica::{WaveRamGeometry, clock::CRYSTAL_HZ};
 use top_holly::bus_dma::Reachability;
 use top_pvr2_format::VramGeometry;
 use top_state::Pod;
@@ -179,6 +179,13 @@ impl BoardClocks {
         } else {
             self.video_ticks * 2
         }
+    }
+
+    /// Whole cycles of the real-time clock's crystal that have passed at `tick`.
+    #[must_use]
+    pub const fn crystal_cycles(self, tick: u64) -> u64 {
+        let cycles = (tick as u128) * (CRYSTAL_HZ as u128);
+        saturate_u64(cycles / (self.ticks_per_second as u128))
     }
 
     /// Converts a duration in nanoseconds to ticks, rounding up so deadlines
