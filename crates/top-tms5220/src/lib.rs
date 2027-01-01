@@ -63,7 +63,9 @@
 //!    chip tries again every 16 clocks. \[1] 1812-1866, 1918-1968
 //!    (single-source; a command may take longer, see the unknowns).
 //! 2. Speak External clears the FIFO. Speech starts when the FIFO goes from
-//!    eight bytes to nine. \[1] 672-725, \[4] (official)
+//!    eight bytes to nine. \[1] 672-725, \[4] (official). The edge is enough,
+//!    also during the fade of quirk 4: the speech then goes on, and the chip
+//!    stays in Speak External. \[1] 688-701 (single-source, from the circuit)
 //! 3. An empty FIFO during Speak External ends the speech like a stop
 //!    frame. \[1] 775-792, \[4] (official)
 //! 4. After the last frame the parameters still fade for the rest of that
