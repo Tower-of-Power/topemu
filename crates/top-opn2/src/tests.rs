@@ -827,7 +827,7 @@ fn interrupt_output_keeps_its_level_for_the_promised_slots() {
             0 => (0x24, 0xfe | value & 1),
             1 => (0x25, value),
             2 => (0x26, 0xfe | value & 1),
-            3 => (0x21, value & 4 * u8::from(gap < 16)),
+            3 => (0x21, value & (4 * u8::from(gap < 16))),
             _ => (0x27, value),
         };
         chip.write(0, address);
