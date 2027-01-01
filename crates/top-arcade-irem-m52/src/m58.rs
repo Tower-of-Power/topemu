@@ -236,7 +236,8 @@ fn sprites(hw: &Hardware, art: &Art, line: usize, pens: &mut Line) {
         let row = (row - 252) ^ if attribute & 0x80 != 0 { 31 } else { 0 };
         let mirror = if attribute & 0x40 != 0 { 15 } else { 0 };
         let colours = attribute << 3;
-        let block = usize::from(attribute & 0x20) << 3 | usize::from(code & 0xbf) | row / 16 * 0x40;
+        let block =
+            usize::from(attribute & 0x20) << 3 | usize::from(code & 0xbf) | (row / 16 * 0x40);
         let source = &art.sprites[block * 256 + row % 16 * 16..][..16];
         for (column, pen) in (0..16).zip(&mut pens[x.into()..]) {
             let entry = colours | source[column ^ mirror];
