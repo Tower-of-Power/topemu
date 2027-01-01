@@ -11,8 +11,8 @@ use std::{
 };
 
 use top_host_api::{
-    DebugError, EventError, HostEvent, HostEventKind, Probe, Ratio, RuleId, StateError, StepUnit,
-    StopReason,
+    DebugError, DevicePath, EventError, HostEvent, HostEventKind, Probe, Ratio, RuleId, StateError,
+    StepUnit, StopReason,
     clock::{CivilTime, ClockAct, ClockReading, ClockValue},
 };
 use top_session::GuardError;
@@ -1537,11 +1537,7 @@ impl<'a> Stage<'a> {
                 read(machine.and_then(|m| m.session.hosted_achievement_memory()));
             }
             Message::Device(path, reply) => {
-                let reading = self
-                    .machines
-                    .get(seat)
-                    .and_then(|machine| crate::read_device(machine.session.core().ports(), path));
-                let _ = reply.send(reading);
+                let _ = reply.send(self.device(seat, path));
             }
             Message::HostedSnapshot(reply) => {
                 let machine = self.machines.get(seat);
@@ -1599,6 +1595,11 @@ impl<'a> Stage<'a> {
         self.machines
             .get(seat)
             .map_or(Ok(()), |machine| machine.commit(now, events))
+    }
+
+    fn device(&mut self, seat: SeatIndex, path: DevicePath) -> Option<crate::DeviceReading> {
+        let machine = self.machines.get(seat)?;
+        crate::read_device(machine.session.core().ports(), path)
     }
 
     fn probe(&mut self, seat: SeatIndex) -> Result<&mut dyn Probe, CommandError> {
