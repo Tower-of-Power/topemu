@@ -96,7 +96,7 @@ impl<'a> Sockets<'a> {
         if country.len() != COUNTRY_LEN {
             return Err(SocketError::Country);
         }
-        if data.is_empty() || data.len() > LARGEST_DATA || !data.len().is_multiple_of(4) {
+        if data.is_empty() || data.len() > LARGEST_DATA || data.len() & 3 != 0 {
             return Err(SocketError::Data);
         }
         Ok(Self { country, data })
