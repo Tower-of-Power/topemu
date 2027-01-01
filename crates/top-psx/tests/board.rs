@@ -473,6 +473,43 @@ fn timer_steps_add_up() {
 }
 
 #[test]
+fn timer_interrupt_distance() {
+    let modes = [
+        0x00, 0x08, 0x10, 0x20, 0x30, 0x18, 0x28, 0x38, 0x50, 0x58, 0x68, 0x78, 0xb8, 0xd0, 0xf8,
+        0x158, 0x170,
+    ];
+    for mode in modes {
+        for target in [0, 1, 7, 0xfffe, 0xffff] {
+            for counter in [None, Some(0), Some(7), Some(8), Some(0xffff)] {
+                let mut timer = Timer::new();
+                timer.write_target(target);
+                timer.write_mode(Which::Timer0, mode, false);
+                if let Some(counter) = counter {
+                    timer.write_counter(counter);
+                }
+                for _ in 0..4 {
+                    let distance = timer.ticks_to_interrupt();
+                    let quiet = distance.map_or(0x3_0000, |ticks| ticks - 1);
+                    let name = format!("{mode:#x} {target:#x} {counter:?} {quiet:#x}");
+                    assert_eq!(timer.step(quiet).irq_edges, 0, "{name}");
+                    if distance.is_none() {
+                        break;
+                    }
+                    // A toggled bit, and a target below an overflow that is
+                    // waited for, can make it later.
+                    let exact = mode & 0x80 == 0 && mode & 0x38 != 0x28;
+                    assert!(timer.step(1).irq_edges == 1 || !exact, "{name}");
+                }
+            }
+        }
+    }
+    let mut timer = Timer::new();
+    timer.write_mode(Which::Timer0, 0x0051, true);
+    assert!(timer.paused());
+    assert_eq!(timer.ticks_to_interrupt(), None);
+}
+
+#[test]
 fn timer_interrupt_modes() {
     let edges = |mode: u16| {
         let mut timer = Timer::new();

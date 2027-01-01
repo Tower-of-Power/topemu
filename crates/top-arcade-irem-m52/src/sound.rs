@@ -476,8 +476,22 @@ impl SoundBoard {
 }
 
 #[cfg(test)]
+impl Snapshot {
+    /// A small board after reset, at a cycle of the sound CPU.
+    pub(crate) fn at(cycles: u64) -> Self {
+        let mut saved = SoundBoard::new(Layout::Small).snapshot();
+        let clocks = u128::from(cycles) * u128::from(MSM_NUM);
+        let den = u128::from(MSM_DEN);
+        saved.regs.cycles = cycles;
+        saved.regs.phase = (clocks % den).try_into().unwrap();
+        saved.regs.divider = (clocks / den % u128::from(DIVIDER)).try_into().unwrap();
+        saved
+    }
+}
+
+#[cfg(test)]
 mod tests {
-    use super::{DIVIDER, Filter, Layout, MAX_COUNT, MSM_DEN, MSM_NUM, SoundBoard};
+    use super::{Filter, Layout, MAX_COUNT, Snapshot, SoundBoard};
     use crate::tests::program;
 
     #[test]
@@ -507,15 +521,7 @@ mod tests {
     #[test]
     fn a_state_at_the_cycle_limit_is_refused() {
         let rom = program(0x10);
-        let at = |cycles: u64| {
-            let mut saved = SoundBoard::new(Layout::Small).snapshot();
-            let clocks = u128::from(cycles) * u128::from(MSM_NUM);
-            let den = u128::from(MSM_DEN);
-            saved.regs.cycles = cycles;
-            saved.regs.phase = (clocks % den).try_into().unwrap();
-            saved.regs.divider = (clocks / den % u128::from(DIVIDER)).try_into().unwrap();
-            SoundBoard::from_snapshot(Layout::Small, &saved)
-        };
+        let at = |cycles| SoundBoard::from_snapshot(Layout::Small, &Snapshot::at(cycles));
         let mut board = at(MAX_COUNT - 1).unwrap();
         board.run(&rom, 2_000, |_, _| {});
         assert_eq!(board.cycles(), MAX_COUNT + 1_999);

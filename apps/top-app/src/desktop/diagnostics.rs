@@ -6,6 +6,7 @@ use std::{
     time::Duration,
 };
 
+use top_activity::{Area, Level};
 use top_content::Source;
 use top_runtime::{Status, input};
 use top_ui::{game_list::GameId, settings::DataFolder};
@@ -52,6 +53,15 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         self.config.settings.save_diagnostic_logs = enabled;
         self.save_config();
         self.sync_diagnostic_setting();
+    }
+
+    /// Open or close the console window now, and at every later start.
+    pub(super) fn set_console_window(&mut self, enabled: bool) {
+        if let Err(error) = crate::console::set_wanted(enabled) {
+            self.report(format!(
+                "Could not save the setting of the console window: {error}"
+            ));
+        }
     }
 
     pub(super) fn sync_diagnostic_setting(&mut self) {
@@ -121,6 +131,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
     }
 
     pub(super) fn diagnostic(&self, message: std::fmt::Arguments<'_>) {
+        top_activity::report(Level::Info, Area::App, message);
         if let Some(log) = self
             .game
             .as_ref()

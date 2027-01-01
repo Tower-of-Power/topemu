@@ -36,6 +36,7 @@ pub mod snes;
 pub mod snes_symbols;
 pub mod stack;
 pub mod symbols;
+pub mod t11;
 pub mod tdo;
 pub mod tdo_portfolio;
 pub mod tdo_symbols;

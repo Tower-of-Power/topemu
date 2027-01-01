@@ -31,6 +31,8 @@ use std::{
 
 use zip::{ZipReadOptions, read::Config, result::ZipError, unstable::read::ZipIterable};
 
+use top_activity::{Step, small_step};
+
 use crate::ArchiveFormat;
 
 /// The largest member read from an archive. A complete Pippin ROM fits exactly.
@@ -53,6 +55,8 @@ pub struct Image<'a> {
 pub struct ImageFile {
     len: u64,
     reader: Box<dyn Read>,
+    /// Ends when the caller has read the image.
+    _reading: Step,
 }
 
 impl ImageFile {
@@ -79,10 +83,12 @@ pub fn visit(
     wanted: impl Fn(u64) -> bool,
     mut each: impl FnMut(Image<'_>),
 ) -> io::Result<()> {
+    let listing = small_step!(Firmware, "List {}", folder.display());
     let mut files: Vec<PathBuf> = fs::read_dir(folder)?
         .flatten()
         .map(|entry| entry.path())
         .collect();
+    drop(listing);
     files.sort_unstable();
     let (archives, loose): (Vec<_>, Vec<_>) = files.into_iter().partition(|path| is_zip(path));
     for path in &loose {
@@ -170,6 +176,7 @@ pub fn size(path: &Path) -> io::Result<u64> {
 /// # Errors
 /// Reports a missing or unreadable image, or a path that is not a file.
 pub fn open(path: &Path) -> io::Result<ImageFile> {
+    let reading = small_step!(Firmware, "Read {}", path.display());
     let missing = match fs::metadata(path) {
         Ok(meta) if meta.is_file() => {
             let file = File::open(path)?;
@@ -180,6 +187,7 @@ pub fn open(path: &Path) -> io::Result<ImageFile> {
             return Ok(ImageFile {
                 len: meta.len(),
                 reader: Box::new(file),
+                _reading: reading,
             });
         }
         Ok(_) => return Err(not_a_file()),
@@ -201,6 +209,7 @@ pub fn open(path: &Path) -> io::Result<ImageFile> {
     Ok(ImageFile {
         len: bytes.len() as u64,
         reader: Box::new(Cursor::new(bytes)),
+        _reading: reading,
     })
 }
 
@@ -283,6 +292,7 @@ fn members(
     mut pick: impl FnMut(&str, u64) -> bool,
     mut each: impl FnMut(&str, io::Result<Vec<u8>>) -> ControlFlow<()>,
 ) -> io::Result<()> {
+    let _reading = small_step!(Firmware, "Look through {}", archive.display());
     let file = BufReader::new(File::open(archive)?);
     let mut zip =
         ZipIterable::try_new(file, Config::default()).map_err(|error| zip_error(&error))?;
