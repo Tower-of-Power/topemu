@@ -21,8 +21,8 @@
 //! returns its clocks. No instruction can be interrupted and every time is
 //! a published constant, so nothing is lost by not stepping single clocks,
 //! except the place of each bus cycle inside its instruction. All bus
-//! cycles happen, in order. A processor stopped in `WAIT` needs no steps:
-//! [`T11::idle`] gives the clocks its polling loop takes to cover a span.
+//! cycles happen, in order. In `WAIT`, a step is one turn of the polling
+//! loop.
 //!
 //! # Registers
 //!
