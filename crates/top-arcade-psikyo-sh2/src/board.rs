@@ -14,6 +14,11 @@
 //!    requests keep their state (model, U-6503).
 //! 5. Transfers of the DMAC that the serial port of the CPU asks for are
 //!    not scheduled. No known game of the board connects that port.
+//! 6. The CPU filters a new level of its interrupt pins for five clocks.
+//!    The loop visits each of them, since a CPU that sleeps does not ask to
+//!    be called at the end of the filter.
+//! 7. The loop also goes clock by clock from a press of the reset button to
+//!    the clock where the CPU takes it. A beat that ends before then counts.
 //!
 //! # References
 //! - `docs/research/psikyo-sh2/plan.md` §3, scheduling.
@@ -45,6 +50,9 @@ pub(crate) const SERIAL: Timing = Timing {
     write_all: 429_545,
     erase_all: 171_818,
 };
+
+/// Clocks until the CPU trusts a new level of its interrupt pins.
+const FILTER: u64 = 5;
 
 pub(crate) const CPU: top_sh7604::Config = top_sh7604::Config {
     master: 0,
@@ -287,7 +295,7 @@ impl Board {
         self.cpu.skip_to(clock * LOCAL);
         self.dma(clock, &inputs);
         loop {
-            let until = self.horizon(clock, cut);
+            let until = self.horizon(clock, cut, &inputs);
             self.run_cpu(until, &inputs);
             // A write to an on-chip register moved it back to this clock.
             if self.io.until > clock {
@@ -309,9 +317,12 @@ impl Board {
     }
 
     /// First clock that the CPU may not reach in this visit.
-    fn horizon(&self, clock: u64, cut: u64) -> u64 {
+    fn horizon(&self, clock: u64, cut: u64, inputs: &Inputs) -> u64 {
         let regs = &self.io.regs;
         let after = clock + 1;
+        if clock < regs.level_since + FILTER || self.cpu.external_reset_pending(inputs) {
+            return after;
+        }
         let dma = if let Some(slot) = regs.slots[1] {
             slot.due()
         } else if regs.waiting[1] {

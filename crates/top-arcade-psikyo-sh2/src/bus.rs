@@ -245,7 +245,7 @@ pub(crate) struct Registers {
     pub pending: Pending,
     /// Level on the pins, when it changed and how many times.
     level: u8,
-    level_since: u64,
+    pub level_since: u64,
     level_id: u64,
     /// Presses of the reset button and the clock of the last one.
     reset_id: u64,
