@@ -302,6 +302,18 @@ mod tests {
         assert_eq!(log.ending(), Some(&Ending::Lost));
     }
 
+    /// Copy and Save redact the text of the log once more, whatever came
+    /// through the pipe.
+    #[test]
+    fn copied_and_saved_text_carries_no_credentials() {
+        let mut log = ConsoleLog::default();
+        let quoted = "7 | token = \"dummysecret\"\n  |  ^";
+        turn(&mut log, [line(quoted), end(Some(quoted))]);
+        let text = Redactor::default().redact(log.text());
+        assert!(!text.contains("dummysecret"), "{text}");
+        assert_eq!(text.matches("token = \"<redacted>").count(), 2, "{text}");
+    }
+
     #[test]
     fn lines_language_and_names_arrive() {
         let mut log = ConsoleLog::default();

@@ -44,6 +44,8 @@ const QUEUE: usize = 8192;
 const BATCH: usize = 1024;
 /// The longest line, in bytes.
 const MAX_LINE: usize = 8 * 1024;
+/// Errors kept beside a full queue, at most.
+const KEPT_ERRORS: usize = 16;
 /// How long the end of the program waits for the last lines to leave.
 const END_WAIT: Duration = Duration::from_millis(500);
 /// How long a panic waits for them.
@@ -70,6 +72,10 @@ struct End {
 struct Shared {
     /// Lines left out and not yet told.
     dropped: AtomicU64,
+    /// Errors that found the queue full, such as the reason of a panic.
+    errors: Mutex<Vec<Record>>,
+    /// The language setting, until it is told. Only the last one counts.
+    language: Mutex<Option<String>>,
     end: Mutex<Option<End>>,
     /// The window, until the writer is done with it.
     window: Mutex<Option<Child>>,
@@ -108,6 +114,32 @@ impl Feed {
         if let Err(TrySendError::Full(_)) = self.items.try_send(Item::Record(record)) {
             self.shared.dropped.fetch_add(1, Ordering::Relaxed);
         }
+    }
+
+    /// Like `send`, but a full queue does not lose the record, unless there
+    /// are many of them.
+    fn send_error(&self, record: Record) {
+        if let Err(TrySendError::Full(Item::Record(record))) =
+            self.items.try_send(Item::Record(record))
+        {
+            let mut errors = lock(&self.shared.errors);
+            if errors.len() < KEPT_ERRORS {
+                errors.push(record);
+            } else {
+                self.shared.dropped.fetch_add(1, Ordering::Relaxed);
+            }
+            drop(errors);
+            // The writer may have emptied the queue since. A queue that is
+            // still full needs no waking: its writer looks after every batch.
+            let _ = self.items.try_send(Item::Wake);
+        }
+    }
+
+    /// Never waits, and a full queue does not lose it.
+    fn set_language(&self, setting: &str) {
+        *lock(&self.shared.language) = Some(setting.to_owned());
+        // A full queue needs no waking: its writer looks after every batch.
+        let _ = self.items.try_send(Item::Wake);
     }
 
     /// Wait at most `limit` for what was sent to be in the pipe.
@@ -201,9 +233,7 @@ pub(crate) fn set_wanted(enabled: bool) -> io::Result<()> {
 pub(crate) fn set_language(setting: &str) {
     *lock(&LANGUAGE) = Some(setting.to_owned());
     if let Some(feed) = &*lock(&FEED) {
-        feed.send(Record::Language {
-            setting: setting.to_owned(),
-        });
+        feed.set_language(setting);
     }
 }
 
@@ -243,8 +273,8 @@ fn open_window() -> io::Result<()> {
                 forget(&shared);
             }
         })?;
-    if let Some(setting) = lock(&LANGUAGE).clone() {
-        feed.send(Record::Language { setting });
+    if let Some(setting) = &*lock(&LANGUAGE) {
+        feed.set_language(setting);
     }
     *lock(&FEED) = Some(feed);
 
@@ -271,7 +301,11 @@ fn sink(level: Level, area: Area, message: fmt::Arguments<'_>) {
         .map_or(0, |started| started.elapsed().as_millis());
     let record = Record::line(u64::try_from(ms).unwrap_or(u64::MAX), level, area, text);
     if let Some(feed) = &*lock(&FEED) {
-        feed.send(record);
+        if level == Level::Error {
+            feed.send_error(record);
+        } else {
+            feed.send(record);
+        }
     }
 }
 
@@ -358,6 +392,15 @@ fn write_batch(
             Item::Flush(done) => flushed.push(done),
             Item::Wake => {}
         }
+    }
+    // A sender must not wait for a window that does not read.
+    let errors = std::mem::take(&mut *lock(&shared.errors));
+    for record in errors {
+        wire::write(out, &record)?;
+    }
+    let language = lock(&shared.language).take();
+    if let Some(setting) = language {
+        wire::write(out, &Record::Language { setting })?;
     }
     write_dropped(out, shared.dropped.swap(0, Ordering::Relaxed))?;
     out.flush()?;
