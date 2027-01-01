@@ -3,6 +3,8 @@
 use super::*;
 
 const COUNTS: u32 = RAM + THROUGH + 0x700;
+/// Enough for the program of `timer_contest` to end.
+const CONTEST: u64 = 600_000;
 
 /// Keep R1 and R2 of the interrupted code, count the entry, acknowledge.
 fn handler(p: &mut Program, vector: usize, base: usize, count: u32, ack: impl Fn(&mut Program)) {
@@ -258,11 +260,10 @@ fn timer_contest() -> Board {
 /// visit of the board can make that cycle shorter.
 #[test]
 fn a_timer_write_contends_for_its_whole_cycle_at_any_cut() {
-    const TICKS: u64 = 600_000;
     let mut m = synced(timer_contest());
     let mut slot = Slot::new(&m, m.sys.scalars());
     save(&mut m, &mut slot).unwrap();
-    let events = trace(&mut m.sys, TICKS);
+    let events = trace(&mut m.sys, CONTEST);
     let reference = digest(&m.sys);
     assert_eq!(result(&m.sys, 0x7f4), 1, "the program ends");
     let counts = |from| (0..32).map(move |i| from + 4 * i);
@@ -273,17 +274,51 @@ fn a_timer_write_contends_for_its_whole_cycle_at_any_cut() {
     for step in [2 * CLOCK, 3 * CLOCK + 2, 10 * CLOCK] {
         load(&mut m, &mut slot).unwrap();
         let mut cut = Vec::new();
-        for from in (0..TICKS).step_by(usize::try_from(step).unwrap()) {
+        for from in (0..CONTEST).step_by(usize::try_from(step).unwrap()) {
             m.sys
-                .advance(step.min(TICKS - from), |at, e| cut.push((at, e)));
+                .advance(step.min(CONTEST - from), |at, e| cut.push((at, e)));
         }
         assert!(cut == events, "events at cuts of {step} ticks");
         assert_eq!(digest(&m.sys), reference, "cuts of {step} ticks");
     }
     load(&mut m, &mut slot).unwrap();
     assert!(
-        every_tick(&mut m.sys, TICKS) == events,
+        every_tick(&mut m.sys, CONTEST) == events,
         "events at every tick"
     );
     assert_eq!(digest(&m.sys), reference, "every tick");
+}
+
+/// A save inside a timer write keeps what the write contends with.
+#[test]
+fn a_state_saved_inside_a_timer_write_continues_the_same() {
+    let mut m = synced(timer_contest());
+    let mut slot = Slot::new(&m, m.sys.scalars());
+    save(&mut m, &mut slot).unwrap();
+    silent(&mut m.sys, CONTEST);
+    let reference = digest(&m.sys);
+    load(&mut m, &mut slot).unwrap();
+    let mut saves = 0;
+    let mut last = None;
+    while m.sys.tick() < CONTEST {
+        let left = CONTEST - m.sys.tick();
+        silent(&mut m.sys, left.min(4 * CLOCK));
+        let inside = m.sys.cpu().state().pending_transfers()[0]
+            .filter(|p| {
+                p.granted
+                    && p.req.kind == CycleKind::IoWrite
+                    && [0xffff_fe13, 0xffff_fe15].contains(&p.req.addr)
+            })
+            .map(|p| p.req.seq);
+        if inside.is_some() && inside != last {
+            m.set_cut(Time::arcade(m.sys.tick()));
+            save(&mut m, &mut slot).unwrap();
+            silent(&mut m.sys, 300 * CLOCK);
+            load(&mut m, &mut slot).unwrap();
+            saves += 1;
+        }
+        last = inside;
+    }
+    assert!(saves >= 96, "{saves} saves inside a write");
+    assert_eq!(digest(&m.sys), reference);
 }
