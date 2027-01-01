@@ -162,3 +162,5 @@
 45393536 1 e63af8ec82044ca0
 # Atari slapstic: part, sequence stage, bank and work register.
 534c4150 1 ab2a3b8f82466b7d
+# AT28C16 parallel EEPROM: the byte write that runs.
+45323843 1 9f8c69cdb4bd423f
