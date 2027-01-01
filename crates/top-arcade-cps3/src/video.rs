@@ -222,6 +222,16 @@ impl Video {
         }
     }
 
+    /// Crystal periods up to and including the next line start.
+    pub(super) fn line_left(&self) -> u32 {
+        LINE - self.regs.beam % LINE
+    }
+
+    /// Pass a crystal period that does not start a line.
+    pub(super) fn coast(&mut self) {
+        self.regs.beam += 1;
+    }
+
     pub(super) fn crystal(&mut self, at: u64, emit: &mut impl FnMut(u64, Event)) -> bool {
         self.step();
         let beam = self.regs.beam;
