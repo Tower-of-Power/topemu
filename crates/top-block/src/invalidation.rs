@@ -432,8 +432,9 @@ pub struct CacheStats {
 /// No slot: the end of the eviction order.
 const NO_SLOT: usize = usize::MAX;
 
-/// Upper bound of the hint table.
-const MAX_HINTS: usize = 4096;
+/// Upper bound of the hint table: 64 KiB. Below it there is one hint for each
+/// block that fits in the cache.
+const MAX_HINTS: usize = 1 << 14;
 
 #[derive(Clone, Debug)]
 struct CacheEntry<V> {
