@@ -175,7 +175,8 @@ pub const DRIVER: DriverInfo = DriverInfo {
     // 9: an M2 board can have a 315-5881, and a cabinet has a chunk for it.
     // 10: the data port of the 315-5881 ignores address bits 18 to 29.
     // 11: Holly asks the SH-4 for each channel 2 unit once.
-    epoch: 11,
+    // 12: a cartridge port that no part drives reads all ones.
+    epoch: 12,
     clock: ClockRatio::new(GRID_HZ, 1),
     screen: ScreenSpec {
         width: 858,
