@@ -538,6 +538,31 @@ fn the_watchdog_of_the_cpu_resets_it_and_its_bus_controller() {
     }
 }
 
+/// The core keeps BCR2 and WCR only, and they hold their power-on values
+/// here. The kind of the reset alone says what happens to the other two.
+#[test]
+fn a_watchdog_reset_treats_all_registers_of_the_bus_controller_alike() {
+    const CHANGED: [(u32, u32); 2] = [(0xffff_ffe0, 0xa55a_0362), (0xffff_ffec, 0xa55a_8458)];
+    let mut changed = Bsc::POWER;
+    for (register, value) in CHANGED {
+        changed.write(register, value);
+    }
+    for (kind, expected) in [(0x5a60, changed), (0x5a40, Bsc::POWER)] {
+        let program = || {
+            restarts(|p| {
+                for (register, value) in CHANGED {
+                    p.store(register, Size::Long, value);
+                }
+                p.store(0xffff_fe82, Size::Word, kind);
+                p.store(0xffff_fe80, Size::Word, 0xa560);
+            })
+        };
+        let (board, _) = compare(program, 10_000, 1000, |_| {});
+        assert_eq!(long(board.work_ram(), COUNT), 2);
+        assert_eq!(board.io.regs.bsc, expected);
+    }
+}
+
 #[test]
 fn the_reset_button_restarts_the_cpu_and_nothing_else() {
     let program = || {
