@@ -1,0 +1,3 @@
+# Append only. See docs/specs/STATE-FILE-FORMAT.md §5 for the row format.
+# Yamaha YMF278B (OPL4): ports, timers and the wavetable slots.
+4f504c34 1 3feb1522cd67e4e2

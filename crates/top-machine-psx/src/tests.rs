@@ -34,7 +34,7 @@ impl Program {
         program
     }
 
-    fn set(&mut self, register: u32, value: u32) {
+    pub(crate) fn set(&mut self, register: u32, value: u32) {
         self.0.push(0x3c00_0000 | register << 16 | value >> 16);
         self.0
             .push(0x3400_0000 | register << 21 | register << 16 | value & 0xffff);
@@ -67,7 +67,7 @@ impl Program {
     }
 
     /// `LW` from a device address and `SW` to RAM.
-    fn copy(&mut self, from: u32, to: u32) {
+    pub(crate) fn copy(&mut self, from: u32, to: u32) {
         self.set(T0, from);
         self.set(T1, to);
         self.0.push(0x8c00_0000 | T0 << 21 | T2 << 16);

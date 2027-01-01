@@ -83,6 +83,14 @@ impl Filter {
     }
 }
 
+/// What came during a pause. The rows on the screen stay as they are.
+#[derive(Default)]
+struct Later {
+    rows: VecDeque<Row>,
+    /// How many came, also those no longer in `rows`.
+    count: u64,
+}
+
 /// The rows, and what the reader of the window chose to see of them.
 pub struct ConsoleLog {
     rows: VecDeque<Row>,
@@ -92,8 +100,9 @@ pub struct ConsoleLog {
     /// The numbers of the rows the filter shows, ascending.
     shown: VecDeque<u64>,
     search: String,
-    /// The number of the first row that came after the pause.
-    paused: Option<u64>,
+    paused: Option<Later>,
+    /// The time of the last line.
+    ms: u64,
     /// Lines the program left out.
     dropped: u64,
     ending: Option<Ending>,
@@ -113,6 +122,7 @@ impl Default for ConsoleLog {
             shown: VecDeque::new(),
             search: String::new(),
             paused: None,
+            ms: 0,
             dropped: 0,
             ending: None,
             saved: None,
@@ -122,6 +132,7 @@ impl Default for ConsoleLog {
 
 impl ConsoleLog {
     pub fn push(&mut self, line: &Line) {
+        self.ms = line.ms;
         let mut parts = line.text.lines();
         let first = parts.next().unwrap_or_default().to_owned();
         let rest: Vec<_> = parts.map(str::to_owned).collect();
@@ -139,6 +150,18 @@ impl ConsoleLog {
             text,
             more,
         };
+        if let Some(later) = &mut self.paused {
+            if later.rows.len() == KEPT {
+                later.rows.pop_front();
+            }
+            later.rows.push_back(row);
+            later.count += 1;
+        } else {
+            self.add(row);
+        }
+    }
+
+    fn add(&mut self, row: Row) {
         if self.rows.len() == KEPT {
             self.rows.pop_front();
             self.first += 1;
@@ -147,22 +170,27 @@ impl ConsoleLog {
             }
         }
         if self.filter.shows(&row) {
-            self.shown.push_back(self.next());
+            self.shown.push_back(self.first + self.rows.len() as u64);
         }
         self.rows.push_back(row);
     }
 
-    /// The number the next row gets.
-    fn next(&self) -> u64 {
-        self.first + self.rows.len() as u64
+    fn pause(&mut self) {
+        self.paused.get_or_insert_default();
+    }
+
+    /// Go on with what came during the pause.
+    fn resume(&mut self) {
+        for row in self.paused.take().unwrap_or_default().rows {
+            self.add(row);
+        }
     }
 
     /// `count` lines are missing here.
     pub fn dropped(&mut self, count: u64) {
         self.dropped = self.dropped.saturating_add(count);
-        let ms = self.rows.back().map_or(0, |row| row.ms);
         self.push(&Line {
-            ms,
+            ms: self.ms,
             level: Level::Warn,
             area: Area::App,
             text: format!("{count} lines left out here: they came faster than this window reads"),
@@ -174,9 +202,8 @@ impl ConsoleLog {
         if self.ending.is_some() {
             return;
         }
-        let ms = self.rows.back().map_or(0, |row| row.ms);
         self.push(&Line {
-            ms,
+            ms: self.ms,
             level: Level::Error,
             area: Area::App,
             text: match &ending {
@@ -216,34 +243,22 @@ impl ConsoleLog {
             .get(usize::try_from(number.checked_sub(self.first)?).ok()?)
     }
 
-    /// How many of the shown rows are on the screen: all, or those from
-    /// before the pause.
-    fn visible(&self) -> usize {
-        self.paused.map_or(self.shown.len(), |paused| {
-            self.shown.partition_point(|&number| number < paused)
-        })
-    }
-
     /// The rows on the screen and above it, as text.
     #[must_use]
     pub fn text(&self) -> String {
         let mut text = String::new();
-        for row in self
-            .shown
-            .iter()
-            .take(self.visible())
-            .filter_map(|&number| self.row(number))
-        {
+        for row in self.shown.iter().filter_map(|&number| self.row(number)) {
             row.write(&mut text);
         }
         text
     }
 
     fn clear(&mut self) {
-        self.first = self.next();
         self.rows.clear();
         self.shown.clear();
-        self.paused = self.paused.map(|_| self.first);
+        if let Some(later) = &mut self.paused {
+            *later = Later::default();
+        }
         self.dropped = 0;
     }
 
@@ -273,10 +288,11 @@ impl ConsoleLog {
             t!("console-pause")
         };
         if ui.add(Button::secondary(&label).small()).clicked() {
-            self.paused = match self.paused {
-                Some(_) => None,
-                None => Some(self.next()),
-            };
+            if self.paused.is_some() {
+                self.resume();
+            } else {
+                self.pause();
+            }
         }
 
         let mut filter = self.filter.clone();
@@ -338,9 +354,9 @@ impl ConsoleLog {
             Some(Ending::Lost) => note(ui, DARK.danger_text, t!("console-ended-lost")),
             None => {}
         }
-        if let Some(paused) = self.paused {
-            let count = self.next().saturating_sub(paused);
-            note(ui, DARK.warning_text, t!("console-paused", count = count));
+        if let Some(later) = &self.paused {
+            let text = t!("console-paused", count = later.count);
+            note(ui, DARK.warning_text, text);
         }
         if self.dropped != 0 {
             let text = t!("console-dropped", count = self.dropped);
@@ -357,7 +373,7 @@ impl ConsoleLog {
     }
 
     fn show_rows(&self, ui: &mut Ui) {
-        let count = self.visible();
+        let count = self.shown.len();
         if count == 0 {
             ui.label(text::help(if self.rows.is_empty() {
                 t!("console-empty")
@@ -516,11 +532,33 @@ mod tests {
     #[test]
     fn a_pause_keeps_the_view_and_loses_no_line() {
         let mut log = log(&[(Level::Info, Area::App, "one")]);
-        log.paused = Some(log.next());
+        log.pause();
         log.push(&line(Level::Info, Area::App, "two"));
         assert_eq!(shown(&log), ["one"]);
-        log.paused = None;
+        log.resume();
         assert_eq!(shown(&log), ["one", "two"]);
+    }
+
+    #[test]
+    fn a_long_pause_keeps_the_view_too() {
+        let mut log = log(&[(Level::Info, Area::App, "one")]);
+        log.pause();
+        for number in 0..KEPT + 10 {
+            log.push(&line(Level::Info, Area::App, &format!("row {number}")));
+        }
+        assert_eq!(shown(&log), ["one"]);
+        assert_eq!(
+            log.paused.as_ref().map(|later| later.count),
+            Some(KEPT as u64 + 10)
+        );
+        // The filter goes on working on the rows of the view.
+        log.set_filter(filter(Level::Error, None, ""));
+        assert!(shown(&log).is_empty());
+        log.set_filter(filter(Level::Debug, None, ""));
+        assert_eq!(shown(&log), ["one"]);
+        log.resume();
+        assert_eq!(log.rows.len(), KEPT);
+        assert_eq!(shown(&log).first().map(String::as_str), Some("row 10"));
     }
 
     #[test]
@@ -542,11 +580,11 @@ mod tests {
     #[test]
     fn clearing_keeps_the_pause_and_later_lines() {
         let mut log = log(&[(Level::Info, Area::App, "one")]);
-        log.paused = Some(log.next());
+        log.pause();
         log.clear();
         log.push(&line(Level::Info, Area::App, "two"));
         assert!(shown(&log).is_empty());
-        log.paused = None;
+        log.resume();
         assert_eq!(shown(&log), ["two"]);
     }
 
@@ -596,7 +634,7 @@ mod tests {
         for level in Level::ALL {
             log.push(&line(level, Area::Start, "one\ntwo"));
         }
-        log.paused = Some(log.next());
+        log.pause();
         log.dropped(2);
         log.saved(Err("No space".into()));
         draw(&mut log);
