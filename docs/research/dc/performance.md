@@ -249,48 +249,55 @@ what a block costs. The idle-loop collapse never ran in any window.
 
 ### Where a block goes
 
-An average block in Boot has four SH-4 instructions and costs about 3,200
-host instructions. The samples below are instruction addresses, one for each
-million retired instructions in user space (`perf_event_open`), 132,698 in
-all.
+An average block has four to six SH-4 instructions. It costs about 3,200 host
+instructions in Boot. In Stage 1 the whole field comes to about 9,200 for
+each block, with the renderer. The samples below are instruction addresses, one for
+each million retired instructions in user space (`perf_event_open`): 132,698
+in Boot and 287,005 in Stage 1. Each pair of columns has the share and the
+host instructions for each block.
 
-| Boot, cached blocks | Share | Host instructions per block |
-|---|---:|---:|
-| Memory instructions: bus, recorded effects, invalidation check | 22.1% | 704 |
-| Block entry and scheduler | 16.2% | 517 |
-| Dispatch and register instructions | 13.9% | 444 |
-| Board loop: interrupts, horizon, next event | 11.7% | 375 |
-| Lookup: key, page epochs, cache | 10.2% | 326 |
-| Copies in libc | 8.5% | 272 |
-| Sound | 6.5% | 208 |
-| Renderer and picture | 2.2% | 70 |
-| Idle-loop question | 1.4% | 43 |
-| Other | 7.3% | 234 |
+| Cached blocks | Boot | | Stage 1 | |
+|---|---:|---:|---:|---:|
+| Renderer and picture, with its array helpers | 2.5% | 79 | 49.2% | 4,511 |
+| Memory instructions: bus, recorded effects, invalidation check | 22.1% | 704 | 13.3% | 1,218 |
+| Block entry and scheduler | 16.2% | 517 | 5.6% | 512 |
+| Dispatch, register and FPU instructions | 13.9% | 444 | 6.1% | 556 |
+| Board loop: interrupts, horizon, next event | 11.7% | 375 | 3.0% | 271 |
+| Lookup: key, page epochs, cache | 10.2% | 325 | 4.0% | 371 |
+| Copies in libc | 8.5% | 272 | 5.1% | 468 |
+| Sound | 6.5% | 208 | 3.7% | 337 |
+| Idle-loop question | 1.4% | 43 | 0.5% | 47 |
+| Removing evicted blocks | 0.0% | 1 | 4.3% | 392 |
+| Other | 7.1% | 225 | 5.2% | 479 |
 
 The work around a block (entry, board loop, lookup, copies, idle question) is
-48%. The SH-4 instructions themselves are 36%, and the part that host code can
-replace is at most the 13.9% of dispatch and register instructions.
+48% in Boot and 18% in Stage 1, about 1,500 to 1,700 host instructions each
+time. Host code can replace at most the dispatch and register line, 13.9% in
+Boot and 6.1% in Stage 1, and it adds its own entry.
+
+The array helpers are small functions that this build does not inline. A
+published build inlines more, so the renderer and the block engine can both
+have other shares there.
 
 ### Next steps by measured cost
 
-1. **Work around each block.** About 1,530 host instructions for each block in
-   Boot. The runner goes back to the board loop after every block, makes a new
-   bus view with a copy of the memory table, asks the interrupt controller,
-   builds the key from the page epochs, copies the block out of the cache and
-   copies the outcome twice. Running on to the next block inside one budget,
-   until an event, a device access or an invalidation, should remove most of it.
-2. **Memory instructions.** About 700 host instructions for each block in
-   Boot, for one or two accesses. Every access builds a record of effects that
-   is empty for plain RAM.
-3. **Renderer.** 47% of the CPU samples in Stage 1 and 40% in the Arcade menu,
-   with serial tile jobs as in the rest of this page. Most of it is stored
-   texel lookup, plane setup and pixel shading. Worker threads take it off the
-   calling thread but do not reduce it.
+1. **Renderer.** Half of the instructions of a field in Stage 1, with serial
+   tile jobs as in the rest of this page. Most of it is stored texel lookup,
+   plane setup and pixel shading. Worker threads take it off the calling
+   thread but do not reduce it. Its share with workers was not measured.
+2. **Work around each block.** 48% in Boot, 18% in Stage 1. The runner goes
+   back to the board loop after every block, makes a new bus view with a copy
+   of the memory table, asks the interrupt controller, builds the key from the
+   page epochs, copies the block out of the cache and copies the outcome.
+   Running on to the next block inside one budget, until an event, a device
+   access or an invalidation, should remove most of it.
+3. **Memory instructions.** 22% in Boot, 13% in Stage 1. Every access builds a
+   record of effects, also for plain RAM, where nearly all of it stays empty.
 4. **Size of the block cache.** The 4,096 entries are too few after loading
    and in Stage 1, where about 5,000 blocks per field leave and are compiled
-   again. All cache work is 6% of the samples in Stage 1, so a larger cache
-   saves less than that.
-5. **Host code.** Worth measuring again after 1 and 2. Until then it stays off.
+   again. Removing them is 4.3% in Stage 1. The new lookups and compilations
+   come on top of that and are small.
+5. **Host code.** Worth measuring again after 2 and 3. Until then it stays off.
 
 ## Media-free speed census (PERF-09 and PERF-10)
 
