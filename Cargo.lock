@@ -3534,6 +3534,9 @@ name = "top-arcade-psikyo-sh2"
 version = "0.1.0"
 dependencies = [
  "top-bus",
+ "top-eeprom-93c46",
+ "top-sh7604",
+ "top-state",
  "top-time",
 ]
 

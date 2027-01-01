@@ -1,0 +1,579 @@
+// SPDX-License-Identifier: MPL-2.0
+//! Programs of our own on the whole board. The oracle stops at every clock
+//! with the fast paths of the CPU core off, which is the plain reading of
+//! `plan.md` §3. Each scenario must give the same beats, interrupts, memory
+//! and registers with the event loop, whatever cuts the caller makes.
+
+use crate::{
+    Board, BoardError, BoardKind, Contacts, Event, Harness, Irq, Media, Owner, Pending, Profile,
+    Raster, Region, bsc::Bsc,
+};
+use alloc::{boxed::Box, vec, vec::Vec};
+use top_bus::{CycleKind, Size};
+
+const RAM: u32 = 0x0600_0000;
+const VIDEO: u32 = 0x0300_0000;
+const SERIAL: u32 = 0x0580_0004;
+const THROUGH: u32 = 0x2000_0000;
+/// Where interrupt handlers leave their level, one byte each.
+const LOG: u32 = RAM + 0x8000;
+const COUNT: u32 = RAM + 0x7000;
+/// Clock of the first entry to vertical blank.
+const BLANK: u64 = 477_273;
+
+/// Straight-line SH-2 code. Registers 4 to 11 and 13 belong to the
+/// interrupt handlers.
+struct Program {
+    image: Box<[u8]>,
+    pc: usize,
+}
+
+impl Program {
+    fn new() -> Self {
+        let mut p = Self {
+            image: vec![0; 1 << 20].into_boxed_slice(),
+            pc: 0x400,
+        };
+        for (vector, value) in [(0, 0x1000), (1, RAM + 0x10_0000)] {
+            p.long(vector * 4, value);
+            p.long(vector * 4 + 8, value);
+        }
+        p.long(66 * 4, 0x400);
+        p.ops(&[0x2980, 0x2db0, 0x7d01, 0x002b, 9]);
+        p.pc = 0x440;
+        p.long(70 * 4, 0x440);
+        p.ops(&[0x2da0, 0x7d01, 0x002b, 9]);
+        p.pc = 0x480;
+        p.long(72 * 4, 0x480);
+        p.ops(&[0x6670, 0x2750, 0x2d40, 0x7d01, 0x002b, 9]);
+        p.pc = 0x1000;
+        p
+    }
+
+    fn long(&mut self, at: usize, value: u32) {
+        self.image[at..at + 4].copy_from_slice(&value.to_be_bytes());
+    }
+
+    fn ops(&mut self, ops: &[u16]) {
+        for op in ops {
+            self.image[self.pc..self.pc + 2].copy_from_slice(&op.to_be_bytes());
+            self.pc += 2;
+        }
+    }
+
+    /// Load a constant that lies behind a branch over it.
+    fn load(&mut self, register: u16, value: u32) {
+        if self.pc % 4 != 0 {
+            self.ops(&[9]);
+        }
+        self.ops(&[0xd001 | register << 8, 0xa003, 9, 9]);
+        self.long(self.pc, value);
+        self.pc += 4;
+    }
+
+    fn store(&mut self, address: u32, size: Size, value: u32) {
+        self.load(1, address);
+        self.load(0, value);
+        self.ops(&[match size {
+            Size::Byte => 0x2100,
+            Size::Word => 0x2101,
+            Size::Long => 0x2102,
+        }]);
+    }
+
+    /// Branch back to `target` while T is `taken`.
+    fn back(&mut self, target: usize, taken: bool) {
+        let distance = u8::try_from((self.pc + 4 - target) / 2).unwrap();
+        let opcode = if taken { 0x8900 } else { 0x8b00 };
+        self.ops(&[opcode | u16::from(distance.wrapping_neg()), 9]);
+    }
+
+    /// Waits and widths as a game of the board sets them.
+    fn bus(&mut self) {
+        for (register, value) in [
+            (0xe0, 0x0362),
+            (0xe4, 0x00d8),
+            (0xe8, 0x157f),
+            (0xec, 0x8458),
+        ] {
+            self.store(0xffff_ff00 | register, Size::Long, 0xa55a_0000 | value);
+        }
+    }
+
+    fn interrupts(&mut self) {
+        for (register, value) in [
+            (4, 72),
+            (5, 1),
+            (7, 0xffff_fe11),
+            (8, 0),
+            (9, VIDEO + THROUGH + 0x5_ffdd),
+            (10, 12),
+            (11, 4),
+            (13, LOG + THROUGH),
+            (1, 0),
+        ] {
+            self.load(register, value);
+        }
+        self.ops(&[0x410e]);
+    }
+
+    /// An interrupt of the free-running timer every 8,192 clocks.
+    fn timer(&mut self) {
+        self.store(0xffff_fe66, Size::Word, 72);
+        self.store(0xffff_fe60, Size::Word, 0x0600);
+        for (register, value) in [(0x17, 0), (0x14, 4), (0x15, 0), (0x16, 0), (0x11, 1)] {
+            self.store(0xffff_fe00 | register, Size::Byte, value);
+        }
+        self.store(0xffff_fe10, Size::Byte, 8);
+    }
+
+    fn sleep(&mut self) {
+        self.ops(&[0x001b, 0xaffd, 9]);
+    }
+
+    fn board(self) -> Board {
+        let media = Media {
+            program: self.image,
+            auxiliary: Box::default(),
+            graphics: Box::default(),
+            samples: Box::default(),
+        };
+        Board::new(Profile::S1945II, media, &[0xff; 256], Region::World)
+            .ok()
+            .unwrap()
+    }
+}
+
+type Trace = Vec<(u64, Event)>;
+
+fn ticks(clock: u64) -> u64 {
+    clock * 7
+}
+
+fn in_order(mut trace: Trace) -> Trace {
+    trace.sort_by_key(|&(tick, event)| (tick, event.owner()));
+    trace
+}
+
+fn same(a: &Board, b: &Board) {
+    assert_eq!(a.tick(), b.tick());
+    assert!(a.work_ram() == b.work_ram());
+    assert!(a.video_banks() == b.video_banks());
+    assert!(a.captured_objects() == b.captured_objects());
+    assert!(a.eeprom() == b.eeprom());
+    assert_eq!(a.pending(), b.pending());
+    assert_eq!(a.cpu().state().regs, b.cpu().state().regs);
+}
+
+/// Run to `end` clocks in the four ways, with `poke` at clock `at`.
+fn compare(
+    program: impl Fn() -> Program,
+    end: u64,
+    at: u64,
+    poke: impl Fn(&mut Board),
+) -> (Board, Trace) {
+    let run = |cuts: &[u64], oracle: bool, trace: bool| {
+        let mut board = program().board();
+        board.cpu.set_fast_paths(!oracle);
+        board.record(trace);
+        let mut cuts = cuts.iter().cycle();
+        for stop in [ticks(at), ticks(end)] {
+            while board.tick() < stop {
+                let next = board.tick() + cuts.next().unwrap();
+                board.run_to(next.min(stop));
+            }
+            if stop == ticks(at) {
+                poke(&mut board);
+            }
+        }
+        let trace = in_order(board.take_trace());
+        (board, trace)
+    };
+    let (board, trace) = run(&[u64::MAX / 2], false, true);
+    let (oracle, expected) = run(&[7], true, true);
+    if let Some(i) = (0..trace.len().max(expected.len())).find(|&i| trace.get(i) != expected.get(i))
+    {
+        panic!(
+            "event {i}: {:?}, expected {:?}",
+            trace.get(i),
+            expected.get(i)
+        );
+    }
+    same(&board, &oracle);
+    let (uneven, other) = run(&[1, 5, 13, 701, 21, 40_000], false, true);
+    assert!(other == expected);
+    same(&uneven, &oracle);
+    let (silent, none) = run(&[u64::MAX / 2], false, false);
+    assert!(none.is_empty());
+    same(&silent, &oracle);
+    assert_eq!(silent.counters(), board.counters());
+    (board, trace)
+}
+
+fn long(bytes: &[u8], at: u32) -> u32 {
+    let at = (at & 0xf_ffff) as usize;
+    u32::from_be_bytes(bytes[at..at + 4].try_into().unwrap())
+}
+
+fn log(board: &Board) -> Vec<u8> {
+    board.work_ram()[0x8000..]
+        .iter()
+        .copied()
+        .take_while(|&level| level != 0)
+        .collect()
+}
+
+#[test]
+fn only_a_ps3_v1_with_fitting_roms_is_accepted() {
+    let build = |profile, program: usize, auxiliary: usize| {
+        let media = Media {
+            program: vec![0; program].into(),
+            auxiliary: vec![0; auxiliary].into(),
+            graphics: Box::default(),
+            samples: Box::default(),
+        };
+        Board::new(profile, media, &[0; 256], Region::Japan).err()
+    };
+    let other = Profile::new(BoardKind::Ps5, Raster::Single224, Harness::Joystick).unwrap();
+    assert_eq!(build(Profile::S1945II, 1 << 20, 1 << 20), None);
+    assert_eq!(build(other, 1 << 20, 0), Some(BoardError::Profile));
+    assert_eq!(
+        build(Profile::S1945II, 1 << 19, 0),
+        Some(BoardError::Program)
+    );
+    assert_eq!(
+        build(Profile::S1945II, 1 << 20, (1 << 20) + 1),
+        Some(BoardError::Auxiliary)
+    );
+}
+
+#[test]
+fn the_reset_vectors_take_eight_clocks_each() {
+    let mut p = Program::new();
+    p.sleep();
+    let mut board = p.board();
+    board.record(true);
+    board.run_to(56);
+    assert!(board.take_trace().is_empty());
+    board.run_to(113);
+    let strobe = |address, data| Event::Strobe {
+        master: 0,
+        kind: CycleKind::Read,
+        address,
+        size: Size::Long,
+        data,
+    };
+    assert_eq!(
+        board.take_trace(),
+        [(56, strobe(0, 0x1000)), (112, strobe(4, RAM + 0x10_0000))]
+    );
+}
+
+/// Fills, stores, uncached reads, split beats, TAS, timer and blank
+/// interrupts at once.
+fn mixed() -> Program {
+    let mut p = Program::new();
+    p.bus();
+    p.timer();
+    p.interrupts();
+    p.store(0xffff_fe92, Size::Byte, 0x11);
+    for (register, value) in [
+        (1, RAM + 0x1_0000),
+        (2, VIDEO + THROUGH + 0x100),
+        (3, 12_000),
+        (12, RAM + THROUGH + 0x6000),
+        (14, THROUGH),
+    ] {
+        p.load(register, value);
+    }
+    let start = p.pc;
+    p.ops(&[
+        0x60e2, 0x2102, 0x6012, 0x2202, 0x6022, 0x4c1b, 0x7104, 0x4310,
+    ]);
+    p.back(start, false);
+    p.sleep();
+    p
+}
+
+#[test]
+fn a_busy_program_matches_the_oracle() {
+    let (board, trace) = compare(mixed, 1_300_000, 1000, |_| {});
+    assert_eq!(board.cpu().state().regs.r[3], 0);
+    assert_eq!(long(board.video_banks(), 0x100), 0x1000);
+    let log = log(&board);
+    assert!(log.contains(&4) && log.contains(&72));
+    assert_eq!(board.pending(), Pending::NONE);
+    assert!(trace.contains(&(ticks(BLANK), Event::VerticalBlank)));
+    assert!(trace.contains(&(ticks(BLANK), Event::Level(4))));
+    // Almost every access is settled inside the run of the CPU.
+    let counters = board.counters();
+    assert_eq!((counters.fields, counters.unmapped), (2, 0));
+    assert!(counters.deferred * 100 < counters.inline, "{counters:?}");
+    assert!(counters.visits * 20 < counters.inline, "{counters:?}");
+}
+
+#[test]
+fn a_sleeping_field_costs_a_few_visits() {
+    let mut p = Program::new();
+    p.bus();
+    p.interrupts();
+    p.sleep();
+    let mut board = p.board();
+    board.run_to(ticks(1000));
+    let before = board.counters();
+    board.run_to(ticks(BLANK * 10 + 1000));
+    let after = board.counters();
+    assert_eq!(after.fields - before.fields, 10);
+    assert!(log(&board).len() >= 10);
+    assert!(after.visits - before.visits < 160, "{after:?}");
+}
+
+#[test]
+fn a_split_store_has_each_beat_once_across_a_cut() {
+    let program = || {
+        let mut p = Program::new();
+        p.bus();
+        p.store(VIDEO + THROUGH + 0x10, Size::Long, 0x1122_3344);
+        p.sleep();
+        p
+    };
+    let (_, trace) = compare(program, 3000, 1000, |_| {});
+    let beats: Trace = trace
+        .into_iter()
+        .filter(|(_, event)| {
+            matches!(event, Event::Strobe { address, .. } if address >> 4 == (VIDEO + 0x10) >> 4)
+        })
+        .collect();
+    let beat = |address, data| Event::Strobe {
+        master: 0,
+        kind: CycleKind::Write,
+        address,
+        size: Size::Word,
+        data,
+    };
+    let first = beats[0].0;
+    assert_eq!(
+        beats,
+        [
+            (first, beat(VIDEO + 0x10, 0x1122)),
+            (first + ticks(6), beat(VIDEO + 0x12, 0x3344)),
+        ]
+    );
+    let mut board = program().board();
+    for (cut, seen) in [
+        (first, 0),
+        (first + 1, 0x1122_0000),
+        (first + ticks(6), 0x1122_0000),
+        (first + ticks(6) + 1, 0x1122_3344),
+    ] {
+        board.run_to(cut);
+        assert_eq!(long(board.video_banks(), 0x10), seen);
+    }
+}
+
+#[test]
+fn the_sound_level_goes_first_and_blank_waits_for_its_turn() {
+    let program = || {
+        let mut p = Program::new();
+        p.bus();
+        p.interrupts();
+        p.sleep();
+        p
+    };
+    let mut board = program().board();
+    board.run_to(ticks(5000));
+    let set = |board: &mut Board, source, on| {
+        board.io.regs.pending = board.io.regs.pending.with(source, on);
+        board.next = board.next.min(board.tick().div_ceil(7));
+    };
+    set(&mut board, Irq::Sound, true);
+    set(&mut board, Irq::VerticalBlank, true);
+    board.run_to(ticks(5200));
+    let held = log(&board);
+    assert!(!held.is_empty() && held.iter().all(|&level| level == 12));
+    assert!(board.pending().has(Irq::VerticalBlank));
+    set(&mut board, Irq::Sound, false);
+    board.run_to(ticks(5600));
+    assert_eq!(log(&board).last(), Some(&4));
+    assert_eq!(board.pending(), Pending::NONE);
+}
+
+fn copy(control: u32) -> Program {
+    let mut p = Program::new();
+    p.bus();
+    for i in 0..8 {
+        p.store(RAM + 0x100 + 4 * i, Size::Long, 0x0101_0101 * (i + 1));
+    }
+    p.store(0xffff_ff80, Size::Long, RAM + 0x100);
+    p.store(0xffff_ff84, Size::Long, VIDEO + 0x200);
+    p.store(0xffff_ff88, Size::Long, 8);
+    p.store(0xffff_ff8c, Size::Long, control);
+    p.store(0xffff_ffb0, Size::Long, 1);
+    for i in 0..32 {
+        p.store(RAM + 0x200 + 4 * i, Size::Long, i);
+    }
+    p.sleep();
+    p
+}
+
+/// Beats of the CPU between the first and the last one of the DMAC.
+fn stolen(trace: &[(u64, Event)]) -> usize {
+    let master = |event: &Event| match event {
+        Event::Strobe { master, .. } => Some(*master),
+        _ => None,
+    };
+    let dma = |(_, event): &(u64, Event)| master(event) == Some(1);
+    let first = trace.iter().position(dma).unwrap();
+    let last = trace.iter().rposition(dma).unwrap();
+    trace[first..last]
+        .iter()
+        .filter(|(_, event)| master(event) == Some(0))
+        .count()
+}
+
+#[test]
+fn the_dmac_shares_the_bus_by_unit_and_keeps_it_for_a_burst() {
+    for (control, burst) in [(0x5a01, false), (0x5a11, true)] {
+        let (board, trace) = compare(|| copy(control), 20_000, 1000, |_| {});
+        for i in 0..8 {
+            assert_eq!(
+                long(board.video_banks(), 0x200 + 4 * i),
+                0x0101_0101 * (i + 1)
+            );
+        }
+        for i in 0..32 {
+            assert_eq!(long(board.work_ram(), 0x200 + 4 * i), i);
+        }
+        assert_eq!(board.counters().dma, 16);
+        assert_eq!(stolen(&trace) == 0, burst);
+    }
+}
+
+/// Count the starts of the program and do `first` only in the first one.
+fn restarts(first: impl Fn(&mut Program)) -> Program {
+    let mut p = Program::new();
+    p.load(1, COUNT);
+    p.ops(&[0x6012, 0x7001, 0x2102, 0x8801]);
+    // BT over the sleep.
+    p.ops(&[0x8903, 9]);
+    p.sleep();
+    first(&mut p);
+    p.sleep();
+    p
+}
+
+#[test]
+fn the_watchdog_of_the_cpu_resets_it_and_its_bus_controller() {
+    for (kind, manual) in [(0x5a40, false), (0x5a60, true)] {
+        let program = || {
+            restarts(|p| {
+                p.bus();
+                p.store(0xffff_fe82, Size::Word, kind);
+                p.store(0xffff_fe80, Size::Word, 0xa560);
+            })
+        };
+        let (board, _) = compare(program, 10_000, 1000, |_| {});
+        assert_eq!(long(board.work_ram(), COUNT), 2);
+        assert_eq!(board.io.regs.bsc == Bsc::POWER, !manual);
+    }
+}
+
+#[test]
+fn the_reset_button_restarts_the_cpu_and_nothing_else() {
+    let program = || {
+        restarts(|p| {
+            p.bus();
+            p.store(VIDEO + 0x20, Size::Long, 0xcafe_f00d);
+            let start = p.pc;
+            // Keep accesses in progress at any time.
+            p.ops(&[0x6012, 0x2102]);
+            p.ops(&[0x0018]);
+            p.back(start, true);
+        })
+    };
+    for at in 2000..2012 {
+        let (board, _) = compare(program, 6000, at, Board::reset);
+        assert_eq!(long(board.work_ram(), COUNT), 2);
+        assert_eq!(long(board.video_banks(), 0x20), 0xcafe_f00d);
+        assert_eq!(board.io.regs.bsc, Bsc::POWER);
+    }
+}
+
+#[test]
+fn the_eeprom_is_programmed_through_its_port() {
+    let program = || {
+        let mut p = Program::new();
+        p.bus();
+        p.load(1, SERIAL);
+        let pins = |p: &mut Program, value| {
+            p.load(0, value);
+            p.ops(&[0x2100]);
+        };
+        // Enable, then write 5A to cell 5. The first address bit is unused.
+        for (bits, count) in [(1 << 11 | 0x180, 12), (5 << 17 | 5 << 8 | 0x5a, 20)] {
+            pins(&mut p, 0);
+            for bit in (0..count).rev() {
+                let data = 0x80 | (((bits >> bit) & 1) << 5);
+                pins(&mut p, data);
+                pins(&mut p, data | 0x40);
+            }
+            pins(&mut p, 0x80);
+            pins(&mut p, 0);
+        }
+        pins(&mut p, 0x80);
+        let poll = p.pc;
+        p.ops(&[0x6010, 0xc810]);
+        p.back(poll, true);
+        p.store(COUNT, Size::Long, 1);
+        p.sleep();
+        p
+    };
+    let (board, trace) = compare(program, 80_000, 1000, |_| {});
+    assert_eq!(board.eeprom()[5], 0x5a);
+    assert!(board.eeprom()[..5].iter().all(|&cell| cell == 0xff));
+    assert_eq!(long(board.work_ram(), COUNT), 1);
+    let commits: Vec<u64> = trace
+        .iter()
+        .filter(|(_, event)| *event == Event::SerialCommit)
+        .map(|&(tick, _)| tick)
+        .collect();
+    assert_eq!(commits.len(), 1);
+    // The cells change a whole program time after a write to the port.
+    assert!(trace.iter().any(|&(tick, event)| {
+        tick + ticks(57_273) == commits[0] && event.owner() == Owner::Grant
+    }));
+}
+
+#[test]
+fn contacts_region_and_holes_read_as_the_study_says() {
+    let mut p = Program::new();
+    p.bus();
+    for (i, address) in [
+        0x0580_0000,
+        SERIAL,
+        0x0500_0000,
+        VIDEO + 0x4_5000,
+        VIDEO + 0x5_ffdc,
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        p.load(1, address);
+        p.ops(&[0x6212]);
+        p.load(1, COUNT + 4 * u32::try_from(i).unwrap());
+        p.ops(&[0x2122]);
+    }
+    p.sleep();
+    let mut board = p.board();
+    board.set_contacts(Contacts {
+        players: [Contacts::LEFT | Contacts::BUTTON_2, 0],
+        cabinet: Contacts::COIN_2,
+    });
+    board.run_to(ticks(4000));
+    let read = |i: u32| long(board.work_ram(), COUNT + 4 * i);
+    assert_eq!(read(0), 0xebff_fffd);
+    assert_eq!(read(1), 0x1100_0000);
+    assert_eq!([read(2), read(3), read(4)], [0; 3]);
+    let counters = board.counters();
+    assert_eq!((counters.feeds, counters.unmapped), (2, 2));
+}
