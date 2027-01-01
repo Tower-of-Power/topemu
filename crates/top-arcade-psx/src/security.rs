@@ -47,7 +47,7 @@ const START: u8 = 0xfc;
 const FIXED: [u8; 8] = [0xff, 0xfe, 0xfc, 0xf8, 0xf0, 0xe0, 0xc0, 0x7f];
 
 /// Exclusive or of the columns whose state bit is set.
-fn apply(columns: &[u8; 8], state: u8) -> u8 {
+fn apply(columns: [u8; 8], state: u8) -> u8 {
     columns
         .iter()
         .enumerate()
@@ -132,7 +132,7 @@ impl SecurityChip {
     pub fn fall(&mut self) {
         if self.selected {
             if self.bit == 0 {
-                self.state = apply(&FIXED, self.state);
+                self.state = apply(FIXED, self.state);
             }
             self.output = (self.state >> self.bit) & 1 != 0;
         }
@@ -142,7 +142,7 @@ impl SecurityChip {
     pub fn rise(&mut self, cipher: &Cipher, data: bool) {
         if self.selected {
             if !data {
-                self.state = apply(&cipher.0[usize::from(self.bit)], self.state);
+                self.state = apply(cipher.0[usize::from(self.bit)], self.state);
             }
             self.bit = (self.bit + 1) % 8;
         }

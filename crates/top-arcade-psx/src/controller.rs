@@ -2,7 +2,7 @@
 //! Input controller of the Sony ZN motherboards.
 //!
 //! # Used in
-//! - Sony ZN-1 and ZN-2: an NEC µPD78081 that reports the operator switches,
+//! - Sony ZN-1 and ZN-2: an NEC `µPD78081` that reports the operator switches,
 //!   the analog inputs and the trackballs over serial interface 0.
 //!
 //! # Overview
