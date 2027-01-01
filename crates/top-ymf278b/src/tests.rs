@@ -264,6 +264,32 @@ fn timer_a_interrupts_on_its_edge_with_output_dropped() {
 }
 
 #[test]
+fn next_event_names_every_change_seen_from_outside() {
+    let mut bench = Bench::new();
+    bench.run(100);
+    assert_eq!(bench.chip.next_event(), 768);
+    bench.wave(0x08, 1);
+    bench.fm(2, 0xff);
+    bench.fm(4, 0x41);
+    // BUSY, the frames, LD and a masked timer, which raises no interrupt.
+    let mut changes = Vec::new();
+    while bench.chip.now() < 11_000 {
+        let time = bench.chip.next_event();
+        let before = bench.status();
+        bench.run(time - 1);
+        assert_eq!(bench.status(), before);
+        bench.run(time);
+        if bench.status() == before {
+            assert_eq!(time % FRAME_CLOCKS, 0);
+        } else {
+            changes.push((time, bench.status()));
+        }
+    }
+    assert_eq!(changes, [(156, 0x02), (2_836, 0x42), (10_100, 0x40)]);
+    assert_eq!(bench.chip.next_irq(), None);
+}
+
+#[test]
 fn a_reload_uses_the_register_value_at_the_overflow() {
     let mut bench = Bench::reset();
     bench.fm(2, 0xff);

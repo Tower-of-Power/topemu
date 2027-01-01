@@ -14,11 +14,13 @@
 //!
 //! Time is absolute and counts input clocks from power-on. Frame n ends at clock
 //! 768n and FM update n at 684n. A reset does not move either grid, which is a
-//! model choice shared with the board. The board calls
-//! [`Ymf278b::run_until`] before each port access, before it changes a sample
-//! bank, and at the time [`Ymf278b::next_irq`] names. Between those points
-//! nothing outside the chip can tell where it stands. A caller that drops the
-//! frames still gets the same timers, slots and interrupts.
+//! model choice shared with the board.
+//!
+//! An access at clock t first settles the chip through t, t included. The board
+//! calls [`Ymf278b::run_until`] for that, and also before it changes a sample bank
+//! and at the clock [`Ymf278b::next_irq`] names. [`Ymf278b::next_event`] also
+//! covers the status and the frames. Where a run is cut never changes the state,
+//! and neither does a caller that drops the frames.
 //!
 //! This version has the ports, the timers and the wavetable part. FM registers
 //! are stored and read back, and the FM part adds silence to the outputs.
@@ -394,6 +396,28 @@ impl Ymf278b {
     #[must_use]
     pub fn next_frame(&self) -> u64 {
         (self.state.frames() + 1) * FRAME_CLOCKS
+    }
+
+    /// Next clock at which the interrupt output, the status or the sample output
+    /// changes without an access. Never later than [`Self::next_frame`].
+    #[must_use]
+    pub fn next_event(&self) -> u64 {
+        let state = &self.state;
+        let mut next = self.next_frame();
+        for (&at, flag) in state.timers.iter().zip(FLAGS) {
+            // Another overflow of a flag still set changes nothing outside.
+            if state.flags & flag == 0 {
+                next = next.min(at);
+            }
+        }
+        if state.wave_enabled() {
+            for at in [state.busy_until, state.load_until] {
+                if at > state.now {
+                    next = next.min(at);
+                }
+            }
+        }
+        next
     }
 
     /// Move to clock `time`, with the events of that clock included. Each frame
