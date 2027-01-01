@@ -90,6 +90,10 @@ impl CellGrid {
             else {
                 continue;
             };
+            if let Some(cells) = self.whole_cells(&span) {
+                cells.paint(codes, row, &colour);
+                continue;
+            }
             let mut left = span.start;
             let mut from = self.column(left);
             for &code in codes {
@@ -103,6 +107,33 @@ impl CellGrid {
         }
     }
 
+    /// The cells of a span whose dots are whole numbers of cells. Each dot
+    /// then starts at the same place inside a cell, so one rounding serves
+    /// them all.
+    fn whole_cells(self, span: &SourceSpan) -> Option<WholeCells> {
+        let width = u64::from(self.width);
+        let cell = self.ticks / width;
+        if self.ticks % width != 0 || span.period == 0 || span.period % cell != 0 {
+            return None;
+        }
+        let size = span.period / cell;
+        // Halves round down, as in `column`.
+        let (skip, hidden) = match span.start.checked_sub(self.start) {
+            Some(after) => (after / cell + u64::from(after % cell > cell / 2), 0),
+            None => {
+                let before = self.start - span.start;
+                let part = before % cell;
+                (0, before / cell + u64::from(part >= cell - cell / 2))
+            }
+        };
+        Some(WholeCells {
+            skip: usize::try_from(skip).ok()?,
+            dots: usize::try_from(hidden / size).ok()?,
+            cut: usize::try_from(hidden % size).ok()?,
+            size: usize::try_from(size).ok()?,
+        })
+    }
+
     /// The first cell whose centre is at or after `tick`.
     fn column(self, tick: u64) -> usize {
         let offset = u128::from(tick.saturating_sub(self.start).min(self.ticks));
@@ -111,6 +142,41 @@ impl CellGrid {
             .saturating_sub(ticks)
             .div_ceil(2 * ticks);
         usize::try_from(column).unwrap_or(usize::MAX)
+    }
+}
+
+/// Where the dots of a span go when each covers `size` cells.
+struct WholeCells {
+    /// Cells of the row before the first dot.
+    skip: usize,
+    /// Dots before the row, and the cells before it of the next dot.
+    dots: usize,
+    cut: usize,
+    size: usize,
+}
+
+impl WholeCells {
+    fn paint<T: Copy>(&self, codes: &[PixelCode], row: &mut [T], colour: &impl Fn(PixelCode) -> T) {
+        let (Some(mut codes), Some(mut row)) = (codes.get(self.dots..), row.get_mut(self.skip..))
+        else {
+            return;
+        };
+        if self.cut > 0
+            && let Some((&code, rest)) = codes.split_first()
+        {
+            let (cells, next) = row.split_at_mut(row.len().min(self.size - self.cut));
+            cells.fill(colour(code));
+            (codes, row) = (rest, next);
+        }
+        if self.size == 1 {
+            for (cell, &code) in row.iter_mut().zip(codes) {
+                *cell = colour(code);
+            }
+        } else {
+            for (cells, &code) in row.chunks_mut(self.size).zip(codes) {
+                cells.fill(colour(code));
+            }
+        }
     }
 }
 
@@ -183,6 +249,33 @@ mod tests {
         assert_eq!(row(grid, spans[1], 5), [1, 2, 3, 4, 5]);
         // Centres 4, 12, 20, 28 and 36 of dots that start at 0, 10, 20, 30.
         assert_eq!(row(grid, spans[0], 4), [1, 2, 3, 3, 4]);
+    }
+
+    /// The cells of whole dots against the centre rule, for every place of
+    /// the first dot around the window.
+    #[test]
+    fn whole_dots_cover_the_cells_that_their_columns_name() {
+        for cell in [1, 2, 5, 6] {
+            let grid = CellGrid {
+                start: 100,
+                ticks: cell * 8,
+                width: 8,
+            };
+            for size in 1..=3 {
+                for start in 100 - 5 * cell..100 + 10 * cell {
+                    let span = span(start, cell * size, 6, 0);
+                    assert!(grid.whole_cells(&span).is_some());
+                    let mut expected = vec![0; 8];
+                    for code in 1..=6 {
+                        let to = start + span.period * u64::from(code);
+                        let cells = grid.column(to - span.period)..grid.column(to);
+                        expected[cells].fill(code);
+                    }
+                    assert_eq!(row(grid, span, 6), expected, "{cell} {size} {start}");
+                }
+            }
+            assert!(grid.whole_cells(&span(100, cell * 2 + 1, 6, 0)).is_none() || cell == 1);
+        }
     }
 
     #[test]
