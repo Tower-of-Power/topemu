@@ -158,16 +158,10 @@ impl Arcade {
                 Machine::Frogger(frogger::Frogger::new(game, regions, *bank)?),
                 instance,
             ),
-            (BoardId::IremM52, [a, b]) if kept.is_none() => {
-                let accepts = |(bank, &bits): (&top_arcade::DipBank, _)| bank.accepts(bits);
-                if !game.driver.dips.iter().zip(dips).all(accepts) {
-                    return Err(StateError::InvalidScalar);
-                }
-                Self::start(
-                    Machine::IremM52(irem_m52::Cabinet::new(game, regions, [*a, *b])?),
-                    instance,
-                )
-            }
+            (BoardId::IremM52, [a, b]) if kept.is_none() => Self::start(
+                Machine::IremM52(irem_m52::Cabinet::new(game, regions, [*a, *b])?),
+                instance,
+            ),
             (BoardId::Model1, [a, b, c]) => Self::start(
                 Machine::Model1(model1::Cabinet::new(
                     game,
