@@ -103,7 +103,8 @@ pub const NVRAM: &[NvramDecl] = &[
 pub const DRIVER: DriverInfo = DriverInfo {
     board_id: BoardId::Atomiswave,
     // 4: Holly asks the SH-4 for each channel 2 unit once.
-    epoch: 4,
+    // 5: a read that a cache covers gets the content of the boot memory.
+    epoch: 5,
     clock: ClockRatio::new(GRID_HZ, 1),
     screen: ScreenSpec {
         width: 858,

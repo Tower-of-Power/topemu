@@ -810,7 +810,10 @@ fn resolve_firmware(
             _ => error,
         });
     }
-    let folder = match folder.map(Folder::scan).transpose() {
+    let folder = match folder
+        .map(|folder| Folder::scan_for(folder, &[slot]))
+        .transpose()
+    {
         Ok(folder) => folder,
         Err(error) if error.kind() == io::ErrorKind::NotFound => None,
         Err(error) => return Err(error),
