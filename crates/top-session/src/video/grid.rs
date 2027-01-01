@@ -118,13 +118,12 @@ impl CellGrid {
         }
         let size = span.period / cell;
         // Halves round down, as in `column`.
-        let (skip, hidden) = match span.start.checked_sub(self.start) {
-            Some(after) => (after / cell + u64::from(after % cell > cell / 2), 0),
-            None => {
-                let before = self.start - span.start;
-                let part = before % cell;
-                (0, before / cell + u64::from(part >= cell - cell / 2))
-            }
+        let (skip, hidden) = if let Some(after) = span.start.checked_sub(self.start) {
+            (after / cell + u64::from(after % cell > cell / 2), 0)
+        } else {
+            let before = self.start - span.start;
+            let part = before % cell;
+            (0, before / cell + u64::from(part >= cell - cell / 2))
         };
         Some(WholeCells {
             skip: usize::try_from(skip).ok()?,
