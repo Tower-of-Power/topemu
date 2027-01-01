@@ -783,7 +783,7 @@ mod tests {
         );
         assert!(watch.take().is_empty());
 
-        let time = Duration::from_secs(60);
+        let time = Duration::from_mins(1);
         assert_eq!(
             gradual.round(Limit::Local(time), || {
                 assert_eq!(

@@ -88,7 +88,7 @@ mod tests {
             let sha1 = sha1(slot).unwrap();
             assert_eq!(identify(slot.size(), sha1).unwrap().slot, slot);
             assert!(identify(2048, sha1).is_none());
-            let unknown = Dump::identify("rom.bin".into(), &[0; 1984], &[]);
+            let unknown = Dump::unknown("rom.bin", &[0; 1984]);
             assert!(unknown.validate_slot(slot).is_err());
         }
         assert_eq!(sha1(Slot::Tmss), None);

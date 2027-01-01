@@ -321,7 +321,7 @@ mod tests {
 
     #[test]
     fn an_unknown_image_is_refused_and_still_offered_to_the_32x() {
-        let unknown = Dump::identify("any.bin".into(), &[0; FIRMWARE_LEN], &[]);
+        let unknown = Dump::unknown("any.bin", &[0; FIRMWARE_LEN]);
         let folder = Folder {
             dumps: vec![unknown],
         };

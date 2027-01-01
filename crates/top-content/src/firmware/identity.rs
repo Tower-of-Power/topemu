@@ -44,7 +44,7 @@ use sha2::{Digest, Sha256};
 pub const SETTLED: Duration = Duration::from_secs(3);
 
 /// Time enough for any local file.
-const NO_HURRY: Duration = Duration::from_secs(24 * 3600);
+const NO_HURRY: Duration = Duration::from_hours(24);
 
 /// The format of [`export`]. Another number is an unknown file.
 const FORMAT: u32 = 1;

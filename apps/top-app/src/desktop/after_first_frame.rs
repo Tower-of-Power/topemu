@@ -298,7 +298,7 @@ mod tests {
         let mut named_the_cloud_file = false;
         while app.bios.page.scan.is_some() || app.library_waits.is_some() {
             wakes
-                .recv_timeout(Duration::from_secs(60))
+                .recv_timeout(Duration::from_mins(1))
                 .expect("a worker stopped before its answer");
             app.poll_choices();
             named_the_cloud_file |= app
@@ -348,7 +348,7 @@ mod tests {
         let (release, held) = mpsc::channel::<()>();
         app.in_background(
             LIBRETRO,
-            move || held.recv_timeout(Duration::from_secs(60)).is_ok(),
+            move || held.recv_timeout(Duration::from_mins(1)).is_ok(),
             |app, _| app.libretro.last_error = Some("the older answer".into()),
         );
         app.reads.supersede(LIBRETRO);
@@ -356,7 +356,7 @@ mod tests {
         let answer = app
             .reads
             .receive
-            .recv_timeout(Duration::from_secs(60))
+            .recv_timeout(Duration::from_mins(1))
             .unwrap();
         app.reads.send.send(answer).ok().unwrap();
         assert!(!app.poll_reads());

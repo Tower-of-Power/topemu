@@ -281,10 +281,10 @@ fn identify(image: &Identity) -> Result<Entry, Cause> {
     else {
         return Err(Cause::Unknown(sha1));
     };
-    if let Some(expected_sha256) = entry.sha256 {
-        if image.sha256_hex() != expected_sha256 {
-            return Err(Cause::Unknown(sha1));
-        }
+    if let Some(expected_sha256) = entry.sha256
+        && image.sha256_hex() != expected_sha256
+    {
+        return Err(Cause::Unknown(sha1));
     }
     Ok(entry)
 }

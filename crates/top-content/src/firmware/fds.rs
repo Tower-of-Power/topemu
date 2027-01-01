@@ -214,7 +214,7 @@ fn load_verified_bios_file(
 
 #[cfg(test)]
 mod tests {
-    use super::{super::identity::Identity, *};
+    use super::*;
     use crate::firmware::{Dump, Folder};
     use std::fs;
 
@@ -235,8 +235,7 @@ mod tests {
         let empty = Folder::default();
         assert!(empty.resolve(Slot::FdsBios, None, None).is_none());
 
-        let unverified =
-            Dump::identify("disksys.rom".into(), &Identity::of(&[0; FDS_BIOS_LEN]), &[]);
+        let unverified = Dump::unknown("disksys.rom", &[0; FDS_BIOS_LEN]);
         assert!(unverified.validate_slot(Slot::FdsBios).is_err());
         let folder = Folder {
             dumps: vec![unverified],

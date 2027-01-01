@@ -1153,6 +1153,12 @@ pub struct Dump {
 }
 
 impl Dump {
+    /// The dump of a file with these bytes that no catalogue knows.
+    #[cfg(test)]
+    fn unknown(path: &str, bytes: &[u8]) -> Self {
+        Self::identify(path.into(), &Identity::of(bytes), &[])
+    }
+
     fn identify(path: PathBuf, identity: &Identity, catalog: &[Known]) -> Self {
         let size = identity.size;
         let hash = identity.sha1_hex();
