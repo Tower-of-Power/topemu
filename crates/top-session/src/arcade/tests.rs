@@ -577,6 +577,17 @@ fn cps3_speculation_does_not_confirm_a_cabinet_cartridge_or_flash_write() {
 }
 
 #[test]
+fn a_board_without_proved_paths_offers_no_other_profile() {
+    let mut session = boot(&[0]).unwrap();
+    assert_eq!(session.lighter_execution(), None);
+    assert_eq!(
+        session.switch_proved(ExecutionProfile::Play),
+        Err(EventError::Unsupported)
+    );
+    assert_eq!(session.execution(), Some(ExecutionReport::EXACT));
+}
+
+#[test]
 fn model1_session_keeps_independent_battery_eeprom_and_sample_phase() {
     use top_core::arcade::drivers::model1::RACING;
     let regions = assemble_regions(&REGISTRY.resolve(RACING.set).unwrap(), &[][..]).unwrap();

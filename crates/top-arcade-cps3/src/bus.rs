@@ -18,8 +18,10 @@
 //!    cipher is in `cartridge.rs`.
 //! 4. The model visits only the CPU edges where the board has work: a bus
 //!    beat, a grant, a flash or video deadline, a DMAC start or a watchdog
-//!    event. The CPU runs its private cycles up to the next one. Each
-//!    skipped edge is one where this model would leave its state unchanged.
+//!    event. The CPU runs its private cycles up to the next one, and its
+//!    whole accesses to the boot ROM, work RAM and SIMMs that end before
+//!    it. Each skipped edge is one where this model would change nothing
+//!    but that access.
 //!    The watchdog and the DMAC run at a visited edge only when they are
 //!    due, and at every cut.
 //! 5. A write of the free-running timer and a compare match contend for the
@@ -40,13 +42,24 @@
 //!   `crates/top-sh7604/src/lib.rs:83–102`, `src/master.rs:1796–1822`.
 //! - `docs/research/cps3/plan.md:67–99` (proposed clock and arbitration).
 
-use crate::{Board, CLOCK, Event, cartridge::AccessClass, state::Registers};
+use crate::{
+    Board, CLOCK, Cartridge, Event, cartridge::AccessClass, flash::Storage, state::Registers,
+};
 use top_bus::{
     Access, AsyncIn, Bus, Cycle, CycleKind, CycleStatus, Finish, Limit, Master, Received, SampleAt,
     Size, Stop,
 };
 use top_sh7604::{Inputs, ProcessorRequest, ProcessorTime, Scalars};
-use top_state::Pod;
+use top_state::{MemBlock, Pod};
+
+/// Address bit that bypasses the cache.
+const THROUGH: u32 = 0x2000_0000;
+const BOOT: u32 = 0;
+const BOOT_END: u32 = 0x0007_ffff;
+const WORK: u32 = 0x0200_0000;
+const WORK_END: u32 = 0x0207_ffff;
+const SIMM: u32 = 0x0600_0000;
+const SIMM_END: u32 = 0x06ff_ffff;
 
 #[derive(Clone, Copy, Pod)]
 pub struct Port {
@@ -249,7 +262,50 @@ fn area(addr: u32) -> usize {
     ((addr >> 25) & 3) as usize
 }
 
-struct Pins<'a> {
+/// The arrays behind the port that no other part of the board changes
+/// between two events, and that answer the same at any time until the next.
+struct Arrays<'a> {
+    cartridge: &'a Cartridge,
+    boot: &'a [u8],
+    work: &'a mut MemBlock,
+    flash: &'a mut Storage,
+    bank: u16,
+}
+
+impl Arrays<'_> {
+    fn holds(req: &ProcessorRequest) -> bool {
+        let a = req.addr & !THROUGH;
+        let array = match req.kind {
+            CycleKind::Read | CycleKind::Fetch => {
+                matches!(a, BOOT..=BOOT_END | WORK..=WORK_END | SIMM..=SIMM_END)
+            }
+            CycleKind::Write => matches!(a, WORK..=WORK_END),
+            _ => false,
+        };
+        array && req.master == 0
+    }
+
+    fn read(&mut self, a: u32, class: AccessClass) -> u8 {
+        let decode = |byte| (self.cartridge.decode)(self.cartridge.key, class, a, byte);
+        match a {
+            BOOT..=BOOT_END => decode(self.boot[a as usize]),
+            WORK..=WORK_END => self.work.bytes()[a as usize & 0x7_ffff],
+            _ => match self.flash.read(a, self.bank) {
+                (byte, true) => decode(byte),
+                (byte, false) => byte,
+            },
+        }
+    }
+
+    fn write(&mut self, a: u32, b: u8) {
+        assert!(self.work.set(a as usize & 0x7_ffff, b));
+    }
+}
+
+struct Pins<'a, E> {
+    /// Present while the board has nothing to do before `until`.
+    arrays: Option<Arrays<'a>>,
+    emit: &'a mut E,
     regs: &'a mut Registers,
     timing: Timing,
     bcr2: u16,
@@ -258,16 +314,77 @@ struct Pins<'a> {
     until: u64,
 }
 
-impl Bus<ProcessorTime> for Pins<'_> {
+impl<E: FnMut(u64, Event)> Pins<'_, E> {
+    /// A whole access to an array that ends before the board has work. The
+    /// slot stays free, as it is after the last beat.
+    fn whole(&mut self, r: &ProcessorRequest, s: Slot) -> Option<Cycle> {
+        let arrays = self.arrays.as_mut()?;
+        if s.end() >= self.until || self.regs.reset_words < 2 || !Arrays::holds(r) {
+            return None;
+        }
+        let class = if r.kind == CycleKind::Fetch {
+            AccessClass::Instruction
+        } else {
+            AccessClass::Operand
+        };
+        let bytes = r.data.to_be_bytes();
+        let mut data = 0;
+        for offset in (0..s.size).step_by(usize::from(s.width)) {
+            let address = r.addr.wrapping_add(u32::from(offset));
+            let mut value = 0;
+            for i in offset..offset + s.width {
+                let a = r.addr.wrapping_add(u32::from(i)) & !THROUGH;
+                let byte = if r.kind.is_write() {
+                    let b = bytes[usize::from(4 - s.size + i)];
+                    arrays.write(a, b);
+                    b
+                } else {
+                    arrays.read(a, class)
+                };
+                value = (value << 8) | u32::from(byte);
+                data = (data << 8) | u32::from(byte);
+            }
+            let beat = u64::from(offset / s.width) + 1;
+            (self.emit)(
+                s.start + beat * s.period(),
+                Event::Strobe {
+                    master: r.master,
+                    kind: r.kind,
+                    address,
+                    size: beat_size(s.width),
+                    data: value,
+                },
+            );
+        }
+        Some(Cycle {
+            grant: s.start,
+            effect: s.end(),
+            end: s.end(),
+            sample: SampleAt::None,
+            data,
+            status: CycleStatus::Ok,
+        })
+    }
+}
+
+fn beat_size(width: u8) -> Size {
+    match width {
+        1 => Size::Byte,
+        2 => Size::Word,
+        _ => Size::Long,
+    }
+}
+
+impl<E: FnMut(u64, Event)> Bus<ProcessorTime> for Pins<'_, E> {
     fn cycle(&mut self, r: &ProcessorRequest) -> Access {
         // The Arcade grid has seven ticks per SH-2 clock too.
         debug_assert_eq!(r.request.edge % CLOCK, 0);
         // A new request can come from an edge that the board did not visit.
         let at = self.regs.tick.max(r.request.edge);
-        let slot = &mut self.regs.slots[usize::from(r.master)];
-        if slot.width != 0 {
-            debug_assert_eq!(slot.seq, r.seq);
-            return slot.timing();
+        let open = self.regs.slots[usize::from(r.master)];
+        if open.width != 0 {
+            debug_assert_eq!(open.seq, r.seq);
+            return open.timing();
         }
         let size = r.size as u8;
         let local = internal(r.kind);
@@ -296,7 +413,7 @@ impl Bus<ProcessorTime> for Pins<'_> {
             self.regs.area = n.to_le_bytes()[0];
             2 + u16::from(port.waits[usize::from((self.wcr >> (2 * n)) & 3)])
         };
-        *slot = Slot {
+        let slot = Slot {
             start,
             seq: r.seq,
             clocks,
@@ -308,6 +425,10 @@ impl Bus<ProcessorTime> for Pins<'_> {
         if !local {
             self.regs.free = slot.end();
         }
+        if let Some(cycle) = self.whole(r, slot) {
+            return Access::Done(cycle);
+        }
+        self.regs.slots[usize::from(r.master)] = slot;
         slot.timing()
     }
 
@@ -373,6 +494,14 @@ impl Board {
                 steps: u32::MAX,
             };
             let mut bus = Pins {
+                arrays: Some(Arrays {
+                    cartridge: &self.cartridge,
+                    boot: &self.boot,
+                    work: &mut self.work,
+                    flash: &mut self.flash,
+                    bank: self.video.bank(),
+                }),
+                emit: &mut *emit,
                 timing: self.config.timing,
                 bcr2: self.cpu.state().peripherals.bcr2(),
                 wcr: self.cpu.state().peripherals.wcr(),
@@ -468,6 +597,8 @@ impl Board {
         };
         let inputs = self.regs.pins();
         let mut bus = Pins {
+            arrays: None,
+            emit: &mut *emit,
             regs: &mut self.regs,
             timing,
             bcr2: self.cpu.state().peripherals.bcr2(),
@@ -527,7 +658,7 @@ impl Board {
         };
         let mut value = 0;
         for i in offset..offset + s.width {
-            let a = req.addr.wrapping_add(u32::from(i)) & !0x2000_0000;
+            let a = req.addr.wrapping_add(u32::from(i)) & !THROUGH;
             let byte = if req.kind.is_write() {
                 let b = req.data.to_be_bytes()[usize::from(4 - s.size + i)];
                 self.write(a, b, emit);
@@ -541,30 +672,33 @@ impl Board {
         if class == AccessClass::Reset && at == s.end() {
             self.regs.reset_words += 1;
         }
-        let size = match s.width {
-            1 => Size::Byte,
-            2 => Size::Word,
-            _ => Size::Long,
-        };
         emit(
             at,
             Event::Strobe {
                 master: req.master,
                 kind: req.kind,
                 address,
-                size,
+                size: beat_size(s.width),
                 data: value,
             },
         );
     }
 
+    fn arrays(&mut self) -> Arrays<'_> {
+        Arrays {
+            cartridge: &self.cartridge,
+            boot: &self.boot,
+            work: &mut self.work,
+            flash: &mut self.flash,
+            bank: self.video.bank(),
+        }
+    }
+
     pub(super) fn read(&mut self, a: u32, class: AccessClass) -> u8 {
         let index = a as usize;
         let floating = self.config.timing.ports[area(a)].undriven[index & 3];
-        let decode = |byte| (self.cartridge.decode)(self.cartridge.key, class, a, byte);
         match a {
-            0..=0x0007_ffff => decode(self.boot[index]),
-            0x0200_0000..=0x0207_ffff => self.work.bytes()[index & 0x7_ffff],
+            BOOT..=BOOT_END | WORK..=WORK_END | SIMM..=SIMM_END => self.arrays().read(a, class),
             0x0300_0000..=0x0300_03ff if a & 1 != 0 => self
                 .flash
                 .fram
@@ -574,14 +708,7 @@ impl Board {
                 self.video.read(index, floating)
             }
             0x040e_0000..=0x040e_0201 => self.audio.read(index & 0xfff, floating),
-            0x0420_0000..=0x043f_ffff | 0x0600_0000..=0x06ff_ffff => {
-                let (v, array) = self.flash.read(a, self.video.bank());
-                if array && a >= 0x0600_0000 {
-                    decode(v)
-                } else {
-                    v
-                }
-            }
+            0x0420_0000..=0x043f_ffff => self.flash.read(a, self.video.bank()).0,
             0x0500_0000..=0x0500_0007 => {
                 self.regs.inputs.ports(self.regs.outputs)[(index >> 2) & 1].to_be_bytes()[index & 3]
             }
@@ -608,7 +735,7 @@ impl Board {
         let index = a as usize;
         let timing = self.config.timing;
         match a {
-            0x0200_0000..=0x0207_ffff => assert!(self.work.set(index & 0x7_ffff, b)),
+            WORK..=WORK_END => self.arrays().write(a, b),
             0x0300_0000..=0x0300_03ff if a & 1 != 0 => {
                 if let Some(fram) = &mut self.flash.fram {
                     assert!(fram.set((index >> 1) & 511, b));

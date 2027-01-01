@@ -715,13 +715,6 @@ impl Cartridge {
         }
     }
 
-    /// The level of a mailbox register with nothing at work on the other side.
-    fn mailbox(&self, offset: u16) -> Option<u16> {
-        (matches!(self.media, Media::Memory(_))
-            && (REG_MAILBOX_FIRST..=REG_MAILBOX_LAST).contains(&offset))
-        .then_some(0xFFFF)
-    }
-
     /// Reset latches, serial pins and open transfers.
     ///
     /// If a G1 DMA transfer was open at reset, it is cleanly aborted and
@@ -914,7 +907,7 @@ impl Cartridge {
     /// Reading `+0x08` (`REG_PIO_DATA`) advances `pio_addr` by `+2` when bit 31
     /// is set and keeps `pio_addr` stationary in fixed mode. Protected profiles
     /// without a device model return their typed [`G1Error`] without substituting
-    /// raw bytes.
+    /// raw bytes. `None` is a port that no part of the cartridge drives.
     ///
     /// # Errors
     /// Returns [`G1Error`] if `+0x08` requires a missing, mismatched,
@@ -933,7 +926,7 @@ impl Cartridge {
             } else {
                 0
             })),
-            _ => Ok(self.mailbox(offset)),
+            _ => Ok(None),
         }
     }
 
@@ -998,7 +991,7 @@ impl Cartridge {
             } else {
                 0
             }),
-            _ => self.mailbox(offset),
+            _ => None,
         }
     }
 
