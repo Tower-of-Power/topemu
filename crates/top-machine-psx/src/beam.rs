@@ -284,6 +284,15 @@ impl Beam {
         self.edge - self.into
     }
 
+    /// Ticks until the dot counter has counted `dots` more, if the line does
+    /// not end before.
+    pub(crate) fn dots_left(&self, dots: u32, time: PsxTimebase, display: &Display) -> u64 {
+        let dot = dot_divider(display.mode) * time.video_clock();
+        (u64::from(self.dots) + u64::from(dots))
+            .saturating_mul(dot)
+            .saturating_sub(self.into)
+    }
+
     /// Passes `ticks`, which hold at most one edge and end at tick `now`.
     /// Returns the whole dots that passed and the edges.
     pub(crate) fn advance(

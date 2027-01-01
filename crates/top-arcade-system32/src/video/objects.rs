@@ -49,20 +49,20 @@ impl Control {
 }
 
 impl Video {
-    pub(super) fn object(&self, mut x: usize, mut y: usize) -> (u16, u8) {
+    pub(super) fn object(&self, x: usize, y: usize) -> (u16, u8) {
+        self.object_row(y).at(x)
+    }
+
+    pub(super) fn object_row(&self, mut y: usize) -> Row<'_> {
         let c = &self.control;
-        if x >= c.width() {
-            return (0xffff, 0xff);
-        }
-        if c.latched[2] & 1 != 0 {
-            x = c.width() - 1 - x;
-        }
         if c.latched[2] & 2 != 0 {
             y = HEIGHT - 1 - y;
         }
-        let bytes = self.buffers[usize::from(c.front)].bytes();
-        let at = (y * WIDTH + x) * 3;
-        (word(bytes, at), bytes[at + 2])
+        Row {
+            bytes: &self.buffers[usize::from(c.front)].bytes()[y * WIDTH * 3..],
+            width: c.width(),
+            mirrored: c.latched[2] & 1 != 0,
+        }
     }
 
     pub(crate) fn service(&mut self, rom: &[u8]) -> Option<bool> {
@@ -96,6 +96,24 @@ impl Video {
             exclude: [0, -1, 0, -1],
         };
         Some(pass.run())
+    }
+}
+
+/// Displayed line of the front surface, with the pixels' blend flags.
+pub(super) struct Row<'a> {
+    bytes: &'a [u8],
+    width: usize,
+    mirrored: bool,
+}
+
+impl Row<'_> {
+    pub fn at(&self, x: usize) -> (u16, u8) {
+        if x >= self.width {
+            return (0xffff, 0xff);
+        }
+        let at = 3 * if self.mirrored { self.width - 1 - x } else { x };
+        let pixel = &self.bytes[at..at + 3];
+        (word(pixel, 0), pixel[2])
     }
 }
 

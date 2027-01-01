@@ -7,6 +7,7 @@ use std::{cell::RefCell, rc::Rc};
 use serde_json::json;
 use top_host_api::{
     DeviceControls, DeviceInput, DevicePath, DomainId, HostEvent, HostEventKind, StopReason, Time,
+    controls::{Axis, ControlKind, ControlSpec, Hint, Rest},
 };
 use top_session::arcade::devices::{ARCADE_P1, DRIVING};
 
@@ -70,15 +71,15 @@ impl Machine for Board {
     }
 
     fn picture(&mut self) -> Result<Picture> {
-        unreachable!()
+        Err(ToolError::new("no picture"))
     }
 
     fn save_state(&mut self) -> Result<Vec<u8>> {
-        unreachable!()
+        Ok(Vec::new())
     }
 
     fn load_state(&mut self, _: Vec<u8>) -> Result<()> {
-        unreachable!()
+        Ok(())
     }
 }
 
@@ -168,4 +169,108 @@ fn a_pad_that_takes_only_samples_gets_them() {
     call(&mut server, "input.set", json!({"buttons": ["left", "b"]})).unwrap();
     assert!(record.borrow().pads.is_empty());
     assert_eq!(record.borrow().held.actions, 1 << 2 | 1 << 4);
+}
+
+const fn bar(key: &'static str, slot: u8, axis: Axis) -> ControlSpec {
+    ControlSpec {
+        key,
+        label: key,
+        kind: ControlKind::Absolute {
+            slot,
+            low: 16,
+            high: 240,
+            rest: Rest::Springs(128),
+            travel: None,
+        },
+        hint: Hint::Stick { index: 0, axis },
+    }
+}
+
+static HANDLEBAR: DeviceControls = DeviceControls {
+    key: "handlebar",
+    controls: &[bar("x", 0, Axis::X), bar("y", 1, Axis::Y)],
+    motors: &[],
+};
+
+fn held(record: &Record) -> [i32; 2] {
+    let axes = record.borrow().held.axes;
+    [axes[0], axes[1]]
+}
+
+#[test]
+fn two_axes_take_exact_places_and_directions() {
+    let (mut server, record) = open(&HANDLEBAR, DomainId::Arcade);
+    let mut set = |arguments| call(&mut server, "input.set", arguments);
+    let answer = set(json!({"axes": {"x": 17, "Y": 200}})).unwrap();
+    assert_eq!(held(&record), [17, 200]);
+    assert_eq!(answer["axes"], json!({"x": 17, "y": 200}));
+
+    // A direction wins over the place of its own axis only.
+    set(json!({"buttons": ["up"], "axes": {"x": 17, "y": 200}})).unwrap();
+    assert_eq!(held(&record), [17, 16]);
+    set(json!({"buttons": ["right", "down"]})).unwrap();
+    assert_eq!(held(&record), [240, 240]);
+    set(json!({"buttons": ["up", "down"]})).unwrap();
+    assert_eq!(held(&record), [128, 128]);
+
+    set(json!({"axes": {"y": 100}})).unwrap();
+    assert_eq!(held(&record), [128, 100]);
+    let answer = set(json!({"buttons": []})).unwrap();
+    assert_eq!(held(&record), [128, 128]);
+    assert!(answer.get("axes").is_none());
+}
+
+#[test]
+fn a_refused_place_changes_nothing_and_names_the_axes() {
+    let (mut server, record) = open(&HANDLEBAR, DomainId::Arcade);
+    let held_place = json!({"axes": {"x": 50}});
+    call(&mut server, "input.set", held_place).unwrap();
+    for wrong in [
+        json!({"axes": {"x": 15}}),
+        json!({"axes": {"x": 241}}),
+        json!({"axes": {"x": 60.5}}),
+        json!({"axes": {"z": 60}}),
+        json!({"axes": [60, 60]}),
+    ] {
+        let error = call(&mut server, "input.set", wrong).unwrap_err();
+        assert!(error.contains("x (16 through 240), y (16 through 240)"));
+    }
+    let unknown = json!({"buttons": ["l"], "axes": {"x": 60}});
+    assert!(call(&mut server, "input.set", unknown).is_err());
+    assert_eq!(held(&record), [50, 128]);
+    let pads = call(&mut server, "input.get", json!({})).unwrap();
+    assert_eq!(pads["pads"][0]["axes"], json!({"x": 50}));
+
+    let (mut server, _) = open(&ARCADE_P1, DomainId::Arcade);
+    assert!(call(&mut server, "input.set", json!({"axes": {"x": 60}})).is_err());
+}
+
+#[test]
+fn a_place_stays_during_a_tap_and_in_a_saved_slot() {
+    let (mut server, record) = open(&HANDLEBAR, DomainId::Arcade);
+    call(&mut server, "input.set", json!({"axes": {"x": 50}})).unwrap();
+    call(&mut server, "input.tap", json!({"buttons": ["start"]})).unwrap();
+    assert!(
+        record
+            .borrow()
+            .fields
+            .iter()
+            .all(|field| field.axes[0] == 50)
+    );
+    assert_eq!(held(&record), [50, 128]);
+
+    call(&mut server, "state.save", json!({})).unwrap();
+    call(&mut server, "input.set", json!({"buttons": []})).unwrap();
+    assert_eq!(held(&record), [128, 128]);
+    call(&mut server, "state.load", json!({})).unwrap();
+    assert_eq!(held(&record), [50, 128]);
+}
+
+#[test]
+fn a_wheel_travels_to_its_place() {
+    let (mut server, record) = open(&DRIVING, DomainId::Arcade);
+    let place = json!({"axes": {"steering": 90, "accelerator": 100}});
+    call(&mut server, "input.set", place).unwrap();
+    assert_eq!(record.borrow().held.axes[..3], [128, 100, 0]);
+    assert_eq!(wheel(&mut server, &record, 5), [128, 112, 96, 90, 90]);
 }

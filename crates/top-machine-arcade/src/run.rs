@@ -703,3 +703,16 @@ impl ArcadeExt for System<Arcade> {
             .replace_state(|state| top_state::decode(state, Form::Positional, input, scratch))
     }
 }
+
+/// Makes an Atomiswave cabinet bring every clock up to the present before each
+/// part, as the reference for its clocks that run free.
+#[cfg(test)]
+pub(crate) fn settle_atomiswave_each_part(system: &mut System<Arcade>) -> Result<(), StateError> {
+    system.access(&owner::KEY).edit(|machine| {
+        let Machine::Atomiswave(cabinet) = machine else {
+            return Err(StateError::InvalidScalar);
+        };
+        cabinet.settle_each_part = true;
+        Ok(((), false))
+    })
+}
