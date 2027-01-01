@@ -187,8 +187,14 @@
 //! - **MAME** calls back and rebases on rise with no pulse-width test.
 //!   Its greater-than-five-line check gates a bitmap update only \[5].
 //!
-//! ADR-0020 adopts Stella's qualified fall as the session boundary \[6]\[12].
-//! The two-wrap requirement supplies the floor. Keep the beam phase
+//! ADR-0020 adopts the qualified fall as the session boundary \[6]\[12],
+//! with a floor of its own: **one whole line, 228 CC**, at any phase. Two
+//! commercial cartridges hold VSYNC for 234 and 252 CC, every 262 lines,
+//! and no pulse in a set of 536 cartridges is shorter than a line. A
+//! receiver that needed two lines would roll on both games. A fall
+//! before the 20th horizontal wrap after a qualified one does not cut: the
+//! receiver is still in the vertical retrace that the first one started. One cartridge sends
+//! such a second pulse four lines later in every field. Keep the beam phase
 //! and split audio at the timestamp without clearing the partial sample.
 //! For unsynchronised output Stella counts eligible wraps while waiting
 //! for rise (past nominal lines minus three or first frame) or qualified
@@ -763,7 +769,7 @@
 //! incomplete dumps, INPT4/5 pulses between reads or the VSYNC frame
 //! cut. Test the §10 average of 7, vary dump width at fixed resistance,
 //! inject a low entirely between reads after rearming (§9) and compare
-//! the two 231-CC pulses in §3.
+//! the two 231-CC pulses in §3, which both qualify here.
 //!
 //! # Known unknowns
 //!
@@ -889,6 +895,14 @@ pub const LINE_CLOCKS: u16 = 228;
 pub const LINE_TICKS: u32 = LINE_CLOCKS as u32 * PERIOD;
 pub const HBLANK_CLOCKS: u16 = 68;
 pub const FIELD_WRAP_LIMIT: u16 = 675;
+/// The shortest VSYNC pulse that ends a field, in colour clocks (§3).
+const SYNC_CLOCKS: u8 = 228;
+/// Where the count of a pulse starts. The values below are the horizontal wraps
+/// that older states counted in its place.
+const SYNC_START: u8 = 3;
+const SYNC_DONE: u8 = SYNC_START + SYNC_CLOCKS;
+/// Horizontal wraps after a qualified fall before another one counts (§3).
+const RETRACE_LINES: u16 = 20;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Pod)]
 #[repr(u8)]
@@ -932,7 +946,7 @@ pub struct TimingShell {
     #[id(7)]
     blank_next_clock: Option<bool>,
     #[id(8)]
-    high_wraps: Option<u8>,
+    high_clocks: Option<u8>,
     #[id(9)]
     field_wraps: u16,
     #[id(10)]
@@ -957,7 +971,7 @@ impl TimingShell {
         vblank: 0,
         video_blank: false,
         blank_next_clock: None,
-        high_wraps: None,
+        high_clocks: None,
         field_wraps: 0,
         boundary: Self::NO_BOUNDARY,
         bar: false,
@@ -1024,7 +1038,7 @@ impl TimingShell {
     /// Reanchor field detection to the board's publication regime. Beam,
     /// WSYNC, RSYNC, VBLANK and the hardware VSYNC pin keep their state.
     pub fn restart_field_detection(&mut self) {
-        self.high_wraps = None;
+        self.high_clocks = None;
         self.field_wraps = 0;
         self.boundary = Self::NO_BOUNDARY;
     }
@@ -1050,9 +1064,12 @@ impl TimingShell {
                 })
             && self.field_wraps < FIELD_WRAP_LIMIT
             && self
-                .high_wraps
-                .is_none_or(|n| self.vsync && n <= 2 && u16::from(n) <= self.field_wraps)
-            && (reanchored || !self.vsync || self.high_wraps.is_some() || self.boundary().is_some())
+                .high_clocks
+                .is_none_or(|n| self.vsync && n <= SYNC_DONE)
+            && (reanchored
+                || !self.vsync
+                || self.high_clocks.is_some()
+                || self.boundary().is_some())
             && self
                 .boundary()
                 .map_or(self.boundary == Self::NO_BOUNDARY, |b| {
@@ -1070,7 +1087,7 @@ impl TimingShell {
         match write {
             Some((0, data)) if self.vsync != (data & 2 != 0) => {
                 self.vsync = data & 2 != 0;
-                self.high_wraps = self.vsync.then_some(0);
+                self.high_clocks = self.vsync.then_some(SYNC_START);
             }
             Some((1, data)) => {
                 self.vblank = data & 0xc2;
@@ -1093,7 +1110,23 @@ impl TimingShell {
     /// as `n` calls of [`Self::end_clock`] with no write would.
     pub(crate) fn skip_clocks(&mut self, n: u16) {
         debug_assert!(self.h + n < LINE_CLOCKS);
+        self.hold_sync(n);
         self.h += n;
+    }
+
+    /// Count clocks of a high VSYNC, before `h` moves. An older state holds
+    /// wraps: with none, the pulse is at most as old as the line, and one or two
+    /// are taken as a whole line, so that the field of the state still ends.
+    fn hold_sync(&mut self, clocks: u16) {
+        if let Some(count) = &mut self.high_clocks {
+            let held = match *count {
+                0 => self.h,
+                older if older < SYNC_START => u16::from(SYNC_CLOCKS),
+                count => u16::from(count - SYNC_START),
+            };
+            let held = held.saturating_add(clocks).min(SYNC_CLOCKS.into());
+            *count = SYNC_START + u8::try_from(held).unwrap_or(SYNC_CLOCKS);
+        }
     }
 
     /// Advance the horizontal counter and count wraps, then qualify a fall
@@ -1101,18 +1134,19 @@ impl TimingShell {
     /// clock. All other per-colour-clock work belongs in [`Self::start_clock`]
     /// so collision latching precedes a read on the third clock (TIA §2).
     pub fn end_clock(&mut self, next: u64, write: Option<(u8, u8)>) -> Option<FieldBoundary> {
+        self.hold_sync(1);
         self.h += 1;
         if self.h == LINE_CLOCKS {
             self.h = 0;
             self.rsync_origin = None;
             self.wsync = false;
             self.field_wraps += 1;
-            if let Some(count) = &mut self.high_wraps {
-                *count = (*count + 1).min(2);
-            }
         }
-        let qualified =
-            matches!(write, Some((0, data)) if data & 2 == 0) && self.high_wraps == Some(2);
+        let retrace =
+            self.boundary.reason == FieldEnd::QualifiedFall && self.field_wraps < RETRACE_LINES;
+        let qualified = matches!(write, Some((0, data)) if data & 2 == 0)
+            && self.high_clocks == Some(SYNC_DONE)
+            && !retrace;
         let reason = if qualified {
             FieldEnd::QualifiedFall
         } else if self.field_wraps == FIELD_WRAP_LIMIT {
@@ -1130,7 +1164,7 @@ impl TimingShell {
                     .is_some_and(|b| b.reason == FieldEnd::QualifiedFall),
         };
         self.field_wraps = 0;
-        self.high_wraps = None;
+        self.high_clocks = None;
         self.boundary = boundary;
         Some(boundary)
     }
@@ -1212,12 +1246,14 @@ mod tests {
     }
 
     #[test]
-    fn a2600_pulse_floor_depends_on_actual_wraps_and_old_level() {
+    fn a2600_a_pulse_of_one_line_ends_a_field_at_any_phase() {
         for (start, high_cycles, qualifies) in [
-            (0, 152, true),
-            (0, 151, false),
-            (0, 77, false),
-            (75, 77, true),
+            (0, 76, true),
+            (0, 75, false),
+            (40, 76, true),
+            (40, 75, false),
+            (75, 76, true),
+            (75, 2, false),
         ] {
             let mut tia = TimingShell::COLD;
             let mut clock = 0;
@@ -1235,6 +1271,82 @@ mod tests {
             );
             assert!(tia.vsync());
             tia.start_clock(Some((0, 0)));
+            assert!(!tia.vsync());
+        }
+    }
+
+    /// One clock at a time, or whole runs of clocks up to the end of a line.
+    fn hold(tia: &mut TimingShell, clocks: u16, runs: bool) {
+        let mut left = clocks;
+        while left > 0 {
+            let run = (LINE_CLOCKS - 1 - tia.h()).min(left);
+            if runs && run > 0 {
+                tia.skip_clocks(run);
+                left -= run;
+            } else {
+                tia.start_clock(None);
+                assert_eq!(tia.end_clock(1, None), None);
+                left -= 1;
+            }
+        }
+    }
+
+    #[test]
+    fn a2600_the_pulse_floor_is_exact_by_clock_and_by_run() {
+        for start in [0, 1, 100, 225, 227] {
+            for clocks in [1, 227, 228, 229, 700] {
+                let ends = [false, true].map(|runs| {
+                    let mut tia = TimingShell::COLD;
+                    hold(&mut tia, start, runs);
+                    tia.start_clock(Some((0, 2)));
+                    hold(&mut tia, clocks - 1, runs);
+                    let end = tia.end_clock(9, Some((0, 0)));
+                    assert_eq!(end.is_some(), clocks >= 228, "{clocks} from {start}");
+                    (tia, end)
+                });
+                assert_eq!(ends[0], ends[1], "{clocks} from {start}");
+            }
+        }
+    }
+
+    /// A state from before the count of clocks holds the wraps of the pulse.
+    #[test]
+    fn a2600_an_older_state_inside_a_pulse_still_ends_its_field() {
+        for (wraps, h, ends) in [(2, 0, true), (2, 227, true), (1, 9, true), (0, 90, false)] {
+            let mut tia = TimingShell::COLD;
+            hold(&mut tia, h, true);
+            tia.vsync = true;
+            tia.high_clocks = Some(wraps);
+            assert!(tia.valid());
+            let end = tia.end_clock(9, Some((0, 0)));
+            assert_eq!(end.is_some(), ends, "{wraps} wraps at {h}");
+            assert!(tia.valid());
+        }
+    }
+
+    #[test]
+    fn a2600_a_second_pulse_inside_the_retrace_does_not_cut() {
+        for (gap, cuts) in [(4, false), (19, false), (20, true), (262, true)] {
+            let mut tia = TimingShell::COLD;
+            let mut clock = 0;
+            let mut ends = 0;
+            for line in 0..gap + 4 {
+                let rise = line == 0 || line == gap;
+                let fall = line == 2 || line == gap + 2;
+                for cpu in 0..76 {
+                    if cpu == 0 && rise {
+                        tia.start_clock(Some((0, 2)));
+                    } else if cpu == 0 && fall {
+                        tia.start_clock(Some((0, 0)));
+                    }
+                    let falls = cpu == 75 && (line == 1 || line == gap + 1);
+                    if let Some(end) = cycle(&mut tia, &mut clock, falls.then_some((0, 0))) {
+                        assert_eq!(end.reason, FieldEnd::QualifiedFall);
+                        ends += 1;
+                    }
+                }
+            }
+            assert_eq!(ends, 1 + i32::from(cuts), "{gap} lines");
             assert!(!tia.vsync());
         }
     }
