@@ -406,6 +406,10 @@ impl Heart {
     /// The loop came round.
     pub fn beat(&self) {
         if !enabled() {
+            // Or the time without a console would count as silence.
+            if BEATING.load(Ordering::Relaxed) {
+                stop_watching();
+            }
             return;
         }
         let now = Instant::now();
@@ -436,9 +440,13 @@ impl Heart {
 
 impl Drop for Heart {
     fn drop(&mut self) {
-        BEATING.store(false, Ordering::Relaxed);
-        *last_beat() = None;
+        stop_watching();
     }
+}
+
+fn stop_watching() {
+    BEATING.store(false, Ordering::Relaxed);
+    *last_beat() = None;
 }
 
 /// How long the loop has not come round, if it is time for a line about it.
