@@ -19,6 +19,8 @@ pub enum BoardId {
     MidwayYUnit = 10,
     MidwayTUnit = 11,
     MidwayWolfUnit = 12,
+    // 13 is reserved for the Irem M52 board.
+    AtariSystem2 = 14,
 }
 
 impl BoardId {
@@ -37,6 +39,7 @@ impl BoardId {
             Self::MidwayYUnit => "midway_y_unit",
             Self::MidwayTUnit => "midway_t_unit",
             Self::MidwayWolfUnit => "midway_wolf_unit",
+            Self::AtariSystem2 => "atari_system2",
         }
     }
 }

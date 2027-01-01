@@ -4,6 +4,8 @@
 pub enum NvramKind {
     BatterySram,
     Eeprom93c46,
+    /// A byte-wide EEPROM on the processor bus.
+    ParallelEeprom,
     Flash,
     RtcNvram,
     Fram,

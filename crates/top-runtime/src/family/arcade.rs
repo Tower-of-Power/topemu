@@ -27,9 +27,9 @@ use top_host_api::{
 use top_session::{
     ArcadeSession, PauseHandle,
     arcade::{
-        BANK_KEYS, CART_SERIAL, EEPROM, JOYSTICK, MIE_EEPROM, WHEEL, board_options,
+        BANK_KEYS, CART_SERIAL, EEPROM, JOYSTICK, MIE_EEPROM, WHEEL, YOKE, board_options,
         cabinet_options, cabinet_save,
-        devices::{ARCADE_CABINET, ARCADE_P1, ARCADE_P2, ARCADE_P3, ARCADE_P4, DRIVING},
+        devices::{self, ARCADE_CABINET, ARCADE_P1, ARCADE_P2, ARCADE_P3, ARCADE_P4, DRIVING},
         dip_options, option_schema,
     },
     save_set::SaveSet,
@@ -137,6 +137,12 @@ const NATIVE_PORTS: &[PortDecl] = &[
                 id: WHEEL,
                 label: "Driving panel",
                 controls: Some(&DRIVING),
+                keys: None,
+            },
+            DeviceDecl {
+                id: YOKE,
+                label: "Yoke",
+                controls: Some(&devices::YOKE),
                 keys: None,
             },
         ],
@@ -407,6 +413,7 @@ impl FamilyRuntime for Cabinets {
         let mut rows = option_schema();
         rows.extend(dip_options());
         rows.extend(board_options(BoardId::Frogger));
+        rows.extend(board_options(BoardId::AtariSystem2));
         rows.extend(board_options(BoardId::Atomiswave));
         rows.extend(board_options(BoardId::Naomi));
         rows.extend(mvs_options());
@@ -1091,6 +1098,52 @@ mod tests {
         assert!(frame.visible && frame.peak > 0);
         std::fs::write(sound_path, vec![0; sound.len()]).unwrap();
         assert!(load().is_err());
+    }
+
+    #[test]
+    fn atari_system_2_folder_boots_with_its_switches_and_eeprom() {
+        let scratch = Scratch::new();
+        for set in ["paperboy", "paperboyr1", "paperboyr2"] {
+            let options = game_options(&crate::content_key::image(set.as_bytes()));
+            assert_eq!(options.len(), 9);
+            assert_eq!(options[6].key, "arcade_paperboy_lives");
+            assert_eq!(options[6].default, "4");
+        }
+        let folder = scratch.0.join("atarisy2_diag");
+        std::fs::create_dir(&folder).unwrap();
+        let programs = top_core::arcade::atarisy2::diagnostic_programs();
+        for (name, program) in ["a", "b", "c", "d"].iter().zip(programs) {
+            std::fs::write(folder.join(name), program).unwrap();
+        }
+        let mut config = Config::default();
+        config
+            .options
+            .insert("arcade_atarisy2_coinage".into(), "2c1".into());
+        let content = RUNTIME
+            .whole_set(&folder, &scratch.0, &config, false)
+            .unwrap();
+        let start = RUNTIME
+            .prepare(&StartRequest {
+                config: &config,
+                content: &content.unwrap(),
+                firmware: &scratch.0,
+                key: "game",
+            })
+            .unwrap();
+        let (name, length) = start.expected_save().unwrap().unwrap();
+        assert!(name.ends_with(".eep"), "{name}");
+        assert_eq!(length, 512);
+        let mut session = start.session().unwrap();
+        let options = session.options();
+        assert_eq!(options.value("arcade_atarisy2_coinage"), Some("2c1"));
+        assert_eq!(
+            options.value("arcade_paperboy_difficulty"),
+            Some("medium_hard")
+        );
+        let first = tool::run_frame(session.as_mut(), &tool::Frame::default()).unwrap();
+        let frame = tool::run_frame(session.as_mut(), &first).unwrap();
+        assert_eq!((frame.width, frame.height), (512, 384));
+        assert!(frame.visible && frame.peak > 0);
     }
 
     #[test]

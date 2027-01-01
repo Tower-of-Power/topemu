@@ -4,6 +4,7 @@
 
 use crate::{
     ArcadeMachine as Machine, BoardId, CabinetInput, LoadedRegions, Parameters, Scalars, Sink,
+    atarisy2,
     drivers::{atomiswave, model1, naomi},
     frogger, test_board,
 };
@@ -181,6 +182,10 @@ impl Arcade {
                     instance,
                 )
             }
+            (BoardId::AtariSystem2, [a, b]) => Self::start(
+                Machine::AtariSystem2(atarisy2::Cabinet::new(game, regions, [*a, *b], kept)?),
+                instance,
+            ),
             (BoardId::Naomi, [bank]) => {
                 let saves = naomi::Saves {
                     sram: kept,
@@ -277,7 +282,8 @@ impl Arcade {
             | BoardId::Model1
             | BoardId::MidwayYUnit
             | BoardId::MidwayTUnit
-            | BoardId::MidwayWolfUnit => {
+            | BoardId::MidwayWolfUnit
+            | BoardId::AtariSystem2 => {
                 return Err(StateError::InvalidScalar);
             }
             BoardId::Atomiswave => {
@@ -388,6 +394,12 @@ pub trait ArcadeExt {
     /// Rejects provisional machines and cabinets without the driving panel.
     fn arcade_set_driving_inputs(&mut self, axes: model1::DrivingInputs) -> Result<(), StateError>;
 
+    /// Sets the two axes of an Atari System 2 handlebar, X first.
+    ///
+    /// # Errors
+    /// Refuses a provisional machine or a different board.
+    fn arcade_set_yoke(&mut self, axes: [u8; 2]) -> Result<(), StateError>;
+
     /// Presses the reset button.
     ///
     /// # Errors
@@ -490,6 +502,16 @@ impl ArcadeExt for System<Arcade> {
         self.access(&owner::KEY).admit(|machine| match machine {
             Machine::Model1(c) => c.set_driving_inputs(axes),
             _ => Err(StateError::InvalidScalar),
+        })
+    }
+
+    fn arcade_set_yoke(&mut self, axes: [u8; 2]) -> Result<(), StateError> {
+        self.access(&owner::KEY).admit(|machine| {
+            let Machine::AtariSystem2(c) = machine else {
+                return Err(StateError::Identity);
+            };
+            c.set_yoke(axes);
+            Ok(())
         })
     }
 

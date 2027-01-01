@@ -14,7 +14,7 @@ use top_core::{
     Slot, System,
     arcade::{
         Arcade, ArcadeExt, ArcadeMachine, BoardId, DipBank, GameDef, KeptMemory, LoadedRegions,
-        NvramKind, PlayerInput, ScreenOrientation,
+        NvramKind, PlayerInput, ScreenOrientation, atarisy2,
         drivers::{atomiswave::Saves as AtomiswaveSaves, cps3, model1::DrivingInputs},
         frogger,
         romset::{atomiswave, naomi},
@@ -59,12 +59,17 @@ pub fn cabinet_save(game: &GameDef) -> Option<SaveId> {
         return Some(CPS3_EEPROM);
     }
     Some(SaveId {
-        decl: u8::from(part.kind == NvramKind::Eeprom93c46),
+        decl: u8::from(matches!(
+            part.kind,
+            NvramKind::Eeprom93c46 | NvramKind::ParallelEeprom
+        )),
         ..NVRAM
     })
 }
 pub const JOYSTICK: u32 = 1;
 pub const WHEEL: u32 = 5;
+/// The handlebar of Paperboy.
+pub const YOKE: u32 = 6;
 pub const TEST_MODE: &str = "arcade_test_mode";
 pub const COINAGE: &str = "arcade_coinage";
 const PCM_RATE: Ratio = ratio(RATE, 1);
@@ -91,7 +96,7 @@ pub struct ArcadeSession {
     video: Output,
     info: CoreInfo,
     options: Vec<OptionDef>,
-    ports: [PortDevice; 2],
+    ports: [PortDevice; 3],
     pause: PauseHandle,
     saves: SaveSet,
     flash_revision: u64,
@@ -224,7 +229,8 @@ impl ArcadeSession {
             | BoardId::Naomi
             | BoardId::MidwayYUnit
             | BoardId::MidwayTUnit
-            | BoardId::MidwayWolfUnit => ratio(4, 3),
+            | BoardId::MidwayWolfUnit
+            | BoardId::AtariSystem2 => ratio(4, 3),
             BoardId::Frogger => ratio(7, 8),
             BoardId::Model1 => ratio(u64::from(width), u64::from(height)),
         };
@@ -257,6 +263,10 @@ impl ArcadeSession {
                 PortDevice {
                     id: WHEEL,
                     label: "Driving panel".into(),
+                },
+                PortDevice {
+                    id: YOKE,
+                    label: "Yoke".into(),
                 },
             ],
             pause: PauseHandle::default(),
@@ -293,12 +303,18 @@ impl ArcadeSession {
     fn players(&self) -> usize {
         match self.system.machine() {
             ArcadeMachine::System32(c) => c.players(),
+            ArcadeMachine::AtariSystem2(_) => 1,
             _ => 2,
         }
     }
 
-    fn driving(&self) -> bool {
-        matches!(self.system.machine(), ArcadeMachine::System32(c) if c.driving())
+    /// What the cabinet has at the first port.
+    fn panel(&self) -> u32 {
+        match self.system.machine() {
+            ArcadeMachine::System32(c) if c.driving() => WHEEL,
+            ArcadeMachine::AtariSystem2(_) => YOKE,
+            _ => JOYSTICK,
+        }
     }
     #[must_use]
     pub const fn ticks_per_second(&self) -> NonZeroU64 {
@@ -472,6 +488,14 @@ impl CoreSession for ArcadeSession {
                         .arcade_set_system32_panel(panel)
                         .map_err(|_| EventError::Refused)?;
                 }
+                if matches!(self.system.machine(), ArcadeMachine::AtariSystem2(_))
+                    && path != DevicePath::CONSOLE
+                {
+                    let [x, y, ..] = input.axes.map(|axis| axis.to_le_bytes()[0]);
+                    self.system
+                        .arcade_set_yoke([x, y])
+                        .map_err(|_| EventError::Refused)?;
+                }
                 if path == DevicePath::CONSOLE {
                     held.switches.bits = actions.to_le_bytes()[0];
                     for (i, p) in held.players[..self.players()].iter_mut().enumerate() {
@@ -521,7 +545,8 @@ impl CoreSession for ArcadeSession {
                 BoardId::Cps3
                 | BoardId::MidwayYUnit
                 | BoardId::MidwayTUnit
-                | BoardId::MidwayWolfUnit => scaled.saturating_sub(1) / clock,
+                | BoardId::MidwayWolfUnit
+                | BoardId::AtariSystem2 => scaled.saturating_sub(1) / clock,
                 _ => scaled / clock,
             };
             out.audio.push(PcmBatch {
@@ -602,6 +627,9 @@ impl CoreSession for ArcadeSession {
 /// a board ID but expose different power-up settings.
 #[must_use]
 pub fn cabinet_options(game: &GameDef) -> Vec<OptionDef> {
+    if game.driver.board_id == BoardId::AtariSystem2 {
+        return atari_options(game.driver.dips);
+    }
     let mut options = board_options(game.driver.board_id);
     if matches!(
         game.driver.board_id,
@@ -639,7 +667,27 @@ pub fn board_options(board: BoardId) -> Vec<OptionDef> {
             dip_options().into_iter().take(16).collect()
         }
         BoardId::System32 => dip_options().into_iter().take(4).collect(),
+        BoardId::AtariSystem2 => atari_options(atarisy2::PAPERBOY_DIPS),
     }
+}
+
+/// The switches of an Atari System 2 cabinet, with labels in English.
+fn atari_options(banks: &[DipBank]) -> Vec<OptionDef> {
+    let label = |key: &str| match key {
+        "atarisy2_coinage" => "Coinage",
+        "atarisy2_right_coin" => "Right coin value",
+        "atarisy2_left_coin" => "Left coin value",
+        "atarisy2_bonus_coins" => "Bonus coins",
+        "paperboy_difficulty" => "Difficulty",
+        "paperboy_bonus_life" => "Bonus life",
+        "paperboy_lives" => "Lives",
+        "paperboy_sw2" => "Switch 5/6A:2",
+        _ => "Switch 5/6A:1",
+    };
+    banks
+        .iter()
+        .flat_map(|bank| switch_options(bank, |index| label(bank.switches[index].key).into()))
+        .collect()
 }
 
 /// One row for each switch of a bank, with the values that the board declares.
@@ -788,7 +836,7 @@ impl PortSet for ArcadeSession {
         }
     }
     fn device(&self, port: u32) -> Option<u32> {
-        ((port as usize) < self.players()).then_some(if self.driving() { WHEEL } else { JOYSTICK })
+        ((port as usize) < self.players()).then(|| if port == 0 { self.panel() } else { JOYSTICK })
     }
     fn set_device(&mut self, port: u32, device: u32) -> Result<(), ControlError> {
         if self.device(port) == Some(device) {
@@ -806,7 +854,8 @@ impl PortSet for ArcadeSession {
             return None;
         }
         match path.port {
-            0 if self.driving() => Some(&devices::DRIVING),
+            0 if self.panel() == WHEEL => Some(&devices::DRIVING),
+            0 if self.panel() == YOKE => Some(&devices::YOKE),
             2 => Some(&devices::ARCADE_P3),
             3 => Some(&devices::ARCADE_P4),
             _ => devices::controls(path),
@@ -839,6 +888,11 @@ impl PortSet for ArcadeSession {
                     &[panel.steering, panel.accelerator, panel.brake].map(i32::from),
                 );
             }
+        }
+        if let ArcadeMachine::AtariSystem2(c) = self.system.machine()
+            && path != DevicePath::CONSOLE
+        {
+            sample.axes[..2].copy_from_slice(&c.yoke().map(i32::from));
         }
         Some(sample)
     }

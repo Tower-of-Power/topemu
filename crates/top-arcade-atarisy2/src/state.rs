@@ -155,6 +155,11 @@ impl Scalars {
     }
 
     #[must_use]
+    pub const fn inputs(&self) -> Inputs {
+        self.board.inputs
+    }
+
+    #[must_use]
     pub const fn tick(&self) -> u64 {
         self.board.main.tick
     }

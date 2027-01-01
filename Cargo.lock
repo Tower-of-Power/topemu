@@ -4454,6 +4454,7 @@ dependencies = [
  "sha2 0.10.9",
  "top-aica",
  "top-arcade",
+ "top-arcade-atarisy2",
  "top-arcade-atomiswave",
  "top-arcade-cps1",
  "top-arcade-cps2",

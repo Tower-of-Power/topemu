@@ -1241,12 +1241,14 @@ mod tests {
         let test = crate::game_key(top_content::arcade::MARKER);
         let cps = crate::game_key(b"sf2ee");
         let frogger = crate::game_key(b"froggers1");
+        let paperboy = crate::game_key(b"paperboy");
         let atomiswave = crate::game_key(b"dolphin");
         let naomi = crate::game_key(b"virnba");
         let mvs = format!("arcade-set-{}", "0".repeat(64));
         for (key, prefix, count) in [
             (&cps, "arcade_dip_", 24),
             (&frogger, "arcade_frogger_dip_", 8),
+            (&paperboy, "arcade_", 9),
             (&atomiswave, "arcade_sw", 2),
             (&naomi, "arcade_sw1_1", 1),
             (&test, "arcade_", 2),
