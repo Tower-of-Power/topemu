@@ -723,12 +723,15 @@ fn pending_dots_keep_writes_in_beam_order() {
         write_byte(&mut code, addr, byte);
     }
     code.push(0);
+    // Every colour differs, so that a wrong dot shows.
+    let colours: Vec<u8> = (0..0x8000).map(|_| noise().to_le_bytes()[0]).collect();
     let mut boards = [false, true].map(|by_dot| {
         let mut b = Board::new(Cabinet::Standard, rom_copy(&rom), 5, TIMING).unwrap();
         b.draw_by_dot(by_dot);
         // The CPU halts and the display is off for the first field.
         run(&mut b, u64::from(MASTER_HZ / 60) - 200);
         assert!(b.hw.work.write(0, &code));
+        assert!(b.hw.video.palette.write(0, &colours));
         let object = [0x000a_u16, 0x2008, 64, 200, 0, 5, 0, 0x1230, 0xc000];
         for (i, value) in object.into_iter().enumerate() {
             assert!(b.hw.video.list.write(i * 2, &value.to_le_bytes()));
@@ -745,5 +748,15 @@ fn pending_dots_keep_writes_in_beam_order() {
         assert!(spans == dots, "{ticks} ticks");
     }
     let picture = boards[0].sys.frame_rgb();
-    assert!(picture.iter().filter(|&&c| c != 0).count() > 10_000);
+    // The comparison means something only if the compared lines show colour.
+    let beam = boards[0].sys.hw.clock.beam();
+    let lit: Vec<usize> = picture[..beam * 3]
+        .chunks_exact(WIDTH * 3)
+        .map(|line| line.iter().filter(|&&c| c != 0).count())
+        .collect();
+    let share = 100 * lit.iter().sum::<usize>() / (beam * 3);
+    assert!(
+        lit.len() > 20 && lit.iter().all(|&n| n > 100) && share > 40,
+        "{share} % of the components up to dot {beam}, by line {lit:?}"
+    );
 }
