@@ -225,6 +225,7 @@ pub(crate) fn open_with(
         stopped: None,
         seen: BTreeMap::new(),
         pads: BTreeMap::new(),
+        turning: std::collections::BTreeSet::new(),
         states: BTreeMap::new(),
         evidence: crate::evidence::Cache::default(),
         gen_evidence: crate::evidence::Cache::default(),

@@ -348,6 +348,21 @@ impl Video {
         self.regs.dma.occupied()
     }
 
+    /// End of the open beat or of the list capture, whichever is first.
+    pub(crate) fn deadline(&self) -> u64 {
+        let dma = &self.regs.dma;
+        [dma.list, dma.due]
+            .into_iter()
+            .filter(|&at| at != 0)
+            .fold(u64::MAX, u64::min)
+    }
+
+    /// Whether an engine wants the port for its next beat.
+    pub(crate) fn waiting(&self) -> bool {
+        let dma = &self.regs.dma;
+        dma.due == 0 && (dma.character.active || dma.palette.left != 0)
+    }
+
     pub(crate) fn grant(&mut self, at: u64, clocks: u16) {
         let dma = &mut self.regs.dma;
         if dma.character.active || dma.palette.left != 0 {

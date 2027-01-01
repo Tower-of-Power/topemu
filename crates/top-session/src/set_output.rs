@@ -100,28 +100,43 @@ impl Output {
     }
 }
 
-#[test]
-fn a_mirrored_side_monitor_turns_the_picture_then_exchanges_left_and_right() {
-    let paint = |orientation| {
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use core::num::NonZeroU64;
+
+    /// The picture a player sees when the machine scans `123` and then `456`.
+    fn shown(orientation: ScreenOrientation, width: u16, height: u16) -> Vec<u32> {
         let mut output = Output {
-            width: 2,
-            height: 3,
+            width,
+            height,
             aspect: Ratio {
-                numerator: 3,
-                denominator: core::num::NonZeroU64::new(4).unwrap(),
+                numerator: 1,
+                denominator: NonZeroU64::MIN,
             },
             orientation,
-            pixels: alloc::vec![0; 24].into(),
+            pixels: alloc::vec![0; 6 * 4].into(),
             samples: Vec::new(),
         };
-        // Two lines of three pixels.
-        output.paint([1, 2, 3, 4, 5, 6].into_iter());
-        output
-            .pixels
-            .chunks_exact(4)
+        Sink::frame(&mut output, 0, &[1, 2, 3, 4, 5, 6]);
+        let pixels = output.pixels.chunks_exact(4);
+        pixels
             .map(|pixel| u32::from_ne_bytes(pixel.try_into().unwrap()))
-            .collect::<Vec<_>>()
-    };
-    assert_eq!(paint(ScreenOrientation::Rot90), [3, 6, 2, 5, 1, 4]);
-    assert_eq!(paint(ScreenOrientation::Rot90FlipX), [6, 3, 5, 2, 4, 1]);
+            .collect()
+    }
+
+    #[test]
+    fn a_turned_monitor_puts_every_corner_where_its_orientation_says() {
+        use ScreenOrientation::{FlipY, Rot0, Rot90, Rot90FlipX, Rot180, Rot270};
+
+        assert_eq!(shown(Rot0, 3, 2), [1, 2, 3, 4, 5, 6]);
+        // Counterclockwise: MAME writes this turn as ROT270.
+        assert_eq!(shown(Rot90, 2, 3), [3, 6, 2, 5, 1, 4]);
+        assert_eq!(shown(Rot180, 3, 2), [6, 5, 4, 3, 2, 1]);
+        // MAME writes this turn as ROT90.
+        assert_eq!(shown(Rot270, 2, 3), [4, 1, 5, 2, 6, 3]);
+        assert_eq!(shown(FlipY, 3, 2), [4, 5, 6, 1, 2, 3]);
+        // The turn of `Rot90`, then left and right exchanged.
+        assert_eq!(shown(Rot90FlipX, 2, 3), [6, 3, 5, 2, 4, 1]);
+    }
 }

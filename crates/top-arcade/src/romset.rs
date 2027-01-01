@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Hash-addressed set assembly (ADR-0075 §3). All offsets are bytes.
 //! A member starts a chain. Continue advances its cursor, Reload rewinds it,
-//! and both preserve the original lane and grouping. Fill ends the chain.
+//! Skip advances it without a write, and all keep the original lane and
+//! grouping. Fill ends the chain.
 //! The high-water mark of the cursor is the exact file length.
 
 pub mod atomiswave;
@@ -60,6 +61,8 @@ pub enum LoadOp {
     Byte16High,
     Word16Swap,
     Byte32(u8),
+    /// Byte-swapped halfwords, one in each 32-bit word, at byte 0 or 2.
+    Word32Swap(u8),
     Group {
         width: u8,
         skip: u8,
@@ -67,6 +70,15 @@ pub enum LoadOp {
     Fill(u8),
     Continue,
     Reload,
+    /// Bytes of the member that no socket sees. They belong to the verified
+    /// file. The offset of the entry has no meaning.
+    Skip,
+}
+
+impl LoadOp {
+    const fn continues(self) -> bool {
+        matches!(self, Self::Continue | Self::Reload | Self::Skip)
+    }
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -338,7 +350,7 @@ impl Load {
         let e = self.entry;
         let lane = match e.op {
             LoadOp::Byte16High => 1,
-            LoadOp::Byte32(n) => n,
+            LoadOp::Byte32(n) | LoadOp::Word32Swap(n) => n,
             _ => 0,
         };
         (e.region, e.offset, lane)
@@ -400,13 +412,10 @@ impl Layout {
             let mut entries = set.entries;
             let mut local = Vec::new();
             while let Some((entry, rest)) = entries.split_first() {
-                if matches!(entry.op, LoadOp::Continue | LoadOp::Reload) {
+                if entry.op.continues() {
                     return Err(RomError::InvalidLoad(entry.name));
                 }
-                let count = rest
-                    .iter()
-                    .take_while(|e| matches!(e.op, LoadOp::Continue | LoadOp::Reload))
-                    .count();
+                let count = rest.iter().take_while(|e| e.op.continues()).count();
                 let tail;
                 (tail, entries) = rest.split_at(count);
                 let mut cursor = entry.length;
@@ -457,6 +466,7 @@ fn scatter(bytes: &[u8], dest: &mut [u8], entry: &RomEntry, op: LoadOp) -> Resul
         LoadOp::Byte16High => (1, 1, 1),
         LoadOp::Byte32(n @ 0..=3) => (1, 3, usize::from(n)),
         LoadOp::Word16Swap => (2, 0, 0),
+        LoadOp::Word32Swap(n @ (0 | 2)) => (2, 2, usize::from(n)),
         LoadOp::Group { width, skip } if width > 0 => (usize::from(width), usize::from(skip), 0),
         _ => return Err(invalid),
     };
@@ -478,7 +488,7 @@ fn scatter(bytes: &[u8], dest: &mut [u8], entry: &RomEntry, op: LoadOp) -> Resul
             .and_then(|g| g.get_mut(..width))
             .ok_or(bounds)?;
         group.copy_from_slice(chunk);
-        if op == LoadOp::Word16Swap {
+        if matches!(op, LoadOp::Word16Swap | LoadOp::Word32Swap(_)) {
             group.reverse();
         }
     }
@@ -519,7 +529,9 @@ pub fn assemble_regions(
                     cursor = 0;
                 }
                 let end = cursor + e.length;
-                scatter(&bytes[cursor..end], dest, e, head.op)?;
+                if e.op != LoadOp::Skip {
+                    scatter(&bytes[cursor..end], dest, e, head.op)?;
+                }
                 cursor = end;
             }
         }

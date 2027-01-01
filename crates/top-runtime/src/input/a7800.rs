@@ -247,9 +247,10 @@ impl Input {
                     let turn = |negative: Button, positive: Button| {
                         i32::from(bit(positive)) - i32::from(bit(negative))
                     };
-                    knobs[0] += PADDLE_KEY_STEP * turn(Button::Left, Button::Right)
+                    // To the right, a knob has less resistance.
+                    knobs[0] -= PADDLE_KEY_STEP * turn(Button::Left, Button::Right)
                         + PADDLE_MOUSE_STEP * i32::from(mouse.delta[0]);
-                    knobs[1] += PADDLE_KEY_STEP * turn(Button::Up, Button::Down)
+                    knobs[1] -= PADDLE_KEY_STEP * turn(Button::Up, Button::Down)
                         + PADDLE_MOUSE_STEP * i32::from(mouse.delta[1]);
                     for knob in knobs.iter_mut() {
                         *knob = (*knob).clamp(0, PADDLE_MAX);
@@ -419,6 +420,28 @@ mod tests {
         };
         assert!(paused(A7800_PROLINE));
         assert!(!paused(A7800_SNES2ATARI));
+    }
+
+    #[test]
+    fn a_paddle_turned_to_the_right_has_less_resistance() {
+        let first_knob = |button: Button| {
+            let key = 0x13;
+            let bindings = vec![Binding::new(Control::Key(key), Port::One, button)];
+            let mut input = Input::for_layout(Held(key), bindings, Layout::Atari7800);
+            input.observe_a7800(Some(Observed::default()));
+            let mut place = None;
+            input
+                .latch(1, Time::a7800(1), [Some(A7800_PADDLES), None], |event| {
+                    if let HostEventKind::AtariPaddles { resistance, .. } = event.kind {
+                        place = Some(resistance[0]);
+                    }
+                    Ok(())
+                })
+                .unwrap();
+            place
+        };
+        assert_eq!(first_knob(Button::Right), Some(31_268));
+        assert_eq!(first_knob(Button::Left), Some(34_268));
     }
 
     #[test]

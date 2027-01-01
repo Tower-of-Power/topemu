@@ -227,9 +227,9 @@ impl Video {
         LINE - self.regs.beam % LINE
     }
 
-    /// Pass a crystal period that does not start a line.
-    pub(super) fn coast(&mut self) {
-        self.regs.beam += 1;
+    /// Pass crystal periods that do not start a line.
+    pub(super) fn coast(&mut self, periods: u32) {
+        self.regs.beam += periods;
     }
 
     pub(super) fn crystal(&mut self, at: u64, emit: &mut impl FnMut(u64, Event)) -> bool {
