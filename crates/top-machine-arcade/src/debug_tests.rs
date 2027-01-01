@@ -264,11 +264,11 @@ fn a_breakpoint_stops_before_the_instruction_of_either_processor() {
     for (cpu, pc) in [(0, STORE), (1, 0xf014)] {
         let mut run = Run::new(Want::Pc(cpu, pc));
         for _ in 0..3 {
-            let before = run.system.cut();
+            let before = run.system.cut().edge;
             let stops = run.to(FIELD * 3);
             assert_eq!(stops.len(), 1);
             assert!(stops[0].pending);
-            assert!(run.system.cut() > before);
+            assert!(run.system.cut().edge > before);
             assert_eq!(run.register(cpu, "PC"), pc);
             let board = run.system.machine().debuggable().unwrap();
             assert!(board.between_instructions(cpu));
