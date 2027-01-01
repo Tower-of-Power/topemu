@@ -314,7 +314,7 @@ impl Step {
 
 /// The last instruction that a processor started.
 #[derive(Clone, Copy, Default)]
-struct Track {
+pub(super) struct Track {
     at: u64,
     stack: u16,
     /// It is a return.
