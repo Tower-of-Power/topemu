@@ -541,7 +541,7 @@ impl Board {
             .any(|device| started & 1 << device.index() != 0);
         [
             (self.window > 0).then_some(self.window),
-            self.device_wait(),
+            self.device_wait(true),
             self.timer_wait(),
             self.read_ahead(),
             self.mdec.wait().filter(|_| decoding),
@@ -552,13 +552,14 @@ impl Board {
     }
 
     /// Clocks until a device next does something that the others can see. The
-    /// display, the timers and the sound have their own.
-    fn device_wait(&self) -> Option<u32> {
+    /// display, the timers and the sound have their own. Without `drawing` the
+    /// graphics chip does not count.
+    fn device_wait(&self, drawing: bool) -> Option<u32> {
         [
             self.drive.wait(&self.cdc),
             self.controller.wait(),
             self.front.wait(),
-            self.gpu.wait(),
+            self.gpu.wait().filter(|_| drawing),
         ]
         .into_iter()
         .flatten()
@@ -647,15 +648,62 @@ impl Board {
             self.window = self.next_window;
             if self.gpu_transfer.is_some() {
                 self.transfer_gpu_word();
+                self.sync_interrupts();
             } else if self.gpu_store.is_some() {
                 self.retry_gpu_store();
             }
         }
     }
 
-    /// Lets time pass in every device. Each round ends where a device next
-    /// does something the others can see.
+    /// Lets one part of a stop pass, or all the words of a write to the
+    /// graphics chip that can go before the others: up to the first that
+    /// reaches `target`, a tick of the time grid (crate note 23). Returns the
+    /// number of parts.
+    pub(crate) fn pass_words(&mut self, target: u64) -> u32 {
+        let (mut clocks, mut parts) = (0, 0);
+        if self.gpu_transfer.is_some() {
+            let tick = self.time.system_clock();
+            // A part begins before the first and ends before the second.
+            let begin = [self.device_wait(false), self.read_ahead()]
+                .into_iter()
+                .flatten()
+                .map(u64::from)
+                .fold(target.saturating_sub(self.edge()).div_ceil(tick), u64::min);
+            let end = self.beam.left().div_ceil(tick);
+            while self.gpu_transfer.is_some()
+                && clocks < begin
+                && clocks + u64::from(self.stopped) < end
+            {
+                let part = self.stopped;
+                self.gpu.advance(part, &mut self.video_memory);
+                self.stopped = 0;
+                self.window = self.next_window;
+                self.transfer_gpu_word();
+                clocks += u64::from(part);
+                parts += 1;
+            }
+        }
+        if parts == 0 {
+            self.pass_stop();
+            return 1;
+        }
+        // A window that the last word has opened begins after this time.
+        let window = core::mem::take(&mut self.window);
+        self.pass(clocks as u32, false);
+        self.window = window;
+        self.finish_sound();
+        parts
+    }
+
+    /// Lets time pass in every device.
     pub(crate) fn run(&mut self, clocks: u32) {
+        self.pass(clocks, true);
+    }
+
+    /// Lets time pass in every device, or in all but the graphics chip if it
+    /// has had this time already. Each round ends where a device next does
+    /// something the others can see.
+    fn pass(&mut self, clocks: u32, drawing: bool) {
         let mut left = clocks;
         while left > 0 {
             let tick = self.time.system_clock();
@@ -665,8 +713,8 @@ impl Board {
             let round = left
                 .min((to_edge - 1).max(1) as u32)
                 .min(self.to_sample())
-                .min(self.device_wait().unwrap_or(u32::MAX).max(1));
-            self.round(round);
+                .min(self.device_wait(drawing).unwrap_or(u32::MAX).max(1));
+            self.round(round, drawing);
             left -= round;
         }
     }
@@ -675,7 +723,7 @@ impl Board {
     /// and nowhere else. DMA requests are levels, read when a channel is
     /// chosen, and the processor sees the interrupt line at its next
     /// instruction.
-    fn round(&mut self, clocks: u32) {
+    fn round(&mut self, clocks: u32, drawing: bool) {
         let before = self.clock;
         self.clock += u64::from(clocks);
 
@@ -745,7 +793,9 @@ impl Board {
         }
 
         self.mdec.step(clocks);
-        self.gpu.advance(clocks, &mut self.video_memory);
+        if drawing {
+            self.gpu.advance(clocks, &mut self.video_memory);
+        }
         self.window = self.window.saturating_sub(clocks);
         self.sync_interrupts();
     }
