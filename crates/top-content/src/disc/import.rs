@@ -2037,5 +2037,6 @@ pub(super) fn io_at(path: &Path, error: &std::io::Error) -> DiscError {
 
 #[path = "import_stream.rs"]
 mod streaming;
+pub(crate) use streaming::GdSectors;
 pub(super) use streaming::{CachedIdentity, read_identity_cache, write_identity_cache};
 pub use streaming::{DiscFileProbe, StreamOptions, probe_disc, probe_disc_file, stream_disc};

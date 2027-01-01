@@ -374,6 +374,11 @@ of the media processor's progress.
    image and interrupted reload separately (U-5853). Never commit a
    populated DIMM image or derive readiness from a file being present.
 
+   The driver has one deliberate exception. A GD-ROM set starts as a
+   cabinet whose memory already has the whole game, decrypted from the
+   disc with the key in the PIC image. Nothing runs on the board and the
+   mailbox is idle (U-5855). The model above stays the reference.
+
 ### Network and alternate media
 
 [D 14–49,1109–1128], [NET 318–405,447–465,494–513,857–878].

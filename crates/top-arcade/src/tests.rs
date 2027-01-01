@@ -409,6 +409,24 @@ fn disk_metadata_is_inherited_and_changes_content_identity() {
         assemble_regions(&inherited, &[][..]).unwrap().digest,
         assemble_regions(&replaced, &[][..]).unwrap().digest
     );
+
+    // The bytes that a board takes from the disk are part of the identity too.
+    let load = || assemble_regions(&inherited, &[][..]).unwrap();
+    let with = |bytes: &[u8]| load().with_disk_contents(RegionId::Disk, bytes.into());
+    let loaded = with(b"game").unwrap();
+    assert_eq!(loaded.disk_contents(RegionId::Disk), Some(&b"game"[..]));
+    assert!(loaded.assembled_from(&inherited));
+    assert!(!loaded.assembled_from(&replaced));
+    assert_ne!(loaded.digest, load().digest);
+    assert_ne!(loaded.digest, with(b"gamf").unwrap().digest);
+    assert!(load().disk_contents(RegionId::Disk).is_none());
+    let twice = loaded.with_disk_contents(RegionId::Disk, [].into());
+    assert_eq!(twice.err(), Some(RomError::UnknownRegion(RegionId::Disk)));
+    let absent = load().with_disk_contents(RegionId::MainCpu, [].into());
+    assert_eq!(
+        absent.err(),
+        Some(RomError::UnknownRegion(RegionId::MainCpu))
+    );
 }
 
 #[test]

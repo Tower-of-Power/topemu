@@ -172,6 +172,17 @@ fn arcade_merged_defaults_to_parent_and_nonmerged_folder_needs_no_siblings() {
     );
 }
 #[test]
+fn a_set_with_a_cd_rom_has_no_gd_rom_game() {
+    let game = REGISTRY.game("sfiii3").unwrap();
+    assert!(game.set.disks.iter().all(|d| d.kind == ChdKind::CdRom));
+    let set = Resolved {
+        game,
+        members: Vec::new(),
+        disks: Vec::new(),
+    };
+    assert!(matches!(gd::contents(&REGISTRY, &set), Ok(None)));
+}
+#[test]
 fn arcade_chd_header_identity_and_clone_search_order() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();

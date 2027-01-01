@@ -93,6 +93,7 @@ const LISTED: DriverRegistry = DriverRegistry {
         aw_sets::SUSHIBAR.game,
         naomi::DIAGNOSTIC_GAME,
         naomi::VIRNBA_GAME,
+        naomi::IKARUGA_GAME,
         midway::MK,
         midway::MKLA4,
         midway::MK2,

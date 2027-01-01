@@ -152,6 +152,7 @@ pub use family::{
     PcfxDisc, PcfxRecordFault, SegaDiscTargetHint, dreamcast_area_symbols, dreamcast_boot_sector,
     identify_disc,
 };
+pub(crate) use import::GdSectors;
 pub use import::{
     DiscFileProbe, ImportOptions, ResidentDisc, StreamOptions, import_cooked_iso, import_cue,
     probe_disc, probe_disc_file, stream_disc,

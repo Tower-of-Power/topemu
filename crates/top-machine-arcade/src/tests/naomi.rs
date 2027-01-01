@@ -12,6 +12,7 @@
 //! - 32 KiB battery SRAM and dual independent `93C46` EEPROM persistence (mainboard ×16 & MIE ×8),
 //! - Bit-identical savestate file and rewind round-trip, also in the middle of a Maple reply,
 //! - an M2 cartridge board with its serial memory (`cart_m2`),
+//! - a media board that starts with its game in memory (`gd_rom`),
 //! - the external RAM of the MIE (`mie_ram`).
 
 use super::{Output, run};
@@ -20,7 +21,8 @@ use crate::{
     ChdKind, GameDef, LoadOp, LoadedRegions, PlayerInput as Player, REGISTRY, RegionId, RomEntry,
     RomFlags, RomRegion, RomSetDef, Signature, assemble_regions,
     drivers::naomi::{
-        self, HEIGHT, MIE_PROGRAM_OPTION, NaomiG1, PROTECTED_CART_OPTION, Saves, WIDTH,
+        self, DIMM_CONTENTS_OPTION, HEIGHT, MIE_PROGRAM_OPTION, NaomiG1, PROTECTED_CART_OPTION,
+        Saves, WIDTH,
     },
 };
 use alloc::{boxed::Box, vec, vec::Vec};
@@ -58,6 +60,7 @@ use top_state::{StateError, file::Directory};
 use top_time::Time;
 
 mod cart_m2;
+mod gd_rom;
 mod mie_ram;
 
 const P2_BOOT: u32 = 0xA000_0000;
@@ -919,7 +922,13 @@ fn naomi_refuses_a_set_by_the_devices_that_it_declares() {
     let start = |game, regions: &LoadedRegions| {
         Arcade::from_game(game, regions, &[1], None, NonZeroU64::MIN).err()
     };
-    let refused = Some(StateError::IncompatibleOption(PROTECTED_CART_OPTION));
+    let refused = |id| {
+        let option = match id {
+            sets::GD_DISK => DIMM_CONTENTS_OPTION,
+            _ => PROTECTED_CART_OPTION,
+        };
+        Some(StateError::IncompatibleOption(option))
+    };
     let plain = assemble_naomi_regions(&[0x09, 0x00], Some(&[0x55; 0x40]));
     let cartridge = [sets::cart_rom_region(0x2000, 0xFF)];
 
@@ -948,11 +957,12 @@ fn naomi_refuses_a_set_by_the_devices_that_it_declares() {
         };
         // The set declares the device, but no file supplies it. The regions of
         // another set do not make it run.
-        assert_eq!(start(declared_game(set), &plain), refused, "{id:?}");
+        assert_eq!(start(declared_game(set), &plain), refused(id), "{id:?}");
         // A set that the game depends on declares it: only the regions say so.
         let layout = REGISTRY.resolve(declared_game(set).set).unwrap();
         let regions = assemble_regions(&layout, &[][..]).unwrap();
-        assert_eq!(start(&naomi::DIAGNOSTIC_GAME, &regions), refused, "{id:?}");
+        let started = start(&naomi::DIAGNOSTIC_GAME, &regions);
+        assert_eq!(started, refused(id), "{id:?}");
     }
 
     // A disk is not a memory region.
@@ -968,6 +978,7 @@ fn naomi_refuses_a_set_by_the_devices_that_it_declares() {
         }])),
         ..RomSetDef::empty("naomi_diag_disk")
     };
+    let refused = refused(sets::GD_DISK);
     assert_eq!(start(declared_game(disk), &plain), refused);
     let layout = REGISTRY.resolve(declared_game(disk).set).unwrap();
     let regions = assemble_regions(&layout, &[][..]).unwrap();
@@ -1705,6 +1716,7 @@ fn naomi_m1_rejects_past_deadlines_on_restore() {
     let naomi_cfg = naomi::Config {
         board: *cab.boot_memory().config(),
         cart: cab.cartridge().descriptor(),
+        cart_serial: false,
     };
     let good = cab.scalars();
     assert_eq!(

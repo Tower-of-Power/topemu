@@ -71,11 +71,17 @@
 //!    ([`top_arcade_naomi::cart::population`]).
 //!    A set runs when each region that it declares is a part that this driver
 //!    connects. A set that declares another device (the key of an M1 board or
-//!    of a `315-5881`, an M4 `PIC16C621A`, a GD-ROM/DIMM) is refused with
+//!    of a `315-5881`, an M4 `PIC16C621A`, the flash of a DIMM) is refused with
 //!    `StateError::IncompatibleOption`, with or without contents for it (no
 //!    keys, no substitutions, no decision on a set name; `plan.md` §§1 D6, 5 M1
 //!    & M3). A set without cartridge ROM is the motherboard with an empty
 //!    connector, and its bus reads `0xFF`.
+//!    A GD-ROM set is a media board that starts with its game in the DIMM
+//!    memory, as a cabinet that was switched off and on again (`choice`,
+//!    [`retained`], U-5853, U-5855). Its second SH-4 and its drive do not run.
+//!    The caller supplies the memory with
+//!    [`LoadedRegions::with_disk_contents`]. It is part of the identity of the
+//!    set and not of a savestate.
 //! 4. **MIE (`315-6146`) in the schedule.** The part runs its own Z80 program,
 //!    a required file of the set; nothing answers in its place. Its clock is one
 //!    T-state per `33_075` ticks (16 MHz, provisional: U-5840, U-5860), counted
@@ -116,6 +122,8 @@
 //! - `U-5845` — What the board drives on the other SH-4 port pins.
 //! - `U-5846` — Address bit 30 on an M2 board without the `315-5881`.
 //! - `U-5847` — Whether a game checks the contents of its `X76F100`.
+//! - `U-5853` — Which DIMM memory ranges survive a power-off.
+//! - `U-5855` — What a media board does when it starts with a valid game.
 //! - `U-5860` — MIE Z80 instruction timing and Maple reply deadlines.
 //! - `U-5861` — JVS address sense timing, turnaround and recovery.
 //! - `U-5862` — Pointer and optical sampling latency.
@@ -141,8 +149,8 @@ use top_arcade::{BoardId, CabinetInput, GameDef, LoadedRegions, RegionId, romset
 use top_arcade_naomi::{
     cart::{
         CART_ID_OUT_MASK, CART_ID_RETURN_BIT, CART_OFFSET_MASK, Cartridge, CartridgeDescriptor,
-        CartridgeImage, CartridgeState, G1_TICKS_PER_UNIT, MAX_CART_BYTES, MediaProfile,
-        REG_CART_ID_IN, REG_CART_ID_OUT,
+        CartridgeImage, CartridgeState, G1_TICKS_PER_UNIT, MAX_CART_BYTES, REG_CART_ID_IN,
+        REG_CART_ID_OUT,
         population::{Board, Layout, SerialPart, Socket},
     },
     io::{
@@ -194,8 +202,9 @@ mod mie;
 pub use mie::{MieScalars, NaomiMie};
 pub use top_arcade::romset::naomi::{
     DIAGNOSTIC_GAME, DRIVER, MIE, NAOMI, NAOMI_BIOS_DIAGNOSTIC, NO_CARTRIDGE,
-    cartridges::VIRNBA_GAME,
+    cartridges::VIRNBA_GAME, discs::IKARUGA_GAME,
 };
+pub use top_arcade_naomi::dimm::retained;
 
 /// Canonical visible framebuffer width (640 px VGA / 15 kHz active window).
 pub const WIDTH: usize = 640;
@@ -214,13 +223,15 @@ const G2_UNIT: u64 = 64 * BUS_PERIOD;
 const LONGEST_STEP: u64 = 0x1_0000;
 /// The parts of a set that this driver connects. Any other region that a set
 /// declares is a device without a model here.
-const CONNECTED: [RegionId; 6] = [
+const CONNECTED: [RegionId; 8] = [
     sets::BOOT_EPROM,
     sets::FACTORY_EEPROM,
     sets::MIE_PROGRAM,
     sets::CART_ROM,
     sets::CART_M2,
     sets::CART_SERIAL,
+    sets::SECURITY_PIC,
+    sets::GD_DISK,
 ];
 /// The `X76F100` of the cartridge.
 const CART_SERIAL_MEM_ID: MemId = MemId {
@@ -238,8 +249,12 @@ pub const PROTECTED_CART_OPTION: &str = "NAOMI cartridge protection";
 /// Refusal label for a set without the program of the MIE, or with one that
 /// does not have the size of its ROM.
 pub const MIE_PROGRAM_OPTION: &str = "NAOMI MIE program (315-6146.bin)";
-/// Refusal label for an M2 board without the image of its serial memory.
+/// Refusal label for an M2 or media board without the image of its serial memory.
 pub const CART_SERIAL_OPTION: &str = "NAOMI cartridge serial memory (x76f100_eeprom.bin)";
+
+/// Refusal label for a GD-ROM set without its security PIC or without the game
+/// that the disc puts in the memory of the media board.
+pub const DIMM_CONTENTS_OPTION: &str = "NAOMI GD-ROM disc and security PIC";
 
 /// Chunk tags locked in `schemas/arcade.lock` (plus shared `AR60` and `X76F` in
 /// `schemas/shared.lock`).
@@ -272,6 +287,9 @@ pub struct Saves<'a> {
 pub struct Config {
     pub board: BoardConfig,
     pub cart: CartridgeDescriptor,
+    /// The board on the G1 bus has a serial memory. An M2 and a media board
+    /// have one, and the profile of `cart` does not tell a media board apart.
+    pub cart_serial: bool,
 }
 
 impl Config {
@@ -868,9 +886,9 @@ impl Scalars {
 
     /// The pins of the serial memory follow the board ID latch, and a cycle
     /// ends within its length of the cut. Without the part nothing runs.
-    fn validate_cart_serial(&self, config: Config, tick: u64) -> Result<(), StateError> {
+    fn validate_cart_serial(&self, fitted: bool, tick: u64) -> Result<(), StateError> {
         let state = &self.cart_serial;
-        let consistent = if config.cart.profile == MediaProfile::M2 {
+        let consistent = if fitted {
             X76F100::validate(state, &())?;
             u16::from(state.pins()) == self.cart.cart_id_out & CART_ID_OUT_MASK
                 && state
@@ -898,7 +916,7 @@ impl Scalars {
             return Err(StateError::InvalidScalar);
         }
         self.cart.validate()?;
-        self.validate_cart_serial(*config, tick)?;
+        self.validate_cart_serial(config.cart_serial, tick)?;
         validate_mainboard_eeprom(&self.eeprom_main)?;
         self.mie
             .validate(&self.mie_cpu, config.board.sw1_bits, tick)?;
@@ -937,16 +955,26 @@ fn check_population(game: &GameDef, regions: &LoadedRegions) -> Result<(), State
         return Err(StateError::Identity);
     }
     let set = game.set;
-    let own = set.regions.iter().map(|r| r.id);
-    let mut declared = own
-        .chain(set.disks.iter().map(|d| d.region))
-        .chain(regions.declared());
-    if declared.any(|id| !CONNECTED.contains(&id)) {
+    let devices = || {
+        let own = set.regions.iter().map(|r| r.id);
+        own.chain(set.disks.iter().map(|d| d.region))
+            .chain(regions.declared())
+    };
+    if devices().any(|id| !CONNECTED.contains(&id)) {
         return Err(StateError::IncompatibleOption(PROTECTED_CART_OPTION));
     }
     let lost = |id| set.regions.iter().any(|r| r.id == id) && regions.get(id).is_none();
     if lost(sets::CART_ROM) || lost(sets::CART_M2) {
         return Err(StateError::Identity);
+    }
+    if devices().any(|id| id == sets::GD_DISK) {
+        let pic = regions.get(sets::SECURITY_PIC);
+        if pic.is_none() || regions.disk_contents(sets::GD_DISK).is_none() {
+            return Err(StateError::IncompatibleOption(DIMM_CONTENTS_OPTION));
+        }
+    } else if devices().any(|id| id == sets::SECURITY_PIC) {
+        // The PIC of an M4 board has no model here.
+        return Err(StateError::IncompatibleOption(PROTECTED_CART_OPTION));
     }
     Ok(())
 }
@@ -993,7 +1021,14 @@ fn build_m2_board(roms: &[u8]) -> Result<Cartridge, StateError> {
 
 fn build_cartridge(regions: &LoadedRegions) -> Result<NaomiG1, StateError> {
     let descriptor = CartridgeDescriptor::plain();
-    let cart_bytes = match (regions.get(sets::CART_ROM), regions.get(sets::CART_M2)) {
+    let roms = (regions.get(sets::CART_ROM), regions.get(sets::CART_M2));
+    if let Some(game) = regions.disk_contents(sets::GD_DISK) {
+        // The media board is in the connector.
+        let memory = retained::Memory::new(game.into()).filter(|_| roms == (None, None));
+        let memory = memory.ok_or(StateError::Identity)?;
+        return Ok(NaomiG1::new(Cartridge::retained(memory)));
+    }
+    let cart_bytes = match roms {
         (None, None) => {
             return Ok(NaomiG1::new(Cartridge::new(CartridgeImage::unpopulated(
                 0xFF,
@@ -1018,15 +1053,15 @@ fn build_cartridge(regions: &LoadedRegions) -> Result<NaomiG1, StateError> {
     Ok(NaomiG1::new(Cartridge::new(img)))
 }
 
-/// Fit the serial memory of an M2 board, with the levels of the ID latch at
-/// power-on. There is no substitute for a set without its image.
+/// Fit the serial memory of an M2 or media board, with the levels of the ID
+/// latch at power-on. There is no substitute for a set without its image.
 fn build_cart_serial(
     regions: &LoadedRegions,
     kept: Option<&[u8]>,
 ) -> Result<Option<X76F100>, StateError> {
     let image = regions.get(sets::CART_SERIAL);
-    if regions.get(sets::CART_M2).is_none() {
-        // The part is on that board and nowhere else.
+    if regions.get(sets::CART_M2).is_none() && regions.disk_contents(sets::GD_DISK).is_none() {
+        // The part is on those boards and nowhere else.
         return match (image, kept) {
             (None, None) => Ok(None),
             (Some(_), _) => Err(StateError::Identity),
@@ -1072,7 +1107,8 @@ impl Cabinet {
     ///
     /// # Errors
     /// Refuses a set that declares a device without a model here, such as a
-    /// protection device or a DIMM (`StateError::IncompatibleOption`), a set
+    /// protection device (`StateError::IncompatibleOption`), a GD-ROM set
+    /// without its PIC or the contents of its disc (the same error), a set
     /// without the 2 KiB `315-6146` MIE program or an M2 board without the image
     /// of its serial memory (the same error, naming the file), invalid SW1 bits,
     /// missing 2 MiB `IC27` boot EPROM, cartridge regions that do not fit the
@@ -1100,6 +1136,7 @@ impl Cabinet {
         let config = Config {
             board: board_config,
             cart: g1.cartridge().descriptor(),
+            cart_serial: cart_serial.is_some(),
         };
         let mut board = HollyBoard::power_on(BoardProfile::NAOMI);
         let endpoints = NaomiEndpoints::new(memory, g1, eeprom_main, mie, cart_serial);

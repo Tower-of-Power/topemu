@@ -67,9 +67,9 @@ const fn data(name: &'static str, socket: usize, crc32: u32, digest: &[u8; 40]) 
     part(name, offset, M2_DATA_BYTES, crc32, digest)
 }
 
-/// The `X76F100` of a mask ROM board. The file ships with the motherboard
+/// The `X76F100` of a mask ROM board or of a media board. The file ships with the motherboard
 /// firmware and is not a dump of any one cartridge (U-5847).
-const SERIAL: RomEntry = RomEntry {
+pub(super) const SERIAL: RomEntry = RomEntry {
     name: "x76f100_eeprom.bin",
     region: CART_SERIAL,
     offset: 0,

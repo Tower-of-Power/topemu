@@ -821,6 +821,42 @@ struct Source {
     sidecar: Option<Arc<top_disc::subchannel::Sidecar>>,
 }
 impl Source {
+    /// Own a validated decoder for a short use. It has no launch identity, and
+    /// a read failure ends the use before there can be another hunk request.
+    fn transient(
+        file: File,
+        path: &Path,
+        h: &Header,
+        size: u64,
+        built: BuiltDisc,
+        tracks: Vec<Track>,
+    ) -> Result<Self, DiscError> {
+        let (chd, entries) = decode_map(ImageReader::File(file), path, h, size)?;
+        Ok(Self {
+            ram: None,
+            path: path.to_owned(),
+            size,
+            header_sha1: h.sha1().expect("v5 SHA-1"),
+            shape: [0; 32],
+            hunk_bytes: h.hunk_size(),
+            built,
+            tracks,
+            cache: Mutex::new(Hunks {
+                decoder: Some(Decoder {
+                    chd,
+                    entries,
+                    compressed: Vec::new(),
+                }),
+                ..Hunks::default()
+            }),
+            fingerprint: [0; 32],
+            digest: [0; 32],
+            evidence_digest: [0; 32],
+            data_track: DataTrackHashes::default(),
+            sidecar: None,
+        })
+    }
+
     fn restore_sessions(&mut self, options: &ImportOptions<'_>) -> Result<(), DiscError> {
         if self.built.density.is_none() {
             let mut resolved = self.built.clone();
@@ -1463,6 +1499,37 @@ fn identity_key(source: &Source) -> [u8; 32] {
     key.finalize().into()
 }
 
+/// The data sectors of a GD-ROM, without the hashes of a full admission.
+pub(crate) struct GdSectors(Source);
+
+impl GdSectors {
+    /// # Errors
+    /// Refuses a file that is not a valid CHD of a GD-ROM.
+    pub(crate) fn open(path: &Path) -> Result<Self, DiscError> {
+        let mut file = File::open(path).map_err(|e| io_at(path, &e))?;
+        let h = header(&mut file, path)?;
+        let size = file.metadata().map_err(|e| io_at(path, &e))?.len();
+        let (built, tracks) = layout(&mut file, path, &h)?;
+        if built.density.is_none() {
+            return Err(invalid(path, "not a GD-ROM"));
+        }
+        Source::transient(file, path, &h, size, built, tracks).map(Self)
+    }
+
+    /// User data of the sector at an LBA of the whole disc.
+    ///
+    /// # Errors
+    /// An LBA outside the disc, a sector that is not Mode 1 data, or a hunk
+    /// that does not decode.
+    pub(crate) fn read(&self, lba: u32) -> Result<[u8; 2048], DiscError> {
+        use crate::disc::family;
+
+        let at = lba.saturating_add(150);
+        let frame = self.0.frame(at).map_err(|e| family::read_error(&e))?;
+        family::data_payload(at, &frame)
+    }
+}
+
 /// Evidence, canonical fingerprint and the disc when full admission ran.
 type Probe = (crate::DiscEvidence, Option<[u8; 32]>, Option<ResidentDisc>);
 
@@ -1499,32 +1566,7 @@ pub(super) fn probe(
         evidence.session_diagnostic = built.session_diagnostic;
         return Ok((evidence, None, None));
     }
-    let (chd, entries) = decode_map(ImageReader::File(file), path, &h, size)?;
-    // The probe owns this validated decoder. It has no launch identity and a
-    // read failure aborts the probe before there can be another hunk request.
-    let mut source = Source {
-        ram: None,
-        path: path.to_owned(),
-        size,
-        header_sha1: h.sha1().expect("v5 SHA-1"),
-        shape: [0; 32],
-        hunk_bytes: h.hunk_size(),
-        built,
-        tracks,
-        cache: Mutex::new(Hunks {
-            decoder: Some(Decoder {
-                chd,
-                entries,
-                compressed: Vec::new(),
-            }),
-            ..Hunks::default()
-        }),
-        fingerprint: [0; 32],
-        digest: [0; 32],
-        evidence_digest: [0; 32],
-        data_track: DataTrackHashes::default(),
-        sidecar: None,
-    };
+    let mut source = Source::transient(file, path, &h, size, built, tracks)?;
     let ready = source.admit_cdi_ready()?;
     validate_legacy_layout(&source, ready)?;
     let data = source

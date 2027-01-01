@@ -17,7 +17,8 @@ use top_content::{
 };
 use top_core::arcade::{
     BoardId, GameDef, KeptMemory, LoadedRegions, REGISTRY, assemble_regions,
-    drivers::naomi::CART_SERIAL_BYTES, romset::naomi::CART_SERIAL as CART_SERIAL_REGION,
+    drivers::naomi::CART_SERIAL_BYTES,
+    romset::naomi::{CART_SERIAL as CART_SERIAL_REGION, GD_DISK},
 };
 use top_host_api::{
     CoreSession, DevicePath, FrameRef, OptionDef, PortSet, SaveDecl, StateError, Time,
@@ -43,6 +44,8 @@ mod mvs;
 
 pub static RUNTIME: &dyn FamilyRuntime = &Cabinets;
 struct Cabinets;
+/// The place of the game that a media board read from its GD-ROM.
+const GD_GAME: &str = "disk.0";
 const SAVES: &[SaveDecl] = &[
     SaveDecl {
         key: "battery",
@@ -203,7 +206,13 @@ fn resolve(
     let resolved = arcade::resolve(&REGISTRY, path, firmware, selection)?;
     // Audit all sockets, but keep protected media out of the launch content.
     check_program(resolved.game)?;
-    Ok(set_content("arcade", resolved))
+    let game = arcade::gd::contents(&REGISTRY, &resolved)?;
+    let mut content = set_content("arcade", resolved);
+    if let Some(bytes) = game {
+        content.id.media.push(image_medium(GD_GAME, &bytes));
+        content.media.push(Medium::Bytes(bytes));
+    }
+    Ok(content)
 }
 pub(super) fn set_content(key: &str, resolved: arcade::Resolved) -> Content {
     let descriptor = descriptor(resolved.game);
@@ -242,7 +251,13 @@ pub(super) fn regions(
             })
             .collect(),
     );
-    assemble_regions(&layout, &members).map_err(|e| refused(e.into()))
+    let mut regions = assemble_regions(&layout, &members).map_err(|e| refused(e.into()))?;
+    if let Some(Medium::Bytes(bytes)) = content.medium(GD_GAME) {
+        regions = regions
+            .with_disk_contents(GD_DISK, bytes.to_vec())
+            .map_err(|e| refused(e.into()))?;
+    }
+    Ok(regions)
 }
 fn info(game: &GameDef) -> super::SetInfo {
     super::SetInfo {
@@ -831,6 +846,33 @@ mod tests {
         assert!(matches!(
             error.downcast_ref::<Error>(),
             Some(Error::Rom(arcade::RomError::Missing("315-6146.bin")))
+        ));
+    }
+
+    #[test]
+    fn the_game_of_a_gd_rom_goes_from_the_content_to_the_disk_of_the_set() {
+        use top_core::arcade::{RomError, RomSetDef, romset::naomi::discs::IKARUGA_GAME};
+
+        let disc_only = Box::leak(Box::new(RomSetDef {
+            disks: IKARUGA_GAME.set.disks,
+            ..RomSetDef::empty("synthetic")
+        }));
+        let set = GameDef {
+            set: disc_only,
+            ..IKARUGA_GAME
+        };
+        let game: Arc<[u8]> = vec![0x5A; 4].into();
+        let content = content([(GD_GAME.to_owned(), game.clone())]);
+        let loaded = regions(&REGISTRY, &set, &content).unwrap();
+        assert_eq!(loaded.disk_contents(GD_DISK), Some(&*game));
+        // A set without a GD-ROM refuses a game from one.
+        let board = REGISTRY.game("test_board").unwrap();
+        let Err(StartError::Content(error)) = regions(&REGISTRY, board, &content) else {
+            panic!("the board has no disk");
+        };
+        assert!(matches!(
+            error.downcast_ref::<Error>(),
+            Some(Error::Rom(RomError::UnknownRegion(GD_DISK)))
         ));
     }
 
