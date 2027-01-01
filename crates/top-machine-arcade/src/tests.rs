@@ -459,7 +459,7 @@ fn sprint_wheels_turn_by_their_speed_wherever_the_run_is_cut() {
     assert_eq!(counts(&other)[0], before);
 }
 
-fn atari_regions() -> crate::LoadedRegions {
+pub(crate) fn atari_regions() -> crate::LoadedRegions {
     use crate::atarisy2;
     let [boot, main, sound, vectors] = atarisy2::diagnostic_programs();
     assemble_regions(
