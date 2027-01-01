@@ -174,7 +174,7 @@ pub const DRIVER: DriverInfo = DriverInfo {
     // 8: the MIE finishes a reply that a request or a reset pattern meets.
     // 9: an M2 board can have a 315-5881, and a cabinet has a chunk for it.
     // 10: the data port of the 315-5881 ignores address bits 18 to 29.
-    epoch: 10,
+    epoch: 11,
     clock: ClockRatio::new(GRID_HZ, 1),
     screen: ScreenSpec {
         width: 858,
