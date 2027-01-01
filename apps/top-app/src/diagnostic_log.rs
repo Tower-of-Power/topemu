@@ -20,7 +20,7 @@ use std::{
 
 use field_time::FieldTimes;
 use sha2::{Digest, Sha256};
-use top_activity::{Area, Level};
+use top_activity::{Area, Level, activity};
 use top_content::{Source, firmware::images};
 use top_runtime::{
     Command, Event, Status,
@@ -699,6 +699,45 @@ impl Disc {
 }
 
 impl Media {
+    /// Tell the console window what the game is about to run with. Nothing is
+    /// read or hashed for it.
+    pub fn report(&self) {
+        activity!(
+            Info,
+            Game,
+            "System: {}{}{}",
+            self.system,
+            self.region
+                .as_ref()
+                .map_or_else(String::new, |region| format!(", {region}")),
+            self.execution_profile
+                .map_or_else(String::new, |profile| format!(", {profile} profile")),
+        );
+        for image in &self.firmware {
+            match image {
+                Firmware::Known(name, identity) => {
+                    activity!(Info, Firmware, "Firmware: {name} ({identity})");
+                }
+                Firmware::File(name, path) => activity!(
+                    Info,
+                    Firmware,
+                    "Firmware: {name}, from {}",
+                    crate::launch::report::file_name(path)
+                ),
+            }
+        }
+        for (index, disc) in self.discs.iter().enumerate() {
+            activity!(
+                Info,
+                Game,
+                "Disc {}: {} sectors, {} tracks",
+                index + 1,
+                disc.lead_out,
+                disc.tracks.len()
+            );
+        }
+    }
+
     pub fn write(&self, log: &Log) {
         if self.firmware.is_empty() {
             log.detail(format_args!("BIOS / firmware: none"));

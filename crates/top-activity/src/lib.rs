@@ -195,6 +195,8 @@ struct Open {
     resumed: Instant,
     /// How many times [`watch`] has written about it since then.
     told: u64,
+    /// When [`progress`] last wrote about it, or when it began.
+    progressed: Instant,
 }
 
 fn open_steps() -> MutexGuard<'static, Vec<Open>> {
@@ -245,6 +247,7 @@ impl Step {
             started: now,
             resumed: now,
             told: 0,
+            progressed: now,
         });
         OPENED.notify_one();
         Self(Some(Running { id, area, small }))
@@ -305,6 +308,46 @@ impl Running {
             report(level, self.area, format_args!("{name}: {took}"));
         }
     }
+}
+
+/// How often a step that knows its progress is written about.
+const PROGRESS: Duration = Duration::from_secs(1);
+
+/// Say how much of the innermost step of this thread is done. It is written
+/// once a second at most, in place of "Still waiting".
+pub fn progress(done: u64, total: u64) {
+    if !enabled() {
+        return;
+    }
+    let due = advance(&mut open_steps(), thread::current().id(), Instant::now());
+    if let Some(step) = due {
+        let percent = done.min(total).saturating_mul(100) / total.max(1);
+        report(
+            Level::Info,
+            step.area,
+            format_args!(
+                "{}: {percent} % after {:.0} s",
+                step.name,
+                step.time.as_secs_f64()
+            ),
+        );
+    }
+}
+
+/// The innermost step of `thread`, if it is time for a line about it.
+fn advance(open: &mut [Open], thread: ThreadId, now: Instant) -> Option<Waiting> {
+    let step = open.iter_mut().rev().find(|step| step.thread == thread)?;
+    if now.saturating_duration_since(step.progressed) < PROGRESS {
+        return None;
+    }
+    step.progressed = now;
+    step.resumed = now;
+    step.told = 0;
+    Some(Waiting {
+        area: step.area,
+        name: step.name.clone(),
+        time: now.saturating_duration_since(step.started),
+    })
 }
 
 /// A duration as a line shows it.
