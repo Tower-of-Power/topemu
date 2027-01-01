@@ -2,9 +2,11 @@
 //! The main Z80 on its bus.
 //!
 //! Nothing else drives this bus and it has no wait states, so the Z80 runs to
-//! the next event of the board. An access happens at once when its data edge
-//! comes before that event. If not, its receipt waits in the saved state, so
-//! that a cut never samples a port or writes too early.
+//! the next event of the board. An opcode fetch happens at once when its data
+//! edge comes before that event. A data cycle samples the interrupt first and
+//! transfers on its last edge, so it always keeps its receipt until then. The
+//! receipt is part of the saved state, so that a cut never samples a port or
+//! writes too early.
 
 use crate::{Board, Event, Hardware};
 use top_bus::{
@@ -106,17 +108,18 @@ impl Bus for Local<'_> {
             });
         }
         let (effect, end, _) = schedule(req);
-        if effect < self.until {
+        let (record, timing) = receipt(req);
+        // A complete cycle must have its data before its sample.
+        if timing.result_first() && effect < self.until {
             return Access::Done(Cycle {
                 grant: edge,
                 effect,
                 end,
-                sample: SampleAt::At(end - 1),
+                sample: timing.sample,
                 data: self.access(req, effect),
                 status: CycleStatus::Ok,
             });
         }
-        let (record, timing) = receipt(req);
         self.hw.regs.bus = record;
         Access::Granted(timing)
     }
