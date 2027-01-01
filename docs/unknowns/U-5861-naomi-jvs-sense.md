@@ -40,6 +40,7 @@ and retry at increasing gaps. Include disconnect between polls.
 ## Current implementation choice
 
 Each node has its own parser, address and sense state. The MIE model reads the
-three sense values above at port `91`. Its serial status always reports the
-transmitter as sent, and the time of the request on the line is charged from
-the edge that turns the driver off. Turnaround and timeout are fixed inputs.
+three sense values above at port `91`. Each byte takes its time on the line at
+115,200 bit/s, in both directions. The turnaround starts after the last byte of
+the request or the edge that turns the driver off, whichever is later.
+Turnaround and timeout are fixed inputs.

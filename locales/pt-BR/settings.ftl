@@ -624,6 +624,8 @@ settings-bios-cloud =
 settings-bios-row-cloud = { $file } · Só na nuvem. É lido por último.
 # Context: BIOS row, in place of the status until the files of the folder are read. Room: ~30 characters.
 settings-bios-row-checking = Verificando…
+# Context: BIOS row, in place of the status when the check stopped before the file was read. Room: ~30 characters.
+settings-bios-row-unchecked = Não verificado
 # Context: BIOS section, in place of the progress when the check of the BIOS files stopped. "Rescan" is settings-bios-rescan. Room: two lines.
 settings-bios-check-failed = A verificação dos arquivos de BIOS não terminou. Escolha “{ settings-bios-rescan }” para tentar de novo.
 # Context: BIOS row button: take the file from the BIOS folder again. Room: ~14 characters; two buttons share 180 pt.

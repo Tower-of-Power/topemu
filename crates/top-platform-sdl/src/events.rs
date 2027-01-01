@@ -23,6 +23,7 @@ use sdl3_sys::everything::{
     SDL_GetPrimarySelectionText, SDL_Keymod, SDL_PollEvent, SDL_Scancode, SDL_SetClipboardText,
     SDL_WaitEventTimeout, SDL_free, SDLK_EXTENDED_MASK, SDLK_SCANCODE_MASK,
 };
+use top_activity::activity;
 use top_runtime::{
     Event as RuntimeEvent, MonotonicClock, Runtime, gba_sensors::HostMotion, input::Control,
 };
@@ -262,6 +263,21 @@ impl<A: AccessibilityAdapter> SdlPlatform<A> {
                 glyphs: label_family(self.gamepads.as_ref(), id),
             })
             .collect()
+    }
+
+    /// Say what happened to an open controller.
+    fn say_pad(&self, id: JoystickId, what: &str) {
+        if !top_activity::enabled() {
+            return;
+        }
+        if let Some((slot, _, name)) = self
+            .controls
+            .pads()
+            .into_iter()
+            .find(|(_, pad, _)| *pad == id)
+        {
+            activity!(Info, Input, "Controller {}, {name}: {what}", slot + 1);
+        }
     }
 
     /// The pad that owns UI focus; hint glyphs follow it.
@@ -694,15 +710,19 @@ impl<A: AccessibilityAdapter> SdlPlatform<A> {
                     return;
                 };
                 match self.controls.add_pad(which, gamepads) {
-                    Ok(()) => self.pad_router.device_added(
-                        PadDeviceId(which.raw()),
-                        label_family(Some(gamepads), which),
-                        !self.controls.has_guide(which),
-                    ),
+                    Ok(()) => {
+                        self.pad_router.device_added(
+                            PadDeviceId(which.raw()),
+                            label_family(Some(gamepads), which),
+                            !self.controls.has_guide(which),
+                        );
+                        self.say_pad(which, "connected");
+                    }
                     Err(error) => batch.errors.push(io::Error::other(error)),
                 }
             }
             GamepadRemoved { which, .. } => {
+                self.say_pad(which, "disconnected");
                 let mut out = RouterOutput::default();
                 self.pad_router
                     .device_removed(PadDeviceId(which.raw()), &mut out);
@@ -710,6 +730,7 @@ impl<A: AccessibilityAdapter> SdlPlatform<A> {
                 self.controls.remove_pad(which);
             }
             GamepadRemapped { which, .. } => {
+                self.say_pad(which, "has a new button mapping");
                 self.reset_pad_neutral();
                 // A new mapping may add or drop Guide, and with it the chord.
                 self.pad_router.device_remapped(

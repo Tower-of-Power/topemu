@@ -70,7 +70,7 @@ fn container(path: &Path) -> String {
 
 /// A size in the largest unit that leaves at least one of it.
 #[allow(clippy::cast_precision_loss)] // Shown with one decimal.
-fn size(bytes: u64) -> String {
+pub(crate) fn size(bytes: u64) -> String {
     match bytes {
         0..0x400 => format!("{bytes} bytes"),
         0x400..0x10_0000 => format!("{:.1} KiB", bytes as f64 / 1024.),

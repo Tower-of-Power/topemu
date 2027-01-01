@@ -17,6 +17,7 @@ use super::{
     Lines, M6507, MAX_CUT, Machine, RIOT_PATH, Registers, TIA_PATH, Time, Timing, VideoStandard,
     eeprom,
     io::{A2600InputChange, Controller, mates},
+    plugged, sensors,
 };
 use top_tia::Tia;
 
@@ -32,9 +33,11 @@ const INPUT_PATH: [u8; 4] = [8, 0, 0, 0];
 const SOUND_PATH: [u8; 4] = [9, 0, 0, 0];
 const SOUND_CHUNK: [u8; 4] = *b"A26S";
 const JACK_CHUNK: [u8; 4] = *b"A26J";
+const GUN_PATH: [u8; 4] = [10, 0, 0, 0];
+const GUN_CHUNK: [u8; 4] = *b"A26G";
 const INPUT_CHUNK: [u8; 4] = *b"A26I";
 const SERIAL_CHUNK: [u8; 4] = *b"A26E";
-const BOARD_VERSION: u16 = 4;
+const BOARD_VERSION: u16 = 5;
 const CART_VERSION: u16 = 6;
 const CPU_CHUNK: [u8; 4] = Cpu::<M6507>::CHUNK;
 
@@ -65,6 +68,24 @@ pub struct Scalars {
     serial: eeprom::Serial,
     #[id(9)]
     sound: TiaSound,
+    #[id(10)]
+    guns: GunScalars,
+}
+
+/// The XG-1 in each jack (`A26G`). The jack chunk cannot name the gun, because
+/// the Atari 7800 saves the same jacks: see `Controller` in `top-a2600`.
+#[derive(Clone, Copy, Pod)]
+struct GunScalars {
+    #[id(1)]
+    left: Option<top_a2600::gun::Gun>,
+    #[id(2)]
+    right: Option<top_a2600::gun::Gun>,
+}
+
+impl GunScalars {
+    const fn both(self) -> [Option<top_a2600::gun::Gun>; 2] {
+        [self.left, self.right]
+    }
 }
 
 impl Machine {
@@ -89,6 +110,10 @@ impl Machine {
             pins: self.ports.pins,
             serial: self.ports.serial,
             sound: self.sound,
+            guns: GunScalars {
+                left: self.ports.guns[0],
+                right: self.ports.guns[1],
+            },
         }
     }
 }
@@ -221,6 +246,7 @@ impl Stateful for Machine {
         self.ports.pins = src.pins;
         self.ports.serial = src.serial;
         self.sound = src.sound;
+        self.ports.guns = src.guns.both();
     }
 
     fn describe_instances<W: Put>(w: &mut W) {
@@ -234,6 +260,7 @@ impl Stateful for Machine {
         describe::<InputPins, _>(w, INPUT_PATH, INPUT_CHUNK);
         describe::<eeprom::Serial, _>(w, eeprom::PATH, SERIAL_CHUNK);
         describe::<TiaSound, _>(w, SOUND_PATH, SOUND_CHUNK);
+        describe::<GunScalars, _>(w, GUN_PATH, GUN_CHUNK);
     }
 
     fn scalar_instances<F: FnMut([u8; 4], [u8; 4], u64)>(s: &Scalars, mut f: F) {
@@ -247,6 +274,7 @@ impl Stateful for Machine {
         hash(&mut f, INPUT_PATH, INPUT_CHUNK, &s.pins);
         hash(&mut f, eeprom::PATH, SERIAL_CHUNK, &s.serial);
         hash(&mut f, SOUND_PATH, SOUND_CHUNK, &s.sound);
+        hash(&mut f, GUN_PATH, GUN_CHUNK, &s.guns);
     }
 
     fn validate(s: &Scalars, parameters: &Parameters) -> Result<(), StateError> {
@@ -269,7 +297,13 @@ impl Stateful for Machine {
         {
             return Err(StateError::InvalidScalar);
         }
-        let [left, right] = s.jacks.map(|jack| jack.device);
+        let guns = s.guns.both();
+        if s.jacks.iter().zip(guns).any(|(jack, gun)| {
+            gun.is_some_and(|gun| !gun.valid() || jack.device != Controller::Disconnected)
+        }) {
+            return Err(StateError::InvalidScalar);
+        }
+        let [left, right] = plugged(&s.jacks, &guns);
         let slot = parameters.config.has_eeprom_slot();
         if left.has_eeprom()
             || (right.has_eeprom() && !slot)
@@ -319,8 +353,9 @@ impl Stateful for Machine {
         let blank = s.tia.timing.vblank_pins();
         let dumped = blank & 0x80 != 0;
         let [left_mate, right_mate] = mates(&s.jacks);
-        let live = u8::from(left_jack.trigger_high(outputs >> 4, left_mate))
-            | (u8::from(right_jack.trigger_high(outputs & 15, right_mate)) << 1);
+        let live = (u8::from(left_jack.trigger_high(outputs >> 4, left_mate))
+            | (u8::from(right_jack.trigger_high(outputs & 15, right_mate)) << 1))
+            & sensors(&s.guns.both());
         let serial_valid = if right.has_eeprom() {
             s.serial.valid(
                 outputs,
@@ -444,7 +479,8 @@ impl FileMachine for Machine {
         visit(v, RIGHT_PATH, JACK_CHUNK, &mut s.jacks[1])?;
         visit(v, INPUT_PATH, INPUT_CHUNK, &mut s.pins)?;
         visit(v, eeprom::PATH, SERIAL_CHUNK, &mut s.serial)?;
-        visit(v, SOUND_PATH, SOUND_CHUNK, &mut s.sound)
+        visit(v, SOUND_PATH, SOUND_CHUNK, &mut s.sound)?;
+        visit(v, GUN_PATH, GUN_CHUNK, &mut s.guns)
     }
 }
 
@@ -507,6 +543,7 @@ mod tests {
             (BOARD_CHUNK, file::layout::<A2600BoardState>()),
             (JACK_CHUNK, file::layout::<top_a2600::io::Jack>()),
             (SOUND_CHUNK, file::layout::<TiaSound>()),
+            (GUN_CHUNK, file::layout::<GunScalars>()),
         ] {
             top_state::file::assert_locked_layout(tag, version(tag), digest);
         }

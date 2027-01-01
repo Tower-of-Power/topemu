@@ -48,13 +48,17 @@ pub(super) struct Record {
     /// could not settle. The library lists the file there.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) system: Option<String>,
+    /// The player marked or unmarked the game in this session, so `favourite`
+    /// counts also when it is `false`.
+    #[serde(skip)]
+    marked: bool,
 }
 
 impl Record {
     /// Whether it says more than a date added, which a game gets when it is
     /// first drawn.
     const fn is_of_player(&self) -> bool {
-        self.favourite || self.played.is_some() || self.system.is_some()
+        self.marked || self.played.is_some() || self.system.is_some()
     }
 }
 
@@ -201,7 +205,9 @@ impl LibraryMeta {
                     continue;
                 }
                 let record = records.entry(key).or_default();
-                record.favourite |= early.favourite;
+                if early.marked {
+                    record.favourite = early.favourite;
+                }
                 record.played = record.played.max(early.played);
                 record.system = early.system.or(record.system.take());
                 self.dirty = true;
@@ -244,6 +250,7 @@ impl LibraryMeta {
     pub(super) fn toggle_favourite(&mut self, locator: &Locator) -> bool {
         let record = self.record(locator);
         record.favourite = !record.favourite;
+        record.marked = true;
         let favourite = record.favourite;
         self.dirty = true;
         favourite
@@ -393,6 +400,23 @@ mod tests {
     }
 
     #[test]
+    fn the_last_choice_before_the_file_was_read_counts() {
+        let (taken_back, untouched) = (gone("taken back.md"), gone("untouched.md"));
+        let mut saved = LibraryMeta::default();
+        saved.toggle_favourite(&taken_back);
+        saved.toggle_favourite(&untouched);
+
+        let mut meta = LibraryMeta::waiting();
+        meta.observe(&untouched, NOW);
+        assert!(meta.toggle_favourite(&taken_back));
+        assert!(!meta.toggle_favourite(&taken_back));
+        assert!(meta.has_early_records());
+        meta.adopt(saved);
+        assert!(!meta.observe(&taken_back, NOW).favourite);
+        assert!(meta.observe(&untouched, NOW).favourite);
+    }
+
+    #[test]
     fn a_flush_before_the_file_is_read_loses_nothing() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join(FILE);
@@ -436,6 +460,7 @@ mod tests {
                 favourite: true,
                 played: Some(NOW + 60),
                 system: Some("sega.gg".into()),
+                marked: false,
             },
             "a known game keeps its date added"
         );

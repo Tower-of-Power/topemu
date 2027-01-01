@@ -107,6 +107,7 @@ pub(super) struct Row<'a> {
 }
 
 impl Row<'_> {
+    #[inline]
     pub fn at(&self, x: usize) -> (u16, u8) {
         if x >= self.width {
             return (0xffff, 0xff);

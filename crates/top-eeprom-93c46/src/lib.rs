@@ -245,6 +245,12 @@ impl State56 {
         Self::pack(&State::reset(Organization::X8))
     }
 
+    /// End of the program cycle in progress, for the checks of a board.
+    #[must_use]
+    pub const fn busy_until(&self) -> Option<u64> {
+        self.deadline
+    }
+
     const fn pack(state: &State) -> Self {
         Self {
             phase: state.phase,

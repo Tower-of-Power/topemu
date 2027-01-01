@@ -45,6 +45,7 @@
 414e4d45 2 7c3e4344c7b25fcc
 414e4d4d 2 4009ccdc2a899295
 414e4d42 2 4e6ae32852761c03
+414e4d4d 3 45c97f96dacd2c7c
 # Midway Y, T, Wolf board glue, Y video, T/Wolf video and Williams ADPCM.
 414d5942 1 5ca77a0d1c8813b5
 414d5442 1 5ca77a0d1c8813b5
@@ -60,5 +61,10 @@
 4149524d 1 93f482ddd9658f05
 # Held contacts and analog controls of an Atari System 2 cabinet.
 4132494f 1 b715973b61a9342c
+# CPS-3 SCSI controller, and the CD-ROM drive of a cabinet that installs from a disc.
+41433353 1 91e615beca0fa75f
+41433344 1 f7c2232b0e5913ac
+# Psikyo SH-2 PS3-V1 board: bus grants, requests, interrupt pins and contacts.
+41505342 1 98ff397084e53878
 # With the speeds and the counters of the steering wheels.
 4132494f 2 0337d7c01e5d5c71

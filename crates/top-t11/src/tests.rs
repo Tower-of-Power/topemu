@@ -661,7 +661,7 @@ fn halt_and_power_fail_ignore_the_priority() {
 #[test]
 fn wait_ends_with_a_request_above_the_priority() {
     let mut memory = Memory::new(&[0o000_001]);
-    memory.put(0o70, &[0x9000, 0]);
+    memory.put(0o70, &[0x9000, 0o340]);
     let mut cpu = T11::new(MODE);
     assert!(cpu.starts_instruction());
     cpu.step(&mut memory);
@@ -673,7 +673,7 @@ fn wait_ends_with_a_request_above_the_priority() {
     cpu.set_status(0);
     assert!(!cpu.is_idle() && !cpu.starts_instruction());
     cpu.step(&mut memory);
-    assert!(cpu.starts_instruction());
+    assert!(cpu.starts_instruction(), "the vector masks the line");
     assert_eq!(cpu.pc(), 0x9000);
     assert_eq!(
         memory.cycles.last(),

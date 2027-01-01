@@ -6,15 +6,16 @@
 
 use top_a2600::{
     COLOUR_TICKS,
+    gun::Gun,
     io::{self as a2600, A2600InputChange, Jack, mates},
 };
 use top_bus::av::VideoStandard;
 use top_cart::a7800::Controller;
-use top_maria::{Beam, ColourCode};
+use top_maria::{ACTIVE_DOT, Beam, ColourCode};
 use top_state::Pod;
 use top_time::A7800Timebase;
 
-use crate::{gun::Gun, launch::PowerOnError};
+use crate::launch::PowerOnError;
 
 /// A timestamped board input. Ports are 0 (left) and 1 (right).
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -419,7 +420,8 @@ pub struct Ports {
     #[id(4)]
     jacks: [Jack; 2],
     #[id(5)]
-    guns: [Gun; 2],
+    // Spelled with the crate path so the arch-lint C6 rule can resolve the type.
+    guns: [top_a2600::gun::Gun; 2],
     #[id(6)]
     snes: [SnesShift; 2],
 }
@@ -636,10 +638,14 @@ impl Ports {
         changed
     }
 
+    /// Show the guns the pixel emitted at this dot edge. `shown` is false when
+    /// the console is not displaying MARIA's picture.
     pub fn see(&mut self, beam: Beam, code: ColourCode, shown: bool) {
+        let column = (i32::from(beam.dot) - i32::from(ACTIVE_DOT)).div_euclid(2);
+        let lit = shown && !code.blank && code.dac != 0;
         for (gun, device) in self.guns.iter_mut().zip(self.devices) {
             if device == Device::LightGun {
-                gun.see(beam, code, shown);
+                gun.see(column, beam.line, lit);
             }
         }
     }

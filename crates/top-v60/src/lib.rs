@@ -169,6 +169,7 @@ mod bus;
 mod control;
 mod decimal;
 mod decode;
+mod direct;
 mod execute;
 mod state;
 mod string;
@@ -176,6 +177,7 @@ mod string;
 mod tests;
 
 pub use bus::{Bus, Cycle, Kind, Reply};
+pub use direct::Direct;
 use state::{Flight, Phase};
 pub use state::{Registers, State};
 use top_state::pod_enum;

@@ -9,9 +9,11 @@
 //!
 //! # Contract
 //!
-//! 1. [`visit`] reports loose files first, in path order, then members, in
-//!    archive path order and directory order within an archive. A scanner that
-//!    keeps the first match therefore prefers a loose file.
+//! 1. [`visit`] reports the files of this disk before those that are only in
+//!    the cloud. In each group loose files come first, in path order, then
+//!    members, in archive path order and directory order within an archive. A
+//!    scanner that keeps the first match therefore downloads nothing that it
+//!    has here, and else prefers a loose file.
 //! 2. Names never identify an image. The caller chooses by size and content.
 //! 3. The work is bounded: [`MAX_ARCHIVES`] archives, the first
 //!    [`MAX_MEMBERS`] entries of each, members up to [`MAX_MEMBER_BYTES`], and
@@ -46,7 +48,7 @@ use crate::ArchiveFormat;
 pub const MAX_MEMBER_BYTES: u64 = 4 * 1024 * 1024;
 /// The entries of one archive's directory that are considered.
 pub const MAX_MEMBERS: usize = 4096;
-/// The archives of one folder that are considered, in path order.
+/// The archives of one folder that are considered, in [`visit`] order.
 pub const MAX_ARCHIVES: usize = 256;
 /// The decoded members that a scan keeps while it visits one archive, so that
 /// a caller that wants their bytes does not decode them a second time.
@@ -164,40 +166,21 @@ pub fn visit(
     mut each: impl FnMut(&Image<'_>),
 ) -> io::Result<()> {
     let _search = identity::begin(Activity::Search(folder));
-    let (archives, loose): (Vec<_>, Vec<_>) = list(folder)?
-        .into_iter()
-        .partition(|file| is_zip(&file.path));
-    for file in loose.iter().filter(|file| wanted(file.len)) {
-        let (identity, body) = match identity::known(&file.path, file.stamp) {
-            Some(Some(identity)) => {
-                identity::trust(file);
-                (identity, OnceCell::new())
+    let mut archives = 0;
+    for file in &list(folder)? {
+        if !is_zip(&file.path) {
+            if wanted(file.len) {
+                visit_loose(file, &mut each);
             }
-            Some(None) => continue,
-            None => {
-                let Ok(bytes) = read_whole(&file.path, &file.path, file.len) else {
-                    continue;
-                };
-                let identity = Identity::of(&bytes);
-                learn(&file.path, file, Some(identity));
-                (identity, OnceCell::from(bytes))
-            }
-        };
-        each(&Image {
-            path: &file.path,
-            identity,
-            archived: false,
-            source: file,
-            body,
-        });
-    }
-    for archive in archives.iter().take(MAX_ARCHIVES) {
-        visit_archive(archive, &wanted, &mut each);
+        } else if archives < MAX_ARCHIVES {
+            archives += 1;
+            visit_archive(file, &wanted, &mut each);
+        }
     }
     Ok(())
 }
 
-/// The files of `folder`, in path order.
+/// The files of `folder`, in [`visit`] order.
 fn list(folder: &Path) -> io::Result<Vec<Source>> {
     if let Some(files) = identity::listed(folder) {
         return Ok(files);
@@ -216,9 +199,34 @@ fn list(folder: &Path) -> io::Result<Vec<Source>> {
             meta.is_file().then(|| Source::new(path, &meta))
         })
         .collect();
-    files.sort_unstable_by(|a, b| a.path.cmp(&b.path));
+    files.sort_by_cached_key(|file| (file.cloud, is_zip(&file.path), file.path.clone()));
     identity::keep_listed(folder, &files);
     Ok(files)
+}
+
+fn visit_loose(file: &Source, each: &mut impl FnMut(&Image<'_>)) {
+    let (identity, body) = match identity::known(&file.path, file.stamp) {
+        Some(Some(identity)) => {
+            identity::trust(file);
+            (identity, OnceCell::new())
+        }
+        Some(None) => return,
+        None => {
+            let Ok(bytes) = read_whole(&file.path, &file.path, file.len) else {
+                return;
+            };
+            let identity = Identity::of(&bytes);
+            learn(&file.path, file, Some(identity));
+            (identity, OnceCell::from(bytes))
+        }
+    };
+    each(&Image {
+        path: &file.path,
+        identity,
+        archived: false,
+        source: file,
+        body,
+    });
 }
 
 fn visit_archive(
@@ -480,15 +488,21 @@ pub fn open(path: &Path) -> io::Result<ImageFile> {
         });
     };
     let mut found = None;
-    members(
+    let bytes = members(
         &source,
         |name, _| name == member,
         |_, bytes| {
             found = Some(bytes);
             ControlFlow::Break(())
         },
-    )?;
-    let bytes = found.ok_or_else(missing_member)??;
+    )
+    .and_then(|()| found.unwrap_or_else(|| Err(missing_member())))
+    .inspect_err(|error| {
+        // Kept digests promised this member, so the archive is another one.
+        if check.is_some() && is_damage(error) {
+            identity::replaced(&source.path);
+        }
+    })?;
     Ok(ImageFile {
         len: bytes.len() as u64,
         reader: Box::new(Cursor::new(bytes)),
@@ -822,7 +836,7 @@ mod tests {
         for file in [&loose, &set, &cloud] {
             age(file, 5);
         }
-        assert_eq!(digests(dir.path()), [sha1(1), sha1(3), sha1(2)]);
+        assert_eq!(digests(dir.path()), [sha1(1), sha1(2), sha1(3)]);
         replace(&loose, || fs::write(&loose, [4; 64]).unwrap());
         replace(&set, || archive(&set, &[("x.bin", &[5; 64])]));
         let watch = Watch::new(dir.path());
@@ -831,12 +845,12 @@ mod tests {
         };
 
         // What is known already is enough: nothing is opened.
-        assert_eq!(look(3), [sha1(1), sha1(3), sha1(2)]);
+        assert_eq!(look(3), [sha1(1), sha1(2), sha1(3)]);
         assert!(watch.take().is_empty());
         // It is not: each local file is read once, and the cloud is left alone.
-        assert_eq!(look(4), [sha1(4), sha1(3), sha1(5)]);
+        assert_eq!(look(4), [sha1(4), sha1(5), sha1(3)]);
         assert_eq!(watch.take(), [loose.clone(), set.clone()]);
-        assert_eq!(look(5), [sha1(4), sha1(3), sha1(5)]);
+        assert_eq!(look(5), [sha1(4), sha1(5), sha1(3)]);
         assert!(watch.take().is_empty());
         // Missing is said only after such a look.
         assert!(!look(6).contains(&sha1(6)));
@@ -963,14 +977,14 @@ mod tests {
 
         assert_eq!(
             gradual.round(Limit::All(time), || digests(dir.path())),
-            [sha1(1), sha1(2)]
+            [sha1(2), sha1(1)]
         );
         assert!(gradual.is_complete());
         assert_eq!(gradual.files_read(), 2);
         assert_eq!(watch.take(), [cloud.as_path()]);
 
         // Known now, so a launch finds it and only then downloads it.
-        assert_eq!(digests(dir.path()), [sha1(1), sha1(2)]);
+        assert_eq!(digests(dir.path()), [sha1(2), sha1(1)]);
         assert!(watch.take().is_empty());
     }
 
@@ -1005,8 +1019,46 @@ mod tests {
         };
         assert_eq!(has(2), [sha1(2)]);
         assert_eq!(watch.take(), [local]);
-        assert_eq!(has(1), [sha1(1), sha1(2)]);
+        assert_eq!(has(1), [sha1(2), sha1(1)]);
         assert!(watch.take().contains(&cloud));
+    }
+
+    #[test]
+    fn a_copy_on_this_disk_comes_before_a_known_cloud_file() {
+        identity::replace_cloud_test(in_cloud);
+        let dir = tempfile::tempdir().unwrap();
+        let (cloud, set) = (dir.path().join("a.cloud"), dir.path().join("set.zip"));
+        fs::write(&cloud, [1; 64]).unwrap();
+        archive(&set, &[("x.bin", &[1; 64])]);
+        age(&cloud, 5);
+        age(&set, 5);
+        let paths = || {
+            scan(dir.path(), |len| len == 64, |_| Some(()))
+                .into_iter()
+                .map(|((), path)| path)
+                .collect::<Vec<_>>()
+        };
+        for _ in 0..2 {
+            assert_eq!(paths(), [set.join("x.bin"), cloud.clone()]);
+        }
+    }
+
+    #[test]
+    fn a_known_member_that_left_its_archive_is_looked_for_once_more() {
+        let dir = tempfile::tempdir().unwrap();
+        let set = dir.path().join("set.zip");
+        archive(&set, &[("x.bin", &[1; 64])]);
+        age(&set, 5);
+        assert_eq!(digests(dir.path()), [sha1(1)]);
+        replace(&set, || archive(&set, &[("y.bin", &[1; 64])]));
+
+        let launch = || {
+            let wanted = |image: &Image<'_>| (image.identity.sha1 == sha1(1)).then_some(());
+            let found = scan(dir.path(), |len| len == 64, wanted);
+            let path = found.into_iter().next().ok_or_else(missing_member)?.1;
+            read(&path, 64).map(|_| path)
+        };
+        assert_eq!(identity::second_look(launch).unwrap(), set.join("y.bin"));
     }
 
     #[test]

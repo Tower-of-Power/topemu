@@ -277,9 +277,7 @@ pub(super) struct PendingSettings {
 
 impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
     pub(super) fn library_cache_path(&self) -> PathBuf {
-        self.folders
-            .path(top_ui::settings::DataFolder::Root, &self.config.settings)
-            .join("Cache/library.json")
+        self.folders.cache(crate::folders::cache::LIBRARY)
     }
 
     /// List the saved library, then scan what it does not cover and what was
@@ -294,10 +292,12 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             .cloned()
             .collect();
         self.library_scan_finished();
-        self.publish_library();
+        // Before the library is shown: a first scan dates the games by their
+        // files until it ends.
         if !wanted.is_empty() {
             self.scan_folders(wanted);
         }
+        self.publish_library();
     }
 
     pub(super) fn scan(&mut self) {
@@ -501,7 +501,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             });
             self.recent_xband.insert(id, source);
         }
-        if !self.library.scanning() {
+        if !self.library.scanning() && self.library_waits.is_none() {
             self.library_meta.settle();
         }
         if let Err(error) = self.library_meta.flush() {
