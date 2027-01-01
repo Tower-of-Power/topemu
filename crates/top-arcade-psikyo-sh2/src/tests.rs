@@ -11,7 +11,7 @@ use crate::{
 };
 use alloc::{boxed::Box, vec, vec::Vec};
 use core::num::NonZeroU64;
-use top_bus::{CycleKind, Size};
+use top_bus::{Bus, CycleKind, Hold, Size};
 use top_state::{MachineIdentity, Scratch, StateError, Stateful, Synced, file};
 use top_time::Time;
 
@@ -291,6 +291,7 @@ fn the_core_leaves_the_model_only_in_balanced() {
                 board.cpu().private_outward_prefix(&pins).is_some()
             })
             .count();
+        assert_eq!(board.cpu().wait_skip(), board.balanced());
         (board.balanced(), count)
     };
     assert_eq!(certified(None), (false, 0));
@@ -386,6 +387,109 @@ fn a_busy_program_matches_the_oracle() {
     assert_eq!((counters.fields, counters.unmapped), (2, 0));
     assert!(counters.deferred * 100 < counters.inline, "{counters:?}");
     assert!(counters.visits * 20 < counters.inline, "{counters:?}");
+}
+
+/// Wait for each of two fields and count the passes, as a game does. The
+/// handler of vertical blank leaves its level in the log.
+fn waits() -> Program {
+    let mut p = Program::new();
+    p.bus();
+    p.interrupts();
+    p.store(0xffff_fe92, Size::Byte, 0x11);
+    p.load(1, LOG + THROUGH);
+    p.load(2, COUNT);
+    for _ in 0..2 {
+        let start = p.pc;
+        p.ops(&[0x6322, 0x7301, 0x2232, 0x6010, 0x2008]);
+        p.back(start, true);
+        p.ops(&[0x7101]);
+    }
+    p.sleep();
+    p
+}
+
+#[test]
+fn a_wait_for_the_next_field_is_skipped_with_the_same_result() {
+    // In the second wait, and in the sleep after it.
+    for end in [900_000, 1_300_000] {
+        let run = |cuts: &[u64], balanced: bool| {
+            let mut board = waits().board();
+            board.set_balanced(balanced);
+            for cut in cuts.iter().cycle() {
+                if board.tick() == ticks(end) {
+                    break;
+                }
+                board.run_to((board.tick() + cut).min(ticks(end)));
+            }
+            board
+        };
+        let state = |board: &Board| {
+            let mut hashes = Vec::new();
+            Board::scalar_instances(&board.scalars(), |path, _, value| {
+                hashes.push((path, value));
+            });
+            hashes
+        };
+        let whole = [u64::MAX / 2];
+        let exact = run(&whole, false);
+        let skipped = run(&whole, true);
+        same(&skipped, &exact);
+        assert_eq!(state(&skipped), state(&exact));
+        assert!(long(exact.work_ram(), COUNT) > 10_000);
+        let [done, all] = [&skipped, &exact].map(|board| board.counters().inline);
+        assert!(done * 100 < all, "{done} of {all}");
+
+        let cuts = [1, 5, 13, 701, 21, 40_000];
+        let uneven = run(&cuts, true);
+        same(&uneven, &exact);
+        assert_eq!(state(&uneven), state(&run(&cuts, false)));
+        assert!(uneven.counters().inline * 4 < all);
+    }
+}
+
+/// A 0 for the work RAM would turn the skip off in silence.
+#[test]
+fn the_bus_vouches_for_memory_while_it_is_free() {
+    let mut board = waits().board();
+    board.run_to(ticks(1000));
+    let at = board.io.regs.free * crate::clock::LOCAL + 1000;
+    let ask = |board: &Board, at, addr, hold| board.io.holds_until(at, addr, Size::Long, hold);
+    for addr in [RAM, RAM + 0xf_fffc] {
+        for hold in [Hold::Read, Hold::Count] {
+            assert_eq!(ask(&board, at, addr, hold), u64::MAX);
+        }
+    }
+    for addr in [0, 0xf_fffc, 0x0200_0000, 0x020f_fffc] {
+        assert_eq!(ask(&board, at, addr, Hold::Read), u64::MAX);
+        assert_eq!(ask(&board, at, addr, Hold::Count), 0);
+    }
+    // Holes, mirrors and everything with a side effect or a life of its own.
+    for addr in [
+        0x0010_0000,
+        0x0210_0000,
+        VIDEO,
+        0x0305_ffdc,
+        0x0406_0000,
+        0x0500_0000,
+        0x0580_0000,
+        SERIAL,
+        RAM + 0x10_0000,
+        RAM + 0x0800_0000,
+    ] {
+        assert_eq!(ask(&board, at, addr, Hold::Read), 0, "{addr:08x}");
+    }
+    let edits: [fn(&mut Board); 4] = [
+        |b| b.io.regs.free += 1000,
+        |b| b.io.regs.waiting[1] = true,
+        |b| b.io.regs.hold = true,
+        |b| b.record(true),
+    ];
+    for (i, edit) in edits.into_iter().enumerate() {
+        let mut board = waits().board();
+        board.run_to(ticks(1000));
+        edit(&mut board);
+        assert_eq!(ask(&board, at, RAM, Hold::Read), 0, "edit {i}");
+    }
 }
 
 /// Layer 0 takes its parameters from bank 0A and shows tile 0, whose dots all
