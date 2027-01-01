@@ -153,11 +153,11 @@ impl Voice {
         let bend = if self.control & 0x40 == 0 { 0 } else { bend };
         let number = u32::from(self.number);
         let offset = (bend * i32::from(self.number >> 7)) >> 1;
-        let bent = (4 * number).wrapping_add_signed(offset) & 0xfff;
+        let number = (4 * number).wrapping_add_signed(offset) & 0xfff;
         let halves = [
             1, 2, 4, 6, 8, 10, 12, 14, 16, 18, 20, 20, 24, 24, 30, 30_u32,
         ][usize::from(self.control & 15)];
-        (((bent << self.block) >> 2) * halves) >> 1
+        (((number << self.block) >> 2) * halves) >> 1
     }
 
     /// Loss of the total level and the key scaling.
