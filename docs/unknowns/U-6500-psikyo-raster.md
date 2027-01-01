@@ -35,5 +35,7 @@ display.
 
 ## Current implementation choice
 
-No Psikyo driver yet. Keep reference ratios as labelled comparison profiles. Do not treat
-allocated raster dimensions as measurements.
+`crates/top-arcade-psikyo-sh2/src/profile.rs` keeps the reference ratios as labelled
+comparison profiles: 60 Hz with 256 lines, and 443 dots by 262 lines for TGM2. They are not
+measurements. Power-on is the entry to vertical blank, so the blank lines open each field
+(`clock.rs`). Both PS4 heads share that phase.

@@ -33,6 +33,15 @@ const UNITS: u64 = 9600;
 const PERIOD: u64 = CRYSTAL_HZ as u64 / 5;
 pub(super) const SCALE: u64 = (CRYSTAL_HZ as u64 * UNITS).div_ceil(GRID_HZ as u64);
 
+/// Grid ticks for each output sample, as a reduced fraction.
+const SAMPLE: [u64; 2] = [21_875, 6];
+const _: () = assert!(
+    SAMPLE[0] * CRYSTAL_HZ as u64 * UNITS == PERIOD * SAMPLE[1] * GRID_HZ as u64,
+    "48 kHz on the grid"
+);
+/// Crystal periods for each PCM strobe.
+const STROBE: u64 = 1152;
+
 fn cut(tick: u64) -> u64 {
     let n = u128::from(tick) * u128::from(CRYSTAL_HZ) * u128::from(UNITS);
     u64::try_from(n.div_ceil(u128::from(GRID_HZ))).unwrap_or(u64::MAX)
@@ -146,7 +155,7 @@ impl Audio {
 
     pub(super) fn clock(&mut self, at: u64, flash: &Storage, emit: &mut impl FnMut(u64, Event)) {
         self.crystal += 1;
-        if self.crystal % 1152 != 0 {
+        if self.crystal % STROBE != 0 {
             return;
         }
         self.advance(at, self.crystal * UNITS, emit);
@@ -173,5 +182,25 @@ impl Audio {
 
     pub(super) fn project(&mut self, at: u64, emit: &mut impl FnMut(u64, Event)) {
         self.advance(at, cut(at + 1), emit);
+    }
+
+    /// Crystal periods up to and including the next PCM strobe.
+    pub(super) fn strobe_left(&self) -> u32 {
+        u32::try_from(STROBE - self.crystal % STROBE).unwrap_or(1)
+    }
+
+    /// Tick whose projection ends the open output sample.
+    pub(super) fn next_output(&self) -> u64 {
+        self.mixer.deadline(PERIOD) / PERIOD * SAMPLE[0] / SAMPLE[1]
+    }
+
+    /// Pass a crystal period that has no strobe.
+    pub(super) fn coast(&mut self) {
+        self.crystal += 1;
+    }
+
+    /// Integrate the held level up to a cut that precedes the next output.
+    pub(super) fn settle(&mut self, tick: u64) {
+        self.mixer.advance(cut(tick));
     }
 }
