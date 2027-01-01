@@ -112,6 +112,12 @@ const fn bra(disp12: i16) -> u16 {
 const fn bf(disp8: i8) -> u16 {
     0x8B00 | ((disp8 as u8) as u16)
 }
+const fn bt(disp8: i8) -> u16 {
+    0x8900 | ((disp8 as u8) as u16)
+}
+const fn tst(rm: u16, rn: u16) -> u16 {
+    0x2008 | ((rn & 0xF) << 8) | ((rm & 0xF) << 4)
+}
 const fn jsr(rn: u16) -> u16 {
     0x400B | ((rn & 0xF) << 8)
 }
@@ -1021,11 +1027,11 @@ fn dc_lockstep_mmio_device_sync_uneven_cuts_off_switch_and_restore() {
     // with tight Area 3 RAM writes, plus an explicit G1 Drive DMA start attempt
     // while reading Boot ROM!
     let driver = [
-        // Read Holly SB_ISTNRM (MMIO -> DeviceSync!)
+        // Read Holly SB_ISTNRM (a free poll, the block goes on)
         mov_l_load(1, 5),
         // Write to Area 3 fast RAM
         mov_l_store(5, 2),
-        // Read PVR2 SPG_STATUS (MMIO -> DeviceSync!)
+        // Read PVR2 SPG_STATUS (a free poll, the block goes on)
         mov_l_load(3, 6),
         mov_l_store(6, 2),
         // Read TMU TCNT0 (P4 -> DeviceSync!)
@@ -1100,4 +1106,73 @@ fn dc_lockstep_mmio_device_sync_uneven_cuts_off_switch_and_restore() {
 
     // Silence unused import warning if any.
     let _ = sb_error::G1_ROM_FLASH_ACCESS_DURING_DMA;
+}
+
+/// The firmware's two waits: `SPG_STATUS` until the vertical sync, then
+/// `SB_ISTNRM` until the `VBlank` interrupt (crate note 2 of `top-machine-dc`).
+/// The polls leave the block running, and no cut shows it.
+#[test]
+fn dc_lockstep_register_polls_with_uneven_cuts_and_restore() {
+    const VSYNC: u32 = 1 << 13;
+    const VBLANK_IN: u32 = 1 << normal::VBLANK_IN;
+    let driver = [
+        mov_l_load(3, 0),
+        tst(4, 0),
+        bt(-4),
+        mov_l_load(1, 0),
+        tst(5, 0),
+        bt(-4),
+        // Clear the interrupt, count the field and wait for the next one.
+        mov_l_store(5, 1),
+        add_imm(6, 1),
+        mov_l_store(6, 2),
+        bra(-11),
+        NOP,
+    ];
+    let mut program = Program::new();
+    emit_stage_ram_code(&mut program, P1_RAM + 0x1000, &driver);
+    // Fields of 20 lines with 100 pixel clocks each, and the interrupt at line
+    // 10, after the sync of line 0 is over.
+    program
+        .store(&[
+            (CORE_REGS + 0x0D8, (19 << 16) | 99),
+            (CORE_REGS + 0x0CC, (5 << 16) | 10),
+        ])
+        .set(1, 0xA05F_6900) // SB_ISTNRM
+        .set(2, P1_RAM + 0x4000)
+        .set(3, CORE_REGS + 0x10C) // SPG_STATUS
+        .set(4, VSYNC)
+        .set(5, VBLANK_IN)
+        .set(6, 0)
+        .set(0, P1_RAM + 0x1000)
+        .code(&[jmp(0), NOP]);
+
+    let mut harness = make_dc_harness(&program, Sh4PlayConfig::new(), DcPlayMutant::None);
+    for round in 0..8 {
+        for (idx, cycles) in [1, 3, 517, 4_099, 7, 2_003, 911, 6_421, 29, 5_003]
+            .into_iter()
+            .enumerate()
+        {
+            let mut step = LockstepStep::new(cycles, 8_192);
+            if (round + idx) % 7 == 3 {
+                step = step.with_input(DcInput::StateRestore);
+            }
+            harness
+                .step(step)
+                .expect("a free poll must leave the same state at any cut");
+        }
+    }
+    let fields = harness.exact().ram_u32(0x4000);
+    assert!(fields >= 2, "{fields} fields");
+
+    // Only the write that clears the interrupt ends a block as a device
+    // access, and the polls next to an event.
+    let mut runner = DcPlayRunner::new(program.machine(), Sh4PlayConfig::new());
+    let summary = runner
+        .run_with_trace(Time::dc(150_000 * CORE), &mut (), &mut ())
+        .unwrap();
+    assert!(
+        summary.device_sync_exits * 20 < summary.play_block_steps,
+        "{summary:?}"
+    );
 }
