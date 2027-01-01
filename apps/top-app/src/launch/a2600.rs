@@ -372,6 +372,7 @@ pub(crate) fn settings(config: &Config, key: &str, resolved: &Resolved) -> A2600
         display: row.display,
         window: row.visible_window,
         ports: row.ports,
+        player_one_second: row.player_one_second,
     });
     top_session::a2600_settings(resolved.scheme, facts, &option)
 }
