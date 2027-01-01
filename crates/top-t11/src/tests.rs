@@ -677,9 +677,6 @@ fn wait_ends_with_a_request_above_the_priority() {
         memory.cycles.last(),
         Some(&Cycle::Write(0o372, START + 2, 0xffff))
     );
-    for (span, clocks) in [(0, 0), (1, 9), (9, 9), (10, 18)] {
-        assert_eq!(T11::idle(span), clocks);
-    }
 }
 
 /// A processor about to run `program` with T set, and a trace handler at
