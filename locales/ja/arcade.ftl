@@ -291,6 +291,109 @@ option-arcade-region-japan = 日本
 # Context: The board is set for every other country. Room: 20 characters.
 option-arcade-region-world = 海外
 
+# Context: Arcade DIP switch of an Atari System 2 game. Coins for one credit. Room: 28 characters.
+option-arcade-atarisy2-coinage = コイン設定
+    .help = 次回起動時に反映されます。
+# Context: Setting of an Atari System 2 DIP switch. Coins for one credit. Room: 28 characters.
+option-arcade-atarisy2-coinage-1c1 = 1枚で1クレジット
+# Context: Setting of an Atari System 2 DIP switch. Coins for one credit. Room: 28 characters.
+option-arcade-atarisy2-coinage-2c1 = 2枚で1クレジット
+# Context: Setting of an Atari System 2 DIP switch. Coins for one credit. Room: 28 characters.
+option-arcade-atarisy2-coinage-3c1 = 3枚で1クレジット
+# Context: Setting of an Atari System 2 DIP switch. Coins for one credit. Room: 28 characters.
+option-arcade-atarisy2-coinage-4c1 = 4枚で1クレジット
+# Context: Arcade DIP switch of an Atari System 2 game. Value of a coin in the right slot. Room: 28 characters.
+option-arcade-atarisy2-right-coin = 右コインの価値
+    .help = 次回起動時に反映されます。
+# Context: Setting of an Atari System 2 DIP switch. Value of a coin in the right slot. Room: 28 characters.
+option-arcade-atarisy2-right-coin-x1 = 1枚として数える
+# Context: Setting of an Atari System 2 DIP switch. Value of a coin in the right slot. Room: 28 characters.
+option-arcade-atarisy2-right-coin-x4 = 4枚として数える
+# Context: Setting of an Atari System 2 DIP switch. Value of a coin in the right slot. Room: 28 characters.
+option-arcade-atarisy2-right-coin-x5 = 5枚として数える
+# Context: Setting of an Atari System 2 DIP switch. Value of a coin in the right slot. Room: 28 characters.
+option-arcade-atarisy2-right-coin-x6 = 6枚として数える
+# Context: Arcade DIP switch of an Atari System 2 game. Value of a coin in the left slot. Room: 28 characters.
+option-arcade-atarisy2-left-coin = 左コインの価値
+    .help = 次回起動時に反映されます。
+# Context: Setting of an Atari System 2 DIP switch. Value of a coin in the left slot. Room: 28 characters.
+option-arcade-atarisy2-left-coin-x1 = 1枚として数える
+# Context: Setting of an Atari System 2 DIP switch. Value of a coin in the left slot. Room: 28 characters.
+option-arcade-atarisy2-left-coin-x2 = 2枚として数える
+# Context: Arcade DIP switch of an Atari System 2 game. Extra coins that the game adds after a number of inserted coins. Room: 28 characters.
+option-arcade-atarisy2-bonus-coins = ボーナスコイン
+    .help = 次回起動時に反映されます。
+# Context: Setting of an Atari System 2 DIP switch. Extra coins that the game adds after a number of inserted coins. Room: 28 characters.
+option-arcade-atarisy2-bonus-coins-none = なし
+# Context: Setting of an Atari System 2 DIP switch. Extra coins that the game adds after a number of inserted coins. Room: 28 characters.
+option-arcade-atarisy2-bonus-coins-1-2 = 2枚ごとに1
+# Context: Setting of an Atari System 2 DIP switch. Extra coins that the game adds after a number of inserted coins. Room: 28 characters.
+option-arcade-atarisy2-bonus-coins-1-3 = 3枚ごとに1
+# Context: Setting of an Atari System 2 DIP switch. Extra coins that the game adds after a number of inserted coins. Room: 28 characters.
+option-arcade-atarisy2-bonus-coins-1-4 = 4枚ごとに1
+# Context: Setting of an Atari System 2 DIP switch. Extra coins that the game adds after a number of inserted coins. Room: 28 characters.
+option-arcade-atarisy2-bonus-coins-1-5 = 5枚ごとに1
+# Context: Setting of an Atari System 2 DIP switch. Extra coins that the game adds after a number of inserted coins. Room: 28 characters.
+option-arcade-atarisy2-bonus-coins-2-4 = 4枚ごとに2
+# Context: Setting of an Atari System 2 DIP switch. Extra coins that the game adds after a number of inserted coins. Room: 28 characters.
+option-arcade-atarisy2-bonus-coins-c0 = コードC0
+# Context: Setting of an Atari System 2 DIP switch. Extra coins that the game adds after a number of inserted coins. Room: 28 characters.
+option-arcade-atarisy2-bonus-coins-free = フリープレイ
+# Context: Arcade DIP switch of an Atari System 2 game. Difficulty. Room: 28 characters.
+option-arcade-paperboy-difficulty = 難易度
+    .help = 次回起動時に反映されます。
+# Context: Setting of an Atari System 2 DIP switch. Difficulty. Room: 28 characters.
+option-arcade-paperboy-difficulty-easy = やさしい
+# Context: Setting of an Atari System 2 DIP switch. Difficulty. Room: 28 characters.
+option-arcade-paperboy-difficulty-medium = ふつう
+# Context: Setting of an Atari System 2 DIP switch. Difficulty. Room: 28 characters.
+option-arcade-paperboy-difficulty-medium-hard = やや難しい
+# Context: Setting of an Atari System 2 DIP switch. Difficulty. Room: 28 characters.
+option-arcade-paperboy-difficulty-hard = 難しい
+# Context: Arcade DIP switch of an Atari System 2 game. Points for an extra life. Room: 28 characters.
+option-arcade-paperboy-bonus-life = ボーナスライフ
+    .help = 次回起動時に反映されます。
+# Context: Setting of an Atari System 2 DIP switch. Points for an extra life. Room: 28 characters.
+option-arcade-paperboy-bonus-life-10000 = 10,000
+# Context: Setting of an Atari System 2 DIP switch. Points for an extra life. Room: 28 characters.
+option-arcade-paperboy-bonus-life-15000 = 15,000
+# Context: Setting of an Atari System 2 DIP switch. Points for an extra life. Room: 28 characters.
+option-arcade-paperboy-bonus-life-20000 = 20,000
+# Context: Setting of an Atari System 2 DIP switch. Points for an extra life. Room: 28 characters.
+option-arcade-paperboy-bonus-life-none = なし
+# Context: Arcade DIP switch of an Atari System 2 game. Number of lives in a game. Room: 28 characters.
+option-arcade-paperboy-lives = 残機数
+    .help = 次回起動時に反映されます。
+# Context: Setting of an Atari System 2 DIP switch. Number of lives in a game. Room: 28 characters.
+option-arcade-paperboy-lives-3 = 3
+# Context: Setting of an Atari System 2 DIP switch. Number of lives in a game. Room: 28 characters.
+option-arcade-paperboy-lives-4 = 4
+# Context: Setting of an Atari System 2 DIP switch. Number of lives in a game. Room: 28 characters.
+option-arcade-paperboy-lives-5 = 5
+# Context: Setting of an Atari System 2 DIP switch. Number of lives in a game. Room: 28 characters.
+option-arcade-paperboy-lives-infinite = 無限
+# Context: Arcade DIP switch of an Atari System 2 game. Switch without a known effect. 5/6A is a board position. Room: 28 characters.
+option-arcade-paperboy-sw2 = スイッチ5/6A:2
+    .help = 効果は不明です。次回起動時に反映されます。
+# Context: Setting of an Atari System 2 DIP switch. Switch without a known effect. 5/6A is a board position. Room: 28 characters.
+option-arcade-paperboy-sw2-off = オフ
+# Context: Setting of an Atari System 2 DIP switch. Switch without a known effect. 5/6A is a board position. Room: 28 characters.
+option-arcade-paperboy-sw2-on = オン
+# Context: Arcade DIP switch of an Atari System 2 game. Switch without a known effect. 5/6A is a board position. Room: 28 characters.
+option-arcade-paperboy-sw1 = スイッチ5/6A:1
+    .help = 効果は不明です。次回起動時に反映されます。
+# Context: Setting of an Atari System 2 DIP switch. Switch without a known effect. 5/6A is a board position. Room: 28 characters.
+option-arcade-paperboy-sw1-off = オフ
+# Context: Setting of an Atari System 2 DIP switch. Switch without a known effect. 5/6A is a board position. Room: 28 characters.
+option-arcade-paperboy-sw1-on = オン
+# Context: Handlebar of the Paperboy cabinet. Room: 24 characters.
+control-arcade-yoke-x = 左右
+# Context: Handlebar of the Paperboy cabinet. Room: 24 characters.
+control-arcade-yoke-y = 前後
+# Context: Handlebar of the Paperboy cabinet. Room: 24 characters.
+control-arcade-yoke-b1 = 左ボタン
+# Context: Handlebar of the Paperboy cabinet. Room: 24 characters.
+control-arcade-yoke-b2 = 右ボタン
 # Context: Arcade table column for the full game title. Room: 20 characters.
 arcade-column-name = 名前
 # Context: Arcade table column for the short ROM set identifier. Room: 16 characters.
@@ -321,6 +424,8 @@ arcade-board-atomiswave = Atomiswave
 arcade-board-naomi = NAOMI
 # Context: Arcade sidebar hardware name. Keep the product name unchanged. Room: 20 characters.
 arcade-board-irem-m52 = Irem M52
+# Context: Arcade sidebar hardware name. Keep the product name unchanged. Room: 20 characters.
+arcade-board-atari-system2 = Atari System 2
 # Context: Arcade sidebar hardware name. Keep the product name unchanged. Room: 20 characters.
 arcade-board-psikyo-sh2 = Psikyo SH-2
 # Context: Message when a saved state does not fit the running Arcade cabinet. $slot is the slot number. Room: a sentence.

@@ -135,10 +135,53 @@ pub(crate) struct Scanner {
     built_in: Vec<(GameId, built_in::Entry)>,
 }
 
-impl Scanner {
-    pub(crate) fn load(path: PathBuf, roots: &[PathBuf]) -> Self {
+/// The library as an earlier start saved it.
+pub(crate) struct Saved {
+    path: PathBuf,
+    files: cache::Files,
+    completed: Vec<PathBuf>,
+}
+
+impl Saved {
+    /// A file that is missing or damaged gives an empty library.
+    pub(crate) fn read(path: PathBuf, roots: &[PathBuf]) -> Self {
         let (files, completed) = cache::read(&path, roots).unwrap_or_default();
-        let folders = completed
+        Self {
+            path,
+            files,
+            completed,
+        }
+    }
+
+    /// An empty library that is saved at `path` from now on.
+    pub(crate) fn nothing(path: PathBuf) -> Self {
+        Self {
+            path,
+            files: cache::Files::default(),
+            completed: Vec::new(),
+        }
+    }
+}
+
+impl Scanner {
+    #[cfg(test)]
+    pub(crate) fn load(path: PathBuf, roots: &[PathBuf]) -> Self {
+        let mut scanner = Self::default();
+        scanner.adopt(Saved::read(path, roots), roots);
+        scanner
+    }
+
+    /// List what `saved` has under `roots`, which may have changed since it
+    /// was read. No scan may have run before. The ids given out stay.
+    pub(crate) fn adopt(&mut self, saved: Saved, roots: &[PathBuf]) {
+        let Saved {
+            path,
+            mut files,
+            mut completed,
+        } = saved;
+        completed.retain(|root| roots.contains(root));
+        files.retain(|path, _| roots.iter().any(|root| path.starts_with(root)));
+        self.folders = completed
             .iter()
             .cloned()
             .map(|root| FolderScan {
@@ -147,12 +190,9 @@ impl Scanner {
                 error: None,
             })
             .collect();
-        let mut scanner = Self::default();
-        scanner.covered = completed.into_iter().collect();
-        scanner.folders = folders;
-        scanner.files = Arc::new(files);
-        scanner.cache_path = Some(path);
-        scanner
+        self.covered = completed.into_iter().collect();
+        self.files = Arc::new(files);
+        self.cache_path = Some(path);
     }
 
     pub(crate) fn relocate(&mut self, path: PathBuf) {

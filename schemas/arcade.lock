@@ -58,6 +58,8 @@
 41415332 1 605cda373e50a793
 # Irem M52 board registers, bus transaction and sound board.
 4149524d 1 93f482ddd9658f05
+# Held contacts and analog controls of an Atari System 2 cabinet.
+4132494f 1 b715973b61a9342c
 # Psikyo SH-2 PS3-V1 board: bus grants, requests, interrupt pins and contacts.
 41505342 1 98ff397084e53878
 # Psikyo SH-2 output resampler.

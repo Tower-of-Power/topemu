@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Closed board dispatch. Select the driver once per interval.
 
+pub mod atarisy2;
 pub mod atomiswave;
 pub mod cps1;
 pub mod cps2;
@@ -106,6 +107,10 @@ const LISTED: DriverRegistry = DriverRegistry {
         midway::MK2,
         midway::MK3,
         midway::UMK3,
+        atarisy2::PAPERBOY,
+        atarisy2::PAPERBOYR2,
+        atarisy2::PAPERBOYR1,
+        atarisy2::DIAGNOSTIC,
         psikyo_sh2::S1945II,
     ],
     auxiliary: &[
@@ -177,6 +182,7 @@ pub enum ArcadeMachine {
     MidwayYUnit(alloc::boxed::Box<midway::Cabinet<top_arcade_midway::YUnitBoard>>),
     MidwayTUnit(alloc::boxed::Box<midway::Cabinet<top_arcade_midway::TUnitBoard>>),
     MidwayWolfUnit(alloc::boxed::Box<midway::Cabinet<top_arcade_midway::WolfUnitBoard>>),
+    AtariSystem2(alloc::boxed::Box<atarisy2::Cabinet>),
     PsikyoSh2(alloc::boxed::Box<psikyo_sh2::Cabinet>),
 }
 
@@ -197,6 +203,7 @@ impl ArcadeMachine {
             Self::MidwayYUnit(c) => c.game,
             Self::MidwayTUnit(c) => c.game,
             Self::MidwayWolfUnit(c) => c.game,
+            Self::AtariSystem2(c) => c.game,
             Self::PsikyoSh2(c) => c.game,
         }
     }
@@ -216,6 +223,7 @@ impl ArcadeMachine {
             Self::MidwayYUnit(c) => Time::arcade(c.board.tick()),
             Self::MidwayTUnit(c) => Time::arcade(c.board.tick()),
             Self::MidwayWolfUnit(c) => Time::arcade(c.board.tick()),
+            Self::AtariSystem2(c) => Time::arcade(c.board.tick()),
             Self::PsikyoSh2(c) => Time::arcade(c.board.tick()),
         }
     }
@@ -235,6 +243,7 @@ impl ArcadeMachine {
             Self::MidwayYUnit(c) => Some(&c.rgb),
             Self::MidwayTUnit(c) => Some(&c.rgb),
             Self::MidwayWolfUnit(c) => Some(&c.rgb),
+            Self::AtariSystem2(c) => Some(&c.rgb),
             Self::PsikyoSh2(c) => Some(c.board.frame_rgb()),
         }
     }
@@ -252,6 +261,7 @@ impl ArcadeMachine {
             Self::MidwayYUnit(c) => c.board.cmos(),
             Self::MidwayTUnit(c) => c.board.cmos(),
             Self::MidwayWolfUnit(c) => c.board.cmos(),
+            Self::AtariSystem2(c) => c.board.eeprom(),
             Self::PsikyoSh2(c) => c.board.eeprom(),
         }
     }
@@ -294,6 +304,7 @@ impl ArcadeMachine {
             Self::MidwayYUnit(c) => c.held,
             Self::MidwayTUnit(c) => c.held,
             Self::MidwayWolfUnit(c) => c.held,
+            Self::AtariSystem2(c) => c.held.input,
             Self::PsikyoSh2(c) => c.inputs(),
         }
     }
@@ -312,6 +323,7 @@ impl ArcadeMachine {
             Self::MidwayYUnit(c) => &c.params,
             Self::MidwayTUnit(c) => &c.params,
             Self::MidwayWolfUnit(c) => &c.params,
+            Self::AtariSystem2(c) => &c.params,
             Self::PsikyoSh2(c) => &c.params,
         }
     }
@@ -333,6 +345,7 @@ impl ArcadeMachine {
             Self::MidwayYUnit(c) => c.set_inputs(inputs),
             Self::MidwayTUnit(c) => c.set_inputs(inputs),
             Self::MidwayWolfUnit(c) => c.set_inputs(inputs),
+            Self::AtariSystem2(c) => c.set_inputs(inputs),
             Self::PsikyoSh2(c) => c.set_inputs(inputs),
         }
         Ok(())
@@ -352,6 +365,7 @@ impl ArcadeMachine {
             Self::MidwayYUnit(c) => c.board.reset(),
             Self::MidwayTUnit(c) => c.board.reset(),
             Self::MidwayWolfUnit(c) => c.board.reset(),
+            Self::AtariSystem2(c) => c.board.reset(),
             Self::PsikyoSh2(c) => c.board.reset(),
         }
     }
@@ -370,6 +384,7 @@ impl ArcadeMachine {
             Self::MidwayYUnit(c) => c.advance(exec, sink),
             Self::MidwayTUnit(c) => c.advance(exec, sink),
             Self::MidwayWolfUnit(c) => c.advance(exec, sink),
+            Self::AtariSystem2(c) => c.advance(exec, sink),
             Self::PsikyoSh2(c) => c.advance(exec, sink),
         }
     }
