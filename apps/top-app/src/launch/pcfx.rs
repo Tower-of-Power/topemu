@@ -870,8 +870,10 @@ pub(crate) mod tests {
         std::fs::write(&short, [0; 16]).unwrap();
         let unknown = dir.path().join("unknown.rom");
         std::fs::write(&unknown, vec![0; 0x10_0000]).unwrap();
+        let judges: [fn(&Path, PcfxBoard) -> Result<(), BiosFault>; 2] =
+            [check, |path, board| admit(path, board).map(drop)];
         for board in [PcfxBoard::Console, PcfxBoard::Fxga] {
-            for judge in [check, |path: &Path, board| admit(path, board).map(drop)] {
+            for judge in judges {
                 assert!(matches!(judge(&short, board), Err(BiosFault::Size(16))));
                 assert!(matches!(judge(&unknown, board), Err(BiosFault::Unknown)));
                 assert!(matches!(

@@ -268,22 +268,22 @@ fn plausible_size(length: u64) -> bool {
         .any(|&size| length == size || length == size + 512)
 }
 
-fn read_fault(error: io::Error) -> Fault {
+fn read_fault(error: &io::Error) -> Fault {
     Fault::Read(error.to_string())
 }
 
 fn identify(path: &Path) -> Result<Identified, Fault> {
-    let length = images::size(path).map_err(read_fault)?;
+    let length = images::size(path).map_err(|error| read_fault(&error))?;
     if !plausible_size(length) {
         return Err(Fault::Size(length));
     }
-    let fact = images::fact(path, NORMALIZED, normalized).map_err(read_fault)?;
+    let fact = images::fact(path, NORMALIZED, normalized).map_err(|error| read_fault(&error))?;
     Identified::from_fact(&fact).ok_or(Fault::Unknown)
 }
 
 /// Check a file for a slot, without reading a file that is known.
 fn inspect_slot(card: Card, path: &Path) -> Result<Identified, Fault> {
-    let length = images::size(path).map_err(read_fault)?;
+    let length = images::size(path).map_err(|error| read_fault(&error))?;
     let fits = length == card.size() || length == card.size() + 512;
     match identify(path) {
         Ok(found) if found.card == card => Ok(found),
@@ -296,8 +296,8 @@ fn inspect_slot(card: Card, path: &Path) -> Result<Identified, Fault> {
 /// Read the image for a slot and check the bytes that the console gets.
 fn read_slot(card: Card, path: &Path) -> Result<Dump, Fault> {
     inspect_slot(card, path)?;
-    let length = images::size(path).map_err(read_fault)?;
-    let (bytes, _) = images::read(path, length).map_err(read_fault)?;
+    let length = images::size(path).map_err(|error| read_fault(&error))?;
+    let (bytes, _) = images::read(path, length).map_err(|error| read_fault(&error))?;
     let prepared =
         prepare_hucard(&bytes, HuCardOptions::default(), &[]).map_err(|_| Fault::Unknown)?;
     let found = prepared.known.and_then(Identified::new);
