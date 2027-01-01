@@ -52,14 +52,14 @@ fn a_record_cut_short_is_skipped() {
 
 #[test]
 fn a_full_queue_never_blocks_and_counts_what_it_leaves_out() {
-    let (feed, items) = Feed::new(2);
+    let (feed, items) = Feed::new(2, None);
     for text in ["one", "two", "three", "four"] {
         feed.send(line(text));
     }
-    let dropped = Arc::clone(&feed.dropped);
+    let shared = Arc::clone(&feed.shared);
     drop(feed);
     let mut bytes = Vec::new();
-    write_items(&items, &dropped, &mut bytes).unwrap();
+    write_items(&items, &shared, &mut bytes).unwrap();
     assert_eq!(
         records(&bytes),
         [line("one"), line("two"), Record::Dropped { count: 2 }]
@@ -69,7 +69,7 @@ fn a_full_queue_never_blocks_and_counts_what_it_leaves_out() {
 #[test]
 fn the_end_waits_for_a_bounded_time() {
     // Nobody reads this queue.
-    let (feed, _items) = Feed::new(1);
+    let (feed, _items) = Feed::new(1, None);
     feed.send(line("one"));
     let started = Instant::now();
     feed.end(None, Duration::from_millis(20));
@@ -88,14 +88,59 @@ fn a_closed_window_stops_the_feed() {
             Ok(())
         }
     }
-    let (feed, items) = Feed::new(4);
+    let (feed, items) = Feed::new(4, None);
     feed.send(line("one"));
-    assert!(write_items(&items, &feed.dropped, Closed).is_err());
+    assert!(write_items(&items, &feed.shared, Closed).is_err());
     drop(items);
     // The program goes on, and this counts nothing as left out.
     feed.send(line("two"));
     feed.flush(Duration::from_secs(5));
-    assert_eq!(feed.dropped.load(Ordering::Relaxed), 0);
+    assert_eq!(feed.shared.dropped.load(Ordering::Relaxed), 0);
+}
+
+#[test]
+fn a_full_queue_does_not_lose_the_end() {
+    let (feed, items) = Feed::new(2, None);
+    for text in ["one", "two", "three"] {
+        feed.send(line(text));
+    }
+    // Nobody reads yet, so this gives up waiting, but not on the end.
+    feed.end(None, Duration::from_millis(1));
+    let mut bytes = Vec::new();
+    write_items(&items, &feed.shared, &mut bytes).unwrap();
+    assert_eq!(
+        records(&bytes),
+        [
+            line("one"),
+            line("two"),
+            Record::Dropped { count: 1 },
+            Record::End { error: None }
+        ]
+    );
+}
+
+#[test]
+fn the_end_of_a_long_queue_leaves_lines_out_and_counts_them() {
+    let (feed, items) = Feed::new(QUEUE, None);
+    for _ in 0..QUEUE {
+        feed.send(line("one"));
+    }
+    feed.end(None, Duration::from_millis(1));
+    let mut bytes = Vec::new();
+    write_items(&items, &feed.shared, &mut bytes).unwrap();
+    let records = records(&bytes);
+    // The first line, the rest of its batch, and one more batch.
+    let written = 1 + 2 * BATCH;
+    assert_eq!(records.len(), written + 2);
+    assert_eq!(
+        records[written..],
+        [
+            Record::Dropped {
+                count: (QUEUE - written) as u64
+            },
+            Record::End { error: None }
+        ]
+    );
 }
 
 /// A process that stands in for the window.
@@ -109,15 +154,80 @@ fn stand_in(script: &str) -> Child {
         .unwrap()
 }
 
+/// Feed `child` as the window.
+#[cfg(unix)]
+fn feed_to(child: Child, queue: usize) -> (Feed, thread::JoinHandle<io::Result<()>>) {
+    let (feed, items) = Feed::new(queue, Some(child));
+    let shared = Arc::clone(&feed.shared);
+    let writer = thread::spawn(move || feed_window(items, &shared));
+    (feed, writer)
+}
+
+/// Send lines until the pipe and the queue are full.
+#[cfg(unix)]
+fn fill(feed: &Feed) -> u64 {
+    let long = "x".repeat(MAX_LINE);
+    let deadline = Instant::now() + Duration::from_secs(20);
+    let mut sent = 0;
+    while feed.shared.dropped.load(Ordering::Relaxed) < 100 {
+        assert!(Instant::now() < deadline, "the pipe never filled");
+        feed.send(line(&long));
+        sent += 1;
+        thread::sleep(Duration::from_millis(1));
+    }
+    sent
+}
+
+#[cfg(unix)]
+#[test]
+fn a_window_that_does_not_read_is_closed_at_a_normal_end() {
+    let (feed, writer) = feed_to(stand_in("exec sleep 300"), 2);
+    fill(&feed);
+    let started = Instant::now();
+    feed.end(None, Duration::from_millis(50));
+    assert!(writer.join().unwrap().is_err());
+    assert!(started.elapsed() < Duration::from_secs(60));
+    assert!(feed.shared.stopped.load(Ordering::Relaxed));
+}
+
+#[cfg(unix)]
+#[test]
+fn an_error_waits_in_the_pipe_for_a_window_that_reads_late() {
+    use std::io::Read as _;
+    let mut child = stand_in("sleep 2; exec cat");
+    let mut output = child.stdout.take().unwrap();
+    let (feed, writer) = feed_to(child, 2);
+    let sent = fill(&feed);
+    feed.end(Some("It failed".into()), Duration::from_millis(50));
+    assert!(!feed.shared.stopped.load(Ordering::Relaxed));
+    let mut bytes = Vec::new();
+    output.read_to_end(&mut bytes).unwrap();
+    writer.join().unwrap().unwrap();
+    let records = records(&bytes);
+    assert_eq!(
+        records.last(),
+        Some(&Record::End {
+            error: Some("It failed".into())
+        })
+    );
+    let told: u64 = records
+        .iter()
+        .map(|record| match record {
+            Record::Line { .. } => 1,
+            Record::Dropped { count } => *count,
+            _ => 0,
+        })
+        .sum();
+    assert_eq!(told, sent);
+}
+
 #[cfg(unix)]
 #[test]
 fn the_window_process_gets_every_line_and_the_end() {
     use std::io::Read as _;
     let mut child = stand_in("cat");
     let mut output = child.stdout.take().unwrap();
-    let (feed, items) = Feed::new(8);
-    let dropped = Arc::clone(&feed.dropped);
-    let writer = thread::spawn(move || feed_window(child, &items, &dropped));
+    let (feed, writer) = feed_to(child, 8);
     feed.send(line("one"));
     feed.end(Some("It failed".into()), Duration::from_secs(20));
     drop(feed);
@@ -139,9 +249,7 @@ fn the_window_process_gets_every_line_and_the_end() {
 #[test]
 fn a_window_process_that_closes_first_ends_the_feed() {
     let child = stand_in("exit 0");
-    let (feed, items) = Feed::new(8);
-    let dropped = Arc::clone(&feed.dropped);
-    let writer = thread::spawn(move || feed_window(child, &items, &dropped));
+    let (feed, writer) = feed_to(child, 8);
     let deadline = Instant::now() + Duration::from_secs(20);
     while !writer.is_finished() && Instant::now() < deadline {
         feed.send(line("Is anybody there?"));

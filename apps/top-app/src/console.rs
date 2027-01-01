@@ -24,8 +24,8 @@ use std::{
     process::{Child, Command, Stdio},
     sync::{
         Arc, Mutex, MutexGuard, Once, OnceLock, PoisonError,
-        atomic::{AtomicU64, Ordering},
-        mpsc::{Receiver, SyncSender, TrySendError, sync_channel},
+        atomic::{AtomicBool, AtomicU64, Ordering},
+        mpsc::{Receiver, RecvTimeoutError, SyncSender, TrySendError, sync_channel},
     },
     thread,
     time::{Duration, Instant},
@@ -53,40 +53,60 @@ enum Item {
     Record(Record),
     /// Answered once everything before it is in the pipe.
     Flush(SyncSender<()>),
+    /// Makes an idle writer look for the end.
+    Wake,
+}
+
+/// The end of the program. It has its own place: a full queue must not lose
+/// it, or the window would take a normal end for a crash.
+struct End {
+    error: Option<String>,
+    /// Answered once the end is in the pipe.
+    done: SyncSender<()>,
+}
+
+/// What the senders and the writer have beside the queue.
+#[derive(Default)]
+struct Shared {
+    /// Lines left out and not yet told.
+    dropped: AtomicU64,
+    end: Mutex<Option<End>>,
+    /// The window, until the writer is done with it.
+    window: Mutex<Option<Child>>,
+    /// The window was closed from here, by force.
+    stopped: AtomicBool,
+}
+
+impl Shared {
+    /// Close a window that does not read.
+    fn stop_window(&self) {
+        if let Some(window) = &mut *lock(&self.window) {
+            self.stopped.store(true, Ordering::Relaxed);
+            let _ = window.kill();
+        }
+    }
 }
 
 #[derive(Clone)]
 struct Feed {
     items: SyncSender<Item>,
-    dropped: Arc<AtomicU64>,
+    shared: Arc<Shared>,
 }
 
 impl Feed {
-    fn new(queue: usize) -> (Self, Receiver<Item>) {
+    fn new(queue: usize, window: Option<Child>) -> (Self, Receiver<Item>) {
         let (items, receiver) = sync_channel(queue);
-        let dropped = Arc::new(AtomicU64::new(0));
-        (Self { items, dropped }, receiver)
+        let shared = Arc::new(Shared {
+            window: Mutex::new(window),
+            ..Shared::default()
+        });
+        (Self { items, shared }, receiver)
     }
 
     /// Never waits: a full queue counts the record instead.
     fn send(&self, record: Record) {
         if let Err(TrySendError::Full(_)) = self.items.try_send(Item::Record(record)) {
-            self.dropped.fetch_add(1, Ordering::Relaxed);
-        }
-    }
-
-    /// Put `item` in the queue, waiting for room until `deadline`.
-    fn push_until(&self, mut item: Item, deadline: Instant) -> bool {
-        loop {
-            match self.items.try_send(item) {
-                Ok(()) => return true,
-                Err(TrySendError::Disconnected(_)) => return false,
-                Err(TrySendError::Full(back)) => item = back,
-            }
-            if Instant::now() >= deadline {
-                return false;
-            }
-            thread::sleep(Duration::from_millis(2));
+            self.shared.dropped.fetch_add(1, Ordering::Relaxed);
         }
     }
 
@@ -94,15 +114,34 @@ impl Feed {
     fn flush(&self, limit: Duration) {
         let deadline = Instant::now() + limit;
         let (done, answer) = sync_channel(1);
-        if self.push_until(Item::Flush(done), deadline) {
-            let _ = answer.recv_timeout(deadline.saturating_duration_since(Instant::now()));
+        let mut item = Item::Flush(done);
+        loop {
+            match self.items.try_send(item) {
+                Ok(()) => break,
+                Err(TrySendError::Disconnected(_)) => return,
+                Err(TrySendError::Full(back)) => item = back,
+            }
+            if Instant::now() >= deadline {
+                return;
+            }
+            thread::sleep(Duration::from_millis(2));
         }
+        let _ = answer.recv_timeout(deadline.saturating_duration_since(Instant::now()));
     }
 
+    /// Tell the window that the program ends, and wait at most `limit` for
+    /// that to be in the pipe. A window that has not read until then is
+    /// closed, unless there is an error to read.
     fn end(&self, error: Option<String>, limit: Duration) {
-        let end = Item::Record(Record::End { error });
-        if self.push_until(end, Instant::now() + limit) {
-            self.flush(limit);
+        let failed = error.is_some();
+        let (done, answer) = sync_channel(1);
+        *lock(&self.shared.end) = Some(End { error, done });
+        // A full queue needs no waking: its writer looks after every batch.
+        if let Err(TrySendError::Disconnected(_)) = self.items.try_send(Item::Wake) {
+            return;
+        }
+        if answer.recv_timeout(limit) == Err(RecvTimeoutError::Timeout) && !failed {
+            self.shared.stop_window();
         }
     }
 }
@@ -189,18 +228,18 @@ fn open() {
 }
 
 fn open_window() -> io::Result<()> {
-    let child = Command::new(env::current_exe()?)
+    let window = Command::new(env::current_exe()?)
         .arg(WINDOW_OPTION)
         .stdin(Stdio::piped())
         .stdout(Stdio::null())
         .spawn()?;
-    let (feed, items) = Feed::new(QUEUE);
-    let dropped = Arc::clone(&feed.dropped);
+    let (feed, items) = Feed::new(QUEUE, Some(window));
+    let shared = Arc::clone(&feed.shared);
     thread::Builder::new()
         .name("console-writer".into())
         .spawn(move || {
-            if feed_window(child, &items, &dropped).is_err() {
-                forget(&dropped);
+            if feed_window(items, &shared).is_err() {
+                forget(&shared);
             }
         })?;
     if let Some(setting) = lock(&LANGUAGE).clone() {
@@ -244,13 +283,13 @@ fn line_text(mut text: String) -> String {
     crate::diagnostic_log::redact_ra_credentials(&text, &[])
 }
 
-/// The window of the feed with this counter was closed: nobody reads the
-/// lines any more. A window opened since then keeps its feed.
-fn forget(dropped: &Arc<AtomicU64>) {
+/// The window of this feed was closed: nobody reads the lines any more. A
+/// window opened since then keeps its feed.
+fn forget(shared: &Arc<Shared>) {
     let mut feed = lock(&FEED);
     if feed
         .as_ref()
-        .is_some_and(|feed| Arc::ptr_eq(&feed.dropped, dropped))
+        .is_some_and(|feed| Arc::ptr_eq(&feed.shared, shared))
     {
         top_activity::set_enabled(false);
         *feed = None;
@@ -259,40 +298,79 @@ fn forget(dropped: &Arc<AtomicU64>) {
 
 /// Write the queue to the window, then wait for the window to close. An
 /// error says that it closed before the program was done with it.
-fn feed_window(mut child: Child, items: &Receiver<Item>, dropped: &AtomicU64) -> io::Result<()> {
-    let written = child
-        .stdin
-        .take()
-        .map_or(Ok(()), |pipe| write_items(items, dropped, pipe));
-    if let Ok(status) = child.wait()
+fn feed_window(items: Receiver<Item>, shared: &Shared) -> io::Result<()> {
+    let pipe = lock(&shared.window)
+        .as_mut()
+        .and_then(|window| window.stdin.take());
+    let written = pipe.map_or(Ok(()), |pipe| write_items(&items, shared, pipe));
+    // Whoever waits for an answer learns that none will come.
+    drop(items);
+    lock(&shared.end).take();
+    // From here on nobody stops it: it closes by itself.
+    let window = lock(&shared.window).take();
+    if let Some(mut window) = window
+        && let Ok(status) = window.wait()
         && !status.success()
+        && !shared.stopped.load(Ordering::Relaxed)
     {
         crate::diagnostic_log::stderr!("topemu: the console window failed ({status})");
     }
     written
 }
 
-/// Write records until every sender is gone.
-fn write_items(items: &Receiver<Item>, dropped: &AtomicU64, pipe: impl Write) -> io::Result<()> {
+/// Write records until the program ends or every sender is gone.
+fn write_items(items: &Receiver<Item>, shared: &Shared, pipe: impl Write) -> io::Result<()> {
     let mut out = BufWriter::new(pipe);
     while let Ok(first) = items.recv() {
-        let mut flushed = Vec::new();
-        for item in std::iter::once(first).chain(items.try_iter().take(BATCH)) {
-            match item {
-                Item::Record(record) => wire::write(&mut out, &record)?,
-                Item::Flush(done) => flushed.push(done),
-            }
-        }
-        let count = dropped.swap(0, Ordering::Relaxed);
-        if count != 0 {
-            wire::write(&mut out, &Record::Dropped { count })?;
-        }
-        out.flush()?;
-        for done in flushed {
+        write_batch(
+            &mut out,
+            std::iter::once(first).chain(items.try_iter().take(BATCH)),
+            shared,
+        )?;
+        let end = lock(&shared.end).take();
+        if let Some(End { error, done }) = end {
+            // The last lines, but not a long queue: the time is short.
+            write_batch(&mut out, items.try_iter().take(BATCH), shared)?;
+            let left = items
+                .try_iter()
+                .filter(|item| matches!(item, Item::Record(_)))
+                .count();
+            write_dropped(&mut out, left as u64)?;
+            wire::write(&mut out, &Record::End { error })?;
+            out.flush()?;
             let _ = done.try_send(());
+            return Ok(());
         }
     }
     Ok(())
+}
+
+fn write_batch(
+    out: &mut impl Write,
+    items: impl Iterator<Item = Item>,
+    shared: &Shared,
+) -> io::Result<()> {
+    let mut flushed = Vec::new();
+    for item in items {
+        match item {
+            Item::Record(record) => wire::write(out, &record)?,
+            Item::Flush(done) => flushed.push(done),
+            Item::Wake => {}
+        }
+    }
+    write_dropped(out, shared.dropped.swap(0, Ordering::Relaxed))?;
+    out.flush()?;
+    for done in flushed {
+        let _ = done.try_send(());
+    }
+    Ok(())
+}
+
+fn write_dropped(out: &mut impl Write, count: u64) -> io::Result<()> {
+    if count == 0 {
+        return Ok(());
+    }
+    wire::write(out, &Record::Dropped { count })
 }
 
 /// Write a panic to the window too, before the process can end of it.
