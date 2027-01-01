@@ -10,16 +10,18 @@
 //!   pending dots before one of them changes, before the object service
 //!   and at every public cut. A change therefore ends a span at the dot
 //!   where the model would first see it.
-//! - **Check:** `spans_match_the_dots_of_the_model` here and
+//! - **Check:** `spans_match_the_dots_of_the_model` and
+//!   `painted_dots_match_the_mixer` here, and
 //!   `pending_dots_keep_writes_in_beam_order` on the whole board.
 //! - **Off switch:** `Board::advance`, which draws dot by dot.
 //!
 //! Every plane is linear in the dot, zoomed or not, so two positions of the
 //! model give its start and step. Priorities are fixed within a span. The
 //! planes are laid from the lowest to the highest, which leaves the best
-//! two for the mixer.
+//! two for the mixer. Whether two planes can blend is fixed too, so most
+//! dots take the colour of one pixel ([`Paint`]).
 
-use super::mixer::{BACK, EMPTY};
+use super::mixer::{BACK, EMPTY, Paint};
 use super::{HEIGHT, Video, WIDTH};
 use core::ops::Range;
 
@@ -70,13 +72,23 @@ impl Run {
     }
 }
 
+#[inline]
 fn pack(plane: usize, index: u16) -> u32 {
     u32::try_from(plane).unwrap_or_default() << 16 | u32::from(index)
 }
 
+#[inline]
 fn unpack(dot: u32) -> (usize, u16) {
     let [lo, hi, plane, _] = dot.to_le_bytes();
     (usize::from(plane), u16::from_le_bytes([lo, hi]))
+}
+
+/// Put the bytes of a tile row in the order the beam visits them, where
+/// the middle two of each four change places.
+fn visit(row: u64) -> u64 {
+    row & 0xff00_00ff_ff00_00ff
+        | (row & 0x00ff_0000_00ff_0000) >> 8
+        | (row & 0x0000_ff00_0000_ff00) << 8
 }
 
 /// Fill a line from cells of `N` columns. `cell` takes the first column.
@@ -115,21 +127,23 @@ impl Video {
     fn tile(&self, tiles: &[u8], bank: u8, n: usize, x: usize, y: usize) -> [u16; 16] {
         let (name, row) = self.cell(bank, n, x, y);
         let row = &tiles[row % tiles.len()..][..8];
-        let pens = u64::from_be_bytes([0, 2, 1, 3, 4, 6, 5, 7].map(|i| row[i]));
+        let pens = visit(u64::from_be_bytes([
+            row[0], row[1], row[2], row[3], row[4], row[5], row[6], row[7],
+        ]));
         let solid = self.solid(n, name);
         if pens == 0 && !solid {
             return [NONE; 16];
         }
         // The first column is the top nibble, or the lowest when flipped.
         let order = if name & 0x4000 == 0 { 15 } else { 0 };
-        core::array::from_fn(|i| {
+        let mut dots = [NONE; 16];
+        for (i, dot) in dots.iter_mut().enumerate() {
             let pen = (pens >> ((i ^ order) * 4) & 15) as u16;
             if solid || pen != 0 {
-                (name & 0x1ff0) | pen
-            } else {
-                NONE
+                *dot = (name & 0x1ff0) | pen;
             }
-        })
+        }
+        dots
     }
 
     /// Eight columns of one line of a character.
@@ -231,12 +245,9 @@ impl Video {
             }
         }
         let objects = self.object_row(y);
-        for (i, rgb) in out.iter_mut().enumerate() {
-            let [top, next] = [top[i], next[i]].map(|dot| {
-                let (plane, index) = unpack(dot);
-                mixer.pixel(plane, index)
-            });
-            *rgb = mixer.mix(top, next, objects.at(x + i));
+        let paint = Paint::new(&mixer);
+        for (i, ((rgb, &top), &next)) in out.iter_mut().zip(&top).zip(&next).enumerate() {
+            *rgb = paint.dot(unpack(top), unpack(next), objects.at(x + i));
         }
     }
 
