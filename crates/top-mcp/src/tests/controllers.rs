@@ -13,7 +13,7 @@ use top_core::{
 use top_host_api::{
     AudioSink, CoreSession, DeviceInput, DevicePath, Effect, EffectSink, ExecutionPhase,
     FrameOutputs, GunInput, HostEvent, HostEventKind, KeySet, PcmBatch, RunControl, RunOutcome,
-    StopReason, TapeStatus, Time, VideoOut,
+    StateContext, StateSource, StopReason, TapeStatus, Time, VideoOut,
 };
 use top_session::{
     A8Session, A2600Session, A2600Settings, A5200Seed, A5200Session, ColecoSession, IntvSession,
@@ -24,7 +24,7 @@ use top_session::{
     odyssey2::{MODELS, ODYSSEY2_MODEL_KEY, Odyssey2Boot},
 };
 
-use super::call;
+use super::{call, machine::BytesSink};
 use crate::{
     AvSummary, LoadRequest, Machine, MachineInfo, Opener, OptionSummary, Picture, ProbeOperation,
     Result, Server, ToolError,
@@ -201,13 +201,21 @@ impl<C: CoreSession> Machine for Board<C> {
     }
 
     fn picture(&mut self) -> Result<Picture> {
-        unreachable!()
+        Err(ToolError::new("This board has no picture."))
     }
     fn save_state(&mut self) -> Result<Vec<u8>> {
-        unreachable!()
+        let mut sink = BytesSink(Vec::new());
+        self.core
+            .get_mut()
+            .save_state(StateContext::File, &mut sink)
+            .map_err(|error| ToolError(format!("SaveState({error:?})")))?;
+        Ok(sink.0)
     }
-    fn load_state(&mut self, _: Vec<u8>) -> Result<()> {
-        unreachable!()
+    fn load_state(&mut self, state: Vec<u8>) -> Result<()> {
+        self.core
+            .get_mut()
+            .load_state(StateContext::File, StateSource::Bytes(&state))
+            .map_err(|error| ToolError(format!("LoadState({error:?})")))
     }
 }
 
@@ -727,7 +735,8 @@ fn atari_2600_light_gun_aims_at_a_pixel_of_the_picture() {
     assert!(set(json!({"port":0,"axes":{"x":0,"y":0}})).is_err());
 }
 
-/// Issue #5363. The wheel moves after each field, so a game sees every step.
+/// Issues #5363 and #5388. The first step is there at once, and then one comes
+/// every four fields.
 #[test]
 fn atari_2600_driving_controllers_turn_while_a_direction_is_held() {
     for port in [0, 1] {
@@ -741,20 +750,30 @@ fn atari_2600_driving_controllers_turn_while_a_direction_is_held() {
             let held = json!({"port":port,"buttons":["right","b"]});
             tool("input.set", held).unwrap();
         }
-        assert_eq!(taken(), [wheel(0, true), wheel(0, true)]);
+        assert_eq!(taken(), [wheel(1, true), wheel(0, true)]);
         tool("run.step_frames", json!({"frames":3})).unwrap();
-        assert_eq!(taken(), [wheel(1, true), wheel(1, true), wheel(1, true)]);
+        assert!(taken().is_empty());
+        tool("run.step_frames", json!({"frames":1})).unwrap();
+        assert_eq!(taken(), [wheel(1, true)]);
+        // A slot has the rhythm of what is held: to load it makes no step.
+        tool("run.step_frames", json!({"frames":2})).unwrap();
+        tool("state.save", json!({"slot":"held"})).unwrap();
+        for _ in 0..2 {
+            tool("state.load", json!({"slot":"held"})).unwrap();
+            assert_eq!(taken(), [wheel(0, true)]);
+            tool("run.step_frames", json!({"frames":1})).unwrap();
+            assert!(taken().is_empty());
+            tool("run.step_frames", json!({"frames":1})).unwrap();
+            assert_eq!(taken(), [wheel(1, true)]);
+        }
+        // A release and a new press step at once.
+        tool("input.set", json!({"port":port,"buttons":[]})).unwrap();
+        tool("run.step_frames", json!({"frames":1})).unwrap();
+        tool("input.set", json!({"port":port,"buttons":["right"]})).unwrap();
+        assert_eq!(taken(), [wheel(0, false), wheel(1, false)]);
         let left = json!({"port":port,"buttons":["left"],"hold_frames":2,"wait_frames":2});
         tool("input.tap", left).unwrap();
-        assert_eq!(
-            taken(),
-            [
-                wheel(0, false),
-                wheel(-1, false),
-                wheel(-1, false),
-                wheel(0, false)
-            ]
-        );
+        assert_eq!(taken(), [wheel(-1, false), wheel(0, false)]);
         // The keys of a keypad are not on this device.
         assert!(tool("input.set", json!({"port":port,"buttons":["5"]})).is_err());
     }

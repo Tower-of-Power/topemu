@@ -157,6 +157,25 @@ fn a_latched_byte_lands_on_the_fifth_changed_address() {
 }
 
 #[test]
+fn the_read_that_a_write_lands_on_latches_nothing() {
+    let mut cart = board(&[(0, 1)]);
+    control(&mut cart, 0x0e);
+    // The destination is itself in $1000-10FF.
+    store(&mut cart, 0x107f, 0x00);
+    assert_eq!(cart.latches.last_data, 0x00);
+    assert_eq!(cart.latches.flags, 0);
+    // So the fifth change after it stores nothing.
+    let before = cart.ram()[0x234];
+    for filler in FILLER {
+        read(&mut cart, 0, filler);
+    }
+    assert_eq!(read(&mut cart, 0, 0x1234), before);
+    // The next read there latches as usual.
+    store(&mut cart, 0x107e, 0x21);
+    assert_eq!(cart.ram()[0x7e], 0x21);
+}
+
+#[test]
 fn repeated_addresses_do_not_count_and_a_pending_write_keeps_its_byte() {
     let mut cart = board(&[(0, 1)]);
     control(&mut cart, 0x0e);
@@ -228,6 +247,35 @@ fn the_control_and_comparator_hotspots_cancel_a_pending_write() {
         AccessKind::DataWrite,
     );
     assert_eq!(cart.latches.flags & 1, 1);
+}
+
+#[test]
+fn a_hotspot_on_the_fifth_change_cancels_the_write_before_it_lands() {
+    // Mode 3 with writes on: $1FF8 is a byte of RAM bank 2.
+    let mut cart = board(&[(0, 1)]);
+    control(&mut cart, 0x0e);
+    store(&mut cart, 0x1ff7, 0x31);
+    let old = cart.ram()[2 * 2048 + 0x7f8];
+    let held = !old & 0xfd;
+    read(&mut cart, 0, 0x1000 | u16::from(held));
+    for filler in FILLER {
+        read(&mut cart, 0, filler);
+    }
+    assert_eq!(read(&mut cart, 0, 0x1ff8), old);
+    assert_eq!(cart.ram()[2 * 2048 + 0x7f8], old);
+    assert_eq!(cart.latches.rom[0], held);
+    assert_eq!(cart.latches.flags, 0);
+    // Mode 1 with writes on: $1FF9 is the comparator of the BIOS window.
+    let mut cart = board(&[(0, 1)]);
+    control(&mut cart, 0x06);
+    let before = cart.ram().to_vec();
+    read(&mut cart, 0, 0x1055);
+    for filler in FILLER {
+        read(&mut cart, 0, filler);
+    }
+    assert_eq!(read(&mut cart, 0, 0x1ff9), 0);
+    assert_eq!(cart.latches.flags, 0);
+    assert_eq!(cart.ram(), before);
 }
 
 #[test]

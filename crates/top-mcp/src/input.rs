@@ -561,9 +561,8 @@ fn keypad(port: u32, mask: u64) -> HostEventKind {
     }
 }
 
-/// The way that a held direction turns a driving controller. The steps add up
-/// in the machine.
-fn wheel_step(mask: u64) -> i16 {
+/// The direction held on a driving controller: 1 to the right, -1 to the left.
+fn wheel_direction(mask: u64) -> i16 {
     i16::from(mask & RIGHT != 0) - i16::from(mask & LEFT != 0)
 }
 
@@ -717,7 +716,8 @@ impl Session {
 
     /// After a completed field, move the controls that have a travel time one
     /// step. Games reject a wheel that jumps, and the desktop limits it too.
-    /// The driving controller of an Atari 2600 turns one step, without an end.
+    /// The driving controller of an Atari 2600 turns in the rhythm of
+    /// [`top_session::HeldWheel`].
     pub(crate) fn turn(&mut self) -> Result<()> {
         if self.turning.is_empty()
             || self
@@ -731,11 +731,17 @@ impl Session {
         for port in std::mem::take(&mut self.turning) {
             if atari_2600 {
                 let held = self.held(port);
-                let step = wheel_step(held);
+                let direction = wheel_direction(held);
+                let step = self.wheels.entry(port).or_default().field(direction);
+                if direction == 0 {
+                    continue;
+                }
                 // Another device took the place of the wheel when the jack
                 // refuses it. That one does not turn.
-                if step != 0 && self.push(driving(port, held, step)).is_ok() {
+                if step == 0 || self.push(driving(port, held, step)).is_ok() {
                     self.turning.insert(port);
+                } else {
+                    self.wheels.remove(&port);
                 }
                 continue;
             }
@@ -803,11 +809,13 @@ impl Session {
         if sent.is_ok() || self.push(paddles(port, mask)).is_ok() {
             return Ok(());
         }
-        // Two calls at one cut must not make two steps. `turn` moves it.
-        if self.push(driving(port, mask, 0)).is_ok() {
-            if wheel_step(mask) != 0 {
-                self.turning.insert(port);
-            }
+        // Two calls at one cut must not make two steps, so a release counts
+        // only when `turn` sees it after a field.
+        let mut wheel = self.wheels.get(&port).copied().unwrap_or_default();
+        let step = wheel.press(wheel_direction(mask));
+        if self.push(driving(port, mask, step)).is_ok() {
+            self.wheels.insert(port, wheel);
+            self.turning.insert(port);
             return Ok(());
         }
         if mask & u64::from(u16::MAX) == 0 && self.push(keypad(port, 0)).is_ok() {
