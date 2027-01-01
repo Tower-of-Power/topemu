@@ -538,6 +538,7 @@ still apply where the underlying mechanism is shared.
 - [U-6002](../../unknowns/U-6002-psx-arcade-zn-latch.md) — Capcom ZN sound interrupt.
 - [U-6003](../../unknowns/U-6003-psx-arcade-fx-opnb.md) — Taito SROM Yamaha variant.
 - [U-6004](../../unknowns/U-6004-psx-arcade-zoom-busy.md) — FX-1B Zoom handshake.
+- [U-6005](../../unknowns/U-6005-psx-arcade-zn-capcom-holes.md) — Capcom ZN empty sockets and holes.
 - [U-6010](../../unknowns/U-6010-psx-arcade-s12-reset.md) — System 12 reset ordering.
 - [U-6011](../../unknowns/U-6011-psx-arcade-s12-dma.md) — System 12 DMA5 source and tail.
 - [U-6012](../../unknowns/U-6012-psx-arcade-s12-shared.md) — System 12 shared RAM.
