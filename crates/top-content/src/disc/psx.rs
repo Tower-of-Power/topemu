@@ -28,13 +28,16 @@
 //! | Region text | Characters | Sold in |
 //! |---|---|---|
 //! | `Inc.` | `SCEI` | Japan and Asia |
-//! | `Amer  ica ` | `SCEA` | North America |
+//! | `Amer  ica `, on older discs `of America` | `SCEA` | North America |
 //! | `Euro pe   ` | `SCEE` | Europe |
 //!
 //! # Behaviour and quirks
 //!
 //! 1. The text is split over the line in odd places, so spaces do not count
-//!    (`choice`). Everything else must match.
+//!    (`choice`). The name of the region may stand anywhere after the maker
+//!    (`single-source (Mednafen)` \[2]): a North American disc of 1995 has
+//!    `of America` there (measured on the image with the SHA-1
+//!    `0737af9c6531e7a141666c63a1e3c7e78baeb693`).
 //! 2. A disc with another text or none gets no characters. The drive then
 //!    refuses it as it refuses a copy.
 //! 3. The text is not what the drive of a real console reads. A disc whose
@@ -49,6 +52,9 @@
 //!
 //! 1. `psx-spx`, "CDROM Format", system area,
 //!    <https://psx-spx.consoledev.net/cdromformat/>. Community specification.
+//! 2. Mednafen `psx`:
+//!    `ref: beetle-psx-libretro@afb665d0b73fe47baac70106baf85802ac0f57a2:libretro.c:3097-3165`.
+//!    Read for behaviour.
 
 use top_disc::{CdMedia, Frame, LeadIn};
 
@@ -78,7 +84,8 @@ fn characters(user: &[u8]) -> Option<[u8; 4]> {
     let region = text.strip_prefix(MAKER)?;
     REGIONS
         .iter()
-        .find_map(|&(name, characters)| region.starts_with(name).then_some(characters))
+        .find(|(name, _)| region.windows(name.len()).any(|text| text == *name))
+        .map(|&(_, characters)| characters)
 }
 
 /// What is known of the lead-in of a disc for the `PlayStation`: what the
@@ -192,6 +199,7 @@ mod tests {
         for (line, characters) in [
             (&b"Sony Computer Entertainment Inc.\n"[..], b"SCEI"),
             (b"Sony Computer Entertainment Amer  ica ", b"SCEA"),
+            (b"Sony Computer Entertainment of America", b"SCEA"),
             (b"Sony Computer Entertainment Euro pe   ", b"SCEE"),
         ] {
             assert_eq!(wobble(line), Some(*characters));
