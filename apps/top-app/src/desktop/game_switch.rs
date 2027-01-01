@@ -398,7 +398,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             &self
                 .folders
                 .path(top_ui::settings::DataFolder::Config, &self.config.settings),
-            &staged.rom_sha1(),
+            staged.rom_sha1().as_deref().unwrap_or_default(),
         );
         drop(cheats_span);
         let achievements_span = staged.trace.step("achievements_prepare");
@@ -545,14 +545,12 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         let media_span = staged.trace.step("media_identity");
         let diagnostic_media =
             staged.diagnostic_media(attachment.as_ref().map(|cd| cd.media.as_ref()));
-        let rom_sha1 = (!diagnostic_media.is_disc_boot).then(|| staged.rom_sha1());
-        let svp_cartridge_boot = staged.svp_cartridge_boot;
-        let diagnostic_sha1 = self
-            .config
-            .settings
-            .save_diagnostic_logs
-            .then(|| rom_sha1.clone())
+        let rom_sha1 = (!diagnostic_media.is_disc_boot)
+            .then(|| staged.rom_sha1())
             .flatten();
+        let svp_cartridge_boot = staged.svp_cartridge_boot;
+        // Kept in case the log is turned on later, which then reads nothing.
+        let diagnostic_sha1 = rom_sha1.clone();
         drop(media_span);
         let mode1_span = staged.trace.step("remember_mode1_source");
         if let Err(error) = self.remember_mode1_source(&staged) {

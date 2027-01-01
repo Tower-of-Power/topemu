@@ -121,6 +121,8 @@ pub struct LivingRoomModel<'a> {
     pub safe: SafeArea,
     /// The game being started, if any.
     pub launching: Option<GameId>,
+    /// The name of the file it waits for while a cloud service downloads it.
+    pub cloud_file: Option<&'a str>,
     /// The game running behind the living room, if any.
     pub running: Option<GameId>,
     /// Whether each cheat of the running game is on, in the games
@@ -142,6 +144,7 @@ impl Default for LivingRoomModel<'_> {
             scale: UiScale::DEFAULT,
             safe: SafeArea::TELEVISION,
             launching: None,
+            cloud_file: None,
             running: None,
             cheats: &[],
             players: &[],
@@ -911,6 +914,10 @@ impl LivingRoom {
         out: &mut LivingRoomOutput,
     ) {
         match self.focus.screen() {
+            // Back gives up the game that starts, and stays where it was.
+            Screen::Home | Screen::Game(_) if model.launching.is_some() => {
+                out.commands.push(ShellCommand::CancelLaunch);
+            }
             Screen::Home => {}
             Screen::Recovery => match &self.recovery {
                 Some(Recovery::FirstRun(FirstRunStep::Language)) => {}

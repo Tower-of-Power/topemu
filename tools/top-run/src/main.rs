@@ -286,15 +286,17 @@ fn load_cartridge(opts: &Options) -> Result<System<Md>, String> {
         pal: opts.pal,
         ..Board::EARLY_NTSC
     };
-    let bios = opts
-        .bios_dir
-        .as_deref()
-        .map(|dir| Folder::scan_for(dir, &[Slot::Tmss]))
-        .transpose()
-        .map_err(|error| format!("BIOS folder: {error}"))?
-        .unwrap_or_default();
+    // Each search ends with the image it is for.
+    let scan = |slot| {
+        opts.bios_dir
+            .as_deref()
+            .map(|dir| Folder::scan_for(dir, &[slot]))
+            .transpose()
+            .map(Option::unwrap_or_default)
+            .map_err(|error| format!("BIOS folder: {error}"))
+    };
     let supplied = if opts.tmss
-        && let Some(path) = bios.resolve(Slot::Tmss, None, None)
+        && let Some(path) = scan(Slot::Tmss)?.resolve(Slot::Tmss, None, None)
     {
         firmware(Slot::Tmss, &path)?.into_boxed_slice()
     } else {
@@ -341,7 +343,7 @@ fn load_cartridge(opts: &Options) -> Result<System<Md>, String> {
             .is_ok_and(System::<Md>::using_svp_cartridge_boot);
     let loaded = if opts.irom.is_none()
         && wants_svp
-        && let Some(path) = bios.resolve(Slot::Svp, None, Some(&opts.image))
+        && let Some(path) = scan(Slot::Svp)?.resolve(Slot::Svp, None, Some(&opts.image))
     {
         load(tmss, &firmware(Slot::Svp, &path)?)
     } else {

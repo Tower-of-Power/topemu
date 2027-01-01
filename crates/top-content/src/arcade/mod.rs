@@ -382,9 +382,45 @@ pub fn scan(registry: &'static DriverRegistry, path: &Path) -> Option<&'static G
     matches.next().is_none().then_some(game)
 }
 
+fn children(
+    registry: &'static DriverRegistry,
+    base: &GameDef,
+) -> impl Iterator<Item = (&'static GameDef, Layout)> {
+    let parent = base.set.set_name;
+    registry
+        .games
+        .iter()
+        .filter(move |g| g.set.archive_parent.or(g.set.parent) == Some(parent))
+        .filter_map(move |g| registry.resolve(g.set).ok().map(|layout| (g, layout)))
+}
+
+/// The folders that decide which children with disks `merged_games` finds in
+/// this archive. Only those that exist: the first one has all the others, so
+/// its own time changes when one of them appears. Empty without such children.
+#[must_use]
+pub fn disk_folders(registry: &'static DriverRegistry, path: &Path) -> Vec<PathBuf> {
+    let Some(base) = named(registry, path).filter(|_| container(path)) else {
+        return Vec::new();
+    };
+    let mut names: Vec<_> = children(registry, base)
+        .filter(|(_, layout)| !layout.disks.is_empty())
+        .map(|(game, _)| game.set.set_name)
+        .collect();
+    if names.is_empty() {
+        return Vec::new();
+    }
+    names.push(base.set.set_name);
+    let root = path.parent().unwrap_or(Path::new(""));
+    std::iter::once(root.to_owned())
+        .chain(names.into_iter().map(|name| root.join(name)))
+        .filter(|folder| folder.is_dir())
+        .collect()
+}
+
 /// Find children with all required game sockets in a named parent.
 /// Shared files can be under any sibling or at the root. Auxiliary BIOS
 /// and device archives are checked by `resolve` with the firmware folder.
+/// A child with disks needs all of them where `resolve` looks.
 ///
 /// # Errors
 /// Returns an error if the archive cannot be inspected within the set limits.
@@ -395,12 +431,9 @@ pub fn merged_games(
     let Some(base) = named(registry, path).filter(|_| container(path) || path.is_dir()) else {
         return Ok(Vec::new());
     };
-    let children = registry
-        .games
-        .iter()
-        .filter(|g| g.set.archive_parent.or(g.set.parent) == Some(base.set.set_name))
-        .filter_map(|g| registry.resolve(g.set).ok().map(|layout| (g, layout)))
-        .filter(|(_, l)| l.disks.is_empty())
+    let root = path.parent().unwrap_or(Path::new(""));
+    let children = children(registry, base)
+        .filter(|(g, l)| disks(root, g, l).is_ok_and(|found| found.len() == l.disks.len()))
         .map(|(game, layout)| {
             let required = layout
                 .loads()

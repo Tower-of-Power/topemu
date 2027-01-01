@@ -25,7 +25,7 @@ pub(super) fn dispatch(mut args: impl Iterator<Item = OsString>) -> Result<(), S
     }
     let config = top_runtime::config::Config::default();
     let runtime = top_runtime::family::starting(family).ok_or(USAGE)?;
-    let start = if let Some(result) = runtime.whole_set(&path, &firmware, &config, true) {
+    let start = if let Some(result) = runtime.whole_set(&path, &firmware, &config, true, None) {
         let content = result.map_err(|e| e.to_string())?;
         runtime.prepare(&top_runtime::start::StartRequest {
             config: &config,

@@ -70,6 +70,7 @@ impl FamilyRuntime for Home {
         firmware: &Path,
         _: &Config,
         explicit: bool,
+        _: Option<&Path>,
     ) -> Option<Result<Content, StartError>> {
         if !explicit && self.scan_set(path).is_none() {
             return None;

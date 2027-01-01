@@ -3,7 +3,7 @@ use egui::{Id, Response, Ui, accesskit::Live};
 
 use top_i18n::t;
 
-use crate::design::{Button, Dialog, Tone, space, text};
+use crate::design::{Button, Dialog, Spinner, Tone, space, text};
 
 /// Keep startup warnings readable until dismissed, however long the list is.
 /// Returns true when the user dismisses it.
@@ -129,7 +129,7 @@ pub fn preparing(ui: &Ui, title: &str, name: &str) -> bool {
         ui.ctx(),
         |ui| {
             ui.horizontal(|ui| {
-                ui.spinner();
+                ui.add(Spinner::new(ui.spacing().interact_size.y));
                 ui.label(name);
             });
         },

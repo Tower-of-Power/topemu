@@ -84,7 +84,7 @@ pub(crate) fn find(
     let key = game_key(&bytes);
     let pair = saved(config, &source, &key)?
         .ok_or_else(|| invalid_pair(&source, "The cartridge has no saved pairing."))?;
-    let streaming = ngcd::stream_options(folders, config);
+    let streaming = ngcd::stream_options(folders);
     let directory = source.path.parent().unwrap_or(Path::new("."));
     let mut members = pair.members().to_vec();
     let mut missing = Vec::new();

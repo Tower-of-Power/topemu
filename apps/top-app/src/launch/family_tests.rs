@@ -481,6 +481,7 @@ fn arcade_mvs_launch_keeps_set_settings_and_allocates_a_valid_folder_identity() 
         Ready {
             id: content.id,
             line: None,
+            disc: None,
             start: Box::new(Cabinet),
         },
     )
@@ -548,16 +549,17 @@ fn saturn_menu_start_requests_the_selected_regions_boot_rom() {
     }
 }
 
-#[test]
-fn an_empty_drive_needs_no_cartridge_migration_or_attached_media() {
-    // Use a firmware-free session for the trial start. This exercises the
-    // folder journal and state file naming without any retail images.
-    let dir = tempfile::tempdir().unwrap();
-    let folders = Folders::load(dir.path().join("data"), dir.path().join("old")).unwrap();
+/// A Saturn start with this disc in its drive. A firmware-free session stands
+/// in for the trial start, so that no retail image is needed.
+fn saturn_start(
+    dir: &Path,
+    disc: Option<top_runtime::mdcd::CdToc>,
+) -> (Staged, Folders, top_runtime::config::ConfigFile) {
+    let folders = Folders::load(dir.join("data"), dir.join("old")).unwrap();
     let (config, _) = folders.start().unwrap();
     let mut image = vec![0; 0x1_0000];
     image[0xfff0] = 0xf4;
-    let trial = top_runtime::tool::prepare(Family::Wswan, &image, dir.path()).unwrap();
+    let trial = top_runtime::tool::prepare(Family::Wswan, &image, dir).unwrap();
     let family = Family::Saturn;
     let resolution = FamilyResolution {
         family,
@@ -574,11 +576,44 @@ fn an_empty_drive_needs_no_cartridge_migration_or_attached_media() {
         Ready {
             id: top_runtime::tool::empty_console(family).id,
             line: None,
+            disc,
             start: trial,
         },
     )
     .unwrap();
+    (staged, folders, config)
+}
+
+#[test]
+fn an_empty_drive_needs_no_cartridge_migration_or_attached_media() {
+    let dir = tempfile::tempdir().unwrap();
+    let (staged, folders, config) = saturn_start(dir.path(), None);
     assert!(staged.empty_console());
     assert_eq!(file_name(&staged.files), "saturn-empty.slot1.state");
     assert!(folders.library_save_names(&config.settings).is_empty());
+    assert!(!staged.diagnostic_media(None).is_disc_boot);
+}
+
+#[test]
+fn a_disc_is_logged_by_its_own_identity_and_never_as_empty_data() {
+    use top_core::CdTrack;
+
+    let dir = tempfile::tempdir().unwrap();
+    let disc = top_runtime::mdcd::CdToc::new(
+        vec![CdTrack {
+            start: 0,
+            index_one: 150,
+            data: true,
+        }]
+        .into_boxed_slice(),
+        177,
+    )
+    .unwrap();
+    let (staged, ..) = saturn_start(dir.path(), Some(disc));
+    assert_eq!(staged.rom_sha1(), None);
+    let media = staged.diagnostic_media(None);
+    assert!(media.is_disc_boot);
+    assert_eq!(media.discs.len(), 1);
+    // No evidence names the data track of this disc.
+    assert_eq!(media.content_sha1(), None);
 }
