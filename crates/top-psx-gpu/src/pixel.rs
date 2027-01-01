@@ -86,7 +86,8 @@ impl<const N: usize> Groups<N> {
         from_fn(|part| {
             let first = self.first[part];
             self.first[part] = first.wrapping_add(self.stride[part]);
-            self.offsets[part].map(|offset| (first.wrapping_add(offset) >> FRACTION & 0xff) as u16)
+            let offsets = &self.offsets[part];
+            from_fn(|i| (first.wrapping_add(offsets[i]) >> FRACTION & 0xff) as u16)
         })
     }
 }
@@ -217,8 +218,8 @@ impl<'a> Canvas<'a> {
             self.work += cache.read(self.memory, texture, texels, || {
                 let [u, v] = places.next();
                 [
-                    u.map(|u| (u & u16::from(keep[0])) | u16::from(set[0])),
-                    v.map(|v| (v & u16::from(keep[1])) | u16::from(set[1])),
+                    from_fn(|i| (u[i] & u16::from(keep[0])) | u16::from(set[0])),
+                    from_fn(|i| (v[i] & u16::from(keep[1])) | u16::from(set[1])),
                 ]
             });
         } else {
@@ -327,7 +328,7 @@ fn modulate(
 ) -> Lanes {
     let products = from_fn(|part| {
         let colour = &colours[part];
-        let texel = texels.map(|texel| texel >> (5 * part) & 0x1f);
+        let texel: Lanes = from_fn(|i| texels[i] >> (5 * part) & 0x1f);
         match generation {
             Generation::Early => from_fn(|i| (colour[i] >> 3) * texel[i] / 2),
             Generation::Later => from_fn(|i| colour[i] * texel[i] / 16),

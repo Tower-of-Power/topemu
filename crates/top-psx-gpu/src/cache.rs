@@ -109,8 +109,8 @@ impl Cache {
             let [u, v] = coordinates();
             let places: [u32; LANES] =
                 from_fn(|i| index(x + u32::from(u[i] >> SHIFT), y + u32::from(v[i])) as u32);
-            let slots = places.map(|at| {
-                let (line, column) = (at / WIDTH as u32, at % WIDTH as u32);
+            let slots: [u32; LANES] = from_fn(|i| {
+                let (line, column) = (places[i] / WIDTH as u32, places[i] % WIDTH as u32);
                 line * STRIDE as u32 + column / WORDS as u32 % STRIDE as u32
             });
             let places = places.iter().zip(&slots).zip(&u);
