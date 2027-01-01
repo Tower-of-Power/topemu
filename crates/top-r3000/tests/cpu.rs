@@ -897,11 +897,11 @@ fn cache_refill_extent() {
 }
 
 /// A loop of nine instructions that runs five times, after the steps that
-/// prepare it.
+/// prepare it. They clear r20, so that `control` stays in no register.
 fn counting_loop(control: u32) -> Machine {
     let mut program = cache_control(control);
     program.extend(with(
-        &[(8, 5), (9, 0x8000_6000), (10, 3), (1, 0x0000_0401)],
+        &[(20, 0), (8, 5), (9, 0x8000_6000), (10, 3), (1, 0x0401)],
         &[mtc0(1, 12)],
     ));
     let steps = program.len();
