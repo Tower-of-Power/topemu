@@ -586,9 +586,11 @@ mod tests {
         crate::design::install(&ctx);
         let mut log = ConsoleLog::default();
         let draw = |log: &mut ConsoleLog| {
-            let _ = ctx.run_ui(egui::RawInput::default(), |ui| {
+            let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
                 assert!(log.show(ui).is_none());
             });
+            assert!(!output.shapes.is_empty());
+            output.textures_delta.clear();
         };
         draw(&mut log);
         for level in Level::ALL {
