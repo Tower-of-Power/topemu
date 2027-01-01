@@ -44,7 +44,7 @@
 //!    the near position, and hills win.
 //! 4. **Background colours.** Mountains take PROM entries 0, 4, 8 and 12,
 //!    hills 0–3, city 16–19.
-//! 5. **Sprites.** Y, attribute (bit 7 flip Y, bit 6 flip X, bits 0–5
+//! 5. **Sprites.** Y, attribute (bit 7 flip Y, bit 6 flip X, bits 0–3
 //!    colour), code, X. 16 × 16 pixels, two bits each, the first ROM is the
 //!    high plane. The lookup table gives one of 32 colours, and colour 0 is
 //!    transparent. In each group of 64 bytes the first sprite is in front.
@@ -358,7 +358,7 @@ fn sprites(hw: &Hardware, art: &Art, line: usize, pens: &mut Line) {
             }
             let row = (row - 257) ^ if attribute & 0x80 != 0 { 15 } else { 0 };
             let mirror = if attribute & 0x40 != 0 { 15 } else { 0 };
-            let colours = attribute << 3;
+            let colours = (attribute & 15) << 3;
             let at = usize::from(code & 0x7f) * 256 + row * 16;
             // The left column is at pixel x + 129.
             for column in 0..16 {
