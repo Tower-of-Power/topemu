@@ -10,6 +10,9 @@
 //! names the game key inside. Used on NAOMI M2 cartridges, ST-V, Model 2 and
 //! Model 3.
 //!
+//! \[1] and \[2] are the same work, so the sections below are `single-source`
+//! unless they say something else.
+//!
 //! ## Interface
 //!
 //! [`Sega315_5881::begin`] starts a stream. [`Sega315_5881::clock`] takes one
@@ -21,7 +24,9 @@
 //! ## Cipher
 //!
 //! Counter mode over two Feistel networks of four rounds, with the structure
-//! of the CPS-2 program cipher.
+//! of the CPS-2 program cipher. `cipher.rs` specifies the rounds and how a key
+//! selects them. `tables.rs` holds the S-boxes, the wiring of the key bits and
+//! the code trees of the stream format.
 //! ```text
 //! seed      = first(source address bits 15..0, game key, sequence key)
 //! plaintext = second(ciphertext, game key, sequence key, seed)
@@ -46,21 +51,21 @@
 //! ## Behaviour and quirks
 //!
 //! 1. Two output bytes make one word, the first in the low half. Hosts with
-//!    big-endian processors swap it \[1,2].
+//!    big-endian processors swap it \[1,2]. `single-source`.
 //! 2. A block starts at a word of the source. What is left of the last word
 //!    of the block before it is skipped. \[1] states the same rule through a
 //!    count of remaining bits. After a compressed block and then a plain one
-//!    it reuses an old count, which is not reproduced here.
+//!    it reuses an old count, which is not reproduced here. `choice`, U-5849.
 //! 3. The code tree depends on the place in the line: the first byte, each
 //!    of the last seven, or any other. \[1] finds the last seven with the low
 //!    three bits of the column, which is the same for widths that are a
 //!    multiple of eight. Only the distance to the end fits other widths,
-//!    because then no run passes the end.
+//!    because then no run passes the end. `choice`, U-5849.
 //! 4. The line above survives from block to block and from stream to stream
-//!    \[1]. It is zero after power-on. Single-source.
+//!    \[1]. It is zero after power-on. `single-source`.
 //! 5. The counter is the address of each word, so a stream that starts in
 //!    the middle of another one deciphers the same way. It takes 16 bits, and
-//!    boards place work RAM at a multiple of 65536 words \[1].
+//!    boards place work RAM at a multiple of 65536 words \[1]. `single-source`.
 //!
 //! ## Known unknowns
 //!
@@ -68,7 +73,7 @@
 //! others never change among the chips that were read \[1]. Two halves of
 //! S-boxes are unknown for the same reason (`tables`). No known key reaches
 //! them. How long the chip needs for a word is not measured. U-6052 tracks
-//! its strobes and its ready flag.
+//! its strobes and its ready flag. U-5849 has two cases of the stream format.
 //!
 //! ## References
 //!
@@ -87,7 +92,7 @@
 
 use cipher::Cipher;
 use tables::{CODE_BITS, CODES};
-use top_state::{StateError, pod_enum, pod_struct};
+use top_state::{MemBlock, StateError, Stateful, pod_enum, pod_struct};
 
 mod cipher;
 mod tables;
@@ -199,6 +204,12 @@ impl State {
     #[must_use]
     pub const fn source(&self) -> u32 {
         self.source
+    }
+
+    /// Sequence key of the stream.
+    #[must_use]
+    pub const fn sequence(&self) -> u16 {
+        self.sequence
     }
 
     fn valid(&self) -> bool {
@@ -376,6 +387,10 @@ impl Sega315_5881 {
 
     /// Give the next output word, or take `word`, the one at
     /// [`State::source`], and give None.
+    ///
+    /// An output word can be ready without a source word. Then `word` is
+    /// ignored and [`State::source`] does not move. So a board may offer a word
+    /// that the chip never takes, also one past the end of its ROM.
     pub fn clock(&mut self, word: u16) -> Option<u16> {
         loop {
             match self.state.step() {
@@ -393,17 +408,37 @@ impl Sega315_5881 {
             }
         }
     }
+}
 
-    /// Continue from a saved position.
-    ///
-    /// # Errors
-    /// Rejects a position that the decoder cannot reach, without a change.
-    pub fn load(&mut self, state: &State) -> Result<(), StateError> {
-        if !state.valid() {
-            return Err(StateError::InvalidScalar);
-        }
+impl Stateful for Sega315_5881 {
+    type Scalars = State;
+    type Config = ();
+
+    const CHUNK: [u8; 4] = *b"5881";
+    const VERSION: u16 = 1;
+
+    fn config(&self) -> &() {
+        &()
+    }
+
+    fn save_scalars(&self, out: &mut State) {
+        *out = self.state;
+    }
+
+    fn load_scalars(&mut self, state: &State) {
         self.cipher = Cipher::new(self.key, state.sequence);
         self.state = *state;
-        Ok(())
     }
+
+    fn validate(state: &State, (): &()) -> Result<(), StateError> {
+        if state.valid() {
+            Ok(())
+        } else {
+            Err(StateError::InvalidScalar)
+        }
+    }
+
+    fn blocks<F: FnMut(&MemBlock)>(&self, _: F) {}
+
+    fn blocks_mut<F: FnMut(&mut MemBlock)>(&mut self, _: F) {}
 }

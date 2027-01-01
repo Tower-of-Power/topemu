@@ -16,6 +16,7 @@ top-bus = { path = "../top-bus" }
 top-disc = { path = "../top-disc" }
 top-eeprom-93c46 = { path = "../top-eeprom-93c46" }
 top-gdrom = { path = "../top-gdrom" }
+top-sega-315-5881 = { path = "../top-sega-315-5881" }
 top-sh7750 = { path = "../top-sh7750" }
 top-state = { path = "../top-state" }
 top-time = { path = "../top-time" }
@@ -23,4 +24,4 @@ top-z80 = { path = "../top-z80" }
 
 [package.metadata.top-arch]
 layer = "family"
-deps = ["top-disc", "top-eeprom-93c46", "top-gdrom", "top-sh7750", "top-z80"]
+deps = ["top-disc", "top-eeprom-93c46", "top-gdrom", "top-sega-315-5881", "top-sh7750", "top-z80"]

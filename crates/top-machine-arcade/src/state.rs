@@ -85,7 +85,13 @@ impl Parameters {
                 }
             }
             DriverConfig::Midway(_, wiring) => hash.update([wiring as u8]),
-            DriverConfig::Naomi(cfg) => hash.update(cfg.identity_bytes()),
+            DriverConfig::Naomi(cfg) => {
+                hash.update(cfg.identity_bytes());
+                // Only a cartridge with a 315-5881 has one.
+                if let Some(key) = cfg.cart_key {
+                    hash.update(key.to_be_bytes());
+                }
+            }
         }
         hash.update(regions.digest);
         let mut fingerprint = [0; 16];
@@ -839,6 +845,11 @@ fn arcade_layouts_are_locked() {
         naomi::CHUNK_CART_SERIAL,
         1,
         file::layout::<top_x76f100::State>(),
+    );
+    file::assert_locked_layout(
+        naomi::CHUNK_CART_CIPHER,
+        1,
+        file::layout::<top_sega_315_5881::State>(),
     );
     file::assert_locked_layout(
         naomi::CHUNK_EEPROMS,
