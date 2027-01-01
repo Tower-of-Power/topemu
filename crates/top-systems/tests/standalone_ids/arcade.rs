@@ -446,7 +446,7 @@ fn cps3_arcade_identity_and_file_restore_bind_the_mounted_lanes() {
     let game = REGISTRY.game("cps3_test").unwrap();
     assert_eq!((BoardId::Cps3 as u16, BoardId::Cps3.key()), (5, "cps3"));
     assert_eq!(game.driver.board_id, BoardId::Cps3);
-    assert_eq!(game.driver.epoch, 1);
+    assert_eq!(game.driver.epoch, 2);
     let regions = assemble_regions(&REGISTRY.resolve(game.set).unwrap(), &[][..]).unwrap();
     let boot = |battery: Option<&[u8]>| Arcade::from_game(game, &regions, &[], battery, INSTANCE);
     assert!(boot(Some(&[0; 127])).is_err());
@@ -455,7 +455,7 @@ fn cps3_arcade_identity_and_file_restore_bind_the_mounted_lanes() {
     assert_eq!(system.arcade_fingerprint(), other.arcade_fingerprint());
     assert_eq!(
         u128::from_be_bytes(system.arcade_fingerprint()),
-        0x5267_675a_ffa0_02c0_e200_108c_0934_7913
+        0xe3f5_e92b_edb3_75f6_4c63_7481_7691_bc62
     );
     let mut input = CabinetInput::IDLE;
     input.players[0].bits = PlayerInput::LEFT | PlayerInput::BUTTONS;
@@ -714,7 +714,7 @@ fn atomiswave_board_eight_identity_chunks_and_file_restore() {
         (8, "atomiswave")
     );
     assert_eq!(game.driver.board_id, BoardId::Atomiswave);
-    assert_eq!(game.driver.epoch, 4);
+    assert_eq!(game.driver.epoch, 5);
     assert_eq!(game.driver.clock.numerator.get(), 529_200_000_000);
     assert_eq!(game.driver.dips.len(), 1);
     assert_eq!(game.driver.nvram.len(), 2);
@@ -852,7 +852,7 @@ fn assert_naomi_v2_directory(file: &[u8]) {
 fn assert_naomi_driver_metadata(game: &top_systems::arcade::GameDef) {
     assert_eq!((BoardId::Naomi as u16, BoardId::Naomi.key()), (9, "naomi"));
     assert_eq!(game.driver.board_id, BoardId::Naomi);
-    assert_eq!(game.driver.epoch, 11);
+    assert_eq!(game.driver.epoch, 12);
     assert_eq!(game.driver.clock.numerator.get(), 529_200_000_000);
     assert_eq!(game.driver.dips.len(), 1);
     assert_eq!(game.driver.nvram.len(), 3);
