@@ -312,6 +312,25 @@ impl Machine {
         Ok(())
     }
 
+    /// Runs one part of a step like [`Machine::advance`], or a stretch of
+    /// instructions in place of one: all that no device takes part in, up to
+    /// the first that reaches `target`, a tick of the time grid (crate note
+    /// 22). Returns the number of parts that it stands for.
+    pub(crate) fn advance_to(&mut self, target: u64) -> Result<u32, Halt> {
+        if self.board.stopped > 0 {
+            self.advance()?;
+            return Ok(1);
+        }
+        self.ready()?;
+        self.board.begin_stretch(target);
+        self.cpu.set_irq(self.board.cpu_line());
+        let steps = self.cpu.run(&mut self.board, &mut self.geometry);
+        // The stretch has charged every clock already.
+        self.finish_instruction(0);
+        self.board.end_part();
+        Ok(steps)
+    }
+
     fn instruction(&mut self) -> Step {
         self.cpu.set_irq(self.board.cpu_line());
         let step = self.cpu.step(&mut self.board, &mut self.geometry);

@@ -127,6 +127,18 @@
 //!     the launch identity and the graphics chunk bind that revision so a
 //!     state cannot change which chip executes an unfinished command.
 //!
+//! 22. **Stretches.** What devices do between two events of theirs depends
+//!     on the clocks that pass and not on how they are divided. With no
+//!     debugger attached, the processor therefore runs a stretch of
+//!     instructions, and the devices catch up at its end. A stretch ends with
+//!     the first instruction that reaches a device register, the target of the
+//!     run, or the clock of the next event: a display edge, a sound sample, an
+//!     interrupt of a timer, the end of a processor window, whatever the other
+//!     devices wait for, and the clock from which the host has to read a frame
+//!     of the disc. While a channel can run, it is one instruction. Memory,
+//!     picture, sound and the saved state are those of a machine that stops
+//!     after each instruction.
+//!
 //! Debugger events and stops: [`debug`].
 //!
 //! # What is not written yet

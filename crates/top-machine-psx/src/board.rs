@@ -7,7 +7,7 @@ use alloc::{boxed::Box, vec::Vec};
 use top_disc::{CdMedia, DiscSet, Frame, Lid, LidAction, LidError, MediaFault};
 use top_mdec::Mdec;
 use top_psx::{
-    Access, ConsoleProfile, ConsoleRegion, ControllerPort, DigitalPad, Dma, Expansion2,
+    Access, ConsoleProfile, ConsoleRegion, ControllerPort, Device, DigitalPad, Dma, Expansion2,
     FrontSockets, GpuGeneration, InterruptController, MemoryCard, MemoryControl, ParallelPort,
     Region, SerialPort, SerialTransceiver, Source, Timers, VideoStandard,
     card::CardMemory,
@@ -36,7 +36,7 @@ use crate::{
 pub(crate) const PART: u32 = 512;
 
 /// Clocks before the drive reads a frame from which on the host fetches it
-/// (crate note 18). No part of a step is this long.
+/// (crate note 18). No part of a step and no stretch is this long.
 pub(crate) const FETCH_AHEAD: u32 = 0x1_0000;
 
 /// Extra clocks of a load (crate note 2).
@@ -136,10 +136,12 @@ pub struct Board {
     time: PsxTimebase,
     /// System clocks since power on, up to which the devices have run.
     pub(crate) clock: u64,
-    /// Clocks charged to the present instruction, and how many of them the
-    /// devices have run.
+    /// Clocks charged to the present stretch of instructions (crate note 22),
+    /// and how many of them the devices have run.
     charged: u32,
     passed: u32,
+    /// The stretch ends with the instruction that brings `charged` here.
+    reach: u32,
     /// Whether the present instruction has fetched a word.
     fetched: bool,
     /// DMA channels inside a chopped burst, one bit each.
@@ -271,6 +273,7 @@ impl Board {
             clock: 0,
             charged: 0,
             passed: 0,
+            reach: 0,
             fetched: false,
             open: 0,
             window: 0,
@@ -335,7 +338,7 @@ impl Board {
     /// Channel 2, including the current position in a drawing list.
     #[must_use]
     pub const fn gpu_dma(&self) -> &top_psx::Channel {
-        self.dma.channel(top_psx::Device::Gpu)
+        self.dma.channel(Device::Gpu)
     }
 
     #[must_use]
@@ -512,8 +515,91 @@ impl Board {
         self.sync_interrupts();
     }
 
-    /// Ends an instruction: charges the core's own clocks and runs the
-    /// devices to its end.
+    /// Begins a stretch of instructions that ends where a device or `target`,
+    /// a tick of the time grid, needs the board (crate note 22).
+    pub(crate) fn begin_stretch(&mut self, target: u64) {
+        self.reach = self.quiet(target);
+    }
+
+    /// Clocks for which the processor can run on without the devices. Too few
+    /// are never wrong: the stretch then ends early and another one begins.
+    fn quiet(&self, target: u64) -> u32 {
+        let started = self.busy_channels();
+        if self.gpu_store.is_some()
+            || started != 0 && self.window == 0 && self.dma.winner(self.requests(started)).is_some()
+        {
+            return 0;
+        }
+        let tick = self.time.system_clock();
+        let clocks = target
+            .saturating_sub(self.edge())
+            .min(self.beam.left())
+            .div_ceil(tick)
+            .min(u64::from(self.to_sample())) as u32;
+        let decoding = [Device::MdecIn, Device::MdecOut]
+            .iter()
+            .any(|device| started & 1 << device.index() != 0);
+        [
+            (self.window > 0).then_some(self.window),
+            self.device_wait(),
+            self.timer_wait(),
+            self.read_ahead(),
+            self.mdec.wait().filter(|_| decoding),
+        ]
+        .into_iter()
+        .flatten()
+        .fold(clocks, u32::min)
+    }
+
+    /// Clocks until a device next does something that the others can see. The
+    /// display, the timers and the sound have their own.
+    fn device_wait(&self) -> Option<u32> {
+        [
+            self.drive.wait(&self.cdc),
+            self.controller.wait(),
+            self.front.wait(),
+            self.gpu.wait(),
+        ]
+        .into_iter()
+        .flatten()
+        .min()
+    }
+
+    /// Clocks until a timer next raises its interrupt, or fewer. One that
+    /// counts lines does it at a display edge.
+    fn timer_wait(&self) -> Option<u32> {
+        let clocks = |which| {
+            let ticks = self.timers.timer(which).ticks_to_interrupt()?;
+            match self.timers.clock_source(which) {
+                ClockSource::System => Some(ticks),
+                ClockSource::SystemDiv8 => Some(ticks * 8 - (self.clock % 8) as u32),
+                ClockSource::Dot => {
+                    let left = self.beam.dots_left(ticks, self.time, self.gpu.display());
+                    u32::try_from(left.div_ceil(self.time.system_clock())).ok()
+                }
+                ClockSource::HBlank => None,
+            }
+        };
+        Which::ALL.into_iter().filter_map(clocks).min()
+    }
+
+    /// Clocks until [`Board::fetch`] has to look at the disc again.
+    fn read_ahead(&self) -> Option<u32> {
+        let (_, media) = self.disc()?;
+        match self.drive.due(media)?.1 {
+            0 => Some(0),
+            near if near < FETCH_AHEAD => None,
+            far => Some(far - FETCH_AHEAD + 1),
+        }
+    }
+
+    /// Clocks until the sound chip makes its next sample.
+    fn to_sample(&self) -> u32 {
+        SAMPLE_DIVIDER - (self.clock % u64::from(SAMPLE_DIVIDER)) as u32
+    }
+
+    /// Ends a stretch: charges the core's own clocks, if they are not charged
+    /// yet, and runs the devices to its end.
     pub(crate) fn finish(&mut self, cycles: u32) {
         self.charged += cycles;
         self.catch_up();
@@ -522,7 +608,14 @@ impl Board {
         self.fetched = false;
     }
 
-    /// Runs the devices to the present position of the instruction.
+    /// Runs the devices to the present position of the instruction, before it
+    /// reaches one of them. The stretch ends with this instruction.
+    fn settle(&mut self) {
+        self.catch_up();
+        self.reach = 0;
+    }
+
+    /// Runs the devices to the last clock charged.
     fn catch_up(&mut self) {
         let clocks = self.charged - self.passed;
         self.passed = self.charged;
@@ -569,14 +662,10 @@ impl Board {
             // The clock with a display edge is a round of its own, so that
             // the edge comes before the timer counts in it.
             let to_edge = self.beam.left().div_ceil(tick);
-            let to_sample = u64::from(SAMPLE_DIVIDER) - self.clock % u64::from(SAMPLE_DIVIDER);
             let round = left
                 .min((to_edge - 1).max(1) as u32)
-                .min(to_sample as u32)
-                .min(self.drive.wait(&self.cdc).unwrap_or(u32::MAX).max(1))
-                .min(self.controller.wait().unwrap_or(u32::MAX).max(1))
-                .min(self.front.wait().unwrap_or(u32::MAX).max(1))
-                .min(self.gpu.wait().unwrap_or(u32::MAX));
+                .min(self.to_sample())
+                .min(self.device_wait().unwrap_or(u32::MAX).max(1));
             self.round(round);
             left -= round;
         }
@@ -986,7 +1075,7 @@ impl Board {
 
     /// One bit for each DMA channel that is started.
     pub(crate) fn busy_channels(&self) -> u8 {
-        top_psx::Device::ALL
+        Device::ALL
             .into_iter()
             .filter(|&device| self.dma.channel(device).busy())
             .fold(0, |bits, device| bits | 1 << device.index())
@@ -1029,7 +1118,7 @@ impl Bus for Board {
             Region::Scratchpad(offset) => peek(self.scratchpad.bytes(), offset, width),
             Region::Firmware(offset) => peek(&self.firmware, offset, width),
             _ => {
-                self.catch_up();
+                self.settle();
                 let value = self.read_device(region, width);
                 self.sync_interrupts();
                 value
@@ -1045,7 +1134,7 @@ impl Bus for Board {
             Region::Scratchpad(offset) => poke(&mut self.scratchpad, offset, width, value),
             Region::Firmware(_) => {}
             region => {
-                self.catch_up();
+                self.settle();
                 self.write_device(region, width, value);
             }
         }
@@ -1060,10 +1149,16 @@ impl Bus for Board {
             // A device register takes the word with the other bytes zero
             // (`choice`).
             region => {
-                self.catch_up();
+                self.settle();
                 self.write_device(region, Width::Word, value & mask);
             }
         }
         Ok(())
+    }
+
+    fn spend(&mut self, cycles: u32) -> bool {
+        self.charged += cycles;
+        self.fetched = false;
+        self.charged < self.reach
     }
 }

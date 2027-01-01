@@ -98,16 +98,16 @@ pub(crate) fn execute<X: Exec>(
     let mut result = Ok(());
     // A stop inside a step brings the target nearer.
     while machine.board.edge() < exec.target() {
-        match machine.observed_part(exec, sinks) {
-            Ok(false) => {}
-            Ok(true) => break,
+        let parts = match machine.observed_part(exec, sinks) {
+            Ok(Some(parts)) => parts,
+            Ok(None) => break,
             Err(Halt::Media(fault)) => {
                 result = Err((machine.now(), fault));
                 break;
             }
             Err(Halt::Horizon) => unreachable!("a target is before the end of emulated time"),
-        }
-        exec.count(|counters| counters.masters[usize::from(CPU)].steps += 1);
+        };
+        exec.count(|counters| counters.masters[usize::from(CPU)].steps += u64::from(parts));
         if let (Some(record), Some(events)) = (cd, &mut machine.board.cd_events)
             && !events.is_empty()
         {

@@ -76,7 +76,7 @@ impl Program {
     }
 
     /// Writes the status register of coprocessor 0.
-    fn status(&mut self, value: u32) {
+    pub(crate) fn status(&mut self, value: u32) {
         self.set(T0, value);
         self.0.push(0x4080_0000 | T0 << 16 | 12 << 11);
     }
@@ -823,7 +823,7 @@ pub(crate) fn idle(machine: &mut Machine, clocks: u32) -> Result<(), Halt> {
 }
 
 /// The console with a disc in it, after its motor has started.
-fn turning_disc(discs: Vec<CdMedia>) -> Machine {
+pub(crate) fn turning_disc(discs: Vec<CdMedia>) -> Machine {
     let mut program = Program::start();
     program.store(0x1f80_1018, 0x0002_0843);
     let length = program.0.len();
@@ -836,7 +836,7 @@ fn turning_disc(discs: Vec<CdMedia>) -> Machine {
 }
 
 /// Sends a command and expects its acknowledge.
-fn disc_command(machine: &mut Machine, number: u32, parameters: &[u32]) {
+pub(crate) fn disc_command(machine: &mut Machine, number: u32, parameters: &[u32]) {
     for &parameter in parameters {
         disc_write(machine, 2, parameter);
     }
