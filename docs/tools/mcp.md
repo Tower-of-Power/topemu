@@ -1134,6 +1134,7 @@ and `{"key":"1","pressed":false}` to release it. Port numbers start at 0.
 | Dreamcast (auto-detected disc) | `start`, RetroPad `b`, `a`, `y`, `x` for Dreamcast A, B, X, Y respectively. `l` and `r` pull the triggers fully. The stick stays centred. | None |
 | `intv` | One of the 16 compass points (`n`, `nne`, `ne`, …), `top`, `bottom-left`, `bottom-right`, digits, `clear`, `enter` | None |
 | `odyssey2` | `fire` and keyboard digits on port 0. Use `input.key` for letters and other key labels. | None |
+| PlayStation (auto-detected disc) | `start`, `select`, RetroPad `b`, `a`, `y`, `x` for Cross, Circle, Square, Triangle respectively, `l`, `r`, `l2`, `r2` | None |
 
 Atari console presses last for `step_frames` (1 through 600, default 1).
 The release is submitted at the stopping cut, even on a breakpoint.

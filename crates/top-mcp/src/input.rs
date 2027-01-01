@@ -5,7 +5,8 @@
 
 use serde_json::{Value, json};
 use top_host_api::{
-    DeviceInput, DevicePath, DomainId, HostEvent, HostEventKind, KeySet, a5200, keys::KeySpec,
+    DeviceControls, DeviceInput, DevicePath, DomainId, HostEvent, HostEventKind, KeySet, a5200,
+    keys::KeySpec,
 };
 use top_session::{A5200_KEYPAD, coleco, intv, odyssey2};
 
@@ -115,6 +116,7 @@ pub(crate) enum Layout {
     Dreamcast,
     Intv,
     Odyssey2,
+    PlayStation,
     Pad,
 }
 
@@ -130,7 +132,18 @@ impl Layout {
             "Dreamcast" | "dc" => Self::Dreamcast,
             "Intellivision" | "intv" => Self::Intv,
             "Odyssey² / Videopac" | "odyssey2" => Self::Odyssey2,
+            "PlayStation" | "psx" => Self::PlayStation,
             _ => Self::Pad,
+        }
+    }
+
+    /// The controls of a pad that takes only device input. Each one names its
+    /// `RetroPad` position.
+    fn declared(self) -> Option<&'static DeviceControls> {
+        match self {
+            Self::Dreamcast => Some(&top_session::dc::CONTROLS),
+            Self::PlayStation => Some(&top_session::psx::PAD_CONTROLS),
+            _ => None,
         }
     }
 
@@ -235,6 +248,10 @@ impl Layout {
             return Err(ToolError::new("This controller requires port 0 or 1."));
         }
         let path = DevicePath::port(port);
+        if let Some(controls) = self.declared() {
+            let input = declared_input(controls, mask)?;
+            return Ok(HostEventKind::Device { path, input });
+        }
         let on = |bit: u32| mask & (1_u64 << bit) != 0;
         let buttons = u16::try_from(mask & u64::from(u16::MAX)).unwrap_or_default();
         Ok(match self {
@@ -261,10 +278,6 @@ impl Layout {
                 input: disc(mask)?,
             },
             Self::Coleco => device(path, u32::from(buttons)),
-            Self::Dreamcast => HostEventKind::Device {
-                path,
-                input: dreamcast(mask)?,
-            },
             _ => HostEventKind::Pad { port, buttons },
         })
     }
@@ -323,11 +336,11 @@ fn device(path: DevicePath, actions: u32) -> HostEventKind {
 /// Use the same positions and spring values as the desktop. A digital
 /// shoulder press pulls its trigger all the way. The D-pad is independent
 /// of the stick, whose zero position would be the upper left corner.
-fn dreamcast(mut mask: u64) -> Result<DeviceInput> {
+fn declared_input(controls: &DeviceControls, mut mask: u64) -> Result<DeviceInput> {
     use top_host_api::controls::{ControlKind, Hint, Rest, Side};
 
     let mut input = DeviceInput::default();
-    for control in top_session::dc::CONTROLS.controls {
+    for control in controls.controls {
         let button = match control.hint {
             Hint::Pad(id) => 1 << id,
             Hint::Trigger(Side::Left) => 1 << 10,
@@ -409,7 +422,8 @@ impl Session {
         }
         let layout = self.layout();
         if buttons.is_some()
-            && !matches!(layout, Layout::Pad | Layout::Atari2600 | Layout::Dreamcast)
+            && !matches!(layout, Layout::Pad | Layout::Atari2600)
+            && layout.declared().is_none()
         {
             return layout.mask(value);
         }

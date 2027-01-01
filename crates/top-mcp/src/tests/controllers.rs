@@ -5,7 +5,7 @@
 use std::{cell::RefCell, fs, num::NonZeroU64, rc::Rc};
 
 use serde_json::json;
-use top_core::{a8, a2600, a5200, cartridge, coleco, intv, odyssey2};
+use top_core::{a8, a2600, a5200, cartridge, coleco, intv, odyssey2, psx};
 use top_host_api::{
     AudioSink, CoreSession, DeviceInput, DevicePath, Effect, EffectSink, ExecutionPhase,
     FrameOutputs, HostEvent, KeySet, PcmBatch, RunControl, RunOutcome, StopReason, TapeStatus,
@@ -13,7 +13,7 @@ use top_host_api::{
 };
 use top_session::{
     A8Session, A2600Session, A2600Settings, A5200Seed, A5200Session, ColecoSession, IntvSession,
-    Odyssey2Session,
+    Odyssey2Session, PsxSession,
     a8::{A8Boot, A8FirmwareOrigin},
     coleco::ColecoBoot,
     intv::IntvBoot,
@@ -257,6 +257,17 @@ fn supercharger() -> A2600Session {
     .unwrap()
 }
 
+fn playstation() -> PsxSession {
+    PsxSession::boot(
+        psx::ConsoleProfile::new(psx::MainBoard::Pu18, psx::ConsoleRegion::NorthAmerica),
+        vec![0; 0x8_0000].into(),
+        psx::DiscSet::default(),
+        [None; 2],
+        INSTANCE,
+    )
+    .unwrap()
+}
+
 impl Host {
     fn cd_board(&self, program: &[u16]) -> Box<dyn Machine> {
         self.board("Mega CD", mega_cd(program), top_session::NativeSession::cut)
@@ -333,6 +344,7 @@ impl Opener for Host {
             "a8" => self.board("Atari XEGS", xegs(request)?, A8Session::cut),
             "dc" => self.dreamcast(false),
             "dc-blocks" => self.dreamcast(true),
+            "psx" => self.board("PlayStation", playstation(), PsxSession::cut),
             "coleco" => {
                 let mut core = ColecoSession::boot(
                     ColecoBoot {
@@ -520,6 +532,44 @@ fn dreamcast_pad_uses_the_declared_buttons_and_centres_the_stick() {
         )
         .is_err()
     );
+}
+
+#[test]
+fn playstation_pad_takes_the_retropad_names() {
+    let (mut server, record) = open("psx");
+    let names = [
+        "b", "y", "select", "start", "up", "down", "left", "right", "a", "x", "l", "r", "l2", "r2",
+    ];
+    for (bit, name) in names.into_iter().enumerate() {
+        call(&mut server, "input.set", json!({"buttons":[name]})).unwrap();
+        assert_eq!(record.borrow().now.stick.actions, 1 << bit, "{name}");
+    }
+    call(
+        &mut server,
+        "input.tap",
+        json!({"buttons":["start", "b"],"hold_frames":2,"wait_frames":1}),
+    )
+    .unwrap();
+    let held: Vec<_> = record
+        .borrow()
+        .fields
+        .iter()
+        .map(|field| field.stick.actions)
+        .collect();
+    assert_eq!(held, [9, 9, 0]);
+
+    call(
+        &mut server,
+        "input.set",
+        json!({"port":1,"buttons":["start"]}),
+    )
+    .unwrap();
+    for refused in [
+        json!({"buttons":["l3"]}),
+        json!({"port":2,"buttons":["start"]}),
+    ] {
+        assert!(call(&mut server, "input.set", refused).is_err());
+    }
 }
 
 #[test]
