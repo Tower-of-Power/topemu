@@ -5,6 +5,10 @@
 //! | --- | --- | --- |
 //! | A pair of paddles | button of the first (bit 0) and of the second (8) | the two knobs (0, 1), 0 to 65,535 steps of resistance |
 //!
+//! The resistance falls while a player turns the knob to the right, and games
+//! put the object at the right for a low one. So the left end of a knob is
+//! 65,535 and the right end is 0, as for the paddles of the Atari 8-bit.
+//!
 //! A `Device` sample becomes the machine's paddle sample, the same one that the
 //! older `AtariPaddles` event gives. That event stays. The other controllers
 //! of a jack have no declaration yet.
@@ -32,8 +36,8 @@ const fn knob(key: &'static str, label: &'static str, slot: u8) -> ControlSpec {
         label,
         kind: ControlKind::Absolute {
             slot,
-            low: 0,
-            high: 65_535,
+            low: 65_535,
+            high: 0,
             rest: Rest::Stays,
             travel: None,
         },

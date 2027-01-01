@@ -45,7 +45,7 @@ fn cps2_registered_panels_refuse_the_media_of_another_set() {
             assert!(game.driver.dips.is_empty() && game.driver.nvram.len() == 1);
             assert_eq!(wiring(game), Some((Profile::Protected, panel)), "{name}");
             let orientation = if name == "19xx" {
-                ScreenOrientation::Rot270
+                ScreenOrientation::Rot90
             } else {
                 ScreenOrientation::Rot0
             };
@@ -112,7 +112,7 @@ fn cps2_every_revision_resolves_to_a_whole_board() {
             .iter()
             .any(|family| name.starts_with(family));
         let orientation = if rotated {
-            ScreenOrientation::Rot270
+            ScreenOrientation::Rot90
         } else {
             ScreenOrientation::Rot0
         };

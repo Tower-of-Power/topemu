@@ -223,7 +223,7 @@ independent video select, even on an unusual lock value. The stock
 `$FD` path selects TIA.
 
 In the 2600 regime use [ADR-0020] §2.1 exactly in TIA clocks. Use real wraps
-including RSYNC, qualify a falling VSYNC after two wraps high, and force
+including RSYNC, qualify a falling VSYNC after one line high, and force
 a cut at the 675th wrap. A concurrent qualified fall wins. A stuck high
 must fall and rise before rearming. Stage TIA writes for their next
 colour-clock effect and discover the cut before stepping past it
