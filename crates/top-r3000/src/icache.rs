@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 //! The 4 KiB instruction cache (specification notes 10 and 11).
 
+use crate::decode::{Op, Word, decode};
 use top_state::pod_struct;
 
 /// Words held by the cache.
@@ -39,7 +40,7 @@ pub(crate) const fn cached(address: u32) -> bool {
     address < 0xa000_0000
 }
 
-const fn word_index(address: u32) -> usize {
+pub(crate) const fn word_index(address: u32) -> usize {
     (address >> 2) as usize & WORD_MASK
 }
 
@@ -109,6 +110,52 @@ impl ICache {
     pub(crate) fn poke(&mut self, address: u32, value: u32, mask: u32) {
         let index = word_index(address);
         self.data[index] = (self.data[index] & !mask) | (value & mask);
+    }
+}
+
+/// The cache in the form that a fetch wants: one comparison answers it, and
+/// the word is decoded. It follows from the contents and is not state.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(crate) struct Ready {
+    /// The physical address of each stored word, [`Ready::NONE`] if it is not
+    /// valid.
+    pub(crate) keys: [u32; CACHE_WORDS],
+    pub(crate) ops: [Op; CACHE_WORDS],
+}
+
+impl Ready {
+    /// No address has these low bits.
+    const NONE: u32 = u32::MAX;
+
+    /// That of [`ICache::EMPTY`].
+    pub(crate) const EMPTY: Self = Self {
+        keys: [Self::NONE; CACHE_WORDS],
+        // The operation of the word zero.
+        ops: [Op::Sll; CACHE_WORDS],
+    };
+
+    pub(crate) fn of(cache: &ICache) -> Self {
+        let mut ready = Self::EMPTY;
+        for line in (0..0x1000).step_by(16) {
+            ready.update(cache, line);
+        }
+        ready
+    }
+
+    /// Follows a change of the line that `address` selects.
+    pub(crate) fn update(&mut self, cache: &ICache, address: u32) {
+        let entry = cache.tags[line_index(address)];
+        let first = address & 0xff0;
+        for at in (first..first + 16).step_by(4) {
+            let index = word_index(at);
+            let valid = entry & valid_bit(at) != 0;
+            self.keys[index] = if valid {
+                (entry & TAG_ADDRESS) | at
+            } else {
+                Self::NONE
+            };
+            self.ops[index] = decode(Word(cache.data[index]));
+        }
     }
 }
 
