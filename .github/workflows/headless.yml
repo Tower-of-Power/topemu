@@ -107,7 +107,7 @@ jobs:
         run: |
           cargo build --locked --release -p top-run --bin top-run
           cp target/release/top-run "$RUNNER_TEMP/"
-          cargo build --locked --release -p top-bench --features x32-peer --bin x32-bench
+          cargo build --locked --release -p top-bench --features x32-bench --bin x32-bench
 
       - name: Collect
         run: |
