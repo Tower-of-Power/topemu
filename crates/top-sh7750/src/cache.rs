@@ -225,7 +225,8 @@ mod tests {
 
     #[test]
     fn accesses_use_a_cache_only_when_it_is_on_and_outside_p2_and_p4() {
-        let [mut code, mut data] = [Cache::new(); 2];
+        let mut code = Cache::new();
+        let mut data = Cache::new();
         assert!(!code.covers_fetch(0x8000_0000));
         assert!(!data.covers_read(0x8000_0000));
         assert!(code.write(CCR, CCR_ICE));
