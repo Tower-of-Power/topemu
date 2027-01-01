@@ -1122,7 +1122,9 @@ mod native_lockstep {
         assert_eq!(harness.play().chip.cpu.regs.r[0], 10 + 1 + 5 + 9);
 
         let stats = harness.play().engine.stats();
-        assert!(stats.write_invalidations >= 2);
+        // The store into the callee. The DMA comes right after the flush, when no
+        // block holds the callee, so it has nothing to drop.
+        assert!(stats.write_invalidations >= 1);
         assert!(stats.cache_flush_invalidations >= 2);
         assert!(stats.global_invalidations >= 1);
         let native = harness.play().engine.native_stats();
