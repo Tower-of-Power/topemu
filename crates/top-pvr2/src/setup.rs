@@ -11,6 +11,12 @@
 //!
 //! All coordinates here count from the corner of the tile.
 //!
+//! [`Setup::visit`] gives the same pixels as [`Setup::pixel`] at every place of
+//! the tile, and reads few edges for it. Along a row an edge only rises or only
+//! falls, and rounding keeps that order. So the pixels on its inner side are
+//! all at one end of the row, and a [`Side`] follows the place where they
+//! begin or end from one row to the next.
+//!
 //! ## Behaviour and quirks
 //!
 //! 1. The determinant is twice the area on the screen, positive for corners
@@ -89,6 +95,53 @@ impl Plane {
 
 fn between(from: [Real; 2], to: [Real; 2]) -> [Real; 2] {
     [to[0] - from[0], to[1] - from[1]]
+}
+
+/// An edge, and the place in the row where its inner side begins or ends.
+#[derive(Clone, Copy, Debug)]
+struct Side {
+    edge: Plane,
+    /// The inner side is on the right. Otherwise it is on the left, or the edge
+    /// is level and has the whole row on one side.
+    right: bool,
+    /// First column of the inner side, or the end of it on the left.
+    place: u32,
+}
+
+impl Side {
+    fn new(edge: Plane, [first, end]: [u32; 2]) -> Self {
+        let right = edge.dx > Real::ZERO;
+        Self {
+            edge,
+            right,
+            place: if right { first } else { end },
+        }
+    }
+
+    /// Moves to a row and returns the part of the columns from `first` to `end`
+    /// that is on the inner side. `inside` tests one column of this row.
+    ///
+    /// A value that is not a number is outside. It appears only where an
+    /// infinite part meets its opposite or a zero, and never between two pixels
+    /// that are inside, so the walk below holds for it too.
+    fn follow(&mut self, [first, end]: [u32; 2], inside: impl Fn(u32) -> bool) -> [u32; 2] {
+        let mut place = self.place;
+        // The pixel on the left of the place belongs to the other side.
+        while place > first && inside(place - 1) == self.right {
+            place -= 1;
+        }
+        if place == self.place {
+            while place < end && inside(place) != self.right {
+                place += 1;
+            }
+        }
+        self.place = place;
+        if self.right {
+            [place, end]
+        } else {
+            [first, place]
+        }
+    }
 }
 
 /// A primitive that is ready to be drawn into one tile.
@@ -183,6 +236,28 @@ impl Setup {
             .all(|edge| edge.at(x, y) >= Real::ZERO)
             .then(|| self.depth.at(x, y))
     }
+
+    /// Calls `visit` with the column, the row and the depth of every pixel of
+    /// the tile inside the primitive, row by row from the left.
+    pub fn visit(&self, mut visit: impl FnMut(u32, u32, Real)) {
+        let mut sides = self.edges.map(|edge| Side::new(edge, self.columns));
+        let across = |column: u32| Real::from_whole(column) + self.sample[0];
+        for row in self.rows() {
+            let y = Real::from_whole(row) + self.sample[1];
+            let [mut first, mut end] = self.columns;
+            for side in &mut sides {
+                let edge = side.edge;
+                let [from, to] = side.follow(self.columns, |column| {
+                    edge.at(across(column), y) >= Real::ZERO
+                });
+                first = first.max(from);
+                end = end.min(to);
+            }
+            for column in first..end {
+                visit(column, row, self.depth.at(across(column), y));
+            }
+        }
+    }
 }
 
 impl Registers {
@@ -231,4 +306,144 @@ fn bounds(values: [Real; 4], count: usize) -> Option<[u32; 2]> {
     }
     let end = high.whole().saturating_add(1).min(TILE_PIXELS);
     Some([low.whole().min(TILE_PIXELS), end])
+}
+
+#[cfg(test)]
+mod tests {
+    use alloc::vec::Vec;
+
+    use super::*;
+
+    /// The pixels by the rule of the chip: every edge at every pixel.
+    fn by_pixel(setup: &Setup) -> Vec<(u32, u32, u32)> {
+        let mut found = Vec::new();
+        for row in setup.rows() {
+            for column in setup.columns() {
+                if let Some(depth) = setup.pixel(column, row) {
+                    found.push((column, row, depth.bits()));
+                }
+            }
+        }
+        found
+    }
+
+    fn by_row(setup: &Setup) -> Vec<(u32, u32, u32)> {
+        let mut found = Vec::new();
+        setup.visit(|column, row, depth| found.push((column, row, depth.bits())));
+        found
+    }
+
+    /// Numbers from a fixed sequence, the same on every host.
+    struct Sequence(u32);
+
+    impl Sequence {
+        fn draw(&mut self) -> u32 {
+            self.0 = self.0.wrapping_mul(0x0019_660D).wrapping_add(0x3C6E_F35F);
+            self.0 >> 8
+        }
+
+        fn pick<const N: usize>(&mut self, from: [u32; N]) -> u32 {
+            from[self.draw() as usize % N]
+        }
+    }
+
+    const SAMPLES: [u32; 4] = [0, 0x3F00_0000, 0x3E80_0000, 0x3F40_0000];
+
+    fn setup(edges: [Plane; 4], depth: Plane, sample: [Real; 2]) -> Setup {
+        Setup {
+            depth,
+            edges,
+            columns: [0, TILE_PIXELS],
+            rows: [0, TILE_PIXELS],
+            sample,
+        }
+    }
+
+    #[test]
+    fn rows_of_ordinary_edges_match_every_pixel() {
+        let mut numbers = Sequence(1);
+        let mut covered = 0;
+        for _ in 0..2_000 {
+            // Edges with slopes from -32 to 32 that pass near the tile.
+            let mut number = |span: u32| {
+                let whole = Real::from_whole(numbers.draw() % (2 * span * 256));
+                whole * Real::power_of_two(-8) - Real::from_whole(span)
+            };
+            let edges = core::array::from_fn(|_| Plane {
+                dx: number(32),
+                dy: number(32),
+                origin: number(512),
+            });
+            let depth = Plane {
+                dx: number(1),
+                dy: number(1),
+                origin: number(4),
+            };
+            let sample = [0, 1].map(|_| Real::from_bits(numbers.pick(SAMPLES)));
+            let setup = setup(edges, depth, sample);
+            let pixels = by_row(&setup);
+            covered += pixels.len();
+            assert_eq!(pixels, by_pixel(&setup), "{setup:?}");
+        }
+        assert!(covered > 10_000, "the edges must leave pixels to compare");
+    }
+
+    /// Signs, zeroes, the smallest and the largest numbers, infinities and
+    /// values that are not numbers, in every place of an edge.
+    #[test]
+    fn rows_of_extreme_edges_match_every_pixel() {
+        const EXTREMES: [u32; 14] = [
+            0,
+            0x8000_0000,
+            1,
+            0x8000_0001,
+            0x3F80_0000,
+            0xBF80_0000,
+            0x41F8_0000,
+            0xC1F8_0000,
+            0x7F7F_FFFF,
+            0xFF7F_FFFF,
+            0x7E00_0000,
+            0x7F80_0000,
+            0xFF80_0000,
+            0x7FC0_0000,
+        ];
+        let real = Real::from_bits;
+        let depth = Plane {
+            dx: Real::ONE,
+            dy: Real::HALF,
+            origin: Real::ONE,
+        };
+        for dx in EXTREMES {
+            for dy in EXTREMES {
+                for origin in EXTREMES {
+                    let edge = Plane {
+                        dx: real(dx),
+                        dy: real(dy),
+                        origin: real(origin),
+                    };
+                    for sample in [0, 0x3F00_0000] {
+                        let inner = [edge, Plane::default(), Plane::default(), edge];
+                        let setup = setup(inner, depth, [real(sample); 2]);
+                        assert_eq!(by_row(&setup), by_pixel(&setup), "{setup:?}");
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn rows_stay_in_the_bounds_of_the_primitive() {
+        let mut setup = setup(
+            [Plane::default(); 4],
+            Plane::default(),
+            [Real::ZERO, Real::ZERO],
+        );
+        setup.columns = [3, 5];
+        setup.rows = [7, 9];
+        let places: Vec<_> = by_row(&setup).iter().map(|&(x, y, _)| (x, y)).collect();
+        assert_eq!(places, [(3, 7), (4, 7), (3, 8), (4, 8)]);
+        setup.columns = [32, 32];
+        assert!(by_row(&setup).is_empty());
+    }
 }

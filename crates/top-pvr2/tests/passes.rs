@@ -125,6 +125,28 @@ const LEFT: [u16; 4] = [0, 0, 16, 32];
 const RIGHT: [u16; 4] = [16, 0, 32, 32];
 const ALL: [u16; 4] = [0, 0, 32, 32];
 
+/// The shading stage prepares a primitive once for several rows when it can,
+/// and there are more of them here than it keeps.
+#[test]
+fn many_narrow_primitives_keep_their_colours() {
+    let colour = |column: u32| 0x0F_1020 + 0x01_0307 * column;
+    for list in [OPAQUE, TRANSLUCENT] {
+        let mut scene = Scene::new();
+        for column in 0..32_u16 {
+            let area = [column, 0, column + 1, 32];
+            let colour = colour(u32::from(column));
+            scene.add(list, [ALWAYS, REPLACE], area, 0.5, colour);
+        }
+        // A line of the picture has 32 pixels, so this is rows 0 and 1.
+        let places: [u32; 64] = std::array::from_fn(|n| u32::try_from(n).unwrap());
+        assert_eq!(
+            scene.row(places),
+            places.map(|place| colour(place % 32)),
+            "list {list}"
+        );
+    }
+}
+
 #[test]
 fn translucent_layers_go_from_back_to_front() {
     let mut scene = Scene::new();

@@ -424,6 +424,13 @@ impl<'a> Texture<'a> {
         u32::from(self.snapshot.memory[self.snapshot.geometry().place_wide(address)])
     }
 
+    /// The 16-bit texel at an even address, so both bytes wrap together.
+    fn half(&self, address: u32) -> u32 {
+        let place = self.snapshot.geometry().place_wide(address);
+        let texel = &self.snapshot.memory[place..place + 2];
+        u32::from(u16::from_le_bytes([texel[0], texel[1]]))
+    }
+
     /// The stored bits of a texel inside the texture.
     fn stored(&self, x: u32, y: u32) -> u32 {
         let format = self.control.pixel_format();
@@ -451,7 +458,7 @@ impl<'a> Texture<'a> {
         };
         let place = address.wrapping_add(byte_offset);
         match width {
-            16 => self.byte(place) | self.byte(place.wrapping_add(1)) << 8,
+            16 => self.half(place),
             8 => self.byte(place),
             _ => bits(self.byte(place), 4 * (index & 1), 4),
         }
@@ -745,7 +752,7 @@ impl<'a> Texture<'a> {
         };
         let mut colour = if bilinear_mode {
             let texels = [texel(0, 0), texel(1, 0), texel(0, 1), texel(1, 1)];
-            bilinear(texels, u.rem_euclid(256), v.rem_euclid(256))
+            bilinear(texels, u.to_le_bytes()[0], v.to_le_bytes()[0])
         } else {
             texel(0, 0)
         };
@@ -781,55 +788,51 @@ fn trilinear_scale(colour: Colour, weight: u32) -> Colour {
 }
 
 /// Mixes the texels top left, top right, bottom left and bottom right. The
-/// weights are 1/256 of a texel.
-fn bilinear(texels: [Colour; 4], right: i32, down: i32) -> Colour {
+/// weights are 1/256 of a texel, from 0 to 255.
+fn bilinear(texels: [Colour; 4], right: u8, down: u8) -> Colour {
+    let (right, down) = (u64::from(right), u64::from(down));
     let (left, up) = (256 - right, 256 - down);
     let weights = [left * up, right * up, left * down, right * down];
-    core::array::from_fn(|component| {
-        let sum: i32 = texels
-            .iter()
-            .zip(weights)
-            .map(|(texel, weight)| i32::from(texel[component]) * weight)
-            .sum();
-        clamped(sum >> 16)
-    })
+    // Two components share a number, 32 bits apart. The weights add up to
+    // 2^16, so a sum has 24 bits and its upper 8 are the component.
+    let mut sums = [0; 2];
+    for ([alpha, red, green, blue], weight) in texels.into_iter().zip(weights) {
+        sums[0] += (u64::from(alpha) | u64::from(green) << 32) * weight;
+        sums[1] += (u64::from(red) | u64::from(blue) << 32) * weight;
+    }
+    let [_, _, alpha, _, _, _, green, _] = sums[0].to_le_bytes();
+    let [_, _, red, _, _, _, blue, _] = sums[1].to_le_bytes();
+    [alpha, red, green, blue]
 }
 
 fn clamped(value: i32) -> u8 {
     u8::try_from(value.clamp(0, 255)).unwrap_or(0xFF)
 }
 
-/// A component of `width` bits at bit `low`, as 8 bits (quirk 1).
-fn component(word: u32, low: u32, width: u32, repeat: bool) -> u8 {
-    let value = bits(word, low, width);
-    let value = match width {
-        1 => value * 0xFF,
-        _ if repeat => value << (8 - width) | value >> (2 * width - 8),
-        _ => value << (8 - width),
-    };
-    value.to_le_bytes()[0]
-}
+// The three formats below put each component in the upper bits of its byte.
+// `repeat` fills the lower bits with the upper ones of the component, and the
+// bits stay zero without it (quirk 1).
 
 fn argb1555(word: u32, repeat: bool) -> Colour {
-    [
-        component(word, 15, 1, repeat),
-        component(word, 10, 5, repeat),
-        component(word, 5, 5, repeat),
-        component(word, 0, 5, repeat),
-    ]
+    let upper = (word & 0x7C00) << 9 | (word & 0x03E0) << 6 | (word & 0x001F) << 3;
+    let lower = if repeat { upper >> 5 & 0x0007_0707 } else { 0 };
+    let alpha = if bit(word, 15) { 0xFF00_0000 } else { 0 };
+    (alpha | upper | lower).to_be_bytes()
 }
 
 fn rgb565(word: u32, repeat: bool) -> Colour {
-    [
-        0xFF,
-        component(word, 11, 5, repeat),
-        component(word, 5, 6, repeat),
-        component(word, 0, 5, repeat),
-    ]
+    let upper = (word & 0xF800) << 8 | (word & 0x07E0) << 5 | (word & 0x001F) << 3;
+    let lower = if repeat {
+        upper >> 5 & 0x0007_0007 | upper >> 6 & 0x0000_0300
+    } else {
+        0
+    };
+    (0xFF00_0000 | upper | lower).to_be_bytes()
 }
 
 fn argb4444(word: u32, repeat: bool) -> Colour {
-    [12, 8, 4, 0].map(|low| component(word, low, 4, repeat))
+    let lower = (word & 0xF000) << 12 | (word & 0x0F00) << 8 | (word & 0x00F0) << 4 | word & 0x000F;
+    (lower << 4 | if repeat { lower } else { 0 }).to_be_bytes()
 }
 
 /// Converts one YUV 4:2:2 sample `(y, u, v)` to opaque ARGB8888 (quirk 2).
@@ -946,5 +949,87 @@ fn cos_azimuth(delta: u8) -> i32 {
         65..=128 => -i32::from(COS_Q64[128 - index]),
         129..=192 => -i32::from(COS_Q64[index - 128]),
         _ => i32::from(COS_Q64[256 - index]),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A component of `width` bits at bit `low`, as 8 bits, one at a time.
+    fn component(word: u32, low: u32, width: u32, repeat: bool) -> u8 {
+        let value = bits(word, low, width);
+        let value = match width {
+            1 => value * 0xFF,
+            _ if repeat => value << (8 - width) | value >> (2 * width - 8),
+            _ => value << (8 - width),
+        };
+        value.to_le_bytes()[0]
+    }
+
+    #[test]
+    fn every_word_unpacks_to_its_components() {
+        for word in 0..=0xFFFF {
+            for repeat in [false, true] {
+                let part = |low, width| component(word, low, width, repeat);
+                assert_eq!(
+                    argb1555(word, repeat),
+                    [part(15, 1), part(10, 5), part(5, 5), part(0, 5)],
+                    "{word:#06X}"
+                );
+                assert_eq!(
+                    rgb565(word, repeat),
+                    [0xFF, part(11, 5), part(5, 6), part(0, 5)],
+                    "{word:#06X}"
+                );
+                assert_eq!(
+                    argb4444(word, repeat),
+                    [part(12, 4), part(8, 4), part(4, 4), part(0, 4)],
+                    "{word:#06X}"
+                );
+            }
+            // A palette entry can have more bits, which have no effect.
+            let wide = word | 0xA5C3_0000;
+            assert_eq!(argb1555(wide, true), argb1555(word, true));
+            assert_eq!(rgb565(wide, true), rgb565(word, true));
+            assert_eq!(argb4444(wide, true), argb4444(word, true));
+        }
+    }
+
+    #[test]
+    fn the_filter_weighs_each_component_alone() {
+        let sets: [[Colour; 4]; 4] = [
+            [[0xFF; 4]; 4],
+            [[0; 4], [0xFF; 4], [0xFF; 4], [0; 4]],
+            [
+                [1, 2, 3, 4],
+                [255, 0, 255, 0],
+                [0, 255, 0, 255],
+                [9, 99, 199, 250],
+            ],
+            [[255, 1, 0, 254], [0; 4], [128, 127, 64, 63], [255; 4]],
+        ];
+        for texels in sets {
+            for right in 0..=255_u8 {
+                for down in 0..=255_u8 {
+                    let (across, along) = (u32::from(right), u32::from(down));
+                    let weights = [
+                        (256 - across) * (256 - along),
+                        across * (256 - along),
+                        (256 - across) * along,
+                        across * along,
+                    ];
+                    let expected = core::array::from_fn(|n| {
+                        let sum: u32 = texels
+                            .iter()
+                            .zip(weights)
+                            .map(|(texel, weight)| u32::from(texel[n]) * weight)
+                            .sum();
+                        u8::try_from(sum >> 16).expect("a mean of bytes")
+                    });
+                    assert_eq!(bilinear(texels, right, down), expected);
+                }
+            }
+        }
     }
 }

@@ -393,6 +393,41 @@ fn blend_factors() {
     assert_eq!(buffers[0], source);
 }
 
+/// Each component by itself, from the definitions of the eight factors.
+#[test]
+fn every_pair_of_blend_factors() {
+    let colours: [Colour; 6] = [
+        [0; 4],
+        [0xFF; 4],
+        [0x80, 0xFF, 0x40, 0x00],
+        [0x40, 0x80, 0xFF, 0x10],
+        [0x7F, 0x01, 0xFE, 0x81],
+        [0x00, 0x33, 0xCC, 0x7F],
+    ];
+    let scaled = |value: u8, factor: u8| {
+        let factor = u32::from(factor);
+        u32::from(value) * (factor + (factor >> 7))
+    };
+    for (src, dst) in (0..8).flat_map(|src| (0..8).map(move |dst| (src, dst))) {
+        for (new, old) in colours
+            .iter()
+            .flat_map(|new| colours.map(|old| (*new, old)))
+        {
+            let factor = |kind: u32, other: Colour, n: usize| {
+                let value = [0, other[n], new[0], old[0]][(kind / 2) as usize];
+                if kind % 2 == 1 { !value } else { value }
+            };
+            let expected = core::array::from_fn(|n| {
+                let sum = scaled(new[n], factor(src, old, n)) + scaled(old[n], factor(dst, new, n));
+                u8::try_from(sum >> 8).unwrap_or(0xFF)
+            });
+            let mut buffers = [old, [0; 4]];
+            blend(TspWord(src << 29 | dst << 26), new, &mut buffers);
+            assert_eq!(buffers, [expected, [0; 4]], "{src} {dst} {new:?} {old:?}");
+        }
+    }
+}
+
 #[test]
 fn secondary_buffer() {
     let (to_second, from_second) = (1 << 24, 1 << 25);

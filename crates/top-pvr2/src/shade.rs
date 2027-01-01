@@ -420,20 +420,25 @@ pub fn blend(tsp: TspWord, colour: Colour, buffers: &mut Accumulators) {
     let source = if tsp.src_select() { buffers[1] } else { colour };
     let target = &mut buffers[usize::from(tsp.dst_select())];
     let destination = *target;
-    let factor = |kind: BlendFactor, other: Colour, n: usize| match kind {
-        BlendFactor::Zero => 0,
-        BlendFactor::One => 0xFF,
-        BlendFactor::OtherColour => other[n],
-        BlendFactor::InverseOtherColour => !other[n],
-        BlendFactor::SrcAlpha => source[0],
-        BlendFactor::InverseSrcAlpha => !source[0],
-        BlendFactor::DstAlpha => destination[0],
-        BlendFactor::InverseDstAlpha => !destination[0],
+    let kinds = (tsp.src_factor(), tsp.dst_factor());
+    if kinds == (BlendFactor::One, BlendFactor::Zero) {
+        // The sum below gives the source back: factor 255 counts as 256/256.
+        *target = source;
+        return;
+    }
+    let factor = |kind: BlendFactor, other: Colour| match kind {
+        BlendFactor::Zero => [0; 4],
+        BlendFactor::One => [0xFF; 4],
+        BlendFactor::OtherColour => other,
+        BlendFactor::InverseOtherColour => other.map(|part| !part),
+        BlendFactor::SrcAlpha => [source[0]; 4],
+        BlendFactor::InverseSrcAlpha => [!source[0]; 4],
+        BlendFactor::DstAlpha => [destination[0]; 4],
+        BlendFactor::InverseDstAlpha => [!destination[0]; 4],
     };
+    let (new, old) = (factor(kinds.0, destination), factor(kinds.1, source));
     *target = core::array::from_fn(|n| {
-        let sum = scaled(source[n], factor(tsp.src_factor(), destination, n))
-            + scaled(destination[n], factor(tsp.dst_factor(), source, n));
-        saturated(sum >> 8)
+        saturated((scaled(source[n], new[n]) + scaled(destination[n], old[n])) >> 8)
     });
 }
 
@@ -474,11 +479,21 @@ impl Snapshot<'_> {
     }
 }
 
-/// Makes the shaders of a tile and keeps the last one.
+/// Places for the shaders of a tile. Neighbours in a row often belong to a few
+/// primitives that come again in the next row.
+const KEPT: usize = 16;
+
+/// The place of a tag among them. A multiplication by an odd constant spreads
+/// the address in the tag over the upper bits.
+const fn kept_place(tag: Tag) -> usize {
+    (tag.0.wrapping_mul(0x9E37_79B1) >> 28) as usize % KEPT
+}
+
+/// Makes the shaders of a tile and keeps some of them.
 pub(crate) struct Shaders<'a> {
     snapshot: &'a Snapshot<'a>,
     corner: [u32; 2],
-    last: Option<(Tag, Shader<'a>)>,
+    kept: [Option<(Tag, Shader<'a>)>; KEPT],
 }
 
 impl<'a> Shaders<'a> {
@@ -486,7 +501,7 @@ impl<'a> Shaders<'a> {
         Self {
             snapshot,
             corner,
-            last: None,
+            kept: [None; KEPT],
         }
     }
 
@@ -499,13 +514,13 @@ impl<'a> Shaders<'a> {
         inside: bool,
         cache: Option<&mut TextureCache>,
     ) -> (Colour, TspWord) {
-        if self.last.as_ref().is_some_and(|(known, _)| *known != tag) {
-            self.last = None;
+        let kept = &mut self.kept[kept_place(tag)];
+        if kept.as_ref().is_some_and(|(known, _)| *known != tag) {
+            *kept = None;
         }
         let (snapshot, corner) = (self.snapshot, self.corner);
-        let (_, shader) = self
-            .last
-            .get_or_insert_with(|| (tag, Shader::new(snapshot, &snapshot.tagged(tag), corner)));
+        let (_, shader) =
+            kept.get_or_insert_with(|| (tag, Shader::new(snapshot, &snapshot.tagged(tag), corner)));
         let width = TILE_PIXELS as usize;
         let [column, row] =
             [place % width, place / width].map(|part| u32::try_from(part).unwrap_or(0));

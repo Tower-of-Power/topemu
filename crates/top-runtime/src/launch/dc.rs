@@ -42,8 +42,9 @@ use top_content::{
 };
 pub use top_core::dc::{Broadcast, Cable, ConsoleProfile, ConsoleRegion};
 use top_core::{
-    CdToc,
+    CdToc, Play, WithWorkers,
     dc::{DiscSet, FrameRenderer, NativeBlocks},
+    work::Serial,
 };
 use top_gfx::{
     draw3d::{
@@ -631,6 +632,16 @@ pub fn native_blocks() -> Result<Box<dyn NativeBlocks>, String> {
     match Sh4NativeBlocks::new(Sh4NativeConfig::new()) {
         Ok(backend) => Ok(Box::new(backend)),
         Err(error) => Err(error.to_string()),
+    }
+}
+
+/// How a console runs without a session, for measurements. `shared` draws with
+/// the threads that draw for a session, and not only with the calling thread.
+#[must_use]
+pub fn drawing(shared: bool) -> WithWorkers<'static, Play> {
+    WithWorkers {
+        exec: Play,
+        workers: if shared { render_pool() } else { &Serial },
     }
 }
 
