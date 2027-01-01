@@ -66,7 +66,7 @@ fn cps2_every_revision_resolves_to_a_whole_board() {
         }
         count += 1;
         let (profile, _) = wiring(game).unwrap();
-        let rotated = ["19xx", "dimahoo", "gmahou"]
+        let rotated = ["19xx", "dimaho", "gmahou"]
             .iter()
             .any(|family| name.starts_with(family));
         let orientation = if rotated {
