@@ -225,7 +225,7 @@ fn irem_m52_board_and_file_identity() {
             u128::from_be_bytes(restored.arcade_fingerprint()),
             xxh64(0, &file[..len])
         ),
-        "00000000000000000000000000000000 0000000000000000"
+        "db6ea31d96279de3578134d539a074bd e089ba2af3b8b1d6"
     );
 }
 
