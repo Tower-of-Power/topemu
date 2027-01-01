@@ -373,7 +373,7 @@ impl ArcadeSession {
             _ => {}
         }
         if let Some(rgb) = self.system.machine().frame_rgb() {
-            self.video.restore_rgb(rgb);
+            self.video.restore_rgb(&rgb);
         } else {
             self.video.restore(picture);
         }

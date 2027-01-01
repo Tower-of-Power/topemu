@@ -892,6 +892,12 @@ shell-chip-loading = Carregando { $title }…
 shell-chip-loading-seconds = Carregando { $title }… { $seconds } s
 # Context: Description of the Loading chip; $title is the game's title. Room: a sentence or two.
 shell-chip-loading-description = O { -product-name } está preparando { $title }. Ele inicia assim que estiver pronto, ou uma janela explica por que não pôde iniciar.
+# Context: Status line chip while a game waits for a file that a cloud service (iCloud, OneDrive) downloads; $title is the game's title, $seconds whole seconds, $file the file's name, never translated. Room: ~60 characters with the names.
+shell-chip-loading-cloud = Carregando { $title }… { $seconds } s, baixando { $file } da nuvem
+# Context: Description of the same chip; $file is the file's name, $title the game's title. Room: a sentence or two.
+shell-chip-loading-cloud-description = { $file } está só na nuvem, não neste computador. { $title } inicia quando o download terminar.
+# Context: Description of the Cancel launch button beside the Loading chip; $title is the game's title. Room: a sentence or two.
+shell-chip-cancel-launch-description = Parar de esperar { $title }. O jogo em execução continua.
 # Context: Status line chip after writes of the game's save memory failed; $count is how many. Room: ~32 characters.
 shell-chip-save-failures = { $count ->
         [one] RAM de save: { $count } gravação falhou

@@ -5,7 +5,7 @@ use top_runtime::input;
 use top_ui::settings::{DataFolder, FolderEdit};
 
 use super::{Desktop, Dialog, library_view};
-use crate::library;
+use crate::{folders::cache, library};
 
 impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
     pub(super) fn browse_folders(&self, window: &Window) {
@@ -91,10 +91,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                 self.poll_library_media();
             }
             FolderEdit::ClearPictureCache => {
-                let root = self
-                    .folders
-                    .path(DataFolder::Root, &self.config.settings)
-                    .join("Cache/media");
+                let root = self.folders.cache(cache::MEDIA);
                 self.library_data.media.clear(root);
                 self.poll_library_media();
             }
@@ -231,7 +228,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
 
 /// Where this machine keeps what the app can make again. No cloud service
 /// synchronises it, unlike the data folder.
-pub(super) fn cache_directory() -> io::Result<PathBuf> {
+pub(crate) fn cache_directory() -> io::Result<PathBuf> {
     let set = |name| env::var_os(name).filter(|path| !path.is_empty());
     let folder = if cfg!(target_os = "windows") {
         set("LOCALAPPDATA").map(|path| PathBuf::from(path).join("TopEmu").join("Cache"))

@@ -61,6 +61,8 @@ living-room-shelf-favourites = Favourites
 living-room-favourite-badge = Favourite
 # Context: Living-room game page status while the game starts. Room: ~16 characters.
 living-room-starting = Starting…
+# Context: Living-room game page status while the game waits for a file that a cloud service downloads; $file is the file's name, never translated. Room: one line.
+living-room-downloading = Downloading { $file } from the cloud…
 
 # Context: Living-room button hint: the controller button that opens the selected game's page. Room: ~10 characters.
 living-room-hint-open = Open

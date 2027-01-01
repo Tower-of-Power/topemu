@@ -468,7 +468,7 @@ fn paperboy_sets_fill_their_sockets_and_start_with_their_switches() {
     }
 }
 
-fn atari_regions() -> crate::LoadedRegions {
+pub(crate) fn atari_regions() -> crate::LoadedRegions {
     use crate::atarisy2;
     let [boot, main, sound, vectors] = atarisy2::diagnostic_programs();
     assemble_regions(

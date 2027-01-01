@@ -583,7 +583,9 @@ pub(super) fn run(
         return;
     }
     let index = dir.join("index-v1.json");
-    let previous: HashMap<String, CachedHash> = fs::read(&index)
+    // The second read is for an index that is moved in between.
+    let previous: HashMap<String, CachedHash> = fs::read(folders.where_cached(&index))
+        .or_else(|_| fs::read(&index))
         .ok()
         .and_then(|bytes| serde_json::from_slice(&bytes).ok())
         .unwrap_or_default();
@@ -592,7 +594,7 @@ pub(super) fn run(
     let mut order: VecDeque<_> = jobs.iter().map(|job| job.id).collect();
     let mut pending: HashMap<_, _> = jobs.into_iter().map(|job| (job.id, job)).collect();
     let mut saves = Saves::read(folders, config);
-    let disc = crate::launch::ngcd::stream_options(folders, config);
+    let disc = crate::launch::ngcd::stream_options(folders);
     let mut cancelled = false;
     while !pending.is_empty() && !stop.load(Ordering::Acquire) {
         let preferred = priority
@@ -921,6 +923,38 @@ mod cancellation_tests {
             1,
             "completed work and the old stamp are hits"
         );
+    }
+
+    #[test]
+    fn library_hashes_that_could_not_be_moved_are_read_from_the_old_place() {
+        let temp = tempfile::tempdir().unwrap();
+        let machine = temp.path().join("machine");
+        let game = temp.path().join("game.bin");
+        fs::write(&game, "a game").unwrap();
+        let before = Folders::legacy(temp.path().into());
+        let now = before.clone().with_cache(Some(machine.clone()));
+        for (folders, reads) in [(before, 1), (now, 0)] {
+            PAYLOAD_READS.set(0);
+            let job = Job {
+                id: GameId(1),
+                family: None,
+                neogeo_key: None,
+                disc: None,
+                media: Media::Read,
+                source: Source::file(&game),
+            };
+            run(
+                vec![job],
+                &Mutex::new(Vec::new()),
+                &AtomicBool::new(false),
+                &folders.cache(crate::folders::cache::HASHES),
+                &folders,
+                &Config::default(),
+                |_, _| true,
+            );
+            assert_eq!(PAYLOAD_READS.get(), reads);
+        }
+        assert!(!machine.exists());
     }
 
     #[test]

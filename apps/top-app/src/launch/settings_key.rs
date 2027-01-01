@@ -25,7 +25,7 @@ pub(crate) fn settings_key(
     source: Source,
     disc: Option<ListedDisc>,
 ) -> io::Result<(GameConsole, Source)> {
-    let streaming = || ngcd::stream_options(folders, config);
+    let streaming = || ngcd::stream_options(folders);
     let probe = |path: &Path| {
         ngcd::probe(path, &ImportOptions::new(), &streaming()).map_err(io::Error::other)
     };

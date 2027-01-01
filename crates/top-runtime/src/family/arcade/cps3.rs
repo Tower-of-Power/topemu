@@ -219,7 +219,7 @@ mod tests {
         fs::write(&marker, CPS3_MARKER).unwrap();
         let config = Config::default();
         let content = RUNTIME
-            .whole_set(&marker, &scratch.0, &config, false)
+            .whole_set(&marker, &scratch.0, &config, false, None)
             .unwrap()
             .unwrap();
         let key = crate::content_key::image(CPS3_MARKER);
@@ -239,6 +239,55 @@ mod tests {
         assert_eq!((frame.width, frame.height, frame.peak), (384, 224, 4096));
         assert!(frame.visible);
         assert_eq!(fs::read(marker).unwrap(), CPS3_MARKER);
+    }
+
+    #[test]
+    fn only_cps3_sets_offer_balanced_and_start_in_it() {
+        use ExecutionProfile::{Exact, Play};
+        use top_content::arcade::MARKER;
+        use top_families::System::Arcade;
+        let scratch = Scratch::new();
+        let marker = scratch.0.join("diagnostic.arc");
+        fs::write(&marker, CPS3_MARKER).unwrap();
+        let mut config = Config::default();
+        assert!(config.set_launch_profile(Arcade, None, Play, Some(Play)));
+        for name in [&b"sfiii3n"[..], b"jojoba", CPS3_MARKER] {
+            let key = crate::content_key::image(name);
+            let limit = config.profile_ceiling(Arcade, Some(&key));
+            assert_eq!(
+                crate::execution::profiles(Arcade, limit),
+                [Exact, Play],
+                "{name:?}"
+            );
+            assert_eq!(Config::default().launch_profile(Arcade, &key), Exact);
+            assert_eq!(config.launch_profile(Arcade, &key), Play);
+        }
+        // The stored choice cannot start a board that has no such profile.
+        assert_eq!(config.profile_ceiling(Arcade, None), Exact);
+        for name in [&b"frogger"[..], b"mk2", MARKER, b"unknown"] {
+            let key = crate::content_key::image(name);
+            assert_eq!(config.profile_ceiling(Arcade, Some(&key)), Exact);
+            assert_eq!(config.launch_profile(Arcade, &key), Exact);
+        }
+        let key = crate::content_key::image(CPS3_MARKER);
+        for (config, profile) in [(Config::default(), Exact), (config, Play)] {
+            let content = RUNTIME
+                .whole_set(&marker, &scratch.0, &config, false, None)
+                .unwrap()
+                .unwrap();
+            let start = RUNTIME
+                .prepare(&StartRequest {
+                    config: &config,
+                    content: &content,
+                    firmware: &scratch.0,
+                    key: &key,
+                })
+                .unwrap();
+            let mut session = start.session().unwrap();
+            assert_eq!(session.execution().unwrap().selected, profile);
+            let frame = tool::run_frame(&mut *session, &tool::Frame::default()).unwrap();
+            assert_eq!((frame.width, frame.height, frame.peak), (384, 224, 4096));
+        }
     }
 
     #[test]

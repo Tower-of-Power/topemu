@@ -7,8 +7,8 @@ use std::collections::BTreeMap;
 
 use serde_json::{Value, json};
 use top_host_api::{
-    DeviceControls, DeviceInput, DevicePath, DomainId, HostEvent, HostEventKind, KeySet, a5200,
-    controls::ControlKind, keys::KeySpec,
+    DeviceControls, DeviceInput, DevicePath, DomainId, GunInput, HostEvent, HostEventKind, KeySet,
+    a5200, controls::ControlKind, keys::KeySpec,
 };
 use top_session::{A5200_KEYPAD, coleco, intv, odyssey2};
 
@@ -119,6 +119,8 @@ const KNOB_SHIFT: [u32; 2] = [16, 32];
 const KNOBS_GIVEN: u64 = 1 << 48;
 const KNOBS: u64 = KNOBS_GIVEN | (0xffff_ffff << KNOB_SHIFT[0]);
 const KNOB_MIDDLE: i32 = 32_768;
+/// Pixels of an Atari 2600 line.
+const A2600_WIDTH: u16 = 160;
 /// The keys of an Atari 2600 keypad, row by row, above the knobs.
 const KEYPAD: [&str; 12] = ["1", "2", "3", "4", "5", "6", "7", "8", "9", "*", "0", "#"];
 const KEYPAD_SHIFT: u32 = 49;
@@ -477,6 +479,29 @@ fn travel(
     input
 }
 
+/// The point of the picture that `axes` names for an XG-1. The gun needs both
+/// places: one alone does not say where it points.
+fn aim(value: &Value, height: u16) -> Result<Places> {
+    let place = |name: &str, end: u16| {
+        let place = value.get(name)?.as_u64()?;
+        i32::try_from(place)
+            .ok()
+            .filter(|&place| place < i32::from(end))
+    };
+    match (
+        value.as_object().map(serde_json::Map::len),
+        place("x", A2600_WIDTH),
+        place("y", height),
+    ) {
+        (Some(2), Some(x), Some(y)) => Ok(Places::from([("x", x), ("y", y)])),
+        _ => Err(ToolError(format!(
+            "The light gun on this port needs both x (0 through {}) and y (0 through {}), a pixel of the picture.",
+            A2600_WIDTH - 1,
+            height.saturating_sub(1)
+        ))),
+    }
+}
+
 /// A pair of paddles. A held direction keeps its knob at that end.
 fn paddles(port: u32, mask: u64) -> HostEventKind {
     let mut input = DeviceInput {
@@ -536,9 +561,8 @@ fn keypad(port: u32, mask: u64) -> HostEventKind {
     }
 }
 
-/// The way that a held direction turns a driving controller. The steps add up
-/// in the machine.
-fn wheel_step(mask: u64) -> i16 {
+/// The direction held on a driving controller: 1 to the right, -1 to the left.
+fn wheel_direction(mask: u64) -> i16 {
     i16::from(mask & RIGHT != 0) - i16::from(mask & LEFT != 0)
 }
 
@@ -692,7 +716,8 @@ impl Session {
 
     /// After a completed field, move the controls that have a travel time one
     /// step. Games reject a wheel that jumps, and the desktop limits it too.
-    /// The driving controller of an Atari 2600 turns one step, without an end.
+    /// The driving controller of an Atari 2600 turns in the rhythm of
+    /// [`top_session::HeldWheel`].
     pub(crate) fn turn(&mut self) -> Result<()> {
         if self.turning.is_empty()
             || self
@@ -706,11 +731,17 @@ impl Session {
         for port in std::mem::take(&mut self.turning) {
             if atari_2600 {
                 let held = self.held(port);
-                let step = wheel_step(held);
+                let direction = wheel_direction(held);
+                let step = self.wheels.entry(port).or_default().field(direction);
+                if direction == 0 {
+                    continue;
+                }
                 // Another device took the place of the wheel when the jack
                 // refuses it. That one does not turn.
-                if step != 0 && self.push(driving(port, held, step)).is_ok() {
+                if step == 0 || self.push(driving(port, held, step)).is_ok() {
                     self.turning.insert(port);
+                } else {
+                    self.wheels.remove(&port);
                 }
                 continue;
             }
@@ -734,6 +765,31 @@ impl Session {
         self.pads.get(&port).copied().unwrap_or_default()
     }
 
+    /// The sample of an XG-1. Without a place it points away from the screen.
+    fn light_gun(&self, port: u32, top: u16, mask: u64) -> Result<HostEventKind> {
+        if mask & !FIRE != 0 {
+            return Err(ToolError::new(
+                "A light gun has only its trigger, `b`. `axes` aims it.",
+            ));
+        }
+        let at = |name: &str| {
+            let place = *self.axes.get(&port)?.get(name)?;
+            u16::try_from(place).ok()
+        };
+        let aim = at("x").zip(at("y"));
+        let (x, y) = aim.unwrap_or_default();
+        Ok(HostEventKind::Gun {
+            port,
+            secondary: false,
+            input: GunInput {
+                x,
+                y: if aim.is_some() { top + y } else { 0 },
+                offscreen: aim.is_none(),
+                buttons: u8::from(mask & FIRE != 0),
+            },
+        })
+    }
+
     /// A jack of the 2600 refuses what its device does not take, so the device
     /// is the one that takes the sample.
     fn send_atari_2600(&mut self, port: u32, mask: u64) -> Result<()> {
@@ -753,11 +809,13 @@ impl Session {
         if sent.is_ok() || self.push(paddles(port, mask)).is_ok() {
             return Ok(());
         }
-        // Two calls at one cut must not make two steps. `turn` moves it.
-        if self.push(driving(port, mask, 0)).is_ok() {
-            if wheel_step(mask) != 0 {
-                self.turning.insert(port);
-            }
+        // Two calls at one cut must not make two steps, so a release counts
+        // only when `turn` sees it after a field.
+        let mut wheel = self.wheels.get(&port).copied().unwrap_or_default();
+        let step = wheel.press(wheel_direction(mask));
+        if self.push(driving(port, mask, step)).is_ok() {
+            self.wheels.insert(port, wheel);
+            self.turning.insert(port);
             return Ok(());
         }
         if mask & u64::from(u16::MAX) == 0 && self.push(keypad(port, 0)).is_ok() {
@@ -769,6 +827,10 @@ impl Session {
     pub fn send_pad(&mut self, port: u32, mask: u64) -> Result<()> {
         if let Backend::Native(bridge) = &mut self.machine {
             return bridge.set_pad(port, mask);
+        }
+        if let Some([top, _]) = self.machine.a2600_gun(port) {
+            let sample = self.light_gun(port, top, mask)?;
+            return self.push(sample);
         }
         if let Some((controls, now)) = self.sampled(port) {
             let target = self.sample(port, controls, mask)?;
@@ -872,8 +934,12 @@ pub(crate) fn set_input(server: &mut Server, args: &Args) -> Result<Output> {
     let places = match (axes, session.sampled(port)) {
         (None, _) => Places::new(),
         (Some(axes), Some((controls, _))) => places(controls, axes)?,
-        (Some(_), None) => {
-            return Err(ToolError::new("This port has no axis that takes a place."));
+        (Some(axes), None) => {
+            let [_, height] = session
+                .machine
+                .a2600_gun(port)
+                .ok_or_else(|| ToolError::new("This port has no axis that takes a place."))?;
+            aim(axes, height)?
         }
     };
     if let Some(knobs) = args.any("knobs") {
