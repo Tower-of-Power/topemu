@@ -41,9 +41,9 @@ Neither reference documents a measurement of the board.
 
 Load a synthetic disc on a cabinet, switch the power off and on, and record the
 mailbox, the interrupt lines and the G1 reads from the first host access. Read
-past the end of the game, up to 512 MiB. The same trace comes from the
-low-level board model (`top-arcade-naomi`, `dimm`) when it runs its own flash
-program from a loaded memory.
+past the end of the game, up to 512 MiB. The low-level board model
+(`top-arcade-naomi`, `dimm`) can give the same trace later: today it always
+starts with an empty memory, so it first needs a start with a kept one.
 
 ## Current implementation choice
 

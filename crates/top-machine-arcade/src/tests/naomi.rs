@@ -1716,6 +1716,7 @@ fn naomi_m1_rejects_past_deadlines_on_restore() {
     let naomi_cfg = naomi::Config {
         board: *cab.boot_memory().config(),
         cart: cab.cartridge().descriptor(),
+        cart_serial: false,
     };
     let good = cab.scalars();
     assert_eq!(

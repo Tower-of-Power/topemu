@@ -495,6 +495,7 @@ fn naomi_rejects_a_state_whose_serial_memory_does_not_match_the_cartridge() {
     let config = naomi::Config {
         board: *cab.boot_memory().config(),
         cart: cab.cartridge().descriptor(),
+        cart_serial: true,
     };
     let good = cab.scalars();
     assert_eq!(good.validate_cut(&config, system.cut()), Ok(()));
@@ -508,6 +509,7 @@ fn naomi_rejects_a_state_whose_serial_memory_does_not_match_the_cartridge() {
     let mut fitted = cabinet(&plain).scalars();
     let plain_config = naomi::Config {
         cart: cabinet(&plain).cartridge().descriptor(),
+        cart_serial: false,
         ..config
     };
     assert_eq!(fitted.validate_cut(&plain_config, plain.cut()), Ok(()));

@@ -149,8 +149,8 @@ use top_arcade::{BoardId, CabinetInput, GameDef, LoadedRegions, RegionId, romset
 use top_arcade_naomi::{
     cart::{
         CART_ID_OUT_MASK, CART_ID_RETURN_BIT, CART_OFFSET_MASK, Cartridge, CartridgeDescriptor,
-        CartridgeImage, CartridgeState, G1_TICKS_PER_UNIT, MAX_CART_BYTES, MediaProfile,
-        REG_CART_ID_IN, REG_CART_ID_OUT,
+        CartridgeImage, CartridgeState, G1_TICKS_PER_UNIT, MAX_CART_BYTES, REG_CART_ID_IN,
+        REG_CART_ID_OUT,
         population::{Board, Layout, SerialPart, Socket},
     },
     io::{
@@ -287,6 +287,9 @@ pub struct Saves<'a> {
 pub struct Config {
     pub board: BoardConfig,
     pub cart: CartridgeDescriptor,
+    /// The board on the G1 bus has a serial memory. An M2 and a media board
+    /// have one, and the profile of `cart` does not tell a media board apart.
+    pub cart_serial: bool,
 }
 
 impl Config {
@@ -883,9 +886,9 @@ impl Scalars {
 
     /// The pins of the serial memory follow the board ID latch, and a cycle
     /// ends within its length of the cut. Without the part nothing runs.
-    fn validate_cart_serial(&self, config: Config, tick: u64) -> Result<(), StateError> {
+    fn validate_cart_serial(&self, fitted: bool, tick: u64) -> Result<(), StateError> {
         let state = &self.cart_serial;
-        let consistent = if config.cart.profile == MediaProfile::M2 {
+        let consistent = if fitted {
             X76F100::validate(state, &())?;
             u16::from(state.pins()) == self.cart.cart_id_out & CART_ID_OUT_MASK
                 && state
@@ -913,7 +916,7 @@ impl Scalars {
             return Err(StateError::InvalidScalar);
         }
         self.cart.validate()?;
-        self.validate_cart_serial(*config, tick)?;
+        self.validate_cart_serial(config.cart_serial, tick)?;
         validate_mainboard_eeprom(&self.eeprom_main)?;
         self.mie
             .validate(&self.mie_cpu, config.board.sw1_bits, tick)?;
@@ -1133,6 +1136,7 @@ impl Cabinet {
         let config = Config {
             board: board_config,
             cart: g1.cartridge().descriptor(),
+            cart_serial: cart_serial.is_some(),
         };
         let mut board = HollyBoard::power_on(BoardProfile::NAOMI);
         let endpoints = NaomiEndpoints::new(memory, g1, eeprom_main, mie, cart_serial);

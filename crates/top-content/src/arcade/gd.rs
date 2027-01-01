@@ -7,7 +7,7 @@ use super::{Error, Resolved};
 use crate::disc::GdSectors;
 use std::sync::Arc;
 use top_core::arcade::{
-    DriverRegistry,
+    ChdKind, DriverRegistry,
     drivers::naomi::retained,
     romset::naomi::{GD_DISK, SECURITY_PIC},
 };
@@ -20,7 +20,12 @@ use top_core::arcade::{
 /// have the file that the PIC names.
 pub fn contents(registry: &DriverRegistry, set: &Resolved) -> Result<Option<Arc<[u8]>>, Error> {
     let layout = registry.resolve(set.game.set)?;
-    let Some(entry) = layout.disks.iter().find(|entry| entry.region == GD_DISK) else {
+    // The disc region is common to all boards, and some have a CD-ROM there.
+    let gd = layout
+        .disks
+        .iter()
+        .find(|entry| entry.region == GD_DISK && entry.kind == ChdKind::GdRom);
+    let Some(entry) = gd else {
         return Ok(None);
     };
     let unreadable = |reason: String| Error::UnreadableDisk(entry.name, reason);
