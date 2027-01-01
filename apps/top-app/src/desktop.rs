@@ -3,6 +3,8 @@ mod a5200;
 mod a8;
 mod achievements;
 mod after_first_frame;
+#[cfg(test)]
+pub(crate) use after_first_frame::tests::{CLOUD_FOLDER, use_test_cloud};
 mod attached;
 mod audio;
 mod bram;
@@ -132,7 +134,7 @@ use crate::{
 };
 
 use self::data_folders::config_directory;
-pub(crate) use self::data_folders::config_parent;
+pub(crate) use self::data_folders::{cache_directory, config_parent};
 pub(crate) use self::guest::{GUEST_DIAGNOSTICS_KEY, card as guest_card, option as guest_option};
 
 type FileChoice = io::Result<Option<PathBuf>>;
@@ -331,6 +333,8 @@ fn run_desktop(launch: crate::DesktopArgs, jaguar: Option<launch::jag::Args>) ->
     let legacy = config_directory()?;
     next("Open the data folder and read the settings");
     let (folders, config, mut warnings) = crate::folders::startup(legacy)?;
+    let machine = cache_directory().ok();
+    let folders = folders.with_cache(machine.clone());
     warnings.extend(profiles::warnings(&config));
     let (hotkeys, unreadable) = library::load_hotkeys(&config.settings.hotkeys);
     warnings.extend(unreadable);
@@ -390,9 +394,7 @@ fn run_desktop(launch: crate::DesktopArgs, jaguar: Option<launch::jag::Args>) ->
     app.library_data.repaint = Some(std::sync::Arc::clone(&waker));
     app.library.set_wake(std::sync::Arc::clone(&waker));
     app.frame_wake = Some(waker);
-    app.reads.identities = data_folders::cache_directory()
-        .ok()
-        .map(|folder| folder.join("firmware.json"));
+    app.reads.identities = machine.map(|folder| folder.join("firmware.json"));
     app.gdb = launch.gdb;
     app.shell.hotkeys = hotkeys;
     next("Look for fonts of other scripts");
@@ -1331,9 +1333,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             .get(playback::REWIND_CONTROLLER)
             .and_then(|value| serde_json::from_str(value).ok())
             .filter(|control| matches!(control, Control::Gamepad(..)));
-        let ra_cache_dir = folders
-            .path(DataFolder::Root, &config.settings)
-            .join("ra_badges");
+        let ra_cache_dir = folders.cache(crate::folders::cache::BADGES);
         let mut step = step!(Start, "Load the achievements");
         let achievements = achievements::DesktopAchievements::new(
             &config.settings.retroachievements,
@@ -2177,6 +2177,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             ShellCommand::RemovePack(id, index) => self.remove_pack(id, index)?,
             ShellCommand::RevealLibraryGame(id) => self.reveal_library_game(id)?,
             ShellCommand::Launch(id) => self.launch(id),
+            ShellCommand::CancelLaunch => self.cancel_launch(),
             ShellCommand::ResumeFromState { game, slot } => self.resume_from_state(game, slot),
             ShellCommand::ToggleFavourite(id) => self.toggle_favourite(id),
             ShellCommand::RemoveFromRecents(id) => self.remove_xband_recent(id),

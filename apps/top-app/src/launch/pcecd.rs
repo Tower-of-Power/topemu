@@ -812,7 +812,7 @@ pub(crate) fn stage(
             Problem::new(t!("pce-cd-start-failed"), NAME),
         ));
     };
-    let cache = ngcd::stream_options(folders, config).cache_dir;
+    let cache = ngcd::stream_options(folders).cache_dir;
     let key = disc_key(&choice.probe.disc, cache.as_deref()).map_err(|error| {
         Refusal::new(source, None, Problem::new(error.to_string(), "Disc import"))
     })?;

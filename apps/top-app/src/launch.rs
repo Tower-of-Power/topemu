@@ -469,6 +469,8 @@ enum Launch {
 
 struct FamilyLaunch {
     start: Box<dyn top_runtime::start::FamilyStart>,
+    /// The disc it starts from.
+    disc: Option<top_runtime::mdcd::CdToc>,
     content_id: top_content::ContentId,
     unfit: Option<unfit_save::UnfitSave>,
 }
@@ -1592,7 +1594,7 @@ pub(crate) fn sega_disc_console(
         }
         Err(refusal) => refusal,
     };
-    let set = import_sega_disc_set(&ngcd::stream_options(folders, config), source, None)
+    let set = import_sega_disc_set(&ngcd::stream_options(folders), source, None)
         .map_err(|_| io::Error::other(refusal.problem.summary))?;
     let key = if crate::disc_target::uses_32x_cd(&set.targets, config) {
         set.x32cd_key()
@@ -2825,6 +2827,8 @@ impl Staged {
             Launch::Family(launch) => {
                 let facts = launch.start.facts();
                 info.region = facts.model.map(str::to_owned);
+                info.is_disc_boot = launch.disc.is_some();
+                info.discs.extend(launch.disc.as_ref().map(Disc::from_toc));
                 let files = facts.firmware.into_iter();
                 info.firmware.extend(files.map(|(image, path)| {
                     let name = crate::bios::slot_label(image.slot).0;
@@ -3116,10 +3120,11 @@ impl Staged {
 
     /// SHA-1 of the primary cartridge bytes the session starts with, or the
     /// catalogue identity of a PC Engine disc. A Neo Geo game is named by its
-    /// normalized 68000 program.
-    pub fn rom_sha1(&self) -> String {
+    /// normalized 68000 program. None for a start with no such bytes, as from
+    /// a disc or with an empty console.
+    pub fn rom_sha1(&self) -> Option<String> {
         if let Some(sha1) = self.pce_disc_sha1() {
-            return sha1.into();
+            return Some(sha1.into());
         }
         let bytes = match &self.launch {
             Launch::Linked(linked) => &*linked.seats[0].payload,
@@ -3131,7 +3136,7 @@ impl Staged {
             Launch::Jag(jag) => jag.program_bytes(),
             _ => self.bytes.as_slice(),
         };
-        crate::games_index::rom_sha1(bytes)
+        (!bytes.is_empty()).then(|| crate::games_index::rom_sha1(bytes))
     }
 
     /// Whether symbols or source lines were found beside the image.

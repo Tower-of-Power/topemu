@@ -24,7 +24,7 @@ use top_activity::step;
 use top_ui::settings::DataFolder;
 
 use super::{
-    Desktop, diagnostics, fonts,
+    Desktop, fonts,
     library_meta::{self, LibraryMeta},
 };
 use crate::launch::libretro as launch_libretro;
@@ -35,6 +35,7 @@ const FAVOURITES: &str = "Read the favourites and dates";
 pub(super) const LIBRETRO: &str = "Look for libretro cores";
 pub(super) const LOGS: &str = "List the diagnostic logs";
 const FONT_PACK: &str = "Read the font pack";
+const OLD_CACHE: &str = "Move the cache out of the data folder";
 
 type Wake = Arc<dyn Fn() + Send + Sync>;
 
@@ -176,7 +177,7 @@ impl<I: super::input::InputProvider + Clone + 'static> Desktop<I> {
         self.read_library();
         self.read_bios_folder();
         self.read_libretro_cores();
-        self.read_report_logs();
+        self.load_report_logs();
         self.read_font_pack();
     }
 
@@ -252,23 +253,6 @@ impl<I: super::input::InputProvider + Clone + 'static> Desktop<I> {
         );
     }
 
-    fn read_report_logs(&mut self) {
-        if !self.config.settings.save_diagnostic_logs {
-            return;
-        }
-        let (folders, directory) = (self.folders.clone(), self.diagnostic_directory());
-        self.in_background(
-            LOGS,
-            move || diagnostics::SavedLogs::read(&folders, &directory),
-            |app, logs| {
-                if let Some(logs) = logs {
-                    app.take_report_logs(logs);
-                    app.publish_library();
-                }
-            },
-        );
-    }
-
     fn read_font_pack(&mut self) {
         if !self.reads.wants_font_pack {
             return;
@@ -297,20 +281,47 @@ impl<I: super::input::InputProvider + Clone + 'static> Desktop<I> {
         );
     }
 
-    /// Read the saved library. If that fails, its folders are scanned.
+    /// Read the saved library. If that fails, its folders are scanned. The
+    /// cache of an earlier version is moved on the way, first the part that
+    /// has the library.
     pub(super) fn read_library(&mut self) {
         self.library_waits.get_or_insert_default();
         let cache = self.library_cache_path();
         let roots = self.config.settings.content_paths.clone();
+        let old = self.folders.old_cache();
         self.in_background(
             LIBRARY,
-            move || crate::library::Saved::read(cache, &roots),
-            |app, saved| {
-                let saved = saved
-                    .unwrap_or_else(|| crate::library::Saved::nothing(app.library_cache_path()));
+            move || {
+                let moved = old.map_or(Ok(()), |old| old.move_library());
+                (crate::library::Saved::read(cache, &roots), moved)
+            },
+            |app, read| {
+                let (saved, moved) = read.unwrap_or_else(|| {
+                    let nothing = crate::library::Saved::nothing(app.library_cache_path());
+                    (nothing, Ok(()))
+                });
+                app.old_cache_moved(moved);
                 app.restore_library(saved);
+                app.move_old_cache();
             },
         );
+    }
+
+    fn move_old_cache(&mut self) {
+        if let Some(old) = self.folders.old_cache() {
+            self.in_background(
+                OLD_CACHE,
+                move || old.move_all(),
+                |app, moved| app.old_cache_moved(moved.unwrap_or(Ok(()))),
+            );
+        }
+    }
+
+    /// What was not moved is made again, and the next start tries once more.
+    fn old_cache_moved(&self, moved: io::Result<()>) {
+        if let Err(error) = moved {
+            self.diagnostic(format_args!("{OLD_CACHE}: {error}"));
+        }
     }
 
     fn favourites_path(&self) -> PathBuf {
@@ -364,7 +375,7 @@ impl<I: super::input::InputProvider + Clone + 'static> Desktop<I> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use std::{fs, path::Path, sync::mpsc, time::Duration};
 
     use top_content::{Locator, Source};
@@ -379,10 +390,10 @@ mod tests {
     use crate::{folders::Folders, library::tests::mixed_library};
 
     const CLOUD_FILE: &str = "only in the cloud.bin";
-    const CLOUD_FOLDER: &str = "only in the cloud";
+    pub(crate) const CLOUD_FOLDER: &str = "only in the cloud";
 
     /// The tests of this process share one answer.
-    fn use_test_cloud() {
+    pub(crate) fn use_test_cloud() {
         replace_cloud_test(|path, _| {
             path.ends_with(CLOUD_FILE)
                 || path
@@ -487,6 +498,40 @@ mod tests {
                 .iter()
                 .all(|path| listed.iter().any(|(_, game)| game.source.path == *path))
         );
+    }
+
+    #[test]
+    fn a_library_saved_in_the_data_folder_is_listed_from_the_machine_folder() {
+        let scratch = tempfile::tempdir().unwrap();
+        let root = scratch.path().join("data");
+        let machine = scratch.path().join("machine");
+        let roms = scratch.path().join("roms");
+        let games = mixed_library(&roms);
+        let mut app = assembled(&root);
+        app.add_folders(vec![roms.clone()]);
+        app.read_after_first_frame();
+        while app.library.scanning() {
+            app.poll_choices();
+            thread::yield_now();
+        }
+        drop(app);
+        let old = root.join("Cache");
+        assert!(old.join("library.json").is_file());
+
+        let mut app = assembled(&root);
+        app.folders = app.folders.clone().with_cache(Some(machine.clone()));
+        app.config.settings.add_content_path(roms.clone());
+        app.read_after_first_frame();
+        // Listed as it was saved, with no scan.
+        assert!(app.library.covered(&roms));
+        let listed = app.library.listed();
+        assert!(
+            games
+                .iter()
+                .all(|path| listed.iter().any(|(_, game)| game.source.path == *path))
+        );
+        assert!(machine.join("library.json").is_file());
+        assert!(!old.exists());
     }
 
     #[test]

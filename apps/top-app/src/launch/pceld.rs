@@ -150,10 +150,7 @@ pub(super) fn stage(
         problem.firmware_system = Some(System::PcEngineLd);
         refuse(problem)
     })?;
-    let staging = folders
-        .path(DataFolder::Root, config)
-        .join("Cache")
-        .join("ld-rom2");
+    let staging = folders.cache(crate::folders::cache::LD_ROM2);
     fs::create_dir_all(&staging).map_err(|error| media_error(error.to_string()))?;
     let preload = config.game_preload();
     let media = MmiSet::open_with_preload(&source.path, &staging, preload.as_ref())

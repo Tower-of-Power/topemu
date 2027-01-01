@@ -592,7 +592,7 @@ pub(super) fn run(
     let mut order: VecDeque<_> = jobs.iter().map(|job| job.id).collect();
     let mut pending: HashMap<_, _> = jobs.into_iter().map(|job| (job.id, job)).collect();
     let mut saves = Saves::read(folders, config);
-    let disc = crate::launch::ngcd::stream_options(folders, config);
+    let disc = crate::launch::ngcd::stream_options(folders);
     let mut cancelled = false;
     while !pending.is_empty() && !stop.load(Ordering::Acquire) {
         let preferred = priority

@@ -216,6 +216,7 @@ pub(super) fn stage_saturn_disc(
         Ready {
             id: disc.id,
             line: None,
+            disc: Some(probe.disc.toc().clone()),
             start: disc.start,
         },
     )
@@ -224,6 +225,7 @@ pub(super) fn stage_saturn_disc(
 struct Ready {
     id: top_content::ContentId,
     line: Option<String>,
+    disc: Option<top_runtime::mdcd::CdToc>,
     start: Box<dyn FamilyStart>,
 }
 
@@ -264,6 +266,7 @@ fn stage_content(
         Ready {
             id: content.id,
             line,
+            disc: None,
             start,
         },
     )
@@ -279,6 +282,7 @@ fn stage_prepared(
     Ready {
         id: content_id,
         line,
+        disc,
         mut start,
     }: Ready,
 ) -> Result<Staged, Refusal> {
@@ -364,6 +368,7 @@ fn stage_prepared(
         machine_key: None,
         launch: Launch::Family(Box::new(FamilyLaunch {
             start,
+            disc,
             content_id,
             unfit,
         })),

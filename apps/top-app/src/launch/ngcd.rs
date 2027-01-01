@@ -740,13 +740,9 @@ pub(crate) fn disc_extension(path: &Path) -> bool {
     })
 }
 
-pub(crate) fn stream_options(folders: &Folders, config: &Config) -> StreamOptions {
+pub(crate) fn stream_options(folders: &Folders) -> StreamOptions {
     StreamOptions {
-        cache_dir: Some(
-            folders
-                .path(DataFolder::Root, config)
-                .join("disc-identities"),
-        ),
+        cache_dir: Some(folders.cache(crate::folders::cache::DISC_IDENTITIES)),
         ..StreamOptions::default()
     }
 }
@@ -756,7 +752,7 @@ pub(crate) fn stream_options(folders: &Folders, config: &Config) -> StreamOption
 pub(crate) fn launch_options(folders: &Folders, config: &Config) -> StreamOptions {
     StreamOptions {
         preload: config.game_preload(),
-        ..stream_options(folders, config)
+        ..stream_options(folders)
     }
 }
 

@@ -277,9 +277,7 @@ pub(super) struct PendingSettings {
 
 impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
     pub(super) fn library_cache_path(&self) -> PathBuf {
-        self.folders
-            .path(top_ui::settings::DataFolder::Root, &self.config.settings)
-            .join("Cache/library.json")
+        self.folders.cache(crate::folders::cache::LIBRARY)
     }
 
     /// List the saved library, then scan what it does not cover and what was

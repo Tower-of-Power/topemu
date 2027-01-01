@@ -12,16 +12,22 @@
 //! A second launch while one is in flight replaces it, and the indicator
 //! names the new game. A second launch of the same library file keeps the
 //! one in flight (a repeated double-click), which is already on screen.
+//!
+//! A file that is only in the cloud can take minutes to arrive. The worker
+//! names it while it waits ([`Downloads`]), and the player can give up
+//! ([`Desktop::cancel_launch`]). The desktop is free at once. The worker stays
+//! in the system's download until that ends, and then starts nothing more.
 use std::{
-    io,
+    fs::{self, File},
+    io::{self, Read as _},
     panic::{self, AssertUnwindSafe},
     path::Path,
-    sync::{Arc, mpsc},
+    sync::{Arc, Mutex, PoisonError, Weak, mpsc},
     thread,
     time::Duration,
 };
 
-use top_content::{Locator, Source};
+use top_content::{Locator, Source, cue_bin_members};
 use top_runtime::{
     Clock as _,
     attachment::Attachment,
@@ -31,7 +37,7 @@ use top_runtime::{
 };
 use top_ui::game_list::GameId;
 
-use super::Desktop;
+use super::{Desktop, starting::After, starting_two::Asked};
 use crate::{
     launch,
     load_error::{Problem, SetupStep, panic_message},
@@ -69,6 +75,8 @@ pub(super) struct Load {
     /// The result, with the time it waits for the application thread.
     receive: mpsc::Receiver<(WorkResult, Option<crate::load_trace::Span>)>,
     pub(super) pending: Pending,
+    /// The file the worker waits for while it is downloaded.
+    cloud_file: Arc<CloudFile>,
     /// A plain Open can be asked again with new settings. Other requests
     /// carry state that cannot.
     reopen: Option<Reopen>,
@@ -82,6 +90,79 @@ enum Reopen {
     Mvs,
 }
 
+/// The name of a file that comes from the cloud.
+type CloudFile = Mutex<Option<String>>;
+
+/// The downloads of one load, on its worker. The load owns the name that is
+/// shown, so a worker can tell that its load was given up.
+#[derive(Clone)]
+struct Downloads {
+    shown: Weak<CloudFile>,
+    trace: Trace,
+}
+
+/// Names a file until the download ends.
+struct Shown(Weak<CloudFile>);
+
+impl Shown {
+    fn show(&self, name: Option<String>) {
+        if let Some(shown) = self.0.upgrade() {
+            *shown.lock().unwrap_or_else(PoisonError::into_inner) = name;
+        }
+    }
+}
+
+impl Drop for Shown {
+    fn drop(&mut self) {
+        self.show(None);
+    }
+}
+
+impl Downloads {
+    fn is_wanted(&self) -> bool {
+        self.shown.strong_count() > 0
+    }
+
+    fn begin(&self, file: &Path) -> Shown {
+        let shown = Shown(self.shown.clone());
+        shown.show(Some(
+            file.file_name()
+                .unwrap_or(file.as_os_str())
+                .to_string_lossy()
+                .into_owned(),
+        ));
+        shown
+    }
+
+    /// Get the files of a game that are only in the cloud, one after the
+    /// other, before the preparation opens them. An error is left to the
+    /// preparation, which explains it.
+    fn fetch_game(&self, locator: &Locator) {
+        let Some(source) = locator.file() else {
+            return;
+        };
+        self.fetch(&source.path);
+        let sheet = (source.path.extension()).is_some_and(|ext| ext.eq_ignore_ascii_case("cue"));
+        if sheet && let Ok(members) = cue_bin_members(&source.path) {
+            for member in members {
+                self.fetch(&member);
+            }
+        }
+    }
+
+    fn fetch(&self, file: &Path) {
+        let cloud = self.is_wanted()
+            && fs::metadata(file)
+                .is_ok_and(|meta| meta.is_file() && identity::is_cloud_only(file, &meta));
+        if cloud {
+            let _shown = self.begin(file);
+            let _download = self.trace.step("game_download");
+            // The first byte makes the system download the whole file.
+            let _ = File::open(file).and_then(|mut file| file.read_exact(&mut [0]));
+        }
+    }
+}
+
 impl Load {
     fn start(
         locator: Locator,
@@ -92,14 +173,24 @@ impl Load {
     ) -> io::Result<Self> {
         let (send, receive) = mpsc::channel();
         let failed = locator.clone();
+        let game = locator.clone();
         let worker = trace.clone();
+        let cloud_file = Arc::new(CloudFile::default());
+        let downloads = Downloads {
+            shown: Arc::downgrade(&cloud_file),
+            trace: trace.clone(),
+        };
         thread::Builder::new()
             .name("cartridge load".into())
             .spawn(move || {
+                downloads.fetch_game(&game);
+                if !downloads.is_wanted() {
+                    return;
+                }
                 // A panic still answers, with its message, so the dialog and
                 // the log can name it.
                 let result = panic::catch_unwind(AssertUnwindSafe(|| {
-                    identity::observed(firmware_steps(&worker), prepare)
+                    identity::observed(firmware_steps(&downloads), prepare)
                 }))
                 .unwrap_or_else(|payload| {
                     Err(launch::Refusal {
@@ -126,8 +217,16 @@ impl Load {
             trace,
             receive,
             pending,
+            cloud_file,
             reopen: None,
         })
+    }
+
+    fn cloud_file(&self) -> Option<String> {
+        self.cloud_file
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
     }
 
     fn poll(&self) -> Option<WorkResult> {
@@ -183,16 +282,16 @@ impl Load {
 }
 
 /// Time each search for firmware of a launch, whichever family makes it, and
-/// each firmware file that is downloaded from the cloud.
-fn firmware_steps(trace: &Trace) -> impl Fn(Activity<'_>) -> Guard + 'static {
-    let trace = trace.clone();
-    move |activity| {
-        let step = match activity {
-            Activity::Search(_) => "firmware_scan",
-            Activity::Read { cloud: true, .. } => "firmware_download",
-            Activity::Read { cloud: false, .. } => return None,
-        };
-        Some(Box::new(trace.step(step)?))
+/// each firmware file that is downloaded from the cloud, which is also named.
+fn firmware_steps(downloads: &Downloads) -> impl Fn(Activity<'_>) -> Guard + 'static {
+    let downloads = downloads.clone();
+    move |activity| match activity {
+        Activity::Search(_) => Some(Box::new(downloads.trace.step("firmware_scan")?)),
+        Activity::Read { file, cloud: true } => Some(Box::new((
+            downloads.begin(file),
+            downloads.trace.step("firmware_download"),
+        ))),
+        Activity::Read { cloud: false, .. } => None,
     }
 }
 
@@ -214,6 +313,32 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
                 load.locator
             ));
         }
+    }
+
+    /// The player gives up the launch on screen. A game that is only built
+    /// again on another bench is no launch: it goes on.
+    pub(super) fn cancel_launch(&mut self) {
+        if self.loading.is_some() {
+            self.discard_load("cancelled");
+        } else if let Some(queued) = self.queued.take() {
+            self.log_launch(format_args!(
+                "Launch abandoned (cancelled): {}",
+                queued.staged.locator
+            ));
+        } else if let Some(starting) = &self.starting {
+            if matches!(starting.then, After::Nothing | After::Profile(_)) {
+                self.discard_start("cancelled");
+            }
+        } else if self.forming.is_none()
+            && (self.starting_two.as_ref()).is_some_and(|two| matches!(two.asked, Asked::Open(_)))
+        {
+            self.discard_screen_two();
+        }
+    }
+
+    /// The file the launch waits for while a cloud service downloads it.
+    pub(super) fn cloud_file(&self) -> Option<String> {
+        self.loading.as_ref().and_then(Load::cloud_file)
     }
 
     /// The launch being prepared, for the shell's loading state.
@@ -790,7 +915,11 @@ mod tests {
         let trace = crate::load_trace::Trace::with_clock(move || {
             started + Duration::from_secs(ticks.fetch_add(1, std::sync::atomic::Ordering::Relaxed))
         });
-        identity::observed(firmware_steps(&trace), || {
+        let downloads = Downloads {
+            shown: Weak::new(),
+            trace: trace.clone(),
+        };
+        identity::observed(firmware_steps(&downloads), || {
             let _ = top_runtime::firmware::Folder::scan(folder.path());
         });
         let slow = trace.launched().expect("every reading takes a second");
@@ -799,6 +928,48 @@ mod tests {
             "{:?}",
             slow.steps
         );
+    }
+
+    /// The disc, its sheet and the BIOS are named one after the other while
+    /// each comes from the cloud, and not longer.
+    #[test]
+    fn a_load_names_the_file_that_comes_from_the_cloud() {
+        crate::desktop::use_test_cloud();
+        let scratch = tempfile::tempdir().unwrap();
+        let folder = scratch.path().join(crate::desktop::CLOUD_FOLDER);
+        fs::create_dir(&folder).unwrap();
+        let bios = folder.join("bios.bin");
+        fs::write(&bios, vec![1; 0x2_0000]).unwrap();
+        let shown = Arc::new(CloudFile::default());
+        let name = {
+            let shown = shown.clone();
+            move || shown.lock().unwrap().clone()
+        };
+        let downloads = Downloads {
+            shown: Arc::downgrade(&shown),
+            trace: Trace::default(),
+        };
+        let firmware = firmware_steps(&downloads);
+        assert!(firmware(Activity::Search(&folder)).is_none());
+        let reading = firmware(Activity::Read {
+            file: &bios,
+            cloud: true,
+        });
+        assert_eq!(name().as_deref(), Some("bios.bin"));
+        drop(reading);
+        assert_eq!(name(), None);
+
+        // The name is shown from the start of a download to its end.
+        let first = downloads.begin(&folder.join("Game.cue"));
+        assert_eq!(name().as_deref(), Some("Game.cue"));
+        drop(first);
+        downloads.fetch(&folder.join("missing.bin"));
+        downloads.fetch(&bios);
+        assert_eq!(name(), None);
+
+        assert!(downloads.is_wanted());
+        drop((name, shown));
+        assert!(!downloads.is_wanted(), "the load was given up");
     }
 
     #[test]
@@ -1237,6 +1408,46 @@ mod desktop_tests {
             time: 0.,
             focused: true,
         }
+    }
+
+    #[test]
+    fn a_cancelled_launch_leaves_at_once_and_the_game_that_runs_goes_on() {
+        let scratch = Scratch::new("launch-cancel");
+        let mut app = desktop(&scratch);
+        app.config.settings.save_diagnostic_logs = true;
+        let rom = scratch.0.join("Runs.md");
+        std::fs::write(&rom, synthetic_cartridge()).unwrap();
+        app.request_library(GameId(7), &Source::file(&rom).into());
+        finish(&mut app);
+        let running = app.game.as_ref().unwrap().id;
+
+        let other = scratch.0.join("Given Up.md");
+        std::fs::write(&other, synthetic_cartridge()).unwrap();
+        // While it is prepared, and while its machine is built.
+        for built in [false, true] {
+            app.request_library(GameId(8), &Source::file(&other).into());
+            if built {
+                app.loading.as_mut().unwrap().wait_until_prepared();
+                assert!(app.poll_load());
+                assert!(app.starting.is_some());
+            }
+            app.cancel_launch();
+            assert!(app.launch_pending().is_none(), "built {built}");
+            assert!(app.dialog.is_none(), "built {built}");
+            assert_eq!(app.game.as_ref().unwrap().id, running, "built {built}");
+            assert!(!app.game.as_ref().unwrap().paused(), "built {built}");
+        }
+        let log = launch_log(&app);
+        let cancelled = log
+            .lines()
+            .filter(|line| {
+                line.contains("Launch abandoned (cancelled): ") && line.contains("Given Up.md")
+            })
+            .count();
+        assert_eq!(cancelled, 2, "{log}");
+        // Nothing is left to cancel.
+        app.cancel_launch();
+        assert_eq!(app.game.as_ref().unwrap().id, running);
     }
 
     fn has_label(frame: &top_ui::UiFrame, label: &str) -> bool {
