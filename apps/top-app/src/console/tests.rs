@@ -91,6 +91,27 @@ fn a_full_queue_loses_neither_an_error_nor_the_language() {
 }
 
 #[test]
+fn a_window_that_does_not_read_holds_no_sender_back() {
+    struct Pipe<'a>(&'a Shared, Vec<u8>);
+    impl Write for Pipe<'_> {
+        fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+            assert!(self.0.errors.try_lock().is_ok());
+            assert!(self.0.language.try_lock().is_ok());
+            self.1.write(bytes)
+        }
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+    let shared = Shared::default();
+    lock(&shared.errors).extend([line("one"), line("two")]);
+    *lock(&shared.language) = Some("ja".into());
+    let mut pipe = Pipe(&shared, Vec::new());
+    write_batch(&mut pipe, std::iter::empty(), &shared).unwrap();
+    assert_eq!(records(&pipe.1).len(), 3);
+}
+
+#[test]
 fn the_language_reaches_an_idle_writer() {
     let (feed, items) = Feed::new(4, None);
     feed.set_language("ja");
