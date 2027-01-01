@@ -8,7 +8,6 @@ rust-version.workspace = true
 description = "Safe-Rust RetroAchievements host service wrapping top-rcheevos."
 
 [dependencies]
-top-activity = { path = "../top-activity" }
 top-rcheevos = { path = "../top-rcheevos" }
 top-host-api = { path = "../top-host-api" }
 top-content = { path = "../top-content" }
