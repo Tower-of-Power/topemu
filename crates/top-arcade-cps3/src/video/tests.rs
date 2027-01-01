@@ -178,6 +178,17 @@ fn cell(r: &mut Random) -> u32 {
     (r.next(8) << 17) | (r.next(4) << 11) | (r.next(4) << 9) | r.next(3)
 }
 
+/// The rows of the last bank wrap to the start of sprite RAM.
+fn bank(r: &mut Random) -> u8 {
+    [1, 2, 3, 4, 127][r.index(5)]
+}
+
+/// Half of the changes are near the first map rows. The others are on rows
+/// that the last bank can only reach through the wrap.
+fn far(r: &mut Random) -> bool {
+    r.next(2) == 0
+}
+
 fn sprite(v: &mut Video, r: &mut Random, at: u64) {
     let i = 0x100 + 16 * r.index(24);
     let size =
@@ -192,22 +203,27 @@ fn change(v: &mut Video, r: &mut Random, flash: &Storage, at: u64) {
     match r.next(14) {
         0 => sprite(v, r, at),
         1 => {
-            // Map cells and row scroll near the first lines.
-            let map = (1 + r.index(4)) * 4096;
+            // Map cells and row scroll.
+            let map = usize::from(bank(r)) * 4096;
+            let far = far(r);
             let i = if r.next(2) == 0 {
-                256 * r.index(4) + 4 * r.index(64)
+                256 * (r.index(4) + if far { 20 } else { 0 }) + 4 * r.index(64)
             } else {
-                4 * r.index(64)
+                4 * (r.index(64) + if far { 316 } else { 0 })
             };
-            put(v, 0x0400_0000 + map + i, cell(r), at);
+            put(v, 0x0400_0000 + ((map + i) & 0x7_ffff), cell(r), at);
         }
         2 => {
             let layer = 0x20 + 16 * r.index(4);
-            let scroll = u16::from(r.byte());
+            let scroll = if far(r) {
+                300 + u16::from(r.byte() & 63)
+            } else {
+                u16::from(r.byte())
+            };
             register(v, layer + 2 * r.index(2), scroll, at);
             let flags = [0x8000, 0xc000, 0x8400, 0xc800, 0][r.index(5)];
             register(v, layer + 6, flags, at);
-            let map = u16::from_be_bytes([1 + r.byte() % 4, 1 + r.byte() % 4]);
+            let map = u16::from_be_bytes([bank(r), bank(r)]);
             register(v, layer + 8, map, at);
         }
         3 => {
@@ -262,6 +278,14 @@ fn compare(seed: u64, wide: bool) {
     put(&mut v, 0x0400_0030, 0x8000_0000, 0);
     for _ in 0..120 {
         change(&mut v, &mut r, &flash, 0);
+    }
+    if seed % 2 == 0 {
+        // Begin on the wrapped rows, whatever the changes above selected.
+        for layer in (0x20..0x60).step_by(16) {
+            register(&mut v, layer + 2, 300, 0);
+            register(&mut v, layer + 6, 0xc000, 0);
+            register(&mut v, layer + 8, 0x7f7f, 0);
+        }
     }
     // A command list above the cells in use fills them again and again.
     register(&mut v, 0x86, 1, 0);

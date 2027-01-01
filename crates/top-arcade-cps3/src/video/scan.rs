@@ -373,7 +373,8 @@ impl Line<'_> {
             scroll += usize::from(word(self.sprite, line) & 1023);
             used[0] = (line, 4);
         }
-        let row = usize::from(io[9] & 127) * 4096 + ((v / 16 + 1) & 63) * 256;
+        // The last banks wrap to the start of sprite RAM.
+        let row = (usize::from(io[9] & 127) * 4096 + ((v / 16 + 1) & 63) * 256) & 0x7_ffff;
         used[1] = (row, 256);
         self.scan.maps[layer] = used;
         let mirror = if flags & 0x800 != 0 { 1023 } else { 0 };
