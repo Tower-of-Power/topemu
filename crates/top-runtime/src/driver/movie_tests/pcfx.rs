@@ -403,12 +403,20 @@ fn the_manifest_builds_the_console_and_not_the_files_alone() {
         for key in [FXBMP, FIRST_DISC] {
             assert_eq!(boot(&bare, key), None);
         }
-        let clock = VirtualClock::default();
-        let mut player = rig(&clock, plain(), None);
-        assert!(matches!(
-            refusal(player.play(&movie)),
-            MovieRefusal::Mismatch(Mismatch::Medium(_))
-        ));
+        // The card is part of the state schema, which is compared first.
+        for (card, first) in [
+            (false, Mismatch::Schema),
+            (true, Mismatch::Medium(DISC.into())),
+        ] {
+            let clock = VirtualClock::default();
+            let other = console(PcfxBoot::disc(bios(false), card, Vec::new()));
+            let mut player = rig(&clock, other, None);
+            assert_eq!(
+                refusal(player.play(&movie)),
+                MovieRefusal::Mismatch(first),
+                "{card}"
+            );
+        }
     });
 }
 
