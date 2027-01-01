@@ -92,6 +92,10 @@ pub enum Layout {
     Large,
 }
 
+/// Saved counts of cycles and ticks stay below this. It is out of reach of a
+/// real run, and leaves room to count on.
+pub(crate) const MAX_COUNT: u64 = 1 << 62;
+
 /// Q8 levels of the filters.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Pod)]
 struct Filter {
@@ -434,7 +438,8 @@ impl SoundBoard {
         let r = &s.regs;
         let clocks = u128::from(r.cycles) * u128::from(MSM_NUM);
         let den = u128::from(MSM_DEN);
-        if clocks % den != u128::from(r.phase)
+        if r.cycles >= MAX_COUNT
+            || clocks % den != u128::from(r.phase)
             || clocks / den % u128::from(DIVIDER) != u128::from(r.divider)
             || r.ay_phase >= AY_STEP
             || r.pending > r.ay_phase
@@ -472,7 +477,7 @@ impl SoundBoard {
 
 #[cfg(test)]
 mod tests {
-    use super::{Filter, Layout, SoundBoard};
+    use super::{DIVIDER, Filter, Layout, MAX_COUNT, MSM_DEN, MSM_NUM, SoundBoard};
     use crate::tests::program;
 
     #[test]
@@ -496,6 +501,26 @@ mod tests {
                 assert!(SoundBoard::from_snapshot(layout, &board.snapshot()).is_ok());
                 assert_ne!(board.regs.filter, filter);
             }
+        }
+    }
+
+    #[test]
+    fn a_state_at_the_cycle_limit_is_refused() {
+        let rom = program(0x10);
+        let at = |cycles: u64| {
+            let mut saved = SoundBoard::new(Layout::Small).snapshot();
+            let clocks = u128::from(cycles) * u128::from(MSM_NUM);
+            let den = u128::from(MSM_DEN);
+            saved.regs.cycles = cycles;
+            saved.regs.phase = (clocks % den).try_into().unwrap();
+            saved.regs.divider = (clocks / den % u128::from(DIVIDER)).try_into().unwrap();
+            SoundBoard::from_snapshot(Layout::Small, &saved)
+        };
+        let mut board = at(MAX_COUNT - 1).unwrap();
+        board.run(&rom, 2_000, |_, _| {});
+        assert_eq!(board.cycles(), MAX_COUNT + 1_999);
+        for cycles in [MAX_COUNT, u64::MAX] {
+            assert!(at(cycles).is_err());
         }
     }
 }
