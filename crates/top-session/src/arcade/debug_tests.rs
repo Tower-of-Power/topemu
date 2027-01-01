@@ -129,7 +129,7 @@ fn a_breakpoint_on_either_processor_stops_before_the_instruction() {
             last = hit.at;
             let location = hit.location.as_ref().unwrap();
             assert_eq!((location.pc, &location.bytes[..]), (pc, bytes));
-            assert_eq!(register(&session, source, "PC"), pc.into());
+            assert_eq!(register(&session, source, "PC"), u64::from(pc));
             assert_eq!(session.rule_status(id).unwrap().matches, round);
         }
         session.clear_rule(id).unwrap();
