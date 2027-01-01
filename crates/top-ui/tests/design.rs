@@ -3168,6 +3168,7 @@ fn atari_2600_controllers_page_offers_the_pointing_devices_and_the_keyboard() {
         "Atari mouse",
         "Amiga mouse",
         "MindLink",
+        "XG-1 light gun",
         "CompuMate keyboard",
     ] {
         assert!(
