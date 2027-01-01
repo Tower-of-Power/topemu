@@ -242,7 +242,7 @@ mod tests {
     }
 
     #[test]
-    fn only_cps3_sets_offer_balanced_and_start_in_it() {
+    fn only_boards_with_proved_paths_offer_balanced_and_start_in_it() {
         use ExecutionProfile::{Exact, Play};
         use top_content::arcade::MARKER;
         use top_families::System::Arcade;
@@ -251,7 +251,7 @@ mod tests {
         fs::write(&marker, CPS3_MARKER).unwrap();
         let mut config = Config::default();
         assert!(config.set_launch_profile(Arcade, None, Play, Some(Play)));
-        for name in [&b"sfiii3n"[..], b"jojoba", CPS3_MARKER] {
+        for name in [&b"sfiii3n"[..], b"jojoba", b"s1945ii", CPS3_MARKER] {
             let key = crate::content_key::image(name);
             let limit = config.profile_ceiling(Arcade, Some(&key));
             assert_eq!(

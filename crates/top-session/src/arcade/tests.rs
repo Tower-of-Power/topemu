@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: MPL-2.0
 use super::*;
-use top_core::arcade::{CabinetSwitches, REGISTRY, assemble_regions, test_board::GAME};
+use top_core::arcade::{
+    CabinetSwitches, REGISTRY, assemble_regions, drivers::psikyo_sh2::DIAGNOSTIC as PSIKYO,
+    test_board::GAME,
+};
 use top_host_api::{AddressSpace, AudioSink, Effect, EffectSink, SourceId};
 pub(super) fn boot(dips: &[u8]) -> Result<ArcadeSession, top_state::StateError> {
     let regions = assemble_regions(&REGISTRY.resolve(GAME.set).unwrap(), &[][..]).unwrap();
@@ -366,18 +369,59 @@ fn cps2_pcm_indices_and_picture_survive_restore() {
     assert_eq!(next.frames, replay.frames);
 }
 
-#[test]
-fn psikyo_portrait_controls_and_eeprom_survive_restore() {
-    use top_core::arcade::{drivers::psikyo_sh2::DIAGNOSTIC, romset::psikyo_sh2 as sets};
-
-    let program = sets::diagnostic_program();
+fn psikyo_session() -> ArcadeSession {
+    let program = top_core::arcade::romset::psikyo_sh2::diagnostic_program();
     let regions = assemble_regions(
-        &REGISTRY.resolve(DIAGNOSTIC.set).unwrap(),
+        &REGISTRY.resolve(PSIKYO.set).unwrap(),
         &[("program", program.as_slice())][..],
     )
     .unwrap();
-    let mut session =
-        ArcadeSession::boot(&DIAGNOSTIC, &regions, &[1], None, NonZeroU64::MIN).unwrap();
+    ArcadeSession::boot(&PSIKYO, &regions, &[1], None, NonZeroU64::MIN).unwrap()
+}
+
+#[test]
+fn psikyo_balanced_is_the_same_machine_and_survives_restore() {
+    let mut exact = psikyo_session();
+    let mut session = psikyo_session();
+    assert_eq!(session.execution(), Some(ExecutionReport::EXACT));
+    let offer = session.lighter_execution().unwrap();
+    assert_eq!((offer.report, offer.differences), (BALANCED, &[][..]));
+    assert_eq!(
+        session.switch_proved(ExecutionProfile::Fast),
+        Err(EventError::Unsupported)
+    );
+    session.switch_proved(ExecutionProfile::Play).unwrap();
+    assert_eq!(session.execution(), Some(BALANCED));
+    assert_eq!(session.lighter_execution(), None);
+
+    let same = |exact: &mut ArcadeSession, other: &mut ArcadeSession| {
+        for each in [&mut *exact, &mut *other] {
+            push(each, device(DevicePath::port(0), PlayerInput::UP.into())).unwrap();
+        }
+        let (expected, heard) = (run(exact, 2), run(other, 2));
+        assert_eq!(heard.first, expected.first);
+        assert_eq!(heard.frames, expected.frames);
+        let picture = exact.retained_picture().pixels.to_vec();
+        assert_eq!(other.retained_picture().pixels, picture);
+        let slot = exact.save_named_slot("one").unwrap();
+        assert_eq!(other.save_named_slot("one").unwrap(), slot);
+        slot
+    };
+    let slot = same(&mut exact, &mut session);
+    // A state of one profile is a state of the other and brings no profile.
+    session
+        .load_state(StateContext::File, StateSource::Bytes(&slot))
+        .unwrap();
+    assert_eq!(session.execution(), Some(BALANCED));
+    same(&mut exact, &mut session);
+    session.switch_proved(ExecutionProfile::Exact).unwrap();
+    assert_eq!(session.execution(), Some(ExecutionReport::EXACT));
+    same(&mut exact, &mut session);
+}
+
+#[test]
+fn psikyo_portrait_controls_and_eeprom_survive_restore() {
+    let mut session = psikyo_session();
     assert_eq!(session.value("arcade_region"), Some("world"));
     assert_eq!(session.schema().len(), 1);
     let av = session.av_info();
@@ -404,7 +448,7 @@ fn psikyo_portrait_controls_and_eeprom_survive_restore() {
         assert_eq!(pixel, expected.to_ne_bytes(), "dot {i}");
     }
     let portrait = picture.pixels.to_vec();
-    let eeprom = cabinet_save(&DIAGNOSTIC).unwrap();
+    let eeprom = cabinet_save(&PSIKYO).unwrap();
     let image = session.saves().image(eeprom).unwrap();
     assert_eq!((image.len(), image[4], image[5]), (256, 0xa5, 0x5a));
 
