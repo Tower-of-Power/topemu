@@ -684,13 +684,6 @@ impl Board {
         if class == AccessClass::Reset && at == s.end() {
             self.regs.reset_words += 1;
         }
-        crate::probe::bus(
-            self,
-            &alloc::format!(
-                "bus {} {:?} {address:08x} {value:08x} seq {}",
-                req.master, req.kind, req.seq
-            ),
-        );
         emit(
             at,
             Event::Strobe {
