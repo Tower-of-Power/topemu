@@ -3,7 +3,7 @@
 //!
 //! # Used in
 //! Preinstalled cabinets. The machine supplies validated chips, cabinet
-//! contacts and a supported cartridge interface. No retail profile is built in.
+//! contacts and the key of the security cartridge (`cartridge.rs`).
 //!
 //! # Overview
 //! The SH-2 runs at 25 MHz on a 175 MHz Arcade grid. The separate video
@@ -55,12 +55,14 @@ extern crate alloc;
 
 mod audio;
 mod bus;
+mod cartridge;
 mod flash;
 mod input;
 mod state;
 mod video;
 
-pub use bus::{AccessClass, Cartridge, Port, Timing};
+pub use bus::{Port, Timing};
+pub use cartridge::{AccessClass, Cartridge, Mode};
 pub use flash::{CHIP_BYTES, Chip, SaveImage};
 pub use input::Inputs;
 pub use state::{Config, Scalars};
@@ -68,7 +70,7 @@ pub use video::{HEIGHT, WIDE_WIDTH, WIDTH};
 
 use alloc::{boxed::Box, vec::Vec};
 use top_bus::{CycleKind, Size};
-use top_sh7604::Sh7604;
+use top_sh7604::{FetchMask, Sh7604};
 use top_state::{MemBlock, MemClass, MemId, Pod, Put, Xxh64};
 use top_time::SH2_TICKS;
 
@@ -169,6 +171,10 @@ impl Board {
         };
         let mut cpu = Sh7604::new(state::CPU, [2, 0, 0, 0], state::POWER);
         cpu.set_fast_paths(false);
+        cpu.set_fetch_mask(cartridge.fetch.map(|word| FetchMask {
+            key: cartridge.key,
+            word,
+        }));
         Ok(Self {
             regs: state::Registers::power(config.identity),
             config,

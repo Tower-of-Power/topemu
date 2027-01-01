@@ -38,7 +38,8 @@ pub enum Error {
     Rom(RomError),
     UnknownSet(String),
     InvalidMarker,
-    UnsupportedCartridge(&'static str),
+    /// The set installs from a disc, and the drive is not emulated.
+    DiscInstallation(&'static str),
     UnsupportedCps2Program(&'static str),
     /// The cartridge needs the network board, which is not emulated.
     NetworkBoard(&'static str),
@@ -56,8 +57,8 @@ impl fmt::Display for Error {
             Self::Rom(e) => write!(f, "Invalid ROM set: {e:?}"),
             Self::UnknownSet(name) => write!(f, "Unknown ROM set: {name}"),
             Self::InvalidMarker => f.write_str("Invalid Arcade test board marker"),
-            Self::UnsupportedCartridge(set) => {
-                write!(f, "Unsupported security cartridge for {set}")
+            Self::DiscInstallation(set) => {
+                write!(f, "The disc installation of {set} is not emulated")
             }
             Self::UnsupportedCps2Program(set) => {
                 write!(f, "Unsupported protected CPS-2 program for {set}")

@@ -178,6 +178,9 @@ fn check_program(game: &GameDef) -> Result<(), Error> {
     if top_core::arcade::drivers::atomiswave::needs_network_board(game) {
         return Err(Error::NetworkBoard(game.set.set_name));
     }
+    if top_core::arcade::drivers::cps3::needs_disc(game) {
+        return Err(Error::DiscInstallation(game.set.set_name));
+    }
     Ok(())
 }
 fn content(media: impl IntoIterator<Item = (String, Arc<[u8]>)>) -> Content {
@@ -280,7 +283,7 @@ pub(super) fn selected(source: &Source) -> Option<super::SetInfo> {
 pub fn merged_sets(path: &Path) -> io::Result<Vec<(Source, super::SetInfo)>> {
     Ok(arcade::merged_games(&REGISTRY, path)?
         .into_iter()
-        .filter(|game| game.driver.board_id != BoardId::Cps3 && check_program(game).is_ok())
+        .filter(|game| check_program(game).is_ok())
         .map(|game| (Source::merged_set(path, game.set.set_name), info(game)))
         .collect())
 }
@@ -339,9 +342,6 @@ fn game(bytes: &[u8]) -> Result<&'static GameDef, StartError> {
     let game = REGISTRY
         .game(name)
         .ok_or_else(|| refused(Error::InvalidMarker))?;
-    if game.driver.board_id == BoardId::Cps3 && bytes != CPS3_MARKER {
-        return Err(refused(Error::UnsupportedCartridge(game.set.set_name)));
-    }
     check_program(game).map_err(refused)?;
     Ok(game)
 }
@@ -384,11 +384,12 @@ impl FamilyRuntime for Cabinets {
         SAVES
     }
     fn console(&self, _: &Config, key: &str) -> &'static str {
-        if key == crate::content_key::image(CPS3_MARKER) {
-            cps3::CABINET
-        } else {
-            ""
-        }
+        REGISTRY
+            .games
+            .iter()
+            .filter(|game| game.driver.board_id == BoardId::Cps3)
+            .find(|game| crate::content_key::image(descriptor(game)) == key)
+            .map_or("", cps3::cabinet)
     }
     fn options(&self) -> Vec<OptionDef> {
         let mut rows = option_schema();
@@ -563,7 +564,9 @@ impl FamilyStart for Start {
     }
     fn expected_save(&self) -> io::Result<Option<(String, usize)>> {
         if self.game.driver.board_id == BoardId::Cps3 {
-            return Ok(cps3::eeprom_files()?.memory.map(|name| (name, 128)));
+            return Ok(cps3::eeprom_files(self.game)?
+                .memory
+                .map(|name| (name, 128)));
         }
         let Some(id) = cabinet_save(self.game) else {
             return Ok(None);

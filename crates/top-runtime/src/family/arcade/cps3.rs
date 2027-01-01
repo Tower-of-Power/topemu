@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
-//! CPS-3 save ownership, ADR-0070 §2.2–2.7. The synthetic motherboard
-//! has its own settings. The cartridge owns FRAM. Assembled physical
+//! CPS-3 save ownership, ADR-0070 §2.2–2.7. The settings belong
+//! to a motherboard. Each set has its own one, as a cabinet keeps one game,
+//! and so does the diagnostic. The cartridge owns FRAM. Assembled physical
 //! lanes identify the base of the SIMM overlay across archive layouts.
 
 use super::{Console, SAVES, Start};
@@ -10,7 +11,7 @@ use crate::{
 };
 use std::{io, num::NonZeroU64};
 use top_content::{MediumId, MediumScheme};
-use top_core::arcade::drivers::cps3::Saves;
+use top_core::arcade::{GameDef, NvramKind, drivers::cps3::Saves};
 use top_host_api::{
     SaveDecl, SaveId,
     saves::{ClockPart, FirstImage, SaveForm, SaveOwner, SaveSize},
@@ -21,7 +22,7 @@ use top_session::{
     save_set::DetachReason,
 };
 
-pub(super) const CABINET: &str = "cps3-test";
+const DIAGNOSTIC: &str = "cps3-test";
 const ROLE: &str = "cps3-simms";
 // At most 80 MiB plus one bitmap bit per 64-byte cell and a mount identity.
 const MAX_BODY: u32 = 80 * 1024 * 1024 + 80 * 2048 + 8;
@@ -59,8 +60,16 @@ fn files(id: SaveId, holder: Holder<'_>) -> io::Result<SaveFiles> {
         .map_err(|why| io::Error::other(format!("CPS-3 save name: {why:?}")))
 }
 
-pub(super) fn eeprom_files() -> io::Result<SaveFiles> {
-    files(CPS3_EEPROM, Holder::Console(CABINET))
+/// The motherboard that a set runs on.
+pub(super) fn cabinet(game: &GameDef) -> &'static str {
+    match game.set.set_name {
+        "cps3_test" => DIAGNOSTIC,
+        name => name,
+    }
+}
+
+pub(super) fn eeprom_files(game: &GameDef) -> io::Result<SaveFiles> {
+    files(CPS3_EEPROM, Holder::Console(cabinet(game)))
 }
 
 pub(super) fn boot(start: &Start, folder: Option<SaveFolder>) -> io::Result<Console> {
@@ -69,12 +78,19 @@ pub(super) fn boot(start: &Start, folder: Option<SaveFolder>) -> io::Result<Cons
     let mut images: [Attached; 3] = std::array::from_fn(|_| Attached::default());
     let [settings, cart, flash] = &mut images;
     if let Some(store) = &mut store {
-        *settings = store.attach(CPS3_EEPROM, &eeprom_files()?, FileSize::Exactly(128))?;
-        *cart = store.attach(
-            CPS3_FRAM,
-            &files(CPS3_FRAM, Holder::Content(start.digest))?,
-            FileSize::Exactly(512),
+        *settings = store.attach(
+            CPS3_EEPROM,
+            &eeprom_files(start.game)?,
+            FileSize::Exactly(128),
         )?;
+        let parts = start.game.driver.nvram;
+        if parts.iter().any(|part| part.kind == NvramKind::Fram) {
+            *cart = store.attach(
+                CPS3_FRAM,
+                &files(CPS3_FRAM, Holder::Content(start.digest))?,
+                FileSize::Exactly(512),
+            )?;
+        }
         let base = MediumId {
             role: ROLE.into(),
             scheme: MediumScheme::Fingerprint,
@@ -137,15 +153,24 @@ mod tests {
     use top_core::arcade::{REGISTRY, assemble_regions};
 
     #[test]
-    fn cps3_protected_profiles_refuse_diagnostic_fallback() {
-        for name in ["sfiii3", "sfiii3n", "jojobar1", "jojoba"] {
+    fn cps3_sets_start_from_their_simms_and_refuse_a_disc_installation() {
+        for name in ["sfiii3", "jojobar1"] {
             let Err(StartError::Content(error)) = game(name.as_bytes()) else {
                 panic!("unexpected admission for {name}");
             };
             assert!(matches!(
                 error.downcast_ref::<Error>(),
-                Some(Error::UnsupportedCartridge(set)) if *set == name
+                Some(Error::DiscInstallation(set)) if *set == name
             ));
+        }
+        for name in ["sfiii3n", "jojoba"] {
+            let game = game(name.as_bytes()).unwrap();
+            let key = crate::content_key::image(name.as_bytes());
+            assert_eq!(RUNTIME.console(&Config::default(), &key), name);
+            assert_eq!(
+                eeprom_files(game).unwrap().memory.unwrap(),
+                format!("arcade-cps3-eeprom-{name}.eep")
+            );
         }
         assert!(game(b"cps3_test").is_err());
     }
@@ -161,7 +186,7 @@ mod tests {
             .unwrap()
             .unwrap();
         let key = crate::content_key::image(CPS3_MARKER);
-        assert_eq!(RUNTIME.console(&config, &key), CABINET);
+        assert_eq!(RUNTIME.console(&config, &key), DIAGNOSTIC);
         let start = RUNTIME
             .prepare(&StartRequest {
                 config: &config,

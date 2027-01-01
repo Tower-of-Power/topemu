@@ -168,7 +168,7 @@ impl ArcadeMachine {
             Self::TestBoard(_) => &test_board::GAME,
             Self::Cps1(c) => c.game,
             Self::Cps2(c) => c.game,
-            Self::Cps3(_) => &cps3::TEST,
+            Self::Cps3(c) => c.game,
             Self::Frogger(c) => c.game,
             Self::System32(c) => c.game,
             Self::Model1(c) => c.game,

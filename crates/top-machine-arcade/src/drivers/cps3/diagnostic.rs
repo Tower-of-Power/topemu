@@ -136,6 +136,7 @@ pub(super) fn mount(regions: &LoadedRegions) -> Result<Board, StateError> {
             profile: *b"CPS3 diagnostic1",
             key: [0; 2],
             decode: |_, _, _, byte| byte,
+            fetch: None,
         }),
         TIMING,
         true,
