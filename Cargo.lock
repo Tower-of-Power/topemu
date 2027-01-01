@@ -5656,6 +5656,7 @@ version = "0.1.0"
 name = "top-sh7604"
 version = "0.1.0"
 dependencies = [
+ "top-block",
  "top-bus",
  "top-sh-int",
  "top-state",

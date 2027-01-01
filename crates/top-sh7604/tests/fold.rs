@@ -5,6 +5,8 @@ use top_sh7604::{
     isa::{IsaHypotheses, Registers},
 };
 use top_state::{Pod, Put, Stateful, scalar_hash};
+#[path = "fold/block.rs"]
+mod block;
 struct Bytes(Vec<u8>);
 impl Put for Bytes {
     fn put(&mut self, data: &[u8]) {

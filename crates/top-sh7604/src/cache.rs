@@ -147,9 +147,15 @@ impl FetchSet {
     pub fn recent_way(&self, addr: u32) -> Option<usize> {
         (self.recent & !3 == CacheControl::tag(addr) | 4).then_some((self.recent & 3) as usize)
     }
+    /// The way that holds `addr`. The LRU stays as it is.
+    #[inline]
+    pub fn find(&self, addr: u32) -> Option<usize> {
+        let tag = CacheControl::tag(addr) | 4;
+        self.tags.iter().position(|&entry| entry == tag)
+    }
     pub fn touch(&mut self, ctrl: &mut CacheControl, addr: u32) -> Option<usize> {
         let tag = CacheControl::tag(addr) | 4;
-        let way = self.tags.iter().position(|&entry| entry == tag)?;
+        let way = self.find(addr)?;
         ctrl.touch(addr, way);
         self.recent = tag | u32::from(way.to_le_bytes()[0]);
         Some(way)

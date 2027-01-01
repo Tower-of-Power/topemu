@@ -12,6 +12,8 @@
 //! `run` observes the pins and returns to the ordinary phase loop. With
 //! fast paths disabled every nonempty run observes the pins.
 
+#[path = "block.rs"]
+mod block;
 #[path = "play.rs"]
 mod play;
 use crate::decode::Instruction as I;
@@ -846,6 +848,13 @@ pub struct FoldCoverage {
     pub store_lead_cut: u64,
     pub store_unaligned: u64,
     pub store_special: [u64; 8],
+    pub blocks_built: u64,
+    pub block_chains: u64,
+    pub block_instructions: u64,
+    pub block_budget: u64,
+    pub block_target_exits: u64,
+    pub block_guard_exits: u64,
+    pub block_unsupported: u64,
 }
 
 /// A cipher between the fetch path and the decoder.
@@ -872,6 +881,8 @@ pub struct Sh7604 {
     #[cfg(feature = "fold-coverage")]
     fold_coverage: FoldCoverage,
     fast_paths: bool,
+    /// Derived, and present only while [`Sh7604::set_blocks`] is on.
+    blocks: Option<block::Blocks>,
     fetch_mask: Option<FetchMask>,
     /// First master tick at which Issue must arbitrate again for these inputs.
     irq_horizon: u64,
@@ -940,6 +951,7 @@ impl Sh7604 {
             fold_coverage: FoldCoverage::default(),
             fetch_mask: None,
             fast_paths: true,
+            blocks: None,
             retired: 0,
             last_interrupt: None,
             irq_horizon: 0,
@@ -1160,6 +1172,9 @@ impl Sh7604 {
         self.irq_horizon = 0;
         self.fetch_mask = mask;
         self.code_lines.connect(mask.is_some());
+        if let Some(blocks) = &mut self.blocks {
+            blocks.forget_all();
+        }
         for fetch in &mut self.fetch_sets {
             fetch.forget_touch();
         }
@@ -2573,6 +2588,22 @@ impl Master<ProcessorTime> for Sh7604 {
                     break;
                 }
                 let stage = self.s.stage.properties();
+                if stage.idle && self.blocks.is_some() {
+                    match self.run_blocks(bus, limit.until, limit.steps) {
+                        Ok(left) if left != limit.steps => {
+                            limit.steps = left;
+                            if self.s.mem.active {
+                                break;
+                            }
+                            continue;
+                        }
+                        Ok(_) => {}
+                        Err(stop) => {
+                            self.flush_boundary();
+                            return stop;
+                        }
+                    }
+                }
                 if stage.idle && (self.s.regs.pc & 1 != 0 || !self.select_idle_queue()) {
                     break;
                 }
@@ -2953,6 +2984,14 @@ impl Sh7604 {
     fn prime_fetch(&mut self, addr: u32, set: usize) -> Option<usize> {
         let way = self.fetch_sets[set].touch(&mut self.s.cache, addr)?;
         let index = cache::index(way, addr & !3);
+        self.predecode(index, addr);
+        Some(index)
+    }
+
+    /// Bring the decoded copy of the line at `index` up to date for a fetch
+    /// at `addr`. The LRU does not take part.
+    #[inline]
+    fn predecode(&mut self, index: usize, addr: u32) {
         if self.code_lines.claim(index, addr) {
             #[cfg(feature = "fold-coverage")]
             {
@@ -2968,7 +3007,6 @@ impl Sh7604 {
                 self.decoded_ram[index / 4] = Decoded::pair(code);
             }
         }
-        Some(index)
     }
 
     #[inline]
@@ -4381,6 +4419,21 @@ impl Sh7604 {
                                         && s.pending_addr == s.regs.pc & !3,
                                 }
                             });
+                        }
+                        if !B::OBSERVED
+                            && !B::COUNT_STEPS
+                            && self.blocks.is_some()
+                            && at < self.irq_horizon
+                            && inputs.reset.edge_id == self.s.reset_id
+                        {
+                            match self.run_blocks(bus, limit.until, steps) {
+                                Ok(left) if left != steps => {
+                                    steps = left;
+                                    continue;
+                                }
+                                Ok(_) => {}
+                                Err(stop) => return stop,
+                            }
                         }
                         let hit = self.select_idle_queue();
                         let s = &mut self.s;

@@ -687,6 +687,12 @@ impl Decoded {
             Self::new(u16::from_be_bytes([c, d])),
         ]
     }
+    /// The register that a load leaves to the interlock, numbered as in
+    /// [`operands`].
+    #[inline]
+    pub fn load_register(&self) -> Option<u8> {
+        self.load.checked_sub(1)
+    }
     /// The longword the pair was decoded from, as the decoder received it.
     #[inline]
     pub fn code(pair: &[Self; 2]) -> u32 {
