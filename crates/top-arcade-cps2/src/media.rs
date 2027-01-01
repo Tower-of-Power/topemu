@@ -3,7 +3,10 @@
 //! Only the first third of the DL-1425 member is addressable, but all of
 //! it participates in validation and identity. The cabinet never infers
 //! the execution profile from the presence or absence of another region.
+//! A protected program keeps its deciphered words next to the sockets. See
+//! the cipher module.
 
+use crate::cipher::{self, KEY_LEN, Security};
 use alloc::boxed::Box;
 use sha1::{Digest, Sha1};
 use top_dsp16::Program;
@@ -21,24 +24,17 @@ pub enum Profile {
     Synthetic = 1,
     /// Explicitly unprotected board with the verified original sound device.
     Unprotected,
+    /// Encrypted sockets and the configuration that opens them.
     Protected,
     /// Already-plain program with a second decode of the OBJ outputs.
     Phoenix,
 }
 
-impl Profile {
-    /// Whether the board implements this program bus. Media validation is
-    /// separate. Every non-synthetic cabinet requires the original DSP.
-    #[must_use]
-    pub const fn supported(self) -> bool {
-        matches!(self, Self::Synthetic | Self::Unprotected | Self::Phoenix)
-    }
-}
-
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum RegionError {
-    UnsupportedProfile(Profile),
     Program,
+    /// Not a 20-byte configuration, or an erased one on a protected board.
+    Key,
     Graphics,
     Audio,
     Samples,
@@ -48,6 +44,8 @@ pub enum RegionError {
 
 pub struct Regions {
     pub program: Box<[u8]>,
+    /// Battery-backed configuration. Only the protected profile reads it.
+    pub key: Box<[u8]>,
     pub graphics: Box<[u8]>,
     pub audio: Box<[u8]>,
     pub samples: Box<[u8]>,
@@ -56,17 +54,29 @@ pub struct Regions {
 
 pub(super) struct Media {
     pub program: Box<[u8]>,
+    /// Program space from address zero. Empty when nothing is encrypted.
+    pub plain: Box<[u8]>,
     pub graphics: Box<[u8]>,
     pub audio: Box<[u8]>,
     pub samples: Box<[u8]>,
     pub dsp: Box<Program>,
 }
 
+/// Decipher the sockets. The same ones with another configuration are another
+/// program, so the identity covers both.
+pub(super) fn open(
+    program: &[u8],
+    key: &[u8],
+    identity: &mut u64,
+) -> Result<Box<[u8]>, RegionError> {
+    let image: &[u8; KEY_LEN] = key.try_into().map_err(|_| RegionError::Key)?;
+    let security = Security::decode(image).ok_or(RegionError::Key)?;
+    *identity = top_state::xxh64(*identity, image);
+    Ok(cipher::decipher(program, security))
+}
+
 impl Regions {
     pub(super) fn prepare(self, profile: Profile) -> Result<(Media, [u64; 5]), RegionError> {
-        if !profile.supported() {
-            return Err(RegionError::UnsupportedProfile(profile));
-        }
         if !(0x100..=0x40_0000).contains(&self.program.len()) || self.program.len() & 1 != 0 {
             return Err(RegionError::Program);
         }
@@ -85,7 +95,7 @@ impl Regions {
         if profile != Profile::Synthetic && Sha1::digest(&self.device)[..] != DEVICE_SHA1 {
             return Err(RegionError::DeviceSignature);
         }
-        let hashes = [
+        let mut hashes = [
             &self.program,
             &self.graphics,
             &self.audio,
@@ -93,12 +103,18 @@ impl Regions {
             &self.device,
         ]
         .map(|bytes| top_state::xxh64(0, bytes));
+        let plain = if profile == Profile::Protected {
+            open(&self.program, &self.key, &mut hashes[0])?
+        } else {
+            Box::default()
+        };
         let mut dsp = Box::new([0; 4096]);
         for (slot, word) in dsp.iter_mut().zip(self.device.chunks_exact(2)) {
             *slot = u16::from_le_bytes([word[0], word[1]]);
         }
         let media = Media {
             program: self.program,
+            plain,
             graphics: self.graphics,
             audio: self.audio,
             samples: self.samples,

@@ -172,9 +172,6 @@ fn check_program(game: &GameDef) -> Result<(), Error> {
             "U64 PIC (undumped)",
         )));
     }
-    if top_core::arcade::drivers::cps2::inventory_only(game) {
-        return Err(Error::UnsupportedCps2Program(game.set.set_name));
-    }
     if top_core::arcade::drivers::atomiswave::needs_network_board(game) {
         return Err(Error::NetworkBoard(game.set.set_name));
     }
@@ -770,26 +767,15 @@ mod tests {
     }
 
     #[test]
-    fn cps2_inventory_descriptors_refuse_start_before_saves_or_diagnostic_fallback() {
+    fn cps2_descriptors_name_every_registered_cabinet_and_its_save() {
         for entry in REGISTRY
             .games
             .iter()
             .filter(|g| g.driver.board_id == BoardId::Cps2)
         {
             let name = entry.set.set_name;
-            if matches!(name, "cps2_test" | "ssf2ud" | "progearud") {
-                assert_eq!(game(descriptor(entry)).unwrap().set.set_name, name);
-                assert!(cabinet_save(entry).is_some());
-                continue;
-            }
-            assert!(cabinet_save(entry).is_none());
-            let Err(StartError::Content(error)) = game(descriptor(entry)) else {
-                panic!("unexpected admission for {name}");
-            };
-            assert!(matches!(
-                error.downcast_ref::<Error>(),
-                Some(Error::UnsupportedCps2Program(set)) if *set == name
-            ));
+            assert_eq!(game(descriptor(entry)).unwrap().set.set_name, name);
+            assert!(cabinet_save(entry).is_some());
         }
         assert!(game(b"ssf2tbd").is_err());
         assert!(game(b"ecofghtrd").is_err());

@@ -4,6 +4,7 @@
 //! crate header. Use a ten-clock E period for CPU-space autovectors
 //! (top-m68000/src/engine.rs:30-33). The initial E phase is provisional.
 //! No additional target or sound grant delays are established (U-5640).
+//! The function code selects the deciphered program (see the cipher module).
 
 use crate::{Board, DOT_TICKS, Event, MAIN_TICKS, Profile, video::word};
 use top_bus::{
@@ -164,6 +165,18 @@ impl Board {
         }
     }
 
+    /// Like [`Self::peek_word`] for program space, where a protected board
+    /// deciphers its sockets.
+    #[must_use]
+    pub fn peek_program(&self, address: u32) -> u16 {
+        let index = (address & 0xff_fffe) as usize;
+        if index < self.media.plain.len() {
+            word(&self.media.plain, index)
+        } else {
+            self.peek_word(address)
+        }
+    }
+
     pub(super) fn write_main(&mut self, address: u32, wide: bool, data: u16) {
         let upper = address & 1 == 0;
         let lower = !upper || wide;
@@ -217,7 +230,12 @@ impl Board {
             self.write_main(req.addr, wide, u16::from_le_bytes([lo, hi]));
             return req.data;
         }
-        let value = self.peek_word(req.addr);
+        // FC bits 1..0 = 2 is program space in both modes.
+        let value = if req.fc & 3 == 2 {
+            self.peek_program(req.addr)
+        } else {
+            self.peek_word(req.addr)
+        };
         if wide {
             u32::from(value)
         } else {
