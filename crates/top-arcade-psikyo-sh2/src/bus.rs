@@ -33,7 +33,8 @@
 //!    counted (model, U-6501).
 //! 6. The write that acknowledges vertical blank needs its own byte lane.
 //!    Reads of that register return 0 (model, U-6502).
-//! 7. The YMF278B is not connected yet: its window reads 0.
+//! 7. Each byte of a beat to the YMF278B is an access to its own port, in
+//!    rising order. See `sound`.
 //!
 //! # Known unknowns
 //! U-6501 waits and arbitration, U-6502 interrupt control, U-6503 supervisor,
@@ -51,6 +52,7 @@ use crate::{
     clock::LOCAL,
     input::{Contacts, Region},
     picture::WIDTH,
+    sound::Sound,
     video::Video,
 };
 use alloc::{boxed::Box, vec::Vec};
@@ -285,6 +287,7 @@ pub(crate) struct Io {
     pub media: Media,
     pub work: MemBlock,
     pub video: Video,
+    pub sound: Sound,
     pub eeprom: Eeprom93c56,
     pub regs: Registers,
     pub counters: Counters,
@@ -454,6 +457,7 @@ impl Io {
             media,
             work,
             video: Video::new(usize::from(raster.visible_lines())),
+            sound: Sound::new(clock),
             eeprom,
             regs: Registers::power(),
             counters: Counters::default(),
@@ -529,6 +533,10 @@ impl Io {
             self.regs.slots[master] = Some(slot);
         }
         self.settle_serial(clock + 1);
+        if self.sound.irq_at() <= clock {
+            self.sound.run(clock, &self.media.samples);
+            self.take_sound_level();
+        }
         self.settle_beam(clock + 1);
         let level = self.regs.pending.level();
         if level != self.regs.level {
@@ -538,6 +546,10 @@ impl Io {
             self.regs.level_id += 1;
             self.emit(clock, Event::Level(level));
         }
+    }
+
+    fn take_sound_level(&mut self) {
+        self.regs.pending = self.regs.pending.with(Irq::Sound, self.sound.irq());
     }
 
     /// Finish a program cycle that ends before a clock. The EEPROM cannot
@@ -637,7 +649,15 @@ impl Io {
                     return value;
                 }
             }
-            0x0500_0000..=0x0500_0007 => return 0,
+            0x0500_0000..=0x0500_0007 => {
+                let mut value = 0;
+                for port in (address.to_le_bytes()[0]..).take(usize::from(width)) {
+                    let data = self.sound.read(at, port, &self.media.samples);
+                    value = value << 8 | u32::from(data);
+                }
+                self.take_sound_level();
+                return value;
+            }
             0x0580_0000..=0x0580_0003 => {
                 return lanes(self.regs.contacts.port(), address, width);
             }
@@ -674,7 +694,13 @@ impl Io {
                     self.counters.unmapped += 1;
                 }
             }
-            0x0500_0000..=0x0500_0007 => {}
+            0x0500_0000..=0x0500_0007 => {
+                let bytes = &value.to_be_bytes()[4 - usize::from(width)..];
+                for (port, &data) in (address.to_le_bytes()[0]..).zip(bytes) {
+                    self.sound.write(at, port, data, &self.media.samples);
+                }
+                self.take_sound_level();
+            }
             0x0580_0004..=0x0580_0007 => {
                 if let Some(pins) = lane(address, width, value, 0) {
                     // The chip takes a command at the very end of a program.
