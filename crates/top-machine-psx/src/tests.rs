@@ -731,7 +731,7 @@ fn a_program_writes_a_card() {
     machine.set_card(0, None);
     assert_eq!(machine.card(0), None);
     assert!(
-        machine.board().card_memory[0]
+        machine.board().endpoint.card_memory[0]
             .bytes()
             .iter()
             .all(|&byte| byte == 0)
@@ -764,7 +764,10 @@ fn a_reset_keeps_the_memories_and_what_is_plugged_in() {
     assert_eq!(mask, 0);
     assert_eq!(ram_word(&machine, 0x1000), 0x1234_5678);
     assert_eq!(machine.board().video_memory().get(5), 0x7fff);
-    assert_eq!(machine.board().front.pads()[0], Some(DigitalPad::new()));
+    assert_eq!(
+        machine.board().endpoint.front.pads()[0],
+        Some(DigitalPad::new())
+    );
     assert_eq!(machine.card(1), Some(&card_of(7)[..]));
     assert_eq!(machine.lid(), (true, None));
 
@@ -862,23 +865,23 @@ fn cd_sector_inspection_follows_the_pipeline_without_consuming_the_response() {
     disc_command(&mut machine, 0x02, &[0, 2, 4]);
     disc_command(&mut machine, 0x06, &[]);
     // The target sector has reached the host once the drive has read two more.
-    while !machine.board().cdc.pending() {
+    while !machine.board().endpoint.cdc.pending() {
         machine.step().unwrap();
         assert!(machine.board().clock() < 40_000_000);
     }
-    let board = machine.board();
-    let before = board.cdc.snapshot();
-    let latest = board.cd_sector(0).unwrap();
-    let previous = board.cd_sector(1).unwrap();
+    let cdc = &machine.board().endpoint.cdc;
+    let before = cdc.snapshot();
+    let latest = machine.cd_sector(0).unwrap();
+    let previous = machine.cd_sector(1).unwrap();
     assert_eq!(&latest[12..20], &[0, 2, 6, 2, 0, 0, 8, 0]);
     assert_eq!((latest[24], previous[24]), (156, 155));
-    assert!(board.cd_sector(2).is_none());
-    assert!(board.cd_sector(usize::MAX).is_none());
-    assert_eq!(board.cdc.snapshot(), before);
+    assert!(machine.cd_sector(2).is_none());
+    assert!(machine.cd_sector(usize::MAX).is_none());
+    assert_eq!(cdc.snapshot(), before);
     let (_, kind, bytes) = disc_answer(&mut machine);
     assert_eq!((kind, bytes), (1, vec![0x22]));
     machine.move_lid(LidAction::Open).unwrap();
-    assert!(machine.board().cd_sector(0).is_none());
+    assert!(machine.cd_sector(0).is_none());
 }
 
 #[test]
@@ -935,5 +938,8 @@ fn discs_change_under_the_open_lid() {
     assert_eq!(disc_answer(&mut machine).2, [0x02]);
     machine.reset();
     assert_eq!(machine.lid(), (false, Some(1)));
-    assert_eq!(machine.board().drive.motion(), top_psx_cdc::Motion::Stopped);
+    assert_eq!(
+        machine.board().endpoint.drive.motion(),
+        top_psx_cdc::Motion::Stopped
+    );
 }
