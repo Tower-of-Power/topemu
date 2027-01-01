@@ -191,15 +191,17 @@ Active low, except bits 4 and 5 [B 808–1118].
 | Bit | *Paperboy* | *720* | *Super Sprint* | *Championship Sprint* | *APB* |
 |---:|---|---|---|---|---|
 | 15 | Self-test | Self-test | Self-test | Self-test | Self-test |
-| 7 | Throw, right | Jump | Start 1 | Start 1 | |
-| 6 | Throw, left | Kick | Start 2 | Start 2 | |
+| 7 | Left button, start 1 | Kick | Start 1 | Start 1 | |
+| 6 | Right button, start 2 | Jump | Start 2 | Start 2 | |
 | 5 | Command pending | same | same | same | same |
 | 4 | Response pending | same | same | same | same |
 | 3 | | | Start 3 | | Siren |
 | 1 | | | | | Gun |
 
-The names of the two *Paperboy*, *720* and *APB* buttons come from play, not from the source. They are
-to be checked against the switch test of each game.
+The source numbers the buttons and does not name them. The names come from the self-test of each game on
+our board. *Paperboy* answers bit 7 with "PLAYER 1 START" and takes bit 6 as "START TWO"; both also throw
+a paper. *720* answers bit 6 with "JUMP SWITCH" and goes on with the kick button, bit 7. The menu of *APB*
+asks for the siren and moves on bit 3. That start 1 is the left button of *Paperboy* is an assumption.
 
 ## 5. Sound processor
 

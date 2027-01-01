@@ -284,6 +284,109 @@ option-arcade-sw1-1-15khz = 15 kHz
 # Context: Horizontal scan rate of a cabinet monitor. Room: 20 characters.
 option-arcade-sw1-1-31khz = 31 kHz
 
+# Context: Arcade DIP switch of an Atari System 2 game. Coins for one credit. Room: 28 characters.
+option-arcade-atarisy2-coinage = Valor das moedas
+    .help = Na próxima inicialização.
+# Context: Setting of an Atari System 2 DIP switch. Coins for one credit. Room: 28 characters.
+option-arcade-atarisy2-coinage-1c1 = 1 moeda, 1 crédito
+# Context: Setting of an Atari System 2 DIP switch. Coins for one credit. Room: 28 characters.
+option-arcade-atarisy2-coinage-2c1 = 2 moedas, 1 crédito
+# Context: Setting of an Atari System 2 DIP switch. Coins for one credit. Room: 28 characters.
+option-arcade-atarisy2-coinage-3c1 = 3 moedas, 1 crédito
+# Context: Setting of an Atari System 2 DIP switch. Coins for one credit. Room: 28 characters.
+option-arcade-atarisy2-coinage-4c1 = 4 moedas, 1 crédito
+# Context: Arcade DIP switch of an Atari System 2 game. Value of a coin in the right slot. Room: 28 characters.
+option-arcade-atarisy2-right-coin = Valor à direita
+    .help = Na próxima inicialização.
+# Context: Setting of an Atari System 2 DIP switch. Value of a coin in the right slot. Room: 28 characters.
+option-arcade-atarisy2-right-coin-x1 = Conta como 1
+# Context: Setting of an Atari System 2 DIP switch. Value of a coin in the right slot. Room: 28 characters.
+option-arcade-atarisy2-right-coin-x4 = Conta como 4
+# Context: Setting of an Atari System 2 DIP switch. Value of a coin in the right slot. Room: 28 characters.
+option-arcade-atarisy2-right-coin-x5 = Conta como 5
+# Context: Setting of an Atari System 2 DIP switch. Value of a coin in the right slot. Room: 28 characters.
+option-arcade-atarisy2-right-coin-x6 = Conta como 6
+# Context: Arcade DIP switch of an Atari System 2 game. Value of a coin in the left slot. Room: 28 characters.
+option-arcade-atarisy2-left-coin = Valor à esquerda
+    .help = Na próxima inicialização.
+# Context: Setting of an Atari System 2 DIP switch. Value of a coin in the left slot. Room: 28 characters.
+option-arcade-atarisy2-left-coin-x1 = Conta como 1
+# Context: Setting of an Atari System 2 DIP switch. Value of a coin in the left slot. Room: 28 characters.
+option-arcade-atarisy2-left-coin-x2 = Conta como 2
+# Context: Arcade DIP switch of an Atari System 2 game. Extra coins that the game adds after a number of inserted coins. Room: 28 characters.
+option-arcade-atarisy2-bonus-coins = Moedas de bônus
+    .help = Na próxima inicialização.
+# Context: Setting of an Atari System 2 DIP switch. Extra coins that the game adds after a number of inserted coins. Room: 28 characters.
+option-arcade-atarisy2-bonus-coins-none = Nenhuma
+# Context: Setting of an Atari System 2 DIP switch. Extra coins that the game adds after a number of inserted coins. Room: 28 characters.
+option-arcade-atarisy2-bonus-coins-1-2 = 1 a cada 2 moedas
+# Context: Setting of an Atari System 2 DIP switch. Extra coins that the game adds after a number of inserted coins. Room: 28 characters.
+option-arcade-atarisy2-bonus-coins-1-3 = 1 a cada 3 moedas
+# Context: Setting of an Atari System 2 DIP switch. Extra coins that the game adds after a number of inserted coins. Room: 28 characters.
+option-arcade-atarisy2-bonus-coins-1-4 = 1 a cada 4 moedas
+# Context: Setting of an Atari System 2 DIP switch. Extra coins that the game adds after a number of inserted coins. Room: 28 characters.
+option-arcade-atarisy2-bonus-coins-1-5 = 1 a cada 5 moedas
+# Context: Setting of an Atari System 2 DIP switch. Extra coins that the game adds after a number of inserted coins. Room: 28 characters.
+option-arcade-atarisy2-bonus-coins-2-4 = 2 a cada 4 moedas
+# Context: Setting of an Atari System 2 DIP switch. Extra coins that the game adds after a number of inserted coins. Room: 28 characters.
+option-arcade-atarisy2-bonus-coins-c0 = Código C0
+# Context: Setting of an Atari System 2 DIP switch. Extra coins that the game adds after a number of inserted coins. Room: 28 characters.
+option-arcade-atarisy2-bonus-coins-free = Jogo livre
+# Context: Arcade DIP switch of an Atari System 2 game. Difficulty. Room: 28 characters.
+option-arcade-paperboy-difficulty = Dificuldade
+    .help = Na próxima inicialização.
+# Context: Setting of an Atari System 2 DIP switch. Difficulty. Room: 28 characters.
+option-arcade-paperboy-difficulty-easy = Fácil
+# Context: Setting of an Atari System 2 DIP switch. Difficulty. Room: 28 characters.
+option-arcade-paperboy-difficulty-medium = Média
+# Context: Setting of an Atari System 2 DIP switch. Difficulty. Room: 28 characters.
+option-arcade-paperboy-difficulty-medium-hard = Média alta
+# Context: Setting of an Atari System 2 DIP switch. Difficulty. Room: 28 characters.
+option-arcade-paperboy-difficulty-hard = Difícil
+# Context: Arcade DIP switch of an Atari System 2 game. Points for an extra life. Room: 28 characters.
+option-arcade-paperboy-bonus-life = Vida extra
+    .help = Na próxima inicialização.
+# Context: Setting of an Atari System 2 DIP switch. Points for an extra life. Room: 28 characters.
+option-arcade-paperboy-bonus-life-10000 = 10.000
+# Context: Setting of an Atari System 2 DIP switch. Points for an extra life. Room: 28 characters.
+option-arcade-paperboy-bonus-life-15000 = 15.000
+# Context: Setting of an Atari System 2 DIP switch. Points for an extra life. Room: 28 characters.
+option-arcade-paperboy-bonus-life-20000 = 20.000
+# Context: Setting of an Atari System 2 DIP switch. Points for an extra life. Room: 28 characters.
+option-arcade-paperboy-bonus-life-none = Nenhuma
+# Context: Arcade DIP switch of an Atari System 2 game. Number of lives in a game. Room: 28 characters.
+option-arcade-paperboy-lives = Vidas
+    .help = Na próxima inicialização.
+# Context: Setting of an Atari System 2 DIP switch. Number of lives in a game. Room: 28 characters.
+option-arcade-paperboy-lives-3 = 3
+# Context: Setting of an Atari System 2 DIP switch. Number of lives in a game. Room: 28 characters.
+option-arcade-paperboy-lives-4 = 4
+# Context: Setting of an Atari System 2 DIP switch. Number of lives in a game. Room: 28 characters.
+option-arcade-paperboy-lives-5 = 5
+# Context: Setting of an Atari System 2 DIP switch. Number of lives in a game. Room: 28 characters.
+option-arcade-paperboy-lives-infinite = Infinitas
+# Context: Arcade DIP switch of an Atari System 2 game. Switch without a known effect. 5/6A is a board position. Room: 28 characters.
+option-arcade-paperboy-sw2 = Chave 5/6A:2
+    .help = O efeito não é conhecido. Na próxima inicialização.
+# Context: Setting of an Atari System 2 DIP switch. Switch without a known effect. 5/6A is a board position. Room: 28 characters.
+option-arcade-paperboy-sw2-off = Desativado
+# Context: Setting of an Atari System 2 DIP switch. Switch without a known effect. 5/6A is a board position. Room: 28 characters.
+option-arcade-paperboy-sw2-on = Ativado
+# Context: Arcade DIP switch of an Atari System 2 game. Switch without a known effect. 5/6A is a board position. Room: 28 characters.
+option-arcade-paperboy-sw1 = Chave 5/6A:1
+    .help = O efeito não é conhecido. Na próxima inicialização.
+# Context: Setting of an Atari System 2 DIP switch. Switch without a known effect. 5/6A is a board position. Room: 28 characters.
+option-arcade-paperboy-sw1-off = Desativado
+# Context: Setting of an Atari System 2 DIP switch. Switch without a known effect. 5/6A is a board position. Room: 28 characters.
+option-arcade-paperboy-sw1-on = Ativado
+# Context: Handlebar of the Paperboy cabinet. Room: 24 characters.
+control-arcade-yoke-x = Girar
+# Context: Handlebar of the Paperboy cabinet. Room: 24 characters.
+control-arcade-yoke-y = Inclinar
+# Context: Handlebar of the Paperboy cabinet. Room: 24 characters.
+control-arcade-yoke-b1 = Botão esquerdo
+# Context: Handlebar of the Paperboy cabinet. Room: 24 characters.
+control-arcade-yoke-b2 = Botão direito
 # Context: Arcade table column for the full game title. Room: 20 characters.
 arcade-column-name = Nome
 # Context: Arcade table column for the short ROM set identifier. Room: 16 characters.
@@ -314,5 +417,7 @@ arcade-board-atomiswave = Atomiswave
 arcade-board-naomi = NAOMI
 # Context: Arcade sidebar hardware name. Keep the product name unchanged. Room: 20 characters.
 arcade-board-irem-m52 = Irem M52
+# Context: Arcade sidebar hardware name. Keep the product name unchanged. Room: 20 characters.
+arcade-board-atari-system2 = Atari System 2
 # Context: Message when a saved state does not fit the running Arcade cabinet. $slot is the slot number. Room: a sentence.
 arcade-state-machine-mismatch = O slot { $slot } não serve para este gabinete. Ele foi salvo com outro conjunto, outras chaves DIP ou uma versão anterior desta placa.

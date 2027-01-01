@@ -230,6 +230,49 @@ fn irem_m52_board_and_file_identity() {
 }
 
 #[test]
+fn atari_system_2_board_and_file_identity() {
+    use top_systems::arcade::atarisy2;
+    let game = REGISTRY.game("atarisy2_diag").unwrap();
+    assert_eq!(game.driver.board_id as u16, 14);
+    assert_eq!(game.driver.board_id.key(), "atari_system2");
+    assert_eq!(game.driver.epoch, 1);
+    let programs = atarisy2::diagnostic_programs();
+    let [a, b, c, d] = programs.each_ref().map(Vec::as_slice);
+    let regions = assemble_regions(
+        &REGISTRY.resolve(game.set).unwrap(),
+        &[("boot", a), ("main", b), ("sound", c), ("vectors", d)][..],
+    )
+    .unwrap();
+    let boot = || Arcade::from_game(game, &regions, &[0, 0xc0], None, INSTANCE).unwrap();
+    let mut system = boot();
+    let mut recovery = system.slot();
+    let cut = Time::arcade(51_234_567);
+    assert_eq!(
+        system.run_until(&mut Play, cut, &mut recovery),
+        RunOutcome::Reached(cut)
+    );
+    let mut scratch = system.state_scratch();
+    let (size, count) = system.arcade_file_requirements(&mut scratch).unwrap();
+    let mut file = vec![0; size];
+    let len = system
+        .arcade_save_file(&mut file, &mut scratch, &[])
+        .unwrap();
+    let mut restored = boot();
+    restored
+        .arcade_load_file(&file[..len], &mut scratch, &mut Directory::new(count))
+        .unwrap();
+    assert_eq!(restored.cut(), cut);
+    assert_eq!(
+        format!(
+            "{:032x} {:016x}",
+            u128::from_be_bytes(restored.arcade_fingerprint()),
+            xxh64(0, &file[..len])
+        ),
+        "a7b8f68867fb9494631a0ac783b5a241 55c1a10e6953d37e"
+    );
+}
+
+#[test]
 fn cps2_arcade_identity_directory_and_resumed_file() {
     use top_systems::arcade::romset::cps2;
     let game = REGISTRY.game("cps2_test").unwrap();
