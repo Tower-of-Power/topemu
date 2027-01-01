@@ -1135,8 +1135,8 @@ fn dc_lockstep_register_polls_with_uneven_cuts_and_restore() {
     // 10, after the sync of line 0 is over.
     program
         .store(&[
-            (CORE_REGS + 0x0D8, (19 << 16) | 99),
-            (CORE_REGS + 0x0CC, (5 << 16) | 10),
+            (CORE_REGS + 0x0D8, 0x0013_0063),
+            (CORE_REGS + 0x0CC, 0x0005_000A),
         ])
         .set(1, 0xA05F_6900) // SB_ISTNRM
         .set(2, P1_RAM + 0x4000)

@@ -22,8 +22,8 @@ fn waiting() -> Program {
     // 10.
     program
         .store(&[
-            (CORE_REGS + 0x0D8, (19 << 16) | 99),
-            (CORE_REGS + 0x0CC, (5 << 16) | 10),
+            (CORE_REGS + 0x0D8, 0x0013_0063),
+            (CORE_REGS + 0x0CC, 0x0005_000A),
         ])
         .set(1, NORMAL)
         .set(2, RAM)
