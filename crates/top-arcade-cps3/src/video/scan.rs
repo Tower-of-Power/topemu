@@ -210,6 +210,7 @@ impl Video {
             return;
         }
         let scale = |i| usize::from(word(&self.regs.io, i).min(128));
+        let [column, row] = self.regs.text_origin();
         let mut line = Line {
             io: &self.regs.io,
             sprite: self.sprite.bytes(),
@@ -224,7 +225,7 @@ impl Video {
             &self.regs.offsets,
             y * scale(0x7e) / 64,
         );
-        line.overlay(&self.regs.ss, self.ss.bytes(), y);
+        line.overlay(self.regs.ss[0x12], self.ss.bytes(), column, (row + y) & 511);
     }
 }
 
@@ -399,18 +400,18 @@ impl Line<'_> {
         }
     }
 
-    fn overlay(&mut self, io: &[u8; 22], ram: &[u8], y: usize) {
-        let le = |ram: &[u8], i: usize| u16::from_le_bytes([ram[i], ram[i + 1]]);
-        let y = y + usize::from(io[0x11] & 1) * 256;
-        let shift = usize::from(le(ram, 0x2000 + ((y + 511) & 511) * 2)) + usize::from(le(io, 7));
-        let bank = u32::from(io[0x12]) * 32;
+    /// `first` is the map column at dot 0 and `y` the map row.
+    fn overlay(&mut self, bank: u8, ram: &[u8], first: usize, y: usize) {
+        let le = |i: usize| u16::from_le_bytes([ram[i], ram[i + 1]]);
+        let shift = first + usize::from(le(0x2000 + ((y + 511) & 511) * 2));
+        let bank = u32::from(bank) * 32;
         let mut column = usize::MAX;
         let (mut pens, mut flip, mut base) = (0, 0, 0);
         for x in self.from..self.to {
             let u = (x + shift) & 511;
             if u / 8 != column {
                 column = u / 8;
-                let cell = le(ram, (y / 8 * 64 + column) * 2);
+                let cell = le((y / 8 * 64 + column) * 2);
                 let line = (y & 7) ^ if cell & 0x4000 != 0 { 7 } else { 0 };
                 let at = 0x4000 + usize::from(cell & 511) * 32 + line * 4;
                 pens = u32::from_le_bytes([ram[at], ram[at + 1], ram[at + 2], ram[at + 3]]);

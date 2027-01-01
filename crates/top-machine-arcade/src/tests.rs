@@ -590,8 +590,10 @@ fn cps3_exact_split_at_reset_mid_scan_and_blank_preserves_stereo_and_pixels() {
     let (at, pixels) = &trace.frames[0];
     assert_eq!(*at, blank);
     assert_eq!(pixels.len(), 384 * 224);
-    assert_eq!(pixels[0], 0xfff8_0000);
-    assert_ne!(pixels[1], pixels[0]);
+    // The program leaves the text scroll at zero. The first dot shows
+    // column 111 - 10 = 101, so the cell of column 104 begins at dot 3.
+    assert_eq!(pixels[3], 0xfff8_0000);
+    assert_ne!(pixels[4], pixels[3]);
     assert!(trace.samples.iter().any(|(_, s)| *s == [4096, 2048]));
     assert!(trace.samples.iter().any(|(_, s)| *s == [-4096, -2048]));
     assert_eq!(

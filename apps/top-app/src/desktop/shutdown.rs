@@ -54,6 +54,7 @@ pub(super) fn leave_now(code: i32, messages: &[String]) -> ! {
     for message in messages {
         super::say(message);
     }
+    crate::console::finish((code != 0).then(|| format!("TopEmu ended with code {code}")));
     std::process::exit(code)
 }
 
