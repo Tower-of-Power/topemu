@@ -121,10 +121,11 @@ pub const DRIVER: DriverInfo = DriverInfo {
     nvram: NVRAM,
 };
 
-/// [`DRIVER`] for the games of a cabinet with an upright monitor.
+/// [`DRIVER`] for the games of a cabinet with an upright monitor, which the
+/// reference writes as `ROT270`.
 pub const DRIVER_VERTICAL: DriverInfo = DriverInfo {
     screen: ScreenSpec {
-        orientation: ScreenOrientation::Rot270,
+        orientation: ScreenOrientation::Rot90,
         ..DRIVER.screen
     },
     ..DRIVER
