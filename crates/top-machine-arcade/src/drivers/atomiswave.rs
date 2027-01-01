@@ -44,8 +44,9 @@
 //!    on-chip clocks and DMAC, then SH-4 instruction parts. Splitting a run at
 //!    any arbitrary tick produces bit-identical state, frames and audio
 //!    (`choice`, `plan.md` §4). Between events an instruction part that stays
-//!    in main RAM and texture memory leaves the clocks behind
-//!    (`HollyBoard::part_cpu_free`); a cut brings them up to the last part.
+//!    in main RAM, texture memory and the boot flash in read-array mode leaves
+//!    the clocks behind (`HollyBoard::part_cpu_free`); a cut brings them up to
+//!    the last part.
 //! 2. **G1 cartridge transport and failure isolation.** PIO reads at `+0x80`
 //!    sample the socket at the program address without moving the latch. G1 DMA
 //!    transfers commit 32-byte units at the provisional 27 core clocks/byte
@@ -626,6 +627,10 @@ impl BoardEndpoints for AtomiswaveEndpoints {
         peek_memory_word(&self.memory, BOOT_FLASH_BASE, offset, width)
     }
 
+    fn boot_reads_array(&self) -> bool {
+        self.memory.reads_array()
+    }
+
     fn read_backup(&mut self, offset: u32, width: u8, now: u64) -> u32 {
         read_memory_word(&mut self.memory, now, SRAM_BASE, offset, width)
     }
@@ -767,6 +772,24 @@ impl Schedule {
             render: &mut self.render,
             crystal: &mut self.crystal,
             on_chip: &mut self.on_chip,
+        }
+    }
+
+    fn owed_at(&mut self, tick: u64) -> Owed {
+        let given = &mut self.on_chip;
+        let mut owed = [0u32; 3];
+        for (i, period) in [CORE_PERIOD, BUS_PERIOD, MODULE_PERIOD]
+            .into_iter()
+            .enumerate()
+        {
+            let all = tick / period;
+            owed[i] = clocks(all.saturating_sub(given[i]));
+            given[i] = all;
+        }
+        Owed {
+            core: owed[0],
+            bus: owed[1],
+            peripheral: owed[2],
         }
     }
 
@@ -1042,6 +1065,10 @@ pub struct Cabinet {
     frame_rgb: Box<[u8]>,
     pixels: Box<[u32]>,
     scanline: Vec<Output>,
+    /// Brings every clock up to the present before each part, which is the
+    /// reference for the clocks that run free.
+    #[cfg(test)]
+    pub(crate) settle_each_part: bool,
 }
 
 /// Regions that hold cartridge ROMs.
@@ -1256,6 +1283,8 @@ impl Cabinet {
             frame_rgb: vec![0u8; WIDTH * HEIGHT * 3].into_boxed_slice(),
             pixels: vec![0xFF00_0000u32; WIDTH * HEIGHT].into_boxed_slice(),
             scanline: vec![Output::default(); WIDTH],
+            #[cfg(test)]
+            settle_each_part: false,
         }))
     }
 
@@ -1462,24 +1491,6 @@ impl Cabinet {
         }
     }
 
-    fn owed_at(&mut self, tick: u64) -> Owed {
-        let given = &mut self.schedule.on_chip;
-        let mut owed = [0u32; 3];
-        for (i, period) in [CORE_PERIOD, BUS_PERIOD, MODULE_PERIOD]
-            .into_iter()
-            .enumerate()
-        {
-            let all = tick / period;
-            owed[i] = clocks(all.saturating_sub(given[i]));
-            given[i] = all;
-        }
-        Owed {
-            core: owed[0],
-            bus: owed[1],
-            peripheral: owed[2],
-        }
-    }
-
     fn settle_continuous(&mut self, tick: u64, sink: &mut impl Sink) {
         self.board.move_to(tick);
         let from = *self.board.spg();
@@ -1498,6 +1509,10 @@ impl Cabinet {
     fn step_cpu_part(&mut self, limit: u64, stale: &mut bool) -> bool {
         let start = self.schedule.next_cpu;
         self.board.move_to(start);
+        #[cfg(test)]
+        {
+            *stale |= self.settle_each_part;
+        }
         if *stale {
             self.board
                 .settle_free(&mut self.endpoints, self.schedule.free_clocks());
@@ -1515,6 +1530,11 @@ impl Cabinet {
                 return false;
             }
         }
+        #[cfg(test)]
+        if self.settle_each_part {
+            self.part_with_settled_clocks(start);
+            return true;
+        }
         let part = self
             .board
             .part_cpu_free(&mut self.endpoints, self.schedule.free_clocks());
@@ -1531,6 +1551,25 @@ impl Cabinet {
             self.arm_devices(start);
         }
         changed
+    }
+
+    #[cfg(test)]
+    fn part_with_settled_clocks(&mut self, start: u64) {
+        let pixel_before = self.pixel_period();
+        let mut schedule = self.schedule;
+        let event = self
+            .board
+            .part_cpu_with_owed(&mut self.endpoints, || schedule.owed_at(start));
+        self.schedule = schedule;
+        self.schedule.next_cpu = if event.is_none() {
+            start + CORE_PERIOD
+        } else {
+            let step_ticks = u64::from(self.board.sh4().cpu.clocks().max(1)) * CORE_PERIOD;
+            start.max(self.schedule.step_start + step_ticks)
+        };
+        self.keep_pace(pixel_before);
+        self.service_requests(start);
+        self.arm_devices(start);
     }
 
     fn events_at(&mut self, tick: u64, sink: &mut impl Sink) {
@@ -1571,7 +1610,7 @@ impl Cabinet {
             let _ = self.board.step_sort_dma(&mut self.endpoints);
         }
 
-        let owed = self.owed_at(tick);
+        let owed = self.schedule.owed_at(tick);
         if let Some(Overflow::Reset(kind)) =
             self.board.advance_sh4_clocks(owed, &mut self.endpoints)
         {

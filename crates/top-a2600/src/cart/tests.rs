@@ -213,19 +213,59 @@ fn e7_short_decode_and_independent_ram_windows() {
 
 #[test]
 fn fe_consumes_the_next_bus_byte_after_resolving_its_read() {
-    let mut cart = mapper(Scheme::Fe, 4096, 2);
+    // $1001 holds a byte that selects the other bank.
+    let mut rom = vec![0; 8192];
+    rom[1] = 0xd0;
+    rom[4096] = 1;
+    rom[4097] = 0xf1;
+    let mut cart = Mapper::new(
+        Scheme::Fe,
+        rom.into(),
+        [4, 0, 0, 0],
+        PowerOn::default(),
+        false,
+    )
+    .unwrap();
     dummy_read(&mut cart, 0x01fe, 0x20);
     assert_eq!(cart.peek(0x1000, 0), 0);
-    assert_eq!(dummy_read(&mut cart, 0x1000, 0x20), 0);
+    assert_eq!(dummy_read(&mut cart, 0x1001, 0), 0xd0);
     assert_eq!(cart.peek(0x1000, 0), 1);
     dummy_read(&mut cart, 0x01fe, 0);
-    dummy_read(&mut cart, 0x01fe, 0x20);
+    assert_eq!(dummy_read(&mut cart, 0x1001, 0), 0xf1);
     assert_eq!(cart.peek(0x1000, 0), 0);
-    dummy_read(&mut cart, 0x0080, 0);
+    dummy_read(&mut cart, 0x01fe, 0);
+    dummy_read(&mut cart, 0x0080, 0xd0);
+    assert_eq!(cart.peek(0x1000, 0), 1);
+    dummy_read(&mut cart, 0x01fe, 0);
+    dummy_read(&mut cart, 0x01fe, 0xf0);
+    assert_eq!(cart.peek(0x1000, 0), 0);
+    dummy_read(&mut cart, 0x0080, 0xd0);
     assert_eq!(cart.peek(0x1000, 0), 0);
     write(&mut cart, 0x01fe, 0x20);
-    write(&mut cart, 0x0080, 0x00);
+    write(&mut cart, 0x0080, 0xd0);
     assert_eq!(cart.peek(0x1000, 0), 1);
+}
+
+#[test]
+fn fe_keeps_the_bank_unless_d7_and_d6_are_high() {
+    let mut cart = mapper(Scheme::Fe, 4096, 2);
+    for (byte, bank) in [
+        (0x00, 0),
+        (0x40, 0),
+        (0x80, 0),
+        (0xc0, 1),
+        (0x20, 1),
+        (0x60, 1),
+        (0xa0, 1),
+        (0xe0, 0),
+    ] {
+        dummy_read(&mut cart, 0x01fe, 0);
+        dummy_read(&mut cart, 0x0080, byte);
+        assert_eq!(cart.peek(0x1000, 0), bank, "{byte:#04x}");
+        // The arm lasts one cycle, whatever the byte was.
+        dummy_read(&mut cart, 0x0080, if bank == 0 { 0xd0 } else { 0xf0 });
+        assert_eq!(cart.peek(0x1000, 0), bank, "{byte:#04x} kept the arm");
+    }
 }
 
 #[test]

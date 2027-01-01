@@ -94,6 +94,34 @@ pub static DRIVING: DeviceControls = DeviceControls {
     ],
     motors: &[],
 };
+
+const fn yoke(key: &'static str, label: &'static str, slot: u8, axis: Axis) -> ControlSpec {
+    ControlSpec {
+        key,
+        label,
+        kind: ControlKind::Absolute {
+            slot,
+            low: 0x10,
+            high: 0xf0,
+            rest: Rest::Springs(0x80),
+            travel: None,
+        },
+        hint: Hint::Stick { index: 0, axis },
+    }
+}
+
+/// The handlebar of Paperboy, with the values of its two potentiometers.
+/// X grows to the right, Y grows when the player pulls.
+pub static YOKE: DeviceControls = DeviceControls {
+    key: "arcade-yoke",
+    controls: &[
+        yoke("x", "Turn", 0, Axis::X),
+        yoke("y", "Tilt", 1, Axis::Y),
+        action("b1", "Left button", 4, Hint::Pad(0)),
+        action("b2", "Right button", 5, Hint::Pad(8)),
+    ],
+    motors: &[],
+};
 pub static ARCADE_CABINET: DeviceControls = DeviceControls {
     key: "arcade-cabinet",
     controls: &[

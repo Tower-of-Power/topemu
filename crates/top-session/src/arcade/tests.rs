@@ -182,6 +182,135 @@ fn frogger_portrait_raw_dips_and_pcm_follow_rewind() {
 }
 
 #[test]
+fn irem_m52_switches_and_pcm_indices_follow_a_restore() {
+    let [main, sound, vector, colour] = irem_m52::diagnostic_programs();
+    let regions = assemble_regions(
+        &REGISTRY.resolve(irem_m52::DIAGNOSTIC.set).unwrap(),
+        &[
+            ("main", main.as_slice()),
+            ("sound", sound.as_slice()),
+            ("vector", vector.as_slice()),
+            ("colour", colour.as_slice()),
+        ][..],
+    )
+    .unwrap();
+    let mut session = ArcadeSession::boot(
+        &irem_m52::DIAGNOSTIC,
+        &regions,
+        &[0xee, 0xfd],
+        None,
+        NonZeroU64::MIN,
+    )
+    .unwrap();
+    assert_eq!(session.ticks_per_second().get(), 6_144_000);
+    let av = session.av_info();
+    assert_eq!(
+        (av.width, av.height, av.aspect, av.fps),
+        (240, 252, ratio(4, 3), ratio(8000, 141))
+    );
+    assert_eq!(session.value(TEST_MODE), None);
+    assert_eq!(session.integrity().options.len(), 11);
+    for (key, value) in [
+        ("arcade_mpatrol_lives", "3"),
+        ("arcade_irem_coinage", "2c1"),
+        ("arcade_irem_flip", "off"),
+        ("arcade_irem_cabinet", "upright"),
+    ] {
+        assert_eq!(session.value(key), Some(value));
+    }
+    // A sample waits for the end of a cycle of the sound CPU, so the one that
+    // is due at the cut comes in the next batch.
+    let first = run(&mut session, 1);
+    assert_eq!(session.cut().edge, irem_m52::FRAME_TICKS);
+    assert_eq!((first.first, first.frames.len()), (vec![0], 845));
+    let slot = session.save_named_slot("one").unwrap();
+    let expected = run(&mut session, 1);
+    assert_eq!(
+        (&expected.first[..], expected.frames.len()),
+        (&[845][..], 846)
+    );
+    assert!(expected.frames.iter().any(|s| s[0] != 0));
+    session
+        .load_state(StateContext::File, StateSource::Bytes(&slot))
+        .unwrap();
+    let replay = run(&mut session, 1);
+    assert_eq!(replay.first, expected.first);
+    assert_eq!(replay.frames, expected.frames);
+}
+
+#[test]
+fn paperboy_handlebar_switches_and_pcm_indices_follow_a_restore() {
+    devices::YOKE.validate().unwrap();
+    let programs = atarisy2::diagnostic_programs();
+    let [a, b, c, d] = programs.each_ref().map(Vec::as_slice);
+    let regions = assemble_regions(
+        &REGISTRY.resolve(atarisy2::DIAGNOSTIC.set).unwrap(),
+        &[("boot", a), ("main", b), ("sound", c), ("vectors", d)][..],
+    )
+    .unwrap();
+    let mut session = ArcadeSession::boot(
+        &atarisy2::DIAGNOSTIC,
+        &regions,
+        &[0x61, 0xc0],
+        None,
+        NonZeroU64::MIN,
+    )
+    .unwrap();
+    let av = session.av_info();
+    assert_eq!((av.width, av.height, av.aspect), (512, 384, ratio(4, 3)));
+    assert_eq!(session.integrity().options.len(), 9);
+    for (key, value) in [
+        ("arcade_atarisy2_coinage", "2c1"),
+        ("arcade_atarisy2_bonus_coins", "2_4"),
+        ("arcade_paperboy_lives", "4"),
+    ] {
+        assert_eq!(session.value(key), Some(value));
+    }
+    let path = DevicePath::port(0);
+    assert_eq!(session.device(0), Some(YOKE));
+    assert_eq!(session.device(1), None);
+    assert_eq!(session.device_state(path).unwrap().axes[..2], [0x80, 0x80]);
+    let mut input = DeviceInput {
+        actions: 1 << 5,
+        ..DeviceInput::default()
+    };
+    input.axes[..2].copy_from_slice(&[0x10, 0xf0]);
+    push(&mut session, HostEventKind::Device { path, input }).unwrap();
+    let mut bad = input;
+    bad.axes[1] = 0xf1;
+    assert!(push(&mut session, HostEventKind::Device { path, input: bad }).is_err());
+    push(&mut session, device(DevicePath::CONSOLE, 2)).unwrap();
+    assert_eq!(session.device_state(path).unwrap(), input);
+    // 798.7 samples in a field.
+    let first = run(&mut session, 1);
+    assert_eq!((first.first, first.frames.len()), (vec![0], 798));
+    let slot = session.save_named_slot("one").unwrap();
+    let expected = run(&mut session, 1);
+    assert_eq!(expected.first, [798]);
+    assert_eq!(expected.frames.len(), 799);
+    assert!(expected.frames.iter().any(|s| s[0] != 0));
+    let picture = session.retained_picture().pixels.to_vec();
+    push(&mut session, device(path, 0)).unwrap_err();
+    push(
+        &mut session,
+        HostEventKind::Pad {
+            port: 0,
+            buttons: 0,
+        },
+    )
+    .unwrap();
+    assert_eq!(session.device_state(path).unwrap().axes, input.axes);
+    session
+        .load_state(StateContext::File, StateSource::Bytes(&slot))
+        .unwrap();
+    assert_eq!(session.device_state(path).unwrap(), input);
+    let replay = run(&mut session, 1);
+    assert_eq!(replay.first, expected.first);
+    assert_eq!(replay.frames, expected.frames);
+    assert_eq!(session.retained_picture().pixels, picture);
+}
+
+#[test]
 fn a_monitor_on_its_side_is_taller_than_wide() {
     use top_core::arcade::ScreenOrientation::{Rot90, Rot270};
 

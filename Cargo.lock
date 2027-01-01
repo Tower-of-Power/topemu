@@ -3416,6 +3416,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "top-arcade-atarisy2"
+version = "0.1.0"
+dependencies = [
+ "top-6502",
+ "top-pokey",
+ "top-slapstic",
+ "top-state",
+ "top-t11",
+ "top-time",
+ "top-tms5220",
+ "top-ym2151",
+]
+
+[[package]]
 name = "top-arcade-atomiswave"
 version = "0.1.0"
 dependencies = [
@@ -3471,6 +3485,19 @@ version = "0.1.0"
 dependencies = [
  "top-ay",
  "top-bus",
+ "top-state",
+ "top-time",
+ "top-z80",
+]
+
+[[package]]
+name = "top-arcade-irem-m52"
+version = "0.1.0"
+dependencies = [
+ "top-ay",
+ "top-bus",
+ "top-m6801",
+ "top-msm5205",
  "top-state",
  "top-time",
  "top-z80",
@@ -4460,11 +4487,13 @@ dependencies = [
  "sha2 0.10.9",
  "top-aica",
  "top-arcade",
+ "top-arcade-atarisy2",
  "top-arcade-atomiswave",
  "top-arcade-cps1",
  "top-arcade-cps2",
  "top-arcade-cps3",
  "top-arcade-frogger",
+ "top-arcade-irem-m52",
  "top-arcade-midway",
  "top-arcade-model1",
  "top-arcade-naomi",
@@ -5065,6 +5094,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "top-msm5205"
+version = "0.1.0"
+dependencies = [
+ "top-state",
+]
+
+[[package]]
 name = "top-msm6295"
 version = "0.1.0"
 dependencies = [
@@ -5076,6 +5112,7 @@ name = "top-multipcm"
 version = "0.1.0"
 dependencies = [
  "top-state",
+ "top-synth",
 ]
 
 [[package]]
@@ -5233,6 +5270,7 @@ dependencies = [
  "top-huc6280",
  "top-hucpsg",
  "top-laseractive",
+ "top-msm5205",
  "top-state",
  "top-time",
 ]
@@ -5813,6 +5851,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "top-synth"
+version = "0.1.0"
+
+[[package]]
 name = "top-systems"
 version = "0.1.0"
 dependencies = [
@@ -5842,6 +5884,13 @@ dependencies = [
  "top-machine-wswan",
  "top-state",
  "top-time",
+]
+
+[[package]]
+name = "top-t11"
+version = "0.1.0"
+dependencies = [
+ "top-state",
 ]
 
 [[package]]
@@ -5896,6 +5945,13 @@ dependencies = [
 
 [[package]]
 name = "top-tms34010"
+version = "0.1.0"
+dependencies = [
+ "top-state",
+]
+
+[[package]]
+name = "top-tms5220"
 version = "0.1.0"
 dependencies = [
  "top-state",
@@ -6153,6 +6209,14 @@ name = "top-ym2413"
 version = "0.1.0"
 dependencies = [
  "top-state",
+]
+
+[[package]]
+name = "top-ymf278b"
+version = "0.1.0"
+dependencies = [
+ "top-state",
+ "top-synth",
 ]
 
 [[package]]

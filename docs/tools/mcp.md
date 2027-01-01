@@ -1148,6 +1148,15 @@ A wheel has a travel time. It starts to turn after the first field and needs
 eight more fields from the centre to a stop, and the same time back, as with a
 key on the desktop. A game can ignore a wheel that jumps.
 
+`axes` puts an analog control at an exact place, in the range that its device
+declares: `{"axes":{"steering":64,"accelerator":255}}`. It can go with
+`buttons` or alone. The places stay during `input.tap`, a reset and a slot of
+`state.save`, and the next `input.set` releases them. A button that moves the
+same axis wins while it is held. A control with a travel time, as the wheel,
+goes to its place at that speed. The handlebar of Paperboy has `x` and `y`, 16
+through 240 with 128 at rest, and up and down move its `y`. An error names the
+axes of the port and their ranges.
+
 A Saturn, Nintendo 64 or CD-i port takes the RetroPad names of the buttons
 that its device declares. The Nintendo 64 stick stays centred, and a CD-i
 pointer does not move.
