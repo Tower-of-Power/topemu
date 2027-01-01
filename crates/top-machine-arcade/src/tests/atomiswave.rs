@@ -577,6 +577,62 @@ fn atomiswave_m0a_reset_boundaries_ta_render_audio_and_sram_persistence() {
 }
 
 #[test]
+fn atomiswave_interlaced_fields_fill_alternate_rows() {
+    const FRAME: u32 = 0x0040_0000;
+    const LINE_BYTES: u32 = 128;
+    let mut asm = Sh4Asm::new();
+    for (offset, value) in [
+        (reg::SOFTRESET, 0),
+        (reg::SPG_LOAD, (0x7F << 16) | 0x0359), // 128 lines in two fields
+        (reg::SPG_CONTROL, 1 << 4),
+        (reg::FB_R_CTRL, (1 << 2) | 1),
+        (reg::FB_R_SOF1, FRAME),
+        (reg::FB_R_SOF2, FRAME + LINE_BYTES),
+        (reg::FB_R_SIZE, (33 << 20) | (1 << 10) | 31), // 2 lines in a field
+        (reg::VO_CONTROL, 0),
+        (reg::VO_STARTY, 0x0014_0014), // line 20 in both fields
+    ] {
+        asm.write32(P2_CORE + offset, value);
+    }
+    asm.flush_pool();
+    for (line, colour) in (0..).zip([0xF800, 0x07E0, 0x001F, 0xFFFF]) {
+        asm.write16(P2_VRAM32 + FRAME + line * LINE_BYTES, colour);
+    }
+    asm.sleep_loop();
+    let regions = assemble_aw_regions(&asm.finish(), None, None);
+    let mut system =
+        Arcade::power_on(BoardId::Atomiswave, &regions, 0, None, NonZeroU64::MIN).unwrap();
+
+    let out = run(&mut system, 2 * 64 * 858 * DOT_HALF_PERIOD + 100_000);
+
+    let first_pixels = [
+        0xFFF8_0000,
+        0xFF00_FC00,
+        0xFF00_00F8,
+        0xFFF8_FCF8,
+        0xFF00_0000,
+    ];
+    assert_eq!(out.frames.len(), 2);
+    let (_, ref frame) = out.frames[1];
+    for (row, expected) in first_pixels.into_iter().enumerate() {
+        assert_eq!(frame[row * WIDTH], expected, "row {row}");
+    }
+
+    // A state has no picture: the loaded cabinet reads both fields again.
+    let mut scratch = system.state_scratch();
+    let mut state = vec![0u8; system.arcade_positional_len()];
+    system.arcade_encode(&mut state, &mut scratch).unwrap();
+    let mut loaded =
+        Arcade::power_on(BoardId::Atomiswave, &regions, 0, None, NonZeroU64::MIN).unwrap();
+    loaded.arcade_decode(&state, &mut scratch).unwrap();
+    let rows = 5 * WIDTH * 3;
+    assert_eq!(
+        loaded.machine().frame_rgb().unwrap()[..rows],
+        system.machine().frame_rgb().unwrap()[..rows]
+    );
+}
+
+#[test]
 fn atomiswave_m1_cartridge_pio_g1_dma_and_sh4_handoff() {
     let mut cart_code = Sh4Asm::new();
     cart_code.write32(P2_RAM + 0x5000, 0xCAFE_BABE);

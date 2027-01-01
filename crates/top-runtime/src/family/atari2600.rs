@@ -301,7 +301,8 @@ mod tests {
     const STICK: Controller = Controller::Joystick;
 
     /// The speeds from before the declared controls: 1500 steps for a held
-    /// direction, 340 for a count of the mouse, from the middle.
+    /// direction, 340 for a count of the mouse, from the middle. To the right
+    /// and down, the resistance falls.
     #[test]
     fn the_paddles_of_both_jacks_turn_as_fast_as_before() {
         for (controllers, jack, right, down) in [
@@ -318,18 +319,18 @@ mod tests {
             assert_eq!(first.len(), 1);
             assert_eq!((first[0].0, knobs(&first[0].1)), (jack, [32_768; 2]));
             rig.press(Control::Key(right), true);
-            assert_near(&rig.field()[0].1, [34_268, 32_768]);
+            assert_near(&rig.field()[0].1, [31_268, 32_768]);
             rig.press(Control::Key(right), false);
             rig.press(Control::Key(down), true);
-            assert_near(&rig.field()[0].1, [34_268, 34_268]);
+            assert_near(&rig.field()[0].1, [31_268, 31_268]);
             rig.press(Control::Key(down), false);
             rig.mouse([-3, 2], 1);
             let sample = rig.field()[0].1;
-            assert_near(&sample, [34_268 - 1020, 34_268 + 680]);
+            assert_near(&sample, [31_268 + 1020, 31_268 - 680]);
             assert_eq!(sample.actions, 1);
             rig.press(Control::Key(right), true);
             let last = (0..40).filter_map(|_| rig.field().pop()).last().unwrap();
-            assert_eq!(last.1.axes[0], 65_535);
+            assert_eq!(last.1.axes[0], 0);
         }
     }
 
@@ -342,7 +343,7 @@ mod tests {
         let samples = rig.field();
         assert_eq!(samples.len(), 1);
         assert_eq!((samples[0].0, samples[0].1.actions), (0, 1));
-        assert_near(&samples[0].1, [36_168, 32_768]);
+        assert_near(&samples[0].1, [29_368, 32_768]);
     }
 
     /// A row of the older table drives the knob until the paddle has a row of
@@ -357,7 +358,7 @@ mod tests {
         rig.input
             .configure(rows.clone(), ProfileBindings::default());
         rig.press(moved, true);
-        assert_near(&rig.field()[0].1, [34_268, 32_768]);
+        assert_near(&rig.field()[0].1, [31_268, 32_768]);
         rig.press(moved, false);
         rig.field();
 
@@ -374,6 +375,6 @@ mod tests {
         let mut rig = Rig::new([PADDLES, STICK]);
         rig.field();
         rig.desk.0.lock().unwrap().sticks[0] = [i16::MAX, 0, i16::MIN, 0];
-        assert_eq!(knobs(&rig.field()[0].1), [65_535, 0]);
+        assert_eq!(knobs(&rig.field()[0].1), [0, 65_535]);
     }
 }

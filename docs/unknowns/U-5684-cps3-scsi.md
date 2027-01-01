@@ -28,7 +28,7 @@ Record phase edges, controller status, IRQ, DREQ, command names, counts and timi
 
 ## Current implementation choice
 
-The controller is [`top-wd33c93`](../../crates/top-wd33c93/src/lib.rs). No board uses it yet. Use a provisional asynchronous target profile with it. Do not declare a drive or unsupported track layout compatible on header identity alone.
+The controller is [`top-wd33c93`](../../crates/top-wd33c93/src/lib.rs). The board connects it with a 4× drive in [`disc.rs`](../../crates/top-arcade-cps3/src/disc.rs), at 10 MHz, polled, without an interrupt or DMA pin. The reset button does not reach it. The drive has the general times of [`top-scsi-cdrom`](../../crates/top-scsi-cdrom/src/profile.rs) and an identity text without a version. Do not declare a drive or unsupported track layout compatible on header identity alone.
 
 These choices of the controller wait for a measurement. Its data sheet, reference 4 in the module header, does not answer them:
 

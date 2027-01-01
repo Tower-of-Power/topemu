@@ -3,11 +3,16 @@ use std::{collections::VecDeque, time::Duration};
 
 use top_core::Time;
 pub use top_core::{DiagnosticEvent, Drive, DriveState, DriveStatus};
-use top_host_api::{DevicePath, HostEventKind};
+use top_host_api::{
+    DeviceControls, DeviceInput, DevicePath, HostEventKind, PortSet,
+    controls::{ControlKind, Rest},
+};
 
 use crate::{AudioBand, AudioStatus, PictureActivity, RewindActivity, RuntimeSession};
 
 const HEALTH_PERIOD: Duration = Duration::from_secs(5);
+/// Emulated time between two lines about one axis.
+const AXIS_PERIOD_MS: u64 = 1000;
 
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Stamp {
@@ -88,6 +93,89 @@ impl Buttons {
     }
 }
 
+/// A sample of a device that declares its controls.
+pub(crate) struct Axes {
+    path: DevicePath,
+    controls: &'static DeviceControls,
+    input: DeviceInput,
+}
+
+impl Axes {
+    pub(crate) fn from_event(ports: &dyn PortSet, event: &HostEventKind) -> Option<Self> {
+        let HostEventKind::Device { path, input } = *event else {
+            return None;
+        };
+        let controls = ports.controls(path)?;
+        Some(Self {
+            path,
+            controls,
+            input,
+        })
+    }
+}
+
+/// An absolute control of a declared device, in guest counts.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct AxisLevel {
+    pub path: DevicePath,
+    pub label: &'static str,
+    pub value: i32,
+}
+
+struct AxisTrace {
+    pending: AxisLevel,
+    /// The value of the last line, or the rest position before the first one.
+    told: Option<i32>,
+    told_ms: Option<u64>,
+}
+
+/// The absolute controls, with at most one line for each in every period.
+#[derive(Default)]
+struct AxisLog(Vec<AxisTrace>);
+
+impl AxisLog {
+    fn take(&mut self, sample: &Axes) {
+        for control in sample.controls.controls {
+            let ControlKind::Absolute { slot, rest, .. } = control.kind else {
+                continue;
+            };
+            let level = AxisLevel {
+                path: sample.path,
+                label: control.label,
+                value: sample.input.axes[usize::from(slot)],
+            };
+            if let Some(trace) = self.0.iter_mut().find(|trace| {
+                trace.pending.path == level.path && trace.pending.label == level.label
+            }) {
+                trace.pending = level;
+            } else if self.0.len() < 64 {
+                self.0.push(AxisTrace {
+                    pending: level,
+                    told: match rest {
+                        Rest::Springs(rest) => Some(rest),
+                        Rest::Stays => None,
+                    },
+                    told_ms: None,
+                });
+            }
+        }
+    }
+
+    fn tell(&mut self, now: u64, mut line: impl FnMut(AxisLevel)) {
+        for trace in &mut self.0 {
+            // A load or a rewind can set the time back.
+            let due = trace
+                .told_ms
+                .is_none_or(|last| now < last || now - last >= AXIS_PERIOD_MS);
+            if due && trace.told != Some(trace.pending.value) {
+                line(trace.pending);
+                trace.told = Some(trace.pending.value);
+                trace.told_ms = Some(now);
+            }
+        }
+    }
+}
+
 /// Where the core thread's time went from the start of one field to the start
 /// of the next, in timer or display-paced play. The parts add up to
 /// [`Self::interval`].
@@ -161,6 +249,7 @@ pub enum Entry {
     CoreOverflow(u64),
     MldVideoFault(top_session::mld::Fault),
     Buttons(Buttons),
+    Axis(AxisLevel),
     Controller {
         port: u8,
         device: Option<u32>,
@@ -186,6 +275,7 @@ pub(crate) struct Capture {
     deadline: Duration,
     // (Last emitted state, last accepted state); one entry per input source.
     buttons: Vec<(Buttons, Buttons)>,
+    axes: AxisLog,
     devices: [Option<u32>; 2],
     mld_fault: Option<top_session::mld::Fault>,
 }
@@ -197,6 +287,7 @@ impl Capture {
             costs: VecDeque::with_capacity(2048),
             deadline: now + HEALTH_PERIOD,
             buttons: Vec::new(),
+            axes: AxisLog::default(),
             devices: [session.port_one_device(), session.port_two_device()],
             mld_fault: None,
         }
@@ -226,8 +317,13 @@ impl Capture {
         }
     }
 
+    pub(crate) fn axes(&mut self, sample: &Axes) {
+        self.axes.take(sample);
+    }
+
     pub(crate) fn clear_input(&mut self) {
         self.buttons.clear();
+        self.axes = AxisLog::default();
     }
 
     pub(crate) fn position(&self, session: &dyn RuntimeSession, field: u64) -> Stamp {
@@ -278,6 +374,9 @@ impl Capture {
                     *previous = *pending;
                 }
             }
+            self.axes.tell(stamp.emulated_ms, |level| {
+                (self.sink)(stamp, Entry::Axis(level));
+            });
         }
         let fault = session.mld_status().and_then(|status| status.fault);
         // Keep a sustained failure readable, but log a changed key or a fault
@@ -343,8 +442,6 @@ impl Capture {
 
 #[cfg(test)]
 mod tests {
-    use top_host_api::controls::DeviceInput;
-
     use super::*;
 
     #[test]
@@ -360,5 +457,39 @@ mod tests {
         };
         assert_eq!(seen(DevicePath::port(1)), (InputSource::Pad, actions));
         assert_eq!(seen(DevicePath::CONSOLE), (InputSource::Console, actions));
+    }
+
+    #[test]
+    fn an_axis_that_moves_has_one_line_a_second_and_its_last_value() {
+        let mut lines = Vec::new();
+        let mut axes = AxisLog::default();
+        let mut field = |ms, steering| {
+            let mut input = DeviceInput::default();
+            input.axes[0] = steering;
+            axes.take(&Axes {
+                path: DevicePath::port(0),
+                controls: &top_session::arcade::devices::DRIVING,
+                input,
+            });
+            axes.tell(ms, |level| {
+                lines.push((ms, level.label, level.value));
+            });
+        };
+        // At rest there is nothing to say.
+        field(0, 128);
+        for (ms, steering) in [(16, 144), (32, 160), (48, 176), (1015, 176), (1016, 176)] {
+            field(ms, steering);
+        }
+        field(3000, 176);
+        // A load sets the time back.
+        field(40, 128);
+        assert_eq!(
+            lines,
+            [
+                (16, "Steering", 144),
+                (1016, "Steering", 176),
+                (40, "Steering", 128)
+            ]
+        );
     }
 }
