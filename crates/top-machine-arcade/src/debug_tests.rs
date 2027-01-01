@@ -79,7 +79,7 @@ impl Rewind for Watch {
     }
 }
 
-#[derive(Default, PartialEq)]
+#[derive(Default, Debug, PartialEq)]
 struct Capture {
     frames: Vec<(u64, Vec<u32>)>,
     samples: Vec<(u64, [i16; 2])>,
@@ -209,8 +209,8 @@ fn events_name_the_bus_the_memory_and_the_instruction() {
     let target = Time::arcade(FIELD * 2);
     let outcome = plain.run_arcade_with_output(&mut Play, target, &mut slot, &mut output);
     assert_eq!(outcome, RunOutcome::Reached(target));
-    assert!(run.output == output);
-    assert!(state(&mut run.system) == state(&mut plain));
+    assert_eq!(run.output, output);
+    assert_eq!(state(&mut run.system), state(&mut plain));
 
     let journal = &run.inspect.obs.journal;
     let writes = |address: u32| {
@@ -303,9 +303,9 @@ fn stops_leave_the_output_and_the_state_as_they_were() {
             stops += 1;
         }
         assert!(stops > 2);
-        assert!(state(&mut run.system) == expected);
-        assert!(run.output == whole.output);
-        assert!(run.inspect.obs.journal == whole.inspect.obs.journal);
+        assert_eq!(state(&mut run.system), expected);
+        assert_eq!(run.output, whole.output);
+        assert_eq!(run.inspect.obs.journal, whole.inspect.obs.journal);
     }
 }
 
@@ -338,7 +338,7 @@ fn edits_reach_the_board_and_bad_ones_change_nothing() {
         assert!(board.peek(index, space.size - 1).is_some());
         assert_eq!(board.peek(index, space.size), None);
     }
-    assert!(state(&mut run.system) == before);
+    assert_eq!(state(&mut run.system), before);
 }
 
 #[test]
