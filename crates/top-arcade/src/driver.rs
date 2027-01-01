@@ -19,6 +19,7 @@ pub enum BoardId {
     MidwayYUnit = 10,
     MidwayTUnit = 11,
     MidwayWolfUnit = 12,
+    IremM52 = 13,
 }
 
 impl BoardId {
@@ -37,6 +38,7 @@ impl BoardId {
             Self::MidwayYUnit => "midway_y_unit",
             Self::MidwayTUnit => "midway_t_unit",
             Self::MidwayWolfUnit => "midway_wolf_unit",
+            Self::IremM52 => "irem_m52",
         }
     }
 }
