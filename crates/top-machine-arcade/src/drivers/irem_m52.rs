@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
-//! Irem M52, M57, M58 and Traverse USA boards: Moon Patrol, Tropical Angel,
-//! 10-Yard Fight, Traverse USA, Shot Rider and their versions.
+//! Irem M52, M57, M58 and Traverse USA boards: Moon Patrol, Alpha One,
+//! Tropical Angel, 10-Yard Fight, Traverse USA, Shot Rider and their versions.
 //!
 //! ## Overview and ports
 //! The board owns both CPUs, the video and the sound. Each player has a
@@ -8,7 +8,8 @@
 //! jump (button 2). Traverse USA and Shot Rider use left, right, accelerator
 //! (button 1) and brake (button 2). The cabinet has two starts, two coins and
 //! one service switch. Shot Rider has no service switch. Tropical Angel uses
-//! left, right and the two buttons.
+//! left, right and the two buttons. Alpha One has no service switch and uses
+//! the whole joystick.
 //!
 //! ## Behaviour and quirks
 //! 1. The DIP banks hold the levels that the program reads. The coinage
@@ -34,6 +35,9 @@
 //!     the seven switches of Shot Rider without a known function.
 //! 11. Switch 4 of bank 2 selects an analogue accelerator in Tropical Angel. It
 //!     stays open, which selects the button. The pedal is not in the model.
+//! 12. The program of Alpha One gives 1 credit for most of the 32 codes of its
+//!     two coin switches. The settings here have one code for each price. Four
+//!     switches of bank 1 are not used, and they stay open.
 //!
 //! ## Known unknowns
 //! Switch 4 of bank 2 has no known function in Moon Patrol (U-6595). Nor do
@@ -42,9 +46,10 @@
 //!
 //! ## References
 //! - \[1] MAME f34f02505e32c1993c6a782b6814232cbfc74e36,
-//!   src/mame/irem/m52.cpp:385-656 (ports), 885-965 (screen), iremipt.h
-//!   (coinage), m57.cpp:395-497 (ports), m58.cpp:407-506 (ports), 571-784 (sets), travrusa.cpp:476-645
-//!   (ports), 978-1015 (modules and monitors), single-source.
+//!   src/mame/irem/m52.cpp:385-855 (ports), 885-979 (screen), iremipt.h
+//!   (coinage), m57.cpp:395-497 (ports), m58.cpp:407-506 (ports), 571-784
+//!   (sets), travrusa.cpp:476-645 (ports), 978-1015 (modules and monitors),
+//!   single-source.
 //! - \[2] `top-arcade-irem-m52/src/lib.rs` and docs/research/irem-m52/README.md.
 
 use crate::{Parameters, Sink};
@@ -294,6 +299,55 @@ pub const DIPS_SHOT: &[DipBank] = &[
     },
 ];
 
+pub const DIPS_ALPHA: &[DipBank] = &[
+    DipBank {
+        switches: &[
+            switch!(
+                "alpha_lives",
+                0x03,
+                0x02,
+                "2" = 3,
+                "3" = 2,
+                "4" = 1,
+                "5" = 0
+            ),
+            switch!(
+                "alpha_cabinet",
+                0x04,
+                0x04,
+                "upright" = 0x04,
+                "cocktail" = 0
+            ),
+            switch!("alpha_continue", 0x10, 0, "yes" = 0, "no" = 0x10),
+        ],
+    },
+    DipBank {
+        switches: &[
+            switch!(
+                "alpha_coin_a",
+                0x0f,
+                0,
+                "1c1" = 0,
+                "2c1" = 0x0d,
+                "3c1" = 0x0c,
+                "4c1" = 0x0b
+            ),
+            switch!(
+                "alpha_coin_b",
+                0xf0,
+                0,
+                "1c1" = 0,
+                "1c2" = 0xd0,
+                "1c3" = 0xc0,
+                "1c4" = 0xb0,
+                "1c5" = 0xa0,
+                "1c6" = 0x90,
+                "1c7" = 0x80
+            ),
+        ],
+    },
+];
+
 pub const DIPS_ANGEL: &[DipBank] = &[
     DipBank {
         switches: &[
@@ -339,6 +393,7 @@ const DOT: ClockRatio = ClockRatio::new(PIXEL_HZ as u64, 1);
 const fn driver(video: Video, dips: &'static [DipBank]) -> DriverInfo {
     let (width, height, orientation) = match video {
         Video::M52 => (240, 252, ScreenOrientation::Rot0),
+        Video::Alpha => (240, 256, ScreenOrientation::Rot0),
         Video::M57 => (240, 240, ScreenOrientation::Rot0),
         Video::M58 => (256, 224, ScreenOrientation::Rot0),
         Video::Traverse => (240, 256, ScreenOrientation::Rot90),
@@ -374,6 +429,7 @@ const TRAVERSE: DriverInfo = driver(Video::Traverse, DIPS_TRAVERSE);
 const MOTORACE_USA: DriverInfo = driver(Video::Traverse, DIPS_MOTORACE);
 const SHOT: DriverInfo = driver(Video::ShotRider, DIPS_SHOT);
 const ANGEL: DriverInfo = driver(Video::M57, DIPS_ANGEL);
+const ALPHA: DriverInfo = driver(Video::Alpha, DIPS_ALPHA);
 
 pub const MPATROL: GameDef = GameDef {
     title: "Moon Patrol",
@@ -490,11 +546,17 @@ pub const M57_DIAGNOSTIC: GameDef = GameDef {
     driver: &ANGEL,
     set: &sets::M57_DIAGNOSTIC,
 };
+pub const ALPHA1V: GameDef = GameDef {
+    title: "Alpha One (Vision Electronics)",
+    driver: &ALPHA,
+    set: &sets::ALPHA1V,
+};
 
 /// The video board of a game.
-fn video(game: &GameDef) -> Video {
+pub(crate) fn video(game: &GameDef) -> Video {
     match game.set.parent.unwrap_or(game.set.set_name) {
         "10yard" | "m58_diag" => Video::M58,
+        "alpha1v" => Video::Alpha,
         "troangel" | "m57_diag" => Video::M57,
         "travrusa" | "travrusa_diag" => Video::Traverse,
         "shtrider" => Video::ShotRider,
@@ -534,6 +596,7 @@ pub(crate) fn contacts(video: Video, input: CabinetInput) -> Inputs {
     };
     let cabinet = |switch, bit: u8| u8::from(input.switches.bits & switch != 0) << bit;
     let buttons = match video {
+        Video::Alpha => [7, 4],
         Video::M52 | Video::M57 | Video::M58 => [7, 5],
         _ => [5, 7],
     };
@@ -554,6 +617,11 @@ pub(crate) fn contacts(video: Video, input: CabinetInput) -> Inputs {
     Inputs {
         ports: match video {
             Video::M52 | Video::M58 => [service, stick(0), stick(1) | coin],
+            Video::Alpha => [
+                system | cabinet(CabinetSwitches::COIN2, 2),
+                stick(0),
+                stick(1),
+            ],
             Video::M57 | Video::Traverse => [service, sides(0), sides(1) | coin],
             Video::ShotRider | Video::ShotRiderBootleg => [
                 system | cabinet(CabinetSwitches::COIN2, 7),

@@ -472,6 +472,59 @@ option-arcade-angel-coinage-1c5 = 1 moneda, 5 créditos
 option-arcade-angel-coinage-1c6 = 1 moneda, 6 créditos
 # Context: Setting of an Irem DIP switch: no coin is necessary. Room: 28 characters.
 option-arcade-angel-coinage-free = Juego gratis
+# Context: Arcade DIP switch of an Irem game. Space shooting game Alpha One. How many lives each player has. Room: 28 characters.
+option-arcade-alpha-lives = Vidas
+    .help = Se aplica en el próximo inicio.
+# Context: Setting of an Irem DIP switch: lives. Room: 28 characters.
+option-arcade-alpha-lives-2 = 2
+# Context: Setting of an Irem DIP switch: lives. Room: 28 characters.
+option-arcade-alpha-lives-3 = 3
+# Context: Setting of an Irem DIP switch: lives. Room: 28 characters.
+option-arcade-alpha-lives-4 = 4
+# Context: Setting of an Irem DIP switch: lives. Room: 28 characters.
+option-arcade-alpha-lives-5 = 5
+# Context: Arcade DIP switch of an Irem game. Space shooting game Alpha One. The shape of the machine. Room: 28 characters.
+option-arcade-alpha-cabinet = Mueble
+    .help = Se aplica en el próximo inicio.
+# Context: Setting of an Irem DIP switch: players stand, one set of controls. Room: 28 characters.
+option-arcade-alpha-cabinet-upright = Vertical
+# Context: Setting of an Irem DIP switch: table with a player on each side. Room: 28 characters.
+option-arcade-alpha-cabinet-cocktail = De mesa
+# Context: Arcade DIP switch of an Irem game. Space shooting game Alpha One. Whether a player can go on after the last life. Room: 28 characters.
+option-arcade-alpha-continue = Continuar
+    .help = Se aplica en el próximo inicio.
+# Context: Setting of an Irem DIP switch: allowed. Room: 28 characters.
+option-arcade-alpha-continue-yes = Sí
+# Context: Setting of an Irem DIP switch: not allowed. Room: 28 characters.
+option-arcade-alpha-continue-no = No
+# Context: Arcade DIP switch of an Irem game. Space shooting game Alpha One. Price at the first coin slot. Room: 28 characters.
+option-arcade-alpha-coin-a = Moneda A
+    .help = Se aplica en el próximo inicio.
+# Context: Setting of an Irem DIP switch: price of a credit. Room: 28 characters.
+option-arcade-alpha-coin-a-1c1 = 1 moneda, 1 crédito
+# Context: Setting of an Irem DIP switch: price of a credit. Room: 28 characters.
+option-arcade-alpha-coin-a-2c1 = 2 monedas, 1 crédito
+# Context: Setting of an Irem DIP switch: price of a credit. Room: 28 characters.
+option-arcade-alpha-coin-a-3c1 = 3 monedas, 1 crédito
+# Context: Setting of an Irem DIP switch: price of a credit. Room: 28 characters.
+option-arcade-alpha-coin-a-4c1 = 4 monedas, 1 crédito
+# Context: Arcade DIP switch of an Irem game. Space shooting game Alpha One. Price at the second coin slot. Room: 28 characters.
+option-arcade-alpha-coin-b = Moneda B
+    .help = Se aplica en el próximo inicio.
+# Context: Setting of an Irem DIP switch: price of a credit. Room: 28 characters.
+option-arcade-alpha-coin-b-1c1 = 1 moneda, 1 crédito
+# Context: Setting of an Irem DIP switch: price of a credit. Room: 28 characters.
+option-arcade-alpha-coin-b-1c2 = 1 moneda, 2 créditos
+# Context: Setting of an Irem DIP switch: price of a credit. Room: 28 characters.
+option-arcade-alpha-coin-b-1c3 = 1 moneda, 3 créditos
+# Context: Setting of an Irem DIP switch: price of a credit. Room: 28 characters.
+option-arcade-alpha-coin-b-1c4 = 1 moneda, 4 créditos
+# Context: Setting of an Irem DIP switch: price of a credit. Room: 28 characters.
+option-arcade-alpha-coin-b-1c5 = 1 moneda, 5 créditos
+# Context: Setting of an Irem DIP switch: price of a credit. Room: 28 characters.
+option-arcade-alpha-coin-b-1c6 = 1 moneda, 6 créditos
+# Context: Setting of an Irem DIP switch: price of a credit. Room: 28 characters.
+option-arcade-alpha-coin-b-1c7 = 1 moneda, 7 créditos
 # Context: Atomiswave cabinet switch 1: the scan rate of the monitor. Room: 28 characters.
 option-arcade-sw1 = Monitor Atomiswave
     .help = Frecuencia de la señal de vídeo en el próximo inicio.

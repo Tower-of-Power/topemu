@@ -60,6 +60,8 @@ The resistor networks are 1 kΩ, 470 Ω, 220 Ω for three-bit and 470 Ω, 220 Ω
   5 hides everything, bit 4 the mountains; bit 1 clear shows the hills, otherwise bit 2 clear shows
   the city. Below the strip its last colour continues down for 128 lines, except on Alpha One
   (`m52.cpp:425,460,579,863-910`).
+- **Alpha One.** The source infers the changes of this board from the program
+  ([U-6583](../../unknowns/U-6583-alpha-one-board.md), `m52.cpp:314-368,972-979`).
 - **Ports.** A7..5 decode the writes: 00 text scroll, 40 and 60 first strip X and Y, 80 and a0 second
   strip X and Y, c0 control (`m52.cpp:650`).
 - **Sprites.** 16 × 16. Groups of 64 bytes are drawn in ascending order, each from its last entry to
