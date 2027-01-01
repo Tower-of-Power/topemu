@@ -1582,7 +1582,7 @@ Zcf 1 68e2455208eba36c
 behaviour_rev 13 967fbddfd9a95944
 Dma 5 200a758926eb14f0
 Instruction 1 460e1ade0cb67f90
-Transfer 9 7ee54cbc8711f3ac
+Transfer 9 0b5b2d5bdfdc5163
 # arm60 action revisions, source-arm digests and CPU behaviour digest (FNV-1a)
 # pending means the action body has yet to be implemented.
 behaviour_rev 1 e6efa5d9a2d40ce3
