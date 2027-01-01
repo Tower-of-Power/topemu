@@ -652,9 +652,12 @@ fn restored(board: &Board, program: fn() -> Program) -> Board {
     other
 }
 
+/// A program, the clock where it ends and the distance between restores.
+type Case = (fn() -> Program, u64, u64);
+
 #[test]
 fn a_restored_board_goes_on_like_the_one_that_was_saved() {
-    let cases: [(fn() -> Program, u64, u64); 5] = [
+    let cases: [Case; 5] = [
         (mixed, 20_000, 997),
         // Two entries to vertical blank and a picture in between.
         (mixed, 1_000_000, 55_001),
