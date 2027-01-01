@@ -1,0 +1,331 @@
+// SPDX-License-Identifier: MPL-2.0
+//! One composition per dot is the reference of the line renderer. Change
+//! the state between dots and compare each dot with the picture.
+
+use super::*;
+use crate::flash::Storage;
+use alloc::{vec, vec::Vec};
+
+/// The picture at one dot from the live state, without any cached work.
+impl Video {
+    fn pixel(&self, x: usize, y: usize) -> [u8; 3] {
+        let scale = |i| usize::from(word(&self.regs.io, i).min(128));
+        let sx = x * scale(0x6e) / 64;
+        let sy = y * scale(0x7e) / 64;
+        let mut index = 0;
+        let list = self.captured.bytes();
+        for group in list[..0x2000].chunks_exact(16) {
+            let header = long(group, 0);
+            if header >> 31 != 0 {
+                break;
+            }
+            let count = ((header >> 16) & 511) as usize;
+            if count == 0 {
+                continue;
+            }
+            let base = ((header & 0x7ff0) as usize) * 16;
+            let position = long(group, 4);
+            let flags = long(group, 8);
+            let scroll = ((header >> 28) & 7) as usize * 4;
+            let gx = ((position >> 16) & 1023) as usize
+                + usize::from(word(&self.regs.offsets, scroll) & 1023);
+            let gy = (position & 1023) as usize
+                + usize::from(word(&self.regs.offsets, scroll + 2) & 1023);
+            for child in list[base..].chunks_exact(16).take(count) {
+                let size = long(child, 8) as usize;
+                let rows = (size >> 2) & 3;
+                if rows == 0 {
+                    continue;
+                }
+                let pos = long(child, 4) as usize;
+                let height = ((size >> 24) & 127) + 1;
+                let cy = pos & 1023;
+                let columns = size & 3;
+                if columns == 0 {
+                    let top = 1005_usize.wrapping_sub(cy + gy) & 1023;
+                    if sy.wrapping_sub(top) & 1023 < height {
+                        self.map((size >> 4) & 3, sx, sy, &mut index);
+                    }
+                    continue;
+                }
+                let width = ((size >> 16) & 127) + 1;
+                let left = (gx + ((pos >> 16) & 1023) + 1).wrapping_sub(width / 2) & 1023;
+                let top = 1006_usize.wrapping_sub(gy + cy + height / 2) & 1023;
+                let dx = sx.wrapping_sub(left) & 1023;
+                let dy = sy.wrapping_sub(top) & 1023;
+                if dx >= width || dy >= height {
+                    continue;
+                }
+                let mut attr = long(child, 0) ^ ((flags >> 16) & 0x1800);
+                attr |= (flags >> 16) & 0x400;
+                for (enable, mask) in [(30, 0x200), (29, 0x1ff)] {
+                    if flags & (1 << enable) != 0 {
+                        attr = (attr & !mask) | ((flags >> 16) & mask);
+                    }
+                }
+                let nx = 8 << columns;
+                let ny = 8 << rows;
+                let mut u = dx * nx / width;
+                let mut v = dy * ny / height;
+                if attr & 0x1000 != 0 {
+                    u = nx - 1 - u;
+                }
+                if attr & 0x800 != 0 {
+                    v = ny - 1 - v;
+                }
+                let tile = (u / 16) * (ny / 16) + v / 16;
+                self.paint(attr & !0x1800, tile, u, v, &mut index);
+            }
+        }
+        let index = self.overlay(x, y).unwrap_or(index);
+        let colour = word(self.palette.bytes(), index * 2);
+        [0, 5, 10].map(|shift| (((colour >> shift) & 31) << 3).to_le_bytes()[0])
+    }
+
+    fn map(&self, layer: usize, x: usize, y: usize, index: &mut usize) {
+        let io = &self.regs.io[0x20 + 16 * layer..];
+        let flags = word(io, 6);
+        if flags & 0x8000 == 0 {
+            return;
+        }
+        let mut v = (y + usize::from(word(io, 2)) + 4) & 1023;
+        let mut u = x + usize::from(word(io, 0));
+        if flags & 0x400 != 0 {
+            v ^= 1023;
+        }
+        let ram = self.sprite.bytes();
+        if flags & 0x4000 != 0 {
+            let line = usize::from(io[8] & 127) * 4096 + ((v + 16) & 1023) * 4;
+            u += usize::from(word(ram, line) & 1023);
+        }
+        if flags & 0x800 != 0 {
+            u ^= 1023;
+        }
+        let cell = (((v / 16 + 1) & 63) * 64 + ((u / 16) & 63)) * 4;
+        let offset = (usize::from(io[9] & 127) * 4096 + cell) & 0x7_ffff;
+        self.paint(long(ram, offset), 0, u, v, index);
+    }
+
+    fn paint(&self, attr: u32, tile: usize, u: usize, v: usize, index: &mut usize) {
+        let code = ((attr >> 17) as usize + tile) & 0x7fff;
+        let x = (u & 15) ^ if attr & 0x1000 != 0 { 15 } else { 0 };
+        let y = (v & 15) ^ if attr & 0x800 != 0 { 15 } else { 0 };
+        let pen = usize::from(self.chars.bytes()[code * 256 + y * 16 + x]);
+        if pen == 0 {
+            return;
+        }
+        let group = (attr & 511) as usize;
+        let narrow = attr & 512 != 0;
+        if attr & 1024 == 0 {
+            *index = group * if narrow { 64 } else { 256 } + pen;
+        } else if narrow {
+            *index |= (pen & 15) << 13;
+        } else {
+            *index |= ((pen & 1) << 15) | ((group & 1) << 16);
+        }
+    }
+
+    fn overlay(&self, x: usize, y: usize) -> Option<usize> {
+        let io = &self.regs.ss;
+        let ram = self.ss.bytes();
+        let le = |i| usize::from(u16::from_le_bytes([ram[i], ram[i + 1]]));
+        let y = y + usize::from(io[0x11] & 1) * 256;
+        let shift = le(0x2000 + ((y + 511) & 511) * 2);
+        let x = (x + shift + usize::from(u16::from_le_bytes([io[7], io[8]]))) & 511;
+        let cell = le((y / 8 * 64 + x / 8) * 2);
+        let u = (x & 7) ^ if cell & 0x8000 != 0 { 7 } else { 0 };
+        let v = (y & 7) ^ if cell & 0x4000 != 0 { 7 } else { 0 };
+        let packed = ram[0x4000 + (cell & 511) * 32 + v * 4 + u / 2];
+        let pen = usize::from((packed >> ((u & 1) * 4)) & 15);
+        let group = ((cell >> 9) & 31) + usize::from(io[0x12]) * 32;
+        (pen != 0).then_some(group * 16 + pen)
+    }
+}
+
+struct Random(u64);
+
+impl Random {
+    fn next(&mut self, below: u32) -> u32 {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        u32::try_from(self.0 >> 33).unwrap() % below
+    }
+
+    fn index(&mut self, below: u32) -> usize {
+        self.next(below) as usize
+    }
+
+    fn byte(&mut self) -> u8 {
+        self.next(256).to_le_bytes()[0]
+    }
+}
+
+fn put(v: &mut Video, a: usize, value: u32, at: u64) {
+    for (i, b) in value.to_be_bytes().into_iter().enumerate() {
+        v.write(a + i, b, at, 1);
+    }
+}
+
+fn register(v: &mut Video, i: usize, value: u16, at: u64) {
+    for (j, b) in value.to_be_bytes().into_iter().enumerate() {
+        v.write(0x040c_0000 + i + j, b, at, 1);
+    }
+}
+
+/// Few distinct cells, so that a change often meets a visible one.
+fn cell(r: &mut Random) -> u32 {
+    (r.next(8) << 17) | (r.next(4) << 11) | (r.next(4) << 9) | r.next(3)
+}
+
+fn sprite(v: &mut Video, r: &mut Random, at: u64) {
+    let i = 0x100 + 16 * r.index(24);
+    let size =
+        (r.next(128) << 24) | (r.next(128) << 16) | (r.next(4) << 4) | (r.next(4) << 2) | r.next(4);
+    let height = 950 + r.next(74);
+    put(v, 0x0400_0000 + i, cell(r), at);
+    put(v, 0x0400_0004 + i, (r.next(1024) << 16) | height, at);
+    put(v, 0x0400_0008 + i, size, at);
+}
+
+fn change(v: &mut Video, r: &mut Random, flash: &Storage, at: u64) {
+    match r.next(14) {
+        0 => sprite(v, r, at),
+        1 => {
+            // Map cells and row scroll near the first lines.
+            let map = (1 + r.index(4)) * 4096;
+            let i = if r.next(2) == 0 {
+                256 * r.index(4) + 4 * r.index(64)
+            } else {
+                4 * r.index(64)
+            };
+            put(v, 0x0400_0000 + map + i, cell(r), at);
+        }
+        2 => {
+            let layer = 0x20 + 16 * r.index(4);
+            let scroll = u16::from(r.byte());
+            register(v, layer + 2 * r.index(2), scroll, at);
+            let flags = [0x8000, 0xc000, 0x8400, 0xc800, 0][r.index(5)];
+            register(v, layer + 6, flags, at);
+            let map = u16::from_be_bytes([1 + r.byte() % 4, 1 + r.byte() % 4]);
+            register(v, layer + 8, map, at);
+        }
+        3 => {
+            let zoom = [64, 64, 32, 128, 200, 77, 0][r.index(7)];
+            register(v, [0x6e, 0x7e][r.index(2)], zoom, at);
+        }
+        4 => {
+            register(v, 0x82, 9, at);
+            register(v, 0x82, 8, at);
+            // Finish the capture, or the engine refuses the next one.
+            let _ = v.complete(at + crate::CLOCK, flash, &mut |_, _| ());
+        }
+        5 => {
+            let group = 16 * r.index(3);
+            let header = (r.next(8) << 28) | ((4 + r.next(12)) << 16) | 0x10;
+            put(v, 0x0400_0000 + group, header, at);
+            put(v, 0x0400_0004 + group, r.next(64) << 16, at);
+            put(v, 0x0400_0008 + group, r.next(1 << 31) & 0x7c03_0000, at);
+        }
+        6 => v.write(0x040c_0000 + r.index(32), r.byte() & 3, at, 1),
+        7 => v.write(0x0505_0001 + 2 * r.index(22), r.byte() & 1, at, 1),
+        8 => {
+            let i = [
+                r.index(512),
+                0x2000 + r.index(1024),
+                0x4000 + r.index(0x4000),
+            ][r.index(3)];
+            v.write(0x0504_0001 + 2 * i, r.byte(), at, 1);
+        }
+        9 | 10 => v.write(0x0410_0000 + r.index(0x1000), r.byte(), at, 1),
+        11 => v.write(0x0408_0000 + r.index(0x4_0000), r.byte(), at, 1),
+        _ => {
+            // Raw data through the transfer engine, one byte for each beat.
+            v.grant(at, 1);
+            let _ = v.complete(at + crate::CLOCK, flash, &mut |_, _| ());
+        }
+    }
+}
+
+fn compare(seed: u64, wide: bool) {
+    let mut r = Random(seed);
+    let flash = Storage::new(vec![], false).unwrap();
+    let mut v = Video::new();
+    for i in 0..0x1000 {
+        // Transparent pens keep the lower objects visible.
+        let pen = if r.next(3) == 0 { 0 } else { r.byte() };
+        v.write(0x0410_0000 + i, pen, 0, 1);
+    }
+    for i in 0..0x4_0000 {
+        v.write(0x0408_0000 + i, r.byte(), 0, 1);
+    }
+    put(&mut v, 0x0400_0030, 0x8000_0000, 0);
+    for _ in 0..120 {
+        change(&mut v, &mut r, &flash, 0);
+    }
+    // A command list above the cells in use fills them again and again.
+    register(&mut v, 0x86, 1, 0);
+    for i in 0..64 {
+        for (j, word) in [0x1ff, 0, 0x20_0000].into_iter().enumerate() {
+            put(&mut v, 0x0410_0000 + 12 * i + 4 * j, word, 0);
+        }
+    }
+    register(&mut v, 0x86, 0, 0);
+    register(&mut v, 0x96, 0, 0);
+    v.write(0x040c_0098, 0, 0, 1);
+    v.write(0x040c_0099, 0x44, 0, 1);
+    if wide {
+        register(&mut v, 0x62, 118, 0);
+        register(&mut v, 0x64, 613, 0);
+        register(&mut v, 0x80, 5, 0);
+    } else {
+        register(&mut v, 0x62, 111 + u16::from(r.byte() & 1), 0);
+        register(&mut v, 0x64, 480, 0);
+    }
+    v.regs.beam = 20 * LINE;
+    let mut expected = v.frame.bytes().to_vec();
+    let mut at = 0;
+    v.begin();
+    for _ in 0..13 * LINE {
+        at += 4 * crate::CLOCK;
+        // Quiet stretches let the line renderer keep its indices.
+        if at / 20_000 % 2 == 0 && r.next(40) == 0 {
+            change(&mut v, &mut r, &flash, at);
+        }
+        v.crystal(at, &mut |_, _| ());
+        if r.next(3000) == 0 {
+            // A run can end at any dot.
+            v.draw();
+            v.begin();
+        }
+        let (divider, width) = if v.regs.wide {
+            (4, WIDE_WIDTH)
+        } else {
+            (5, WIDTH)
+        };
+        let beam = v.regs.beam;
+        let [start, _] = v.regs.vertical.map(u32::from);
+        let [first, last] = v.regs.horizontal.map(usize::from);
+        let dot = (beam % LINE / divider) as usize;
+        if beam / LINE < start || beam % divider != 0 || dot < first || dot - first >= width {
+            continue;
+        }
+        let (x, y) = (dot - first, (beam / LINE - start) as usize);
+        let rgb = if dot < last { v.pixel(x, y) } else { [0; 3] };
+        let offset = (y * width + x) * 3;
+        expected[offset..offset + 3].copy_from_slice(&rgb);
+    }
+    v.draw();
+    assert!(expected.iter().any(|&b| b != 0));
+    let wrong: Vec<usize> = (0..expected.len())
+        .filter(|&i| expected[i] != v.frame.bytes()[i])
+        .collect();
+    assert!(wrong.is_empty(), "seed {seed}: first byte {:?}", wrong[0]);
+}
+
+#[test]
+fn composed_lines_match_one_composition_per_dot_under_live_changes() {
+    for seed in 1..=8 {
+        compare(seed * 0x9e37_79b9, seed % 4 == 0);
+    }
+}

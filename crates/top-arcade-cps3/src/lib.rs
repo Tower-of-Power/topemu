@@ -251,9 +251,10 @@ impl Board {
 
     fn run(&mut self, ticks: u64, stop_at_blank: bool, mut emit: impl FnMut(u64, Event)) -> bool {
         let target = self.tick().saturating_add(ticks).min(HORIZON);
-        while self.regs.tick < target {
+        let mut blank = false;
+        self.video.begin();
+        while self.regs.tick < target && !blank {
             let at = self.tick();
-            let mut blank = false;
             if at % CLOCK == 0 {
                 self.bus_edge(&mut emit);
             }
@@ -268,11 +269,10 @@ impl Board {
             }
             self.audio.project(at, &mut emit);
             self.regs.tick += 1;
-            if stop_at_blank && blank {
-                return true;
-            }
+            blank &= stop_at_blank;
         }
-        false
+        self.video.draw();
+        blank
     }
 }
 

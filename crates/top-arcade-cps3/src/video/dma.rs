@@ -102,6 +102,11 @@ impl Character {
         (self.words[0] >> 21) & 7
     }
 
+    /// The pen that the next beat can write.
+    fn target(&self) -> Option<usize> {
+        (self.stage == 3).then_some(self.destination as usize)
+    }
+
     fn command(&mut self, ram: &MemBlock) {
         if self.cursor >= CAPACITY {
             self.active = false;
@@ -357,6 +362,13 @@ impl Video {
         flash: &Storage,
         emit: &mut impl FnMut(u64, Event),
     ) -> [Option<Transfer>; 2] {
+        if self.regs.dma.due != 0 && self.regs.dma.due == at {
+            if self.regs.dma.palette_turn {
+                self.draw();
+            } else if let Some(pen) = self.regs.dma.character.target() {
+                self.disturb_cell(pen);
+            }
+        }
         let dma = &mut self.regs.dma;
         let mut done = [None; 2];
         if dma.list != 0 && dma.list == at {

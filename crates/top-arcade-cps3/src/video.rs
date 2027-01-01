@@ -17,6 +17,8 @@
 //!    unscaled and comes last. Digital colour uses bits 7..3 of each DAC.
 //! 4. Count 2730 crystal periods per line. Wide mode divides the whole
 //!    field by four. A 495-dot interval leaves the last nominal dot blank.
+//! 5. `scan.rs` composes whole lines and draws the passed dots before
+//!    each change of the live state.
 //!
 //! # Known unknowns
 //! U-5690–5695. Geometry is sampled at the active field boundary. Timing
@@ -31,6 +33,7 @@
 //! - `docs/research/cps3/plan.md:85–96,118–134` (beam and partial field).
 
 mod dma;
+mod scan;
 
 use crate::{Event, Timing, block};
 use top_state::{MemBlock, MemClass, Pod};
@@ -139,6 +142,7 @@ pub(super) struct Video {
     pub(super) palette: MemBlock,
     pub(super) ss: MemBlock,
     pub(super) frame: MemBlock,
+    scan: scan::Scan,
 }
 
 impl Video {
@@ -152,6 +156,7 @@ impl Video {
             palette: ram(4, 0x4_0000),
             ss: ram(5, 0x8000),
             frame: ram(6, WIDE_WIDTH * HEIGHT * 3),
+            scan: scan::Scan::new(),
         }
     }
 
@@ -177,26 +182,51 @@ impl Video {
 
     pub(super) fn write(&mut self, a: usize, b: u8, at: u64, list_cycles: u16) {
         match a {
-            0x0400_0000..=0x0407_ffff => assert!(self.sprite.set(a & 0x7_ffff, b)),
-            0x0408_0000..=0x040b_ffff => assert!(self.palette.set(a & 0x3_ffff, b)),
+            0x0400_0000..=0x0407_ffff => {
+                let i = a & 0x7_ffff;
+                self.disturb_map(i);
+                assert!(self.sprite.set(i, b));
+            }
+            0x0408_0000..=0x040b_ffff => {
+                self.draw();
+                assert!(self.palette.set(a & 0x3_ffff, b));
+            }
             0x040c_0000..=0x040c_00af => {
                 let i = a & 255;
-                let old = core::mem::replace(&mut self.regs.io[i], b);
+                let old = self.regs.io[i];
+                // Map banks, zoom and the list strobe. Others act through
+                // the list copy or at the next geometry sample.
+                if old != b && (0x20..0x84).contains(&i) {
+                    self.disturb();
+                }
+                self.regs.io[i] = b;
                 self.trigger(i, old, at, list_cycles);
             }
-            0x0410_0000..=0x041f_ffff => assert!(self.chars.set(self.page(a), b)),
-            0x0504_0000..=0x0504_ffff if a & 1 != 0 => assert!(self.ss.set((a & 65535) >> 1, b)),
-            0x0505_0000..=0x0505_002b if a & 1 != 0 => self.regs.ss[(a & 255) >> 1] = b,
+            0x0410_0000..=0x041f_ffff => {
+                let i = self.page(a);
+                self.disturb_cell(i);
+                assert!(self.chars.set(i, b));
+            }
+            0x0504_0000..=0x0504_ffff if a & 1 != 0 => {
+                let i = (a & 65535) >> 1;
+                if self.ss.get(i) != Some(b) {
+                    self.disturb();
+                }
+                assert!(self.ss.set(i, b));
+            }
+            0x0505_0000..=0x0505_002b if a & 1 != 0 => {
+                self.disturb();
+                self.regs.ss[(a & 255) >> 1] = b;
+            }
             _ => (),
         }
     }
 
     pub(super) fn crystal(&mut self, at: u64, emit: &mut impl FnMut(u64, Event)) -> bool {
-        self.regs.beam = (self.regs.beam + 1) % FIELD;
+        self.step();
         let beam = self.regs.beam;
-        let line = u16::try_from(beam / LINE).unwrap_or(0);
-        let phase = beam % LINE;
-        if phase == 0 {
+        if beam % LINE == 0 {
+            let line = u16::try_from(beam / LINE).unwrap_or(0);
             emit(at, Event::Raster(line));
             if line == self.regs.vertical[1] {
                 emit(at, Event::VBlank);
@@ -206,157 +236,9 @@ impl Video {
                 self.regs.geometry();
             }
         }
-        let [start, end] = self.regs.vertical;
-        let (divider, width) = if self.regs.wide {
-            (4, WIDE_WIDTH)
-        } else {
-            (5, WIDTH)
-        };
-        if !(start..end).contains(&line) || beam % divider != 0 {
-            return false;
-        }
-        let y = usize::from(line - start);
-        let [first, last] = self.regs.horizontal.map(usize::from);
-        let dot = (phase / divider) as usize;
-        if dot < first || dot - first >= width || y >= HEIGHT {
-            return false;
-        }
-        let x = dot - first;
-        let rgb = if dot < last { self.pixel(x, y) } else { [0; 3] };
-        assert!(self.frame.write((y * width + x) * 3, &rgb));
         false
     }
-
-    fn pixel(&self, x: usize, y: usize) -> [u8; 3] {
-        let scale = |i| usize::from(word(&self.regs.io, i).min(128));
-        let sx = x * scale(0x6e) / 64;
-        let sy = y * scale(0x7e) / 64;
-        let mut index = 0;
-        let list = self.captured.bytes();
-        for group in list[..0x2000].chunks_exact(16) {
-            let header = long(group, 0);
-            if header >> 31 != 0 {
-                break;
-            }
-            let count = ((header >> 16) & 511) as usize;
-            if count == 0 {
-                continue;
-            }
-            let base = ((header & 0x7ff0) as usize) * 16;
-            let position = long(group, 4);
-            let flags = long(group, 8);
-            let scroll = ((header >> 28) & 7) as usize * 4;
-            let gx = ((position >> 16) & 1023) as usize
-                + usize::from(word(&self.regs.offsets, scroll) & 1023);
-            let gy = (position & 1023) as usize
-                + usize::from(word(&self.regs.offsets, scroll + 2) & 1023);
-            for child in list[base..].chunks_exact(16).take(count) {
-                let size = long(child, 8) as usize;
-                let rows = (size >> 2) & 3;
-                if rows == 0 {
-                    continue;
-                }
-                let pos = long(child, 4) as usize;
-                let height = ((size >> 24) & 127) + 1;
-                let cy = pos & 1023;
-                let columns = size & 3;
-                if columns == 0 {
-                    let top = 1005_usize.wrapping_sub(cy + gy) & 1023;
-                    if sy.wrapping_sub(top) & 1023 < height {
-                        self.map((size >> 4) & 3, sx, sy, &mut index);
-                    }
-                    continue;
-                }
-                let width = ((size >> 16) & 127) + 1;
-                let left = (gx + ((pos >> 16) & 1023) + 1).wrapping_sub(width / 2) & 1023;
-                let top = 1006_usize.wrapping_sub(gy + cy + height / 2) & 1023;
-                let dx = sx.wrapping_sub(left) & 1023;
-                let dy = sy.wrapping_sub(top) & 1023;
-                if dx >= width || dy >= height {
-                    continue;
-                }
-                let mut attr = long(child, 0) ^ ((flags >> 16) & 0x1800);
-                attr |= (flags >> 16) & 0x400;
-                for (enable, mask) in [(30, 0x200), (29, 0x1ff)] {
-                    if flags & (1 << enable) != 0 {
-                        attr = (attr & !mask) | ((flags >> 16) & mask);
-                    }
-                }
-                let nx = 8 << columns;
-                let ny = 8 << rows;
-                let mut u = dx * nx / width;
-                let mut v = dy * ny / height;
-                if attr & 0x1000 != 0 {
-                    u = nx - 1 - u;
-                }
-                if attr & 0x800 != 0 {
-                    v = ny - 1 - v;
-                }
-                let tile = (u / 16) * (ny / 16) + v / 16;
-                self.paint(attr & !0x1800, tile, u, v, &mut index);
-            }
-        }
-        let index = self.overlay(x, y).unwrap_or(index);
-        let colour = word(self.palette.bytes(), index * 2);
-        [0, 5, 10].map(|shift| (((colour >> shift) & 31) << 3).to_le_bytes()[0])
-    }
-
-    fn map(&self, layer: usize, x: usize, y: usize, index: &mut usize) {
-        let io = &self.regs.io[0x20 + 16 * layer..];
-        let flags = word(io, 6);
-        if flags & 0x8000 == 0 {
-            return;
-        }
-        let mut v = (y + usize::from(word(io, 2)) + 4) & 1023;
-        let mut u = x + usize::from(word(io, 0));
-        if flags & 0x400 != 0 {
-            v ^= 1023;
-        }
-        let ram = self.sprite.bytes();
-        if flags & 0x4000 != 0 {
-            let line = usize::from(io[8] & 127) * 4096 + ((v + 16) & 1023) * 4;
-            u += usize::from(word(ram, line) & 1023);
-        }
-        if flags & 0x800 != 0 {
-            u ^= 1023;
-        }
-        let cell = (((v / 16 + 1) & 63) * 64 + ((u / 16) & 63)) * 4;
-        let offset = (usize::from(io[9] & 127) * 4096 + cell) & 0x7_ffff;
-        self.paint(long(ram, offset), 0, u, v, index);
-    }
-
-    fn paint(&self, attr: u32, tile: usize, u: usize, v: usize, index: &mut usize) {
-        let code = ((attr >> 17) as usize + tile) & 0x7fff;
-        let x = (u & 15) ^ if attr & 0x1000 != 0 { 15 } else { 0 };
-        let y = (v & 15) ^ if attr & 0x800 != 0 { 15 } else { 0 };
-        let pen = usize::from(self.chars.bytes()[code * 256 + y * 16 + x]);
-        if pen == 0 {
-            return;
-        }
-        let group = (attr & 511) as usize;
-        let narrow = attr & 512 != 0;
-        if attr & 1024 == 0 {
-            *index = group * if narrow { 64 } else { 256 } + pen;
-        } else if narrow {
-            *index |= (pen & 15) << 13;
-        } else {
-            *index |= ((pen & 1) << 15) | ((group & 1) << 16);
-        }
-    }
-
-    fn overlay(&self, x: usize, y: usize) -> Option<usize> {
-        let io = &self.regs.ss;
-        let ram = self.ss.bytes();
-        let le = |i| usize::from(u16::from_le_bytes([ram[i], ram[i + 1]]));
-        let y = y + usize::from(io[0x11] & 1) * 256;
-        let shift = le(0x2000 + ((y + 511) & 511) * 2);
-        let x = (x + shift + usize::from(u16::from_le_bytes([io[7], io[8]]))) & 511;
-        let cell = le((y / 8 * 64 + x / 8) * 2);
-        let u = (x & 7) ^ if cell & 0x8000 != 0 { 7 } else { 0 };
-        let v = (y & 7) ^ if cell & 0x4000 != 0 { 7 } else { 0 };
-        let packed = ram[0x4000 + (cell & 511) * 32 + v * 4 + u / 2];
-        let pen = usize::from((packed >> ((u & 1) * 4)) & 15);
-        let group = ((cell >> 9) & 31) + usize::from(io[0x12]) * 32;
-        (pen != 0).then_some(group * 16 + pen)
-    }
 }
+
+#[cfg(test)]
+mod tests;
