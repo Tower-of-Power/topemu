@@ -6096,6 +6096,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "top-wd33c93"
+version = "0.1.0"
+dependencies = [
+ "top-scsi",
+ "top-state",
+]
+
+[[package]]
 name = "top-workbench"
 version = "0.1.0"
 dependencies = [
