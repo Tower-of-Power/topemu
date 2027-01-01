@@ -17,7 +17,7 @@ fn set(code: &mut Vec<u8>, register: u8, value: u8) {
 
 /// The program plays a tone and feeds code 7 to each voice. It counts NMIs at
 /// 0080 and commands at 0082, and keeps the last command at 0081.
-fn program(port_b: u8) -> Vec<u8> {
+pub(crate) fn program(port_b: u8) -> Vec<u8> {
     let mut rom = vec![0xff; ROM_SIZE];
     // SEI, LDS #00FF, P1 and P2 as outputs except P21.
     let mut main = vec![
