@@ -87,8 +87,6 @@ pub(super) struct Video {
     /// Dots of this field already in `frame`. Equals the visible part of
     /// the beam position at every public cut, so it is not saved.
     drawn: usize,
-    /// Draw each dot as the beam passes it, without [`span`].
-    pub by_dot: bool,
 }
 
 impl Video {
@@ -101,7 +99,6 @@ impl Video {
             frame: ram(2, 6, WIDTH * HEIGHT * 3),
             control: Control::POWER,
             drawn: 0,
-            by_dot: false,
         };
         video.reset();
         video

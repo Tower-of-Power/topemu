@@ -759,6 +759,12 @@ impl Z80 {
     pub const fn halted(&self) -> bool {
         self.st.halt
     }
+
+    /// Whether the CPU has acted on this edge of its reset input.
+    #[must_use]
+    pub const fn reset_taken(&self, edge_id: u64) -> bool {
+        self.st.reset_seen == edge_id
+    }
 }
 
 const INACTIVE_COND: u8 = Cond::Next.raw();

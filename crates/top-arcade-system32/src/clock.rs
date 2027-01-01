@@ -17,7 +17,9 @@ const FRAME: u64 = SECOND / 60;
 const COUNTS: [u64; 2] = [UNIT * 4096, SECOND / 50_000_000 * 4096];
 const INACTIVE: u64 = u64::MAX;
 const DOTS: u32 = 416 * 262;
+const VISIBLE: u32 = 416 * 224;
 const _: () = assert!(PIXEL * DOTS as u64 == FRAME);
+const _: () = assert!(VISIBLE as usize == WIDTH * HEIGHT);
 
 #[derive(Clone, Copy, Pod)]
 pub(super) struct Clock {
@@ -76,10 +78,94 @@ impl Clock {
     }
 }
 
+/// How far each side of the board has counted (`play.rs`). Both stand at
+/// the present tick at every public cut.
+#[derive(Default)]
+pub(super) struct Lag {
+    /// Tick up to which the beam, the object service and the timers have
+    /// counted.
+    pub field: u64,
+    /// Tick up to which the PCM and output sample counters have counted.
+    pub sound: u64,
+    /// Next Z80 clock to run.
+    pub edge: u64,
+    /// The main CPU stops short of this tick, zero to look again at once.
+    pub wake: u64,
+    /// First tick at which the sound CPU could raise source 2.
+    pub reply: u64,
+}
+
 impl Hardware {
+    /// Both sides of the board stand at the present tick.
+    pub fn catch_up(&mut self) {
+        let tick = self.clock.tick;
+        self.lag = Lag {
+            field: tick,
+            sound: tick,
+            edge: tick / 4,
+            ..Lag::default()
+        };
+        self.sound.stand_at(tick / 24);
+    }
+
+    /// Count the quiet ticks of the beam and the timers up to the present.
+    pub fn settle(&mut self) {
+        let time = (self.clock.tick - self.lag.field) * UNIT;
+        if time == 0 {
+            return;
+        }
+        self.lag.field = self.clock.tick;
+        for i in [1, 4, 5] {
+            let due = &mut self.clock.due[i];
+            if *due != INACTIVE {
+                *due -= time;
+            }
+        }
+        let pixel = &mut self.clock.due[0];
+        if *pixel > time {
+            *pixel -= time;
+        } else {
+            let dots = (time - *pixel) / PIXEL + 1;
+            *pixel = *pixel + dots * PIXEL - time;
+            self.clock.dot += u32::try_from(dots).unwrap_or_default();
+        }
+    }
+
+    /// Count the quiet ticks of the sound counters up to `tick`.
+    pub fn settle_sound(&mut self, tick: u64) {
+        let time = (tick - self.lag.sound) * UNIT;
+        self.lag.sound = tick;
+        for due in &mut self.clock.due[2..4] {
+            *due -= time;
+        }
+    }
+
+    /// First tick after the present that needs the field devices: a blank
+    /// edge, the object service, a timer or the end of an EEPROM operation.
+    pub fn field_wake(&mut self) -> u64 {
+        self.settle();
+        let clock = &self.clock;
+        let edge = if clock.dot < VISIBLE { VISIBLE } else { DOTS };
+        let field = clock.due[0] + u64::from(edge - clock.dot - 1) * PIXEL;
+        let left = [1, 4, 5]
+            .map(|i| clock.due[i])
+            .into_iter()
+            .fold(field, u64::min);
+        let serial = self.io.memory.busy_until().unwrap_or(u64::MAX);
+        (clock.tick + left.div_ceil(UNIT)).min(serial.max(clock.tick + 1))
+    }
+
+    /// First tick after the counted ones that needs the sound devices: a PCM
+    /// frame, an output sample or an FM slot that can change its interrupt.
+    pub fn sound_wake(&self) -> u64 {
+        let left = self.clock.due[2].min(self.clock.due[3]);
+        (self.lag.sound + left.div_ceil(UNIT)).min(self.sound.due.saturating_mul(24))
+    }
+
     /// Draw the dots that the beam has passed. Call it before a change that
     /// the following dots must not share with them.
     pub fn scan(&mut self) {
+        self.settle();
         self.video.scan(
             &self.rom.tiles,
             self.io.display(),
@@ -88,9 +174,9 @@ impl Hardware {
         );
     }
 
-    fn pixel(&mut self, emit: &mut impl FnMut(Event)) {
+    fn pixel<const DRAW: bool>(&mut self, emit: &mut impl FnMut(Event)) {
         let position = self.clock.beam();
-        if self.video.by_dot && position < WIDTH * HEIGHT {
+        if DRAW && position < WIDTH * HEIGHT {
             self.video.dot(
                 &self.rom.tiles,
                 self.io.display(),
@@ -118,21 +204,43 @@ impl Hardware {
         }
     }
 
-    pub fn devices(&mut self, emit: &mut impl FnMut(Event)) {
+    /// Every edge within the tick that ends at `tick`, in sub-tick order.
+    /// The beam, the object service and the timers form the `FIELD` side.
+    pub fn devices<const FIELD: bool, const SOUND: bool>(
+        &mut self,
+        tick: u64,
+        emit: &mut impl FnMut(Event),
+    ) {
+        let mine = |i: usize| if matches!(i, 2 | 3) { SOUND } else { FIELD };
+        if FIELD {
+            self.lag.field = tick;
+        }
+        if SOUND {
+            self.lag.sound = tick;
+        }
         let mut left = UNIT;
         while left > 0 {
-            let dt = self.clock.due.iter().copied().fold(left, u64::min);
-            for due in &mut self.clock.due {
-                if *due != INACTIVE {
+            let mut dt = left;
+            for (i, &due) in self.clock.due.iter().enumerate() {
+                if mine(i) {
+                    dt = dt.min(due);
+                }
+            }
+            for (i, due) in self.clock.due.iter_mut().enumerate() {
+                if mine(i) && *due != INACTIVE {
                     *due -= dt;
                 }
             }
             left -= dt;
-            if self.clock.due[0] == 0 {
+            if FIELD && self.clock.due[0] == 0 {
                 self.clock.due[0] = PIXEL;
-                self.pixel(emit);
+                if SOUND {
+                    self.pixel::<true>(emit);
+                } else {
+                    self.pixel::<false>(emit);
+                }
             }
-            if self.clock.due[1] == 0 {
+            if FIELD && self.clock.due[1] == 0 {
                 self.clock.due[1] = INACTIVE;
                 self.scan();
                 if let Some(exhausted) = self.video.service(&self.rom.sprites) {
@@ -141,21 +249,24 @@ impl Hardware {
             }
             for timer in 0..2_u8 {
                 let remain = &mut self.clock.due[4 + usize::from(timer)];
-                if *remain == 0 {
+                if FIELD && *remain == 0 {
                     *remain = INACTIVE;
                     self.irq[7] |= 8 << timer;
                     emit(Event::Timer(timer));
                 }
             }
-            if self.clock.due[2] == 0 {
+            if SOUND && self.clock.due[2] == 0 {
                 self.clock.due[2] = PCM;
                 self.sound.pcm(emit);
             }
-            if left == 0 && self.clock.tick % 24 == 0 {
-                self.sound.slot(emit);
+            // A slot ends with its tick, after the edges inside that tick.
+            let slot = (tick - u64::from(left != 0)) / 24;
+            if SOUND && (FIELD || slot >= self.sound.due) {
+                self.sound.follow(slot, emit);
             }
-            if self.clock.due[3] == 0 {
+            if SOUND && self.clock.due[3] == 0 {
                 self.clock.due[3] = SAMPLES;
+                self.sound.follow(slot, emit);
                 emit(Event::Stereo(self.sound.sample()));
             }
         }
