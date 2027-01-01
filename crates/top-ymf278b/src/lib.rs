@@ -88,11 +88,12 @@
 //! 3. **Status.** The first read after NEW2 is first set since reset has bit 1
 //!    set once. Measured \[4]. \[1] instead returns a mode number on the first
 //!    read after reset and after every rise of NEW2. BUSY and LD read as zero
-//!    with NEW2 clear \[1]. BUSY lasts 56 clocks after an FM select or write, 88
-//!    after a wavetable select or write, 28 after a write to 03..06 and 38 after
-//!    a read of them. LD lasts 10,000 clocks, which \[3] measured as 2 to 4% too
-//!    long. \[1] uses 13 frames (9,984 clocks). The header itself is read at the
-//!    write. U-6520.
+//!    with NEW2 clear \[1]. The one-time bit is the exception: it waits for its
+//!    read even if NEW2 falls first \[4]. BUSY lasts 56 clocks after an FM
+//!    select or write, 88 after a wavetable select or write, 28 after a write
+//!    to 03..06 and 38 after a read of them. LD lasts 10,000 clocks, which \[3]
+//!    measured as 2 to 4% too long. \[1] uses 13 frames (9,984 clocks). The
+//!    header itself is read at the write. U-6520.
 //! 4. **Timers.** Periods are (256 − register) × 2,736 clocks for A and × 10,944
 //!    for B. Consensus \[1]\[2]\[5]. An overflow reloads the current register
 //!    value. Starting a running timer changes nothing. The first B interval is
@@ -122,8 +123,8 @@
 //!    48 to 12 dB, then 63. Pseudo-reverb replaces every decay rate with 20 from
 //!    18 dB. Measured \[6].
 //! 9. **Modulation.** An 18-bit phase per slot gains 1, 12, 19, 25, 31, 35, 37 or
-//!    42 per frame. Vibrato bends the F-number by up to 0, 2, 3, 4, 6, 12, 24 or
-//!    48 in 64 steps a turn. Tremolo adds up to 11.9 dB in 256 steps. Holding
+//!    42 per frame. Vibrato bends the F-number by up to 0, 2, 3, 5, 7, 15, 30 or
+//!    60 in 64 steps a turn. Tremolo adds up to 11.9 dB in 256 steps. Holding
 //!    the LFO also stops both. Measured \[6].
 //! 10. **Level.** Without the direct bit the level moves one 0.375 dB step in 27
 //!     frames toward quieter and two toward louder. Code 7F runs on to FF.

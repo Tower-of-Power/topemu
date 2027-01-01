@@ -181,6 +181,22 @@ fn first_status_read_after_new2_announces_the_wave_part_once() {
 }
 
 #[test]
+fn the_announcement_waits_for_its_read_after_new2_falls() {
+    let mut bench = Bench::reset();
+    bench.fm(0x105, 3);
+    bench.fm(0x105, 1);
+    assert_eq!(
+        bench.status(),
+        0x02,
+        "BUSY is hidden, the one-time bit is not"
+    );
+    assert_eq!(bench.status(), 0);
+    bench.fm(0x105, 3);
+    bench.run(200);
+    assert_eq!(bench.status(), 0);
+}
+
+#[test]
 fn busy_and_load_times_follow_the_kind_of_access() {
     let mut bench = Bench::new();
     let ends_after = |bench: &mut Bench, clocks: u64, access: &dyn Fn(&mut Bench)| {
