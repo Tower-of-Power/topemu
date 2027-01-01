@@ -1214,19 +1214,6 @@ fn a_busy_first_board() {
     check(&scene, &FIRST_BOARD);
 }
 
-const NOT_YET: Golden = Golden {
-    cut: 0,
-    end: 0,
-    events: 0,
-    picture: 0,
-    sound: 0,
-    ram: 0,
-    scratchpad: 0,
-    video_memory: 0,
-    sound_memory: 0,
-    state_at_cut: 0,
-    state_at_end: 0,
-};
 const RESET: Golden = Golden {
     cut: 0x057a_9dd3,
     end: 0x0a54_4ceb,
@@ -1331,7 +1318,19 @@ const DISC: Golden = Golden {
     state_at_cut: 0x6bf5_624d_add1_40a1,
     state_at_end: 0xc666_3f16_d1d1_de6e,
 };
-const PORTS: Golden = NOT_YET;
+const PORTS: Golden = Golden {
+    cut: 0x7ea2_7d4d,
+    end: 0xfa8a_2c8f,
+    events: 0xbd8f_72c5_2986_1fbe,
+    picture: 0xd417_20aa_5dd4_cb4a,
+    sound: 0xb7eb_7a61_8f40_f1d3,
+    ram: 0x7d4f_fec5_5b50_7767,
+    scratchpad: 0x2774_2888_f085_accd,
+    video_memory: 0x87d2_a1b6_e116_3ef1,
+    sound_memory: 0x091a_b0b4_b605_c552,
+    state_at_cut: 0x8f87_64ca_db6c_0f8d,
+    state_at_end: 0x5941_2eec_ef29_834d,
+};
 const INTERLACE: Golden = Golden {
     cut: 0x0002_d7bc_4718,
     end: 0x0007_4e0a_33a4,
