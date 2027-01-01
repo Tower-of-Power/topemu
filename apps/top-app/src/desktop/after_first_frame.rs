@@ -288,12 +288,13 @@ impl<I: super::input::InputProvider + Clone + 'static> Desktop<I> {
         self.library_waits.get_or_insert_default();
         let cache = self.library_cache_path();
         let roots = self.config.settings.content_paths.clone();
-        let old = self.folders.old_cache();
+        let folders = self.folders.clone();
         self.in_background(
             LIBRARY,
             move || {
-                let moved = old.map_or(Ok(()), |old| old.move_library());
-                (crate::library::Saved::read(cache, &roots), moved)
+                let moved = folders.old_cache().map_or(Ok(()), |old| old.move_library());
+                let saved = crate::library::Saved::read(folders.where_cached(&cache), &roots);
+                (saved.saved_at(cache), moved)
             },
             |app, read| {
                 let (saved, moved) = read.unwrap_or_else(|| {
@@ -317,7 +318,8 @@ impl<I: super::input::InputProvider + Clone + 'static> Desktop<I> {
         }
     }
 
-    /// What was not moved is made again, and the next start tries once more.
+    /// The library is read from its old place then, and the rest is made
+    /// again. The next start tries once more.
     fn old_cache_moved(&self, moved: io::Result<()>) {
         if let Err(error) = moved {
             self.diagnostic(format_args!("{OLD_CACHE}: {error}"));
@@ -533,18 +535,26 @@ pub(crate) mod tests {
         let old = root.join("Cache");
         assert!(old.join("library.json").is_file());
 
-        let mut app = assembled(&root);
-        app.folders = app.folders.clone().with_cache(Some(machine.clone()));
-        app.config.settings.add_content_path(roms.clone());
-        app.read_after_first_frame();
-        // Listed as it was saved, with no scan.
-        assert!(app.library.covered(&roms));
-        let listed = app.library.listed();
-        assert!(
-            games
-                .iter()
-                .all(|path| listed.iter().any(|(_, game)| game.source.path == *path))
-        );
+        let start = || {
+            let mut app = assembled(&root);
+            app.folders = app.folders.clone().with_cache(Some(machine.clone()));
+            app.config.settings.add_content_path(roms.clone());
+            app.read_after_first_frame();
+            // Listed as it was saved, with no scan.
+            assert!(app.library.covered(&roms) && !app.library.scanning());
+            let listed = app.library.listed();
+            assert!(
+                games
+                    .iter()
+                    .all(|path| listed.iter().any(|(_, game)| game.source.path == *path))
+            );
+        };
+        // Nothing can be moved into a file.
+        fs::write(&machine, "in the way").unwrap();
+        start();
+        assert!(old.join("library.json").is_file());
+        fs::remove_file(&machine).unwrap();
+        start();
         assert!(machine.join("library.json").is_file());
         assert!(!old.exists());
     }

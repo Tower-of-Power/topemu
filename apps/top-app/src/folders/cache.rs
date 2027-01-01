@@ -76,6 +76,21 @@ impl Folders {
         }
     }
 
+    /// Where to read `file`, which is the list of the library or is in
+    /// [`HASHES`]: in its old place while it could not be moved.
+    pub(crate) fn where_cached(&self, file: &Path) -> PathBuf {
+        if let Some(cache) = &self.cache
+            && let Ok(name) = file.strip_prefix(cache)
+            && !file.exists()
+        {
+            let old = self.root().join(OLD_FOLDER).join(name);
+            if old.is_file() {
+                return old;
+            }
+        }
+        file.to_owned()
+    }
+
     /// What an earlier version may have left in the data folder.
     pub(crate) fn old_cache(&self) -> Option<OldCache> {
         Some(OldCache {
@@ -148,19 +163,35 @@ fn bring(from: &Path, to: &Path, download: bool) -> io::Result<()> {
         }
         return result.and_then(|()| fs::remove_dir(from));
     }
-    let wanted = download || !is_cloud_only(from, &meta);
-    if !wanted || to.try_exists()? {
+    let cloud = is_cloud_only(from, &meta);
+    if (cloud && !download) || to.try_exists()? {
         return fs::remove_file(from);
     }
-    let folder = to.parent().ok_or(io::ErrorKind::InvalidInput)?;
-    fs::create_dir_all(folder)?;
-    if fs::rename(from, to).is_err() {
-        // The cache can be on another disk. Show the copy when it is whole.
-        let mut copy = NamedTempFile::new_in(folder)?;
-        io::copy(&mut fs::File::open(from)?, &mut copy)?;
-        copy.persist(to).map_err(|error| error.error)?;
-        fs::remove_file(from)?;
+    fs::create_dir_all(to.parent().ok_or(io::ErrorKind::InvalidInput)?)?;
+    // A link to a file that is only in the cloud would not bring its bytes.
+    let linked = if cloud {
+        Err(io::ErrorKind::Unsupported.into())
+    } else {
+        fs::hard_link(from, to)
+    };
+    // The cache can be on another disk, or on one without links.
+    let placed = match linked {
+        Err(error) if error.kind() != io::ErrorKind::AlreadyExists => copy_new(from, to),
+        linked => linked,
+    };
+    match placed {
+        // A worker wrote a newer one in the meantime.
+        Err(error) if error.kind() != io::ErrorKind::AlreadyExists => Err(error),
+        _ => fs::remove_file(from),
     }
+}
+
+/// Copy `from` to a name that is free, and show the copy when it is whole.
+fn copy_new(from: &Path, to: &Path) -> io::Result<()> {
+    let folder = to.parent().ok_or(io::ErrorKind::InvalidInput)?;
+    let mut copy = NamedTempFile::new_in(folder)?;
+    io::copy(&mut fs::File::open(from)?, &mut copy)?;
+    copy.persist_noclobber(to).map_err(|error| error.error)?;
     Ok(())
 }
 
@@ -253,6 +284,19 @@ mod tests {
             "an identity"
         );
         assert_eq!(read(&root.join("Cache/notes.txt")), "mine");
+    }
+
+    #[test]
+    fn a_copy_does_not_replace_a_file_that_came_first() {
+        let scratch = tempfile::tempdir().unwrap();
+        let (old, new) = (scratch.path().join("old"), scratch.path().join("new"));
+        write(&old, "older");
+        copy_new(&old, &new).unwrap();
+        assert_eq!(read(&new), "older");
+        write(&new, "newer");
+        let error = copy_new(&old, &new).unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::AlreadyExists);
+        assert_eq!(read(&new), "newer");
     }
 
     #[test]
