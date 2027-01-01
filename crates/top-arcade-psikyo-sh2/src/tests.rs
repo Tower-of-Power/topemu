@@ -135,7 +135,8 @@ impl Program {
         let media = Media {
             program: self.image,
             auxiliary: Box::default(),
-            graphics: Box::default(),
+            // One tile with pen 1 everywhere.
+            graphics: vec![0x11; 128].into(),
             samples: Box::default(),
         };
         Board::new(Profile::S1945II, media, &[0xff; 256], Region::World)
@@ -160,7 +161,8 @@ fn difference<T: PartialEq>(a: &[T], b: &[T]) -> Option<usize> {
     (0..a.len().max(b.len())).find(|&i| a.get(i) != b.get(i))
 }
 
-fn same(a: &Board, b: &Board) {
+fn same(a: &mut Board, b: &mut Board) {
+    assert_eq!(difference(a.picture(), b.picture()), None);
     assert_eq!(a.tick(), b.tick());
     assert_eq!(difference(a.work_ram(), b.work_ram()), None);
     assert_eq!(difference(a.video_banks(), b.video_banks()), None);
@@ -184,8 +186,12 @@ fn compare(
         let mut cuts = cuts.iter().cycle();
         for stop in [ticks(at), ticks(end)] {
             while board.tick() < stop {
-                let next = board.tick() + cuts.next().unwrap();
-                board.run_to(next.min(stop));
+                let cut = cuts.next().unwrap();
+                board.run_to((board.tick() + cut).min(stop));
+                if *cut > 100 {
+                    // To look at the picture never changes it.
+                    board.picture();
+                }
             }
             if stop == ticks(at) {
                 poke(&mut board);
@@ -194,8 +200,8 @@ fn compare(
         let trace = in_order(board.take_trace());
         (board, trace)
     };
-    let (board, trace) = run(&[u64::MAX / 2], false, true);
-    let (oracle, expected) = run(&[7], true, true);
+    let (mut board, trace) = run(&[u64::MAX / 2], false, true);
+    let (mut oracle, expected) = run(&[7], true, true);
     if let Some(i) = difference(&trace, &expected) {
         panic!(
             "event {i}: {:?}, expected {:?}",
@@ -203,13 +209,13 @@ fn compare(
             expected.get(i)
         );
     }
-    same(&board, &oracle);
-    let (uneven, other) = run(&[1, 5, 13, 701, 21, 40_000], false, true);
+    same(&mut board, &mut oracle);
+    let (mut uneven, other) = run(&[1, 5, 13, 701, 21, 40_000], false, true);
     assert_eq!(difference(&other, &expected), None);
-    same(&uneven, &oracle);
-    let (silent, none) = run(&[u64::MAX / 2], false, false);
+    same(&mut uneven, &mut oracle);
+    let (mut silent, none) = run(&[u64::MAX / 2], false, false);
     assert!(none.is_empty());
-    same(&silent, &oracle);
+    same(&mut silent, &mut oracle);
     assert_eq!(silent.counters(), board.counters());
     (board, trace)
 }
@@ -314,6 +320,59 @@ fn a_busy_program_matches_the_oracle() {
     assert_eq!((counters.fields, counters.unmapped), (2, 0));
     assert!(counters.deferred * 100 < counters.inline, "{counters:?}");
     assert!(counters.visits * 20 < counters.inline, "{counters:?}");
+}
+
+#[test]
+fn a_colour_that_changes_in_a_line_splits_it_at_the_right_dot() {
+    let counting = || {
+        let mut p = Program::new();
+        p.bus();
+        // Layer 0 takes its parameters from bank 0A and shows tile 0.
+        for (offset, value) in [
+            (0x5_fffc, 0x0800_8000),
+            (0x5_fff8, 0x0a00_0000),
+            (0x57f0, 12),
+        ] {
+            p.store(VIDEO + THROUGH + offset, Size::Long, value);
+        }
+        p.load(1, VIDEO + THROUGH + 0x4_0004);
+        p.load(3, 0);
+        // r0 = r3 << 8, store it, add 1 to r3 and again.
+        p.ops(&[0x6033, 0x4018, 0x2102, 0x7301, 0xaffa, 9]);
+        p
+    };
+    let (mut board, trace) = compare(counting, 2 * BLANK + 10, 1000, |_| {});
+    // The port has 16 bits, so each store changes the colour in two beats.
+    let mut beats = trace.iter().filter_map(|&(tick, event)| match event {
+        Event::Strobe {
+            address: address @ (0x0304_0004 | 0x0304_0006),
+            kind: CycleKind::Write,
+            data,
+            ..
+        } => Some((tick, address, data)),
+        _ => None,
+    });
+    let mut next = beats.next();
+    let mut entry = 0;
+    let mut changes = 0;
+    for (at, &dot) in board.picture().iter().enumerate() {
+        // Field 2 starts after 256 lines, 32 of them blank.
+        let line = 256 + 32 + at as u64 / 320;
+        let start = (line * 200_454_450).div_ceil(60 * 256).div_ceil(7) * 7;
+        let tick = start + at as u64 % 320 * 200_454_450 / (60 * 256 * 512);
+        while let Some((_, address, half)) = next.filter(|&(change, ..)| change <= tick) {
+            entry = if address == 0x0304_0004 {
+                half << 16 | entry & 0xffff
+            } else {
+                entry & 0xffff_0000 | half
+            };
+            changes += 1;
+            next = beats.next();
+        }
+        assert_eq!(dot, entry >> 8, "dot {} of row {}", at % 320, at / 320);
+    }
+    assert!(changes > 5_000, "{changes}");
+    assert!(board.video_counters().flushes > 2_000);
 }
 
 #[test]
@@ -481,6 +540,31 @@ fn the_watchdog_of_the_cpu_resets_it_and_its_bus_controller() {
         let (board, _) = compare(program, 10_000, 1000, |_| {});
         assert_eq!(long(board.work_ram(), COUNT), 2);
         assert_eq!(board.io.regs.bsc == Bsc::POWER, !manual);
+    }
+}
+
+/// The core keeps BCR2 and WCR only, and they hold their power-on values
+/// here. The kind of the reset alone says what happens to the other two.
+#[test]
+fn a_watchdog_reset_treats_all_registers_of_the_bus_controller_alike() {
+    const CHANGED: [(u32, u32); 2] = [(0xffff_ffe0, 0xa55a_0362), (0xffff_ffec, 0xa55a_8458)];
+    let mut changed = Bsc::POWER;
+    for (register, value) in CHANGED {
+        changed.write(register, value);
+    }
+    for (kind, expected) in [(0x5a60, changed), (0x5a40, Bsc::POWER)] {
+        let program = || {
+            restarts(|p| {
+                for (register, value) in CHANGED {
+                    p.store(register, Size::Long, value);
+                }
+                p.store(0xffff_fe82, Size::Word, kind);
+                p.store(0xffff_fe80, Size::Word, 0xa560);
+            })
+        };
+        let (board, _) = compare(program, 10_000, 1000, |_| {});
+        assert_eq!(long(board.work_ram(), COUNT), 2);
+        assert_eq!(board.io.regs.bsc, expected);
     }
 }
 

@@ -580,6 +580,10 @@ fn watchdog_output_and_cause_survive_both_internal_reset_types() {
         assert!(!cpu.watchdog_pin());
         assert!(cpu.service_watchdog(&mut bus, &WDT_INPUTS, RISE));
         assert_eq!(cpu.now(), RELEASE);
+        assert_eq!(
+            cpu.state().peripherals.watchdog_reset_is_manual(),
+            mode == 0x60
+        );
         assert!(cpu.watchdog_pin());
         assert_eq!(cpu.next_watchdog_output_change(), Some(FALL));
 
