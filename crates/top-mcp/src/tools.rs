@@ -1151,6 +1151,11 @@ pub(crate) const TOOLS: &[Tool] = &[
                 Kind::Any,
                 "The same with Neo Geo names: a, b, c, d, start, select and directions.",
             ),
+            Param::new(
+                "knobs",
+                Kind::Any,
+                "Places of the two Atari 2600 paddles on the port, 0 through 65535 each, as [first, second]. They stay there until the next `knobs`.",
+            ),
         ],
         input::set_input,
     )
@@ -1226,7 +1231,7 @@ pub(crate) const TOOLS: &[Tool] = &[
     .changes(Changes::Session),
     tool(
         "input.console",
-        "Trigger a cabinet or console switch action (Arcade coin1..coin4, service, test, tilt, start1, start2, or Neo Geo MVS `coin1`, `coin2`, `coin3`, `coin4`, `service`, `test`, `next_game`, `prev_game`, or console buttons like `select`/`reset`/`pause`).",
+        "Trigger a cabinet or console switch action (Arcade coin1..coin4, service, test, tilt, start1, start2, or Neo Geo MVS `coin1`, `coin2`, `coin3`, `coin4`, `service`, `test`, `next_game`, `prev_game`, console buttons like `select`/`reset`/`pause`, or Atari 2600 switches like `right_difficulty_a`).",
         &[
             Param::new(
                 "action",
