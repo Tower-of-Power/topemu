@@ -126,7 +126,10 @@ impl Filter {
                 // 8 × 1.58 in Q8, for the gain the filter takes away.
                 let input = first * 3236;
                 self.bass += (input - self.bass) / 59;
-                self.speech += (input - self.bass - self.speech) * 25 / 289;
+                // A loaded state may be at the limits, where 25 times is too
+                // much for an i32.
+                let step = i64::from(input - self.bass - self.speech) * 25 / 289;
+                self.speech += i32::try_from(step).unwrap_or_default();
                 self.speech
             }
             Layout::Large => (first + second) * 8 * 256,
@@ -464,5 +467,35 @@ impl SoundBoard {
             return Err(StateError::InvalidScalar);
         }
         Ok(board)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Filter, Layout, SoundBoard};
+    use crate::tests::program;
+
+    #[test]
+    fn a_state_at_the_filter_limits_loads_and_runs() {
+        let rom = program(0x10);
+        for layout in [Layout::Small, Layout::Large] {
+            for signs in 0..8 {
+                let limit = |bit: i32| Filter::LIMIT * (1 - 2 * ((signs >> bit) & 1));
+                let filter = Filter {
+                    bass: limit(0),
+                    speech: limit(1),
+                    dc: limit(2),
+                };
+                let mut saved = SoundBoard::new(layout).snapshot();
+                saved.regs.filter = filter;
+                let mut board = SoundBoard::from_snapshot(layout, &saved).unwrap();
+                let mut samples = 0;
+                board.run(&rom, 2_000, |_, _| samples += 1);
+                assert!(samples > 100);
+                // It moves towards the signal, so the next save loads too.
+                assert!(SoundBoard::from_snapshot(layout, &board.snapshot()).is_ok());
+                assert_ne!(board.regs.filter, filter);
+            }
+        }
     }
 }
