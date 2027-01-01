@@ -10,12 +10,13 @@
 //!
 //! ## Behaviour and quirks
 //! 1. The 4 MiB main aperture accepts 512 KiB swapped sockets. Each graphics
-//!    bank has four parallel words, except for the eight byte-wide SIMM
-//!    lanes on `progear`. Bank bases and capacities below are in MiB and
+//!    bank has four parallel words, or eight byte-wide SIMM lanes on the
+//!    boards that take SIMMs. Bank bases and capacities below are in MiB and
 //!    KiB respectively. Preserve holes and explicit zero fills. \[1,2]
 //! 2. Split the first 128 KiB sound program around the 32 KiB bank window.
-//!    A second socket adds eight banks. Only the original eight-socket PCM
-//!    population here is byte-wide. Keep the full DSP member separate. \[1,3]
+//!    A second socket adds eight banks. PCM members are word-swapped,
+//!    except on `ssf2` and `mpangu` and for the two byte lanes of a SIMM
+//!    pair (`choko`, `jyangoku`). Keep the full DSP member separate. \[1,3]
 //! 3. The 20-byte member of each revision is the battery-backed
 //!    configuration of its cipher (top-arcade-cps2/src/cipher.rs). The
 //!    remaining 12 bytes of its staging area are padding. Missing media never selects another
@@ -199,6 +200,23 @@ const fn half_pcm(slot: usize) -> RomEntry {
     RomEntry {
         op: LoadOp::Word16Swap,
         ..raw_pcm(slot)
+    }
+}
+
+const fn flat_pcm(slot: usize) -> RomEntry {
+    RomEntry {
+        offset: slot * MIB,
+        length: MIB,
+        ..raw_pcm(0)
+    }
+}
+
+/// One byte lane of a pair of sample SIMMs.
+const fn simm_pcm(op: LoadOp) -> RomEntry {
+    RomEntry {
+        length: 2 * MIB,
+        op,
+        ..raw_pcm(0)
     }
 }
 

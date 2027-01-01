@@ -28,7 +28,16 @@ fn cps2_registered_panels_refuse_the_media_of_another_set() {
         (Panel::ThreePlayer, &["avsp"]),
         (Panel::FourPlayer, &["ddtod", "ddsom"]),
         (Panel::TwoButton, &["19xx", "1944", "gigawing", "spf2t"]),
-        (Panel::ThreeButton, &["progear"]),
+        (Panel::ThreeButton, &["progear", "ecofghtr"]),
+        (Panel::OneButton, &["mpang", "mpangu"]),
+        (Panel::OneButtonReversedLock, &["mmatrix", "mmatrixj"]),
+        (Panel::OneButtonPaddle, &["pzloop2", "pzloop2j"]),
+        (Panel::FourPlayerTwoButton, &["batcir"]),
+        (Panel::SoloTwoButton, &["jyangoku"]),
+        (Panel::SoloThreeButton, &["choko"]),
+        (Panel::FourButtonHarness, &["cybots"]),
+        (Panel::FourSwitch, &["qndream"]),
+        (Panel::SixButtonTicket, &["sfa3b", "sfa3h"]),
     ] {
         for &name in names {
             let game = REGISTRY.game(name).unwrap();

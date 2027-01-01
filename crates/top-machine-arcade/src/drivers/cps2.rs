@@ -24,6 +24,7 @@
 //!    pending U-5642.
 //!
 //! ## Known unknowns
+//! U-5670 covers the spinner and paddle cabinets, which have no encoder here.
 //! U-5642 covers production EEPROM timings. The diagnostic has its own
 //! short delays. U-5661 covers volume stepping.
 //!
