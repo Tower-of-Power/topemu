@@ -7,7 +7,7 @@
 //! ```text
 //! dc-windows --boot FILE [--disc FILE] [--engine accurate|blocks|native]...
 //!            [--window NAME]... [--states DIR | --save-states DIR] [--cut]
-//!            [--cache-blocks N] [--fields]
+//!            [--cache-blocks N] [--shared-drawing] [--fields]
 //! ```
 //!
 //! Without `--engine` all three run. The first one named is the reference of
@@ -28,6 +28,11 @@
 //! `--cache-blocks` sets how many blocks the block engine keeps, to compare
 //! sizes with one executable. It changes the cost and nothing else. `--fields`
 //! also prints every field, to find out which one is the worst and why.
+//!
+//! `--shared-drawing` draws with the threads of a session too. The instructions
+//! are then only those of the emulation thread, with its own part of the
+//! drawing. Without it they are all there are, so the two together give the
+//! share that other threads took.
 //!
 //! Each window of the engine `native` says whether its blocks ran as host code.
 //! When the host refuses to make a backend, that engine is left out, with the
@@ -54,7 +59,7 @@ use sha1::Sha1;
 use sha2::{Digest, Sha256};
 use top_content::{ImportOptions, StreamOptions, stream_disc};
 use top_core::{
-    FileError, Play, RunOutcome, Slot, System,
+    FileError, RunOutcome, Slot, System,
     av::{FrameSink, PcmBatch, PixelCode, Span},
     dc::{
         ConsoleProfile, ConsoleRegion, ControllerCondition, Dc, DcBlockRunner, DcExt, DiscSet,
@@ -64,7 +69,7 @@ use top_core::{
 };
 use top_host_api::DevicePath;
 use top_runtime::{
-    launch::dc::{CivilTime, native_blocks},
+    launch::dc::{CivilTime, drawing, native_blocks},
     performance::{self, Stage},
 };
 use top_state::file::Directory;
@@ -103,7 +108,7 @@ const fn window(
     }
 }
 
-const WINDOWS: [Window; 7] = [
+const WINDOWS: [Window; 15] = [
     window("boot", false, 1, 60, "5193ab9f548cc70a", "f5bb1bbc134da1dd"),
     window(
         "menu",
@@ -121,6 +126,27 @@ const WINDOWS: [Window; 7] = [
         "89a1590959438908",
         "fb076f7e6d9740c9",
     ),
+    Window {
+        name: "at-550",
+        disc: true,
+        first: 550,
+        last: 550,
+        page: None,
+    },
+    Window {
+        name: "at-850",
+        disc: true,
+        first: 850,
+        last: 850,
+        page: None,
+    },
+    Window {
+        name: "at-1150",
+        disc: true,
+        first: 1150,
+        last: 1150,
+        page: None,
+    },
     window(
         "arcade",
         true,
@@ -129,6 +155,20 @@ const WINDOWS: [Window; 7] = [
         "ec0f13400c6ca2f2",
         "ec2923b146bafd78",
     ),
+    Window {
+        name: "at-1650",
+        disc: true,
+        first: 1650,
+        last: 1650,
+        page: None,
+    },
+    Window {
+        name: "at-1950",
+        disc: true,
+        first: 1950,
+        last: 1950,
+        page: None,
+    },
     window(
         "select",
         true,
@@ -137,6 +177,27 @@ const WINDOWS: [Window; 7] = [
         "db81459707ee7af4",
         "3c5036e0d487ea76",
     ),
+    Window {
+        name: "at-2550",
+        disc: true,
+        first: 2550,
+        last: 2550,
+        page: None,
+    },
+    Window {
+        name: "at-2850",
+        disc: true,
+        first: 2850,
+        last: 2850,
+        page: None,
+    },
+    Window {
+        name: "at-3150",
+        disc: true,
+        first: 3150,
+        last: 3150,
+        page: None,
+    },
     window(
         "loaded",
         true,
@@ -260,6 +321,8 @@ struct Rig {
     disc: bool,
     /// The button that is down. `None` when a loaded state may hold another.
     held: Option<u16>,
+    /// Whether the threads of a session help to draw.
+    shared: bool,
 }
 
 impl Rig {
@@ -295,6 +358,7 @@ impl Rig {
             blocks,
             disc,
             held: None,
+            shared: false,
         })
     }
 
@@ -330,6 +394,7 @@ impl Rig {
                 .system
                 .dc_field_candidate()
                 .ok_or("the program leaves no field to end")?;
+            let mut exec = drawing(self.shared);
             let (outcome, sample) = performance::measure(true, STAGE, |_| {
                 if let Some(blocks) = &mut self.blocks {
                     let sinks = RunSinks {
@@ -338,7 +403,7 @@ impl Rig {
                         traffic: None,
                     };
                     self.system.run_dc_blocks(
-                        &mut Play,
+                        &mut exec,
                         target,
                         &mut self.recovery,
                         sinks,
@@ -347,7 +412,7 @@ impl Rig {
                     )
                 } else {
                     self.system
-                        .run_dc_with_output(&mut Play, target, &mut self.recovery, sink)
+                        .run_dc_with_output(&mut exec, target, &mut self.recovery, sink)
                 }
             });
             if outcome != RunOutcome::Reached(target) {
@@ -665,6 +730,7 @@ struct Options {
     fields: bool,
     /// Blocks that the block engine keeps. `None` leaves its default.
     cache_blocks: Option<usize>,
+    shared_drawing: bool,
 }
 
 impl Options {
@@ -673,6 +739,10 @@ impl Options {
         while let Some(name) = arguments.next() {
             if name == "--cut" {
                 options.cut = true;
+                continue;
+            }
+            if name == "--shared-drawing" {
+                options.shared_drawing = true;
                 continue;
             }
             if name == "--fields" {
@@ -760,7 +830,8 @@ fn compare(
                 continue;
             }
         };
-        let rig = Rig::new(engine, backend, options.config(), boot, discs.clone())?;
+        let mut rig = Rig::new(engine, backend, options.config(), boot, discs.clone())?;
+        rig.shared = options.shared_drawing;
         let rows = measure(rig, engine, windows, states, options.cut)?;
         for ((window, all), row) in windows.iter().zip(&mut table).zip(rows) {
             print(window, &row, options.fields);
@@ -969,6 +1040,24 @@ mod tests {
         let (small, evictions) = run(config);
         assert!(evictions > 0);
         assert_eq!(run(Sh4PlayConfig::new()), (small, 0));
+    }
+
+    #[test]
+    fn who_draws_changes_only_the_cost() {
+        let run = |arguments: &[&str]| {
+            let options = Options::parse(arguments.iter().copied().map(String::from)).unwrap();
+            let mut rig = rig(Engine::Blocks, options.config());
+            rig.shared = options.shared_drawing;
+            let rows = measure(rig, Engine::Blocks, &[EARLY], States::None, true).unwrap();
+            (
+                options.shared_drawing,
+                rows[0].digests.clone(),
+                rows[0].state,
+            )
+        };
+        let (shared, digests, state) = run(&[]);
+        assert!(!shared);
+        assert_eq!(run(&["--shared-drawing"]), (true, digests, state));
     }
 
     #[test]
