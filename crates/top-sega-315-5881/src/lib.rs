@@ -73,12 +73,12 @@
 //! ## References
 //!
 //! - \[1] MAME 163c0f30944484b8689670514e2d4e06ffbf1f40,
-//!   src/mame/sega/315-5881_crypt.cpp:202–306 (streams and keys), 307–634
+//!   `src/mame/sega/315-5881_crypt.cpp`: 202–306 (streams and keys), 307–634
 //!   (S-boxes and key wiring), 663–775 (cipher), 778–845 (blocks) and
 //!   848–1013 (codes and lines). Derived from the hardware by the authors
 //!   named there.
 //! - \[2] Flycast fca27f0acddac84e997ecf4bfb2e6e12a8df8ecc,
-//!   core/hw/naomi/decrypt.cpp:640–816 and naomi_cart.cpp:1040–1113. The
+//!   `core/hw/naomi/decrypt.cpp:640–816` and `naomi_cart.cpp:1040–1113`. The
 //!   same work as \[1], with the byte order of NAOMI.
 
 #![no_std]
