@@ -511,7 +511,7 @@ impl Stateful for Ymf278b {
         self.state = *source;
     }
 
-    fn validate(state: &State, _: &()) -> Result<(), StateError> {
+    fn validate(state: &State, (): &()) -> Result<(), StateError> {
         if state.valid() {
             Ok(())
         } else {
