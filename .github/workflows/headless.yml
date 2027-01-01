@@ -22,7 +22,8 @@ env:
   CARGO_INCREMENTAL: "0"
   CARGO_PROFILE_RELEASE_LTO: "off"
   CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "16"
-  CARGO_PROFILE_RELEASE_DEBUG: line-tables-only
+  # Keeps the artifact small. Function names stay in the symbol table.
+  CARGO_PROFILE_RELEASE_DEBUG: "0"
 
 jobs:
   build:
@@ -92,7 +93,7 @@ jobs:
           cp target/release/{topemu,top-run,top-bench,dc-windows,n64-field} dist/
           git rev-parse HEAD > dist/COMMIT
           # Artifacts drop the executable bit, an archive keeps it.
-          tar -caf headless-linux-x86_64.tar.zst -C dist .
+          tar -I 'zstd -19 -T0' -cf headless-linux-x86_64.tar.zst -C dist .
           ls -l dist headless-linux-x86_64.tar.zst
 
       - uses: actions/upload-artifact@v4
