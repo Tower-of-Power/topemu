@@ -317,6 +317,16 @@ impl Host {
     }
 }
 
+/// Paddles in the left jack and a joystick in the right one.
+fn paddles() -> A2600Session {
+    let config = a2600::Config {
+        controllers: [a2600::Controller::Paddles, a2600::Controller::Joystick],
+        ..a2600::Config::default()
+    };
+    let rom = vec![0xea; 4096];
+    A2600Session::new(A2600Settings::new(config), rom.into(), None, INSTANCE).unwrap()
+}
+
 impl Opener for Host {
     fn open(&mut self, request: &LoadRequest) -> Result<Box<dyn Machine>> {
         Ok(match request.system.as_deref().unwrap() {
@@ -336,20 +346,7 @@ impl Opener for Host {
                         .unwrap();
                 self.board("Atari 2600", core, A2600Session::cut)
             }
-            "a26-paddles" => {
-                let config = a2600::Config {
-                    controllers: [a2600::Controller::Paddles, a2600::Controller::Joystick],
-                    ..a2600::Config::default()
-                };
-                let core = A2600Session::new(
-                    A2600Settings::new(config),
-                    vec![0xea; 4096].into(),
-                    None,
-                    INSTANCE,
-                )
-                .unwrap();
-                self.board("Atari 2600", core, A2600Session::cut)
-            }
+            "a26-paddles" => self.board("Atari 2600", paddles(), A2600Session::cut),
             "supercharger" => self.board("Atari 2600", supercharger(), A2600Session::cut),
             "a52" => {
                 let core = A5200Session::boot(
@@ -636,13 +633,13 @@ fn atari_2600_paddles_take_knobs_and_directions() {
         json!({"buttons":["b"],"hold_frames":1,"wait_frames":1}),
     )
     .unwrap();
-    let sent: Vec<_> = record
+    let tapped: Vec<_> = record
         .borrow()
         .sent
         .iter()
         .map(|stick| (stick.axes[0], stick.actions))
         .collect();
-    assert_eq!(sent, [(1000, 1), (1000, 0)]);
+    assert_eq!(tapped, [(1000, 1), (1000, 0)]);
 
     let (mut xegs, _) = open("a8");
     assert!(call(&mut xegs, "input.set", json!({"buttons":[],"knobs":[0, 0]})).is_err());
