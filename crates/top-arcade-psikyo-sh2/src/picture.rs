@@ -158,8 +158,8 @@ struct Row {
     priority: u32,
     /// Offset of 32 tile entries.
     entries: usize,
-    /// Row inside the tiles.
-    row: usize,
+    /// Line inside the tiles.
+    line: usize,
     scroll: u32,
     step: u32,
     opacity: Opacity,
@@ -228,14 +228,15 @@ struct Object {
 
 /// Dots that a length of `tiles` covers, 0 for a step of 0.
 fn extent(tiles: u32, step: u32) -> i32 {
+    // At most 2^18.
     let size = (tiles * 16 * UNITY * UNITY)
         .checked_div(step)
         .map_or(0, |size| (size + UNITY / 2) / UNITY);
-    size.cast_signed()
+    i32::try_from(size).unwrap_or(i32::MAX)
 }
 
 const fn signed(field: u32) -> i32 {
-    (field << 22).cast_signed() >> 22
+    i32::from_ne_bytes((field << 22).to_ne_bytes()) >> 22
 }
 
 impl Object {
@@ -280,7 +281,7 @@ impl Object {
         } else {
             at
         };
-        (at.cast_unsigned() * self.step[axis]) / UNITY
+        (at.unsigned_abs() * self.step[axis]) / UNITY
     }
 }
 
@@ -481,7 +482,7 @@ fn row(source: &Source, number: usize, line: usize) -> Option<Row> {
     Some(Row {
         priority: u32::from(priority),
         entries: bank * BANK + y % 256 / 16 * 128,
-        row: y % 16,
+        line: y % 16,
         scroll: scroll & 0x1ff,
         step: 64 * UNITY / (64 + u32::from(zoom)),
         opacity: Opacity::new(u32::from(opacity)),
@@ -546,13 +547,13 @@ impl Run<'_> {
         let mut pen_row = [0; 16];
         let mut palette = 0;
         let mut covered = 0;
-        for (x, dot) in (self.from.cast_unsigned()..).zip(self.dots.iter_mut()) {
+        for (x, dot) in (self.from.unsigned_abs()..).zip(self.dots.iter_mut()) {
             let x = (x * row.step / UNITY).wrapping_sub(row.scroll) & 0x1ff;
             if x / 16 != column {
                 column = x / 16;
                 let entry = load(self.source.banks, row.entries + column as usize * 4, 4);
                 palette = (entry >> 24) as usize * 16;
-                pen_row = pens(self.source.graphics, entry & 0x7_ffff, row.deep, row.row);
+                pen_row = pens(self.source.graphics, entry & 0x7_ffff, row.deep, row.line);
             }
             let pen = pen_row[(x % 16) as usize];
             if pen == 0 {

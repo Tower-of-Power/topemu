@@ -139,7 +139,7 @@ fn pen(scene: &Scene, tile: u32, deep: bool, x: u32, y: u32) -> u32 {
 fn object_at(scene: &Scene, at: usize, x: i32, y: i32) -> Option<(u32, u32)> {
     let [place, shape, tile] = [0, 4, 8].map(|long| get(&scene.captured, at + long));
     let side = |place: u32, shape: u32, dot: i32| {
-        let origin = (place % 1024).cast_signed();
+        let origin = i32::try_from(place % 1024).unwrap();
         let origin = if origin > 511 { origin - 1024 } else { origin };
         let index = (shape % 256) as usize * 2;
         let step = u32::from(scene.zoom[index]) * 256 + u32::from(scene.zoom[index + 1]);
@@ -219,7 +219,7 @@ fn dot(scene: &Scene, at: usize) -> u32 {
             let class = get(&scene.captured, at + 4) >> 12 & 3;
             let level = get(&scene.control, 8) >> (28 - class * 4) & 15;
             if level == priority && place >= holder {
-                let [x, y] = [x, y].map(u32::cast_signed);
+                let [x, y] = [x, y].map(|place| i32::try_from(place).unwrap());
                 if let Some((pen, palette)) = object_at(scene, at, x, y) {
                     holder = place;
                     let opacity = get(&scene.captured, at + 8) >> 20 & 7;
