@@ -490,7 +490,7 @@ mod tests {
                 saved.regs.filter = filter;
                 let mut board = SoundBoard::from_snapshot(layout, &saved).unwrap();
                 let mut samples = 0;
-                board.run(&rom, 2_000, |_| samples += 1);
+                board.run(&rom, 2_000, |_, _| samples += 1);
                 assert!(samples > 100);
                 // It moves towards the signal, so the next save loads too.
                 assert!(SoundBoard::from_snapshot(layout, &board.snapshot()).is_ok());
