@@ -443,7 +443,7 @@ fn time_can_pass_in_steps_of_any_size() {
 
 #[test]
 fn state_layout_is_registered() {
-    let lock = include_str!("../../../schemas/shared.lock");
+    let lock = include_str!("../../../schemas/top-tms5220.lock");
     let digest = top_state::file::layout::<Tms5220>();
     let row = format!("54353232 {} {digest:016x}", Tms5220::VERSION);
     assert!(lock.lines().any(|entry| entry == row), "{row}");
