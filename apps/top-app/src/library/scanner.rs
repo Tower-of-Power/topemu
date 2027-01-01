@@ -156,6 +156,11 @@ impl Saved {
         }
     }
 
+    /// The same library, saved at `path` from now on.
+    pub(crate) fn saved_at(self, path: PathBuf) -> Self {
+        Self { path, ..self }
+    }
+
     /// An empty library that is saved at `path` from now on.
     pub(crate) fn nothing(path: PathBuf) -> Self {
         Self {
