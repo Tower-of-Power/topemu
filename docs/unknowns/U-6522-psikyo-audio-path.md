@@ -20,7 +20,8 @@ A uniform mono sum can hide missing output buses or exchange the PS4 players.
 
 Single-source conflict. S:47,157,229,285 and D:27,67–71,103–109 disagree between YAC513
 and YAC516. S:871–876 sums all channels. D:559–571 exchanges left and right when routing
-the two heads.
+the two heads. The PS3-V1 drawing has an HA13118 amplifier and a volume control
+(S:154–205). No source gives the gain of the DAC or of the amplifier.
 
 [Source keys and pinned revisions](../research/psikyo-sh2/README.md#references). The hardware answer is unknown.
 
@@ -35,4 +36,6 @@ clipping.
 `crates/top-ymf278b` delivers all three serial outputs in every frame. `Frame::mono` and
 `Frame::sides` add them without limiting. `crates/top-arcade-psikyo-sh2` sends the mono sum,
 limited to 16 bits, to the one speaker of a PS3-V1 board and holds each frame until the
-next. No DAC or filter is modelled.
+next. No DAC or filter is modelled. The level is our choice: a full 16-bit sum is full scale
+of the host. Games may sound louder or quieter than in MAME, which also has no level from a
+board.
