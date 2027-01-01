@@ -2,7 +2,8 @@
 //! Programs of our own on the whole board. The oracle stops at every clock
 //! with the fast paths of the CPU core off, which is the plain reading of
 //! `plan.md` §3. Each scenario must give the same beats, interrupts, memory
-//! and registers with the event loop, whatever cuts the caller makes.
+//! and registers with the event loop, whatever cuts the caller makes and
+//! whether those paths are on or off.
 
 use crate::{
     Board, BoardError, BoardKind, Contacts, Event, Harness, Irq, Media, Owner, Pending, Profile,
@@ -176,16 +177,16 @@ fn same(a: &Board, b: &Board) {
     assert_eq!(a.io.regs, b.io.regs);
 }
 
-/// Run to `end` clocks in the four ways, with `poke` at clock `at`.
+/// Run to `end` clocks in the five ways, with `poke` at clock `at`.
 fn compare(
     program: impl Fn() -> Program,
     end: u64,
     at: u64,
     poke: impl Fn(&mut Board),
 ) -> (Board, Trace) {
-    let run = |cuts: &[u64], oracle: bool, trace: bool| {
+    let run = |cuts: &[u64], balanced: bool, trace: bool| {
         let mut board = program().board();
-        board.cpu.set_fast_paths(!oracle);
+        board.set_balanced(balanced);
         board.record(trace);
         let mut cuts = cuts.iter().cycle();
         for stop in [ticks(at), ticks(end)] {
@@ -200,8 +201,8 @@ fn compare(
         let trace = in_order(board.take_trace());
         (board, trace)
     };
-    let (board, trace) = run(&[u64::MAX / 2], false, true);
-    let (oracle, expected) = run(&[7], true, true);
+    let (board, trace) = run(&[u64::MAX / 2], true, true);
+    let (oracle, expected) = run(&[7], false, true);
     if let Some(i) = difference(&trace, &expected) {
         panic!(
             "event {i}: {:?}, expected {:?}",
@@ -210,10 +211,13 @@ fn compare(
         );
     }
     same(&board, &oracle);
-    let (uneven, other) = run(&[1, 5, 13, 701, 21, 40_000], false, true);
+    let (uneven, other) = run(&[1, 5, 13, 701, 21, 40_000], true, true);
     assert_eq!(difference(&other, &expected), None);
     same(&uneven, &oracle);
-    let (silent, none) = run(&[u64::MAX / 2], false, false);
+    let (exact, other) = run(&[u64::MAX / 2], false, true);
+    assert_eq!(difference(&other, &expected), None);
+    same(&exact, &oracle);
+    let (silent, none) = run(&[u64::MAX / 2], true, false);
     assert!(none.is_empty());
     same(&silent, &oracle);
     assert_eq!(silent.counters(), board.counters());
@@ -681,7 +685,10 @@ fn a_restored_board_goes_on_like_the_one_that_was_saved() {
                 granted[master] += u32::from(board.io.regs.slots[master].is_some());
                 waiting[master] += u32::from(board.io.regs.waiting[master]);
             }
+            // The fast paths are no state, and may change at any cut.
+            let balanced = !board.balanced();
             board = restored(&board, program);
+            board.set_balanced(balanced);
         }
         let (trace, expected) = (in_order(trace), in_order(whole.take_trace()));
         assert_eq!(difference(&trace, &expected), None);

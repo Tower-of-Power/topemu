@@ -32,6 +32,14 @@
 //!    complete field ends one field after power-on. The real phase after
 //!    reset is unknown (U-6500).
 //!
+//! # Fast path
+//! `Board::set_balanced` turns on the Proved paths of the SH-2: instructions
+//! decoded per cache line, register work drained between two pins, and a
+//! cached interrupt horizon. They replace the decode of each fetched word and
+//! the stage machine at every clock. The guards are in the core. Accesses,
+//! interrupts and state are the same with the switch on or off. It is off at
+//! power-on and is no state.
+//!
 //! # Known unknowns
 //! U-6500 to U-6506 cover the board, U-6510 to U-6514 the video chips,
 //! U-6520 to U-6523 the sound and U-6530 to U-6533 settings and panels.

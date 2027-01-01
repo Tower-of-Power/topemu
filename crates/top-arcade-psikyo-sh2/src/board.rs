@@ -106,6 +106,8 @@ pub enum BoardError {
 pub struct Board {
     pub(crate) config: Config,
     pub(crate) cpu: Sh7604,
+    /// Host choice, never saved.
+    balanced: bool,
     pub(crate) io: Io,
 }
 
@@ -140,9 +142,12 @@ impl Board {
             MemBlock::new(id(1), MemClass::Volatile, MIB),
             Eeprom93c56::new(id(5), SERIAL, seed),
         );
+        let mut cpu = Sh7604::new(CPU, [2, 0, 0, 0], POWER);
+        cpu.set_fast_paths(false);
         Ok(Self {
             config: Config { profile, region },
-            cpu: Sh7604::new(CPU, [2, 0, 0, 0], POWER),
+            cpu,
+            balanced: false,
             io,
         })
     }
@@ -186,6 +191,18 @@ impl Board {
     pub fn reset(&mut self) {
         let clock = self.io.clock.clock_from(self.tick());
         self.io.press_reset(clock);
+    }
+
+    /// The Proved paths of the processor are on.
+    #[must_use]
+    pub const fn balanced(&self) -> bool {
+        self.balanced
+    }
+
+    /// Turn the Proved paths on or off at any cut. The guest cannot tell.
+    pub fn set_balanced(&mut self, on: bool) {
+        self.balanced = on;
+        self.cpu.set_fast_paths(on);
     }
 
     #[must_use]
