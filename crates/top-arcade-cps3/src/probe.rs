@@ -21,6 +21,9 @@ pub static OLD: LazyLock<bool> =
 pub static CHUNK: LazyLock<u64> = LazyLock::new(|| {
     env::var("CPS3_CHUNK").map_or(u64::MAX, |v| v.parse().unwrap())
 });
+/// Parts in use: 1 whole accesses, 2 one run for each visit. `CPS3_PART`.
+pub static PART: LazyLock<u8> =
+    LazyLock::new(|| env::var("CPS3_PART").map_or(3, |v| v.parse().unwrap()));
 static OUT: LazyLock<Mutex<Option<BufWriter<File>>>> = LazyLock::new(|| {
     Mutex::new(DIR.as_ref().map(|d| {
         let file = OpenOptions::new().create(true).append(true).open(format!("{d}/log"));

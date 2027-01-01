@@ -486,17 +486,21 @@ impl Board {
             return near;
         }
         let mut next = self.horizon(last);
-        if stop == Stop::Dormant {
+        if stop == Some(Stop::Dormant) {
             next = next.min(self.wake());
-        } else if self.cpu.now() < next && self.cpu.state().pending_transfers()[0].is_none() {
+        } else if stop.is_none()
+            || self.cpu.now() < next && self.cpu.state().pending_transfers()[0].is_none()
+        {
             // No client can start before `next`, so arbitration stays as the
             // edge left it. A register write ends the run at its own slot.
+            // The step of this edge is part of the run.
+            let until = next.max(at + 1);
             let limit = Limit {
-                until: next,
+                until,
                 steps: u32::MAX,
             };
             let mut bus = Pins {
-                arrays: Some(Arrays {
+                arrays: (*crate::probe::PART & 1 != 0).then(|| Arrays {
                     cartridge: &self.cartridge,
                     boot: &self.boot,
                     work: &mut self.work,
@@ -508,15 +512,18 @@ impl Board {
                 bcr2: self.cpu.state().peripherals.bcr2(),
                 wcr: self.cpu.state().peripherals.wcr(),
                 held: self.video.busy() || self.cpu.dma_retains_bus(),
-                until: next,
+                until,
                 regs: &mut self.regs,
             };
             if self.cpu.run(&mut bus, &inputs, limit) == Stop::Dormant {
                 next = next.min(self.wake());
             }
-            next = next.min(self.transfer(0));
         }
+<<<<<<< HEAD
         crate::probe::visit(self, "ran");
+=======
+        next = next.min(self.transfer(0));
+>>>>>>> b94fae474 (CPS-3: Run the CPU once for each visit of the board)
         next.max(near).next_multiple_of(CLOCK)
     }
 
@@ -527,7 +534,6 @@ impl Board {
         let mut next = last
             .min(self.flash.regs.next)
             .min(self.video.deadline())
-            .min(self.transfer(0))
             .min(self.transfer(1));
         if self.video.waiting() {
             next = next.min(near.max(self.regs.free));
@@ -568,8 +574,10 @@ impl Board {
 
     /// One CPU edge. The on-chip clocks and the DMAC are brought up to date
     /// when they have work here, and at a cut, unless the CPU is writing the
-    /// free-running timer.
-    fn visit(&mut self, cut: bool, emit: &mut impl FnMut(u64, Event)) -> Stop {
+    /// free-running timer. The CPU takes its step here at a cut, or when the
+    /// step can change what the board has to do next. `None` leaves it to
+    /// the caller, in one run up to the next work of the board.
+    fn visit(&mut self, cut: bool, emit: &mut impl FnMut(u64, Event)) -> Option<Stop> {
         let at = self.tick();
         self.flash.settle(at);
         let mut tas = self.cpu.state().tas_between_transfers();
@@ -638,7 +646,10 @@ impl Board {
         }
         bus.held = self.video.busy() || (retained && !tas);
         self.cpu.skip_to(at);
-        self.cpu.run(&mut bus, &inputs, limit)
+        // The end of a register access can arm the DMAC, a timer or a serial
+        // edge. A TAS pair keeps the port between its two halves.
+        let registers = transfers[0].is_some_and(|p| internal(p.req.kind));
+        (cut || reset || tas || registers || *crate::probe::PART & 2 == 0).then(|| self.cpu.run(&mut bus, &inputs, limit))
     }
 
     fn strobe(&mut self, req: ProcessorRequest, emit: &mut impl FnMut(u64, Event)) {
