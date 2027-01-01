@@ -369,20 +369,16 @@ impl Cabinet {
         [self.held.axes[0], self.held.axes[1]]
     }
 
-    /// Converts the picture. Most dots repeat the one on their left.
+    /// Converts the picture.
     pub(crate) fn refresh(&mut self) {
-        let mut last = 0;
-        let mut rgb = color(last);
         let words = self.board.picture().chunks_exact(2);
         let targets = self.rgb.chunks_exact_mut(3).zip(self.pixels.iter_mut());
         for (bytes, (out, pixel)) in words.zip(targets) {
-            let word = u16::from_le_bytes([bytes[0], bytes[1]]);
-            if word != last {
-                last = word;
-                rgb = color(word);
-            }
-            out.copy_from_slice(&rgb);
-            *pixel = u32::from_be_bytes([255, rgb[0], rgb[1], rgb[2]]);
+            let [red, green, blue] = color(u16::from_le_bytes([bytes[0], bytes[1]]));
+            out[0] = red;
+            out[1] = green;
+            out[2] = blue;
+            *pixel = u32::from_be_bytes([255, red, green, blue]);
         }
     }
 
