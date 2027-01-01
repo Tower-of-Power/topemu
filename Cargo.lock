@@ -3530,6 +3530,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "top-arcade-psikyo-sh2"
+version = "0.1.0"
+dependencies = [
+ "top-bus",
+ "top-time",
+]
+
+[[package]]
 name = "top-arcade-system32"
 version = "0.1.0"
 dependencies = [
@@ -6056,6 +6064,14 @@ dependencies = [
 name = "top-w65c816"
 version = "0.1.0"
 dependencies = [
+ "top-state",
+]
+
+[[package]]
+name = "top-wd33c93"
+version = "0.1.0"
+dependencies = [
+ "top-scsi",
  "top-state",
 ]
 
