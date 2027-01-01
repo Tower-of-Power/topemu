@@ -60,7 +60,7 @@ pub use report::{Report, inspect};
 
 use super::{
     a2600, a5200, a7800, channelf, gb, gba, jag, ld, lynx, mcd, md, neogeo, nes, ngp, odyssey, pce,
-    sms, snes, x32,
+    pcfx, sms, snes, x32,
 };
 use crate::{
     FrameReceiver, MonotonicClock, Runtime, RuntimeOptions, RuntimeSession,
@@ -90,6 +90,7 @@ const FAMILIES: &[Family] = &[
     Family::new("ngp", ngp),
     Family::new("odyssey", odyssey).without_file(odyssey::CARD),
     Family::new("pce", pce).in_one_file(pce::LD_SIDE),
+    Family::new("pcfx", pc_fx),
     Family::new("pippin", pippin),
     Family::new("sms", sms),
     Family::new("snes", snes),
@@ -397,6 +398,32 @@ fn hucard(file: &[u8], medium: &Medium) -> Result<Vec<u8>, top_content::pce::HuC
         .filter_map(|encoding| read(Some(encoding)).ok())
         .find(|rom| sha256(rom) == medium.digest)
         .map_or_else(|| read(None), Ok)
+}
+
+/// A PC-FX or a PC-FXGA, with its discs or with the files of a direct upload.
+fn pc_fx(files: &Files<'_>) -> Opened {
+    use top_content::{firmware::pcfx::resolve_for_board, pcfx::HuExeProgram};
+
+    let start = files.console(0).and_then(pcfx::RecordedStart::of);
+    let start = start.ok_or(pcfx::ReplayLaunchError::Unsupported)?;
+    // It is looked up first, so that a refusal of a disc names it too.
+    let bios = files.firmware(0, pcfx::BIOS);
+    let program = if files.has(0, pcfx::PROGRAM) {
+        let images = files.uploads(0, pcfx::PROGRAM)?;
+        Some(HuExeProgram::parse(images).map_err(io::Error::other)?)
+    } else {
+        None
+    };
+    let discs = files.discs(0, pcfx::DISC)?;
+    let bios = (!bios.is_empty()).then(|| bios.into_boxed_slice());
+    let bios = bios.ok_or(movie::Mismatch::Firmware(pcfx::BIOS.into()))?;
+    let bios = resolve_for_board(start.board, bios).map_err(|error| error.to_string())?;
+    let media = pcfx::PcfxMedia {
+        bios,
+        discs,
+        program,
+    };
+    files.machine(pcfx::from_movie(files.movie, media)?)
 }
 
 fn pippin(files: &Files<'_>) -> Opened {
@@ -918,6 +945,18 @@ impl<'a> Files<'a> {
         Ok(bytes)
     }
 
+    /// The files of a direct upload, in the order of the movie.
+    fn uploads(&self, console: usize, role: &str) -> io::Result<Vec<Vec<u8>>> {
+        self.placed(console, role)
+            .map(|placed| {
+                let path = &self.given.media[placed.file];
+                let bytes = std::fs::read(path).map_err(|error| at(path, &error))?;
+                self.check(placed.medium, sha256(&bytes), path);
+                Ok(bytes)
+            })
+            .collect()
+    }
+
     /// The discs of this role, in the order of the movie.
     fn discs(&self, console: usize, role: &str) -> io::Result<Vec<CdMedia>> {
         self.placed(console, role)
@@ -1076,4 +1115,97 @@ pub(crate) fn hex(bytes: &[u8]) -> String {
         let _ = write!(out, "{byte:02x}");
         out
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use top_workbench::{BenchLog, ReplayLaw};
+
+    use super::*;
+
+    /// A PC-FX takes only a retail BIOS, so the files of a direct upload are
+    /// read here without the console that they are for.
+    #[test]
+    fn the_files_of_a_direct_upload_are_read_in_the_order_of_the_movie() {
+        let medium = |bytes: &[u8]| Medium {
+            role: pcfx::PROGRAM.into(),
+            scheme: DigestScheme::Sha256,
+            digest: sha256(bytes),
+            size: bytes.len() as u64,
+        };
+        // A file that is there twice is given once.
+        let uploaded: [&[u8]; 3] = [b"library", b"program", b"library"];
+        let row = SeatManifest {
+            system: "test".into(),
+            law: ReplayLaw {
+                core: "pcfx".into(),
+                profile: "exact".into(),
+                epoch: 0,
+                schema: 0,
+                field_cut: 0,
+            },
+            entries: Vec::new(),
+            consoles: vec![Console {
+                media: uploaded.map(medium).into(),
+                ..Console::default()
+            }],
+        };
+        let movie = BenchMovie {
+            manifest: Manifest::Unbound,
+            start: MovieStart::Reference {
+                sha256: [0; 32],
+                turns: 0,
+            },
+            end: 0,
+            log: BenchLog::default(),
+            anchors: Vec::new(),
+            keyframes: Vec::new(),
+            counters: None,
+            metadata: Vec::new(),
+            others: Vec::new(),
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let [library, program] = [0, 1].map(|index| {
+            let path = dir.path().join(format!("{index}.ex"));
+            std::fs::write(&path, uploaded[index]).unwrap();
+            path
+        });
+        let mut families = FAMILIES.iter();
+        let family = families.find(|family| family.core == "pcfx").unwrap();
+        let read = |media: &[PathBuf]| {
+            let files = Files {
+                movie: &movie,
+                row: &row,
+                media: family.media(&row),
+                given: ReplayFiles {
+                    media,
+                    firmware: dir.path(),
+                    staging: dir.path(),
+                },
+                notes: RefCell::default(),
+            };
+            assert_eq!(file_count(&files.media), 2);
+            let images = files.uploads(0, pcfx::PROGRAM);
+            (images, files.notes.into_inner())
+        };
+
+        let (images, notes) = read(&[library.clone(), program.clone()]);
+        assert_eq!(images.unwrap(), uploaded);
+        assert!(notes.is_empty(), "{notes:?}");
+
+        let (images, notes) = read(&[program.clone(), library.clone()]);
+        assert_eq!(images.unwrap(), [uploaded[1], uploaded[0], uploaded[1]]);
+        assert_eq!(notes.len(), 3, "{notes:?}");
+        for (note, path) in notes.iter().zip([&program, &library, &program]) {
+            assert!(note.contains(path.to_str().unwrap()), "{note}");
+            for bytes in &uploaded[..2] {
+                assert!(note.contains(&hex(&sha256(bytes))), "{note}");
+            }
+        }
+
+        std::fs::remove_file(&program).unwrap();
+        let (images, _) = read(&[library, program.clone()]);
+        let text = images.unwrap_err().to_string();
+        assert!(text.contains(program.to_str().unwrap()), "{text}");
+    }
 }

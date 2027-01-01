@@ -6,15 +6,17 @@ use std::{io, num::NonZeroU64, path::Path};
 
 use top_content::{PcfxBoard, ResidentDisc, firmware, pcfx};
 use top_core::pcfx::PcfxSaveStore;
-use top_host_api::{CoreSession, DebugError, FrameRef, MediaControl, PortSet, Time};
+use top_host_api::{CoreSession, DebugError, FrameRef, MediaControl, PortSet, StateError, Time};
 use top_session::{
     FrameDigests, IntegrityClaim, PcfxBoot, PcfxSession, WriteAck, pcfx_backup_filename,
 };
+use top_workbench::{Console, ReplayLaw};
 
 use crate::{
     AudioFamily, Clock, FieldCadence, FixedVsyncField, FrameReceiver, Runtime, RuntimeOptions,
     RuntimeSession,
     driver::{AuxiliarySave, SavePath},
+    launch::pcfx as replay,
     performance::{Callbacks, Stage},
     session::RuntimeRewind,
 };
@@ -101,9 +103,9 @@ impl Runtime {
         Self::spawn_pcfx_arranged(clock, save_dir, options, launch, |_| Ok(()))
     }
 
-    /// [`Self::spawn_pcfx_with_backups`], with the seats and the tray arranged
-    /// before the first field. `arrange` acts through ordinary timed input, so
-    /// states and movies record it like any later change.
+    /// [`Self::spawn_pcfx_with_backups`], with the session arranged before the
+    /// first field, for example with the symbols of an upload. The seats and the
+    /// disc in the tray are part of [`PcfxBoot`], because a movie starts with them.
     ///
     /// # Errors
     /// Returns audio, thread-start or machine boot errors, and `arrange`'s.
@@ -179,7 +181,7 @@ impl PcfxRuntimeSession {
             .map_err(|error| io::Error::other(error.to_string()))
     }
 
-    /// Access native input submission, movie playback, and checkpoint controls.
+    /// Access native input submission, run-ahead and checkpoint controls.
     pub fn session(&mut self) -> &mut PcfxSession {
         &mut self.session
     }
@@ -208,6 +210,22 @@ impl RuntimeSession for PcfxRuntimeSession {
 
     fn diagnostic_epoch(&self) -> Option<u32> {
         Some(self.session.behaviour_epoch())
+    }
+
+    fn state_hash(&mut self) -> Result<u64, StateError> {
+        self.session.state_hash()
+    }
+
+    fn replay_law(&mut self) -> Option<ReplayLaw> {
+        Some(replay::replay_law(&self.session))
+    }
+
+    fn manifest_consoles(&mut self) -> Option<Vec<Console>> {
+        replay::console(&self.session).map(|console| vec![console])
+    }
+
+    fn unrecordable_part(&self) -> Option<&'static str> {
+        self.session.unrecordable_part()
     }
 
     fn slot_ready(&self) -> bool {

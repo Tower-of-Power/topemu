@@ -34,16 +34,19 @@ use top_content::{
     },
     pcfx::{HUEXE_EXTENSIONS, HuExeProgram, disc_board},
 };
-use top_host_api::{
-    EnhancementClass, MediaControl as _, OptionCategory, OptionDef, OptionValue, PortSet as _,
-};
+use top_host_api::{EnhancementClass, OptionCategory, OptionDef, OptionValue};
 use top_i18n::t;
 use top_runtime::{
-    Clock, PcfxLaunch, Runtime, RuntimeOptions, config::Config, content_key, mdcd::CdToc,
+    Clock, FrameReceiver, PcfxLaunch, Runtime, RuntimeOptions,
+    config::Config,
+    content_key,
+    launch::pcfx::{PcfxMedia, RecordedStart, from_movie},
+    mdcd::CdToc,
+    movie::BenchMovie,
 };
 use top_session::{
     PCFX_FXBMP_KEY, PCFX_MOUSE, PCFX_PAD, PcfxBios, PcfxBiosError, PcfxBiosRevision, PcfxBoot,
-    PcfxProfile, PcfxSaveStore, pcfx_backup_filename,
+    PcfxPortDevice, PcfxProfile, PcfxSaveStore, pcfx_backup_filename,
 };
 use top_ui::{
     game_list::System,
@@ -53,6 +56,7 @@ use top_ui::{
 use super::{
     BoardStatus, GameRuntime, Launch, Problem, Refusal, Source, Staged, ngcd,
     pcfx_symbols::PcfxSidecars,
+    replay::{Replays, refused},
 };
 use crate::{
     bios,
@@ -408,8 +412,33 @@ impl Media {
         .map_err(|error| io::Error::other(error.to_string()))
     }
 
+    /// Take the board and the card that `movie` ran, whatever the settings say.
+    /// The ports, the disc in the tray and the saves stay in the movie.
+    ///
     /// # Errors
-    /// Returns startup, backup folder or input configuration errors.
+    /// The host has no usable BIOS for the board of the movie. One board has
+    /// one BIOS that can start, and the launch checks its digest.
+    pub(super) fn fit_movie(
+        &mut self,
+        movie: &BenchMovie,
+        config: &Config,
+        folders: &Folders,
+    ) -> io::Result<()> {
+        // The launch refuses a movie of another machine.
+        let Some(recorded) = RecordedStart::of_movie(movie) else {
+            return Ok(());
+        };
+        if !self.fixture && recorded.board != self.board {
+            self.bios = admitted(config, folders, recorded.board)
+                .map_err(|problem| io::Error::other(problem.summary))?;
+            self.board = recorded.board;
+        }
+        self.fxbmp = recorded.fxbmp;
+        Ok(())
+    }
+
+    /// # Errors
+    /// Returns startup or backup folder errors.
     pub(super) fn spawn(
         &self,
         clock: impl Clock + Send + 'static,
@@ -425,30 +454,19 @@ impl Media {
             Some(program) => PcfxBoot::huexe(bios, self.fxbmp, program.clone()),
             None => PcfxBoot::disc(bios, self.fxbmp, self.discs.clone()),
         };
+        let ports = self.ports.map(|device| match device {
+            PCFX_PAD => PcfxPortDevice::Pad,
+            PCFX_MOUSE => PcfxPortDevice::Mouse,
+            _ => PcfxPortDevice::None,
+        });
+        let first = u8::try_from(self.initial).map_err(io::Error::other)?;
         let launch = PcfxLaunch {
-            boot,
+            boot: boot.starting_with(ports, first),
             instance: NonZeroU64::MIN,
         };
         let symbols = self.symbols.symbols.clone();
-        let ports = self.ports;
-        let initial = u32::try_from(self.initial).unwrap_or(0);
         Runtime::spawn_pcfx_arranged(clock, directory, options, launch, move |session| {
             session.set_symbols(symbols);
-            let refused = |what: &str, error| io::Error::other(format!("PC-FX {what}: {error:?}"));
-            for (port, device) in [0, 1].into_iter().zip(ports) {
-                if session.device(port) != Some(device) {
-                    session
-                        .set_device(port, device)
-                        .map_err(|error| refused("controller port", error))?;
-                }
-            }
-            if initial > 0 {
-                session
-                    .set_ejected(true)
-                    .and_then(|()| session.set_image_index(initial))
-                    .and_then(|()| session.set_ejected(false))
-                    .map_err(|error| refused("disc tray", error))?;
-            }
             Ok(())
         })
         .map(GameRuntime::new)
@@ -469,6 +487,28 @@ impl Media {
             is_disc_boot: self.program.is_none(),
             ..crate::diagnostic_log::Media::default()
         }
+    }
+}
+
+impl<C: Clock + Send + 'static> Replays<C> for Media {
+    fn replay(
+        &self,
+        movie: Arc<BenchMovie>,
+        clock: C,
+        options: RuntimeOptions,
+        _bytes: Vec<u8>,
+    ) -> io::Result<(Runtime, FrameReceiver)> {
+        let media = PcfxMedia {
+            bios: self.firmware()?,
+            discs: self.discs.clone(),
+            program: self.program.clone(),
+        };
+        let symbols = self.symbols.symbols.clone();
+        Runtime::spawn_with(clock, None, options, move |_| {
+            let mut runtime = from_movie(&movie, media).map_err(refused)?;
+            runtime.session().set_symbols(symbols);
+            Ok(runtime)
+        })
     }
 }
 
@@ -715,6 +755,40 @@ pub(crate) mod tests {
             key.into(),
             media,
             Vec::new(),
+            &Trace::default(),
+        )
+    }
+
+    /// Stage these discs, the last one in the tray, on a BIOS of this project.
+    pub(crate) fn synthetic_discs(
+        config: &Config,
+        folders: &Folders,
+        paths: &[PathBuf],
+        image: Vec<u8>,
+    ) -> Staged {
+        let open = |path: &PathBuf| {
+            let import = top_content::ImportOptions::new();
+            ngcd::probe(path, &import, &top_content::StreamOptions::default())
+                .unwrap()
+                .disc
+        };
+        let discs: Vec<ResidentDisc> = paths.iter().map(open).collect();
+        let key = disc_key(discs.last().unwrap());
+        let mut media = fixture(ports(config, &key), fxbmp(config, &key));
+        media.bios = image.into();
+        media.discs = discs.iter().map(|disc| disc.toc().clone()).collect();
+        media.initial = discs.len() - 1;
+        media.titles = paths
+            .iter()
+            .map(|path| path.display().to_string())
+            .collect();
+        staged(
+            config,
+            folders,
+            &Source::file(paths.last().unwrap()),
+            key,
+            media,
+            discs.iter().map(ResidentDisc::fingerprint).collect(),
             &Trace::default(),
         )
     }

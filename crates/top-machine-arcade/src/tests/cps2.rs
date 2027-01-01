@@ -12,7 +12,7 @@ use top_arcade_cps2::{DEVICE_LEN, DEVICE_SHA1, Panel, Profile};
 const MIB: usize = 1 << 20;
 
 #[test]
-fn cps2_registered_panels_refuse_protected_execution_even_with_diagnostic_media() {
+fn cps2_registered_panels_refuse_the_media_of_another_set() {
     let regions = sets::diagnostic_regions(&REGISTRY).unwrap();
     let test = REGISTRY.game("cps2_test").unwrap();
     assert_eq!(wiring(test), Some((Profile::Synthetic, Panel::SixButton)));
@@ -34,7 +34,7 @@ fn cps2_registered_panels_refuse_protected_execution_even_with_diagnostic_media(
             let game = REGISTRY.game(name).unwrap();
             count += 1;
             assert_eq!(game.driver.board_id, BoardId::Cps2);
-            assert!(game.driver.dips.is_empty() && game.driver.nvram.is_empty());
+            assert!(game.driver.dips.is_empty() && game.driver.nvram.len() == 1);
             assert_eq!(wiring(game), Some((Profile::Protected, panel)), "{name}");
             let orientation = if name == "19xx" {
                 ScreenOrientation::Rot270
@@ -44,7 +44,7 @@ fn cps2_registered_panels_refuse_protected_execution_even_with_diagnostic_media(
             assert_eq!(game.driver.screen.orientation, orientation);
             assert!(matches!(
                 Arcade::from_game(game, &regions, &[], None, NonZeroU64::MIN),
-                Err(StateError::IncompatibleOption("CPS-2 protected program"))
+                Err(StateError::Identity)
             ));
             let mixed = GameDef {
                 set: game.set,
@@ -75,7 +75,6 @@ fn cps2_phoenix_requires_distinct_programs_device_and_cabinet_identity() {
         assert_eq!(game.driver.nvram.len(), 1);
         assert_eq!(game.driver.nvram[0].length, 128);
         assert_eq!(game.driver.screen.orientation, ScreenOrientation::Rot0);
-        assert!(!crate::drivers::cps2::inventory_only(game));
         assert!(crate::drivers::cps2::requires_program_match(game));
         let mixed = GameDef {
             set: REGISTRY.game(parent).unwrap().set,

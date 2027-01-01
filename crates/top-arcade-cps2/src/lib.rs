@@ -33,18 +33,20 @@
 //!    opposite lane unchanged. Cross-checked \[3]. Only the ×16 EEPROM
 //!    array is durable, with programming times supplied by the fitted part.
 //! 4. Use erased reads for unassigned addresses and zero volatile RAM at
-//!    power-on. Protected programs remain unsupported. Require explicit
-//!    selection even for synthetic media \[2].
+//!    power-on. Require explicit selection even for synthetic media \[2].
 //! 5. On the documented digital Phoenix stack, the already-plain program
 //!    drives both instruction and data cycles. Six words near the top of
 //!    work RAM select the same OBJ latches as 400000. Neither neighbouring
 //!    RAM nor CPU-space acknowledgements are remapped. Single-source \[4].
+//! 6. A protected program reaches the processor deciphered in program space
+//!    and as stored in data space. See the cipher module.
 //!
 //! ## Known unknowns
 //! U-5640 timing and waits, U-5641 holes and reset levels, U-5642 EEPROM
-//! sites and timing, U-5650 raster phase, U-5651 OBJ arbitration, U-5652
-//! colour, U-5660 sound handshakes, U-5661 output gain, U-5670 special
-//! panels, U-5671 link and adapter RAM (absent on this configuration).
+//! sites and timing, U-5643 cipher watchdog, U-5650 raster phase, U-5651
+//! OBJ arbitration, U-5652 colour, U-5660 sound handshakes, U-5661 output
+//! gain, U-5670 special panels, U-5671 link and adapter RAM (absent on this
+//! configuration).
 //!
 //! ## References
 //! - \[1] docs/research/cps2/README.md:61-159, MAME
@@ -66,11 +68,13 @@ extern crate alloc;
 
 mod audio;
 mod bus;
+mod cipher;
 mod input;
 mod media;
 mod state;
 mod video;
 
+pub use cipher::KEY_LEN;
 pub use input::{Inputs, Outputs, Pad, Panel};
 pub use media::{DEVICE_LEN, DEVICE_SHA1, Profile, RegionError, Regions};
 pub use state::{Config, Registers, Scalars};

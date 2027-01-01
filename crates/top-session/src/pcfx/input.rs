@@ -10,7 +10,7 @@ use top_core::{
 };
 use top_host_api::{ControlError, EventError, HostEventKind, PortDevice, Time};
 
-use super::{PcfxSession, movie::PcfxMovieEntry};
+use super::PcfxSession;
 
 pub(super) const PORTS: u8 = 2;
 
@@ -98,23 +98,14 @@ impl PcfxSession {
     /// console reset.
     ///
     /// # Errors
-    /// Refuses a foreign or past time, debug writes, a full queue, and live
-    /// input during movie playback.
+    /// Refuses a foreign or past time, debug writes and a full queue.
     pub fn submit_input(&mut self, at: Time, event: PcfxHostEvent) -> Result<(), EventError> {
-        if self.playback.is_some() || matches!(event, PcfxHostEvent::Write { .. }) {
+        if matches!(event, PcfxHostEvent::Write { .. }) {
             return Err(EventError::Refused);
         }
-        let accepted_at = self.cut();
         self.admit(at, event)?;
         if event == PcfxHostEvent::Reset {
             self.debugger_reset_admitted();
-        }
-        if let Some(movie) = &mut self.recording {
-            movie.entries.push(PcfxMovieEntry {
-                accepted_at,
-                at,
-                event,
-            });
         }
         Ok(())
     }
@@ -142,7 +133,7 @@ impl PcfxSession {
             .ok()
             .filter(|&index| usize::from(index) < self.discs.len())
             .ok_or(EventError::Unsupported)?;
-        if self.playback.is_some() || !self.system.pcfx_disc(at).1 {
+        if !self.system.pcfx_disc(at).1 {
             return Err(EventError::Refused);
         }
         self.selected = index;

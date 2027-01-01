@@ -275,6 +275,27 @@ impl Host {
             record: self.0.clone(),
         })
     }
+
+    /// With `blocks` in Balanced, on a host that has no host code.
+    fn dreamcast(&self, blocks: bool) -> Box<dyn Machine> {
+        let mut boot = vec![0; 0x20_0000];
+        // BRA to the reset vector, NOP in its delay slot.
+        boot[..4].copy_from_slice(&[0xfe, 0xaf, 0x09, 0x00]);
+        let mut core = top_session::DcSession::boot_console(
+            top_core::dc::ConsoleProfile::default(),
+            boot.into(),
+            top_core::dc::DiscSet::default(),
+            top_host_api::clock::CivilTime::Y2000,
+            INSTANCE,
+            &top_core::work::Serial,
+        )
+        .unwrap();
+        if blocks {
+            core.set_play(true);
+            core.set_native_blocks(Err("no executable memory".into()));
+        }
+        self.board("Dreamcast", core, top_session::DcSession::cut)
+    }
 }
 
 impl Opener for Host {
@@ -310,21 +331,8 @@ impl Opener for Host {
                 self.board("Atari 5200", core, A5200Session::cut)
             }
             "a8" => self.board("Atari XEGS", xegs(request)?, A8Session::cut),
-            "dc" => {
-                let mut boot = vec![0; 0x20_0000];
-                // BRA to the reset vector, NOP in its delay slot.
-                boot[..4].copy_from_slice(&[0xfe, 0xaf, 0x09, 0x00]);
-                let core = top_session::DcSession::boot_console(
-                    top_core::dc::ConsoleProfile::default(),
-                    boot.into(),
-                    top_core::dc::DiscSet::default(),
-                    top_host_api::clock::CivilTime::Y2000,
-                    INSTANCE,
-                    &top_core::work::Serial,
-                )
-                .unwrap();
-                self.board("Dreamcast", core, top_session::DcSession::cut)
-            }
+            "dc" => self.dreamcast(false),
+            "dc-blocks" => self.dreamcast(true),
             "coleco" => {
                 let mut core = ColecoSession::boot(
                     ColecoBoot {
@@ -512,6 +520,22 @@ fn dreamcast_pad_uses_the_declared_buttons_and_centres_the_stick() {
         )
         .is_err()
     );
+}
+
+#[test]
+fn status_says_how_a_dreamcast_runs_host_code() {
+    let (mut exact, _) = open("dc");
+    let status = call(&mut exact, "run.status", json!({})).unwrap();
+    assert!(status.get("host_code").is_none());
+
+    let (mut blocks, _) = open("dc-blocks");
+    call(&mut blocks, "run.step_frames", json!({"frames": 1})).unwrap();
+    let status = call(&mut blocks, "run.status", json!({})).unwrap();
+    let view = &status["host_code"];
+    assert_eq!(view["state"], "refused");
+    assert_eq!(view["reason"], "no executable memory");
+    assert_eq!(view["runs"], 0);
+    assert!(view["block_instructions"].is_u64());
 }
 
 // Write work RAM and upper 2M Word RAM, then read the latter through a mirror.

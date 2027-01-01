@@ -210,8 +210,10 @@ session.close      {"session":"ref"}
   or taps (`hold_frames`, optional `wait_frames`) one bound MAME key by its
   binding `key`, `token` or RetroPad name without changing other held controls.
   `input.console {"action":"coin1"}` pulses one unambiguous mapped token for
-  one field and restores held levels. `session.reset {"kind":"soft"}` applies
-  on the next field. Reopen for power-on.
+  one field and restores held levels. An arcade switch stays down for all of
+  `step_frames`. Give a coin about six, because a program that debounces the
+  input ignores a one-field press. `session.reset {"kind":"soft"}` applies on
+  the next field. Reopen for power-on.
 - For `zx81`, open with `"media":{"cass":"/absolute/path/to/program.p"}`.
   The tape starts stopped. After entering `LOAD ""`, send
   `media.tape {"action":"play"}` and advance fields. Actions `status`, `play`,
@@ -1162,6 +1164,16 @@ reader selects the first cartridge-sized member with a recognized extension,
 such as `.car`, `.rom` or `.bin`. Use `a8.cart_type` for ambiguous raw images.
 The [XEGS session](../adr/0039-atari-8-bit-family.md) has no SIO disk drive
 or ATR mount. Disk images cannot be attached.
+
+A Dreamcast runs SH-4 blocks as host code when the launch asks for it with
+`"options":{"execution_profile.sega.dc":"play","dc.host_code":"on"}`. It is off
+by default and has no row in the settings. `run.status` then has `host_code`:
+`state` is `active`, `refused` (the host could not make it) or `failed` (it was
+lost in the middle of the session), the last two with a `reason`. In both cases
+the interpreter runs every block. The counts start with the block engine:
+`native_instructions` are the part of `block_instructions` that ran as host
+code, and `exact_instructions` and `idle_instructions` are in neither. Without
+the option, or in Accurate, there is no `host_code`.
 
 For machines sharing the legacy Md time tag, `run.status.clock_domain`
 identifies the board clock as `Atari2600`, `Atari5200`, `Atari8Bit`,

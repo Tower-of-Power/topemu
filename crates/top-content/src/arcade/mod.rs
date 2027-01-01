@@ -40,7 +40,6 @@ pub enum Error {
     InvalidMarker,
     /// The set installs from a disc, and the drive is not emulated.
     DiscInstallation(&'static str),
-    UnsupportedCps2Program(&'static str),
     /// The cartridge needs the network board, which is not emulated.
     NetworkBoard(&'static str),
     MissingDisk(&'static str),
@@ -59,9 +58,6 @@ impl fmt::Display for Error {
             Self::InvalidMarker => f.write_str("Invalid Arcade test board marker"),
             Self::DiscInstallation(set) => {
                 write!(f, "The disc installation of {set} is not emulated")
-            }
-            Self::UnsupportedCps2Program(set) => {
-                write!(f, "Unsupported protected CPS-2 program for {set}")
             }
             Self::NetworkBoard(set) => {
                 write!(

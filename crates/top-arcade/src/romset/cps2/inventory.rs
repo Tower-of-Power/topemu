@@ -3,7 +3,7 @@
 //!
 //! ## Overview and socket map
 //! These audit the standard two-board stack only. The A-board supplies the
-//! Z80, `QSound` device and EEPROM. The protected program bus is unavailable.
+//! Z80, `QSound` device and EEPROM.
 //! No Phoenix conversion, single PCB, link adapter or alternate sound board
 //! (including the MCU and OKI on `gigaman2`) is interchangeable with it.
 //!
@@ -15,8 +15,9 @@
 //! 2. Split the first 128 KiB sound program around the 32 KiB bank window.
 //!    A second socket adds eight banks. Only the original eight-socket PCM
 //!    population here is byte-wide. Keep the full DSP member separate. \[1,3]
-//! 3. Audit an opaque 20-byte member per revision. The remaining 12 bytes of
-//!    its staging area are padding. Missing media never selects another
+//! 3. The 20-byte member of each revision is the battery-backed
+//!    configuration of its cipher (top-arcade-cps2/src/cipher.rs). The
+//!    remaining 12 bytes of its staging area are padding. Missing media never selects another
 //!    program bus. The US clone replaces the main program, Z80 chain and
 //!    security member, retaining graphics and samples. \[1,2]
 //! 4. The two digital Phoenix revisions replace every main program socket

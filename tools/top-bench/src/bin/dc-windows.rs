@@ -13,10 +13,12 @@
 //! the others. Without `--window` every window runs that the media allow.
 //!
 //! `--save-states` runs the reference loop from power on and writes the state
-//! before each window. `--states` starts each window from its file, so a later
-//! run needs only the fields of the windows. Without either, each engine runs
-//! from power on. A state file holds guest memory: keep it out of the
-//! repository.
+//! before each window. When the folder has the state of an earlier window, it
+//! goes on from there, so the work can be split over several short runs with
+//! `--window`. Use a new folder for other media or another version of the
+//! console. `--states` starts each window from its file, so a later run needs
+//! only the fields of the windows. Without either, each engine runs from power
+//! on. A state file holds guest memory: keep it out of the repository.
 //!
 //! `--cut` saves and loads at a third of each window, and at two thirds goes
 //! back to that state and runs the middle third again. The digests must not
@@ -470,8 +472,26 @@ impl Rig {
 #[derive(Clone, Copy)]
 enum States<'a> {
     None,
-    Save(&'a Path),
+    /// The windows are those whose states the run may go on from.
+    Save(&'a Path, &'a [Window]),
     Load(&'a Path),
+}
+
+fn state_file(folder: &Path, window: &Window) -> PathBuf {
+    folder.join(format!("{}.state", window.name))
+}
+
+/// The file in `folder` that is nearest before `window`, or its own. Only files
+/// after `done` fields count.
+fn latest(folder: &Path, known: &[Window], window: &Window, done: u64) -> Option<PathBuf> {
+    known
+        .iter()
+        .filter(|known| known.disc == window.disc)
+        .filter(|known| known.first > done + 1 && known.first <= window.first)
+        .map(|known| (known.first, state_file(folder, known)))
+        .filter(|(_, path)| path.exists())
+        .max_by_key(|&(first, _)| first)
+        .map(|(_, path)| path)
 }
 
 /// Runs `windows`, in the order of their fields, in the console of `rig`.
@@ -484,10 +504,15 @@ fn measure(
 ) -> Result<Vec<Row>, String> {
     let mut rows = Vec::new();
     for window in windows {
-        let file = |folder: &Path| folder.join(format!("{}.state", window.name));
         let problem = |path: &Path, error: std::io::Error| format!("{}: {error}", path.display());
-        if let (States::Load(folder), 2..) = (states, window.first) {
-            let path = file(folder);
+        let from = match states {
+            States::Load(folder) if window.first > 1 => Some(state_file(folder, window)),
+            States::Save(folder, known) => {
+                latest(folder, known, window, rig.system.dc_fields_completed())
+            }
+            _ => None,
+        };
+        if let Some(path) = from {
             rig.load(&std::fs::read(&path).map_err(|error| problem(&path, error))?)?;
         }
         while rig.system.dc_fields_completed() + 1 < window.first {
@@ -496,9 +521,13 @@ fn measure(
         if rig.system.dc_fields_completed() + 1 != window.first {
             return Err(format!("window {} starts at another field", window.name));
         }
-        if let (States::Save(folder), 2..) = (states, window.first) {
-            let path = file(folder);
-            std::fs::write(&path, rig.save()?).map_err(|error| problem(&path, error))?;
+        if let (States::Save(folder, _), 2..) = (states, window.first) {
+            // A run that is stopped here leaves no half of a state to go on from.
+            let path = state_file(folder, window);
+            let part = path.with_extension("part");
+            std::fs::write(&part, rig.save()?)
+                .and_then(|()| std::fs::rename(&part, &path))
+                .map_err(|error| problem(&path, error))?;
         }
         rows.push(rig.run(engine, window, cut)?);
     }
@@ -664,7 +693,7 @@ fn compare(
 ) -> Result<Vec<String>, String> {
     let states = match (&options.states, &options.save_states) {
         (Some(folder), _) => States::Load(folder),
-        (_, Some(folder)) => States::Save(folder),
+        (_, Some(folder)) => States::Save(folder, &WINDOWS),
         _ => States::None,
     };
     let mut wrong = Vec::new();
@@ -843,7 +872,7 @@ mod tests {
         let reference = rows(
             Engine::Accurate,
             &[EARLY, LATE],
-            States::Save(folder.path()),
+            States::Save(folder.path(), &[]),
             false,
         );
         // The picture moves, so the digests can show a difference.
@@ -865,6 +894,32 @@ mod tests {
             // The middle of three fields ran twice.
             assert_eq!([found[0].cost.fields, found[1].cost.fields], [1, 4]);
         }
+    }
+
+    #[test]
+    fn saving_states_goes_on_from_the_nearest_earlier_one() {
+        let known = [EARLY, LATE];
+        let save = |folder: &Path, window: Window| {
+            let rig = Rig::new(Engine::Accurate, None, &boot_rom(), DiscSet::default()).unwrap();
+            let states = States::Save(folder, &known);
+            measure(rig, Engine::Accurate, &[window], states, false)
+        };
+        let whole = tempfile::tempdir().unwrap();
+        let expected = save(whole.path(), LATE).unwrap();
+
+        let split = tempfile::tempdir().unwrap();
+        save(split.path(), EARLY).unwrap();
+        let found = save(split.path(), LATE).unwrap();
+        assert_eq!(found[0].digests, expected[0].digests);
+        assert_eq!(found[0].state, expected[0].state);
+        let late = |folder: &Path| sha1(&state_file(folder, &LATE)).unwrap();
+        assert_eq!(late(split.path()), late(whole.path()));
+
+        // It reads the file that it finds, and never that of a later window.
+        let bad = tempfile::tempdir().unwrap();
+        std::fs::write(state_file(bad.path(), &LATE), b"no state").unwrap();
+        save(bad.path(), EARLY).unwrap();
+        assert!(save(bad.path(), LATE).is_err());
     }
 
     /// Runs one instruction of a block and gives up.

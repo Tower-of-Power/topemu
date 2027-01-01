@@ -1,0 +1,105 @@
+# SPDX-License-Identifier: MPL-2.0
+name: Headless tools
+
+# Linux x86-64 executables that run without a window, for checks that need media
+# which cannot be on a runner: the app (`topemu --mcp`), `top-run`, and the
+# workloads of `top-bench`. Started by hand, on the branch to check.
+#
+# It skips the whole-program link of a published build, so it is much faster.
+# The code runs somewhat slower: do not compare its speed with a published build.
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: headless-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: "0"
+  CARGO_PROFILE_RELEASE_LTO: "off"
+  CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "16"
+  # Keeps the artifact small. Function names stay in the symbol table.
+  CARGO_PROFILE_RELEASE_DEBUG: "0"
+
+jobs:
+  build:
+    name: Linux x86-64
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Cache m68k, SH-2 and Z80 binutils
+        id: sdk
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/x32-sdk
+          key: md-binutils-2.44-v2-${{ runner.os }}-${{ runner.arch }}
+
+      - name: Build m68k, SH-2 and Z80 binutils
+        if: steps.sdk.outputs.cache-hit != 'true'
+        run: |
+          cd "$RUNNER_TEMP"
+          curl --fail --location --retry 3 https://ftp.gnu.org/gnu/binutils/binutils-2.44.tar.xz -o binutils.tar.xz
+          echo 'ce2017e059d63e67ddb9240e9d4ec49c2893605035cd60e92ad53177f4377237  binutils.tar.xz' | sha256sum -c -
+          tar -xf binutils.tar.xz
+          for arch in m68k sh z80; do
+            mkdir "$arch-build"
+            (cd "$arch-build" && ../binutils-2.44/configure --target="$arch-elf" --prefix="$RUNNER_TEMP/x32-sdk" --disable-nls --disable-gdb --disable-gprofng --disable-werror && make -j4 all-gas all-ld all-binutils && make install-gas install-ld install-binutils)
+            rm -rf "$arch-build"
+          done
+
+      - name: Assemble
+        env:
+          TOP_X32_SDK: ${{ runner.temp }}/x32-sdk
+        run: |
+          firmware/md-tmss/build.sh "$RUNNER_TEMP/md-tmss.bin"
+          test "$(sha256sum "$RUNNER_TEMP/md-tmss.bin" | cut -d' ' -f1)" = "$(cat firmware/md-tmss/sha256)"
+          bash firmware/md-sound/build-runtime.sh "$RUNNER_TEMP/md-sound"
+
+      - name: Install the pinned toolchain
+        run: rustup toolchain install || rustup show
+
+      - name: Install SDL build headers
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libx11-dev libxext-dev libxcursor-dev libxfixes-dev \
+            libxi-dev libxrandr-dev libxss-dev libxtst-dev libwayland-dev \
+            libxkbcommon-dev libegl-dev wayland-protocols \
+            libasound2-dev libpipewire-0.3-dev libpulse-dev libudev-dev \
+            libdbus-1-dev libibus-1.0-dev libdecor-0-dev
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: headless
+
+      - name: Build
+        env:
+          TOP_OPEN_TMSS_BUILD: ${{ runner.temp }}/md-tmss.bin
+          TOP_MD_SOUND_RUNTIME: ${{ runner.temp }}/md-sound
+        run: |
+          cargo build --locked --release \
+            -p top-app --bin topemu \
+            -p top-run --bin top-run \
+            -p top-bench --bin top-bench --bin dc-windows --bin n64-field
+
+      - name: Collect
+        run: |
+          mkdir dist
+          cp target/release/{topemu,top-run,top-bench,dc-windows,n64-field} dist/
+          git rev-parse HEAD > dist/COMMIT
+          # Artifacts drop the executable bit, an archive keeps it.
+          tar -I 'zstd -19 -T0' -cf headless-linux-x86_64.tar.zst -C dist .
+          ls -l dist headless-linux-x86_64.tar.zst
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: headless-linux-x86_64
+          path: headless-linux-x86_64.tar.zst
+          compression-level: 0
+          retention-days: 7
+          if-no-files-found: error
