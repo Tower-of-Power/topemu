@@ -257,3 +257,85 @@ fn scanout_observes_writes_between_neighbouring_dots() {
     v.dot(&tiles, false, 0, 0, 0);
     assert_eq!(&v.frame.bytes()[..3], &[0; 3]);
 }
+
+fn noise(seed: &mut u32) -> u32 {
+    *seed ^= *seed << 13;
+    *seed ^= *seed >> 17;
+    *seed ^= *seed << 5;
+    *seed
+}
+
+fn scatter(mem: &mut MemBlock, seed: &mut u32, sparse: bool) {
+    assert!(mem.update(0, mem.len(), |bytes| {
+        for byte in bytes {
+            let [a, b, c, _] = noise(seed).to_le_bytes();
+            *byte = if sparse { a & b & c } else { a };
+        }
+    }));
+}
+
+#[test]
+fn spans_match_the_dots_of_the_model() {
+    let mut seed = 0x5279_0001;
+    let mut v = Video::new();
+    let mut tiles = MemBlock::new(v.ram.id(), v.ram.class(), 0x4000);
+    scatter(&mut tiles, &mut seed, true);
+    scatter(&mut v.palette, &mut seed, false);
+    for buffer in &mut v.buffers {
+        scatter(buffer, &mut seed, false);
+    }
+    let mut coloured = 0;
+    for case in 0..160 {
+        // Names and pens, then registers and row tables that differ by case.
+        scatter(&mut v.ram, &mut seed, case % 2 == 0);
+        for at in (0..0x90).step_by(2) {
+            let value = noise(&mut seed).to_le_bytes();
+            reg(&mut v, at, u16::from_le_bytes([value[0], value[1]]));
+        }
+        // Random masks would hide nearly every plane.
+        let [masks, off, flip, _] = noise(&mut seed).to_le_bytes();
+        reg(
+            &mut v,
+            2,
+            u16::from(masks) << 6 | u16::from(off & off >> 4 & 15),
+        );
+        reg(&mut v, 0x8e, u16::from(masks) << 8);
+        reg(
+            &mut v,
+            0,
+            u16::from(off) << 8 & 0xc900 | u16::from(flip & 15) | u16::from(flip & 16) << 5,
+        );
+        for byte in &mut v.control.mixer {
+            *byte = noise(&mut seed).to_le_bytes()[1];
+        }
+        for byte in &mut v.control.latched {
+            *byte = noise(&mut seed).to_le_bytes()[2];
+        }
+        v.control.front = case % 3 == 0;
+        // Two partial lines around a whole one.
+        let [line, from, to, bank] = noise(&mut seed).to_le_bytes();
+        let start = usize::from(line % 220) * WIDTH + usize::from(from);
+        let middle = start + 1 + usize::from(to);
+        let end = start + 2 * WIDTH;
+        v.seek(start);
+        v.scan(tiles.bytes(), true, bank, middle);
+        v.scan(tiles.bytes(), true, bank, end);
+        let drawn = v.frame.bytes()[start * 3..end * 3].to_vec();
+        for at in start..end {
+            v.dot(tiles.bytes(), true, bank, at % WIDTH, at / WIDTH);
+            let (fast, model) = (
+                &drawn[(at - start) * 3..][..3],
+                &v.frame.bytes()[at * 3..][..3],
+            );
+            assert_eq!(
+                fast,
+                model,
+                "case {case}, dot {} of line {}",
+                at % WIDTH,
+                at / WIDTH
+            );
+            coloured += usize::from(model != [0; 3]);
+        }
+    }
+    assert!(coloured > 40_000, "{coloured}");
+}

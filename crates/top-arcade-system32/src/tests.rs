@@ -31,6 +31,15 @@ fn regions() -> Regions {
     rom
 }
 
+fn rom_copy(rom: &Regions) -> Regions {
+    Regions {
+        program: rom.program.clone(),
+        audio: rom.audio.clone(),
+        tiles: rom.tiles.clone(),
+        sprites: rom.sprites.clone(),
+    }
+}
+
 fn board(cabinet: Cabinet) -> Board {
     Board::new(cabinet, regions(), 5, TIMING).unwrap()
 }
@@ -674,4 +683,67 @@ fn z80_effect_on_next_edge_is_saved_and_retired_once() {
         }
     }
     panic!("missing first Z80 fetch");
+}
+
+#[test]
+fn pending_dots_keep_writes_in_beam_order() {
+    let mut seed = 0x5279_u32;
+    let mut noise = move || {
+        seed ^= seed << 13;
+        seed ^= seed >> 17;
+        seed ^= seed << 5;
+        seed
+    };
+    let mut rom = regions();
+    reset_to_ram(&mut rom);
+    for byte in rom.tiles.iter_mut().chain(&mut rom.sprites[..0x1000]) {
+        *byte = noise().to_le_bytes()[0];
+    }
+    // Pokes into everything that the beam reads, about one in three dots.
+    let mut code = Vec::new();
+    for (addr, byte) in [
+        (0x31_ff03, 0),
+        (0x31_ff02, 0),
+        (0xc0_001e, 0x88),
+        (0xc0_001c, 6),
+    ] {
+        write_byte(&mut code, addr, byte);
+    }
+    for _ in 0..3000 {
+        let [kind, lo, hi, byte] = noise().to_le_bytes();
+        let offset = u32::from(lo) | u32::from(hi) << 8;
+        let (addr, byte) = match kind & 15 {
+            0..=4 => (0x31_ff10 + offset % 0x70, byte),
+            5..=9 => (0x30_0000 + offset * 2 % 0x1_ff00, byte),
+            10 | 11 => (0x60_0000 + offset, byte),
+            12..=14 => (0x61_0000 + offset % 128, byte),
+            _ if lo & 1 == 0 => (0xc0_000e, byte),
+            _ => (0xc0_001c, if lo & 14 == 0 { 4 } else { 6 }),
+        };
+        write_byte(&mut code, addr, byte);
+    }
+    code.push(0);
+    let mut boards = [false, true].map(|by_dot| {
+        let mut b = Board::new(Cabinet::Standard, rom_copy(&rom), 5, TIMING).unwrap();
+        b.draw_by_dot(by_dot);
+        // The CPU halts and the display is off for the first field.
+        run(&mut b, u64::from(MASTER_HZ / 60) - 200);
+        assert!(b.hw.work.write(0, &code));
+        let object = [0x000a_u16, 0x2008, 64, 200, 0, 5, 0, 0x1230, 0xc000];
+        for (i, value) in object.into_iter().enumerate() {
+            assert!(b.hw.video.list.write(i * 2, &value.to_le_bytes()));
+        }
+        b.main.reset();
+        synced(b, 1 + u64::from(by_dot))
+    });
+    for ticks in [2100, 1, 7, 20_000, 999, 30_000] {
+        let [spans, dots] = boards.each_mut().map(|b| {
+            let mut events = Vec::new();
+            b.sys.advance(ticks, |at, event| events.push((at, event)));
+            (events, snapshot(b))
+        });
+        assert!(spans == dots, "{ticks} ticks");
+    }
+    let picture = boards[0].sys.frame_rgb();
+    assert!(picture.iter().filter(|&&c| c != 0).count() > 10_000);
 }
