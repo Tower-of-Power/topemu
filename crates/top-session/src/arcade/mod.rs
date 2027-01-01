@@ -210,7 +210,9 @@ impl ArcadeSession {
             ScreenOrientation::Rot0 | ScreenOrientation::Rot180 | ScreenOrientation::FlipY => {
                 (visible.width, visible.height)
             }
-            ScreenOrientation::Rot90 | ScreenOrientation::Rot270 => (visible.height, visible.width),
+            ScreenOrientation::Rot90
+            | ScreenOrientation::Rot270
+            | ScreenOrientation::Rot90FlipX => (visible.height, visible.width),
         };
         let clock = game.driver.clock.numerator;
         let refresh = screen.refresh;
@@ -224,8 +226,10 @@ impl ArcadeSession {
             | BoardId::Naomi
             | BoardId::MidwayYUnit
             | BoardId::MidwayTUnit
-            | BoardId::MidwayWolfUnit
-            | BoardId::IremM52 => ratio(4, 3),
+            | BoardId::MidwayWolfUnit => ratio(4, 3),
+            // Traverse USA and Shot Rider have a monitor on its side.
+            BoardId::IremM52 if height > width => ratio(3, 4),
+            BoardId::IremM52 => ratio(4, 3),
             BoardId::Frogger => ratio(7, 8),
             BoardId::Model1 => ratio(u64::from(width), u64::from(height)),
         };
@@ -652,6 +656,8 @@ pub fn board_options(board: BoardId) -> Vec<OptionDef> {
                 irem_m52::DIPS_WILLIAMS,
                 irem_m52::DIPS_YARD,
                 irem_m52::DIPS_YARD_VS,
+                irem_m52::DIPS_TRAVERSE,
+                irem_m52::DIPS_SHOT,
             ] {
                 for row in irem_options(banks) {
                     if rows.iter().all(|other| other.key != row.key) {
@@ -669,9 +675,9 @@ fn irem_options(banks: &[DipBank]) -> Vec<OptionDef> {
     let label = |key: &str| match key {
         "mpatrol_lives" | "mpatrol_lives_w" => "Lives",
         "mpatrol_bonus" => "Bonus life",
-        "irem_coinage" => "Coinage",
+        "irem_coinage" | "zippy_coinage" => "Coinage",
         "irem_flip" => "Flip screen",
-        "irem_cabinet" => "Cabinet",
+        "irem_cabinet" | "shot_cabinet" => "Cabinet",
         "irem_coin_mode" => "Coin mode",
         "irem_stop" => "Stop mode",
         "mpatrol_sector" => "Sector selection",
@@ -682,6 +688,13 @@ fn irem_options(banks: &[DipBank]) -> Vec<OptionDef> {
         "yard_level" => "Level selection",
         "yard_continue" => "Continue in Vs. mode",
         "yard_pause" => "Pause of the defence",
+        "zippy_collision" | "shot_collision" => "Fuel lost in a collision",
+        "zippy_fuel" => "Fuel consumption",
+        "zippy_continue" => "Continue",
+        "zippy_speed" | "shot_speed" => "Speed unit",
+        "zippy_title" => "Title",
+        "shot_coin_a" => "Coin A",
+        "shot_coin_b" => "Coin B",
         _ => "Switch 2:4",
     };
     banks

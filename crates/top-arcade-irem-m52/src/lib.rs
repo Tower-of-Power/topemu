@@ -3,26 +3,27 @@
 //!
 //! ## Used in
 //!
-//! Moon Patrol and 10-Yard Fight. The other games around the M52 (Traverse
-//! USA and others) have different video boards and will share this main board.
+//! Moon Patrol, 10-Yard Fight, Traverse USA and Shot Rider. The other games
+//! around the M52 have different video boards and will share this main board.
 //! The research note and the plan are in `docs/research/irem-m52/`.
 //!
 //! ## Overview
 //!
 //! A Z80 at 3.072 MHz runs the game and sends commands to the sound board
-//! ([`sound`]), which has its own crystal. One tick here is one pixel, at
+//! ([`sound`]), which has its own crystal. In Shot Rider the Z80 has 6 MHz. One tick here is one pixel, at
 //! 6.144 MHz. A frame is 384 × 282 ticks, or 8000/141 Hz. Single-source \[1].
 //!
 //! ## Register / port map
 //!
-//! `map.rs` has the common part. Each video board has its own: see `m52.rs`
-//! and `m58.rs`.
+//! `map.rs` has the common part. Each video board has its own: see `m52.rs`,
+//! `m58.rs` and `travrusa.rs`.
 //!
 //! ## Behaviour and quirks
 //!
 //! 1. **Interrupt.** Vertical blanking asserts INT, and the acknowledge cycle
 //!    releases it. A program that masks interrupts for a whole frame sees one
-//!    request, not two. Single-source \[1].
+//!    request, not two. Traverse USA and Shot Rider hold INT for the whole
+//!    blanking time instead. Single-source \[1].
 //! 2. **Lines.** The model composes a line once, when its last tick ends, from
 //!    the registers and memory of that moment. The games of this family split
 //!    the screen between lines, never inside one. Model choice.
@@ -33,16 +34,20 @@
 //!    crystals, 18.432 and 3.579545 MHz.
 //! 4. **Ties.** At the same tick the picture comes first, then the CPU.
 //!    Model choice.
+//! 5. **Shot Rider clock.** The clock count of the Z80 is ⌈tick × 125 / 128⌉,
+//!    for the same reason as the sound time.
 //!
 //! ## Known unknowns
 //!
 //! - [U-6580](../../../docs/unknowns/U-6580-irem-m52-clock-reset.md) — clock phases and the
 //!   reset circuit.
+//! - [U-6581](../../../docs/unknowns/U-6581-shot-rider-cpu-clock.md) — the clock of Shot Rider.
 //!
 //! ## References
 //!
 //! - \[1] MAME `f34f02505e32c1993c6a782b6814232cbfc74e36`,
-//!   `src/mame/irem/m52.cpp:929-965`, `m58.cpp:548-571`.
+//!   `src/mame/irem/m52.cpp:929-965`, `m58.cpp:548-571`,
+//!   `travrusa.cpp:700-750`.
 
 #![no_std]
 #![forbid(unsafe_code)]
@@ -57,6 +62,7 @@ mod m58;
 mod map;
 pub mod sound;
 mod state;
+mod travrusa;
 
 #[cfg(test)]
 mod board_tests;
@@ -64,6 +70,8 @@ mod board_tests;
 mod m58_tests;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod travrusa_tests;
 
 use alloc::boxed::Box;
 
@@ -81,13 +89,19 @@ const LINES: u64 = 282;
 const SOUND_NUM: u128 = 715_909;
 const SOUND_DEN: u128 = 4_915_200;
 
-/// Video board fitted.
+/// Video board fitted. The numbers are part of the saved configuration.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Video {
     /// Moon Patrol.
-    M52,
+    M52 = 0,
     /// 10-Yard Fight.
-    M58,
+    M58 = 1,
+    /// Traverse USA.
+    Traverse = 2,
+    /// Shot Rider on the boards of its maker.
+    ShotRider = 3,
+    /// Shot Rider on the hardware of Traverse USA.
+    ShotRiderBootleg = 4,
 }
 
 /// The visible part of the field.
@@ -113,6 +127,7 @@ impl Video {
         match self {
             Self::M52 => m52::SCREEN,
             Self::M58 => m58::SCREEN,
+            _ => travrusa::SCREEN,
         }
     }
 
@@ -120,34 +135,63 @@ impl Video {
         match self {
             Self::M52 => m52::MEMORY,
             Self::M58 => m58::MEMORY,
+            _ => travrusa::MEMORY,
         }
     }
 
     /// The sound board that comes with this video board.
     const fn sound(self) -> sound::Layout {
         match self {
-            Self::M52 => sound::Layout::Small,
             Self::M58 => sound::Layout::Large,
+            _ => sound::Layout::Small,
         }
+    }
+
+    /// Whether INT stays low until the end of vertical blanking.
+    const fn holds_interrupt(self) -> bool {
+        !matches!(self, Self::M52 | Self::M58)
+    }
+
+    /// Clocks of the Z80 for a number of pixels, as a fraction.
+    const fn ratio(self) -> (u128, u128) {
+        match self {
+            Self::ShotRider => (125, 128),
+            _ => (1, 2),
+        }
+    }
+
+    /// Z80 clocks that start before a tick.
+    fn clock(self, tick: u64) -> u64 {
+        let (clocks, pixels) = self.ratio();
+        u64::try_from((u128::from(tick) * clocks).div_ceil(pixels)).unwrap_or(u64::MAX)
+    }
+
+    /// The tick in which a Z80 clock starts.
+    fn tick(self, clock: u64) -> u64 {
+        let (clocks, pixels) = self.ratio();
+        u64::try_from(u128::from(clock) * pixels / clocks).unwrap_or(u64::MAX)
     }
 }
 
 /// Contents of the sockets of a board.
 pub struct Regions {
-    /// M52: 16 KiB. M58: 24 KiB.
+    /// M52: 16 KiB. M58: 24 KiB. Traverse USA: 32 KiB.
     pub main: Box<[u8]>,
     /// The upper 32 KiB of the sound CPU.
     pub sound: Box<[u8]>,
-    /// M52: two planes of 4 KiB. M58: three planes of 8 KiB.
+    /// M52: two planes of 4 KiB. Others: three planes of 8 KiB.
     pub text: Box<[u8]>,
     /// M52: two planes of 4 KiB. M58: three planes of 16 KiB.
+    /// Traverse USA: three planes of 8 KiB.
     pub sprites: Box<[u8]>,
-    /// M52: mountains, hills and city, 4 KiB each. M58: empty.
+    /// M52: mountains, hills and city, 4 KiB each. Others: empty.
     pub backgrounds: Box<[u8]>,
     /// M52: text colours (512), background colours (32), sprite colours (32)
     /// and sprite lookup table (256).
     /// M58: field colours (low and high nibbles, 256 each), sprite colours
     /// (32), sprite lookup table (256) and panel colours (as the field).
+    /// Traverse USA: road colours (512), sprite colours (32) and sprite lookup
+    /// table (256).
     pub proms: Box<[u8]>,
 }
 
@@ -186,6 +230,7 @@ struct Hardware {
 enum Art {
     M52(m52::Art),
     M58(m58::Art),
+    Travrusa(travrusa::Art),
 }
 
 pub struct Board {
@@ -278,8 +323,15 @@ impl Board {
                     let pixels = m58::compose(&self.hw, art, line - 1);
                     self.frame.write(at, pixels.as_flattened())
                 }
+                Art::Travrusa(art) => {
+                    let pixels = travrusa::compose(&self.hw, art, line - 1);
+                    self.frame.write(at, pixels.as_flattened())
+                }
             };
             assert!(fits);
+        }
+        if line == top && self.hw.video.holds_interrupt() {
+            self.hw.regs.irq = false;
         }
         if line == top + height {
             self.hw.regs.irq = true;

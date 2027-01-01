@@ -301,6 +301,125 @@ option-arcade-yard-pause = Defence pause
 option-arcade-yard-pause-off = Off
 # Context: Setting of an Irem DIP switch: enabled. Room: 28 characters.
 option-arcade-yard-pause-on = On
+# Context: Arcade DIP switch of an Irem game. Motorcycle racing game Traverse USA. How many of the 120 dots of the fuel gauge a collision costs. Room: 28 characters.
+option-arcade-zippy-collision = Fuel lost in a collision
+    .help = On the next start.
+# Context: Setting of an Irem DIP switch: dots of the fuel gauge, of 120. Room: 28 characters.
+option-arcade-zippy-collision-8 = 8/120
+# Context: Setting of an Irem DIP switch: dots of the fuel gauge, of 120. Room: 28 characters.
+option-arcade-zippy-collision-10 = 10/120
+# Context: Setting of an Irem DIP switch: dots of the fuel gauge, of 120. Room: 28 characters.
+option-arcade-zippy-collision-12 = 12/120
+# Context: Setting of an Irem DIP switch: dots of the fuel gauge, of 120. Room: 28 characters.
+option-arcade-zippy-collision-14 = 14/120
+# Context: Arcade DIP switch of an Irem game. Motorcycle racing game Traverse USA. Room: 28 characters.
+option-arcade-zippy-fuel = Fuel consumption
+    .help = On the next start.
+# Context: Setting of an Irem DIP switch: fuel consumption. Room: 28 characters.
+option-arcade-zippy-fuel-low = Low
+# Context: Setting of an Irem DIP switch: fuel consumption. Room: 28 characters.
+option-arcade-zippy-fuel-high = High
+# Context: Arcade DIP switch of an Irem game. Motorcycle racing game Traverse USA. The player may go on for another credit. Room: 28 characters.
+option-arcade-zippy-continue = Continue
+    .help = On the next start.
+# Context: Setting of an Irem DIP switch: not allowed. Room: 28 characters.
+option-arcade-zippy-continue-no = No
+# Context: Setting of an Irem DIP switch: allowed. Room: 28 characters.
+option-arcade-zippy-continue-yes = Yes
+# Context: Arcade DIP switch of an Irem game. How many coins give how many credits. Room: 28 characters.
+option-arcade-zippy-coinage = Coinage
+    .help = On the next start.
+# Context: Setting of an Irem DIP switch: price of a credit. Room: 28 characters.
+option-arcade-zippy-coinage-1c1 = 1 coin, 1 credit
+# Context: Setting of an Irem DIP switch: price of a credit. Room: 28 characters.
+option-arcade-zippy-coinage-2c1 = 2 coins, 1 credit
+# Context: Setting of an Irem DIP switch: price of a credit. Room: 28 characters.
+option-arcade-zippy-coinage-3c1 = 3 coins, 1 credit
+# Context: Setting of an Irem DIP switch: price of a credit. Room: 28 characters.
+option-arcade-zippy-coinage-4c1 = 4 coins, 1 credit
+# Context: Setting of an Irem DIP switch: price of a credit. Room: 28 characters.
+option-arcade-zippy-coinage-5c1 = 5 coins, 1 credit
+# Context: Setting of an Irem DIP switch: price of a credit. Room: 28 characters.
+option-arcade-zippy-coinage-6c1 = 6 coins, 1 credit
+# Context: Setting of an Irem DIP switch: price of a credit. Room: 28 characters.
+option-arcade-zippy-coinage-1c2 = 1 coin, 2 credits
+# Context: Setting of an Irem DIP switch: price of a credit. Room: 28 characters.
+option-arcade-zippy-coinage-1c3 = 1 coin, 3 credits
+# Context: Setting of an Irem DIP switch: price of a credit. Room: 28 characters.
+option-arcade-zippy-coinage-1c4 = 1 coin, 4 credits
+# Context: Setting of an Irem DIP switch: price of a credit. Room: 28 characters.
+option-arcade-zippy-coinage-1c5 = 1 coin, 5 credits
+# Context: Setting of an Irem DIP switch: price of a credit. Room: 28 characters.
+option-arcade-zippy-coinage-1c6 = 1 coin, 6 credits
+# Context: Setting of an Irem DIP switch: price of a credit. Room: 28 characters.
+option-arcade-zippy-coinage-1c7 = 1 coin, 7 credits
+# Context: Setting of an Irem DIP switch: no coin is necessary. Room: 28 characters.
+option-arcade-zippy-coinage-free = Free play
+# Context: Arcade DIP switch of an Irem game. Motorcycle racing game Traverse USA. The unit of the speedometer. Room: 28 characters.
+option-arcade-zippy-speed = Speed unit
+    .help = On the next start.
+# Context: Setting of an Irem DIP switch: miles per hour. Room: 28 characters.
+option-arcade-zippy-speed-mph = mph
+# Context: Setting of an Irem DIP switch: kilometres per hour. Room: 28 characters.
+option-arcade-zippy-speed-kmh = km/h
+# Context: Arcade DIP switch of an Irem game. Motorcycle racing game Traverse USA. The name that the game shows. Room: 28 characters.
+option-arcade-zippy-title = Title
+    .help = On the next start.
+# Context: Setting of an Irem DIP switch: name of the game, do not translate. Room: 28 characters.
+option-arcade-zippy-title-traverse = Traverse USA
+# Context: Setting of an Irem DIP switch: name of the game, do not translate. Room: 28 characters.
+option-arcade-zippy-title-zippy = Zippy Race
+# Context: Arcade DIP switch of an Irem game. Car racing game Shot Rider. Price of the first coin slot. Room: 28 characters.
+option-arcade-shot-coin-a = Coin A
+    .help = On the next start.
+# Context: Setting of an Irem DIP switch: price of a credit. Room: 28 characters.
+option-arcade-shot-coin-a-1c1 = 1 coin, 1 credit
+# Context: Setting of an Irem DIP switch: price of a credit. Room: 28 characters.
+option-arcade-shot-coin-a-2c1 = 2 coins, 1 credit
+# Context: Setting of an Irem DIP switch: price of a credit. Room: 28 characters.
+option-arcade-shot-coin-a-3c1 = 3 coins, 1 credit
+# Context: Setting of an Irem DIP switch: price of a credit. Room: 28 characters.
+option-arcade-shot-coin-a-4c1 = 4 coins, 1 credit
+# Context: Setting of an Irem DIP switch: price of a credit. Room: 28 characters.
+option-arcade-shot-coin-a-5c1 = 5 coins, 1 credit
+# Context: Setting of an Irem DIP switch: price of a credit. Room: 28 characters.
+option-arcade-shot-coin-a-1c2 = 1 coin, 2 credits
+# Context: Setting of an Irem DIP switch: price of a credit. Room: 28 characters.
+option-arcade-shot-coin-a-1c3 = 1 coin, 3 credits
+# Context: Setting of an Irem DIP switch: price of a credit. Room: 28 characters.
+option-arcade-shot-coin-a-1c5 = 1 coin, 5 credits
+# Context: Arcade DIP switch of an Irem game. Car racing game Shot Rider. Price of the second coin slot. Room: 28 characters.
+option-arcade-shot-coin-b = Coin B
+    .help = On the next start.
+# Context: Setting of an Irem DIP switch: price of a credit. Room: 28 characters.
+option-arcade-shot-coin-b-1c1 = 1 coin, 1 credit
+# Context: Setting of an Irem DIP switch: price of a credit. Room: 28 characters.
+option-arcade-shot-coin-b-2c1 = 2 coins, 1 credit
+# Context: Setting of an Irem DIP switch: price of a credit. Room: 28 characters.
+option-arcade-shot-coin-b-3c1 = 3 coins, 1 credit
+# Context: Setting of an Irem DIP switch: price of a credit. Room: 28 characters.
+option-arcade-shot-coin-b-1c2 = 1 coin, 2 credits
+# Context: Arcade DIP switch of an Irem game. Car racing game Shot Rider. The unit of the speedometer. Room: 28 characters.
+option-arcade-shot-speed = Speed unit
+    .help = On the next start.
+# Context: Setting of an Irem DIP switch: kilometres per hour. Room: 28 characters.
+option-arcade-shot-speed-kmh = km/h
+# Context: Setting of an Irem DIP switch: miles per hour. Room: 28 characters.
+option-arcade-shot-speed-mph = mph
+# Context: Arcade DIP switch of an Irem game. Car racing game Shot Rider. How much of the fuel a collision costs. Room: 28 characters.
+option-arcade-shot-collision = Fuel lost in a collision
+    .help = On the next start.
+# Context: Setting of an Irem DIP switch: part of the fuel. Room: 28 characters.
+option-arcade-shot-collision-10 = 10%
+# Context: Setting of an Irem DIP switch: part of the fuel. Room: 28 characters.
+option-arcade-shot-collision-15 = 15%
+# Context: Arcade DIP switch of an Irem game. Car racing game Shot Rider. Room: 28 characters.
+option-arcade-shot-cabinet = Cabinet
+    .help = On the next start.
+# Context: Setting of an Irem DIP switch: players stand, one set of controls. Room: 28 characters.
+option-arcade-shot-cabinet-upright = Upright
+# Context: Setting of an Irem DIP switch: table with a player on each side. Room: 28 characters.
+option-arcade-shot-cabinet-cocktail = Cocktail table
 # Context: Atomiswave cabinet switch 1: the scan rate of the monitor. Room: 28 characters.
 option-arcade-sw1 = Atomiswave monitor
     .help = Video signal rate on the next start.

@@ -57,7 +57,7 @@
 
 use crate::{
     Hardware, Memory, RegionError, Regions, Screen,
-    colour::{colour_rgb, pixel, sprite_colour},
+    colour::{colour_rgb, pixel, planes, sprite_colour, tiles},
     map::FLIP,
 };
 use alloc::{boxed::Box, vec::Vec};
@@ -118,13 +118,6 @@ impl Art {
                 return Err(error);
             }
         }
-        let planes = |rom: &[u8], byte: usize| {
-            let plane = rom.len() / 3;
-            [2, 1, 0].map(|number| rom[number * plane + byte])
-        };
-        let tiles = (0..1024 * 64)
-            .map(|at| pixel(planes(&regions.text, at / 8), at % 8))
-            .collect();
         let sprites = (0..512 * 256)
             .map(|at| {
                 // The right half of a block follows its left half.
@@ -150,7 +143,7 @@ impl Art {
             *clear = entry == 0;
         }
         Ok(Self {
-            tiles,
+            tiles: tiles(&regions.text),
             sprites,
             colours: colours.into_boxed_slice(),
             clear,

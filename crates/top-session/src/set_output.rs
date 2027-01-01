@@ -84,6 +84,9 @@ impl Output {
                 ScreenOrientation::Rot180 => width * height - 1 - i,
                 ScreenOrientation::Rot270 => (i % height) * width + width - 1 - i / height,
                 ScreenOrientation::FlipY => (height - 1 - i / width) * width + i % width,
+                ScreenOrientation::Rot90FlipX => {
+                    (height - 1 - i % height) * width + width - 1 - i / height
+                }
             };
             self.pixels[dest * 4..dest * 4 + 4].copy_from_slice(&pixel.to_ne_bytes());
         }
@@ -95,4 +98,30 @@ impl Output {
             self.pixels.fill(0);
         }
     }
+}
+
+#[test]
+fn a_mirrored_side_monitor_turns_the_picture_then_exchanges_left_and_right() {
+    let paint = |orientation| {
+        let mut output = Output {
+            width: 2,
+            height: 3,
+            aspect: Ratio {
+                numerator: 3,
+                denominator: core::num::NonZeroU64::new(4).unwrap(),
+            },
+            orientation,
+            pixels: alloc::vec![0; 24].into(),
+            samples: Vec::new(),
+        };
+        // Two lines of three pixels.
+        output.paint([1, 2, 3, 4, 5, 6].into_iter());
+        output
+            .pixels
+            .chunks_exact(4)
+            .map(|pixel| u32::from_ne_bytes(pixel.try_into().unwrap()))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(paint(ScreenOrientation::Rot90), [3, 6, 2, 5, 1, 4]);
+    assert_eq!(paint(ScreenOrientation::Rot90FlipX), [6, 3, 5, 2, 4, 1]);
 }
