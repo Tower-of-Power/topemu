@@ -5,7 +5,7 @@
 
 mod cart;
 
-use super::{Output, run};
+use super::{Output, naomi::channel_2, run};
 use crate::{
     Arcade, ArcadeExt, ArcadeMachine, BoardId, CabinetInput, CabinetSwitches as Switch, GameDef,
     LoadOp, LoadedRegions, PlayerInput as Player, REGISTRY, RomEntry, RomFlags, RomSetDef,
@@ -784,6 +784,21 @@ fn atomiswave_empty_slot_dma_completes_under_a_cached_poll_loop() {
             assert_eq!(board.sh4().cpu.expevt, 0x20);
         }
     }
+}
+
+#[test]
+fn atomiswave_channel_2_transfers_in_a_row_keep_every_unit() {
+    let regions = assemble_aw_regions(&channel_2::program(), None, None);
+    let mut system =
+        Arcade::power_on(BoardId::Atomiswave, &regions, 0, None, NonZeroU64::MIN).unwrap();
+    run(&mut system, 30 * 529_200_000);
+    let ram = cabinet(&system).board().main_ram().bytes();
+    let found: Vec<_> = ram[channel_2::OUTPUT as usize..]
+        .chunks_exact(4)
+        .map(|word| u32::from_le_bytes(word.try_into().unwrap()))
+        .take(channel_2::expected().len())
+        .collect();
+    assert_eq!(found, channel_2::expected());
 }
 
 #[test]
