@@ -58,7 +58,7 @@ struct Place {
 }
 
 fn place(disc: &CdMedia, sector: u32) -> Option<Place> {
-    let frame = sector + LEAD_IN_FRAMES;
+    let frame = sector.checked_add(LEAD_IN_FRAMES)?;
     let tracks = disc.tracks();
     let at = tracks.iter().rposition(|track| track.start <= frame)?;
     let next = tracks.get(at + 1).map(|next| next.start - LEAD_IN_FRAMES);
@@ -498,7 +498,9 @@ impl CdDrive {
             }
             next
         } else {
-            let next = state.audio_sector + u32::from(state.audio_loaded);
+            let next = state
+                .audio_sector
+                .saturating_add(u32::from(state.audio_loaded));
             if next >= state.audio_end {
                 if state.audio_loop && state.audio_start < state.audio_end {
                     state.audio_start
@@ -544,7 +546,7 @@ impl CdDrive {
             return;
         }
         if outcome == Audio::Failed {
-            self.state.block = sector * self.blocks_per_sector();
+            self.state.block = sector.saturating_mul(self.blocks_per_sector());
             self.stop_here(WRONG_MODE);
         } else {
             self.seek_done();

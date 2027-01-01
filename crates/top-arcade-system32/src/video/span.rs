@@ -12,7 +12,7 @@
 //!   where the model would first see it.
 //! - **Check:** `spans_match_the_dots_of_the_model` here and
 //!   `pending_dots_keep_writes_in_beam_order` on the whole board.
-//! - **Off switch:** `Board::draw_by_dot`.
+//! - **Off switch:** `Board::advance`, which draws dot by dot.
 //!
 //! Every plane is linear in the dot, zoomed or not, so two positions of the
 //! model give its start and step. Priorities are fixed within a span. The

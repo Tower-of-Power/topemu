@@ -6,6 +6,7 @@ mod field_time;
 #[cfg(test)]
 #[path = "diagnostic_log/tests.rs"]
 mod headless_tests;
+mod lines;
 mod periodic;
 
 use std::{
@@ -19,6 +20,7 @@ use std::{
 };
 
 use field_time::FieldTimes;
+pub(crate) use lines::{received, sent};
 use sha2::{Digest, Sha256};
 use top_activity::{Area, Level, activity};
 use top_content::{
@@ -26,7 +28,7 @@ use top_content::{
     firmware::{identity::is_cloud_only, images},
 };
 use top_runtime::{
-    Command, Event, Status,
+    Status,
     diagnostics::{Entry as RuntimeEntry, Sink, Stamp},
 };
 
@@ -365,75 +367,6 @@ impl Log {
                 .runtime_entry(stamp, entry);
         })
     }
-
-    pub fn command(&self, tag: u64, command: &Command) {
-        use top_host_api::HostEventKind;
-        match command {
-            Command::Input(event) => match &event.kind {
-                HostEventKind::Reset(_)
-                | HostEventKind::DiscIndex(_)
-                | HostEventKind::DiscEjected(_)
-                | HostEventKind::Option { .. } => {
-                    self.detail(format_args!("Command {tag}: {:?}", event.kind));
-                }
-                _ => {}
-            },
-            Command::Save { label } => {
-                self.detail(format_args!("Command {tag}: save state ({label})"));
-            }
-            Command::Load(_) => self.detail(format_args!("Command {tag}: load state")),
-            Command::UndoLoad => self.detail(format_args!("Command {tag}: undo state load")),
-            Command::Pause
-            | Command::UserPause
-            | Command::NoticePause
-            | Command::Resume
-            | Command::FastForward(_)
-            | Command::RewindHold(_)
-            | Command::Rewind { .. }
-            | Command::SetPlayback(_)
-            | Command::SetIntegrityMode(_) => {
-                self.detail(format_args!("Command {tag}: {command:?}"));
-            }
-            _ => {}
-        }
-    }
-
-    pub fn event(&self, event: &Event) {
-        match event {
-            Event::Command {
-                tag,
-                result: Err(error),
-            } => self.detail(format_args!("Command {tag} failed: {error:?}")),
-            Event::Stopped(stop) => {
-                self.detail(format_args!(
-                    "Stopped at {:?}: {:?}",
-                    stop.cut, stop.device_errors
-                ));
-            }
-            Event::Discontinuity(change)
-                if !matches!(change, top_runtime::Discontinuity::Slip { .. }) =>
-            {
-                self.detail(format_args!("Runtime: {change:?}"));
-            }
-            Event::SaveFailed(error) => self.detail(format_args!("Save failed: {error}")),
-            Event::SaveDetached(notice) => self.detail(format_args!("Save detached: {notice:?}")),
-            Event::ConsoleOff(off) => self.detail(format_args!("Console off: {off:?}")),
-            Event::RewindCaptureFailed(error) => {
-                self.detail(format_args!("Rewind capture failed: {error:?}"));
-            }
-            Event::InputFailed(error) => self.detail(format_args!("Input failed: {error:?}")),
-            Event::HardwareFrameUnsupported => {
-                self.detail(format_args!("Runtime stopped: unsupported hardware frame"));
-            }
-            Event::GuestDiagnostic(diagnostic) => {
-                self.detail(format_args!("Guest diagnostic: {diagnostic:?}"));
-            }
-            Event::Renderer(drawn_by) => self.detail(format_args!("Renderer: {drawn_by:?}")),
-            // The console's Mega Net messages may contain a private gateway or dial string.
-            Event::MegaNetDialFailed(_) => self.detail(format_args!("Mega Net: dial failed")),
-            _ => {}
-        }
-    }
 }
 
 // One desktop session owns the console at a time. Tests use explicit session
@@ -449,8 +382,13 @@ pub(crate) fn attach_console(log: &Log) {
 }
 
 pub(crate) fn console(message: fmt::Arguments<'_>) {
+    console_as(Level::Warn, Area::App, message);
+}
+
+/// Like [`console`], with the place of the line in the console window.
+pub(crate) fn console_as(level: Level, area: Area, message: fmt::Arguments<'_>) {
     let _ = writeln!(io::stderr().lock(), "{message}");
-    top_activity::report(Level::Warn, Area::App, message);
+    top_activity::report(level, area, message);
     copy_console(message);
 }
 

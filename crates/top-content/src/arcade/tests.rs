@@ -183,6 +183,35 @@ fn a_set_with_a_cd_rom_has_no_gd_rom_game() {
     assert!(matches!(gd::contents(&REGISTRY, &set), Ok(None)));
 }
 #[test]
+fn the_cd_rom_of_a_set_is_opened_from_its_folder() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("cap-33s-2.chd");
+    let open = |name, disks| {
+        let set = Resolved {
+            game: REGISTRY.game(name).unwrap(),
+            members: Vec::new(),
+            disks,
+        };
+        cd::open(&REGISTRY, &set)
+    };
+    let missing = open("sfiii3", vec![dir.path().join("cap-33s-1.chd")]);
+    assert!(matches!(missing, Err(Error::MissingDisk("cap-33s-2"))));
+    fs::write(&path, b"no image").unwrap();
+    let unreadable = open("sfiii3", vec![path.clone()]);
+    assert!(matches!(
+        unreadable,
+        Err(Error::UnreadableDisk("cap-33s-2", _))
+    ));
+    let track =
+        "TRACK:1 TYPE:MODE1 SUBTYPE:NONE FRAMES:4 PREGAP:0 PGTYPE:MODE1 PGSUB:NONE POSTGAP:0";
+    crate::disc::chd_fixture::synthetic(&path, &[track], 4);
+    let disc = open("sfiii3", vec![path.clone()]).unwrap().unwrap();
+    assert!(disc.fingerprint().is_some());
+    assert!(disc.tracks()[0].data);
+    // Its clone without a disc.
+    assert!(open("sfiii3n", vec![path]).unwrap().is_none());
+}
+#[test]
 fn arcade_chd_header_identity_and_clone_search_order() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();

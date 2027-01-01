@@ -365,6 +365,107 @@ impl fmt::Display for Took {
     }
 }
 
+/// The address of a request without what may be private in it: the query,
+/// the fragment and the login before the host.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct Address<'a>(pub &'a str);
+
+impl fmt::Display for Address<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let url = self.0.split(['?', '#']).next().unwrap_or_default();
+        let Some((scheme, rest)) = url.split_once("://") else {
+            return f.write_str(url.rsplit('@').next().unwrap_or_default());
+        };
+        let (host, path) = rest.split_at(rest.find('/').unwrap_or(rest.len()));
+        let host = host.rsplit('@').next().unwrap_or_default();
+        write!(f, "{scheme}://{host}{path}")
+    }
+}
+
+/// The loop of the main window, which comes round many times a second. While
+/// this lives, [`watch`] writes when the loop stops coming round.
+#[must_use = "the loop is watched until this is dropped"]
+#[derive(Default)]
+pub struct Heart(());
+
+struct Beat {
+    thread: ThreadId,
+    at: Instant,
+    /// How many times [`watch`] has written about it since then.
+    told: u64,
+}
+
+static BEAT: Mutex<Option<Beat>> = Mutex::new(None);
+static BEATING: AtomicBool = AtomicBool::new(false);
+
+fn last_beat() -> MutexGuard<'static, Option<Beat>> {
+    BEAT.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+impl Heart {
+    /// The loop came round.
+    pub fn beat(&self) {
+        if !enabled() {
+            // Or the time without a console would count as silence.
+            if BEATING.load(Ordering::Relaxed) {
+                stop_watching();
+            }
+            return;
+        }
+        let now = Instant::now();
+        let before = last_beat().replace(Beat {
+            thread: thread::current().id(),
+            at: now,
+            told: 0,
+        });
+        if let Some(before) = before {
+            if before.told > 0 {
+                report(
+                    Level::Warn,
+                    Area::App,
+                    format_args!(
+                        "The main window answers again after {}",
+                        Took(now - before.at)
+                    ),
+                );
+            }
+        } else {
+            BEATING.store(true, Ordering::Relaxed);
+            // The watcher checks the flag with this lock and then waits.
+            drop(open_steps());
+            OPENED.notify_one();
+        }
+    }
+}
+
+impl Drop for Heart {
+    fn drop(&mut self) {
+        stop_watching();
+    }
+}
+
+fn stop_watching() {
+    BEATING.store(false, Ordering::Relaxed);
+    *last_beat() = None;
+}
+
+/// How long the loop has not come round, if it is time for a line about it.
+/// A step that is open on its thread already tells what it waits for.
+fn silent(beat: Option<&mut Beat>, open: &[Open], now: Instant) -> Option<Duration> {
+    let beat = beat?;
+    if open.iter().any(|step| step.thread == beat.thread) {
+        return None;
+    }
+    let waited = now.saturating_duration_since(beat.at);
+    if waited < due_after(beat.told) {
+        return None;
+    }
+    while waited >= due_after(beat.told) {
+        beat.told += 1;
+    }
+    Some(waited)
+}
+
 /// How often the steps in progress are checked.
 const CHECK: Duration = Duration::from_millis(250);
 
@@ -412,8 +513,9 @@ fn waiting(open: &mut [Open], now: Instant) -> Vec<Waiting> {
     lines
 }
 
-/// Start the thread that writes about the steps that take long. It sleeps
-/// while no step is running. Later calls do nothing.
+/// Start the thread that writes about the steps that take long and about a
+/// [`Heart`] that stopped. It sleeps while there is neither. Later calls do
+/// nothing.
 pub fn watch() {
     static WATCH: Once = Once::new();
     WATCH.call_once(|| {
@@ -426,11 +528,17 @@ pub fn watch() {
 
 fn watch_steps() {
     loop {
-        let lines = {
+        let (lines, silent) = {
             let mut open = OPENED
-                .wait_while(open_steps(), |open| open.is_empty())
+                .wait_while(open_steps(), |open| {
+                    open.is_empty() && !(BEATING.load(Ordering::Relaxed) && enabled())
+                })
                 .unwrap_or_else(PoisonError::into_inner);
-            waiting(&mut open, Instant::now())
+            let now = Instant::now();
+            (
+                waiting(&mut open, now),
+                silent(last_beat().as_mut(), &open, now),
+            )
         };
         for line in lines {
             report(
@@ -440,6 +548,16 @@ fn watch_steps() {
                     "Still waiting, {:.0} s: {}",
                     line.time.as_secs_f64(),
                     line.name
+                ),
+            );
+        }
+        if let Some(time) = silent {
+            report(
+                Level::Warn,
+                Area::App,
+                format_args!(
+                    "The main window has not answered for {:.0} s",
+                    time.as_secs_f64()
                 ),
             );
         }

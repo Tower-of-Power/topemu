@@ -31,5 +31,6 @@ enable layer four alone and cross the nominal descriptor end. Check both axes an
 
 ## Current implementation choice
 
-No Psikyo driver yet. Retain raw registers and isolate the conventional allocation as a
-comparison case.
+`crates/top-arcade-psikyo-sh2/src/picture.rs` uses the conventional allocation: descriptors in
+banks 0–6, the list in bank 7, and four layers. The flip, height and spare fields are stored and
+do nothing.

@@ -169,3 +169,45 @@ fn times_are_short() {
     assert_eq!(Took(Duration::from_micros(12_340)).to_string(), "12.3 ms");
     assert_eq!(Took(Duration::from_millis(2_414)).to_string(), "2.41 s");
 }
+
+#[test]
+fn a_window_that_stops_is_written_about_at_growing_intervals() {
+    let (me, began) = (thread::current().id(), Instant::now());
+    let mut beat = Beat {
+        thread: me,
+        at: began,
+        told: 0,
+    };
+    let mut after = |open: &[Open], seconds| {
+        silent(Some(&mut beat), open, began + Duration::from_secs(seconds))
+            .map(|time| time.as_secs())
+    };
+    assert_eq!(after(&[], 1), None);
+    assert_eq!(after(&[], 2), Some(2));
+    assert_eq!(after(&[], 3), None);
+    // A step on the same thread tells more than the silence does.
+    assert_eq!(after(&[open(1, me, began)], 6), None);
+    assert_eq!(after(&[], 7), Some(7));
+    assert_eq!(after(&[], 9), None);
+    assert_eq!(silent(None, &[], began), None);
+}
+
+#[test]
+fn an_address_shows_neither_a_query_nor_a_login() {
+    for (url, shown) in [
+        (
+            "https://example.org/a/b.png?u=someone&t=secret",
+            "https://example.org/a/b.png",
+        ),
+        (
+            "https://someone:secret@example.org/a@b",
+            "https://example.org/a@b",
+        ),
+        ("https://someone:secret@example.org", "https://example.org"),
+        ("https://example.org/#secret", "https://example.org/"),
+        ("someone:secret@example.org", "example.org"),
+        ("", ""),
+    ] {
+        assert_eq!(Address(url).to_string(), shown);
+    }
+}

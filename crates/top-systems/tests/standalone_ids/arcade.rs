@@ -508,6 +508,7 @@ fn cps3_arcade_identity_and_file_restore_bind_the_mounted_lanes() {
                 simms: Some(&patch),
                 ..Default::default()
             },
+            None,
             INSTANCE,
         )
         .is_err()
@@ -852,7 +853,7 @@ fn assert_naomi_v2_directory(file: &[u8]) {
 fn assert_naomi_driver_metadata(game: &top_systems::arcade::GameDef) {
     assert_eq!((BoardId::Naomi as u16, BoardId::Naomi.key()), (9, "naomi"));
     assert_eq!(game.driver.board_id, BoardId::Naomi);
-    assert_eq!(game.driver.epoch, 12);
+    assert_eq!(game.driver.epoch, 13);
     assert_eq!(game.driver.clock.numerator.get(), 529_200_000_000);
     assert_eq!(game.driver.dips.len(), 1);
     assert_eq!(game.driver.nvram.len(), 3);

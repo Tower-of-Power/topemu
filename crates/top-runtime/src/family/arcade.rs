@@ -12,16 +12,21 @@ use crate::{
 };
 use std::{io, num::NonZeroU64, path::Path, sync::Arc};
 use top_content::{
-    Profile, Source,
+    MediumId, MediumScheme, Profile, Source,
     arcade::{self, CPS3_MARKER, Error, MARKER},
 };
-use top_core::arcade::{
-    BoardId, GameDef, KeptMemory, LoadedRegions, REGISTRY, assemble_regions,
-    drivers::naomi::CART_SERIAL_BYTES,
-    romset::naomi::{CART_SERIAL as CART_SERIAL_REGION, GD_DISK},
+use top_core::{
+    CdMedia,
+    arcade::{
+        BoardId, GameDef, KeptMemory, LoadedRegions, REGISTRY, assemble_regions,
+        drivers::naomi::CART_SERIAL_BYTES,
+        romset::naomi::{CART_SERIAL as CART_SERIAL_REGION, GD_DISK},
+    },
 };
+use top_families::System;
 use top_host_api::{
-    CoreSession, DevicePath, FrameRef, OptionDef, PortSet, SaveDecl, StateError, Time,
+    CoreSession, DevicePath, ExecutionProfile, FrameRef, OptionDef, PortSet, SaveDecl, StateError,
+    Time,
     saves::{ClockPart, FirstImage, SaveForm, SaveOwner, SaveSize},
 };
 use top_session::{
@@ -46,6 +51,8 @@ pub static RUNTIME: &dyn FamilyRuntime = &Cabinets;
 struct Cabinets;
 /// The place of the game that a media board read from its GD-ROM.
 const GD_GAME: &str = "disk.0";
+/// The place of the disc in the drive of a CPS-3.
+const DISC: &str = "disc";
 const SAVES: &[SaveDecl] = &[
     SaveDecl {
         key: "battery",
@@ -184,9 +191,6 @@ fn check_program(game: &GameDef) -> Result<(), Error> {
     if top_core::arcade::drivers::atomiswave::needs_network_board(game) {
         return Err(Error::NetworkBoard(game.set.set_name));
     }
-    if top_core::arcade::drivers::cps3::needs_disc(game) {
-        return Err(Error::DiscInstallation(game.set.set_name));
-    }
     Ok(())
 }
 fn content(media: impl IntoIterator<Item = (String, Arc<[u8]>)>) -> Content {
@@ -213,12 +217,26 @@ fn resolve(
     // Audit all sockets, but keep protected media out of the launch content.
     check_program(resolved.game)?;
     let game = arcade::gd::contents(&REGISTRY, &resolved)?;
+    let disc = arcade::cd::open(&REGISTRY, &resolved)?;
     let mut content = set_content("arcade", resolved);
     if let Some(bytes) = game {
         content.id.media.push(image_medium(GD_GAME, &bytes));
         content.media.push(Medium::Bytes(bytes));
     }
+    if let Some(disc) = disc {
+        content.id.media.push(disc_medium(&disc));
+        content.media.push(Medium::Disc(Box::new(disc)));
+    }
     Ok(content)
+}
+/// The identity of the whole timeline, with the subcode of each sector.
+fn disc_medium(disc: &CdMedia) -> MediumId {
+    MediumId {
+        role: DISC.into(),
+        scheme: MediumScheme::Fingerprint,
+        digest: disc.fingerprint().unwrap_or(disc.media_digest()),
+        size: u64::from(disc.lead_out()) * (2352 + 96),
+    }
 }
 pub(super) fn set_content(key: &str, resolved: arcade::Resolved) -> Content {
     let descriptor = descriptor(resolved.game);
@@ -252,7 +270,7 @@ pub(super) fn regions(
             .iter()
             .enumerate()
             .filter_map(|(i, l)| {
-                let Medium::Bytes(bytes) = content.medium(&format!("rom.{i}"))?;
+                let bytes = content.medium(&format!("rom.{i}"))?.bytes()?;
                 Some((l.signature?, bytes.as_ref()))
             })
             .collect(),
@@ -409,6 +427,20 @@ impl FamilyRuntime for Cabinets {
             .find(|game| crate::content_key::image(descriptor(game)) == key)
             .map_or("", cps3::cabinet)
     }
+    fn profile_limit(&self, game: Option<&str>) -> Option<ExecutionProfile> {
+        let balanced = game.is_some_and(|key| {
+            REGISTRY
+                .games
+                .iter()
+                .filter(|game| game.driver.board_id.offers_balanced())
+                .any(|game| crate::content_key::image(descriptor(game)) == key)
+        });
+        Some(if balanced {
+            ExecutionProfile::Play
+        } else {
+            ExecutionProfile::Exact
+        })
+    }
     fn options(&self) -> Vec<OptionDef> {
         let mut rows = option_schema();
         rows.extend(dip_options());
@@ -444,11 +476,11 @@ impl FamilyRuntime for Cabinets {
             .filter(|s| !s.is_empty());
         Some(resolve(path, firmware, selection, native).map_err(refused))
     }
-    fn check_medium(&self, role: &str, Medium::Bytes(bytes): &Medium) -> Result<(), StartError> {
+    fn check_medium(&self, role: &str, medium: &Medium) -> Result<(), StartError> {
         if role != "cartridge" {
             return Err(StartError::NoSlot { role: role.into() });
         }
-        game(bytes).map(drop)
+        game(medium.bytes_for(role)?).map(drop)
     }
     fn prepare(&self, start: &StartRequest<'_>) -> Result<Box<dyn FamilyStart>, StartError> {
         if let Some(Medium::Bytes(image)) = start.content.medium("mvs") {
@@ -460,11 +492,17 @@ impl FamilyRuntime for Cabinets {
         let game = game(first)?;
         let regions = regions(&REGISTRY, game, start.content)?;
         let digest = image_medium("cartridge", first).digest;
+        let disc = match start.content.medium(DISC) {
+            Some(Medium::Disc(disc)) => Some(disc.clone()),
+            _ => None,
+        };
         Ok(Box::new(Start {
             game,
             regions: Arc::new(regions),
             dips: dips(start, game)?,
             digest,
+            profile: start.config.launch_profile(System::Arcade, start.key),
+            disc,
         }))
     }
 }
@@ -479,6 +517,8 @@ struct Start {
     regions: Arc<LoadedRegions>,
     dips: Vec<u8>,
     digest: [u8; 32],
+    profile: ExecutionProfile,
+    disc: Option<Box<CdMedia>>,
 }
 impl Start {
     fn files(&self, id: top_host_api::SaveId) -> io::Result<SaveFiles> {
@@ -491,12 +531,20 @@ impl Start {
         .map_err(|e| io::Error::other(format!("Cabinet save name: {e:?}")))
     }
     fn boot(&self, saves: Option<SaveFolder>) -> io::Result<Console> {
-        if self.game.driver.board_id == BoardId::Cps3 {
-            return cps3::boot(self, saves);
+        let mut console = match self.game.driver.board_id {
+            BoardId::Cps3 => cps3::boot(self, saves),
+            BoardId::Atomiswave => atomiswave::boot(self, saves),
+            _ => self.boot_cabinet(saves),
+        }?;
+        if self.profile != ExecutionProfile::Exact {
+            console
+                .session
+                .switch_proved(self.profile)
+                .map_err(|e| io::Error::other(format!("Arcade profile: {e:?}")))?;
         }
-        if self.game.driver.board_id == BoardId::Atomiswave {
-            return atomiswave::boot(self, saves);
-        }
+        Ok(console)
+    }
+    fn boot_cabinet(&self, saves: Option<SaveFolder>) -> io::Result<Console> {
         let save = cabinet_save(self.game);
         let mut files = saves
             .filter(|_| save.is_some())
@@ -677,7 +725,33 @@ mod tests {
             ),
             dips: vec![0],
             digest: image_medium("cartridge", MARKER).digest,
+            profile: ExecutionProfile::Exact,
+            disc: None,
         }
+    }
+
+    /// A stored choice cannot start a board in a profile that it does not have.
+    #[test]
+    fn only_boards_with_proved_paths_offer_balanced() {
+        use ExecutionProfile::{Exact, Play};
+        let mut config = Config::default();
+        assert!(config.set_launch_profile(System::Arcade, None, Play, Some(Play)));
+        assert_eq!(config.profile_ceiling(System::Arcade, None), Exact);
+        for game in REGISTRY.games {
+            let key = crate::content_key::image(descriptor(game));
+            let limit = if game.driver.board_id.offers_balanced() {
+                Play
+            } else {
+                Exact
+            };
+            let name = game.set.set_name;
+            assert_eq!(config.profile_ceiling(System::Arcade, Some(&key)), limit);
+            assert_eq!(config.launch_profile(System::Arcade, &key), limit, "{name}");
+            let default = Config::default().launch_profile(System::Arcade, &key);
+            assert_eq!(default, Exact, "{name}");
+        }
+        let unknown = crate::content_key::image(b"unknown");
+        assert_eq!(config.launch_profile(System::Arcade, &unknown), Exact);
     }
 
     #[test]
@@ -730,6 +804,8 @@ mod tests {
             ),
             dips: vec![13],
             digest: image_medium("cartridge", descriptor(game)).digest,
+            profile: ExecutionProfile::Exact,
+            disc: None,
         }
     }
 
@@ -952,6 +1028,8 @@ mod tests {
             ),
             dips: Vec::new(),
             digest: image_medium("cartridge", descriptor(game)).digest,
+            profile: ExecutionProfile::Exact,
+            disc: None,
         };
         let (name, len) = start.expected_save().unwrap().unwrap();
         assert_eq!(len, 128);
@@ -1224,6 +1302,8 @@ mod tests {
             regions: Arc::new(regions),
             dips: vec![1],
             digest: image_medium("cartridge", descriptor(game)).digest,
+            profile: ExecutionProfile::Exact,
+            disc: None,
         };
 
         // 1. Fresh boot without any saved files succeeds with erased EEPROMs (0xFF).
@@ -1325,6 +1405,8 @@ mod tests {
             regions: Arc::new(regions),
             dips: vec![1],
             digest: image_medium("cartridge", descriptor(game)).digest,
+            profile: ExecutionProfile::Exact,
+            disc: None,
         };
         let scratch = Scratch::new();
         let boot = || start.boot(Some(scratch.0.clone().into()));
@@ -1460,6 +1542,8 @@ mod tests {
             regions: Arc::new(regions),
             dips: vec![0],
             digest: image_medium("cartridge", descriptor(game)).digest,
+            profile: ExecutionProfile::Exact,
+            disc: None,
         };
         (start, code)
     }

@@ -82,7 +82,7 @@ pub(crate) fn disc_key(disc: &ResidentDisc, cache: Option<&Path>) -> Result<Stri
     if let Some(entry) = entry
         && let Err(error) = remember_key(&entry, &key)
     {
-        eprintln!("top: PC Engine CD identity was not cached: {error}");
+        crate::diagnostic_log::stderr!("topemu: PC Engine CD identity was not cached: {error}");
     }
     Ok(key)
 }
