@@ -278,7 +278,15 @@ impl Roms {
 /// the player has them. The 32 KiB image holds all three.
 #[allow(clippy::result_large_err)] // Cold launch-error path.
 fn roms(config: &Config, bios_dir: &Path, start: Start) -> Result<Roms, Problem> {
-    let folder = match Folder::scan(bios_dir) {
+    let folder = match Folder::scan_for(
+        bios_dir,
+        &[
+            Slot::A8XegsCombined,
+            Slot::A8XegsOs,
+            Slot::A8Basic,
+            Slot::A8XegsGame,
+        ],
+    ) {
         Ok(folder) => folder,
         Err(error) if error.kind() == io::ErrorKind::NotFound => Folder::default(),
         Err(error) => return Err(Problem::a8_firmware_unusable(Slot::A8XegsOs, &error)),

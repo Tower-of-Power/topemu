@@ -668,9 +668,17 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
         })
     }
 
-    /// Only the running game's controls follow the panel. Global settings
-    /// and other games preview their own orientation preference.
+    /// Only the running game's controls follow the panel, and the paddle of
+    /// player one on the Atari 2600. Global settings and other games preview
+    /// their own orientation preference.
     fn binding_ports(&self, scope: &Scope) -> &'static [PortDecl] {
+        if scope.system == System::Atari2600
+            && let Some(game) = self.game.as_ref().filter(|_| scope.running)
+        {
+            return top_runtime::family::atari2600::binding_ports(
+                &game.core.runtime.status().ports,
+            );
+        }
         if scope.system == System::Wswan {
             let panel = self
                 .game

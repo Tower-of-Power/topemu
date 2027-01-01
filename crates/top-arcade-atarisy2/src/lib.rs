@@ -127,7 +127,8 @@ mod state;
 mod tests;
 mod video;
 
-use top_slapstic::{Part, Slapstic};
+pub use top_slapstic::Part;
+use top_slapstic::Slapstic;
 use top_state::Pod;
 use top_t11::T11;
 

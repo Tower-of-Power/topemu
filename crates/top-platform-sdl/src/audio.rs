@@ -25,6 +25,7 @@ use sdl3_sys::{
     hints::{SDL_HINT_AUDIO_DEVICE_SAMPLE_FRAMES, SDL_HINT_AUDIO_DRIVER, SDL_ResetHint},
     init::{SDL_INIT_AUDIO, SDL_InitSubSystem, SDL_QuitSubSystem, SDL_WasInit},
 };
+use top_activity::{activity, small_step};
 use top_runtime::{
     AudioDevice, AudioOutput, MasterVolume,
     editor_audio::{EditorAudio, EditorGeneration, SAMPLE_RATE},
@@ -189,6 +190,12 @@ impl SdlAudioOutput {
     /// chosen name, or SDL errors opening or resuming the device.
     pub fn open_with(audio: AudioSubsystem, choice: &OutputChoice) -> io::Result<Self> {
         super::AUDIO_ATTEMPTS.fetch_add(1, Ordering::Relaxed);
+        let name = if choice.device.is_empty() {
+            "the default device"
+        } else {
+            choice.device.as_str()
+        };
+        let _step = small_step!(Audio, "Open the audio output: {name}");
         let requested = if choice.device.is_empty() {
             SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK
         } else {
@@ -232,6 +239,17 @@ impl SdlAudioOutput {
         }));
         // SAFETY: the owned device is valid. Failure drops and closes it.
         super::sdl_ok(unsafe { SDL_ResumeAudioDevice(device) })?;
+        if top_activity::enabled() {
+            activity!(
+                Info,
+                Audio,
+                "Audio output: {name}, driver {}, {} frames in its buffer",
+                active_audio_driver(),
+                output
+                    .buffer_frames()
+                    .map_or_else(|| "unknown".into(), |frames| frames.to_string()),
+            );
+        }
         Ok(output)
     }
 

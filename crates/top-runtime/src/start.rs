@@ -21,6 +21,7 @@ use top_content::{
     facts::{Catalogue, Confidence, Origin, Table},
     firmware::{Folder, Slot},
 };
+use top_core::CdMedia;
 use top_host_api::CoreSession;
 
 use crate::{
@@ -44,10 +45,42 @@ pub struct Content {
     pub media: Vec<Medium>,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub enum Medium {
     /// One run of bytes, such as a cartridge.
     Bytes(Arc<[u8]>),
+    /// An opened disc. Its sectors come from the image while the machine runs.
+    Disc(Box<CdMedia>),
+}
+
+// The payload of a medium is never printed.
+impl fmt::Debug for Medium {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Bytes(bytes) => f.debug_tuple("Bytes").field(&bytes.len()).finish(),
+            Self::Disc(disc) => f.debug_tuple("Disc").field(&disc.lead_out()).finish(),
+        }
+    }
+}
+
+impl Medium {
+    /// The bytes of a medium that is one run of them.
+    #[must_use]
+    pub const fn bytes(&self) -> Option<&Arc<[u8]>> {
+        match self {
+            Self::Bytes(bytes) => Some(bytes),
+            Self::Disc(_) => None,
+        }
+    }
+
+    /// The bytes for the slot `role`, which takes no disc.
+    ///
+    /// # Errors
+    /// Refuses a disc.
+    pub fn bytes_for(&self, role: &str) -> Result<&Arc<[u8]>, StartError> {
+        self.bytes()
+            .ok_or_else(|| StartError::NoSlot { role: role.into() })
+    }
 }
 
 impl Content {
@@ -330,7 +363,8 @@ impl StartRequest<'_> {
         images: &[Image],
     ) -> Result<Vec<(Vec<u8>, PathBuf)>, FirmwareError> {
         let refuse = |fault| FirmwareError { family, fault };
-        let folder = Folder::scan(self.firmware).unwrap_or_default();
+        let slots: Vec<_> = images.iter().map(|image| image.slot).collect();
+        let folder = Folder::scan_for(self.firmware, &slots).unwrap_or_default();
         let mut missing = Vec::new();
         let mut found = Vec::new();
         for &image in images {

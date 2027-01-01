@@ -21,8 +21,15 @@ use std::{
     time::Duration,
 };
 
+use top_activity::{Area, Level};
 use top_content::{Locator, Source};
-use top_runtime::{Clock as _, attachment::Attachment, config::Config, input::InputProvider};
+use top_runtime::{
+    Clock as _,
+    attachment::Attachment,
+    config::Config,
+    firmware::identity::{self, Activity, Guard},
+    input::InputProvider,
+};
 use top_ui::game_list::GameId;
 
 use super::Desktop;
@@ -92,25 +99,25 @@ impl Load {
             .spawn(move || {
                 // A panic still answers, with its message, so the dialog and
                 // the log can name it.
-                let result =
-                    panic::catch_unwind(AssertUnwindSafe(prepare)).unwrap_or_else(|payload| {
-                        Err(launch::Refusal {
-                            locator: Box::new(failed),
-                            key: None,
-                            choose_system: false,
-                            disc_choice: None,
-                            lynx_geometry: None,
-                            libretro_choice: None,
-                            a5200_scheme: None,
-                            a8_type: None,
-                            nes_board: None,
-                            pce_order: None,
-                            a7800_board: None,
-                            problem: Box::new(Problem::worker_stopped(panic_message(
-                                payload.as_ref(),
-                            ))),
-                        })
-                    });
+                let result = panic::catch_unwind(AssertUnwindSafe(|| {
+                    identity::observed(firmware_steps(&worker), prepare)
+                }))
+                .unwrap_or_else(|payload| {
+                    Err(launch::Refusal {
+                        locator: Box::new(failed),
+                        key: None,
+                        choose_system: false,
+                        disc_choice: None,
+                        lynx_geometry: None,
+                        libretro_choice: None,
+                        a5200_scheme: None,
+                        a8_type: None,
+                        nes_board: None,
+                        pce_order: None,
+                        a7800_board: None,
+                        problem: Box::new(Problem::worker_stopped(panic_message(payload.as_ref()))),
+                    })
+                });
                 // A closed receiver is a superseded load, already logged.
                 let _ = send.send((result, worker.step("prepared_result_wait")));
             })?;
@@ -176,12 +183,37 @@ impl Load {
     }
 }
 
+/// Time each search for firmware of a launch, whichever family makes it, and
+/// each firmware file that is downloaded from the cloud.
+fn firmware_steps(trace: &Trace) -> impl Fn(Activity<'_>) -> Guard + 'static {
+    let trace = trace.clone();
+    move |activity| {
+        let step = match activity {
+            Activity::Search(_) => "firmware_scan",
+            Activity::Read { cloud: true, .. } => "firmware_download",
+            Activity::Read { cloud: false, .. } => return None,
+        };
+        Some(Box::new(trace.step(step)?))
+    }
+}
+
 /// Whether a setting that preparation reads differs.
 pub(super) fn staging_changed(old: &Config, new: &Config) -> bool {
     old.bios != new.bios
         || old.options != new.options
         || old.game_options != new.game_options
         || old.game_boards != new.game_boards
+}
+
+/// How much a line of the launch log matters in the console window.
+fn launch_level(line: &str) -> Level {
+    if line.starts_with("Launch failed") || line.starts_with("Runtime stopped") {
+        Level::Error
+    } else if line.starts_with("Launch slow") {
+        Level::Warn
+    } else {
+        Level::Info
+    }
 }
 
 impl<I: InputProvider + Clone + 'static> Desktop<I> {
@@ -271,7 +303,11 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
         let _write = self.load_trace.step("launch_log_write");
         // One event per line, whatever a path or an error contains.
         let line = crate::load_error::one_line(&message.to_string(), LOG_LINE_CHARS);
-        super::say(&line);
+        crate::diagnostic_log::console_as(
+            launch_level(&line),
+            Area::Game,
+            format_args!("topemu: {line}"),
+        );
         if self.config.settings.save_diagnostic_logs
             && let Err(error) = crate::diagnostic_log::launch_event(
                 &self.diagnostic_directory(),
@@ -457,18 +493,20 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
                 drop(queued);
                 let fallback = fallback.as_ref().map(|(key, files)| (key.as_str(), files));
                 let _prepare = trace.step("prepare_total");
-                let staged = if let (Reopen::Mvs, Locator::File(source)) = (&request, &owned) {
-                    launch::stage_mvs(&config, &folders, source, &trace)
-                } else {
-                    launch::stage_located(
-                        &config,
-                        &folders,
-                        &owned,
-                        entry.as_ref(),
-                        fallback,
-                        &trace,
-                    )
-                };
+                let staged = identity::second_look(|| {
+                    if let (Reopen::Mvs, Locator::File(source)) = (&request, &owned) {
+                        launch::stage_mvs(&config, &folders, source, &trace)
+                    } else {
+                        launch::stage_located(
+                            &config,
+                            &folders,
+                            &owned,
+                            entry.as_ref(),
+                            fallback,
+                            &trace,
+                        )
+                    }
+                });
                 let mut staged = match staged {
                     Ok(staged) => staged,
                     Err(refusal) => {
@@ -507,7 +545,9 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
         let source = rom
             .clone()
             .unwrap_or_else(|| Source::file(core_path.clone()));
-        self.request_disc(source, move |config, folders, source, trace| {
+        // Not `request_disc`: a core keeps the game it was given, and uses no
+        // firmware of the BIOS page.
+        self.request_preparation(source, move |config, folders, source, trace| {
             let lookup = launch::libretro::CoreLookup::scan(folders, config);
             let path = lookup.resolve(&core_path).map_err(|error| {
                 let error = top_libretro_host::LoadError::Path(error);
@@ -527,7 +567,7 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
                 &std::collections::BTreeMap::new(),
             )?;
             staged.trace = trace.clone();
-            Ok(staged)
+            Ok(Prepared::Game(Box::new(staged)))
         });
     }
 
@@ -573,7 +613,7 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
         &mut self,
         disc: Option<(Source, launch::ngcd::Candidate, top_content::DiscFamily)>,
     ) {
-        let (source, imported, family) = disc.map_or_else(
+        let (source, mut imported, family) = disc.map_or_else(
             || {
                 (
                     Source::file(launch::ngcd::PLAYER),
@@ -583,8 +623,12 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
             },
             |(source, imported, family)| (source, Some(imported), family),
         );
+        let path = imported.as_ref().map(|imported| imported.path.clone());
         self.request_disc(source, move |config, folders, source, trace| {
-            launch::stage_selected_disc(config, folders, source, imported, family, trace)
+            let disc = imported
+                .take()
+                .or_else(|| launch::ngcd::Candidate::inspect(path.as_deref()?, folders, config));
+            launch::stage_selected_disc(config, folders, source, disc, family, trace)
         });
     }
 
@@ -644,15 +688,18 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
         });
     }
 
+    /// `prepare` runs again if it read firmware that was replaced by a file
+    /// with the same size and time.
     fn request_disc(
         &mut self,
         source: Source,
-        prepare: impl FnOnce(&Config, &crate::folders::Folders, &Source, &Trace) -> Result
+        mut prepare: impl FnMut(&Config, &crate::folders::Folders, &Source, &Trace) -> Result
         + Send
         + 'static,
     ) {
         self.request_preparation(source, move |config, folders, source, trace| {
-            prepare(config, folders, source, trace).map(|staged| Prepared::Game(Box::new(staged)))
+            identity::second_look(|| prepare(config, folders, source, trace))
+                .map(|staged| Prepared::Game(Box::new(staged)))
         });
     }
 
@@ -749,6 +796,36 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_failed_launch_is_an_error_in_the_console_window() {
+        assert_eq!(
+            launch_level("Launch failed: game kind=io: no"),
+            Level::Error
+        );
+        assert_eq!(launch_level("Launch slow: game took 9.0 s"), Level::Warn);
+        assert_eq!(launch_level("Launch started: game"), Level::Info);
+    }
+
+    #[test]
+    fn a_launch_times_every_search_for_firmware() {
+        let folder = tempfile::tempdir().unwrap();
+        std::fs::write(folder.path().join("bios.bin"), vec![1; 0x2_0000]).unwrap();
+        let started = std::time::Instant::now();
+        let ticks = std::sync::atomic::AtomicU64::new(0);
+        let trace = crate::load_trace::Trace::with_clock(move || {
+            started + Duration::from_secs(ticks.fetch_add(1, std::sync::atomic::Ordering::Relaxed))
+        });
+        identity::observed(firmware_steps(&trace), || {
+            let _ = top_runtime::firmware::Folder::scan(folder.path());
+        });
+        let slow = trace.launched().expect("every reading takes a second");
+        assert!(
+            slow.steps.iter().any(|step| step.name == "firmware_scan"),
+            "{:?}",
+            slow.steps
+        );
+    }
 
     #[test]
     fn a_blocked_load_can_be_polled_and_abandoned_without_waiting() {

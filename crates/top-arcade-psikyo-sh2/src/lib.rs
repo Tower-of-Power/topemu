@@ -14,8 +14,8 @@
 //! # Modules
 //! `board` is the PS3-V1 board and its event loop. `bus` decodes the
 //! external bus and owns accesses in progress, `bsc` gives their length,
-//! `input` the contacts and `video` the memory of the video chip. The
-//! picture and the sound are not connected yet.
+//! `input` the contacts and `video` the memory of the video chip. `picture`
+//! draws its lines. The sound is not connected yet.
 //! `profile` says which video chip, raster and wiring can go together.
 //! `clock` holds the tick grid, its conversions and the beam. `event` holds
 //! the order of events that share a tick, the owners of the interrupt pins
@@ -51,6 +51,9 @@ mod bus;
 mod clock;
 mod event;
 mod input;
+mod picture;
+#[cfg(test)]
+mod picture_tests;
 mod profile;
 #[cfg(test)]
 mod tests;
@@ -61,4 +64,5 @@ pub use bus::{Counters, Media};
 pub use clock::{Beam, Clock, FM_CLOCKS, SAMPLE_CLOCKS};
 pub use event::{Event, Irq, Owner, Pending};
 pub use input::{Contacts, Region};
+pub use picture::VideoCounters;
 pub use profile::{BoardKind, Harness, Profile, ProfileError, Raster, VideoChip};
