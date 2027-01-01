@@ -23,6 +23,9 @@ use crate::{
 const YM2151: ([u8; 4], u16) = (*b"YM21", 1);
 /// Longer than any instruction, in T-11 clocks.
 const INSTRUCTION: u64 = 200;
+/// The first tick that a saved board cannot have, 29 years after power-on. No
+/// sum of a tick and a period wraps below it.
+pub(crate) const MAX_TICK: u64 = 1 << 62;
 
 pub(crate) fn ram(unit: u8, key: u8, size: usize) -> MemBlock {
     MemBlock::new(
@@ -167,7 +170,8 @@ impl Scalars {
 
 impl Main {
     fn valid(&self) -> bool {
-        self.at >= self.tick
+        self.tick < MAX_TICK
+            && self.at >= self.tick
             && self.at - self.tick <= INSTRUCTION * T11_CLOCK
             && self.watchdog >= self.tick
             && self.watchdog <= self.at.saturating_add(WATCHDOG)
