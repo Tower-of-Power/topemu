@@ -1,0 +1,30 @@
+---
+system: arcade
+component: "Irem sound board ports and analogue part"
+question: "What do the unused port 2 bits read, and what are the exact levels of the mix?"
+impact: low
+filed_from: "[Board research](../research/irem-m52/README.md)"
+---
+<!-- SPDX-License-Identifier: MPL-2.0 -->
+# U-6591 — Irem sound board ports and analogue part
+
+## Question
+
+What do the unused port 2 bits read, and what are the exact levels of the mix?
+
+## Why it matters
+
+Affects balance between speech and tones. The programs do not seem to use the port bits.
+
+## What the references say
+
+See the [source list](../research/irem-m52/README.md#evidence).
+Reference [1] `irem.cpp:160,192,466-540` (single-source) reads port 2 as zero, mixes the small board through its resistor and filter values, and gives the large board equal gains. It has the drum circuit only for the later M62 board.
+
+## How it could be settled
+
+Record line output of a board for each chip alone.
+
+## Current implementation choice
+
+Integer approximation of the values in [1]. Drum triggers are stored and have no sound.
