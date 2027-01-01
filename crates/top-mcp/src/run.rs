@@ -101,6 +101,7 @@ impl Session {
             let Some(reason) = reason else {
                 outcome.frames += 1;
                 self.frame += 1;
+                self.turn()?;
                 outcome.halt = self.condition_fault()?;
                 if outcome.halt.is_some() {
                     break;
@@ -111,6 +112,7 @@ impl Session {
             if reason.field_finalized {
                 outcome.frames += 1;
                 self.frame += 1;
+                self.turn()?;
                 if outcome.halt.is_none() {
                     outcome.halt = self.condition_fault()?;
                 }

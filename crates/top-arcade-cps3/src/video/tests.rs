@@ -129,9 +129,10 @@ impl Video {
         let io = &self.regs.ss;
         let ram = self.ss.bytes();
         let le = |i| usize::from(u16::from_le_bytes([ram[i], ram[i + 1]]));
-        let y = y + usize::from(io[0x11] & 1) * 256;
+        let scroll = |i| usize::from(u16::from_le_bytes([io[i], io[i + 1]]));
+        let y = (y + usize::from(self.regs.vertical[0]) + scroll(0x10) + 3) & 511;
         let shift = le(0x2000 + ((y + 511) & 511) * 2);
-        let x = (x + shift + usize::from(u16::from_le_bytes([io[7], io[8]]))) & 511;
+        let x = (x + usize::from(self.regs.horizontal[0]) + scroll(7) + 502 + shift) & 511;
         let cell = le((y / 8 * 64 + x / 8) * 2);
         let u = (x & 7) ^ if cell & 0x8000 != 0 { 7 } else { 0 };
         let v = (y & 7) ^ if cell & 0x4000 != 0 { 7 } else { 0 };
@@ -247,7 +248,8 @@ fn change(v: &mut Video, r: &mut Random, flash: &Storage, at: u64) {
         7 => v.write(0x0505_0001 + 2 * r.index(22), r.byte() & 1, at, 1),
         8 => {
             let i = [
-                r.index(512),
+                // Near the map rows that the lines under test show.
+                0x100 + r.index(512),
                 0x2000 + r.index(1024),
                 0x4000 + r.index(0x4000),
             ][r.index(3)];
@@ -345,6 +347,141 @@ fn compare(seed: u64, wide: bool) {
         .filter(|&i| expected[i] != v.frame.bytes()[i])
         .collect();
     assert!(wrong.is_empty(), "seed {seed}: first byte {:?}", wrong[0]);
+}
+
+/// A black picture with one text cell, which has one lit dot in its first
+/// column and row.
+#[derive(Clone, Copy)]
+struct Text {
+    /// First dot and first line of the picture.
+    start: [u16; 2],
+    end: u16,
+    clock: u16,
+    scroll: [i16; 2],
+    /// Map row and its shift.
+    shifts: &'static [(usize, u8)],
+    /// Column and row of the cell.
+    cell: [usize; 2],
+}
+
+/// The values that the games program for the standard picture.
+const STANDARD: Text = Text {
+    start: [111, 21],
+    end: 495,
+    clock: 3,
+    scroll: [-101, -24],
+    shifts: &[],
+    cell: [0, 0],
+};
+
+impl Text {
+    /// Draw one field and list the lit dots.
+    fn lit(self) -> Vec<[usize; 2]> {
+        let mut v = Video::new();
+        register(&mut v, 0x62, self.start[0], 0);
+        register(&mut v, 0x64, self.end, 0);
+        register(&mut v, 0x72, self.start[1], 0);
+        register(&mut v, 0x80, self.clock, 0);
+        for (i, value) in [7, 0x10].into_iter().zip(self.scroll) {
+            for (j, b) in value.to_le_bytes().into_iter().enumerate() {
+                v.write(0x0505_0001 + 2 * (i + j), b, 0, 1);
+            }
+        }
+        let [column, row] = self.cell;
+        let mut ss = |i: usize, b| v.write(0x0504_0001 + 2 * i, b, 0, 1);
+        ss((row * 64 + column) * 2, 1);
+        ss(0x4000 + 32, 1);
+        for &(row, shift) in self.shifts {
+            ss(0x2000 + 2 * row, shift);
+        }
+        v.write(0x0408_0003, 31, 0, 1);
+        v.regs.beam = FIELD - 1;
+        v.begin();
+        for line in 0..FIELD / LINE {
+            if line != 0 {
+                v.regs.beam = line * LINE - 1;
+            }
+            v.crystal(0, &mut |_, _| ());
+        }
+        let width = if v.regs.wide { WIDE_WIDTH } else { WIDTH };
+        let dots = v.frame.bytes()[..width * HEIGHT * 3].chunks_exact(3);
+        dots.enumerate()
+            .filter(|(_, rgb)| *rgb != [0; 3])
+            .map(|(i, _)| [i % width, i / width])
+            .collect()
+    }
+}
+
+// The positions below are worked out by hand from note 6 of the module.
+
+#[test]
+fn text_of_the_standard_picture_starts_at_its_first_dot() {
+    assert_eq!(STANDARD.lit(), [[0, 0]]);
+    let cell = [24, 27];
+    assert_eq!(Text { cell, ..STANDARD }.lit(), [[192, 216]]);
+}
+
+#[test]
+fn text_scroll_bit_eight_selects_the_other_half_of_the_map() {
+    let other = Text {
+        scroll: [-101, -280],
+        ..STANDARD
+    };
+    // Map row 256 is the first row of cell row 32.
+    let cell = [0, 32];
+    assert_eq!(Text { cell, ..other }.lit(), [[0, 0]]);
+    assert!(Text { cell, ..STANDARD }.lit().is_empty());
+    assert!(other.lit().is_empty());
+}
+
+#[test]
+fn text_follows_the_start_of_the_picture() {
+    // Ten dots later: column 10 is first, so column 16 is at dot 6.
+    let late = Text {
+        start: [121, 21],
+        cell: [2, 0],
+        ..STANDARD
+    };
+    assert_eq!(late.lit(), [[6, 0]]);
+    // Four lines later: row 4 is first, so row 8 is at line 4.
+    let low = Text {
+        start: [111, 25],
+        cell: [0, 1],
+        ..STANDARD
+    };
+    assert_eq!(low.lit(), [[0, 4]]);
+    // The wide values of the games put column 1 first (open in U-5693).
+    let wide = Text {
+        start: [118, 21],
+        end: 613,
+        clock: 5,
+        scroll: [-107, -24],
+        cell: [1, 0],
+        ..STANDARD
+    };
+    assert_eq!(wide.lit(), [[7, 0]]);
+}
+
+#[test]
+fn text_scrolls_by_single_dots_and_wraps() {
+    // Column 502 is first, so column 0 is at dot 10. Row 3 is first and
+    // row 8 is at line 5.
+    let moved = Text {
+        scroll: [-111, -21],
+        cell: [0, 1],
+        ..STANDARD
+    };
+    assert_eq!(moved.lit(), [[10, 5]]);
+}
+
+#[test]
+fn text_row_shift_comes_from_the_row_above() {
+    let shifted = Text {
+        shifts: &[(7, 3), (8, 100)],
+        cell: [1, 1],
+        ..STANDARD
+    };
+    assert_eq!(shifted.lit(), [[5, 8]]);
 }
 
 #[test]

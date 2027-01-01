@@ -56,6 +56,22 @@ fn audio_buffer_targets_round_trip_and_default_is_omitted() {
 }
 
 #[test]
+fn a_syntax_error_says_where_it_is_and_does_not_quote_the_line() {
+    let scratch = Scratch::new();
+    let path = scratch.0.join("config.toml");
+    for value in ["dummysecret", "\"dummysecret", "'dummysecret\" x"] {
+        let source = format!("version = 1\n[retroachievements]\ntoken = {value}\n");
+        fs::write(&path, source).unwrap();
+        let Err(error) = ConfigFile::open(path.clone()) else {
+            panic!("{value} was read");
+        };
+        let text = error.to_string();
+        assert!(text.contains(" at line "), "{text}");
+        assert!(!text.contains("dummysecret"), "{text}");
+    }
+}
+
+#[test]
 fn malformed_audio_buffer_targets_warn_and_survive_unrelated_edits() {
     let scratch = Scratch::new();
     let path = scratch.0.join("config.toml");

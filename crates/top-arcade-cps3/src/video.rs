@@ -19,6 +19,12 @@
 //!    field by four. A 495-dot interval leaves the last nominal dot blank.
 //! 5. `scan.rs` composes whole lines and draws the passed dots before
 //!    each change of the live state.
+//! 6. SS scroll counts from the sync, not from the first visible dot:
+//!    column = dot + 07/08 - 10 + row shift, row = line + 10/11 + 3, both
+//!    modulo 512. The standard picture starts at dot 111 and line 21 with
+//!    scroll -101 and -24, so it starts at column 0 and row 0. Scroll -280
+//!    selects the other 256 rows. The row shift is the entry of the row
+//!    above. Both constants come from that one timing (U-5693).
 //!
 //! # Known unknowns
 //! U-5690–5695. Geometry is sampled at the active field boundary. Timing
@@ -132,6 +138,15 @@ impl Display {
             self.vertical = v;
         }
     }
+
+    /// Column and row of the SS map at the first dot of the picture,
+    /// before the row shift.
+    fn text_origin(&self) -> [usize; 2] {
+        let scroll = |i| u16::from_le_bytes([self.ss[i], self.ss[i + 1]]);
+        let column = self.horizontal[0].wrapping_add(scroll(7)).wrapping_sub(10);
+        let row = self.vertical[0].wrapping_add(scroll(0x10)).wrapping_add(3);
+        [column, row].map(|v| usize::from(v & 511))
+    }
 }
 
 pub(super) struct Video {
@@ -227,9 +242,9 @@ impl Video {
         LINE - self.regs.beam % LINE
     }
 
-    /// Pass a crystal period that does not start a line.
-    pub(super) fn coast(&mut self) {
-        self.regs.beam += 1;
+    /// Pass crystal periods that do not start a line.
+    pub(super) fn coast(&mut self, periods: u32) {
+        self.regs.beam += periods;
     }
 
     pub(super) fn crystal(&mut self, at: u64, emit: &mut impl FnMut(u64, Event)) -> bool {
