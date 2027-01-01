@@ -25,10 +25,15 @@ whether the board has these changes, and calls the arrangement of the star ROMs 
 flipped picture it moves the text, the stars and the sprites by different distances. It does not
 know whether the work RAM has 4 KiB or repeats 2 KiB.
 
+The program of the set `alpha1v` reads 7107h in its third instruction, after the 28 KiB that the
+set fills, and jumps to 62E0h when bit 0 is high. The bytes there are not a routine, so a working
+board must answer with bit 0 low. What answers, an empty socket or another device, is not known.
+
 ## How it could be settled
 
 Photograph the board and trace the changed connections, or compare with a recording of a cabinet.
 
 ## Current implementation choice
 
-Follow [1], except for the flipped picture, where the layers stay together as on the M52.
+Follow [1], except for the flipped picture, where the layers stay together as on the M52. Reads of
+7000h to 7FFFh return 0.

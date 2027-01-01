@@ -76,9 +76,9 @@ fn the_program_and_the_work_ram_are_larger() {
     put(&mut board, 0xe000, &[1]);
     put(&mut board, 0xefff, &[2]);
     put(&mut board, 0xf000, &[3]);
-    let read = [0x6fff, 0x7000, 0xe000, 0xefff, 0xf000, 0xc800];
+    let read = [0x6fff, 0x7107, 0xe000, 0xefff, 0xf000, 0xc800];
     let read = read.map(|at| board.hw.read(at));
-    assert_eq!(read, [0x5a, 0xff, 1, 2, 0xff, 0xff]);
+    assert_eq!(read, [0x5a, 0, 1, 2, 0xff, 0xff]);
     board.hw.output(0x40, 0x85);
     assert_eq!(board.hw.read(0x8800), 3);
     board.advance(272 * LINE_TICKS - 1, |_, _| {});

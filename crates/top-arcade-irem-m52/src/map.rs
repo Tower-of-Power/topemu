@@ -19,6 +19,11 @@
 //! 3. **Mirrors.** The M52 repeats the ports up to d7ff. The source gives only
 //!    the first address of each port for the other boards. Here all have the
 //!    mirrors, and the known programs use the first addresses. Model choice.
+//! 4. **Empty socket of Alpha One.** The first instructions of the program
+//!    read 7107, after its last ROM, and continue only when bit 0 is low. The
+//!    other branch enters data. So 7000–7fff reads as 0 on this board, see
+//!    [U-6583](../../../docs/unknowns/U-6583-alpha-one-board.md). Other
+//!    addresses without a device read as ff. Model choice.
 //!
 //! ## References
 //!
@@ -38,6 +43,7 @@ impl Hardware {
             return byte;
         }
         match addr {
+            0x7000..=0x7fff if self.video == Video::Alpha => 0,
             0x8000..=0xcfff => match self.video {
                 Video::M52 | Video::Alpha => m52::read(self, addr),
                 Video::M57 => m57::read(self, addr),
