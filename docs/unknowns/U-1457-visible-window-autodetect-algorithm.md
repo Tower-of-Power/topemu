@@ -31,6 +31,6 @@ Use synthetic guests with fixed 262/312 lines, variable lengths, absent VBLANK, 
 
 ## Current implementation choice
 
-Cut on VSYNC fall after at least two horizontal wraps while high. Force a marked cut at 675 wraps since the previous cut unless the same boundary has a qualifying fall. Physical receiver lock thresholds remain open in [U-1411](U-1411-tia-vsync.md).
+Cut on the fall of a VSYNC pulse of at least one line, but not before the 20th horizontal wrap after another one. Force a marked cut at 675 wraps since the previous cut unless the same boundary has a qualifying fall. Physical receiver lock thresholds remain open in [U-1411](U-1411-tia-vsync.md).
 
 User crop takes precedence over a calibrated absolute catalogue window, then automatic detection. Start with line 23 and height 228 for the 60 class or line 32 and height 274 for the 50 class. Follow the unblanked picture extent, using non-black pixels if VBLANK never asserts. Lock after three consecutive matching complete aligned fields. Ignore shifts within one line at both edges. Require eight consecutive matching candidates to move farther. The window never changes the console clock or field cut.

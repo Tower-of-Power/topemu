@@ -361,6 +361,10 @@ settings-diagnostics = Diagnóstico
 settings-diagnostic-logs = Guardar registros de diagnóstico
 # Context: Folders page, help under "Save diagnostic logs". ~ stands for the home folder. Room: two lines.
 settings-diagnostic-logs-help = Guarda un registro por partida en la carpeta Registros. Las rutas de tu carpeta personal se muestran como ~. Adjunta un registro al informar de un problema.
+# Context: Folders page, Diagnostics: check box that opens a second window, like a terminal, which lists what the program does. Room: ~28 characters.
+settings-console-window = Abrir la ventana de la consola
+# Context: Folders page, help under "Open the console window". Room: two lines.
+settings-console-window-help = Una ventana aparte muestra todo lo que hace { -product-name }, y durante cuánto tiempo, desde el momento en que se abre. Úsala para encontrar qué va lento o qué falló.
 
 ## Hotkeys page.
 

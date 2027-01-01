@@ -38,6 +38,7 @@ use std::{
 use serde::{Deserialize, Serialize};
 use sha1::Sha1;
 use sha2::{Digest, Sha256};
+use top_activity::{Step, small_step};
 
 /// The age from which a modification time identifies a file's content. File
 /// systems of memory cards count in steps of two seconds.
@@ -736,14 +737,24 @@ pub(super) fn begin(activity: Activity<'_>) -> Guard {
     observer(activity)
 }
 
-/// Every open of a firmware file passes here. Keep the guard while it is read.
-pub(super) fn opening(file: &Path, cloud: bool) -> Guard {
+/// A firmware file that is being read.
+pub(super) struct Opening {
+    _activity: Guard,
+    _step: Step,
+}
+
+/// Every open of a firmware file passes here. Keep the answer while it is read.
+pub(super) fn opening(file: &Path, cloud: bool) -> Opening {
     for (folder, opened) in watches().iter_mut() {
         if file.starts_with(folder) {
             opened.push(file.to_owned());
         }
     }
-    begin(Activity::Read { file, cloud })
+    let place = if cloud { " from the cloud" } else { "" };
+    Opening {
+        _activity: begin(Activity::Read { file, cloud }),
+        _step: small_step!(Firmware, "Read {}{place}", file.display()),
+    }
 }
 
 #[cfg(test)]

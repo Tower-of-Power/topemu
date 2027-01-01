@@ -358,6 +358,10 @@ settings-diagnostics = Diagnostics
 settings-diagnostic-logs = Save diagnostic logs
 # Context: Folders page, help under "Save diagnostic logs". ~ stands for the home folder. Room: two lines.
 settings-diagnostic-logs-help = Saves one log per game run in the Logs folder. Paths in your home folder are shown as ~. Attach a log when reporting a problem.
+# Context: Folders page, Diagnostics: check box that opens a second window, like a terminal, which lists what the program does. Room: ~28 characters.
+settings-console-window = Open the console window
+# Context: Folders page, help under "Open the console window". Room: two lines.
+settings-console-window-help = A separate window lists everything { -product-name } does, and for how long, from the moment it opens. Use it to find what is slow or what failed.
 
 ## Hotkeys page.
 

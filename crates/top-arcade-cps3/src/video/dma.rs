@@ -102,6 +102,11 @@ impl Character {
         (self.words[0] >> 21) & 7
     }
 
+    /// The pen that the next beat can write.
+    fn target(&self) -> Option<usize> {
+        (self.stage == 3).then_some(self.destination as usize)
+    }
+
     fn command(&mut self, ram: &MemBlock) {
         if self.cursor >= CAPACITY {
             self.active = false;
@@ -343,6 +348,21 @@ impl Video {
         self.regs.dma.occupied()
     }
 
+    /// End of the open beat or of the list capture, whichever is first.
+    pub(crate) fn deadline(&self) -> u64 {
+        let dma = &self.regs.dma;
+        [dma.list, dma.due]
+            .into_iter()
+            .filter(|&at| at != 0)
+            .fold(u64::MAX, u64::min)
+    }
+
+    /// Whether an engine wants the port for its next beat.
+    pub(crate) fn waiting(&self) -> bool {
+        let dma = &self.regs.dma;
+        dma.due == 0 && (dma.character.active || dma.palette.left != 0)
+    }
+
     pub(crate) fn grant(&mut self, at: u64, clocks: u16) {
         let dma = &mut self.regs.dma;
         if dma.character.active || dma.palette.left != 0 {
@@ -357,6 +377,13 @@ impl Video {
         flash: &Storage,
         emit: &mut impl FnMut(u64, Event),
     ) -> [Option<Transfer>; 2] {
+        if self.regs.dma.due != 0 && self.regs.dma.due == at {
+            if self.regs.dma.palette_turn {
+                self.draw();
+            } else if let Some(pen) = self.regs.dma.character.target() {
+                self.disturb_cell(pen);
+            }
+        }
         let dma = &mut self.regs.dma;
         let mut done = [None; 2];
         if dma.list != 0 && dma.list == at {

@@ -18,6 +18,7 @@ use std::{
     time::{Duration, Instant},
 };
 
+use top_activity::step;
 use top_i18n::{LocaleSnapshot, t};
 use top_runtime::{
     config::Config,
@@ -141,6 +142,7 @@ impl Job {
     }
 
     fn run(&self) {
+        let _step = step!(Firmware, "Check the BIOS folder");
         let blank = top_i18n::with_locale(&self.locale, || self.blank_rows());
         let mut gradual = Gradual::default();
         let mut limit = Limit::Known;

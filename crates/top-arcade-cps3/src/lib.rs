@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: MPL-2.0
-//! Capcom CP System III — DL-3229 cartridge and `NoCD` motherboard.
+//! Capcom CP System III — DL-3229 cartridge and motherboard.
 //!
 //! # Used in
-//! Preinstalled cabinets. The machine supplies validated chips, cabinet
-//! contacts and the key of the security cartridge (`cartridge.rs`).
+//! Cabinets with supplied flash, and with a CD-ROM drive that installs it
+//! (`disc.rs`). The machine supplies validated chips, cabinet contacts and
+//! the key of the security cartridge (`cartridge.rs`).
 //!
 //! # Overview
 //! The SH-2 runs at 25 MHz on a 175 MHz Arcade grid. The separate video
@@ -17,6 +18,7 @@
 //! 040E0000 PCM RW    04100000 tile RW     04200000 SIMM aperture RW
 //! 05000000 inputs R  05000008 meters W    05001000 EEPROM RW
 //! 05040000 SS RW     05050000 SS regs W   05100000/05110000 IRQ clear W
+//! 05140000 SCSI RW
 //! 06000000 program SIMM 1 RW              06800000 program SIMM 2 RW
 //! ```
 //!
@@ -32,6 +34,8 @@
 //!    and its upper bank share one 17-bit index space (single-source \[1]).
 //! 4. The board supplies widths, waits, flash latencies and DMA service
 //!    periods explicitly. No Sega bus timing is inherited.
+//!    Between line starts, PCM strobes and output samples the loop visits
+//!    only CPU edges. The result is that of a visit to every tick.
 //! 5. The diagnostic cabinet pulses SH-2 reset on the next CPU edge.
 //!    Flash, contacts, display and sound keep their clocks and contents.
 //!    The pending pin is saved before the CPU samples it (model, U-5681).
@@ -39,7 +43,7 @@
 //! # Known unknowns
 //! U-5680/5681 cover the SCU variant and bus pins. U-5682/5683/5685
 //! cover cartridge and storage. U-5690–5695 cover display and IRQ edges.
-//! U-5700/5701 cover PCM and U-5710 covers cabinet revisions.
+//! U-5684 covers the drive, U-5700/5701 cover PCM and U-5710 covers cabinet revisions.
 //!
 //! # References
 //! - \[1] `docs/research/cps3/README.md:39–175,322–520`, including the
@@ -56,6 +60,7 @@ extern crate alloc;
 mod audio;
 mod bus;
 mod cartridge;
+mod disc;
 mod flash;
 mod input;
 mod state;
@@ -63,6 +68,7 @@ mod video;
 
 pub use bus::{Port, Timing};
 pub use cartridge::{AccessClass, Cartridge, Mode};
+pub use disc::DiscScalars;
 pub use flash::{CHIP_BYTES, Chip, SaveImage};
 pub use input::Inputs;
 pub use state::{Config, Scalars};
@@ -70,8 +76,9 @@ pub use video::{HEIGHT, WIDE_WIDTH, WIDTH};
 
 use alloc::{boxed::Box, vec::Vec};
 use top_bus::{CycleKind, Size};
+use top_disc::{CdMedia, MediaFault};
 use top_sh7604::{FetchMask, Sh7604};
-use top_state::{MemBlock, MemClass, MemId, Pod, Put, Xxh64};
+use top_state::{MemBlock, MemClass, MemId, Pod, Put, StateError, Xxh64};
 use top_time::SH2_TICKS;
 
 pub const GRID_HZ: u32 = 175_000_000;
@@ -122,6 +129,7 @@ pub struct Board {
     video: video::Video,
     audio: audio::Audio,
     flash: flash::Storage,
+    disc: Option<disc::Disc>,
 }
 
 fn block(path: u8, key: u8, class: MemClass, len: usize) -> MemBlock {
@@ -185,7 +193,41 @@ impl Board {
             video: video::Video::new(),
             audio: audio::Audio::new(),
             flash,
+            disc: None,
         })
+    }
+
+    /// Connects the CD-ROM drive, with its disc in it. The identity of the
+    /// board stays the same: the machine identifies the disc.
+    #[must_use]
+    pub fn with_disc(mut self, media: CdMedia) -> Self {
+        self.disc = Some(disc::Disc::new(media, self.tick()));
+        self
+    }
+
+    /// State of the SCSI controller and the drive, which is no part of
+    /// [`Scalars`]. `None` without a drive.
+    #[must_use]
+    pub fn disc_scalars(&self) -> Option<DiscScalars> {
+        self.disc.as_ref().map(disc::Disc::scalars)
+    }
+
+    /// Takes the state of the controller and the drive back. Call it after
+    /// the scalars of the board have been loaded.
+    ///
+    /// # Errors
+    /// Refuses values out of reach, and any on a board without a drive.
+    pub fn load_disc(&mut self, state: &DiscScalars) -> Result<(), StateError> {
+        let at = self.tick();
+        let disc = self.disc.as_mut().ok_or(StateError::Identity)?;
+        disc.load(state, at)
+    }
+
+    /// Why the host could not read the disc. The drive stands still until a
+    /// state is loaded.
+    #[must_use]
+    pub fn media_fault(&self) -> Option<&MediaFault> {
+        self.disc.as_ref()?.fault.as_ref()
     }
 
     #[must_use]
@@ -240,39 +282,91 @@ impl Board {
     /// Process ticks in [current, target), up to the representable audio horizon.
     pub fn advance(&mut self, ticks: u64, emit: impl FnMut(u64, Event)) {
         self.run(ticks, false, emit);
+        self.settle_disc();
     }
 
     /// End the interval early just after a vertical blank edge so the
     /// caller can publish the complete raster before the next field.
     #[must_use]
     pub fn advance_to_blank(&mut self, ticks: u64, emit: impl FnMut(u64, Event)) -> bool {
-        self.run(ticks, true, emit)
+        let blank = self.run(ticks, true, emit);
+        self.settle_disc();
+        blank
+    }
+
+    fn settle_disc(&mut self) {
+        let at = self.tick();
+        if let Some(disc) = &mut self.disc {
+            disc.run_to(at);
+        }
     }
 
     fn run(&mut self, ticks: u64, stop_at_blank: bool, mut emit: impl FnMut(u64, Event)) -> bool {
         let target = self.tick().saturating_add(ticks).min(HORIZON);
-        while self.regs.tick < target {
-            let at = self.tick();
-            let mut blank = false;
-            if at % CLOCK == 0 {
-                self.bus_edge(&mut emit);
-            }
-            self.regs.phase += CRYSTAL_HZ;
-            if self.regs.phase > GRID_HZ {
-                self.regs.phase -= GRID_HZ;
-                blank = self.video.crystal(at, &mut emit);
-                if blank {
-                    self.set_irq(self.regs.irqs | 2, &mut emit);
-                }
-                self.audio.clock(at, &self.flash, &mut emit);
-            }
-            self.audio.project(at, &mut emit);
-            self.regs.tick += 1;
-            if stop_at_blank && blank {
-                return true;
+        let mut blank = false;
+        self.video.begin();
+        while self.regs.tick < target && !blank {
+            let event = self.next_event();
+            self.coast(event.min(target), &mut emit);
+            if event < target {
+                blank = self.step(&mut emit) && stop_at_blank;
             }
         }
-        false
+        self.video.draw();
+        self.audio.settle(self.regs.tick);
+        blank
+    }
+
+    /// First tick from now on with a line start, a PCM strobe or the end
+    /// of an output sample. Bus activity cannot move any of them.
+    fn next_event(&self) -> u64 {
+        let periods = self.video.line_left().min(self.audio.strobe_left());
+        let grid = u64::from(periods) * u64::from(GRID_HZ) - u64::from(self.regs.phase);
+        (self.regs.tick + grid / u64::from(CRYSTAL_HZ)).min(self.audio.next_output())
+    }
+
+    /// Process the CPU edges before `until`. Between events a crystal
+    /// period only moves the beam and the PCM divider. The last edge is
+    /// always visited, so a cut finds every clock up to date.
+    fn coast(&mut self, until: u64, emit: &mut impl FnMut(u64, Event)) {
+        let last = until.saturating_sub(1) / CLOCK * CLOCK;
+        while self.regs.tick < until {
+            let at = self.regs.tick;
+            let next = if at % CLOCK == 0 {
+                self.bus_edge(last, emit)
+            } else {
+                at.next_multiple_of(CLOCK)
+            }
+            .min(until);
+            let phase = u64::from(self.regs.phase) + (next - at) * u64::from(CRYSTAL_HZ);
+            let periods = (phase - 1) / u64::from(GRID_HZ);
+            // The rest is in 1..=GRID_HZ. No line ends before the event.
+            self.regs.phase = u32::try_from(phase - periods * u64::from(GRID_HZ)).unwrap_or(1);
+            self.video.coast(u32::try_from(periods).unwrap_or(0));
+            self.audio.coast(periods);
+            self.regs.tick = next;
+        }
+    }
+
+    /// Process one tick in full.
+    fn step(&mut self, emit: &mut impl FnMut(u64, Event)) -> bool {
+        let at = self.tick();
+        let mut blank = false;
+        if at % CLOCK == 0 {
+            self.bus_edge(at, emit);
+        }
+        self.regs.phase += CRYSTAL_HZ;
+        if self.regs.phase > GRID_HZ {
+            self.regs.phase -= GRID_HZ;
+            blank = self.video.crystal(at, emit);
+            if blank {
+                self.set_irq(self.regs.irqs | 2, emit);
+            }
+            self.audio.clock(at, &self.flash, emit);
+        }
+        self.audio.project(at, emit);
+        self.regs.tick += 1;
+        blank
     }
 }
 

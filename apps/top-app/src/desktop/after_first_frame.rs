@@ -17,16 +17,17 @@ use std::{
     thread,
 };
 
+use top_activity::step;
 use top_ui::settings::DataFolder;
 
 use super::{Desktop, diagnostics, fonts, library_meta};
 use crate::launch::libretro as launch_libretro;
 
-/// The names of the reads.
-const LIBRARY: &str = "library read";
-pub(super) const LIBRETRO: &str = "libretro cores";
-pub(super) const LOGS: &str = "log list";
-const FONT_PACK: &str = "font pack";
+/// The names of the reads, as the console shows them.
+const LIBRARY: &str = "Read the saved library";
+pub(super) const LIBRETRO: &str = "Look for libretro cores";
+pub(super) const LOGS: &str = "List the diagnostic logs";
+const FONT_PACK: &str = "Read the font pack";
 
 type Wake = Arc<dyn Fn() + Send + Sync>;
 
@@ -107,6 +108,10 @@ impl<I: super::input::InputProvider + Clone + 'static> Desktop<I> {
         apply: impl FnOnce(&mut Self, T) + Send + 'static,
     ) {
         let number = self.reads.supersede(name);
+        let work = move || {
+            let _step = step!(Files, "{name}");
+            work()
+        };
         let Some(wake) = self.reads.wake.clone() else {
             let result = work();
             apply(self, result);

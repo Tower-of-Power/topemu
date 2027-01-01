@@ -35,6 +35,8 @@ use std::{
 
 use zip::{ZipReadOptions, read::Config, result::ZipError, unstable::read::ZipIterable};
 
+use top_activity::small_step;
+
 use super::identity::{self, Activity, Identity, Source};
 use crate::ArchiveFormat;
 
@@ -95,7 +97,7 @@ pub struct ImageFile {
     len: u64,
     reader: Box<dyn Read>,
     /// The bytes of a loose file arrive while the caller reads.
-    _reading: identity::Guard,
+    _reading: Option<identity::Opening>,
 }
 
 impl ImageFile {
@@ -158,6 +160,7 @@ fn list(folder: &Path) -> io::Result<Vec<Source>> {
     if let Some(files) = identity::listed(folder) {
         return Ok(files);
     }
+    let _listing = small_step!(Firmware, "List {}", folder.display());
     let mut files: Vec<_> = fs::read_dir(folder)?
         .flatten()
         .filter_map(|entry| {
@@ -416,7 +419,7 @@ pub fn open(path: &Path) -> io::Result<ImageFile> {
         return Ok(ImageFile {
             len: meta.len(),
             reader: Box::new(file),
-            _reading: reading,
+            _reading: Some(reading),
         });
     };
     let mut found = None;

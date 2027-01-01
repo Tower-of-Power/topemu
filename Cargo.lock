@@ -3292,6 +3292,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "top-activity"
+version = "0.1.0"
+
+[[package]]
 name = "top-adb"
 version = "0.1.0"
 dependencies = [
@@ -3369,6 +3373,7 @@ dependencies = [
  "tempfile",
  "toml 0.9.12+spec-1.1.0",
  "top-achievements",
+ "top-activity",
  "top-cheats",
  "top-content",
  "top-gfx",
@@ -3452,9 +3457,12 @@ version = "0.1.0"
 dependencies = [
  "top-audio",
  "top-bus",
+ "top-disc",
+ "top-scsi-cdrom",
  "top-sh7604",
  "top-state",
  "top-time",
+ "top-wd33c93",
 ]
 
 [[package]]
@@ -3527,6 +3535,14 @@ dependencies = [
  "top-state",
  "top-time",
  "top-z80",
+]
+
+[[package]]
+name = "top-arcade-psikyo-sh2"
+version = "0.1.0"
+dependencies = [
+ "top-bus",
+ "top-time",
 ]
 
 [[package]]
@@ -3750,6 +3766,7 @@ dependencies = [
  "symphonia",
  "tempfile",
  "toml 0.9.12+spec-1.1.0",
+ "top-activity",
  "top-cart",
  "top-disc",
  "top-families",
@@ -5251,6 +5268,7 @@ dependencies = [
  "objc2-open-gl",
  "sdl3",
  "sdl3-sys",
+ "top-activity",
  "top-gfx",
  "top-gfx-sdl",
  "top-host-api",
@@ -5915,6 +5933,7 @@ dependencies = [
  "sha2 0.10.9",
  "tempfile",
  "toml 0.9.12+spec-1.1.0",
+ "top-activity",
  "top-cheats",
  "top-families",
  "top-gfx",
@@ -6056,6 +6075,14 @@ dependencies = [
 name = "top-w65c816"
 version = "0.1.0"
 dependencies = [
+ "top-state",
+]
+
+[[package]]
+name = "top-wd33c93"
+version = "0.1.0"
+dependencies = [
+ "top-scsi",
  "top-state",
 ]
 
