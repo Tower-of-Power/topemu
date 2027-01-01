@@ -605,6 +605,7 @@ impl Board {
         self.catch_up();
         self.charged = 0;
         self.passed = 0;
+        self.reach = 0;
         self.fetched = false;
     }
 
@@ -613,6 +614,24 @@ impl Board {
     fn settle(&mut self) {
         self.catch_up();
         self.reach = 0;
+    }
+
+    /// As [`Board::settle`], for a load. Registers that cannot change before
+    /// the end of the stretch answer where the devices are, and the stretch
+    /// goes on.
+    fn settle_load(&mut self, region: Region) {
+        if self.charged >= self.reach {
+            return self.settle();
+        }
+        match region {
+            Region::Interrupt(_) | Region::Dma(_) => {}
+            // The status register.
+            Region::Gpu(offset) if offset & 4 != 0 => {}
+            // A read of the mode clears flags in it. The counter moves, and
+            // has no interrupt before the end of the stretch.
+            Region::Timers(offset) if offset & 0xc != 4 => self.catch_up(),
+            _ => self.settle(),
+        }
     }
 
     /// Runs the devices to the last clock charged.
@@ -1118,7 +1137,7 @@ impl Bus for Board {
             Region::Scratchpad(offset) => peek(self.scratchpad.bytes(), offset, width),
             Region::Firmware(offset) => peek(&self.firmware, offset, width),
             _ => {
-                self.settle();
+                self.settle_load(region);
                 let value = self.read_device(region, width);
                 self.sync_interrupts();
                 value

@@ -135,9 +135,12 @@
 //!     run, or the clock of the next event: a display edge, a sound sample, an
 //!     interrupt of a timer, the end of a processor window, whatever the other
 //!     devices wait for, and the clock from which the host has to read a frame
-//!     of the disc. While a channel can run, it is one instruction. Memory,
-//!     picture, sound and the saved state are those of a machine that stops
-//!     after each instruction.
+//!     of the disc. While a channel can run, it is one instruction. A load
+//!     from the interrupt controller, the DMA controller, the status of the
+//!     graphics chip, or the counter or target of a timer does not end it:
+//!     only such an event changes the first three, and the devices catch up
+//!     before a timer answers. Memory, picture, sound and the saved state are
+//!     those of a machine that stops after each instruction.
 //!
 //! Debugger events and stops: [`debug`].
 //!
