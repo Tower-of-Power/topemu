@@ -149,7 +149,7 @@ pub(crate) fn switched_on(old: &Board, profile: &ConsoleProfile) -> Board {
 }
 
 /// A controller that finds the lid and the disc as they are.
-fn controller(identity: Identity, lid: &Lid) -> Controller {
+fn controller(identity: Identity, lid: Lid) -> Controller {
     let turning = !lid.is_open() && lid.disc().is_some();
     let mut drive = Controller::new(identity, turning);
     if lid.is_open() {
@@ -164,7 +164,7 @@ impl Console {
             identity,
             cdc: Cdc::new(),
             cd_events: None,
-            drive: controller(identity, &lid),
+            drive: controller(identity, lid),
             sectors: SectorMemory::new(SECTOR_ID),
             discs,
             lid,
@@ -402,7 +402,7 @@ impl Endpoint for Console {
 
     fn reset(&mut self, now: u64) {
         self.cdc = Cdc::new();
-        self.drive = controller(self.identity, &self.lid);
+        self.drive = controller(self.identity, self.lid);
         self.front.set_lines(FrontSockets::new().lines());
         self.serial = SerialPort::new();
         if let Some(link) = &mut self.serial_link {
