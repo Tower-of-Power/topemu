@@ -261,7 +261,7 @@ impl Wd33c93 {
         match command {
             ABORT => match self.step {
                 Step::AwaitFree | Step::Arbitrate | Step::Select => {
-                    self.lines = Lines::default();
+                    self.lines = Lines::RELEASED;
                     self.drive(bus);
                     self.finish(status::SELECTION_ABORTED);
                 }
@@ -286,7 +286,7 @@ impl Wd33c93 {
                 self.empty();
                 self.aborting = false;
                 self.connected = false;
-                self.lines = Lines::default();
+                self.lines = Lines::RELEASED;
                 self.drive(bus);
             }
             SELECT_ATN | SELECT if !self.connected => self.step = Step::AwaitFree,
@@ -337,7 +337,7 @@ impl Wd33c93 {
     fn let_go(&mut self, bus: &mut impl ScsiBus) {
         self.lines = Lines {
             atn: self.lines.atn,
-            ..Lines::default()
+            ..Lines::RELEASED
         };
         self.drive(bus);
     }
@@ -377,7 +377,7 @@ impl Wd33c93 {
                 return;
             }
             self.connected = false;
-            self.lines = Lines::default();
+            self.lines = Lines::RELEASED;
             self.drive(bus);
             self.finish(match self.step {
                 Step::Release => status::DONE,
@@ -502,7 +502,7 @@ impl Wd33c93 {
                 self.drive(bus);
             }
             Step::Select => {
-                self.lines = Lines::default();
+                self.lines = Lines::RELEASED;
                 self.drive(bus);
                 self.finish(status::TIME_OUT);
             }

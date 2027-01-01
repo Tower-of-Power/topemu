@@ -13,10 +13,13 @@ workspace = true
 [dependencies]
 top-audio = { path = "../top-audio" }
 top-bus = { path = "../top-bus" }
+top-disc = { path = "../top-disc" }
+top-scsi-cdrom = { path = "../top-scsi-cdrom" }
 top-sh7604 = { path = "../top-sh7604" }
 top-state = { path = "../top-state" }
 top-time = { path = "../top-time" }
+top-wd33c93 = { path = "../top-wd33c93" }
 
 [package.metadata.top-arch]
 layer = "family"
-deps = ["top-audio", "top-sh7604"]
+deps = ["top-audio", "top-disc", "top-scsi-cdrom", "top-sh7604", "top-wd33c93"]

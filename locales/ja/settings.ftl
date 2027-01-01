@@ -361,6 +361,10 @@ settings-diagnostics = 診断
 settings-diagnostic-logs = 診断ログを保存
 # Context: Folders page, help under "Save diagnostic logs". ~ stands for the home folder. Room: two lines.
 settings-diagnostic-logs-help = ゲームを起動するたびに「ログ」フォルダーへログを1つ保存します。ホームフォルダー内のパスは ~ で表示されます。問題を報告するときはログを添付してください。
+# Context: Folders page, Diagnostics: check box that opens a second window, like a terminal, which lists what the program does. Room: ~28 characters.
+settings-console-window = コンソールウィンドウを開く
+# Context: Folders page, help under "Open the console window". Room: two lines.
+settings-console-window-help = { -product-name } が起動した瞬間から行うすべての処理とその所要時間を、別のウィンドウに表示します。遅い処理や失敗した処理を調べるときに使います。
 
 ## Hotkeys page.
 
