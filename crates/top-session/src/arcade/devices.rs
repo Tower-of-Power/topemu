@@ -124,39 +124,37 @@ pub static YOKE: DeviceControls = DeviceControls {
 };
 /// The wheel turns while the host control is away from its rest, and its speed
 /// grows with the distance.
+const FREE_WHEEL: ControlSpec = ControlSpec {
+    key: "wheel",
+    label: "Steering wheel",
+    kind: ControlKind::Absolute {
+        slot: 0,
+        low: 1,
+        high: 255,
+        rest: Rest::Springs(128),
+        travel: Some(32),
+    },
+    hint: Hint::Stick {
+        index: 0,
+        axis: Axis::X,
+    },
+};
+const PEDAL: ControlSpec = ControlSpec {
+    key: "pedal",
+    label: "Accelerator",
+    kind: ControlKind::Absolute {
+        slot: 1,
+        low: 0,
+        high: 0x3f,
+        rest: Rest::Springs(0),
+        travel: None,
+    },
+    hint: Hint::Trigger(Side::Right),
+};
 const fn steering_wheel(key: &'static str) -> DeviceControls {
-    const CONTROLS: &[ControlSpec] = &[
-        ControlSpec {
-            key: "wheel",
-            label: "Steering wheel",
-            kind: ControlKind::Absolute {
-                slot: 0,
-                low: 1,
-                high: 255,
-                rest: Rest::Springs(128),
-                travel: Some(32),
-            },
-            hint: Hint::Stick {
-                index: 0,
-                axis: Axis::X,
-            },
-        },
-        ControlSpec {
-            key: "pedal",
-            label: "Accelerator",
-            kind: ControlKind::Absolute {
-                slot: 1,
-                low: 0,
-                high: 0x3f,
-                rest: Rest::Springs(0),
-                travel: None,
-            },
-            hint: Hint::Trigger(Side::Right),
-        },
-    ];
     DeviceControls {
         key,
-        controls: CONTROLS,
+        controls: &[FREE_WHEEL, PEDAL],
         motors: &[],
     }
 }
@@ -166,6 +164,45 @@ pub static WHEELS: [DeviceControls; 3] = [
     steering_wheel("arcade-wheel-p2"),
     steering_wheel("arcade-wheel-p3"),
 ];
+/// The driver's seat of APB.
+pub static POLICE_CAR: DeviceControls = DeviceControls {
+    key: "arcade-apb",
+    controls: &[
+        FREE_WHEEL,
+        PEDAL,
+        action("b1", "Gun", 4, Hint::Pad(0)),
+        action("b2", "Siren", 5, Hint::Pad(8)),
+    ],
+    motors: &[],
+};
+
+const fn stick(key: &'static str, label: &'static str, slot: u8, axis: Axis) -> ControlSpec {
+    ControlSpec {
+        key,
+        label,
+        kind: ControlKind::Absolute {
+            slot,
+            low: 1,
+            high: 255,
+            rest: Rest::Springs(128),
+            travel: None,
+        },
+        hint: Hint::Stick { index: 0, axis },
+    }
+}
+
+/// The stick of 720 Degrees turns to the side to which the host control
+/// points, and stays there when the host control returns to its centre.
+pub static STICK: DeviceControls = DeviceControls {
+    key: "arcade-720",
+    controls: &[
+        stick("x", "Direction X", 0, Axis::X),
+        stick("y", "Direction Y", 1, Axis::Y),
+        action("b1", "Jump", 4, Hint::Pad(0)),
+        action("b2", "Kick", 5, Hint::Pad(8)),
+    ],
+    motors: &[],
+};
 pub static ARCADE_CABINET: DeviceControls = DeviceControls {
     key: "arcade-cabinet",
     controls: &[

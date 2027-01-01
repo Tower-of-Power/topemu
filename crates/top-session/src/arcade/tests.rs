@@ -293,6 +293,60 @@ fn sprint_drivers_have_a_wheel_and_a_pedal_each() {
 }
 
 #[test]
+fn skate_stick_and_police_car_are_devices_of_the_first_port() {
+    let programs = atarisy2::diagnostic_programs();
+    let [a, b, c, d] = programs.each_ref().map(Vec::as_slice);
+    let regions = assemble_regions(
+        &REGISTRY.resolve(atarisy2::DIAGNOSTIC.set).unwrap(),
+        &[("boot", a), ("main", b), ("sound", c), ("vectors", d)][..],
+    )
+    .unwrap();
+    for (game, id, axes, rest, counts, size, aspect) in [
+        (
+            &atarisy2::SEVEN20,
+            STICK,
+            [0xff, 0x80],
+            [0x80, 0x80],
+            [2, 12],
+            (512, 384),
+            ratio(4, 3),
+        ),
+        (
+            &atarisy2::APB,
+            POLICE_CAR,
+            [0xff, 0x3f],
+            [0x80, 0],
+            [4, 0xff],
+            (384, 512),
+            ratio(3, 4),
+        ),
+    ] {
+        let mut session =
+            ArcadeSession::boot(game, &regions, &[0, 0], None, NonZeroU64::MIN).unwrap();
+        let av = session.av_info();
+        assert_eq!(((av.width, av.height), av.aspect), (size, aspect));
+        assert_eq!(session.integrity().options.len(), 8);
+        assert_eq!((session.device(0), session.device(1)), (Some(id), None));
+        assert!(session.devices(0).iter().any(|device| device.id == id));
+        let path = DevicePath::port(0);
+        session.controls(path).unwrap().validate().unwrap();
+        assert_eq!(session.device_state(path).unwrap().axes[..2], rest);
+        let mut input = DeviceInput {
+            actions: 1 << 5,
+            ..DeviceInput::default()
+        };
+        input.axes[..2].copy_from_slice(&axes);
+        push(&mut session, HostEventKind::Device { path, input }).unwrap();
+        assert_eq!(session.device_state(path).unwrap(), input);
+        run(&mut session, 1);
+        let ArcadeMachine::AtariSystem2(cabinet) = session.system.machine() else {
+            panic!("wrong board");
+        };
+        assert_eq!(cabinet.counts()[..2], counts);
+    }
+}
+
+#[test]
 fn cps2_pcm_indices_and_picture_survive_restore() {
     let game = REGISTRY.game("cps2_test").unwrap();
     let regions = top_core::arcade::romset::cps2::diagnostic_regions(&REGISTRY).unwrap();

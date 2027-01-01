@@ -412,6 +412,11 @@ fn sprint_wheels_turn_by_their_speed_wherever_the_run_is_cut() {
     assert!(two.arcade_set_wheel(1, [0x80, 0]).is_ok());
     assert!(two.arcade_set_wheel(2, [0x80, 0]).is_err());
     assert_eq!(counts(&two), [0, 0, 0xff, 0xff]);
+    let mut apb = boot(&atarisy2::APB);
+    assert!(apb.arcade_set_wheel(1, [0x80, 0]).is_err());
+    apb.arcade_set_wheel(0, [0x01, 0x3f]).unwrap();
+    run(&mut apb, FIELD * 2);
+    assert_eq!(counts(&apb), [248, 0xff, 0xff, 0xff]);
 
     let mut split = boot(&atarisy2::SSPRINT);
     for system in [&mut whole, &mut split] {
@@ -457,6 +462,124 @@ fn sprint_wheels_turn_by_their_speed_wherever_the_run_is_cut() {
     let before = counts(&other)[0];
     run(&mut other, FIELD * 8);
     assert_eq!(counts(&other)[0], before);
+}
+
+#[test]
+fn skate_and_police_sets_fill_their_sockets_and_start_with_their_switches() {
+    use crate::{RegionId, ScreenOrientation};
+    for (name, own) in [
+        ("720", 37),
+        ("720r3", 6),
+        ("720r2", 6),
+        ("720r1", 6),
+        ("720g", 5),
+        ("720gr1", 7),
+        ("apb", 36),
+        ("apb6", 2),
+        ("apb5", 2),
+        ("apb4", 2),
+        ("apb3", 5),
+        ("apb2", 5),
+        ("apb1", 7),
+        ("apbg", 5),
+        ("apbf", 2),
+    ] {
+        let game = REGISTRY.game(name).unwrap();
+        assert_eq!(game.driver.board_id, BoardId::AtariSystem2);
+        let layout = REGISTRY.resolve(game.set).unwrap();
+        let entries = game.set.entries.iter();
+        assert_eq!(entries.filter(|e| !e.name.is_empty()).count(), own);
+        let skate = name.starts_with("720");
+        let (image, dips, orientation) = if skate {
+            (1, [0, 0x55], ScreenOrientation::Rot0)
+        } else {
+            (0, [0, 0], ScreenOrientation::Rot270)
+        };
+        for (region, sockets) in [
+            (RegionId::MainCpu, 8),
+            (RegionId::AudioCpu, 3),
+            (RegionId::Graphics, 8),
+            (RegionId::Other(0), 16),
+            (RegionId::Other(1), 1),
+            (RegionId::NvramDefault, image),
+        ] {
+            let loads = layout.loads().iter().map(|load| load.entry);
+            let count = loads.filter(|entry| entry.region == region).count();
+            assert_eq!(count, sockets, "{name} {region:?}");
+        }
+        let banks = game.driver.dips.iter();
+        let start: Vec<_> = banks.map(|bank| bank.pack(&[]).unwrap()).collect();
+        assert_eq!(start, dips);
+        assert_eq!(game.driver.screen.orientation, orientation);
+    }
+}
+
+#[test]
+fn skate_stick_turns_by_the_shorter_way_and_counts_the_top() {
+    use crate::{ArcadeMachine, atarisy2};
+    use top_arcade_atarisy2::FIELD;
+    let regions = atari_regions();
+    let boot = || {
+        let game = &atarisy2::SEVEN20;
+        Arcade::from_game(game, &regions, &[0, 0], None, NonZeroU64::MIN).unwrap()
+    };
+    let counts = |system: &System<Arcade>| {
+        let ArcadeMachine::AtariSystem2(cabinet) = system.machine() else {
+            panic!("wrong board");
+        };
+        cabinet.counts()
+    };
+    let mut whole = boot();
+    let mut split = boot();
+    assert!(whole.arcade_set_wheel(0, [0x80, 0]).is_err());
+    assert_eq!(counts(&whole), [0, 0, 0xff, 0xff]);
+    // Direction of the host control, then both counters after six fields.
+    let route = [
+        // To the right: the two edges beside the top.
+        ([0xff, 0x80], [2, 36]),
+        // To the bottom and to the left.
+        ([0x80, 0xff], [2, 72]),
+        ([0x00, 0x80], [2, 108]),
+        // Over the top: a whole turn makes four edges.
+        ([0x80, 0x00], [4, 144]),
+        ([0xff, 0x01], [6, 162]),
+        // Back by the shorter way.
+        ([0x00, 0x80], [2, 108]),
+        // Near the centre the stick stays.
+        ([0x90, 0x90], [2, 108]),
+    ];
+    let mut at = 0;
+    for (axes, [top, turn]) in route {
+        for system in [&mut whole, &mut split] {
+            system.arcade_set_yoke(axes).unwrap();
+        }
+        run(&mut whole, at + FIELD * 6);
+        for cut in [1, FIELD / 4, FIELD / 4 + 1, FIELD - 1, FIELD * 6] {
+            run(&mut split, at + cut);
+        }
+        at += FIELD * 6;
+        assert_eq!(counts(&whole), [top, turn, 0xff, 0xff], "{axes:?}");
+        assert_eq!(counts(&split), counts(&whole));
+    }
+
+    // A file keeps the place of the stick in the middle of a swing.
+    whole.arcade_set_yoke([0x80, 0xff]).unwrap();
+    run(&mut whole, at + FIELD);
+    assert_eq!(counts(&whole)[1], 96);
+    let mut scratch = whole.state_scratch();
+    let (size, count) = whole.arcade_file_requirements(&mut scratch).unwrap();
+    let mut file = vec![0; size];
+    let len = whole
+        .arcade_save_file(&mut file, &mut scratch, &[])
+        .unwrap();
+    let mut other = boot();
+    other
+        .arcade_load_file(&file[..len], &mut scratch, &mut Directory::new(count))
+        .unwrap();
+    for system in [&mut whole, &mut other] {
+        run(system, at + FIELD * 8);
+        assert_eq!(counts(system), [2, 72, 0xff, 0xff]);
+    }
 }
 
 fn atari_regions() -> crate::LoadedRegions {
