@@ -178,6 +178,11 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                     for removed in previous.iter().filter(|path| !current.contains(path)) {
                         self.library.forget(removed, current);
                     }
+                    let added = current
+                        .iter()
+                        .filter(|path| !previous.contains(path))
+                        .cloned()
+                        .collect();
                     if location == DataFolder::Root {
                         if self.library_waits.is_some() {
                             self.read_library();
@@ -185,11 +190,6 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                             self.library.relocate(self.library_cache_path());
                         }
                     }
-                    let added = current
-                        .iter()
-                        .filter(|path| !previous.contains(path))
-                        .cloned()
-                        .collect();
                     self.library_scan_finished();
                     self.invalidate_library_details();
                     self.publish_library();

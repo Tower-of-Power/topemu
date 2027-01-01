@@ -26,6 +26,7 @@ use sha2::{Digest as _, Sha256};
 use top_content::{
     Source,
     firmware::{
+        identity::local_first,
         images,
         ngp::{self as firmware, Role},
     },
