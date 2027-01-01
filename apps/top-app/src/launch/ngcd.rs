@@ -830,14 +830,20 @@ pub(crate) struct Candidate {
 
 impl Candidate {
     /// Look at a disc again, for a launch that used the first look.
-    pub(crate) fn inspect(path: &Path, folders: &Folders, config: &Config) -> Option<Self> {
+    ///
+    /// # Errors
+    /// Says why the disc cannot be opened now.
+    pub(crate) fn inspect(
+        path: &Path,
+        folders: &Folders,
+        config: &Config,
+    ) -> Result<Self, top_content::DiscError> {
         let probe = inspect(
             path,
             &ImportOptions::new(),
             &launch_options(folders, config),
-        )
-        .ok()?;
-        Some(Self {
+        )?;
+        Ok(Self {
             path: path.to_owned(),
             probe,
         })

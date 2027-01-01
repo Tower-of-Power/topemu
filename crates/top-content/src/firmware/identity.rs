@@ -603,10 +603,15 @@ pub fn local_first<T>(mut work: impl FnMut() -> T, is_enough: impl Fn(&T) -> boo
 ///
 /// # Errors
 /// Those of the last run.
-pub fn second_look<T, E>(mut work: impl FnMut() -> Result<T, E>) -> Result<T, E> {
+pub fn second_look<T, E>(work: impl FnMut() -> Result<T, E>) -> Result<T, E> {
+    second_look_if(work, Result::is_err)
+}
+
+/// [`second_look`] for work that says in another way that it failed.
+pub fn second_look_if<T>(mut work: impl FnMut() -> T, failed: impl Fn(&T) -> bool) -> T {
     let before = REPLACED.get();
     let first = work();
-    if first.is_err() && REPLACED.get() != before {
+    if failed(&first) && REPLACED.get() != before {
         work()
     } else {
         first

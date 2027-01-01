@@ -535,6 +535,41 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_saved_library_without_dates_dates_its_games_by_their_files() {
+        let root = tempfile::tempdir().unwrap();
+        let roms = root.path().join("roms");
+        let games = mixed_library(&roms);
+        let written = Duration::from_secs(1_000_000_000);
+        for game in &games {
+            let file = fs::File::options().write(true).open(game).unwrap();
+            file.set_modified(std::time::SystemTime::UNIX_EPOCH + written)
+                .unwrap();
+        }
+        let mut app = assembled(root.path());
+        app.add_folders(vec![roms.clone()]);
+        app.read_after_first_frame();
+        while app.library.scanning() {
+            app.poll_choices();
+            thread::yield_now();
+        }
+        drop(app);
+        let dates = root.path().join(library_meta::FILE);
+        if dates.exists() {
+            fs::remove_file(&dates).unwrap();
+        }
+
+        let mut app = assembled(root.path());
+        app.config.settings.add_content_path(roms.clone());
+        app.read_after_first_frame();
+        assert!(app.library.covered(&roms) && !app.library.scanning());
+        for game in games {
+            let locator = top_content::Source::file(game).into();
+            let record = app.library_meta.observe(&locator, library_meta::now());
+            assert_eq!(record.added, Some(1_000_000_000));
+        }
+    }
+
+    #[test]
     fn a_newer_read_makes_the_older_answer_unwanted() {
         let root = tempfile::tempdir().unwrap();
         let mut app = assembled(root.path());

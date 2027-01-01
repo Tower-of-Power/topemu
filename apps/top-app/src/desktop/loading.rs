@@ -734,9 +734,17 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
         );
         let path = imported.as_ref().map(|imported| imported.path.clone());
         self.request_disc(source, move |config, folders, source, trace| {
-            let disc = imported
-                .take()
-                .or_else(|| launch::ngcd::Candidate::inspect(path.as_deref()?, folders, config));
+            let disc = match (imported.take(), &path) {
+                // The first try used the disc that was open.
+                (None, Some(path)) => {
+                    let again = launch::ngcd::Candidate::inspect(path, folders, config);
+                    Some(again.map_err(|error| {
+                        let problem = Problem::new(error.to_string(), "Disc import");
+                        launch::Refusal::of(source.into(), None, problem)
+                    })?)
+                }
+                (disc, _) => disc,
+            };
             launch::stage_selected_disc(config, folders, source, disc, family, trace)
         });
     }

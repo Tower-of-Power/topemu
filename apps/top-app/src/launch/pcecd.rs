@@ -753,7 +753,8 @@ fn machine(
                 folder.display().to_string(),
             ))
         })?;
-    let dump = read_slot(plan.card, path).map_err(|fault| {
+    // What is known of a chosen file must not refuse it.
+    let dump = local_first(|| read_slot(plan.card, path), Result::is_ok).map_err(|fault| {
         Box::new(firmware_problem(
             t!(
                 "pce-cd-card-invalid",
