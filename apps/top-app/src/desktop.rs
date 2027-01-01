@@ -2,6 +2,7 @@
 mod a5200;
 mod a8;
 mod achievements;
+mod after_first_frame;
 mod attached;
 mod audio;
 mod bram;
@@ -10,6 +11,7 @@ mod compare;
 #[cfg(all(test, unix))]
 mod config_edits;
 mod console_memory;
+pub(crate) mod console_window;
 mod continue_flow;
 mod controls;
 mod data_folders;
@@ -78,6 +80,7 @@ mod shutdown;
 mod slots;
 mod slowdown;
 mod soundtrack;
+mod speed_line;
 mod starting;
 mod starting_two;
 mod tdo_nvram;
@@ -100,6 +103,7 @@ use std::{
     time::{Duration, Instant},
 };
 
+use top_activity::{Area, Heart, Level, Step, activity, step};
 use top_gfx::{GfxBackend, Vsync};
 use top_gfx_sdl::SdlBackend;
 use top_host_api::{Ratio, StopReason};
@@ -129,6 +133,7 @@ use crate::{
 };
 
 use self::data_folders::config_directory;
+pub(crate) use self::data_folders::config_parent;
 pub(crate) use self::guest::{GUEST_DIAGNOSTICS_KEY, card as guest_card, option as guest_option};
 
 type FileChoice = io::Result<Option<PathBuf>>;
@@ -314,14 +319,27 @@ pub(crate) fn run_jaguar(launch: launch::jag::Args) -> io::Result<()> {
 #[allow(clippy::too_many_lines)] // Startup and the corresponding desktop shutdown.
 fn run_desktop(launch: crate::DesktopArgs, jaguar: Option<launch::jag::Args>) -> io::Result<()> {
     crate::diagnostic_log::runtime_console();
+    // The last one is inside the first. The first picture ends them.
+    let mut opening = vec![
+        step!(Start, "Open TopEmu"),
+        step!(Start, "Find the folder of the settings"),
+    ];
+    let mut next = |name| {
+        if let Some(step) = opening.last_mut() {
+            step.next(name);
+        }
+    };
     let legacy = config_directory()?;
+    next("Open the data folder and read the settings");
     let (folders, config, mut warnings) = crate::folders::startup(legacy)?;
     warnings.extend(profiles::warnings(&config));
     let (hotkeys, unreadable) = library::load_hotkeys(&config.settings.hotkeys);
     warnings.extend(unreadable);
 
+    next("Start SDL");
     let sdl = top_platform_sdl::init()?;
     let video = sdl.video().map_err(io::Error::other)?;
+    next("Open the main window");
     // The window as without shaders: SDL's `opengl` renderer makes it an
     // OpenGL window where it can, and a preset needs nothing more (Q88).
     let window = create_window(&video, env!("TOP_APP_VERSION"), [1152, 720], false)?;
@@ -331,9 +349,12 @@ fn run_desktop(launch: crate::DesktopArgs, jaguar: Option<launch::jag::Args>) ->
     let accessibility = top_platform_sdl::AtSpi::default();
     #[cfg(not(target_os = "linux"))]
     let accessibility = top_platform_sdl::NoAccessibility;
+    next("Start the input devices");
     let mut platform = SdlPlatform::new(&sdl, accessibility)?;
+    next("Create the renderer");
     let mut backend = SdlBackend::default();
     backend.attach_window(create_canvas(&window, None)?);
+    next("Start the audio system");
     // The Audio page's driver (UX-A9). If it does not start, SDL's
     // automatic choice does, and the player is told.
     let chosen_driver = config.settings.audio_driver.clone();
@@ -352,7 +373,8 @@ fn run_desktop(launch: crate::DesktopArgs, jaguar: Option<launch::jag::Args>) ->
         top_platform_sdl::prefer_audio_driver("");
         sdl.audio()
     });
-    let mut app = Desktop::new(
+    next("Load the desktop");
+    let mut app = Desktop::assemble(
         config,
         folders,
         backend,
@@ -369,9 +391,14 @@ fn run_desktop(launch: crate::DesktopArgs, jaguar: Option<launch::jag::Args>) ->
     app.library_data.repaint = Some(std::sync::Arc::clone(&waker));
     app.library.set_wake(std::sync::Arc::clone(&waker));
     app.frame_wake = Some(waker);
+    app.reads.identities = data_folders::cache_directory()
+        .ok()
+        .map(|folder| folder.join("firmware.json"));
     app.gdb = launch.gdb;
     app.shell.hotkeys = hotkeys;
-    app.refresh_font_fallbacks();
+    next("Look for fonts of other scripts");
+    app.set_system_fonts();
+    next("Prepare the first picture");
     // `--living-room` or "Start in living room" (UX-D5): full screen from
     // the first pass.
     if living_room::starts_in_living_room(launch.living_room, &app.config.settings) {
@@ -400,9 +427,13 @@ fn run_desktop(launch: crate::DesktopArgs, jaguar: Option<launch::jag::Args>) ->
 
     // One way out, for returns, errors and panics alike (`shutdown`).
     let leave = shutdown::shut_down(&mut app, |app| {
-        let result = event_loop(&sdl, &window, app, &mut platform);
+        let result = event_loop(&sdl, &window, app, &mut platform, &mut opening);
         if let Err(error) = &result {
-            app.diagnostic(format_args!("Desktop event loop failed: {error}"));
+            app.diagnostic_as(
+                Level::Error,
+                Area::App,
+                format_args!("Desktop event loop failed: {error}"),
+            );
         }
         result
     });
@@ -419,7 +450,9 @@ impl shutdown::Shutdown for Desktop {
     fn close(&mut self) -> io::Result<()> {
         // Flush any debounced edits and wait for older snapshots before writing
         // the final one.
+        let mut step = step!(App, "Close TopEmu: save the settings");
         let config = self.config.save();
+        step.next("Close TopEmu: close the music and the other screens");
         let recovery = self.flush_music_shutdown().map_err(|error| {
             io::Error::new(
                 error.kind(),
@@ -431,10 +464,16 @@ impl shutdown::Shutdown for Desktop {
         let gb_pair = self.gb_pair.stop();
         let lynx_link = self.lynx_link.stop();
         let gba_link = self.gba_link.stop();
+        step.next("Close TopEmu: close the audio output");
         self.audio.shutdown();
+        step.next("Close TopEmu: close the game");
         let close = Desktop::close(self);
+        step.next("Close TopEmu: write the library");
+        self.keep_early_records();
+        self.bios.save_identities();
         let library_meta = self.library_meta.flush();
         self.library_data.finish_hashes();
+        step.next("Close TopEmu: finish the recording");
         let recording = self
             .recording
             .take()
@@ -472,6 +511,7 @@ fn event_loop(
     window: &Window,
     app: &mut Desktop,
     platform: &mut SdlPlatform<impl top_platform_sdl::AccessibilityAdapter>,
+    opening: &mut Vec<Step>,
 ) -> io::Result<()> {
     let mut editor: Option<music::EditorWindow> = None;
     let mut redraw = Instant::now();
@@ -482,7 +522,9 @@ fn event_loop(
     let mut redraw_state = redraw::RedrawCoalescer::new();
     redraw_state.request_immediate();
     let mut ui_events = Vec::new();
+    let heart = Heart::default();
     loop {
+        heart.beat();
         let captures_keys = app.ui_owns_input();
         platform.set_pad_navigation(
             !app.gb_pair.running()
@@ -605,7 +647,11 @@ fn event_loop(
             app.set_refresh(None)?;
             let _resize = app.load_trace.step("window_renderer_recovery");
             let recovered = recover_renderer(window, &mut app.presenter.backend, event, None);
-            app.diagnostic(format_args!("SDL renderer event {event:?}: {recovered:?}"));
+            app.diagnostic_as(
+                Level::Warn,
+                Area::Video,
+                format_args!("SDL renderer event {event:?}: {recovered:?}"),
+            );
             recovered?;
         }
         let files = batch.dropped_files;
@@ -686,8 +732,28 @@ fn event_loop(
         app.select_pacing(window, drawable)?;
         let (synced, awaiting_field) = app.vsync_state();
         let identity = (input.size, input.scale, input.focused, fullscreen);
-        if previous_input.replace(identity) != Some(identity) || changed {
+        let before = previous_input.replace(identity);
+        if before != Some(identity) || changed {
             redraw_state.request_immediate();
+        }
+        // A window that is being resized has a new size in every pass.
+        if before.is_none_or(|(_, scale, focused, full)| {
+            (scale, focused, full) != (input.scale, input.focused, fullscreen)
+        }) {
+            activity!(
+                Debug,
+                Video,
+                "Window: {} x {} pixels, scale {}, {}, {}",
+                input.size[0],
+                input.size[1],
+                input.scale,
+                if input.focused { "in front" } else { "behind" },
+                if fullscreen {
+                    "full screen"
+                } else {
+                    "windowed"
+                },
+            );
         }
         let now = app.clock.now();
         let now_instant = Instant::now();
@@ -714,6 +780,11 @@ fn event_loop(
                     app.draw(window, input.size, output.video_rect, frame, vsync, ticket)?;
                 Ok::<_, io::Error>((output, settings, recovered))
             })?;
+            // The first picture is on the screen: the program is open. A
+            // renderer that had to recover has shown none yet.
+            while !recovered && let Some(step) = opening.pop() {
+                drop(step);
+            }
             let needs_redraw = recovered
                 || !output.commands.is_empty()
                 || output.debug_command.is_some()
@@ -727,6 +798,10 @@ fn event_loop(
                 redraw_state.request_immediate();
                 redraw = Instant::now();
             }
+        }
+        // A window that is hidden from the start paints nothing.
+        if painted || !drawable {
+            app.read_after_first_frame();
         }
         // The synchronized swap already waited. Wait on SDL events instead of
         // sleeping blindly so OS input and newly posted frames wake at once.
@@ -752,6 +827,7 @@ fn event_loop(
 #[allow(clippy::struct_excessive_bools)] // Independent launch, refresh and capture flags.
 struct Running {
     slowdown: slowdown::Suggestions,
+    speed_line: speed_line::SpeedLine,
     /// Host settings of the sensors of a Game Boy Advance cartridge.
     gba_sensors: Option<top_runtime::gba_sensors::GbaSensorHost>,
     live_m92: bool,
@@ -1074,6 +1150,10 @@ struct Desktop<I = SdlInput> {
     /// The Continue playing shelf's save-thumbnail query (UX-C2).
     continue_playing: recent_saves::ContinuePlaying,
     frame_wake: Option<std::sync::Arc<dyn Fn() + Send + Sync>>,
+    /// What the first frame does not wait for.
+    reads: after_first_frame::Reads<I>,
+    /// The folders to scan once the saved library is read. `None`: it is.
+    library_waits: Option<Vec<PathBuf>>,
     loading: Option<loading::Load>,
     /// The launch after `loading`: its session is being built.
     starting: Option<starting::Starting>,
@@ -1249,8 +1329,24 @@ fn save_debug_export(window: &Window, name: &str, bytes: Vec<u8>, ext: &str) -> 
 }
 
 impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
-    #[allow(clippy::too_many_lines)] // Assemble the desktop shell and its host-owned services.
+    /// A desktop that has read all it reads at the start.
+    #[cfg(test)]
     fn new(
+        config: ConfigFile,
+        folders: Folders,
+        backend: SdlBackend,
+        audio: Result<AudioSubsystem, String>,
+        input: I,
+    ) -> Self {
+        let mut app = Self::assemble(config, folders, backend, audio, input);
+        app.read_after_first_frame();
+        app
+    }
+
+    /// A desktop that can draw its first frame. It opens no file of the
+    /// player: see [`after_first_frame`].
+    #[allow(clippy::too_many_lines)] // Assemble the desktop shell and its host-owned services.
+    fn assemble(
         mut config: ConfigFile,
         folders: Folders,
         backend: SdlBackend,
@@ -1277,6 +1373,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         let ra_cache_dir = folders
             .path(DataFolder::Root, &config.settings)
             .join("ra_badges");
+        let mut step = step!(Start, "Load the achievements");
         let achievements = achievements::DesktopAchievements::new(
             &config.settings.retroachievements,
             ra_cache_dir,
@@ -1285,14 +1382,11 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             buffer_target: config.settings.audio_buffer_target,
             ..AudioConfig::default()
         };
-        let (library_meta, library_meta_error) = library_meta::LibraryMeta::load(
-            folders
-                .path(DataFolder::Root, &config.settings)
-                .join(library_meta::FILE),
-        );
         let locale = settings_ui::interface_locale(&config.settings.language);
+        crate::console::set_language(&config.settings.language);
+        step.next("Build the desktop");
         let bios = top_i18n::with_locale(&locale, || {
-            crate::bios::Settings::new(&config.settings, folders.default_bios())
+            crate::bios::Settings::waiting(&config.settings, folders.default_bios())
         });
         let mut options = DesktopOptions::default();
         options.localize_tdo(&locale);
@@ -1400,6 +1494,8 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             library_data: library_data::LibraryData::default(),
             continue_playing: recent_saves::ContinuePlaying::default(),
             frame_wake: None,
+            reads: after_first_frame::Reads::default(),
+            library_waits: Some(Vec::new()),
             loading: None,
             starting: None,
             queued: None,
@@ -1469,7 +1565,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             audience,
             motion,
             presentation: top_ui::living_room::Presentation::default(),
-            library_meta,
+            library_meta: library_meta::LibraryMeta::waiting(),
             pending_continue: None,
             living_room_launch: None,
             tv_window: living_room::TvWindow::default(),
@@ -1483,16 +1579,13 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             clock: MonotonicClock::default(),
             gdb: None,
         };
+        step.next("Open the audio device");
         app.audio
             .configure(audio::Wanted::from_config(&app.config.settings));
-        app.rescan_libretro_cores();
-        app.load_report_logs();
-        app.restore_library();
-        if let Some(error) = library_meta_error {
-            app.report(format_args!(
-                "Could not read the library's favourites and dates. {error}"
-            ));
-        }
+        app.library
+            .add_built_in(crate::library::built_in::entries());
+        app.publish_library();
+        drop(step);
         app
     }
 
@@ -1609,6 +1702,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
     #[allow(clippy::too_many_lines)] // Keep desktop dialog completions and their actions together.
     fn poll_choices(&mut self) -> bool {
         let mut changed = self.poll_config_save(self.clock.now());
+        changed |= self.poll_reads();
         changed |= self.poll_load();
         changed |= self.poll_start();
         changed |= self.poll_screen_two();
@@ -1814,7 +1908,8 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         use std::io::Write as _;
         let message = error.to_string();
         let _ = writeln!(io::stderr().lock(), "topemu: {message}");
-        self.notify(message, 6.);
+        self.diagnostic_as(Level::Error, Area::App, format_args!("Notice: {message}"));
+        self.show_notice(message, 6.);
     }
 
     fn about(&mut self) {

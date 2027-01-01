@@ -15,7 +15,7 @@ use top_runtime::{
         Board, Model, ODYSSEY2_MODEL_KEY, ODYSSEY2_VOICE_KEY, Odyssey2CartridgeError,
         SpeechRomError, SpeechSizeError, cartridge, model,
     },
-    start::{Content, FirmwareFault, Medium, StartError},
+    start::{Content, FirmwareFault, StartError},
 };
 use top_ui::game_list::NameRegion;
 
@@ -96,7 +96,7 @@ impl FamilyDesktop for Odyssey2 {
         _key: &str,
         content: &Content,
     ) -> Option<(String, bool)> {
-        let Medium::Bytes(dump) = content.medium("cartridge")?;
+        let dump = content.medium("cartridge")?.bytes()?;
         Some(board_line(dump))
     }
 

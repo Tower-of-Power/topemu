@@ -13,7 +13,8 @@
 //! - Bit-identical savestate file and rewind round-trip, also in the middle of a Maple reply,
 //! - an M2 cartridge board with its serial memory (`cart_m2`),
 //! - a media board that starts with its game in memory (`gd_rom`),
-//! - the external RAM of the MIE (`mie_ram`).
+//! - the external RAM of the MIE (`mie_ram`),
+//! - channel 2 DMA transfers in a row (`channel_2`).
 
 use super::{Output, run};
 use crate::{
@@ -61,6 +62,8 @@ use top_time::Time;
 
 mod cart_cipher;
 mod cart_m2;
+pub(super) mod channel_2;
+mod free_clocks;
 mod gd_rom;
 mod mie_ram;
 

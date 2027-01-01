@@ -317,7 +317,9 @@ fn free_clocks_settle_at_an_access_as_they_do_at_every_part() {
     const PARTS: usize = 40_000;
     let (lazy, touched) = run_free_clock_log(false, PARTS);
     let (each, same) = run_free_clock_log(true, PARTS);
-    assert_eq!(touched, same);
+    // Nobody runs the raster events here, so a read of `SPG_STATUS` that finds
+    // the raster behind one of them is a device access.
+    assert!(touched >= same, "{touched} {same}");
     assert!(touched > PARTS / 20 && touched < PARTS / 2, "{touched}");
     let differ = lazy
         .main_ram()
@@ -333,4 +335,46 @@ fn free_clocks_settle_at_an_access_as_they_do_at_every_part() {
     let word = |at: usize| &log[at..at + 4];
     assert_ne!(word(0), word(log.len() / 2));
     assert_ne!(word(4), word(0x2004));
+}
+
+#[test]
+fn a_raster_poll_in_the_boot_rom_touches_nothing_before_the_next_event() {
+    const LOOP: [u16; 3] = [
+        0x6012, // mov.l @r1, r0    SPG_STATUS
+        0xAFFD, // bra to the first word
+        0x0009, // nop
+    ];
+    let profile = BoardProfile::ATOMISWAVE;
+    let mut board = HollyBoard::power_on(profile);
+    let mut ep = SyntheticEndpoints::new(0x1000, 0x1000);
+    let bytes: Vec<u8> = LOOP.iter().flat_map(|word| word.to_le_bytes()).collect();
+    ep.load_boot_bytes(0, &bytes);
+    board.sh4_mut().cpu.regs.pc = 0xA000_0000;
+    board.sh4_mut().cpu.regs.r[1] = 0xA05F_810C;
+
+    let (mut raster, mut render, mut crystal, mut on_chip) = (0, 0, 0, [0; 3]);
+    let pixel = profile.clocks.pixel_ticks(false);
+    let event = u64::from(board.spg().clocks_to_event(board.core())) * pixel;
+    let mut touched_at = None;
+    for now in (0..2 * event).step_by(usize::try_from(profile.clocks.core_ticks).unwrap()) {
+        board.move_to(now);
+        let part = board.part_cpu_free(
+            &mut ep,
+            FreeClocks {
+                raster: &mut raster,
+                render: &mut render,
+                crystal: &mut crystal,
+                on_chip: &mut on_chip,
+            },
+        );
+        if part.touched {
+            touched_at = Some(now);
+            break;
+        }
+        // The raster alone moves, and the event keeps its tick.
+        assert_eq!((render, crystal, on_chip), (0, 0, [0; 3]));
+        let left = u64::from(board.spg().clocks_to_event(board.core()));
+        assert_eq!(raster + left * pixel, event);
+    }
+    assert!(touched_at.is_some_and(|at| at >= event), "{touched_at:?}");
 }

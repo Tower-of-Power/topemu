@@ -62,6 +62,8 @@ fn raw_lanes_word_swap_groups_and_fill() {
     check!(LoadOp::Byte16High, b".a.b.c.d");
     check!(LoadOp::Word16Swap, b"badc");
     check!(LoadOp::Byte32(3), b"...a...b...c...d");
+    check!(LoadOp::Word32Swap(0), b"ba..dc..");
+    check!(LoadOp::Word32Swap(2), b"..ba..dc");
     check!(LoadOp::Group { width: 2, skip: 1 }, b"ab.cd");
     check!(LoadOp::Fill(b'!'), b"!!!!");
 }
@@ -101,12 +103,83 @@ fn continue_and_reload_keep_lane_and_validate_the_whole_file() {
 }
 
 #[test]
+fn skipped_bytes_are_verified_but_never_placed() {
+    const ENTRIES: &[RomEntry] = &[
+        RomEntry {
+            op: LoadOp::Word32Swap(2),
+            length: 2,
+            ..ROM
+        },
+        RomEntry {
+            op: LoadOp::Skip,
+            length: 2,
+            offset: usize::MAX,
+            ..ROM
+        },
+        RomEntry {
+            op: LoadOp::Reload,
+            length: 4,
+            offset: 8,
+            ..ROM
+        },
+    ];
+    const TAIL: RomSetDef = RomSetDef {
+        entries: ENTRIES,
+        ..SET
+    };
+    let regions = load(&TAIL).unwrap();
+    assert_eq!(regions.get(REGION.id).unwrap(), b"..ba......ba..dc");
+    let layout = EMPTY.resolve(&TAIL).unwrap();
+    let tampered: &[(&str, &[u8])] = &[("part", b"abcx")];
+    assert_eq!(
+        assemble_regions(&layout, tampered).unwrap_err(),
+        RomError::WrongHash("part")
+    );
+    let short: &[(&str, &[u8])] = &[("part", b"ab")];
+    assert_eq!(
+        assemble_regions(&layout, short).unwrap_err(),
+        RomError::WrongLength("part")
+    );
+}
+
+#[test]
+fn a_clone_replaces_one_swapped_lane() {
+    const CLONE: RomSetDef = RomSetDef {
+        parent: Some("parent"),
+        entries: &[RomEntry {
+            op: LoadOp::Word32Swap(2),
+            ..ALT
+        }],
+        ..RomSetDef::empty("clone")
+    };
+    const REGISTRY: DriverRegistry = DriverRegistry {
+        games: &[],
+        auxiliary: &[RomSetDef {
+            entries: &[
+                RomEntry {
+                    op: LoadOp::Word32Swap(0),
+                    ..ROM
+                },
+                RomEntry {
+                    op: LoadOp::Word32Swap(2),
+                    ..ROM
+                },
+            ],
+            ..SET
+        }],
+    };
+    let layout = REGISTRY.resolve(&CLONE).unwrap();
+    let regions = assemble_regions(&layout, MEMBERS).unwrap();
+    assert_eq!(regions.get(REGION.id).unwrap(), b"baxwdczy........");
+}
+
+#[test]
 fn reject_orphans_bad_lanes_partial_groups_and_overflow() {
     macro_rules! reject {
-        ($entry:expr) => {{
+        ($($entry:expr),+) => {{
             assert!(
                 load(&RomSetDef {
-                    entries: &[$entry],
+                    entries: &[$($entry),+],
                     ..SET
                 })
                 .is_err()
@@ -122,9 +195,40 @@ fn reject_orphans_bad_lanes_partial_groups_and_overflow() {
         ..ROM
     });
     reject!(RomEntry {
+        op: LoadOp::Skip,
+        ..ROM
+    });
+    reject!(RomEntry {
         op: LoadOp::Byte32(4),
         ..ROM
     });
+    reject!(RomEntry {
+        op: LoadOp::Word32Swap(1),
+        ..ROM
+    });
+    reject!(RomEntry {
+        op: LoadOp::Word32Swap(4),
+        ..ROM
+    });
+    // The second halfword has no room.
+    reject!(RomEntry {
+        op: LoadOp::Word32Swap(2),
+        offset: 12,
+        ..ROM
+    });
+    // The whole file is even, its first part is not.
+    reject!(
+        RomEntry {
+            op: LoadOp::Word32Swap(0),
+            length: 3,
+            ..ROM
+        },
+        RomEntry {
+            op: LoadOp::Skip,
+            length: 1,
+            ..ROM
+        }
+    );
     reject!(RomEntry {
         op: LoadOp::Group { width: 0, skip: 2 },
         ..ROM
@@ -427,6 +531,92 @@ fn disk_metadata_is_inherited_and_changes_content_identity() {
         absent.err(),
         Some(RomError::UnknownRegion(RegionId::MainCpu))
     );
+}
+
+#[test]
+fn psikyo_sockets_fill_their_lanes() {
+    use alloc::{boxed::Box, vec, vec::Vec};
+    use romset::psikyo_sh2::S1945II;
+    let registry = DriverRegistry {
+        games: &[],
+        auxiliary: &[S1945II],
+    };
+    let layout = registry.resolve(registry.set("s1945ii").unwrap()).unwrap();
+    assert_eq!(layout.loads().len(), 12);
+    assert_eq!(layout.loads()[0].entry.crc32, 0x4c0f_e85e);
+
+    // The same recipe at 1/131072 of its size. The EEPROM keeps its size.
+    // Each byte holds the number of its socket and its place in it.
+    let small = |size: usize| {
+        if size < 0x2_0000 { size } else { size >> 17 }
+    };
+    let mut regions = S1945II.regions.to_vec();
+    for region in &mut regions {
+        region.length = small(region.length);
+    }
+    let mut entries = S1945II.entries.to_vec();
+    let mut sockets = Vec::new();
+    for (number, entry) in (0_u8..).zip(&mut entries) {
+        entry.offset = small(entry.offset & !2) | entry.offset & 2;
+        entry.length = small(entry.length);
+        let bytes: Vec<u8> = (0..16)
+            .cycle()
+            .take(entry.length)
+            .map(|place| number << 4 | place)
+            .collect();
+        let sig = Signature::of(&bytes);
+        entry.crc32 = sig.crc32;
+        entry.sha1 = sig.sha1;
+        sockets.push((entry.name, bytes));
+    }
+    let members: Vec<_> = sockets.iter().map(|(n, b)| (*n, b.as_slice())).collect();
+    let set = Box::leak(Box::new(RomSetDef {
+        regions: Box::leak(regions.into_boxed_slice()),
+        entries: Box::leak(entries.into_boxed_slice()),
+        ..S1945II
+    }));
+    let layout = Layout::new(vec![set]).unwrap();
+    let loaded = assemble_regions(&layout, &members[..]).unwrap();
+    let get = |id| loaded.get(id).unwrap();
+    assert_eq!(get(RegionId::MainCpu), [1, 0, 0x11, 0x10, 3, 2, 0x13, 0x12]);
+    let graphics = get(RegionId::Graphics);
+    assert_eq!(graphics.len(), 0x100);
+    for (low, pair) in (2_u8..).step_by(2).zip(graphics.chunks_exact(0x40)) {
+        let [low, high] = [low << 4, (low + 1) << 4];
+        assert_eq!(
+            pair[..8],
+            [
+                low,
+                low | 1,
+                high,
+                high | 1,
+                low | 2,
+                low | 3,
+                high | 2,
+                high | 3
+            ]
+        );
+    }
+    assert_eq!(get(RegionId::Samples), sockets[10].1);
+    assert_eq!(get(RegionId::NvramDefault), sockets[11].1);
+}
+
+#[test]
+fn psikyo_diagnostic_program_matches_its_socket() {
+    use romset::psikyo_sh2::{DIAGNOSTIC, diagnostic_program};
+    let program = diagnostic_program();
+    let registry = DriverRegistry {
+        games: &[],
+        auxiliary: &[DIAGNOSTIC],
+    };
+    let set = registry.set("psikyo_sh2_diag").unwrap();
+    let layout = registry.resolve(set).unwrap();
+    assert_eq!(layout.loads()[0].signature, Some(Signature::of(&program)));
+    let members = [("program", program.as_slice())];
+    let loaded = assemble_regions(&layout, &members[..]).unwrap();
+    let main = loaded.get(RegionId::MainCpu).unwrap();
+    assert_eq!(main[..program.len()], program);
+    assert!(main[program.len()..].iter().all(|&byte| byte == 0xff));
 }
 
 #[test]

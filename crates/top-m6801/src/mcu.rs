@@ -1,20 +1,57 @@
 // SPDX-License-Identifier: MPL-2.0
-//! Mode 6 package, parallel I/O and on-chip address decoding.
+//! Parallel I/O and on-chip address decoding of each fitted part.
 
 use crate::cpu::{Continuation, Core};
 use crate::serial::Serial;
 use crate::timer::Timer;
 use crate::{Execution, Registers};
-use top_state::{Pod, StateError};
+use top_state::{Get, Pod, Put, StateError};
 
 /// The immutable mask is supplied separately and never cloned into CPU state.
 pub type Rom = [u8; 4096];
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq, top_state::Pod)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 #[repr(u8)]
 pub enum Variant {
     Mc6801U4 = 0,
     Hd6801V0P = 1,
+    /// No mask ROM, P3 and P4 always the bus (mode 2).
+    Mc6803 = 2,
+}
+
+// The descriptor keeps the two parts of the first layout, so TV Boy files keep
+// their identity. Every composition rejects a part it does not fit.
+#[derive(Clone, Copy)]
+#[repr(u8)]
+enum FirstParts {
+    Mc6801U4 = 0,
+    Hd6801V0P = 1,
+}
+top_state::pod_enum!(FirstParts: u8 { Mc6801U4 = 0, Hd6801V0P = 1 });
+
+impl Pod for Variant {
+    const WIRE: u8 = FirstParts::WIRE;
+    const WIRE_LEN: usize = FirstParts::WIRE_LEN;
+
+    fn put<W: Put>(&self, w: &mut W) {
+        (*self as u8).put(w);
+    }
+
+    fn get<R: Get>(&mut self, r: &mut R) -> Result<(), StateError> {
+        let mut tag = 0_u8;
+        tag.get(r)?;
+        *self = match tag {
+            0 => Self::Mc6801U4,
+            1 => Self::Hd6801V0P,
+            2 => Self::Mc6803,
+            _ => return Err(StateError::InvalidScalar),
+        };
+        Ok(())
+    }
+
+    fn describe<W: Put>(w: &mut W) {
+        FirstParts::describe(w);
+    }
 }
 
 impl Variant {
@@ -22,7 +59,15 @@ impl Variant {
     pub const fn ram_start(self) -> u16 {
         match self {
             Self::Mc6801U4 => 0x40,
-            Self::Hd6801V0P => 0x80,
+            Self::Hd6801V0P | Self::Mc6803 => 0x80,
+        }
+    }
+
+    /// Levels of P22..20 at reset release, read back in P2 bits 7..5.
+    const fn mode(self) -> u8 {
+        match self {
+            Self::Mc6801U4 | Self::Hd6801V0P => 6,
+            Self::Mc6803 => 2,
         }
     }
 }
@@ -175,7 +220,8 @@ impl M6801 {
         if s.part != part
             || s.ram_control & 0x3f != 0
             || (s.direction[1] | s.latch[1]) & !31 != 0
-            || (part == Variant::Hd6801V0P && s.ram[..64] != [0; 64])
+            || (part != Variant::Mc6801U4 && s.ram[..64] != [0; 64])
+            || (part == Variant::Mc6803 && s.direction[2] != 0)
             || !s.timer.valid(part)
             || !s.serial.valid(part)
         {
@@ -195,7 +241,7 @@ impl M6801 {
         })
     }
 
-    /// Power up with mode 6 strapped, standby supply present and reset qualified.
+    /// Power up with the mode of the part strapped, standby supply present and reset qualified.
     #[must_use]
     pub fn new(part: Variant) -> Self {
         Self {
@@ -216,7 +262,7 @@ impl M6801 {
     /// unchanged and return false. Standby power remains present.
     #[must_use]
     pub fn reset(&mut self, p2: u8) -> bool {
-        if p2 & 7 != 6 {
+        if p2 & 7 != self.part.mode() {
             return false;
         }
         let ram = self.ram;
@@ -284,6 +330,7 @@ impl M6801 {
     #[must_use]
     pub fn target(&self, address: u16) -> Target {
         match address {
+            5 | 7 | 0xf000..=0xffff if self.part == Variant::Mc6803 => Target::External,
             0..=3 | 5 | 7..=14 | 0x10..=0x1f => Target::Registers,
             0x40..=0xff if address >= self.part.ram_start() && self.ram_control & 0x40 != 0 => {
                 Target::Ram
@@ -319,7 +366,11 @@ impl M6801 {
             },
             p3,
             p4: Drive {
-                mask: self.direction[2],
+                mask: if self.part == Variant::Mc6803 {
+                    0xff
+                } else {
+                    self.direction[2]
+                },
                 value: upper,
             },
         }
@@ -332,14 +383,17 @@ impl M6801 {
         self.clone().read(address, rom, input)
     }
 
-    fn read(&mut self, address: u16, rom: &Rom, input: Inputs) -> u8 {
+    fn read(&mut self, address: u16, rom: &[u8], input: Inputs) -> u8 {
         match self.target(address) {
             Target::External => input.p3,
-            Target::Rom => rom[usize::from(address & 0xfff)],
+            Target::Rom => rom
+                .get(usize::from(address & 0xfff))
+                .copied()
+                .unwrap_or(0xff),
             Target::Ram => self.ram[usize::from(address - 0x40)],
             Target::Registers => match address {
                 2 => self.signals().p1.resolve(input.p1),
-                3 => 0xc0 | (self.signals().p2.resolve(input.p2) & 31),
+                3 => (self.part.mode() << 5) | (self.signals().p2.resolve(input.p2) & 31),
                 7 => input.p4 & !self.direction[2],
                 8..=14 => self.timer.read(address),
                 0x10..=0x13 => self.serial.read(address),
@@ -382,17 +436,17 @@ impl M6801 {
         }
     }
 
-    fn sample(&mut self, input: Inputs, rom: &Rom, signals: Signals) {
+    fn sample(&mut self, input: Inputs, rom: &[u8], signals: Signals) {
         self.timer
             .begin_transfer(signals.address, signals.write.is_none());
         let p1 = signals.p1.resolve(input.p1);
         let p2 = signals.p2.resolve(input.p2);
-        let capture = if self.part == Variant::Hd6801V0P {
+        let capture = match self.part {
             // Hitachi p. 877: even a high output passes external transitions
             // to the edge detector. This does not change port data readback.
-            p2 & input.p2 & 1
-        } else {
-            (p2 & 1) | ((p1 & 1) << 1)
+            Variant::Hd6801V0P => p2 & input.p2 & 1,
+            Variant::Mc6801U4 => (p2 & 1) | ((p1 & 1) << 1),
+            Variant::Mc6803 => p2 & 1,
         };
         let data = signals
             .write
@@ -412,13 +466,39 @@ impl M6801 {
         self.cpu.complete(data, irq);
     }
 
+    /// Address, write byte and target of the coming E cycle, without pins.
+    #[must_use]
+    pub fn bus(&self) -> (u16, Option<u8>, Target) {
+        let (address, write) = self.cpu.bus();
+        (address, write, self.target(address))
+    }
+
+    fn sample_nmi(&mut self, low: bool) {
+        if low && !self.nmi_low {
+            self.cpu.nmi_edge();
+        }
+        self.nmi_low = low;
+    }
+
+    /// Complete one whole E cycle. It equals four [`Self::clock`] calls with
+    /// the same inputs, for a board that does not look at the bus phases.
+    /// `rom` is the mask ROM, empty for a part without one.
+    ///
+    /// # Panics
+    /// The previous cycle must be complete.
+    pub fn cycle(&mut self, rom: &[u8], input: Inputs) {
+        assert_eq!(self.phase, Phase::Address, "unfinished E cycle");
+        self.sample_nmi(input.nmi_low);
+        self.serial
+            .external(self.part, self.signals().p2.resolve(input.p2));
+        self.timer.compare_low(self.part);
+        self.sample(input, rom, self.signals());
+    }
+
     /// Complete one oscillator period. External writes are the board's
     /// responsibility. Reset during any period abandons the pending transfer.
     pub fn clock(&mut self, rom: &Rom, input: Inputs) {
-        if input.nmi_low && !self.nmi_low {
-            self.cpu.nmi_edge();
-        }
-        self.nmi_low = input.nmi_low;
+        self.sample_nmi(input.nmi_low);
         let signals = self.signals();
         self.serial
             .external(self.part, signals.p2.resolve(input.p2));

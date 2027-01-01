@@ -35,5 +35,7 @@ pair-swapped seeds.
 
 ## Current implementation choice
 
-No Psikyo driver yet. Model the nine-clock command distinctly from the eight-bit index.
-Apply any file normalization once.
+`crates/top-eeprom-93c46` models the ×8 Microchip 93C56: nine address clocks, eight of them
+index a byte, and sequential reads go on past the last cell. The board uses the
+longest times of that part (`crates/top-arcade-psikyo-sh2/src/board.rs`). Apply any file
+normalization once.

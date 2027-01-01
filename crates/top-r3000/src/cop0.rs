@@ -119,11 +119,13 @@ pub const fn cause(snapshot: &Snapshot) -> u32 {
 
 /// Whether an interrupt is taken before the next instruction (note 7).
 #[must_use]
+#[inline]
 pub const fn interrupt_pending(snapshot: &Snapshot) -> bool {
     interrupt_pending_at(snapshot, snapshot.irq_line)
 }
 
 /// The same with the external line at `line`.
+#[inline]
 pub(crate) const fn interrupt_pending_at(snapshot: &Snapshot, line: bool) -> bool {
     let cause = snapshot.cause | if line { CAUSE_LINE } else { 0 };
     snapshot.sr & SR_IEC != 0 && snapshot.sr & cause & SR_IM != 0

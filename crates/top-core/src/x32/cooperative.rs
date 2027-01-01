@@ -591,7 +591,7 @@ impl XIsland {
         };
         // Only these turns run the two CPUs until this returns, so each keeps
         // its last fetched line from turn to turn, and none outlives the call.
-        let mut lines = [top_sh7604::FetchLine::default(); 2];
+        let mut lines = self.pair.play_lines();
         self.cooperative
             .turns
             .catch_up(at, |chip, state, start, end| {

@@ -361,6 +361,10 @@ settings-diagnostics = 診断
 settings-diagnostic-logs = 診断ログを保存
 # Context: Folders page, help under "Save diagnostic logs". ~ stands for the home folder. Room: two lines.
 settings-diagnostic-logs-help = ゲームを起動するたびに「ログ」フォルダーへログを1つ保存します。ホームフォルダー内のパスは ~ で表示されます。問題を報告するときはログを添付してください。
+# Context: Folders page, Diagnostics: check box that opens a second window, like a terminal, which lists what the program does. Room: ~28 characters.
+settings-console-window = コンソールウィンドウを開く
+# Context: Folders page, help under "Open the console window". Room: two lines.
+settings-console-window-help = { -product-name } が起動した瞬間から行うすべての処理とその所要時間を、別のウィンドウに表示します。遅い処理や失敗した処理を調べるときに使います。
 
 ## Hotkeys page.
 
@@ -605,6 +609,21 @@ settings-bios-reset-name = BIOS フォルダーを既定に戻す
 settings-bios-rescan = 再検索
 # Context: BIOS section, accessible name of "Rescan". Read by screen readers only.
 settings-bios-rescan-name = BIOS ファイルを再検索
+# Context: BIOS section, shown while the files of the BIOS folder are looked up, before their number is known. Room: one line.
+settings-bios-checking = BIOS ファイルを確認中…
+# Context: BIOS section, shown while the files of the BIOS folder are read. $done of $total files are read. Room: one line.
+settings-bios-checking-count = BIOS ファイルを確認中: { $done } / { $total }
+# Context: BIOS section, while the files are read. $count files are in a cloud folder (such as iCloud Drive) and not on this computer, so they must be downloaded. $names lists up to three of them. Room: two lines.
+settings-bios-cloud =
+    { $count ->
+       *[other] { $count } 個のファイルはクラウドにのみあり、最後に読み込みます: { $names }
+    }
+# Context: BIOS row, in place of the status of a chosen file that is in a cloud folder and not on this computer yet. $file is its name. Room: ~60 characters.
+settings-bios-row-cloud = { $file } · クラウドにのみあります。最後に読み込みます。
+# Context: BIOS row, in place of the status until the files of the folder are read. Room: ~30 characters.
+settings-bios-row-checking = 確認中…
+# Context: BIOS section, in place of the progress when the check of the BIOS files stopped. "Rescan" is settings-bios-rescan. Room: two lines.
+settings-bios-check-failed = BIOS ファイルの確認を完了できませんでした。「{ settings-bios-rescan }」でもう一度お試しください。
 # Context: BIOS row button: take the file from the BIOS folder again. Room: ~14 characters; two buttons share 180 pt.
 settings-bios-use-folder = フォルダーを使う
 # Context: BIOS row, accessible name of "Use folder". $slot is the row's name, such as Mega Drive TMSS boot ROM. Read by screen readers only.

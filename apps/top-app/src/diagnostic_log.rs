@@ -6,6 +6,7 @@ mod field_time;
 #[cfg(test)]
 #[path = "diagnostic_log/tests.rs"]
 mod headless_tests;
+mod lines;
 mod periodic;
 
 use std::{
@@ -19,10 +20,12 @@ use std::{
 };
 
 use field_time::FieldTimes;
+pub(crate) use lines::{received, sent};
 use sha2::{Digest, Sha256};
+use top_activity::{Area, Level, activity};
 use top_content::{Source, firmware::images};
 use top_runtime::{
-    Command, Event, Status,
+    Status,
     diagnostics::{Entry as RuntimeEntry, Sink, Stamp},
 };
 
@@ -61,13 +64,13 @@ struct Writer {
 }
 
 #[derive(Default)]
-struct Redactor {
+pub(crate) struct Redactor {
     paths: Vec<String>,
     account: Option<String>,
 }
 
 impl Redactor {
-    fn home() -> Self {
+    pub(crate) fn home() -> Self {
         let Some(home) = std::env::home_dir() else {
             return Self::default();
         };
@@ -103,7 +106,7 @@ impl Redactor {
         Self { paths, account }
     }
 
-    fn redact(&self, mut text: String) -> String {
+    pub(crate) fn redact(&self, mut text: String) -> String {
         for home in &self.paths {
             let mut end = 0;
             while let Some(at) = find_path(&text[end..], home) {
@@ -149,6 +152,7 @@ pub(crate) fn redact_ra_credentials(text: &str, known_secrets: &[&str]) -> Strin
             out = out.replace(secret, "<redacted>");
         }
     }
+    redact_assignments(&mut out);
     let mut cursor = 0;
     while cursor < out.len() {
         let lower = out[cursor..].to_ascii_lowercase();
@@ -193,6 +197,35 @@ pub(crate) fn redact_ra_credentials(text: &str, known_secrets: &[&str]) -> Strin
         }
     }
     out
+}
+
+/// Redacts the secrets of a line of the settings file, `token = "..."`. An
+/// error quotes the line because it is damaged, so its quotes say nothing:
+/// the rest of the line goes.
+fn redact_assignments(text: &mut String) {
+    const PLACEHOLDER: &str = "<redacted>";
+    let space = [' ', '\t', '"', '\''];
+    for key in ["password", "token"] {
+        let mut at = 0;
+        while let Some(found) = text[at..].to_ascii_lowercase().find(key) {
+            at += found + key.len();
+            let Some(value) = text[at..].trim_start_matches(space).strip_prefix('=') else {
+                continue;
+            };
+            // `token=...` of an address ends at the next parameter instead.
+            if text[at..].starts_with('=') && !value.starts_with(space) {
+                continue;
+            }
+            let start = text.len() - value.trim_start_matches(space).len();
+            let end = text[start..]
+                .find(['\r', '\n'])
+                .map_or(text.len(), |length| start + length);
+            if start < end {
+                text.replace_range(start..end, PLACEHOLDER);
+                at = start + PLACEHOLDER.len();
+            }
+        }
+    }
 }
 
 fn redact_account(text: &mut String, account: &str) {
@@ -329,75 +362,6 @@ impl Log {
                 .runtime_entry(stamp, entry);
         })
     }
-
-    pub fn command(&self, tag: u64, command: &Command) {
-        use top_host_api::HostEventKind;
-        match command {
-            Command::Input(event) => match &event.kind {
-                HostEventKind::Reset(_)
-                | HostEventKind::DiscIndex(_)
-                | HostEventKind::DiscEjected(_)
-                | HostEventKind::Option { .. } => {
-                    self.detail(format_args!("Command {tag}: {:?}", event.kind));
-                }
-                _ => {}
-            },
-            Command::Save { label } => {
-                self.detail(format_args!("Command {tag}: save state ({label})"));
-            }
-            Command::Load(_) => self.detail(format_args!("Command {tag}: load state")),
-            Command::UndoLoad => self.detail(format_args!("Command {tag}: undo state load")),
-            Command::Pause
-            | Command::UserPause
-            | Command::NoticePause
-            | Command::Resume
-            | Command::FastForward(_)
-            | Command::RewindHold(_)
-            | Command::Rewind { .. }
-            | Command::SetPlayback(_)
-            | Command::SetIntegrityMode(_) => {
-                self.detail(format_args!("Command {tag}: {command:?}"));
-            }
-            _ => {}
-        }
-    }
-
-    pub fn event(&self, event: &Event) {
-        match event {
-            Event::Command {
-                tag,
-                result: Err(error),
-            } => self.detail(format_args!("Command {tag} failed: {error:?}")),
-            Event::Stopped(stop) => {
-                self.detail(format_args!(
-                    "Stopped at {:?}: {:?}",
-                    stop.cut, stop.device_errors
-                ));
-            }
-            Event::Discontinuity(change)
-                if !matches!(change, top_runtime::Discontinuity::Slip { .. }) =>
-            {
-                self.detail(format_args!("Runtime: {change:?}"));
-            }
-            Event::SaveFailed(error) => self.detail(format_args!("Save failed: {error}")),
-            Event::SaveDetached(notice) => self.detail(format_args!("Save detached: {notice:?}")),
-            Event::ConsoleOff(off) => self.detail(format_args!("Console off: {off:?}")),
-            Event::RewindCaptureFailed(error) => {
-                self.detail(format_args!("Rewind capture failed: {error:?}"));
-            }
-            Event::InputFailed(error) => self.detail(format_args!("Input failed: {error:?}")),
-            Event::HardwareFrameUnsupported => {
-                self.detail(format_args!("Runtime stopped: unsupported hardware frame"));
-            }
-            Event::GuestDiagnostic(diagnostic) => {
-                self.detail(format_args!("Guest diagnostic: {diagnostic:?}"));
-            }
-            Event::Renderer(drawn_by) => self.detail(format_args!("Renderer: {drawn_by:?}")),
-            // The console's Mega Net messages may contain a private gateway or dial string.
-            Event::MegaNetDialFailed(_) => self.detail(format_args!("Mega Net: dial failed")),
-            _ => {}
-        }
-    }
 }
 
 // One desktop session owns the console at a time. Tests use explicit session
@@ -413,7 +377,13 @@ pub(crate) fn attach_console(log: &Log) {
 }
 
 pub(crate) fn console(message: fmt::Arguments<'_>) {
+    console_as(Level::Warn, Area::App, message);
+}
+
+/// Like [`console`], with the place of the line in the console window.
+pub(crate) fn console_as(level: Level, area: Area, message: fmt::Arguments<'_>) {
     let _ = writeln!(io::stderr().lock(), "{message}");
+    top_activity::report(level, area, message);
     copy_console(message);
 }
 
@@ -428,7 +398,10 @@ fn copy_console(message: fmt::Arguments<'_>) {
 }
 
 pub(crate) fn runtime_console() {
-    top_runtime::set_diagnostic_log_sink(|message| copy_console(format_args!("{message}")));
+    top_runtime::set_diagnostic_log_sink(|message| {
+        top_activity::report(Level::Info, Area::Runtime, format_args!("{message}"));
+        copy_console(format_args!("{message}"));
+    });
 }
 
 /// Launch requests and outcomes, appended beside the per-run logs while
@@ -664,6 +637,45 @@ impl Disc {
 }
 
 impl Media {
+    /// Tell the console window what the game is about to run with. Nothing is
+    /// read or hashed for it.
+    pub fn report(&self) {
+        activity!(
+            Info,
+            Game,
+            "System: {}{}{}",
+            self.system,
+            self.region
+                .as_ref()
+                .map_or_else(String::new, |region| format!(", {region}")),
+            self.execution_profile
+                .map_or_else(String::new, |profile| format!(", {profile} profile")),
+        );
+        for image in &self.firmware {
+            match image {
+                Firmware::Known(name, identity) => {
+                    activity!(Info, Firmware, "Firmware: {name} ({identity})");
+                }
+                Firmware::File(name, path) => activity!(
+                    Info,
+                    Firmware,
+                    "Firmware: {name}, from {}",
+                    crate::launch::report::file_name(path)
+                ),
+            }
+        }
+        for (index, disc) in self.discs.iter().enumerate() {
+            activity!(
+                Info,
+                Game,
+                "Disc {}: {} sectors, {} tracks",
+                index + 1,
+                disc.lead_out,
+                disc.tracks.len()
+            );
+        }
+    }
+
     pub fn write(&self, log: &Log) {
         if self.firmware.is_empty() {
             log.detail(format_args!("BIOS / firmware: none"));

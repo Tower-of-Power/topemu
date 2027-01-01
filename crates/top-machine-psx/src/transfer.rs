@@ -60,7 +60,11 @@ impl Board {
         if self.window > 0 || self.stopped > 0 {
             return;
         }
-        let Some(device) = self.dma.winner(self.requests()) else {
+        let started = self.busy_channels();
+        if started == 0 {
+            return;
+        }
+        let Some(device) = self.dma.winner(self.requests(started)) else {
             return;
         };
         let channel = self.dma.channel(device);
@@ -137,7 +141,8 @@ impl Board {
     }
 
     /// End of a word's bus time, or of a wait for FIFO space. In either
-    /// case the processor is still stopped, so no other channel can run.
+    /// case the processor is still stopped, so no other channel can run. The
+    /// caller copies the request levels to the interrupt controller.
     pub(crate) fn transfer_gpu_word(&mut self) {
         let Some(mut transfer) = self.gpu_transfer.take() else {
             return;
@@ -159,7 +164,6 @@ impl Board {
             };
             let Ok(word) = self.read_word(address) else {
                 self.dma.bus_error(device);
-                self.sync_interrupts();
                 return;
             };
             if let Some(wait) = self.write_gpu(word) {
@@ -171,7 +175,6 @@ impl Board {
             if transfer.sent < transfer.words {
                 self.gpu_transfer = Some(transfer);
                 self.stop(transfer.next_clocks(), 0);
-                self.sync_interrupts();
                 return;
             }
         }
@@ -181,12 +184,16 @@ impl Board {
             Plan::Burst { chop, .. } => self.finish_burst(device, transfer.words, chop, 0),
             _ => unreachable!("only a running DMA write can own the FIFO"),
         }
-        self.sync_interrupts();
     }
 
-    /// The request lines. A burst that has begun goes on without one.
-    fn requests(&self) -> [bool; CHANNELS] {
+    /// The request lines of the channels in `started`, one bit each. No other
+    /// channel can run. A burst that has begun goes on without a request.
+    pub(crate) fn requests(&self, started: u8) -> [bool; CHANNELS] {
         Device::ALL.map(|device| {
+            let bit = 1 << device.index();
+            if started & bit == 0 {
+                return false;
+            }
             let request = match device {
                 Device::MdecIn => self.mdec.input_request(),
                 Device::MdecOut => self.mdec.output_request(),
@@ -196,7 +203,7 @@ impl Board {
                 // Nothing in the parallel port yet.
                 Device::Expansion | Device::OrderingTable => false,
             };
-            request || self.open & 1 << device.index() != 0
+            request || self.open & bit != 0
         })
     }
 

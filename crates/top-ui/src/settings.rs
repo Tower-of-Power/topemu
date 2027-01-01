@@ -24,7 +24,7 @@ use std::collections::BTreeMap;
 pub use achievements::{
     AchievementsAuthStatus, AchievementsSettingsEdit, AchievementsSettingsPage,
 };
-pub use bios::{AlternativeBoot, BiosEdit, BiosImage, BiosImages, BiosPage, BiosRow};
+pub use bios::{AlternativeBoot, BiosEdit, BiosImage, BiosImages, BiosPage, BiosRow, BiosScan};
 pub(crate) use controls::State as ControlsState;
 pub use controls::{
     BindingEdit, BindingRow, BindingTarget, ControlsPage, DeviceCatalog, HotkeyRow,
@@ -120,6 +120,8 @@ pub struct SettingsModel<'a> {
     /// The global Audio page's output rows: driver, device and latency.
     pub audio_output: Option<&'a AudioOutputPage>,
     pub save_diagnostic_logs: Option<bool>,
+    /// Whether the program opens its console window at start.
+    pub console_window: Option<bool>,
     pub enhanced_psg_running: Option<bool>,
     /// Opt-in Universe BIOS on CDZ blank-card preparation state, when applicable.
     pub ngcd_card_prep: Option<NgcdCardPrepPage>,
@@ -428,6 +430,8 @@ pub enum SettingsEdit {
     BrowseShaderFile,
     ClearShaderFile,
     SaveDiagnosticLogs(bool),
+    /// Open the console window now and at every start, or close it.
+    ConsoleWindow(bool),
     PreloadGameInRam(bool),
     RewindEnabled(bool),
     RewindSeconds(u32),
@@ -1300,6 +1304,7 @@ impl OpenSettings {
         if model.folders.is_some()
             || model.bios.is_some()
             || model.save_diagnostic_logs.is_some()
+            || model.console_window.is_some()
             || model.guest_diagnostics.is_some()
         {
             pages.push((Page::Folders, t!("settings-page-folders")));
@@ -1773,13 +1778,22 @@ impl OpenSettings {
             bios::draw_folder(ui, bios, edits);
             design::divider(ui, space::SM);
         }
-        if model.save_diagnostic_logs.is_some() || model.guest_diagnostics.is_some() {
+        if model.save_diagnostic_logs.is_some()
+            || model.console_window.is_some()
+            || model.guest_diagnostics.is_some()
+        {
             ui.label(text::label(t!("settings-diagnostics")));
             if let Some(enabled) = model.save_diagnostic_logs {
                 diagnostic_logs_row(ui, enabled, edits);
             }
-            if let Some(option) = model.guest_diagnostics {
+            if let Some(enabled) = model.console_window {
                 if model.save_diagnostic_logs.is_some() {
+                    design::divider(ui, space::SM);
+                }
+                console_window_row(ui, enabled, edits);
+            }
+            if let Some(option) = model.guest_diagnostics {
+                if model.save_diagnostic_logs.is_some() || model.console_window.is_some() {
                     design::divider(ui, space::SM);
                 }
                 self.option_row(ui, model, option, changes);
@@ -4013,6 +4027,16 @@ fn audio_latency_page(ui: &mut Ui, latency: &AudioLatencyPage, edits: &mut Vec<S
         }
     }
     ui.label(text::help(t!("settings-audio-buffer-target-help")));
+}
+
+fn console_window_row(ui: &mut Ui, mut enabled: bool, edits: &mut Vec<SettingsEdit>) {
+    let response = ui.checkbox(&mut enabled, t!("settings-console-window"));
+    focus_ring(ui, &response);
+    ui.label(text::help(t!("settings-console-window-help")));
+
+    if response.changed() {
+        edits.push(SettingsEdit::ConsoleWindow(enabled));
+    }
 }
 
 fn diagnostic_logs_row(ui: &mut Ui, mut enabled: bool, edits: &mut Vec<SettingsEdit>) {

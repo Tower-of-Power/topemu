@@ -182,6 +182,157 @@ fn frogger_portrait_raw_dips_and_pcm_follow_rewind() {
 }
 
 #[test]
+fn irem_m52_switches_and_pcm_indices_follow_a_restore() {
+    let [main, sound, vector, colour] = irem_m52::diagnostic_programs();
+    let regions = assemble_regions(
+        &REGISTRY.resolve(irem_m52::DIAGNOSTIC.set).unwrap(),
+        &[
+            ("main", main.as_slice()),
+            ("sound", sound.as_slice()),
+            ("vector", vector.as_slice()),
+            ("colour", colour.as_slice()),
+        ][..],
+    )
+    .unwrap();
+    let mut session = ArcadeSession::boot(
+        &irem_m52::DIAGNOSTIC,
+        &regions,
+        &[0xee, 0xfd],
+        None,
+        NonZeroU64::MIN,
+    )
+    .unwrap();
+    assert_eq!(session.ticks_per_second().get(), 6_144_000);
+    let av = session.av_info();
+    assert_eq!(
+        (av.width, av.height, av.aspect, av.fps),
+        (240, 252, ratio(4, 3), ratio(8000, 141))
+    );
+    assert_eq!(session.value(TEST_MODE), None);
+    assert_eq!(session.integrity().options.len(), 11);
+    for (key, value) in [
+        ("arcade_mpatrol_lives", "3"),
+        ("arcade_irem_coinage", "2c1"),
+        ("arcade_irem_flip", "off"),
+        ("arcade_irem_cabinet", "upright"),
+    ] {
+        assert_eq!(session.value(key), Some(value));
+    }
+    // A sample waits for the end of a cycle of the sound CPU, so the one that
+    // is due at the cut comes in the next batch.
+    let first = run(&mut session, 1);
+    assert_eq!(session.cut().edge, irem_m52::FRAME_TICKS);
+    assert_eq!((first.first, first.frames.len()), (vec![0], 845));
+    let slot = session.save_named_slot("one").unwrap();
+    let expected = run(&mut session, 1);
+    assert_eq!(
+        (&expected.first[..], expected.frames.len()),
+        (&[845][..], 846)
+    );
+    assert!(expected.frames.iter().any(|s| s[0] != 0));
+    session
+        .load_state(StateContext::File, StateSource::Bytes(&slot))
+        .unwrap();
+    let replay = run(&mut session, 1);
+    assert_eq!(replay.first, expected.first);
+    assert_eq!(replay.frames, expected.frames);
+}
+
+#[test]
+fn paperboy_handlebar_switches_and_pcm_indices_follow_a_restore() {
+    devices::YOKE.validate().unwrap();
+    let programs = atarisy2::diagnostic_programs();
+    let [a, b, c, d] = programs.each_ref().map(Vec::as_slice);
+    let regions = assemble_regions(
+        &REGISTRY.resolve(atarisy2::DIAGNOSTIC.set).unwrap(),
+        &[("boot", a), ("main", b), ("sound", c), ("vectors", d)][..],
+    )
+    .unwrap();
+    let mut session = ArcadeSession::boot(
+        &atarisy2::DIAGNOSTIC,
+        &regions,
+        &[0x61, 0xc0],
+        None,
+        NonZeroU64::MIN,
+    )
+    .unwrap();
+    let av = session.av_info();
+    assert_eq!((av.width, av.height, av.aspect), (512, 384, ratio(4, 3)));
+    assert_eq!(session.integrity().options.len(), 9);
+    for (key, value) in [
+        ("arcade_atarisy2_coinage", "2c1"),
+        ("arcade_atarisy2_bonus_coins", "2_4"),
+        ("arcade_paperboy_lives", "4"),
+    ] {
+        assert_eq!(session.value(key), Some(value));
+    }
+    let path = DevicePath::port(0);
+    assert_eq!(session.device(0), Some(YOKE));
+    assert_eq!(session.device(1), None);
+    assert_eq!(session.device_state(path).unwrap().axes[..2], [0x80, 0x80]);
+    let mut input = DeviceInput {
+        actions: 1 << 5,
+        ..DeviceInput::default()
+    };
+    input.axes[..2].copy_from_slice(&[0x10, 0xf0]);
+    push(&mut session, HostEventKind::Device { path, input }).unwrap();
+    let mut bad = input;
+    bad.axes[1] = 0xf1;
+    assert!(push(&mut session, HostEventKind::Device { path, input: bad }).is_err());
+    push(&mut session, device(DevicePath::CONSOLE, 2)).unwrap();
+    assert_eq!(session.device_state(path).unwrap(), input);
+    // 798.7 samples in a field.
+    let first = run(&mut session, 1);
+    assert_eq!((first.first, first.frames.len()), (vec![0], 798));
+    let slot = session.save_named_slot("one").unwrap();
+    let expected = run(&mut session, 1);
+    assert_eq!(expected.first, [798]);
+    assert_eq!(expected.frames.len(), 799);
+    assert!(expected.frames.iter().any(|s| s[0] != 0));
+    let picture = session.retained_picture().pixels.to_vec();
+    push(&mut session, device(path, 0)).unwrap_err();
+    push(
+        &mut session,
+        HostEventKind::Pad {
+            port: 0,
+            buttons: 0,
+        },
+    )
+    .unwrap();
+    assert_eq!(session.device_state(path).unwrap().axes, input.axes);
+    session
+        .load_state(StateContext::File, StateSource::Bytes(&slot))
+        .unwrap();
+    assert_eq!(session.device_state(path).unwrap(), input);
+    let replay = run(&mut session, 1);
+    assert_eq!(replay.first, expected.first);
+    assert_eq!(replay.frames, expected.frames);
+    assert_eq!(session.retained_picture().pixels, picture);
+}
+
+#[test]
+fn a_monitor_on_its_side_is_taller_than_wide() {
+    use top_core::arcade::ScreenOrientation::{Rot90, Rot270};
+
+    for (name, turn, shape) in [
+        ("19xx", Rot90, ratio(3, 4)),
+        ("dimahoo", Rot90, ratio(3, 4)),
+        ("anmlbskt", Rot90, ratio(3, 4)),
+        ("blokpong", Rot90, ratio(3, 4)),
+        ("waidrive", Rot90, ratio(3, 4)),
+        ("ikaruga", Rot90, ratio(3, 4)),
+        ("frogger", Rot270, ratio(7, 8)),
+    ] {
+        let driver = REGISTRY.game(name).unwrap().driver;
+        let visible = driver.screen.visible;
+        assert_eq!(driver.screen.orientation, turn, "{name}");
+        let seen = picture_aspect(driver.board_id, visible.height, visible.width);
+        assert_eq!(seen, shape, "{name}");
+    }
+    assert_eq!(picture_aspect(BoardId::Cps2, 384, 224), ratio(4, 3));
+}
+
+#[test]
 fn cps2_pcm_indices_and_picture_survive_restore() {
     let game = REGISTRY.game("cps2_test").unwrap();
     let regions = top_core::arcade::romset::cps2::diagnostic_regions(&REGISTRY).unwrap();
@@ -208,6 +359,66 @@ fn cps2_pcm_indices_and_picture_survive_restore() {
     let replay = run(&mut session, 1);
     assert_eq!(next.first, replay.first);
     assert_eq!(next.frames, replay.frames);
+}
+
+#[test]
+fn psikyo_portrait_controls_and_eeprom_survive_restore() {
+    use top_core::arcade::{drivers::psikyo_sh2::DIAGNOSTIC, romset::psikyo_sh2 as sets};
+
+    let program = sets::diagnostic_program();
+    let regions = assemble_regions(
+        &REGISTRY.resolve(DIAGNOSTIC.set).unwrap(),
+        &[("program", program.as_slice())][..],
+    )
+    .unwrap();
+    let mut session =
+        ArcadeSession::boot(&DIAGNOSTIC, &regions, &[1], None, NonZeroU64::MIN).unwrap();
+    assert_eq!(session.value("arcade_region"), Some("world"));
+    assert_eq!(session.schema().len(), 1);
+    let av = session.av_info();
+    assert_eq!((av.width, av.height), (224, 320));
+    assert_eq!(av.aspect, ratio(3, 4));
+    assert!(session.configure_rewind(1 << 24, 10));
+    push(&mut session, device(DevicePath::CONSOLE, 1 | 256)).unwrap();
+    push(
+        &mut session,
+        device(DevicePath::port(0), PlayerInput::UP.into()),
+    )
+    .unwrap();
+    let sound = run(&mut session, 2);
+    assert_eq!(sound.first[0], 0);
+    assert_eq!(sound.frames, vec![[0; 2]; 1600]);
+
+    // The scan starts at the bottom left of the turned monitor. Red shows
+    // up and start of player 1.
+    let picture = session.retained_picture();
+    assert_eq!(picture.pitch, 224 * 4);
+    for (i, pixel) in picture.pixels.chunks_exact(4).enumerate() {
+        let marker = i % 224 < 16 && i / 224 >= 304;
+        let expected: u32 = if marker { 0xff7e_ffff } else { 0xff00_0000 };
+        assert_eq!(pixel, expected.to_ne_bytes(), "dot {i}");
+    }
+    let portrait = picture.pixels.to_vec();
+    let eeprom = cabinet_save(&DIAGNOSTIC).unwrap();
+    let image = session.saves().image(eeprom).unwrap();
+    assert_eq!((image.len(), image[4], image[5]), (256, 0xa5, 0x5a));
+
+    session.capture_rewind().unwrap();
+    let slot = session.save_named_slot("one").unwrap();
+    let next = run(&mut session, 1);
+    assert_eq!(next.first, [1600]);
+    session.capture_rewind().unwrap();
+    session.video.pixels.fill(0);
+    session.rewind(1).unwrap();
+    assert_eq!(session.retained_picture().pixels, portrait);
+    session.video.pixels.fill(0);
+    session
+        .load_state(StateContext::File, StateSource::Bytes(&slot))
+        .unwrap();
+    assert_eq!(session.retained_picture().pixels, portrait);
+    let replay = run(&mut session, 1);
+    assert_eq!((replay.first, replay.frames), (next.first, next.frames));
+    assert_eq!(session.retained_picture().pixels, portrait);
 }
 
 fn synthetic(name: &str) -> ArcadeSession {
@@ -423,6 +634,17 @@ fn cps3_speculation_does_not_confirm_a_cabinet_cartridge_or_flash_write() {
         session.saves().image(CPS3_SIMMS).unwrap().last(),
         Some(&0xa5)
     );
+}
+
+#[test]
+fn a_board_without_proved_paths_offers_no_other_profile() {
+    let mut session = boot(&[0]).unwrap();
+    assert_eq!(session.lighter_execution(), None);
+    assert_eq!(
+        session.switch_proved(ExecutionProfile::Play),
+        Err(EventError::Unsupported)
+    );
+    assert_eq!(session.execution(), Some(ExecutionReport::EXACT));
 }
 
 #[test]

@@ -178,14 +178,21 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                     for removed in previous.iter().filter(|path| !current.contains(path)) {
                         self.library.forget(removed, current);
                     }
-                    if location == DataFolder::Root {
-                        self.library.relocate(self.library_cache_path());
-                    }
                     let added = current
                         .iter()
                         .filter(|path| !previous.contains(path))
                         .cloned()
                         .collect();
+                    if location == DataFolder::Root {
+                        if self.library_waits.is_some() {
+                            self.read_library();
+                        } else {
+                            self.library.relocate(self.library_cache_path());
+                        }
+                        if self.library_meta.is_waiting() {
+                            self.read_favourites();
+                        }
+                    }
                     self.library_scan_finished();
                     self.invalidate_library_details();
                     self.publish_library();
@@ -203,8 +210,12 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                     DataFolder::Bios | DataFolder::Root | DataFolder::Config
                 ) {
                     let () = top_i18n::with_locale(self.bridge.locale(), || {
-                        self.bios
-                            .refresh(&self.config.settings, self.folders.default_bios());
+                        let (config, folder) = (&self.config.settings, self.folders.default_bios());
+                        if location == DataFolder::Bios {
+                            self.bios.check_again(config, folder);
+                        } else {
+                            self.bios.refresh(config, folder);
+                        }
                     });
                 }
                 if matches!(location, DataFolder::Root | DataFolder::Config) {
@@ -218,7 +229,30 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
     }
 }
 
-pub(super) fn config_directory() -> io::Result<PathBuf> {
+/// Where this machine keeps what the app can make again. No cloud service
+/// synchronises it, unlike the data folder.
+pub(super) fn cache_directory() -> io::Result<PathBuf> {
+    let set = |name| env::var_os(name).filter(|path| !path.is_empty());
+    let folder = if cfg!(target_os = "windows") {
+        set("LOCALAPPDATA").map(|path| PathBuf::from(path).join("TopEmu").join("Cache"))
+    } else if cfg!(target_os = "macos") {
+        set("HOME").map(|home| {
+            PathBuf::from(home)
+                .join("Library/Caches")
+                .join("org.topemu.tower-of-power")
+        })
+    } else {
+        set("XDG_CACHE_HOME")
+            .map(PathBuf::from)
+            .or_else(|| set("HOME").map(|home| PathBuf::from(home).join(".cache")))
+            .map(|path| path.join("topemu"))
+    };
+    folder.ok_or_else(|| io::Error::other("no cache directory"))
+}
+
+/// The folder where the system keeps the settings of programs, on this
+/// machine. Unlike the data folder it is never in a cloud.
+pub(crate) fn config_parent() -> io::Result<PathBuf> {
     let path = if cfg!(target_os = "windows") {
         env::var_os("APPDATA").map(PathBuf::from)
     } else {
@@ -235,6 +269,9 @@ pub(super) fn config_directory() -> io::Result<PathBuf> {
                 })
             })
     };
-    let parent = path.ok_or_else(|| io::Error::other("no application configuration directory"))?;
-    crate::folders::product_directory(&parent, "tower-of-power")
+    path.ok_or_else(|| io::Error::other("no application configuration directory"))
+}
+
+pub(super) fn config_directory() -> io::Result<PathBuf> {
+    crate::folders::product_directory(&config_parent()?, "tower-of-power")
 }
