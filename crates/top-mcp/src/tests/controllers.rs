@@ -5,15 +5,15 @@
 use std::{cell::RefCell, fs, num::NonZeroU64, rc::Rc};
 
 use serde_json::json;
-use top_core::{a8, a2600, a5200, cartridge, coleco, intv, odyssey2};
+use top_core::{a8, a2600, a5200, cartridge, coleco, dc, intv, odyssey2, psx};
 use top_host_api::{
     AudioSink, CoreSession, DeviceInput, DevicePath, Effect, EffectSink, ExecutionPhase,
     FrameOutputs, HostEvent, KeySet, PcmBatch, RunControl, RunOutcome, StopReason, TapeStatus,
     Time, VideoOut,
 };
 use top_session::{
-    A8Session, A2600Session, A2600Settings, A5200Seed, A5200Session, ColecoSession, IntvSession,
-    Odyssey2Session,
+    A8Session, A2600Session, A2600Settings, A5200Seed, A5200Session, ColecoSession, DcSession,
+    IntvSession, Odyssey2Session, PsxSession,
     a8::{A8Boot, A8FirmwareOrigin},
     coleco::ColecoBoot,
     intv::IntvBoot,
@@ -257,6 +257,32 @@ fn supercharger() -> A2600Session {
     .unwrap()
 }
 
+fn dreamcast() -> DcSession {
+    let mut boot = vec![0; 0x20_0000];
+    // BRA to the reset vector, NOP in its delay slot.
+    boot[..4].copy_from_slice(&[0xfe, 0xaf, 0x09, 0x00]);
+    DcSession::boot_console(
+        dc::ConsoleProfile::default(),
+        boot.into(),
+        dc::DiscSet::default(),
+        top_host_api::clock::CivilTime::Y2000,
+        INSTANCE,
+        &top_core::work::Serial,
+    )
+    .unwrap()
+}
+
+fn playstation() -> PsxSession {
+    PsxSession::boot(
+        psx::ConsoleProfile::new(psx::MainBoard::Pu18, psx::ConsoleRegion::NorthAmerica),
+        vec![0; 0x8_0000].into(),
+        psx::DiscSet::default(),
+        [None; 2],
+        INSTANCE,
+    )
+    .unwrap()
+}
+
 impl Host {
     fn cd_board(&self, program: &[u16]) -> Box<dyn Machine> {
         self.board("Mega CD", mega_cd(program), top_session::NativeSession::cut)
@@ -310,33 +336,8 @@ impl Opener for Host {
                 self.board("Atari 5200", core, A5200Session::cut)
             }
             "a8" => self.board("Atari XEGS", xegs(request)?, A8Session::cut),
-            "dc" => {
-                let mut boot = vec![0; 0x20_0000];
-                // BRA to the reset vector, NOP in its delay slot.
-                boot[..4].copy_from_slice(&[0xfe, 0xaf, 0x09, 0x00]);
-                let core = top_session::DcSession::boot_console(
-                    top_core::dc::ConsoleProfile::default(),
-                    boot.into(),
-                    top_core::dc::DiscSet::default(),
-                    top_host_api::clock::CivilTime::Y2000,
-                    INSTANCE,
-                    &top_core::work::Serial,
-                )
-                .unwrap();
-                self.board("Dreamcast", core, top_session::DcSession::cut)
-            }
-            "psx" => {
-                use top_core::psx::{ConsoleProfile, ConsoleRegion, DiscSet, MainBoard};
-                let core = top_session::PsxSession::boot(
-                    ConsoleProfile::new(MainBoard::Pu18, ConsoleRegion::NorthAmerica),
-                    vec![0; 0x8_0000].into(),
-                    DiscSet::default(),
-                    [None; 2],
-                    INSTANCE,
-                )
-                .unwrap();
-                self.board("PlayStation", core, top_session::PsxSession::cut)
-            }
+            "dc" => self.board("Dreamcast", dreamcast(), DcSession::cut),
+            "psx" => self.board("PlayStation", playstation(), PsxSession::cut),
             "coleco" => {
                 let mut core = ColecoSession::boot(
                     ColecoBoot {
