@@ -452,9 +452,9 @@ control-arcade-720-x = 向きX
 # Context: Stick of the 720 Degrees cabinet, a skateboarding game. Room: 24 characters.
 control-arcade-720-y = 向きY
 # Context: Stick of the 720 Degrees cabinet, a skateboarding game. Room: 24 characters.
-control-arcade-720-b1 = ジャンプ
+control-arcade-720-b1 = キック
 # Context: Stick of the 720 Degrees cabinet, a skateboarding game. Room: 24 characters.
-control-arcade-720-b2 = キック
+control-arcade-720-b2 = ジャンプ
 # Context: Controls of the APB cabinet, a police car game. Room: 24 characters.
 control-arcade-apb-wheel = ハンドル
 # Context: Controls of the APB cabinet, a police car game. Room: 24 characters.

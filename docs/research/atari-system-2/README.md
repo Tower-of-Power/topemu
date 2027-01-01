@@ -191,8 +191,8 @@ Active low, except bits 4 and 5 [B 808–1118].
 | Bit | *Paperboy* | *720* | *Super Sprint* | *Championship Sprint* | *APB* |
 |---:|---|---|---|---|---|
 | 15 | Self-test | Self-test | Self-test | Self-test | Self-test |
-| 7 | Throw, right | Jump | Start 1 | Start 1 | |
-| 6 | Throw, left | Kick | Start 2 | Start 2 | |
+| 7 | Throw, right | Kick | Start 1 | Start 1 | |
+| 6 | Throw, left | Jump | Start 2 | Start 2 | |
 | 5 | Command pending | same | same | same | same |
 | 4 | Response pending | same | same | same | same |
 | 3 | | | Start 3 | | Siren |

@@ -27,7 +27,7 @@
 //!
 //! | 720 Degrees | Board |
 //! | --- | --- |
-//! | Jump, kick (buttons 1, 2) | `1800` bits 7, 6, low when pressed |
+//! | Kick, jump (buttons 1, 2) | `1800` bits 7, 6, low when pressed |
 //! | Self-test switch and coins | As in Paperboy |
 //! | Stick, disc with 2 teeth at the top | LETA counter 0 |
 //! | Stick, disc with 72 teeth | LETA counter 1, up when it turns clockwise |

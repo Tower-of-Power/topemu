@@ -452,9 +452,9 @@ control-arcade-720-x = Dirección X
 # Context: Stick of the 720 Degrees cabinet, a skateboarding game. Room: 24 characters.
 control-arcade-720-y = Dirección Y
 # Context: Stick of the 720 Degrees cabinet, a skateboarding game. Room: 24 characters.
-control-arcade-720-b1 = Saltar
+control-arcade-720-b1 = Patear
 # Context: Stick of the 720 Degrees cabinet, a skateboarding game. Room: 24 characters.
-control-arcade-720-b2 = Patear
+control-arcade-720-b2 = Saltar
 # Context: Controls of the APB cabinet, a police car game. Room: 24 characters.
 control-arcade-apb-wheel = Volante
 # Context: Controls of the APB cabinet, a police car game. Room: 24 characters.

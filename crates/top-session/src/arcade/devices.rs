@@ -198,8 +198,8 @@ pub static STICK: DeviceControls = DeviceControls {
     controls: &[
         stick("x", "Direction X", 0, Axis::X),
         stick("y", "Direction Y", 1, Axis::Y),
-        action("b1", "Jump", 4, Hint::Pad(0)),
-        action("b2", "Kick", 5, Hint::Pad(8)),
+        action("b1", "Kick", 4, Hint::Pad(0)),
+        action("b2", "Jump", 5, Hint::Pad(8)),
     ],
     motors: &[],
 };
