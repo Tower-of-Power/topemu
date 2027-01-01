@@ -41,6 +41,7 @@ use crate::{
     state::DriverConfig,
 };
 use alloc::{boxed::Box, vec, vec::Vec};
+use core::cell::OnceCell;
 use top_arcade::{
     BoardId, CabinetInput, CabinetSwitches, ClockRatio, DipBank, DipSetting, DipSwitch, DriverInfo,
     GameDef, LoadedRegions, NvramDecl, NvramKind, RegionId, ScreenOrientation, ScreenSpec,
@@ -302,7 +303,8 @@ pub struct Cabinet {
     pub(crate) game: &'static GameDef,
     pub(crate) board: Board,
     pub(crate) held: Held,
-    pub(crate) rgb: Box<[u8]>,
+    /// The picture at the cut as RGB, once somebody asked for it.
+    pub(crate) rgb: OnceCell<Box<[u8]>>,
     pixels: Box<[u32]>,
 }
 
@@ -339,7 +341,7 @@ impl Cabinet {
             game,
             board,
             held: Held::IDLE,
-            rgb: vec![0; WIDTH * HEIGHT * 3].into(),
+            rgb: OnceCell::new(),
             pixels: vec![0; WIDTH * HEIGHT].into(),
         });
         cabinet.hold(Held::IDLE);
@@ -369,15 +371,22 @@ impl Cabinet {
         [self.held.axes[0], self.held.axes[1]]
     }
 
-    /// Converts the picture.
-    pub(crate) fn refresh(&mut self) {
+    /// The picture at the cut. In the middle of a field it is the part drawn
+    /// so far.
+    pub(crate) fn frame_rgb(&self) -> &[u8] {
+        self.rgb.get_or_init(|| {
+            let words = self.board.picture().chunks_exact(2);
+            words
+                .flat_map(|word| color(u16::from_le_bytes([word[0], word[1]])))
+                .collect()
+        })
+    }
+
+    /// Converts the picture of a finished field for the output.
+    fn finish_picture(&mut self) {
         let words = self.board.picture().chunks_exact(2);
-        let targets = self.rgb.chunks_exact_mut(3).zip(self.pixels.iter_mut());
-        for (bytes, (out, pixel)) in words.zip(targets) {
-            let [red, green, blue] = color(u16::from_le_bytes([bytes[0], bytes[1]]));
-            out[0] = red;
-            out[1] = green;
-            out[2] = blue;
+        for (word, pixel) in words.zip(self.pixels.iter_mut()) {
+            let [red, green, blue] = color(u16::from_le_bytes([word[0], word[1]]));
             *pixel = u32::from_be_bytes([255, red, green, blue]);
         }
     }
@@ -388,6 +397,7 @@ impl Cabinet {
         if target <= before {
             return;
         }
+        self.rgb = OnceCell::new();
         if X::OBSERVED {
             self.advance_watched(exec, sink);
             return;
@@ -397,9 +407,8 @@ impl Cabinet {
             let end = target.min(frame.unwrap_or(u64::MAX));
             self.board
                 .run_until(end, |tick, sample| sink.audio(tick, sample));
-            // A save in the middle of a field also shows its picture.
-            self.refresh();
             if frame == Some(end) {
+                self.finish_picture();
                 sink.frame(end - 1, &self.pixels);
             }
         }
@@ -419,8 +428,8 @@ impl Cabinet {
             };
             self.board
                 .run_watched(&mut watch, |tick, sample| sink.audio(tick, sample));
-            self.refresh();
             if frame == Some(self.board.tick()) {
+                self.finish_picture();
                 sink.frame(self.board.tick() - 1, &self.pixels);
             }
         }

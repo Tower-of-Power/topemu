@@ -3,7 +3,7 @@
 # Rev 11: SH2 v7 records power-on reset exit for warm-restart vector selection (#280).
 # Rev 12: SH2 v8 saves CPU and DMA local stamps and accepted pin identities (#3684).
 # Rev 13: the saved size selects INTC byte lanes and DIVU and UBC word halves even for a pending I/O strobe.
-behaviour_rev 13 f949450f6105f3b8 The decoded copy of a cache line now follows the address of the line while a cipher is connected, and a fetch reads its words from that copy (#5280). The copy is derived and never saved. Words, clocks, requests and resume phases are unchanged.
+behaviour_rev 13 647e2ec8d6998f33 A read-only accessor shows the reset type that RSTCSR selects (#5306). No path of the core calls it. State, clocks, requests and resume phases are unchanged.
 Instruction 1 Next 460e1ade0cb67f90 The same T bit and immediate extensions are evaluated in the consuming register arms before any write. Flags, slot counts, access order and continuations are unchanged (#3463).
 Transfer 9 Next 7ee54cbc8711f3ac The decoded copy of a fetched line goes through the connected cipher (#5280). Requests, grants, transfer latches and resume phases are unchanged, and the saved latches hold the same words.
 Dma 5 Next

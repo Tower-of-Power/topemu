@@ -46,10 +46,11 @@
 //! - `docs/research/psikyo-sh2/plan.md` §3.
 
 use crate::{
-    Beam, Clock, Event, Irq, Pending,
+    Beam, Clock, Event, Irq, Pending, Raster,
     bsc::Bsc,
     clock::LOCAL,
     input::{Contacts, Region},
+    picture::WIDTH,
     video::Video,
 };
 use alloc::{boxed::Box, vec::Vec};
@@ -299,14 +300,14 @@ impl Registers {
 
 impl Io {
     pub(crate) fn new(
-        clock: Clock,
-        beam: Beam,
-        lines: u64,
+        raster: Raster,
         region: Region,
         media: Media,
         work: MemBlock,
         eeprom: Eeprom93c56,
     ) -> Self {
+        let (clock, beam) = (Clock::new(raster), Beam::new(raster));
+        let lines = u64::from(raster.lines());
         Self {
             clock,
             beam,
@@ -314,7 +315,7 @@ impl Io {
             region,
             media,
             work,
-            video: Video::new(),
+            video: Video::new(usize::from(raster.visible_lines())),
             eeprom,
             regs: Registers::power(clock, beam, lines),
             counters: Counters::default(),
@@ -398,7 +399,7 @@ impl Io {
         while self.regs.line_at < clock {
             let (line, at) = (self.regs.line, self.regs.line_at);
             if self.beam.enters_blank(line) {
-                self.video.capture();
+                self.video.capture(&self.media.graphics);
                 self.regs.pending = self.regs.pending.with(Irq::VerticalBlank, true);
                 self.regs.blank_at = self.clock.clock_from(self.beam.start(line + self.lines));
                 self.counters.fields += 1;
@@ -409,6 +410,24 @@ impl Io {
             self.regs.line = line + 1;
             self.regs.line_at = self.clock.clock_from(self.beam.start(line + 1));
         }
+    }
+
+    /// Visible dots of this field before a clock. The starts of the beam
+    /// before it are settled.
+    fn passed(&self, at: u64) -> usize {
+        let line = self.regs.line - 1;
+        let Some(row) = self.beam.row(line) else {
+            return 0;
+        };
+        let elapsed = at - self.clock.clock_from(self.beam.start(line));
+        let dots = self.beam.dots(self.clock.tick_of_clock(elapsed));
+        usize::from(row) * WIDTH + usize::try_from(dots).unwrap_or(WIDTH).min(WIDTH)
+    }
+
+    /// The picture as the beam leaves it at a clock.
+    pub(crate) fn picture(&mut self, at: u64) -> &[u32] {
+        let passed = self.passed(at);
+        self.video.picture(&self.media.graphics, passed)
     }
 
     fn beat(&mut self, master: usize, slot: &mut Slot) {
@@ -488,9 +507,13 @@ impl Io {
                 }
             }
             0x0300_0000..=0x0305_ffff => {
-                // Rows that already started keep what they saw.
+                let offset = address & 0x7_ffff;
                 self.settle_beam(at);
-                if !self.video.write(address & 0x7_ffff, width, value) {
+                if self.video.shows(offset, width, value) {
+                    let passed = self.passed(at);
+                    self.video.flush(&self.media.graphics, passed);
+                }
+                if !self.video.write(offset, width, value) {
                     self.counters.unmapped += 1;
                 }
             }
