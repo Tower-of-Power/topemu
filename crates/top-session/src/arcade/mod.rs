@@ -30,6 +30,8 @@ use top_host_api::{
     StopReason, Time, VideoOut, controls::admit_device,
 };
 mod debug;
+#[cfg(test)]
+mod debug_tests;
 pub mod devices;
 mod state;
 #[cfg(test)]
@@ -101,6 +103,7 @@ pub struct ArcadeSession {
     saves: SaveSet,
     flash_revision: u64,
     history: Option<state::Timeline>,
+    debugger: debug::Debugger,
     dips: Vec<u8>,
     clock: NonZeroU64,
     fps: Ratio,
@@ -234,6 +237,7 @@ impl ArcadeSession {
             BoardId::Frogger => ratio(7, 8),
             BoardId::Model1 => ratio(u64::from(width), u64::from(height)),
         };
+        let debugger = debug::Debugger::new(system.machine());
         Self {
             recovery: Box::new(system.slot()),
             system,
@@ -273,6 +277,7 @@ impl ArcadeSession {
             saves,
             flash_revision,
             history: None,
+            debugger,
             dips: dips.to_vec(),
         }
     }
@@ -341,6 +346,7 @@ impl ArcadeSession {
     }
 
     fn restored(&mut self, picture: Option<&crate::HostedRewindPicture>, lineage: Lineage) {
+        self.debugger.timeline_changed();
         self.video.samples.clear();
         match self.system.machine() {
             ArcadeMachine::System32(c) => self.video.width = c.visible_width(),
@@ -393,26 +399,21 @@ impl ArcadeSession {
         }
     }
 
-    fn advance(&mut self) -> Result<(), StopReason> {
-        let from = self.cut();
-        let next = self
-            .system
-            .machine()
-            .game()
-            .driver
-            .next_frame(from.edge)
-            .ok_or_else(|| stopped(from, from))?;
-        let target = Time::arcade(next);
+    /// The end of the frame that the cut is in.
+    fn frame_end(&self) -> Option<Time> {
+        let driver = self.system.machine().game().driver;
+        driver.next_frame(self.cut().edge).map(Time::arcade)
+    }
+
+    fn advance(&mut self, end: Time) -> Result<(), StopReason> {
         self.video.samples.clear();
-        match self.system.run_arcade_with_output(
-            &mut top_core::Play,
-            target,
+        debug::play(
+            &mut self.system,
+            &mut self.debugger,
+            end,
             &mut self.recovery,
             &mut self.video,
-        ) {
-            top_core::RunOutcome::Reached(_) => Ok(()),
-            _ => Err(stopped(self.cut(), target)),
-        }
+        )
     }
 }
 impl CoreSession for ArcadeSession {
@@ -511,7 +512,11 @@ impl CoreSession for ArcadeSession {
                 }
             }
             HostEventKind::Reset(ResetKind::Soft) => {
-                return self.system.arcade_reset().map_err(|_| EventError::Refused);
+                self.system
+                    .arcade_reset()
+                    .map_err(|_| EventError::Refused)?;
+                self.debugger.timeline_changed();
+                return Ok(());
             }
             _ => return Err(EventError::Unsupported),
         }
@@ -531,7 +536,10 @@ impl CoreSession for ArcadeSession {
         if retained && self.pause.take_debug_pause() {
             return RunOutcome::Stopped(stopped(cut, cut));
         }
-        let result = self.advance();
+        let Some(end) = self.frame_end() else {
+            return RunOutcome::Stopped(stopped(cut, cut));
+        };
+        let mut stop = self.advance(end).err();
         let pcm = &self.video.samples;
         if ctl.audio && !pcm.is_empty() {
             let scaled = u128::from(cut.edge) * u128::from(RATE);
@@ -558,22 +566,23 @@ impl CoreSession for ArcadeSession {
         if ctl.phase != ExecutionPhase::Speculative {
             self.save_media(None);
         }
-        if let Err(stop) = result {
-            return RunOutcome::Stopped(stop);
-        }
-        let pause = retained && self.pause.take_field_pause();
         let cut = self.cut();
-        if ctl.video {
+        let done = cut == end;
+        if done {
+            self.debugger.expire_step(end, &mut stop);
+            // The player's pause keeps the frame it finished.
+            if retained && self.pause.take_field_pause() {
+                stop.get_or_insert_with(|| stopped(cut, cut));
+            }
+        }
+        if let Some(stop) = &mut stop {
+            stop.field_finalized = done;
+            self.locate(stop);
+        }
+        if done && ctl.video {
             out.video = VideoOut::Software(self.video.frame());
         }
-        if pause {
-            // The player's pause keeps the frame it finished.
-            return RunOutcome::Stopped(StopReason {
-                field_finalized: true,
-                ..stopped(cut, cut)
-            });
-        }
-        RunOutcome::FrameDone
+        stop.map_or(RunOutcome::FrameDone, RunOutcome::Stopped)
     }
 
     fn save_state(

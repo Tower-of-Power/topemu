@@ -3119,6 +3119,7 @@ require a game started with Accurate. The available tools depend on the system.
 | SNES | S-CPU and SPC700: breakpoints, watchpoints, steps, trace, code and data log, except `line`, `beam` and `source` steps. Cartridge processors: execution breakpoints on all but the SGB's, steps on the DSP-n, Cx4 and ST018, `run_to` also on the Super FX, and trace on the SA-1. |
 | NES, Famicom Disk System | Breakpoints, watchpoints, steps, trace, code and data log. A memory write needs the processor between instructions, so step one instruction first. |
 | 3DO | The ARM60 and the DSPP: breakpoints, watchpoints, steps, disassembly, trace, code and data log, last writer, memory writes, memory search and freezes. No conditions. DSPP breakpoints and watchpoints take word addresses, and its memory views take byte offsets. |
+| Atari System 2 | The T-11 (`t-11`) and the 6502 (`6502`): breakpoints, watchpoints on a bus or on a memory, steps (instruction, over, out, run to, line, field), disassembly, register and memory writes. No conditions, trace or code and data log. A register write on the 6502 needs it between instructions, so step one instruction first. |
 
 On 32X cartridge, omitting `cpu` selects `sh2-master`. Use `sh2-slave`,
 `m68k` (alias `main`) or `z80` for the other processors. The spellings
