@@ -79,6 +79,7 @@ mod shutdown;
 mod slots;
 mod slowdown;
 mod soundtrack;
+mod speed_line;
 mod starting;
 mod starting_two;
 mod tdo_nvram;
@@ -780,6 +781,7 @@ fn event_loop(
 #[allow(clippy::struct_excessive_bools)] // Independent launch, refresh and capture flags.
 struct Running {
     slowdown: slowdown::Suggestions,
+    speed_line: speed_line::SpeedLine,
     /// Host settings of the sensors of a Game Boy Advance cartridge.
     gba_sensors: Option<top_runtime::gba_sensors::GbaSensorHost>,
     live_m92: bool,
