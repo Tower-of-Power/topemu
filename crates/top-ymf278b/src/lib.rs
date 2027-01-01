@@ -162,6 +162,10 @@
 //!     once an update. Consensus \[2]\[4].
 //! 18. **FM level.** One full operator is a quarter of full scale. The sum is not
 //!     limited before the mixer gain \[1]. Single-source.
+//! 19. **Wavetable level.** One full slot is as loud as one full operator, so a
+//!     quarter of full scale too, on both pins. Consensus on the ratio
+//!     \[7]\[9], the scale by \[7]. The sum is divided once, with the mixer gain
+//!     on DO2, so that quiet slots keep their low bits. Our choice, U-6521.
 //!
 //! ## Known unknowns
 //!
@@ -183,6 +187,8 @@
 //! - \[6] The same, `YMF278.cc:54-860`.
 //! - \[7] Aaron Giles, ymfm, `3rdparty/ymfm/src/ymfm_pcm.cpp:210-715`.
 //! - \[8] TopEmu, `docs/research/psikyo-sh2/README.md`, section 5.
+//! - \[9] openMSX, `src/sound/YMF262.cc:1557-1560` and `SoundDevice.cc:67-70`:
+//!   full scale is 4,096 for the FM part and 32,768 for the wavetable part.
 
 #![no_std]
 #![forbid(unsafe_code)]
@@ -209,6 +215,9 @@ const FLAG_B: u8 = 0x20;
 const TIMER_CLOCKS: [u64; 2] = [4 * FM_CLOCKS, 16 * FM_CLOCKS];
 const FLAGS: [u8; 2] = [FLAG_A, FLAG_B];
 const STOPPED: u64 = u64::MAX;
+
+/// A full slot leaves at a quarter of full scale, like a full operator.
+const SLOT_SHIFT: u32 = 2;
 
 const BUSY_FM: u64 = 56;
 const BUSY_WAVE: u64 = 88;
@@ -402,11 +411,12 @@ impl State {
         let [a, b, c, d] = self.synthesis.output;
         let mixed = |fm: i32, side: usize| {
             let gain = |code: u8| STEP_GAIN[usize::from(code)];
-            (fm * gain(fm_codes[side]) + primary[side] * gain(wave_codes[side])) >> 5
+            let fm = (fm * gain(fm_codes[side])) << SLOT_SHIFT;
+            (fm + primary[side] * gain(wave_codes[side])) >> (5 + SLOT_SHIFT)
         };
         Frame {
             do0: [c, d].map(saturate),
-            do1: secondary.map(saturate),
+            do1: secondary.map(|sum| saturate(sum >> SLOT_SHIFT)),
             do2: [mixed(a, 0), mixed(b, 1)].map(saturate),
         }
     }

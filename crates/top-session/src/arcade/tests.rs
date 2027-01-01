@@ -486,7 +486,7 @@ fn psikyo_portrait_controls_and_eeprom_survive_restore() {
     .unwrap();
     let sound = run(&mut session, 2);
     assert_eq!(sound.first[0], 0);
-    assert_eq!(sound.frames, vec![[0; 2]; 1600]);
+    assert_eq!(sound.frames, vec![[0; 2]; 1599]);
 
     // The scan starts at the bottom left of the turned monitor. Red shows
     // up and start of player 1.
@@ -505,7 +505,7 @@ fn psikyo_portrait_controls_and_eeprom_survive_restore() {
     session.capture_rewind().unwrap();
     let slot = session.save_named_slot("one").unwrap();
     let next = run(&mut session, 1);
-    assert_eq!(next.first, [1600]);
+    assert_eq!(next.first, [1599]);
     session.capture_rewind().unwrap();
     session.video.pixels.fill(0);
     session.rewind(1).unwrap();

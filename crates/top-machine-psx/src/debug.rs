@@ -60,7 +60,8 @@ use top_state::{MemBlock, StateError};
 use top_time::Time;
 
 use crate::{
-    Board, Machine, Psx,
+    Board, CommonBoard, Machine, Psx,
+    endpoint::{Endpoint, Window},
     machine::Halt,
     run::{execute, is_live},
 };
@@ -248,8 +249,7 @@ struct Watched<'a> {
 
 impl Bus for Watched<'_> {
     fn fetch(&mut self, address: u32) -> Result<u32, BusFault> {
-        // By name: `Board::fetch` without the trait reads the disc.
-        Bus::fetch(self.board, address)
+        self.board.fetch(address)
     }
 
     fn load(&mut self, address: u32, width: Width) -> Result<u32, BusFault> {
@@ -289,25 +289,11 @@ impl Bus for Watched<'_> {
     }
 }
 
-impl Board {
+impl<E: Endpoint> CommonBoard<E> {
     /// Read-only sound registers and decoder state.
     #[must_use]
     pub const fn spu(&self) -> &top_psx_spu::Spu {
         &self.spu
-    }
-
-    /// Data sector in the drive pipeline (0 newest, 1 previous).
-    #[must_use]
-    pub fn cd_sector(&self, age: usize) -> Option<&[u8; mode2::SECTOR_BYTES]> {
-        self.drive.state().1.buffered_data(&self.sectors, age)
-    }
-
-    /// Pending response at this edge, including one caused by opening the lid.
-    #[must_use]
-    pub fn cd_response(&self) -> Option<CdEvent> {
-        self.cdc
-            .pending()
-            .then(|| CdEvent::Interrupt(Time::psx(self.edge()), self.cdc.snapshot()))
     }
 
     /// The contents of a memory.
@@ -333,11 +319,18 @@ impl Board {
     }
 
     /// The byte at an address of the processor. `None` where a read would
-    /// reach a device or nothing.
+    /// reach nothing, or a device that has no byte to show. RAM and the program
+    /// ROM are where a console has them.
     #[must_use]
     pub fn peek(&self, address: u32) -> Option<u8> {
-        let (space, offset) = storage(address)?;
-        self.memory(space).get(offset as usize).copied()
+        if let Some((space, offset)) = storage(address) {
+            return self.memory(space).get(offset as usize).copied();
+        }
+        let Reach::Bus { physical, .. } = translate(address) else {
+            return None;
+        };
+        let (window, offset) = Window::of(region(physical))?;
+        self.endpoint.peek(window, offset)
     }
 }
 
@@ -407,7 +400,7 @@ impl Machine {
         if !stop {
             self.probed_instruction(run, sinks);
         }
-        self.board.end_part();
+        self.board.endpoint.end_part();
         Ok((!stop).then_some(1))
     }
 

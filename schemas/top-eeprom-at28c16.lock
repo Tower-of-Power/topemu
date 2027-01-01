@@ -1,0 +1,3 @@
+# Append only. See docs/specs/STATE-FILE-FORMAT.md §5 for the row format.
+# AT28C16 parallel EEPROM: the byte write that runs.
+45323843 1 9f8c69cdb4bd423f
