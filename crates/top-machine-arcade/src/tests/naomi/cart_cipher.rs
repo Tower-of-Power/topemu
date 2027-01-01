@@ -4,7 +4,7 @@
 //! ROM contents, the source words and the keys are made up.
 
 use super::{
-    DONE_FLAG, MILLISECOND, P2_CART, P2_RAM_LO, Sh4Asm, assert_resumes_from_cut, cabinet,
+    DONE_FLAG, MILLISECOND, P2_CART, Sh4Asm, assert_resumes_from_cut, cabinet,
     cart_m2::{DATA_LOW, PROGRAM, emit_latch, m2_set, serial_image},
     emit_done, main_ram_word, run, run_until_done,
 };

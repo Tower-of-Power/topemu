@@ -113,6 +113,8 @@ fn blocks_read_as_recorded_from_the_reference() {
     for (sequence, bytes, expected, end) in [
         (0x0449, 120 * 4, 0x7715_4e78_eb93_8c51, 0x80f2),
         (0x077d, 40 * 11, 0xae5b_b2db_2879_a959, 0x8031),
+        // This one goes through all nine code trees.
+        (0x184f, 32 * 213, 0xfbd2_8333_ff2b_c18c, 0x82fd),
     ] {
         let mut chip = Sega315_5881::new(KEY);
         chip.begin(0x8000, sequence);
@@ -123,6 +125,20 @@ fn blocks_read_as_recorded_from_the_reference() {
         );
         assert_eq!(chip.state().source(), end);
     }
+}
+
+/// The other tests write streams with [`CODES`], so an error in a code would
+/// not show there. This digest comes from the trees of the reference.
+#[test]
+fn every_code_is_as_recorded_from_the_reference() {
+    let mut bytes = Vec::new();
+    for (tree, codes) in (0..).zip(CODES) {
+        for &(length, fill, run) in codes {
+            bytes.extend([tree, length, fill as u8, run]);
+        }
+    }
+    assert_eq!(bytes.len(), 161 * 4);
+    assert_eq!(digest(&bytes), 0x886b_4960_265e_dfd6);
 }
 
 #[test]
@@ -184,18 +200,41 @@ fn runs_repeat_a_byte_or_copy_the_line_above_with_its_neighbours() {
     assert_eq!(chip.state().source() as usize, rom.len() - 1);
 }
 
+/// A second chip with the state of `chip`, through its savestate image.
+fn restored(chip: &Sega315_5881) -> Sega315_5881 {
+    let mut image = Image(Vec::new());
+    chip.state().put(&mut image);
+    let mut state = State::reset();
+    state.get(&mut image.0.as_slice()).unwrap();
+    Sega315_5881::validate(&state, &()).unwrap();
+    let mut other = Sega315_5881::new(KEY);
+    other.load_scalars(&state);
+    other
+}
+
+#[test]
+fn a_state_in_the_middle_of_a_run_continues() {
+    let mut stream = Writer::default();
+    stream.header(true, 8, 2);
+    stream.run(0, Fill::Literal, 8).bits(3, 8);
+    stream.run(0, Fill::Above, 8);
+    let rom = stream.encipher(0, 1);
+    let fetch = |at: u32| rom[at as usize];
+    let mut chip = Sega315_5881::new(KEY);
+    chip.begin(0, 1);
+    for (before, left) in [(2, 6), (8, 6)] {
+        assert_eq!(read_bytes(&mut chip, fetch, before), [3; 8][..before]);
+        assert_eq!((chip.state().stage, chip.state().run), (Stage::Run, left));
+        assert_eq!(read_bytes(&mut restored(&chip), fetch, 6), [3; 6]);
+    }
+}
+
 #[test]
 fn a_saved_position_continues_and_an_impossible_one_is_refused() {
     let mut chip = Sega315_5881::new(KEY);
     chip.begin(0x8000, 0x077d);
     for _ in 0..50 {
-        let mut image = Image(Vec::new());
-        chip.state().put(&mut image);
-        let mut state = State::reset();
-        state.get(&mut image.0.as_slice()).unwrap();
-        let mut other = Sega315_5881::new(KEY);
-        Sega315_5881::validate(&state, &()).unwrap();
-        other.load_scalars(&state);
+        let mut other = restored(&chip);
         for _ in 0..7 {
             let word = pattern(chip.state().source());
             assert_eq!(chip.clock(word), other.clock(word));
