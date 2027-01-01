@@ -75,7 +75,7 @@ use crate::{
     colour::{colour_bgr, pixel, sprite_colour},
     map::FLIP,
 };
-use alloc::{boxed::Box, vec, vec::Vec};
+use alloc::{boxed::Box, vec::Vec};
 
 /// Registers of the video board, in the order of the saved state.
 pub(crate) const SCROLL: usize = 0;
