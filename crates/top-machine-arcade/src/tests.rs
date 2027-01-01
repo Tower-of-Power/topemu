@@ -402,7 +402,7 @@ fn atari_system_2_file_and_rewind_resume_with_the_handlebar() {
     assert!(expected.samples.iter().any(|(_, s)| s[0] != 0));
     system.arcade_reset().unwrap();
     system.arcade_decode(&rewind, &mut scratch).unwrap();
-    assert!(run(&mut system, FIELD * 3) == expected);
+    assert_eq!(run(&mut system, FIELD * 3), expected);
     let mut other = boot(&[0, 0xc0], None).unwrap();
     other
         .arcade_load_file(&file[..len], &mut scratch, &mut directory)
@@ -412,7 +412,7 @@ fn atari_system_2_file_and_rewind_resume_with_the_handlebar() {
         panic!("wrong board");
     };
     assert_eq!(cabinet.yoke(), [0x40, 0xc0]);
-    assert!(run(&mut other, FIELD * 3) == expected);
+    assert_eq!(run(&mut other, FIELD * 3), expected);
     let mut wrong = boot(&[1, 0xc0], None).unwrap();
     assert!(
         wrong

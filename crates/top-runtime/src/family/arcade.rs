@@ -1131,7 +1131,7 @@ mod tests {
             })
             .unwrap();
         let (name, length) = start.expected_save().unwrap().unwrap();
-        assert!(name.ends_with(".eep"), "{name}");
+        assert_eq!(name.rsplit('.').next(), Some("eep"), "{name}");
         assert_eq!(length, 512);
         let mut session = start.session().unwrap();
         let options = session.options();
