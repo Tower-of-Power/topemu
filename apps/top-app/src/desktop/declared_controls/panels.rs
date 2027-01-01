@@ -203,6 +203,7 @@ pub(in crate::desktop) fn console_rows(
                     low,
                     high,
                     rest: Rest::Stays,
+                    ..
                 } if console => (
                     ConsoleLevel::Knob { low, high },
                     levels.axes[usize::from(slot)],

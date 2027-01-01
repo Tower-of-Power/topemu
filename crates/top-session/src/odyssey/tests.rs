@@ -151,6 +151,7 @@ fn the_declarations_are_sound() {
                         low: 0,
                         high: 0xffff,
                         rest,
+                        ..
                     } => {
                         let light = control.hint == Hint::Light;
                         assert_eq!(rest == Rest::Springs(0), light);

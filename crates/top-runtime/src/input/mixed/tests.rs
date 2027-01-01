@@ -26,6 +26,7 @@ static KNOB: DeviceControls = DeviceControls {
                 low: 0,
                 high: 65_535,
                 rest: Rest::Stays,
+                travel: None,
             },
             hint: Hint::Stick {
                 index: 0,
