@@ -75,6 +75,7 @@ one plan take numbers from the sub-range of their own component.
 | U-6390..U-6449 | [SNK Hyper Neo Geo 64](../research/hyper-neogeo-64/plan.md) | — | arcade | Board, VR4300 and cartridge U-6390..U-6399, 3D U-6400..U-6409, 2D and mixing U-6410..U-6419, sound U-6420..U-6429, MCU and cabinet U-6430..U-6439, communications U-6440..U-6449 |
 | U-6450..U-6489 | [Midway Mortal Kombat arcade (Y-Unit, T-Unit, Wolf Unit)](../research/midway-mk/plan.md) | — | arcade | TMS34010 CPU U-6450..U-6459; Y/T/Wolf Unit video and DMA U-6460..U-6469; Williams ADPCM and DCS sound boards U-6470..U-6479; PIC16C57 security, protection and cabinet I/O U-6480..U-6489 |
 | U-6490 | M-RE-NEOGEO, Neo Geo reverse engineering | #4947 | ngcd | BIOS load attribution |
+| U-6540..U-6579 | [Atari System 2](../research/atari-system-2/plan.md) | #5293 | arcade | chips, board, video, sound and controls U-6540..U-6550, rest free |
 
 ## Notes
 
