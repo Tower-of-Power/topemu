@@ -90,7 +90,6 @@ use crate::{
     state::DriverConfig,
 };
 use alloc::{boxed::Box, vec, vec::Vec};
-use core::cell::OnceCell;
 use top_arcade::{
     BoardId, CabinetInput, CabinetSwitches, ClockRatio, DipBank, DipSetting, DipSwitch, DriverInfo,
     GameDef, LoadedRegions, NvramDecl, NvramKind, PlayerInput, RegionId, ScreenOrientation,
@@ -823,8 +822,6 @@ pub struct Cabinet {
     pub(crate) board: Board,
     pub(crate) held: Held,
     panel: Panel,
-    /// The picture at the cut as RGB, once somebody asked for it.
-    pub(crate) rgb: OnceCell<Box<[u8]>>,
     pixels: Box<[u32]>,
 }
 
@@ -860,7 +857,6 @@ impl Cabinet {
             board,
             held: panel.idle(),
             panel,
-            rgb: OnceCell::new(),
             pixels: vec![0; WIDTH * HEIGHT].into(),
         });
         cabinet.hold(panel.idle());
@@ -945,13 +941,11 @@ impl Cabinet {
 
     /// The picture at the cut. In the middle of a field it is the part drawn
     /// so far.
-    pub(crate) fn frame_rgb(&self) -> &[u8] {
-        self.rgb.get_or_init(|| {
-            let words = self.board.picture().chunks_exact(2);
-            words
-                .flat_map(|word| color(u16::from_le_bytes([word[0], word[1]])))
-                .collect()
-        })
+    pub(crate) fn frame_rgb(&self) -> Vec<u8> {
+        let words = self.board.picture().chunks_exact(2);
+        words
+            .flat_map(|word| color(u16::from_le_bytes([word[0], word[1]])))
+            .collect()
     }
 
     /// Converts the picture of a finished field for the output.
@@ -985,7 +979,6 @@ impl Cabinet {
         if target <= before {
             return;
         }
-        self.rgb = OnceCell::new();
         if X::OBSERVED {
             self.advance_watched(exec, sink);
             return;
