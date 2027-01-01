@@ -4,6 +4,7 @@
 
 use crate::picture::{Picture, Source, VideoCounters, WIDTH};
 use alloc::{vec, vec::Vec};
+use top_state::{MemBlock, MemClass, MemId};
 
 const HEIGHT: usize = 48;
 const DOTS: usize = HEIGHT * WIDTH;
@@ -20,6 +21,19 @@ struct Scene {
 
 fn put(block: &mut [u8], at: usize, value: u32) {
     block[at..at + 4].copy_from_slice(&value.to_be_bytes());
+}
+
+fn empty_frame() -> MemBlock {
+    let id = MemId {
+        path: [3, 0, 0, 0],
+        key: 6,
+    };
+    MemBlock::new(id, MemClass::Volatile, DOTS * 3)
+}
+
+fn dots(frame: &MemBlock) -> Vec<u32> {
+    let dot = |rgb: &[u8]| u32::from_be_bytes([0, rgb[0], rgb[1], rgb[2]]);
+    frame.bytes().chunks_exact(3).map(dot).collect()
 }
 
 fn get(block: &[u8], at: usize) -> u32 {
@@ -85,8 +99,9 @@ impl Scene {
 
     fn draw(&self) -> (Vec<u32>, VideoCounters) {
         let mut picture = Picture::new(HEIGHT);
-        picture.draw(&self.source(), DOTS);
-        (picture.dots().to_vec(), picture.counters)
+        let mut frame = empty_frame();
+        picture.draw(&self.source(), DOTS, &mut frame);
+        (dots(&frame), picture.counters)
     }
 }
 
@@ -343,13 +358,14 @@ fn writes_between_two_dots_match_the_dot_oracle() {
     let mut random = Random(0x0bad_cafe);
     let mut scene = random.scene(12);
     let mut picture = Picture::new(HEIGHT);
+    let mut frame = empty_frame();
     let mut expected = Vec::new();
     while expected.len() < DOTS {
         // Several writes can fall on one line, or none on many.
         let wait = [1, 40, 700][random.below(3)];
         let passed = (expected.len() + random.below(wait)).min(DOTS);
         expected.extend((expected.len()..passed).map(|at| dot(&scene, at)));
-        picture.flush(&scene.source(), passed);
+        picture.flush(&scene.source(), passed, &mut frame);
         match random.below(6) {
             0 => {
                 let at = random.below(0x1400) * 4;
@@ -370,9 +386,14 @@ fn writes_between_two_dots_match_the_dot_oracle() {
             }
         }
         // A cut of the caller asks for the picture and changes nothing.
-        picture.draw(&scene.source(), passed);
+        picture.draw(&scene.source(), passed, &mut frame);
+        if random.below(8) == 0 {
+            // Another renderer goes on from the memories alone.
+            picture = Picture::new(HEIGHT);
+            picture.resume(passed);
+        }
     }
-    for (at, (found, expected)) in picture.dots().iter().zip(&expected).enumerate() {
+    for (at, (found, expected)) in dots(&frame).iter().zip(&expected).enumerate() {
         assert_eq!(found, expected, "dot {} of line {}", at % WIDTH, at / WIDTH);
     }
 }

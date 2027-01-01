@@ -9,7 +9,10 @@ use crate::{
     Raster, Region, bsc::Bsc,
 };
 use alloc::{boxed::Box, vec, vec::Vec};
+use core::num::NonZeroU64;
 use top_bus::{CycleKind, Size};
+use top_state::{MachineIdentity, Scratch, StateError, Stateful, Synced, file};
+use top_time::Time;
 
 const RAM: u32 = 0x0600_0000;
 const VIDEO: u32 = 0x0300_0000;
@@ -156,8 +159,8 @@ fn in_order(mut trace: Trace) -> Trace {
     trace
 }
 
-fn same(a: &mut Board, b: &mut Board) {
-    assert!(a.picture() == b.picture());
+fn same(a: &Board, b: &Board) {
+    assert!(a.frame_rgb() == b.frame_rgb());
     assert_eq!(a.tick(), b.tick());
     assert!(a.work_ram() == b.work_ram());
     assert!(a.video_banks() == b.video_banks());
@@ -165,6 +168,7 @@ fn same(a: &mut Board, b: &mut Board) {
     assert!(a.eeprom() == b.eeprom());
     assert_eq!(a.pending(), b.pending());
     assert_eq!(a.cpu().state().regs, b.cpu().state().regs);
+    assert_eq!(a.io.regs, b.io.regs);
 }
 
 /// Run to `end` clocks in the four ways, with `poke` at clock `at`.
@@ -183,10 +187,6 @@ fn compare(
             while board.tick() < stop {
                 let cut = cuts.next().unwrap();
                 board.run_to((board.tick() + cut).min(stop));
-                if *cut > 100 {
-                    // To look at the picture never changes it.
-                    board.picture();
-                }
             }
             if stop == ticks(at) {
                 poke(&mut board);
@@ -195,8 +195,8 @@ fn compare(
         let trace = in_order(board.take_trace());
         (board, trace)
     };
-    let (mut board, trace) = run(&[u64::MAX / 2], false, true);
-    let (mut oracle, expected) = run(&[7], true, true);
+    let (board, trace) = run(&[u64::MAX / 2], false, true);
+    let (oracle, expected) = run(&[7], true, true);
     if let Some(i) = (0..trace.len().max(expected.len())).find(|&i| trace.get(i) != expected.get(i))
     {
         panic!(
@@ -205,13 +205,13 @@ fn compare(
             expected.get(i)
         );
     }
-    same(&mut board, &mut oracle);
-    let (mut uneven, other) = run(&[1, 5, 13, 701, 21, 40_000], false, true);
+    same(&board, &oracle);
+    let (uneven, other) = run(&[1, 5, 13, 701, 21, 40_000], false, true);
     assert!(other == expected);
-    same(&mut uneven, &mut oracle);
-    let (mut silent, none) = run(&[u64::MAX / 2], false, false);
+    same(&uneven, &oracle);
+    let (silent, none) = run(&[u64::MAX / 2], false, false);
     assert!(none.is_empty());
-    same(&mut silent, &mut oracle);
+    same(&silent, &oracle);
     assert_eq!(silent.counters(), board.counters());
     (board, trace)
 }
@@ -337,7 +337,7 @@ fn a_colour_that_changes_in_a_line_splits_it_at_the_right_dot() {
         p.ops(&[0x6033, 0x4018, 0x2102, 0x7301, 0xaffa, 9]);
         p
     };
-    let (mut board, trace) = compare(counting, 2 * BLANK + 10, 1000, |_| {});
+    let (board, trace) = compare(counting, 2 * BLANK + 10, 1000, |_| {});
     let mut colours = trace.iter().filter_map(|&(tick, event)| match event {
         Event::Strobe {
             address: 0x0304_0004,
@@ -350,7 +350,8 @@ fn a_colour_that_changes_in_a_line_splits_it_at_the_right_dot() {
     let mut next = colours.next();
     let mut colour = 0;
     let mut changes = 0;
-    for (at, &dot) in board.picture().iter().enumerate() {
+    for (at, rgb) in board.frame_rgb().chunks_exact(3).enumerate() {
+        let dot = u32::from_be_bytes([0, rgb[0], rgb[1], rgb[2]]);
         // Field 2 starts after 256 lines, 32 of them blank.
         let line = 256 + 32 + at as u64 / 320;
         let start = (line * 200_454_450).div_ceil(60 * 256).div_ceil(7) * 7;
@@ -438,7 +439,6 @@ fn the_sound_level_goes_first_and_blank_waits_for_its_turn() {
     board.run_to(ticks(5000));
     let set = |board: &mut Board, source, on| {
         board.io.regs.pending = board.io.regs.pending.with(source, on);
-        board.next = board.next.min(board.tick().div_ceil(7));
     };
     set(&mut board, Irq::Sound, true);
     set(&mut board, Irq::VerticalBlank, true);
@@ -553,36 +553,38 @@ fn the_reset_button_restarts_the_cpu_and_nothing_else() {
     }
 }
 
-#[test]
-fn the_eeprom_is_programmed_through_its_port() {
-    let program = || {
-        let mut p = Program::new();
-        p.bus();
-        p.load(1, SERIAL);
-        let pins = |p: &mut Program, value| {
-            p.load(0, value);
-            p.ops(&[0x2100]);
-        };
-        // Enable, then write 5A to cell 5. The first address bit is unused.
-        for (bits, count) in [(1 << 11 | 0x180, 12), (5 << 17 | 5 << 8 | 0x5a, 20)] {
-            pins(&mut p, 0);
-            for bit in (0..count).rev() {
-                let data = 0x80 | (((bits >> bit) & 1) << 5);
-                pins(&mut p, data);
-                pins(&mut p, data | 0x40);
-            }
-            pins(&mut p, 0x80);
-            pins(&mut p, 0);
+/// Write 5A to cell 5 of the EEPROM and wait for it.
+fn serial() -> Program {
+    let mut p = Program::new();
+    p.bus();
+    p.load(1, SERIAL);
+    let pins = |p: &mut Program, value| {
+        p.load(0, value);
+        p.ops(&[0x2100]);
+    };
+    // Enable, then write 5A to cell 5. The first address bit is unused.
+    for (bits, count) in [(1 << 11 | 0x180, 12), (5 << 17 | 5 << 8 | 0x5a, 20)] {
+        pins(&mut p, 0);
+        for bit in (0..count).rev() {
+            let data = 0x80 | (((bits >> bit) & 1) << 5);
+            pins(&mut p, data);
+            pins(&mut p, data | 0x40);
         }
         pins(&mut p, 0x80);
-        let poll = p.pc;
-        p.ops(&[0x6010, 0xc810]);
-        p.back(poll, true);
-        p.store(COUNT, Size::Long, 1);
-        p.sleep();
-        p
-    };
-    let (board, trace) = compare(program, 80_000, 1000, |_| {});
+        pins(&mut p, 0);
+    }
+    pins(&mut p, 0x80);
+    let poll = p.pc;
+    p.ops(&[0x6010, 0xc810]);
+    p.back(poll, true);
+    p.store(COUNT, Size::Long, 1);
+    p.sleep();
+    p
+}
+
+#[test]
+fn the_eeprom_is_programmed_through_its_port() {
+    let (board, trace) = compare(serial, 80_000, 1000, |_| {});
     assert_eq!(board.eeprom()[5], 0x5a);
     assert!(board.eeprom()[..5].iter().all(|&cell| cell == 0xff));
     assert_eq!(long(board.work_ram(), COUNT), 1);
@@ -630,4 +632,131 @@ fn contacts_region_and_holes_read_as_the_study_says() {
     assert_eq!([read(2), read(3), read(4)], [0; 3]);
     let counters = board.counters();
     assert_eq!((counters.feeds, counters.unmapped), (2, 2));
+}
+
+/// A new board with the saved state of another one.
+fn restored(board: &Board, program: fn() -> Program) -> Board {
+    let state = board.scalars();
+    Board::validate_cut(&state, board.config(), Time::arcade(board.tick())).unwrap();
+    let mut blocks = Vec::new();
+    board.blocks(|block| blocks.push(block.bytes().to_vec()));
+    let mut other = program().board();
+    other.load_scalars(&state);
+    let mut blocks = blocks.into_iter();
+    other.blocks_mut(|block| assert!(block.write(0, &blocks.next().unwrap())));
+    assert!(blocks.next().is_none());
+    other
+}
+
+#[test]
+fn a_restored_board_goes_on_like_the_one_that_was_saved() {
+    let cases: [(fn() -> Program, u64, u64); 5] = [
+        (mixed, 20_000, 997),
+        // Two entries to vertical blank and a picture in between.
+        (mixed, 1_000_000, 55_001),
+        (|| copy(0x5a01), 20_000, 997),
+        (|| copy(0x5a11), 20_000, 991),
+        (serial, 80_000, 4_001),
+    ];
+    let mut granted = [0; 2];
+    let mut waiting = [0; 2];
+    for (program, end, step) in cases {
+        let mut whole = program().board();
+        whole.record(true);
+        whole.run_to(ticks(end));
+        let mut board = program().board();
+        let mut trace = Vec::new();
+        while board.tick() < ticks(end) {
+            board.record(true);
+            board.run_to((board.tick() + step).min(ticks(end)));
+            trace.extend(board.take_trace());
+            for master in [0, 1] {
+                granted[master] += u32::from(board.io.regs.slots[master].is_some());
+                waiting[master] += u32::from(board.io.regs.waiting[master]);
+            }
+            board = restored(&board, program);
+        }
+        assert!(in_order(trace) == in_order(whole.take_trace()));
+        same(&board, &whole);
+    }
+    assert!(granted[0] > 0 && granted[1] > 0, "{granted:?}");
+    assert!(waiting[0] > 0, "{waiting:?}");
+}
+
+#[test]
+fn a_state_that_the_board_cannot_reach_is_refused() {
+    let mut board = copy(0x5a01).board();
+    while board.io.regs.slots[1].is_none() {
+        board.run_to(board.tick() + 7);
+    }
+    let state = board.scalars();
+    let check = |edit: fn(&mut crate::Scalars)| {
+        let mut state = state;
+        edit(&mut state);
+        Board::validate(&state, board.config())
+    };
+    assert_eq!(check(|_| {}), Ok(()));
+    let edits: [fn(&mut crate::Scalars); 8] = [
+        |s| s.board.tick += ticks(5000),
+        |s| s.board.tick = u64::MAX,
+        |s| s.board.slots[1] = None,
+        |s| s.board.slots[0] = s.board.slots[1],
+        |s| s.board.free += 1,
+        |s| s.board.waiting[1] = true,
+        |s| s.board.pending = s.board.pending.with(Irq::Sound, true),
+        |s| s.cpu.now += 1,
+    ];
+    for (i, edit) in edits.into_iter().enumerate() {
+        assert!(check(edit).is_err(), "edit {i}");
+    }
+    assert_eq!(
+        Board::validate_cut(&state, board.config(), Time::arcade(board.tick() + 1)),
+        Err(StateError::InvalidScalar)
+    );
+}
+
+#[test]
+fn a_state_file_goes_to_another_board() {
+    let synced = |board: Board| {
+        let identity = MachineIdentity {
+            fingerprint: [1; 16],
+            behaviour_epoch: 1,
+            tables: 0,
+            continuations: &[],
+            host_event_capacity: 0,
+        };
+        let mut machine = Synced::new(board, NonZeroU64::MIN, &identity).unwrap();
+        machine.set_cut(Time::arcade(machine.sys.tick()));
+        machine
+    };
+    let mut board = serial().board();
+    board.run_to(ticks(20_000));
+    let mut from = synced(board);
+    let id = file::Identity {
+        major: 1,
+        release: 1,
+        power: file::PowerOn::default(),
+        fields: &[],
+        manifest: &[],
+    };
+    let mut scratch = Scratch::new(from.sys.scalars());
+    let (len, count) = file::buffer_requirements(&from, &id, &mut scratch).unwrap();
+    let mut bytes = vec![0; len];
+    let len = file::encode(&from, &id, &mut bytes, &mut scratch).unwrap();
+    let mut to = synced(serial().board());
+    file::decode(
+        &mut to,
+        &id,
+        &bytes[..len],
+        &mut scratch,
+        &mut file::Directory::new(count),
+        file::MediaPolicy::Require,
+    )
+    .unwrap();
+    same(&from.sys, &to.sys);
+    for machine in [&mut from, &mut to] {
+        machine.sys.run_to(ticks(80_000));
+    }
+    same(&from.sys, &to.sys);
+    assert_eq!(to.sys.eeprom()[5], 0x5a);
 }

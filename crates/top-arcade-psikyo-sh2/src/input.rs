@@ -16,12 +16,19 @@
 //! # References
 //! - \[1] `docs/research/psikyo-sh2/README.md` §7.
 
+use top_state::pod_struct;
+
 /// Closed contacts, one bit each.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct Contacts {
     pub players: [u8; 2],
     pub cabinet: u8,
 }
+
+pod_struct!(Contacts {
+    1 => players: [u8; 2],
+    2 => cabinet: u8,
+});
 
 impl Contacts {
     pub const UP: u8 = 0x80;

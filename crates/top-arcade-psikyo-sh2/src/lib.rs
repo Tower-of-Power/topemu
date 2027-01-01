@@ -19,7 +19,7 @@
 //! `profile` says which video chip, raster and wiring can go together.
 //! `clock` holds the tick grid, its conversions and the beam. `event` holds
 //! the order of events that share a tick, the owners of the interrupt pins
-//! and the trace.
+//! and the trace. `state` holds the saved layouts.
 //!
 //! # Behaviour and quirks
 //! 1. A cut at tick t leaves everything at t pending. At one tick, granted
@@ -55,6 +55,7 @@ mod picture;
 #[cfg(test)]
 mod picture_tests;
 mod profile;
+mod state;
 #[cfg(test)]
 mod tests;
 mod video;
@@ -66,3 +67,4 @@ pub use event::{Event, Irq, Owner, Pending};
 pub use input::{Contacts, Region};
 pub use picture::VideoCounters;
 pub use profile::{BoardKind, Harness, Profile, ProfileError, Raster, VideoChip};
+pub use state::{Config, Scalars};

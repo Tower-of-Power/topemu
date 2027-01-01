@@ -16,6 +16,7 @@
 //! - `docs/research/psikyo-sh2/plan.md` §3, tie order.
 
 use top_bus::{CycleKind, Size};
+use top_state::pod_struct;
 
 /// Who acts at a tick. The order of the variants is the order of the ties.
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
@@ -82,23 +83,28 @@ impl Irq {
 
 /// Sources that hold their request. Nothing here knows the CPU mask.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
-pub struct Pending(u8);
+pub struct Pending {
+    sources: u8,
+}
+
+pod_struct!(Pending { 1 => sources: u8 => 0..4 });
 
 impl Pending {
-    pub const NONE: Self = Self(0);
+    pub const NONE: Self = Self { sources: 0 };
 
     #[must_use]
     pub const fn with(self, source: Irq, asserted: bool) -> Self {
-        if asserted {
-            Self(self.0 | source.bit())
+        let sources = if asserted {
+            self.sources | source.bit()
         } else {
-            Self(self.0 & !source.bit())
-        }
+            self.sources & !source.bit()
+        };
+        Self { sources }
     }
 
     #[must_use]
     pub const fn has(self, source: Irq) -> bool {
-        self.0 & source.bit() != 0
+        self.sources & source.bit() != 0
     }
 
     /// Level on the interrupt pins, 0 when no source asks.
