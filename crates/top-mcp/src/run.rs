@@ -4,8 +4,8 @@
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use top_host_api::{
-    DcNativeState, DebugStop, DomainId, HostEvent, HostEventKind, ResetKind, RuleId, StepUnit,
-    StopDetail, StopReason,
+    DcNativeState, DcProbeExt, DebugStop, DomainId, HostEvent, HostEventKind, ResetKind, RuleId,
+    StepUnit, StopDetail, StopReason,
 };
 
 use crate::{
@@ -263,7 +263,7 @@ fn dc_host_code(session: &mut Session) -> Option<Value> {
         return None;
     }
     let view = session
-        .probe(|probe| Ok(probe.dc_ext().and_then(|dc| dc.dc_native())))
+        .probe(|probe| Ok(probe.dc_ext().and_then(DcProbeExt::dc_native)))
         .ok()??;
     let (state, reason) = match view.state {
         DcNativeState::Active => ("active", None),
