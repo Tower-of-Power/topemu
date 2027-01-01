@@ -673,6 +673,7 @@ mod atomiswave;
 mod cps2;
 mod cps3_disc;
 mod naomi;
+mod psikyo_sh2;
 mod system32;
 
 fn cps3_boot() -> System<Arcade> {

@@ -283,6 +283,13 @@ option-arcade-sw1-1 = NAOMI monitor
 option-arcade-sw1-1-15khz = 15 kHz
 # Context: Horizontal scan rate of a cabinet monitor. Room: 20 characters.
 option-arcade-sw1-1-31khz = 31 kHz
+# Context: Region pad of a Psikyo SH-2 board. Room: 28 characters.
+option-arcade-region = Psikyo region
+    .help = Region setting of the board on the next start.
+# Context: The board is set for Japan. Room: 20 characters.
+option-arcade-region-japan = Japan
+# Context: The board is set for every other country. Room: 20 characters.
+option-arcade-region-world = World
 
 # Context: Arcade DIP switch of an Atari System 2 game. Coins for one credit. Room: 28 characters.
 option-arcade-atarisy2-coinage = Coinage
@@ -419,5 +426,7 @@ arcade-board-naomi = NAOMI
 arcade-board-irem-m52 = Irem M52
 # Context: Arcade sidebar hardware name. Keep the product name unchanged. Room: 20 characters.
 arcade-board-atari-system2 = Atari System 2
+# Context: Arcade sidebar hardware name. Keep the product name unchanged. Room: 20 characters.
+arcade-board-psikyo-sh2 = Psikyo SH-2
 # Context: Message when a saved state does not fit the running Arcade cabinet. $slot is the slot number. Room: a sentence.
 arcade-state-machine-mismatch = Slot { $slot } does not fit this cabinet. It was saved with another set, other DIP switches or an earlier version of this board.

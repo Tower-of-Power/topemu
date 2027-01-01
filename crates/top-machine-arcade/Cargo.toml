@@ -24,6 +24,7 @@ top-arcade-irem-m52 = { path = "../top-arcade-irem-m52" }
 top-arcade-midway = { path = "../top-arcade-midway" }
 top-arcade-model1 = { path = "../top-arcade-model1" }
 top-arcade-naomi = { path = "../top-arcade-naomi" }
+top-arcade-psikyo-sh2 = { path = "../top-arcade-psikyo-sh2" }
 top-arcade-system32 = { path = "../top-arcade-system32" }
 top-arm = { path = "../top-arm" }
 top-audio = { path = "../top-audio" }
@@ -53,6 +54,7 @@ deps = [
     "top-arcade-midway",
     "top-arcade-model1",
     "top-arcade-naomi",
+    "top-arcade-psikyo-sh2",
     "top-arcade-system32",
     "top-arm",
     "top-audio",
