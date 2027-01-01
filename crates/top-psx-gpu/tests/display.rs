@@ -37,7 +37,8 @@ fn a_15_bit_part_moves_up_by_three() {
     let gpu = gpu(&[0x0500_0000 | start]);
     let display = gpu.display();
     assert_eq!(display.memory_line(0, true), 3);
-    let shown: Vec<_> = display.colours(&memory, 3, 5).collect();
+    let mut shown = [[0; 3]; 5];
+    display.colours(&memory, 3, &mut shown, |colour| colour);
     assert_eq!(
         shown,
         [
@@ -57,7 +58,9 @@ fn a_24_bit_dot_is_three_bytes() {
         memory.set((column + 1022) % WIDTH, value);
     }
     let gpu = gpu(&[0x0500_03fe, 0x0800_0011]);
-    let shown: Vec<_> = gpu.display().colours(&memory, 0, 2).collect();
+    let mut shown = [[0; 3]; 2];
+    let display = gpu.display();
+    display.colours(&memory, 0, &mut shown, |colour| colour);
     assert_eq!(shown, [[1, 2, 3], [4, 5, 6]]);
 }
 
