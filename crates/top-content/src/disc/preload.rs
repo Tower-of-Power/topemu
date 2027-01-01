@@ -12,6 +12,8 @@ use std::{
     sync::{Arc, Mutex},
 };
 
+use top_activity::small_step;
+
 use super::error::DiscError;
 use super::import::{ImportOptions, ensure_running};
 
@@ -116,10 +118,12 @@ impl GamePreload {
         let Some((mut bytes, size)) = self.allocate(len) else {
             return Ok(None);
         };
+        let _step = small_step!(Files, "Load {len} bytes of the game into memory");
         // Touch only the next chunk so cancelling also stops zero filling.
         while bytes.data.len() < size {
             ensure_running(options)?;
             let start = bytes.data.len();
+            top_activity::progress(start as u64, len);
             bytes.data.resize(size.min(start + COPY_CHUNK), 0);
             if input.read_exact(&mut bytes.data[start..]).is_err() {
                 ensure_running(options)?;

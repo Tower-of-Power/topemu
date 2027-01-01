@@ -137,7 +137,7 @@ fn firmware(start: &StartRequest<'_>) -> Result<Firmware, FirmwareError> {
     let path = start
         .chosen_firmware(IMAGE.slot)
         .or_else(|| {
-            let folder = Folder::scan(start.firmware).ok()?;
+            let folder = Folder::scan_for(start.firmware, &[IMAGE.slot]).ok()?;
             Some(folder.detected(IMAGE.slot)?.path.clone())
         })
         .ok_or_else(missing)?;
