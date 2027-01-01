@@ -293,11 +293,25 @@ have other shares there.
    access or an invalidation, should remove most of it.
 3. **Memory instructions.** 22% in Boot, 13% in Stage 1. Every access builds a
    record of effects, also for plain RAM, where nearly all of it stays empty.
-4. **Size of the block cache.** The 4,096 entries are too few after loading
-   and in Stage 1, where about 5,000 blocks per field leave and are compiled
-   again. Removing them is 4.3% in Stage 1. The new lookups and compilations
-   come on top of that and are small.
-5. **Host code.** Worth measuring again after 2 and 3. Until then it stays off.
+4. **Host code.** Worth measuring again after 2 and 3. Until then it stays off.
+
+### Size of the block cache
+
+Stage 1, cached blocks, `dc-windows --window stage1 --cache-blocks N` from the
+state before it, 60 fields, an executable without link-time optimisation. All
+four sizes gave the same picture, sound and end state.
+
+| Blocks kept | Built per field | Evicted per field | Host instructions per field |
+|---:|---:|---:|---:|
+| 4,096 (before) | 5,166 | 5,098 | 4,761 M |
+| 8,192 | 3,711 | 3,574 | 4,829 M |
+| 16,384 (default) | 347 | 74 | 4,531 M |
+| 32,768 | 328 | 0 | 4,521 M |
+
+The window builds 19,660 blocks when none has to leave. With 8,192 most of them
+still leave before their next use, and each removal cost more than with 4,096,
+because it walked every block of the address space. Since this measurement a
+removal looks up the one block, so its cost no longer grows with the cache.
 
 ## Media-free speed census (PERF-09 and PERF-10)
 
