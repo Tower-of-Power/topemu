@@ -59,7 +59,7 @@ const DRIVE: Clock = Clock::new(top_scsi_cdrom::CLOCK_HZ, 15_625);
 impl Clock {
     const fn new(hertz: u32, ticks: u64) -> Self {
         let edges = hertz as u64 * ticks;
-        assert!(edges.is_multiple_of(GRID_HZ as u64));
+        assert!(edges % (GRID_HZ as u64) == 0);
         Self {
             ticks,
             clocks: edges / GRID_HZ as u64,
