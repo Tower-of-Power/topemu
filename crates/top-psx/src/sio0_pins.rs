@@ -126,7 +126,7 @@ impl ByteShift {
         }
         let half = self.bit_clocks / 2;
         let bit = self.edges / 2;
-        let falls = self.edges.is_multiple_of(2);
+        let falls = self.edges & 1 == 0;
         self.edges += 1;
         Some(if falls {
             self.left = half;
@@ -142,7 +142,7 @@ impl ByteShift {
     /// The level of the clock line: high when idle (quirk 1).
     #[must_use]
     pub const fn clock_high(&self) -> bool {
-        self.edges.is_multiple_of(2)
+        self.edges & 1 == 0
     }
 
     /// Reads the data input. The board calls it once for each
