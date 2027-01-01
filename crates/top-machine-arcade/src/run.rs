@@ -53,6 +53,16 @@ impl KeptMemory<'_> {
     }
 }
 
+/// Whether there is a byte for each bank of switches, and each bank has it.
+fn accepts_dips(game: &crate::GameDef, dips: &[u8]) -> bool {
+    let banks = game.driver.dips;
+    banks.len() == dips.len()
+        && banks
+            .iter()
+            .zip(dips)
+            .all(|(bank, &bits)| bank.accepts(bits))
+}
+
 impl Arcade {
     /// Start a game after validating all DIP banks in declaration order.
     ///
@@ -115,13 +125,7 @@ impl Arcade {
         {
             return Err(StateError::Identity);
         }
-        let banks = game.driver.dips;
-        if banks.len() != dips.len()
-            || !banks
-                .iter()
-                .zip(dips)
-                .all(|(bank, &bits)| bank.accepts(bits))
-        {
+        if !accepts_dips(game, dips) {
             return Err(StateError::InvalidScalar);
         }
         match (game.driver.board_id, dips) {
