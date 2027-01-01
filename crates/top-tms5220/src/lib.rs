@@ -231,7 +231,7 @@ impl Default for Tms5220 {
 
 impl Tms5220 {
     /// Tag of the chip's state in every machine that has one. The layout is
-    /// registered in `schemas/shared.lock`.
+    /// registered in `schemas/top-tms5220.lock`.
     pub const CHUNK: [u8; 4] = *b"T522";
     pub const VERSION: u16 = 1;
 
