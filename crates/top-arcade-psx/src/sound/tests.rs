@@ -365,6 +365,9 @@ fn impossible_states_are_refused() {
     }
 }
 
+/// Spoils one of the memories.
+type Change = fn(&mut Regions);
+
 #[test]
 fn memories_are_checked_and_belong_to_the_identity() {
     let build = |profile, r| Sound::new(ROOT, profile, r);
@@ -372,7 +375,7 @@ fn memories_are_checked_and_belong_to_the_identity() {
         build(Profile::Original, regions()).err(),
         Some(RegionError::DeviceSignature)
     );
-    let cases: [(fn(&mut Regions), RegionError); 3] = [
+    let cases: [(Change, RegionError); 3] = [
         (
             |r| r.program = vec![0; 0x2_0000].into_boxed_slice(),
             RegionError::Program,
@@ -389,7 +392,7 @@ fn memories_are_checked_and_belong_to_the_identity() {
         assert_eq!(build(Profile::Synthetic, r).err(), Some(error));
     }
     let s = sound(regions());
-    let changes: [fn(&mut Regions); 3] = [
+    let changes: [Change; 3] = [
         |r| r.program[0x3_ffff] = 0,
         |r| r.samples[0] = 1,
         |r| r.device[DEVICE_LEN - 1] = 1,

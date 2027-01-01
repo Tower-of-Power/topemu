@@ -313,11 +313,12 @@ impl Sound {
 
     /// Input port 0 takes the command. The other ports are empty.
     fn input(&mut self, port: usize) -> u8 {
-        if port & 0xff == 0 {
-            self.regs.pending = false;
-            self.regs.latch
-        } else {
-            0xff
+        match port & 0xff {
+            0 => {
+                self.regs.pending = false;
+                self.regs.latch
+            }
+            _ => 0xff,
         }
     }
 }
