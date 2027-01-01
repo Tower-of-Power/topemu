@@ -237,6 +237,37 @@ fn log(board: &Board) -> Vec<u8> {
         .collect()
 }
 
+/// The core certifies a private prefix only with its fast paths on. This is
+/// the one sign of them that it shows, so it also catches a board that says
+/// Exact while the core does not.
+#[test]
+fn the_core_leaves_the_model_only_in_balanced() {
+    let mut p = Program::new();
+    p.bus();
+    p.store(0xffff_fe92, Size::Byte, 0x11);
+    let start = p.pc;
+    p.ops(&[0x7101; 12]);
+    p.back(start, false);
+    let mut board = p.board();
+    let mut certified = |on: Option<bool>| {
+        if let Some(on) = on {
+            board.set_balanced(on);
+        }
+        let count = (0..4000)
+            .filter(|_| {
+                board.run_to(board.tick() + ticks(1));
+                let pins = board.io.pins();
+                board.cpu().private_outward_prefix(&pins).is_some()
+            })
+            .count();
+        (board.balanced(), count)
+    };
+    assert_eq!(certified(None), (false, 0));
+    let (balanced, count) = certified(Some(true));
+    assert!(balanced && count > 0);
+    assert_eq!(certified(Some(false)), (false, 0));
+}
+
 #[test]
 fn only_a_ps3_v1_with_fitting_roms_is_accepted() {
     let build = |profile, program: usize, auxiliary: usize| {
