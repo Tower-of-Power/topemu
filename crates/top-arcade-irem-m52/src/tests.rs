@@ -61,7 +61,7 @@ pub(crate) fn program(port_b: u8) -> Vec<u8> {
 
 fn run(board: &mut SoundBoard, rom: &[u8], cycles: u32) -> Vec<i16> {
     let mut out = Vec::new();
-    board.run(rom, cycles, |sample| out.push(sample));
+    board.run(rom, cycles, |_, sample| out.push(sample));
     out
 }
 
