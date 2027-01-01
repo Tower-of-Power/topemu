@@ -563,6 +563,7 @@ fn cps2_refuses_wrong_board_media_dips_and_battery_before_execution() {
 mod atomiswave;
 mod cps2;
 mod naomi;
+mod psikyo_sh2;
 mod system32;
 
 fn cps3_boot() -> System<Arcade> {

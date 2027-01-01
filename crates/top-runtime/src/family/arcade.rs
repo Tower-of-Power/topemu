@@ -65,7 +65,8 @@ const SAVES: &[SaveDecl] = &[
         form: SaveForm::Raw,
         clock: ClockPart::None,
         extension: "eep",
-        // Rad Mobile supplies a factory image. Other cabinets start erased.
+        // Rad Mobile and the Psikyo sets supply a factory image. Other
+        // cabinets start erased. The chip of a cabinet sets the length.
         first: FirstImage::Generated,
     },
     cps3::EEPROM,
@@ -410,6 +411,7 @@ impl FamilyRuntime for Cabinets {
         rows.extend(board_options(BoardId::IremM52));
         rows.extend(board_options(BoardId::Atomiswave));
         rows.extend(board_options(BoardId::Naomi));
+        rows.extend(board_options(BoardId::PsikyoSh2));
         rows.extend(mvs_options());
         rows
     }
@@ -1279,6 +1281,15 @@ mod tests {
             second.session.saves().image(CART_SERIAL).unwrap(),
             &kept[..]
         );
+    }
+
+    #[test]
+    fn a_psikyo_set_offers_its_region_and_keeps_an_eeprom() {
+        let game = REGISTRY.game("s1945ii").unwrap();
+        let rows = game_options(&crate::content_key::image(descriptor(game)));
+        let rows: Vec<_> = rows.iter().map(|r| (&*r.key, &*r.default)).collect();
+        assert_eq!(rows, [("arcade_region", "world")]);
+        assert_eq!(cabinet_save(game), Some(EEPROM));
     }
 
     #[test]

@@ -194,6 +194,12 @@ impl Arcade {
                 };
                 Self::from_naomi(game, regions, *bank, saves, instance)
             }
+            (BoardId::PsikyoSh2, [bank]) => Self::start(
+                Machine::PsikyoSh2(crate::drivers::psikyo_sh2::Cabinet::new(
+                    game, regions, *bank, kept,
+                )?),
+                instance,
+            ),
             _ => Err(StateError::InvalidScalar),
         }
     }
@@ -282,7 +288,8 @@ impl Arcade {
             | BoardId::MidwayYUnit
             | BoardId::MidwayTUnit
             | BoardId::MidwayWolfUnit
-            | BoardId::IremM52 => {
+            | BoardId::IremM52
+            | BoardId::PsikyoSh2 => {
                 return Err(StateError::InvalidScalar);
             }
             BoardId::Atomiswave => {

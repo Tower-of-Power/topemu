@@ -12,6 +12,7 @@ pub mod cps3;
 pub mod irem_m52;
 pub mod midway;
 pub mod naomi;
+pub mod psikyo_sh2;
 pub mod system32;
 
 use alloc::{collections::BTreeMap, vec, vec::Vec};

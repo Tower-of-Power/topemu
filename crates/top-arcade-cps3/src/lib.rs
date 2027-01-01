@@ -56,6 +56,7 @@
 #![deny(clippy::float_arithmetic)]
 
 extern crate alloc;
+extern crate std;
 
 mod audio;
 mod bus;
@@ -178,7 +179,11 @@ impl Board {
             timing,
         };
         let mut cpu = Sh7604::new(state::CPU, [2, 0, 0, 0], state::POWER);
-        cpu.set_fast_paths(false);
+        // Measurement only: TOP_EXACT keeps the model alone, TOP_NO_BLOCKS keeps
+        // the phase loop with its fast paths.
+        let fast = std::env::var_os("TOP_EXACT").is_none();
+        cpu.set_fast_paths(fast);
+        cpu.set_blocks(fast && std::env::var_os("TOP_NO_BLOCKS").is_none());
         cpu.set_fetch_mask(cartridge.fetch.map(|word| FetchMask {
             key: cartridge.key,
             word,
