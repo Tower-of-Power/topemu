@@ -1428,6 +1428,7 @@ mod desktop_tests {
         app.request_library(GameId(7), &Source::file(&rom).into());
         finish(&mut app);
         let running = app.game.as_ref().unwrap().id;
+        app.start_in_place = false;
 
         let other = scratch.0.join("Given Up.md");
         std::fs::write(&other, synthetic_cartridge()).unwrap();
