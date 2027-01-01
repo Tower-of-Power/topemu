@@ -390,16 +390,17 @@ impl Machine {
         Ok(())
     }
 
-    /// Runs one part of a step like [`Machine::advance`] and reports it.
-    /// Returns whether the observer asked for a stop before it instead.
+    /// Runs one part of a step like [`Machine::advance`] and reports it. With
+    /// nobody to report to, runs as far as [`Machine::advance_to`] can go to
+    /// the target. Returns the number of parts, or `None` if the observer asked
+    /// for a stop before the first instead.
     pub(crate) fn observed_part<X: Exec>(
         &mut self,
         run: &mut Execution<'_, X>,
         sinks: &Sinks<X::Obs>,
-    ) -> Result<bool, Halt> {
+    ) -> Result<Option<u32>, Halt> {
         if !X::OBSERVED || self.board.stopped > 0 {
-            self.advance()?;
-            return Ok(false);
+            return self.advance_to(run.target()).map(Some);
         }
         self.ready()?;
         let stop = self.probe_boundary(run);
@@ -407,7 +408,7 @@ impl Machine {
             self.probed_instruction(run, sinks);
         }
         self.board.end_part();
-        Ok(stop)
+        Ok((!stop).then_some(1))
     }
 
     /// Tells the observer what is about to start.

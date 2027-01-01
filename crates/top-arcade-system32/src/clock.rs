@@ -47,6 +47,11 @@ impl Clock {
         }
     }
 
+    /// Dots since the start of the field.
+    pub const fn beam(self) -> usize {
+        self.dot as usize
+    }
+
     pub fn valid(self) -> bool {
         let now = u128::from(self.tick) * u128::from(UNIT);
         let phase = |period: u64| u64::try_from(now % u128::from(period)).unwrap_or_default();
@@ -72,9 +77,20 @@ impl Clock {
 }
 
 impl Hardware {
+    /// Draw the dots that the beam has passed. Call it before a change that
+    /// the following dots must not share with them.
+    pub fn scan(&mut self) {
+        self.video.scan(
+            &self.rom.tiles,
+            self.io.display(),
+            self.io.bank(),
+            self.clock.beam(),
+        );
+    }
+
     fn pixel(&mut self, emit: &mut impl FnMut(Event)) {
-        let position = self.clock.dot as usize;
-        if position < WIDTH * HEIGHT {
+        let position = self.clock.beam();
+        if self.video.by_dot && position < WIDTH * HEIGHT {
             self.video.dot(
                 &self.rom.tiles,
                 self.io.display(),
@@ -82,15 +98,18 @@ impl Hardware {
                 position % WIDTH,
                 position / WIDTH,
             );
+            self.video.seek(position + 1);
         }
         self.clock.dot += 1;
-        if self.clock.dot as usize == WIDTH * HEIGHT {
+        if self.clock.beam() == WIDTH * HEIGHT {
+            self.scan();
             self.irq[7] |= 1;
             emit(Event::VBlank {
                 width: self.video.width(),
             });
         } else if self.clock.dot == DOTS {
             self.clock.dot = 0;
+            self.video.seek(0);
             self.irq[7] |= 2;
             // Only an observed blank end arms command service. Power-on
             // starts on line zero without a preceding blank (U-5731).
@@ -115,6 +134,7 @@ impl Hardware {
             }
             if self.clock.due[1] == 0 {
                 self.clock.due[1] = INACTIVE;
+                self.scan();
                 if let Some(exhausted) = self.video.service(&self.rom.sprites) {
                     emit(Event::Objects { exhausted });
                 }

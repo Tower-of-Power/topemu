@@ -1,0 +1,218 @@
+// SPDX-License-Identifier: MPL-2.0
+//! # Irem M52 and related arcade boards
+//!
+//! ## Used in
+//!
+//! Moon Patrol. The other games around the M52 (10-Yard Fight, Traverse USA
+//! and others) have different video boards and will share this main board.
+//! The research note and the plan are in `docs/research/irem-m52/`.
+//!
+//! ## Overview
+//!
+//! A Z80 at 3.072 MHz runs the game and sends commands to the sound board
+//! ([`sound`]), which has its own crystal. One tick here is one pixel, at
+//! 6.144 MHz. A frame is 384 × 282 ticks, or 8000/141 Hz. Single-source \[1].
+//!
+//! ## Register / port map
+//!
+//! Each video board has its own: see `m52.rs`.
+//!
+//! ## Behaviour and quirks
+//!
+//! 1. **Interrupt.** Vertical blanking asserts INT, and the acknowledge cycle
+//!    releases it. A program that masks interrupts for a whole frame sees one
+//!    request, not two. Single-source \[1].
+//! 2. **Lines.** The model composes a line once, when its last tick ends, from
+//!    the registers and memory of that moment. The games of this family split
+//!    the screen between lines, never inside one. Model choice.
+//! 3. **Sound time.** The cycle count of the sound board is a function of the
+//!    tick: ⌊tick × 715 909 / 4 915 200⌋. The board catches up when a command
+//!    arrives, at vertical blanking and at the end of a slice. So the result
+//!    does not depend on how the caller splits the time. Derived from the two
+//!    crystals, 18.432 and 3.579545 MHz.
+//! 4. **Ties.** At the same tick the picture comes first, then the CPU.
+//!    Model choice.
+//!
+//! ## Known unknowns
+//!
+//! - [U-6580](../../../docs/unknowns/U-6580-irem-m52-clock-reset.md) — clock phases and the
+//!   reset circuit.
+//!
+//! ## References
+//!
+//! - \[1] MAME `f34f02505e32c1993c6a782b6814232cbfc74e36`,
+//!   `src/mame/irem/m52.cpp:929-965`.
+
+#![no_std]
+#![forbid(unsafe_code)]
+#![deny(clippy::float_arithmetic)]
+
+extern crate alloc;
+
+mod bus;
+mod m52;
+pub mod sound;
+mod state;
+
+#[cfg(test)]
+mod board_tests;
+#[cfg(test)]
+mod tests;
+
+use alloc::boxed::Box;
+
+pub use state::{Config, Latches, Scalars};
+use top_state::MemBlock;
+use top_z80::Z80;
+
+use sound::SoundBoard;
+
+pub const WIDTH: usize = 240;
+pub const HEIGHT: usize = 252;
+pub const PIXEL_HZ: u32 = 6_144_000;
+pub const LINE_TICKS: u64 = 384;
+pub const FRAME_TICKS: u64 = LINE_TICKS * LINES;
+const LINES: u64 = 282;
+/// First visible line. Vertical blanking starts after the last one.
+const TOP: usize = 22;
+/// Cycles of the sound CPU for each tick: 3 579 545 / 4 over 6 144 000.
+const SOUND_NUM: u128 = 715_909;
+const SOUND_DEN: u128 = 4_915_200;
+
+/// Contents of the sockets of a Moon Patrol board.
+pub struct Regions {
+    /// 16 KiB for 0000–3fff.
+    pub main: Box<[u8]>,
+    /// The upper 32 KiB of the sound CPU.
+    pub sound: Box<[u8]>,
+    /// Two planes of 4 KiB.
+    pub text: Box<[u8]>,
+    /// Two planes of 4 KiB.
+    pub sprites: Box<[u8]>,
+    /// Mountains, hills and city, 4 KiB each.
+    pub backgrounds: Box<[u8]>,
+    /// Text colours (512), background colours (32), sprite colours (32) and
+    /// sprite lookup table (256).
+    pub proms: Box<[u8]>,
+}
+
+/// The region with a wrong length.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum RegionError {
+    Main,
+    Sound,
+    Text,
+    Sprites,
+    Backgrounds,
+    Proms,
+}
+
+/// Closed contacts of the three input ports, in the bit order of each port.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct Inputs {
+    pub ports: [u8; 3],
+}
+
+/// What the Z80 can reach.
+struct Hardware {
+    main: Box<[u8]>,
+    dips: [u8; 2],
+    regs: state::Registers,
+    work: MemBlock,
+    /// 1 KiB of codes, then 1 KiB of colours.
+    text: MemBlock,
+    sprites: MemBlock,
+}
+
+pub struct Board {
+    config: Config,
+    hw: Hardware,
+    cpu: Z80,
+    sound: SoundBoard,
+    sound_rom: Box<[u8]>,
+    art: m52::Art,
+    frame: MemBlock,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Event<'a> {
+    /// Packed RGB triples at the start of vertical blanking.
+    Frame(&'a [u8]),
+    Mono(i16),
+}
+
+/// Complete cycles of the sound CPU at a tick.
+fn sound_cycles(tick: u64) -> u64 {
+    u64::try_from(u128::from(tick) * SOUND_NUM / SOUND_DEN).unwrap_or(u64::MAX)
+}
+
+/// The tick that completes a cycle of the sound CPU.
+fn sound_tick(cycle: u64) -> u64 {
+    u64::try_from((u128::from(cycle) * SOUND_DEN).div_ceil(SOUND_NUM)).unwrap_or(u64::MAX)
+}
+
+/// Samples that a board has sent when it stands at a tick.
+#[must_use]
+pub fn samples(tick: u64) -> u64 {
+    // 48 000 a second, and each waits for the end of its sound CPU cycle.
+    let count = u128::from(sound_cycles(tick)) * 38_400 / SOUND_NUM;
+    u64::try_from(count).unwrap_or(u64::MAX)
+}
+
+impl Board {
+    #[must_use]
+    pub const fn tick(&self) -> u64 {
+        self.hw.regs.tick
+    }
+
+    #[must_use]
+    pub fn frame_rgb(&self) -> &[u8] {
+        self.frame.bytes()
+    }
+
+    #[must_use]
+    pub const fn sound(&self) -> &SoundBoard {
+        &self.sound
+    }
+
+    pub fn set_inputs(&mut self, inputs: Inputs) {
+        self.hw.regs.contacts = inputs.ports;
+    }
+
+    /// Advance by pixels. Events come in the order of their ticks.
+    pub fn advance(&mut self, ticks: u64, mut emit: impl FnMut(u64, Event<'_>)) {
+        let end = self.tick().saturating_add(ticks);
+        while self.tick() < end {
+            let next = ((self.tick() / LINE_TICKS + 1) * LINE_TICKS).min(end);
+            self.run_cpu(next, &mut emit);
+            self.hw.regs.tick = next;
+            if next % LINE_TICKS == 0 {
+                self.end_line(next, &mut emit);
+            }
+        }
+        self.sync_sound(end, &mut emit);
+    }
+
+    fn end_line(&mut self, tick: u64, emit: &mut impl FnMut(u64, Event<'_>)) {
+        // The number of the line that starts now, from 0.
+        let line = usize::try_from(tick / LINE_TICKS % LINES).unwrap_or_default();
+        if (TOP + 1..=TOP + HEIGHT).contains(&line) {
+            let pixels = m52::compose(&self.hw, &self.art, line - 1);
+            let at = (line - 1 - TOP) * WIDTH * 3;
+            assert!(self.frame.write(at, pixels.as_flattened()));
+        }
+        if line == TOP + HEIGHT {
+            self.hw.regs.irq = true;
+            self.sync_sound(tick, emit);
+            emit(tick, Event::Frame(self.frame.bytes()));
+        }
+    }
+
+    fn sync_sound(&mut self, tick: u64, emit: &mut impl FnMut(u64, Event<'_>)) {
+        let cycles = sound_cycles(tick) - self.sound.cycles();
+        let cycles = u32::try_from(cycles).expect("at most one frame");
+        self.sound.run(&self.sound_rom, cycles, |cycle, sample| {
+            emit(sound_tick(cycle), Event::Mono(sample));
+        });
+    }
+}

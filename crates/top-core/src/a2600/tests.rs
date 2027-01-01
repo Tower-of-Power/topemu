@@ -782,10 +782,10 @@ fn a2600_mapper_file_layout() {
 
 #[test]
 fn a2600_mapper_split_restore_keeps_fe_arm_and_ram_pages() {
-    // LDA $01FE arms FE, then the CLC opcode has D5 clear and selects bank 1.
-    let mut fe = program(&[0xad, 0xfe, 0x01, 0x18, 0x02]);
+    // LDA $01FE arms FE, then the CLD opcode is $D8 and selects bank 1.
+    let mut fe = program(&[0xad, 0xfe, 0x01, 0xd8, 0x02]);
     fe.extend(program(&[
-        0xad, 0xfe, 0x01, 0x18, 0xa9, 0x51, 0x85, 0x80, 0x02,
+        0xad, 0xfe, 0x01, 0xd8, 0xa9, 0x51, 0x85, 0x80, 0x02,
     ]));
     let config = Config {
         scheme: Scheme::Fe,
@@ -917,6 +917,38 @@ fn a2600_program_starts_with_the_stack_at_fd() {
         play(&mut machine, 20 * CPU_TICKS);
         assert_eq!(machine.a2600_peek(0x80), 0xfd, "seed {seed}");
     }
+}
+
+#[test]
+fn a2600_reset_does_not_move_an_fe_cartridge_to_bank_one() {
+    // LDA #$5A, STA $80, then jam, behind a vector whose low half is $00. The last stack
+    // cycle of the reset is $01FE. Bank 1 has no program and no vector.
+    let mut rom = vec![0x02; 8192];
+    rom[..5].copy_from_slice(&[0xa9, 0x5a, 0x85, 0x80, 0x02]);
+    rom[0xffc..0xffe].copy_from_slice(&0xf000_u16.to_le_bytes());
+    let config = Config {
+        scheme: Scheme::Fe,
+        ..Config::default()
+    };
+    let mut machine = boot(config, &rom);
+    play(&mut machine, 20 * CPU_TICKS);
+    assert_eq!(machine.a2600_peek(0x80), 0x5a);
+}
+
+#[test]
+fn a2600_fe_call_and_return_change_the_bank() {
+    // LDX #$FF, TXS, JSR $D010, STA $80, then jam. Bank 1: LDA #$5A, RTS.
+    let mut rom = program(&[0xa2, 0xff, 0x9a, 0x20, 0x10, 0xd0, 0x85, 0x80, 0x02]);
+    let mut high = vec![0x02; 4096];
+    high[0x10..0x13].copy_from_slice(&[0xa9, 0x5a, 0x60]);
+    rom.extend(high);
+    let config = Config {
+        scheme: Scheme::Fe,
+        ..Config::default()
+    };
+    let mut machine = boot(config, &rom);
+    play(&mut machine, 60 * CPU_TICKS);
+    assert_eq!(machine.a2600_peek(0x80), 0x5a);
 }
 
 #[test]

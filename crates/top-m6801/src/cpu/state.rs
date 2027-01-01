@@ -68,7 +68,7 @@ impl Core {
 
     pub(crate) fn from_snapshot(part: Variant, s: &Continuation) -> Result<Self, StateError> {
         if s.regs.cc & 0xc0 != 0xc0
-            || (part == Variant::Hd6801V0P && matches!(s.nmi, Nmi::Disarmed | Nmi::Held))
+            || (part != Variant::Mc6801U4 && matches!(s.nmi, Nmi::Disarmed | Nmi::Held))
         {
             return Err(StateError::InvalidScalar);
         }

@@ -9,9 +9,10 @@ of retired instructions. The first match still took 27.9 seconds of CPU
 time per emulated second on this machine.
 
 Balanced now runs games through the SH-4 block engine and the direct-RAM
-path (#5196). Every figure in the per-window tables below predates that
-change. The seven windows have not been measured with the block engine yet,
-nor with its blocks as host code, which a launch leaves off (ADR-0095 §7).
+path (#5196). The per-window tables below predate that change. The same
+windows with the block engine and with its blocks as host code are in
+[Block engine](#block-engine-2027-01-01). Host code is off in a launch
+(ADR-0095 §7).
 
 ## Repeating the run
 
@@ -76,15 +77,23 @@ All five changes matched all 330 fields and the seven end states. To
 check a window, concatenate its raw 32-byte field digests in order, then
 take SHA-256 again. The first 16 hexadecimal digits are below.
 
+The table holds the values of 2027-01-01, from main at `71125a425`. The drive
+timing of #5071 came after the measurements of this page and moved what the
+game does from the first load on, so the digests from the Arcade menu on
+changed. The program of this page gives the old sound of the Arcade menu
+(`d1f586ce77086e5b`) at the parent of #5071 and the new one at #5071. The
+last three windows were not run at those two commits. In every window the
+reference loop itself gives the values below.
+
 | Phase | Video | Stereo PCM |
 |---|---|---|
 | Boot | `5193ab9f548cc70a` | `f5bb1bbc134da1dd` |
 | ROM menu | `ae281805c697305d` | `9884ac5d93f3872e` |
 | Disc boot | `89a1590959438908` | `fb076f7e6d9740c9` |
-| Arcade menu | `ec0f13400c6ca2f2` | `d1f586ce77086e5b` |
-| Selection | `cd59a13812e82942` | `4c366cb5c6441182` |
-| After loading | `2bbd61a699992e20` | `af06f459ad3ed82f` |
-| Stage 1 | `aac7b828cf705c3b` | `36e46bdec1ca7841` |
+| Arcade menu | `ec0f13400c6ca2f2` | `ec2923b146bafd78` |
+| Selection | `db81459707ee7af4` | `3c5036e0d487ea76` |
+| After loading | `093ba1867a4f08ab` | `544d2a45d0a9c4cc` |
+| Stage 1 | `161863d74e30cde2` | `9469bae0d27e238e` |
 
 ## Retired instructions
 
@@ -204,12 +213,91 @@ overhead.
 | After loading | 490.9 | 327.3 | 29.4 | 19.6 | 39.1% |
 | Stage 1 | 661.5 | 464.8 | 39.6 | 27.9 | 35.5% |
 
-The next cross-phase candidate is [Foundation B (G1)](plan.md), starting
+At the time of these figures the next cross-phase candidate was
+[Foundation B (G1)](plan.md), which the next section measures, starting
 with an explicit stop deadline and lockstep checks against this interpreter.
 A block must respect interrupts, a cut inside an instruction, translation
 changes and writes to code. On the graphics side, measure texture reuse
 within each immutable tile job before adding a cache. The serial figures
 alone cannot predict the benefit of adding workers.
+
+## Block engine, 2027-01-01
+
+Main at `71125a425`, run by `dc-windows --cut` from an executable of the
+`headless.yml` workflow. That build has no link-time optimisation, so this
+section gives ratios between engines of one executable and no speed. Do not
+compare its figures with the tables above.
+
+All three engines gave the same picture, sound and end state in all seven
+windows, with a restore and a rewind in the middle of each. The table has the
+retired host instructions per field divided by those of the reference loop.
+The worst field is the most expensive one of each engine.
+
+| Phase | Blocks | Blocks, worst field | Host code | Host code, worst field | SH-4 instructions as host code |
+|---|---:|---:|---:|---:|---:|
+| Boot | 0.84 | 1.23 | 0.88 | 1.26 | 33.7% |
+| ROM menu | 0.78 | 0.78 | 0.80 | 0.85 | 7.3% |
+| Disc boot | 0.72 | 0.72 | 0.74 | 0.79 | 1.0% |
+| Arcade menu | 0.79 | 0.79 | 0.80 | 0.82 | 0.6% |
+| Selection | 0.83 | 0.84 | 0.85 | 0.90 | 1.8% |
+| After loading | 0.84 | 0.87 | 0.92 | 0.97 | 5.2% |
+| Stage 1 | 0.86 | 0.92 | 0.93 | 0.97 | 7.3% |
+
+Host code cost more than cached blocks in every window. About two thirds of
+the blocks are refused, and the reason is below: it replaces a small part of
+what a block costs. The idle-loop collapse never ran in any window.
+
+### Where a block goes
+
+An average block has four to six SH-4 instructions. It costs about 3,200 host
+instructions in Boot. In Stage 1 the whole field comes to about 9,200 for
+each block, with the renderer. The samples below are instruction addresses, one for
+each million retired instructions in user space (`perf_event_open`): 132,698
+in Boot and 287,005 in Stage 1. Each pair of columns has the share and the
+host instructions for each block.
+
+| Cached blocks | Boot | | Stage 1 | |
+|---|---:|---:|---:|---:|
+| Renderer and picture, with its array helpers | 2.5% | 79 | 49.2% | 4,511 |
+| Memory instructions: bus, recorded effects, invalidation check | 22.1% | 704 | 13.3% | 1,218 |
+| Block entry and scheduler | 16.2% | 517 | 5.6% | 512 |
+| Dispatch, register and FPU instructions | 13.9% | 444 | 6.1% | 556 |
+| Board loop: interrupts, horizon, next event | 11.7% | 375 | 3.0% | 271 |
+| Lookup: key, page epochs, cache | 10.2% | 325 | 4.0% | 371 |
+| Copies in libc | 8.5% | 272 | 5.1% | 468 |
+| Sound | 6.5% | 208 | 3.7% | 337 |
+| Idle-loop question | 1.4% | 43 | 0.5% | 47 |
+| Removing evicted blocks | 0.0% | 1 | 4.3% | 392 |
+| Other | 7.1% | 225 | 5.2% | 479 |
+
+The work around a block (entry, board loop, lookup, copies, idle question) is
+48% in Boot and 18% in Stage 1, about 1,500 to 1,700 host instructions each
+time. Host code can replace at most the dispatch and register line, 13.9% in
+Boot and 6.1% in Stage 1, and it adds its own entry.
+
+The array helpers are small functions that this build does not inline. A
+published build inlines more, so the renderer and the block engine can both
+have other shares there.
+
+### Next steps by measured cost
+
+1. **Renderer.** Half of the instructions of a field in Stage 1, with serial
+   tile jobs as in the rest of this page. Most of it is stored texel lookup,
+   plane setup and pixel shading. Worker threads take it off the calling
+   thread but do not reduce it. Its share with workers was not measured.
+2. **Work around each block.** 48% in Boot, 18% in Stage 1. The runner goes
+   back to the board loop after every block, makes a new bus view with a copy
+   of the memory table, asks the interrupt controller, builds the key from the
+   page epochs, copies the block out of the cache and copies the outcome.
+   Running on to the next block inside one budget, until an event, a device
+   access or an invalidation, should remove most of it.
+3. **Memory instructions.** 22% in Boot, 13% in Stage 1. Every access builds a
+   record of effects, also for plain RAM, where nearly all of it stays empty.
+4. **Size of the block cache.** The 4,096 entries are too few after loading
+   and in Stage 1, where about 5,000 blocks per field leave and are compiled
+   again. Removing them is 4.3% in Stage 1. The new lookups and compilations
+   come on top of that and are small.
+5. **Host code.** Worth measuring again after 2 and 3. Until then it stays off.
 
 ## Media-free speed census (PERF-09 and PERF-10)
 
