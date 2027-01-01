@@ -272,7 +272,7 @@ mod tests {
         let key = crate::content_key::image(CPS3_MARKER);
         for (config, profile) in [(Config::default(), Exact), (config, Play)] {
             let content = RUNTIME
-                .whole_set(&marker, &scratch.0, &config, false)
+                .whole_set(&marker, &scratch.0, &config, false, None)
                 .unwrap()
                 .unwrap();
             let start = RUNTIME
