@@ -6,8 +6,9 @@
 //! `advance` reports to an observed [`Execution`]. The events of a processor
 //! have its index in [`Debuggable::cpus`] as master:
 //!
-//! 1. Before an instruction: an `After` with the stack pointer at
-//!    [`STACK`], then `Insn`.
+//! 1. Before an instruction: an `After` at [`STACK`] with the stack pointer
+//!    in the low half of the data and the first word of the instruction in
+//!    the high half, then `Insn`.
 //! 2. After a data access: an `After` with the address on the bus of the
 //!    processor. If that leads to a memory with its own space, a second
 //!    `After` has the address there.
@@ -54,7 +55,7 @@ pub enum EditError {
     Busy,
 }
 
-/// The space of an event that has the stack pointer of a processor as data.
+/// The space of the event that comes before an instruction.
 pub const STACK: u8 = 0xff;
 
 /// The address of an access as an event carries it.
@@ -87,6 +88,8 @@ pub trait Debuggable {
     fn next_at(&self, cpu: u8) -> u64;
     /// Line and dot of the beam.
     fn beam(&self) -> (u16, u16);
+    /// When the next line starts.
+    fn next_line(&self) -> u64;
 }
 
 impl ArcadeMachine {
@@ -154,7 +157,7 @@ pub(crate) fn report_instruction<X: Exec>(
     run: &mut Execution<'_, X>,
     master: u8,
     pc: u16,
-    stack: u16,
+    [stack, opcode]: [u16; 2],
     at: u64,
 ) {
     if !X::OBSERVED {
@@ -163,9 +166,9 @@ pub(crate) fn report_instruction<X: Exec>(
     run.probe(&ProbeEvent::After {
         master,
         addr: event_address(STACK, 0),
-        size: Size::Word,
+        size: Size::Long,
         pc: None,
-        data: stack.into(),
+        data: (u32::from(opcode) << 16) | u32::from(stack),
         kind: CycleKind::Write,
         at,
     });

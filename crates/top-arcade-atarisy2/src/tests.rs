@@ -432,7 +432,10 @@ impl Watch for Journal {
     fn end(&self) -> u64 {
         self.end
     }
-    fn instruction(&mut self, processor: Processor, pc: u16, _: u16, at: u64) {
+    fn instruction(&mut self, instruction: &Instruction) {
+        let &Instruction {
+            processor, pc, at, ..
+        } = instruction;
         self.instructions.push((processor, pc, at));
         if self.stop == Some((processor, pc)) {
             self.end = self.end.min(at);

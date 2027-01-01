@@ -239,12 +239,24 @@ fn events_name_the_bus_the_memory_and_the_instruction() {
     // The POKEY has no space of its own.
     let pokey = event_address(Space::SoundBus as u8, 0x180f);
     assert_eq!(writes(pokey), [(1, Size::Byte, Some(0xf007), 3)]);
-    // The stack pointer goes with each instruction.
+    // The stack pointer and the opcode go with each instruction.
     let starts = journal
         .iter()
         .filter(|event| matches!(event, ProbeEvent::Insn { .. }))
         .count();
     assert_eq!(writes(event_address(STACK, 0)).len(), starts);
+    let opcodes: Vec<_> = journal
+        .windows(2)
+        .filter_map(|pair| match *pair {
+            [
+                ProbeEvent::After { addr, data, .. },
+                ProbeEvent::Insn { pc, .. },
+            ] if addr == event_address(STACK, 0) && pc == STORE.into() => Some(data >> 16),
+            _ => None,
+        })
+        .collect();
+    assert!(!opcodes.is_empty());
+    assert!(opcodes.iter().all(|&opcode| opcode == 0o010_037));
 }
 
 #[test]

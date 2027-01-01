@@ -95,6 +95,17 @@ pub struct Access {
     pub at: u64,
 }
 
+/// An instruction that is about to start.
+#[derive(Clone, Copy, Debug)]
+pub struct Instruction {
+    pub processor: Processor,
+    pub pc: u16,
+    pub stack: u16,
+    /// The word at `pc`, or the byte there for the 6502.
+    pub opcode: u16,
+    pub at: u64,
+}
+
 /// What [`Board::run_watched`] tells about the run.
 pub trait Watch {
     /// Whether the board reports anything.
@@ -102,7 +113,7 @@ pub trait Watch {
     /// Where the run ends, exclusive. A report can lower it.
     fn end(&self) -> u64;
     /// An instruction is about to start.
-    fn instruction(&mut self, processor: Processor, pc: u16, stack: u16, at: u64);
+    fn instruction(&mut self, instruction: &Instruction);
     /// An access happened.
     fn access(&mut self, access: &Access);
 }
@@ -116,7 +127,7 @@ impl Watch for Unwatched {
     fn end(&self) -> u64 {
         self.0
     }
-    fn instruction(&mut self, _: Processor, _: u16, _: u16, _: u64) {}
+    fn instruction(&mut self, _: &Instruction) {}
     fn access(&mut self, _: &Access) {}
 }
 
@@ -254,7 +265,13 @@ impl Board {
         let at = self.hw.main.at;
         let pc = self.cpu.starts_instruction().then(|| self.cpu.pc());
         if let Some(pc) = pc {
-            watch.instruction(Processor::Main, pc, self.cpu.registers()[6], at);
+            watch.instruction(&Instruction {
+                processor: Processor::Main,
+                pc,
+                stack: self.cpu.registers()[6],
+                opcode: self.hw.look(pc & !1),
+                at,
+            });
             if watch.end() <= at {
                 return None;
             }
@@ -285,7 +302,13 @@ impl Board {
         match cycle.kind {
             AccessKind::Opcode => {
                 *origin = Some(pc);
-                watch.instruction(Processor::Sound, pc, stack.into(), at);
+                watch.instruction(&Instruction {
+                    processor: Processor::Sound,
+                    pc,
+                    stack: stack.into(),
+                    opcode: self.hw.look_sound(pc).into(),
+                    at,
+                });
                 if watch.end() <= at {
                     return false;
                 }
@@ -346,6 +369,12 @@ impl Board {
     pub const fn beam(&self) -> (u16, u16) {
         let [low, high, ..] = (self.tick() % LINE * 640 / LINE).to_le_bytes();
         (line_at(self.tick()), u16::from_le_bytes([low, high]))
+    }
+
+    /// When the next line starts.
+    #[must_use]
+    pub const fn next_line(&self) -> u64 {
+        (self.tick() / LINE + 1) * LINE
     }
 
     /// Reads a byte. `None` past the end of the space. A write-only register

@@ -450,8 +450,10 @@ impl<X: Exec> Watch for Reports<'_, '_, X> {
         self.exec.target().min(self.end)
     }
 
-    fn instruction(&mut self, processor: Processor, pc: u16, stack: u16, at: u64) {
-        report_instruction(self.exec, processor as u8, pc, stack, at);
+    fn instruction(&mut self, start: &board::Instruction) {
+        let master = start.processor as u8;
+        let data = [start.stack, start.opcode];
+        report_instruction(self.exec, master, start.pc, data, start.at);
     }
 
     fn access(&mut self, access: &Access) {
@@ -567,5 +569,9 @@ impl Debuggable for Cabinet {
 
     fn beam(&self) -> (u16, u16) {
         self.board.beam()
+    }
+
+    fn next_line(&self) -> u64 {
+        self.board.next_line()
     }
 }

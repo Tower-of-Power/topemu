@@ -134,7 +134,7 @@ use top_state::Pod;
 use top_t11::T11;
 
 use debug::Unwatched;
-pub use debug::{Access, EditError, Processor, Space, Watch};
+pub use debug::{Access, EditError, Instruction, Processor, Space, Watch};
 
 use bus::{Hardware, Main, Rom, WATCHDOG, word};
 use sound::{HALF_CLOCK, INTERRUPT, Sound};
