@@ -912,8 +912,8 @@ mod tests {
         let found = save(split.path(), LATE).unwrap();
         assert_eq!(found[0].digests, expected[0].digests);
         assert_eq!(found[0].state, expected[0].state);
-        let late = |folder: &Path| std::fs::read(state_file(folder, &LATE)).unwrap();
-        assert!(late(split.path()) == late(whole.path()));
+        let late = |folder: &Path| sha1(&state_file(folder, &LATE)).unwrap();
+        assert_eq!(late(split.path()), late(whole.path()));
 
         // It reads the file that it finds, and never that of a later window.
         let bad = tempfile::tempdir().unwrap();
