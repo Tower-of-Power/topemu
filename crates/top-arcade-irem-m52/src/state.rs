@@ -43,6 +43,9 @@ pub struct Config {
     dips: [u8; 2],
     #[id(3)]
     cpu_version: u16,
+    /// Video board fitted. 0 is the M52.
+    #[id(4)]
+    video: u8,
 }
 
 #[derive(Clone, Copy, Pod)]
@@ -165,6 +168,7 @@ impl Board {
             .map(|socket| xxh64(0, socket)),
             dips,
             cpu_version: Z80::VERSION,
+            video: 0,
         };
         Ok(Self {
             config,
