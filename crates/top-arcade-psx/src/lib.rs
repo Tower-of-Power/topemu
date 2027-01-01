@@ -1,11 +1,11 @@
 // SPDX-License-Identifier: MPL-2.0
-//! Boards that arcade cabinets add to PlayStation hardware.
+//! Boards that arcade cabinets add to `PlayStation` hardware.
 //!
 //! # Used in
 //! - Capcom games on the Sony ZN-1 and ZN-2 motherboards.
 //!
 //! # Overview
-//! A Sony ZN motherboard is a PlayStation without a disc drive, with cabinet
+//! A Sony ZN motherboard is a `PlayStation` without a disc drive, with cabinet
 //! connectors and a large game board on the expansion bus. This crate holds
 //! the parts that a console does not have. The processor, the graphics and
 //! the sound chip of the console belong to the `top-psx` family, and the
