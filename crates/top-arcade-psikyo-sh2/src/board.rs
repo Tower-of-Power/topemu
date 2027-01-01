@@ -152,11 +152,11 @@ impl Board {
             Eeprom93c56::new(id(5), SERIAL, seed),
         );
         let mut cpu = Sh7604::new(CPU, [2, 0, 0, 0], POWER);
-        cpu.set_fast_paths(false);
+        cpu.set_fast_paths(true);
         Ok(Self {
             config: Config { profile, region },
             cpu,
-            balanced: false,
+            balanced: true,
             io,
         })
     }
