@@ -42,6 +42,13 @@ pub const NVRAM: SaveId = SaveId {
 };
 pub const EEPROM: SaveId = SaveId { decl: 1, ..NVRAM };
 
+/// The row of an integrity report for a NAOMI GD-ROM set. There is no option
+/// for it yet, because the media board cannot start a game itself.
+const DIMM_START: (&str, &str) = (
+    "naomi.gd_rom_start",
+    "game in the DIMM memory, media board not running",
+);
+
 // Indices 0 and 1 already identify content-owned battery RAM and EEPROM.
 pub const CPS3_EEPROM: SaveId = SaveId { decl: 2, ..NVRAM };
 pub const CPS3_FRAM: SaveId = SaveId { decl: 3, ..NVRAM };
@@ -577,7 +584,7 @@ impl CoreSession for ArcadeSession {
     }
 
     fn integrity(&self) -> IntegrityReport {
-        IntegrityReport {
+        let mut report = IntegrityReport {
             options: self
                 .options
                 .iter()
@@ -586,7 +593,13 @@ impl CoreSession for ArcadeSession {
                 .collect(),
 
             ..IntegrityReport::default()
+        };
+        if self.system.machine().starts_in_dimm_memory() {
+            let (key, value) = DIMM_START;
+            report.options.push((key.into(), value.into()));
+            report.enhancements.push(EnhancementClass::MachineAltering);
         }
+        report
     }
 
     fn probe(&mut self) -> Option<&mut dyn Probe> {

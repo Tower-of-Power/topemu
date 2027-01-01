@@ -611,6 +611,33 @@ fn naomi_session_persists_mie_eeprom_and_defaults_erased_without_file() {
 /// The diagnostic NAOMI set with an M2 cartridge: an erased mask ROM and the
 /// serial memory `image`, which is made up.
 fn naomi_m2_set(image: &'static [u8]) -> (&'static GameDef, LoadedRegions) {
+    use top_core::arcade::romset::naomi as sets;
+    naomi_set(image, sets::cart_m2_region(0), &[])
+}
+
+/// A GD-ROM set with a made-up game in the DIMM memory.
+fn naomi_gd_set(image: &'static [u8]) -> (&'static GameDef, LoadedRegions) {
+    use top_core::arcade::{ChdEntry, ChdKind, RomFlags, romset::naomi as sets};
+    static DISC: [ChdEntry; 1] = [ChdEntry {
+        region: sets::GD_DISK,
+        name: "disc",
+        sha1: [7; 20],
+        kind: ChdKind::GdRom,
+        flags: RomFlags::NONE,
+        writable: false,
+    }];
+    let pic = sets::security_pic_region(sets::discs::PIC_IMAGE_BYTES);
+    let (game, regions) = naomi_set(image, pic, &DISC);
+    let regions = regions.with_disk_contents(sets::GD_DISK, vec![9; 64]);
+    (game, regions.unwrap())
+}
+
+/// The diagnostic NAOMI set with the board that `part` is on.
+fn naomi_set(
+    image: &'static [u8],
+    part: top_core::arcade::RomRegion,
+    disks: &'static [top_core::arcade::ChdEntry],
+) -> (&'static GameDef, LoadedRegions) {
     use top_core::arcade::{
         LoadOp, RomEntry, RomFlags, RomSetDef, Signature,
         drivers::naomi,
@@ -644,11 +671,12 @@ fn naomi_m2_set(image: &'static [u8]) -> (&'static GameDef, LoadedRegions) {
         regions: Box::leak(Box::new([
             sets::boot_eprom_region(),
             sets::mie_program_region(sets::MIE_PROGRAM_BYTES),
-            sets::cart_m2_region(0),
+            part,
             sets::cart_serial_region(),
         ])),
         entries: Box::leak(entries.into_boxed_slice()),
-        ..RomSetDef::empty("naomi_diag_m2_save")
+        disks,
+        ..RomSetDef::empty("naomi_diag_board")
     }));
     let regions = assemble_regions(&REGISTRY.resolve(set).unwrap(), &files[..]).unwrap();
     let game = Box::leak(Box::new(GameDef {
@@ -657,6 +685,31 @@ fn naomi_m2_set(image: &'static [u8]) -> (&'static GameDef, LoadedRegions) {
         set,
     }));
     (game, regions)
+}
+
+#[test]
+fn a_gd_rom_set_reports_its_start_in_the_dimm_memory_and_makes_no_claim() {
+    use crate::{
+        IntegrityClaim,
+        execution::{ClaimRefusal, check_session},
+    };
+    static IMAGE: [u8; 132] = [0x3C; 132];
+    for (set, dimm) in [(naomi_m2_set(&IMAGE), false), (naomi_gd_set(&IMAGE), true)] {
+        let mut session = ArcadeSession::boot(set.0, &set.1, &[1], None, NonZeroU64::MIN).unwrap();
+        let report = session.integrity();
+        let row = (DIMM_START.0.into(), DIMM_START.1.into());
+        assert_eq!(report.options.contains(&row), dimm);
+        let altered = EnhancementClass::MachineAltering;
+        assert_eq!(report.enhancements.contains(&altered), dimm);
+        for claim in [
+            IntegrityClaim::Hardcore,
+            IntegrityClaim::Ranked,
+            IntegrityClaim::Verify,
+        ] {
+            let refused = check_session(&mut session, claim).err();
+            assert_eq!(refused, dimm.then_some(ClaimRefusal::Settings));
+        }
+    }
 }
 
 #[test]

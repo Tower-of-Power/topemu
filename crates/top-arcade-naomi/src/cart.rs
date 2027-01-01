@@ -670,11 +670,16 @@ impl Cartridge {
         }
     }
 
+    /// Whether this is a media board of [`Self::retained`].
+    #[must_use]
+    pub const fn is_retained(&self) -> bool {
+        matches!(self.media, Media::Memory(_))
+    }
+
     /// The level of a mailbox register with nothing at work on the other side.
     fn mailbox(&self, offset: u16) -> Option<u16> {
-        (matches!(self.media, Media::Memory(_))
-            && (REG_MAILBOX_FIRST..=REG_MAILBOX_LAST).contains(&offset))
-        .then_some(0xFFFF)
+        (self.is_retained() && (REG_MAILBOX_FIRST..=REG_MAILBOX_LAST).contains(&offset))
+            .then_some(0xFFFF)
     }
 
     /// Reset latches, serial pins and open transfers.

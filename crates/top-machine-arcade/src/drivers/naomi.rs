@@ -81,7 +81,8 @@
 //!    [`retained`], U-5853, U-5855). Its second SH-4 and its drive do not run.
 //!    The caller supplies the memory with
 //!    [`LoadedRegions::with_disk_contents`]. It is part of the identity of the
-//!    set and not of a savestate.
+//!    set and not of a savestate. Only this start has such contents, so its
+//!    states and movies never fit a start that runs the media board.
 //! 4. **MIE (`315-6146`) in the schedule.** The part runs its own Z80 program,
 //!    a required file of the set; nothing answers in its place. Its clock is one
 //!    T-state per `33_075` ticks (16 MHz, provisional: U-5840, U-5860), counted
@@ -1214,6 +1215,13 @@ impl Cabinet {
     #[must_use]
     pub fn cart_serial(&self) -> Option<&[u8]> {
         self.endpoints.cart_serial.as_ref().map(X76F100::bytes)
+    }
+
+    /// Whether a GD-ROM set started with its game in the DIMM memory, with no
+    /// media board at work ([`retained`]).
+    #[must_use]
+    pub const fn starts_in_dimm_memory(&self) -> bool {
+        self.cartridge().is_retained()
     }
 
     pub(crate) fn set_inputs(&mut self, held: CabinetInput) {

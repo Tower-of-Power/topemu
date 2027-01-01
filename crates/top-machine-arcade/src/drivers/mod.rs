@@ -253,6 +253,12 @@ impl ArcadeMachine {
             _ => None,
         }
     }
+    /// Whether the machine is a GD-ROM set that started with its game in the
+    /// DIMM memory ([`naomi::retained`]).
+    #[must_use]
+    pub fn starts_in_dimm_memory(&self) -> bool {
+        matches!(self, Self::Naomi(c) if c.starts_in_dimm_memory())
+    }
     /// The serial memory of a cartridge that has one.
     #[must_use]
     pub fn cart_serial(&self) -> Option<&[u8]> {
