@@ -225,6 +225,7 @@ pub(crate) fn open_with(
         stopped: None,
         seen: BTreeMap::new(),
         pads: BTreeMap::new(),
+        axes: BTreeMap::new(),
         turning: std::collections::BTreeSet::new(),
         states: BTreeMap::new(),
         evidence: crate::evidence::Cache::default(),
@@ -634,6 +635,7 @@ pub(crate) fn save_state(server: &mut Server, args: &Args) -> Result<Output> {
             frame: session.frame,
             time_remainder_frames: session.time_remainder_frames,
             pads: session.pads.clone(),
+            axes: session.axes.clone(),
             picture,
         },
     );
@@ -671,7 +673,7 @@ pub(crate) fn load_state(server: &mut Server, args: &Args) -> Result<Output> {
     if let Backend::Native(port) = &session.machine {
         port.require("state")?;
     }
-    let (state, frame, remainder, restored_pads, restored_picture) = if let Some(path) =
+    let (state, frame, remainder, restored_pads, axes, restored_picture) = if let Some(path) =
         args.text("path")
     {
         if args.has("slot") {
@@ -689,6 +691,7 @@ pub(crate) fn load_state(server: &mut Server, args: &Args) -> Result<Output> {
             args.int("frame").unwrap_or(session.frame),
             FrameRemainder::Zero,
             BTreeMap::new(),
+            BTreeMap::new(),
             None,
         )
     } else {
@@ -703,6 +706,7 @@ pub(crate) fn load_state(server: &mut Server, args: &Args) -> Result<Output> {
             saved.frame,
             saved.time_remainder_frames,
             saved.pads,
+            saved.axes,
             saved.picture,
         )
     };
@@ -725,6 +729,7 @@ pub(crate) fn load_state(server: &mut Server, args: &Args) -> Result<Output> {
     session.forget_condition_faults();
     session.seen.clear();
     // Release any ports held after the checkpoint and restore checkpoint pad state.
+    session.axes = axes;
     let mut ports_to_sync: Vec<u32> = session.pads.keys().copied().collect();
     for &port in restored_pads.keys() {
         if !ports_to_sync.contains(&port) {

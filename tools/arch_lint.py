@@ -270,6 +270,8 @@ FORBIDDEN_TRANSITIVE: list[tuple[str, str, str]] = [
     ("top-libretro", "top-runtime", "front-ends use the session layer"),
     ("top-cli", "top-runtime", "front-ends use the session layer"),
     ("top-core", "top-i18n", "interface translation is host-only (ADR-0023)"),
+    ("top-core", "top-activity", "host activity reads the host's clock"),
+    ("top-session", "top-activity", "host activity reads the host's clock"),
     ("top-runtime", "top-i18n", "interface translation is host-only (ADR-0023)"),
     ("top-mcp", "top-runtime", "front-ends use the session layer"),
     ("top-sh2-reference", FOLD_CRATE,

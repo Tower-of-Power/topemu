@@ -89,6 +89,15 @@ pub trait Bus {
     /// # Errors
     /// Returns [`BusFault`] when nothing answers at `address`.
     fn store_partial(&mut self, address: u32, value: u32, mask: u32) -> Result<(), BusFault>;
+
+    /// Ends an instruction of [`Cpu::run`] that took `cycles`, without the
+    /// waits that the board counted itself. Returns whether the next one can
+    /// start before the board does anything else, with the interrupt line as
+    /// it is.
+    fn spend(&mut self, cycles: u32) -> bool {
+        let _ = cycles;
+        false
+    }
 }
 
 /// Coprocessor 2 as the core sees it.
@@ -325,6 +334,19 @@ impl Cpu {
     /// Sets the level of the external interrupt line (`CAUSE` bit 10).
     pub fn set_irq(&mut self, asserted: bool) {
         self.s.irq_line = asserted;
+    }
+
+    /// Executes instructions until [`Bus::spend`] asks for a stop, at least
+    /// one. Each is a [`Cpu::step`]. Returns their number.
+    pub fn run<B: Bus, C: Coprocessor>(&mut self, bus: &mut B, cop2: &mut C) -> u32 {
+        let mut steps = 1;
+        loop {
+            let cycles = self.step(bus, cop2).cycles;
+            if !bus.spend(cycles) {
+                return steps;
+            }
+            steps += 1;
+        }
     }
 
     /// Executes one instruction, or enters one exception.

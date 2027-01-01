@@ -230,6 +230,7 @@ pub(super) fn settings_model<'a>(
         solar_light: None,
         audio_latency: None,
         save_diagnostic_logs: None,
+        console_window: None,
         enhanced_psg_running: None,
         ngcd_card_prep: None,
         achievements: None,

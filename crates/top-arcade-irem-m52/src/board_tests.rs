@@ -13,6 +13,8 @@ use crate::{
     Board, Event, FRAME_TICKS, HEIGHT, Inputs, LINE_TICKS, RegionError, Regions, Scalars, WIDTH,
     m52::{CONTROL, FLIP},
     samples,
+    sound::{Layout, MAX_COUNT, Snapshot, SoundBoard},
+    sound_cycles,
     tests::program,
 };
 
@@ -427,4 +429,24 @@ fn bad_sockets_and_states_are_refused() {
         Board::validate(&board.scalars(), other.config()),
         Err(StateError::Identity)
     );
+}
+
+#[test]
+fn a_board_at_the_tick_limit_is_refused() {
+    let at = |tick| {
+        let mut board = busy();
+        board.hw.regs.tick = tick;
+        board.reset();
+        let sound = Snapshot::at(sound_cycles(tick));
+        board.sound = SoundBoard::from_snapshot(Layout::Small, &sound).unwrap();
+        board
+    };
+    let check = |board: &Board| Board::validate(&board.scalars(), board.config());
+    let mut board = at(MAX_COUNT - 1);
+    assert_eq!(check(&board), Ok(()));
+    run(&mut board, FRAME_TICKS);
+    assert_eq!(board.tick(), MAX_COUNT - 1 + FRAME_TICKS);
+    // Everything else in these states agrees with the tick.
+    assert_eq!(check(&board), Err(StateError::InvalidScalar));
+    assert_eq!(check(&at(MAX_COUNT)), Err(StateError::InvalidScalar));
 }

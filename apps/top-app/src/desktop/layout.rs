@@ -603,6 +603,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                 let audio = screen_two.or(status).map(|status| status.audio);
                 let settings = SettingsModel {
                     save_diagnostic_logs: Some(config.save_diagnostic_logs),
+                    console_window: Some(crate::console::wanted()),
                     enhanced_psg_running: self.game.as_ref().and_then(|game| game.enhanced_psg),
                     ngcd_card_prep,
                     solar_light: self
