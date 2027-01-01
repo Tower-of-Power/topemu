@@ -282,25 +282,21 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             .join("Cache/library.json")
     }
 
-    pub(super) fn restore_library(&mut self) {
-        self.library = crate::library::Scanner::load(
-            self.library_cache_path(),
-            &self.config.settings.content_paths,
-        );
-        let uncovered: Vec<_> = self
-            .config
-            .settings
-            .content_paths
+    /// List the saved library, then scan what it does not cover and what was
+    /// asked for while it was being read.
+    pub(super) fn restore_library(&mut self, saved: crate::library::Saved) {
+        let roots = &self.config.settings.content_paths;
+        self.library.adopt(saved, roots);
+        let asked = self.library_waits.take().unwrap_or_default();
+        let wanted: Vec<_> = roots
             .iter()
-            .filter(|root| !self.library.covered(root))
+            .filter(|root| !self.library.covered(root) || asked.contains(root))
             .cloned()
             .collect();
-        self.library
-            .add_built_in(crate::library::built_in::entries());
         self.library_scan_finished();
         self.publish_library();
-        if !uncovered.is_empty() {
-            self.scan_folders(uncovered);
+        if !wanted.is_empty() {
+            self.scan_folders(wanted);
         }
     }
 
@@ -309,6 +305,10 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
     }
 
     pub(super) fn scan_folders(&mut self, folders: Vec<PathBuf>) {
+        if let Some(waiting) = &mut self.library_waits {
+            waiting.extend(folders);
+            return;
+        }
         if let Err(error) = self.library.enqueue(
             folders,
             crate::pairing::Overrides::from_config(&self.config.settings),
@@ -470,7 +470,10 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                 .library
                 .saved_path_exists(&source.path)
                 .unwrap_or_else(|| {
-                    source.path.is_file() || top_runtime::family::scan_set(&source.path).is_some()
+                    // The saved library will tell, without a look at the disk.
+                    self.library_waits.is_some()
+                        || source.path.is_file()
+                        || top_runtime::family::scan_set(&source.path).is_some()
                 });
             let title = source.title();
             games.push(Game {
@@ -523,7 +526,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         self.shell.library.set_scan_progress(self.library.status());
         self.shell.library.set_status(LibraryStatus {
             folders: self.config.settings.content_paths.len(),
-            scanning: self.library.scanning(),
+            scanning: self.library.scanning() || self.library_waits.is_some(),
         });
     }
     pub(super) fn set_disc_target(

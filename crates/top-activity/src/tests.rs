@@ -85,6 +85,7 @@ fn open(id: u64, thread: ThreadId, at: Instant) -> Open {
         started: at,
         resumed: at,
         told: 0,
+        progressed: at,
     }
 }
 
@@ -126,6 +127,30 @@ fn only_the_innermost_step_of_each_thread_is_waited_for() {
     ];
     let lines = waiting(&mut steps, start + Duration::from_secs(3));
     assert_eq!(names(&lines), [("step 2", 3), ("step 3", 3)]);
+}
+
+#[test]
+fn progress_is_written_once_a_second_and_replaces_the_waiting() {
+    let here = thread::current().id();
+    let other = thread::spawn(|| thread::current().id()).join().unwrap();
+    let start = Instant::now();
+    let mut steps = [open(1, here, start), open(2, other, start)];
+    let told: Vec<_> = (1..=40)
+        .map(|tenth| start + Duration::from_millis(tenth * 100))
+        .filter_map(|now| advance(&mut steps, here, now))
+        .map(|line| line.time.as_secs())
+        .collect();
+    assert_eq!(told, [1, 2, 3, 4]);
+    let lines = waiting(&mut steps, start + Duration::from_secs(5));
+    assert_eq!(names(&lines), [("step 2", 5)]);
+}
+
+#[test]
+fn progress_outside_a_step_writes_nothing() {
+    let other = thread::spawn(|| thread::current().id()).join().unwrap();
+    let start = Instant::now();
+    let late = start + Duration::from_secs(9);
+    assert!(advance(&mut [open(1, other, start)], thread::current().id(), late).is_none());
 }
 
 #[test]

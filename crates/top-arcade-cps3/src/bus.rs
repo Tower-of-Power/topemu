@@ -22,6 +22,11 @@
 //!    skipped edge is one where this model would leave its state unchanged.
 //!    The watchdog and the DMAC run at a visited edge only when they are
 //!    due, and at every cut.
+//! 5. A write of the free-running timer and a compare match contend for the
+//!    whole write cycle. The board leaves the on-chip clocks where the
+//!    write found them until it ends, at a cut too. Known limit: a watchdog
+//!    or serial edge inside the write brings all of them up to date, so a
+//!    match in front of that edge loses the contest.
 //!
 //! # Known unknowns
 //! U-5680/5681/5682/5691. Priority, idle insertion, IO latency and
@@ -31,7 +36,7 @@
 //! - `docs/research/cps3/README.md:119–175,294–321` (single-source),
 //!   MAME ec9abd86c6c9029f67e9cf4908ef5426b78d3eab,
 //!   src/mame/capcom/cps3.cpp:1319–1382,1684–1787,2109–2177.
-//! - Hitachi SH7604 manual ADE-602-085C §7.2–7.3 (official baseline),
+//! - Hitachi SH7604 manual ADE-602-085C §7.2–7.3, §11.7 (official baseline),
 //!   `crates/top-sh7604/src/lib.rs:83–102`, `src/master.rs:1796–1822`.
 //! - `docs/research/cps3/plan.md:67–99` (proposed clock and arbitration).
 
@@ -430,7 +435,8 @@ impl Board {
     }
 
     /// One CPU edge. The on-chip clocks and the DMAC are brought up to date
-    /// when they have work here, and at a cut, which has to save them.
+    /// when they have work here, and at a cut, unless the CPU is writing the
+    /// free-running timer.
     fn visit(&mut self, cut: bool, emit: &mut impl FnMut(u64, Event)) -> Stop {
         let at = self.tick();
         self.flash.settle(at);
@@ -475,7 +481,13 @@ impl Board {
             .into_iter()
             .flatten()
             .any(|edge| edge <= at);
-        if (cut || reset || clocks) && self.cpu.service_watchdog(&mut bus, &inputs, at) || reset {
+        let timer_write = transfers[0].is_some_and(|p| {
+            p.granted
+                && p.req.kind == CycleKind::IoWrite
+                && (0xffff_fe10..=0xffff_fe19).contains(&p.req.addr)
+        });
+        let settle = cut && !timer_write || reset || clocks;
+        if settle && self.cpu.service_watchdog(&mut bus, &inputs, at) || reset {
             bus.regs.reset_words = 0;
         }
         // `dma_due` leaves out a unit that the program stopped with no beat

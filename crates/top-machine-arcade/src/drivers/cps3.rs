@@ -42,7 +42,7 @@ pub const MAX_WIDTH: u16 = 496;
 const FIELD: u64 = 2730 * 264;
 pub const DRIVER: DriverInfo = DriverInfo {
     board_id: BoardId::Cps3,
-    epoch: 1,
+    epoch: 2,
     clock: ClockRatio::new(GRID_HZ as u64, 1),
     screen: ScreenSpec {
         width: 546,
