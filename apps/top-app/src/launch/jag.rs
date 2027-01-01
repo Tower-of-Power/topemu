@@ -1021,6 +1021,22 @@ fn select_rom(
     Some((rom, unasked.then_some(reason)))
 }
 
+/// The Memory Track cartridge beside a disc.
+fn read_memory_track(path: &Path) -> Result<Cartridge, Box<Problem>> {
+    read_bounded(path, MAX_CARTRIDGE)
+        .map_err(|error| error.to_string())
+        .and_then(|bytes| {
+            Cartridge::parse(&bytes, format_of(path)).map_err(|error| error.to_string())
+        })
+        .map_err(|error| {
+            firmware_problem(
+                System::JaguarCd,
+                t!("jaguar-bios-unreadable", role = Slot::MemoryTrack.title()),
+                format!("{}: {error}", path.display()),
+            )
+        })
+}
+
 fn machine(
     config: &Config,
     folder: &Path,
@@ -1112,20 +1128,8 @@ fn machine(
         && let Some(part) = memory_track_part(config, game)
         && let Some(path) = chosen(Slot::MemoryTrack)
     {
-        let cartridge = read_bounded(&path, MAX_CARTRIDGE)
-            .map_err(|error| error.to_string())
-            .and_then(|bytes| {
-                Cartridge::parse(&bytes, format_of(&path)).map_err(|error| error.to_string())
-            })
-            .map_err(|error| {
-                firmware_problem(
-                    system,
-                    t!("jaguar-bios-unreadable", role = Slot::MemoryTrack.title()),
-                    format!("{}: {error}", path.display()),
-                )
-            })?;
+        memory_track = Some(read_memory_track(&path)?);
         firmware = firmware.with_memory_track(part);
-        memory_track = Some(cartridge);
     }
     Ok(Machine {
         firmware,

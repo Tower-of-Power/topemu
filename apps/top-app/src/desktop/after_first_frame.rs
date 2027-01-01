@@ -30,10 +30,13 @@ const FONT_PACK: &str = "font pack";
 
 type Wake = Arc<dyn Fn() + Send + Sync>;
 
+/// Puts the result of a read in the desktop.
+type Apply<I> = Box<dyn FnOnce(&mut Desktop<I>) + Send>;
+
 struct Answer<I> {
     name: &'static str,
     number: u64,
-    apply: Box<dyn FnOnce(&mut Desktop<I>) + Send>,
+    apply: Apply<I>,
 }
 
 pub(super) struct Reads<I> {
@@ -139,7 +142,7 @@ impl<I: super::input::InputProvider + Clone + 'static> Desktop<I> {
     fn read_bios_folder(&mut self) {
         let wake = self.reads.wake.clone();
         let identities = self.reads.identities.clone();
-        top_i18n::with_locale(self.bridge.locale(), || match wake {
+        let () = top_i18n::with_locale(self.bridge.locale(), || match wake {
             Some(wake) => self.bios.start(&self.config.settings, wake, identities),
             None => self
                 .bios

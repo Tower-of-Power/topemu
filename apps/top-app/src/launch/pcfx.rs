@@ -864,14 +864,15 @@ pub(crate) mod tests {
 
     #[test]
     fn a_bios_that_cannot_boot_is_named_before_the_launch() {
+        type Judge = fn(&Path, PcfxBoard) -> Result<(), BiosFault>;
+
         let dir = tempfile::tempdir().unwrap();
         assert_eq!(found(dir.path(), PcfxBoard::Console), None);
         let short = dir.path().join("short.rom");
         std::fs::write(&short, [0; 16]).unwrap();
         let unknown = dir.path().join("unknown.rom");
         std::fs::write(&unknown, vec![0; 0x10_0000]).unwrap();
-        let judges: [fn(&Path, PcfxBoard) -> Result<(), BiosFault>; 2] =
-            [check, |path, board| admit(path, board).map(drop)];
+        let judges: [Judge; 2] = [check, |path, board| admit(path, board).map(drop)];
         for board in [PcfxBoard::Console, PcfxBoard::Fxga] {
             for judge in judges {
                 assert!(matches!(judge(&short, board), Err(BiosFault::Size(16))));
