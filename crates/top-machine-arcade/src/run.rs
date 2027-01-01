@@ -388,6 +388,13 @@ pub trait ArcadeExt {
     /// Rejects provisional machines and cabinets without the driving panel.
     fn arcade_set_driving_inputs(&mut self, axes: model1::DrivingInputs) -> Result<(), StateError>;
 
+    /// Turns the Proved paths of the board on or off at this cut. It is a
+    /// host choice: inputs, state and identity stay the same.
+    ///
+    /// # Errors
+    /// Refuses a provisional machine and a board without such paths.
+    fn arcade_set_balanced(&mut self, on: bool) -> Result<(), StateError>;
+
     /// Presses the reset button.
     ///
     /// # Errors
@@ -490,6 +497,16 @@ impl ArcadeExt for System<Arcade> {
         self.access(&owner::KEY).admit(|machine| match machine {
             Machine::Model1(c) => c.set_driving_inputs(axes),
             _ => Err(StateError::InvalidScalar),
+        })
+    }
+
+    fn arcade_set_balanced(&mut self, on: bool) -> Result<(), StateError> {
+        self.access(&owner::KEY).admit(|machine| {
+            let Machine::Cps3(c) = machine else {
+                return Err(StateError::Identity);
+            };
+            c.board.set_balanced(on);
+            Ok(())
         })
     }
 

@@ -20,8 +20,10 @@ use top_core::arcade::{
     drivers::naomi::CART_SERIAL_BYTES,
     romset::naomi::{CART_SERIAL as CART_SERIAL_REGION, GD_DISK},
 };
+use top_families::System;
 use top_host_api::{
-    CoreSession, DevicePath, FrameRef, OptionDef, PortSet, SaveDecl, StateError, Time,
+    CoreSession, DevicePath, ExecutionProfile, FrameRef, OptionDef, PortSet, SaveDecl, StateError,
+    Time,
     saves::{ClockPart, FirstImage, SaveForm, SaveOwner, SaveSize},
 };
 use top_session::{
@@ -403,6 +405,20 @@ impl FamilyRuntime for Cabinets {
             .find(|game| crate::content_key::image(descriptor(game)) == key)
             .map_or("", cps3::cabinet)
     }
+    fn profile_limit(&self, game: Option<&str>) -> Option<ExecutionProfile> {
+        let balanced = game.is_some_and(|key| {
+            REGISTRY
+                .games
+                .iter()
+                .filter(|game| game.driver.board_id.offers_balanced())
+                .any(|game| crate::content_key::image(descriptor(game)) == key)
+        });
+        Some(if balanced {
+            ExecutionProfile::Play
+        } else {
+            ExecutionProfile::Exact
+        })
+    }
     fn options(&self) -> Vec<OptionDef> {
         let mut rows = option_schema();
         rows.extend(dip_options());
@@ -457,6 +473,7 @@ impl FamilyRuntime for Cabinets {
             regions: Arc::new(regions),
             dips: dips(start, game)?,
             digest,
+            profile: start.config.launch_profile(System::Arcade, start.key),
         }))
     }
 }
@@ -471,6 +488,7 @@ struct Start {
     regions: Arc<LoadedRegions>,
     dips: Vec<u8>,
     digest: [u8; 32],
+    profile: ExecutionProfile,
 }
 impl Start {
     fn files(&self, id: top_host_api::SaveId) -> io::Result<SaveFiles> {
@@ -668,6 +686,7 @@ mod tests {
             ),
             dips: vec![0],
             digest: image_medium("cartridge", MARKER).digest,
+            profile: ExecutionProfile::Exact,
         }
     }
 
@@ -721,6 +740,7 @@ mod tests {
             ),
             dips: vec![13],
             digest: image_medium("cartridge", descriptor(game)).digest,
+            profile: ExecutionProfile::Exact,
         }
     }
 
@@ -943,6 +963,7 @@ mod tests {
             ),
             dips: Vec::new(),
             digest: image_medium("cartridge", descriptor(game)).digest,
+            profile: ExecutionProfile::Exact,
         };
         let (name, len) = start.expected_save().unwrap().unwrap();
         assert_eq!(len, 128);
@@ -1115,6 +1136,7 @@ mod tests {
             regions: Arc::new(regions),
             dips: vec![1],
             digest: image_medium("cartridge", descriptor(game)).digest,
+            profile: ExecutionProfile::Exact,
         };
 
         // 1. Fresh boot without any saved files succeeds with erased EEPROMs (0xFF).
@@ -1216,6 +1238,7 @@ mod tests {
             regions: Arc::new(regions),
             dips: vec![1],
             digest: image_medium("cartridge", descriptor(game)).digest,
+            profile: ExecutionProfile::Exact,
         };
         let scratch = Scratch::new();
         let boot = || start.boot(Some(scratch.0.clone().into()));
@@ -1351,6 +1374,7 @@ mod tests {
             regions: Arc::new(regions),
             dips: vec![0],
             digest: image_medium("cartridge", descriptor(game)).digest,
+            profile: ExecutionProfile::Exact,
         };
         (start, code)
     }

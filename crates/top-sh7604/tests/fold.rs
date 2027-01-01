@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 use top_bus::{Access, AsyncIn, Bus, Cycle, CycleStatus, Finish, Limit, Master, SampleAt, Timing};
 use top_sh7604::{
-    Config, Inputs, ProcessorRequest, ProcessorTime, Sh7604,
+    Config, FetchMask, Inputs, ProcessorRequest, ProcessorTime, Sh7604,
     isa::{IsaHypotheses, Registers},
 };
 use top_state::{Pod, Put, Stateful, scalar_hash};
@@ -183,6 +183,49 @@ fn copy_chip(cpu: &Sh7604) -> Sh7604 {
     copy.load_scalars(&image);
     copy.blocks_mut(|block| assert!(block.write(0, cpu.cache_data())));
     copy
+}
+/// A reloaded copy on the same board, which connects its mask again.
+fn copy_masked(cpu: &Sh7604, mask: Option<FetchMask>) -> Sh7604 {
+    let mut copy = copy_chip(cpu);
+    copy.set_fetch_mask(mask);
+    copy
+}
+/// The same, on the general loop.
+fn general_copy(cpu: &Sh7604, mask: Option<FetchMask>) -> Sh7604 {
+    let mut copy = copy_masked(cpu, mask);
+    copy.set_fast_paths(false);
+    copy
+}
+fn cipher(key: [u32; 2], addr: u32) -> u16 {
+    ((addr ^ key[0]).wrapping_mul(key[1]) >> 16) as u16
+}
+/// Every bit of the address takes part.
+const ADDRESS_MASK: FetchMask = FetchMask {
+    key: [0x5a31_c7e4, 0x9e37_79b1],
+    word: cipher,
+};
+/// The mask follows the word's place on the test bus, which wraps at 1 KiB. A
+/// stored program is then the same program at each of its aliases.
+const PLACE_MASK: FetchMask = FetchMask {
+    key: [0x5a31_c7e4, 0x9e37_79b1],
+    word: |key, addr| cipher(key, addr & 1023),
+};
+/// As `PLACE_MASK`, but address bit 10 flips bit 1 of each word, so that one
+/// line of bytes holds two known programs.
+const ALIAS_MASK: FetchMask = FetchMask {
+    key: [0x5a31_c7e4, 0x9e37_79b1],
+    word: |key, addr| cipher(key, addr & 1023) ^ ((addr >> 9) & 2) as u16,
+};
+fn enciphered(mask: FetchMask, addr: u32, code: u32) -> u32 {
+    code ^ (u32::from((mask.word)(mask.key, addr)) * 0x1_0001)
+}
+/// Encipher the longwords in place. Zeros count as code too.
+fn encipher(bus: &mut Ram, mask: FetchMask, places: std::ops::Range<u32>) {
+    for addr in places.step_by(4) {
+        let at = addr as usize;
+        let code = u32::from_be_bytes(bus.bytes[at..at + 4].try_into().unwrap());
+        bus.bytes[at..at + 4].copy_from_slice(&enciphered(mask, addr, code).to_be_bytes());
+    }
 }
 
 #[test]
@@ -372,6 +415,13 @@ fn spec_derived_random_stream_split_invariance() {
 }
 #[test]
 fn fast_paths_match_at_random_cuts() {
+    compare_random_programs(None);
+}
+#[test]
+fn masked_fast_paths_match_at_random_cuts() {
+    compare_random_programs(Some(ADDRESS_MASK));
+}
+fn compare_random_programs(mask: Option<FetchMask>) {
     let seeds: u32 = std::env::var("SH2_FUZZ_SEEDS")
         .map_or(32, |value| value.parse().expect("SH2_FUZZ_SEEDS count"));
     assert!(seeds > 0);
@@ -383,6 +433,7 @@ fn fast_paths_match_at_random_cuts() {
         });
         let mut bus = Ram::program(&words, seed & 2 == 0);
         let mut cpu = chip(seed & 1 == 0);
+        cpu.set_fetch_mask(mask);
         // Complete the reset vector pair before installing random registers.
         step(&mut cpu, &mut bus, 2);
         let mut s = *cpu.state();
@@ -395,14 +446,12 @@ fn fast_paths_match_at_random_cuts() {
         s.regs.mach = x;
         s.regs.macl = !x;
         cpu.load_scalars(&s);
-        let mut copy = copy_chip(&cpu);
-        copy.set_fast_paths(false);
+        let mut copy = general_copy(&cpu, mask);
         let mut peer = bus.clone();
         let mut nmi = INPUTS.nmi;
         for cut in 0..32 {
             if cut % 8 == 7 {
-                copy = copy_chip(&copy);
-                copy.set_fast_paths(false);
+                copy = general_copy(&copy, mask);
             }
             for core in [&mut cpu, &mut copy] {
                 core.frt_capture(cut & 1 == 0, core.now());
@@ -712,6 +761,13 @@ fn legal_programs_split_invariance() {
 }
 #[test]
 fn fast_paths_match_on_legal_programs() {
+    compare_legal_programs(None);
+}
+#[test]
+fn masked_fast_paths_match_on_legal_programs() {
+    compare_legal_programs(Some(PLACE_MASK));
+}
+fn compare_legal_programs(mask: Option<FetchMask>) {
     let seeds: u32 = std::env::var("SH2_FUZZ_SEEDS")
         .map_or(32, |value| value.parse().expect("SH2_FUZZ_SEEDS count"));
     assert!(seeds > 0);
@@ -720,19 +776,22 @@ fn fast_paths_match_on_legal_programs() {
     let mut coverage = top_sh7604::FoldCoverage::default();
     for seed in 1..=seeds {
         let (mut cpu, mut bus, x) = legal_machine(seed);
+        if let Some(mask) = mask {
+            // The program and its handlers, up to the vectors.
+            encipher(&mut bus, mask, 0x80..0x200);
+            cpu.set_fetch_mask(Some(mask));
+        }
         // Half of the programs run in long stretches, as a composition does.
         let long = x & 0x100 != 0;
-        let mut copy = copy_chip(&cpu);
-        copy.set_fast_paths(false);
+        let mut copy = general_copy(&cpu, mask);
         let mut peer = bus.clone();
         let mut irl = INPUTS.irl;
         let mut nmi = INPUTS.nmi;
         for cut in 0..32 {
             if cut % 8 == 7 {
-                copy = copy_chip(&copy);
-                copy.set_fast_paths(false);
+                copy = general_copy(&copy, mask);
                 if seed & 16 != 0 {
-                    cpu = copy_chip(&cpu);
+                    cpu = copy_masked(&cpu, mask);
                 }
             }
             if seed & 32 != 0 {
@@ -2697,7 +2756,12 @@ fn uncached_fetches_match_across_bus_and_budget_cuts() {
     // would check the inline fetch against itself.
     #[cfg(feature = "fold-coverage")]
     let mut reference_coverage = top_sh7604::FoldCoverage::default();
-    for (prefix, ce) in [(0_u32, false), (0x2000_0000, true)] {
+    for (prefix, ce, mask) in [
+        (0_u32, false, None),
+        (0x2000_0000, true, None),
+        (0, false, Some(ADDRESS_MASK)),
+        (0x2000_0000, true, Some(ADDRESS_MASK)),
+    ] {
         for delivery in [
             StoreDelivery::Inline,
             StoreDelivery::InlineClosesBound,
@@ -2707,6 +2771,14 @@ fn uncached_fetches_match_across_bus_and_budget_cuts() {
         ] {
             let mut ram = Ram::program(&words, false);
             ram.bytes[..4].copy_from_slice(&(prefix | 0x80).to_be_bytes());
+            if let Some(mask) = mask {
+                for (i, pair) in words.chunks_exact(2).enumerate() {
+                    let at = 0x80 + 4 * i;
+                    let code = u32::from(pair[0]) << 16 | u32::from(pair[1]);
+                    let code = enciphered(mask, prefix | at as u32, code);
+                    ram.bytes[at..at + 4].copy_from_slice(&code.to_be_bytes());
+                }
+            }
             let mut bus = StoreBus::new(ram, delivery);
             bus.defer_fetches = true;
             bus.scramble_writes = true;
@@ -2715,6 +2787,7 @@ fn uncached_fetches_match_across_bus_and_budget_cuts() {
             let mut reference = chip(ce);
             reference.set_fast_paths(false);
             for core in [&mut cpu, &mut reference] {
+                core.set_fetch_mask(mask);
                 let mut state = *core.state();
                 state.regs.r[1] = 0x340;
                 state.regs.r[2] = 0x1324_5768;
@@ -2731,9 +2804,8 @@ fn uncached_fetches_match_across_bus_and_budget_cuts() {
                         collect_coverage(&mut reference_coverage, &mut reference);
                     }
                     retired += cpu.retired();
-                    cpu = copy_chip(&cpu);
-                    reference = copy_chip(&reference);
-                    reference.set_fast_paths(false);
+                    cpu = copy_masked(&cpu, mask);
+                    reference = general_copy(&reference, mask);
                 }
                 let now = cpu.now();
                 bus.bound = if cut % 7 == 0 { now } else { u64::MAX };
@@ -3401,4 +3473,252 @@ fn icr_low_byte_selects_external_acknowledge_in_both_bus_modes() {
             assert_eq!(cpu.state().regs.r[15], 1024 - 8);
         }
     }
+}
+
+/// Runs a program with `ALIAS_MASK` on the fast paths and on the general loop
+/// until it sleeps, with reloads at several distances, and returns its
+/// registers. Each word of `code` is a word of the program at 0x80 or of the
+/// routine at 0x340, as the decoder has to see it at that address.
+fn run_aliased(program: &[u16], routine: [u16; 8], regs: Registers, ccr: u8) -> [u32; 16] {
+    const CUTS: u32 = 480;
+    let mut ram = Ram::program(program, false);
+    for (i, word) in routine.iter().enumerate() {
+        ram.bytes[0x340 + 2 * i..0x342 + 2 * i].copy_from_slice(&word.to_be_bytes());
+    }
+    encipher(&mut ram, ALIAS_MASK, 0x80..0x100);
+    encipher(&mut ram, ALIAS_MASK, 0x340..0x350);
+    let mut initial = chip(false);
+    step(&mut initial, &mut ram, 2);
+    let mut state = *initial.state();
+    state.regs = Registers {
+        pc: state.regs.pc,
+        ..regs
+    };
+    state.cache.configure(ccr);
+    initial.load_scalars(&state);
+    let mask = Some(ALIAS_MASK);
+    let mut result = None;
+    for defer in [false, true] {
+        for reload in [1, 5, 17, CUTS + 1] {
+            let context = (ccr, defer, reload);
+            let mut cpu = copy_masked(&initial, mask);
+            let mut reference = general_copy(&initial, mask);
+            let mut bus = ram.clone();
+            bus.defer = defer;
+            let mut peer = bus.clone();
+            for cut in 1..=CUTS {
+                let limit = Limit {
+                    until: u64::MAX,
+                    steps: 1 + cut % 7,
+                };
+                assert_eq!(
+                    cpu.run(&mut bus, &INPUTS, limit),
+                    reference.run(&mut peer, &INPUTS, limit),
+                    "{context:?} cut {cut}"
+                );
+                assert_eq!(hash(&cpu), hash(&reference), "{context:?} cut {cut}");
+                assert_eq!(cpu.cache_data(), reference.cache_data(), "{context:?}");
+                assert_eq!(bus.bytes, peer.bytes, "{context:?} cut {cut}");
+                assert_eq!(bus.pending, peer.pending, "{context:?} cut {cut}");
+                if cut % reload == 0 {
+                    cpu = copy_masked(&cpu, mask);
+                    reference = general_copy(&reference, mask);
+                }
+            }
+            let registers = cpu.state().regs.r;
+            assert_eq!(*result.get_or_insert(registers), registers, "{context:?}");
+        }
+    }
+    result.unwrap()
+}
+
+/// At 0x340: RTS with ADD #1,R0 in its slot. Where address bit 10 is set the
+/// same bytes read NOP; ADD #3,R0; RTS; NOP.
+const ROUTINE: [u16; 8] = [
+    0x000b, 0x7001, 0x0009, 0x000b, 0x0009, 0x0009, 0x0009, 0x0009,
+];
+/// Four-way and two-way replacement. Both fill way three first, and the
+/// address array selects way three.
+const WAY_MODES: [u8; 2] = [0xc1, 0xc9];
+
+#[test]
+fn a_masked_line_is_decoded_again_when_the_address_array_moves_it() {
+    // JSR @R1; the address-array write gives the same line the address 0x740
+    // without a write to its bytes; JSR @R4; SLEEP.
+    let program = [
+        0x410b, 0x0009, 0x2322, 0x440b, 0x0009, 0x001b, 0x0009, 0x0009,
+    ];
+    let mut regs = REGS;
+    regs.r[1] = 0x340;
+    regs.r[3] = 0x6000_0744;
+    regs.r[4] = 0x740;
+    for ccr in WAY_MODES {
+        assert_eq!(run_aliased(&program, ROUTINE, regs, ccr)[0], 1 + 3);
+    }
+}
+
+#[test]
+fn masked_lines_of_one_set_keep_their_own_decoding_across_refills() {
+    // Five addresses compete for the ways of one set, and the first returns.
+    let program = [
+        0x410b, 0x0009, 0x420b, 0x0009, 0x430b, 0x0009, 0x440b, 0x0009, 0x450b, 0x0009, 0x410b,
+        0x0009, 0x001b, 0x0009,
+    ];
+    let mut regs = REGS;
+    regs.r[1..6].copy_from_slice(&[0x340, 0x740, 0xb40, 0xf40, 0x1340]);
+    for ccr in WAY_MODES {
+        let registers = run_aliased(&program, ROUTINE, regs, ccr);
+        assert_eq!(registers[0], 1 + 3 + 1 + 3 + 1 + 1);
+    }
+}
+
+#[test]
+fn a_masked_line_follows_a_purge_and_its_data_reads_stay_raw() {
+    // Call; read the line as data; write another routine through the
+    // cache-through alias; purge the line; call; read again; SLEEP.
+    let program = [
+        0x410b, 0x0009, 0x6712, 0x2322, 0x2522, 0x410b, 0x0009, 0x6612, 0x001b, 0x0009,
+    ];
+    let mut regs = REGS;
+    regs.r[1] = 0x340;
+    regs.r[2] = enciphered(ALIAS_MASK, 0x340, 0x000b_7010);
+    regs.r[3] = 0x2000_0340;
+    regs.r[5] = 0x4000_0340;
+    for ccr in WAY_MODES {
+        let registers = run_aliased(&program, ROUTINE, regs, ccr);
+        assert_eq!(registers[0], 1 + 16);
+        assert_eq!(registers[7], enciphered(ALIAS_MASK, 0x340, 0x000b_7001));
+        assert_eq!(registers[6], regs.r[2]);
+    }
+}
+
+#[test]
+fn masked_code_written_through_the_data_array_is_decoded_again() {
+    // Call; replace the first pair in way three; call; read it as data; then
+    // call the array itself, whose own address has bit 10 set; SLEEP.
+    let program = [
+        0x410b, 0x0009, 0x2322, 0x410b, 0x0009, 0x6612, 0x430b, 0x0009, 0x001b, 0x0009,
+    ];
+    let mut regs = REGS;
+    regs.r[1] = 0x340;
+    regs.r[2] = enciphered(ALIAS_MASK, 0x340, 0x000b_7010);
+    regs.r[3] = 0xc000_0f40;
+    for ccr in WAY_MODES {
+        let registers = run_aliased(&program, ROUTINE, regs, ccr);
+        assert_eq!(registers[0], 1 + 16 + 18);
+        assert_eq!(registers[6], regs.r[2]);
+    }
+}
+
+#[test]
+fn a_new_mask_drops_what_the_previous_one_decoded() {
+    // A cached loop of ADD #1,R0 that the new mask turns into other words.
+    let mut bus = Ram::program(&[0x7001, 0x0009, 0xaffc, 0x0009], false);
+    let mut cpu = chip(true);
+    step(&mut cpu, &mut bus, 128);
+    assert!(cpu.state().regs.r[0] > 8);
+    let mut reference = copy_chip(&cpu);
+    reference.set_fast_paths(false);
+    let mut peer = bus.clone();
+    for core in [&mut cpu, &mut reference] {
+        core.set_fetch_mask(Some(ADDRESS_MASK));
+    }
+    for cut in 0..64 {
+        step(&mut cpu, &mut bus, 1 + cut % 5);
+        step(&mut reference, &mut peer, 1 + cut % 5);
+        assert_eq!(hash(&cpu), hash(&reference), "cut {cut}");
+        assert_eq!(bus.bytes, peer.bytes, "cut {cut}");
+    }
+}
+
+#[test]
+#[should_panic(expected = "a processor with a fetch mask has no Play turns")]
+fn a_masked_processor_has_no_play_line() {
+    let mut cpu = chip(true);
+    cpu.set_fetch_mask(Some(ADDRESS_MASK));
+    let _ = cpu.play_line();
+}
+
+/// Records what the observer hears about the physical accesses.
+struct OriginBus {
+    ram: Ram,
+    origins: Vec<String>,
+    /// Data of each instruction fetch served by the cache array at 0x340.
+    fetched: Vec<u32>,
+}
+impl Bus<ProcessorTime> for OriginBus {
+    const OBSERVED: bool = true;
+    fn until(&self) -> u64 {
+        u64::MAX
+    }
+    fn charge(&mut self, n: u16) -> u32 {
+        u32::from(n)
+    }
+    fn abandon(&mut self, master: u8, at: u64) -> u64 {
+        self.ram.abandon(master, at)
+    }
+    fn dismiss(&mut self, master: u8, at: u64) {
+        self.ram.dismiss(master, at);
+    }
+    fn granted(&self, master: u8, seq: u32) -> bool {
+        self.ram.granted(master, seq)
+    }
+    fn cycle(&mut self, r: &ProcessorRequest) -> Access {
+        self.ram.cycle(r)
+    }
+    fn finish(&mut self, master: u8, seq: u32) -> Finish {
+        self.ram.finish(master, seq)
+    }
+    fn sh2_origin(&mut self, _: u8, origin: impl FnOnce() -> top_bus::observe::Sh2Origin) {
+        let origin = origin();
+        if let top_bus::observe::Sh2Origin::Array {
+            address: 0x340,
+            kind: top_bus::CycleKind::Fetch,
+            data,
+            ..
+        } = origin
+        {
+            self.fetched.push(data);
+        }
+        self.origins.push(format!("{origin:?}"));
+    }
+}
+
+#[test]
+fn the_observer_hears_the_raw_word_of_a_masked_fetch_on_both_paths() {
+    // Two calls of the routine at 0x340: a fill, then a hit.
+    let mut ram = Ram::program(&[0x410b, 0x0009, 0x410b, 0x0009, 0x001b, 0x0009], false);
+    for (i, word) in ROUTINE.iter().enumerate() {
+        ram.bytes[0x340 + 2 * i..0x342 + 2 * i].copy_from_slice(&word.to_be_bytes());
+    }
+    encipher(&mut ram, ALIAS_MASK, 0x80..0x100);
+    encipher(&mut ram, ALIAS_MASK, 0x340..0x350);
+    let [fast, general] = [true, false].map(|fast| {
+        let mut cpu = chip(true);
+        cpu.set_fetch_mask(Some(ALIAS_MASK));
+        cpu.set_fast_paths(fast);
+        let mut state = *cpu.state();
+        state.regs.r[1] = 0x340;
+        cpu.load_scalars(&state);
+        let mut bus = OriginBus {
+            ram: ram.clone(),
+            origins: Vec::new(),
+            fetched: Vec::new(),
+        };
+        cpu.run(
+            &mut bus,
+            &INPUTS,
+            Limit {
+                until: u64::MAX,
+                steps: 400,
+            },
+        );
+        assert_eq!(cpu.state().regs.r[0], 2);
+        bus
+    });
+    assert_eq!(fast.origins, general.origins);
+    assert_eq!(fast.fetched, general.fetched);
+    assert!(!fast.fetched.is_empty());
+    let raw = enciphered(ALIAS_MASK, 0x340, 0x000b_7001);
+    assert!(fast.fetched.iter().all(|&data| data == raw));
 }

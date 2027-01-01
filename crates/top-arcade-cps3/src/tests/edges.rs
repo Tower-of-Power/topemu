@@ -187,14 +187,19 @@ fn skipped_cpu_edges_would_not_change_the_board() {
         m.sys.reset();
         expected.extend(every_tick(&mut m.sys, rest));
         let reference = digest(&m.sys);
-        load(&mut m, &mut slot).unwrap();
-        let mut events = trace(&mut m.sys, ticks);
-        m.sys.reset();
-        events.extend(trace(&mut m.sys, rest));
-        let differs = events.iter().zip(&expected).position(|(a, b)| a != b);
-        assert_eq!(differs, None, "{ticks} ticks");
-        assert_eq!(events.len(), expected.len(), "{ticks} ticks");
-        assert_eq!(digest(&m.sys), reference, "{ticks} ticks");
+        for balanced in [false, true] {
+            load(&mut m, &mut slot).unwrap();
+            m.sys.set_balanced(balanced);
+            let mut events = trace(&mut m.sys, ticks);
+            m.sys.reset();
+            events.extend(trace(&mut m.sys, rest));
+            m.sys.set_balanced(false);
+            let differs = events.iter().zip(&expected).position(|(a, b)| a != b);
+            let case = format!("{ticks} ticks, balanced {balanced}");
+            assert_eq!(differs, None, "{case}");
+            assert_eq!(events.len(), expected.len(), "{case}");
+            assert_eq!(digest(&m.sys), reference, "{case}");
+        }
     }
 }
 
