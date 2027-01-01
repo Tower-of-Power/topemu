@@ -84,7 +84,7 @@ mod tests {
             sha1: Box::leak(hash.into_boxed_str()),
             ..MASK
         };
-        let folder = Folder::scan_with(dir.path(), &[fixture]).unwrap();
+        let folder = Folder::scan_with(dir.path(), Slot::ALL, &[fixture]).unwrap();
         let dump = folder.detected(slot).unwrap();
         assert_eq!(dump.path, path);
         dump.validate_slot(slot).unwrap();

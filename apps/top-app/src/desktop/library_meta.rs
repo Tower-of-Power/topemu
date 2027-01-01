@@ -29,6 +29,7 @@ use std::{
 
 use serde::{Deserialize, Serialize};
 use top_content::{Locator, Source};
+use top_runtime::firmware::identity::is_cloud_only;
 use top_ui::game_list::{LastPlayed, System};
 
 /// The file's name in the data root.
@@ -47,6 +48,14 @@ pub(super) struct Record {
     /// could not settle. The library lists the file there.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) system: Option<String>,
+}
+
+impl Record {
+    /// Whether it says more than a date added, which a game gets when it is
+    /// first drawn.
+    const fn is_of_player(&self) -> bool {
+        self.favourite || self.played.is_some() || self.system.is_some()
+    }
 }
 
 #[derive(Deserialize)]
@@ -96,12 +105,57 @@ pub(super) struct LibraryMeta {
     games: BTreeMap<String, Record>,
     /// The titles of the build. An id this build does not have is kept.
     builtin: BTreeMap<String, Record>,
+    /// The file is not read yet, so nothing is written. What the player does
+    /// meanwhile waits for [`Self::adopt`].
+    waiting: bool,
     /// The file did not exist: dates added come from file times.
     fresh: bool,
     dirty: bool,
 }
 
 impl LibraryMeta {
+    /// The records until the file is read.
+    pub(super) fn waiting() -> Self {
+        Self {
+            waiting: true,
+            ..Self::default()
+        }
+    }
+
+    pub(super) const fn is_waiting(&self) -> bool {
+        self.waiting
+    }
+
+    /// The file cannot be read. What is known stays in memory only.
+    pub(super) const fn give_up(&mut self) {
+        self.waiting = false;
+    }
+
+    /// Whether the player did something that the file does not have yet.
+    pub(super) fn has_early_records(&self) -> bool {
+        self.waiting
+            && self
+                .games
+                .values()
+                .chain(self.builtin.values())
+                .any(Record::is_of_player)
+    }
+
+    /// [`Self::load`] for the end of the program: a file that is only in the
+    /// cloud is not downloaded.
+    ///
+    /// # Errors
+    /// Says why the file cannot be read, or must not be read now.
+    pub(super) fn load_here(path: PathBuf) -> io::Result<Self> {
+        if std::fs::metadata(&path).is_ok_and(|meta| is_cloud_only(&path, &meta)) {
+            return Err(io::Error::other("The file is only in the cloud."));
+        }
+        match Self::load(path) {
+            (loaded, None) => Ok(loaded),
+            (_, Some(error)) => Err(error),
+        }
+    }
+
     /// Reads the records at `path`. A missing file starts fresh; an
     /// unreadable one is reported and left alone.
     pub(super) fn load(path: PathBuf) -> (Self, Option<io::Error>) {
@@ -131,6 +185,27 @@ impl LibraryMeta {
                 None,
             ),
             Err(error) => (Self::default(), Some(error)),
+        }
+    }
+
+    /// Take the place of records that were kept before the file was read, and
+    /// add to `loaded` what the player did in that time.
+    pub(super) fn adopt(&mut self, loaded: Self) {
+        let early = std::mem::replace(self, loaded);
+        for (records, early) in [
+            (&mut self.games, early.games),
+            (&mut self.builtin, early.builtin),
+        ] {
+            for (key, early) in early {
+                if !early.is_of_player() {
+                    continue;
+                }
+                let record = records.entry(key).or_default();
+                record.favourite |= early.favourite;
+                record.played = record.played.max(early.played);
+                record.system = early.system.or(record.system.take());
+                self.dirty = true;
+            }
         }
     }
 
@@ -207,9 +282,10 @@ impl LibraryMeta {
         self.fresh = false;
     }
 
-    /// Writes the records if they changed.
+    /// Writes the records if they changed. While the file is not read yet they
+    /// wait for it.
     pub(super) fn flush(&mut self) -> io::Result<()> {
-        if !self.dirty {
+        if !self.dirty || self.waiting {
             return Ok(());
         }
         let Some(path) = &self.path else {
@@ -286,6 +362,54 @@ mod tests {
 
     fn gone(name: &str) -> Locator {
         Source::file(PathBuf::from("no-such-folder-for-library-meta").join(name)).into()
+    }
+
+    #[test]
+    fn what_the_player_did_before_the_file_was_read_is_added_to_it() {
+        let known = gone("known.md");
+        let new = gone("new.md");
+        let drawn = gone("drawn.md");
+        let mut saved = LibraryMeta {
+            path: Some("library-meta.toml".into()),
+            ..LibraryMeta::default()
+        };
+        saved.observe(&known, 10);
+        saved.played(&known, 20);
+        saved.dirty = false;
+
+        let mut meta = LibraryMeta::default();
+        meta.observe(&known, 100);
+        meta.observe(&drawn, 100);
+        meta.played(&known, 101);
+        meta.toggle_favourite(&new);
+        meta.adopt(saved);
+
+        assert!(meta.dirty && meta.path.is_some());
+        let record = meta.games[&key(known.file().unwrap())].clone();
+        assert_eq!((record.added, record.played), (Some(10), Some(101)));
+        assert!(meta.games[&key(new.file().unwrap())].favourite);
+        // The date of a first look at an empty library is no date added.
+        assert!(!meta.games.contains_key(&key(drawn.file().unwrap())));
+    }
+
+    #[test]
+    fn a_flush_before_the_file_is_read_loses_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(FILE);
+        let game = gone("a.md");
+        let mut meta = LibraryMeta::waiting();
+        meta.observe(&game, NOW);
+        assert!(!meta.has_early_records());
+        meta.toggle_favourite(&game);
+        meta.flush().unwrap();
+        assert!(meta.has_early_records() && !path.exists());
+
+        meta.adopt(LibraryMeta::load_here(path.clone()).unwrap());
+        assert!(!meta.has_early_records());
+        meta.flush().unwrap();
+        let (mut again, problem) = LibraryMeta::load(path);
+        assert!(problem.is_none());
+        assert!(again.observe(&game, NOW).favourite);
     }
 
     #[test]

@@ -4,6 +4,7 @@
 
 use crate::{
     ArcadeMachine as Machine, BoardId, CabinetInput, LoadedRegions, Parameters, Scalars, Sink,
+    atarisy2,
     drivers::{atomiswave, model1, naomi},
     frogger, irem_m52, test_board,
 };
@@ -50,6 +51,16 @@ impl KeptMemory<'_> {
             _ => self.eeprom.is_none() && self.eeprom_mie.is_none() && self.cart_serial.is_none(),
         }
     }
+}
+
+/// Whether there is a byte for each bank of switches, and each bank has it.
+fn accepts_dips(game: &crate::GameDef, dips: &[u8]) -> bool {
+    let banks = game.driver.dips;
+    banks.len() == dips.len()
+        && banks
+            .iter()
+            .zip(dips)
+            .all(|(bank, &bits)| bank.accepts(bits))
 }
 
 impl Arcade {
@@ -114,13 +125,7 @@ impl Arcade {
         {
             return Err(StateError::Identity);
         }
-        let banks = game.driver.dips;
-        if banks.len() != dips.len()
-            || !banks
-                .iter()
-                .zip(dips)
-                .all(|(bank, &bits)| bank.accepts(bits))
-        {
+        if !accepts_dips(game, dips) {
             return Err(StateError::InvalidScalar);
         }
         match (game.driver.board_id, dips) {
@@ -185,6 +190,10 @@ impl Arcade {
                     instance,
                 )
             }
+            (BoardId::AtariSystem2, [a, b]) => Self::start(
+                Machine::AtariSystem2(atarisy2::Cabinet::new(game, regions, [*a, *b], kept)?),
+                instance,
+            ),
             (BoardId::Naomi, [bank]) => {
                 let saves = naomi::Saves {
                     sram: kept,
@@ -282,7 +291,8 @@ impl Arcade {
             | BoardId::MidwayYUnit
             | BoardId::MidwayTUnit
             | BoardId::MidwayWolfUnit
-            | BoardId::IremM52 => {
+            | BoardId::IremM52
+            | BoardId::AtariSystem2 => {
                 return Err(StateError::InvalidScalar);
             }
             BoardId::Atomiswave => {
@@ -393,6 +403,12 @@ pub trait ArcadeExt {
     /// Rejects provisional machines and cabinets without the driving panel.
     fn arcade_set_driving_inputs(&mut self, axes: model1::DrivingInputs) -> Result<(), StateError>;
 
+    /// Sets the two axes of an Atari System 2 handlebar, X first.
+    ///
+    /// # Errors
+    /// Refuses a provisional machine or a different board.
+    fn arcade_set_yoke(&mut self, axes: [u8; 2]) -> Result<(), StateError>;
+
     /// Presses the reset button.
     ///
     /// # Errors
@@ -495,6 +511,16 @@ impl ArcadeExt for System<Arcade> {
         self.access(&owner::KEY).admit(|machine| match machine {
             Machine::Model1(c) => c.set_driving_inputs(axes),
             _ => Err(StateError::InvalidScalar),
+        })
+    }
+
+    fn arcade_set_yoke(&mut self, axes: [u8; 2]) -> Result<(), StateError> {
+        self.access(&owner::KEY).admit(|machine| {
+            let Machine::AtariSystem2(c) = machine else {
+                return Err(StateError::Identity);
+            };
+            c.set_yoke(axes);
+            Ok(())
         })
     }
 
