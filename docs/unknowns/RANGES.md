@@ -76,6 +76,7 @@ one plan take numbers from the sub-range of their own component.
 | U-6450..U-6489 | [Midway Mortal Kombat arcade (Y-Unit, T-Unit, Wolf Unit)](../research/midway-mk/plan.md) | — | arcade | TMS34010 CPU U-6450..U-6459; Y/T/Wolf Unit video and DMA U-6460..U-6469; Williams ADPCM and DCS sound boards U-6470..U-6479; PIC16C57 security, protection and cabinet I/O U-6480..U-6489 |
 | U-6490 | M-RE-NEOGEO, Neo Geo reverse engineering | #4947 | ngcd | BIOS load attribution |
 | U-6500..U-6539 | [Psikyo SH-2 arcade boards](../research/psikyo-sh2/plan.md) | #5275 | arcade | Clock, bus and IRQ U-6500..U-6509, PS6406B and PS6807 U-6510..U-6519, YMF278B and sound wiring U-6520..U-6529, cabinet, EEPROM and conversions U-6530..U-6539 |
+| U-6540..U-6579 | [Atari System 2](../research/atari-system-2/plan.md) | #5293 | arcade | chips, board, video, sound and controls U-6540..U-6550, rest free |
 
 ## Notes
 
