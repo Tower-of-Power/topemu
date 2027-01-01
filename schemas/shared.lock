@@ -162,3 +162,5 @@
 45393536 1 e63af8ec82044ca0
 # Yamaha YMF278B (OPL4): ports, timers and the wavetable slots.
 4f504c34 1 3feb1522cd67e4e2
+# Version 2 adds the FM part.
+4f504c34 2 5fc223c0b3a291f5

@@ -12,6 +12,8 @@ use top_state::{Pod, Put, file};
 use super::*;
 use crate::wave::Stage;
 
+mod fm;
+
 const MEMORY: usize = 1 << 22;
 
 struct Memory(Vec<u8>);
@@ -387,12 +389,16 @@ fn a_save_before_the_edge_restores_the_interrupt() {
 fn impossible_states_are_refused() {
     let good = Bench::new().saved();
     assert!(good.valid());
-    let changes: [fn(&mut State); 5] = [
+    let changes: [fn(&mut State); 9] = [
         |s| s.timers[1] = s.now,
         |s| s.flags = 0x80,
         |s| s.fm_address = 512,
         |s| s.wave.address = 1 << 22,
         |s| s.wave.slots[23].envelope = 0x281,
+        |s| s.synthesis.noise = 0,
+        |s| s.synthesis.output[3] = i32::MAX,
+        |s| s.synthesis.operators[35].wave = 8,
+        |s| s.synthesis.operators[0].level = 0,
     ];
     for change in changes {
         let mut bad = good;
@@ -758,6 +764,7 @@ fn uneven_cuts_give_the_same_frames_and_state() {
         bench.wave(0x50, 0x20);
         bench.fm(2, 0xf1);
         bench.fm(4, 1);
+        fm::busy(&mut bench);
         bench
     };
     let end = 3_000 * FRAME_CLOCKS + 5;

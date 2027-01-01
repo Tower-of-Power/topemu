@@ -6130,6 +6130,7 @@ name = "top-ym2151"
 version = "0.1.0"
 dependencies = [
  "top-state",
+ "top-synth",
 ]
 
 [[package]]
@@ -6137,6 +6138,7 @@ name = "top-ym2413"
 version = "0.1.0"
 dependencies = [
  "top-state",
+ "top-synth",
 ]
 
 [[package]]
