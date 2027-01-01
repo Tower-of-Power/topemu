@@ -3411,6 +3411,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "top-arcade-atarisy2"
+version = "0.1.0"
+dependencies = [
+ "top-6502",
+ "top-pokey",
+ "top-slapstic",
+ "top-state",
+ "top-t11",
+ "top-time",
+ "top-tms5220",
+ "top-ym2151",
+]
+
+[[package]]
 name = "top-arcade-atomiswave"
 version = "0.1.0"
 dependencies = [

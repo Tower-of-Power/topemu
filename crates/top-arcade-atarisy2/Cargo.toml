@@ -1,0 +1,25 @@
+# SPDX-License-Identifier: MPL-2.0
+[package]
+name = "top-arcade-atarisy2"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+description = "Atari System 2 arcade hardware"
+
+[lints]
+workspace = true
+
+[dependencies]
+top-6502 = { path = "../top-6502" }
+top-pokey = { path = "../top-pokey" }
+top-slapstic = { path = "../top-slapstic" }
+top-state = { path = "../top-state" }
+top-t11 = { path = "../top-t11" }
+top-time = { path = "../top-time" }
+top-tms5220 = { path = "../top-tms5220" }
+top-ym2151 = { path = "../top-ym2151" }
+
+[package.metadata.top-arch]
+layer = "family"
+deps = ["top-6502", "top-pokey", "top-slapstic", "top-t11", "top-tms5220", "top-ym2151"]
