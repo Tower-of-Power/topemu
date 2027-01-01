@@ -75,7 +75,7 @@
 //!   `src/mame/irem/m52.cpp:163-283,310-656,885-965`.
 
 use crate::{HEIGHT, Hardware, RegionError, Regions, TOP, WIDTH};
-use alloc::{boxed::Box, vec, vec::Vec};
+use alloc::{boxed::Box, vec::Vec};
 
 /// Registers of the video board, in the order of the saved state.
 pub(crate) const SCROLL: usize = 0;
