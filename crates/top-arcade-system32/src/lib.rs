@@ -225,6 +225,13 @@ impl Board {
                 self.hw.sound_edge(&mut self.z80, &mut output);
             }
         }
+        self.hw.scan();
+    }
+
+    /// Draw each dot as the beam passes it, which is the reference for the
+    /// spans of `video/span.rs`. Both give the same picture and state.
+    pub fn draw_by_dot(&mut self, by_dot: bool) {
+        self.hw.video.by_dot = by_dot;
     }
 }
 

@@ -309,6 +309,7 @@ impl Stateful for Board {
         self.hw.clock = src.clock;
         self.hw.irq = src.irq;
         self.hw.video.control = src.video;
+        self.hw.video.seek(src.clock.beam());
         self.hw.io.pins = src.io;
         self.hw.io.memory.load_scalars(&src.serial);
         self.hw.sound.regs = src.audio;
