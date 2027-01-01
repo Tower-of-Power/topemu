@@ -15,7 +15,7 @@ use top_core::{
     arcade::{
         Arcade, ArcadeExt, ArcadeMachine, BoardId, DipBank, GameDef, KeptMemory, LoadedRegions,
         NvramKind, PlayerInput, ScreenOrientation, atarisy2,
-        drivers::{atomiswave::Saves as AtomiswaveSaves, cps3, model1::DrivingInputs},
+        drivers::{atomiswave::Saves as AtomiswaveSaves, cps3, model1::DrivingInputs, psikyo_sh2},
         frogger, irem_m52,
         romset::{atomiswave, naomi},
         test_board::RATE,
@@ -111,7 +111,8 @@ fn picture_aspect(board: BoardId, width: u16, height: u16) -> Ratio {
         | BoardId::MidwayYUnit
         | BoardId::MidwayTUnit
         | BoardId::MidwayWolfUnit
-        | BoardId::AtariSystem2 => {
+        | BoardId::AtariSystem2
+        | BoardId::PsikyoSh2 => {
             if height > width {
                 ratio(3, 4)
             } else {
@@ -741,6 +742,7 @@ pub fn board_options(board: BoardId) -> Vec<OptionDef> {
             rows
         }
         BoardId::AtariSystem2 => atari_options(atarisy2::PAPERBOY_DIPS),
+        BoardId::PsikyoSh2 => switch_options(&psikyo_sh2::DIPS, |_| "Psikyo region".into()),
     }
 }
 

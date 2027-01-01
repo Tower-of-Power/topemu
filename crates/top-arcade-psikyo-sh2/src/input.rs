@@ -16,14 +16,27 @@
 //! # References
 //! - \[1] `docs/research/psikyo-sh2/README.md` §7.
 
+use top_state::pod_struct;
+
 /// Closed contacts, one bit each.
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Contacts {
     pub players: [u8; 2],
     pub cabinet: u8,
 }
 
+pod_struct!(Contacts {
+    1 => players: [u8; 2],
+    2 => cabinet: u8,
+});
+
 impl Contacts {
+    /// Every contact open.
+    pub const NONE: Self = Self {
+        players: [0; 2],
+        cabinet: 0,
+    };
+
     pub const UP: u8 = 0x80;
     pub const DOWN: u8 = 0x40;
     pub const RIGHT: u8 = 0x20;
@@ -65,7 +78,7 @@ mod tests {
 
     #[test]
     fn closed_contacts_read_low_on_their_own_lines() {
-        assert_eq!(Contacts::default().port(), u32::MAX);
+        assert_eq!(Contacts::NONE.port(), u32::MAX);
         let held = Contacts {
             players: [Contacts::UP | Contacts::START, Contacts::BUTTON_1],
             cabinet: Contacts::COIN_1 | Contacts::TEST,

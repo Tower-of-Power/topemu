@@ -171,7 +171,7 @@ pub use operafs::{
 mod audio_tests;
 #[cfg(test)]
 #[path = "../../../../testroms/disc/chd_fixture.rs"]
-mod chd_fixture;
+pub(crate) mod chd_fixture;
 #[cfg(test)]
 mod mode2_tests;
 #[cfg(test)]
