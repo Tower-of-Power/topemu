@@ -1004,7 +1004,7 @@ fn a_run_does_what_its_steps_do() {
         budget.left = count;
         assert_eq!(cpu.run(&mut budget, &mut cop2), count);
     }
-    assert!(cpu == stepped.cpu);
+    assert_eq!(cpu, stepped.cpu);
     assert_eq!(budget.cycles, cycles);
     assert_eq!(budget.ram.log, stepped.ram.log);
 }
