@@ -7,7 +7,7 @@
 //! ```text
 //! dc-windows --boot FILE [--disc FILE] [--engine accurate|blocks|native]...
 //!            [--window NAME]... [--states DIR | --save-states DIR] [--cut]
-//!            [--cache-blocks N] [--links on|off] [--fields]
+//!            [--cache-blocks N] [--links on|off] [--plain on|off] [--fields]
 //! ```
 //!
 //! Without `--engine` all three run. The first one named is the reference of
@@ -27,9 +27,10 @@
 //!
 //! `--cache-blocks` sets how many blocks the block engine keeps, to compare
 //! sizes with one executable. `--links off` makes that engine give the board its
-//! turn after every block, also where nothing can need it. Both change the cost
-//! and nothing else. `--fields` also prints every field, to find out which one
-//! is the worst and why.
+//! turn after every block, also where nothing can need it. `--plain off` makes it
+//! run every load and store on the path with the record of side effects. All
+//! three change the cost and nothing else. `--fields` also prints every field, to
+//! find out which one is the worst and why.
 //!
 //! Each window of the engine `native` says whether its blocks ran as host code.
 //! When the host refuses to make a backend, that engine is left out, with the
@@ -669,6 +670,8 @@ struct Options {
     cache_blocks: Option<usize>,
     /// Whether blocks run linked. `None` leaves the default.
     links: Option<bool>,
+    /// Whether plain memory has its short path. `None` leaves the default.
+    plain: Option<bool>,
 }
 
 impl Options {
@@ -695,13 +698,8 @@ impl Options {
                     let blocks = value.parse();
                     options.cache_blocks = Some(blocks.map_err(|_| format!("no number {value}"))?);
                 }
-                "--links" => {
-                    options.links = Some(match value.as_str() {
-                        "on" => true,
-                        "off" => false,
-                        _ => return Err(format!("--links is on or off, not {value}")),
-                    });
-                }
+                "--links" => options.links = Some(switch(&name, &value)?),
+                "--plain" => options.plain = Some(switch(&name, &value)?),
                 "--window" => {
                     if !WINDOWS.iter().any(|window| window.name == value) {
                         return Err(format!("no window {value}"));
@@ -737,6 +735,10 @@ impl Options {
         if let Some(links) = self.links {
             config = config.with_linked_blocks(links);
         }
+        if let Some(plain) = self.plain {
+            let memory = config.fast_memory.with_plain_memory(plain);
+            config = config.with_fast_memory(memory);
+        }
         config
     }
 
@@ -747,6 +749,15 @@ impl Options {
             .filter(|window| window.disc == disc)
             .filter(|window| self.windows.is_empty() || self.windows.contains(window.name))
             .collect()
+    }
+}
+
+/// The value of an option that is on or off.
+fn switch(name: &str, value: &str) -> Result<bool, String> {
+    match value {
+        "on" => Ok(true),
+        "off" => Ok(false),
+        _ => Err(format!("{name} is on or off, not {value}")),
     }
 }
 
@@ -988,11 +999,12 @@ mod tests {
     }
 
     #[test]
-    fn linked_blocks_change_only_the_cost() {
-        let run = |links: &str| {
-            let arguments = ["--links", links].map(String::from);
+    fn linked_blocks_and_plain_memory_change_only_the_cost() {
+        let run = |links: &str, plain: &str| {
+            let arguments = ["--links", links, "--plain", plain].map(String::from);
             let config = Options::parse(arguments.into_iter()).unwrap().config();
             assert_eq!(config.linked_blocks, links == "on");
+            assert_eq!(config.fast_memory.plain_memory, plain == "on");
             let rows = measure(
                 rig(Engine::Blocks, config),
                 Engine::Blocks,
@@ -1003,7 +1015,9 @@ mod tests {
             .unwrap();
             (rows[0].digests.clone(), rows[0].state, rows[0].guest.blocks)
         };
-        assert_eq!(run("on"), run("off"));
+        let both = run("on", "on");
+        assert_eq!(run("off", "on"), both);
+        assert_eq!(run("on", "off"), both);
     }
 
     #[test]

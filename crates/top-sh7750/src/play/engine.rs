@@ -31,6 +31,7 @@ use crate::play::native::{
     NativeBlocks, NativeContext, NativeFailure, NativeHandle, NativeHost, NativeLink, NativeSlot,
     NativeStats, NativeStatus,
 };
+use crate::play::plain::execute_plain;
 use crate::play::{
     CACHE_LINE_BYTES, CodeMemoryPolicy, DefaultCodeMemory, MAX_SINGLE_STEP_CYCLES, PAGE_SHIFT,
     PAGE_SIZE, Sh4PlayConfig, Sh4PlayStats, effective_asid, is_translated_pc, pack_mode,
@@ -1020,6 +1021,18 @@ impl<E: FastMemoryBus + ?Sized, F: CodeMemoryPolicy> Sh4FastBlockExecutor<'_, E,
                     }
                 }
                 self.ensure_translated_fetch(cur_pc, &mut run.translated_fetched);
+                if let Some(code_written) = self.exec_plain(dop, cur_pc, run.active_page) {
+                    self.chip.cpu.regs.pc = cur_pc.wrapping_add(2);
+                    self.chip.cpu.set_clocks(u32::from(dop.issue_cycles));
+                    run.consumed += issue;
+                    run.retired += 1;
+                    run.committed = true;
+                    return if code_written || self.chip.ubc.active() {
+                        OpControl::Stop(BlockExit::BudgetExhausted)
+                    } else {
+                        OpControl::Continue
+                    };
+                }
                 self.external
                     .set_block_cycle_offset(run.before + run.consumed);
                 let (res, effects, counts) = self.chip.execute_memory_play_fast(
@@ -1079,6 +1092,41 @@ impl<E: FastMemoryBus + ?Sized, F: CodeMemoryPolicy> Sh4FastBlockExecutor<'_, E,
             }
             OpKind::DelayedBranch => OpControl::Stop(BlockExit::BudgetExhausted),
         }
+    }
+
+    /// Runs a memory instruction that stays in plain memory (`plain.rs`), with
+    /// the same statistics as the full path. Returns whether it wrote code of
+    /// `active_page`, or `None`, with nothing changed, when the full path has to
+    /// run it.
+    #[inline]
+    fn exec_plain(&mut self, dop: DecodedOp, pc: u32, active_page: u64) -> Option<bool> {
+        let config = self.engine.config.fast_memory;
+        if !config.enabled || !config.plain_memory || dop.kind != OpKind::Memory {
+            return None;
+        }
+        let done = execute_plain(self.chip, self.external, dop.op, dop.word, pc)?;
+        let engine = &mut *self.engine;
+        let stats = &mut engine.fast_mem_stats;
+        stats.fast_reads = stats.fast_reads.saturating_add(done.reads);
+        let Some((phys, len)) = done.stored else {
+            return Some(false);
+        };
+        stats.fast_writes = stats.fast_writes.saturating_add(1);
+        debug_assert!(!self.policy.is_mmio(phys), "a device took a direct write");
+        // The write is aligned, so it is in one page.
+        if config.use_code_page_bitmap {
+            let canonical = self.policy.canonical_phys(phys);
+            if !engine.code_pages.intersects_range(canonical, len) {
+                stats.bitmap_skipped_invalidations =
+                    stats.bitmap_skipped_invalidations.saturating_add(1);
+                return Some(false);
+            }
+        }
+        let effects = MemoryEffects {
+            ext_writes: [Some((phys, len)), None],
+            ..MemoryEffects::default()
+        };
+        Some(engine.apply_effects_with_policy(effects, Some(active_page), &self.policy))
     }
 
     /// Executes a pre-decoded delayed branch and its delay slot at `branch_pc`.
@@ -1211,6 +1259,19 @@ impl<E: FastMemoryBus + ?Sized, F: CodeMemoryPolicy> Sh4FastBlockExecutor<'_, E,
                 }
             }
             OpKind::Memory | OpKind::ModeMemory | OpKind::CacheBlock => {
+                if self
+                    .exec_plain(pair.slot, slot_pc, run.active_page)
+                    .is_some()
+                {
+                    self.chip.cpu.regs.pc = target;
+                    self.chip.cpu.set_clocks(base_clocks_u32);
+                    run.consumed += base_cost;
+                    run.retired += 2;
+                    run.committed = true;
+                    return BlockExit::Branch {
+                        target: u64::from(target),
+                    };
+                }
                 self.external
                     .set_block_cycle_offset(run.before + run.consumed);
                 let (res, effects, counts) = self.chip.execute_memory_play_fast(
