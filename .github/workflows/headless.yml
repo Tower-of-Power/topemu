@@ -29,10 +29,38 @@ env:
 jobs:
   build:
     name: Linux x86-64
-    runs-on: ubuntu-22.04
+    runs-on: ubuntu-24.04
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
+
+      - name: Cache m68k, SH-2 and Z80 binutils
+        id: sdk
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/x32-sdk
+          key: md-binutils-2.44-v2-${{ runner.os }}-${{ runner.arch }}
+
+      - name: Build m68k, SH-2 and Z80 binutils
+        if: steps.sdk.outputs.cache-hit != 'true'
+        run: |
+          cd "$RUNNER_TEMP"
+          curl --fail --location --retry 3 https://ftp.gnu.org/gnu/binutils/binutils-2.44.tar.xz -o binutils.tar.xz
+          echo 'ce2017e059d63e67ddb9240e9d4ec49c2893605035cd60e92ad53177f4377237  binutils.tar.xz' | sha256sum -c -
+          tar -xf binutils.tar.xz
+          for arch in m68k sh z80; do
+            mkdir "$arch-build"
+            (cd "$arch-build" && ../binutils-2.44/configure --target="$arch-elf" --prefix="$RUNNER_TEMP/x32-sdk" --disable-nls --disable-gdb --disable-gprofng --disable-werror && make -j4 all-gas all-ld all-binutils && make install-gas install-ld install-binutils)
+            rm -rf "$arch-build"
+          done
+
+      - name: Assemble
+        env:
+          TOP_X32_SDK: ${{ runner.temp }}/x32-sdk
+        run: |
+          firmware/md-tmss/build.sh "$RUNNER_TEMP/md-tmss.bin"
+          test "$(sha256sum "$RUNNER_TEMP/md-tmss.bin" | cut -d' ' -f1)" = "$(cat firmware/md-tmss/sha256)"
+          bash firmware/md-sound/build-runtime.sh "$RUNNER_TEMP/md-sound"
 
       - name: Install the pinned toolchain
         run: rustup toolchain install || rustup show
@@ -51,6 +79,9 @@ jobs:
           key: headless
 
       - name: Build
+        env:
+          TOP_OPEN_TMSS_BUILD: ${{ runner.temp }}/md-tmss.bin
+          TOP_MD_SOUND_RUNTIME: ${{ runner.temp }}/md-sound
         run: |
           cargo build --locked --release \
             -p top-app --bin topemu \
