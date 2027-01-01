@@ -361,6 +361,10 @@ settings-diagnostics = Diagnose
 settings-diagnostic-logs = Diagnoseprotokolle speichern
 # Context: Folders page, help under "Save diagnostic logs". ~ stands for the home folder. Room: two lines.
 settings-diagnostic-logs-help = Speichert pro Spielsitzung ein Protokoll im Ordner Protokolle. Pfade in deinem Benutzerordner erscheinen als ~. Hänge ein Protokoll an, wenn du ein Problem meldest.
+# Context: Folders page, Diagnostics: check box that opens a second window, like a terminal, which lists what the program does. Room: ~28 characters.
+settings-console-window = Konsolenfenster öffnen
+# Context: Folders page, help under "Open the console window". Room: two lines.
+settings-console-window-help = Ein eigenes Fenster listet alles auf, was { -product-name } tut und wie lange es dauert, vom Öffnen an. Damit findest du heraus, was langsam ist oder was fehlgeschlagen ist.
 
 ## Hotkeys page.
 
