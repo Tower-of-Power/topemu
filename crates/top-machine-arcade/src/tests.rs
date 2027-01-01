@@ -435,7 +435,7 @@ fn sprint_wheels_turn_by_their_speed_wherever_the_run_is_cut() {
         output.frames.extend(part.frames);
         output.samples.extend(part.samples);
     }
-    assert!(output == expected);
+    assert_eq!(output, expected);
     assert_eq!(counts(&split), counts(&whole));
 
     let mut scratch = whole.state_scratch();

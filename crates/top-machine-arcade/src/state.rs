@@ -1004,6 +1004,6 @@ fn atari_system_2_first_control_file_holds_the_wheels_still() {
         analog: old.axes,
         ..sys2::Inputs::RELEASED
     };
-    assert!(pins == expected);
+    assert_eq!(pins, expected);
     assert_eq!(old.upgrade().wheels, [atarisy2::WHEEL_REST; 4]);
 }
