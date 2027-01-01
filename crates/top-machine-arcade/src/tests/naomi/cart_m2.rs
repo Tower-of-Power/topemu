@@ -224,9 +224,9 @@ fn naomi_cartridge_ports_without_a_part_read_all_ones() {
         run_until_done(&mut system);
         for (slot, port) in (0..).zip(open) {
             let read = main_ram_word(&system, 0x0C00_8000 + slot * 4) & 0xFFFF;
-            assert_eq!(read, 0xFFFF, "{} port {port:02x}", set.0.set.name);
+            assert_eq!(read, 0xFFFF, "{} port {port:02x}", set.0.set.set_name);
             let peek = cabinet(&system).endpoints().peek_g1_reg(port.into(), 2);
-            assert_eq!(peek, 0xFFFF, "{} port {port:02x}", set.0.set.name);
+            assert_eq!(peek, 0xFFFF, "{} port {port:02x}", set.0.set.set_name);
         }
         let count = main_ram_word(&system, 0x0C00_8100) & 0xFFFF;
         assert_eq!(count, 0, "a latch is not an open port");
