@@ -63,6 +63,39 @@ fn cps2_registered_panels_refuse_the_media_of_another_set() {
     }
 }
 
+/// The region whose configuration a set carries. Revision `rN` of a region
+/// shares the one of the region, and so do the sets listed here. Any other
+/// set has its own.
+fn key_of(set: &str) -> &str {
+    const SHARED: &[(&str, &[&str])] = &[
+        ("armwaru", &["armwaru1"]),
+        ("csclub", &["csclub1"]),
+        ("csclubj", &["csclubjy"]),
+        ("ecofghtru", &["ecofghtru1"]),
+        ("hsf2j", &["hsf2j1", "hsf2j2"]),
+        ("mpang", &["mpanga", "mpangj", "mpangu"]),
+        ("mshvsfa", &["mshvsfa1"]),
+        ("mshvsfb", &["mshvsfb1"]),
+        ("mshvsfj", &["mshvsfj1", "mshvsfj2"]),
+        ("mshvsfu", &["mshvsfu1"]),
+        ("pzloop2", &["pzloop2j", "pzloop2jr1"]),
+        ("ringdesth", &["ringdestb"]),
+        ("sfa3u", &["sfa3us"]),
+        ("ssf2u", &["ssf2us2"]),
+        ("vampj", &["vampja"]),
+        ("vhuntj", &["vhuntjr1s"]),
+        ("xmcotaj", &["xmcotaj1", "xmcotaj2", "xmcotaj3", "xmcotajr"]),
+    ];
+    if let Some((region, _)) = SHARED.iter().find(|(_, sets)| sets.contains(&set)) {
+        return region;
+    }
+    let revision = set.trim_end_matches(|c: char| c.is_ascii_digit());
+    match revision.strip_suffix('r') {
+        Some(region) if revision != set => region,
+        _ => set,
+    }
+}
+
 #[test]
 fn cps2_every_revision_resolves_to_a_whole_board() {
     let mut names = BTreeSet::new();
@@ -102,11 +135,12 @@ fn cps2_every_revision_resolves_to_a_whole_board() {
         let keys = sockets(RegionId::Key).collect::<Vec<_>>();
         assert_eq!(keys.len(), 1, "{name}");
         assert_eq!(keys[0].signature.unwrap().length, 20, "{name}");
-        assert_eq!(
-            keys[0].entry.name == "phoenix.key",
-            profile == Profile::Phoenix,
-            "{name}"
-        );
+        let key = if profile == Profile::Phoenix {
+            "phoenix"
+        } else {
+            key_of(name)
+        };
+        assert_eq!(keys[0].entry.name.strip_suffix(".key"), Some(key), "{name}");
         assert_eq!(sockets(sets::DEVICE).count(), 1, "{name}");
         let mut sound = sockets(RegionId::AudioCpu)
             .map(|l| (l.entry.offset, l.signature.unwrap().length))
