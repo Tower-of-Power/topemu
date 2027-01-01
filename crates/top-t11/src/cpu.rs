@@ -84,7 +84,7 @@ pub struct T11 {
 
 impl T11 {
     /// Tag of the chip's state in every machine that has one. The layout is
-    /// registered in `schemas/shared.lock`.
+    /// registered in `schemas/top-t11.lock`.
     pub const CHUNK: [u8; 4] = *b"DT11";
     pub const VERSION: u16 = 1;
 
