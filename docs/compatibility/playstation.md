@@ -7,8 +7,9 @@ Automated sweep: **No sweep yet**.
 
 The desktop starts PlayStation discs with picture, sound, both controllers and
 slot saves. Three retail games have been played for a few minutes each, with
-the North American 3.0 BIOS (`scph5501`). No other game has been tried. Expect
-games that do not work.
+the North American 3.0 BIOS (`scph5501`, SHA-1
+`0555c6fae8906f3f09baf5988f00e55f88e9f30b`). No other game has been tried.
+Expect games that do not work.
 
 ## Games played
 
