@@ -16,9 +16,10 @@
 //!   (single-source labels, capacities, offsets, CRC-32 and SHA-1).
 
 use super::{
-    BANKS, EXTRA, PHOENIX, QSOUND, RomSetDef, SECURITY, Z80, ZERO_LOW, chip, half_pcm, pcm,
-    program, regions, words,
+    BANKS, EXTRA, PHOENIX, QSOUND, RomSetDef, SECURITY, Z80, ZERO_LOW, chip, flat_pcm, half_pcm,
+    pcm, program, regions, simm, simm_pcm, words,
 };
+use crate::romset::LoadOp::{Byte16High, Byte16Low};
 
 // [1] cps2.cpp:6943-6984,12682.
 #[rustfmt::skip]
@@ -206,6 +207,30 @@ pub static MEGAMAN2H: RomSetDef = RomSetDef {
     ..RomSetDef::empty("megaman2h")
 };
 
+// [1] cps2.cpp:6691-6715,12740.
+#[rustfmt::skip]
+pub static QNDREAM: RomSetDef = RomSetDef {
+    device_sets: &[QSOUND.set_name],
+    regions: &regions(16, 4),
+    entries: &[
+        chip(program(0), "tqzj.03a", 0x7acf_3e30, b"5e2a697f98185731afc4130286a2699033dd02af"),
+        chip(program(1), "tqzj.04", 0xf104_4a87, b"3fd6e5dd6be8c037c8a77cb840bf7d387497a98b"),
+        chip(program(2), "tqzj.05", 0x4105_ba0e, b"73aacdf4176029f8e21506319e41ce03ed480122"),
+        chip(program(3), "tqzj.06", 0xc371_e8a5, b"5a93e46e46acfdc93fcb069e2426627e948655bf"),
+        chip(SECURITY, "qndream.key", 0x97ee_e4ff, b"541da3a62311e35e563cbf720389988464b6ed7d"),
+        chip(Z80, "tqz.01", 0xe9ce_9d0a, b"29f2987788e914e0a55f9130a99e411d15a7cc9b"),
+        BANKS,
+        chip(pcm(0, 2), "tqz.11m", 0x78e7_884f, b"82fbbf704ac4bc0e0e7a6f407686861aa3693c23"),
+        chip(pcm(1, 2), "tqz.12m", 0x2e04_9b13, b"e026f444b905e679e8240c7dd371658c4a3fd713"),
+        ZERO_LOW,
+        chip(words(8, 0, 2048), "tqz.14m", 0x98af_88a2, b"d3620faf2162a1f3a62a238715da4da429376d3c"),
+        chip(words(8, 1, 2048), "tqz.16m", 0xdf82_d491, b"fd3c8303cbcacb132a90398ff61f47d2d68157ae"),
+        chip(words(8, 2, 2048), "tqz.18m", 0x42f1_32ff, b"0e0a128524010dba033a9b9ab2c56fe92a1767da"),
+        chip(words(8, 3, 2048), "tqz.20m", 0xb2e1_28a3, b"8ae3161749d5206f16b755c29466cd5ca249b665"),
+    ],
+    ..RomSetDef::empty("qndream")
+};
+
 // [1] cps2.cpp:2862-2905,12777.
 #[rustfmt::skip]
 pub static CSCLUB: RomSetDef = RomSetDef {
@@ -368,6 +393,242 @@ pub static CSCLUBH: RomSetDef = RomSetDef {
     ..RomSetDef::empty("csclubh")
 };
 
+// [1] cps2.cpp:4755-4779,12813.
+#[rustfmt::skip]
+pub static JYANGOKU: RomSetDef = RomSetDef {
+    device_sets: &[QSOUND.set_name],
+    regions: &regions(16, 4),
+    entries: &[
+        chip(program(0), "majj.03", 0x4614_a3b2, b"f7226006feafaf561046ae7fce18bf62289d41df"),
+        chip(SECURITY, "jyangoku.key", 0x95b0_a560, b"6c0684ab321bd555ec9f8f16e63f6c358318ad7e"),
+        chip(Z80, "maj.01", 0x1fe8_c213, b"e0045566337851d8261ed65d5bea483f09ae96b4"),
+        BANKS,
+        chip(simm_pcm(Byte16Low), "maj5_a.simm5", 0x5ad9_ee53, b"acfb7ec137209409c1a439ebc62d8fa3f87e7012"),
+        chip(simm_pcm(Byte16High), "maj5_b.simm5", 0xefb3_dbfb, b"3b32b9890f79805b6a2e1ec63f2cadaca14cf11a"),
+        chip(simm(0), "maj1_d.simm1", 0xba0f_e27b, b"60a4fdee8da663777af1e126a1aa6308c9d9a5a9"),
+        chip(simm(1), "maj1_c.simm1", 0x2cd1_41bf, b"57ec73ea24d594fc1e4d2d194a3c548a7043666e"),
+        chip(simm(2), "maj1_b.simm1", 0xe29e_4c26, b"51e99536f40481c4c208695354e90fb3fe9416d5"),
+        chip(simm(3), "maj1_a.simm1", 0x7f68_b88a, b"944bf34dc998dffe39b25c3e9fcec17ad421ce81"),
+        chip(simm(4), "maj3_d.simm3", 0x3aae_b90b, b"d426d5c7ae5ca99321ec1280abdd1fdfe4882829"),
+        chip(simm(5), "maj3_c.simm3", 0x9789_4cea, b"a501cd80e6da75409e3381d66bd0a13e021e89f3"),
+        chip(simm(6), "maj3_b.simm3", 0xec73_7d9d, b"cfff42cc24ac011fab2670dec42cab16f4e0d84d"),
+        chip(simm(7), "maj3_a.simm3", 0xc23b_6f22, b"fb3120ea28c67ecb7c4a2b61a64feb62c033ef68"),
+    ],
+    ..RomSetDef::empty("jyangoku")
+};
+
+// [1] cps2.cpp:6048-6073,12833.
+#[rustfmt::skip]
+pub static MPANG: RomSetDef = RomSetDef {
+    device_sets: &[QSOUND.set_name],
+    regions: &regions(16, 4),
+    entries: &[
+        chip(program(0), "mpne.03c", 0xfe16_fc9f, b"be22bf8a0abd53d2e7ebc12d3d0020bf799a25e9"),
+        chip(program(1), "mpne.04c", 0x2cc5_ec22, b"c188349c26a64bad325cfa218849ed1e94303087"),
+        chip(SECURITY, "mpang.key", 0x9535_4b0f, b"6e015eda29ac94aa420d7c70cdebffee52fde032"),
+        chip(Z80, "mpn.01", 0x90c7_adb6, b"a2653e977e5e0457b249e098e5ca0abc93dac336"),
+        BANKS,
+        chip(pcm(0, 2), "mpn-simm.05a", 0x318a_2e21, b"c573cd88f8279a062c73ef1d79cd8421dbdcd93e"),
+        chip(pcm(1, 2), "mpn-simm.05b", 0x5462_f4e8, b"299fbdab700e735e6395c5d9e3f079bb2e3dbd73"),
+        chip(simm(0), "mpn-simm.01c", 0x388d_b66b, b"7416cce3d0dbea71c92ea9f72f5536146f757b45"),
+        chip(simm(1), "mpn-simm.01d", 0xaff1_b494, b"d376c02ce01e71a7707d3d3fe5b0ae59ce781686"),
+        chip(simm(2), "mpn-simm.01a", 0xa9c4_857b, b"66f538105c710d1480141e48a15b1a760f5ce985"),
+        chip(simm(3), "mpn-simm.01b", 0xf759_df22, b"1678e3e819dd808f3a6fdd52b7c933eac4777b5b"),
+        chip(simm(4), "mpn-simm.03c", 0xdec6_b720, b"331776e1cba3fb82071e7c2195dc4ae27b3613a2"),
+        chip(simm(5), "mpn-simm.03d", 0xf877_4c18, b"58e0ea4dd62e39bcfaa3a2be4ef08eb2f0bd3c00"),
+        chip(simm(6), "mpn-simm.03a", 0xc2ae_a4ec, b"f5e2a815fa802598611efa48e5de97e929155e77"),
+        chip(simm(7), "mpn-simm.03b", 0x84d6_dc33, b"f5ababb479facc08c425381570644230c09334e7"),
+    ],
+    ..RomSetDef::empty("mpang")
+};
+
+// [1] cps2.cpp:6075-6100,12834.
+#[rustfmt::skip]
+pub static MPANGR1: RomSetDef = RomSetDef {
+    parent: Some("mpang"),
+    entries: &[
+        chip(program(0), "mpne.03b", 0x6ef0_f9b2, b"fd1c76e151466fe27b02a6d07683fdd9c6a4816d"),
+        chip(program(1), "mpne.04b", 0x30a4_68bb, b"f2f8f600a079ff050c9a0c12e1a6368943bdc536"),
+    ],
+    ..RomSetDef::empty("mpangr1")
+};
+
+// [1] cps2.cpp:6102-6126,12835.
+#[rustfmt::skip]
+pub static MPANGU: RomSetDef = RomSetDef {
+    archive_parent: Some("mpang"),
+    device_sets: &[QSOUND.set_name],
+    regions: &regions(16, 4),
+    entries: &[
+        chip(program(0), "mpnu.03", 0x6e7e_d03c, b"3562362d9573252d4d19dbfd0ec7e47e9eaa5f46"),
+        chip(program(1), "mpnu.04", 0xde07_9131, b"95da2a03cb642963aabfebd8337003961ca4db71"),
+        chip(SECURITY, "mpang.key", 0x9535_4b0f, b"6e015eda29ac94aa420d7c70cdebffee52fde032"),
+        chip(Z80, "mpn.01", 0x90c7_adb6, b"a2653e977e5e0457b249e098e5ca0abc93dac336"),
+        BANKS,
+        chip(flat_pcm(0), "mpn.q1", 0xd21c_1f5a, b"94cfcf01e656c0fb690e6204964ac70fbc89064d"),
+        chip(flat_pcm(1), "mpn.q2", 0xd220_90b1, b"0ba65c0efb46af3cfb8ea3fe5087186248c57420"),
+        chip(flat_pcm(2), "mpn.q3", 0x60aa_5ef2, b"03fa994d7f5b43e05e8417a8769e07c22548a27a"),
+        chip(flat_pcm(3), "mpn.q4", 0x3a67_d203, b"7213364745d0c4c7fe11573afb9678483e24acb4"),
+        ZERO_LOW,
+        chip(words(8, 0, 2048), "mpn.13m", 0xc5f1_23dc, b"e459571416ab64f0280cda7dfa0d8836faa745c9"),
+        chip(words(8, 1, 2048), "mpn.15m", 0x8e03_3265, b"d05ca8fb825423ff6b099c06aaa500c0a947454a"),
+        chip(words(8, 2, 2048), "mpn.17m", 0xcfcd_73d2, b"3415c063ac3632159df0fa74899bde8c90f4a2a1"),
+        chip(words(8, 3, 2048), "mpn.19m", 0x2db1_ffbc, b"ca58c9359c2c629896c40e78c14907f562e2cdad"),
+    ],
+    ..RomSetDef::empty("mpangu")
+};
+
+// [1] cps2.cpp:6128-6153,12836.
+#[rustfmt::skip]
+pub static MPANGJ: RomSetDef = RomSetDef {
+    parent: Some("mpang"),
+    entries: &[
+        chip(program(0), "mpnj.03a", 0xbf59_7b1c, b"0412e826eec7a9f3e70c84b64c9fbcecf7e0c56a"),
+        chip(program(1), "mpnj.04a", 0xf4a3_ab0f, b"2e54bbc95304827fcd24dab35e4895f4e6566be0"),
+    ],
+    ..RomSetDef::empty("mpangj")
+};
+
+// [1] cps2.cpp:6155-6180,12837.
+#[rustfmt::skip]
+pub static MPANGA: RomSetDef = RomSetDef {
+    parent: Some("mpang"),
+    entries: &[
+        chip(program(0), "mpn_03a.6a", 0xb05e_bc34, b"b30784dcc1aaf0f37930c125331dfa41240c5859"),
+        chip(program(1), "mpn_04a.7a", 0x8e48_14b4, b"f86e0b7986de115b76c579e6ffd4e77da2360a01"),
+    ],
+    ..RomSetDef::empty("mpanga")
+};
+
+// [1] cps2.cpp:6575-6602,12838.
+#[rustfmt::skip]
+pub static PZLOOP2: RomSetDef = RomSetDef {
+    device_sets: &[QSOUND.set_name],
+    regions: &regions(16, 4),
+    entries: &[
+        chip(program(0), "pl2e.03", 0x3b12_85b2, b"f90f98fb15068306a57109ad954845be0a99e8ab"),
+        chip(program(1), "pl2e.04", 0x40a2_d647, b"d1c5fa87b368efe0d2cc3f614d0165bd95748b81"),
+        chip(program(2), "pl2e.05", 0x0f11_d818, b"ca2d5ea892aebfa1a2a825fb45c57b7923936917"),
+        chip(program(3), "pl2e.06", 0x86fb_bdf4, b"325ba5dc54f3d82f39e1299d5f27de7227a458b2"),
+        chip(SECURITY, "pzloop2.key", 0xae13_be78, b"5c715f0ef1e0664027faa6c2a7f0f878462cb7ae"),
+        chip(Z80, "pl2.01", 0x3569_7569, b"13718923cffb9ec53cef9e22d8875370b5f3dd74"),
+        BANKS,
+        chip(pcm(0, 2), "pl2-simm.05a", 0x85d8_fbe8, b"c19d5e9084d07e610379b6e1b6be7bdf0b9b7f7f"),
+        chip(pcm(1, 2), "pl2-simm.05b", 0x1ed6_2584, b"28411f610f48cca6424a2d53e2a4ac691e826317"),
+        chip(simm(0), "pl2-simm.01c", 0x137b_13a7, b"a1ca1bc8699ddfc54d5de1b39a9db9a5ac8b12e5"),
+        chip(simm(1), "pl2-simm.01d", 0xa2db_1507, b"61c84c8d698a846d54a571b5f7b4824e22136db7"),
+        chip(simm(2), "pl2-simm.01a", 0x7e80_ff8e, b"afcebfa995ace8b8973e75f1589980c5c4535bca"),
+        chip(simm(3), "pl2-simm.01b", 0xcd93_e6ed, b"e4afce48fe481d8291ed2475d5de446afad65351"),
+        chip(simm(4), "pl2-simm.03c", 0x0f52_bbca, b"e76c29d445062f5e16d06bdc4ab44640ba35aaac"),
+        chip(simm(5), "pl2-simm.03d", 0xa627_12c3, b"2abfe0209e188010a0ae969f0d9eb7d28820b3f2"),
+        chip(simm(6), "pl2-simm.03a", 0xb60c_9f8e, b"40c7985e04463fb2bd59b3bb6aa5897328d37ff3"),
+        chip(simm(7), "pl2-simm.03b", 0x83fe_f284, b"ef4429f54c456d6485a7d642d49dffafef4435fe"),
+    ],
+    ..RomSetDef::empty("pzloop2")
+};
+
+// [1] cps2.cpp:6604-6631,12839.
+#[rustfmt::skip]
+pub static PZLOOP2J: RomSetDef = RomSetDef {
+    parent: Some("pzloop2"),
+    entries: &[
+        chip(program(0), "pl2j.03c", 0x3b76_b806, b"743808ccd470da075ca2f4a8872b22feb7e993ef"),
+        chip(program(1), "pl2j.04c", 0x8878_a42a, b"178efe9be9ab7f209489f35d653cb5fef4e9565b"),
+        chip(program(2), "pl2j.05c", 0x5108_1ea4, b"175dc70ba0b6a158d23e7271dd65f28e7beea746"),
+        chip(program(3), "pl2j.06c", 0x51c6_8494, b"c3b2055af11138f5280fe89e248536069a22ddca"),
+    ],
+    ..RomSetDef::empty("pzloop2j")
+};
+
+// [1] cps2.cpp:6633-6660,12840.
+#[rustfmt::skip]
+pub static PZLOOP2JR1: RomSetDef = RomSetDef {
+    parent: Some("pzloop2"),
+    entries: &[
+        chip(program(0), "pl2j.03a", 0x0a75_1bd0, b"a5a0b60387aacdafdf46ecd1acd764c9cb086b90"),
+        chip(program(1), "pl2j.04a", 0xc3f7_2afe, b"597a302e4bba50193c53f239e715962fcc4e3e5e"),
+        chip(program(2), "pl2j.05a", 0x6ea9_dbfc, b"c3065e02516755e8b94a741dd2ab960c96d0ff8c"),
+        chip(program(3), "pl2j.06a", 0x0f14_848d, b"94a3ee00d65cd9a310b3a330e2c37467b5863c64"),
+    ],
+    ..RomSetDef::empty("pzloop2jr1")
+};
+
+// [1] cps2.cpp:6662-6689,12841.
+#[rustfmt::skip]
+pub static PZLOOP2JP: RomSetDef = RomSetDef {
+    archive_parent: Some("pzloop2"),
+    device_sets: &[QSOUND.set_name],
+    regions: &regions(16, 4),
+    entries: &[
+        chip(program(0), "pl2j_03.bin", 0xe9f9_04c3, b"544fdcf9ca121d34b20108b459ab2aba6f225210"),
+        chip(program(1), "pl2j_04.bin", 0x61c7_c18f, b"45c889ca68357604cec5426bb76ca83c72c3a381"),
+        chip(program(2), "pl2j_05.bin", 0xee6d_a97c, b"ac098327b58b5d84d6df61d076d1030ae4cf492d"),
+        chip(program(3), "pl2j_06.bin", 0x97e1_c3ac, b"70e590e6897a6e3eabaf2190c178da5f72439b0f"),
+        PHOENIX,
+        chip(Z80, "pl2_01.bin", 0x3569_7569, b"13718923cffb9ec53cef9e22d8875370b5f3dd74"),
+        BANKS,
+        chip(pcm(0, 2), "pl2-11m.bin", 0x85d8_fbe8, b"c19d5e9084d07e610379b6e1b6be7bdf0b9b7f7f"),
+        chip(pcm(1, 2), "pl2-12m.bin", 0x1ed6_2584, b"28411f610f48cca6424a2d53e2a4ac691e826317"),
+        chip(words(0, 0, 2048), "pl2-13m.bin", 0x5f3b_5f91, b"ad2a27bbbf5a903df6e2e583e5b374baa19ae891"),
+        chip(words(0, 1, 2048), "pl2-15m.bin", 0x3702_f309, b"72b95a87405c04f322afbe24d1f32b5714e0c2b3"),
+        chip(words(0, 2, 2048), "pl2-17m.bin", 0x62d3_fce9, b"b80e0c4ad6c889cecdfa6166b5eb0f432614f37b"),
+        chip(words(0, 3, 2048), "pl2-19m.bin", 0x6dcb_d8ce, b"eddb5638f159d3d77262ffb1367ddbe9ee2c447b"),
+        chip(words(8, 0, 2048), "pl2-14m.bin", 0x2e22_e71a, b"6cc1b72d4323eccc8cdf2deee3668c38e1b356c4"),
+        chip(words(8, 1, 2048), "pl2-16m.bin", 0x3809_0022, b"4db7ea3f75da31d32e1c94f512d89ce51c90a122"),
+        chip(words(8, 2, 2048), "pl2-18m.bin", 0x33af_dd44, b"1ea971bc2551dcdfe2849c44a373bcad6915d02d"),
+        chip(words(8, 3, 2048), "pl2-20m.bin", 0xd4ae_0278, b"f25fd5b6f079194b0bffabd3d9e63f023bca59b3"),
+    ],
+    ..RomSetDef::empty("pzloop2jp")
+};
+
+// [1] cps2.cpp:2811-2836,12842.
+#[rustfmt::skip]
+pub static CHOKO: RomSetDef = RomSetDef {
+    device_sets: &[QSOUND.set_name],
+    regions: &regions(16, 4),
+    entries: &[
+        chip(program(0), "tkoj.03", 0x11f5_452f, b"1575729cdbb857a3a780df6e3e0efd6968926fb8"),
+        chip(program(1), "tkoj.04", 0x6865_5378, b"a2d82996394cc28622e93f6c338f9b78aa798775"),
+        chip(SECURITY, "choko.key", 0x0850_5e8b, b"5c481ffaa93faec57d0b80b678c8c0cca1a699c0"),
+        chip(Z80, "tko.01", 0x6eda_50c2, b"7e67c104094a3ced8b3fdd81f52ee42483b30fc5"),
+        BANKS,
+        chip(simm_pcm(Byte16Low), "tkoj5_a.simm5", 0xab45_d509, b"c58cf87d3828dfe0643cf4c58615f3352bd45508"),
+        chip(simm_pcm(Byte16High), "tkoj5_b.simm5", 0xfa90_5c3d, b"3eae65b01d50ec4ec4aeff49f434b9b88a50463c"),
+        chip(simm(0), "tkoj1_d.simm1", 0x6933_377d, b"a79e129e5faaadd401379905ac76a24fa616d736"),
+        chip(simm(1), "tkoj1_c.simm1", 0x7f66_8950, b"247b2b3fa24afd43b0fe6cfb3df987a38c7385cf"),
+        chip(simm(2), "tkoj1_b.simm1", 0xcfb6_8ca9, b"36460724b8df36a4ccf88228d9d5f027714c6628"),
+        chip(simm(3), "tkoj1_a.simm1", 0x437e_21c5, b"2c4ace6fa421c91effab8ab8db931b8451b8e6b1"),
+        chip(simm(4), "tkoj3_d.simm3", 0xa9e3_2b57, b"0ddbfefa0cc110e46297ecbfbf4b8bc87ce43c95"),
+        chip(simm(5), "tkoj3_c.simm3", 0xb7ab_9338, b"0bb57640eed167e672b5f40cdff0a7b177ff2507"),
+        chip(simm(6), "tkoj3_b.simm3", 0x4d3f_919a, b"eb7f90415a263f0a2b94d9699d72c1d14b4fdaad"),
+        chip(simm(7), "tkoj3_a.simm3", 0xcfef_17ab, b"1de738c1e537c3df80171e82bc1cc05a25d9cc13"),
+    ],
+    ..RomSetDef::empty("choko")
+};
+
+// [1] cps2.cpp:2838-2860,12843.
+#[rustfmt::skip]
+pub static CHOKOP: RomSetDef = RomSetDef {
+    archive_parent: Some("choko"),
+    device_sets: &[QSOUND.set_name],
+    regions: &regions(16, 3),
+    entries: &[
+        chip(program(0), "tkojp_03.bin", 0x4d85_7f39, b"bc941e8333889345da58f20370e758d4a15f587f"),
+        chip(program(1), "tkojp_04.bin", 0x137a_fb29, b"a020b5f2d8cdcd9d6c8302f1535a3502297a55c2"),
+        PHOENIX,
+        chip(Z80, "tko_01.bin", 0x6eda_50c2, b"7e67c104094a3ced8b3fdd81f52ee42483b30fc5"),
+        BANKS,
+        chip(pcm(0, 2), "tko_11.bin", 0xca71_79b1, b"98d0c9d8766843b289d49ccae7083b262adfc83a"),
+        chip(pcm(2, 1), "tko_12.bin", 0x83a4_e635, b"933d02264ce922fb12a2c08b8c06167c75fe2241"),
+        ZERO_LOW,
+        chip(words(8, 0, 2048), "tko_14.bin", 0x336e_8aa2, b"bebe4f56bcd96d573a4fa0e887b8b9aaabff58eb"),
+        chip(words(8, 1, 2048), "tko_16.bin", 0xe842_9b54, b"9833db4c6378f1f04d1747a0daa268503bc7cc5e"),
+        chip(words(8, 2, 2048), "tko_18.bin", 0x6209_2fbd, b"293abb3ab4f43323ea4b11a1786532549bcac8e1"),
+        chip(words(8, 3, 2048), "tko_20.bin", 0xb468_a666, b"86c228152ae778ab8459e813a80c67e7e1eee80e"),
+    ],
+    ..RomSetDef::empty("chokop")
+};
+
 // [1] cps2.cpp:11425-11452,12882.
 #[rustfmt::skip]
 pub static MEGAMN2D: RomSetDef = RomSetDef {
@@ -415,4 +676,18 @@ pub static CSCLUB1D: RomSetDef = RomSetDef {
         PHOENIX,
     ],
     ..RomSetDef::empty("csclub1d")
+};
+
+// [1] cps2.cpp:12532-12559,12907.
+#[rustfmt::skip]
+pub static PZLOOP2JD: RomSetDef = RomSetDef {
+    parent: Some("pzloop2"),
+    entries: &[
+        chip(program(0), "pl2j_d.03a", 0x1f5d_41c9, b"a205f8c73136d22c127ee547df724e300647c45a"),
+        chip(program(1), "pl2j_d.04a", 0x6072_1b73, b"48918d94b8a21c1bb2bd2fc6166cde6bb427d862"),
+        chip(program(2), "pl2j_d.05a", 0x0c39_799f, b"3c16a814a5bbb2b00bd82a01f17e0ca797192c98"),
+        chip(program(3), "pl2j_d.06a", 0xf397_4d76, b"01f8caf5a85d27b24a18a313e459f508ba98a123"),
+        PHOENIX,
+    ],
+    ..RomSetDef::empty("pzloop2jd")
 };

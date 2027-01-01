@@ -199,8 +199,9 @@ impl Board {
     /// Programming delays are in board ticks (U-5642).
     ///
     /// # Errors
-    /// Rejects unsupported execution profiles, malformed regions and a
-    /// missing or unverified production sound device before starting a CPU.
+    /// Rejects malformed regions, a missing, short or erased configuration
+    /// of a protected board and a missing or unverified production sound
+    /// device before starting a CPU.
     pub fn new(
         profile: Profile,
         panel: Panel,
