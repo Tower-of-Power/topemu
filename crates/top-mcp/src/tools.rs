@@ -1237,7 +1237,7 @@ pub(crate) const TOOLS: &[Tool] = &[
             Param::new(
                 "step_frames",
                 Kind::Integer,
-                "Step 1 to 600 frames, default 1. Atari buttons stay down for the stepped frames. Arcade and Neo Geo cabinet switches also accept 0 to step later.",
+                "Step 1 to 600 frames, default 1. Arcade switches and Atari buttons stay down for the stepped frames. Arcade and Neo Geo cabinet switches also accept 0 to step later.",
             ),
         ],
         input::console_input,

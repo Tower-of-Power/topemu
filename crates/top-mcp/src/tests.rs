@@ -2297,6 +2297,7 @@ fn audio_analyze_and_compare_mcp_json_backward_compatibility() {
     assert!(delta["ac_channel_mode_match"].is_boolean());
 }
 
+mod cabinet;
 mod cdl_mesen;
 mod controllers;
 mod disasm_analyze;

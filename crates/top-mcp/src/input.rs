@@ -661,10 +661,30 @@ impl Session {
             )
     }
 
+    /// The host releases an arcade switch after one field, and a program that
+    /// debounces its coin input ignores a press that short. Press again before
+    /// every field: both edges fall on the same cut, so the level never drops.
+    fn hold_arcade(&mut self, action: &str, frames: u64) -> Result<Outcome> {
+        self.machine.console_action(action)?;
+        let mut out = Outcome::default();
+        while out.frames < frames && out.halt.is_none() {
+            if out.frames > 0 {
+                self.machine.console_action(action)?;
+            }
+            let field = self.run(1, None)?;
+            out.frames += field.frames;
+            out.halt = field.halt;
+        }
+        Ok(out)
+    }
+
     fn console(&mut self, action: &str, frames: u64) -> Result<Outcome> {
         // The cabinet accepts a switch now and can step later. Other buttons
         // need at least one field between the press and the release.
         if self.cabinet_action(action) {
+            if self.machine.cut().domain == DomainId::Arcade {
+                return self.hold_arcade(action, frames);
+            }
             self.machine.console_action(action)?;
             return if frames == 0 {
                 Ok(Outcome::default())
