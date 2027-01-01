@@ -845,7 +845,7 @@ macro_rules! instances {
             BoardEepromState,
             $s.eeprom_main
         );
-        $each!([8, 0, 1, 0], CHUNK_MIE, 2_u16, MieScalars, $s.mie);
+        $each!([8, 0, 1, 0], CHUNK_MIE, 3_u16, MieScalars, $s.mie);
         $each!(
             [8, 0, 2, 0],
             MIE_CPU_CHUNK,

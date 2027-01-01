@@ -3012,10 +3012,7 @@ fn draw_launching(ui: &Ui, response: &Response, title: &str) {
         egui::pos2(left, rect.center().y - size / 2.),
         egui::vec2(size, size),
     );
-    egui::Spinner::new()
-        .size(size)
-        .color(design::DARK.accent_text)
-        .paint_at(ui, spinner);
+    design::Spinner::new(size).paint_at(ui, spinner);
     crate::i18n::paint_text(
         &painter,
         egui::pos2(spinner.right() + design::space::SM, rect.center().y),

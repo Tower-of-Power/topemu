@@ -20,7 +20,6 @@ use top_ui::{
     Ui,
     game_list::GameId,
     hacks::{self, Action, Picture},
-    settings::DataFolder,
 };
 
 /// The image choices and library system of a PC Engine card being patched.
@@ -319,10 +318,7 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
         let Some((target, title)) = self.patch_target(id) else {
             return Ok(());
         };
-        let cache_dir = self
-            .folders
-            .path(DataFolder::Root, &self.config.settings)
-            .join("Cache/games");
+        let cache_dir = self.folders.cache(crate::folders::cache::GAMES);
         let online = self.database_online.clone();
         let config = self.config.settings.clone();
         let (send_jobs, jobs) = mpsc::channel();

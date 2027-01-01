@@ -204,7 +204,7 @@ fn stage_with(
     let preload = config.game_preload();
     let media = info
         .as_ref()
-        .map(|info| open_media(config, folders, source, trace, info, preload.as_ref()))
+        .map(|info| open_media(folders, source, trace, info, preload.as_ref()))
         .transpose()?;
     let title = media
         .as_ref()
@@ -294,7 +294,6 @@ fn pac_region(
 }
 
 fn open_media(
-    config: &Config,
     folders: &Folders,
     source: &Source,
     trace: &Trace,
@@ -302,10 +301,7 @@ fn open_media(
     preload: Option<&top_content::GamePreload>,
 ) -> Result<Arc<MmiSet>, Refusal> {
     let _step = trace.step("mmi_validation");
-    let staging = folders
-        .path(DataFolder::Root, config)
-        .join("Cache")
-        .join("mega-ld");
+    let staging = folders.cache(crate::folders::cache::MEGA_LD);
     fs::create_dir_all(&staging).map_err(|error| {
         Refusal::new(
             source,

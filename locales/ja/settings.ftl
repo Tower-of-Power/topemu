@@ -622,6 +622,8 @@ settings-bios-cloud =
 settings-bios-row-cloud = { $file } · クラウドにのみあります。最後に読み込みます。
 # Context: BIOS row, in place of the status until the files of the folder are read. Room: ~30 characters.
 settings-bios-row-checking = 確認中…
+# Context: BIOS row, in place of the status when the check stopped before the file was read. Room: ~30 characters.
+settings-bios-row-unchecked = 未確認
 # Context: BIOS section, in place of the progress when the check of the BIOS files stopped. "Rescan" is settings-bios-rescan. Room: two lines.
 settings-bios-check-failed = BIOS ファイルの確認を完了できませんでした。「{ settings-bios-rescan }」でもう一度お試しください。
 # Context: BIOS row button: take the file from the BIOS folder again. Room: ~14 characters; two buttons share 180 pt.

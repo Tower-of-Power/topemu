@@ -4,6 +4,8 @@
 //! # Used in
 //!
 //! - Every console model, inside the CPU package.
+//! - The arcade boards around the same package, which wire devices of their
+//!   own to the line of bit 10.
 //!
 //! # Overview
 //!
@@ -40,7 +42,10 @@
 //! 2. Writing `I_STAT` ANDs the register with the written value \[1].
 //! 3. The mask does not stop a request from being latched; it only gates
 //!    the CPU line \[1].
-//! 4. The upper 16 bits read as bus garbage \[1]. [`InterruptController`]
+//! 4. An expansion device that holds the line of bit 10 low after an
+//!    acknowledge raises no second request. It has to release the line first,
+//!    which follows from quirk 1.
+//! 5. The upper 16 bits read as bus garbage \[1]. [`InterruptController`]
 //!    returns zero there; the board may add its open-bus value.
 //!
 //! # Known unknowns
@@ -75,6 +80,10 @@ pub enum Source {
 }
 
 impl Source {
+    /// The line that the expansion connector brings out. It is the one that
+    /// a light pen uses (register table).
+    pub const EXPANSION: Self = Self::Lightpen;
+
     /// Every source in bit order.
     pub const ALL: [Self; 11] = [
         Self::VBlank,
@@ -147,13 +156,13 @@ impl InterruptController {
         self.stat |= source.bit();
     }
 
-    /// Reads `I_STAT` (quirk 4).
+    /// Reads `I_STAT` (quirk 5).
     #[must_use]
     pub fn read_stat(&self) -> u32 {
         u32::from(self.stat)
     }
 
-    /// Reads `I_MASK` (quirk 4).
+    /// Reads `I_MASK` (quirk 5).
     #[must_use]
     pub fn read_mask(&self) -> u32 {
         u32::from(self.mask)

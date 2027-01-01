@@ -609,9 +609,9 @@ pub enum HostEventKind {
     /// restart. `device` is the stable code of the Atari 2600 controller
     /// (0 open, 1 joystick, 2 paddles, 3 driving, 4 keypad, 5 Booster Grip,
     /// 6 Mega Drive pad, 7 `Joy2B+`, 8 `SaveKey`, 9 `AtariVox`, 10 Trak-Ball,
-    /// 11 Atari mouse, 12 Amiga mouse, 13 `CompuMate`, 14 `MindLink`). The new
-    /// device starts released; the host then sends its samples. The `CompuMate`
-    /// keyboard fills both jacks whichever `port` names it, and replacing it
+    /// 11 Atari mouse, 12 Amiga mouse, 13 `CompuMate`, 14 `MindLink`,
+    /// 15 XG-1 light gun). The new device starts released; the host then sends
+    /// its samples. The `CompuMate` keyboard fills both jacks whichever `port` names it, and replacing it
     /// frees both. Movies and netplay record the attach like any other input.
     /// The Atari 7800 has its own codes (0 open, 1 `ProLine`, 2 light gun,
     /// 3 paddles, 4 Trak-Ball, 5 joystick, 6 driving, 7 keypad, 8 ST mouse,

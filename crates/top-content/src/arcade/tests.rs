@@ -186,13 +186,14 @@ fn a_set_with_a_cd_rom_has_no_gd_rom_game() {
 fn the_cd_rom_of_a_set_is_opened_from_its_folder() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("cap-33s-2.chd");
+    let cache = dir.path().join("identities");
     let open = |name, disks| {
         let set = Resolved {
             game: REGISTRY.game(name).unwrap(),
             members: Vec::new(),
             disks,
         };
-        cd::open(&REGISTRY, &set)
+        cd::open(&REGISTRY, &set, Some(&cache))
     };
     let missing = open("sfiii3", vec![dir.path().join("cap-33s-1.chd")]);
     assert!(matches!(missing, Err(Error::MissingDisk("cap-33s-2"))));
@@ -208,8 +209,87 @@ fn the_cd_rom_of_a_set_is_opened_from_its_folder() {
     let disc = open("sfiii3", vec![path.clone()]).unwrap().unwrap();
     assert!(disc.fingerprint().is_some());
     assert!(disc.tracks()[0].data);
+    // The identity stays in the folder of the host for the next start.
+    let kept = || fs::read_dir(&cache).unwrap().count();
+    assert_eq!(kept(), 1);
+    let again = open("sfiii3", vec![path.clone()]).unwrap().unwrap();
+    assert_eq!(again.fingerprint(), disc.fingerprint());
+    assert_eq!(kept(), 1);
     // Its clone without a disc.
     assert!(open("sfiii3n", vec![path]).unwrap().is_none());
+}
+/// The header of an image whose SHA-1 is all sevens.
+fn chd_header() -> [u8; 124] {
+    let mut header = [0u8; 124];
+    header[..8].copy_from_slice(b"MComprHD");
+    header[8..12].copy_from_slice(&124_u32.to_be_bytes());
+    header[12..16].copy_from_slice(&5_u32.to_be_bytes());
+    header[32..40].copy_from_slice(&4096_u64.to_be_bytes());
+    header[56..60].copy_from_slice(&4096_u32.to_be_bytes());
+    header[60..64].copy_from_slice(&512_u32.to_be_bytes());
+    header[84..104].fill(7);
+    header
+}
+#[test]
+fn a_child_with_a_disc_is_listed_under_its_parent_when_the_disc_is_there() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let [parent, clone] = ["parent", "clone"].map(|name| registry().game(name).unwrap());
+    let child = RomSetDef {
+        disks: Box::leak(Box::new([ChdEntry {
+            region: RegionId::Disk,
+            name: "drive",
+            kind: ChdKind::CdRom,
+            flags: RomFlags::NONE,
+            sha1: [7; 20],
+            writable: false,
+        }])),
+        ..*clone.set
+    };
+    let catalog = Box::leak(Box::new(DriverRegistry {
+        games: Box::leak(Box::new([
+            GameDef {
+                set: parent.set,
+                ..*parent
+            },
+            GameDef {
+                set: Box::leak(Box::new(child)),
+                ..*clone
+            },
+        ])),
+        auxiliary: registry().auxiliary,
+    }));
+    let archive = root.join("parent.zip");
+    let files: [(&str, &[u8]); 5] = [
+        ("program", b"main"),
+        ("common", b"both"),
+        ("clone/program", b"copy"),
+        ("bios", b"boot"),
+        ("chip", b"part"),
+    ];
+    zip(&archive, &files);
+    let listed = || {
+        let sets = merged_games(catalog, &archive).unwrap();
+        sets.iter().map(|g| g.set.set_name).collect::<Vec<_>>()
+    };
+    assert!(listed().is_empty());
+    assert_eq!(disk_folders(catalog, &archive), [root]);
+    for name in ["parent", "clone"] {
+        let folder = root.join(name);
+        fs::create_dir(&folder).unwrap();
+        assert_eq!(disk_folders(catalog, &archive), [root, &folder]);
+        let mut header = chd_header();
+        fs::write(folder.join("drive.chd"), header).unwrap();
+        assert_eq!(listed(), ["clone"]);
+        let set = resolve(catalog, &archive, root, Some("clone")).unwrap();
+        assert_eq!(set.disks, [folder.join("drive.chd")]);
+        header[84] = 8;
+        fs::write(folder.join("drive.chd"), header).unwrap();
+        assert!(listed().is_empty());
+        fs::remove_dir_all(folder).unwrap();
+    }
+    // No child of this archive has a disc.
+    assert!(disk_folders(registry(), &archive).is_empty());
 }
 #[test]
 fn arcade_chd_header_identity_and_clone_search_order() {
@@ -229,14 +309,7 @@ fn arcade_chd_header_identity_and_clone_search_order() {
         disks(root, game, &layout),
         Err(Error::MissingDisk("drive"))
     ));
-    let mut header = [0u8; 124];
-    header[..8].copy_from_slice(b"MComprHD");
-    header[8..12].copy_from_slice(&124_u32.to_be_bytes());
-    header[12..16].copy_from_slice(&5_u32.to_be_bytes());
-    header[32..40].copy_from_slice(&4096_u64.to_be_bytes());
-    header[56..60].copy_from_slice(&4096_u32.to_be_bytes());
-    header[60..64].copy_from_slice(&512_u32.to_be_bytes());
-    header[84..104].fill(7);
+    let mut header = chd_header();
     for folder in ["", "parent", "clone"] {
         fs::create_dir_all(root.join(folder)).unwrap();
         let file = root.join(folder).join("drive.chd");

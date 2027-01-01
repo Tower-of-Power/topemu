@@ -147,7 +147,7 @@ fn tdo_and_three_way_ambiguity_surface_cleanly_in_library_and_open() {
     let probe = crate::launch::ngcd::probe(
         &tdo_iso,
         &top_content::ImportOptions::new(),
-        &crate::launch::ngcd::stream_options(&app.folders, &app.config.settings),
+        &crate::launch::ngcd::stream_options(&app.folders),
     )
     .unwrap();
     assert_eq!(crate::launch::tdo::disc_key(&probe.disc), game_key);
@@ -752,7 +752,7 @@ fn four_way_disc_collision_lists_every_candidate_and_retries_as_pce() {
         );
         let source = top_content::Source::file(path);
         let identities = || {
-            let folder = crate::launch::ngcd::stream_options(&app.folders, &app.config.settings);
+            let folder = crate::launch::ngcd::stream_options(&app.folders);
             std::fs::read_dir(folder.cache_dir.unwrap()).map_or(0, Iterator::count)
         };
         let hashed = identities();

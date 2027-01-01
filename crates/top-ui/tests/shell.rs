@@ -3493,6 +3493,7 @@ fn game_only_capture_ignores_chrome_notices_and_pointer_motion() {
         title: "Next game".into(),
         elapsed: 2.,
         game: None,
+        cloud_file: None,
     }));
     let whole = Rect {
         x: 0,

@@ -40,9 +40,12 @@ const SAVE_INTERVAL: Duration = Duration::from_secs(5);
 
 pub(crate) type Wake = Arc<dyn Fn() + Send + Sync>;
 
+/// The rows that wait for a file, by key, with the status that says so.
+pub(super) type Waiting = Vec<(&'static str, String)>;
+
 /// An answer, by the number of its request. `None`: the work failed.
 pub(super) enum Update {
-    Page(u64, Option<BiosPage>),
+    Page(u64, Option<(BiosPage, Waiting)>),
     Ngcd(u64, Option<ngcd::ProfileStatus>),
 }
 
@@ -200,10 +203,12 @@ impl Job {
             let page = top_i18n::with_locale(&self.locale, || {
                 let mut page =
                     gradual.round(limit, || snapshot(&self.config, &self.default_folder));
-                if !gradual.is_complete() {
-                    mark_unread(&mut page, &self.config, &gradual, &blank);
-                }
-                page
+                let waiting = if gradual.is_complete() {
+                    Waiting::new()
+                } else {
+                    mark_unread(&mut page, &self.config, &gradual, &blank)
+                };
+                (page, waiting)
             });
             let complete = gradual.is_complete();
             if complete {
@@ -259,7 +264,13 @@ fn save(cache: Option<&Path>) {
 }
 
 /// Say which rows wait for a file that was not read yet.
-fn mark_unread(page: &mut BiosPage, config: &Config, gradual: &Gradual, blank: &[BiosRow]) {
+fn mark_unread(
+    page: &mut BiosPage,
+    config: &Config,
+    gradual: &Gradual,
+    blank: &[BiosRow],
+) -> Waiting {
+    let mut waiting = Waiting::new();
     for row in &mut page.rows {
         let chosen = path(config, row.key);
         let waits = gradual
@@ -280,6 +291,7 @@ fn mark_unread(page: &mut BiosPage, config: &Config, gradual: &Gradual, blank: &
             None => continue,
         };
         row.warning = false;
+        waiting.push((row.key, row.status.clone()));
     }
     page.scan = Some(BiosScan {
         read: gradual.files_read(),
@@ -290,4 +302,5 @@ fn mark_unread(page: &mut BiosPage, config: &Config, gradual: &Gradual, blank: &
             .map(|(file, _)| images::label(file))
             .collect(),
     });
+    waiting
 }

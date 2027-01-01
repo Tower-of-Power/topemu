@@ -1083,7 +1083,7 @@ fn arcade_layouts_are_locked() {
         2,
         file::layout::<top_arcade_naomi::io::BoardEepromState>(),
     );
-    file::assert_locked_layout(naomi::CHUNK_MIE, 2, file::layout::<naomi::MieScalars>());
+    file::assert_locked_layout(naomi::CHUNK_MIE, 3, file::layout::<naomi::MieScalars>());
 }
 
 #[test]
