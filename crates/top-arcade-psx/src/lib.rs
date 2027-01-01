@@ -14,9 +14,12 @@
 //! # Modules
 //! - [`capcom`]: ROM sockets, program bank and ports of the Capcom game
 //!   board.
+//! - [`motherboard`]: cabinet ports and the wiring of the serial devices.
+//! - [`controller`]: input controller on serial interface 0.
+//! - [`security`]: CAT702 security chip.
 //!
 //! # Known unknowns
-//! U-6000 to U-6005 cover the ZN boards.
+//! U-6000 to U-6006 cover the ZN boards.
 //!
 //! # References
 //! - `docs/research/psx-arcade/README.md` §5 and its source keys.
@@ -26,3 +29,6 @@
 #![deny(clippy::float_arithmetic)]
 
 pub mod capcom;
+pub mod controller;
+pub mod motherboard;
+pub mod security;
