@@ -183,6 +183,14 @@ pub const fn gate(which: Which, mode: u16) -> Gate {
     }
 }
 
+/// Ticks until a counter next holds `value`; a full turn if it holds it now.
+const fn ticks_until(counter: u16, value: u16) -> u32 {
+    match value.wrapping_sub(counter) {
+        0 => 0x1_0000,
+        distance => distance as u32,
+    }
+}
+
 /// What happened while a timer advanced.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct Hits {
@@ -393,17 +401,40 @@ impl Timer {
         hits
     }
 
+    /// Ticks of its clock source after which the timer next raises its
+    /// interrupt, if the gate does not change and no register is written.
+    /// `None` if it never does. In toggle mode, and where the target keeps the
+    /// counter from `0xffff`, the interrupt can come later than this, never
+    /// earlier.
+    #[must_use]
+    pub fn ticks_to_interrupt(&self) -> Option<u32> {
+        let wanted = self.mode & (MODE_IRQ_TARGET | MODE_IRQ_OVERFLOW);
+        let spent = self.fired && self.mode & MODE_IRQ_REPEAT == 0;
+        if self.paused || wanted == 0 || spent {
+            return None;
+        }
+        let mut passed = u32::from(self.hold);
+        let mut counter = self.counter;
+        if self.mode & MODE_RESET_AT_TARGET != 0 && counter == self.target {
+            passed += 1;
+            if self.target == 0 {
+                return (wanted & MODE_IRQ_TARGET != 0).then_some(passed);
+            }
+            counter = 0;
+            passed += u32::from(self.direct);
+        }
+        [(MODE_IRQ_TARGET, self.target), (MODE_IRQ_OVERFLOW, 0xffff)]
+            .into_iter()
+            .filter(|&(bit, _)| wanted & bit != 0)
+            .map(|(_, value)| passed + ticks_until(counter, value))
+            .min()
+    }
+
     /// Counts up to the next target match, or `limit` ticks if that comes
     /// first. Returns the ticks used, at least one.
     fn count_up(&mut self, limit: u32, hits: &mut Hits) -> u32 {
-        // Ticks until the counter next holds a value; a full turn if it
-        // holds it now.
-        let until = |value: u16| match value.wrapping_sub(self.counter) {
-            0 => 0x1_0000,
-            distance => u32::from(distance),
-        };
-        let to_target = until(self.target);
-        let to_overflow = until(0xffff);
+        let to_target = ticks_until(self.counter, self.target);
+        let to_overflow = ticks_until(self.counter, 0xffff);
         let used = to_target.min(limit);
         let target = used == to_target;
         let overflow = to_overflow <= used;
