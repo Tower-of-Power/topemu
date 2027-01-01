@@ -560,7 +560,6 @@ impl Stateful for ArcadeMachine {
             (Self::AtariSystem2(b), Driver::AtariSystem2(state)) => {
                 b.board.load_scalars(&state.board);
                 b.held = state.held;
-                b.refresh();
             }
             (Self::Frogger(b), Driver::Frogger(state)) => {
                 b.input = state.input;

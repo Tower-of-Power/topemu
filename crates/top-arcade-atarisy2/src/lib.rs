@@ -121,6 +121,7 @@ extern crate alloc;
 extern crate std;
 
 mod bus;
+mod debug;
 mod sound;
 mod state;
 #[cfg(test)]
@@ -131,6 +132,9 @@ pub use top_slapstic::Part;
 use top_slapstic::Slapstic;
 use top_state::Pod;
 use top_t11::T11;
+
+use debug::Unwatched;
+pub use debug::{Access, EditError, Instruction, Processor, Space, Watch};
 
 use bus::{Hardware, Main, Rom, WATCHDOG, word};
 use sound::{HALF_CLOCK, INTERRUPT, Sound};
@@ -297,9 +301,17 @@ impl Board {
 
     /// Runs every event before `end`. Calls `sample` with the tick and the
     /// left and right levels of each output sample.
-    pub fn run_until(&mut self, end: u64, mut sample: impl FnMut(u64, [i16; 2])) {
+    pub fn run_until(&mut self, end: u64, sample: impl FnMut(u64, [i16; 2])) {
+        self.run_watched(&mut Unwatched(end), sample);
+    }
+
+    /// Runs every event before the end of the watch and reports what both
+    /// processors do. The watch can lower its end during the run. When that
+    /// is before something that already ran, the board is good only for a
+    /// replay from a saved state.
+    pub fn run_watched<W: Watch>(&mut self, watch: &mut W, mut sample: impl FnMut(u64, [i16; 2])) {
         let start = self.hw.main.tick;
-        if end <= start {
+        if watch.end() <= start {
             return;
         }
         let speech = self.hw.config.speech;
@@ -308,14 +320,16 @@ impl Board {
         let mut interrupt_at = after_power.next_multiple_of(INTERRUPT);
         let mut sample_at = after_power.next_multiple_of(SAMPLE);
         let mut sound_at = start.next_multiple_of(SOUND_CYCLE);
-        loop {
+        let mut origin = None;
+        let end = loop {
             let event = line_at
                 .min(interrupt_at)
                 .min(sample_at)
                 .min(self.hw.main.watchdog);
-            sound_at = self.run_processors(sound_at, event.min(end));
+            sound_at = self.run_processors(sound_at, event, watch, &mut origin);
+            let end = watch.end();
             if event >= end {
-                break;
+                break end;
             }
             if event == line_at {
                 self.hw.begin_line(bus::line_at(event));
@@ -334,28 +348,49 @@ impl Board {
                 sample(event, sound.sample(event - 1, speech));
                 sample_at += SAMPLE;
             }
-        }
+        };
         self.hw.sound.settle(end - 1, speech);
         self.hw.main.tick = end;
     }
 
-    /// Runs what starts before `stop`, in order. Returns the time of the next
-    /// 6502 cycle.
-    fn run_processors(&mut self, mut sound_at: u64, stop: u64) -> u64 {
+    /// Runs what starts before the event and the end of the watch, in order.
+    /// Returns the time of the next 6502 cycle. `origin` is the address of
+    /// the 6502 instruction in progress, for the watch.
+    fn run_processors<W: Watch>(
+        &mut self,
+        mut sound_at: u64,
+        event: u64,
+        watch: &mut W,
+        origin: &mut Option<u16>,
+    ) -> u64 {
         loop {
+            let stop = event.min(watch.end());
             let at = self.hw.main.at;
             if sound_at <= at {
                 if sound_at >= stop {
                     return sound_at;
                 }
-                self.hw.sound_cycle(sound_at);
+                if W::ACTIVE {
+                    if !self.watch_sound_cycle(sound_at, watch, origin) {
+                        return sound_at;
+                    }
+                } else {
+                    self.hw.sound_cycle(sound_at);
+                }
                 sound_at += SOUND_CYCLE;
             } else {
                 if at >= stop {
                     return sound_at;
                 }
                 self.cpu.set_request_lines(self.hw.main.requests);
-                let clocks = self.cpu.step(&mut self.hw);
+                let clocks = if W::ACTIVE {
+                    let Some(clocks) = self.watch_step(watch) else {
+                        return sound_at;
+                    };
+                    clocks
+                } else {
+                    self.cpu.step(&mut self.hw)
+                };
                 self.hw.main.at = at + u64::from(clocks) * T11_CLOCK;
             }
         }
