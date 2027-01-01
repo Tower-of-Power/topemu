@@ -977,7 +977,7 @@ fn the_pad_and_a_frame_of_the_card() {
             immediate(0x24, T2, 0x1040, S0),
             addiu(T4, T4, -1),
             immediate(0x28, T2, 0, T5),
-            beq(T4, ZERO, 8),
+            beq(T4, ZERO, 13),
             addiu(T5, T5, 1),
             // Every byte but the last is acknowledged.
             lw(T2, 0x1070, S0),
@@ -985,7 +985,14 @@ fn the_pad_and_a_frame_of_the_card() {
             andi(T2, T2, 0x80),
             beq(T2, ZERO, -4),
             NOP,
-            beq(ZERO, ZERO, -22),
+            // While the line is low, the next clear would set the request
+            // again without an edge.
+            immediate(0x25, T2, 0x1044, S0),
+            NOP,
+            andi(T2, T2, 0x80),
+            bne(T2, ZERO, -4),
+            NOP,
+            beq(ZERO, ZERO, -27),
             addiu(T3, T3, 1),
             jr(RA),
             immediate(0x29, ZERO, 0x104a, S0),
@@ -1224,12 +1231,48 @@ const RESET: Golden = NOT_YET;
 const DELAYS: Golden = NOT_YET;
 const GEOMETRY: Golden = NOT_YET;
 const TIMERS: Golden = NOT_YET;
-const LIST: Golden = NOT_YET;
+const LIST: Golden = Golden {
+    cut: 0x03ee_5d65,
+    end: 0xc441_3b5f,
+    events: 0xaac6_38e5_b882_030d,
+    picture: 0xd7ac_659e_01ad_481d,
+    sound: 0x57eb_6b1c_c61d_5472,
+    ram: 0x41d0_dbda_879a_ee86,
+    scratchpad: 0x2774_2888_f085_accd,
+    video_memory: 0x28a2_5858_f3b0_f30a,
+    sound_memory: 0x091a_b0b4_b605_c552,
+    state_at_cut: 0x30f0_2000_4f21_32d6,
+    state_at_end: 0xf867_1b64_b41f_c1db,
+};
 const STORE: Golden = NOT_YET;
-const COPIES: Golden = NOT_YET;
+const COPIES: Golden = Golden {
+    cut: 0x0826_299e,
+    end: 0x0f6b_f927,
+    events: 0x1167_cbd3_3319_2c80,
+    picture: 0x34c8_88d0_de7c_9cbc,
+    sound: 0x3cf0_661c_63c3_bcc0,
+    ram: 0x0d0a_1fd0_5cac_ff68,
+    scratchpad: 0x2774_2888_f085_accd,
+    video_memory: 0xbbbe_5b29_f838_fcc4,
+    sound_memory: 0x091a_b0b4_b605_c552,
+    state_at_cut: 0x1832_cb04_3ca6_9fab,
+    state_at_end: 0xc07e_820e_53e9_9425,
+};
 const DISC: Golden = NOT_YET;
 const PORTS: Golden = NOT_YET;
 const INTERLACE: Golden = NOT_YET;
 const SOUND: Golden = NOT_YET;
-const MACROBLOCKS: Golden = NOT_YET;
+const MACROBLOCKS: Golden = Golden {
+    cut: 0x24fb_9a0e,
+    end: 0x5bf2_d3f1,
+    events: 0x50c1_70eb_7afe_e1e7,
+    picture: 0x85e0_10df_a08b_6b49,
+    sound: 0x96d4_5407_bd1e_12aa,
+    ram: 0xbd1d_673a_20e0_07df,
+    scratchpad: 0x2774_2888_f085_accd,
+    video_memory: 0x87d2_a1b6_e116_3ef1,
+    sound_memory: 0x091a_b0b4_b605_c552,
+    state_at_cut: 0x5ea0_b24d_fa03_fe43,
+    state_at_end: 0xe247_b48e_cd98_cf7c,
+};
 const FIRST_BOARD: Golden = NOT_YET;
