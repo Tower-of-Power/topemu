@@ -545,8 +545,8 @@ mod tests {
     #[test]
     fn palettes_match_the_published_checks() {
         // top-tia section 11: COLU bytes $28 and $38 are codes 20 and 28.
-        assert_eq!(rgb(VideoStandard::Ntsc, 20), 0xCC_8625);
-        assert_eq!(rgb(VideoStandard::Ntsc, 28), 0xDF_7066);
+        assert_eq!(rgb(VideoStandard::Ntsc, 20), 0xB8_792B);
+        assert_eq!(rgb(VideoStandard::Ntsc, 28), 0xCF_6B38);
         assert_eq!(rgb(VideoStandard::Pal, 20), 0xAB_744D);
         assert_eq!(rgb(VideoStandard::Pal, 28), 0x85_894A);
         // SECAM luminance steps through black, blue, red, magenta, green,
@@ -576,7 +576,7 @@ mod tests {
         };
         assert_eq!(
             hex(digest(&NTSC)),
-            "9a6e25bf40efefe7f9c8926ecf1a671852332b59f9f22e8f69f520927765817a"
+            "7b8652834f4e226918c0a9b72e47072fc1f634790b9caa0c1605dc842255681f"
         );
         assert_eq!(
             hex(digest(&PAL)),

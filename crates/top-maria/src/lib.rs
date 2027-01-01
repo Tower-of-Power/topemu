@@ -468,6 +468,14 @@
 //!     (A7800 palette provenance \[3], NTSC measurement and calibration
 //!     \[10], PAL calibration and cross-unit spread U-1818.)
 //!
+//!     `TopEmu` synthesises the NTSC end points with that Warm phase step,
+//!     for eight levels L of each hue H. Y=0.05+L/8.24. For H=1..15,
+//!     θ=−37°+26.7°(H−1), I=0.30 cos θ and Q=0.30 sin θ. Row zero has
+//!     I=Q=0. Each channel is `floor(255 × clamp(Y+d, 0, 1)^0.9)`, where
+//!     the R, G, B offsets d are those of `top-tia` §11. The presentation
+//!     removes the raised black and interpolates the 16 levels. The 2600
+//!     mode uses the TIA palette of `top-tia` §11.
+//!
 //! # Known unknowns
 //!
 //! - U-1804 — Colour RAM readback, open bus and live access interference.
