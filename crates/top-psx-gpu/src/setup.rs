@@ -123,7 +123,8 @@ pub enum Shape {
 impl Shape {
     /// Whether the chip draws a shape of this size (note 12).
     fn fits(&self) -> bool {
-        let near = |a: &Vertex, b: &Vertex| (a.x - b.x).abs() <= REACH.0 && (a.y - b.y).abs() <= REACH.1;
+        let near =
+            |a: &Vertex, b: &Vertex| (a.x - b.x).abs() <= REACH.0 && (a.y - b.y).abs() <= REACH.1;
         match self {
             Self::Triangle([a, b, c]) => near(a, b) && near(b, c) && near(c, a),
             Self::Line([a, b]) => near(a, b),
