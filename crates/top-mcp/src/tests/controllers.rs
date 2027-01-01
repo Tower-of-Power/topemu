@@ -331,7 +331,6 @@ impl Host {
     }
 }
 
-/// Paddles in the left jack and a joystick in the right one.
 /// An Atari 2600 with a light gun in the right jack.
 fn light_gun(record: Record) -> Box<dyn Machine> {
     let config = a2600::Config {
@@ -349,6 +348,7 @@ fn light_gun(record: Record) -> Box<dyn Machine> {
     })
 }
 
+/// Paddles in the left jack and a joystick in the right one.
 fn paddles() -> A2600Session {
     let config = a2600::Config {
         controllers: [a2600::Controller::Paddles, a2600::Controller::Joystick],
