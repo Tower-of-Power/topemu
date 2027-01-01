@@ -31,5 +31,8 @@ each chip select against WAIT, bus strobes and sync. Repeat with refresh and act
 
 ## Current implementation choice
 
-No Psikyo driver yet. Keep board timing explicit per area and target. Exclude unrelated
-32X and CPS-3 waits.
+`crates/top-arcade-psikyo-sh2` follows the bus controller registers that the game programs
+(`src/bsc.rs`): width, waits, idle clocks and DRAM cycles per area. Area 0 is 32 bits wide.
+Refresh, the WAIT pin and the kept row of RASD cost nothing. The CPU keeps the bus for a line
+fill and for TAS, the DMAC for a unit or a burst. An address without a device reads 0 and is
+counted.

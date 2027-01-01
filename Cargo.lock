@@ -3416,6 +3416,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "top-arcade-atarisy2"
+version = "0.1.0"
+dependencies = [
+ "top-6502",
+ "top-pokey",
+ "top-slapstic",
+ "top-state",
+ "top-t11",
+ "top-time",
+ "top-tms5220",
+ "top-ym2151",
+]
+
+[[package]]
 name = "top-arcade-atomiswave"
 version = "0.1.0"
 dependencies = [
@@ -3474,6 +3488,16 @@ dependencies = [
  "top-state",
  "top-time",
  "top-z80",
+]
+
+[[package]]
+name = "top-arcade-irem-m52"
+version = "0.1.0"
+dependencies = [
+ "top-ay",
+ "top-m6801",
+ "top-msm5205",
+ "top-state",
 ]
 
 [[package]]
@@ -3542,6 +3566,9 @@ name = "top-arcade-psikyo-sh2"
 version = "0.1.0"
 dependencies = [
  "top-bus",
+ "top-eeprom-93c46",
+ "top-sh7604",
+ "top-state",
  "top-time",
 ]
 
@@ -5062,6 +5089,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "top-msm5205"
+version = "0.1.0"
+dependencies = [
+ "top-state",
+]
+
+[[package]]
 name = "top-msm6295"
 version = "0.1.0"
 dependencies = [
@@ -5230,6 +5264,7 @@ dependencies = [
  "top-huc6280",
  "top-hucpsg",
  "top-laseractive",
+ "top-msm5205",
  "top-state",
  "top-time",
 ]
@@ -5642,6 +5677,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "top-slapstic"
+version = "0.1.0"
+dependencies = [
+ "top-state",
+]
+
+[[package]]
 name = "top-sm83"
 version = "0.1.0"
 dependencies = [
@@ -5835,6 +5877,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "top-t11"
+version = "0.1.0"
+dependencies = [
+ "top-state",
+]
+
+[[package]]
 name = "top-tdo"
 version = "0.1.0"
 dependencies = [
@@ -5886,6 +5935,13 @@ dependencies = [
 
 [[package]]
 name = "top-tms34010"
+version = "0.1.0"
+dependencies = [
+ "top-state",
+]
+
+[[package]]
+name = "top-tms5220"
 version = "0.1.0"
 dependencies = [
  "top-state",
