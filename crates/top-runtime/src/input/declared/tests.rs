@@ -1289,9 +1289,10 @@ fn every_source_turns_the_wheel_in_steps_the_game_takes() {
     for (side, stop) in [0, 255].into_iter().enumerate() {
         for source in 0..3 {
             let mut rig = Rig::driving(&[]);
-            let hold = |rig: &Rig, held: bool| match pairs.get(source) {
-                Some(pair) => rig.press(pair[side], held),
-                None => {
+            let hold = |rig: &Rig, held: bool| {
+                if let Some(pair) = pairs.get(source) {
+                    rig.press(pair[side], held);
+                } else {
                     let full = [-i16::MAX, i16::MAX][side];
                     rig.stick(0, [if held { full } else { 0 }, 0, 0, 0]);
                 }
