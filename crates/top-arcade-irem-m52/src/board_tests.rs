@@ -364,7 +364,6 @@ fn slices_do_not_change_the_result() {
 
 #[test]
 fn a_saved_board_goes_on_from_any_cut() {
-    let mut live = machine();
     for cut in [
         3,
         155,
@@ -374,8 +373,8 @@ fn a_saved_board_goes_on_from_any_cut() {
         BLANK,
         FRAME_TICKS + 1,
     ] {
-        let ticks = cut - live.sys.tick();
-        run(&mut live.sys, ticks);
+        let mut live = machine();
+        run(&mut live.sys, cut);
         let mut copy = machine();
         let mut scratch = Scratch::new(copy.sys.scalars());
         decode(&mut copy, Form::Positional, &save(&mut live), &mut scratch).unwrap();
