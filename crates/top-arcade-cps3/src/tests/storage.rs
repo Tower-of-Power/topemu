@@ -72,6 +72,60 @@ fn chip_lane_selection_identification_busy_poll_and_power_loss() {
     assert_eq!(other.load_image(&before), Err(Error::WrongBase));
 }
 
+/// The identity of a board is that of its factory chips. The flash a game
+/// wrote arrives after it, so an older savestate still loads.
+#[test]
+fn a_state_from_before_a_flash_write_loads_after_a_cold_start_with_the_save() {
+    let mut p = Program::new();
+    unlock(&mut p, 0xa0);
+    p.byte(PROGRAM + 0x40000, 0x42);
+    let boot = p.finish();
+    let mount = || {
+        Board::new(
+            boot.clone(),
+            vec![chip(1, 0)],
+            Some(test_cart()),
+            TIMING,
+            false,
+        )
+        .unwrap()
+    };
+    let id = file::Identity {
+        major: 1,
+        release: 1,
+        power: file::PowerOn::default(),
+        fields: &[],
+        manifest: &[],
+    };
+    let mut first = synced(mount());
+    silent(&mut first.sys, 8);
+    first.set_cut(Time::arcade(8));
+    let mut scratch = Scratch::new(first.sys.scalars());
+    let (len, count) = file::buffer_requirements(&first, &id, &mut scratch).unwrap();
+    let mut early = vec![0; len];
+    let len = file::encode(&first, &id, &mut early, &mut scratch).unwrap();
+    silent(&mut first.sys, 20_000);
+    assert_eq!(first.sys.flash.cells.get(0x10000), Some(0x42));
+
+    let mut cold = mount();
+    cold.load_image(&first.sys.save_image()).unwrap();
+    let mut cold = synced(cold);
+    assert_eq!(cold.sys.flash.cells.get(0x10000), Some(0x42));
+    let mut directory = file::Directory::new(count);
+    file::decode(
+        &mut cold,
+        &id,
+        &early[..len],
+        &mut scratch,
+        &mut directory,
+        file::MediaPolicy::Require,
+    )
+    .unwrap();
+    assert_eq!(cold.sys.flash.cells.get(0x10000), Some(255));
+    silent(&mut cold.sys, 20_000);
+    assert_eq!(digest(&cold.sys), digest(&first.sys));
+}
+
 #[test]
 fn sector_and_whole_chip_erase_are_independent() {
     let mut p = Program::new();
