@@ -85,6 +85,12 @@
 //! 7. **Empty slot.** Holly completes a DMA from an empty slot, and every byte
 //!    reads `FF` (`choice`, U-5911). The firmware reads 256 bytes at program
 //!    offset 0, finds no header and stops at its fatal cartridge error (U-5904).
+//! 8. **Two fields make one picture at 15 kHz.** With SW-1 off the firmware
+//!    sets an interlaced mode: 525 lines in two fields, 240 picture lines in
+//!    each, and a frame buffer of 480 lines that the fields read in turn
+//!    (`observed` on `awbios`). Field 1 fills the even rows of the output and
+//!    field 2 the odd rows. A frame is given at the end of each field, so it
+//!    has the rows of the field before it too.
 //!
 //! ## Known unknowns
 //!
@@ -137,7 +143,7 @@ use top_holly::{
         BusDma, Channel, G1Endpoint, G1Fault, G1Poll, G1Readiness, G1Timing, Move, UNIT_BYTES,
     },
     control::Control,
-    core_regs::{CoreRegs, FB_R_CTRL, FbRCtrl, VO_CONTROL, VoControl},
+    core_regs::{CoreRegs, FB_R_CTRL, FbRCtrl, SPG_CONTROL, SpgControl, VO_CONTROL, VoControl},
     maple::{MapleContinuation, MapleEndpoint, MapleHost, MapleReplyPoll, Pattern, RawHeader},
     render::{Duration, RenderControl},
     sb::Interrupts,
@@ -174,7 +180,7 @@ pub use top_arcade::romset::atomiswave::{
 
 /// Canonical visible framebuffer width (640 px VGA / 15 kHz active window).
 pub const WIDTH: usize = 640;
-/// Canonical visible framebuffer height (480 lines progressive window).
+/// Canonical visible framebuffer height (480 lines, or two fields of 240).
 pub const HEIGHT: usize = 480;
 
 /// Holly bus DMA channel count (`Channel::ALL.len()`).
@@ -1773,7 +1779,12 @@ impl Cabinet {
         if line < picture.first_line {
             return;
         }
-        let y = (line - picture.first_line) as usize;
+        let row = (line - picture.first_line) as usize;
+        let y = if SpgControl(regs.read(SPG_CONTROL)).interlace() {
+            2 * row + usize::from(field2)
+        } else {
+            row
+        };
         if y >= HEIGHT {
             return;
         }
@@ -1823,11 +1834,18 @@ impl Cabinet {
     }
 
     fn refresh_frame_from_vram(&mut self) {
-        let field2 = self.board.spg().field2();
-        let first_line = self.board.picture(field2).first_line;
-        for row in 0..HEIGHT {
-            let line = first_line.saturating_add(u32::try_from(row).unwrap_or(0));
-            self.rasterize_line(field2, line);
+        let interlaced = SpgControl(self.board.core().read(SPG_CONTROL)).interlace();
+        let (fields, rows): (&[bool], usize) = if interlaced {
+            (&[false, true], HEIGHT / 2)
+        } else {
+            (&[false], HEIGHT)
+        };
+        for &field2 in fields {
+            let first_line = self.board.picture(field2).first_line;
+            for row in 0..rows {
+                let line = first_line.saturating_add(u32::try_from(row).unwrap_or(0));
+                self.rasterize_line(field2, line);
+            }
         }
     }
 }
