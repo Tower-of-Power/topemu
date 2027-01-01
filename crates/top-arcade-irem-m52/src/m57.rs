@@ -14,8 +14,8 @@
 //!
 //! ```text
 //! 0000–7fff R    program
-//! 8000–87ff RW   cells of the sea: attribute (bits 0–3 colour, bit 4 flip X,
-//!                bit 5 flip Y, bits 6–7 code bits 8–9), then code
+//! 8000–87ff RW   cells of the sea: attribute (bits 0–3 colour, bit 4 flip Y,
+//!                bit 5 flip X, bits 6–7 code bits 8–9), then code
 //! 9000–90ff RW   offsets, low bytes: 40 for lines 64–127, then one for each
 //!                line from 128
 //! 9100–91ff RW   offsets, high bytes
@@ -191,8 +191,8 @@ fn sea(hw: &Hardware, art: &Art, line: usize, pens: &mut Line) {
         let (attribute, code) = (cell[0], cell[1]);
         let code = usize::from(code) | usize::from(attribute & 0xc0) << 2;
         let colours = u16::from(attribute & 15) << 3;
-        let mirror = if attribute & 0x10 != 0 { 7 } else { 0 };
-        let row = line % 8 ^ if attribute & 0x20 != 0 { 7 } else { 0 };
+        let mirror = if attribute & 0x20 != 0 { 7 } else { 0 };
+        let row = line % 8 ^ if attribute & 0x10 != 0 { 7 } else { 0 };
         let source = &art.tiles[code * 64 + row * 8..][..8];
         for (column, pen) in pens.iter_mut().enumerate() {
             *pen = colours | u16::from(source[column ^ mirror]);
