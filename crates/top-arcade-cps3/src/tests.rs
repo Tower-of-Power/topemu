@@ -12,6 +12,7 @@ use top_state::{
 use top_time::Time;
 
 mod cartridge;
+mod disc;
 mod display;
 mod sound;
 mod storage;

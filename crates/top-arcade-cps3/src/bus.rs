@@ -434,7 +434,7 @@ impl Board {
         );
     }
 
-    fn read(&mut self, a: u32, class: AccessClass) -> u8 {
+    pub(super) fn read(&mut self, a: u32, class: AccessClass) -> u8 {
         let index = a as usize;
         let floating = self.config.timing.ports[area(a)].undriven[index & 3];
         let decode = |byte| (self.cartridge.decode)(self.cartridge.key, class, a, byte);
@@ -470,11 +470,16 @@ impl Board {
             0x0500_1200..=0x0500_1201 => 0,
             0x0500_1202..=0x0500_1203 => self.flash.regs.latch.to_be_bytes()[index & 1],
             0x0500_0a00..=0x0500_0a1f => 255,
+            0x0514_0000..=0x0514_0003 if a & 1 != 0 => {
+                let at = self.regs.tick;
+                let disc = self.disc.as_mut();
+                disc.map_or(floating, |disc| disc.read(at, a & 2 != 0))
+            }
             _ => floating,
         }
     }
 
-    fn write(&mut self, a: u32, b: u8, emit: &mut impl FnMut(u64, Event)) {
+    pub(super) fn write(&mut self, a: u32, b: u8, emit: &mut impl FnMut(u64, Event)) {
         let at = self.tick();
         let index = a as usize;
         let timing = self.config.timing;
@@ -497,6 +502,11 @@ impl Board {
             0x0500_1080..=0x0500_10ff => assert!(self.flash.eeprom.set(index & 127, b)),
             0x0510_0000..=0x0510_0003 => self.set_irq(self.regs.irqs & !2, emit),
             0x0511_0000..=0x0511_0003 => self.set_irq(self.regs.irqs & !1, emit),
+            0x0514_0000..=0x0514_0003 if a & 1 != 0 => {
+                if let Some(disc) = &mut self.disc {
+                    disc.write(at, a & 2 != 0, b);
+                }
+            }
             _ => (),
         }
     }
