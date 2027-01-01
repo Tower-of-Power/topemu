@@ -39,4 +39,4 @@ Identify firmware by digest and record oscillator markings.
 The MIE model uses Z80 semantics at 16 MHz and a fixed 20 µs for each receive,
 reset and reply part. The NAOMI driver runs it on one grid with the SH-4. Keep
 the delay and rate as comparison inputs, without a BIOS-dependent speed change.
-No run of the Sega program has checked them.
+The Sega program runs at this rate. Its timing against a board is not checked.

@@ -11,7 +11,8 @@
 //!   the JVS line to the Type 1 I/O board (buttons, coins without double-coin, DIPs),
 //! - 32 KiB battery SRAM and dual independent `93C46` EEPROM persistence (mainboard ×16 & MIE ×8),
 //! - Bit-identical savestate file and rewind round-trip, also in the middle of a Maple reply,
-//! - an M2 cartridge board with its serial memory (`cart_m2`).
+//! - an M2 cartridge board with its serial memory (`cart_m2`),
+//! - the external RAM of the MIE (`mie_ram`).
 
 use super::{Output, run};
 use crate::{
@@ -57,6 +58,7 @@ use top_state::{StateError, file::Directory};
 use top_time::Time;
 
 mod cart_m2;
+mod mie_ram;
 
 const P2_BOOT: u32 = 0xA000_0000;
 const P2_SRAM: u32 = 0xA020_0000;
