@@ -689,8 +689,9 @@ mod tests {
         tests::Scratch,
         tool,
     };
+    use sha2::{Digest as _, Sha256};
     use top_core::arcade::test_board::NVRAM_LEN;
-    use top_host_api::{AddressSpace, DeviceInput, HostEvent, HostEventKind};
+    use top_host_api::{AddressSpace, DeviceInput, HostEvent, HostEventKind, PixelFormat};
 
     fn board() -> Start {
         let game = REGISTRY.game("test_board").unwrap();
@@ -1218,7 +1219,18 @@ mod tests {
         let first = tool::run_frame(session.as_mut(), &tool::Frame::default()).unwrap();
         let frame = tool::run_frame(session.as_mut(), &first).unwrap();
         assert_eq!((frame.width, frame.height), (512, 384));
-        assert!(frame.visible && frame.peak > 0);
+        // The program turns the handlebar at rest, 80 and 80, into the palette
+        // word 808F. It fills the whole screen from the second field on.
+        let mut picture = Sha256::new();
+        for word in [512, 384, PixelFormat::Xrgb8888 as u32] {
+            picture.update(word.to_le_bytes());
+        }
+        for _ in 0..512 * 384 {
+            picture.update(0xffa0_00a0_u32.to_ne_bytes());
+        }
+        let picture: [u8; 32] = picture.finalize().into();
+        assert_eq!(frame.picture, Some(picture), "picture");
+        assert!(frame.peak > 0, "sound");
     }
 
     #[test]
