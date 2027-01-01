@@ -104,9 +104,9 @@ slot for the latter and use it consistently on Dash and CPS-2.
    cycles, bounds errors, wrong hashes and missing required members. Check
    overlapping recipe spans during catalogue review, including mixed lane
    widths. Do not rely on scatter order to validate a declaration.
-3. Keep `RegionId::Key` opaque. Test length and signature failures with
-   synthetic data. Reject unsupported protected and modified profiles before
-   CPU execution. A successful media audit alone enables no game.
+3. Pass the 20 bytes of `RegionId::Key` to the cipher of the board. Test length
+   and erased configurations with synthetic data. A successful media audit
+   alone enables no game.
 4. The baseline [power-on API](../../../crates/top-machine-arcade/src/run.rs#L28-L56)
    receives a board ID, regions, DIP byte and retained media. Add a path
    carrying the resolved game/profile to construction and identity. Retain
