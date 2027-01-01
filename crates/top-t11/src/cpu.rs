@@ -169,14 +169,6 @@ impl T11 {
         !(self.waiting || self.requests != 0 && self.is_due())
     }
 
-    /// Clocks of the whole polls that cover `clocks`, when nothing ends the
-    /// `WAIT` before. The caller then treats them as a step.
-    #[inline]
-    #[must_use]
-    pub const fn idle(clocks: u32) -> u32 {
-        clocks.div_ceil(timing::WAIT_POLL) * timing::WAIT_POLL
-    }
-
     fn is_due(&self) -> bool {
         self.requests & !CODED != 0
             || PRIORITIES[usize::from(self.requests & CODED)] > self.status >> 5
