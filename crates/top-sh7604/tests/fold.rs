@@ -2772,10 +2772,10 @@ fn uncached_fetches_match_across_bus_and_budget_cuts() {
             let mut ram = Ram::program(&words, false);
             ram.bytes[..4].copy_from_slice(&(prefix | 0x80).to_be_bytes());
             if let Some(mask) = mask {
-                for (i, pair) in words.chunks_exact(2).enumerate() {
-                    let at = 0x80 + 4 * i;
+                for (at, pair) in (0x80_u32..).step_by(4).zip(words.chunks_exact(2)) {
                     let code = u32::from(pair[0]) << 16 | u32::from(pair[1]);
-                    let code = enciphered(mask, prefix | at as u32, code);
+                    let code = enciphered(mask, prefix | at, code);
+                    let at = at as usize;
                     ram.bytes[at..at + 4].copy_from_slice(&code.to_be_bytes());
                 }
             }
