@@ -8,60 +8,70 @@ pub struct Word(pub u32);
 impl Word {
     /// Primary opcode, bits 31..26.
     #[must_use]
+    #[inline]
     pub const fn opcode(self) -> u8 {
         (self.0 >> 26) as u8
     }
 
     /// Source register field, bits 25..21.
     #[must_use]
+    #[inline]
     pub const fn rs(self) -> u8 {
         ((self.0 >> 21) & 31) as u8
     }
 
     /// Target register field, bits 20..16.
     #[must_use]
+    #[inline]
     pub const fn rt(self) -> u8 {
         ((self.0 >> 16) & 31) as u8
     }
 
     /// Destination register field, bits 15..11.
     #[must_use]
+    #[inline]
     pub const fn rd(self) -> u8 {
         ((self.0 >> 11) & 31) as u8
     }
 
     /// Shift amount field, bits 10..6.
     #[must_use]
+    #[inline]
     pub const fn shamt(self) -> u8 {
         ((self.0 >> 6) & 31) as u8
     }
 
     /// Function field, bits 5..0.
     #[must_use]
+    #[inline]
     pub const fn funct(self) -> u8 {
         (self.0 & 63) as u8
     }
 
     /// Immediate field, bits 15..0, zero extended.
     #[must_use]
+    #[inline]
     pub const fn imm(self) -> u32 {
         self.0 & 0xffff
     }
 
     /// Immediate field, bits 15..0, sign extended to 32 bits.
     #[must_use]
+    #[inline]
     pub const fn simm(self) -> u32 {
         ((self.0 & 0xffff) ^ 0x8000).wrapping_sub(0x8000)
     }
 
     /// Jump target field, bits 25..0.
     #[must_use]
+    #[inline]
     pub const fn target(self) -> u32 {
         self.0 & 0x03ff_ffff
     }
 
     /// The 25-bit operand of a coprocessor command.
     #[must_use]
+    #[inline]
     pub const fn command(self) -> u32 {
         self.0 & 0x01ff_ffff
     }
@@ -149,76 +159,36 @@ pub enum Op {
     Reserved,
 }
 
-/// Execution path of an operation.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum Class {
-    /// Register and immediate arithmetic, `HI` / `LO` moves, multiply, divide.
-    Arithmetic,
-    /// Jumps and branches: the next instruction is a delay slot.
-    Control,
-    /// Loads and stores, including the coprocessor-2 forms.
-    Memory,
-    /// Coprocessor moves, commands and `RFE`.
-    Coprocessor,
-    /// Always raises an exception.
-    Trap,
-}
-
-impl Op {
-    /// The execution path of this operation.
-    #[must_use]
-    pub const fn class(self) -> Class {
-        match self {
-            Self::Jr
-            | Self::Jalr
-            | Self::Bltz
-            | Self::Bgez
-            | Self::Bltzal
-            | Self::Bgezal
-            | Self::J
-            | Self::Jal
-            | Self::Beq
-            | Self::Bne
-            | Self::Blez
-            | Self::Bgtz
-            | Self::Bc2f
-            | Self::Bc2t => Class::Control,
-            Self::Lb
-            | Self::Lh
-            | Self::Lwl
-            | Self::Lw
-            | Self::Lbu
-            | Self::Lhu
-            | Self::Lwr
-            | Self::Sb
-            | Self::Sh
-            | Self::Swl
-            | Self::Sw
-            | Self::Swr
-            | Self::Lwc2
-            | Self::Swc2 => Class::Memory,
-            Self::Mfc0
-            | Self::Mtc0
-            | Self::Rfe
-            | Self::Mfc2
-            | Self::Cfc2
-            | Self::Mtc2
-            | Self::Ctc2
-            | Self::Cop2Command => Class::Coprocessor,
-            Self::Syscall | Self::Break | Self::CoprocessorUnusable(_) | Self::Reserved => {
-                Class::Trap
-            }
-            _ => Class::Arithmetic,
-        }
+/// The operations that one field selects: by the primary opcode in the first
+/// half, by the function field of opcode 0 in the second.
+static OPERATIONS: [Op; 128] = {
+    let mut table = [Op::Reserved; 128];
+    let mut field = 0;
+    while field < 64 {
+        table[field] = primary(field as u8);
+        table[64 + field] = special(field as u8);
+        field += 1;
     }
-}
+    table
+};
 
 /// Decodes one instruction word (specification note 1).
 #[must_use]
+#[inline]
 pub const fn decode(word: Word) -> Op {
     match word.opcode() {
-        0x00 => special(word.funct()),
         0x01 => regimm(word.rt()),
+        0x10 => cop0(word),
+        0x12 => cop2(word),
+        0x00 => OPERATIONS[64 + word.funct() as usize],
+        opcode => OPERATIONS[opcode as usize],
+    }
+}
+
+/// Selection by the primary opcode alone. Opcodes 0, 1, 16 and 18 need more
+/// fields and do not come here.
+const fn primary(opcode: u8) -> Op {
+    match opcode {
         0x02 => Op::J,
         0x03 => Op::Jal,
         0x04 => Op::Beq,
@@ -233,8 +203,6 @@ pub const fn decode(word: Word) -> Op {
         0x0d => Op::Ori,
         0x0e => Op::Xori,
         0x0f => Op::Lui,
-        0x10 => cop0(word),
-        0x12 => cop2(word),
         0x20 => Op::Lb,
         0x21 => Op::Lh,
         0x22 => Op::Lwl,
