@@ -723,6 +723,7 @@ fn compat_settings(
         *slot = match controller {
             Controller::None => A26::Disconnected,
             Controller::Joystick => A26::Joystick,
+            Controller::LightGun => A26::LightGun,
             Controller::Paddles => A26::Paddles,
             Controller::Driving => A26::Driving,
             Controller::Keypad => A26::Keypad,

@@ -8,8 +8,8 @@ use serde_json::json;
 use top_core::{a8, a2600, a5200, cartridge, coleco, intv, odyssey2, psx};
 use top_host_api::{
     AudioSink, CoreSession, DeviceInput, DevicePath, Effect, EffectSink, ExecutionPhase,
-    FrameOutputs, HostEvent, HostEventKind, KeySet, PcmBatch, RunControl, RunOutcome, StopReason,
-    TapeStatus, Time, VideoOut,
+    FrameOutputs, GunInput, HostEvent, HostEventKind, KeySet, PcmBatch, RunControl, RunOutcome,
+    StopReason, TapeStatus, Time, VideoOut,
 };
 use top_session::{
     A8Session, A2600Session, A2600Settings, A5200Seed, A5200Session, ColecoSession, IntvSession,
@@ -43,6 +43,7 @@ struct Readings {
     fields: Vec<Sample>,
     /// The `Device` events that the session took.
     sent: Vec<DeviceInput>,
+    guns: Vec<(u32, GunInput)>,
 }
 
 type Record = Rc<RefCell<Readings>>;
@@ -54,6 +55,8 @@ struct Board<C> {
     core: RefCell<C>,
     clock: fn(&C) -> Time,
     record: Record,
+    /// The port of a light gun, and its picture.
+    gun: Option<(u32, [u16; 2])>,
 }
 
 struct Sink;
@@ -110,6 +113,11 @@ impl<C: CoreSession> Machine for Board<C> {
         (self.clock)(&self.core.borrow())
     }
 
+    fn a2600_gun(&self, port: u32) -> Option<[u16; 2]> {
+        self.gun
+            .and_then(|(at, picture)| (at == port).then_some(picture))
+    }
+
     fn av_info(&self) -> Option<AvSummary> {
         let av = self.core.borrow().av_info();
         Some(AvSummary {
@@ -148,11 +156,16 @@ impl<C: CoreSession> Machine for Board<C> {
             HostEventKind::Device { input, .. } => Some(*input),
             _ => None,
         };
+        let gun = match &event.kind {
+            HostEventKind::Gun { port, input, .. } => Some((*port, *input)),
+            _ => None,
+        };
         core.push_event(event)
             .map_err(|error| ToolError(format!("Input({error:?})")))?;
         let mut record = self.record.borrow_mut();
         record.now = sample(core, self.system);
         record.sent.extend(sent);
+        record.guns.extend(gun);
         Ok(())
     }
 
@@ -292,6 +305,7 @@ impl Host {
             core: RefCell::new(core),
             clock,
             record: self.0.clone(),
+            gun: None,
         })
     }
 
@@ -345,6 +359,22 @@ impl Opener for Host {
                     A2600Session::new(A2600Settings::new(config), blank.into(), None, INSTANCE)
                         .unwrap();
                 self.board("Atari 2600", core, A2600Session::cut)
+            }
+            "a26-gun" => {
+                let config = a2600::Config {
+                    controllers: [a2600::Controller::Joystick, a2600::Controller::LightGun],
+                    ..a2600::Config::default()
+                };
+                let rom = vec![0xea; 4096];
+                let settings = A2600Settings::new(config);
+                let core = A2600Session::new(settings, rom.into(), None, INSTANCE).unwrap();
+                Box::new(Board {
+                    system: "Atari 2600",
+                    core: RefCell::new(core),
+                    clock: A2600Session::cut,
+                    record: self.0.clone(),
+                    gun: Some((1, [34, 210])),
+                })
             }
             "a26-paddles" => self.board("Atari 2600", paddles(), A2600Session::cut),
             "supercharger" => self.board("Atari 2600", supercharger(), A2600Session::cut),
@@ -643,6 +673,45 @@ fn atari_2600_paddles_take_knobs_and_directions() {
 
     let (mut xegs, _) = open("a8");
     assert!(call(&mut xegs, "input.set", json!({"buttons":[],"knobs":[0, 0]})).is_err());
+}
+
+/// Issue #5364. `y` counts from the top of the picture, not of the field.
+#[test]
+fn atari_2600_light_gun_aims_at_a_pixel_of_the_picture() {
+    let (mut server, record) = open("a26-gun");
+    let mut set = |input: serde_json::Value| call(&mut server, "input.set", input);
+    let last = || record.borrow().guns.last().copied();
+    let sample = |x, y, offscreen, buttons| {
+        let input = GunInput {
+            x,
+            y,
+            offscreen,
+            buttons,
+        };
+        Some((1, input))
+    };
+
+    let held = set(json!({"port":1,"buttons":["b"],"axes":{"x":80,"y":96}})).unwrap();
+    assert_eq!(held["axes"], json!({"x":80,"y":96}));
+    assert_eq!(held["buttons"], json!(["b"]));
+    assert_eq!(last(), sample(80, 130, false, 1));
+    for refused in [
+        json!({"x":160,"y":0}),
+        json!({"x":0,"y":210}),
+        json!({"x":0}),
+        json!({"x":0,"y":0,"z":0}),
+    ] {
+        assert!(set(json!({"port":1,"axes":refused})).is_err());
+    }
+    assert!(set(json!({"port":1,"buttons":["left"]})).is_err());
+    assert_eq!(last(), sample(80, 130, false, 1));
+    set(json!({"port":1,"axes":{"x":0,"y":0}})).unwrap();
+    assert_eq!(last(), sample(0, 34, false, 0));
+    // Without a place the gun points away from the screen.
+    set(json!({"port":1,"buttons":["b"]})).unwrap();
+    assert_eq!(last(), sample(0, 0, true, 1));
+    // The stick in the other jack has no place.
+    assert!(set(json!({"port":0,"axes":{"x":0,"y":0}})).is_err());
 }
 
 #[test]

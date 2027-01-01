@@ -1096,6 +1096,7 @@ fn the_tier_b_devices_plug_in_live_and_the_keyboard_takes_both_jacks() {
         ("atari-mouse", 11),
         ("amiga-mouse", 12),
         ("mindlink", 14),
+        ("lightgun", 15),
     ] {
         option(&mut session, A2600_PORT_KEYS[0], value).unwrap();
         run(&mut session);

@@ -1282,6 +1282,37 @@
 //!     detection. \[1\]\[2\]\[3\]\[10\] (consensus on the requirements;
 //!     ADR-0020 fixes the window policy recorded in U-1457)
 //!
+//! ## 15. XG-1 light gun (either jack)
+//!
+//! The XG-1 came with the XEGS and also works on the 7800. Its optical model
+//! is [`crate::gun`], specified in the 7800 I/O header \[14\] §4. This section
+//! holds what the 2600 board adds.
+//!
+//! 91. **Pins.** Pin 1 carries the trigger: 0 at rest and 1 while pulled.
+//!     Pin 6 carries the sensor: low while it sees light. Pins 2–4, 5 and 9
+//!     are open. Sentinel, the one 2600 cartridge sold for the gun, fires when
+//!     the left jack's pin 1 *rises*. That agrees with the 7800 emulators in
+//!     \[14\] and disagrees with Stella, which pulls pin 1 low while the button
+//!     is down \[15\]. The game's own use decides. Medium (U-6600).
+//! 92. **The sensor follows the TIA beam.** It sees the TIA's own pixel at
+//!     its colour clock and its scan line, through the 28-clock delay of
+//!     \[14\] item 12. Both blanks and colour code `$00` are dark. Columns
+//!     count from the end of horizontal blank (clock 68), and lines count
+//!     from the line wrap after the VSYNC fall, as the picture's raster does.
+//!     A short, long or torn field therefore moves the light with the
+//!     picture. Inferred from \[14\], low.
+//! 93. **Pin 6 is published per colour clock.** INPT4/5 capture a light pulse
+//!     while VBLANK D6 is set, even when it ends before the next read (§3.4
+//!     item 21). Sentinel does not use the latch: it polls INPT4 11 times per
+//!     line, 15 colour clocks apart, for 190 lines. Medium (read from the
+//!     cartridge with SHA-1 `fcf5f8a7d6e59a339c2002e3d4084d87deb670fe`).
+//! 94. **No aim offset.** Stella shifts the aim per title: 24 columns left and
+//!     5 lines up for Sentinel, and then reports light from 5 lines below
+//!     the aim to the end of the frame \[15\]. Here the position follows from
+//!     the model alone, which puts Sentinel's first hit about 3 columns and
+//!     9 lines from Stella's (U-6600). A title's offset is the calibration of
+//!     a host, not hardware.
+//!
 //! # Known unknowns
 //!
 //! - [U-1450] — Decided by ADR-0020. See §13.3 for the SECAM Md epoch.
@@ -1311,6 +1342,8 @@
 //! - [U-1458] — Whether the four-switch/Jr. board consolidation changed
 //!   anything electrically observable at the jacks (drive strength,
 //!   switch settling); adopted contract is "no observable difference".
+//! - [U-6600] — The level of the XG-1 trigger wire on a 2600, and where the
+//!   first lit read of a game lands compared with the aim (§15).
 //!
 //! # References
 //!
@@ -1399,6 +1432,12 @@
 //!     in 5:4 ratio to the TIA clocks 3.546894 / 3.5625 MHz. Confidence:
 //!     medium (secondary reconstruction; arithmetic corroborates the
 //!     tabulated rates).
+//! 14. `TopEmu`, Atari 7800 I/O specification (`crates/top-a7800/src/io.rs` in
+//!     this repository) §4, items 12–19: the XG-1 trigger, latency, window
+//!     and luminance, with the A7800 and js7800 evidence.
+//! 15. Stella contributors \[1\], `Lightgun.cxx:27-118` at the same commit:
+//!     trigger on pin 1, light on pin 6, and the offsets of each title.
+//!     Confidence: low for the offsets, which were tuned by eye.
 //!
 //! Direct pinned-commit links for the most-cited Stella evidence
 //! (commit `d3b63f664e7a9ea77f19bd7d568ac2fef88d0137`): [Genesis startup wiring](https://github.com/stella-emu/stella/blob/d3b63f664e7a9ea77f19bd7d568ac2fef88d0137/src/emucore/Genesis.cxx#L21-L27),
@@ -1416,6 +1455,7 @@
 //! [U-1456]: archived source
 //! [U-1457]: archived source
 //! [U-1458]: archived source
+//! [U-6600]: https://github.com/Tower-of-Power/topemu/blob/main/docs/unknowns/U-6600-a2600-xg1-trigger-and-offset.md
 
 use top_state::Pod;
 
@@ -1446,7 +1486,7 @@ pub const fn set_switch(pins: u8, switch: ConsoleSwitch, active: bool) -> u8 {
 /// Device wired to a controller jack. `Config::controllers` names the
 /// power-on device of each jack and part of the identity; an
 /// [`Input::Attach`] event changes the live device at its tick.
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Pod)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 #[repr(u8)]
 pub enum Controller {
     /// Open jack.
@@ -1479,6 +1519,40 @@ pub enum Controller {
     CompuMate = 13,
     /// Unreleased `MindLink` head controller.
     MindLink = 14,
+    /// XG-1 light gun (§15). A [`Jack`] never stores it: the board keeps the
+    /// gun beside an open jack.
+    LightGun = 15,
+}
+
+// The Atari 7800 saves this jack too, so the description of a stored device
+// stays byte for byte the one of the first fifteen. The gun has its own chunk
+// on the 2600 and its own field on the 7800.
+impl Pod for Controller {
+    const WIRE: u8 = 13;
+    const WIRE_LEN: usize = 1;
+
+    fn put<W: top_state::Put>(&self, w: &mut W) {
+        debug_assert!(*self != Self::LightGun, "a jack stores the gun as open");
+        self.code().put(w);
+    }
+
+    fn get<R: top_state::Get>(&mut self, r: &mut R) -> Result<(), top_state::StateError> {
+        let mut code = 0u8;
+        code.get(r)?;
+        *self = Self::from_code(code)
+            .filter(|&device| device != Self::LightGun)
+            .ok_or(top_state::StateError::InvalidScalar)?;
+        Ok(())
+    }
+
+    fn describe<W: top_state::Put>(w: &mut W) {
+        w.put(b"enum(");
+        u8::describe(w);
+        for code in 0..=Self::MindLink.code() {
+            code.put(w);
+        }
+        w.put(b")");
+    }
 }
 
 impl Controller {
@@ -1515,6 +1589,7 @@ impl Controller {
             12 => Self::AmigaMouse,
             13 => Self::CompuMate,
             14 => Self::MindLink,
+            15 => Self::LightGun,
             _ => return None,
         })
     }
@@ -1572,6 +1647,15 @@ pub enum Input {
         port: u8,
         word: u16,
     },
+    /// Aim and trigger of an XG-1. `x` is a column of the 160-wide picture and
+    /// `y` a line of the beam's raster. Both are zero while `offscreen`.
+    Gun {
+        port: u8,
+        x: u16,
+        y: u16,
+        offscreen: bool,
+        trigger: bool,
+    },
     /// One key of the `CompuMate` matrix goes down or up. Columns 0 to 9 run
     /// left to right and rows 0 to 3 top to bottom.
     CompuMateKey {
@@ -1617,6 +1701,7 @@ pub enum InputKind {
     MindLink = 9,
     Key = 10,
     Modifiers = 11,
+    Gun = 12,
 }
 
 #[derive(Clone, Copy, Pod)]
@@ -1705,6 +1790,21 @@ impl A2600InputChange {
                 let [low, high] = word.to_le_bytes();
                 Self::new(K::MindLink, port, [low, high, 0, 0, 0])
             }
+            Input::Gun {
+                port,
+                x,
+                y,
+                offscreen,
+                trigger,
+            } => {
+                let [xl, xh] = x.to_le_bytes();
+                let [yl, yh] = y.to_le_bytes();
+                Self::new(
+                    K::Gun,
+                    port,
+                    [xl, xh, yl, yh, trigger as u8 | ((offscreen as u8) << 1)],
+                )
+            }
             Input::CompuMateKey { column, row, down } => {
                 Self::new(K::Key, 0, [column, row, down as u8, 0, 0])
             }
@@ -1766,6 +1866,11 @@ impl A2600InputChange {
             InputKind::Pointer => device.is_some_and(Controller::is_pointer) && data[4] <= 1,
             InputKind::MindLink => {
                 device == Some(Controller::MindLink) && [data[2], data[3], data[4]] == [0; 3]
+            }
+            InputKind::Gun => {
+                device == Some(Controller::LightGun)
+                    && data[4] <= 3
+                    && (data[4] & 2 == 0 || data[..4] == [0; 4])
             }
             InputKind::Key => {
                 self.port == 0
@@ -2041,7 +2146,17 @@ pub struct Jack {
 }
 
 impl Jack {
+    /// What the jack stores for `device`. An XG-1 uses none of the circuits
+    /// here, so its jack stays open and the board adds the gun's own pins.
+    const fn stored(device: Controller) -> Controller {
+        match device {
+            Controller::LightGun => Controller::Disconnected,
+            device => device,
+        }
+    }
+
     pub const fn cold(device: Controller) -> Self {
+        let device = Self::stored(device);
         Self {
             sample: Self::released(device),
             gray: 0,
@@ -2062,6 +2177,7 @@ impl Jack {
     /// encoder at the origin. The capacitors keep their charge and are
     /// re-anchored by the following [`Jack::publish`].
     pub fn attach(&mut self, device: Controller) {
+        let device = Self::stored(device);
         if self.device != device {
             self.device = device;
             self.sample = Self::released(device);

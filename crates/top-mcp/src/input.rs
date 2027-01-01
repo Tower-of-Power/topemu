@@ -7,8 +7,8 @@ use std::collections::BTreeMap;
 
 use serde_json::{Value, json};
 use top_host_api::{
-    DeviceControls, DeviceInput, DevicePath, DomainId, HostEvent, HostEventKind, KeySet, a5200,
-    controls::ControlKind, keys::KeySpec,
+    DeviceControls, DeviceInput, DevicePath, DomainId, GunInput, HostEvent, HostEventKind, KeySet,
+    a5200, controls::ControlKind, keys::KeySpec,
 };
 use top_session::{A5200_KEYPAD, coleco, intv, odyssey2};
 
@@ -119,6 +119,8 @@ const KNOB_SHIFT: [u32; 2] = [16, 32];
 const KNOBS_GIVEN: u64 = 1 << 48;
 const KNOBS: u64 = KNOBS_GIVEN | (0xffff_ffff << KNOB_SHIFT[0]);
 const KNOB_MIDDLE: i32 = 32_768;
+/// Pixels of an Atari 2600 line.
+const A2600_WIDTH: u16 = 160;
 const XEGS_KEYS: u64 = (1 << 2) | (1 << 3) | (1 << 9) | (1 << 16);
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -467,6 +469,29 @@ fn travel(
     input
 }
 
+/// The point of the picture that `axes` names for an XG-1. The gun needs both
+/// places: one alone does not say where it points.
+fn aim(value: &Value, height: u16) -> Result<Places> {
+    let place = |name: &str, end: u16| {
+        let place = value.get(name)?.as_u64()?;
+        i32::try_from(place)
+            .ok()
+            .filter(|&place| place < i32::from(end))
+    };
+    match (
+        value.as_object().map(serde_json::Map::len),
+        place("x", A2600_WIDTH),
+        place("y", height),
+    ) {
+        (Some(2), Some(x), Some(y)) => Ok(Places::from([("x", x), ("y", y)])),
+        _ => Err(ToolError(format!(
+            "The light gun on this port needs both x (0 through {}) and y (0 through {}), a pixel of the picture.",
+            A2600_WIDTH - 1,
+            height.saturating_sub(1)
+        ))),
+    }
+}
+
 /// A pair of paddles. A held direction keeps its knob at that end.
 fn paddles(port: u32, mask: u64) -> HostEventKind {
     let mut input = DeviceInput {
@@ -658,9 +683,38 @@ impl Session {
         self.pads.get(&port).copied().unwrap_or_default()
     }
 
+    /// The sample of an XG-1. Without a place it points away from the screen.
+    fn light_gun(&self, port: u32, top: u16, mask: u64) -> Result<HostEventKind> {
+        if mask & !FIRE != 0 {
+            return Err(ToolError::new(
+                "A light gun has only its trigger, `b`. `axes` aims it.",
+            ));
+        }
+        let at = |name: &str| {
+            let place = *self.axes.get(&port)?.get(name)?;
+            u16::try_from(place).ok()
+        };
+        let aim = at("x").zip(at("y"));
+        let (x, y) = aim.unwrap_or_default();
+        Ok(HostEventKind::Gun {
+            port,
+            secondary: false,
+            input: GunInput {
+                x,
+                y: if aim.is_some() { top + y } else { 0 },
+                offscreen: aim.is_none(),
+                buttons: u8::from(mask & FIRE != 0),
+            },
+        })
+    }
+
     pub fn send_pad(&mut self, port: u32, mask: u64) -> Result<()> {
         if let Backend::Native(bridge) = &mut self.machine {
             return bridge.set_pad(port, mask);
+        }
+        if let Some([top, _]) = self.machine.a2600_gun(port) {
+            let sample = self.light_gun(port, top, mask)?;
+            return self.push(sample);
         }
         if let Some((controls, now)) = self.sampled(port) {
             let target = self.sample(port, controls, mask)?;
@@ -760,8 +814,12 @@ pub(crate) fn set_input(server: &mut Server, args: &Args) -> Result<Output> {
     let places = match (axes, session.sampled(port)) {
         (None, _) => Places::new(),
         (Some(axes), Some((controls, _))) => places(controls, axes)?,
-        (Some(_), None) => {
-            return Err(ToolError::new("This port has no axis that takes a place."));
+        (Some(axes), None) => {
+            let [_, height] = session
+                .machine
+                .a2600_gun(port)
+                .ok_or_else(|| ToolError::new("This port has no axis that takes a place."))?;
+            aim(axes, height)?
         }
     };
     if let Some(knobs) = args.any("knobs") {

@@ -114,6 +114,7 @@ enum A26Device {
     /// The `CompuMate` keyboard, which fills both jacks.
     CompuMate,
     MindLink,
+    LightGun,
 }
 
 fn a26_device(code: u8) -> Option<A26Device> {
@@ -129,6 +130,7 @@ fn a26_device(code: u8) -> Option<A26Device> {
         | top_session::A2600_AMIGA_MOUSE => A26Device::Pointer,
         top_session::A2600_COMPUMATE => A26Device::CompuMate,
         top_session::A2600_MINDLINK => A26Device::MindLink,
+        top_session::A2600_LIGHT_GUN => A26Device::LightGun,
         0 | 8 | 9 => A26Device::Nothing,
         _ => return None,
     })
@@ -186,6 +188,12 @@ fn a26_rows(device: A26Device) -> ([&'static str; 7], [bool; 7]) {
                 "Button 3",
             ],
             [false, false, true, true, true, false, false],
+        ),
+        A26Device::LightGun => (
+            [
+                "Up", "Down", "Left", "Right", "Trigger", "Button 2", "Button 3",
+            ],
+            [false, false, false, false, true, false, false],
         ),
         A26Device::Keypad | A26Device::Nothing | A26Device::CompuMate => (
             [
@@ -1691,6 +1699,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             A26Device::Nothing => " · nothing to press here",
             A26Device::Pointer => " · mouse or direction keys move it, buttons press its button",
             A26Device::MindLink => " · mouse or Left and Right move the sensor",
+            A26Device::LightGun => " · mouse aims and fires",
             A26Device::CompuMate => " · fills both jacks; capture the keyboard to type",
             _ => "",
         };

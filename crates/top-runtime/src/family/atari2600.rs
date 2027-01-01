@@ -19,8 +19,8 @@ use top_host_api::{
 };
 use top_session::{
     A2600_AMIGA_MOUSE, A2600_ATARI_MOUSE, A2600_BOOSTER_GRIP, A2600_COMPUMATE, A2600_DRIVING,
-    A2600_JOYSTICK, A2600_JOYSTICK_2B, A2600_KEYPAD, A2600_MEGA_DRIVE_PAD, A2600_MINDLINK,
-    A2600_PADDLE_PAIR, A2600_PADDLES, A2600_TRACKBALL,
+    A2600_JOYSTICK, A2600_JOYSTICK_2B, A2600_KEYPAD, A2600_LIGHT_GUN, A2600_MEGA_DRIVE_PAD,
+    A2600_MINDLINK, A2600_PADDLE_PAIR, A2600_PADDLES, A2600_TRACKBALL,
 };
 
 use super::{DeviceDecl, FamilyRuntime, PortDecl};
@@ -70,6 +70,7 @@ const DEVICES: &[DeviceDecl] = &[
     device(A2600_AMIGA_MOUSE, "Amiga mouse"),
     device(A2600_COMPUMATE, "CompuMate keyboard"),
     device(A2600_MINDLINK, "MindLink"),
+    device(A2600_LIGHT_GUN, "XG-1 light gun"),
     device(0, "Nothing"),
     device(SAVE_KEY, "SaveKey"),
     device(ATARI_VOX, "AtariVox"),
@@ -208,6 +209,22 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn the_light_gun_aims_over_the_whole_picture() {
+        use crate::session::RuntimeSession as _;
+        let plain = session([Controller::Joystick; 2], false);
+        assert_eq!(plain.a2600_gun_window(), None);
+        assert_eq!(plain.software_gun_geometry(), None);
+
+        let gun = session([Controller::Joystick, Controller::LightGun], false);
+        let window = gun.window();
+        let height = window.height;
+        assert_eq!(gun.a2600_gun_window(), Some([window.first, height]));
+        let geometry = gun.software_gun_geometry().unwrap();
+        assert_eq!(geometry.source, [160, u32::from(height)]);
+        assert_eq!(geometry.beam, [160, height]);
     }
 
     #[derive(Default)]

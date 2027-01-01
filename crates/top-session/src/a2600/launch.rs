@@ -46,6 +46,7 @@ fn catalogue_controller(word: &str) -> Controller {
         "DRIVING" => Controller::Driving,
         "KEYBOARD" => Controller::Keypad,
         "BOOSTERGRIP" => Controller::BoosterGrip,
+        "LIGHTGUN" => Controller::LightGun,
         _ => Controller::Joystick,
     }
 }
@@ -259,6 +260,19 @@ mod tests {
         let option = |key: &str| (key == "a2600_port_1").then_some("savekey");
         let settings = a2600_settings(Scheme::Rom4K, None, &option);
         assert_eq!(settings.config.controllers[0], Controller::Joystick);
+    }
+
+    #[test]
+    fn the_catalogue_can_name_the_light_gun() {
+        let facts = A2600Facts {
+            ports: ["LIGHTGUN", "JOYSTICK?"],
+            ..PAL_PADDLES
+        };
+        let settings = a2600_settings(Scheme::F6, Some(facts), &none);
+        assert_eq!(
+            settings.config.controllers,
+            [Controller::LightGun, Controller::Joystick]
+        );
     }
 
     #[test]

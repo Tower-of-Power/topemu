@@ -1348,10 +1348,10 @@ fn a2600_attach_hosts_and_releases_the_right_jack_eeprom() {
 
 #[test]
 fn a2600_controller_codes_round_trip() {
-    for code in 0..=14 {
+    for code in 0..=15 {
         assert_eq!(Controller::from_code(code).unwrap().code(), code);
     }
-    assert_eq!(Controller::from_code(15), None);
+    assert_eq!(Controller::from_code(16), None);
 }
 
 fn left_pins(system: &System<A2600>) -> u8 {
@@ -1455,6 +1455,122 @@ fn a2600_pointer_samples_need_a_pointer_in_the_jack() {
     input(&mut system, 6, sample);
     play(&mut system, 7);
     assert_eq!(left_pins(&system), 0b0110);
+}
+
+fn aim(port: u8, x: u16, y: u16, trigger: bool) -> Input {
+    Input::Gun {
+        port,
+        x,
+        y,
+        offscreen: false,
+        trigger,
+    }
+}
+
+#[test]
+fn a2600_light_gun_pulls_pin_6_28_clocks_after_its_aim_is_lit() {
+    // VBLANK off, COLUBK $2E, jam. The second half turns the latch on first.
+    for latch in [false, true] {
+        let rom = program(&[
+            0xa9,
+            0,
+            0x85,
+            1,
+            0xa9,
+            if latch { 0x40 } else { 0 },
+            0x85,
+            1,
+            0xa9,
+            0x2e,
+            0x85,
+            9,
+            0x02,
+        ]);
+        for port in [0, 1] {
+            let mut system = boot(Config::default(), &rom);
+            attach(&mut system, 5, port, Controller::LightGun);
+            let mut plugged = [Controller::Joystick; 2];
+            plugged[usize::from(port)] = Controller::LightGun;
+            let line = 10 * LINE_TICKS;
+            play(&mut system, line);
+            assert_eq!(system.a2600_controllers(), plugged);
+            let pin = |system: &System<A2600>| {
+                let other = system.a2600_peek(0x0d - u16::from(port)) & 0x80;
+                assert_eq!(other, 0x80, "the other jack keeps its level");
+                system.a2600_peek(0x0c + u16::from(port)) & 0x80 != 0
+            };
+            assert!(pin(&system), "an aim off screen sees no light");
+            let raster = system.machine().tia.timing.raster();
+            input(&mut system, line, aim(port, 80, raster + 1, false));
+            // The disc spans columns 73 to 87 of the aim line, clocks 141 to
+            // 155, and the sensor answers 28 clocks later.
+            let line = line + LINE_TICKS;
+            play(&mut system, line + 169 * COLOUR_TICKS);
+            assert_eq!(pin(&system), !latch, "the lines above lit a latched pin");
+            play(&mut system, line + 169 * COLOUR_TICKS + 1);
+            assert!(!pin(&system));
+            play(&mut system, line + 184 * COLOUR_TICKS);
+            assert!(!pin(&system));
+            play(&mut system, line + 184 * COLOUR_TICKS + 1);
+            assert_eq!(pin(&system), !latch);
+        }
+    }
+}
+
+#[test]
+fn a2600_light_gun_trigger_drives_pin_1_high() {
+    let rom = program(&[0x02]);
+    let mut system = boot(
+        with_devices(Controller::LightGun, Controller::Joystick),
+        &rom,
+    );
+    let sample = aim(0, 80, 90, true);
+    assert_eq!(left_pins(&system), 0b1110);
+    input(&mut system, 10, sample);
+    play(&mut system, 11);
+    assert_eq!(left_pins(&system), 0b1111);
+    assert_eq!(system.a2600_peek(0x280) & 15, 15);
+    // Turning the console off and on keeps what the hand holds.
+    input(&mut system, 20, Input::PowerOn);
+    play(&mut system, 20 + CPU_TICKS);
+    assert_eq!(left_pins(&system), 0b1111);
+    // A swap takes the gun away, and its samples are refused after that.
+    attach(&mut system, 3_000, 0, Controller::Joystick);
+    assert_eq!(
+        system.a2600_submit_input(Time::md(3_001), sample),
+        Err(SubmitError::Invalid)
+    );
+    play(&mut system, 3_001);
+    assert_eq!(system.a2600_controllers(), [Controller::Joystick; 2]);
+    assert_eq!(left_pins(&system), 0b1111);
+    // An off-screen sample carries no place.
+    attach(&mut system, 3_010, 0, Controller::LightGun);
+    let nowhere = Input::Gun {
+        port: 0,
+        x: 1,
+        y: 0,
+        offscreen: true,
+        trigger: false,
+    };
+    assert_eq!(
+        system.a2600_submit_input(Time::md(3_011), nowhere),
+        Err(SubmitError::Invalid)
+    );
+}
+
+#[test]
+fn a2600_refuses_a_state_with_a_gun_and_a_stick_in_one_jack() {
+    let rom = program(&[0x02]);
+    let config = with_devices(Controller::LightGun, Controller::Joystick);
+    let mut source = boot(config, &rom);
+    tamper(&mut source, |m| {
+        m.ports.jacks[0] = Jack::cold(Controller::Joystick);
+    });
+    let mut live = boot(config, &rom);
+    assert_eq!(
+        live.a2600_decode(&positional(&source), &mut live.state_scratch()),
+        Err(StateError::InvalidScalar)
+    );
 }
 
 #[test]
@@ -1685,6 +1801,10 @@ fn a2600_tier_b_state_round_trips_through_file_and_positional() {
                     fire: false
                 },
             ],
+        ),
+        (
+            with_devices(Controller::LightGun, Controller::LightGun),
+            alloc::vec![aim(0, 12, 34, true), aim(1, 159, 200, false)],
         ),
         (
             with_devices(Controller::MindLink, Controller::AtariMouse),

@@ -14,6 +14,7 @@
 //! | Supercharger, cassette player and tape input | `top_a2600::cart::tier1::supercharger`, `cart::tape`; `a2600::fastload` for console-side fast load | No for cartridge and tape; yes for console fast load |
 //! | Left and right DE-9 jacks and console switch pins | `top_a2600::io` (`Jack`, RC circuits and switch-pin helper), `a2600` (`Ports`, RIOT/TIA wiring) | No for jack and pin models; yes for board wiring |
 //! | Joystick, paddles, driving controller, keypad, Booster Grip, Mega Drive pad, `Joy2B+`, Trak-Ball, Atari mouse, Amiga mouse, `MindLink` | `top_a2600::io` (controller variants and pin models) | No |
+//! | XG-1 light gun | `top_a2600::gun` (trigger and optical model); `a2600` (`Ports`, the beam it sees) | No for the gun; yes for the beam wiring |
 //! | `CompuMate` keyboard and its two plugs | `top_a2600::io` (paired jack pin model) | No |
 //! | `SaveKey` and `AtariVox` | `top_a2600::eeprom` (24LC256); `a2600` (right-jack wiring) | No for EEPROM; yes for board wiring |
 //!
@@ -75,7 +76,7 @@ mod fastload;
 mod fastload_tests;
 #[cfg(test)]
 mod input_tests;
-use top_a2600::io;
+use top_a2600::{gun::Gun, io};
 mod mutation;
 // The backing-space numbers live in `top-a2600`, beside the mappers that report them.
 pub use mutation::{
@@ -115,7 +116,7 @@ use crate::{
 use cart::{Cartridge, ElfOptions, Mapper, MapperError};
 use top_bus::av::{
     Aperture, AudioSink, AvSink, Field, FieldCut, FieldInfo, FieldWriter, FrameSink, Parity,
-    SourceId,
+    PixelCode, SourceId, Span, ViewId,
 };
 pub use top_tia::{HBLANK, Revision, TAG_PRIORITY, TAG_SCORE, TAG_SOURCES, VBLANK};
 use top_tia::{Tia, TimingShell};
@@ -298,6 +299,8 @@ struct InputPins {
 
 struct Ports {
     jacks: [Jack; 2],
+    /// The XG-1 in each jack. Its [`Jack`] is an open one.
+    guns: [Option<Gun>; 2],
     pins: InputPins,
     serial: eeprom::Serial,
     image: Option<eeprom::Image>,
@@ -307,6 +310,7 @@ impl Ports {
     fn new(config: Config, image: Option<Box<[u8]>>) -> Self {
         let mut ports = Self {
             jacks: config.controllers.map(Jack::cold),
+            guns: config.controllers.map(fitted),
             pins: InputPins {
                 triggers: TriggerInputs::COLD,
             },
@@ -319,11 +323,13 @@ impl Ports {
 
     fn digital(&self) -> u8 {
         let [left, right] = io::mates(&self.jacks);
-        ((self.jacks[0].pins(left) << 4) | self.jacks[1].pins(right)) & self.serial.pins()
+        let [left_gun, right_gun] = self.guns.map(|gun| gun.map_or(15, Gun::pins));
+        (((self.jacks[0].pins(left) & left_gun) << 4) | (self.jacks[1].pins(right) & right_gun))
+            & self.serial.pins()
     }
 
     fn devices(&self) -> [Controller; 2] {
-        self.jacks.map(|jack| jack.device)
+        plugged(&self.jacks, &self.guns)
     }
 
     fn publish(&mut self, config: Config, outputs: u8, at: u64, blank: u8) {
@@ -338,7 +344,23 @@ impl Ports {
             jack.publish(rows, blank & 0x80 != 0, at, config.standard, mates[index]);
             triggers |= u8::from(jack.trigger_high(rows, mates[index])) << index;
         }
-        self.pins.triggers.publish(triggers, blank);
+        self.pins
+            .triggers
+            .publish(triggers & sensors(&self.guns), blank);
+    }
+
+    /// Show the guns the pixels of a run, and publish pin 6 as they saw them.
+    /// `dark` has the bit of each jack clear when its sensor pulled the pin
+    /// low in any clock of the run: INPT4/5 latch a pulse that ended inside it.
+    fn publish_guns(&mut self, dark: u8, blank: u8) {
+        // The jack of a gun is an open one, so pin 6 is high but for the gun.
+        // Both levels are high for a jack with no gun, which keeps its own.
+        let fitted = self.guns.map(|gun| u8::from(gun.is_some()));
+        let open = self.pins.triggers.levels(0) | fitted[0] | (fitted[1] << 1);
+        self.pins.triggers.publish(open & dark, blank);
+        self.pins
+            .triggers
+            .publish(open & sensors(&self.guns), blank);
     }
 
     fn vblank(&mut self, config: Config, outputs: u8, at: u64, data: u8) {
@@ -385,6 +407,11 @@ impl Ports {
         for (jack, device) in self.jacks.iter_mut().zip(now) {
             jack.attach(device);
         }
+        for (gun, (was, now)) in self.guns.iter_mut().zip(was.into_iter().zip(now)) {
+            if was != now {
+                *gun = fitted(now);
+            }
+        }
         if was[1].has_eeprom() != now[1].has_eeprom() {
             self.serial = if now[1].has_eeprom() {
                 eeprom::Serial::attached(outputs)
@@ -407,6 +434,68 @@ impl Ports {
             _ => return tia.read(address, residue),
         };
         (u8::from(high) << 7) | (residue & 0x3f)
+    }
+}
+
+/// The gun that `device` brings to a jack.
+fn fitted(device: Controller) -> Option<Gun> {
+    (device == Controller::LightGun).then_some(Gun::COLD)
+}
+
+/// The device in each jack, with the guns that the jacks do not store.
+fn plugged(jacks: &[Jack; 2], guns: &[Option<Gun>; 2]) -> [Controller; 2] {
+    core::array::from_fn(|port| {
+        if guns[port].is_some() {
+            Controller::LightGun
+        } else {
+            jacks[port].device
+        }
+    })
+}
+
+/// Pin 6 of both jacks as the guns leave it, left in bit 0. A jack with no gun
+/// is high.
+fn sensors(guns: &[Option<Gun>; 2]) -> u8 {
+    let [left, right] = guns.map(|gun| gun.is_none_or(Gun::pin6_high));
+    u8::from(left) | (u8::from(right) << 1)
+}
+
+/// The picture on its way to the sink, seen by the guns as it passes.
+struct GunTap<'a, S> {
+    guns: &'a mut [Option<Gun>; 2],
+    /// The clock of the line at tick `origin`, a colour clock edge.
+    x: u16,
+    origin: u64,
+    /// See [`Ports::publish_guns`].
+    dark: u8,
+    output: &'a mut S,
+}
+
+impl<S: FrameSink> FrameSink for GunTap<'_, S> {
+    fn wants_palette(&self) -> bool {
+        self.output.wants_palette()
+    }
+
+    fn palette_span(&mut self, codes: &[PixelCode]) {
+        self.output.palette_span(codes);
+    }
+
+    fn span(&mut self, span: Span, codes: &[PixelCode]) {
+        let first = self.x
+            + u16::try_from((span.start - self.origin) / COLOUR_TICKS).expect("one line of clocks");
+        for (port, gun) in self.guns.iter_mut().enumerate() {
+            let Some(gun) = gun else { continue };
+            for (x, &code) in (first..).zip(codes) {
+                if gun.colour_clock(x, span.raster, code) {
+                    self.dark &= !(1 << port);
+                }
+            }
+        }
+        self.output.span(span, codes);
+    }
+
+    fn view_span(&mut self, view: ViewId, origin: u64, span: Span, codes: &[PixelCode]) {
+        self.output.view_span(view, origin, span, codes);
     }
 }
 
@@ -1579,13 +1668,23 @@ impl Machine {
             return false;
         }
         let pending = self.board.tia_write.take().map(|[r, d]| (r, d));
-        let end = self.tia.run(
-            *cursor,
-            to,
-            pending,
-            self.parameters.config.revision,
-            output,
-        );
+        let revision = self.parameters.config.revision;
+        let guns = self.ports.guns.as_slice().iter().any(Option::is_some);
+        let mut dark = 3;
+        let end = if guns {
+            let mut tap = GunTap {
+                guns: &mut self.ports.guns,
+                x: self.tia.timing.position(),
+                origin: *cursor - *cursor % COLOUR_TICKS,
+                dark,
+                output: &mut *output,
+            };
+            let end = self.tia.run(*cursor, to, pending, revision, &mut tap);
+            dark = tap.dark;
+            end
+        } else {
+            self.tia.run(*cursor, to, pending, revision, output)
+        };
         self.sound.run(
             *cursor,
             to,
@@ -1600,6 +1699,11 @@ impl Machine {
                 *cursor,
                 self.tia.timing.vblank_pins(),
             );
+        }
+        // The run is one clock long when it applies a VBLANK write, so its
+        // pixels always belong to the new latch control.
+        if guns {
+            self.ports.publish_guns(dark, self.tia.timing.vblank_pins());
         }
         *cursor = to;
         end.is_some()
@@ -1763,7 +1867,17 @@ impl Machine {
                     .take()
                     .map(|[register, data]| (register, data));
                 let raster = self.tia.timing.raster();
+                let x = self.tia.timing.position();
                 let pixel = self.tia.start_clock(write, self.parameters.config.revision);
+                let mut dark = 3;
+                for (port, gun) in self.ports.guns.iter_mut().enumerate() {
+                    if gun
+                        .as_mut()
+                        .is_some_and(|gun| gun.colour_clock(x, raster, pixel))
+                    {
+                        dark &= !(1 << port);
+                    }
+                }
                 self.sound
                     .clock(at, write, self.parameters.config.ticks_per_second(), output);
                 if matches!(write, Some((1, _))) {
@@ -1774,6 +1888,7 @@ impl Machine {
                         self.tia.timing.vblank_pins(),
                     );
                 }
+                self.ports.publish_guns(dark, self.tia.timing.vblank_pins());
                 output.span(
                     top_bus::av::Span {
                         raster,
@@ -1853,6 +1968,18 @@ impl Machine {
                         self.tia.timing.vblank_pins(),
                     );
                 }
+                InputKind::Gun => {
+                    let [xl, xh, yl, yh, flags] = input.data;
+                    self.ports.guns[usize::from(input.port)]
+                        .as_mut()
+                        .expect("validated device")
+                        .input(
+                            u16::from_le_bytes([xl, xh]),
+                            u16::from_le_bytes([yl, yh]),
+                            flags & 2 != 0,
+                            flags & 1 != 0,
+                        );
+                }
                 _ => {
                     let outputs = self.riot.port_a_outputs();
                     // The keyboard's modifier keys sit in the right jack.
@@ -1919,6 +2046,11 @@ impl Machine {
         self.ports.serial = eeprom::Serial::COLD;
         for jack in &mut self.ports.jacks {
             jack.power();
+        }
+        // The gun stays plugged in and aimed, as held buttons do. The picture
+        // it was seeing is gone, so no light is left in flight.
+        for gun in self.ports.guns.iter_mut().flatten() {
+            gun.dark();
         }
         self.ports.publish(
             self.parameters.config,

@@ -8,6 +8,7 @@
 # A trailing ? marks inference/default, ? alone means unresolved. PAL60 uses PAL
 # clocks/colours and a 60-class raster; NTSC50 uses NTSC clocks/colours and a 50-class raster.
 # Controller values are device types. KEYBOARD is the VCS keypad family.
+# LIGHTGUN is the XG-1.
 # Scheme NONE denotes Kid Vid tape audio, unsupported as a cartridge under D9.
 # JOYSTICK? is a usable default where the port is unverified (including unused ports).
 # Window ? means no absolute crop.
@@ -935,7 +936,7 @@ fc3d75d46d917457aa1701bf47844817d0ba96c3	M	4096	4K	JOYSTICK?	JOYSTICK?	NTSC?	NTS
 fc5f1e30db3b2469c9701dadfa95f3268fd1e4cb	M	8192	F8	JOYSTICK?	JOYSTICK?	NTSC?	NTSC?	?	scheme=M:a2600/skypatrl/cart;L=R:default-unverified;R=R:default-unverified;tv=R:archive-market;crop=R:no-absolute-window
 fcad0e5130de24f06b98fb86a7c3214841ca42e2	M	4096	4K	JOYSTICK?	JOYSTICK?	NTSC?	NTSC?	?	scheme=R:size;L=R:fire-read-pattern+S:ControllerDetector/105;R=R:default-unverified;tv=R:archive-market;crop=R:no-absolute-window
 fcf34450bfd4a36a4a2a277eff0dbe5f1318e97f	M	4096	4K	JOYSTICK?	JOYSTICK?	NTSC?	NTSC?	legacy:34+240?	scheme=R:size;L=R:default-unverified;R=R:default-unverified;tv=R:archive-market;crop=O:2932:YStart+Height
-fcf5f8a7d6e59a339c2002e3d4084d87deb670fe	M	16384	F6	JOYSTICK?	JOYSTICK?	NTSC?	NTSC?	?	scheme=M:a2600/sentinel/cart;L=R:fire-read-pattern+S:ControllerDetector/105;R=R:default-unverified;tv=R:archive-market;crop=R:no-absolute-window
+fcf5f8a7d6e59a339c2002e3d4084d87deb670fe	M	16384	F6	LIGHTGUN	JOYSTICK?	NTSC?	NTSC?	?	scheme=M:a2600/sentinel/cart;L=S:2146;R=R:default-unverified;tv=R:archive-market;crop=R:no-absolute-window
 fcf8eeac23e146d20f93812ab5a9872045f95b52	M	4096	4K	JOYSTICK?	JOYSTICK?	PAL?	PAL?	?	scheme=R:size;L=R:fire-read-pattern+S:ControllerDetector/105;R=R:default-unverified;tv=S:2671:title-format-tag;crop=R:no-absolute-window
 fd0a69c06eb3f7c9328951c890644f93c4bad6ad	M	4096	4K	JOYSTICK?	JOYSTICK?	NTSC?	NTSC?	?	scheme=R:size;L=R:fire-read-pattern+S:ControllerDetector/105;R=R:fire-read-pattern+S:ControllerDetector/105;tv=R:archive-market;crop=R:no-absolute-window
 fd243c480e769b20b7bf3e74bcd86e4ac99dab19	M	4096	4K	JOYSTICK?	JOYSTICK?	NTSC?	NTSC?	legacy:24+210?	scheme=R:size;L=R:default-unverified;R=R:default-unverified;tv=R:archive-market;crop=O:1349:YStart+Height
