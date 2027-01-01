@@ -332,6 +332,23 @@ impl Host {
 }
 
 /// Paddles in the left jack and a joystick in the right one.
+/// An Atari 2600 with a light gun in the right jack.
+fn light_gun(record: Record) -> Box<dyn Machine> {
+    let config = a2600::Config {
+        controllers: [a2600::Controller::Joystick, a2600::Controller::LightGun],
+        ..a2600::Config::default()
+    };
+    let rom = vec![0xea; 4096];
+    let core = A2600Session::new(A2600Settings::new(config), rom.into(), None, INSTANCE).unwrap();
+    Box::new(Board {
+        system: "Atari 2600",
+        core: RefCell::new(core),
+        clock: A2600Session::cut,
+        record,
+        gun: Some((1, [34, 210])),
+    })
+}
+
 fn paddles() -> A2600Session {
     let config = a2600::Config {
         controllers: [a2600::Controller::Paddles, a2600::Controller::Joystick],
@@ -360,22 +377,7 @@ impl Opener for Host {
                         .unwrap();
                 self.board("Atari 2600", core, A2600Session::cut)
             }
-            "a26-gun" => {
-                let config = a2600::Config {
-                    controllers: [a2600::Controller::Joystick, a2600::Controller::LightGun],
-                    ..a2600::Config::default()
-                };
-                let rom = vec![0xea; 4096];
-                let settings = A2600Settings::new(config);
-                let core = A2600Session::new(settings, rom.into(), None, INSTANCE).unwrap();
-                Box::new(Board {
-                    system: "Atari 2600",
-                    core: RefCell::new(core),
-                    clock: A2600Session::cut,
-                    record: self.0.clone(),
-                    gun: Some((1, [34, 210])),
-                })
-            }
+            "a26-gun" => light_gun(self.0.clone()),
             "a26-paddles" => self.board("Atari 2600", paddles(), A2600Session::cut),
             "supercharger" => self.board("Atari 2600", supercharger(), A2600Session::cut),
             "a52" => {

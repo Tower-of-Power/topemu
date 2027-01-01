@@ -4,7 +4,7 @@ use top_core::{
     SubmitError, System,
     a2600::{A2600, A2600Ext, Controller, Input, TapeKey},
 };
-use top_host_api::{EventError, HostEvent, HostEventKind, ResetKind, TapeKey as DeckKey};
+use top_host_api::{EventError, GunInput, HostEvent, HostEventKind, ResetKind, TapeKey as DeckKey};
 
 /// Stamp an Atari controller or console event at its supplied tick, or the
 /// current cut when the host omitted a timestamp. Pad buttons use libretro
@@ -69,13 +69,7 @@ pub fn submit_a2600_input(system: &mut System<A2600>, event: &HostEvent) -> Resu
             port: p,
             secondary: false,
             input,
-        } if input.buttons & !1 == 0 => Input::Gun {
-            port: port(p)?,
-            x: if input.offscreen { 0 } else { input.x },
-            y: if input.offscreen { 0 } else { input.y },
-            offscreen: input.offscreen,
-            trigger: input.buttons != 0,
-        },
+        } if input.buttons & !1 == 0 => gun(port(p)?, input),
         HostEventKind::AtariMindLink { port: p, word } => Input::MindLink {
             port: port(p)?,
             word,
@@ -121,6 +115,22 @@ pub fn submit_a2600_input(system: &mut System<A2600>, event: &HostEvent) -> Resu
         })
 }
 
+/// The board takes no place from a gun that points away from the screen.
+fn gun(port: u8, input: GunInput) -> Input {
+    let (x, y) = if input.offscreen {
+        (0, 0)
+    } else {
+        (input.x, input.y)
+    };
+    Input::Gun {
+        port,
+        x,
+        y,
+        offscreen: input.offscreen,
+        trigger: input.buttons != 0,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -130,7 +140,7 @@ mod tests {
         Play, RunOutcome, Time,
         a2600::{Config, Controller},
     };
-    use top_host_api::{GunInput, TrackballInput};
+    use top_host_api::TrackballInput;
 
     #[test]
     fn a2600_host_attach_swaps_the_jack_at_its_tick_without_a_restart() {
