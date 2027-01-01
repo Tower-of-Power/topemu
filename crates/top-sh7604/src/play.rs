@@ -256,18 +256,13 @@ fn read(address: u32, size: Size) -> Operand {
 /// access, a cache control access, and a hit or fill in the same set.
 ///
 /// The owner keeps one per CPU across consecutive turns and must start from
-/// the default whenever anything but [`Sh7604::play_turn`] ran on that CPU.
+/// [`Sh7604::play_line`] whenever anything but [`Sh7604::play_turn`] ran on
+/// that CPU.
 #[derive(Clone, Copy)]
 pub struct FetchLine {
     /// Line address, or an odd value that no line has.
     base: u32,
     index: usize,
-}
-
-impl Default for FetchLine {
-    fn default() -> Self {
-        Self::NONE
-    }
 }
 
 impl FetchLine {
@@ -302,6 +297,20 @@ impl FetchLine {
 }
 
 impl Sh7604 {
+    /// The fetch line of a CPU that starts a series of turns.
+    ///
+    /// # Panics
+    /// The turns read instructions from the cache array as they stand there,
+    /// so a processor with a fetch mask has no such line and cannot use them.
+    #[must_use]
+    pub fn play_line(&self) -> FetchLine {
+        assert!(
+            !self.fetch_masked(),
+            "a processor with a fetch mask has no Play turns"
+        );
+        FetchLine::NONE
+    }
+
     // Paid clocks can cross a public cut. Deliver the entire step once,
     // before sampling its effect. No periodic offer inside a multi-clock step.
     #[inline]
@@ -361,6 +370,7 @@ impl Sh7604 {
         until: u64,
         released: bool,
     ) -> u64 {
+        debug_assert!(!self.fetch_masked(), "see `play_line`");
         if !released {
             *hint = FetchLine::NONE;
             if !p.held {
@@ -761,7 +771,7 @@ impl Sh7604 {
                             let index = cache::index(way, addr);
                             if write {
                                 cache::put(
-                                    &mut self.dirty_code,
+                                    &mut self.code_lines,
                                     &mut self.data,
                                     index,
                                     op.size,
@@ -789,7 +799,7 @@ impl Sh7604 {
                         let index = addr as usize & 4095;
                         if write {
                             cache::put(
-                                &mut self.dirty_code,
+                                &mut self.code_lines,
                                 &mut self.data,
                                 index,
                                 op.size,
@@ -853,7 +863,7 @@ impl Sh7604 {
             let base = cache::index(way, addr & !15);
             for (i, v) in p.line.into_iter().enumerate() {
                 cache::put(
-                    &mut self.dirty_code,
+                    &mut self.code_lines,
                     &mut self.data,
                     base + 4 * i,
                     Size::Long,
