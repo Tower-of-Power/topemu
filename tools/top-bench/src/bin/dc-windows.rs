@@ -7,6 +7,7 @@
 //! ```text
 //! dc-windows --boot FILE [--disc FILE] [--engine accurate|blocks|native]...
 //!            [--window NAME]... [--states DIR | --save-states DIR] [--cut]
+//!            [--cache-blocks N] [--fields]
 //! ```
 //!
 //! Without `--engine` all three run. The first one named is the reference of
@@ -23,6 +24,10 @@
 //! `--cut` saves and loads at a third of each window, and at two thirds goes
 //! back to that state and runs the middle third again. The digests must not
 //! change. The cost per field then counts the fields that ran twice.
+//!
+//! `--cache-blocks` sets how many blocks the block engine keeps, to compare
+//! sizes with one executable. It changes the cost and nothing else. `--fields`
+//! also prints every field, to find out which one is the worst and why.
 //!
 //! Each window of the engine `native` says whether its blocks ran as host code.
 //! When the host refuses to make a backend, that engine is left out, with the
@@ -54,7 +59,7 @@ use top_core::{
     dc::{
         ConsoleProfile, ConsoleRegion, ControllerCondition, Dc, DcBlockRunner, DcExt, DiscSet,
         FillProfile, Machine, NativeBlocks, NativeFailure, NativeStatus, PowerOn, Setup,
-        run::RunSinks,
+        Sh4PlayConfig, run::RunSinks,
     },
 };
 use top_host_api::DevicePath;
@@ -244,6 +249,8 @@ struct Row {
     native: Option<NativeStatus>,
     /// Counters of the block engine since power on.
     counters: Vec<String>,
+    /// What each field cost, in the order in which they ran.
+    fields: Vec<String>,
 }
 
 struct Rig {
@@ -260,6 +267,7 @@ impl Rig {
     fn new(
         engine: Engine,
         backend: Option<Box<dyn NativeBlocks>>,
+        config: Sh4PlayConfig,
         boot: &[u8],
         discs: DiscSet,
     ) -> Result<Self, String> {
@@ -277,7 +285,7 @@ impl Rig {
         };
         let system = Dc::power_on(setup, NonZeroU64::MIN)
             .map_err(|error| format!("no console: {error:?}"))?;
-        let mut blocks = (engine != Engine::Accurate).then(DcBlockRunner::default);
+        let mut blocks = (engine != Engine::Accurate).then(|| DcBlockRunner::new(config));
         if let Some(blocks) = &mut blocks {
             blocks.set_native_blocks(backend);
         }
@@ -407,6 +415,17 @@ impl Rig {
             .unwrap_or_default()
     }
 
+    /// Lookups in the block cache, blocks built and blocks evicted.
+    fn cache(&self) -> [u64; 3] {
+        self.blocks
+            .as_ref()
+            .map(|blocks| {
+                let stats = blocks.engine().cache_stats();
+                [stats.hits + stats.misses, stats.insertions, stats.evictions]
+            })
+            .unwrap_or_default()
+    }
+
     fn counters(&self) -> Vec<String> {
         self.blocks
             .as_ref()
@@ -431,6 +450,7 @@ impl Rig {
         let mut fields: Vec<[[u8; 32]; 2]> = Vec::with_capacity(count);
         let mut kept: Option<Vec<u8>> = None;
         let mut returned = !cut;
+        let mut lines = Vec::with_capacity(count);
         while fields.len() < count {
             if cut && kept.is_none() && fields.len() == third {
                 let state = self.save()?;
@@ -443,8 +463,19 @@ impl Rig {
                 returned = true;
             }
             let mut sink = Sink::default();
+            let (before, cache) = (self.guest(), self.cache());
             let (wall, instructions) = self.field(&mut sink)?;
             cost.add(wall, instructions);
+            let (guest, after) = (self.guest().since(before), self.cache());
+            let [lookups, built, evicted] = [0, 1, 2].map(|part| after[part] - cache[part]);
+            lines.push(format!(
+                "field {}: {} k instructions, {} SH-4 in blocks, {} in single steps, \
+                 {lookups} lookups, {built} blocks built, {evicted} evicted",
+                self.system.dc_fields_completed(),
+                instructions.unwrap_or(0) / 1000,
+                guest.blocks,
+                guest.exact,
+            ));
             fields.push([&sink.video, &sink.pcm].map(|bytes| Sha256::digest(bytes).into()));
         }
         let digests = [0, 1].map(|part| {
@@ -464,6 +495,7 @@ impl Rig {
             state: self.hash()?,
             cost,
             counters: self.counters(),
+            fields: lines,
         })
     }
 }
@@ -555,12 +587,12 @@ fn differences(window: &Window, rows: &[Row]) -> Vec<String> {
     found
 }
 
-fn print(window: &Window, row: &Row) {
-    let fields = row.cost.fields;
+fn print(window: &Window, row: &Row, fields: bool) {
+    let count = row.cost.fields;
     let cost = row.cost.instructions.map_or_else(
         || "no instruction counter".to_owned(),
         |[sum, worst]| {
-            let mean = sum / u64::from(fields) / 1_000_000;
+            let mean = sum / u64::from(count) / 1_000_000;
             format!("{mean} M instructions/field, worst {} M", worst / 1_000_000)
         },
     );
@@ -575,8 +607,8 @@ fn print(window: &Window, row: &Row) {
         row.state
     );
     println!(
-        "  {fields} fields: {cost}, {:.1} ms/field",
-        (row.cost.wall / fields).as_secs_f64() * 1000.0
+        "  {count} fields: {cost}, {:.1} ms/field",
+        (row.cost.wall / count).as_secs_f64() * 1000.0
     );
     let guest = row.guest;
     if let Some(share) = (guest.native * 1000).checked_div(guest.blocks) {
@@ -601,6 +633,9 @@ fn print(window: &Window, row: &Row) {
     }
     for line in &row.counters {
         println!("  since power on: {line}");
+    }
+    for line in row.fields.iter().filter(|_| fields) {
+        println!("  {line}");
     }
 }
 
@@ -627,6 +662,9 @@ struct Options {
     states: Option<PathBuf>,
     save_states: Option<PathBuf>,
     cut: bool,
+    fields: bool,
+    /// Blocks that the block engine keeps. `None` leaves its default.
+    cache_blocks: Option<usize>,
 }
 
 impl Options {
@@ -637,6 +675,10 @@ impl Options {
                 options.cut = true;
                 continue;
             }
+            if name == "--fields" {
+                options.fields = true;
+                continue;
+            }
             let value = arguments
                 .next()
                 .ok_or_else(|| format!("{name} needs a value, or does not exist"))?;
@@ -645,6 +687,10 @@ impl Options {
                 "--disc" => options.disc = Some(value.into()),
                 "--states" => options.states = Some(value.into()),
                 "--save-states" => options.save_states = Some(value.into()),
+                "--cache-blocks" => {
+                    let blocks = value.parse();
+                    options.cache_blocks = Some(blocks.map_err(|_| format!("no number {value}"))?);
+                }
                 "--window" => {
                     if !WINDOWS.iter().any(|window| window.name == value) {
                         return Err(format!("no window {value}"));
@@ -670,6 +716,12 @@ impl Options {
             options.engines = vec![Engine::Accurate, Engine::Blocks, Engine::Native];
         }
         Ok(options)
+    }
+
+    fn config(&self) -> Sh4PlayConfig {
+        let config = Sh4PlayConfig::new();
+        self.cache_blocks
+            .map_or(config, |blocks| config.with_cache_capacity(blocks))
     }
 
     /// The windows to run with the disc in the drive, or without it.
@@ -708,10 +760,10 @@ fn compare(
                 continue;
             }
         };
-        let rig = Rig::new(engine, backend, boot, discs.clone())?;
+        let rig = Rig::new(engine, backend, options.config(), boot, discs.clone())?;
         let rows = measure(rig, engine, windows, states, options.cut)?;
         for ((window, all), row) in windows.iter().zip(&mut table).zip(rows) {
-            print(window, &row);
+            print(window, &row, options.fields);
             all.push(row);
         }
     }
@@ -860,9 +912,13 @@ mod tests {
         ..EARLY
     };
 
-    fn rows(engine: Engine, windows: &[Window], states: States<'_>, cut: bool) -> Vec<Row> {
+    fn rig(engine: Engine, config: Sh4PlayConfig) -> Rig {
         let backend = (engine == Engine::Native).then(|| native_blocks().unwrap());
-        let rig = Rig::new(engine, backend, &boot_rom(), DiscSet::default()).unwrap();
+        Rig::new(engine, backend, config, &boot_rom(), DiscSet::default()).unwrap()
+    }
+
+    fn rows(engine: Engine, windows: &[Window], states: States<'_>, cut: bool) -> Vec<Row> {
+        let rig = rig(engine, Sh4PlayConfig::new());
         measure(rig, engine, windows, states, cut).unwrap()
     }
 
@@ -897,10 +953,29 @@ mod tests {
     }
 
     #[test]
+    fn the_size_of_the_block_cache_changes_only_the_cost() {
+        let arguments = ["--cache-blocks", "1"].map(String::from);
+        let config = Options::parse(arguments.into_iter()).unwrap().config();
+        let engine = Engine::Blocks;
+        let run = |config| {
+            let mut rig = rig(engine, config);
+            while rig.system.dc_fields_completed() + 1 < EARLY.first {
+                rig.field(&mut Sink::default()).unwrap();
+            }
+            let row = rig.run(engine, &EARLY, false).unwrap();
+            let evictions = rig.blocks.unwrap().engine().cache_stats().evictions;
+            ((row.digests, row.state), evictions)
+        };
+        let (small, evictions) = run(config);
+        assert!(evictions > 0);
+        assert_eq!(run(Sh4PlayConfig::new()), (small, 0));
+    }
+
+    #[test]
     fn saving_states_goes_on_from_the_nearest_earlier_one() {
         let known = [EARLY, LATE];
         let save = |folder: &Path, window: Window| {
-            let rig = Rig::new(Engine::Accurate, None, &boot_rom(), DiscSet::default()).unwrap();
+            let rig = rig(Engine::Accurate, Sh4PlayConfig::new());
             let states = States::Save(folder, &known);
             measure(rig, Engine::Accurate, &[window], states, false)
         };
@@ -976,6 +1051,7 @@ mod tests {
             guest: Guest::default(),
             native: None,
             counters: Vec::new(),
+            fields: Vec::new(),
         };
         let mut both = [row(Engine::Accurate, 1), row(Engine::Native, 1)];
         assert!(differences(&EARLY, &both).is_empty());
