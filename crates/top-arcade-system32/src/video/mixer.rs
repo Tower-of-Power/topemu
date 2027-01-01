@@ -262,6 +262,7 @@ impl Tint {
 }
 
 impl Groups {
+    #[inline]
     fn pixel(&self, raw: u16, flags: u8) -> Option<(Pixel, bool)> {
         if raw & 0x7fff == 0x7fff {
             return None;
@@ -295,6 +296,7 @@ impl Mixer<'_> {
         order.into_iter().filter(move |&plane| priority(plane) != 0)
     }
 
+    #[inline]
     pub fn pixel(&self, plane: usize, index: u16) -> Pixel {
         Pixel {
             index,
@@ -302,6 +304,13 @@ impl Mixer<'_> {
         }
     }
 
+    /// Whether an object pixel covers the best plane.
+    fn covers(&self, sprite: Pixel, top: Pixel) -> bool {
+        let wins_tie = self.control & 0x1000 == 0 || top.index & 8 == 0;
+        sprite.priority > top.priority || (sprite.priority == top.priority && wins_tie)
+    }
+
+    #[inline]
     fn rgb(&self, pixel: Pixel) -> [i32; 3] {
         let Tint {
             mut base,
@@ -315,7 +324,11 @@ impl Mixer<'_> {
         let colour = (pixel.index >> shift) & !15;
         let address = (base + (colour | pen)) & 0x3fff;
         let rgb = word(self.palette, usize::from(address) * 2);
-        core::array::from_fn(|i| i32::from(rgb >> (5 * i) & 31) + add[i])
+        [
+            i32::from(rgb & 31) + add[0],
+            i32::from(rgb >> 5 & 31) + add[1],
+            i32::from(rgb >> 10 & 31) + add[2],
+        ]
     }
 
     /// Insert the object pixel among the two best planes, then blend, fade
@@ -323,8 +336,7 @@ impl Mixer<'_> {
     pub fn mix(&self, mut top: Pixel, mut next: Pixel, object: (u16, u8)) -> [u8; 3] {
         let mut shadow = false;
         if let Some((sprite, shade)) = self.groups.pixel(object.0, object.1) {
-            let wins_tie = self.control & 0x1000 == 0 || top.index & 8 == 0;
-            if sprite.priority > top.priority || (sprite.priority == top.priority && wins_tie) {
+            if self.covers(sprite, top) {
                 shadow = shade;
                 if !shade {
                     next = top;
@@ -342,6 +354,67 @@ impl Mixer<'_> {
                 *c = (*c * (8 - weight) + lower * weight) >> 3;
             }
         }
-        rgb.map(|c| u8::try_from((c >> u32::from(shadow)).clamp(0, 31) << 3).unwrap_or_default())
+        drive(rgb, shadow)
+    }
+}
+
+/// Output levels of a colour.
+fn drive([r, g, b]: [i32; 3], shadow: bool) -> [u8; 3] {
+    let level =
+        |c: i32| u8::try_from((c >> u32::from(shadow)).clamp(0, 31) << 3).unwrap_or_default();
+    [level(r), level(g), level(b)]
+}
+
+/// The pairs of planes that can blend, fixed for a whole span.
+///
+/// A dot outside those pairs, with no shadow on it, has the colour of its
+/// highest pixel. [`Mixer::mix`] draws every other dot.
+pub(super) struct Paint<'a> {
+    mixer: &'a Mixer<'a>,
+    /// Lower pixels that each plane blends with, one bit for each plane.
+    below: [u16; 9],
+    /// Planes that an object pixel blends with, one bit for each plane.
+    under: u16,
+}
+
+impl<'a> Paint<'a> {
+    pub fn new(mixer: &'a Mixer<'a>) -> Self {
+        let (mut live, mut under) = (1 << SPRITE, 0);
+        for (plane, pixel) in mixer.planes.iter().enumerate() {
+            if pixel.priority != 0 {
+                live |= 1 << plane;
+                under |= (pixel.blend >> 12 & 1) << plane;
+            }
+        }
+        if mixer.control & 0x800 == 0 {
+            (live, under) = (0, 0);
+        }
+        Self {
+            mixer,
+            below: mixer.planes.map(|pixel| pixel.blend >> 6 & 255 & live),
+            under,
+        }
+    }
+
+    /// Colour of a dot from its two best planes and its object pixel.
+    #[inline]
+    pub fn dot(&self, top: (usize, u16), next: (usize, u16), object: (u16, u8)) -> [u8; 3] {
+        let pixel = self.mixer.pixel(top.0, top.1);
+        let below = self.below[top.0];
+        let single = match self.mixer.groups.pixel(object.0, object.1) {
+            None => (below >> next.0 & 1 == 0).then_some(pixel),
+            Some((sprite, shade)) if self.mixer.covers(sprite, pixel) => {
+                let opaque = !sprite.reverse || self.under >> top.0 & 1 == 0;
+                (opaque && !shade).then_some(sprite)
+            }
+            // The object pixel may replace the lower of the two.
+            Some(_) => (below == 0).then_some(pixel),
+        };
+        match single {
+            Some(pixel) => drive(self.mixer.rgb(pixel), false),
+            None => self
+                .mixer
+                .mix(pixel, self.mixer.pixel(next.0, next.1), object),
+        }
     }
 }

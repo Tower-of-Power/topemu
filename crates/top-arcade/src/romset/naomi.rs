@@ -177,7 +177,8 @@ pub const DRIVER: DriverInfo = DriverInfo {
     // 11: Holly asks the SH-4 for each channel 2 unit once.
     // 12: a read that a cache covers gets the content of the boot memory.
     // 13: a cartridge port that no part drives reads all ones.
-    epoch: 13,
+    // 14: each byte on the JVS line takes its time, in both directions.
+    epoch: 14,
     clock: ClockRatio::new(GRID_HZ, 1),
     screen: ScreenSpec {
         width: 858,
