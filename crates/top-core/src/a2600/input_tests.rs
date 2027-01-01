@@ -1524,6 +1524,8 @@ fn a2600_latch_closed_on_the_clock_a_light_pulse_ends_reads_high() {
     // The pulse of an aim at column 80 is low in clocks 169 to 183.
     for (closes, high) in [(183, 0), (184, 1)] {
         let mut ports = Ports::new(config, None);
+        // The latches are low at power-on until a write opens them.
+        ports.vblank(config, 0xff, 0, 0);
         ports.guns[0].as_mut().unwrap().input(80, 100, false, false);
         for x in 0..=closes {
             let seen = ports.guns[0].as_mut().unwrap().colour_clock(x, 100, lit);
