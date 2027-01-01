@@ -1455,6 +1455,7 @@
 //! [U-1456]: archived source
 //! [U-1457]: archived source
 //! [U-1458]: archived source
+//!
 //! [U-6600]: https://github.com/Tower-of-Power/topemu/blob/main/docs/unknowns/U-6600-a2600-xg1-trigger-and-offset.md
 
 use top_state::Pod;
