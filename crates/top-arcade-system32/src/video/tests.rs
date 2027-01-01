@@ -314,7 +314,7 @@ fn painted_dots_match_the_mixer() {
             };
             let (top, next) = (dot(pair[1]), dot(pair[0]));
             let [low, high, flags, pick] = noise(&mut seed).to_le_bytes();
-            let raw = if pick & 3 == 0 {
+            let raw = if pick.trailing_zeros() >= 2 {
                 0x7fff | u16::from(pick & 128) << 8
             } else {
                 u16::from_le_bytes([low, high])
