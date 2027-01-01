@@ -661,6 +661,7 @@ fn a_launch_shows_loading_on_its_entry_and_in_the_status_bar() {
             title: "Comet Courier".into(),
             game: Some(GameId(2)),
             elapsed,
+            cloud_file: None,
         })
     };
     let model = ShellModel::default();
@@ -689,6 +690,28 @@ fn a_launch_shows_loading_on_its_entry_and_in_the_status_bar() {
     let state = gallery.settled(model);
     state.node(Role::Label, "Loading Comet Courier… 3 s");
     state.dump("launching");
+
+    // A file that is only in the cloud is named, and the player can give up.
+    gallery.shell.set_launching(Some(Launching {
+        cloud_file: Some("Comet Courier.chd".into()),
+        ..launching(75.).unwrap()
+    }));
+    let state = gallery.settled(model);
+    state.node(
+        Role::Label,
+        "Loading Comet Courier… 75 s, downloading Comet Courier.chd from the cloud",
+    );
+    state.dump("launching-cloud");
+    let click = state.click(Role::Button, "Cancel launch");
+    let clicked = gallery.frame(model, [click], |_, _| {});
+    assert!(
+        clicked
+            .output
+            .commands
+            .contains(&ShellCommand::CancelLaunch),
+        "{:?}",
+        clicked.output.commands
+    );
 
     gallery.shell.library.view.mode = ViewMode::Grid;
     let grid = gallery.settled(model);
@@ -3168,6 +3191,7 @@ fn atari_2600_controllers_page_offers_the_pointing_devices_and_the_keyboard() {
         "Atari mouse",
         "Amiga mouse",
         "MindLink",
+        "XG-1 light gun",
         "CompuMate keyboard",
     ] {
         assert!(

@@ -219,7 +219,7 @@ mod tests {
         fs::write(&marker, CPS3_MARKER).unwrap();
         let config = Config::default();
         let content = RUNTIME
-            .whole_set(&marker, &scratch.0, &config, false)
+            .whole_set(&marker, &scratch.0, &config, false, None)
             .unwrap()
             .unwrap();
         let key = crate::content_key::image(CPS3_MARKER);

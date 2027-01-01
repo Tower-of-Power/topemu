@@ -4,17 +4,23 @@
 
 use super::{Error, Resolved};
 use crate::disc::{ImportOptions, StreamOptions, stream_disc};
+use std::path::Path;
 use top_core::{
     CdMedia,
     arcade::{ChdKind, DriverRegistry},
 };
 
 /// Open the CD-ROM of a set. `None` for a set without one. This reads the whole
-/// disc once for its identity, so call it only to start the set.
+/// disc for its identity, unless `cache` has it from an earlier start. Call it
+/// only to start the set.
 ///
 /// # Errors
 /// A disc that is absent, or that cannot be read as a CD-ROM.
-pub fn open(registry: &DriverRegistry, set: &Resolved) -> Result<Option<CdMedia>, Error> {
+pub fn open(
+    registry: &DriverRegistry,
+    set: &Resolved,
+    cache: Option<&Path>,
+) -> Result<Option<CdMedia>, Error> {
     let layout = registry.resolve(set.game.set)?;
     let cd = layout
         .disks
@@ -28,7 +34,11 @@ pub fn open(registry: &DriverRegistry, set: &Resolved) -> Result<Option<CdMedia>
         .iter()
         .find(|path| path.file_stem().is_some_and(|stem| stem == entry.name))
         .ok_or(Error::MissingDisk(entry.name))?;
-    let disc = stream_disc(path, &ImportOptions::new(), &StreamOptions::default())
+    let streaming = StreamOptions {
+        cache_dir: cache.map(Path::to_owned),
+        ..StreamOptions::default()
+    };
+    let disc = stream_disc(path, &ImportOptions::new(), &streaming)
         .map_err(|error| Error::UnreadableDisk(entry.name, error.to_string()))?;
     Ok(Some(disc.into_parts().0))
 }

@@ -310,14 +310,15 @@ pub struct Sh4PlayConfig {
 }
 
 impl Sh4PlayConfig {
-    /// Default configuration for SH-4 Play execution: enabled, 4096-entry LRU
+    /// Default configuration for SH-4 Play execution: enabled, 16,384-entry LRU
     /// cache, 32-instruction basic blocks, idle-loop collapse and direct-RAM
-    /// fast memory enabled.
+    /// fast memory enabled. One second of a game can use almost 20,000 blocks
+    /// (`docs/research/dc/performance.md`, "Size of the block cache").
     #[must_use]
     pub const fn new() -> Self {
         Self {
             enabled: true,
-            cache_capacity: 4096,
+            cache_capacity: 1 << 14,
             eviction_policy: EvictionPolicy::Lru,
             max_block_instructions: MAX_BLOCK_OPS,
             allow_idle_collapse: true,

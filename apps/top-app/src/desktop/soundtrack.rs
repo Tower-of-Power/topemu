@@ -1803,7 +1803,7 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
             .as_ref()
             .and_then(|local| crate::pairing::saved(config, &local.save_key))
             .map(str::to_owned);
-        let streaming = crate::launch::ngcd::stream_options(&self.folders, config);
+        let streaming = crate::launch::ngcd::stream_options(&self.folders);
         let cancel = Arc::new(AtomicBool::new(false));
         let flag = cancel.clone();
         let wake = self.library_data.repaint.clone();
@@ -1876,9 +1876,8 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
     ) -> io::Result<Loading> {
         let config = &self.config.settings;
         let bios_dir = self.folders.path(DataFolder::Bios, config);
-        let root_dir = self.folders.path(DataFolder::Root, config);
-        let cache_dir = root_dir.join("Cache/neogeo-music");
-        let games_dir = root_dir.join("Cache/games");
+        let cache_dir = self.folders.cache(crate::folders::cache::NEOGEO_MUSIC);
+        let games_dir = self.folders.cache(crate::folders::cache::GAMES);
         let db_tracks = self
             .shell
             .library

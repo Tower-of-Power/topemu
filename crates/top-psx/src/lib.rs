@@ -23,6 +23,7 @@
 //! | [`dma`] | the seven DMA channels with their control and interrupt registers |
 //! | [`timers`] | the three 16-bit timers |
 //! | [`sio0`] | the controller and memory card port |
+//! | [`sio0_pins`] | the clock and data lines of that port, edge by edge |
 //! | [`sockets`] | the two controller ports and card slots, joined to that port |
 //! | [`pad`] | the digital pad |
 //! | [`card`] | the memory card |
@@ -72,6 +73,7 @@ pub mod memctl;
 pub mod memory;
 pub mod pad;
 pub mod sio0;
+pub mod sio0_pins;
 pub mod sio1;
 pub mod sockets;
 pub mod timers;
@@ -88,6 +90,7 @@ pub use memctl::{AccessTime, CommonDelay, DelaySize, MemoryControl, RamBanks, Re
 pub use memory::MemoryProfile;
 pub use pad::DigitalPad;
 pub use sio0::ControllerPort;
+pub use sio0_pins::{ByteShift, ClockEdge};
 pub use sio1::{SerialPort, SerialTransceiver};
 pub use sockets::{FrontLines, FrontSockets};
 pub use timers::{ClockSource, Gate, Hits, Timer, Timers, Which};

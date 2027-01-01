@@ -12,6 +12,9 @@ struct Flat {
     bytes: Vec<u8>,
     source: u8,
     refused: u64,
+    /// Whole transfers that the memory took.
+    reads: u64,
+    writes: u64,
 }
 
 fn place(address: u32, bytes: u8) -> Option<core::ops::Range<usize>> {
@@ -52,6 +55,7 @@ impl Direct for Flat {
             self.refused += 1;
             return None;
         };
+        self.reads += 1;
         let mut data = [0; 8];
         data[..range.len()].copy_from_slice(&self.bytes[range]);
         Some(u64::from_le_bytes(data))
@@ -62,6 +66,7 @@ impl Direct for Flat {
             self.refused += 1;
             return false;
         };
+        self.writes += 1;
         let count = range.len();
         self.bytes[range].copy_from_slice(&data.to_le_bytes()[..count]);
         true
@@ -110,6 +115,8 @@ fn start(variant: Variant, seed: &mut u32) -> (V60, Flat) {
         bytes,
         source: noise(seed) as u8,
         refused: 0,
+        reads: 0,
+        writes: 0,
     };
     (cpu, flat)
 }
@@ -118,6 +125,7 @@ fn start(variant: Variant, seed: &mut u32) -> (V60, Flat) {
 fn whole_transfers_leave_the_state_of_single_strobes() {
     let mut seed = 0x5279_0060;
     let (mut retired, mut refused, mut stopped) = (0_u32, 0, 0);
+    let (mut reads, mut writes) = (0, 0);
     for round in 0..600 {
         let variant = [SMALL, Variant::Upd70616, LARGE][round % 3];
         let (mut cpu, mut memory) = start(variant, &mut seed);
@@ -158,10 +166,13 @@ fn whole_transfers_leave_the_state_of_single_strobes() {
         }
         assert!(memory.bytes == reference.bytes, "round {round}");
         refused += memory.refused;
+        reads += memory.reads;
+        writes += memory.writes;
     }
     // Each path has to take part, or the comparison proves nothing.
     assert!(
         retired > 20_000 && refused > 2_000 && stopped < 20_000,
         "{retired} {refused} {stopped}"
     );
+    assert!(reads > 5_000 && writes > 100, "{reads} {writes}");
 }

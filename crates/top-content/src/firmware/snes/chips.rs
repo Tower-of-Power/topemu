@@ -652,7 +652,8 @@ pub fn resolve_chip(
     folder: Option<&Path>,
 ) -> Result<FoundChip, ChipFirmwareError> {
     match (chosen, folder) {
-        (Some(path), _) => read_chip(chip, path),
+        // The other half of a chip can be in any file beside the chosen one.
+        (Some(path), _) => local_first(|| read_chip(chip, path), Result::is_ok),
         (None, Some(folder)) => local_first(
             || ChipFolder::scan_recipes(folder, &[Recipe::of(chip)]).firmware(chip),
             Result::is_ok,

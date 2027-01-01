@@ -17,13 +17,13 @@ use std::{
 
 use top_content::Family;
 use top_runtime::{attachment::Attachment, config::Config, input::InputProvider};
-use top_ui::{
-    game_list::{CartridgeHashes, DatabaseGame, GameId},
-    settings::DataFolder,
-};
+use top_ui::game_list::{CartridgeHashes, DatabaseGame, GameId};
 
 use super::Desktop;
-use crate::{folders::Folders, games_index};
+use crate::{
+    folders::{Folders, cache},
+    games_index,
+};
 
 type Records = HashMap<[u8; 20], DatabaseGame>;
 const INDEX_TTL: Duration = Duration::from_secs(3600);
@@ -116,9 +116,7 @@ impl LibraryData {
         if jobs.is_empty() {
             return;
         }
-        let dir = folders
-            .path(DataFolder::Root, &config)
-            .join("Cache/library-hashes");
+        let dir = folders.cache(cache::HASHES);
         let (send, results) = mpsc::channel();
         let visible = Arc::new(Mutex::new(visible.to_vec()));
         let priority = visible.clone();
@@ -393,10 +391,7 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
                 self.config.settings.clone(),
             );
         }
-        let cache_dir = self
-            .folders
-            .path(DataFolder::Root, &self.config.settings)
-            .join("Cache/games");
+        let cache_dir = self.folders.cache(cache::GAMES);
         let root_changed = self
             .library_data
             .ensure_indexes(cache_dir, self.database_online.clone());
