@@ -325,6 +325,18 @@ impl Opener for Host {
                 .unwrap();
                 self.board("Dreamcast", core, top_session::DcSession::cut)
             }
+            "psx" => {
+                use top_core::psx::{ConsoleProfile, ConsoleRegion, DiscSet, MainBoard};
+                let core = top_session::PsxSession::boot(
+                    ConsoleProfile::new(MainBoard::Pu18, ConsoleRegion::NorthAmerica),
+                    vec![0; 0x8_0000].into(),
+                    DiscSet::default(),
+                    [None; 2],
+                    INSTANCE,
+                )
+                .unwrap();
+                self.board("PlayStation", core, top_session::PsxSession::cut)
+            }
             "coleco" => {
                 let mut core = ColecoSession::boot(
                     ColecoBoot {
@@ -512,6 +524,44 @@ fn dreamcast_pad_uses_the_declared_buttons_and_centres_the_stick() {
         )
         .is_err()
     );
+}
+
+#[test]
+fn playstation_pad_takes_the_retropad_names() {
+    let (mut server, record) = open("psx");
+    let names = [
+        "b", "y", "select", "start", "up", "down", "left", "right", "a", "x", "l", "r", "l2", "r2",
+    ];
+    for (bit, name) in names.into_iter().enumerate() {
+        call(&mut server, "input.set", json!({"buttons":[name]})).unwrap();
+        assert_eq!(record.borrow().now.stick.actions, 1 << bit, "{name}");
+    }
+    call(
+        &mut server,
+        "input.tap",
+        json!({"buttons":["start", "b"],"hold_frames":2,"wait_frames":1}),
+    )
+    .unwrap();
+    let held: Vec<_> = record
+        .borrow()
+        .fields
+        .iter()
+        .map(|field| field.stick.actions)
+        .collect();
+    assert_eq!(held, [9, 9, 0]);
+
+    call(
+        &mut server,
+        "input.set",
+        json!({"port":1,"buttons":["start"]}),
+    )
+    .unwrap();
+    for refused in [
+        json!({"buttons":["l3"]}),
+        json!({"port":2,"buttons":["start"]}),
+    ] {
+        assert!(call(&mut server, "input.set", refused).is_err());
+    }
 }
 
 // Write work RAM and upper 2M Word RAM, then read the latter through a mirror.
