@@ -1242,6 +1242,7 @@ mod tests {
         let cps = crate::game_key(b"sf2ee");
         let frogger = crate::game_key(b"froggers1");
         let patrol = crate::game_key(b"mpatrol");
+        let football = crate::game_key(b"vs10yard");
         let atomiswave = crate::game_key(b"dolphin");
         let naomi = crate::game_key(b"virnba");
         let mvs = format!("arcade-set-{}", "0".repeat(64));
@@ -1249,6 +1250,7 @@ mod tests {
             (&cps, "arcade_dip_", 24),
             (&frogger, "arcade_frogger_dip_", 8),
             (&patrol, "arcade_", 11),
+            (&football, "arcade_", 12),
             (&atomiswave, "arcade_sw", 2),
             (&naomi, "arcade_sw1_1", 1),
             (&test, "arcade_", 2),

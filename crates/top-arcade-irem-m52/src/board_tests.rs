@@ -10,12 +10,12 @@ use top_state::{
 use top_time::Time;
 
 use crate::{
-    Board, Event, FRAME_TICKS, HEIGHT, Inputs, LINE_TICKS, RegionError, Regions, Scalars, WIDTH,
-    m52::{CONTROL, FLIP},
-    samples,
-    tests::program,
+    Board, Event, FRAME_TICKS, Inputs, LINE_TICKS, RegionError, Regions, Scalars, Video::M52,
+    m52::CONTROL, map::FLIP, samples, tests::program,
 };
 
+const WIDTH: usize = 240;
+const HEIGHT: usize = 252;
 const BLACK: [u8; 3] = [0; 3];
 const RED: [u8; 3] = [255, 0, 0];
 const GREEN: [u8; 3] = [0, 255, 0];
@@ -51,7 +51,7 @@ fn regions() -> Regions {
 
 fn boot(mut regions: Regions, code: &[u8]) -> Board {
     regions.main[..code.len()].copy_from_slice(code);
-    let mut board = Board::new(regions, [0xfe, 0xfd]).unwrap();
+    let mut board = Board::new(M52, regions, [0xfe, 0xfd]).unwrap();
     board.hw.regs.video[CONTROL] = 0x20;
     board
 }
@@ -303,8 +303,12 @@ fn busy() -> Board {
 }
 
 fn machine() -> Synced<Board> {
+    synced(busy())
+}
+
+pub(crate) fn synced(board: Board) -> Synced<Board> {
     Synced::new(
-        busy(),
+        board,
         NonZeroU64::MIN,
         &MachineIdentity {
             fingerprint: [5; 16],
@@ -317,7 +321,7 @@ fn machine() -> Synced<Board> {
     .unwrap()
 }
 
-fn save(board: &mut Synced<Board>) -> Vec<u8> {
+pub(crate) fn save(board: &mut Synced<Board>) -> Vec<u8> {
     board.set_cut(Time::arcade(board.sys.tick()));
     let mut data = vec![0; size_bound(board)];
     let mut scratch = Scratch::new(board.sys.scalars());
@@ -325,7 +329,7 @@ fn save(board: &mut Synced<Board>) -> Vec<u8> {
     data
 }
 
-fn record(board: &mut Board, ticks: u64) -> Vec<(u64, i16)> {
+pub(crate) fn record(board: &mut Board, ticks: u64) -> Vec<(u64, i16)> {
     let mut out = Vec::new();
     board.advance(ticks, |at, event| {
         out.push(match event {
@@ -400,10 +404,16 @@ fn reset_keeps_the_clock_the_ram_and_the_text_scroll() {
 fn bad_sockets_and_states_are_refused() {
     let mut short = regions();
     short.proms = vec![0; 0x33f].into();
-    assert_eq!(Board::new(short, [0; 2]).err(), Some(RegionError::Proms));
+    assert_eq!(
+        Board::new(M52, short, [0; 2]).err(),
+        Some(RegionError::Proms)
+    );
     let mut short = regions();
     short.main = vec![0; 0x2000].into();
-    assert_eq!(Board::new(short, [0; 2]).err(), Some(RegionError::Main));
+    assert_eq!(
+        Board::new(M52, short, [0; 2]).err(),
+        Some(RegionError::Main)
+    );
 
     let mut board = busy();
     for _ in 0..1_500 {
@@ -423,7 +433,7 @@ fn bad_sockets_and_states_are_refused() {
     };
     invalid(|state| state.regs.video[FLIP] = 2);
     invalid(|state| state.regs.tick += LINE_TICKS);
-    let other = Board::new(regions(), [0xfe, 0xfc]).unwrap();
+    let other = Board::new(M52, regions(), [0xfe, 0xfc]).unwrap();
     assert_eq!(
         Board::validate(&board.scalars(), other.config()),
         Err(StateError::Identity)

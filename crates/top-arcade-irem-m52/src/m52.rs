@@ -19,8 +19,6 @@
 //! 8400–87ff RW   text colours: bits 0–6 colour, bit 7 code bit 8
 //! 8800–8fff R    check of the near background position (quirk 1)
 //! c800–cfff W    sprites, 1 KiB twice, the first 256 bytes are in use
-//! d000–d7ff W    A1–A0 = 0 sound command, 1 flip (bit 0) and coin meters
-//! d000–d7ff R    A2–A0 = 0–2 contacts, 3 and 4 DIP switches
 //! e000–e7ff RW   work RAM
 //!
 //! I/O, write only, by A7–A5:
@@ -58,8 +56,6 @@
 //!    green, and 470 and 220 Ω two bits of blue. The sprite PROM has red and
 //!    blue exchanged, and a 470 Ω load on each gun.
 //!
-//! The coin meters are decoded and go nowhere.
-//!
 //! ## Known unknowns
 //!
 //! - [U-6582](../../../docs/unknowns/U-6582-m52-scroll-check.md) — what else the scroll board
@@ -74,7 +70,11 @@
 //! - \[1] MAME `f34f02505e32c1993c6a782b6814232cbfc74e36`,
 //!   `src/mame/irem/m52.cpp:163-283,310-656,885-965`.
 
-use crate::{HEIGHT, Hardware, RegionError, Regions, TOP, WIDTH};
+use crate::{
+    Hardware, Memory, RegionError, Regions, Screen,
+    colour::{colour_bgr, pixel, sprite_colour},
+    map::FLIP,
+};
 use alloc::{boxed::Box, vec, vec::Vec};
 
 /// Registers of the video board, in the order of the saved state.
@@ -84,13 +84,21 @@ pub(crate) const NEAR_Y: usize = 2;
 pub(crate) const FAR_X: usize = 3;
 pub(crate) const FAR_Y: usize = 4;
 pub(crate) const CONTROL: usize = 5;
-/// 1 mirrors the picture.
-pub(crate) const FLIP: usize = 6;
-pub(crate) const REGISTERS: usize = 7;
 
-pub(crate) const TEXT_RAM: usize = 0x800;
-pub(crate) const SPRITE_RAM: usize = 0x400;
-pub(crate) const WORK_RAM: usize = 0x800;
+pub(crate) const SCREEN: Screen = Screen {
+    width: WIDTH,
+    height: HEIGHT,
+    top: TOP,
+};
+pub(crate) const MEMORY: Memory = Memory {
+    program: 0x4000,
+    work: 0x800,
+    text: 0x800,
+    sprites: 0x400,
+};
+const WIDTH: usize = 240;
+const HEIGHT: usize = 252;
+const TOP: usize = 22;
 
 /// First entry of each layer in [`Art::colours`].
 const SPRITE_COLOURS: u16 = 512;
@@ -115,42 +123,6 @@ pub(crate) struct Art {
     clear: [bool; 256],
 }
 
-/// Output of one gun for the set bits of `value`. The weights are in units of
-/// 1/256.
-fn gun(value: u8, weights: &[u32]) -> u8 {
-    let sum: u32 = (0..)
-        .zip(weights)
-        .map(|(bit, weight)| u32::from((value >> bit) & 1) * weight)
-        .sum();
-    ((sum + 128) >> 8).to_le_bytes()[0]
-}
-
-fn tile_colour(prom: u8) -> [u8; 3] {
-    const THREE: [u32; 3] = [8_508, 18_101, 38_671];
-    const TWO: [u32; 2] = [20_814, 44_466];
-    [
-        gun(prom, &THREE),
-        gun(prom >> 3, &THREE),
-        gun(prom >> 6, &TWO),
-    ]
-}
-
-fn sprite_colour(prom: u8) -> [u8; 3] {
-    const THREE: [u32; 3] = [6_661, 14_172, 30_276];
-    const TWO: [u32; 2] = [15_782, 33_716];
-    [
-        gun(prom >> 6, &TWO),
-        gun(prom >> 3, &THREE),
-        gun(prom, &THREE),
-    ]
-}
-
-/// Bit 7 first.
-fn pixel(high: u8, low: u8, column: usize) -> u8 {
-    let shift = 7 - column;
-    ((high >> shift) & 1) << 1 | ((low >> shift) & 1)
-}
-
 impl Art {
     pub(crate) fn new(regions: &Regions) -> Result<Self, RegionError> {
         for (region, size, error) in [
@@ -165,7 +137,7 @@ impl Art {
         }
         let (low, high) = regions.text.split_at(0x1000);
         let text = (0..512 * 64)
-            .map(|at| pixel(high[at / 8], low[at / 8], at % 8))
+            .map(|at| pixel([high[at / 8], low[at / 8]], at % 8))
             .collect();
         let (high, low) = regions.sprites.split_at(0x1000);
         let sprites = (0..128 * 256)
@@ -173,23 +145,23 @@ impl Art {
                 // The right half of a sprite follows its left half.
                 let (row, column) = (at / 16 % 16, at % 16);
                 let byte = at / 256 * 32 + column / 8 * 16 + row;
-                pixel(high[byte], low[byte], column % 8)
+                pixel([high[byte], low[byte]], column % 8)
             })
             .collect();
         let images = (0..3 * IMAGE_LINES * 256)
             .map(|at| {
                 let byte = regions.backgrounds[at / 4];
-                pixel(byte << 4, byte, at % 4)
+                pixel([byte << 4, byte], at % 4)
             })
             .collect();
 
         let proms = &regions.proms;
         let (background, sprite, lookup) = (&proms[0x200..], &proms[0x220..], &proms[0x240..]);
         let entries = || lookup.iter().map(|&entry| usize::from(entry & 31));
-        let mut colours: Vec<_> = proms[..0x200].iter().map(|&v| tile_colour(v)).collect();
+        let mut colours: Vec<_> = proms[..0x200].iter().map(|&v| colour_bgr(v)).collect();
         colours.extend(entries().map(|entry| sprite_colour(sprite[entry])));
         colours.extend(
-            [0, 4, 8, 12, 0, 1, 2, 3, 0, 17, 18, 19].map(|entry| tile_colour(background[entry])),
+            [0, 4, 8, 12, 0, 1, 2, 3, 0, 17, 18, 19].map(|entry| colour_bgr(background[entry])),
         );
         let mut clear = [false; 256];
         for (clear, entry) in clear.iter_mut().zip(entries()) {
@@ -205,54 +177,37 @@ impl Art {
     }
 }
 
-impl Hardware {
-    pub(crate) fn read(&self, addr: usize) -> u8 {
-        match addr {
-            0..=0x3fff => self.main[addr],
-            0x8000..=0x87ff => self.text.bytes()[addr & 0x7ff],
-            0x8800..=0x8fff => {
-                let x = self.regs.video[NEAR_X];
-                let ones: u8 = (0..7).map(|bit| (x >> bit) & 1).sum();
-                ones ^ (x >> 7)
-            }
-            0xd000..=0xd7ff => match addr & 7 {
-                port @ 0..=2 => !self.regs.contacts[port],
-                bank @ 3..=4 => self.dips[bank - 3],
-                _ => 0xff,
-            },
-            0xe000..=0xe7ff => self.work.bytes()[addr & 0x7ff],
-            _ => 0xff,
+pub(crate) fn read(hw: &Hardware, addr: usize) -> u8 {
+    match addr {
+        0x8000..=0x87ff => hw.text.bytes()[addr & 0x7ff],
+        0x8800..=0x8fff => {
+            let x = hw.regs.video[NEAR_X];
+            let ones: u8 = (0..7).map(|bit| (x >> bit) & 1).sum();
+            ones ^ (x >> 7)
         }
+        _ => 0xff,
     }
+}
 
-    /// Returns whether the byte is a sound command.
-    pub(crate) fn write(&mut self, addr: usize, data: u8) -> bool {
-        match addr {
-            0x8000..=0x87ff => assert!(self.text.set(addr & 0x7ff, data)),
-            0xc800..=0xcfff => assert!(self.sprites.set(addr & 0x3ff, data)),
-            0xd000..=0xd7ff => match addr & 3 {
-                0 => return true,
-                1 => self.regs.video[FLIP] = (data ^ !self.dips[1]) & 1,
-                _ => {}
-            },
-            0xe000..=0xe7ff => assert!(self.work.set(addr & 0x7ff, data)),
-            _ => {}
-        }
-        false
+pub(crate) fn write(hw: &mut Hardware, addr: usize, data: u8) {
+    match addr {
+        0x8000..=0x87ff => assert!(hw.text.set(addr & 0x7ff, data)),
+        0xc800..=0xcfff => assert!(hw.sprites.set(addr & 0x3ff, data)),
+        _ => {}
     }
+}
 
-    pub(crate) fn output(&mut self, port: usize, data: u8) {
-        let register = match port >> 5 {
-            0 => SCROLL,
-            2 => NEAR_X,
-            3 => NEAR_Y,
-            4 => FAR_X,
-            5 => FAR_Y,
-            6 => CONTROL,
-            _ => return,
-        };
-        self.regs.video[register] = data;
-    }
+pub(crate) fn output(hw: &mut Hardware, port: usize, data: u8) {
+    let register = match port >> 5 {
+        0 => SCROLL,
+        2 => NEAR_X,
+        3 => NEAR_Y,
+        4 => FAR_X,
+        5 => FAR_Y,
+        6 => CONTROL,
+        _ => return,
+    };
+    hw.regs.video[register] = data;
 }
 
 type Line = [u16; WIDTH];
