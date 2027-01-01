@@ -292,7 +292,7 @@ fn painted_dots_match_the_mixer() {
     let mut v = Video::new();
     scatter(&mut v.palette, &mut seed, false);
     // Dots with a colour of their own, and dots that are blended or shaded.
-    let mut seen = [0; 2];
+    let mut kinds = [0; 2];
     for case in 0..6000 {
         for byte in &mut v.control.mixer {
             *byte = noise(&mut seed).to_le_bytes()[1];
@@ -327,10 +327,10 @@ fn painted_dots_match_the_mixer() {
                 "case {case}, {top:?} over {next:?}, object {raw:04x} {flags:02x}"
             );
             let alone = mixer.mix(pixel(top), pixel((mixer::EMPTY, 0)), (0xffff, 0));
-            seen[usize::from(alone == model)] += 1;
+            kinds[usize::from(alone == model)] += 1;
         }
     }
-    assert!(seen.iter().all(|&dots| dots > 4000), "{seen:?}");
+    assert!(kinds.iter().all(|&dots| dots > 4000), "{kinds:?}");
 }
 
 /// Values at which an unmasked register would leave its memory.
