@@ -171,7 +171,7 @@ struct At {
 
 /// The CPU. The board calls [`Cpu::step`] once per instruction.
 ///
-/// Only the snapshot is state. The other two fields follow from it, and each
+/// Only the snapshot is state. The other fields follow from it, and each
 /// change of the cache, `SR`, `CAUSE`, the interrupt line or the cache control
 /// word brings them up to date.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -181,6 +181,9 @@ pub struct Cpu {
     /// Kernel mode, cache enabled and no interrupt to take. A fetch then only
     /// has to find its address in `ready`.
     plain: bool,
+    /// Kernel mode, cache not isolated. An aligned access then goes to the
+    /// board, if it is not for the cache control word.
+    direct: bool,
 }
 
 impl Default for Cpu {
@@ -193,12 +196,14 @@ impl Cpu {
     /// A CPU in its reset state.
     #[must_use]
     pub const fn new() -> Self {
-        // The cache is off after a reset.
-        Self {
+        let mut cpu = Self {
             s: Snapshot::RESET,
             ready: Ready::EMPTY,
             plain: false,
-        }
+            direct: false,
+        };
+        cpu.follow_mode();
+        cpu
     }
 
     /// Applies a reset. The external interrupt line keeps its level.
@@ -218,9 +223,10 @@ impl Cpu {
 
     /// The same after a change outside the cache contents.
     const fn follow_mode(&mut self) {
-        self.plain = self.s.bcc & BCC_CACHE_ENABLE != 0
-            && self.s.sr & cop0::SR_KUC == 0
-            && !cop0::interrupt_pending(&self.s);
+        let kernel = self.s.sr & cop0::SR_KUC == 0;
+        self.plain =
+            kernel && self.s.bcc & BCC_CACHE_ENABLE != 0 && !cop0::interrupt_pending(&self.s);
+        self.direct = kernel && !self.isolated();
     }
 
     /// Address of the next instruction.
@@ -363,19 +369,34 @@ impl Cpu {
     /// Executes instructions until [`Bus::spend`] asks for a stop, at least
     /// one. Each is a [`Cpu::step`]. Returns their number.
     pub fn run<B: Bus, C: Coprocessor>(&mut self, bus: &mut B, cop2: &mut C) -> u32 {
+        self.repeat(bus, cop2, false).0
+    }
+
+    /// Executes one instruction, or enters one exception.
+    pub fn step<B: Bus, C: Coprocessor>(&mut self, bus: &mut B, cop2: &mut C) -> Step {
+        self.repeat(bus, cop2, true).1
+    }
+
+    /// The only loop over instructions, so that the code of an instruction
+    /// exists once and inside it. Returns how many ran, and the last.
+    fn repeat<B: Bus, C: Coprocessor>(
+        &mut self,
+        bus: &mut B,
+        cop2: &mut C,
+        once: bool,
+    ) -> (u32, Step) {
         let mut steps = 1;
         loop {
-            let cycles = self.step(bus, cop2).cycles;
-            if !bus.spend(cycles) {
-                return steps;
+            let step = self.instruction(bus, cop2);
+            if once || !bus.spend(step.cycles) {
+                return (steps, step);
             }
             steps += 1;
         }
     }
 
-    /// Executes one instruction, or enters one exception.
     #[inline]
-    pub fn step<B: Bus, C: Coprocessor>(&mut self, bus: &mut B, cop2: &mut C) -> Step {
+    fn instruction<B: Bus, C: Coprocessor>(&mut self, bus: &mut B, cop2: &mut C) -> Step {
         let pc = self.s.pc;
         let (in_slot, taken) = (self.s.slot, self.s.slot_taken);
         let index = icache::word_index(pc);
@@ -548,7 +569,7 @@ impl Cpu {
     }
 
     #[inline]
-    fn isolated(&self) -> bool {
+    const fn isolated(&self) -> bool {
         self.s.sr & cop0::SR_ISC != 0
     }
 
@@ -586,7 +607,25 @@ impl Cpu {
         }
     }
 
+    #[inline]
     fn load<B: Bus>(&self, bus: &mut B, address: u32, width: Width) -> Result<u32, Fault> {
+        if self.direct && address & width.alignment() == 0 && address != CACHE_CONTROL {
+            Self::load_bus(bus, address, width)
+        } else {
+            self.load_checked(bus, address, width)
+        }
+    }
+
+    #[inline]
+    fn load_bus<B: Bus>(bus: &mut B, address: u32, width: Width) -> Result<u32, Fault> {
+        bus.load(address, width)
+            .map(|value| value & width.mask())
+            .map_err(|_| Fault::new(Excode::BusData))
+    }
+
+    /// A load with every rule about its address and the cache.
+    #[inline(never)]
+    fn load_checked<B: Bus>(&self, bus: &mut B, address: u32, width: Width) -> Result<u32, Fault> {
         self.check(address, width.alignment(), Excode::AddressLoad)?;
         if self.isolated() {
             // Note 11; sub-word reads are U-4504.
@@ -600,12 +639,33 @@ impl Cpu {
         if address == CACHE_CONTROL {
             return Ok(self.s.bcc);
         }
-        bus.load(address, width)
-            .map(|value| value & width.mask())
+        Self::load_bus(bus, address, width)
+    }
+
+    #[inline]
+    fn store<B: Bus>(
+        &mut self,
+        bus: &mut B,
+        address: u32,
+        width: Width,
+        value: u32,
+    ) -> Result<(), Fault> {
+        if self.direct && address & width.alignment() == 0 && address != CACHE_CONTROL {
+            Self::store_bus(bus, address, width, value)
+        } else {
+            self.store_checked(bus, address, width, value)
+        }
+    }
+
+    #[inline]
+    fn store_bus<B: Bus>(bus: &mut B, address: u32, width: Width, value: u32) -> Result<(), Fault> {
+        bus.store(address, width, value)
             .map_err(|_| Fault::new(Excode::BusData))
     }
 
-    fn store<B: Bus>(
+    /// A store with every rule about its address and the cache.
+    #[inline(never)]
+    fn store_checked<B: Bus>(
         &mut self,
         bus: &mut B,
         address: u32,
@@ -623,8 +683,7 @@ impl Cpu {
             self.follow_mode();
             return Ok(());
         }
-        bus.store(address, width, value)
-            .map_err(|_| Fault::new(Excode::BusData))
+        Self::store_bus(bus, address, width, value)
     }
 
     fn store_partial<B: Bus>(

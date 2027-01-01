@@ -954,6 +954,61 @@ fn a_cached_loop_still_sees_interrupts_and_the_mode() {
     assert_eq!(code(machine.step()), Some(Excode::AddressLoad));
 }
 
+/// RAM that ends a run after `left` instructions.
+#[derive(Default)]
+struct Budget {
+    ram: Ram,
+    left: u32,
+    cycles: Vec<u32>,
+}
+
+impl Bus for Budget {
+    fn fetch(&mut self, address: u32) -> Result<u32, BusFault> {
+        self.ram.fetch(address)
+    }
+
+    fn load(&mut self, address: u32, width: Width) -> Result<u32, BusFault> {
+        self.ram.load(address, width)
+    }
+
+    fn store(&mut self, address: u32, width: Width, value: u32) -> Result<(), BusFault> {
+        self.ram.store(address, width, value)
+    }
+
+    fn store_partial(&mut self, address: u32, value: u32, mask: u32) -> Result<(), BusFault> {
+        self.ram.store_partial(address, value, mask)
+    }
+
+    fn spend(&mut self, cycles: u32) -> bool {
+        self.cycles.push(cycles);
+        self.left -= 1;
+        self.left > 0
+    }
+}
+
+#[test]
+fn a_run_does_what_its_steps_do() {
+    let mut stepped = counting_loop(0x900);
+    let cycles: Vec<u32> = (0..45).map(|_| stepped.step().cycles).collect();
+
+    let Machine {
+        mut cpu,
+        ram,
+        mut cop2,
+    } = counting_loop(0x900);
+    let mut budget = Budget {
+        ram,
+        ..Budget::default()
+    };
+    for count in [1, 13, 31] {
+        budget.left = count;
+        assert_eq!(cpu.run(&mut budget, &mut cop2), count);
+    }
+    assert!(cpu == stepped.cpu);
+    assert_eq!(budget.cycles, cycles);
+    assert_eq!(budget.ram.log, stepped.ram.log);
+}
+
 #[test]
 fn stale_code_runs_until_the_cache_is_flushed() {
     let routine = 0x8000_2000;
