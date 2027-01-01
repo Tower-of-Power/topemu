@@ -53,7 +53,24 @@ impl Hardware {
         }
     }
 
+    /// Whether a byte changes what the beam draws from here on.
+    fn redraws(&self, addr: usize, value: u8) -> bool {
+        match addr >> 20 {
+            3 => self.video.ram.bytes()[addr & 0x1_ffff] != value,
+            // Shared colour control can send the byte to both halves.
+            6 if addr & 0x1_0000 == 0 => [0, 0x4000]
+                .iter()
+                .any(|half| self.video.colour((addr & 0xffff) ^ half) != value),
+            6 => self.video.control.mixer[addr & 127] != value,
+            12 => addr & 1 == 0,
+            _ => false,
+        }
+    }
+
     pub fn write(&mut self, addr: usize, value: u8) {
+        if self.redraws(addr, value) {
+            self.scan();
+        }
         match addr >> 20 {
             2 => assert!(self.work.set(addr & 0xffff, value)),
             3 => assert!(self.video.ram.set(addr & 0x1_ffff, value)),
