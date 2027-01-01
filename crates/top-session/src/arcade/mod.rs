@@ -228,8 +228,12 @@ impl ArcadeSession {
             | BoardId::MidwayTUnit
             | BoardId::MidwayWolfUnit => ratio(4, 3),
             // Traverse USA and Shot Rider have a monitor on its side.
-            BoardId::IremM52 if height > width => ratio(3, 4),
-            BoardId::IremM52 => ratio(4, 3),
+            BoardId::IremM52 => match screen.orientation {
+                ScreenOrientation::Rot90
+                | ScreenOrientation::Rot270
+                | ScreenOrientation::Rot90FlipX => ratio(3, 4),
+                _ => ratio(4, 3),
+            },
             BoardId::Frogger => ratio(7, 8),
             BoardId::Model1 => ratio(u64::from(width), u64::from(height)),
         };
