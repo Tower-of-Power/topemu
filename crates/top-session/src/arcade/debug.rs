@@ -609,6 +609,20 @@ impl Debugger {
     }
 }
 
+/// The stops of the debugger that ended a run, none at the target. Any other
+/// end is an error that keeps its cause: a disc that the host cannot read must
+/// not look like a pause.
+pub(super) fn stops_of<R>(
+    outcome: top_core::RunOutcome<R>,
+    cut: Time,
+    target: Time,
+) -> Result<Vec<top_core::StopRequest<R>>, StopReason> {
+    match outcome {
+        top_core::RunOutcome::Stopped { stops, .. } => Ok(stops),
+        outcome => cd_outcome(outcome, cut, target, 0).map(|()| Vec::new()),
+    }
+}
+
 /// Run to the end of a frame, or to an earlier stop of the debugger. A stop
 /// can come at the end of the frame too.
 pub(super) fn play(
@@ -645,17 +659,14 @@ pub(super) fn play(
                 output,
             );
             inspect.obs.seen = Some(system.cut());
-            match outcome {
-                top_core::RunOutcome::Stopped { stops: found, .. } => {
-                    inspect.resume.replace(&found);
-                    stops = found;
-                }
-                outcome => cd_outcome(outcome, system.cut(), target, 0)?,
+            stops = stops_of(outcome, system.cut(), target)?;
+            if !stops.is_empty() {
+                inspect.resume.replace(&stops);
             }
         }
         _ => {
             let outcome = system.run_arcade_with_output(&mut Play, target, recovery, output);
-            cd_outcome(outcome, system.cut(), target, 0)?;
+            stops_of(outcome, system.cut(), target)?;
         }
     }
     let mut stops: Vec<_> = stops

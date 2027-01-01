@@ -7,8 +7,8 @@ use super::{
 };
 use crate::debug::STEP_FIELDS;
 use top_host_api::{
-    AccessKind, AccessPhase, AccessSpace, AddressSpace, DebugError, RegisterPoke, Rule, RuleAction,
-    RuleOptions, RuleSelector, RuleStatus, RuleTrigger, SourceId, StepUnit, StopDetail,
+    AccessKind, AccessPhase, AccessSpace, AddressSpace, DebugError, Diagnostic, RegisterPoke, Rule,
+    RuleAction, RuleOptions, RuleSelector, RuleStatus, RuleTrigger, SourceId, StepUnit, StopDetail,
 };
 
 const MAIN: SourceId = SourceId(0);
@@ -445,4 +445,38 @@ fn a_board_without_a_debugger_has_no_processor() {
         Err(DebugError::Unsupported)
     );
     assert_eq!(session.step(StepUnit::Field), Err(DebugError::Unsupported));
+}
+
+#[test]
+fn a_disc_that_cannot_be_read_is_not_a_plain_stop() {
+    let [cut, target] = [7, 9].map(|edge| Time {
+        edge,
+        ..Time::default()
+    });
+    let fault = top_core::MediaFault {
+        frame: 166,
+        container: "disc".into(),
+        path: "track 1".into(),
+        code: 5,
+        reason: "unreadable".into(),
+    };
+    let lost = top_core::RunOutcome::<StopDetail>::MediaFault { cut, fault };
+    let stop = debug::stops_of(lost, cut, target).unwrap_err();
+    assert_eq!((stop.cut, stop.field_target), (cut, target));
+    assert!(stop.stops.is_empty());
+    let [fault] = &stop.device_errors[..] else {
+        panic!("one fault: {stop:?}");
+    };
+    assert_eq!((fault.source, fault.code), (SourceId::MEDIA, 5));
+    assert_eq!(
+        fault.diagnostics,
+        [Diagnostic::Media {
+            frame: 166,
+            container: "disc".into(),
+            path: "track 1".into(),
+            reason: "unreadable".into(),
+        }]
+    );
+    let end = top_core::RunOutcome::<StopDetail>::Reached(target);
+    assert_eq!(debug::stops_of(end, target, target), Ok(Vec::new()));
 }
