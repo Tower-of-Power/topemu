@@ -192,6 +192,32 @@ const fn ftrc(rn: u16) -> u16 {
     0xF03D | ((rn & 0xF) << 8)
 }
 
+/// A loop that loads a constant at `0x20` and counts in its delay slot, then
+/// `store` before the next round. R7 points at the delay slot, R8 holds
+/// `ADD #5, R0`, R6 points at the constant, R10 holds its next value.
+const fn slot_and_constant_loop(store: u16) -> [u16; 18] {
+    [
+        mov_l_pc(2, 7), // 0x00: the constant at 0x20
+        add_reg(2, 3),
+        dt(9),
+        bfs(-5), // 0x06: back to 0x00
+        add_imm(0, 1),
+        store,         // 0x0A
+        add_imm(9, 8), // R9 is 0 here
+        bra(-9),       // 0x0E: back to 0x00
+        add_imm(10, 1),
+        nop(),
+        nop(),
+        nop(),
+        nop(),
+        nop(),
+        nop(),
+        nop(),
+        1, // 0x20
+        0,
+    ]
+}
+
 // ---------------------------------------------------------------------------
 // Test External Bus & CodeMemoryPolicy
 // ---------------------------------------------------------------------------
@@ -1105,8 +1131,16 @@ mod native_lockstep {
         let script = [
             // Run first BSR (6), MOV.W+OCBWB (2), second BSR (6), CCR.ICI (1), BRA+NOP (2) = 17 cyc -> PC=0x1C!
             LockstepStep::new(17, 20),
-            // External DMA overwrites 0x14 with `ADD #9, R0` before BSR at 0x1C runs!
+            // External DMA overwrites 0x14 with `ADD #9, R0` before the BSR at 0x1C
+            // runs. CCR.ICI has just dropped every block, so none holds 0x14 yet.
             LockstepStep::new(30, 20).with_input(Sh4Input::DmaWriteWords {
+                phys_addr: RAM_BASE + 0x14,
+                words: [add_imm(0, 9), rts()],
+                count: 2,
+            }),
+            // The BSR has compiled and run 0x14. The same DMA again drops that live
+            // block. R0 stays, because the code is in its last loop now.
+            LockstepStep::new(20, 10).with_input(Sh4Input::DmaWriteWords {
                 phys_addr: RAM_BASE + 0x14,
                 words: [add_imm(0, 9), rts()],
                 count: 2,
@@ -1122,12 +1156,84 @@ mod native_lockstep {
         assert_eq!(harness.play().chip.cpu.regs.r[0], 10 + 1 + 5 + 9);
 
         let stats = harness.play().engine.stats();
+        // The MOV.W and the second DMA. The first DMA finds no live block.
         assert!(stats.write_invalidations >= 2);
         assert!(stats.cache_flush_invalidations >= 2);
         assert!(stats.global_invalidations >= 1);
         let native = harness.play().engine.native_stats();
         assert!(native.instructions > 0);
         assert!(native.clears >= 1);
+    }
+
+    #[test]
+    fn native_lockstep_a_store_into_the_delay_slot_of_a_cached_block() {
+        let mut chip = make_chip(P1_BASE);
+        chip.cpu.regs.r[6] = P1_BASE + 0x20;
+        chip.cpu.regs.r[7] = P1_BASE + 0x08;
+        chip.cpu.regs.r[8] = u32::from(add_imm(0, 5));
+        chip.cpu.regs.r[9] = 8;
+        chip.cpu.regs.r[10] = 1000;
+        let mut bus = Sh4TestBus::new();
+        bus.write_words_phys(RAM_BASE, &slot_and_constant_loop(mov_w_store(8, 7)));
+
+        let mut harness = make_harness(&chip, &bus, Setup::new());
+        for _ in 0..20 {
+            harness.step(LockstepStep::new(50, 64)).expect("lockstep");
+        }
+        // Eight turns with the first slot, all later ones with the new one.
+        let count = harness.exact().chip.cpu.regs.r[0];
+        assert!(count >= 8 + 8 * 5, "{count}");
+        assert_eq!((count - 8) % 5, 0);
+        assert!(harness.play().engine.stats().write_invalidations > 0);
+        assert!(harness.play().host_instructions() > 0);
+    }
+
+    #[test]
+    fn native_lockstep_a_store_to_the_constant_of_a_cached_block() {
+        let mut chip = make_chip(P1_BASE);
+        chip.cpu.regs.r[6] = P1_BASE + 0x20;
+        chip.cpu.regs.r[7] = P1_BASE + 0x08;
+        chip.cpu.regs.r[8] = u32::from(add_imm(0, 5));
+        chip.cpu.regs.r[9] = 8;
+        chip.cpu.regs.r[10] = 1000;
+        let mut bus = Sh4TestBus::new();
+        bus.write_words_phys(RAM_BASE, &slot_and_constant_loop(mov_l_store(10, 6)));
+
+        let mut harness = make_harness(&chip, &bus, Setup::new());
+        for _ in 0..20 {
+            harness.step(LockstepStep::new(50, 64)).expect("lockstep");
+        }
+        // Eight turns add 1, the next eight add 1000, and so on.
+        let sum = harness.exact().chip.cpu.regs.r[3];
+        assert!(sum >= 8 + 8 * 1000, "{sum}");
+        // The constant is data: the blocks stay, and load the new value.
+        let stats = harness.play().engine.stats();
+        assert_eq!(stats.write_invalidations, 0);
+        // At most one block for each instruction where a step can stop.
+        assert!(stats.blocks_compiled <= 9, "{stats:?}");
+        assert!(harness.play().host_instructions() > 0);
+    }
+
+    #[test]
+    fn native_lockstep_icbi_drops_the_live_host_code() {
+        let mut chip = make_chip(P1_BASE);
+        chip.cpu.regs.r[9] = 1000;
+        let mut bus = Sh4TestBus::new();
+        bus.write_words_phys(RAM_BASE, &slot_and_constant_loop(nop()));
+
+        let mut harness = make_harness(&chip, &bus, Setup::new());
+        harness.step(LockstepStep::new(50, 64)).expect("lockstep");
+        let before = harness.play().engine.native_stats();
+        assert!(before.instructions > 0);
+
+        harness
+            .step(LockstepStep::new(50, 64).with_input(Sh4Input::Icbi(RAM_BASE)))
+            .expect("lockstep");
+        let after = harness.play().engine.native_stats();
+        assert!(after.released > before.released, "{after:?}");
+        assert!(after.compiled > before.compiled, "{after:?}");
+        assert!(after.instructions > before.instructions, "{after:?}");
+        assert!(harness.exact().chip.cpu.regs.r[0] > 8);
     }
 
     #[test]

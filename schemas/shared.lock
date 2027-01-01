@@ -156,3 +156,5 @@
 54333430 1 7608e6cc8fa68800
 # Xicor X76F100 password-protected serial flash.
 58373646 1 54bfee3e34031682
+# Sega 315-5881: stream position, decoder stage and the two line buffers.
+35383831 1 106d101cbdfe49fb

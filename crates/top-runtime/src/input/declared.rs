@@ -26,6 +26,10 @@
 //!    button for [`TAP_FIELDS`] fields, from a panel ([`Input::set_control`]).
 //!    It acts with the next sample, and a source moves the control again from
 //!    there. After a load, what was asked before it is forgotten.
+//! 8. A control with a travel limit goes towards its sources by at most that
+//!    many counts in each field, from the value that the session accepted last.
+//!    It sends until it arrives, also when no source changes. After a load it
+//!    goes on from the value of the machine.
 //!
 //! # Default bindings
 //!
@@ -1005,6 +1009,16 @@ fn quantise(value: f64, low: i32, high: i32, rest: Rest) -> i32 {
     whole(place.round())
 }
 
+/// The value `most` counts from `at` on the way to `target`, or `target`.
+fn towards(at: i32, target: i32, most: u16) -> i32 {
+    let most = i32::from(most);
+    if at < target {
+        at.saturating_add(most).min(target)
+    } else {
+        at.saturating_sub(most).max(target)
+    }
+}
+
 /// The host fraction of a guest value on a control that stays.
 fn fraction(value: i32, low: i32, high: i32) -> f64 {
     let (low, high) = (f64::from(low), f64::from(high));
@@ -1221,6 +1235,9 @@ struct Device {
     /// relative one that wait to be sent.
     held: [f64; AXES],
     latched: u32,
+    /// By slot: where the machine has each axis. A control with a travel limit
+    /// moves from there.
+    at: [i32; AXES],
     /// What a panel asked for, by place in the declaration, for the next sample.
     asked: BTreeMap<usize, i32>,
     /// Fields left to the buttons that a panel pressed, by place too.
@@ -1242,6 +1259,7 @@ impl Device {
             accepted: None,
             held: [0.0; AXES],
             latched: 0,
+            at: [0; AXES],
             asked: BTreeMap::new(),
             tapped: BTreeMap::new(),
             stale: true,
@@ -1330,6 +1348,9 @@ impl Device {
     fn recall(&mut self, state: Option<DeviceInput>) {
         self.stale = false;
         self.accepted = None;
+        self.at = state
+            .unwrap_or_else(|| neutral_device_input(self.controls, None))
+            .axes;
         for line in self.lines.iter_mut().flatten() {
             line.last = None;
         }
@@ -1348,6 +1369,7 @@ impl Device {
                     low,
                     high,
                     rest: Rest::Stays,
+                    ..
                 } => {
                     if let Some(state) = state {
                         let slot = usize::from(slot);
@@ -1416,6 +1438,7 @@ impl Device {
                     low,
                     high,
                     rest,
+                    travel,
                 } => {
                     let slot = usize::from(slot);
                     let held = &mut self.held[slot];
@@ -1427,7 +1450,9 @@ impl Device {
                             *held
                         }
                     };
-                    input.axes[slot] = quantise(value, low, high, rest);
+                    let target = quantise(value, low, high, rest);
+                    input.axes[slot] =
+                        travel.map_or(target, |most| towards(self.at[slot], target, most));
                 }
                 ControlKind::Relative { slot, per_turn } => {
                     let slot = usize::from(slot);
@@ -1455,6 +1480,7 @@ impl Device {
                 self.held[slot] -= f64::from(std::mem::take(&mut input.axes[slot]));
             }
         }
+        self.at = input.axes;
         self.accepted = Some(input);
     }
 }
@@ -1858,7 +1884,8 @@ pub(crate) fn sees_picture(seen: &[Declared]) -> bool {
 /// Resting sample for a declared controller whose port is released by a route
 /// change (ADR-0040 H3, ADR-0067 §8 B5). Non-latching actions release,
 /// springing axes return to rest, relative axes stop, and latching switches or
-/// staying axes keep the machine's current state.
+/// staying axes keep the machine's current state. So does a springing axis with
+/// a travel limit: the next samples of the port bring it back.
 pub(crate) fn neutral_device_input(
     controls: &DeviceControls,
     state: Option<DeviceInput>,
@@ -1877,9 +1904,13 @@ pub(crate) fn neutral_device_input(
             ControlKind::Absolute {
                 slot,
                 rest: Rest::Springs(rest),
+                travel,
                 ..
             } => {
-                input.axes[usize::from(slot)] = rest;
+                let slot = usize::from(slot);
+                input.axes[slot] = state
+                    .filter(|_| travel.is_some())
+                    .map_or(rest, |state| state.axes[slot]);
             }
             ControlKind::Absolute {
                 slot,

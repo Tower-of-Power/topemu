@@ -34,6 +34,7 @@ service-mode input.
 
 ## Current implementation choice
 
-Proposed for the first driver. Use the documented joystick profiles and §4 mux. Save the
-last sampled direction and count. Leave unconfirmed matrix controls and exceptional lockout
-profiles outside the admitted set.
+Use the documented joystick profiles and the §4 selector. No encoder is connected: the
+spinner cabinets report that they have none, and the paddle cabinets read two counts at
+rest. `mmatrix` uses the reversed lockout of the reference. An encoder would add its last
+sampled direction and count to the saved state.

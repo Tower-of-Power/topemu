@@ -44,6 +44,7 @@ const fn axis(
     label: &'static str,
     slot: u8,
     rest: i32,
+    travel: Option<u16>,
     hint: Hint,
 ) -> ControlSpec {
     ControlSpec {
@@ -54,10 +55,16 @@ const fn axis(
             low: 0,
             high: 255,
             rest: Rest::Springs(rest),
+            travel,
         },
         hint,
     }
 }
+
+/// Counts that the wheel turns in one field: 8 fields from the centre to a
+/// stop. Rad Mobile drops a reading more than 64 counts from the last one it
+/// took, and this leaves room for a program that reads in every third field.
+const WHEEL_TRAVEL: u16 = 16;
 
 pub static DRIVING: DeviceControls = DeviceControls {
     key: "arcade-driving",
@@ -67,6 +74,7 @@ pub static DRIVING: DeviceControls = DeviceControls {
             "Steering",
             0,
             128,
+            Some(WHEEL_TRAVEL),
             Hint::Stick {
                 index: 0,
                 axis: Axis::X,
@@ -77,9 +85,10 @@ pub static DRIVING: DeviceControls = DeviceControls {
             "Accelerator",
             1,
             0,
+            None,
             Hint::Trigger(Side::Right),
         ),
-        axis("brake", "Brake", 2, 0, Hint::Trigger(Side::Left)),
+        axis("brake", "Brake", 2, 0, None, Hint::Trigger(Side::Left)),
         action("lights", "Lights", 4, Hint::Pad(0)),
         action("wiper", "Wiper", 5, Hint::Pad(8)),
     ],

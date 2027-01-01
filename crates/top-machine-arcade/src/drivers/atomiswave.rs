@@ -43,7 +43,9 @@
 //!    DMA, Holly bus/G1/sort DMA (deferred on SH-4 bus lock / `TAS`), SH-4
 //!    on-chip clocks and DMAC, then SH-4 instruction parts. Splitting a run at
 //!    any arbitrary tick produces bit-identical state, frames and audio
-//!    (`choice`, `plan.md` §4).
+//!    (`choice`, `plan.md` §4). Between events an instruction part that stays
+//!    in main RAM and texture memory leaves the clocks behind
+//!    (`HollyBoard::part_cpu_free`); a cut brings them up to the last part.
 //! 2. **G1 cartridge transport and failure isolation.** PIO reads at `+0x80`
 //!    sample the socket at the program address without moving the latch. G1 DMA
 //!    transfers commit 32-byte units at the provisional 27 core clocks/byte
@@ -119,8 +121,8 @@ use top_arcade_atomiswave::{
         MAX_CART_BYTES, SINGLE_BANK_CART_BYTES, StreamSource, TYPE1_DATA_BASE, TYPE2_DATA_BASE,
     },
     io::{
-        BUS_PERIOD, CORE_PERIOD, CabinetIo, CabinetIoState, DipSwitches, G2_IO_BASE, GRID_HZ,
-        HOST_SAMPLE_PERIOD, MODULE_PERIOD, NATIVE_SAMPLE_PERIOD, RTC_HZ, VideoMode,
+        BUS_PERIOD, CORE_PERIOD, CabinetIo, CabinetIoState, DipSwitches, G2_IO_BASE,
+        HOST_SAMPLE_PERIOD, MODULE_PERIOD, NATIVE_SAMPLE_PERIOD, VideoMode,
     },
     memory::{
         BOOT_FLASH_BASE, BootFlashConfig, BootFlashKind, BootFlashState, BootMemory, FLASH_ERASED,
@@ -145,7 +147,9 @@ use top_holly::{
     vo::border_colour,
     yuv::YuvConverter,
 };
-use top_holly_board::{BoardEndpoints, BoardProfile, HollyBoard, HollyBoardState, SoundState};
+use top_holly_board::{
+    BoardEndpoints, BoardProfile, FreeClocks, HollyBoard, HollyBoardState, SoundState,
+};
 use top_maple::{
     frame::{Address, Command},
     function::{DEVICE_INFO_WORDS, DeviceInfo, FunctionSet, padded},
@@ -751,6 +755,15 @@ pub struct Schedule {
 }
 
 impl Schedule {
+    const fn free_clocks(&mut self) -> FreeClocks<'_> {
+        FreeClocks {
+            raster: &mut self.raster,
+            render: &mut self.render,
+            crystal: &mut self.crystal,
+            on_chip: &mut self.on_chip,
+        }
+    }
+
     #[must_use]
     pub const fn power_on() -> Self {
         Self {
@@ -806,7 +819,7 @@ impl Schedule {
             && core.checked_mul(CORE_PERIOD).is_some_and(|t| t <= cut)
             && bus.checked_mul(BUS_PERIOD).is_some_and(|t| t <= cut)
             && module.checked_mul(MODULE_PERIOD).is_some_and(|t| t <= cut)
-            && self.crystal <= crystal_cycles(cut)
+            && self.crystal <= BoardProfile::ATOMISWAVE.clocks.crystal_cycles(cut)
             && self.sample >= NATIVE_SAMPLE_PERIOD
             && self.sample % NATIVE_SAMPLE_PERIOD == 0
             && self.sample <= cut.saturating_add(NATIVE_SAMPLE_PERIOD)
@@ -1408,17 +1421,21 @@ impl Cabinet {
             return;
         }
         let mut due = self.due();
+        // Controls or another state can have come since the last cut, so the
+        // first part finds everything up to date.
+        let mut stale = true;
         while self.schedule.next_cpu < target || due < target {
             if due <= self.schedule.next_cpu && due < target {
                 self.events_at(due, sink);
                 due = self.due();
                 continue;
             }
-            if self.schedule.next_cpu < target {
-                self.step_cpu_part(due.min(target), sink);
+            if self.schedule.next_cpu < target && self.step_cpu_part(due.min(target), &mut stale) {
                 due = self.due();
             }
         }
+        // The state at a cut does not tell which part settled last.
+        self.settle_continuous(self.board.now(), sink);
         self.emit_host_audio_before(target, sink);
         self.schedule.tick = target;
         exec.note_commit(0, target - 1);
@@ -1458,78 +1475,56 @@ impl Cabinet {
     }
 
     fn settle_continuous(&mut self, tick: u64, sink: &mut impl Sink) {
-        self.board.set_now(tick, &mut self.endpoints);
-        let cycles = crystal_cycles(tick);
-        if cycles > self.schedule.crystal {
-            self.board.advance_rtc(cycles - self.schedule.crystal);
-            self.schedule.crystal = cycles;
-        }
-        let pixel = self.pixel_period();
-        let pixels = tick.saturating_sub(self.schedule.raster) / pixel;
-        if pixels > 0 {
-            let from = *self.board.spg();
-            self.schedule.raster += pixels * pixel;
-            self.board.advance_raster(clocks(pixels), &self.endpoints);
-            let to = *self.board.spg();
-            if to.clock() == 0 {
-                self.line_ended(from, to.line() == 0, sink);
-            }
-        }
-        let render = tick / BUS_PERIOD;
-        if render > self.schedule.render {
-            let passed = render - self.schedule.render;
-            self.schedule.render = render;
-            // Without a render in progress the time has no effect.
-            if self.board.render_control().next_event().is_some() {
-                self.board.advance_render(clocks(passed), &self.endpoints);
-            }
+        self.board.move_to(tick);
+        let from = *self.board.spg();
+        let raster = self.schedule.raster;
+        self.board
+            .settle_free(&mut self.endpoints, self.schedule.free_clocks());
+        let to = *self.board.spg();
+        if self.schedule.raster != raster && to.clock() == 0 {
+            self.line_ended(from, to.line() == 0, sink);
         }
     }
 
-    fn step_cpu_part(&mut self, limit: u64, sink: &mut impl Sink) {
+    /// Runs the next part of the SH-4. Nothing is due before its start, so the
+    /// clocks that run free stay behind until the part reaches a device. Returns
+    /// true when the next event may have changed.
+    fn step_cpu_part(&mut self, limit: u64, stale: &mut bool) -> bool {
         let start = self.schedule.next_cpu;
-        self.settle_continuous(start, sink);
+        self.board.move_to(start);
+        if *stale {
+            self.board
+                .settle_free(&mut self.endpoints, self.schedule.free_clocks());
+        }
         if !self.board.sh4().cpu.mid_step() {
             self.schedule.step_start = start;
             if self.board.sh4_mut().interrupt().is_some() {
                 let step_ticks = u64::from(self.board.sh4().cpu.clocks().max(1)) * CORE_PERIOD;
                 self.schedule.next_cpu = start + step_ticks;
-                return;
+                return false;
             }
             if self.board.sh4().cpu.asleep() {
                 let aligned = limit.div_ceil(CORE_PERIOD) * CORE_PERIOD;
                 self.schedule.next_cpu = aligned.max(start + CORE_PERIOD);
-                return;
+                return false;
             }
         }
-        let pixel_before = self.pixel_period();
-        let mut on_chip = self.schedule.on_chip;
-        let event = self.board.part_cpu_with_owed(&mut self.endpoints, || {
-            let mut owed = [0u32; 3];
-            for (i, period) in [CORE_PERIOD, BUS_PERIOD, MODULE_PERIOD]
-                .into_iter()
-                .enumerate()
-            {
-                let all = start / period;
-                owed[i] = clocks(all.saturating_sub(on_chip[i]));
-                on_chip[i] = all;
-            }
-            Owed {
-                core: owed[0],
-                bus: owed[1],
-                peripheral: owed[2],
-            }
-        });
-        self.schedule.on_chip = on_chip;
-        if event.is_none() {
+        let part = self
+            .board
+            .part_cpu_free(&mut self.endpoints, self.schedule.free_clocks());
+        if part.event.is_none() {
             self.schedule.next_cpu = start + CORE_PERIOD;
         } else {
             let step_ticks = u64::from(self.board.sh4().cpu.clocks().max(1)) * CORE_PERIOD;
             self.schedule.next_cpu = start.max(self.schedule.step_start + step_ticks);
         }
-        self.keep_pace(pixel_before);
-        self.service_requests(start);
-        self.arm_devices(start);
+        let changed = part.touched || *stale;
+        *stale = false;
+        if changed {
+            self.service_requests(start);
+            self.arm_devices(start);
+        }
+        changed
     }
 
     fn events_at(&mut self, tick: u64, sink: &mut impl Sink) {
@@ -1860,13 +1855,4 @@ const fn clocks(count: u64) -> u32 {
         let b = count.to_le_bytes();
         u32::from_le_bytes([b[0], b[1], b[2], b[3]])
     }
-}
-
-const fn crystal_cycles(tick: u64) -> u64 {
-    let secs = tick / GRID_HZ;
-    let rem = tick % GRID_HZ;
-    let frac = ((rem as u128) * (RTC_HZ as u128)) / (GRID_HZ as u128);
-    let b = frac.to_le_bytes();
-    let frac_u64 = u64::from_le_bytes([b[0], b[1], b[2], b[3], b[4], b[5], b[6], b[7]]);
-    secs.saturating_mul(RTC_HZ).saturating_add(frac_u64)
 }

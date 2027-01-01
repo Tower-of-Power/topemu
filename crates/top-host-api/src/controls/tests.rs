@@ -29,6 +29,7 @@ const fn absolute(key: &'static str, slot: u8, low: i32, high: i32, rest: Rest) 
             low,
             high,
             rest,
+            travel: None,
         },
     )
 }
@@ -242,6 +243,20 @@ fn a_faulty_declaration_names_its_control() {
         let controls = [pointer("a", 0, surface)];
         let controls = alloc::boxed::Box::leak(alloc::boxed::Box::new(controls));
         assert_eq!(device(controls).validate(), Err(E::Range("a")));
+    }
+    for (travel, sound) in [(0, Err(E::Range("a"))), (1, Ok(())), (u16::MAX, Ok(()))] {
+        let controls = [spec(
+            "a",
+            ControlKind::Absolute {
+                slot: 0,
+                low: 0,
+                high: 5,
+                rest: Rest::Stays,
+                travel: Some(travel),
+            },
+        )];
+        let controls = alloc::boxed::Box::leak(alloc::boxed::Box::new(controls));
+        assert_eq!(device(controls).validate(), sound);
     }
     assert_eq!(device(&[PAD_16]).validate(), Err(E::Hint("a")));
     assert_eq!(device(&[STARTS_16]).validate(), Err(E::Hint("a")));

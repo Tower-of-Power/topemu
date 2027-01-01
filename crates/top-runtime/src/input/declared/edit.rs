@@ -738,12 +738,14 @@ mod tests {
         low: 0,
         high: 255,
         rest: Rest::Springs(128),
+        travel: None,
     };
     const PEDAL: ControlKind = ControlKind::Absolute {
         slot: 1,
         low: 255,
         high: 0,
         rest: Rest::Springs(255),
+        travel: None,
     };
     const PAD: Control = Control::Gamepad(0, Button::A);
     const L3: Control = Control::Gamepad(0, Button::L3);
@@ -938,6 +940,7 @@ mod tests {
             low: 0,
             high: 255,
             rest: Rest::Stays,
+            travel: None,
         };
         let (mut stick, mut pedal) = (Vec::new(), Vec::new());
         assign(&mut stick, STICK, Way::High, push(Axis::X, true));

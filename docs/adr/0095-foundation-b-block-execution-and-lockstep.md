@@ -183,6 +183,9 @@ x86-64 and ARM64 recompiler back-ends (`K-04`, `K-05`, `PERF-05`..`PERF-08`).
      epoch of every touched page in O(pages touched) and surgically evicts all
      cached blocks whose `PageSpan` intersects those pages (including blocks
      that span a page boundary).
+     An engine that keeps the exact bytes its blocks were decoded from may leave
+     a page alone when a write touches none of them: a program whose variables
+     share a page with its code would otherwise lose the page at every store.
    - **Explicit cache maintenance:** Instructions such as `ICBI`, `OCBWB`,
      `CCR.ICI` (`crates/top-sh7750/src/cache.rs:19–25`), ARM instruction-cache
      invalidation, or MIPS `CACHE` invalidate either the addressed page span or
@@ -202,9 +205,11 @@ x86-64 and ARM64 recompiler back-ends (`K-04`, `K-05`, `PERF-05`..`PERF-08`).
 3. **Bounded deterministic eviction (`BlockCache<V>`).**
    - Every cache has an explicit maximum entry capacity (0 disables caching).
    - Eviction follows a deterministic `EvictionPolicy` (`Fifo` or `Lru`) driven
-     solely by a monotonic logical sequence counter and ordered maps
-     (`BTreeMap`). Host pointer addresses, randomised hash seeds, and
-     wall-clock timestamps MUST NEVER affect lookup order or eviction choice.
+     solely by the order of insertions and uses, kept as a linked list of
+     slots, and an ordered map (`BTreeMap`) from key to slot. A direct table of
+     recent slots may answer first when its slot still holds the exact key.
+     Host pointer addresses, randomised hash seeds, and wall-clock timestamps
+     MUST NEVER affect lookup order or eviction choice.
    - Secondary indices (by page and by ASID) are pruned synchronously on
      eviction and invalidation so long-running sessions never leak metadata.
 4. **Hard savestate and identity exclusion invariant.**

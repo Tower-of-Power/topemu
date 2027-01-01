@@ -130,6 +130,9 @@ const fn bra(disp12: i16) -> u16 {
 const fn bf(disp8: i8) -> u16 {
     0x8B00 | ((disp8 as u8) as u16)
 }
+const fn bfs(disp8: i8) -> u16 {
+    0x8F00 | ((disp8 as u8) as u16)
+}
 const fn jsr(rn: u16) -> u16 {
     0x400B | ((rn & 0xF) << 8)
 }
@@ -153,6 +156,32 @@ const fn fmov_store(rm: u16, rn: u16) -> u16 {
 }
 const fn fschg() -> u16 {
     0xF3FD
+}
+
+/// A loop that loads a constant at `0x20` and counts in its delay slot, then
+/// `store` before the next round. R7 points at the delay slot, R8 holds
+/// `ADD #5, R0`, R6 points at the constant, R10 holds its next value.
+const fn slot_and_constant_loop(store: u16) -> [u16; 18] {
+    [
+        mov_l_pc(2, 7), // 0x00: the constant at 0x20
+        add_reg(2, 3),
+        dt(9),
+        bfs(-5), // 0x06: back to 0x00
+        add_imm(0, 1),
+        store,         // 0x0A
+        add_imm(9, 8), // R9 is 0 here
+        bra(-9),       // 0x0E: back to 0x00
+        add_imm(10, 1),
+        nop(),
+        nop(),
+        nop(),
+        nop(),
+        nop(),
+        nop(),
+        nop(),
+        1, // 0x20
+        0,
+    ]
 }
 
 // ---------------------------------------------------------------------------
@@ -846,6 +875,134 @@ fn fast_ram_mirrors_64bit_fmov_cross_mirror_smc_and_bitmap() {
     assert_eq!(harness.exact().chip.cpu.regs.fr[2], 0xAABB_CCDD);
     assert_eq!(harness.exact().chip.cpu.regs.fr[3], 0x1122_3344);
     assert_eq!(harness.exact().mem.ram, harness.play().mem.ram);
+}
+
+#[test]
+fn a_variable_next_to_code_leaves_the_blocks_alone() {
+    let mut chip = Sh7750::power_on(0, VERSION);
+    let mut mem = PlatformMemory::new();
+    chip.cpu.regs.pc = P1_RAM + 0x1000;
+    chip.cpu.regs.sr = sr::MD | sr::BL;
+    chip.cpu.regs.r[1] = P1_RAM + 0x1014; // the variable, right after the code
+    chip.cpu.regs.r[7] = P1_RAM + 0x1002; // the instruction that is patched
+    chip.cpu.regs.r[8] = u32::from(add_imm(0, 5));
+    chip.cpu.regs.r[9] = 100;
+    mem.write_ram_words(
+        0x1000,
+        &[
+            mov_l_store(0, 1),
+            add_imm(0, 1), // patched to ADD #5, R0
+            mov_l_load(1, 2),
+            add_reg(2, 3),
+            dt(9),
+            bf(-7), // 0x1000
+            mov_w_store(8, 7),
+            mov_imm(9, 8),
+            bra(-10), // 0x1000
+            nop(),
+        ],
+    );
+
+    let mut harness = make_harness(&chip, mem, Sh4PlayConfig::new(), Mutant::None);
+    for _ in 0..4 {
+        harness.step(LockstepStep::new(40, 64)).expect("lockstep");
+    }
+    let turns = harness.exact().chip.cpu.regs.r[0];
+    assert!((10..100).contains(&turns), "{turns} turns");
+    let engine = &harness.play().engine;
+    let (stats, fast) = (engine.stats(), engine.fast_mem_stats());
+    assert_eq!(stats.write_invalidations, 0);
+    assert_eq!(fast.bitmap_triggered_invalidations, 0);
+    assert!(fast.bitmap_skipped_invalidations >= u64::from(turns));
+    // At most one block for each instruction of the loop where a step can stop.
+    assert!(stats.blocks_compiled <= 6, "{stats:?}");
+
+    // A store to an instruction of the same page still drops the blocks.
+    for _ in 0..12 {
+        harness.step(LockstepStep::new(200, 320)).expect("lockstep");
+    }
+    assert_eq!(
+        harness.exact().mem.ram[0x1002..0x1004],
+        add_imm(0, 5).to_le_bytes()
+    );
+    assert!(harness.play().engine.stats().write_invalidations > 0);
+    assert_eq!(harness.exact().mem.ram, harness.play().mem.ram);
+}
+
+#[test]
+fn a_store_into_the_running_block_ends_it_with_and_without_a_cache() {
+    for config in [
+        Sh4PlayConfig::new(),
+        Sh4PlayConfig::new().with_cache_capacity(0),
+    ] {
+        let mut chip = Sh7750::power_on(0, VERSION);
+        let mut mem = PlatformMemory::new();
+        chip.cpu.regs.pc = P1_RAM + 0x1000;
+        chip.cpu.regs.sr = sr::MD | sr::BL;
+        chip.cpu.regs.r[0] = 0;
+        chip.cpu.regs.r[7] = P1_RAM + 0x1004;
+        chip.cpu.regs.r[8] = u32::from(add_imm(0, 5));
+        mem.write_ram_words(
+            0x1000,
+            &[mov_w_store(8, 7), nop(), add_imm(0, 1), bra(-2), nop()],
+        );
+        let mut harness = make_harness(&chip, mem, config, Mutant::None);
+        harness.step(LockstepStep::new(20, 32)).expect("lockstep");
+        assert_eq!(harness.play().chip.cpu.regs.r[0], 5);
+    }
+}
+
+#[test]
+fn a_store_into_the_delay_slot_of_a_cached_block() {
+    let code = P1_RAM + 0x1000;
+    let mut chip = Sh7750::power_on(0, VERSION);
+    let mut mem = PlatformMemory::new();
+    chip.cpu.regs.pc = code;
+    chip.cpu.regs.sr = sr::MD | sr::BL;
+    chip.cpu.regs.r[6] = code + 0x20;
+    chip.cpu.regs.r[7] = code + 0x08;
+    chip.cpu.regs.r[8] = u32::from(add_imm(0, 5));
+    chip.cpu.regs.r[9] = 8;
+    chip.cpu.regs.r[10] = 1000;
+    mem.write_ram_words(0x1000, &slot_and_constant_loop(mov_w_store(8, 7)));
+
+    let mut harness = make_harness(&chip, mem, Sh4PlayConfig::new(), Mutant::None);
+    for _ in 0..20 {
+        harness.step(LockstepStep::new(50, 64)).expect("lockstep");
+    }
+    // Eight turns with the first slot, all later ones with the new one.
+    let count = harness.exact().chip.cpu.regs.r[0];
+    assert!(count >= 8 + 8 * 5, "{count}");
+    assert_eq!((count - 8) % 5, 0);
+    assert!(harness.play().engine.stats().write_invalidations > 0);
+}
+
+#[test]
+fn a_store_to_the_constant_of_a_cached_block() {
+    let code = P1_RAM + 0x1000;
+    let mut chip = Sh7750::power_on(0, VERSION);
+    let mut mem = PlatformMemory::new();
+    chip.cpu.regs.pc = code;
+    chip.cpu.regs.sr = sr::MD | sr::BL;
+    chip.cpu.regs.r[6] = code + 0x20;
+    chip.cpu.regs.r[7] = code + 0x08;
+    chip.cpu.regs.r[8] = u32::from(add_imm(0, 5));
+    chip.cpu.regs.r[9] = 8;
+    chip.cpu.regs.r[10] = 1000;
+    mem.write_ram_words(0x1000, &slot_and_constant_loop(mov_l_store(10, 6)));
+
+    let mut harness = make_harness(&chip, mem, Sh4PlayConfig::new(), Mutant::None);
+    for _ in 0..20 {
+        harness.step(LockstepStep::new(50, 64)).expect("lockstep");
+    }
+    // Eight turns add 1, the next eight add 1000, and so on.
+    let sum = harness.exact().chip.cpu.regs.r[3];
+    assert!(sum >= 8 + 8 * 1000, "{sum}");
+    // The constant is data: the blocks stay, and load the new value.
+    let stats = harness.play().engine.stats();
+    assert_eq!(stats.write_invalidations, 0);
+    // At most one block for each instruction where a step can stop.
+    assert!(stats.blocks_compiled <= 9, "{stats:?}");
 }
 
 #[test]

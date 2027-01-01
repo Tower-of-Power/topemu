@@ -901,6 +901,7 @@ mod tests {
                 low,
                 high,
                 rest: Rest::Springs((low + high) / 2),
+                travel: None,
             },
             hint: Hint::Stick {
                 index: 0,

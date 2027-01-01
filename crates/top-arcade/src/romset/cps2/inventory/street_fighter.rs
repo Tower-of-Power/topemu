@@ -746,6 +746,54 @@ pub static SFA3US: RomSetDef = RomSetDef {
     ..RomSetDef::empty("sfa3us")
 };
 
+// [1] cps2.cpp:8280-8312,12805.
+#[rustfmt::skip]
+pub static SFA3H: RomSetDef = RomSetDef {
+    parent: Some("sfa3"),
+    entries: &[
+        chip(program(0), "sz3h.03c", 0xb3b5_63a3, b"27863508fedeb5d85e78b8d64361f0000d00e0a5"),
+        chip(program(1), "sz3h.04c", 0x4789_1fec, b"c17421785a0f65edebb6abe54ff161ace4aa67e5"),
+        chip(SECURITY, "sfa3h.key", 0x1b34_998c, b"d20e2b1bb2b90278a7667d525a022c6c05b8c778"),
+    ],
+    ..RomSetDef::empty("sfa3h")
+};
+
+// [1] cps2.cpp:8314-8346,12806.
+#[rustfmt::skip]
+pub static SFA3HR1: RomSetDef = RomSetDef {
+    parent: Some("sfa3"),
+    entries: &[
+        chip(program(0), "sz3h.03", 0x4b16_cb3e, b"2e1f45c9076ce231a545146d475f410397f20e27"),
+        chip(program(1), "sz3h.04", 0x88ad_2e6a, b"2a1de667ebeffd247ab9ee11687813b3397fc8de"),
+        chip(program(2), "sz3.05", 0x9b21_518a, b"5a928307cb90a98a62e7598cb101fb66d62b85f9"),
+        chip(program(3), "sz3.06", 0xe7a6_c3a7, b"63441eb19efcbf9149f4b723d3e9191fa972de2a"),
+        chip(program(4), "sz3.07", 0xec4c_0cfd, b"1a5148e77bf633c728a8179dacb59c776f981bc4"),
+        chip(program(5), "sz3.08", 0x5c7e_7240, b"33bdcdd1889f8fa77916373ed33b0854410d0263"),
+        chip(program(6), "sz3.09", 0xc558_9553, b"cda1fdc2ab2f390a2358defd9923a2796093926d"),
+        chip(program(7), "sz3.10", 0xa971_7252, b"7ee94ace2a49e4e5d30474e49c0da04a488010fe"),
+        chip(SECURITY, "sfa3h.key", 0x1b34_998c, b"d20e2b1bb2b90278a7667d525a022c6c05b8c778"),
+    ],
+    ..RomSetDef::empty("sfa3hr1")
+};
+
+// [1] cps2.cpp:8348-8380,12807.
+#[rustfmt::skip]
+pub static SFA3B: RomSetDef = RomSetDef {
+    parent: Some("sfa3"),
+    entries: &[
+        chip(program(0), "sz3b.03", 0x046c_9b4d, b"aa2b19f2d4a9bab6e273635b43da7538025f9d77"),
+        chip(program(1), "sz3b.04", 0xda21_1919, b"bffeca36c9c78168f44e288ba34bb682a1626f8f"),
+        chip(program(2), "sz3.05", 0x9b21_518a, b"5a928307cb90a98a62e7598cb101fb66d62b85f9"),
+        chip(program(3), "sz3.06", 0xe7a6_c3a7, b"63441eb19efcbf9149f4b723d3e9191fa972de2a"),
+        chip(program(4), "sz3.07", 0xec4c_0cfd, b"1a5148e77bf633c728a8179dacb59c776f981bc4"),
+        chip(program(5), "sz3.08", 0x5c7e_7240, b"33bdcdd1889f8fa77916373ed33b0854410d0263"),
+        chip(program(6), "sz3.09", 0xc558_9553, b"cda1fdc2ab2f390a2358defd9923a2796093926d"),
+        chip(program(7), "sz3.10", 0xa971_7252, b"7ee94ace2a49e4e5d30474e49c0da04a488010fe"),
+        chip(SECURITY, "sfa3b.key", 0x2d0a_1351, b"9973f186967a4737060978b2ee5d0cb2da4aa78a"),
+    ],
+    ..RomSetDef::empty("sfa3b")
+};
+
 // [1] cps2.cpp:8110-8142,12808.
 #[rustfmt::skip]
 pub static SFZ3J: RomSetDef = RomSetDef {

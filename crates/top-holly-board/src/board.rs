@@ -46,6 +46,10 @@
 //!    [`HollyBoard::restore_snapshot`] validate `BoardKind`, SH-4, Holly,
 //!    Maple continuation, AICA/ARM7DI, resampler and memory lengths before
 //!    mutating live board state or RAM blocks.
+//! 5. **Free clocks.** [`HollyBoard::part_cpu_free`] leaves the raster, the
+//!    render timer, the real-time clock and the on-chip modules behind until a
+//!    part reaches something other than main RAM or texture memory. What the
+//!    program sees and the state at a cut do not depend on it.
 //!
 //! ## Known unknowns
 //!
@@ -99,6 +103,10 @@ use crate::graphics;
 use crate::map::{Target, decode};
 use crate::profile::{BoardKind, BoardProfile};
 use crate::sound::{Sound, SoundState};
+
+mod free;
+
+pub use free::{FreeClocks, FreePart};
 
 /// SH-4 DMAC channel wired to Holly TA channel 2 DMA.
 pub const TA_DMA_CHANNEL: usize = 2;
@@ -1473,6 +1481,10 @@ impl HollyBoard {
     }
 
     /// Earliest pending board or endpoint event deadline in ticks, if any.
+    ///
+    /// The deadline of a render counts from the present, so it is late while
+    /// the render timer is behind. A scheduler with [`FreeClocks`] computes the
+    /// raster, render and on-chip events from its own counts instead.
     #[must_use]
     pub fn next_event_at<E: BoardEndpoints>(&self, endpoints: &E) -> Option<u64> {
         let mut earliest = endpoints.next_event_at();

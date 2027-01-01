@@ -21,7 +21,7 @@ use top_arcade_atomiswave::{
         G1_TICKS_PER_UNIT, REG_FILE_HI, REG_FILE_LO, REG_FILE_RECORD, REG_PIO_DATA, REG_PROG_HI,
         REG_PROG_LO, REG_RECORD,
     },
-    io::{DOT_HALF_PERIOD, G2_IO_BASE, HOST_SAMPLE_PERIOD},
+    io::{CORE_PERIOD, DOT_HALF_PERIOD, G2_IO_BASE, HOST_SAMPLE_PERIOD},
     memory::SRAM_BYTES,
 };
 use top_holly::{
@@ -1245,4 +1245,67 @@ fn atomiswave_refuses_sets_it_cannot_run_and_invalid_configs() {
         .err(),
         Some(StateError::Identity)
     );
+}
+
+/// A cut settles every clock, and the part after it does so again. A run with
+/// many cuts must therefore give the same machine as one that leaves the clocks
+/// behind between two events. In four windows the cuts come at every core clock,
+/// so that every part there settles.
+#[test]
+fn atomiswave_clocks_left_behind_change_nothing() {
+    const P2_LOG: u32 = P2_RAM + 0x0010_0000;
+    let mut asm = Sh4Asm::new();
+    emit_av_scene_and_sound(&mut asm);
+    // A timer that runs, and a log of it and of the raster in main RAM.
+    asm.write8(0xFFD8_0004, 1);
+    asm.mov_l_imm(1, P2_CORE + reg::SPG_STATUS);
+    asm.mov_l_imm(2, P2_LOG);
+    asm.mov_l_imm(3, 0xFFD8_000C);
+    asm.load32(0, 1);
+    asm.store32(2, 0);
+    asm.emit(0x7204); // add #4, r2
+    asm.load32(0, 3);
+    asm.store32(2, 0);
+    asm.emit(0x7204); // add #4, r2
+    asm.bra_back(8);
+    asm.nop();
+    let boot = boot_from_ram_trampoline(None, &asm.finish());
+    let regions = assemble_aw_regions(&boot, None, None);
+    // A field of the scene, and the copy of the program to main RAM before it.
+    let end = 70 * 858 * DOT_HALF_PERIOD;
+    let every = |cut: u64| {
+        let fine = (cut / CORE_PERIOD) % 223_000 < 1_000;
+        if fine { CORE_PERIOD } else { 997 * CORE_PERIOD }
+    };
+    let finish = |slice: &dyn Fn(u64) -> u64| {
+        let mut system =
+            Arcade::power_on(BoardId::Atomiswave, &regions, 0, None, NonZeroU64::MIN).unwrap();
+        let mut output = Output::default();
+        let mut cut = 0;
+        while cut < end {
+            cut = end.min(cut + slice(cut));
+            let part = run(&mut system, cut);
+            output.frames.extend(part.frames);
+            output.samples.extend(part.samples);
+        }
+        let mut scratch = system.state_scratch();
+        let (size, _) = system.arcade_file_requirements(&mut scratch).unwrap();
+        let mut file = vec![0u8; size];
+        let len = system
+            .arcade_save_file(&mut file, &mut scratch, &[])
+            .unwrap();
+        file.truncate(len);
+        (output, file, system)
+    };
+    let (whole_output, whole_file, whole) = finish(&|_| end);
+    let (output, file, _) = finish(&every);
+    assert_eq!(output, whole_output);
+    let differ = file.iter().zip(&whole_file).position(|(a, b)| a != b);
+    assert_eq!((differ, file.len()), (None, whole_file.len()));
+
+    assert!(!whole_output.frames.is_empty());
+    let log = &cabinet(&whole).board().main_ram().bytes()[0x0010_0000..];
+    let word = |at: usize| &log[at..at + 4];
+    assert_ne!(word(0x100), word(0x8000), "the raster moved on");
+    assert_ne!(word(0x104), word(0x8004), "the timer moved on");
 }

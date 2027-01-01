@@ -509,19 +509,22 @@ The [plan](plan.md) distinguishes layout tests from play verification.
 
 The [socket catalogue](../../../crates/top-arcade/src/romset/cps2/inventory.rs)
 and [cabinet assignments](../../../crates/top-machine-arcade/src/drivers/cps2/cabinets.rs)
-cover every revision in [D] that has the standard board and one of the six
-control panels of `Panel`: 275 sets. All the originals run through the cipher of
+cover every revision in [D] that has the standard board: 312 sets. All the originals run through the cipher of
 the board. A revision lists only the sockets that differ from its parent.
 
 The other sets are not registered:
 
 | Sets | What they need |
 |---|---|
-| `ecofghtr*`, `uecology`, `pzloop2*` | A spinner or a paddle next to the buttons (U-5670) |
-| `cybots*`, `batcir*`, `jyangoku`, `qndream`, `choko*`, `mpang*`, `mmatrix*`, `sfa3h*`, `sfa3b` | Their own wiring of the switches (U-5670) |
 | `ssf2tb*` | The link adapter between cabinets |
 | `mvscjsing` | The single board, which does not decipher with this scheme |
 | `gigaman2` | The sound board with an MCU and an OKI, and no key |
+
+Two kinds of cabinet are registered without their rotary control, because the
+host has no analog cabinet input yet (U-5670). The spinner of `ecofghtr*` and
+`uecology` is absent, which the program detects, so the two rotation buttons do
+its work. The paddles of `pzloop2*` read as two counts at rest. Choose a joystick
+in the test menu of the game to play with the stick.
 
 Automatic discovery requires the set's own program sockets to match, even in a
 named directory or archive. An explicit audit can also diagnose missing members

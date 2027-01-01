@@ -52,6 +52,7 @@ const fn tilt(key: &'static str, label: &'static str, slot: u8, axis: Axis) -> C
             low: -TILT,
             high: TILT,
             rest: Rest::Springs(0),
+            travel: None,
         },
         hint: Hint::Stick { index: 0, axis },
     }

@@ -921,46 +921,100 @@ fn mie_maple_request_beyond_the_buffer_sets_overflow() {
     assert_eq!(read_maple_control(&hw), MAPLE_CTRL_RXB);
 }
 
+/// The Sega program waits for `EMP` and `TFB` with no time limit, so nothing
+/// that the host sends may keep a started reply from setting them.
 #[test]
-fn mie_abandoned_reply_part_leaves_no_start_bit() {
+fn mie_reply_runs_to_its_end_under_a_request_or_a_reset() {
     let cfg = MieConfig::standard(0x01);
     for reset in [false, true] {
         let mut hw = MieHardware::new(cfg, &[], erased_mie_eeprom(), JvsBus::empty()).unwrap();
+        hw.write_io(MIE_PORT_IRQ_ENABLE, 0x7F);
+        hw.write_io(MIE_PORT_MAPLE_LEVEL, 2);
         hw.host_submit_maple(0, &[0x0100_0001]).unwrap();
         hw.advance(MIE_MAPLE_XFER_TICKS);
+        assert_eq!(hw.ack_irq_vector(), MIE_IRQ_VECTOR_BASE + 4);
 
-        // The second part of a reply is on the wire.
-        hw.write_mem(MIE_MAPLE_LENGTH_ADDR, 23);
+        // The first of two parts is on the wire when the host gives up.
+        let reply = [0x5500_0001; 8];
+        fill_maple_buffer(&mut hw, &reply);
+        hw.write_mem(MIE_MAPLE_LENGTH_ADDR, 15);
         write_maple_control(&mut hw, MAPLE_CTRL_TXB);
-        hw.advance(2 * MIE_MAPLE_XFER_TICKS);
-        write_maple_control(&mut hw, MAPLE_CTRL_TXB | MAPLE_CTRL_CTXB);
         let cut = hw.now() + 1_000;
-        let flag = if reset {
+        let hres = if reset {
             hw.host_maple_reset(cut);
             MAPLE_CTRL_HRES
         } else {
             hw.host_submit_maple(cut, &[0x0100_0001]).unwrap();
-            MAPLE_CTRL_RXB
-        };
-        assert_eq!(read_maple_control(&hw), flag, "reset {reset}");
-        let idle = cut + MIE_MAPLE_XFER_TICKS;
-        hw.advance(idle);
-        assert_eq!(
-            read_maple_control(&hw) & (MAPLE_CTRL_TXB | MAPLE_CTRL_CTXB),
             0
-        );
+        };
+        assert_eq!(read_maple_control(&hw), MAPLE_CTRL_TXB | hres);
+        assert_eq!(read_maple_buffer(&hw), reply);
+        assert_eq!(hw.host_maple_status(), MieMapleStatus::Idle);
 
-        // So the next CTXB is a rising edge, and its part goes out.
+        hw.advance(2 * MIE_MAPLE_XFER_TICKS);
+        assert_eq!(
+            read_maple_control(&hw),
+            MAPLE_CTRL_TXB | MAPLE_CTRL_EMP | hres
+        );
+        // `TXB` holds the wire between the parts.
+        hw.host_submit_maple(hw.now() + 1_000, &[0x0100_0001])
+            .unwrap();
+        assert_eq!(
+            read_maple_control(&hw),
+            MAPLE_CTRL_TXB | MAPLE_CTRL_EMP | hres
+        );
+        write_maple_control(
+            &mut hw,
+            MAPLE_CTRL_TXB | MAPLE_CTRL_CTXB | MAPLE_CTRL_ENDP | hres,
+        );
+        assert!(!hw.irq_asserted());
+        hw.advance(hw.now() + MIE_MAPLE_XFER_TICKS);
+        assert_eq!(
+            read_maple_control(&hw),
+            MAPLE_CTRL_ENDP | MAPLE_CTRL_EMP | MAPLE_CTRL_TFB | hres
+        );
+        // The reset pattern requests its interrupt now. No one gets the reply.
+        assert_eq!(hw.irq_asserted(), reset);
+        assert_eq!(hw.host_maple_status(), MieMapleStatus::Idle);
+        assert_eq!(hw.take_host_maple_reply(), None);
+
+        // The host asks again, and the part answers with the new reply only.
+        // The end of the last reply stays visible until then.
+        hw.host_submit_maple(hw.now(), &[0x0100_0001]).unwrap();
+        assert_eq!(
+            read_maple_control(&hw),
+            MAPLE_CTRL_ENDP | MAPLE_CTRL_EMP | MAPLE_CTRL_TFB | MAPLE_CTRL_RXB
+        );
+        hw.advance(hw.now() + MIE_MAPLE_XFER_TICKS);
         fill_maple_buffer(&mut hw, &[0x0700_0000]);
-        hw.write_mem(MIE_MAPLE_LENGTH_ADDR, 0);
-        write_maple_control(&mut hw, MAPLE_CTRL_CTXB | MAPLE_CTRL_ENDP);
-        hw.advance(idle + MIE_MAPLE_XFER_TICKS);
+        write_maple_control(&mut hw, MAPLE_CTRL_TXB | MAPLE_CTRL_ENDP);
+        assert_eq!(read_maple_control(&hw), MAPLE_CTRL_TXB | MAPLE_CTRL_ENDP);
+        hw.advance(hw.now() + MIE_MAPLE_XFER_TICKS);
         assert_eq!(hw.take_host_maple_reply(), Some(vec![0x0700_0000]));
     }
 }
 
+/// A reply that starts while the next request arrives is not its answer.
 #[test]
-fn mie_maple_reset_abandons_the_transfer_and_roundtrips() {
+fn mie_reply_that_meets_a_request_is_lost_with_it() {
+    let cfg = MieConfig::standard(0x01);
+    let mut hw = MieHardware::new(cfg, &[], erased_mie_eeprom(), JvsBus::empty()).unwrap();
+    hw.host_submit_maple(0, &[0x0100_0001]).unwrap();
+    hw.advance(MIE_MAPLE_XFER_TICKS);
+
+    hw.host_submit_maple(MIE_MAPLE_XFER_TICKS + 1_000, &[0x0100_0001])
+        .unwrap();
+    write_maple_control(&mut hw, MAPLE_CTRL_TXB | MAPLE_CTRL_ENDP);
+    hw.advance(hw.now() + MIE_MAPLE_XFER_TICKS);
+    assert_eq!(
+        read_maple_control(&hw),
+        MAPLE_CTRL_ENDP | MAPLE_CTRL_EMP | MAPLE_CTRL_TFB
+    );
+    assert_eq!(hw.take_host_maple_reply(), None);
+}
+
+#[test]
+fn mie_maple_reset_abandons_a_receive_and_roundtrips() {
     let cfg = MieConfig::standard(0x01);
     let mut hw = MieHardware::new(cfg, &[], erased_mie_eeprom(), JvsBus::empty()).unwrap();
     hw.write_io(MIE_PORT_IRQ_ENABLE, 0x7F);
@@ -1735,8 +1789,10 @@ fn jvs_compound_broadcast_reset_then_set_addr_enforces_stall_timeout() {
     assert!(bus.save_state().validate().is_ok());
 }
 
+/// The host gives up one tick before the reply ends and asks again. It gets the
+/// answer to a later request, never the late reply.
 #[test]
-fn mie_new_request_abandons_the_reply_in_progress() {
+fn mie_late_reply_does_not_answer_the_next_request() {
     let cfg = MieConfig::standard(0x01);
     let mut hw = MieHardware::new(cfg, &[], erased_mie_eeprom(), JvsBus::empty()).unwrap();
     hw.host_submit_maple(1_000, &[0x1234_5678]).unwrap();
@@ -1744,17 +1800,17 @@ fn mie_new_request_abandons_the_reply_in_progress() {
     hw.advance(received);
     write_maple_control(&mut hw, MAPLE_CTRL_TXB | MAPLE_CTRL_ENDP);
 
-    // The host gave up and asks again one tick before the reply would end.
-    let retry = received + MIE_MAPLE_XFER_TICKS - 1;
-    hw.host_submit_maple(retry, &[0x9ABC_DEF0]).unwrap();
-    hw.advance(retry + MIE_MAPLE_XFER_TICKS - 1);
-    assert_eq!(hw.host_maple_status(), MieMapleStatus::Pending);
+    let sent = received + MIE_MAPLE_XFER_TICKS;
+    hw.host_submit_maple(sent - 1, &[0x9ABC_DEF0]).unwrap();
+    hw.advance(sent - 1 + MIE_MAPLE_XFER_TICKS);
     assert_eq!(hw.take_host_maple_reply(), None);
+    assert_eq!(read_maple_control(&hw) & MAPLE_CTRL_RFB, 0);
 
-    hw.advance(retry + MIE_MAPLE_XFER_TICKS);
-    assert_eq!(read_maple_control(&hw), MAPLE_CTRL_ENDP | MAPLE_CTRL_RFB);
+    hw.host_submit_maple(hw.now(), &[0x9ABC_DEF0]).unwrap();
+    hw.advance(hw.now() + MIE_MAPLE_XFER_TICKS);
+    assert_ne!(read_maple_control(&hw) & MAPLE_CTRL_RFB, 0);
     write_maple_control(&mut hw, MAPLE_CTRL_TXB | MAPLE_CTRL_ENDP);
-    hw.advance(retry + 2 * MIE_MAPLE_XFER_TICKS);
+    hw.advance(hw.now() + MIE_MAPLE_XFER_TICKS);
     assert_eq!(hw.take_host_maple_reply(), Some(vec![0x9ABC_DEF0]));
 }
 

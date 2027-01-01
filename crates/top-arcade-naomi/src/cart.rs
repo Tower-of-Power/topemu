@@ -4,10 +4,12 @@
 //! and byte tails, interrupt status and protection-device boundary checks
 //! (`README.md` §4, `plan.md` §§2.4, 5 M1 & M3, `U-5842`, `U-5843`).
 
+pub mod cipher;
 pub mod population;
 
 use crate::{dimm::retained::Memory, io::CORE_PERIOD};
 use alloc::{boxed::Box, vec::Vec};
+use cipher::CipherPort;
 use population::{Board, PopulationError};
 use top_state::{Pod, StateError};
 
@@ -38,8 +40,8 @@ pub const REG_CART_ID_IN: u16 = 0x7C;
 /// per PIO word or `+unit` per DMA unit); `0` holds fixed-address mode.
 pub const ADDR_AUTO_ADVANCE_BIT: u32 = 1 << 31;
 /// Bit 30 of the PIO or DMA address latch selects the protection device of the
-/// board in place of its ROM (`README.md` §4). A board without one answers all
-/// ones and drops what is written (`U-5846`).
+/// board in place of its ROM (`README.md` §4, [`cipher`]). A board without one
+/// answers all ones and drops what is written (`U-5846`).
 pub const DMA_ENDPOINT_BIT: u32 = 1 << 30;
 /// Bit 29 of an M2 PIO address selects 4 MiB vs. 8 MiB mapping (`README.md` §4);
 /// preserved across auto-advance and decoded by [`population::Board`].
@@ -97,9 +99,9 @@ pub enum ProtectionDevice {
     Pic16c622a = 4,
 }
 
-/// Verification status of locally supplied protection-device material.
+/// What is known about the protection device of a cartridge.
 ///
-/// This crate never distributes keys, substitution tables or decrypted dumps.
+/// The key of a `315-5881` comes from the recipe of the set.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Pod)]
 #[repr(u8)]
 pub enum ProtectionMaterial {
@@ -109,7 +111,7 @@ pub enum ProtectionMaterial {
     Missing = 1,
     /// Only a non-executable readout record was supplied (`README.md` §4).
     ReadoutOnly = 2,
-    /// Verified local device material matching `attached` is present.
+    /// Verified material matching `attached` is present.
     VerifiedLocal = 3,
 }
 
@@ -620,8 +622,11 @@ impl CartridgeState {
 enum Media {
     /// Bytes at linear offsets.
     Linear(CartridgeImage),
-    /// The ROM sockets of a real board.
-    Board(Board),
+    /// The ROM sockets of a real board, and its `315-5881` when it has one.
+    Board {
+        board: Board,
+        cipher: Option<Box<CipherPort>>,
+    },
     /// The game memory of a DIMM media board.
     Memory(Memory),
 }
@@ -643,20 +648,22 @@ impl Cartridge {
         }
     }
 
-    /// Mount an M2 board that has no `315-5881`, in reset state.
-    /// [`crate::protection::PopulatedCart`] takes the boards that have a
-    /// protection device.
+    /// Mount an M2 board in reset state, with a `315-5881` when `key` is the
+    /// key of one.
     ///
     /// # Errors
     /// Rejects a board without a program ROM and the M1 and M4 boards, whose
     /// protection device is always fitted.
-    pub fn populated(board: Board) -> Result<Self, PopulationError> {
+    pub fn populated(board: Board, key: Option<u32>) -> Result<Self, PopulationError> {
         if board.profile() != MediaProfile::M2 {
             return Err(PopulationError::NeedsDevice);
         }
         board.validate()?;
         Ok(Self {
-            media: Media::Board(board),
+            media: Media::Board {
+                board,
+                cipher: key.map(|key| Box::new(CipherPort::new(key))),
+            },
             state: CartridgeState::reset_state(),
         })
     }
@@ -676,6 +683,44 @@ impl Cartridge {
         matches!(self.media, Media::Memory(_))
     }
 
+    /// The `315-5881` of the board and its work RAM.
+    #[must_use]
+    pub fn cipher(&self) -> Option<&CipherPort> {
+        match &self.media {
+            Media::Board { cipher, .. } => cipher.as_deref(),
+            _ => None,
+        }
+    }
+
+    pub fn cipher_mut(&mut self) -> Option<&mut CipherPort> {
+        match &mut self.media {
+            Media::Board { cipher, .. } => cipher.as_deref_mut(),
+            _ => None,
+        }
+    }
+
+    /// Whether the host can read through the PIO port.
+    ///
+    /// # Errors
+    /// Returns what the descriptor says about a device that has no model here.
+    pub const fn check_pio_access(&self) -> Result<(), G1Error> {
+        match &self.media {
+            Media::Board { .. } => Ok(()),
+            _ => self.descriptor().check_pio_access(),
+        }
+    }
+
+    /// Whether the host can read by DMA.
+    ///
+    /// # Errors
+    /// Returns what the descriptor says about a device that has no model here.
+    pub const fn check_dma_access(&self) -> Result<(), G1Error> {
+        match &self.media {
+            Media::Board { .. } => Ok(()),
+            _ => self.descriptor().check_dma_access(),
+        }
+    }
+
     /// The level of a mailbox register with nothing at work on the other side.
     fn mailbox(&self, offset: u16) -> Option<u16> {
         (self.is_retained() && (REG_MAILBOX_FIRST..=REG_MAILBOX_LAST).contains(&offset))
@@ -687,7 +732,10 @@ impl Cartridge {
     /// If a G1 DMA transfer was open at reset, it is cleanly aborted and
     /// `state().aborted_on_reset()` records that an active transfer was halted
     /// (`plan.md` §5 M3).
-    pub const fn reset(&mut self) {
+    pub fn reset(&mut self) {
+        if let Some(cipher) = self.cipher_mut() {
+            cipher.reset();
+        }
         let was_busy = self.state.dma_busy;
         self.state = CartridgeState::reset_state();
         if was_busy {
@@ -699,7 +747,14 @@ impl Cartridge {
     pub const fn descriptor(&self) -> CartridgeDescriptor {
         match &self.media {
             Media::Linear(image) => image.descriptor(),
-            Media::Board(_) => CartridgeDescriptor::m2(
+            Media::Board {
+                cipher: Some(_), ..
+            } => CartridgeDescriptor::m2(
+                ProtectionDevice::Sega315_5881,
+                ProtectionDevice::Sega315_5881,
+                ProtectionMaterial::VerifiedLocal,
+            ),
+            Media::Board { cipher: None, .. } => CartridgeDescriptor::m2(
                 ProtectionDevice::None,
                 ProtectionDevice::None,
                 ProtectionMaterial::NotRequired,
@@ -815,24 +870,26 @@ impl Cartridge {
     /// Write a 16-bit G1 board port at offset relative to `0x005F_7000`.
     ///
     /// Returns `true` if `offset` maps to a known cartridge board register. The
-    /// ROM ignores a write to the data port, but the PIO latch advances as it
-    /// does for a read.
-    pub const fn write_reg(&mut self, offset: u16, value: u16) -> bool {
+    /// ROM ignores a write to the data port, and a `315-5881` takes it. The PIO
+    /// latch advances as it does for a read.
+    pub fn write_reg(&mut self, offset: u16, value: u16) -> bool {
         match offset {
             REG_PIO_ADDR_HI => {
-                self.state.pio_addr = (self.state.pio_addr & 0x0000_FFFF) | ((value as u32) << 16);
+                self.state.pio_addr =
+                    (self.state.pio_addr & 0x0000_FFFF) | (u32::from(value) << 16);
                 true
             }
             REG_PIO_ADDR_LO => {
-                self.state.pio_addr = (self.state.pio_addr & 0xFFFF_0000) | (value as u32);
+                self.state.pio_addr = (self.state.pio_addr & 0xFFFF_0000) | u32::from(value);
                 true
             }
             REG_DMA_ADDR_HI => {
-                self.state.dma_addr = (self.state.dma_addr & 0x0000_FFFF) | ((value as u32) << 16);
+                self.state.dma_addr =
+                    (self.state.dma_addr & 0x0000_FFFF) | (u32::from(value) << 16);
                 true
             }
             REG_DMA_ADDR_LO => {
-                self.state.dma_addr = (self.state.dma_addr & 0xFFFF_0000) | (value as u32);
+                self.state.dma_addr = (self.state.dma_addr & 0xFFFF_0000) | u32::from(value);
                 true
             }
             REG_DMA_COUNT => {
@@ -844,6 +901,12 @@ impl Cartridge {
                 true
             }
             REG_PIO_DATA => {
+                let latch = self.state.pio_addr;
+                if latch & DMA_ENDPOINT_BIT != 0
+                    && let Some(cipher) = self.cipher_mut()
+                {
+                    cipher.write(latch, value);
+                }
                 self.advance_pio();
                 true
             }
@@ -855,7 +918,7 @@ impl Cartridge {
     ///
     /// Reading `+0x08` (`REG_PIO_DATA`) advances `pio_addr` by `+2` when bit 31
     /// is set and keeps `pio_addr` stationary in fixed mode. Protected profiles
-    /// (`M4`, encrypted `M2`) return their typed [`G1Error`] without substituting
+    /// without a device model return their typed [`G1Error`] without substituting
     /// raw bytes.
     ///
     /// # Errors
@@ -889,8 +952,15 @@ impl Cartridge {
     /// Returns a protection [`G1Error`] on protected profiles without an
     /// active authorized device model.
     pub fn read_pio(&mut self) -> Result<u16, G1Error> {
-        self.descriptor().check_pio_access()?;
-        let word = self.peek_pio_word();
+        self.check_pio_access()?;
+        let latch = self.state.pio_addr;
+        let word = match &mut self.media {
+            Media::Board {
+                board,
+                cipher: Some(cipher),
+            } if latch & DMA_ENDPOINT_BIT != 0 => cipher.read(board, latch),
+            _ => self.peek_pio_word(),
+        };
         self.finish_pio();
         Ok(word)
     }
@@ -918,7 +988,7 @@ impl Cartridge {
             REG_PIO_ADDR_HI => Some(Self::hi16(self.state.pio_addr)),
             REG_PIO_ADDR_LO => Some(Self::lo16(self.state.pio_addr)),
             REG_PIO_DATA => {
-                if self.descriptor().check_pio_access().is_ok() {
+                if self.check_pio_access().is_ok() {
                     Some(self.peek_pio_word())
                 } else {
                     None
@@ -943,7 +1013,13 @@ impl Cartridge {
         let addr = self.effective_pio_offset();
         match &self.media {
             Media::Linear(image) => image.read_u16_le(u64::from(addr)),
-            Media::Board(board) => self.board_word(board, self.state.pio_addr, addr),
+            Media::Board {
+                board,
+                cipher: Some(cipher),
+            } if self.state.pio_addr & DMA_ENDPOINT_BIT != 0 => {
+                cipher.peek(board, self.state.pio_addr)
+            }
+            Media::Board { board, .. } => self.board_word(board, self.state.pio_addr, addr),
             Media::Memory(memory) => memory.word(addr),
         }
     }
@@ -981,7 +1057,7 @@ impl Cartridge {
         if self.state.dma_busy {
             return Err(G1Error::AlreadyBusy);
         }
-        if let Err(err) = self.descriptor().check_dma_access() {
+        if let Err(err) = self.check_dma_access() {
             self.state.dma_completed = false;
             self.state.dma_error = err;
             return Err(err);
@@ -1175,7 +1251,7 @@ impl Cartridge {
                 Media::Linear(image) => {
                     image.read_slice(u64::from(base).saturating_add(u64::from(delta)), dst);
                 }
-                Media::Board(board) => {
+                Media::Board { board, .. } => {
                     for (at, slot) in (base.wrapping_add(delta)..).zip(dst) {
                         *slot = self.board_byte(board, self.state.dma_addr, at);
                     }
@@ -1190,7 +1266,7 @@ impl Cartridge {
             // Fixed-address mode repeats the 16-bit LE word at `base`.
             let word = match &self.media {
                 Media::Linear(image) => image.read_u16_le(u64::from(base)),
-                Media::Board(board) => self.board_word(board, self.state.dma_addr, base),
+                Media::Board { board, .. } => self.board_word(board, self.state.dma_addr, base),
                 Media::Memory(memory) => memory.word(base),
             }
             .to_le_bytes();
@@ -1200,9 +1276,8 @@ impl Cartridge {
         }
     }
 
-    /// Byte of a board without a protection device, for an access whose
-    /// address latch holds `latch`. The PIO latch selects the bank size for
-    /// both hosts.
+    /// ROM byte of a board for an access whose address latch holds `latch`. The
+    /// PIO latch selects the bank size for both hosts.
     fn board_byte(&self, board: &Board, latch: u32, offset: u32) -> u8 {
         if latch & DMA_ENDPOINT_BIT == 0 {
             board.byte(offset, self.state.pio_addr)

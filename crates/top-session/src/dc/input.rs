@@ -82,6 +82,7 @@ const fn axis(
             low: 0,
             high: 255,
             rest: Rest::Springs(rest),
+            travel: None,
         },
         hint,
     }

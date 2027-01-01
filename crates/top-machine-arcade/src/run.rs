@@ -238,8 +238,8 @@ impl Arcade {
     /// both 93C46 EEPROMs (mainboard ×16 and MIE ×8) and the cartridge `X76F100`.
     ///
     /// # Errors
-    /// Refuses protected commercial sets, invalid SW1 switches, missing boot
-    /// EPROM, or wrong-length save images.
+    /// Refuses a set with a device that has no model, invalid SW1 switches, a
+    /// missing boot EPROM, or wrong-length save images.
     pub fn from_naomi(
         game: &'static crate::GameDef,
         regions: &LoadedRegions,

@@ -874,7 +874,7 @@ fn mask_board(program_mib: usize) -> Cartridge {
         rom[4 * MIB as usize] = value | 0x80;
         pcb.fit(Socket::Data(socket), rom).unwrap();
     }
-    Cartridge::populated(pcb).unwrap()
+    Cartridge::populated(pcb, None).unwrap()
 }
 
 fn latch(cart: &mut Cartridge, dma: bool, value: u32) {
@@ -905,7 +905,7 @@ fn single_source_populated_m2_cartridge_decodes_both_bank_sizes() {
     const LINEAR: u32 = M2_MAP_MODE_BIT;
     let mut cart = mask_board(2);
     assert_eq!(
-        cart.descriptor().check_dma_access(),
+        cart.check_dma_access(),
         Ok(()),
         "a board without a protection device is open"
     );
@@ -980,12 +980,12 @@ fn a_board_without_a_protection_device_answers_ones_on_its_port() {
 fn only_an_m2_board_with_a_program_runs_without_a_device() {
     for layout in [Layout::Paired7978B, Layout::Nfs8346C] {
         assert_eq!(
-            Cartridge::populated(board_without_program(layout)).err(),
+            Cartridge::populated(board_without_program(layout), None).err(),
             Some(PopulationError::NeedsDevice)
         );
     }
     assert_eq!(
-        Cartridge::populated(board_without_program(Layout::Mask7919A)).err(),
+        Cartridge::populated(board_without_program(Layout::Mask7919A), None).err(),
         Some(PopulationError::MissingProgram)
     );
 }

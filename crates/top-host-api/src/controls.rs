@@ -68,6 +68,11 @@ pub enum ControlKind {
         low: i32,
         high: i32,
         rest: Rest,
+        /// The most guest counts that the control can move in one field, for
+        /// one that a hand cannot throw from end to end, such as a wheel. The
+        /// host sampler keeps to it. `None` is no limit. It does not restrict
+        /// a sample that reaches the session another way.
+        travel: Option<u16>,
     },
     /// Motion since the last sample, positive right, down or clockwise.
     /// `per_turn` is the counts of one turn or, for a mouse, of one inch.
@@ -181,8 +186,8 @@ pub enum DeclarationError {
     Limit(&'static str),
     /// A bit, slot or pointer index that an earlier control has.
     Taken(&'static str),
-    /// Two equal ends, a rest outside them, a turn of 0 counts or a surface
-    /// with no area.
+    /// Two equal ends, a rest outside them, a travel or a turn of 0 counts, or
+    /// a surface with no area.
     Range(&'static str),
     /// A pad hint past id 15.
     Hint(&'static str),
@@ -256,9 +261,11 @@ impl DeviceControls {
                     low,
                     high,
                     rest,
+                    travel,
                 } => {
                     take(&mut slots, slot, AXES, key)?;
                     low != high
+                        && travel != Some(0)
                         && match rest {
                             Rest::Springs(rest) => within(rest, low, high),
                             Rest::Stays => true,

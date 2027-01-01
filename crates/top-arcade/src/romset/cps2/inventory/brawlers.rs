@@ -19,6 +19,103 @@ use super::{
     BANKS, EXTRA, PHOENIX, QSOUND, RomSetDef, SECURITY, Z80, chip, pcm, program, regions, words,
 };
 
+// [1] cps2.cpp:4316-4343,12588.
+#[rustfmt::skip]
+pub static ECOFGHTR: RomSetDef = RomSetDef {
+    device_sets: &[QSOUND.set_name],
+    regions: &regions(12, 4),
+    entries: &[
+        chip(program(0), "uece.03", 0xec2c_1137, b"19c5b68cccd682d3996faf8c5f07a644b2384b1c"),
+        chip(program(1), "uece.04", 0xb35f_99db, b"4dd5c4840406a9323431f5bda7224cadacf8b419"),
+        chip(program(2), "uece.05", 0xd9d4_2d31, b"58e7438fa212655ca56cbb477ea353e1083e0933"),
+        chip(program(3), "uece.06", 0x9d97_71cf, b"d1c76672f2e0437cd1204d5552d32ed3377c1356"),
+        chip(SECURITY, "ecofghtr.key", 0x2250_fd9e, b"167a189a4bd4a50c5df4ef9c19cb3d1ff11848f5"),
+        chip(Z80, "uec.01", 0xc235_bd15, b"feb7cd7db9dc0b9887b33eed9796bb0205fb719d"),
+        BANKS,
+        chip(pcm(0, 2), "uec.11m", 0x81b2_5d39, b"448adfcc7d98873a48c710d857225cdd1580e5c9"),
+        chip(pcm(1, 2), "uec.12m", 0x2772_9e52, b"a55c8159adf766dda70cb047f5ac85ce6bc0a3f3"),
+        chip(words(0, 0, 2048), "uec.13m", 0xdcaf_1436, b"ba124cc0bb10c1d1c07592a3623add4ed054182e"),
+        chip(words(0, 1, 2048), "uec.15m", 0x2807_df41, b"66a9800af435055737ce50a0b0ced7c5718c2004"),
+        chip(words(0, 2, 2048), "uec.17m", 0x8a70_8d02, b"95ec527edc904a66e325667521b4d07d72579211"),
+        chip(words(0, 3, 2048), "uec.19m", 0xde7b_e0ef, b"bf8df9a31f8923f4b726ea12fe8327368463ebe1"),
+        chip(words(8, 0, 1024), "uec.14m", 0x1a00_3558, b"64bbd89e65dc0cf6f4ab5ea93a4cc6312d0d0802"),
+        chip(words(8, 1, 1024), "uec.16m", 0x4ff8_a6f9, b"03968a301417e8843d42d4e0db42aa0a3a38664b"),
+        chip(words(8, 2, 1024), "uec.18m", 0xb167_ae12, b"48c552d02caad27d680aa51170560794f2a51478"),
+        chip(words(8, 3, 1024), "uec.20m", 0x1064_bdc2, b"c51f75ac8d3f02a771feda0a933314a928555c4e"),
+    ],
+    ..RomSetDef::empty("ecofghtr")
+};
+
+// [1] cps2.cpp:4345-4372,12589.
+#[rustfmt::skip]
+pub static ECOFGHTRU: RomSetDef = RomSetDef {
+    parent: Some("ecofghtr"),
+    entries: &[
+        chip(program(0), "uecu.03a", 0x22d8_8a4d, b"0aa5a4b51ae98b8b3bfc65aef9449796ffad7f10"),
+        chip(program(1), "uecu.04a", 0x6436_cfcd, b"adb4e1ab2a01a1ea1b08a76ecf58654450e13cf9"),
+        chip(program(2), "uecu.05a", 0x336f_121b, b"93800c459b516382cc62cebeb456274f48322fab"),
+        chip(program(3), "uecu.06a", 0x6f99_d984, b"3f962197edab648bf87c1f2976956ea21e7ac3c4"),
+        chip(SECURITY, "ecofghtru.key", 0x611a_a137, b"933e651779ea0b26b657de5dc62703e37821b07f"),
+    ],
+    ..RomSetDef::empty("ecofghtru")
+};
+
+// [1] cps2.cpp:4374-4401,12590.
+#[rustfmt::skip]
+pub static ECOFGHTRU1: RomSetDef = RomSetDef {
+    parent: Some("ecofghtr"),
+    entries: &[
+        chip(program(0), "uecu.03", 0x6792_480c, b"89d7095a36a1094237f9e1d82a0dc482409999ca"),
+        chip(program(1), "uecu.04", 0x95ce_69d5, b"d32c7e2a99ae29cbf9fee1e092a418f300a218ca"),
+        chip(program(2), "uecu.05", 0x3a1e_78ad, b"133b65cd4bfd45a9d9d3feec9ccb1e6fc2891818"),
+        chip(program(3), "uecu.06", 0xa3e2_f3cc, b"45272d49cf6927eb33af275c003ce6eb1766f045"),
+        chip(SECURITY, "ecofghtru.key", 0x611a_a137, b"933e651779ea0b26b657de5dc62703e37821b07f"),
+    ],
+    ..RomSetDef::empty("ecofghtru1")
+};
+
+// [1] cps2.cpp:4403-4430,12591.
+#[rustfmt::skip]
+pub static UECOLOGY: RomSetDef = RomSetDef {
+    parent: Some("ecofghtr"),
+    entries: &[
+        chip(program(0), "uecj.03", 0x94c4_0a4c, b"6446b22a30a9a3c87b7a9fc2f15fbceccfbfb942"),
+        chip(program(1), "uecj.04", 0x8d6e_3a09, b"80167275f288a4c4b2bb61bdde956015f4206b78"),
+        chip(program(2), "uecj.05", 0x8604_ecd7, b"e1690565b40db84f4ce30e6eb2d7940b82989678"),
+        chip(program(3), "uecj.06", 0xb7e1_d31f, b"6567f14af9fd567dea963fda5cd37c55cab30704"),
+        chip(SECURITY, "uecology.key", 0x0bab_792d, b"e71ca1abf4101a8d580f9a81ac71b5fd33c0fbfb"),
+    ],
+    ..RomSetDef::empty("uecology")
+};
+
+// [1] cps2.cpp:4432-4459,12592.
+#[rustfmt::skip]
+pub static ECOFGHTRA: RomSetDef = RomSetDef {
+    parent: Some("ecofghtr"),
+    entries: &[
+        chip(program(0), "ueca.03", 0xbd45_89b1, b"8ec03a750de155c6ce0a2c3a6b57e6a6dcaf9ebc"),
+        chip(program(1), "ueca.04", 0x1d13_4b7d, b"c9dd725ff45f29a3fa68bfe6d5aea2e8c3c64bd8"),
+        chip(program(2), "ueca.05", 0x9c58_1fc7, b"300983148da59da7d2fcbc5bc45b068fdfbcb512"),
+        chip(program(3), "ueca.06", 0xc92a_7c50, b"820dfa8fff32404caee65a7a5bcf7cafa9939f74"),
+        chip(SECURITY, "ecofghtra.key", 0x4f99_a9f5, b"6af89f5c8cec038b9066eb4ea0a5d719cfa58ed0"),
+    ],
+    ..RomSetDef::empty("ecofghtra")
+};
+
+// [1] cps2.cpp:4461-4488,12593.
+#[rustfmt::skip]
+pub static ECOFGHTRH: RomSetDef = RomSetDef {
+    parent: Some("ecofghtr"),
+    entries: &[
+        chip(program(0), "uech.03", 0x14c9_365e, b"caba5e617a2c9516c6f24a327451edcff39b1bfd"),
+        chip(program(1), "uech.04", 0x5794_95dc, b"4b0f59da30c86d6c433429c46b4f24c7c55d6731"),
+        chip(program(2), "uech.05", 0x9680_7a8e, b"6f12d5fbff17797338f26e2b32e9f27d8288262e"),
+        chip(program(3), "uech.06", 0x682b_9dbc, b"80d86283ce850f1e9ac868a7e77819d2876df982"),
+        chip(SECURITY, "ecofghtrh.key", 0x9a90_27c8, b"d337dc0508eb896fcf6494dfc00e2eafebcfedfe"),
+    ],
+    ..RomSetDef::empty("ecofghtrh")
+};
+
 // [1] cps2.cpp:3193-3221,12595.
 #[rustfmt::skip]
 pub static DDTODR1: RomSetDef = RomSetDef {
@@ -472,6 +569,62 @@ pub static ARMWARAR1: RomSetDef = RomSetDef {
     ..RomSetDef::empty("armwarar1")
 };
 
+// [1] cps2.cpp:3061-3093,12665.
+#[rustfmt::skip]
+pub static CYBOTS: RomSetDef = RomSetDef {
+    device_sets: &[QSOUND.set_name],
+    regions: &regions(32, 4),
+    entries: &[
+        chip(program(0), "cybe.03", 0x2343_81cd, b"6202a2a318feda525e16fd7b31c03af9ccc5d964"),
+        chip(program(1), "cybe.04", 0x8069_1061, b"4f3ef24fc76d3a5b369aa6192ad390d9c3c9b0e8"),
+        chip(program(2), "cyb.05", 0xec40_408e, b"dd611c1708e7ef86e4f7cac4b7b0dff7baaee5ed"),
+        chip(program(3), "cyb.06", 0x1ad0_bed2, b"2ea005f3e73b05f8f0ec006cd9e95f7731a73897"),
+        chip(program(4), "cyb.07", 0x6245_a39a, b"4f607e733e2dea80211497522be6d0f09571928d"),
+        chip(program(5), "cyb.08", 0x4b48_e223, b"9714579a7a78b9716e44bca6c18bf1a93aa4e482"),
+        chip(program(6), "cyb.09", 0xe152_38f6, b"16abd92ebed921a6a7e8eac4b098dc61f7e5485c"),
+        chip(program(7), "cyb.10", 0x75f4_003b, b"8a65026ae35247cda016ce85a34034c62b3aa1a6"),
+        chip(SECURITY, "cybots.key", 0x9bbc_bef3, b"ec7a322c8dceb16c98f7c2837679e91b738fdd0a"),
+        chip(Z80, "cyb.01", 0x9c0f_b079, b"06d260875a76da08d56ea2b2ae277e8c2dbae6e3"),
+        BANKS,
+        chip(EXTRA, "cyb.02", 0x51cb_0c4e, b"c322957558d8d3e9dad090aebbe485978cbce8f5"),
+        chip(pcm(0, 2), "cyb.11m", 0x362c_cab2, b"28e537067d4846f22657ee37166d18b8f05f4da1"),
+        chip(pcm(1, 2), "cyb.12m", 0x7066_e9cc, b"eb6a9d4998b3311344d73bae88d661d81609c492"),
+        chip(words(0, 0, 4096), "cyb.13m", 0xf0dc_e192, b"b743938dc8e772dc3f63ed88a4a54c34fffdba21"),
+        chip(words(0, 1, 4096), "cyb.15m", 0x187a_a39c, b"80e3cf5c69f13343de667e1476bb716d45d3ff63"),
+        chip(words(0, 2, 4096), "cyb.17m", 0x8a0e_4b12, b"40132f3cc79b0a74460ebd4e0d4ddbe240efc06f"),
+        chip(words(0, 3, 4096), "cyb.19m", 0x34b6_2612, b"154bbceb7d303a208abb1b2f3d507d5afacc71ed"),
+        chip(words(16, 0, 4096), "cyb.14m", 0xc153_7957, b"bfb1cc6786277b94ce28bfd464e2bbb6f6d3486e"),
+        chip(words(16, 1, 4096), "cyb.16m", 0x1534_9e86, b"b0cde577d29a9f4e718b673c8645529ef0ababc9"),
+        chip(words(16, 2, 4096), "cyb.18m", 0xd83e_977d, b"e03f4a120c95a2f476ffc8492bca85e0c5cea068"),
+        chip(words(16, 3, 4096), "cyb.20m", 0x77cd_ad5c, b"94d0cc5f05de4bc2d43977d91f887005dc10310c"),
+    ],
+    ..RomSetDef::empty("cybots")
+};
+
+// [1] cps2.cpp:3095-3127,12666.
+#[rustfmt::skip]
+pub static CYBOTSU: RomSetDef = RomSetDef {
+    parent: Some("cybots"),
+    entries: &[
+        chip(program(0), "cybu.03", 0xdb4d_a8f4, b"de9f3f261003f4f70ae32114a15e498387c23f6d"),
+        chip(program(1), "cybu.04", 0x1eec_68ac, b"b2b9379c84b121048cb83a8c48756b48cdbc3ea1"),
+        chip(SECURITY, "cybotsu.key", 0x7a09_403c, b"1a37f09028714d2b0f4543fab3cbfe5ba4b571ff"),
+    ],
+    ..RomSetDef::empty("cybotsu")
+};
+
+// [1] cps2.cpp:3129-3161,12667.
+#[rustfmt::skip]
+pub static CYBOTSJ: RomSetDef = RomSetDef {
+    parent: Some("cybots"),
+    entries: &[
+        chip(program(0), "cybj.03", 0x6096_eada, b"ea3fa2e6229d90cc3f69c59f447b6b373d64d2aa"),
+        chip(program(1), "cybj.04", 0x7b0f_faa9, b"595c3e679ea02282bf8a5aa6c7c09e5c30e839c7"),
+        chip(SECURITY, "cybotsj.key", 0xd4d5_60b7, b"66f2d85a25140ab9071a0e192ee40e750381bffc"),
+    ],
+    ..RomSetDef::empty("cybotsj")
+};
+
 // [1] cps2.cpp:3557-3589,12704.
 #[rustfmt::skip]
 pub static DDSOMR1: RomSetDef = RomSetDef {
@@ -667,6 +820,61 @@ pub static DDSOMB: RomSetDef = RomSetDef {
     ..RomSetDef::empty("ddsomb")
 };
 
+// [1] cps2.cpp:2724-2751,12757.
+#[rustfmt::skip]
+pub static BATCIR: RomSetDef = RomSetDef {
+    device_sets: &[QSOUND.set_name],
+    regions: &regions(16, 4),
+    entries: &[
+        chip(program(0), "btce.03", 0xbc60_484b, b"9b4e46d0f3d96edcd1c3707409507a5027c69039"),
+        chip(program(1), "btce.04", 0x457d_55f6, b"19a39ec30166d4b797babe9d70328ac572d1f916"),
+        chip(program(2), "btce.05", 0xe865_60d7, b"a978a7f5e0069cd78c8588c2d91b825796c723a5"),
+        chip(program(3), "btce.06", 0xf778_e61b, b"e8321dece8977131e41c9207946b627074c13ee7"),
+        chip(program(4), "btc.07", 0x7322_d5db, b"473be1f1bf603bdd82451661a6206507f50ed2b6"),
+        chip(program(5), "btc.08", 0x6aac_85ab, b"ad02d4185c2b3664fb96350d8ad317d3939a7554"),
+        chip(program(6), "btc.09", 0x1203_db08, b"fdbea14618b277132f9e010ef36c134a8ea42162"),
+        chip(SECURITY, "batcir.key", 0xe316_ae67, b"d390c5ce88ccc6c40ec39fdd93475a7deb5be2a5"),
+        chip(Z80, "btc.01", 0x1e19_4310, b"3b29de0aca9dbca59d6b50fb2509e2a913c6b0af"),
+        BANKS,
+        chip(EXTRA, "btc.02", 0x01ae_b8e6, b"50a5d1cce0caf7c5143d4904431e8f41e2a57464"),
+        chip(pcm(0, 2), "btc.11m", 0xc27f_2229, b"df2459493af40937b6656a16fad43ff51bed2204"),
+        chip(pcm(1, 2), "btc.12m", 0x418a_2e33, b"0642ddff2ab9255f154419da24ba644ed63f34ab"),
+        chip(words(0, 0, 4096), "btc.13m", 0xdc70_5bad, b"96e37147674bf9cd21c770897da59daac25d921a"),
+        chip(words(0, 1, 4096), "btc.15m", 0xe577_9a3c, b"bbd7fbe061e751388d2f02434144daf9b1e36640"),
+        chip(words(0, 2, 4096), "btc.17m", 0xb33f_4112, b"e501fd921c8bcede69946b029e05d422714c1040"),
+        chip(words(0, 3, 4096), "btc.19m", 0xa6fc_db7e, b"7a28d5d7aa036d23d97fad17d0cdb8210dc8153a"),
+    ],
+    ..RomSetDef::empty("batcir")
+};
+
+// [1] cps2.cpp:2782-2809,12758.
+#[rustfmt::skip]
+pub static BATCIRA: RomSetDef = RomSetDef {
+    parent: Some("batcir"),
+    entries: &[
+        chip(program(0), "btca.03", 0x1ad2_0d87, b"0ad8b7725604a61314883cd4ed8599445fe1cbf8"),
+        chip(program(1), "btca.04", 0x2b3f_4dbe, b"be4ab2ac411523def5e05081a754b651ead52e1f"),
+        chip(program(2), "btca.05", 0x8238_a3d9, b"4b0fe0e6c6a8a6572fc3554f2ee77dc01c2f75c3"),
+        chip(program(3), "btca.06", 0x446c_7c02, b"2fda5d0fef3ca556976ec9126cb04af4fa883a38"),
+        chip(SECURITY, "batcira.key", 0x3845_00f3, b"9f2252205d73c771389d03d087f2a8e5492d309d"),
+    ],
+    ..RomSetDef::empty("batcira")
+};
+
+// [1] cps2.cpp:2753-2780,12759.
+#[rustfmt::skip]
+pub static BATCIRJ: RomSetDef = RomSetDef {
+    parent: Some("batcir"),
+    entries: &[
+        chip(program(0), "btcj.03", 0x6b7e_168d, b"7e95cc436d53d1ce34b575bc7e2b6e2a7ae06cfb"),
+        chip(program(1), "btcj.04", 0x46ba_3467, b"0cc4a6c82f110d2334fd81f2d3abe5de882768bd"),
+        chip(program(2), "btcj.05", 0x0e23_a859, b"6c7eec9bf823c66fddbc6b297ea6aa883d03bff5"),
+        chip(program(3), "btcj.06", 0xa853_b59c, b"841c178722d4850994afee90ef3079607d8847ed"),
+        chip(SECURITY, "batcirj.key", 0x9f9f_b965, b"9ea7e255f48ef5eaa89598355292b858f37f342f"),
+    ],
+    ..RomSetDef::empty("batcirj")
+};
+
 // [1] cps2.cpp:8382-8411,12783.
 #[rustfmt::skip]
 pub static SGEMF: RomSetDef = RomSetDef {
@@ -743,6 +951,20 @@ pub static DDTODD: RomSetDef = RomSetDef {
     ..RomSetDef::empty("ddtodd")
 };
 
+// [1] cps2.cpp:11310-11337,12864.
+#[rustfmt::skip]
+pub static ECOFGHTRD: RomSetDef = RomSetDef {
+    parent: Some("ecofghtr"),
+    entries: &[
+        chip(program(0), "ueced.03", 0xac72_5d2b, b"f77a37d160aed34319ef810728de88a87bccb7a5"),
+        chip(program(1), "ueced.04", 0xf800_138d, b"a8c05da5d33c338a82fed4f7b59c6ba8c10e8597"),
+        chip(program(2), "ueced.05", 0xeb6a_12f2, b"5253a193a38b566eefbb8644511f283ac4a69850"),
+        chip(program(3), "ueced.06", 0x8380_ec9a, b"4f3a95a2580f89ae214b588df9258bd9dc06f993"),
+        PHOENIX,
+    ],
+    ..RomSetDef::empty("ecofghtrd")
+};
+
 // [1] cps2.cpp:12135-12167,12867.
 #[rustfmt::skip]
 pub static ARMWAR1D: RomSetDef = RomSetDef {
@@ -784,6 +1006,30 @@ pub static RINGDSTD: RomSetDef = RomSetDef {
     ..RomSetDef::empty("ringdstd")
 };
 
+// [1] cps2.cpp:12336-12368,12875.
+#[rustfmt::skip]
+pub static CYBOTSUD: RomSetDef = RomSetDef {
+    parent: Some("cybots"),
+    entries: &[
+        chip(program(0), "cybu_d.03", 0xee75_60fb, b"632e057a7b3a61127beee4ed833a39dcec4ccbd5"),
+        chip(program(1), "cybu_d.04", 0x7e74_25a0, b"6368cf5b04271e68b27abecd67d107bbf58976b4"),
+        PHOENIX,
+    ],
+    ..RomSetDef::empty("cybotsud")
+};
+
+// [1] cps2.cpp:12370-12402,12876.
+#[rustfmt::skip]
+pub static CYBOTSJD: RomSetDef = RomSetDef {
+    parent: Some("cybots"),
+    entries: &[
+        chip(program(0), "cybj_d.03", 0x9eb3_4071, b"b9ef1fa79f79bbb821862764c65a65357a79aa91"),
+        chip(program(1), "cybj_d.04", 0xcf22_3cd7, b"834833ae68c3f14f1e06c92273fadfe6918cf3c5"),
+        PHOENIX,
+    ],
+    ..RomSetDef::empty("cybotsjd")
+};
+
 // [1] cps2.cpp:11273-11308,12880.
 #[rustfmt::skip]
 pub static DDSOMUD: RomSetDef = RomSetDef {
@@ -800,6 +1046,20 @@ pub static DDSOMUD: RomSetDef = RomSetDef {
         PHOENIX,
     ],
     ..RomSetDef::empty("ddsomud")
+};
+
+// [1] cps2.cpp:11208-11238,12889.
+#[rustfmt::skip]
+pub static BATCIRD: RomSetDef = RomSetDef {
+    parent: Some("batcir"),
+    entries: &[
+        chip(program(0), "btced.03", 0x0737_db6d, b"e7f02f568a8013d5abf32e0e7dc120c004adb6c9"),
+        chip(program(1), "btced.04", 0xef1a_8823, b"9326e031b937af18b98dc3f236caaac632dac66d"),
+        chip(program(2), "btced.05", 0x20bd_bb14, b"fe3a202741ca657b2b67e89050788b67d709a36d"),
+        chip(program(3), "btced.06", 0xb4d8_f5bc, b"dc5ca580ecfb051ded551663ea4e9f161f820f81"),
+        PHOENIX,
+    ],
+    ..RomSetDef::empty("batcird")
 };
 
 // [1] cps2.cpp:12104-12133,12892.

@@ -12,16 +12,15 @@ Compatibility results come from user reports only. None have been recorded yet.
 ## How to report
 
 Search [Tower-of-Power/games](https://github.com/Tower-of-Power/games) by the full
-canonical ROM SHA-1 and catalogue title. Comment on the existing game issue
-when possible. For a new game, use `[SNES] Game (Region)` with `sys:snes`,
-omit `(World)`, and list revisions in the issue body.
-
-The SNES forms become available when the
-[games repository update](https://github.com/Tower-of-Power/games/pull/10) lands.
-Use the [compatibility report](https://github.com/Tower-of-Power/games/issues/new?template=snes-compatibility.yml)
-for per-game results, the [cheat form](https://github.com/Tower-of-Power/games/issues/new?template=snes-cheats.yml)
-for cheat codes, and the [hack or translation form](https://github.com/Tower-of-Power/games/issues/new?template=snes-hack.yml)
-for modifications. Give each modification its own issue and link its base game.
+canonical ROM SHA-1 and catalogue title. A result is one record per dump in
+`compat/`, changed with a pull request. Open an issue only for a game with a
+problem, with the
+[problem form](https://github.com/Tower-of-Power/games/issues/new?template=new-game.yml).
+Use the title `[SNES] Game (Region)` and the label `sys:snes`, omit `(World)`, and
+list revisions in the issue body. There is a
+[cheat form](https://github.com/Tower-of-Power/games/issues/new?template=snes-cheats.yml)
+for cheat codes, and a [hack or translation form](https://github.com/Tower-of-Power/games/issues/new?template=snes-hack.yml)
+for modifications. Each modification has its own record.
 
 Include the ROM's revision, CRC32, MD5, SHA-1 and byte size. Hash canonical
 cartridge bytes with the copier header removed and any recognized interleave

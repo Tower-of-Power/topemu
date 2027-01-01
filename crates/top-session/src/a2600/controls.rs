@@ -35,6 +35,7 @@ const fn knob(key: &'static str, label: &'static str, slot: u8) -> ControlSpec {
             low: 0,
             high: 65_535,
             rest: Rest::Stays,
+            travel: None,
         },
         hint: Hint::Knob,
     }

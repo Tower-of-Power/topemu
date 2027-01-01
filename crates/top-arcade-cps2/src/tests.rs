@@ -291,6 +291,14 @@ fn cps2_panel_contacts_and_state_identity_at_cold_boot() {
         (Panel::FourPlayer, 4, 0xf1f1, 0xf1f1, 0xff00),
         (Panel::TwoButton, 5, 0x3131, 0, 0x3300),
         (Panel::ThreeButton, 6, 0x7171, 0, 0x3300),
+        (Panel::OneButton, 7, 0x1111, 0, 0x3300),
+        (Panel::OneButtonReversedLock, 8, 0x1111, 0, 0x3300),
+        (Panel::FourPlayerTwoButton, 10, 0x3131, 0x3131, 0xff00),
+        (Panel::SoloTwoButton, 11, 0x31, 0, 0x1100),
+        (Panel::SoloThreeButton, 12, 0x71, 0, 0x3100),
+        (Panel::FourButtonHarness, 13, 0x7171, 0x11, 0x3300),
+        (Panel::FourSwitch, 14, 0x0f0f, 0, 0x3300),
+        (Panel::SixButtonTicket, 15, 0x7171, 0x2037, 0x7300),
     ] {
         let mut b = Board::new(Profile::Synthetic, panel, regions(), TIMING, &[0xff; 128]).unwrap();
         assert_eq!(b.config().wiring(), [1, id]);
@@ -310,6 +318,48 @@ fn cps2_panel_contacts_and_state_identity_at_cold_boot() {
         Board::validate(&state, b.config()).unwrap();
         previous = Some(state);
     }
+}
+
+#[test]
+fn four_switches_take_the_contacts_of_the_stick_in_reverse() {
+    let mut b = Board::new(
+        Profile::Synthetic,
+        Panel::FourSwitch,
+        regions(),
+        TIMING,
+        &[0xff; 128],
+    )
+    .unwrap();
+    let mut held = Inputs::IDLE;
+    for (action, contact) in [(1, 8), (2, 4), (4, 2), (8, 1)] {
+        held.pads[1].actions = action;
+        b.set_inputs(held);
+        assert_eq!(!b.peek_word(0x80_4000), contact << 8);
+    }
+}
+
+#[test]
+fn paddle_selector_replaces_the_second_meter() {
+    let build = |panel| Board::new(Profile::Synthetic, panel, regions(), TIMING, &[0xff; 128]);
+    let mut b = build(Panel::OneButtonPaddle).unwrap();
+    let mut held = Inputs::IDLE;
+    held.pads[0].directions = 2;
+    held.pads[0].actions = 1;
+    b.set_inputs(held);
+    // Two counts at rest, then the switches.
+    assert_eq!(b.peek_word(0x80_4000), 0);
+    b.write_main(0x80_4041, false, 0xfb);
+    assert_eq!(!b.peek_word(0x80_4000), 0x12);
+    assert_eq!(b.outputs().counters, [1, 0]);
+
+    let mut plain = build(Panel::OneButton).unwrap();
+    plain.write_main(0x80_4041, false, 0xfb);
+    assert_eq!(plain.outputs().counters, [1, 1]);
+    assert_eq!(plain.outputs().locked(Panel::OneButton), [false; 4]);
+    assert_eq!(
+        plain.outputs().locked(Panel::OneButtonReversedLock),
+        [true; 4]
+    );
 }
 
 #[test]
@@ -344,7 +394,10 @@ fn kick_harness_service_meter_edges_and_sound_reset() {
         b.write_main(0x80_4041, false, value);
     }
     assert_eq!(b.outputs().counters, [2, 1]);
-    assert_eq!(b.outputs().locked(), [false, true, false, true]);
+    assert_eq!(
+        b.outputs().locked(Panel::SixButton),
+        [false, true, false, true]
+    );
     b.write_main(0x80_4040, false, 0x40);
     assert!(b.outputs().sound_reset());
     advance(&mut b, 500);
@@ -696,6 +749,38 @@ fn protected_program_space_is_deciphered_and_data_space_is_not() {
     // The next block and everything outside the sockets is plain.
     assert_eq!(b.peek_program(0x4000), 0x4e71);
     assert_eq!(b.peek_program(0xff_0000), 0x2b7a);
+}
+
+#[test]
+fn byte_reads_select_the_space_and_then_the_lane() {
+    let mut r = regions();
+    words(
+        &mut r.program,
+        0x100,
+        &[
+            0x103a, 0xfe, 0x13c0, 0xff, 0, // move.b ($200,pc),($ff0000).l by d0
+            0x103a, 0xf5, 0x13c0, 0xff, 1, // move.b ($201,pc),($ff0001).l by d0
+            0x1039, 0, 0x200, 0x13c0, 0xff, 2, // the same two bytes as data
+            0x1039, 0, 0x201, 0x13c0, 0xff, 3, // (upper, then lower)
+            0x60fe, 0x4e71,
+        ],
+    );
+    words(&mut r.program, 0x200, &[0x1122]);
+    let (mut media, hashes) = r.prepare(Profile::Synthetic).unwrap();
+    media.plain = media.program.clone();
+    words(&mut media.plain, 0x200, &[0xcafe]);
+    let mut b = Board::power_on(
+        Profile::Protected,
+        Panel::SixButton,
+        (media, hashes),
+        TIMING,
+        &[0xff; 128],
+    );
+    advance(&mut b, 2 * LINE_TICKS);
+    assert_eq!(
+        [b.peek_word(0xff_0000), b.peek_word(0xff_0002)],
+        [0xcafe, 0x1122]
+    );
 }
 
 #[test]

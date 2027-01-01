@@ -796,7 +796,7 @@ mod tests {
             assert!(cabinet_save(entry).is_some());
         }
         assert!(game(b"ssf2tbd").is_err());
-        assert!(game(b"ecofghtrd").is_err());
+        assert!(game(b"gigaman2").is_err());
         assert!(game(b"qsound").is_err());
     }
 

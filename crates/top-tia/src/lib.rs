@@ -590,30 +590,59 @@
 //! ### Reproducible presentation palette
 //!
 //! Generate RGB outside the core (D8 \[6]). Split each seven-bit index
-//! as 8H+L, with hue H=0..15 and luminance L=0..7. The following
-//! synthesis uses Stella's neutral custom settings for NTSC and PAL
-//! (single-source, medium \[23]). Angles are in degrees. Both systems
-//! use Y=0.05+L/8.24. For each channel offset d below, output the byte
-//! `floor(255 × clamp(Y+d, 0, 1)^p)`. Keep full precision until then.
+//! as 8H+L, with hue H=0..15 and luminance L=0..7. Angles are in
+//! degrees. For each channel offset d below, output the byte
+//! `floor(255 × clamp(Y+d, 0, 1))`. Keep full precision until then.
 //!
-//! - **NTSC**, p=0.9. Row zero has I=Q=0. For the other rows use a
-//!   chroma amplitude of 0.30 at θ=−37°+26.7°(H−1), measured from +I
-//!   towards +Q. Thus I=0.30 cos θ and Q=0.30 sin θ. The R, G, B
-//!   offsets are (0.956I+0.621Q, −0.272I−0.647Q, −1.106I+1.703Q).
-//! - **PAL**, p=1.2. Grey rows have U=V=0. For each pair j=0..5,
-//!   the even row H=2+2j uses phases (α,β)=(292.5−45j, 148.675−31.3j).
-//!   Its odd partner H=3+2j uses (270−45j, −187.8+31.3j). Set
-//!   U=0.25 sin α and V=0.25 sin β. The R, G, B offsets are
-//!   (1.403V, −0.344U−0.714V, 0.714U).
+//! - **NTSC**. With t=(L/7)^0.801, row zero has Y=0.95t and I=Q=0,
+//!   and the other rows have Y=0.12+0.62t, I=A cos θ and Q=A sin θ. θ is
+//!   measured from +I towards +Q. The R, G, B offsets are
+//!   (0.956I+0.621Q, −0.272I−0.647Q, −1.106I+1.703Q).
+//!
+//!   ```text
+//!   H     1    2    3    4    5    6    7    8    9   10   11   12   13   14   15
+//!   θ   -34  -10    4   17   51   85  123  153  171  184  209  242  276  314  342
+//!   A   .23  .25  .30  .34  .26  .19  .18  .22  .23  .23  .23  .21  .14  .14  .20
+//!   ```
+//!
+//!   These numbers are a fit of this model to the colours that Stella
+//!   shows with its default palette, phosphor off (single-source, medium
+//!   \[32]). Both emulators ran 182 60 Hz cartridges with the same input.
+//!   At equal picture positions, each of our codes was paired with the
+//!   colour of Stella, for pairs of 40 pixels or more. A code takes its
+//!   most common pair, one vote for each cartridge, if it has at least two
+//!   votes and half of all. This gives 127 of the 128 codes. Code 0 is
+//!   missing, and the model makes it black. The fit is an unweighted least
+//!   squares over the 381 channel values, and the numbers are rounded
+//!   after it. The RMS error of the final table is 16.3 of 255, and the
+//!   largest 57. The best even phase step gives an RMS of 21.
+//! - **PAL**. With t=(L/7)^0.928, the grey rows have Y=0.92t and U=V=0,
+//!   and the other rows have Y=0.06+0.91t, U=A cos θ and V=A sin θ. θ is
+//!   measured from +U towards +V. The R, G, B offsets are
+//!   (1.403V, −0.344U−0.714V, 1.773U).
+//!
+//!   ```text
+//!   H     2     3    4     5    6    7    8    9   10   11   12   13
+//!   θ   158  -155  134  -128  104  -92   66  -56   35  -30   12   -9
+//!   A   .26   .25  .23   .22  .20  .19  .20  .22  .24  .25  .26  .26
+//!   ```
+//!
+//!   The numbers are a fit made as the NTSC one, over 60 cartridges that
+//!   both emulators ran at 50 Hz (single-source, medium \[32]). The four
+//!   grey rows give equal colours, so they count as one. This gives 80 of
+//!   the 104 distinct colours, at least five in each colour row. Black is
+//!   missing, and the model makes it black. The RMS error of the final
+//!   table over those 80 is 6.0 of 255, and the largest 21.
 //! - **SECAM** uses direct RGB bytes for L=0..7, independent of H.
 //!   In RRGGBB hex these are `000000 2121FF F03C79 FF50FF 7FFF00
 //!   7FFFFF FFFF3F FFFFFF` (single-source, medium \[23]).
 //!
-//! Derived checks for COLU bytes $28 and $38 give `CC8625 DF7066`
-//! on NTSC and `AB744D 85894A` on PAL. In the byte order below the
+//! Derived checks for COLU bytes $28 and $38 give `B8792B CF6B38`
+//! on NTSC and `BC9C2C 73C032` on PAL. In the byte order below the
 //! synthesised NTSC and PAL SHA-1s respectively are
-//! `89b05dc0344993d38e6bc000b32ace045eb6e220` and
-//! `82bb6592a62f39507c28265976db638fd2fedd20` \[23].
+//! `3a959fe9006b6b8982a712933b144c505730f5aa` and
+//! `97d9e0c9e0589d58826d60cb96a9826d41993cd4`. They follow from the
+//! recipe above, which `tools/a2600_palette.py` runs.
 //!
 //! ### Reference comparisons
 //!
@@ -844,6 +873,10 @@
 //!     images match `SHA256SUMS`. The PF2 and HMOVE sweeps use two
 //!     scratch kernels of our own, not committed. Confidence:
 //!     single-source (Stella).
+//! 32. Stella \[3], libretro core with SHA-256 prefix `66765f91b8232a3d`,
+//!     run as a black box on 2026-12-31: screen captures with the default
+//!     options and `stella_phosphor=off`. No source or table was read for
+//!     this item.
 #![no_std]
 #![forbid(unsafe_code)]
 #![deny(clippy::float_arithmetic)]

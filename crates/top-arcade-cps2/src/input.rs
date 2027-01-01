@@ -4,13 +4,21 @@
 //! or three buttons leave the higher action contacts open on both primary
 //! bytes (single-source, MAME ec9abd86c6c9029f67e9cf4908ef5426b78d3eab,
 //! src/mame/capcom/cps2.cpp:1636-1654,1676-1682). Volume stepping and linear
-//! gain follow the single-source model (U-5661). Special panels and
-//! reversed lockouts are outside these wiring profiles (U-5670).
+//! gain follow the single-source model (U-5661).
+//!
+//! The panels of single games are single-source: the same file, lines
+//! 1147-1194 (control selector and lockout polarity), 1258-1268 (count
+//! selector) and 1606-1620, 1656-1663, 1686-1692, 1703-1800 (contacts).
+//! No rotary encoder is connected. `OneButtonPaddle` therefore reads two
+//! counts at rest while its selector asks for them. The spinner cabinets
+//! use `ThreeButton`, where the open contact at 804010 bit 4 tells the
+//! program that there is no spinner (U-5670).
 
 use crate::Board;
 use top_bus::AsyncIn;
 use top_state::Pod;
 
+/// The value of a panel is part of the board state. Add new ones at the end.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 #[repr(u8)]
 pub enum Panel {
@@ -20,24 +28,65 @@ pub enum Panel {
     FourPlayer,
     TwoButton,
     ThreeButton,
+    OneButton,
+    /// One button, on a cabinet whose coin lockouts work the other way.
+    OneButtonReversedLock,
+    /// One button and a stick, with a paddle in place of the stick when
+    /// the second meter output is low.
+    OneButtonPaddle,
+    FourPlayerTwoButton,
+    SoloTwoButton,
+    /// One player with two coin slots.
+    SoloThreeButton,
+    /// The kick harness with only its first button, which is action 4.
+    FourButtonHarness,
+    /// Four buttons per player on the contacts of the stick. There is no
+    /// stick.
+    FourSwitch,
+    /// The six-button panel next to a ticket dispenser that is not empty.
+    SixButtonTicket,
 }
 
 impl Panel {
     fn players(self) -> usize {
         match self {
-            Self::Jamma | Self::TwoButton | Self::ThreeButton | Self::SixButton => 2,
+            Self::SoloTwoButton | Self::SoloThreeButton => 1,
             Self::ThreePlayer => 3,
-            Self::FourPlayer => 4,
+            Self::FourPlayer | Self::FourPlayerTwoButton => 4,
+            _ => 2,
+        }
+    }
+
+    fn coin_slots(self) -> usize {
+        match self {
+            Self::SoloThreeButton => 2,
+            _ => self.players(),
         }
     }
 
     fn actions(self) -> u8 {
         match self {
-            Self::SixButton => 63,
-            Self::TwoButton => 3,
-            Self::ThreeButton | Self::ThreePlayer => 7,
-            Self::Jamma | Self::FourPlayer => 15,
+            Self::OneButton | Self::OneButtonReversedLock | Self::OneButtonPaddle => 1,
+            Self::TwoButton | Self::FourPlayerTwoButton | Self::SoloTwoButton => 3,
+            Self::ThreeButton | Self::ThreePlayer | Self::SoloThreeButton => 7,
+            Self::Jamma | Self::FourPlayer | Self::FourButtonHarness | Self::FourSwitch => 15,
+            Self::SixButton | Self::SixButtonTicket => 63,
         }
+    }
+
+    fn directions(self) -> u8 {
+        match self {
+            Self::FourSwitch => 0,
+            _ => 15,
+        }
+    }
+
+    /// Actions 4 to 6 leave the primary bytes for the kick harness.
+    fn kick_harness(self) -> bool {
+        matches!(
+            self,
+            Self::SixButton | Self::SixButtonTicket | Self::FourButtonHarness
+        )
     }
 }
 
@@ -85,20 +134,25 @@ impl Inputs {
     };
 
     pub(super) fn connected(mut self, panel: Panel) -> Self {
-        self.pads[panel.players()..].fill(Pad::IDLE);
-        for pad in &mut self.pads {
-            pad.directions &= 15;
+        for (i, pad) in self.pads.iter_mut().enumerate() {
+            let coin = pad.coin && i < panel.coin_slots();
+            if i >= panel.players() {
+                *pad = Pad::IDLE;
+            }
+            pad.directions &= panel.directions();
             pad.actions &= panel.actions();
+            pad.coin = coin;
         }
         self
     }
 
     pub(super) fn players(self, panel: Panel, auxiliary: bool) -> u16 {
-        let mask = if panel == Panel::SixButton {
+        let mask = if panel.kick_harness() {
             if auxiliary {
                 let first = self.pads[0].actions >> 3;
                 let second = (self.pads[1].actions >> 3) & 3;
-                return !u16::from(first | second << 4);
+                let supply = u16::from(panel == Panel::SixButtonTicket) << 13;
+                return !(u16::from(first | second << 4) | supply);
             }
             7
         } else {
@@ -107,7 +161,11 @@ impl Inputs {
         let start = if auxiliary { 2 } else { 0 };
         !u16::from_le_bytes([start, start + 1].map(|i| {
             let pad = self.pads[i];
-            pad.directions | (pad.actions & mask) << 4
+            if panel == Panel::FourSwitch {
+                pad.actions.reverse_bits() >> 4
+            } else {
+                pad.directions | (pad.actions & mask) << 4
+            }
         }))
     }
 
@@ -118,7 +176,7 @@ impl Inputs {
             contacts |= u16::from(pad.start) << (8 + index);
             contacts |= u16::from(pad.coin) << (12 + index);
         }
-        if panel == Panel::SixButton {
+        if panel.kick_harness() {
             contacts |= u16::from(self.pads[1].actions & 0x20) << 9;
         }
         !contacts
@@ -143,8 +201,14 @@ impl Outputs {
     };
 
     #[must_use]
-    pub fn locked(self) -> [bool; 4] {
-        [0x10, 0x20, 0x40, 0x80].map(|bit| self.latch & bit == 0)
+    pub fn locked(self, panel: Panel) -> [bool; 4] {
+        let open = panel != Panel::OneButtonReversedLock;
+        [0x10, 0x20, 0x40, 0x80].map(|bit| (self.latch & bit != 0) != open)
+    }
+
+    /// Whether 804000 shows the rotary counts in place of the switches.
+    pub(super) fn counts_selected(self, panel: Panel) -> bool {
+        panel == Panel::OneButtonPaddle && self.latch & 2 == 0
     }
 
     #[must_use]
@@ -188,9 +252,14 @@ impl Board {
             return;
         }
         let edge = self.tick().div_ceil(crate::DOT_TICKS);
+        // The second meter output is the control selector of this panel.
+        let meters = match self.config.panel {
+            Panel::OneButtonPaddle => 1,
+            _ => 3,
+        };
         let output = &mut self.regs.outputs;
         let low = data.to_le_bytes()[0];
-        let rising = low & !output.latch;
+        let rising = low & !output.latch & meters;
         for (i, counter) in output.counters.iter_mut().enumerate() {
             *counter = counter.wrapping_add(u32::from(rising & (1 << i) != 0));
         }

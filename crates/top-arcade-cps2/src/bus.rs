@@ -155,6 +155,7 @@ impl Board {
             0x80_0140..=0x80_017f | 0x80_4140..=0x80_417f => video
                 .control
                 .read_b((index & 63) / 2, crate::dot_at(self.tick())),
+            0x80_4000 if self.regs.outputs.counts_selected(panel) => 0,
             0x80_4000 => inputs.players(panel, false),
             0x80_4010 => inputs.players(panel, true),
             0x80_4020 => inputs.system(panel, self.eeprom.data_out()),

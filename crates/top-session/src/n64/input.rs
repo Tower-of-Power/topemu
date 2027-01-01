@@ -92,6 +92,7 @@ const fn stick(key: &'static str, label: &'static str, axis: Axis) -> ControlSpe
             low,
             high: -low,
             rest: Rest::Springs(0),
+            travel: None,
         },
         hint: Hint::Stick { index: 0, axis },
     }
