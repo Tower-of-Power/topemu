@@ -543,6 +543,33 @@ pub fn dispatch(args: impl Iterator<Item = OsString>) -> Result<(), Error> {
         options.range.start,
         options.range.end,
     );
+    if std::env::var_os("TOP_ONE_PASS").is_some() {
+        for field in 0..options.fields {
+            let cuts = if let Some(commands) = script.fields.get(&field) {
+                inputs(&mut session, field, &commands.events)?;
+                commands.cuts.as_slice()
+            } else {
+                &[]
+            };
+            let last = session.cut();
+            let (result, measurement) = measure(true, Stage::Scheduler, |_| {
+                session.run_x32cd_field(cuts, X32CdCapture::Composite, false)
+            });
+            let report = result.map_err(|error| Error::Run { field, last, error })?;
+            let wall: std::time::Duration = measurement.wall.iter().sum();
+            let count: u64 = measurement.instructions.map_or(0, |n| n.iter().sum());
+            println!(
+                "T {field} ns={} instructions={count} sh={:?}",
+                wall.as_nanos(),
+                report.sh_retired
+            );
+        }
+        let state = session
+            .x32cd_state_hash()
+            .map_err(|error| Error::State(session.cut(), error))?;
+        println!("T state={state:016x}");
+        return Ok(());
+    }
     let (expected, _) = run(session, &options, &script, None, None)?;
     run(
         launch.replay(&start)?,
@@ -638,6 +665,11 @@ fn print_profile_groups(fields: impl Iterator<Item = (u64, [u64; STAGES])>) {
                 group.label(),
                 group.sum(&counts)
             );
+        }
+        for (stage, count) in Stage::ALL.iter().zip(&counts) {
+            if *count != 0 {
+                println!("{field} stage={stage:?} user_instructions={count}");
+            }
         }
     }
 }
