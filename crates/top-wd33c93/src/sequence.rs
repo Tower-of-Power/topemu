@@ -19,8 +19,8 @@ const SELECT_ATN_TRANSFER: u8 = 0x08;
 const SELECT_TRANSFER: u8 = 0x09;
 const TRANSFER: u8 = 0x20;
 
-/// Values of the status register. `TRANSFERRED`, `UNEXPECTED` and `SERVICE`
-/// get a phase in the low bits.
+/// Values of the status register. `TRANSFERRED`, `TRANSFER_ABORTED`,
+/// `UNEXPECTED` and `SERVICE` get a phase in the low bits.
 mod status {
     pub const RESET: u8 = 0x00;
     pub const RESET_ADVANCED: u8 = 0x01;
@@ -28,7 +28,8 @@ mod status {
     pub const DONE: u8 = 0x16;
     pub const TRANSFERRED: u8 = 0x18;
     pub const PAUSED: u8 = 0x20;
-    pub const ABORTED: u8 = 0x22;
+    pub const SELECTION_ABORTED: u8 = 0x22;
+    pub const TRANSFER_ABORTED: u8 = 0x28;
     pub const INVALID: u8 = 0x40;
     pub const LOST: u8 = 0x41;
     pub const TIME_OUT: u8 = 0x42;
@@ -107,6 +108,12 @@ impl Step {
             Self::Byte => BYTE,
             _ => 0,
         }
+    }
+
+    /// The step cannot be without a time. A selection can: it then waits for
+    /// ever.
+    pub(crate) const fn is_timed(self) -> bool {
+        matches!(self, Self::Arbitrate | Self::Answered | Self::Byte)
     }
 
     /// A target is on the bus in this step.
@@ -196,7 +203,8 @@ impl Wd33c93 {
 
     /// The controller wants a byte from the program.
     pub(crate) fn wants(&self, bus: &impl ScsiBus) -> bool {
-        if !matches!(self.step, Step::Transfer | Step::Byte) || self.is_undrained() {
+        if !matches!(self.step, Step::Transfer | Step::Byte) || self.aborting || self.is_undrained()
+        {
             return false;
         }
         let asked = bus.target().phase;
@@ -231,6 +239,7 @@ impl Wd33c93 {
     const fn finish(&mut self, status: u8) {
         self.begin(Step::Idle, 0);
         self.empty();
+        self.aborting = false;
         self.status = status;
         self.interrupt = true;
     }
@@ -250,13 +259,16 @@ impl Wd33c93 {
             self.command = value;
         }
         match command {
-            ABORT => {
-                if matches!(self.step, Step::AwaitFree | Step::Arbitrate | Step::Select) {
+            ABORT => match self.step {
+                Step::AwaitFree | Step::Arbitrate | Step::Select => {
                     self.lines = Lines::default();
                     self.drive(bus);
-                    self.finish(status::ABORTED);
+                    self.finish(status::SELECTION_ABORTED);
                 }
-            }
+                Step::Answered => self.aborting = self.is_whole(),
+                Step::Transfer | Step::Byte => self.aborting = true,
+                Step::Idle | Step::Release | Step::Watch => {}
+            },
             ASSERT_ATN => {
                 if self.connected {
                     self.lines.atn = true;
@@ -272,6 +284,7 @@ impl Wd33c93 {
             DISCONNECT => {
                 self.begin(Step::Idle, 0);
                 self.empty();
+                self.aborting = false;
                 self.connected = false;
                 self.lines = Lines::default();
                 self.drive(bus);
@@ -286,7 +299,7 @@ impl Wd33c93 {
                 }
             }
             TRANSFER if self.connected => {
-                if value & ONE_BYTE != 0 {
+                if value & ONE_BYTE != 0 || self.count == 0 {
                     self.count = 1;
                 }
                 self.phase = ScsiPhase::BusFree as u8;
@@ -396,6 +409,8 @@ impl Wd33c93 {
     fn next(&self, target: ScsiTarget) -> Move {
         let next = if self.lines.ack {
             Move::Report(status::PAUSED)
+        } else if self.aborting && (self.from_bus || self.held == 0) {
+            Move::Report(status::TRANSFER_ABORTED | target.phase.code())
         } else if !target.req {
             Move::Wait
         } else if self.is_whole() {
@@ -454,16 +469,14 @@ impl Wd33c93 {
     /// Transfer information.
     const fn next_of_phase(&self, asked: ScsiPhase) -> Move {
         if asked as u8 != self.phase {
-            let done = self.count == 0 || self.phase == ScsiPhase::Status as u8;
-            let status = if done {
+            let status = if self.count == 0 {
                 status::TRANSFERRED
             } else {
                 status::UNEXPECTED
             };
             return Move::Report(status | asked.code());
         }
-        let single = matches!(asked, ScsiPhase::Status | ScsiPhase::MessageIn);
-        if self.count == 0 && !single {
+        if self.count == 0 {
             Move::Report(status::TRANSFERRED | asked.code())
         } else if asked.code() & 1 != 0 {
             self.take()
@@ -555,7 +568,8 @@ impl Wd33c93 {
         self.lines.data = output.unwrap_or(0);
         self.lines.ack = true;
         self.drive(bus);
-        if target.phase == ScsiPhase::MessageIn && next == Move::Take {
+        if target.phase == ScsiPhase::MessageIn && next == Move::Take && self.count == 0 {
+            // The program may refuse the message before it lets ACK go.
             return;
         }
         self.let_go(bus);

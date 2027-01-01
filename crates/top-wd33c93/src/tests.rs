@@ -402,6 +402,120 @@ fn an_abort_ends_a_selection() {
 }
 
 #[test]
+fn an_abort_stops_data_in_and_the_program_goes_on() {
+    let data = counting(20);
+    let mut host = Host::new(script(10, Some((ScsiPhase::DataIn, data.clone())), 0));
+    host.command(&READ, 20);
+    host.run(LONG);
+    host.write(register::COMMAND, 1);
+    // The bytes of a full FIFO are still for the program.
+    assert_eq!(host.auxiliary(), auxiliary::BUSY | auxiliary::DATA_READY);
+    assert_eq!(host.drain(), data[..FIFO_BYTES]);
+    assert_eq!(host.status(), 0x29);
+    assert!(!host.chip.interrupt());
+    assert_eq!(host.left(), 8);
+    host.write(register::COMMAND, 9);
+    assert_eq!(host.drain(), data[FIFO_BYTES..]);
+    assert_eq!(host.status(), 0x16);
+}
+
+#[test]
+fn an_abort_sends_the_bytes_that_the_program_has_given() {
+    let mut host = Host::new(script(10, Some((ScsiPhase::DataOut, vec![0; 5])), 0));
+    host.command(&READ, 5);
+    host.run(LONG);
+    host.write_all(register::DATA, &[1, 2]);
+    host.write(register::COMMAND, 1);
+    assert_eq!(host.auxiliary(), auxiliary::BUSY);
+    host.run(2 * BYTE);
+    assert_eq!(host.status(), 0x28);
+    assert_eq!(host.taken(ScsiPhase::DataOut), [1, 2]);
+    assert_eq!(host.left(), 3);
+}
+
+#[test]
+fn an_abort_after_the_answer_of_a_target_keeps_the_target() {
+    for (command, status) in [(7, 0x11), (9, 0x2A)] {
+        let mut host = Host::new(script(6, None, 0));
+        host.write(register::COMMAND, command);
+        host.run(ARBITRATION);
+        host.write(register::COMMAND, 1);
+        assert_eq!(host.auxiliary(), auxiliary::BUSY);
+        host.run(SELECTION);
+        assert_eq!(host.status(), status);
+        assert!(host.target.on);
+        assert!(host.target.taken.is_empty());
+    }
+}
+
+#[test]
+fn an_abort_without_a_command_does_nothing() {
+    let mut host = Host::new(Vec::new());
+    host.write(register::COMMAND, 1);
+    host.run(LONG);
+    assert_eq!(host.auxiliary(), 0);
+}
+
+#[test]
+fn a_selection_without_a_time_out_waits_for_ever() {
+    let mut host = Host::new(Vec::new());
+    host.write(register::DESTINATION, 4);
+    host.write(register::COMMAND, 7);
+    host.run(u32::MAX);
+    assert_eq!(host.auxiliary(), auxiliary::BUSY);
+    assert_eq!(host.chip.clocks_to_event(), None);
+}
+
+#[test]
+fn a_step_that_takes_time_is_refused_without_it() {
+    let mut host = Host::new(script(6, None, 0));
+    host.command(&TEST_UNIT_READY, 0);
+    for (step, clocks) in [
+        (Step::Arbitrate, ARBITRATION),
+        (Step::Answered, SELECTION),
+        (Step::Byte, BYTE),
+    ] {
+        assert_eq!(host.chip.step, step);
+        let mut stopped = host.chip;
+        stopped.timer = 0;
+        assert!(!stopped.is_valid());
+        host.run(clocks);
+    }
+}
+
+#[test]
+fn the_reset_line_keeps_what_the_program_wrote() {
+    let mut host = Host::new(script(6, None, 0));
+    host.write(register::TIME_OUT, 2);
+    host.write(register::SOURCE, 0x83);
+    host.command(&TEST_UNIT_READY, 0x1234);
+    host.run(ARBITRATION);
+    host.chip.reset(&mut host.target);
+    assert!(host.chip.is_valid());
+    assert_eq!(host.target.host, ScsiInitiator::default());
+    assert_eq!(host.status(), 0);
+    assert_eq!(host.read(register::OWN_ID), 0);
+    assert_eq!(host.read(register::TIME_OUT), 2);
+    assert_eq!(host.read(register::SOURCE), 3);
+    assert_eq!(host.read(register::COMMAND), 9);
+    assert_eq!(host.left(), 0x1234);
+}
+
+#[test]
+fn a_message_in_stops_after_its_last_byte() {
+    let mut host = Host::new(vec![(ScsiPhase::MessageIn, vec![1, 2, 3])]);
+    host.write(register::COMMAND, 7);
+    host.run(LONG);
+    assert_eq!(host.status(), 0x11);
+    assert_eq!(host.status(), 0x8F);
+    host.count(2);
+    host.write(register::COMMAND, 0x20);
+    assert_eq!(host.drain(), [1, 2]);
+    assert_eq!(host.status(), 0x20);
+    assert!(host.target.host.ack);
+}
+
+#[test]
 fn select_with_atn_and_transfer_sends_an_identify_message() {
     let mut phases = script(6, None, 0);
     phases.insert(0, (ScsiPhase::MessageOut, vec![0]));

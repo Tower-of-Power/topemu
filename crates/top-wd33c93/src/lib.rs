@@ -21,7 +21,7 @@
 //!
 //! ```text
 //! port 0 R auxiliary status  $80 INT  $40 command ignored  $20 busy
-//!                            $01 data register ready
+//!                            $10 command in progress  $01 data register ready
 //! port 0 W number of the register that port 1 reaches
 //!
 //! 00 own ID: $C0 clock divider, $08 advanced features, $07 ID
@@ -45,7 +45,7 @@
 //!   01 reset, advanced features                     48+p unexpected phase
 //!   11 selected      20 message in waits with ACK   85 target disconnected
 //!   16 select and transfer done                     88+p target wants service
-//!   22 selection aborted
+//!   22 selection aborted                          28+p transfer aborted
 //!                    40 invalid command   41 unexpected disconnection
 //!
 //! command phase of select and transfer
@@ -54,7 +54,7 @@
 //!   60 command complete received
 //! ```
 //!
-//! The registers, commands and status bytes are reference (\[1], \[2]).
+//! The registers, commands and status bytes are reference (\[1], \[2], \[4]).
 //!
 //! # Behaviour and quirks
 //!
@@ -78,29 +78,48 @@
 //! 6. A target that asks for status before the count is zero causes 4B. One
 //!    that has more data than the count causes 48 or 49. (Reference \[1],
 //!    \[3].)
-//! 7. In transfer information a message in is one byte, whatever the count,
-//!    and ends with 20 and ACK asserted, so the program can refuse it. Status
-//!    is one byte too. (Reference \[1]; the count is `choice`.) The command
-//!    ends with 18 plus the phase when the target asks for the next one, or
-//!    with 48 plus the phase when it does so before the count is zero
-//!    (`choice`; \[1] reports 18).
+//! 7. Transfer information moves one byte when the count is zero. It ends
+//!    with 18 plus the phase when the target asks for the next byte after the
+//!    count, or with 48 plus the phase when the target asks for another phase
+//!    before that. A message in ends with 20 after its last byte, with ACK
+//!    asserted, so the program can refuse it. (Reference \[4] 6.2.16, 7.5.6.
+//!    \[1] reports 18 also for an early phase.)
 //! 8. A command other than reset is ignored while an interrupt waits, and
-//!    one from 05 on also while another runs. The auxiliary status says so
-//!    until the next command (`choice`). A command that the state of the bus
-//!    does not allow ends with 40.
-//! 9. The reset line leaves an interrupt with status 00, like the command
-//!    (`choice`).
+//!    the auxiliary status says so (reference \[4] 6.2.1). A command from 05 on
+//!    is also ignored while another runs, where \[4] 7.2 promises nothing. The
+//!    bit stays until the next command. (`choice`, U-5684, both.)
+//! 9. When the state of the bus does not allow a command, one from 05 on ends
+//!    with status 40 and one below 05 does nothing (reference \[4] 7.2).
+//! 10. An abort before a target answers ends with 22. After that it lets a
+//!     plain selection succeed, and stops a transfer with 28 plus the phase: no
+//!     new byte crosses the bus, but those in the FIFO still go to where they
+//!     were going, so the program must go on reading. The target stays, the
+//!     count says what is left, and the program can give the command again.
+//!     (Reference \[4] 7.4.2. That the end does not wait for a request of the
+//!     target, and that an abort without a command does nothing, is `choice`,
+//!     U-5684.)
+//! 11. The "command in progress" bit is always clear. It is set while the chip
+//!     interprets a command (reference \[4] 6.2.1), which takes no time here.
+//!     The program of a CP System III game waits until this bit and the busy bit
+//!     are clear before it gives a command (`observed`).
+//! 12. The reset line leaves an interrupt with status 00, like the command, and
+//!     clears the own ID. It keeps registers 01 to 15, the ID in register 16
+//!     and the command register, which the reset command clears. (Reference
+//!     \[4] 6.3.)
 //!
 //! # Timing
 //!
-//! The unit of the selection time-out is reference (\[2]: 20 is 200 ms at
-//! 8 MHz). Zero waits for ever (`choice`). Arbitration takes 42 clocks, the
-//! answer to a target 10 and a byte 4 (`choice`, U-5684). A command that needs
-//! no bus takes no time.
+//! The unit of the selection time-out is reference, and so is zero, which waits
+//! for ever (\[4] 6.2.5). Arbitration takes 42 clocks, the answer to a target 10
+//! and a byte 4 (`choice`, U-5684). A command that needs no bus takes no time.
+//!
+//! Two documented times are left out. After a time-out or an abort the chip
+//! gives a target 200 us more to answer (\[4] 7.4.2), and a command within 7 us
+//! of reading the status can be ignored (\[4] 6.2.20).
 //!
 //! # Known unknowns
 //!
-//! - `U-5684`: quirks 4 and 7, and the times.
+//! - `U-5684`: quirks 4, 8 and 10, and the times.
 //!
 //! DMA, target mode, reselection, disconnection in the middle of a command,
 //! parity, synchronous transfers and address translation are not implemented.
@@ -115,6 +134,11 @@
 //!   `wd33c93_intr`, `transfer_pio`.
 //! - \[3] The SCSI driver in the boot ROM of CP System III, read as a program
 //!   that ran on the hardware: what it writes, and the status it accepts.
+//! - \[4] Western Digital, *WD33C93A SCSI Bus Interface Controller*, 12-12-90,
+//!   in the 1991 *System Logic, Imaging, Storage* data book, chapter 29: 6.2.1
+//!   auxiliary status, 6.2.5 time-out, 6.2.16 count, 6.2.19 status, 6.2.20
+//!   command, 6.3 reset, 7.2 levels of commands, 7.4.2 abort, 7.5.6 transfer.
+//!   <http://bitsavers.trailing-edge.com/components/westernDigital/_dataBooks/1991_SystemLogic_Imaging_Storage/29_WD33C93A.pdf>
 #![no_std]
 #![forbid(unsafe_code)]
 #![deny(clippy::float_arithmetic)]
@@ -223,6 +247,9 @@ pub struct Wd33c93 {
     phase: u8,
     #[id(16)]
     lines: Lines,
+    /// An abort waits until the FIFO is empty.
+    #[id(17)]
+    aborting: bool,
 }
 
 impl Default for Wd33c93 {
@@ -232,7 +259,7 @@ impl Default for Wd33c93 {
 }
 
 impl Wd33c93 {
-    /// A controller after its reset line.
+    /// A controller after power-on and its reset line.
     #[must_use]
     pub const fn new() -> Self {
         Self {
@@ -258,12 +285,21 @@ impl Wd33c93 {
                 drives: false,
                 data: 0,
             },
+            aborting: false,
         }
     }
 
     /// The reset line of the machine.
     pub fn reset(&mut self, bus: &mut impl ScsiBus) {
-        *self = Self::new();
+        let mut registers = self.registers;
+        registers[usize::from(register::OWN_ID)] = 0;
+        registers[usize::from(register::SOURCE)] &= 0x0F;
+        *self = Self {
+            registers,
+            count: self.count,
+            command: self.command,
+            ..Self::new()
+        };
         self.drive(bus);
     }
 
@@ -369,8 +405,9 @@ impl Wd33c93 {
             && self.step.is_valid(self.command)
             && (self.connected || !self.step.needs_target())
             && self.timer <= self.step.longest()
-            && (self.timer == 0 || self.step.longest() != 0)
+            && (self.timer != 0 || !self.step.is_timed())
             && !(self.interrupt && self.step.is_busy())
+            && (!self.aborting || matches!(self.step, Step::Answered | Step::Transfer | Step::Byte))
     }
 
     const fn advance(&mut self) {
