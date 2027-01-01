@@ -77,6 +77,7 @@ one plan take numbers from the sub-range of their own component.
 | U-6490 | M-RE-NEOGEO, Neo Geo reverse engineering | #4947 | ngcd | BIOS load attribution |
 | U-6500..U-6539 | [Psikyo SH-2 arcade boards](../research/psikyo-sh2/plan.md) | #5275 | arcade | Clock, bus and IRQ U-6500..U-6509, PS6406B and PS6807 U-6510..U-6519, YMF278B and sound wiring U-6520..U-6529, cabinet, EEPROM and conversions U-6530..U-6539 |
 | U-6540..U-6579 | [Atari System 2](../research/atari-system-2/plan.md) | #5293 | arcade | chips, board, video, sound and controls U-6540..U-6550, rest free |
+| U-6580..U-6599 | [Irem M52 family](../research/irem-m52/plan.md) | #5294 | arcade | Clocks, CPU and bus U-6580..U-6584; video U-6585..U-6589; sound U-6590..U-6594; cabinet and DIPs U-6595..U-6599 |
 
 ## Notes
 
