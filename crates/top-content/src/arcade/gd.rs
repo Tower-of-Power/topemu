@@ -20,15 +20,15 @@ use top_core::arcade::{
 /// have the file that the PIC names.
 pub fn contents(registry: &DriverRegistry, set: &Resolved) -> Result<Option<Arc<[u8]>>, Error> {
     let layout = registry.resolve(set.game.set)?;
-    let Some(disk) = layout.disks.iter().find(|disk| disk.region == GD_DISK) else {
+    let Some(entry) = layout.disks.iter().find(|entry| entry.region == GD_DISK) else {
         return Ok(None);
     };
-    let unreadable = |reason: String| Error::UnreadableDisk(disk.name, reason);
+    let unreadable = |reason: String| Error::UnreadableDisk(entry.name, reason);
     let path = set
         .disks
         .iter()
-        .find(|path| path.file_stem().is_some_and(|stem| stem == disk.name))
-        .ok_or(Error::MissingDisk(disk.name))?;
+        .find(|path| path.file_stem().is_some_and(|stem| stem == entry.name))
+        .ok_or(Error::MissingDisk(entry.name))?;
     let pic = set
         .members
         .iter()

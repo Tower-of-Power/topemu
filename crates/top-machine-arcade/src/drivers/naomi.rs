@@ -952,27 +952,24 @@ fn check_population(game: &GameDef, regions: &LoadedRegions) -> Result<(), State
         return Err(StateError::Identity);
     }
     let set = game.set;
-    let own = set.regions.iter().map(|r| r.id);
-    let mut declared = own
-        .chain(set.disks.iter().map(|d| d.region))
-        .chain(regions.declared());
-    if declared.any(|id| !CONNECTED.contains(&id)) {
+    let devices = || {
+        let own = set.regions.iter().map(|r| r.id);
+        own.chain(set.disks.iter().map(|d| d.region))
+            .chain(regions.declared())
+    };
+    if devices().any(|id| !CONNECTED.contains(&id)) {
         return Err(StateError::IncompatibleOption(PROTECTED_CART_OPTION));
     }
     let lost = |id| set.regions.iter().any(|r| r.id == id) && regions.get(id).is_none();
     if lost(sets::CART_ROM) || lost(sets::CART_M2) {
         return Err(StateError::Identity);
     }
-    let declares = |id| {
-        let of_set = set.regions.iter().any(|r| r.id == id);
-        of_set || set.disks.iter().any(|d| d.region == id) || regions.declared().any(|r| r == id)
-    };
-    if declares(sets::GD_DISK) {
+    if devices().any(|id| id == sets::GD_DISK) {
         let pic = regions.get(sets::SECURITY_PIC);
         if pic.is_none() || regions.disk_contents(sets::GD_DISK).is_none() {
             return Err(StateError::IncompatibleOption(DIMM_CONTENTS_OPTION));
         }
-    } else if declares(sets::SECURITY_PIC) {
+    } else if devices().any(|id| id == sets::SECURITY_PIC) {
         // The PIC of an M4 board has no model here.
         return Err(StateError::IncompatibleOption(PROTECTED_CART_OPTION));
     }
