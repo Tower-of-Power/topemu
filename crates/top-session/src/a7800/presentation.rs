@@ -803,15 +803,14 @@ fn tint(base: [u8; 3], swing: i32) -> [u8; 3] {
     ]
 }
 
-// Use the repository's regional Atari presentation palettes as endpoints (the
-// NTSC one is of the 7800 only, top-maria quirk 11)
+// Use the presentation palettes of the 7800 as endpoints (top-maria, quirk 11)
 // and interpolate the 7800's 16 luminance steps within each hue. Those tables
 // keep a raised black (code 0); the 7800 picture removes that pedestal, so
 // code 0 is black and full scale stays full scale.
 pub(super) fn display_rgb(region: A7800TimingProfile, code: u8) -> [u8; 3] {
     let palette = match region {
         A7800TimingProfile::Ntsc => &crate::tia::palette_data::MARIA_NTSC,
-        A7800TimingProfile::Pal => crate::tia::regional_rgb_palette(true),
+        A7800TimingProfile::Pal => &crate::tia::palette_data::MARIA_PAL,
     };
     let hue = usize::from(code >> 4) * 8;
     let scaled = usize::from(code & 15) * 7;
@@ -843,10 +842,12 @@ mod artifact_tests {
     }
 
     #[test]
-    fn each_chip_keeps_its_own_ntsc_colours() {
-        use A7800TimingProfile::Ntsc;
+    fn each_chip_keeps_its_own_colours() {
+        use A7800TimingProfile::{Ntsc, Pal};
         let maria = line(&[0x28, 0x4f], A7800Artifact::Off, Ntsc);
         assert_eq!(maria, [[0xC1, 0x75, 0x0B], [0xFF, 0xB5, 0xFF]]);
+        let maria = line(&[0x28, 0x4f], A7800Artifact::Off, Pal);
+        assert_eq!(maria, [[0x9F, 0x68, 0x40], [0xFF, 0xC7, 0xAE]]);
 
         // COLU byte $28 in the 2600 mode. The raster holds it without bit 0.
         let mut picture = Picture {
@@ -854,9 +855,11 @@ mod artifact_tests {
             tia: true,
             ..Picture::default()
         };
-        picture.render(&Presentation::default(), Ntsc);
-        let pixel = picture.surface[..4].try_into().unwrap();
-        assert_eq!(u32::from_ne_bytes(pixel), 0x00B8_792B);
+        for (region, expected) in [(Ntsc, 0x00B8_792B), (Pal, 0x00BC_9C2C)] {
+            picture.render(&Presentation::default(), region);
+            let pixel = picture.surface[..4].try_into().unwrap();
+            assert_eq!(u32::from_ne_bytes(pixel), expected);
+        }
     }
 
     /// The XRGB words of the first `dots` of a line holding `codes`.

@@ -592,9 +592,9 @@
 //! Generate RGB outside the core (D8 \[6]). Split each seven-bit index
 //! as 8H+L, with hue H=0..15 and luminance L=0..7. Angles are in
 //! degrees. For each channel offset d below, output the byte
-//! `floor(255 × clamp(Y+d, 0, 1)^p)`. Keep full precision until then.
+//! `floor(255 × clamp(Y+d, 0, 1))`. Keep full precision until then.
 //!
-//! - **NTSC**, p=1. With t=(L/7)^0.801, row zero has Y=0.95t and I=Q=0,
+//! - **NTSC**. With t=(L/7)^0.801, row zero has Y=0.95t and I=Q=0,
 //!   and the other rows have Y=0.12+0.62t, I=A cos θ and Q=A sin θ. θ is
 //!   measured from +I towards +Q. The R, G, B offsets are
 //!   (0.956I+0.621Q, −0.272I−0.647Q, −1.106I+1.703Q).
@@ -616,21 +616,32 @@
 //!   squares over the 381 channel values, and the numbers are rounded
 //!   after it. The RMS error of the final table is 16.3 of 255, and the
 //!   largest 57. The best even phase step gives an RMS of 21.
-//! - **PAL**, p=1.2, Y=0.05+L/8.24, from Stella's neutral custom settings
-//!   (single-source, medium \[23]). Grey rows have U=V=0. For each pair
-//!   j=0..5, the even row H=2+2j uses phases (α,β)=(292.5−45j, 148.675−31.3j).
-//!   Its odd partner H=3+2j uses (270−45j, −187.8+31.3j). Set
-//!   U=0.25 sin α and V=0.25 sin β. The R, G, B offsets are
-//!   (1.403V, −0.344U−0.714V, 0.714U).
+//! - **PAL**. With t=(L/7)^0.928, the grey rows have Y=0.92t and U=V=0,
+//!   and the other rows have Y=0.06+0.91t, U=A cos θ and V=A sin θ. θ is
+//!   measured from +U towards +V. The R, G, B offsets are
+//!   (1.403V, −0.344U−0.714V, 1.773U).
+//!
+//!   ```text
+//!   H     2     3    4     5    6    7    8    9   10   11   12   13
+//!   θ   158  -155  134  -128  104  -92   66  -56   35  -30   12   -9
+//!   A   .26   .25  .23   .22  .20  .19  .20  .22  .24  .25  .26  .26
+//!   ```
+//!
+//!   The numbers are a fit made as the NTSC one, over 60 cartridges that
+//!   both emulators ran at 50 Hz (single-source, medium \[32]). The four
+//!   grey rows give equal colours, so they count as one. This gives 80 of
+//!   the 104 distinct colours, at least five in each colour row. Black is
+//!   missing, and the model makes it black. The RMS error of the final
+//!   table over those 80 is 6.0 of 255, and the largest 21.
 //! - **SECAM** uses direct RGB bytes for L=0..7, independent of H.
 //!   In RRGGBB hex these are `000000 2121FF F03C79 FF50FF 7FFF00
 //!   7FFFFF FFFF3F FFFFFF` (single-source, medium \[23]).
 //!
 //! Derived checks for COLU bytes $28 and $38 give `B8792B CF6B38`
-//! on NTSC and `AB744D 85894A` on PAL. In the byte order below the
+//! on NTSC and `BC9C2C 73C032` on PAL. In the byte order below the
 //! synthesised NTSC and PAL SHA-1s respectively are
 //! `3a959fe9006b6b8982a712933b144c505730f5aa` and
-//! `82bb6592a62f39507c28265976db638fd2fedd20`. They follow from the
+//! `97d9e0c9e0589d58826d60cb96a9826d41993cd4`. They follow from the
 //! recipe above, which `tools/a2600_palette.py` runs.
 //!
 //! ### Reference comparisons

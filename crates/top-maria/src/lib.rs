@@ -472,9 +472,17 @@
 //!     for eight levels L of each hue H. Y=0.05+L/8.24. For H=1..15,
 //!     θ=−37°+26.7°(H−1), I=0.30 cos θ and Q=0.30 sin θ. Row zero has
 //!     I=Q=0. Each channel is `floor(255 × clamp(Y+d, 0, 1)^0.9)`, where
-//!     the R, G, B offsets d are those of `top-tia` §11. The presentation
-//!     removes the raised black and interpolates the 16 levels. The 2600
-//!     mode uses the TIA palette of `top-tia` §11.
+//!     the R, G, B offsets d are those of NTSC in `top-tia` §11.
+//!
+//!     The PAL end points use the same Y and the exponent 1.2. Rows 0, 1,
+//!     14 and 15 have U=V=0. For each pair j=0..5, the even row H=2+2j uses
+//!     phases (α,β)=(292.5−45j, 148.675−31.3j), and the odd row H=3+2j
+//!     uses (270−45j, −187.8+31.3j). U=0.25 sin α and V=0.25 sin β. The
+//!     R, G, B offsets are (1.403V, −0.344U−0.714V, 0.714U)
+//!     (single-source, medium, `top-tia` reference 23).
+//!
+//!     The presentation removes the raised black and interpolates the 16
+//!     levels. The 2600 mode uses the TIA palette of `top-tia` §11.
 //!
 //! # Known unknowns
 //!

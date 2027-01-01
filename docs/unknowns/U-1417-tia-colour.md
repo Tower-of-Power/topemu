@@ -15,4 +15,4 @@ impact_note: "calibration changes the displayed colours for the same TIA codes"
 
 **How it could be settled** — Record a full ramp and colour bars on each system with part number, warm-up, phase adjustment, termination, decoder, gamma and SECAM line parity. Archive raw phase and luma readings.
 
-**Current implementation choice** — Generate presentation colours with the §11 synthesis recipe. Its NTSC numbers are fitted to the colours that Stella shows by default \[32], because players know them. The 7800 keeps its own NTSC end points for MARIA ([U-1818](U-1818-maria-palette-calibration.md)). They are not a measurement of a console. Keep the standard palette fingerprints for compatibility checks only.
+**Current implementation choice** — Generate presentation colours with the §11 synthesis recipe. Its NTSC and PAL numbers are fitted to the colours that Stella shows by default \[32], because players know them. The 7800 keeps its own end points for MARIA ([U-1818](U-1818-maria-palette-calibration.md)). They are not a measurement of a console. Keep the standard palette fingerprints for compatibility checks only.
