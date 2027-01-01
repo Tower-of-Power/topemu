@@ -2,7 +2,7 @@
 //! Software raster and PCM staging for ROM-set machines.
 use crate::HostedRewindPicture;
 use alloc::{boxed::Box, vec::Vec};
-use top_core::arcade::{ScreenOrientation, Sink};
+use top_core::arcade::{ScreenOrientation, Sink, debug::Retain};
 use top_host_api::{FrameRef, Ratio};
 pub(crate) struct Output {
     pub(crate) width: u16,
@@ -27,6 +27,18 @@ impl Sink for Output {
     }
     fn audio(&mut self, _: u64, sample: [i16; 2]) {
         self.samples.push(sample);
+    }
+}
+/// A raster comes only at the end of a frame, where no run goes back.
+impl Retain for Output {
+    type Mark = usize;
+
+    fn mark(&self) -> usize {
+        self.samples.len()
+    }
+
+    fn rewind(&mut self, mark: &usize) {
+        self.samples.truncate(*mark);
     }
 }
 impl Output {

@@ -28,6 +28,10 @@ Stella d3b63f6 runs the hold latch on reads and writes and switches before sourc
 
 The Cuttle Cart manual pp. 16, 19 and 21 describes the real BIOS's write-pulse calibration and the BIOS-mapped audio gate. Confidence is high for the emulator behavior and medium for the board timing and gating.
 
+## What the cartridges say
+
+Communist Mutants from Space (SHA-1 `9a113bacc576d1d1f80a26622359c49df97b16bc`) clears `$F000–$F07F` with a loop of `CMP $F000,X` and `LDA ($B9),Y`. Each write lands on a read in the latch range. If that read latched its own address, the fifth change after it would be the opcode of the loop at `$F78C`, and the program would write over itself. So the read that a write lands on does not latch (high).
+
 ## How it could be settled
 
 Capture RAM write enable, ROM select, comparator output and returned bus data. Vary D7–D5, repeat addresses and issue both reads and writes in the latch range. Put distinguishable bytes at `$1FF8` in the old and new windows. Read `$1FF9` with upper RAM selected and with the BIOS selected in each power state.

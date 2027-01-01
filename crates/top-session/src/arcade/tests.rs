@@ -2,14 +2,14 @@
 use super::*;
 use top_core::arcade::{CabinetSwitches, REGISTRY, assemble_regions, test_board::GAME};
 use top_host_api::{AddressSpace, AudioSink, Effect, EffectSink, SourceId};
-fn boot(dips: &[u8]) -> Result<ArcadeSession, top_state::StateError> {
+pub(super) fn boot(dips: &[u8]) -> Result<ArcadeSession, top_state::StateError> {
     let regions = assemble_regions(&REGISTRY.resolve(GAME.set).unwrap(), &[][..]).unwrap();
     ArcadeSession::boot(&GAME, &regions, dips, None, NonZeroU64::MIN)
 }
 #[derive(Default)]
-struct Pcm {
-    first: Vec<u64>,
-    frames: Vec<[i16; 2]>,
+pub(super) struct Pcm {
+    pub(super) first: Vec<u64>,
+    pub(super) frames: Vec<[i16; 2]>,
 }
 
 impl AudioSink for Pcm {
@@ -20,13 +20,13 @@ impl AudioSink for Pcm {
     }
 }
 
-struct NoEffects;
+pub(super) struct NoEffects;
 
 impl EffectSink for NoEffects {
     fn stage(&mut self, _: Effect) {}
 }
 
-const RETAINED: RunControl = RunControl {
+pub(super) const RETAINED: RunControl = RunControl {
     video: true,
     audio: true,
     audio_never_needed: false,
@@ -238,9 +238,8 @@ fn irem_m52_switches_and_pcm_indices_follow_a_restore() {
     assert_eq!(replay.frames, expected.frames);
 }
 
-#[test]
-fn paperboy_handlebar_switches_and_pcm_indices_follow_a_restore() {
-    devices::YOKE.validate().unwrap();
+/// The Atari System 2 diagnostic in a Paperboy cabinet.
+pub(super) fn paperboy() -> ArcadeSession {
     let programs = atarisy2::diagnostic_programs();
     let [a, b, c, d] = programs.each_ref().map(Vec::as_slice);
     let regions = assemble_regions(
@@ -248,14 +247,20 @@ fn paperboy_handlebar_switches_and_pcm_indices_follow_a_restore() {
         &[("boot", a), ("main", b), ("sound", c), ("vectors", d)][..],
     )
     .unwrap();
-    let mut session = ArcadeSession::boot(
+    ArcadeSession::boot(
         &atarisy2::DIAGNOSTIC,
         &regions,
         &[0x61, 0xc0],
         None,
         NonZeroU64::MIN,
     )
-    .unwrap();
+    .unwrap()
+}
+
+#[test]
+fn paperboy_handlebar_switches_and_pcm_indices_follow_a_restore() {
+    devices::YOKE.validate().unwrap();
+    let mut session = paperboy();
     let av = session.av_info();
     assert_eq!((av.width, av.height, av.aspect), (512, 384, ratio(4, 3)));
     assert_eq!(session.integrity().options.len(), 9);
@@ -673,6 +678,58 @@ fn cps3_speculation_does_not_confirm_a_cabinet_cartridge_or_flash_write() {
         session.saves().image(CPS3_SIMMS).unwrap().last(),
         Some(&0xa5)
     );
+}
+
+/// Balanced is a host choice: a state saved in one profile continues in the
+/// other, and the profile that runs is the one chosen last.
+#[test]
+fn cps3_balanced_keeps_picture_sound_state_and_identity() {
+    use ExecutionProfile::{Exact, Fast, Play};
+    let press = |session: &mut ArcadeSession| {
+        push(session, device(DevicePath::CONSOLE, 64 | 512)).unwrap();
+        push(session, device(DevicePath::port(1), 0x210)).unwrap();
+    };
+    let mut model = cps3_session();
+    run(&mut model, 1);
+    let start = model.save_named_slot("start").unwrap();
+    let first = run(&mut model, 2).frames;
+    press(&mut model);
+    let second = run(&mut model, 2).frames;
+    let picture = model.retained_picture().pixels.to_vec();
+    let end = model.save_named_slot("end").unwrap();
+    assert_eq!(model.execution(), Some(ExecutionReport::EXACT));
+
+    for (before, after) in [(Play, Exact), (Exact, Play), (Play, Play)] {
+        let mut session = cps3_session();
+        session
+            .load_state(StateContext::File, StateSource::Bytes(&start))
+            .unwrap();
+        session.switch_proved(before).unwrap();
+        assert_eq!(run(&mut session, 2).frames, first);
+        let middle = session.save_named_slot("middle").unwrap();
+        session.switch_proved(after).unwrap();
+        session
+            .load_state(StateContext::File, StateSource::Bytes(&middle))
+            .unwrap();
+        press(&mut session);
+        assert_eq!(run(&mut session, 2).frames, second);
+        assert_eq!(session.retained_picture().pixels, picture);
+        assert_eq!(session.save_named_slot("end").unwrap(), end);
+        let report = session.execution().unwrap();
+        assert_eq!(report.selected, after);
+        assert!(report.valid());
+        assert_eq!(report.identity, ExecutionIdentity::Exact);
+    }
+
+    let offer = model.lighter_execution().unwrap();
+    assert_eq!(offer.report.selected, Play);
+    assert!(offer.report.valid() && offer.differences.is_empty());
+    assert_eq!(model.switch_proved(Fast), Err(EventError::Unsupported));
+    model.switch_proved(Play).unwrap();
+    assert_eq!(model.lighter_execution(), None);
+    model.reset(ResetKind::Soft).unwrap();
+    run(&mut model, 1);
+    assert_eq!(model.execution(), Some(BALANCED));
 }
 
 #[test]
