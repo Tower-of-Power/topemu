@@ -7,7 +7,7 @@
 //! ```text
 //! dc-windows --boot FILE [--disc FILE] [--engine accurate|blocks|native]...
 //!            [--window NAME]... [--states DIR | --save-states DIR] [--cut]
-//!            [--cache-blocks N]
+//!            [--cache-blocks N] [--fields]
 //! ```
 //!
 //! Without `--engine` all three run. The first one named is the reference of
@@ -26,7 +26,8 @@
 //! change. The cost per field then counts the fields that ran twice.
 //!
 //! `--cache-blocks` sets how many blocks the block engine keeps, to compare
-//! sizes with one executable. It changes the cost and nothing else.
+//! sizes with one executable. It changes the cost and nothing else. `--fields`
+//! also prints every field, to find out which one is the worst and why.
 //!
 //! Each window of the engine `native` says whether its blocks ran as host code.
 //! When the host refuses to make a backend, that engine is left out, with the
@@ -248,6 +249,8 @@ struct Row {
     native: Option<NativeStatus>,
     /// Counters of the block engine since power on.
     counters: Vec<String>,
+    /// What each field cost, in the order in which they ran.
+    fields: Vec<String>,
 }
 
 struct Rig {
@@ -412,6 +415,17 @@ impl Rig {
             .unwrap_or_default()
     }
 
+    /// Lookups in the block cache, blocks built and blocks evicted.
+    fn cache(&self) -> [u64; 3] {
+        self.blocks
+            .as_ref()
+            .map(|blocks| {
+                let stats = blocks.engine().cache_stats();
+                [stats.hits + stats.misses, stats.insertions, stats.evictions]
+            })
+            .unwrap_or_default()
+    }
+
     fn counters(&self) -> Vec<String> {
         self.blocks
             .as_ref()
@@ -436,6 +450,7 @@ impl Rig {
         let mut fields: Vec<[[u8; 32]; 2]> = Vec::with_capacity(count);
         let mut kept: Option<Vec<u8>> = None;
         let mut returned = !cut;
+        let mut lines = Vec::with_capacity(count);
         while fields.len() < count {
             if cut && kept.is_none() && fields.len() == third {
                 let state = self.save()?;
@@ -448,8 +463,19 @@ impl Rig {
                 returned = true;
             }
             let mut sink = Sink::default();
+            let (before, cache) = (self.guest(), self.cache());
             let (wall, instructions) = self.field(&mut sink)?;
             cost.add(wall, instructions);
+            let (guest, after) = (self.guest().since(before), self.cache());
+            let [lookups, built, evicted] = [0, 1, 2].map(|part| after[part] - cache[part]);
+            lines.push(format!(
+                "field {}: {} k instructions, {} SH-4 in blocks, {} in single steps, \
+                 {lookups} lookups, {built} blocks built, {evicted} evicted",
+                self.system.dc_fields_completed(),
+                instructions.unwrap_or(0) / 1000,
+                guest.blocks,
+                guest.exact,
+            ));
             fields.push([&sink.video, &sink.pcm].map(|bytes| Sha256::digest(bytes).into()));
         }
         let digests = [0, 1].map(|part| {
@@ -469,6 +495,7 @@ impl Rig {
             state: self.hash()?,
             cost,
             counters: self.counters(),
+            fields: lines,
         })
     }
 }
@@ -560,12 +587,12 @@ fn differences(window: &Window, rows: &[Row]) -> Vec<String> {
     found
 }
 
-fn print(window: &Window, row: &Row) {
-    let fields = row.cost.fields;
+fn print(window: &Window, row: &Row, fields: bool) {
+    let count = row.cost.fields;
     let cost = row.cost.instructions.map_or_else(
         || "no instruction counter".to_owned(),
         |[sum, worst]| {
-            let mean = sum / u64::from(fields) / 1_000_000;
+            let mean = sum / u64::from(count) / 1_000_000;
             format!("{mean} M instructions/field, worst {} M", worst / 1_000_000)
         },
     );
@@ -580,8 +607,8 @@ fn print(window: &Window, row: &Row) {
         row.state
     );
     println!(
-        "  {fields} fields: {cost}, {:.1} ms/field",
-        (row.cost.wall / fields).as_secs_f64() * 1000.0
+        "  {count} fields: {cost}, {:.1} ms/field",
+        (row.cost.wall / count).as_secs_f64() * 1000.0
     );
     let guest = row.guest;
     if let Some(share) = (guest.native * 1000).checked_div(guest.blocks) {
@@ -606,6 +633,9 @@ fn print(window: &Window, row: &Row) {
     }
     for line in &row.counters {
         println!("  since power on: {line}");
+    }
+    for line in row.fields.iter().filter(|_| fields) {
+        println!("  {line}");
     }
 }
 
@@ -632,6 +662,7 @@ struct Options {
     states: Option<PathBuf>,
     save_states: Option<PathBuf>,
     cut: bool,
+    fields: bool,
     /// Blocks that the block engine keeps. `None` leaves its default.
     cache_blocks: Option<usize>,
 }
@@ -642,6 +673,10 @@ impl Options {
         while let Some(name) = arguments.next() {
             if name == "--cut" {
                 options.cut = true;
+                continue;
+            }
+            if name == "--fields" {
+                options.fields = true;
                 continue;
             }
             let value = arguments
@@ -728,7 +763,7 @@ fn compare(
         let rig = Rig::new(engine, backend, options.config(), boot, discs.clone())?;
         let rows = measure(rig, engine, windows, states, options.cut)?;
         for ((window, all), row) in windows.iter().zip(&mut table).zip(rows) {
-            print(window, &row);
+            print(window, &row, options.fields);
             all.push(row);
         }
     }
@@ -1016,6 +1051,7 @@ mod tests {
             guest: Guest::default(),
             native: None,
             counters: Vec::new(),
+            fields: Vec::new(),
         };
         let mut both = [row(Engine::Accurate, 1), row(Engine::Native, 1)];
         assert!(differences(&EARLY, &both).is_empty());
