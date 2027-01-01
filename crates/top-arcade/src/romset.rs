@@ -262,7 +262,7 @@ impl core::fmt::Debug for LoadedRegions {
             .field("contents", &self.contents.keys())
             .field("loads", &self.recipe.loads.len())
             .field("digest", &self.digest)
-            .finish()
+            .finish_non_exhaustive()
     }
 }
 
