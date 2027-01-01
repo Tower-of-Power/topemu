@@ -18,6 +18,7 @@ use std::{
     },
     time::{Duration, Instant},
 };
+use top_activity::{Address, activity, small_step};
 use top_content::patch::{self, PatchError, PatchFormat};
 
 const ROOT: &str = "https://tower-of-power.github.io/games/";
@@ -126,6 +127,17 @@ impl Transport {
     }
 
     pub(crate) fn download(&self, url: &str, limit: u64) -> io::Result<Vec<u8>> {
+        let address = Address(url);
+        let _step = small_step!(Network, "GET {address}");
+        let result = self.fetch(url, limit);
+        match &result {
+            Ok(body) => activity!(Debug, Network, "{address}: {} bytes", body.len()),
+            Err(error) => activity!(Warn, Network, "{address}: {error}"),
+        }
+        result
+    }
+
+    fn fetch(&self, url: &str, limit: u64) -> io::Result<Vec<u8>> {
         if !asset_url(url) && !cover_url(url) {
             return Err(invalid());
         }
