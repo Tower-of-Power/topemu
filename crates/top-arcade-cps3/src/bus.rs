@@ -434,7 +434,7 @@ impl Board {
         );
     }
 
-    fn read(&mut self, a: u32, class: AccessClass) -> u8 {
+    pub(super) fn read(&mut self, a: u32, class: AccessClass) -> u8 {
         let index = a as usize;
         let floating = self.config.timing.ports[area(a)].undriven[index & 3];
         let decode = |byte| (self.cartridge.decode)(self.cartridge.key, class, a, byte);
@@ -479,7 +479,7 @@ impl Board {
         }
     }
 
-    fn write(&mut self, a: u32, b: u8, emit: &mut impl FnMut(u64, Event)) {
+    pub(super) fn write(&mut self, a: u32, b: u8, emit: &mut impl FnMut(u64, Event)) {
         let at = self.tick();
         let index = a as usize;
         let timing = self.config.timing;
