@@ -3988,6 +3988,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "top-eeprom-at28c16"
+version = "0.1.0"
+dependencies = [
+ "top-state",
+]
+
+[[package]]
 name = "top-ef934x"
 version = "0.1.0"
 dependencies = [
