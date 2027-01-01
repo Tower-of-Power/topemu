@@ -298,11 +298,13 @@ the M1 decompressor to M4.
 **Implementation contract.** Model the authorised device as a participant
 in the transfer. Preserve reset, outstanding request, buffered input,
 partly delivered output, end and failure. Measure consumed and delivered
-counts separately across pauses. Require the matching verified local
-device material for the declared population. A readout record does not
+counts separately across pauses. The fixed function of a chip is a device
+model. Its key is a property of the cartridge and stands in the recipe of
+the set with its source, next to the hashes that identify the set (owner's
+decision, 2027-01-01). A key is never searched for or derived from the
+ROMs, and no ROM contents are in the repository. A readout record does not
 establish an executable PIC image. Report unsupported device forms
-explicitly. This study covers interfaces and interoperability only.
-It contains no secret material or procedure for defeating protection.
+explicitly.
 
 ## 5. GD-ROM, DIMM and NetDIMM
 

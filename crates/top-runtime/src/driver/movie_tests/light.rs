@@ -35,6 +35,7 @@ static PROBE: DeviceControls = DeviceControls {
                 low: 0,
                 high: 65_535,
                 rest: Rest::Springs(0),
+                travel: None,
             },
             hint: Hint::Light,
         },

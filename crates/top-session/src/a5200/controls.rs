@@ -70,6 +70,7 @@ const fn stick(key: &'static str, label: &'static str, slot: u8, axis: Axis) -> 
             low: 0,
             high: 255,
             rest: Rest::Springs(128),
+            travel: None,
         },
         hint: Hint::Stick { index: 0, axis },
     }

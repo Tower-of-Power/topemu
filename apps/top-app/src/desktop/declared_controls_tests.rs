@@ -28,6 +28,7 @@ mod declared_double {
             low: 0,
             high: 255,
             rest,
+            travel: None,
         }
     }
 
@@ -980,6 +981,7 @@ fn only_a_plugged_light_probe_takes_the_pointer() {
                 low: 0,
                 high: 65_535,
                 rest: Rest::Springs(0),
+                travel: None,
             },
             hint: Hint::Light,
         }],

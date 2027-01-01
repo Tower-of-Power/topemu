@@ -66,13 +66,12 @@ Name the hardware model (`Lynx I` / `Lynx II`), build, boot ROM SHA-1, and
 cartridge by SHA-1. Never attach ROM or boot ROM bytes.
 
 Per-game results belong in
-[Tower-of-Power/games](https://github.com/Tower-of-Power/games): one issue per
-system, game, and region. Titles are `[LYNX] Game` or `[LYNX] Game (Region)`.
-Omit `(World)`. Label is `sys:lynx`. Open a
-[new game entry](https://github.com/Tower-of-Power/games/issues/new?template=new-game.yml)
-or comment on the canonical issue with a
-[test report](https://github.com/Tower-of-Power/games/issues/new?template=test-report.yml).
-The library's report action fills the new-game form with `sys:lynx`. List
+[Tower-of-Power/games](https://github.com/Tower-of-Power/games):
+one record per dump in `compat/`, changed with a pull request. Open an issue only
+for a game with a problem, one for each system, game and region. Use the
+[problem form](https://github.com/Tower-of-Power/games/issues/new?template=new-game.yml).
+Titles are `[LYNX] Game` or `[LYNX] Game (Region)`. Omit `(World)`. The label is `sys:lynx`.
+The library's report action fills the form with `sys:lynx`. List
 CRC32, MD5, SHA-1, and the file size in bytes for each dump, with no ROM, boot
 ROM, or private paths.
 

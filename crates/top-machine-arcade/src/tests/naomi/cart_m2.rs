@@ -28,9 +28,9 @@ use top_holly_board::BoardEndpoints;
 use top_state::StateError;
 
 const MIB: usize = 1 << 20;
-static PROGRAM: [u8; 32] = ramp(0x10);
+pub(super) static PROGRAM: [u8; 32] = ramp(0x10);
 /// First bytes of `IC1`, and of its upper half.
-static DATA_LOW: [u8; 32] = ramp(0x50);
+pub(super) static DATA_LOW: [u8; 32] = ramp(0x50);
 static DATA_HIGH: [u8; 32] = ramp(0x90);
 
 const RESPONSE: [u8; 4] = [0x96, 0x01, 0x5C, 0xE3];
@@ -64,7 +64,7 @@ pub(super) fn serial_image() -> [u8; sets::cartridges::SERIAL_IMAGE_BYTES] {
 }
 
 /// A set with an M2 board of one mask ROM, and its regions.
-fn m2_set(boot: &[u8], serial: Option<&[u8]>) -> (&'static GameDef, LoadedRegions) {
+pub(super) fn m2_set(boot: &[u8], serial: Option<&[u8]>) -> (&'static GameDef, LoadedRegions) {
     let mut regions = vec![
         sets::boot_eprom_region(),
         sets::mie_program_region(sets::MIE_PROGRAM_BYTES),
@@ -122,7 +122,7 @@ fn start(
     Arcade::from_naomi(set.0, &set.1, 1, saves, NonZeroU64::MIN)
 }
 
-fn emit_latch(asm: &mut Sh4Asm, high: u16, low: u16, value: u32) {
+pub(super) fn emit_latch(asm: &mut Sh4Asm, high: u16, low: u16, value: u32) {
     let [b0, b1, b2, b3] = value.to_le_bytes();
     asm.write16(P2_CART + u32::from(high), u16::from_le_bytes([b2, b3]));
     asm.write16(P2_CART + u32::from(low), u16::from_le_bytes([b0, b1]));
@@ -496,6 +496,7 @@ fn naomi_rejects_a_state_whose_serial_memory_does_not_match_the_cartridge() {
         board: *cab.boot_memory().config(),
         cart: cab.cartridge().descriptor(),
         cart_serial: true,
+        cart_key: None,
     };
     let good = cab.scalars();
     assert_eq!(good.validate_cut(&config, system.cut()), Ok(()));

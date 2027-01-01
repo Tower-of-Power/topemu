@@ -55,6 +55,7 @@ const fn knob(key: &'static str, label: &'static str, slot: u8, hint: Hint) -> C
             low: 0,
             high: u16::MAX as i32,
             rest: Rest::Stays,
+            travel: None,
         },
         hint,
     }
@@ -114,6 +115,7 @@ pub const RIFLE_CONTROLS: DeviceControls = DeviceControls {
                 low: 0,
                 high: u16::MAX as i32,
                 rest: Rest::Springs(0),
+                travel: None,
             },
             hint: Hint::Light,
         },

@@ -5,6 +5,7 @@ use top_host_api::controls::{ControlSpec, PointerRole, Surface, admit_device};
 use top_host_api::{
     ControlError, GunInput, Level, PixelFormat, PortDevice, Ratio, RumbleMotor, TrackballInput,
 };
+use top_session::arcade::devices::DRIVING;
 
 use super::super::{ControlChange, Declares, InputProvider, ProfileBindings};
 use super::*;
@@ -28,6 +29,7 @@ const fn axis(slot: u8, low: i32, high: i32, rest: Rest) -> ControlKind {
         low,
         high,
         rest,
+        travel: None,
     }
 }
 
@@ -1225,4 +1227,180 @@ fn a_probe_and_a_pointer_share_one_sample_of_the_host() {
         panic!("one pointer event: {:?}", rig.machine.guns);
     };
     assert_eq!((aim.x, aim.y, aim.buttons), (1000, 60_000, 1));
+}
+
+/// The limit of the wheel of [`DRIVING`].
+const TRAVEL: i32 = 16;
+const PAD_LEFT: Control = Control::Gamepad(0, Button::Left);
+const PAD_RIGHT: Control = Control::Gamepad(0, Button::Right);
+
+impl Rig {
+    fn driving(rows: &[(&str, &str)]) -> Self {
+        let mut rig = Self::bound(&[(PORT, &DRIVING)], rows);
+        rig.put_wheel(128);
+        rig
+    }
+
+    fn put_wheel(&mut self, at: i32) {
+        self.machine.devices.get_mut(&PORT).unwrap().1.axes[0] = at;
+    }
+
+    /// Where the wheel is after each of `fields` fields, from where it was.
+    fn wheel(&mut self, fields: usize) -> Vec<i32> {
+        let mut places = vec![self.state_now().axes[0]];
+        places.extend((0..fields).map(|_| self.state().axes[0]));
+        places
+    }
+}
+
+/// The filter of Rad Mobile. Returns whether it takes every reading, for a
+/// program that reads the wheel in one field of `every`.
+fn game_takes(places: &[i32], every: usize) -> bool {
+    places
+        .iter()
+        .step_by(every)
+        .collect::<Vec<_>>()
+        .windows(2)
+        .all(|pair| (pair[0] - pair[1] + 0x40).rem_euclid(256) < 0x80)
+}
+
+#[test]
+fn the_filter_of_the_game_drops_the_jump_to_a_stop() {
+    for stop in [0, 255] {
+        assert!(!game_takes(&[128, stop], 1));
+        assert!(!game_takes(&[stop, 128], 1));
+    }
+    assert!(game_takes(&[128, 65, 128], 1));
+}
+
+#[test]
+fn every_source_turns_the_wheel_in_steps_the_game_takes() {
+    let key = |button| {
+        let rows = Layout::Libretro.defaults();
+        let row = rows
+            .iter()
+            .find(|row| row.port == Port::One && row.button == button && row.control.is_key());
+        row.expect("a key").control
+    };
+    let pairs = [
+        [PAD_LEFT, PAD_RIGHT],
+        [key(Button::Left), key(Button::Right)],
+    ];
+    for (side, stop) in [0, 255].into_iter().enumerate() {
+        for source in 0..3 {
+            let mut rig = Rig::driving(&[]);
+            let hold = |rig: &Rig, held: bool| {
+                if let Some(pair) = pairs.get(source) {
+                    rig.press(pair[side], held);
+                } else {
+                    let full = [-i16::MAX, i16::MAX][side];
+                    rig.stick(0, [if held { full } else { 0 }, 0, 0, 0]);
+                }
+            };
+            hold(&rig, true);
+            let out = rig.wheel(10);
+            hold(&rig, false);
+            let back = rig.wheel(10);
+            for (places, end) in [(&out, stop), (&back, 128)] {
+                assert_eq!(places[8..], [end; 3], "source {source}: {places:?}");
+                assert!(
+                    places
+                        .windows(2)
+                        .all(|pair| (pair[0] - pair[1]).abs() <= TRAVEL)
+                );
+                for every in 1..=3 {
+                    assert!(game_takes(places, every), "{every}: {places:?}");
+                }
+            }
+            // It arrived, so nothing more is sent.
+            assert!(rig.field().is_empty());
+        }
+    }
+}
+
+#[test]
+fn a_thrown_mouse_moves_the_wheel_inside_its_travel() {
+    let mut rig = Rig::driving(&[(
+        "input.arcade-driving.0.steering",
+        r#"{"source":{"Mouse":"X"}}"#,
+    )]);
+    rig.desk.0.lock().unwrap().mouse = [4_000, 0];
+    let places = rig.wheel(80);
+    assert!(places.iter().any(|&place| place > 160), "{places:?}");
+    assert_eq!(places.last(), Some(&128));
+    assert!(
+        places
+            .windows(2)
+            .all(|pair| (pair[0] - pair[1]).abs() <= TRAVEL)
+    );
+}
+
+#[test]
+fn a_control_without_a_limit_still_jumps() {
+    let mut rig = Rig::driving(&[]);
+    rig.field();
+    rig.desk.0.lock().unwrap().triggers[0] = [i16::MAX; 2];
+    assert_eq!(rig.state().axes[1..3], [255, 255]);
+    rig.desk.0.lock().unwrap().triggers[0] = [0; 2];
+    assert_eq!(rig.state().axes[1..3], [0, 0]);
+    let mut rig = Rig::new(&[(PORT, &EVERY)]);
+    rig.field();
+    rig.stick(0, [i16::MAX, 0, 0, 0]);
+    assert_eq!(rig.state().axes[0], 255);
+}
+
+#[test]
+fn a_refused_step_is_sent_again_and_no_step_is_lost() {
+    let mut rig = Rig::driving(&[]);
+    rig.field();
+    rig.press(PAD_RIGHT, true);
+    assert_eq!(rig.state().axes[0], 144);
+    rig.machine.refuses = true;
+    for _ in 0..5 {
+        assert_eq!(rig.try_field(), Err(EventError::Full));
+    }
+    rig.machine.refuses = false;
+    assert_eq!(rig.state().axes[0], 160);
+}
+
+#[test]
+fn a_wheel_goes_on_from_the_value_of_the_machine() {
+    for movie in [false, true] {
+        let mut rig = Rig::driving(&[]);
+        rig.press(PAD_RIGHT, true);
+        rig.wheel(10);
+        // A state from another moment, with the button still down.
+        rig.put_wheel(40);
+        if movie {
+            rig.input.skipped();
+        } else {
+            rig.input.loaded();
+        }
+        assert_eq!(rig.wheel(3), [40, 56, 72, 88]);
+        rig.press(PAD_RIGHT, false);
+        rig.put_wheel(250);
+        rig.input.loaded();
+        assert_eq!(rig.wheel(3), [250, 234, 218, 202]);
+    }
+}
+
+#[test]
+fn a_released_port_leaves_the_wheel_for_the_sampler() {
+    let mut turned = DeviceInput {
+        actions: 1 << 4,
+        ..DeviceInput::default()
+    };
+    turned.axes[..3].copy_from_slice(&[255, 200, 100]);
+    let neutral = neutral_device_input(&DRIVING, Some(turned));
+    assert_eq!(
+        (neutral.actions, neutral.axes[..3].to_vec()),
+        (0, vec![255, 0, 0])
+    );
+    assert_eq!(neutral_device_input(&DRIVING, None).axes[0], 128);
+
+    let mut rig = Rig::driving(&[]);
+    rig.field();
+    rig.put_wheel(255);
+    rig.input.route_released_port(0);
+    assert_eq!(rig.wheel(8), [255, 239, 223, 207, 191, 175, 159, 143, 128]);
 }

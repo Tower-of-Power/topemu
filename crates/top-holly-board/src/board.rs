@@ -1481,6 +1481,10 @@ impl HollyBoard {
     }
 
     /// Earliest pending board or endpoint event deadline in ticks, if any.
+    ///
+    /// The deadline of a render counts from the present, so it is late while
+    /// the render timer is behind. A scheduler with [`FreeClocks`] computes the
+    /// raster, render and on-chip events from its own counts instead.
     #[must_use]
     pub fn next_event_at<E: BoardEndpoints>(&self, endpoints: &E) -> Option<u64> {
         let mut earliest = endpoints.next_event_at();

@@ -37,9 +37,11 @@
 //! 3. Extents are LBAs of the whole disc and can lie past the size that the
 //!    volume descriptor declares (`observed`). A general ISO 9660 reader
 //!    refuses them.
-//! 4. The address of the host wraps at the image size rounded up to a power of
-//!    two. Bytes that the file does not reach read 0 (`single-source`, \[4]).
-//!    A board has 256 or 512 MiB, so a larger wrap is possible (U-5855).
+//! 4. The loader decrypts whole sectors of 2,048 bytes, so the rest of the last
+//!    sector of the file is in memory too. The address of the host wraps at the
+//!    size in whole sectors, rounded up to a power of two. Only bytes past the
+//!    last sector read 0 (`single-source`, \[4]). A board has 256 or 512 MiB, so
+//!    a larger wrap is possible (U-5855).
 //! 5. The mailbox reads `FFFF`: no request is pending and both interrupt lines
 //!    are high. What the host writes there has no effect, because nothing runs
 //!    on the other side (`choice`, \[4]\[5], U-5855).

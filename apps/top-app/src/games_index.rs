@@ -508,8 +508,8 @@ pub(crate) fn lookup(cache: &Cache, system: &str, sha1: &str) -> io::Result<Vec<
         INDEX_LIMIT,
         |b| hacks(b, system),
     )?;
-    if let Some(game) = compat.get(sha1) {
-        entries.retain(|h| h.game_issue == game.issue_number);
+    if let Some(issue) = compat.get(sha1).and_then(|game| game.issue_number) {
+        entries.retain(|h| h.game_issue == issue);
     } else {
         let families: HashSet<_> = entries
             .iter()

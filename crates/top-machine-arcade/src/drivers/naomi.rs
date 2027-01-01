@@ -8,8 +8,8 @@
 //! `DomainId::Arcade` rational grid) with a static [`NaomiEndpoints`] adapter
 //! backed by `top-arcade-naomi` ([`BootMemory`] 2 MiB read-only `IC27` EPROM +
 //! 32 KiB direct battery-backed SRAM, [`Cartridge`] G1 word-latched PIO/DMA with
-//! the [`X76F100`] serial memory of an M2 board, the mainboard `93C46`
-//! [`BoardEeprom`], and the `315-6146` MIE [`NaomiMie`] with
+//! the [`X76F100`] serial memory and the `315-5881` of an M2 board, the
+//! mainboard `93C46` [`BoardEeprom`], and the `315-6146` MIE [`NaomiMie`] with
 //! its own `93C46` and a Type 1 `837-13551` JVS board)
 //! (`docs/research/naomi/README.md` §§1–4, 6; `docs/research/naomi/plan.md`
 //! §§1–5 M1–M2).
@@ -68,14 +68,16 @@
 //!    U-5842, U-5843). A write to the PIO data port advances its latch too.
 //!    Debugger peeks never advance PIO or touch serial pins.
 //!    An M2 board (`171-7919A`) decodes its own sockets
-//!    ([`top_arcade_naomi::cart::population`]).
+//!    ([`top_arcade_naomi::cart::population`]). When the recipe of the set has
+//!    the key of a `315-5881`, that chip is on the board, and the PIO latch
+//!    reaches it with bit 30 ([`top_arcade_naomi::cart::cipher`]). The key is a
+//!    part of the board and of its identity (`plan.md` §1 D6).
 //!    A set runs when each region that it declares is a part that this driver
-//!    connects. A set that declares another device (the key of an M1 board or
-//!    of a `315-5881`, an M4 `PIC16C621A`, the flash of a DIMM) is refused with
+//!    connects. A set that declares another device (the key of an M1 board, an
+//!    M4 `PIC16C621A`, the flash of a DIMM) is refused with
 //!    `StateError::IncompatibleOption`, with or without contents for it (no
-//!    keys, no substitutions, no decision on a set name; `plan.md` §§1 D6, 5 M1
-//!    & M3). A set without cartridge ROM is the motherboard with an empty
-//!    connector, and its bus reads `0xFF`.
+//!    substitutions; `plan.md` §§1 D6, 5 M1 & M3). A set without cartridge ROM
+//!    is the motherboard with an empty connector, and its bus reads `0xFF`.
 //!    A GD-ROM set is a media board that starts with its game in the DIMM
 //!    memory, as a cabinet that was switched off and on again (`choice`,
 //!    [`retained`], U-5853, U-5855). Its second SH-4 and its drive do not run.
@@ -110,7 +112,7 @@
 //!    passwords. The first contents are the image of the set and a save always
 //!    replaces them. The recipes hold a generic image and not a dump of the
 //!    cartridge (U-5847). A cabinet without the part writes its chunk too, in
-//!    the reset state.
+//!    the reset state. The chunk of the `315-5881` follows the same rule.
 //!
 //! ## Known unknowns
 //!
@@ -122,6 +124,7 @@
 //! - `U-5845` — What the board drives on the other SH-4 port pins.
 //! - `U-5846` — Address bit 30 on an M2 board without the `315-5881`.
 //! - `U-5847` — Whether a game checks the contents of its `X76F100`.
+//! - `U-5848` — The `315-5881` port at other offsets, by DMA and in time.
 //! - `U-5853` — Which DIMM memory ranges survive a power-off.
 //! - `U-5855` — What a media board does when it starts with a valid game.
 //! - `U-5860` — MIE Z80 instruction timing and Maple reply deadlines.
@@ -150,7 +153,7 @@ use top_arcade_naomi::{
     cart::{
         CART_ID_OUT_MASK, CART_ID_RETURN_BIT, CART_OFFSET_MASK, Cartridge, CartridgeDescriptor,
         CartridgeImage, CartridgeState, G1_TICKS_PER_UNIT, MAX_CART_BYTES, REG_CART_ID_IN,
-        REG_CART_ID_OUT,
+        REG_CART_ID_OUT, cipher,
         population::{Board, Layout, SerialPart, Socket},
     },
     io::{
@@ -184,6 +187,7 @@ use top_holly::{
 };
 use top_holly_board::{BoardEndpoints, BoardProfile, HollyBoard, HollyBoardState, SoundState};
 use top_pvr2::readout::Output;
+use top_sega_315_5881::Sega315_5881;
 use top_sh7750::{
     Sh7750,
     chip::Owed,
@@ -202,7 +206,8 @@ mod mie;
 pub use mie::{MieScalars, NaomiMie};
 pub use top_arcade::romset::naomi::{
     DIAGNOSTIC_GAME, DRIVER, MIE, NAOMI, NAOMI_BIOS_DIAGNOSTIC, NO_CARTRIDGE,
-    cartridges::VIRNBA_GAME, discs::IKARUGA_GAME,
+    cartridges::{CARTRIDGES, CartridgeSet},
+    discs::IKARUGA_GAME,
 };
 pub use top_arcade_naomi::dimm::retained;
 
@@ -256,8 +261,8 @@ pub const CART_SERIAL_OPTION: &str = "NAOMI cartridge serial memory (x76f100_eep
 /// that the disc puts in the memory of the media board.
 pub const DIMM_CONTENTS_OPTION: &str = "NAOMI GD-ROM disc and security PIC";
 
-/// Chunk tags locked in `schemas/arcade.lock` (plus shared `AR60` and `X76F` in
-/// `schemas/shared.lock`).
+/// Chunk tags locked in `schemas/arcade.lock` (plus shared `AR60`, `X76F` and
+/// `5881` in `schemas/shared.lock`).
 pub const CHUNK_BOARD: [u8; 4] = *b"ANMB";
 pub const CHUNK_SH4: [u8; 4] = *b"ANMS";
 pub const CHUNK_HOLLY: [u8; 4] = *b"ANMH";
@@ -266,6 +271,7 @@ pub const CHUNK_ARM: [u8; 4] = *b"AR60";
 pub const CHUNK_RESAMPLER: [u8; 4] = *b"ANMR";
 pub const CHUNK_CART: [u8; 4] = *b"ANMC";
 pub const CHUNK_CART_SERIAL: [u8; 4] = X76F100::CHUNK;
+pub const CHUNK_CART_CIPHER: [u8; 4] = Sega315_5881::CHUNK;
 pub const CHUNK_EEPROMS: [u8; 4] = *b"ANME";
 pub const CHUNK_MIE: [u8; 4] = *b"ANMM";
 
@@ -290,6 +296,8 @@ pub struct Config {
     /// The board on the G1 bus has a serial memory. An M2 and a media board
     /// have one, and the profile of `cart` does not tell a media board apart.
     pub cart_serial: bool,
+    /// Key of the `315-5881` on the board. None when it has no such chip.
+    pub cart_key: Option<u32>,
 }
 
 impl Config {
@@ -334,7 +342,7 @@ impl G1Endpoint for NaomiG1 {
         if !request.to_memory {
             return G1Readiness::Error(G1Fault::UnsupportedDirection);
         }
-        if self.cart.descriptor().check_dma_access().is_err() {
+        if self.cart.check_dma_access().is_err() {
             return G1Readiness::Error(G1Fault::EndpointFault);
         }
         G1Readiness::Ready {
@@ -343,7 +351,7 @@ impl G1Endpoint for NaomiG1 {
     }
 
     fn peek_unit(&self, request: Move, out: &mut [u8; UNIT_BYTES]) -> u8 {
-        if !request.to_memory || self.cart.descriptor().check_dma_access().is_err() {
+        if !request.to_memory || self.cart.check_dma_access().is_err() {
             return 0;
         }
         self.cart.peek_dma_bytes(0, out);
@@ -771,6 +779,9 @@ pub struct Scalars {
     /// The reset state on a cabinet without this part.
     #[id(11)]
     pub cart_serial: top_x76f100::State,
+    /// The reset state on a cabinet without this part.
+    #[id(12)]
+    pub cart_cipher: top_sega_315_5881::State,
 }
 
 macro_rules! instances {
@@ -794,6 +805,13 @@ macro_rules! instances {
             X76F100::VERSION,
             top_x76f100::State,
             $s.cart_serial
+        );
+        $each!(
+            cipher::RAM_ID.path,
+            CHUNK_CART_CIPHER,
+            Sega315_5881::VERSION,
+            top_sega_315_5881::State,
+            $s.cart_cipher
         );
         $each!(
             [8, 0, 0, 0],
@@ -900,6 +918,18 @@ impl Scalars {
         consistent.then_some(()).ok_or(StateError::InvalidScalar)
     }
 
+    /// Without the part its state is the one after power-on.
+    fn validate_cart_cipher(&self, fitted: bool) -> Result<(), StateError> {
+        let state = &self.cart_cipher;
+        if fitted {
+            Sega315_5881::validate(state, &())
+        } else if *state == top_sega_315_5881::State::reset() {
+            Ok(())
+        } else {
+            Err(StateError::InvalidScalar)
+        }
+    }
+
     /// Validate all NAOMI scalar invariants at published `cut`.
     ///
     /// # Errors
@@ -917,6 +947,7 @@ impl Scalars {
         }
         self.cart.validate()?;
         self.validate_cart_serial(config.cart_serial, tick)?;
+        self.validate_cart_cipher(config.cart_key.is_some())?;
         validate_mainboard_eeprom(&self.eeprom_main)?;
         self.mie
             .validate(&self.mie_cpu, config.board.sw1_bits, tick)?;
@@ -1001,8 +1032,9 @@ fn build_boot_memory(
 }
 
 /// Fit the ROMs of an M2 board. The region holds the program socket and then
-/// whole mask ROM sockets in order.
-fn build_m2_board(roms: &[u8]) -> Result<Cartridge, StateError> {
+/// whole mask ROM sockets in order. The board has a `315-5881` when there is a
+/// key for it.
+fn build_m2_board(roms: &[u8], key: Option<u32>) -> Result<Cartridge, StateError> {
     let refused = |_| StateError::Identity;
     let (program, data) = roms
         .split_at_checked(sets::cartridges::M2_PROGRAM_BYTES)
@@ -1016,10 +1048,10 @@ fn build_m2_board(roms: &[u8]) -> Result<Cartridge, StateError> {
             .fit(Socket::Data(socket), rom.into())
             .map_err(refused)?;
     }
-    Cartridge::populated(board).map_err(refused)
+    Cartridge::populated(board, key).map_err(refused)
 }
 
-fn build_cartridge(regions: &LoadedRegions) -> Result<NaomiG1, StateError> {
+fn build_cartridge(regions: &LoadedRegions, key: Option<u32>) -> Result<NaomiG1, StateError> {
     let descriptor = CartridgeDescriptor::plain();
     let roms = (regions.get(sets::CART_ROM), regions.get(sets::CART_M2));
     if let Some(game) = regions.disk_contents(sets::GD_DISK) {
@@ -1035,7 +1067,7 @@ fn build_cartridge(regions: &LoadedRegions) -> Result<NaomiG1, StateError> {
             ))));
         }
         (Some(bytes), None) => bytes,
-        (None, Some(roms)) => return build_m2_board(roms).map(NaomiG1::new),
+        (None, Some(roms)) => return build_m2_board(roms, key).map(NaomiG1::new),
         // There is one connector.
         (Some(_), Some(_)) => return Err(StateError::Identity),
     };
@@ -1100,6 +1132,14 @@ fn build_mie(
     NaomiMie::new(sw1_bits, program, eeprom)
 }
 
+/// The cartridge of a commercial set, which says what its board has.
+fn catalogued(game: &GameDef) -> Option<&'static CartridgeSet> {
+    CARTRIDGES
+        .iter()
+        .copied()
+        .find(|cartridge| cartridge.game.set.set_name == game.set.set_name)
+}
+
 impl Cabinet {
     /// Assemble a NAOMI cabinet from verified regions, 4-bit SW1 DIPs and
     /// optional saves of the 32 KiB SRAM, both 93C46 EEPROMs and the serial
@@ -1119,11 +1159,23 @@ impl Cabinet {
         dips_byte: u8,
         saves: Saves<'_>,
     ) -> Result<Box<Self>, StateError> {
+        let chip = catalogued(game).and_then(|cartridge| cartridge.cipher);
+        Self::with_key(game, regions, dips_byte, saves, chip.map(|chip| chip.key))
+    }
+
+    /// [`Self::new`] with the key of the `315-5881` given.
+    pub(crate) fn with_key(
+        game: &'static GameDef,
+        regions: &LoadedRegions,
+        dips_byte: u8,
+        saves: Saves<'_>,
+        key: Option<u32>,
+    ) -> Result<Box<Self>, StateError> {
         check_population(game, regions)?;
         let board_config = BoardConfig::with_sw1(BoardGeneration::Naomi1, dips_byte)
             .map_err(|_| StateError::InvalidScalar)?;
         let memory = build_boot_memory(board_config, regions, saves.sram)?;
-        let g1 = build_cartridge(regions)?;
+        let g1 = build_cartridge(regions, key)?;
         let cart_serial = build_cart_serial(regions, saves.cart_serial)?;
         let factory = regions.get(sets::FACTORY_EEPROM);
         let main_contents = kept_eeprom(saves.eeprom_main.or(factory))?;
@@ -1137,6 +1189,7 @@ impl Cabinet {
             board: board_config,
             cart: g1.cartridge().descriptor(),
             cart_serial: cart_serial.is_some(),
+            cart_key: g1.cartridge().cipher().and(key),
         };
         let mut board = HollyBoard::power_on(BoardProfile::NAOMI);
         let endpoints = NaomiEndpoints::new(memory, g1, eeprom_main, mie, cart_serial);
@@ -1239,6 +1292,10 @@ impl Cabinet {
         if let Some(part) = &self.endpoints.cart_serial {
             part.save_scalars(&mut cart_serial);
         }
+        let mut cart_cipher = top_sega_315_5881::State::reset();
+        if let Some(port) = self.cartridge().cipher() {
+            port.chip().save_scalars(&mut cart_cipher);
+        }
         Scalars {
             board: BoardScalars {
                 schedule: self.schedule,
@@ -1272,6 +1329,7 @@ impl Cabinet {
             mie: self.endpoints.maple.save_state(),
             mie_cpu: self.endpoints.maple.save_cpu(),
             cart_serial,
+            cart_cipher,
         }
     }
 
@@ -1290,6 +1348,9 @@ impl Cabinet {
         if let Some(part) = &mut self.endpoints.cart_serial {
             part.load_scalars(&s.cart_serial);
         }
+        if let Some(port) = self.endpoints.g1.cartridge_mut().cipher_mut() {
+            port.chip_mut().load_scalars(&s.cart_cipher);
+        }
         self.schedule = s.board.schedule;
         self.board.sync_lines(&self.endpoints);
         self.refresh_frame_from_vram();
@@ -1301,6 +1362,9 @@ impl Cabinet {
         if let Some(part) = &self.endpoints.cart_serial {
             part.blocks(&mut f);
         }
+        if let Some(port) = self.cartridge().cipher() {
+            f(port.ram());
+        }
         self.endpoints.eeprom_main.visit_blocks(&mut f);
         self.endpoints.maple.visit_blocks(f);
     }
@@ -1310,6 +1374,9 @@ impl Cabinet {
         f(self.endpoints.memory.sram_block_mut());
         if let Some(part) = &mut self.endpoints.cart_serial {
             part.blocks_mut(&mut f);
+        }
+        if let Some(port) = self.endpoints.g1.cartridge_mut().cipher_mut() {
+            f(port.ram_mut());
         }
         self.endpoints.eeprom_main.visit_blocks_mut(&mut f);
         self.endpoints.maple.visit_blocks_mut(f);

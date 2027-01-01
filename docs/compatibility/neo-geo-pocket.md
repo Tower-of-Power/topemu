@@ -63,14 +63,13 @@ Name the console, the build, and the BIOS and cartridge by SHA-1. Leave
 the ROM and the BIOS out of the report.
 
 Per-game results belong in
-[Tower-of-Power/games](https://github.com/Tower-of-Power/games): one issue
-per system, game and region. Titles are `[NGP] Game` or
-`[NGPC] Game (Region)`. Omit `(World)`. Labels are `sys:ngp` and
-`sys:ngpc`. Open a
-[new game entry](https://github.com/Tower-of-Power/games/issues/new?template=new-game.yml)
-or comment on the canonical issue with a
-[test report](https://github.com/Tower-of-Power/games/issues/new?template=test-report.yml).
-The library's report action fills the new-game form with `sys:ngp` or
+[Tower-of-Power/games](https://github.com/Tower-of-Power/games):
+one record per dump in `compat/`, changed with a pull request. Open an issue only
+for a game with a problem, one for each system, game and region. Use the
+[problem form](https://github.com/Tower-of-Power/games/issues/new?template=new-game.yml).
+Titles are `[NGP] Game` or `[NGPC] Game (Region)`. Omit `(World)`. Labels are
+`sys:ngp` and `sys:ngpc`.
+The library's report action fills the form with `sys:ngp` or
 `sys:ngpc`. List CRC32, MD5, SHA-1 and the file size in bytes for each
 dump. Leave the ROM, BIOS, dump and any private path out of the report.
 

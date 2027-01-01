@@ -174,9 +174,9 @@ Per-game information lives in the
 [Tower-of-Power/games](https://github.com/Tower-of-Power/games) repository,
 which the app reads:
 
-- **Compatibility reports**: one issue per system, game and region. Open a
-  [test report](https://github.com/Tower-of-Power/games/issues/new?template=test-report.yml)
-  or a [new game entry](https://github.com/Tower-of-Power/games/issues/new?template=new-game.yml).
+- **Compatibility**: one record per dump in `compat/`, changed with a pull request.
+  Open an issue only for a
+  [game with a problem](https://github.com/Tower-of-Power/games/issues/new?template=new-game.yml).
 - **Cheats** and **media** (box art, title screen, screenshots): use
   [Media or cheats](https://github.com/Tower-of-Power/games/issues/new?template=resource.yml).
   Validate cartridge codes against the exact ROM hash. 3DO supports RAM codes

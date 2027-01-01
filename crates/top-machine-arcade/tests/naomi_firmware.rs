@@ -18,13 +18,14 @@ use top_core::{Play, RunOutcome, System};
 use top_machine_arcade::{
     Arcade, ArcadeExt, ArcadeMachine, GameDef, LoadedRegions, REGISTRY, RomSetDef, Sink,
     assemble_regions,
-    drivers::naomi::{Cabinet, NAOMI, NO_CARTRIDGE, Saves, VIRNBA_GAME},
-    romset::naomi::CART_SERIAL,
+    drivers::naomi::{Cabinet, NAOMI, NO_CARTRIDGE, Saves},
+    romset::naomi::{CART_SERIAL, cartridges},
 };
 use top_time::Time;
 
 const FIRMWARE: &str = "TOP_NAOMI_FIRMWARE_DIR";
 const VIRNBA: &str = "TOP_NAOMI_VIRNBA_DIR";
+const VIRNBA_GAME: GameDef = cartridges::VIRNBA.game;
 const SECOND: u64 = 529_200_000_000;
 
 /// The different frames that have more than one colour, by their hash.
