@@ -9,8 +9,6 @@ name: Headless tools
 # The code runs somewhat slower: do not compare its speed with a published build.
 on:
   workflow_dispatch:
-  push:
-    branches: [ci/headless-tools]
 
 permissions:
   contents: read
