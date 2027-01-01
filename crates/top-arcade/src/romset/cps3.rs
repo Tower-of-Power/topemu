@@ -2,13 +2,55 @@
 //! CP System III cartridge, SIMM sockets and CD identities. Each 2 MiB
 //! byte lane stays in its own region. A child changing installation medium
 //! shares a search location with its parent and supplies its entire recipe.
-//! Inventories only. No protected cartridge is enabled by these declarations.
 //!
-//! Single-source, docs/research/cps3/README.md:180–225. Hashes and names
-//! from MAME ec9abd86c6c9029f67e9cf4908ef5426b78d3eab,
-//! src/mame/capcom/cps3.cpp:2774–2780,2823–2829,3335–3424,3699–3771.
+//! # Security cartridge
+//! Each title has one pair of key words, shared by all its regions and
+//! revisions. The pair is a property of the cartridge, like the hash of its
+//! boot flash, so it stands beside the set. The function that uses it is in
+//! `top-arcade-cps3/src/cartridge.rs`. No ROM bytes are stored here.
+//!
+//! # References
+//! - docs/research/cps3/README.md:180–225 (single-source).
+//! - MAME ec9abd86c6c9029f67e9cf4908ef5426b78d3eab,
+//!   src/mame/capcom/cps3.cpp:896–902 (keys), 2127 (cartridge FRAM),
+//!   2774–2780,2823–2829,3335–3424,3699–3771 (names and hashes),
+//!   4353–4445 (which sets share a key).
+//! - `observed`: the boot flash of each set below gives the same reset pair
+//!   with its key.
 
 use super::{ChdEntry, ChdKind, LoadOp, RegionId, RomEntry, RomFlags, RomRegion, RomSetDef, sha1};
+
+/// What the security cartridge of a title does to its program.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Security {
+    pub key: [u32; 2],
+    /// The program SIMMs hold enciphered instructions and plain operands.
+    pub plain_operands: bool,
+}
+
+/// One cartridge with its SIMM sockets.
+#[derive(Debug)]
+pub struct CartridgeSet {
+    pub security: Security,
+    /// The cartridge has the FRAM of the early boards.
+    pub fram: bool,
+    pub set: RomSetDef,
+}
+
+/// `sfiii3` and its variants (MAME `cps3.cpp:900`).
+const THIRD_STRIKE: Security = Security {
+    key: [0xa554_32b4, 0x0c12_9981],
+    plain_operands: false,
+};
+
+/// `jojoba` and its variants (MAME `cps3.cpp:901`).
+const BIZARRE_ADVENTURE: Security = Security {
+    key: [0x2332_3ee3, 0x0302_1972],
+    plain_operands: false,
+};
+
+/// Every cartridge of this catalogue.
+pub const CARTRIDGES: &[&CartridgeSet] = &[&SFIII3, &SFIII3N, &JOJOBA, &JOJOBAR1];
 
 /// High byte is the physical slot, low byte its zero-based flash position.
 #[must_use]
@@ -52,18 +94,22 @@ const SFIII3_PARTS: [RomEntry; 1] = [
     part(RegionId::MainCpu, "sfiii3_euro.29f400.u2", 0x30bb_f293, b"f094c2eeaf4f6709060197aca371a4532346bf78"),
 ];
 
-pub const SFIII3: RomSetDef = RomSetDef {
-    regions: &regions(&SFIII3_PARTS),
-    entries: &SFIII3_PARTS,
-    disks: &[ChdEntry {
-        region: RegionId::Disk,
-        name: "cap-33s-2",
-        sha1: sha1(b"5a090956fc6d68e496ac42854199059898f2fe16"),
-        kind: ChdKind::CdRom,
-        flags: RomFlags::NONE,
-        writable: false,
-    }],
-    ..RomSetDef::empty("sfiii3")
+pub const SFIII3: CartridgeSet = CartridgeSet {
+    security: THIRD_STRIKE,
+    fram: false,
+    set: RomSetDef {
+        regions: &regions(&SFIII3_PARTS),
+        entries: &SFIII3_PARTS,
+        disks: &[ChdEntry {
+            region: RegionId::Disk,
+            name: "cap-33s-2",
+            sha1: sha1(b"5a090956fc6d68e496ac42854199059898f2fe16"),
+            kind: ChdKind::CdRom,
+            flags: RomFlags::NONE,
+            writable: false,
+        }],
+        ..RomSetDef::empty("sfiii3")
+    },
 };
 
 #[rustfmt::skip]
@@ -111,11 +157,15 @@ const SFIII3N_PARTS: [RomEntry; 41] = [
     part(simm(6, 7), "sfiii3-simm6.7", 0xcc5f_4187, b"248ddace21ed4736a56e92f77cc6ad219d7fef0b"),
 ];
 
-pub const SFIII3N: RomSetDef = RomSetDef {
-    regions: &regions(&SFIII3N_PARTS),
-    entries: &SFIII3N_PARTS,
-    archive_parent: Some("sfiii3"),
-    ..RomSetDef::empty("sfiii3n")
+pub const SFIII3N: CartridgeSet = CartridgeSet {
+    security: THIRD_STRIKE,
+    fram: false,
+    set: RomSetDef {
+        regions: &regions(&SFIII3N_PARTS),
+        entries: &SFIII3N_PARTS,
+        archive_parent: Some("sfiii3"),
+        ..RomSetDef::empty("sfiii3n")
+    },
 };
 
 #[rustfmt::skip]
@@ -155,10 +205,14 @@ const JOJOBA_PARTS: [RomEntry; 33] = [
     part(simm(5, 7), "jojoba-simm5.7", 0x8c8b_e520, b"c461f3f76a83592b36b29afb316679a7c8972404"),
 ];
 
-pub const JOJOBA: RomSetDef = RomSetDef {
-    regions: &regions(&JOJOBA_PARTS),
-    entries: &JOJOBA_PARTS,
-    ..RomSetDef::empty("jojoba")
+pub const JOJOBA: CartridgeSet = CartridgeSet {
+    security: BIZARRE_ADVENTURE,
+    fram: false,
+    set: RomSetDef {
+        regions: &regions(&JOJOBA_PARTS),
+        entries: &JOJOBA_PARTS,
+        ..RomSetDef::empty("jojoba")
+    },
 };
 
 #[rustfmt::skip]
@@ -166,17 +220,21 @@ const JOJOBAR1_PARTS: [RomEntry; 1] = [
     part(RegionId::MainCpu, "jojoba_euro.29f400.u2", 0x63cc_8800, b"f0c7e6abb205a16dab7a114e017b193521071a4b"),
 ];
 
-pub const JOJOBAR1: RomSetDef = RomSetDef {
-    regions: &regions(&JOJOBAR1_PARTS),
-    entries: &JOJOBAR1_PARTS,
-    archive_parent: Some("jojoba"),
-    disks: &[ChdEntry {
-        region: RegionId::Disk,
-        name: "cap-jjm-1",
-        sha1: sha1(b"8628d3fa555fbd5f4121082e925c1834b76c5e65"),
-        kind: ChdKind::CdRom,
-        flags: RomFlags::NONE,
-        writable: false,
-    }],
-    ..RomSetDef::empty("jojobar1")
+pub const JOJOBAR1: CartridgeSet = CartridgeSet {
+    security: BIZARRE_ADVENTURE,
+    fram: false,
+    set: RomSetDef {
+        regions: &regions(&JOJOBAR1_PARTS),
+        entries: &JOJOBAR1_PARTS,
+        archive_parent: Some("jojoba"),
+        disks: &[ChdEntry {
+            region: RegionId::Disk,
+            name: "cap-jjm-1",
+            sha1: sha1(b"8628d3fa555fbd5f4121082e925c1834b76c5e65"),
+            kind: ChdKind::CdRom,
+            flags: RomFlags::NONE,
+            writable: false,
+        }],
+        ..RomSetDef::empty("jojobar1")
+    },
 };

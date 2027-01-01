@@ -848,6 +848,15 @@ pub struct FoldCoverage {
     pub store_special: [u64; 8],
 }
 
+/// A cipher between the fetch path and the decoder.
+#[derive(Clone, Copy)]
+pub struct FetchMask {
+    pub key: [u32; 2],
+    /// The mask of both halfwords of a longword, from the key and the address
+    /// of that longword. Zero leaves the word as it arrives.
+    pub word: fn([u32; 2], u32) -> u16,
+}
+
 pub struct Sh7604 {
     // Derived calendar leaves; never serialized or hashed. All external chip
     // mutation entries invalidate before touching canonical producers. Clock
@@ -857,6 +866,7 @@ pub struct Sh7604 {
     #[cfg(feature = "fold-coverage")]
     fold_coverage: FoldCoverage,
     fast_paths: bool,
+    fetch_mask: Option<FetchMask>,
     /// First master tick at which Issue must arbitrate again for these inputs.
     irq_horizon: u64,
     horizon_frt_only: bool,
@@ -922,6 +932,7 @@ impl Sh7604 {
             calendar: crate::calendar::Calendar::default(),
             #[cfg(feature = "fold-coverage")]
             fold_coverage: FoldCoverage::default(),
+            fetch_mask: None,
             fast_paths: true,
             retired: 0,
             last_interrupt: None,
@@ -1132,7 +1143,19 @@ impl Sh7604 {
         })
     }
 
+    /// Connect a cipher to the instruction path. This is wiring, so it is
+    /// neither saved nor hashed: the board's identity has to cover the key.
+    /// The decoded copies of the cache array hold the array's own words, so
+    /// a masked processor always takes the exact path.
+    pub fn set_fetch_mask(&mut self, mask: Option<FetchMask>) {
+        self.fetch_mask = mask;
+        if mask.is_some() {
+            self.set_fast_paths(false);
+        }
+    }
+
     pub fn set_fast_paths(&mut self, enabled: bool) {
+        let enabled = enabled && self.fetch_mask.is_none();
         if self.fast_paths != enabled {
             self.invalidate_calendar();
             self.fast_paths = enabled;
@@ -2147,6 +2170,7 @@ impl Sh7604 {
             | Stage::Fetch
             | Stage::Prefetch
             | Stage::OperandFetch => {
+                let value = self.unmask_fetch(value);
                 self.complete_fetch(value, None);
             }
             Stage::Operand => {
@@ -2208,6 +2232,19 @@ impl Sh7604 {
             | Stage::EntryLead
             | Stage::VectorGap => {}
         }
+    }
+    #[inline]
+    fn unmask_fetch(&self, value: u32) -> u32 {
+        let Some(FetchMask { key, word }) = self.fetch_mask else {
+            return value;
+        };
+        let mask = u32::from(word(key, self.s.fetch_addr & !3));
+        value
+            ^ if self.s.fetch_pair {
+                mask * 0x1_0001
+            } else {
+                mask
+            }
     }
     fn complete_fetch(&mut self, value: u32, pair: Option<[Decoded; 2]>) {
         let s = &mut self.s;

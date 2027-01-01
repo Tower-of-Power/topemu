@@ -14,7 +14,8 @@
 //!    the supplied ordinary and inter-area wait tables. The two-clock
 //!    minimum excludes WAIT. Register cycles use the SH7604 baseline.
 //! 3. Cartridge reads retain the request class, including line fills.
-//!    Array reads and flash command responses take distinct paths.
+//!    Array reads and flash command responses take distinct paths. The
+//!    cipher is in `cartridge.rs`.
 //!
 //! # Known unknowns
 //! U-5680/5681/5682/5691. Priority, idle insertion, IO latency and
@@ -28,29 +29,13 @@
 //!   `crates/top-sh7604/src/lib.rs:83–102`, `src/master.rs:1796–1822`.
 //! - `docs/research/cps3/plan.md:67–99` (proposed clock and arbitration).
 
-use crate::{Board, CLOCK, Event, state::Registers};
+use crate::{Board, CLOCK, Event, cartridge::AccessClass, state::Registers};
 use top_bus::{
     Access, AsyncIn, Bus, Cycle, CycleKind, CycleStatus, Finish, Limit, Master, Received, SampleAt,
     Size,
 };
 use top_sh7604::{Inputs, ProcessorRequest, ProcessorTime, Scalars};
 use top_state::Pod;
-
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum AccessClass {
-    Reset,
-    Instruction,
-    Operand,
-    Dma,
-}
-
-/// The profile identifies the implementation and revision of this pure
-/// cartridge read function. Key words stay outside the snapshot stream.
-pub struct Cartridge {
-    pub profile: [u8; 16],
-    pub key: [u32; 2],
-    pub decode: fn([u32; 2], AccessClass, u32, u8) -> u8,
-}
 
 #[derive(Clone, Copy, Pod)]
 pub struct Port {

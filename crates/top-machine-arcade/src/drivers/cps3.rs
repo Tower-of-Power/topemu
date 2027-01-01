@@ -10,14 +10,15 @@
 //!    at vertical blank, including every field crossed in a single run.
 //! 2. A populated socket holds one physical flash lane. The original bytes
 //!    stay immutable. Only completed operations change the saved XOR patch.
-//! 3. The project diagnostic owns its own timing and plain cartridge.
-//!    Inventory recognition alone never enables a retail cartridge.
+//! 3. The project diagnostic owns its own timing and plain cartridge. A
+//!    commercial set mounts the security cartridge and key of its recipe.
+//!    A set that installs from a disc has no drive yet and is refused.
 //! 4. The diagnostic has no physical DIP banks. Holding Test at reset
 //!    changes the register-programmed active width on the next scan.
 //!
 //! ## Known unknowns
 //! U-5681/5682 cover bus timing and cartridge behaviour. U-5690 covers
-//! wide geometry. No retail boot or disc installation is claimed.
+//! wide geometry. Disc installation is not modelled.
 //!
 //! ## References
 //! - docs/research/cps3/README.md:69–118,180–225,294–321 (single-source).
@@ -25,6 +26,7 @@
 //! - crates/top-arcade-cps3/src/lib.rs:7–47 (board contract).
 
 mod diagnostic;
+mod retail;
 
 use crate::{Parameters, Sink};
 use alloc::{boxed::Box, vec, vec::Vec};
@@ -84,32 +86,38 @@ pub const TEST: GameDef = GameDef {
     set: &diagnostic::SET,
 };
 
-// Inventory-only sets cannot mount the diagnostic's single-chip save layout.
-const INVENTORY: DriverInfo = DriverInfo {
-    nvram: &[],
+/// A cartridge without FRAM: the settings and the flash are its memory.
+const RETAIL: DriverInfo = DriverInfo {
+    nvram: &[DRIVER.nvram[0], DRIVER.nvram[2]],
     ..DRIVER
 };
 
 pub const SFIII3: GameDef = GameDef {
     title: "Street Fighter III 3rd Strike (Europe, CD)",
-    driver: &INVENTORY,
-    set: &sets::SFIII3,
+    driver: &RETAIL,
+    set: &sets::SFIII3.set,
 };
 pub const SFIII3N: GameDef = GameDef {
     title: "Street Fighter III 3rd Strike (Japan, NoCD)",
-    driver: &INVENTORY,
-    set: &sets::SFIII3N,
+    driver: &RETAIL,
+    set: &sets::SFIII3N.set,
 };
 pub const JOJOBA: GameDef = GameDef {
     title: "JoJo's Bizarre Adventure (Europe, NoCD)",
-    driver: &INVENTORY,
-    set: &sets::JOJOBA,
+    driver: &RETAIL,
+    set: &sets::JOJOBA.set,
 };
 pub const JOJOBAR1: GameDef = GameDef {
     title: "JoJo's Bizarre Adventure (Europe, CD)",
-    driver: &INVENTORY,
-    set: &sets::JOJOBAR1,
+    driver: &RETAIL,
+    set: &sets::JOJOBAR1.set,
 };
+
+/// The set installs its program from a disc, and there is no drive yet.
+#[must_use]
+pub fn needs_disc(game: &GameDef) -> bool {
+    game.driver.board_id == BoardId::Cps3 && !game.set.disks.is_empty()
+}
 
 /// Raw cabinet and cartridge images plus the base-bound family patch body.
 #[derive(Clone, Copy, Default)]
@@ -120,6 +128,7 @@ pub struct Saves<'a> {
 }
 
 pub struct Cabinet {
+    pub(crate) game: &'static GameDef,
     pub(crate) params: Parameters,
     pub(crate) board: Board,
     pixels: Box<[u32]>,
@@ -131,10 +140,17 @@ impl Cabinet {
         regions: &LoadedRegions,
         saves: Saves<'_>,
     ) -> Result<Box<Self>, StateError> {
-        if game.driver.board_id != BoardId::Cps3 || game.set.set_name != TEST.set.set_name {
-            return Err(StateError::IncompatibleOption("CPS-3 security cartridge"));
+        if game.driver.board_id != BoardId::Cps3 {
+            return Err(StateError::Identity);
         }
-        let mut board = diagnostic::mount(regions)?;
+        if needs_disc(game) {
+            return Err(StateError::IncompatibleOption("CPS-3 disc drive"));
+        }
+        let mut board = if game.set.set_name == TEST.set.set_name {
+            diagnostic::mount(regions)?
+        } else {
+            retail::mount(game, regions)?
+        };
         if saves.eeprom.is_some() || saves.fram.is_some() || saves.simms.is_some() {
             let mut image = board.save_image();
             if let Some(data) = saves.eeprom {
@@ -159,7 +175,8 @@ impl Cabinet {
                 .map_err(|_| StateError::InvalidScalar)?;
         }
         Ok(Box::new(Self {
-            params: Parameters::cps3(&DRIVER, regions, *board.config()),
+            game,
+            params: Parameters::cps3(game.driver, regions, *board.config()),
             board,
             pixels: vec![0; WIDE_WIDTH * HEIGHT].into(),
         }))

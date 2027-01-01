@@ -28,4 +28,4 @@ Compare manufacturer parts lists and board photographs with intact cartridges of
 
 ## Current implementation choice
 
-No driver yet. Bind supported cartridge identity separately from FRAM population. Never treat missing retained state as blank game RAM.
+The recipe of each set (`crates/top-arcade/src/romset/cps3.rs`) states whether its cartridge has FRAM. The 3rd Strike and Bizarre Adventure sets have none, because [D 2127] reports access only from the early memory tests. Their reads give FF. Never treat missing retained state as blank game RAM.

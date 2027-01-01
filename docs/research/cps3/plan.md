@@ -6,9 +6,10 @@
 - Board: `crates/top-arcade-cps3`
 - Input: [hardware research](README.md), especially §§2–9
 - Unknown range: U-5680..U-5719 in [RANGES.md](../../unknowns/RANGES.md)
-- Status: M1 diagnostic driver integrated under Arcade. All commercial
-  compatibility is **UNVERIFIED**. Protected cartridges remain unsupported
-  (U-5682). Disc installation is M2.
+- Status: M1 diagnostic driver integrated under Arcade. The security
+  cartridge is modelled and the NoCD sets start. All commercial
+  compatibility is **UNVERIFIED**. Disc installation is M2, and a set that
+  needs it is refused.
 
 ## 1. Decisions
 
@@ -26,9 +27,8 @@ D1 follows the accepted architecture. D7 follows project policy. D2–D6 are pro
 [CONTRIBUTING.md](../../../CONTRIBUTING.md) and the [clean-room policy](../../process/CLEAN-ROOM.md).
 Before coding each device, put its contract, numbered quirks, unknowns
 and references with line ranges in its module header. Write tests from
-that contract. Label model-only expectations `single-source`. Require
-supported cartridge behaviour before admitting protected profiles. Return
-a typed unsupported-device error while that prerequisite is missing.
+that contract. Label model-only expectations `single-source`. Return
+a typed unsupported-device error for a set whose devices are missing.
 Keep media, keys and dumps out of fixtures and reports.
 
 **Model first, fast second.** Build the exact SH-2, cartridge, SIMM,

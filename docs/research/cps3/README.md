@@ -59,7 +59,9 @@ The CPU executes protected boot and game instructions. Installation transfers
 disc data to flash with lane rearrangement. Program protection does not imply
 a cipher on every SCSI sector, graphics fetch or PCM byte. Keep the cartridge
 as a required device with distinct instruction, operand and DMA transactions.
-Use only supported cartridge profiles. NoCD describes the media requirement
+The address function and the coverage of each window are specified in
+`crates/top-arcade-cps3/src/cartridge.rs`. The key pair of each title is in
+its recipe, `crates/top-arcade/src/romset/cps3.rs`. NoCD describes the media requirement
 and says nothing about security. **Unknown** (U-5680, U-5682) covers the exact
 silicon, retained configuration and revision-specific behaviour.
 

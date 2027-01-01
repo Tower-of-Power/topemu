@@ -11,6 +11,7 @@ use top_state::{
 };
 use top_time::Time;
 
+mod cartridge;
 mod display;
 mod sound;
 mod storage;
@@ -40,6 +41,7 @@ fn test_cart() -> Cartridge {
         profile: *b"test plain bytes",
         key: [0; 2],
         decode: |_, _, _, byte| byte,
+        fetch: None,
     }
 }
 
