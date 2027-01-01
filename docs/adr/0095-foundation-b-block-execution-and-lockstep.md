@@ -374,8 +374,8 @@ The SH-4 is the first user (`crates/top-sh7750/src/play/native.rs`, issue
    has blocks, so Accurate ignores it. A host without a back-end for its
    processor, or without executable memory, runs the interpreter. The session
    keeps the reason of that, and of a back-end that is lost later, for the
-   debugger (`dc_native`). No page of the debugger shows it yet: today only
-   tests read it, and `dc-windows` prints what the engine and the host say.
+   debugger (`dc_native`). No page of the debugger shows it yet: `run.status`
+   gives it over MCP, and `dc-windows` prints what the engine and the host say.
    Nothing of this is in a state.
 9. **Owed.** The Dreamcast has no input recordings and no running rewind yet, so
    that part of ADR-0076 §7.4 is not tested. The change that adds them tests

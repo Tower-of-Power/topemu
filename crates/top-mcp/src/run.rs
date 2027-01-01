@@ -4,7 +4,8 @@
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use top_host_api::{
-    DebugStop, HostEvent, HostEventKind, ResetKind, RuleId, StepUnit, StopDetail, StopReason,
+    DcNativeState, DebugStop, DomainId, HostEvent, HostEventKind, ResetKind, RuleId, StepUnit,
+    StopDetail, StopReason,
 };
 
 use crate::{
@@ -248,7 +249,40 @@ pub(crate) fn status(server: &mut Server, _: &Args) -> Result<Output> {
     {
         status["tape"] = deck;
     }
+    if let Some(view) = dc_host_code(session) {
+        status["host_code"] = view;
+    }
     Ok(status.into())
+}
+
+/// How a Dreamcast runs SH-4 blocks as host code. `None` for other machines and
+/// when the launch did not ask for it. A session that lost its debugger still
+/// has a status, so an error is no answer either.
+fn dc_host_code(session: &mut Session) -> Option<Value> {
+    if session.machine.cut().domain != DomainId::Dc {
+        return None;
+    }
+    let view = session
+        .probe(|probe| Ok(probe.dc_ext().and_then(|dc| dc.dc_native())))
+        .ok()??;
+    let (state, reason) = match view.state {
+        DcNativeState::Active => ("active", None),
+        DcNativeState::Refused(reason) => ("refused", Some(reason)),
+        DcNativeState::Failed(reason) => ("failed", Some(reason)),
+    };
+    Some(json!({
+        "state": state,
+        "reason": reason,
+        "blocks_compiled": view.compiled,
+        "blocks_refused": view.refused,
+        "blocks_released": view.released,
+        "clears": view.clears,
+        "runs": view.runs,
+        "native_instructions": view.native_instructions,
+        "block_instructions": view.block_instructions,
+        "exact_instructions": view.exact_instructions,
+        "idle_instructions": view.idle_instructions,
+    }))
 }
 
 pub(crate) fn step(server: &mut Server, args: &Args) -> Result<Output> {
