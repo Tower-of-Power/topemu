@@ -1144,9 +1144,10 @@ A 2600 jack with paddles takes `knobs`, as in
 middle. To hold `left` or `right` keeps the first paddle at that end, and
 `up` or `down` the second. Some games give player one the second paddle.
 
-A 2600 driving controller turns one step after each field while `left` or
-`right` is held. It has no end, so it takes no place in `axes`. Four steps are
-one period of its two pins.
+A 2600 driving controller turns one step at once when `left` or `right` goes
+down, and then one step every four fields while it is held, as with a key on
+the desktop. It has no end, so it takes no place in `axes`. Four steps are one
+period of its two pins.
 A 2600 keypad takes only its twelve keys, by name. They are not in `mask`.
 
 A wheel has a travel time. It starts to turn after the first field and needs
