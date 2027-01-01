@@ -58,6 +58,8 @@ impl Writer {
                     .fold(0, |word, (n, &bit)| word | u16::from(bit) << (15 - n));
                 cipher.encipher(counter(address), word.rotate_left(2))
             })
+            // The host offers the word after the last one, which stays there.
+            .chain([0])
             .collect()
     }
 }
