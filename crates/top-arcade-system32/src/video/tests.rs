@@ -351,8 +351,8 @@ fn spans_match_the_dots_of_the_model() {
 }
 
 /// Palette entry of a source dot in the map of `wrap_boundaries…`.
-fn source(x: usize, y: usize) -> Option<usize> {
-    Some((x / 16 + y / 16 % 8 * 64) * 16 + (x + y) % 16)
+fn source(x: usize, y: usize) -> usize {
+    (x / 16 + y / 16 % 8 * 64) * 16 + (x + y) % 16
 }
 
 /// A line, a plane, register or VRAM words and the palette entry of a dot.
@@ -368,59 +368,61 @@ type Case = (
 const BOUNDARIES: [Case; 27] = [
     // Scroll at its maximum, and a seam inside the line.
     (3, 1, &[(0x12, 0xffff), (0x16, 0xffff)], |x| {
-        source((x + 1023) % 1024, 2)
+        Some(source((x + 1023) % 1024, 2))
     }),
     (199, 1, &[(0x12, 896), (0x16, 313)], |x| {
-        source((x + 896) % 1024, 0)
+        Some(source((x + 896) % 1024, 0))
     }),
     // Nine signed bits of centre at full size, ten at any other.
     (100, 1, &[(0x30, 0xff00), (0x32, 0x1ff)], |x| {
-        source(x + 256, 101)
+        Some(source(x + 256, 101))
     }),
     (99, 2, &[(0x54, 1024), (0x34, 0x200), (0x36, 0xffff)], |x| {
-        source((x + 512) / 2, 50)
+        Some(source(x.midpoint(512), 50))
     }),
     // Scale zero acts as 128. The largest steps by 131104 / 2^20.
-    (200, 1, &[(0x50, 0xf000)], |x| source(x * 4 % 1024, 288)),
-    (200, 1, &[(0x50, 0xffff)], |x| {
-        source((x * 131_104) >> 20, 25)
+    (200, 1, &[(0x50, 0xf000)], |x| {
+        Some(source(x * 4 % 1024, 288))
     }),
-    (200, 1, &[(0, 0xc000), (0x52, 0)], |x| source(x, 288)),
+    (200, 1, &[(0x50, 0xffff)], |x| {
+        Some(source((x * 131_104) >> 20, 25))
+    }),
+    (200, 1, &[(0, 0xc000), (0x52, 0)], |x| Some(source(x, 288))),
     (201, 1, &[(0x50, 1024), (0x10, 0xffff)], |x| {
-        source(x.div_ceil(2), 100)
+        Some(source(x.div_ceil(2), 100))
     }),
     // The unscaled layers.
     (
         3,
         3,
         &[(0x22, 0xffff), (0x26, 0xffff), (0x38, 0xffff)],
-        |x| source((x + 512) % 1024, 2),
+        |x| Some(source((x + 512) % 1024, 2)),
     ),
     (
         3,
         4,
         &[(0x2a, 0xffff), (0x2e, 0xffff), (0x3c, 0xfe00)],
-        |x| source((x + 1023) % 1024, 2),
+        |x| Some(source((x + 1023) % 1024, 2)),
     ),
     // Line tables in the last bank.
     (
         101,
         3,
         &[(4, 0xfc05), (0x1_f8ca, 0xffff), (0x1_fcca, 0xfe07)],
-        |x| source((x + 1023) % 1024, 7),
+        |x| Some(source((x + 1023) % 1024, 7)),
     ),
     (
         20,
         4,
         &[(4, 0xfc0a), (0x1_fa28, 0xfe00), (0x1_fe28, 0xffff)],
-        |x| source(x + 512, 511),
+        |x| Some(source(x + 512, 511)),
     ),
     // Reversed scans.
-    (23, 1, &[(0, 0x8200)], |x| source(415 - x, 200)),
-    (23, 1, &[(0, 0x8201)], |x| source(x, 23)),
-    (23, 1, &[(0, 0x8101)], |x| source(415 - x, 23)),
+    (23, 1, &[(0, 0x8200)], |x| Some(source(415 - x, 200))),
+    (23, 1, &[(0, 0x8201)], |x| Some(source(x, 23))),
+    (23, 1, &[(0, 0x8101)], |x| Some(source(415 - x, 23))),
     (23, 1, &[(0, 0x8200), (0x50, 0)], |x| {
-        source((415 - x) * 4 % 1024, 288)
+        Some(source((415 - x) * 4 % 1024, 288))
     }),
     // Rectangles: nine bits of column, eight of line, both ends included.
     (
@@ -434,7 +436,7 @@ const BOUNDARIES: [Case; 27] = [
             (0x64, 0xfec7),
             (0x66, 0xff64),
         ],
-        |x| source(x, 100).filter(|_| (100..200).contains(&x)),
+        |x| (100..200).contains(&x).then(|| source(x, 100)),
     ),
     (
         101,
@@ -460,7 +462,7 @@ const BOUNDARIES: [Case; 27] = [
             (0x64, 199),
             (0x66, 0xffff),
         ],
-        |x| source(x, 100).filter(|_| !(100..200).contains(&x)),
+        |x| (!(100..200).contains(&x)).then(|| source(x, 100)),
     ),
     (
         100,
@@ -487,7 +489,7 @@ const BOUNDARIES: [Case; 27] = [
             (0x64, 0xffff),
             (0x66, 100),
         ],
-        |x| source(415 - x, 100).filter(|_| x < 16),
+        |x| (x < 16).then(|| source(415 - x, 100)),
     ),
     (
         100,
@@ -500,7 +502,7 @@ const BOUNDARIES: [Case; 27] = [
             (0x6c, 415),
             (0x6e, 255),
         ],
-        |x| source(x, 100).filter(|_| x == 0 || x == 415),
+        |x| (x == 0 || x == 415).then(|| source(x, 100)),
     ),
     // Line windows in the last bank. An end of FFFF closes the line.
     (
@@ -513,7 +515,7 @@ const BOUNDARIES: [Case; 27] = [
             (0x1_f8ca, 0xfe0a),
             (0x1_fcca, 0xfe14),
         ],
-        |x| source(x, 101).filter(|_| (10..21).contains(&x)),
+        |x| (10..21).contains(&x).then(|| source(x, 101)),
     ),
     (
         101,
