@@ -842,11 +842,6 @@ fn arcade_layouts_are_locked() {
         file::layout::<FroggerFile>(),
     );
     file::assert_locked_layout(
-        IremM52Board::CHUNK,
-        IremM52Board::VERSION,
-        file::layout::<IremM52File>(),
-    );
-    file::assert_locked_layout(
         sys32::Board::CHUNK,
         sys32::Board::VERSION,
         file::layout::<sys32::Registers>(),
@@ -960,6 +955,15 @@ fn frogger_rejects_mismatched_cabinet_and_tick_before_restore() {
     assert_eq!(validate(&image), Err(StateError::InvalidScalar));
     image.driver = Driver::Test(test_board::State::new([0; test_board::NVRAM_LEN]));
     assert_eq!(validate(&image), Err(StateError::InvalidScalar));
+}
+
+#[test]
+fn irem_m52_layout_is_locked() {
+    file::assert_locked_layout(
+        IremM52Board::CHUNK,
+        IremM52Board::VERSION,
+        file::layout::<IremM52File>(),
+    );
 }
 
 #[test]
