@@ -128,6 +128,10 @@ impl Feed {
             } else {
                 self.shared.dropped.fetch_add(1, Ordering::Relaxed);
             }
+            drop(errors);
+            // The writer may have emptied the queue since. A queue that is
+            // still full needs no waking: its writer looks after every batch.
+            let _ = self.items.try_send(Item::Wake);
         }
     }
 
@@ -389,7 +393,9 @@ fn write_batch(
             Item::Wake => {}
         }
     }
-    for record in std::mem::take(&mut *lock(&shared.errors)) {
+    // A sender must not wait for a window that does not read.
+    let errors = std::mem::take(&mut *lock(&shared.errors));
+    for record in errors {
         wire::write(out, &record)?;
     }
     let language = lock(&shared.language).take();
