@@ -29,7 +29,29 @@ jobs:
         with:
           ref: 9620c9149414dc9a4f96e9751ce8c74e88ac1a68
           path: after
+      - name: Cache m68k, SH-2 and Z80 binutils
+        id: sdk
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/x32-sdk
+          key: md-binutils-2.44-v2-${{ runner.os }}-${{ runner.arch }}
+
+      - name: Build m68k, SH-2 and Z80 binutils
+        if: steps.sdk.outputs.cache-hit != 'true'
+        run: |
+          cd "$RUNNER_TEMP"
+          curl --fail --location --retry 3 https://ftp.gnu.org/gnu/binutils/binutils-2.44.tar.xz -o binutils.tar.xz
+          echo 'ce2017e059d63e67ddb9240e9d4ec49c2893605035cd60e92ad53177f4377237  binutils.tar.xz' | sha256sum -c -
+          tar -xf binutils.tar.xz
+          for arch in m68k sh z80; do
+            mkdir "$arch-build"
+            (cd "$arch-build" && ../binutils-2.44/configure --target="$arch-elf" --prefix="$RUNNER_TEMP/x32-sdk" --disable-nls --disable-gdb --disable-gprofng --disable-werror && make -j4 all-gas all-ld all-binutils && make install-gas install-ld install-binutils)
+            rm -rf "$arch-build"
+          done
+
       - name: Build
+        env:
+          TOP_X32_SDK: ${{ runner.temp }}/x32-sdk
         run: |
           mkdir dist
           for side in before after; do
@@ -55,6 +77,8 @@ jobs:
           top-machine-dc = { path = "$root/crates/top-machine-dc" }
           top-disc = { path = "$root/crates/top-disc" }
           EOF
+            (cd "$root" && firmware/md-tmss/build.sh "$RUNNER_TEMP/$side-tmss.bin" && bash firmware/md-sound/build-runtime.sh "$RUNNER_TEMP/$side-sound")
+            export TOP_OPEN_TMSS_BUILD="$RUNNER_TEMP/$side-tmss.bin" TOP_MD_SOUND_RUNTIME="$RUNNER_TEMP/$side-sound"
             (cd "$root" && git rev-parse HEAD && cargo build --release --manifest-path "$work/Cargo.toml" --target-dir "$work/target")
             cp "$work/target/release/replaycost" "dist/probe-$side"
           done
