@@ -203,7 +203,7 @@ fn road(hw: &Hardware, art: &Art, line: usize, pens: &mut Line) {
         let code = usize::from(code) | usize::from(attribute & 0xc0) << 2;
         let colours = (attribute & 15) << 3;
         let mirror = if attribute & 0x20 != 0 { 7 } else { 0 };
-        let row = line % 8 ^ if attribute & 0x10 != 0 { 7 } else { 0 };
+        let row = (line % 8) ^ if attribute & 0x10 != 0 { 7 } else { 0 };
         let source = &art.tiles[code * 64 + row * 8..][..8];
         let first = column % 8;
         for (column, pen) in (first..8).zip(&mut pens[x..]) {

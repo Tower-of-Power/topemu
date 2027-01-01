@@ -192,7 +192,7 @@ fn sea(hw: &Hardware, art: &Art, line: usize, pens: &mut Line) {
         let code = usize::from(code) | usize::from(attribute & 0xc0) << 2;
         let colours = u16::from(attribute & 15) << 3;
         let mirror = if attribute & 0x20 != 0 { 7 } else { 0 };
-        let row = line % 8 ^ if attribute & 0x10 != 0 { 7 } else { 0 };
+        let row = (line % 8) ^ if attribute & 0x10 != 0 { 7 } else { 0 };
         let source = &art.tiles[code * 64 + row * 8..][..8];
         for (column, pen) in pens.iter_mut().enumerate() {
             *pen = colours | u16::from(source[column ^ mirror]);
@@ -225,7 +225,8 @@ fn sprites(hw: &Hardware, art: &Art, line: usize, pens: &mut Line) {
         let row = (line - top) ^ if attribute & 0x80 != 0 { 31 } else { 0 };
         let mirror = if attribute & 0x40 != 0 { 15 } else { 0 };
         let colours = attribute << 3;
-        let block = usize::from(attribute & 0x20) << 3 | usize::from(code & 0xbf) | row / 16 * 0x40;
+        let block =
+            usize::from(attribute & 0x20) << 3 | usize::from(code & 0xbf) | (row / 16 * 0x40);
         let source = &art.sprites[block * 256 + row % 16 * 16..][..16];
         for column in 0..16 {
             let Some(pen) = (usize::from(x) + column)
