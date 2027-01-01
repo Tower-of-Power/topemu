@@ -1145,12 +1145,22 @@ middle. To hold `left` or `right` keeps the first paddle at that end, and
 `up` or `down` the second. Some games give player one the second paddle.
 
 A 2600 driving controller turns one step after each field while `left` or
-`right` is held, and has no end. Four steps are one period of its two pins.
+`right` is held. It has no end, so it takes no place in `axes`. Four steps are
+one period of its two pins.
 A 2600 keypad takes only its twelve keys, by name. They are not in `mask`.
 
 A wheel has a travel time. It starts to turn after the first field and needs
 eight more fields from the centre to a stop, and the same time back, as with a
 key on the desktop. A game can ignore a wheel that jumps.
+
+`axes` puts an analog control at an exact place, in the range that its device
+declares: `{"axes":{"steering":64,"accelerator":255}}`. It can go with
+`buttons` or alone. The places stay during `input.tap`, a reset and a slot of
+`state.save`, and the next `input.set` releases them. A button that moves the
+same axis wins while it is held. A control with a travel time, as the wheel,
+goes to its place at that speed. The handlebar of Paperboy has `x` and `y`, 16
+through 240 with 128 at rest, and up and down move its `y`. An error names the
+axes of the port and their ranges.
 
 A Saturn, Nintendo 64 or CD-i port takes the RetroPad names of the buttons
 that its device declares. The Nintendo 64 stick stays centred, and a CD-i

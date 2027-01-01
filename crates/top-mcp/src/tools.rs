@@ -1156,6 +1156,11 @@ pub(crate) const TOOLS: &[Tool] = &[
                 Kind::Any,
                 "Places of the two Atari 2600 paddles on the port, 0 through 65535 each, as [first, second]. They stay there until the next `knobs`. Some games give player one the second paddle.",
             ),
+            Param::new(
+                "axes",
+                Kind::Any,
+                "Places of analog controls as an object of name to number, in the range of the device, for example {\"steering\":64}. The next input.set releases them. A wrong name or number lists the axes of the port.",
+            ),
         ],
         input::set_input,
     )
@@ -1250,7 +1255,7 @@ pub(crate) const TOOLS: &[Tool] = &[
     .changes(Changes::Session),
     tool(
         "input.get",
-        "Buttons held by input.set.",
+        "Buttons and axes held by input.set.",
         &[],
         input::get_input,
     ),
