@@ -33,5 +33,7 @@ with and without simultaneous FM.
 
 ## Current implementation choice
 
-No Psikyo driver yet. Keep internal precision and clocks explicit. Require a recorded
-oracle before claiming bit-exact output.
+`crates/top-ymf278b` follows M: linear interpolation, separate envelope and level stages,
+loop overshoot kept once and a silent reserved format. Gain steps are 3/4 and 1/2, rounded
+down for each slot, and the pins saturate after the sum. Notes 7 to 11 of the crate header
+list them. No output is claimed to be bit-exact without a recorded oracle.
