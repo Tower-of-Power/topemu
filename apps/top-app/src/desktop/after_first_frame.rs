@@ -376,7 +376,12 @@ impl<I: super::input::InputProvider + Clone + 'static> Desktop<I> {
 
 #[cfg(test)]
 pub(crate) mod tests {
-    use std::{fs, path::Path, sync::mpsc, time::Duration};
+    use std::{
+        fs,
+        path::Path,
+        sync::mpsc,
+        time::{Duration, UNIX_EPOCH},
+    };
 
     use top_content::{Locator, Source};
     use top_gfx_sdl::SdlBackend;
@@ -426,7 +431,8 @@ pub(crate) mod tests {
             scale: 1.,
             focused: true,
         };
-        let _ = app.layout(input, false, Vec::new());
+        let (mut frame, _, _) = app.layout(input, false, Vec::new());
+        frame.textures.clear();
     }
 
     #[test]
@@ -439,8 +445,16 @@ pub(crate) mod tests {
         // The size of a Mega CD BIOS, so that only its digest can tell.
         let here = folder.join("here.bin");
         let cloud = folder.join(CLOUD_FILE);
-        fs::write(&here, vec![1; 0x2_0000]).unwrap();
-        fs::write(&cloud, vec![2; 0x2_0000]).unwrap();
+        for (file, fill) in [(&here, 1), (&cloud, 2)] {
+            fs::write(file, vec![fill; 0x2_0000]).unwrap();
+            // What is known of a file this new is not saved.
+            fs::File::options()
+                .write(true)
+                .open(file)
+                .unwrap()
+                .set_modified(UNIX_EPOCH + Duration::from_secs(1_000_000_000))
+                .unwrap();
+        }
         let watch = Watch::new(&folder);
 
         draw(&mut app);
@@ -448,10 +462,11 @@ pub(crate) mod tests {
         assert!(app.bios.page.scan.is_some(), "the page says it is checking");
         assert!(app.library_waits.is_some(), "the saved library is not read");
 
-        let (woken, wakes) = mpsc::channel();
-        let woken = std::sync::Mutex::new(woken);
+        // A worker waits until its wake is taken, so that no page of the scan
+        // is replaced by the last one before this thread sees it.
+        let (woken, wakes) = mpsc::sync_channel(0);
         app.frame_wake = Some(Arc::new(move || {
-            let _ = woken.lock().unwrap().send(());
+            let _ = woken.send(());
         }));
         app.reads.identities = Some(root.path().join("machine/firmware.json"));
         app.read_after_first_frame();
@@ -542,8 +557,7 @@ pub(crate) mod tests {
         let written = Duration::from_secs(1_000_000_000);
         for game in &games {
             let file = fs::File::options().write(true).open(game).unwrap();
-            file.set_modified(std::time::SystemTime::UNIX_EPOCH + written)
-                .unwrap();
+            file.set_modified(UNIX_EPOCH + written).unwrap();
         }
         let mut app = assembled(root.path());
         app.add_folders(vec![roms.clone()]);
@@ -563,7 +577,7 @@ pub(crate) mod tests {
         app.read_after_first_frame();
         assert!(app.library.covered(&roms) && !app.library.scanning());
         for game in games {
-            let locator = top_content::Source::file(game).into();
+            let locator = Locator::from(Source::file(game));
             let record = app.library_meta.observe(&locator, library_meta::now());
             assert_eq!(record.added, Some(1_000_000_000));
         }
