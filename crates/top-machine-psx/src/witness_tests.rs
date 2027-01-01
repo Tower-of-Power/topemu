@@ -1253,7 +1253,19 @@ const DELAYS: Golden = Golden {
     state_at_cut: 0x2662_4d03_9505_0ab8,
     state_at_end: 0xc258_32c1_be2a_5ec7,
 };
-const GEOMETRY: Golden = NOT_YET;
+const GEOMETRY: Golden = Golden {
+    cut: 0x1557_d6ad,
+    end: 0x2561_e223,
+    events: 0x9e65_d612_fbff_63b1,
+    picture: 0xd051_d482_ff2c_5048,
+    sound: 0x9c0f_50f7_6867_457c,
+    ram: 0xfeda_1f26_de4b_13e4,
+    scratchpad: 0x2774_2888_f085_accd,
+    video_memory: 0x87d2_a1b6_e116_3ef1,
+    sound_memory: 0x091a_b0b4_b605_c552,
+    state_at_cut: 0x853b_2779_5a04_b3b9,
+    state_at_end: 0x33a8_b365_cc07_7086,
+};
 const TIMERS: Golden = Golden {
     cut: 0x0df5_6aec,
     end: 0x5e80_9257,
@@ -1306,10 +1318,46 @@ const COPIES: Golden = Golden {
     state_at_cut: 0x1832_cb04_3ca6_9fab,
     state_at_end: 0xc07e_820e_53e9_9425,
 };
-const DISC: Golden = NOT_YET;
+const DISC: Golden = Golden {
+    cut: 0x00eb_b08b_7dc8,
+    end: 0x00f4_e39b_dbf0,
+    events: 0x7f13_fcc8_2d91_ef18,
+    picture: 0xb873_05d5_92d4_9dab,
+    sound: 0x98c5_f29d_049c_74d6,
+    ram: 0x6bcb_a492_fad0_9ae4,
+    scratchpad: 0x2774_2888_f085_accd,
+    video_memory: 0x87d2_a1b6_e116_3ef1,
+    sound_memory: 0x091a_b0b4_b605_c552,
+    state_at_cut: 0x6bf5_624d_add1_40a1,
+    state_at_end: 0xc666_3f16_d1d1_de6e,
+};
 const PORTS: Golden = NOT_YET;
-const INTERLACE: Golden = NOT_YET;
-const SOUND: Golden = NOT_YET;
+const INTERLACE: Golden = Golden {
+    cut: 0x0002_d7bc_4718,
+    end: 0x0007_4e0a_33a4,
+    events: 0xa820_0f7d_cf46_d220,
+    picture: 0xc1be_11cc_eb5a_dc05,
+    sound: 0x0e12_c0eb_bb9f_69b9,
+    ram: 0x091e_e14a_52c6_f554,
+    scratchpad: 0x2774_2888_f085_accd,
+    video_memory: 0x18b3_4aee_d2f0_115b,
+    sound_memory: 0x091a_b0b4_b605_c552,
+    state_at_cut: 0x2b88_e0cd_d729_bdd2,
+    state_at_end: 0xe360_f4c6_d5c7_1e7f,
+};
+const SOUND: Golden = Golden {
+    cut: 0x3884_ab7e,
+    end: 0x0001_3ec6_dd6c,
+    events: 0xe42b_4c2b_5460_72b7,
+    picture: 0x9d94_6815_fc19_5762,
+    sound: 0x4d27_28e9_2735_7792,
+    ram: 0xbf61_c05f_b79e_222d,
+    scratchpad: 0x2774_2888_f085_accd,
+    video_memory: 0x87d2_a1b6_e116_3ef1,
+    sound_memory: 0x801a_981c_1f17_2b17,
+    state_at_cut: 0xf065_4393_5edf_889c,
+    state_at_end: 0xdab1_3ce1_5163_1d6e,
+};
 const MACROBLOCKS: Golden = Golden {
     cut: 0x24fb_9a0e,
     end: 0x5bf2_d3f1,
@@ -1323,4 +1371,16 @@ const MACROBLOCKS: Golden = Golden {
     state_at_cut: 0x5ea0_b24d_fa03_fe43,
     state_at_end: 0xe247_b48e_cd98_cf7c,
 };
-const FIRST_BOARD: Golden = NOT_YET;
+const FIRST_BOARD: Golden = Golden {
+    cut: 0x0635_8963,
+    end: 0x68e9_233f,
+    events: 0x7da4_d525_728c_9847,
+    picture: 0x4a73_ae8a_4434_f6a2,
+    sound: 0x61e3_053e_178d_c5ef,
+    ram: 0xb4df_4913_911c_42c6,
+    scratchpad: 0x2774_2888_f085_accd,
+    video_memory: 0xe93e_9c78_cfc2_16ec,
+    sound_memory: 0x091a_b0b4_b605_c552,
+    state_at_cut: 0xafd9_a104_fb84_82fc,
+    state_at_end: 0x9874_f130_05af_c6b2,
+};
