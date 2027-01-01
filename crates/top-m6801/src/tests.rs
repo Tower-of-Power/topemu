@@ -929,7 +929,8 @@ fn a_whole_cycle_equals_four_clocks() {
                 p1: 0xa5,
                 p2: if n % 37 < 11 { 0x1f } else { 0x08 },
                 irq1_low: n % 911 < 5,
-                // High at first: the program must set its stack pointer before.
+                // High at first. Only the MC6801U4 waits for a stack pointer; the
+                // others would stack at 0 and lose the return address.
                 nmi_low: n % 223 >= 123,
                 ..Inputs::default()
             };
@@ -939,8 +940,15 @@ fn a_whole_cycle_equals_four_clocks() {
             }
             whole.cycle(&rom, input);
             assert_eq!(fine, whole, "{part:?} cycle {n}");
+            // The reset vector takes the first two cycles.
+            let pc = whole.registers().pc;
+            assert!(
+                n < 2 || pc >= 0xf000,
+                "{part:?} clock {}: pc {pc:04x}, {:02x?}",
+                n * 4,
+                whole.execution()
+            );
         }
-        assert!(whole.registers().pc >= 0xf000);
         assert_eq!(whole.signals().p1.mask, 0x1f);
     }
 }
