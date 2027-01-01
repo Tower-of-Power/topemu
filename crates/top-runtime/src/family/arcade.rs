@@ -65,7 +65,8 @@ const SAVES: &[SaveDecl] = &[
         form: SaveForm::Raw,
         clock: ClockPart::None,
         extension: "eep",
-        // Rad Mobile supplies a factory image. Other cabinets start erased.
+        // Rad Mobile and the Psikyo sets supply a factory image. Other
+        // cabinets start erased. The chip of a cabinet sets the length.
         first: FirstImage::Generated,
     },
     cps3::EEPROM,
@@ -409,6 +410,7 @@ impl FamilyRuntime for Cabinets {
         rows.extend(board_options(BoardId::Frogger));
         rows.extend(board_options(BoardId::Atomiswave));
         rows.extend(board_options(BoardId::Naomi));
+        rows.extend(board_options(BoardId::PsikyoSh2));
         rows.extend(mvs_options());
         rows
     }

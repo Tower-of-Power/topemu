@@ -161,6 +161,13 @@ option-arcade-sw1-1 = Monitor do NAOMI
 option-arcade-sw1-1-15khz = 15 kHz
 # Context: Horizontal scan rate of a cabinet monitor. Room: 20 characters.
 option-arcade-sw1-1-31khz = 31 kHz
+# Context: Region pad of a Psikyo SH-2 board. Room: 28 characters.
+option-arcade-region = Região da Psikyo
+    .help = Região da placa na próxima inicialização.
+# Context: The board is set for Japan. Room: 20 characters.
+option-arcade-region-japan = Japão
+# Context: The board is set for every other country. Room: 20 characters.
+option-arcade-region-world = Mundial
 
 # Context: Arcade table column for the full game title. Room: 20 characters.
 arcade-column-name = Nome
@@ -190,5 +197,7 @@ arcade-board-midway-wolf-unit = Midway Wolf Unit
 arcade-board-atomiswave = Atomiswave
 # Context: Arcade sidebar hardware name. Keep the product name unchanged. Room: 20 characters.
 arcade-board-naomi = NAOMI
+# Context: Arcade sidebar hardware name. Keep the product name unchanged. Room: 20 characters.
+arcade-board-psikyo-sh2 = Psikyo SH-2
 # Context: Message when a saved state does not fit the running Arcade cabinet. $slot is the slot number. Room: a sentence.
 arcade-state-machine-mismatch = O slot { $slot } não serve para este gabinete. Ele foi salvo com outro conjunto, outras chaves DIP ou uma versão anterior desta placa.

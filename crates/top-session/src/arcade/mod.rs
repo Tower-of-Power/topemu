@@ -15,7 +15,7 @@ use top_core::{
     arcade::{
         Arcade, ArcadeExt, ArcadeMachine, BoardId, DipBank, GameDef, KeptMemory, LoadedRegions,
         NvramKind, PlayerInput, ScreenOrientation,
-        drivers::{atomiswave::Saves as AtomiswaveSaves, cps3, model1::DrivingInputs},
+        drivers::{atomiswave::Saves as AtomiswaveSaves, cps3, model1::DrivingInputs, psikyo_sh2},
         frogger,
         romset::{atomiswave, naomi},
         test_board::RATE,
@@ -228,6 +228,7 @@ impl ArcadeSession {
             | BoardId::MidwayYUnit
             | BoardId::MidwayTUnit
             | BoardId::MidwayWolfUnit => ratio(4, 3),
+            BoardId::PsikyoSh2 => ratio(3, 4),
             BoardId::Frogger => ratio(7, 8),
             BoardId::Model1 => ratio(u64::from(width), u64::from(height)),
         };
@@ -642,6 +643,7 @@ pub fn board_options(board: BoardId) -> Vec<OptionDef> {
             dip_options().into_iter().take(16).collect()
         }
         BoardId::System32 => dip_options().into_iter().take(4).collect(),
+        BoardId::PsikyoSh2 => switch_options(&psikyo_sh2::DIPS, |_| "Psikyo region".into()),
     }
 }
 
