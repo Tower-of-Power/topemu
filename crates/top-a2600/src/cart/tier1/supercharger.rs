@@ -216,7 +216,10 @@ impl Mapper {
             0x1ff9 if read && UPPER[self.ar_mode()].is_none() => self.ar_cancel(),
             _ => {}
         }
-        if self.ar_pending() && changed {
+        // The read that a write lands on is that write's cycle, so it does not
+        // latch a byte of its own.
+        let pending = self.ar_pending();
+        if pending && changed {
             let count = ((self.latches.flags & COUNT) >> 1) + 1;
             if count == WRITE_DELAY {
                 self.ar_land(a, read);
@@ -226,7 +229,7 @@ impl Mapper {
         }
         if read && a & 0x1f00 == 0x1000 {
             let enabled = self.latches.rom[0] & WRITE_ENABLE != 0;
-            if !(enabled && self.ar_pending()) {
+            if !(enabled && pending) {
                 self.latches.last_data = a.to_le_bytes()[0];
                 if enabled {
                     self.latches.flags |= ARMED;
