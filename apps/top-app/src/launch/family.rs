@@ -123,13 +123,15 @@ pub(crate) fn stage_set(
     saved_key: Option<&str>,
 ) -> Option<Result<Staged, Refusal>> {
     let firmware = folders.path(DataFolder::Bios, config);
+    let cache = super::ngcd::stream_options(folders, config).cache_dir;
+    let cache = cache.as_deref();
     let (family, result) = if source.merged_set_name().is_some() {
         if forced.is_some_and(|family| family != Family::Arcade) {
             return None;
         }
         (
             Family::Arcade,
-            top_runtime::family::arcade::merged_content(source, &firmware),
+            top_runtime::family::arcade::merged_content(source, &firmware, cache),
         )
     } else {
         if source.member.is_some() {
@@ -142,7 +144,7 @@ pub(crate) fn stage_set(
                     return None;
                 }
                 runtime
-                    .whole_set(&source.path, &firmware, config, forced.is_some())
+                    .whole_set(&source.path, &firmware, config, forced.is_some(), cache)
                     .map(|r| (family, r))
             })?
     };
@@ -430,7 +432,7 @@ pub(crate) fn headless_set(
     top_runtime::family::FAMILIES
         .iter()
         .find_map(|&(_, runtime)| {
-            let loaded = runtime.whole_set(path, firmware, config, false)?;
+            let loaded = runtime.whole_set(path, firmware, config, false, None)?;
             Some(
                 loaded
                     .and_then(|content| {

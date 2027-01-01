@@ -93,7 +93,7 @@ fn cps1_mixed_collection_boots_only_with_its_own_controls() {
         assert!(
             family::starting(owner)
                 .unwrap()
-                .whole_set(&path, &root.0, &Config::default(), false)
+                .whole_set(&path, &root.0, &Config::default(), false, None)
                 .unwrap()
                 .is_err()
         );
@@ -162,7 +162,7 @@ fn cps1_optional_owner_media_checkpoints() {
         };
         let runtime = family::starting(owner).unwrap();
         let content = runtime
-            .whole_set(&path, firmware, &config, false)
+            .whole_set(&path, firmware, &config, false, None)
             .unwrap()
             .unwrap();
         let start = runtime
