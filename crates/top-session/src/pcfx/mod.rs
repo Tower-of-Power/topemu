@@ -921,9 +921,8 @@ impl CoreSession for PcfxSession {
             report.options.push((PCFX_FXBMP_KEY.into(), value.into()));
         }
         if self.run_ahead.is_some() {
-            report
-                .options
-                .push(("pcfx_run_ahead".into(), "enabled".into()));
+            // The class alone: an option row that no schema explains counts as
+            // configuration, and a movie would then ask for the same setting.
             report
                 .enhancements
                 .push(EnhancementClass::InformedPresentation);

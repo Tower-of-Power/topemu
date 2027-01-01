@@ -221,6 +221,32 @@ fn a_reset_the_controls_and_a_change_of_device_replay_with_run_ahead() {
 }
 
 #[test]
+fn run_ahead_changes_nothing_in_a_movie() {
+    on_a_large_stack(|| {
+        let record = |lead| {
+            let mut console = plain();
+            let lead = NonZeroU8::new(lead);
+            console.session().set_run_ahead(lead).unwrap();
+            let clock = VirtualClock::default();
+            let mut recorder = rig(&clock, console, None);
+            recorder.record();
+            recorder.pad(&[Button::Down]);
+            recorder.run(2);
+            recorder.pad(&[Button::Left]);
+            recorder.run(2);
+            let end = state(&mut recorder);
+            (recorder.stop(), end)
+        };
+        let (_, end) = record(0);
+        let (movie, ahead_end) = record(2);
+        assert_eq!(ahead_end, end);
+        for lead in [0, 2] {
+            assert_eq!(replay(&movie, media(&[]), lead), (REPRODUCED, end));
+        }
+    });
+}
+
+#[test]
 fn a_movie_from_here_goes_back_by_rewind_and_by_state() {
     on_a_large_stack(|| {
         let clock = VirtualClock::default();

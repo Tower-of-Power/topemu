@@ -515,4 +515,15 @@ fn run_ahead_does_not_alter_the_machine() {
             .iter()
             .any(|entry| entry.class == top_host_api::EnhancementClass::InformedPresentation)
     );
+    // A movie binds to the configuration, so run-ahead is not part of it.
+    session.set_run_ahead(None).unwrap();
+    let plain = top_host_api::entry_list(&[], &session.integrity());
+    let configuration = |entries: &[top_host_api::wire::Entry]| {
+        entries
+            .iter()
+            .filter(|entry| entry.class == top_host_api::EnhancementClass::Configuration)
+            .map(|entry| entry.id.clone())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(configuration(&entries), configuration(&plain));
 }
