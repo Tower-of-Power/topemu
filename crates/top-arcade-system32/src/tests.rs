@@ -3,6 +3,7 @@
 //! expectations refer to the hardware notes in the implementing modules.
 
 use super::*;
+use crate::clock::MAX_TICK;
 use alloc::{vec, vec::Vec};
 use core::num::NonZeroU64;
 use top_multipcm::SampleBus;
@@ -596,6 +597,37 @@ fn profile_socket_and_clock_validation_precede_mutation() {
         Board::validate(&state, other.config()),
         Err(StateError::Identity)
     );
+}
+
+#[test]
+fn a_saved_tick_has_a_limit() {
+    let stand = |tick| {
+        let mut b = board(Cabinet::Standard);
+        b.hw.clock = Clock::at(tick);
+        b.reset();
+        b.scalars()
+    };
+    let load = |state: &Scalars| {
+        let mut b = board(Cabinet::Standard);
+        b.load_scalars(state);
+        synced(b, 1)
+    };
+    let last = stand(MAX_TICK - 1);
+    let config = *board(Cabinet::Standard).config();
+    assert_eq!(Board::validate(&last, &config), Ok(()));
+    for tick in [MAX_TICK, u64::MAX] {
+        assert_eq!(
+            Board::validate(&stand(tick), &config),
+            Err(StateError::InvalidScalar),
+            "tick {tick}"
+        );
+    }
+    // The last one still has room to run.
+    let (mut fast, mut model) = (load(&last), load(&last));
+    fast.sys.play(2000, |_, _| {});
+    run(&mut model.sys, 2000);
+    assert_eq!(fast.sys.tick(), MAX_TICK + 1999);
+    assert_eq!(snapshot(&mut fast), snapshot(&mut model));
 }
 
 #[test]

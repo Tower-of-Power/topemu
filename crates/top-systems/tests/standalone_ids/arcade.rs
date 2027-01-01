@@ -508,6 +508,7 @@ fn cps3_arcade_identity_and_file_restore_bind_the_mounted_lanes() {
                 simms: Some(&patch),
                 ..Default::default()
             },
+            None,
             INSTANCE,
         )
         .is_err()
@@ -830,7 +831,7 @@ fn assert_naomi_v2_directory(file: &[u8]) {
             (*b"X76F", [6, 0, 1, 0], 1),
             (*b"5881", [6, 0, 2, 0], 1),
             (*b"ANME", [8, 0, 0, 0], 2),
-            (*b"ANMM", [8, 0, 1, 0], 2),
+            (*b"ANMM", [8, 0, 1, 0], 3),
             (*b"Z80 ", [8, 0, 2, 0], 4),
         ]
     );
@@ -852,7 +853,7 @@ fn assert_naomi_v2_directory(file: &[u8]) {
 fn assert_naomi_driver_metadata(game: &top_systems::arcade::GameDef) {
     assert_eq!((BoardId::Naomi as u16, BoardId::Naomi.key()), (9, "naomi"));
     assert_eq!(game.driver.board_id, BoardId::Naomi);
-    assert_eq!(game.driver.epoch, 12);
+    assert_eq!(game.driver.epoch, 14);
     assert_eq!(game.driver.clock.numerator.get(), 529_200_000_000);
     assert_eq!(game.driver.dips.len(), 1);
     assert_eq!(game.driver.nvram.len(), 3);
@@ -1094,4 +1095,85 @@ fn midway_board_ids_fingerprints_and_active_chips() {
         assert_eq!(offset, len);
         assert_eq!(tags, chunks.as_bytes(), "{name}");
     }
+}
+
+#[test]
+fn psikyo_board_id_fingerprints_and_chips() {
+    use top_systems::arcade::{
+        drivers::psikyo_sh2::{DIAGNOSTIC, S1945II},
+        romset::psikyo_sh2::diagnostic_program,
+    };
+    assert_eq!(
+        (BoardId::PsikyoSh2 as u16, BoardId::PsikyoSh2.key()),
+        (15, "psikyo_sh2")
+    );
+    assert_eq!(S1945II.driver.board_id, BoardId::PsikyoSh2);
+    assert_eq!(S1945II.driver.epoch, 1);
+    assert_eq!(S1945II.driver.next_frame(0), Some(3_340_908));
+    let program = diagnostic_program();
+    let regions = assemble_regions(
+        &REGISTRY.resolve(DIAGNOSTIC.set).unwrap(),
+        &[("program", program.as_slice())][..],
+    )
+    .unwrap();
+    let boot = |region, kept: Option<&[u8]>| {
+        Arcade::from_game(&DIAGNOSTIC, &regions, &[region], kept, INSTANCE).unwrap()
+    };
+    for (region, fingerprint) in [
+        (0, 0x1f73_caa7_6b99_7e80_f90a_b866_6ae1_74ee_u128),
+        (1, 0x88d4_eab6_7841_f7eb_b178_67cb_d59d_c114),
+    ] {
+        let system = boot(region, None);
+        assert_eq!(
+            u128::from_be_bytes(system.arcade_fingerprint()),
+            fingerprint
+        );
+    }
+
+    let mut system = boot(1, None);
+    let mut recovery = system.slot();
+    let at = Time::arcade(200_000);
+    assert_eq!(
+        system.run_until(&mut Play, at, &mut recovery),
+        RunOutcome::Reached(at)
+    );
+    let mut scratch = system.state_scratch();
+    let (size, count) = system.arcade_file_requirements(&mut scratch).unwrap();
+    let mut file = vec![0; size];
+    let len = system
+        .arcade_save_file(&mut file, &mut scratch, &[])
+        .unwrap();
+    let mut chunks = Vec::new();
+    let mut offset = 22;
+    while offset < len {
+        let header = &file[offset..offset + 23];
+        if header[8] == 1 {
+            let tag = <[u8; 4]>::try_from(&header[..4]).unwrap();
+            assert_eq!(header[5..8], [0; 3]);
+            chunks.push((tag, header[4], header[10]));
+        }
+        offset += 31 + u32::from_be_bytes(header[19..23].try_into().unwrap()) as usize;
+    }
+    assert_eq!(offset, len);
+    assert_eq!(
+        chunks,
+        [
+            (*b"ARC0", 0, 1),
+            (*b"APSB", 1, 1),
+            (*b"SH2 ", 2, 8),
+            (*b"E956", 5, 1),
+        ]
+    );
+
+    let mut restored = boot(1, Some(&[0; 256]));
+    restored
+        .arcade_load_file(&file[..len], &mut scratch, &mut Directory::new(count))
+        .unwrap();
+    assert_eq!(restored.cut(), at);
+    assert_eq!(restored.machine().nvram(), &[0xa5; 256]);
+    let mut second = vec![0; size];
+    let used = restored
+        .arcade_save_file(&mut second, &mut scratch, &[])
+        .unwrap();
+    assert_eq!(file[..len], second[..used]);
 }

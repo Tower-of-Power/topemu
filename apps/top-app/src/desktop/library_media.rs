@@ -20,7 +20,7 @@ use top_ui::{
     game_list::{
         GameList, ImageVariant, MediaEffect, MediaKey, MediaPlan, MediaRequest, MediaSlot,
     },
-    settings::{DataFolder, PictureCacheLimit},
+    settings::PictureCacheLimit,
 };
 
 use super::Desktop;
@@ -219,10 +219,7 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
     pub(super) fn poll_library_media(&mut self) -> bool {
         let library = &mut self.shell.library;
         let input = Input {
-            root: self
-                .folders
-                .path(DataFolder::Root, &self.config.settings)
-                .join("Cache/media"),
+            root: self.folders.cache(crate::folders::cache::MEDIA),
             plan: if self.game.is_none() {
                 library.media_plan().clone()
             } else {

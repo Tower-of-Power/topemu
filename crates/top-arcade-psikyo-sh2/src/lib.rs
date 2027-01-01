@@ -14,12 +14,12 @@
 //! # Modules
 //! `board` is the PS3-V1 board and its event loop. `bus` decodes the
 //! external bus and owns accesses in progress, `bsc` gives their length,
-//! `input` the contacts and `video` the memory of the video chip. The
-//! picture and the sound are not connected yet.
+//! `input` the contacts and `video` the memory of the video chip. `picture`
+//! draws its lines. The sound is not connected yet.
 //! `profile` says which video chip, raster and wiring can go together.
 //! `clock` holds the tick grid, its conversions and the beam. `event` holds
 //! the order of events that share a tick, the owners of the interrupt pins
-//! and the trace.
+//! and the trace. `state` holds the saved layouts.
 //!
 //! # Behaviour and quirks
 //! 1. A cut at tick t leaves everything at t pending. At one tick, granted
@@ -31,6 +31,14 @@
 //! 3. The raster starts at the entry to vertical blank, so that the first
 //!    complete field ends one field after power-on. The real phase after
 //!    reset is unknown (U-6500).
+//!
+//! # Fast path
+//! `Board::set_balanced` turns on the Proved paths of the SH-2: instructions
+//! decoded per cache line, register work drained between two pins, and a
+//! cached interrupt horizon. They replace the decode of each fetched word and
+//! the stage machine at every clock. The guards are in the core. Accesses,
+//! interrupts and state are the same with the switch on or off. It is off at
+//! power-on and is no state.
 //!
 //! # Known unknowns
 //! U-6500 to U-6506 cover the board, U-6510 to U-6514 the video chips,
@@ -51,7 +59,11 @@ mod bus;
 mod clock;
 mod event;
 mod input;
+mod picture;
+#[cfg(test)]
+mod picture_tests;
 mod profile;
+mod state;
 #[cfg(test)]
 mod tests;
 mod video;
@@ -61,4 +73,6 @@ pub use bus::{Counters, Media};
 pub use clock::{Beam, Clock, FM_CLOCKS, SAMPLE_CLOCKS};
 pub use event::{Event, Irq, Owner, Pending};
 pub use input::{Contacts, Region};
+pub use picture::VideoCounters;
 pub use profile::{BoardKind, Harness, Profile, ProfileError, Raster, VideoChip};
+pub use state::{Config, Scalars};

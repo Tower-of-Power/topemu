@@ -87,6 +87,11 @@
 //!    The caller supplies the memory with
 //!    [`LoadedRegions::with_disk_contents`]. It is part of the identity of the
 //!    set and not of a savestate.
+//!    A port that no part drives reads `FFFF`: the mailbox of a DIMM board
+//!    (`+0x3C` to `+0x4C`) on a ROM cartridge, and the ports of a communication
+//!    or multiboard link (`consensus`, \[O]; the exceptions are in U-5856). The
+//!    boot ROM takes any other value at `+0x3C` as a DIMM board and then stops
+//!    with error 22 (`observed`).
 //! 4. **MIE (`315-6146`) in the schedule.** The part runs its own Z80 program,
 //!    a required file of the set; nothing answers in its place. Its clock is one
 //!    T-state per `33_075` ticks (16 MHz, provisional: U-5840, U-5860), counted
@@ -130,6 +135,7 @@
 //! - `U-5848` — The `315-5881` port at other offsets, by DMA and in time.
 //! - `U-5853` — Which DIMM memory ranges survive a power-off.
 //! - `U-5855` — What a media board does when it starts with a valid game.
+//! - `U-5856` — The level of G1 ports that no board drives.
 //! - `U-5860` — MIE Z80 instruction timing and Maple reply deadlines.
 //! - `U-5861` — JVS address sense timing, turnaround and recovery.
 //! - `U-5862` — Pointer and optical sampling latency.
@@ -146,6 +152,9 @@
 //! - \[N] MAME `163c0f30944484b8689670514e2d4e06ffbf1f40`,
 //!   `src/mame/sega/naomi.cpp:1221–1239` (SH-4 port), `:3464–3512` (region byte).
 //! - \[M] The same revision, `src/mame/sega/naomibd.cpp:186–199` (board ID pins).
+//! - \[O] The same revision, `src/mame/sega/naomibd.cpp:63–75,201–205`. Flycast
+//!   `fca27f0acddac84e997ecf4bfb2e6e12a8df8ecc`, `core/hw/naomi/naomi.cpp:85–101`
+//!   and `naomi_cart.cpp:878–940`.
 //! - \[X] The same revision, `src/devices/machine/x76f100.cpp:83–99` (reset).
 
 use crate::{Parameters, Sink};
@@ -243,6 +252,8 @@ const CONNECTED: [RegionId; 8] = [
     sets::SECURITY_PIC,
     sets::GD_DISK,
 ];
+/// The word of a G1 board port that no part drives (`consensus`, U-5856).
+const OPEN_PORT: u16 = 0xFFFF;
 /// The `X76F100` of the cartridge.
 const CART_SERIAL_MEM_ID: MemId = MemId {
     path: [6, 0, 1, 0],
@@ -434,8 +445,8 @@ impl NaomiEndpoints {
         self.drive_cart_serial(now);
     }
 
-    /// The word of a G1 board port. With a serial memory on the board, its
-    /// output is the ID return.
+    /// The word of a G1 board port, all ones when no part drives it. With a
+    /// serial memory on the board, its output is the ID return.
     fn g1_word(&self, slot: u16, latched: Option<u16>) -> u32 {
         let word = match &self.cart_serial {
             Some(part) if slot == REG_CART_ID_IN => {
@@ -445,7 +456,7 @@ impl NaomiEndpoints {
                     0
                 }
             }
-            _ => latched.unwrap_or(0),
+            _ => latched.unwrap_or(OPEN_PORT),
         };
         u32::from(word)
     }
@@ -834,7 +845,7 @@ macro_rules! instances {
             BoardEepromState,
             $s.eeprom_main
         );
-        $each!([8, 0, 1, 0], CHUNK_MIE, 2_u16, MieScalars, $s.mie);
+        $each!([8, 0, 1, 0], CHUNK_MIE, 3_u16, MieScalars, $s.mie);
         $each!(
             [8, 0, 2, 0],
             MIE_CPU_CHUNK,

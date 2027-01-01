@@ -43,6 +43,7 @@ pub(super) struct View {
     /// Typed keys the attached keyboards take in one field.
     pub(super) keys: usize,
     pub(super) console: Option<top_session::ConsoleSwitches>,
+    pub(super) a2600_gun: Option<[u16; 2]>,
     pub(super) a7800: Option<A7800Observed>,
     pub(super) a8: Option<A8Observed>,
     pub(super) declared: Vec<Declared>,
@@ -390,6 +391,7 @@ impl Controls {
             input.set_keyboard_quick_only(!has_first);
             input.set_bench_key_columns(columns.get(seat_idx).cloned().unwrap_or_default());
             input.observe_console(view.console);
+            input.observe_a2600_gun(view.a2600_gun);
             input.observe_a7800(view.a7800);
             input.observe_a8(view.a8);
             input.observe_declared(&view.declared);
@@ -810,6 +812,7 @@ mod tests {
             devices: [None; 2],
             keys: 0,
             console: None,
+            a2600_gun: None,
             a7800: None,
             a8: None,
             declared,

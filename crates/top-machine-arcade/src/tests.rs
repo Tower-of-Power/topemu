@@ -468,7 +468,7 @@ fn paperboy_sets_fill_their_sockets_and_start_with_their_switches() {
     }
 }
 
-fn atari_regions() -> crate::LoadedRegions {
+pub(crate) fn atari_regions() -> crate::LoadedRegions {
     use crate::atarisy2;
     let [boot, main, sound, vectors] = atarisy2::diagnostic_programs();
     assemble_regions(
@@ -671,7 +671,9 @@ fn cps2_refuses_wrong_board_media_dips_and_battery_before_execution() {
 
 mod atomiswave;
 mod cps2;
+mod cps3_disc;
 mod naomi;
+mod psikyo_sh2;
 mod system32;
 
 fn cps3_boot() -> System<Arcade> {
@@ -742,7 +744,7 @@ fn cps3_refuses_a_pre_revision_identity_at_an_instruction_boundary() {
     // File checks its fingerprint, positional checks the schema first.
     let game = REGISTRY.game("cps3_test").unwrap();
     let regions = assemble_regions(&REGISTRY.resolve(game.set).unwrap(), &[][..]).unwrap();
-    let cabinet = cps3::Cabinet::new(game, &regions, cps3::Saves::default()).unwrap();
+    let cabinet = cps3::Cabinet::new(game, &regions, cps3::Saves::default(), None).unwrap();
     let params = cabinet.params;
     let mut legacy = params.identity();
     assert_eq!(

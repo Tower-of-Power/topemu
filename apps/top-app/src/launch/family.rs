@@ -123,13 +123,15 @@ pub(crate) fn stage_set(
     saved_key: Option<&str>,
 ) -> Option<Result<Staged, Refusal>> {
     let firmware = folders.path(DataFolder::Bios, config);
+    let cache = super::ngcd::stream_options(folders).cache_dir;
+    let cache = cache.as_deref();
     let (family, result) = if source.merged_set_name().is_some() {
         if forced.is_some_and(|family| family != Family::Arcade) {
             return None;
         }
         (
             Family::Arcade,
-            top_runtime::family::arcade::merged_content(source, &firmware),
+            top_runtime::family::arcade::merged_content(source, &firmware, cache),
         )
     } else {
         if source.member.is_some() {
@@ -142,7 +144,7 @@ pub(crate) fn stage_set(
                     return None;
                 }
                 runtime
-                    .whole_set(&source.path, &firmware, config, forced.is_some())
+                    .whole_set(&source.path, &firmware, config, forced.is_some(), cache)
                     .map(|r| (family, r))
             })?
     };
@@ -154,8 +156,8 @@ pub(crate) fn stage_set(
                 Problem::family(family, error),
             )
         })?;
-        let bytes = match content.medium(FIRST) {
-            Some(Medium::Bytes(image)) => image.to_vec(),
+        let bytes = match content.medium(FIRST).and_then(Medium::bytes) {
+            Some(image) => image.to_vec(),
             None => Vec::new(),
         };
         let key = saved_key.map_or_else(|| primary_key(&content), str::to_owned);
@@ -219,6 +221,7 @@ pub(super) fn stage_saturn_disc(
         Ready {
             id: disc.id,
             line: None,
+            disc: Some(probe.disc.toc().clone()),
             start: disc.start,
         },
     )
@@ -227,6 +230,7 @@ pub(super) fn stage_saturn_disc(
 struct Ready {
     id: top_content::ContentId,
     line: Option<String>,
+    disc: Option<top_runtime::mdcd::CdToc>,
     start: Box<dyn FamilyStart>,
 }
 
@@ -269,6 +273,7 @@ fn stage_content(
         Ready {
             id: content.id,
             line,
+            disc: None,
             start,
         },
     )
@@ -284,6 +289,7 @@ fn stage_prepared(
     Ready {
         id: content_id,
         line,
+        disc,
         mut start,
     }: Ready,
 ) -> Result<Staged, Refusal> {
@@ -373,6 +379,7 @@ fn stage_prepared(
         machine_key: None,
         launch: Launch::Family(Box::new(FamilyLaunch {
             start,
+            disc,
             content_id,
             unfit,
         })),
@@ -430,7 +437,7 @@ pub(crate) fn headless_set(
     top_runtime::family::FAMILIES
         .iter()
         .find_map(|&(_, runtime)| {
-            let loaded = runtime.whole_set(path, firmware, config, false)?;
+            let loaded = runtime.whole_set(path, firmware, config, false, None)?;
             Some(
                 loaded
                     .and_then(|content| {
@@ -448,8 +455,8 @@ pub(crate) fn headless_set(
 }
 
 fn primary_key(content: &Content) -> String {
-    match content.medium(FIRST) {
-        Some(Medium::Bytes(image)) => crate::game_key(image),
+    match content.medium(FIRST).and_then(Medium::bytes) {
+        Some(image) => crate::game_key(image),
         None => content.id.set_key(content.id.profile.key()),
     }
 }

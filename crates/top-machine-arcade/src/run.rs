@@ -5,13 +5,16 @@
 use crate::{
     ArcadeMachine as Machine, BoardId, CabinetInput, LoadedRegions, Parameters, Scalars, Sink,
     atarisy2,
-    drivers::{atomiswave, model1, naomi},
+    debug::{Debuggable, EditError, Retain, Stops},
+    drivers::{atomiswave, model1, naomi, psikyo_sh2},
     frogger, irem_m52, test_board,
 };
+use alloc::vec::Vec;
 use core::num::NonZeroU64;
 use top_core::{
-    Composition, Exec, Execution, MachineOwner, Observer, Resource, ResourceTable, Rewind,
-    RunOutcome, System, TableKind,
+    CdMedia, Composition, Exec, Execution, Inspect, MachineOwner, Observer, Resource,
+    ResourceTable, Rewind, RuleMatch, RunOutcome, System, TableKind,
+    run::{StopWorkspace, run_stoppable},
 };
 use top_state::{
     Form, Scratch, Slot, StateError, Synced,
@@ -157,6 +160,7 @@ impl Arcade {
                     eeprom: kept,
                     ..Default::default()
                 },
+                None,
                 instance,
             ),
             (BoardId::Frogger, [bank]) if kept.is_none() => Self::start(
@@ -203,22 +207,31 @@ impl Arcade {
                 };
                 Self::from_naomi(game, regions, *bank, saves, instance)
             }
+            (BoardId::PsikyoSh2, [bank]) => Self::start(
+                Machine::PsikyoSh2(psikyo_sh2::Cabinet::new(game, regions, *bank, kept)?),
+                instance,
+            ),
             _ => Err(StateError::InvalidScalar),
         }
     }
 
-    /// Mount the cabinet settings and cartridge images before the first SH-2 edge.
+    /// Mount the cabinet settings and cartridge images before the first SH-2
+    /// edge, with the disc of a set that installs from one.
     ///
     /// # Errors
-    /// Rejects unsupported cartridges, mismatched regions and invalid saves.
+    /// Rejects unsupported cartridges, mismatched regions, invalid saves, a
+    /// missing disc and a disc for a set without one.
     pub fn from_cps3(
         game: &'static crate::GameDef,
         regions: &LoadedRegions,
         saves: crate::drivers::cps3::Saves<'_>,
+        disc: Option<CdMedia>,
         instance: NonZeroU64,
     ) -> Result<System<Self>, StateError> {
         Self::start(
-            Machine::Cps3(crate::drivers::cps3::Cabinet::new(game, regions, saves)?),
+            Machine::Cps3(crate::drivers::cps3::Cabinet::new(
+                game, regions, saves, disc,
+            )?),
             instance,
         )
     }
@@ -292,7 +305,8 @@ impl Arcade {
             | BoardId::MidwayTUnit
             | BoardId::MidwayWolfUnit
             | BoardId::IremM52
-            | BoardId::AtariSystem2 => {
+            | BoardId::AtariSystem2
+            | BoardId::PsikyoSh2 => {
                 return Err(StateError::InvalidScalar);
             }
             BoardId::Atomiswave => {
@@ -409,6 +423,13 @@ pub trait ArcadeExt {
     /// Refuses a provisional machine or a different board.
     fn arcade_set_yoke(&mut self, axes: [u8; 2]) -> Result<(), StateError>;
 
+    /// Turns the Proved paths of the board on or off at this cut. It is a
+    /// host choice: inputs, state and identity stay the same.
+    ///
+    /// # Errors
+    /// Refuses a provisional machine and a board without such paths.
+    fn arcade_set_balanced(&mut self, on: bool) -> Result<(), StateError>;
+
     /// Presses the reset button.
     ///
     /// # Errors
@@ -416,6 +437,10 @@ pub trait ArcadeExt {
     fn arcade_reset(&mut self) -> Result<(), StateError>;
 
     /// Runs to the exclusive target and gives picture and sound to `sink`.
+    ///
+    /// When the host cannot read the disc, the outcome is a media fault at the
+    /// target: the cabinet has run up to there with its drive standing still.
+    /// Every later run ends the same way until a state is loaded.
     fn run_arcade_with_output<X: Exec>(
         &mut self,
         exec: &mut X,
@@ -425,6 +450,33 @@ pub trait ArcadeExt {
     ) -> RunOutcome<<X::Obs as Observer>::Reason>
     where
         X::Obs: Rewind;
+
+    /// Runs to the exclusive target or to the first stop that the observer
+    /// asks for.
+    ///
+    /// The run is refused as a policy error for a board without debugger
+    /// access.
+    fn run_arcade_stoppable<O, R, S>(
+        &mut self,
+        inspect: &mut Inspect<O>,
+        target: Time,
+        workspace: StopWorkspace<'_, Machine>,
+        output: &mut S,
+    ) -> RunOutcome<R>
+    where
+        O: Observer<Reason = Vec<RuleMatch<R>>> + Rewind,
+        S: Retain;
+
+    /// Changes memories or registers at the cut.
+    ///
+    /// # Errors
+    /// Returns the error of `edit`, or `Busy` for a provisional machine and
+    /// `Invalid` for a board without debugger access. `edit` must leave the
+    /// board as it was when it fails.
+    fn arcade_edit(
+        &mut self,
+        edit: impl FnOnce(&mut dyn Debuggable) -> Result<(), EditError>,
+    ) -> Result<(), EditError>;
 
     /// Buffer length and directory entries of a state file.
     ///
@@ -524,6 +576,16 @@ impl ArcadeExt for System<Arcade> {
         })
     }
 
+    fn arcade_set_balanced(&mut self, on: bool) -> Result<(), StateError> {
+        self.access(&owner::KEY).admit(|machine| {
+            let Machine::Cps3(c) = machine else {
+                return Err(StateError::Identity);
+            };
+            c.board.set_balanced(on);
+            Ok(())
+        })
+    }
+
     fn arcade_reset(&mut self) -> Result<(), StateError> {
         self.access(&owner::KEY).admit(|machine| {
             machine.reset();
@@ -562,8 +624,45 @@ impl ArcadeExt for System<Arcade> {
         let mut pass = access.begin_pass();
         let mut run = Execution::new_reference(exec, target, &TABLE);
         pass.machine_mut().advance(&mut run, sink);
+        let fault = pass.machine_mut().media_fault().cloned();
         pass.commit(target);
-        RunOutcome::Reached(target)
+        match fault {
+            Some(fault) => RunOutcome::MediaFault { cut: target, fault },
+            None => RunOutcome::Reached(target),
+        }
+    }
+
+    fn run_arcade_stoppable<O, R, S>(
+        &mut self,
+        inspect: &mut Inspect<O>,
+        target: Time,
+        workspace: StopWorkspace<'_, Machine>,
+        output: &mut S,
+    ) -> RunOutcome<R>
+    where
+        O: Observer<Reason = Vec<RuleMatch<R>>> + Rewind,
+        S: Retain,
+    {
+        if self.machine().debuggable().is_none() {
+            return RunOutcome::InvalidPolicy;
+        }
+        let mut stops = Stops { output };
+        run_stoppable(self, &owner::KEY, inspect, target, workspace, &mut stops)
+    }
+
+    fn arcade_edit(
+        &mut self,
+        edit: impl FnOnce(&mut dyn Debuggable) -> Result<(), EditError>,
+    ) -> Result<(), EditError> {
+        let mut result = Err(EditError::Busy);
+        // A provisional machine is refused before the edit runs.
+        let _ = self.access(&owner::KEY).admit(|machine| {
+            result = machine
+                .debuggable_mut()
+                .map_or(Err(EditError::Invalid), edit);
+            result.map_err(|_| StateError::InvalidScalar)
+        });
+        result
     }
 
     fn arcade_file_requirements(

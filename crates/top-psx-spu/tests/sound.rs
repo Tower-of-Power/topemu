@@ -177,6 +177,37 @@ fn a_rate_of_all_ones_does_not_move() {
     assert_eq!(bench.spu.read(LEVEL), 0);
 }
 
+/// A voice with its envelope at zero goes on decoding and moving: once it has
+/// a level again, it sounds like one that had it all the time.
+#[test]
+fn a_silent_voice_keeps_its_place() {
+    let bench = |level: u16| {
+        let mut bench = Bench::new();
+        for (number, header, nibble) in [(0, 0x0402, 4), (1, 0x0012, 9), (2, 0x0021, 3)] {
+            bench.block(number, header, nibble);
+        }
+        bench.block(3, 0x0333, 0xe);
+        // The attack stands still.
+        bench.play(0x7f0f, 0);
+        bench.spu.write(4, 0x0f37);
+        bench.step();
+        bench.spu.write(LEVEL, level);
+        bench
+    };
+    let (mut silent, mut loud) = (bench(0), bench(0x4000));
+    let mut heard = 0;
+    for _ in 0..500 {
+        assert_eq!(silent.step(), [0; 2]);
+        heard += u32::from(loud.step() != [0; 2]);
+    }
+    assert!(heard > 400, "{heard}");
+    silent.spu.write(LEVEL, 0x4000);
+    assert_eq!(silent.spu, loud.spu);
+    for _ in 0..100 {
+        assert_eq!(silent.step(), loud.step());
+    }
+}
+
 /// Note 8: a fixed volume takes effect at the next sample and a sweep
 /// moves on from it.
 #[test]

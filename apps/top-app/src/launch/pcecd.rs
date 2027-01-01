@@ -82,7 +82,7 @@ pub(crate) fn disc_key(disc: &ResidentDisc, cache: Option<&Path>) -> Result<Stri
     if let Some(entry) = entry
         && let Err(error) = remember_key(&entry, &key)
     {
-        eprintln!("top: PC Engine CD identity was not cached: {error}");
+        crate::diagnostic_log::stderr!("topemu: PC Engine CD identity was not cached: {error}");
     }
     Ok(key)
 }
@@ -753,7 +753,8 @@ fn machine(
                 folder.display().to_string(),
             ))
         })?;
-    let dump = read_slot(plan.card, path).map_err(|fault| {
+    // What is known of a chosen file must not refuse it.
+    let dump = local_first(|| read_slot(plan.card, path), Result::is_ok).map_err(|fault| {
         Box::new(firmware_problem(
             t!(
                 "pce-cd-card-invalid",
@@ -812,7 +813,7 @@ pub(crate) fn stage(
             Problem::new(t!("pce-cd-start-failed"), NAME),
         ));
     };
-    let cache = ngcd::stream_options(folders, config).cache_dir;
+    let cache = ngcd::stream_options(folders).cache_dir;
     let key = disc_key(&choice.probe.disc, cache.as_deref()).map_err(|error| {
         Refusal::new(source, None, Problem::new(error.to_string(), "Disc import"))
     })?;

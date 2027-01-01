@@ -8,12 +8,11 @@ use top_disc::{CdMedia, DiscSet, Frame, Lid, LidAction, LidError, MediaFault};
 use top_mdec::Mdec;
 use top_psx::{
     Access, ConsoleProfile, ConsoleRegion, ControllerPort, Device, DigitalPad, Dma, Expansion2,
-    FrontSockets, GpuGeneration, InterruptController, MemoryCard, MemoryControl, ParallelPort,
-    Region, SerialPort, SerialTransceiver, Source, Timers, VideoStandard,
+    FrontSockets, GpuGeneration, InterruptController, MemoryCard, MemoryControl, MemoryProfile,
+    ParallelPort, Region, SerialPort, SerialTransceiver, Source, Timers, VideoStandard,
     card::CardMemory,
     clock::{Board as Model, SAMPLE_DIVIDER},
-    decode,
-    map::{RAM_LEN, SCRATCHPAD_LEN},
+    map::{PHYSICAL_LIMIT, SCRATCHPAD_LEN, Segment, segment},
     timers::{ClockSource, Hits, Which},
     translate,
 };
@@ -38,6 +37,9 @@ pub(crate) const PART: u32 = 512;
 /// Clocks before the drive reads a frame from which on the host fetches it
 /// (crate note 18). No part of a step and no stretch is this long.
 pub(crate) const FETCH_AHEAD: u32 = 0x1_0000;
+
+/// The RAM and the firmware of every console.
+const MEMORIES: MemoryProfile = MemoryProfile::RETAIL;
 
 /// Extra clocks of a load (crate note 2).
 const RAM_LOAD: u32 = 5;
@@ -106,6 +108,9 @@ pub struct Board {
     /// Which card is in each slot (crate note 17). Zeros in an empty one.
     pub(crate) card_units: [[u8; 32]; 2],
     pub(crate) memory: MemoryControl,
+    /// First physical address after RAM. It follows from `memory` and is not
+    /// part of the state.
+    ram_end: u32,
     pub(crate) interrupts: InterruptController,
     pub(crate) timers: Timers,
     pub(crate) dma: Dma,
@@ -176,22 +181,68 @@ const fn bytes(width: Width) -> u32 {
 }
 
 /// Reads `width` from a little-endian memory.
+#[inline]
 fn peek(memory: &[u8], offset: u32, width: Width) -> u32 {
     let at = offset as usize;
-    memory[at..at + bytes(width) as usize]
-        .iter()
-        .rev()
-        .fold(0, |value, &byte| value << 8 | u32::from(byte))
+    match width {
+        Width::Byte => u32::from(memory[at]),
+        Width::Half => u32::from(u16::from_le_bytes(array(memory, at))),
+        Width::Word => u32::from_le_bytes(array(memory, at)),
+    }
 }
 
+#[inline]
+fn array<const N: usize>(memory: &[u8], at: usize) -> [u8; N] {
+    memory[at..at + N].try_into().expect("a slice of N bytes")
+}
+
+/// Writes `width` to a little-endian memory. The processor has refused an
+/// address that is not a multiple of the width.
+#[inline]
 fn poke(memory: &mut MemBlock, offset: u32, width: Width, value: u32) {
-    let count = bytes(width) as usize;
-    assert!(memory.write(offset as usize, &value.to_le_bytes()[..count]));
+    let at = offset as usize;
+    // The masks tell the compiler that one page holds all the bytes.
+    let written = match width {
+        Width::Byte => memory.update(at, 1, |to| to[0] = value as u8),
+        Width::Half => memory.update(at & !1, 2, |to| {
+            to.copy_from_slice(&(value as u16).to_le_bytes());
+        }),
+        Width::Word => memory.update(at & !3, 4, |to| to.copy_from_slice(&value.to_le_bytes())),
+    };
+    assert!(written);
 }
 
 fn poke_masked(memory: &mut MemBlock, offset: u32, value: u32, mask: u32) {
     let old = peek(memory.bytes(), offset, Width::Word);
     poke(memory, offset, Width::Word, old & !mask | value & mask);
+}
+
+/// First physical address after RAM on a console.
+const fn ram_end(memory: &MemoryControl) -> u32 {
+    MEMORIES.ram_end(memory.ram_banks())
+}
+
+/// Where in the RAM of `memories` a processor address is. `end` is the first
+/// physical address after RAM, which follows from `control`. This is the
+/// answer of the full decode for RAM in one step; `None` leaves everything
+/// else, and every error, to it.
+#[inline]
+const fn ram_offset(
+    memories: &MemoryProfile,
+    control: &MemoryControl,
+    end: u32,
+    address: u32,
+) -> Option<u32> {
+    let physical = match segment(address) {
+        Segment::Kuseg => address,
+        Segment::Kseg0 | Segment::Kseg1 => address & (PHYSICAL_LIMIT - 1),
+        Segment::Kseg2 => return None,
+    };
+    if physical < end {
+        Some(memories.ram_fold(physical, control.ram_banks()))
+    } else {
+        None
+    }
 }
 
 /// The CD controller of a console (crate note 11).
@@ -239,15 +290,17 @@ impl Board {
         let beam = Beam::new(time, gpu.display());
         let first = discs.disc(0).map(|_| 0);
         let lid = Lid::from_parts(&discs, false, first).unwrap_or_default();
+        let memory = MemoryControl::new();
         Self {
-            ram: MemBlock::new(RAM_ID, MemClass::Volatile, RAM_LEN as usize),
+            ram: MemBlock::new(RAM_ID, MemClass::Volatile, MEMORIES.ram_len() as usize),
             scratchpad: MemBlock::new(SCRATCHPAD_ID, MemClass::Volatile, SCRATCHPAD_LEN as usize),
             firmware,
             video_memory: VideoMemory::new(VIDEO_ID),
             sound_memory: SoundMemory::new(SOUND_ID),
             card_memory: CARD_IDS.map(CardMemory::new),
             card_units: [[0; 32]; 2],
-            memory: MemoryControl::new(),
+            memory,
+            ram_end: ram_end(&memory),
             interrupts: InterruptController::new(),
             timers: Timers::new(),
             dma: Dma::new(),
@@ -486,7 +539,7 @@ impl Board {
 
     /// The reset button (crate note 16).
     pub(crate) fn reset(&mut self, profile: &ConsoleProfile) {
-        self.memory = MemoryControl::new();
+        self.set_memory(MemoryControl::new());
         self.interrupts = InterruptController::new();
         self.timers = Timers::new();
         self.dma = Dma::new();
@@ -541,7 +594,7 @@ impl Board {
             .any(|device| started & 1 << device.index() != 0);
         [
             (self.window > 0).then_some(self.window),
-            self.device_wait(),
+            self.device_wait(true),
             self.timer_wait(),
             self.read_ahead(),
             self.mdec.wait().filter(|_| decoding),
@@ -552,13 +605,14 @@ impl Board {
     }
 
     /// Clocks until a device next does something that the others can see. The
-    /// display, the timers and the sound have their own.
-    fn device_wait(&self) -> Option<u32> {
+    /// display, the timers and the sound have their own. Without `drawing` the
+    /// graphics chip does not count.
+    fn device_wait(&self, drawing: bool) -> Option<u32> {
         [
             self.drive.wait(&self.cdc),
             self.controller.wait(),
             self.front.wait(),
-            self.gpu.wait(),
+            self.gpu.wait().filter(|_| drawing),
         ]
         .into_iter()
         .flatten()
@@ -605,6 +659,7 @@ impl Board {
         self.catch_up();
         self.charged = 0;
         self.passed = 0;
+        self.reach = 0;
         self.fetched = false;
     }
 
@@ -613,6 +668,24 @@ impl Board {
     fn settle(&mut self) {
         self.catch_up();
         self.reach = 0;
+    }
+
+    /// As [`Board::settle`], for a load. Registers that cannot change before
+    /// the end of the stretch answer where the devices are, and the stretch
+    /// goes on.
+    fn settle_load(&mut self, region: Region) {
+        if self.charged >= self.reach {
+            return self.settle();
+        }
+        match region {
+            Region::Interrupt(_) | Region::Dma(_) => {}
+            // The status register.
+            Region::Gpu(offset) if offset & 4 != 0 => {}
+            // A read of the mode clears flags in it. The counter moves, and
+            // has no interrupt before the end of the stretch.
+            Region::Timers(offset) if offset & 0xc != 4 => self.catch_up(),
+            _ => self.settle(),
+        }
     }
 
     /// Runs the devices to the last clock charged.
@@ -647,15 +720,62 @@ impl Board {
             self.window = self.next_window;
             if self.gpu_transfer.is_some() {
                 self.transfer_gpu_word();
+                self.sync_interrupts();
             } else if self.gpu_store.is_some() {
                 self.retry_gpu_store();
             }
         }
     }
 
-    /// Lets time pass in every device. Each round ends where a device next
-    /// does something the others can see.
+    /// Lets one part of a stop pass, or all the words of a write to the
+    /// graphics chip that can go before the others: up to the first that
+    /// reaches `target`, a tick of the time grid (crate note 23). Returns the
+    /// number of parts.
+    pub(crate) fn pass_words(&mut self, target: u64) -> u32 {
+        let (mut clocks, mut parts) = (0, 0);
+        if self.gpu_transfer.is_some() {
+            let tick = self.time.system_clock();
+            // A part begins before the first and ends before the second.
+            let begin = [self.device_wait(false), self.read_ahead()]
+                .into_iter()
+                .flatten()
+                .map(u64::from)
+                .fold(target.saturating_sub(self.edge()).div_ceil(tick), u64::min);
+            let end = self.beam.left().div_ceil(tick);
+            while self.gpu_transfer.is_some()
+                && clocks < begin
+                && clocks + u64::from(self.stopped) < end
+            {
+                let part = self.stopped;
+                self.gpu.advance(part, &mut self.video_memory);
+                self.stopped = 0;
+                self.window = self.next_window;
+                self.transfer_gpu_word();
+                clocks += u64::from(part);
+                parts += 1;
+            }
+        }
+        if parts == 0 {
+            self.pass_stop();
+            return 1;
+        }
+        // A window that the last word has opened begins after this time.
+        let window = core::mem::take(&mut self.window);
+        self.pass(clocks as u32, false);
+        self.window = window;
+        self.finish_sound();
+        parts
+    }
+
+    /// Lets time pass in every device.
     pub(crate) fn run(&mut self, clocks: u32) {
+        self.pass(clocks, true);
+    }
+
+    /// Lets time pass in every device, or in all but the graphics chip if it
+    /// has had this time already. Each round ends where a device next does
+    /// something the others can see.
+    fn pass(&mut self, clocks: u32, drawing: bool) {
         let mut left = clocks;
         while left > 0 {
             let tick = self.time.system_clock();
@@ -665,8 +785,8 @@ impl Board {
             let round = left
                 .min((to_edge - 1).max(1) as u32)
                 .min(self.to_sample())
-                .min(self.device_wait().unwrap_or(u32::MAX).max(1));
-            self.round(round);
+                .min(self.device_wait(drawing).unwrap_or(u32::MAX).max(1));
+            self.round(round, drawing);
             left -= round;
         }
     }
@@ -675,7 +795,7 @@ impl Board {
     /// and nowhere else. DMA requests are levels, read when a channel is
     /// chosen, and the processor sees the interrupt line at its next
     /// instruction.
-    fn round(&mut self, clocks: u32) {
+    fn round(&mut self, clocks: u32, drawing: bool) {
         let before = self.clock;
         self.clock += u64::from(clocks);
 
@@ -745,7 +865,9 @@ impl Board {
         }
 
         self.mdec.step(clocks);
-        self.gpu.advance(clocks, &mut self.video_memory);
+        if drawing {
+            self.gpu.advance(clocks, &mut self.video_memory);
+        }
         self.window = self.window.saturating_sub(clocks);
         self.sync_interrupts();
     }
@@ -807,24 +929,26 @@ impl Board {
         }
     }
 
+    /// Replaces the memory control registers.
+    pub(crate) const fn set_memory(&mut self, memory: MemoryControl) {
+        self.memory = memory;
+        self.ram_end = ram_end(&self.memory);
+    }
+
+    /// The short way to RAM, in front of `locate`. The one bank of a console
+    /// is a constant here, so the bank registers are not read.
+    #[inline]
+    fn ram_offset(&self, address: u32) -> Option<u32> {
+        debug_assert_eq!(self.ram_end, ram_end(&self.memory));
+        ram_offset(&MEMORIES, &self.memory, self.ram_end, address)
+    }
+
     /// Finds the region of an address and checks its window.
     fn locate(&mut self, address: u32) -> Result<Region, BusFault> {
         let Access::Bus { physical, .. } = translate(address) else {
             return Err(BusFault);
         };
-        let region = decode(physical);
-        let present = match region {
-            Region::Ram(_) => physical < self.memory.ram_banks().end(),
-            Region::Unmapped => false,
-            _ => self.memory.in_window(region),
-        };
-        if present {
-            return Ok(region);
-        }
-        if let Some(register) = MemoryControl::governing(region) {
-            self.memory.flag_address_error(register);
-        }
-        Err(BusFault)
+        MEMORIES.select(&mut self.memory, physical).ok_or(BusFault)
     }
 
     /// Clocks a load from a region adds (crate note 2).
@@ -985,7 +1109,10 @@ impl Board {
             Region::MemoryControl(offset) => {
                 self.memory.write(offset, shifted(offset));
             }
-            Region::RamSize => self.memory.write_ram_size(value),
+            Region::RamSize => {
+                self.memory.write_ram_size(value);
+                self.ram_end = ram_end(&self.memory);
+            }
             Region::Interrupt(offset) if offset & 4 == 0 => {
                 self.interrupts.write_stat(shifted(offset));
             }
@@ -1082,18 +1209,13 @@ impl Board {
     }
 }
 
-impl Bus for Board {
-    fn fetch(&mut self, address: u32) -> Result<u32, BusFault> {
+/// The accesses that do not reach RAM.
+impl Board {
+    #[inline(never)]
+    fn fetch_outside_ram(&mut self, address: u32) -> Result<u32, BusFault> {
         let region = self.locate(address)?;
         let (word, clocks) = match region {
-            Region::Ram(offset) => (
-                peek(self.ram.bytes(), offset, Width::Word),
-                if self.fetched {
-                    RAM_FETCH_NEXT
-                } else {
-                    RAM_FETCH
-                },
-            ),
+            Region::Ram(_) => unreachable!("`ram_offset` answers for RAM"),
             Region::Firmware(offset) => (
                 peek(&self.firmware, offset, Width::Word),
                 self.load_clocks(region, Width::Word),
@@ -1111,14 +1233,15 @@ impl Bus for Board {
         Ok(word)
     }
 
-    fn load(&mut self, address: u32, width: Width) -> Result<u32, BusFault> {
+    #[inline(never)]
+    fn load_outside_ram(&mut self, address: u32, width: Width) -> Result<u32, BusFault> {
         let region = self.locate(address)?;
         let value = match region {
-            Region::Ram(offset) => peek(self.ram.bytes(), offset, width),
+            Region::Ram(_) => unreachable!("`ram_offset` answers for RAM"),
             Region::Scratchpad(offset) => peek(self.scratchpad.bytes(), offset, width),
             Region::Firmware(offset) => peek(&self.firmware, offset, width),
             _ => {
-                self.settle();
+                self.settle_load(region);
                 let value = self.read_device(region, width);
                 self.sync_interrupts();
                 value
@@ -1128,9 +1251,15 @@ impl Bus for Board {
         Ok(value & width.mask())
     }
 
-    fn store(&mut self, address: u32, width: Width, value: u32) -> Result<(), BusFault> {
+    #[inline(never)]
+    fn store_outside_ram(
+        &mut self,
+        address: u32,
+        width: Width,
+        value: u32,
+    ) -> Result<(), BusFault> {
         match self.locate(address)? {
-            Region::Ram(offset) => poke(&mut self.ram, offset, width, value),
+            Region::Ram(_) => unreachable!("`ram_offset` answers for RAM"),
             Region::Scratchpad(offset) => poke(&mut self.scratchpad, offset, width, value),
             Region::Firmware(_) => {}
             region => {
@@ -1141,9 +1270,15 @@ impl Bus for Board {
         Ok(())
     }
 
-    fn store_partial(&mut self, address: u32, value: u32, mask: u32) -> Result<(), BusFault> {
+    #[inline(never)]
+    fn store_partial_outside_ram(
+        &mut self,
+        address: u32,
+        value: u32,
+        mask: u32,
+    ) -> Result<(), BusFault> {
         match self.locate(address)? {
-            Region::Ram(offset) => poke_masked(&mut self.ram, offset, value, mask),
+            Region::Ram(_) => unreachable!("`ram_offset` answers for RAM"),
             Region::Scratchpad(offset) => poke_masked(&mut self.scratchpad, offset, value, mask),
             Region::Firmware(_) => {}
             // A device register takes the word with the other bytes zero
@@ -1155,10 +1290,180 @@ impl Bus for Board {
         }
         Ok(())
     }
+}
 
+impl Bus for Board {
+    #[inline]
+    fn fetch(&mut self, address: u32) -> Result<u32, BusFault> {
+        let Some(offset) = self.ram_offset(address) else {
+            return self.fetch_outside_ram(address);
+        };
+        self.charged += if self.fetched {
+            RAM_FETCH_NEXT
+        } else {
+            RAM_FETCH
+        };
+        self.fetched = true;
+        Ok(peek(self.ram.bytes(), offset, Width::Word))
+    }
+
+    #[inline]
+    fn load(&mut self, address: u32, width: Width) -> Result<u32, BusFault> {
+        let Some(offset) = self.ram_offset(address) else {
+            return self.load_outside_ram(address, width);
+        };
+        self.charged += RAM_LOAD;
+        Ok(peek(self.ram.bytes(), offset, width))
+    }
+
+    #[inline]
+    fn store(&mut self, address: u32, width: Width, value: u32) -> Result<(), BusFault> {
+        let Some(offset) = self.ram_offset(address) else {
+            return self.store_outside_ram(address, width, value);
+        };
+        poke(&mut self.ram, offset, width, value);
+        Ok(())
+    }
+
+    #[inline]
+    fn store_partial(&mut self, address: u32, value: u32, mask: u32) -> Result<(), BusFault> {
+        let Some(offset) = self.ram_offset(address) else {
+            return self.store_partial_outside_ram(address, value, mask);
+        };
+        poke_masked(&mut self.ram, offset, value, mask);
+        Ok(())
+    }
+
+    #[inline]
     fn spend(&mut self, cycles: u32) -> bool {
         self.charged += cycles;
         self.fetched = false;
         self.charged < self.reach
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use alloc::{boxed::Box, vec};
+
+    use top_disc::DiscSet;
+    use top_psx::{
+        Access, Board as Model, ConsoleProfile, ConsoleRegion, MemoryControl, MemoryProfile,
+        Region, map::FIRMWARE_LEN, translate,
+    };
+    use top_r3000::{Bus, Width};
+
+    use super::{Board, ram_offset};
+
+    fn board() -> Board {
+        let profile = ConsoleProfile::new(Model::Pu18, ConsoleRegion::NorthAmerica);
+        let firmware: Box<[u8]> = vec![0; FIRMWARE_LEN as usize].into();
+        Board::new(profile, firmware, DiscSet::default())
+    }
+
+    #[test]
+    fn the_short_way_to_ram_agrees_with_the_decoder() {
+        // One bank of 1, 2 and 8 MiB, then two banks of 1, 2 and 8.
+        let sizes = [
+            (0x0088, 0x0010_0000),
+            (0x0888, 0x0020_0000),
+            (0x0b88, 0x0080_0000),
+            (0x0488, 0x0020_0000),
+            (0x0c88, 0x0040_0000),
+            (0x0f88, 0x0100_0000),
+        ];
+        let mut board = board();
+        for (value, end) in sizes {
+            board.store(0x1f80_1060, Width::Word, value).unwrap();
+            assert_eq!(board.memory.ram_banks().end(), end);
+            let edges = [
+                0,
+                4,
+                0x001f_fffc,
+                0x0020_0000,
+                end - 4,
+                end,
+                0x007f_fffc,
+                0x0080_0000,
+                0x1f80_0000,
+                0x1fff_fffc,
+            ];
+            for segment in (0..8).map(|top| top << 29) {
+                for address in edges.map(|edge| segment | edge) {
+                    let expected = match board.locate(address) {
+                        Ok(Region::Ram(offset)) => Some(offset),
+                        _ => None,
+                    };
+                    let short = board.ram_offset(address);
+                    assert_eq!(short, expected, "{value:#x} {address:#x}");
+                    let reached = address & 0x1fff_ffff < end.min(0x0080_0000)
+                        && matches!(segment, 0 | 0x8000_0000 | 0xa000_0000);
+                    assert_eq!(short.is_some(), reached, "{value:#x} {address:#x}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn the_short_way_to_two_banks_agrees_with_the_decoder() {
+        const MIB: u32 = 1 << 20;
+        let memories = MemoryProfile::board([2 * MIB, 2 * MIB], 4 * MIB).unwrap();
+        // The first bank alone, then two windows of 2, 4 and 8 MiB. Each
+        // has the address where the second bank starts.
+        for (value, second) in [
+            (0x0888, None),
+            (0x0c88, Some(2 * MIB)),
+            (0x0788, Some(4 * MIB)),
+            (0x0f88, Some(8 * MIB)),
+        ] {
+            let mut control = MemoryControl::new();
+            control.write_ram_size(value);
+            let end = memories.ram_end(control.ram_banks());
+            assert_eq!(end, second.map_or(2 * MIB, |second| 2 * second));
+            let short = |address| ram_offset(&memories, &control, end, address);
+            if let Some(second) = second {
+                assert_eq!(short(second - 4), Some(2 * MIB - 4), "{value:#x}");
+                assert_eq!(short(second), Some(2 * MIB), "{value:#x}");
+            }
+            for top in 0..8_u32 {
+                for edge in (0..=16).flat_map(|at| [at * MIB, at * MIB + MIB - 4]) {
+                    let address = top << 29 | edge;
+                    let mut registers = control;
+                    let found = match translate(address) {
+                        Access::Bus { physical, .. } => memories.select(&mut registers, physical),
+                        _ => None,
+                    };
+                    let expected = match found {
+                        Some(Region::Ram(offset)) => Some(offset),
+                        _ => None,
+                    };
+                    assert_eq!(short(address), expected, "{value:#x} {address:#x}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn ram_takes_each_width() {
+        let mut board = board();
+        board.store(0x1f80_1060, Width::Word, 0x0b88).unwrap();
+        let fill = |board: &mut Board| board.store(0x8000_0ffc, Width::Word, 0x1122_3344);
+        for (address, width, left, read) in [
+            (0x0000_0fff, Width::Byte, 0xdd22_3344, 0xdd),
+            (0x8000_0ffc, Width::Byte, 0x1122_33dd, 0xdd),
+            (0xa000_0ffe, Width::Half, 0xccdd_3344, 0xccdd),
+            (0x8060_0ffc, Width::Word, 0xaabb_ccdd, 0xaabb_ccdd),
+        ] {
+            fill(&mut board).unwrap();
+            board.store(address, width, 0xaabb_ccdd).unwrap();
+            assert_eq!(board.load(0x0ffc, Width::Word), Ok(left));
+            assert_eq!(board.load(address, width), Ok(read));
+            assert_eq!(Bus::fetch(&mut board, 0x0ffc), Ok(left));
+        }
+        fill(&mut board).unwrap();
+        board
+            .store_partial(0x0ffc, 0xaabb_ccdd, 0x00ff_ff00)
+            .unwrap();
+        assert_eq!(board.load(0x0ffc, Width::Word), Ok(0x11bb_cc44));
     }
 }

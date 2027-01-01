@@ -459,6 +459,8 @@ pub struct PortStatus {
     pub console: Option<top_host_api::controls::DeviceInput>,
     /// The declared control that the host pointer drives.
     pub pointer: Option<HostPointer>,
+    /// The other default mapping that the session asks for, by port.
+    pub hints: [Option<&'static top_host_api::DeviceControls>; Self::PORTS],
 }
 
 /// What the host pointer is for the machine: the first pointer that a device in
@@ -516,6 +518,9 @@ impl PortStatus {
         {
             *device = ports.device(port);
             *levels = ports.device_state(DevicePath::port(port));
+        }
+        for (port, hints) in (0..).zip(&mut status.hints) {
+            *hints = ports.binding_hints(DevicePath::port(port));
         }
         for (port, units) in (0..).zip(&mut status.units) {
             for (socket, unit) in (1..).zip(units) {
@@ -596,6 +601,9 @@ pub struct Status {
     pub played_after_start_key: bool,
     /// The console switches of an Atari 2600 at the published cut.
     pub console: Option<top_session::ConsoleSwitches>,
+    /// The first raster of the picture and its height, while a jack of an Atari
+    /// 2600 holds the light gun.
+    pub a2600_gun: Option<[u16; 2]>,
     /// The console switches of an Atari 7800 at the published cut.
     pub a7800_console: Option<top_session::a7800::ConsoleState>,
     /// Whether an Atari XEGS has its keyboard peripheral attached. `None`

@@ -30,7 +30,7 @@ use crate::launch::{a2600, gb, jag, neogeo, ngcd, ngp, pcecd, pceld, pcfx, snes,
 mod scan;
 
 pub(crate) use scan::Wake;
-use scan::{Background, Update};
+use scan::{Background, Update, Waiting};
 
 /// The PC-FX board whose BIOS `key` names.
 fn pcfx_board(key: &str) -> Option<PcfxBoard> {
@@ -373,7 +373,7 @@ pub(crate) fn sms_movie_firmware(
         .and_then(|name| path(config, name))
         .and_then(|file| read_sms_bios(board, file).ok())
         .filter(wanted);
-    chosen.or_else(|| {
+    let find = || {
         let found = identity::local_first(
             || {
                 images::scan(
@@ -387,7 +387,8 @@ pub(crate) fn sms_movie_firmware(
         found
             .into_iter()
             .find_map(|((), path)| read_sms_bios(board, &path).ok().filter(wanted))
-    })
+    };
+    chosen.or_else(|| identity::second_look_if(find, Option::is_none))
 }
 
 /// The chosen file, else the file with the slot's name in the BIOS folder,
@@ -412,9 +413,12 @@ fn located_sms_firmware(
     let named = folder.join(name);
     match read_sms_bios(board, &named) {
         Err(error) if error.kind() == io::ErrorKind::NotFound => {
-            let found = find_sms_path(board, folder)
-                .and_then(|path| Some((read_sms_bios(board, &path).ok()?, path)));
-            Ok(found.filter(|(bios, _)| bios.revision().is_some()))
+            let find = || {
+                find_sms_path(board, folder)
+                    .and_then(|path| Some((read_sms_bios(board, &path).ok()?, path)))
+                    .filter(|(bios, _)| bios.revision().is_some())
+            };
+            Ok(identity::second_look_if(find, Option::is_none))
         }
         result => result.map(|bios| Some((bios, named))),
     }
@@ -762,6 +766,8 @@ pub(crate) struct Settings {
     /// Builds the page on a worker. Without it each change reads the folder
     /// at once.
     background: Option<Background>,
+    /// The rows of `page` that say they wait for a file.
+    waiting: Waiting,
     ngcd_status: Option<NgcdStatus>,
     ngcd_requests: u64,
     /// Why the last chosen file was refused. A page that arrives keeps it.
@@ -800,6 +806,7 @@ impl Settings {
             page,
             default_folder,
             background: None,
+            waiting: Waiting::new(),
             ngcd_status: None,
             ngcd_requests: 0,
             notice: None,
@@ -966,9 +973,16 @@ impl Settings {
                 Update::Page(_, None) => {
                     self.page.scan = None;
                     self.page.note = Some(self.notice.clone().unwrap_or_else(failed));
+                    for (key, status) in std::mem::take(&mut self.waiting) {
+                        let mut rows = self.page.rows.iter_mut();
+                        if let Some(row) = rows.find(|row| row.key == key && row.status == status) {
+                            row.status = locale.format("settings-bios-row-unchecked", None);
+                        }
+                    }
                 }
-                Update::Page(_, Some(page)) => {
+                Update::Page(_, Some((page, waiting))) => {
                     self.page = page;
+                    self.waiting = waiting;
                     if let Some(notice) = &self.notice {
                         self.page.note = Some(notice.clone());
                     }
@@ -1918,8 +1932,25 @@ mod tests {
             status: None,
         });
         assert!(settings.page.scan.is_some());
+        // Two rows wait, and one of them was changed since.
+        let row = |key, status: &str| BiosRow {
+            key,
+            label: "",
+            status: status.into(),
+            detail: String::new(),
+            overridden: false,
+            warning: false,
+            alternative_boot: None,
+            candidates: Vec::new(),
+        };
+        let keys = [Slot::Tmss.key(), Slot::Svp.key()];
+        settings.page.rows = vec![row(keys[0], "waits"), row(keys[1], "chosen")];
+        settings.waiting = keys.map(|key| (key, "waits".into())).into();
 
         assert!(settings.receive_updates(&locale));
+        let unchecked = locale.format("settings-bios-row-unchecked", None);
+        assert_eq!(settings.page.rows[0].status, unchecked);
+        assert_eq!(settings.page.rows[1].status, "chosen");
         let message = locale.format("settings-bios-check-failed", None);
         assert!(settings.page.scan.is_none());
         assert_eq!(settings.page.note.as_ref(), Some(&message));

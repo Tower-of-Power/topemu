@@ -5,7 +5,8 @@
 use crate::{
     CACHE_CONTROL, Op, Word,
     cop0::{self, Excode},
-    decode, icache,
+    decode,
+    icache::{self, Ready},
     state::{Load, Snapshot},
 };
 use top_state::StateError;
@@ -169,9 +170,17 @@ struct At {
 }
 
 /// The CPU. The board calls [`Cpu::step`] once per instruction.
+///
+/// Only the snapshot is state. The other two fields follow from it, and each
+/// change of the cache, `SR`, `CAUSE`, the interrupt line or the cache control
+/// word brings them up to date.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Cpu {
     s: Snapshot,
+    ready: Ready,
+    /// Kernel mode, cache enabled and no interrupt to take. A fetch then only
+    /// has to find its address in `ready`.
+    plain: bool,
 }
 
 impl Default for Cpu {
@@ -184,7 +193,12 @@ impl Cpu {
     /// A CPU in its reset state.
     #[must_use]
     pub const fn new() -> Self {
-        Self { s: Snapshot::RESET }
+        // The cache is off after a reset.
+        Self {
+            s: Snapshot::RESET,
+            ready: Ready::EMPTY,
+            plain: false,
+        }
     }
 
     /// Applies a reset. The external interrupt line keeps its level.
@@ -193,6 +207,20 @@ impl Cpu {
             irq_line: self.s.irq_line,
             ..Snapshot::RESET
         };
+        self.follow();
+    }
+
+    /// Brings the derived fields up to date with a new snapshot.
+    fn follow(&mut self) {
+        self.ready = Ready::of(&self.s.cache);
+        self.follow_mode();
+    }
+
+    /// The same after a change outside the cache contents.
+    const fn follow_mode(&mut self) {
+        self.plain = self.s.bcc & BCC_CACHE_ENABLE != 0
+            && self.s.sr & cop0::SR_KUC == 0
+            && !cop0::interrupt_pending(&self.s);
     }
 
     /// Address of the next instruction.
@@ -234,6 +262,7 @@ impl Cpu {
     pub fn restore(&mut self, snapshot: &Snapshot) -> Result<(), StateError> {
         snapshot.validate()?;
         self.s = *snapshot;
+        self.follow();
         Ok(())
     }
 
@@ -253,6 +282,7 @@ impl Cpu {
         self.land();
         self.set_pc(address);
         self.s.cache = icache::ICache::EMPTY;
+        self.ready = Ready::EMPTY;
     }
 
     /// Whether the next instruction is in a delay slot, and whether the branch
@@ -321,11 +351,13 @@ impl Cpu {
     /// Writes a coprocessor-0 register as `MTC0` would, for a debugger.
     pub const fn set_cop0(&mut self, index: u8, value: u32) {
         cop0::write(&mut self.s, index, value);
+        self.follow_mode();
     }
 
     /// Sets the level of the external interrupt line (`CAUSE` bit 10).
     pub fn set_irq(&mut self, asserted: bool) {
         self.s.irq_line = asserted;
+        self.follow_mode();
     }
 
     /// Executes instructions until [`Bus::spend`] asks for a stop, at least
@@ -344,16 +376,62 @@ impl Cpu {
     /// Executes one instruction, or enters one exception.
     #[inline]
     pub fn step<B: Bus, C: Coprocessor>(&mut self, bus: &mut B, cop2: &mut C) -> Step {
+        let pc = self.s.pc;
+        let (in_slot, taken) = (self.s.slot, self.s.slot_taken);
+        let index = icache::word_index(pc);
+        // Without bit 31, the first two segments have their physical address
+        // and no other address has one that the cache can hold.
+        let (word, op) = if self.plain && self.ready.keys[index] == pc & 0x7fff_ffff {
+            (Word(self.s.cache.data[index]), self.ready.ops[index])
+        } else {
+            match self.begin(bus, cop2, pc) {
+                Ok(word) => (word, decode(word)),
+                Err(step) => return step,
+            }
+        };
+        self.s.pc = self.s.next_pc;
+        self.s.next_pc = self.s.next_pc.wrapping_add(4);
+        self.s.slot = false;
+        self.s.slot_taken = false;
+        match self.execute(bus, cop2, op, word) {
+            Ok(cycles) => Step {
+                pc,
+                word: word.0,
+                cycles: self.settle(1 + cycles),
+                exception: None,
+            },
+            Err(fault) => {
+                let at = At {
+                    pc,
+                    word: word.0,
+                    in_slot,
+                    taken,
+                };
+                self.raise(fault, at, self.s.pc, 1)
+            }
+        }
+    }
+
+    /// Notes 7 to 10: the start of any instruction that is not in the cache
+    /// or needs a look at the mode or the interrupts. Returns its word, or
+    /// the exception that was entered instead.
+    #[inline(never)]
+    fn begin<B: Bus, C: Coprocessor>(
+        &mut self,
+        bus: &mut B,
+        cop2: &mut C,
+        pc: u32,
+    ) -> Result<Word, Step> {
         let mut at = At {
-            pc: self.s.pc,
+            pc,
             word: 0,
             in_slot: self.s.slot,
             taken: self.s.slot_taken,
         };
-        at.word = match self.cached_word(at.pc) {
+        at.word = match self.cached_word(pc) {
             // A cached word can still be out of reach (note 9).
-            Some(word) if self.check(at.pc, 3, Excode::AddressLoad).is_ok() => word,
-            _ => match self.fetch(bus, at.pc) {
+            Some(word) if self.check(pc, 3, Excode::AddressLoad).is_ok() => word,
+            _ => match self.fetch(bus, pc) {
                 Ok(word) => word,
                 Err(fault) => {
                     self.land();
@@ -363,34 +441,22 @@ impl Cpu {
                     } else {
                         fault
                     };
-                    return self.raise(fault, at, self.s.next_pc, 1);
+                    return Err(self.raise(fault, at, self.s.next_pc, 1));
                 }
             },
         };
         let word = Word(at.word);
-        let op = decode(word);
         if cop0::interrupt_pending(&self.s) {
             // Note 7: a coprocessor-2 command still runs before the entry.
             let mut cycles = 1;
-            if op == Op::Cop2Command && self.s.sr & cop0::SR_CU2 != 0 {
+            if decode(word) == Op::Cop2Command && self.s.sr & cop0::SR_CU2 != 0 {
                 cycles += u32::from(cop2.command(word.command()));
             }
             self.land();
-            return self.raise(Fault::new(Excode::Interrupt), at, self.s.next_pc, cycles);
+            let fault = Fault::new(Excode::Interrupt);
+            return Err(self.raise(fault, at, self.s.next_pc, cycles));
         }
-        self.s.pc = self.s.next_pc;
-        self.s.next_pc = self.s.next_pc.wrapping_add(4);
-        self.s.slot = false;
-        self.s.slot_taken = false;
-        match self.execute(bus, cop2, op, word) {
-            Ok(cycles) => Step {
-                pc: at.pc,
-                word: at.word,
-                cycles: self.settle(1 + cycles),
-                exception: None,
-            },
-            Err(fault) => self.raise(fault, at, self.s.pc, 1),
-        }
+        Ok(word)
     }
 
     #[inline]
@@ -427,7 +493,9 @@ impl Cpu {
     /// Advances the multiply and divide unit by the cycles just spent.
     #[inline]
     fn settle(&mut self, cycles: u32) -> u32 {
-        self.s.muldiv_left = self.s.muldiv_left.saturating_sub(cycles);
+        if self.s.muldiv_left != 0 {
+            self.s.muldiv_left = self.s.muldiv_left.saturating_sub(cycles);
+        }
         cycles
     }
 
@@ -461,6 +529,7 @@ impl Cpu {
         self.s.slot = false;
         self.s.slot_taken = false;
         self.s.load = None;
+        self.follow_mode();
         Step {
             pc: at.pc,
             word: at.word,
@@ -484,7 +553,6 @@ impl Cpu {
     }
 
     /// Notes 9 and 10: a fetch that the cache does not answer.
-    #[inline(never)]
     fn fetch<B: Bus>(&mut self, bus: &mut B, pc: u32) -> Result<u32, Fault> {
         self.check(pc, 3, Excode::AddressLoad)?;
         let first = bus.fetch(pc).map_err(|_| Fault::new(Excode::BusFetch))?;
@@ -505,6 +573,7 @@ impl Cpu {
             self.s.cache.fill(address, word);
             address = address.wrapping_add(4);
         }
+        self.ready.update(&self.s.cache, pc);
         Ok(first)
     }
 
@@ -551,6 +620,7 @@ impl Cpu {
         }
         if address == CACHE_CONTROL {
             self.s.bcc = value;
+            self.follow_mode();
             return Ok(());
         }
         bus.store(address, width, value)
@@ -580,6 +650,7 @@ impl Cpu {
         } else {
             self.s.cache.poke(address, value, mask);
         }
+        self.ready.update(&self.s.cache, address);
     }
 
     /// Runs the instruction `word`, with `pc` already at the next one. The
@@ -733,10 +804,12 @@ impl Cpu {
             Op::Mtc0 => {
                 self.require_cop0()?;
                 cop0::write(&mut self.s, word.rd(), rt);
+                self.follow_mode();
             }
             Op::Rfe => {
                 self.require_cop0()?;
                 self.s.sr = cop0::pop_mode(self.s.sr);
+                self.follow_mode();
             }
             Op::Mfc2 => {
                 self.require_cop2()?;
