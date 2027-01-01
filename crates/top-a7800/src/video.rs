@@ -20,7 +20,8 @@ pub enum FrameEnd {
     MariaField = 0,
     /// INPTCTRL selected the locked compatibility regime.
     Atari2600HandOff = 1,
-    /// The TIA VSYNC pin fell after two real wraps high.
+    /// The TIA VSYNC pin fell after one whole line high, outside the retrace
+    /// of the cut before (`top_tia` §3).
     TiaVsync = 2,
     /// The TIA reached its 675th real wrap without a qualified VSYNC fall.
     TiaWrapLimit = 3,
