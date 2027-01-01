@@ -150,6 +150,7 @@ pub(crate) fn redact_ra_credentials(text: &str, known_secrets: &[&str]) -> Strin
             out = out.replace(secret, "<redacted>");
         }
     }
+    redact_assignments(&mut out);
     let mut cursor = 0;
     while cursor < out.len() {
         let lower = out[cursor..].to_ascii_lowercase();
@@ -194,6 +195,35 @@ pub(crate) fn redact_ra_credentials(text: &str, known_secrets: &[&str]) -> Strin
         }
     }
     out
+}
+
+/// Redacts the secrets of a line of the settings file, `token = "..."`. An
+/// error quotes the line because it is damaged, so its quotes say nothing:
+/// the rest of the line goes.
+fn redact_assignments(text: &mut String) {
+    const PLACEHOLDER: &str = "<redacted>";
+    let space = [' ', '\t', '"', '\''];
+    for key in ["password", "token"] {
+        let mut at = 0;
+        while let Some(found) = text[at..].to_ascii_lowercase().find(key) {
+            at += found + key.len();
+            let Some(value) = text[at..].trim_start_matches(space).strip_prefix('=') else {
+                continue;
+            };
+            // `token=...` of an address ends at the next parameter instead.
+            if text[at..].starts_with('=') && !value.starts_with(space) {
+                continue;
+            }
+            let start = text.len() - value.trim_start_matches(space).len();
+            let end = text[start..]
+                .find(['\r', '\n'])
+                .map_or(text.len(), |length| start + length);
+            if start < end {
+                text.replace_range(start..end, PLACEHOLDER);
+                at = start + PLACEHOLDER.len();
+            }
+        }
+    }
 }
 
 fn redact_account(text: &mut String, account: &str) {

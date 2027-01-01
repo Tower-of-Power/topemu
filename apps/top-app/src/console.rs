@@ -134,6 +134,7 @@ impl Feed {
     /// closed, unless there is an error to read.
     fn end(&self, error: Option<String>, limit: Duration) {
         let failed = error.is_some();
+        let error = error.map(line_text);
         let (done, answer) = sync_channel(1);
         *lock(&self.shared.end) = Some(End { error, done });
         // A full queue needs no waking: its writer looks after every batch.

@@ -270,6 +270,37 @@ fn lines_are_bounded_and_carry_no_credentials() {
     assert!(long.ends_with("\u{e9} [...]"));
 }
 
+/// An error about the settings file can quote the line with the token.
+#[test]
+fn the_error_at_the_end_carries_no_credentials() {
+    for line in [
+        r#"token = "dummysecret""#,
+        r#"token = "dummysecret"#,
+        "token = 'dummysecret'",
+        "token = 'dummysecret\" dummysecret",
+        "token\t  =   dummysecret",
+        "token=\"dummysecret",
+        "token= dummysecret",
+        "\"token\" = \"dummysecret\"",
+        "ra = { username = \"me\", Token = \"dummysecret\" }",
+        "password = \"dummysecret",
+    ] {
+        let (feed, items) = Feed::new(4, None);
+        let error = format!("TOML parse error\n  |\n7 | {line}\n  |  ^\nno such value");
+        feed.end(Some(error), Duration::from_millis(1));
+        let mut bytes = Vec::new();
+        write_items(&items, &feed.shared, &mut bytes).unwrap();
+        let records = records(&bytes);
+        let [Record::End { error: Some(sent) }] = &records[..] else {
+            panic!("no end for {line}");
+        };
+        assert!(!sent.contains("dummysecret"), "{sent}");
+        // Only that line is touched.
+        assert!(sent.starts_with("TOML parse error\n  |\n7 | "), "{sent}");
+        assert!(sent.ends_with("\n  |  ^\nno such value"), "{sent}");
+    }
+}
+
 #[test]
 fn the_option_is_taken_out_and_the_last_one_counts() {
     assert_eq!(
