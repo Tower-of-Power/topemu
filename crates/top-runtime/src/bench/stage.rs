@@ -1536,6 +1536,13 @@ impl<'a> Stage<'a> {
                 let machine = self.machines.get(seat);
                 read(machine.and_then(|m| m.session.hosted_achievement_memory()));
             }
+            Message::Device(path, reply) => {
+                let reading = self
+                    .machines
+                    .get(seat)
+                    .and_then(|machine| crate::read_device(machine.session.core().ports(), path));
+                let _ = reply.send(reading);
+            }
             Message::HostedSnapshot(reply) => {
                 let machine = self.machines.get(seat);
                 let _ = reply.send(machine.and_then(|m| m.session.hosted_snapshot()));

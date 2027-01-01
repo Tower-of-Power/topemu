@@ -3,9 +3,12 @@ use std::{
     fmt::{self, Write as _},
     time::Duration,
 };
+use top_host_api::DevicePath;
 use top_runtime::{
     AudioBand, AudioStatus,
-    diagnostics::{Buttons, DiagnosticEvent, Drive, DriveStatus, Entry, InputSource, Stamp},
+    diagnostics::{
+        AxisLevel, Buttons, DiagnosticEvent, Drive, DriveStatus, Entry, InputSource, Stamp,
+    },
 };
 
 use super::{
@@ -109,6 +112,13 @@ impl Writer {
                 }
             }
             Entry::Buttons(buttons) => self.detail(format_args!("{}", Input(buttons))),
+            Entry::Axis(AxisLevel { path, label, value }) if path == DevicePath::CONSOLE => {
+                self.detail(format_args!("Input console {label} {value}"));
+            }
+            Entry::Axis(AxisLevel { path, label, value }) => {
+                let player = path.port.saturating_add(1);
+                self.detail(format_args!("Input P{player} {label} {value}"));
+            }
             Entry::Controller {
                 port,
                 device: Some(device),

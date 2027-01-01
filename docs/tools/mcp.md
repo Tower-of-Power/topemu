@@ -1127,6 +1127,7 @@ and `{"key":"1","pressed":false}` to release it. Port numbers start at 0.
 
 | System | Controls in addition to up, down, left and right | `input.console` |
 | --- | --- | --- |
+| Arcade driving cabinet | `left` and `right` turn the wheel, `r` and `l` press the accelerator and the brake fully, `b` for lights, `a` for the wiper, `start`. No up and down. | `coin1`–`coin4`, `start1`, `service`, `test` |
 | `a26` | `b` for fire | `reset`, `select` |
 | `a52` | `fire` (lower), `upper-fire`, digits, `*`, `#`, `start`, `pause`, `reset` | `start`, `pause`, `reset` on the first CX52 |
 | `a8` | `fire`, `start`, `select`, `option`, `reset` | `start`, `select`, `option`, `reset` |
@@ -1135,6 +1136,14 @@ and `{"key":"1","pressed":false}` to release it. Port numbers start at 0.
 | `intv` | One of the 16 compass points (`n`, `nne`, `ne`, …), `top`, `bottom-left`, `bottom-right`, digits, `clear`, `enter` | None |
 | `odyssey2` | `fire` and keyboard digits on port 0. Use `input.key` for letters and other key labels. | None |
 | PlayStation (auto-detected disc) | `start`, `select`, RetroPad `b`, `a`, `y`, `x` for Cross, Circle, Square, Triangle respectively, `l`, `r`, `l2`, `r2` | None |
+
+A wheel has a travel time. It starts to turn after the first field and needs
+eight more fields from the centre to a stop, and the same time back, as with a
+key on the desktop. A game can ignore a wheel that jumps.
+
+A Saturn, Nintendo 64 or CD-i port takes the RetroPad names of the buttons
+that its device declares. The Nintendo 64 stick stays centred, and a CD-i
+pointer does not move.
 
 Atari console presses last for `step_frames` (1 through 600, default 1).
 The release is submitted at the stopping cut, even on a breakpoint.
