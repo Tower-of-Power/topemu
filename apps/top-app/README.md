@@ -114,6 +114,9 @@ assigned to that key. The
 device profile can assign keyboard or gamepad buttons to gun controls. With two Justifiers, the mouse
 drives gun 1 and gun 2 stays offscreen until a second pointer is supported.
 
+The XG-1 of the Atari 2600, 7800 and XEGS goes in either controller port. The
+left click pulls its trigger, and so does the Trigger row of that port.
+
 The system cursor is hidden over the game image. The crosshair defaults to on
 and can be disabled on the Input page; it never enters the emulated picture,
 savestate thumbnails or saved screenshots. Settings/dialogs release the gun's

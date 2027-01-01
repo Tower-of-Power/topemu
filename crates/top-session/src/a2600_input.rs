@@ -4,14 +4,16 @@ use top_core::{
     SubmitError, System,
     a2600::{A2600, A2600Ext, Controller, Input, TapeKey},
 };
-use top_host_api::{EventError, HostEvent, HostEventKind, ResetKind, TapeKey as DeckKey};
+use top_host_api::{EventError, GunInput, HostEvent, HostEventKind, ResetKind, TapeKey as DeckKey};
 
 /// Stamp an Atari controller or console event at its supplied tick, or the
 /// current cut when the host omitted a timestamp. Pad buttons use libretro
 /// B and the four direction bits. Extra trigger levels use `AtariJoypadExtra`.
 /// `Trackball` feeds the Trak-Ball and both mouse types: positive X is right,
 /// positive Y is down, and any pressed button holds the pin-6 fire line. The
-/// host sends each encoder count at the tick where it happened.
+/// host sends each encoder count at the tick where it happened. `Gun` aims the
+/// XG-1: `x` is the colour clock of the picture and `y` the raster of the
+/// field, both from 0, and bit 0 of `buttons` is the trigger.
 ///
 /// # Errors
 /// Returns the admission error for an unsupported, invalid, past or full event.
@@ -63,6 +65,11 @@ pub fn submit_a2600_input(system: &mut System<A2600>, event: &HostEvent) -> Resu
             dy: input.delta[1],
             fire: input.buttons != 0,
         },
+        HostEventKind::Gun {
+            port: p,
+            secondary: false,
+            input,
+        } if input.buttons & !1 == 0 => gun(port(p)?, input),
         HostEventKind::AtariMindLink { port: p, word } => Input::MindLink {
             port: port(p)?,
             word,
@@ -106,6 +113,22 @@ pub fn submit_a2600_input(system: &mut System<A2600>, event: &HostEvent) -> Resu
             SubmitError::Past => EventError::Past,
             SubmitError::Full => EventError::Full,
         })
+}
+
+/// The board takes no place from a gun that points away from the screen.
+fn gun(port: u8, input: GunInput) -> Input {
+    let (x, y) = if input.offscreen {
+        (0, 0)
+    } else {
+        (input.x, input.y)
+    };
+    Input::Gun {
+        port,
+        x,
+        y,
+        offscreen: input.offscreen,
+        trigger: input.buttons != 0,
+    }
 }
 
 #[cfg(test)]
@@ -160,7 +183,7 @@ mod tests {
                 30,
                 HostEventKind::AtariAttach {
                     port: 0,
-                    device: 15
+                    device: 16
                 }
             ),
             Err(EventError::Unsupported)
@@ -200,6 +223,40 @@ mod tests {
             [Controller::Driving, Controller::Joystick]
         );
         assert_eq!(machine.a2600_peek(0x0c) & 0x80, 0);
+    }
+
+    #[test]
+    fn a2600_host_aims_the_light_gun() {
+        let config = Config {
+            controllers: [Controller::Joystick, Controller::LightGun],
+            ..Config::default()
+        };
+        let rom = vec![0x02; 4096].into_boxed_slice();
+        let mut machine = System::a2600_power_on(config, rom, NonZeroU64::MIN).unwrap();
+        let mut send = |port, secondary, x, buttons| {
+            let input = GunInput {
+                x,
+                y: 60,
+                offscreen: false,
+                buttons,
+            };
+            submit_a2600_input(
+                &mut machine,
+                &HostEvent {
+                    at: Some(Time::md(5)),
+                    kind: HostEventKind::Gun {
+                        port,
+                        secondary,
+                        input,
+                    },
+                },
+            )
+        };
+        assert_eq!(send(1, false, 80, 1), Ok(()));
+        // The stick's jack, a second gun and a second button are refused.
+        assert_eq!(send(0, false, 80, 1), Err(EventError::Unsupported));
+        assert_eq!(send(1, true, 80, 1), Err(EventError::Unsupported));
+        assert_eq!(send(1, false, 80, 2), Err(EventError::Unsupported));
     }
 
     #[test]
