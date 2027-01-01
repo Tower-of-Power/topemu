@@ -745,8 +745,9 @@ fn event_loop(
                     app.draw(window, input.size, output.video_rect, frame, vsync, ticket)?;
                 Ok::<_, io::Error>((output, settings, recovered))
             })?;
-            // The first picture is on the screen: the program is open.
-            while let Some(step) = opening.pop() {
+            // The first picture is on the screen: the program is open. A
+            // renderer that had to recover has shown none yet.
+            while !recovered && let Some(step) = opening.pop() {
                 drop(step);
             }
             let needs_redraw = recovered

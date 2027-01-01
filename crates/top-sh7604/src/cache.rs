@@ -195,17 +195,52 @@ pub(crate) fn fetch_pair(data: &MemBlock, index: usize) -> u32 {
             .expect("cache longword"),
     )
 }
-pub(crate) fn put(
-    dirty: &mut [bool; 256],
-    data: &mut MemBlock,
-    index: usize,
-    size: Size,
-    value: u32,
-) {
+/// What each line of the array was last decoded as: derived, never saved.
+///
+/// The decoded copy of a line follows its bytes alone, unless a mask covers
+/// the fetch path. The decoded words then also follow the address the line is
+/// fetched at, and one line of bytes can serve two addresses in turn. Each
+/// entry names the address bits its line was decoded for, so the comparison
+/// before a reuse covers every way a tag can change.
+pub(crate) struct CodeLines {
+    lines: [u32; 256],
+    /// The address bits that take part: none without a mask.
+    bits: u32,
+}
+impl CodeLines {
+    /// No line address has these bits, and neither has an unmasked entry.
+    const STALE: u32 = u32::MAX;
+    /// An array of zeros, decoded as zeros.
+    pub const ZEROED: Self = Self {
+        lines: [0; 256],
+        bits: 0,
+    };
+    /// Forget every line. From here on they depend on the address if `masked`.
+    pub fn connect(&mut self, masked: bool) {
+        self.bits = if masked { !15 } else { 0 };
+        self.forget_all();
+    }
+    pub fn forget_all(&mut self) {
+        self.lines.fill(Self::STALE);
+    }
+    /// Record that the line at `index` is decoded for `addr`. Returns whether
+    /// the caller has to decode it for that to be true.
+    #[inline]
+    pub fn claim(&mut self, index: usize, addr: u32) -> bool {
+        let wanted = addr & self.bits;
+        let line = &mut self.lines[(index & RAM_MASK) / 16];
+        let stale = *line != wanted;
+        if stale {
+            *line = wanted;
+        }
+        stale
+    }
+}
+pub(crate) fn put(code: &mut CodeLines, data: &mut MemBlock, index: usize, size: Size, value: u32) {
     let bytes = value.to_be_bytes();
     // Every caller passes a masked index of an aligned access: it is in range.
     let _ = data.write(index, &bytes[4 - size as usize..]);
-    dirty[index / 16] = true;
+    code.lines[(index & RAM_MASK) / 16] = CodeLines::STALE;
 }
 
 // Play follows the pinned interpreter's address-array representation. Keep
