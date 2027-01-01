@@ -112,7 +112,7 @@ fn sha256(bytes: &[u8]) -> String {
 
 /// These need a retail image that no test may hold: the BIOS of a 7800 and of a
 /// Sega PAC, the ROMs of a Channel F and of a Pippin, the wave ROM of a Jaguar,
-/// and the BIOS of a PC-FX. Their files have no test here.
+/// and the BIOS of a PC-FX. No test here opens their movies.
 const RETAIL_FIRMWARE: [&str; 6] = ["a7800", "channelf", "jag", "mld", "pcfx", "pippin"];
 
 /// The core of a machine, its movie and the files of its media.
@@ -387,6 +387,32 @@ fn the_firmware_of_a_jaguar_is_named_when_a_file_is_missing() {
         }
         let text = shelf.refusal(&movie, &[]);
         assert!(text.contains(&sha256(&jag::image())), "{text}");
+    });
+}
+
+/// The card takes only its retail BIOS. So the refusal of the one in the folder
+/// is how far a movie with the right files comes.
+#[test]
+fn the_files_of_a_pcfx_upload_are_named_when_one_is_missing_or_misplaced() {
+    jag::on_a_large_stack(|| {
+        let shelf = Shelf::new();
+        shelf.file("bios/card.rom", &pcfx::boot_rom(false));
+        let (movie, files) = pcfx::upload_of_two_files();
+        let digests = files.each_ref().map(|file| sha256(file));
+        let [library, program] = [("library.ex", &files[0]), ("program.ex", &files[1])]
+            .map(|(name, file)| shelf.file(name, file));
+
+        let text = shelf.refusal(&movie, std::slice::from_ref(&program));
+        for part in ["needs 2 media file(s) and 1", &digests[0], &digests[1]] {
+            assert!(text.contains(part), "{part} is not in: {text}");
+        }
+        let text = shelf.refusal(&movie, &[program.clone(), library.clone()]);
+        let paths = [&program, &library].map(|path| path.to_str().unwrap());
+        for part in paths.into_iter().chain(digests.iter().map(String::as_str)) {
+            assert!(text.contains(part), "{part} is not in: {text}");
+        }
+        let text = shelf.refusal(&movie, &[library, program]);
+        assert_eq!(text, top_session::PcfxBiosError::Unknown.to_string());
     });
 }
 

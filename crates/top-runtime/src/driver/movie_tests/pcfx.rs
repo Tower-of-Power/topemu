@@ -67,29 +67,50 @@ fn back(asm: &mut fixture::Asm, condition: u8, target: usize) {
     asm.branch(condition, -distance);
 }
 
+pub(super) fn boot_rom(save: bool) -> Vec<u8> {
+    fixture::boot_image(&program(save))
+}
+
 fn bios(save: bool) -> PcfxBios {
-    PcfxBios::synthetic(fixture::boot_image(&program(save)).into()).unwrap()
+    PcfxBios::synthetic(boot_rom(save).into()).unwrap()
+}
+
+/// A disc without sectors and without a fingerprint.
+fn unnamed(number: u8) -> CdMedia {
+    let track = CdTrack {
+        start: 0,
+        index_one: 150,
+        data: false,
+    };
+    CdMedia::try_new(vec![track].into_boxed_slice(), 152 + u32::from(number)).unwrap()
 }
 
 /// Discs without sectors, each named by its number.
 fn discs(numbers: &[u8]) -> Vec<CdMedia> {
-    let disc = |&number: &u8| {
-        let track = CdTrack {
-            start: 0,
-            index_one: 150,
-            data: false,
-        };
-        CdMedia::try_new(vec![track].into_boxed_slice(), 152 + u32::from(number))
-            .unwrap()
-            .with_fingerprint([number; 32])
-    };
+    let disc = |&number: &u8| unnamed(number).with_fingerprint([number; 32]);
     numbers.iter().map(disc).collect()
 }
 
-fn upload() -> HuExeProgram {
+fn program_file() -> Vec<u8> {
     let data = program(false);
     let size = u32::try_from(data.len()).unwrap();
-    HuExeProgram::parse([fixture::huexe_image(0x8000, size, &data)]).unwrap()
+    fixture::huexe_image(0x8000, size, &data)
+}
+
+fn upload() -> HuExeProgram {
+    HuExeProgram::parse([program_file()]).unwrap()
+}
+
+/// A movie of a direct upload and its two files. Its card has [`boot_rom`]
+/// without a save.
+pub(super) fn upload_of_two_files() -> (BenchMovie, [Vec<u8>; 2]) {
+    let files = [
+        fixture::huexe_image(0x2_0000, 4, &[1, 2, 3, 4]),
+        program_file(),
+    ];
+    let program = HuExeProgram::parse(&files).unwrap();
+    let boot = PcfxBoot::huexe(bios(false), false, program);
+    (short_movie(console(boot)), files)
 }
 
 fn media(numbers: &[u8]) -> PcfxMedia {
@@ -439,6 +460,16 @@ fn other_files_and_a_damaged_row_are_refused() {
             Mismatch::Firmware(BIOS.into())
         );
 
+        // No digest stands for a disc without a fingerprint.
+        let mut zero = row(&movie);
+        zero.consoles[0].media[0].digest = [0; 32];
+        let mut host = media(&[1, 2]);
+        host.discs[0] = unnamed(1);
+        assert_eq!(
+            mismatch(from_manifest(&zero, host)),
+            Mismatch::Medium(DISC.into())
+        );
+
         let good = row(&movie);
         let with = |key: &str, value: &[u8]| {
             let mut row = good.clone();
@@ -560,13 +591,7 @@ fn no_recording(session: PcfxSession) -> MovieRefusal {
 #[test]
 fn what_has_no_manifest_is_refused() {
     on_a_large_stack(|| {
-        let track = CdTrack {
-            start: 0,
-            index_one: 150,
-            data: false,
-        };
-        let unnamed = CdMedia::try_new(vec![track].into_boxed_slice(), 152).unwrap();
-        let boot = PcfxBoot::disc(bios(false), false, vec![unnamed]);
+        let boot = PcfxBoot::disc(bios(false), false, vec![unnamed(0)]);
         let session = PcfxSession::boot(boot, NonZeroU64::MIN).unwrap();
         let part = "a disc without a fingerprint";
         assert_eq!(no_recording(session), MovieRefusal::Part(part));

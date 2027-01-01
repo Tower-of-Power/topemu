@@ -1116,3 +1116,96 @@ pub(crate) fn hex(bytes: &[u8]) -> String {
         out
     })
 }
+
+#[cfg(test)]
+mod tests {
+    use top_workbench::{BenchLog, ReplayLaw};
+
+    use super::*;
+
+    /// A PC-FX takes only a retail BIOS, so the files of a direct upload are
+    /// read here without the console that they are for.
+    #[test]
+    fn the_files_of_a_direct_upload_are_read_in_the_order_of_the_movie() {
+        let medium = |bytes: &[u8]| Medium {
+            role: pcfx::PROGRAM.into(),
+            scheme: DigestScheme::Sha256,
+            digest: sha256(bytes),
+            size: bytes.len() as u64,
+        };
+        // A file that is there twice is given once.
+        let uploaded: [&[u8]; 3] = [b"library", b"program", b"library"];
+        let row = SeatManifest {
+            system: "test".into(),
+            law: ReplayLaw {
+                core: "pcfx".into(),
+                profile: "exact".into(),
+                epoch: 0,
+                schema: 0,
+                field_cut: 0,
+            },
+            entries: Vec::new(),
+            consoles: vec![Console {
+                media: uploaded.map(medium).into(),
+                ..Console::default()
+            }],
+        };
+        let movie = BenchMovie {
+            manifest: Manifest::Unbound,
+            start: MovieStart::Reference {
+                sha256: [0; 32],
+                turns: 0,
+            },
+            end: 0,
+            log: BenchLog::default(),
+            anchors: Vec::new(),
+            keyframes: Vec::new(),
+            counters: None,
+            metadata: Vec::new(),
+            others: Vec::new(),
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let [library, program] = [0, 1].map(|index| {
+            let path = dir.path().join(format!("{index}.ex"));
+            std::fs::write(&path, uploaded[index]).unwrap();
+            path
+        });
+        let mut families = FAMILIES.iter();
+        let family = families.find(|family| family.core == "pcfx").unwrap();
+        let read = |media: &[PathBuf]| {
+            let files = Files {
+                movie: &movie,
+                row: &row,
+                media: family.media(&row),
+                given: ReplayFiles {
+                    media,
+                    firmware: dir.path(),
+                    staging: dir.path(),
+                },
+                notes: RefCell::default(),
+            };
+            assert_eq!(file_count(&files.media), 2);
+            let images = files.uploads(0, pcfx::PROGRAM);
+            (images, files.notes.into_inner())
+        };
+
+        let (images, notes) = read(&[library.clone(), program.clone()]);
+        assert_eq!(images.unwrap(), uploaded);
+        assert!(notes.is_empty(), "{notes:?}");
+
+        let (images, notes) = read(&[program.clone(), library.clone()]);
+        assert_eq!(images.unwrap(), [uploaded[1], uploaded[0], uploaded[1]]);
+        assert_eq!(notes.len(), 3, "{notes:?}");
+        for (note, path) in notes.iter().zip([&program, &library, &program]) {
+            assert!(note.contains(path.to_str().unwrap()), "{note}");
+            for bytes in &uploaded[..2] {
+                assert!(note.contains(&hex(&sha256(bytes))), "{note}");
+            }
+        }
+
+        std::fs::remove_file(&program).unwrap();
+        let (images, _) = read(&[library, program.clone()]);
+        let text = images.unwrap_err().to_string();
+        assert!(text.contains(program.to_str().unwrap()), "{text}");
+    }
+}

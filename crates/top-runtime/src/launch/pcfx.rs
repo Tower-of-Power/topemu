@@ -237,15 +237,16 @@ pub fn from_movie(
     from_manifest(row, media)
 }
 
-/// The media of a console, in the terms of its row.
-fn given(media: &PcfxMedia) -> Vec<Medium> {
-    // A disc without a fingerprint is in no movie.
-    let fingerprint = |held: &CdMedia| held.fingerprint().unwrap_or_default();
+/// The media of a console, in the terms of its row. `None` with a disc that has
+/// no fingerprint, since a recording has no row for one either.
+fn given(media: &PcfxMedia) -> Option<Vec<Medium>> {
     let discs = media.discs.iter();
-    let discs = discs.map(|held| disc(fingerprint(held), held.lead_out()));
+    let discs = discs.map(|held| Some(disc(held.fingerprint()?, held.lead_out())));
+    let mut given = discs.collect::<Option<Vec<_>>>()?;
     let files = media.program.iter().flat_map(HuExeProgram::files);
     let files = files.map(|&(sha256, bytes)| image(PROGRAM, MediumIdentity { sha256, bytes }));
-    discs.chain(files).collect()
+    given.extend(files);
+    Some(given)
 }
 
 /// Power on the console that `row` describes, with `media` in it. The card, the
@@ -276,7 +277,8 @@ pub fn from_manifest(
     }
     // The files come first: with fewer discs or the BIOS of the other board, the
     // console would not start and not say which file is wrong.
-    if let Some(medium) = movie::first_difference(&console.media, &given(&media)) {
+    let held = given(&media).ok_or_else(|| Mismatch::Medium(DISC.into()))?;
+    if let Some(medium) = movie::first_difference(&console.media, &held) {
         return Err(Mismatch::Medium(medium.role.clone()).into());
     }
     let (sha256, bytes) = media.bios.identity();
