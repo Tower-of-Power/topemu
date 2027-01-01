@@ -46,7 +46,7 @@ ROLES = {
         mdec mpeg1 pvr2 pvr2_format rdp rsp sppu stic suzy tia tom vdp1 vdp2 vip""",
     "system.audio": """
         sound apu spu adsp21xx aica awacs ay dcs dspp hucpsg ima_adpcm
-        mb87078 mpeg1_audio msm6295 multipcm opn2 opnb paula pokey psg qsound
+        mb87078 mpeg1_audio msm5205 msm6295 multipcm opn2 opnb paula pokey psg qsound
         scsp sdsp smf sp0256 spc700 vsu xa_adpcm ym2151 ym2413""",
     "system.board_io": "clio holly jerry madam spg290",
 }

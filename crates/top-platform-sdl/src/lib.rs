@@ -571,6 +571,7 @@ pub fn toggle_fullscreen(window: &Window) -> std::io::Result<()> {
 }
 
 pub use sdl3::{AudioSubsystem, Sdl, VideoSubsystem, render::WindowCanvas, video::Window};
+use top_activity::activity;
 use top_gfx::{GfxBackend, Loss, SurfaceConfig};
 use top_gfx_sdl::SdlBackend;
 use top_ui::UiInput;
@@ -581,6 +582,58 @@ fn sdl_error() -> io::Error {
 
 fn sdl_ok(ok: bool) -> io::Result<()> {
     ok.then_some(()).ok_or_else(sdl_error)
+}
+
+/// Make the windows of this process appear without taking the focus. Call it
+/// before [`init`], in a process that shows something beside the main program.
+pub fn stay_in_background() {
+    // Showing a window does not activate it.
+    sdl3::hint::set("SDL_WINDOW_ACTIVATE_WHEN_SHOWN", "0");
+    // macOS: SDL does not make the process a regular app or activate it.
+    sdl3::hint::set("SDL_MAC_BACKGROUND_APP", "1");
+}
+
+/// Keep this process out of the Dock and the application switcher. Its
+/// windows still take clicks and keys. Call it after [`init`].
+#[cfg(target_os = "macos")]
+#[allow(unsafe_code)]
+pub fn become_accessory() {
+    use objc2::{class, msg_send, runtime::AnyObject};
+    // NSApplicationActivationPolicyAccessory.
+    const ACCESSORY: isize = 1;
+    // SAFETY: SDL runs on the main thread, where NSApplication belongs. The
+    // shared application lives as long as the process, and the policy is a
+    // plain integer.
+    unsafe {
+        let app: *mut AnyObject = msg_send![class!(NSApplication), sharedApplication];
+        let _: bool = msg_send![app, setActivationPolicy: ACCESSORY];
+    }
+}
+
+/// Open a window at the top left of the main display, beside the centred
+/// main window rather than under it.
+///
+/// # Errors
+/// Returns an error if SDL cannot create the window.
+pub fn create_side_window(
+    video: &VideoSubsystem,
+    title: &str,
+    size: [u32; 2],
+) -> io::Result<Window> {
+    use sdl3::video::WindowPos;
+    let mut window = create_window(video, title, size, true)?;
+    // Best effort: Wayland places windows itself.
+    if let Ok(area) = video
+        .get_primary_display()
+        .and_then(|display| display.get_usable_bounds())
+    {
+        window.set_position(
+            WindowPos::Positioned(area.x() + 24),
+            WindowPos::Positioned(area.y() + 48),
+        );
+    }
+    sdl_ok(window.show())?;
+    Ok(window)
 }
 
 /// Initialize the SDL context on the main thread. The desktop shell can
@@ -885,8 +938,18 @@ pub fn create_canvas(window: &Window, renderer: Option<&CStr>) -> io::Result<Win
     let canvas = sdl3::render::create_renderer(handle, renderer).map_err(io::Error::other)?;
     match configure_vsync(&canvas) {
         Ok(0) => {}
-        Ok(interval) => eprintln!("topemu: renderer started with vsync interval {interval}"),
-        Err(error) => eprintln!("topemu: renderer vsync unavailable: {error}"),
+        Ok(interval) => {
+            eprintln!("topemu: renderer started with vsync interval {interval}");
+            activity!(
+                Info,
+                Video,
+                "Renderer started with vsync interval {interval}"
+            );
+        }
+        Err(error) => {
+            eprintln!("topemu: renderer vsync unavailable: {error}");
+            activity!(Warn, Video, "Renderer vsync unavailable: {error}");
+        }
     }
     Ok(canvas)
 }

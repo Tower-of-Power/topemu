@@ -853,3 +853,49 @@ fn an_impossible_audio_state_is_refused() {
         assert!(host.drive.load_state(state).is_err(), "{index}");
     }
 }
+
+/// A state file can name any sector, far behind the lead-out too.
+#[test]
+fn audio_at_the_last_sector_numbers_does_not_overflow() {
+    let ask = [0x42, 0, 0x40, 1, 0, 0, 0, 0, 16, 0];
+    let pause = |resume| [0x4B, 0, 0, 0, 0, 0, 0, 0, resume, 0];
+    let mut host = Host::new();
+    host.start_audio(&PLAY_ALL);
+    let playing = host.drive.state();
+
+    let mut paused = playing;
+    paused.audio = Audio::Paused as u8;
+    (paused.audio_sector, paused.audio_end) = (u32::MAX - 1, u32::MAX);
+    host.drive.load_state(paused).unwrap();
+    assert_eq!(host.check(&ask), [5, 0x21, 0]);
+
+    // A pause of a scan at the last number leaves no sector after it.
+    let mut scanning = playing;
+    scanning.audio = Audio::Scanning as u8;
+    (scanning.audio_sector, scanning.audio_scan_step) = (u32::MAX, 1);
+    host.drive.load_state(scanning).unwrap();
+    for resume in [0, 1] {
+        assert_eq!(host.good(&pause(resume)), []);
+    }
+    host.run(SECTOR_CLOCKS);
+    assert_eq!(host.audio().0, 0x13);
+
+    // A command that waits for the end names the block where it failed.
+    let list = [0, 0, 0, 0, 0x0E, 3, 0, 0, 0];
+    assert_eq!(host.command(&[0x15, 0x10, 0, 0, 9, 0], &list).1, 0);
+    host.select(false);
+    for byte in PLAY_ALL {
+        host.put(byte, false);
+    }
+    while host.drive.state().job != PLAY {
+        host.run(host.drive.clocks_to_event().unwrap());
+    }
+    let mut waiting = host.drive.state();
+    waiting.format = 1;
+    (waiting.audio_sector, waiting.audio_end) = (u32::MAX - 1, u32::MAX);
+    host.drive.load_state(waiting).unwrap();
+    assert_eq!(host.finish(&[], &[]), (vec![], 2));
+    let sense = host.sense();
+    assert_eq!((sense[2], sense[12]), (5, 0x64));
+    assert_eq!(sense[3..7], [0xFF; 4]);
+}

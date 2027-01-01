@@ -19,7 +19,7 @@ use crate::{
     AudioConfig, AudioDevice, Clock, Command, CommandError, Discontinuity, Event, FastForwardSpeed,
     Message, PacingMode, PlaybackConfig, Reply, RuntimeSession, Status,
     audio::{Audio, PcmQueue},
-    diagnostics::{Buttons, Capture, Entry, FieldAccount, FieldParts},
+    diagnostics::{Axes, Buttons, Capture, Entry, FieldAccount, FieldParts},
     input::declared_devices,
     io_worker::{self, SaveWorker},
     movie::{Cheats, MovieRefusal, SEAT},
@@ -1012,6 +1012,9 @@ impl Driver<'_> {
                         .and_then(top_session::DebugSession::read_observation);
                     let _ = reply.send(packet);
                 }
+                Ok(Message::Device(path, reply)) => {
+                    let _ = reply.send(crate::read_device(self.session.core().ports(), path));
+                }
                 Ok(Message::HostedSnapshot(reply)) => {
                     let _ = reply.send(self.session.hosted_snapshot());
                 }
@@ -1956,6 +1959,10 @@ impl Driver<'_> {
             .diagnostics
             .as_ref()
             .and_then(|_| Buttons::from_event(&event.kind));
+        let axes = self
+            .diagnostics
+            .as_ref()
+            .and_then(|_| Axes::from_event(self.session.core().ports(), &event.kind));
         let device_change = matches!(
             event.kind,
             HostEventKind::Option { .. } | HostEventKind::Attach { .. }
@@ -1999,6 +2006,9 @@ impl Driver<'_> {
             }
             if let Some(buttons) = buttons {
                 capture.buttons(buttons);
+            }
+            if let Some(axes) = axes {
+                capture.axes(&axes);
             }
         }
         if port_change {
@@ -2315,6 +2325,7 @@ impl Driver<'_> {
             ];
             input.set_keyboard_capacity(keyboard_capacity(&mut *self.session, devices));
             input.observe_console(self.session.console_switches());
+            input.observe_a2600_gun(self.session.a2600_gun_window());
             input.observe_a7800(self.session.a7800_observed());
             input.observe_a8(self.session.a8_observed());
             input.observe_declared(&declared_devices(self.session.core().ports()));
@@ -2323,17 +2334,25 @@ impl Driver<'_> {
             if let Err(error) = input.latch(self.field, cut, devices, |event| {
                 if let Some(recorder) = &mut recorder {
                     let buttons = Buttons::from_event(&event.kind);
+                    let axes = Axes::from_event(self.session.core().ports(), &event.kind);
                     self.session.core().push_event(event.clone())?;
                     if let (Some(capture), Some(buttons)) = (&mut self.diagnostics, buttons) {
                         capture.buttons(buttons);
+                    }
+                    if let (Some(capture), Some(axes)) = (&mut self.diagnostics, axes) {
+                        capture.axes(&axes);
                     }
                     recorder.input(SEAT, cut, event);
                     Ok(())
                 } else if let Some(capture) = &mut self.diagnostics {
                     let buttons = Buttons::from_event(&event.kind);
+                    let axes = Axes::from_event(self.session.core().ports(), &event.kind);
                     self.session.core().push_event(event)?;
                     if let Some(buttons) = buttons {
                         capture.buttons(buttons);
+                    }
+                    if let Some(axes) = axes {
+                        capture.axes(&axes);
                     }
                     Ok(())
                 } else {
@@ -3257,6 +3276,7 @@ pub(crate) fn live_status(session: &mut dyn RuntimeSession, status: &Status) -> 
         port_two_device: session.port_two_device(),
         ports: crate::PortStatus::read(session.core().ports()),
         console: session.console_switches(),
+        a2600_gun: session.a2600_gun_window(),
         a7800_console: session.a7800_observed().map(|seen| seen.console),
         a8_keyboard: session.a8_observed().map(|seen| seen.keyboard),
         tape: session.tape(),

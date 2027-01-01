@@ -3292,6 +3292,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "top-activity"
+version = "0.1.0"
+
+[[package]]
 name = "top-adb"
 version = "0.1.0"
 dependencies = [
@@ -3369,6 +3373,7 @@ dependencies = [
  "tempfile",
  "toml 0.9.12+spec-1.1.0",
  "top-achievements",
+ "top-activity",
  "top-cheats",
  "top-content",
  "top-gfx",
@@ -3408,6 +3413,20 @@ dependencies = [
  "sha2 0.10.9",
  "top-state",
  "top-time",
+]
+
+[[package]]
+name = "top-arcade-atarisy2"
+version = "0.1.0"
+dependencies = [
+ "top-6502",
+ "top-pokey",
+ "top-slapstic",
+ "top-state",
+ "top-t11",
+ "top-time",
+ "top-tms5220",
+ "top-ym2151",
 ]
 
 [[package]]
@@ -3452,9 +3471,12 @@ version = "0.1.0"
 dependencies = [
  "top-audio",
  "top-bus",
+ "top-disc",
+ "top-scsi-cdrom",
  "top-sh7604",
  "top-state",
  "top-time",
+ "top-wd33c93",
 ]
 
 [[package]]
@@ -3463,6 +3485,19 @@ version = "0.1.0"
 dependencies = [
  "top-ay",
  "top-bus",
+ "top-state",
+ "top-time",
+ "top-z80",
+]
+
+[[package]]
+name = "top-arcade-irem-m52"
+version = "0.1.0"
+dependencies = [
+ "top-ay",
+ "top-bus",
+ "top-m6801",
+ "top-msm5205",
  "top-state",
  "top-time",
  "top-z80",
@@ -3534,6 +3569,9 @@ name = "top-arcade-psikyo-sh2"
 version = "0.1.0"
 dependencies = [
  "top-bus",
+ "top-eeprom-93c46",
+ "top-sh7604",
+ "top-state",
  "top-time",
 ]
 
@@ -3765,6 +3803,7 @@ dependencies = [
  "symphonia",
  "tempfile",
  "toml 0.9.12+spec-1.1.0",
+ "top-activity",
  "top-cart",
  "top-disc",
  "top-families",
@@ -4455,14 +4494,17 @@ dependencies = [
  "sha2 0.10.9",
  "top-aica",
  "top-arcade",
+ "top-arcade-atarisy2",
  "top-arcade-atomiswave",
  "top-arcade-cps1",
  "top-arcade-cps2",
  "top-arcade-cps3",
  "top-arcade-frogger",
+ "top-arcade-irem-m52",
  "top-arcade-midway",
  "top-arcade-model1",
  "top-arcade-naomi",
+ "top-arcade-psikyo-sh2",
  "top-arcade-system32",
  "top-arm",
  "top-audio",
@@ -5060,6 +5102,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "top-msm5205"
+version = "0.1.0"
+dependencies = [
+ "top-state",
+]
+
+[[package]]
 name = "top-msm6295"
 version = "0.1.0"
 dependencies = [
@@ -5071,6 +5120,7 @@ name = "top-multipcm"
 version = "0.1.0"
 dependencies = [
  "top-state",
+ "top-synth",
 ]
 
 [[package]]
@@ -5228,6 +5278,7 @@ dependencies = [
  "top-huc6280",
  "top-hucpsg",
  "top-laseractive",
+ "top-msm5205",
  "top-state",
  "top-time",
 ]
@@ -5266,6 +5317,7 @@ dependencies = [
  "objc2-open-gl",
  "sdl3",
  "sdl3-sys",
+ "top-activity",
  "top-gfx",
  "top-gfx-sdl",
  "top-host-api",
@@ -5639,6 +5691,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "top-slapstic"
+version = "0.1.0"
+dependencies = [
+ "top-state",
+]
+
+[[package]]
 name = "top-sm83"
 version = "0.1.0"
 dependencies = [
@@ -5800,6 +5859,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "top-synth"
+version = "0.1.0"
+
+[[package]]
 name = "top-systems"
 version = "0.1.0"
 dependencies = [
@@ -5829,6 +5892,13 @@ dependencies = [
  "top-machine-wswan",
  "top-state",
  "top-time",
+]
+
+[[package]]
+name = "top-t11"
+version = "0.1.0"
+dependencies = [
+ "top-state",
 ]
 
 [[package]]
@@ -5889,6 +5959,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "top-tms5220"
+version = "0.1.0"
+dependencies = [
+ "top-state",
+]
+
+[[package]]
 name = "top-tms9995"
 version = "0.1.0"
 dependencies = [
@@ -5930,6 +6007,7 @@ dependencies = [
  "sha2 0.10.9",
  "tempfile",
  "toml 0.9.12+spec-1.1.0",
+ "top-activity",
  "top-cheats",
  "top-families",
  "top-gfx",
@@ -6132,6 +6210,7 @@ name = "top-ym2151"
 version = "0.1.0"
 dependencies = [
  "top-state",
+ "top-synth",
 ]
 
 [[package]]
@@ -6139,6 +6218,15 @@ name = "top-ym2413"
 version = "0.1.0"
 dependencies = [
  "top-state",
+ "top-synth",
+]
+
+[[package]]
+name = "top-ymf278b"
+version = "0.1.0"
+dependencies = [
+ "top-state",
+ "top-synth",
 ]
 
 [[package]]

@@ -14,7 +14,7 @@
 //! - MAME ec9abd86c6c9029f67e9cf4908ef5426b78d3eab,
 //!   src/mame/capcom/cps3.cpp:896–902 (keys), 2127 (cartridge FRAM),
 //!   2774–2780,2823–2829,3335–3424,3699–3771 (names and hashes),
-//!   4353–4445 (which sets share a key).
+//!   4353–4445 (which sets share a key), 2424–2574 (chips in each socket).
 //! - `observed`: the boot flash of each set below gives the same reset pair
 //!   with its key.
 
@@ -34,6 +34,9 @@ pub struct CartridgeSet {
     pub security: Security,
     /// The cartridge has the FRAM of the early boards.
     pub fram: bool,
+    /// Flash chips in each SIMM socket. A set with a disc starts with them
+    /// blank, and the others give the bytes of every one.
+    pub simms: [u8; 6],
     pub set: RomSetDef,
 }
 
@@ -97,6 +100,7 @@ const SFIII3_PARTS: [RomEntry; 1] = [
 pub const SFIII3: CartridgeSet = CartridgeSet {
     security: THIRD_STRIKE,
     fram: false,
+    simms: [4, 4, 8, 8, 8, 8],
     set: RomSetDef {
         regions: &regions(&SFIII3_PARTS),
         entries: &SFIII3_PARTS,
@@ -160,6 +164,7 @@ const SFIII3N_PARTS: [RomEntry; 41] = [
 pub const SFIII3N: CartridgeSet = CartridgeSet {
     security: THIRD_STRIKE,
     fram: false,
+    simms: [4, 4, 8, 8, 8, 8],
     set: RomSetDef {
         regions: &regions(&SFIII3N_PARTS),
         entries: &SFIII3N_PARTS,
@@ -208,6 +213,7 @@ const JOJOBA_PARTS: [RomEntry; 33] = [
 pub const JOJOBA: CartridgeSet = CartridgeSet {
     security: BIZARRE_ADVENTURE,
     fram: false,
+    simms: [4, 4, 8, 8, 8, 0],
     set: RomSetDef {
         regions: &regions(&JOJOBA_PARTS),
         entries: &JOJOBA_PARTS,
@@ -223,6 +229,7 @@ const JOJOBAR1_PARTS: [RomEntry; 1] = [
 pub const JOJOBAR1: CartridgeSet = CartridgeSet {
     security: BIZARRE_ADVENTURE,
     fram: false,
+    simms: [4, 4, 8, 8, 8, 0],
     set: RomSetDef {
         regions: &regions(&JOJOBAR1_PARTS),
         entries: &JOJOBAR1_PARTS,
@@ -238,3 +245,21 @@ pub const JOJOBAR1: CartridgeSet = CartridgeSet {
         ..RomSetDef::empty("jojobar1")
     },
 };
+
+#[test]
+fn a_set_without_a_disc_fills_every_chip_of_its_sockets() {
+    for cart in CARTRIDGES {
+        let filled = cart.set.disks.is_empty();
+        for (slot, &chips) in (1..).zip(&cart.simms) {
+            for chip in 0..8 {
+                let region = cart.set.regions.iter().any(|r| r.id == simm(slot, chip));
+                assert_eq!(
+                    region,
+                    filled && chip < chips,
+                    "{} {slot}.{chip}",
+                    cart.set.set_name
+                );
+            }
+        }
+    }
+}

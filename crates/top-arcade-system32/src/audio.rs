@@ -149,6 +149,10 @@ pub(super) struct Sound {
     pub regs: Registers,
     pub wave: MemBlock,
     pub fm: [Opn2; 2],
+    /// FM slots retired since power-on.
+    slot: u64,
+    /// First slot that can change the interrupt of FM A.
+    pub due: u64,
 }
 
 impl Sound {
@@ -159,6 +163,8 @@ impl Sound {
             regs: Registers::new(0),
             wave,
             fm: core::array::from_fn(|_| Opn2::new(Config::YM3438)),
+            slot: 0,
+            due: 0,
         }
     }
 
@@ -169,19 +175,42 @@ impl Sound {
         }
     }
 
-    pub fn slot(&mut self, emit: &mut impl FnMut(Event)) {
+    /// The chips have retired `slot` slots.
+    pub fn stand_at(&mut self, slot: u64) {
+        self.slot = slot;
+        self.look();
+    }
+
+    /// Find the next slot that can change the interrupt of FM A.
+    fn look(&mut self) {
+        let quiet = self.fm[0].quiet_irq_slots();
+        self.due = self.slot.saturating_add(quiet).saturating_add(1);
+    }
+
+    /// Retire the FM slots up to `slot`. They must not pass `due`, so that
+    /// only the last one can change the interrupt.
+    pub fn follow(&mut self, slot: u64, emit: &mut impl FnMut(Event)) {
+        let count = slot - self.slot;
+        if count == 0 {
+            return;
+        }
+        debug_assert!(slot <= self.due);
+        self.slot = slot;
         let irq = self.fm[0].irq();
         for (index, chip) in (0_u8..).zip(&mut self.fm) {
-            chip.advance(u64::from(SLOT_TICKS), |pins| {
+            chip.advance(count * u64::from(SLOT_TICKS), |pins| {
                 for (sum, pin) in self.regs.sum.iter_mut().zip(pins) {
                     *sum += i32::from(pin);
                 }
                 emit(Event::Fm(index, pins));
             });
         }
-        self.regs.count += 1;
+        self.regs.count += count.to_le_bytes()[0];
         if irq != self.fm[0].irq() {
             self.regs.signal(0, !irq);
+        }
+        if slot >= self.due {
+            self.look();
         }
     }
 
@@ -199,10 +228,13 @@ impl Sound {
         })
     }
 
-    pub fn port(&mut self, port: u8, value: u8, main: &mut u8) {
+    fn port(&mut self, port: u8, value: u8, main: &mut u8) {
         let regs = &mut self.regs;
         match port {
-            0x80..=0x9f => self.fm[usize::from(port >> 4 & 1)].write(port & 3, value),
+            0x80..=0x9f => {
+                self.fm[usize::from(port >> 4 & 1)].write(port & 3, value);
+                self.look();
+            }
             0xa0..=0xaf => regs.bank = (regs.bank & 0x1c0) | u16::from(value & 63),
             0xb0..=0xbf => {
                 regs.bank =
@@ -222,6 +254,7 @@ impl Sound {
         }
     }
 
+    /// The caller has retired the FM slots before an access to their ports.
     pub fn access(
         &mut self,
         rom: &Regions,

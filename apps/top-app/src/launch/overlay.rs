@@ -277,7 +277,7 @@ mod tests {
         let original = super::super::stage(&config, &dir.path().join("data"), &rom).unwrap();
         let mut staged = stage(&config, &folders, &rom, &packs).unwrap();
         assert_eq!(staged.key, crate::game_key(&result));
-        assert_eq!(staged.rom_sha1(), rom_sha1(&result));
+        assert_eq!(staged.rom_sha1(), Some(rom_sha1(&result)));
         assert_eq!(staged.patch_title.as_deref(), Some("first + second"));
         let row = |index: usize, value: &str, beneath, result| Entry {
             value: value.into(),
@@ -320,7 +320,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let folders = Folders::legacy(dir.path().join("data"));
         let config = Config::default();
-        let streaming = ngcd::stream_options(&folders, &config);
+        let streaming = ngcd::stream_options(&folders);
         let probe = |name: &str, image: &[u8]| {
             let path = dir.path().join(name);
             fs::write(&path, image).unwrap();

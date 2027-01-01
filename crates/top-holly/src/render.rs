@@ -72,7 +72,8 @@ pub struct Duration {
 /// The render that runs, if any.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Pod)]
 pub struct RenderControl {
-    /// Clocks to each end.
+    /// Clocks to each end. Zero after the end, whatever the size of the last
+    /// step, so that the state does not tell how the time was cut.
     #[id(1)]
     left: [u32; 3],
     /// Bit `n` is set until end `n` has raised its interrupt.
@@ -141,6 +142,7 @@ impl RenderControl {
             }
             if self.left[end] <= clocks {
                 self.pending &= !(1 << end);
+                self.left[end] = 0;
                 irq.raise_normal(interrupt);
             } else {
                 self.left[end] -= clocks;

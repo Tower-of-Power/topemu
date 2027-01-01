@@ -33,7 +33,7 @@ pub(super) struct StartingTwo {
     config: Config,
     pub(super) built: mpsc::Receiver<Built>,
     pub(super) pending: Pending,
-    asked: Asked,
+    pub(super) asked: Asked,
 }
 
 impl<I: input::InputProvider + Clone + 'static> Desktop<I> {

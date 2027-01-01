@@ -60,7 +60,10 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use top_host_api::{DebugError, HostEvent, Probe, StopReason, TapeStatus, Time, Ym2610VgmCapture};
+use top_host_api::{
+    DebugError, DeviceControls, DeviceInput, DevicePath, HostEvent, Probe, StopReason, TapeStatus,
+    Time, Ym2610VgmCapture,
+};
 
 pub use protocol::serve;
 pub use regions::{Region, RegionMemory};
@@ -338,6 +341,18 @@ pub trait Machine {
 
     /// The current cut.
     fn cut(&self) -> Time;
+
+    /// The declared controls of the device at `path` and the levels that the
+    /// machine holds. `None` without such a device.
+    fn device(&self, _path: DevicePath) -> Option<(&'static DeviceControls, DeviceInput)> {
+        None
+    }
+
+    /// The picture that a light gun of the Atari 2600 on `port` aims at: its
+    /// first raster in the field and its height. `None` without that gun.
+    fn a2600_gun(&self, _port: u32) -> Option<[u16; 2]> {
+        None
+    }
 
     /// Run to the end of the current field, or to a stop before it.
     ///

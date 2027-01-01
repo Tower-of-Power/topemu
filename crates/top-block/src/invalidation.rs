@@ -32,7 +32,7 @@
 //!
 //! - `docs/adr/0095-foundation-b-block-execution-and-lockstep.md` §3
 
-use alloc::collections::BTreeMap;
+use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::vec;
 use alloc::vec::Vec;
 
@@ -432,8 +432,9 @@ pub struct CacheStats {
 /// No slot: the end of the eviction order.
 const NO_SLOT: usize = usize::MAX;
 
-/// Upper bound of the hint table.
-const MAX_HINTS: usize = 4096;
+/// Upper bound of the hint table: 64 KiB. Below it there is one hint for each
+/// block that fits in the cache.
+const MAX_HINTS: usize = 1 << 14;
 
 #[derive(Clone, Debug)]
 struct CacheEntry<V> {
@@ -462,7 +463,9 @@ pub struct BlockCache<V> {
     /// length is a power of two.
     hints: Vec<u32>,
     page_index: BTreeMap<u64, Vec<BlockKey>>,
-    asid_index: BTreeMap<u16, Vec<BlockKey>>,
+    /// One address space can hold every block of the cache, so taking out one
+    /// key must not walk the others.
+    asid_index: BTreeMap<u16, BTreeSet<BlockKey>>,
     stats: CacheStats,
     log_removals: bool,
     removed: Vec<V>,
@@ -612,7 +615,7 @@ impl<V> BlockCache<V> {
         for page in span.pages() {
             self.page_index.entry(page).or_default().push(key);
         }
-        self.asid_index.entry(key.asid).or_default().push(key);
+        self.asid_index.entry(key.asid).or_default().insert(key);
         self.stats.insertions = self.stats.insertions.saturating_add(1);
         evicted
     }
@@ -921,7 +924,7 @@ impl<V> BlockCache<V> {
     fn remove_from_asid_index(&mut self, key: BlockKey) {
         let mut remove_bucket = false;
         if let Some(keys) = self.asid_index.get_mut(&key.asid) {
-            keys.retain(|&k| k != key);
+            keys.remove(&key);
             remove_bucket = keys.is_empty();
         }
         if remove_bucket {
@@ -1005,7 +1008,10 @@ mod tests {
     }
 
     /// Drives a cache and [`ListCache`] with the same calls. Few addresses share
-    /// the hints, two modes and two address spaces share an address.
+    /// the hints, two modes, two address spaces and two epochs share an address.
+    /// Counts the lookups whose hint names another block, so that the comparison
+    /// is known to reach them: one with the same place in the hint table, and one
+    /// with another place, which got the slot after the hinted block left it.
     fn compare_with_a_list(capacity: usize, policy: EvictionPolicy) {
         let mut cache = BlockCache::new(capacity, policy);
         let mut list = ListCache {
@@ -1014,13 +1020,14 @@ mod tests {
             blocks: Vec::new(),
         };
         let mut random = 0x1234_5678_u32;
+        let (mut shared_hints, mut reused_slots) = (0_u32, 0_u32);
         for step in 0..20_000_u32 {
             random = random.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
             let bits = random >> 8;
             let pc = u64::from(bits & 0x1F) * 0x404;
             let mode = (bits >> 5) & 1;
             let asid = u16::from((bits >> 6) & 1 != 0);
-            let key = BlockKey::new(pc, mode, asid, 1);
+            let key = BlockKey::new(pc, mode, asid, 1 + ((bits >> 16) & 1));
             let span = PageSpan::from_range(pc, 0x200, 10);
             match (bits >> 8) & 0xFF {
                 0 => {
@@ -1042,6 +1049,16 @@ mod tests {
                     assert_eq!(cache.insert(key, span, step), evicted, "step {step}");
                 }
                 _ => {
+                    let index = cache.hint_index(&key);
+                    if let Some(Some(hinted)) = cache.slots.get(cache.hints[index] as usize)
+                        && hinted.key != key
+                    {
+                        if cache.hint_index(&hinted.key) == index {
+                            shared_hints += 1;
+                        } else {
+                            reused_slots += 1;
+                        }
+                    }
                     let found = list.get(key);
                     assert_eq!(cache.peek(&key).copied(), found, "step {step}");
                     assert_eq!(cache.get(&key).copied(), found, "step {step}");
@@ -1051,6 +1068,10 @@ mod tests {
             assert_eq!(cache.verify_internal_consistency(), Ok(()), "step {step}");
         }
         assert!(cache.stats().evictions > 100 && cache.stats().hits > 100);
+        assert!(
+            shared_hints > 100 && reused_slots > 100,
+            "{shared_hints} shared hints, {reused_slots} reused slots"
+        );
     }
 
     #[test]

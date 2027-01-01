@@ -143,6 +143,11 @@ ROM source can change independently of the visible PIO page.
    reset mapping, expansion, serial attachments, removable media,
    external interrupts and sound feeds. Prove an empty Arcade endpoint
    never clocks a retail drive or returns a controller ID.
+   Two parts of this step wait. No Capcom ZN board uses DMA5, so its
+   endpoint comes with the first board that does, on the event-driven
+   loop. The 1024-row video memory of the COH-1002C and later boards
+   comes after the GPU speed work, as one change. Until then ZN-1 targets
+   the COH-1000C games.
 3. **Make pending work representable.** The retail runner can exceed
    its requested clocks, yielding between instructions or every 512
    clocks during stops. Most DMA effects occur up front

@@ -511,6 +511,7 @@ fn settings_sidebar_opens_from_the_toolbar() {
         master_volume: Some(volume),
         audio_latency: None,
         save_diagnostic_logs: None,
+        console_window: None,
         enhanced_psg_running: None,
         ngcd_card_prep: None,
         achievements: None,
@@ -660,6 +661,7 @@ fn a_launch_shows_loading_on_its_entry_and_in_the_status_bar() {
             title: "Comet Courier".into(),
             game: Some(GameId(2)),
             elapsed,
+            cloud_file: None,
         })
     };
     let model = ShellModel::default();
@@ -688,6 +690,28 @@ fn a_launch_shows_loading_on_its_entry_and_in_the_status_bar() {
     let state = gallery.settled(model);
     state.node(Role::Label, "Loading Comet Courier… 3 s");
     state.dump("launching");
+
+    // A file that is only in the cloud is named, and the player can give up.
+    gallery.shell.set_launching(Some(Launching {
+        cloud_file: Some("Comet Courier.chd".into()),
+        ..launching(75.).unwrap()
+    }));
+    let state = gallery.settled(model);
+    state.node(
+        Role::Label,
+        "Loading Comet Courier… 75 s, downloading Comet Courier.chd from the cloud",
+    );
+    state.dump("launching-cloud");
+    let click = state.click(Role::Button, "Cancel launch");
+    let clicked = gallery.frame(model, [click], |_, _| {});
+    assert!(
+        clicked
+            .output
+            .commands
+            .contains(&ShellCommand::CancelLaunch),
+        "{:?}",
+        clicked.output.commands
+    );
 
     gallery.shell.library.view.mode = ViewMode::Grid;
     let grid = gallery.settled(model);
@@ -1346,6 +1370,7 @@ fn svp_clock_row_is_per_game_svp_only_and_integrity_locked() {
             master_volume: None,
             audio_latency: None,
             save_diagnostic_logs: None,
+            console_window: None,
             enhanced_psg_running: None,
             ngcd_card_prep: None,
             achievements: None,
@@ -3052,6 +3077,7 @@ fn atari_2600_cartridge_page_offers_schemes_and_says_which_one_runs() {
         master_volume: None,
         audio_latency: None,
         save_diagnostic_logs: None,
+        console_window: None,
         enhanced_psg_running: None,
         ngcd_card_prep: None,
         achievements: None,
@@ -3111,6 +3137,7 @@ fn atari_2600_settings_page_lists_the_console_rows() {
         master_volume: None,
         audio_latency: None,
         save_diagnostic_logs: None,
+        console_window: None,
         enhanced_psg_running: None,
         ngcd_card_prep: None,
         achievements: None,
@@ -3164,6 +3191,7 @@ fn atari_2600_controllers_page_offers_the_pointing_devices_and_the_keyboard() {
         "Atari mouse",
         "Amiga mouse",
         "MindLink",
+        "XG-1 light gun",
         "CompuMate keyboard",
     ] {
         assert!(
@@ -3209,6 +3237,7 @@ fn atari_2600_controllers_page_offers_the_pointing_devices_and_the_keyboard() {
         master_volume: None,
         audio_latency: None,
         save_diagnostic_logs: None,
+        console_window: None,
         enhanced_psg_running: None,
         ngcd_card_prep: None,
         achievements: None,
@@ -3289,6 +3318,7 @@ fn the_pocket_bios_settings_controls_and_refusal_screens() {
     };
     let bios = BiosPage {
         images: vec![],
+        scan: None,
         folder: "/home/player/TopEmu/BIOS".into(),
         folder_overridden: false,
         note: None,
@@ -3372,6 +3402,7 @@ fn the_pocket_bios_settings_controls_and_refusal_screens() {
         master_volume: None,
         audio_latency: None,
         save_diagnostic_logs: None,
+        console_window: None,
         enhanced_psg_running: None,
         ngcd_card_prep: None,
         achievements: None,
@@ -3652,6 +3683,7 @@ fn the_pocket_lcd_settings_are_on_the_console_page() {
         master_volume: None,
         audio_latency: None,
         save_diagnostic_logs: None,
+        console_window: None,
         enhanced_psg_running: None,
         ngcd_card_prep: None,
         achievements: None,
@@ -4321,6 +4353,7 @@ fn the_pocket_hle_bios_setting_states_its_limits_and_locks_under_integrity() {
         master_volume: None,
         audio_latency: None,
         save_diagnostic_logs: None,
+        console_window: None,
         enhanced_psg_running: None,
         ngcd_card_prep: None,
         achievements: None,
@@ -5319,6 +5352,7 @@ fn ngcd_universe_card_prep_button_emits_edit_and_respects_busy_and_running_state
         master_volume: None,
         audio_latency: None,
         save_diagnostic_logs: None,
+        console_window: None,
         enhanced_psg_running: None,
         ngcd_card_prep,
         achievements: None,
@@ -5430,6 +5464,7 @@ fn audio_latency_page_renders_fallback_and_emits_target_edit() {
             fallback: Some(AudioBufferFallback::DeviceBufferTooLarge),
         }),
         save_diagnostic_logs: None,
+        console_window: None,
         enhanced_psg_running: None,
         ngcd_card_prep: None,
         achievements: None,
@@ -5641,6 +5676,7 @@ fn the_game_boy_bios_settings_controls_and_refusal_screens() {
     let (global, per_game) = (BTreeMap::new(), BTreeMap::new());
     let bios = BiosPage {
         images: vec![],
+        scan: None,
         folder: "/home/player/TopEmu/BIOS".into(),
         folder_overridden: false,
         note: Some(
@@ -5731,6 +5767,7 @@ fn the_game_boy_bios_settings_controls_and_refusal_screens() {
         master_volume: None,
         audio_latency: None,
         save_diagnostic_logs: None,
+        console_window: None,
         enhanced_psg_running: None,
         ngcd_card_prep: None,
         achievements: None,
@@ -7020,6 +7057,7 @@ fn jaguar_bios_settings_and_controls_screens() {
     // A first start: nothing is in the BIOS folder yet.
     let bios = BiosPage {
         images: vec![],
+        scan: None,
         folder: "/home/player/TopEmu/BIOS".into(),
         folder_overridden: false,
         note: None,
@@ -7115,6 +7153,7 @@ fn jaguar_bios_settings_and_controls_screens() {
             master_volume: None,
             audio_latency: None,
             save_diagnostic_logs: None,
+            console_window: None,
             enhanced_psg_running: None,
             ngcd_card_prep: None,
             achievements: None,
@@ -7945,6 +7984,7 @@ fn the_controls_page_shows_a_clickable_key_panel_above_the_key_list() {
         master_volume: None,
         audio_latency: None,
         save_diagnostic_logs: None,
+        console_window: None,
         enhanced_psg_running: None,
         ngcd_card_prep: None,
         achievements: None,

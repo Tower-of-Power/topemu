@@ -1128,7 +1128,8 @@ and `{"key":"1","pressed":false}` to release it. Port numbers start at 0.
 
 | System | Controls in addition to up, down, left and right | `input.console` |
 | --- | --- | --- |
-| `a26` | `b` for fire. With paddles, `b` and `a` are their buttons, and `knobs` places them (see below). | `reset`, `select`, and for the switches that stay in place `left_difficulty_a`, `left_difficulty_b`, `right_difficulty_a`, `right_difficulty_b` |
+| Arcade driving cabinet | `left` and `right` turn the wheel, `r` and `l` press the accelerator and the brake fully, `b` for lights, `a` for the wiper, `start`. No up and down. | `coin1`–`coin4`, `start1`, `service`, `test` |
+| `a26` | `b` for fire. With paddles, `b` and `a` are their buttons, and `knobs` places them (see below). With a keypad, digits, `*`, `#`. With a driving controller, `b` for fire, and `left` and `right` turn it. | `reset`, `select`, and for the switches that stay in place `left_difficulty_a`, `left_difficulty_b`, `right_difficulty_a`, `right_difficulty_b` |
 | `a52` | `fire` (lower), `upper-fire`, digits, `*`, `#`, `start`, `pause`, `reset` | `start`, `pause`, `reset` on the first CX52 |
 | `a8` | `fire`, `start`, `select`, `option`, `reset` | `start`, `select`, `option`, `reset` |
 | `coleco` | `fire` (left), `right-fire`, digits, `*`, `#` | None |
@@ -1141,7 +1142,37 @@ A 2600 jack with paddles takes `knobs`, as in
 `{"buttons":["b"],"knobs":[20000,32768]}`: the places of its two paddles,
 0 through 65535. They stay there until the next `knobs`, and start in the
 middle. To hold `left` or `right` keeps the first paddle at that end, and
-`up` or `down` the second.
+`up` or `down` the second. Some games give player one the second paddle.
+
+A 2600 driving controller turns one step after each field while `left` or
+`right` is held. It has no end, so it takes no place in `axes`. Four steps are
+one period of its two pins.
+A 2600 keypad takes only its twelve keys, by name. They are not in `mask`.
+
+A wheel has a travel time. It starts to turn after the first field and needs
+eight more fields from the centre to a stop, and the same time back, as with a
+key on the desktop. A game can ignore a wheel that jumps.
+
+`axes` puts an analog control at an exact place, in the range that its device
+declares: `{"axes":{"steering":64,"accelerator":255}}`. It can go with
+`buttons` or alone. The places stay during `input.tap`, a reset and a slot of
+`state.save`, and the next `input.set` releases them. A button that moves the
+same axis wins while it is held. A control with a travel time, as the wheel,
+goes to its place at that speed. The handlebar of Paperboy has `x` and `y`, 16
+through 240 with 128 at rest, and up and down move its `y`. An error names the
+axes of the port and their ranges.
+
+An Atari 2600 jack with the XG-1 light gun takes `axes` too:
+`{"buttons":["b"],"axes":{"x":80,"y":96}}` aims at that pixel of the picture,
+counted from the top left corner of a screenshot without scaling, and pulls
+the trigger. `x` is 0 through 159, `y` is 0 through the height of the picture
+less 1, and both are needed. An `input.set` without `axes` points the gun away from the
+screen. Put the gun in a jack with the option `a2600_port_1` or `a2600_port_2`
+set to `lightgun`; a game that the catalogue lists with the gun has it already.
+
+A Saturn, Nintendo 64 or CD-i port takes the RetroPad names of the buttons
+that its device declares. The Nintendo 64 stick stays centred, and a CD-i
+pointer does not move.
 
 Atari console presses last for `step_frames` (1 through 600, default 1).
 The release is submitted at the stopping cut, even on a breakpoint.

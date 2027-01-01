@@ -29,3 +29,6 @@
 41323643 5 da389b39e4cde986
 # Atari 2600 ARM boards (DPC+, CDF, CDFJ, CDFJ+): music, registers, ARM time and stall state added to the cartridge chunk (ADR-0020, I-ARMCART).
 41323643 6 b05c877838cb4358
+# Atari 2600 XG-1 light gun: its input kind, and the gun of each jack beside the shared jack chunk (ADR-0020).
+41323630 5 a4e6a12a05f6db90
+41323647 1 29cc569ea99b1c80

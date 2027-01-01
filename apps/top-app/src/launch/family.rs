@@ -4,6 +4,7 @@
 
 use std::{io, path::Path};
 
+use top_activity::{small_step, step};
 use top_content::{Family, FamilyResolution, MediumId, Profile, Source};
 use top_runtime::{
     attachment::{Change, Placed, image_medium, read_image, slot_stem},
@@ -122,13 +123,15 @@ pub(crate) fn stage_set(
     saved_key: Option<&str>,
 ) -> Option<Result<Staged, Refusal>> {
     let firmware = folders.path(DataFolder::Bios, config);
+    let cache = super::ngcd::stream_options(folders, config).cache_dir;
+    let cache = cache.as_deref();
     let (family, result) = if source.merged_set_name().is_some() {
         if forced.is_some_and(|family| family != Family::Arcade) {
             return None;
         }
         (
             Family::Arcade,
-            top_runtime::family::arcade::merged_content(source, &firmware),
+            top_runtime::family::arcade::merged_content(source, &firmware, cache),
         )
     } else {
         if source.member.is_some() {
@@ -141,7 +144,7 @@ pub(crate) fn stage_set(
                     return None;
                 }
                 runtime
-                    .whole_set(&source.path, &firmware, config, forced.is_some())
+                    .whole_set(&source.path, &firmware, config, forced.is_some(), cache)
                     .map(|r| (family, r))
             })?
     };
@@ -153,8 +156,8 @@ pub(crate) fn stage_set(
                 Problem::family(family, error),
             )
         })?;
-        let bytes = match content.medium(FIRST) {
-            Some(Medium::Bytes(image)) => image.to_vec(),
+        let bytes = match content.medium(FIRST).and_then(Medium::bytes) {
+            Some(image) => image.to_vec(),
             None => Vec::new(),
         };
         let key = saved_key.map_or_else(|| primary_key(&content), str::to_owned);
@@ -192,10 +195,12 @@ pub(super) fn stage_saturn_disc(
         )?
     };
     let key = top_runtime::content_key::saturn_disc(probe.disc.fingerprint());
+    let firmware = step!(Firmware, "Find and read the {} firmware", family.label());
     let disc = top_runtime::family::starting(family)
         .expect("a declared start")
         .prepare_disc(config, &folders.path(DataFolder::Bios, config), &probe.disc)
         .map_err(|error| Refusal::new(source, Some(key.clone()), Problem::family(family, error)))?;
+    drop(firmware);
     let automatic = probe.evidence.identification
         == top_content::DiscIdentification::Identified(top_content::DiscFamily::Saturn);
     stage_prepared(
@@ -216,6 +221,7 @@ pub(super) fn stage_saturn_disc(
         Ready {
             id: disc.id,
             line: None,
+            disc: Some(probe.disc.toc().clone()),
             start: disc.start,
         },
     )
@@ -224,6 +230,7 @@ pub(super) fn stage_saturn_disc(
 struct Ready {
     id: top_content::ContentId,
     line: Option<String>,
+    disc: Option<top_runtime::mdcd::CdToc>,
     start: Box<dyn FamilyStart>,
 }
 
@@ -240,6 +247,7 @@ fn stage_content(
     let runtime = top_runtime::family::starting(family).expect("a declared start");
     let refuse = |problem| Refusal::new(&source, Some(key.clone()), problem);
     let failed = |error: io::Error| refuse(load_error::from_start(&error, &source.path));
+    let firmware = small_step!(Firmware, "Find and read the {} firmware", family.label());
     let start = runtime
         .prepare(&StartRequest {
             config,
@@ -251,6 +259,7 @@ fn stage_content(
             StartError::Start(error) => failed(error),
             error => refuse(Problem::family(family, error)),
         })?;
+    drop(firmware);
     let line = crate::family::of(family)
         .medium_line(config, &key, &content)
         .map(|(line, _)| line);
@@ -264,6 +273,7 @@ fn stage_content(
         Ready {
             id: content.id,
             line,
+            disc: None,
             start,
         },
     )
@@ -279,6 +289,7 @@ fn stage_prepared(
     Ready {
         id: content_id,
         line,
+        disc,
         mut start,
     }: Ready,
 ) -> Result<Staged, Refusal> {
@@ -297,7 +308,9 @@ fn stage_prepared(
         start.set_clock(super::clock::start(fixed).map_err(&failed)?);
     }
     // A trial start, so that a refusal leaves the running game alone.
+    let trial = step!(Game, "Try to build the {}", family.label());
     start.session().map_err(&failed)?;
+    drop(trial);
     // MVS shares the Neo Geo settings namespace. Only the legacy folder
     // journal needs a plain digest. Cabinet/card data stays in the MVS store.
     let folder_key = if family == Family::Arcade && content_id.media.iter().any(|m| m.role == "mvs")
@@ -316,6 +329,7 @@ fn stage_prepared(
             .map_err(&failed)?;
     }
 
+    let saves = small_step!(States, "Check the saves of the game");
     let mut unfit = None;
     for (name, expected) in start.expected_saves().map_err(&failed)? {
         let dir = folders.path(DataFolder::Saves, config);
@@ -324,6 +338,7 @@ fn stage_prepared(
             break;
         }
     }
+    drop(saves);
 
     let mut board = super::system_status(resolution);
     let facts = start.facts();
@@ -364,6 +379,7 @@ fn stage_prepared(
         machine_key: None,
         launch: Launch::Family(Box::new(FamilyLaunch {
             start,
+            disc,
             content_id,
             unfit,
         })),
@@ -421,7 +437,7 @@ pub(crate) fn headless_set(
     top_runtime::family::FAMILIES
         .iter()
         .find_map(|&(_, runtime)| {
-            let loaded = runtime.whole_set(path, firmware, config, false)?;
+            let loaded = runtime.whole_set(path, firmware, config, false, None)?;
             Some(
                 loaded
                     .and_then(|content| {
@@ -439,8 +455,8 @@ pub(crate) fn headless_set(
 }
 
 fn primary_key(content: &Content) -> String {
-    match content.medium(FIRST) {
-        Some(Medium::Bytes(image)) => crate::game_key(image),
+    match content.medium(FIRST).and_then(Medium::bytes) {
+        Some(image) => crate::game_key(image),
         None => content.id.set_key(content.id.profile.key()),
     }
 }

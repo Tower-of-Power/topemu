@@ -3,6 +3,7 @@
 [crates.top-app]
 deps = [
     "top-achievements",
+    "top-activity",
     "top-cheats",
     "top-content",
     "top-gfx",

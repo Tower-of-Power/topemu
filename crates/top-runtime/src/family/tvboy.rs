@@ -87,11 +87,11 @@ impl FamilyRuntime for TvBoy {
         true
     }
 
-    fn check_medium(&self, role: &str, Medium::Bytes(bytes): &Medium) -> Result<(), StartError> {
+    fn check_medium(&self, role: &str, medium: &Medium) -> Result<(), StartError> {
         if role != "cartridge" {
             return Err(StartError::NoSlot { role: role.into() });
         }
-        if bytes.len() != size_of::<top_core::tvboy::cpu::Rom>() {
+        if medium.bytes_for(role)?.len() != size_of::<top_core::tvboy::cpu::Rom>() {
             return Err(invalid("TV Boy requires a 4096-byte cartridge program"));
         }
         Ok(())
@@ -202,7 +202,7 @@ fn read_mask(start: &StartRequest<'_>, image: Image) -> Result<(Firmware, PathBu
     let path = start
         .chosen_firmware(image.slot)
         .or_else(|| {
-            let folder = Folder::scan(start.firmware).ok()?;
+            let folder = Folder::scan_for(start.firmware, &[image.slot]).ok()?;
             Some(folder.detected(image.slot)?.path.clone())
         })
         .ok_or_else(missing)?;
@@ -274,6 +274,7 @@ impl FamilyStart for Start {
             model: Some(match self.cartridge.variant() {
                 Variant::Mc6801U4 => "TV Boy (MC6801U4)",
                 Variant::Hd6801V0P => "TV Boy (HD6801V0P)",
+                Variant::Mc6803 => "MC6803",
             }),
             firmware: vec![(self.image, Some(self.path.clone()))],
             hardware: vec![(MCU_KEY, self.source.clone())],

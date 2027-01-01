@@ -258,18 +258,32 @@ fn a2600_retail_reset() {
 }
 
 fn compare_chunks(rom: &[u8], cuts: &[u64], expected: Option<(u64, FieldEnd)>) {
-    let mut machines = [boot(Config::default(), rom), boot(Config::default(), rom)];
+    compare_inputs(Config::default(), &[], rom, cuts, expected);
+}
+
+/// Run the catch-up and the one-clock reference side by side through `inputs`.
+fn compare_inputs(
+    config: Config,
+    inputs: &[(u64, io::Input)],
+    rom: &[u8],
+    cuts: &[u64],
+    expected: Option<(u64, FieldEnd)>,
+) {
+    let mut machines = [boot(config, rom), boot(config, rom)];
     let mut traces =
         core::array::from_fn::<_, 2, _>(|_| Inspect::trace(Trace::default(), TableKind::Exact));
     let mut arenas = [Arenas::new(), Arenas::new()];
     for m in &mut machines {
         m.a2600_submit_switch(Time::md(7042), ConsoleSwitch::Select, true)
             .unwrap();
+        for &(at, input) in inputs {
+            m.a2600_submit_input(Time::md(at), input).unwrap();
+        }
     }
     let mut from = 0;
     for &to in cuts {
         // Only the catch-up side crosses a positional save/restore at every cut.
-        let mut restored = boot(Config::default(), rom);
+        let mut restored = boot(config, rom);
         restored
             .a2600_decode(&positional(&machines[0]), &mut restored.state_scratch())
             .unwrap();
@@ -363,6 +377,36 @@ fn a2600_video_catch_up_matches_reference() {
         &[LINE_TICKS, MAX_FIELD_TICKS - 1, MAX_FIELD_TICKS + CPU_TICKS],
         Some((MAX_FIELD_TICKS, FieldEnd::Forced675)),
     );
+}
+
+#[test]
+fn a2600_light_guns_see_the_same_beam_as_the_reference() {
+    // COLUBK $2E, then the input latches on and off around the reads of both
+    // trigger pins, so a pulse can begin and end anywhere in a run.
+    let rom = program(&[
+        0xa9, 0, 0x85, 1, 0xa9, 0x2e, 0x85, 9, 0xa5, 12, 0x85, 0x80, 0xa9, 0x40, 0x85, 1, 0xa5, 12,
+        0xa5, 13, 0x85, 0x81, 0xa9, 0, 0x85, 1, 0x4c, 8, 0xf0,
+    ]);
+    let config = Config {
+        controllers: [Controller::LightGun; 2],
+        ..Config::default()
+    };
+    let aim = |port, x, y, offscreen, trigger| io::Input::Gun {
+        port,
+        x,
+        y,
+        offscreen,
+        trigger,
+    };
+    let inputs = [
+        (0, aim(0, 80, 6, false, false)),
+        (0, aim(1, 0, 3, false, true)),
+        (5 * LINE_TICKS + 777, aim(0, 100, 6, false, true)),
+        (9 * LINE_TICKS + 5, aim(1, 0, 0, true, false)),
+    ];
+    let mut cuts = Vec::from([1]);
+    cuts.extend((1..14 * 5).map(|n| n * LINE_TICKS / 5 + n % COLOUR_TICKS));
+    compare_inputs(config, &inputs, &rom, &cuts, None);
 }
 
 fn render_to(m: &mut System<A2600>, to: u64, output: &mut FieldWriter<'_>) {

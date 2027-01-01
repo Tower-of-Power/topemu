@@ -29,7 +29,6 @@ pub mod decode;
 pub mod eeprom;
 pub mod expansion;
 pub mod guest;
-pub mod gun;
 pub mod io;
 pub mod launch;
 pub mod ports;

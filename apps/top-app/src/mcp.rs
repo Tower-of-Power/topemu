@@ -18,8 +18,8 @@ use tempfile::TempDir;
 use top_content::{Family, Source};
 use top_gfx::{Rotation, reference::Reference};
 use top_host_api::{
-    DeviceInput, DevicePath, DomainId, HostEvent, HostEventKind, StopReason, TapeStatus, Time,
-    Ym2610VgmCapture,
+    DeviceControls, DeviceInput, DevicePath, DomainId, HostEvent, HostEventKind, StopReason,
+    TapeStatus, Time, Ym2610VgmCapture,
 };
 use top_mcp::{
     AudioChunk, AvSummary, LoadRequest, Machine, MachineInfo, MoviePlayback, MovieRequest, Opener,
@@ -749,6 +749,23 @@ impl Machine for Session {
 
     fn cut(&self) -> Time {
         self.game.runtime.status().cut
+    }
+
+    fn device(&self, path: DevicePath) -> Option<(&'static DeviceControls, DeviceInput)> {
+        let reply = self.game.runtime.device(path).ok()?;
+        reply.recv_timeout(TIMEOUT).ok()?
+    }
+
+    fn a2600_gun(&self, port: u32) -> Option<[u16; 2]> {
+        let status = self.game.runtime.status();
+        let device = match port {
+            0 => status.port_one_device,
+            1 => status.port_two_device,
+            _ => None,
+        };
+        (device == Some(top_session::A2600_LIGHT_GUN))
+            .then_some(status.a2600_gun)
+            .flatten()
     }
 
     fn run_field(&mut self) -> Result<Option<StopReason>> {

@@ -159,8 +159,10 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                     self.settings_window.game().unwrap_or_default(),
                     &save_dir,
                 );
-                self.options.set_ngcd_status(status);
-                status.universe_cdz_blank_card
+                status.is_some_and(|status| {
+                    self.options.set_ngcd_status(status);
+                    status.universe_cdz_blank_card
+                })
             } else {
                 false
             };
@@ -351,6 +353,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                 title: pending.title.clone(),
                 game: pending.game,
                 elapsed: now.saturating_sub(pending.started).as_secs_f64(),
+                cloud_file: self.cloud_file(),
             });
         self.shell.set_launching(launching);
         self.shell.set_compare(self.compare_model());
@@ -603,6 +606,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                 let audio = screen_two.or(status).map(|status| status.audio);
                 let settings = SettingsModel {
                     save_diagnostic_logs: Some(config.save_diagnostic_logs),
+                    console_window: Some(crate::console::wanted()),
                     enhanced_psg_running: self.game.as_ref().and_then(|game| game.enhanced_psg),
                     ngcd_card_prep,
                     solar_light: self
