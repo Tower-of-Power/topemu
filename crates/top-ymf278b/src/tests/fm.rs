@@ -600,8 +600,8 @@ fn metal_sounds_mix_the_phases_of_operators_13_and_17() {
     key(&mut bench, 8, 0x2a3, 4, false);
     bench.fm(0xbd, 0x22);
     for count in 1..2_000_u32 {
-        let hat = count * (0x155 << 5) % TURN >> 10;
-        let cymbal = count * (0x2a3 << 4) % TURN >> 10;
+        let hat = (count * (0x155 << 5) % TURN) >> 10;
+        let cymbal = (count * (0x2a3 << 4) % TURN) >> 10;
         let bit = |value: u32, index: u32| value >> index & 1;
         let select = (bit(hat, 2) ^ bit(hat, 7)) | bit(hat, 3) | (bit(cymbal, 3) ^ bit(cymbal, 5));
         let expected = if select == 0 {
