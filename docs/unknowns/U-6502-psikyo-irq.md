@@ -32,5 +32,5 @@ lanes and values, then overlap a Yamaha timer expiry. Record readback and reasse
 
 ## Current implementation choice
 
-No Psikyo driver yet. Use separate pending sources in comparison tests. No synthetic speed
-bit.
+`crates/top-arcade-psikyo-sh2/src/event.rs` keeps one pending bit per source. The control
+register is not connected yet. No synthetic speed bit.

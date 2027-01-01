@@ -63,6 +63,7 @@ use top_time::Time;
 mod cart_cipher;
 mod cart_m2;
 pub(super) mod channel_2;
+mod free_clocks;
 mod gd_rom;
 mod mie_ram;
 
