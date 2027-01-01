@@ -107,6 +107,7 @@ fn start(variant: Variant, seed: &mut u32) -> (V60, Flat) {
     }
     bytes.truncate(SIZE);
     let mut cpu = V60::new(variant);
+    cpu.find_turns(true);
     cpu.state.regs.pc = noise(seed);
     for reg in &mut cpu.state.regs.r {
         *reg = noise(seed) >> (noise(seed) & 31);
@@ -188,6 +189,7 @@ fn whole_transfers_leave_the_state_of_single_strobes() {
 /// Flat memory of zeroes with a program at 100 hex.
 fn loaded(program: &[u8]) -> (V60, Flat) {
     let mut cpu = V60::new(SMALL);
+    cpu.find_turns(true);
     cpu.state.regs.pc = 0x100;
     cpu.state.regs.r[1] = 100;
     let mut bytes: Vec<u8> = core::iter::repeat_n(0, SIZE).collect();
@@ -196,6 +198,8 @@ fn loaded(program: &[u8]) -> (V60, Flat) {
         bytes,
         source: 0,
         refused: 0,
+        reads: 0,
+        writes: 0,
     };
     (cpu, flat)
 }
@@ -369,4 +373,14 @@ fn a_run_stops_where_a_loop_begins_again() {
     }
     assert!((1..8).all(|_| !cpu.turns.retired(9, 4)));
     assert!(cpu.turns.retired(9, 4));
+
+    // A board that does not ask for turns gets none, not even for a halt.
+    for program in [&FLAG[..], &[0]] {
+        let (mut cpu, mut memory) = loaded(program);
+        cpu.find_turns(false);
+        let passed = cpu.run(&mut memory, 10_000);
+        // The last transfer may not fit in the run.
+        assert_eq!(passed > 9_900, program.len() > 1);
+        assert!(!cpu.looping());
+    }
 }

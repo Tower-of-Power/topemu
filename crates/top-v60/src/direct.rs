@@ -46,6 +46,8 @@ pub trait Direct {
 /// How often the program came back to one instruction. This only tells when
 /// to ask for a period. The result of the CPU does not depend on it.
 pub(super) struct Turns {
+    /// The board wants to know. Off until [`V60::find_turns`].
+    on: bool,
     pc: u32,
     count: u8,
     need: u8,
@@ -54,6 +56,7 @@ pub(super) struct Turns {
 impl Default for Turns {
     fn default() -> Self {
         Self {
+            on: false,
             pc: 0,
             count: 0,
             need: Self::FIRST,
@@ -83,7 +86,7 @@ impl Turns {
     /// Note an instruction that led from one address to another. Returns
     /// whether the program has now come back often enough.
     pub(super) fn retired(&mut self, from: u32, to: u32) -> bool {
-        if to > from {
+        if !self.on || to > from {
             return false;
         }
         if to != self.pc {
@@ -136,10 +139,28 @@ impl V60 {
         strobes - left
     }
 
+    /// Look for waiting loops in [`V60::run`], or stop that. It is off at
+    /// first. This is a choice of the board and no part of the state.
+    pub fn find_turns(&mut self, on: bool) {
+        self.turns = Turns {
+            on,
+            ..Turns::default()
+        };
+    }
+
+    #[must_use]
+    pub const fn finds_turns(&self) -> bool {
+        self.turns.on
+    }
+
     /// Whether [`V60::period`] is worth a call: the CPU is halted or stopped,
     /// or the program has just come back to the same instruction again.
+    /// Always false while [`V60::find_turns`] is off.
     #[must_use]
     pub fn looping(&self) -> bool {
+        if !self.turns.on {
+            return false;
+        }
         let state = &self.state;
         match state.flight.phase {
             Phase::Idle => {

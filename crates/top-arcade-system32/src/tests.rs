@@ -732,11 +732,13 @@ fn against_model(rom: &Regions, code: &[u8], list: &[u8]) -> [Synced<Board>; 2] 
 }
 
 /// Play on the first board gives the samples and the savestate of the model
-/// on the second one after each run. Returns the events of the model.
+/// on the second one after each run. One run in three leaves the waiting
+/// loops to the strobes. Returns the events of the model.
 fn compare(boards: &mut [Synced<Board>; 2], runs: &[u64]) -> Vec<(u64, Event)> {
     let mut seen = Vec::new();
     let [play, model] = boards;
-    for &ticks in runs {
+    for (i, &ticks) in runs.iter().enumerate() {
+        play.sys.set_balanced(i % 3 != 1);
         let at = model.sys.tick();
         let mut samples = Vec::new();
         play.sys

@@ -6,7 +6,8 @@
 //! - **Replaces:** the loop of `Board::advance`, which visits every crystal
 //!   tick, and `Hardware::sound_edge`, which visits every Z80 clock.
 //! - **Class:** Proved. State, picture and sound are the same at every cut.
-//! - **Off switch:** `Board::advance`.
+//! - **Off switch:** `Board::advance`. Guard 5 has its own one,
+//!   `Board::set_balanced`, which is off in the Accurate profile (ADR-0076).
 //! - **Check:** the tests of `tests.rs` that run both on the same programs.
 //!
 //! ## Guard
