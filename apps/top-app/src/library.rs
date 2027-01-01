@@ -50,7 +50,11 @@ pub(crate) use scanner::Scanner;
 #[cfg(test)]
 use std::thread;
 
-use crate::pairing::{Overrides, Pair};
+use crate::{
+    launch::report::file_name,
+    pairing::{Overrides, Pair},
+};
+use top_activity::small_step;
 use top_content::{
     ArchiveFormat, DiscFamily, Family, FamilyCandidates, FamilyError, Foreign, HEAD, Source,
     identify,
@@ -301,6 +305,7 @@ fn inspect(
         }
         return found;
     }
+    let _step = small_step!(Library, "Look into {}", file_name(path));
     let mut found = FileEntry {
         stamp,
         revision: options.revision,

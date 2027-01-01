@@ -131,7 +131,13 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
     }
 
     pub(super) fn diagnostic(&self, message: std::fmt::Arguments<'_>) {
-        top_activity::report(Level::Info, Area::App, message);
+        self.diagnostic_as(Level::Info, Area::App, message);
+    }
+
+    /// Like [`Self::diagnostic`], with the place of the line in the console
+    /// window.
+    pub(super) fn diagnostic_as(&self, level: Level, area: Area, message: std::fmt::Arguments<'_>) {
+        top_activity::report(level, area, message);
         if let Some(log) = self
             .game
             .as_ref()

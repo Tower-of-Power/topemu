@@ -21,6 +21,7 @@ use std::{
     time::Duration,
 };
 
+use top_activity::{Area, Level};
 use top_content::{Locator, Source};
 use top_runtime::{Clock as _, attachment::Attachment, config::Config, input::InputProvider};
 use top_ui::game_list::GameId;
@@ -184,6 +185,17 @@ pub(super) fn staging_changed(old: &Config, new: &Config) -> bool {
         || old.game_boards != new.game_boards
 }
 
+/// How much a line of the launch log matters in the console window.
+fn launch_level(line: &str) -> Level {
+    if line.starts_with("Launch failed") || line.starts_with("Runtime stopped") {
+        Level::Error
+    } else if line.starts_with("Launch slow") {
+        Level::Warn
+    } else {
+        Level::Info
+    }
+}
+
 impl<I: InputProvider + Clone + 'static> Desktop<I> {
     /// Discard publication rights, without waiting for or stopping the worker.
     pub(super) fn discard_load(&mut self, reason: &'static str) {
@@ -271,7 +283,11 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
         let _write = self.load_trace.step("launch_log_write");
         // One event per line, whatever a path or an error contains.
         let line = crate::load_error::one_line(&message.to_string(), LOG_LINE_CHARS);
-        super::say(&line);
+        crate::diagnostic_log::console_as(
+            launch_level(&line),
+            Area::Game,
+            format_args!("topemu: {line}"),
+        );
         if self.config.settings.save_diagnostic_logs
             && let Err(error) = crate::diagnostic_log::launch_event(
                 &self.diagnostic_directory(),
@@ -749,6 +765,16 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_failed_launch_is_an_error_in_the_console_window() {
+        assert_eq!(
+            launch_level("Launch failed: game kind=io: no"),
+            Level::Error
+        );
+        assert_eq!(launch_level("Launch slow: game took 9.0 s"), Level::Warn);
+        assert_eq!(launch_level("Launch started: game"), Level::Info);
+    }
 
     #[test]
     fn a_blocked_load_can_be_polled_and_abandoned_without_waiting() {

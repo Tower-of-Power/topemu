@@ -9,6 +9,8 @@
 use core::fmt;
 use core::time::Duration;
 
+use top_activity::{Address, activity, small_step};
+
 use crate::secret::wipe_bytes;
 
 /// HTTP method issued by the worker thread.
@@ -150,6 +152,35 @@ impl UreqTransport {
 
 impl HttpTransport for UreqTransport {
     fn execute(&self, request: HttpRequest) -> HttpResponse {
+        if !top_activity::enabled() {
+            return self.exchange(request);
+        }
+        // The query and the body may hold a login: only the address is said.
+        let address = Address(&request.url).to_string();
+        let method = match request.method {
+            HttpMethod::Get => "GET",
+            HttpMethod::Post => "POST",
+        };
+        let step = small_step!(Network, "{method} {address}");
+        let response = self.exchange(request);
+        drop(step);
+        let bytes = response.body.len();
+        match response.status_code {
+            HttpResponse::CLIENT_ERROR => activity!(Warn, Network, "{address}: no answer"),
+            HttpResponse::RETRYABLE_CLIENT_ERROR => {
+                activity!(Warn, Network, "{address}: no answer, it can be tried again");
+            }
+            status @ 200..=299 => {
+                activity!(Debug, Network, "{address}: status {status}, {bytes} bytes");
+            }
+            status => activity!(Warn, Network, "{address}: status {status}, {bytes} bytes"),
+        }
+        response
+    }
+}
+
+impl UreqTransport {
+    fn exchange(&self, request: HttpRequest) -> HttpResponse {
         if !self.url_permitted(&request.url) {
             return HttpResponse::with_status(
                 HttpResponse::CLIENT_ERROR,

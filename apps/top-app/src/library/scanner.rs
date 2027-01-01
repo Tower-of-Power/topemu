@@ -12,6 +12,7 @@ use std::{
     time::{Duration, Instant},
 };
 
+use top_activity::{activity, step};
 use top_content::{Locator, Source};
 use top_ui::game_list::{GameId, System};
 
@@ -19,6 +20,7 @@ use super::{
     FileEntry, FolderScan, Listed, Overrides, ScanOptions, Stamp, Walk, built_in, cache, inspect,
     open, walk,
 };
+use crate::launch::report::file_name;
 
 type Wake = Arc<dyn Fn() + Send + Sync>;
 
@@ -426,6 +428,11 @@ impl Scanner {
                         self.covered.insert(root.clone());
                     }
                     summary.games = listed_under(&self.files, &summary.path);
+                    let folder = file_name(&summary.path);
+                    if let Some(error) = &summary.error {
+                        activity!(Warn, Library, "{folder}: {error}");
+                    }
+                    activity!(Info, Library, "{folder}: {} games", summary.games);
                     self.folders.retain(|folder| folder.path != summary.path);
                     self.folders.push(summary);
                     self.dirty = true;
@@ -740,8 +747,17 @@ fn plan(jobs: Vec<(Job, Arc<AtomicBool>)>, stop: &AtomicBool) -> Option<Vec<Plan
         if removed.load(Ordering::Relaxed) {
             continue;
         }
+        let folder = file_name(&job.root);
+        let step = step!(Library, "List the files of the game folder {folder}");
         let mut walk = walk(&job.root, stop)?;
+        drop(step);
         walk.paths.retain(|path| is_candidate(path));
+        activity!(
+            Info,
+            Library,
+            "{folder}: {} files may be games",
+            walk.paths.len()
+        );
         for cue in walk.paths.iter().filter(|path| extension(path, "cue")) {
             if stop.load(Ordering::Relaxed) {
                 return None;
@@ -817,6 +833,11 @@ fn scan_batch(
         if !publish(Event::Started(job.root.clone())) {
             return;
         }
+        let _step = step!(
+            Library,
+            "Look for games in the folder {}",
+            file_name(&job.root)
+        );
         for path in walk.paths {
             if stop.load(Ordering::Relaxed) {
                 return;
@@ -844,6 +865,7 @@ fn scan_batch(
                     scanned.insert(path.clone(), entry.clone());
                 }
                 number += 1;
+                top_activity::progress(number as u64, (number + pending.len()) as u64);
                 entry
             };
             if !publish(Event::File(path, entry)) {
