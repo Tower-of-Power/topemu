@@ -246,13 +246,13 @@ impl MapleEndpoint for NaomiMie {
             return MapleReplyPoll::Silent;
         }
         self.run_until(now);
-        let Some((part, is_final)) = self.controller.take_host_maple_part() else {
+        let Some((received, is_final)) = self.controller.take_host_maple_part() else {
             return MapleReplyPoll::Pending {
                 retry_at: Some(self.controller.earliest_reply_at()),
             };
         };
-        let words = part.len().min(out.len());
-        out[..words].copy_from_slice(&part[..words]);
+        let words = received.len().min(out.len());
+        out[..words].copy_from_slice(&received[..words]);
         MapleReplyPoll::Chunk { words, is_final }
     }
 
