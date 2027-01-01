@@ -6,6 +6,7 @@
 //! Z80, `QSound` device and EEPROM.
 //! No Phoenix conversion, single PCB, link adapter or alternate sound board
 //! (including the MCU and OKI on `gigaman2`) is interchangeable with it.
+//! `gigaman2`, `mvscjsing` and the `ssf2tb` family are absent for that reason.
 //!
 //! ## Behaviour and quirks
 //! 1. The 4 MiB main aperture accepts 512 KiB swapped sockets. Each graphics
@@ -20,9 +21,13 @@
 //!    remaining 12 bytes of its staging area are padding. Missing media never selects another
 //!    program bus. The US clone replaces the main program, Z80 chain and
 //!    security member, retaining graphics and samples. \[1,2]
-//! 4. The two digital Phoenix revisions replace every main program socket
-//!    and require their own opaque member. Shared graphics and samples
+//! 4. The digital Phoenix revisions replace the main program sockets that
+//!    hold instructions and require their own opaque member. Shared graphics and samples
 //!    retain the parent layout regardless of archive packaging. \[2]
+//! 5. The modules below hold the other revisions, by kind of game. The
+//!    CP System II boards of Mega Man: The Power Battle have no parent on
+//!    this hardware. Their members are in the archive of the CP System
+//!    board of the same game. \[2]
 //!
 //! ## Known unknowns
 //! U-5641 covers empty sockets. Use erased high bytes outside populated
@@ -41,6 +46,19 @@ use super::{
     RomEntry, RomRegion, RomSetDef, Samples, WORD,
 };
 use crate::romset::sha1;
+
+mod brawlers;
+mod darkstalkers;
+mod puzzles;
+mod shooters;
+mod street_fighter;
+mod versus;
+pub use brawlers::*;
+pub use darkstalkers::*;
+pub use puzzles::*;
+pub use shooters::*;
+pub use street_fighter::*;
+pub use versus::*;
 
 const MIB: usize = 1 << 20;
 
@@ -174,6 +192,13 @@ const fn pcm(slot: usize, mib: usize) -> RomEntry {
         length: mib * MIB,
         op: LoadOp::Word16Swap,
         ..EMPTY
+    }
+}
+
+const fn half_pcm(slot: usize) -> RomEntry {
+    RomEntry {
+        op: LoadOp::Word16Swap,
+        ..raw_pcm(slot)
     }
 }
 

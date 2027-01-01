@@ -25,7 +25,8 @@ const SWITCH_BANK: DipBank = DipBank {
     switches: &top_arcade::active_low_switches(0xff),
 };
 
-pub static REGISTRY: DriverRegistry = DriverRegistry {
+// The CP System II cabinets join these below.
+const LISTED: DriverRegistry = DriverRegistry {
     games: &[
         test_board::GAME,
         cps1::FFIGHT,
@@ -42,27 +43,6 @@ pub static REGISTRY: DriverRegistry = DriverRegistry {
         cps1::SF2YYC,
         cps1::SF2KORYU,
         cps2::GAME,
-        cps2::SSF2,
-        cps2::SSF2U,
-        cps2::SSF2T,
-        cps2::SFA,
-        cps2::SFA2,
-        cps2::SFA3,
-        cps2::VSAV,
-        cps2::MVSC,
-        cps2::XMVSF,
-        cps2::MSH,
-        cps2::DSTLK,
-        cps2::AVSP,
-        cps2::DDSOM,
-        cps2::DDTOD,
-        cps2::PROGEAR,
-        cps2::NINETEEN_XX,
-        cps2::NINETEEN_44,
-        cps2::GIGAWING,
-        cps2::SPF2T,
-        cps2::SSF2UD,
-        cps2::PROGEARUD,
         cps3::TEST,
         cps3::SFIII3,
         cps3::SFIII3N,
@@ -129,6 +109,34 @@ pub static REGISTRY: DriverRegistry = DriverRegistry {
         naomi::NAOMI_BIOS_DIAGNOSTIC,
     ],
 };
+
+static GAMES: [GameDef; LISTED.games.len() + cps2::GAMES.len()] =
+    joined([LISTED.games, cps2::GAMES]);
+
+pub static REGISTRY: DriverRegistry = DriverRegistry {
+    games: &GAMES,
+    auxiliary: LISTED.auxiliary,
+};
+
+const fn joined<const N: usize>(lists: [&[GameDef]; 2]) -> [GameDef; N] {
+    let mut games = [test_board::GAME; N];
+    let (mut list, mut to) = (0, 0);
+    while list < lists.len() {
+        let mut from = 0;
+        while from < lists[list].len() {
+            let game = &lists[list][from];
+            games[to] = GameDef {
+                title: game.title,
+                driver: game.driver,
+                set: game.set,
+            };
+            from += 1;
+            to += 1;
+        }
+        list += 1;
+    }
+    games
+}
 
 /// Times are ticks since power-on. Pixels are opaque `0xAARRGGBB` in
 /// raster order before rotation. Audio is signed stereo PCM.

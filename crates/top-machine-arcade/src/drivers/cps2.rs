@@ -15,8 +15,9 @@
 //! 4. The original cabinets boot through the cipher of the board, with the
 //!    20-byte configuration of their own revision. Never mount a different
 //!    set because that member is absent.
-//!    Only 19XX rotates the native scanout in this group (single-source).
-//! 5. The two digital Phoenix cabinets have separate program identities.
+//!    Only the 19XX and Dimahoo cabinets rotate the native scanout
+//!    (single-source).
+//! 5. The digital Phoenix cabinets have separate program identities.
 //! 6. Every production cabinet uses the generic ×16 EEPROM with
 //!    single-source busy intervals of 1.75 ms for a write, 1 ms for an erase
 //!    and 8 ms for either bulk operation. These are comparison defaults
@@ -30,13 +31,16 @@
 //! - docs/research/cps2/README.md:61-101,161-188,206-218 and plan.md:94-195.
 //! - MAME ec9abd86c6c9029f67e9cf4908ef5426b78d3eab,
 //!   src/mame/capcom/cps2.cpp:1134-1202,1422-1476,1572-1654,1676-1706,
-//!   12571-12573,12594,12606,12614,12619,12668,12686,12694,12703,12716,
-//!   12731,12741,12760,12790,12801,12822,12850,12856 (revision and panel).
-//! - Same revision, src/mame/capcom/cps2.cpp:1378-1403,1835,1867-1872,
-//!   12865,12904 and src/devices/machine/eeprom.cpp:42-45,115-158.
+//!   12571-12905 (revision and panel).
+//! - Same revision, src/mame/capcom/cps2.cpp:1378-1403,1835,1867-1872
+//!   and src/devices/machine/eeprom.cpp:42-45,115-158.
+
+mod cabinets;
+pub use cabinets::GAMES;
 
 use crate::{Parameters, Sink, state::DriverConfig};
 use alloc::{boxed::Box, vec};
+use cabinets::PANELS;
 use top_arcade::{
     BoardId, CabinetInput, CabinetSwitches as Switch, ClockRatio, DriverInfo, GameDef,
     LoadedRegions, NvramDecl, NvramKind, PlayerInput, RegionId, ScreenOrientation, ScreenSpec,
@@ -94,18 +98,6 @@ pub const GAME: GameDef = GameDef {
     set: &sets::DIAGNOSTIC,
 };
 
-static PHOENIX: DriverInfo = DriverInfo { ..DRIVER };
-pub const SSF2UD: GameDef = GameDef {
-    title: "Super Street Fighter II: The New Challengers (USA 930911 Phoenix Edition)",
-    driver: &PHOENIX,
-    set: &sets::SSF2UD,
-};
-pub const PROGEARUD: GameDef = GameDef {
-    title: "Progear (USA 010117 Phoenix Edition)",
-    driver: &PHOENIX,
-    set: &sets::PROGEARUD,
-};
-
 static UPRIGHT: DriverInfo = DriverInfo { ..DRIVER };
 static ROTATED: DriverInfo = DriverInfo {
     screen: ScreenSpec {
@@ -114,40 +106,9 @@ static ROTATED: DriverInfo = DriverInfo {
     },
     ..UPRIGHT
 };
-
-// Keep the panel alongside the exact socket inventory and orientation.
-macro_rules! inventories {
-    ($($set:ident, $panel:ident, $driver:ident, $title:literal;)+) => {
-        $(pub const $set: GameDef = GameDef {
-            title: $title,
-            driver: &$driver,
-            set: &sets::$set,
-        };)+
-        const PANELS: &[(&GameDef, Panel)] = &[$((&$set, Panel::$panel)),+];
-    };
-}
-
-inventories! {
-    SSF2, SixButton, UPRIGHT, "Super Street Fighter II: The New Challengers (World 931005)";
-    SSF2U, SixButton, UPRIGHT, "Super Street Fighter II: The New Challengers (USA 930911)";
-    SSF2T, SixButton, UPRIGHT, "Super Street Fighter II Turbo (World 940223)";
-    SFA, SixButton, UPRIGHT, "Street Fighter Alpha: Warriors' Dreams (Europe 950727)";
-    SFA2, SixButton, UPRIGHT, "Street Fighter Alpha 2 (Europe 960229)";
-    SFA3, SixButton, UPRIGHT, "Street Fighter Alpha 3 (Europe 980904)";
-    VSAV, SixButton, UPRIGHT, "Vampire Savior: The Lord of Vampire (Europe 970519)";
-    MVSC, SixButton, UPRIGHT, "Marvel vs. Capcom: Clash of Super Heroes (Europe 980123)";
-    XMVSF, SixButton, UPRIGHT, "X-Men vs. Street Fighter (Europe 961004)";
-    MSH, SixButton, UPRIGHT, "Marvel Super Heroes (Europe 951024)";
-    DSTLK, SixButton, UPRIGHT, "Darkstalkers: The Night Warriors (Europe 940705)";
-    AVSP, ThreePlayer, UPRIGHT, "Alien vs. Predator (Europe 940520)";
-    DDSOM, FourPlayer, UPRIGHT, "Dungeons & Dragons: Shadow over Mystara (Europe 960619)";
-    DDTOD, FourPlayer, UPRIGHT, "Dungeons & Dragons: Tower of Doom (Europe 940412)";
-    PROGEAR, ThreeButton, UPRIGHT, "Progear (USA 010117)";
-    NINETEEN_XX, TwoButton, ROTATED, "19XX: The War Against Destiny (Europe 960104)";
-    NINETEEN_44, TwoButton, UPRIGHT, "1944: The Loop Master (Europe 000620)";
-    GIGAWING, TwoButton, UPRIGHT, "Giga Wing (USA 990222)";
-    SPF2T, TwoButton, UPRIGHT, "Super Puzzle Fighter II Turbo (Europe 960529)";
-}
+// The conversions have their own programs, which do not pass the cipher.
+static PHOENIX: DriverInfo = DriverInfo { ..UPRIGHT };
+static PHOENIX_ROTATED: DriverInfo = DriverInfo { ..ROTATED };
 
 /// Identify only a declared driver and socket pair, independent of media.
 #[must_use]
@@ -158,16 +119,16 @@ pub fn wiring(game: &GameDef) -> Option<(Profile, Panel)> {
     if matches(&GAME) {
         return Some((Profile::Synthetic, Panel::SixButton));
     }
-    if matches(&SSF2UD) {
-        return Some((Profile::Phoenix, Panel::SixButton));
-    }
-    if matches(&PROGEARUD) {
-        return Some((Profile::Phoenix, Panel::ThreeButton));
-    }
-    PANELS
-        .iter()
-        .find(|(known, _)| matches(known))
-        .map(|&(_, panel)| (Profile::Protected, panel))
+    let index = GAMES.iter().position(matches)?;
+    let phoenix = [&PHOENIX, &PHOENIX_ROTATED]
+        .into_iter()
+        .any(|driver| core::ptr::eq(game.driver, driver));
+    let profile = if phoenix {
+        Profile::Phoenix
+    } else {
+        Profile::Protected
+    };
+    Some((profile, PANELS[index]))
 }
 
 /// Automatic discovery of real cabinets requires their own program sockets.
