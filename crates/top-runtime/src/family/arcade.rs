@@ -1240,6 +1240,15 @@ mod tests {
     }
 
     #[test]
+    fn a_psikyo_set_offers_its_region_and_keeps_an_eeprom() {
+        let game = REGISTRY.game("s1945ii").unwrap();
+        let rows = game_options(&crate::content_key::image(descriptor(game)));
+        let rows: Vec<_> = rows.iter().map(|r| (&*r.key, &*r.default)).collect();
+        assert_eq!(rows, [("arcade_region", "world")]);
+        assert_eq!(cabinet_save(game), Some(EEPROM));
+    }
+
+    #[test]
     fn atomiswave_set_starts_from_its_folder_with_firmware_beside_it() {
         use top_core::arcade::romset::atomiswave::{DIAGNOSTIC_BIOS_BYTES, DIAGNOSTIC_CART_BYTES};
 

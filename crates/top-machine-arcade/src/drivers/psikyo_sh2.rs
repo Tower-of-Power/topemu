@@ -94,6 +94,14 @@ pub const S1945II: GameDef = GameDef {
     set: &sets::S1945II,
 };
 
+/// A synthetic cabinet for tests without media. The registry does not list
+/// it. See [`sets::DIAGNOSTIC`].
+pub const DIAGNOSTIC: GameDef = GameDef {
+    title: "Psikyo SH-2 Diagnostic",
+    driver: &DRIVER,
+    set: &sets::DIAGNOSTIC,
+};
+
 /// Logical bit and contact of each direction, button and start key.
 const KEYS: [(u16, u8); 7] = [
     (Player::UP, Contacts::UP),

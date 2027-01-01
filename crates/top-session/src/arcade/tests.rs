@@ -210,6 +210,66 @@ fn cps2_pcm_indices_and_picture_survive_restore() {
     assert_eq!(next.frames, replay.frames);
 }
 
+#[test]
+fn psikyo_portrait_controls_and_eeprom_survive_restore() {
+    use top_core::arcade::{drivers::psikyo_sh2::DIAGNOSTIC, romset::psikyo_sh2 as sets};
+
+    let program = sets::diagnostic_program();
+    let regions = assemble_regions(
+        &REGISTRY.resolve(DIAGNOSTIC.set).unwrap(),
+        &[("program", program.as_slice())][..],
+    )
+    .unwrap();
+    let mut session =
+        ArcadeSession::boot(&DIAGNOSTIC, &regions, &[1], None, NonZeroU64::MIN).unwrap();
+    assert_eq!(session.value("arcade_region"), Some("world"));
+    assert_eq!(session.schema().len(), 1);
+    let av = session.av_info();
+    assert_eq!((av.width, av.height), (224, 320));
+    assert_eq!(av.aspect, ratio(3, 4));
+    assert!(session.configure_rewind(1 << 24, 10));
+    push(&mut session, device(DevicePath::CONSOLE, 1 | 256)).unwrap();
+    push(
+        &mut session,
+        device(DevicePath::port(0), PlayerInput::UP.into()),
+    )
+    .unwrap();
+    let sound = run(&mut session, 2);
+    assert_eq!(sound.first[0], 0);
+    assert_eq!(sound.frames, vec![[0; 2]; 1600]);
+
+    // The scan starts at the bottom left of the turned monitor. Red shows
+    // up and start of player 1.
+    let picture = session.retained_picture();
+    assert_eq!(picture.pitch, 224 * 4);
+    for (i, pixel) in picture.pixels.chunks_exact(4).enumerate() {
+        let marker = i % 224 < 16 && i / 224 >= 304;
+        let expected: u32 = if marker { 0xff7e_ffff } else { 0xff00_0000 };
+        assert_eq!(pixel, expected.to_ne_bytes(), "dot {i}");
+    }
+    let portrait = picture.pixels.to_vec();
+    let eeprom = cabinet_save(&DIAGNOSTIC).unwrap();
+    let image = session.saves().image(eeprom).unwrap();
+    assert_eq!((image.len(), image[4], image[5]), (256, 0xa5, 0x5a));
+
+    session.capture_rewind().unwrap();
+    let slot = session.save_named_slot("one").unwrap();
+    let next = run(&mut session, 1);
+    assert_eq!(next.first, [1600]);
+    session.capture_rewind().unwrap();
+    session.video.pixels.fill(0);
+    session.rewind(1).unwrap();
+    assert_eq!(session.retained_picture().pixels, portrait);
+    session.video.pixels.fill(0);
+    session
+        .load_state(StateContext::File, StateSource::Bytes(&slot))
+        .unwrap();
+    assert_eq!(session.retained_picture().pixels, portrait);
+    let replay = run(&mut session, 1);
+    assert_eq!((replay.first, replay.frames), (next.first, next.frames));
+    assert_eq!(session.retained_picture().pixels, portrait);
+}
+
 fn synthetic(name: &str) -> ArcadeSession {
     use alloc::boxed::Box;
     use top_core::arcade::{LoadOp, RegionId, RomEntry, RomFlags, RomSetDef, Signature};

@@ -7,6 +7,8 @@
 //! long and hold their bytes swapped. Each pair of graphics sockets supplies
 //! alternate halfwords. The factory EEPROM image is part of the set.
 
+use alloc::vec::Vec;
+
 use super::{LoadOp, RegionId, RomEntry, RomFlags, RomRegion, RomSetDef, sha1};
 use RegionId::{Graphics, MainCpu, NvramDefault, Samples};
 
@@ -62,3 +64,89 @@ pub const S1945II: RomSetDef = RomSetDef {
     ],
     ..RomSetDef::empty("s1945ii")
 };
+
+/// A synthetic set for tests without media. Its only member is
+/// [`diagnostic_program`]. The one tile has pen 1 on each dot.
+pub const DIAGNOSTIC: RomSetDef = RomSetDef {
+    regions: &[
+        region(MainCpu, 0x10_0000, 0xff),
+        region(Graphics, 128, 0x11),
+        region(Samples, 4, 0),
+        region(NvramDefault, 0x100, 0xa5),
+    ],
+    entries: &[socket(
+        MainCpu,
+        0,
+        DIAGNOSTIC_LEN,
+        LoadOp::Raw,
+        "program",
+        0x3aab_538a,
+        b"5bdadc4609d97c4c621bb9a68dd9a16a01b414d7",
+    )],
+    ..RomSetDef::empty("psikyo_sh2_diag")
+};
+
+const DIAGNOSTIC_LEN: usize = 0x500;
+
+/// Build the program of [`DIAGNOSTIC`].
+///
+/// It shows a square of 16 dots at the corner where the scan starts and
+/// writes 5A to cell 5 of the EEPROM. After that it copies both longs of
+/// the input port to the start of work RAM over and over. The first one is
+/// also the colour of the square: red is player 1, green is player 2.
+#[must_use]
+pub fn diagnostic_program() -> Vec<u8> {
+    const SERIAL: u32 = 0x0580_0004;
+    let mut image = Vec::new();
+    for long in [0x100_u32, 0x0610_0000, 0x100, 0x0610_0000] {
+        image.extend(long.to_be_bytes());
+    }
+    image.resize(0x100, 0);
+    let code: [u16; 31] = [
+        // R8 to R11: table, input port, work RAM and colour of pen 1.
+        0xd803, 0xd904, 0xda04, 0xdb05, 0xa00a, 9, 9, 9, // constants follow
+        0, 0x200, 0x0580, 0, 0x0600, 0, 0x0304, 4, //
+        // Store the longs of the table until an address is 0.
+        0x6186, 0x2118, 0x8904, 0x6086, 0x2102, 0xaff9, 9, 9, //
+        // Copy the port.
+        0x6292, 0x2a22, 0x2b22, 0x5391, 0x1a31, 0xaff9, 9,
+    ];
+    image.extend(code.into_iter().flat_map(u16::to_be_bytes));
+    image.resize(0x200, 0);
+
+    let mut store = |address: u32, value: u32| {
+        image.extend(address.to_be_bytes());
+        image.extend(value.to_be_bytes());
+    };
+    for (address, value) in [
+        // Widths and waits of the bus.
+        (0xffff_ffe0, 0xa55a_0362),
+        (0xffff_ffe4, 0xa55a_00d8),
+        (0xffff_ffe8, 0xa55a_157f),
+        (0xffff_ffec, 0xa55a_8458),
+        // Object 0 at 0, 0 is the whole list and has its full size.
+        (0x0300_0000, 0),
+        (0x0300_0004, 0),
+        (0x0300_0008, 0),
+        (0x0300_3800, 0x4000_0000),
+        (0x0305_0000, 0x0400_0400),
+        (0x0305_ffe8, 0x0246_0007),
+        (0x0305_fffc, 0x0800_0000),
+    ] {
+        store(address, value);
+    }
+    // Enable writes, then write the cell. Pins are select, clock and data.
+    for (bits, count) in [(1 << 11 | 0x180, 12), (5 << 17 | 5 << 8 | 0x5a, 20)] {
+        store(SERIAL, 0);
+        for bit in (0..count).rev() {
+            let pins: u32 = 0x80 | ((bits >> bit) & 1) << 5;
+            store(SERIAL, pins << 24);
+            store(SERIAL, (pins | 0x40) << 24);
+        }
+        store(SERIAL, 0x80 << 24);
+        store(SERIAL, 0);
+    }
+    store(SERIAL, 0x80 << 24);
+    image.resize(DIAGNOSTIC_LEN, 0);
+    image
+}
