@@ -168,7 +168,7 @@ fn random_objects_match_the_dots_of_the_notes() {
             item[5] = item[5] % 480 + 0xfe0;
             item[6] &= 0x0fff;
             if item[0] & 0x2000 != 0 {
-                item[7] = item[7] % TABLES as u16;
+                item[7] %= TABLES as u16;
             }
             if entry % 6 == 5 {
                 let [y, x, ..] = item.map(|v| i32::from(v & 127));

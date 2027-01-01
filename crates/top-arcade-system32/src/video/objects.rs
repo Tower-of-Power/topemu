@@ -153,7 +153,6 @@ impl Axis {
 
 /// Longest source row, 63 groups of eight dots.
 const LONGEST: usize = 504;
-type Line = [Option<u16>; LONGEST];
 
 impl Pass<'_> {
     fn run(&mut self) -> bool {
