@@ -379,8 +379,8 @@ fn a_run_stops_where_a_loop_begins_again() {
         let (mut cpu, mut memory) = loaded(program);
         cpu.find_turns(false);
         let passed = cpu.run(&mut memory, 10_000);
-        // The last transfer may not fit in the run.
-        assert_eq!(passed > 9_900, program.len() > 1);
+        // The last transfer may not fit in the run. A halt lasts for all of it.
+        assert!(passed > 9_900);
         assert!(!cpu.looping());
     }
 }
