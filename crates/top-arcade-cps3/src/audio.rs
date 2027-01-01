@@ -194,9 +194,9 @@ impl Audio {
         self.mixer.deadline(PERIOD) / PERIOD * SAMPLE[0] / SAMPLE[1]
     }
 
-    /// Pass a crystal period that has no strobe.
-    pub(super) fn coast(&mut self) {
-        self.crystal += 1;
+    /// Pass crystal periods that have no strobe.
+    pub(super) fn coast(&mut self, periods: u64) {
+        self.crystal += periods;
     }
 
     /// Integrate the held level up to a cut that precedes the next output.

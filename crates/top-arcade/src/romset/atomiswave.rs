@@ -102,7 +102,8 @@ pub const NVRAM: &[NvramDecl] = &[
 /// Static Atomiswave board driver metadata (`plan.md` §§1, 3.2, 4).
 pub const DRIVER: DriverInfo = DriverInfo {
     board_id: BoardId::Atomiswave,
-    epoch: 3,
+    // 4: Holly asks the SH-4 for each channel 2 unit once.
+    epoch: 4,
     clock: ClockRatio::new(GRID_HZ, 1),
     screen: ScreenSpec {
         width: 858,
@@ -121,10 +122,11 @@ pub const DRIVER: DriverInfo = DriverInfo {
     nvram: NVRAM,
 };
 
-/// [`DRIVER`] for the games of a cabinet with an upright monitor.
+/// [`DRIVER`] for the games of a cabinet with an upright monitor, which the
+/// reference writes as `ROT270`.
 pub const DRIVER_VERTICAL: DriverInfo = DriverInfo {
     screen: ScreenSpec {
-        orientation: ScreenOrientation::Rot270,
+        orientation: ScreenOrientation::Rot90,
         ..DRIVER.screen
     },
     ..DRIVER

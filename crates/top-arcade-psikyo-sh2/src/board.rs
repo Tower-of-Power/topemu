@@ -25,7 +25,6 @@
 
 use crate::{
     BoardKind, Config, Event, Pending, Profile, VideoCounters,
-    bsc::Bsc,
     bus::{Counters, Io, Media, Slot},
     clock::LOCAL,
     input::{Contacts, Region},
@@ -347,12 +346,11 @@ impl Board {
         }
         let bsc = self.io.regs.bsc;
         self.io.until = clock + 1;
-        if self.cpu.service_watchdog(&mut self.io, inputs, now) {
-            let kept = &self.cpu.state().peripherals;
-            if !Bsc::POWER.agrees(kept.bcr2(), kept.wcr()) {
-                // A manual reset keeps the bus controller.
-                self.io.regs.bsc = bsc;
-            }
+        if self.cpu.service_watchdog(&mut self.io, inputs, now)
+            && self.cpu.state().peripherals.watchdog_reset_is_manual()
+        {
+            // The bus dropped the bus controller, as in any other reset.
+            self.io.regs.bsc = bsc;
         }
     }
 

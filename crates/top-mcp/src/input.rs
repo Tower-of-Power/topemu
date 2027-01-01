@@ -3,15 +3,17 @@
 //! sixteen mask bits keep their `RetroPad` positions across all host layouts.
 //! Additional contacts travel with the pad through comparison and checkpoints.
 
+use std::collections::BTreeMap;
+
 use serde_json::{Value, json};
 use top_host_api::{
     DeviceControls, DeviceInput, DevicePath, DomainId, HostEvent, HostEventKind, KeySet, a5200,
-    keys::KeySpec,
+    controls::ControlKind, keys::KeySpec,
 };
 use top_session::{A5200_KEYPAD, coleco, intv, odyssey2};
 
 use crate::{
-    Result, Server, ToolError,
+    MovieMode, Result, Server, ToolError,
     args::Args,
     run::Outcome,
     server::{Backend, Output, Session},
@@ -97,6 +99,11 @@ pub(crate) fn pressed(names: &[impl AsRef<str>], mask: u64) -> Vec<&str> {
         .collect()
 }
 
+const START: u64 = 1 << 3;
+const UP: u64 = 1 << 4;
+const DOWN: u64 = 1 << 5;
+const LEFT: u64 = 1 << 6;
+const RIGHT: u64 = 1 << 7;
 const DIRECTIONS: u64 = 0xf0;
 const FIRE: u64 = 1;
 const SECOND: u64 = 1 << 8;
@@ -342,9 +349,10 @@ fn device(path: DevicePath, actions: u32) -> HostEventKind {
 
 /// Use the same positions and spring values as the desktop. A digital
 /// shoulder press pulls its trigger all the way. The D-pad is independent
-/// of the stick, whose zero position would be the upper left corner.
+/// of the stick, whose zero position would be the upper left corner. Without
+/// a D-pad, the directions push the stick to its stops.
 fn declared_input(controls: &DeviceControls, mut mask: u64) -> Result<DeviceInput> {
-    use top_host_api::controls::{ControlKind, Hint, Rest, Side};
+    use top_host_api::controls::{Axis, Hint, Rest, Side};
 
     let mut input = DeviceInput::default();
     for control in controls.controls {
@@ -367,10 +375,96 @@ fn declared_input(controls: &DeviceControls, mut mask: u64) -> Result<DeviceInpu
             _ => {}
         }
     }
+    for control in controls.controls {
+        if let (
+            Hint::Stick { index: 0, axis },
+            ControlKind::Absolute {
+                slot, low, high, ..
+            },
+        ) = (control.hint, control.kind)
+        {
+            let (to_low, to_high) = match axis {
+                Axis::X => (LEFT, RIGHT),
+                Axis::Y => (UP, DOWN),
+            };
+            let way = mask & (to_low | to_high);
+            if way == to_low {
+                input.axes[usize::from(slot)] = low;
+            } else if way == to_high {
+                input.axes[usize::from(slot)] = high;
+            }
+            mask &= !(to_low | to_high);
+        }
+    }
     if mask != 0 {
         return Err(ToolError::new("Unsupported button on this controller."));
     }
     Ok(input)
+}
+
+/// Where `axes` holds the absolute controls of a port, by control key, in the
+/// range that the device declares.
+pub(crate) type Places = BTreeMap<&'static str, i32>;
+
+fn places(controls: &DeviceControls, value: &Value) -> Result<Places> {
+    let axes = || {
+        controls
+            .controls
+            .iter()
+            .filter_map(|control| match control.kind {
+                ControlKind::Absolute { low, high, .. } => {
+                    Some((control.key, low.min(high)..=low.max(high)))
+                }
+                _ => None,
+            })
+    };
+    let refuse = |what: &str| {
+        let known: Vec<String> = axes()
+            .map(|(key, range)| format!("{key} ({} through {})", range.start(), range.end()))
+            .collect();
+        ToolError(format!("{what} This port has: {}.", known.join(", ")))
+    };
+    let items = value
+        .as_object()
+        .ok_or_else(|| refuse("Give `axes` as an object of name to place."))?;
+    items
+        .iter()
+        .map(|(name, place)| {
+            let (key, range) = axes()
+                .find(|(key, _)| key.eq_ignore_ascii_case(name))
+                .ok_or_else(|| refuse(&format!("No axis is named `{name}`.")))?;
+            place
+                .as_i64()
+                .and_then(|place| i32::try_from(place).ok())
+                .filter(|place| range.contains(place))
+                .map(|place| (key, place))
+                .ok_or_else(|| refuse(&format!("`{name}` cannot be at {place}.")))
+        })
+        .collect()
+}
+
+/// Bring every control with a travel time at most `fields` fields from `now`
+/// towards the position in `input`.
+fn travel(
+    controls: &DeviceControls,
+    now: &DeviceInput,
+    mut input: DeviceInput,
+    fields: i32,
+) -> DeviceInput {
+    for control in controls.controls {
+        if let ControlKind::Absolute {
+            slot,
+            travel: Some(most),
+            ..
+        } = control.kind
+        {
+            let slot = usize::from(slot);
+            let most = i32::from(most) * fields;
+            let way = (input.axes[slot] - now.axes[slot]).clamp(-most, most);
+            input.axes[slot] = now.axes[slot] + way;
+        }
+    }
+    input
 }
 
 /// A pair of paddles. A held direction keeps its knob at that end.
@@ -477,6 +571,89 @@ impl Session {
         pad_mask(value, names)
     }
 
+    /// The device of a port that takes device samples and has no layout of its
+    /// own. The switches of an arcade player arrive as a pad.
+    fn sampled(&self, port: u32) -> Option<(&'static DeviceControls, DeviceInput)> {
+        let domain = self.machine.cut().domain;
+        if !matches!(self.machine, Backend::Host(_))
+            || !matches!(
+                domain,
+                DomainId::Arcade | DomainId::Saturn | DomainId::N64 | DomainId::Cdi
+            )
+        {
+            return None;
+        }
+        let (controls, now) = self.machine.device(DevicePath::port(port))?;
+        let analog = || {
+            controls
+                .controls
+                .iter()
+                .any(|control| matches!(control.kind, ControlKind::Absolute { .. }))
+        };
+        (domain != DomainId::Arcade || analog()).then_some((controls, now))
+    }
+
+    /// The sample that `mask` and the places of the port ask for. A button that
+    /// moves an axis wins over its place. Start is a switch of the cabinet, not
+    /// of the panel of an arcade game.
+    fn sample(&self, port: u32, controls: &DeviceControls, mask: u64) -> Result<DeviceInput> {
+        let arcade = self.machine.cut().domain == DomainId::Arcade;
+        let mut input = declared_input(controls, if arcade { mask & !START } else { mask })?;
+        if let Some(places) = self.axes.get(&port) {
+            let rest = declared_input(controls, 0)?;
+            for control in controls.controls {
+                if let ControlKind::Absolute { slot, .. } = control.kind
+                    && let Some(&place) = places.get(control.key)
+                {
+                    let slot = usize::from(slot);
+                    if input.axes[slot] == rest.axes[slot] {
+                        input.axes[slot] = place;
+                    }
+                }
+            }
+        }
+        Ok(input)
+    }
+
+    /// Hold the axes of a port at `places` from the next sample on. Returns
+    /// where they were held.
+    fn place(&mut self, port: u32, places: Places) -> Places {
+        let before = if places.is_empty() {
+            self.axes.remove(&port)
+        } else {
+            self.axes.insert(port, places)
+        };
+        before.unwrap_or_default()
+    }
+
+    /// After a completed field, move the controls that have a travel time one
+    /// step. Games reject a wheel that jumps, and the desktop limits it too.
+    pub(crate) fn turn(&mut self) -> Result<()> {
+        if self.turning.is_empty()
+            || self
+                .machine
+                .movie()
+                .is_some_and(|movie| movie.mode != MovieMode::Live)
+        {
+            return Ok(());
+        }
+        for port in std::mem::take(&mut self.turning) {
+            let Some((controls, now)) = self.sampled(port) else {
+                continue;
+            };
+            let target = self.sample(port, controls, self.held(port))?;
+            let input = travel(controls, &now, target, 1);
+            if input != now {
+                let path = DevicePath::port(port);
+                self.push(HostEventKind::Device { path, input })?;
+            }
+            if input != target {
+                self.turning.insert(port);
+            }
+        }
+        Ok(())
+    }
+
     fn held(&self, port: u32) -> u64 {
         self.pads.get(&port).copied().unwrap_or_default()
     }
@@ -484,6 +661,21 @@ impl Session {
     pub fn send_pad(&mut self, port: u32, mask: u64) -> Result<()> {
         if let Backend::Native(bridge) = &mut self.machine {
             return bridge.set_pad(port, mask);
+        }
+        if let Some((controls, now)) = self.sampled(port) {
+            let target = self.sample(port, controls, mask)?;
+            // Two calls at one cut must not make two steps. `turn` moves it.
+            let input = travel(controls, &now, target, 0);
+            if self.machine.cut().domain == DomainId::Arcade {
+                let buttons = u16::try_from(mask & START).unwrap_or_default();
+                self.push(HostEventKind::Pad { port, buttons })?;
+            }
+            let path = DevicePath::port(port);
+            self.push(HostEventKind::Device { path, input })?;
+            if input != target {
+                self.turning.insert(port);
+            }
+            return Ok(());
         }
         let layout = self.layout();
         let held = self.held(port);
@@ -546,19 +738,32 @@ impl Session {
             let knobs = KNOB_SHIFT.map(|shift| (mask >> shift) & 0xffff);
             return json!({"port":port,"buttons":names,"mask":mask & !KNOBS,"knobs":knobs});
         }
-        json!({"port":port,"buttons":names,"mask":mask})
+        let mut value = json!({"port":port,"buttons":names,"mask":mask});
+        if let Some(places) = self.axes.get(&port) {
+            value["axes"] = json!(places);
+        }
+        value
     }
 }
 
 pub(crate) fn set_input(server: &mut Server, args: &Args) -> Result<Output> {
     let port = u32::try_from(args.int("port").unwrap_or(0))
         .map_err(|_| ToolError::new("`port` is too large."))?;
-    let buttons = server.session()?.parse_pad(
-        args.any("buttons"),
-        args.any("md_buttons"),
-        args.any("neogeo_buttons"),
-    )?;
     let session = server.session()?;
+    let axes = args.any("axes");
+    let named = ["buttons", "md_buttons", "neogeo_buttons"].map(|name| args.any(name));
+    let buttons = if axes.is_some() && named.iter().all(Option::is_none) {
+        0
+    } else {
+        session.parse_pad(named[0], named[1], named[2])?
+    };
+    let places = match (axes, session.sampled(port)) {
+        (None, _) => Places::new(),
+        (Some(axes), Some((controls, _))) => places(controls, axes)?,
+        (Some(_), None) => {
+            return Err(ToolError::new("This port has no axis that takes a place."));
+        }
+    };
     if let Some(knobs) = args.any("knobs") {
         if session.layout() != Layout::Atari2600 {
             return Err(ToolError::new(
@@ -569,7 +774,11 @@ pub(crate) fn set_input(server: &mut Server, args: &Args) -> Result<Output> {
         session.push(paddles(port, mask))?;
         session.pads.insert(port, mask);
     } else {
-        session.set_pad(port, buttons)?;
+        let before = session.place(port, places);
+        if let Err(error) = session.set_pad(port, buttons) {
+            session.place(port, before);
+            return Err(error);
+        }
     }
     Ok(session.pad(port, session.held(port)).into())
 }

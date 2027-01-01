@@ -182,6 +182,85 @@ fn frogger_portrait_raw_dips_and_pcm_follow_rewind() {
 }
 
 #[test]
+fn irem_m52_switches_and_pcm_indices_follow_a_restore() {
+    let [main, sound, vector, colour] = irem_m52::diagnostic_programs();
+    let regions = assemble_regions(
+        &REGISTRY.resolve(irem_m52::DIAGNOSTIC.set).unwrap(),
+        &[
+            ("main", main.as_slice()),
+            ("sound", sound.as_slice()),
+            ("vector", vector.as_slice()),
+            ("colour", colour.as_slice()),
+        ][..],
+    )
+    .unwrap();
+    let mut session = ArcadeSession::boot(
+        &irem_m52::DIAGNOSTIC,
+        &regions,
+        &[0xee, 0xfd],
+        None,
+        NonZeroU64::MIN,
+    )
+    .unwrap();
+    assert_eq!(session.ticks_per_second().get(), 6_144_000);
+    let av = session.av_info();
+    assert_eq!(
+        (av.width, av.height, av.aspect, av.fps),
+        (240, 252, ratio(4, 3), ratio(8000, 141))
+    );
+    assert_eq!(session.value(TEST_MODE), None);
+    assert_eq!(session.integrity().options.len(), 11);
+    for (key, value) in [
+        ("arcade_mpatrol_lives", "3"),
+        ("arcade_irem_coinage", "2c1"),
+        ("arcade_irem_flip", "off"),
+        ("arcade_irem_cabinet", "upright"),
+    ] {
+        assert_eq!(session.value(key), Some(value));
+    }
+    // A sample waits for the end of a cycle of the sound CPU, so the one that
+    // is due at the cut comes in the next batch.
+    let first = run(&mut session, 1);
+    assert_eq!(session.cut().edge, irem_m52::FRAME_TICKS);
+    assert_eq!((first.first, first.frames.len()), (vec![0], 845));
+    let slot = session.save_named_slot("one").unwrap();
+    let expected = run(&mut session, 1);
+    assert_eq!(
+        (&expected.first[..], expected.frames.len()),
+        (&[845][..], 846)
+    );
+    assert!(expected.frames.iter().any(|s| s[0] != 0));
+    session
+        .load_state(StateContext::File, StateSource::Bytes(&slot))
+        .unwrap();
+    let replay = run(&mut session, 1);
+    assert_eq!(replay.first, expected.first);
+    assert_eq!(replay.frames, expected.frames);
+}
+
+#[test]
+fn a_monitor_on_its_side_is_taller_than_wide() {
+    use top_core::arcade::ScreenOrientation::{Rot90, Rot270};
+
+    for (name, turn, shape) in [
+        ("19xx", Rot90, ratio(3, 4)),
+        ("dimahoo", Rot90, ratio(3, 4)),
+        ("anmlbskt", Rot90, ratio(3, 4)),
+        ("blokpong", Rot90, ratio(3, 4)),
+        ("waidrive", Rot90, ratio(3, 4)),
+        ("ikaruga", Rot90, ratio(3, 4)),
+        ("frogger", Rot270, ratio(7, 8)),
+    ] {
+        let driver = REGISTRY.game(name).unwrap().driver;
+        let visible = driver.screen.visible;
+        assert_eq!(driver.screen.orientation, turn, "{name}");
+        let seen = picture_aspect(driver.board_id, visible.height, visible.width);
+        assert_eq!(seen, shape, "{name}");
+    }
+    assert_eq!(picture_aspect(BoardId::Cps2, 384, 224), ratio(4, 3));
+}
+
+#[test]
 fn cps2_pcm_indices_and_picture_survive_restore() {
     let game = REGISTRY.game("cps2_test").unwrap();
     let regions = top_core::arcade::romset::cps2::diagnostic_regions(&REGISTRY).unwrap();

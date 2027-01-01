@@ -377,17 +377,18 @@ fn a_colour_that_changes_in_a_line_splits_it_at_the_right_dot() {
         p
     };
     let (board, trace) = compare(counting, 2 * BLANK + 10, 1000, |_| {});
-    let mut colours = trace.iter().filter_map(|&(tick, event)| match event {
+    // The port has 16 bits, so each store changes the colour in two beats.
+    let mut beats = trace.iter().filter_map(|&(tick, event)| match event {
         Event::Strobe {
-            address: 0x0304_0004,
+            address: address @ (0x0304_0004 | 0x0304_0006),
             kind: CycleKind::Write,
             data,
             ..
-        } => Some((tick, data >> 8)),
+        } => Some((tick, address, data)),
         _ => None,
     });
-    let mut next = colours.next();
-    let mut colour = 0;
+    let mut next = beats.next();
+    let mut entry = 0;
     let mut changes = 0;
     for (at, rgb) in board.frame_rgb().chunks_exact(3).enumerate() {
         let dot = u32::from_be_bytes([0, rgb[0], rgb[1], rgb[2]]);
@@ -395,12 +396,16 @@ fn a_colour_that_changes_in_a_line_splits_it_at_the_right_dot() {
         let line = 256 + 32 + at as u64 / 320;
         let start = (line * 200_454_450).div_ceil(60 * 256).div_ceil(7) * 7;
         let tick = start + at as u64 % 320 * 200_454_450 / (60 * 256 * 512);
-        while let Some((_, value)) = next.filter(|&(change, _)| change <= tick) {
-            colour = value;
+        while let Some((_, address, half)) = next.filter(|&(change, ..)| change <= tick) {
+            entry = if address == 0x0304_0004 {
+                half << 16 | entry & 0xffff
+            } else {
+                entry & 0xffff_0000 | half
+            };
             changes += 1;
-            next = colours.next();
+            next = beats.next();
         }
-        assert_eq!(dot, colour, "dot {} of row {}", at % 320, at / 320);
+        assert_eq!(dot, entry >> 8, "dot {} of row {}", at % 320, at / 320);
     }
     assert!(changes > 5_000, "{changes}");
     assert!(board.video_counters().flushes > 2_000);
@@ -570,6 +575,31 @@ fn the_watchdog_of_the_cpu_resets_it_and_its_bus_controller() {
         let (board, _) = compare(program, 10_000, 1000, |_| {});
         assert_eq!(long(board.work_ram(), COUNT), 2);
         assert_eq!(board.io.regs.bsc == Bsc::POWER, !manual);
+    }
+}
+
+/// The core keeps BCR2 and WCR only, and they hold their power-on values
+/// here. The kind of the reset alone says what happens to the other two.
+#[test]
+fn a_watchdog_reset_treats_all_registers_of_the_bus_controller_alike() {
+    const CHANGED: [(u32, u32); 2] = [(0xffff_ffe0, 0xa55a_0362), (0xffff_ffec, 0xa55a_8458)];
+    let mut changed = Bsc::POWER;
+    for (register, value) in CHANGED {
+        changed.write(register, value);
+    }
+    for (kind, expected) in [(0x5a60, changed), (0x5a40, Bsc::POWER)] {
+        let program = || {
+            restarts(|p| {
+                for (register, value) in CHANGED {
+                    p.store(register, Size::Long, value);
+                }
+                p.store(0xffff_fe82, Size::Word, kind);
+                p.store(0xffff_fe80, Size::Word, 0xa560);
+            })
+        };
+        let (board, _) = compare(program, 10_000, 1000, |_| {});
+        assert_eq!(long(board.work_ram(), COUNT), 2);
+        assert_eq!(board.io.regs.bsc, expected);
     }
 }
 

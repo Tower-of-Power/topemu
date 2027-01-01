@@ -788,14 +788,17 @@ impl ConfigFile {
         if bytes.is_some() || games_dir.is_some() {
             let source =
                 std::str::from_utf8(bytes.as_deref().unwrap_or_default()).map_err(invalid)?;
-            file.document = source.parse().map_err(invalid)?;
+            file.document = source.parse().map_err(|error: toml_edit::TomlError| {
+                unreadable(source, error.span(), error.message())
+            })?;
             if let Some(directory) = games_dir {
                 let (games, split) = games::GameDocuments::load(directory, &mut file.document)?;
                 file.games = Some(games);
                 file.split_needed = split;
             }
-            let mut fields: toml::Table =
-                toml::from_str(&file.document.to_string()).map_err(invalid)?;
+            let source = file.document.to_string();
+            let mut fields: toml::Table = toml::from_str(&source)
+                .map_err(|error| unreadable(&source, error.span(), error.message()))?;
             file.unknown_values = set_aside_values(&mut fields, &mut file.warnings);
             file.unknown_paths = set_aside_paths(&mut fields, &mut file.warnings);
             let mut layers = Vec::new();
@@ -1257,6 +1260,24 @@ fn set_aside_paths(
 
 fn invalid(error: impl std::error::Error + Send + Sync + 'static) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, error)
+}
+
+/// Say where `source` is not TOML, without quoting it: the line can hold the
+/// saved `RetroAchievements` token, and the parser's own text repeats it.
+fn unreadable(source: &str, span: Option<std::ops::Range<usize>>, message: &str) -> io::Error {
+    let before = span.and_then(|span| source.get(..span.start));
+    let text = before.map_or_else(
+        || format!("TOML parse error: {message}"),
+        |before| {
+            let (mut line, mut column) = (0, 0);
+            for text in before.split('\n') {
+                line += 1;
+                column = text.chars().count() + 1;
+            }
+            format!("TOML parse error at line {line}, column {column}: {message}")
+        },
+    );
+    io::Error::new(io::ErrorKind::InvalidData, text)
 }
 
 impl Drop for ConfigFile {

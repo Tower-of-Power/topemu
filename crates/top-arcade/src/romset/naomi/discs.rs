@@ -28,10 +28,11 @@ pub const PIC_IMAGE_BYTES: usize = 0x4000;
 
 const PIC_REGION: RomRegion = super::security_pic_region(PIC_IMAGE_BYTES);
 
-/// A cabinet with its monitor on the side.
+/// A cabinet with its monitor on the side, which the reference writes as
+/// `ROT270`.
 const VERTICAL: DriverInfo = DriverInfo {
     screen: ScreenSpec {
-        orientation: ScreenOrientation::Rot270,
+        orientation: ScreenOrientation::Rot90,
         ..DRIVER.screen
     },
     ..DRIVER
@@ -116,6 +117,6 @@ mod tests {
         assert_eq!(VERTICAL.board_id, DRIVER.board_id);
         assert_eq!(VERTICAL.epoch, DRIVER.epoch);
         assert_eq!(VERTICAL.screen.visible, DRIVER.screen.visible);
-        assert_eq!(VERTICAL.screen.orientation, ScreenOrientation::Rot270);
+        assert_eq!(VERTICAL.screen.orientation, ScreenOrientation::Rot90);
     }
 }

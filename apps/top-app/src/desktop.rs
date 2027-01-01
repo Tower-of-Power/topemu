@@ -10,6 +10,7 @@ mod compare;
 #[cfg(all(test, unix))]
 mod config_edits;
 mod console_memory;
+pub(crate) mod console_window;
 mod continue_flow;
 mod controls;
 mod data_folders;
@@ -100,6 +101,7 @@ use std::{
     time::{Duration, Instant},
 };
 
+use top_activity::{Step, step};
 use top_gfx::{GfxBackend, Vsync};
 use top_gfx_sdl::SdlBackend;
 use top_host_api::{Ratio, StopReason};
@@ -129,6 +131,7 @@ use crate::{
 };
 
 use self::data_folders::config_directory;
+pub(crate) use self::data_folders::config_parent;
 pub(crate) use self::guest::{GUEST_DIAGNOSTICS_KEY, card as guest_card, option as guest_option};
 
 type FileChoice = io::Result<Option<PathBuf>>;
@@ -314,14 +317,27 @@ pub(crate) fn run_jaguar(launch: launch::jag::Args) -> io::Result<()> {
 #[allow(clippy::too_many_lines)] // Startup and the corresponding desktop shutdown.
 fn run_desktop(launch: crate::DesktopArgs, jaguar: Option<launch::jag::Args>) -> io::Result<()> {
     crate::diagnostic_log::runtime_console();
+    // The last one is inside the first. The first picture ends them.
+    let mut opening = vec![
+        step!(Start, "Open TopEmu"),
+        step!(Start, "Find the folder of the settings"),
+    ];
+    let mut next = |name| {
+        if let Some(step) = opening.last_mut() {
+            step.next(name);
+        }
+    };
     let legacy = config_directory()?;
+    next("Open the data folder and read the settings");
     let (folders, config, mut warnings) = crate::folders::startup(legacy)?;
     warnings.extend(profiles::warnings(&config));
     let (hotkeys, unreadable) = library::load_hotkeys(&config.settings.hotkeys);
     warnings.extend(unreadable);
 
+    next("Start SDL");
     let sdl = top_platform_sdl::init()?;
     let video = sdl.video().map_err(io::Error::other)?;
+    next("Open the main window");
     // The window as without shaders: SDL's `opengl` renderer makes it an
     // OpenGL window where it can, and a preset needs nothing more (Q88).
     let window = create_window(&video, env!("TOP_APP_VERSION"), [1152, 720], false)?;
@@ -331,9 +347,12 @@ fn run_desktop(launch: crate::DesktopArgs, jaguar: Option<launch::jag::Args>) ->
     let accessibility = top_platform_sdl::AtSpi::default();
     #[cfg(not(target_os = "linux"))]
     let accessibility = top_platform_sdl::NoAccessibility;
+    next("Start the input devices");
     let mut platform = SdlPlatform::new(&sdl, accessibility)?;
+    next("Create the renderer");
     let mut backend = SdlBackend::default();
     backend.attach_window(create_canvas(&window, None)?);
+    next("Start the audio system");
     // The Audio page's driver (UX-A9). If it does not start, SDL's
     // automatic choice does, and the player is told.
     let chosen_driver = config.settings.audio_driver.clone();
@@ -352,6 +371,7 @@ fn run_desktop(launch: crate::DesktopArgs, jaguar: Option<launch::jag::Args>) ->
         top_platform_sdl::prefer_audio_driver("");
         sdl.audio()
     });
+    next("Load the desktop");
     let mut app = Desktop::new(
         config,
         folders,
@@ -371,7 +391,9 @@ fn run_desktop(launch: crate::DesktopArgs, jaguar: Option<launch::jag::Args>) ->
     app.frame_wake = Some(waker);
     app.gdb = launch.gdb;
     app.shell.hotkeys = hotkeys;
+    next("Look for fonts of other scripts");
     app.refresh_font_fallbacks();
+    next("Prepare the first picture");
     // `--living-room` or "Start in living room" (UX-D5): full screen from
     // the first pass.
     if living_room::starts_in_living_room(launch.living_room, &app.config.settings) {
@@ -400,7 +422,7 @@ fn run_desktop(launch: crate::DesktopArgs, jaguar: Option<launch::jag::Args>) ->
 
     // One way out, for returns, errors and panics alike (`shutdown`).
     let leave = shutdown::shut_down(&mut app, |app| {
-        let result = event_loop(&sdl, &window, app, &mut platform);
+        let result = event_loop(&sdl, &window, app, &mut platform, &mut opening);
         if let Err(error) = &result {
             app.diagnostic(format_args!("Desktop event loop failed: {error}"));
         }
@@ -472,6 +494,7 @@ fn event_loop(
     window: &Window,
     app: &mut Desktop,
     platform: &mut SdlPlatform<impl top_platform_sdl::AccessibilityAdapter>,
+    opening: &mut Vec<Step>,
 ) -> io::Result<()> {
     let mut editor: Option<music::EditorWindow> = None;
     let mut redraw = Instant::now();
@@ -714,6 +737,11 @@ fn event_loop(
                     app.draw(window, input.size, output.video_rect, frame, vsync, ticket)?;
                 Ok::<_, io::Error>((output, settings, recovered))
             })?;
+            // The first picture is on the screen: the program is open. A
+            // renderer that had to recover has shown none yet.
+            while !recovered && let Some(step) = opening.pop() {
+                drop(step);
+            }
             let needs_redraw = recovered
                 || !output.commands.is_empty()
                 || output.debug_command.is_some()
@@ -1277,6 +1305,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         let ra_cache_dir = folders
             .path(DataFolder::Root, &config.settings)
             .join("ra_badges");
+        let mut step = step!(Start, "Load the achievements");
         let achievements = achievements::DesktopAchievements::new(
             &config.settings.retroachievements,
             ra_cache_dir,
@@ -1285,15 +1314,19 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             buffer_target: config.settings.audio_buffer_target,
             ..AudioConfig::default()
         };
+        step.next("Read the library's favourites and dates");
         let (library_meta, library_meta_error) = library_meta::LibraryMeta::load(
             folders
                 .path(DataFolder::Root, &config.settings)
                 .join(library_meta::FILE),
         );
         let locale = settings_ui::interface_locale(&config.settings.language);
+        crate::console::set_language(&config.settings.language);
+        step.next("Look for firmware in the BIOS folder");
         let bios = top_i18n::with_locale(&locale, || {
             crate::bios::Settings::new(&config.settings, folders.default_bios())
         });
+        step.next("Build the desktop");
         let mut options = DesktopOptions::default();
         options.localize_tdo(&locale);
         let mut app = Self {
@@ -1483,11 +1516,16 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             clock: MonotonicClock::default(),
             gdb: None,
         };
+        step.next("Open the audio device");
         app.audio
             .configure(audio::Wanted::from_config(&app.config.settings));
+        step.next("Look for libretro cores");
         app.rescan_libretro_cores();
+        step.next("List the diagnostic logs");
         app.load_report_logs();
+        step.next("Restore the library");
         app.restore_library();
+        drop(step);
         if let Some(error) = library_meta_error {
             app.report(format_args!(
                 "Could not read the library's favourites and dates. {error}"
