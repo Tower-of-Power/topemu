@@ -4,7 +4,7 @@
 
 use crate::{
     Board, HEIGHT, Hardware, RegionError, Regions, WIDTH, bus, m52, sound,
-    sound::{Layout, SoundBoard},
+    sound::{Layout, MAX_COUNT, SoundBoard},
     sound_cycles,
 };
 use core::num::NonZeroU32;
@@ -244,7 +244,8 @@ impl Stateful for Board {
         let regs = &src.regs;
         let clock = regs.tick.div_ceil(2);
         let sound = SoundBoard::from_snapshot(Layout::Small, &src.sound)?;
-        if sound.cycles() != sound_cycles(regs.tick)
+        if regs.tick >= MAX_COUNT
+            || sound.cycles() != sound_cycles(regs.tick)
             || regs.video[m52::FLIP] > 1
             || !bus::valid(&regs.bus, clock)
         {
