@@ -8,8 +8,8 @@ use serde_json::json;
 use top_core::{a8, a2600, a5200, cartridge, coleco, intv, odyssey2, psx};
 use top_host_api::{
     AudioSink, CoreSession, DeviceInput, DevicePath, Effect, EffectSink, ExecutionPhase,
-    FrameOutputs, HostEvent, KeySet, PcmBatch, RunControl, RunOutcome, StopReason, TapeStatus,
-    Time, VideoOut,
+    FrameOutputs, HostEvent, HostEventKind, KeySet, PcmBatch, RunControl, RunOutcome, StopReason,
+    TapeStatus, Time, VideoOut,
 };
 use top_session::{
     A8Session, A2600Session, A2600Settings, A5200Seed, A5200Session, ColecoSession, IntvSession,
@@ -41,6 +41,8 @@ struct Sample {
 struct Readings {
     now: Sample,
     fields: Vec<Sample>,
+    /// The `Device` events that the session took.
+    sent: Vec<DeviceInput>,
 }
 
 type Record = Rc<RefCell<Readings>>;
@@ -142,9 +144,15 @@ impl<C: CoreSession> Machine for Board<C> {
 
     fn input(&mut self, event: HostEvent) -> Result<()> {
         let core = self.core.get_mut();
+        let sent = match &event.kind {
+            HostEventKind::Device { input, .. } => Some(*input),
+            _ => None,
+        };
         core.push_event(event)
             .map_err(|error| ToolError(format!("Input({error:?})")))?;
-        self.record.borrow_mut().now = sample(core, self.system);
+        let mut record = self.record.borrow_mut();
+        record.now = sample(core, self.system);
+        record.sent.extend(sent);
         Ok(())
     }
 
@@ -326,6 +334,20 @@ impl Opener for Host {
                 let core =
                     A2600Session::new(A2600Settings::new(config), blank.into(), None, INSTANCE)
                         .unwrap();
+                self.board("Atari 2600", core, A2600Session::cut)
+            }
+            "a26-paddles" => {
+                let config = a2600::Config {
+                    controllers: [a2600::Controller::Paddles, a2600::Controller::Joystick],
+                    ..a2600::Config::default()
+                };
+                let core = A2600Session::new(
+                    A2600Settings::new(config),
+                    vec![0xea; 4096].into(),
+                    None,
+                    INSTANCE,
+                )
+                .unwrap();
                 self.board("Atari 2600", core, A2600Session::cut)
             }
             "supercharger" => self.board("Atari 2600", supercharger(), A2600Session::cut),
@@ -570,6 +592,60 @@ fn playstation_pad_takes_the_retropad_names() {
     ] {
         assert!(call(&mut server, "input.set", refused).is_err());
     }
+}
+
+#[test]
+fn atari_2600_paddles_take_knobs_and_directions() {
+    let (mut server, record) = open("a26-paddles");
+    let now = || {
+        let stick = *record.borrow().sent.last().unwrap();
+        (stick.axes[0], stick.axes[1], stick.actions)
+    };
+    let mut set = |input: serde_json::Value| call(&mut server, "input.set", input);
+
+    // Until a call places them, the knobs are in the middle.
+    set(json!({"buttons":["b"]})).unwrap();
+    assert_eq!(now(), (32_768, 32_768, 1));
+    set(json!({"buttons":["left", "down", "a"]})).unwrap();
+    assert_eq!(now(), (65_535, 0, 0x100));
+
+    let held = set(json!({"buttons":["b"],"knobs":[1000, 65_535]})).unwrap();
+    assert_eq!(held["knobs"], json!([1000, 65_535]));
+    assert_eq!(held["mask"], 1);
+    assert_eq!(now(), (1000, 65_535, 1));
+    // They stay there through a call without them, and after a direction.
+    set(json!({"buttons":["right"]})).unwrap();
+    assert_eq!(now(), (0, 65_535, 0));
+    set(json!({"buttons":[]})).unwrap();
+    assert_eq!(now(), (1000, 65_535, 0));
+
+    for refused in [
+        json!({"buttons":[],"knobs":[0]}),
+        json!({"buttons":[],"knobs":[0, 65_536]}),
+        json!({"port":1,"buttons":[],"knobs":[0, 0]}),
+    ] {
+        assert!(set(refused).is_err());
+    }
+    // The other jack has a joystick.
+    set(json!({"port":1,"buttons":["left"]})).unwrap();
+    record.borrow_mut().sent.clear();
+
+    call(
+        &mut server,
+        "input.tap",
+        json!({"buttons":["b"],"hold_frames":1,"wait_frames":1}),
+    )
+    .unwrap();
+    let sent: Vec<_> = record
+        .borrow()
+        .sent
+        .iter()
+        .map(|stick| (stick.axes[0], stick.actions))
+        .collect();
+    assert_eq!(sent, [(1000, 1), (1000, 0)]);
+
+    let (mut xegs, _) = open("a8");
+    assert!(call(&mut xegs, "input.set", json!({"buttons":[],"knobs":[0, 0]})).is_err());
 }
 
 #[test]
@@ -890,6 +966,28 @@ fn swchb_goes_low_during_each_pulse_then_releases_without_changing_latches() {
         .map(|s| s.switches & 0xcb)
         .collect();
     assert_eq!(pins, [0x82, 0x83, 0x81, 0x81, 0x83]);
+}
+
+#[test]
+fn atari_2600_difficulty_switches_stay_where_they_are_put() {
+    let (mut server, record) = open("a26");
+    for action in [
+        "left_difficulty_a",
+        "right_difficulty_b",
+        "reset",
+        "left_difficulty_b",
+        "right_difficulty_a",
+    ] {
+        call(&mut server, "input.console", json!({"action":action})).unwrap();
+    }
+    call(&mut server, "run.step_frames", json!({"frames":1})).unwrap();
+    let pins: Vec<_> = record
+        .borrow()
+        .fields
+        .iter()
+        .map(|s| s.switches & 0xcb)
+        .collect();
+    assert_eq!(pins, [0xc3, 0x43, 0x42, 0x03, 0x83, 0x83]);
 }
 
 #[test]
