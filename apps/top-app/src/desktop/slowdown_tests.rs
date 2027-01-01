@@ -55,23 +55,33 @@ fn heavy_systems_offer_accurate_and_fastest_in_both_settings_scopes() {
 }
 
 #[test]
-fn an_arcade_board_without_proved_paths_shows_no_choice() {
+fn only_arcade_boards_with_proved_paths_show_a_choice() {
     use top_ui::game_list::System::Arcade;
 
     let scratch = Scratch::new("execution-arcade");
     let mut app = desktop(&scratch.0.join("config"));
-    let key = top_runtime::content_key::image(b"frogger");
+    let key = top_runtime::content_key::image(b"sfiii3n");
+    let other = top_runtime::content_key::image(b"frogger");
     assert!(app.profile_page(Arcade, None).is_none());
-    assert!(app.profile_page(Arcade, Some(&key)).is_none());
-    let edit = ExecutionEdit::Choose {
+    assert!(app.profile_page(Arcade, Some(&other)).is_none());
+    let page = app.profile_page(Arcade, Some(&key)).unwrap();
+    assert_eq!(page.choices, [Exact, Play]);
+    assert_eq!(page.selected, Exact);
+    assert_eq!(page.fast_note, None);
+    // Arcade sets have no achievements, so the preference claims nothing.
+    app.config.settings.retroachievements.enabled = true;
+    app.config.settings.retroachievements.hardcore = true;
+    let edit = |game: &str| ExecutionEdit::Choose {
         system: Arcade,
-        game: Some(key.clone()),
+        game: Some(game.to_owned()),
         choice: Some(Play),
         restart: false,
     };
-    assert!(app.edit_profile(edit).is_err());
+    app.edit_profile(edit(&key)).unwrap();
+    assert!(app.edit_profile(edit(&other)).is_err());
     let settings = &app.config.settings;
-    assert_eq!(settings.launch_profile(Arcade, &key), Exact);
+    assert_eq!(settings.launch_profile(Arcade, &key), Play);
+    assert_eq!(settings.launch_profile(Arcade, &other), Exact);
 }
 
 #[test]

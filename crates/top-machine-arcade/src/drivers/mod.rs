@@ -209,9 +209,11 @@ impl ArcadeMachine {
     }
     /// The machine runs the Proved paths of its board (ADR-0076).
     #[must_use]
-    #[allow(clippy::unused_self)] // No board has such paths yet.
     pub const fn balanced(&self) -> bool {
-        false
+        match self {
+            Self::Cps3(c) => c.board.balanced(),
+            _ => false,
+        }
     }
     #[must_use]
     pub const fn now(&self) -> Time {
