@@ -929,7 +929,8 @@ fn a_whole_cycle_equals_four_clocks() {
                 p1: 0xa5,
                 p2: if n % 37 < 11 { 0x1f } else { 0x08 },
                 irq1_low: n % 911 < 5,
-                nmi_low: n % 223 < 100,
+                // High at first: the program must set its stack pointer before.
+                nmi_low: n % 223 >= 123,
                 ..Inputs::default()
             };
             let input = external(&fine, &rom, input);
