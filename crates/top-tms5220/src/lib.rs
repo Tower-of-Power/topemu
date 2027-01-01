@@ -67,15 +67,20 @@
 //!    also during the fade of quirk 4: the speech then goes on, and the chip
 //!    stays in Speak External. \[1] 688-701 (single-source, from the circuit)
 //! 3. An empty FIFO during Speak External ends the speech like a stop
-//!    frame. \[1] 775-792, \[4] (official)
+//!    frame. \[1] 775-792, \[4] (official). A field that runs past the end of
+//!    the FIFO is read to its last bit: the missing bits are zeros, and they
+//!    still move the bit counter. \[1] 836-855, 1574-1584 (single-source)
 //! 4. After the last frame the parameters still fade for the rest of that
 //!    frame. Only then does the chip leave Speak External and take commands
 //!    again. \[1] 792-822 (single-source)
 //! 5. Between a voiced and an unvoiced frame, and from silence to sound, the
 //!    parameters do not glide: they keep their value until the last period
-//!    and then jump. The pulse also starts over. \[1] 1004-1017, 1165-1176
+//!    and then jump. The pulse also starts over. K5 to K10 do not keep their
+//!    value when quirk 6 clears them. \[1] 1004-1017, 1165-1176
 //!    (single-source, by measurement there)
-//! 6. An unvoiced frame sets K5 to K10 to zero. \[1] 1561-1650 (consensus)
+//! 6. An unvoiced frame sets K5 to K10 to zero. \[1] 1561-1650 (consensus).
+//!    Each goes to zero at its first turn in the frame, also while quirk 5
+//!    holds the other parameters. \[1] 1083 (single-source)
 //! 7. Products keep 15 bits of the running sum, and the sum wraps. \[1]
 //!    1276-1300 (single-source)
 //! 8. The converter has 8 bits and clips: the filter gives 14, the two below

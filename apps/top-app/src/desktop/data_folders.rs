@@ -218,7 +218,9 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
     }
 }
 
-pub(super) fn config_directory() -> io::Result<PathBuf> {
+/// The folder where the system keeps the settings of programs, on this
+/// machine. Unlike the data folder it is never in a cloud.
+pub(crate) fn config_parent() -> io::Result<PathBuf> {
     let path = if cfg!(target_os = "windows") {
         env::var_os("APPDATA").map(PathBuf::from)
     } else {
@@ -235,6 +237,9 @@ pub(super) fn config_directory() -> io::Result<PathBuf> {
                 })
             })
     };
-    let parent = path.ok_or_else(|| io::Error::other("no application configuration directory"))?;
-    crate::folders::product_directory(&parent, "tower-of-power")
+    path.ok_or_else(|| io::Error::other("no application configuration directory"))
+}
+
+pub(super) fn config_directory() -> io::Result<PathBuf> {
+    crate::folders::product_directory(&config_parent()?, "tower-of-power")
 }
