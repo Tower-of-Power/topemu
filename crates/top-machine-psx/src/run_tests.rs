@@ -211,13 +211,15 @@ fn adopt(machine: Machine, cut: u64) -> System<Psx> {
 
 /// Runs one machine with a stop after each instruction and the other in
 /// stretches with cuts at the multiples of `period`. They must give the same
-/// (crate note 22). Returns the second at tick `end`.
+/// (crate notes 22 and 23). Returns the second at tick `end`.
 fn check_stretches(start: impl Fn() -> Machine, end: u64, period: u64) -> System<Psx> {
     let mut expected = Log::default();
     let mut slow = start();
     slow.board.picture.wanted = true;
+    let (mut steps, mut passed) = (0, 0);
     while slow.now().edge < end {
         slow.advance().unwrap();
+        steps += 1;
         slow.deliver(&mut expected);
     }
     slow.board.picture.wanted = false;
@@ -230,12 +232,13 @@ fn check_stretches(start: impl Fn() -> Machine, end: u64, period: u64) -> System
     while cut < end {
         cut = (cut + period).min(end);
         while fast.now().edge < cut {
-            fast.advance_to(cut).unwrap();
+            passed += fast.advance_to(cut).unwrap();
             fast.deliver(&mut log);
         }
     }
     fast.board.picture.wanted = false;
     assert_eq!(fast.now(), now);
+    assert_eq!(passed, steps, "{period}");
     assert!(!log.spans.is_empty());
     assert_eq!(log, expected);
     let mut fast = adopt(fast, end);
@@ -273,6 +276,56 @@ fn a_stretch_gives_what_its_instructions_give() {
     let tail: Vec<_> = (0..9).flat_map(|x| [0x6800_ff00, x]).collect();
     let list = screen_list(&tail, top_psx::dma::LIST_END);
     check_stretches(|| machine(&list), 220_000 * tick, 30_011 * tick);
+}
+
+/// Words of an image of 64 by 64 pixels with its command.
+const IMAGE: u32 = 3 + 64 * 64 / 2;
+
+/// Sends an image to video memory beside everything that [`interrupted`]
+/// does, with a block count and a channel control.
+fn upload(count: u32, control: u32) -> Machine {
+    let mut program = interrupted([(0x380, 0x0158), (5, 0x0158), (0x123, 0x0258)]);
+    program.store(0x8000_3000, 0xa000_0000);
+    program.store(0x8000_3004, 512);
+    program.store(0x8000_3008, 64 << 16 | 64);
+    program.store(0x8000_3000 + (IMAGE - 1) * 4, 0x7fff_1234);
+    program.store(0x1f80_10a0, 0x3000);
+    program.store(0x1f80_10a4, count);
+    program.store(0x1f80_10a8, control);
+    let mut machine = Machine::new(PROFILE, program.image(), DiscSet::default()).unwrap();
+    machine.set_pad(0, Some(DigitalPad::new()));
+    machine
+}
+
+#[test]
+fn words_for_the_graphics_chip_can_go_before_the_other_devices() {
+    let tick = plain().board().timebase().system_clock();
+    let end = RUN * tick;
+    // Blocks of 16 words, one burst longer than a line, and a burst with a
+    // window for the processor after every four words.
+    for (count, control) in [
+        (IMAGE.div_ceil(16) << 16 | 16, 0x0100_0201),
+        (IMAGE, 0x1100_0001),
+        (IMAGE, 0x1142_0101),
+    ] {
+        for period in [end, 1_009 * tick + 1] {
+            let system = check_stretches(|| upload(count, control), end, period);
+            let memory = system.machine().board().video_memory();
+            assert_eq!(memory.get(63 * 1024 + 512 + 62), 0x1234, "{control:x}");
+            assert_eq!(memory.get(63 * 1024 + 512 + 63), 0x7fff, "{control:x}");
+        }
+    }
+
+    let mut machine = upload(IMAGE, 0x1100_0001);
+    let mut longest = 0;
+    while machine.now().edge < end {
+        let stopped = machine.board.gpu_transfer.is_some();
+        let parts = machine.advance_to(end).unwrap();
+        if stopped {
+            longest = longest.max(parts);
+        }
+    }
+    assert!(longest > 300, "{longest}");
 }
 
 #[test]
