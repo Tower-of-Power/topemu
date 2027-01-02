@@ -1374,8 +1374,7 @@ fn a_stretch_over_lent_memory_equals_the_turn_loop_at_every_cut() {
 #[test]
 fn code_and_data_in_lent_memory_need_no_turn_loop() {
     let (_, lent) = memory_loop().run::<false, 200>(WHOLE, false, true);
-    let (_, alone) = memory_loop().run::<false, 200>(WHOLE, false, false);
-    assert!(lent < 60 && alone > 200, "{lent} and {alone} stretches");
+    assert!(lent < 60, "{lent} stretches");
 
     // A wait in boot ROM around the cache: two words and two issues a pass.
     let mut setup = Setup::program(&[], u64::MAX, (0, 0xffff, 0));
@@ -1387,6 +1386,36 @@ fn code_and_data_in_lent_memory_need_no_turn_loop() {
     assert!(turn == run);
     assert!(run.retired > 740, "{}", run.retired);
     assert!(stretches < 20, "{stretches} stretches");
+}
+
+/// A loop that polls the board leaves every stretch after a few instructions, so
+/// the turn loop has to keep it. Code after the loop gets its stretches back.
+#[test]
+fn a_polling_loop_starts_few_stretches() {
+    // MOV.W @R1,R0; TST R0,R0; BT to the first; NOP.
+    let mut setup = Setup::program(&[0x6011, 0x2008, 0x89fc, 0x0009], u64::MAX, (0, 9, 1));
+    setup.regs.r[1] = 0x2600_0400;
+    setup.ram[0x400..0x402].fill(0);
+    let (turn, _) = setup.run::<true, 200>(WHOLE, false, false);
+    for cut in [1, 7, WHOLE / TICK] {
+        // Nothing is lent, so the read has to leave.
+        let (run, stretches) = setup.run::<false, 200>(cut * TICK, false, false);
+        assert!(turn == run, "cut {cut}");
+        let passes = run.retired / 3;
+        assert!(passes > 150, "{passes} passes");
+        assert!(u64::from(stretches) < passes / 8, "{stretches} in {passes}");
+    }
+
+    let mut short = super::Short::NONE;
+    let pc = 0x0600_0000;
+    short.stopped(pc, 4);
+    assert!(
+        !short.keeps(pc),
+        "a stretch of four instructions is long enough"
+    );
+    short.stopped(pc, 3);
+    assert!((0..63).all(|_| short.keeps(pc)));
+    assert!(!short.keeps(pc), "a stretch is tried again");
 }
 
 /// Any program must give the same result, also one with wild pointers,

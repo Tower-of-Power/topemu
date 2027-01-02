@@ -478,6 +478,7 @@ impl Sh7604 {
                         if !P::OBSERVED
                             && s.regs.pc >> 29 <= 1
                             && (level == 0 || level != 14 && level <= mask)
+                            && !self.short.keeps(s.regs.pc)
                             && (!dma || chip.dma.play_select(0, port.requests()).is_none())
                             && (!internal || chip.play_interrupts_quiet(mask))
                         {
@@ -1077,6 +1078,7 @@ impl PlayState {
 
 #[path = "play_stretch.rs"]
 mod stretch;
+pub(super) use stretch::Short;
 
 #[cfg(test)]
 #[path = "play_tests.rs"]
