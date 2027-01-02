@@ -739,7 +739,6 @@ impl Sh7604 {
                 inherited |= (address | 1 << data) & !written;
                 let was = regs.r;
                 let operand = regs.store_operand(op, word);
-                regs.predecrement(op, word, operand.address);
                 // A push moves its pointer on, so the pass cannot repeat.
                 if regs.r != was || !aligned(&operand) {
                     return None;

@@ -3460,7 +3460,6 @@ impl Sh7604 {
             s.operand = 0;
             s.slots = 9;
             let op = s.regs.store_operand(decoded.op, decoded.word);
-            s.regs.predecrement(decoded.op, decoded.word, op.address);
             s.latch = op;
             // Do the operand IF before MA, even when it replaces a pending
             // pair. Already fetched opcodes survive a self-modifying store.
