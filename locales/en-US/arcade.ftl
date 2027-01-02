@@ -329,6 +329,15 @@ option-arcade-region = Psikyo region
 option-arcade-region-japan = Japan
 # Context: The board is set for every other country. Room: 20 characters.
 option-arcade-region-world = World
+# Context: Region pads of a Psikyo SH-2 board with the PCB name PS5, such as Gunbird 2. Not the PlayStation 5. Room: 28 characters.
+option-arcade-psikyo-region = Psikyo PS5 region
+    .help = Region setting of the board on the next start.
+# Context: The board is set for Japan. Room: 20 characters.
+option-arcade-psikyo-region-japan = Japan
+# Context: The board is set for international version A. Room: 20 characters.
+option-arcade-psikyo-region-international-a = International A
+# Context: The board is set for international version B. Room: 20 characters.
+option-arcade-psikyo-region-international-b = International B
 # Context: Switch 2 of a Capcom ZN-1 board: starts the test menu of its BIOS. Room: 28 characters.
 option-arcade-zn1-sw2 = ZN-1 test mode
     .help = Open the test menu of the board on the next start.

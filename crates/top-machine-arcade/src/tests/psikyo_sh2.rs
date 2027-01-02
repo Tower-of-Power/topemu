@@ -1,16 +1,18 @@
 // SPDX-License-Identifier: MPL-2.0
-//! Synthetic PS3-V1 cabinet. See `romset::psikyo_sh2::diagnostic_program`.
+//! Synthetic PS3-V1 cabinet, and what the sets of PS5 change. See
+//! `romset::psikyo_sh2::diagnostic_program`.
 
 use super::{Arcade, ArcadeExt, NonZeroU64, Output, Player, REGISTRY, Switch, run};
 use crate::{
     ArcadeMachine, BoardId, CabinetInput, GameDef, LoadedRegions, RegionId, RomRegion, RomSetDef,
     ScreenOrientation, assemble_regions,
-    drivers::psikyo_sh2::{DIAGNOSTIC, LANDSCAPE, S1945II},
+    drivers::psikyo_sh2::{DIAGNOSTIC, GUNBIRD2_DRIVER, LANDSCAPE, S1945II, S1945III_DRIVER},
     romset::psikyo_sh2::{DIAGNOSTIC as DIAGNOSTIC_SET, diagnostic_program},
 };
 use alloc::{vec, vec::Vec};
+use top_arcade_psikyo_sh2::{Profile, Region};
 use top_core::System;
-use top_state::{StateError, file::Directory};
+use top_state::{StateError, Stateful, file::Directory};
 use top_time::Time;
 
 const JAPAN: u8 = 0;
@@ -77,6 +79,9 @@ fn every_set_fills_its_sockets_and_has_its_monitor() {
         ("daraku", 19, 19, 0, Rot0),
         ("sbomber", 14, 14, 0, Rot90),
         ("sbombera", 2, 14, 0, Rot90),
+        ("gunbird2", 13, 13, 0, Rot90),
+        ("gunbird2a", 3, 13, 0, Rot90),
+        ("s1945iii", 13, 13, 0, Rot90),
     ] {
         let game = REGISTRY.game(name).unwrap();
         assert_eq!(game.driver.board_id, BoardId::PsikyoSh2, "{name}");
@@ -285,8 +290,8 @@ const fn named(set_name: &'static str, regions: &'static [RomRegion]) -> RomSetD
     }
 }
 
-#[test]
-fn sol_divide_has_three_buttons_and_daraku_four_and_a_third_rom() {
+/// The sockets of the diagnostic, with this length for the program region.
+const fn sockets(program: usize) -> [RomRegion; 4] {
     const fn region(id: RegionId, length: usize) -> RomRegion {
         RomRegion {
             id,
@@ -294,23 +299,61 @@ fn sol_divide_has_three_buttons_and_daraku_four_and_a_third_rom() {
             erased: 0xff,
         }
     }
-    const SOCKETS: [RomRegion; 3] = [
+    [
+        region(RegionId::MainCpu, program),
         region(RegionId::Graphics, 128),
         region(RegionId::Samples, 4),
         region(RegionId::NvramDefault, 0x100),
-    ];
-    const SMALL: [RomRegion; 4] = [
-        region(RegionId::MainCpu, 0x10_0000),
-        SOCKETS[0],
-        SOCKETS[1],
-        SOCKETS[2],
-    ];
-    const LARGE: [RomRegion; 4] = [
-        region(RegionId::MainCpu, 0x20_0000),
-        SOCKETS[0],
-        SOCKETS[1],
-        SOCKETS[2],
-    ];
+    ]
+}
+
+/// The pads of PS5 by name, and a program written for PS3-V1 that finds no
+/// port where PS5 has none.
+#[test]
+fn gunbird_2_and_strikers_iii_run_on_ps5_with_their_own_pads() {
+    static REGIONS: [RomRegion; 4] = sockets(0x18_0000);
+    static GUNBIRD2: GameDef = GameDef {
+        title: "A is 1",
+        driver: &GUNBIRD2_DRIVER,
+        set: &named("gunbird2", &REGIONS),
+    };
+    static S1945III: GameDef = GameDef {
+        title: "A is 2",
+        driver: &S1945III_DRIVER,
+        set: &named("s1945iii", &REGIONS),
+    };
+    let program = diagnostic_program();
+    for (game, [a, b]) in [(&GUNBIRD2, [1, 2]), (&S1945III, [2, 1])] {
+        let layout = REGISTRY.resolve(game.set).unwrap();
+        let regions = assemble_regions(&layout, &[("program", program.as_slice())][..]).unwrap();
+        let bank = game.driver.dips[0];
+        assert_eq!(bank.pack(&[]), Some(b), "{}", game.title);
+        for (version, pads) in [("japan", 0), ("international_a", a), ("international_b", b)] {
+            assert_eq!(bank.pack(&[("psikyo_region", version)]), Some(pads));
+        }
+        let start = |pads| Arcade::from_game(game, &regions, &[pads], None, NonZeroU64::MIN);
+        assert!(start(3).is_err());
+        let mut system = start(b).unwrap();
+        run(&mut system, 600_000);
+        assert_eq!(port(&system), [0; 2], "{}", game.title);
+        let ArcadeMachine::PsikyoSh2(cabinet) = system.machine() else {
+            panic!("wrong board")
+        };
+        assert_eq!(cabinet.board.profile(), Profile::GUNBIRD2);
+        let region = cabinet.board.config().region();
+        assert_eq!(Some(region), Region::from_pads(b));
+        // Three buttons reach the harness and a fourth does not.
+        let mut input = CabinetInput::IDLE;
+        input.players[1].bits = 0xf0;
+        system.arcade_set_inputs(input).unwrap();
+        assert_eq!(system.machine().inputs().players[1].bits, 0x70);
+    }
+}
+
+#[test]
+fn sol_divide_has_three_buttons_and_daraku_four_and_a_third_rom() {
+    static SMALL: [RomRegion; 4] = sockets(0x10_0000);
+    static LARGE: [RomRegion; 4] = sockets(0x20_0000);
     static SOLDIVID: GameDef = GameDef {
         title: "three buttons",
         driver: &LANDSCAPE,

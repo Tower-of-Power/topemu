@@ -153,6 +153,12 @@ impl Profile {
         ..Self::S1945II
     };
 
+    /// Gunbird 2 and Strikers 1945 III.
+    pub const GUNBIRD2: Self = Self {
+        board: BoardKind::Ps5,
+        ..Self::S1945II
+    };
+
     /// # Errors
     /// Refuses a raster or a wiring that the board does not have.
     pub const fn new(
@@ -278,6 +284,10 @@ mod tests {
         assert_eq!(
             new(BoardKind::Ps3V1, Raster::Single224, Harness::FourButton),
             Ok(Profile::DARAKU)
+        );
+        assert_eq!(
+            new(BoardKind::Ps5, Raster::Single224, Harness::Joystick),
+            Ok(Profile::GUNBIRD2)
         );
     }
 }

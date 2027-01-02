@@ -778,6 +778,9 @@ pub fn cabinet_options(game: &GameDef) -> Vec<OptionDef> {
     if game.driver.board_id == BoardId::AtariSystem2 {
         return atari_options(game.driver.dips);
     }
+    if game.driver.board_id == BoardId::PsikyoSh2 {
+        return psikyo_options(game.driver.dips);
+    }
     let mut options = board_options(game.driver.board_id);
     if matches!(
         game.driver.board_id,
@@ -847,7 +850,10 @@ pub fn board_options(board: BoardId) -> Vec<OptionDef> {
             }
             rows
         }
-        BoardId::PsikyoSh2 => switch_options(&psikyo_sh2::DIPS, |_| "Psikyo region".into()),
+        BoardId::PsikyoSh2 => {
+            // Both titles of PS5 offer the same values.
+            psikyo_options(&[psikyo_sh2::DIPS, psikyo_sh2::GUNBIRD2_DIPS])
+        }
         BoardId::Zn1Capcom => {
             // No source gives a function for the other three.
             let mut rows = switch_options(&zn1_capcom::DIPS, |_| "ZN-1 test mode".into());
@@ -905,6 +911,18 @@ fn atari_options(banks: &[DipBank]) -> Vec<OptionDef> {
         "paperboy_lives" => "Lives",
         "paperboy_sw2" => "Switch 5/6A:2",
         _ => "Switch 5/6A:1",
+    };
+    banks
+        .iter()
+        .flat_map(|bank| switch_options(bank, |index| label(bank.switches[index].key).into()))
+        .collect()
+}
+
+/// The region pads of a Psikyo SH-2 board, with labels in English.
+fn psikyo_options(banks: &[DipBank]) -> Vec<OptionDef> {
+    let label = |key: &str| match key {
+        "psikyo_region" => "Psikyo PS5 region",
+        _ => "Psikyo region",
     };
     banks
         .iter()

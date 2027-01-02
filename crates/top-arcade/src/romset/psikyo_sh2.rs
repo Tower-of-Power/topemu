@@ -1,12 +1,13 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Psikyo SH-2 cabinets. Socket facts only, single-source, MAME mame0289,
-//! src/mame/psikyo/psikyosh.cpp, the definitions of the PS3-V1 sets. See
-//! docs/research/psikyo-sh2/README.md.
+//! src/mame/psikyo/psikyosh.cpp, the definitions of the PS3-V1 and PS5 sets.
+//! See docs/research/psikyo-sh2/README.md.
 //!
-//! The program sockets U17 and U18 supply the high and low halfword of each
-//! long and hold their bytes swapped. Each pair of graphics sockets supplies
-//! alternate halfwords, with their bytes swapped in Sol Divide alone. The
-//! factory EEPROM image is part of the set where one is published.
+//! The program sockets U17 and U18, or U17 and U16 on PS5, supply the high and
+//! low halfword of each long and hold their bytes swapped. Each pair of
+//! graphics sockets supplies alternate halfwords, with their bytes swapped in
+//! Sol Divide alone. The factory EEPROM image is part of the set where one is
+//! published.
 
 use alloc::vec::Vec;
 
@@ -172,6 +173,73 @@ pub const SBOMBERA: RomSetDef = RomSetDef {
         socket(MainCpu, 0, 0x8_0000, LoadOp::Word32Swap(2), "2.u18", 0x5781_9a26, b"d7a6fc957e39adf97762ab0a35b91aa17ec026e0"),
     ],
     ..RomSetDef::empty("sbombera")
+};
+
+/// Gunbird 2 on PS5. The last 512 KiB of the program region are U1, which the
+/// board decodes apart from the rest.
+#[rustfmt::skip]
+pub const GUNBIRD2: RomSetDef = RomSetDef {
+    regions: &[
+        region(MainCpu, 0x18_0000, 0xff),
+        region(Graphics, 0x380_0000, 0xff),
+        region(Samples, 0x40_0000, 0xff),
+        region(NvramDefault, 0x100, 0xff),
+    ],
+    entries: &[
+        socket(MainCpu, 0, 0x8_0000, LoadOp::Word32Swap(0), "1_prog_h.u17", 0x7328_d8bf, b"c640de1ab5b32400b2d77e0dc6e3ee0f78ab7803"),
+        socket(MainCpu, 0, 0x8_0000, LoadOp::Word32Swap(2), "2_prog_l.u16", 0x76f9_34f0, b"cf197796d66f15639a6b3d5311c18da33cefd06b"),
+        socket(MainCpu, 0x10_0000, 0x8_0000, LoadOp::Word16Swap, "3_pdata.u1", 0xa5b6_97e6, b"947f124fa585c2cf77c6571af7559bd652897b89"),
+        socket(Graphics, 0x000_0000, 0x80_0000, PAIR, "0l.u3", 0x5c82_6bc8, b"74fb6b242b4c5fe5365cfcc3029ed6da4cf3a621"),
+        socket(Graphics, 0x000_0002, 0x80_0000, PAIR, "0h.u10", 0x3df0_cb6c, b"271d276fa0f63d84e458223316a9517865fc2255"),
+        socket(Graphics, 0x100_0000, 0x80_0000, PAIR, "1l.u4", 0x1558_358d, b"e3b9c3da4e9b29ffa9568b57d14fe2b600aead68"),
+        socket(Graphics, 0x100_0002, 0x80_0000, PAIR, "1h.u11", 0x4ee0_103b, b"29bbe0162dda39919fcd188ea4a6b7b5f20366ff"),
+        socket(Graphics, 0x200_0000, 0x80_0000, PAIR, "2l.u5", 0xe1c7_a7b8, b"b5f6e5d53e21928197773df7dde0e7c83f4082af"),
+        socket(Graphics, 0x200_0002, 0x80_0000, PAIR, "2h.u12", 0xbc8a_41df, b"90460b11eea778f17cf8be67430e2ab149680686"),
+        socket(Graphics, 0x300_0000, 0x40_0000, PAIR, "3l.u6", 0x0229_d37f, b"f9d98d1d2dda2d552b2a46c76b4c7fc84b1aa4c6"),
+        socket(Graphics, 0x300_0002, 0x40_0000, PAIR, "3h.u13", 0xf41b_bf2b, b"b705274e392541e2f513a4ae4bae543c03be0913"),
+        socket(Samples, 0, 0x40_0000, LoadOp::Raw, "sound.u9", 0xf197_96ab, b"b978f0550ebd675e8ce9d9edcfcc3f6214e49e8b"),
+        socket(NvramDefault, 0, 0x100, LoadOp::Raw, "eeprom-gunbird2.bin", 0x7ac3_8846, b"c5f4b05a94211f3c96b8c472adbe634f2e77d753"),
+    ],
+    ..RomSetDef::empty("gunbird2")
+};
+
+/// Gunbird 2, second set. Only its program and U1 differ.
+#[rustfmt::skip]
+pub const GUNBIRD2A: RomSetDef = RomSetDef {
+    parent: Some("gunbird2"),
+    entries: &[
+        socket(MainCpu, 0, 0x8_0000, LoadOp::Word32Swap(0), "prog_h.u17", 0xcb0c_b826, b"8827e9ebfedbc63dbf41c6a5c994a691a6d63fdb"),
+        socket(MainCpu, 0, 0x8_0000, LoadOp::Word32Swap(2), "prog_l.u16", 0x974f_85ba, b"4e19b12bd5f268088317ea231bbe7f9d2d694b2b"),
+        socket(MainCpu, 0x10_0000, 0x8_0000, LoadOp::Word16Swap, "pdata.u1", 0x2375_1839, b"4762685d1f6843e8e53eae6c014e66b98fa15eb7"),
+    ],
+    ..RomSetDef::empty("gunbird2a")
+};
+
+/// Strikers 1945 III on PS5.
+#[rustfmt::skip]
+pub const S1945III: RomSetDef = RomSetDef {
+    regions: &[
+        region(MainCpu, 0x18_0000, 0xff),
+        region(Graphics, 0x380_0000, 0xff),
+        region(Samples, 0x40_0000, 0xff),
+        region(NvramDefault, 0x100, 0xff),
+    ],
+    entries: &[
+        socket(MainCpu, 0, 0x8_0000, LoadOp::Word32Swap(0), "1_progh.u17", 0x1b8a_5a18, b"718a176bd48e16f964fcb07c568b5227cfc0515f"),
+        socket(MainCpu, 0, 0x8_0000, LoadOp::Word32Swap(2), "2_progl.u16", 0x5d5d_385f, b"67b3bcabd71cf084bcea7a59939281a8d6257059"),
+        socket(MainCpu, 0x10_0000, 0x8_0000, LoadOp::Word16Swap, "3_data.u1", 0x8ff5_f7d3, b"420a3d7f2d5ab6a56789d36b418431f12f5f73f5"),
+        socket(Graphics, 0x000_0000, 0x80_0000, PAIR, "0l.u3", 0x70a0_d52c, b"c9d9534da59123b577dc22020273b94ccdeeb67d"),
+        socket(Graphics, 0x000_0002, 0x80_0000, PAIR, "0h.u10", 0x4dcd_22b4, b"2df7a7d08df17d2a62d574fccc8ba40aaae21a13"),
+        socket(Graphics, 0x100_0000, 0x80_0000, PAIR, "1l.u4", 0xde10_42ff, b"468f6dfd5c1f2084c573b6851e314ff2826dc350"),
+        socket(Graphics, 0x100_0002, 0x80_0000, PAIR, "1h.u11", 0xb51a_4430, b"b51117591b0e351e922f9a6a7930e8b50237e54e"),
+        socket(Graphics, 0x200_0000, 0x80_0000, PAIR, "2l.u5", 0x23b0_2dca, b"0249dceca02b312301a917d98fac481b6a0a9122"),
+        socket(Graphics, 0x200_0002, 0x80_0000, PAIR, "2h.u12", 0x9933_ab04, b"710e6b20e111c1898666b4466554d039309883cc"),
+        socket(Graphics, 0x300_0000, 0x40_0000, PAIR, "3l.u6", 0xf693_438c, b"d70e25a3f56aae6575c696d9b7b6d7a9d04f0104"),
+        socket(Graphics, 0x300_0002, 0x40_0000, PAIR, "3h.u13", 0x2d0c_334f, b"74d94abb34484c7b79dbb989645f53124e53e3b7"),
+        socket(Samples, 0, 0x40_0000, LoadOp::Raw, "sound.u9", 0xc537_4beb, b"d13e12cbd249246d953c45bb3bfa576a0ec75595"),
+        socket(NvramDefault, 0, 0x100, LoadOp::Raw, "eeprom-s1945iii.bin", 0xb39f_3604, b"d7c66210598096fcafb20adac2f0b293755f4926"),
+    ],
+    ..RomSetDef::empty("s1945iii")
 };
 
 /// A synthetic set for tests without media. Its only member is
