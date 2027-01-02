@@ -1026,7 +1026,10 @@ impl<E: Endpoint> CommonBoard<E> {
                 peek(&self.firmware, offset, Width::Word),
                 self.load_clocks(region, Width::Word),
             ),
-            Region::Expansion1(_) => {
+            Region::Expansion1(_) | Region::Expansion3(_) => {
+                // The devices are not run up to this clock first, as a load
+                // does: the memories that hold code do not change with time.
+                // Code in an EEPROM could see the end of a write late.
                 let word = self.read_device(region, Width::Word);
                 // The read can change a request line, as in a load.
                 self.sync_interrupts();

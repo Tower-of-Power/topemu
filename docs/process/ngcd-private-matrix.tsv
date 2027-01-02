@@ -4,10 +4,10 @@
 # bios rows boot the empty CD player from the system ROM `image` (BIOS column "-").
 # disc rows boot the disc `image` through the system ROM in the BIOS column.
 # Output "-" means the image was not available when the baseline was captured.
-bios	53bc1f283cdf00fa2efbb79f2e36d4c8038d743a	-	front	1800	-	-
+bios	53bc1f283cdf00fa2efbb79f2e36d4c8038d743a	-	front	1800	eafd608f540d9b7982647666e4592b404317a581	1799 video=c76aeca0948474b1 audio=88c45812737ad183
 bios	a5f4a7a627b3083c979f6ebe1fabc5d2df6d083b	-	front	1800	eafd608f540d9b7982647666e4592b404317a581	1799 video=c76aeca0948474b1 audio=88c45812737ad183
-bios	235f4d1d74364415910f73c10ae5482d90b4274f	-	top	1800	-	-
-bios	235f4d1d74364415910f73c10ae5482d90b4274f	-	late-top	1800	-	-
+bios	235f4d1d74364415910f73c10ae5482d90b4274f	-	top	1800	b04c6daccea69234c52579775b6fcba90c7f13d9	1799 video=96c20e9afb200ec1 audio=88c45812737ad183
+bios	235f4d1d74364415910f73c10ae5482d90b4274f	-	late-top	1800	b04c6daccea69234c52579775b6fcba90c7f13d9	1799 video=96c20e9afb200ec1 audio=88c45812737ad183
 bios	cc92b54a18a8bff6e595aabe8e5c360ba9e62eb5	-	top	1800	b04c6daccea69234c52579775b6fcba90c7f13d9	1799 video=96c20e9afb200ec1 audio=88c45812737ad183
 bios	cc92b54a18a8bff6e595aabe8e5c360ba9e62eb5	-	late-top	1800	b04c6daccea69234c52579775b6fcba90c7f13d9	1799 video=96c20e9afb200ec1 audio=88c45812737ad183
 bios	7bb26d1e5d1e930515219cb18bcde5b7b23e2eda	-	cdz	1800	e1c183bf6e59af4ae0dc734662ff5e4bb9dc428c	1799 video=337e02d47e4f37eb audio=88c45812737ad183

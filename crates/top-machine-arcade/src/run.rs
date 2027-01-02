@@ -627,6 +627,8 @@ impl ArcadeExt for System<Arcade> {
                 Machine::Cps3(c) => c.board.set_balanced(on),
                 Machine::System32(c) => c.board.set_balanced(on),
                 Machine::PsikyoSh2(c) => c.board.set_balanced(on),
+                Machine::Atomiswave(c) => c.set_balanced(on),
+                Machine::Naomi(c) => c.set_balanced(on),
                 _ => return Err(StateError::Identity),
             }
             Ok(())

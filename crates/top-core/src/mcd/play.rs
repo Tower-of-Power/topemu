@@ -370,8 +370,9 @@ impl<const PAC: bool, O: Observer> SubPeripherals<'_, PAC, O> {
         self.stamp_deadline().filter(|&edge| edge < end)
     }
 
+    /// Edge at which the stamp job has to stop Sub. See [`stamp_stop`].
     fn stamp_stop(&self) -> Option<u64> {
-        stamp_stop(self.gate, self.config.word)
+        stamp_stop(self.gate, self.cdc, self.config.word)
     }
 
     /// Whether the Sub cycle in the record moves its data at `edge` in the
@@ -1676,7 +1677,7 @@ impl CdPlayView<'_> {
         {
             bound = bound.min(drive_irq_cd);
         }
-        if let Some(stamp) = stamp_stop(&self.c.gate, self.config.word)
+        if let Some(stamp) = stamp_stop(&self.c.gate, &self.c.cdc, self.config.word)
             && stamp > cur
         {
             bound = bound.min(stamp);
@@ -1812,12 +1813,27 @@ impl CdPlayView<'_> {
     }
 }
 
-/// Edge at which the next stamp step can reach Sub: the end of a beat. A beat
-/// that did not start yet can only end later than this.
-fn stamp_stop(gate: &Gate, word: WordRamProfile) -> Option<u64> {
-    gate.graphics
-        .next_effect(gate.word.main_blocked(), word)
-        .map(|edge| edge.next_multiple_of(4))
+/// Whether a CDC DMA is in progress.
+const fn dma_runs(cdc: &cdc::Cdc) -> bool {
+    cdc.next.is_some() || cdc.grant.is_some()
+}
+
+/// Edge at which the stamp job has to stop Sub.
+///
+/// Only the last step of a job reaches Sub by itself: it raises level 1. Each
+/// Word RAM cycle and each write of a register that the job depends on brings
+/// the job up to date first, so Sub can run through the other steps. A bound
+/// that comes before the real end (Word RAM refresh delays a job) only costs
+/// one more turn. While a CDC DMA runs, both share Word RAM and the end of
+/// every beat is a stop.
+fn stamp_stop(gate: &Gate, cdc: &cdc::Cdc, word: WordRamProfile) -> Option<u64> {
+    let owned = gate.word.main_blocked();
+    let edge = if dma_runs(cdc) {
+        gate.graphics.next_effect(owned, word)
+    } else {
+        gate.graphics.earliest_finish(owned, word)
+    };
+    edge.map(|edge| edge.next_multiple_of(4))
 }
 
 /// Whether a Sub cycle at `address` can hold Word RAM against the stamp job.
@@ -2117,6 +2133,20 @@ impl<const PAC: bool, const LOOKAHEAD: bool, H: Hooks, O: Observer>
                 count_host_read::<PAC>(self.hooks, req);
                 if !was && self.periph.cdc.irq() {
                     self.periph.gate.latch_cdc_irq();
+                }
+                // A DMA that starts here shares Word RAM with the stamp job
+                // step by step. Bring the job up to this edge first.
+                if self.periph.gate.graphics.active() && dma_runs(self.periph.cdc) {
+                    if let Err(err) = self
+                        .periph
+                        .advance_stamp_play(&self.t, StampLimit::before(base_end))
+                    {
+                        self.error = Some(err);
+                        return Access::Posted;
+                    }
+                    if let Some(stamp) = self.periph.stamp_stop() {
+                        self.bound = self.bound.min(stamp.max(base_end));
+                    }
                 }
                 if self.periph.gate.level() != level_before || self.periph.gate.drive_irq != 0 {
                     self.bound = base_end;

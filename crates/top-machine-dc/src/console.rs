@@ -513,3 +513,64 @@ impl External for Console {
         self.owed_at(self.now)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use alloc::vec;
+
+    use top_dc::ConsoleProfile;
+    use top_dc::map::{self, Target};
+    use top_disc::DiscSet;
+    use top_sh7750::chip::External;
+    use top_state::file::PowerOn;
+    use top_time::civil::CivilTime;
+
+    use crate::machine::{Machine, Setup};
+
+    #[test]
+    fn only_the_boot_rom_answers_a_cached_read_on_its_own() {
+        const LAST: [u8; 4] = [0x12, 0x34, 0x56, 0x78];
+        const FLASH: [u8; 4] = [0x9A, 0xBC, 0xDE, 0xF0];
+        let end = map::BOOT_ROM_LEN;
+        let mut boot = vec![0x5A; end as usize];
+        boot[end as usize - 4..].copy_from_slice(&LAST);
+        let mut flash = vec![0xFF; map::FLASH_LEN as usize];
+        flash[..4].copy_from_slice(&FLASH);
+        let mut console = Machine::new(Setup {
+            profile: ConsoleProfile::default(),
+            boot: boot.into(),
+            flash: Some(flash.into()),
+            discs: DiscSet::default(),
+            date: CivilTime::new(0).unwrap(),
+            power: PowerOn::default(),
+        })
+        .unwrap()
+        .console;
+
+        let mut read = |address: u32| {
+            let bytes = console.read_cached32(address).to_le_bytes();
+            // The other sizes come from the same place, and so does a read
+            // that no cache covers.
+            assert_eq!(console.read32(address).to_le_bytes(), bytes);
+            assert_eq!(console.read_cached16(address).to_le_bytes(), bytes[..2]);
+            assert_eq!(console.read_cached8(address), bytes[0]);
+            bytes
+        };
+
+        assert_eq!(map::decode(end - 4), Target::BootRom(end - 4));
+        assert_eq!(read(end - 4), LAST);
+
+        assert_eq!(map::decode(end), Target::Flash(0));
+        assert_eq!(read(end), FLASH);
+
+        // The image of area 0 leaves the boot ROM out.
+        for image in [0x0200_0000, 0x0200_0000 + end - 4] {
+            assert_eq!(map::decode(image), Target::Unmapped(image));
+            let bytes = read(image);
+            assert!(
+                bytes != LAST && bytes != [0x5A; 4],
+                "{image:08x}: {bytes:x?}"
+            );
+        }
+    }
+}

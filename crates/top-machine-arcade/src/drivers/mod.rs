@@ -189,6 +189,10 @@ const LISTED: DriverRegistry = DriverRegistry {
         zn1_capcom::TS2UA,
         zn1_capcom::TS2J,
         zn1_capcom::TS2JA,
+        zn1_capcom::STARGLAD,
+        zn1_capcom::STARGLADJ,
+        zn1_capcom::GLPRACR,
+        zn1_capcom::GLPRACRJ,
     ],
     auxiliary: &[
         top_arcade::romset::cps2::TEST_DEVICE,
@@ -294,7 +298,18 @@ impl ArcadeMachine {
             Self::Cps3(c) => c.board.balanced(),
             Self::System32(c) => c.board.balanced(),
             Self::PsikyoSh2(c) => c.board.balanced(),
+            Self::Atomiswave(c) => c.balanced(),
+            Self::Naomi(c) => c.balanced(),
             _ => false,
+        }
+    }
+    /// Instructions of a board with Holly that ran in the blocks it has now.
+    #[cfg(test)]
+    pub(crate) fn block_instructions(&self) -> u64 {
+        match self {
+            Self::Atomiswave(c) => c.block_instructions(),
+            Self::Naomi(c) => c.block_instructions(),
+            _ => 0,
         }
     }
     #[must_use]
@@ -373,6 +388,12 @@ impl ArcadeMachine {
             Self::Naomi(c) => Some(c.eeprom_mie()),
             _ => None,
         }
+    }
+    /// Whether the machine is a GD-ROM set that started with its game in the
+    /// DIMM memory ([`naomi::retained`]).
+    #[must_use]
+    pub fn starts_in_dimm_memory(&self) -> bool {
+        matches!(self, Self::Naomi(c) if c.starts_in_dimm_memory())
     }
     /// The serial memory of a cartridge that has one.
     #[must_use]

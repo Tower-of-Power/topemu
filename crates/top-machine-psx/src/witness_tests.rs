@@ -8,8 +8,8 @@
 //!
 //! A change that only moves code keeps every value. When the console changes
 //! on purpose, the failed test prints the new row: replace it, and say in the
-//! pull request what changed. A new layout of a saved state moves
-//! `state_at_cut` and `state_at_end` alone.
+//! pull request what changed. A new layout of a saved state or a new
+//! behaviour epoch moves `state_at_cut` and `state_at_end` alone.
 
 use alloc::{boxed::Box, vec, vec::Vec};
 use core::num::NonZeroU64;
@@ -1224,8 +1224,8 @@ const RESET: Golden = Golden {
     scratchpad: 0xdbb3_0945_91e7_29cc,
     video_memory: 0x87d2_a1b6_e116_3ef1,
     sound_memory: 0x091a_b0b4_b605_c552,
-    state_at_cut: 0xc4bd_801c_cdfc_eab2,
-    state_at_end: 0xd03a_e704_465f_3daf,
+    state_at_cut: 0x089a_22ec_4c8b_062b,
+    state_at_end: 0x4a24_413d_7902_f28a,
 };
 const DELAYS: Golden = Golden {
     cut: 0x120c_8d54,
@@ -1237,8 +1237,8 @@ const DELAYS: Golden = Golden {
     scratchpad: 0x2774_2888_f085_accd,
     video_memory: 0x87d2_a1b6_e116_3ef1,
     sound_memory: 0x091a_b0b4_b605_c552,
-    state_at_cut: 0x2662_4d03_9505_0ab8,
-    state_at_end: 0xc258_32c1_be2a_5ec7,
+    state_at_cut: 0xbf3c_25e1_b5b2_83c5,
+    state_at_end: 0x82c0_7b9f_adbc_03a1,
 };
 const GEOMETRY: Golden = Golden {
     cut: 0x1557_d6ad,
@@ -1250,8 +1250,8 @@ const GEOMETRY: Golden = Golden {
     scratchpad: 0x2774_2888_f085_accd,
     video_memory: 0x87d2_a1b6_e116_3ef1,
     sound_memory: 0x091a_b0b4_b605_c552,
-    state_at_cut: 0x853b_2779_5a04_b3b9,
-    state_at_end: 0x33a8_b365_cc07_7086,
+    state_at_cut: 0xb5bc_b144_fea2_a103,
+    state_at_end: 0x4988_2a56_f3c7_9297,
 };
 const TIMERS: Golden = Golden {
     cut: 0x0df5_6aec,
@@ -1263,8 +1263,8 @@ const TIMERS: Golden = Golden {
     scratchpad: 0x2774_2888_f085_accd,
     video_memory: 0x87d2_a1b6_e116_3ef1,
     sound_memory: 0x091a_b0b4_b605_c552,
-    state_at_cut: 0xd4c1_c7c7_dbef_7a43,
-    state_at_end: 0x9ad4_f0bc_c5bb_0e33,
+    state_at_cut: 0x34f5_a5f6_be9f_c41f,
+    state_at_end: 0x7c80_ac0a_2017_6efe,
 };
 const LIST: Golden = Golden {
     cut: 0x03ee_5d65,
@@ -1276,8 +1276,8 @@ const LIST: Golden = Golden {
     scratchpad: 0x2774_2888_f085_accd,
     video_memory: 0x28a2_5858_f3b0_f30a,
     sound_memory: 0x091a_b0b4_b605_c552,
-    state_at_cut: 0x30f0_2000_4f21_32d6,
-    state_at_end: 0xf867_1b64_b41f_c1db,
+    state_at_cut: 0x79d8_8a76_0735_cb8e,
+    state_at_end: 0x2c9b_3333_0d2b_3e0e,
 };
 const STORE: Golden = Golden {
     cut: 0x0978_f493,
@@ -1289,8 +1289,8 @@ const STORE: Golden = Golden {
     scratchpad: 0x2774_2888_f085_accd,
     video_memory: 0x196c_7555_55b1_db52,
     sound_memory: 0x091a_b0b4_b605_c552,
-    state_at_cut: 0x5a59_ab0c_fff7_5487,
-    state_at_end: 0x82e3_1b30_c802_310c,
+    state_at_cut: 0xc812_f8b4_b538_e9d2,
+    state_at_end: 0x3943_b75c_f34c_fe82,
 };
 const COPIES: Golden = Golden {
     cut: 0x0826_299e,
@@ -1302,8 +1302,8 @@ const COPIES: Golden = Golden {
     scratchpad: 0x2774_2888_f085_accd,
     video_memory: 0xbbbe_5b29_f838_fcc4,
     sound_memory: 0x091a_b0b4_b605_c552,
-    state_at_cut: 0x1832_cb04_3ca6_9fab,
-    state_at_end: 0xc07e_820e_53e9_9425,
+    state_at_cut: 0xc63b_6676_0ac0_7884,
+    state_at_end: 0x3f9d_8ea1_888c_c4c5,
 };
 const DISC: Golden = Golden {
     cut: 0x00eb_b08b_7dc8,
@@ -1315,8 +1315,8 @@ const DISC: Golden = Golden {
     scratchpad: 0x2774_2888_f085_accd,
     video_memory: 0x87d2_a1b6_e116_3ef1,
     sound_memory: 0x091a_b0b4_b605_c552,
-    state_at_cut: 0x6bf5_624d_add1_40a1,
-    state_at_end: 0xc666_3f16_d1d1_de6e,
+    state_at_cut: 0x931b_9b3b_f274_01ef,
+    state_at_end: 0x6d39_a104_62cc_31a3,
 };
 const PORTS: Golden = Golden {
     cut: 0x7ea2_7d4d,
@@ -1328,8 +1328,8 @@ const PORTS: Golden = Golden {
     scratchpad: 0x2774_2888_f085_accd,
     video_memory: 0x87d2_a1b6_e116_3ef1,
     sound_memory: 0x091a_b0b4_b605_c552,
-    state_at_cut: 0x8f87_64ca_db6c_0f8d,
-    state_at_end: 0x5941_2eec_ef29_834d,
+    state_at_cut: 0xe87d_eb6c_cfee_76e6,
+    state_at_end: 0x97e7_9d58_818f_55a9,
 };
 const INTERLACE: Golden = Golden {
     cut: 0x0002_d7bc_4718,
@@ -1341,8 +1341,8 @@ const INTERLACE: Golden = Golden {
     scratchpad: 0x2774_2888_f085_accd,
     video_memory: 0x18b3_4aee_d2f0_115b,
     sound_memory: 0x091a_b0b4_b605_c552,
-    state_at_cut: 0x2b88_e0cd_d729_bdd2,
-    state_at_end: 0xe360_f4c6_d5c7_1e7f,
+    state_at_cut: 0x67a2_a67b_62ff_ad0f,
+    state_at_end: 0xdbe8_63f6_8403_b9c4,
 };
 const SOUND: Golden = Golden {
     cut: 0x3884_ab7e,
@@ -1354,8 +1354,8 @@ const SOUND: Golden = Golden {
     scratchpad: 0x2774_2888_f085_accd,
     video_memory: 0x87d2_a1b6_e116_3ef1,
     sound_memory: 0x801a_981c_1f17_2b17,
-    state_at_cut: 0xf065_4393_5edf_889c,
-    state_at_end: 0xdab1_3ce1_5163_1d6e,
+    state_at_cut: 0x6ee0_9a44_4692_7a5d,
+    state_at_end: 0x8040_df31_8473_4aa5,
 };
 const MACROBLOCKS: Golden = Golden {
     cut: 0x24fb_9a0e,
@@ -1367,8 +1367,8 @@ const MACROBLOCKS: Golden = Golden {
     scratchpad: 0x2774_2888_f085_accd,
     video_memory: 0x87d2_a1b6_e116_3ef1,
     sound_memory: 0x091a_b0b4_b605_c552,
-    state_at_cut: 0x5ea0_b24d_fa03_fe43,
-    state_at_end: 0xe247_b48e_cd98_cf7c,
+    state_at_cut: 0xbf7a_391e_984c_3605,
+    state_at_end: 0x1348_eeb4_416c_e567,
 };
 const FIRST_BOARD: Golden = Golden {
     cut: 0x0635_8963,
@@ -1380,6 +1380,6 @@ const FIRST_BOARD: Golden = Golden {
     scratchpad: 0x2774_2888_f085_accd,
     video_memory: 0xe93e_9c78_cfc2_16ec,
     sound_memory: 0x091a_b0b4_b605_c552,
-    state_at_cut: 0xafd9_a104_fb84_82fc,
-    state_at_end: 0x9874_f130_05af_c6b2,
+    state_at_cut: 0x824e_ae43_fb25_0e42,
+    state_at_end: 0xa6a0_6df5_b33b_6bde,
 };

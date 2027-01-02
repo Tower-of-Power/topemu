@@ -21,13 +21,13 @@ const LOG: u32 = 0x0C10_0000;
 /// Where the loop keeps the word that it read from the boot ROM.
 const BOOT_WORD: u32 = 0x0C0F_0000;
 /// Two fields of the scene, and the programs before it.
-const END: u64 = 130 * 858 * DOT_HALF_PERIOD;
+pub(super) const END: u64 = 130 * 858 * DOT_HALF_PERIOD;
 
 /// A picture, a sound, a word for the board EEPROM and a request to the MIE
 /// that nothing waits for. Then a loop logs the raster and a timer, with work
 /// between the accesses that reaches no device: main RAM, a count, and a read
 /// of the boot ROM.
-fn program() -> Vec<u8> {
+pub(super) fn program() -> Vec<u8> {
     let mut boot = Sh4Asm::new();
     boot.write32(P4_PCTRA, (1 << 4) | (1 << 6) | (1 << 10));
     emit_sh4_eeprom_bits(&mut boot, 0b1_0011_0000, 9, true);
