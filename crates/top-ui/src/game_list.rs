@@ -3012,10 +3012,7 @@ fn draw_launching(ui: &Ui, response: &Response, title: &str) {
         egui::pos2(left, rect.center().y - size / 2.),
         egui::vec2(size, size),
     );
-    egui::Spinner::new()
-        .size(size)
-        .color(design::DARK.accent_text)
-        .paint_at(ui, spinner);
+    design::Spinner::new(size).paint_at(ui, spinner);
     crate::i18n::paint_text(
         &painter,
         egui::pos2(spinner.right() + design::space::SM, rect.center().y),
@@ -3513,12 +3510,16 @@ mod tests {
             played(4, System::MegaDrive, None),
             cabinet(5, "dolphin", None, "atomiswave"),
             cabinet(6, "virnba", None, "naomi"),
+            cabinet(7, "s1945ii", None, "psikyo_sh2"),
+            cabinet(8, "ts2", None, "zn1_capcom"),
         ]);
         list.choose_system(System::Arcade);
         assert!(list.sidebar.boards_open);
-        assert_eq!(list.counts.boards.len(), 4);
+        assert_eq!(list.counts.boards.len(), 6);
         assert_eq!(list.counts.boards["arcade-board-atomiswave"], 1);
         assert_eq!(list.counts.boards["arcade-board-naomi"], 1);
+        assert_eq!(list.counts.boards["arcade-board-psikyo-sh2"], 1);
+        assert_eq!(list.counts.boards["arcade-board-zn1-capcom"], 1);
         assert_eq!(list.counts.boards["arcade-board-cps1"], 2);
         assert_eq!(list.counts.boards["arcade-board-system32"], 1);
         list.select_board("arcade-board-system32");
@@ -3534,9 +3535,13 @@ mod tests {
         assert_eq!(list.rows, [GameId(5)]);
         list.select_board("arcade-board-naomi");
         assert_eq!(list.rows, [GameId(6)]);
+        list.select_board("arcade-board-psikyo-sh2");
+        assert_eq!(list.rows, [GameId(7)]);
+        list.select_board("arcade-board-zn1-capcom");
+        assert_eq!(list.rows, [GameId(8)]);
         list.choose_system(System::Arcade);
         assert_eq!(list.sidebar.board, None);
-        assert_eq!(list.rows.len(), 5);
+        assert_eq!(list.rows.len(), 7);
     }
 
     #[test]

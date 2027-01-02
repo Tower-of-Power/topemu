@@ -23,6 +23,8 @@
 //! under `[retroachievements]` in `config.toml` and are explicitly redacted
 //! from every diagnostic line (ADR-0022 §3.2).
 
+mod requests;
+
 use std::{
     any::Any,
     collections::{BTreeMap, HashSet, VecDeque},
@@ -42,8 +44,8 @@ use top_achievements::{
     AchievementEvent, AchievementsService, AchievementsSnapshot, BadgeCacheConfig,
     BadgeFetchStatus, CartridgeMedia, ConnectionState, ContentIdentity, EligibilityDecision,
     EligibilityPolicy, EligibilityRequest, HostedAchievementMemory, HostedCoreInfo,
-    HostedMemoryRegionSlice, ServiceConfig, SnapshotHandle, evaluate_hosted_eligibility,
-    hosted_console_for_core, validate_badge_key,
+    HostedMemoryRegionSlice, ServiceConfig, SnapshotHandle, UreqTransport,
+    evaluate_hosted_eligibility, hosted_console_for_core, validate_badge_key,
 };
 use top_host_api::{
     achievements::{AchievementConsole, AchievementMemory},
@@ -936,7 +938,12 @@ impl DesktopAchievements {
                 svc_cfg.badge_cache = Some(BadgeCacheConfig::new(cache_dir));
                 svc_cfg.allow_insecure_http = false;
                 svc_cfg.policy = desktop_policy();
-                let mut service = match AchievementsService::new(svc_cfg) {
+                let transport = requests::Told(UreqTransport::new(
+                    svc_cfg.allow_insecure_http,
+                    svc_cfg.request_timeout,
+                ));
+                let service = AchievementsService::with_transport(svc_cfg, Arc::new(transport));
+                let mut service = match service {
                     Ok(service) => service,
                     Err(err) => {
                         let _ = ready_tx.send(Err(err.to_string()));

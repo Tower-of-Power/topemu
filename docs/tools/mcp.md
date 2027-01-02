@@ -57,6 +57,32 @@ for cross-port comparisons, and address any session by handle or alias via the
 `session` argument (or switch the default with `session.select`). Saves are
 discarded unless `base_dir` is given.
 
+### Execution profile
+
+A system that has more than one execution profile takes
+`execution_profile.<system>` in `options`, for example
+`"options":{"execution_profile.sega.32x":"fast"}`. A launch that names no
+profile uses the settings file, or `exact` without one.
+
+| Value | Name in the interface | Systems |
+| --- | --- | --- |
+| `exact` | Accurate | All |
+| `play` | Balanced | `sega.dc`, and the boards of `arcade` that have it |
+| `fast` | Fastest | `sega.32x`, `sega.32xcd`, `atari.jaguar`, `atari.jaguarcd`, `3do.tdo` |
+
+The names of the interface are not values. The server refuses a value that the
+game does not offer, and the key of another system. It also refuses the old keys
+`jag_execution_profile`, `tdo_execution` and `32xcd_profile`. The message gives
+the key and the values that the game takes. A profile in the call wins over the
+one that the settings file has for the game.
+
+A settings file is not refused. A stored value that the game does not offer
+opens it in `exact`.
+
+The replies of `session.load_rom`, `session.open` and `session.info` have
+`execution_profile`, the profile that runs. Hosted cores, native ports and MAME
+have no profiles, so their replies do not have the field.
+
 ## Hosted libretro cores
 
 Run only trusted libraries. They execute inside the server with its permissions.
@@ -1128,7 +1154,8 @@ and `{"key":"1","pressed":false}` to release it. Port numbers start at 0.
 
 | System | Controls in addition to up, down, left and right | `input.console` |
 | --- | --- | --- |
-| `a26` | `b` for fire. With paddles, `b` and `a` are their buttons, and `knobs` places them (see below). | `reset`, `select`, and for the switches that stay in place `left_difficulty_a`, `left_difficulty_b`, `right_difficulty_a`, `right_difficulty_b` |
+| Arcade driving cabinet | `left` and `right` turn the wheel, `r` and `l` press the accelerator and the brake fully, `b` for lights, `a` for the wiper, `start`. No up and down. | `coin1`–`coin4`, `start1`, `service`, `test` |
+| `a26` | `b` for fire. With paddles, `b` and `a` are their buttons, and `knobs` places them (see below). With a keypad, digits, `*`, `#`. With a driving controller, `b` for fire, and `left` and `right` turn it. | `reset`, `select`, and for the switches that stay in place `left_difficulty_a`, `left_difficulty_b`, `right_difficulty_a`, `right_difficulty_b` |
 | `a52` | `fire` (lower), `upper-fire`, digits, `*`, `#`, `start`, `pause`, `reset` | `start`, `pause`, `reset` on the first CX52 |
 | `a8` | `fire`, `start`, `select`, `option`, `reset` | `start`, `select`, `option`, `reset` |
 | `coleco` | `fire` (left), `right-fire`, digits, `*`, `#` | None |
@@ -1141,7 +1168,46 @@ A 2600 jack with paddles takes `knobs`, as in
 `{"buttons":["b"],"knobs":[20000,32768]}`: the places of its two paddles,
 0 through 65535. They stay there until the next `knobs`, and start in the
 middle. To hold `left` or `right` keeps the first paddle at that end, and
-`up` or `down` the second.
+`up` or `down` the second. Some games give player one the second paddle.
+
+A 2600 driving controller turns one step at once when `left` or `right` goes
+down, and then one step every four fields while it is held, as with a key on
+the desktop. It has no end, so it takes no place in `axes`. Four steps are one
+period of its two pins.
+A 2600 keypad takes only its twelve keys, by name. They are not in `mask`.
+
+A wheel has a travel time. It starts to turn after the first field and needs
+eight more fields from the centre to a stop, and the same time back, as with a
+key on the desktop. A game can ignore a wheel that jumps.
+
+`axes` puts an analog control at an exact place, in the range that its device
+declares: `{"axes":{"steering":64,"accelerator":255}}`. It can go with
+`buttons` or alone. The places stay during `input.tap`, a reset and a slot of
+`state.save`, and the next `input.set` releases them. A button that moves the
+same axis wins while it is held. A control with a travel time, as the wheel,
+goes to its place at that speed. The handlebar of Paperboy has `x` and `y`, 16
+through 240 with 128 at rest, and up and down move its `y`. An error names the
+axes of the port and their ranges.
+
+An Atari 2600 jack with the XG-1 light gun takes `axes` too:
+`{"buttons":["b"],"axes":{"x":80,"y":96}}` aims at that pixel of the picture,
+counted from the top left corner of a screenshot without scaling, and pulls
+the trigger. `x` is 0 through 159, `y` is 0 through the height of the picture
+less 1, and both are needed. An `input.set` without `axes` points the gun away from the
+screen. Put the gun in a jack with the option `a2600_port_1` or `a2600_port_2`
+set to `lightgun`; a game that the catalogue lists with the gun has it already.
+
+The light gun of an Atari 7800 works the same way, with the options
+`a7800_port_1` and `a7800_port_2`. While the gun is in a jack, a screenshot has
+the 160 columns of the gun and no borders, so `x` is 0 through 159 here too.
+
+In a `libretro` session `axes` with `x` and `y` aims the light gun of any port at
+a pixel of the core's picture, and `b` is its trigger from then on: a later call
+without `axes` points it away from the screen. The other buttons stay on the pad.
+
+A Saturn, Nintendo 64 or CD-i port takes the RetroPad names of the buttons
+that its device declares. The Nintendo 64 stick stays centred, and a CD-i
+pointer does not move.
 
 Atari console presses last for `step_frames` (1 through 600, default 1).
 The release is submitted at the stopping cut, even on a breakpoint.
@@ -3120,6 +3186,7 @@ require a game started with Accurate. The available tools depend on the system.
 | SNES | S-CPU and SPC700: breakpoints, watchpoints, steps, trace, code and data log, except `line`, `beam` and `source` steps. Cartridge processors: execution breakpoints on all but the SGB's, steps on the DSP-n, Cx4 and ST018, `run_to` also on the Super FX, and trace on the SA-1. |
 | NES, Famicom Disk System | Breakpoints, watchpoints, steps, trace, code and data log. A memory write needs the processor between instructions, so step one instruction first. |
 | 3DO | The ARM60 and the DSPP: breakpoints, watchpoints, steps, disassembly, trace, code and data log, last writer, memory writes, memory search and freezes. No conditions. DSPP breakpoints and watchpoints take word addresses, and its memory views take byte offsets. |
+| Atari System 2 | The T-11 (`t-11`) and the 6502 (`6502`): breakpoints, watchpoints on a bus or on a memory, steps (instruction, over, out, run to, line, field), disassembly, register and memory writes. No conditions, trace or code and data log. A register write on the 6502 needs it between instructions, so step one instruction first. |
 
 On 32X cartridge, omitting `cpu` selects `sh2-master`. Use `sh2-slave`,
 `m68k` (alias `main`) or `z80` for the other processors. The spellings
@@ -3162,6 +3229,13 @@ returns the first 64 KiB of physical SDRAM, independent of the two caches.
 `32X framebuffer 1` and `32X palette` also use physical offsets.
 `Cartridge ROM` appears when a program is mounted. For a watchpoint,
 choose the issuing CPU and its bus address instead.
+
+A 32X cartridge offers `SH-2 SDRAM`, `68000 work RAM`, `32X framebuffer 0`,
+`32X framebuffer 1`, `32X palette` and, when the cartridge has it, `SRAM`.
+`memory.read {"memory":"32X palette","address":0,"length":512}` returns the
+256 colours, two bytes each with the high byte first. These reads have no side
+effect. `cpu.read_memory` on an SH-2 does not read the palette at `0x20004200`,
+although the program can.
 
 Within a row, each processor decides which watch shapes, conditions and step
 modes it accepts. For example, `line` and `source` steps and `over`, `out` and

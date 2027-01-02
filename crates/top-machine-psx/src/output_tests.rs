@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Fields as a session captures them.
 
-use alloc::vec;
+use alloc::{vec, vec::Vec};
 use core::num::NonZeroU64;
 
-use top_bus::av::{SourceLine, SourceSpan};
+use top_bus::av::{PixelCode, SourceLine, SourceSpan, Span};
 use top_core::{Play, RunOutcome};
 use top_disc::DiscSet;
 use top_psx::{Board, ConsoleProfile, ConsoleRegion};
@@ -15,6 +15,8 @@ use crate::{PsxExt, tests::Program};
 #[path = "raster_tests.rs"]
 mod raster;
 
+/// The code of the border.
+const BLANK: PixelCode = PixelCode::rgb888(SOURCE, None);
 const GP0: u32 = 0x1f80_1810;
 const GP1: u32 = 0x1f80_1814;
 /// First line of the display range.

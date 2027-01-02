@@ -35,5 +35,7 @@ hashes and visible errors.
 
 ## Current implementation choice
 
-No Psikyo driver yet. Preserve full verified factory data separately from user changes.
-Let the guest decide validity.
+The driver of PS3-V1, PS5 and PS5V2 starts from the factory image of the set when no EEPROM
+was kept, and from the kept 256 bytes afterwards. The factory image is never changed. No image
+of Sol Divide is published, so its first start uses zeros, as the comparison does. The
+driver checks only the length. The guest decides validity.

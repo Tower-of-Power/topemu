@@ -1,9 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
-use crate::{
-    Channel, Lfo, Ym2151,
-    envelope::Operator,
-    tables::{EXPONENT, LOG_SINE},
-};
+use top_synth::fm::{EXPONENT, LOG_SINE};
+
+use crate::{Channel, Lfo, Ym2151, envelope::Operator};
 
 const PHASE_MASK: u32 = (1 << 26) - 1;
 
@@ -207,7 +205,7 @@ fn operator_sample(op: Operator, attenuation: u16, modulation: i32) -> i32 {
     if log >= 13 * 256 {
         return 0;
     }
-    let magnitude = i32::from(EXPONENT[(log & 255) as usize]) >> (log >> 8);
+    let magnitude = (4 * i32::from(EXPONENT[(log & 255) as usize])) >> (log >> 8);
     if index & 512 == 0 {
         magnitude
     } else {

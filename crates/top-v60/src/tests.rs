@@ -9,6 +9,7 @@ use std::{collections::BTreeMap, vec::Vec};
 use top_state::{Pod, Put, StateError, Stateful, file};
 
 mod decimal;
+mod direct;
 mod search;
 
 const SMALL: Variant = Variant::Upd70615;

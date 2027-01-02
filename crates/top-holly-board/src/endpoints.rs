@@ -68,6 +68,14 @@ pub trait BoardEndpoints {
     /// Side-effect-free peek of `width` bytes from the boot window.
     fn peek_boot(&self, offset: u32, width: u8) -> u32;
 
+    /// The boot window is plain memory now: a read gives what
+    /// [`Self::peek_boot`] gives and changes nothing, whatever the time, until
+    /// the next write to the window or a restored state. A flash says so only in
+    /// read-array mode, with no command begun and no operation in progress.
+    fn boot_reads_array(&self) -> bool {
+        false
+    }
+
     /// Reads `width` bytes (`1`, `2` or `4`) from the backup flash / battery
     /// SRAM window at byte `offset` from `0x0020_0000`.
     fn read_backup(&mut self, offset: u32, width: u8, now: u64) -> u32;
@@ -191,6 +199,9 @@ pub trait BoardEndpoints {
     }
 
     /// Earliest board-local event deadline in the board's tick domain, if any.
+    ///
+    /// The interrupt lines of the endpoints change at such a deadline or in an
+    /// access, and at no other time.
     fn next_event_at(&self) -> Option<u64> {
         None
     }
@@ -572,6 +583,10 @@ impl BoardEndpoints for SyntheticEndpoints {
 
     fn peek_boot(&self, offset: u32, width: u8) -> u32 {
         read_le_slice(&self.boot, offset, width, 0xFF)
+    }
+
+    fn boot_reads_array(&self) -> bool {
+        true
     }
 
     fn read_backup(&mut self, offset: u32, width: u8, _now: u64) -> u32 {

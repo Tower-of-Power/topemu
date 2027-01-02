@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 use std::{fmt::Write as _, io, path::PathBuf, time::Duration};
+use top_activity::{Area, Level, activity, small_step};
 use top_content::{Family, FamilyProvenance, HEAD};
 use top_host_api::OptionSet;
 use top_runtime::{
@@ -188,18 +189,23 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
     /// Save the interface language and draw the next pass in it. No
     /// restart: the bridge binds the new snapshot for every later pass.
     pub(super) fn set_language(&mut self, language: top_i18n::LanguageSetting) {
-        self.diagnostic(format_args!(
-            "Interface language set to {}",
-            match language {
-                top_i18n::LanguageSetting::Auto => "Auto",
-                top_i18n::LanguageSetting::Locale(locale) => locale.tag(),
-            }
-        ));
+        self.diagnostic_as(
+            Level::Info,
+            Area::Settings,
+            format_args!(
+                "Interface language set to {}",
+                match language {
+                    top_i18n::LanguageSetting::Auto => "Auto",
+                    top_i18n::LanguageSetting::Locale(locale) => locale.tag(),
+                }
+            ),
+        );
         language
             .config_value()
             .clone_into(&mut self.config.settings.language);
         self.save_config();
         let locale = interface_locale(&self.config.settings.language);
+        crate::console::set_language(&self.config.settings.language);
         self.options.localize_tdo(&locale);
         let () = top_i18n::with_locale(&locale, || {
             self.bios.refresh_channelf(&self.config.settings);
@@ -234,6 +240,23 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         }
     }
 
+    /// Where the font packs are.
+    pub(super) fn font_packs(&self) -> std::path::PathBuf {
+        self.folders
+            .path(top_ui::settings::DataFolder::Root, &self.config.settings)
+            .join("fonts")
+            .join("packs")
+    }
+
+    /// The fallback faces of the first frame: those of the system. A pack is
+    /// in the player's data folder, so it is read after that frame.
+    pub(super) fn set_system_fonts(&mut self) {
+        let tag = self.bridge.locale().locale().tag();
+        let (faces, wants_pack) = super::fonts::system_fallbacks(tag);
+        self.bridge.set_font_fallbacks(faces);
+        self.reads.wants_font_pack = wants_pack;
+    }
+
     /// Install the CJK fallback faces for the interface locale: the system
     /// faces with the locale's script first, and a verified font pack from
     /// `<data root>/fonts/packs/` when the host lacks that script. Offline:
@@ -241,12 +264,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
     /// bundled Japanese face and the system faces in place.
     pub(super) fn refresh_font_fallbacks(&self) {
         let tag = self.bridge.locale().locale().tag();
-        let dir = self
-            .folders
-            .path(top_ui::settings::DataFolder::Root, &self.config.settings)
-            .join("fonts")
-            .join("packs");
-        let packs = super::fonts::PackCache::new(dir, &super::fonts::Offline);
+        let packs = super::fonts::PackCache::new(self.font_packs(), &super::fonts::Offline);
         let (faces, problem) = super::fonts::cjk_fallbacks(tag, &packs);
         self.bridge.set_font_fallbacks(faces);
         if let Some(problem) = problem {
@@ -311,6 +329,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             .is_some_and(|deadline| now >= deadline)
         {
             self.config_save_after = None;
+            activity!(Debug, Settings, "Save the settings in the background");
             if let Err(error) = self.config.save_async() {
                 self.report(error);
                 return true;
@@ -320,6 +339,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
     }
 
     pub(super) fn save_config(&mut self) {
+        let _step = small_step!(Settings, "Save the settings");
         if let Err(error) = self.config.save() {
             self.report(error);
         }
@@ -346,7 +366,11 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             SettingsEdit::ResetLocation(location) => self.change_location(location, None),
             SettingsEdit::Folder(edit) => return self.folder_edit(edit, drawn),
             SettingsEdit::Bios(edit) => {
-                self.diagnostic(format_args!("BIOS preference changed"));
+                self.diagnostic_as(
+                    Level::Info,
+                    Area::Settings,
+                    format_args!("BIOS preference changed"),
+                );
                 let result = top_i18n::with_locale(self.bridge.locale(), || {
                     self.bios.edit(edit, &mut self.config)
                 });
@@ -386,7 +410,11 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             }
             SettingsEdit::Libretro(edit) => self.libretro_edit(edit),
             SettingsEdit::Binding(edit) => {
-                self.diagnostic(format_args!("Controller bindings changed"));
+                self.diagnostic_as(
+                    Level::Info,
+                    Area::Settings,
+                    format_args!("Controller bindings changed"),
+                );
                 self.binding_edit(edit);
             }
             SettingsEdit::Hotkey { index, shortcut } => self.hotkey_edit(index, shortcut),
@@ -447,6 +475,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             SettingsEdit::BrowseShaderFile => self.pick_shader = true,
             SettingsEdit::ClearShaderFile => self.set_shader_file(None),
             SettingsEdit::SaveDiagnosticLogs(enabled) => self.set_diagnostic_logs(enabled),
+            SettingsEdit::ConsoleWindow(enabled) => self.set_console_window(enabled),
             SettingsEdit::AudioMuted(muted) => {
                 self.set_master_volume(top_runtime::MasterVolume::new(
                     self.config.settings.master_volume.percent(),
@@ -991,17 +1020,21 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         {
             change.game = Some(machine.clone());
         }
-        self.diagnostic(format_args!(
-            "Setting changed for {}: {} = {:?} ({:?})",
-            if change.game.is_some() {
-                "a game"
-            } else {
-                "all games"
-            },
-            change.key,
-            change.value,
-            change.apply,
-        ));
+        self.diagnostic_as(
+            Level::Info,
+            Area::Settings,
+            format_args!(
+                "Setting changed for {}: {} = {:?} ({:?})",
+                if change.game.is_some() {
+                    "a game"
+                } else {
+                    "all games"
+                },
+                change.key,
+                change.value,
+                change.apply,
+            ),
+        );
         // The global High Score Cartridge choice is a typed setting, which the
         // command-line hosts read too. A game's own choice is an option.
         if change.game.is_none() && change.key == top_runtime::launch::a7800::A7800_HSC_KEY {

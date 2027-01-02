@@ -191,15 +191,17 @@ Active low, except bits 4 and 5 [B 808–1118].
 | Bit | *Paperboy* | *720* | *Super Sprint* | *Championship Sprint* | *APB* |
 |---:|---|---|---|---|---|
 | 15 | Self-test | Self-test | Self-test | Self-test | Self-test |
-| 7 | Throw, right | Jump | Start 1 | Start 1 | |
-| 6 | Throw, left | Kick | Start 2 | Start 2 | |
+| 7 | Left button, start 1 | Kick | Start 1 | Start 1 | |
+| 6 | Right button, start 2 | Jump | Start 2 | Start 2 | |
 | 5 | Command pending | same | same | same | same |
 | 4 | Response pending | same | same | same | same |
 | 3 | | | Start 3 | | Siren |
 | 1 | | | | | Gun |
 
-The names of the two *Paperboy*, *720* and *APB* buttons come from play, not from the source. They are
-to be checked against the switch test of each game.
+The source numbers the buttons and does not name them. The names come from the self-test of each game on
+our board. *Paperboy* answers bit 7 with "PLAYER 1 START" and takes bit 6 as "START TWO"; both also throw
+a paper. *720* answers bit 6 with "JUMP SWITCH" and goes on with the kick button, bit 7. The menu of *APB*
+asks for the siren and moves on bit 3. That start 1 is the left button of *Paperboy* is an assumption.
 
 ## 5. Sound processor
 
@@ -274,7 +276,7 @@ Single-source [V 19–265], [M 375–520], [B 1130–1175] in the whole section.
 
 ### 6.1 Raster
 
-512 x 384 visible dots in 640 x 416. The cabinet of *APB* turns the picture by 270 degrees.
+512 x 384 visible dots in 640 x 416. The cabinet of *APB* turns the picture by 90 degrees counterclockwise.
 
 ### 6.2 Layers
 
@@ -346,6 +348,14 @@ are U-6546.
 | *APB* | 1: pedal | 0: wheel |
 
 Single-source [B 347–471, 808–1118]. An unused ADC or LETA input reads `FF`.
+
+**Calibration in the program.** *Paperboy* and *APB* do not trust the travel of a potentiometer. They keep
+the lowest and the highest value that they have read from each channel, and they scale a new value between
+those two. *Paperboy* also moves both limits towards each other by one from time to time, so that they
+follow an old part. After a start, the centre of the yoke therefore counts as the centre only when each
+axis has been to both ends once, and the *APB* pedal works only after it has been up once. A player does
+this without a thought; a script must do it. Confidence: high (program of the sets in our corpus and play
+on our board).
 
 **Wheels.** The Sprint wheels and the *APB* wheel turn without an end and have no centre. The board sees a
 free 8-bit count. The program takes the difference between two reads, so only the speed of the wheel

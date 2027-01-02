@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Desktop storage for the existing per-game layers. Keep the runtime's
 //! in-memory representation and the single-file API used by other hosts.
-use super::invalid;
+use super::unreadable;
 use std::{
     collections::{BTreeMap, BTreeSet},
     fs, io,
@@ -54,7 +54,10 @@ impl GameDocuments {
             let Some(name) = path.file_stem().and_then(|s| s.to_str()) else {
                 continue;
             };
-            let doc: DocumentMut = fs::read_to_string(&path)?.parse().map_err(invalid)?;
+            let source = fs::read_to_string(&path)?;
+            let doc: DocumentMut = source.parse().map_err(|error: toml_edit::TomlError| {
+                unreadable(&source, error.span(), error.message())
+            })?;
             let Some(key) = doc
                 .get("sha256")
                 .and_then(Item::as_str)

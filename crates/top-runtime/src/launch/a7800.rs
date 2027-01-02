@@ -723,6 +723,7 @@ fn compat_settings(
         *slot = match controller {
             Controller::None => A26::Disconnected,
             Controller::Joystick => A26::Joystick,
+            Controller::LightGun => A26::LightGun,
             Controller::Paddles => A26::Paddles,
             Controller::Driving => A26::Driving,
             Controller::Keypad => A26::Keypad,
@@ -810,7 +811,10 @@ fn resolve_firmware(
             _ => error,
         });
     }
-    let folder = match folder.map(Folder::scan).transpose() {
+    let folder = match folder
+        .map(|folder| Folder::scan_for(folder, &[slot]))
+        .transpose()
+    {
         Ok(folder) => folder,
         Err(error) if error.kind() == io::ErrorKind::NotFound => None,
         Err(error) => return Err(error),

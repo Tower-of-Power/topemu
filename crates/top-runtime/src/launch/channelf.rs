@@ -10,6 +10,7 @@ use std::{
 use top_content::firmware::{
     Folder, Slot,
     channelf::{self, SLOTS},
+    identity::local_first,
 };
 use top_core::channelf::{Firmware, Model};
 
@@ -164,19 +165,21 @@ pub fn from_movie(
     if matches(SLOTS[0], first, one) {
         return Ok((model, selected.clone(), first_path.to_owned()));
     }
-    let folder = Folder::scan(bios_dir).map_err(|_| missing(SLOTS[0]))?;
-    for dump in folder.candidates(SLOTS[0]) {
-        if !channelf::accepted(model, SLOTS[0]).any(|image| image.sha1 == dump.sha1) {
-            continue;
-        }
-        if let Ok((bytes, _)) = SLOTS[0].read_identified(&dump.path)
-            && let Ok(pair) = selected.with_first(&bytes)
-            && matches(SLOTS[0], first, pair.media()[0])
-        {
-            return Ok((model, pair, dump.path.clone()));
-        }
-    }
-    Err(missing(SLOTS[0]))
+    // Another revision of the chip is not enough, so the search ends here and
+    // not in the folder.
+    let find = || {
+        let folder = Folder::scan_for(bios_dir, &SLOTS[..1]).ok()?;
+        folder
+            .candidates(SLOTS[0])
+            .filter(|dump| channelf::accepted(model, SLOTS[0]).any(|image| image.sha1 == dump.sha1))
+            .find_map(|dump| {
+                let (bytes, _) = SLOTS[0].read_identified(&dump.path).ok()?;
+                let pair = selected.with_first(&bytes).ok()?;
+                matches(SLOTS[0], first, pair.media()[0]).then(|| (pair, dump.path.clone()))
+            })
+    };
+    let (pair, path) = local_first(find, Option::is_some).ok_or_else(|| missing(SLOTS[0]))?;
+    Ok((model, pair, path))
 }
 
 /// Bind replay to the same hardware and media as a state file (ADR-0042).

@@ -54,7 +54,10 @@
 //!    `CdResampler` before pushing), mainboard `93C46` programming deadline,
 //!    MIE catch-up (quirk 4), Maple DMA + `MapleContinuation`, Holly bus/G1/sort
 //!    DMA (deferred on SH-4 bus lock / `TAS`), SH-4 on-chip clocks and DMAC, then
-//!    SH-4 instruction parts (`choice`, `plan.md` §4).
+//!    SH-4 instruction parts (`choice`, `plan.md` §4). Between events an
+//!    instruction part that stays in main RAM and texture memory leaves the
+//!    clocks and the MIE behind (`HollyBoard::part_cpu_free`); a cut brings the
+//!    clocks up to the last part. What a run gives does not depend on it.
 //! 2. **Boot EPROM vs. battery SRAM.** `IC27` is read-only; writes never mutate
 //!    ROM or enter a flash FSM. `0x0020_0000..=0x0020_7FFF` is 32 KiB direct
 //!    battery SRAM (`single-source`, `README.md` §3). The region of the board is
@@ -84,6 +87,11 @@
 //!    The caller supplies the memory with
 //!    [`LoadedRegions::with_disk_contents`]. It is part of the identity of the
 //!    set and not of a savestate.
+//!    A port that no part drives reads `FFFF`: the mailbox of a DIMM board
+//!    (`+0x3C` to `+0x4C`) on a ROM cartridge, and the ports of a communication
+//!    or multiboard link (`consensus`, \[O]; the exceptions are in U-5856). The
+//!    boot ROM takes any other value at `+0x3C` as a DIMM board and then stops
+//!    with error 22 (`observed`).
 //! 4. **MIE (`315-6146`) in the schedule.** The part runs its own Z80 program,
 //!    a required file of the set; nothing answers in its place. Its clock is one
 //!    T-state per `33_075` ticks (16 MHz, provisional: U-5840, U-5860), counted
@@ -127,6 +135,7 @@
 //! - `U-5848` — The `315-5881` port at other offsets, by DMA and in time.
 //! - `U-5853` — Which DIMM memory ranges survive a power-off.
 //! - `U-5855` — What a media board does when it starts with a valid game.
+//! - `U-5856` — The level of G1 ports that no board drives.
 //! - `U-5860` — MIE Z80 instruction timing and Maple reply deadlines.
 //! - `U-5861` — JVS address sense timing, turnaround and recovery.
 //! - `U-5862` — Pointer and optical sampling latency.
@@ -143,6 +152,9 @@
 //! - \[N] MAME `163c0f30944484b8689670514e2d4e06ffbf1f40`,
 //!   `src/mame/sega/naomi.cpp:1221–1239` (SH-4 port), `:3464–3512` (region byte).
 //! - \[M] The same revision, `src/mame/sega/naomibd.cpp:186–199` (board ID pins).
+//! - \[O] The same revision, `src/mame/sega/naomibd.cpp:63–75,201–205`. Flycast
+//!   `fca27f0acddac84e997ecf4bfb2e6e12a8df8ecc`, `core/hw/naomi/naomi.cpp:85–101`
+//!   and `naomi_cart.cpp:878–940`.
 //! - \[X] The same revision, `src/devices/machine/x76f100.cpp:83–99` (reset).
 
 use crate::{Parameters, Sink};
@@ -158,8 +170,8 @@ use top_arcade_naomi::{
     },
     io::{
         BUS_PERIOD, BoardEeprom, BoardEepromState, CORE_PERIOD, DEFAULT_EEPROM_TIMING,
-        EEPROM_BYTES, GRID_HZ, HOST_SAMPLE_PERIOD, JvsIoNode, MODULE_PERIOD, NATIVE_SAMPLE_PERIOD,
-        RTC_HZ, SH4_EEPROM_DO_BIT, validate_mainboard_eeprom,
+        EEPROM_BYTES, HOST_SAMPLE_PERIOD, JvsIoNode, MODULE_PERIOD, NATIVE_SAMPLE_PERIOD,
+        SH4_EEPROM_DO_BIT, validate_mainboard_eeprom,
     },
     memory::{
         BOOT_ROM_BYTES, BOOT_ROM_ERASED, BoardConfig, BoardGeneration, BoardMemoryState,
@@ -185,7 +197,9 @@ use top_holly::{
     vo::border_colour,
     yuv::YuvConverter,
 };
-use top_holly_board::{BoardEndpoints, BoardProfile, HollyBoard, HollyBoardState, SoundState};
+use top_holly_board::{
+    BoardEndpoints, BoardProfile, FreeClocks, HollyBoard, HollyBoardState, SoundState,
+};
 use top_pvr2::readout::Output;
 use top_sega_315_5881::Sega315_5881;
 use top_sh7750::{
@@ -238,6 +252,8 @@ const CONNECTED: [RegionId; 8] = [
     sets::SECURITY_PIC,
     sets::GD_DISK,
 ];
+/// The word of a G1 board port that no part drives (`consensus`, U-5856).
+const OPEN_PORT: u16 = 0xFFFF;
 /// The `X76F100` of the cartridge.
 const CART_SERIAL_MEM_ID: MemId = MemId {
     path: [6, 0, 1, 0],
@@ -429,8 +445,8 @@ impl NaomiEndpoints {
         self.drive_cart_serial(now);
     }
 
-    /// The word of a G1 board port. With a serial memory on the board, its
-    /// output is the ID return.
+    /// The word of a G1 board port, all ones when no part drives it. With a
+    /// serial memory on the board, its output is the ID return.
     fn g1_word(&self, slot: u16, latched: Option<u16>) -> u32 {
         let word = match &self.cart_serial {
             Some(part) if slot == REG_CART_ID_IN => {
@@ -440,7 +456,7 @@ impl NaomiEndpoints {
                     0
                 }
             }
-            _ => latched.unwrap_or(0),
+            _ => latched.unwrap_or(OPEN_PORT),
         };
         u32::from(word)
     }
@@ -484,6 +500,11 @@ impl BoardEndpoints for NaomiEndpoints {
 
     fn peek_boot(&self, offset: u32, width: u8) -> u32 {
         read_boot_word(&self.memory, offset, width)
+    }
+
+    /// An EPROM has no commands and no operations.
+    fn boot_reads_array(&self) -> bool {
+        true
     }
 
     fn read_backup(&mut self, offset: u32, width: u8, _now: u64) -> u32 {
@@ -623,6 +644,15 @@ pub struct Schedule {
 }
 
 impl Schedule {
+    const fn free_clocks(&mut self) -> FreeClocks<'_> {
+        FreeClocks {
+            raster: &mut self.raster,
+            render: &mut self.render,
+            crystal: &mut self.crystal,
+            on_chip: &mut self.on_chip,
+        }
+    }
+
     #[must_use]
     pub const fn power_on() -> Self {
         Self {
@@ -678,7 +708,7 @@ impl Schedule {
             && core.checked_mul(CORE_PERIOD).is_some_and(|t| t <= cut)
             && bus.checked_mul(BUS_PERIOD).is_some_and(|t| t <= cut)
             && module.checked_mul(MODULE_PERIOD).is_some_and(|t| t <= cut)
-            && self.crystal <= crystal_cycles(cut)
+            && self.crystal <= BoardProfile::NAOMI.clocks.crystal_cycles(cut)
             && self.sample >= NATIVE_SAMPLE_PERIOD
             && self.sample >= cut
             && self.sample % NATIVE_SAMPLE_PERIOD == 0
@@ -820,7 +850,7 @@ macro_rules! instances {
             BoardEepromState,
             $s.eeprom_main
         );
-        $each!([8, 0, 1, 0], CHUNK_MIE, 2_u16, MieScalars, $s.mie);
+        $each!([8, 0, 1, 0], CHUNK_MIE, 3_u16, MieScalars, $s.mie);
         $each!(
             [8, 0, 2, 0],
             MIE_CPU_CHUNK,
@@ -1389,17 +1419,21 @@ impl Cabinet {
             return;
         }
         let mut due = self.due();
+        // Controls or another state can have come since the last cut, so the
+        // first part finds everything up to date.
+        let mut stale = true;
         while self.schedule.next_cpu < target || due < target {
             if due <= self.schedule.next_cpu && due < target {
-                self.events_at(due, sink);
+                stale |= self.events_at(due, sink);
                 due = self.due();
                 continue;
             }
-            if self.schedule.next_cpu < target {
-                self.step_cpu_part(due.min(target), sink);
+            if self.schedule.next_cpu < target && self.step_cpu_part(due.min(target), &mut stale) {
                 due = self.due();
             }
         }
+        // The state at a cut does not tell which part settled last.
+        self.settle_continuous(self.board.now(), sink);
         self.emit_host_audio_before(target, sink);
         // No event may be due between here and the cut, but the MIE still has
         // T-states that start before it.
@@ -1442,86 +1476,71 @@ impl Cabinet {
     }
 
     fn settle_continuous(&mut self, tick: u64, sink: &mut impl Sink) {
-        self.board.set_now(tick, &mut self.endpoints);
-        let cycles = crystal_cycles(tick);
-        if cycles > self.schedule.crystal {
-            self.board.advance_rtc(cycles - self.schedule.crystal);
-            self.schedule.crystal = cycles;
-        }
-        let pixel = self.pixel_period();
-        let pixels = tick.saturating_sub(self.schedule.raster) / pixel;
-        if pixels > 0 {
-            let from = *self.board.spg();
-            self.schedule.raster += pixels * pixel;
-            self.board.advance_raster(clocks(pixels), &self.endpoints);
-            let to = *self.board.spg();
-            if to.clock() == 0 {
-                self.line_ended(from, to.line() == 0, sink);
-            }
-        }
-        let render = tick / BUS_PERIOD;
-        if render > self.schedule.render {
-            let passed = render - self.schedule.render;
-            self.schedule.render = render;
-            self.board.advance_render(clocks(passed), &self.endpoints);
+        self.board.move_to(tick);
+        let from = *self.board.spg();
+        let raster = self.schedule.raster;
+        self.board
+            .settle_free(&mut self.endpoints, self.schedule.free_clocks());
+        let to = *self.board.spg();
+        if self.schedule.raster != raster && to.clock() == 0 {
+            self.line_ended(from, to.line() == 0, sink);
         }
     }
 
-    fn step_cpu_part(&mut self, limit: u64, sink: &mut impl Sink) {
+    /// Runs the next part of the SH-4. Nothing is due before its start, so the
+    /// clocks that run free stay behind until the part reaches a device. Returns
+    /// true when the next event may have changed.
+    fn step_cpu_part(&mut self, limit: u64, stale: &mut bool) -> bool {
         let start = self.schedule.next_cpu;
-        self.settle_continuous(start, sink);
+        self.board.move_to(start);
+        if *stale {
+            self.board
+                .settle_free(&mut self.endpoints, self.schedule.free_clocks());
+        }
         if !self.board.sh4().cpu.mid_step() {
             self.schedule.step_start = start;
-            self.board.sync_lines(&self.endpoints);
             if self.board.sh4_mut().interrupt().is_some() {
                 let step_ticks = u64::from(self.board.sh4().cpu.clocks().max(1)) * CORE_PERIOD;
                 self.schedule.next_cpu = start + step_ticks;
-                return;
+                return false;
             }
             if self.board.sh4().cpu.asleep() {
                 let aligned = limit.div_ceil(CORE_PERIOD) * CORE_PERIOD;
                 self.schedule.next_cpu = aligned.max(start + CORE_PERIOD);
-                return;
+                return false;
             }
         }
-        let pixel_before = self.pixel_period();
-        let mut on_chip = self.schedule.on_chip;
-        let event = self.board.part_cpu_with_owed(&mut self.endpoints, || {
-            let mut owed = [0u32; 3];
-            for (i, period) in [CORE_PERIOD, BUS_PERIOD, MODULE_PERIOD]
-                .into_iter()
-                .enumerate()
-            {
-                let all = start / period;
-                owed[i] = clocks(all.saturating_sub(on_chip[i]));
-                on_chip[i] = all;
-            }
-            Owed {
-                core: owed[0],
-                bus: owed[1],
-                peripheral: owed[2],
-            }
-        });
-        self.schedule.on_chip = on_chip;
-
-        // Propagate SH-4 PDTRA output pins to the mainboard ×16 93C46 EEPROM
-        // and immediately refresh DO (bit 4) before the next instruction.
-        let port = &self.board.sh4().on_chip.port;
-        let driven = (port.outputs() & port.levels()).to_le_bytes()[0];
-        self.endpoints.eeprom_main.write_port(start, driven);
-
-        if event.is_none() {
+        let part = self
+            .board
+            .part_cpu_free(&mut self.endpoints, self.schedule.free_clocks());
+        let changed = part.touched || *stale;
+        *stale = false;
+        if changed {
+            // Propagate SH-4 PDTRA output pins to the mainboard ×16 93C46
+            // EEPROM. Only an on-chip access or a reset moves them, and the
+            // part ignores pins that stay. `arm_devices` refreshes DO (bit 4)
+            // before the next instruction.
+            let pins = &self.board.sh4().on_chip.port;
+            let driven = (pins.outputs() & pins.levels()).to_le_bytes()[0];
+            self.endpoints.eeprom_main.write_port(start, driven);
+        }
+        if part.event.is_none() {
             self.schedule.next_cpu = start + CORE_PERIOD;
         } else {
             let step_ticks = u64::from(self.board.sh4().cpu.clocks().max(1)) * CORE_PERIOD;
             self.schedule.next_cpu = start.max(self.schedule.step_start + step_ticks);
         }
-        self.keep_pace(pixel_before);
-        self.service_requests(start);
-        self.arm_devices(start);
+        if changed {
+            *stale = self.service_requests(start);
+            self.arm_devices(start);
+        }
+        changed
     }
 
-    fn events_at(&mut self, tick: u64, sink: &mut impl Sink) {
+    /// Runs everything that is due at `tick`. Returns true after a reset, which
+    /// can move the SH-4 port pins without an instruction part.
+    fn events_at(&mut self, tick: u64, sink: &mut impl Sink) -> bool {
+        let mut reset = false;
         let pixel_before = self.pixel_period();
         self.settle_continuous(tick, sink);
 
@@ -1564,6 +1583,7 @@ impl Cabinet {
             self.board.advance_sh4_clocks(owed, &mut self.endpoints)
         {
             self.board.sh4_mut().reset(kind);
+            reset = true;
         }
 
         if take(&mut self.schedule.dmac, tick)
@@ -1573,14 +1593,20 @@ impl Cabinet {
             let cost =
                 u64::from(unit.bytes.div_ceil(8)) * if both { 2 * BUS_PERIOD } else { BUS_PERIOD };
             self.schedule.dmac = Some(tick.saturating_add(cost));
+            if unit.channel == top_holly_board::TA_DMA_CHANNEL && unit.destination.is_none() {
+                // Holly has its unit, and asks for the next one.
+                self.schedule.demanded = false;
+            }
         }
 
         self.keep_pace(pixel_before);
-        self.service_requests(tick);
+        reset |= self.service_requests(tick);
         self.arm_devices(tick);
+        reset
     }
 
-    fn service_requests(&mut self, tick: u64) {
+    /// Returns true after a board reset.
+    fn service_requests(&mut self, tick: u64) -> bool {
         let req = self.board.take_requests();
         if req.render {
             let tiles =
@@ -1604,6 +1630,7 @@ impl Cabinet {
             self.schedule.next_cpu = tick.div_ceil(CORE_PERIOD) * CORE_PERIOD;
             self.schedule.step_start = self.schedule.next_cpu;
         }
+        req.reset
     }
 
     fn arm_devices(&mut self, now: u64) {
@@ -1875,13 +1902,4 @@ const fn clocks(count: u64) -> u32 {
         let b = count.to_le_bytes();
         u32::from_le_bytes([b[0], b[1], b[2], b[3]])
     }
-}
-
-const fn crystal_cycles(tick: u64) -> u64 {
-    let secs = tick / GRID_HZ;
-    let rem = tick % GRID_HZ;
-    let frac = ((rem as u128) * (RTC_HZ as u128)) / (GRID_HZ as u128);
-    let b = frac.to_le_bytes();
-    let frac_u64 = u64::from_le_bytes([b[0], b[1], b[2], b[3], b[4], b[5], b[6], b[7]]);
-    secs.saturating_mul(RTC_HZ).saturating_add(frac_u64)
 }

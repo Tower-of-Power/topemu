@@ -182,13 +182,25 @@ for A2600 only in movies and the netplay handshake ([ADR-0005] §10.5).
 Reject a mismatch. Predicted fields keep `frame_cut = 1`.
 
 **Detector.** Start low and unarmed at power-on. On a VSYNC D1 rise arm
-and zero the high-wrap count. Each actual horizontal wrap while high
-increments it up to two, including RSYNC-shortened lines. An unchanged
-level does nothing. A fall below two cancels the pulse. At two or more
-cut on the **fall itself**, even mid-line. This is the entire floor.
-There is no additional minimum frame age. A 231-CC pulse starting at
-h=225 qualifies on normal lines. The same pulse at h=0 fails. VBLANK
-does not gate qualification ([TIA] §3, [I/O] §14, U-1411).
+and zero the count of high colour clocks, which stops at 228. An
+unchanged level does nothing. A fall below 228 cancels the pulse. At 228,
+one whole line at any phase, cut on the **fall itself**, even mid-line.
+VBLANK does not gate qualification ([TIA] §3, [I/O] §14, U-1411).
+
+A fall before the 20th horizontal wrap after a qualified cut does not cut. The first
+pulse started the vertical retrace of the receiver, and a second one
+cannot start another field there. A forced cut starts no retrace.
+
+The first version of this rule asked for two horizontal wraps, as Stella
+does, and for no frame age. A survey of eight fields of 536 cartridges
+on 2027-01-01 changed both. RealSports Volleyball and StarMaster hold VSYNC for 252 and
+234 CC, and rolled. Pick 'n' Pile sends a second pulse four lines after
+the first, and gave an empty field after each picture. No other pulse in
+the set is shorter than two lines.
+
+The field of the state that held the wraps (0 to 2) now holds 3 plus the
+clocks. A state from before this rule keeps its meaning, and the field that
+it was in still ends.
 
 Count all wraps since the last cut independently. At **675 wraps** force
 a marked cut unconditionally. This replaces the interim conditional
@@ -305,8 +317,8 @@ recomputed opening cut and preserve explicitly tick-stamped input.
 Compare only confirmed hashes and publish durable effects once by
 (time, source, ordinal). A nominal frame count never reconstructs time.
 
-Test a fall exactly at the second wrap, a fall one cycle early, a
-mid-line cut, sync stuck high across two ceilings and a qualified fall
+Test a fall after exactly one line, a fall one cycle early, a second
+pulse inside and after the retrace, a mid-line cut, sync stuck high across two ceilings and a qualified fall
 at wrap 675. Split inside the pulse, across a PCM closure and between
 e and cycle completion. Tie a watch and frame step at the same cut.
 Replay with corrected input moving the fall by one line. Require the
@@ -443,8 +455,15 @@ resolution, including trigger edges between reads. Map analog devices
 on the host to two u16 resistance steps per jack. Support joystick,
 paddles, driving, keypad, Booster Grip, Mega Drive pad and right-port
 SaveKey/AtariVox EEPROM first. Add mouse/trackball, two-port CompuMate
-and MindLink later. Keep speech, Kid Vid, XG-1, other Atari systems,
+and MindLink later. Keep speech, Kid Vid, other Atari systems,
 clone-specific models and a new libretro core outside this milestone.
+
+Amended on 2027-01-01 (#5364): the XG-1 light gun is supported in both
+jacks. It uses the optical model of the Atari 7800, which moved to
+`top-a2600` so that both boards share one copy. The sensor follows the
+TIA beam: an aim is a colour clock of the picture and a raster of the
+field. [U-6600](../unknowns/U-6600-a2600-xg1-trigger-and-offset.md) has
+what the sources do not settle. Kid Vid stays outside.
 
 Start a distinct A2600 machine tag, behaviour epoch, Positional schema
 and File chunks at version 1. Match the resolved profile, CPU variant,

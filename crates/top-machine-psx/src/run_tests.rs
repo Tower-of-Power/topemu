@@ -11,14 +11,15 @@ use top_bus::av::{FrameSink, PcmBatch, PixelCode, Span};
 use top_core::{Play, RunOutcome, System};
 use top_disc::{CdMedia, DiscSet, Frame, FrameSource, LidAction, MediaFault, SectorKind};
 use top_psx::{Board, ConsoleProfile, ConsoleRegion, DigitalPad, SerialPins, pad::button};
-use top_state::{Slot, StateError, StateHash, file::Directory};
+use top_r3000::cop0::SR_IEC;
+use top_state::{Slot, StateError, StateHash, Synced, file::Directory};
 use top_time::Time;
 
 use crate::{
     LinkedPsx, Machine, Psx, PsxExt,
     debug::tests as debug,
     run::owner,
-    tests::{Program, card_of, data_disc},
+    tests::{Program, card_of, data_disc, disc_command, screen_list, turning_disc},
 };
 
 const PROFILE: ConsoleProfile = ConsoleProfile::new(Board::Pu18, ConsoleRegion::Europe);
@@ -58,7 +59,7 @@ impl FrameSink for Log {
 /// Keeps every device busy: noise, a chopped burst to the sound chip, a long
 /// ordering table, a list for the graphics chip, a timer, a byte to the pad
 /// and a command of the CD controller.
-fn busy() -> Program {
+pub(crate) fn busy() -> Program {
     let mut program = Program::start();
     program.store(0x1f80_1014, 0x2009_31e1);
     program.store(0x1f80_1018, 0x0002_0843);
@@ -154,6 +155,272 @@ fn the_kernel_run_matches_the_plain_loop() {
     assert_eq!(hash(&mut silent), hash(&mut system));
 }
 
+/// Counts interrupts in RAM and answers them, with a target and a mode for
+/// each timer, beside everything that [`busy`] does.
+fn interrupted(timers: [(u32, u32); 3]) -> Program {
+    let handler = [
+        0x3c1a_1f80, // lui k0, 0x1f80
+        0x8f5b_1070, // lw k1, 0x1070(k0)
+        0xaf40_1070, // sw zero, 0x1070(k0)
+        0x3c1a_8000, // lui k0, 0x8000
+        0x8f5b_0100, // lw k1, 0x100(k0)
+        0,
+        0x277b_0001, // addiu k1, k1, 1
+        0xaf5b_0100, // sw k1, 0x100(k0)
+        0x401a_7000, // mfc0 k0, epc
+        0,
+        0x0340_0008, // jr k0
+        0x4200_0010, // rfe
+    ];
+    let mut program = busy();
+    for (address, word) in (0x8000_0080..).step_by(4).zip(handler) {
+        program.store(address, word);
+    }
+    for (base, (target, mode)) in (0x1f80_1100..).step_by(16).zip(timers) {
+        program.store(base + 8, target);
+        program.store(base + 4, mode);
+    }
+    program.store(0x1f80_1074, 0x07ff);
+    program.status(SR_IEC | 1 << 10);
+    program
+}
+
+/// Sends two blocks of pixels through the motion decoder beside everything
+/// that [`busy`] does.
+fn decoding() -> Program {
+    let mut program = busy();
+    program.store(0x1f80_10f0, 0x0808_0888);
+    program.store(0x1f80_1824, 0x6000_0000);
+    program.store(0x1f80_1820, 0x3800_0180);
+    program.store(0x1f80_1090, 0x0001_8000);
+    program.store(0x1f80_1094, 0x0008_0020);
+    program.store(0x1f80_1098, 0x0100_0200);
+    program.store(0x1f80_1080, 0x0001_0000);
+    program.store(0x1f80_1084, 0x000c_0020);
+    program.store(0x1f80_1088, 0x0100_0201);
+    program
+}
+
+/// Reads registers that do not end a stretch, over and over, and keeps a sum
+/// of what they answer in RAM, beside everything that `program` does.
+fn watching(mut program: Program) -> Program {
+    const REGISTERS: [u16; 16] = [
+        0x1070, 0x1074, 0x1088, 0x1098, 0x10a0, 0x10a8, 0x10c8, 0x10e8, 0x10f0, 0x10f4, 0x1100,
+        0x1108, 0x1110, 0x1120, 0x1128, 0x1814,
+    ];
+    program.0.extend([
+        0x3c10_1f80, // lui s0, 0x1f80
+        0x3c11_8000, // lui s1, 0x8000
+        0x2412_0000, // li s2, 0
+    ]);
+    for register in REGISTERS {
+        program.0.extend([
+            0x8e08_0000 | u32::from(register), // lw t0, register(s0)
+            0x0012_4840,                       // sll t1, s2, 1
+            0x0012_97c2,                       // srl s2, s2, 31
+            0x0249_9021,                       // addu s2, s2, t1
+            0x0248_9021,                       // addu s2, s2, t0
+        ]);
+    }
+    // Back to the first load, with the store in the delay slot.
+    let back = 0xffff - 5 * REGISTERS.len() as u32;
+    program.0.extend([
+        0x1000_0000 | back,
+        0xae32_0104, // sw s2, 0x104(s1)
+    ]);
+    program
+}
+
+/// The machine on the kernel at `cut`, for its hash.
+fn adopt(machine: Machine, cut: u64) -> System<Psx> {
+    let identity = machine.identity();
+    let mut synced = Synced::new(machine, NonZeroU64::MIN, &identity).unwrap();
+    synced.set_cut(Time::psx(cut));
+    System::from_synced(synced)
+}
+
+/// Runs one machine with a stop after each instruction and the other in
+/// stretches with cuts at the multiples of `period`. They must give the same
+/// (notes 22 and 23 of `top_psx::board`). Returns the second at tick `end`.
+fn check_stretches(start: impl Fn() -> Machine, end: u64, period: u64) -> System<Psx> {
+    let mut expected = Log::default();
+    let mut slow = start();
+    slow.board.picture.wanted = true;
+    let (mut steps, mut passed) = (0, 0);
+    while slow.now().edge < end {
+        slow.advance().unwrap();
+        steps += 1;
+        slow.deliver(&mut expected);
+    }
+    slow.board.picture.wanted = false;
+    let now = slow.now();
+
+    let mut log = Log::default();
+    let mut fast = start();
+    fast.board.picture.wanted = true;
+    let mut cut = fast.now().edge;
+    while cut < end {
+        cut = (cut + period).min(end);
+        while fast.now().edge < cut {
+            passed += fast.advance_to(cut).unwrap();
+            fast.deliver(&mut log);
+        }
+    }
+    fast.board.picture.wanted = false;
+    assert_eq!(fast.now(), now);
+    assert_eq!(passed, steps, "{period}");
+    assert!(!log.spans.is_empty());
+    assert_eq!(log, expected);
+    let mut fast = adopt(fast, end);
+    assert_eq!(hash(&mut fast), hash(&mut adopt(slow, end)), "{period}");
+    fast
+}
+
+#[test]
+fn a_stretch_gives_what_its_instructions_give() {
+    let tick = plain().board().timebase().system_clock();
+    let end = RUN * tick;
+    let machine = |program: &Program| {
+        let mut machine =
+            Machine::new(PROFILE, program.clone().image(), DiscSet::default()).unwrap();
+        machine.set_pad(0, Some(DigitalPad::new()));
+        machine
+    };
+    // The dot clock, lines and the slow clock; the system clock, cut short by
+    // each line, toggled and with both conditions; gates and a single shot.
+    for timers in [
+        [(0x380, 0x0158), (5, 0x0158), (0x123, 0x0258)],
+        [(0x500, 0x0053), (0x600, 0x00d8), (0x700, 0x0078)],
+        [(0x200, 0x0159), (3, 0x015f), (0x900, 0x0018)],
+    ] {
+        let program = interrupted(timers);
+        for period in [end, 1_009 * tick + 1] {
+            let system = check_stretches(|| machine(&program), end, period);
+            let count = &system.machine().board().ram()[0x100..0x104];
+            let count = u32::from_le_bytes(count.try_into().unwrap());
+            assert!(count > 10, "{timers:x?} {count}");
+        }
+    }
+    let system = check_stretches(|| machine(&decoding()), end, 7_919 * tick);
+    assert_ne!(system.machine().board().ram()[0x1_8000], 0);
+    let tail: Vec<_> = (0..9).flat_map(|x| [0x6800_ff00, x]).collect();
+    let list = screen_list(&tail, top_psx::dma::LIST_END);
+    check_stretches(|| machine(&list), 220_000 * tick, 30_011 * tick);
+}
+
+/// Words of an image of 64 by 64 pixels with its command.
+const IMAGE: u32 = 3 + 64 * 64 / 2;
+
+/// Sends an image to video memory beside everything that [`interrupted`]
+/// does, with a block count and a channel control.
+fn upload(count: u32, control: u32) -> Machine {
+    let mut program = interrupted([(0x380, 0x0158), (5, 0x0158), (0x123, 0x0258)]);
+    program.store(0x8000_3000, 0xa000_0000);
+    program.store(0x8000_3004, 512);
+    program.store(0x8000_3008, 64 << 16 | 64);
+    program.store(0x8000_3000 + (IMAGE - 1) * 4, 0x7fff_1234);
+    program.store(0x1f80_10a0, 0x3000);
+    program.store(0x1f80_10a4, count);
+    program.store(0x1f80_10a8, control);
+    let mut machine = Machine::new(PROFILE, program.image(), DiscSet::default()).unwrap();
+    machine.set_pad(0, Some(DigitalPad::new()));
+    machine
+}
+
+#[test]
+fn words_for_the_graphics_chip_can_go_before_the_other_devices() {
+    let tick = plain().board().timebase().system_clock();
+    let end = RUN * tick;
+    // Blocks of 16 words, one burst longer than a line, and a burst with a
+    // window for the processor after every four words.
+    for (count, control) in [
+        (IMAGE.div_ceil(16) << 16 | 16, 0x0100_0201),
+        (IMAGE, 0x1100_0001),
+        (IMAGE, 0x1142_0101),
+    ] {
+        for period in [end, 1_009 * tick + 1] {
+            let system = check_stretches(|| upload(count, control), end, period);
+            let memory = system.machine().board().video_memory();
+            assert_eq!(memory.get(63 * 1024 + 512 + 62), 0x1234, "{control:x}");
+            assert_eq!(memory.get(63 * 1024 + 512 + 63), 0x7fff, "{control:x}");
+        }
+    }
+
+    let mut machine = upload(IMAGE, 0x1100_0001);
+    let mut longest = 0;
+    while machine.now().edge < end {
+        let stopped = machine.board.gpu_transfer.is_some();
+        let parts = machine.advance_to(end).unwrap();
+        if stopped {
+            longest = longest.max(parts);
+        }
+    }
+    assert!(longest > 300, "{longest}");
+}
+
+#[test]
+fn a_load_that_changes_nothing_keeps_the_stretch() {
+    let tick = plain().board().timebase().system_clock();
+    let end = RUN * tick;
+    let start = |program: &Program| {
+        let mut machine =
+            Machine::new(PROFILE, program.clone().image(), DiscSet::default()).unwrap();
+        machine.set_pad(0, Some(DigitalPad::new()));
+        machine
+    };
+    let timers = [(0x380, 0x0158), (5, 0x0158), (0x123, 0x0258)];
+    let drawing = screen_list(&[0x6800_ff00, 0], top_psx::dma::LIST_END);
+    for program in [interrupted(timers), decoding(), drawing] {
+        let program = watching(program);
+        for period in [end, 1_009 * tick + 1] {
+            let system = check_stretches(|| start(&program), end, period);
+            assert_ne!(system.machine().board().ram()[0x104..0x108], [0; 4]);
+        }
+    }
+
+    // With nothing else to do, the loads leave the stretches long.
+    let mut machine = start(&watching(Program::start()));
+    let end = 600_000 * tick;
+    let (mut stretches, mut steps) = (0, 0);
+    while machine.now().edge < end {
+        steps += machine.advance_to(end).unwrap();
+        stretches += 1;
+    }
+    assert!(stretches < 1_600, "{stretches}");
+    assert!(steps > 4 * stretches, "{steps}");
+}
+
+#[test]
+fn a_stretch_keeps_the_time_of_the_disc() {
+    let reading = || {
+        let mut machine = turning_disc(vec![data_disc()]);
+        disc_command(&mut machine, 0x0e, &[0x80]);
+        disc_command(&mut machine, 0x02, &[0, 2, 4]);
+        disc_command(&mut machine, 0x06, &[]);
+        machine.take_audio();
+        machine
+    };
+    let tick = plain().board().timebase().system_clock();
+    let end = reading().now().edge + 2_500_000 * tick;
+    let system = check_stretches(reading, end, 400_009 * tick);
+    assert!(system.machine().cd_sector(0).is_some());
+}
+
+/// A console with nothing to do stops for display edges and sound samples.
+#[test]
+fn a_quiet_field_takes_few_stretches() {
+    let image = Program::start().image();
+    let mut machine = Machine::new(PROFILE, image, DiscSet::default()).unwrap();
+    let end = 600_000 * machine.board().timebase().system_clock();
+    let (mut stretches, mut steps) = (0, 0);
+    while machine.now().edge < end {
+        steps += machine.advance_to(end).unwrap();
+        stretches += 1;
+    }
+    assert!(stretches < 1_600, "{stretches}");
+    assert!(steps > 4 * stretches, "{steps}");
+}
+
 /// Saves at a cut, by slot and by file, then compares both continuations
 /// with the run that never stopped.
 fn check_cut(cut: u64, end: u64, expected: StateHash) {
@@ -220,7 +487,7 @@ fn a_state_inside_a_fifo_wait_keeps_the_word_and_the_drawing_time() {
     // A single node longer than the FIFO. The last dot cannot enter it
     // until the background has finished.
     let tail: Vec<_> = (0..9).flat_map(|x| [0x6800_ff00, x]).collect();
-    let program = crate::tests::screen_list(&tail, top_psx::dma::LIST_END);
+    let program = screen_list(&tail, top_psx::dma::LIST_END);
     let start = || {
         Psx::power_on(
             PROFILE,
@@ -268,7 +535,7 @@ fn the_host_changes_the_machine_at_a_cut() {
     system.psx_set_buttons(1, button::CROSS).unwrap();
     system.psx_move_lid(LidAction::Open).unwrap().unwrap();
     assert!(system.psx_move_lid(LidAction::Insert(0)).unwrap().is_err());
-    let pads = system.machine().board().front.pads();
+    let pads = system.machine().board().endpoint.front.pads();
     let mut pressed = DigitalPad::new();
     pressed.set_buttons(button::CROSS);
     assert_eq!(pads, [Some(pressed), None]);
@@ -287,7 +554,7 @@ fn the_host_changes_the_machine_at_a_cut() {
     assert_eq!(hash(&mut system), with_card);
 
     system.psx_set_pad(0, false).unwrap();
-    assert_eq!(system.machine().board().front.pads(), [None; 2]);
+    assert_eq!(system.machine().board().endpoint.front.pads(), [None; 2]);
 }
 
 /// A disc image that cannot always be read.

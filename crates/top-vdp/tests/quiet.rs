@@ -104,7 +104,7 @@ fn nothing_observable_moves_inside_the_quiet_distance() {
     // Why the chip asked for the next dot: a DMA, a full FIFO, a pending
     // read-ahead. And what the dot at the distance did: IPL, Z80 INT.
     let (mut quiet_runs, mut dma, mut full, mut read_ahead) = (0_u32, 0_u32, 0_u32, 0_u32);
-    let (mut ipl_moved, mut z80_point) = (0_u32, 0_u32);
+    let (mut ipl_moved, mut z80_point, mut busy_still) = (0_u32, 0_u32, 0_u32);
     for seed in 0..64 {
         let mut vdp = power_on(seed);
         vdp.write_control(0x8114);
@@ -133,8 +133,16 @@ fn nothing_observable_moves_inside_the_quiet_distance() {
                 } else {
                     read_ahead += 1;
                 }
+                // The raster part of the rule holds whatever the chip does.
+                let still = vdp.interrupt_distance().is_some_and(|(far, _)| far > 1);
+                let ipl = vdp.raster().ipl();
                 if !step(&mut vdp, &mut bus) {
                     break;
+                }
+                if still {
+                    assert_eq!(vdp.raster().ipl(), ipl, "seed {seed}: IPL moved");
+                    assert!(!bus.z80_int, "seed {seed}: a Z80 INT point");
+                    busy_still += 1;
                 }
                 continue;
             };
@@ -170,10 +178,13 @@ fn nothing_observable_moves_inside_the_quiet_distance() {
         }
     }
     // The walk met every clause of the rule, not only an idle chip.
-    let met = [quiet_runs, dma, full, read_ahead, ipl_moved, z80_point];
+    let met = [
+        quiet_runs, dma, full, read_ahead, ipl_moved, z80_point, busy_still,
+    ];
     assert!(
         quiet_runs > 5_000 && met.iter().all(|&count| count > 50),
-        "quiet runs, DMA, full FIFO, read-ahead, IPL moved, Z80 INT point: {met:?}"
+        "quiet runs, DMA, full FIFO, read-ahead, IPL moved, Z80 INT point, \
+         still while busy: {met:?}"
     );
 }
 

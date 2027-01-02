@@ -17,13 +17,13 @@ use std::{
 
 use top_content::Family;
 use top_runtime::{attachment::Attachment, config::Config, input::InputProvider};
-use top_ui::{
-    game_list::{CartridgeHashes, DatabaseGame, GameId},
-    settings::DataFolder,
-};
+use top_ui::game_list::{CartridgeHashes, DatabaseGame, GameId};
 
 use super::Desktop;
-use crate::{folders::Folders, games_index};
+use crate::{
+    folders::{Folders, cache},
+    games_index,
+};
 
 type Records = HashMap<[u8; 20], DatabaseGame>;
 const INDEX_TTL: Duration = Duration::from_secs(3600);
@@ -80,17 +80,6 @@ impl Drop for HashWorker {
     }
 }
 
-fn database_system(family: Option<Family>) -> Option<&'static str> {
-    match family? {
-        Family::Sg1000 => Some("sg1000"),
-        Family::Jaguar => Some(games_index::JAGUAR),
-        // The games repository publishes no SC-3000, Atari 2600 or
-        // ColecoVision catalogue.
-        Family::Sc3000 | Family::Atari2600 | Family::Coleco => None,
-        family => Some(family.key()),
-    }
-}
-
 impl LibraryData {
     pub(super) fn finish_hashes(&mut self) {
         self.hashes = None;
@@ -116,9 +105,7 @@ impl LibraryData {
         if jobs.is_empty() {
             return;
         }
-        let dir = folders
-            .path(DataFolder::Root, &config)
-            .join("Cache/library-hashes");
+        let dir = folders.cache(cache::HASHES);
         let (send, results) = mpsc::channel();
         let visible = Arc::new(Mutex::new(visible.to_vec()));
         let priority = visible.clone();
@@ -306,7 +293,7 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
                     Some(crate::library::ListedDisc::Tdo) => Some(games_index::TDO),
                     Some(crate::library::ListedDisc::PceCd) => Some(games_index::PCE_CD),
                     Some(crate::library::ListedDisc::JaguarCd) => Some(games_index::JAGUAR_CD),
-                    _ => database_system(game.family),
+                    _ => game.family.map(Family::database),
                 },
             )
             .collect();
@@ -393,10 +380,7 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
                 self.config.settings.clone(),
             );
         }
-        let cache_dir = self
-            .folders
-            .path(DataFolder::Root, &self.config.settings)
-            .join("Cache/games");
+        let cache_dir = self.folders.cache(cache::GAMES);
         let root_changed = self
             .library_data
             .ensure_indexes(cache_dir, self.database_online.clone());
@@ -494,6 +478,53 @@ mod tests {
             assert!(app.library_data.pending);
             assert!(app.shell.library.cartridge_hashes(id).is_none());
             assert_eq!(hashes::PAYLOAD_READS.get(), reads);
+        }
+    }
+
+    /// The records are keyed by the SHA-1 of the stored bytes, whatever the
+    /// size: 8,448 is a tape load and 10,495 a cartridge with a tail.
+    #[test]
+    fn atari_2600_games_get_their_record_title_and_play_picture() {
+        let (temp, mut app, _) = library_fixture(0);
+        // A scan asked for while the folder is being scanned is dropped, and
+        // the one of the start may have passed before the files are there.
+        while app.library.scanning() {
+            app.poll_choices();
+            thread::yield_now();
+        }
+        let offline = temp.path().join("Cache/games");
+        let roms = [4096, 8448, 10_495].map(|size| vec![0xea_u8; size]);
+        let keys = roms.each_ref().map(|rom| games_index::rom_sha1(rom));
+        games_index::tests::records(&offline, "a2600", &keys);
+        for rom in &roms {
+            let path = temp.path().join(format!("roms/Fixture {}.a26", rom.len()));
+            fs::write(path, rom).unwrap();
+        }
+        app.scan();
+        while app.library.scanning()
+            || app.library_data.pending
+            || app.library_data.hashes.is_some()
+            || app.library_data.indexes.is_some()
+        {
+            app.poll_choices();
+            thread::sleep(Duration::from_millis(1));
+        }
+        let library = &app.shell.library;
+        let listed = app.library.listed();
+        assert_eq!(listed.len(), roms.len());
+        for (id, _) in listed {
+            let record = library.database_game(id).expect("a published record");
+            let picture = library.media_game(id).expect("a game with pictures");
+            assert_eq!(picture.system, "a2600");
+            let sha1 = crate::diagnostic_log::hex(&picture.sha1);
+            assert!(keys.contains(&sha1));
+            assert_eq!(record.title, Some(format!("Record {sha1}")));
+            assert!(record.compatibility.is_some());
+            assert!(
+                record.media[0].screenshots[0]
+                    .url
+                    .ends_with(&format!("media/a2600/{sha1}/play.png"))
+            );
         }
     }
 

@@ -250,7 +250,7 @@
 //! hashed in memory from single-file copies that were deleted afterwards. The
 //! reference files were read at the pinned revisions in a scratch folder and
 //! removed. Nothing from them is copied here beyond the facts listed above.
-use super::images;
+use super::{identity::Identity, images};
 use sha1::{Digest, Sha1};
 use sha2::Sha256;
 use std::fmt;
@@ -1191,13 +1191,10 @@ fn assemble(
 /// # Errors
 /// Reports errors opening or reading the file.
 pub fn inspect(path: &Path) -> std::io::Result<Option<Entry>> {
-    let file = images::open(path)?;
-    let len = file.size();
-    if !is_stored_length(len) {
+    if !is_stored_length(images::size(path)?) {
         return Ok(None);
     }
-    let bytes = images::read_exact(file, len)?;
-    Ok(inspect_bytes(&bytes))
+    Ok(inspect_identity(&images::identify(path)?))
 }
 
 /// Identify in-memory bytes by size and SHA-1 for the firmware inventory.
@@ -1210,11 +1207,15 @@ pub fn inspect_bytes(bytes: &[u8]) -> Option<Entry> {
     {
         return None;
     }
-    let sha1 = digest(bytes);
+    inspect_identity(&Identity::of(bytes))
+}
+
+fn inspect_identity(image: &Identity) -> Option<Entry> {
+    let sha1 = image.sha1_hex();
     CATALOG
         .iter()
         .copied()
-        .find(|entry| entry.sha1 == sha1 && entry.len == len)
+        .find(|entry| entry.sha1 == sha1 && entry.len as u64 == image.size)
 }
 
 /// Read bounded firmware files from host paths and resolve them by hash.
@@ -1259,7 +1260,9 @@ fn is_stored_length(len: u64) -> bool {
 /// first ([`images::visit`]).
 #[must_use]
 pub fn scan(folder: &Path) -> Vec<(Entry, PathBuf)> {
-    images::scan(folder, is_stored_length, inspect_bytes)
+    images::scan(folder, is_stored_length, |image| {
+        inspect_identity(&image.identity)
+    })
 }
 
 #[cfg(test)]

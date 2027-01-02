@@ -346,6 +346,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                     audio_output: audio_output_page.as_ref(),
                     audio_latency: None,
                     save_diagnostic_logs: None,
+                    console_window: None,
                     enhanced_psg_running: None,
                     ngcd_card_prep: None,
                     achievements: None,
@@ -359,7 +360,9 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             }),
             _ => None,
         };
+        let cloud_file = self.cloud_file();
         let model = LivingRoomModel {
+            cloud_file: cloud_file.as_deref(),
             cheats: &cheats,
             settings: tv_settings.as_ref(),
             ..self.living_room_model()

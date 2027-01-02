@@ -169,6 +169,7 @@ mod bus;
 mod control;
 mod decimal;
 mod decode;
+mod direct;
 mod execute;
 mod state;
 mod string;
@@ -176,6 +177,7 @@ mod string;
 mod tests;
 
 pub use bus::{Bus, Cycle, Kind, Reply};
+pub use direct::{Direct, Turn};
 use state::{Flight, Phase};
 pub use state::{Registers, State};
 use top_state::pod_enum;
@@ -248,6 +250,8 @@ pub enum Step {
 pub struct V60 {
     variant: Variant,
     state: State,
+    /// A hint for the board, never saved.
+    turns: direct::Turns,
 }
 
 impl V60 {
@@ -256,6 +260,7 @@ impl V60 {
         Self {
             variant,
             state: State::reset(variant),
+            turns: direct::Turns::default(),
         }
     }
 

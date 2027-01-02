@@ -16,6 +16,8 @@
 //!   time and leaves the cell AND data, like any other (spec §5, U-1354).
 
 use alloc::{boxed::Box, vec};
+#[cfg(any(feature = "board-exceptions", feature = "identify"))]
+use sha1::{Digest, Sha1};
 use top_state::{MemBlock, Pod, StateError, Stateful};
 
 /// Command-address aliases: the low 15 bits (spec §3, ares baseline).
@@ -241,7 +243,7 @@ impl Profile {
 /// Evidence for geometry resolution (spec §2).
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Evidence {
-    /// Retail length defaults.
+    /// The catalogue of known images, then the retail length defaults.
     Auto,
     /// A validated chip map (board information or measured IDs).
     Explicit([Option<Chip>; 2]),
@@ -270,12 +272,66 @@ pub struct Resolved {
     pub diagnostic: Option<Diagnostic>,
 }
 
-/// Spec §2, in its stated order: explicit chip map, then retail length
-/// defaults. (No hash catalogue is shipped yet.)
+/// An image whose dump length does not give the fitted chip (spec §2).
+#[derive(Clone, Copy, Debug)]
+#[cfg_attr(
+    not(any(feature = "board-exceptions", feature = "identify")),
+    allow(dead_code)
+)]
+struct Known {
+    sha1: [u8; 20],
+    len: usize,
+    /// The one fitted chip. The dump omits the rest of it, which is erased.
+    density: Density,
+}
+
+/// Every entry needs evidence of the fitted chip, listed in spec §2.
+const CATALOGUE: &[Known] = &[
+    // Pachi-Slot Aruze Oukoku Pocket: Hanabi (Japan) (v05).
+    Known {
+        sha1: [
+            0x9d, 0x30, 0xe0, 0xc6, 0x78, 0x51, 0xbc, 0x99, 0xe4, 0xa7, 0x7e, 0x89, 0xe3, 0xfb,
+            0xc1, 0x01, 0xb3, 0x58, 0xb4, 0x58,
+        ],
+        len: 0x8_0000,
+        density: Density::Mbit8,
+    },
+];
+
+/// The catalogued density of an image. Only an image with the length of an
+/// entry is hashed.
+#[cfg(any(feature = "board-exceptions", feature = "identify"))]
+fn known_density(catalogue: &[Known], bytes: &[u8]) -> Option<Density> {
+    if catalogue.iter().all(|known| known.len != bytes.len()) {
+        return None;
+    }
+    let sha1: [u8; 20] = Sha1::digest(bytes).into();
+    catalogue
+        .iter()
+        .find(|known| known.len == bytes.len() && known.sha1 == sha1)
+        .map(|known| known.density)
+}
+
+#[cfg(not(any(feature = "board-exceptions", feature = "identify")))]
+const fn known_density(_catalogue: &[Known], _bytes: &[u8]) -> Option<Density> {
+    None
+}
+
+/// Spec §2, in its stated order: explicit chip map, then the catalogue by
+/// image hash, then retail length defaults.
 ///
 /// # Errors
 /// Rejects empty and oversized images and inconsistent explicit maps.
 pub fn resolve(
+    bytes: &[u8],
+    evidence: Evidence,
+    timing: Timing,
+) -> Result<Resolved, GeometryError> {
+    resolve_with(CATALOGUE, bytes, evidence, timing)
+}
+
+fn resolve_with(
+    catalogue: &[Known],
     bytes: &[u8],
     evidence: Evidence,
     timing: Timing,
@@ -290,7 +346,9 @@ pub fn resolve(
     };
     match evidence {
         Evidence::Auto => {
-            if let Some(density) = Density::smallest(len) {
+            if let Some(density) =
+                known_density(catalogue, bytes).or_else(|| Density::smallest(len))
+            {
                 return Ok(make([Some(Chip::toshiba(density)), None], None));
             }
             let second = &bytes[WINDOW as usize..];
@@ -1191,6 +1249,77 @@ mod tests {
             ),
             Err(GeometryError::Length)
         );
+    }
+
+    /// A table with one entry: a 512 KiB dump of an 8 Mbit chip.
+    #[cfg(any(feature = "board-exceptions", feature = "identify"))]
+    fn table(image: &[u8]) -> [Known; 1] {
+        [Known {
+            sha1: Sha1::digest(image).into(),
+            len: image.len(),
+            density: Density::Mbit8,
+        }]
+    }
+
+    #[cfg(any(feature = "board-exceptions", feature = "identify"))]
+    #[test]
+    fn a_catalogued_image_wins_over_its_length_and_other_images_do_not_change() {
+        let image = alloc::vec![0x11; 0x8_0000];
+        let table = table(&image);
+        let auto = |bytes: &[u8]| {
+            resolve_with(&table, bytes, Evidence::Auto, Timing::IMMEDIATE)
+                .unwrap()
+                .profile
+        };
+        let profile = auto(&image);
+        assert_eq!(profile.chips, [Some(Chip::toshiba(Density::Mbit8)), None]);
+        // The part the dump omits is erased flash, not a repeat of the image.
+        let [array, none] = normalize(&profile, &image);
+        let array = array.unwrap();
+        assert!(none.is_none() && array.len() == 0x10_0000);
+        assert!(array[..0x8_0000].iter().all(|b| *b == 0x11));
+        assert!(array[0x8_0000..].iter().all(|b| *b == 0xff));
+
+        // One other byte, or the same bytes with a longer tail, is another image.
+        let mut other = image.clone();
+        other[0x7_ffff] = 0x10;
+        assert_eq!(auto(&other).chips[0], Some(Chip::toshiba(Density::Mbit4)));
+        let long = alloc::vec![0x11; 0x10_0001];
+        assert_eq!(auto(&long).chips[0], Some(Chip::toshiba(Density::Mbit16)));
+
+        // The shipped table does not hold the synthetic image.
+        let shipped = resolve(&image, Evidence::Auto, Timing::IMMEDIATE).unwrap();
+        assert_eq!(
+            shipped.profile.chips[0],
+            Some(Chip::toshiba(Density::Mbit4))
+        );
+        assert_ne!(shipped.profile.identity(), profile.identity());
+    }
+
+    #[cfg(any(feature = "board-exceptions", feature = "identify"))]
+    #[test]
+    fn an_explicit_map_wins_over_the_catalogue() {
+        let image = alloc::vec![0x11; 0x8_0000];
+        for density in [Density::Mbit4, Density::Mbit16] {
+            let map = [Some(Chip::toshiba(density)), None];
+            let r = resolve_with(
+                &table(&image),
+                &image,
+                Evidence::Explicit(map),
+                Timing::IMMEDIATE,
+            )
+            .unwrap();
+            assert_eq!(r.profile.chips, map);
+        }
+    }
+
+    #[test]
+    fn every_catalogue_entry_names_a_dump_shorter_than_its_chip() {
+        for (n, known) in CATALOGUE.iter().enumerate() {
+            assert!(known.len < known.density.bytes() as usize);
+            assert_ne!(Density::smallest(known.len), Some(known.density));
+            assert!(CATALOGUE[..n].iter().all(|other| other.sha1 != known.sha1));
+        }
     }
 
     #[test]

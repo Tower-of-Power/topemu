@@ -441,7 +441,7 @@ fn valid_slot(slot: &str) -> bool {
 }
 
 fn valid_system(system: &str) -> bool {
-    MediaGame::SYSTEMS.contains(&system)
+    MediaGame::known_system(system).is_some()
 }
 
 fn hex(name: &str, length: usize) -> bool {

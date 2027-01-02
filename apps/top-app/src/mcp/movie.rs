@@ -176,7 +176,7 @@ fn info(movie: &BenchMovie) -> MachineInfo {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use std::path::PathBuf;
 
     use serde_json::{Value, json};
@@ -199,7 +199,7 @@ mod tests {
         cart
     }
 
-    fn call(
+    pub(in crate::mcp) fn call(
         server: &mut Server,
         tool: &str,
         arguments: &Value,

@@ -20,9 +20,10 @@ top-huc6270 = { path = "../top-huc6270" }
 top-huc6280 = { path = "../top-huc6280" }
 top-hucpsg = { path = "../top-hucpsg" }
 top-laseractive = { path = "../top-laseractive" }
+top-msm5205 = { path = "../top-msm5205" }
 top-state = { path = "../top-state" }
 top-time = { path = "../top-time" }
 
 [package.metadata.top-arch]
 layer = "family"
-deps = ["top-audio", "top-cart", "top-disc", "top-huc6270", "top-huc6280", "top-hucpsg", "top-laseractive"]
+deps = ["top-audio", "top-cart", "top-disc", "top-huc6270", "top-huc6280", "top-hucpsg", "top-laseractive", "top-msm5205"]

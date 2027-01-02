@@ -11,6 +11,8 @@ use top_runtime::input::InputProvider as _;
 use sdl3::{
     EventPump, GamepadSubsystem, Sdl, VideoSubsystem,
     event::{Event, WindowEvent},
+    gamepad::GamepadType,
+    joystick::JoystickId,
     keyboard::{Keycode, Mod, Scancode},
     mouse::{MouseButton, MouseUtil},
     video::Window,
@@ -21,12 +23,13 @@ use sdl3_sys::everything::{
     SDL_GetPrimarySelectionText, SDL_Keymod, SDL_PollEvent, SDL_Scancode, SDL_SetClipboardText,
     SDL_WaitEventTimeout, SDL_free, SDLK_EXTENDED_MASK, SDLK_SCANCODE_MASK,
 };
+use top_activity::activity;
 use top_runtime::{
     Event as RuntimeEvent, MonotonicClock, Runtime, gba_sensors::HostMotion, input::Control,
 };
 use top_ui::{
-    CursorIcon, Key, MediaKey, Modifiers, PadDeviceId, PointerButton, ScrollUnit, UiBridge,
-    UiEvent, UiFrame,
+    CursorIcon, Key, MediaKey, Modifiers, PadDeviceId, PadGlyphSet, PointerButton, ScrollUnit,
+    UiBridge, UiEvent, UiFrame,
 };
 
 use crate::{
@@ -71,6 +74,11 @@ pub struct PumpEvents {
     pub errors: Vec<io::Error>,
 }
 
+/// The button labels of a connected controller.
+fn label_family(gamepads: Option<&GamepadSubsystem>, id: JoystickId) -> PadGlyphSet {
+    glyphs_for(gamepads.map_or(GamepadType::Unknown, |gamepads| gamepads.type_for_id(id)))
+}
+
 #[derive(Clone, Copy)]
 struct KeyTransition {
     keycode: Option<Keycode>,
@@ -91,7 +99,8 @@ pub struct SdlPlatform<A> {
     // The Rust binding's main-thread token also keeps the event subsystem alive.
     pump_token: std::rc::Rc<EventPump>,
     mouse: MouseUtil,
-    gamepads: GamepadSubsystem,
+    /// `None` in a window that leaves the controllers to another process.
+    gamepads: Option<GamepadSubsystem>,
     controls: Controls,
     ime: Ime,
     modifiers: Modifiers,
@@ -123,6 +132,22 @@ impl<A: AccessibilityAdapter> SdlPlatform<A> {
             sdl,
             accessibility,
             std::rc::Rc::new(sdl.event_pump().map_err(io::Error::other)?),
+            true,
+        )
+    }
+
+    /// As [`Self::new`], without opening a controller: a second process that
+    /// opens the controllers of the first can take their input away.
+    ///
+    /// # Errors
+    /// Returns an error if SDL cannot initialize events, or if another event
+    /// pump already exists.
+    pub fn without_controllers(sdl: &Sdl, accessibility: A) -> io::Result<Self> {
+        Self::with_pump(
+            sdl,
+            accessibility,
+            std::rc::Rc::new(sdl.event_pump().map_err(io::Error::other)?),
+            false,
         )
     }
 
@@ -134,6 +159,7 @@ impl<A: AccessibilityAdapter> SdlPlatform<A> {
             sdl,
             crate::DesktopAccessibility::default(),
             self.pump_token.clone(),
+            true,
         )
     }
 
@@ -141,11 +167,15 @@ impl<A: AccessibilityAdapter> SdlPlatform<A> {
         sdl: &Sdl,
         accessibility: A,
         pump_token: std::rc::Rc<EventPump>,
+        controllers: bool,
     ) -> io::Result<Self> {
         Ok(Self {
             pump_token,
             mouse: sdl.mouse(),
-            gamepads: sdl.gamepad().map_err(io::Error::other)?,
+            gamepads: controllers
+                .then(|| sdl.gamepad())
+                .transpose()
+                .map_err(io::Error::other)?,
             controls: Controls::default(),
             ime: Ime::default(),
             modifiers: Modifiers::default(),
@@ -230,9 +260,24 @@ impl<A: AccessibilityAdapter> SdlPlatform<A> {
                 slot,
                 name,
                 connected: true,
-                glyphs: glyphs_for(self.gamepads.type_for_id(id)),
+                glyphs: label_family(self.gamepads.as_ref(), id),
             })
             .collect()
+    }
+
+    /// Say what happened to an open controller.
+    fn say_pad(&self, id: JoystickId, what: &str) {
+        if !top_activity::enabled() {
+            return;
+        }
+        if let Some((slot, _, name)) = self
+            .controls
+            .pads()
+            .into_iter()
+            .find(|(_, pad, _)| *pad == id)
+        {
+            activity!(Info, Input, "Controller {}, {name}: {what}", slot + 1);
+        }
     }
 
     /// The pad that owns UI focus; hint glyphs follow it.
@@ -660,15 +705,24 @@ impl<A: AccessibilityAdapter> SdlPlatform<A> {
                 modifiers: self.modifiers,
             }),
             Event::DropFile { filename, .. } => batch.dropped_files.push(filename.into()),
-            GamepadAdded { which, .. } => match self.controls.add_pad(which, &self.gamepads) {
-                Ok(()) => self.pad_router.device_added(
-                    PadDeviceId(which.raw()),
-                    glyphs_for(self.gamepads.type_for_id(which)),
-                    !self.controls.has_guide(which),
-                ),
-                Err(error) => batch.errors.push(io::Error::other(error)),
-            },
+            GamepadAdded { which, .. } => {
+                let Some(gamepads) = &self.gamepads else {
+                    return;
+                };
+                match self.controls.add_pad(which, gamepads) {
+                    Ok(()) => {
+                        self.pad_router.device_added(
+                            PadDeviceId(which.raw()),
+                            label_family(Some(gamepads), which),
+                            !self.controls.has_guide(which),
+                        );
+                        self.say_pad(which, "connected");
+                    }
+                    Err(error) => batch.errors.push(io::Error::other(error)),
+                }
+            }
             GamepadRemoved { which, .. } => {
+                self.say_pad(which, "disconnected");
                 let mut out = RouterOutput::default();
                 self.pad_router
                     .device_removed(PadDeviceId(which.raw()), &mut out);
@@ -676,11 +730,12 @@ impl<A: AccessibilityAdapter> SdlPlatform<A> {
                 self.controls.remove_pad(which);
             }
             GamepadRemapped { which, .. } => {
+                self.say_pad(which, "has a new button mapping");
                 self.reset_pad_neutral();
                 // A new mapping may add or drop Guide, and with it the chord.
                 self.pad_router.device_remapped(
                     PadDeviceId(which.raw()),
-                    glyphs_for(self.gamepads.type_for_id(which)),
+                    label_family(self.gamepads.as_ref(), which),
                     !self.controls.has_guide(which),
                 );
             }

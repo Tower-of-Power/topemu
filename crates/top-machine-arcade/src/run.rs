@@ -4,13 +4,17 @@
 
 use crate::{
     ArcadeMachine as Machine, BoardId, CabinetInput, LoadedRegions, Parameters, Scalars, Sink,
-    drivers::{atomiswave, model1, naomi},
-    frogger, test_board,
+    atarisy2,
+    debug::{Debuggable, EditError, Retain, Stops},
+    drivers::{atomiswave, model1, naomi, psikyo_sh2, zn1_capcom},
+    frogger, irem_m52, test_board,
 };
+use alloc::vec::Vec;
 use core::num::NonZeroU64;
 use top_core::{
-    Composition, Exec, Execution, MachineOwner, Observer, Resource, ResourceTable, Rewind,
-    RunOutcome, System, TableKind,
+    CdMedia, Composition, Exec, Execution, Inspect, MachineOwner, Observer, Resource,
+    ResourceTable, Rewind, RuleMatch, RunOutcome, System, TableKind,
+    run::{StopWorkspace, run_stoppable},
 };
 use top_state::{
     Form, Scratch, Slot, StateError, Synced,
@@ -50,6 +54,38 @@ impl KeptMemory<'_> {
             _ => self.eeprom.is_none() && self.eeprom_mie.is_none() && self.cart_serial.is_none(),
         }
     }
+}
+
+/// Whether there is a byte for each bank of switches, and each bank has it.
+fn accepts_dips(game: &crate::GameDef, dips: &[u8]) -> bool {
+    let banks = game.driver.dips;
+    banks.len() == dips.len()
+        && banks
+            .iter()
+            .zip(dips)
+            .all(|(bank, &bits)| bank.accepts(bits))
+}
+
+/// Refuses storage or switches that the board does not have, and the name of a
+/// known game on another board.
+fn check_launch(
+    game: &crate::GameDef,
+    dips: &[u8],
+    saves: &KeptMemory<'_>,
+) -> Result<(), StateError> {
+    if !saves.fits(game.driver.board_id) {
+        return Err(StateError::InvalidScalar);
+    }
+    if crate::REGISTRY
+        .game(game.set.set_name)
+        .is_some_and(|known| known.driver.board_id != game.driver.board_id)
+    {
+        return Err(StateError::Identity);
+    }
+    if !accepts_dips(game, dips) {
+        return Err(StateError::InvalidScalar);
+    }
+    Ok(())
 }
 
 impl Arcade {
@@ -99,30 +135,13 @@ impl Arcade {
         saves: KeptMemory<'_>,
         instance: NonZeroU64,
     ) -> Result<System<Self>, StateError> {
-        if !saves.fits(game.driver.board_id) {
-            return Err(StateError::InvalidScalar);
-        }
+        check_launch(game, dips, &saves)?;
         let KeptMemory {
             battery: kept,
             eeprom,
             eeprom_mie,
             cart_serial,
         } = saves;
-        if crate::REGISTRY
-            .game(game.set.set_name)
-            .is_some_and(|known| known.driver.board_id != game.driver.board_id)
-        {
-            return Err(StateError::Identity);
-        }
-        let banks = game.driver.dips;
-        if banks.len() != dips.len()
-            || !banks
-                .iter()
-                .zip(dips)
-                .all(|(bank, &bits)| bank.accepts(bits))
-        {
-            return Err(StateError::InvalidScalar);
-        }
         match (game.driver.board_id, dips) {
             (BoardId::TestBoard, [bank]) => {
                 Self::power_on(BoardId::TestBoard, regions, *bank, kept, instance)
@@ -152,10 +171,15 @@ impl Arcade {
                     eeprom: kept,
                     ..Default::default()
                 },
+                None,
                 instance,
             ),
             (BoardId::Frogger, [bank]) if kept.is_none() => Self::start(
                 Machine::Frogger(frogger::Frogger::new(game, regions, *bank)?),
+                instance,
+            ),
+            (BoardId::IremM52, [a, b]) if kept.is_none() => Self::start(
+                Machine::IremM52(irem_m52::Cabinet::new(game, regions, [*a, *b])?),
                 instance,
             ),
             (BoardId::Model1, [a, b, c]) => Self::start(
@@ -181,6 +205,10 @@ impl Arcade {
                     instance,
                 )
             }
+            (BoardId::AtariSystem2, [a, b]) => Self::start(
+                Machine::AtariSystem2(atarisy2::Cabinet::new(game, regions, [*a, *b], kept)?),
+                instance,
+            ),
             (BoardId::Naomi, [bank]) => {
                 let saves = naomi::Saves {
                     sram: kept,
@@ -190,22 +218,35 @@ impl Arcade {
                 };
                 Self::from_naomi(game, regions, *bank, saves, instance)
             }
+            (BoardId::PsikyoSh2, [] | [_]) => Self::start(
+                Machine::PsikyoSh2(psikyo_sh2::Cabinet::new(game, regions, dips, kept)?),
+                instance,
+            ),
+            (BoardId::Zn1Capcom, [bank]) => Self::start(
+                Machine::Zn1Capcom(zn1_capcom::Cabinet::new(game, regions, *bank, kept)?),
+                instance,
+            ),
             _ => Err(StateError::InvalidScalar),
         }
     }
 
-    /// Mount the cabinet settings and cartridge images before the first SH-2 edge.
+    /// Mount the cabinet settings and cartridge images before the first SH-2
+    /// edge, with the disc of a set that installs from one.
     ///
     /// # Errors
-    /// Rejects unsupported cartridges, mismatched regions and invalid saves.
+    /// Rejects unsupported cartridges, mismatched regions, invalid saves, a
+    /// missing disc and a disc for a set without one.
     pub fn from_cps3(
         game: &'static crate::GameDef,
         regions: &LoadedRegions,
         saves: crate::drivers::cps3::Saves<'_>,
+        disc: Option<CdMedia>,
         instance: NonZeroU64,
     ) -> Result<System<Self>, StateError> {
         Self::start(
-            Machine::Cps3(crate::drivers::cps3::Cabinet::new(game, regions, saves)?),
+            Machine::Cps3(crate::drivers::cps3::Cabinet::new(
+                game, regions, saves, disc,
+            )?),
             instance,
         )
     }
@@ -277,7 +318,11 @@ impl Arcade {
             | BoardId::Model1
             | BoardId::MidwayYUnit
             | BoardId::MidwayTUnit
-            | BoardId::MidwayWolfUnit => {
+            | BoardId::MidwayWolfUnit
+            | BoardId::IremM52
+            | BoardId::AtariSystem2
+            | BoardId::PsikyoSh2
+            | BoardId::Zn1Capcom => {
                 return Err(StateError::InvalidScalar);
             }
             BoardId::Atomiswave => {
@@ -335,10 +380,15 @@ impl Composition for Arcade {
     type Machine = Machine;
     const REFERENCE_DOMAIN: DomainId = DomainId::Arcade;
     fn reference_bounds(machine: &Machine, from: Time, target: Time) -> Option<(u64, u64)> {
+        let horizon = match machine {
+            Machine::Cps3(_) => top_arcade_cps3::HORIZON,
+            Machine::Zn1Capcom(_) => zn1_capcom::HORIZON - 1,
+            _ => u64::MAX,
+        };
         (from.domain == DomainId::Arcade
             && target.domain == DomainId::Arcade
             && from.edge <= target.edge
-            && (!matches!(machine, Machine::Cps3(_)) || target.edge <= top_arcade_cps3::HORIZON))
+            && target.edge <= horizon)
             .then_some((from.edge, target.edge))
     }
     fn table(_: TableKind) -> &'static ResourceTable {
@@ -388,6 +438,27 @@ pub trait ArcadeExt {
     /// Rejects provisional machines and cabinets without the driving panel.
     fn arcade_set_driving_inputs(&mut self, axes: model1::DrivingInputs) -> Result<(), StateError>;
 
+    /// Sets the two axes of an Atari System 2 handlebar, X first.
+    ///
+    /// # Errors
+    /// Refuses a provisional machine or a different board.
+    fn arcade_set_yoke(&mut self, axes: [u8; 2]) -> Result<(), StateError>;
+
+    /// Sets the wheel speed and the pedal of a driver of an Atari System 2
+    /// cabinet.
+    ///
+    /// # Errors
+    /// Refuses a provisional machine, a cabinet without this driver or a
+    /// pedal value past the floor.
+    fn arcade_set_wheel(&mut self, driver: usize, controls: [u8; 2]) -> Result<(), StateError>;
+
+    /// Turns the Proved paths of the board on or off at this cut. It is a
+    /// host choice: inputs, state and identity stay the same.
+    ///
+    /// # Errors
+    /// Refuses a provisional machine and a board without such paths.
+    fn arcade_set_balanced(&mut self, on: bool) -> Result<(), StateError>;
+
     /// Presses the reset button.
     ///
     /// # Errors
@@ -395,6 +466,10 @@ pub trait ArcadeExt {
     fn arcade_reset(&mut self) -> Result<(), StateError>;
 
     /// Runs to the exclusive target and gives picture and sound to `sink`.
+    ///
+    /// When the host cannot read the disc, the outcome is a media fault at the
+    /// target: the cabinet has run up to there with its drive standing still.
+    /// Every later run ends the same way until a state is loaded.
     fn run_arcade_with_output<X: Exec>(
         &mut self,
         exec: &mut X,
@@ -404,6 +479,33 @@ pub trait ArcadeExt {
     ) -> RunOutcome<<X::Obs as Observer>::Reason>
     where
         X::Obs: Rewind;
+
+    /// Runs to the exclusive target or to the first stop that the observer
+    /// asks for.
+    ///
+    /// The run is refused as a policy error for a board without debugger
+    /// access.
+    fn run_arcade_stoppable<O, R, S>(
+        &mut self,
+        inspect: &mut Inspect<O>,
+        target: Time,
+        workspace: StopWorkspace<'_, Machine>,
+        output: &mut S,
+    ) -> RunOutcome<R>
+    where
+        O: Observer<Reason = Vec<RuleMatch<R>>> + Rewind,
+        S: Retain;
+
+    /// Changes memories or registers at the cut.
+    ///
+    /// # Errors
+    /// Returns the error of `edit`, or `Busy` for a provisional machine and
+    /// `Invalid` for a board without debugger access. `edit` must leave the
+    /// board as it was when it fails.
+    fn arcade_edit(
+        &mut self,
+        edit: impl FnOnce(&mut dyn Debuggable) -> Result<(), EditError>,
+    ) -> Result<(), EditError>;
 
     /// Buffer length and directory entries of a state file.
     ///
@@ -493,6 +595,44 @@ impl ArcadeExt for System<Arcade> {
         })
     }
 
+    fn arcade_set_yoke(&mut self, axes: [u8; 2]) -> Result<(), StateError> {
+        self.access(&owner::KEY).admit(|machine| {
+            let Machine::AtariSystem2(c) = machine else {
+                return Err(StateError::Identity);
+            };
+            if c.set_yoke(axes) {
+                Ok(())
+            } else {
+                Err(StateError::InvalidScalar)
+            }
+        })
+    }
+
+    fn arcade_set_wheel(&mut self, driver: usize, controls: [u8; 2]) -> Result<(), StateError> {
+        self.access(&owner::KEY).admit(|machine| {
+            let Machine::AtariSystem2(c) = machine else {
+                return Err(StateError::Identity);
+            };
+            if c.set_wheel(driver, controls) {
+                Ok(())
+            } else {
+                Err(StateError::InvalidScalar)
+            }
+        })
+    }
+
+    fn arcade_set_balanced(&mut self, on: bool) -> Result<(), StateError> {
+        self.access(&owner::KEY).admit(|machine| {
+            match machine {
+                Machine::Cps3(c) => c.board.set_balanced(on),
+                Machine::System32(c) => c.board.set_balanced(on),
+                Machine::PsikyoSh2(c) => c.board.set_balanced(on),
+                _ => return Err(StateError::Identity),
+            }
+            Ok(())
+        })
+    }
+
     fn arcade_reset(&mut self) -> Result<(), StateError> {
         self.access(&owner::KEY).admit(|machine| {
             machine.reset();
@@ -531,8 +671,45 @@ impl ArcadeExt for System<Arcade> {
         let mut pass = access.begin_pass();
         let mut run = Execution::new_reference(exec, target, &TABLE);
         pass.machine_mut().advance(&mut run, sink);
+        let fault = pass.machine_mut().media_fault().cloned();
         pass.commit(target);
-        RunOutcome::Reached(target)
+        match fault {
+            Some(fault) => RunOutcome::MediaFault { cut: target, fault },
+            None => RunOutcome::Reached(target),
+        }
+    }
+
+    fn run_arcade_stoppable<O, R, S>(
+        &mut self,
+        inspect: &mut Inspect<O>,
+        target: Time,
+        workspace: StopWorkspace<'_, Machine>,
+        output: &mut S,
+    ) -> RunOutcome<R>
+    where
+        O: Observer<Reason = Vec<RuleMatch<R>>> + Rewind,
+        S: Retain,
+    {
+        if self.machine().debuggable().is_none() {
+            return RunOutcome::InvalidPolicy;
+        }
+        let mut stops = Stops { output };
+        run_stoppable(self, &owner::KEY, inspect, target, workspace, &mut stops)
+    }
+
+    fn arcade_edit(
+        &mut self,
+        edit: impl FnOnce(&mut dyn Debuggable) -> Result<(), EditError>,
+    ) -> Result<(), EditError> {
+        let mut result = Err(EditError::Busy);
+        // A provisional machine is refused before the edit runs.
+        let _ = self.access(&owner::KEY).admit(|machine| {
+            result = machine
+                .debuggable_mut()
+                .map_or(Err(EditError::Invalid), edit);
+            result.map_err(|_| StateError::InvalidScalar)
+        });
+        result
     }
 
     fn arcade_file_requirements(
@@ -593,4 +770,17 @@ impl ArcadeExt for System<Arcade> {
         self.access(&owner::KEY)
             .replace_state(|state| top_state::decode(state, Form::Positional, input, scratch))
     }
+}
+
+/// Makes an Atomiswave cabinet bring every clock up to the present before each
+/// part, as the reference for its clocks that run free.
+#[cfg(test)]
+pub(crate) fn settle_atomiswave_each_part(system: &mut System<Arcade>) -> Result<(), StateError> {
+    system.access(&owner::KEY).edit(|machine| {
+        let Machine::Atomiswave(cabinet) = machine else {
+            return Err(StateError::InvalidScalar);
+        };
+        cabinet.settle_each_part = true;
+        Ok(((), false))
+    })
 }

@@ -52,7 +52,8 @@ use top_disc::subchannel::Sidecar;
 use super::coding::{self, TimelineHasher};
 use super::embedded::FileRange;
 use super::import::{
-    CANCEL_STRIDE, ImportOptions, ResidentDisc, ensure_running, io_at, manifest_without_members,
+    CANCEL_STRIDE, ImportOptions, ResidentDisc, ensure_running, identity_step, io_at,
+    manifest_without_members,
 };
 use super::model::{BuiltDisc, BuiltTrack, FileRecord, IndexPoint};
 use super::source::{HashingFile, device_inode};
@@ -387,6 +388,7 @@ pub(super) fn open(
     let sidecar = sidecar::load(path, None, &image.built)?;
     let mut hashes = TimelineHasher::new(&image.built, &toc)?;
     let mut file = super::preload::ImageReader::new(file, len, preload, options)?;
+    let step = identity_step(toc.lead_out());
     let mut reader = HashingFile::start(&mut file, path, len, &[])?;
     let mut bytes = [0; 2448];
     for frame in 0..toc.lead_out() {
@@ -405,6 +407,7 @@ pub(super) fn open(
     }
     let source_hash = reader.finish()?;
     options.report(toc.lead_out(), toc.lead_out());
+    drop(step);
     ensure_running(options)?;
     let after = std::fs::metadata(path).map_err(|error| io_at(path, &error))?;
     if len != after.len()

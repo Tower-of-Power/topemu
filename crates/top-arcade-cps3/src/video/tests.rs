@@ -129,9 +129,10 @@ impl Video {
         let io = &self.regs.ss;
         let ram = self.ss.bytes();
         let le = |i| usize::from(u16::from_le_bytes([ram[i], ram[i + 1]]));
-        let y = y + usize::from(io[0x11] & 1) * 256;
+        let scroll = |i| usize::from(u16::from_le_bytes([io[i], io[i + 1]]));
+        let y = (y + usize::from(self.regs.vertical[0]) + scroll(0x10) + 3) & 511;
         let shift = le(0x2000 + ((y + 511) & 511) * 2);
-        let x = (x + shift + usize::from(u16::from_le_bytes([io[7], io[8]]))) & 511;
+        let x = (x + usize::from(self.regs.horizontal[0]) + scroll(7) + 502 + shift) & 511;
         let cell = le((y / 8 * 64 + x / 8) * 2);
         let u = (x & 7) ^ if cell & 0x8000 != 0 { 7 } else { 0 };
         let v = (y & 7) ^ if cell & 0x4000 != 0 { 7 } else { 0 };
@@ -234,7 +235,7 @@ fn change(v: &mut Video, r: &mut Random, flash: &Storage, at: u64) {
             register(v, 0x82, 9, at);
             register(v, 0x82, 8, at);
             // Finish the capture, or the engine refuses the next one.
-            let _ = v.complete(at + crate::CLOCK, flash, &mut |_, _| ());
+            let _ = v.complete(at + crate::CLOCK, 0, flash, &mut |_, _| ());
         }
         5 => {
             let group = 16 * r.index(3);
@@ -247,7 +248,8 @@ fn change(v: &mut Video, r: &mut Random, flash: &Storage, at: u64) {
         7 => v.write(0x0505_0001 + 2 * r.index(22), r.byte() & 1, at, 1),
         8 => {
             let i = [
-                r.index(512),
+                // Near the map rows that the lines under test show.
+                0x100 + r.index(512),
                 0x2000 + r.index(1024),
                 0x4000 + r.index(0x4000),
             ][r.index(3)];
@@ -258,7 +260,7 @@ fn change(v: &mut Video, r: &mut Random, flash: &Storage, at: u64) {
         _ => {
             // Raw data through the transfer engine, one byte for each beat.
             v.grant(at, 1);
-            let _ = v.complete(at + crate::CLOCK, flash, &mut |_, _| ());
+            let _ = v.complete(at + crate::CLOCK, 0, flash, &mut |_, _| ());
         }
     }
 }
@@ -347,9 +349,216 @@ fn compare(seed: u64, wide: bool) {
     assert!(wrong.is_empty(), "seed {seed}: first byte {:?}", wrong[0]);
 }
 
+/// A black picture with one text cell, which has one lit dot in its first
+/// column and row.
+#[derive(Clone, Copy)]
+struct Text {
+    /// First dot and first line of the picture.
+    start: [u16; 2],
+    end: u16,
+    clock: u16,
+    scroll: [i16; 2],
+    /// Map row and its shift.
+    shifts: &'static [(usize, u8)],
+    /// Column and row of the cell.
+    cell: [usize; 2],
+}
+
+/// The values that the games program for the standard picture.
+const STANDARD: Text = Text {
+    start: [111, 21],
+    end: 495,
+    clock: 3,
+    scroll: [-101, -24],
+    shifts: &[],
+    cell: [0, 0],
+};
+
+impl Text {
+    /// Draw one field and list the lit dots.
+    fn lit(self) -> Vec<[usize; 2]> {
+        let mut v = Video::new();
+        register(&mut v, 0x62, self.start[0], 0);
+        register(&mut v, 0x64, self.end, 0);
+        register(&mut v, 0x72, self.start[1], 0);
+        register(&mut v, 0x80, self.clock, 0);
+        for (i, value) in [7, 0x10].into_iter().zip(self.scroll) {
+            for (j, b) in value.to_le_bytes().into_iter().enumerate() {
+                v.write(0x0505_0001 + 2 * (i + j), b, 0, 1);
+            }
+        }
+        let [column, row] = self.cell;
+        let mut ss = |i: usize, b| v.write(0x0504_0001 + 2 * i, b, 0, 1);
+        ss((row * 64 + column) * 2, 1);
+        ss(0x4000 + 32, 1);
+        for &(row, shift) in self.shifts {
+            ss(0x2000 + 2 * row, shift);
+        }
+        v.write(0x0408_0003, 31, 0, 1);
+        v.regs.beam = FIELD - 1;
+        v.begin();
+        for line in 0..FIELD / LINE {
+            if line != 0 {
+                v.regs.beam = line * LINE - 1;
+            }
+            v.crystal(0, &mut |_, _| ());
+        }
+        let width = if v.regs.wide { WIDE_WIDTH } else { WIDTH };
+        let dots = v.frame.bytes()[..width * HEIGHT * 3].chunks_exact(3);
+        dots.enumerate()
+            .filter(|(_, rgb)| *rgb != [0; 3])
+            .map(|(i, _)| [i % width, i / width])
+            .collect()
+    }
+}
+
+// The positions below are worked out by hand from note 6 of the module.
+
+#[test]
+fn text_of_the_standard_picture_starts_at_its_first_dot() {
+    assert_eq!(STANDARD.lit(), [[0, 0]]);
+    let cell = [24, 27];
+    assert_eq!(Text { cell, ..STANDARD }.lit(), [[192, 216]]);
+}
+
+#[test]
+fn text_scroll_bit_eight_selects_the_other_half_of_the_map() {
+    let other = Text {
+        scroll: [-101, -280],
+        ..STANDARD
+    };
+    // Map row 256 is the first row of cell row 32.
+    let cell = [0, 32];
+    assert_eq!(Text { cell, ..other }.lit(), [[0, 0]]);
+    assert!(Text { cell, ..STANDARD }.lit().is_empty());
+    assert!(other.lit().is_empty());
+}
+
+#[test]
+fn text_follows_the_start_of_the_picture() {
+    // Ten dots later: column 10 is first, so column 16 is at dot 6.
+    let late = Text {
+        start: [121, 21],
+        cell: [2, 0],
+        ..STANDARD
+    };
+    assert_eq!(late.lit(), [[6, 0]]);
+    // Four lines later: row 4 is first, so row 8 is at line 4.
+    let low = Text {
+        start: [111, 25],
+        cell: [0, 1],
+        ..STANDARD
+    };
+    assert_eq!(low.lit(), [[0, 4]]);
+    // The wide values of the games put column 1 first (open in U-5693).
+    let wide = Text {
+        start: [118, 21],
+        end: 613,
+        clock: 5,
+        scroll: [-107, -24],
+        cell: [1, 0],
+        ..STANDARD
+    };
+    assert_eq!(wide.lit(), [[7, 0]]);
+}
+
+#[test]
+fn text_scrolls_by_single_dots_and_wraps() {
+    // Column 502 is first, so column 0 is at dot 10. Row 3 is first and
+    // row 8 is at line 5.
+    let moved = Text {
+        scroll: [-111, -21],
+        cell: [0, 1],
+        ..STANDARD
+    };
+    assert_eq!(moved.lit(), [[10, 5]]);
+}
+
+#[test]
+fn text_row_shift_comes_from_the_row_above() {
+    let shifted = Text {
+        shifts: &[(7, 3), (8, 100)],
+        cell: [1, 1],
+        ..STANDARD
+    };
+    assert_eq!(shifted.lit(), [[5, 8]]);
+}
+
 #[test]
 fn composed_lines_match_one_composition_per_dot_under_live_changes() {
     for seed in 1..=8 {
         compare(seed * 0x9e37_79b9, seed % 4 == 0);
     }
+}
+
+/// Short commands close to the list, so that some write over it.
+fn command_list(v: &mut Video, r: &mut Random) {
+    const LIST: usize = 0x400;
+    for i in 0..r.index(12) {
+        let mode = [0, 0, 2, 3, 4, 7][r.index(6)];
+        let words = [
+            (mode << 21) | r.next(4),
+            r.next(0x100),
+            0x20_0000 + r.next(0x700),
+        ];
+        for (j, word) in words.into_iter().enumerate() {
+            put(v, 0x0410_0000 + LIST + 12 * i + 4 * j, word, 0);
+        }
+        put(v, 0x0410_0000 + LIST + 12 * (i + 1), 1 << 24, 0);
+    }
+    register(v, 0x96, 0x100, 0);
+    register(v, 0x98, 64, 0);
+}
+
+/// The search ahead has to hold for every state on the way. It is of no use
+/// unless the first one often finds the exact edge.
+#[test]
+fn no_transfer_ends_before_the_edge_that_the_search_gives() {
+    let mut r = Random(0x5280);
+    let chips = (0..2)
+        .map(|chip| {
+            let mut bytes = vec![0; crate::CHIP_BYTES];
+            bytes[..0x800].fill_with(|| [r.byte(), 0, 1][r.index(3)]);
+            crate::Chip {
+                slot: 3,
+                chip,
+                bytes: bytes.into_boxed_slice(),
+            }
+        })
+        .collect();
+    let flash = Storage::new(chips, false).unwrap();
+    let mut v = Video::new();
+    let (mut ends, mut exact) = (0, 0);
+    for _ in 0..400 {
+        v.regs.dma = dma::Engine::IDLE;
+        command_list(&mut v, &mut r);
+        if r.next(2) == 0 {
+            register(&mut v, 0xac, 1 + u16::from(r.byte()), 0);
+            register(&mut v, 0xae, 2, 0);
+        }
+        let mut at = 0;
+        let (mut quiet, mut opening) = (0, None);
+        for _ in 0..3000 {
+            if !v.waiting() {
+                break;
+            }
+            if opening.is_none() {
+                opening = Some(v.quiet_until(at, u64::MAX / 2, 1));
+            }
+            let until = at + u64::from(r.next(2000));
+            quiet = quiet
+                .max(v.quiet_until(at, until, 1))
+                .max(opening.unwrap_or(0));
+            v.grant(at, 1);
+            at += crate::CLOCK;
+            if v.complete(at, 0, &flash, &mut |_, _| ())[1].is_some() {
+                assert!(at >= quiet, "a transfer ends at {at}, not from {quiet}");
+                ends += 1;
+                exact += u32::from(opening == Some(at));
+                (quiet, opening) = (0, None);
+            }
+        }
+    }
+    assert!(ends > 400, "{ends} transfers");
+    assert!(exact * 8 > ends, "{exact} exact of {ends}");
 }

@@ -15,6 +15,8 @@
 //!    vertical blank. The blank lines come first and the visible ones
 //!    follow. Start n is the first tick at or after its exact time. Each one
 //!    is rounded on its own, so the error never adds up.
+//! 5. The visible dots of a line come first, from its start on, at the dot
+//!    rate of the profile. Real blanking is unknown (U-6500).
 //!
 //! # References
 //! - \[1] `docs/research/psikyo-sh2/README.md` §§1, 5.
@@ -24,11 +26,12 @@ use crate::Raster;
 use top_time::{ClockRatio, SH2_TICKS};
 
 /// Input clocks per FM update of the YMF278B.
-pub const FM_CLOCKS: u64 = 684;
+pub const FM_CLOCKS: u64 = top_ymf278b::FM_CLOCKS;
 /// Input clocks per native output sample of the YMF278B.
-pub const SAMPLE_CLOCKS: u64 = 768;
+pub const SAMPLE_CLOCKS: u64 = top_ymf278b::FRAME_CLOCKS;
 
-const LOCAL: u64 = SH2_TICKS as u64;
+/// Local ticks of the CPU core per clock.
+pub(crate) const LOCAL: u64 = SH2_TICKS as u64;
 
 /// Conversions of one profile.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -102,6 +105,7 @@ pub struct Beam {
     rate: u128,
     lines: u64,
     blank: u64,
+    dots: u128,
 }
 
 impl Beam {
@@ -114,6 +118,7 @@ impl Beam {
             rate: refresh.numerator.get() as u128 * lines as u128,
             lines: lines as u64,
             blank: (lines - raster.visible_lines()) as u64,
+            dots: raster.line_dots() as u128,
         }
     }
 
@@ -140,6 +145,13 @@ impl Beam {
     #[must_use]
     pub const fn enters_blank(self, n: u64) -> bool {
         n != 0 && n % self.lines == 0
+    }
+
+    /// Dots of a line that start less than `elapsed` ticks after the line.
+    #[must_use]
+    pub fn dots(self, elapsed: u64) -> u64 {
+        let dots = (u128::from(elapsed) * self.rate * self.dots).div_ceil(self.span);
+        u64::try_from(dots).unwrap_or(u64::MAX)
     }
 
     /// Visible row that start `n` opens.
@@ -214,6 +226,21 @@ mod tests {
         assert_eq!(beam.start(512), 6_681_815);
         assert_eq!(beam.start(60 * 256), 200_454_450);
         assert_eq!(beam.start(60 * 256 * 1000), 200_454_450_000);
+    }
+
+    #[test]
+    fn dots_divide_a_line() {
+        // 200,454,450 / 7,864,320 is 25.49 ticks per dot.
+        let beam = Beam::new(Raster::Single224);
+        assert_eq!(
+            [0, 1, 25, 26, 50, 51].map(|t| beam.dots(t)),
+            [0, 1, 1, 2, 2, 3]
+        );
+        assert_eq!(beam.dots(beam.start(1) - 1), 512);
+        // Eight crystal periods per dot.
+        let beam = Beam::new(Raster::Single240);
+        assert_eq!([56, 57, 112, 113].map(|t| beam.dots(t)), [1, 2, 2, 3]);
+        assert_eq!(beam.dots(beam.start(1)), 443);
     }
 
     #[test]

@@ -107,6 +107,7 @@ fn z80_pulse_release_and_acknowledged_ipl_fall_share_the_dot() {
             foreign: 0,
             invalid_access: None,
             updated: 0,
+            fence: 0,
         };
         chips.change(Capture(&facts, obs::Cause::Device), &mut edges);
     };

@@ -602,6 +602,18 @@ pub trait RuntimeSession {
         None
     }
 
+    /// The first raster of the picture and its height, while a jack of an
+    /// Atari 2600 holds the light gun. The gun's samples count from the first
+    /// raster of the field.
+    fn a2600_gun_window(&self) -> Option<[u16; 2]> {
+        None
+    }
+
+    /// The same for the light gun of an Atari 2600 or 7800.
+    fn xg1_window(&self) -> Option<[u16; 2]> {
+        self.a2600_gun_window()
+    }
+
     /// The Atari 7800 console switches and picture origin at the current cut.
     fn a7800_observed(&self) -> Option<crate::input::A7800Observed> {
         None
@@ -1747,6 +1759,24 @@ impl RuntimeSession for top_session::A2600Session {
         Some(A2600Session::console_switches(self))
     }
 
+    fn a2600_gun_window(&self) -> Option<[u16; 2]> {
+        let gun = Some(top_session::A2600_LIGHT_GUN);
+        let window = self.window();
+        (self.port_one_device() == gun || self.port_two_device() == gun)
+            .then_some([window.first, window.height])
+    }
+
+    fn software_gun_geometry(&self) -> Option<top_host_api::GunGeometry> {
+        let [_, height] = self.a2600_gun_window()?;
+        // One pixel of the picture is one colour clock of the TIA.
+        let size = [160, u32::from(height)];
+        Some(top_host_api::GunGeometry {
+            source: size,
+            active: [0, 0, size[0], size[1]],
+            beam: [160, height],
+        })
+    }
+
     fn pause_handle(&mut self) -> Option<PauseHandle> {
         A2600Session::pause_handle(self).ok()
     }
@@ -1887,6 +1917,10 @@ impl RuntimeSession for top_session::A7800Session {
             console: top_session::A7800Session::console_switches(self),
             picture_top: u16::try_from(top).unwrap_or_default(),
         })
+    }
+    fn xg1_window(&self) -> Option<[u16; 2]> {
+        let [_, height] = self.software_gun_geometry()?.beam;
+        Some([self.a7800_observed()?.picture_top, height])
     }
     fn software_gun_geometry(&self) -> Option<top_host_api::GunGeometry> {
         let gun = Some(crate::input::A7800_LIGHT_GUN);

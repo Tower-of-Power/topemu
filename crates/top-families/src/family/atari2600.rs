@@ -9,6 +9,7 @@ pub const SYSTEM: SystemDecl = SystemDecl {
     short: "Atari 2600",
     mark: "2600",
     colour: Colour::Rgb(204, 139, 94),
+    database: "a2600",
     ..SystemDecl::BASE
 };
 

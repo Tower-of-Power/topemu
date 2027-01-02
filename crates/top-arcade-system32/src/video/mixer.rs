@@ -44,10 +44,12 @@ fn native(value: u16) -> u16 {
 }
 
 const SPRITE: usize = 6;
-const BACK: usize = 7;
+pub(super) const BACK: usize = 7;
+/// Stands for no lower pixel. Its priority is zero.
+pub(super) const EMPTY: usize = 8;
 
 #[derive(Clone, Copy)]
-struct Pixel {
+pub(super) struct Pixel {
     plane: usize,
     index: u16,
     priority: u16,
@@ -55,6 +57,34 @@ struct Pixel {
     blend: u16,
     group: u16,
     reverse: bool,
+}
+
+/// How a plane turns an index into colour: palette window and fade.
+#[derive(Clone, Copy)]
+struct Tint {
+    base: u16,
+    shift: u16,
+    add: [i32; 3],
+}
+
+/// Fields of an object pixel under the current group mode.
+struct Groups {
+    shift: u16,
+    select: u16,
+    mask: u16,
+    /// Bit 15 clear marks a shadow.
+    marked: bool,
+    reverse: u8,
+    lookup: [u16; 16],
+}
+
+/// Everything the mixer reads from its registers, decoded once.
+pub(super) struct Mixer<'a> {
+    palette: &'a [u8],
+    control: u16,
+    planes: [Pixel; 9],
+    tints: [Tint; 9],
+    groups: Groups,
 }
 
 impl Pixel {
@@ -112,10 +142,7 @@ impl Video {
         }
     }
 
-    fn sprite_pixel(&self, raw: u16, flags: u8) -> Option<(Pixel, bool)> {
-        if raw & 0x7fff == 0x7fff {
-            return None;
-        }
+    fn groups(&self) -> Groups {
         let mode = self.control.mix(0x4c);
         let high = match mode & 15 {
             0..=3 => 15,
@@ -123,35 +150,26 @@ impl Video {
             _ => 13,
         };
         let shift = high - (mode & 3);
-        let group = (raw >> shift) & ((2 << (mode & 3)) - 1);
-        let mask = ((1_u16 << shift) - 1).min(0x3fff);
-        let index = raw & mask;
-        let shadow = index >= mask - 1 || (mode & 4 != 0 && raw & 0x8000 == 0);
-        let mut lookup = self.control.mix(usize::from(group) * 2);
-        if mode & 3 == 3 {
-            lookup = (lookup & !0xf0) | (mode & 0xf0);
+        let lookup = core::array::from_fn(|group| {
+            let lookup = self.control.mix(group * 2);
+            if mode & 3 == 3 {
+                (lookup & !0xf0) | (mode & 0xf0)
+            } else {
+                lookup
+            }
+        });
+        Groups {
+            shift,
+            select: (2 << (mode & 3)) - 1,
+            mask: ((1_u16 << shift) - 1).min(0x3fff),
+            marked: mode & 4 != 0,
+            reverse: if high == 13 { 0xc0 } else { 0x80 },
+            lookup,
         }
-        let reverse = flags & (if high == 13 { 0xc0 } else { 0x80 }) == 0;
-        Some((
-            Pixel {
-                plane: SPRITE,
-                index,
-                priority: lookup & 15,
-                lookup,
-                blend: 0,
-                group,
-                reverse,
-            },
-            shadow,
-        ))
     }
 
-    fn rgb(&self, pixel: Pixel) -> [i32; 3] {
-        let lookup = pixel.lookup;
-        let pen = pixel.index & 15;
-        let colour = (pixel.index >> (lookup >> 8 & 3)) & !15;
-        let address = (((lookup & 0xf0) << 6) + (colour | pen)) & 0x3fff;
-        let rgb = word(self.palette.bytes(), usize::from(address) * 2);
+    /// Objects have no fixed lookup, so their entry only holds the fade.
+    fn tint(&self, pixel: Pixel) -> Tint {
         let mode = self.control.mix(0x3e);
         let bit = if pixel.plane == BACK { 8 } else { pixel.plane };
         let select = (mode >> 14 & 2) | (mode >> bit & 1);
@@ -160,15 +178,53 @@ impl Video {
             BACK => mode & 0x4000 != 0,
             _ => pixel.blend & 0x4000 != 0,
         };
-        core::array::from_fn(|i| {
-            let add = if select == 1 || (select == 2 && !flag) {
+        let add = core::array::from_fn(|i| {
+            if select == 1 || (select == 2 && !flag) {
                 0
             } else {
                 let base = if flag { 0x40 } else { 0x46 };
                 signed(self.control.mix(base + i * 2), 6)
+            }
+        });
+        Tint {
+            add,
+            ..Tint::window(pixel.lookup)
+        }
+    }
+
+    pub(super) fn mixer(&self) -> Mixer<'_> {
+        let planes = core::array::from_fn(|plane| {
+            let back = plane >= BACK;
+            let lookup = match plane {
+                BACK | EMPTY => self.control.mix(0x2c),
+                SPRITE => 0,
+                _ => self.control.mix(0x20 + plane * 2),
             };
-            i32::from(rgb >> (5 * i) & 31) + add
-        })
+            Pixel {
+                plane: plane.min(BACK),
+                index: 0,
+                priority: if back {
+                    u16::from(plane == BACK)
+                } else {
+                    lookup & 15
+                },
+                lookup,
+                blend: if plane < SPRITE {
+                    self.control.mix(0x30 + plane * 2)
+                } else {
+                    0
+                },
+                group: 0,
+                reverse: false,
+            }
+        });
+        Mixer {
+            palette: self.palette.bytes(),
+            control: self.control.mix(0x4e),
+            planes,
+            tints: planes.map(|plane| self.tint(plane)),
+            groups: self.groups(),
+        }
     }
 
     pub(super) fn compose(
@@ -177,41 +233,110 @@ impl Video {
         backdrop: u16,
         object: (u16, u8),
     ) -> [u8; 3] {
-        let control = self.control.mix(0x4e);
-        let mut top = Pixel {
-            plane: BACK,
-            index: backdrop,
-            priority: 1,
-            lookup: self.control.mix(0x2c),
-            blend: 0,
-            group: 0,
-            reverse: false,
-        };
-        let mut next = Pixel { priority: 0, ..top };
+        let mixer = self.mixer();
+        let mut top = mixer.pixel(BACK, backdrop);
+        let mut next = mixer.pixel(EMPTY, backdrop);
         for (plane, index) in planes.into_iter().enumerate().rev() {
             let Some(index) = index else { continue };
-            let lookup = self.control.mix(0x20 + plane * 2);
-            let priority = lookup & 15;
-            if priority == 0 || priority < next.priority {
+            let pixel = mixer.pixel(plane, index);
+            if pixel.priority == 0 || pixel.priority < next.priority {
                 continue;
             }
-            next = Pixel {
-                plane,
-                priority,
-                lookup,
-                index,
-                blend: self.control.mix(0x30 + plane * 2),
-                group: 0,
-                reverse: false,
-            };
-            if priority >= top.priority {
+            next = pixel;
+            if pixel.priority >= top.priority {
                 core::mem::swap(&mut top, &mut next);
             }
         }
+        mixer.mix(top, next, object)
+    }
+}
+
+impl Tint {
+    const fn window(lookup: u16) -> Self {
+        Self {
+            base: (lookup & 0xf0) << 6,
+            shift: lookup >> 8 & 3,
+            add: [0; 3],
+        }
+    }
+}
+
+impl Groups {
+    #[inline]
+    fn pixel(&self, raw: u16, flags: u8) -> Option<(Pixel, bool)> {
+        if raw & 0x7fff == 0x7fff {
+            return None;
+        }
+        let group = (raw >> self.shift) & self.select;
+        let index = raw & self.mask;
+        let shadow = index >= self.mask - 1 || (self.marked && raw & 0x8000 == 0);
+        let lookup = self.lookup[usize::from(group & 15)];
+        Some((
+            Pixel {
+                plane: SPRITE,
+                index,
+                priority: lookup & 15,
+                lookup,
+                blend: 0,
+                group,
+                reverse: flags & self.reverse == 0,
+            },
+            shadow,
+        ))
+    }
+}
+
+impl Mixer<'_> {
+    /// Planes that can show, from the lowest to the highest. An equal
+    /// priority goes to the lower plane number, as in [`Video::compose`].
+    pub fn order(&self) -> impl Iterator<Item = usize> {
+        let priority = |plane: usize| self.planes[plane].priority;
+        let mut order = [5, 4, 3, 2, 1, 0];
+        order.sort_by_key(|&plane| priority(plane));
+        order.into_iter().filter(move |&plane| priority(plane) != 0)
+    }
+
+    #[inline]
+    pub fn pixel(&self, plane: usize, index: u16) -> Pixel {
+        Pixel {
+            index,
+            ..self.planes[plane]
+        }
+    }
+
+    /// Whether an object pixel covers the best plane.
+    fn covers(&self, sprite: Pixel, top: Pixel) -> bool {
+        let wins_tie = self.control & 0x1000 == 0 || top.index & 8 == 0;
+        sprite.priority > top.priority || (sprite.priority == top.priority && wins_tie)
+    }
+
+    #[inline]
+    fn rgb(&self, pixel: Pixel) -> [i32; 3] {
+        let Tint {
+            mut base,
+            mut shift,
+            add,
+        } = self.tints[pixel.plane];
+        if pixel.plane == SPRITE {
+            Tint { base, shift, .. } = Tint::window(pixel.lookup);
+        }
+        let pen = pixel.index & 15;
+        let colour = (pixel.index >> shift) & !15;
+        let address = (base + (colour | pen)) & 0x3fff;
+        let rgb = word(self.palette, usize::from(address) * 2);
+        [
+            i32::from(rgb & 31) + add[0],
+            i32::from(rgb >> 5 & 31) + add[1],
+            i32::from(rgb >> 10 & 31) + add[2],
+        ]
+    }
+
+    /// Insert the object pixel among the two best planes, then blend, fade
+    /// and shade.
+    pub fn mix(&self, mut top: Pixel, mut next: Pixel, object: (u16, u8)) -> [u8; 3] {
         let mut shadow = false;
-        if let Some((sprite, shade)) = self.sprite_pixel(object.0, object.1) {
-            let wins_tie = control & 0x1000 == 0 || top.index & 8 == 0;
-            if sprite.priority > top.priority || (sprite.priority == top.priority && wins_tie) {
+        if let Some((sprite, shade)) = self.groups.pixel(object.0, object.1) {
+            if self.covers(sprite, top) {
                 shadow = shade;
                 if !shade {
                     next = top;
@@ -222,13 +347,74 @@ impl Video {
             }
         }
         let mut rgb = self.rgb(top);
-        if control & 0x800 != 0 && next.priority != 0 && top.blends(next) {
+        if self.control & 0x800 != 0 && next.priority != 0 && top.blends(next) {
             let below = self.rgb(next);
-            let weight = i32::from(control >> 8 & 7) + 1;
+            let weight = i32::from(self.control >> 8 & 7) + 1;
             for (c, lower) in rgb.iter_mut().zip(below) {
                 *c = (*c * (8 - weight) + lower * weight) >> 3;
             }
         }
-        rgb.map(|c| u8::try_from((c >> u32::from(shadow)).clamp(0, 31) << 3).unwrap_or_default())
+        drive(rgb, shadow)
+    }
+}
+
+/// Output levels of a colour.
+fn drive([r, g, b]: [i32; 3], shadow: bool) -> [u8; 3] {
+    let level =
+        |c: i32| u8::try_from((c >> u32::from(shadow)).clamp(0, 31) << 3).unwrap_or_default();
+    [level(r), level(g), level(b)]
+}
+
+/// The pairs of planes that can blend, fixed for a whole span.
+///
+/// A dot outside those pairs, with no shadow on it, has the colour of its
+/// highest pixel. [`Mixer::mix`] draws every other dot.
+pub(super) struct Paint<'a> {
+    mixer: &'a Mixer<'a>,
+    /// Lower pixels that each plane blends with, one bit for each plane.
+    below: [u16; 9],
+    /// Planes that an object pixel blends with, one bit for each plane.
+    under: u16,
+}
+
+impl<'a> Paint<'a> {
+    pub fn new(mixer: &'a Mixer<'a>) -> Self {
+        let (mut live, mut under) = (1 << SPRITE, 0);
+        for (plane, pixel) in mixer.planes.iter().enumerate() {
+            if pixel.priority != 0 {
+                live |= 1 << plane;
+                under |= (pixel.blend >> 12 & 1) << plane;
+            }
+        }
+        if mixer.control & 0x800 == 0 {
+            (live, under) = (0, 0);
+        }
+        Self {
+            mixer,
+            below: mixer.planes.map(|pixel| pixel.blend >> 6 & 255 & live),
+            under,
+        }
+    }
+
+    /// Colour of a dot from its two best planes and its object pixel.
+    #[inline]
+    pub fn dot(&self, top: (usize, u16), next: (usize, u16), object: (u16, u8)) -> [u8; 3] {
+        let pixel = self.mixer.pixel(top.0, top.1);
+        let below = self.below[top.0];
+        let single = match self.mixer.groups.pixel(object.0, object.1) {
+            None => (below >> next.0 & 1 == 0).then_some(pixel),
+            Some((sprite, shade)) if self.mixer.covers(sprite, pixel) => {
+                let opaque = !sprite.reverse || self.under >> top.0 & 1 == 0;
+                (opaque && !shade).then_some(sprite)
+            }
+            // The object pixel may replace the lower of the two.
+            Some(_) => (below == 0).then_some(pixel),
+        };
+        match single {
+            Some(pixel) => drive(self.mixer.rgb(pixel), false),
+            None => self
+                .mixer
+                .mix(pixel, self.mixer.pixel(next.0, next.1), object),
+        }
     }
 }

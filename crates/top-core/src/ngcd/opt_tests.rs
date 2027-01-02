@@ -801,6 +801,60 @@ fn cdz_pause_resume_delivers_each_numbered_sector_once_across_ring_wrap() {
 }
 
 #[test]
+fn play_from_idle_spaces_every_sector_by_a_whole_period() {
+    // Drive §3, #5463. Start a stream at each side of every data and idle
+    // boundary, and read each numbered payload through the guest's single PT.
+    const IDLE: u64 = Grid::IDLE_COMM;
+    let disc = OptFixture::new(0x44, 999, &[0; 2048]).build_disc();
+    for board in [Board::Front, Board::EarlyTop, Board::LateTop, Board::Cdz] {
+        let period = CdSpeed::Native.data_period(board);
+        let mut sys = boot_opt(board, disc.clone(), NgcdOptions::default(), false).unwrap();
+        let mut trace = Inspect::trace(Trace::default(), TableKind::Fast);
+        tamper(&mut sys, |m| {
+            write(m, 0xff_0002, Size::Word, 0x0500);
+            dec_write(m, 1, 0x20);
+            dec_write(m, 10, 0x84);
+            let idle = m.controls.next_comm;
+            service_at(m, idle);
+            assert_eq!(m.controls.next_data, u64::MAX);
+            let checkpoint = m.controls;
+            // Play at 00:02:00, and Move to track 1.
+            for packet in [
+                [3, 0, 0, 0, 0, 2, 0, 0, 0, 0],
+                [0xb, 0, 0, 1, 0, 0, 0, 0, 0, 0],
+            ] {
+                for edge in [1, period / 2, period, 2 * period, IDLE] {
+                    for phase in [edge - 1, edge, edge + 1] {
+                        m.controls = checkpoint;
+                        let play = idle + phase;
+                        service_at(m, play);
+                        m.audio.mixer =
+                            top_audio::NgcdMixer::silent_at(play, play.div_ceil(Grid::OUTPUT_PAIR));
+                        send_obs(m, &mut trace, packet, play);
+                        service_at(m, play);
+                        let case = (board, packet[0], phase);
+                        assert!(!m.controls.irq.decoder_pending(), "{case:?}");
+                        assert_eq!(m.controls.drive.data_frame(), Some(FIRST), "{case:?}");
+                        // The divider restarts only at an idle exchange.
+                        let origin = if phase >= IDLE { idle + IDLE } else { idle };
+                        let mut due = origin + ((play - origin) / period + 1) * period;
+                        assert_eq!(m.controls.next_comm, due, "{case:?}");
+                        for lba in 0..4 {
+                            assert_eq!(m.controls.next_data, due, "{case:?}");
+                            service_at(m, due - 1);
+                            assert!(!m.controls.irq.decoder_pending(), "{case:?}");
+                            service_at(m, due);
+                            consume_sector(m, lba);
+                            due += period;
+                        }
+                    }
+                }
+            }
+        });
+    }
+}
+
+#[test]
 fn guest_backpressure_pause_drain_and_resume() {
     let disc = OptFixture::new(0x44, 999, &[0u8; 2048]).build_disc();
     let mut sys = boot_opt(

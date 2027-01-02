@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Board continuation and memory order. Paths 1 through 5 identify the
-//! board, CPU, display, mixer and installed media. See
+//! board, CPU, display, mixer and installed media. Path 7 is the buffer of
+//! the CD-ROM drive, whose registers are apart in `DiscScalars`. See
 //! `docs/research/cps3/plan.md:102–154` and ADR-0075 §2.
 //! Restore checks the mounted profile, grant ownership and device phases
 //! before changing any RAM. Captured objects and scanned pixels are RAM.
@@ -155,6 +156,17 @@ impl Registers {
         }
     }
 
+    /// Crystal periods that pass from the current tick until `to`, and the
+    /// phase there. The rest is in `1..=GRID_HZ`.
+    pub(super) fn crystal(&self, to: u64) -> (u32, u32) {
+        let phase = u64::from(self.phase) + (to - self.tick) * u64::from(CRYSTAL_HZ);
+        let periods = phase.saturating_sub(1) / u64::from(GRID_HZ);
+        (
+            u32::try_from(periods).unwrap_or(0),
+            u32::try_from(phase - periods * u64::from(GRID_HZ)).unwrap_or(1),
+        )
+    }
+
     pub(super) const fn level(&self) -> u8 {
         match self.irqs {
             0 => 0,
@@ -218,7 +230,7 @@ macro_rules! instances {
 }
 
 macro_rules! memory {
-    ($board:ident,$f:ident,$blocks:ident,$($borrow:tt)*) => {
+    ($board:ident,$f:ident,$blocks:ident,$buffer:ident,$($borrow:tt)*) => {
         $f($($borrow)* $board.work);
         $board.cpu.$blocks(&mut $f);
         $f($($borrow)* $board.video.sprite);
@@ -231,6 +243,9 @@ macro_rules! memory {
         $f($($borrow)* $board.flash.eeprom);
         if let Some(mem) = $($borrow)* $board.flash.fram {
             $f(mem);
+        }
+        if let Some(disc) = $($borrow)* $board.disc {
+            $f(disc.$buffer());
         }
     };
 }
@@ -300,10 +315,10 @@ impl Stateful for Board {
     }
 
     fn blocks<F: FnMut(&MemBlock)>(&self, mut f: F) {
-        memory!(self,f,blocks,&);
+        memory!(self,f,blocks,buffer,&);
     }
     fn blocks_mut<F: FnMut(&mut MemBlock)>(&mut self, mut f: F) {
-        memory!(self,f,blocks_mut,&mut);
+        memory!(self,f,blocks_mut,buffer_mut,&mut);
     }
 
     fn describe_instances<W: Put>(w: &mut W) {

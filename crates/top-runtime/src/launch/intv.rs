@@ -20,6 +20,7 @@ use sha2::{Digest as _, Sha256};
 use top_content::{
     firmware::{
         Folder, Slot,
+        identity::local_first,
         intv::{image, slots},
     },
     intv::{BoardProfile, Cartridge, Firmware, FirmwareRole, cartridge, firmware, open_firmware},
@@ -146,6 +147,16 @@ fn images(profile: BoardProfile) -> MissingImages {
     }
 }
 
+fn sha1_hex(bytes: &[u8]) -> String {
+    format!("{:x}", Sha1::digest(bytes))
+}
+
+/// The slots a folder is read for, with the images that go in them.
+fn scan(profile: BoardProfile, bios_dir: &Path) -> io::Result<Folder> {
+    let wanted: Vec<_> = images(profile).iter().map(|(slot, _)| *slot).collect();
+    Folder::scan_for(bios_dir, &wanted)
+}
+
 /// A combined image still has to supply three distinct, verified segments.
 /// Keep at most one copy of each, even if a folder contains duplicate sets.
 fn find_ecs(folder: &Path, missing: &mut Vec<FirmwareIdentity>, files: &mut Vec<Vec<u8>>) {
@@ -154,8 +165,20 @@ fn find_ecs(folder: &Path, missing: &mut Vec<FirmwareIdentity>, files: &mut Vec<
         folder,
         |size| size == segment as u64 || size == (ECS_ROM_WORDS * 2) as u64,
         |image| {
-            for bytes in image.bytes.chunks_exact(segment) {
-                let sha1 = format!("{:x}", Sha1::digest(bytes));
+            let digests = image.fact("intv-ecs-segments", |bytes| {
+                let digests: Vec<_> = bytes.chunks_exact(segment).map(sha1_hex).collect();
+                digests.join(" ")
+            });
+            // The digests only say whether the file is worth reading.
+            if digests.is_none_or(|digests| {
+                digests
+                    .split(' ')
+                    .all(|sha1| missing.iter().all(|known| known.sha1 != sha1))
+            }) {
+                return;
+            }
+            for bytes in image.bytes().unwrap_or_default().chunks_exact(segment) {
+                let sha1 = sha1_hex(bytes);
                 if let Some(index) = missing.iter().position(|known| known.sha1 == sha1) {
                     missing.remove(index);
                     files.push(bytes.to_vec());
@@ -197,7 +220,7 @@ pub fn resolve_firmware<'a>(
     explicit: impl Fn(Slot) -> Option<&'a Path>,
     bios_dir: &Path,
 ) -> Result<ResolvedFirmware, FirmwareError> {
-    let folder = Folder::scan(bios_dir).unwrap_or_default();
+    let folder = scan(profile, bios_dir).unwrap_or_default();
     let required = images(profile);
     let mut missing = MissingImages {
         slots: Vec::new(),
@@ -219,7 +242,12 @@ pub fn resolve_firmware<'a>(
         paths.push((slot, path));
     }
     if !missing.ecs.is_empty() {
-        find_ecs(bios_dir, &mut missing.ecs, &mut files);
+        // The second search is for what the first one left.
+        let find = || {
+            find_ecs(bios_dir, &mut missing.ecs, &mut files);
+            missing.ecs.is_empty()
+        };
+        local_first(find, |&complete| complete);
     }
     if !missing.slots.is_empty() || !missing.ecs.is_empty() {
         return Err(FirmwareError::Missing(missing));
@@ -272,7 +300,7 @@ pub fn resolve_for_cartridge<'a>(
         }
         refusal = Some(stock);
     }
-    let folder = Folder::scan(bios_dir);
+    let folder = scan(profile, bios_dir);
     if let Some(refusal) = refusal {
         // The stock images may be in a folder that cannot be read.
         let unreadable = folder

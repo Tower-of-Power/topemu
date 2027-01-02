@@ -28,7 +28,7 @@ impl EffectSink for Silent {
     fn stage(&mut self, _: Effect) {}
 }
 
-struct BytesSink(Vec<u8>);
+pub(super) struct BytesSink(pub(super) Vec<u8>);
 
 impl StateSink for BytesSink {
     fn write(&mut self, bytes: &[u8]) -> std::result::Result<(), StateError> {

@@ -16,6 +16,30 @@
 //! 3. Cartridge reads retain the request class, including line fills.
 //!    Array reads and flash command responses take distinct paths. The
 //!    cipher is in `cartridge.rs`.
+//! 4. The model visits only the CPU edges where the board has work: a bus
+//!    beat, a grant, a flash or video deadline, a DMAC start or a watchdog
+//!    event. The CPU runs its private cycles up to the next one, and its
+//!    whole accesses to the boot ROM, work RAM and SIMMs that end before
+//!    it. Each skipped edge is one where this model would change nothing
+//!    but that access.
+//!    The watchdog and the DMAC run at a visited edge only when they are
+//!    due, and at every cut.
+//!    A beat of the video engine is no work while the DMAC has nothing to
+//!    start. `Beats` then runs the edges of the engine up to each access
+//!    of the CPU, and the others when the run ends. It calls `complete`
+//!    and `arbitrate` as `visit` does. The run ends before a beat that can
+//!    end a transfer, because that raises level 10. Three guards need no
+//!    test at run time. An enabled channel that still waits for its
+//!    request gets it at a serial edge, which ends the run. Beats read
+//!    the cells of the data SIMMs, which a command or busy state does not
+//!    hide and which change only at the flash deadline. They also use tile
+//!    and colour RAM, which the CPU reaches only through an access that
+//!    ends the run. No observer can stop at a beat: it reports no event.
+//! 5. A write of the free-running timer and a compare match contend for the
+//!    whole write cycle. The board leaves the on-chip clocks where the
+//!    write found them until it ends, at a cut too. Known limit: a watchdog
+//!    or serial edge inside the write brings all of them up to date, so a
+//!    match in front of that edge loses the contest.
 //!
 //! # Known unknowns
 //! U-5680/5681/5682/5691. Priority, idle insertion, IO latency and
@@ -25,17 +49,29 @@
 //! - `docs/research/cps3/README.md:119–175,294–321` (single-source),
 //!   MAME ec9abd86c6c9029f67e9cf4908ef5426b78d3eab,
 //!   src/mame/capcom/cps3.cpp:1319–1382,1684–1787,2109–2177.
-//! - Hitachi SH7604 manual ADE-602-085C §7.2–7.3 (official baseline),
+//! - Hitachi SH7604 manual ADE-602-085C §7.2–7.3, §11.7 (official baseline),
 //!   `crates/top-sh7604/src/lib.rs:83–102`, `src/master.rs:1796–1822`.
 //! - `docs/research/cps3/plan.md:67–99` (proposed clock and arbitration).
 
-use crate::{Board, CLOCK, Event, cartridge::AccessClass, state::Registers};
+use crate::{
+    Board, CLOCK, Cartridge, Event, cartridge::AccessClass, flash::Storage, state::Registers,
+    video::Video,
+};
 use top_bus::{
     Access, AsyncIn, Bus, Cycle, CycleKind, CycleStatus, Finish, Limit, Master, Received, SampleAt,
-    Size,
+    Size, Stop,
 };
 use top_sh7604::{Inputs, ProcessorRequest, ProcessorTime, Scalars};
-use top_state::Pod;
+use top_state::{MemBlock, Pod};
+
+/// Address bit that bypasses the cache.
+const THROUGH: u32 = 0x2000_0000;
+const BOOT: u32 = 0;
+const BOOT_END: u32 = 0x0007_ffff;
+const WORK: u32 = 0x0200_0000;
+const WORK_END: u32 = 0x0207_ffff;
+const SIMM: u32 = 0x0600_0000;
+const SIMM_END: u32 = 0x06ff_ffff;
 
 #[derive(Clone, Copy, Pod)]
 pub struct Port {
@@ -123,6 +159,11 @@ impl Slot {
 
     fn period(self) -> u64 {
         u64::from(self.clocks) * CLOCK
+    }
+
+    /// First beat of an open slot after an edge.
+    fn next_beat(self, at: u64) -> u64 {
+        self.start + (at.saturating_sub(self.start) / self.period() + 1) * self.period()
     }
 
     fn timing(self) -> Access {
@@ -233,23 +274,205 @@ fn area(addr: u32) -> usize {
     ((addr >> 25) & 3) as usize
 }
 
-struct Pins<'a> {
+/// The arrays behind the port that no other part of the board changes
+/// between two events, and that answer the same at any time until the next.
+struct Arrays<'a> {
+    cartridge: &'a Cartridge,
+    boot: &'a [u8],
+    work: &'a mut MemBlock,
+    flash: &'a mut Storage,
+    bank: u16,
+}
+
+impl Arrays<'_> {
+    fn holds(req: &ProcessorRequest) -> bool {
+        let a = req.addr & !THROUGH;
+        let array = match req.kind {
+            CycleKind::Read | CycleKind::Fetch => {
+                matches!(a, BOOT..=BOOT_END | WORK..=WORK_END | SIMM..=SIMM_END)
+            }
+            CycleKind::Write => matches!(a, WORK..=WORK_END),
+            _ => false,
+        };
+        array && req.master == 0
+    }
+
+    fn read(&mut self, a: u32, class: AccessClass) -> u8 {
+        let decode = |byte| (self.cartridge.decode)(self.cartridge.key, class, a, byte);
+        match a {
+            BOOT..=BOOT_END => decode(self.boot[a as usize]),
+            WORK..=WORK_END => self.work.bytes()[a as usize & 0x7_ffff],
+            _ => match self.flash.read(a, self.bank) {
+                (byte, true) => decode(byte),
+                (byte, false) => byte,
+            },
+        }
+    }
+
+    fn write(&mut self, a: u32, b: u8) {
+        assert!(self.work.set(a as usize & 0x7_ffff, b));
+    }
+}
+
+/// The video engine while the CPU runs past its beats.
+struct Beats<'a> {
+    video: &'a mut Video,
+    clocks: u16,
+    /// First edge after the visit.
+    from: u64,
+}
+
+impl Beats<'_> {
+    /// Next edge where a beat ends or can start.
+    fn next(&self, regs: &Registers) -> u64 {
+        match self.video.beat_end() {
+            Some(due) => due,
+            None if self.video.waiting() => self.from.max(regs.free),
+            None => u64::MAX,
+        }
+    }
+
+    /// What `visit` does for the engine at one edge.
+    fn edge(
+        &mut self,
+        at: u64,
+        waiting: bool,
+        regs: &Registers,
+        flash: &Storage,
+        emit: &mut impl FnMut(u64, Event),
+    ) {
+        let servicing = self.video.busy();
+        let done = self.video.complete(at, regs.crystal(at).0, flash, emit);
+        debug_assert_eq!(done, [None; 2], "the run ends before a transfer");
+        self.video
+            .arbitrate(at, regs.free, servicing && waiting, self.clocks);
+    }
+
+    /// The edges before `end`, where no access of the CPU waits.
+    fn pass(
+        &mut self,
+        end: u64,
+        regs: &Registers,
+        flash: &Storage,
+        emit: &mut impl FnMut(u64, Event),
+    ) {
+        loop {
+            let at = self.next(regs);
+            if at >= end {
+                return;
+            }
+            self.edge(at, false, regs, flash, emit);
+        }
+    }
+
+    /// The edge before `until` where the engine leaves the port to an
+    /// access that the CPU asks for at `at`.
+    fn port(
+        &mut self,
+        at: u64,
+        until: u64,
+        regs: &Registers,
+        flash: &Storage,
+        emit: &mut impl FnMut(u64, Event),
+    ) -> Option<u64> {
+        // A beat that starts at the same edge is first.
+        self.pass(at + 1, regs, flash, emit);
+        let Some(due) = self.video.beat_end() else {
+            return Some(at);
+        };
+        if due >= until {
+            return None;
+        }
+        self.edge(due, true, regs, flash, emit);
+        Some(due)
+    }
+}
+
+struct Pins<'a, E> {
+    /// Present while the board has nothing to do before `until`.
+    arrays: Option<Arrays<'a>>,
+    /// Present while the engine needs no visit before `until`.
+    beats: Option<Beats<'a>>,
+    emit: &'a mut E,
     regs: &'a mut Registers,
     timing: Timing,
     bcr2: u16,
     wcr: u16,
     held: bool,
+    until: u64,
 }
 
-impl Bus<ProcessorTime> for Pins<'_> {
+impl<E: FnMut(u64, Event)> Pins<'_, E> {
+    /// A whole access to an array that ends before the board has work. The
+    /// slot stays free, as it is after the last beat.
+    fn whole(&mut self, r: &ProcessorRequest, s: Slot) -> Option<Cycle> {
+        let arrays = self.arrays.as_mut()?;
+        if s.end() >= self.until || self.regs.reset_words < 2 || !Arrays::holds(r) {
+            return None;
+        }
+        let class = if r.kind == CycleKind::Fetch {
+            AccessClass::Instruction
+        } else {
+            AccessClass::Operand
+        };
+        let bytes = r.data.to_be_bytes();
+        let mut data = 0;
+        for offset in (0..s.size).step_by(usize::from(s.width)) {
+            let address = r.addr.wrapping_add(u32::from(offset));
+            let mut value = 0;
+            for i in offset..offset + s.width {
+                let a = r.addr.wrapping_add(u32::from(i)) & !THROUGH;
+                let byte = if r.kind.is_write() {
+                    let b = bytes[usize::from(4 - s.size + i)];
+                    arrays.write(a, b);
+                    b
+                } else {
+                    arrays.read(a, class)
+                };
+                value = (value << 8) | u32::from(byte);
+                data = (data << 8) | u32::from(byte);
+            }
+            let beat = u64::from(offset / s.width) + 1;
+            (self.emit)(
+                s.start + beat * s.period(),
+                Event::Strobe {
+                    master: r.master,
+                    kind: r.kind,
+                    address,
+                    size: beat_size(s.width),
+                    data: value,
+                },
+            );
+        }
+        Some(Cycle {
+            grant: s.start,
+            effect: s.end(),
+            end: s.end(),
+            sample: SampleAt::None,
+            data,
+            status: CycleStatus::Ok,
+        })
+    }
+}
+
+fn beat_size(width: u8) -> Size {
+    match width {
+        1 => Size::Byte,
+        2 => Size::Word,
+        _ => Size::Long,
+    }
+}
+
+impl<E: FnMut(u64, Event)> Bus<ProcessorTime> for Pins<'_, E> {
     fn cycle(&mut self, r: &ProcessorRequest) -> Access {
         // The Arcade grid has seven ticks per SH-2 clock too.
         debug_assert_eq!(r.request.edge % CLOCK, 0);
-        let at = self.regs.tick;
-        let slot = &mut self.regs.slots[usize::from(r.master)];
-        if slot.width != 0 {
-            debug_assert_eq!(slot.seq, r.seq);
-            return slot.timing();
+        // A new request can come from an edge that the board did not visit.
+        let at = self.regs.tick.max(r.request.edge);
+        let open = self.regs.slots[usize::from(r.master)];
+        if open.width != 0 {
+            debug_assert_eq!(open.seq, r.seq);
+            return open.timing();
         }
         let size = r.size as u8;
         let local = internal(r.kind);
@@ -258,7 +481,14 @@ impl Bus<ProcessorTime> for Pins<'_> {
         let clocks = if local {
             io_clocks(r.addr, r.data, r.kind)
         } else {
-            if self.held || self.regs.free > at {
+            if let (Some(beats), Some(arrays)) = (&mut self.beats, &self.arrays) {
+                let Some(edge) = beats.port(at, self.until, self.regs, arrays.flash, self.emit)
+                else {
+                    return Access::Posted;
+                };
+                start = edge;
+            }
+            if self.held || self.regs.free > start {
                 return Access::Posted;
             }
             let n = area(r.addr);
@@ -273,12 +503,12 @@ impl Bus<ProcessorTime> for Pins<'_> {
             }
             if self.regs.area != 4 && usize::from(self.regs.area) != n {
                 let idle = port.idle[usize::from((self.wcr >> (8 + 2 * n)) & 3)];
-                start = at.max(self.regs.free + CLOCK * u64::from(idle));
+                start = start.max(self.regs.free + CLOCK * u64::from(idle));
             }
             self.regs.area = n.to_le_bytes()[0];
             2 + u16::from(port.waits[usize::from((self.wcr >> (2 * n)) & 3)])
         };
-        *slot = Slot {
+        let slot = Slot {
             start,
             seq: r.seq,
             clocks,
@@ -290,6 +520,10 @@ impl Bus<ProcessorTime> for Pins<'_> {
         if !local {
             self.regs.free = slot.end();
         }
+        if let Some(cycle) = self.whole(r, slot) {
+            return Access::Done(cycle);
+        }
+        self.regs.slots[usize::from(r.master)] = slot;
         slot.timing()
     }
 
@@ -321,7 +555,7 @@ impl Bus<ProcessorTime> for Pins<'_> {
     }
     fn dismiss(&mut self, _: u8, _: u64) {}
     fn until(&self) -> u64 {
-        self.regs.tick + 1
+        self.until
     }
     fn charge(&mut self, nominal: u16) -> u32 {
         u32::from(nominal)
@@ -329,7 +563,131 @@ impl Bus<ProcessorTime> for Pins<'_> {
 }
 
 impl Board {
-    pub(super) fn bus_edge(&mut self, emit: &mut impl FnMut(u64, Event)) {
+    /// Process the CPU edge at the current tick, then let the CPU run its
+    /// private cycles. Returns the next edge where the board has work, at
+    /// most `last`. From `last` on the caller decides, so the answer there
+    /// is the following edge.
+    pub(super) fn bus_edge(&mut self, last: u64, emit: &mut impl FnMut(u64, Event)) -> u64 {
+        let at = self.tick();
+        let near = at + CLOCK;
+        let stop = self.visit(at >= last, emit);
+        let inputs = self.regs.pins();
+        if at >= last
+            || self.cpu.external_reset_pending(&inputs)
+            || self.cpu.state().tas_between_transfers()
+        {
+            return near;
+        }
+        let (mut next, alone) = self.horizon(last);
+        if stop == Stop::Dormant {
+            next = next.min(self.wake());
+        } else if self.cpu.now() < next && self.cpu.state().pending_transfers()[0].is_none() {
+            // No client can start before `next`, so arbitration stays as the
+            // edge left it. A register write ends the run at its own slot.
+            let limit = Limit {
+                until: next,
+                steps: u32::MAX,
+            };
+            let mut bus = Pins {
+                arrays: Some(Arrays {
+                    cartridge: &self.cartridge,
+                    boot: &self.boot,
+                    work: &mut self.work,
+                    flash: &mut self.flash,
+                    bank: self.video.bank(),
+                }),
+                held: !alone && (self.video.busy() || self.cpu.dma_retains_bus()),
+                beats: alone.then_some(Beats {
+                    video: &mut self.video,
+                    clocks: self.config.timing.dma_cycles,
+                    from: near,
+                }),
+                emit: &mut *emit,
+                timing: self.config.timing,
+                bcr2: self.cpu.state().peripherals.bcr2(),
+                wcr: self.cpu.state().peripherals.wcr(),
+                until: next,
+                regs: &mut self.regs,
+            };
+            if self.cpu.run(&mut bus, &inputs, limit) == Stop::Dormant {
+                next = next.min(self.wake());
+            }
+            next = next.min(self.transfer(0));
+        }
+        let next = next.max(near).next_multiple_of(CLOCK);
+        if alone {
+            let mut beats = Beats {
+                video: &mut self.video,
+                clocks: self.config.timing.dma_cycles,
+                from: near,
+            };
+            beats.pass(next, &self.regs, &self.flash, emit);
+        }
+        next
+    }
+
+    /// First work of the board after this edge, except what the CPU asks
+    /// for on the way. An early answer only costs a visit. Also whether the
+    /// video engine shares the port with the CPU alone until then, so that
+    /// its beats are no work.
+    fn horizon(&self, last: u64) -> (u64, bool) {
+        let near = self.tick() + CLOCK;
+        let start = near.max(self.regs.free);
+        let dmac = self
+            .cpu
+            .next_dma_start(near)
+            .unwrap_or(u64::MAX)
+            .min(self.transfer(1));
+        let next = [
+            self.video.capture_end(),
+            self.cpu.next_sci_edge(),
+            self.cpu.next_watchdog_event(),
+        ]
+        .into_iter()
+        .flatten()
+        .fold(last, u64::min)
+        .min(self.flash.regs.next)
+        .min(self.transfer(0))
+        .min(dmac);
+        let alone = dmac == u64::MAX && !self.cpu.dma_retains_bus();
+        let video = if alone {
+            let clocks = self.config.timing.dma_cycles;
+            self.video.quiet_until(start, next, clocks)
+        } else if self.video.waiting() {
+            start
+        } else {
+            self.video.beat_end().unwrap_or(u64::MAX)
+        };
+        (next.min(video), alone)
+    }
+
+    /// Next beat of a granted transfer, or the first edge that can grant a
+    /// posted one. An open video beat holds the port until its deadline.
+    fn transfer(&self, master: usize) -> u64 {
+        match self.cpu.state().pending_transfers()[master] {
+            Some(p) if p.granted => self.regs.slots[master].next_beat(self.tick()),
+            Some(p) => self.video.beat_end().unwrap_or_else(|| {
+                let asked = self.tick().max(p.req.request.edge);
+                self.regs.free.max(asked + CLOCK)
+            }),
+            None => u64::MAX,
+        }
+    }
+
+    /// Next edge that can wake a sleeping CPU. The interrupt pins pass a
+    /// filter of five samples, after which only the chip's own clocks count.
+    fn wake(&self) -> u64 {
+        if self.cpu.now() < self.regs.irl_since + 5 * CLOCK {
+            0
+        } else {
+            self.cpu.dormant_deadline()
+        }
+    }
+
+    /// One CPU edge. The on-chip clocks and the DMAC are brought up to date
+    /// when they have work here, and at a cut, unless the CPU is writing the
+    /// free-running timer.
+    fn visit(&mut self, cut: bool, emit: &mut impl FnMut(u64, Event)) -> Stop {
         let at = self.tick();
         self.flash.settle(at);
         let mut tas = self.cpu.state().tas_between_transfers();
@@ -344,7 +702,7 @@ impl Board {
         }
         for kind in self
             .video
-            .complete(at, &self.flash, emit)
+            .complete(at, 0, &self.flash, emit)
             .into_iter()
             .flatten()
         {
@@ -360,27 +718,46 @@ impl Board {
         };
         let inputs = self.regs.pins();
         let mut bus = Pins {
+            arrays: None,
+            beats: None,
+            emit: &mut *emit,
             regs: &mut self.regs,
             timing,
             bcr2: self.cpu.state().peripherals.bcr2(),
             wcr: self.cpu.state().peripherals.wcr(),
             held: self.video.busy() || tas,
+            until: limit.until,
         };
-        if self.cpu.service_watchdog(&mut bus, &inputs, at)
-            || self.cpu.external_reset_pending(&inputs)
-        {
+        let reset = self.cpu.external_reset_pending(&inputs);
+        // A serial edge can raise the request that starts the DMAC.
+        let clocks = [self.cpu.next_watchdog_event(), self.cpu.next_sci_edge()]
+            .into_iter()
+            .flatten()
+            .any(|edge| edge <= at);
+        let timer_write = transfers[0].is_some_and(|p| {
+            p.granted
+                && p.req.kind == CycleKind::IoWrite
+                && (0xffff_fe10..=0xffff_fe19).contains(&p.req.addr)
+        });
+        let settle = cut && !timer_write || reset || clocks;
+        if settle && self.cpu.service_watchdog(&mut bus, &inputs, at) || reset {
             bus.regs.reset_words = 0;
         }
-        self.cpu.run_dma_at(&mut bus, 1, limit, at);
+        // `dma_due` leaves out a unit that the program stopped with no beat
+        // open. A beat ends and the next one starts at the same visit here,
+        // so that takes a loaded state. The DMAC then lets go of the bus.
+        if cut || self.cpu.dma_retains_bus() || self.cpu.dma_due(at, at + 1) {
+            self.cpu.run_dma_at(&mut bus, 1, limit, at);
+        }
         let retained = self.cpu.dma_retains_bus();
-        let video_blocked =
-            bus.held || retained || bus.regs.free > at || (servicing_video && waiting);
-        if !video_blocked {
-            self.video.grant(at, timing.dma_cycles);
+        if !(tas || retained) {
+            let cpu_first = servicing_video && waiting;
+            self.video
+                .arbitrate(at, bus.regs.free, cpu_first, timing.dma_cycles);
         }
         bus.held = self.video.busy() || (retained && !tas);
         self.cpu.skip_to(at);
-        self.cpu.run(&mut bus, &inputs, limit);
+        self.cpu.run(&mut bus, &inputs, limit)
     }
 
     fn strobe(&mut self, req: ProcessorRequest, emit: &mut impl FnMut(u64, Event)) {
@@ -403,7 +780,7 @@ impl Board {
         };
         let mut value = 0;
         for i in offset..offset + s.width {
-            let a = req.addr.wrapping_add(u32::from(i)) & !0x2000_0000;
+            let a = req.addr.wrapping_add(u32::from(i)) & !THROUGH;
             let byte = if req.kind.is_write() {
                 let b = req.data.to_be_bytes()[usize::from(4 - s.size + i)];
                 self.write(a, b, emit);
@@ -417,30 +794,33 @@ impl Board {
         if class == AccessClass::Reset && at == s.end() {
             self.regs.reset_words += 1;
         }
-        let size = match s.width {
-            1 => Size::Byte,
-            2 => Size::Word,
-            _ => Size::Long,
-        };
         emit(
             at,
             Event::Strobe {
                 master: req.master,
                 kind: req.kind,
                 address,
-                size,
+                size: beat_size(s.width),
                 data: value,
             },
         );
     }
 
-    fn read(&mut self, a: u32, class: AccessClass) -> u8 {
+    fn arrays(&mut self) -> Arrays<'_> {
+        Arrays {
+            cartridge: &self.cartridge,
+            boot: &self.boot,
+            work: &mut self.work,
+            flash: &mut self.flash,
+            bank: self.video.bank(),
+        }
+    }
+
+    pub(super) fn read(&mut self, a: u32, class: AccessClass) -> u8 {
         let index = a as usize;
         let floating = self.config.timing.ports[area(a)].undriven[index & 3];
-        let decode = |byte| (self.cartridge.decode)(self.cartridge.key, class, a, byte);
         match a {
-            0..=0x0007_ffff => decode(self.boot[index]),
-            0x0200_0000..=0x0207_ffff => self.work.bytes()[index & 0x7_ffff],
+            BOOT..=BOOT_END | WORK..=WORK_END | SIMM..=SIMM_END => self.arrays().read(a, class),
             0x0300_0000..=0x0300_03ff if a & 1 != 0 => self
                 .flash
                 .fram
@@ -450,14 +830,7 @@ impl Board {
                 self.video.read(index, floating)
             }
             0x040e_0000..=0x040e_0201 => self.audio.read(index & 0xfff, floating),
-            0x0420_0000..=0x043f_ffff | 0x0600_0000..=0x06ff_ffff => {
-                let (v, array) = self.flash.read(a, self.video.bank());
-                if array && a >= 0x0600_0000 {
-                    decode(v)
-                } else {
-                    v
-                }
-            }
+            0x0420_0000..=0x043f_ffff => self.flash.read(a, self.video.bank()).0,
             0x0500_0000..=0x0500_0007 => {
                 self.regs.inputs.ports(self.regs.outputs)[(index >> 2) & 1].to_be_bytes()[index & 3]
             }
@@ -470,16 +843,21 @@ impl Board {
             0x0500_1200..=0x0500_1201 => 0,
             0x0500_1202..=0x0500_1203 => self.flash.regs.latch.to_be_bytes()[index & 1],
             0x0500_0a00..=0x0500_0a1f => 255,
+            0x0514_0000..=0x0514_0003 if a & 1 != 0 => {
+                let at = self.regs.tick;
+                let disc = self.disc.as_mut();
+                disc.map_or(floating, |disc| disc.read(at, a & 2 != 0))
+            }
             _ => floating,
         }
     }
 
-    fn write(&mut self, a: u32, b: u8, emit: &mut impl FnMut(u64, Event)) {
+    pub(super) fn write(&mut self, a: u32, b: u8, emit: &mut impl FnMut(u64, Event)) {
         let at = self.tick();
         let index = a as usize;
         let timing = self.config.timing;
         match a {
-            0x0200_0000..=0x0207_ffff => assert!(self.work.set(index & 0x7_ffff, b)),
+            WORK..=WORK_END => self.arrays().write(a, b),
             0x0300_0000..=0x0300_03ff if a & 1 != 0 => {
                 if let Some(fram) = &mut self.flash.fram {
                     assert!(fram.set((index >> 1) & 511, b));
@@ -497,6 +875,11 @@ impl Board {
             0x0500_1080..=0x0500_10ff => assert!(self.flash.eeprom.set(index & 127, b)),
             0x0510_0000..=0x0510_0003 => self.set_irq(self.regs.irqs & !2, emit),
             0x0511_0000..=0x0511_0003 => self.set_irq(self.regs.irqs & !1, emit),
+            0x0514_0000..=0x0514_0003 if a & 1 != 0 => {
+                if let Some(disc) = &mut self.disc {
+                    disc.write(at, a & 2 != 0, b);
+                }
+            }
             _ => (),
         }
     }

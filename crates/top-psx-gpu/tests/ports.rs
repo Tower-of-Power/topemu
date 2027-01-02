@@ -440,6 +440,14 @@ fn fill_alignment() {
         &[0x0200_00ff, 0x0005_0000, 0x0001_03f1],
     );
     assert!(row(&vram, at(0, 5)..at(0, 6)).iter().all(|&p| p == red));
+    // The same from the last group of 16: every column once, no other line.
+    send(
+        &mut gpu,
+        &mut vram,
+        &[0x0200_00f8, 0x0008_03f0, 0x0001_03f1],
+    );
+    assert!(row(&vram, at(0, 8)..at(0, 9)).iter().all(|&p| p == red));
+    assert_eq!((vram.get(at(1023, 7)), vram.get(at(0, 9))), (0, 0));
 }
 
 #[test]

@@ -183,6 +183,115 @@ fn a_set_with_a_cd_rom_has_no_gd_rom_game() {
     assert!(matches!(gd::contents(&REGISTRY, &set), Ok(None)));
 }
 #[test]
+fn the_cd_rom_of_a_set_is_opened_from_its_folder() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("cap-33s-2.chd");
+    let cache = dir.path().join("identities");
+    let open = |name, disks| {
+        let set = Resolved {
+            game: REGISTRY.game(name).unwrap(),
+            members: Vec::new(),
+            disks,
+        };
+        cd::open(&REGISTRY, &set, Some(&cache))
+    };
+    let missing = open("sfiii3", vec![dir.path().join("cap-33s-1.chd")]);
+    assert!(matches!(missing, Err(Error::MissingDisk("cap-33s-2"))));
+    fs::write(&path, b"no image").unwrap();
+    let unreadable = open("sfiii3", vec![path.clone()]);
+    assert!(matches!(
+        unreadable,
+        Err(Error::UnreadableDisk("cap-33s-2", _))
+    ));
+    let track =
+        "TRACK:1 TYPE:MODE1 SUBTYPE:NONE FRAMES:4 PREGAP:0 PGTYPE:MODE1 PGSUB:NONE POSTGAP:0";
+    crate::disc::chd_fixture::synthetic(&path, &[track], 4);
+    let disc = open("sfiii3", vec![path.clone()]).unwrap().unwrap();
+    assert!(disc.fingerprint().is_some());
+    assert!(disc.tracks()[0].data);
+    // The identity stays in the folder of the host for the next start.
+    let kept = || fs::read_dir(&cache).unwrap().count();
+    assert_eq!(kept(), 1);
+    let again = open("sfiii3", vec![path.clone()]).unwrap().unwrap();
+    assert_eq!(again.fingerprint(), disc.fingerprint());
+    assert_eq!(kept(), 1);
+    // Its clone without a disc.
+    assert!(open("sfiii3n", vec![path]).unwrap().is_none());
+}
+/// The header of an image whose SHA-1 is all sevens.
+fn chd_header() -> [u8; 124] {
+    let mut header = [0u8; 124];
+    header[..8].copy_from_slice(b"MComprHD");
+    header[8..12].copy_from_slice(&124_u32.to_be_bytes());
+    header[12..16].copy_from_slice(&5_u32.to_be_bytes());
+    header[32..40].copy_from_slice(&4096_u64.to_be_bytes());
+    header[56..60].copy_from_slice(&4096_u32.to_be_bytes());
+    header[60..64].copy_from_slice(&512_u32.to_be_bytes());
+    header[84..104].fill(7);
+    header
+}
+#[test]
+fn a_child_with_a_disc_is_listed_under_its_parent_when_the_disc_is_there() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let [parent, clone] = ["parent", "clone"].map(|name| registry().game(name).unwrap());
+    let child = RomSetDef {
+        disks: Box::leak(Box::new([ChdEntry {
+            region: RegionId::Disk,
+            name: "drive",
+            kind: ChdKind::CdRom,
+            flags: RomFlags::NONE,
+            sha1: [7; 20],
+            writable: false,
+        }])),
+        ..*clone.set
+    };
+    let catalog = Box::leak(Box::new(DriverRegistry {
+        games: Box::leak(Box::new([
+            GameDef {
+                set: parent.set,
+                ..*parent
+            },
+            GameDef {
+                set: Box::leak(Box::new(child)),
+                ..*clone
+            },
+        ])),
+        auxiliary: registry().auxiliary,
+    }));
+    let archive = root.join("parent.zip");
+    let files: [(&str, &[u8]); 5] = [
+        ("program", b"main"),
+        ("common", b"both"),
+        ("clone/program", b"copy"),
+        ("bios", b"boot"),
+        ("chip", b"part"),
+    ];
+    zip(&archive, &files);
+    let listed = || {
+        let sets = merged_games(catalog, &archive).unwrap();
+        sets.iter().map(|g| g.set.set_name).collect::<Vec<_>>()
+    };
+    assert!(listed().is_empty());
+    assert_eq!(disk_folders(catalog, &archive, "parent"), [root]);
+    for name in ["parent", "clone"] {
+        let folder = root.join(name);
+        fs::create_dir(&folder).unwrap();
+        assert_eq!(disk_folders(catalog, &archive, "parent"), [root, &folder]);
+        let mut header = chd_header();
+        fs::write(folder.join("drive.chd"), header).unwrap();
+        assert_eq!(listed(), ["clone"]);
+        let set = resolve(catalog, &archive, root, Some("clone")).unwrap();
+        assert_eq!(set.disks, [folder.join("drive.chd")]);
+        header[84] = 8;
+        fs::write(folder.join("drive.chd"), header).unwrap();
+        assert!(listed().is_empty());
+        fs::remove_dir_all(folder).unwrap();
+    }
+    // No child of this archive has a disc.
+    assert!(disk_folders(registry(), &archive, "parent").is_empty());
+}
+#[test]
 fn arcade_chd_header_identity_and_clone_search_order() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();
@@ -200,14 +309,7 @@ fn arcade_chd_header_identity_and_clone_search_order() {
         disks(root, game, &layout),
         Err(Error::MissingDisk("drive"))
     ));
-    let mut header = [0u8; 124];
-    header[..8].copy_from_slice(b"MComprHD");
-    header[8..12].copy_from_slice(&124_u32.to_be_bytes());
-    header[12..16].copy_from_slice(&5_u32.to_be_bytes());
-    header[32..40].copy_from_slice(&4096_u64.to_be_bytes());
-    header[56..60].copy_from_slice(&4096_u32.to_be_bytes());
-    header[60..64].copy_from_slice(&512_u32.to_be_bytes());
-    header[84..104].fill(7);
+    let mut header = chd_header();
     for folder in ["", "parent", "clone"] {
         fs::create_dir_all(root.join(folder)).unwrap();
         let file = root.join(folder).join("drive.chd");
@@ -234,6 +336,100 @@ fn arcade_renamed_program_identifies_game_but_shared_firmware_does_not() {
     assert_eq!(scan(registry(), &archive).unwrap().set.set_name, "clone");
     zip(&archive, &[("shared", b"both"), ("bios", b"boot")]);
     assert!(scan(registry(), &archive).is_none());
+}
+
+#[test]
+fn a_renamed_archive_takes_the_set_of_the_disc_that_is_there() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let base = registry().game("clone").unwrap();
+    let set = |name, disc: Option<(&'static str, u8)>| {
+        let disc = disc.map(|(name, digest)| ChdEntry {
+            region: RegionId::Disk,
+            name,
+            kind: ChdKind::CdRom,
+            flags: RomFlags::NONE,
+            sha1: [digest; 20],
+            writable: false,
+        });
+        GameDef {
+            set: Box::leak(Box::new(RomSetDef {
+                archive_parent: Some("family"),
+                regions: &[RomRegion {
+                    id: RegionId::MainCpu,
+                    length: 4,
+                    erased: 0,
+                }],
+                entries: Box::leak(Box::new([entry("boot", 0, b"boot")])),
+                disks: Box::leak(disc.into_iter().collect::<Box<[_]>>()),
+                ..RomSetDef::empty(name)
+            })),
+            ..*base
+        }
+    };
+    let catalog = |sets: Vec<GameDef>| -> &'static DriverRegistry {
+        Box::leak(Box::new(DriverRegistry {
+            games: Box::leak(sets.into_boxed_slice()),
+            auxiliary: &[],
+        }))
+    };
+    let discs = || {
+        vec![
+            set("new", Some(("disc-2", 2))),
+            set("old", Some(("disc-1", 1))),
+        ]
+    };
+    let both = catalog(discs());
+    let archive = root.join("renamed.zip");
+    zip(&archive, &[("arbitrary", b"boot")]);
+    let listed = || scan(both, &archive).unwrap().set.set_name;
+    let disc = |file: &str, digest: u8| {
+        let mut header = chd_header();
+        header[84..104].fill(digest);
+        fs::write(root.join(file), header).unwrap();
+    };
+
+    assert_eq!(listed(), "new");
+    assert!(matches!(
+        resolve(both, &archive, root, None),
+        Err(Error::MissingDisk("disc-2"))
+    ));
+    disc("disc-1.chd", 9);
+    assert_eq!(listed(), "new");
+    disc("disc-1.chd", 1);
+    assert_eq!(listed(), "old");
+    let found = resolve(both, &archive, root, None).unwrap();
+    assert_eq!(found.game.set.set_name, "old");
+    assert_eq!(found.disks, [root.join("disc-1.chd")]);
+    disc("disc-2.chd", 2);
+    assert_eq!(listed(), "new");
+    // With both discs there, a selection still reaches the other set.
+    let found = resolve(both, &archive, root, Some("old")).unwrap();
+    assert_eq!(found.game.set.set_name, "old");
+    assert_eq!(found.disks, [root.join("disc-1.chd")]);
+
+    // The library keeps a row until the archive or one of these folders
+    // changes, so they are there before the disc is and with each answer.
+    for file in ["disc-1.chd", "disc-2.chd"] {
+        fs::remove_file(root.join(file)).unwrap();
+    }
+    let folders = || disk_folders(both, &archive, listed());
+    assert_eq!((listed(), folders()), ("new", vec![root.to_owned()]));
+    let folder = root.join("old");
+    fs::create_dir(&folder).unwrap();
+    let watched = vec![root.to_owned(), folder.clone()];
+    assert_eq!((listed(), folders()), ("new", watched.clone()));
+    disc("old/disc-1.chd", 1);
+    assert_eq!((listed(), folders()), ("old", watched));
+    // No other set has these chips, so no disc decides.
+    let only = catalog(vec![set("new", Some(("disc-2", 2)))]);
+    assert_eq!(scan(only, &archive).unwrap().set.set_name, "new");
+    assert!(disk_folders(only, &archive, "new").is_empty());
+
+    // A set without a disc is not the same chips with another disc.
+    let mut mixed = discs();
+    mixed.push(set("installed", None));
+    assert!(scan(catalog(mixed), &archive).is_none());
 }
 
 #[test]
@@ -425,6 +621,11 @@ fn cps3_archive_ancestry_never_inherits_a_disc_or_an_installed_chip() {
         ("sfiii3n", Some("sfiii3"), 40, 0),
         ("jojoba", None, 32, 0),
         ("jojobar1", Some("jojoba"), 0, 1),
+        ("redearth", None, 0, 1),
+        ("redearthn", Some("redearth"), 22, 0),
+        ("sfiiin", Some("sfiii"), 22, 0),
+        ("sfiii2n", Some("sfiii2"), 32, 0),
+        ("jojon", Some("jojo"), 26, 0),
     ] {
         let game = REGISTRY.game(name).unwrap();
         let layout = REGISTRY.resolve(game.set).unwrap();

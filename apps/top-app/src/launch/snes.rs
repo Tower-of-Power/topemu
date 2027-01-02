@@ -16,9 +16,7 @@ use top_content::{
     Family, FamilyResolution, Source,
     firmware::{
         images,
-        snes::chips::{
-            ChipFirmware, ChipFirmwareError, ChipFolder, ChipRom, read_chip, resolve_chip,
-        },
+        snes::chips::{self, ChipFirmware, ChipFirmwareError, ChipFolder, ChipRom, resolve_chip},
     },
     snes::{
         BoardProfile, CopierHeaderKind, HeaderLocation, Mapper, SnesLoadOptions, SnesLoaderKind,
@@ -272,7 +270,7 @@ fn chip_firmware(
 
 /// One row for each cartridge chip that needs images.
 pub(crate) fn bios_rows(config: &Config, folder: &Path) -> [BiosRow; ChipRom::ALL.len()] {
-    let chips = ChipFolder::scan(folder);
+    let folder = ChipFolder::scan(folder);
     ChipRom::ALL.map(|chip| {
         let key = chip.key();
         let detail = format!(
@@ -281,12 +279,12 @@ pub(crate) fn bios_rows(config: &Config, folder: &Path) -> [BiosRow; ChipRom::AL
             chip.files()
         );
         let found = match crate::bios::path(config, key) {
-            Some(path) => read_chip(chip, path),
-            None => chips.firmware(chip),
+            Some(path) => chips::inspect_chip(chip, path),
+            None => folder.files(chip),
         };
         let (status, warning) = match found {
-            Ok(found) => {
-                let files: Vec<_> = found.files.iter().map(|path| images::label(path)).collect();
+            Ok(files) => {
+                let files: Vec<_> = files.iter().map(|path| images::label(path)).collect();
                 (format!("{} · Verified", files.join(" + ")), false)
             }
             Err(ChipFirmwareError::Missing { .. }) => (format!("Missing · {detail}"), false),
@@ -307,8 +305,8 @@ pub(crate) fn bios_rows(config: &Config, folder: &Path) -> [BiosRow; ChipRom::AL
 
 /// Check the file the player chose for `chip`.
 pub(crate) fn inspect_chip(chip: ChipRom, path: &Path) -> io::Result<()> {
-    read_chip(chip, path)
-        .map(|_| ())
+    chips::inspect_chip(chip, path)
+        .map(drop)
         .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))
 }
 

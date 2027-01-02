@@ -9,8 +9,9 @@ use top_disc::{CdMedia, DiscSet, DiscType, Lid};
 use top_gte::Gte;
 use top_mdec::Mdec;
 use top_psx::{
-    ConsoleProfile, ControllerPort, DigitalPad, Dma, Expansion2, FrontLines, InterruptController,
-    MemoryCard, MemoryControl, SerialPort, Timers, dma,
+    BoardState, ConsoleProfile, ControllerPort, DigitalPad, Dma, Expansion2, FrontLines,
+    InterruptController, MemoryCard, MemoryControl, SerialPort, Timers, beam::Beam, output::Sound,
+    state::LONGEST_PART, transfer::GpuTransfer,
 };
 use top_psx_cdc::{Cdc, Controller, ControllerState, DriveState};
 use top_psx_gpu::Gpu;
@@ -26,11 +27,8 @@ use top_time::{PsxTimebase, Time};
 
 use crate::{
     BEHAVIOUR_EPOCH, MACHINE_TAG,
-    beam::Beam,
-    board::{PART, generation, identity, timebase},
+    console::{generation, identity, timebase},
     machine::Machine,
-    output::Sound,
-    transfer::GpuTransfer,
 };
 
 const BOARD_CHUNK: [u8; 4] = *b"PXBD";
@@ -42,21 +40,6 @@ const POWER: PowerOn = PowerOn {
     seed: 0,
     profile: FillProfile::Zeros,
 };
-
-/// Words of the longest uninterrupted part of a transfer.
-const LONGEST_TRANSFER: u32 = 0x1_0000;
-/// Clocks no stop reaches: the longest transfer on the slowest channel, and
-/// room for a list header.
-const LONGEST_STOP: u32 = dma::transfer_clocks(
-    top_psx::Device::Cdrom,
-    LONGEST_TRANSFER,
-    dma::CD_WORD_CLOCKS_USUAL,
-) + 0x100;
-/// Clocks no part of a step reaches: room for the slowest instruction.
-const LONGEST_PART: u64 = 0x1_0000;
-const _: () = assert!((PART as u64) < LONGEST_PART);
-/// The longest processor window of a chopped burst.
-const LONGEST_WINDOW: u32 = 128;
 
 /// Launch inputs a state must agree with.
 pub struct Parameters {
@@ -373,26 +356,27 @@ impl Machine {
     #[must_use]
     pub fn scalars(&self) -> Scalars {
         let board = &self.board;
-        let [pad_one, pad_two] = board.front.pads();
-        let cards = board.front.cards();
+        let console = &board.endpoint;
+        let [pad_one, pad_two] = console.front.pads();
+        let cards = console.front.cards();
         let [card_one, card_two] = [0, 1].map(|slot| {
             cards[slot].map(|card| CardScalars {
                 card,
-                unit: board.card_units[slot],
+                unit: console.card_units[slot],
             })
         });
-        let (controller, drive) = board.drive.state();
+        let (controller, drive) = console.drive.state();
         Scalars {
             board: BoardScalars {
                 model: model(&self.params.profile),
                 clock: board.clock,
                 open: board.open,
                 window: board.window,
-                memory: board.memory,
+                memory: *board.memory_control(),
                 interrupts: board.interrupts,
                 timers: board.timers,
                 dma: board.dma,
-                expansion2: board.expansion2,
+                expansion2: console.expansion2,
                 beam: board.beam,
                 stopped: board.stopped,
                 next_window: board.next_window,
@@ -405,23 +389,23 @@ impl Machine {
             gpu: *board.gpu.state(),
             spu: *board.spu.state(),
             disc: DiscScalars {
-                host: board.cdc.snapshot(),
+                host: console.cdc.snapshot(),
                 controller: *controller,
             },
             front: FrontScalars {
                 port: board.controller,
-                lines: board.front.lines(),
-                reset_held: board.reset_held,
+                lines: console.front.lines(),
+                reset_held: console.reset_held,
             },
             pad_one,
             card_one,
             pad_two,
             card_two,
-            serial: board.serial,
+            serial: console.serial,
             sound: board.sound,
             drive: DriveScalars {
                 drive: *drive,
-                disc: board.lid.disc(),
+                disc: console.lid.disc(),
             },
         }
     }
@@ -482,75 +466,67 @@ impl Stateful for Machine {
         self.cpu = chips.cpu;
         self.geometry.0 = chips.geometry;
         let board = &mut self.board;
+        board.set_memory(s.board.memory);
+        let console = &mut board.endpoint;
         board.mdec = chips.mdec;
         board.gpu = chips.gpu;
         board.spu = chips.spu;
-        board.cdc = chips.cdc;
-        board.drive = chips.drive;
-        let open = board.drive.is_open();
-        let Some(lid) = Lid::from_parts(&board.discs, open, s.drive.disc) else {
+        console.cdc = chips.cdc;
+        console.drive = chips.drive;
+        let open = console.drive.is_open();
+        let Some(lid) = Lid::from_parts(&console.discs, open, s.drive.disc) else {
             unreachable!("the kernel validates a state before it loads it");
         };
-        board.lid = lid;
+        console.lid = lid;
         board.clock = s.board.clock;
         board.open = s.board.open;
         board.window = s.board.window;
-        board.memory = s.board.memory;
         board.interrupts = s.board.interrupts;
         board.timers = s.board.timers;
         board.dma = s.board.dma;
-        board.expansion2 = s.board.expansion2;
+        console.expansion2 = s.board.expansion2;
         board.beam = s.board.beam;
         board.stopped = s.board.stopped;
         board.next_window = s.board.next_window;
         board.gpu_transfer = s.board.gpu_transfer;
         board.gpu_store = s.board.gpu_store;
         board.controller = s.front.port;
-        board.front.set_lines(s.front.lines);
-        board.reset_held = s.front.reset_held;
-        board.front.set_pad(0, s.pad_one);
-        board.front.set_pad(1, s.pad_two);
+        console.front.set_lines(s.front.lines);
+        console.reset_held = s.front.reset_held;
+        console.front.set_pad(0, s.pad_one);
+        console.front.set_pad(1, s.pad_two);
         for (slot, card) in [s.card_one, s.card_two].into_iter().enumerate() {
-            board.front.set_card(slot, card.map(|card| card.card));
-            board.card_units[slot] = card.map_or([0; 32], |card| card.unit);
+            console.front.set_card(slot, card.map(|card| card.card));
+            console.card_units[slot] = card.map_or([0; 32], |card| card.unit);
         }
-        board.serial = s.serial;
+        console.serial = s.serial;
         board.sound = s.sound;
     }
 
     fn validate(s: &Scalars, params: &Parameters) -> Result<(), StateError> {
         let chips = Chips::restore(s, &params.profile)?;
-        let pending = (1..=PART).contains(&s.board.stopped);
-        let gpu_valid = match (s.board.gpu_transfer, s.board.gpu_store) {
-            (None, None) => true,
-            (Some(transfer), None) => {
-                pending
-                    && s.board.next_window == 0
-                    && transfer.valid(s.board.dma.channel(top_psx::Device::Gpu))
-            }
-            (None, Some(_)) => {
-                pending
-                    && chips.gpu.wait().is_some_and(|wait| wait >= s.board.stopped)
-                    && usize::from(chips.gpu.queued()) == top_psx_gpu::QUEUE_WORDS
-                    && chips.gpu.generation() == top_psx_gpu::Generation::Later
-            }
-            (Some(_), Some(_)) => false,
+        let board = BoardState {
+            clock: s.board.clock,
+            open: s.board.open,
+            window: s.board.window,
+            memory: s.board.memory,
+            interrupts: s.board.interrupts,
+            timers: s.board.timers,
+            dma: s.board.dma,
+            beam: s.board.beam,
+            stopped: s.board.stopped,
+            next_window: s.board.next_window,
+            gpu_transfer: s.board.gpu_transfer,
+            gpu_store: s.board.gpu_store,
+            controller: s.front.port,
+            sound: s.sound,
         };
-        let time = params.time();
-        let Some(now) = s.board.clock.checked_mul(time.system_clock()) else {
-            return Err(StateError::InvalidScalar);
-        };
-        if gpu_valid && s.board.model == model(&params.profile)
-            && s.board.open >> dma::CHANNELS == 0
-            && s.drive.disc.is_none_or(|disc| usize::from(disc) < params.discs())
-            && s.board.window <= LONGEST_WINDOW
-            && s.board.stopped < LONGEST_STOP
-            && s.board.next_window <= LONGEST_WINDOW
-            // The window opens when the stop ends.
-            && (s.board.stopped == 0 || s.board.window == 0)
-            && s.board.beam.is_valid(now, time)
-            && s.sound.is_valid(now, time)
-        {
+        board.check(&chips.gpu, params.time())?;
+        let disc_valid = s
+            .drive
+            .disc
+            .is_none_or(|disc| usize::from(disc) < params.discs());
+        if s.board.model == model(&params.profile) && disc_valid {
             Ok(())
         } else {
             Err(StateError::InvalidScalar)
@@ -576,8 +552,8 @@ impl Stateful for Machine {
         f(&self.board.scratchpad);
         f(self.board.video_memory.block());
         f(self.board.sound_memory.block());
-        f(self.board.sectors.block());
-        for card in &self.board.card_memory {
+        f(self.board.endpoint.sectors.block());
+        for card in &self.board.endpoint.card_memory {
             f(card.block());
         }
     }
@@ -587,8 +563,8 @@ impl Stateful for Machine {
         f(&mut self.board.scratchpad);
         f(self.board.video_memory.block_mut());
         f(self.board.sound_memory.block_mut());
-        f(self.board.sectors.block_mut());
-        for card in &mut self.board.card_memory {
+        f(self.board.endpoint.sectors.block_mut());
+        for card in &mut self.board.endpoint.card_memory {
             f(card.block_mut());
         }
     }

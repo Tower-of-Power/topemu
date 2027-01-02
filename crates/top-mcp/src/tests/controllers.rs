@@ -2,25 +2,29 @@
 //! Exercise the JSON tools against real sessions with synthetic blank images.
 //! Sample each completed field before the tool has a chance to release a key.
 
-use std::{cell::RefCell, fs, num::NonZeroU64, rc::Rc};
+use std::{cell::RefCell, fs, num::NonZeroU64, path::Path, rc::Rc};
 
 use serde_json::json;
-use top_core::{a8, a2600, a5200, cartridge, coleco, intv, odyssey2, psx};
+use top_core::{
+    a8,
+    a2600::{self, Controller},
+    a5200, a7800, cartridge, coleco, intv, odyssey2, psx,
+};
 use top_host_api::{
-    AudioSink, CoreSession, DeviceInput, DevicePath, Effect, EffectSink, ExecutionPhase,
-    FrameOutputs, HostEvent, HostEventKind, KeySet, PcmBatch, RunControl, RunOutcome, StopReason,
-    TapeStatus, Time, VideoOut,
+    AudioSink, CoreSession, DeviceInput, DevicePath, DomainId, Effect, EffectSink, ExecutionPhase,
+    FrameOutputs, GunInput, HostEvent, HostEventKind, KeySet, PcmBatch, RunControl, RunOutcome,
+    StateContext, StateSource, StopReason, TapeStatus, Time, VideoOut,
 };
 use top_session::{
-    A8Session, A2600Session, A2600Settings, A5200Seed, A5200Session, ColecoSession, IntvSession,
-    Odyssey2Session, PsxSession,
+    A8Session, A2600Session, A2600Settings, A5200Seed, A5200Session, A7800Session, ColecoSession,
+    IntvSession, Odyssey2Session, PsxSession,
     a8::{A8Boot, A8FirmwareOrigin},
     coleco::ColecoBoot,
     intv::IntvBoot,
     odyssey2::{MODELS, ODYSSEY2_MODEL_KEY, Odyssey2Boot},
 };
 
-use super::call;
+use super::{call, machine::BytesSink};
 use crate::{
     AvSummary, LoadRequest, Machine, MachineInfo, Opener, OptionSummary, Picture, ProbeOperation,
     Result, Server, ToolError,
@@ -43,6 +47,8 @@ struct Readings {
     fields: Vec<Sample>,
     /// The `Device` events that the session took.
     sent: Vec<DeviceInput>,
+    /// Every event that it took.
+    events: Vec<HostEventKind>,
 }
 
 type Record = Rc<RefCell<Readings>>;
@@ -54,6 +60,8 @@ struct Board<C> {
     core: RefCell<C>,
     clock: fn(&C) -> Time,
     record: Record,
+    /// The port of a light gun, and its picture.
+    gun: Option<(u32, [u16; 2])>,
 }
 
 struct Sink;
@@ -110,6 +118,11 @@ impl<C: CoreSession> Machine for Board<C> {
         (self.clock)(&self.core.borrow())
     }
 
+    fn xg1_window(&self, port: u32) -> Option<[u16; 2]> {
+        self.gun
+            .and_then(|(at, picture)| (at == port).then_some(picture))
+    }
+
     fn av_info(&self) -> Option<AvSummary> {
         let av = self.core.borrow().av_info();
         Some(AvSummary {
@@ -148,11 +161,13 @@ impl<C: CoreSession> Machine for Board<C> {
             HostEventKind::Device { input, .. } => Some(*input),
             _ => None,
         };
+        let kind = event.kind.clone();
         core.push_event(event)
             .map_err(|error| ToolError(format!("Input({error:?})")))?;
         let mut record = self.record.borrow_mut();
         record.now = sample(core, self.system);
         record.sent.extend(sent);
+        record.events.push(kind);
         Ok(())
     }
 
@@ -186,13 +201,21 @@ impl<C: CoreSession> Machine for Board<C> {
     }
 
     fn picture(&mut self) -> Result<Picture> {
-        unreachable!()
+        Err(ToolError::new("This board has no picture."))
     }
     fn save_state(&mut self) -> Result<Vec<u8>> {
-        unreachable!()
+        let mut sink = BytesSink(Vec::new());
+        self.core
+            .get_mut()
+            .save_state(StateContext::File, &mut sink)
+            .map_err(|error| ToolError(format!("SaveState({error:?})")))?;
+        Ok(sink.0)
     }
-    fn load_state(&mut self, _: Vec<u8>) -> Result<()> {
-        unreachable!()
+    fn load_state(&mut self, state: Vec<u8>) -> Result<()> {
+        self.core
+            .get_mut()
+            .load_state(StateContext::File, StateSource::Bytes(&state))
+            .map_err(|error| ToolError(format!("LoadState({error:?})")))
     }
 }
 
@@ -281,6 +304,10 @@ impl Host {
         self.board("Mega CD", mega_cd(program), top_session::NativeSession::cut)
     }
 
+    fn atari_2600(&self, controllers: [Controller; 2]) -> Box<dyn Machine> {
+        self.board("Atari 2600", atari_2600(controllers), A2600Session::cut)
+    }
+
     fn board<C: CoreSession + 'static>(
         &self,
         system: &'static str,
@@ -292,6 +319,7 @@ impl Host {
             core: RefCell::new(core),
             clock,
             record: self.0.clone(),
+            gun: None,
         })
     }
 
@@ -317,10 +345,39 @@ impl Host {
     }
 }
 
-/// Paddles in the left jack and a joystick in the right one.
-fn paddles() -> A2600Session {
+/// An Atari 2600 with a light gun in the right jack.
+fn light_gun(record: Record) -> Box<dyn Machine> {
     let config = a2600::Config {
-        controllers: [a2600::Controller::Paddles, a2600::Controller::Joystick],
+        controllers: [Controller::Joystick, Controller::LightGun],
+        ..a2600::Config::default()
+    };
+    let rom = vec![0xea; 4096];
+    let core = A2600Session::new(A2600Settings::new(config), rom.into(), None, INSTANCE).unwrap();
+    Box::new(Board {
+        system: "Atari 2600",
+        core: RefCell::new(core),
+        clock: A2600Session::cut,
+        record,
+        gun: Some((1, [34, 210])),
+    })
+}
+
+/// An Atari 7800 with a light gun in the left jack.
+fn light_gun_7800(record: Record) -> Box<dyn Machine> {
+    let mut config = a7800::Config::default();
+    config.cartridge.controllers[0] = cartridge::a7800::Controller::LightGun;
+    Box::new(Board {
+        system: "Atari 7800",
+        core: RefCell::new(A7800Session::dma_fixture(config, INSTANCE).unwrap()),
+        clock: A7800Session::cut,
+        record,
+        gun: Some((0, [16, 243])),
+    })
+}
+
+fn atari_2600(controllers: [Controller; 2]) -> A2600Session {
+    let config = a2600::Config {
+        controllers,
         ..a2600::Config::default()
     };
     let rom = vec![0xea; 4096];
@@ -328,6 +385,10 @@ fn paddles() -> A2600Session {
 }
 
 impl Opener for Host {
+    fn open_libretro(&mut self, _: &Path, _: &LoadRequest) -> Result<Box<dyn Machine>> {
+        Ok(Box::new(Hosted(self.0.clone())))
+    }
+
     fn open(&mut self, request: &LoadRequest) -> Result<Box<dyn Machine>> {
         Ok(match request.system.as_deref().unwrap() {
             "mcd" => self.cd_board(MCD_PROGRAM),
@@ -346,7 +407,11 @@ impl Opener for Host {
                         .unwrap();
                 self.board("Atari 2600", core, A2600Session::cut)
             }
-            "a26-paddles" => self.board("Atari 2600", paddles(), A2600Session::cut),
+            "a26-gun" => light_gun(self.0.clone()),
+            "a78-gun" => light_gun_7800(self.0.clone()),
+            "a26-paddles" => self.atari_2600([Controller::Paddles, Controller::Joystick]),
+            "a26-driving" => self.atari_2600([Controller::Driving; 2]),
+            "a26-keypads" => self.atari_2600([Controller::Keypad; 2]),
             "supercharger" => self.board("Atari 2600", supercharger(), A2600Session::cut),
             "a52" => {
                 let core = A5200Session::boot(
@@ -643,6 +708,274 @@ fn atari_2600_paddles_take_knobs_and_directions() {
 
     let (mut xegs, _) = open("a8");
     assert!(call(&mut xegs, "input.set", json!({"buttons":[],"knobs":[0, 0]})).is_err());
+}
+
+/// Issue #5364. `y` counts from the top of the picture, not of the field.
+#[test]
+fn atari_2600_light_gun_aims_at_a_pixel_of_the_picture() {
+    let (mut server, record) = open("a26-gun");
+    let mut set = |input: serde_json::Value| call(&mut server, "input.set", input);
+    let last = || record.borrow().events.last().cloned();
+    let sample = |x, y, offscreen, buttons| {
+        let input = GunInput {
+            x,
+            y,
+            offscreen,
+            buttons,
+        };
+        Some(HostEventKind::Gun {
+            port: 1,
+            secondary: false,
+            input,
+        })
+    };
+
+    let held = set(json!({"port":1,"buttons":["b"],"axes":{"x":80,"y":96}})).unwrap();
+    assert_eq!(held["axes"], json!({"x":80,"y":96}));
+    assert_eq!(held["buttons"], json!(["b"]));
+    assert_eq!(last(), sample(80, 130, false, 1));
+    for refused in [
+        json!({"x":160,"y":0}),
+        json!({"x":0,"y":210}),
+        json!({"x":0}),
+        json!({"x":0,"y":0,"z":0}),
+    ] {
+        assert!(set(json!({"port":1,"axes":refused})).is_err());
+    }
+    assert!(set(json!({"port":1,"buttons":["left"]})).is_err());
+    assert_eq!(last(), sample(80, 130, false, 1));
+    set(json!({"port":1,"axes":{"x":0,"y":0}})).unwrap();
+    assert_eq!(last(), sample(0, 34, false, 0));
+    // Without a place the gun points away from the screen.
+    set(json!({"port":1,"buttons":["b"]})).unwrap();
+    assert_eq!(last(), sample(0, 0, true, 1));
+    // The stick in the other jack has no place.
+    assert!(set(json!({"port":0,"axes":{"x":0,"y":0}})).is_err());
+}
+
+/// The 7800 takes the places of the 2600: 160 columns, also for a MARIA picture.
+#[test]
+fn atari_7800_light_gun_aims_at_a_pixel_of_the_picture() {
+    let (mut server, record) = open("a78-gun");
+    let mut set = |input: serde_json::Value| call(&mut server, "input.set", input);
+    let last = || record.borrow().events.last().cloned();
+    let sample = |x, y, offscreen, buttons| {
+        let input = GunInput {
+            x,
+            y,
+            offscreen,
+            buttons,
+        };
+        Some(HostEventKind::Gun {
+            port: 0,
+            secondary: false,
+            input,
+        })
+    };
+
+    set(json!({"buttons":["b"],"axes":{"x":159,"y":242}})).unwrap();
+    assert_eq!(last(), sample(159, 258, false, 1));
+    for refused in [json!({"x":160,"y":0}), json!({"x":0,"y":243})] {
+        assert!(set(json!({"axes":refused})).is_err());
+    }
+    assert!(set(json!({"buttons":["left"]})).is_err());
+    assert_eq!(last(), sample(159, 258, false, 1));
+    set(json!({"buttons":["b"]})).unwrap();
+    assert_eq!(last(), sample(0, 0, true, 1));
+}
+
+/// A libretro core that declares 160 x 200 pixels and shows 320 x 200.
+struct Hosted(Record);
+
+impl Machine for Hosted {
+    fn info(&self) -> MachineInfo {
+        MachineInfo {
+            system: "libretro".into(),
+            game: "fixture".into(),
+        }
+    }
+    fn cut(&self) -> Time {
+        Time {
+            domain: DomainId::Md,
+            edge: self.0.borrow().fields.len() as u64,
+        }
+    }
+    fn av_info(&self) -> Option<AvSummary> {
+        Some(AvSummary {
+            width: 160,
+            height: 200,
+            ..AvSummary::default()
+        })
+    }
+    fn input(&mut self, event: HostEvent) -> Result<()> {
+        self.0.borrow_mut().events.push(event.kind);
+        Ok(())
+    }
+    fn probe(&mut self, _: ProbeOperation) -> Result<()> {
+        Err(ToolError::new("A hosted core has no debugger."))
+    }
+    fn run_field(&mut self) -> Result<Option<StopReason>> {
+        self.0.borrow_mut().fields.push(Sample::default());
+        Ok(None)
+    }
+    fn picture(&mut self) -> Result<Picture> {
+        if self.0.borrow().fields.is_empty() {
+            return Err(ToolError::new("No picture yet."));
+        }
+        Ok(Picture {
+            width: 320,
+            height: 200,
+            rgb: vec![0; 320 * 200 * 3],
+        })
+    }
+    fn save_state(&mut self) -> Result<Vec<u8>> {
+        Ok(Vec::new())
+    }
+    fn load_state(&mut self, _: Vec<u8>) -> Result<()> {
+        Ok(())
+    }
+}
+
+/// Issue #5400. The host scales the gun by the size that the core declares.
+#[test]
+fn libretro_light_gun_aims_at_a_pixel_of_the_picture() {
+    let record = Record::default();
+    let mut server = Server::new(Box::new(Host(record.clone())));
+    let mut tool = |name: &str, input: serde_json::Value| call(&mut server, name, input);
+    let taken = || std::mem::take(&mut record.borrow_mut().events);
+    let pad = |port, buttons| HostEventKind::Pad { port, buttons };
+    let gun = |aim: Option<[u16; 2]>, buttons| {
+        let [x, y] = aim.unwrap_or_default();
+        HostEventKind::Gun {
+            port: 1,
+            secondary: false,
+            input: GunInput {
+                x,
+                y,
+                offscreen: aim.is_none(),
+                buttons,
+            },
+        }
+    };
+    let open = json!({"system":"libretro","core":"demo","rom":"-"});
+    tool("session.open", open).unwrap();
+
+    // A port without `axes` is a pad.
+    tool("input.set", json!({"port":1,"buttons":["b"]})).unwrap();
+    assert_eq!(taken(), [pad(1, 1)]);
+    tool("state.save", json!({"slot":"pad"})).unwrap();
+    // Before the first picture, the limits are what the core declares.
+    let refused = tool("input.set", json!({"port":1,"axes":{"x":160,"y":0}})).unwrap_err();
+    assert!(refused.contains("x (0 through 159)"), "{refused}");
+    tool("run.step_frames", json!({"frames":1})).unwrap();
+    for refused in [
+        json!({"x":320,"y":0}),
+        json!({"x":0,"y":200}),
+        json!({"x":0}),
+    ] {
+        let error = tool("input.set", json!({"port":1,"axes":refused})).unwrap_err();
+        assert!(
+            error.contains("x (0 through 319) and y (0 through 199)"),
+            "{error}"
+        );
+    }
+    assert!(taken().is_empty());
+
+    let aimed = json!({"port":1,"buttons":["b"],"axes":{"x":319,"y":96}});
+    let held = tool("input.set", aimed).unwrap();
+    assert_eq!(held["axes"], json!({"x":319,"y":96}));
+    assert_eq!(taken(), [pad(1, 0), gun(Some([159, 96]), 1)]);
+    tool("input.set", json!({"port":1,"axes":{"x":80,"y":0}})).unwrap();
+    assert_eq!(taken(), [pad(1, 0), gun(Some([40, 0]), 0)]);
+    // Without a place the gun points away from the screen, also from a slot.
+    tool("input.set", json!({"port":1,"buttons":["b","start"]})).unwrap();
+    assert_eq!(taken(), [pad(1, 8), gun(None, 1)]);
+    tool("state.load", json!({"slot":"pad"})).unwrap();
+    assert_eq!(taken(), [pad(1, 0), gun(None, 1)]);
+    tool("input.set", json!({"port":0,"buttons":["b"]})).unwrap();
+    assert_eq!(taken(), [pad(0, 1)]);
+}
+
+/// Issues #5363 and #5388. The first step is there at once, and then one comes
+/// every four fields.
+#[test]
+fn atari_2600_driving_controllers_turn_while_a_direction_is_held() {
+    for port in [0, 1] {
+        let (mut server, record) = open("a26-driving");
+        let mut tool = |name: &str, input: serde_json::Value| call(&mut server, name, input);
+        let taken = || std::mem::take(&mut record.borrow_mut().events);
+        let wheel = |steps, fire| HostEventKind::AtariDriving { port, steps, fire };
+
+        // Two calls at one cut do not turn it.
+        for _ in 0..2 {
+            let held = json!({"port":port,"buttons":["right","b"]});
+            tool("input.set", held).unwrap();
+        }
+        assert_eq!(taken(), [wheel(1, true), wheel(0, true)]);
+        tool("run.step_frames", json!({"frames":3})).unwrap();
+        assert!(taken().is_empty());
+        tool("run.step_frames", json!({"frames":1})).unwrap();
+        assert_eq!(taken(), [wheel(1, true)]);
+        // A slot has the rhythm of what is held: to load it makes no step.
+        tool("run.step_frames", json!({"frames":2})).unwrap();
+        tool("state.save", json!({"slot":"held"})).unwrap();
+        for _ in 0..2 {
+            tool("state.load", json!({"slot":"held"})).unwrap();
+            assert_eq!(taken(), [wheel(0, true)]);
+            tool("run.step_frames", json!({"frames":1})).unwrap();
+            assert!(taken().is_empty());
+            tool("run.step_frames", json!({"frames":1})).unwrap();
+            assert_eq!(taken(), [wheel(1, true)]);
+        }
+        // A release and a new press step at once.
+        tool("input.set", json!({"port":port,"buttons":[]})).unwrap();
+        tool("run.step_frames", json!({"frames":1})).unwrap();
+        tool("input.set", json!({"port":port,"buttons":["right"]})).unwrap();
+        assert_eq!(taken(), [wheel(0, false), wheel(1, false)]);
+        let left = json!({"port":port,"buttons":["left"],"hold_frames":2,"wait_frames":2});
+        tool("input.tap", left).unwrap();
+        assert_eq!(taken(), [wheel(-1, false), wheel(0, false)]);
+        // The keys of a keypad are not on this device.
+        assert!(tool("input.set", json!({"port":port,"buttons":["5"]})).is_err());
+    }
+}
+
+/// Issue #5363.
+#[test]
+fn atari_2600_keypads_take_their_twelve_keys() {
+    let keys = ["1", "2", "3", "4", "5", "6", "7", "8", "9", "*", "0", "#"];
+    for port in [0, 1] {
+        let (mut server, record) = open("a26-keypads");
+        let mut tool = |name: &str, input: serde_json::Value| call(&mut server, name, input);
+        let last = || record.borrow().events.last().cloned();
+        let rows = |rows| Some(HostEventKind::AtariKeypad { port, rows });
+
+        for (place, key) in keys.into_iter().enumerate() {
+            let held = tool("input.set", json!({"port":port,"buttons":[key]})).unwrap();
+            assert_eq!(held["buttons"], json!([key]));
+            assert_eq!(held["mask"], 0);
+            let mut down = [0; 4];
+            down[place / 3] = 1 << (place % 3);
+            assert_eq!(last(), rows(down), "{key}");
+        }
+        tool("input.key", json!({"port":port,"key":"1"})).unwrap();
+        assert_eq!(last(), rows([1, 0, 0, 4]));
+        tool(
+            "input.key",
+            json!({"port":port,"key":"hash","pressed":false}),
+        )
+        .unwrap();
+        assert_eq!(last(), rows([1, 0, 0, 0]));
+        for refused in [json!(["b"]), json!(["5", "b"]), json!(["12"])] {
+            let refused = json!({"port":port,"buttons":refused});
+            assert!(tool("input.set", refused).is_err());
+        }
+        tool("input.set", json!({"port":port,"buttons":[]})).unwrap();
+        assert_eq!(last(), rows([0; 4]));
+    }
+    // A joystick has no keys.
+    let (mut server, _) = open("a26");
+    assert!(call(&mut server, "input.key", json!({"key":"1"})).is_err());
 }
 
 #[test]

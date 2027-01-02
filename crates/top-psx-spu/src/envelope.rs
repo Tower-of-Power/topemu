@@ -193,11 +193,18 @@ impl Volume {
     }
 
     /// Advances by one sample under the value of the register (note 8).
+    #[inline]
     pub(crate) const fn step(&mut self, control: u16) {
         if control & 0x8000 == 0 {
             self.level = (control << 1) as i16;
-            return;
+        } else {
+            self.sweep(control);
         }
+    }
+
+    /// Advances a sweep by one sample.
+    #[inline(never)]
+    const fn sweep(&mut self, control: u16) {
         let exponential = control & 0x4000 != 0;
         let falling = control & 0x2000 != 0;
         let inverted = control & 0x1000 != 0;

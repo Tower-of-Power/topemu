@@ -78,6 +78,15 @@ impl Raster {
         }
     }
 
+    /// Dots of one line, blank included.
+    #[must_use]
+    pub const fn line_dots(self) -> u16 {
+        match self {
+            Self::Single240 => 443,
+            Self::Single224 | Self::Dual224 | Self::Dual240 => 512,
+        }
+    }
+
     #[must_use]
     pub const fn visible_lines(self) -> u16 {
         match self {
@@ -132,11 +141,35 @@ pub struct Profile {
 }
 
 impl Profile {
-    /// Strikers 1945 II, the first supported set.
+    /// Strikers 1945 II. Sol Divide and Space Bomber have the same one.
     pub const S1945II: Self = Self {
         board: BoardKind::Ps3V1,
         raster: Raster::Single224,
         harness: Harness::Joystick,
+    };
+
+    pub const DARAKU: Self = Self {
+        harness: Harness::FourButton,
+        ..Self::S1945II
+    };
+
+    /// Gunbird 2 and Strikers 1945 III.
+    pub const GUNBIRD2: Self = Self {
+        board: BoardKind::Ps5,
+        ..Self::S1945II
+    };
+
+    /// Dragon Blaze and Gunbarich.
+    pub const DRAGNBLZ: Self = Self {
+        board: BoardKind::Ps5V2,
+        ..Self::S1945II
+    };
+
+    /// Both revisions of Tetris The Absolute The Grand Master 2.
+    pub const TGM2: Self = Self {
+        board: BoardKind::Ps5V2,
+        raster: Raster::Single240,
+        harness: Harness::FourWay,
     };
 
     /// # Errors
@@ -260,6 +293,22 @@ mod tests {
         assert_eq!(
             new(BoardKind::Ps3V1, Raster::Single224, Harness::Joystick),
             Ok(Profile::S1945II)
+        );
+        assert_eq!(
+            new(BoardKind::Ps3V1, Raster::Single224, Harness::FourButton),
+            Ok(Profile::DARAKU)
+        );
+        assert_eq!(
+            new(BoardKind::Ps5, Raster::Single224, Harness::Joystick),
+            Ok(Profile::GUNBIRD2)
+        );
+        assert_eq!(
+            new(BoardKind::Ps5V2, Raster::Single224, Harness::Joystick),
+            Ok(Profile::DRAGNBLZ)
+        );
+        assert_eq!(
+            new(BoardKind::Ps5V2, Raster::Single240, Harness::FourWay),
+            Ok(Profile::TGM2)
         );
     }
 }
