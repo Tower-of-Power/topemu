@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: MPL-2.0
 use super::*;
-use top_core::arcade::{CabinetSwitches, REGISTRY, assemble_regions, test_board::GAME};
+use top_core::arcade::{
+    CabinetSwitches, REGISTRY, assemble_regions, drivers::psikyo_sh2::DIAGNOSTIC as PSIKYO,
+    test_board::GAME,
+};
 use top_host_api::{AddressSpace, AudioSink, Effect, EffectSink, SourceId};
 pub(super) fn boot(dips: &[u8]) -> Result<ArcadeSession, top_state::StateError> {
     let regions = assemble_regions(&REGISTRY.resolve(GAME.set).unwrap(), &[][..]).unwrap();
@@ -355,6 +358,60 @@ fn sprint_drivers_have_a_wheel_and_a_pedal_each() {
 }
 
 #[test]
+fn skate_stick_and_police_car_are_devices_of_the_first_port() {
+    let programs = atarisy2::diagnostic_programs();
+    let [a, b, c, d] = programs.each_ref().map(Vec::as_slice);
+    let regions = assemble_regions(
+        &REGISTRY.resolve(atarisy2::DIAGNOSTIC.set).unwrap(),
+        &[("boot", a), ("main", b), ("sound", c), ("vectors", d)][..],
+    )
+    .unwrap();
+    for (game, id, axes, rest, counts, size, aspect) in [
+        (
+            &atarisy2::SEVEN20,
+            STICK,
+            [0xff, 0x80],
+            [0x80, 0x80],
+            [2, 12],
+            (512, 384),
+            ratio(4, 3),
+        ),
+        (
+            &atarisy2::APB,
+            POLICE_CAR,
+            [0xff, 0x3f],
+            [0x80, 0],
+            [4, 0xff],
+            (384, 512),
+            ratio(3, 4),
+        ),
+    ] {
+        let mut session =
+            ArcadeSession::boot(game, &regions, &[0, 0], None, NonZeroU64::MIN).unwrap();
+        let av = session.av_info();
+        assert_eq!(((av.width, av.height), av.aspect), (size, aspect));
+        assert_eq!(session.integrity().options.len(), 8);
+        assert_eq!((session.device(0), session.device(1)), (Some(id), None));
+        assert!(session.devices(0).iter().any(|device| device.id == id));
+        let path = DevicePath::port(0);
+        session.controls(path).unwrap().validate().unwrap();
+        assert_eq!(session.device_state(path).unwrap().axes[..2], rest);
+        let mut input = DeviceInput {
+            actions: 1 << 5,
+            ..DeviceInput::default()
+        };
+        input.axes[..2].copy_from_slice(&axes);
+        push(&mut session, HostEventKind::Device { path, input }).unwrap();
+        assert_eq!(session.device_state(path).unwrap(), input);
+        run(&mut session, 1);
+        let ArcadeMachine::AtariSystem2(cabinet) = session.system.machine() else {
+            panic!("wrong board");
+        };
+        assert_eq!(cabinet.counts()[..2], counts);
+    }
+}
+
+#[test]
 fn a_monitor_on_its_side_is_taller_than_wide() {
     use top_core::arcade::ScreenOrientation::{Rot90, Rot270};
 
@@ -365,6 +422,7 @@ fn a_monitor_on_its_side_is_taller_than_wide() {
         ("blokpong", Rot90, ratio(3, 4)),
         ("waidrive", Rot90, ratio(3, 4)),
         ("ikaruga", Rot90, ratio(3, 4)),
+        ("apb", Rot90, ratio(3, 4)),
         ("frogger", Rot270, ratio(7, 8)),
     ] {
         let driver = REGISTRY.game(name).unwrap().driver;
@@ -405,18 +463,19 @@ fn cps2_pcm_indices_and_picture_survive_restore() {
     assert_eq!(next.frames, replay.frames);
 }
 
-#[test]
-fn psikyo_portrait_controls_and_eeprom_survive_restore() {
-    use top_core::arcade::{drivers::psikyo_sh2::DIAGNOSTIC, romset::psikyo_sh2 as sets};
-
-    let program = sets::diagnostic_program();
+fn psikyo_session() -> ArcadeSession {
+    let program = top_core::arcade::romset::psikyo_sh2::diagnostic_program();
     let regions = assemble_regions(
-        &REGISTRY.resolve(DIAGNOSTIC.set).unwrap(),
+        &REGISTRY.resolve(PSIKYO.set).unwrap(),
         &[("program", program.as_slice())][..],
     )
     .unwrap();
-    let mut session =
-        ArcadeSession::boot(&DIAGNOSTIC, &regions, &[1], None, NonZeroU64::MIN).unwrap();
+    ArcadeSession::boot(&PSIKYO, &regions, &[1], None, NonZeroU64::MIN).unwrap()
+}
+
+#[test]
+fn psikyo_portrait_controls_and_eeprom_survive_restore() {
+    let mut session = psikyo_session();
     assert_eq!(session.value("arcade_region"), Some("world"));
     assert_eq!(session.schema().len(), 1);
     let av = session.av_info();
@@ -443,7 +502,7 @@ fn psikyo_portrait_controls_and_eeprom_survive_restore() {
         assert_eq!(pixel, expected.to_ne_bytes(), "dot {i}");
     }
     let portrait = picture.pixels.to_vec();
-    let eeprom = cabinet_save(&DIAGNOSTIC).unwrap();
+    let eeprom = cabinet_save(&PSIKYO).unwrap();
     let image = session.saves().image(eeprom).unwrap();
     assert_eq!((image.len(), image[4], image[5]), (256, 0xa5, 0x5a));
 
@@ -744,6 +803,12 @@ fn cps3_balanced_is_the_same_machine() {
 #[test]
 fn system32_balanced_is_the_same_machine() {
     balanced_keeps_picture_sound_state_and_identity(|| synthetic("spidmanu"), 0xf0f, 2);
+}
+
+#[test]
+fn psikyo_balanced_is_the_same_machine() {
+    let up = PlayerInput::UP.into();
+    balanced_keeps_picture_sound_state_and_identity(psikyo_session, 1 | 256, up);
 }
 
 #[test]

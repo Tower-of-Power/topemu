@@ -29,7 +29,7 @@ const SWITCH_BANK: DipBank = DipBank {
     switches: &top_arcade::active_low_switches(0xff),
 };
 
-// The CP System II cabinets join these below.
+// The CP System II and III cabinets join these below.
 const LISTED: DriverRegistry = DriverRegistry {
     games: &[
         test_board::GAME,
@@ -48,10 +48,6 @@ const LISTED: DriverRegistry = DriverRegistry {
         cps1::SF2KORYU,
         cps2::GAME,
         cps3::TEST,
-        cps3::SFIII3,
-        cps3::SFIII3N,
-        cps3::JOJOBA,
-        cps3::JOJOBAR1,
         frogger::GAME,
         frogger::SEGA_1,
         frogger::SEGA_2,
@@ -126,6 +122,21 @@ const LISTED: DriverRegistry = DriverRegistry {
         atarisy2::CSPRINTF,
         atarisy2::CSPRINTS,
         atarisy2::CSPRINTS1,
+        atarisy2::SEVEN20,
+        atarisy2::SEVEN20R3,
+        atarisy2::SEVEN20R2,
+        atarisy2::SEVEN20R1,
+        atarisy2::SEVEN20G,
+        atarisy2::SEVEN20GR1,
+        atarisy2::APB,
+        atarisy2::APB6,
+        atarisy2::APB5,
+        atarisy2::APB4,
+        atarisy2::APB3,
+        atarisy2::APB2,
+        atarisy2::APB1,
+        atarisy2::APBG,
+        atarisy2::APBF,
         atarisy2::DIAGNOSTIC,
         psikyo_sh2::S1945II,
     ],
@@ -140,15 +151,15 @@ const LISTED: DriverRegistry = DriverRegistry {
     ],
 };
 
-static GAMES: [GameDef; LISTED.games.len() + cps2::GAMES.len()] =
-    joined([LISTED.games, cps2::GAMES]);
+static GAMES: [GameDef; LISTED.games.len() + cps2::GAMES.len() + cps3::GAMES.len()] =
+    joined([LISTED.games, cps2::GAMES, cps3::GAMES]);
 
 pub static REGISTRY: DriverRegistry = DriverRegistry {
     games: &GAMES,
     auxiliary: LISTED.auxiliary,
 };
 
-const fn joined<const N: usize>(lists: [&[GameDef]; 2]) -> [GameDef; N] {
+const fn joined<const N: usize>(lists: [&[GameDef]; 3]) -> [GameDef; N] {
     let mut games = [test_board::GAME; N];
     let (mut list, mut to) = (0, 0);
     while list < lists.len() {
@@ -229,6 +240,7 @@ impl ArcadeMachine {
         match self {
             Self::Cps3(c) => c.board.balanced(),
             Self::System32(c) => c.board.balanced(),
+            Self::PsikyoSh2(c) => c.board.balanced(),
             _ => false,
         }
     }

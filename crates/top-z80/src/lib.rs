@@ -1282,10 +1282,13 @@ mod operands;
 mod selectors;
 mod state;
 mod tables;
+mod turn;
 
 pub use state::{
     DebugPokeError, DebugRegister, Registers, Silicon, Z80, Z80Config, Z80Inputs, Z80State,
 };
+
+pub use turn::Turn;
 
 pub use tables::{
     Act, Cond, DECODE, EDGE_LIST, ENTRIES, Kind, MICRO_OPS, NODE_EDGES, SPECIAL, TIMINGS,
