@@ -135,6 +135,7 @@ impl<'a, const DIRECT: bool> AdapterWindow<'a, DIRECT> {
         &mut self,
         chips: &mut Chips,
         at: u64,
+        addr: Option<u32>,
         exec: &mut crate::Execution<'_, X>,
     ) {
         // A rounded wait can precede a strobe that already ended this window.
@@ -143,7 +144,7 @@ impl<'a, const DIRECT: bool> AdapterWindow<'a, DIRECT> {
             && self.changes.reset.is_none()
             && self.changes.map_changed.is_none()
         {
-            x.offer(self.map, chips, at, self.main_service, exec);
+            x.offer(self.map, chips, at, addr, self.main_service, exec);
         }
     }
     pub(super) fn adapter_effect(
@@ -830,9 +831,10 @@ impl<const DIRECT: bool, const PRO: bool> SlotHooks for AdapterEdge<'_, '_, DIRE
         &mut self,
         chips: &mut Chips,
         at: u64,
+        addr: Option<u32>,
         exec: &mut crate::Execution<'_, X>,
     ) {
-        self.window.md_wait(chips, at, exec);
+        self.window.md_wait(chips, at, addr, exec);
     }
     fn window_end(&self) -> u64 {
         self.window.window_end()
@@ -1272,7 +1274,7 @@ mod tests {
             assert_eq!(exec.exec.obs.0, (1 << 3) | (1 << 4), "{addr:x}");
             adapter.apply((), route, &req, edge);
             assert_eq!(adapter.window_end(), edge + 1);
-            adapter.md_wait(edge / clock * clock, &mut exec);
+            adapter.md_wait(edge / clock * clock, Some(addr), &mut exec);
             assert_eq!(m.slot.island.next_main_service(), 0, "{addr:x}");
             for chip in 0..2 {
                 assert!(m.slot.island.play_clock(chip) >= edge, "{addr:x}");

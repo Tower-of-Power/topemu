@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Cooperative 32X board. The MD waits while the two SHs take turns.
 //!
-//! **Accepted cadence** (ADR-0012, cartridge Play amendments, ares interpreter).
+//! **Accepted cadence** (ADR-0012, cartridge Play amendments, ares recompiler).
 //! `run_cooperative` replaces `driver::Serial::run_adapter` on an unwired
 //! contract B/3 firmware boot with strict mode and the development peer
 //! profile off. Synthetic endpoints bypass this dispatch. At cold power a
@@ -9,13 +9,38 @@
 //! After that, even inspection resumes the saved board. To compare with the
 //! model, cold boot the same inputs under global Exact.
 //!
-//! The SH charge endpoints check the peer every 10 clocks and Main every
-//! 50. Main offers catch-up at the first eligible bus wait after 14 Main
-//! clocks. COMM, RV retries and blocked palette accesses retain their forced
-//! service points. CD selects its own profile in `x32cd::driver` and uses
-//! 10 Main clocks. See `cartridge_comm_round_trip_matches_serial` for the
-//! shared guest result and `cartridge_schedule_survives_policy_and_restore`
-//! for continuation ownership.
+//! One SH runs for up to [`PEER`] clocks before it lets the other run. Three
+//! rules keep what the two CPUs and Main can see of each other in order:
+//!
+//! 1. **Shared registers.** A CPU that reaches `$4000–$43FF` (interrupt and
+//!    DREQ registers, COMM, PWM, VDP registers, palette) pays for the access,
+//!    then gives up the turn, and only then does the access. Both CPUs
+//!    therefore see these registers in the order of their clocks.
+//! 2. **Device events.** A turn ends just after the next raster, latch, switch
+//!    or PWM edge, so no CPU samples its interrupts behind an edge that the
+//!    other has passed. An event that a CPU programs inside its own turn can
+//!    take effect up to one turn early for the other.
+//! 3. **Main.** At the first eligible bus wait, Main lets the SHs catch up
+//!    when its request is for `$A15100–$A153FF` and they are
+//!    [`MainService::near`] clocks behind, and for any other request when they
+//!    are [`MainService::far`] clocks behind. Writes to `$A15100–$A15107`, RV
+//!    retries, blocked palette accesses and the end of a run always do it.
+//!
+//! **The end of a run is part of the schedule.** Both SHs reach it before it
+//! returns, and the turns after it start there. The same input therefore gives
+//! the same result only with the same run ends. Every host runs to the end of
+//! the field, so a save, a load or a rewind between fields changes nothing. An
+//! armed debugger on a cartridge (breakpoint, trace, code and data log) ends a
+//! run on every line and at each stop, so a race below can have another winner
+//! than without it. See `a_field_end_is_the_only_cut_of_a_race`.
+//!
+//! What stays approximate: two CPUs that race for the same word of SDRAM or of
+//! the frame buffer without a shared register can see each other up to one
+//! turn late, and the sound CPU can see COMM and PWM up to `far` clocks late.
+//! CD selects its own service in `x32cd::driver`. See
+//! `cartridge_comm_round_trip_matches_serial` for the shared guest result and
+//! `cartridge_schedule_survives_policy_and_restore` for continuation
+//! ownership.
 //!
 //! **Approximate board rules.** The legacy demand interpreter completes
 //! direct SDRAM operands without the serial pair's wait or arbitration.
@@ -29,6 +54,7 @@ use super::turn::Turns;
 use super::{
     S32xMachine, XIsland, XLink,
     map::{CartridgeSlot, Comm, Map},
+    pair::PEER,
     pwm::Pwm,
     video::Video,
 };
@@ -77,16 +103,31 @@ impl CartridgeSchedule {
     }
 }
 
-/// Main wait service cadence fixed by the machine composition.
+/// Main wait service cadence fixed by the machine composition, in Main clocks
+/// since the last service.
 #[derive(Clone, Copy)]
-pub(crate) struct MainService(u8);
+pub(crate) struct MainService {
+    /// Before a request for the registers that Main shares with the SHs.
+    near: u8,
+    /// Before any other request. 66 Main clocks are one SH turn.
+    far: u8,
+}
 
 impl MainService {
-    pub(crate) const CARTRIDGE: Self = Self(14);
-    pub(crate) const CD: Self = Self(10);
+    pub(crate) const CARTRIDGE: Self = Self { near: 14, far: 66 };
+    pub(crate) const CD: Self = Self { near: 10, far: 66 };
 
-    fn period_ticks(self) -> u64 {
-        u64::from(self.0) * u64::from(top_time::M68000_TICKS)
+    fn ticks(clocks: u8) -> u64 {
+        u64::from(clocks) * u64::from(top_time::M68000_TICKS)
+    }
+
+    /// How long after the saved deadline, which is the near one, a request
+    /// waits for the service.
+    fn slack(self, address: Option<u32>) -> u64 {
+        match address {
+            Some(address) if (0xa1_5100..=0xa1_53ff).contains(&(address & 0xff_ffff)) => 0,
+            _ => Self::ticks(self.far - self.near),
+        }
     }
 
     pub(crate) fn play_identity(self, fast_cartridge_rom: bool) -> alloc::string::String {
@@ -96,8 +137,9 @@ impl MainService {
             ""
         };
         alloc::format!(
-            "cooperative/3;sh=scalar;md={};peer=10;sh-md=50;fifo=8{suffix}",
-            self.0
+            "cooperative/4;sh=scalar;md={}/{};peer={PEER};fifo=8{suffix}",
+            self.near,
+            self.far
         )
     }
 }
@@ -237,12 +279,12 @@ impl Default for Devices {
 
 impl State {
     #[inline]
-    fn reload_on_wait(&mut self, at: u64, service: MainService) -> bool {
-        if at < self.next_md {
+    fn reload_on_wait(&mut self, at: u64, address: Option<u32>, service: MainService) -> bool {
+        if at < self.next_md || at < self.next_md + service.slack(address) {
             return false;
         }
         // Reload from this wait, discarding overshoot.
-        self.next_md = at + service.period_ticks();
+        self.next_md = at + MainService::ticks(service.near);
         true
     }
 
@@ -250,7 +292,7 @@ impl State {
         let d = &self.devices;
         self.turns.valid(cut)
             && cut
-                .checked_add(service.period_ticks())
+                .checked_add(MainService::ticks(service.near))
                 .is_some_and(|latest| self.next_md <= latest)
             && d.head < 8
             && d.used <= 8
@@ -536,12 +578,13 @@ impl XIsland {
         map: &mut Map,
         host: &mut impl Host,
         at: u64,
+        address: Option<u32>,
         service: MainService,
         exec: &mut Execution<'_, impl Exec>,
     ) {
         #[cfg(test)]
         exec.path_hit(crate::exec::SchedulerPath::X32MainWait);
-        if self.cooperative.reload_on_wait(at, service) {
+        if self.cooperative.reload_on_wait(at, address, service) {
             #[cfg(test)]
             exec.path_hit(crate::exec::SchedulerPath::X32MainService);
             #[cfg(test)]
@@ -597,6 +640,8 @@ impl XIsland {
             .catch_up(at, |chip, state, start, end| {
                 board.dev.turn_cursor = start;
                 board.clock(start);
+                // Both CPUs reach the next event before either runs past it.
+                let end = end.min(board.quiet_until().saturating_add(1));
                 let outcome = self.pair.direct_turn(
                     chip,
                     state,
@@ -859,24 +904,28 @@ mod tests {
 
     #[test]
     fn main_service_reloads_at_the_first_eligible_wait() {
-        for (service, period) in [(MainService::CARTRIDGE, 294), (MainService::CD, 210)] {
-            let mut state = State::default();
-            assert!(state.reload_on_wait(0, service));
-            assert_eq!(state.next_md, period);
-
-            let mut early = state;
-            assert!(!early.reload_on_wait(period - 1, service));
-            assert_eq!(early.next_md, period);
-
-            for wait in [period, period + 1, period + 84] {
-                let mut due = state;
-                assert!(due.reload_on_wait(wait, service));
-                assert_eq!(due.next_md, wait + period);
+        let shared = [0xa1_5100_u32, 0xa1_5120, 0xa1_5130, 0xa1_53ff].map(Some);
+        let other = [Some(0xa1_50ff), Some(0xa1_5400), Some(0x84_0000), None];
+        for (service, near, far) in [
+            (MainService::CARTRIDGE, 294, 1_386),
+            (MainService::CD, 210, 1_386),
+        ] {
+            for (addresses, due) in [(shared, near), (other, far)] {
+                for address in addresses {
+                    let mut state = State {
+                        next_md: near,
+                        ..State::default()
+                    };
+                    assert!(!state.reload_on_wait(due - 1, address, service));
+                    assert_eq!(state.next_md, near);
+                    for wait in [due, due + 1, due + 84] {
+                        let mut late = state;
+                        assert!(late.reload_on_wait(wait, address, service));
+                        assert_eq!(late.next_md, wait + near);
+                    }
+                }
             }
         }
-        let mut state = State::default();
-        assert!(state.reload_on_wait(84, MainService::CD));
-        assert_eq!(state.next_md, 294);
     }
 
     #[test]
@@ -896,24 +945,85 @@ mod tests {
     }
 
     #[test]
-    fn cartridge_main_service_preserves_both_play_identity_strings() {
+    fn play_identity_names_the_schedule_of_each_board() {
         assert_eq!(
             MainService::CARTRIDGE.play_identity(false).as_bytes(),
-            b"cooperative/3;sh=scalar;md=14;peer=10;sh-md=50;fifo=8"
+            b"cooperative/4;sh=scalar;md=14/66;peer=200;fifo=8"
         );
         assert_eq!(
             MainService::CARTRIDGE.play_identity(true).as_bytes(),
-            b"cooperative/3;sh=scalar;md=14;peer=10;sh-md=50;fifo=8;cart-rom=fast"
+            b"cooperative/4;sh=scalar;md=14/66;peer=200;fifo=8;cart-rom=fast"
         );
         assert_eq!(
             MainService::CD.play_identity(false).as_bytes(),
-            b"cooperative/3;sh=scalar;md=10;peer=10;sh-md=50;fifo=8"
+            b"cooperative/4;sh=scalar;md=10/66;peer=200;fifo=8"
         );
     }
 
     #[test]
+    fn a_state_of_another_schedule_is_refused_in_both_forms() {
+        use crate::exec::Composition;
+        use top_state::{MachineIdentity, StateError, Synced, file};
+
+        let build = || {
+            System::<S32x>::load_cartridge(
+                MdBoard::EARLY_NTSC,
+                Image::from_raw(vec![0; 0x200].into()),
+                Box::default(),
+                MdOptions::default(),
+                echo_firmware(),
+                NonZeroU64::MIN,
+            )
+            .unwrap()
+        };
+        let mut live = build();
+        run(&mut live, &mut Play, 6_000);
+        let before = hash(&mut live);
+
+        // The same cartridge, built by a version with another schedule.
+        let mut sys = build().machine.sys;
+        sys.config.main_service = MainService { near: 14, far: 50 };
+        let fingerprint = sys.config.fingerprint();
+        let older = System::<S32x>::new(
+            Synced::new(
+                sys,
+                NonZeroU64::MIN,
+                &MachineIdentity {
+                    fingerprint,
+                    behaviour_epoch: live.behaviour_epoch() - 1,
+                    tables: S32x::table(TableKind::Fast).fingerprint(),
+                    continuations: &crate::cpu_identity::continuation_identity(),
+                    host_event_capacity: crate::md::HOST_CAPACITY,
+                },
+            )
+            .unwrap(),
+        );
+
+        let mut tools = older.file_tools(0).unwrap();
+        let mut bytes = vec![0; tools.size_bound()];
+        let len = older.save_file(&mut bytes, &mut tools).unwrap();
+        let mut tools = live.file_tools(0).unwrap();
+        assert_eq!(
+            live.load_file(&bytes[..len], &mut tools),
+            Err(file::Error::Identity("32X Play timing"))
+        );
+
+        let mut bytes = vec![0; older.positional_len()];
+        older
+            .encode(&mut bytes, &mut older.state_scratch())
+            .unwrap();
+        let mut scratch = live.state_scratch();
+        assert_eq!(live.decode(&bytes, &mut scratch), Err(StateError::Layout));
+        assert_eq!(hash(&mut live), before);
+    }
+
+    #[test]
     fn main_service_waits_out_an_overdue_vdp_dma_gap() {
-        for (service, period) in [(MainService::CARTRIDGE, 294), (MainService::CD, 210)] {
+        let period = |clocks| clocks * u64::from(top_time::M68000_TICKS);
+        for (service, near) in [
+            (MainService::CARTRIDGE, period(14)),
+            (MainService::CD, period(10)),
+        ] {
             let mut cart = vec![0; 0x200];
             cart[..8].copy_from_slice(&[0, 0xff, 0xff, 0xf0, 0, 0, 2, 0]);
             // Copy 512 words into VRAM with the display enabled.
@@ -941,46 +1051,45 @@ mod tests {
             system.machine.sys.config.main_service = service;
             let mut trace = CountPlay::default();
             let clock = u64::from(top_time::M68000_TICKS);
-            let mut last_wait_cut = 6_000;
-            run(&mut system, &mut trace, last_wait_cut);
-            let gap_end = (last_wait_cut + clock..12_000)
-                .step_by(usize::try_from(clock).unwrap())
-                .find(|&cut| {
-                    let deadline = system.machine.sys.slot.island.cooperative.next_md;
-                    trace.0.get_mut().clear();
-                    run(&mut system, &mut trace, cut);
-                    let machine = &system.machine.sys;
-                    assert!(machine.md.vdp_dma_holds_main());
-                    assert!(machine.slot.island.cooperative.active);
-                    if trace.0.get_mut().contains(&SchedulerPath::X32MainWait) {
-                        last_wait_cut = cut;
-                        return false;
+            let first = 6_000;
+            run(&mut system, &mut trace, first);
+            let (mut services, mut early) = (0, 0);
+            for cut in (first + clock..12_000).step_by(usize::try_from(clock).unwrap()) {
+                let saved = system.machine.sys.slot.island.cooperative.next_md;
+                // An acquired bus presents no address, so it waits for the
+                // longer of the two periods.
+                let due = saved + period(66) - near;
+                trace.0.get_mut().clear();
+                run(&mut system, &mut trace, cut);
+                let machine = &system.machine.sys;
+                assert!(machine.md.vdp_dma_holds_main());
+                assert!(machine.slot.island.cooperative.active);
+                let next = machine.slot.island.cooperative.next_md;
+                let hits = trace.0.get_mut();
+                match hits
+                    .iter()
+                    .filter(|&&path| path == SchedulerPath::X32MainService)
+                    .count()
+                {
+                    0 => {
+                        // The end of each run lets the SHs catch up too, but
+                        // it is not a Main wait.
+                        assert_eq!(next, saved);
+                        if hits.contains(&SchedulerPath::X32MainWait) {
+                            // A wait is sampled on the Main clock before it.
+                            assert!(cut < due + 2 * clock);
+                            early += 1;
+                        }
                     }
-                    assert_eq!(machine.slot.island.cooperative.next_md, deadline);
-                    cut - last_wait_cut > period && deadline < cut
-                })
-                .expect("DMA spans a full service period without an eligible wait");
-
-            // Stop just past the first eligible wait. A held-bus wait is
-            // sampled on the preceding Main clock edge.
-            let after_wait = (gap_end + 1..12_000)
-                .find(|&cut| {
-                    run(&mut system, &mut trace, cut);
-                    trace.0.get_mut().contains(&SchedulerPath::X32MainWait)
-                })
-                .expect("Main resumes wait checks after the DMA gap");
-            let offers = trace
-                .0
-                .get_mut()
-                .iter()
-                .filter(|&&path| path == SchedulerPath::X32MainService)
-                .count();
-            assert_eq!(offers, 1);
-            let wait = (after_wait - 1) / clock * clock;
-            assert_eq!(
-                system.machine.sys.slot.island.cooperative.next_md,
-                wait + period
-            );
+                    1 => {
+                        let wait = next - near;
+                        assert!(wait >= due && wait < cut && cut <= wait + 2 * clock);
+                        services += 1;
+                    }
+                    n => panic!("{n} services in one Main clock"),
+                }
+            }
+            assert!(services > 1 && early > 0, "{services} {early}");
         }
     }
 
@@ -1155,6 +1264,84 @@ mod tests {
             );
             assert_eq!(hash(&mut system), expected);
         }
+    }
+
+    /// Both SHs add to one SDRAM word with no shared register between them, so
+    /// each sum shows the order of the turns.
+    fn sdram_race() -> System<S32x> {
+        fn add<const N: usize>(step: u8) -> Box<[u8; N]> {
+            let mut rom = sh_loop_rom();
+            // MOV.L @(3,PC),R1 / loop: MOV.L @R1,R0 / ADD #step,R0 /
+            // MOV.L R0,@R1 / BRA loop / ADD R0,R2
+            rom[0x10..0x1c].copy_from_slice(&[
+                0xd1, 3, 0x60, 0x12, 0x70, step, 0x21, 0x02, 0xaf, 0xfb, 0x32, 0x0c,
+            ]);
+            rom[0x20..0x24].copy_from_slice(&0x2600_0100_u32.to_be_bytes());
+            rom
+        }
+        let mut system = System::<S32x>::load_cartridge(
+            MdBoard::EARLY_NTSC,
+            Image::from_raw(vec![0; 0x200].into()),
+            Box::default(),
+            MdOptions::default(),
+            S32xFirmware {
+                overlay: Box::new([0; 256]),
+                master: add::<2048>(1),
+                slave: add::<1024>(3),
+            },
+            NonZeroU64::MIN,
+        )
+        .unwrap();
+        let mut main = alloc::vec::Vec::new();
+        push_write_word(&mut main, 0xa1_5100, 3);
+        main.extend([0x60, 0xfe, 0x4e, 0x71]); // BRA .; NOP
+        system
+            .machine
+            .sys
+            .md
+            .seed_writer(&[0, 0xff, 0xff, 0xfc, 0, 0xff, 0x10, 0], &main);
+        system
+    }
+
+    #[test]
+    fn a_field_end_is_the_only_cut_of_a_race() {
+        const FIELDS: usize = 4;
+        let field_end = |system: &System<S32x>| system.predict_field().unwrap().end;
+        let sums = |system: &System<S32x>| system.inspect_32x().sh.map(|s| s.regs.r[2]);
+
+        let mut whole = sdram_race();
+        let mut hashes = alloc::vec::Vec::new();
+        for _ in 0..FIELDS {
+            let end = field_end(&whole);
+            run(&mut whole, &mut Play, end);
+            hashes.push(hash(&mut whole));
+        }
+        assert!(whole.machine.sys.slot.island.cooperative.active);
+        assert!(sums(&whole).iter().all(|&sum| sum != 0));
+
+        // Save at each field end, leave that timeline and come back.
+        let mut saved = sdram_race();
+        let mut slot = saved.slot();
+        for expected in &hashes {
+            let end = field_end(&saved);
+            run(&mut saved, &mut Play, end);
+            saved.save(&mut slot).unwrap();
+            run(&mut saved, &mut Play, end + 50_021);
+            saved.load(&mut slot).unwrap();
+            assert_eq!(hash(&mut saved), *expected);
+        }
+
+        // More run ends inside the fields are another schedule.
+        let mut cut = sdram_race();
+        for _ in 0..FIELDS {
+            let end = field_end(&cut);
+            while cut.cut().edge < end {
+                let next = end.min(cut.cut().edge + 10_007);
+                run(&mut cut, &mut Play, next);
+            }
+        }
+        assert_eq!(cut.cut(), whole.cut());
+        assert_ne!(sums(&cut), sums(&whole));
     }
 
     #[test]
