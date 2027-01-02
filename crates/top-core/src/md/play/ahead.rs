@@ -1,0 +1,215 @@
+// SPDX-License-Identifier: MPL-2.0
+//! The Z80 runs ahead of the 68000 inside one closed window.
+//!
+//! # Proved fast path
+//!
+//! In a window the two CPUs take turns in time order, one or two bus cycles
+//! each. Most Z80 cycles are private: they use sound RAM, which the 68000
+//! cannot reach while BUSREQ and RESET are idle, and the window closes before
+//! either pin moves. A private Z80 cycle therefore commutes with every 68000
+//! cycle of the window. The Z80 may take all of them first, up to an edge at
+//! or before the window's fence. The 68000 then has one long turn.
+//!
+//! What keeps the order of the model:
+//!
+//! - A Z80 cycle that is not private is not taken early. The Z80 stops on its
+//!   request, which stays unpublished, and repeats it in its own turn.
+//! - HALT stops the Z80 in the same way. The driver sees it in time order.
+//! - A 68000 cycle that the window cannot close, or a device effect that moves
+//!   the fence or the Z80's input, can come before the edge the Z80 reached.
+//!   The Z80 then returns to its state at the start, its writes are undone,
+//!   and it repeats the private cycles up to that edge only.
+//! - The fence covers every pin and interrupt change known at the start, so
+//!   the sampled inputs are the ones of the turn-by-turn order.
+//!
+//! ares keeps the two closer: the 68000 brings the Z80 up at each of its bus
+//! cycles (`ares/md/cpu/cpu.cpp`, `CPU::wait`) and never returns to a state.
+//!
+//! The reach only sets how much work is at risk. It changes no result, so it
+//! is not part of a state.
+
+use super::super::{Arbiter, BoardState, GrantClass, Mode, Route, SOUND, Time, Transaction};
+use super::Cpus;
+use crate::exec::Boundary;
+
+const SLOT: usize = SOUND as usize;
+
+/// Four Z80 clocks are the shortest bus cycle that starts an instruction.
+const BUS_CYCLE: u64 = 4 * 45;
+/// Below this distance a normal turn costs less than a saved state.
+pub(super) const WORTH: u64 = 6 * BUS_CYCLE;
+/// Ticks of the first attempt and the range of the adaptive reach. The
+/// largest one is about two lines of the picture.
+pub(in crate::md) const FIRST_REACH: u64 = 32 * BUS_CYCLE;
+const LEAST_REACH: u64 = 2 * WORTH;
+const MOST_REACH: u64 = 20_480;
+
+/// Old values of sound RAM, newest last.
+pub(super) struct Undo {
+    active: bool,
+    used: usize,
+    bytes: [(u16, u8); 64],
+}
+
+impl Default for Undo {
+    fn default() -> Self {
+        Self {
+            active: false,
+            used: 0,
+            bytes: [(0, 0); 64],
+        }
+    }
+}
+
+impl Undo {
+    fn start(&mut self) {
+        self.active = true;
+        self.used = 0;
+    }
+    /// One bus cycle writes at most one byte.
+    #[inline]
+    pub fn full(&self) -> bool {
+        self.used == self.bytes.len()
+    }
+    #[inline]
+    pub fn note(&mut self, index: usize, old: u8) {
+        if self.active
+            && let Some(entry) = self.bytes.get_mut(self.used)
+        {
+            let [low, high, ..] = index.to_le_bytes();
+            *entry = (u16::from_le_bytes([low, high]), old);
+            self.used += 1;
+        }
+    }
+    fn rewind<const N: usize>(&mut self, board: &mut BoardState<N>) {
+        for &(index, old) in self.bytes.iter().take(self.used).rev() {
+            let restored = board.sound.set(usize::from(index), old);
+            debug_assert!(restored);
+        }
+        self.active = false;
+        self.used = 0;
+    }
+}
+
+/// Everything a private Z80 cycle can change, except sound RAM.
+struct Saved {
+    cpu: top_z80::Z80State,
+    record: Transaction,
+    reservation: Arbiter,
+    route: Route,
+    mode: Mode,
+    class: Option<GrantClass>,
+    settled: u64,
+    effect: u64,
+    last_commit: u64,
+    irq_at: Option<Time>,
+    boundaries: [Option<Boundary>; 2],
+    inputs: top_z80::Z80Inputs,
+    now: u64,
+    reach: u64,
+}
+
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+pub(super) enum Turn {
+    /// In time order with the 68000.
+    #[default]
+    Ordered,
+    /// Private cycles before the 68000 has reached them.
+    Ahead,
+    /// The repeat of private cycles after a return.
+    Replay,
+}
+
+#[derive(Default)]
+pub(super) struct Ahead {
+    saved: Option<Saved>,
+    pub turn: Turn,
+    /// The Z80 waits for the 68000 on a cycle it may not take early. Its
+    /// next turn is an ordered one.
+    pub paused: bool,
+}
+
+impl Ahead {
+    #[inline]
+    pub fn live(&self) -> bool {
+        self.saved.is_some()
+    }
+    /// The Z80 has started every cycle before this edge and none after it.
+    pub fn reach(&self) -> Option<u64> {
+        self.saved.as_ref().map(|saved| saved.reach)
+    }
+    /// The 68000 has caught up: the order is the one of the model again.
+    #[inline]
+    pub fn keep(&mut self, undo: &mut Undo, reach: &mut u64) {
+        self.saved = None;
+        undo.active = false;
+        *reach = (*reach * 2).min(MOST_REACH);
+    }
+}
+
+pub(super) struct Parts<'a, const N: usize> {
+    pub board: &'a mut BoardState<N>,
+    pub undo: &'a mut Undo,
+    pub settled: &'a mut u64,
+    pub effect: &'a mut u64,
+    pub last_commit: &'a mut u64,
+    pub irq_at: &'a mut Option<Time>,
+    pub boundaries: &'a mut [Option<Boundary>],
+}
+
+impl Ahead {
+    pub fn save<const N: usize>(
+        &mut self,
+        parts: Parts<'_, N>,
+        cpus: &Cpus<'_>,
+        inputs: top_z80::Z80Inputs,
+        now: u64,
+        reach: u64,
+    ) {
+        let state = &parts.board.state;
+        self.saved = Some(Saved {
+            cpu: *cpus.sound.state(),
+            record: state.transactions[SLOT],
+            reservation: state.reservations[SLOT],
+            route: state.route(SLOT),
+            mode: state.mode[SLOT],
+            class: parts.board.grant_classes[SLOT],
+            settled: *parts.settled,
+            effect: *parts.effect,
+            last_commit: *parts.last_commit,
+            irq_at: *parts.irq_at,
+            boundaries: [parts.boundaries[0], parts.boundaries[1]],
+            inputs,
+            now,
+            reach,
+        });
+        parts.undo.start();
+    }
+
+    /// Return the Z80 to the saved state. The caller repeats its cycles from
+    /// the returned time with the returned inputs.
+    pub fn restore<const N: usize>(
+        &mut self,
+        parts: Parts<'_, N>,
+        cpus: &mut Cpus<'_>,
+        reach: &mut u64,
+    ) -> Option<(u64, top_z80::Z80Inputs)> {
+        let saved = self.saved.take()?;
+        top_state::Stateful::load_scalars(&mut *cpus.sound, &saved.cpu);
+        parts.undo.rewind(parts.board);
+        let state = &mut parts.board.state;
+        state.transactions[SLOT] = saved.record;
+        state.reservations[SLOT] = saved.reservation;
+        state.set_route(SLOT, saved.route);
+        state.mode[SLOT] = saved.mode;
+        parts.board.grant_classes[SLOT] = saved.class;
+        *parts.settled = saved.settled;
+        *parts.effect = saved.effect;
+        *parts.last_commit = saved.last_commit;
+        *parts.irq_at = saved.irq_at;
+        parts.boundaries.copy_from_slice(&saved.boundaries);
+        self.paused = false;
+        *reach = (*reach / 2).max(LEAST_REACH);
+        Some((saved.now, saved.inputs))
+    }
+}
