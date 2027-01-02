@@ -377,7 +377,7 @@ fn store_by_pixel(
             let source = 32 * row + (column << half);
             let colour = if half == 1 {
                 let [left, right] = [buffers[source][0], buffers[source + 1][0]];
-                [0, 1, 2, 3].map(|c| (u32::from(left[c]) + u32::from(right[c])) / 2)
+                [0, 1, 2, 3].map(|c| u32::midpoint(left[c].into(), right[c].into()))
             } else {
                 buffers[source][0].map(u32::from)
             };
