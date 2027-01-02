@@ -126,6 +126,19 @@ fn mix(one: u8, other: u8, factor: u8) -> u8 {
     saturated((scaled(one, factor) + scaled(other, !factor)) >> 8)
 }
 
+/// [`mix`] for every component.
+fn mixed(one: Colour, other: Colour, factor: u8) -> Colour {
+    const EVEN: u32 = 0x00FF_00FF;
+    // The two factors of `mix` add up to 256, so a component needs 16 bits and
+    // two of them share a number.
+    let share = scaled(1, factor);
+    let sum = |one: u32, other: u32| one * share + other * (256 - share);
+    let [one, other] = [one, other].map(u32::from_be_bytes);
+    let low = (sum(one & EVEN, other & EVEN) >> 8) & EVEN;
+    let high = sum((one >> 8) & EVEN, (other >> 8) & EVEN) & !EVEN;
+    (high | low).to_be_bytes()
+}
+
 fn product(value: u8, factor: u8) -> u8 {
     saturated(scaled(value, factor) >> 8)
 }
@@ -134,29 +147,64 @@ fn product(value: u8, factor: u8) -> u8 {
 #[derive(Clone, Copy, Debug)]
 enum Shades {
     Flat(Colour),
-    /// Every component times 1/W.
-    Planes([Plane; 4]),
+    Planes(ColourPlanes),
+}
+
+/// One plane for every component times 1/W.
+#[derive(Clone, Copy, Debug)]
+struct ColourPlanes {
+    dx: [Real; 4],
+    dy: [Real; 4],
+    origin: [Real; 4],
+}
+
+impl ColourPlanes {
+    fn through(corners: [[Real; 2]; 3], depths: [Real; 3], colours: [Colour; 3]) -> Self {
+        let planes: [Plane; 4] = core::array::from_fn(|component| {
+            let value = |n: usize| Real::from_whole(u32::from(colours[n][component])) * depths[n];
+            Plane::through(corners, [value(0), value(1), value(2)])
+        });
+        Self {
+            dx: planes.map(|plane| plane.dx),
+            dy: planes.map(|plane| plane.dy),
+            origin: planes.map(|plane| plane.origin),
+        }
+    }
+
+    /// The nearest colour. Each step takes all components, which lets the
+    /// compiler work on them together.
+    fn at(&self, [x, y]: [Real; 2], depth: Real) -> Colour {
+        let largest = Real::from_whole(255);
+        let values: [Real; 4] =
+            core::array::from_fn(|n| self.dx[n] * x + self.dy[n] * y + self.origin[n]);
+        let rounded = values.map(|value| value / depth + Real::HALF);
+        // What is not a number compares as unequal and becomes 0 here.
+        let inside = rounded.map(|value| Real::ZERO.max(value).min(largest));
+        inside.map(|value| value.truncated().to_le_bytes()[0])
+    }
 }
 
 impl Shades {
     fn new(corners: [[Real; 2]; 3], depths: [Real; 3], colours: [u32; 3], gouraud: bool) -> Self {
-        let colours = colours.map(u32::to_be_bytes);
         if !gouraud {
-            return Self::Flat(colours[2]);
+            return Self::Flat(colours[2].to_be_bytes());
         }
-        Self::Planes(core::array::from_fn(|component| {
-            let value = |n: usize| Real::from_whole(u32::from(colours[n][component])) * depths[n];
-            Plane::through(corners, [value(0), value(1), value(2)])
-        }))
+        // A component that is 0 at every corner is 0, or not a number, in all of
+        // the steps, and both give 0 for any depth.
+        if colours == [0; 3] {
+            return Self::Flat([0; 4]);
+        }
+        Self::Planes(ColourPlanes::through(
+            corners,
+            depths,
+            colours.map(u32::to_be_bytes),
+        ))
     }
 
     fn at(&self, point: [Real; 2], depth: Real) -> Colour {
         match self {
             Self::Flat(colour) => *colour,
-            Self::Planes(planes) => planes.map(|plane| {
-                let value = plane.at(point[0], point[1]) / depth;
-                saturated((value + Real::HALF).whole())
-            }),
+            Self::Planes(planes) => planes.at(point, depth),
         }
     }
 }
@@ -183,6 +231,7 @@ pub struct Shader<'a> {
     sample: [Real; 2],
     /// `ISP/TSP.dcalc_ctrl`: accurate mip-map `D` equation for oblique polygons.
     dcalc_exact: bool,
+    fog_density: Real,
 }
 
 impl<'a> Shader<'a> {
@@ -225,6 +274,7 @@ impl<'a> Shader<'a> {
             areas: [first, if primitive.shadow { area(1) } else { first }],
             sample: registers.shading_sample(),
             dcalc_exact: isp.dcalc_ctrl(),
+            fog_density: registers.fog_density(),
         }
     }
 
@@ -285,21 +335,25 @@ impl<'a> Shader<'a> {
         let area = &self.areas[usize::from(inside)];
         let point = self.point(column, row);
         let depth = self.depth.at(point[0], point[1]);
-        let darker = |part: u8| saturated((u32::from(part) * area.intensity) >> 8);
+        let darker = |colour: Colour| match area.intensity {
+            256 => colour,
+            intensity => colour.map(|part| saturated((u32::from(part) * intensity) >> 8)),
+        };
         let is_bump = area
             .texture
             .is_some_and(|(texture, _)| texture.format() == PixelFormat::BumpMap);
 
-        let mut base = area.base.at(point, depth).map(darker);
+        let mut base = darker(area.base.at(point, depth));
         if !area.tsp.use_alpha() {
             base[0] = 0xFF;
         }
         let offset = area.offset.map(|shades| {
-            let [alpha, red, green, blue] = shades.at(point, depth);
+            let colour = shades.at(point, depth);
             if is_bump {
-                [alpha, red, green, blue]
+                colour
             } else {
-                [alpha, darker(red), darker(green), darker(blue)]
+                let [_, red, green, blue] = darker(colour);
+                [colour[0], red, green, blue]
             }
         });
         let colour = match &area.texture {
@@ -354,24 +408,17 @@ impl<'a> Shader<'a> {
     fn fog(&self, mode: FogMode, colour: Colour, depth: Real, offset_alpha: Option<u8>) -> Colour {
         let registers = &self.snapshot.registers;
         let towards = |fog: u32, factor: u8| {
-            let fog = fog.to_be_bytes();
-            let [alpha, red, green, blue] = colour;
-            [
-                alpha,
-                mix(fog[1], red, factor),
-                mix(fog[2], green, factor),
-                mix(fog[3], blue, factor),
-            ]
+            let [_, red, green, blue] = mixed(fog.to_be_bytes(), colour, factor);
+            [colour[0], red, green, blue]
         };
+        let from_table = || self.snapshot.fog_with(self.fog_density, depth);
         match (mode, offset_alpha) {
             (FogMode::NoFog, _) | (FogMode::PerVertex, None) => colour,
             (FogMode::PerVertex, Some(alpha)) => towards(registers.fog_vertex_colour, alpha),
-            (FogMode::LookUpTable, _) => {
-                towards(registers.fog_table_colour, self.snapshot.fog(depth))
-            }
+            (FogMode::LookUpTable, _) => towards(registers.fog_table_colour, from_table()),
             (FogMode::LookUpTable2, _) => {
                 let [_, red, green, blue] = registers.fog_table_colour.to_be_bytes();
-                [self.snapshot.fog(depth), red, green, blue]
+                [from_table(), red, green, blue]
             }
         }
     }
@@ -403,15 +450,16 @@ fn combine(mode: ShadeMode, base: Colour, texel: Colour, offset: Colour) -> Colo
         ShadeMode::DecalAlpha => base[0],
         ShadeMode::ModulateAlpha => product(texel[0], base[0]),
     };
-    let part = |n: usize| {
-        let mixed = match mode {
-            ShadeMode::Decal => texel[n],
-            ShadeMode::Modulate | ShadeMode::ModulateAlpha => product(texel[n], base[n]),
-            ShadeMode::DecalAlpha => mix(texel[n], base[n], texel[0]),
-        };
-        mixed.saturating_add(offset[n])
+    let colour = match mode {
+        ShadeMode::Decal => texel,
+        ShadeMode::Modulate | ShadeMode::ModulateAlpha => {
+            core::array::from_fn(|n| product(texel[n], base[n]))
+        }
+        ShadeMode::DecalAlpha => mixed(texel, base, texel[0]),
     };
-    [alpha, part(1), part(2), part(3)]
+    let [_, red, green, blue]: Colour =
+        core::array::from_fn(|n| colour[n].saturating_add(offset[n]));
+    [alpha, red, green, blue]
 }
 
 /// Blends `colour` into the buffers of a pixel as `tsp` says (quirks 13 and
@@ -420,20 +468,32 @@ pub fn blend(tsp: TspWord, colour: Colour, buffers: &mut Accumulators) {
     let source = if tsp.src_select() { buffers[1] } else { colour };
     let target = &mut buffers[usize::from(tsp.dst_select())];
     let destination = *target;
-    let factor = |kind: BlendFactor, other: Colour, n: usize| match kind {
-        BlendFactor::Zero => 0,
-        BlendFactor::One => 0xFF,
-        BlendFactor::OtherColour => other[n],
-        BlendFactor::InverseOtherColour => !other[n],
-        BlendFactor::SrcAlpha => source[0],
-        BlendFactor::InverseSrcAlpha => !source[0],
-        BlendFactor::DstAlpha => destination[0],
-        BlendFactor::InverseDstAlpha => !destination[0],
+    let kinds = (tsp.src_factor(), tsp.dst_factor());
+    match kinds {
+        // The sum below gives the source back: factor 255 counts as 256/256.
+        (BlendFactor::One, BlendFactor::Zero) => {
+            *target = source;
+            return;
+        }
+        (BlendFactor::SrcAlpha, BlendFactor::InverseSrcAlpha) => {
+            *target = mixed(source, destination, source[0]);
+            return;
+        }
+        _ => {}
+    }
+    let factor = |kind: BlendFactor, other: Colour| match kind {
+        BlendFactor::Zero => [0; 4],
+        BlendFactor::One => [0xFF; 4],
+        BlendFactor::OtherColour => other,
+        BlendFactor::InverseOtherColour => other.map(|part| !part),
+        BlendFactor::SrcAlpha => [source[0]; 4],
+        BlendFactor::InverseSrcAlpha => [!source[0]; 4],
+        BlendFactor::DstAlpha => [destination[0]; 4],
+        BlendFactor::InverseDstAlpha => [!destination[0]; 4],
     };
+    let (new, old) = (factor(kinds.0, destination), factor(kinds.1, source));
     *target = core::array::from_fn(|n| {
-        let sum = scaled(source[n], factor(tsp.src_factor(), destination, n))
-            + scaled(destination[n], factor(tsp.dst_factor(), source, n));
-        saturated(sum >> 8)
+        saturated((scaled(source[n], new[n]) + scaled(destination[n], old[n])) >> 8)
     });
 }
 
@@ -464,7 +524,11 @@ impl Snapshot<'_> {
     /// Fog coefficient for a pixel with this 1/W (quirk 10).
     #[must_use]
     pub fn fog(&self, depth: Real) -> u8 {
-        let density = self.registers.fog_density();
+        self.fog_with(self.registers.fog_density(), depth)
+    }
+
+    /// Like [`Self::fog`], with the value of `FOG_DENSITY`.
+    fn fog_with(&self, density: Real, depth: Real) -> u8 {
         let below_256 = Real::from_bits(0x437F_FFFF);
         let word = Real::ONE.max(depth * density).min(below_256).bits();
         // The exponent of 1.0 is 127, whose low bits are all ones.
@@ -474,11 +538,21 @@ impl Snapshot<'_> {
     }
 }
 
-/// Makes the shaders of a tile and keeps the last one.
+/// Places for the shaders of a tile. Neighbours in a row often belong to a few
+/// primitives that come again in the next row.
+const KEPT: usize = 16;
+
+/// The place of a tag among them. A multiplication by an odd constant spreads
+/// the address in the tag over the upper bits.
+const fn kept_place(tag: Tag) -> usize {
+    (tag.0.wrapping_mul(0x9E37_79B1) >> 28) as usize % KEPT
+}
+
+/// Makes the shaders of a tile and keeps some of them.
 pub(crate) struct Shaders<'a> {
     snapshot: &'a Snapshot<'a>,
     corner: [u32; 2],
-    last: Option<(Tag, Shader<'a>)>,
+    kept: [Option<(Tag, Shader<'a>)>; KEPT],
 }
 
 impl<'a> Shaders<'a> {
@@ -486,7 +560,7 @@ impl<'a> Shaders<'a> {
         Self {
             snapshot,
             corner,
-            last: None,
+            kept: [None; KEPT],
         }
     }
 
@@ -499,13 +573,13 @@ impl<'a> Shaders<'a> {
         inside: bool,
         cache: Option<&mut TextureCache>,
     ) -> (Colour, TspWord) {
-        if self.last.as_ref().is_some_and(|(known, _)| *known != tag) {
-            self.last = None;
+        let kept = &mut self.kept[kept_place(tag)];
+        if kept.as_ref().is_some_and(|(known, _)| *known != tag) {
+            *kept = None;
         }
         let (snapshot, corner) = (self.snapshot, self.corner);
-        let (_, shader) = self
-            .last
-            .get_or_insert_with(|| (tag, Shader::new(snapshot, &snapshot.tagged(tag), corner)));
+        let (_, shader) =
+            kept.get_or_insert_with(|| (tag, Shader::new(snapshot, &snapshot.tagged(tag), corner)));
         let width = TILE_PIXELS as usize;
         let [column, row] =
             [place % width, place / width].map(|part| u32::try_from(part).unwrap_or(0));
@@ -556,6 +630,99 @@ impl Tile {
                 colour[0] = 0xFF;
             }
             blend(tsp, colour, buffer);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Ordinary numbers, and some at the limits of the format.
+    fn numbers() -> [Real; 14] {
+        [
+            0.0,
+            -0.0,
+            0.25,
+            1.0,
+            -1.5,
+            0.003,
+            127.5,
+            254.499,
+            300.0,
+            1.0e-40,
+            1.0e38,
+            -1.0e38,
+            f32::INFINITY,
+            f32::NAN,
+        ]
+        .map(|number: f32| Real::from_bits(number.to_bits()))
+    }
+
+    /// One component of a colour, without the others.
+    fn component(plane: Plane, [x, y]: [Real; 2], depth: Real) -> u8 {
+        saturated((plane.at(x, y) / depth + Real::HALF).whole())
+    }
+
+    #[test]
+    fn the_components_of_a_colour_do_not_mix() {
+        let numbers = numbers();
+        let point = [Real::from_whole(3), Real::from_whole(17) + Real::HALF];
+        for (first, dx) in numbers.into_iter().enumerate() {
+            for (second, dy) in numbers.into_iter().enumerate() {
+                let planes: [Plane; 4] = core::array::from_fn(|n| Plane {
+                    dx: if n % 2 == 0 { dx } else { dy },
+                    dy: numbers[(second + n) % numbers.len()],
+                    origin: numbers[(first + 3 * n) % numbers.len()],
+                });
+                let together = ColourPlanes {
+                    dx: planes.map(|plane| plane.dx),
+                    dy: planes.map(|plane| plane.dy),
+                    origin: planes.map(|plane| plane.origin),
+                };
+                for depth in numbers {
+                    assert_eq!(
+                        together.at(point, depth),
+                        planes.map(|plane| component(plane, point, depth)),
+                        "{planes:?} {depth:?}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_colour_of_zeros_stays_zero() {
+        let numbers = numbers();
+        let whole = |x: u32, y: u32| [Real::from_whole(x), Real::from_whole(y)];
+        let strange = [Real::INFINITY, numbers[13]];
+        // The second shape is a line, which has no planes.
+        for corners in [
+            [whole(1, 2), whole(30, 4), whole(7, 29)],
+            [whole(1, 1), whole(2, 2), whole(3, 3)],
+            [whole(1, 2), strange, whole(7, 29)],
+        ] {
+            for first in numbers {
+                for second in numbers {
+                    let depths = [first, second, Real::ONE];
+                    let planes = ColourPlanes::through(corners, depths, [[0; 4]; 3]);
+                    for depth in numbers {
+                        assert_eq!(planes.at(whole(5, 9), depth), [0; 4]);
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_mixed_colour_has_the_mix_of_each_component() {
+        for factor in 0..=255_u8 {
+            for value in 0..=255_u8 {
+                let one = [value, !value, value / 3, 0xFF];
+                let other = [value.wrapping_mul(7), 0xFF, !value, value];
+                let expected = core::array::from_fn(|n| mix(one[n], other[n], factor));
+                assert_eq!(mixed(one, other, factor), expected, "{value} {factor}");
+            }
         }
     }
 }
