@@ -192,3 +192,24 @@ generator refuses a path that is not in it or that no longer needs it. This is a
 gap in the model for every program, not a workaround for one, and there is
 nothing to switch off, so it has no `HackId` and no ledger file. A measured order
 of the bus cycles removes it ([U-4601](../unknowns/U-4601-cdi-scc68070-bus-cycle-placement.md)).
+
+## Input controller of the Sony ZN boards
+
+The coin, start and stick inputs of a Sony ZN motherboard reach the processor
+through a small microcontroller (NEC 78081) on the serial bus. Nobody has read
+out its program, so `crates/top-arcade-psx/src/controller.rs` answers in its
+place as the comparison observed it: the bytes of its report, and an
+acknowledge pulse of 5 µs that begins 50 µs after the selection and after each
+byte.
+
+| Value | Source | Confidence |
+| --- | --- | --- |
+| 50 µs to the acknowledge | MAME 7713cf7196a5f412c206117ce2c0d01320e5379f, `src/mame/sony/znmcu.cpp:43-140` | `single-source`, not a measurement |
+| 5 µs of acknowledge | the same lines | `single-source`, not a measurement |
+| Order and layout of the report | the same lines | `single-source` |
+
+It stands in for a chip on every board of the family and is keyed by no title.
+Without it no game gets an input, so there is nothing to switch off, and it has
+no `HackId` and no ledger file. A dump of the program, or a capture of the
+serial bus, replaces it
+([U-6000](../unknowns/U-6000-psx-arcade-zn-serial.md)).

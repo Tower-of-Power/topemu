@@ -18,9 +18,9 @@ fn boot(dips: u8, battery: Option<&[u8]>) -> Result<System<Arcade>, StateError> 
 }
 
 #[derive(Default, Debug, Eq, PartialEq)]
-struct Output {
-    frames: Vec<(u64, Vec<u32>)>,
-    samples: Vec<(u64, [i16; 2])>,
+pub(crate) struct Output {
+    pub(crate) frames: Vec<(u64, Vec<u32>)>,
+    pub(crate) samples: Vec<(u64, [i16; 2])>,
 }
 impl Sink for Output {
     fn frame(&mut self, tick: u64, pixels: &[u32]) {
@@ -31,7 +31,7 @@ impl Sink for Output {
     }
 }
 
-fn run(system: &mut System<Arcade>, until: u64) -> Output {
+pub(crate) fn run(system: &mut System<Arcade>, until: u64) -> Output {
     let mut output = Output::default();
     let target = Time::arcade(until);
     let mut slot = system.slot();
@@ -317,20 +317,39 @@ fn frogger_file_and_rewind_resume_both_cpus_mid_scanline() {
 #[test]
 fn irem_m52_sets_fill_their_sockets_and_read_every_switch() {
     use crate::{RegionId, irem_m52};
-    for (name, own) in [("mpatrol", 16), ("mpatrolw", 7), ("mranger", 3)] {
+    let patrol: &[_] = &[
+        (RegionId::MainCpu, 0, 0x4000),
+        (RegionId::AudioCpu, 0x7000, 0x8000),
+        (RegionId::Other(0), 0, 0x2000),
+        (RegionId::Other(1), 0, 0x2000),
+        (RegionId::Other(2), 0, 0x3000),
+        (RegionId::Other(3), 0, 0x340),
+    ];
+    let football: &[_] = &[
+        (RegionId::MainCpu, 0, 0x6000),
+        (RegionId::AudioCpu, 0, 0x8000),
+        (RegionId::Other(0), 0, 0x6000),
+        (RegionId::Other(1), 0, 0xc000),
+        (RegionId::Other(3), 0, 0x520),
+    ];
+    for (name, own, count, sockets, levels) in [
+        ("mpatrol", 16, 16, patrol, [0xfe, 0xfd]),
+        ("mpatrolw", 7, 16, patrol, [0xfe, 0xfd]),
+        ("mranger", 3, 16, patrol, [0xfe, 0xfd]),
+        // Switches 1 and 2 of bank 1 have no setting here.
+        ("10yard", 22, 22, football, [0xfc, 0xfd]),
+        ("10yardj", 3, 22, football, [0xfc, 0xfd]),
+        ("10yard85", 7, 22, football, [0xfc, 0xfd]),
+        ("vs10yard", 6, 22, football, [0xff, 0xfd]),
+        ("vs10yardj", 6, 22, football, [0xff, 0xfd]),
+        ("vs10yardu", 7, 22, football, [0xff, 0xfd]),
+    ] {
         let game = REGISTRY.game(name).unwrap();
         assert_eq!(game.driver.board_id, BoardId::IremM52);
         assert_eq!(game.set.entries.len(), own);
         let layout = REGISTRY.resolve(game.set).unwrap();
-        assert_eq!(layout.loads().len(), 16);
-        for (region, start, end) in [
-            (RegionId::MainCpu, 0, 0x4000),
-            (RegionId::AudioCpu, 0x7000, 0x8000),
-            (RegionId::Other(0), 0, 0x2000),
-            (RegionId::Other(1), 0, 0x2000),
-            (RegionId::Other(2), 0, 0x3000),
-            (RegionId::Other(3), 0, 0x340),
-        ] {
+        assert_eq!(layout.loads().len(), count);
+        for &(region, start, end) in sockets {
             let mut parts: Vec<_> = layout
                 .loads()
                 .iter()
@@ -352,7 +371,7 @@ fn irem_m52_sets_fill_their_sockets_and_read_every_switch() {
             .iter()
             .map(|bank| bank.pack(&[]).unwrap())
             .collect();
-        assert_eq!(open, [0xfe, 0xfd]);
+        assert_eq!(open, levels);
     }
     let regions = irem_regions();
     let boot = |dips: &[u8]| {
@@ -434,6 +453,49 @@ fn irem_m52_file_and_rewind_resume_both_cpus_mid_scanline() {
     );
     assert!(wrong.arcade_decode(&rewind, &mut scratch).is_err());
     assert_eq!(wrong.cut(), Time::arcade(0));
+}
+
+#[test]
+fn irem_m58_shows_its_field_and_panel_and_resumes_from_a_file() {
+    use crate::irem_m52::{self, FRAME_TICKS};
+    let game = REGISTRY.game("m58_diag").unwrap();
+    let [main, sound, vector, _] = irem_m52::diagnostic_programs();
+    let regions = assemble_regions(
+        &REGISTRY.resolve(game.set).unwrap(),
+        &[
+            ("main", main.as_slice()),
+            ("sound", sound.as_slice()),
+            ("vector", vector.as_slice()),
+            ("colour", irem_m52::M58_COLOUR.as_slice()),
+        ][..],
+    )
+    .unwrap();
+    let boot = || Arcade::from_game(game, &regions, &[0xfc, 0xfd], None, NonZeroU64::MIN).unwrap();
+    let mut input = CabinetInput::IDLE;
+    input.players[0].bits = Player::UP | 0x20;
+    input.players[1].bits = Player::DOWN;
+    assert_eq!(irem_m52::contacts(input).ports, [0, 0x28, 0x04]);
+    let mut system = boot();
+    system.arcade_set_inputs(input).unwrap();
+    run(&mut system, 51_239);
+    let mut scratch = system.state_scratch();
+    let (size, count) = system.arcade_file_requirements(&mut scratch).unwrap();
+    let mut file = vec![0; size];
+    let len = system
+        .arcade_save_file(&mut file, &mut scratch, &[])
+        .unwrap();
+    let expected = run(&mut system, FRAME_TICKS * 2);
+    assert_eq!(expected.frames.len(), 2);
+    let (at, picture) = &expected.frames[1];
+    assert_eq!(*at, FRAME_TICKS + 266 * 384 - 1);
+    assert_eq!(picture.len(), 256 * 224);
+    assert_eq!(picture[207..=208], [0xff00_00ff, 0xff00_0000]);
+    assert!(expected.samples.iter().any(|(_, s)| s[0] != 0));
+    let mut other = boot();
+    other
+        .arcade_load_file(&file[..len], &mut scratch, &mut Directory::new(count))
+        .unwrap();
+    assert_eq!(run(&mut other, FRAME_TICKS * 2), expected);
 }
 
 #[test]
