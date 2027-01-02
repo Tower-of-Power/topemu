@@ -2330,8 +2330,8 @@ pub(crate) fn mars_session<const PEER: bool>(
     save: Option<&[u8]>,
 ) -> io::Result<top_session::NativeSession<top_session::S32xProfile<false, true, PEER>>> {
     let bios = top_runtime::firmware::mars_bios(firmware.mars())?;
-    if let Some(pro) = pro {
-        return settings
+    let session = if let Some(pro) = pro {
+        settings
             .load_s32x_pro_profile::<PEER>(bytes, firmware.tmss(settings)?, bios, pro, save)
             .map_err(|e| match e {
                 top_session::MdLoadError::MegaEverDrivePro(
@@ -2339,18 +2339,25 @@ pub(crate) fn mars_session<const PEER: bool>(
                     | top_session::ProLoadError::LiveM92PlayOnly),
                 ) => io::Error::other(reason),
                 _ => io::Error::other(load_error::Refused(e)),
-            });
+            })
+    } else {
+        settings
+            .load_s32x_profile::<PEER>(
+                bytes,
+                Format::Auto,
+                firmware.tmss(settings)?,
+                bios,
+                NonZeroU64::MIN,
+                save,
+            )
+            .map_err(|e| io::Error::other(format!("32X cartridge launch failed: {e:?}")))
+    };
+    let mut session = session?;
+    // Only the cooperative board has stretches (Fastest).
+    if !PEER {
+        session.set_sh2_engines(top_runtime::launch::sh2::engines());
     }
-    settings
-        .load_s32x_profile::<PEER>(
-            bytes,
-            Format::Auto,
-            firmware.tmss(settings)?,
-            bios,
-            NonZeroU64::MIN,
-            save,
-        )
-        .map_err(|e| io::Error::other(format!("32X cartridge launch failed: {e:?}")))
+    Ok(session)
 }
 
 fn stage_pbc(

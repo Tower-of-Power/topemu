@@ -131,7 +131,7 @@ pub use x32::pro::{
 pub use x32::{
     BootFixture, S32x, S32xAdapterView, S32xBufferedView, S32xDebugView, S32xDreqView,
     S32xEncoderView, S32xFileTools, S32xFillView, S32xFirmware, S32xIrq, S32xMachine, S32xPeer,
-    S32xProfile, S32xPwmView, S32xVdpView,
+    S32xProfile, S32xPwmView, S32xVdpView, Sh2Engines,
 };
 
 pub use top_audio::{MdAudioMix, MdBoardFilter};

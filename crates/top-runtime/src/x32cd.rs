@@ -168,7 +168,7 @@ impl X32CdMedia {
                     .map_err(|error| {
                         io::Error::other(format!("Invalid 32X cartridge ({error:?})."))
                     })?;
-            return Self::with_initial_bram(self.pro_session(pro, Some(image), tmss, save)?, bram);
+            return self.start(self.pro_session(pro, Some(image), tmss, save)?, bram);
         }
         let session = self
             .cd
@@ -188,7 +188,7 @@ impl X32CdMedia {
                     "32X CD Mode 1 could not start in {profile:?} ({error:?})."
                 ))
             })?;
-        Self::with_initial_bram(session, bram)
+        self.start(session, bram)
     }
 
     #[must_use]
@@ -257,10 +257,7 @@ impl X32CdMedia {
         battery: Option<&[u8]>,
     ) -> io::Result<NativeSession<S32xCd>> {
         if let Some(pro) = &self.pro {
-            return Self::with_initial_bram(
-                self.pro_session(pro, None, Box::default(), battery)?,
-                bram,
-            );
+            return self.start(self.pro_session(pro, None, Box::default(), battery)?, bram);
         }
         let session = self
             .cd
@@ -280,7 +277,7 @@ impl X32CdMedia {
                     "32X CD could not start in {profile:?} ({error:?})."
                 ))
             })?;
-        Self::with_initial_bram(session, bram)
+        self.start(session, bram)
     }
 
     fn pro_session(
@@ -339,7 +336,9 @@ impl X32CdMedia {
         }
     }
 
-    fn with_initial_bram(
+    /// Load the backup RAM, and give Fastest the host code of its SH-2s.
+    fn start(
+        &self,
         mut session: NativeSession<S32xCd>,
         bram: Option<&[u8]>,
     ) -> io::Result<NativeSession<S32xCd>> {
@@ -347,6 +346,9 @@ impl X32CdMedia {
             session
                 .load_initial_cd_bram(bram)
                 .map_err(|error| io::Error::other(format!("Invalid backup RAM ({error:?}).")))?;
+        }
+        if self.profile() == top_core::S32xCdProfile::Play {
+            session.set_sh2_engines(crate::launch::sh2::engines());
         }
         Ok(session)
     }

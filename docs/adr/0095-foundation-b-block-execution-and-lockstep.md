@@ -400,6 +400,31 @@ behind the context is the other: host code is not generic over the bus of a
 machine, so each instruction it hands back costs an indirect call. The
 interpreter without a back-end pays neither.
 
+### 8. Regions inside the stretches of the SH-2 (amended 2027-01-02)
+
+The SH-2 of Play has no block engine. Its stretches
+(`crates/top-sh7604/src/play_stretch.rs`) already settle interrupts, timers and
+DMA before and after a run, so host code joins them there (issue
+[#5350](https://github.com/Tower-of-Power/topemu/issues/5350)).
+
+1. **The stretch gives an engine the rest of its clocks**, where it starts and
+   where the code has jumped. `StretchEngine` has the registers, and reaches the
+   cache and the lent memory through `StretchMemory` only. The interpreter runs
+   what the engine leaves. §7.2 and §7.3 hold with the stretch as the engine of
+   the chip.
+2. **The back-end keeps the regions.** Unlike §7.1 there is no tracker: a region
+   compares each cache line that it enters with the instructions that it was made
+   from. A write by another CPU or by DMA reaches the code only through the cache,
+   as on the chip.
+3. **The result does not depend on the engine**, so nothing of it is saved, no
+   identity changes, and no recording has to name it.
+4. **The host makes the engines.** `top_runtime::launch::sh2::engines` gives one
+   to each SH-2 of a 32X in Fastest. Accurate has no stretch. `top-run --32xcd
+   --interpreter` runs without them.
+
+`StretchEngine` is one more trait object in a chip crate, called once per stretch
+and jump.
+
 ## Consequences
 
 - **Savestate identity:** none. `top-block` does not depend on `top-state`,

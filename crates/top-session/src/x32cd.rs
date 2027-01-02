@@ -399,6 +399,11 @@ impl NativeSession<S32xCd> {
         self.staging.profiling = hooks;
     }
 
+    /// Give the SH-2s host code for Fastest. No result changes.
+    pub fn set_sh2_engines(&mut self, engines: top_core::Sh2Engines) {
+        self.system.set_sh2_engines(engines);
+    }
+
     #[must_use]
     pub const fn x32cd_identity(&self) -> ([u8; 16], [u8; 32]) {
         self.system.x32cd_identity()

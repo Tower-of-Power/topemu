@@ -1,4 +1,7 @@
 # SPDX-License-Identifier: MPL-2.0
+[dyn_allowlist]
+StretchEngine = "host code of the cached SH-2 code, one call per stretch and jump (ADR-0095 section 7)"
+
 [island_local_cells."crates/top-sh7604/src/calendar.rs"]
 cell = "Cell"
 reason = "derived deadlines keyed by generation"

@@ -23,7 +23,10 @@ use crate::{
     cache::{self, CacheControl},
     isa::{Action, IsaHypotheses, Operand, Registers},
 };
-pub use play::{Admission, Direct, FetchLine, PlayPort, PlayState, Ram, Rom};
+pub use play::{
+    Admission, Direct, FetchLine, PlayPort, PlayState, Ram, Rom, StretchAccess, StretchEngine,
+    StretchLine, StretchMemory, StretchRun,
+};
 use top_bus::observe::{Sh2Origin, Sh2TraceEvent, Sh2TraceKind};
 use top_bus::{Access, AsyncIn, Bus, CycleKind, Finish, Limit, Master, Size, Stop};
 use top_state::{MemBlock, StateError, Stateful, pod_enum, pod_struct};
@@ -878,6 +881,8 @@ pub struct Sh7604 {
     fast_paths: bool,
     /// The wait skip, if it is on. Derived: never saved or hashed.
     waits: Option<alloc::boxed::Box<wait::Waits>>,
+    /// Runs the code of a stretch on the host. Derived: never saved or hashed.
+    engine: Option<alloc::boxed::Box<dyn StretchEngine>>,
     fetch_mask: Option<FetchMask>,
     /// First master tick at which Issue must arbitrate again for these inputs.
     irq_horizon: u64,
@@ -947,6 +952,7 @@ impl Sh7604 {
             fetch_mask: None,
             fast_paths: true,
             waits: None,
+            engine: None,
             retired: 0,
             last_interrupt: None,
             irq_horizon: 0,

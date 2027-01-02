@@ -2,4 +2,4 @@
 # Host-only x86-64 and ARM64 W^X recompiler back-ends (ADR-0095 §5).
 [crates.top-jit]
 deps = ["top-block", "top-bus", "top-sh-int", "top-sh7604", "top-sh7750"]
-test_only_deps = ["top-time"]
+test_only_deps = ["top-state", "top-time"]
