@@ -564,7 +564,7 @@ option-arcade-psikyo-region-international-a = International A
 option-arcade-psikyo-region-international-b = International B
 # Context: The cabinet of the arcade game Mahjong G-Taste: with a Mahjong panel or a joystick. Room: 28 characters.
 option-arcade-mjgtaste-controls = G-Taste controls
-    .help = The cabinet of Mahjong G-Taste on the next start.
+    .help = The cabinet of Mahjong G-Taste on the next start. For the joystick, also set InputKey to Joy-Stick under Game Setting in the game's test menu.
 # Context: The cabinet has a panel with one key for each Mahjong tile. Room: 20 characters.
 option-arcade-mjgtaste-controls-panel = Mahjong panel
 # Context: The cabinet has a joystick and one button. Room: 20 characters.

@@ -28,6 +28,10 @@
 //!    n of the returned byte is low when a driven column has a held key in
 //!    row n. Without a driven column the byte is FF. Two panels share the
 //!    drive and have a byte each. Single-source \[1].
+//! 4. The program of G-Taste does not find out which controls the cabinet has.
+//!    Its setting `InputKey` in the test menu says it, and the factory value is
+//!    the panel. With a joystick and that value the game ignores Start. The
+//!    test menu takes both. Observed on the real program.
 //!
 //! # References
 //! - \[1] `docs/research/psikyo-sh2/README.md` §7.
