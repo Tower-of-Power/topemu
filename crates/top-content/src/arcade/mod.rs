@@ -540,7 +540,8 @@ fn complete(pool: &Pool, loads: &[Load]) -> bool {
 }
 
 /// Resolve a game in a named folder, split set, merged archive or self-contained set.
-/// A selection must be the container game or a descendant.
+/// A selection must be the container game, a descendant, or a set that differs
+/// from it only in the disc.
 ///
 /// # Errors
 /// A refused marker, unknown selection, missing or mismatching member or disk,
@@ -573,6 +574,9 @@ pub fn resolve(
     if let Some(base) = base
         && game.set.archive_parent != Some(base.set.set_name)
         && !layout.sets.iter().any(|s| s.set_name == base.set.set_name)
+        && !other_discs(registry, base)
+            .iter()
+            .any(|g| std::ptr::eq(*g, game))
     {
         return Err(Error::UnknownSet(game.set.set_name.into()));
     }

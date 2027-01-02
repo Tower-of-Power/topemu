@@ -354,7 +354,7 @@ fn a_renamed_archive_takes_the_set_of_the_disc_that_is_there() {
         });
         GameDef {
             set: Box::leak(Box::new(RomSetDef {
-                archive_parent: (name != "new").then_some("new"),
+                archive_parent: Some("family"),
                 regions: &[RomRegion {
                     id: RegionId::MainCpu,
                     length: 4,
@@ -403,6 +403,10 @@ fn a_renamed_archive_takes_the_set_of_the_disc_that_is_there() {
     assert_eq!(found.disks, [root.join("disc-1.chd")]);
     disc("disc-2.chd", 2);
     assert_eq!(listed(), "new");
+    // With both discs there, a selection still reaches the other set.
+    let found = resolve(both, &archive, root, Some("old")).unwrap();
+    assert_eq!(found.game.set.set_name, "old");
+    assert_eq!(found.disks, [root.join("disc-1.chd")]);
 
     // The library keeps a row until the archive or one of these folders
     // changes, so they are there before the disc is and with each answer.
