@@ -1103,7 +1103,7 @@ fn held_picture_matches_active_view_across_all_four_views() {
 fn cartridge_probe_reads_the_palette_and_both_framebuffers_by_name() {
     use top_host_api::DebugError;
 
-    let mut session = load_s32x_fixture();
+    let mut session = open::<true>(&fixture::cartridge());
     for _ in 0..3 {
         assert_eq!(run_field(&mut session), RunOutcome::FrameDone);
     }
