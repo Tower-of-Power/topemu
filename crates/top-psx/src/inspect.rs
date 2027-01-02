@@ -2,11 +2,13 @@
 //! The memories of the board as a debugger sees them, without any effect on
 //! the devices.
 
+use alloc::vec;
 use top_psx_spu::Spu;
 use top_state::MemBlock;
 
 use crate::{
-    Access as Reach, CommonBoard, Endpoint, Region, decode as region, endpoint::Window, translate,
+    Access as Reach, CommonBoard, Endpoint, Region, beam::dot_divider, decode as region,
+    endpoint::Window, translate,
 };
 
 /// A memory of the board. The sizes are those of a console.
@@ -66,6 +68,26 @@ impl<E: Endpoint> CommonBoard<E> {
             Space::Firmware => None,
             Space::Video => Some(self.video_memory.block_mut()),
             Space::Sound => Some(self.sound_memory.block_mut()),
+        }
+    }
+
+    /// The picture that the display registers select at this moment, for a
+    /// host that has no finished field yet. Each line comes with its number in
+    /// the field. `odd` chooses the field of an interlaced picture of 480
+    /// lines.
+    pub fn still(&self, odd: bool, mut line: impl FnMut(u16, &[[u8; 3]])) {
+        let display = self.gpu.display();
+        if display.off {
+            return;
+        }
+        let first = (display.vertical & 0x3ff) as u16;
+        let last = (display.vertical >> 10 & 0x3ff) as u16;
+        let (_, dots) = display.range(dot_divider(display.mode) as u32);
+        let mut colours = vec![[0; 3]; dots as usize];
+        for raster in first..last {
+            let row = display.memory_line(&self.video_memory, raster - first, odd);
+            display.colours(&self.video_memory, row, &mut colours, |colour| colour);
+            line(raster, &colours);
         }
     }
 

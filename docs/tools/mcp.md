@@ -57,6 +57,32 @@ for cross-port comparisons, and address any session by handle or alias via the
 `session` argument (or switch the default with `session.select`). Saves are
 discarded unless `base_dir` is given.
 
+### Execution profile
+
+A system that has more than one execution profile takes
+`execution_profile.<system>` in `options`, for example
+`"options":{"execution_profile.sega.32x":"fast"}`. A launch that names no
+profile uses the settings file, or `exact` without one.
+
+| Value | Name in the interface | Systems |
+| --- | --- | --- |
+| `exact` | Accurate | All |
+| `play` | Balanced | `sega.dc`, and the boards of `arcade` that have it |
+| `fast` | Fastest | `sega.32x`, `sega.32xcd`, `atari.jaguar`, `atari.jaguarcd`, `3do.tdo` |
+
+The names of the interface are not values. The server refuses a value that the
+game does not offer, and the key of another system. It also refuses the old keys
+`jag_execution_profile`, `tdo_execution` and `32xcd_profile`. The message gives
+the key and the values that the game takes. A profile in the call wins over the
+one that the settings file has for the game.
+
+A settings file is not refused. A stored value that the game does not offer
+opens it in `exact`.
+
+The replies of `session.load_rom`, `session.open` and `session.info` have
+`execution_profile`, the profile that runs. Hosted cores, native ports and MAME
+have no profiles, so their replies do not have the field.
+
 ## Hosted libretro cores
 
 Run only trusted libraries. They execute inside the server with its permissions.
@@ -1170,6 +1196,10 @@ the trigger. `x` is 0 through 159, `y` is 0 through the height of the picture
 less 1, and both are needed. An `input.set` without `axes` points the gun away from the
 screen. Put the gun in a jack with the option `a2600_port_1` or `a2600_port_2`
 set to `lightgun`; a game that the catalogue lists with the gun has it already.
+
+The light gun of an Atari 7800 works the same way, with the options
+`a7800_port_1` and `a7800_port_2`. While the gun is in a jack, a screenshot has
+the 160 columns of the gun and no borders, so `x` is 0 through 159 here too.
 
 In a `libretro` session `axes` with `x` and `y` aims the light gun of any port at
 a pixel of the core's picture, and `b` is its trigger from then on: a later call
@@ -3199,6 +3229,13 @@ returns the first 64 KiB of physical SDRAM, independent of the two caches.
 `32X framebuffer 1` and `32X palette` also use physical offsets.
 `Cartridge ROM` appears when a program is mounted. For a watchpoint,
 choose the issuing CPU and its bus address instead.
+
+A 32X cartridge offers `SH-2 SDRAM`, `68000 work RAM`, `32X framebuffer 0`,
+`32X framebuffer 1`, `32X palette` and, when the cartridge has it, `SRAM`.
+`memory.read {"memory":"32X palette","address":0,"length":512}` returns the
+256 colours, two bytes each with the high byte first. These reads have no side
+effect. `cpu.read_memory` on an SH-2 does not read the palette at `0x20004200`,
+although the program can.
 
 Within a row, each processor decides which watch shapes, conditions and step
 modes it accepts. For example, `line` and `source` steps and `over`, `out` and

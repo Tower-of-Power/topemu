@@ -584,7 +584,8 @@ const CAPACITY: usize = 32;
 /// Epoch 9 took the inputs of one launch out of the identity (#2279). A launch
 /// or host reset with retained RAM also starts elsewhere since then (#2175).
 /// Epoch 10 ends a timed flash program that wants to raise a bit (#4286).
-const EPOCH: u32 = 10;
+/// Epoch 11 takes the background color away from `$8118[7:6]` = 00 on K1GE.
+const EPOCH: u32 = 11;
 const RESET_HOLD: u64 = 10 * top_tlcs900::period(4);
 static TABLE: ResourceTable =
     ResourceTable::exact::<2, { Resource::Global as usize + 1 }>(|seed| {

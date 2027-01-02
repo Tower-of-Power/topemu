@@ -358,8 +358,62 @@ fn sprint_drivers_have_a_wheel_and_a_pedal_each() {
 }
 
 #[test]
+fn skate_stick_and_police_car_are_devices_of_the_first_port() {
+    let programs = atarisy2::diagnostic_programs();
+    let [a, b, c, d] = programs.each_ref().map(Vec::as_slice);
+    let regions = assemble_regions(
+        &REGISTRY.resolve(atarisy2::DIAGNOSTIC.set).unwrap(),
+        &[("boot", a), ("main", b), ("sound", c), ("vectors", d)][..],
+    )
+    .unwrap();
+    for (game, id, axes, rest, counts, size, aspect) in [
+        (
+            &atarisy2::SEVEN20,
+            STICK,
+            [0xff, 0x80],
+            [0x80, 0x80],
+            [2, 12],
+            (512, 384),
+            ratio(4, 3),
+        ),
+        (
+            &atarisy2::APB,
+            POLICE_CAR,
+            [0xff, 0x3f],
+            [0x80, 0],
+            [4, 0xff],
+            (384, 512),
+            ratio(3, 4),
+        ),
+    ] {
+        let mut session =
+            ArcadeSession::boot(game, &regions, &[0, 0], None, NonZeroU64::MIN).unwrap();
+        let av = session.av_info();
+        assert_eq!(((av.width, av.height), av.aspect), (size, aspect));
+        assert_eq!(session.integrity().options.len(), 8);
+        assert_eq!((session.device(0), session.device(1)), (Some(id), None));
+        assert!(session.devices(0).iter().any(|device| device.id == id));
+        let path = DevicePath::port(0);
+        session.controls(path).unwrap().validate().unwrap();
+        assert_eq!(session.device_state(path).unwrap().axes[..2], rest);
+        let mut input = DeviceInput {
+            actions: 1 << 5,
+            ..DeviceInput::default()
+        };
+        input.axes[..2].copy_from_slice(&axes);
+        push(&mut session, HostEventKind::Device { path, input }).unwrap();
+        assert_eq!(session.device_state(path).unwrap(), input);
+        run(&mut session, 1);
+        let ArcadeMachine::AtariSystem2(cabinet) = session.system.machine() else {
+            panic!("wrong board");
+        };
+        assert_eq!(cabinet.counts()[..2], counts);
+    }
+}
+
+#[test]
 fn a_monitor_on_its_side_is_taller_than_wide() {
-    use top_core::arcade::ScreenOrientation::{Rot90, Rot270};
+    use top_core::arcade::ScreenOrientation::{Rot0, Rot90, Rot270};
 
     for (name, turn, shape) in [
         ("19xx", Rot90, ratio(3, 4)),
@@ -368,15 +422,16 @@ fn a_monitor_on_its_side_is_taller_than_wide() {
         ("blokpong", Rot90, ratio(3, 4)),
         ("waidrive", Rot90, ratio(3, 4)),
         ("ikaruga", Rot90, ratio(3, 4)),
+        ("apb", Rot90, ratio(3, 4)),
         ("frogger", Rot270, ratio(7, 8)),
     ] {
         let driver = REGISTRY.game(name).unwrap().driver;
         let visible = driver.screen.visible;
         assert_eq!(driver.screen.orientation, turn, "{name}");
-        let seen = picture_aspect(driver.board_id, visible.height, visible.width);
+        let seen = picture_aspect(driver.board_id, turn, visible.height, visible.width);
         assert_eq!(seen, shape, "{name}");
     }
-    assert_eq!(picture_aspect(BoardId::Cps2, 384, 224), ratio(4, 3));
+    assert_eq!(picture_aspect(BoardId::Cps2, Rot0, 384, 224), ratio(4, 3));
 }
 
 #[test]
@@ -656,6 +711,43 @@ fn cps3_fractional_fields_and_wide_reset_restore_without_audio_gaps() {
 }
 
 #[test]
+fn a_zn1_state_brings_its_width_while_the_session_is_paused() {
+    use top_core::arcade::{drivers::zn1_capcom::DIAGNOSTIC, romset::capcom_zn};
+
+    let members = capcom_zn::diagnostic_members();
+    let files: Vec<_> = members
+        .iter()
+        .map(|(name, bytes)| (*name, bytes.as_slice()))
+        .collect();
+    let layout = REGISTRY.resolve(DIAGNOSTIC.set).unwrap();
+    let regions = assemble_regions(&layout, &files[..]).unwrap();
+    let start =
+        || ArcadeSession::boot(&DIAGNOSTIC, &regions, &[0x0f], None, NonZeroU64::MIN).unwrap();
+    let mut session = start();
+    assert_eq!(session.schema().len(), 1);
+    assert_eq!(session.value("arcade_zn1_sw2"), Some("off"));
+    run(&mut session, 3);
+    assert_eq!(session.av_info().width, 320);
+    let state = session.save_named_slot("narrow").unwrap();
+
+    let mut paused = start();
+    assert_eq!(paused.av_info().width, 640);
+    paused
+        .load_state(StateContext::File, StateSource::Bytes(&state))
+        .unwrap();
+    assert_eq!(paused.av_info().width, 320);
+    let picture = paused.retained_picture();
+    assert_eq!(
+        (picture.width, picture.height, picture.pitch),
+        (320, 480, 640 * 4)
+    );
+    let black = 0xff00_0000_u32.to_ne_bytes();
+    let pixel = |i: usize| &picture.pixels[4 * i..4 * i + 4];
+    assert_ne!(pixel(319), black);
+    assert_eq!(pixel(320), black);
+}
+
+#[test]
 fn cps3_speculation_does_not_confirm_a_cabinet_cartridge_or_flash_write() {
     let mut session = cps3_session();
     let mut pcm = Pcm::default();
@@ -682,6 +774,114 @@ fn cps3_speculation_does_not_confirm_a_cabinet_cartridge_or_flash_write() {
         session.saves().image(CPS3_SIMMS).unwrap().last(),
         Some(&0xa5)
     );
+}
+
+/// The write is only in the machine while it waits for its copy, and a rewind
+/// or a load of an older cut replaces that machine.
+#[test]
+fn cps3_waiting_flash_writes_survive_the_way_back() {
+    for rewinds in [true, false] {
+        let mut session = cps3_session();
+        assert!(session.configure_rewind(512 << 20, 10));
+        // The program has started and has not reached its flash write.
+        session.advance(Time::arcade(64)).unwrap();
+        let older = session.save_bytes(StateContext::SameInstance).unwrap();
+        session.capture_rewind().unwrap();
+        session.simms.rest = 4;
+        run(&mut session, 1);
+        session.capture_rewind().unwrap();
+        assert!(session.simms.waits);
+        assert_eq!(session.saves().image(CPS3_SIMMS).unwrap().len(), 8);
+
+        if rewinds {
+            session.rewind(1).unwrap();
+        } else {
+            session
+                .load_state(StateContext::SameInstance, StateSource::Bytes(&older))
+                .unwrap();
+        }
+        assert_eq!(session.cut(), Time::arcade(64));
+        let ArcadeMachine::Cps3(board) = session.system.machine() else {
+            panic!("a CPS-3 cabinet");
+        };
+        assert_eq!(board.simms().len(), 8);
+        assert!(!session.simms.waits);
+        session.settle_saves();
+        let image = session.saves().image(CPS3_SIMMS).unwrap();
+        assert_eq!(image.last(), Some(&0xa5));
+    }
+}
+
+/// An installation writes flash in almost every frame, and one copy reads all
+/// of it. So the first write goes to the set at once and the next ones wait.
+#[test]
+fn cps3_flash_copies_keep_their_distance_and_lose_no_write() {
+    let revision = |session: &ArcadeSession| {
+        let ArcadeMachine::Cps3(board) = session.system.machine() else {
+            panic!("a CPS-3 cabinet");
+        };
+        board.flash_revision()
+    };
+    // The program writes its cell again after each reset.
+    let write_again = |session: &mut ArcadeSession| {
+        session.reset(ResetKind::Soft).unwrap();
+        run(session, 1);
+    };
+    let mut session = cps3_session();
+    run(&mut session, 1);
+    let first = revision(&session);
+    assert_eq!(session.flash_revision, first);
+    assert_eq!(
+        (session.simms.rest, session.simms.waits),
+        (SIMM_REST, false)
+    );
+
+    session.simms.rest = 4;
+    write_again(&mut session);
+    let second = revision(&session);
+    assert_ne!(second, first);
+    for _ in 0..2 {
+        assert!(session.simms.waits);
+        assert_eq!(session.flash_revision, first);
+        run(&mut session, 1);
+    }
+    run(&mut session, 1);
+    assert_eq!(session.flash_revision, second);
+    assert_eq!(
+        (session.simms.rest, session.simms.waits),
+        (SIMM_REST, false)
+    );
+
+    // A commit takes what waits, but never from a speculative machine.
+    write_again(&mut session);
+    let here = session.save_bytes(StateContext::SameInstance).unwrap();
+    let mut pcm = Pcm::default();
+    let mut out = FrameOutputs {
+        video: VideoOut::None,
+        audio: &mut pcm,
+        effects: &mut NoEffects,
+    };
+    let speculative = RunControl {
+        phase: ExecutionPhase::Speculative,
+        ..RETAINED
+    };
+    assert_eq!(
+        session.run_frame(speculative, &mut out),
+        RunOutcome::FrameDone
+    );
+    session.settle_saves();
+    assert_eq!(session.flash_revision, second);
+    session
+        .load_state(StateContext::SameInstance, StateSource::Bytes(&here))
+        .unwrap();
+    session.settle_saves();
+    assert_eq!(session.flash_revision, revision(&session));
+    assert!(!session.simms.waits);
+
+    // Without a new write there is nothing to take.
+    session.simms.rest = 9;
+    session.settle_saves();
+    assert_eq!(session.simms.rest, 9);
 }
 
 /// Balanced is a host choice: a state saved in one profile continues in the

@@ -677,3 +677,24 @@ four metadata registers the 68000 has written for strict U-0205 reporting. No
 emulated value changes, so no behaviour epoch moves. Pre-release v14–v20 Files
 are refused; `BoardStateV13` keeps the ten-field `LegacyFifo` layout for its
 existing v13 migration.
+
+Mega CD and Mega LD states write three values in one spelling, so that the
+line slices and the serial path save equal states (#5459). The Word RAM view
+of the Sub (`MCD ` field `lines.word_mode`) and its select
+(`lines.arbitration`) hold the gate's mode and nothing, unless a granted Sub
+access to Word RAM is in flight. A pending read of the boot ROM by a Mega
+Drive master has the undriven slot as its target on both paths. Nothing reads
+the earlier spellings, no emulated value changes and no layout changes, so the
+behaviour epoch stays at **29** and earlier Files still load. An anchor of a
+movie is a hash of the state, so the law of a Mega CD or Mega LD movie names
+the epoch plus one: a movie of the earlier form is refused by its epoch.
+
+The Mega CD line slices now share the CD memory as the serial path does. A
+beat of the stamp job waits while a Sub cycle has Word RAM, and a CDC DMA beat
+waits when a Sub cycle moves its data in the same memory at that edge. This
+moves stamp pixels, the end of a job with its interrupt, and DMA beats, so the
+behaviour epoch of Mega CD and Mega LD advances to **30**, and the law of their
+movies names **31**. The fastest profile of the 32X CD runs the same code, so
+both of its profiles advance to `0x3243_440f` (`0x3243_440e` belongs to another
+change). The serial path does not change. Chunk layouts are unchanged. Earlier
+Files are refused.

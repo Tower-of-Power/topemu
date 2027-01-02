@@ -262,6 +262,269 @@ option-arcade-irem-service = サービスモード
 option-arcade-irem-service-off = オフ
 # Context: Setting of an Irem DIP switch: enabled. Room: 28 characters.
 option-arcade-irem-service-on = オン
+# Context: Arcade DIP switch of an Irem game. A test aid: the game runs in slow motion. Room: 28 characters.
+option-arcade-irem-slow = スローモーション
+    .help = 次回起動時に反映。
+# Context: Setting of an Irem DIP switch: disabled. Room: 28 characters.
+option-arcade-irem-slow-off = オフ
+# Context: Setting of an Irem DIP switch: enabled. Room: 28 characters.
+option-arcade-irem-slow-on = オン
+# Context: Arcade DIP switch of an Irem game. American football game. How much game time is lost after each play, when the ball is dead. Room: 28 characters.
+option-arcade-yard-time = プレーごとの時間消費
+    .help = 次回起動時に反映。
+# Context: Setting of an Irem DIP switch: the usual loss of time. Room: 28 characters.
+option-arcade-yard-time-normal = 標準
+# Context: Setting of an Irem DIP switch: factor of the usual loss of time. Room: 28 characters.
+option-arcade-yard-time-1-3 = ×1.3
+# Context: Setting of an Irem DIP switch: factor of the usual loss of time. Room: 28 characters.
+option-arcade-yard-time-1-5 = ×1.5
+# Context: Setting of an Irem DIP switch: factor of the usual loss of time. Room: 28 characters.
+option-arcade-yard-time-1-8 = ×1.8
+# Context: Arcade DIP switch of an Irem game. A test aid: choose the first level. Room: 28 characters.
+option-arcade-yard-level = レベル選択
+    .help = 次回起動時に反映。
+# Context: Setting of an Irem DIP switch: disabled. Room: 28 characters.
+option-arcade-yard-level-off = オフ
+# Context: Setting of an Irem DIP switch: enabled. Room: 28 characters.
+option-arcade-yard-level-on = オン
+# Context: Arcade DIP switch of an Irem game. American football game for two players: a match may go on after its end for another credit. Room: 28 characters.
+option-arcade-yard-continue = VSモードのコンティニュー
+    .help = 次回起動時に反映。
+# Context: Setting of an Irem DIP switch: not allowed. Room: 28 characters.
+option-arcade-yard-continue-no = なし
+# Context: Setting of an Irem DIP switch: allowed. Room: 28 characters.
+option-arcade-yard-continue-yes = あり
+# Context: Arcade DIP switch of an Irem game. American football game: the players of the defence stand still for a moment. Room: 28 characters.
+option-arcade-yard-pause = 守備の一時停止
+    .help = 次回起動時に反映。
+# Context: Setting of an Irem DIP switch: disabled. Room: 28 characters.
+option-arcade-yard-pause-off = オフ
+# Context: Setting of an Irem DIP switch: enabled. Room: 28 characters.
+option-arcade-yard-pause-on = オン
+# Context: Arcade DIP switch of an Irem game. Motorcycle racing game Traverse USA. How many of the 120 dots of the fuel gauge a collision costs. Room: 28 characters.
+option-arcade-zippy-collision = 衝突時の燃料減少
+    .help = 次回起動時に反映。
+# Context: Setting of an Irem DIP switch: dots of the fuel gauge, of 120. Room: 28 characters.
+option-arcade-zippy-collision-8 = 8/120
+# Context: Setting of an Irem DIP switch: dots of the fuel gauge, of 120. Room: 28 characters.
+option-arcade-zippy-collision-10 = 10/120
+# Context: Setting of an Irem DIP switch: dots of the fuel gauge, of 120. Room: 28 characters.
+option-arcade-zippy-collision-12 = 12/120
+# Context: Setting of an Irem DIP switch: dots of the fuel gauge, of 120. Room: 28 characters.
+option-arcade-zippy-collision-14 = 14/120
+# Context: Arcade DIP switch of an Irem game. Motorcycle racing game Traverse USA. Room: 28 characters.
+option-arcade-zippy-fuel = 燃料消費
+    .help = 次回起動時に反映。
+# Context: Setting of an Irem DIP switch: fuel consumption. Room: 28 characters.
+option-arcade-zippy-fuel-low = 少
+# Context: Setting of an Irem DIP switch: fuel consumption. Room: 28 characters.
+option-arcade-zippy-fuel-high = 多
+# Context: Arcade DIP switch of an Irem game. Motorcycle racing game Traverse USA. The player may go on for another credit. Room: 28 characters.
+option-arcade-zippy-continue = コンティニュー
+    .help = 次回起動時に反映。
+# Context: Setting of an Irem DIP switch: not allowed. Room: 28 characters.
+option-arcade-zippy-continue-no = なし
+# Context: Setting of an Irem DIP switch: allowed. Room: 28 characters.
+option-arcade-zippy-continue-yes = あり
+# Context: Arcade DIP switch of an Irem game. How many coins give how many credits. Room: 28 characters.
+option-arcade-zippy-coinage = コイン料金
+    .help = 次回起動時に反映。
+# Context: Setting of an Irem DIP switch: price of a credit. Room: 28 characters.
+option-arcade-zippy-coinage-1c1 = コイン1枚 1クレジット
+# Context: Setting of an Irem DIP switch: price of a credit. Room: 28 characters.
+option-arcade-zippy-coinage-2c1 = コイン2枚 1クレジット
+# Context: Setting of an Irem DIP switch: price of a credit. Room: 28 characters.
+option-arcade-zippy-coinage-3c1 = コイン3枚 1クレジット
+# Context: Setting of an Irem DIP switch: price of a credit. Room: 28 characters.
+option-arcade-zippy-coinage-4c1 = コイン4枚 1クレジット
+# Context: Setting of an Irem DIP switch: price of a credit. Room: 28 characters.
+option-arcade-zippy-coinage-5c1 = コイン5枚 1クレジット
+# Context: Setting of an Irem DIP switch: price of a credit. Room: 28 characters.
+option-arcade-zippy-coinage-6c1 = コイン6枚 1クレジット
+# Context: Setting of an Irem DIP switch: price of a credit. Room: 28 characters.
+option-arcade-zippy-coinage-1c2 = コイン1枚 2クレジット
+# Context: Setting of an Irem DIP switch: price of a credit. Room: 28 characters.
+option-arcade-zippy-coinage-1c3 = コイン1枚 3クレジット
+# Context: Setting of an Irem DIP switch: price of a credit. Room: 28 characters.
+option-arcade-zippy-coinage-1c4 = コイン1枚 4クレジット
+# Context: Setting of an Irem DIP switch: price of a credit. Room: 28 characters.
+option-arcade-zippy-coinage-1c5 = コイン1枚 5クレジット
+# Context: Setting of an Irem DIP switch: price of a credit. Room: 28 characters.
+option-arcade-zippy-coinage-1c6 = コイン1枚 6クレジット
+# Context: Setting of an Irem DIP switch: price of a credit. Room: 28 characters.
+option-arcade-zippy-coinage-1c7 = コイン1枚 7クレジット
+# Context: Setting of an Irem DIP switch: no coin is necessary. Room: 28 characters.
+option-arcade-zippy-coinage-free = フリープレイ
+# Context: Arcade DIP switch of an Irem game. Motorcycle racing game Traverse USA. The unit of the speedometer. Room: 28 characters.
+option-arcade-zippy-speed = 速度の単位
+    .help = 次回起動時に反映。
+# Context: Setting of an Irem DIP switch: miles per hour. Room: 28 characters.
+option-arcade-zippy-speed-mph = mph
+# Context: Setting of an Irem DIP switch: kilometres per hour. Room: 28 characters.
+option-arcade-zippy-speed-kmh = km/h
+# Context: Arcade DIP switch of an Irem game. Motorcycle racing game Traverse USA. The name that the game shows. Room: 28 characters.
+option-arcade-zippy-title = タイトル
+    .help = 次回起動時に反映。
+# Context: Setting of an Irem DIP switch: name of the game, do not translate. Room: 28 characters.
+option-arcade-zippy-title-traverse = Traverse USA
+# Context: Setting of an Irem DIP switch: name of the game, do not translate. Room: 28 characters.
+option-arcade-zippy-title-zippy = Zippy Race
+# Context: Arcade DIP switch of an Irem game. Motorcycle racing game Shot Rider. Price of the first coin slot. Room: 28 characters.
+option-arcade-shot-coin-a = コインA
+    .help = 次回起動時に反映。
+# Context: Setting of an Irem DIP switch: price of a credit. Room: 28 characters.
+option-arcade-shot-coin-a-1c1 = コイン1枚 1クレジット
+# Context: Setting of an Irem DIP switch: price of a credit. Room: 28 characters.
+option-arcade-shot-coin-a-2c1 = コイン2枚 1クレジット
+# Context: Setting of an Irem DIP switch: price of a credit. Room: 28 characters.
+option-arcade-shot-coin-a-3c1 = コイン3枚 1クレジット
+# Context: Setting of an Irem DIP switch: price of a credit. Room: 28 characters.
+option-arcade-shot-coin-a-4c1 = コイン4枚 1クレジット
+# Context: Setting of an Irem DIP switch: price of a credit. Room: 28 characters.
+option-arcade-shot-coin-a-5c1 = コイン5枚 1クレジット
+# Context: Setting of an Irem DIP switch: price of a credit. Room: 28 characters.
+option-arcade-shot-coin-a-1c2 = コイン1枚 2クレジット
+# Context: Setting of an Irem DIP switch: price of a credit. Room: 28 characters.
+option-arcade-shot-coin-a-1c3 = コイン1枚 3クレジット
+# Context: Setting of an Irem DIP switch: price of a credit. Room: 28 characters.
+option-arcade-shot-coin-a-1c5 = コイン1枚 5クレジット
+# Context: Arcade DIP switch of an Irem game. Motorcycle racing game Shot Rider. Price of the second coin slot. Room: 28 characters.
+option-arcade-shot-coin-b = コインB
+    .help = 次回起動時に反映。
+# Context: Setting of an Irem DIP switch: price of a credit. Room: 28 characters.
+option-arcade-shot-coin-b-1c1 = コイン1枚 1クレジット
+# Context: Setting of an Irem DIP switch: price of a credit. Room: 28 characters.
+option-arcade-shot-coin-b-2c1 = コイン2枚 1クレジット
+# Context: Setting of an Irem DIP switch: price of a credit. Room: 28 characters.
+option-arcade-shot-coin-b-3c1 = コイン3枚 1クレジット
+# Context: Setting of an Irem DIP switch: price of a credit. Room: 28 characters.
+option-arcade-shot-coin-b-1c2 = コイン1枚 2クレジット
+# Context: Arcade DIP switch of an Irem game. Motorcycle racing game Shot Rider. The unit of the speedometer. Room: 28 characters.
+option-arcade-shot-speed = 速度の単位
+    .help = 次回起動時に反映。
+# Context: Setting of an Irem DIP switch: kilometres per hour. Room: 28 characters.
+option-arcade-shot-speed-kmh = km/h
+# Context: Setting of an Irem DIP switch: miles per hour. Room: 28 characters.
+option-arcade-shot-speed-mph = mph
+# Context: Arcade DIP switch of an Irem game. Motorcycle racing game Shot Rider. How much of the fuel a collision costs. Room: 28 characters.
+option-arcade-shot-collision = 衝突時の燃料減少
+    .help = 次回起動時に反映。
+# Context: Setting of an Irem DIP switch: part of the fuel. Room: 28 characters.
+option-arcade-shot-collision-10 = 10%
+# Context: Setting of an Irem DIP switch: part of the fuel. Room: 28 characters.
+option-arcade-shot-collision-15 = 15%
+# Context: Arcade DIP switch of an Irem game. Motorcycle racing game Shot Rider. Room: 28 characters.
+option-arcade-shot-cabinet = 筐体
+    .help = 次回起動時に反映。
+# Context: Setting of an Irem DIP switch: players stand, one set of controls. Room: 28 characters.
+option-arcade-shot-cabinet-upright = アップライト
+# Context: Setting of an Irem DIP switch: table with a player on each side. Room: 28 characters.
+option-arcade-shot-cabinet-cocktail = テーブル
+# Context: Arcade DIP switch of an Irem game. Water ski racing game Tropical Angel. The setting gives the seconds for each of its courses. Room: 28 characters.
+option-arcade-angel-time = コースごとの制限時間
+    .help = 次回起動時に反映。
+# Context: Setting of an Irem DIP switch: seconds for the courses, easiest first. Room: 28 characters.
+option-arcade-angel-time-180 = 180/160/140/120
+# Context: Setting of an Irem DIP switch: seconds for the courses, easiest first. Room: 28 characters.
+option-arcade-angel-time-160 = 160/140/120/100
+# Context: Setting of an Irem DIP switch: seconds for the courses, easiest first. Room: 28 characters.
+option-arcade-angel-time-140 = 140/120/100/80
+# Context: Setting of an Irem DIP switch: seconds for the courses, easiest first. Room: 28 characters.
+option-arcade-angel-time-120 = 120/100/100/80
+# Context: Arcade DIP switch of an Irem game. Water ski racing game Tropical Angel. Time that the player loses after a fall. Room: 28 characters.
+option-arcade-angel-crash = 転倒時の減少秒数
+    .help = 次回起動時に反映。
+# Context: Setting of an Irem DIP switch: seconds. Room: 28 characters.
+option-arcade-angel-crash-5 = 5 s
+# Context: Setting of an Irem DIP switch: seconds. Room: 28 characters.
+option-arcade-angel-crash-10 = 10 s
+# Context: Arcade DIP switch of an Irem game. Water ski racing game Tropical Angel. What plays during the race. Room: 28 characters.
+option-arcade-angel-sound = 背景音
+    .help = 次回起動時に反映。
+# Context: Setting of an Irem DIP switch: the engine of the boat. Room: 28 characters.
+option-arcade-angel-sound-motor = ボートのエンジン
+# Context: Setting of an Irem DIP switch: a tune. Room: 28 characters.
+option-arcade-angel-sound-music = 音楽
+# Context: Arcade DIP switch of an Irem game. How many coins give how many credits. Room: 28 characters.
+option-arcade-angel-coinage = コイン料金
+    .help = 次回起動時に反映。
+# Context: Setting of an Irem DIP switch: price of a credit. Room: 28 characters.
+option-arcade-angel-coinage-1c1 = コイン1枚 1クレジット
+# Context: Setting of an Irem DIP switch: price of a credit. Room: 28 characters.
+option-arcade-angel-coinage-2c1 = コイン2枚 1クレジット
+# Context: Setting of an Irem DIP switch: price of a credit. Room: 28 characters.
+option-arcade-angel-coinage-3c1 = コイン3枚 1クレジット
+# Context: Setting of an Irem DIP switch: price of a credit. Room: 28 characters.
+option-arcade-angel-coinage-4c1 = コイン4枚 1クレジット
+# Context: Setting of an Irem DIP switch: price of a credit. Room: 28 characters.
+option-arcade-angel-coinage-5c1 = コイン5枚 1クレジット
+# Context: Setting of an Irem DIP switch: price of a credit. Room: 28 characters.
+option-arcade-angel-coinage-6c1 = コイン6枚 1クレジット
+# Context: Setting of an Irem DIP switch: price of a credit. Room: 28 characters.
+option-arcade-angel-coinage-1c2 = コイン1枚 2クレジット
+# Context: Setting of an Irem DIP switch: price of a credit. Room: 28 characters.
+option-arcade-angel-coinage-1c3 = コイン1枚 3クレジット
+# Context: Setting of an Irem DIP switch: price of a credit. Room: 28 characters.
+option-arcade-angel-coinage-1c4 = コイン1枚 4クレジット
+# Context: Setting of an Irem DIP switch: price of a credit. Room: 28 characters.
+option-arcade-angel-coinage-1c5 = コイン1枚 5クレジット
+# Context: Setting of an Irem DIP switch: price of a credit. Room: 28 characters.
+option-arcade-angel-coinage-1c6 = コイン1枚 6クレジット
+# Context: Setting of an Irem DIP switch: no coin is necessary. Room: 28 characters.
+option-arcade-angel-coinage-free = フリープレイ
+# Context: Arcade DIP switch of an Irem game. Space shooting game Alpha One. How many lives each player has. Room: 28 characters.
+option-arcade-alpha-lives = 残機数
+    .help = 次回起動時に反映。
+# Context: Setting of an Irem DIP switch: lives. Room: 28 characters.
+option-arcade-alpha-lives-2 = 2
+# Context: Setting of an Irem DIP switch: lives. Room: 28 characters.
+option-arcade-alpha-lives-3 = 3
+# Context: Setting of an Irem DIP switch: lives. Room: 28 characters.
+option-arcade-alpha-lives-4 = 4
+# Context: Setting of an Irem DIP switch: lives. Room: 28 characters.
+option-arcade-alpha-lives-5 = 5
+# Context: Arcade DIP switch of an Irem game. Space shooting game Alpha One. The shape of the machine. Room: 28 characters.
+option-arcade-alpha-cabinet = 筐体
+    .help = 次回起動時に反映。
+# Context: Setting of an Irem DIP switch: players stand, one set of controls. Room: 28 characters.
+option-arcade-alpha-cabinet-upright = アップライト
+# Context: Setting of an Irem DIP switch: table with a player on each side. Room: 28 characters.
+option-arcade-alpha-cabinet-cocktail = テーブル
+# Context: Arcade DIP switch of an Irem game. Space shooting game Alpha One. Whether a player can go on after the last life. Room: 28 characters.
+option-arcade-alpha-continue = コンティニュー
+    .help = 次回起動時に反映。
+# Context: Setting of an Irem DIP switch: allowed. Room: 28 characters.
+option-arcade-alpha-continue-yes = あり
+# Context: Setting of an Irem DIP switch: not allowed. Room: 28 characters.
+option-arcade-alpha-continue-no = なし
+# Context: Arcade DIP switch of an Irem game. Space shooting game Alpha One. Price at the first coin slot. Room: 28 characters.
+option-arcade-alpha-coin-a = コインA
+    .help = 次回起動時に反映。
+# Context: Setting of an Irem DIP switch: price of a credit. Room: 28 characters.
+option-arcade-alpha-coin-a-1c1 = コイン1枚 1クレジット
+# Context: Setting of an Irem DIP switch: price of a credit. Room: 28 characters.
+option-arcade-alpha-coin-a-2c1 = コイン2枚 1クレジット
+# Context: Setting of an Irem DIP switch: price of a credit. Room: 28 characters.
+option-arcade-alpha-coin-a-3c1 = コイン3枚 1クレジット
+# Context: Setting of an Irem DIP switch: price of a credit. Room: 28 characters.
+option-arcade-alpha-coin-a-4c1 = コイン4枚 1クレジット
+# Context: Arcade DIP switch of an Irem game. Space shooting game Alpha One. Price at the second coin slot. Room: 28 characters.
+option-arcade-alpha-coin-b = コインB
+    .help = 次回起動時に反映。
+# Context: Setting of an Irem DIP switch: price of a credit. Room: 28 characters.
+option-arcade-alpha-coin-b-1c1 = コイン1枚 1クレジット
+# Context: Setting of an Irem DIP switch: price of a credit. Room: 28 characters.
+option-arcade-alpha-coin-b-1c2 = コイン1枚 2クレジット
+# Context: Setting of an Irem DIP switch: price of a credit. Room: 28 characters.
+option-arcade-alpha-coin-b-1c3 = コイン1枚 3クレジット
+# Context: Setting of an Irem DIP switch: price of a credit. Room: 28 characters.
+option-arcade-alpha-coin-b-1c4 = コイン1枚 4クレジット
+# Context: Setting of an Irem DIP switch: price of a credit. Room: 28 characters.
+option-arcade-alpha-coin-b-1c5 = コイン1枚 5クレジット
+# Context: Setting of an Irem DIP switch: price of a credit. Room: 28 characters.
+option-arcade-alpha-coin-b-1c6 = コイン1枚 6クレジット
+# Context: Setting of an Irem DIP switch: price of a credit. Room: 28 characters.
+option-arcade-alpha-coin-b-1c7 = コイン1枚 7クレジット
 # Context: Atomiswave cabinet switch 1: the scan rate of the monitor. Room: 28 characters.
 option-arcade-sw1 = Atomiswaveのモニター
     .help = 次回起動時の映像信号の周波数です。
@@ -290,6 +553,22 @@ option-arcade-region = Psikyoの地域
 option-arcade-region-japan = 日本
 # Context: The board is set for every other country. Room: 20 characters.
 option-arcade-region-world = 海外
+# Context: Region pads of a Psikyo SH-2 board with the PCB name PS5, such as Gunbird 2. Not the PlayStation 5. Room: 28 characters.
+option-arcade-psikyo-region = Psikyo PS5の地域
+    .help = 次回起動時の基板の地域設定です。
+# Context: The board is set for Japan. Room: 20 characters.
+option-arcade-psikyo-region-japan = 日本
+# Context: The board is set for international version A. Room: 20 characters.
+option-arcade-psikyo-region-international-a = 海外版A
+# Context: The board is set for international version B. Room: 20 characters.
+option-arcade-psikyo-region-international-b = 海外版B
+# Context: Switch 2 of a Capcom ZN-1 board: starts the test menu of its BIOS. Room: 28 characters.
+option-arcade-zn1-sw2 = ZN-1のテストモード
+    .help = 次回起動時に基板のテストメニューを開きます。
+# Context: The test menu does not open. Room: 20 characters.
+option-arcade-zn1-sw2-off = オフ
+# Context: The test menu opens. Room: 20 characters.
+option-arcade-zn1-sw2-on = オン
 
 # Context: Arcade DIP switch of an Atari System 2 game. Coins for one credit. Room: 28 characters.
 option-arcade-atarisy2-coinage = コイン設定
@@ -465,6 +744,133 @@ control-arcade-wheel-p2-pedal = アクセル
 control-arcade-wheel-p3-wheel = ハンドル
 # Context: Controls of driver 3 of the Super Sprint cabinet. Room: 24 characters.
 control-arcade-wheel-p3-pedal = アクセル
+# Context: Arcade DIP switch of an Atari System 2 game. Points for an extra life in 720 Degrees. Room: 28 characters.
+option-arcade-720-bonus-life = ボーナスライフ
+    .help = 次回起動時に反映されます。
+# Context: Setting of an Atari System 2 DIP switch. Points for an extra life in 720 Degrees. Room: 28 characters.
+option-arcade-720-bonus-life-3000 = 3,000
+# Context: Setting of an Atari System 2 DIP switch. Points for an extra life in 720 Degrees. Room: 28 characters.
+option-arcade-720-bonus-life-5000 = 5,000
+# Context: Setting of an Atari System 2 DIP switch. Points for an extra life in 720 Degrees. Room: 28 characters.
+option-arcade-720-bonus-life-8000 = 8,000
+# Context: Setting of an Atari System 2 DIP switch. Points for an extra life in 720 Degrees. Room: 28 characters.
+option-arcade-720-bonus-life-12000 = 12,000
+# Context: Arcade DIP switch of an Atari System 2 game. Difficulty of 720 Degrees. Room: 28 characters.
+option-arcade-720-difficulty = 難易度
+    .help = 次回起動時に反映されます。
+# Context: Setting of an Atari System 2 DIP switch. Difficulty of 720 Degrees. Room: 28 characters.
+option-arcade-720-difficulty-easy = やさしい
+# Context: Setting of an Atari System 2 DIP switch. Difficulty of 720 Degrees. Room: 28 characters.
+option-arcade-720-difficulty-medium = ふつう
+# Context: Setting of an Atari System 2 DIP switch. Difficulty of 720 Degrees. Room: 28 characters.
+option-arcade-720-difficulty-hard = 難しい
+# Context: Setting of an Atari System 2 DIP switch. Difficulty of 720 Degrees. Room: 28 characters.
+option-arcade-720-difficulty-hardest = 最も難しい
+# Context: Arcade DIP switch of an Atari System 2 game. Most coins that a player can add in a game of 720 Degrees. Room: 28 characters.
+option-arcade-720-added-coins = 追加コインの上限
+    .help = プレイヤーが追加できるコインの最大数です。次回起動時に反映されます。
+# Context: Setting of an Atari System 2 DIP switch. Most coins that a player can add in a game of 720 Degrees. Room: 28 characters.
+option-arcade-720-added-coins-0 = 0
+# Context: Setting of an Atari System 2 DIP switch. Most coins that a player can add in a game of 720 Degrees. Room: 28 characters.
+option-arcade-720-added-coins-1 = 1
+# Context: Setting of an Atari System 2 DIP switch. Most coins that a player can add in a game of 720 Degrees. Room: 28 characters.
+option-arcade-720-added-coins-2 = 2
+# Context: Setting of an Atari System 2 DIP switch. Most coins that a player can add in a game of 720 Degrees. Room: 28 characters.
+option-arcade-720-added-coins-3 = 3
+# Context: Arcade DIP switch of an Atari System 2 game. Coins that a player needs to start a game and to continue it. Room: 28 characters.
+option-arcade-720-start-coins = プレイに必要なコイン
+    .help = 次回起動時に反映されます。
+# Context: Setting of an Atari System 2 DIP switch. Coins that a player needs to start a game and to continue it. Room: 28 characters.
+option-arcade-720-start-coins-1-1 = 開始1枚、続行1枚
+# Context: Setting of an Atari System 2 DIP switch. Coins that a player needs to start a game and to continue it. Room: 28 characters.
+option-arcade-720-start-coins-2-1 = 開始2枚、続行1枚
+# Context: Setting of an Atari System 2 DIP switch. Coins that a player needs to start a game and to continue it. Room: 28 characters.
+option-arcade-720-start-coins-3-1 = 開始3枚、続行1枚
+# Context: Setting of an Atari System 2 DIP switch. Coins that a player needs to start a game and to continue it. Room: 28 characters.
+option-arcade-720-start-coins-3-2 = 開始3枚、続行2枚
+# Context: Arcade DIP switch of an Atari System 2 game. Extra coins that the game adds after a number of inserted coins. Room: 28 characters.
+option-arcade-apb-bonus-coins = ボーナスコイン
+    .help = 次回起動時に反映されます。
+# Context: Setting of an Atari System 2 DIP switch. Extra coins that the game adds after a number of inserted coins. Room: 28 characters.
+option-arcade-apb-bonus-coins-none = なし
+# Context: Setting of an Atari System 2 DIP switch. Extra coins that the game adds after a number of inserted coins. Room: 28 characters.
+option-arcade-apb-bonus-coins-1-1 = 1枚ごとに1
+# Context: Setting of an Atari System 2 DIP switch. Extra coins that the game adds after a number of inserted coins. Room: 28 characters.
+option-arcade-apb-bonus-coins-1-2 = 2枚ごとに1
+# Context: Setting of an Atari System 2 DIP switch. Extra coins that the game adds after a number of inserted coins. Room: 28 characters.
+option-arcade-apb-bonus-coins-1-3 = 3枚ごとに1
+# Context: Setting of an Atari System 2 DIP switch. Extra coins that the game adds after a number of inserted coins. Room: 28 characters.
+option-arcade-apb-bonus-coins-1-4 = 4枚ごとに1
+# Context: Setting of an Atari System 2 DIP switch. Extra coins that the game adds after a number of inserted coins. Room: 28 characters.
+option-arcade-apb-bonus-coins-1-5 = 5枚ごとに1
+# Context: Setting of an Atari System 2 DIP switch. Extra coins that the game adds after a number of inserted coins. Room: 28 characters.
+option-arcade-apb-bonus-coins-1-6 = 6枚ごとに1
+# Context: Setting of an Atari System 2 DIP switch. Extra coins that the game adds after a number of inserted coins. Room: 28 characters.
+option-arcade-apb-bonus-coins-free = フリープレイ
+# Context: Arcade DIP switch of an Atari System 2 game. The lights of the cabinet flash while nobody plays. Room: 28 characters.
+option-arcade-apb-attract-lights = デモ中のライト
+    .help = 次回起動時に反映されます。
+# Context: Setting of an Atari System 2 DIP switch. The lights of the cabinet flash while nobody plays. Room: 28 characters.
+option-arcade-apb-attract-lights-on = オン
+# Context: Setting of an Atari System 2 DIP switch. The lights of the cabinet flash while nobody plays. Room: 28 characters.
+option-arcade-apb-attract-lights-off = オフ
+# Context: Arcade DIP switch of an Atari System 2 game. How many times a player can continue a game. Room: 28 characters.
+option-arcade-apb-continues = コンティニューの上限
+    .help = 次回起動時に反映されます。
+# Context: Setting of an Atari System 2 DIP switch. How many times a player can continue a game. Room: 28 characters.
+option-arcade-apb-continues-3 = 3
+# Context: Setting of an Atari System 2 DIP switch. How many times a player can continue a game. Room: 28 characters.
+option-arcade-apb-continues-10 = 10
+# Context: Setting of an Atari System 2 DIP switch. How many times a player can continue a game. Room: 28 characters.
+option-arcade-apb-continues-25 = 25
+# Context: Setting of an Atari System 2 DIP switch. How many times a player can continue a game. Room: 28 characters.
+option-arcade-apb-continues-199 = 199
+# Context: Arcade DIP switch of an Atari System 2 game. Difficulty of APB. Room: 28 characters.
+option-arcade-apb-difficulty = 難易度
+    .help = 次回起動時に反映されます。
+# Context: Setting of an Atari System 2 DIP switch. Difficulty of APB. Room: 28 characters.
+option-arcade-apb-difficulty-easiest = 最もやさしい
+# Context: Setting of an Atari System 2 DIP switch. Difficulty of APB. Room: 28 characters.
+option-arcade-apb-difficulty-very-easy = とてもやさしい
+# Context: Setting of an Atari System 2 DIP switch. Difficulty of APB. Room: 28 characters.
+option-arcade-apb-difficulty-easy = やさしい
+# Context: Setting of an Atari System 2 DIP switch. Difficulty of APB. Room: 28 characters.
+option-arcade-apb-difficulty-medium-easy = やややさしい
+# Context: Setting of an Atari System 2 DIP switch. Difficulty of APB. Room: 28 characters.
+option-arcade-apb-difficulty-medium-hard = やや難しい
+# Context: Setting of an Atari System 2 DIP switch. Difficulty of APB. Room: 28 characters.
+option-arcade-apb-difficulty-hard = 難しい
+# Context: Setting of an Atari System 2 DIP switch. Difficulty of APB. Room: 28 characters.
+option-arcade-apb-difficulty-very-hard = とても難しい
+# Context: Setting of an Atari System 2 DIP switch. Difficulty of APB. Room: 28 characters.
+option-arcade-apb-difficulty-hardest = 最も難しい
+# Context: Arcade DIP switch of an Atari System 2 game. Coins that a player needs to start a game and to continue it. Room: 28 characters.
+option-arcade-apb-start-coins = プレイに必要なコイン
+    .help = 次回起動時に反映されます。
+# Context: Setting of an Atari System 2 DIP switch. Coins that a player needs to start a game and to continue it. Room: 28 characters.
+option-arcade-apb-start-coins-1-1 = 開始1枚、続行1枚
+# Context: Setting of an Atari System 2 DIP switch. Coins that a player needs to start a game and to continue it. Room: 28 characters.
+option-arcade-apb-start-coins-2-1 = 開始2枚、続行1枚
+# Context: Setting of an Atari System 2 DIP switch. Coins that a player needs to start a game and to continue it. Room: 28 characters.
+option-arcade-apb-start-coins-3-1 = 開始3枚、続行1枚
+# Context: Setting of an Atari System 2 DIP switch. Coins that a player needs to start a game and to continue it. Room: 28 characters.
+option-arcade-apb-start-coins-3-2 = 開始3枚、続行2枚
+# Context: Stick of the 720 Degrees cabinet, a skateboarding game. Room: 24 characters.
+control-arcade-720-x = 向きX
+# Context: Stick of the 720 Degrees cabinet, a skateboarding game. Room: 24 characters.
+control-arcade-720-y = 向きY
+# Context: Stick of the 720 Degrees cabinet, a skateboarding game. Room: 24 characters.
+control-arcade-720-b1 = キック
+# Context: Stick of the 720 Degrees cabinet, a skateboarding game. Room: 24 characters.
+control-arcade-720-b2 = ジャンプ
+# Context: Controls of the APB cabinet, a police car game. Room: 24 characters.
+control-arcade-apb-wheel = ハンドル
+# Context: Controls of the APB cabinet, a police car game. Room: 24 characters.
+control-arcade-apb-pedal = アクセル
+# Context: Controls of the APB cabinet, a police car game. Room: 24 characters.
+control-arcade-apb-b1 = 銃
+# Context: Controls of the APB cabinet, a police car game. Room: 24 characters.
+control-arcade-apb-b2 = サイレン
 # Context: Arcade table column for the full game title. Room: 20 characters.
 arcade-column-name = 名前
 # Context: Arcade table column for the short ROM set identifier. Room: 16 characters.
@@ -499,5 +905,7 @@ arcade-board-irem-m52 = Irem M52
 arcade-board-atari-system2 = Atari System 2
 # Context: Arcade sidebar hardware name. Keep the product name unchanged. Room: 20 characters.
 arcade-board-psikyo-sh2 = Psikyo SH-2
+# Context: Arcade sidebar hardware name. Keep the product name unchanged. Room: 20 characters.
+arcade-board-zn1-capcom = Capcom ZN-1
 # Context: Message when a saved state does not fit the running Arcade cabinet. $slot is the slot number. Room: a sentence.
 arcade-state-machine-mismatch = スロット{ $slot }はこの筐体では使えません。別のセット、別のDIPスイッチ設定、またはこの基板の以前のバージョンで保存されています。

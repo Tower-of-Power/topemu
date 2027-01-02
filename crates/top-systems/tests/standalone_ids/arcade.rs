@@ -723,9 +723,9 @@ fn atomiswave_board_eight_identity_chunks_and_file_restore() {
     assert_eq!(game.driver.nvram[1].length, 131_072);
 
     let bank = &game.driver.dips[0];
-    assert_eq!(bank.pack(&[]), Some(0));
-    assert_eq!(bank.pack(&[("sw1", "31khz")]), Some(1));
-    assert_eq!(bank.pack(&[("sw2", "on")]), Some(2));
+    assert_eq!(bank.pack(&[]), Some(1));
+    assert_eq!(bank.pack(&[("sw1", "15khz")]), Some(0));
+    assert_eq!(bank.pack(&[("sw2", "on")]), Some(3));
     assert!((0..=255).all(|n| bank.accepts(n) == (n < 4)));
 
     let layout = REGISTRY.resolve(game.set).unwrap();
@@ -853,7 +853,7 @@ fn assert_naomi_v2_directory(file: &[u8]) {
 fn assert_naomi_driver_metadata(game: &top_systems::arcade::GameDef) {
     assert_eq!((BoardId::Naomi as u16, BoardId::Naomi.key()), (9, "naomi"));
     assert_eq!(game.driver.board_id, BoardId::Naomi);
-    assert_eq!(game.driver.epoch, 14);
+    assert_eq!(game.driver.epoch, 16);
     assert_eq!(game.driver.clock.numerator.get(), 529_200_000_000);
     assert_eq!(game.driver.dips.len(), 1);
     assert_eq!(game.driver.nvram.len(), 3);
@@ -1159,7 +1159,7 @@ fn psikyo_board_id_fingerprints_and_chips() {
         chunks,
         [
             (*b"ARC0", 0, 1),
-            (*b"APSB", 1, 1),
+            (*b"APSB", 1, 2),
             (*b"SH2 ", 2, 8),
             (*b"OPL4", 4, 2),
             (*b"E956", 5, 1),

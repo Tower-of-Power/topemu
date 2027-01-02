@@ -18,9 +18,9 @@ fn boot(dips: u8, battery: Option<&[u8]>) -> Result<System<Arcade>, StateError> 
 }
 
 #[derive(Default, Debug, Eq, PartialEq)]
-struct Output {
-    frames: Vec<(u64, Vec<u32>)>,
-    samples: Vec<(u64, [i16; 2])>,
+pub(crate) struct Output {
+    pub(crate) frames: Vec<(u64, Vec<u32>)>,
+    pub(crate) samples: Vec<(u64, [i16; 2])>,
 }
 impl Sink for Output {
     fn frame(&mut self, tick: u64, pixels: &[u32]) {
@@ -31,7 +31,7 @@ impl Sink for Output {
     }
 }
 
-fn run(system: &mut System<Arcade>, until: u64) -> Output {
+pub(crate) fn run(system: &mut System<Arcade>, until: u64) -> Output {
     let mut output = Output::default();
     let target = Time::arcade(until);
     let mut slot = system.slot();
@@ -317,20 +317,69 @@ fn frogger_file_and_rewind_resume_both_cpus_mid_scanline() {
 #[test]
 fn irem_m52_sets_fill_their_sockets_and_read_every_switch() {
     use crate::{RegionId, irem_m52};
-    for (name, own) in [("mpatrol", 16), ("mpatrolw", 7), ("mranger", 3)] {
+    let patrol: &[_] = &[
+        (RegionId::MainCpu, 0, 0x4000),
+        (RegionId::AudioCpu, 0x7000, 0x8000),
+        (RegionId::Other(0), 0, 0x2000),
+        (RegionId::Other(1), 0, 0x2000),
+        (RegionId::Other(2), 0, 0x3000),
+        (RegionId::Other(3), 0, 0x340),
+    ];
+    let football: &[_] = &[
+        (RegionId::MainCpu, 0, 0x6000),
+        (RegionId::AudioCpu, 0, 0x8000),
+        (RegionId::Other(0), 0, 0x6000),
+        (RegionId::Other(1), 0, 0xc000),
+        (RegionId::Other(3), 0, 0x520),
+    ];
+    let road = |sound| {
+        vec![
+            (RegionId::MainCpu, 0, 0x8000),
+            (RegionId::AudioCpu, sound, 0x8000),
+            (RegionId::Other(0), 0, 0x6000),
+            (RegionId::Other(1), 0, 0x6000),
+            (RegionId::Other(3), 0, 0x320),
+        ]
+    };
+    let (traverse, shot) = (road(0x7000), road(0x6000));
+    let mut alpha = patrol.to_vec();
+    for (at, end) in [(0, 0x7000), (3, 0x3000), (4, 0x4000)] {
+        alpha[at].2 = end;
+    }
+    let mut angel = shot.clone();
+    angel[3].2 = 0xc000;
+    let (traverse, shot) = (traverse.as_slice(), shot.as_slice());
+    for (name, own, count, sockets, levels) in [
+        ("mpatrol", 16, 16, patrol, [0xfe, 0xfd]),
+        ("mpatrolw", 7, 16, patrol, [0xfe, 0xfd]),
+        ("mranger", 3, 16, patrol, [0xfe, 0xfd]),
+        // Switches 1 and 2 of bank 1 have no setting here.
+        ("10yard", 22, 22, football, [0xfc, 0xfd]),
+        ("10yardj", 3, 22, football, [0xfc, 0xfd]),
+        ("10yard85", 7, 22, football, [0xfc, 0xfd]),
+        ("vs10yard", 6, 22, football, [0xff, 0xfd]),
+        ("vs10yardj", 6, 22, football, [0xff, 0xfd]),
+        ("vs10yardu", 7, 22, football, [0xff, 0xfd]),
+        ("travrusa", 14, 14, traverse, [0xf7, 0xfd]),
+        ("travrusab", 8, 14, traverse, [0xf7, 0xfd]),
+        ("travrusab2", 2, 14, traverse, [0xf7, 0xfd]),
+        ("mototour", 7, 14, traverse, [0xf7, 0xfd]),
+        ("motorace", 8, 14, traverse, [0xf7, 0xdd]),
+        ("shtrider", 15, 15, shot, [0x1f, 0x0f]),
+        ("shtridera", 3, 15, shot, [0x1f, 0x0f]),
+        ("shtriderb", 14, 14, shot, [0x1f, 0x0f]),
+        // Switches 4 and 6 to 8 of bank 1 have no setting here.
+        ("alpha1v", 21, 21, alpha.as_slice(), [0x06, 0x00]),
+        // Switches 4 and 6 of bank 2 have no setting here.
+        ("troangel", 18, 18, angel.as_slice(), [0xff, 0xd5]),
+        ("newtangl", 8, 18, angel.as_slice(), [0xff, 0xd5]),
+    ] {
         let game = REGISTRY.game(name).unwrap();
         assert_eq!(game.driver.board_id, BoardId::IremM52);
         assert_eq!(game.set.entries.len(), own);
         let layout = REGISTRY.resolve(game.set).unwrap();
-        assert_eq!(layout.loads().len(), 16);
-        for (region, start, end) in [
-            (RegionId::MainCpu, 0, 0x4000),
-            (RegionId::AudioCpu, 0x7000, 0x8000),
-            (RegionId::Other(0), 0, 0x2000),
-            (RegionId::Other(1), 0, 0x2000),
-            (RegionId::Other(2), 0, 0x3000),
-            (RegionId::Other(3), 0, 0x340),
-        ] {
+        assert_eq!(layout.loads().len(), count);
+        for &(region, start, end) in sockets {
             let mut parts: Vec<_> = layout
                 .loads()
                 .iter()
@@ -352,7 +401,11 @@ fn irem_m52_sets_fill_their_sockets_and_read_every_switch() {
             .iter()
             .map(|bank| bank.pack(&[]).unwrap())
             .collect();
-        assert_eq!(open, [0xfe, 0xfd]);
+        assert_eq!(open, levels);
+        let screen = irem_m52::video(game).screen();
+        let spec = game.driver.screen;
+        let size = [spec.width, spec.height].map(usize::from);
+        assert_eq!([screen.width, screen.height], size);
     }
     let regions = irem_regions();
     let boot = |dips: &[u8]| {
@@ -382,6 +435,7 @@ fn irem_regions() -> crate::LoadedRegions {
 #[test]
 fn irem_m52_file_and_rewind_resume_both_cpus_mid_scanline() {
     use crate::irem_m52::{self, FRAME_TICKS};
+    use top_arcade_irem_m52::Video;
     let regions = irem_regions();
     let boot = |dips: [u8; 2]| {
         Arcade::from_game(
@@ -398,7 +452,10 @@ fn irem_m52_file_and_rewind_resume_both_cpus_mid_scanline() {
     input.players[0].bits = Player::RIGHT | Player::START | 0x10;
     input.players[1].bits = Player::LEFT | 0x20;
     input.switches.bits = Switch::COIN2 | Switch::SERVICE1;
-    assert_eq!(irem_m52::contacts(input).ports, [0x05, 0x81, 0x32]);
+    assert_eq!(
+        irem_m52::contacts(Video::M52, input).ports,
+        [0x05, 0x81, 0x32]
+    );
     system.arcade_set_inputs(input).unwrap();
     run(&mut system, 51_239);
     let mut scratch = system.state_scratch();
@@ -434,6 +491,121 @@ fn irem_m52_file_and_rewind_resume_both_cpus_mid_scanline() {
     );
     assert!(wrong.arcade_decode(&rewind, &mut scratch).is_err());
     assert_eq!(wrong.cut(), Time::arcade(0));
+}
+
+#[test]
+fn irem_m57_and_m58_show_their_colour_and_resume_from_a_file() {
+    use top_arcade_irem_m52::Video;
+    irem_resumes("m57_diag", [0xff, 0xd5], Video::M57, 248, 240 * 240);
+    let picture = irem_resumes("m58_diag", [0xfc, 0xfd], Video::M58, 266, 256 * 224);
+    // The field and the panel.
+    assert_eq!(picture[207..=208], [0xff00_00ff, 0xff00_0000]);
+}
+
+/// The second frame after a load.
+fn irem_resumes(
+    name: &str,
+    dips: [u8; 2],
+    video: top_arcade_irem_m52::Video,
+    blank: u64,
+    pixels: usize,
+) -> Vec<u32> {
+    use crate::irem_m52::{self, FRAME_TICKS};
+    let game = REGISTRY.game(name).unwrap();
+    let [main, sound, vector, _] = irem_m52::diagnostic_programs();
+    let regions = assemble_regions(
+        &REGISTRY.resolve(game.set).unwrap(),
+        &[
+            ("main", main.as_slice()),
+            ("sound", sound.as_slice()),
+            ("vector", vector.as_slice()),
+            ("colour", irem_m52::M58_COLOUR.as_slice()),
+        ][..],
+    )
+    .unwrap();
+    let boot = || Arcade::from_game(game, &regions, &dips, None, NonZeroU64::MIN).unwrap();
+    let mut input = CabinetInput::IDLE;
+    input.players[0].bits = Player::UP | 0x20;
+    input.players[1].bits = Player::DOWN;
+    // The M57 has no contacts for up and down.
+    let ports = match video {
+        top_arcade_irem_m52::Video::M57 => [0, 0x20, 0],
+        _ => [0, 0x28, 0x04],
+    };
+    assert_eq!(irem_m52::contacts(video, input).ports, ports);
+    let mut system = boot();
+    system.arcade_set_inputs(input).unwrap();
+    run(&mut system, 51_239);
+    let mut scratch = system.state_scratch();
+    let (size, count) = system.arcade_file_requirements(&mut scratch).unwrap();
+    let mut file = vec![0; size];
+    let len = system
+        .arcade_save_file(&mut file, &mut scratch, &[])
+        .unwrap();
+    let expected = run(&mut system, FRAME_TICKS * 2);
+    assert_eq!(expected.frames.len(), 2);
+    let (at, picture) = &expected.frames[1];
+    assert_eq!(*at, FRAME_TICKS + blank * 384 - 1);
+    assert_eq!(picture.len(), pixels);
+    assert_eq!(picture[0], 0xff00_00ff);
+    assert!(expected.samples.iter().any(|(_, s)| s[0] != 0));
+    let mut other = boot();
+    other
+        .arcade_load_file(&file[..len], &mut scratch, &mut Directory::new(count))
+        .unwrap();
+    assert_eq!(run(&mut other, FRAME_TICKS * 2), expected);
+    picture.clone()
+}
+
+#[test]
+fn irem_traverse_usa_has_a_tall_screen_and_its_own_contacts() {
+    use crate::{ScreenOrientation, irem_m52, irem_m52::FRAME_TICKS};
+    use top_arcade_irem_m52::Video;
+    let mut input = CabinetInput::IDLE;
+    input.players[0].bits = Player::LEFT | Player::UP | 0x10;
+    input.players[1].bits = Player::RIGHT | Player::START | 0x20;
+    input.switches.bits = Switch::COIN1 | Switch::COIN2 | Switch::SERVICE1;
+    for (video, ports) in [
+        (Video::Alpha, [0x0e, 0x8a, 0x11]),
+        (Video::Traverse, [0x0e, 0x22, 0x91]),
+        (Video::ShotRider, [0x8a, 0x26, 0x08]),
+        (Video::ShotRiderBootleg, [0x8a, 0x26, 0x08]),
+    ] {
+        assert_eq!(irem_m52::contacts(video, input).ports, ports);
+    }
+    let shot = REGISTRY.game("shtrider").unwrap().driver.screen;
+    assert_eq!(shot.orientation, ScreenOrientation::Rot90FlipX);
+    let game = REGISTRY.game("travrusa_diag").unwrap();
+    assert_eq!(game.driver.screen.orientation, ScreenOrientation::Rot90);
+    let programs = irem_m52::diagnostic_programs();
+    let members = ["main", "sound", "vector", "colour"];
+    let members: Vec<_> = members
+        .into_iter()
+        .zip(programs.iter().map(Vec::as_slice))
+        .collect();
+    let regions =
+        assemble_regions(&REGISTRY.resolve(game.set).unwrap(), members.as_slice()).unwrap();
+    let boot = || Arcade::from_game(game, &regions, &[0xf7, 0xfd], None, NonZeroU64::MIN).unwrap();
+    let mut system = boot();
+    system.arcade_set_inputs(input).unwrap();
+    run(&mut system, 51_239);
+    let mut scratch = system.state_scratch();
+    let (size, count) = system.arcade_file_requirements(&mut scratch).unwrap();
+    let mut file = vec![0; size];
+    let len = system
+        .arcade_save_file(&mut file, &mut scratch, &[])
+        .unwrap();
+    let expected = run(&mut system, FRAME_TICKS * 2);
+    let (at, picture) = &expected.frames[1];
+    assert_eq!(*at, FRAME_TICKS + 256 * 384 - 1);
+    assert_eq!(picture.len(), 240 * 256);
+    assert!(picture.iter().all(|&pixel| pixel == 0xff00_ff00));
+    assert!(expected.samples.iter().any(|(_, s)| s[0] != 0));
+    let mut other = boot();
+    other
+        .arcade_load_file(&file[..len], &mut scratch, &mut Directory::new(count))
+        .unwrap();
+    assert_eq!(run(&mut other, FRAME_TICKS * 2), expected);
 }
 
 #[test]
@@ -534,6 +706,11 @@ fn sprint_wheels_turn_by_their_speed_wherever_the_run_is_cut() {
     assert!(two.arcade_set_wheel(1, [0x80, 0]).is_ok());
     assert!(two.arcade_set_wheel(2, [0x80, 0]).is_err());
     assert_eq!(counts(&two), [0, 0, 0xff, 0xff]);
+    let mut apb = boot(&atarisy2::APB);
+    assert!(apb.arcade_set_wheel(1, [0x80, 0]).is_err());
+    apb.arcade_set_wheel(0, [0x01, 0x3f]).unwrap();
+    run(&mut apb, FIELD * 2);
+    assert_eq!(counts(&apb), [248, 0xff, 0xff, 0xff]);
 
     let mut split = boot(&atarisy2::SSPRINT);
     for system in [&mut whole, &mut split] {
@@ -579,6 +756,124 @@ fn sprint_wheels_turn_by_their_speed_wherever_the_run_is_cut() {
     let before = counts(&other)[0];
     run(&mut other, FIELD * 8);
     assert_eq!(counts(&other)[0], before);
+}
+
+#[test]
+fn skate_and_police_sets_fill_their_sockets_and_start_with_their_switches() {
+    use crate::{RegionId, ScreenOrientation};
+    for (name, own) in [
+        ("720", 37),
+        ("720r3", 6),
+        ("720r2", 6),
+        ("720r1", 6),
+        ("720g", 5),
+        ("720gr1", 7),
+        ("apb", 36),
+        ("apb6", 2),
+        ("apb5", 2),
+        ("apb4", 2),
+        ("apb3", 5),
+        ("apb2", 5),
+        ("apb1", 7),
+        ("apbg", 5),
+        ("apbf", 2),
+    ] {
+        let game = REGISTRY.game(name).unwrap();
+        assert_eq!(game.driver.board_id, BoardId::AtariSystem2);
+        let layout = REGISTRY.resolve(game.set).unwrap();
+        let entries = game.set.entries.iter();
+        assert_eq!(entries.filter(|e| !e.name.is_empty()).count(), own);
+        let skate = name.starts_with("720");
+        let (image, dips, orientation) = if skate {
+            (1, [0, 0x55], ScreenOrientation::Rot0)
+        } else {
+            (0, [0, 0], ScreenOrientation::Rot90)
+        };
+        for (region, sockets) in [
+            (RegionId::MainCpu, 8),
+            (RegionId::AudioCpu, 3),
+            (RegionId::Graphics, 8),
+            (RegionId::Other(0), 16),
+            (RegionId::Other(1), 1),
+            (RegionId::NvramDefault, image),
+        ] {
+            let loads = layout.loads().iter().map(|load| load.entry);
+            let count = loads.filter(|entry| entry.region == region).count();
+            assert_eq!(count, sockets, "{name} {region:?}");
+        }
+        let banks = game.driver.dips.iter();
+        let start: Vec<_> = banks.map(|bank| bank.pack(&[]).unwrap()).collect();
+        assert_eq!(start, dips);
+        assert_eq!(game.driver.screen.orientation, orientation);
+    }
+}
+
+#[test]
+fn skate_stick_turns_by_the_shorter_way_and_counts_the_top() {
+    use crate::{ArcadeMachine, atarisy2};
+    use top_arcade_atarisy2::FIELD;
+    let regions = atari_regions();
+    let boot = || {
+        let game = &atarisy2::SEVEN20;
+        Arcade::from_game(game, &regions, &[0, 0], None, NonZeroU64::MIN).unwrap()
+    };
+    let counts = |system: &System<Arcade>| {
+        let ArcadeMachine::AtariSystem2(cabinet) = system.machine() else {
+            panic!("wrong board");
+        };
+        cabinet.counts()
+    };
+    let mut whole = boot();
+    let mut split = boot();
+    assert!(whole.arcade_set_wheel(0, [0x80, 0]).is_err());
+    assert_eq!(counts(&whole), [0, 0, 0xff, 0xff]);
+    // Direction of the host control, then both counters after six fields.
+    let route = [
+        // To the right: the two edges beside the top.
+        ([0xff, 0x80], [2, 36]),
+        // To the bottom and to the left.
+        ([0x80, 0xff], [2, 72]),
+        ([0x00, 0x80], [2, 108]),
+        // Over the top: a whole turn makes four edges.
+        ([0x80, 0x00], [4, 144]),
+        ([0xff, 0x01], [6, 162]),
+        // Back by the shorter way.
+        ([0x00, 0x80], [2, 108]),
+        // Near the centre the stick stays.
+        ([0x90, 0x90], [2, 108]),
+    ];
+    let mut at = 0;
+    for (axes, [top, turn]) in route {
+        for system in [&mut whole, &mut split] {
+            system.arcade_set_yoke(axes).unwrap();
+        }
+        run(&mut whole, at + FIELD * 6);
+        for cut in [1, FIELD / 4, FIELD / 4 + 1, FIELD - 1, FIELD * 6] {
+            run(&mut split, at + cut);
+        }
+        at += FIELD * 6;
+        assert_eq!(counts(&whole), [top, turn, 0xff, 0xff], "{axes:?}");
+        assert_eq!(counts(&split), counts(&whole));
+    }
+
+    // A file keeps the place of the stick in the middle of a swing.
+    whole.arcade_set_yoke([0x80, 0xff]).unwrap();
+    run(&mut whole, at + FIELD);
+    assert_eq!(counts(&whole)[1], 96);
+    let mut scratch = whole.state_scratch();
+    let (size, count) = whole.arcade_file_requirements(&mut scratch).unwrap();
+    let mut file = vec![0; size];
+    let len = whole
+        .arcade_save_file(&mut file, &mut scratch, &[])
+        .unwrap();
+    let mut other = boot();
+    other
+        .arcade_load_file(&file[..len], &mut scratch, &mut Directory::new(count))
+        .unwrap();
+    for system in [&mut whole, &mut other] {
+        run(system, at + FIELD * 8);
+        assert_eq!(counts(system), [2, 72, 0xff, 0xff]);
+    }
 }
 
 pub(crate) fn atari_regions() -> crate::LoadedRegions {

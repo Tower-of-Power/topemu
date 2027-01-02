@@ -15,7 +15,10 @@ use top_core::{
     arcade::{
         Arcade, ArcadeExt, ArcadeMachine, BoardId, DipBank, GameDef, KeptMemory, LoadedRegions,
         NvramKind, PlayerInput, ScreenOrientation, atarisy2,
-        drivers::{atomiswave::Saves as AtomiswaveSaves, cps3, model1::DrivingInputs, psikyo_sh2},
+        drivers::{
+            atomiswave::Saves as AtomiswaveSaves, cps3, model1::DrivingInputs, psikyo_sh2,
+            zn1_capcom,
+        },
         frogger, irem_m52,
         romset::{atomiswave, naomi},
         test_board::RATE,
@@ -70,7 +73,10 @@ pub fn cabinet_save(game: &GameDef) -> Option<SaveId> {
     Some(SaveId {
         decl: u8::from(matches!(
             part.kind,
-            NvramKind::Eeprom93c46 | NvramKind::Eeprom93c56 | NvramKind::ParallelEeprom
+            NvramKind::Eeprom93c46
+                | NvramKind::Eeprom93c56
+                | NvramKind::ParallelEeprom
+                | NvramKind::Eeprom28c16
         )),
         ..NVRAM
     })
@@ -81,6 +87,10 @@ pub const WHEEL: u32 = 5;
 pub const YOKE: u32 = 6;
 /// A wheel without stops and its pedal.
 pub const FREE_WHEEL: u32 = 7;
+/// The stick of 720 Degrees.
+pub const STICK: u32 = 8;
+/// The wheel, the pedal and the buttons of APB.
+pub const POLICE_CAR: u32 = 9;
 pub const TEST_MODE: &str = "arcade_test_mode";
 pub const COINAGE: &str = "arcade_coinage";
 const PCM_RATE: Ratio = ratio(RATE, 1);
@@ -103,7 +113,12 @@ const fn ratio(numerator: u64, denominator: u64) -> Ratio {
 
 /// Shape of the picture after the cabinet turns it. `width` and `height`
 /// are the turned raster, so a monitor on its side is the taller one.
-fn picture_aspect(board: BoardId, width: u16, height: u16) -> Ratio {
+fn picture_aspect(
+    board: BoardId,
+    orientation: ScreenOrientation,
+    width: u16,
+    height: u16,
+) -> Ratio {
     match board {
         BoardId::TestBoard => ASPECT,
         BoardId::Cps1
@@ -116,18 +131,42 @@ fn picture_aspect(board: BoardId, width: u16, height: u16) -> Ratio {
         | BoardId::MidwayTUnit
         | BoardId::MidwayWolfUnit
         | BoardId::AtariSystem2
-        | BoardId::PsikyoSh2 => {
+        | BoardId::PsikyoSh2
+        | BoardId::Zn1Capcom => {
             if height > width {
                 ratio(3, 4)
             } else {
                 ratio(4, 3)
             }
         }
-        // The raster is taller than wide, but the monitor is not on its side.
-        BoardId::IremM52 => ratio(4, 3),
+        // Every raster here is about as tall as wide, so its shape does not
+        // tell. Traverse USA and Shot Rider have a monitor on its side.
+        BoardId::IremM52 => match orientation {
+            ScreenOrientation::Rot90
+            | ScreenOrientation::Rot270
+            | ScreenOrientation::Rot90FlipX => ratio(3, 4),
+            _ => ratio(4, 3),
+        },
         BoardId::Frogger => ratio(7, 8),
         BoardId::Model1 => ratio(u64::from(width), u64::from(height)),
     }
+}
+
+/// Confirmed frames from one copy of the CPS-3 flash to the next. One copy reads
+/// all 80 MiB, and an installation from disc writes in almost every frame. The
+/// save thread writes a file that keeps changing every three seconds, so a
+/// shorter time gives it nothing.
+const SIMM_REST: u8 = 180;
+
+/// When the CPS-3 flash goes to the save set. A host choice, in no state.
+#[derive(Default)]
+struct SimmCopy {
+    /// Confirmed frames until the next copy can be made.
+    rest: u8,
+    /// A confirmed write is not in the set yet.
+    waits: bool,
+    /// The machine is ahead of its last confirmed cut.
+    ahead: bool,
 }
 
 pub struct ArcadeSession {
@@ -136,10 +175,11 @@ pub struct ArcadeSession {
     video: Output,
     info: CoreInfo,
     options: Vec<OptionDef>,
-    ports: [PortDevice; 4],
+    ports: [PortDevice; 6],
     pause: PauseHandle,
     saves: SaveSet,
     flash_revision: u64,
+    simms: SimmCopy,
     history: Option<state::Timeline>,
     debugger: debug::Debugger,
     dips: Vec<u8>,
@@ -259,11 +299,13 @@ impl ArcadeSession {
             ScreenOrientation::Rot0 | ScreenOrientation::Rot180 | ScreenOrientation::FlipY => {
                 (visible.width, visible.height)
             }
-            ScreenOrientation::Rot90 | ScreenOrientation::Rot270 => (visible.height, visible.width),
+            ScreenOrientation::Rot90
+            | ScreenOrientation::Rot270
+            | ScreenOrientation::Rot90FlipX => (visible.height, visible.width),
         };
         let clock = game.driver.clock.numerator;
         let refresh = screen.refresh;
-        let aspect = picture_aspect(game.driver.board_id, width, height);
+        let aspect = picture_aspect(game.driver.board_id, screen.orientation, width, height);
         let debugger = debug::Debugger::new(system.machine());
         Self {
             recovery: Box::new(system.slot()),
@@ -303,10 +345,19 @@ impl ArcadeSession {
                     id: YOKE,
                     label: "Yoke".into(),
                 },
+                PortDevice {
+                    id: STICK,
+                    label: "720 stick".into(),
+                },
+                PortDevice {
+                    id: POLICE_CAR,
+                    label: "APB panel".into(),
+                },
             ],
             pause: PauseHandle::default(),
             saves,
             flash_revision,
+            simms: SimmCopy::default(),
             history: None,
             debugger,
             dips: dips.to_vec(),
@@ -348,6 +399,8 @@ impl ArcadeSession {
     fn panel(&self, port: u32) -> u32 {
         match self.system.machine() {
             ArcadeMachine::System32(c) if port == 0 && c.driving() => WHEEL,
+            ArcadeMachine::AtariSystem2(c) if c.has_police_car() => POLICE_CAR,
+            ArcadeMachine::AtariSystem2(c) if c.has_stick() => STICK,
             ArcadeMachine::AtariSystem2(c) if c.wheels() > 0 => FREE_WHEEL,
             ArcadeMachine::AtariSystem2(_) => YOKE,
             _ => JOYSTICK,
@@ -383,6 +436,7 @@ impl ArcadeSession {
         match self.system.machine() {
             ArcadeMachine::System32(c) => self.video.width = c.visible_width(),
             ArcadeMachine::Cps3(c) => self.video.resize_cps3(c.width()),
+            ArcadeMachine::Zn1Capcom(c) => self.video.width = c.width(),
             _ => {}
         }
         if let Some(rgb) = self.system.machine().frame_rgb() {
@@ -393,7 +447,19 @@ impl ArcadeSession {
         self.save_media(Some(lineage));
     }
 
+    /// Gives the save set the confirmed flash writes that still wait for
+    /// their copy. Every load and rewind starts here, because the writes are in
+    /// the machine that it replaces. Does nothing at a cut that is not
+    /// confirmed, so the way back from run-ahead makes no copy.
+    pub fn settle_saves(&mut self) {
+        if self.simms.waits && !self.simms.ahead {
+            self.simms.rest = 0;
+            self.save_media(None);
+        }
+    }
+
     fn save_media(&mut self, restored: Option<Lineage>) {
+        self.simms.ahead = false;
         if restored == Some(Lineage::Retained) {
             return;
         }
@@ -418,9 +484,13 @@ impl ArcadeSession {
             if let Some(fram) = board.fram() {
                 record(CPS3_FRAM, fram);
             }
-            if restored.is_some() || self.flash_revision != board.flash_revision() {
+            let changed = self.flash_revision != board.flash_revision();
+            self.simms.rest = self.simms.rest.saturating_sub(1);
+            self.simms.waits = restored.is_none() && changed && self.simms.rest != 0;
+            if restored.is_some() || changed && !self.simms.waits {
                 record(CPS3_SIMMS, &board.simms());
                 self.flash_revision = board.flash_revision();
+                self.simms.rest = SIMM_REST;
             }
         }
         if let ArcadeMachine::Atomiswave(board) = machine
@@ -616,11 +686,13 @@ impl CoreSession for ArcadeSession {
         if ctl.audio && !pcm.is_empty() {
             let scaled = u128::from(cut.edge) * u128::from(RATE);
             let clock = u128::from(self.clock.get());
-            // CPS-2 and the Holly boards sample on edge zero. Count edges
+            // CPS-2, ZN-1 and the Holly boards sample on edge zero. Count edges
             // strictly before this cut, including the first one of a partial
             // period.
             let first = match self.system.machine().game().driver.board_id {
-                BoardId::Cps2 | BoardId::Atomiswave | BoardId::Naomi => scaled.div_ceil(clock),
+                BoardId::Cps2 | BoardId::Atomiswave | BoardId::Naomi | BoardId::Zn1Capcom => {
+                    scaled.div_ceil(clock)
+                }
                 // These emit after one full interval. An edge at the cut is pending.
                 BoardId::Cps3
                 | BoardId::PsikyoSh2
@@ -638,7 +710,9 @@ impl CoreSession for ArcadeSession {
                 frames: pcm,
             });
         }
-        if ctl.phase != ExecutionPhase::Speculative {
+        if ctl.phase == ExecutionPhase::Speculative {
+            self.simms.ahead = true;
+        } else {
             self.save_media(None);
         }
         let cut = self.cut();
@@ -717,6 +791,9 @@ pub fn cabinet_options(game: &GameDef) -> Vec<OptionDef> {
     if game.driver.board_id == BoardId::AtariSystem2 {
         return atari_options(game.driver.dips);
     }
+    if game.driver.board_id == BoardId::PsikyoSh2 {
+        return psikyo_options(game.driver.dips);
+    }
     let mut options = board_options(game.driver.board_id);
     if matches!(
         game.driver.board_id,
@@ -757,9 +834,19 @@ pub fn board_options(board: BoardId) -> Vec<OptionDef> {
         BoardId::IremM52 => {
             // The switches of every cabinet, each once.
             let mut rows = irem_options(irem_m52::DIPS);
-            for row in irem_options(irem_m52::DIPS_WILLIAMS) {
-                if rows.iter().all(|other| other.key != row.key) {
-                    rows.push(row);
+            for banks in [
+                irem_m52::DIPS_WILLIAMS,
+                irem_m52::DIPS_YARD,
+                irem_m52::DIPS_YARD_VS,
+                irem_m52::DIPS_TRAVERSE,
+                irem_m52::DIPS_SHOT,
+                irem_m52::DIPS_ANGEL,
+                irem_m52::DIPS_ALPHA,
+            ] {
+                for row in irem_options(banks) {
+                    if rows.iter().all(|other| other.key != row.key) {
+                        rows.push(row);
+                    }
                 }
             }
             rows
@@ -769,6 +856,8 @@ pub fn board_options(board: BoardId) -> Vec<OptionDef> {
                 atarisy2::PAPERBOY_DIPS,
                 atarisy2::SUPER_SPRINT_DIPS,
                 atarisy2::CHAMPIONSHIP_DIPS,
+                atarisy2::SKATE_DIPS,
+                atarisy2::APB_DIPS,
             ];
             let mut rows: Vec<OptionDef> = Vec::new();
             for row in cabinets.into_iter().flat_map(atari_options) {
@@ -778,23 +867,47 @@ pub fn board_options(board: BoardId) -> Vec<OptionDef> {
             }
             rows
         }
-        BoardId::PsikyoSh2 => switch_options(&psikyo_sh2::DIPS, |_| "Psikyo region".into()),
+        BoardId::PsikyoSh2 => {
+            // Every game with two international versions offers the same values.
+            psikyo_options(&[psikyo_sh2::DIPS, psikyo_sh2::GUNBIRD2_DIPS])
+        }
+        BoardId::Zn1Capcom => {
+            // No source gives a function for the other three.
+            let mut rows = switch_options(&zn1_capcom::DIPS, |_| "ZN-1 test mode".into());
+            rows.retain(|row| row.key == "arcade_zn1_sw2");
+            rows
+        }
     }
 }
 
 /// The switches of an Irem cabinet, with labels in English.
 fn irem_options(banks: &[DipBank]) -> Vec<OptionDef> {
     let label = |key: &str| match key {
-        "mpatrol_lives" | "mpatrol_lives_w" => "Lives",
+        "mpatrol_lives" | "mpatrol_lives_w" | "alpha_lives" => "Lives",
         "mpatrol_bonus" => "Bonus life",
-        "irem_coinage" => "Coinage",
+        "irem_coinage" | "zippy_coinage" | "angel_coinage" => "Coinage",
         "irem_flip" => "Flip screen",
-        "irem_cabinet" => "Cabinet",
+        "irem_cabinet" | "shot_cabinet" | "alpha_cabinet" => "Cabinet",
         "irem_coin_mode" => "Coin mode",
         "irem_stop" => "Stop mode",
         "mpatrol_sector" => "Sector selection",
         "irem_invulnerable" => "Invulnerability",
         "irem_service" => "Service mode",
+        "irem_slow" => "Slow motion",
+        "yard_time" => "Time cost of a dead ball",
+        "yard_level" => "Level selection",
+        "yard_continue" => "Continue in Vs. mode",
+        "yard_pause" => "Pause of the defence",
+        "zippy_collision" | "shot_collision" => "Fuel lost in a collision",
+        "zippy_fuel" => "Fuel consumption",
+        "zippy_continue" | "alpha_continue" => "Continue",
+        "zippy_speed" | "shot_speed" => "Speed unit",
+        "zippy_title" => "Title",
+        "angel_time" => "Time for each course",
+        "angel_crash" => "Seconds lost in a crash",
+        "angel_sound" => "Background sound",
+        "shot_coin_a" | "alpha_coin_a" => "Coin A",
+        "shot_coin_b" | "alpha_coin_b" => "Coin B",
         _ => "Switch 2:4",
     };
     banks
@@ -810,15 +923,33 @@ fn atari_options(banks: &[DipBank]) -> Vec<OptionDef> {
         "atarisy2_right_coin" => "Right coin value",
         "atarisy2_left_coin" => "Left coin value",
         "atarisy2_coin_multiplier" => "Coin value",
-        "atarisy2_bonus_coins" => "Bonus coins",
-        "paperboy_difficulty" | "sprint_difficulty" => "Difficulty",
+        "atarisy2_bonus_coins" | "apb_bonus_coins" => "Bonus coins",
+        "paperboy_difficulty" | "sprint_difficulty" | "720_difficulty" | "apb_difficulty" => {
+            "Difficulty"
+        }
         "sprint_obstacles" => "Obstacles",
         "sprint_wrenches" => "Wrenches for an upgrade",
         "csprint_score_reset" => "High score reset",
-        "paperboy_bonus_life" => "Bonus life",
+        "paperboy_bonus_life" | "720_bonus_life" => "Bonus life",
+        "720_added_coins" => "Most coins to add",
+        "720_start_coins" | "apb_start_coins" => "Coins to play",
+        "apb_attract_lights" => "Lights in the demo",
+        "apb_continues" => "Most continues",
         "paperboy_lives" => "Lives",
         "paperboy_sw2" => "Switch 5/6A:2",
         _ => "Switch 5/6A:1",
+    };
+    banks
+        .iter()
+        .flat_map(|bank| switch_options(bank, |index| label(bank.switches[index].key).into()))
+        .collect()
+}
+
+/// The region pads of a Psikyo SH-2 board, with labels in English.
+fn psikyo_options(banks: &[DipBank]) -> Vec<OptionDef> {
+    let label = |key: &str| match key {
+        "psikyo_region" => "Psikyo PS5 region",
+        _ => "Psikyo region",
     };
     banks
         .iter()
@@ -994,6 +1125,8 @@ impl PortSet for ArcadeSession {
             (port, FREE_WHEEL) => devices::WHEELS.get(port as usize),
             (_, WHEEL) => Some(&devices::DRIVING),
             (_, YOKE) => Some(&devices::YOKE),
+            (_, STICK) => Some(&devices::STICK),
+            (_, POLICE_CAR) => Some(&devices::POLICE_CAR),
             (2, _) => Some(&devices::ARCADE_P3),
             (3, _) => Some(&devices::ARCADE_P4),
             _ => devices::controls(path),

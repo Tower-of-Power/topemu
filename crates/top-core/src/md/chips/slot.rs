@@ -16,7 +16,7 @@ use crate::md::{
     decode::{Route, RouteExt, Target},
     machine::ShCartOpen,
     pbc::Media,
-    scheduler::LocalDecode,
+    scheduler::{DeviceEdges, Devices, LocalDecode},
 };
 
 pub(in crate::md) struct SlotContents {
@@ -156,6 +156,30 @@ impl SlotContents {
             return (!cart.rom_patched()).then(|| top_cart::LinearRom::new(bytes, u32::MAX));
         }
         cart.linear_rom(route.address)
+    }
+
+    /// The word a DMA beat at `address` samples, when the storage there is
+    /// fixed while the DMA has the bus: work RAM or linear cartridge ROM.
+    pub(super) fn dma_word(&self, edges: &DeviceEdges<'_, 3>, address: u32) -> Option<u16> {
+        let req = CycleReq {
+            master: DMA,
+            kind: CycleKind::Read,
+            size: Size::Word,
+            addr: address,
+            ..CycleReq::default()
+        };
+        let route = <super::Chips as Devices<3>>::extra_route(edges.route(&req), &req);
+        match route.target {
+            Target::WorkRam => Some(edges.work_word(route.address)),
+            Target::Cartridge => {
+                let word = self.linear_rom(route)?.read(&CycleReq {
+                    addr: route.address,
+                    ..req
+                });
+                (word.mask == 0xffff).then_some(word.data)
+            }
+            _ => None,
+        }
     }
 
     pub(in crate::md) fn selects_save(&self, address: u32, req: &CycleReq) -> bool {

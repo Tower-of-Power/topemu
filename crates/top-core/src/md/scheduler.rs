@@ -278,7 +278,7 @@ fn general_interrupt(lines: &[InterruptLine; 2], i: usize, at: u64) -> (Received
 ///
 /// | Class | Hooks and constants |
 /// |---|---|
-/// | Console | `now`, `skip`, `run`, `take_dma`, `put_dma`, `interrupts`, `irq_sources`, `sound_reset`, `stopped`, `observation`, `observe_open_main`, `observe_sound_denial`, `cache_device_deadline`, `fifo_wait`, `extra_route`, `extra_response`, `play_dma_request`; `RECEIVERS`, `OWN_MASTER`, `HAS_CHANGES`, `HOST_RESET_EXTRAS`, `RESET_SOURCE_IS_BOARD_ONLY`, `FOREIGN_STORAGE` |
+/// | Console | `now`, `skip`, `run`, `take_dma`, `put_dma`, `interrupts`, `irq_sources`, `sound_reset`, `stopped`, `observation`, `observe_open_main`, `observe_sound_denial`, `cache_device_deadline`, `fifo_wait`, `extra_route`, `extra_response`, `play_dma_request`; `RECEIVERS`, `OWN_MASTER`, `HAS_CHANGES`, `HOST_RESET_EXTRAS`, `RESET_SOURCE_IS_BOARD_ONLY`, `FOREIGN_STORAGE`, `DMA_BURSTS` |
 /// | Slot | `selects_cartridge_save`, `snoop_main_write`, `adapter_effect`, `md_wait`, `before_slot_write`, `advance_tail`, `pbc_peek`, `pbc_strobe`, `pbc_media`, `pbc_pause`; `SNOOPS_MAIN_WRITES`, `DEFER_TAIL` |
 /// | Expansion | `play_word_ram_ready`, `play_word_ram_access`; `HAS_CD_WORD_RAM` |
 /// | Merged | `linear_rom`, `play_rom`, `inline_cart`, `local_decode`, `advance_private`, `route`, `sample`, `apply`, `response`, `crossing_route`, `crossing_posted`, `post_adapter`, `post_adapter_at`, `window_end`, `next_change`, `next_change_with_queries`, `semantic_deadline`, `change`, `advance`, `before_samples`, `host_reset`, `system_reset_level`, `host_input`, `play_closed_cycle`; `LIVE_CROSSINGS`, `PLAY_CENSUS` |
@@ -306,6 +306,10 @@ pub(super) trait Devices<const N: usize>: MdExt {
     const LIVE_CROSSINGS: bool = false;
     /// This composition opts into plain-MD closed windows and their census.
     const PLAY_CENSUS: bool = false;
+    /// The chips may serve the source words of a VDP bus DMA inside one
+    /// change edge ([`DeviceEdges::fence`]). An expansion that looks at the
+    /// main bus at each edge of a hold leaves this off.
+    const DMA_BURSTS: bool = false;
     /// Mega CD Play fast path for Main-owned Word RAM inside `md/play.rs`.
     const HAS_CD_WORD_RAM: bool = false;
     /// A mounted cartridge can observe Main writes to local RAM.
@@ -652,6 +656,9 @@ pub struct DeviceEdges<'a, const N: usize> {
     receivers: &'a [Receiver; N],
     own_master: Option<u8>,
     pub(super) exact: bool,
+    /// The first edge at which the host or the cut can look at the board, or
+    /// 0 when each beat of the DMA needs its own turn.
+    pub(super) fence: u64,
     pub(super) svp: Option<SvpEdge>,
     #[cfg(test)]
     foreign: u16,
@@ -830,6 +837,23 @@ impl<const N: usize> DeviceEdges<'_, N> {
         main.owner = Some(master);
         main.held = true;
         true
+    }
+
+    /// Record a beat of the holder that the device served by itself.
+    pub(super) fn reserve_main(&mut self, master: u8, end: u64) {
+        let main = &mut self.board.state.reservations[0];
+        debug_assert!(main.held_by(master) && main.end.is_some_and(|old| old <= end));
+        main.end = Some(end);
+        main.rmw = false;
+    }
+
+    /// The board's route for a beat of this device.
+    pub(super) fn route(&self, req: &CycleReq) -> Route {
+        self.board.route(req)
+    }
+
+    pub(super) fn work_word(&self, address: u32) -> u16 {
+        self.board.work_word(address)
     }
 
     /// End the hold. Any already granted source beat retains its end.
@@ -1101,6 +1125,7 @@ fn wake_reaches_only_the_devices_own_master() {
             receivers: &receivers,
             own_master,
             exact: false,
+            fence: 0,
             svp: None,
             foreign: 0,
             invalid_access: None,
@@ -1157,6 +1182,7 @@ fn a_change_sees_an_open_wait_only_after_its_grant() {
             receivers: &receivers,
             own_master: None,
             exact: false,
+            fence: 0,
             svp: None,
             foreign: 0,
             invalid_access: None,
@@ -1211,6 +1237,7 @@ fn hold_waits_for_the_main_reservation_only() {
             receivers: &receivers,
             own_master: Some(2),
             exact: false,
+            fence: 0,
             svp: None,
             foreign: 0,
             invalid_access: None,
@@ -2348,6 +2375,9 @@ pub(super) struct Scheduling<const N: usize> {
     deferred_until: u64,
     deferred_resets: u8,
     deferred_cpus: u8,
+    /// How far the Z80 goes first in a closed window (`play/ahead.rs`). It
+    /// follows the code that runs and never changes a result.
+    sound_reach: play::ahead::Reach,
 }
 
 impl<const N: usize> Scheduling<N> {
@@ -2374,6 +2404,7 @@ impl<const N: usize> Default for Scheduling<N> {
             deferred_until: 0,
             deferred_resets: 0,
             deferred_cpus: 0,
+            sound_reach: play::ahead::Reach::default(),
         }
     }
 }
@@ -3713,12 +3744,25 @@ impl<'a, 'b, E: Devices<N>, X: Exec, const N: usize, const PBC: bool>
     }
 
     fn device_change(&mut self, edge: u64) -> u8 {
+        let bursts = E::DMA_BURSTS
+            && !cfg!(feature = "md-play-reference")
+            && !X::OBSERVED
+            && !X::STEPPED
+            && !X::COUNTED
+            && !self.exec.audit()
+            && self.defer_devices();
+        let fence = if bursts {
+            self.exec.target.min(self.island.board.state.host[0].at)
+        } else {
+            0
+        };
         let mut edges = DeviceEdges {
             board: self.island.board,
             at: edge,
             receivers: &E::RECEIVERS,
             own_master: E::OWN_MASTER,
             exact: self.exec.exact(),
+            fence,
             svp: None,
             #[cfg(test)]
             foreign: E::FOREIGN_STORAGE,
@@ -4438,9 +4482,28 @@ impl<'a, 'b, E: Devices<N>, X: Exec, const N: usize, const PBC: bool>
             && s.transactions[1].phase() == RecordPhase::Idle
     }
 
+    // A 68000 in STOP has no cycle until an interrupt line rises. Every line
+    // edge is a device change, which fences the window, and the driver owns
+    // the wake. A source with a reset or wake edge is still active.
+    #[inline]
+    fn play_main_parked(&self) -> bool {
+        let s = &self.island.board.state;
+        s.mode[0] == Mode::Dormant
+            && self.active & (1 << MAIN) == 0
+            && s.mode[1] == Mode::Running
+            && !s.awaiting_release[0]
+            && s.transactions[0].phase() == RecordPhase::Idle
+            && !self.island.board.svp
+    }
+
     #[inline]
     fn play_cpu_ready(&self, i: usize) -> bool {
-        self.island.board.state.mode[i] == Mode::Running || (i == 1 && self.play_sound_parked())
+        self.island.board.state.mode[i] == Mode::Running
+            || if i == 0 {
+                self.play_main_parked()
+            } else {
+                self.play_sound_parked()
+            }
     }
 
     // A parked clock can still be at the previous cut. Sample settled
@@ -4449,6 +4512,8 @@ impl<'a, 'b, E: Devices<N>, X: Exec, const N: usize, const PBC: bool>
     fn play_at(&self) -> u64 {
         if self.active & (1 << SOUND) == 0 {
             self.now(0).max(self.at)
+        } else if self.active & (1 << MAIN) == 0 {
+            self.now(1).max(self.at)
         } else {
             self.now(0).min(self.now(1))
         }

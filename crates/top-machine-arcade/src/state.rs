@@ -3,7 +3,9 @@
 //! driver owns its additional banks, state and chip continuations.
 
 use crate::CabinetInput;
-use crate::drivers::{atarisy2, atomiswave, frogger, irem_m52, midway, naomi, test_board};
+use crate::drivers::{
+    atarisy2, atomiswave, frogger, irem_m52, midway, naomi, test_board, zn1_capcom,
+};
 use crate::{ArcadeMachine, BoardId, DriverInfo, LoadedRegions, MACHINE_TAG};
 use sha2::{Digest, Sha256};
 use top_arcade_atarisy2 as sys2;
@@ -47,6 +49,7 @@ pub(crate) enum DriverConfig {
     IremM52(top_arcade_irem_m52::Config),
     AtariSystem2(sys2::Config, atarisy2::Panel),
     PsikyoSh2(psikyo::Config),
+    Zn1Capcom(zn1_capcom::Config),
 }
 
 #[derive(Clone, Copy)]
@@ -89,6 +92,7 @@ impl Parameters {
             | DriverConfig::IremM52(_)
             | DriverConfig::System32(_)
             | DriverConfig::AtariSystem2(..)
+            | DriverConfig::Zn1Capcom(_)
             | DriverConfig::Cps3(_) => {}
             DriverConfig::Cps1(_, profile) | DriverConfig::Model1(_, profile) => {
                 hash.update([profile]);
@@ -134,9 +138,10 @@ impl Parameters {
                     top_core::cpu_identity::continuation_identity()
                 }
                 DriverConfig::Frogger(_) => [top_core::cpu_identity::z80_continuations(); 2],
-                DriverConfig::IremM52(_) | DriverConfig::System32(_) | DriverConfig::Naomi(_) => {
-                    [top_core::cpu_identity::z80_continuations(), 0]
-                }
+                DriverConfig::IremM52(_)
+                | DriverConfig::System32(_)
+                | DriverConfig::Naomi(_)
+                | DriverConfig::Zn1Capcom(_) => [top_core::cpu_identity::z80_continuations(), 0],
             },
             digest: regions.digest,
             length: regions.byte_len(),
@@ -210,7 +215,8 @@ impl Parameters {
             | DriverConfig::System32(_)
             | DriverConfig::Atomiswave(_)
             | DriverConfig::Naomi(_)
-            | DriverConfig::PsikyoSh2(_) => IdentityField {
+            | DriverConfig::PsikyoSh2(_)
+            | DriverConfig::Zn1Capcom(_) => IdentityField {
                 name: "dips",
                 bytes: &self.banks[..1],
             },
@@ -322,6 +328,7 @@ enum Driver {
     Midway(mid::Scalars, CabinetInput),
     Cps3Disc(Cps3State, DiscScalars),
     PsikyoSh2(psikyo::Scalars),
+    Zn1Capcom(zn1_capcom::Scalars),
 }
 
 // Keep the variable TMS34010 continuation stack last (ADR-0097). Other drivers
@@ -343,6 +350,7 @@ macro_rules! active {
             Driver::IremM52($value) => $op,
             Driver::AtariSystem2($value) => $op,
             Driver::PsikyoSh2($value) => $op,
+            Driver::Zn1Capcom($value) => $op,
             Driver::Midway($board, $held) => $pair,
             Driver::Cps3Disc($board, $held) => $pair,
         }
@@ -365,6 +373,7 @@ macro_rules! describe_snapshots {
         atarisy2::State::$describe($w);
         DiscScalars::$describe($w);
         psikyo::Scalars::$describe($w);
+        zn1_capcom::Scalars::$describe($w);
         CabinetInput::$describe($w);
         mid::Scalars::$describe($w);
     };
@@ -476,7 +485,8 @@ impl Parameters {
                 | DriverConfig::System32(_)
                 | DriverConfig::Naomi(_)
                 | DriverConfig::IremM52(_)
-                | DriverConfig::PsikyoSh2(_) => &p.continuations[..1],
+                | DriverConfig::PsikyoSh2(_)
+                | DriverConfig::Zn1Capcom(_) => &p.continuations[..1],
                 DriverConfig::Cps1(..)
                 | DriverConfig::Cps2(_)
                 | DriverConfig::Frogger(_)
@@ -511,6 +521,7 @@ impl ArcadeMachine {
                 Self::Atomiswave(b) => Driver::Atomiswave(b.scalars()),
                 Self::Naomi(b) => Driver::Naomi(b.scalars()),
                 Self::PsikyoSh2(b) => Driver::PsikyoSh2(b.board.scalars()),
+                Self::Zn1Capcom(b) => Driver::Zn1Capcom(b.scalars()),
                 Self::MidwayYUnit(b) => Driver::Midway(b.board.scalars(), b.held),
                 Self::MidwayTUnit(b) => Driver::Midway(b.board.scalars(), b.held),
                 Self::MidwayWolfUnit(b) => Driver::Midway(b.board.scalars(), b.held),
@@ -560,6 +571,9 @@ impl Stateful for ArcadeMachine {
             (Self::Atomiswave(b), Driver::Atomiswave(state)) => b.load_scalars(state),
             (Self::Naomi(b), Driver::Naomi(state)) => b.load_scalars(state),
             (Self::PsikyoSh2(b), Driver::PsikyoSh2(state)) => b.board.load_scalars(state),
+            (Self::Zn1Capcom(b), Driver::Zn1Capcom(state)) => {
+                b.load_scalars(state, s.header.tick);
+            }
             (Self::MidwayYUnit(b), Driver::Midway(state, held)) => {
                 b.board.load_scalars(state);
                 b.held = *held;
@@ -624,6 +638,9 @@ impl Stateful for ArcadeMachine {
             (Driver::PsikyoSh2(c), DriverConfig::PsikyoSh2(cfg)) => {
                 psikyo::Board::validate_cut(c, cfg, Time::arcade(s.header.tick))
             }
+            (Driver::Zn1Capcom(c), DriverConfig::Zn1Capcom(cfg)) => {
+                c.validate_cut(cfg, Time::arcade(s.header.tick))
+            }
             (Driver::Midway(scalars, held), DriverConfig::Midway(cfg, wiring)) => {
                 let expected = wiring.pins(*held, u16::from_le_bytes([p.banks[0], p.banks[1]]));
                 let pins = scalars.inputs();
@@ -649,7 +666,10 @@ impl Stateful for ArcadeMachine {
                 FroggerBoard::validate_cut(&state.board, cfg, Time::arcade(s.header.tick))
             }
             (Driver::IremM52(state), DriverConfig::IremM52(cfg))
-                if state.input.valid() && state.board.holds(irem_m52::contacts(state.input)) =>
+                if state.input.valid()
+                    && state
+                        .board
+                        .holds(irem_m52::contacts(cfg.fitted()?, state.input)) =>
             {
                 IremM52Board::validate_cut(&state.board, cfg, Time::arcade(s.header.tick))
             }
@@ -666,7 +686,8 @@ impl Stateful for ArcadeMachine {
         match (self, &s.driver) {
             (Self::TestBoard(_), Driver::Test(_))
             | (Self::Atomiswave(_), Driver::Atomiswave(_))
-            | (Self::Naomi(_), Driver::Naomi(_)) => Ok(()),
+            | (Self::Naomi(_), Driver::Naomi(_))
+            | (Self::Zn1Capcom(_), Driver::Zn1Capcom(_)) => Ok(()),
             (Self::Cps1(b), Driver::Cps1(c)) => b.board.validate_attachments(c),
             (Self::Cps2(b), Driver::Cps2(c)) => b.board.validate_attachments(c),
             (Self::Cps3(b), Driver::Cps3(c) | Driver::Cps3Disc(c, _)) => {
@@ -703,6 +724,7 @@ impl Stateful for ArcadeMachine {
             Self::MidwayWolfUnit(b) => b.board.blocks(f),
             Self::AtariSystem2(b) => b.board.blocks(f),
             Self::PsikyoSh2(b) => b.board.blocks(f),
+            Self::Zn1Capcom(b) => b.blocks(f),
         }
     }
     fn blocks_mut<F: FnMut(&mut MemBlock)>(&mut self, f: F) {
@@ -722,6 +744,7 @@ impl Stateful for ArcadeMachine {
             Self::MidwayWolfUnit(b) => b.board.blocks_mut(f),
             Self::AtariSystem2(b) => b.board.blocks_mut(f),
             Self::PsikyoSh2(b) => b.board.blocks_mut(f),
+            Self::Zn1Capcom(b) => b.blocks_mut(f),
         }
     }
     // This static hook describes the original test board only. The positional
@@ -765,6 +788,10 @@ impl Stateful for ArcadeMachine {
             Self::PsikyoSh2(_) => {
                 describe::<Header>(w, 0, Self::CHUNK);
                 psikyo::Board::describe_instances(w);
+            }
+            Self::Zn1Capcom(_) => {
+                describe::<Header>(w, 0, Self::CHUNK);
+                zn1_capcom::Scalars::describe_instances(w);
             }
             Self::System32(_) => {
                 describe::<Header>(w, 0, Self::CHUNK);
@@ -817,6 +844,7 @@ impl Stateful for ArcadeMachine {
                 Self::Atomiswave(_) => atomiswave::Scalars::WIRE_LEN,
                 Self::Naomi(_) => naomi::Scalars::WIRE_LEN,
                 Self::PsikyoSh2(_) => psikyo::Scalars::WIRE_LEN,
+                Self::Zn1Capcom(_) => zn1_capcom::Scalars::WIRE_LEN,
                 Self::MidwayYUnit(b) => b.board.positional_scalar_len() + CabinetInput::WIRE_LEN,
                 Self::MidwayTUnit(b) => b.board.positional_scalar_len() + CabinetInput::WIRE_LEN,
                 Self::MidwayWolfUnit(b) => b.board.positional_scalar_len() + CabinetInput::WIRE_LEN,
@@ -845,6 +873,7 @@ impl Stateful for ArcadeMachine {
             Driver::Atomiswave(c) => c.hashes(f),
             Driver::Naomi(c) => c.hashes(f),
             Driver::PsikyoSh2(c) => psikyo::Board::scalar_instances(c, f),
+            Driver::Zn1Capcom(c) => c.hashes(f),
             Driver::Midway(c, held) => {
                 c.hashes(&mut f);
                 f(
@@ -944,6 +973,7 @@ impl FileMachine for ArcadeMachine {
             Driver::Atomiswave(c) => c.visit_file(v),
             Driver::Naomi(c) => c.visit_file(v),
             Driver::PsikyoSh2(c) => psikyo::Board::visit(c, v),
+            Driver::Zn1Capcom(c) => c.visit_file(v),
             Driver::Midway(c, held) => {
                 c.visit_file(v)?;
                 v.instance(
