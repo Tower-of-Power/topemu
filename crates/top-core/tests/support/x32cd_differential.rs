@@ -32,8 +32,10 @@ const EVENT_LIMIT: usize = 2048;
 // Recorded Play command-to-accept intervals in 1/176 MD ticks. The other
 // half of each signed expectation lives in the SHA-256-pinned ares trace.
 // The control uses the same disc and changes only the Main service cadence.
+// `same` is recorded with the SH-2 turn of 200 clocks. The other rows, and the
+// edges in `same_line_differential`, still date from the turn of 10 clocks.
 const ACCEPT_INTERVALS: [(&str, i128); 8] = [
-    ("same", 40_068),
+    ("same", 44_436),
     ("blocked", 40_068),
     ("hold", 40_068),
     ("line", 9_828),
