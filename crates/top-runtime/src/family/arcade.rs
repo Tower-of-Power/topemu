@@ -1530,7 +1530,7 @@ mod tests {
             let game = REGISTRY.game(name).unwrap();
             let rows = game_options(&crate::content_key::image(descriptor(game)));
             let rows: Vec<_> = rows.iter().map(|r| (&*r.key, &*r.default)).collect();
-            assert_eq!(rows, [("arcade_sw1", "15khz"), ("arcade_sw2", "off")]);
+            assert_eq!(rows, [("arcade_sw1", "31khz"), ("arcade_sw2", "off")]);
         }
         let scratch = Scratch::new();
         let folder = scratch.0.join("aw_diag");
@@ -1542,7 +1542,7 @@ mod tests {
         let row = RUNTIME.scan_set(&folder).unwrap();
         assert_eq!((row.set_name, row.board), ("aw_diag", "atomiswave"));
         let mut config = Config::default();
-        config.options.insert("arcade_sw1".into(), "31khz".into());
+        config.options.insert("arcade_sw1".into(), "15khz".into());
         let load = || {
             RUNTIME
                 .whole_set(&folder, &firmware, &config, false, None)
@@ -1561,7 +1561,7 @@ mod tests {
             .unwrap();
         assert_eq!(start.expected_save().unwrap().unwrap().1, 131_072);
         let mut session = start.session().unwrap();
-        assert_eq!(session.options().value("arcade_sw1"), Some("31khz"));
+        assert_eq!(session.options().value("arcade_sw1"), Some("15khz"));
         assert_eq!(session.options().value("arcade_sw2"), Some("off"));
     }
 

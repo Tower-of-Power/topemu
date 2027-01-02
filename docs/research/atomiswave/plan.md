@@ -194,9 +194,9 @@ and 128 bytes and the ordinary boot path attaches one primary file
 (`top-runtime/src/family/arcade.rs:40–65,426–480`). Reuse the multi-device
 precedent in `family/arcade/cps3.rs`.
 
-- Pack just SW-1 and SW-2 with `DipBank`. Start with both off as an
-  operator default. Apply hardware polarity at the board edge. Map player
-  bits 0–3 to FT0 bits 4–7, bits 4–8 to 2,1,0,10,9 and bit 10 to Start
+- Pack just SW-1 and SW-2 with `DipBank`. Start with SW-1 on (31 kHz, as
+  on the NAOMI) and SW-2 off. Apply hardware polarity at the board edge. Map
+  player bits 0–3 to FT0 bits 4–7, bits 4–8 to 2,1,0,10,9 and bit 10 to Start
   at 3. Leave the sixth action unconnected. Route Service1 and Test to
   13 and 14, coins to G2. Test every bit independently and in chords.
   Extend the typed panel input pattern in `top-machine-arcade/src/run.rs:220–246`
