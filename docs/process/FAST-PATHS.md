@@ -127,6 +127,14 @@ at which the job can end. Each Sub cycle in Word RAM and each access of a stamp
 register first brings the job up to date, so Sub sees the same steps. Build
 `be68c2237` has this and gives the same results in the four scenes of the table.
 
+In the slices, a loop in which Sub only reads PRG-RAM and the communication
+registers runs on the bus until it repeats with an equal CPU state. Its other
+whole iterations before the next stop then only add to the clock and to the
+cycle number. Main and the interrupts of Sub act at a stop, so no iteration
+between two stops can read another value. The last iteration before the stop
+always runs on the bus. The header of `mcd/play.rs` has the guard, and the test
+`a_waiting_sub_loop_gives_the_states_of_the_serial_path` compares the states.
+
 The selector reuses these schedules unchanged. For new optimisations,
 follow ADR-0076 §7.4 and compare the same inputs against the model.
 

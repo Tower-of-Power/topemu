@@ -1341,3 +1341,96 @@ fn slices_share_cd_memory_like_the_serial_path() {
         }
     }
 }
+
+/// Counts the instructions of Sub that ran on the bus.
+#[derive(Clone, Copy)]
+struct SubWork<'a>(&'a core::cell::Cell<u64>);
+impl crate::profile::Hooks for SubWork<'_> {
+    type Guard = ();
+    const SPLIT_SH: bool = true;
+    fn scope(self, _: crate::profile::Stage) {}
+    fn work(self, stage: crate::profile::Stage, count: u64) {
+        if stage == crate::profile::Stage::Sub68000 {
+            self.0.set(self.0.get() + count);
+        }
+    }
+}
+
+/// Sub waits for a word in PRG-RAM that the timer interrupt changes, then for a
+/// communication word that Main changes. The slices retire whole iterations of
+/// both loops and still give the states of the serial path at each cut.
+#[test]
+fn a_waiting_sub_loop_gives_the_states_of_the_serial_path() {
+    let build = |id| {
+        let mut rom = loop_rom();
+        for (i, word) in [
+            0x5279u16, 0x00a1, 0x2010, // ADDQ.W #1, $A12010
+            0x303c, 0x0061, // MOVE.W #97, D0
+            0x51c8, 0xfffe, // DBRA D0, *
+            0x60f0, // BRA.B to the start
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            rom[0x100 + 2 * i..0x102 + 2 * i].copy_from_slice(&word.to_be_bytes());
+        }
+        let mut m = power(rom, id, false, WordRamProfile::default());
+        let c = &mut m.machine.sys.expansion.island.c;
+        c.gate.released = true;
+        c.gate.requested = false;
+        words(&mut c.ram, 0, &[7, 0xfff0, 0, 0x0100]);
+        words(&mut c.ram, 27 * 4, &[0, 0x0200]); // IRQ3 autovector
+        words(
+            &mut c.ram,
+            0x100,
+            &[
+                0x33fc, 0x0002, 0x00ff, 0x8030, // timer: 1,152 clocks
+                0x33fc, 0x0008, 0x00ff, 0x8032, // enable IRQ3
+                0x46fc, 0x2000, // MOVE #$2000, SR
+                0x3038, 0x1000, // $114: MOVE.W $1000, D0
+                0xb240, // CMP.W D0, D1
+                0x67f8, // BEQ.B $114
+                0x3200, // MOVE.W D0, D1
+                0x33c1, 0x00ff, 0x8020, // MOVE.W D1, $FF8020
+                0xb479, 0x00ff, 0x8010, // $124: CMP.W $FF8010, D2
+                0x67f8, // BEQ.B $124
+                0x3439, 0x00ff, 0x8010, // MOVE.W $FF8010, D2
+                0x31c2, 0x1002, // MOVE.W D2, $1002
+                0x60dc, // BRA.B $114
+            ],
+        );
+        words(&mut c.ram, 0x200, &[0x5278, 0x1000, 0x4e73]); // ADDQ.W #1, $1000; RTE
+        m
+    };
+    let (mut play, mut exact) = (build(1), build(2));
+    let mut reference = Inspect::trace(Silent, TableKind::Exact);
+    reference.steps = NonZeroU32::MIN;
+    let work = core::cell::Cell::new(0);
+    let mut edge = 0;
+    for i in 0..80 {
+        edge += if i % 2 == 0 { 1_021 } else { 20_011 };
+        let cut = Time::md(edge);
+        assert_eq!(
+            play.run_until(
+                &mut crate::ProfiledPlay(SubWork(&work)),
+                cut,
+                &mut play.slot()
+            ),
+            RunOutcome::Reached(cut)
+        );
+        assert_eq!(
+            exact.run_until(&mut reference, cut, &mut exact.slot()),
+            RunOutcome::Reached(cut)
+        );
+        assert_eq!(parts(&play), parts(&exact), "at {cut:?}");
+        assert_eq!(digest(&mut play), digest(&mut exact), "at {cut:?}");
+    }
+    let ram = exact.machine.sys.expansion.island.c.ram.bytes();
+    let count = |at: usize| u16::from_be_bytes([ram[at], ram[at + 1]]);
+    assert!(count(0x1000) > 20, "{} interrupts", count(0x1000));
+    assert!(count(0x1002) > 10, "{} words of Main", count(0x1002));
+    // The longest instruction of the loops takes 16 clocks.
+    let clocks = edge * 12_500_000 / 161_079_545;
+    let ran = work.get();
+    assert!(ran * 20 < clocks, "{ran} instructions in {clocks} clocks");
+}
