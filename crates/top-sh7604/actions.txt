@@ -3,7 +3,7 @@
 # Rev 11: SH2 v7 records power-on reset exit for warm-restart vector selection (#280).
 # Rev 12: SH2 v8 saves CPU and DMA local stamps and accepted pin identities (#3684).
 # Rev 13: the saved size selects INTC byte lanes and DIVU and UBC word halves even for a pending I/O strobe.
-behaviour_rev 13 881a8d22bf1767bf Only the Play path changed: a stretch inside one turn now also makes SDRAM and boot ROM accesses when a board lends that memory (#5406). Tests compare it with the turn loop at every cut and through a saved state. Exact execution, clocks, requests, saved fields and resume phases are unchanged.
+behaviour_rev 13 6931723231ce5816 Only the Play path changed: a stretch inside one turn now also makes SDRAM and boot ROM accesses when a board lends that memory (#5406). Tests compare it with the turn loop at every cut and through a saved state. Exact execution, clocks, requests, saved fields and resume phases are unchanged.
 Instruction 1 Next 3e0171ddcf9a4c2a The decoded forms have another order, so that stores and the forms of a stretch are ranges (#5406). The execution of each form is unchanged.
 Transfer 9 Next 5e43eb4b8336195e The list of exported Play types changed (#5406). Requests, grants, transfer latches and resume phases are unchanged.
 Dma 5 Next

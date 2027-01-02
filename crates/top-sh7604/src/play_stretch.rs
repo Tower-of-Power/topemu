@@ -58,6 +58,27 @@ fn window(base: u32, bytes: &[u8], physical: u32, len: usize) -> Option<&[u8]> {
 }
 
 impl Direct<'_> {
+    /// Whether a write could land here. A cheap test before the access itself,
+    /// which still decides.
+    #[inline]
+    fn may_write(&self, addr: u32) -> bool {
+        let physical = addr & 0x1fff_ffff;
+        self.ram
+            .as_ref()
+            .is_some_and(|ram| (physical.wrapping_sub(ram.base) as usize) < ram.block.len())
+    }
+
+    /// Whether a read that misses the cache could be served from here.
+    #[inline]
+    fn may_read(&self, addr: u32) -> bool {
+        let physical = addr & 0x1fff_ffff;
+        self.may_write(addr)
+            || self
+                .rom
+                .iter()
+                .any(|rom| (physical.wrapping_sub(rom.base) as usize) < rom.bytes.len())
+    }
+
     /// The bytes of one read, and its clocks as a line fill or without one.
     fn read(&self, physical: u32, len: usize, fill: bool) -> Option<(&[u8], u16)> {
         if let Some(ram) = &self.ram
@@ -239,6 +260,7 @@ impl Sh7604 {
                 }
                 // Only a word starting at the last byte wraps across the array.
                 Some(_) => u16::from_be_bytes([bytes[RAM_MASK], bytes[0]]),
+                None if !mem.may_read(pc) => break (Phase::Fetch, last_word, 0),
                 None => {
                     let fetch = Operand {
                         kind: CycleKind::Fetch,
@@ -276,7 +298,9 @@ impl Sh7604 {
                 {
                     hint.cached_access(addr);
                     cache::get(&self.data, cache::index(way, addr), operand.size)
-                } else if let Some(value) = access!(operand) {
+                } else if mem.may_read(addr)
+                    && let Some(value) = access!(operand)
+                {
                     value
                 } else {
                     break (Phase::Execute, word, 0);
@@ -292,7 +316,7 @@ impl Sh7604 {
                 let n = usize::from(word >> 8 & 15);
                 let pointer = s.regs.r[n];
                 let operand = s.regs.store_operand(op, word);
-                if access!(operand).is_none() {
+                if !mem.may_write(operand.address) || access!(operand).is_none() {
                     s.regs.r[n] = pointer;
                     break (Phase::Execute, word, 0);
                 }
