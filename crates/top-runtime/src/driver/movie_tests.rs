@@ -21,6 +21,7 @@ use crate::{
 mod a2600;
 mod a5200;
 mod a7800;
+mod arcade;
 mod attach;
 mod channelf;
 mod gb;

@@ -25,7 +25,10 @@ use top_core::CdMedia;
 use top_host_api::CoreSession;
 
 use crate::{
-    BoxClock, FrameReceiver, Runtime, RuntimeOptions, config::Config, save_media::SaveFolder,
+    BoxClock, FrameReceiver, Runtime, RuntimeOptions,
+    config::Config,
+    movie::{BenchMovie, MovieRefusal},
+    save_media::SaveFolder,
 };
 
 pub struct StartRequest<'a> {
@@ -128,6 +131,29 @@ pub trait FamilyStart: Send + Sync {
         saves: Option<SaveFolder>,
         options: RuntimeOptions,
     ) -> io::Result<(Runtime, FrameReceiver)>;
+
+    /// Start the machine that `movie` was made on, paused, for the player of
+    /// the runtime. The caller then gives it the movie. Media and firmware are
+    /// those of this start. The settings and the saves are the movie's.
+    ///
+    /// `saves` is the player's folder of saves, for data that the movie names
+    /// only by its digest. Nothing is written there, also after an error.
+    ///
+    /// # Errors
+    /// Refuses a damaged movie and one of another machine, and names the first
+    /// difference. A family without movies refuses each one.
+    fn replay(
+        &self,
+        _clock: BoxClock,
+        _options: RuntimeOptions,
+        _movie: Arc<BenchMovie>,
+        _saves: Option<&Path>,
+    ) -> io::Result<(Runtime, FrameReceiver)> {
+        Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            MovieRefusal::CannotRecord,
+        ))
+    }
 
     /// Supply the frontend's one clock choice at launch (ADR-0069 S7).
     /// Tools that do not supply one get a deterministic start.

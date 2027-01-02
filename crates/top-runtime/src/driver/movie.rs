@@ -242,6 +242,9 @@ impl Driver<'_> {
         identity: BenchIdentity,
         turns: u64,
     ) -> Result<BenchFile, MovieRefusal> {
+        if let Some(reason) = self.session.game_data_in_state() {
+            return Err(MovieRefusal::GameData(reason));
+        }
         let image = crate::session::checkpoint(&mut *self.session).map_err(MovieRefusal::Hash)?;
         let edge = self.session.cut().edge;
         Ok(BenchFile {
