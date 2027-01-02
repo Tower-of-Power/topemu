@@ -1287,6 +1287,14 @@ fn operand_cache_ccr_and_oc_ram_coherence_with_fast_ram() {
     let _ = (ldtlb, ldc_sr, ldc_vbr, fschg, Mutant::WrongMirrorOffset);
 }
 
+/// `STS PR, Rn`.
+const fn sts_pr(rn: u16) -> u16 {
+    0x002A | (rn << 8)
+}
+/// `STS.L PR, @-Rn`.
+const fn sts_l_pr(rn: u16) -> u16 {
+    0x4022 | (rn << 8)
+}
 const fn mac_l(rm: u16, rn: u16) -> u16 {
     0x000F | ((rn & 0xF) << 8) | ((rm & 0xF) << 4)
 }
@@ -1868,6 +1876,84 @@ fn a_stretch_ends_at_what_needs_a_step_of_its_own() {
         ],
     );
     let harness = check_linked("FPU trap", &scene);
+    assert!(harness.exact().chip.cpu.regs.r[11] > 100);
+}
+
+/// A delayed branch runs in the stretch with the instruction in its slot, or
+/// with the full path if the slot needs more. Each scene runs next to the
+/// reference loop.
+#[test]
+fn a_delayed_branch_belongs_to_the_stretch() {
+    // Slots in RAM and in a device that see the new PR.
+    let mut scene = linked_scene(&[
+        mov_imm(9, 3),
+        add_imm(10, 1),
+        dt(9),
+        bfs(-4),
+        mov_l_store(10, 1),
+        mov_reg(1, 5),
+        jsr(6),
+        sts_l_pr(5),
+        mov_reg(2, 5),
+        add_imm(5, 4),
+        jsr(6),
+        sts_l_pr(5),
+        bra(-14),
+        sts_pr(12),
+    ]);
+    scene.0.cpu.regs.r[2] = 0xA000_0000 | MMIO_BASE;
+    let harness = check_linked("PR in the slot", &scene);
+    assert_eq!(
+        harness.exact().chip.cpu.regs.r[12],
+        P1_RAM + 0x1000 + 12 * 2
+    );
+
+    // A store in the slot over `ADD #1, R10` at the target.
+    let mut scene = linked_scene(&[
+        mov_imm(9, 3),
+        dt(9),
+        bf(-3),
+        xor_reg(14, 8),
+        bra(0),
+        mov_w_store(8, 7),
+        add_imm(10, 1),
+        bra(-9),
+        nop(),
+    ]);
+    scene.0.cpu.regs.r[7] = P1_RAM + 0x1000 + 6 * 2;
+    scene.0.cpu.regs.r[8] = u32::from(add_imm(10, 5));
+    scene.0.cpu.regs.r[14] = u32::from(add_imm(10, 5) ^ add_imm(10, 1));
+    let harness = check_linked("code at the target", &scene);
+    assert!(harness.play().engine.stats().write_invalidations > 100);
+
+    // An FPU trap in the slot. The handler goes on with the slot, which traps
+    // again without the branch.
+    let mut scene = linked_scene(&[
+        mov_imm(9, 3),
+        fadd(4, 2),
+        dt(9),
+        bf(-4),
+        bra(2),
+        fdiv(0, 4),
+        bra(-8),
+        nop(),
+    ]);
+    let regs = &mut scene.0.cpu.regs;
+    regs.set_fpscr(fpscr::DN | fpscr::DIVIDE_BY_ZERO << fpscr::ENABLE_SHIFT);
+    regs.fr = [0x3F80_0000; 16];
+    regs.fr[0] = 0;
+    scene.1.write_ram_words(
+        0x3100,
+        &[
+            stc_spc(12),
+            add_imm(12, 2),
+            ldc_spc(12),
+            add_imm(11, 1),
+            rte(),
+            nop(),
+        ],
+    );
+    let harness = check_linked("FPU trap in the slot", &scene);
     assert!(harness.exact().chip.cpu.regs.r[11] > 100);
 }
 

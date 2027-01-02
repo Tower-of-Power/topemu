@@ -31,7 +31,7 @@ use crate::play::native::{
     NativeBlocks, NativeContext, NativeFailure, NativeHandle, NativeHost, NativeLink, NativeSlot,
     NativeStats, NativeStatus,
 };
-use crate::play::plain::execute_plain;
+use crate::play::plain::{PlainAccess, execute_plain};
 use crate::play::{
     CACHE_LINE_BYTES, CodeMemoryPolicy, DefaultCodeMemory, MAX_SINGLE_STEP_CYCLES, PAGE_SHIFT,
     PAGE_SIZE, Sh4PlayConfig, Sh4PlayStats, effective_asid, is_translated_pc, pack_mode,
@@ -1056,7 +1056,7 @@ impl<E: FastMemoryBus + ?Sized, F: CodeMemoryPolicy> Sh4FastBlockExecutor<'_, E,
                         OpControl::Stop(BlockExit::BudgetExhausted)
                     }
                     Err(FpuTrap) => {
-                        OpControl::Stop(self.take_fpu_trap(u32::from(dop.issue_cycles), run))
+                        OpControl::Stop(self.take_fpu_trap(u32::from(dop.issue_cycles), false, run))
                     }
                 }
             }
@@ -1245,29 +1245,9 @@ impl<E: FastMemoryBus + ?Sized, F: CodeMemoryPolicy> Sh4FastBlockExecutor<'_, E,
 
         self.ensure_translated_fetch(branch_pc, &mut run.translated_fetched);
 
-        // Compute branch target and write PR before running the slot (cpu.rs quirk 3).
-        let after_slot = branch_pc.wrapping_add(4);
-        let reg_val = self.chip.cpu.regs.r[decode::n(pair.branch.word)];
-        let target = match pair.branch.op {
-            Op::Bts | Op::Bfs => decode::branch8_target(branch_pc, pair.branch.word),
-            Op::Bra => decode::branch12_target(branch_pc, pair.branch.word),
-            Op::Braf => after_slot.wrapping_add(reg_val),
-            Op::Jmp => reg_val,
-            Op::Bsr => {
-                self.chip.cpu.regs.pr = after_slot;
-                decode::branch12_target(branch_pc, pair.branch.word)
-            }
-            Op::Bsrf => {
-                self.chip.cpu.regs.pr = after_slot;
-                after_slot.wrapping_add(reg_val)
-            }
-            Op::Jsr => {
-                self.chip.cpu.regs.pr = after_slot;
-                reg_val
-            }
-            Op::Rts => self.chip.cpu.regs.pr,
-            _ => unreachable!("exact-only or non-delayed branch excluded at compile time"),
-        };
+        // The target and PR come before the slot (cpu.rs quirk 3).
+        let (target, pr) = delayed_target(&self.chip.cpu.regs, pair.branch, branch_pc);
+        self.chip.cpu.regs.pr = pr;
 
         let slot_pc = branch_pc.wrapping_add(2);
         #[allow(clippy::cast_possible_truncation)]
@@ -1300,23 +1280,7 @@ impl<E: FastMemoryBus + ?Sized, F: CodeMemoryPolicy> Sh4FastBlockExecutor<'_, E,
                         }
                     }
                     Ok(false) => BlockExit::BudgetExhausted,
-                    Err(FpuTrap) => {
-                        let (_, chip_reset) = self.chip.enter_exception_from_play(
-                            Exception::FpuException,
-                            None,
-                            true,
-                            base_clocks_u32,
-                        );
-                        if chip_reset {
-                            self.engine.reset();
-                        }
-                        run.consumed += u64::from(self.chip.cpu.clocks());
-                        run.retired += 1;
-                        run.committed = true;
-                        BlockExit::Exception {
-                            vector: Exception::FpuException.code(),
-                        }
-                    }
+                    Err(FpuTrap) => self.take_fpu_trap(base_clocks_u32, true, run),
                 }
             }
             OpKind::Memory | OpKind::TwoAccesses | OpKind::ModeMemory | OpKind::CacheBlock => {
@@ -1516,10 +1480,9 @@ impl<E: FastMemoryBus + ?Sized, F: CodeMemoryPolicy> Sh4FastBlockExecutor<'_, E,
 
     /// Runs the instructions from `run.next` on that use registers and plain
     /// memory only, and books them together (header of [`crate::play`],
-    /// "Stretches"). Stops before the first that needs more, and then
-    /// [`Self::exec_decoded_op`] or [`Self::exec_tail`] goes on. Returns why the
-    /// block ended, if it did.
-    #[allow(clippy::too_many_lines)]
+    /// "Stretches"). A delayed branch at the end goes with them. Stops before the
+    /// first that needs more, and then [`Self::exec_decoded_op`] or
+    /// [`Self::exec_tail`] goes on. Returns why the block ended, if it did.
     fn run_stretch(
         &mut self,
         slot: Option<BlockSlot>,
@@ -1529,64 +1492,71 @@ impl<E: FastMemoryBus + ?Sized, F: CodeMemoryPolicy> Sh4FastBlockExecutor<'_, E,
         let block = block_in(&engine.cache, engine.uncached.as_ref(), slot)?;
         let config = engine.config.fast_memory;
         let plain = config.enabled && config.plain_memory;
+        let pages = config.use_code_page_bitmap.then_some(&engine.code_pages);
         let (mut pc, mut last_clocks) = (self.chip.cpu.regs.pc, 0);
         let (mut cycles, mut retired) = (0_u32, 0_u32);
-        let (mut reads, mut writes) = (0_u64, 0_u64);
+        let mut memory = StretchMemory::default();
         let mut end = StretchEnd::Single;
-        for dop in &block.ops()[run.next..] {
+        let ops = &block.ops()[run.next..];
+        for dop in ops {
             let mut clocks = u32::from(dop.issue_cycles);
             let mut next_pc = pc.wrapping_add(2);
-            match dop.kind {
-                OpKind::Register => {
-                    let ok = isa::execute_register(&mut self.chip.cpu.regs, dop.op, dop.word);
-                    debug_assert!(ok, "classified Register op must be handled by isa");
+            if dop.kind == OpKind::ConditionalBranch {
+                let t = self.chip.cpu.regs.sr & sr::T != 0;
+                if (dop.op == Op::Bt) == t {
+                    next_pc = decode::branch8_target(pc, dop.word);
+                    clocks += u32::from(next_pc != pc.wrapping_add(4));
                 }
-                OpKind::Mova => {
-                    self.chip.cpu.regs.r[0] = decode::pc_relative_long(pc, dop.word);
-                }
-                OpKind::Memory if plain => {
-                    let done = execute_plain(self.chip, self.external, dop.op, dop.word, pc);
-                    let Some(done) = done else {
-                        run.missed = true;
+                end = StretchEnd::Branch;
+            } else {
+                match run_plain_op(self.chip, self.external, *dop, pc, plain) {
+                    PlainOp::Done(access) => memory.add(access, &self.policy, pages),
+                    PlainOp::Later => {
+                        run.missed = dop.kind == OpKind::Memory;
                         break;
-                    };
-                    reads += done.reads;
-                    if let Some((phys, len)) = done.stored {
-                        writes += 1;
-                        debug_assert!(!self.policy.is_mmio(phys), "a device took a direct write");
-                        let canonical = self.policy.canonical_phys(phys);
-                        if !config.use_code_page_bitmap
-                            || engine.code_pages.intersects_range(canonical, len)
-                        {
-                            end = StretchEnd::CodeWritten(phys, len);
-                        }
+                    }
+                    PlainOp::FpuTrap => {
+                        end = StretchEnd::FpuTrap(clocks, false);
+                        break;
                     }
                 }
-                OpKind::FpuArith => {
-                    match fpu::execute_fpu(&mut self.chip.cpu.regs, dop.op, dop.word) {
-                        Ok(true) => {}
-                        Ok(false) => break,
-                        Err(FpuTrap) => {
-                            end = StretchEnd::FpuTrap(clocks);
-                            break;
-                        }
-                    }
-                }
-                OpKind::ConditionalBranch => {
-                    let t = self.chip.cpu.regs.sr & sr::T != 0;
-                    if (dop.op == Op::Bt) == t {
-                        next_pc = decode::branch8_target(pc, dop.word);
-                        clocks += u32::from(next_pc != pc.wrapping_add(4));
-                    }
-                    end = StretchEnd::Branch;
-                }
-                _ => break,
             }
             (pc, last_clocks) = (next_pc, clocks);
             cycles += clocks;
             retired += 1;
-            if !matches!(end, StretchEnd::Single) {
+            if matches!(end, StretchEnd::Branch) || memory.code.is_some() {
                 break;
+            }
+        }
+        if let BlockTail::DelayedBranch(pair) = block.tail
+            && retired as usize == ops.len()
+            && memory.code.is_none()
+        {
+            let regs = &mut self.chip.cpu.regs;
+            let t = regs.sr & sr::T != 0;
+            let (branch, clocks) = (pair.branch, u32::from(pair.branch.issue_cycles));
+            if matches!((branch.op, t), (Op::Bts, false) | (Op::Bfs, true)) {
+                (pc, last_clocks) = (pc.wrapping_add(2), clocks);
+                cycles += clocks;
+                retired += 1;
+                end = StretchEnd::Branch;
+            } else {
+                let clocks = clocks + u32::from(pair.slot.issue_cycles);
+                let (target, pr) = delayed_target(regs, branch, pc);
+                // The slot sees the new PR. One that runs later sets it again.
+                let pr = core::mem::replace(&mut regs.pr, pr);
+                let slot_pc = pc.wrapping_add(2);
+                match run_plain_op(self.chip, self.external, pair.slot, slot_pc, plain) {
+                    PlainOp::Done(access) => {
+                        memory.add(access, &self.policy, pages);
+                        (pc, last_clocks) = (target, clocks);
+                        cycles += clocks;
+                        retired += 2;
+                        end = StretchEnd::Branch;
+                    }
+                    PlainOp::Later => self.chip.cpu.regs.pr = pr,
+                    PlainOp::FpuTrap => end = StretchEnd::FpuTrap(clocks, true),
+                }
             }
         }
         if retired > 0 {
@@ -1596,34 +1566,34 @@ impl<E: FastMemoryBus + ?Sized, F: CodeMemoryPolicy> Sh4FastBlockExecutor<'_, E,
             run.retired += retired;
             run.next += retired as usize;
             run.committed = true;
-            let skipped = writes - u64::from(matches!(end, StretchEnd::CodeWritten(..)));
-            engine.fast_mem_stats.add_plain(reads, writes, skipped);
+            let skipped = memory.writes - u64::from(memory.code.is_some());
+            let stats = &mut engine.fast_mem_stats;
+            stats.add_plain(memory.reads, memory.writes, skipped);
         }
+        let dropped = memory.code.is_some_and(|write| {
+            let effects = MemoryEffects {
+                ext_writes: [Some(write), None],
+                ..MemoryEffects::default()
+            };
+            let page = Some(run.active_page);
+            engine.apply_effects_with_policy(effects, page, &self.policy)
+        });
         match end {
-            StretchEnd::Single => None,
+            StretchEnd::Single => dropped.then_some(BlockExit::BudgetExhausted),
             StretchEnd::Branch => Some(BlockExit::Branch {
                 target: u64::from(pc),
             }),
-            StretchEnd::FpuTrap(clocks) => Some(self.take_fpu_trap(clocks, run)),
-            StretchEnd::CodeWritten(phys, len) => {
-                let effects = MemoryEffects {
-                    ext_writes: [Some((phys, len)), None],
-                    ..MemoryEffects::default()
-                };
-                let page = Some(run.active_page);
-                let dropped = engine.apply_effects_with_policy(effects, page, &self.policy);
-                dropped.then_some(BlockExit::BudgetExhausted)
-            }
+            StretchEnd::FpuTrap(clocks, in_slot) => Some(self.take_fpu_trap(clocks, in_slot, run)),
         }
     }
 
-    /// Enters the exception of an FPU instruction outside a delay slot that
-    /// trapped.
-    fn take_fpu_trap(&mut self, clocks: u32, run: &mut BlockRunState) -> BlockExit {
+    /// Enters the exception of an FPU instruction that trapped. `clocks` are the
+    /// issue clocks, with those of the branch when it is `in_slot`.
+    fn take_fpu_trap(&mut self, clocks: u32, in_slot: bool, run: &mut BlockRunState) -> BlockExit {
         let exception = Exception::FpuException;
         let (_, chip_reset) = self
             .chip
-            .enter_exception_from_play(exception, None, false, clocks);
+            .enter_exception_from_play(exception, None, in_slot, clocks);
         if chip_reset {
             self.engine.reset();
         }
@@ -1734,11 +1704,97 @@ enum StretchEnd {
     /// The next instruction needs a step of its own, or there is none.
     Single,
     Branch,
-    /// An FPU instruction with these issue clocks trapped. It is not booked.
-    FpuTrap(u32),
-    /// The last instruction wrote this 29-bit address and length, which may
-    /// hold the code of a block.
-    CodeWritten(u32, u32),
+    /// An FPU instruction with these issue clocks trapped, in a delay slot or
+    /// not. It is not booked.
+    FpuTrap(u32, bool),
+}
+
+/// What the instructions of a stretch did in memory.
+#[derive(Default)]
+struct StretchMemory {
+    reads: u64,
+    writes: u64,
+    /// The 29-bit address and length of the last write, if that may hold the
+    /// code of a block.
+    code: Option<(u32, u32)>,
+}
+
+impl StretchMemory {
+    /// Adds one instruction. Without `pages`, every write may be to code.
+    #[inline]
+    fn add<F: CodeMemoryPolicy>(
+        &mut self,
+        done: PlainAccess,
+        policy: &F,
+        pages: Option<&CodePageBitmap>,
+    ) {
+        self.reads += done.reads;
+        let Some((phys, len)) = done.stored else {
+            return;
+        };
+        self.writes += 1;
+        debug_assert!(!policy.is_mmio(phys), "a device took a direct write");
+        let canonical = policy.canonical_phys(phys);
+        if pages.is_none_or(|pages| pages.intersects_range(canonical, len)) {
+            self.code = Some((phys, len));
+        }
+    }
+}
+
+/// What came of one instruction in a stretch.
+enum PlainOp {
+    Done(PlainAccess),
+    /// Nothing happened yet. The instruction needs a step of its own.
+    Later,
+    FpuTrap,
+}
+
+/// Runs `dop` at `pc` if it uses registers and plain memory only.
+#[allow(clippy::inline_always)] // The body of the interpreter loop.
+#[inline(always)]
+fn run_plain_op<E: FastMemoryBus + ?Sized>(
+    chip: &mut Sh7750,
+    external: &mut E,
+    dop: DecodedOp,
+    pc: u32,
+    plain: bool,
+) -> PlainOp {
+    match dop.kind {
+        OpKind::Register => {
+            let ok = isa::execute_register(&mut chip.cpu.regs, dop.op, dop.word);
+            debug_assert!(ok, "classified Register op must be handled by isa");
+        }
+        OpKind::Mova => chip.cpu.regs.r[0] = decode::pc_relative_long(pc, dop.word),
+        OpKind::Memory if plain => {
+            return execute_plain(chip, external, dop.op, dop.word, pc)
+                .map_or(PlainOp::Later, PlainOp::Done);
+        }
+        OpKind::FpuArith => match fpu::execute_fpu(&mut chip.cpu.regs, dop.op, dop.word) {
+            Ok(true) => {}
+            Ok(false) => return PlainOp::Later,
+            Err(FpuTrap) => return PlainOp::FpuTrap,
+        },
+        _ => return PlainOp::Later,
+    }
+    PlainOp::Done(PlainAccess::default())
+}
+
+/// Where the delayed branch at `pc` goes when it is taken, and `PR` behind it.
+#[inline]
+fn delayed_target(regs: &Registers, branch: DecodedOp, pc: u32) -> (u32, u32) {
+    let after_slot = pc.wrapping_add(4);
+    let register = regs.r[decode::n(branch.word)];
+    match branch.op {
+        Op::Bts | Op::Bfs => (decode::branch8_target(pc, branch.word), regs.pr),
+        Op::Bra => (decode::branch12_target(pc, branch.word), regs.pr),
+        Op::Braf => (after_slot.wrapping_add(register), regs.pr),
+        Op::Jmp => (register, regs.pr),
+        Op::Bsr => (decode::branch12_target(pc, branch.word), after_slot),
+        Op::Bsrf => (after_slot.wrapping_add(register), after_slot),
+        Op::Jsr => (register, after_slot),
+        Op::Rts => (regs.pr, regs.pr),
+        _ => unreachable!("exact-only or non-delayed branch excluded at compile time"),
+    }
 }
 
 enum OpControl {

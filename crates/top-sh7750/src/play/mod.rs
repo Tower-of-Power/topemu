@@ -114,8 +114,9 @@
 //! instructions one after another, and writes `PC`, the clocks of the last
 //! instruction and the counts once behind them. Before an instruction that
 //! needs more, everything is written, and the instruction runs by itself. That
-//! is a device access, a fault, an instruction that changes the mode, one with
-//! two accesses, and the delayed branch. A write to code and an FPU trap end a
+//! is a device access, a fault, an instruction that changes the mode, and one
+//! with two accesses. A delayed branch belongs to a stretch with the instruction
+//! in its slot, or runs by itself with it. A write to code and an FPU trap end a
 //! stretch.
 //!
 //! A block that may not fit, or that is in translated memory, runs one
