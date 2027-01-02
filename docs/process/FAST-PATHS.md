@@ -94,7 +94,7 @@ slots. Strict video and wired SCI require the serial board.
 | Jaguar and Jaguar CD | `crates/top-core/src/jag/play/mod.rs` documents approximate ordering and inline timing at 64-clock turns. Establish the missing contention and mid-pass timing bounds. |
 | 3DO | `crates/top-machine-tdo/src/machine/play.rs` uses 64-tick device turns and synthesizes CEL wait slots from averages (U-1023). Check DMA and CPU service against the model. |
 | Nintendo 64 | ADR-0059 §9 C delays interrupts by up to seven instructions. This belongs in Fast. Qualify T and R independently before exposing them. |
-| Mega CD | Nothing to choose: one profile, Accurate, with the tag `exact`. The desktop runs it on the line slices of `crates/top-core/src/mcd/play.rs`, a fast path with the same result. The serial path runs in strict mode and while a debugger tool needs each step (breakpoint, step, trace, logs), and it is the reference of the tests. See below for the proof. |
+| Mega CD | Nothing to choose: one profile, Accurate, with the tag `exact`. The desktop runs it on the line slices of `crates/top-core/src/mcd/play.rs`, a fast path that gives an equal picture, sound and stored state in the scenes listed below. Word RAM in 1M mode and CD audio together with PCM are not compared yet. The serial path runs in strict mode and while a debugger tool needs each step (breakpoint, step, trace, logs), and it is the reference of the tests. See below for the proof. |
 
 Proof of the Mega CD line slices against the serial path (same start state
 and inputs, main `bfa8fb8819`, disc SHA-1
@@ -102,16 +102,10 @@ and inputs, main `bfa8fb8819`, disc SHA-1
 equal in 2 x 80 fields of a level being played and in 509 fields of boot and
 intro. The sound is equal in the level and in the first 20 fields of the boot.
 Word RAM in 1M mode and CD audio together with PCM are not identified in these
-scenes, so they still need their own comparison. The stored states differ in
-two values that no device reads at that point (#5459):
-
-- The copy of the Word RAM mode for the Sub 68000. The serial path refreshes it
-  at each Sub cycle, the slices at each Sub access to Word RAM. It only counts
-  while such an access is in flight, and both paths write it at the start of
-  the access.
-- The target of a BIOS read by the main 68000. The slices serve it as
-  cartridge memory and the serial path as an expansion read. The data and the
-  time are the same.
+scenes, so they still need their own comparison. Both paths store equal
+states: values that depend on the schedule and that no device reads again are
+written in one form (`CdScalars::settle`), and the test
+`slices_and_serial_steps_save_equal_states` compares the states between lines.
 
 The selector reuses these schedules unchanged. For new optimisations,
 follow ADR-0076 §7.4 and compare the same inputs against the model.
