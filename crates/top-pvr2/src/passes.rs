@@ -6,8 +6,9 @@
 //! More than one polygon can matter for a pixel of these lists. The chip sorts
 //! the fragments of each pixel by depth and works through them one layer at a
 //! time. (official \[1] §3.4.2 and §3.4.3, confidence high) So does this module:
-//! every pass over a list picks the next fragment for each pixel, until no
-//! pixel has another one.
+//! one walk of a list finds the first [`DEPTH`] layers of each pixel in order.
+//! Where a pixel has more, another walk goes on behind the last one. The number
+//! of layers has no limit, and [`DEPTH`] has no effect on the picture.
 //!
 //! ## Behaviour and quirks
 //!
@@ -54,6 +55,8 @@
 //! 2. `refsw-offline`, `src/refsw_lists.cpp` and `src/refsw_pixel.cpp`.
 //!    <https://github.com/skmp/refsw-offline>
 
+use alloc::vec::Vec;
+
 use top_pvr2_format::param::VolumeInstruction;
 use top_pvr2_format::region::ListPointer;
 
@@ -63,6 +66,9 @@ use crate::number::Real;
 use crate::params::{Primitive, Tag};
 use crate::scene::Snapshot;
 use crate::shade::{Accumulators, Shaders, blend};
+
+/// The layers of a pixel that one walk of a list keeps.
+const DEPTH: usize = 8;
 
 /// A primitive at one pixel.
 #[derive(Clone, Copy, Debug)]
@@ -74,13 +80,84 @@ struct Fragment {
 }
 
 impl Fragment {
+    const NONE: Self = Self {
+        depth: Real::ZERO,
+        order: 0,
+        tag: Tag(0),
+    };
+
     /// Quirk 4 decides between equal depths.
     fn in_front_of(&self, other: &Self) -> bool {
         self.depth > other.depth || self.depth == other.depth && self.order > other.order
     }
 }
 
-type Layer = [Option<Fragment>; PIXELS];
+/// The last fragment that is done at each pixel.
+type Done = [Option<Fragment>; PIXELS];
+
+/// Room for the first fragments of each pixel, in the order of a pass. It has no
+/// meaning between two passes.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct Layers {
+    /// Fragments of each pixel. Empty until a pass needs it, like the next one.
+    counts: Vec<u8>,
+    fragments: Vec<[Fragment; DEPTH]>,
+}
+
+impl Layers {
+    /// Finds the fragments of a list that are `wanted`. `before` is the order of
+    /// the pass, which never has two in the same place. Returns whether a pixel
+    /// has more than there is room for.
+    fn collect(
+        &mut self,
+        snapshot: &Snapshot<'_>,
+        corner: [u32; 2],
+        list: ListPointer,
+        wanted: impl Fn(usize, &Fragment) -> bool,
+        before: impl Fn(&Fragment, &Fragment) -> bool,
+    ) -> bool {
+        self.counts.clear();
+        self.counts.resize(PIXELS, 0);
+        self.fragments.resize(PIXELS, [Fragment::NONE; DEPTH]);
+        let mut more = false;
+        fragments(snapshot, corner, list, |place, fragment| {
+            if !wanted(place, &fragment) {
+                return;
+            }
+            let count = usize::from(self.counts[place]);
+            let stack = &mut self.fragments[place];
+            if count < DEPTH {
+                self.counts[place] += 1;
+            } else {
+                more = true;
+                if before(&stack[DEPTH - 1], &fragment) {
+                    return;
+                }
+            }
+            let mut at = count.min(DEPTH - 1);
+            while at > 0 && before(&fragment, &stack[at - 1]) {
+                stack[at] = stack[at - 1];
+                at -= 1;
+            }
+            stack[at] = fragment;
+        });
+        more
+    }
+
+    /// The layers that at least one pixel has.
+    fn used(&self) -> usize {
+        self.counts.iter().copied().max().map_or(0, usize::from)
+    }
+
+    fn fragment(&self, place: usize, layer: usize) -> Option<Fragment> {
+        (layer < usize::from(self.counts[place])).then(|| self.fragments[place][layer])
+    }
+
+    /// The pixels that have this layer.
+    fn layer(&self, layer: usize) -> impl Iterator<Item = (usize, Fragment)> {
+        (0..PIXELS).filter_map(move |place| Some((place, self.fragment(place, layer)?)))
+    }
+}
 
 /// The primitives of a list with their places in it.
 fn listed(snapshot: &Snapshot<'_>, list: ListPointer) -> impl Iterator<Item = (u32, Primitive)> {
@@ -143,7 +220,7 @@ impl Tile {
     /// Finds the visible pixels of a punch-through list. It follows the opaque
     /// list.
     pub fn punch_through(&mut self, snapshot: &Snapshot<'_>, list: ListPointer) {
-        self.punch_through_inner(snapshot, list, None);
+        self.punch_through_inner(snapshot, list, &mut Layers::default(), None);
     }
 
     /// Like [`Self::punch_through`], serving decoded texture levels through
@@ -154,48 +231,52 @@ impl Tile {
         list: ListPointer,
         cache: &mut TextureCache,
     ) {
-        self.punch_through_inner(snapshot, list, Some(cache));
+        self.punch_through_inner(snapshot, list, &mut Layers::default(), Some(cache));
     }
 
     pub(crate) fn punch_through_inner(
         &mut self,
         snapshot: &Snapshot<'_>,
         list: ListPointer,
+        layers: &mut Layers,
         mut cache: Option<&mut TextureCache>,
     ) {
         let limit = snapshot.registers.alpha_reference & 0xFF;
         let mut shaders = Shaders::new(snapshot, self.corner);
         // The fragment that failed last at each pixel. A pixel that is done
         // takes no more of them.
-        let mut tried: Layer = [None; PIXELS];
+        let mut tried: Done = [None; PIXELS];
         let mut done = [false; PIXELS];
         loop {
-            let mut next: Layer = [None; PIXELS];
-            fragments(snapshot, self.corner, list, |place, fragment| {
-                let behind = tried[place].is_none_or(|last| last.in_front_of(&fragment));
-                let visible = fragment.depth >= self.pixels[place].depth;
-                let nearest = next[place].is_none_or(|known| fragment.in_front_of(&known));
-                if !done[place] && behind && visible && nearest {
-                    next[place] = Some(fragment);
+            let more = layers.collect(
+                snapshot,
+                self.corner,
+                list,
+                |place, fragment| {
+                    let behind = tried[place].is_none_or(|last| last.in_front_of(fragment));
+                    !done[place] && behind && fragment.depth >= self.pixels[place].depth
+                },
+                Fragment::in_front_of,
+            );
+            for layer in 0..layers.used() {
+                for (place, fragment) in layers.layer(layer) {
+                    if done[place] {
+                        continue;
+                    }
+                    tried[place] = Some(fragment);
+                    let (colour, _) =
+                        shaders.pixel_with_cache(fragment.tag, place, false, cache.as_deref_mut());
+                    if u32::from(colour[0]) >= limit {
+                        done[place] = true;
+                        let pixel = &mut self.pixels[place];
+                        pixel.depth = fragment.depth;
+                        pixel.tag = Some(fragment.tag);
+                        pixel.punched = true;
+                    }
                 }
-            });
-            if next.iter().all(Option::is_none) {
-                return;
             }
-            for (place, fragment) in next.iter().enumerate() {
-                let Some(fragment) = *fragment else {
-                    continue;
-                };
-                tried[place] = Some(fragment);
-                let (colour, _) =
-                    shaders.pixel_with_cache(fragment.tag, place, false, cache.as_deref_mut());
-                if u32::from(colour[0]) >= limit {
-                    done[place] = true;
-                    let pixel = &mut self.pixels[place];
-                    pixel.depth = fragment.depth;
-                    pixel.tag = Some(fragment.tag);
-                    pixel.punched = true;
-                }
+            if !more {
+                return;
             }
         }
     }
@@ -223,7 +304,7 @@ impl Tile {
         lists: [ListPointer; 2],
         buffers: &mut [Accumulators],
     ) {
-        self.translucent_sorted_inner(snapshot, lists, buffers, None);
+        self.translucent_sorted_inner(snapshot, lists, buffers, &mut Layers::default(), None);
     }
 
     /// Like [`Self::translucent_sorted`], serving decoded texture levels
@@ -239,7 +320,8 @@ impl Tile {
         buffers: &mut [Accumulators],
         cache: &mut TextureCache,
     ) {
-        self.translucent_sorted_inner(snapshot, lists, buffers, Some(cache));
+        let layers = &mut Layers::default();
+        self.translucent_sorted_inner(snapshot, lists, buffers, layers, Some(cache));
     }
 
     pub(crate) fn translucent_sorted_inner(
@@ -247,41 +329,43 @@ impl Tile {
         snapshot: &Snapshot<'_>,
         [list, volumes]: [ListPointer; 2],
         buffers: &mut [Accumulators],
+        layers: &mut Layers,
         mut cache: Option<&mut TextureCache>,
     ) {
         let mut shaders = Shaders::new(snapshot, self.corner);
-        let mut drawn: Layer = [None; PIXELS];
+        let mut drawn: Done = [None; PIXELS];
         loop {
-            let mut next: Layer = [None; PIXELS];
-            fragments(snapshot, self.corner, list, |place, fragment| {
-                let pixel = &self.pixels[place];
-                let visible = match &drawn[place] {
-                    Some(previous) => fragment.in_front_of(previous),
-                    None if pixel.punched => fragment.depth > pixel.depth,
-                    None => fragment.depth >= pixel.depth,
-                };
-                if visible && next[place].is_none_or(|known| known.in_front_of(&fragment)) {
-                    next[place] = Some(fragment);
+            let more = layers.collect(
+                snapshot,
+                self.corner,
+                list,
+                |place, fragment| {
+                    let pixel = &self.pixels[place];
+                    match &drawn[place] {
+                        Some(previous) => fragment.in_front_of(previous),
+                        None if pixel.punched => fragment.depth > pixel.depth,
+                        None => fragment.depth >= pixel.depth,
+                    }
+                },
+                |fragment, other| other.in_front_of(fragment),
+            );
+            for layer in 0..layers.used() {
+                let inside = areas(snapshot, self.corner, volumes, |place| {
+                    layers.fragment(place, layer).map(|fragment| fragment.depth)
+                });
+                for (place, fragment) in layers.layer(layer) {
+                    drawn[place] = Some(fragment);
+                    let (colour, tsp) = shaders.pixel_with_cache(
+                        fragment.tag,
+                        place,
+                        inside[place],
+                        cache.as_deref_mut(),
+                    );
+                    blend(tsp, colour, &mut buffers[place]);
                 }
-            });
-            if next.iter().all(Option::is_none) {
-                return;
             }
-            let inside = areas(snapshot, self.corner, volumes, |place| {
-                next[place].map(|fragment| fragment.depth)
-            });
-            for (place, fragment) in next.iter().enumerate() {
-                let Some(fragment) = *fragment else {
-                    continue;
-                };
-                drawn[place] = Some(fragment);
-                let (colour, tsp) = shaders.pixel_with_cache(
-                    fragment.tag,
-                    place,
-                    inside[place],
-                    cache.as_deref_mut(),
-                );
-                blend(tsp, colour, &mut buffers[place]);
+            if !more {
+                return;
             }
         }
     }
