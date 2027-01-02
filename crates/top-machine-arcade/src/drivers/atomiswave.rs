@@ -144,6 +144,7 @@ use top_arcade_atomiswave::{
 };
 use top_arm::armv3::Arm60State;
 use top_audio::CdResampler;
+use top_bus::work::Workers;
 use top_core::{Exec, Execution};
 use top_holly::{
     bus_dma::{
@@ -1498,17 +1499,20 @@ impl Cabinet {
         if target <= before {
             return;
         }
+        let workers = exec.policy().workers();
         let mut due = self.due();
         // Controls or another state can have come since the last cut, so the
         // first part finds everything up to date.
         let mut stale = true;
         while self.schedule.next_cpu < target || due < target {
             if due <= self.schedule.next_cpu && due < target {
-                self.events_at(due, sink);
+                self.events_at(due, sink, workers);
                 due = self.due();
                 continue;
             }
-            if self.schedule.next_cpu < target && self.step_cpu_part(due.min(target), &mut stale) {
+            if self.schedule.next_cpu < target
+                && self.step_cpu_part(due.min(target), &mut stale, workers)
+            {
                 due = self.due();
             }
         }
@@ -1549,7 +1553,7 @@ impl Cabinet {
     /// Runs the next part of the SH-4. Nothing is due before its start, so the
     /// clocks that run free stay behind until the part reaches a device. Returns
     /// true when the next event may have changed.
-    fn step_cpu_part(&mut self, limit: u64, stale: &mut bool) -> bool {
+    fn step_cpu_part(&mut self, limit: u64, stale: &mut bool, workers: &dyn Workers) -> bool {
         let start = self.schedule.next_cpu;
         self.board.move_to(start);
         #[cfg(test)]
@@ -1572,13 +1576,13 @@ impl Cabinet {
                 self.schedule.next_cpu = aligned.max(start + CORE_PERIOD);
                 return false;
             }
-            if !*stale && let Some(touched) = self.run_blocks(start, limit) {
+            if !*stale && let Some(touched) = self.run_blocks(start, limit, workers) {
                 return touched;
             }
         }
         #[cfg(test)]
         if self.settle_each_part {
-            self.part_with_settled_clocks(start);
+            self.part_with_settled_clocks(start, workers);
             return true;
         }
         let part = self
@@ -1593,7 +1597,7 @@ impl Cabinet {
         let changed = part.touched || *stale;
         *stale = false;
         if changed {
-            self.service_requests(start);
+            self.service_requests(start, workers);
             self.arm_devices(start);
         }
         changed
@@ -1602,7 +1606,7 @@ impl Cabinet {
     /// Runs the SH-4 from `start` in cached blocks that end before `limit`.
     /// Returns whether the next event may have changed, or `None` when the
     /// next step goes part by part.
-    fn run_blocks(&mut self, start: u64, limit: u64) -> Option<bool> {
+    fn run_blocks(&mut self, start: u64, limit: u64, workers: &dyn Workers) -> Option<bool> {
         let pass = self.board.run_blocks(
             self.runner.as_mut()?,
             &mut self.endpoints,
@@ -1611,14 +1615,14 @@ impl Cabinet {
         )?;
         self.schedule.next_cpu = start + pass.cycles * CORE_PERIOD;
         if let Some(tick) = pass.touched {
-            self.service_requests(tick);
+            self.service_requests(tick, workers);
             self.arm_devices(tick);
         }
         Some(pass.touched.is_some())
     }
 
     #[cfg(test)]
-    fn part_with_settled_clocks(&mut self, start: u64) {
+    fn part_with_settled_clocks(&mut self, start: u64, workers: &dyn Workers) {
         let pixel_before = self.pixel_period();
         let mut schedule = self.schedule;
         let event = self
@@ -1632,11 +1636,11 @@ impl Cabinet {
             start.max(self.schedule.step_start + step_ticks)
         };
         self.keep_pace(pixel_before);
-        self.service_requests(start);
+        self.service_requests(start, workers);
         self.arm_devices(start);
     }
 
-    fn events_at(&mut self, tick: u64, sink: &mut impl Sink) {
+    fn events_at(&mut self, tick: u64, sink: &mut impl Sink, workers: &dyn Workers) {
         let pixel_before = self.pixel_period();
         self.settle_continuous(tick, sink);
 
@@ -1695,11 +1699,11 @@ impl Cabinet {
         }
 
         self.keep_pace(pixel_before);
-        self.service_requests(tick);
+        self.service_requests(tick, workers);
         self.arm_devices(tick);
     }
 
-    fn service_requests(&mut self, tick: u64) {
+    fn service_requests(&mut self, tick: u64, workers: &dyn Workers) {
         let req = self.board.take_requests();
         if req.render {
             let tiles =
@@ -1712,6 +1716,7 @@ impl Cabinet {
                     video: end,
                 },
                 &self.endpoints,
+                workers,
             );
         }
         if req.reset {

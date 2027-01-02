@@ -4187,6 +4187,7 @@ dependencies = [
  "top-arm",
  "top-audio",
  "top-block",
+ "top-bus",
  "top-holly",
  "top-maple",
  "top-pvr2",

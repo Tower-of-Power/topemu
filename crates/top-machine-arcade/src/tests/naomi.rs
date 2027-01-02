@@ -16,7 +16,7 @@
 //! - the external RAM of the MIE (`mie_ram`),
 //! - channel 2 DMA transfers in a row (`channel_2`).
 
-use super::{Output, run, run_balanced_beside_exact};
+use super::{Output, every_executor_draws_the_same, run, run_balanced_beside_exact};
 use crate::{
     Arcade, ArcadeExt, ArcadeMachine, BoardId, CabinetInput, CabinetSwitches as Switch, ChdEntry,
     ChdKind, GameDef, LoadOp, LoadedRegions, PlayerInput as Player, REGISTRY, RegionId, RomEntry,
@@ -563,6 +563,17 @@ fn emit_naomi_memory_probes(asm: &mut Sh4Asm) {
         asm.store8(0, 3);
     }
     asm.flush_pool();
+}
+
+#[test]
+fn naomi_render_goes_to_the_executor_of_the_run() {
+    let mut asm = Sh4Asm::new();
+    emit_upper_vram_ta_scene(&mut asm);
+    emit_upper_wave_ram_aica_audio(&mut asm);
+    asm.sleep_loop();
+    let regions = assemble_naomi_regions(&asm.finish(), None);
+    let boot = || Arcade::power_on(BoardId::Naomi, &regions, 1, None, NonZeroU64::MIN).unwrap();
+    every_executor_draws_the_same(&boot, 64 * 858 * DOT_HALF_PERIOD + 100_000);
 }
 
 #[test]

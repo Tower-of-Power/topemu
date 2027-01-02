@@ -2178,7 +2178,8 @@ class RenderJobsTests(FixtureCase):
 
     def test_only_launch_code_names_the_pool(self) -> None:
         call = "fn f() { boot(render_pool()); }\n"
-        self.add_crate("top-runtime", files={"launch/dc.rs": call, "render_pool.rs": "pub fn render_pool() {}\n",
+        self.add_crate("top-runtime", files={"launch/dc.rs": call, "family/arcade.rs": call,
+                                             "render_pool.rs": "pub fn render_pool() {}\n",
                                              "lib.rs": "mod render_pool;\n", "session.rs": "// not render_pool\n"})
         self.assertEqual(self.errors_of(arch_lint.check_render_pool), [])
         self.add_crate("top-machine-dc", files={"run.rs": "use top_runtime::render_pool as hands;\n"})

@@ -4,8 +4,12 @@ use crate::{
     REGISTRY, Sink, assemble_regions, test_board,
 };
 use alloc::{vec, vec::Vec};
-use core::num::NonZeroU64;
-use top_core::{Play, RunOutcome, System};
+use core::{
+    num::NonZeroU64,
+    sync::atomic::{AtomicUsize, Ordering::Relaxed},
+};
+use top_bus::work::{Job, Shuffled, Workers};
+use top_core::{Exec, Play, RunOutcome, Silent, System, WithWorkers};
 use top_state::{StateError, file::Directory};
 use top_time::Time;
 
@@ -32,15 +36,74 @@ impl Sink for Output {
 }
 
 pub(crate) fn run(system: &mut System<Arcade>, until: u64) -> Output {
+    run_with(&mut Play, system, until)
+}
+
+fn run_with(exec: &mut impl Exec<Obs = Silent>, system: &mut System<Arcade>, until: u64) -> Output {
     let mut output = Output::default();
     let target = Time::arcade(until);
     let mut slot = system.slot();
     assert_eq!(
-        system.run_arcade_with_output(&mut Play, target, &mut slot, &mut output),
+        system.run_arcade_with_output(exec, target, &mut slot, &mut output),
         RunOutcome::Reached(target)
     );
     assert_eq!(system.machine().now(), target);
     output
+}
+
+/// The saved file of a machine and the number of its directory entries.
+fn save(system: &System<Arcade>) -> (Vec<u8>, usize) {
+    let mut scratch = system.state_scratch();
+    let (size, count) = system.arcade_file_requirements(&mut scratch).unwrap();
+    let mut file = vec![0; size];
+    let len = system
+        .arcade_save_file(&mut file, &mut scratch, &[])
+        .unwrap();
+    file.truncate(len);
+    (file, count)
+}
+
+/// Counts the batches that reach an executor.
+struct Counted {
+    inner: Shuffled,
+    batches: AtomicUsize,
+}
+
+impl Workers for Counted {
+    fn width(&self) -> usize {
+        self.inner.width()
+    }
+
+    fn run(&self, jobs: &mut [&mut Job<'_>]) {
+        self.batches.fetch_add(1, Relaxed);
+        self.inner.run(jobs);
+    }
+}
+
+/// Runs a machine that starts one render from power on, with executors of
+/// several widths, with and without the proved paths of Balanced. Each one must
+/// get the render and change neither the output nor the state (ADR-0068 §3.5).
+fn every_executor_draws_the_same(boot: &dyn Fn() -> System<Arcade>, until: u64) {
+    let mut model = boot();
+    let expected = (run(&mut model, until), save(&model));
+    for balanced in [false, true] {
+        for width in [1, 2, 4] {
+            let workers = Counted {
+                inner: Shuffled { seed: 5, width },
+                batches: AtomicUsize::new(0),
+            };
+            let mut exec = WithWorkers {
+                exec: Play,
+                workers: &workers,
+            };
+            let mut system = boot();
+            system.arcade_set_balanced(balanced).unwrap();
+            let found = (run_with(&mut exec, &mut system, until), save(&system));
+            // The pictures and the files are too large to print.
+            assert!(found == expected, "width {width}, balanced {balanced}");
+            assert_eq!(workers.batches.into_inner(), 1, "width {width}");
+        }
+    }
 }
 
 /// Runs a machine with the proved paths of Balanced beside one without them, to
@@ -53,16 +116,6 @@ fn run_balanced_beside_exact(
     until: u64,
 ) -> (System<Arcade>, u64) {
     const CORE: u64 = top_arcade_naomi::io::CORE_PERIOD;
-    let save = |system: &System<Arcade>| {
-        let mut scratch = system.state_scratch();
-        let (size, count) = system.arcade_file_requirements(&mut scratch).unwrap();
-        let mut file = vec![0; size];
-        let len = system
-            .arcade_save_file(&mut file, &mut scratch, &[])
-            .unwrap();
-        file.truncate(len);
-        (file, count)
-    };
     let compare = |blocks: &System<Arcade>, model: &System<Arcade>, cut: u64| {
         let (file, count) = save(model);
         let (found, _) = save(blocks);

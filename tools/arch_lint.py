@@ -480,7 +480,8 @@ RENDER_JOBS_RE = re.compile(r"\b(?:With)?Workers\b|\bworkers\s*\(")
 # Who may name the pool of the process: its module, the crate root that
 # declares it, and launch code. Everybody else takes a `&'static dyn Workers`.
 RENDER_POOL_FILES = {"crates/top-runtime/src/lib.rs", "crates/top-runtime/src/render_pool.rs"}
-RENDER_POOL_LAUNCH = ("crates/top-runtime/src/launch/", "apps/top-app/src/launch/", "apps/top-app/src/launch.rs")
+RENDER_POOL_LAUNCH = ("crates/top-runtime/src/launch/", "crates/top-runtime/src/family/arcade.rs",
+                      "apps/top-app/src/launch/", "apps/top-app/src/launch.rs")
 HOST_FLOAT = _DATA.host_float
 
 

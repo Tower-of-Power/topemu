@@ -17,6 +17,7 @@
 //!    verifying identical memory, pixels and audio.
 
 use top_aica::common::{ARM_RESET, MASTER};
+use top_bus::work::Serial;
 use top_holly::bus_dma::{
     Channel, G1Poll, G1StepOutcome, G1TransferState, GDAPRO_KEY, ProtectionRange, SB_GDAPRO,
     SB_GDDIR, SB_GDEN, SB_GDLEN, SB_GDST, SB_GDSTAR,
@@ -613,6 +614,7 @@ fn verify_atomiswave_g1_and_render(
             video: 300,
         },
         ep,
+        &Serial,
     ));
     board.advance_render(300, ep);
     let istnrm = board.irq().read(SB_ISTNRM).unwrap_or(0);
@@ -858,6 +860,7 @@ fn verify_naomi_g1_and_upper_vram_render(
             video: 300,
         },
         ep,
+        &Serial,
     ));
     assert_eq!(board.vram().bytes(), &external_vram[..]);
     assert_orange_blue_scanlines(board, "NAOMI upper-VRAM");
@@ -990,6 +993,7 @@ fn run_parity_program(profile: BoardProfile) -> ParityOutput {
             video: 256,
         },
         &ep,
+        &Serial,
     ));
     board.advance_render(256, &ep);
 

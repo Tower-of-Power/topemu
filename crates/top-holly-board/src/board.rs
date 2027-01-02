@@ -74,6 +74,7 @@ use core::mem::size_of;
 use top_aica::Clock;
 use top_arm::armv3::Arm60State;
 use top_audio::CdResampler;
+use top_bus::work::Workers;
 use top_holly::bus_dma::{
     BusDma, Channel, G1Fault, G1Memory, G1Poll, G1StepOutcome, G1Timing, Move, UNIT_BYTES,
 };
@@ -91,6 +92,7 @@ use top_holly::vram::{self, Path};
 use top_holly::yuv::YuvConverter;
 use top_pvr2::readout::Output;
 use top_pvr2::scene::Snapshot;
+use top_pvr2::series::Canvas;
 use top_sh7750::Sh7750;
 use top_sh7750::chip::{BURST, External, Horizon, Owed};
 use top_sh7750::cpg::{Block, Overflow, Reset};
@@ -99,7 +101,7 @@ use top_sh7750::dmac::Unit;
 use top_state::{Get, MemBlock, MemClass, MemId, Pod, Put, StateError, Xxh64};
 
 use crate::endpoints::BoardEndpoints;
-use crate::graphics;
+use crate::graphics::{self, CANVASES};
 use crate::map::{Target, decode};
 use crate::profile::{BoardKind, BoardProfile};
 use crate::sound::{Sound, SoundState};
@@ -331,6 +333,8 @@ struct HollyBus {
     resampler: CdResampler,
     mem: BoardMemory,
     requests: HollyRequests,
+    /// Scratch of a render, in no state.
+    canvases: Vec<Canvas>,
 }
 
 impl HollyBus {
@@ -355,6 +359,7 @@ impl HollyBus {
             resampler: CdResampler::SILENT,
             mem: BoardMemory::new(profile),
             requests: HollyRequests::default(),
+            canvases: vec![Canvas::default(); CANVASES],
         }
     }
 
@@ -1402,9 +1407,14 @@ impl HollyBoard {
 
     /// Starts the pending render, snapshots VRAM using `profile.vram`
     /// (`VramGeometry`), renders via `top-pvr2`, and writes rendered tiles
-    /// back into VRAM. Returns `false` if the CORE rejected `STARTRENDER`
-    /// (busy or held in `SOFTRESET`).
-    pub fn execute_render<E: BoardEndpoints>(&mut self, duration: Duration, endpoints: &E) -> bool {
+    /// back into VRAM. `workers` draws, and no byte depends on it. Returns
+    /// `false` if the CORE rejected `STARTRENDER` (busy or held in `SOFTRESET`).
+    pub fn execute_render<E: BoardEndpoints>(
+        &mut self,
+        duration: Duration,
+        endpoints: &E,
+        workers: &dyn Workers,
+    ) -> bool {
         let started = self.bus.with_irq(endpoints, |bus, irq| {
             bus.render.start(&bus.core, duration, irq)
         });
@@ -1413,7 +1423,14 @@ impl HollyBoard {
         }
         let geometry = self.bus.profile.vram;
         let frozen = self.bus.mem.vram.bytes()[..geometry.bytes_usize()].to_vec();
-        graphics::render_into_block(&self.bus.core, &frozen, &mut self.bus.mem.vram, geometry);
+        graphics::render_into_block(
+            &self.bus.core,
+            &frozen,
+            &mut self.bus.mem.vram,
+            geometry,
+            &mut self.bus.canvases,
+            workers,
+        );
         self.sync_lines(endpoints);
         true
     }

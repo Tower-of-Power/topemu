@@ -6,6 +6,7 @@ use crate::{
     attachment::image_medium,
     config::Config,
     movie::BenchMovie,
+    render_pool,
     save_media::{Attached, FileSize, SaveFolder, SaveStore},
     save_names::{Holder, SaveFiles, save_files},
     session::{RuntimeRewind, RuntimeSession, no_integrity_gate, runtime_rewind},
@@ -627,6 +628,7 @@ impl Start {
                 .switch_proved(self.profile)
                 .map_err(|e| io::Error::other(format!("Arcade profile: {e:?}")))?;
         }
+        session.draw_with(render_pool());
         let row = replay::row(self, kept, &session);
         Ok(Console {
             session,
