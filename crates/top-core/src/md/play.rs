@@ -2,11 +2,10 @@
 //! Closed MD windows. Declined cycles publish the generic driver's Posted seam.
 //!
 //! A CPU without a cycle of its own does not end a window. The Z80 can be
-//! held in reset or be off its bus, and the 68000 can wait in STOP. A device
-//! change or the host ends the wait, and both are fences of the window. The
-//! 68000 ends a reset or a bus request with a write that leaves the window.
-//! The other CPU then has one turn up to that fence. The driver owns the wake
-//! and the clock of the sleeper.
+//! held in reset, and the 68000 can wait in STOP. Only a device change or the
+//! host ends either one, and both are fences of the window. The other CPU then
+//! has one turn up to that fence. The driver owns the wake and the clock of
+//! the sleeper.
 //!
 //! # Proved fast path for the native SVP board
 //!
@@ -209,9 +208,6 @@ pub(super) fn run<E: Devices<N>, X: Exec, const N: usize, const PBC: bool>(
     let mut inputs = Inputs::new(resets, &interrupts, busreq, at);
     if context.board.state.mode[0] == Mode::Dormant {
         Context::<E, X, N>::count(context.exec, "md.p2.main.stopped");
-    }
-    if context.board.state.mode[1] == Mode::Dormant && !context.board.state.awaiting_release[1] {
-        Context::<E, X, N>::count(context.exec, "md.p2.sound.off_bus");
     }
     let (progress, left) = context.run(&mut cpus, &mut inputs);
     runtime.active = context.active;
@@ -1476,7 +1472,6 @@ mod tests {
     const SOUND_AHEAD: u16 = 4096;
     const SOUND_RETURNS: u16 = 8192;
     const MAIN_STOPPED: u16 = 16384;
-    const SOUND_OFF_BUS: u16 = 32768;
     std::thread_local! {
         static SVP_EFFECTS: Cell<[Option<top_bus::Timing>; 5]> = const { Cell::new([None; 5]) };
     }
@@ -1507,7 +1502,6 @@ mod tests {
             "md.p2.sound.ahead" => SOUND_AHEAD,
             "md.p2.sound.returns" => SOUND_RETURNS,
             "md.p2.main.stopped" => MAIN_STOPPED,
-            "md.p2.sound.off_bus" => SOUND_OFF_BUS,
             _ => 0,
         };
         P2_HITS.set(P2_HITS.get() | bit);
@@ -1675,45 +1669,6 @@ mod tests {
         let mut runtime = Runtime::new(island, &mut devices, &mut exec, 21);
         assert!(runtime.play_rejections(1000).iter().all(|(_, v)| !v));
         test(&mut runtime);
-    }
-    /// A machine whose 68000 has just got the Z80 bus and runs in ROM.
-    fn fixture_off_bus(test: impl FnOnce(&mut Runtime<'_, '_, Fixture, Play, 2>, u64)) {
-        let rom = bus_holding_cartridge();
-        let mut machine =
-            crate::md::benchmark::MdCpuOnly::machine(&rom, core::num::NonZeroU64::MIN);
-        let mut recovery = machine.slot();
-        let mut at = 0;
-        loop {
-            at += 1_000;
-            assert!(at < 2_000_000, "the 68000 never had the Z80 bus");
-            let cut = Time::md(at);
-            assert_eq!(
-                machine.run_until(&mut Play, cut, &mut recovery),
-                RunOutcome::Reached(cut)
-            );
-            let island = &machine.machine.sys;
-            let s = &island.board.state;
-            if s.mode[1] == Mode::Dormant && !s.awaiting_release[1] && island.sound.busack() {
-                break;
-            }
-        }
-        let island = &mut machine.machine.sys;
-        at = island.main.now().max(at);
-        island.main.skip_to(at);
-        island.board.state.mode[0] = Mode::Running;
-        island.board.state.transactions[0] = Transaction::default();
-        let mut devices = Fixture {
-            dma: false,
-            cart: None,
-            lines: [super::super::InterruptLine::LOW; 2],
-            response: None,
-            stopped: false,
-        };
-        let target = at + 1_000;
-        let mut play = Play;
-        let mut exec = Execution::new(&mut play, target, &crate::md::FAST);
-        let mut runtime = Runtime::new(island, &mut devices, &mut exec, at);
-        test(&mut runtime, target);
     }
     fn port<const SLOT: usize>(
         r: &mut Runtime<'_, '_, Fixture, Play, 2>,
@@ -2285,33 +2240,6 @@ mod tests {
                 assert!(r.play_admit(1000), "a settled stop");
                 change(r);
                 assert!(!r.play_admit(1000), "case {case}");
-            });
-        }
-    }
-    #[test]
-    fn only_a_settled_grant_of_the_z80_bus_is_admitted() {
-        type Change = fn(&mut Runtime<'_, '_, Fixture, Play, 2>);
-        let refused: [Change; 9] = [
-            |r| r.active |= 2,
-            |r| r.island.board.state.busreq.level = 0,
-            |r| r.island.board.state.reset[1].level = 1,
-            |r| r.island.board.state.reset[1].seen = 1,
-            |r| r.island.board.state.awaiting_release[1] = true,
-            |r| r.island.board.state.transactions[1] = Transaction::posted(CycleReq::default()),
-            |r| r.island.board.state.sound_wake = Some(42),
-            |r| r.island.board.svp = true,
-            |r| {
-                r.island.board.state.mode[0] = Mode::Dormant;
-                r.active &= !1;
-            },
-        ];
-        for (case, change) in refused.into_iter().enumerate() {
-            fixture_off_bus(|r, target| {
-                assert_eq!(r.play_at(), r.now(0), "the live CPU gives the edge");
-                assert!(r.play_admit(target), "a settled grant");
-                assert!(r.play_rejections(target).iter().all(|(_, v)| !v));
-                change(r);
-                assert!(!r.play_admit(target), "case {case}");
             });
         }
     }
@@ -3183,25 +3111,6 @@ mod tests {
         rom[0xf0..0xf2].copy_from_slice(&[0x4e, 0x73]);
         rom
     }
-    /// The 68000 keeps the Z80 bus while it counts. It then writes sound RAM,
-    /// the YM2612 and the VDP, and counts again before it gives the bus back.
-    fn bus_holding_cartridge() -> alloc::vec::Vec<u8> {
-        counting_cartridge(&SHARED_SOUND, |rom| {
-            support::write(rom, 0xa1_1100, 0x100, true);
-            support::emit(rom, &[0x3039, 0x00a1, 0x1100, 0x0800, 8, 0x66f4]);
-            // MOVE.W #$80,D6 / ADDQ.W #1,$FF0004 / DBRA D6
-            let count = [0x3c3c, 0x80, 0x5279, 0x00ff, 4, 0x51ce, 0xfff8];
-            support::emit(rom, &count);
-            support::write(rom, 0xa0_1f80, 0x55, false);
-            support::write(rom, 0xa0_4000, 0x2b, false);
-            support::write(rom, 0xa0_4001, 0x80, false);
-            support::write(rom, 0xc0_0004, 0x4000, true);
-            support::write(rom, 0xc0_0004, 0, true);
-            support::write(rom, 0xc0_0000, 0x1234, true);
-            support::emit(rom, &count);
-            support::write(rom, 0xa1_1100, 0, true);
-        })
-    }
     /// Bus DMAs to CRAM, VSRAM and VRAM between two counts, with the first
     /// access of the 68000 after each of them on the VDP. `source` is a word
     /// address. With `stop` the Z80 has no bus during the DMAs.
@@ -3374,21 +3283,6 @@ mod tests {
         }
     }
 
-    #[test]
-    fn a_68000_that_keeps_the_z80_bus_matches_exact() {
-        let rom = bus_holding_cartridge();
-        for step in [10_007, 97_001] {
-            P2_HITS.set(0);
-            let play = play_agrees(
-                &rom,
-                (1..).map(|n| n * step).take_while(|&at| at < 1_500_000),
-            );
-            assert_ne!(P2_HITS.get() & SOUND_OFF_BUS, 0, "step {step}");
-            let work = play.machine.sys.island.board.work.bytes();
-            assert!(work[4] > 1, "the bus was kept more than once: {}", work[4]);
-        }
-    }
-
     /// The header of the cartridge, and work RAM where the source address
     /// leaves its window of 128 KiB and returns to the counter.
     const DMA_SOURCES: [u32; 2] = [0x100 / 2, 0xff_ffc0 / 2];
@@ -3425,14 +3319,6 @@ mod tests {
     fn a_stopped_68000_resumes_in_either_policy() {
         resumes_in_either_policy(&stopping_cartridge(), |s| {
             s.machine.sys.island.board.state.mode[0] == Mode::Dormant
-        });
-    }
-
-    #[test]
-    fn a_z80_off_its_bus_resumes_in_either_policy() {
-        resumes_in_either_policy(&bus_holding_cartridge(), |s| {
-            let s = &s.machine.sys.island.board.state;
-            s.mode[1] == Mode::Dormant && s.busreq.level != 0
         });
     }
 
