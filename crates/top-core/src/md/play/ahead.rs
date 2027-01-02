@@ -25,8 +25,11 @@
 //! ares keeps the two closer: the 68000 brings the Z80 up at each of its bus
 //! cycles (`ares/md/cpu/cpu.cpp`, `CPU::wait`) and never returns to a state.
 //!
-//! The reach only sets how much work is at risk. It changes no result, so it
-//! is not part of a state.
+//! A return costs more than several kept runs give. Code that leaves the
+//! window every few cycles, such as a 68000 that copies from CD memory, would
+//! make each run return. After a return the Z80 therefore passes a number of
+//! chances, which doubles while returns go on. [`Reach`] only sets how much
+//! work is at risk. It changes no result, so it is not part of a state.
 
 use super::super::{Arbiter, BoardState, GrantClass, Mode, Route, SOUND, Time, Transaction};
 use super::Cpus;
@@ -40,9 +43,61 @@ const BUS_CYCLE: u64 = 4 * 45;
 pub(super) const WORTH: u64 = 6 * BUS_CYCLE;
 /// Ticks of the first attempt and the range of the adaptive reach. The
 /// largest one is about two lines of the picture.
-pub(in crate::md) const FIRST_REACH: u64 = 32 * BUS_CYCLE;
+const FIRST_REACH: u64 = 32 * BUS_CYCLE;
 const LEAST_REACH: u64 = 2 * WORTH;
 const MOST_REACH: u64 = 20_480;
+/// Kept runs that make up for one return.
+const RETURN_COST: u8 = 3;
+/// The Z80 passes at most 255 chances between two attempts.
+const MOST_DEBT: u8 = 8 * RETURN_COST;
+
+/// When the Z80 goes ahead and how far.
+pub(in crate::md) struct Reach {
+    ticks: u64,
+    /// Returns that kept runs have not made up for, in kept runs.
+    debt: u8,
+    /// Chances to pass before the next attempt.
+    rest: u8,
+}
+
+impl Default for Reach {
+    fn default() -> Self {
+        Self {
+            ticks: FIRST_REACH,
+            debt: 0,
+            rest: 0,
+        }
+    }
+}
+
+impl Reach {
+    #[inline]
+    pub(super) fn ticks(&self) -> u64 {
+        self.ticks
+    }
+    /// True when the Z80 may use this chance.
+    #[inline]
+    pub(super) fn take_chance(&mut self) -> bool {
+        let rested = self.rest == 0;
+        self.rest = self.rest.saturating_sub(1);
+        rested
+    }
+    #[inline]
+    fn rest(&mut self) {
+        self.rest = ((1_u16 << (self.debt / RETURN_COST)) - 1) as u8;
+    }
+    #[inline]
+    fn kept(&mut self) {
+        self.ticks = (self.ticks + self.ticks / 4).min(MOST_REACH);
+        self.debt = self.debt.saturating_sub(1);
+        self.rest();
+    }
+    fn returned(&mut self) {
+        self.ticks = (self.ticks / 2).max(LEAST_REACH);
+        self.debt = (self.debt + RETURN_COST).min(MOST_DEBT);
+        self.rest();
+    }
+}
 
 /// Old values of sound RAM, newest last.
 pub(super) struct Undo {
@@ -140,10 +195,10 @@ impl Ahead {
     }
     /// The 68000 has caught up: the order is the one of the model again.
     #[inline]
-    pub fn keep(&mut self, undo: &mut Undo, reach: &mut u64) {
+    pub fn keep(&mut self, undo: &mut Undo, reach: &mut Reach) {
         self.saved = None;
         undo.active = false;
-        *reach = (*reach * 2).min(MOST_REACH);
+        reach.kept();
     }
 }
 
@@ -192,7 +247,7 @@ impl Ahead {
         &mut self,
         parts: &mut Parts<'_, N>,
         cpus: &mut Cpus<'_>,
-        reach: &mut u64,
+        reach: &mut Reach,
     ) -> Option<(u64, top_z80::Z80Inputs)> {
         let saved = self.saved.take()?;
         top_state::Stateful::load_scalars(&mut *cpus.sound, &saved.cpu);
@@ -209,7 +264,48 @@ impl Ahead {
         *parts.irq_at = saved.irq_at;
         parts.boundaries.copy_from_slice(&saved.boundaries);
         self.paused = false;
-        *reach = (*reach / 2).max(LEAST_REACH);
+        reach.returned();
         Some((saved.now, saved.inputs))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Attempts in `chances`, when each run ends as `kept` says.
+    fn attempts(reach: &mut Reach, chances: u32, kept: impl Fn(u32) -> bool) -> u32 {
+        let mut attempts = 0;
+        for _ in 0..chances {
+            if reach.take_chance() {
+                if kept(attempts) {
+                    reach.kept();
+                } else {
+                    reach.returned();
+                }
+                attempts += 1;
+            }
+        }
+        attempts
+    }
+
+    #[test]
+    fn returns_that_go_on_make_attempts_rare_and_kept_runs_bring_them_back() {
+        let mut reach = Reach::default();
+        assert_eq!(attempts(&mut reach, 1_000, |_| true), 1_000);
+        assert_eq!(reach.ticks(), MOST_REACH);
+        // 1, 3, 7 … 127 chances pass, then 255 between two attempts.
+        let rare = attempts(&mut reach, 25_600, |_| false);
+        assert!((100..=110).contains(&rare), "{rare} attempts");
+        assert_eq!(reach.ticks(), LEAST_REACH);
+        attempts(&mut reach, 2_000, |_| true);
+        assert_eq!(attempts(&mut reach, 1_000, |_| true), 1_000);
+    }
+
+    #[test]
+    fn one_return_in_many_runs_keeps_the_attempts() {
+        let mut reach = Reach::default();
+        let made = attempts(&mut reach, 1_000, |run| run % 10 != 9);
+        assert!(made > 700, "{made} attempts");
     }
 }
