@@ -380,46 +380,6 @@ fn psikyo_session() -> ArcadeSession {
 }
 
 #[test]
-fn psikyo_balanced_is_the_same_machine_and_survives_restore() {
-    let mut exact = psikyo_session();
-    let mut session = psikyo_session();
-    assert_eq!(session.execution(), Some(ExecutionReport::EXACT));
-    let offer = session.lighter_execution().unwrap();
-    assert_eq!((offer.report, offer.differences), (BALANCED, &[][..]));
-    assert_eq!(
-        session.switch_proved(ExecutionProfile::Fast),
-        Err(EventError::Unsupported)
-    );
-    session.switch_proved(ExecutionProfile::Play).unwrap();
-    assert_eq!(session.execution(), Some(BALANCED));
-    assert_eq!(session.lighter_execution(), None);
-
-    let same = |exact: &mut ArcadeSession, other: &mut ArcadeSession| {
-        for each in [&mut *exact, &mut *other] {
-            push(each, device(DevicePath::port(0), PlayerInput::UP.into())).unwrap();
-        }
-        let (expected, heard) = (run(exact, 2), run(other, 2));
-        assert_eq!(heard.first, expected.first);
-        assert_eq!(heard.frames, expected.frames);
-        let picture = exact.retained_picture().pixels.to_vec();
-        assert_eq!(other.retained_picture().pixels, picture);
-        let slot = exact.save_named_slot("one").unwrap();
-        assert_eq!(other.save_named_slot("one").unwrap(), slot);
-        slot
-    };
-    let slot = same(&mut exact, &mut session);
-    // A state of one profile is a state of the other and brings no profile.
-    session
-        .load_state(StateContext::File, StateSource::Bytes(&slot))
-        .unwrap();
-    assert_eq!(session.execution(), Some(BALANCED));
-    same(&mut exact, &mut session);
-    session.switch_proved(ExecutionProfile::Exact).unwrap();
-    assert_eq!(session.execution(), Some(ExecutionReport::EXACT));
-    same(&mut exact, &mut session);
-}
-
-#[test]
 fn psikyo_portrait_controls_and_eeprom_survive_restore() {
     let mut session = psikyo_session();
     assert_eq!(session.value("arcade_region"), Some("world"));
@@ -687,14 +647,17 @@ fn cps3_speculation_does_not_confirm_a_cabinet_cartridge_or_flash_write() {
 
 /// Balanced is a host choice: a state saved in one profile continues in the
 /// other, and the profile that runs is the one chosen last.
-#[test]
-fn cps3_balanced_keeps_picture_sound_state_and_identity() {
+fn balanced_keeps_picture_sound_state_and_identity(
+    boot: impl Fn() -> ArcadeSession,
+    console: u32,
+    second_player: u32,
+) {
     use ExecutionProfile::{Exact, Fast, Play};
     let press = |session: &mut ArcadeSession| {
-        push(session, device(DevicePath::CONSOLE, 64 | 512)).unwrap();
-        push(session, device(DevicePath::port(1), 0x210)).unwrap();
+        push(session, device(DevicePath::CONSOLE, console)).unwrap();
+        push(session, device(DevicePath::port(1), second_player)).unwrap();
     };
-    let mut model = cps3_session();
+    let mut model = boot();
     run(&mut model, 1);
     let start = model.save_named_slot("start").unwrap();
     let first = run(&mut model, 2).frames;
@@ -705,7 +668,7 @@ fn cps3_balanced_keeps_picture_sound_state_and_identity() {
     assert_eq!(model.execution(), Some(ExecutionReport::EXACT));
 
     for (before, after) in [(Play, Exact), (Exact, Play), (Play, Play)] {
-        let mut session = cps3_session();
+        let mut session = boot();
         session
             .load_state(StateContext::File, StateSource::Bytes(&start))
             .unwrap();
@@ -735,6 +698,23 @@ fn cps3_balanced_keeps_picture_sound_state_and_identity() {
     model.reset(ResetKind::Soft).unwrap();
     run(&mut model, 1);
     assert_eq!(model.execution(), Some(BALANCED));
+}
+
+#[test]
+fn cps3_balanced_is_the_same_machine() {
+    balanced_keeps_picture_sound_state_and_identity(cps3_session, 64 | 512, 0x210);
+}
+
+/// The program halts, so Balanced passes the wait for each interrupt.
+#[test]
+fn system32_balanced_is_the_same_machine() {
+    balanced_keeps_picture_sound_state_and_identity(|| synthetic("spidmanu"), 0xf0f, 2);
+}
+
+#[test]
+fn psikyo_balanced_is_the_same_machine() {
+    let up = PlayerInput::UP.into();
+    balanced_keeps_picture_sound_state_and_identity(psikyo_session, 1 | 256, up);
 }
 
 #[test]

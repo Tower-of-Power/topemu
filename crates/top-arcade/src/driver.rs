@@ -26,7 +26,7 @@ pub enum BoardId {
 
 /// The boards with Proved fast paths. A board enters this list with the arms
 /// of `ArcadeMachine::balanced` and `ArcadeExt::arcade_set_balanced`.
-const BALANCED: &[BoardId] = &[BoardId::Cps3, BoardId::PsikyoSh2];
+const BALANCED: &[BoardId] = &[BoardId::Cps3, BoardId::System32, BoardId::PsikyoSh2];
 
 impl BoardId {
     #[must_use]

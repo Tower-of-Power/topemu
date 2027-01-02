@@ -170,9 +170,16 @@ impl Hardware {
         }
     }
 
-    /// Run the Z80 up to clock `stop`, at most to its next port write. The
-    /// guard is in `play.rs`.
-    pub fn listen(&mut self, cpu: &mut Z80, stop: u64) {
+    /// Whether the port write under way will raise source 2 of the main CPU.
+    fn replies(&self) -> bool {
+        let port = self.sound.regs.bus.req().addr.to_le_bytes()[0];
+        port & 0xf4 == 0xc4 && self.irq[7] & 4 == 0
+    }
+
+    /// Run the Z80 up to clock `stop`, at most to its next port write. With
+    /// `hold` it stays before a write that raises source 2, and the result
+    /// says so. The guard is in `play.rs`.
+    pub fn listen(&mut self, cpu: &mut Z80, stop: u64, hold: bool) -> bool {
         while self.lag.edge < stop {
             let now = self.lag.edge;
             let Registers { bus, reset, .. } = &self.sound.regs;
@@ -200,12 +207,16 @@ impl Hardware {
                 }
             }
             let write = bus.req().kind == CycleKind::IoWrite && bus.pending_effect() == Some(now);
+            if hold && write && self.replies() {
+                return true;
+            }
             self.sound_edge(cpu, now, &mut |_| {});
             self.lag.edge = now + 1;
             if write {
-                return;
+                break;
             }
         }
+        false
     }
 
     /// First tick at which a port write of the Z80 could raise source 2.

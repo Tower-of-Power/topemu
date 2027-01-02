@@ -42,10 +42,10 @@
 //!
 //! 1. psx-spx, "Kernel (BIOS)", "BIOS TTY Console (std_io)", file
 //!    functions and C-functions, <https://psx-spx.consoledev.net/kernelbios/>.
-//! 2. `top-psx/src/expansion.rs:12-18,134-152`, `top-machine-psx/src/board.rs:913-920`.
+//! 2. `top-psx/src/expansion.rs:12-18,134-152`, `top-machine-psx/src/console.rs:464-471`.
 //! 3. DuckStation, vector selection only,
 //!    `ref: duckstation@224e2867eb1b8c936b643050f3a00ec72d432bc7:src/core/cpu_core.cpp:744-806`.
-//! 4. `top-machine-psx/src/debug.rs:337-340,434-518`.
+//! 4. `top-psx/src/inspect.rs`, `peek`, and `top-machine-psx/src/debug.rs`, `probed_instruction`.
 
 use alloc::vec::Vec;
 use top_time::Time;
