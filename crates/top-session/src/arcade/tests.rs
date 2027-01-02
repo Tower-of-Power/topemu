@@ -501,7 +501,7 @@ fn a_mahjong_panel_takes_keys_and_the_cabinet_its_start() {
     );
     assert!(session.devices(0).iter().any(|device| device.id == MAHJONG));
     assert!(session.controls(path).is_none());
-    assert!(std::ptr::eq(session.keys(path).unwrap(), keys));
+    assert!(core::ptr::eq(session.keys(path).unwrap(), keys));
     assert!(session.keys(DevicePath::CONSOLE).is_none());
     let hold = |down| HostEventKind::Keys { path, down };
     push(&mut session, hold(all)).unwrap();
