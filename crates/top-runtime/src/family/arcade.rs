@@ -369,10 +369,10 @@ pub fn merged_sets(path: &Path) -> io::Result<Vec<(Source, super::SetInfo)>> {
 }
 
 /// The folders whose changes can add or remove a set with a disc in the
-/// result of `merged_sets`.
+/// result of `merged_sets`, or give this archive another set than `set`.
 #[must_use]
-pub fn disk_folders(path: &Path) -> Vec<PathBuf> {
-    arcade::disk_folders(&REGISTRY, path)
+pub fn disk_folders(path: &Path, set: &str) -> Vec<PathBuf> {
+    arcade::disk_folders(&REGISTRY, path, set)
 }
 
 /// Resolve an explicit library selection without mutating global options.

@@ -319,6 +319,8 @@ fn a_set_without_a_disc_fills_every_chip_of_its_sockets() {
     }
 }
 
+/// Guards the order of the table. `by_disc` in `top-content` takes the first of
+/// these sets when no disc, or more than one, is beside a renamed archive.
 #[test]
 fn sets_that_differ_only_in_the_disc_stand_newest_first() {
     let date = |cart: &CartridgeSet| -> u32 {

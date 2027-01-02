@@ -273,11 +273,11 @@ fn a_child_with_a_disc_is_listed_under_its_parent_when_the_disc_is_there() {
         sets.iter().map(|g| g.set.set_name).collect::<Vec<_>>()
     };
     assert!(listed().is_empty());
-    assert_eq!(disk_folders(catalog, &archive), [root]);
+    assert_eq!(disk_folders(catalog, &archive, "parent"), [root]);
     for name in ["parent", "clone"] {
         let folder = root.join(name);
         fs::create_dir(&folder).unwrap();
-        assert_eq!(disk_folders(catalog, &archive), [root, &folder]);
+        assert_eq!(disk_folders(catalog, &archive, "parent"), [root, &folder]);
         let mut header = chd_header();
         fs::write(folder.join("drive.chd"), header).unwrap();
         assert_eq!(listed(), ["clone"]);
@@ -289,7 +289,7 @@ fn a_child_with_a_disc_is_listed_under_its_parent_when_the_disc_is_there() {
         fs::remove_dir_all(folder).unwrap();
     }
     // No child of this archive has a disc.
-    assert!(disk_folders(registry(), &archive).is_empty());
+    assert!(disk_folders(registry(), &archive, "parent").is_empty());
 }
 #[test]
 fn arcade_chd_header_identity_and_clone_search_order() {
@@ -403,6 +403,24 @@ fn a_renamed_archive_takes_the_set_of_the_disc_that_is_there() {
     assert_eq!(found.disks, [root.join("disc-1.chd")]);
     disc("disc-2.chd", 2);
     assert_eq!(listed(), "new");
+
+    // The library keeps a row until the archive or one of these folders
+    // changes, so they are there before the disc is and with each answer.
+    for file in ["disc-1.chd", "disc-2.chd"] {
+        fs::remove_file(root.join(file)).unwrap();
+    }
+    let folders = || disk_folders(both, &archive, listed());
+    assert_eq!((listed(), folders()), ("new", vec![root.to_owned()]));
+    let folder = root.join("old");
+    fs::create_dir(&folder).unwrap();
+    let watched = vec![root.to_owned(), folder.clone()];
+    assert_eq!((listed(), folders()), ("new", watched.clone()));
+    disc("old/disc-1.chd", 1);
+    assert_eq!((listed(), folders()), ("old", watched));
+    // No other set has these chips, so no disc decides.
+    let only = catalog(vec![set("new", Some(("disc-2", 2)))]);
+    assert_eq!(scan(only, &archive).unwrap().set.set_name, "new");
+    assert!(disk_folders(only, &archive, "new").is_empty());
 
     // A set without a disc is not the same chips with another disc.
     let mut mixed = discs();
