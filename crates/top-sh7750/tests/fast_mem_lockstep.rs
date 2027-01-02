@@ -13,7 +13,9 @@
 //! 4. Operand cache (`CCR.OCE`, `CCR.CB`, `CCR.WT`, `CCR.ORA` OC-RAM `0x7C00_0000`
 //!    and `0xF500_xxxx` data array) coherence,
 //! 5. `FastMemoryConfig::disabled()` off-switch, `on_state_restore()`, and mutant
-//!    divergence detection.
+//!    divergence detection,
+//! 6. runs of linked blocks (`Sh4FastBlockExecutor::linked`), which every other
+//!    test here uses too: each reason to end one, at any cut.
 
 #![allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
 
@@ -136,6 +138,15 @@ const fn bfs(disp8: i8) -> u16 {
 const fn jsr(rn: u16) -> u16 {
     0x400B | ((rn & 0xF) << 8)
 }
+const fn mov_reg(rm: u16, rn: u16) -> u16 {
+    0x6003 | ((rn & 0xF) << 8) | ((rm & 0xF) << 4)
+}
+const fn xor_reg(rm: u16, rn: u16) -> u16 {
+    0x200A | ((rn & 0xF) << 8) | ((rm & 0xF) << 4)
+}
+const fn trapa(imm8: u8) -> u16 {
+    0xC300 | imm8 as u16
+}
 const fn ldc_sr(rm: u16) -> u16 {
     0x400E | ((rm & 0xF) << 8)
 }
@@ -156,6 +167,9 @@ const fn fmov_store(rm: u16, rn: u16) -> u16 {
 }
 const fn fschg() -> u16 {
     0xF3FD
+}
+const fn frchg() -> u16 {
+    0xFBFD
 }
 
 /// A loop that loads a constant at `0x20` and counts in its delay slot, then
@@ -358,6 +372,15 @@ struct PlatformMemory {
     rom: Vec<u8>,
     ram: Vec<u8>,
     slow: SlowDevices,
+    /// What [`FastMemoryBus::needs_board`] says.
+    asks: bool,
+}
+
+/// The same memory without a fast path.
+impl FastMemoryBus for PlatformMemory {
+    fn needs_board(&self) -> bool {
+        self.asks
+    }
 }
 
 impl PlatformMemory {
@@ -366,6 +389,7 @@ impl PlatformMemory {
             rom: vec![0; ROM_LEN],
             ram: vec![0; RAM_BACKING_LEN],
             slow: SlowDevices::new(),
+            asks: false,
         }
     }
 
@@ -627,6 +651,8 @@ struct PlaySubject {
     cycles: u64,
     forced_fallback: Option<FallbackReason>,
     mutant: Mutant,
+    /// The most blocks that one step of the driver ran.
+    longest_run: u64,
 }
 
 impl LockstepSubject for PlaySubject {
@@ -664,13 +690,17 @@ impl LockstepSubject for PlaySubject {
                 remaining_insns,
             );
             sub.allow_idle_collapse = budget.allow_idle_collapse;
+            let before = self.engine.stats().blocks_executed;
             let scheduled = {
                 let mut bridge = self.mem.as_fast_bridge();
                 let mut exec = self
                     .engine
-                    .bind_fast(&mut self.chip, &mut bridge, FastPolicy);
+                    .bind_fast(&mut self.chip, &mut bridge, FastPolicy)
+                    .linked();
                 self.driver.step(&mut exec, sub).unwrap()
             };
+            let blocks = self.engine.stats().blocks_executed - before;
+            self.longest_run = self.longest_run.max(blocks);
             if scheduled.fell_back_to_exact {
                 fell_back = true;
                 if let Some(r) = scheduled.fallback_reason {
@@ -774,6 +804,7 @@ fn make_harness(
         cycles: 0,
         forced_fallback: None,
         mutant,
+        longest_run: 0,
     };
     LockstepHarness::new(exact, play, NonZeroU64::new(CYCLE_TICKS).unwrap())
 }
@@ -1489,4 +1520,346 @@ fn invalidate_write_29bit_wraparound_evicts_cached_block_on_page_zero() {
     );
     assert!(engine.cache().is_empty());
     assert!(!engine.code_page_bitmap().has_code(0));
+}
+
+// ---------------------------------------------------------------------------
+// Runs of linked blocks
+// ---------------------------------------------------------------------------
+
+/// A subroutine in RAM, `ADD #1, R10`.
+const CALLED: u32 = 0x1400;
+
+/// A chip at `code`, with interrupts and exceptions open, the vectors at
+/// `0x3000` and a variable for R1.
+fn linked_scene(code: &[u16]) -> (Sh7750, PlatformMemory) {
+    let mut chip = Sh7750::power_on(0, VERSION);
+    let mut mem = PlatformMemory::new();
+    chip.cpu.regs.set_sr(sr::MD);
+    chip.cpu.regs.pc = P1_RAM + 0x1000;
+    chip.cpu.regs.vbr = P1_RAM + 0x3000;
+    chip.cpu.regs.r[1] = P1_RAM + 0x5000;
+    chip.cpu.regs.r[6] = P1_RAM + CALLED;
+    mem.write_ram_words(0x1000, code);
+    mem.write_ram_words(CALLED, &[add_imm(10, 1), rts(), nop()]);
+    (chip, mem)
+}
+
+/// Runs a program that never ends with linked blocks and without them, each
+/// next to the reference loop, and gives the harness with linked blocks. The
+/// steps stop at any distance from the end of a block, in cycles and in
+/// instructions, and then use up either of them in a long run.
+fn check_linked(
+    name: &str,
+    (chip, mem): &(Sh7750, PlatformMemory),
+) -> LockstepHarness<ExactSubject, PlaySubject> {
+    let run = |config| {
+        let mut harness = make_harness(chip, mem.clone(), config, Mutant::None);
+        let cycles = (1..=32).map(|cycles| LockstepStep::new(cycles, 4_096));
+        let instructions = (1..=16).map(|instructions| LockstepStep::new(4_096, instructions));
+        let long = [
+            LockstepStep::new(4_096, 100_000),
+            LockstepStep::new(100_000, 4_096),
+            LockstepStep::new(3_001, 4_096).with_input(Input::StateRestore),
+            LockstepStep::new(100_000, 4_096),
+        ];
+        for step in cycles.chain(instructions).chain(long) {
+            harness
+                .step(step)
+                .unwrap_or_else(|error| panic!("{name}, {step:?}: {error:?}"));
+        }
+        harness
+    };
+    let linked = run(Sh4PlayConfig::new());
+    let alone = run(Sh4PlayConfig::new().with_linked_blocks(false));
+    // The same blocks, one by one or in runs.
+    assert_eq!(
+        linked.play().engine.stats(),
+        alone.play().engine.stats(),
+        "{name}"
+    );
+    assert_eq!(alone.play().longest_run, 1, "{name}");
+    assert!(linked.play().longest_run > 1, "{name}");
+    linked
+}
+
+/// Loops and calls of two subroutines.
+fn loops_and_calls() -> (Sh7750, PlatformMemory) {
+    let mut scene = linked_scene(&[
+        mov_imm(9, 3),
+        mov_l_store(10, 1),
+        mov_l_load(1, 11),
+        add_imm(10, 1),
+        dt(9),
+        bf(-6),
+        jsr(6),
+        nop(),
+        jsr(7),
+        nop(),
+        bra(-12),
+        nop(),
+    ]);
+    scene.0.cpu.regs.r[7] = P1_RAM + CALLED + 0x20;
+    scene
+        .1
+        .write_ram_words(CALLED + 0x20, &[add_imm(10, 2), rts(), nop()]);
+    scene
+}
+
+#[test]
+fn linked_blocks_go_on_until_the_budget_ends() {
+    let harness = check_linked("loops and calls", &loops_and_calls());
+    // Nothing in the program ends a run, and no block has ten instructions.
+    let longest = harness.play().longest_run;
+    assert!(longest > 4_096 / 10, "{longest} blocks");
+
+    // P1 and P2 have different blocks for the same memory.
+    let mut scene = loops_and_calls();
+    scene.0.cpu.regs.r[7] = 0xAC00_0000 + CALLED;
+    check_linked("P1 and P2", &scene);
+
+    // `FPSCR` is in the key: a run follows it from block to block.
+    let mut scene = linked_scene(&[
+        mov_imm(9, 2),
+        fmov_store(0, 1),
+        fmov_load(1, 2),
+        fschg(),
+        fmov_load(1, 4),
+        fschg(),
+        frchg(),
+        add_imm(10, 1),
+        frchg(),
+        dt(9),
+        bf(-11),
+        bra(-13),
+        nop(),
+    ]);
+    scene.0.cpu.regs.fr = core::array::from_fn(|n| 0x3F80_0000 + n as u32);
+    let harness = check_linked("FPSCR", &scene);
+    let longest = harness.play().longest_run;
+    assert!(longest > 4_096 / 10, "{longest} blocks");
+
+    // Here each turn of the loop has the other `SZ` and `FR`. An address links
+    // only to the block that ran there last, so each turn ends the run.
+    let mut scene = linked_scene(&[
+        mov_imm(9, 2),
+        fmov_store(0, 1),
+        fmov_load(1, 2),
+        fschg(),
+        frchg(),
+        add_imm(10, 1),
+        dt(9),
+        bf(-8),
+        bra(-10),
+        nop(),
+    ]);
+    scene.0.cpu.regs.fr = core::array::from_fn(|n| 0x3F80_0000 + n as u32);
+    check_linked("a loop that changes FPSCR", &scene);
+}
+
+#[test]
+fn a_device_access_ends_a_run_at_its_own_clock() {
+    let mut scene = linked_scene(&[
+        mov_imm(9, 4),
+        add_imm(10, 1),
+        dt(9),
+        bf(-4),
+        mov_l_store(10, 2),
+        mov_l_load(2, 11),
+        bra(-8),
+        nop(),
+    ]);
+    scene.0.cpu.regs.r[2] = 0xA000_0000 | MMIO_BASE;
+    // The harness compares the clock of each access.
+    let harness = check_linked("device", &scene);
+    assert!(harness.exact().chip.cpu.regs.r[11] > 100);
+    // Up to the store: four turns of the loop and what follows the last load.
+    assert!(harness.play().longest_run <= 6);
+}
+
+#[test]
+fn a_new_interrupt_mask_block_bit_or_bank_ends_a_run() {
+    let mut scene = linked_scene(&[
+        mov_imm(9, 3),
+        add_imm(10, 1),
+        dt(9),
+        bf(-4),
+        ldc_sr(12),
+        add_imm(10, 1),
+        ldc_sr(14),
+        add_imm(3, 1),
+        ldc_sr(13),
+        bra(-11),
+        add_imm(3, 2),
+    ]);
+    scene.0.cpu.regs.r[12] = sr::MD | sr::IMASK;
+    scene.0.cpu.regs.r[13] = sr::MD;
+    scene.0.cpu.regs.r[14] = sr::MD | sr::RB | sr::BL;
+    let harness = check_linked("SR", &scene);
+    assert!(harness.play().longest_run <= 6);
+
+    // `SR.T` and `SR.S` are nothing to a block or an interrupt.
+    scene.0.cpu.regs.r[12] = sr::MD | sr::T;
+    scene.0.cpu.regs.r[14] = sr::MD | sr::S;
+    let harness = check_linked("SR.T", &scene);
+    assert!(harness.play().longest_run > 100);
+}
+
+#[test]
+fn a_run_takes_new_code_written_by_one_of_its_blocks() {
+    let mut scene = linked_scene(&[
+        mov_w_store(8, 6),
+        jsr(6),
+        xor_reg(13, 8),
+        mov_imm(9, 2),
+        dt(9),
+        bf(-3),
+        jsr(6),
+        nop(),
+        bra(-10),
+        nop(),
+    ]);
+    scene.0.cpu.regs.r[8] = u32::from(add_imm(10, 5));
+    scene.0.cpu.regs.r[13] = u32::from(add_imm(10, 5) ^ add_imm(10, 1));
+    let harness = check_linked("code", &scene);
+    assert!(harness.play().engine.stats().write_invalidations > 100);
+}
+
+#[test]
+fn a_run_ends_before_a_page_that_goes_through_the_mmu() {
+    let mut scene = loops_and_calls();
+    let chip = &mut scene.0;
+    let mmu = &mut chip.on_chip.mmu;
+    let _ = mmu.write(PTEH, 0x0000_1000 | 1);
+    let _ = mmu.write(PTEL, 0x0C00_1000 | PTEL_V | PTEL_D | (0x3 << 5) | (1 << 4));
+    mmu.load();
+    let _ = mmu.write(MMUCR, MMUCR_AT);
+    chip.cpu.regs.r[7] = CALLED;
+    let harness = check_linked("MMU", &scene);
+    assert!(harness.exact().chip.cpu.regs.r[10] > 100);
+    assert_eq!(harness.exact().chip.cpu.expevt, scene.0.cpu.expevt);
+}
+
+#[test]
+fn an_exception_or_an_idle_loop_ends_a_run() {
+    let mut scene = linked_scene(&[
+        mov_imm(9, 3),
+        add_imm(10, 1),
+        dt(9),
+        bf(-4),
+        trapa(1),
+        mov_reg(14, 12),
+        add_imm(12, 1),
+        mov_l_load(12, 13), // not aligned, until the handler puts R12 right
+        bra(-10),
+        nop(),
+    ]);
+    scene.0.cpu.regs.r[14] = P1_RAM + 0x5000;
+    scene
+        .1
+        .write_ram_words(0x3100, &[mov_reg(14, 12), add_imm(11, 1), rte(), nop()]);
+    let harness = check_linked("exceptions", &scene);
+    assert!(harness.exact().chip.cpu.regs.r[11] > 100);
+
+    let mut scene = linked_scene(&[add_imm(10, 1), dt(9), bf(-4), bra(-2), nop()]);
+    scene.0.cpu.regs.r[9] = 1_000;
+    let harness = check_linked("idle loop", &scene);
+    assert!(harness.play().engine.stats().idle_collapses > 0);
+}
+
+/// Runs `steps` steps of linked blocks with a whole budget each. `seen` gets
+/// the chip before and after each step, the blocks that ran and whether the
+/// reference loop took over.
+fn step_linked<B: FastMemoryBus>(
+    chip: &mut Sh7750,
+    bus: &mut B,
+    engine: &mut Sh4PlayEngine,
+    policy: impl CodeMemoryPolicy + Copy,
+    steps: u32,
+    mut seen: impl FnMut(&Sh7750, &Sh7750, u64, bool),
+) {
+    let ticks = NonZeroU64::new(CYCLE_TICKS).unwrap();
+    let budget = BlockBudget::new(Time::dc(0), ticks, 4_096, 4_096);
+    let mut driver = BlockDriver::new();
+    for _ in 0..steps {
+        let (before, blocks) = (*chip, engine.stats().blocks_executed);
+        let mut exec = engine.bind_fast(chip, bus, policy).linked();
+        let step = driver.step(&mut exec, budget).unwrap();
+        let blocks = engine.stats().blocks_executed - blocks;
+        seen(&before, chip, blocks, step.fell_back_to_exact);
+    }
+}
+
+#[test]
+fn a_board_that_asks_gets_its_turn_after_each_block() {
+    let longest = |asks| {
+        let (mut chip, mut mem) = loops_and_calls();
+        mem.asks = asks;
+        let mut engine = Sh4PlayEngine::new(Sh4PlayConfig::new());
+        let mut longest = 0;
+        step_linked(
+            &mut chip,
+            &mut mem,
+            &mut engine,
+            FastPolicy,
+            50,
+            |_, _, blocks, _| longest = longest.max(blocks),
+        );
+        longest
+    };
+    assert_eq!(longest(true), 1);
+    assert!(longest(false) > 100);
+}
+
+/// RAM that holds code only while it is open.
+#[derive(Clone, Copy)]
+struct OpenRam(bool);
+
+impl CodeMemoryPolicy for OpenRam {
+    fn is_executable(&self, phys_addr: u32) -> bool {
+        FastPolicy.is_executable(phys_addr) && (self.0 || phys_addr < ROM_LEN as u32)
+    }
+
+    fn is_mmio(&self, phys_addr: u32) -> bool {
+        FastPolicy.is_mmio(phys_addr)
+    }
+
+    fn canonical_phys(&self, phys_addr: u32) -> u32 {
+        FastPolicy.canonical_phys(phys_addr)
+    }
+}
+
+#[test]
+fn a_run_does_not_enter_memory_that_holds_no_code_now() {
+    let (mut chip, mut mem) = linked_scene(&[]);
+    chip.cpu.regs.pc = 0xA000_0000;
+    mem.write_rom_words(
+        0,
+        &[mov_imm(9, 2), dt(9), bf(-3), jsr(6), nop(), bra(-7), nop()],
+    );
+    let mut engine = Sh4PlayEngine::new(Sh4PlayConfig::new());
+    let mut bus = mem.as_fast_bridge();
+    let mut longest = 0;
+    step_linked(
+        &mut chip,
+        &mut bus,
+        &mut engine,
+        OpenRam(true),
+        50,
+        |_, _, blocks, _| longest = longest.max(blocks),
+    );
+    assert!(longest > 100, "{longest} blocks");
+
+    // The blocks of the subroutine are still in the cache.
+    let count = chip.cpu.regs.r[10];
+    step_linked(
+        &mut chip,
+        &mut bus,
+        &mut engine,
+        OpenRam(false),
+        50,
+        |before, after, _, exact| {
+            assert!(exact || before.cpu.regs.r[10] == after.cpu.regs.r[10]);
+        },
+    );
+    assert!(chip.cpu.regs.r[10] > count);
 }
