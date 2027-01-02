@@ -660,6 +660,12 @@ existing `SH2 ` v8 field 46. Cartridge 32X advances to **57** (cooperative)
 and **58** (PRO cart). Its serial epochs stay at 52–54. Both 32X CD profiles
 share the new epoch `0x3243_440d`. Chunk layouts are unchanged.
 
+An SH-2 turn of cooperative Play is now up to 200 clocks long and ends at the
+registers that both CPUs share (`cooperative/4`). The saved turn counter can
+therefore hold more than 10. Cartridge 32X advances to **59** (cooperative) and
+**60** (PRO cart), and both 32X CD profiles to `0x3243_440e`. Chunk layouts are
+unchanged.
+
 Front-panel media inputs are admitted only at the current exclusive cut.
 A movie records admitted tray and disc-index events as host events of its log
 ([ADR-0042](../adr/0042-movie-container.md)).

@@ -23,7 +23,7 @@ use crate::{
     cache::{self, CacheControl},
     isa::{Action, IsaHypotheses, Operand, Registers},
 };
-pub use play::{Admission, FetchLine, PlayPort, PlayState};
+pub use play::{Admission, Direct, FetchLine, PlayPort, PlayState, Ram, Rom};
 use top_bus::observe::{Sh2Origin, Sh2TraceEvent, Sh2TraceKind};
 use top_bus::{Access, AsyncIn, Bus, CycleKind, Finish, Limit, Master, Size, Stop};
 use top_state::{MemBlock, StateError, Stateful, pod_enum, pod_struct};
@@ -3454,6 +3454,7 @@ impl Sh7604 {
             s.operand = 0;
             s.slots = 9;
             let op = s.regs.store_operand(decoded.op, decoded.word);
+            s.regs.predecrement(decoded.op, decoded.word, op.address);
             s.latch = op;
             // Do the operand IF before MA, even when it replaces a pending
             // pair. Already fetched opcodes survive a self-modifying store.

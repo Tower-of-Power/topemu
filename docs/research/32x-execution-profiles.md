@@ -24,13 +24,31 @@ from cold power with the same inputs and compatible options.
 HACK-0027 and Play-only PRO devices have separate admission checks.
 
 **Accepted cadence.** [ADR-0012](../adr/0012-32x-composition-amendments.md)
-adopts ares interpreter granularity. Each SH checks the peer after 10 SH
-clocks and Main after 50, at charge endpoints. Main offers catch-up at
-the first eligible bus wait once 14 Main clocks have elapsed. A blocked
-bus can defer that offer. COMM reads and writes, RV retries and blocked
-palette accesses force service independently. CD uses **10 Main clocks**
-and binds its own profile before execution. Strict CD Play is refused.
-Cartridge qualification cannot establish CD timing.
+adopts ares recompiler granularity. One SH runs for up to 200 SH clocks
+before the other, measured at charge endpoints. It gives up the turn earlier
+in two cases:
+
+* at each access to `$4000–$43FF` (interrupt and DREQ registers, COMM, PWM,
+  VDP registers, palette), after it pays for the access and before the access
+  takes effect, so both CPUs see these registers in the order of their clocks
+* just after the next raster, latch, switch or PWM edge, so neither CPU
+  samples its interrupts behind an edge that the other has passed
+
+Main offers catch-up at the first eligible bus wait, once 14 Main clocks have
+elapsed for a request to `$A15100–$A153FF` and 66 for any other. A blocked
+bus can defer that offer. Writes to `$A15100–$A15107`, RV retries and
+blocked palette accesses force service independently. CD uses **10 Main
+clocks** for the first number and binds its own profile before execution.
+Strict CD Play is refused. Cartridge qualification cannot establish CD timing.
+
+A turn this long stays approximate where two CPUs race for one word of SDRAM
+or of the frame buffer with no shared register between them. One can see the
+other up to 200 clocks late. The sound CPU can see COMM and PWM up to 66 Main
+clocks late. An event that an SH programs inside its turn can take effect up
+to one turn early for the other SH. The `cooperative_*` tests of
+[x32_qualification.rs](../../crates/top-core/tests/support/x32_qualification.rs)
+hold a COMM handshake to the pace of the serial pair and an interrupt entry
+to the raster edge.
 
 ## What blocks Play qualification
 
@@ -68,7 +86,7 @@ The Accepted decision covers cadence. These three rules are Approximate.
 Keep both systems at the Exact-only declaration under ADR-0076 and retain
 the old cooperative identity for replay.
 
-* **SDRAM.** `PlayState::immediate_sdram` and `Sh7604::play_memory` bypass
+* **SDRAM.** `play::immediate_sdram` and `Sh7604::play_memory` bypass
   `PlayPort::admit`. A direct read samples immediately, a write changes
   memory immediately and a miss captures a whole line before paying 12 SH
   clocks. Serial `pair_timing` charges a direct read 12 clocks, a write
@@ -127,14 +145,14 @@ schedules above.
 | --- | --- | --- |
 | Proved Play, polling | Advance only complete iterations whose reads and effects can be reproduced. Bound COMM and SDRAM by every writer including aliases and DMA, blank status by the next raster edge. Stop at the earliest possible wake, interrupt, timer, reset, observer or cut. Run the ordinary steps on uncertainty or a tie. | Compare registers, flags, retirements, bus events, time and pending work at cuts before, on and after a wake. Sleeping CPUs can still have active DMA. |
 | Proved Play, SH-2 decode | Reuse only decoding. Validate PC, instruction bytes, delay-slot context and cache mapping. Preserve fetches, tag updates, fills, waits and exceptions. Invalidate on writes, remaps or restore. Fall back to the interpreter on any mismatch. | Compare self-modifying code, cache-through aliases, IRQ entry, eviction, DMA and split instructions. Keep derived entries out of saves. |
-| Approximate Fast, wider turns | At most one scanline between checks could delay peer visibility. Bound the window before COMM, RV, DREQ, IRQ, DMA, ownership or an unresolved shared request. Resume model arbitration before that effect. | Measure the gain and maximum delay. Exercise simultaneous contenders and every forced exit. |
+| Approximate Fast, wider turns | In use since `cooperative/4`: up to 200 SH clocks between checks, less than half a scanline. Bounded before COMM, DREQ, interrupt, PWM, VDP and palette registers and after each device event. A turn beyond 200 clocks needs a bound for SDRAM flags too. | Measure the gain and maximum delay. Exercise simultaneous contenders and every forced exit. |
 | Approximate Fast, SDRAM | A reduced contention charge could complete a transfer earlier. Preserve locked and contested accesses in the model and reject uncertain routes before grant. | Bound the advance and compare timer, DMA and alias witnesses. Never reduce guest clock rate or CPU budget. |
 | Fast video | A coarse batch must split on mid-line changes. If every dot agrees, qualify it as Proved. A different sampling edge needs an explicit bound and a model fallback before an unsafe span. | Measure gain and any displaced dots. A missed write is a failed guard. |
 
 ## Identity and release checks
 
 The current cartridge fingerprint binds the available schedule and its
-`cooperative/3` parameters. The active bit and pending work live in the
+`cooperative/4` parameters. The active bit and pending work live in the
 saved board. The grid cartridge uses SERX v23 and the combined board uses
 v24. CD also binds its selected profile. Keep those meanings intact.
 

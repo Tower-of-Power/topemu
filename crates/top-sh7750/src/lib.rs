@@ -84,7 +84,7 @@
 //!      low 48 bits first before saturating (U-5206).
 //!    - SH-4-only integer forms (`SHAD`, `SHLD`, `CLRS`, `SETS`).
 //! 2. **Decode tables.** `top-sh7604::decode` classifies into contiguous
-//!    ranges tuned for `quiet_run`; this crate carries the SH-4 table as data
+//!    ranges tuned for `stretch`; this crate carries the SH-4 table as data
 //!    in [`decode::ENTRIES`].
 //! 3. **Pipeline and timing.** SH-2 is a five-stage scalar pipeline that
 //!    `top-sh7604` models at stage level; SH-4 is two-way superscalar with

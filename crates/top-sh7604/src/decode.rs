@@ -91,11 +91,11 @@
 //! sibling module headers.
 
 /// Decoded SH-2 opcode forms, grouped into contiguous dispatch ranges for
-/// [`crate::master::Sh7604::quiet_run`] (`Illegal` stays last for `FORMS`).
+/// [`crate::master::Sh7604::stretch`] (`Illegal` stays last for `FORMS`).
 #[derive(Clone, Copy, Debug)]
 #[repr(u8)]
 pub enum Instruction {
-    // Quiet register-only forms (0..=LAST_REGISTER).
+    // Register-only forms (0..=LAST_REGISTER).
     MovImm,
     Mov,
     Movt,
@@ -154,7 +154,7 @@ pub enum Instruction {
     Clrt,
     Sett,
     Nop,
-    // Quiet branch forms (LAST_REGISTER + 1..=LAST_BRANCH).
+    // Branch forms (LAST_REGISTER + 1..=LAST_BRANCH).
     Bt,
     Bf,
     Bts,
@@ -166,7 +166,7 @@ pub enum Instruction {
     Jmp,
     Jsr,
     Rts,
-    // Quiet cached-load forms (LAST_BRANCH + 1..=LAST_LOAD).
+    // Load forms (LAST_BRANCH + 1..=LAST_LOAD).
     LoadB,
     LoadW,
     LoadL,
@@ -184,14 +184,14 @@ pub enum Instruction {
     LoadGlobalL,
     LoadPcW,
     LoadPcL,
-    // Quiet internal forms without interrupt deferral (FIRST_INTERNAL..FIRST_QUIET_DEFER).
+    // Internal forms without interrupt deferral (from FIRST_INTERNAL).
     Mulu,
     Muls,
     Mul,
     Dmulu,
     Dmuls,
     Clrmac,
-    // Quiet internal system-register transfers (FIRST_QUIET_DEFER..=LAST_QUIET).
+    // Internal system-register transfers (..=LAST_INTERNAL).
     StcSr,
     StcGbr,
     StcVbr,
@@ -203,8 +203,7 @@ pub enum Instruction {
     LdsPr,
     LdsMach,
     LdsMacl,
-    // Forms that leave a quiet run (> LAST_QUIET): stores, system transfers
-    // with bus/SR effects, byte-RMW, MAC, exceptions, SLEEP and Illegal.
+    // Store forms (LAST_INTERNAL + 1..=LAST_STORE).
     StoreB,
     StoreW,
     StoreL,
@@ -220,8 +219,8 @@ pub enum Instruction {
     StoreGlobalB,
     StoreGlobalW,
     StoreGlobalL,
-    LdcSr,
-    PopSr,
+    // Forms with one or two operands outside the ranges above, and MOVA
+    // (LAST_STORE + 1..=LAST_HELD).
     PopGbr,
     PopVbr,
     PushSr,
@@ -240,6 +239,10 @@ pub enum Instruction {
     AndByte,
     XorByte,
     OrByte,
+    // Forms that always leave a stretch (> LAST_HELD): a new SR can unmask a
+    // sampled level, TAS locks the bus, and the rest enter an exception or sleep.
+    LdcSr,
+    PopSr,
     Tas,
     Rte,
     Trapa,
@@ -427,7 +430,7 @@ const _: () = assert!(core::mem::size_of_val(&TABLE) == 64 * 1024);
 pub const fn decode(word: u16) -> Instruction {
     TABLE[word as usize]
 }
-/// Contiguous `Instruction as u8` bounds used by quiet runs to classify
+/// Contiguous `Instruction as u8` bounds used by stretches to classify
 /// decoded opcodes without a second lookup table.
 pub(crate) mod range {
     use super::Instruction as I;
@@ -436,8 +439,9 @@ pub(crate) mod range {
     pub const LAST_BRANCH: u8 = I::Rts as u8;
     pub const LAST_LOAD: u8 = I::LoadPcL as u8;
     pub const FIRST_INTERNAL: u8 = I::Mulu as u8;
-    pub const FIRST_QUIET_DEFER: u8 = I::StcSr as u8;
-    pub const LAST_QUIET: u8 = I::LdsMacl as u8;
+    pub const LAST_INTERNAL: u8 = I::LdsMacl as u8;
+    pub const LAST_STORE: u8 = I::StoreGlobalL as u8;
+    pub const LAST_HELD: u8 = I::OrByte as u8;
 }
 
 /// Facts the Play dispatch asks about every instruction, one bit each.
@@ -474,7 +478,7 @@ const fn class_of(op: Instruction) -> u8 {
 }
 
 // Every decoded instruction appears in TABLE, so walking the words fills
-// every row that a lookup can reach and verifies the quiet-run ranges.
+// every row that a lookup can reach and verifies the stretch ranges.
 static CLASS: [u8; 256] = {
     assert!(range::LAST_LOAD + 1 == range::FIRST_INTERNAL);
     let mut rows = [0; 256];
@@ -492,12 +496,12 @@ static CLASS: [u8; 256] = {
             (code > range::LAST_BRANCH && code <= range::LAST_LOAD) == (kind & class::LOAD != 0)
         );
         assert!(
-            (code >= range::FIRST_INTERNAL && code <= range::LAST_QUIET)
+            (code >= range::FIRST_INTERNAL && code <= range::LAST_INTERNAL)
                 == (kind & class::INTERNAL != 0)
         );
         assert!(
-            code > range::LAST_QUIET
-                || (code >= range::FIRST_QUIET_DEFER) == (kind & class::SYSTEM_TRANSFER != 0)
+            (code > range::LAST_INTERNAL && code <= range::LAST_STORE)
+                == (kind & class::STORE != 0)
         );
         rows[code as usize] = kind;
         i += 1;
@@ -575,21 +579,19 @@ mod class_tests {
                 "{word:04x}"
             );
             assert_eq!(
-                (range::FIRST_INTERNAL..=range::LAST_QUIET).contains(&code),
+                (range::FIRST_INTERNAL..=range::LAST_INTERNAL).contains(&code),
                 kind & class::INTERNAL != 0,
                 "{word:04x}"
             );
-            if code <= range::LAST_QUIET {
-                assert_eq!(
-                    code >= range::FIRST_QUIET_DEFER,
-                    kind & class::SYSTEM_TRANSFER != 0,
-                    "{word:04x}"
-                );
-            }
+            assert_eq!(
+                code > range::LAST_INTERNAL && code <= range::LAST_STORE,
+                kind & class::STORE != 0,
+                "{word:04x}"
+            );
         }
     }
 
-    /// A quiet run relies on this: no bus access, no exception, no new delay
+    /// A stretch relies on this: no bus access, no exception, no new delay
     /// slot, and the interrupt mask it was admitted with.
     #[test]
     fn internal_forms_retire_at_once_and_keep_the_status_register() {
