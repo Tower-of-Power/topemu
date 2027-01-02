@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
-//! The PS3-V1 and PS5 boards and their event loop. They differ in the
-//! addresses of their devices, see `map`.
+//! The PS3-V1, PS5 and PS5V2 boards and their event loop. They differ in the
+//! addresses of their devices, see `map`, and in the raster of TGM2.
 //!
 //! # Behaviour and quirks
 //! 1. The loop goes from event to event. Between two of them the CPU runs
@@ -105,7 +105,7 @@ const POWER: Registers = Registers {
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum BoardError {
-    /// Another board than PS3-V1 and PS5.
+    /// PS4, or a harness that `input` has no model of.
     Profile,
     /// The program is not 1 MiB long.
     Program,
@@ -113,7 +113,7 @@ pub enum BoardError {
     Auxiliary,
 }
 
-/// A PS3-V1 or PS5 board from power-on.
+/// A board with one screen from power-on.
 pub struct Board {
     pub(crate) config: Config,
     pub(crate) cpu: Sh7604,
@@ -126,14 +126,17 @@ impl Board {
     /// `seed` is the EEPROM as the cabinet holds it at power-on.
     ///
     /// # Errors
-    /// Refuses another board and ROMs that do not fit their sockets.
+    /// Refuses a board or harness without a model and ROMs that do not fit
+    /// their sockets.
     pub fn new(
         profile: Profile,
         media: Media,
         seed: &[u8; 256],
         region: Region,
     ) -> Result<Self, BoardError> {
-        let map = Map::of(profile.board()).ok_or(BoardError::Profile)?;
+        let map = Map::of(profile.board())
+            .filter(|_| Contacts::wired(profile.harness()).is_some())
+            .ok_or(BoardError::Profile)?;
         if media.program.len() != MIB {
             return Err(BoardError::Program);
         }
@@ -206,9 +209,12 @@ impl Board {
         self.io.sound.chip()
     }
 
-    /// Beats from the current tick on read these contacts.
+    /// Beats from the current tick on read these contacts, as far as the
+    /// harness lets them close.
     pub fn set_contacts(&mut self, contacts: Contacts) {
-        self.io.set_contacts(contacts);
+        let harness = self.config.profile.harness();
+        self.io
+            .set_contacts(contacts.through(harness, self.contacts()));
     }
 
     /// Press and release the reset button at the current tick.

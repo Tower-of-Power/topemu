@@ -10,29 +10,31 @@ use crate::{Board, Contacts, Irq, Profile, Region};
 use alloc::{vec, vec::Vec};
 use top_bus::{Bus, Hold, Size};
 
-const VIDEO5: u32 = 0x0400_0000;
-const SOUND5: u32 = 0x0310_0000;
-const INPUTS5: u32 = 0x0300_0000;
+pub(super) const VIDEO5: u32 = 0x0400_0000;
+pub(super) const SOUND5: u32 = 0x0310_0000;
+pub(super) const INPUTS5: u32 = 0x0300_0000;
 const AUXILIARY5: u32 = 0x0500_0000;
 const CONTROL: u32 = 0x5_ffdd;
 
 fn ps5() -> Program {
-    let mut p = Program::new();
-    p.profile = Profile::GUNBIRD2;
-    p
+    Program::on(Profile::GUNBIRD2)
 }
 
 /// Copy the long at each address to the work RAM.
 fn copies(p: &mut Program, addresses: &[u32]) {
     for (to, &address) in (COUNT..).step_by(4).zip(addresses) {
-        p.load(1, address);
-        p.ops(&[0x6212]);
-        p.load(1, to);
-        p.ops(&[0x2122]);
+        copy(p, address, to);
     }
 }
 
-fn copied(board: &Board, count: u32) -> Vec<u32> {
+pub(super) fn copy(p: &mut Program, from: u32, to: u32) {
+    p.load(1, from);
+    p.ops(&[0x6212]);
+    p.load(1, to);
+    p.ops(&[0x2122]);
+}
+
+pub(super) fn copied(board: &Board, count: u32) -> Vec<u32> {
     (0..count)
         .map(|i| long(board.work_ram(), COUNT + 4 * i))
         .collect()
