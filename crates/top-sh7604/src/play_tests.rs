@@ -139,10 +139,10 @@ fn pro_rv_invalid_word_and_bytes_survive_a_cut_during_the_two_clocks() {
         }
     }
 
-    for (addr, size, expected) in [
-        (0x2200_0000, Size::Word, 0xffff),
-        (0x2200_0000, Size::Byte, 0xff),
-        (0x2200_0001, Size::Byte, 0xff),
+    for (addr, size) in [
+        (0x2200_0000, Size::Word),
+        (0x2200_0000, Size::Byte),
+        (0x2200_0001, Size::Byte),
     ] {
         let (mut cpu, mut p) = machine(0);
         cpu.s.word = if size == Size::Byte { 0x6010 } else { 0x6011 };
@@ -175,8 +175,7 @@ fn pro_rv_invalid_word_and_bytes_survive_a_cut_during_the_two_clocks() {
             2 * TICK + 1,
             true,
         );
-        // MOV.B and MOV.W extend the sign.
-        assert_eq!(expected.trailing_ones(), 8 * size as u32);
+        // MOV.B and MOV.W extend the sign of the 0xFF or 0xFFFF that they read.
         assert_eq!((restored.s.regs.r[0], restored.retired), (u32::MAX, 1));
         assert!(
             bus.words.is_empty(),
