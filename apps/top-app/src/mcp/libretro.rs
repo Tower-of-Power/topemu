@@ -8,7 +8,7 @@ use top_libretro_host::HostedMemoryView;
 use top_mcp::{LibretroCore, LoadRequest, Machine, Region, RegionMemory, Result, ToolError};
 use top_runtime::config::Config;
 
-use super::{Host, Session, TIMEOUT, format_refusal, session_folders, start};
+use super::{Host, Session, TIMEOUT, format_refusal, profile, session_folders, start};
 use crate::{
     folders,
     launch::libretro::{CoreLookup, desktop_config, stage_with_catalog},
@@ -46,6 +46,7 @@ impl Host {
         core: &Path,
         request: &LoadRequest,
     ) -> Result<Box<dyn Machine>> {
+        profile::refuse_hosted(&request.options)?;
         let (mut config, lookup) = self.catalog()?;
         let path = lookup.resolve(core)?;
         if !request.path.is_file() {
