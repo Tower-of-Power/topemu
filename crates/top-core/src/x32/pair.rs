@@ -14,7 +14,7 @@ use top_bus::{
     Transaction,
 };
 use top_sh7604::{
-    Config, Inputs, ProcessorRequest, ProcessorTime, Scalars, Sh7604,
+    Config, Inputs, ProcessorRequest, ProcessorTime, Scalars, Sh7604, StretchEngine,
     isa::{IsaHypotheses, Registers},
 };
 use top_state::{MemBlock, MemClass, MemId, StateError, Stateful, pod_struct};
@@ -402,6 +402,9 @@ impl<X: Exec> LocalTargets<X> for () {
         unreachable!()
     }
 }
+
+/// Host code for the Master and the Slave. An SH-2 without an engine interprets.
+pub type Sh2Engines = [Option<Box<dyn StretchEngine>>; CHIP];
 
 #[allow(clippy::struct_excessive_bools)] // Independent wiring, media, timing profile and reset state.
 pub(super) struct Sh2Pair {
@@ -1421,6 +1424,12 @@ impl Sh2Pair {
             return Err(StateError::InvalidScalar);
         }
         Ok(())
+    }
+
+    pub(super) fn set_engines(&mut self, engines: Sh2Engines) {
+        for (cpu, engine) in self.cpu.iter_mut().zip(engines) {
+            cpu.set_stretch_engine(engine);
+        }
     }
 
     pub(super) fn benchmark_retirements(&self) -> [u64; 2] {

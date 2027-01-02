@@ -32,12 +32,25 @@
 //! A stretch that ends inside an instruction has paid its issue. The turn loop
 //! continues in the phase returned, with the latches it would have itself, so a
 //! stretch can also end between a branch and its slot.
+//!
+//! # Engine
+//!
+//! Where the code has jumped, and where a stretch starts, it offers the rest of
+//! its clocks to the [`StretchEngine`] of the host, if there is one. The
+//! interpreter here runs what the engine leaves.
 use super::{Direct, FetchLine, Operand, Phase, read};
 use crate::cache::{self, CacheControl, CodeLines, RAM_LEN, RAM_MASK};
 use crate::decode::{class, classes, decode, range};
 use crate::isa::Load;
 use crate::master::{Action, CycleKind, Sh7604, Size};
 use top_state::MemBlock;
+
+#[path = "play_engine.rs"]
+mod engine;
+pub use engine::{StretchAccess, StretchEngine, StretchLine, StretchMemory, StretchRun};
+
+/// Not the address of any instruction.
+const NO_PC: u32 = 1;
 
 /// How a stretch ended.
 pub(super) struct Stretch {
@@ -193,6 +206,10 @@ impl Sh7604 {
         let mut beat = 0;
         let mut values = [0; 2];
         // Everything between two reads of `bytes` that can write the array.
+        // The engine is asked at an instruction that does not follow the last
+        // one, and again after the instruction that it could not run.
+        let mut next = NO_PC;
+        let mut again = false;
         macro_rules! access {
             ($operand:expr) => {{
                 let operand = $operand;
@@ -214,6 +231,32 @@ impl Sh7604 {
             }};
         }
         let (phase, fetched) = loop {
+            if pc != next
+                && used != limit
+                && slot.is_none()
+                && let Some(engine) = &mut self.engine
+            {
+                s.regs.pc = pc;
+                let mut memory = StretchMemory {
+                    cache: &mut s.cache,
+                    code: &mut self.code_lines,
+                    data: &mut self.data,
+                    mem: &mut mem,
+                    line: &mut hint,
+                    waits: &mut waits,
+                    limit,
+                };
+                let run = engine.run(&mut s.regs, &mut memory, u32::from(limit - used));
+                debug_assert!(run.clocks <= u32::from(limit - used));
+                bytes = array(&self.data);
+                pc = s.regs.pc;
+                slot = run.slot;
+                used += run.clocks as u16;
+                last_word = run.word.unwrap_or(last_word);
+                again = run.retired != 0;
+            }
+            next = if again { NO_PC } else { pc.wrapping_add(2) };
+            again = false;
             if used == limit {
                 break (Phase::Issue, last_word);
             }

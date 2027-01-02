@@ -15,6 +15,7 @@ top-sh7604 = { path = "../top-sh7604" }
 top-sh7750 = { path = "../top-sh7750" }
 
 [dev-dependencies]
+top-state = { path = "../top-state" }
 top-time = { path = "../top-time" }
 
 # Workspace forbids unsafe_code; top-jit is allowlisted in tools/arch_lint.py

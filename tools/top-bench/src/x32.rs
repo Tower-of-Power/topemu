@@ -144,7 +144,7 @@ fn load(row: &str) -> (Session, Value) {
     if env::var_os("TOP_X32_PAD6").is_some() {
         settings.select("md_pad_1", "6").unwrap();
     }
-    let session = settings
+    let mut session = settings
         .load_s32x_profile::<PEER>(
             &cart,
             top_core::cartridge::Format::Raw,
@@ -154,6 +154,9 @@ fn load(row: &str) -> (Session, Value) {
             None,
         )
         .expect("native S32x load");
+    if !PEER && env::var_os("TOP_X32_INTERPRET").is_none() {
+        session.set_sh2_engines(top_runtime::launch::sh2::engines());
+    }
     (session, identities)
 }
 

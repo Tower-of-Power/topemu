@@ -361,6 +361,7 @@ pub(crate) const SH2_PROBE_RULES: crate::ProbeRules = crate::ProbeRules {
 pub use file::S32xFileTools;
 pub(crate) mod map;
 mod pair;
+pub use pair::Sh2Engines;
 mod peer;
 pub(crate) mod pwm;
 pub(crate) mod video;
@@ -1394,6 +1395,13 @@ impl System<crate::S32xCd> {
         self.access(&crate::md::OWNER_KEY)
             .with_auxiliary(|m| m.slot.island.video.batch_lines = enabled);
     }
+
+    /// Give the two SH-2s host code for their stretches in Fastest. It is not
+    /// part of the state, and no result changes.
+    pub fn set_sh2_engines(&mut self, engines: Sh2Engines) {
+        self.access(&crate::md::OWNER_KEY)
+            .with_auxiliary(|m| m.slot.island.pair.set_engines(engines));
+    }
 }
 
 impl<const LINK: bool, const GRID: bool, const PEER: bool> System<S32xProfile<LINK, GRID, PEER>> {
@@ -1402,6 +1410,13 @@ impl<const LINK: bool, const GRID: bool, const PEER: bool> System<S32xProfile<LI
     pub fn set_32x_line_batching(&mut self, enabled: bool) {
         self.access(&crate::md::OWNER_KEY)
             .with_auxiliary(|m| m.slot.island.video.batch_lines = enabled);
+    }
+
+    /// Give the two SH-2s host code for their stretches in Fastest. It is not
+    /// part of the state, and no result changes.
+    pub fn set_sh2_engines(&mut self, engines: Sh2Engines) {
+        self.access(&crate::md::OWNER_KEY)
+            .with_auxiliary(|m| m.slot.island.pair.set_engines(engines));
     }
 
     /// Read-only view of the 64 KiB Main 68000 work RAM in native big-endian byte order.

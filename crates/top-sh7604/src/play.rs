@@ -1048,6 +1048,7 @@ impl PlayState {
 
 #[path = "play_stretch.rs"]
 mod stretch;
+pub use stretch::{StretchAccess, StretchEngine, StretchLine, StretchMemory, StretchRun};
 
 #[cfg(test)]
 #[path = "play_tests.rs"]
