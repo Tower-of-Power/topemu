@@ -1317,7 +1317,7 @@ mod tests {
     fn every_catalogue_entry_names_a_dump_shorter_than_its_chip() {
         for (n, known) in CATALOGUE.iter().enumerate() {
             assert!(known.len < known.density.bytes() as usize);
-            assert!(Density::smallest(known.len) != Some(known.density));
+            assert_ne!(Density::smallest(known.len), Some(known.density));
             assert!(CATALOGUE[..n].iter().all(|other| other.sha1 != known.sha1));
         }
     }
