@@ -1413,7 +1413,7 @@ fn a_polling_loop_starts_few_stretches() {
         assert!(u64::from(stretches) < passes / 4, "{stretches} in {passes}");
     }
 
-    let mut short = super::Short::NONE;
+    let mut short = super::Short::new();
     let pc = 0x0600_0000;
     for refusals in [0, 1, 3, 7, 15, 31, 63, 63] {
         short.ran(pc, 2, true);
