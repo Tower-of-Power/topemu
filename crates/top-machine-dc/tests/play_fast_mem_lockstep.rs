@@ -25,7 +25,8 @@
 //!    fallback (`FallbackReason::ForcedByTest`), `on_state_restore()`, and
 //!    mutant divergence checks proving `LockstepHarness` catches skipped
 //!    invalidation, wrong Area 3 mirror, and corrupted Store Queue bursts,
-//! 8. runs of linked blocks with a timer interrupt that waits for `SR.IMASK`.
+//! 8. runs of linked blocks with a timer interrupt that waits for `SR.IMASK`,
+//! 9. instructions with two accesses on a device address.
 
 #![allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
 
@@ -1262,6 +1263,94 @@ fn dc_lockstep_interrupt_enters_when_linked_blocks_lower_the_mask() {
             in_runs, config.linked_blocks,
             "{blocks} blocks, {summary:?}"
         );
+    }
+}
+
+/// An instruction with two accesses, alone and in a delay slot, on an address
+/// where the first access raises an interrupt. The block ends before it, and
+/// the parts of it run one by one.
+#[test]
+fn dc_lockstep_two_accesses_in_one_instruction_on_a_device() {
+    /// No device is there, and an access raises an error interrupt.
+    const DEVICE: u32 = 0xA050_0000;
+    const INHIBITED: u32 = 1 << sb_error::SH4_INHIBITED_AREA_ACCESS;
+    const DRIVER: usize = 0x1000;
+    const VBR: usize = 0x2000;
+    // With R0 = 0 and GBR = R4.
+    let pairs = [
+        0xCD0F, // and.b #0x0F, @(r0, gbr)
+        0xCF55, // or.b #0x55, @(r0, gbr)
+        0xCEAA, // xor.b #0xAA, @(r0, gbr)
+        0x441B, // tas.b @r4
+        0x045F, // mac.l @r5+, @r4+
+        0x445F, // mac.w @r5+, @r4+
+    ];
+    let mut driver = Vec::new();
+    for pair in pairs {
+        for in_slot in [false, true] {
+            driver.extend([0x64C3, 0x65D3, mov_imm(0, 0)]); // mov r12, r4; mov r13, r5
+            if in_slot {
+                driver.push(bra(0));
+            }
+            driver.extend([pair, mov_l_load(9, 3), mov_l_store(3, 7)]);
+        }
+    }
+    let back = i16::try_from(driver.len() + 2).unwrap();
+    driver.extend([bra(-back), NOP]);
+    let handler = [
+        mov_l_store(10, 8),
+        mov_l_load(8, 0), // Waits for the write.
+        add_imm(11, 1),
+        rte(),
+        NOP,
+    ];
+
+    let mut program = Program::new();
+    for (at, code) in [(DRIVER, &driver[..]), (VBR + 0x600, &handler[..])] {
+        let words: Vec<u32> = code
+            .chunks(2)
+            .map(|two| u32::from(two[0]) | u32::from(*two.get(1).unwrap_or(&NOP)) << 16)
+            .collect();
+        program.data(at, &words);
+    }
+    program
+        .store(&[(0xA05F_6938, INHIBITED)]) // SB_IML6ERR
+        .set(0, 1)
+        .set(1, 0xFFD8_0004) // TSTR
+        .code(&[mov_b_store(0, 1)])
+        .set(0, DEVICE)
+        .code(&[0x401E]) // ldc r0, gbr
+        .set(7, P1_RAM + 0x4000)
+        .set(8, 0xA05F_6908) // SB_ISTERR
+        .set(9, 0xFFD8_000C) // TCNT0
+        .set(10, INHIBITED)
+        .set(11, 0)
+        .set(12, DEVICE)
+        .set(13, DEVICE + 8)
+        .listen(0x8000_0000 + VBR as u32)
+        .set(0, 0x8000_0000 + DRIVER as u32)
+        .code(&[jmp(0), NOP]);
+
+    for config in [
+        Sh4PlayConfig::new(),
+        Sh4PlayConfig::new().with_linked_blocks(false),
+    ] {
+        let mut harness = make_dc_harness(&program, config, DcPlayMutant::None);
+        for _ in 0..4 {
+            for cycles in [1, 3, 517, 4_099, 7, 2_003, 911, 29] {
+                harness
+                    .step(LockstepStep::new(cycles, 8_192))
+                    .expect("the parts of an instruction must run one by one");
+            }
+        }
+        let count = harness.exact().synced.sys.processor().cpu.regs.r[11];
+        assert!(count as usize > 2 * pairs.len(), "{count} interrupts");
+
+        let mut runner = DcPlayRunner::new(program.machine(), config);
+        let _ = runner
+            .run_with_trace(Time::dc(30_000 * CORE), &mut (), &mut ())
+            .unwrap();
+        assert!(runner.stats().blocks_executed > u64::from(count));
     }
 }
 
