@@ -12,8 +12,11 @@ use std::{
 use sha2::{Digest, Sha256};
 use top_content::{
     ResidentDisc,
-    firmware::tdo::{
-        TdoEntry, TdoModel, TdoPaths, TdoRequest, TdoRole, accepted_stock, inspect, load, scan,
+    firmware::{
+        identity::local_first,
+        tdo::{
+            TdoEntry, TdoModel, TdoPaths, TdoRequest, TdoRole, accepted_stock, inspect, load, scan,
+        },
     },
 };
 use top_host_api::{EnhancementClass, OptionCategory, OptionDef, OptionValue, PortSet as _};
@@ -199,7 +202,9 @@ impl InspectedSystem {
 /// not reread firmware once per game. Call off the UI thread.
 pub(crate) struct SlotLookup {
     folder: PathBuf,
-    scanned: Option<Vec<(TdoEntry, PathBuf)>>,
+    /// By the model, and whether the game uses the BIOS folder only: together
+    /// they say which images the search has to find.
+    scanned: HashMap<(TdoModel, bool), Vec<(TdoEntry, PathBuf)>>,
     inspected_system: InspectedSystem,
     digests: HashMap<(TdoModel, Option<PathBuf>, Option<PathBuf>), Option<FirmwareDigests>>,
 }
@@ -212,7 +217,7 @@ impl SlotLookup {
             .to_owned();
         Self {
             folder,
-            scanned: None,
+            scanned: HashMap::new(),
             inspected_system: InspectedSystem::Unchecked,
             digests: HashMap::new(),
         }
@@ -228,14 +233,25 @@ impl SlotLookup {
         digests.insert((model, None, None), Some((system, kanji)));
         Self {
             folder: PathBuf::new(),
-            scanned: Some(Vec::new()),
+            scanned: HashMap::new(),
             inspected_system: InspectedSystem::Missing,
             digests,
         }
     }
 
-    fn scanned(&mut self) -> &[(TdoEntry, PathBuf)] {
-        self.scanned.get_or_insert_with(|| scan(&self.folder))
+    fn scanned(&mut self, config: &Config, model: TdoModel, game: &str) -> &[(TdoEntry, PathBuf)] {
+        let folder_only = option(config, game, FIRMWARE) == Some("folder");
+        self.scanned.entry((model, folder_only)).or_insert_with(|| {
+            local_first(
+                || scan(&self.folder),
+                |found| {
+                    Slot::ALL
+                        .into_iter()
+                        .filter(|slot| model.roles().contains(&slot.role()))
+                        .all(|slot| slot.path(config, found, model, game).is_some())
+                },
+            )
+        })
     }
 
     fn profile(&mut self, config: &Config, game: &str) -> (&'static str, TdoModel, TdoProfile) {
@@ -266,7 +282,7 @@ impl SlotLookup {
             {
                 return Some(path.to_owned());
             }
-            slot.path(config, this.scanned(), model, game)
+            slot.path(config, this.scanned(config, model, game), model, game)
         };
         let system = role_path(self, Slot::System);
         let kanji = role_path(self, Slot::Kanji);
@@ -660,17 +676,19 @@ fn machine(
     game: &str,
 ) -> Result<(TdoConfig, TdoFirmware, String), Box<Problem>> {
     let (_, model, profile) = profile(config, game);
-    let found = scan(folder);
-    let system = Slot::System.path(config, &found, model, game);
-    let kanji = Slot::Kanji.path(config, &found, model, game);
-    let resolved = load(
-        TdoRequest::stock(model),
-        TdoPaths {
-            system: system.as_deref(),
-            kanji: kanji.as_deref(),
-        },
-    )
-    .map_err(|error| {
+    let resolve = || {
+        let found = scan(folder);
+        let system = Slot::System.path(config, &found, model, game);
+        let kanji = Slot::Kanji.path(config, &found, model, game);
+        load(
+            TdoRequest::stock(model),
+            TdoPaths {
+                system: system.as_deref(),
+                kanji: kanji.as_deref(),
+            },
+        )
+    };
+    let resolved = local_first(resolve, Result::is_ok).map_err(|error| {
         let role = match &error {
             top_content::firmware::tdo::TdoFirmwareError::MissingRole { role, .. }
             | top_content::firmware::tdo::TdoFirmwareError::WrongLength { role, .. }
@@ -1080,7 +1098,7 @@ mod tests {
         assert!(!valid_disc_key(content_key::TDO_EMPTY));
 
         let unused = SlotLookup::new(&config, &folders);
-        assert!(unused.scanned.is_none());
+        assert!(unused.scanned.is_empty());
         assert!(matches!(
             unused.inspected_system,
             InspectedSystem::Unchecked
@@ -1177,8 +1195,8 @@ mod tests {
         let found = top_content::firmware::images::scan(
             dir.path(),
             |_| true,
-            |bytes| {
-                let plays = std::str::from_utf8(bytes).unwrap();
+            |image| {
+                let plays = std::str::from_utf8(image.bytes().unwrap()).unwrap();
                 (plays != "something else").then(|| catalogued(plays))
             },
         );

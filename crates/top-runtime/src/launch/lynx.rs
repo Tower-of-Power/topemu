@@ -134,11 +134,13 @@ pub fn resolve_firmware(
     if let Some(path) = explicit {
         return load_verified_boot_file(path);
     }
-    let detected = Folder::scan(bios_dir).ok().and_then(|folder| {
-        folder
-            .detected(Slot::LynxBoot)
-            .map(|dump| dump.path.clone())
-    });
+    let detected = Folder::scan_for(bios_dir, &[Slot::LynxBoot])
+        .ok()
+        .and_then(|folder| {
+            folder
+                .detected(Slot::LynxBoot)
+                .map(|dump| dump.path.clone())
+        });
     match detected {
         Some(path) => load_verified_boot_file(&path),
         None => Err(LynxFirmwareError::Missing),

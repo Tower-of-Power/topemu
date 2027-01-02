@@ -19,8 +19,9 @@ use crate::{
         TYPE1_IO_IDENT, decode_jvs_frame, encode_jvs_frame,
     },
     jvs::{
-        JVS_DEFAULT_TIMEOUT_TICKS, JVS_DEFAULT_TURNAROUND_TICKS, JVS_FEATURE_ROTARY, JvsBus,
-        JvsBusExchange, JvsBusState, JvsNodeProfile, JvsSenseLevel, TYPE1_ROTARY_IO_IDENT,
+        JVS_DEFAULT_TIMEOUT_TICKS, JVS_DEFAULT_TURNAROUND_TICKS, JVS_FEATURE_ROTARY,
+        JVS_TICKS_PER_BYTE, JvsBus, JvsBusExchange, JvsBusState, JvsNodeProfile, JvsSenseLevel,
+        TYPE1_ROTARY_IO_IDENT,
     },
     memory::{BoardConfig, BoardGeneration, BoardMemory, MonitorMode, SRAM_BASE},
     mie::{
@@ -541,11 +542,15 @@ fn read_maple_buffer(hw: &MieHardware) -> Vec<u32> {
         .collect()
 }
 
+fn finish_jvs_answer(hw: &mut MieHardware) {
+    while let Some(arrival) = hw.pending_jvs_delivery_at() {
+        hw.advance(arrival);
+    }
+}
+
 fn mie_uart_exchange(hw: &mut MieHardware, wire: &[u8]) -> Option<Vec<u8>> {
     mie_uart_send(hw, wire);
-    if let Some(done_at) = hw.pending_jvs_delivery_at() {
-        hw.advance(done_at);
-    }
+    finish_jvs_answer(hw);
     if hw.read_io(MIE_PORT_UART_LSR) & UART_LSR_READABLE == 0 {
         return None;
     }
@@ -751,15 +756,15 @@ fn mie_hardware_uart_sense_and_side_effect_free_peek() {
         hw.write_io(MIE_PORT_UART_DATA, byte);
     }
     // The transmitter reports sent before the driver goes off, so a program that
-    // waits for it can end the packet. Nothing leaves before the falling edge.
+    // waits for it can end the packet. The falling edge brings the answer.
+    hw.advance(hw.now() + jvs_line_ticks(assign_wire.len()));
     assert_eq!(
         hw.read_io(MIE_PORT_UART_LSR),
         UART_LSR_WRITABLE | UART_LSR_SENT
     );
     assert_eq!(hw.pending_jvs_delivery_at(), None);
     hw.write_io(MIE_PORT_JVS_DRIVER, 0);
-    let done = hw.pending_jvs_delivery_at().unwrap();
-    hw.advance(done);
+    finish_jvs_answer(&mut hw);
     assert_ne!(hw.read_io(MIE_PORT_UART_LSR) & UART_LSR_READABLE, 0);
     assert_eq!(hw.read_io(MIE_PORT_JVS_SENSE), SENSE_ADDRESSED);
 
@@ -786,6 +791,95 @@ fn mie_hardware_uart_sense_and_side_effect_free_peek() {
     )
     .unwrap();
     assert_eq!(empty.peek_io(MIE_PORT_JVS_SENSE), SENSE_NO_DEVICE);
+}
+
+fn jvs_line_ticks(bytes: usize) -> u64 {
+    u64::try_from(bytes).unwrap() * JVS_TICKS_PER_BYTE
+}
+
+/// One byte can wait while another one is on the line, as in a 16550.
+#[test]
+fn mie_transmitter_is_busy_while_its_bytes_are_on_the_line() {
+    const BOTH: u8 = UART_LSR_WRITABLE | UART_LSR_SENT;
+    let mut hw = MieHardware::new(
+        MieConfig::standard(0x01),
+        &[],
+        erased_mie_eeprom(),
+        JvsBus::single_type1(),
+    )
+    .unwrap();
+    assert_eq!(hw.read_io(MIE_PORT_UART_LSR), BOTH);
+    hw.write_io(MIE_PORT_JVS_DRIVER, JVS_DRIVER_ENABLE_BIT);
+    hw.write_io(MIE_PORT_UART_DATA, JVS_SYNC);
+    assert_eq!(hw.read_io(MIE_PORT_UART_LSR), UART_LSR_WRITABLE);
+    hw.write_io(MIE_PORT_UART_DATA, JVS_BROADCAST_ADDR);
+    assert_eq!(hw.read_io(MIE_PORT_UART_LSR), 0);
+
+    hw.advance(JVS_TICKS_PER_BYTE - 1);
+    assert_eq!(hw.read_io(MIE_PORT_UART_LSR), 0);
+    hw.advance(JVS_TICKS_PER_BYTE);
+    assert_eq!(hw.read_io(MIE_PORT_UART_LSR), UART_LSR_WRITABLE);
+    hw.advance(2 * JVS_TICKS_PER_BYTE - 1);
+    assert_eq!(hw.read_io(MIE_PORT_UART_LSR), UART_LSR_WRITABLE);
+    hw.advance(2 * JVS_TICKS_PER_BYTE);
+    assert_eq!(hw.read_io(MIE_PORT_UART_LSR), BOTH);
+}
+
+/// The name of the I/O board takes more than 5 ms on the line. A program can
+/// read each byte when it arrives, also after a savestate in the middle.
+#[test]
+fn mie_jvs_answer_arrives_one_byte_at_a_time() {
+    let boot = || {
+        MieHardware::new(
+            MieConfig::standard(0x01),
+            &[],
+            erased_mie_eeprom(),
+            JvsBus::single_type1(),
+        )
+        .unwrap()
+    };
+    let mut hw = boot();
+    let assign = encode_jvs_frame(JVS_BROADCAST_ADDR, &[JVS_CMD_SET_ADDR, 0x01]).unwrap();
+    assert!(mie_uart_exchange(&mut hw, &assign).is_some());
+
+    // The program waits until the request is sent, then drops the driver.
+    let request = encode_jvs_frame(0x01, &[JVS_CMD_IO_IDENT]).unwrap();
+    hw.write_io(MIE_PORT_JVS_DRIVER, JVS_DRIVER_ENABLE_BIT);
+    for &byte in &request {
+        hw.write_io(MIE_PORT_UART_DATA, byte);
+    }
+    let sent = hw.now() + jvs_line_ticks(request.len());
+    hw.advance(sent);
+    hw.write_io(MIE_PORT_JVS_DRIVER, 0);
+
+    let mut wire = Vec::new();
+    let mut expected = sent + JVS_DEFAULT_TURNAROUND_TICKS + JVS_TICKS_PER_BYTE;
+    while let Some(arrival) = hw.pending_jvs_delivery_at() {
+        assert_eq!(arrival, expected);
+        hw.advance(arrival - 1);
+        assert_eq!(hw.read_io(MIE_PORT_UART_LSR) & UART_LSR_READABLE, 0);
+        hw.advance(arrival);
+        assert_ne!(hw.read_io(MIE_PORT_UART_LSR) & UART_LSR_READABLE, 0);
+        if wire.len() == 10 {
+            let saved = hw.save_state();
+            hw = boot();
+            hw.load_state(&saved).unwrap();
+            assert_eq!(hw.save_state(), saved);
+
+            let mut lost_deadline = saved;
+            lost_deadline.jvs_reply_at = None;
+            assert_eq!(
+                boot().load_state(&lost_deadline),
+                Err(StateError::InvalidScalar)
+            );
+        }
+        wire.push(hw.read_io(MIE_PORT_UART_DATA));
+        expected += JVS_TICKS_PER_BYTE;
+    }
+    assert!(hw.now() - sent > 5_000 * 529_200);
+    let payload = decode_jvs_frame(&wire).unwrap().payload;
+    assert_eq!(payload[..2], [JVS_STATUS_OK, JVS_REPORT_OK]);
+    assert!(payload[2..].starts_with(TYPE1_IO_IDENT));
 }
 
 // ---------------------------------------------------------------------------

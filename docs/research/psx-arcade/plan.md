@@ -63,6 +63,11 @@ Match the closed enum once per interval, then use static dispatch inside.
 
 ## 2. Shared hardware audit
 
+The board, the DMA service and the display position moved from
+`top-machine-psx` to `top-psx` on 2027-01-01 (ADR-0053). The line numbers
+below for `board.rs`, `transfer.rs`, `beam.rs` and `output.rs` are those
+of `22f5e78e61`, before the move.
+
 ### 2.1. Processor and motherboard
 
 | Main source | Reuse | Change or test before Arcade |
@@ -71,7 +76,7 @@ Match the closed enum once per interval, then use static dispatch inside.
 | [top-gte](../../../crates/top-gte/src/lib.rs) `lib.rs:77–167,204–217`, [PSX machine](../../../crates/top-machine-psx/src/machine.rs) `machine.rs:64–100,273–334` | COP2 adapter, flags, stalls, IRQ sampling before instruction and post-step settlement | Extract the adapter. Keep busy deadlines in the proper clock domain. Test a dependent read across an IRQ and cut. |
 | [top-mdec](../../../crates/top-mdec/src/lib.rs) `lib.rs:105–149,182–199` | Decoder, 32-word FIFOs and DMA0/1 demand independent of media | Feed from RAM on a ROM-only rig. Check both starvation directions, output packing and reset mid-block. Retain the provisional 512 system clocks per block (U-4560) pending measurements. |
 | [top-psx map](../../../crates/top-psx/src/map.rs) `map.rs:85–122,159–194,224–258`, `memctl.rs:178–261,298–366,441–486` | Segment translation, scratchpad exclusions, delay registers, window and bank checks | Retail decode folds the first 8 MiB to 2 MiB and admits 512 KiB of firmware. Select enabled banks before folding. Carry 2/4/16 MiB fitted RAM and up to 4 MiB program span through fetch, data, DMA, debugger and restore. Test the upper half of COH-716 separately. |
-| `top-psx/src/expansion.rs:80–106`, [retail board](../../../crates/top-machine-psx/src/board.rs) `board.rs:98–134,241–268,719–752,805–813,890–978,989–1055` | Empty and power-of-two ROM endpoints are useful controls | Retail selects empty expansion, ignores expansion writes and reads ones on Expansion 3. Fetch admits RAM, firmware and Expansion 1. Decode board-specific directions, executable windows, widths, lanes, waits and holes before fallback. Preserve separate non-consuming peeks. |
+| `top-psx/src/expansion.rs:80–106`, [retail board](../../../crates/top-psx/src/board.rs) `board.rs:98–134,241–268,719–752,805–813,890–978,989–1055` | Empty and power-of-two ROM endpoints are useful controls | Retail selects empty expansion, ignores expansion writes and reads ones on Expansion 3. Fetch admits RAM, firmware and Expansion 1. Decode board-specific directions, executable windows, widths, lanes, waits and holes before fallback. Preserve separate non-consuming peeks. |
 | `top-psx/src/irq.rs:56–85,133–168`, `timers.rs:119–194,275–315` | Latching, mask, counter modes and beam inputs | Route external IRQ10 to the existing lightpen bit without renumbering. Test interrupt clear with the peripheral still asserted. Feed system, dot and blank clocks separately. |
 | `top-psx/src/sio0.rs:375–438`, `sio1.rs:331–430,570–696` | Serial registers, shift timing and SIO1 pins | Expose SIO0 clock, select, data and DSR edges beneath the byte responder for ZN. Keep retail pad/card sockets local. JVS and cassette latches need their own wiring. |
 | [top-psx-cdc](../../../crates/top-psx-cdc/src/lib.rs) `lib.rs:33–101,153–204,312–323` | Retain console commands, media licensing, CD-DA and XA in the retail endpoint | Remove unconditional stepping and DMA3/IRQ2 production from common wiring. GV and 573 have separate transports. Absence of the controller must survive reset and restore. |
@@ -94,7 +99,7 @@ case independently. Qualify v2b timing separately (U-5980..U-5982).
 **Sound.** [top-psx-spu](../../../crates/top-psx-spu/src/lib.rs)
 `lib.rs:72–157,197–207` supplies 24 voices, capture, reverb and
 `0x40000` halfwords. Retain it and DMA4 where fitted. In
-`top-machine-psx/src/board.rs:526–660,675–695` sample production
+`top-psx/src/board.rs:526–660,675–695` sample production
 follows 768 system clocks alongside timers, beam, disc, sockets, GPU
 and MDEC. Give the SPU its own 33.8688 MHz input. Check 44,100 pairs
 per second on both Capcom clocks. Leave the Namco Sony sound path
@@ -103,7 +108,7 @@ unpopulated in the comparison pending U-5990.
 **DMA.** [top-psx](../../../crates/top-psx/src/dma.rs)
 `dma.rs:131–181,347–404,491–590` has 24-bit base addresses and a
 provisional expansion cost of 20 clocks per word.
-`top-machine-psx/src/transfer.rs:141–200,216–249,265–301` leaves
+`top-psx/src/transfer.rs:141–200,216–249,265–301` leaves
 expansion demand false, discards or zero-fills transfers and uses retail
 RAM decode. Keep priority, chopping, GPU FIFO pacing, linked lists and
 ordering-table clear. Test DMA6 and list termination at the top bank
@@ -143,6 +148,11 @@ ROM source can change independently of the visible PIO page.
    reset mapping, expansion, serial attachments, removable media,
    external interrupts and sound feeds. Prove an empty Arcade endpoint
    never clocks a retail drive or returns a controller ID.
+   Two parts of this step wait. No Capcom ZN board uses DMA5, so its
+   endpoint comes with the first board that does, on the event-driven
+   loop. The 1024-row video memory of the COH-1002C and later boards
+   comes after the GPU speed work, as one change. Until then ZN-1 targets
+   the COH-1000C games.
 3. **Make pending work representable.** The retail runner can exceed
    its requested clocks, yielding between instructions or every 512
    clocks during stops. Most DMA effects occur up front
@@ -203,7 +213,7 @@ the first audio index from a cut with board-specific rounding.
 
 - Preserve this path for existing drivers. Add a field-driven option
   shared with other raster boards. Use the actual beam transition from
-  `top-machine-psx/src/beam.rs:44–128,193–245,266–327` and field
+  `top-psx/src/beam.rs:44–128,193–245,266–327` and field
   assembly in `output.rs:28–80,98–165,180–226`. Run to one completed
   field or an earlier stop. Save partial lines and parity. Never predict
   the next field from an initial refresh after a mode write.

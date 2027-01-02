@@ -155,7 +155,7 @@ mod tests {
         }
         assert_eq!(all, FIRMWARE.len());
         assert!(digests(Slot::Tmss).is_empty());
-        let unknown = Dump::identify("rom.bin".into(), &vec![0; 0x8_0000], &[]);
+        let unknown = Dump::unknown("rom.bin", &vec![0; 0x8_0000]);
         for slot in SLOTS {
             assert!(unknown.validate_slot(slot).is_err());
         }

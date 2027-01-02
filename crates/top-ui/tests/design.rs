@@ -661,6 +661,7 @@ fn a_launch_shows_loading_on_its_entry_and_in_the_status_bar() {
             title: "Comet Courier".into(),
             game: Some(GameId(2)),
             elapsed,
+            cloud_file: None,
         })
     };
     let model = ShellModel::default();
@@ -689,6 +690,28 @@ fn a_launch_shows_loading_on_its_entry_and_in_the_status_bar() {
     let state = gallery.settled(model);
     state.node(Role::Label, "Loading Comet Courier… 3 s");
     state.dump("launching");
+
+    // A file that is only in the cloud is named, and the player can give up.
+    gallery.shell.set_launching(Some(Launching {
+        cloud_file: Some("Comet Courier.chd".into()),
+        ..launching(75.).unwrap()
+    }));
+    let state = gallery.settled(model);
+    state.node(
+        Role::Label,
+        "Loading Comet Courier… 75 s, downloading Comet Courier.chd from the cloud",
+    );
+    state.dump("launching-cloud");
+    let click = state.click(Role::Button, "Cancel launch");
+    let clicked = gallery.frame(model, [click], |_, _| {});
+    assert!(
+        clicked
+            .output
+            .commands
+            .contains(&ShellCommand::CancelLaunch),
+        "{:?}",
+        clicked.output.commands
+    );
 
     gallery.shell.library.view.mode = ViewMode::Grid;
     let grid = gallery.settled(model);
@@ -3168,6 +3191,7 @@ fn atari_2600_controllers_page_offers_the_pointing_devices_and_the_keyboard() {
         "Atari mouse",
         "Amiga mouse",
         "MindLink",
+        "XG-1 light gun",
         "CompuMate keyboard",
     ] {
         assert!(
@@ -3294,6 +3318,7 @@ fn the_pocket_bios_settings_controls_and_refusal_screens() {
     };
     let bios = BiosPage {
         images: vec![],
+        scan: None,
         folder: "/home/player/TopEmu/BIOS".into(),
         folder_overridden: false,
         note: None,
@@ -5651,6 +5676,7 @@ fn the_game_boy_bios_settings_controls_and_refusal_screens() {
     let (global, per_game) = (BTreeMap::new(), BTreeMap::new());
     let bios = BiosPage {
         images: vec![],
+        scan: None,
         folder: "/home/player/TopEmu/BIOS".into(),
         folder_overridden: false,
         note: Some(
@@ -7031,6 +7057,7 @@ fn jaguar_bios_settings_and_controls_screens() {
     // A first start: nothing is in the BIOS folder yet.
     let bios = BiosPage {
         images: vec![],
+        scan: None,
         folder: "/home/player/TopEmu/BIOS".into(),
         folder_overridden: false,
         note: None,

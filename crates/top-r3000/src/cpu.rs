@@ -3,9 +3,10 @@
 //! Note numbers refer to the specification in the crate header.
 
 use crate::{
-    CACHE_CONTROL, Class, Op, Word,
+    CACHE_CONTROL, Op, Word,
     cop0::{self, Excode},
-    decode, icache,
+    decode,
+    icache::{self, Ready},
     state::{Load, Snapshot},
 };
 use top_state::StateError;
@@ -159,14 +160,6 @@ impl Fault {
     }
 }
 
-/// Register write, delayed load and extra cycles of a completed instruction.
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
-struct Effect {
-    write: Option<(u8, u32)>,
-    load: Option<Load>,
-    cycles: u32,
-}
-
 /// Where the instruction sits.
 #[derive(Clone, Copy, Debug)]
 struct At {
@@ -177,9 +170,17 @@ struct At {
 }
 
 /// The CPU. The board calls [`Cpu::step`] once per instruction.
+///
+/// Only the snapshot is state. The other two fields follow from it, and each
+/// change of the cache, `SR`, `CAUSE`, the interrupt line or the cache control
+/// word brings them up to date.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Cpu {
     s: Snapshot,
+    ready: Ready,
+    /// Kernel mode, cache enabled and no interrupt to take. A fetch then only
+    /// has to find its address in `ready`.
+    plain: bool,
 }
 
 impl Default for Cpu {
@@ -192,7 +193,12 @@ impl Cpu {
     /// A CPU in its reset state.
     #[must_use]
     pub const fn new() -> Self {
-        Self { s: Snapshot::RESET }
+        // The cache is off after a reset.
+        Self {
+            s: Snapshot::RESET,
+            ready: Ready::EMPTY,
+            plain: false,
+        }
     }
 
     /// Applies a reset. The external interrupt line keeps its level.
@@ -201,6 +207,20 @@ impl Cpu {
             irq_line: self.s.irq_line,
             ..Snapshot::RESET
         };
+        self.follow();
+    }
+
+    /// Brings the derived fields up to date with a new snapshot.
+    fn follow(&mut self) {
+        self.ready = Ready::of(&self.s.cache);
+        self.follow_mode();
+    }
+
+    /// The same after a change outside the cache contents.
+    const fn follow_mode(&mut self) {
+        self.plain = self.s.bcc & BCC_CACHE_ENABLE != 0
+            && self.s.sr & cop0::SR_KUC == 0
+            && !cop0::interrupt_pending(&self.s);
     }
 
     /// Address of the next instruction.
@@ -242,6 +262,7 @@ impl Cpu {
     pub fn restore(&mut self, snapshot: &Snapshot) -> Result<(), StateError> {
         snapshot.validate()?;
         self.s = *snapshot;
+        self.follow();
         Ok(())
     }
 
@@ -258,10 +279,10 @@ impl Cpu {
     /// program's last load before the loader sets the entry registers.
     /// No instruction from the replaced image may survive in the cache.
     pub fn start_program(&mut self, address: u32) {
-        let pending = self.s.load.take();
-        self.retire_load(pending, None);
+        self.land();
         self.set_pc(address);
         self.s.cache = icache::ICache::EMPTY;
+        self.ready = Ready::EMPTY;
     }
 
     /// Whether the next instruction is in a delay slot, and whether the branch
@@ -296,6 +317,7 @@ impl Cpu {
     /// The word that a fetch from `address` finds in the instruction cache.
     /// `None` if the fetch goes to the bus.
     #[must_use]
+    #[inline]
     pub fn cached_word(&self, address: u32) -> Option<u32> {
         if icache::cached(address) && self.s.bcc & BCC_CACHE_ENABLE != 0 {
             self.s.cache.lookup(address)
@@ -329,11 +351,13 @@ impl Cpu {
     /// Writes a coprocessor-0 register as `MTC0` would, for a debugger.
     pub const fn set_cop0(&mut self, index: u8, value: u32) {
         cop0::write(&mut self.s, index, value);
+        self.follow_mode();
     }
 
     /// Sets the level of the external interrupt line (`CAUSE` bit 10).
     pub fn set_irq(&mut self, asserted: bool) {
         self.s.irq_line = asserted;
+        self.follow_mode();
     }
 
     /// Executes instructions until [`Bus::spend`] asks for a stop, at least
@@ -350,90 +374,134 @@ impl Cpu {
     }
 
     /// Executes one instruction, or enters one exception.
+    #[inline]
     pub fn step<B: Bus, C: Coprocessor>(&mut self, bus: &mut B, cop2: &mut C) -> Step {
-        let mut at = At {
-            pc: self.s.pc,
-            word: 0,
-            in_slot: self.s.slot,
-            taken: self.s.slot_taken,
-        };
-        let pending = self.s.load.take();
-        let word = match self.fetch(bus, at.pc) {
-            Ok(word) => word,
-            Err(fault) => {
-                self.retire_load(pending, None);
-                // An interrupt has priority over a failed fetch (note 8).
-                let fault = if cop0::interrupt_pending(&self.s) {
-                    Fault::new(Excode::Interrupt)
-                } else {
-                    fault
-                };
-                return self.raise(fault, at, self.s.next_pc, 1);
+        let pc = self.s.pc;
+        let (in_slot, taken) = (self.s.slot, self.s.slot_taken);
+        let index = icache::word_index(pc);
+        // Without bit 31, the first two segments have their physical address
+        // and no other address has one that the cache can hold.
+        let (word, op) = if self.plain && self.ready.keys[index] == pc & 0x7fff_ffff {
+            (Word(self.s.cache.data[index]), self.ready.ops[index])
+        } else {
+            match self.begin(bus, cop2, pc) {
+                Ok(word) => (word, decode(word)),
+                Err(step) => return step,
             }
         };
-        at.word = word;
-        let op = decode(Word(word));
-        if cop0::interrupt_pending(&self.s) {
-            // Note 7: a coprocessor-2 command still runs before the entry.
-            let mut cycles = 1;
-            if op == Op::Cop2Command && self.s.sr & cop0::SR_CU2 != 0 {
-                cycles += u32::from(cop2.command(Word(word).command()));
-            }
-            self.retire_load(pending, None);
-            return self.raise(Fault::new(Excode::Interrupt), at, self.s.next_pc, cycles);
-        }
         self.s.pc = self.s.next_pc;
         self.s.next_pc = self.s.next_pc.wrapping_add(4);
         self.s.slot = false;
         self.s.slot_taken = false;
-        match self.execute(bus, cop2, op, at, pending) {
-            Ok(effect) => {
-                self.retire_load(pending, effect.load);
-                if let Some((reg, value)) = effect.write {
-                    self.set_reg(reg, value);
-                }
-                self.s.load = effect.load;
-                Step {
-                    pc: at.pc,
-                    word,
-                    cycles: self.settle(1 + effect.cycles),
-                    exception: None,
-                }
-            }
+        match self.execute(bus, cop2, op, word) {
+            Ok(cycles) => Step {
+                pc,
+                word: word.0,
+                cycles: self.settle(1 + cycles),
+                exception: None,
+            },
             Err(fault) => {
-                self.retire_load(pending, None);
+                let at = At {
+                    pc,
+                    word: word.0,
+                    in_slot,
+                    taken,
+                };
                 self.raise(fault, at, self.s.pc, 1)
             }
         }
     }
 
+    /// Notes 7 to 10: the start of any instruction that is not in the cache
+    /// or needs a look at the mode or the interrupts. Returns its word, or
+    /// the exception that was entered instead.
+    #[inline(never)]
+    fn begin<B: Bus, C: Coprocessor>(
+        &mut self,
+        bus: &mut B,
+        cop2: &mut C,
+        pc: u32,
+    ) -> Result<Word, Step> {
+        let mut at = At {
+            pc,
+            word: 0,
+            in_slot: self.s.slot,
+            taken: self.s.slot_taken,
+        };
+        at.word = match self.cached_word(pc) {
+            // A cached word can still be out of reach (note 9).
+            Some(word) if self.check(pc, 3, Excode::AddressLoad).is_ok() => word,
+            _ => match self.fetch(bus, pc) {
+                Ok(word) => word,
+                Err(fault) => {
+                    self.land();
+                    // An interrupt has priority over a failed fetch (note 8).
+                    let fault = if cop0::interrupt_pending(&self.s) {
+                        Fault::new(Excode::Interrupt)
+                    } else {
+                        fault
+                    };
+                    return Err(self.raise(fault, at, self.s.next_pc, 1));
+                }
+            },
+        };
+        let word = Word(at.word);
+        if cop0::interrupt_pending(&self.s) {
+            // Note 7: a coprocessor-2 command still runs before the entry.
+            let mut cycles = 1;
+            if decode(word) == Op::Cop2Command && self.s.sr & cop0::SR_CU2 != 0 {
+                cycles += u32::from(cop2.command(word.command()));
+            }
+            self.land();
+            let fault = Fault::new(Excode::Interrupt);
+            return Err(self.raise(fault, at, self.s.next_pc, cycles));
+        }
+        Ok(word)
+    }
+
+    #[inline]
     fn reg(&self, index: u8) -> u32 {
         self.s.gpr[usize::from(index & 31)]
     }
 
+    /// Writes a general register. Register 0 stays zero.
+    #[inline]
     fn set_reg(&mut self, index: u8, value: u32) {
-        if index & 31 != 0 {
-            self.s.gpr[usize::from(index & 31)] = value;
-        }
+        self.s.gpr[usize::from(index & 31)] = value;
+        self.s.gpr[0] = 0;
     }
 
-    /// Note 3: the previous instruction's load lands now, unless this
-    /// instruction loads the same register again.
-    fn retire_load(&mut self, pending: Option<Load>, next: Option<Load>) {
-        let lands = pending.filter(|load| next.is_none_or(|next| next.reg != load.reg));
-        if let Some(load) = lands {
+    /// Note 3: the load of the instruction before lands.
+    #[inline]
+    fn land(&mut self) -> Option<Load> {
+        let pending = self.s.load.take();
+        if let Some(load) = pending {
             self.set_reg(load.reg, load.value);
         }
+        pending
+    }
+
+    /// Note 3: sends `value` to register `reg`, where it lands after the next
+    /// instruction. `seen` is what this instruction read there. A load of the
+    /// instruction before to the same register never lands.
+    #[inline]
+    fn send(&mut self, reg: u8, seen: u32, value: u32) {
+        self.set_reg(reg, seen);
+        self.s.load = Some(Load::new(reg, value));
     }
 
     /// Advances the multiply and divide unit by the cycles just spent.
+    #[inline]
     fn settle(&mut self, cycles: u32) -> u32 {
-        self.s.muldiv_left = self.s.muldiv_left.saturating_sub(cycles);
+        if self.s.muldiv_left != 0 {
+            self.s.muldiv_left = self.s.muldiv_left.saturating_sub(cycles);
+        }
         cycles
     }
 
     /// Note 8. `resume` is where execution would have continued after a
     /// delay slot; after a taken branch it is recorded in `TAR`.
+    #[cold]
     fn raise(&mut self, fault: Fault, at: At, resume: u32, cycles: u32) -> Step {
         let epc = if at.in_slot {
             if at.taken {
@@ -461,6 +529,7 @@ impl Cpu {
         self.s.slot = false;
         self.s.slot_taken = false;
         self.s.load = None;
+        self.follow_mode();
         Step {
             pc: at.pc,
             word: at.word,
@@ -473,27 +542,24 @@ impl Cpu {
         }
     }
 
+    #[inline]
     fn user_violation(&self, address: u32) -> bool {
         self.s.sr & cop0::SR_KUC != 0 && address >= 0x8000_0000
     }
 
+    #[inline]
     fn isolated(&self) -> bool {
         self.s.sr & cop0::SR_ISC != 0
     }
 
-    /// Notes 9 and 10.
+    /// Notes 9 and 10: a fetch that the cache does not answer.
     fn fetch<B: Bus>(&mut self, bus: &mut B, pc: u32) -> Result<u32, Fault> {
-        if pc & 3 != 0 || self.user_violation(pc) {
-            return Err(Fault::address(Excode::AddressLoad, pc));
-        }
+        self.check(pc, 3, Excode::AddressLoad)?;
+        let first = bus.fetch(pc).map_err(|_| Fault::new(Excode::BusFetch))?;
         if !(icache::cached(pc) && self.s.bcc & BCC_CACHE_ENABLE != 0) {
-            return bus.fetch(pc).map_err(|_| Fault::new(Excode::BusFetch));
-        }
-        if let Some(word) = self.s.cache.lookup(pc) {
-            return Ok(word);
+            return Ok(first);
         }
         // Refill from the missing word to the end of its line (U-4503).
-        let first = bus.fetch(pc).map_err(|_| Fault::new(Excode::BusFetch))?;
         self.s.cache.claim(pc);
         self.s.cache.fill(pc, first);
         let mut address = pc.wrapping_add(4);
@@ -507,9 +573,11 @@ impl Cpu {
             self.s.cache.fill(address, word);
             address = address.wrapping_add(4);
         }
+        self.ready.update(&self.s.cache, pc);
         Ok(first)
     }
 
+    #[inline]
     fn check(&self, address: u32, alignment: u32, code: Excode) -> Result<(), Fault> {
         if address & alignment != 0 || self.user_violation(address) {
             Err(Fault::address(code, address))
@@ -552,6 +620,7 @@ impl Cpu {
         }
         if address == CACHE_CONTROL {
             self.s.bcc = value;
+            self.follow_mode();
             return Ok(());
         }
         bus.store(address, width, value)
@@ -581,57 +650,197 @@ impl Cpu {
         } else {
             self.s.cache.poke(address, value, mask);
         }
+        self.ready.update(&self.s.cache, address);
     }
 
+    /// Runs the instruction `word`, with `pc` already at the next one. The
+    /// operands are read before the load of the instruction before lands
+    /// (note 3). Returns the cycles beyond the first.
+    #[inline]
+    #[allow(
+        clippy::too_many_lines,
+        reason = "one arm for each operation of the instruction set"
+    )]
     fn execute<B: Bus, C: Coprocessor>(
         &mut self,
         bus: &mut B,
         cop2: &mut C,
         op: Op,
-        at: At,
-        pending: Option<Load>,
-    ) -> Result<Effect, Fault> {
-        let word = Word(at.word);
-        match op.class() {
-            Class::Arithmetic => self.arithmetic(op, word),
-            Class::Control => {
-                if matches!(op, Op::Bc2f | Op::Bc2t) {
-                    self.require_cop2()?;
-                }
-                Ok(self.control(op, word))
-            }
-            Class::Memory => self.memory(bus, cop2, op, word, pending),
-            Class::Coprocessor => self.coprocessor(cop2, op, word),
-            Class::Trap => Err(match op {
-                Op::Syscall => Fault::new(Excode::Syscall),
-                Op::Break => Fault::new(Excode::Breakpoint),
-                Op::CoprocessorUnusable(_) => Fault::new(Excode::CoprocessorUnusable),
-                _ => Fault::new(Excode::Reserved),
-            }),
-        }
-    }
-
-    /// Notes 5 and 6.
-    fn arithmetic(&mut self, op: Op, word: Word) -> Result<Effect, Fault> {
+        word: Word,
+    ) -> Result<u32, Fault> {
         let rs = self.reg(word.rs());
         let rt = self.reg(word.rt());
-        let mut effect = Effect::default();
+        let pending = self.land();
+        let address = rs.wrapping_add(word.simm());
         match op {
+            // Note 5.
+            Op::Sll => self.set_reg(word.rd(), rt << word.shamt()),
+            Op::Srl => self.set_reg(word.rd(), rt >> word.shamt()),
+            Op::Sra => self.set_reg(word.rd(), ((rt as i32) >> word.shamt()) as u32),
+            Op::Sllv => self.set_reg(word.rd(), rt << (rs & 31)),
+            Op::Srlv => self.set_reg(word.rd(), rt >> (rs & 31)),
+            Op::Srav => self.set_reg(word.rd(), ((rt as i32) >> (rs & 31)) as u32),
+            Op::Add => self.set_reg(word.rd(), add_trapping(rs, rt)?),
+            Op::Addu => self.set_reg(word.rd(), rs.wrapping_add(rt)),
+            Op::Sub => self.set_reg(word.rd(), subtract_trapping(rs, rt)?),
+            Op::Subu => self.set_reg(word.rd(), rs.wrapping_sub(rt)),
+            Op::And => self.set_reg(word.rd(), rs & rt),
+            Op::Or => self.set_reg(word.rd(), rs | rt),
+            Op::Xor => self.set_reg(word.rd(), rs ^ rt),
+            Op::Nor => self.set_reg(word.rd(), !(rs | rt)),
+            Op::Slt => self.set_reg(word.rd(), signed_less(rs, rt)),
+            Op::Sltu => self.set_reg(word.rd(), u32::from(rs < rt)),
+            Op::Addi => self.set_reg(word.rt(), add_trapping(rs, word.simm())?),
+            Op::Addiu => self.set_reg(word.rt(), rs.wrapping_add(word.simm())),
+            Op::Slti => self.set_reg(word.rt(), signed_less(rs, word.simm())),
+            Op::Sltiu => self.set_reg(word.rt(), u32::from(rs < word.simm())),
+            Op::Andi => self.set_reg(word.rt(), rs & word.imm()),
+            Op::Ori => self.set_reg(word.rt(), rs | word.imm()),
+            Op::Xori => self.set_reg(word.rt(), rs ^ word.imm()),
+            Op::Lui => self.set_reg(word.rt(), word.imm() << 16),
+
+            // Note 6. The move from `HI` or `LO` waits for a running multiply
+            // or divide.
             Op::Mfhi | Op::Mflo => {
-                // The move waits for a running multiply or divide.
-                effect.cycles = self.s.muldiv_left;
-                self.s.muldiv_left = 0;
                 let value = if op == Op::Mfhi { self.s.hi } else { self.s.lo };
-                effect.write = Some((word.rd(), value));
+                self.set_reg(word.rd(), value);
+                return Ok(core::mem::take(&mut self.s.muldiv_left));
             }
             Op::Mthi => self.s.hi = rs,
             Op::Mtlo => self.s.lo = rs,
             Op::Mult | Op::Multu | Op::Div | Op::Divu => self.multiply_divide(op, rs, rt),
-            _ => effect.write = Some(alu(op, word, rs, rt)?),
+
+            // Note 2.
+            Op::J => self.jump(word),
+            Op::Jal => {
+                self.set_reg(31, self.s.next_pc);
+                self.jump(word);
+            }
+            Op::Jr => self.branch(true, rs),
+            Op::Jalr => {
+                self.set_reg(word.rd(), self.s.next_pc);
+                self.branch(true, rs);
+            }
+            Op::Beq => self.branch_relative(rs == rt, word),
+            Op::Bne => self.branch_relative(rs != rt, word),
+            Op::Blez => self.branch_relative(rs as i32 <= 0, word),
+            Op::Bgtz => self.branch_relative(rs as i32 > 0, word),
+            Op::Bltz => self.branch_relative((rs as i32) < 0, word),
+            Op::Bgez => self.branch_relative(rs as i32 >= 0, word),
+            Op::Bltzal => {
+                self.set_reg(31, self.s.next_pc);
+                self.branch_relative((rs as i32) < 0, word);
+            }
+            Op::Bgezal => {
+                self.set_reg(31, self.s.next_pc);
+                self.branch_relative(rs as i32 >= 0, word);
+            }
+            // The condition is always false (note 12).
+            Op::Bc2f | Op::Bc2t => {
+                self.require_cop2()?;
+                self.branch_relative(op == Op::Bc2f, word);
+            }
+
+            // Notes 3, 4, 9 and 11.
+            Op::Lb => {
+                let byte = self.load(bus, address, Width::Byte)?;
+                self.send(word.rt(), rt, (byte ^ 0x80).wrapping_sub(0x80));
+            }
+            Op::Lbu => {
+                let byte = self.load(bus, address, Width::Byte)?;
+                self.send(word.rt(), rt, byte);
+            }
+            Op::Lh => {
+                let half = self.load(bus, address, Width::Half)?;
+                self.send(word.rt(), rt, (half ^ 0x8000).wrapping_sub(0x8000));
+            }
+            Op::Lhu => {
+                let half = self.load(bus, address, Width::Half)?;
+                self.send(word.rt(), rt, half);
+            }
+            Op::Lw => {
+                let value = self.load(bus, address, Width::Word)?;
+                self.send(word.rt(), rt, value);
+            }
+            Op::Lwl | Op::Lwr => {
+                // Note 4: merge with the value still in flight, if any.
+                let current = pending
+                    .filter(|load| load.reg == word.rt())
+                    .map_or(rt, |load| load.value);
+                let memory = self.load(bus, address & !3, Width::Word)?;
+                self.send(word.rt(), rt, merge_load(op, address, current, memory));
+            }
+            Op::Sb => self.store(bus, address, Width::Byte, rt)?,
+            Op::Sh => self.store(bus, address, Width::Half, rt)?,
+            Op::Sw => self.store(bus, address, Width::Word, rt)?,
+            Op::Swl => {
+                let shift = (3 - (address & 3)) * 8;
+                self.store_partial(bus, address, rt >> shift, u32::MAX >> shift)?;
+            }
+            Op::Swr => {
+                let shift = (address & 3) * 8;
+                self.store_partial(bus, address, rt << shift, u32::MAX << shift)?;
+            }
+            Op::Lwc2 => {
+                self.require_cop2()?;
+                let data = self.load(bus, address, Width::Word)?;
+                cop2.write_data(word.rt(), data);
+            }
+            Op::Swc2 => {
+                self.require_cop2()?;
+                let data = cop2.read_data(word.rt());
+                self.store(bus, address, Width::Word, data)?;
+            }
+
+            // Note 12.
+            Op::Mfc0 => {
+                // Registers 16 to 31 answer in every mode.
+                if word.rd() < 16 {
+                    self.require_cop0()?;
+                }
+                let value = cop0::read(&self.s, word.rd()).ok_or(Fault::new(Excode::Reserved))?;
+                self.send(word.rt(), rt, value);
+            }
+            Op::Mtc0 => {
+                self.require_cop0()?;
+                cop0::write(&mut self.s, word.rd(), rt);
+                self.follow_mode();
+            }
+            Op::Rfe => {
+                self.require_cop0()?;
+                self.s.sr = cop0::pop_mode(self.s.sr);
+                self.follow_mode();
+            }
+            Op::Mfc2 => {
+                self.require_cop2()?;
+                self.send(word.rt(), rt, cop2.read_data(word.rd()));
+            }
+            Op::Cfc2 => {
+                self.require_cop2()?;
+                self.send(word.rt(), rt, cop2.read_control(word.rd()));
+            }
+            Op::Mtc2 => {
+                self.require_cop2()?;
+                cop2.write_data(word.rd(), rt);
+            }
+            Op::Ctc2 => {
+                self.require_cop2()?;
+                cop2.write_control(word.rd(), rt);
+            }
+            Op::Cop2Command => {
+                self.require_cop2()?;
+                return Ok(u32::from(cop2.command(word.command())));
+            }
+
+            Op::Syscall => return Err(Fault::new(Excode::Syscall)),
+            Op::Break => return Err(Fault::new(Excode::Breakpoint)),
+            Op::CoprocessorUnusable(_) => return Err(Fault::new(Excode::CoprocessorUnusable)),
+            Op::Reserved => return Err(Fault::new(Excode::Reserved)),
         }
-        Ok(effect)
+        Ok(0)
     }
 
+    /// Note 6.
     fn multiply_divide(&mut self, op: Op, rs: u32, rt: u32) {
         let (hi, lo, cycles) = match op {
             Op::Mult => {
@@ -663,160 +872,25 @@ impl Cpu {
 
     /// Note 2. Runs with `pc` already at the next instruction, which is the
     /// delay slot, or the first target when this branch is in a delay slot.
-    fn control(&mut self, op: Op, word: Word) -> Effect {
-        let rs = self.reg(word.rs());
-        let rt = self.reg(word.rt());
-        let slot = self.s.pc;
-        let link = self.s.next_pc;
-        let relative = slot.wrapping_add(word.simm() << 2);
-        let absolute = (slot & 0xf000_0000) | (word.target() << 2);
-        let negative = (rs as i32) < 0;
-        let mut effect = Effect::default();
-        let (taken, target) = match op {
-            Op::J => (true, absolute),
-            Op::Jal => {
-                effect.write = Some((31, link));
-                (true, absolute)
-            }
-            Op::Jr => (true, rs),
-            Op::Jalr => {
-                effect.write = Some((word.rd(), link));
-                (true, rs)
-            }
-            Op::Beq => (rs == rt, relative),
-            Op::Bne => (rs != rt, relative),
-            Op::Blez => (negative || rs == 0, relative),
-            Op::Bgtz => (!negative && rs != 0, relative),
-            Op::Bltz => (negative, relative),
-            Op::Bgez => (!negative, relative),
-            // The condition is always false.
-            Op::Bc2f => (true, relative),
-            Op::Bc2t => (false, relative),
-            Op::Bltzal => {
-                effect.write = Some((31, link));
-                (negative, relative)
-            }
-            _ => {
-                effect.write = Some((31, link));
-                (!negative, relative)
-            }
-        };
+    #[inline]
+    fn branch(&mut self, taken: bool, target: u32) {
         self.s.slot = true;
         self.s.slot_taken = taken;
         if taken {
             self.s.next_pc = target;
         }
-        effect
     }
 
-    /// Notes 3, 4, 9 and 11.
-    fn memory<B: Bus, C: Coprocessor>(
-        &mut self,
-        bus: &mut B,
-        cop2: &mut C,
-        op: Op,
-        word: Word,
-        pending: Option<Load>,
-    ) -> Result<Effect, Fault> {
-        let address = self.reg(word.rs()).wrapping_add(word.simm());
-        let rt = word.rt();
-        let value = self.reg(rt);
-        let mut effect = Effect::default();
-        match op {
-            Op::Lb => {
-                let byte = self.load(bus, address, Width::Byte)?;
-                effect.load = Some(Load::new(rt, (byte ^ 0x80).wrapping_sub(0x80)));
-            }
-            Op::Lbu => effect.load = Some(Load::new(rt, self.load(bus, address, Width::Byte)?)),
-            Op::Lh => {
-                let half = self.load(bus, address, Width::Half)?;
-                effect.load = Some(Load::new(rt, (half ^ 0x8000).wrapping_sub(0x8000)));
-            }
-            Op::Lhu => effect.load = Some(Load::new(rt, self.load(bus, address, Width::Half)?)),
-            Op::Lw => effect.load = Some(Load::new(rt, self.load(bus, address, Width::Word)?)),
-            Op::Lwl | Op::Lwr => {
-                // Note 4: merge with the value still in flight, if any.
-                let current = pending
-                    .filter(|load| load.reg == rt)
-                    .map_or(value, |load| load.value);
-                let memory = self.load(bus, address & !3, Width::Word)?;
-                effect.load = Some(Load::new(rt, merge_load(op, address, current, memory)));
-            }
-            Op::Sb => self.store(bus, address, Width::Byte, value)?,
-            Op::Sh => self.store(bus, address, Width::Half, value)?,
-            Op::Sw => self.store(bus, address, Width::Word, value)?,
-            Op::Swl => {
-                let shift = (3 - (address & 3)) * 8;
-                self.store_partial(bus, address, value >> shift, u32::MAX >> shift)?;
-            }
-            Op::Swr => {
-                let shift = (address & 3) * 8;
-                self.store_partial(bus, address, value << shift, u32::MAX << shift)?;
-            }
-            Op::Lwc2 => {
-                self.require_cop2()?;
-                let data = self.load(bus, address, Width::Word)?;
-                cop2.write_data(rt, data);
-            }
-            _ => {
-                self.require_cop2()?;
-                let data = cop2.read_data(rt);
-                self.store(bus, address, Width::Word, data)?;
-            }
-        }
-        Ok(effect)
+    /// A branch with the signed word offset of `word`.
+    #[inline]
+    fn branch_relative(&mut self, taken: bool, word: Word) {
+        self.branch(taken, self.s.pc.wrapping_add(word.simm() << 2));
     }
 
-    /// Note 12.
-    fn coprocessor<C: Coprocessor>(
-        &mut self,
-        cop2: &mut C,
-        op: Op,
-        word: Word,
-    ) -> Result<Effect, Fault> {
-        let rt = word.rt();
-        let rd = word.rd();
-        let value = self.reg(rt);
-        let mut effect = Effect::default();
-        match op {
-            Op::Mfc0 => {
-                // Registers 16 to 31 answer in every mode (note 12).
-                if rd < 16 {
-                    self.require_cop0()?;
-                }
-                let read = cop0::read(&self.s, rd).ok_or(Fault::new(Excode::Reserved))?;
-                effect.load = Some(Load::new(rt, read));
-            }
-            Op::Mtc0 => {
-                self.require_cop0()?;
-                cop0::write(&mut self.s, rd, value);
-            }
-            Op::Rfe => {
-                self.require_cop0()?;
-                self.s.sr = cop0::pop_mode(self.s.sr);
-            }
-            Op::Mfc2 => {
-                self.require_cop2()?;
-                effect.load = Some(Load::new(rt, cop2.read_data(rd)));
-            }
-            Op::Cfc2 => {
-                self.require_cop2()?;
-                effect.load = Some(Load::new(rt, cop2.read_control(rd)));
-            }
-            Op::Mtc2 => {
-                self.require_cop2()?;
-                cop2.write_data(rd, value);
-            }
-            Op::Ctc2 => {
-                self.require_cop2()?;
-                cop2.write_control(rd, value);
-            }
-            _ => {
-                self.require_cop2()?;
-                effect.cycles = u32::from(cop2.command(word.command()));
-            }
-        }
-        Ok(effect)
+    /// A jump inside the 256 MiB segment of the delay slot.
+    #[inline]
+    fn jump(&mut self, word: Word) {
+        self.branch(true, (self.s.pc & 0xf000_0000) | (word.target() << 2));
     }
 
     fn require_cop0(&self) -> Result<(), Fault> {
@@ -836,38 +910,12 @@ impl Cpu {
     }
 }
 
-/// Register and immediate arithmetic: destination register and value.
-fn alu(op: Op, word: Word, rs: u32, rt: u32) -> Result<(u8, u32), Fault> {
-    let signed_less = |a: u32, b: u32| u32::from((a as i32) < (b as i32));
-    Ok(match op {
-        Op::Sll => (word.rd(), rt << word.shamt()),
-        Op::Srl => (word.rd(), rt >> word.shamt()),
-        Op::Sra => (word.rd(), ((rt as i32) >> word.shamt()) as u32),
-        Op::Sllv => (word.rd(), rt << (rs & 31)),
-        Op::Srlv => (word.rd(), rt >> (rs & 31)),
-        Op::Srav => (word.rd(), ((rt as i32) >> (rs & 31)) as u32),
-        Op::Add => (word.rd(), add_trapping(rs, rt)?),
-        Op::Addu => (word.rd(), rs.wrapping_add(rt)),
-        Op::Sub => (word.rd(), subtract_trapping(rs, rt)?),
-        Op::Subu => (word.rd(), rs.wrapping_sub(rt)),
-        Op::And => (word.rd(), rs & rt),
-        Op::Or => (word.rd(), rs | rt),
-        Op::Xor => (word.rd(), rs ^ rt),
-        Op::Nor => (word.rd(), !(rs | rt)),
-        Op::Slt => (word.rd(), signed_less(rs, rt)),
-        Op::Sltu => (word.rd(), u32::from(rs < rt)),
-        Op::Addi => (word.rt(), add_trapping(rs, word.simm())?),
-        Op::Addiu => (word.rt(), rs.wrapping_add(word.simm())),
-        Op::Slti => (word.rt(), signed_less(rs, word.simm())),
-        Op::Sltiu => (word.rt(), u32::from(rs < word.simm())),
-        Op::Andi => (word.rt(), rs & word.imm()),
-        Op::Ori => (word.rt(), rs | word.imm()),
-        Op::Xori => (word.rt(), rs ^ word.imm()),
-        Op::Lui => (word.rt(), word.imm() << 16),
-        _ => return Err(Fault::new(Excode::Reserved)),
-    })
+#[inline]
+fn signed_less(a: u32, b: u32) -> u32 {
+    u32::from((a as i32) < (b as i32))
 }
 
+#[inline]
 fn add_trapping(a: u32, b: u32) -> Result<u32, Fault> {
     (a as i32)
         .checked_add(b as i32)
@@ -875,6 +923,7 @@ fn add_trapping(a: u32, b: u32) -> Result<u32, Fault> {
         .ok_or(Fault::new(Excode::Overflow))
 }
 
+#[inline]
 fn subtract_trapping(a: u32, b: u32) -> Result<u32, Fault> {
     (a as i32)
         .checked_sub(b as i32)
@@ -913,6 +962,7 @@ fn divide_unsigned(rs: u32, rt: u32) -> (u32, u32) {
 }
 
 /// Note 4: the register value after `LWL` or `LWR`.
+#[inline]
 fn merge_load(op: Op, address: u32, current: u32, memory: u32) -> u32 {
     if op == Op::Lwl {
         let shift = (3 - (address & 3)) * 8;

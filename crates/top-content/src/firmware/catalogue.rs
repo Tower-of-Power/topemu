@@ -12,6 +12,7 @@ use std::{
 
 use sha1::{Digest, Sha1};
 
+use super::identity::Identity;
 use crate::neogeo::qualify::hex_lower;
 
 #[cfg(test)]
@@ -89,6 +90,16 @@ impl Measured {
             kind: Kind::File,
             bytes: bytes.len() as u64,
             sha1: Sha1::digest(bytes).into(),
+        })
+    }
+
+    /// The measurement of an image that [`super::images::visit`] identified.
+    #[must_use]
+    pub const fn identified(identity: &Identity) -> Self {
+        Self(Image {
+            kind: Kind::File,
+            bytes: identity.size,
+            sha1: identity.sha1,
         })
     }
 
@@ -199,7 +210,7 @@ impl Set {
 
 /// Discovered duplicates are immaterial. An assignment is a single explicit
 /// user choice for a role and cannot be filled from the discovery pool.
-#[derive(Debug, Default)]
+#[derive(Clone, Debug, Default)]
 pub struct Inventory {
     found: BTreeSet<Image>,
     assigned: BTreeMap<&'static str, Image>,
@@ -229,7 +240,7 @@ impl Inventory {
             folder,
             |len| sizes.contains(&len),
             |file| {
-                let measured = Measured::file(file.bytes);
+                let measured = Measured::identified(&file.identity);
                 if accepted.contains(&measured.image()) {
                     self.discover(measured);
                     paths

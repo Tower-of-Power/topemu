@@ -36,12 +36,31 @@ register.
 | `top-psx-spu` | chip | Voices, envelopes, reverb, sound RAM transfers. |
 | `top-psx-cdc` | chip | CD controller registers, queues, commands. |
 | `top-mdec` | chip | Motion decoder. |
-| `top-psx` | family | Kernel-free board: memory map and waits, DMA, timers, interrupts, serial ports, clocks, models, firmware identity. |
-| `top-machine-psx` | machine | The assembly: wiring, scheduling, state adapters, media, launch. It uses the public kernel API. |
+| `top-psx` | family | Kernel-free board: memory map and waits, DMA, timers, interrupts, serial ports, clocks, models, firmware identity, and the common board that joins them to the graphics, sound and motion chips. |
+| `top-machine-psx` | machine | The console: processor and geometry engine, CD controller, sockets and connectors, state adapters, media, launch. It uses the public kernel API. |
 
 `top-disc` and `top-xa-adpcm` are libraries used by the machine and the CD
 controller. The `top-systems` facade re-exports the assembly as `psx` when the
 machine runs.
+
+*Amended 2027-01-01:* the arcade boards with the same chips share the wiring,
+so it moved from the machine to `top-psx` (#5325).
+
+- `top_psx::CommonBoard` holds the memories, the bytes of the program ROM, the
+  processor's peripherals, the graphics, sound and motion chips, the display
+  position and the order of §4. `top-psx` depends on those chips, on the bus
+  interface of `top-r3000` and on `top-time`. It does not depend on the kernel,
+  and no chip depends on it.
+- What only one design has stands behind the trait `top_psx::Endpoint`: disc
+  drive, sockets, second serial port, expansion windows, their interrupt and
+  DMA requests. The board owns its endpoint and knows its type, so there is no
+  dynamic call. It asks for the endpoint's next event once for each stretch of
+  instructions. RAM, the scratchpad and the program ROM never reach it.
+- A machine crate owns the processor with its coprocessors, its endpoint, the
+  saved state, the media and the debugger. Only the console depends on
+  `top-psx-cdc`. An arcade machine has its own endpoint, its own machine tag
+  and its own layouts.
+- Nothing that a program or a state file sees changes.
 
 ### 2. Time
 
@@ -164,7 +183,7 @@ The processor drives the board, one instruction per step.
 *Amended 2027-01-01:* a run without a debugger lets devices fall behind over
 several instructions. They catch up before the processor reaches one of them,
 at the next event of any of them, and at the target of the run. The result of
-items 1 to 6 is the same (crate note 22 of `top-machine-psx`).
+items 1 to 6 is the same (note 22 of `top_psx::board`).
 
 Item 5 is a `choice`: no source orders these units within one system clock.
 Item 1 is `doc (psx-spx)`, and item 2 applies the wait model of

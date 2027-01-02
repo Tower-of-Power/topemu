@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
-//! CP System III, preinstalled cabinet on the Arcade grid.
+//! CP System III on the Arcade grid, preinstalled or with its disc drive.
 //!
 //! ## Register / port map
 //! 05000000/04 JAMMA and CN1, 05000008 coin outputs, 05001000 settings,
@@ -12,13 +12,15 @@
 //!    stay immutable. Only completed operations change the saved XOR patch.
 //! 3. The project diagnostic owns its own timing and plain cartridge. A
 //!    commercial set mounts the security cartridge and key of its recipe.
-//!    A set that installs from a disc has no drive yet and is refused.
+//!    A set that installs from a disc starts with blank SIMMs and needs the
+//!    disc at every start, also after the installation. What the boot ROM
+//!    writes to the SIMMs is the same saved patch as in quirk 2.
 //! 4. The diagnostic has no physical DIP banks. Holding Test at reset
 //!    changes the register-programmed active width on the next scan.
 //!
 //! ## Known unknowns
 //! U-5681/5682 cover bus timing and cartridge behaviour. U-5690 covers
-//! wide geometry. Disc installation is not modelled.
+//! wide geometry. U-5684 covers the controller and the drive.
 //!
 //! ## References
 //! - docs/research/cps3/README.md:69–118,180–225,294–321 (single-source).
@@ -35,14 +37,14 @@ use top_arcade::{
     ScreenOrientation, ScreenSpec, VisibleRect, romset::cps3 as sets,
 };
 use top_arcade_cps3::{Board, CHIP_BYTES, CRYSTAL_HZ, Event, GRID_HZ, HEIGHT, Inputs, WIDE_WIDTH};
-use top_core::{Exec, Execution};
+use top_core::{CdMedia, Exec, Execution};
 use top_state::{StateError, Stateful, xxh64};
 
 pub const MAX_WIDTH: u16 = 496;
 const FIELD: u64 = 2730 * 264;
 pub const DRIVER: DriverInfo = DriverInfo {
     board_id: BoardId::Cps3,
-    epoch: 1,
+    epoch: 2,
     clock: ClockRatio::new(GRID_HZ as u64, 1),
     screen: ScreenSpec {
         width: 546,
@@ -92,28 +94,25 @@ const RETAIL: DriverInfo = DriverInfo {
     ..DRIVER
 };
 
-pub const SFIII3: GameDef = GameDef {
-    title: "Street Fighter III 3rd Strike (Europe, CD)",
-    driver: &RETAIL,
-    set: &sets::SFIII3.set,
-};
-pub const SFIII3N: GameDef = GameDef {
-    title: "Street Fighter III 3rd Strike (Japan, NoCD)",
-    driver: &RETAIL,
-    set: &sets::SFIII3N.set,
-};
-pub const JOJOBA: GameDef = GameDef {
-    title: "JoJo's Bizarre Adventure (Europe, NoCD)",
-    driver: &RETAIL,
-    set: &sets::JOJOBA.set,
-};
-pub const JOJOBAR1: GameDef = GameDef {
-    title: "JoJo's Bizarre Adventure (Europe, CD)",
-    driver: &RETAIL,
-    set: &sets::JOJOBAR1.set,
-};
+/// Every commercial cartridge, in the order of its recipes.
+pub const GAMES: &[GameDef] = &listed::<{ sets::CARTRIDGES.len() }>();
 
-/// The set installs its program from a disc, and there is no drive yet.
+const fn listed<const N: usize>() -> [GameDef; N] {
+    let mut games = [TEST; N];
+    let mut i = 0;
+    while i < N {
+        let cart = &sets::CARTRIDGES[i];
+        games[i] = GameDef {
+            title: cart.title,
+            driver: if cart.fram { &DRIVER } else { &RETAIL },
+            set: &cart.set,
+        };
+        i += 1;
+    }
+    games
+}
+
+/// The set installs its program from a disc.
 #[must_use]
 pub fn needs_disc(game: &GameDef) -> bool {
     game.driver.board_id == BoardId::Cps3 && !game.set.disks.is_empty()
@@ -139,18 +138,23 @@ impl Cabinet {
         game: &'static GameDef,
         regions: &LoadedRegions,
         saves: Saves<'_>,
+        disc: Option<CdMedia>,
     ) -> Result<Box<Self>, StateError> {
         if game.driver.board_id != BoardId::Cps3 {
             return Err(StateError::Identity);
         }
-        if needs_disc(game) {
-            return Err(StateError::IncompatibleOption("CPS-3 disc drive"));
+        if needs_disc(game) != disc.is_some() {
+            return Err(StateError::IncompatibleOption("CPS-3 disc"));
         }
         let mut board = if game.set.set_name == TEST.set.set_name {
             diagnostic::mount(regions)?
         } else {
             retail::mount(game, regions)?
         };
+        let params = Parameters::cps3(game.driver, regions, *board.config(), disc.as_ref());
+        if let Some(media) = disc {
+            board = board.with_disc(media);
+        }
         if saves.eeprom.is_some() || saves.fram.is_some() || saves.simms.is_some() {
             let mut image = board.save_image();
             if let Some(data) = saves.eeprom {
@@ -176,7 +180,7 @@ impl Cabinet {
         }
         Ok(Box::new(Self {
             game,
-            params: Parameters::cps3(game.driver, regions, *board.config()),
+            params,
             board,
             pixels: vec![0; WIDE_WIDTH * HEIGHT].into(),
         }))

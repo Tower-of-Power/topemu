@@ -10,6 +10,7 @@ use top_content::{
     DiscEvidence, DiscFamily, DiscIdentification, ImportOptions, IsoDiagnostic, OperaDiagnostic,
     ResidentDisc, Source, StreamOptions,
     firmware::{
+        identity::local_first,
         images,
         ngcd::{
             self, Board, Cause, Diagnostic, Entry, Region, Request, Resolved, Revision, Role,
@@ -330,14 +331,24 @@ pub(crate) struct ProfileStatus {
     pub universe_cdz_blank_card: bool,
 }
 
+impl ProfileStatus {
+    /// Why it is not known what a game starts with.
+    pub(crate) fn unknown(text: String) -> Self {
+        Self {
+            text,
+            speed: speed_option(None),
+            universe_cdz_blank_card: false,
+        }
+    }
+}
+
 pub(crate) fn profile_status(
     config: &Config,
     key: &str,
     directory: &Path,
     save_dir: &Path,
 ) -> ProfileStatus {
-    let inventory = Inventory::scan(directory);
-    let resolved = resolve(config, key, &inventory);
+    let resolved = resolve_from(config, key, directory);
     let universe_cdz_blank_card = resolved.as_ref().is_ok_and(|resolved| {
         is_universe_cdz(resolved)
             && top_runtime::ngcd_card_is_blank(save_dir, resolved.profile).unwrap_or(false)
@@ -375,8 +386,7 @@ pub(crate) fn stage_universe_card_prep(
     bios_dir: &Path,
     save_dir: PathBuf,
 ) -> Result<PreparedUniverseCardJob, Problem> {
-    let inventory = Inventory::scan(bios_dir);
-    let resolved = resolve(config, key, &inventory)?;
+    let resolved = resolve_from(config, key, bios_dir)?;
     if !is_universe_cdz(&resolved) {
         return Err(Problem::new(
             "Select CDZ and Universe BIOS in Neo Geo CD settings before preparing a card.",
@@ -469,6 +479,16 @@ fn drive_options(config: &Config, key: &str, board: Board, hash: [u8; 32]) -> Ng
             .unwrap_or_default(),
         ..NgcdOptions::default()
     }
+}
+
+/// [`resolve`] with the BIOS folder `directory`. Cloud-only files are read only
+/// when the others are not enough.
+#[expect(clippy::result_large_err, reason = "Cold launch-error path.")]
+fn resolve_from(config: &Config, key: &str, directory: &Path) -> Result<Resolved, Problem> {
+    local_first(
+        || resolve(config, key, &Inventory::scan(directory)),
+        Result::is_ok,
+    )
 }
 
 #[allow(clippy::result_large_err)] // Cold launch-error path.
@@ -720,13 +740,9 @@ pub(crate) fn disc_extension(path: &Path) -> bool {
     })
 }
 
-pub(crate) fn stream_options(folders: &Folders, config: &Config) -> StreamOptions {
+pub(crate) fn stream_options(folders: &Folders) -> StreamOptions {
     StreamOptions {
-        cache_dir: Some(
-            folders
-                .path(DataFolder::Root, config)
-                .join("disc-identities"),
-        ),
+        cache_dir: Some(folders.cache(crate::folders::cache::DISC_IDENTITIES)),
         ..StreamOptions::default()
     }
 }
@@ -736,7 +752,7 @@ pub(crate) fn stream_options(folders: &Folders, config: &Config) -> StreamOption
 pub(crate) fn launch_options(folders: &Folders, config: &Config) -> StreamOptions {
     StreamOptions {
         preload: config.game_preload(),
-        ..stream_options(folders, config)
+        ..stream_options(folders)
     }
 }
 
@@ -813,6 +829,26 @@ pub(crate) struct Candidate {
 }
 
 impl Candidate {
+    /// Look at a disc again, for a launch that used the first look.
+    ///
+    /// # Errors
+    /// Says why the disc cannot be opened now.
+    pub(crate) fn inspect(
+        path: &Path,
+        folders: &Folders,
+        config: &Config,
+    ) -> Result<Self, top_content::DiscError> {
+        let probe = inspect(
+            path,
+            &ImportOptions::new(),
+            &launch_options(folders, config),
+        )?;
+        Ok(Self {
+            path: path.to_owned(),
+            probe,
+        })
+    }
+
     pub(crate) fn open(self, streaming: &StreamOptions) -> Result<Choice, top_content::DiscError> {
         let Inspected {
             preload: _,
@@ -993,9 +1029,8 @@ pub(crate) fn stage(
         problem: Box::new(problem),
     };
     let folder = folders.default_bios();
-    let inventory =
-        Inventory::scan(crate::bios::path(config, crate::bios::FOLDER).unwrap_or(&folder));
-    let resolved = resolve(config, &key, &inventory).map_err(refuse)?;
+    let bios_dir = crate::bios::path(config, crate::bios::FOLDER).unwrap_or(&folder);
+    let resolved = resolve_from(config, &key, bios_dir).map_err(refuse)?;
     let symbols = mounted
         .as_ref()
         .map_or_else(NeoSidecars::default, |choice| {

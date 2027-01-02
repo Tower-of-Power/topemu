@@ -3568,11 +3568,26 @@ dependencies = [
 name = "top-arcade-psikyo-sh2"
 version = "0.1.0"
 dependencies = [
+ "top-audio",
  "top-bus",
  "top-eeprom-93c46",
  "top-sh7604",
  "top-state",
  "top-time",
+ "top-ymf278b",
+]
+
+[[package]]
+name = "top-arcade-psx"
+version = "0.1.0"
+dependencies = [
+ "sha1",
+ "top-bus",
+ "top-dsp16",
+ "top-qsound",
+ "top-state",
+ "top-time",
+ "top-z80",
 ]
 
 [[package]]
@@ -3969,6 +3984,13 @@ dependencies = [
 
 [[package]]
 name = "top-eeprom-93c46"
+version = "0.1.0"
+dependencies = [
+ "top-state",
+]
+
+[[package]]
+name = "top-eeprom-at28c16"
 version = "0.1.0"
 dependencies = [
  "top-state",
@@ -4487,6 +4509,7 @@ dependencies = [
  "sha2 0.10.9",
  "top-aica",
  "top-arcade",
+ "top-arcade-atarisy2",
  "top-arcade-atomiswave",
  "top-arcade-cps1",
  "top-arcade-cps2",
@@ -4496,6 +4519,7 @@ dependencies = [
  "top-arcade-midway",
  "top-arcade-model1",
  "top-arcade-naomi",
+ "top-arcade-psikyo-sh2",
  "top-arcade-system32",
  "top-arm",
  "top-audio",
@@ -5371,7 +5395,14 @@ dependencies = [
 name = "top-psx"
 version = "0.1.0"
 dependencies = [
+ "top-audio",
+ "top-bus",
+ "top-mdec",
+ "top-psx-gpu",
+ "top-psx-spu",
+ "top-r3000",
  "top-state",
+ "top-time",
 ]
 
 [[package]]
@@ -6201,6 +6232,7 @@ name = "top-ym2151"
 version = "0.1.0"
 dependencies = [
  "top-state",
+ "top-synth",
 ]
 
 [[package]]
@@ -6208,6 +6240,7 @@ name = "top-ym2413"
 version = "0.1.0"
 dependencies = [
  "top-state",
+ "top-synth",
 ]
 
 [[package]]

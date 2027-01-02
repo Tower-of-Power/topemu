@@ -32,6 +32,9 @@ pub struct CatalogueEntry {
     pub display: &'static str,
     pub visible_window: &'static str,
     pub evidence: &'static str,
+    /// The jack, from 0, whose second paddle is the one of player one. `None`
+    /// is the usual place, the first paddle.
+    pub player_one_second: Option<usize>,
 }
 
 /// Iterate the full catalogue, including the Kid Vid audio entries.
@@ -57,17 +60,27 @@ fn parse_row(line: &'static str) -> CatalogueEntry {
     let id = next();
     let scheme = (id != "NONE")
         .then(|| Scheme::from_id(id.trim_end_matches('?')).expect("known Atari catalogue scheme"));
+    let ports = [next(), next()];
+    let (console, display, visible_window, evidence) = (next(), next(), next(), next());
     CatalogueEntry {
         sha1,
         sets,
         len,
         scheme,
         scheme_tentative: id.ends_with('?'),
-        ports: [next(), next()],
-        console: next(),
-        display: next(),
-        visible_window: next(),
-        evidence: next(),
+        ports,
+        console,
+        display,
+        visible_window,
+        evidence,
+        player_one_second: evidence
+            .split(';')
+            .find_map(|fact| fact.strip_prefix("p1="))
+            .map(|fact| match fact.split(':').next() {
+                Some("L2") => 0,
+                Some("R2") => 1,
+                _ => panic!("known Atari catalogue paddle"),
+            }),
     }
 }
 
@@ -431,6 +444,40 @@ mod mapper_tests {
             }
         }
         assert_eq!((total, unsupported, audio), (915, 1, 7));
+    }
+
+    /// Issue #5363: these games give player one the second paddle of a pair.
+    #[test]
+    fn a2600_catalogue_names_the_paddle_of_player_one() {
+        let found: alloc::vec::Vec<_> = catalogue()
+            .filter_map(|row| Some((&row.sha1[..8], row.player_one_second?)))
+            .collect();
+        assert_eq!(
+            found,
+            [
+                ("10f66b51", 0),
+                ("1ffe89d7", 0),
+                ("36b9edc7", 0),
+                ("55e98fe1", 1),
+                ("8e83fd77", 0),
+                ("b45582de", 0),
+                ("b89443a0", 0),
+                ("bffb3d41", 0),
+            ]
+        );
+        for row in catalogue() {
+            if let Some(jack) = row.player_one_second {
+                assert!(row.ports[jack].starts_with("PADDLES"), "{}", row.sha1);
+            }
+        }
+    }
+
+    #[test]
+    fn a2600_catalogue_puts_the_light_gun_in_the_left_port_of_sentinel() {
+        let row = lookup_sha1("fcf5f8a7d6e59a339c2002e3d4084d87deb670fe").unwrap();
+        assert_eq!(row.ports, ["LIGHTGUN", "JOYSTICK?"]);
+        let guns = catalogue().filter(|row| row.ports.contains(&"LIGHTGUN"));
+        assert_eq!(guns.count(), 1);
     }
 
     #[test]

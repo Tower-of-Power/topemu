@@ -85,6 +85,7 @@ fn open(id: u64, thread: ThreadId, at: Instant) -> Open {
         started: at,
         resumed: at,
         told: 0,
+        progressed: at,
     }
 }
 
@@ -129,6 +130,30 @@ fn only_the_innermost_step_of_each_thread_is_waited_for() {
 }
 
 #[test]
+fn progress_is_written_once_a_second_and_replaces_the_waiting() {
+    let here = thread::current().id();
+    let other = thread::spawn(|| thread::current().id()).join().unwrap();
+    let start = Instant::now();
+    let mut steps = [open(1, here, start), open(2, other, start)];
+    let told: Vec<_> = (1..=40)
+        .map(|tenth| start + Duration::from_millis(tenth * 100))
+        .filter_map(|now| advance(&mut steps, here, now))
+        .map(|line| line.time.as_secs())
+        .collect();
+    assert_eq!(told, [1, 2, 3, 4]);
+    let lines = waiting(&mut steps, start + Duration::from_secs(5));
+    assert_eq!(names(&lines), [("step 2", 5)]);
+}
+
+#[test]
+fn progress_outside_a_step_writes_nothing() {
+    let other = thread::spawn(|| thread::current().id()).join().unwrap();
+    let start = Instant::now();
+    let late = start + Duration::from_secs(9);
+    assert!(advance(&mut [open(1, other, start)], thread::current().id(), late).is_none());
+}
+
+#[test]
 fn names_read_back() {
     for level in Level::ALL {
         assert_eq!(Level::from_name(level.name()), Some(level));
@@ -143,4 +168,46 @@ fn names_read_back() {
 fn times_are_short() {
     assert_eq!(Took(Duration::from_micros(12_340)).to_string(), "12.3 ms");
     assert_eq!(Took(Duration::from_millis(2_414)).to_string(), "2.41 s");
+}
+
+#[test]
+fn a_window_that_stops_is_written_about_at_growing_intervals() {
+    let (me, began) = (thread::current().id(), Instant::now());
+    let mut beat = Beat {
+        thread: me,
+        at: began,
+        told: 0,
+    };
+    let mut after = |open: &[Open], seconds| {
+        silent(Some(&mut beat), open, began + Duration::from_secs(seconds))
+            .map(|time| time.as_secs())
+    };
+    assert_eq!(after(&[], 1), None);
+    assert_eq!(after(&[], 2), Some(2));
+    assert_eq!(after(&[], 3), None);
+    // A step on the same thread tells more than the silence does.
+    assert_eq!(after(&[open(1, me, began)], 6), None);
+    assert_eq!(after(&[], 7), Some(7));
+    assert_eq!(after(&[], 9), None);
+    assert_eq!(silent(None, &[], began), None);
+}
+
+#[test]
+fn an_address_shows_neither_a_query_nor_a_login() {
+    for (url, shown) in [
+        (
+            "https://example.org/a/b.png?u=someone&t=secret",
+            "https://example.org/a/b.png",
+        ),
+        (
+            "https://someone:secret@example.org/a@b",
+            "https://example.org/a@b",
+        ),
+        ("https://someone:secret@example.org", "https://example.org"),
+        ("https://example.org/#secret", "https://example.org/"),
+        ("someone:secret@example.org", "example.org"),
+        ("", ""),
+    ] {
+        assert_eq!(Address(url).to_string(), shown);
+    }
 }

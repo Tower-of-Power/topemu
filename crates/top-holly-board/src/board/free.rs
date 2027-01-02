@@ -12,16 +12,16 @@
 //!
 //! ## Accesses that do not touch
 //!
-//! Firmware and games wait in loops that read a device and change nothing. Two
-//! such reads, of up to one word, leave [`FreePart::touched`] false. Everything
+//! Firmware and games wait in loops that read a device and change nothing.
+//! Three such reads, of up to one word, leave [`FreePart::touched`] false. Everything
 //! that is not in this list touches, and so does every write to a device.
 //!
 //! 1. **Boot window in read-array mode.** While
 //!    [`BoardEndpoints::boot_reads_array`] holds, the window is memory: no clock
 //!    changes what it gives, and a read changes nothing. A read on the bus also
 //!    needs the G1 bus free, because the ROM is closed while the drive's DMA
-//!    runs and a read then raises an error. A fetch that the instruction cache
-//!    covers does not go out on the bus.
+//!    runs and a read then raises an error. An access that a cache covers does
+//!    not go out on the bus, so neither condition counts for it.
 //! 2. **`SPG_STATUS`.** The register is the raster position compared with other
 //!    registers, and reading it changes nothing. So the raster alone comes up to
 //!    the present. That is invisible as long as it stays before
@@ -30,14 +30,22 @@
 //!    scheduler's count rises, so the point keeps its tick. A scheduler that
 //!    runs the raster event at its tick is always before it. When the raster
 //!    would reach the point, the read counts as a device access.
+//! 3. **`SB_ISTNRM`.** Its bits change only when an interrupt is raised or an
+//!    external line moves. The raster and the render do that at a point of their
+//!    own, the endpoints at [`BoardEndpoints::next_event_at`] or in an access.
+//!    So nothing has to come up to the present, and the read counts as a device
+//!    access when one of these points is not ahead.
+//!
+//! The registers of items 2 and 3 are the ones that [`top_holly::poll`] names.
 
 use top_holly::bus_dma::Channel;
-use top_holly::core_regs::{FB_R_CTRL, FbRCtrl, SPG_STATUS};
+use top_holly::core_regs::{FB_R_CTRL, FbRCtrl};
+use top_holly::poll;
 use top_holly::sb::Interrupts;
 use top_sh7750::chip::{BURST, External, Owed};
 use top_sh7750::cpu::Event;
 
-use super::{HollyBoard, HollyBus, TA_DMA_CHANNEL, low_bytes};
+use super::{HollyBoard, HollyBus, TA_DMA_CHANNEL, boot_content};
 use crate::endpoints::BoardEndpoints;
 use crate::map::{Target, decode};
 use crate::profile::{BoardClocks, BoardProfile};
@@ -188,19 +196,29 @@ impl HollyBus {
         saturated(pixels)
     }
 
+    /// Whether no interrupt can have been raised since the clocks in `free`.
+    fn before_event<E: BoardEndpoints>(&self, free: &FreeClocks<'_>, endpoints: &E) -> bool {
+        let pixels = self.now.saturating_sub(*free.raster) / self.pixel_ticks();
+        let render = self.now / self.profile.clocks.bus_ticks;
+        let passed = render.saturating_sub(*free.render);
+        saturated(pixels) < self.spg.clocks_to_event(&self.core)
+            && self
+                .render
+                .next_event()
+                .is_none_or(|left| saturated(passed) < left)
+            && endpoints.next_event_at().is_none_or(|at| self.now < at)
+    }
+
     /// Brings the raster alone up to the present. Returns false, with nothing
     /// done, when an interrupt can be due on the way.
     fn settle_raster(&mut self, free: &mut FreeClocks<'_>) -> bool {
         let before = *free.raster;
         let pixels = self.take_pixels(free);
-        if pixels >= self.spg.clocks_to_event(&self.core) {
+        let advanced = self.spg.advance_before_event(&self.core, pixels);
+        if !advanced {
             *free.raster = before;
-            return false;
         }
-        let mut raised = Interrupts::default();
-        self.spg.advance(&self.core, &mut raised, pixels);
-        debug_assert_eq!(raised, Interrupts::default(), "before the next event");
-        true
+        advanced
     }
 }
 
@@ -244,50 +262,65 @@ impl<E: BoardEndpoints> FreeExternal<'_, '_, E> {
         }
     }
 
-    /// A read of up to one word. `cached` tells that the instruction cache
-    /// covers it.
-    fn read<const N: usize>(&mut self, address: u32, cached: bool) -> [u8; N] {
+    /// A read of up to one word.
+    fn read<const N: usize>(&mut self, address: u32) -> [u8; N] {
         match decode(address, &self.bus.profile) {
             Target::MainRam(_) | Target::Texture64(_) | Target::Texture32(_) => {}
             Target::Boot(at)
-                if self.endpoints.boot_reads_array()
-                    && (cached || !self.bus.bus_dma.busy(Channel::Drive)) =>
+                if self.endpoints.boot_reads_array() && !self.bus.bus_dma.busy(Channel::Drive) =>
             {
-                let width = u8::try_from(N).unwrap_or(4);
-                return low_bytes(self.endpoints.peek_boot(at, width));
+                return boot_content(at, self.endpoints);
             }
             // After a device access of this part everything is up to date, and
             // the pixel clock can be another one.
             Target::GraphicsCore(at)
-                if at & !3 == SPG_STATUS
+                if poll::graphics_core(at)
                     && (self.pixel.is_some() || self.bus.settle_raster(&mut self.free)) => {}
+            Target::SystemBus(at)
+                if poll::system_bus(at)
+                    && (self.pixel.is_some()
+                        || self.bus.before_event(&self.free, self.endpoints)) => {}
             _ => self.reach_device(),
         }
         self.bus.read(address, self.endpoints)
+    }
+
+    /// A read of up to one word that a cache covers.
+    fn read_cached<const N: usize>(&mut self, address: u32) -> [u8; N] {
+        match decode(address, &self.bus.profile) {
+            Target::Boot(at) => boot_content(at, self.endpoints),
+            _ => self.read(address),
+        }
     }
 }
 
 impl<E: BoardEndpoints> External for FreeExternal<'_, '_, E> {
     fn read8(&mut self, address: u32) -> u8 {
-        u8::from_le_bytes(self.read(address, false))
+        u8::from_le_bytes(self.read(address))
     }
 
     fn read16(&mut self, address: u32) -> u16 {
-        u16::from_le_bytes(self.read(address, false))
+        u16::from_le_bytes(self.read(address))
     }
 
     fn fetch_cached16(&mut self, address: u32) -> u16 {
-        if matches!(decode(address, &self.bus.profile), Target::Boot(_))
-            && !self.endpoints.boot_reads_array()
-        {
-            self.reach_device();
-            return self.bus.fetch_cached16(address, self.endpoints);
-        }
-        u16::from_le_bytes(self.read(address, true))
+        u16::from_le_bytes(self.read_cached(address))
+    }
+
+    fn read_cached8(&mut self, address: u32) -> u8 {
+        u8::from_le_bytes(self.read_cached(address))
+    }
+
+    fn read_cached16(&mut self, address: u32) -> u16 {
+        u16::from_le_bytes(self.read_cached(address))
+    }
+
+    fn read_cached32(&mut self, address: u32) -> u32 {
+        u32::from_le_bytes(self.read_cached(address))
     }
 
     fn read32(&mut self, address: u32) -> u32 {
-        u32::from_le_bytes(self.read(address, false))
+        u32::from_le_bytes(self.read(address))
     }
 
     fn read_burst(&mut self, address: u32) -> [u8; BURST] {

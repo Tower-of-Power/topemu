@@ -458,7 +458,7 @@ fn firmware(start: &StartRequest<'_>, slot: Slot) -> Result<(Vec<u8>, ImageInUse
         .chosen_firmware(slot)
         .or_else(|| {
             Some(
-                Folder::scan(start.firmware)
+                Folder::scan_for(start.firmware, &[slot])
                     .ok()?
                     .detected(slot)?
                     .path

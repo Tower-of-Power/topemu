@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 //! User-selected desktop paths. The locator always lives under Documents,
 //! so moving the configuration directory cannot strand its own setting.
+pub(crate) mod cache;
 mod migration;
 
 use serde::{Deserialize, Serialize};
@@ -37,6 +38,8 @@ pub(crate) struct Folders {
     legacy: PathBuf,
     overrides: BTreeMap<String, PathBuf>,
     legacy_only: bool,
+    /// Where this machine keeps what the app can make again.
+    cache: Option<PathBuf>,
 }
 
 impl Folders {
@@ -47,6 +50,7 @@ impl Folders {
             legacy,
             overrides,
             legacy_only: false,
+            cache: None,
         })
     }
 
@@ -56,6 +60,7 @@ impl Folders {
             legacy: root,
             overrides: BTreeMap::new(),
             legacy_only: true,
+            cache: None,
         }
     }
 
@@ -419,15 +424,16 @@ fn documents_root(
 /// Resolve headless paths through the same folder locator as desktop.
 /// `TOP_DATA_DIR` supplies an isolated locator root for unattended runs.
 pub(crate) fn headless_folders() -> io::Result<Folders> {
-    let base = match std::env::var_os("TOP_DATA_DIR") {
-        Some(base) => PathBuf::from(base),
-        None => documents_root(
-            std::env::consts::OS,
-            std::env::var_os("HOME").map(PathBuf::from),
-            top_platform_sdl::documents_folder(),
-        )?,
-    };
-    Folders::load(base.clone(), base)
+    if let Some(base) = std::env::var_os("TOP_DATA_DIR").map(PathBuf::from) {
+        return Folders::load(base.clone(), base);
+    }
+    let base = documents_root(
+        std::env::consts::OS,
+        std::env::var_os("HOME").map(PathBuf::from),
+        top_platform_sdl::documents_folder(),
+    )?;
+    let cache = crate::desktop::cache_directory().ok();
+    Ok(Folders::load(base.clone(), base)?.with_cache(cache))
 }
 
 pub(crate) fn headless_saves(config: Option<&Config>) -> io::Result<PathBuf> {

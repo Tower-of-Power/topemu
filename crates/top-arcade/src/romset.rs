@@ -5,13 +5,16 @@
 //! grouping. Fill ends the chain.
 //! The high-water mark of the cursor is the exact file length.
 
+pub mod atarisy2;
 pub mod atomiswave;
+pub mod capcom_zn;
 pub mod cps1;
 pub mod cps2;
 pub mod cps3;
 pub mod irem_m52;
 pub mod midway;
 pub mod naomi;
+pub mod psikyo_sh2;
 pub mod system32;
 
 use alloc::{collections::BTreeMap, vec, vec::Vec};

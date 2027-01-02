@@ -234,6 +234,16 @@ pub trait CodeMemoryPolicy {
         true
     }
 
+    /// Returns `true` if a data read of up to one word at `phys_addr`, an
+    /// address of [`Self::is_mmio`], changes nothing in the device and gives
+    /// the board no work. The block goes on after such a read. An instruction
+    /// that also writes to external memory ends it all the same.
+    ///
+    /// Defaults to `false` (fail-safe: every device access ends the block).
+    fn is_free_read(&self, _phys_addr: u32) -> bool {
+        false
+    }
+
     /// Canonicalises a 29-bit external physical address for code-page tracking
     /// and surgical invalidation so mirror aliases of the same backing RAM
     /// (such as Dreamcast Area 3's 4× 16 MiB mirrors `0x0C00_0000..=0x0FFF_FFFF`)
@@ -252,6 +262,10 @@ impl<F: CodeMemoryPolicy + ?Sized> CodeMemoryPolicy for &F {
 
     fn is_mmio(&self, phys_addr: u32) -> bool {
         (**self).is_mmio(phys_addr)
+    }
+
+    fn is_free_read(&self, phys_addr: u32) -> bool {
+        (**self).is_free_read(phys_addr)
     }
 
     fn canonical_phys(&self, phys_addr: u32) -> u32 {
@@ -310,14 +324,15 @@ pub struct Sh4PlayConfig {
 }
 
 impl Sh4PlayConfig {
-    /// Default configuration for SH-4 Play execution: enabled, 4096-entry LRU
+    /// Default configuration for SH-4 Play execution: enabled, 16,384-entry LRU
     /// cache, 32-instruction basic blocks, idle-loop collapse and direct-RAM
-    /// fast memory enabled.
+    /// fast memory enabled. One second of a game can use almost 20,000 blocks
+    /// (`docs/research/dc/performance.md`, "Size of the block cache").
     #[must_use]
     pub const fn new() -> Self {
         Self {
             enabled: true,
-            cache_capacity: 4096,
+            cache_capacity: 1 << 14,
             eviction_policy: EvictionPolicy::Lru,
             max_block_instructions: MAX_BLOCK_OPS,
             allow_idle_collapse: true,
