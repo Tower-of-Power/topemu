@@ -39,6 +39,7 @@ use top_pvr2_format::region::{RegionControl, RegionEntry};
 use crate::cache::TextureCache;
 use crate::frame::into;
 use crate::isp::{PIXELS, Tile};
+use crate::passes::Layers;
 use crate::scale::Scaler;
 use crate::scene::{Regions, Registers, Snapshot};
 use crate::shade::Accumulators;
@@ -286,6 +287,7 @@ pub struct Canvas {
     entries: u32,
     tile: Tile,
     buffers: [Accumulators; PIXELS],
+    layers: Layers,
     /// Set while the buffers have a picture to write.
     picture: Option<RegionControl>,
 }
@@ -297,6 +299,7 @@ impl Default for Canvas {
             entries: 0,
             tile: Tile::default(),
             buffers: [Accumulators::default(); PIXELS],
+            layers: Layers::default(),
             picture: None,
         }
     }
@@ -366,10 +369,10 @@ impl Canvas {
             translucent_volumes,
             punch_through,
         ] = region.lists;
-        let (tile, buffers) = (&mut self.tile, &mut self.buffers);
+        let (tile, buffers, layers) = (&mut self.tile, &mut self.buffers, &mut self.layers);
         tile.begin(snapshot, region);
         tile.opaque(snapshot, opaque);
-        tile.punch_through_inner(snapshot, punch_through, cache.as_deref_mut());
+        tile.punch_through_inner(snapshot, punch_through, layers, cache.as_deref_mut());
         tile.volumes(snapshot, opaque_volumes);
         tile.shade_inner(snapshot, buffers, cache.as_deref_mut());
         if snapshot.pre_sorted(region) {
@@ -379,6 +382,7 @@ impl Canvas {
                 snapshot,
                 [translucent, translucent_volumes],
                 buffers,
+                layers,
                 cache,
             );
         }
