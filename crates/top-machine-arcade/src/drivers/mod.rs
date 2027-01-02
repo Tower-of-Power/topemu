@@ -226,6 +226,8 @@ impl ArcadeMachine {
             Self::Cps3(c) => c.board.balanced(),
             Self::System32(c) => c.board.balanced(),
             Self::PsikyoSh2(c) => c.board.balanced(),
+            Self::Atomiswave(c) => c.balanced(),
+            Self::Naomi(c) => c.balanced(),
             _ => false,
         }
     }

@@ -14,6 +14,7 @@ workspace = true
 top-aica = { path = "../top-aica" }
 top-arm = { path = "../top-arm" }
 top-audio = { path = "../top-audio" }
+top-block = { path = "../top-block" }
 top-holly = { path = "../top-holly" }
 top-maple = { path = "../top-maple" }
 top-pvr2 = { path = "../top-pvr2" }
@@ -29,6 +30,7 @@ deps = [
     "top-aica",
     "top-arm",
     "top-audio",
+    "top-block",
     "top-holly",
     "top-maple",
     "top-pvr2",

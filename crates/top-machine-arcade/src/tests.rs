@@ -43,6 +43,60 @@ fn run(system: &mut System<Arcade>, until: u64) -> Output {
     output
 }
 
+/// Runs a machine with the proved paths of Balanced beside one without them, to
+/// cuts at uneven distances, and returns the first. Both must give the same
+/// picture and sound and end in the same state. On the way the first one takes
+/// over a state of the other, and leaves Balanced for a while.
+fn run_balanced_beside_exact(boot: &dyn Fn() -> System<Arcade>, until: u64) -> System<Arcade> {
+    const CORE: u64 = top_arcade_naomi::io::CORE_PERIOD;
+    let save = |system: &System<Arcade>| {
+        let mut scratch = system.state_scratch();
+        let (size, count) = system.arcade_file_requirements(&mut scratch).unwrap();
+        let mut file = vec![0; size];
+        let len = system
+            .arcade_save_file(&mut file, &mut scratch, &[])
+            .unwrap();
+        file.truncate(len);
+        (file, count)
+    };
+    let compare = |blocks: &System<Arcade>, model: &System<Arcade>, cut: u64| {
+        let (file, count) = save(model);
+        let (found, _) = save(blocks);
+        let differ = found.iter().zip(&file).position(|(a, b)| a != b);
+        assert_eq!((differ, found.len()), (None, file.len()), "state at {cut}");
+        (file, count)
+    };
+    let mut model = boot();
+    let mut blocks = boot();
+    let slices = [
+        until / 5,
+        1,
+        977 * CORE,
+        CORE,
+        until / 9,
+        3 * CORE + 1,
+        12_345 * CORE,
+    ];
+    let (mut cut, mut turn) = (0, 0);
+    while cut < until {
+        blocks.arcade_set_balanced(turn % 7 != 5).unwrap();
+        cut = until.min(cut + slices[turn % 7]);
+        let expected = run(&mut model, cut);
+        // The pictures are too large to print.
+        assert!(run(&mut blocks, cut) == expected, "output up to {cut}");
+        if turn == 2 {
+            let (file, count) = compare(&blocks, &model, cut);
+            let mut scratch = blocks.state_scratch();
+            blocks
+                .arcade_load_file(&file, &mut scratch, &mut Directory::new(count))
+                .unwrap();
+        }
+        turn += 1;
+    }
+    compare(&blocks, &model, cut);
+    blocks
+}
+
 #[test]
 fn arcade_tick_splits_preserve_samples_frames_and_controls() {
     let mut system = boot(0, None).unwrap();

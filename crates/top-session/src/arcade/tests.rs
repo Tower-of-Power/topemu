@@ -756,6 +756,22 @@ fn psikyo_balanced_is_the_same_machine() {
     balanced_keeps_picture_sound_state_and_identity(psikyo_session, 1 | 256, up);
 }
 
+/// The program writes the boot flash that it runs from, then counts in the
+/// battery memory.
+#[test]
+fn atomiswave_balanced_is_the_same_machine() {
+    let game = REGISTRY.game("aw_diag").unwrap();
+    let regions = atomiswave_counter();
+    let boot = || ArcadeSession::boot(game, &regions, &[1], None, NonZeroU64::MIN).unwrap();
+    balanced_keeps_picture_sound_state_and_identity(boot, 0x353, 0x155);
+}
+
+#[test]
+fn naomi_balanced_is_the_same_machine() {
+    let held = u32::from(CabinetSwitches::COIN1) | 1 << 8;
+    balanced_keeps_picture_sound_state_and_identity(naomi_session, held, 1 | 1 << 4);
+}
+
 #[test]
 fn a_board_without_proved_paths_offers_no_other_profile() {
     let mut session = boot(&[0]).unwrap();

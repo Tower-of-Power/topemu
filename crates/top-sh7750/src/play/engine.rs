@@ -544,6 +544,7 @@ impl Sh4PlayEngine {
             external,
             policy,
             linked: false,
+            exact_access_pairs: false,
         }
     }
 
@@ -672,6 +673,7 @@ impl<E: External + ?Sized, F: CodeMemoryPolicy> BlockScheduler for Sh4BlockExecu
             external: &mut slow,
             policy: &self.policy,
             linked: false,
+            exact_access_pairs: false,
         };
         fast.advance_idle(hint, cycles_skipped, budget)
     }
@@ -693,6 +695,7 @@ impl<E: External + ?Sized, F: CodeMemoryPolicy> BlockScheduler for Sh4BlockExecu
             external: &mut slow,
             policy: &self.policy,
             linked: false,
+            exact_access_pairs: false,
         };
         fast.execute_block(key, budget)
     }
@@ -709,6 +712,7 @@ impl<E: External + ?Sized, F: CodeMemoryPolicy> BlockScheduler for Sh4BlockExecu
             external: &mut slow,
             policy: &self.policy,
             linked: false,
+            exact_access_pairs: false,
         };
         fast.step_exact_fallback(reason, budget)
     }
@@ -727,6 +731,7 @@ pub struct Sh4FastBlockExecutor<
     external: &'a mut E,
     policy: F,
     linked: bool,
+    exact_access_pairs: bool,
 }
 
 fn preflight_fetch_impl<F: CodeMemoryPolicy>(
@@ -892,6 +897,54 @@ impl<E: FastMemoryBus + ?Sized, F: CodeMemoryPolicy> Sh4FastBlockExecutor<'_, E,
         self
     }
 
+    /// Ends a block before an instruction whose two accesses can reach a device
+    /// (header of [`crate::play`], "Two accesses in one instruction"). For a
+    /// board that does work between the parts of an instruction.
+    #[must_use]
+    pub const fn exact_access_pairs(mut self) -> Self {
+        self.exact_access_pairs = true;
+        self
+    }
+
+    /// Whether `op` needs the exact parts: it makes two accesses, and one of
+    /// them can reach a device. An address in translated memory counts as one.
+    fn needs_exact_parts(&self, op: Op, word: u16) -> bool {
+        if !self.exact_access_pairs {
+            return false;
+        }
+        let regs = &self.chip.cpu.regs;
+        let (n, m) = (decode::n(word), decode::m(word));
+        // The second pointer is the first one, moved on, when both are the same
+        // register.
+        let pair = |size| {
+            let second = if m == n { size } else { 0 };
+            (regs.r[n], regs.r[m].wrapping_add(second), false)
+        };
+        let (first, second, writes) = match op {
+            Op::AndByte | Op::OrByte | Op::XorByte => {
+                let at = regs.gbr.wrapping_add(regs.r[0]);
+                (at, at, true)
+            }
+            Op::TasB => (regs.r[n], regs.r[n], true),
+            Op::MacL => pair(4),
+            Op::MacW => pair(2),
+            _ => return false,
+        };
+        let on_chip = &self.chip.on_chip;
+        let device = |address: u32| {
+            match address >> 29 {
+                4 | 5 => {}
+                7 => return true,
+                _ if on_chip.cache.ram_offset(address).is_some() => return false,
+                _ if on_chip.mmu.on() => return true,
+                _ => {}
+            }
+            let external = address & EXTERNAL_MASK;
+            self.policy.is_mmio(external) && (writes || !self.policy.is_free_read(external))
+        };
+        device(first) || device(second)
+    }
+
     /// Executes one pre-decoded straight-line instruction inside a block.
     #[allow(clippy::too_many_lines)]
     fn exec_decoded_op(
@@ -1006,7 +1059,7 @@ impl<E: FastMemoryBus + ?Sized, F: CodeMemoryPolicy> Sh4FastBlockExecutor<'_, E,
             }
             OpKind::Memory | OpKind::ModeMemory | OpKind::CacheBlock => {
                 let worst = issue + ENTRY_CLOCKS;
-                if remaining_cycles < issue {
+                if remaining_cycles < issue || self.needs_exact_parts(dop.op, dop.word) {
                     return OpControl::Stop(BlockExit::BudgetExhausted);
                 }
                 if remaining_cycles < worst {
@@ -1121,7 +1174,10 @@ impl<E: FastMemoryBus + ?Sized, F: CodeMemoryPolicy> Sh4FastBlockExecutor<'_, E,
             base_cost
         };
 
-        if remaining_cycles < base_cost || remaining_insns == 0 {
+        if remaining_cycles < base_cost
+            || remaining_insns == 0
+            || self.needs_exact_parts(pair.slot.op, pair.slot.word)
+        {
             return BlockExit::BudgetExhausted;
         }
         if remaining_cycles < worst_cost || remaining_insns < 2 {

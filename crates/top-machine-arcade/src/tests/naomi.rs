@@ -16,7 +16,7 @@
 //! - the external RAM of the MIE (`mie_ram`),
 //! - channel 2 DMA transfers in a row (`channel_2`).
 
-use super::{Output, run};
+use super::{Output, run, run_balanced_beside_exact};
 use crate::{
     Arcade, ArcadeExt, ArcadeMachine, BoardId, CabinetInput, CabinetSwitches as Switch, ChdEntry,
     ChdKind, GameDef, LoadOp, LoadedRegions, PlayerInput as Player, REGISTRY, RegionId, RomEntry,
@@ -60,6 +60,7 @@ use top_maple::frame::Command;
 use top_state::{StateError, file::Directory};
 use top_time::Time;
 
+pub(super) mod blocks;
 mod cart_cipher;
 mod cart_m2;
 pub(super) mod channel_2;
