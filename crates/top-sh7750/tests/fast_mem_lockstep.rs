@@ -664,6 +664,21 @@ struct PlaySubject {
     longest_run: u64,
 }
 
+impl PlaySubject {
+    /// Runs one step in its exact parts, as a board does when a block consumes
+    /// nothing.
+    fn run_parts(&mut self) -> Event {
+        loop {
+            let (event, _) =
+                self.engine
+                    .step_part_with_policy(&mut self.chip, &mut self.mem, &FastPolicy);
+            if let Some(event) = event {
+                return event;
+            }
+        }
+    }
+}
+
 impl LockstepSubject for PlaySubject {
     type Input = Input;
     type Error = Infallible;
@@ -679,6 +694,7 @@ impl LockstepSubject for PlaySubject {
         self.engine.set_forced_fallback(reason);
     }
 
+    #[allow(clippy::too_many_lines)]
     fn run_to_horizon(&mut self, budget: BlockBudget) -> Result<StepTrace, Self::Error> {
         let mut remaining_cycles = budget.max_cycles;
         let mut remaining_insns = budget.max_instructions;
@@ -737,7 +753,30 @@ impl LockstepSubject for PlaySubject {
                 _ => {}
             }
             if outcome.cycles_consumed == 0 && outcome.instructions_retired == 0 {
-                break;
+                // The block starts with an instruction that needs the exact
+                // parts, or the budget is at its end.
+                let (cost, insns) = predict_exact_step_cost(&self.chip, &self.mem);
+                if cost > remaining_cycles || insns > remaining_insns {
+                    break;
+                }
+                let event = self.run_parts();
+                let used = u64::from(self.chip.cpu.clocks());
+                match event {
+                    Event::Executed | Event::Slept => remaining_insns -= 1,
+                    Event::ExecutedPair => remaining_insns -= 2,
+                    Event::Exception(exc) | Event::Blocked(exc) => {
+                        exceptions.push(ExceptionEvent {
+                            cycle: self.cycles,
+                            vector: exc.code(),
+                            fault_address: is_addr_exc(exc).then_some(u64::from(self.chip.cpu.tea)),
+                        });
+                        remaining_insns -= 1;
+                    }
+                    Event::Asleep | Event::Unimplemented(_) => break,
+                }
+                self.cycles += used;
+                remaining_cycles -= used;
+                continue;
             }
             self.cycles += outcome.cycles_consumed;
             remaining_cycles -= outcome.cycles_consumed;
