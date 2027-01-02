@@ -15,7 +15,7 @@ use top_core::{
     arcade::{
         GameDef, LoadOp, LoadedRegions, REGISTRY, RegionId, RomEntry, RomFlags, RomRegion,
         RomSetDef, Signature, assemble_regions,
-        drivers::psikyo_sh2::DIAGNOSTIC as PSIKYO,
+        drivers::psikyo_sh2::{DIAGNOSTIC as PSIKYO, MJGTASTE_DRIVER},
         romset::{
             atomiswave as aw_sets,
             cps3::CARTRIDGES,
@@ -176,6 +176,21 @@ pub(crate) fn psikyo() -> Start {
     let program = diagnostic_program();
     let regions = assembled(PSIKYO.set, &[("program", program.as_slice())]);
     with_regions(&PSIKYO, regions, vec![1], descriptor(&PSIKYO))
+}
+
+/// The same program in the cabinet of G-Taste with a Mahjong panel.
+pub(crate) fn mahjong() -> Start {
+    static G_TASTE: GameDef = GameDef {
+        title: "Mahjong panel",
+        driver: &MJGTASTE_DRIVER,
+        set: &RomSetDef {
+            set_name: "mjgtaste",
+            ..*PSIKYO.set
+        },
+    };
+    let program = diagnostic_program();
+    let regions = assembled(G_TASTE.set, &[("program", program.as_slice())]);
+    with_regions(&G_TASTE, regions, vec![0], descriptor(&G_TASTE))
 }
 
 /// A NAOMI whose firmware is no program.

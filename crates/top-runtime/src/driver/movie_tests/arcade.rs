@@ -11,6 +11,7 @@ use sha2::{Digest as _, Sha256};
 use top_host_api::{
     DeviceInput, DevicePath, ExecutionProfile, SaveId,
     clock::{ClockChoice, HostInstant},
+    keys::KeySet,
 };
 use top_session::arcade::{BOOT_FLASH, CART_SERIAL, CPS3_SIMMS, EEPROM, MIE_EEPROM, NVRAM};
 
@@ -19,8 +20,8 @@ use crate::{
     family::arcade::{
         Console as Cabinet, Start,
         fixtures::{
-            atomiswave, atomiswave_with, cps3_diagnostic, cps3_disc, naomi, naomi_cartridge,
-            psikyo, synthetic_system32, test_board,
+            atomiswave, atomiswave_with, cps3_diagnostic, cps3_disc, mahjong, naomi,
+            naomi_cartridge, psikyo, synthetic_system32, test_board,
         },
     },
     movie::recorded_profile,
@@ -173,6 +174,39 @@ fn arcade_movies_replay_on_each_board_and_a_lost_coin_diverges() {
             panic!("{name}: the coin must change the state, not {event:?}");
         };
         assert_eq!(error.at, movie.anchors[1].at, "{name}");
+    }
+}
+
+/// Two keys of the Mahjong panel go down after the first field and up after the
+/// third one. A key that stays up or down in the log changes the machine.
+#[test]
+fn a_movie_replays_the_keys_of_a_mahjong_panel() {
+    let clock = VirtualClock::default();
+    let start = mahjong();
+    let panel = DevicePath::port(0);
+    let (both, none) = (KeySet::EMPTY.with(0).with(18), KeySet::EMPTY);
+    let make = |pressed: KeySet, released: KeySet| {
+        let mut game = rig(&clock, start.boot(None).unwrap(), None);
+        record(&mut game, false);
+        for (down, fields) in [(none, 1), (pressed, 2), (released, 2)] {
+            let kind = HostEventKind::Keys { path: panel, down };
+            let event = HostEvent { at: None, kind };
+            game.driver.command(Command::Input(event)).unwrap();
+            let ports = game.driver.session.core().ports();
+            assert_eq!(ports.key_state(panel), Some(down));
+            game.run(fields);
+        }
+        let end = game.driver.session.state_hash().unwrap();
+        let movie = game.stop();
+        (BenchMovie::decode(&movie.encode().unwrap()).unwrap(), end)
+    };
+    let (mut movie, end) = make(both, none);
+    let rebuilt = start.rebuild(&movie, None).unwrap();
+    assert_eq!(played(&movie, rebuilt), (REPRODUCED, end));
+    for (pressed, released) in [(none, none), (both, both)] {
+        movie.log = make(pressed, released).0.log;
+        let (event, _) = played(&movie, start.rebuild(&movie, None).unwrap());
+        assert!(matches!(event, MovieEvent::Diverged(_)), "{event:?}");
     }
 }
 
