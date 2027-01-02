@@ -55,7 +55,8 @@
 //!    green, and 470 and 220 Ω two bits of blue. The sprite PROM has red and
 //!    blue exchanged, and a 470 Ω load on each gun.
 //! 9. **Alpha One.** 28 KiB of program, 4 KiB of work RAM and 128 sprites with
-//!    three bits for each pixel, where the third ROM is the high plane. All
+//!    three bits for each pixel, where the third ROM is the high plane. The
+//!    last 80 sprites are one group for the order of quirk 5. All
 //!    lines of the text except the first 64 scroll. The mountains and the
 //!    hills are star fields of 128 lines without a colour below, and there is
 //!    no city. The picture has 256 lines from line 16. DIP switch 2 does not
@@ -363,7 +364,8 @@ fn text(hw: &Hardware, art: &Art, line: usize, pens: &mut Line) {
 }
 
 fn sprites(hw: &Hardware, art: &Art, line: usize, pens: &mut Line) {
-    for group in hw.sprites.bytes()[..art.layout.table].chunks_exact(0x40) {
+    let (first, last) = hw.sprites.bytes()[..art.layout.table].split_at(0xc0);
+    for group in first.chunks_exact(0x40).chain([last]) {
         for sprite in group.chunks_exact(4).rev() {
             let &[y, attribute, code, x] = sprite else {
                 continue;

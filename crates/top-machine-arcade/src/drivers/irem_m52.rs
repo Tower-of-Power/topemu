@@ -64,7 +64,7 @@ use top_core::{Exec, Execution};
 use top_state::{Pod, StateError, Stateful};
 
 pub use top_arcade_irem_m52::{FRAME_TICKS, samples};
-pub const EPOCH: u32 = 1;
+pub const EPOCH: u32 = 2;
 
 macro_rules! switch {
     ($key:literal, $mask:literal, $default:literal, $($name:literal = $bits:literal),+) => {

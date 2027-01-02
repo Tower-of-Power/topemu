@@ -188,7 +188,7 @@ fn irem_m52_board_and_file_identity() {
     let game = REGISTRY.game("m52_diag").unwrap();
     assert_eq!(game.driver.board_id as u16, 13);
     assert_eq!(game.driver.board_id.key(), "irem_m52");
-    assert_eq!(game.driver.epoch, 1);
+    assert_eq!(game.driver.epoch, 2);
     let [main, sound, vector, colour] = irem_m52::diagnostic_programs();
     let regions = assemble_regions(
         &REGISTRY.resolve(game.set).unwrap(),
@@ -225,7 +225,7 @@ fn irem_m52_board_and_file_identity() {
             u128::from_be_bytes(restored.arcade_fingerprint()),
             xxh64(0, &file[..len])
         ),
-        "db6ea31d96279de3578134d539a074bd e089ba2af3b8b1d6"
+        "12928a2462819f6ca6d1607b4abec0af 60e2d8f3c368ad3b"
     );
 }
 
