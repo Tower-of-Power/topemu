@@ -219,8 +219,12 @@ pub enum Instruction {
     StoreGlobalB,
     StoreGlobalW,
     StoreGlobalL,
+    // Forms that load SR (LAST_STORE + 1..=LAST_STATUS). They leave a stretch,
+    // because a new SR can unmask a sampled level.
+    LdcSr,
+    PopSr,
     // Forms with one or two operands outside the ranges above, and MOVA
-    // (LAST_STORE + 1..=LAST_HELD).
+    // (LAST_STATUS + 1..=LAST_HELD).
     PopGbr,
     PopVbr,
     PushSr,
@@ -239,10 +243,8 @@ pub enum Instruction {
     AndByte,
     XorByte,
     OrByte,
-    // Forms that always leave a stretch (> LAST_HELD): a new SR can unmask a
-    // sampled level, TAS locks the bus, and the rest enter an exception or sleep.
-    LdcSr,
-    PopSr,
+    // The other forms that leave a stretch (> LAST_HELD): TAS locks the bus,
+    // and the rest enter an exception or sleep.
     Tas,
     Rte,
     Trapa,
@@ -441,6 +443,7 @@ pub(crate) mod range {
     pub const FIRST_INTERNAL: u8 = I::Mulu as u8;
     pub const LAST_INTERNAL: u8 = I::LdsMacl as u8;
     pub const LAST_STORE: u8 = I::StoreGlobalL as u8;
+    pub const LAST_STATUS: u8 = I::PopSr as u8;
     pub const LAST_HELD: u8 = I::OrByte as u8;
 }
 
@@ -481,6 +484,8 @@ const fn class_of(op: Instruction) -> u8 {
 // every row that a lookup can reach and verifies the stretch ranges.
 static CLASS: [u8; 256] = {
     assert!(range::LAST_LOAD + 1 == range::FIRST_INTERNAL);
+    assert!(Instruction::LdcSr as u8 == range::LAST_STORE + 1);
+    assert!(Instruction::PopSr as u8 == range::LAST_STORE + 2);
     let mut rows = [0; 256];
     let mut i = 0;
     while i < TABLE.len() {
