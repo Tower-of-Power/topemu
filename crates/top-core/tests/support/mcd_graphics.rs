@@ -1164,6 +1164,7 @@ fn parts(m: &System<MdCd>) -> [(&'static str, u64); 9] {
 /// other, and the slices have to give the states of the serial path at each cut.
 /// The DMA also goes to the PRG-RAM and to the wave RAM that Sub uses.
 #[test]
+#[allow(clippy::too_many_lines)] // One table of scenes and one comparison.
 fn slices_share_cd_memory_like_the_serial_path() {
     let profiles = [NO_REFRESH, WordRamProfile::default()];
     for (profile, destination) in profiles.into_iter().flat_map(|p| [7, 5, 4].map(|d| (p, d))) {
