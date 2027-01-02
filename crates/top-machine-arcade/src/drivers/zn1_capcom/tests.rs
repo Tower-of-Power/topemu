@@ -211,15 +211,15 @@ fn each_picture_is_one_complete_field() {
     let mut system = boot(&regions());
     let output = run(&mut system, 7 * FIELD);
     let columns = usize::from(WIDTH) / 2;
-    for (index, (tick, pixels)) in output.frames.iter().enumerate() {
-        assert_eq!(*tick, (index as u64 + 1) * FIELD - 1);
+    for (index, (tick, pixels)) in (0_u32..).zip(&output.frames) {
+        assert_eq!(*tick, (u64::from(index) + 1) * FIELD - 1);
         assert_eq!(pixels.len(), usize::from(WIDTH) * usize::from(HEIGHT));
         if index == 0 {
             // The program starts in the middle of it.
             continue;
         }
         let colour = pixels[0];
-        assert_eq!((colour >> 19) & 0x1f, index as u32, "field {index}");
+        assert_eq!((colour >> 19) & 0x1f, index, "field {index}");
         assert_eq!(colour & 0xff00_ffff, 0xff00_0000, "field {index}");
         for row in pixels.chunks_exact(usize::from(WIDTH)) {
             assert!(row[..columns].iter().all(|&pixel| pixel == colour));
