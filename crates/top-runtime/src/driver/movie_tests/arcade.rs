@@ -67,14 +67,13 @@ fn coin(game: &mut Rig<'_>, down: bool) {
     game.driver.command(Command::Input(event)).unwrap();
 }
 
-/// Four fields with a stick and, if `paid`, a coin from the second one on.
+/// Four fields with a stick and the coin contact from the second one on. The
+/// contact is open unless `paid`, so both logs have as many records.
 fn session(game: &mut Rig<'_>, here: bool, paid: bool) -> (BenchMovie, u64) {
     record(game, here);
     game.run(1);
     game.pad(&[Button::Left]);
-    if paid {
-        coin(game, true);
-    }
+    coin(game, paid);
     game.run(2);
     game.pad(&[]);
     game.run(1);
