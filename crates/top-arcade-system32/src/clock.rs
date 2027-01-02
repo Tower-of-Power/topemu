@@ -5,8 +5,11 @@
 //! A countdown therefore fits even for the longest 12-bit timer.
 
 use alloc::vec::Vec;
+use core::ops::Range;
 
-use crate::{AUDIO_HZ, DOT_HZ, Event, HEIGHT, Hardware, MASTER_HZ, WIDTH, watch::Watch};
+use crate::{
+    AUDIO_HZ, DOT_HZ, Event, HEIGHT, Hardware, MASTER_HZ, WIDTH, video::Reach, watch::Watch,
+};
 use top_state::Pod;
 
 const UNIT: u64 = 510_900_000_000;
@@ -116,6 +119,14 @@ pub(super) struct Lag {
     /// The bytes under the writes of the main CPU ahead of the sound side,
     /// oldest first: address, count and data. Empty at every public cut.
     pub old: Vec<(u32, u8, u64)>,
+    /// What the beam can read in video RAM with the present registers.
+    pub reach: Reach,
+    /// Beam lines with dots that wait at some time before the end of the
+    /// present run of the main CPU.
+    pub lines: Range<usize>,
+    /// Address and count of every write that was taken back.
+    #[cfg(test)]
+    pub undone: Vec<(u32, u8)>,
     /// The waiting loops of the sound CPU.
     pub watch: Watch,
 }
@@ -140,6 +151,9 @@ impl Hardware {
             sound: tick,
             edge: tick / 4,
             old: core::mem::take(&mut self.lag.old),
+            reach: self.video.reach(),
+            #[cfg(test)]
+            undone: core::mem::take(&mut self.lag.undone),
             ..Lag::default()
         };
         self.sound.stand_at(tick / 24);
@@ -197,6 +211,13 @@ impl Hardware {
     pub fn sound_wake(&self) -> u64 {
         let left = self.clock.due[2].min(self.clock.due[3]);
         (self.lag.sound + left.div_ceil(UNIT)).min(self.sound.due.saturating_mul(24))
+    }
+
+    /// Beam lines with dots that wait at `tick` or were passed by then.
+    pub fn waiting(&self, tick: u64) -> Range<usize> {
+        let time = tick.saturating_sub(self.lag.field) * UNIT;
+        let dots = usize::try_from(time / PIXEL + 1).unwrap_or(WIDTH * HEIGHT);
+        self.video.waiting(self.clock.beam() + dots)
     }
 
     /// Draw the dots that the beam has passed. Call it before a change that
