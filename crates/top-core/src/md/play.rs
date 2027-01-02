@@ -3075,14 +3075,14 @@ mod tests {
         support::emit(&mut rom, &[0x6000, u16::from_le_bytes([low, high])]);
         rom
     }
+    /// Private cycles, and a bank read and a YM write in each 32nd turn.
     const SHARED_SOUND: [u8; 29] = [
         0x31, 0, 0x1f, 0x21, 0, 0x10, 0x34, 0x23, 0x7c, 0xe6, 0x17, 0xf6, 0x10, 0x67, 0xe5, 0xc1,
         0x7d, 0xe6, 0x1f, 0x20, 0xf1, 0x3a, 0, 0x80, 0x32, 0, 0x40, 0x18, 0xe9,
     ];
-    /// Private cycles, and a bank read and a YM write in each 32nd turn. The
-    /// 68000 writes the VDP, takes the bus and reads a byte of sound RAM.
-    fn shared_sound_cartridge() -> alloc::vec::Vec<u8> {
-        counting_cartridge(&SHARED_SOUND, |rom| {
+    /// The 68000 writes the VDP, takes the bus and reads a byte of sound RAM.
+    fn shared_sound_cartridge(z80: &[u8]) -> alloc::vec::Vec<u8> {
+        counting_cartridge(z80, |rom| {
             support::write(rom, 0xc0_0004, 0x4000, true);
             support::write(rom, 0xc0_0004, 0, true);
             support::write(rom, 0xc0_0000, 0x1234, true);
@@ -3128,7 +3128,7 @@ mod tests {
 
     #[test]
     fn z80_ahead_matches_exact_when_it_is_kept_and_when_it_returns() {
-        let rom = shared_sound_cartridge();
+        let rom = shared_sound_cartridge(&SHARED_SOUND);
         for step in [4_999, 97_001] {
             P2_HITS.set(0);
             play_agrees(&rom, (1..).map(|n| n * step).take_while(|&at| at < 900_000));
@@ -3139,8 +3139,30 @@ mod tests {
     }
 
     #[test]
+    fn a_return_of_the_z80_restores_its_index_and_shadow_registers() {
+        // LD SP,$1F00 / LD IX,$1000 / LD IY,$1100, and then for ever:
+        // INC IX / DEC IY / EX AF,AF' / ADD A,3 / EXX / INC BC / INC DE /
+        // INC HL / LD I,A / PUSH IX / PUSH HL / POP HL / POP IX.
+        // Each turn changes the registers in private cycles only, so a value
+        // that a return leaves behind is counted twice.
+        let z80 = [
+            0x31, 0, 0x1f, 0xdd, 0x21, 0, 0x10, 0xfd, 0x21, 0, 0x11, 0xdd, 0x23, 0xfd, 0x2b, 0x08,
+            0xc6, 3, 0xd9, 0x03, 0x13, 0x23, 0xed, 0x47, 0xdd, 0xe5, 0xe5, 0xe1, 0xdd, 0xe1, 0x18,
+            0xeb,
+        ];
+        let rom = shared_sound_cartridge(&z80);
+        for step in [4_999, 97_001] {
+            P2_HITS.set(0);
+            let play = play_agrees(&rom, (1..).map(|n| n * step).take_while(|&at| at < 900_000));
+            assert_ne!(P2_HITS.get() & SOUND_RETURNS, 0, "step {step}");
+            // The high byte of IX on the stack.
+            assert_ne!(play.machine.sys.island.board.sound.bytes()[0x1eff], 0);
+        }
+    }
+
+    #[test]
     fn z80_ahead_can_stop_at_any_cut_and_resume_in_both_policies() {
-        let rom = shared_sound_cartridge();
+        let rom = shared_sound_cartridge(&SHARED_SOUND);
         let start = 400_000;
         let mut source = support::machine(Board::EARLY_NTSC, &rom, 1);
         captured(&mut source, &mut Play, Time::md(start));
