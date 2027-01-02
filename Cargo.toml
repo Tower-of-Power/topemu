@@ -25,6 +25,7 @@ exclude = [
 # per bus cycle and per dot. Without whole-program inlining the full
 # machine runs 9% to 11% more host cycles (review R3j).
 [profile.release]
+debug = "line-tables-only"
 lto = "fat"
 codegen-units = 1
 
