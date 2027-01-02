@@ -147,10 +147,10 @@
 //!     not `$00`. Background colour counts. Choice, low: no reference tests the picture at all
 //!     \[1\]\[4\] (U-1843).
 //! 15. **Blanking.** Horizontal and vertical blank are dark. Lines with
-//!     display DMA off are not: a whole line without it shows the background
-//!     colour. When DMA goes off in the middle of a line, the pixels already
-//!     in line RAM stay visible until the next bank swap, and `CTRL` bit 3 can
-//!     make the borders black. All
+//!     display DMA off are not. MARIA shows on each line what it built during
+//!     the line before, so the first line after DMA goes off can still show
+//!     graphics. The lines after it show the background colour. `CTRL` bit 3
+//!     can make the borders black. All
 //!     five gun games draw the screen of a shot that way, with `CTRL` = `$7F`
 //!     and `BACKGRND` = `$0E` or `$0F`, so they need that light. Read from
 //!     the cartridges, high. Outside blank the sensor follows the raster
