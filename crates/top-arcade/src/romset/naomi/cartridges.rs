@@ -68,7 +68,6 @@ pub const CARTRIDGES: &[&CartridgeSet] = &[
     &mask::TOYFIGHT,
     &mask::VTENNIS,
     &mask::SGTETRIS,
-    &mask::VONOT,
     &mask::SLASHO,
     &mask::CSMASH,
     &mask::SPAWN,

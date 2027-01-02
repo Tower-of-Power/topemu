@@ -5,11 +5,28 @@
 //! (`observed`). The rest is `single-source`, from the catalogue that the parent
 //! module names as \[1]. The line of each ROM list and title is at its set.
 //!
+//! One player plays these games with one stick, start and up to four buttons
+//! (`single-source`, \[2]).
+//!
+//! Samba de Amigo and Virtual-On Oratorio Tangram are on the same board but
+//! need other controls: the first reads the position of two maracas, and the
+//! second reads the right stick of its twin sticks on the inputs of player 2.
+//! They are not in the list.
+//!
+//! A set is in the list when its files match. That does not say that the game
+//! works: the text of each set says if it has run.
+//!
 //! # Known unknowns
 //!
 //! - The PCB number of each cartridge. The sockets and the address map are those
 //!   of the `171-7919A`.
 //! - U-5847: the serial memory image is a generic one.
+//!
+//! # References
+//!
+//! - \[2] Flycast `fca27f0acddac84e997ecf4bfb2e6e12a8df8ecc`,
+//!   `core/hw/naomi/naomi_roms.cpp` (the input table that each game names) and
+//!   `naomi_roms_input.h:274–294` (Virtual-On), `:562–575` (Samba de Amigo).
 
 use super::{
     CartridgeSet, CipherChip, SERIAL, cart_m2_region, cart_serial_region, data, program,
@@ -21,6 +38,8 @@ use crate::{
 };
 
 /// Toy Fighter (\[1] `:5851`, `:11693`). `840-0011`.
+///
+/// Not run yet.
 #[rustfmt::skip]
 pub const TOYFIGHT: CartridgeSet = CartridgeSet {
     cipher: Some(CipherChip { label: "317-0257-COM", key: 0x2802_ca85 }),
@@ -50,6 +69,8 @@ pub const TOYFIGHT: CartridgeSet = CartridgeSet {
 };
 
 /// Virtua Tennis / Power Smash (\[1] `:7267`, `:11696`). `840-0015`.
+///
+/// Not run yet.
 #[rustfmt::skip]
 pub const VTENNIS: CartridgeSet = CartridgeSet {
     cipher: Some(CipherChip { label: "317-0263-COM", key: 0x2803_eb15 }),
@@ -86,6 +107,8 @@ const SGTETRIS_PROGRAM: RomEntry = program_2m(
 );
 
 /// Sega Tetris (\[1] `:6269`, `:11699`). `840-0018`.
+///
+/// Not run yet.
 #[rustfmt::skip]
 pub const SGTETRIS: CartridgeSet = CartridgeSet {
     cipher: Some(CipherChip { label: "317-0268-COM", key: 0x2808_ae51 }),
@@ -111,39 +134,9 @@ pub const SGTETRIS: CartridgeSet = CartridgeSet {
     },
 };
 
-/// Cyber Troopers Virtual-On: Oratorio Tangram M.S.B.S. ver 5.66 2000 Edition (\[1] `:8334`, `:11716`). `840-0028`.
-#[rustfmt::skip]
-pub const VONOT: CartridgeSet = CartridgeSet {
-    cipher: Some(CipherChip { label: "317-0279-COM", key: 0x2801_0715 }),
-    game: GameDef {
-        title: "Cyber Troopers Virtual-On: Oratorio Tangram M.S.B.S. ver 5.66 2000 Edition",
-        driver: &DRIVER,
-        set: &RomSetDef {
-            bios_sets: &["naomi"],
-            regions: &[cart_m2_region(13), cart_serial_region()],
-            entries: &[
-                program("epr-23198.ic22", 0x9852_eda2, b"71ded8cbdf567afeff30bd593071ce3b7d84a260"),
-                data("mpr-23182.ic1", 1, 0xc4fc_1d45, b"cfeff71ac1cccf274f00731fe1ffc182fb85f7a6"),
-                data("mpr-23183.ic2", 2, 0xb17f_9924, b"a9aa9f10b76964042b337b25430acff072aaa7c7"),
-                data("mpr-23184.ic3", 3, 0x575f_73e8, b"fe6ffeab120ad788bd692b33eca1cf22db881ac3"),
-                data("mpr-23185.ic4", 4, 0x0004_ef34, b"926de996549421a5835f3c8c0895a07978519215"),
-                data("mpr-23186.ic5", 5, 0x554e_ea29, b"c82c24270dee0dd7309b117e1632827ca314615d"),
-                data("mpr-23187.ic6", 6, 0xb74a_e1c5, b"003fadbaa03cf43757b686f316d1104d26ae9ce8"),
-                data("mpr-23188.ic7", 7, 0x9f2a_88af, b"b1caf9cbf026ee6d0f12ab66cddf120e7ba9884c"),
-                data("mpr-23189.ic8", 8, 0x8301_4196, b"cc4801534e0f0e649fc3f368af4bd3ac01288732"),
-                data("mpr-23190.ic9", 9, 0x2fde_8ecf, b"6da95fb04f141f2c45564460c49834bb945fb1af"),
-                data("mpr-23191.ic10", 10, 0x92f0_45e5, b"70f741e55a47682725c7d6dcdd0e60982187fc87"),
-                data("mpr-23192.ic11", 11, 0x9e70_8834, b"2f454688ea5b8b041bbfffaa12047afad01d020f"),
-                data("mpr-23193.ic12s", 12, 0xc86a_5b9b, b"4b8dda85003289e1464e12c3abf449bb8df20e3a"),
-                data("mpr-23194.ic13s", 13, 0x5ade_a0bd, b"f8614ba83d5f61556c3db1a1796a02ed2c51ce2a"),
-                SERIAL,
-            ],
-            ..RomSetDef::empty("vonot")
-        },
-    },
-};
-
 /// Slashout (\[1] `:6316`, `:11727`). `840-0041`.
+///
+/// Not run yet.
 #[rustfmt::skip]
 pub const SLASHO: CartridgeSet = CartridgeSet {
     cipher: Some(CipherChip { label: "317-0286-COM", key: 0x281a_66ca }),
@@ -180,6 +173,8 @@ pub const SLASHO: CartridgeSet = CartridgeSet {
 };
 
 /// Cosmic Smash (Rev A) (\[1] `:4004`, `:11731`). `840-0044`.
+///
+/// Not run yet.
 #[rustfmt::skip]
 pub const CSMASH: CartridgeSet = CartridgeSet {
     cipher: Some(CipherChip { label: "317-0289-COM", key: 0x2810_3347 }),
@@ -207,6 +202,8 @@ pub const CSMASH: CartridgeSet = CartridgeSet {
 };
 
 /// Spawn: In the Demon's Hand (Rev B) (\[1] `:6905`, `:11839`). `841-0005`.
+///
+/// Not run yet.
 #[rustfmt::skip]
 pub const SPAWN: CartridgeSet = CartridgeSet {
     cipher: Some(CipherChip { label: "317-5051-COM", key: 0x0007_8d01 }),
@@ -236,6 +233,8 @@ pub const SPAWN: CartridgeSet = CartridgeSet {
 };
 
 /// Puyo Puyo Da! (Japan) (\[1] `:8217`, `:11840`). `841-0006`.
+///
+/// Not run yet.
 #[rustfmt::skip]
 pub const PUYODA: CartridgeSet = CartridgeSet {
     cipher: Some(CipherChip { label: "317-5052-COM", key: 0x000a_cd40 }),
@@ -275,6 +274,8 @@ pub const PUYODA: CartridgeSet = CartridgeSet {
 };
 
 /// Power Stone 2 (\[1] `:6489`, `:11843`). `841-0008`.
+///
+/// Not run yet.
 #[rustfmt::skip]
 pub const PSTONE2: CartridgeSet = CartridgeSet {
     cipher: Some(CipherChip { label: "317-5054-COM", key: 0x000b_8dc0 }),
@@ -303,6 +304,8 @@ pub const PSTONE2: CartridgeSet = CartridgeSet {
 };
 
 /// Cannon Spike / Gun Spike (\[1] `:3877`, `:11848`). `841-0012`.
+///
+/// Not run yet.
 #[rustfmt::skip]
 pub const CSPIKE: CartridgeSet = CartridgeSet {
     cipher: Some(CipherChip { label: "317-5060-COM", key: 0x000e_2010 }),
@@ -334,6 +337,8 @@ pub const CSPIKE: CartridgeSet = CartridgeSet {
 };
 
 /// Guilty Gear X (\[1] `:5590`, `:11849`). `841-0013`.
+///
+/// Not run yet.
 #[rustfmt::skip]
 pub const GGX: CartridgeSet = CartridgeSet {
     cipher: Some(CipherChip { label: "317-5063-COM", key: 0x0007_6110 }),
@@ -367,6 +372,8 @@ pub const GGX: CartridgeSet = CartridgeSet {
 };
 
 /// Heavy Metal: Geomatrix (Rev B) (\[1] `:5639`, `:11865`). `HMG016007`.
+///
+/// Not run yet.
 #[rustfmt::skip]
 pub const HMGEO: CartridgeSet = CartridgeSet {
     cipher: Some(CipherChip { label: "317-5071-COM", key: 0x0003_8510 }),
