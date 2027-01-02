@@ -16,19 +16,19 @@ use crate::Kind;
 use crate::alu::add_with_carry;
 use crate::arm::{Block, shift_imm, shift_reg};
 
-const fn reg(op: u32, shift: u32) -> usize {
+pub(super) const fn reg(op: u32, shift: u32) -> usize {
     ((op >> shift) & 15) as usize
 }
 
-const fn bit(op: u32, index: u32) -> bool {
+pub(super) const fn bit(op: u32, index: u32) -> bool {
     op & (1 << index) != 0
 }
 
-const fn immediate(op: u32) -> u32 {
+pub(super) const fn immediate(op: u32) -> u32 {
     (op & 0xFF).rotate_right(((op >> 8) & 15) * 2)
 }
 
-const fn block_shape(op: u32) -> Block {
+pub(super) const fn block_shape(op: u32) -> Block {
     Block {
         pre: bit(op, 24),
         up: bit(op, 23),
@@ -264,7 +264,7 @@ impl Arm60 {
         }
     }
 
-    fn set_nz(&mut self, value: u32) {
+    pub(super) fn set_nz(&mut self, value: u32) {
         self.s.cpsr = (self.s.cpsr & !(N | Z)) | (value & N) | (u32::from(value == 0) * Z);
     }
 

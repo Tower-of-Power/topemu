@@ -225,6 +225,17 @@ impl Board {
         output
     }
 
+    /// The same as [`Self::sample`] with the sound processor on its fast path
+    /// (`Sound::sample_direct`). A log of its instructions needs the model.
+    pub fn sample_direct(&mut self, disc: [i16; 2], memory: &mut Memories<'_>) -> [i16; 2] {
+        if self.traffic.arm.capacity() != 0 {
+            return self.sample(disc, memory);
+        }
+        let output = self.sound.sample_direct(disc, memory.sound);
+        self.update_lines();
+        output
+    }
+
     /// Does something with the drive and passes its interrupt line on.
     pub fn with_drive<R>(&mut self, action: impl FnOnce(&mut GdRom) -> R) -> R {
         let result = action(&mut self.drive);

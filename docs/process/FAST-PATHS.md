@@ -79,7 +79,8 @@ profiles. By guard 7 the V60 works ahead of the sound side in memory that only
 it uses, and is taken back if the sound side interrupts that work. Its off
 switch is the model, `Board::advance`. Atomiswave and NAOMI run the SH-4 in
 cached blocks between two events of the board
-(`crates/top-holly-board/src/board/blocks.rs`). The other arcade boards run
+(`crates/top-holly-board/src/board/blocks.rs`), and the processor of the sound
+chip in whole instructions (`crates/top-arm/src/armv3/direct.rs`). The other arcade boards run
 Exact alone and show no choice.
 
 A proved path inside a chip can hold in every profile. The ports of the DSP16A

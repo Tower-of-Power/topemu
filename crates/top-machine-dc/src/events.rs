@@ -12,16 +12,36 @@ use crate::schedule::{self, BUS, CORE, MODULE, SAMPLE, arm, take};
 /// Level on the interrupt pins without a request.
 const NO_REQUEST: u32 = 15;
 
+/// What runs the sound processor for a sample. The result is the same.
+pub(crate) enum SoundRun<'a> {
+    /// The model, cycle by cycle.
+    Model,
+    /// Whole instructions (`top_dc::Sound::sample_direct`).
+    Direct,
+    /// Cached blocks. Only for the fixed workload of the census: an immutable
+    /// driver and no external sound writes.
+    Census(&'a mut top_aica::AicaArmPlayEngine),
+}
+
+impl SoundRun<'_> {
+    /// The same choice for one more tick.
+    pub(crate) const fn again(&mut self) -> SoundRun<'_> {
+        match self {
+            Self::Model => SoundRun::Model,
+            Self::Direct => SoundRun::Direct,
+            Self::Census(engine) => SoundRun::Census(engine),
+        }
+    }
+}
+
 impl Console {
-    /// Run one tick in tie order, notifying Play of DMA writes. Only
-    /// the fixed census workload supplies an ARM cache (immutable driver,
-    /// no external sound writes). Normal runs retain the model.
+    /// Run one tick in tie order, notifying Play of DMA writes.
     pub(crate) fn events_with_dma(
         &mut self,
         chip: &mut Sh7750,
         tick: u64,
         caller: &impl crate::machine::Caller,
-        arm: Option<&mut top_aica::AicaArmPlayEngine>,
+        sound: SoundRun<'_>,
         on_dma_write: &mut impl FnMut(u32, u32, bool),
     ) -> Result<Option<Reset>, MediaFault> {
         let read = self.read_disc(tick)?;
@@ -31,15 +51,17 @@ impl Console {
         if self.schedule.sample == tick {
             let disc = self.disc_sample(read.as_ref());
             caller.sample_start();
-            let sample = if let Some(engine) = arm {
-                let output =
-                    self.board
-                        .sound
-                        .sample_play(disc, &mut self.memory.sound, engine, tick);
-                self.board.update_lines();
-                output
-            } else {
-                self.board.sample(disc, &mut self.memory.lend())
+            let sample = match sound {
+                SoundRun::Model => self.board.sample(disc, &mut self.memory.lend()),
+                SoundRun::Direct => self.board.sample_direct(disc, &mut self.memory.lend()),
+                SoundRun::Census(engine) => {
+                    let output =
+                        self.board
+                            .sound
+                            .sample_play(disc, &mut self.memory.sound, engine, tick);
+                    self.board.update_lines();
+                    output
+                }
             };
             caller.sample_end(sample);
             self.sample(tick, sample);

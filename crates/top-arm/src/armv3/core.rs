@@ -1338,6 +1338,35 @@ impl Arm60 {
             }
         }
     }
+
+    /// Whether `direct.rs` can run from here: at an instruction boundary that
+    /// no phase left anything for, in a 32-bit mode with 32-bit straps.
+    pub(super) const fn direct_ready(&self) -> bool {
+        matches!(self.s.stage, Stage::Boundary)
+            && matches!(self.s.pending.receipt, Receipt::Idle)
+            && !self.s.pipe_abort[0]
+            && !self.s.pipe_abort[1]
+            && self.s.irq_sample.is_none()
+            && !self.s.fiq_after_abort
+            && self.config.pins.prog32
+            && self.config.pins.data32
+            && !self.in_26bit_mode()
+    }
+
+    /// Whether the next step enters an interrupt.
+    pub(super) fn takes_interrupt(&self, lines: Lines) -> bool {
+        let levels = (u8::from(lines.fiq) << 1) | u8::from(lines.irq);
+        self.interrupt(levels).is_some()
+    }
+
+    /// Counts the bus cycles of an instruction that `direct.rs` ran, at least
+    /// one.
+    pub(super) fn pass(&mut self, clocks: u32, transfers: u32) {
+        let last = self.s.now.saturating_add(u64::from(clocks - 1));
+        self.s.phase_floor = self.s.phase_floor.max(last);
+        self.s.now = last.saturating_add(1);
+        self.s.seq = self.s.seq.wrapping_add(transfers);
+    }
 }
 
 const fn sample_edge(sample: SampleAt) -> Option<u64> {

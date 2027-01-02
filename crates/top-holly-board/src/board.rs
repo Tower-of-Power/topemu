@@ -1476,14 +1476,21 @@ impl HollyBoard {
 
     /// Runs one native 44.1 kHz AICA + ARM7DI sample, injecting external audio
     /// from `endpoints`, pushing the result into the 48 kHz resampler, and
-    /// propagating AICA interrupts to Holly / SH-4.
-    pub fn step_sound_sample<E: BoardEndpoints>(&mut self, endpoints: &mut E) -> [i16; 2] {
+    /// propagating AICA interrupts to Holly / SH-4. `direct` runs the ARM7DI on
+    /// its fast path, with the same result.
+    pub fn step_sound_sample<E: BoardEndpoints>(
+        &mut self,
+        endpoints: &mut E,
+        direct: bool,
+    ) -> [i16; 2] {
         let external = endpoints.external_audio_sample(self.bus.now);
-        let sample = self.bus.sound.sample(
-            external,
-            self.bus.profile.wave_ram,
-            &mut self.bus.mem.wave_ram,
-        );
+        let (sound, geometry) = (&mut self.bus.sound, self.bus.profile.wave_ram);
+        let memory = &mut self.bus.mem.wave_ram;
+        let sample = if direct {
+            sound.sample_direct(external, geometry, memory)
+        } else {
+            sound.sample(external, geometry, memory)
+        };
         self.bus.resampler.push(sample);
         self.sync_lines(endpoints);
         sample
