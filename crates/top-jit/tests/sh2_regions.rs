@@ -148,7 +148,7 @@ impl Sh2Host for Memory {
     }
 
     fn load(&mut self, address: u32, size: Size, clocks: u32) -> Option<Access> {
-        assert!(address & (size as u32 - 1) == 0);
+        assert_eq!(address & (size as u32 - 1), 0);
         match address >> 29 {
             0 => {
                 let (way, clocks) = self.way(address, clocks)?;
@@ -168,7 +168,7 @@ impl Sh2Host for Memory {
     }
 
     fn store(&mut self, address: u32, size: Size, value: u32, _: u32) -> Option<Access> {
-        assert!(address & (size as u32 - 1) == 0);
+        assert_eq!(address & (size as u32 - 1), 0);
         if address >> 29 > 1 {
             return None;
         }
