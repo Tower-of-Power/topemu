@@ -343,7 +343,7 @@ pub fn scan(registry: &'static DriverRegistry, path: &Path) -> Option<&'static G
     pool.read(path, &mut sockets).ok()?;
     // A renamed split set must supply its own program sockets. Even
     // individual program chips can be shared across unrelated systems.
-    let mut matches = layouts.iter().filter_map(|(game, layout)| {
+    let matches = layouts.iter().filter_map(|(game, layout)| {
         let mut programs = layout
             .loads()
             .iter()
