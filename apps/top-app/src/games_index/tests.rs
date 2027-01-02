@@ -65,6 +65,24 @@ pub(crate) fn fixture(dir: &Path, base: &[u8]) -> Vec<u8> {
     result
 }
 
+/// One compatibility record with a title and a play picture for each hash.
+pub(crate) fn records(dir: &Path, system: &str, hashes: &[String]) {
+    let games = |record: fn(&str, &str) -> Value| {
+        let games: serde_json::Map<_, _> = hashes
+            .iter()
+            .map(|hash| (hash.clone(), record(system, hash)))
+            .collect();
+        serde_json::to_vec(&json!({"schema_version":1,"system":system,"games":games})).unwrap()
+    };
+    let compat = games(|_, hash| json!({"title":format!("Record {hash}"),"state":"ingame"}));
+    let media = games(|system, hash| {
+        let play = format!("{ROOT}media/{system}/{hash}/play.png");
+        json!([{"data":{"screenshots":[play]}}])
+    });
+    cache_file(dir, &format!("{ROOT}compat/{system}.json"), &compat);
+    cache_file(dir, &format!("{ROOT}index/media/{system}.json"), &media);
+}
+
 #[test]
 fn matching_uses_the_canonical_issue_then_base_digest() {
     let dir = tempfile::tempdir().unwrap();
