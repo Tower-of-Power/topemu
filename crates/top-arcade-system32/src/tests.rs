@@ -1075,3 +1075,131 @@ fn a_waiting_program_meets_every_interrupt_at_its_tick() {
         }
     }
 }
+
+/// A sound program that polls in the loop `wait`, works for a moment and
+/// comes back. Both FM chips run their two timers, and FM A interrupts the
+/// loop if `open` is true.
+fn polling_sound(wait: &[u8], open: bool) -> Regions {
+    let mut rom = regions();
+    reset_to_ram(&mut rom);
+    for entry in rom.program[0x100..0x500].chunks_exact_mut(4) {
+        entry.copy_from_slice(&0x20_e000_u32.to_le_bytes());
+    }
+    rom.audio[..3].copy_from_slice(&[0xc3, 0, 2]);
+    // Clear both timer flags and the pending sources, then count.
+    rom.audio[0x38..0x4f].copy_from_slice(&[
+        0xf5, 0x3e, 0x27, 0xd3, 0x80, 0x3e, 0x3f, 0xd3, 0x81, 0xaf, 0xd3, 0xc1, 0x3a, 1, 0xe0,
+        0x3c, 0x32, 1, 0xe0, 0xf1, 0xfb, 0xed, 0x4d,
+    ]);
+    let mut start = vec![0x31, 0, 0xf0, 0xed, 0x56];
+    for (port, value) in [(0xd0, 0), (0xd1, 1), (0xd3, 0)] {
+        start.extend([0x3e, value, 0xd3, port]);
+    }
+    // Timer A overflows after 19 and 26 frames, timer B after 48 and 32.
+    for (chip, a, low, b) in [(0x80, 0xfb, 1, 0xfd), (0x90, 0xf9, 2, 0xfe)] {
+        for (register, value) in [(0x24, a), (0x25, low), (0x26, b), (0x27, 0x3f)] {
+            start.extend([0x3e, register, 0xd3, chip, 0x3e, value, 0xd3, chip + 1]);
+        }
+    }
+    start.extend([if open { 0xfb } else { 0xf3 }, 0xc3, 0, 1]);
+    rom.audio[0x200..0x200 + start.len()].copy_from_slice(&start);
+    // Count, take the flag, clear the timer flags and raise source 2.
+    let mut turn = wait.to_vec();
+    turn.extend([0x21, 0, 0xe0, 0x34, 0xaf, 0x32, 0x10, 0xe0]);
+    for chip in [0x80, 0x90] {
+        turn.extend([0x3e, 0x27, 0xd3, chip, 0x3e, 0x3f, 0xd3, chip + 1]);
+    }
+    turn.extend([0x3e, 0, 0xd3, 0xc5, 0xc3, 0, 1]);
+    rom.audio[0x100..0x100 + turn.len()].copy_from_slice(&turn);
+    rom
+}
+
+/// A main program that disturbs the sound CPU after waits of many lengths.
+fn disturbing_main(seed: u32) -> Vec<u8> {
+    let mut state = seed;
+    let mut noise = move || {
+        state ^= state << 13;
+        state ^= state >> 17;
+        state ^= state << 5;
+        state
+    };
+    let mut code = vec![0x2d, 0x3f, 0xf4, 0, 0xf0, 0x20, 0];
+    write_byte(&mut code, 0xd0_0006, 0);
+    write_byte(&mut code, 0xd0_0007, 0);
+    write_byte(&mut code, 0xc0_001c, 6);
+    code.extend([0x13, 0x80, 0xf4, 0, 0, 4, 0, 0xf4, 0, 0, 4, 0]);
+    for _ in 0..400 {
+        let [kind, lo, hi, byte] = noise().to_le_bytes();
+        let turns = [lo, if kind % 4 == 0 { hi % 4 } else { 0 }];
+        code.extend([0x2d, 0x21, 0xf4, turns[0] | 1, turns[1], 0, 0]);
+        code.extend([
+            0xf0, 0xf3, 0, 0x80, 0x20, 0, 0xc6, 0x41, 0xfa, 0xff, // count down
+        ]);
+        match kind >> 2 {
+            0..=35 => write_byte(&mut code, 0x70_0010, byte | 1),
+            36..=47 => write_byte(&mut code, 0x70_0100 | u32::from(byte), hi),
+            48..=60 => write_byte(&mut code, 0xd0_000c, 0),
+            _ => {
+                write_byte(&mut code, 0xc0_001c, 2);
+                write_byte(&mut code, 0xc0_001c, 6);
+            }
+        }
+    }
+    code.extend([0, 0x6a, 0xff]);
+    assert!(code.len() < 0xe000);
+    code
+}
+
+#[test]
+fn a_polling_sound_program_sees_every_change_at_its_clock() {
+    // A flag of the main CPU and the status of FM A, that status alone, the
+    // status of both chips, and the flag alone.
+    let waits: [&[u8]; 4] = [
+        &[
+            0x3a, 0x10, 0xe0, 0xb7, 0x20, 6, 0xdb, 0x80, 0xe6, 3, 0x28, 0xf4,
+        ],
+        &[0xdb, 0x80, 0xe6, 3, 0x28, 0xfa],
+        &[0xdb, 0x80, 0x47, 0xdb, 0x90, 0xb0, 0xe6, 3, 0x28, 0xf6],
+        &[0x3a, 0x10, 0xe0, 0xb7, 0x28, 0xfa],
+    ];
+    for (round, wait) in waits.into_iter().enumerate() {
+        for open in [false, true] {
+            let rom = polling_sound(wait, open);
+            let code = disturbing_main(0x5279_0001 + u32::from(open));
+            let mut boards = against_model(&rom, &code, &0xc000_u16.to_le_bytes());
+            let mut handler = Vec::new();
+            write_byte(&mut handler, 0xd0_0007, 0);
+            handler.extend([0xea, 0xe0]); // RETIU 0
+            for board in &mut boards {
+                assert!(board.sys.hw.work.write(0xe000, &handler));
+            }
+            let runs: Vec<u64> = (0..150_u64).map(|i| 1 + i * i * 7 % 12_007).collect();
+            let mut polls = 0;
+            for part in runs.chunks(10) {
+                let events = compare(&mut boards, part);
+                polls += events
+                    .iter()
+                    .filter(|(_, e)| matches!(e, Event::Sound(CycleKind::IoRead, _, _)))
+                    .count();
+                // Go on from a savestate, often inside a passed stretch.
+                let saved = snapshot(&mut boards[0]);
+                let fresh = Board::new(Cabinet::Standard, rom_copy(&rom), 5, TIMING).unwrap();
+                let mut copy = synced(fresh, 3);
+                let mut scratch = Scratch::new(copy.sys.scalars());
+                decode(&mut copy, Form::Positional, &saved, &mut scratch).unwrap();
+                boards[0] = copy;
+            }
+            assert!(polls > 1000 || round == 3, "{round} {open}: {polls}");
+            // The program did wait in a way that the fast path can prove.
+            let b = &mut boards[0].sys;
+            b.set_balanced(true);
+            let proofs = (0..200)
+                .filter(|_| {
+                    b.play(5000, |_, _| {});
+                    b.hw.lag.watch.proof().is_some()
+                })
+                .count();
+            assert!(proofs > 50, "{round} {open}: {proofs}");
+        }
+    }
+}

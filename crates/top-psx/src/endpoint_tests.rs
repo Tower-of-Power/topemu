@@ -28,6 +28,8 @@ struct Recorder {
     /// How often the board has asked for the next event.
     asked: Cell<u32>,
     lines: Lines,
+    /// A read raises the line of interrupt 10.
+    raises: bool,
     reads: Vec<Place>,
     writes: Vec<(Place, u32)>,
     begun: Vec<(u8, u32)>,
@@ -73,6 +75,7 @@ impl Endpoint for Recorder {
 
     fn read(&mut self, at: Place) -> u32 {
         self.reads.push(at);
+        self.lines.expansion |= self.raises;
         ANSWER
     }
 
@@ -235,6 +238,20 @@ fn the_lines_are_interrupts_2_8_and_10() {
         board.sync_interrupts();
         assert_eq!(requests(&board), 1 << bit);
     }
+}
+
+#[test]
+fn a_fetch_from_expansion_1_takes_the_interrupt_it_raises() {
+    const BIT: u32 = 1 << 10;
+    let mut board = board();
+    board.store(0x1f80_1074, Width::Word, BIT).unwrap();
+    assert_eq!(board.fetch(0x1f00_0000), Ok(ANSWER));
+    assert_eq!(requests(&board), 0);
+    assert!(!board.cpu_line());
+    board.endpoint.raises = true;
+    assert_eq!(board.fetch(0x1f00_0004), Ok(ANSWER));
+    assert_eq!(requests(&board), BIT);
+    assert!(board.cpu_line(), "before the board runs on");
 }
 
 #[test]

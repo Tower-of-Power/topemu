@@ -14,6 +14,7 @@ pub mod naomi;
 pub mod psikyo_sh2;
 pub mod system32;
 pub mod test_board;
+pub mod zn1_capcom;
 
 use crate::Parameters;
 use alloc::borrow::Cow;
@@ -138,6 +139,21 @@ const LISTED: DriverRegistry = DriverRegistry {
         atarisy2::CSPRINTF,
         atarisy2::CSPRINTS,
         atarisy2::CSPRINTS1,
+        atarisy2::SEVEN20,
+        atarisy2::SEVEN20R3,
+        atarisy2::SEVEN20R2,
+        atarisy2::SEVEN20R1,
+        atarisy2::SEVEN20G,
+        atarisy2::SEVEN20GR1,
+        atarisy2::APB,
+        atarisy2::APB6,
+        atarisy2::APB5,
+        atarisy2::APB4,
+        atarisy2::APB3,
+        atarisy2::APB2,
+        atarisy2::APB1,
+        atarisy2::APBG,
+        atarisy2::APBF,
         atarisy2::DIAGNOSTIC,
         psikyo_sh2::S1945II,
     ],
@@ -212,6 +228,7 @@ pub enum ArcadeMachine {
     MidwayWolfUnit(alloc::boxed::Box<midway::Cabinet<top_arcade_midway::WolfUnitBoard>>),
     AtariSystem2(alloc::boxed::Box<atarisy2::Cabinet>),
     PsikyoSh2(alloc::boxed::Box<psikyo_sh2::Cabinet>),
+    Zn1Capcom(alloc::boxed::Box<zn1_capcom::Cabinet>),
 }
 
 impl ArcadeMachine {
@@ -233,6 +250,7 @@ impl ArcadeMachine {
             Self::MidwayWolfUnit(c) => c.game,
             Self::AtariSystem2(c) => c.game,
             Self::PsikyoSh2(c) => c.game,
+            Self::Zn1Capcom(c) => c.game,
         }
     }
     /// The machine runs the Proved paths of its board (ADR-0076).
@@ -263,6 +281,7 @@ impl ArcadeMachine {
             Self::MidwayWolfUnit(c) => Time::arcade(c.board.tick()),
             Self::AtariSystem2(c) => Time::arcade(c.board.tick()),
             Self::PsikyoSh2(c) => Time::arcade(c.board.tick()),
+            Self::Zn1Capcom(c) => Time::arcade(c.tick()),
         }
     }
     #[must_use]
@@ -283,6 +302,7 @@ impl ArcadeMachine {
             Self::MidwayWolfUnit(c) => &c.rgb,
             Self::AtariSystem2(c) => return Some(c.frame_rgb().into()),
             Self::PsikyoSh2(c) => c.board.frame_rgb(),
+            Self::Zn1Capcom(c) => return Some(c.frame_rgb().into()),
         };
         Some(rgb.into())
     }
@@ -302,6 +322,7 @@ impl ArcadeMachine {
             Self::MidwayWolfUnit(c) => c.board.cmos(),
             Self::AtariSystem2(c) => c.board.eeprom(),
             Self::PsikyoSh2(c) => c.board.eeprom(),
+            Self::Zn1Capcom(c) => c.eeprom(),
         }
     }
     #[must_use]
@@ -345,6 +366,7 @@ impl ArcadeMachine {
             Self::MidwayWolfUnit(c) => c.held,
             Self::AtariSystem2(c) => c.held.input,
             Self::PsikyoSh2(c) => c.inputs(),
+            Self::Zn1Capcom(c) => c.inputs(),
         }
     }
     pub(crate) const fn params(&self) -> &Parameters {
@@ -364,6 +386,7 @@ impl ArcadeMachine {
             Self::MidwayWolfUnit(c) => &c.params,
             Self::AtariSystem2(c) => &c.params,
             Self::PsikyoSh2(c) => &c.params,
+            Self::Zn1Capcom(c) => &c.params,
         }
     }
     pub(crate) fn set_inputs(&mut self, inputs: CabinetInput) -> Result<(), StateError> {
@@ -386,6 +409,7 @@ impl ArcadeMachine {
             Self::MidwayWolfUnit(c) => c.set_inputs(inputs),
             Self::AtariSystem2(c) => c.set_inputs(inputs),
             Self::PsikyoSh2(c) => c.set_inputs(inputs),
+            Self::Zn1Capcom(c) => c.set_inputs(inputs),
         }
         Ok(())
     }
@@ -406,6 +430,7 @@ impl ArcadeMachine {
             Self::MidwayWolfUnit(c) => c.board.reset(),
             Self::AtariSystem2(c) => c.board.reset(),
             Self::PsikyoSh2(c) => c.board.reset(),
+            Self::Zn1Capcom(c) => c.reset(),
         }
     }
     /// Why the host could not read the disc of the cabinet.
@@ -432,6 +457,7 @@ impl ArcadeMachine {
             Self::MidwayWolfUnit(c) => c.advance(exec, sink),
             Self::AtariSystem2(c) => c.advance(exec, sink),
             Self::PsikyoSh2(c) => c.advance(exec, sink),
+            Self::Zn1Capcom(c) => c.advance(exec, sink),
         }
     }
 }

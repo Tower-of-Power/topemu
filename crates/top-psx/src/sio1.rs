@@ -121,9 +121,10 @@
 //!    hardware specification. Confidence: high for the register layout,
 //!    medium for the transmit flags.
 
+use top_r3000::Width;
 use top_state::pod_struct;
 
-use crate::link::SerialPins;
+use crate::{endpoint::lane, link::SerialPins};
 
 /// Bus address of the data register.
 pub const DATA_ADDRESS: u32 = 0x1f80_1050;
@@ -288,6 +289,37 @@ impl SerialPort {
     #[must_use]
     pub const fn interrupt(&self) -> bool {
         self.request
+    }
+
+    /// A read at an offset from [`DATA_ADDRESS`]. The byte at the address is
+    /// the low one of the answer.
+    #[must_use]
+    pub fn read_at(&self, offset: u32) -> u32 {
+        let word = match offset & 0xe {
+            0x0 | 0x2 => self.read_data(),
+            0x4 | 0x6 => self.read_status(),
+            0x8 => u32::from(self.read_mode()),
+            0xa => u32::from(self.read_control()),
+            0xe => u32::from(self.read_baud()),
+            _ => 0,
+        };
+        lane(word, if offset & 8 == 0 { offset } else { offset & 1 })
+    }
+
+    /// A write at an offset from [`DATA_ADDRESS`].
+    pub fn write_at(&mut self, offset: u32, width: Width, value: u32) {
+        match offset & 0xe {
+            0x0 => self.write_data(value as u8),
+            0x8 => {
+                self.write_mode(value as u16);
+                if width == Width::Word {
+                    self.write_control((value >> 16) as u16);
+                }
+            }
+            0xa => self.write_control(value as u16),
+            0xe => self.write_baud(value as u16),
+            _ => {}
+        }
     }
 }
 

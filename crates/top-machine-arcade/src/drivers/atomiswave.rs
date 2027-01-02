@@ -94,7 +94,9 @@
 //!    each, and a frame buffer of 480 lines that the fields read in turn
 //!    (`observed` on `awbios`). Field 1 fills the even rows of the output and
 //!    field 2 the odd rows. A frame is given at the end of each field, so it
-//!    has the rows of the field before it too.
+//!    has the rows of the field before it too, and whatever moves between two
+//!    fields looks combed. With SW-1 on, which is the default, each field is a
+//!    whole picture of 480 lines.
 //!
 //! ## Known unknowns
 //!

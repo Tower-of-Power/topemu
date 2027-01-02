@@ -112,9 +112,7 @@ fn game_key(game: MediaGame) -> String {
 /// not cover or a malformed hash.
 fn parse_game_key(key: &str) -> Option<MediaGame> {
     let (system, hex) = key.split_once('/')?;
-    let system = MediaGame::SYSTEMS
-        .into_iter()
-        .find(|known| *known == system)?;
+    let system = MediaGame::known_system(system)?;
     if hex.len() != 40 || !hex.is_ascii() {
         return None;
     }

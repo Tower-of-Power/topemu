@@ -276,7 +276,7 @@ Single-source [V 19–265], [M 375–520], [B 1130–1175] in the whole section.
 
 ### 6.1 Raster
 
-512 x 384 visible dots in 640 x 416. The cabinet of *APB* turns the picture by 270 degrees.
+512 x 384 visible dots in 640 x 416. The cabinet of *APB* turns the picture by 90 degrees counterclockwise.
 
 ### 6.2 Layers
 
@@ -348,6 +348,14 @@ are U-6546.
 | *APB* | 1: pedal | 0: wheel |
 
 Single-source [B 347–471, 808–1118]. An unused ADC or LETA input reads `FF`.
+
+**Calibration in the program.** *Paperboy* and *APB* do not trust the travel of a potentiometer. They keep
+the lowest and the highest value that they have read from each channel, and they scale a new value between
+those two. *Paperboy* also moves both limits towards each other by one from time to time, so that they
+follow an old part. After a start, the centre of the yoke therefore counts as the centre only when each
+axis has been to both ends once, and the *APB* pedal works only after it has been up once. A player does
+this without a thought; a script must do it. Confidence: high (program of the sets in our corpus and play
+on our board).
 
 **Wheels.** The Sprint wheels and the *APB* wheel turn without an end and have no centre. The board sees a
 free 8-bit count. The program takes the difference between two reads, so only the speed of the wheel
