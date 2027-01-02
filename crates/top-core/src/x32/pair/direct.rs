@@ -5,16 +5,26 @@ use super::{Comm, CycleReq, MemBlock, SDRAM_BASE, Sh2Pair, Size, master, sdram_d
 use crate::profile::{Hooks, Stage};
 use crate::x32::cooperative::{Board, Host, Probes};
 use crate::x32::map::CartridgeSlot;
-use top_sh7604::{Admission, FetchLine, PlayPort, PlayState, isa::Operand};
+use top_sh7604::{Admission, Direct, FetchLine, PlayPort, PlayState, Ram, Rom, isa::Operand};
 
 struct Port<'a, 'b, H, P, M> {
     probes: &'a mut P,
     board: &'a mut Board<'b, H, M>,
     sdram: &'a mut MemBlock,
     comm: &'a mut Comm,
-    boot: &'a [u8],
+    rom: [Rom<'a>; 1],
     chip: usize,
     fast_cartridge_rom: bool,
+}
+/// The boot ROM of one CPU, as a stretch reads it: what [`Port::admit`] and
+/// [`Port::external_fill_tail`] charge for the same words.
+fn boot_rom(bytes: &[u8]) -> [Rom<'_>; 1] {
+    [Rom {
+        base: 0,
+        bytes,
+        word: 1,
+        fill: 8 + 12,
+    }]
 }
 const CARTRIDGE: core::ops::RangeInclusive<u32> = 0x0200_0000..=0x03ff_ffff;
 
@@ -106,6 +116,16 @@ impl<H: Host, P: Probes, M: Hooks> PlayPort for Port<'_, '_, H, P, M> {
     #[inline]
     fn quiet_until(&self) -> u64 {
         self.board.quiet_until()
+    }
+    fn direct(&mut self) -> Direct<'_> {
+        Direct {
+            ram: Some(Ram {
+                base: SDRAM_BASE,
+                block: self.sdram,
+                fill: 12,
+            }),
+            rom: &self.rom,
+        }
     }
     fn acknowledge_reset(&mut self) {
         self.board.map.irq.acknowledge_reset(self.chip);
@@ -201,9 +221,12 @@ impl<H: Host, P: Probes, M: Hooks> PlayPort for Port<'_, '_, H, P, M> {
         match op.address {
             0..=0x3fff => {
                 let i = op.address as usize;
-                self.boot.get(i..i + op.size as usize).map_or(0, |data| {
-                    data.iter().fold(0, |v, b| (v << 8) | u32::from(*b))
-                })
+                self.rom[0]
+                    .bytes
+                    .get(i..i + op.size as usize)
+                    .map_or(0, |data| {
+                        data.iter().fold(0, |v, b| (v << 8) | u32::from(*b))
+                    })
             }
             0x0200_0000..=0x03ff_ffff => {
                 if H::CARTRIDGE_SLOT == CartridgeSlot::Empty {
@@ -272,7 +295,7 @@ impl Sh2Pair {
             board,
             sdram: &mut self.sdram,
             comm: &mut self.comm,
-            boot: &self.boot[chip],
+            rom: boot_rom(&self.boot[chip]),
             chip,
             fast_cartridge_rom,
         };
@@ -420,7 +443,7 @@ mod tests {
             board: &mut board,
             sdram: &mut pair.sdram,
             comm: &mut pair.comm,
-            boot: &[],
+            rom: boot_rom(&[]),
             chip: 0,
             fast_cartridge_rom: true,
         };
@@ -461,7 +484,7 @@ mod tests {
             board: &mut board,
             sdram: &mut pair.sdram,
             comm: &mut pair.comm,
-            boot: &[],
+            rom: boot_rom(&[]),
             chip: 0,
             fast_cartridge_rom: false,
         };

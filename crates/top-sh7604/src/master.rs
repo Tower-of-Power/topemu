@@ -23,7 +23,7 @@ use crate::{
     cache::{self, CacheControl},
     isa::{Action, IsaHypotheses, Operand, Registers},
 };
-pub use play::{Admission, FetchLine, PlayPort, PlayState};
+pub use play::{Admission, Direct, FetchLine, PlayPort, PlayState, Ram, Rom};
 use top_bus::observe::{Sh2Origin, Sh2TraceEvent, Sh2TraceKind};
 use top_bus::{Access, AsyncIn, Bus, CycleKind, Finish, Limit, Master, Size, Stop};
 use top_state::{MemBlock, StateError, Stateful, pod_enum, pod_struct};

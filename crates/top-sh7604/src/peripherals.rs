@@ -261,6 +261,84 @@ impl Frt {
         seen: 0,
         phase: 0,
     };
+    /// Clocks for each count in a turn, as a power of two.
+    #[inline]
+    fn play_shift(&self) -> u32 {
+        // A static, so that no call builds the table.
+        static SHIFT: [u8; 4] = [3, 5, 7, 0];
+        u32::from(SHIFT[usize::from(self.control & 3)])
+    }
+    /// Count through `clocks`, equal to as many one-clock steps.
+    #[inline]
+    fn play_step(&mut self, clocks: u16) {
+        let shift = self.play_shift();
+        let elapsed = u16::from(self.phase) + clocks;
+        let ticks = elapsed >> shift;
+        // Most steps are one issue and reach no count.
+        if ticks == 0 {
+            self.phase = elapsed as u8;
+            return;
+        }
+        // Most others end before the counter wraps or matches.
+        let old = self.count;
+        let [a, b] = self.compare;
+        if ticks <= !old
+            && ticks <= a.wrapping_sub(old).wrapping_sub(1)
+            && ticks <= b.wrapping_sub(old).wrapping_sub(1)
+        {
+            self.phase = (elapsed & ((1 << shift) - 1)) as u8;
+            self.count = old + ticks;
+        } else {
+            self.play_count(clocks);
+        }
+    }
+    #[inline(never)]
+    fn play_count(&mut self, clocks: u16) {
+        let mut left = clocks;
+        if self.status & 1 != 0 {
+            // Compare A clears the counter: end a part of the step there.
+            while let Some(part) = self.play_clear_within(left) {
+                self.play_advance(part);
+                left -= part;
+            }
+        }
+        self.play_advance(left);
+    }
+    /// Count through `clocks`, in which compare A clears at most at the end.
+    #[inline]
+    fn play_advance(&mut self, clocks: u16) {
+        let shift = self.play_shift();
+        let elapsed = u16::from(self.phase) + clocks;
+        self.phase = (elapsed & ((1 << shift) - 1)) as u8;
+        let ticks = elapsed >> shift;
+        if ticks == 0 {
+            return;
+        }
+        let old = self.count;
+        self.count = old.wrapping_add(ticks);
+        if self.count < old {
+            self.status |= 2;
+        }
+        if self.compare[1].wrapping_sub(old).wrapping_sub(1) < ticks {
+            self.status |= 4;
+        }
+        if self.compare[0].wrapping_sub(old).wrapping_sub(1) < ticks {
+            self.status |= 8;
+            if self.status & 1 != 0 {
+                self.count = 0;
+            }
+        }
+    }
+    /// The clocks to the next match of compare A, if it comes before the end
+    /// of `clocks`.
+    fn play_clear_within(&self, clocks: u16) -> Option<u16> {
+        let ticks = u32::from(self.compare[0].wrapping_sub(self.count).wrapping_sub(1)) + 1;
+        // A faster clock can find more than one of its periods in the phase.
+        let part = (ticks << self.play_shift())
+            .saturating_sub(u32::from(self.phase))
+            .max(1);
+        (part < u32::from(clocks)).then_some(part as u16)
+    }
     pub fn capture_edge(&mut self, rising: bool) {
         if rising == (self.control & 0x80 != 0) {
             self.capture = self.count;
@@ -1131,48 +1209,13 @@ impl PeripheralState {
         self.ipr != [0; 2]
     }
 
-    // The full step is materialized once, on reaching its charged endpoint.
+    /// A charged step, equal to as many one-clock steps.
     #[inline]
-    pub(crate) fn play_step(&mut self, clocks: u8) {
+    pub(crate) fn play_step(&mut self, clocks: u16) {
         self.clock += u64::from(clocks);
-        let frt = &mut self.frt;
-        let shift = [3, 5, 7, 0][usize::from(frt.control & 3)];
-        let elapsed = u16::from(frt.phase) + u16::from(clocks);
-        frt.phase = (elapsed & ((1 << shift) - 1)) as u8;
-        let ticks = elapsed >> shift;
-        if ticks != 0 {
-            let old = frt.count;
-            frt.count = old.wrapping_add(ticks);
-            if frt.count < old {
-                frt.status |= 2;
-            }
-            if frt.compare[1].wrapping_sub(old).wrapping_sub(1) < ticks {
-                frt.status |= 4;
-            }
-            if frt.compare[0].wrapping_sub(old).wrapping_sub(1) < ticks {
-                frt.status |= 8;
-                if frt.status & 1 != 0 {
-                    frt.count = 0;
-                }
-            }
-        }
+        self.frt.play_step(clocks);
         if self.wdt.control & 0x60 == 0x20 {
             self.wdt.advance(u64::from(clocks));
-        }
-    }
-
-    /// `count` one-clock steps. One step of the same length is equal as long
-    /// as it holds at most one timer tick: a compare can clear the counter.
-    #[inline]
-    pub(crate) fn play_issues(&mut self, count: u8) {
-        let select = usize::from(self.frt.control & 3);
-        let two_ticks = [16, 64, 256, 0][select];
-        if u16::from(self.frt.phase) + u16::from(count) < two_ticks {
-            self.play_step(count);
-        } else {
-            for _ in 0..count {
-                self.play_step(1);
-            }
         }
     }
 
@@ -1335,11 +1378,11 @@ mod tests {
 }
 
 #[cfg(test)]
-mod play_issues_tests {
+mod play_step_tests {
     use super::PeripheralState;
 
     #[test]
-    fn a_batch_of_issues_equals_single_steps() {
+    fn a_step_equals_single_clocks() {
         for select in 0..4 {
             // Interval mode at every rate, stopped, and watchdog mode.
             for wdt in (0x38..=0x3f).chain([0x18, 0x78, 0x7f]) {
@@ -1352,9 +1395,9 @@ mod play_issues_tests {
                         batch.wdt.control = wdt;
                         batch.wdt.count = 0xfe;
                         let mut single = batch;
-                        for step in 0..3000_usize {
-                            let count = [9, 1, 5, 8, 3, 9, 9, 2][step % 8];
-                            batch.play_issues(count);
+                        for step in 0..1000_usize {
+                            let count = [9, 1, 5, 200, 8, 3, 12, 97, 2][step % 9];
+                            batch.play_step(count);
                             for _ in 0..count {
                                 single.play_step(1);
                             }

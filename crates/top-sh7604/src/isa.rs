@@ -449,7 +449,7 @@ impl Registers {
         let (a, b) = (self.r[n], self.r[m]);
         // Read T and extend immediates only in the arms that need them.
         // Keeping all three live across this dispatch spills the fetch hint
-        // when the register forms are inlined into a quiet run.
+        // when the register forms are inlined into a stretch.
         match op {
             I::MovImm => self.r[n] = sh::simm8(word) as u32,
             I::Mov => self.r[n] = b,
