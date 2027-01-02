@@ -1155,6 +1155,7 @@ and `{"key":"1","pressed":false}` to release it. Port numbers start at 0.
 | System | Controls in addition to up, down, left and right | `input.console` |
 | --- | --- | --- |
 | Arcade driving cabinet | `left` and `right` turn the wheel, `r` and `l` press the accelerator and the brake fully, `b` for lights, `a` for the wiper, `start`. No up and down. | `coin1`–`coin4`, `start1`, `service`, `test` |
+| Arcade Mahjong panel | `start`, `key-a` to `key-n` for the tiles, `chi`, `pon`, `kan`, `reach`, `ron`. No directions. `input.key` takes the letter of a tile alone. | `coin1`, `start1`, `service`, `test` |
 | `a26` | `b` for fire. With paddles, `b` and `a` are their buttons, and `knobs` places them (see below). With a keypad, digits, `*`, `#`. With a driving controller, `b` for fire, and `left` and `right` turn it. | `reset`, `select`, and for the switches that stay in place `left_difficulty_a`, `left_difficulty_b`, `right_difficulty_a`, `right_difficulty_b` |
 | `a52` | `fire` (lower), `upper-fire`, digits, `*`, `#`, `start`, `pause`, `reset` | `start`, `pause`, `reset` on the first CX52 |
 | `a8` | `fire`, `start`, `select`, `option`, `reset` | `start`, `select`, `option`, `reset` |

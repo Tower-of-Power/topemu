@@ -172,6 +172,7 @@ const LISTED: DriverRegistry = DriverRegistry {
         psikyo_sh2::GNBARICH,
         psikyo_sh2::TGM2,
         psikyo_sh2::TGM2P,
+        psikyo_sh2::MJGTASTE,
         zn1_capcom::TS2,
         zn1_capcom::TS2U,
         zn1_capcom::TS2UA,

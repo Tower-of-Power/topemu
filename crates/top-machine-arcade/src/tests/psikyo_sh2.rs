@@ -7,7 +7,8 @@ use crate::{
     ArcadeMachine, BoardId, CabinetInput, GameDef, LoadedRegions, RegionId, RomRegion, RomSetDef,
     ScreenOrientation, assemble_regions,
     drivers::psikyo_sh2::{
-        DIAGNOSTIC, GUNBIRD2_DRIVER, LANDSCAPE, S1945II, S1945III_DRIVER, TGM2_DRIVER, wiring,
+        DIAGNOSTIC, GUNBIRD2_DRIVER, LANDSCAPE, MAHJONG_KEYS, MJGTASTE_DRIVER, S1945II,
+        S1945III_DRIVER, TGM2_DRIVER, wiring,
     },
     romset::psikyo_sh2::{DIAGNOSTIC as DIAGNOSTIC_SET, diagnostic_program},
 };
@@ -88,6 +89,7 @@ fn every_set_fills_its_sockets_and_has_its_monitor() {
         ("gnbarich", 12, 12, 0x1c0_0000, Rot90),
         ("tgm2", 20, 20, 0xc0_0000, Rot0),
         ("tgm2p", 3, 20, 0xc0_0000, Rot0),
+        ("mjgtaste", 12, 12, 0x1c0_0000, Rot0),
     ] {
         let game = REGISTRY.game(name).unwrap();
         assert_eq!(game.driver.board_id, BoardId::PsikyoSh2, "{name}");
@@ -115,22 +117,26 @@ fn every_set_fills_its_sockets_and_has_its_monitor() {
 
 #[test]
 fn every_set_has_the_board_and_buttons_of_its_title() {
-    for (name, profile, buttons, banks) in [
-        ("s1945ii", Profile::S1945II, 2, 1),
-        ("soldividk", Profile::S1945II, 3, 1),
-        ("daraku", Profile::DARAKU, 4, 1),
-        ("sbombera", Profile::S1945II, 2, 1),
-        ("gunbird2a", Profile::GUNBIRD2, 3, 1),
-        ("s1945iii", Profile::GUNBIRD2, 3, 1),
-        ("dragnblz", Profile::DRAGNBLZ, 3, 1),
-        ("gnbarich", Profile::DRAGNBLZ, 1, 1),
-        ("tgm2", Profile::TGM2, 3, 0),
-        ("tgm2p", Profile::TGM2, 3, 0),
+    let one: &[u8] = &[0];
+    for (name, dips, profile, buttons, players) in [
+        ("s1945ii", one, Profile::S1945II, 2, 2),
+        ("soldividk", one, Profile::S1945II, 3, 2),
+        ("daraku", one, Profile::DARAKU, 4, 2),
+        ("sbombera", one, Profile::S1945II, 2, 2),
+        ("gunbird2a", one, Profile::GUNBIRD2, 3, 2),
+        ("s1945iii", one, Profile::GUNBIRD2, 3, 2),
+        ("dragnblz", one, Profile::DRAGNBLZ, 3, 2),
+        ("gnbarich", one, Profile::DRAGNBLZ, 1, 2),
+        ("tgm2", &[], Profile::TGM2, 3, 2),
+        ("tgm2p", &[], Profile::TGM2, 3, 2),
+        ("mjgtaste", one, Profile::MJGTASTE, 0, 1),
+        ("mjgtaste", &[1], Profile::DRAGNBLZ, 1, 1),
     ] {
         let game = REGISTRY.game(name).unwrap();
-        let (board, keys) = wiring(game);
-        assert_eq!((board, keys.len()), (profile, buttons), "{name}");
-        assert_eq!(game.driver.dips.len(), banks, "{name}");
+        let wiring = wiring(game, dips).unwrap();
+        assert_eq!(wiring.profile, profile, "{name}");
+        assert_eq!((wiring.buttons.len(), wiring.players), (buttons, players));
+        assert_eq!(game.driver.dips.len(), dips.len(), "{name}");
         let lines = game.driver.screen.visible.height;
         assert_eq!(lines, profile.raster().visible_lines(), "{name}");
     }
@@ -422,6 +428,83 @@ fn tgm2_has_240_lines_four_way_sticks_and_no_region_switch() {
     assert_eq!(system.machine().nvram(), &[0x3c; 256]);
     // The factory image of these sockets is erased.
     assert_eq!(start(&[], None).unwrap().machine().nvram(), &[0xff; 256]);
+}
+
+/// The two cabinets of G-Taste. The program is the one for PS3-V1 again, so
+/// the contacts are read from the board.
+#[test]
+fn g_taste_has_a_cabinet_with_a_panel_and_one_with_a_joystick() {
+    static REGIONS: [RomRegion; 4] = sockets(0x10_0000);
+    static MJGTASTE: GameDef = GameDef {
+        title: "panel or joystick",
+        driver: &MJGTASTE_DRIVER,
+        set: &named("mjgtaste", &REGIONS),
+    };
+    let program = diagnostic_program();
+    let layout = REGISTRY.resolve(MJGTASTE.set).unwrap();
+    let regions = assemble_regions(&layout, &[("program", program.as_slice())][..]).unwrap();
+    let start = |dips: &[u8], kept: Option<&[u8]>| {
+        Arcade::from_game(&MJGTASTE, &regions, dips, kept, NonZeroU64::MIN)
+    };
+    let mahjong = |system: &System<Arcade>| {
+        let ArcadeMachine::PsikyoSh2(cabinet) = system.machine() else {
+            panic!("wrong board")
+        };
+        cabinet.mahjong()
+    };
+    let bank = MJGTASTE.driver.dips[0];
+    assert_eq!(bank.pack(&[]), Some(0));
+    assert_eq!(bank.pack(&[("mjgtaste_controls", "joystick")]), Some(1));
+    assert!(start(&[], None).is_err());
+    assert!(start(&[2], None).is_err());
+
+    let mut panel = start(&[0], Some(&[0x3c; 256])).unwrap();
+    assert_eq!(MAHJONG_KEYS, 0x7_ffff);
+    let mut everything = CabinetInput::IDLE;
+    everything.switches.bits = Switch::COIN1;
+    for player in &mut everything.players {
+        player.bits = Player::MASK;
+    }
+    let mut start_only = CabinetInput::IDLE;
+    start_only.switches.bits = Switch::COIN1;
+    start_only.players[0].bits = Player::START;
+    for keys in (0..19).map(|key| 1 << key).chain([MAHJONG_KEYS]) {
+        panel.arcade_set_mahjong_keys(keys).unwrap();
+        // The switches of the cabinet and the keys do not disturb each other.
+        for input in [everything, CabinetInput::IDLE] {
+            panel.arcade_set_inputs(input).unwrap();
+            assert_eq!(mahjong(&panel), Some(keys));
+        }
+        assert_eq!(panel.machine().inputs(), CabinetInput::IDLE);
+    }
+    panel.arcade_set_inputs(everything).unwrap();
+    panel.arcade_set_mahjong_keys(0x2_0001).unwrap();
+    assert_eq!(panel.machine().inputs(), start_only);
+    assert!(panel.arcade_set_mahjong_keys(1 << 19).is_err());
+    assert_eq!(mahjong(&panel), Some(0x2_0001));
+
+    // A state and a reset keep the keys. A reset keeps the saved settings.
+    let mut scratch = panel.state_scratch();
+    let mut image = vec![0; panel.arcade_positional_len()];
+    panel.arcade_encode(&mut image, &mut scratch).unwrap();
+    panel.arcade_set_mahjong_keys(0).unwrap();
+    panel.arcade_decode(&image, &mut scratch).unwrap();
+    panel.arcade_reset().unwrap();
+    run(&mut panel, 100_000);
+    assert_eq!(mahjong(&panel), Some(0x2_0001));
+    assert_eq!(panel.machine().inputs(), start_only);
+    assert_eq!(panel.machine().nvram(), &[0x3c; 256]);
+
+    let mut joystick = start(&[1], None).unwrap();
+    assert_eq!(joystick.machine().nvram(), &[0xff; 256]);
+    assert_eq!(mahjong(&joystick), None);
+    assert!(joystick.arcade_set_mahjong_keys(0).is_err());
+    assert_ne!(panel.arcade_fingerprint(), joystick.arcade_fingerprint());
+    assert!(joystick.arcade_decode(&image, &mut scratch).is_err());
+    joystick.arcade_set_inputs(everything).unwrap();
+    let mut stick = start_only;
+    stick.players[0].bits |= 0x10 | Player::UP | Player::DOWN | Player::LEFT | Player::RIGHT;
+    assert_eq!(joystick.machine().inputs(), stick);
 }
 
 #[test]

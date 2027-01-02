@@ -148,7 +148,7 @@ impl Board {
             key: 1,
         };
         let io = Io::new(
-            profile.raster(),
+            profile,
             map,
             region,
             media,
@@ -210,7 +210,7 @@ impl Board {
     }
 
     /// Beats from the current tick on read these contacts, as far as the
-    /// harness lets them close.
+    /// harness has them and lets them close.
     pub fn set_contacts(&mut self, contacts: Contacts) {
         let harness = self.config.profile.harness();
         self.io

@@ -14,8 +14,8 @@
 //! # Modules
 //! `board` is a board with one screen and its event loop. `bus` connects the
 //! devices and owns accesses in progress, `map` has their addresses on each
-//! board, `bsc` gives the length of an access, `input` the contacts and
-//! `video` the memory of the video chip. `picture` draws its lines. `sound`
+//! board, `bsc` gives the length of an access, `input` the contacts, `panel`
+//! the Mahjong keys and `video` the memory of the video chip. `picture` draws its lines. `sound`
 //! connects the YMF278B and makes the output.
 //! `profile` says which video chip, raster and wiring can go together.
 //! `clock` holds the tick grid, its conversions and the beam. `event` holds
@@ -65,6 +65,7 @@ mod clock;
 mod event;
 mod input;
 mod map;
+pub mod panel;
 mod picture;
 #[cfg(test)]
 mod picture_tests;

@@ -37,7 +37,7 @@
 //! - `docs/research/psikyo-sh2/plan.md` §3.
 
 use crate::{
-    Beam, Clock, Event, Irq, Pending, Raster,
+    Beam, Clock, Event, Harness, Irq, Pending, Profile,
     bsc::Bsc,
     clock::LOCAL,
     input::{Contacts, Region},
@@ -278,6 +278,7 @@ pub(crate) struct Io {
     line_at: u64,
     pub blank_at: u64,
     map: Map,
+    harness: Harness,
     region: Region,
     pub media: Media,
     pub work: MemBlock,
@@ -425,13 +426,14 @@ impl Registers {
 
 impl Io {
     pub(crate) fn new(
-        raster: Raster,
+        profile: Profile,
         map: Map,
         region: Region,
         media: Media,
         work: MemBlock,
         eeprom: Eeprom93c56,
     ) -> Self {
+        let raster = profile.raster();
         let (clock, beam) = (Clock::new(raster), Beam::new(raster));
         let lines = u64::from(raster.lines());
         let mut io = Self {
@@ -442,6 +444,7 @@ impl Io {
             line_at: 0,
             blank_at: 0,
             map,
+            harness: profile.harness(),
             region,
             media,
             work,
@@ -648,7 +651,7 @@ impl Io {
                 return value;
             }
             Target::Contacts => {
-                return lanes(self.regs.contacts.port(), address, width);
+                return lanes(self.regs.contacts.port(self.harness), address, width);
             }
             Target::Pads => {
                 self.settle_serial(at);
