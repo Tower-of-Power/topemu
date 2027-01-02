@@ -150,6 +150,29 @@ fn step_size_does_not_matter() {
     assert_eq!((spg, seen), (whole, raised));
 }
 
+/// A raster that moves alone stops in front of the point that raises something,
+/// and otherwise moves as it does with its interrupts.
+#[test]
+fn a_raster_moves_alone_only_before_the_next_event() {
+    let mut regs = ntsc();
+    regs.write(SPG_HBLANK_INT, (300 << 16) | (1 << 12) | 7);
+    let mut spg = Spg::default();
+    for _ in 0..2_000 {
+        let event = spg.clocks_to_event(&regs);
+        for clocks in [event, event + 1, u32::MAX] {
+            let before = spg;
+            assert!(!spg.advance_before_event(&regs, clocks));
+            assert_eq!(spg, before);
+        }
+        let mut whole = spg;
+        assert_eq!(go(&mut whole, &regs, event - 1), 0);
+        assert!(spg.advance_before_event(&regs, (event - 1) / 2));
+        assert!(spg.advance_before_event(&regs, event - 1 - (event - 1) / 2));
+        assert_eq!(spg, whole);
+        go(&mut spg, &regs, 1);
+    }
+}
+
 #[test]
 fn status_bits() {
     let regs = vga();

@@ -527,6 +527,11 @@ fn cps3_archive_ancestry_never_inherits_a_disc_or_an_installed_chip() {
         ("sfiii3n", Some("sfiii3"), 40, 0),
         ("jojoba", None, 32, 0),
         ("jojobar1", Some("jojoba"), 0, 1),
+        ("redearth", None, 0, 1),
+        ("redearthn", Some("redearth"), 22, 0),
+        ("sfiiin", Some("sfiii"), 22, 0),
+        ("sfiii2n", Some("sfiii2"), 32, 0),
+        ("jojon", Some("jojo"), 26, 0),
     ] {
         let game = REGISTRY.game(name).unwrap();
         let layout = REGISTRY.resolve(game.set).unwrap();

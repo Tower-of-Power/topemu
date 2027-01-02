@@ -226,6 +226,7 @@ pub(crate) fn open_with(
         seen: BTreeMap::new(),
         pads: BTreeMap::new(),
         axes: BTreeMap::new(),
+        guns: std::collections::BTreeSet::new(),
         turning: std::collections::BTreeSet::new(),
         wheels: BTreeMap::new(),
         states: BTreeMap::new(),

@@ -268,7 +268,7 @@ fn atari_system_2_board_and_file_identity() {
             u128::from_be_bytes(restored.arcade_fingerprint()),
             xxh64(0, &file[..len])
         ),
-        "a7b8f68867fb9494631a0ac783b5a241 55c1a10e6953d37e"
+        "a7b8f68867fb9494631a0ac783b5a241 9f98cbd91abe72b3"
     );
 }
 
@@ -1108,7 +1108,7 @@ fn psikyo_board_id_fingerprints_and_chips() {
         (15, "psikyo_sh2")
     );
     assert_eq!(S1945II.driver.board_id, BoardId::PsikyoSh2);
-    assert_eq!(S1945II.driver.epoch, 1);
+    assert_eq!(S1945II.driver.epoch, 2);
     assert_eq!(S1945II.driver.next_frame(0), Some(3_340_908));
     let program = diagnostic_program();
     let regions = assemble_regions(
@@ -1120,8 +1120,8 @@ fn psikyo_board_id_fingerprints_and_chips() {
         Arcade::from_game(&DIAGNOSTIC, &regions, &[region], kept, INSTANCE).unwrap()
     };
     for (region, fingerprint) in [
-        (0, 0x1f73_caa7_6b99_7e80_f90a_b866_6ae1_74ee_u128),
-        (1, 0x88d4_eab6_7841_f7eb_b178_67cb_d59d_c114),
+        (0, 0x44b6_97e5_85e6_802e_b6ae_e76c_9156_e870_u128),
+        (1, 0x5d69_24d8_899f_e0aa_0ab6_9fbb_3a30_03a5),
     ] {
         let system = boot(region, None);
         assert_eq!(
@@ -1161,7 +1161,9 @@ fn psikyo_board_id_fingerprints_and_chips() {
             (*b"ARC0", 0, 1),
             (*b"APSB", 1, 1),
             (*b"SH2 ", 2, 8),
+            (*b"OPL4", 4, 2),
             (*b"E956", 5, 1),
+            (*b"APSR", 6, 1),
         ]
     );
 

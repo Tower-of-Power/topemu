@@ -69,8 +69,11 @@ directly from Exact while Play (Balanced) remains unqualified.
 An arcade board offers Play (Balanced) only when it has Proved paths, and
 declares this in `BoardId::offers_balanced`. Its Play keeps the tag `exact`,
 so states and movies are valid in both profiles and a running game can change
-at the next cut. CPS-3 is the only one: its paths are those of the SH-2
-(`crates/top-arcade-cps3/src/lib.rs`, "Fast path"). The other arcade boards
+at the next cut. Three boards do. The paths of CPS-3 and of the Psikyo SH-2
+board are those of the SH-2 (`crates/top-arcade-cps3/src/lib.rs` and
+`crates/top-arcade-psikyo-sh2/src/lib.rs`, "Fast path"). On Sega System 32
+whole turns of a waiting loop of the V60 pass at once
+(`crates/top-arcade-system32/src/play.rs`, guard 5). The other arcade boards
 run Exact alone and show no choice.
 
 The existing schedules keep their published tags and parameters. The

@@ -502,6 +502,11 @@ impl BoardEndpoints for NaomiEndpoints {
         read_boot_word(&self.memory, offset, width)
     }
 
+    /// An EPROM has no commands and no operations.
+    fn boot_reads_array(&self) -> bool {
+        true
+    }
+
     fn read_backup(&mut self, offset: u32, width: u8, _now: u64) -> u32 {
         read_sram_word(&self.memory, offset, width)
     }

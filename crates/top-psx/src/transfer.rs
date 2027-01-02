@@ -1,17 +1,19 @@
 // SPDX-License-Identifier: MPL-2.0
-//! Service of the DMA channels (crate note 8, `top_psx::dma`).
+//! Service of the DMA channels ([`crate::board`], note 8, and
+//! [`crate::dma`]).
 
-use top_psx::{
-    Channel, Device, Direction, Plan, Region, Register, decode,
+use top_state::Pod;
+
+use crate::{
+    Channel, Device, Direction, Plan, Register,
+    board::{CommonBoard, PART},
     dma::{
         CD_WORD_CLOCKS_FIRMWARE, CD_WORD_CLOCKS_USUAL, CHANNELS, Chop, MADR_MASK, list_ends,
         list_header, list_header_clocks, ordering_table_word, transfer_clocks,
     },
+    endpoint::Endpoint,
     memctl::FIRMWARE_VALUES,
 };
-use top_state::Pod;
-
-use crate::board::{Board, PART};
 
 /// An address outside the RAM window.
 struct OutsideRam;
@@ -19,7 +21,7 @@ struct OutsideRam;
 /// One uninterrupted channel 2 write. The registers stay put until the
 /// last word arrives. Save the link as read, even while the FIFO is full.
 #[derive(Clone, Copy, Default, Pod)]
-pub(crate) struct GpuTransfer {
+pub struct GpuTransfer {
     #[id(1)]
     words: u32,
     #[id(2)]
@@ -29,7 +31,9 @@ pub(crate) struct GpuTransfer {
 }
 
 impl GpuTransfer {
-    pub(crate) fn valid(self, channel: &Channel) -> bool {
+    /// Whether `channel` can be in the middle of this write.
+    #[must_use]
+    pub fn valid(self, channel: &Channel) -> bool {
         if !channel.busy() || self.sent >= self.words.max(1) {
             return false;
         }
@@ -45,17 +49,18 @@ impl GpuTransfer {
     }
 
     /// Word time including the RAM overhead at the start of each group.
+    #[inline]
     fn next_clocks(self) -> u32 {
         let elapsed = |words| transfer_clocks(Device::Gpu, words, 0);
         elapsed(self.sent + 1) - elapsed(self.sent)
     }
 }
 
-impl Board {
+impl<E: Endpoint> CommonBoard<E> {
     /// Moves the words of one uninterrupted part of a transfer, if a channel
     /// can run, and stops the processor for its time. The registers and the
-    /// interrupt change at once except on writes to the GPU (note 9).
-    pub(crate) fn serve_transfer(&mut self) {
+    /// interrupt change at once except on writes to the GPU (board note 9).
+    pub fn serve_transfer(&mut self) {
         self.retry_gpu_store();
         if self.window > 0 || self.stopped > 0 {
             return;
@@ -188,7 +193,8 @@ impl Board {
 
     /// The request lines of the channels in `started`, one bit each. No other
     /// channel can run. A burst that has begun goes on without a request.
-    pub(crate) fn requests(&self, started: u8) -> [bool; CHANNELS] {
+    #[must_use]
+    pub fn requests(&self, started: u8) -> [bool; CHANNELS] {
         Device::ALL.map(|device| {
             let bit = 1 << device.index();
             if started & bit == 0 {
@@ -199,9 +205,8 @@ impl Board {
                 Device::MdecOut => self.mdec.output_request(),
                 Device::Gpu => self.gpu.dma_request(),
                 Device::Spu => self.spu.dma_request(),
-                Device::Cdrom => self.cdc.transferring(),
-                // Nothing in the parallel port yet.
-                Device::Expansion | Device::OrderingTable => false,
+                Device::Cdrom | Device::Expansion => self.endpoint.dma_request(device),
+                Device::OrderingTable => false,
             };
             request || self.open & bit != 0
         })
@@ -232,12 +237,10 @@ impl Board {
 
     /// The place of a word in main RAM.
     fn ram_place(&self, address: u32) -> Result<usize, OutsideRam> {
-        match decode(address) {
-            Region::Ram(offset) if address < self.memory.ram_banks().end() => {
-                Ok((offset & !3) as usize)
-            }
-            _ => Err(OutsideRam),
-        }
+        E::MEMORIES
+            .ram_offset(address, self.memory.ram_banks())
+            .map(|offset| (offset & !3) as usize)
+            .ok_or(OutsideRam)
     }
 
     fn read_word(&self, address: u32) -> Result<u32, OutsideRam> {
@@ -299,11 +302,8 @@ impl Board {
                 (word, 0)
             }
             Device::Spu => (self.spu.dma_read(&self.sound_memory), 0),
-            Device::Cdrom => {
-                let bytes = [0; 4].map(|_: u8| self.cdc.read_data(&self.sectors));
-                (u32::from_le_bytes(bytes), 0)
-            }
-            Device::MdecIn | Device::Expansion | Device::OrderingTable => (0, 0),
+            Device::Cdrom | Device::Expansion => (self.endpoint.dma_take(device), 0),
+            Device::MdecIn | Device::OrderingTable => (0, 0),
         }
     }
 

@@ -1,15 +1,18 @@
 // SPDX-License-Identifier: MPL-2.0
 use super::*;
-use top_core::arcade::{CabinetSwitches, REGISTRY, assemble_regions, test_board::GAME};
+use top_core::arcade::{
+    CabinetSwitches, REGISTRY, assemble_regions, drivers::psikyo_sh2::DIAGNOSTIC as PSIKYO,
+    test_board::GAME,
+};
 use top_host_api::{AddressSpace, AudioSink, Effect, EffectSink, SourceId};
-fn boot(dips: &[u8]) -> Result<ArcadeSession, top_state::StateError> {
+pub(super) fn boot(dips: &[u8]) -> Result<ArcadeSession, top_state::StateError> {
     let regions = assemble_regions(&REGISTRY.resolve(GAME.set).unwrap(), &[][..]).unwrap();
     ArcadeSession::boot(&GAME, &regions, dips, None, NonZeroU64::MIN)
 }
 #[derive(Default)]
-struct Pcm {
-    first: Vec<u64>,
-    frames: Vec<[i16; 2]>,
+pub(super) struct Pcm {
+    pub(super) first: Vec<u64>,
+    pub(super) frames: Vec<[i16; 2]>,
 }
 
 impl AudioSink for Pcm {
@@ -20,13 +23,13 @@ impl AudioSink for Pcm {
     }
 }
 
-struct NoEffects;
+pub(super) struct NoEffects;
 
 impl EffectSink for NoEffects {
     fn stage(&mut self, _: Effect) {}
 }
 
-const RETAINED: RunControl = RunControl {
+pub(super) const RETAINED: RunControl = RunControl {
     video: true,
     audio: true,
     audio_never_needed: false,
@@ -238,9 +241,8 @@ fn irem_m52_switches_and_pcm_indices_follow_a_restore() {
     assert_eq!(replay.frames, expected.frames);
 }
 
-#[test]
-fn paperboy_handlebar_switches_and_pcm_indices_follow_a_restore() {
-    devices::YOKE.validate().unwrap();
+/// The Atari System 2 diagnostic in a Paperboy cabinet.
+pub(super) fn paperboy() -> ArcadeSession {
     let programs = atarisy2::diagnostic_programs();
     let [a, b, c, d] = programs.each_ref().map(Vec::as_slice);
     let regions = assemble_regions(
@@ -248,14 +250,20 @@ fn paperboy_handlebar_switches_and_pcm_indices_follow_a_restore() {
         &[("boot", a), ("main", b), ("sound", c), ("vectors", d)][..],
     )
     .unwrap();
-    let mut session = ArcadeSession::boot(
+    ArcadeSession::boot(
         &atarisy2::DIAGNOSTIC,
         &regions,
         &[0x61, 0xc0],
         None,
         NonZeroU64::MIN,
     )
-    .unwrap();
+    .unwrap()
+}
+
+#[test]
+fn paperboy_handlebar_switches_and_pcm_indices_follow_a_restore() {
+    devices::YOKE.validate().unwrap();
+    let mut session = paperboy();
     let av = session.av_info();
     assert_eq!((av.width, av.height, av.aspect), (512, 384, ratio(4, 3)));
     assert_eq!(session.integrity().options.len(), 9);
@@ -311,6 +319,45 @@ fn paperboy_handlebar_switches_and_pcm_indices_follow_a_restore() {
 }
 
 #[test]
+fn sprint_drivers_have_a_wheel_and_a_pedal_each() {
+    let programs = atarisy2::diagnostic_programs();
+    let [a, b, c, d] = programs.each_ref().map(Vec::as_slice);
+    let regions = assemble_regions(
+        &REGISTRY.resolve(atarisy2::DIAGNOSTIC.set).unwrap(),
+        &[("boot", a), ("main", b), ("sound", c), ("vectors", d)][..],
+    )
+    .unwrap();
+    for (game, drivers, options) in [(&atarisy2::SSPRINT, 3, 6), (&atarisy2::CSPRINT, 2, 7)] {
+        let mut session =
+            ArcadeSession::boot(game, &regions, &[0x04, 0x10], None, NonZeroU64::MIN).unwrap();
+        assert_eq!(session.integrity().options.len(), options);
+        assert_eq!(session.value("arcade_atarisy2_coin_multiplier"), Some("x2"));
+        assert_eq!(session.value("arcade_sprint_wrenches"), Some("2"));
+        assert_eq!(session.device(drivers), None);
+        for port in 0..drivers {
+            let path = DevicePath::port(port);
+            assert_eq!(session.device(port), Some(FREE_WHEEL));
+            assert!(session.devices(port).iter().any(|d| d.id == FREE_WHEEL));
+            session.controls(path).unwrap().validate().unwrap();
+            assert_eq!(session.device_state(path).unwrap().axes[..2], [0x80, 0]);
+            let mut input = DeviceInput::default();
+            input.axes[..2].copy_from_slice(&[0xff, 0x3f]);
+            push(&mut session, HostEventKind::Device { path, input }).unwrap();
+            assert_eq!(session.device_state(path).unwrap(), input);
+            input.axes[1] = 0x40;
+            assert!(push(&mut session, HostEventKind::Device { path, input }).is_err());
+        }
+        run(&mut session, 1);
+        let ArcadeMachine::AtariSystem2(cabinet) = session.system.machine() else {
+            panic!("wrong board");
+        };
+        for count in &cabinet.counts()[..drivers as usize] {
+            assert_eq!(*count, 4);
+        }
+    }
+}
+
+#[test]
 fn a_monitor_on_its_side_is_taller_than_wide() {
     use top_core::arcade::ScreenOrientation::{Rot90, Rot270};
 
@@ -361,18 +408,19 @@ fn cps2_pcm_indices_and_picture_survive_restore() {
     assert_eq!(next.frames, replay.frames);
 }
 
-#[test]
-fn psikyo_portrait_controls_and_eeprom_survive_restore() {
-    use top_core::arcade::{drivers::psikyo_sh2::DIAGNOSTIC, romset::psikyo_sh2 as sets};
-
-    let program = sets::diagnostic_program();
+fn psikyo_session() -> ArcadeSession {
+    let program = top_core::arcade::romset::psikyo_sh2::diagnostic_program();
     let regions = assemble_regions(
-        &REGISTRY.resolve(DIAGNOSTIC.set).unwrap(),
+        &REGISTRY.resolve(PSIKYO.set).unwrap(),
         &[("program", program.as_slice())][..],
     )
     .unwrap();
-    let mut session =
-        ArcadeSession::boot(&DIAGNOSTIC, &regions, &[1], None, NonZeroU64::MIN).unwrap();
+    ArcadeSession::boot(&PSIKYO, &regions, &[1], None, NonZeroU64::MIN).unwrap()
+}
+
+#[test]
+fn psikyo_portrait_controls_and_eeprom_survive_restore() {
+    let mut session = psikyo_session();
     assert_eq!(session.value("arcade_region"), Some("world"));
     assert_eq!(session.schema().len(), 1);
     let av = session.av_info();
@@ -387,7 +435,7 @@ fn psikyo_portrait_controls_and_eeprom_survive_restore() {
     .unwrap();
     let sound = run(&mut session, 2);
     assert_eq!(sound.first[0], 0);
-    assert_eq!(sound.frames, vec![[0; 2]; 1600]);
+    assert_eq!(sound.frames, vec![[0; 2]; 1599]);
 
     // The scan starts at the bottom left of the turned monitor. Red shows
     // up and start of player 1.
@@ -399,14 +447,14 @@ fn psikyo_portrait_controls_and_eeprom_survive_restore() {
         assert_eq!(pixel, expected.to_ne_bytes(), "dot {i}");
     }
     let portrait = picture.pixels.to_vec();
-    let eeprom = cabinet_save(&DIAGNOSTIC).unwrap();
+    let eeprom = cabinet_save(&PSIKYO).unwrap();
     let image = session.saves().image(eeprom).unwrap();
     assert_eq!((image.len(), image[4], image[5]), (256, 0xa5, 0x5a));
 
     session.capture_rewind().unwrap();
     let slot = session.save_named_slot("one").unwrap();
     let next = run(&mut session, 1);
-    assert_eq!(next.first, [1600]);
+    assert_eq!(next.first, [1599]);
     session.capture_rewind().unwrap();
     session.video.pixels.fill(0);
     session.rewind(1).unwrap();
@@ -638,14 +686,17 @@ fn cps3_speculation_does_not_confirm_a_cabinet_cartridge_or_flash_write() {
 
 /// Balanced is a host choice: a state saved in one profile continues in the
 /// other, and the profile that runs is the one chosen last.
-#[test]
-fn cps3_balanced_keeps_picture_sound_state_and_identity() {
+fn balanced_keeps_picture_sound_state_and_identity(
+    boot: impl Fn() -> ArcadeSession,
+    console: u32,
+    second_player: u32,
+) {
     use ExecutionProfile::{Exact, Fast, Play};
     let press = |session: &mut ArcadeSession| {
-        push(session, device(DevicePath::CONSOLE, 64 | 512)).unwrap();
-        push(session, device(DevicePath::port(1), 0x210)).unwrap();
+        push(session, device(DevicePath::CONSOLE, console)).unwrap();
+        push(session, device(DevicePath::port(1), second_player)).unwrap();
     };
-    let mut model = cps3_session();
+    let mut model = boot();
     run(&mut model, 1);
     let start = model.save_named_slot("start").unwrap();
     let first = run(&mut model, 2).frames;
@@ -656,7 +707,7 @@ fn cps3_balanced_keeps_picture_sound_state_and_identity() {
     assert_eq!(model.execution(), Some(ExecutionReport::EXACT));
 
     for (before, after) in [(Play, Exact), (Exact, Play), (Play, Play)] {
-        let mut session = cps3_session();
+        let mut session = boot();
         session
             .load_state(StateContext::File, StateSource::Bytes(&start))
             .unwrap();
@@ -686,6 +737,23 @@ fn cps3_balanced_keeps_picture_sound_state_and_identity() {
     model.reset(ResetKind::Soft).unwrap();
     run(&mut model, 1);
     assert_eq!(model.execution(), Some(BALANCED));
+}
+
+#[test]
+fn cps3_balanced_is_the_same_machine() {
+    balanced_keeps_picture_sound_state_and_identity(cps3_session, 64 | 512, 0x210);
+}
+
+/// The program halts, so Balanced passes the wait for each interrupt.
+#[test]
+fn system32_balanced_is_the_same_machine() {
+    balanced_keeps_picture_sound_state_and_identity(|| synthetic("spidmanu"), 0xf0f, 2);
+}
+
+#[test]
+fn psikyo_balanced_is_the_same_machine() {
+    let up = PlayerInput::UP.into();
+    balanced_keeps_picture_sound_state_and_identity(psikyo_session, 1 | 256, up);
 }
 
 #[test]

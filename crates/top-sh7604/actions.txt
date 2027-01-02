@@ -3,7 +3,7 @@
 # Rev 11: SH2 v7 records power-on reset exit for warm-restart vector selection (#280).
 # Rev 12: SH2 v8 saves CPU and DMA local stamps and accepted pin identities (#3684).
 # Rev 13: the saved size selects INTC byte lanes and DIVU and UBC word halves even for a pending I/O strobe.
-behaviour_rev 13 647e2ec8d6998f33 A read-only accessor shows the reset type that RSTCSR selects (#5306). No path of the core calls it. State, clocks, requests and resume phases are unchanged.
-Instruction 1 Next 460e1ade0cb67f90 The same T bit and immediate extensions are evaluated in the consuming register arms before any write. Flags, slot counts, access order and continuations are unchanged (#3463).
-Transfer 9 Next 7ee54cbc8711f3ac The decoded copy of a fetched line goes through the connected cipher (#5280). Requests, grants, transfer latches and resume phases are unchanged, and the saved latches hold the same words.
+behaviour_rev 13 c601adf249ea0dd6 A wait loop that repeats can be advanced a whole number of passes when a board turns it on (#5350). It stands at an instruction boundary, and it leaves the state that the skipped passes leave. State, clocks, requests and resume phases are unchanged.
+Instruction 1 Next 8510b0f18dffb8b0 The load and store forms also name their registers, for the walk over a wait loop (#5350). The execution of each form is unchanged.
+Transfer 9 Next 8e7fc1771ccc5edb After a taken branch the run can advance whole passes of a wait loop (#5350). It is off until a board asks for it. Requests, grants, transfer latches and resume phases are unchanged.
 Dma 5 Next

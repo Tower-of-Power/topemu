@@ -5,7 +5,7 @@ use super::{Arcade, ArcadeExt, NonZeroU64, REGISTRY, run};
 use crate::{
     ArcadeMachine, GameDef, LoadOp, LoadedRegions, RegionId, RomEntry, RomFlags, RomSetDef,
     Signature, assemble_regions,
-    drivers::cps3::{self, JOJOBAR1, Saves},
+    drivers::cps3::{self, Saves},
     romset::cps3 as sets,
 };
 use alloc::{boxed::Box, vec, vec::Vec};
@@ -13,6 +13,10 @@ use top_arcade_cps3::{AccessClass, BOOT_BYTES, Cartridge, Mode};
 use top_core::{CdMedia, CdSector, CdTrack, System};
 use top_state::{StateError, file::Directory, scalar_hash};
 use top_time::Time;
+
+fn game(name: &str) -> &'static GameDef {
+    REGISTRY.game(name).unwrap()
+}
 
 /// The drive works on the command at this tick.
 const BUSY: u64 = 20_000;
@@ -82,7 +86,11 @@ fn program() -> Vec<u8> {
 /// The regions of the set with a boot flash made here. Its cipher is its own
 /// inverse.
 fn regions() -> LoadedRegions {
-    let cipher = Cartridge::keyed(sets::JOJOBAR1.security.key, Mode::Program);
+    let cart = sets::CARTRIDGES
+        .iter()
+        .find(|cart| cart.set.set_name == "jojobar1")
+        .unwrap();
+    let cipher = Cartridge::keyed(cart.security.key, Mode::Program);
     let boot = (0..)
         .zip(program())
         .map(|(at, byte)| (cipher.decode)(cipher.key, AccessClass::Operand, at, byte))
@@ -100,7 +108,7 @@ fn regions() -> LoadedRegions {
     };
     let set = Box::leak(Box::new(RomSetDef {
         entries: Box::leak(Box::new([entry])),
-        regions: JOJOBAR1.set.regions,
+        regions: cart.set.regions,
         ..RomSetDef::empty("synthetic")
     }));
     let members = [("boot", boot.as_slice())];
@@ -126,8 +134,8 @@ fn drive(system: &System<Arcade>) -> u64 {
 #[test]
 fn a_set_with_a_disc_needs_it_and_the_others_refuse_one() {
     let refused = Err(StateError::IncompatibleOption("CPS-3 disc"));
-    assert!(cps3::needs_disc(&JOJOBAR1) && !cps3::needs_disc(&cps3::JOJOBA));
-    assert_eq!(start(&JOJOBAR1, &regions(), None).map(drop), refused);
+    assert!(cps3::needs_disc(game("jojobar1")) && !cps3::needs_disc(game("jojoba")));
+    assert_eq!(start(game("jojobar1"), &regions(), None).map(drop), refused);
     let layout = REGISTRY.resolve(cps3::TEST.set).unwrap();
     let plain = assemble_regions(&layout, &[][..]).unwrap();
     assert_eq!(start(&cps3::TEST, &plain, Some(disc(1))).map(drop), refused);
@@ -137,7 +145,7 @@ fn a_set_with_a_disc_needs_it_and_the_others_refuse_one() {
 #[test]
 fn a_command_to_the_drive_goes_on_from_both_kinds_of_state() {
     let regions = regions();
-    let boot = |fill| start(&JOJOBAR1, &regions, Some(disc(fill))).unwrap();
+    let boot = |fill| start(game("jojobar1"), &regions, Some(disc(fill))).unwrap();
     let mut system = boot(1);
     let reset = drive(&system);
     run(&mut system, BUSY);

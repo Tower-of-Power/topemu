@@ -11,11 +11,10 @@
 //!    program decides whether the contents are valid (U-6530).
 //! 4. The monitor is turned. The left side of the scanned picture is the
 //!    bottom of the displayed one. Single-source \[1].
-//! 5. The sound chip is not connected yet. The output is silence at 48 kHz,
-//!    with sample n at the last tick that starts before n / 48000 s.
+//! 5. One speaker, so both channels of the output carry the same samples.
 //!
 //! # Known unknowns
-//! U-6500 covers the raster, U-6530 the EEPROM and U-6533 the contacts.
+//! U-6500 covers the raster, U-6522 the speaker, U-6530 the EEPROM and U-6533 the contacts.
 //!
 //! # References
 //! - \[1] `docs/research/psikyo-sh2/README.md` §§2, 7 and its source keys.
@@ -35,7 +34,6 @@ use top_state::{StateError, Stateful};
 const RASTER: Raster = Profile::S1945II.raster();
 const WIDTH: u16 = 320;
 const LINES: u16 = RASTER.visible_lines();
-const SAMPLE_RATE: u64 = 48_000;
 
 const WORLD: u8 = 1;
 
@@ -61,7 +59,7 @@ pub const EEPROM_LEN: usize = 256;
 
 pub const DRIVER: DriverInfo = DriverInfo {
     board_id: BoardId::PsikyoSh2,
-    epoch: 1,
+    epoch: 2,
     clock: Clock::new(RASTER).grid(),
     screen: ScreenSpec {
         width: RASTER.line_dots(),
@@ -219,8 +217,10 @@ impl Cabinet {
         while self.board.tick() < target {
             let boundary = self.game.driver.next_frame(self.board.tick());
             let stop = boundary.map_or(target, |at| at.min(target));
-            self.silence(self.board.tick(), stop, sink);
             self.board.run_to(stop);
+            for &(at, sample) in self.board.samples() {
+                sink.audio(at, sample);
+            }
             if boundary == Some(stop) {
                 for (pixel, rgb) in self
                     .pixels
@@ -234,16 +234,5 @@ impl Cabinet {
         }
         exec.note_commit(0, target - 1);
         exec.count(|c| c.masters[0].steps += target - before);
-    }
-
-    /// Output samples of the ticks from `from` up to `to`.
-    fn silence(&self, from: u64, to: u64, sink: &mut impl Sink) {
-        let clock = u128::from(self.game.driver.clock.numerator.get());
-        let rate = u128::from(SAMPLE_RATE);
-        let count = |tick: u64| u128::from(tick) * rate / clock;
-        for n in count(from) + 1..=count(to) {
-            let at = (n * clock).div_ceil(rate) - 1;
-            sink.audio(u64::try_from(at).unwrap_or(u64::MAX), [0; 2]);
-        }
     }
 }

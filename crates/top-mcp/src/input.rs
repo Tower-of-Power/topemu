@@ -479,27 +479,48 @@ fn travel(
     input
 }
 
-/// The point of the picture that `axes` names for an XG-1. The gun needs both
-/// places: one alone does not say where it points.
-fn aim(value: &Value, height: u16) -> Result<Places> {
-    let place = |name: &str, end: u16| {
+/// The point of a picture of this size that `axes` names for a light gun. The
+/// gun needs both places: one alone does not say where it points.
+fn aim(value: &Value, [width, height]: [u32; 2]) -> Result<Places> {
+    let place = |name: &str, end: u32| {
         let place = value.get(name)?.as_u64()?;
-        i32::try_from(place)
-            .ok()
-            .filter(|&place| place < i32::from(end))
+        i32::try_from(place).ok().filter(|_| place < u64::from(end))
     };
     match (
         value.as_object().map(serde_json::Map::len),
-        place("x", A2600_WIDTH),
+        place("x", width),
         place("y", height),
     ) {
         (Some(2), Some(x), Some(y)) => Ok(Places::from([("x", x), ("y", y)])),
         _ => Err(ToolError(format!(
             "The light gun on this port needs both x (0 through {}) and y (0 through {}), a pixel of the picture.",
-            A2600_WIDTH - 1,
+            width.saturating_sub(1),
             height.saturating_sub(1)
         ))),
     }
+}
+
+/// A light gun that aims at `aim`, or away from the screen without one.
+fn gun(port: u32, aim: Option<[u16; 2]>, mask: u64) -> HostEventKind {
+    let [x, y] = aim.unwrap_or_default();
+    HostEventKind::Gun {
+        port,
+        secondary: false,
+        input: GunInput {
+            x,
+            y,
+            offscreen: aim.is_none(),
+            buttons: u8::from(mask & FIRE != 0),
+        },
+    }
+}
+
+/// The pixel at `place` of `shown` pixels, among the `nominal` ones by which the
+/// libretro host scales a gun. A core can show more or fewer than it declares.
+fn nominal_pixel(place: u16, shown: u32, nominal: u32) -> u16 {
+    let last = u64::from(shown.max(2) - 1);
+    let scaled = (u64::from(place) * u64::from(nominal.max(1) - 1) + last / 2) / last;
+    u16::try_from(scaled).unwrap_or(u16::MAX)
 }
 
 /// A pair of paddles. A held direction keeps its knob at that end.
@@ -772,22 +793,46 @@ impl Session {
                 "A light gun has only its trigger, `b`. `axes` aims it.",
             ));
         }
-        let at = |name: &str| {
-            let place = *self.axes.get(&port)?.get(name)?;
-            u16::try_from(place).ok()
-        };
-        let aim = at("x").zip(at("y"));
-        let (x, y) = aim.unwrap_or_default();
-        Ok(HostEventKind::Gun {
-            port,
-            secondary: false,
-            input: GunInput {
-                x,
-                y: if aim.is_some() { top + y } else { 0 },
-                offscreen: aim.is_none(),
-                buttons: u8::from(mask & FIRE != 0),
-            },
-        })
+        let aim = self.aimed(port).map(|[x, y]| [x, top + y]);
+        Ok(gun(port, aim, mask))
+    }
+
+    /// The pixel that `axes` holds for the light gun of a port.
+    fn aimed(&self, port: u32) -> Option<[u16; 2]> {
+        let places = self.axes.get(&port)?;
+        let at = |name: &str| u16::try_from(*places.get(name)?).ok();
+        Some([at("x")?, at("y")?])
+    }
+
+    /// The size of the picture that a libretro core shows, and the size that it
+    /// declares. They are the same before the first picture.
+    fn libretro_picture(&mut self) -> Option<[[u32; 2]; 2]> {
+        if !matches!(self.machine, Backend::Host(_)) || self.info.system != "libretro" {
+            return None;
+        }
+        let av = self.machine.av_info()?;
+        let nominal = [av.width, av.height];
+        let shown = self.current_picture();
+        Some([shown.map_or(nominal, |it| [it.width, it.height]), nominal])
+    }
+
+    /// A libretro core reads its light gun apart from its pad, and the host does
+    /// not know which one a game wants. So `b` is the trigger, and the other
+    /// buttons stay on the pad.
+    fn send_libretro_gun(&mut self, port: u32, mask: u64) -> Result<()> {
+        let [shown, nominal] = self
+            .libretro_picture()
+            .ok_or_else(|| ToolError::new("The core has no picture to aim at."))?;
+        let aim = self.aimed(port).map(|[x, y]| {
+            [
+                nominal_pixel(x, shown[0], nominal[0]),
+                nominal_pixel(y, shown[1], nominal[1]),
+            ]
+        });
+        self.push(self.layout().controller(port, mask & !FIRE)?)?;
+        self.push(gun(port, aim, mask))?;
+        self.guns.insert(port);
+        Ok(())
     }
 
     /// A jack of the 2600 refuses what its device does not take, so the device
@@ -831,6 +876,11 @@ impl Session {
         if let Some([top, _]) = self.machine.a2600_gun(port) {
             let sample = self.light_gun(port, top, mask)?;
             return self.push(sample);
+        }
+        if self.info.system == "libretro"
+            && (self.axes.contains_key(&port) || self.guns.contains(&port))
+        {
+            return self.send_libretro_gun(port, mask);
         }
         if let Some((controls, now)) = self.sampled(port) {
             let target = self.sample(port, controls, mask)?;
@@ -935,11 +985,13 @@ pub(crate) fn set_input(server: &mut Server, args: &Args) -> Result<Output> {
         (None, _) => Places::new(),
         (Some(axes), Some((controls, _))) => places(controls, axes)?,
         (Some(axes), None) => {
-            let [_, height] = session
-                .machine
-                .a2600_gun(port)
-                .ok_or_else(|| ToolError::new("This port has no axis that takes a place."))?;
-            aim(axes, height)?
+            let size = match session.machine.a2600_gun(port) {
+                Some([_, height]) => Some([A2600_WIDTH, height].map(u32::from)),
+                None => session.libretro_picture().map(|[shown, _]| shown),
+            };
+            let size =
+                size.ok_or_else(|| ToolError::new("This port has no axis that takes a place."))?;
+            aim(axes, size)?
         }
     };
     if let Some(knobs) = args.any("knobs") {

@@ -468,6 +468,119 @@ fn paperboy_sets_fill_their_sockets_and_start_with_their_switches() {
     }
 }
 
+#[test]
+fn sprint_sets_fill_their_sockets_and_start_with_their_switches() {
+    use crate::RegionId;
+    for (name, own) in [
+        ("ssprint", 28),
+        ("ssprint3", 3),
+        ("ssprint1", 7),
+        ("ssprintg", 7),
+        ("ssprintg1", 7),
+        ("ssprintf", 8),
+        ("ssprints", 8),
+        ("csprint", 28),
+        ("csprint2", 4),
+        ("csprint1", 4),
+        ("csprintg", 4),
+        ("csprintg1", 4),
+        ("csprintf", 4),
+        ("csprints", 4),
+        ("csprints1", 4),
+    ] {
+        let game = REGISTRY.game(name).unwrap();
+        assert_eq!(game.driver.board_id, BoardId::AtariSystem2);
+        let layout = REGISTRY.resolve(game.set).unwrap();
+        let entries = game.set.entries.iter();
+        assert_eq!(entries.filter(|e| !e.name.is_empty()).count(), own);
+        // A revision replaces sockets and never adds one.
+        assert_eq!(layout.loads().len(), 28, "{name}");
+        for (region, sockets) in [
+            (RegionId::MainCpu, 8),
+            (RegionId::AudioCpu, 2),
+            (RegionId::Graphics, 8),
+            (RegionId::Other(0), 8),
+            (RegionId::Other(1), 1),
+            (RegionId::NvramDefault, 1),
+        ] {
+            let loads = layout.loads().iter().map(|load| load.entry);
+            let count = loads.filter(|entry| entry.region == region).count();
+            assert_eq!(count, sockets, "{name} {region:?}");
+        }
+        let banks = game.driver.dips.iter();
+        let start: Vec<_> = banks.map(|bank| bank.pack(&[]).unwrap()).collect();
+        assert_eq!(start, [0, 0]);
+    }
+}
+
+/// The project diagnostic does not use a wheel, and runs in any cabinet.
+#[test]
+fn sprint_wheels_turn_by_their_speed_wherever_the_run_is_cut() {
+    use crate::{ArcadeMachine, atarisy2};
+    use top_arcade_atarisy2::FIELD;
+    let regions = atari_regions();
+    let boot = |game| Arcade::from_game(game, &regions, &[0, 0], None, NonZeroU64::MIN).unwrap();
+    let counts = |system: &System<Arcade>| {
+        let ArcadeMachine::AtariSystem2(cabinet) = system.machine() else {
+            panic!("wrong board");
+        };
+        cabinet.counts()
+    };
+    let mut whole = boot(&atarisy2::SSPRINT);
+    assert!(whole.arcade_set_yoke([0x80, 0x80]).is_err());
+    assert!(whole.arcade_set_wheel(3, [0x80, 0]).is_err());
+    assert!(whole.arcade_set_wheel(0, [0x80, 0x40]).is_err());
+    let mut two = boot(&atarisy2::CSPRINT);
+    assert!(two.arcade_set_wheel(1, [0x80, 0]).is_ok());
+    assert!(two.arcade_set_wheel(2, [0x80, 0]).is_err());
+    assert_eq!(counts(&two), [0, 0, 0xff, 0xff]);
+
+    let mut split = boot(&atarisy2::SSPRINT);
+    for system in [&mut whole, &mut split] {
+        system.arcade_set_wheel(0, [0xff, 0x3f]).unwrap();
+        system.arcade_set_wheel(1, [0x01, 0]).unwrap();
+        system.arcade_set_wheel(2, [0xa0, 0x10]).unwrap();
+    }
+    // Four counts in a field at full speed, a quarter of that for 32.
+    let expected = run(&mut whole, FIELD * 4);
+    assert_eq!(counts(&whole), [16, 240, 4, 0xff]);
+    let mut output = Output::default();
+    for cut in [
+        1,
+        FIELD / 4,
+        FIELD / 4 + 1,
+        FIELD / 2 - 1,
+        FIELD * 2,
+        FIELD * 4,
+    ] {
+        let part = run(&mut split, cut);
+        output.frames.extend(part.frames);
+        output.samples.extend(part.samples);
+    }
+    assert_eq!(output, expected);
+    assert_eq!(counts(&split), counts(&whole));
+
+    let mut scratch = whole.state_scratch();
+    let (size, count) = whole.arcade_file_requirements(&mut scratch).unwrap();
+    let mut file = vec![0; size];
+    let len = whole
+        .arcade_save_file(&mut file, &mut scratch, &[])
+        .unwrap();
+    let mut other = boot(&atarisy2::SSPRINT);
+    other
+        .arcade_load_file(&file[..len], &mut scratch, &mut Directory::new(count))
+        .unwrap();
+    assert_eq!(counts(&other), counts(&whole));
+    run(&mut whole, FIELD * 6 + 5);
+    run(&mut other, FIELD * 6 + 5);
+    assert_eq!(counts(&other), counts(&whole));
+    // A wheel that nobody turns keeps its counter.
+    other.arcade_set_wheel(0, [0x80, 0]).unwrap();
+    let before = counts(&other)[0];
+    run(&mut other, FIELD * 8);
+    assert_eq!(counts(&other)[0], before);
+}
+
 pub(crate) fn atari_regions() -> crate::LoadedRegions {
     use crate::atarisy2;
     let [boot, main, sound, vectors] = atarisy2::diagnostic_programs();

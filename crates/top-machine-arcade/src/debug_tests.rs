@@ -260,6 +260,34 @@ fn events_name_the_bus_the_memory_and_the_instruction() {
 }
 
 #[test]
+fn wheels_turn_the_same_under_observation() {
+    let boot = || {
+        let game = &atarisy2::SSPRINT;
+        let regions = atari_regions();
+        let mut system = Arcade::from_game(game, &regions, &[0, 0], None, NonZeroU64::MIN).unwrap();
+        system.arcade_set_wheel(0, [0xff, 0x3f]).unwrap();
+        system.arcade_set_wheel(2, [0xa0, 0x10]).unwrap();
+        system
+    };
+    let mut plain = boot();
+    let start = state(&mut plain);
+    let mut output = Capture::default();
+    let mut slot = plain.slot();
+    let target = Time::arcade(FIELD * 2 + 5);
+    let outcome = plain.run_arcade_with_output(&mut Play, target, &mut slot, &mut output);
+    assert_eq!(outcome, RunOutcome::Reached(target));
+    let expected = state(&mut plain);
+    assert_ne!(expected, start);
+    for want in [Want::Nothing, Want::Pc(0, STORE), Want::Write(WORD)] {
+        let mut run = Run::new(want);
+        run.system = boot();
+        while !run.to(FIELD * 2 + 5).is_empty() {}
+        assert_eq!(state(&mut run.system), expected);
+        assert_eq!(run.output, output);
+    }
+}
+
+#[test]
 fn a_breakpoint_stops_before_the_instruction_of_either_processor() {
     for (cpu, pc) in [(0, STORE), (1, 0xf014)] {
         let mut run = Run::new(Want::Pc(cpu, pc));

@@ -5,13 +5,14 @@
 //! 1. The loop goes from event to event. Between two of them the CPU runs
 //!    alone. The events are the end of an access that could not be settled
 //!    inside the call, the entry to vertical blank, a start of the DMAC, a
-//!    timer that wakes or resets the CPU, and the cut of the caller.
+//!    timer that wakes or resets the CPU, a timer of the sound chip that
+//!    interrupts, and the cut of the caller.
 //! 2. Extra stops change nothing, so the result does not depend on how a
 //!    caller divides the time.
 //! 3. An access to an on-chip register ends its run, since a write there
 //!    can move a timer or start the DMAC.
-//! 4. The reset button reaches the CPU alone. Video, EEPROM and interrupt
-//!    requests keep their state (model, U-6503).
+//! 4. The reset button reaches the CPU alone. Video, sound, EEPROM and
+//!    interrupt requests keep their state (model, U-6503).
 //! 5. Transfers of the DMAC that the serial port of the CPU asks for are
 //!    not scheduled. No known game of the board connects that port.
 //! 6. The CPU filters a new level of its interrupt pins for five clocks.
@@ -38,6 +39,7 @@ use top_sh7604::{
     isa::{IsaHypotheses, Registers},
 };
 use top_state::{MemBlock, MemClass, MemId};
+use top_ymf278b::Ymf278b;
 
 const MIB: usize = 1 << 20;
 
@@ -171,6 +173,7 @@ impl Board {
 
     /// Process every event before `tick`. A tick in the past does nothing.
     pub fn run_to(&mut self, tick: u64) {
+        self.io.sound.clear();
         if tick <= self.tick() {
             return;
         }
@@ -186,7 +189,20 @@ impl Board {
             self.io.settle(last);
         }
         self.io.draw(tick);
+        self.io.sound.cut(tick, &self.io.media.samples);
         self.io.regs.tick = tick;
+    }
+
+    /// Output at 48 kHz that the last call of `run_to` finished: the tick in
+    /// which a sample ends, and its left and right half.
+    #[must_use]
+    pub fn samples(&self) -> &[(u64, [i16; 2])] {
+        self.io.sound.samples()
+    }
+
+    #[must_use]
+    pub const fn sound_chip(&self) -> &Ymf278b {
+        self.io.sound.chip()
     }
 
     /// Beats from the current tick on read these contacts.
@@ -210,6 +226,7 @@ impl Board {
     pub fn set_balanced(&mut self, on: bool) {
         self.balanced = on;
         self.cpu.set_fast_paths(on);
+        self.cpu.set_wait_skip(on);
     }
 
     #[must_use]
@@ -336,7 +353,11 @@ impl Board {
             .cpu
             .next_watchdog_event()
             .map_or(u64::MAX, |at| at.div_ceil(LOCAL));
-        cut.min(self.io.blank_at).min(dma).min(watchdog).max(after)
+        cut.min(self.io.blank_at)
+            .min(self.io.sound.irq_at())
+            .min(dma)
+            .min(watchdog)
+            .max(after)
     }
 
     fn watchdog(&mut self, clock: u64, inputs: &Inputs) {

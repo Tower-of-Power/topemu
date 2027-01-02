@@ -29,7 +29,7 @@ const SWITCH_BANK: DipBank = DipBank {
     switches: &top_arcade::active_low_switches(0xff),
 };
 
-// The CP System II cabinets join these below.
+// The CP System II and III cabinets join these below.
 const LISTED: DriverRegistry = DriverRegistry {
     games: &[
         test_board::GAME,
@@ -48,10 +48,6 @@ const LISTED: DriverRegistry = DriverRegistry {
         cps1::SF2KORYU,
         cps2::GAME,
         cps3::TEST,
-        cps3::SFIII3,
-        cps3::SFIII3N,
-        cps3::JOJOBA,
-        cps3::JOJOBAR1,
         frogger::GAME,
         frogger::SEGA_1,
         frogger::SEGA_2,
@@ -111,6 +107,21 @@ const LISTED: DriverRegistry = DriverRegistry {
         atarisy2::PAPERBOY,
         atarisy2::PAPERBOYR2,
         atarisy2::PAPERBOYR1,
+        atarisy2::SSPRINT,
+        atarisy2::SSPRINT3,
+        atarisy2::SSPRINT1,
+        atarisy2::SSPRINTG,
+        atarisy2::SSPRINTG1,
+        atarisy2::SSPRINTF,
+        atarisy2::SSPRINTS,
+        atarisy2::CSPRINT,
+        atarisy2::CSPRINT2,
+        atarisy2::CSPRINT1,
+        atarisy2::CSPRINTG,
+        atarisy2::CSPRINTG1,
+        atarisy2::CSPRINTF,
+        atarisy2::CSPRINTS,
+        atarisy2::CSPRINTS1,
         atarisy2::DIAGNOSTIC,
         psikyo_sh2::S1945II,
     ],
@@ -125,15 +136,15 @@ const LISTED: DriverRegistry = DriverRegistry {
     ],
 };
 
-static GAMES: [GameDef; LISTED.games.len() + cps2::GAMES.len()] =
-    joined([LISTED.games, cps2::GAMES]);
+static GAMES: [GameDef; LISTED.games.len() + cps2::GAMES.len() + cps3::GAMES.len()] =
+    joined([LISTED.games, cps2::GAMES, cps3::GAMES]);
 
 pub static REGISTRY: DriverRegistry = DriverRegistry {
     games: &GAMES,
     auxiliary: LISTED.auxiliary,
 };
 
-const fn joined<const N: usize>(lists: [&[GameDef]; 2]) -> [GameDef; N] {
+const fn joined<const N: usize>(lists: [&[GameDef]; 3]) -> [GameDef; N] {
     let mut games = [test_board::GAME; N];
     let (mut list, mut to) = (0, 0);
     while list < lists.len() {
@@ -213,6 +224,8 @@ impl ArcadeMachine {
     pub const fn balanced(&self) -> bool {
         match self {
             Self::Cps3(c) => c.board.balanced(),
+            Self::System32(c) => c.board.balanced(),
+            Self::PsikyoSh2(c) => c.board.balanced(),
             _ => false,
         }
     }

@@ -1,47 +1,167 @@
 // SPDX-License-Identifier: MPL-2.0
-//! The board: memory, the bus of the processor, and the passing of time in
-//! the devices (crate notes 1 to 7 and 10).
+//! The common board: memory, the bus of the processor, and the passing of
+//! time in the devices that every PlayStation design has.
+//!
+//! # Overview
+//!
+//! What only one design has is its [`Endpoint`]. The board asks it for the
+//! next event, lets time pass in it, and sends it the accesses to its windows.
+//!
+//! The processor runs without the devices up to the next event (note 22),
+//! and `CommonBoard::quiet` is the one list of these events. A device
+//! that changes an interrupt, a request line or a state the program can see by
+//! the passing of time alone has to be in that list. Those of an arcade board
+//! get there through [`Endpoint::wait`].
+//!
+//! The processor, its coprocessors and the saved state belong to the machine
+//! that owns the board. The registers and counters are public for it: it saves
+//! them, and puts them back after it has checked them.
+//!
+//! # Register / port map
+//!
+//! See [`crate::map`] for the regions.
+//!
+//! # Behaviour and quirks
+//!
+//! The numbers are those that the console's machine uses. It has the ones that
+//! are missing here (`top-machine-psx`).
+//!
+//! ## Bus, display and transfers
+//!
+//! 1. **Position of an access.** Devices run up to the clocks charged so far
+//!    in the instruction, then the access takes effect. RAM, the scratchpad
+//!    and the firmware hold nothing a device changes inside an instruction,
+//!    so an access to them does not run the devices.
+//! 2. **Waits** (`single-source (Mednafen)` \[1], U-4501). A load from RAM
+//!    takes five clocks more, one from a device inside the processor package
+//!    three, and one from the scratchpad none. The first word an instruction
+//!    fetches from RAM takes four and each further word of a cache refill
+//!    one. Regions outside the package use the delay registers. A store
+//!    takes none: the write queue is not modelled.
+//! 3. **Narrow accesses.** A device register is 32 bits wide, or 16 in the
+//!    sound chip and 8 in the CD controller. A narrow store shifts the whole
+//!    register of the processor to its byte lane (`single-source (Mednafen)`
+//!    \[2]). An access wider than the CD controller's bus repeats one address,
+//!    or steps through them if its delay register says so.
+//! 4. **Line** (`single-source (Mednafen)` \[3]). The last 200 video clocks
+//!    of a line are the horizontal blank that the timers see. The next line
+//!    begins when it ends. The dot counter restarts with each line and counts
+//!    whole dots.
+//! 5. **Vertical blank** (`single-source (Mednafen)` \[3], `doc (psx-spx)` \[4]).
+//!    It begins at the line the display range ends at (`Y2`) and ends at the
+//!    line the range starts at (`Y1`). Both are tested at the start of a line
+//!    only. Outside the display range, `GPUSTAT.31` holds `Y & 1`; inside it,
+//!    `GPUSTAT.31` holds the LSB of the VRAM row being scanned out
+//!    (`(Y + row) & 1` in 240-line mode, `(Y + short_frame) & 1` in 480i),
+//!    which also selects the rows skipped when `GP0(E1h).10 = 0`.
+//! 6. **Lines per field** (`doc (psx-spx)` \[4]). 263 or 314; interlaced, 263
+//!    and 262 or 313 and 312 in turn. The mode is read at line zero. The field
+//!    flag (`1` = long 263/313-line frame, `0` = short 262/312-line frame) is
+//!    retained while interlace is off, reset to long by `GP1(00h)`, and
+//!    toggles on the last scanline of each interlaced frame (before line zero)
+//!    in `GPUSTAT.13` on GPU-2 (always `0` on GPU-0).
+//! 7. **Edges between two system clocks** take effect at the later one
+//!    (`choice`).
+//! 8. **DMA.** One uninterrupted part is served after each instruction: a
+//!    burst, a window of a chopped burst, a block, or a list node. While the
+//!    processor window of a chopped burst is open no channel runs
+//!    (`choice`).
+//! 9. **Drawing.** Each GP0 word of a DMA write arrives after its bus
+//!    clocks, including the header for the first word of a list node.
+//!    Within the node the FIFO takes words while the chip draws. Between
+//!    nodes the CPU runs and selection waits for a new request. Thus a list
+//!    can finish before its last draw, but a mode 2 transfer cannot fetch
+//!    the next header during that draw (GPU notes 9, 26–28, DMA note 9).
+//!    On the later chip a CPU or DMA write refused by a full queue waits
+//!    for drawing to make room. Without a running command (a readback
+//!    blocking the queue) the word is lost (`choice`, U-4521).
+//! 10. **Unused addresses** of the I/O page read zero and ignore stores
+//!     (`single-source (Mednafen)` \[2], U-4582).
+//!
+//! ## Picture
+//!
+//! 13. **Picture.** The graphics chip's registers count from the start of a
+//!     line (`single-source (Mednafen)` \[3]) and its video memory is read when
+//!     the horizontal blank begins (`choice`: the real chip reads during the
+//!     line). Rows are counted from the end of the vertical blank.
+//!
+//! ## Sound
+//!
+//! 15. **Sound.** The chip's 44.1 kHz samples pass the resampler of
+//!     `top_audio` to the 48 kHz grid of the host. Frame n belongs to tick n
+//!     of that grid, and one on a cut belongs to the next run.
+//!
+//! ## Running ahead of the devices
+//!
+//! 22. **Stretches.** What devices do between two events of theirs depends
+//!     on the clocks that pass and not on how they are divided. With no
+//!     debugger attached, the processor therefore runs a stretch of
+//!     instructions, and the devices catch up at its end. A stretch ends with
+//!     the first instruction that reaches a device register, the target of the
+//!     run, or the clock of the next event: a display edge, a sound sample, an
+//!     interrupt of a timer, the end of a processor window, whatever the other
+//!     devices wait for, and the clock from which the host has to read a frame
+//!     of the disc. While a channel can run, it is one instruction. A load
+//!     from the interrupt controller, the DMA controller, the status of the
+//!     graphics chip, or the counter or target of a timer does not end it:
+//!     only such an event changes the first three, and the devices catch up
+//!     before a timer answers. Memory, picture, sound and the saved state are
+//!     those of a machine that stops after each instruction.
+//! 23. **Words for the graphics chip.** While a DMA write to GP0 stops the
+//!     processor, the other devices and the graphics chip meet only at a
+//!     display edge: there the video memory is read and the chip learns the
+//!     line. Between two edges the chip therefore takes its words one after
+//!     the other, each at its own clock (note 9), and the other devices then
+//!     pass the same time at once. This ends with the write, the target of
+//!     the run, the last word before the edge, and the clock at which another
+//!     device does something or the host has to read a frame of the disc.
+//!     Interrupt requests are levels that only the processor takes back, so
+//!     they reach the interrupt controller together.
+//!
+//! # Known unknowns
+//!
+//! - U-4501: access times. U-4521: drawing time. U-4582: unused addresses.
+//!
+//! # References
+//!
+//! 1. Mednafen `psx`:
+//!    `ref: beetle-psx-libretro@afb665d0b73fe47baac70106baf85802ac0f57a2:mednafen/psx/cpu.c:1220-1255,1395-1500`.
+//! 2. The same, `libretro.c:1960-2420`.
+//! 3. The same, `mednafen/psx/gpu.c:1227-1350`.
+//! 4. `psx-spx`, hardware-measured GPU status and draw-to-display pages:
+//!    <https://psx-spx.consoledev.net/dev/ps1/gpu/status-register/> and
+//!    <https://psx-spx.consoledev.net/dev/ps1/gpu/misc/>. Community
+//!    specification, measured on v0 and v2 consoles.
+//!
+//! The first three were read for behaviour.
 
 use alloc::{boxed::Box, vec::Vec};
 
-use top_disc::{CdMedia, DiscSet, Frame, Lid, LidAction, LidError, MediaFault};
 use top_mdec::Mdec;
-use top_psx::{
-    Access, ConsoleProfile, ConsoleRegion, ControllerPort, Device, DigitalPad, Dma, Expansion2,
-    FrontSockets, GpuGeneration, InterruptController, MemoryCard, MemoryControl, MemoryProfile,
-    ParallelPort, Region, SerialPort, SerialTransceiver, Source, Timers, VideoStandard,
-    card::CardMemory,
-    clock::{Board as Model, SAMPLE_DIVIDER},
-    map::{PHYSICAL_LIMIT, SCRATCHPAD_LEN, Segment, segment},
-    timers::{ClockSource, Hits, Which},
-    translate,
-};
-use top_psx_cdc::{Area, Cdc, Controller, Identity, Loaded, SectorMemory};
 use top_psx_gpu::{Generation, Gpu, VideoMemory};
 use top_psx_spu::{SoundMemory, Spu};
 use top_r3000::{Bus, BusFault, Width};
 use top_state::{MemBlock, MemClass, MemId};
-use top_time::{PsxTimebase, PsxTimingProfile};
+use top_time::PsxTimebase;
 
 use crate::{
+    Access, ControllerPort, Device, Dma, InterruptController, MemoryControl, MemoryProfile, Region,
+    Source, Timers,
     beam::Beam,
-    debug::CdEvent,
+    clock::SAMPLE_DIVIDER,
+    endpoint::{Endpoint, Place, Window, bytes, lane},
+    map::{PHYSICAL_LIMIT, SCRATCHPAD_LEN, Segment, segment},
     output::{Picture, Sound},
+    timers::{ClockSource, Hits, Which},
     transfer::GpuTransfer,
+    translate,
 };
 
-/// Clocks of one part of a stopped processor (crate note 12). Shorter than
-/// the shown part of a line.
-pub(crate) const PART: u32 = 512;
+/// Clocks of one part of a stopped processor, after which the machine gives
+/// control back. Shorter than the shown part of a line.
+pub const PART: u32 = 512;
 
-/// Clocks before the drive reads a frame from which on the host fetches it
-/// (crate note 18). No part of a step and no stretch is this long.
-pub(crate) const FETCH_AHEAD: u32 = 0x1_0000;
-
-/// The RAM and the firmware of every console.
-const MEMORIES: MemoryProfile = MemoryProfile::RETAIL;
-
-/// Extra clocks of a load (crate note 2).
+/// Extra clocks of a load (note 2).
 const RAM_LOAD: u32 = 5;
 const INTERNAL_LOAD: u32 = 3;
 /// Extra clocks of the first word an instruction fetches, and of the next.
@@ -61,87 +181,39 @@ const VIDEO_ID: MemId = MemId {
     path: [2, 0, 0, 0],
     key: 1,
 };
-const SOUND_ID: MemId = MemId {
+/// The last memory of the common board. Those of an endpoint follow it.
+pub const SOUND_ID: MemId = MemId {
     path: [3, 0, 0, 0],
     key: 1,
 };
-const SECTOR_ID: MemId = MemId {
-    path: [4, 0, 0, 0],
-    key: 1,
-};
-const CARD_IDS: [MemId; 2] = [
-    MemId {
-        path: [5, 1, 2, 0],
-        key: 1,
-    },
-    MemId {
-        path: [5, 2, 2, 0],
-        key: 1,
-    },
-];
-const _: () = assert!(MemId::ordered(&[
-    RAM_ID,
-    SCRATCHPAD_ID,
-    VIDEO_ID,
-    SOUND_ID,
-    SECTOR_ID,
-    CARD_IDS[0],
-    CARD_IDS[1],
-]));
-
-/// The disc frame the host read last. It is not part of the state.
-struct Near {
-    disc: u8,
-    number: u32,
-    frame: Box<Frame>,
-}
+const _: () = assert!(MemId::ordered(&[RAM_ID, SCRATCHPAD_ID, VIDEO_ID, SOUND_ID]));
 
 /// Everything outside the processor core.
-pub struct Board {
-    pub(crate) ram: MemBlock,
-    pub(crate) scratchpad: MemBlock,
+pub struct CommonBoard<E> {
+    pub ram: MemBlock,
+    pub scratchpad: MemBlock,
+    /// The program ROM at the reset address.
     firmware: Box<[u8]>,
-    pub(crate) video_memory: VideoMemory,
-    pub(crate) sound_memory: SoundMemory,
-    /// The contents of the two cards, zeros in an empty slot.
-    pub(crate) card_memory: [CardMemory; 2],
-    /// Which card is in each slot (crate note 17). Zeros in an empty one.
-    pub(crate) card_units: [[u8; 32]; 2],
+    pub video_memory: VideoMemory,
+    pub sound_memory: SoundMemory,
     pub(crate) memory: MemoryControl,
     /// First physical address after RAM. It follows from `memory` and is not
     /// part of the state.
     ram_end: u32,
-    pub(crate) interrupts: InterruptController,
-    pub(crate) timers: Timers,
-    pub(crate) dma: Dma,
-    pub(crate) gpu: Gpu,
-    pub(crate) spu: Spu,
-    pub(crate) mdec: Mdec,
-    pub(crate) cdc: Cdc,
-    /// Transient output, drained after each part of an observed step.
-    pub(crate) cd_events: Option<Vec<CdEvent>>,
-    pub(crate) drive: Controller,
-    /// The sector memory of the CD controller.
-    pub(crate) sectors: SectorMemory,
-    /// The discs of this launch, and the one under the lid.
-    pub(crate) discs: DiscSet,
-    pub(crate) lid: Lid,
-    near: Option<Near>,
-    /// The frame that the drive may read in the present part of a step.
-    offered: Option<u32>,
-    pub(crate) controller: ControllerPort,
-    pub(crate) front: FrontSockets,
-    /// The reset button is down.
-    pub(crate) reset_held: bool,
-    pub(crate) serial: SerialPort,
-    /// Full SIO1 transceiver attached only when running under [`crate::LinkedPsx`].
-    pub(crate) serial_link: Option<SerialTransceiver>,
-    pub(crate) expansion2: Expansion2,
-    pub(crate) beam: Beam,
+    pub interrupts: InterruptController,
+    pub timers: Timers,
+    pub dma: Dma,
+    pub gpu: Gpu,
+    pub spu: Spu,
+    pub mdec: Mdec,
+    pub controller: ControllerPort,
+    /// The devices that only this design has.
+    pub endpoint: E,
+    pub beam: Beam,
     time: PsxTimebase,
     /// System clocks since power on, up to which the devices have run.
-    pub(crate) clock: u64,
-    /// Clocks charged to the present stretch of instructions (crate note 22),
+    pub clock: u64,
+    /// Clocks charged to the present stretch of instructions (note 22),
     /// and how many of them the devices have run.
     charged: u32,
     passed: u32,
@@ -150,34 +222,21 @@ pub struct Board {
     /// Whether the present instruction has fetched a word.
     fetched: bool,
     /// DMA channels inside a chopped burst, one bit each.
-    pub(crate) open: u8,
+    pub open: u8,
     /// Clocks left of the processor window of a chopped burst.
-    pub(crate) window: u32,
+    pub window: u32,
     /// Clocks left of a transfer that stops the processor, and the processor
     /// window that opens after it.
-    pub(crate) stopped: u32,
-    pub(crate) next_window: u32,
+    pub stopped: u32,
+    pub next_window: u32,
     /// GP0 writes that have not yet reached the queue (note 9).
-    pub(crate) gpu_transfer: Option<GpuTransfer>,
-    pub(crate) gpu_store: Option<u32>,
-    pub(crate) sound: Sound,
+    pub gpu_transfer: Option<GpuTransfer>,
+    pub gpu_store: Option<u32>,
+    pub sound: Sound,
     /// Output not handed out yet. Not part of the state: the kernel run
     /// empties it after each part of a step.
-    pub(crate) frames: Vec<[i16; 2]>,
-    pub(crate) picture: Picture,
-}
-
-/// The part of a 32-bit register that a narrow load sees.
-const fn lane(word: u32, offset: u32) -> u32 {
-    word >> ((offset & 3) * 8)
-}
-
-const fn bytes(width: Width) -> u32 {
-    match width {
-        Width::Byte => 1,
-        Width::Half => 2,
-        Width::Word => 4,
-    }
+    pub frames: Vec<[i16; 2]>,
+    pub picture: Picture,
 }
 
 /// Reads `width` from a little-endian memory.
@@ -212,14 +271,10 @@ fn poke(memory: &mut MemBlock, offset: u32, width: Width, value: u32) {
     assert!(written);
 }
 
+#[inline]
 fn poke_masked(memory: &mut MemBlock, offset: u32, value: u32, mask: u32) {
     let old = peek(memory.bytes(), offset, Width::Word);
     poke(memory, offset, Width::Word, old & !mask | value & mask);
-}
-
-/// First physical address after RAM on a console.
-const fn ram_end(memory: &MemoryControl) -> u32 {
-    MEMORIES.ram_end(memory.ram_banks())
 }
 
 /// Where in the RAM of `memories` a processor address is. `end` is the first
@@ -245,82 +300,35 @@ const fn ram_offset(
     }
 }
 
-/// The CD controller of a console (crate note 11).
-pub(crate) const fn identity(profile: &ConsoleProfile) -> Identity {
-    let japanese = matches!(profile.region, ConsoleRegion::Japan | ConsoleRegion::Asia);
-    let version = match profile.board {
-        Model::Pu7 | Model::Pu8Early => [0x94, 0x09, 0x19, 0xc0],
-        Model::Pu8Late => [0x95, 0x07, 0x24, 0xc1],
-        Model::Pu18 if japanese => [0x96, 0x09, 0x12, 0xc2],
-        Model::Pu18 => [0x97, 0x01, 0x10, 0xc2],
-        Model::Pu20 => [0x97, 0x08, 0x14, 0xc2],
-        Model::Pu22 => [0x98, 0x06, 0x10, 0xc3],
-        Model::Pu23 | Model::Pm41 => [0x99, 0x02, 0x01, 0xc3],
-    };
-    let area = match (profile.board, profile.region) {
-        (Model::Pu7 | Model::Pu8Early, _) => Area::Unnamed,
-        (_, ConsoleRegion::Japan | ConsoleRegion::Asia) => Area::Japan,
-        (_, ConsoleRegion::NorthAmerica) => Area::NorthAmerica,
-        (_, ConsoleRegion::Europe) => Area::Europe,
-    };
-    Identity { version, area }
-}
-
-/// The time grid of a console.
-pub(crate) const fn timebase(profile: &ConsoleProfile) -> PsxTimebase {
-    PsxTimebase::new(match (profile.video, profile.board) {
-        (VideoStandard::Ntsc, _) => PsxTimingProfile::Ntsc,
-        (VideoStandard::Pal, Model::Pm41) => PsxTimingProfile::PsonePal,
-        (VideoStandard::Pal, _) => PsxTimingProfile::Pal,
-    })
-}
-
-/// The graphics chip of a console.
-pub(crate) const fn generation(profile: &ConsoleProfile) -> Generation {
-    match profile.gpu {
-        GpuGeneration::Early => Generation::Early,
-        GpuGeneration::Later => Generation::Later,
-    }
-}
-
-impl Board {
-    pub(crate) fn new(profile: ConsoleProfile, firmware: Box<[u8]>, discs: DiscSet) -> Self {
-        let time = timebase(&profile);
-        let gpu = Gpu::new(generation(&profile));
+impl<E: Endpoint> CommonBoard<E> {
+    /// A board that is just switched on. `firmware` has the length that the
+    /// memories of the endpoint name.
+    #[must_use]
+    pub fn new(
+        time: PsxTimebase,
+        generation: Generation,
+        firmware: Box<[u8]>,
+        endpoint: E,
+    ) -> Self {
+        let gpu = Gpu::new(generation);
         let beam = Beam::new(time, gpu.display());
-        let first = discs.disc(0).map(|_| 0);
-        let lid = Lid::from_parts(&discs, false, first).unwrap_or_default();
         let memory = MemoryControl::new();
         Self {
-            ram: MemBlock::new(RAM_ID, MemClass::Volatile, MEMORIES.ram_len() as usize),
+            ram: MemBlock::new(RAM_ID, MemClass::Volatile, E::MEMORIES.ram_len() as usize),
             scratchpad: MemBlock::new(SCRATCHPAD_ID, MemClass::Volatile, SCRATCHPAD_LEN as usize),
             firmware,
             video_memory: VideoMemory::new(VIDEO_ID),
             sound_memory: SoundMemory::new(SOUND_ID),
-            card_memory: CARD_IDS.map(CardMemory::new),
-            card_units: [[0; 32]; 2],
             memory,
-            ram_end: ram_end(&memory),
+            ram_end: Self::end_of_ram(&memory),
             interrupts: InterruptController::new(),
             timers: Timers::new(),
             dma: Dma::new(),
             gpu,
             spu: Spu::new(),
             mdec: Mdec::new(),
-            cdc: Cdc::new(),
-            cd_events: None,
-            drive: Controller::new(identity(&profile), first.is_some()),
-            sectors: SectorMemory::new(SECTOR_ID),
-            discs,
-            lid,
-            near: None,
-            offered: None,
             controller: ControllerPort::new(),
-            front: FrontSockets::new(),
-            reset_held: false,
-            serial: SerialPort::new(),
-            serial_link: None,
-            expansion2: Expansion2::new(false),
+            endpoint,
             beam,
             time,
             clock: 0,
@@ -334,13 +342,13 @@ impl Board {
             next_window: 0,
             gpu_transfer: None,
             gpu_store: None,
-            sound: Sound::new(),
+            sound: Sound::starting_at(0, time),
             frames: Vec::new(),
             picture: Picture::default(),
         }
     }
 
-    /// The time grid of this console.
+    /// The time grid of this board.
     #[must_use]
     pub const fn timebase(&self) -> PsxTimebase {
         self.time
@@ -358,6 +366,12 @@ impl Board {
         self.clock * self.time.system_clock()
     }
 
+    /// The memory control registers.
+    #[must_use]
+    pub const fn memory_control(&self) -> &MemoryControl {
+        &self.memory
+    }
+
     #[must_use]
     pub fn ram(&self) -> &[u8] {
         self.ram.bytes()
@@ -369,7 +383,8 @@ impl Board {
         self.scratchpad.bytes()
     }
 
-    pub(crate) fn firmware(&self) -> &[u8] {
+    #[must_use]
+    pub fn firmware(&self) -> &[u8] {
         &self.firmware
     }
 
@@ -390,7 +405,7 @@ impl Board {
 
     /// Channel 2, including the current position in a drawing list.
     #[must_use]
-    pub const fn gpu_dma(&self) -> &top_psx::Channel {
+    pub const fn gpu_dma(&self) -> &crate::Channel {
         self.dma.channel(Device::Gpu)
     }
 
@@ -399,162 +414,22 @@ impl Board {
         &self.beam
     }
 
-    /// Attached SIO1 transceiver when running on the serial link bench.
-    #[must_use]
-    pub const fn serial_link(&self) -> Option<&SerialTransceiver> {
-        self.serial_link.as_ref()
-    }
-
     /// The interrupt input of the processor.
-    pub(crate) const fn cpu_line(&self) -> bool {
+    #[must_use]
+    pub const fn cpu_line(&self) -> bool {
         self.interrupts.cpu_line()
     }
 
-    /// The disc in the drive.
-    fn disc(&self) -> Option<(u8, &CdMedia)> {
-        let position = self.lid.disc()?;
-        Some((position, self.discs.disc(position)?))
-    }
-
-    /// One thing the user does to the drive.
-    pub(crate) fn move_lid(&mut self, action: LidAction) -> Result<(), LidError> {
-        self.lid.apply(&self.discs, action)?;
-        self.drive
-            .set_lid(self.lid.is_open(), self.lid.disc().is_some());
-        self.step_drive(0);
-        self.sync_interrupts();
-        Ok(())
-    }
-
-    /// Reads the frame that the drive comes to in the next part of a step, if
-    /// there is one. On an error nothing in the machine has changed.
-    pub(crate) fn fetch(&mut self) -> Result<(), MediaFault> {
-        let Some((disc, media)) = self.disc() else {
-            return Ok(());
-        };
-        let due = self.drive.due(media);
-        let Some((number, _)) = due.filter(|&(_, clocks)| clocks < FETCH_AHEAD) else {
-            return Ok(());
-        };
-        let near = self.near.as_ref();
-        if near.is_none_or(|near| (near.disc, near.number) != (disc, number)) {
-            let mut frame = Box::new(Frame::default());
-            media.read_normalized(number, &mut frame)?;
-            self.near = Some(Near {
-                disc,
-                number,
-                frame,
-            });
-        }
-        self.offered = Some(number);
-        Ok(())
-    }
-
-    /// Ends a part of a step. What the drive may read depends on the state
-    /// alone, not on what the host has read before.
-    pub(crate) const fn end_part(&mut self) {
-        self.offered = None;
-    }
-
-    /// Lets time pass in the CD controller.
-    fn step_drive(&mut self, clocks: u32) {
-        let near = self.near.as_ref();
-        let disc = self
-            .lid
-            .disc()
-            .and_then(|position| self.discs.disc(position));
-        let disc = disc.map(|media| Loaded {
-            media,
-            frame: near
-                .filter(|near| self.offered == Some(near.number))
-                .map(|near| (near.number, &*near.frame)),
-        });
-        // Only the sub-CPU can consume a command during step(). A pending
-        // response blocks both acceptance and delivery until a host write.
-        let observe = self.cd_events.is_some() && !self.cdc.pending();
-        let waiting = if observe {
-            self.cdc.waiting_command()
-        } else {
-            None
-        };
-        self.drive
-            .step(clocks, &mut self.cdc, &mut self.sectors, disc);
-        if observe {
-            if let Some(request) = waiting
-                && self.cdc.waiting_command().is_none()
-            {
-                let event = CdEvent::Command(top_time::Time::psx(self.edge()), request);
-                if let Some(events) = &mut self.cd_events {
-                    events.push(event);
-                }
-            }
-            if let Some(event) = self.cd_response()
-                && let Some(events) = &mut self.cd_events
-            {
-                events.push(event);
-            }
-        }
-    }
-
-    /// Another console with the same firmware and discs, just switched on.
-    /// What is plugged in stays plugged in, the lid stays as it is, and the
-    /// player's fingers stay on the buttons.
-    pub(crate) fn switched_on(&self, profile: ConsoleProfile) -> Self {
-        let mut board = Self::new(profile, self.firmware.clone(), self.discs.clone());
-        for (port, pad) in self.front.pads().into_iter().enumerate() {
-            let fresh = pad.map(|held| {
-                let mut pad = DigitalPad::new();
-                pad.set_buttons(held.buttons());
-                pad
-            });
-            board.front.set_pad(port, fresh);
-        }
-        for (slot, card) in self.front.cards().into_iter().enumerate() {
-            let contents = self.card_memory[slot].bytes().first_chunk();
-            if let (Some(_), Some(contents)) = (card, contents) {
-                board.front.set_card(slot, Some(MemoryCard::new()));
-                board.card_memory[slot].replace(contents);
-                board.card_units[slot] = self.card_units[slot];
-            }
-        }
-        board.reset_held = self.reset_held;
-        board.lid = self.lid;
-        board.close_up(&profile);
-        if board.lid.is_open() {
-            board.step_drive(0);
-            board.sync_interrupts();
-        }
-        board
-    }
-
-    /// Gives the drive a controller that finds the lid and the disc as they
-    /// are.
-    fn close_up(&mut self, profile: &ConsoleProfile) {
-        let turning = !self.lid.is_open() && self.lid.disc().is_some();
-        self.drive = Controller::new(identity(profile), turning);
-        if self.lid.is_open() {
-            self.drive.set_lid(true, false);
-        }
-    }
-
-    /// The reset button (crate note 16).
-    pub(crate) fn reset(&mut self, profile: &ConsoleProfile) {
+    /// The reset line. The memories and the time stay as they are.
+    pub fn reset(&mut self) {
         self.set_memory(MemoryControl::new());
         self.interrupts = InterruptController::new();
         self.timers = Timers::new();
         self.dma = Dma::new();
-        self.gpu = Gpu::new(generation(profile));
+        self.gpu = Gpu::new(self.gpu.generation());
         self.spu = Spu::new();
         self.mdec = Mdec::new();
-        self.cdc = Cdc::new();
-        self.close_up(profile);
         self.controller = ControllerPort::new();
-        self.front.set_lines(FrontSockets::new().lines());
-        self.serial = SerialPort::new();
-        if let Some(link) = &mut self.serial_link {
-            link.reset();
-        }
-        self.expansion2 = Expansion2::new(false);
         self.beam = self
             .beam
             .restarted(self.edge(), self.time, self.gpu.display());
@@ -564,13 +439,13 @@ impl Board {
         self.next_window = 0;
         self.gpu_transfer = None;
         self.gpu_store = None;
-        self.step_drive(0);
+        self.endpoint.reset(self.edge());
         self.sync_interrupts();
     }
 
     /// Begins a stretch of instructions that ends where a device or `target`,
-    /// a tick of the time grid, needs the board (crate note 22).
-    pub(crate) fn begin_stretch(&mut self, target: u64) {
+    /// a tick of the time grid, needs the board (note 22).
+    pub fn begin_stretch(&mut self, target: u64) {
         self.reach = self.quiet(target);
     }
 
@@ -596,7 +471,7 @@ impl Board {
             (self.window > 0).then_some(self.window),
             self.device_wait(true),
             self.timer_wait(),
-            self.read_ahead(),
+            self.endpoint.media_wait(),
             self.mdec.wait().filter(|_| decoding),
         ]
         .into_iter()
@@ -609,9 +484,8 @@ impl Board {
     /// graphics chip does not count.
     fn device_wait(&self, drawing: bool) -> Option<u32> {
         [
-            self.drive.wait(&self.cdc),
+            self.endpoint.wait(),
             self.controller.wait(),
-            self.front.wait(),
             self.gpu.wait().filter(|_| drawing),
         ]
         .into_iter()
@@ -637,16 +511,6 @@ impl Board {
         Which::ALL.into_iter().filter_map(clocks).min()
     }
 
-    /// Clocks until [`Board::fetch`] has to look at the disc again.
-    fn read_ahead(&self) -> Option<u32> {
-        let (_, media) = self.disc()?;
-        match self.drive.due(media)?.1 {
-            0 => Some(0),
-            near if near < FETCH_AHEAD => None,
-            far => Some(far - FETCH_AHEAD + 1),
-        }
-    }
-
     /// Clocks until the sound chip makes its next sample.
     fn to_sample(&self) -> u32 {
         SAMPLE_DIVIDER - (self.clock % u64::from(SAMPLE_DIVIDER)) as u32
@@ -654,7 +518,7 @@ impl Board {
 
     /// Ends a stretch: charges the core's own clocks, if they are not charged
     /// yet, and runs the devices to its end.
-    pub(crate) fn finish(&mut self, cycles: u32) {
+    pub fn finish(&mut self, cycles: u32) {
         self.charged += cycles;
         self.catch_up();
         self.charged = 0;
@@ -670,7 +534,7 @@ impl Board {
         self.reach = 0;
     }
 
-    /// As [`Board::settle`], for a load. Registers that cannot change before
+    /// As [`CommonBoard::settle`], for a load. Registers that cannot change before
     /// the end of the stretch answer where the devices are, and the stretch
     /// goes on.
     fn settle_load(&mut self, region: Region) {
@@ -696,7 +560,7 @@ impl Board {
     }
 
     /// Makes the sound up to the present tick.
-    pub(crate) fn finish_sound(&mut self) {
+    pub fn finish_sound(&mut self) {
         self.sound.advance(self.edge(), self.time, &mut self.frames);
     }
 
@@ -711,7 +575,7 @@ impl Board {
     }
 
     /// Lets one part of a stop pass.
-    pub(crate) fn pass_stop(&mut self) {
+    pub fn pass_stop(&mut self) {
         let part = self.stopped.min(PART);
         self.run(part);
         self.finish_sound();
@@ -729,14 +593,14 @@ impl Board {
 
     /// Lets one part of a stop pass, or all the words of a write to the
     /// graphics chip that can go before the others: up to the first that
-    /// reaches `target`, a tick of the time grid (crate note 23). Returns the
+    /// reaches `target`, a tick of the time grid (note 23). Returns the
     /// number of parts.
-    pub(crate) fn pass_words(&mut self, target: u64) -> u32 {
+    pub fn pass_words(&mut self, target: u64) -> u32 {
         let (mut clocks, mut parts) = (0, 0);
         if self.gpu_transfer.is_some() {
             let tick = self.time.system_clock();
             // A part begins before the first and ends before the second.
-            let begin = [self.device_wait(false), self.read_ahead()]
+            let begin = [self.device_wait(false), self.endpoint.media_wait()]
                 .into_iter()
                 .flatten()
                 .map(u64::from)
@@ -768,7 +632,7 @@ impl Board {
     }
 
     /// Lets time pass in every device.
-    pub(crate) fn run(&mut self, clocks: u32) {
+    pub fn run(&mut self, clocks: u32) {
         self.pass(clocks, true);
     }
 
@@ -846,22 +710,19 @@ impl Board {
         }
 
         if self.clock % u64::from(SAMPLE_DIVIDER) == 0 {
-            let disc = self.drive.sample(&mut self.cdc, &self.sectors);
+            let disc = self.endpoint.disc_sample();
             let sample = self.spu.step(&mut self.sound_memory, disc, [0; 2]);
             self.finish_sound();
             self.sound.push(sample);
         }
 
-        self.step_drive(clocks);
-
-        if let Some(level) = self.front.step(clocks) {
+        if let Some(level) = self.endpoint.step(clocks, self.edge()) {
             self.controller.set_acknowledge(level);
         }
         if self.controller.step(clocks) {
-            let sent = self.controller.sending();
-            let received = self.front.exchange(sent, &mut self.card_memory);
+            let received = self.endpoint.byte_ends(self.controller.sending());
             self.controller.finish(received);
-            self.controller.start();
+            self.start_byte();
         }
 
         self.mdec.step(clocks);
@@ -888,20 +749,26 @@ impl Board {
     }
 
     /// Copies the request levels of the devices to the interrupt controller.
-    pub(crate) fn sync_interrupts(&mut self) {
-        let serial = self
-            .serial_link
-            .as_ref()
-            .map_or_else(|| self.serial.interrupt(), SerialTransceiver::interrupt);
+    pub fn sync_interrupts(&mut self) {
+        let lines = self.endpoint.lines();
         for (source, level) in [
             (Source::Gpu, self.gpu.interrupt()),
-            (Source::Cdrom, self.cdc.interrupt()),
+            (Source::Cdrom, lines.disc),
             (Source::Dma, self.dma.master_flag()),
             (Source::Controller, self.controller.interrupt()),
-            (Source::Serial, serial),
+            (Source::Serial, lines.serial),
             (Source::Spu, self.spu.interrupt()),
+            (Source::EXPANSION, lines.expansion),
         ] {
             self.interrupts.set_line(source, level);
+        }
+    }
+
+    /// Begins the next byte on the controller port, if one waits.
+    fn start_byte(&mut self) {
+        if let Some(sent) = self.controller.start() {
+            let bit = self.controller.clocks_per_bit();
+            self.endpoint.byte_begins(sent, bit);
         }
     }
 
@@ -930,17 +797,22 @@ impl Board {
     }
 
     /// Replaces the memory control registers.
-    pub(crate) const fn set_memory(&mut self, memory: MemoryControl) {
+    pub const fn set_memory(&mut self, memory: MemoryControl) {
         self.memory = memory;
-        self.ram_end = ram_end(&self.memory);
+        self.ram_end = Self::end_of_ram(&self.memory);
     }
 
-    /// The short way to RAM, in front of `locate`. The one bank of a console
-    /// is a constant here, so the bank registers are not read.
+    /// First physical address after RAM.
+    const fn end_of_ram(memory: &MemoryControl) -> u32 {
+        E::MEMORIES.ram_end(memory.ram_banks())
+    }
+
+    /// The short way to RAM, in front of `locate`. The memories are a constant
+    /// here. With one bank, as in a console, the bank registers are not read.
     #[inline]
     fn ram_offset(&self, address: u32) -> Option<u32> {
-        debug_assert_eq!(self.ram_end, ram_end(&self.memory));
-        ram_offset(&MEMORIES, &self.memory, self.ram_end, address)
+        debug_assert_eq!(self.ram_end, Self::end_of_ram(&self.memory));
+        ram_offset(&E::MEMORIES, &self.memory, self.ram_end, address)
     }
 
     /// Finds the region of an address and checks its window.
@@ -948,10 +820,12 @@ impl Board {
         let Access::Bus { physical, .. } = translate(address) else {
             return Err(BusFault);
         };
-        MEMORIES.select(&mut self.memory, physical).ok_or(BusFault)
+        E::MEMORIES
+            .select(&mut self.memory, physical)
+            .ok_or(BusFault)
     }
 
-    /// Clocks a load from a region adds (crate note 2).
+    /// Clocks a load from a region adds (note 2).
     fn load_clocks(&self, region: Region, width: Width) -> u32 {
         match region {
             Region::Ram(_) => RAM_LOAD,
@@ -963,13 +837,19 @@ impl Board {
         }
     }
 
-    /// The CD controller's register for byte `index` of an access.
-    fn disc_port(&self, offset: u32, index: u32) -> u8 {
-        let steps = self
-            .memory
-            .delay_size(top_psx::Register::CdromDelay)
-            .is_some_and(top_psx::DelaySize::auto_increment);
-        ((offset + if steps { index } else { 0 }) & 3) as u8
+    /// The access as the endpoint sees it. `None` if the region is not one of
+    /// its windows.
+    fn place(&self, region: Region, width: Width) -> Option<Place> {
+        let (window, offset) = Window::of(region)?;
+        let steps = MemoryControl::governing(region)
+            .and_then(|register| self.memory.delay_size(register))
+            .is_some_and(crate::DelaySize::auto_increment);
+        Some(Place {
+            window,
+            offset,
+            width,
+            steps,
+        })
     }
 
     /// Reads a device register.
@@ -1014,20 +894,10 @@ impl Board {
                     Width::Byte => low >> ((offset & 1) * 8),
                 }
             }
-            Region::Cdrom(offset) => (0..bytes(width)).fold(0, |word, index| {
-                let port = self.disc_port(offset, index);
-                word | u32::from(self.cdc.read(port, &self.sectors)) << (index * 8)
-            }),
             Region::ControllerPort(offset) => self.read_controller(offset, width),
-            Region::SerialPort(offset) => self.read_serial(offset),
-            Region::Expansion1(offset) => (0..bytes(width)).fold(0, |word, index| {
-                word | u32::from(ParallelPort::Empty.read(offset + index)) << (index * 8)
-            }),
-            Region::Expansion2(offset) => (0..bytes(width)).fold(0, |word, index| {
-                word | u32::from(self.expansion2.read(offset + index)) << (index * 8)
-            }),
-            Region::Expansion3(_) => u32::MAX,
-            _ => 0,
+            _ => self
+                .place(region, width)
+                .map_or(0, |at| self.endpoint.read(at)),
         }
     }
 
@@ -1048,61 +918,8 @@ impl Board {
         }
     }
 
-    fn read_serial(&mut self, offset: u32) -> u32 {
-        let word = if let Some(link) = &mut self.serial_link {
-            match offset & 0xe {
-                0x0 | 0x2 => link.read_data(),
-                0x4 | 0x6 => link.read_status(),
-                0x8 => u32::from(link.read_mode()),
-                0xa => u32::from(link.read_control()),
-                0xe => u32::from(link.read_baud()),
-                _ => 0,
-            }
-        } else {
-            match offset & 0xe {
-                0x0 | 0x2 => self.serial.read_data(),
-                0x4 | 0x6 => self.serial.read_status(),
-                0x8 => u32::from(self.serial.read_mode()),
-                0xa => u32::from(self.serial.read_control()),
-                0xe => u32::from(self.serial.read_baud()),
-                _ => 0,
-            }
-        };
-        lane(word, if offset & 8 == 0 { offset } else { offset & 1 })
-    }
-
-    fn write_serial(&mut self, offset: u32, width: Width, value: u32) {
-        if let Some(link) = &mut self.serial_link {
-            match offset & 0xe {
-                0x0 => link.write_data(value as u8),
-                0x8 => {
-                    link.write_mode(value as u16);
-                    if width == Width::Word {
-                        link.write_control((value >> 16) as u16);
-                    }
-                }
-                0xa => link.write_control(value as u16),
-                0xe => link.write_baud(value as u16),
-                _ => {}
-            }
-        } else {
-            match offset & 0xe {
-                0x0 => self.serial.write_data(value as u8),
-                0x8 => {
-                    self.serial.write_mode(value as u16);
-                    if width == Width::Word {
-                        self.serial.write_control((value >> 16) as u16);
-                    }
-                }
-                0xa => self.serial.write_control(value as u16),
-                0xe => self.serial.write_baud(value as u16),
-                _ => {}
-            }
-        }
-    }
-
     /// Writes a device register. `value` is the whole register of the
-    /// processor (crate note 3).
+    /// processor (note 3).
     fn write_device(&mut self, region: Region, width: Width, value: u32) {
         let shifted = |offset: u32| value << ((offset & 3) * 8);
         match region {
@@ -1111,7 +928,7 @@ impl Board {
             }
             Region::RamSize => {
                 self.memory.write_ram_size(value);
-                self.ram_end = ram_end(&self.memory);
+                self.ram_end = Self::end_of_ram(&self.memory);
             }
             Region::Interrupt(offset) if offset & 4 == 0 => {
                 self.interrupts.write_stat(shifted(offset));
@@ -1159,14 +976,6 @@ impl Board {
                 Width::Byte if offset & 1 == 0 => self.spu.write(offset, value as u16),
                 Width::Byte => {}
             },
-            Region::Cdrom(offset) => {
-                for index in 0..bytes(width) {
-                    let port = self.disc_port(offset, index);
-                    self.cdc.write(port, (value >> (index * 8)) as u8);
-                }
-                // The controller may take a command or go on with a response.
-                self.step_drive(0);
-            }
             Region::ControllerPort(offset) => {
                 match offset & 0xe {
                     0x0 => self.controller.write_data(value as u8),
@@ -1181,27 +990,24 @@ impl Board {
                     _ => {}
                 }
                 // The select lines follow the control register.
-                if self.front.select(self.controller.selected()) {
-                    self.controller.set_acknowledge(false);
+                if let Some(level) = self.endpoint.select(self.controller.selected()) {
+                    self.controller.set_acknowledge(level);
                 }
-                self.controller.start();
+                self.start_byte();
             }
-            Region::SerialPort(offset) => self.write_serial(offset, width, value),
-            Region::Expansion2(offset) => {
-                for index in 0..bytes(width) {
-                    // Retail consoles have no debug serial chip to send to.
-                    let _ = self
-                        .expansion2
-                        .write(offset + index, (value >> (index * 8)) as u8);
+            _ => {
+                if let Some(at) = self.place(region, width) {
+                    let now = self.edge();
+                    self.endpoint.write(at, value, now);
                 }
             }
-            _ => {}
         }
         self.sync_interrupts();
     }
 
     /// One bit for each DMA channel that is started.
-    pub(crate) fn busy_channels(&self) -> u8 {
+    #[must_use]
+    pub fn busy_channels(&self) -> u8 {
         Device::ALL
             .into_iter()
             .filter(|&device| self.dma.channel(device).busy())
@@ -1210,7 +1016,7 @@ impl Board {
 }
 
 /// The accesses that do not reach RAM.
-impl Board {
+impl<E: Endpoint> CommonBoard<E> {
     #[inline(never)]
     fn fetch_outside_ram(&mut self, address: u32) -> Result<u32, BusFault> {
         let region = self.locate(address)?;
@@ -1224,7 +1030,7 @@ impl Board {
                 self.read_device(region, Width::Word),
                 self.load_clocks(region, Width::Word),
             ),
-            // Nothing else can hold code (`top_psx::map`, quirk 7; for the
+            // Nothing else can hold code ([`crate::map`], quirk 7; for the
             // device registers a `choice`).
             _ => return Err(BusFault),
         };
@@ -1292,7 +1098,7 @@ impl Board {
     }
 }
 
-impl Bus for Board {
+impl<E: Endpoint> Bus for CommonBoard<E> {
     #[inline]
     fn fetch(&mut self, address: u32) -> Result<u32, BusFault> {
         let Some(offset) = self.ram_offset(address) else {
@@ -1346,19 +1152,67 @@ impl Bus for Board {
 mod tests {
     use alloc::{boxed::Box, vec};
 
-    use top_disc::DiscSet;
-    use top_psx::{
-        Access, Board as Model, ConsoleProfile, ConsoleRegion, MemoryControl, MemoryProfile,
-        Region, map::FIRMWARE_LEN, translate,
-    };
+    use top_psx_gpu::Generation;
     use top_r3000::{Bus, Width};
+    use top_time::{PsxTimebase, PsxTimingProfile};
 
-    use super::{Board, ram_offset};
+    use super::ram_offset;
+    use crate::{
+        Access, CommonBoard, Device, Endpoint, MemoryControl, MemoryProfile, Region,
+        endpoint::{Lines, Place},
+        map::FIRMWARE_LEN,
+        translate,
+    };
+
+    /// The memories of a console with no device behind them.
+    struct Bare;
+
+    impl Endpoint for Bare {
+        const MEMORIES: MemoryProfile = MemoryProfile::RETAIL;
+
+        fn wait(&self) -> Option<u32> {
+            None
+        }
+
+        fn step(&mut self, _: u32, _: u64) -> Option<bool> {
+            None
+        }
+
+        fn reset(&mut self, _: u64) {}
+
+        fn lines(&self) -> Lines {
+            Lines::default()
+        }
+
+        fn dma_request(&self, _: Device) -> bool {
+            false
+        }
+
+        fn dma_take(&mut self, _: Device) -> u32 {
+            0
+        }
+
+        fn read(&mut self, _: Place) -> u32 {
+            0
+        }
+
+        fn write(&mut self, _: Place, _: u32, _: u64) {}
+
+        fn select(&mut self, _: Option<u8>) -> Option<bool> {
+            None
+        }
+
+        fn byte_ends(&mut self, _: u8) -> u8 {
+            0xff
+        }
+    }
+
+    type Board = CommonBoard<Bare>;
 
     fn board() -> Board {
-        let profile = ConsoleProfile::new(Model::Pu18, ConsoleRegion::NorthAmerica);
         let firmware: Box<[u8]> = vec![0; FIRMWARE_LEN as usize].into();
-        Board::new(profile, firmware, DiscSet::default())
+        let time = PsxTimebase::new(PsxTimingProfile::Ntsc);
+        CommonBoard::new(time, Generation::Later, firmware, Bare)
     }
 
     #[test]

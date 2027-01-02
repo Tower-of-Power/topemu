@@ -122,6 +122,50 @@ pub static YOKE: DeviceControls = DeviceControls {
     ],
     motors: &[],
 };
+/// The wheel turns while the host control is away from its rest, and its speed
+/// grows with the distance.
+const fn steering_wheel(key: &'static str) -> DeviceControls {
+    const CONTROLS: &[ControlSpec] = &[
+        ControlSpec {
+            key: "wheel",
+            label: "Steering wheel",
+            kind: ControlKind::Absolute {
+                slot: 0,
+                low: 1,
+                high: 255,
+                rest: Rest::Springs(128),
+                travel: Some(32),
+            },
+            hint: Hint::Stick {
+                index: 0,
+                axis: Axis::X,
+            },
+        },
+        ControlSpec {
+            key: "pedal",
+            label: "Accelerator",
+            kind: ControlKind::Absolute {
+                slot: 1,
+                low: 0,
+                high: 0x3f,
+                rest: Rest::Springs(0),
+                travel: None,
+            },
+            hint: Hint::Trigger(Side::Right),
+        },
+    ];
+    DeviceControls {
+        key,
+        controls: CONTROLS,
+        motors: &[],
+    }
+}
+/// The drivers of Super Sprint and Championship Sprint, from left to right.
+pub static WHEELS: [DeviceControls; 3] = [
+    steering_wheel("arcade-wheel-p1"),
+    steering_wheel("arcade-wheel-p2"),
+    steering_wheel("arcade-wheel-p3"),
+];
 pub static ARCADE_CABINET: DeviceControls = DeviceControls {
     key: "arcade-cabinet",
     controls: &[
