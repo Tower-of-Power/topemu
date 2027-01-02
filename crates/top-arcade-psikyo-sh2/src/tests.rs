@@ -868,8 +868,7 @@ fn contacts_region_and_holes_read_as_the_study_says() {
     p.sleep();
     let mut board = p.board();
     board.set_contacts(Contacts {
-        players: [Contacts::LEFT | Contacts::BUTTON_2, 0],
-        cabinet: Contacts::COIN_2,
+        closed: Contacts::LEFT[0] | Contacts::BUTTON_2[0] | Contacts::COIN_2,
     });
     board.run_to(ticks(4000));
     let read = |i: u32| long(board.work_ram(), COUNT + 4 * i);

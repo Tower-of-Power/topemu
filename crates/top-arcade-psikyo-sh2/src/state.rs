@@ -122,7 +122,7 @@ impl Stateful for Board {
     type Scalars = Scalars;
     type Config = Config;
     const CHUNK: [u8; 4] = *b"APSB";
-    const VERSION: u16 = 1;
+    const VERSION: u16 = 2;
 
     fn config(&self) -> &Config {
         &self.config
