@@ -7,6 +7,22 @@
 //! has one turn up to that fence. The driver owns the wake and the clock of
 //! the sleeper.
 //!
+//! # Proved fast path for the source words of a VDP bus DMA
+//!
+//! The model gives each source word a request, a grant and a beat of the
+//! main bus, each on an edge of its own (`Dma::post`, `scheduler`). While
+//! the VDP holds that bus, no master can write the source or move its map.
+//! `Chips::start_dma_burst` then reads up to 256 words of work RAM or
+//! linear ROM at once, and the slots take them at the times of the model
+//! (`Dma::serve`). The burst ends before the cut, the next host effect, the
+//! next interrupt point of the raster and the slot that frees the bus, so
+//! no state holds one. A converter, the SVP, a light gun, a debugger
+//! tool, strict mode, an open wait or a source of any other kind keeps
+//! the beats of the model. So do the compositions with an expansion
+//! (`Devices::DMA_BURSTS`) and `md-play-reference`, the switch that turns
+//! this off. `a_dma_that_takes_its_words_in_one_turn_matches_exact` and
+//! `a_dma_resumes_in_either_policy` compare it with the model.
+//!
 //! # Proved fast path for the native SVP board
 //!
 //! The DSP cannot drive CPU pins or touch CPU RAM. Between host effects
