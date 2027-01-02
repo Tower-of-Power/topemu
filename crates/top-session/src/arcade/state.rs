@@ -10,5 +10,6 @@ crate::set_state::set_state!(
     arcade_fingerprint,
     arcade_positional_len,
     arcade_encode,
-    arcade_decode
+    arcade_decode,
+    settle_saves
 );

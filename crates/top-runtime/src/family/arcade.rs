@@ -758,6 +758,15 @@ impl RuntimeSession for Console {
     fn take_save_store(&mut self) -> Option<SaveStore> {
         self.files.take()
     }
+
+    fn commit_durable(&mut self) -> io::Result<()> {
+        self.session.settle_saves();
+        Ok(())
+    }
+
+    fn finish_console(&mut self) -> io::Result<()> {
+        self.commit_durable()
+    }
 }
 
 #[cfg(test)]
