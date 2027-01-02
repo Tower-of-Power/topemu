@@ -170,7 +170,10 @@ fn a_window_gets_the_access_as_it_is() {
         board.store(address, width, ANSWER).unwrap();
         assert_eq!(board.endpoint.writes.pop(), Some((place, ANSWER)));
     }
-    // Code can run from the first and the third window.
+    // Code can run from the first and the third window. An arcade BIOS opens
+    // the third one to 2 MiB.
+    assert!(board.fetch(0x1fb8_286c).is_err());
+    board.store(0x1f80_100c, Width::Word, 0x0015_3410).unwrap();
     for (address, window, offset) in [
         (0x1f00_0010, Window::Expansion1, 0x10),
         (0x1fb8_286c, Window::Expansion3, 0x18_286c),
