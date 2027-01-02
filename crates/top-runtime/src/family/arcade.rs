@@ -37,8 +37,8 @@ use top_host_api::{
 use top_session::{
     ArcadeSession, PauseHandle,
     arcade::{
-        BANK_KEYS, CART_SERIAL, EEPROM, JOYSTICK, MIE_EEPROM, WHEEL, YOKE, board_options,
-        cabinet_options, cabinet_save,
+        BANK_KEYS, CART_SERIAL, EEPROM, FREE_WHEEL, JOYSTICK, MIE_EEPROM, WHEEL, YOKE,
+        board_options, cabinet_options, cabinet_save,
         devices::{self, ARCADE_CABINET, ARCADE_P1, ARCADE_P2, ARCADE_P3, ARCADE_P4, DRIVING},
         dip_options, option_schema,
     },
@@ -147,6 +147,12 @@ const NATIVE_PORTS: &[PortDecl] = &[
         devices: &[
             PORTS[0].devices[0],
             DeviceDecl {
+                id: FREE_WHEEL,
+                label: "Steering wheel",
+                controls: Some(&devices::WHEELS[0]),
+                keys: None,
+            },
+            DeviceDecl {
                 id: WHEEL,
                 label: "Driving panel",
                 controls: Some(&DRIVING),
@@ -161,16 +167,35 @@ const NATIVE_PORTS: &[PortDecl] = &[
         ],
         ..PORTS[0]
     },
-    PORTS[1],
+    PortDecl {
+        devices: &[
+            PORTS[1].devices[0],
+            DeviceDecl {
+                id: FREE_WHEEL,
+                label: "Steering wheel",
+                controls: Some(&devices::WHEELS[1]),
+                keys: None,
+            },
+        ],
+        ..PORTS[1]
+    },
     PortDecl {
         path: DevicePath::port(2),
         label: "Player 3",
-        devices: &[DeviceDecl {
-            id: JOYSTICK,
-            label: "JAMMA",
-            controls: Some(&ARCADE_P3),
-            keys: None,
-        }],
+        devices: &[
+            DeviceDecl {
+                id: JOYSTICK,
+                label: "JAMMA",
+                controls: Some(&ARCADE_P3),
+                keys: None,
+            },
+            DeviceDecl {
+                id: FREE_WHEEL,
+                label: "Steering wheel",
+                controls: Some(&devices::WHEELS[2]),
+                keys: None,
+            },
+        ],
     },
     PortDecl {
         path: DevicePath::port(3),
@@ -1255,6 +1280,12 @@ mod tests {
             assert_eq!(options.len(), 9);
             assert_eq!(options[6].key, "arcade_paperboy_lives");
             assert_eq!(options[6].default, "4");
+        }
+        for (set, count) in [("ssprint", 6), ("csprints1", 7)] {
+            let options = game_options(&crate::content_key::image(set.as_bytes()));
+            assert_eq!(options.len(), count, "{set}");
+            assert_eq!(options[5].key, "arcade_sprint_wrenches");
+            assert_eq!(options[5].default, "3");
         }
         let folder = scratch.0.join("atarisy2_diag");
         std::fs::create_dir(&folder).unwrap();
