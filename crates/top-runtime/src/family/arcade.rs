@@ -38,8 +38,8 @@ use top_host_api::{
 use top_session::{
     ArcadeSession, PauseHandle,
     arcade::{
-        BANK_KEYS, CART_SERIAL, EEPROM, FREE_WHEEL, JOYSTICK, MIE_EEPROM, POLICE_CAR, STICK, WHEEL,
-        YOKE, board_options, cabinet_options, cabinet_save,
+        BANK_KEYS, CART_SERIAL, EEPROM, FREE_WHEEL, JOYSTICK, MAHJONG, MIE_EEPROM, POLICE_CAR,
+        STICK, WHEEL, YOKE, board_options, cabinet_options, cabinet_save,
         devices::{self, ARCADE_CABINET, ARCADE_P1, ARCADE_P2, ARCADE_P3, ARCADE_P4, DRIVING},
         dip_options, option_schema,
     },
@@ -182,6 +182,12 @@ const NATIVE_PORTS: &[PortDecl] = &[
                 label: "APB panel",
                 controls: Some(&devices::POLICE_CAR),
                 keys: None,
+            },
+            DeviceDecl {
+                id: MAHJONG,
+                label: "Mahjong panel",
+                controls: None,
+                keys: Some(&devices::MAHJONG_PANEL),
             },
         ],
         ..PORTS[0]
@@ -1551,7 +1557,7 @@ mod tests {
     }
 
     #[test]
-    fn a_psikyo_set_offers_its_region_and_keeps_an_eeprom() {
+    fn a_psikyo_set_offers_its_switches_and_keeps_an_eeprom() {
         let (one, two) = (
             ("arcade_region", "world"),
             ("arcade_psikyo_region", "international_b"),
@@ -1569,6 +1575,7 @@ mod tests {
             ("gnbarich", Some(two)),
             ("tgm2", None),
             ("tgm2p", None),
+            ("mjgtaste", Some(("arcade_mjgtaste_controls", "panel"))),
         ] {
             let game = REGISTRY.game(name).unwrap();
             let rows = game_options(&crate::content_key::image(descriptor(game)));
@@ -1587,12 +1594,23 @@ mod tests {
         // A clone in the archive of its parent has a file of its own.
         kept.sort();
         kept.dedup();
-        assert_eq!(kept.len(), 11);
+        assert_eq!(kept.len(), 12);
     }
 
     #[test]
     fn a_zn1_set_offers_its_test_mode_and_keeps_an_eeprom() {
-        for name in ["ts2", "ts2u", "ts2ua", "ts2j", "ts2ja"] {
+        let names = [
+            "ts2",
+            "ts2u",
+            "ts2ua",
+            "ts2j",
+            "ts2ja",
+            "starglad",
+            "stargladj",
+            "glpracr",
+            "glpracrj",
+        ];
+        for name in names {
             let game = game(name.as_bytes()).unwrap();
             let rows = game_options(&crate::content_key::image(descriptor(game)));
             let rows: Vec<_> = rows.iter().map(|r| (&*r.key, &*r.default)).collect();

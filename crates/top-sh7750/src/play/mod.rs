@@ -47,6 +47,10 @@
 //!   used for a block that is not in the cache, and a backend that fails is
 //!   removed and reported with its reason ([`NativeStatus::Failed`]).
 //!   [`native`] has the contract and its guards.
+//! - **Plain memory:** a load or store that stays in RAM, or reads ROM, without
+//!   translation runs without the record of side effects that the others need.
+//!   The header of `plain.rs` has its guards.
+//!   [`FastMemoryConfig::plain_memory`] switches it off.
 //!
 //! # Linked blocks
 //!
@@ -90,6 +94,18 @@
 //! alone: the cycles of the run before it count. Statistics are added once per
 //! run, and no savestate holds them.
 //!
+//! # Two accesses in one instruction
+//!
+//! `AND.B`, `OR.B` and `XOR.B` on `@(R0,GBR)`, `TAS.B`, `MAC.L` and `MAC.W` make
+//! two accesses, and no other instruction does. A block runs an instruction
+//! whole. If the first access starts a transfer or raises an interrupt line, a
+//! board that works part by part would act before the second one. Such a board
+//! asks for [`Sh4FastBlockExecutor::exact_access_pairs`]: the block ends before
+//! the instruction, also when it is in a delay slot, if one of its addresses
+//! can reach a device. In a slot that is before the branch. Nothing of the
+//! instruction is done then, and a block that would start with it consumes
+//! nothing, so the board runs the exact parts.
+//!
 //! # Savestate and determinism invariants (ADR-0095 §3.4)
 //!
 //! Everything in this module is transient runtime state outside `top-state`.
@@ -111,6 +127,7 @@ pub mod block;
 pub mod engine;
 pub mod fast_mem;
 pub mod native;
+mod plain;
 
 pub use block::{
     BlockTail, CachedBlock, CompiledBlock, DecodedOp, DelayedPair, IdlePattern, OpKind,

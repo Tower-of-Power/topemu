@@ -28,7 +28,9 @@ use top_host_api::{
     IntegrityReport, LayerTap, Level, MediaControl, MemoryMap, OptionCategory, OptionDef,
     OptionSet, OptionValue, PcmBatch, PortDevice, PortSet, Probe, Ratio, ResetKind, RunControl,
     RunOutcome, SaveId, SessionCaps, StateContext, StateError, StateSink, StateSource, StateToken,
-    StopReason, Time, VideoOut, controls::admit_device,
+    StopReason, Time, VideoOut,
+    controls::admit_device,
+    keys::{DeviceKeys, KeySet, admit_keys},
 };
 mod debug;
 #[cfg(test)]
@@ -44,6 +46,13 @@ pub const NVRAM: SaveId = SaveId {
     at: DevicePath::CONSOLE,
 };
 pub const EEPROM: SaveId = SaveId { decl: 1, ..NVRAM };
+
+/// The row of an integrity report for a NAOMI GD-ROM set. There is no option
+/// for it yet, because the media board cannot start a game itself.
+const DIMM_START: (&str, &str) = (
+    "naomi.gd_rom_start",
+    "game in the DIMM memory, media board not running",
+);
 
 // Indices 0 and 1 already identify content-owned battery RAM and EEPROM.
 pub const CPS3_EEPROM: SaveId = SaveId { decl: 2, ..NVRAM };
@@ -88,6 +97,8 @@ pub const FREE_WHEEL: u32 = 7;
 pub const STICK: u32 = 8;
 /// The wheel, the pedal and the buttons of APB.
 pub const POLICE_CAR: u32 = 9;
+/// The Mahjong panel of G-Taste.
+pub const MAHJONG: u32 = 10;
 pub const TEST_MODE: &str = "arcade_test_mode";
 pub const COINAGE: &str = "arcade_coinage";
 const PCM_RATE: Ratio = ratio(RATE, 1);
@@ -172,7 +183,7 @@ pub struct ArcadeSession {
     video: Output,
     info: CoreInfo,
     options: Vec<OptionDef>,
-    ports: [PortDevice; 6],
+    ports: [PortDevice; 7],
     pause: PauseHandle,
     saves: SaveSet,
     flash_revision: u64,
@@ -350,6 +361,10 @@ impl ArcadeSession {
                     id: POLICE_CAR,
                     label: "APB panel".into(),
                 },
+                PortDevice {
+                    id: MAHJONG,
+                    label: "Mahjong panel".into(),
+                },
             ],
             pause: PauseHandle::default(),
             saves,
@@ -388,6 +403,7 @@ impl ArcadeSession {
         match self.system.machine() {
             ArcadeMachine::System32(c) => c.players(),
             ArcadeMachine::AtariSystem2(c) => c.wheels().max(1),
+            ArcadeMachine::PsikyoSh2(c) => c.players(),
             _ => 2,
         }
     }
@@ -400,6 +416,7 @@ impl ArcadeSession {
             ArcadeMachine::AtariSystem2(c) if c.has_stick() => STICK,
             ArcadeMachine::AtariSystem2(c) if c.wheels() > 0 => FREE_WHEEL,
             ArcadeMachine::AtariSystem2(_) => YOKE,
+            ArcadeMachine::PsikyoSh2(c) if c.mahjong().is_some() => MAHJONG,
             _ => JOYSTICK,
         }
     }
@@ -668,6 +685,14 @@ impl CoreSession for ArcadeSession {
                         | u16::try_from(actions).map_err(|_| EventError::Unsupported)?;
                 }
             }
+            HostEventKind::Keys { path, down } => {
+                admit_keys(&*self, cut, event.at, path, &down)?;
+                let keys = u32::try_from(down.0[0]).map_err(|_| EventError::Unsupported)?;
+                return self
+                    .system
+                    .arcade_set_mahjong_keys(keys)
+                    .map_err(|_| EventError::Refused);
+            }
             HostEventKind::Reset(ResetKind::Soft) => {
                 self.system
                     .arcade_reset()
@@ -775,7 +800,7 @@ impl CoreSession for ArcadeSession {
     }
 
     fn integrity(&self) -> IntegrityReport {
-        IntegrityReport {
+        let mut report = IntegrityReport {
             options: self
                 .options
                 .iter()
@@ -784,7 +809,13 @@ impl CoreSession for ArcadeSession {
                 .collect(),
 
             ..IntegrityReport::default()
+        };
+        if self.system.machine().starts_in_dimm_memory() {
+            let (key, value) = DIMM_START;
+            report.options.push((key.into(), value.into()));
+            report.enhancements.push(EnhancementClass::MachineAltering);
         }
+        report
     }
 
     fn probe(&mut self) -> Option<&mut dyn Probe> {
@@ -884,7 +915,11 @@ pub fn board_options(board: BoardId) -> Vec<OptionDef> {
         }
         BoardId::PsikyoSh2 => {
             // Every game with two international versions offers the same values.
-            psikyo_options(&[psikyo_sh2::DIPS, psikyo_sh2::GUNBIRD2_DIPS])
+            psikyo_options(&[
+                psikyo_sh2::DIPS,
+                psikyo_sh2::GUNBIRD2_DIPS,
+                psikyo_sh2::MJGTASTE_DIPS,
+            ])
         }
         BoardId::Zn1Capcom => {
             // No source gives a function for the other three.
@@ -960,10 +995,11 @@ fn atari_options(banks: &[DipBank]) -> Vec<OptionDef> {
         .collect()
 }
 
-/// The region pads of a Psikyo SH-2 board, with labels in English.
+/// The region pads and harnesses of Psikyo SH-2 boards, with labels in English.
 fn psikyo_options(banks: &[DipBank]) -> Vec<OptionDef> {
     let label = |key: &str| match key {
         "psikyo_region" => "Psikyo PS5 region",
+        "mjgtaste_controls" => "G-Taste controls",
         _ => "Psikyo region",
     };
     banks
@@ -1142,6 +1178,7 @@ impl PortSet for ArcadeSession {
             (_, YOKE) => Some(&devices::YOKE),
             (_, STICK) => Some(&devices::STICK),
             (_, POLICE_CAR) => Some(&devices::POLICE_CAR),
+            (_, MAHJONG) => None,
             (2, _) => Some(&devices::ARCADE_P3),
             (3, _) => Some(&devices::ARCADE_P4),
             _ => devices::controls(path),
@@ -1186,5 +1223,17 @@ impl PortSet for ArcadeSession {
             sample.axes[..2].copy_from_slice(&axes.map(i32::from));
         }
         Some(sample)
+    }
+
+    fn keys(&self, path: DevicePath) -> Option<&'static DeviceKeys> {
+        (path == DevicePath::port(0) && self.panel(0) == MAHJONG).then_some(&devices::MAHJONG_PANEL)
+    }
+
+    fn key_state(&self, path: DevicePath) -> Option<KeySet> {
+        self.keys(path)?;
+        let ArcadeMachine::PsikyoSh2(c) = self.system.machine() else {
+            return None;
+        };
+        Some(KeySet([c.mahjong()?.into(), 0, 0, 0]))
     }
 }

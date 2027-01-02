@@ -92,6 +92,7 @@ const BITMAP_WORDS: usize = PHYSICAL_CODE_PAGES / 64;
 /// Runtime configuration for the direct-RAM and Store Queue fast memory path
 /// (transient, never serialised).
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[allow(clippy::struct_excessive_bools)] // Independent switches.
 pub struct FastMemoryConfig {
     /// Master off-switch for direct-RAM fast memory access
     /// (`FAST-PATHS.md` rule 4). When `false`, every read, write, fetch, and
@@ -104,6 +105,9 @@ pub struct FastMemoryConfig {
     /// Enables the 1-bit-per-code-page [`CodePageBitmap`] pre-filter so writes
     /// to non-code RAM pages skip `CodePageTracker` work in O(1).
     pub use_code_page_bitmap: bool,
+    /// Runs a load or store that stays in plain memory without the record of
+    /// side effects, when [`Self::enabled`] is also `true`.
+    pub plain_memory: bool,
 }
 
 impl FastMemoryConfig {
@@ -115,6 +119,7 @@ impl FastMemoryConfig {
             enabled: true,
             fast_store_queues: true,
             use_code_page_bitmap: true,
+            plain_memory: true,
         }
     }
 
@@ -127,6 +132,7 @@ impl FastMemoryConfig {
             enabled: false,
             fast_store_queues: false,
             use_code_page_bitmap: false,
+            plain_memory: false,
         }
     }
 
@@ -141,6 +147,13 @@ impl FastMemoryConfig {
     #[must_use]
     pub const fn with_code_page_bitmap(mut self, allow: bool) -> Self {
         self.use_code_page_bitmap = allow;
+        self
+    }
+
+    /// Enables or disables the short path for plain memory.
+    #[must_use]
+    pub const fn with_plain_memory(mut self, allow: bool) -> Self {
+        self.plain_memory = allow;
         self
     }
 }
@@ -1648,5 +1661,6 @@ mod tests {
         assert!(!cfg.enabled);
         assert!(!cfg.fast_store_queues);
         assert!(!cfg.use_code_page_bitmap);
+        assert!(!cfg.plain_memory);
     }
 }

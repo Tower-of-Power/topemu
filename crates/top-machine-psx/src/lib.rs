@@ -154,4 +154,6 @@ pub use top_time::{PsxTimebase, PsxTimingProfile};
 pub const MACHINE_TAG: [u8; 4] = *b"PSX1";
 /// Epoch 4 aligns `GPUSTAT.13`, `GPUSTAT.31`, and 480i `dfe = 0` row skipping
 /// with hardware-measured PSX-SPX rules (notes 5–6, GPU note 22).
-pub const BEHAVIOUR_EPOCH: u16 = 4;
+/// Epoch 5 gives an instruction fetch from Expansion 3 the word of the bus,
+/// where it raised a bus fault before.
+pub const BEHAVIOUR_EPOCH: u16 = 5;

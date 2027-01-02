@@ -10,7 +10,7 @@ use top_host_api::{
     DeviceControls, DeviceInput, DevicePath, DomainId, GunInput, HostEvent, HostEventKind, KeySet,
     a5200, controls::ControlKind, keys::KeySpec,
 };
-use top_session::{A5200_KEYPAD, coleco, intv, odyssey2};
+use top_session::{A5200_KEYPAD, arcade::devices::MAHJONG_PANEL, coleco, intv, odyssey2};
 
 use crate::{
     MovieMode, Result, Server, ToolError,
@@ -129,6 +129,7 @@ const XEGS_KEYS: u64 = (1 << 2) | (1 << 3) | (1 << 9) | (1 << 16);
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Layout {
+    Arcade,
     Atari2600,
     Atari5200,
     Xegs,
@@ -145,6 +146,7 @@ impl Layout {
     // cartridges. Never infer the layout from a game name or a file extension.
     pub(crate) fn for_system(system: &str) -> Self {
         match system {
+            "Arcade" => Self::Arcade,
             "Atari 2600" | "a26" => Self::Atari2600,
             "Atari 5200" | "a52" => Self::Atari5200,
             "Atari XEGS" | "a8" => Self::Xegs,
@@ -169,6 +171,7 @@ impl Layout {
 
     fn keys(self) -> &'static [KeySpec] {
         match self {
+            Self::Arcade => MAHJONG_PANEL.keys,
             Self::Atari5200 => A5200_KEYPAD.keys,
             Self::Coleco => coleco::HAND_KEYS.keys,
             Self::Intv => intv::KEYS.keys,
@@ -337,6 +340,7 @@ impl Layout {
                 names.push(match key.key {
                     "a" => "key-a",
                     "b" => "key-b",
+                    "l" if self == Self::Arcade => "key-l",
                     "y-yes" | "n-no" => key.key,
                     _ => key.label,
                 });
@@ -910,10 +914,11 @@ impl Session {
                     u32::try_from(keys).unwrap_or_default(),
                 ))
             }
-            // The ColecoVision driving module has a pedal but no keypad.
-            // Only submit keys when pressing or releasing keypad contacts.
-            Layout::Coleco if (mask | held) >> 16 == 0 => None,
-            Layout::Intv | Layout::Coleco => Some(HostEventKind::Keys {
+            // The ColecoVision driving module has a pedal but no keypad, and few
+            // arcade cabinets have a Mahjong panel. Only submit keys when
+            // pressing or releasing their contacts.
+            Layout::Arcade | Layout::Coleco if (mask | held) >> 16 == 0 => None,
+            Layout::Arcade | Layout::Intv | Layout::Coleco => Some(HostEventKind::Keys {
                 path: DevicePath::port(port),
                 down: layout.down(mask),
             }),

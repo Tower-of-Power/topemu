@@ -432,6 +432,14 @@ pub trait ArcadeExt {
         panel: crate::drivers::system32::Panel,
     ) -> Result<(), StateError>;
 
+    /// Hold exactly these keys of a Mahjong panel from the cut on. See
+    /// [`psikyo_sh2::MAHJONG_KEYS`](crate::drivers::psikyo_sh2::MAHJONG_KEYS).
+    ///
+    /// # Errors
+    /// Refuses a provisional machine, a cabinet without the panel and unknown
+    /// keys.
+    fn arcade_set_mahjong_keys(&mut self, keys: u32) -> Result<(), StateError>;
+
     /// Sample the wheel and pedals at the current published cut.
     ///
     /// # Errors
@@ -583,6 +591,15 @@ impl ArcadeExt for System<Arcade> {
         })
     }
 
+    fn arcade_set_mahjong_keys(&mut self, keys: u32) -> Result<(), StateError> {
+        self.access(&owner::KEY).admit(|machine| {
+            let Machine::PsikyoSh2(c) = machine else {
+                return Err(StateError::Identity);
+            };
+            c.set_mahjong(keys)
+        })
+    }
+
     fn arcade_set_inputs(&mut self, inputs: CabinetInput) -> Result<(), StateError> {
         self.access(&owner::KEY)
             .admit(|machine| machine.set_inputs(inputs))
@@ -627,6 +644,8 @@ impl ArcadeExt for System<Arcade> {
                 Machine::Cps3(c) => c.board.set_balanced(on),
                 Machine::System32(c) => c.board.set_balanced(on),
                 Machine::PsikyoSh2(c) => c.board.set_balanced(on),
+                Machine::Atomiswave(c) => c.set_balanced(on),
+                Machine::Naomi(c) => c.set_balanced(on),
                 _ => return Err(StateError::Identity),
             }
             Ok(())

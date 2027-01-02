@@ -46,7 +46,8 @@
 //!    (`choice`, `plan.md` §4). Between events an instruction part that stays
 //!    in main RAM, texture memory and the boot flash in read-array mode leaves
 //!    the clocks behind (`HollyBoard::part_cpu_free`); a cut brings them up to
-//!    the last part.
+//!    the last part. In Balanced the parts between two events run in cached
+//!    blocks where the result is the same (`HollyBoard::run_blocks`).
 //! 2. **G1 cartridge transport and failure isolation.** PIO reads at `+0x80`
 //!    sample the socket at the program address without moving the latch. G1 DMA
 //!    transfers commit 32-byte units at the provisional 27 core clocks/byte
@@ -160,7 +161,8 @@ use top_holly::{
     yuv::YuvConverter,
 };
 use top_holly_board::{
-    BoardEndpoints, BoardProfile, FreeClocks, HollyBoard, HollyBoardState, SoundState,
+    BoardEndpoints, BoardProfile, FreeClocks, HollyBlockRunner, HollyBoard, HollyBoardState,
+    SoundState,
 };
 use top_maple::{
     frame::{Address, Command},
@@ -1074,6 +1076,8 @@ pub struct Cabinet {
     frame_rgb: Box<[u8]>,
     pixels: Box<[u32]>,
     scanline: Vec<Output>,
+    /// The cached blocks of Balanced.
+    runner: Option<Box<HollyBlockRunner>>,
     /// Brings every clock up to the present before each part, which is the
     /// reference for the clocks that run free.
     #[cfg(test)]
@@ -1292,6 +1296,7 @@ impl Cabinet {
             frame_rgb: vec![0u8; WIDTH * HEIGHT * 3].into_boxed_slice(),
             pixels: vec![0xFF00_0000u32; WIDTH * HEIGHT].into_boxed_slice(),
             scanline: vec![Output::default(); WIDTH],
+            runner: None,
             #[cfg(test)]
             settle_each_part: false,
         }))
@@ -1387,6 +1392,28 @@ impl Cabinet {
             players: io.players.map(|bits| PlayerInput { bits }),
             switches: CabinetSwitches { bits: io.switches },
         }
+    }
+
+    /// The SH-4 runs in cached blocks where the result is the same.
+    #[must_use]
+    pub const fn balanced(&self) -> bool {
+        self.runner.is_some()
+    }
+
+    /// Turns the cached blocks on or off, at any cut. Off after a mount, and
+    /// not part of a state.
+    pub(crate) fn set_balanced(&mut self, on: bool) {
+        if on != self.balanced() {
+            self.runner = on.then(|| Box::new(HollyBlockRunner::new(self.board.profile())));
+        }
+    }
+
+    /// Instructions that ran in the blocks.
+    #[cfg(test)]
+    pub(crate) fn block_instructions(&self) -> u64 {
+        self.runner
+            .as_ref()
+            .map_or(0, |runner| runner.engine().stats().block_instructions)
     }
 
     pub(crate) fn reset(&mut self) {
@@ -1545,6 +1572,9 @@ impl Cabinet {
                 self.schedule.next_cpu = aligned.max(start + CORE_PERIOD);
                 return false;
             }
+            if !*stale && let Some(touched) = self.run_blocks(start, limit) {
+                return touched;
+            }
         }
         #[cfg(test)]
         if self.settle_each_part {
@@ -1567,6 +1597,24 @@ impl Cabinet {
             self.arm_devices(start);
         }
         changed
+    }
+
+    /// Runs the SH-4 from `start` in cached blocks that end before `limit`.
+    /// Returns whether the next event may have changed, or `None` when the
+    /// next step goes part by part.
+    fn run_blocks(&mut self, start: u64, limit: u64) -> Option<bool> {
+        let pass = self.board.run_blocks(
+            self.runner.as_mut()?,
+            &mut self.endpoints,
+            self.schedule.free_clocks(),
+            limit.saturating_sub(start) / CORE_PERIOD,
+        )?;
+        self.schedule.next_cpu = start + pass.cycles * CORE_PERIOD;
+        if let Some(tick) = pass.touched {
+            self.service_requests(tick);
+            self.arm_devices(tick);
+        }
+        Some(pass.touched.is_some())
     }
 
     #[cfg(test)]

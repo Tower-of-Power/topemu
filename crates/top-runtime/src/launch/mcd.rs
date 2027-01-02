@@ -151,9 +151,10 @@ fn law(core: &str, epoch: u32, schema: u64) -> ReplayLaw {
 /// form still load, so the epoch of the core stays.
 ///
 /// Keep this value when you raise `BEHAVIOUR_EPOCH`. Movies compare only the
-/// sum, and the sum may only grow: 29 is the old form and 30 (29 + 1) is this
-/// one. A core epoch of 30 with this term removed would give 30 again, for
-/// movies that behave differently.
+/// sum, and the sum may only grow: 29 is the old form, 30 (29 + 1) is this one,
+/// and 31 (30 + 1) is this form with the next behaviour. A core epoch raised
+/// with this term removed would give a sum that was already used, for movies
+/// that behave differently.
 const ANCHOR_FORM: u32 = 1;
 
 pub(crate) fn replay_law(session: &NativeSession<MdCd>) -> ReplayLaw {

@@ -31,6 +31,7 @@ use crate::play::native::{
     NativeBlocks, NativeContext, NativeFailure, NativeHandle, NativeHost, NativeLink, NativeSlot,
     NativeStats, NativeStatus,
 };
+use crate::play::plain::execute_plain;
 use crate::play::{
     CACHE_LINE_BYTES, CodeMemoryPolicy, DefaultCodeMemory, MAX_SINGLE_STEP_CYCLES, PAGE_SHIFT,
     PAGE_SIZE, Sh4PlayConfig, Sh4PlayStats, effective_asid, is_translated_pc, pack_mode,
@@ -544,6 +545,7 @@ impl Sh4PlayEngine {
             external,
             policy,
             linked: false,
+            exact_access_pairs: false,
         }
     }
 
@@ -672,6 +674,7 @@ impl<E: External + ?Sized, F: CodeMemoryPolicy> BlockScheduler for Sh4BlockExecu
             external: &mut slow,
             policy: &self.policy,
             linked: false,
+            exact_access_pairs: false,
         };
         fast.advance_idle(hint, cycles_skipped, budget)
     }
@@ -693,6 +696,7 @@ impl<E: External + ?Sized, F: CodeMemoryPolicy> BlockScheduler for Sh4BlockExecu
             external: &mut slow,
             policy: &self.policy,
             linked: false,
+            exact_access_pairs: false,
         };
         fast.execute_block(key, budget)
     }
@@ -709,6 +713,7 @@ impl<E: External + ?Sized, F: CodeMemoryPolicy> BlockScheduler for Sh4BlockExecu
             external: &mut slow,
             policy: &self.policy,
             linked: false,
+            exact_access_pairs: false,
         };
         fast.step_exact_fallback(reason, budget)
     }
@@ -727,6 +732,7 @@ pub struct Sh4FastBlockExecutor<
     external: &'a mut E,
     policy: F,
     linked: bool,
+    exact_access_pairs: bool,
 }
 
 fn preflight_fetch_impl<F: CodeMemoryPolicy>(
@@ -892,6 +898,54 @@ impl<E: FastMemoryBus + ?Sized, F: CodeMemoryPolicy> Sh4FastBlockExecutor<'_, E,
         self
     }
 
+    /// Ends a block before an instruction whose two accesses can reach a device
+    /// (header of [`crate::play`], "Two accesses in one instruction"). For a
+    /// board that does work between the parts of an instruction.
+    #[must_use]
+    pub const fn exact_access_pairs(mut self) -> Self {
+        self.exact_access_pairs = true;
+        self
+    }
+
+    /// Whether `op` needs the exact parts: it makes two accesses, and one of
+    /// them can reach a device. An address in translated memory counts as one.
+    fn needs_exact_parts(&self, op: Op, word: u16) -> bool {
+        if !self.exact_access_pairs {
+            return false;
+        }
+        let regs = &self.chip.cpu.regs;
+        let (n, m) = (decode::n(word), decode::m(word));
+        // The second pointer is the first one, moved on, when both are the same
+        // register.
+        let pair = |size| {
+            let second = if m == n { size } else { 0 };
+            (regs.r[n], regs.r[m].wrapping_add(second), false)
+        };
+        let (first, second, writes) = match op {
+            Op::AndByte | Op::OrByte | Op::XorByte => {
+                let at = regs.gbr.wrapping_add(regs.r[0]);
+                (at, at, true)
+            }
+            Op::TasB => (regs.r[n], regs.r[n], true),
+            Op::MacL => pair(4),
+            Op::MacW => pair(2),
+            _ => return false,
+        };
+        let on_chip = &self.chip.on_chip;
+        let device = |address: u32| {
+            match address >> 29 {
+                4 | 5 => {}
+                7 => return true,
+                _ if on_chip.cache.ram_offset(address).is_some() => return false,
+                _ if on_chip.mmu.on() => return true,
+                _ => {}
+            }
+            let external = address & EXTERNAL_MASK;
+            self.policy.is_mmio(external) && (writes || !self.policy.is_free_read(external))
+        };
+        device(first) || device(second)
+    }
+
     /// Executes one pre-decoded straight-line instruction inside a block.
     #[allow(clippy::too_many_lines)]
     fn exec_decoded_op(
@@ -1006,7 +1060,7 @@ impl<E: FastMemoryBus + ?Sized, F: CodeMemoryPolicy> Sh4FastBlockExecutor<'_, E,
             }
             OpKind::Memory | OpKind::ModeMemory | OpKind::CacheBlock => {
                 let worst = issue + ENTRY_CLOCKS;
-                if remaining_cycles < issue {
+                if remaining_cycles < issue || self.needs_exact_parts(dop.op, dop.word) {
                     return OpControl::Stop(BlockExit::BudgetExhausted);
                 }
                 if remaining_cycles < worst {
@@ -1020,6 +1074,18 @@ impl<E: FastMemoryBus + ?Sized, F: CodeMemoryPolicy> Sh4FastBlockExecutor<'_, E,
                     }
                 }
                 self.ensure_translated_fetch(cur_pc, &mut run.translated_fetched);
+                if let Some(code_written) = self.exec_plain(dop, cur_pc, run.active_page) {
+                    self.chip.cpu.regs.pc = cur_pc.wrapping_add(2);
+                    self.chip.cpu.set_clocks(u32::from(dop.issue_cycles));
+                    run.consumed += issue;
+                    run.retired += 1;
+                    run.committed = true;
+                    return if code_written || self.chip.ubc.active() {
+                        OpControl::Stop(BlockExit::BudgetExhausted)
+                    } else {
+                        OpControl::Continue
+                    };
+                }
                 self.external
                     .set_block_cycle_offset(run.before + run.consumed);
                 let (res, effects, counts) = self.chip.execute_memory_play_fast(
@@ -1081,6 +1147,41 @@ impl<E: FastMemoryBus + ?Sized, F: CodeMemoryPolicy> Sh4FastBlockExecutor<'_, E,
         }
     }
 
+    /// Runs a memory instruction that stays in plain memory (`plain.rs`), with
+    /// the same statistics as the full path. Returns whether it wrote code of
+    /// `active_page`, or `None`, with nothing changed, when the full path has to
+    /// run it.
+    #[inline]
+    fn exec_plain(&mut self, dop: DecodedOp, pc: u32, active_page: u64) -> Option<bool> {
+        let config = self.engine.config.fast_memory;
+        if !config.enabled || !config.plain_memory || dop.kind != OpKind::Memory {
+            return None;
+        }
+        let done = execute_plain(self.chip, self.external, dop.op, dop.word, pc)?;
+        let engine = &mut *self.engine;
+        let stats = &mut engine.fast_mem_stats;
+        stats.fast_reads = stats.fast_reads.saturating_add(done.reads);
+        let Some((phys, len)) = done.stored else {
+            return Some(false);
+        };
+        stats.fast_writes = stats.fast_writes.saturating_add(1);
+        debug_assert!(!self.policy.is_mmio(phys), "a device took a direct write");
+        // The write is aligned, so it is in one page.
+        if config.use_code_page_bitmap {
+            let canonical = self.policy.canonical_phys(phys);
+            if !engine.code_pages.intersects_range(canonical, len) {
+                stats.bitmap_skipped_invalidations =
+                    stats.bitmap_skipped_invalidations.saturating_add(1);
+                return Some(false);
+            }
+        }
+        let effects = MemoryEffects {
+            ext_writes: [Some((phys, len)), None],
+            ..MemoryEffects::default()
+        };
+        Some(engine.apply_effects_with_policy(effects, Some(active_page), &self.policy))
+    }
+
     /// Executes a pre-decoded delayed branch and its delay slot at `branch_pc`.
     #[allow(clippy::too_many_lines)]
     fn exec_delayed_pair(
@@ -1121,7 +1222,10 @@ impl<E: FastMemoryBus + ?Sized, F: CodeMemoryPolicy> Sh4FastBlockExecutor<'_, E,
             base_cost
         };
 
-        if remaining_cycles < base_cost || remaining_insns == 0 {
+        if remaining_cycles < base_cost
+            || remaining_insns == 0
+            || self.needs_exact_parts(pair.slot.op, pair.slot.word)
+        {
             return BlockExit::BudgetExhausted;
         }
         if remaining_cycles < worst_cost || remaining_insns < 2 {
@@ -1211,6 +1315,19 @@ impl<E: FastMemoryBus + ?Sized, F: CodeMemoryPolicy> Sh4FastBlockExecutor<'_, E,
                 }
             }
             OpKind::Memory | OpKind::ModeMemory | OpKind::CacheBlock => {
+                if self
+                    .exec_plain(pair.slot, slot_pc, run.active_page)
+                    .is_some()
+                {
+                    self.chip.cpu.regs.pc = target;
+                    self.chip.cpu.set_clocks(base_clocks_u32);
+                    run.consumed += base_cost;
+                    run.retired += 2;
+                    run.committed = true;
+                    return BlockExit::Branch {
+                        target: u64::from(target),
+                    };
+                }
                 self.external
                     .set_block_cycle_offset(run.before + run.consumed);
                 let (res, effects, counts) = self.chip.execute_memory_play_fast(

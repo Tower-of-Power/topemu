@@ -677,6 +677,12 @@ impl Cartridge {
         }
     }
 
+    /// Whether this is a media board of [`Self::retained`].
+    #[must_use]
+    pub const fn is_retained(&self) -> bool {
+        matches!(self.media, Media::Memory(_))
+    }
+
     /// The `315-5881` of the board and its work RAM.
     #[must_use]
     pub fn cipher(&self) -> Option<&CipherPort> {

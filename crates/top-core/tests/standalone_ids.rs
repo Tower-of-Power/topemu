@@ -352,34 +352,34 @@ fn mega_cd_tables_files_and_probes() {
                 (
                     0x0cb0_cf9e_db6a_1c68,
                     0x9fa4_9f06_189e_0f21,
-                    0x6e36_8853_7015_eda0
+                    0x77eb_f070_77a4_abd2
                 ),
                 (
                     0x84cb_618c_5e94_0aab,
                     0x9fa4_9f06_189e_0f21,
-                    0x6e36_8853_7015_eda0
+                    0x77eb_f070_77a4_abd2
                 ),
                 (
                     0xf2fe_bc01_9236_9782,
                     0xe770_04c8_cfc1_da1f,
-                    0x6e36_8853_7015_eda0
+                    0x77eb_f070_77a4_abd2
                 ),
             ],
             [
                 (
                     0x0cb0_cf9e_db6a_1c68,
                     0x61ba_c23b_e3b3_1a4c,
-                    0xeed3_7083_4d88_6d5b
+                    0xf91a_a947_50e5_80f5
                 ),
                 (
                     0x84cb_618c_5e94_0aab,
                     0x61ba_c23b_e3b3_1a4c,
-                    0xeed3_7083_4d88_6d5b
+                    0xf91a_a947_50e5_80f5
                 ),
                 (
                     0xf2fe_bc01_9236_9782,
                     0x80cc_66b7_7184_875a,
-                    0xeed3_7083_4d88_6d5b
+                    0xf91a_a947_50e5_80f5
                 ),
             ],
         ]
@@ -522,12 +522,12 @@ fn x32cd_tables_files_and_probes() {
             "table Fast 9e1944662546a976",
             "table Exact 8d08b01a9ad96f51",
             "table Audit 28c84f018b44d60e",
-            "mode1 Exact identity=45debde97faaa722b02984539205b987 trace=10fbc5c9c9b93da9 file=f11b790c08bdfaf8",
-            "mode1 Play identity=41f21d81517f04523a09cbd11f8443c0 trace=unobserved file=f2026d7cc8526ac3",
-            "disc Exact identity=b347259a4a304cd1a8ff91672e42cd56 trace=37cac6b0aa9562b7 file=47a3ccf17dff2f0c",
-            "disc Play identity=d044dc57c01ee2cbd110d106a7d7f7da trace=unobserved file=86cfa69cd9323fc7",
-            "disc+pcb Exact identity=9d3c4216a14042469479f790ae9fb718 trace=37cac6b0aa9562b7 file=2357e38c7082545c",
-            "disc+pcb Play identity=e9d0486af11c4ee1f727180dbf53f376 trace=unobserved file=0047ebf49add416e",
+            "mode1 Exact identity=81502d6fe6e0db1ba5603f9580ae5503 trace=10fbc5c9c9b93da9 file=d0c7cf5b6368450e",
+            "mode1 Play identity=3e2a98004820fe06ebd841b4638359e3 trace=unobserved file=7e74bdfbcc4a1dff",
+            "disc Exact identity=a7c72da584956ed7b5331c49e05b45c6 trace=37cac6b0aa9562b7 file=dd8a05c860da486b",
+            "disc Play identity=a212cd4e34f0bc487ba467bfb2ca413a trace=unobserved file=f6ce61faeb126b29",
+            "disc+pcb Exact identity=47fc31d81368e0a34493e950beceb59b trace=37cac6b0aa9562b7 file=cb9b5693f2e22bec",
+            "disc+pcb Play identity=413b3556b32bc5c14833cfcc56ee490b trace=unobserved file=e726cd897cfaf9ec",
         ],
     );
 }
@@ -630,7 +630,7 @@ fn x32cd_file_epoch_and_chunk_layouts() {
     let files = [S32xCdProfile::Exact, S32xCdProfile::Play]
         .map(|profile| x32cd_file(&x32cd_fixture(true, profile, false)));
     for file in &files {
-        assert_eq!(image_epoch(file).unwrap(), 0x3243_440d);
+        assert_eq!(image_epoch(file).unwrap(), 0x3243_440f);
     }
     let rows = chunk_rows(&files[0]);
     assert_eq!(
@@ -718,9 +718,9 @@ fn mld_authored_tables_files_and_probes() {
     assert_rows(
         &pac_rows(make, 0b1001),
         &[
-            "Fast table=0cb0cf9edb6a1c68 identity=75cf6630873740a3d27e5b052da4c5d7 trace=61bac23be3b31a4c file=4141742ca28dea00",
-            "Exact table=84cb618c5e940aab identity=75cf6630873740a3d27e5b052da4c5d7 trace=61bac23be3b31a4c file=4141742ca28dea00",
-            "Audit table=f2febc0192369782 identity=75cf6630873740a3d27e5b052da4c5d7 trace=80cc66b77184875a file=4141742ca28dea00",
+            "Fast table=0cb0cf9edb6a1c68 identity=2b86298732910e4f1127c97cbbe4b5fa trace=61bac23be3b31a4c file=abfeb92e6df43828",
+            "Exact table=84cb618c5e940aab identity=2b86298732910e4f1127c97cbbe4b5fa trace=61bac23be3b31a4c file=abfeb92e6df43828",
+            "Audit table=f2febc0192369782 identity=2b86298732910e4f1127c97cbbe4b5fa trace=80cc66b77184875a file=abfeb92e6df43828",
         ],
     );
 }
@@ -740,10 +740,10 @@ fn mld_tables_files_and_probes() {
     assert_rows(
         &rows,
         &[
-            "Fast table=0cb0cf9edb6a1c68 identity=c74488059843d0886d8b06e28497caae trace=ede75a15fd72f11e file=473957334674341e",
-            "Exact table=84cb618c5e940aab identity=c74488059843d0886d8b06e28497caae trace=ede75a15fd72f11e file=473957334674341e",
-            "Audit table=f2febc0192369782 identity=c74488059843d0886d8b06e28497caae trace=4876110ca01c5246 file=473957334674341e",
-            "epoch 29",
+            "Fast table=0cb0cf9edb6a1c68 identity=59a29d36143181ff6cddf01a295a951a trace=ede75a15fd72f11e file=a6b5c1974f626faa",
+            "Exact table=84cb618c5e940aab identity=59a29d36143181ff6cddf01a295a951a trace=ede75a15fd72f11e file=a6b5c1974f626faa",
+            "Audit table=f2febc0192369782 identity=59a29d36143181ff6cddf01a295a951a trace=4876110ca01c5246 file=a6b5c1974f626faa",
+            "epoch 30",
             r"\x00\x00\x00\x00 IDEN v1 8ae3df273dc6da27",
             r"\x00\x00\x00\x00 MD   v4 4414688812112d4a",
             r"\x00\x00\x00\x01 M68K v4 686ee6c06b079e5d",

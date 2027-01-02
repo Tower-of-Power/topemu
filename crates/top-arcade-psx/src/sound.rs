@@ -8,8 +8,8 @@
 //! runs at 8 MHz and the DSP at 30 million machine cycles a second, so
 //! [`SOUND_HZ`] is 120 MHz: 15 ticks for a Z80 clock and four for a DSP
 //! cycle. A machine converts the time of each command to this grid, advances
-//! the section to it and then sends the command. Some games leave these
-//! sockets empty. Their machine has no [`Sound`].
+//! the section to it and then sends the command. Gallop Racer leaves the ROM
+//! sockets empty. Its section is [`Profile::Empty`].
 //!
 //! # Register map
 //! ```text
@@ -34,6 +34,10 @@
 //!    socket and every address without a device read FF. Choice.
 //! 5. At the same tick the DSP goes first, then INT rises, then the Z80
 //!    takes its clock. The order follows the CPS-2 section \[2].
+//! 6. With empty ROM sockets the comparison keeps the Z80 in reset \[3].
+//!    Nobody then talks to the DSP, so that this model keeps the whole
+//!    section in reset. Its output is silence, and it drops the commands.
+//!    Choice.
 //!
 //! # Known unknowns
 //! U-6002 the interrupt source and a lost command, U-5660 and U-5661 the
@@ -44,6 +48,7 @@
 //!   7713cf7196a5f412c206117ce2c0d01320e5379f, src/mame/sony/zn.cpp:585-663.
 //! - \[2] `crates/top-arcade-cps2/src/audio.rs` for the DSP pins and its
 //!   references, `crates/top-qsound/src/lib.rs` for the external logic.
+//! - \[3] Source Z, `:673–685`.
 
 mod bus;
 mod state;
@@ -84,6 +89,8 @@ pub enum Profile {
     Synthetic = 1,
     /// The dump of the device, checked by its hash.
     Original,
+    /// No ROM in the sockets. The section stays in reset (quirk 6).
+    Empty,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -230,6 +237,9 @@ impl Sound {
 
     /// The main processor writes its sound port at the current tick.
     pub fn command(&mut self, byte: u8) {
+        if self.config.empty() {
+            return;
+        }
         self.regs.latch = byte;
         if !self.regs.pending {
             self.regs.pending = true;
@@ -241,6 +251,10 @@ impl Sound {
     /// target is exclusive and saturates at the last cut.
     pub fn advance(&mut self, ticks: u64, mut emit: impl FnMut(u64, Event)) {
         let end = self.regs.tick.saturating_add(ticks);
+        if self.config.empty() {
+            self.regs.tick = end;
+            return;
+        }
         let next = |step| self.regs.tick.div_ceil(step).saturating_mul(step);
         let mut z80 = next(Z80_TICKS);
         let mut dsp = next(DSP_TICKS);

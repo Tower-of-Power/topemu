@@ -282,6 +282,34 @@ pub const DRAGNBLZ: RomSetDef = RomSetDef {
     ..RomSetDef::empty("dragnblz")
 };
 
+/// Mahjong G-Taste on PS5V2. The known board still carries graphics of Dragon
+/// Blaze in the sockets from 1400000 on. The game does not use them, so the
+/// set leaves them empty.
+#[rustfmt::skip]
+pub const MJGTASTE: RomSetDef = RomSetDef {
+    regions: &[
+        region(MainCpu, 0x10_0000, 0xff),
+        region(Graphics, 0x2c0_0000, 0),
+        region(Samples, 0x40_0000, 0xff),
+        region(NvramDefault, 0x100, 0xff),
+    ],
+    entries: &[
+        socket(MainCpu, 0, 0x8_0000, LoadOp::Word32Swap(0), "2.u21", 0x5f20_41dc, b"f3862ffdb8df0cf921ce1cb0236935731e7729a7"),
+        socket(MainCpu, 0, 0x8_0000, LoadOp::Word32Swap(2), "1.u22", 0xf5ff_7876, b"4c909db9c97f29fd79df6dacd29762688701b973"),
+        socket(Graphics, 0x040_0000, 0x20_0000, PAIR, "1l.u4", 0x30da_42b1, b"8485f2c0e7769b50b95d962afe14fa7ae74cd887"),
+        socket(Graphics, 0x040_0002, 0x20_0000, PAIR, "1h.u12", 0x629c_1d44, b"61909091328bb7b6d3e6e0bff91e14c9b4b86c2c"),
+        socket(Graphics, 0x080_0000, 0x20_0000, PAIR, "2l.u5", 0x1f61_26ab, b"e9fc70ca42798c04a4d4e1ef1113a59477c77fdc"),
+        socket(Graphics, 0x080_0002, 0x20_0000, PAIR, "2h.u13", 0xdba3_4e46, b"ae26ef5f90431274764aaa72ae179c4c7572d2ad"),
+        socket(Graphics, 0x0c0_0000, 0x20_0000, PAIR, "3l.u6", 0x1023_e35e, b"47a6f6f205703e6ee86b6e77b386060f4b2d87df"),
+        socket(Graphics, 0x0c0_0002, 0x20_0000, PAIR, "3h.u14", 0x8aeb_ec7f, b"f56ab20901688665438b1efd254d5796d43c6625"),
+        socket(Graphics, 0x100_0000, 0x20_0000, PAIR, "4l.u7", 0x9acf_018b, b"9d1e34273a8cfb0ef481c9f31459960bb93b6431"),
+        socket(Graphics, 0x100_0002, 0x20_0000, PAIR, "4h.u15", 0xf93e_154c, b"f783c6ddb3727eeface1df7c1d0bc3bb28bef047"),
+        socket(Samples, 0, 0x40_0000, LoadOp::Raw, "snd0.u52", 0x0179_f018, b"16ae63e021230356777342ed902e02407a1a1b82"),
+        socket(NvramDefault, 0, 0x100, LoadOp::Word16Swap, "eeprom-mjgtaste.u44", 0xd355_86f2, b"ce26a82d760f87dccfc15468ac3d24efc258648d"),
+    ],
+    ..RomSetDef::empty("mjgtaste")
+};
+
 /// Gunbarich on PS5V2. The known board still carries graphics of Dragon Blaze in
 /// the sockets below 1800000 and above 2800000. The game does not use them, so
 /// the set leaves them empty.

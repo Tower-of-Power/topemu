@@ -165,6 +165,12 @@ impl Profile {
         ..Self::S1945II
     };
 
+    /// G-Taste with its panel. With a joystick it is as Dragon Blaze.
+    pub const MJGTASTE: Self = Self {
+        harness: Harness::MahjongEncoder,
+        ..Self::DRAGNBLZ
+    };
+
     /// Both revisions of Tetris The Absolute The Grand Master 2.
     pub const TGM2: Self = Self {
         board: BoardKind::Ps5V2,
@@ -305,6 +311,10 @@ mod tests {
         assert_eq!(
             new(BoardKind::Ps5V2, Raster::Single224, Harness::Joystick),
             Ok(Profile::DRAGNBLZ)
+        );
+        assert_eq!(
+            new(BoardKind::Ps5V2, Raster::Single224, Harness::MahjongEncoder),
+            Ok(Profile::MJGTASTE)
         );
         assert_eq!(
             new(BoardKind::Ps5V2, Raster::Single240, Harness::FourWay),
