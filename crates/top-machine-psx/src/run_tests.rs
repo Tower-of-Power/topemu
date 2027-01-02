@@ -201,6 +201,36 @@ fn decoding() -> Program {
     program
 }
 
+/// Reads registers that do not end a stretch, over and over, and keeps a sum
+/// of what they answer in RAM, beside everything that `program` does.
+fn watching(mut program: Program) -> Program {
+    const REGISTERS: [u16; 16] = [
+        0x1070, 0x1074, 0x1088, 0x1098, 0x10a0, 0x10a8, 0x10c8, 0x10e8, 0x10f0, 0x10f4, 0x1100,
+        0x1108, 0x1110, 0x1120, 0x1128, 0x1814,
+    ];
+    program.0.extend([
+        0x3c10_1f80, // lui s0, 0x1f80
+        0x3c11_8000, // lui s1, 0x8000
+        0x2412_0000, // li s2, 0
+    ]);
+    for register in REGISTERS {
+        program.0.extend([
+            0x8e08_0000 | u32::from(register), // lw t0, register(s0)
+            0x0012_4840,                       // sll t1, s2, 1
+            0x0012_97c2,                       // srl s2, s2, 31
+            0x0249_9021,                       // addu s2, s2, t1
+            0x0248_9021,                       // addu s2, s2, t0
+        ]);
+    }
+    // Back to the first load, with the store in the delay slot.
+    let back = 0xffff - 5 * REGISTERS.len() as u32;
+    program.0.extend([
+        0x1000_0000 | back,
+        0xae32_0104, // sw s2, 0x104(s1)
+    ]);
+    program
+}
+
 /// The machine on the kernel at `cut`, for its hash.
 fn adopt(machine: Machine, cut: u64) -> System<Psx> {
     let identity = machine.identity();
@@ -211,7 +241,7 @@ fn adopt(machine: Machine, cut: u64) -> System<Psx> {
 
 /// Runs one machine with a stop after each instruction and the other in
 /// stretches with cuts at the multiples of `period`. They must give the same
-/// (crate notes 22 and 23). Returns the second at tick `end`.
+/// (notes 22 and 23 of `top_psx::board`). Returns the second at tick `end`.
 fn check_stretches(start: impl Fn() -> Machine, end: u64, period: u64) -> System<Psx> {
     let mut expected = Log::default();
     let mut slow = start();
@@ -329,6 +359,38 @@ fn words_for_the_graphics_chip_can_go_before_the_other_devices() {
 }
 
 #[test]
+fn a_load_that_changes_nothing_keeps_the_stretch() {
+    let tick = plain().board().timebase().system_clock();
+    let end = RUN * tick;
+    let start = |program: &Program| {
+        let mut machine =
+            Machine::new(PROFILE, program.clone().image(), DiscSet::default()).unwrap();
+        machine.set_pad(0, Some(DigitalPad::new()));
+        machine
+    };
+    let timers = [(0x380, 0x0158), (5, 0x0158), (0x123, 0x0258)];
+    let drawing = screen_list(&[0x6800_ff00, 0], top_psx::dma::LIST_END);
+    for program in [interrupted(timers), decoding(), drawing] {
+        let program = watching(program);
+        for period in [end, 1_009 * tick + 1] {
+            let system = check_stretches(|| start(&program), end, period);
+            assert_ne!(system.machine().board().ram()[0x104..0x108], [0; 4]);
+        }
+    }
+
+    // With nothing else to do, the loads leave the stretches long.
+    let mut machine = start(&watching(Program::start()));
+    let end = 600_000 * tick;
+    let (mut stretches, mut steps) = (0, 0);
+    while machine.now().edge < end {
+        steps += machine.advance_to(end).unwrap();
+        stretches += 1;
+    }
+    assert!(stretches < 1_600, "{stretches}");
+    assert!(steps > 4 * stretches, "{steps}");
+}
+
+#[test]
 fn a_stretch_keeps_the_time_of_the_disc() {
     let reading = || {
         let mut machine = turning_disc(vec![data_disc()]);
@@ -341,7 +403,7 @@ fn a_stretch_keeps_the_time_of_the_disc() {
     let tick = plain().board().timebase().system_clock();
     let end = reading().now().edge + 2_500_000 * tick;
     let system = check_stretches(reading, end, 400_009 * tick);
-    assert!(system.machine().board().cd_sector(0).is_some());
+    assert!(system.machine().cd_sector(0).is_some());
 }
 
 /// A console with nothing to do stops for display edges and sound samples.
@@ -473,7 +535,7 @@ fn the_host_changes_the_machine_at_a_cut() {
     system.psx_set_buttons(1, button::CROSS).unwrap();
     system.psx_move_lid(LidAction::Open).unwrap().unwrap();
     assert!(system.psx_move_lid(LidAction::Insert(0)).unwrap().is_err());
-    let pads = system.machine().board().front.pads();
+    let pads = system.machine().board().endpoint.front.pads();
     let mut pressed = DigitalPad::new();
     pressed.set_buttons(button::CROSS);
     assert_eq!(pads, [Some(pressed), None]);
@@ -492,7 +554,7 @@ fn the_host_changes_the_machine_at_a_cut() {
     assert_eq!(hash(&mut system), with_card);
 
     system.psx_set_pad(0, false).unwrap();
-    assert_eq!(system.machine().board().front.pads(), [None; 2]);
+    assert_eq!(system.machine().board().endpoint.front.pads(), [None; 2]);
 }
 
 /// A disc image that cannot always be read.

@@ -264,7 +264,7 @@ pub(crate) fn prepare_edit(
     };
     let mut seen = HashSet::new();
     let mut members = Vec::with_capacity(paths.len());
-    let streaming = ngcd::stream_options(folders, config);
+    let streaming = ngcd::stream_options(folders);
     for (index, path) in paths.iter().enumerate() {
         let refuse = |error| disc_failure(&source, index + 1, path, io_kind(&error), &error);
         let selected = top_runtime::mdcd::disc_image_source(path).map_err(refuse)?;

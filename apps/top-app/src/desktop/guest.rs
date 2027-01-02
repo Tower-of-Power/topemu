@@ -102,24 +102,22 @@ impl<I: top_runtime::input::InputProvider + Clone + 'static> super::Desktop<I> {
 pub(super) fn rom(staged: &crate::launch::Staged) -> Option<GuestRom> {
     if let Some((symbols, _)) = staged.gba_symbols() {
         return Some(GuestRom {
-            sha1: staged.rom_sha1(),
+            sha1: staged.rom_sha1()?,
             symbols: top_session::Symbols::default(),
             gba_symbols: Some(symbols.clone()),
         });
     }
-    staged
-        .md()
-        .filter(|_| {
-            matches!(
-                staged.family,
-                top_content::Family::MegaDrive | top_content::Family::S32x
-            )
-        })
-        .map(|md| GuestRom {
-            sha1: staged.rom_sha1(),
-            symbols: md.symbols.symbols().clone(),
-            gba_symbols: None,
-        })
+    let md = staged.md().filter(|_| {
+        matches!(
+            staged.family,
+            top_content::Family::MegaDrive | top_content::Family::S32x
+        )
+    })?;
+    Some(GuestRom {
+        sha1: staged.rom_sha1()?,
+        symbols: md.symbols.symbols().clone(),
+        gba_symbols: None,
+    })
 }
 
 pub(crate) fn option() -> OptionDef {

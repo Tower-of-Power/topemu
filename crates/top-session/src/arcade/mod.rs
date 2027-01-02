@@ -6,7 +6,7 @@ use crate::{
     md::NoMemory,
     save_set::{Lineage, SaveSet},
     set_output::Output,
-    system::{cd_outcome, stopped},
+    system::stopped,
 };
 use alloc::{boxed::Box, format, string::String, vec, vec::Vec};
 use core::num::NonZeroU64;
@@ -31,6 +31,8 @@ use top_host_api::{
     StopReason, Time, VideoOut, controls::admit_device,
 };
 mod debug;
+#[cfg(test)]
+mod debug_tests;
 pub mod devices;
 mod state;
 #[cfg(test)]
@@ -77,6 +79,8 @@ pub const JOYSTICK: u32 = 1;
 pub const WHEEL: u32 = 5;
 /// The handlebar of Paperboy.
 pub const YOKE: u32 = 6;
+/// A wheel without stops and its pedal.
+pub const FREE_WHEEL: u32 = 7;
 pub const TEST_MODE: &str = "arcade_test_mode";
 pub const COINAGE: &str = "arcade_coinage";
 const PCM_RATE: Ratio = ratio(RATE, 1);
@@ -132,11 +136,12 @@ pub struct ArcadeSession {
     video: Output,
     info: CoreInfo,
     options: Vec<OptionDef>,
-    ports: [PortDevice; 3],
+    ports: [PortDevice; 4],
     pause: PauseHandle,
     saves: SaveSet,
     flash_revision: u64,
     history: Option<state::Timeline>,
+    debugger: debug::Debugger,
     dips: Vec<u8>,
     clock: NonZeroU64,
     fps: Ratio,
@@ -259,6 +264,7 @@ impl ArcadeSession {
         let clock = game.driver.clock.numerator;
         let refresh = screen.refresh;
         let aspect = picture_aspect(game.driver.board_id, width, height);
+        let debugger = debug::Debugger::new(system.machine());
         Self {
             recovery: Box::new(system.slot()),
             system,
@@ -286,6 +292,10 @@ impl ArcadeSession {
                     label: "JAMMA".into(),
                 },
                 PortDevice {
+                    id: FREE_WHEEL,
+                    label: "Steering wheel".into(),
+                },
+                PortDevice {
                     id: WHEEL,
                     label: "Driving panel".into(),
                 },
@@ -298,6 +308,7 @@ impl ArcadeSession {
             saves,
             flash_revision,
             history: None,
+            debugger,
             dips: dips.to_vec(),
         }
     }
@@ -328,15 +339,16 @@ impl ArcadeSession {
     fn players(&self) -> usize {
         match self.system.machine() {
             ArcadeMachine::System32(c) => c.players(),
-            ArcadeMachine::AtariSystem2(_) => 1,
+            ArcadeMachine::AtariSystem2(c) => c.wheels().max(1),
             _ => 2,
         }
     }
 
-    /// What the cabinet has at the first port.
-    fn panel(&self) -> u32 {
+    /// What the cabinet has at a player's port.
+    fn panel(&self, port: u32) -> u32 {
         match self.system.machine() {
-            ArcadeMachine::System32(c) if c.driving() => WHEEL,
+            ArcadeMachine::System32(c) if port == 0 && c.driving() => WHEEL,
+            ArcadeMachine::AtariSystem2(c) if c.wheels() > 0 => FREE_WHEEL,
             ArcadeMachine::AtariSystem2(_) => YOKE,
             _ => JOYSTICK,
         }
@@ -366,6 +378,7 @@ impl ArcadeSession {
     }
 
     fn restored(&mut self, picture: Option<&crate::HostedRewindPicture>, lineage: Lineage) {
+        self.debugger.timeline_changed();
         self.video.samples.clear();
         match self.system.machine() {
             ArcadeMachine::System32(c) => self.video.width = c.visible_width(),
@@ -373,7 +386,7 @@ impl ArcadeSession {
             _ => {}
         }
         if let Some(rgb) = self.system.machine().frame_rgb() {
-            self.video.restore_rgb(rgb);
+            self.video.restore_rgb(&rgb);
         } else {
             self.video.restore(picture);
         }
@@ -418,24 +431,21 @@ impl ArcadeSession {
         }
     }
 
-    fn advance(&mut self) -> Result<(), StopReason> {
-        let from = self.cut();
-        let next = self
-            .system
-            .machine()
-            .game()
-            .driver
-            .next_frame(from.edge)
-            .ok_or_else(|| stopped(from, from))?;
-        let target = Time::arcade(next);
+    /// The end of the frame that the cut is in.
+    fn frame_end(&self) -> Option<Time> {
+        let driver = self.system.machine().game().driver;
+        driver.next_frame(self.cut().edge).map(Time::arcade)
+    }
+
+    fn advance(&mut self, end: Time) -> Result<(), StopReason> {
         self.video.samples.clear();
-        let outcome = self.system.run_arcade_with_output(
-            &mut top_core::Play,
-            target,
+        debug::play(
+            &mut self.system,
+            &mut self.debugger,
+            end,
             &mut self.recovery,
             &mut self.video,
-        );
-        cd_outcome(outcome, self.cut(), target, 0)
+        )
     }
 }
 impl CoreSession for ArcadeSession {
@@ -547,13 +557,17 @@ impl CoreSession for ArcadeSession {
                         .arcade_set_system32_panel(panel)
                         .map_err(|_| EventError::Refused)?;
                 }
-                if matches!(self.system.machine(), ArcadeMachine::AtariSystem2(_))
-                    && path != DevicePath::CONSOLE
+                if path != DevicePath::CONSOLE
+                    && let ArcadeMachine::AtariSystem2(c) = self.system.machine()
                 {
+                    let wheels = c.wheels() > 0;
                     let [x, y, ..] = input.axes.map(|axis| axis.to_le_bytes()[0]);
-                    self.system
-                        .arcade_set_yoke([x, y])
-                        .map_err(|_| EventError::Refused)?;
+                    let set = if wheels {
+                        self.system.arcade_set_wheel(path.port as usize, [x, y])
+                    } else {
+                        self.system.arcade_set_yoke([x, y])
+                    };
+                    set.map_err(|_| EventError::Refused)?;
                 }
                 if path == DevicePath::CONSOLE {
                     held.switches.bits = actions.to_le_bytes()[0];
@@ -570,7 +584,11 @@ impl CoreSession for ArcadeSession {
                 }
             }
             HostEventKind::Reset(ResetKind::Soft) => {
-                return self.system.arcade_reset().map_err(|_| EventError::Refused);
+                self.system
+                    .arcade_reset()
+                    .map_err(|_| EventError::Refused)?;
+                self.debugger.timeline_changed();
+                return Ok(());
             }
             _ => return Err(EventError::Unsupported),
         }
@@ -590,7 +608,10 @@ impl CoreSession for ArcadeSession {
         if retained && self.pause.take_debug_pause() {
             return RunOutcome::Stopped(stopped(cut, cut));
         }
-        let result = self.advance();
+        let Some(end) = self.frame_end() else {
+            return RunOutcome::Stopped(stopped(cut, cut));
+        };
+        let mut stop = self.advance(end).err();
         let pcm = &self.video.samples;
         if ctl.audio && !pcm.is_empty() {
             let scaled = u128::from(cut.edge) * u128::from(RATE);
@@ -600,8 +621,9 @@ impl CoreSession for ArcadeSession {
             // period.
             let first = match self.system.machine().game().driver.board_id {
                 BoardId::Cps2 | BoardId::Atomiswave | BoardId::Naomi => scaled.div_ceil(clock),
-                // CPS-3 emits after one full interval. An edge at the cut is pending.
+                // These emit after one full interval. An edge at the cut is pending.
                 BoardId::Cps3
+                | BoardId::PsikyoSh2
                 | BoardId::MidwayYUnit
                 | BoardId::MidwayTUnit
                 | BoardId::MidwayWolfUnit
@@ -619,22 +641,23 @@ impl CoreSession for ArcadeSession {
         if ctl.phase != ExecutionPhase::Speculative {
             self.save_media(None);
         }
-        if let Err(stop) = result {
-            return RunOutcome::Stopped(stop);
-        }
-        let pause = retained && self.pause.take_field_pause();
         let cut = self.cut();
-        if ctl.video {
+        let done = cut == end;
+        if done {
+            self.debugger.expire_step(end, &mut stop);
+            // The player's pause keeps the frame it finished.
+            if retained && self.pause.take_field_pause() {
+                stop.get_or_insert_with(|| stopped(cut, cut));
+            }
+        }
+        if let Some(stop) = &mut stop {
+            stop.field_finalized = done;
+            self.locate(stop);
+        }
+        if done && ctl.video {
             out.video = VideoOut::Software(self.video.frame());
         }
-        if pause {
-            // The player's pause keeps the frame it finished.
-            return RunOutcome::Stopped(StopReason {
-                field_finalized: true,
-                ..stopped(cut, cut)
-            });
-        }
-        RunOutcome::FrameDone
+        stop.map_or(RunOutcome::FrameDone, RunOutcome::Stopped)
     }
 
     fn save_state(
@@ -741,7 +764,20 @@ pub fn board_options(board: BoardId) -> Vec<OptionDef> {
             }
             rows
         }
-        BoardId::AtariSystem2 => atari_options(atarisy2::PAPERBOY_DIPS),
+        BoardId::AtariSystem2 => {
+            let cabinets = [
+                atarisy2::PAPERBOY_DIPS,
+                atarisy2::SUPER_SPRINT_DIPS,
+                atarisy2::CHAMPIONSHIP_DIPS,
+            ];
+            let mut rows: Vec<OptionDef> = Vec::new();
+            for row in cabinets.into_iter().flat_map(atari_options) {
+                if rows.iter().all(|known| known.key != row.key) {
+                    rows.push(row);
+                }
+            }
+            rows
+        }
         BoardId::PsikyoSh2 => switch_options(&psikyo_sh2::DIPS, |_| "Psikyo region".into()),
     }
 }
@@ -773,8 +809,12 @@ fn atari_options(banks: &[DipBank]) -> Vec<OptionDef> {
         "atarisy2_coinage" => "Coinage",
         "atarisy2_right_coin" => "Right coin value",
         "atarisy2_left_coin" => "Left coin value",
+        "atarisy2_coin_multiplier" => "Coin value",
         "atarisy2_bonus_coins" => "Bonus coins",
-        "paperboy_difficulty" => "Difficulty",
+        "paperboy_difficulty" | "sprint_difficulty" => "Difficulty",
+        "sprint_obstacles" => "Obstacles",
+        "sprint_wrenches" => "Wrenches for an upgrade",
+        "csprint_score_reset" => "High score reset",
         "paperboy_bonus_life" => "Bonus life",
         "paperboy_lives" => "Lives",
         "paperboy_sw2" => "Switch 5/6A:2",
@@ -927,12 +967,13 @@ impl PortSet for ArcadeSession {
         // describe the harness fitted to this particular cabinet.
         match port {
             0 => &self.ports,
-            1..=3 => &self.ports[..1],
+            1 | 2 => &self.ports[..2],
+            3 => &self.ports[..1],
             _ => &[],
         }
     }
     fn device(&self, port: u32) -> Option<u32> {
-        ((port as usize) < self.players()).then(|| if port == 0 { self.panel() } else { JOYSTICK })
+        ((port as usize) < self.players()).then(|| self.panel(port))
     }
     fn set_device(&mut self, port: u32, device: u32) -> Result<(), ControlError> {
         if self.device(port) == Some(device) {
@@ -949,11 +990,12 @@ impl PortSet for ArcadeSession {
         if path.sockets != [0; 3] || path.port as usize >= self.players() {
             return None;
         }
-        match path.port {
-            0 if self.panel() == WHEEL => Some(&devices::DRIVING),
-            0 if self.panel() == YOKE => Some(&devices::YOKE),
-            2 => Some(&devices::ARCADE_P3),
-            3 => Some(&devices::ARCADE_P4),
+        match (path.port, self.panel(path.port)) {
+            (port, FREE_WHEEL) => devices::WHEELS.get(port as usize),
+            (_, WHEEL) => Some(&devices::DRIVING),
+            (_, YOKE) => Some(&devices::YOKE),
+            (2, _) => Some(&devices::ARCADE_P3),
+            (3, _) => Some(&devices::ARCADE_P4),
             _ => devices::controls(path),
         }
     }
@@ -988,7 +1030,12 @@ impl PortSet for ArcadeSession {
         if let ArcadeMachine::AtariSystem2(c) = self.system.machine()
             && path != DevicePath::CONSOLE
         {
-            sample.axes[..2].copy_from_slice(&c.yoke().map(i32::from));
+            let axes = if c.wheels() > 0 {
+                c.wheel(path.port as usize)
+            } else {
+                c.yoke()
+            };
+            sample.axes[..2].copy_from_slice(&axes.map(i32::from));
         }
         Some(sample)
     }

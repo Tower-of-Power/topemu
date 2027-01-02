@@ -15,6 +15,7 @@ use top_disc::DiscSet;
 use top_gdrom::{Motion, Wait};
 use top_holly::bus_dma::Channel;
 use top_holly::core_regs::{FB_R_CTRL, FbRCtrl};
+use top_holly::poll;
 use top_holly::render::Duration;
 use top_maple::{Controller, Vmu};
 use top_pvr2::renderer::FrameRenderer;
@@ -98,6 +99,9 @@ pub struct Console {
     /// The running part has used a device or an on-chip register, so the
     /// schedule and the lines have to be looked at again.
     pub touched: bool,
+    /// The tick of the last free poll (crate note 2), when the board has not
+    /// been brought to it or past it since. Empty at every cut.
+    pub owed_settle: Option<u64>,
     pub beam: Beam,
     pub sound: Sound,
     /// Picture and sound that the host has not taken yet.
@@ -131,6 +135,7 @@ impl Console {
             disc,
             now: 0,
             touched: false,
+            owed_settle: None,
             beam: Beam::default(),
             sound: Sound::SILENT,
             pending: Pending::default(),
@@ -199,6 +204,8 @@ impl Console {
 
     /// Gives the parts that count without events their time up to `tick`.
     pub fn settle(&mut self, tick: u64) {
+        debug_assert!(self.owed_settle.is_none_or(|owed| owed <= tick));
+        self.owed_settle = None;
         self.board.now = schedule::nanoseconds(tick);
         self.board.traffic.tick = tick;
         let schedule = &mut self.schedule;
@@ -223,6 +230,20 @@ impl Console {
             self.schedule.render = render;
             self.board.render(clocks(passed));
         }
+    }
+
+    /// Brings the board to the last free poll (crate note 2), so that it is
+    /// where a poll that reached it would have left it.
+    pub fn settle_owed(&mut self) {
+        if let Some(tick) = self.owed_settle {
+            self.settle(tick);
+        }
+    }
+
+    /// Whether the two polls of crate note 2 are free. They are not while a
+    /// journal of the traffic is kept, which shows every access.
+    pub const fn free_polls(&self) -> bool {
+        !self.board.traffic.enabled()
     }
 
     /// Counts the clocks of the on-chip modules up to `tick` as given.
@@ -278,6 +299,52 @@ impl Console {
             self.touched = true;
         }
         !plain
+    }
+
+    /// A read of up to one word at `address` begins.
+    fn reach_word(&mut self, address: u32) {
+        // The registers are all behind the boot ROM in area 0.
+        let registers = address >> 26 == 0 && address >= map::BOOT_ROM_LEN;
+        if !(registers && self.poll(address)) {
+            self.reach(address);
+        }
+    }
+
+    /// Does what a free poll needs (crate note 2). Returns false, with nothing
+    /// done, for any other read.
+    fn poll(&mut self, address: u32) -> bool {
+        let free = self.free_polls()
+            && match map::decode(address) {
+                map::Target::SystemBus(at) => poll::system_bus(at) && self.before_event(),
+                map::Target::GraphicsCore(at) => poll::graphics_core(at) && self.settle_raster(),
+                _ => false,
+            };
+        if free {
+            self.owed_settle = Some(self.now);
+        }
+        free
+    }
+
+    /// Whether no interrupt can have been raised since the board was settled.
+    fn before_event(&self) -> bool {
+        let pixels = (self.now - self.schedule.raster) / self.pixel();
+        let passed = self.now / schedule::BUS - self.schedule.render;
+        let render = self.board.render.next_event();
+        clocks(pixels) < self.board.spg.clocks_to_event(&self.board.core)
+            && render.is_none_or(|left| clocks(passed) < left)
+    }
+
+    /// Brings the raster alone to the present. Returns false, with nothing
+    /// done, when an interrupt or the end of a line is on the way.
+    fn settle_raster(&mut self) -> bool {
+        let pixel = self.pixel();
+        let pixels = (self.now - self.schedule.raster) / pixel;
+        let board = &mut self.board;
+        let advanced = board.spg.advance_before_event(&board.core, clocks(pixels));
+        if advanced {
+            self.schedule.raster += pixels * pixel;
+        }
+        advanced
     }
 
     /// What the boot ROM holds for an access, of up to one word, that a cache
@@ -353,17 +420,17 @@ fn clocks(count: u64) -> u32 {
 
 impl External for Console {
     fn read8(&mut self, address: u32) -> u8 {
-        self.reach(address);
+        self.reach_word(address);
         self.board.read8(address, &mut self.memory.lend())
     }
 
     fn read16(&mut self, address: u32) -> u16 {
-        self.reach(address);
+        self.reach_word(address);
         self.board.read16(address, &mut self.memory.lend())
     }
 
     fn read32(&mut self, address: u32) -> u32 {
-        self.reach(address);
+        self.reach_word(address);
         self.board.read32(address, &mut self.memory.lend())
     }
 

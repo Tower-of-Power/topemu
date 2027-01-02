@@ -2,10 +2,13 @@
 //! CPS-3 save ownership, ADR-0070 §2.2–2.7. The settings belong
 //! to a motherboard. Each set has its own one, as a cabinet keeps one game,
 //! and so does the diagnostic. The cartridge owns FRAM. Assembled physical
-//! lanes identify the base of the SIMM overlay across archive layouts.
+//! lanes identify the base of the SIMM overlay across archive layouts. Two
+//! revisions on disc can share one boot flash, so the disc is part of the
+//! base of a set that installs from it.
 
 use super::{Console, SAVES, Start};
 use crate::{
+    attachment::image_medium,
     save_media::{Attached, FileSize, SaveFolder, SaveStore},
     save_names::{Holder, SaveFiles, save_files},
 };
@@ -72,6 +75,24 @@ pub(super) fn eeprom_files(game: &GameDef) -> io::Result<SaveFiles> {
     files(CPS3_EEPROM, Holder::Console(cabinet(game)))
 }
 
+/// What the SIMMs held before the first write, and the disc that fills them.
+fn simm_base(start: &Start) -> MediumId {
+    let chips = MediumId {
+        role: ROLE.into(),
+        scheme: MediumScheme::Fingerprint,
+        digest: start.regions.digest,
+        size: start.regions.byte_len(),
+    };
+    let Some(disc) = &start.disc else {
+        return chips;
+    };
+    let both = [chips.digest, super::disc_medium(disc).digest].concat();
+    MediumId {
+        digest: image_medium(ROLE, &both).digest,
+        ..chips
+    }
+}
+
 pub(super) fn boot(start: &Start, folder: Option<SaveFolder>) -> io::Result<Console> {
     let leave_unfit = folder.as_ref().is_some_and(|f| f.leave_unfit);
     let mut store = folder.map(SaveStore::open).transpose()?;
@@ -91,12 +112,7 @@ pub(super) fn boot(start: &Start, folder: Option<SaveFolder>) -> io::Result<Cons
                 FileSize::Exactly(512),
             )?;
         }
-        let base = MediumId {
-            role: ROLE.into(),
-            scheme: MediumScheme::Fingerprint,
-            digest: start.regions.digest,
-            size: start.regions.byte_len(),
-        };
+        let base = simm_base(start);
         *flash = store.attach_family_overlay(
             CPS3_SIMMS,
             &files(CPS3_SIMMS, Holder::Content(base.digest))?,
@@ -159,7 +175,7 @@ mod tests {
 
     #[test]
     fn cps3_sets_have_their_own_cabinet_settings() {
-        for name in ["sfiii3", "jojobar1", "sfiii3n", "jojoba"] {
+        for name in ["sfiii3", "jojobar1", "sfiii3n", "jojoba", "redearth"] {
             let game = game(name.as_bytes()).unwrap();
             let key = crate::content_key::image(name.as_bytes());
             assert_eq!(RUNTIME.console(&Config::default(), &key), name);
@@ -191,7 +207,7 @@ mod tests {
         };
         let disc = CdMedia::new(Box::new([track]), 160)
             .unwrap()
-            .with_sectors(vec![sector; 160].into())
+            .with_sectors(vec![sector.clone(); 160].into())
             .unwrap();
         let id = super::super::disc_medium(&disc);
         assert_eq!((id.role.as_str(), id.size), ("disc", 160 * 2448));
@@ -208,8 +224,20 @@ mod tests {
         };
         let refused = start.boot(None).err().unwrap().to_string();
         assert!(refused.contains("CPS-3 disc"), "{refused}");
+        let blank = simm_base(&start);
         start.disc = Some(Box::new(disc));
         assert!(start.boot(None).is_ok());
+
+        // The same boot flash with another disc is another installation.
+        let first = simm_base(&start);
+        let other = CdMedia::new(Box::new([track]), 170)
+            .unwrap()
+            .with_sectors(vec![sector; 170].into())
+            .unwrap();
+        start.disc = Some(Box::new(other));
+        let second = simm_base(&start);
+        assert_eq!((&first.role, first.size), (&blank.role, blank.size));
+        assert!(first.digest != blank.digest && first.digest != second.digest);
     }
 
     #[test]
@@ -219,7 +247,7 @@ mod tests {
         fs::write(&marker, CPS3_MARKER).unwrap();
         let config = Config::default();
         let content = RUNTIME
-            .whole_set(&marker, &scratch.0, &config, false)
+            .whole_set(&marker, &scratch.0, &config, false, None)
             .unwrap()
             .unwrap();
         let key = crate::content_key::image(CPS3_MARKER);
@@ -239,6 +267,55 @@ mod tests {
         assert_eq!((frame.width, frame.height, frame.peak), (384, 224, 4096));
         assert!(frame.visible);
         assert_eq!(fs::read(marker).unwrap(), CPS3_MARKER);
+    }
+
+    #[test]
+    fn cps3_sets_offer_balanced_and_start_in_it() {
+        use ExecutionProfile::{Exact, Play};
+        use top_content::arcade::MARKER;
+        use top_families::System::Arcade;
+        let scratch = Scratch::new();
+        let marker = scratch.0.join("diagnostic.arc");
+        fs::write(&marker, CPS3_MARKER).unwrap();
+        let mut config = Config::default();
+        assert!(config.set_launch_profile(Arcade, None, Play, Some(Play)));
+        for name in [&b"sfiii3n"[..], b"jojoba", CPS3_MARKER] {
+            let key = crate::content_key::image(name);
+            let limit = config.profile_ceiling(Arcade, Some(&key));
+            assert_eq!(
+                crate::execution::profiles(Arcade, limit),
+                [Exact, Play],
+                "{name:?}"
+            );
+            assert_eq!(Config::default().launch_profile(Arcade, &key), Exact);
+            assert_eq!(config.launch_profile(Arcade, &key), Play);
+        }
+        // The stored choice cannot start a board that has no such profile.
+        assert_eq!(config.profile_ceiling(Arcade, None), Exact);
+        for name in [&b"frogger"[..], b"mk2", MARKER, b"unknown"] {
+            let key = crate::content_key::image(name);
+            assert_eq!(config.profile_ceiling(Arcade, Some(&key)), Exact);
+            assert_eq!(config.launch_profile(Arcade, &key), Exact);
+        }
+        let key = crate::content_key::image(CPS3_MARKER);
+        for (config, profile) in [(Config::default(), Exact), (config, Play)] {
+            let content = RUNTIME
+                .whole_set(&marker, &scratch.0, &config, false, None)
+                .unwrap()
+                .unwrap();
+            let start = RUNTIME
+                .prepare(&StartRequest {
+                    config: &config,
+                    content: &content,
+                    firmware: &scratch.0,
+                    key: &key,
+                })
+                .unwrap();
+            let mut session = start.session().unwrap();
+            assert_eq!(session.execution().unwrap().selected, profile);
+            let frame = tool::run_frame(&mut *session, &tool::Frame::default()).unwrap();
+            assert_eq!((frame.width, frame.height, frame.peak), (384, 224, 4096));
+        }
     }
 
     #[test]

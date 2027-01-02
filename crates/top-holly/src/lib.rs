@@ -128,6 +128,7 @@ pub mod bus_dma;
 pub mod control;
 pub mod core_regs;
 pub mod maple;
+pub mod poll;
 pub mod render;
 pub mod sb;
 pub mod spg;

@@ -18,7 +18,7 @@
 //!
 //! Events carry the edge after the cut: the board refuses an event at a cut
 //! while MARIA holds the bus.
-use super::atari::{POINTER_SPACING_LINES, keypad_rows, pointer_steps, wheel_steps};
+use super::atari::{POINTER_SPACING_LINES, Wheel, keypad_rows, pointer_steps};
 use super::{Button, Input, apply_change, pad_masks};
 use top_host_api::{EventError, GunInput, HostEvent, HostEventKind, Time, TrackballInput};
 use top_session::a7800::ConsoleState;
@@ -79,8 +79,7 @@ pub(super) struct State {
     /// Pending flips of the left and right difficulty.
     flips: [bool; 2],
     paddles: [[i32; 2]; 2],
-    /// Mouse motion short of a whole driving-wheel step.
-    wheel: [i32; 2],
+    wheel: [Wheel; 2],
     /// Mouse motion short of a whole encoder count.
     counts: [[i32; 2]; 2],
     /// The fire level a pointing device last sent.
@@ -94,7 +93,7 @@ impl Default for State {
             taps: [0; 3],
             flips: [false; 2],
             paddles: [[PADDLE_CENTRE; 2]; 2],
-            wheel: [0; 2],
+            wheel: [Wheel::default(); 2],
             counts: [[0; 2]; 2],
             pointer_fire: [None; 2],
         }
@@ -106,7 +105,7 @@ impl State {
     pub(super) fn loaded(&mut self) {
         self.taps = [0; 3];
         self.flips = [false; 2];
-        self.wheel = [0; 2];
+        self.wheel = [Wheel::default(); 2];
         self.counts = [[0; 2]; 2];
         self.pointer_fire = [None; 2];
     }
@@ -269,8 +268,8 @@ impl Input {
                     )?;
                 }
                 A7800_DRIVING => {
-                    let keys = i32::from(bit(Button::Right)) - i32::from(bit(Button::Left));
-                    let steps = wheel_steps(&mut self.a7800.wheel[port], mouse.delta[0], keys);
+                    let keys = i16::from(bit(Button::Right)) - i16::from(bit(Button::Left));
+                    let steps = self.a7800.wheel[port].steps(mouse.delta[0], keys);
                     event(
                         0,
                         HostEventKind::AtariDriving {
@@ -442,6 +441,28 @@ mod tests {
         };
         assert_eq!(first_knob(Button::Right), Some(31_268));
         assert_eq!(first_knob(Button::Left), Some(34_268));
+    }
+
+    /// Issue #5388: the same rhythm as on the 2600.
+    #[test]
+    fn a_held_direction_turns_the_wheel_every_four_fields() {
+        let key = 0x13;
+        let bindings = vec![Binding::new(Control::Key(key), Port::One, Button::Left)];
+        let mut input = Input::for_layout(Held(key), bindings, Layout::Atari7800);
+        input.observe_a7800(Some(Observed::default()));
+        let mut turned = Vec::new();
+        for field in 0..9 {
+            let devices = [Some(A7800_DRIVING), None];
+            input
+                .latch(field, Time::a7800(field), devices, |event| {
+                    if let HostEventKind::AtariDriving { steps, .. } = event.kind {
+                        turned.push(steps);
+                    }
+                    Ok(())
+                })
+                .unwrap();
+        }
+        assert_eq!(turned, [-1, 0, 0, 0, -1, 0, 0, 0, -1]);
     }
 
     #[test]

@@ -90,12 +90,13 @@ fn two_fields_have_their_pictures_and_silence_at_48_khz() {
     }
     let rgb = system.machine().frame_rgb().unwrap();
     assert_eq!(&rgb[45..51], &[0x7e, 0xe3, 0xff, 0, 0, 0]);
-    assert_eq!(out.samples.len(), 1600);
+    // The end of sample 1600 is the cut.
+    assert_eq!(out.samples.len(), 1599);
     assert!(out.samples.iter().all(|&(_, sample)| sample == [0; 2]));
-    // Sample n starts at n * 4176.13 ticks.
+    // Sample n ends at n * 4176.13 ticks.
     assert_eq!(
-        [0, 1, 1599].map(|n| out.samples[n].0),
-        [4176, 8352, 6_681_814]
+        [0, 1, 1598].map(|n| out.samples[n].0),
+        [4176, 8352, 6_677_638]
     );
 }
 

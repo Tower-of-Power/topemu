@@ -153,16 +153,39 @@ fn each_output_reaches_its_own_pin() {
 #[test]
 fn fm_and_wave_add_before_the_pin_limits() {
     let mut bench = pair(A | B | 1);
-    bench.sound(0, 0x2000, 1, 0, &[0x70]);
-    bench.play(1, 0);
+    bench.sound(2, 0x2000, 1, 0, &[0x7f, 0xff]);
+    bench.unison(1, 0);
     bench.wave(0xf9, 0);
     bench.fm(0xe0, 6);
     bench.fm(0xe3, 6);
     key(&mut bench, 0, 1, 1, true);
+    let both = i16::try_from(2 * PEAK).unwrap();
+    assert_eq!(bench.frames(1)[0].do2, [both + 0x1fff; 2]);
+    bench.unison(3, 0);
     assert_eq!(bench.frames(1)[0].do2, [i16::MAX; 2]);
     bench.wave(0xf9, 0o77);
-    let both = i16::try_from(2 * PEAK).unwrap();
     assert_eq!(bench.frames(1)[0].do2, [both; 2]);
+}
+
+#[test]
+fn a_slot_is_as_loud_as_an_operator_at_every_mixer_code() {
+    // The stored sample is four times the operator.
+    let stored = i16::try_from(4 * PEAK).unwrap();
+    for code in 0..8 {
+        let mixer = code << 3 | code;
+        let mut slot = Bench::new();
+        slot.sound(2, 0x2000, 1, 0, &stored.to_be_bytes());
+        slot.unison(1, 0);
+        slot.wave(0xf9, mixer);
+        let mut operator = pair(A | B);
+        operator.fm(0x60, 0);
+        operator.fm(0xe3, 6);
+        operator.wave(0xf8, mixer);
+        key(&mut operator, 0, 1, 1, true);
+        let frame = slot.frames(1)[0];
+        assert_eq!(frame, operator.frames(1)[0], "code {code}");
+        assert_eq!(frame.do2[0] == 0, code == 7);
+    }
 }
 
 #[test]

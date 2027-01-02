@@ -127,7 +127,8 @@ pub(crate) struct Scanner {
     #[cfg(test)]
     pause_before: Option<(PathBuf, Receiver<()>)>,
     pub folders: Vec<FolderScan>,
-    // Live preferences edited after a worker took its settings snapshot.
+    // Live preferences edited after a worker took its settings snapshot, or
+    // before the saved library was adopted.
     edits: HashMap<Source, (Option<Stamp>, Listed, bool)>,
     // IDs survive refreshes and keep Enter attached to the focused game.
     ids: HashMap<Source, GameId>,
@@ -153,6 +154,11 @@ impl Saved {
             files,
             completed,
         }
+    }
+
+    /// The same library, saved at `path` from now on.
+    pub(crate) fn saved_at(self, path: PathBuf) -> Self {
+        Self { path, ..self }
     }
 
     /// An empty library that is saved at `path` from now on.
@@ -183,6 +189,16 @@ impl Scanner {
         } = saved;
         completed.retain(|root| roots.contains(root));
         files.retain(|path, _| roots.iter().any(|root| path.starts_with(root)));
+        let mut edited = false;
+        for (source, (stamp, game, automatic)) in std::mem::take(&mut self.edits) {
+            if stamp.is_some()
+                && files
+                    .get(&source.path)
+                    .is_some_and(|file| file.stamp == stamp)
+            {
+                edited |= put_game(&mut files, &source, game, automatic);
+            }
+        }
         self.folders = completed
             .iter()
             .cloned()
@@ -195,6 +211,9 @@ impl Scanner {
         self.covered = completed.into_iter().collect();
         self.files = Arc::new(files);
         self.cache_path = Some(path);
+        if edited {
+            self.persist();
+        }
     }
 
     pub(crate) fn relocate(&mut self, path: PathBuf) {
@@ -715,18 +734,11 @@ impl Scanner {
             false
         };
         let stamp = Stamp::read(&source.path);
-        if self.scanning() {
+        if self.scanning() || self.cache_path.is_none() {
             self.edits
                 .insert(source.clone(), (stamp, game.clone(), automatic));
         }
-        if let Some(file) = Arc::make_mut(&mut self.files).get_mut(&source.path) {
-            let file = Arc::make_mut(file);
-            if let Some(row) = file.games.iter_mut().find(|row| row.source == *source) {
-                *row = game;
-            } else {
-                file.games.push(game);
-            }
-            file.automatic_companion = automatic;
+        if put_game(Arc::make_mut(&mut self.files), source, game, automatic) {
             self.recount();
             self.persist();
         }
@@ -754,6 +766,21 @@ impl Scanner {
             self.checkpoint_at = Some(Instant::now() + Duration::from_secs(2));
         }
     }
+}
+
+/// Replace the row of one game. `false` if its file is not listed.
+fn put_game(files: &mut cache::Files, source: &Source, game: Listed, automatic: bool) -> bool {
+    let Some(file) = files.get_mut(&source.path) else {
+        return false;
+    };
+    let file = Arc::make_mut(file);
+    if let Some(row) = file.games.iter_mut().find(|row| row.source == *source) {
+        *row = game;
+    } else {
+        file.games.push(game);
+    }
+    file.automatic_companion = automatic;
+    true
 }
 
 impl Drop for Scanner {
@@ -1051,6 +1078,56 @@ mod revision_tests {
         super::tests::drain(&mut scan);
         assert!(Arc::ptr_eq(&cart_entry, &scan.cached_file(&cart).unwrap()));
         assert!(Arc::ptr_eq(&disc_entry, &scan.cached_file(&disc).unwrap()));
+    }
+
+    #[test]
+    fn a_system_chosen_before_the_saved_library_is_read_stays() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join("games");
+        fs::create_dir(&root).unwrap();
+        let bytes = crate::load_error::tests::synthetic_cartridge();
+        let (kept, changed) = (root.join("kept.md"), root.join("changed.md"));
+        let options = ScanOptions::default();
+        let stop = AtomicBool::new(false);
+        let mut files = BTreeMap::new();
+        for path in [&kept, &changed] {
+            fs::write(path, &bytes).unwrap();
+            let entry = inspect(path, &stop, &open, &options, None);
+            assert_eq!(entry.games[0].family, Some(top_content::Family::MegaDrive));
+            files.insert(path.clone(), Arc::new(entry));
+        }
+        let cache_path = temp.path().join("library.json");
+        let roots = vec![root];
+        cache::write(&cache_path, &files, &roots).unwrap();
+        let mut config = top_runtime::config::Config::default();
+        config
+            .game_options
+            .entry(crate::game_key(&bytes))
+            .or_default()
+            .insert(top_runtime::content::CARTRIDGE_SYSTEM.into(), "sms".into());
+
+        // The saved row of a file that is another one now is for a scan.
+        fs::write(&changed, bytes.repeat(2)).unwrap();
+        let mut scan = Scanner::default();
+        for path in [&kept, &changed] {
+            scan.update_cartridge(&Source::file(path), &bytes, &config);
+        }
+        assert!(scan.listed().is_empty());
+        scan.adopt(Saved::read(cache_path.clone(), &roots), &roots);
+        let family = |scan: &Scanner, path: &Path| scan.cached_file(path).unwrap().games[0].family;
+        for _ in 0..2 {
+            assert_eq!(
+                family(&scan, &kept),
+                Some(top_content::Family::MasterSystem)
+            );
+            assert_eq!(
+                family(&scan, &changed),
+                Some(top_content::Family::MegaDrive)
+            );
+            // And the next start has it too.
+            drop(scan);
+            scan = Scanner::load(cache_path.clone(), &roots);
+        }
     }
 
     #[cfg(unix)]

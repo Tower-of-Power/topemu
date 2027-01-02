@@ -47,7 +47,7 @@
 //! 1. psx-spx, "CDROM File Playstation EXE and SYSTEM.CNF",
 //!    <https://psx-spx.consoledev.net/cdromfileformats/#filenameexe-general-purpose-executable>.
 //! 2. `top-psx/src/map.rs:159-188,229-239`, `memctl.rs:344-367`,
-//!    `top-machine-psx/src/board.rs:697-710,935-946`.
+//!    `top-psx/src/board.rs`, `ram_offset` and `locate`.
 //! 3. `top-r3000/src/cpu.rs:239-258,288-297,454-488`, instruction pipeline and fetch.
 //! 4. `top-core/src/access.rs:146-179`, `top-state/src/memory.rs:159-182`.
 
@@ -83,7 +83,7 @@ impl<'a> Image<'a> {
         }
 
         let status = machine.cpu.cop0(12)?;
-        let limit = machine.board.memory.ram_banks().end();
+        let limit = machine.board.memory_control().ram_banks().end();
         let ram = |address: u32, length: u32| {
             let Access::Bus { physical, .. } = translate(address) else {
                 return None;

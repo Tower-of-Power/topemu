@@ -962,7 +962,8 @@ pub(crate) struct MemoryEffects {
 impl MemoryEffects {
     /// Returns the first observable device/MMIO address accessed during this
     /// step (preferring on-chip P4 registers, then any external address marked
-    /// as MMIO by `policy`).
+    /// as MMIO by `policy`). A read that `policy` calls free does not count,
+    /// unless the step also wrote.
     pub(crate) fn device_sync_addr<F: crate::play::CodeMemoryPolicy>(
         &self,
         policy: &F,
@@ -970,10 +971,11 @@ impl MemoryEffects {
         if let Some(p4) = self.p4_access {
             return Some(p4);
         }
+        let wrote = self.ext_writes[0].is_some();
         self.ext_accesses
             .into_iter()
             .flatten()
-            .find(|&phys| policy.is_mmio(phys))
+            .find(|&phys| policy.is_mmio(phys) && (wrote || !policy.is_free_read(phys)))
     }
 
     fn push_access(&mut self, phys: u32) {
