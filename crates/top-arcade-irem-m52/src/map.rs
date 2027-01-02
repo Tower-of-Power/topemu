@@ -17,15 +17,16 @@
 //!    when the switch asks for a flip.
 //! 2. The coin meters are decoded and go nowhere.
 //! 3. **Mirrors.** The M52 repeats the ports up to d7ff. The source gives only
-//!    the first address of each port for the M58. Here both have the mirrors,
-//!    and the known programs use the first addresses. Model choice.
+//!    the first address of each port for the other boards. Here all have the
+//!    mirrors, and the known programs use the first addresses. Model choice.
 //!
 //! ## References
 //!
 //! - MAME `f34f02505e32c1993c6a782b6814232cbfc74e36`, single-source:
-//!   `src/mame/irem/m52.cpp:607-656`, `m58.cpp:352-372`.
+//!   `src/mame/irem/m52.cpp:607-656`, `m58.cpp:352-372`,
+//!   `travrusa.cpp:441-460`.
 
-use crate::{Hardware, Video, m52, m58};
+use crate::{Hardware, Video, m52, m58, travrusa};
 
 /// 1 mirrors the picture. The video boards use the registers before it.
 pub(crate) const FLIP: usize = 6;
@@ -40,6 +41,7 @@ impl Hardware {
             0x8000..=0xcfff => match self.video {
                 Video::M52 => m52::read(self, addr),
                 Video::M58 => m58::read(self, addr),
+                _ => travrusa::read(self, addr),
             },
             0xd000..=0xd7ff => match addr & 7 {
                 port @ 0..=2 => !(self.regs.contacts[port] | self.tied[port]),
@@ -62,6 +64,7 @@ impl Hardware {
             0x8000..=0xcfff => match self.video {
                 Video::M52 => m52::write(self, addr, data),
                 Video::M58 => m58::write(self, addr, data),
+                _ => travrusa::write(self, addr, data),
             },
             0xd000..=0xd7ff => match addr & 3 {
                 0 => return true,
@@ -75,6 +78,14 @@ impl Hardware {
             _ => {}
         }
         false
+    }
+
+    pub(crate) fn input(&self, port: usize) -> u8 {
+        if self.video == Video::ShotRiderBootleg && port == 0x11 {
+            0x88
+        } else {
+            0xff
+        }
     }
 
     pub(crate) fn output(&mut self, port: usize, data: u8) {

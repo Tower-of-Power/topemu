@@ -1259,6 +1259,9 @@ mod tests {
             ("mpatrolw", 11, "arcade_mpatrol_lives_w"),
             ("10yard", 10, "arcade_yard_time"),
             ("vs10yardj", 12, "arcade_yard_continue"),
+            ("travrusa", 12, "arcade_zippy_collision"),
+            ("motorace", 11, "arcade_zippy_collision"),
+            ("shtriderb", 6, "arcade_shot_coin_a"),
         ] {
             let options = game_options(&crate::content_key::image(set.as_bytes()));
             assert_eq!(options.len(), count);

@@ -99,6 +99,7 @@ impl Output {
             ScreenOrientation::Rot180 => (last_line + width - 1, usize::MAX, up, width),
             ScreenOrientation::Rot270 => (width - 1, width, usize::MAX, height),
             ScreenOrientation::FlipY => (last_line, 1, up, width),
+            ScreenOrientation::Rot90FlipX => (last_line + width - 1, up, usize::MAX, height),
         };
         let (mut start, mut at, mut left) = (first, first, dots);
         for pixel in pixels {
@@ -148,7 +149,7 @@ mod tests {
 
     #[test]
     fn a_turned_monitor_puts_every_corner_where_its_orientation_says() {
-        use ScreenOrientation::{FlipY, Rot0, Rot90, Rot180, Rot270};
+        use ScreenOrientation::{FlipY, Rot0, Rot90, Rot90FlipX, Rot180, Rot270};
 
         assert_eq!(shown(Rot0, 3, 2), [1, 2, 3, 4, 5, 6]);
         // Counterclockwise: MAME writes this turn as ROT270.
@@ -157,5 +158,7 @@ mod tests {
         // MAME writes this turn as ROT90.
         assert_eq!(shown(Rot270, 2, 3), [4, 1, 5, 2, 6, 3]);
         assert_eq!(shown(FlipY, 3, 2), [4, 5, 6, 1, 2, 3]);
+        // The turn of `Rot90`, then left and right exchanged.
+        assert_eq!(shown(Rot90FlipX, 2, 3), [6, 3, 5, 2, 4, 1]);
     }
 }
