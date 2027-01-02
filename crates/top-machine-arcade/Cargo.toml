@@ -25,14 +25,23 @@ top-arcade-midway = { path = "../top-arcade-midway" }
 top-arcade-model1 = { path = "../top-arcade-model1" }
 top-arcade-naomi = { path = "../top-arcade-naomi" }
 top-arcade-psikyo-sh2 = { path = "../top-arcade-psikyo-sh2" }
+top-arcade-psx = { path = "../top-arcade-psx" }
 top-arcade-system32 = { path = "../top-arcade-system32" }
 top-arm = { path = "../top-arm" }
 top-audio = { path = "../top-audio" }
+top-bus = { path = "../top-bus" }
 top-core = { path = "../top-core", default-features = false }
+top-eeprom-at28c16 = { path = "../top-eeprom-at28c16" }
+top-gte = { path = "../top-gte" }
 top-holly = { path = "../top-holly" }
 top-holly-board = { path = "../top-holly-board" }
 top-maple = { path = "../top-maple" }
+top-mdec = { path = "../top-mdec" }
+top-psx = { path = "../top-psx" }
+top-psx-gpu = { path = "../top-psx-gpu" }
+top-psx-spu = { path = "../top-psx-spu" }
 top-pvr2 = { path = "../top-pvr2" }
+top-r3000 = { path = "../top-r3000" }
 top-sega-315-5881 = { path = "../top-sega-315-5881" }
 top-sh7750 = { path = "../top-sh7750" }
 top-state = { path = "../top-state" }
@@ -55,14 +64,22 @@ deps = [
     "top-arcade-model1",
     "top-arcade-naomi",
     "top-arcade-psikyo-sh2",
+    "top-arcade-psx",
     "top-arcade-system32",
     "top-arm",
     "top-audio",
     "top-core",
+    "top-eeprom-at28c16",
+    "top-gte",
     "top-holly",
     "top-holly-board",
     "top-maple",
+    "top-mdec",
+    "top-psx",
+    "top-psx-gpu",
+    "top-psx-spu",
     "top-pvr2",
+    "top-r3000",
     "top-sega-315-5881",
     "top-sh7750",
     "top-x76f100",

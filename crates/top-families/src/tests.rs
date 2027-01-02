@@ -166,3 +166,26 @@ fn execution_profiles_start_with_exact_and_may_omit_play() {
         assert!(!valid_profiles(invalid));
     }
 }
+
+/// The public games repository reads the same list and publishes a file for
+/// each name, so the library finds the records of every system.
+#[test]
+fn the_list_of_database_systems_has_every_name() {
+    let names: Vec<_> = System::ROWS
+        .iter()
+        .filter_map(|row| row.database())
+        .collect();
+    let expected: BTreeSet<_> = names.iter().copied().collect();
+    assert_eq!(names.len(), expected.len(), "two rows share a name");
+    for &family in Family::ALL {
+        assert_eq!(family.system().database(), Some(family.database()));
+    }
+
+    let list = include_str!("../database-systems.txt");
+    let listed: Vec<_> = list.lines().filter(|line| !line.starts_with('#')).collect();
+    assert!(
+        listed.iter().eq(&expected),
+        "crates/top-families/database-systems.txt must be {expected:?}. \
+         The games repository has to publish a new name first"
+    );
+}

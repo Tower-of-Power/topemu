@@ -4,7 +4,7 @@
 //! ## Used in
 //!
 //! Settings and high scores of arcade boards: Sony ZN-1 and ZN-2, Namco
-//! System 11 and 12, Atari `CoJag`. No driver uses it yet.
+//! System 11 and 12, Atari `CoJag`. The Capcom ZN-1 driver uses it.
 //!
 //! ## Overview and pin map
 //!
@@ -83,6 +83,12 @@ impl State {
         data: 0,
         deadline: None,
     };
+
+    /// When the write that runs ends. The board checks a saved state with it.
+    #[must_use]
+    pub const fn deadline(&self) -> Option<u64> {
+        self.deadline
+    }
 }
 
 /// One chip.
