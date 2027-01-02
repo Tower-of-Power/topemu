@@ -229,9 +229,10 @@ impl Object<'_> {
     fn value<const WIDE: bool>(&self, row: usize, x: usize) -> u32 {
         if WIDE {
             let pen = self.byte(row + x);
-            let clear = match pen {
-                0 => !(self.ends && self.indirect && matches!(x & 3, 0 | 3)),
-                255 => self.ends && x & 3 == 0,
+            let clear = match (pen, x & 3) {
+                (0, 0 | 3) => !(self.ends && self.indirect),
+                (0, _) => true,
+                (255, 0) => self.ends,
                 _ => false,
             };
             if clear {
