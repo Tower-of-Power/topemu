@@ -597,10 +597,9 @@ impl Registers {
     ) -> Action {
         self.execute_decoded(decode(word), word, slot, beat, values, h)
     }
-    /// The access of a store. [`Self::predecrement`] applies its side effect.
     #[inline]
     #[allow(clippy::many_single_char_names)]
-    pub(crate) fn store_operand(&self, op: I, word: u16) -> Operand {
+    pub(crate) fn store_operand(&mut self, op: I, word: u16) -> Operand {
         let n = usize::from(word >> 8 & 15);
         let m = usize::from(word >> 4 & 15);
         let a = self.r[n];
@@ -614,7 +613,10 @@ impl Registers {
         let scale = size as u32;
         let disp = u32::from(word & 15) * scale;
         let (addr, data) = match op {
-            I::PushB | I::PushW | I::PushL => (a.wrapping_sub(scale), b),
+            I::PushB | I::PushW | I::PushL => {
+                self.r[n] = a.wrapping_sub(scale);
+                (self.r[n], b)
+            }
             I::StoreIndexB | I::StoreIndexW | I::StoreIndexL => (self.r[0].wrapping_add(a), b),
             I::StoreDispB | I::StoreDispW => (b.wrapping_add(disp), self.r[0]),
             I::StoreDispL => (a.wrapping_add(disp), b),
@@ -633,14 +635,6 @@ impl Registers {
                     Size::Word => 65535,
                     Size::Long => u32::MAX,
                 },
-        }
-    }
-
-    /// A store with predecrement leaves its address in the pointer.
-    #[inline]
-    pub(crate) fn predecrement(&mut self, op: I, word: u16, address: u32) {
-        if matches!(op, I::PushB | I::PushW | I::PushL) {
-            self.r[usize::from(word >> 8 & 15)] = address;
         }
     }
 
@@ -875,9 +869,7 @@ impl Registers {
             }
             store_forms!() => {
                 if beat == 0 {
-                    let operand = self.store_operand(op, word);
-                    self.predecrement(op, word, operand.address);
-                    return Action::Access(operand);
+                    return Action::Access(self.store_operand(op, word));
                 }
             }
         }

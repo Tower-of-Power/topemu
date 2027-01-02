@@ -330,11 +330,14 @@ impl Sh7604 {
                 s.regs.apply_internal_form(op, word);
                 pc = slot.take().unwrap_or(pc.wrapping_add(2));
             } else if code <= range::LAST_STORE {
+                // The turn loop must be able to repeat a predecrement.
+                let n = usize::from(word >> 8 & 15);
+                let pointer = s.regs.r[n];
                 let operand = s.regs.store_operand(op, word);
                 if access!(operand).is_none() {
+                    s.regs.r[n] = pointer;
                     break (Phase::Execute, word, 0);
                 }
-                s.regs.predecrement(op, word, operand.address);
                 pc = slot.take().unwrap_or(pc.wrapping_add(2));
             } else {
                 // Up to two operands. Their pointers move with each request,
