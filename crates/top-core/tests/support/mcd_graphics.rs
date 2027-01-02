@@ -1137,12 +1137,36 @@ fn play_sub_f8002_write_releases_stalled_stamp() {
     );
 }
 
+/// Hashes of the CD state by part, so that a failure names the device.
+fn parts(m: &System<MdCd>) -> [(&'static str, u64); 9] {
+    fn hash(value: &impl Pod) -> u64 {
+        let mut h = top_state::Xxh64::new(0);
+        value.put(&mut h);
+        h.finish()
+    }
+    let s = MdCd::scalar_seed(&m.machine);
+    let c = &m.machine.sys.expansion.island.c;
+    [
+        ("main", hash(&s.md)),
+        ("sub", hash(&s.cpu)),
+        ("sub cycle", hash(&s.board.cycle)),
+        ("gate", hash(&s.board.gate)),
+        ("lines", hash(&s.board.lines)),
+        ("cdc", hash(&s.board.cdc)),
+        ("pcm", hash(&s.board.pcm)),
+        ("word", top_state::xxh64(0, c.word.bytes())),
+        ("prg", top_state::xxh64(0, c.ram.bytes())),
+    ]
+}
+
 /// Sub reads and writes the image, polls the busy flag and starts a CDC DMA
-/// while the stamp jobs run. The slices let it run through the stamp steps, and
-/// the states have to be the ones of the serial path at each cut.
+/// while the stamp jobs run. Sub, the DMA and the job take Word RAM from each
+/// other, and the slices have to give the states of the serial path at each cut.
+/// The DMA also goes to the PRG-RAM and to the wave RAM that Sub uses.
 #[test]
-fn slices_run_sub_through_stamp_steps_with_equal_states() {
-    for profile in [NO_REFRESH, WordRamProfile::default()] {
+fn slices_share_cd_memory_like_the_serial_path() {
+    let profiles = [NO_REFRESH, WordRamProfile::default()];
+    for (profile, destination) in profiles.into_iter().flat_map(|p| [7, 5, 4].map(|d| (p, d))) {
         let build = |id| {
             let mut m = power(loop_rom(), id, false, profile);
             let c = &mut m.machine.sys.expansion.island.c;
@@ -1162,17 +1186,54 @@ fn slices_run_sub_through_stamp_steps_with_equal_states() {
             ];
             let start = code.len();
             code.extend([
-                0x33fc, 0x0006, 0x00ff, 0x8064, // 6 lines
-                0x33fc, 0x0c00, 0x00ff, 0x8066, // start
-                0x3039, 0x0008, 0x1020, // MOVE.W $081020, D0
+                0x33fc,
+                0x0006,
+                0x00ff,
+                0x8064, // 6 lines
+                0x33fc,
+                0x0c00,
+                0x00ff,
+                0x8066, // start
+                0x3039,
+                0x0008,
+                0x1020, // MOVE.W $081020, D0
                 0xd240, // ADD.W D0, D1
-                0x13fc, 0x0007, 0x00ff, 0x8004, // CDC DMA to Word RAM
-                0x33fc, 0x0380, 0x00ff, 0x800a, // at $1C00
-                0x13fc, 0x0001, 0x00ff, 0x8005, // IFCTRL and the next registers
-                0x13fc, 0x0002, 0x00ff, 0x8007, // DOUTEN
-                0x13fc, 0x001f, 0x00ff, 0x8007, // 32 bytes
-                0x13fc, 0x0000, 0x00ff, 0x8007, 0x13fc, 0x0000, 0x00ff, 0x8007, // from 0
-                0x13fc, 0x0000, 0x00ff, 0x8007, 0x13fc, 0x0000, 0x00ff, 0x8007, // trigger
+                0x13fc,
+                destination,
+                0x00ff,
+                0x8004, // CDC DMA
+                0x33fc,
+                0x0380,
+                0x00ff,
+                0x800a, // at $1C00 in Word RAM and PRG-RAM
+                0x13fc,
+                0x0001,
+                0x00ff,
+                0x8005, // IFCTRL and the next registers
+                0x13fc,
+                0x0002,
+                0x00ff,
+                0x8007, // DOUTEN
+                0x13fc,
+                0x001f,
+                0x00ff,
+                0x8007, // 32 bytes
+                0x13fc,
+                0x0000,
+                0x00ff,
+                0x8007,
+                0x13fc,
+                0x0000,
+                0x00ff,
+                0x8007, // from 0
+                0x13fc,
+                0x0000,
+                0x00ff,
+                0x8007,
+                0x13fc,
+                0x0000,
+                0x00ff,
+                0x8007, // trigger
             ]);
             let poll = code.len();
             code.extend([
@@ -1181,6 +1242,7 @@ fn slices_run_sub_through_stamp_steps_with_equal_states() {
                 0x3439, 0x00ff, 0x8064, // MOVE.W $FF8064, D2: lines left
                 0xd242, // ADD.W D2, D1
                 0x33c1, 0x0008, 0x1800, // MOVE.W D1, $081800
+                0x1039, 0x00ff, 0x2001, // MOVE.B $FF2001, D0: wave RAM
                 0x4e71, 0x4a79, 0x00ff, 0x8058, // NOP; TST.W $FF8058
             ]);
             let back = |from: usize, to: usize| {
@@ -1209,7 +1271,7 @@ fn slices_run_sub_through_stamp_steps_with_equal_states() {
         let (mut play, mut exact) = (build(1), build(2));
         let mut reference = Inspect::trace(Silent, TableKind::Exact);
         reference.steps = NonZeroU32::MIN;
-        let (mut active, mut shared, mut started) = (0, 0, 0);
+        let (mut active, mut shared, mut held, mut started) = (0, 0, 0, 0);
         let mut was = false;
         for cut in (1..=200).map(|i| Time::md(i * 1_021)) {
             assert_eq!(
@@ -1220,16 +1282,28 @@ fn slices_run_sub_through_stamp_steps_with_equal_states() {
                 exact.run_until(&mut reference, cut, &mut exact.slot()),
                 RunOutcome::Reached(cut)
             );
+            assert_eq!(
+                parts(&play),
+                parts(&exact),
+                "at {cut:?}, CDC destination {destination}, refresh {}",
+                profile.refresh_busy
+            );
             assert_eq!(digest(&mut play), digest(&mut exact), "at {cut:?}");
-            let c = &play.machine.sys.expansion.island.c;
+            let c = &exact.machine.sys.expansion.island.c;
             let runs = c.gate.graphics.active();
             active += u32::from(runs);
             shared += u32::from(runs && c.cdc.next.is_some());
+            held += u32::from(
+                runs && c.gate.graphics.occupied_until().is_none()
+                    && c.cycle.pending_effect().is_some()
+                    && matches!(c.cycle.req().addr & 0xf_ffff, 0x80000..=0xbffff),
+            );
             started += u32::from(runs && !was);
             was = runs;
         }
         assert!(active > 50, "{active} cuts inside a job");
         assert!(shared > 0, "no cut inside a job and a CDC DMA");
+        assert!(held > 0, "no cut with a beat that waits for Sub");
         assert!(started > 1, "{started} jobs started");
     }
 }

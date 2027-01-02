@@ -106,6 +106,11 @@ scenes, so they still need their own comparison. Both paths store equal
 states: values that depend on the schedule and that no device reads again are
 written in one form (`CdScalars::settle`), and the test
 `slices_and_serial_steps_save_equal_states` compares the states between lines.
+`slices_share_cd_memory_like_the_serial_path` compares them while the Sub CPU,
+the stamp job and a CDC DMA use the same memory.
+The slices let Sub run through the steps of a stamp job up to the earliest edge
+at which the job can end. Each Sub cycle in Word RAM and each access of a stamp
+register first brings the job up to date, so Sub sees the same steps.
 
 The selector reuses these schedules unchanged. For new optimisations,
 follow ADR-0076 §7.4 and compare the same inputs against the model.
