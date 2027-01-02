@@ -170,11 +170,18 @@ fn a_window_gets_the_access_as_it_is() {
         board.store(address, width, ANSWER).unwrap();
         assert_eq!(board.endpoint.writes.pop(), Some((place, ANSWER)));
     }
-    // Code can run from the first window alone.
-    assert_eq!(board.fetch(0x1f00_0010), Ok(ANSWER));
-    assert_eq!(board.endpoint.reads.len(), 1);
+    // Code can run from the first and the third window.
+    for (address, window, offset) in [
+        (0x1f00_0010, Window::Expansion1, 0x10),
+        (0x1fb8_286c, Window::Expansion3, 0x18_286c),
+    ] {
+        assert_eq!(board.fetch(address), Ok(ANSWER));
+        let place = board.endpoint.reads.pop().unwrap();
+        assert_eq!((place.window, place.offset), (window, offset));
+        assert_eq!(place.width, Width::Word);
+    }
     assert!(board.fetch(0x1f80_2000).is_err());
-    assert_eq!(board.endpoint.reads.len(), 1);
+    assert!(board.endpoint.reads.is_empty());
 }
 
 #[test]

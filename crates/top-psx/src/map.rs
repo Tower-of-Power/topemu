@@ -71,6 +71,8 @@
 //!    `inferred` from the segment description in \[1].
 //! 7. The scratchpad cannot hold code: an instruction fetch from it raises
 //!    a bus error \[1]. The board enforces this.
+//! 8. Code can run from expansion regions 1 and 3. Capcom's arcade boards
+//!    have a ROM in each, and one game runs code from the ROM in region 3.
 //!
 //! # Known unknowns
 //!

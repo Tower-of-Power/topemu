@@ -1026,7 +1026,7 @@ impl<E: Endpoint> CommonBoard<E> {
                 peek(&self.firmware, offset, Width::Word),
                 self.load_clocks(region, Width::Word),
             ),
-            Region::Expansion1(_) => {
+            Region::Expansion1(_) | Region::Expansion3(_) => {
                 let word = self.read_device(region, Width::Word);
                 // The read can change a request line, as in a load.
                 self.sync_interrupts();
