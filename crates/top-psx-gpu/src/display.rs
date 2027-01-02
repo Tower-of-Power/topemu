@@ -3,7 +3,7 @@
 
 use crate::{
     gpu::Display,
-    vram::{HEIGHT, VideoMemory, WIDTH},
+    vram::{VideoMemory, WIDTH},
 };
 
 /// Mode bits.
@@ -26,17 +26,21 @@ impl Display {
         self.mode & BOTH == BOTH
     }
 
-    /// The line of video memory that row `row` of the picture shows
-    /// (note 23).
+    /// The line of `memory` that row `row` of the picture shows (note 23).
     #[must_use]
-    pub const fn memory_line(&self, row: u16, odd_field: bool) -> usize {
+    pub const fn memory_line<const ROWS: usize>(
+        &self,
+        _memory: &VideoMemory<ROWS>,
+        row: u16,
+        odd_field: bool,
+    ) -> usize {
         let row = row as usize;
         let row = if self.shows_half_the_lines() {
             row * 2 + odd_field as usize
         } else {
             row
         };
-        ((self.start >> 10 & 0x1ff) as usize + row) % HEIGHT
+        ((self.start >> 10) as usize + row) % ROWS
     }
 
     /// The first video clock of the shown range and its number of dots, for
@@ -53,9 +57,9 @@ impl Display {
     ///
     /// # Panics
     /// Panics if `line` is past the end of the memory.
-    pub fn colours<T>(
+    pub fn colours<T, const ROWS: usize>(
         &self,
-        memory: &VideoMemory,
+        memory: &VideoMemory<ROWS>,
         line: usize,
         dots: &mut [T],
         code: impl Fn([u8; 3]) -> T,

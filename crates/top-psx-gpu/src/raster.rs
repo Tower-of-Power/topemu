@@ -7,7 +7,7 @@ use crate::pixel::{Canvas, FRACTION, Sample, Slope};
 use crate::setup::{Shape, Vertex};
 
 /// Draws one shape.
-pub(crate) fn draw(canvas: &mut Canvas<'_>, shape: &Shape, shaded: bool) {
+pub(crate) fn draw<const ROWS: usize>(canvas: &mut Canvas<'_, ROWS>, shape: &Shape, shaded: bool) {
     match shape {
         Shape::Triangle(corners) => triangle(canvas, corners, shaded),
         Shape::Line(ends) => line(canvas, *ends),
@@ -73,7 +73,7 @@ const fn edge(a: &Vertex, b: &Vertex, y: i32) -> i32 {
     a.x + ceil_div((b.x - a.x) * (y - a.y), b.y - a.y)
 }
 
-fn triangle(canvas: &mut Canvas<'_>, corners: &[Vertex; 3], shaded: bool) {
+fn triangle<const ROWS: usize>(canvas: &mut Canvas<'_, ROWS>, corners: &[Vertex; 3], shaded: bool) {
     let Some(plane) = Plane::new(corners) else {
         return;
     };
@@ -106,7 +106,7 @@ fn triangle(canvas: &mut Canvas<'_>, corners: &[Vertex; 3], shaded: bool) {
 }
 
 /// Draws a line (note 17).
-fn line(canvas: &mut Canvas<'_>, [mut start, mut end]: [Vertex; 2]) {
+fn line<const ROWS: usize>(canvas: &mut Canvas<'_, ROWS>, [mut start, mut end]: [Vertex; 2]) {
     if start.x > end.x {
         core::mem::swap(&mut start, &mut end);
     }
@@ -137,8 +137,8 @@ fn line(canvas: &mut Canvas<'_>, [mut start, mut end]: [Vertex; 2]) {
     }
 }
 
-fn rectangle(
-    canvas: &mut Canvas<'_>,
+fn rectangle<const ROWS: usize>(
+    canvas: &mut Canvas<'_, ROWS>,
     corner: &Vertex,
     (width, height): (i32, i32),
     flip: (bool, bool),
