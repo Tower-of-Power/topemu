@@ -1410,19 +1410,23 @@ fn a_polling_loop_starts_few_stretches() {
         assert!(turn == run, "cut {cut}");
         let passes = run.retired / 3;
         assert!(passes > 150, "{passes} passes");
-        assert!(u64::from(stretches) < passes / 8, "{stretches} in {passes}");
+        assert!(u64::from(stretches) < passes / 4, "{stretches} in {passes}");
     }
 
     let mut short = super::Short::NONE;
     let pc = 0x0600_0000;
-    short.stopped(pc, 4);
-    assert!(
-        !short.keeps(pc),
-        "a stretch of four instructions is long enough"
-    );
-    short.stopped(pc, 3);
-    assert!((0..63).all(|_| short.keeps(pc)));
-    assert!(!short.keeps(pc), "a stretch is tried again");
+    for refusals in [0, 1, 3, 7, 15, 31, 63, 63] {
+        short.ran(pc, 2, true);
+        assert!((0..refusals).all(|_| short.keeps(pc)), "{refusals}");
+        assert!(!short.keeps(pc), "a stretch is tried again");
+        // The limit ended this one, so it says nothing about the code.
+        short.ran(pc, 1, false);
+        assert!(!short.keeps(pc));
+    }
+    // One that was worth it starts the count again.
+    short.ran(pc, 3, true);
+    short.ran(pc, 2, true);
+    assert!(!short.keeps(pc));
 }
 
 /// Any program must give the same result, also one with wild pointers,

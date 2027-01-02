@@ -27,11 +27,11 @@
 //!
 //! # Where none starts
 //!
-//! To start and to end a stretch costs the host more than a few instructions of
-//! the turn loop. [`Short`] remembers where stretches stopped that early,
-//! for example in a loop that polls a register of the board. The turn loop
-//! keeps those instructions. The result is the same for any choice, so
-//! this is no part of the state.
+//! To start and to end a stretch costs the host more than one or two
+//! instructions of the turn loop. [`Short`] remembers where stretches stopped
+//! that early time after time, for example in a loop that polls a register of
+//! the board. The turn loop keeps those instructions. The result is the same
+//! for any choice, so this is no part of the state.
 //!
 //! # Clocks
 //!
@@ -72,21 +72,23 @@ pub(in crate::master) struct Short([ShortEntry; Self::ENTRIES]);
 #[derive(Clone, Copy, Debug)]
 struct ShortEntry {
     pc: u32,
+    /// Stretches from `pc` in a row that stopped too early.
+    misses: u8,
     /// How many more times the turn loop keeps the instruction at `pc`.
-    left: u32,
+    left: u8,
 }
 
 impl Short {
     /// A power of two.
     const ENTRIES: usize = 64;
     /// A stretch of this many instructions is worth it.
-    const WORTH: u16 = 4;
-    /// The code may have another way from the same address, so a stretch is
-    /// tried again after this many refusals.
-    const TRIES: u32 = 63;
+    const WORTH: u16 = 3;
+    /// The code may have another way from the same address. So each early stop
+    /// in a row after the first doubles the refusals, up to 63.
+    const MISSES: u8 = 7;
 
     /// No instruction is at an odd address.
-    pub const NONE: Self = Self([ShortEntry { pc: 1, left: 0 }; Self::ENTRIES]);
+    pub const NONE: Self = Self([ShortEntry::at(1); Self::ENTRIES]);
 
     #[inline]
     fn entry(&mut self, pc: u32) -> &mut ShortEntry {
@@ -98,18 +100,35 @@ impl Short {
     pub fn keeps(&mut self, pc: u32) -> bool {
         let entry = self.entry(pc);
         let keeps = entry.pc == pc && entry.left != 0;
-        entry.left -= u32::from(keeps);
+        entry.left -= u8::from(keeps);
         keeps
     }
 
-    /// Records a stretch from `pc` that could not run its next instruction.
+    /// Records a stretch from `pc`. `stopped` says that it could not run its
+    /// next instruction.
     #[inline]
-    pub fn stopped(&mut self, pc: u32, retired: u16) {
-        if retired < Self::WORTH {
-            *self.entry(pc) = ShortEntry {
-                pc,
-                left: Self::TRIES,
-            };
+    pub fn ran(&mut self, pc: u32, retired: u16, stopped: bool) {
+        let entry = self.entry(pc);
+        if retired >= Self::WORTH {
+            if entry.pc == pc {
+                entry.misses = 0;
+            }
+        } else if stopped {
+            if entry.pc != pc {
+                *entry = ShortEntry::at(pc);
+            }
+            entry.misses = (entry.misses + 1).min(Self::MISSES);
+            entry.left = (1 << (entry.misses - 1)) - 1;
+        }
+    }
+}
+
+impl ShortEntry {
+    const fn at(pc: u32) -> Self {
+        Self {
+            pc,
+            misses: 0,
+            left: 0,
         }
     }
 }
@@ -426,9 +445,7 @@ impl Sh7604 {
             used += 1;
         };
         let retired = used - waits.clocks;
-        if phase != Phase::Issue {
-            self.short.stopped(start, retired);
-        }
+        self.short.ran(start, retired, phase != Phase::Issue);
         s.regs.pc = pc;
         s.slot = slot;
         // Only a fetched word resets the operand latch. A fetch that ends the
