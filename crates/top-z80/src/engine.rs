@@ -337,6 +337,51 @@ pub(crate) fn edge_for(upc: u16, cond: Cond) -> Option<Edge> {
         .copied()
 }
 
+/// Trial only: clocks per fetch address and data reads per address and
+/// fetch address, written to `Z80_HIST`.
+#[allow(clippy::pedantic)]
+fn trial(kind: CycleKind, addr: u32, clock: u64) {
+    extern crate std;
+    use core::sync::atomic::{AtomicU64, Ordering::Relaxed};
+    use std::io::Write;
+    static CLOCKS: [AtomicU64; 0x1_0000] = [const { AtomicU64::new(0) }; 0x1_0000];
+    static READS: std::sync::Mutex<std::collections::BTreeMap<(u64, u32), u64>> =
+        std::sync::Mutex::new(std::collections::BTreeMap::new());
+    static LAST: AtomicU64 = AtomicU64::new(0);
+    static PC: AtomicU64 = AtomicU64::new(0);
+    static TOTAL: AtomicU64 = AtomicU64::new(0);
+    let addr = addr & 0xffff;
+    if kind != CycleKind::Fetch {
+        if (kind == CycleKind::Read && addr >= 0xc000) || kind == CycleKind::IoRead {
+            let port = if kind == CycleKind::IoRead { 0x1_0000 } else { 0 };
+            let key = (PC.load(Relaxed), addr | port);
+            *READS.lock().unwrap().entry(key).or_insert(0) += 1;
+        }
+        return;
+    }
+    let spent = clock.wrapping_sub(LAST.swap(clock, Relaxed));
+    let pc = PC.swap(u64::from(addr), Relaxed);
+    // A loaded state moves the clock.
+    if spent < 4096 {
+        CLOCKS[pc as usize].fetch_add(spent, Relaxed);
+    }
+    if (TOTAL.fetch_add(1, Relaxed) + 1) % 1_000_000 == 0 {
+        if let Some(path) = std::env::var_os("Z80_HIST") {
+            let mut out = std::string::String::new();
+            for (pc, n) in CLOCKS.iter().enumerate() {
+                let n = n.load(Relaxed);
+                if n != 0 {
+                    out += &std::format!("c {pc:04x} {n}\n");
+                }
+            }
+            for ((pc, at), n) in READS.lock().unwrap().iter() {
+                out += &std::format!("r {pc:04x} {at:05x} {n}\n");
+            }
+            let _ = std::fs::File::create(path).map(|mut f| f.write_all(out.as_bytes()));
+        }
+    }
+}
+
 const fn next_r(r: u8) -> u8 {
     (r & 0x80) | (r.wrapping_add(1) & 0x7f)
 }
@@ -970,6 +1015,7 @@ impl Z80 {
     }
 
     fn note_grant(&mut self, grant: u64) {
+        trial(self.st.req.kind, self.st.req.addr, grant / self.period().max(1));
         if self.st.req.kind == CycleKind::Fetch {
             self.st.m1_t2 = Some(grant.saturating_add(self.period()));
             if self.st.reset_fetch == ResetFetch::Dummy {
