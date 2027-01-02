@@ -605,6 +605,7 @@ impl ArcadeExt for System<Arcade> {
             match machine {
                 Machine::Cps3(c) => c.board.set_balanced(on),
                 Machine::System32(c) => c.board.set_balanced(on),
+                Machine::PsikyoSh2(c) => c.board.set_balanced(on),
                 _ => return Err(StateError::Identity),
             }
             Ok(())

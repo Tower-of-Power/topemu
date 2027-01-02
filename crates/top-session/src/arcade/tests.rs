@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: MPL-2.0
 use super::*;
-use top_core::arcade::{CabinetSwitches, REGISTRY, assemble_regions, test_board::GAME};
+use top_core::arcade::{
+    CabinetSwitches, REGISTRY, assemble_regions, drivers::psikyo_sh2::DIAGNOSTIC as PSIKYO,
+    test_board::GAME,
+};
 use top_host_api::{AddressSpace, AudioSink, Effect, EffectSink, SourceId};
 pub(super) fn boot(dips: &[u8]) -> Result<ArcadeSession, top_state::StateError> {
     let regions = assemble_regions(&REGISTRY.resolve(GAME.set).unwrap(), &[][..]).unwrap();
@@ -405,18 +408,19 @@ fn cps2_pcm_indices_and_picture_survive_restore() {
     assert_eq!(next.frames, replay.frames);
 }
 
-#[test]
-fn psikyo_portrait_controls_and_eeprom_survive_restore() {
-    use top_core::arcade::{drivers::psikyo_sh2::DIAGNOSTIC, romset::psikyo_sh2 as sets};
-
-    let program = sets::diagnostic_program();
+fn psikyo_session() -> ArcadeSession {
+    let program = top_core::arcade::romset::psikyo_sh2::diagnostic_program();
     let regions = assemble_regions(
-        &REGISTRY.resolve(DIAGNOSTIC.set).unwrap(),
+        &REGISTRY.resolve(PSIKYO.set).unwrap(),
         &[("program", program.as_slice())][..],
     )
     .unwrap();
-    let mut session =
-        ArcadeSession::boot(&DIAGNOSTIC, &regions, &[1], None, NonZeroU64::MIN).unwrap();
+    ArcadeSession::boot(&PSIKYO, &regions, &[1], None, NonZeroU64::MIN).unwrap()
+}
+
+#[test]
+fn psikyo_portrait_controls_and_eeprom_survive_restore() {
+    let mut session = psikyo_session();
     assert_eq!(session.value("arcade_region"), Some("world"));
     assert_eq!(session.schema().len(), 1);
     let av = session.av_info();
@@ -443,7 +447,7 @@ fn psikyo_portrait_controls_and_eeprom_survive_restore() {
         assert_eq!(pixel, expected.to_ne_bytes(), "dot {i}");
     }
     let portrait = picture.pixels.to_vec();
-    let eeprom = cabinet_save(&DIAGNOSTIC).unwrap();
+    let eeprom = cabinet_save(&PSIKYO).unwrap();
     let image = session.saves().image(eeprom).unwrap();
     assert_eq!((image.len(), image[4], image[5]), (256, 0xa5, 0x5a));
 
@@ -744,6 +748,12 @@ fn cps3_balanced_is_the_same_machine() {
 #[test]
 fn system32_balanced_is_the_same_machine() {
     balanced_keeps_picture_sound_state_and_identity(|| synthetic("spidmanu"), 0xf0f, 2);
+}
+
+#[test]
+fn psikyo_balanced_is_the_same_machine() {
+    let up = PlayerInput::UP.into();
+    balanced_keeps_picture_sound_state_and_identity(psikyo_session, 1 | 256, up);
 }
 
 #[test]

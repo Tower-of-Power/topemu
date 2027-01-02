@@ -229,6 +229,7 @@ impl ArcadeMachine {
         match self {
             Self::Cps3(c) => c.board.balanced(),
             Self::System32(c) => c.board.balanced(),
+            Self::PsikyoSh2(c) => c.board.balanced(),
             _ => false,
         }
     }
