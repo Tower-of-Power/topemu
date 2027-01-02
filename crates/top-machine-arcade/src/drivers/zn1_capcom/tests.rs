@@ -147,11 +147,13 @@ fn a_run_in_parts_is_the_same_run() {
     assert!(save(&parts) == save(&whole), "state");
 }
 
+type Condition = fn(&Cabinet) -> bool;
+
 #[test]
 fn a_state_resumes_while_each_late_device_is_busy() {
     let regions = regions();
     let mut live = boot(&regions);
-    let conditions: [(&str, fn(&Cabinet) -> bool); 3] = [
+    let conditions: [(&str, Condition); 3] = [
         ("controller", |c| {
             c.board.endpoint.motherboard.wait().is_some()
         }),
