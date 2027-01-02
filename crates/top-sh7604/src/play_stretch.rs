@@ -14,9 +14,10 @@
 //! # What runs here
 //!
 //! Every instruction whose fetch and operands use only the cache and the
-//! memory of [`Direct`]. The forms after [`range::LAST_HELD`] never do: a new
-//! SR can unmask the sampled level, TAS locks the bus, and the rest enter an
-//! exception or sleep. Nor does a branch in a slot, which is an exception.
+//! memory of [`Direct`]. The forms up to [`range::LAST_STATUS`] that load SR
+//! never do, because a new SR can unmask the sampled level. Nor do those after
+//! [`range::LAST_HELD`]: TAS locks the bus, and the rest enter an exception or
+//! sleep. Nor does a branch in a slot, which is an exception.
 //!
 //! SLEEP does run while no level is sampled at all. Then nothing can wake the
 //! CPU before the bound, and it repeats the instruction until there.
@@ -371,6 +372,8 @@ impl Sh7604 {
                     break (Phase::Execute, word, 0);
                 }
                 pc = slot.take().unwrap_or(pc.wrapping_add(2));
+            } else if code <= range::LAST_STATUS {
+                break (Phase::Execute, word, 0);
             } else {
                 // Up to two operands. Their pointers move with each request,
                 // which the turn loop must be able to repeat.
