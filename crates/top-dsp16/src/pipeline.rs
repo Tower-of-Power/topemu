@@ -225,6 +225,7 @@ impl Dsp16 {
     /// Returns a fault on an unsupported instruction, pin mode or cache sequence.
     /// Stop the device and inspect the failing program before resuming.
     pub fn cycle(&mut self, program: &Program, bus: &mut impl Bus) -> Result<bool, Fault> {
+        trial(self.state.pc, self.state.servicing);
         let returning =
             self.state.pipe.phase == Phase::Finish && self.state.pipe.instruction >> 8 == 0xc1;
         let retired = match self.state.pipe.phase {
@@ -443,5 +444,28 @@ impl Dsp16 {
             self.state.latch_x(op);
         }
         Ok(())
+    }
+}
+
+/// Trial only: cycles per program address, written to `DSP_HIST`.
+#[allow(clippy::pedantic)]
+fn trial(pc: u16, servicing: bool) {
+    extern crate std;
+    use core::sync::atomic::{AtomicU64, Ordering::Relaxed};
+    use std::io::Write;
+    static HIST: [AtomicU64; 0x2_0000] = [const { AtomicU64::new(0) }; 0x2_0000];
+    static TOTAL: AtomicU64 = AtomicU64::new(0);
+    HIST[usize::from(pc) | usize::from(servicing) << 16].fetch_add(1, Relaxed);
+    if (TOTAL.fetch_add(1, Relaxed) + 1) % 25_000_000 == 0 {
+        if let Some(path) = std::env::var_os("DSP_HIST") {
+            let mut out = std::string::String::new();
+            for (pc, n) in HIST.iter().enumerate() {
+                let n = n.load(Relaxed);
+                if n != 0 {
+                    out += &std::format!("{pc:x} {n}\n");
+                }
+            }
+            let _ = std::fs::File::create(path).map(|mut f| f.write_all(out.as_bytes()));
+        }
     }
 }
