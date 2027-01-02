@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
-//! Sets of the Irem M52 and M58. Socket facts only, single-source, MAME
-//! f34f02505e32c1993c6a782b6814232cbfc74e36, src/mame/irem/m52.cpp:989-1120
-//! and m58.cpp:571-773.
+//! Sets of the Irem M52, M58 and Traverse USA boards. Socket facts only,
+//! single-source, MAME f34f02505e32c1993c6a782b6814232cbfc74e36,
+//! src/mame/irem/m52.cpp:989-1120, m58.cpp:571-773 and travrusa.cpp:755-978.
 //! See docs/research/irem-m52/README.md.
 //!
 //! The bottom board of the parent and of the Williams set also has a 512-byte
@@ -19,7 +19,7 @@ pub const SPRITES: RegionId = RegionId::Other(1);
 pub const BACKGROUNDS: RegionId = RegionId::Other(2);
 /// M52: text colours, background colours, sprite colours and sprite lookup
 /// table. M58: field colours, sprite colours, sprite lookup table and panel
-/// colours.
+/// colours. Traverse USA: road colours, sprite colours and sprite lookup table.
 pub const PROMS: RegionId = RegionId::Other(3);
 
 const fn region(id: RegionId, length: usize, erased: u8) -> RomRegion {
@@ -41,6 +41,15 @@ const TEN_YARD_FIGHT: &[RomRegion] = &[
     region(TEXT, 0x6000, 0),
     region(SPRITES, 0xc000, 0),
     region(PROMS, 0x520, 0),
+];
+
+/// Traverse USA and Shot Rider.
+const TRAVERSE_USA: &[RomRegion] = &[
+    region(MainCpu, 0x8000, 0xff),
+    region(AudioCpu, 0x8000, 0xff),
+    region(TEXT, 0x6000, 0),
+    region(SPRITES, 0x6000, 0),
+    region(PROMS, 0x320, 0),
 ];
 
 const fn socket(
@@ -212,6 +221,144 @@ pub const YARD85: RomSetDef = RomSetDef {
     ..RomSetDef::empty("10yard85")
 };
 
+#[rustfmt::skip]
+pub const TRAVRUSA: RomSetDef = RomSetDef {
+    regions: TRAVERSE_USA,
+    entries: &[
+        socket(MainCpu, 0x0000, 0x2000, "zr1-0.m3", 0xbe06_6c0a, b"fed0ef114b08519b99d77485b73768a838d2f06e"),
+        socket(MainCpu, 0x2000, 0x2000, "zr1-5.l3", 0x145d_6b34, b"c9e2bd1d3e62c496e4c5057c4012b069dfcf592d"),
+        socket(MainCpu, 0x4000, 0x2000, "zr1-6a.k3", 0xe1b5_1383, b"34f4476c1bcc28c53c8ffa7b614f443a329aae13"),
+        socket(MainCpu, 0x6000, 0x2000, "zr1-7.j3", 0x85cd_1a51, b"7eb046514845cb9d2507ee24d1b2f7cc5402ac02"),
+        socket(AudioCpu, 0x7000, 0x1000, "mr10.1a", 0xa02a_d8a0, b"aff80b506dbecabed2a36eb743693940f6a22d16"),
+        socket(TEXT, 0x0000, 0x2000, "zippyrac.001", 0xaa89_94dd, b"9b326ce52a03d723e5c3c1b5fd4aa8fa7f70f904"),
+        socket(TEXT, 0x2000, 0x2000, "mr8.3c", 0x3a04_6dd1, b"65c1dd1c0b5fb72ac5c04e11a577308245e4b312"),
+        socket(TEXT, 0x4000, 0x2000, "mr9.3a", 0x1cc3_d3f4, b"e7ee365d43d783cb6b7df37c6edeadbed35318d9"),
+        socket(SPRITES, 0x0000, 0x2000, "zr1-8.n3", 0x3e2c_7a6b, b"abc9eeb656ab6ed5f14e10fc988f75f21ccf037a"),
+        socket(SPRITES, 0x2000, 0x2000, "zr1-9.l3", 0x13be_6a14, b"47861910fe4c46cd72634cf7d834be2da2a0a4f9"),
+        socket(SPRITES, 0x4000, 0x2000, "zr1-10.k3", 0x6fcc_9fdb, b"88f878b9ebf07c5a16f8cb742016cac971ed3f10"),
+        socket(PROMS, 0x0000, 0x0200, "mmi6349.ij", 0xc972_4350, b"1fac20cdc0a53d94e8f67b49d7dd71d1b9f1f7ef"),
+        socket(PROMS, 0x0200, 0x0020, "tbp18s.2", 0xa113_0007, b"9deb0eed75dd06e86f83c819a3393158be7c9dce"),
+        socket(PROMS, 0x0220, 0x0100, "tbp24s10.3", 0x7606_2638, b"7378a26cf455d9d3df90929dc665870514c34b54"),
+    ],
+    ..RomSetDef::empty("travrusa")
+};
+
+#[rustfmt::skip]
+pub const TRAVRUSAB: RomSetDef = RomSetDef {
+    parent: Some("travrusa"),
+    entries: &[
+        socket(MainCpu, 0x0000, 0x2000, "at4.m3", 0x704c_e6e4, b"77385d853e3d5085c6ab155417e2b42212aff6fc"),
+        socket(MainCpu, 0x2000, 0x2000, "at5.l3", 0x686c_b0e6, b"64c7e682a181bae159cca60ffa617c532b1e16d3"),
+        socket(MainCpu, 0x4000, 0x2000, "at6.k3", 0xbaf8_7d80, b"761d687ef3f3dde80a47f547d3c822704a2ac821"),
+        socket(MainCpu, 0x6000, 0x2000, "at7.h3", 0x4809_1ebe, b"6146af6f08053a5955d9b388d25bfbab7ad6b0e5"),
+        socket(AudioCpu, 0x7000, 0x1000, "11.a1", 0xd2c0_bc33, b"3a52ae514daf985d297416301dac0ac6cbe671d7"),
+        socket(SPRITES, 0x0000, 0x2000, "8.n3", 0x00c0_f46b, b"5fccc188af653785f3fc0f9d36dbbbab472f6fdc"),
+        socket(SPRITES, 0x2000, 0x2000, "9.m3", 0x73ad_e73b, b"4da012d71e7c1f46407343cc8d4fbe0397b7db71"),
+        socket(SPRITES, 0x4000, 0x2000, "10.k3", 0xfcfe_aa69, b"a958caf70d2dc4a80298a395cb48db210e6ca16b"),
+    ],
+    ..RomSetDef::empty("travrusab")
+};
+
+#[rustfmt::skip]
+pub const TRAVRUSAB2: RomSetDef = RomSetDef {
+    parent: Some("travrusa"),
+    entries: &[
+        socket(MainCpu, 0x0000, 0x2000, "0.2m3", 0xc96e_81ac, b"5b01269ce05604239b14ba7eaab8250c8ff17591"),
+        socket(MainCpu, 0x6000, 0x2000, "7.2j3", 0xab8a_3a33, b"e332b6e727083cf508ccec721ce42ccc3aa54e91"),
+    ],
+    ..RomSetDef::empty("travrusab2")
+};
+
+#[rustfmt::skip]
+pub const MOTORACE: RomSetDef = RomSetDef {
+    parent: Some("travrusa"),
+    entries: &[
+        socket(MainCpu, 0x0000, 0x2000, "mr.cpu", 0x8903_0b0c, b"dec4209385bbccff4a3c0d93d6507110ef841331"),
+        socket(MainCpu, 0x2000, 0x2000, "mr1.3l", 0x0904_ed58, b"2776e031cb58f99103bc35299bffd7612d954608"),
+        socket(MainCpu, 0x4000, 0x2000, "mr2.3k", 0x8a23_74ec, b"7159731f5ef2485e3c822e3e8e51e9583dd1c6bc"),
+        socket(MainCpu, 0x6000, 0x2000, "mr3.3j", 0x2f04_c341, b"ae990d9d4abdd7d6ef9d21aa62125fe2e0067623"),
+        socket(TEXT, 0x0000, 0x2000, "mr7.3e", 0x492a_60be, b"9a3d6407b834eb7c3e3c8bb292ff124550a2787c"),
+        socket(SPRITES, 0x0000, 0x2000, "mr4.3n", 0x5cf1_a0d6, b"ef0883e71ee1e9c38cf3f444d9d8e79a08076b78"),
+        socket(SPRITES, 0x2000, 0x2000, "mr5.3m", 0xf75f_2aad, b"e4a8a3da56cbc04f0c9041afac182d1bfceb1d0d"),
+        socket(SPRITES, 0x4000, 0x2000, "mr6.3k", 0x5188_89a0, b"70b417104ce86132cb5542813c1e0509b2260756"),
+    ],
+    ..RomSetDef::empty("motorace")
+};
+
+#[rustfmt::skip]
+pub const MOTOTOUR: RomSetDef = RomSetDef {
+    parent: Some("travrusa"),
+    entries: &[
+        socket(MainCpu, 0x0000, 0x2000, "mt1-4.m3", 0xfe64_3567, b"2e47b6de43ff7fc1f070d34376fde697fc719b80"),
+        socket(MainCpu, 0x2000, 0x2000, "mt1-5.l3", 0x38d9_d0f5, b"8b4531a28ff69df04a5eef687383dab57e0aa685"),
+        socket(MainCpu, 0x4000, 0x2000, "mt1-6.k3", 0xefd3_25f2, b"0862c0ec87f601b6c1cba2bd25e3186b6ad0c68e"),
+        socket(MainCpu, 0x6000, 0x2000, "mt1-7.j3", 0xab8a_3a33, b"e332b6e727083cf508ccec721ce42ccc3aa54e91"),
+        socket(SPRITES, 0x0000, 0x2000, "mt1-8.n3", 0x600a_57f5, b"86c2b2efb9392b7eca44510587d2459388c40435"),
+        socket(SPRITES, 0x2000, 0x2000, "mt1-9.m3", 0x6f9f_2a4e, b"8ebdd69895a4dd5de7fe84505359cccaa0aca6f8"),
+        socket(SPRITES, 0x4000, 0x2000, "mt1-10.k3", 0xd958_def5, b"198adf7e87804bd018b8cfa8bbc68623255698a2"),
+    ],
+    ..RomSetDef::empty("mototour")
+};
+
+#[rustfmt::skip]
+pub const SHTRIDER: RomSetDef = RomSetDef {
+    regions: TRAVERSE_USA,
+    entries: &[
+        socket(MainCpu, 0x0000, 0x2000, "sr01a.bin", 0xde76_d537, b"5ad90571c451b0d7b7a569556cfe075ead00fa2b"),
+        socket(MainCpu, 0x2000, 0x2000, "sr02a.bin", 0xcd1e_1bfc, b"fb156b5e5a5e7a24575264b391e0f3756ef3e021"),
+        socket(MainCpu, 0x4000, 0x2000, "sr03a.bin", 0x3ade_11b9, b"70b9dbd510cf6192194acf6876856d4c19bdf279"),
+        socket(MainCpu, 0x6000, 0x2000, "sr04a.bin", 0x02b9_6eaa, b"ba4d61cf57142192684c45dd22720234d3521241"),
+        socket(AudioCpu, 0x6000, 0x2000, "sr11a.bin", 0xa839_6b76, b"614151fb1d25930e9fee4ab290a63f8fe97adbe6"),
+        socket(TEXT, 0x0000, 0x2000, "sr05a.bin", 0x3444_9f79, b"30aa9da07bf32282d213f63e50c564a336fd0102"),
+        socket(TEXT, 0x2000, 0x2000, "sr06a.bin", 0xde43_653d, b"a9fae236ee8e32d576123a4871ba3c46ca78ec3b"),
+        socket(TEXT, 0x4000, 0x2000, "sr07a.bin", 0x3445_b81c, b"6768d411f8c3a347b10908e757a701d5b71ca2bc"),
+        socket(SPRITES, 0x0000, 0x2000, "sr08a.bin", 0x4072_b096, b"e43482ac916a0fa259f74f99dc6ef72e86c23d9d"),
+        socket(SPRITES, 0x2000, 0x2000, "sr09a.bin", 0xfd4c_c7e6, b"3852883d32354e8c90c6cf701581ebc57d830c8b"),
+        socket(SPRITES, 0x4000, 0x2000, "sr10b.bin", 0x0a11_7925, b"e061254428874b6153c2e9e514122373395f4da1"),
+        socket(PROMS, 0x0000, 0x0100, "1.bpr", 0xe9e2_58e5, b"b98df686e8e2afa9ed05a56e1d3acb0d7cee3888"),
+        socket(PROMS, 0x0100, 0x0100, "2.bpr", 0x6cf4_591c, b"3a5795758811f4fe3518216491ac13c0d17e842f"),
+        socket(PROMS, 0x0200, 0x0020, "4.bpr", 0xee97_c581, b"a5d0ba5e03f3bcbdd72f89f0495a98cef2821e59"),
+        socket(PROMS, 0x0220, 0x0100, "3.bpr", 0x5db4_7092, b"8e234ee88143755a4fd5ec86a03b55be5f9c5db8"),
+    ],
+    ..RomSetDef::empty("shtrider")
+};
+
+#[rustfmt::skip]
+pub const SHTRIDERA: RomSetDef = RomSetDef {
+    parent: Some("shtrider"),
+    entries: &[
+        socket(MainCpu, 0x0000, 0x2000, "1.bin", 0xeb51_315c, b"0101c008b6731cd8ec796fee645113e2be79bd08"),
+        socket(MainCpu, 0x2000, 0x2000, "2.bin", 0x9767_5d19, b"774ce4d370fcbbd8a4109df023bf21db92d2e839"),
+        socket(MainCpu, 0x4000, 0x2000, "3.bin", 0x78d0_51cd, b"e1dc2dcfc4af35bdd5245d23977e8640d81a43f1"),
+    ],
+    ..RomSetDef::empty("shtridera")
+};
+
+/// One colour PROM has the place of two, so this set does not build on its
+/// parent. The archive of the parent holds the members.
+#[rustfmt::skip]
+pub const SHTRIDERB: RomSetDef = RomSetDef {
+    archive_parent: Some("shtrider"),
+    regions: TRAVERSE_USA,
+    entries: &[
+        socket(MainCpu, 0x0000, 0x2000, "sr1.20.m3", 0x8bca_38d7, b"97482ea1b6e5415df7149184dd5662d96a3e155a"),
+        socket(MainCpu, 0x2000, 0x2000, "sr2.21.l3", 0x56d4_a66a, b"e51a409ecc9f4d808678467ca7ce9bc0a35a7863"),
+        socket(MainCpu, 0x4000, 0x2000, "sr3.22.k3", 0x44ca_b4cc, b"9e87d88353c858c25fb4ff9528c3f369505ffd88"),
+        socket(MainCpu, 0x6000, 0x2000, "sr4.23.h3", 0x02b9_6eaa, b"ba4d61cf57142192684c45dd22720234d3521241"),
+        socket(AudioCpu, 0x6000, 0x2000, "sr11.7.a1", 0xa839_6b76, b"614151fb1d25930e9fee4ab290a63f8fe97adbe6"),
+        socket(TEXT, 0x0000, 0x2000, "sr5.f3", 0x3444_9f79, b"30aa9da07bf32282d213f63e50c564a336fd0102"),
+        socket(TEXT, 0x2000, 0x2000, "sr6.c3", 0xde43_653d, b"a9fae236ee8e32d576123a4871ba3c46ca78ec3b"),
+        socket(TEXT, 0x4000, 0x2000, "sr7.a3", 0x3445_b81c, b"6768d411f8c3a347b10908e757a701d5b71ca2bc"),
+        socket(SPRITES, 0x0000, 0x2000, "sr8.17.n3", 0x4072_b096, b"e43482ac916a0fa259f74f99dc6ef72e86c23d9d"),
+        socket(SPRITES, 0x2000, 0x2000, "sr9.18.m3", 0xfd4c_c7e6, b"3852883d32354e8c90c6cf701581ebc57d830c8b"),
+        socket(SPRITES, 0x4000, 0x2000, "sr10.19.k3", 0x0a11_7925, b"e061254428874b6153c2e9e514122373395f4da1"),
+        socket(PROMS, 0x0000, 0x0200, "6349-2.k2", 0x8544_87a7, b"5f3a2a7f7ba89f945fda97debb5436af8a2c6885"),
+        socket(PROMS, 0x0200, 0x0020, "prom1.6.f1", 0xee97_c581, b"a5d0ba5e03f3bcbdd72f89f0495a98cef2821e59"),
+        socket(PROMS, 0x0220, 0x0100, "prom2.12.h2", 0x5db4_7092, b"8e234ee88143755a4fd5ec86a03b55be5f9c5db8"),
+    ],
+    ..RomSetDef::empty("shtriderb")
+};
+
 /// Original programs of this project, see the driver.
 #[rustfmt::skip]
 pub const DIAGNOSTIC: RomSetDef = RomSetDef {
@@ -236,4 +383,17 @@ pub const M58_DIAGNOSTIC: RomSetDef = RomSetDef {
         socket(PROMS, 0x0000, 0x0001, "colour", 0x4c66_7a2e, b"5d1be7e9dda1ee8896be5b7e34a85ee16452a7b4"),
     ],
     ..RomSetDef::empty("m58_diag")
+};
+
+/// The programs and the colour of [`DIAGNOSTIC`] on a Traverse USA board.
+#[rustfmt::skip]
+pub const TRAVRUSA_DIAGNOSTIC: RomSetDef = RomSetDef {
+    regions: TRAVERSE_USA,
+    entries: &[
+        socket(MainCpu, 0x0000, 0x0011, "main", 0xf2d9_2b8d, b"f7cdb3845ac3cf397fc6554dec5c1fc2d0aeb393"),
+        socket(AudioCpu, 0x7000, 0x006b, "sound", 0x9f12_ae89, b"a031596d6975e1c97eacc7f280f0091b35633b11"),
+        socket(AudioCpu, 0x7ffe, 0x0002, "vector", 0x5565_f342, b"f87458c9f5febf984973a4c6859c70637531eebd"),
+        socket(PROMS, 0x0000, 0x0001, "colour", 0xfa00_5713, b"fe5dbbcea5ce7e2988b8c69bcfdfde8904aabc1f"),
+    ],
+    ..RomSetDef::empty("travrusa_diag")
 };

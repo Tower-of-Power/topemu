@@ -179,7 +179,8 @@ pub const DRIVER: DriverInfo = DriverInfo {
     // 13: a cartridge port that no part drives reads all ones.
     // 14: each byte on the JVS line takes its time, in both directions.
     // 15: the Maple host gets each part of a MIE reply when it arrives.
-    epoch: 15,
+    // 16: the 315-5881 gives the first byte of its stream in the high half.
+    epoch: 16,
     clock: ClockRatio::new(GRID_HZ, 1),
     screen: ScreenSpec {
         width: 858,
