@@ -1028,7 +1028,7 @@ mod tests {
     }
 
     /// What [`BlockCache::find_recent`] finds.
-    fn recent<V>(
+    fn find_recent<V>(
         cache: &mut BlockCache<V>,
         pc: u64,
         mode: u32,
@@ -1128,7 +1128,7 @@ mod tests {
                         }
                     }
                     // It may be the block of the other epoch.
-                    if let Some((&key, &value)) = recent(&mut cache, pc, mode, asid) {
+                    if let Some((&key, &value)) = find_recent(&mut cache, pc, mode, asid) {
                         assert!(key.matches_context(pc, mode, asid), "step {step}");
                         assert_eq!(list.get(key), Some(value), "step {step}");
                         recent += 1;
@@ -1171,28 +1171,28 @@ mod tests {
         };
 
         let key = add(&mut cache, &tracker, pc, 1);
-        assert_eq!(recent(&mut cache, pc, mode, asid), Some((&key, &1)));
-        assert_eq!(recent(&mut cache, pc, mode + 1, asid), None);
-        assert_eq!(recent(&mut cache, pc, mode, asid + 1), None);
-        assert_eq!(recent(&mut cache, pc + 2, mode, asid), None);
+        assert_eq!(find_recent(&mut cache, pc, mode, asid), Some((&key, &1)));
+        assert_eq!(find_recent(&mut cache, pc, mode + 1, asid), None);
+        assert_eq!(find_recent(&mut cache, pc, mode, asid + 1), None);
+        assert_eq!(find_recent(&mut cache, pc + 2, mode, asid), None);
 
         // A find is a use, so the other block is the one that has to go.
         let other = add(&mut cache, &tracker, 0x2000, 2);
-        assert!(recent(&mut cache, pc, mode, asid).is_some());
+        assert!(find_recent(&mut cache, pc, mode, asid).is_some());
         let _ = add(&mut cache, &tracker, 0x3000, 3);
         assert_eq!(cache.peek(&other), None);
 
         // Each way to make a block stale takes it out.
         assert_eq!(cache.invalidate_write(&mut tracker, pc, 2), 1);
-        assert_eq!(recent(&mut cache, pc, mode, asid), None);
+        assert_eq!(find_recent(&mut cache, pc, mode, asid), None);
         let fresh = add(&mut cache, &tracker, pc, 4);
         assert_ne!(fresh, key);
-        assert_eq!(recent(&mut cache, pc, mode, asid), Some((&fresh, &4)));
+        assert_eq!(find_recent(&mut cache, pc, mode, asid), Some((&fresh, &4)));
         assert!(cache.invalidate_asid(&mut tracker, asid) > 0);
-        assert_eq!(recent(&mut cache, pc, mode, asid), None);
+        assert_eq!(find_recent(&mut cache, pc, mode, asid), None);
         let _ = add(&mut cache, &tracker, pc, 5);
         cache.clear();
-        assert_eq!(recent(&mut cache, pc, mode, asid), None);
+        assert_eq!(find_recent(&mut cache, pc, mode, asid), None);
 
         // Another block took the hint: still in the cache, but not found here.
         let key = add(&mut cache, &tracker, pc, 6);
@@ -1202,7 +1202,7 @@ mod tests {
             .find(|&pc| cache.hint_index(pc) == place)
             .unwrap();
         let _ = add(&mut cache, &tracker, rival, 7);
-        assert_eq!(recent(&mut cache, pc, mode, asid), None);
+        assert_eq!(find_recent(&mut cache, pc, mode, asid), None);
         assert_eq!(cache.peek(&key), Some(&6));
     }
 
