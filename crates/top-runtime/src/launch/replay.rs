@@ -79,7 +79,7 @@ const FAMILIES: &[Family] = &[
     Family::new("a7800", a7800).without_file(&[a7800::BUPCHIP]),
     Family::new("arcade", arcade)
         .without_file(&[arcade::DISC, arcade::CPS3_FLASH])
-        .from_folder(),
+        .or_folder(),
     Family::new("channelf", channelf),
     Family::new("gb", gb),
     Family::new("gb-link", gb_pair),
@@ -711,7 +711,7 @@ pub fn open(movie: &BenchMovie, given: ReplayFiles<'_>) -> Result<ReplayMachine,
     }
     // A device has no end and a pipe can block, so neither is opened.
     if let Some(path) =
-        (given.media.iter()).find(|path| !path.is_file() && !(family.from_folder && path.is_dir()))
+        (given.media.iter()).find(|path| !(path.is_file() || family.from_folder && path.is_dir()))
     {
         return Err(ReplayError(format!(
             "there is no media file at {}",
@@ -820,7 +820,7 @@ impl Family {
     }
 
     /// A medium can be a folder of files.
-    const fn from_folder(mut self) -> Self {
+    const fn or_folder(mut self) -> Self {
         self.from_folder = true;
         self
     }
