@@ -279,6 +279,8 @@ fn raw_vendor_command_table_walk_preserves_descriptor_length() {
     assert_eq!(ram.read_slice(REPLY_B, 2), reply2);
 }
 
+/// Each part comes within the timeout of `30` after the one before. The whole
+/// reply takes longer.
 #[test]
 fn multi_buffer_continuation_across_32_byte_staging_boundaries() {
     let req_hdr = RawHeader {
@@ -315,29 +317,29 @@ fn multi_buffer_continuation_across_32_byte_staging_boundaries() {
 
     let (mut host, mut irq) = started_host(TABLE, 0x6155_407F);
     let mut cont = MapleContinuation::default();
-    let pending = |retry| MapleStepOutcome::Pending {
+    let pending = |retry, deadline| MapleStepOutcome::Pending {
         port: 0,
         retry_at: Some(retry),
-        deadline: 1_300,
+        deadline,
     };
-    let chunk = |chunk_words, total_words| MapleStepOutcome::ChunkReceived {
+    let chunk = |chunk_words, total_words, deadline| MapleStepOutcome::ChunkReceived {
         port: 0,
         chunk_words,
         total_words,
-        deadline: 1_300,
+        deadline,
     };
 
     // Pending before first 32-byte staging window: zero RAM writes.
     for tick in [1_000, 1_010] {
         assert_eq!(
-            cont.step(&mut host, &mut ep, &mut ram, &mut irq, clk(tick, 300)),
-            pending(1_020)
+            cont.step(&mut host, &mut ep, &mut ram, &mut irq, clk(tick, 30)),
+            pending(1_020, 1_030)
         );
     }
     assert_eq!(cont.phase(), ContinuationPhase::AwaitingReply);
     assert_eq!(
         (cont.port(), cont.received_words(), cont.deadline()),
-        (0, 0, 1_300)
+        (0, 0, 1_030)
     );
     assert_eq!(cont.next_poll_at(), Some(1_020));
     assert!(cont.is_valid() && host.busy() && host.active());
@@ -345,22 +347,22 @@ fn multi_buffer_continuation_across_32_byte_staging_boundaries() {
 
     // Chunk 1 (8 words), pending gap, chunk 2 (8 words), final chunk 3 (4 words).
     assert_eq!(
-        cont.step(&mut host, &mut ep, &mut ram, &mut irq, clk(1_020, 300)),
-        chunk(8, 8)
+        cont.step(&mut host, &mut ep, &mut ram, &mut irq, clk(1_020, 30)),
+        chunk(8, 8, 1_050)
     );
     assert_eq!(ram.read_slice(REPLY_A, 8), full_reply[0..8]);
     assert_eq!(ram.read_slice(REPLY_A + 32, 12), vec![SENTINEL; 12]);
     assert_eq!(
-        cont.step(&mut host, &mut ep, &mut ram, &mut irq, clk(1_025, 300)),
-        pending(1_040)
+        cont.step(&mut host, &mut ep, &mut ram, &mut irq, clk(1_025, 30)),
+        pending(1_040, 1_050)
     );
     assert_eq!(
-        cont.step(&mut host, &mut ep, &mut ram, &mut irq, clk(1_040, 300)),
-        chunk(8, 16)
+        cont.step(&mut host, &mut ep, &mut ram, &mut irq, clk(1_040, 30)),
+        chunk(8, 16, 1_070)
     );
     assert!(host.busy() && irq.read(SB_ISTNRM) == Some(0));
     assert_eq!(
-        cont.step(&mut host, &mut ep, &mut ram, &mut irq, clk(1_060, 300)),
+        cont.step(&mut host, &mut ep, &mut ram, &mut irq, clk(1_060, 30)),
         MapleStepOutcome::Completed {
             port: 0,
             total_words: 20,

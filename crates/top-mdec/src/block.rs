@@ -43,26 +43,47 @@ fn narrow(value: i32) -> i8 {
     (((value & 0x1ff) ^ 0x100) - 0x100).clamp(-128, 127) as i8
 }
 
+/// Adds `values`, each times `factor`, to `sums`.
+fn add_scaled(sums: &mut [i32], values: &[i16], factor: i16) {
+    for (sum, &value) in sums.iter_mut().zip(values) {
+        *sum += i32::from(value) * i32::from(factor);
+    }
+}
+
+/// Divides a sum of the transform and rounds to the nearest.
+const fn settle(sum: i32) -> i32 {
+    (sum + 0x4000) >> 15
+}
+
 /// The inverse transform of one block with a scale table (note 7).
 ///
 /// `block` holds coefficients in raster order with four fraction bits. The
-/// result is in raster order too.
+/// result is in raster order too. A place of the output is a sum over one
+/// column and then over one row; here each coefficient goes to all its sums
+/// at once, and those of zero, which are most of them, to none.
 #[must_use]
 pub fn inverse_transform(block: &[i16; 64], scale: &[i16; 64]) -> [i8; 64] {
-    // The sum over one row or column of `source`, at one output place.
-    let sum = |source: &[i16; 64], start: usize, stride: usize, place: usize| {
-        let total: i32 = (0..8)
-            .map(|k| i32::from(source[start + k * stride]) * i32::from(scale[k * 8 + place] >> 3))
-            .sum();
-        (total + 0x4000) >> 15
-    };
-    let mut half = [0i16; 64];
-    for (index, out) in half.iter_mut().enumerate() {
-        *out = sum(block, index % 8, 8, index / 8) as i16;
+    let scale = scale.map(|factor| factor >> 3);
+    let mut sums = [0i32; 64];
+    for (values, factors) in block.chunks_exact(8).zip(scale.chunks_exact(8)) {
+        if values.iter().any(|&value| value != 0) {
+            for (sums, &factor) in sums.chunks_exact_mut(8).zip(factors) {
+                add_scaled(sums, values, factor);
+            }
+        }
     }
+    let half = sums.map(|sum| settle(sum) as i16);
     let mut out = [0i8; 64];
-    for (index, out) in out.iter_mut().enumerate() {
-        *out = narrow(sum(&half, index / 8 * 8, 1, index % 8));
+    for (out, values) in out.chunks_exact_mut(8).zip(half.chunks_exact(8)) {
+        let mut sums = [0i32; 8];
+        for (&value, factors) in values.iter().zip(scale.chunks_exact(8)) {
+            if value != 0 {
+                add_scaled(&mut sums, factors, value);
+            }
+        }
+        for (out, sum) in out.iter_mut().zip(sums) {
+            *out = narrow(settle(sum));
+        }
     }
     out
 }
@@ -77,16 +98,18 @@ fn colours(
 ) -> impl Iterator<Item = [u8; 3]> {
     let left = usize::from(quadrant & 1) * 4;
     let top = usize::from((quadrant >> 1) & 1) * 32;
-    luma.iter().enumerate().map(move |(index, &sample)| {
-        let chroma = top + index / 16 * 8 + left + index % 8 / 2;
+    // What each of the 4x4 chroma samples adds to its four pixels.
+    let differences: [[i32; 3]; 16] = core::array::from_fn(|index| {
+        let chroma = top + index / 4 * 8 + left + index % 4;
         let red = i32::from(cr[chroma]);
         let blue = i32::from(cb[chroma]);
         // The two parts of green lose their low bits before the sum.
         let green = ((-88 * blue) & !0x1f) + ((-183 * red) & !7);
-        [359 * red, green, 454 * blue].map(|difference| {
-            let sum = i32::from(sample) + ((difference + 0x80) >> 8);
-            narrow(sum) as u8 ^ 0x80
-        })
+        [359 * red, green, 454 * blue].map(|difference| (difference + 0x80) >> 8)
+    });
+    luma.iter().enumerate().map(move |(index, &sample)| {
+        differences[index / 16 * 4 + index % 8 / 2]
+            .map(|difference| narrow(i32::from(sample) + difference) as u8 ^ 0x80)
     })
 }
 
@@ -183,6 +206,49 @@ mod tests {
         assert_eq!(coefficient(word(0, 0), 2, 4), 0);
         assert_eq!(coefficient(word(0, 511), 255, 63), 0x3fff);
         assert_eq!(coefficient(word(0, -512), 255, 63), -0x4000);
+    }
+
+    /// The transform against its formula, one place at a time.
+    #[test]
+    fn transform_is_the_sum_of_its_products() {
+        let formula = |block: &[i16; 64], scale: &[i16; 64]| -> [i8; 64] {
+            let factor = |k: usize, place: usize| i32::from(scale[k * 8 + place] >> 3);
+            let half: [i16; 64] = core::array::from_fn(|at| {
+                let sum = (0..8).map(|k| i32::from(block[k * 8 + at % 8]) * factor(k, at / 8));
+                ((sum.sum::<i32>() + 0x4000) >> 15) as i16
+            });
+            core::array::from_fn(|at| {
+                let sum = (0..8).map(|k| i32::from(half[at / 8 * 8 + k]) * factor(k, at % 8));
+                narrow((sum.sum::<i32>() + 0x4000) >> 15)
+            })
+        };
+        let mut seed = 1u32;
+        let mut next = || {
+            seed = seed.wrapping_mul(0x0019_660d).wrapping_add(0x3c6e_f35f);
+            (seed >> 16) as i16
+        };
+        for turn in 0..400 {
+            // From one coefficient to all of them, small and at the limits.
+            let filled = turn % 65;
+            let block: [i16; 64] = core::array::from_fn(|at| {
+                let value = next() >> (turn % 7 + 1);
+                if (at * 37 + turn) % 64 < filled {
+                    value
+                } else {
+                    0
+                }
+            });
+            let any: [i16; 64] = core::array::from_fn(|_| next());
+            for scale in [&crate::SCALE_STANDARD, &any] {
+                assert_eq!(inverse_transform(&block, scale), formula(&block, scale));
+            }
+        }
+        for edge in [-0x4000, 0x3fff] {
+            for scale in [i16::MIN, i16::MAX] {
+                let (block, scale) = ([edge; 64], [scale; 64]);
+                assert_eq!(inverse_transform(&block, &scale), formula(&block, &scale));
+            }
+        }
     }
 
     #[test]

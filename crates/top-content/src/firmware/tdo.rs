@@ -166,7 +166,7 @@
 //! the supplied BIOS pool. No other emulator's source code was consulted and
 //! no ROM or BIOS bytes are embedded.
 
-use super::images;
+use super::{identity::Identity, images};
 use sha1::{Digest, Sha1};
 use sha2::Sha256;
 use std::fmt;
@@ -1373,22 +1373,17 @@ fn resolve_with(
 /// images (such as the 512 KiB arcade BIOS) return `None`.
 #[must_use]
 pub fn inspect_bytes(bytes: &[u8]) -> Option<TdoEntry> {
-    inspect_bytes_in(CATALOG, bytes)
+    is_stored_length(bytes.len() as u64)
+        .then(|| inspect_identity(CATALOG, &Identity::of(bytes)))
+        .flatten()
 }
 
-fn inspect_bytes_in(catalogue: &[TdoEntry], bytes: &[u8]) -> Option<TdoEntry> {
-    let len = bytes.len();
-    if !TdoRole::ALL
-        .iter()
-        .any(|role| role.stored_lengths().contains(&len))
-    {
-        return None;
-    }
-    let observed_sha1 = sha1_hex(bytes);
+fn inspect_identity(catalogue: &[TdoEntry], image: &Identity) -> Option<TdoEntry> {
+    let observed_sha1 = image.sha1_hex();
     catalogue
         .iter()
         .copied()
-        .find(|entry| entry.raw_len == len && entry.raw_sha1 == observed_sha1)
+        .find(|entry| entry.raw_len as u64 == image.size && entry.raw_sha1 == observed_sha1)
 }
 
 /// Identify a loose file on disk by bounded read, exact raw length, and raw
@@ -1404,13 +1399,10 @@ pub fn inspect(path: &Path) -> std::io::Result<Option<TdoEntry>> {
 }
 
 fn inspect_in(catalogue: &[TdoEntry], path: &Path) -> std::io::Result<Option<TdoEntry>> {
-    let file = images::open(path)?;
-    let len = file.size();
-    if !is_stored_length(len) {
+    if !is_stored_length(images::size(path)?) {
         return Ok(None);
     }
-    let bytes = images::read_exact(file, len)?;
-    Ok(inspect_bytes_in(catalogue, &bytes))
+    Ok(inspect_identity(catalogue, &images::identify(path)?))
 }
 
 /// Read bounded firmware files from host paths and resolve them by exact raw
@@ -1471,7 +1463,9 @@ fn is_stored_length(len: u64) -> bool {
 /// first ([`images::visit`]).
 #[must_use]
 pub fn scan(folder: &Path) -> Vec<(TdoEntry, PathBuf)> {
-    images::scan(folder, is_stored_length, inspect_bytes)
+    images::scan(folder, is_stored_length, |image| {
+        inspect_identity(CATALOG, &image.identity)
+    })
 }
 
 #[cfg(test)]

@@ -37,7 +37,12 @@
 //!    part. (`choice`, U-5204)
 //! 2. **An access to a device** first brings the board to its tick. Main memory,
 //!    texture memory and the boot ROM hold nothing that a device changes on its
-//!    own, so they do not.
+//!    own, so they do not. Neither do the two polls of `top_holly::poll`
+//!    before the next event of the raster and the renders: the read of
+//!    `SPG_STATUS` moves the raster alone, and the one of `SB_ISTNRM` nothing.
+//!    The board gets the rest of the time at the next device access, the next
+//!    event or the cut, which leaves the same state. With a journal of the
+//!    traffic each of them is an access like any other.
 //! 3. **One tick.** Events of one tick go in the order of ADR-0060 §4 item 5,
 //!    the processor last. (`choice`, tie revision 1)
 //! 4. **DMA and the processor** do not slow each other down (`choice`, U-5226,

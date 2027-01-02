@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Rows against a model that handles one pixel at a time.
 
-use super::{Canvas, DITHER, FRACTION, Sample, mix};
+use super::{Canvas, DITHER, FRACTION, LANES, Sample, Slope, mix};
 use crate::cache::Cache;
 use crate::gpu::{Environment, Generation};
 use crate::setup::{Blend, Depth, Paint, Texture};
@@ -26,9 +26,11 @@ fn plot(canvas: &mut Canvas<'_>, x: i32, y: i32, Sample(parts): Sample) {
             return;
         };
         let [keep, set] = canvas.window;
-        let texel = [(u & keep[0]) | set[0], (v & keep[1]) | set[1]];
+        let place = [(u & keep[0]) | set[0], (v & keep[1]) | set[1]];
         let mut fetched = [0];
-        canvas.work += cache.read(canvas.memory, texture, &mut fetched, || texel);
+        canvas.work += cache.read(canvas.memory, texture, &mut fetched, || {
+            place.map(|part| [u16::from(part); LANES])
+        });
         let [texel] = fetched;
         if texel == 0 {
             return;
@@ -156,7 +158,7 @@ fn a_row_equals_its_pixels_one_at_a_time() {
         let [rows, pixels] = &mut memories;
         let [row_cache, pixel_cache] = &mut caches;
         let mut row = Canvas::new(rows, &environment, generation, paint, None, row_cache);
-        row.row(&columns, y, sample, &slope);
+        row.row(&columns, y, sample, &Slope::new(slope));
         let mut pixel = Canvas::new(pixels, &environment, generation, paint, None, pixel_cache);
         let mut moving = sample;
         for x in columns.clone() {

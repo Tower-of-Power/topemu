@@ -29,6 +29,7 @@ use sha2::{Digest, Sha256};
 use top_content::{
     DiscFamily, DiscIdentification, PcfxBoard, ResidentDisc,
     firmware::{
+        identity::local_first,
         images,
         pcfx::{self as firmware, PcfxFirmwareRole, PcfxLoadError},
     },
@@ -258,28 +259,37 @@ impl BiosFault {
     }
 }
 
-/// The adapter ROM has a different length. Only read a rejected file if
-/// that length can identify it more precisely.
+/// The adapter ROM has a different length. Only identify a rejected file if
+/// that length can name it more precisely.
 fn is_scsi(path: &Path, size: usize) -> bool {
     firmware::CATALOG.iter().any(|entry| {
         entry.role == PcfxFirmwareRole::FxScsi
             && entry.size == size
-            && images::read(path, size as u64).is_ok_and(|(bytes, len)| {
-                len == size as u64 && format!("{:x}", sha1::Sha1::digest(bytes)) == entry.sha1
-            })
+            && images::identify_sized(path, size as u64)
+                .is_ok_and(|identity| identity.sha1_hex() == entry.sha1)
     })
 }
 
-/// Keep exactly the bytes the core checked, even if the file changes between
-/// preparation and the first start.
-fn admit(path: &Path, board: PcfxBoard) -> Result<Arc<[u8]>, BiosFault> {
-    let bytes = firmware::read_bios(path).map_err(|error| match error {
+/// Why `path` cannot be used, as its reader says it.
+fn fault(path: &Path, error: PcfxLoadError) -> BiosFault {
+    match error {
         PcfxLoadError::Unreadable(error) => BiosFault::Unreadable(error),
         PcfxLoadError::Refused(PcfxBiosError::Size(size)) if is_scsi(path, size) => {
             BiosFault::FxScsi
         }
         PcfxLoadError::Refused(error) => BiosFault::refused(error),
-    })?;
+    }
+}
+
+/// What [`admit`] says of a file, without reading a file that is known.
+fn check(path: &Path, board: PcfxBoard) -> Result<(), BiosFault> {
+    firmware::inspect_for_board(board, path).map_err(|error| fault(path, error))
+}
+
+/// Keep exactly the bytes the core checked, even if the file changes between
+/// preparation and the first start.
+fn admit(path: &Path, board: PcfxBoard) -> Result<Arc<[u8]>, BiosFault> {
+    let bytes = firmware::read_bios(path).map_err(|error| fault(path, error))?;
     firmware::resolve_for_board(board, bytes.clone()).map_err(BiosFault::refused)?;
     Ok(Arc::from(bytes))
 }
@@ -313,16 +323,14 @@ fn chosen(config: &Config, folder: &Path, board: PcfxBoard) -> Option<PathBuf> {
 /// # Errors
 /// Rejects a file that is not the recognised BIOS of `board`.
 pub(crate) fn inspect(path: &Path, board: PcfxBoard) -> Result<(), LaunchMessage> {
-    admit(path, board)
-        .map(|_| ())
-        .map_err(|fault| fault.message(board))
+    check(path, board).map_err(|fault| fault.message(board))
 }
 
 fn row(config: &Config, folder: &Path, board: PcfxBoard) -> BiosRow {
     let key = bios_key(board);
     let card = board == PcfxBoard::Fxga;
     let path = chosen(config, folder, board);
-    let checked = path.as_deref().map(|path| admit(path, board));
+    let checked = path.as_deref().map(|path| check(path, board));
     let mut status = path.as_ref().map_or_else(
         || {
             if card {
@@ -372,7 +380,7 @@ fn admitted(
 ) -> Result<Arc<[u8]>, Box<Problem>> {
     let default = folders.default_bios();
     let folder = bios::path(config, bios::FOLDER).unwrap_or(&default);
-    let path = chosen(config, folder, board);
+    let path = local_first(|| chosen(config, folder, board), Option::is_some);
     path.as_deref()
         .ok_or(BiosFault::Missing)
         .and_then(|path| admit(path, board))
@@ -856,19 +864,24 @@ pub(crate) mod tests {
 
     #[test]
     fn a_bios_that_cannot_boot_is_named_before_the_launch() {
+        type Judge = fn(&Path, PcfxBoard) -> Result<(), BiosFault>;
+
         let dir = tempfile::tempdir().unwrap();
         assert_eq!(found(dir.path(), PcfxBoard::Console), None);
         let short = dir.path().join("short.rom");
         std::fs::write(&short, [0; 16]).unwrap();
         let unknown = dir.path().join("unknown.rom");
         std::fs::write(&unknown, vec![0; 0x10_0000]).unwrap();
+        let judges: [Judge; 2] = [check, |path, board| admit(path, board).map(drop)];
         for board in [PcfxBoard::Console, PcfxBoard::Fxga] {
-            assert!(matches!(admit(&short, board), Err(BiosFault::Size(16))));
-            assert!(matches!(admit(&unknown, board), Err(BiosFault::Unknown)));
-            assert!(matches!(
-                admit(&dir.path().join("absent.rom"), board),
-                Err(BiosFault::Unreadable(_))
-            ));
+            for judge in judges {
+                assert!(matches!(judge(&short, board), Err(BiosFault::Size(16))));
+                assert!(matches!(judge(&unknown, board), Err(BiosFault::Unknown)));
+                assert!(matches!(
+                    judge(&dir.path().join("absent.rom"), board),
+                    Err(BiosFault::Unreadable(_))
+                ));
+            }
             // Unrecognised files in the folder are not picked up.
             assert_eq!(found(dir.path(), board), None);
         }

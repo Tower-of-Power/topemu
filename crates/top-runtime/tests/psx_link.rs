@@ -332,13 +332,7 @@ fn psx_link_rts_cts_handshaking_and_dtr_dsr_interrupt() {
 
     // After turn 1: right has not asserted RTS/DTR yet; left's byte is stalled.
     turn(&mut bench, &mut host);
-    let left_sio = bench
-        .seat(LEFT)
-        .unwrap()
-        .machine()
-        .board()
-        .serial_link()
-        .unwrap();
+    let left_sio = bench.seat(LEFT).unwrap().machine().serial_link().unwrap();
     assert_eq!(left_sio.read_status() & 0x0385, 0); // TX_RDY1=0, TX_RDY2=0, DSR=0, CTS=0, IRQ=0
     assert_eq!(
         bench
@@ -356,7 +350,6 @@ fn psx_link_rts_cts_handshaking_and_dtr_dsr_interrupt() {
             .seat(RIGHT)
             .unwrap()
             .machine()
-            .board()
             .serial_link()
             .unwrap()
             .rx_count(),
@@ -365,10 +358,10 @@ fn psx_link_rts_cts_handshaking_and_dtr_dsr_interrupt() {
 
     // After turn 2: right raised DTR+RTS; left latched DSR IRQ and sent 0x42.
     turn(&mut bench, &mut host);
-    let left_board = bench.seat(LEFT).unwrap().machine().board();
-    let left_stat = left_board.serial_link().unwrap().read_status();
+    let left = bench.seat(LEFT).unwrap().machine();
+    let left_stat = left.serial_link().unwrap().read_status();
     assert_eq!(left_stat & 0x0385, 0x0385); // TX_RDY1, TX_RDY2, DSR, CTS, IRQ all set
-    assert_ne!(left_board.interrupts().read_stat() & (1 << 8), 0);
+    assert_ne!(left.board().interrupts().read_stat() & (1 << 8), 0);
     assert_eq!(
         bench.seat(RIGHT).unwrap().machine().board().ram()[0x200],
         0x42
@@ -435,13 +428,7 @@ fn psx_link_mismatched_baud_and_parity_raise_framing_and_parity_errors() {
 
         let mut bench = pair(ntsc(), left, right, Schedule::Speculative);
         turn(&mut bench, &mut Host::default());
-        let sio = bench
-            .seat(RIGHT)
-            .unwrap()
-            .machine()
-            .board()
-            .serial_link()
-            .unwrap();
+        let sio = bench.seat(RIGHT).unwrap().machine().serial_link().unwrap();
         (sio.rx_count(), sio.peek_data() & 0xff, sio.read_status())
     };
 
@@ -567,17 +554,10 @@ fn psx_link_mid_byte_bench_file_round_trip() {
         .seat(LEFT)
         .unwrap()
         .machine()
-        .board()
         .serial_link()
         .unwrap()
         .read_status();
-    let rx_sio = bench
-        .seat(RIGHT)
-        .unwrap()
-        .machine()
-        .board()
-        .serial_link()
-        .unwrap();
+    let rx_sio = bench.seat(RIGHT).unwrap().machine().serial_link().unwrap();
     assert_eq!(tx_stat & (1 << 2), 0, "sender still mid-byte");
     assert_eq!(rx_sio.rx_count(), 0, "receiver has not completed byte yet");
 
@@ -640,18 +620,12 @@ fn psx_link_reset_releases_outputs_and_preserves_inputs() {
     // Nonempty advance releases all outputs back to IDLE at `cut` once.
     let release = [(Time::psx(cut), SerialPins::IDLE.encode())];
     assert_eq!(until(&mut tx, cut + NTSC_TICK), release);
-    assert_eq!(
-        tx.machine().board().serial_link().unwrap().input_pins(),
-        incoming
-    );
+    assert_eq!(tx.machine().serial_link().unwrap().input_pins(), incoming);
 
     // Restoring the checkpoint saved right after reset still emits the release.
     tx.restore(&at_reset).unwrap();
     assert_eq!(until(&mut tx, cut + 2 * NTSC_TICK), release);
-    assert_eq!(
-        tx.machine().board().serial_link().unwrap().input_pins(),
-        incoming
-    );
+    assert_eq!(tx.machine().serial_link().unwrap().input_pins(), incoming);
 }
 
 /// Contract checks: cable clock/profile validation, `PSone` refusal, bad cuts,

@@ -259,6 +259,19 @@ impl Spg {
         }
     }
 
+    /// Moves the raster by `clocks` pixel clocks, when it stays before the next
+    /// point where an interrupt can be raised. Returns false otherwise, with
+    /// nothing done.
+    pub fn advance_before_event(&mut self, regs: &CoreRegs, clocks: u32) -> bool {
+        if clocks >= self.clocks_to_event(regs) {
+            return false;
+        }
+        let mut raised = Interrupts::default();
+        self.advance(regs, &mut raised, clocks);
+        debug_assert_eq!(raised, Interrupts::default(), "before the next event");
+        true
+    }
+
     /// Clocks until the next field starts. Never zero.
     #[must_use]
     pub fn clocks_to_field(&self, regs: &CoreRegs) -> u32 {

@@ -68,7 +68,7 @@ mod source;
 mod tests;
 mod timeline;
 
-pub use controls::A2600_PADDLE_PAIR;
+pub use controls::{A2600_PADDLE_PAIR, A2600_PLAYER_ONE_SECOND, A2600_PLAYER_TWO_PAIR};
 pub use launch::{A2600Facts, a2600_settings};
 use present::{AutoCrop, Grid, Phosphor, Picture, WIDTH};
 pub use present::{Crop, Layout, Persistence, Window};
@@ -93,6 +93,7 @@ pub const A2600_ATARI_MOUSE: u32 = 11;
 pub const A2600_AMIGA_MOUSE: u32 = 12;
 pub const A2600_COMPUMATE: u32 = 13;
 pub const A2600_MINDLINK: u32 = 14;
+pub const A2600_LIGHT_GUN: u32 = 15;
 /// The device in each jack. Live: a change is a timestamped attach.
 pub const A2600_PORT_KEYS: [&str; 2] = ["a2600_port_1", "a2600_port_2"];
 /// The television standard of the console, or `auto` for the catalogue's.
@@ -137,7 +138,7 @@ const CLAIM_ELF_FAST: &str = "The ELF fast Arm profile replaces the 168 MHz hard
 
 /// Devices a jack can host, in menu order: the stable controller code, the
 /// option value a host stores and the label it shows.
-const DEVICES: [(Controller, &str, &str); 15] = [
+const DEVICES: [(Controller, &str, &str); 16] = [
     (Controller::Disconnected, "none", "Nothing"),
     (Controller::Joystick, "joystick", "Joystick"),
     (Controller::Paddles, "paddles", "Paddles"),
@@ -151,6 +152,7 @@ const DEVICES: [(Controller, &str, &str); 15] = [
     (Controller::AmigaMouse, "amiga-mouse", "Amiga mouse"),
     (Controller::CompuMate, "compumate", "CompuMate keyboard"),
     (Controller::MindLink, "mindlink", "MindLink"),
+    (Controller::LightGun, "lightgun", "XG-1 light gun"),
     (Controller::SaveKey, "savekey", "SaveKey"),
     (Controller::AtariVox, "atarivox", "AtariVox"),
 ];
@@ -246,6 +248,10 @@ pub struct A2600Settings {
     /// A launcher sets it through [`Self::patch_rom`], which patches and
     /// records in one step so the two cannot drift apart.
     pub patched_rom: bool,
+    /// The jack, from 0, whose second paddle is the one of player one, for a game
+    /// that does not give them a first paddle. Only the default mapping of the
+    /// host follows it ([`PortSet::binding_hints`]).
+    pub player_one_second: Option<usize>,
 }
 
 impl A2600Settings {
@@ -261,6 +267,7 @@ impl A2600Settings {
             aspect: Aspect::Tv,
             forced_standard: false,
             patched_rom: false,
+            player_one_second: None,
         }
     }
 
@@ -1844,6 +1851,10 @@ impl PortSet for A2600Session {
 
     fn controls(&self, path: DevicePath) -> Option<&'static DeviceControls> {
         self.paddle_jack(path).map(|_| &A2600_PADDLE_PAIR)
+    }
+
+    fn binding_hints(&self, path: DevicePath) -> Option<&'static DeviceControls> {
+        self.paddle_hints(path)
     }
 
     fn device_state(&self, path: DevicePath) -> Option<DeviceInput> {

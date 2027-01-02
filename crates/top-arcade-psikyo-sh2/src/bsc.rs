@@ -32,6 +32,8 @@
 //! - \[1] Hitachi SH7604 hardware manual ADE-602-085C §7.
 //! - `docs/research/psikyo-sh2/README.md` §2, waits.
 
+use top_state::pod_struct;
+
 const KEY: u32 = 0xa55a;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -41,6 +43,13 @@ pub(crate) struct Bsc {
     wcr: u16,
     mcr: u16,
 }
+
+pod_struct!(Bsc {
+    1 => bcr1: u16,
+    2 => bcr2: u16,
+    3 => wcr: u16,
+    4 => mcr: u16,
+});
 
 /// Clocks and lanes of one access before it is placed in time.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -73,12 +82,6 @@ impl Bsc {
         if data >> 16 == KEY {
             *register = u16::from_be_bytes([high, low]);
         }
-    }
-
-    /// Whether the two registers that the core shows still hold `bcr2` and
-    /// `wcr`. A manual reset keeps them, a power-on reset does not.
-    pub(crate) const fn agrees(self, bcr2: u16, wcr: u16) -> bool {
-        self.bcr2 == bcr2 && self.wcr == wcr
     }
 
     const fn waits(self, area: u8) -> u16 {
@@ -180,7 +183,5 @@ mod tests {
         bsc.write(0xffff_ffe8, 0x0000_aaff);
         bsc.write(0xffff_fff0, 0xa55a_0000);
         assert_eq!(bsc, programmed());
-        assert!(bsc.agrees(0x00d8, 0x157f));
-        assert!(!Bsc::POWER.agrees(0x00d8, 0x157f));
     }
 }

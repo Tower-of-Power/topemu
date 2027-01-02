@@ -1374,8 +1374,9 @@ mod vrc7;
 
 use bus::Bus;
 use envelope::Envelope;
-use rom::{EXPONENT, INSTRUMENTS, LOG_SINE, VRC7_INSTRUMENTS};
+use rom::{INSTRUMENTS, VRC7_INSTRUMENTS};
 use top_state::pod_struct;
+use top_synth::fm::{EXPONENT, LOG_SINE};
 pub use vrc7::Vrc7Opll;
 
 /// Number of operator steps in a native YM2413 sample.

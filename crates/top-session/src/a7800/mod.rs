@@ -379,6 +379,7 @@ impl A7800Session {
             *port = match device {
                 A26::Disconnected => Controller::None,
                 A26::Joystick => Controller::Joystick,
+                A26::LightGun => Controller::LightGun,
                 A26::Paddles => Controller::Paddles,
                 A26::Driving => Controller::Driving,
                 A26::Keypad => Controller::Keypad,

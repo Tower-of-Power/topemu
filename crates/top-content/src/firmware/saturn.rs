@@ -59,7 +59,7 @@ mod tests {
         let mut folder = Folder::default();
         folder
             .dumps
-            .push(Dump::identify("unknown".into(), &vec![0; 512 * 1024], &[]));
+            .push(Dump::unknown("unknown", &vec![0; 512 * 1024]));
         for (slot, other, version) in [
             (Slot::SaturnJapan, Slot::SaturnOverseas, "1.01"),
             (Slot::SaturnOverseas, Slot::SaturnJapan, "1.01a"),
