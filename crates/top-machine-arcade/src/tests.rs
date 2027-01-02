@@ -342,6 +342,8 @@ fn irem_m52_sets_fill_their_sockets_and_read_every_switch() {
         ]
     };
     let (traverse, shot) = (road(0x7000), road(0x6000));
+    let mut angel = shot.clone();
+    angel[3].2 = 0xc000;
     let (traverse, shot) = (traverse.as_slice(), shot.as_slice());
     for (name, own, count, sockets, levels) in [
         ("mpatrol", 16, 16, patrol, [0xfe, 0xfd]),
@@ -362,6 +364,9 @@ fn irem_m52_sets_fill_their_sockets_and_read_every_switch() {
         ("shtrider", 15, 15, shot, [0x1f, 0x0f]),
         ("shtridera", 3, 15, shot, [0x1f, 0x0f]),
         ("shtriderb", 14, 14, shot, [0x1f, 0x0f]),
+        // Switches 4 and 6 of bank 2 have no setting here.
+        ("troangel", 18, 18, angel.as_slice(), [0xff, 0xd5]),
+        ("newtangl", 8, 18, angel.as_slice(), [0xff, 0xd5]),
     ] {
         let game = REGISTRY.game(name).unwrap();
         assert_eq!(game.driver.board_id, BoardId::IremM52);
@@ -479,10 +484,24 @@ fn irem_m52_file_and_rewind_resume_both_cpus_mid_scanline() {
 }
 
 #[test]
-fn irem_m58_shows_its_field_and_panel_and_resumes_from_a_file() {
-    use crate::irem_m52::{self, FRAME_TICKS};
+fn irem_m57_and_m58_show_their_colour_and_resume_from_a_file() {
     use top_arcade_irem_m52::Video;
-    let game = REGISTRY.game("m58_diag").unwrap();
+    irem_resumes("m57_diag", [0xff, 0xd5], Video::M57, 248, 240 * 240);
+    let picture = irem_resumes("m58_diag", [0xfc, 0xfd], Video::M58, 266, 256 * 224);
+    // The field and the panel.
+    assert_eq!(picture[207..=208], [0xff00_00ff, 0xff00_0000]);
+}
+
+/// The second frame after a load.
+fn irem_resumes(
+    name: &str,
+    dips: [u8; 2],
+    video: top_arcade_irem_m52::Video,
+    blank: u64,
+    pixels: usize,
+) -> Vec<u32> {
+    use crate::irem_m52::{self, FRAME_TICKS};
+    let game = REGISTRY.game(name).unwrap();
     let [main, sound, vector, _] = irem_m52::diagnostic_programs();
     let regions = assemble_regions(
         &REGISTRY.resolve(game.set).unwrap(),
@@ -494,11 +513,16 @@ fn irem_m58_shows_its_field_and_panel_and_resumes_from_a_file() {
         ][..],
     )
     .unwrap();
-    let boot = || Arcade::from_game(game, &regions, &[0xfc, 0xfd], None, NonZeroU64::MIN).unwrap();
+    let boot = || Arcade::from_game(game, &regions, &dips, None, NonZeroU64::MIN).unwrap();
     let mut input = CabinetInput::IDLE;
     input.players[0].bits = Player::UP | 0x20;
     input.players[1].bits = Player::DOWN;
-    assert_eq!(irem_m52::contacts(Video::M58, input).ports, [0, 0x28, 0x04]);
+    // The M57 has no contacts for up and down.
+    let ports = match video {
+        top_arcade_irem_m52::Video::M57 => [0, 0x20, 0],
+        _ => [0, 0x28, 0x04],
+    };
+    assert_eq!(irem_m52::contacts(video, input).ports, ports);
     let mut system = boot();
     system.arcade_set_inputs(input).unwrap();
     run(&mut system, 51_239);
@@ -511,15 +535,16 @@ fn irem_m58_shows_its_field_and_panel_and_resumes_from_a_file() {
     let expected = run(&mut system, FRAME_TICKS * 2);
     assert_eq!(expected.frames.len(), 2);
     let (at, picture) = &expected.frames[1];
-    assert_eq!(*at, FRAME_TICKS + 266 * 384 - 1);
-    assert_eq!(picture.len(), 256 * 224);
-    assert_eq!(picture[207..=208], [0xff00_00ff, 0xff00_0000]);
+    assert_eq!(*at, FRAME_TICKS + blank * 384 - 1);
+    assert_eq!(picture.len(), pixels);
+    assert_eq!(picture[0], 0xff00_00ff);
     assert!(expected.samples.iter().any(|(_, s)| s[0] != 0));
     let mut other = boot();
     other
         .arcade_load_file(&file[..len], &mut scratch, &mut Directory::new(count))
         .unwrap();
     assert_eq!(run(&mut other, FRAME_TICKS * 2), expected);
+    picture.clone()
 }
 
 #[test]
