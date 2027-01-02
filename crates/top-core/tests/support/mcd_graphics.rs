@@ -1144,7 +1144,7 @@ fn parts(m: &System<MdCd>) -> [(&'static str, u64); 9] {
         value.put(&mut h);
         h.finish()
     }
-    let s = MdCd::scalar_seed(&m.machine);
+    let s = MdCd::scalar_seed(&m.machine.sys);
     let c = &m.machine.sys.expansion.island.c;
     [
         ("main", hash(&s.md)),
