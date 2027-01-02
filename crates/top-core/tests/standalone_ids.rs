@@ -296,7 +296,7 @@ fn x32_tables_files_and_probes() {
             INSTANCE,
         )
         .unwrap();
-        assert_eq!(system.behaviour_epoch(), 57);
+        assert_eq!(system.behaviour_epoch(), 59);
         let trace = run(&mut system, kind, 0b1_1001);
         let mut tools = system.file_tools(0).unwrap();
         let mut file = vec![0; tools.size_bound()];
@@ -312,18 +312,18 @@ fn x32_tables_files_and_probes() {
         [
             (
                 0x72f2_5029_e69a_66bf,
-                0xcad4_c015_bf9a_b5f7,
-                0xcbd7_a557_e3b7_4d0c
+                0x21e7_5f5a_29af_ff0d,
+                0x8335_4742_1acc_fd9e
             ),
             (
                 0x59bd_f495_5a2e_436a,
                 0x783f_04b1_ee27_a7f0,
-                0x01fb_7b62_7de2_1d6a
+                0x4cca_fbcb_b73a_2b86
             ),
             (
                 0x205b_3351_ba5a_037b,
                 0xbf0c_a322_812b_9a42,
-                0x01fb_7b62_7de2_1d6a
+                0x4cca_fbcb_b73a_2b86
             ),
         ]
     );
@@ -522,12 +522,12 @@ fn x32cd_tables_files_and_probes() {
             "table Fast 9e1944662546a976",
             "table Exact 8d08b01a9ad96f51",
             "table Audit 28c84f018b44d60e",
-            "mode1 Exact identity=81502d6fe6e0db1ba5603f9580ae5503 trace=10fbc5c9c9b93da9 file=d0c7cf5b6368450e",
-            "mode1 Play identity=3e2a98004820fe06ebd841b4638359e3 trace=unobserved file=1d86ce770874165f",
-            "disc Exact identity=a7c72da584956ed7b5331c49e05b45c6 trace=37cac6b0aa9562b7 file=dd8a05c860da486b",
-            "disc Play identity=a212cd4e34f0bc487ba467bfb2ca413a trace=unobserved file=f214749530229dd1",
-            "disc+pcb Exact identity=47fc31d81368e0a34493e950beceb59b trace=37cac6b0aa9562b7 file=cb9b5693f2e22bec",
-            "disc+pcb Play identity=413b3556b32bc5c14833cfcc56ee490b trace=unobserved file=e915c3c90fb2ea84",
+            "mode1 Exact identity=e01f360f0ab1f1bc52cb6063cc5c576c trace=10fbc5c9c9b93da9 file=4f46778d6045ad28",
+            "mode1 Play identity=1325199de2107d95201a1e426e3509f6 trace=unobserved file=9be779c533160d27",
+            "disc Exact identity=586e049219bdfaf544d67fb083354d36 trace=37cac6b0aa9562b7 file=867193f512523377",
+            "disc Play identity=04ffeec8fd8a00c953b662462d94d42c trace=unobserved file=32dd90f4c65d6f6e",
+            "disc+pcb Exact identity=ab81cf5577dbe33d4d39228ac4664d7e trace=37cac6b0aa9562b7 file=e4f41eb0ce54a9e7",
+            "disc+pcb Play identity=19300ed65c46c2d1fd570903ddd9e08a trace=unobserved file=7cf87420ce6e9ec9",
         ],
     );
 }
@@ -630,7 +630,7 @@ fn x32cd_file_epoch_and_chunk_layouts() {
     let files = [S32xCdProfile::Exact, S32xCdProfile::Play]
         .map(|profile| x32cd_file(&x32cd_fixture(true, profile, false)));
     for file in &files {
-        assert_eq!(image_epoch(file).unwrap(), 0x3243_440f);
+        assert_eq!(image_epoch(file).unwrap(), 0x3243_4410);
     }
     let rows = chunk_rows(&files[0]);
     assert_eq!(
