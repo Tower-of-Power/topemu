@@ -74,6 +74,15 @@ impl Transaction {
         self.target
     }
 
+    /// Write another name for the decoded target of a granted cycle, for a
+    /// saved copy. Two schedules can latch different names for one device.
+    /// Nothing else changes, and a record without a grant has no target.
+    pub fn rename_target(&mut self, target: TargetId) {
+        if matches!(self.phase, RecordPhase::Granted | RecordPhase::Effected) {
+            self.target = target;
+        }
+    }
+
     /// Clocks debited for this cycle at grant, once (ADR-0002 §9).
     #[must_use]
     pub const fn charged(&self) -> u32 {
