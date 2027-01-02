@@ -159,21 +159,132 @@ impl Axis {
         }
     }
 
-    fn sample(self, distance: i32) -> usize {
+    /// 16.16 source position of one output step.
+    fn phase(self, distance: i32) -> usize {
         let distance = usize::try_from(distance).unwrap_or_default();
         let index = if self.flip {
             self.extent - distance - 1
         } else {
             distance
         };
-        (index * self.step) >> 16
+        index * self.step
+    }
+
+    fn sample(self, distance: i32) -> usize {
+        self.phase(distance) >> 16
+    }
+
+    /// Phase of the next output step.
+    fn next(self, phase: usize) -> usize {
+        if self.flip {
+            phase.wrapping_sub(self.step)
+        } else {
+            phase + self.step
+        }
     }
 }
 
-/// Longest source row, 63 groups of eight dots.
-const LONGEST: usize = 504;
+/// A dot that leaves the surface as it is. Every colour is below it.
+const CLEAR: u32 = 0x1_0000;
 
-impl Pass<'_> {
+/// What the dots of one object have in common.
+struct Object<'a> {
+    /// Source memory. Its size is a power of two and addresses wrap.
+    bytes: &'a [u8],
+    /// Dots of a group of 32 bits, less one.
+    last: usize,
+    ends: bool,
+    indirect: bool,
+    /// Eight bits per dot: the colour by the high half of the pen. Four bits:
+    /// the colour by the pen, inside a group and then, from 16 and from 32,
+    /// for its first and its last dot.
+    values: [u32; 48],
+}
+
+impl Object<'_> {
+    fn byte(&self, at: usize) -> u8 {
+        self.bytes[at & (self.bytes.len() - 1)]
+    }
+
+    /// Dots shown of the row at `row` when the output asks for `count` of
+    /// them: an end code clears its own dot and all that follow (note 3).
+    fn shown(&self, row: usize, count: usize) -> usize {
+        if !self.ends {
+            return count;
+        }
+        (self.last..count)
+            .step_by(self.last + 1)
+            .find(|x| {
+                if self.last == 3 {
+                    self.byte(row + x) == 255
+                } else {
+                    self.byte(row + x / 2) & 15 == 15
+                }
+            })
+            .unwrap_or(count)
+    }
+
+    /// Colour of a shown dot or `CLEAR`.
+    #[inline]
+    fn value<const WIDE: bool>(&self, row: usize, x: usize) -> u32 {
+        if WIDE {
+            let pen = self.byte(row + x);
+            let clear = match pen {
+                0 => !(self.ends && self.indirect && matches!(x & 3, 0 | 3)),
+                255 => self.ends && x & 3 == 0,
+                _ => false,
+            };
+            if clear {
+                CLEAR
+            } else {
+                self.values[usize::from(pen >> 4)] | u32::from(pen & 15)
+            }
+        } else {
+            const PLACE: [u8; 8] = [16, 0, 0, 0, 0, 0, 0, 32];
+            let pen = self.byte(row + x / 2) >> (4 * (!x & 1)) & 15;
+            self.values[usize::from(PLACE[x & 7] | pen)]
+        }
+    }
+}
+
+/// How an object changes the surface.
+#[derive(Clone, Copy)]
+struct Ink {
+    shadow: bool,
+    blend: u8,
+}
+
+/// Draw consecutive dots of one line, the first at `phase` of the source row.
+fn paint<const WIDE: bool>(
+    object: &Object,
+    ink: Ink,
+    (row, shown): (usize, usize),
+    (across, mut phase): (Axis, usize),
+    surface: &mut [u8],
+) {
+    for pixel in surface.chunks_exact_mut(3) {
+        let x = phase >> 16;
+        phase = across.next(phase);
+        if x >= shown {
+            continue;
+        }
+        let value = object.value::<WIDE>(row, x);
+        if value >= CLEAR {
+            continue;
+        }
+        if ink.shadow {
+            pixel[1] &= 127;
+        } else {
+            // A copy of three bytes would be a library call.
+            let [lo, hi, ..] = value.to_le_bytes();
+            if let [dot_lo, dot_hi, dot_blend] = pixel {
+                (*dot_lo, *dot_hi, *dot_blend) = (lo, hi, ink.blend);
+            }
+        }
+    }
+}
+
+impl<'a> Pass<'a> {
     fn run(&mut self) -> bool {
         let mut entry = 0;
         for _ in 0..8192 {
@@ -242,87 +353,89 @@ impl Pass<'_> {
         let source = usize::from(item[6]) | (usize::from(item[2] & 0xf000) << 4);
         let down = Axis::new(h, rows, flags & 128 != 0);
         let across = Axis::new(w, width, flags & 64 != 0);
-        let shadow = flags & 0x800 != 0 && self.control.latched[5] & 1 != 0;
         let [_, blend] = item[7].to_le_bytes();
-        // A magnified object shows the same source row on several lines.
-        let mut line = [None; LONGEST];
+        let ink = Ink {
+            shadow: flags & 0x800 != 0 && self.control.latched[5] & 1 != 0,
+            blend,
+        };
+        let object = self.object(item, table);
+        let paint = if wide { paint::<true> } else { paint::<false> };
+        // Source dots up to the furthest one that the output asks for.
+        let [near, far] = [columns.start, columns.end - 1].map(|dx| across.sample(dx - x));
+        let count = near.max(far) + 1;
         let mut held = None;
         for dy in y.max(0).max(top)..(y + h).min(224).min(bottom + 1) {
             let sy = down.sample(dy - y);
-            if held != Some(sy) {
-                self.row(item, source + pitch * sy, &mut line[..width], table);
-                held = Some(sy);
+            let row = (source + pitch * sy) * 4;
+            // A magnified object shows the same source row on several lines.
+            let shown = match held {
+                Some((line, shown)) if line == sy => shown,
+                _ => object.shown(row, count),
+            };
+            held = Some((sy, shown));
+            let parts = if (et..=eb).contains(&dy) && el <= er {
+                [
+                    columns.start..columns.end.min(el),
+                    columns.start.max(er + 1)..columns.end,
+                ]
+            } else {
+                [columns.clone(), 0..0]
+            };
+            for part in parts.into_iter().filter(|part| !part.is_empty()) {
+                let start = usize::try_from(dy * 416 + part.start).unwrap_or_default() * 3;
+                let phase = across.phase(part.start - x);
+                let drawn = self.back.update(start, part.len() * 3, |surface| {
+                    paint(&object, ink, (row, shown), (across, phase), surface);
+                });
+                assert!(drawn);
             }
-            let holed = (et..=eb).contains(&dy);
-            let start = usize::try_from(dy * 416 + columns.start).unwrap_or_default() * 3;
-            let drawn = self.back.update(start, columns.len() * 3, |surface| {
-                for (dx, pixel) in columns.clone().zip(surface.chunks_exact_mut(3)) {
-                    let Some(value) = line[across.sample(dx - x)] else {
-                        continue;
-                    };
-                    if holed && (el..=er).contains(&dx) {
-                        continue;
-                    }
-                    if shadow {
-                        pixel[1] &= 127;
-                    } else {
-                        // A copy of three bytes would be a library call.
-                        let [lo, hi] = value.to_le_bytes();
-                        if let [dot_lo, dot_hi, dot_blend] = pixel {
-                            (*dot_lo, *dot_hi, *dot_blend) = (lo, hi, blend);
-                        }
-                    }
-                }
-            });
-            assert!(drawn);
         }
     }
 
-    /// Decode one source row. Dots after an end code stay clear.
-    fn row(&self, item: [u16; 8], source: usize, row: &mut [Option<u16>], table: usize) {
+    fn object(&self, item: [u16; 8], table: usize) -> Object<'a> {
         let flags = item[0];
-        let wide = flags & 512 != 0;
+        let wide = flags & 0x200 != 0;
         let indirect = flags & 0x2000 != 0;
-        let end_codes = flags & 256 == 0;
-        let mask = if wide { 255 } else { 15 };
-        let last = if wide { 3 } else { 7 };
+        let ends = flags & 0x100 == 0;
         let bank = usize::from((item[3] >> 11 & 1) | (item[3] >> 13 & 2));
         let base = (bank % (self.rom.len() >> 22)) << 22;
-        let (memory, wrap) = if flags & 0x400 != 0 {
-            (self.ram, 0x1_ffff)
+        let bytes = if flags & 0x400 != 0 {
+            &self.ram[..0x2_0000]
         } else {
-            (&self.rom[base..], 0x3f_ffff)
+            &self.rom[base..][..0x40_0000]
         };
         let force = if self.control.mix(0x4c) & 15 < 4 {
             0
         } else {
             0x8000
         };
-        let colour = (item[7] & !mask) | force;
-        row.fill(None);
-        for (x, out) in row.iter_mut().enumerate() {
-            let pos = source * 4 + if wide { x } else { x / 2 };
-            let byte = memory[pos & wrap];
-            let pen = u16::from(if wide {
-                byte
+        let colour = (item[7] & if wide { !255 } else { !15 }) | force;
+        let mut values = [CLEAR; 48];
+        for (pen, value) in (0..16).zip(&mut values) {
+            let pen = if wide { pen << 4 } else { pen };
+            *value = if indirect {
+                self.translate(table, wide, pen).map_or(CLEAR, u32::from)
             } else {
-                byte >> ((1 - (x & 1)) * 4) & 15
-            });
-            let edge = x & last == 0 || x & last == last;
-            if end_codes && edge && pen == mask {
-                if x & last == last {
-                    break;
-                }
-                continue;
-            }
-            if pen == 0 && !(indirect && edge && end_codes) {
-                continue;
-            }
-            *out = if indirect {
-                self.translate(table, wide, pen)
-            } else {
-                Some(colour | pen)
+                u32::from(colour | pen)
             };
+        }
+        if !wide {
+            values.copy_within(0..16, 16);
+            values.copy_within(0..16, 32);
+            values[0] = CLEAR;
+            if !(ends && indirect) {
+                (values[16], values[32]) = (CLEAR, CLEAR);
+            }
+            if ends {
+                values[31] = CLEAR;
+            }
+        }
+        Object {
+            bytes,
+            last: if wide { 3 } else { 7 },
+            ends,
+            indirect,
+            values,
         }
     }
 
