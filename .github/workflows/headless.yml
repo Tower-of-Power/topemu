@@ -103,15 +103,13 @@ jobs:
           TOP_OPEN_TMSS_BUILD: ${{ runner.temp }}/md-tmss.bin
           TOP_MD_SOUND_RUNTIME: ${{ runner.temp }}/md-sound
         run: |
-          cargo build --locked --release \
-            -p top-app --bin topemu \
-            -p top-run --bin top-run \
-            -p top-bench --bin top-bench --bin dc-windows --bin n64-field
+          cargo test --locked --release -p top-core --features pac-test-fixtures \
+            --test standalone_ids --no-run
 
       - name: Collect
         run: |
           mkdir dist
-          cp target/release/{topemu,top-run,top-bench,dc-windows,n64-field} dist/
+          cp $(find target/release/deps -name 'standalone_ids-*' -type f -executable) dist/standalone_ids
           git rev-parse HEAD > dist/COMMIT
           # Artifacts drop the executable bit, an archive keeps it.
           tar -I 'zstd -19 -T0' -cf "$ARTIFACT.tar.zst" -C dist .
