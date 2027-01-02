@@ -794,6 +794,7 @@ struct Device<'a, const TURN: bool, const CLOCKS: u16> {
     period: u64,
     next_request: u64,
     request: bool,
+    dreq: usize,
 }
 
 impl<const TURN: bool, const CLOCKS: u16> PlayPort for Device<'_, TURN, CLOCKS> {
@@ -836,10 +837,10 @@ impl<const TURN: bool, const CLOCKS: u16> PlayPort for Device<'_, TURN, CLOCKS> 
     }
     fn acknowledge_reset(&mut self) {}
     fn requests(&self) -> [bool; 2] {
-        [false, self.request]
+        core::array::from_fn(|channel| self.request && channel == self.dreq)
     }
     fn release_pwm(&mut self) {
-        self.request = false;
+        self.request &= self.dreq != 1;
     }
     fn admit(&mut self, op: Operand, _: u64, _: bool, _: bool, _: bool) -> Admission {
         if op.address < 0x4000 && !op.kind.is_write() {
@@ -855,9 +856,11 @@ impl<const TURN: bool, const CLOCKS: u16> PlayPort for Device<'_, TURN, CLOCKS> 
             bytes.iter().fold(0, |v, &b| (v << 8) | u32::from(b))
         })
     }
-    fn sdram(&mut self, op: Operand, _: u64, _: bool) -> u32 {
+    fn sdram(&mut self, op: Operand, _: u64, dma: bool) -> u32 {
         let at = (op.address & 0x3_ffff) as usize;
         let len = op.size as usize;
+        // Channel 0 empties what raised its request, like a FIFO.
+        self.request &= !dma || op.kind.is_write() || self.dreq != 0;
         if op.kind.is_write() {
             assert!(self.ram.write(at, &op.data.to_be_bytes()[4 - len..]));
         }
@@ -903,6 +906,8 @@ struct Setup {
     chip: alloc::vec::Vec<(u32, Size, u32)>,
     /// Ticks between two DMA requests of the board.
     period: u64,
+    /// The channel of these requests.
+    dreq: usize,
 }
 
 /// What a guest or a saved state can see after a run, and the last edge at
@@ -945,6 +950,7 @@ impl Setup {
             clocks: 1500,
             chip: alloc::vec::Vec::new(),
             period: u64::MAX,
+            dreq: 1,
         }
     }
 
@@ -1004,6 +1010,7 @@ impl Setup {
             period: self.period,
             next_request: self.period,
             request: false,
+            dreq: self.dreq,
         };
         let end = self.clocks * TICK;
         let mut at = 0;
@@ -1506,6 +1513,7 @@ fn a_stretch_equals_the_turn_loop_on_arbitrary_programs() {
                 ],
             },
             period: [7, 50, 90, 400][random(4)] * TICK + random(7) as u64,
+            dreq: 1,
         };
         let (long, _) = setup.run::<true, 200>(WHOLE, false, false);
         let (run, count) = setup.run::<false, 200>(WHOLE, false, true);
@@ -1692,6 +1700,215 @@ fn a_sleep_in_a_stretch_equals_the_turn_loop() {
                         assert!(short == run, "{what}, cut {cut}, short");
                     }
                 }
+            }
+        }
+    }
+}
+
+/// Words from SDRAM to SDRAM, both through the cache-through area.
+fn transfer(base: u32, count: u32, control: u32) -> [(u32, Size, u32); 4] {
+    [
+        (base, Size::Long, 0x2600_5000),
+        (base + 4, Size::Long, 0x2600_6000),
+        (base + 8, Size::Long, count),
+        (base + 12, Size::Long, 0x5400 | control),
+    ]
+}
+
+impl Setup {
+    /// Compare every schedule of stretches with the turn loop. Returns what
+    /// the turn loop leaves in memory.
+    fn same_at_every_cut(&self, what: &str) -> alloc::vec::Vec<u8> {
+        let (turn, _) = self.run::<true, 200>(WHOLE, false, false);
+        let (run, stretches) = self.run::<false, 200>(WHOLE, false, true);
+        assert!(turn == run, "{what}");
+        assert!(stretches > 0, "{what}: no stretch");
+        let (short, _) = self.run::<true, 10>(WHOLE, false, false);
+        for cut in [1, 2, 3, 7, 11, 40] {
+            let (run, _) = self.run::<false, 200>(cut * TICK, true, true);
+            assert!(turn == run, "{what}, cut {cut}");
+            let (run, _) = self.run::<false, 10>(cut * TICK, true, true);
+            assert!(short == run, "{what}, cut {cut}, short");
+        }
+        turn.ram
+    }
+}
+
+/// Where the transfers of these tests go, and the first interrupt frame.
+const MOVED: core::ops::Range<usize> = 0x6000..0x6040;
+const FRAME: core::ops::Range<usize> = 0x2ff8..0x3000;
+
+/// The program itself gives the DMAC or a source something to do, and takes it
+/// away again, between two stretches.
+#[test]
+#[allow(clippy::too_many_lines)]
+fn a_register_write_between_two_stretches_gives_the_chip_work() {
+    let on = (DMAOR, Size::Long, 1);
+    // Name, registers, the register that the program writes, its value, what
+    // each pass changes in it, the channel of the board requests, and where
+    // the work leaves a trace.
+    let cases = [
+        (
+            "CHCR0 without requests",
+            [&[on][..], &transfer(SAR0, 90, 0x200)].concat(),
+            (SAR0 + 12, Size::Long, 0x5601),
+            1,
+            1,
+            MOVED,
+        ),
+        (
+            "CHCR0 with a request",
+            [&[on][..], &transfer(SAR0, 90, 0)].concat(),
+            (SAR0 + 12, Size::Long, 0x5401),
+            1,
+            0,
+            MOVED,
+        ),
+        (
+            "CHCR1 with a request",
+            [&[on][..], &transfer(SAR1, 90, 0)].concat(),
+            (SAR1 + 12, Size::Long, 0x5401),
+            1,
+            1,
+            MOVED,
+        ),
+        (
+            "DMAOR with a request for channel 0",
+            transfer(SAR0, 90, 1).to_vec(),
+            on,
+            1,
+            0,
+            MOVED,
+        ),
+        (
+            "DMAOR with a request for channel 1",
+            transfer(SAR1, 90, 1).to_vec(),
+            on,
+            1,
+            1,
+            MOVED,
+        ),
+        (
+            "the priority of a raised timer flag",
+            alloc::vec![(0xffff_fe66, Size::Word, 0x4444), (TIER, Size::Byte, 8)],
+            (IPRB, Size::Word, 0x0500),
+            0x0500,
+            1,
+            FRAME,
+        ),
+        (
+            "the enable of a raised timer flag",
+            alloc::vec![
+                (0xffff_fe66, Size::Word, 0x4444),
+                (IPRB, Size::Word, 0x0500)
+            ],
+            (TIER, Size::Byte, 8),
+            8,
+            1,
+            FRAME,
+        ),
+    ];
+    for (name, chip, (address, size, value), change, dreq, trace) in cases {
+        let store = match size {
+            Size::Byte => 0x2890,
+            Size::Word => 0x2891,
+            Size::Long => 0x2892,
+        };
+        let code = [
+            0x7001, // loop: ADD #1,R0
+            0x7301, //       ADD #1,R3
+            0x4210, //       DT R2
+            0x8bfb, //       BF loop
+            store,  //       MOV R9,@R8
+            0x29aa, //       XOR R10,R9
+            0xe209, //       MOV #9,R2
+            0xaff7, //       BRA loop
+            0x7401, //       ADD #1,R4 (slot)
+        ];
+        for first in 1..=8 {
+            let mut setup = Setup::program(&code, u64::MAX, (0, 2, 0));
+            setup.ram[0x5000..0x5100].fill(0x5a);
+            setup.regs.sr = 0;
+            setup.regs.r[2] = first;
+            setup.regs.r[8] = address;
+            setup.regs.r[9] = value;
+            setup.regs.r[10] = change;
+            setup.chip.clone_from(&chip);
+            setup.period = 61 * TICK + u64::from(first) * TICK / 2;
+            setup.dreq = dreq;
+            let ram = setup.same_at_every_cut(&alloc::format!("{name}, {first}"));
+            assert!(ram[trace.clone()].iter().any(|&b| b != 0), "{name}: idle");
+        }
+    }
+}
+
+/// A source of the chip rises while the CPU sleeps, or in a stretch that is
+/// allowed because the source is masked until the program unmasks it.
+#[test]
+fn a_source_of_the_chip_rises_in_a_sleep_or_behind_the_mask() {
+    let end = |vector: u32, base: u32| {
+        [
+            &[
+                (DMAOR, Size::Long, 1),
+                (vector, Size::Long, 68),
+                (IPRA, Size::Word, 0x0500),
+            ][..],
+            &transfer(base, 3, 5),
+        ]
+        .concat()
+    };
+    let cases = [
+        (
+            "the free-running timer",
+            alloc::vec![
+                (IPRB, Size::Word, 0x0500),
+                (0xffff_fe66, Size::Word, 0x4444),
+                (TIER, Size::Byte, 8),
+            ],
+            1,
+        ),
+        (
+            "the watchdog",
+            alloc::vec![
+                (IPRA, Size::Word, 0x0050),
+                (0xffff_fee4, Size::Word, 0x4400),
+                (WTCSR, Size::Word, 0xa520),
+            ],
+            1,
+        ),
+        ("the end of channel 0", end(VCRDMA1 - 8, SAR0), 0),
+        ("the end of channel 1", end(VCRDMA1, SAR1), 1),
+    ];
+    // ADD #1,R0; SLEEP; ADD #1,R3; BRA to the first; NOP.
+    let asleep = [0x7001, 0x001b, 0x7301, 0xaffb, 0x0009];
+    let masked = [
+        0x7001, // loop: ADD #1,R0
+        0x7301, //       ADD #1,R3
+        0x4210, //       DT R2
+        0x8bfb, //       BF loop
+        0x470e, //       LDC R7,SR (unmask)
+        0x7401, //       ADD #1,R4
+        0x7401, //       ADD #1,R4
+        0x460e, //       LDC R6,SR (mask)
+        0xe209, //       MOV #9,R2
+        0xaff5, //       BRA loop
+        0x7501, //       ADD #1,R5 (slot)
+    ];
+    for (name, chip, dreq) in cases {
+        for (code, sr) in [(&asleep[..], 0), (&masked[..], 0xf0)] {
+            for lead in 0..8 {
+                // Leading ADDs move the source through the program.
+                let code = [&alloc::vec![0x7001; lead][..], code].concat();
+                let mut setup = Setup::program(&code, u64::MAX, (0, 40, 1));
+                setup.regs.sr = sr;
+                setup.regs.r[6] = 0xf0;
+                setup.regs.r[7] = 0;
+                setup.chip.clone_from(&chip);
+                setup.period = 97 * TICK;
+                setup.dreq = dreq;
+                let what = alloc::format!("{name}, mask {sr:x}, {lead}");
+                let ram = setup.same_at_every_cut(&what);
+                assert!(ram[FRAME].iter().any(|&b| b != 0), "{what}: no entry");
             }
         }
     }
