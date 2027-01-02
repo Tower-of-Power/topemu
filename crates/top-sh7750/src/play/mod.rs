@@ -47,6 +47,10 @@
 //!   used for a block that is not in the cache, and a backend that fails is
 //!   removed and reported with its reason ([`NativeStatus::Failed`]).
 //!   [`native`] has the contract and its guards.
+//! - **Plain memory:** a load or store that stays in RAM, or reads ROM, without
+//!   translation runs without the record of side effects that the others need.
+//!   The header of `plain.rs` has its guards.
+//!   [`FastMemoryConfig::plain_memory`] switches it off.
 //!
 //! # Linked blocks
 //!
@@ -123,6 +127,7 @@ pub mod block;
 pub mod engine;
 pub mod fast_mem;
 pub mod native;
+mod plain;
 
 pub use block::{
     BlockTail, CachedBlock, CompiledBlock, DecodedOp, DelayedPair, IdlePattern, OpKind,
