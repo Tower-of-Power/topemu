@@ -254,6 +254,7 @@ impl Board {
                 video: Video::new(),
                 sound: Sound::new(),
                 lag: Lag::default(),
+                waits: false,
             },
         })
     }

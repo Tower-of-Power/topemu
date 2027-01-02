@@ -4,7 +4,7 @@
 //! crates/top-z80/src/engine.rs:16-32,345-352. Each Z80 transaction
 //! remains pending until its data edge, including across a bank change.
 
-use crate::{Event, Hardware, audio::Registers};
+use crate::{Event, Hardware, audio::Registers, watch::Proof};
 use top_bus::{
     Access, Bus, Cycle, CycleKind, CycleReq, CycleStatus, Finish, Limit, Master, RecordPhase,
     SampleAt, Stop, Timing, Transaction,
@@ -32,7 +32,10 @@ impl Hardware {
                     u16::from_le_bytes([self.irq[pair], self.irq[pair + 1]]),
                 );
             }
-            12..=15 => self.sound.regs.signal(1, true),
+            12..=15 => {
+                self.lag.disturb();
+                self.sound.regs.signal(1, true);
+            }
             _ => self.irq[port] = value,
         }
     }
@@ -80,9 +83,13 @@ impl Hardware {
             5 if addr & 1 == 0 => self.video.control.ports[(addr >> 1) & 7] = value,
             6 if addr & 0x1_0000 == 0 => self.video.write_colour(addr & 0xffff, value),
             6 => self.video.control.mixer[addr & 127] = value,
-            7 => assert!(self.shared.set(addr & 0x1fff, value)),
+            7 => {
+                self.lag.disturb();
+                assert!(self.shared.set(addr & 0x1fff, value));
+            }
             12 if addr & 1 == 0 => {
                 self.lag.wake = 0;
+                self.lag.disturb();
                 self.io
                     .write(self.cabinet, addr & 127, value, self.clock.tick);
                 self.sound.regs.reset_line(
@@ -115,17 +122,26 @@ impl Hardware {
     fn transfer(&mut self, req: &CycleReq, at: u64, emit: &mut impl FnMut(Event)) -> u8 {
         let [lo, hi, ..] = req.addr.to_le_bytes();
         let port = matches!(req.kind, CycleKind::IoRead | CycleKind::IoWrite);
-        if port && (0x80..=0x9f).contains(&lo) {
-            self.sound.follow((at + 1) / 6, emit);
+        let fm = port && (0x80..=0x9f).contains(&lo);
+        let slot = (at + 1) / 6;
+        if fm {
+            self.sound.follow(slot, emit);
         }
-        self.sound.access(
+        let data = self.sound.access(
             &self.rom,
             &mut self.shared,
             &mut self.irq[7],
             req.kind,
             u16::from_le_bytes([lo, hi]),
             req.data.to_le_bytes()[0],
-        )
+        );
+        if self.waits {
+            if fm && req.kind == CycleKind::IoRead {
+                self.sound.stamp(usize::from(lo >> 4 & 1), slot);
+            }
+            self.lag.watch.see(req, data, at);
+        }
+        data
     }
 
     fn sound_pins(&self) -> Z80Inputs {
@@ -176,11 +192,61 @@ impl Hardware {
         port & 0xf4 == 0xc4 && self.irq[7] & 4 == 0
     }
 
-    /// Run the Z80 up to clock `stop`, at most to its next port write. With
-    /// `hold` it stays before a write that raises source 2, and the result
-    /// says so. The guard is in `play.rs`.
+    /// The Z80 has come back to the head of its loop. Look for a turn that
+    /// repeats, see `watch.rs`. Returns whether it found one.
+    fn came_back(&mut self, cpu: &Z80) -> bool {
+        let level = self.sound.regs.vector().is_some();
+        let Some(turn) = self.lag.watch.turn(cpu, level) else {
+            return false;
+        };
+        let seen = self.lag.watch.polls.map(|poll| poll.map(|poll| poll.value));
+        let Some(limit) = self.sound.still(seen) else {
+            self.lag.watch.doubt();
+            return false;
+        };
+        self.lag.watch.prove(turn, limit);
+        true
+    }
+
+    /// Let the whole turns of a proven loop pass that end by clock `stop`.
+    /// Returns whether there were any.
+    fn pass_turns(&mut self, cpu: &mut Z80, stop: u64) -> bool {
+        let Some(Proof { turn, .. }) = self.lag.watch.proof() else {
+            return false;
+        };
+        let count = (stop - self.lag.edge) / turn.clocks();
+        if count == 0 || self.sound.regs.bus.phase() != RecordPhase::Idle {
+            return false;
+        }
+        cpu.pass(turn, count);
+        let clocks = count * turn.clocks();
+        self.lag.edge += clocks;
+        for (chip, poll) in self.lag.watch.polls.iter_mut().enumerate() {
+            let Some(poll) = poll else { continue };
+            poll.clock += clocks;
+            let slot = (poll.clock + 1) / 6;
+            self.sound.follow(slot, &mut |_| {});
+            self.sound.stamp(chip, slot);
+        }
+        true
+    }
+
+    /// Run the Z80 up to clock `stop`, at most to its next port write or to
+    /// the proof of a waiting loop. With `hold` it stays before a write that
+    /// raises source 2, and the result says so. The guards are in `play.rs`.
     pub fn listen(&mut self, cpu: &mut Z80, stop: u64, hold: bool) -> bool {
         while self.lag.edge < stop {
+            if self.lag.watch.met() {
+                // The run ended right after that fetch.
+                self.lag.edge = self.lag.edge.max(cpu.now().min(stop));
+                if self.came_back(cpu) {
+                    break;
+                }
+                continue;
+            }
+            if self.pass_turns(cpu, stop) {
+                continue;
+            }
             let now = self.lag.edge;
             let Registers { bus, reset, .. } = &self.sound.regs;
             if reset.level == 0 && cpu.reset_taken(reset.edge_id) && !bus.is_abandoned() {
@@ -385,6 +451,9 @@ impl Bus for Window<'_> {
             return post(&mut self.hw.sound.regs.bus, req, timing, cost);
         }
         let data = self.hw.transfer(req, effect, &mut |_| {});
+        if self.hw.lag.watch.met() {
+            self.until = effect + 1;
+        }
         let cycle = Cycle {
             grant: timing.grant,
             sample: SampleAt::None,

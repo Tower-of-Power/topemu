@@ -6,7 +6,7 @@
 //! - **Replaces:** the loop of `Board::advance`, which visits every crystal
 //!   tick, and `Hardware::sound_edge`, which visits every Z80 clock.
 //! - **Class:** Proved. State, picture and sound are the same at every cut.
-//! - **Off switch:** `Board::advance`. Guard 5 has its own one,
+//! - **Off switch:** `Board::advance`. Guards 5 and 6 have their own one,
 //!   `Board::set_balanced`, which is off in the Accurate profile (ADR-0076).
 //! - **Check:** the tests of `tests.rs` that run both on the same programs.
 //!
@@ -36,6 +36,15 @@
 //!    if the program counts them. If source 2 is open, the sound side stays
 //!    before the port write that raises it, and the turns end at that write
 //!    too.
+//! 6. While the sound CPU only waits for a flag in shared RAM or in the
+//!    status of an FM chip, whole turns of its loop pass at once
+//!    (`watch.rs`). The proof names the first tick at which a polled chip or
+//!    the interrupt of FM A can change. Up to there the sound devices run
+//!    first and the Z80 follows them, and it cannot raise source 2. Before
+//!    each access of the main CPU to shared memory or to a latch of the
+//!    sound side the Z80 comes to the present tick as ever, so neither CPU
+//!    writes into the past of the other. Such a write, a write to the reset
+//!    and bank latch and the end of the run also end the proof.
 
 use crate::{Board, Event, Hardware, bus::Ear};
 use top_v60::V60;
@@ -173,15 +182,24 @@ impl Hardware {
     ) {
         loop {
             let wake = self.sound_wake();
-            let stop = until.min(wake - 1) / 4;
-            if self.listen(cpu, stop, hold) {
-                break;
-            }
-            if self.lag.edge < stop || self.sound_wake() != wake {
-                continue;
-            }
-            if wake > until {
-                break;
+            let limit = self.lag.watch.proof().map(|proof| proof.limit);
+            // A waiting Z80 can come after the devices.
+            if limit.is_none_or(|limit| wake > until || wake >= limit) {
+                let last = until.min(wake - 1).min(limit.unwrap_or(wake) - 1);
+                let stop = last / 4;
+                if self.listen(cpu, stop, hold) {
+                    break;
+                }
+                if self.lag.edge < stop || self.sound_wake() != wake {
+                    continue;
+                }
+                if limit.is_some_and(|limit| last == limit - 1) {
+                    self.lag.disturb();
+                    continue;
+                }
+                if wake > until {
+                    break;
+                }
             }
             self.settle_sound(wake - 1);
             self.devices::<false, true>(wake, &mut |event| {
@@ -190,6 +208,9 @@ impl Hardware {
                 }
             });
         }
-        self.lag.reply = self.next_reply(cpu);
+        self.lag.reply = match self.lag.watch.proof() {
+            Some(proof) => proof.limit,
+            None => self.next_reply(cpu),
+        };
     }
 }
