@@ -1,6 +1,6 @@
 # Z80 action, revision and allowed conditions (ADR-0003 §6.2)
 # behaviour_rev <revision> [<new digest> <same-continuation reason>]
-behaviour_rev 2 95d039d1dfd18f7a System 32 (#5279) only reads whether the last reset edge was taken. CPU timing and saved continuations are unchanged.
+behaviour_rev 2 b9214719f2d5e3b0 System 32 (#5279) can move the clock of a loop by whole turns that it has proven. CPU timing and saved continuations are unchanged.
 AdcByteDataStep2 1 Next
 AdcByteDataStep4 1 Next
 AdcByteDisplacementStep2 1 Next

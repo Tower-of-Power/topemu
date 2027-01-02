@@ -123,7 +123,8 @@ fn random_objects_match_the_dots_of_the_notes() {
     let mut seed = 0x5279_0032;
     // Runs of equal bytes give end codes and clear pens their share.
     let mut rom = vec![0; 0x40_0000];
-    for group in rom[..0x8000].chunks_mut(4) {
+    let (low, high) = rom.split_at_mut(0x3f_8000);
+    for group in low[..0x8000].chunks_mut(4).chain(high.chunks_mut(4)) {
         let [pick, rest @ ..] = noise(&mut seed).to_le_bytes();
         let [a, b, c] = rest;
         group.copy_from_slice(&[a, b, c, if pick < 24 { 0xff } else { pick & 0xfe }]);
@@ -167,6 +168,11 @@ fn random_objects_match_the_dots_of_the_notes() {
             item[4] = item[4] % 300 + 0xfe0;
             item[5] = item[5] % 480 + 0xfe0;
             item[6] &= 0x0fff;
+            if entry % 8 == 2 {
+                // Rows that run over the end of the bank.
+                item[6] |= 0xf000;
+                item[2] |= 0xf000;
+            }
             if item[0] & 0x2000 != 0 {
                 item[7] %= TABLES as u16;
             }

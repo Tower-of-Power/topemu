@@ -15,6 +15,7 @@ use top_bus::{Bus, CycleKind, Hold, Size};
 use top_state::{MachineIdentity, Scratch, StateError, Stateful, Synced, file};
 use top_time::Time;
 
+mod ps5;
 mod sound;
 
 const RAM: u32 = 0x0600_0000;
@@ -30,14 +31,20 @@ const BLANK: u64 = 477_273;
 /// Straight-line SH-2 code. Registers 4 to 11 and 13 belong to the
 /// interrupt handlers.
 struct Program {
+    profile: Profile,
+    region: Region,
     image: Box<[u8]>,
+    auxiliary: Box<[u8]>,
     pc: usize,
 }
 
 impl Program {
     fn new() -> Self {
         let mut p = Self {
+            profile: Profile::S1945II,
+            region: Region::from_pads(1).unwrap(),
             image: vec![0; 1 << 20].into_boxed_slice(),
+            auxiliary: Box::default(),
             pc: 0x400,
         };
         for (vector, value) in [(0, 0x1000), (1, RAM + 0x10_0000)] {
@@ -140,12 +147,12 @@ impl Program {
     fn board(self) -> Board {
         let media = Media {
             program: self.image,
-            auxiliary: Box::default(),
+            auxiliary: self.auxiliary,
             // One tile with pen 1 everywhere.
             graphics: vec![0x11; 128].into(),
             samples: sound::rom(),
         };
-        Board::new(Profile::S1945II, media, &[0xff; 256], Region::World)
+        Board::new(self.profile, media, &[0xff; 256], self.region)
             .ok()
             .unwrap()
     }
@@ -301,7 +308,7 @@ fn the_core_leaves_the_model_only_in_balanced() {
 }
 
 #[test]
-fn only_a_ps3_v1_with_fitting_roms_is_accepted() {
+fn only_a_modelled_board_with_fitting_roms_is_accepted() {
     let build = |profile, program: usize, auxiliary: usize| {
         let media = Media {
             program: vec![0; program].into(),
@@ -309,9 +316,9 @@ fn only_a_ps3_v1_with_fitting_roms_is_accepted() {
             graphics: Box::default(),
             samples: Box::default(),
         };
-        Board::new(profile, media, &[0; 256], Region::Japan).err()
+        Board::new(profile, media, &[0; 256], Region::JAPAN).err()
     };
-    let other = Profile::new(BoardKind::Ps5, Raster::Single224, Harness::Joystick).unwrap();
+    let other = Profile::new(BoardKind::Ps5V2, Raster::Single224, Harness::Joystick).unwrap();
     assert_eq!(build(Profile::S1945II, 1 << 20, 1 << 20), None);
     assert_eq!(build(other, 1 << 20, 0), Some(BoardError::Profile));
     assert_eq!(
@@ -320,6 +327,11 @@ fn only_a_ps3_v1_with_fitting_roms_is_accepted() {
     );
     assert_eq!(
         build(Profile::S1945II, 1 << 20, (1 << 20) + 1),
+        Some(BoardError::Auxiliary)
+    );
+    assert_eq!(build(Profile::GUNBIRD2, 1 << 20, 1 << 19), None);
+    assert_eq!(
+        build(Profile::GUNBIRD2, 1 << 20, (1 << 19) + 1),
         Some(BoardError::Auxiliary)
     );
 }
@@ -801,9 +813,12 @@ fn the_reset_button_restarts_the_cpu_and_nothing_else() {
 
 /// Write 5A to cell 5 of the EEPROM and wait for it.
 fn serial() -> Program {
-    let mut p = Program::new();
+    serial_at(Program::new(), SERIAL)
+}
+
+fn serial_at(mut p: Program, port: u32) -> Program {
     p.bus();
-    p.load(1, SERIAL);
+    p.load(1, port);
     let pins = |p: &mut Program, value| {
         p.load(0, value);
         p.ops(&[0x2100]);
@@ -868,8 +883,7 @@ fn contacts_region_and_holes_read_as_the_study_says() {
     p.sleep();
     let mut board = p.board();
     board.set_contacts(Contacts {
-        players: [Contacts::LEFT | Contacts::BUTTON_2, 0],
-        cabinet: Contacts::COIN_2,
+        closed: Contacts::LEFT[0] | Contacts::BUTTON_2[0] | Contacts::COIN_2,
     });
     board.run_to(ticks(4000));
     let read = |i: u32| long(board.work_ram(), COUNT + 4 * i);
@@ -952,7 +966,7 @@ fn a_state_that_the_board_cannot_reach_is_refused() {
         Board::validate(&state, board.config())
     };
     assert_eq!(check(|_| {}), Ok(()));
-    let edits: [fn(&mut crate::Scalars); 10] = [
+    let edits: [fn(&mut crate::Scalars); 11] = [
         |s| s.board.tick += ticks(5000),
         |s| s.board.tick = u64::MAX,
         |s| s.board.slots[1] = None,
@@ -960,6 +974,7 @@ fn a_state_that_the_board_cannot_reach_is_refused() {
         |s| s.board.free += 1,
         |s| s.board.waiting[1] = true,
         |s| s.board.pending = s.board.pending.with(Irq::Sound, true),
+        |s| s.board.contacts.closed |= 1 << 6,
         |s| s.cpu.now += 1,
         |s| s.sound = top_ymf278b::State::reset(0),
         |s| s.speaker = top_audio::StereoBox::default(),

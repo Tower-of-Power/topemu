@@ -343,7 +343,7 @@ pub fn scan(registry: &'static DriverRegistry, path: &Path) -> Option<&'static G
     pool.read(path, &mut sockets).ok()?;
     // A renamed split set must supply its own program sockets. Even
     // individual program chips can be shared across unrelated systems.
-    let mut matches = layouts.iter().filter_map(|(game, layout)| {
+    let matches = layouts.iter().filter_map(|(game, layout)| {
         let mut programs = layout
             .loads()
             .iter()
@@ -356,12 +356,12 @@ pub fn scan(registry: &'static DriverRegistry, path: &Path) -> Option<&'static G
             .peekable();
         (programs.peek().is_some()
             && programs.all(|l| pool.members.iter().any(|m| Some(m.sig) == l.signature)))
-        .then_some(*game)
+        .then_some((*game, layout))
     });
     // A verified name disambiguates a merged parent. An unrelated folder
     // must stay traversable, and a renamed archive can still match by content.
     if let Some(hint) = candidate.filter(|g| cps2::requires_program_match(g)) {
-        if matches.clone().any(|g| std::ptr::eq(g, hint)) {
+        if matches.clone().any(|(g, _)| std::ptr::eq(g, hint)) {
             return Some(hint);
         }
         if path.is_dir() {
@@ -378,8 +378,32 @@ pub fn scan(registry: &'static DriverRegistry, path: &Path) -> Option<&'static G
     {
         return Some(game);
     }
-    let game = matches.next()?;
-    matches.next().is_none().then_some(game)
+    let found = matches.collect::<Vec<_>>();
+    match found[..] {
+        [(game, _)] => Some(game),
+        [] => None,
+        _ => by_disc(path.parent().unwrap_or(Path::new("")), &found),
+    }
+}
+
+/// Sets with the same chips differ only in the disc, so the disc beside the
+/// archive says which one it is. Without a clear answer the archive is the
+/// first set of the registry, and its start names the missing disc.
+fn by_disc(root: &Path, sets: &[(&'static GameDef, &Layout)]) -> Option<&'static GameDef> {
+    let (first, chips) = sets.first()?;
+    if sets
+        .iter()
+        .any(|(_, l)| l.disks.is_empty() || l.loads() != chips.loads())
+    {
+        return None;
+    }
+    let mut present = sets
+        .iter()
+        .filter(|(g, l)| disks(root, g, l).is_ok_and(|found| found.len() == l.disks.len()));
+    match (present.next(), present.next()) {
+        (Some((game, _)), None) => Some(*game),
+        _ => Some(*first),
+    }
 }
 
 fn children(
@@ -394,27 +418,61 @@ fn children(
         .filter_map(move |g| registry.resolve(g.set).ok().map(|layout| (g, layout)))
 }
 
-/// The folders that decide which children with disks `merged_games` finds in
-/// this archive. Only those that exist: the first one has all the others, so
-/// its own time changes when one of them appears. Empty without such children.
+/// The folders whose discs decide what the library lists for this archive, in
+/// which `scan` found `set`: the children that `merged_games` adds, and the set
+/// that `by_disc` took. Only those that exist: the first one has all the others,
+/// so its own time changes when one of them appears. Empty when no disc decides.
 #[must_use]
-pub fn disk_folders(registry: &'static DriverRegistry, path: &Path) -> Vec<PathBuf> {
-    let Some(base) = named(registry, path).filter(|_| container(path)) else {
+pub fn disk_folders(registry: &'static DriverRegistry, path: &Path, set: &str) -> Vec<PathBuf> {
+    if !container(path) {
         return Vec::new();
-    };
-    let mut names: Vec<_> = children(registry, base)
-        .filter(|(_, layout)| !layout.disks.is_empty())
-        .map(|(game, _)| game.set.set_name)
-        .collect();
+    }
+    let mut names = BTreeSet::new();
+    let base = named(registry, path);
+    if let Some(base) = base {
+        names.extend(
+            children(registry, base)
+                .filter(|(_, layout)| !layout.disks.is_empty())
+                .map(|(game, _)| game.set.set_name),
+        );
+        if !names.is_empty() {
+            names.insert(base.set.set_name);
+        }
+    }
+    // The chips gave this set, and not the name of the archive.
+    if let Some(game) = registry.game(set)
+        && base.is_none_or(|base| !std::ptr::eq(base, game))
+    {
+        for game in other_discs(registry, game) {
+            names.insert(game.set.set_name);
+            names.extend(game.set.archive_parent.or(game.set.parent));
+        }
+    }
     if names.is_empty() {
         return Vec::new();
     }
-    names.push(base.set.set_name);
     let root = path.parent().unwrap_or(Path::new(""));
     std::iter::once(root.to_owned())
         .chain(names.into_iter().map(|name| root.join(name)))
         .filter(|folder| folder.is_dir())
         .collect()
+}
+
+/// The sets among which `by_disc` chose this one, itself included. Empty when
+/// the chips alone name it. Reads no archive.
+fn other_discs(registry: &'static DriverRegistry, game: &GameDef) -> Vec<&'static GameDef> {
+    let Ok(chips) = registry.resolve(game.set) else {
+        return Vec::new();
+    };
+    if chips.disks.is_empty() {
+        return Vec::new();
+    }
+    let same = |g: &&GameDef| {
+        let layout = registry.resolve(g.set);
+        layout.is_ok_and(|layout| layout.loads() == chips.loads())
+    };
+    let sets = registry.games.iter().filter(same).collect::<Vec<_>>();
+    if sets.len() > 1 { sets } else { Vec::new() }
 }
 
 /// Find children with all required game sockets in a named parent.
@@ -482,7 +540,8 @@ fn complete(pool: &Pool, loads: &[Load]) -> bool {
 }
 
 /// Resolve a game in a named folder, split set, merged archive or self-contained set.
-/// A selection must be the container game or a descendant.
+/// A selection must be the container game, a descendant, or a set that differs
+/// from it only in the disc.
 ///
 /// # Errors
 /// A refused marker, unknown selection, missing or mismatching member or disk,
@@ -515,6 +574,9 @@ pub fn resolve(
     if let Some(base) = base
         && game.set.archive_parent != Some(base.set.set_name)
         && !layout.sets.iter().any(|s| s.set_name == base.set.set_name)
+        && !other_discs(registry, base)
+            .iter()
+            .any(|g| std::ptr::eq(*g, game))
     {
         return Err(Error::UnknownSet(game.set.set_name.into()));
     }

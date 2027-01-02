@@ -133,7 +133,8 @@ fn a_sprite_mirrors_clips_and_goes_behind_the_tunnel() {
     assert_eq!(pixel(&board, 47, 100), GREEN);
     assert_eq!(pixel(&board, 48, 100), BLUE);
     assert_eq!(pixel(&board, 239, 191), BLACK);
-    assert_eq!(pixel(&board, 2, 190), BLACK);
+    assert_eq!(pixel(&board, 3, 190), BLUE);
+    assert_eq!(pixel(&board, 4, 190), BLACK);
     assert_eq!(pixel(&board, 32, 103), GREEN);
     assert_eq!(pixel(&board, 32, 104), RED);
     assert_eq!(pixel(&board, 40, 104), GREEN);

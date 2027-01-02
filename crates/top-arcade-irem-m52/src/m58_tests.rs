@@ -148,6 +148,8 @@ fn a_sprite_has_two_blocks_and_the_first_is_in_front() {
 #[test]
 fn the_panel_covers_the_right_edge_until_it_is_hidden() {
     let mut board = boot(&[0x76]);
+    // `boot` hides the panel.
+    put(&mut board, 0xa800, &[0]);
     // Green cells below the panel, and a sprite.
     for cell in 0..32 {
         put(&mut board, 0x8080 + cell * 2, &[2, 0]);
