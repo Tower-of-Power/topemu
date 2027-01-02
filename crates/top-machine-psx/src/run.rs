@@ -254,8 +254,8 @@ pub trait PsxExt {
     fn psx_move_lid(&mut self, action: LidAction) -> Result<Result<(), LidError>, StateError>;
 
     /// Runs to the exclusive target and gives picture and sound to `output`
-    /// (crate notes 13 to 15). What the machine makes beyond the target,
-    /// before it stops, comes with it. A frame of the disc that the host
+    /// (crate note 14). What the machine makes beyond the target, before it
+    /// stops, comes with it. A frame of the disc that the host
     /// cannot read ends the run early, at a cut (crate note 18).
     fn run_psx_with_output<X: Exec>(
         &mut self,

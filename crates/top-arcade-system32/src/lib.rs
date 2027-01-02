@@ -235,6 +235,19 @@ impl Board {
         }
     }
 
+    /// The cuts of the waiting loops are on.
+    #[must_use]
+    pub const fn balanced(&self) -> bool {
+        self.main.finds_turns()
+    }
+
+    /// Turn the cuts of the waiting loops in [`Self::play`] on or off at any
+    /// cut. They are off at first. The guest cannot tell, and the choice is
+    /// never saved.
+    pub fn set_balanced(&mut self, on: bool) {
+        self.main.find_turns(on);
+    }
+
     /// Advance crystal ticks and give only the output samples. See `play.rs`.
     pub fn play(&mut self, ticks: u64, emit: impl FnMut(u64, [i16; 2])) {
         play::run(self, ticks, emit);

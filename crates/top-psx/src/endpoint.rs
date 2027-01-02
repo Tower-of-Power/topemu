@@ -21,10 +21,11 @@
 //!    each round and after each access.
 //! 5. The controller port talks to the endpoint in whole bytes. A device that
 //!    follows the clock line makes the edges itself, from the start of the
-//!    byte and the length of a bit (`top_psx::sio0_pins` has them).
+//!    byte and the length of a bit ([`crate::sio0_pins`] has them).
 
-use top_psx::{Device, MemoryProfile, Region};
 use top_r3000::Width;
+
+use crate::{Device, MemoryProfile, Region};
 
 /// The part of a 32-bit register that a narrow load sees.
 #[must_use]

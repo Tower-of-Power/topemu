@@ -40,7 +40,7 @@
 | `top-psx-spu` | chip | voices, ADPCM, Gaussian interpolation, envelopes, noise, pitch modulation, reverb, capture buffers, IRQ address, transfer FIFO. |
 | `top-mdec` | chip | run-length decode, dequantisation, inverse transform, colour conversion, the command state machine. |
 | `top-psx-cdc` | chip | host register banks and FIFOs, the command state machine, drive mechanics (spin, seek, read, play), XA filter and ADPCM decoder, subchannel Q, licence report. Depends on `top-disc`. |
-| `top-psx` | family | memory map and bus decode, memory control, interrupt controller, DMA, timers, the two serial ports, controller and memory card devices, expansion connectors, console profiles, the clock tree, the firmware table. |
+| `top-psx` | family | memory map and bus decode, memory control, interrupt controller, DMA, timers, the two serial ports, controller and memory card devices, expansion connectors, console profiles, the clock tree, the firmware table, and the common board that joins them to the graphics, sound and motion chips (ADR-0053, amended 2027-01-01). |
 | `top-machine-psx` | machine | assembly on the kernel: scheduling, state, session hooks, video and audio out, media and peripheral attachment. |
 
 Pattern sources: `top-v810` for a CPU crate that depends only on `top-state`;
@@ -329,7 +329,7 @@ The regression `a_list_waits_for_drawing_before_fetching_a_rewritten_link`
 uses a synthetic list. It checks both sides of the last drawing clock and
 the distinction between the last word arriving and its draw finishing.
 The timing contract is in `top-psx-gpu`, notes 26–28, and
-`top-machine-psx`, note 9. The costs follow D6. Measurements on the two
+`top_psx::board`, note 9. The costs follow D6. Measurements on the two
 GPU generations are still open (U-4521, U-4524).
 
 For the retail check, set `PSX_BIOS` to that firmware and run the ignored

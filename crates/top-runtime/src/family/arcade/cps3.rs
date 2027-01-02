@@ -242,7 +242,7 @@ mod tests {
     }
 
     #[test]
-    fn only_cps3_sets_offer_balanced_and_start_in_it() {
+    fn cps3_sets_offer_balanced_and_start_in_it() {
         use ExecutionProfile::{Exact, Play};
         use top_content::arcade::MARKER;
         use top_families::System::Arcade;

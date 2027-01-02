@@ -737,14 +737,17 @@ fn cps3_speculation_does_not_confirm_a_cabinet_cartridge_or_flash_write() {
 
 /// Balanced is a host choice: a state saved in one profile continues in the
 /// other, and the profile that runs is the one chosen last.
-#[test]
-fn cps3_balanced_keeps_picture_sound_state_and_identity() {
+fn balanced_keeps_picture_sound_state_and_identity(
+    boot: impl Fn() -> ArcadeSession,
+    console: u32,
+    second_player: u32,
+) {
     use ExecutionProfile::{Exact, Fast, Play};
     let press = |session: &mut ArcadeSession| {
-        push(session, device(DevicePath::CONSOLE, 64 | 512)).unwrap();
-        push(session, device(DevicePath::port(1), 0x210)).unwrap();
+        push(session, device(DevicePath::CONSOLE, console)).unwrap();
+        push(session, device(DevicePath::port(1), second_player)).unwrap();
     };
-    let mut model = cps3_session();
+    let mut model = boot();
     run(&mut model, 1);
     let start = model.save_named_slot("start").unwrap();
     let first = run(&mut model, 2).frames;
@@ -755,7 +758,7 @@ fn cps3_balanced_keeps_picture_sound_state_and_identity() {
     assert_eq!(model.execution(), Some(ExecutionReport::EXACT));
 
     for (before, after) in [(Play, Exact), (Exact, Play), (Play, Play)] {
-        let mut session = cps3_session();
+        let mut session = boot();
         session
             .load_state(StateContext::File, StateSource::Bytes(&start))
             .unwrap();
@@ -785,6 +788,17 @@ fn cps3_balanced_keeps_picture_sound_state_and_identity() {
     model.reset(ResetKind::Soft).unwrap();
     run(&mut model, 1);
     assert_eq!(model.execution(), Some(BALANCED));
+}
+
+#[test]
+fn cps3_balanced_is_the_same_machine() {
+    balanced_keeps_picture_sound_state_and_identity(cps3_session, 64 | 512, 0x210);
+}
+
+/// The program halts, so Balanced passes the wait for each interrupt.
+#[test]
+fn system32_balanced_is_the_same_machine() {
+    balanced_keeps_picture_sound_state_and_identity(|| synthetic("spidmanu"), 0xf0f, 2);
 }
 
 #[test]
