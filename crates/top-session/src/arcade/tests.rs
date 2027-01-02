@@ -684,6 +684,78 @@ fn cps3_speculation_does_not_confirm_a_cabinet_cartridge_or_flash_write() {
     );
 }
 
+/// An installation writes flash in almost every frame, and one copy reads all
+/// of it. So the first write goes to the set at once and the next ones wait.
+#[test]
+fn cps3_flash_copies_keep_their_distance_and_lose_no_write() {
+    let revision = |session: &ArcadeSession| {
+        let ArcadeMachine::Cps3(board) = session.system.machine() else {
+            panic!("a CPS-3 cabinet");
+        };
+        board.flash_revision()
+    };
+    // The program writes its cell again after each reset.
+    let write_again = |session: &mut ArcadeSession| {
+        session.reset(ResetKind::Soft).unwrap();
+        run(session, 1);
+    };
+    let mut session = cps3_session();
+    run(&mut session, 1);
+    let first = revision(&session);
+    assert_eq!(session.flash_revision, first);
+    assert_eq!(
+        (session.simms.rest, session.simms.waits),
+        (SIMM_REST, false)
+    );
+
+    session.simms.rest = 4;
+    write_again(&mut session);
+    let second = revision(&session);
+    assert_ne!(second, first);
+    for _ in 0..2 {
+        assert!(session.simms.waits);
+        assert_eq!(session.flash_revision, first);
+        run(&mut session, 1);
+    }
+    run(&mut session, 1);
+    assert_eq!(session.flash_revision, second);
+    assert_eq!(
+        (session.simms.rest, session.simms.waits),
+        (SIMM_REST, false)
+    );
+
+    // A commit takes what waits, but never from a speculative machine.
+    write_again(&mut session);
+    let here = session.save_bytes(StateContext::SameInstance).unwrap();
+    let mut pcm = Pcm::default();
+    let mut out = FrameOutputs {
+        video: VideoOut::None,
+        audio: &mut pcm,
+        effects: &mut NoEffects,
+    };
+    let speculative = RunControl {
+        phase: ExecutionPhase::Speculative,
+        ..RETAINED
+    };
+    assert_eq!(
+        session.run_frame(speculative, &mut out),
+        RunOutcome::FrameDone
+    );
+    session.settle_saves();
+    assert_eq!(session.flash_revision, second);
+    session
+        .load_state(StateContext::SameInstance, StateSource::Bytes(&here))
+        .unwrap();
+    session.settle_saves();
+    assert_eq!(session.flash_revision, revision(&session));
+    assert!(!session.simms.waits);
+
+    // Without a new write there is nothing to take.
+    session.simms.rest = 9;
+    session.settle_saves();
+    assert_eq!(session.simms.rest, 9);
+}
+
 /// Balanced is a host choice: a state saved in one profile continues in the
 /// other, and the profile that runs is the one chosen last.
 fn balanced_keeps_picture_sound_state_and_identity(

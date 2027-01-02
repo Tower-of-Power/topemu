@@ -130,6 +130,23 @@ fn picture_aspect(board: BoardId, width: u16, height: u16) -> Ratio {
     }
 }
 
+/// Confirmed frames from one copy of the CPS-3 flash to the next. One copy reads
+/// all 80 MiB, and an installation from disc writes in almost every frame. The
+/// save thread writes a file that keeps changing every three seconds, so a
+/// shorter time gives it nothing.
+const SIMM_REST: u8 = 180;
+
+/// When the CPS-3 flash goes to the save set. A host choice, in no state.
+#[derive(Default)]
+struct SimmCopy {
+    /// Confirmed frames until the next copy can be made.
+    rest: u8,
+    /// A confirmed write is not in the set yet.
+    waits: bool,
+    /// The machine is ahead of its last confirmed cut.
+    ahead: bool,
+}
+
 pub struct ArcadeSession {
     system: System<Arcade>,
     recovery: Box<Slot<ArcadeMachine>>,
@@ -140,6 +157,7 @@ pub struct ArcadeSession {
     pause: PauseHandle,
     saves: SaveSet,
     flash_revision: u64,
+    simms: SimmCopy,
     history: Option<state::Timeline>,
     debugger: debug::Debugger,
     dips: Vec<u8>,
@@ -307,6 +325,7 @@ impl ArcadeSession {
             pause: PauseHandle::default(),
             saves,
             flash_revision,
+            simms: SimmCopy::default(),
             history: None,
             debugger,
             dips: dips.to_vec(),
@@ -393,7 +412,17 @@ impl ArcadeSession {
         self.save_media(Some(lineage));
     }
 
+    /// Gives the save set the confirmed flash writes that still wait for
+    /// their copy. Does nothing at a cut that is not confirmed.
+    pub fn settle_saves(&mut self) {
+        if self.simms.waits && !self.simms.ahead {
+            self.simms.rest = 0;
+            self.save_media(None);
+        }
+    }
+
     fn save_media(&mut self, restored: Option<Lineage>) {
+        self.simms.ahead = false;
         if restored == Some(Lineage::Retained) {
             return;
         }
@@ -418,9 +447,13 @@ impl ArcadeSession {
             if let Some(fram) = board.fram() {
                 record(CPS3_FRAM, fram);
             }
-            if restored.is_some() || self.flash_revision != board.flash_revision() {
+            let changed = self.flash_revision != board.flash_revision();
+            self.simms.rest = self.simms.rest.saturating_sub(1);
+            self.simms.waits = restored.is_none() && changed && self.simms.rest != 0;
+            if restored.is_some() || changed && !self.simms.waits {
                 record(CPS3_SIMMS, &board.simms());
                 self.flash_revision = board.flash_revision();
+                self.simms.rest = SIMM_REST;
             }
         }
         if let ArcadeMachine::Atomiswave(board) = machine
@@ -638,7 +671,9 @@ impl CoreSession for ArcadeSession {
                 frames: pcm,
             });
         }
-        if ctl.phase != ExecutionPhase::Speculative {
+        if ctl.phase == ExecutionPhase::Speculative {
+            self.simms.ahead = true;
+        } else {
             self.save_media(None);
         }
         let cut = self.cut();
@@ -673,6 +708,10 @@ impl CoreSession for ArcadeSession {
         let StateSource::Bytes(bytes) = src else {
             return Err(StateError::Unsupported);
         };
+        // The load compares its media with the last confirmed ones.
+        if ctx != StateContext::SameInstance {
+            self.settle_saves();
+        }
         self.load_bytes(ctx, bytes)
     }
 
