@@ -122,7 +122,6 @@ const LISTED: DriverRegistry = DriverRegistry {
         naomi_carts::mask::TOYFIGHT.game,
         naomi_carts::mask::VTENNIS.game,
         naomi_carts::mask::SGTETRIS.game,
-        naomi_carts::mask::SAMBA.game,
         naomi_carts::mask::VONOT.game,
         naomi_carts::mask::SLASHO.game,
         naomi_carts::mask::CSMASH.game,

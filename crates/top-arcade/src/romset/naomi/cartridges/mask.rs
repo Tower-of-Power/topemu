@@ -111,41 +111,6 @@ pub const SGTETRIS: CartridgeSet = CartridgeSet {
     },
 };
 
-/// Samba De Amigo (Rev B) (\[1] `:6666`, `:11702`). `840-0020`.
-#[rustfmt::skip]
-pub const SAMBA: CartridgeSet = CartridgeSet {
-    cipher: Some(CipherChip { label: "317-0270-COM", key: 0x280a_8b5d }),
-    game: GameDef {
-        title: "Samba De Amigo (Rev B)",
-        driver: &DRIVER,
-        set: &RomSetDef {
-            bios_sets: &["naomi"],
-            regions: &[cart_m2_region(16), cart_serial_region()],
-            entries: &[
-                program("epr-22966b.ic22", 0x8931_16b8, b"35cb4f40690ff21af5ab7cc5adbc53228d6fb0b3"),
-                data("mpr-22950.ic1", 1, 0x16de_e15c, b"b46849e492756ff406bf8956303472255fcf55a5"),
-                data("mpr-22951.ic2", 2, 0xf509_496f, b"41281576f7d58c8ede9c0a89bfd46a98d5b97033"),
-                data("mpr-22952.ic3", 3, 0xfb9b_3ef0, b"e9d44b673c273e97445a12186496a0594e291542"),
-                data("mpr-22953.ic4", 4, 0x0720_7ce0, b"b802bb4e78f3737a4e333f819b9a4e0249037288"),
-                data("mpr-22954.ic5", 5, 0xc8e7_97d1, b"fadbd1e24882787634229003245293ce79ba2617"),
-                data("mpr-22955.ic6", 6, 0x064e_f007, b"8325f9aa537ce329e71dce2b588a3d4fc176c37b"),
-                data("mpr-22956.ic7", 7, 0xfe8f_2964, b"3a33162f797cd93b7dbb313b531215e340719110"),
-                data("mpr-22957.ic8", 8, 0x7484_2c01, b"b02884925270edb66831ab502a0aa2f9430adc9f"),
-                data("mpr-22958.ic9", 9, 0xb1ea_d447, b"06b848eb7f592763768050a1ae82b4cac9499684"),
-                data("mpr-22959.ic10", 10, 0xd32d_7983, b"86a9e5eae4598b6998f0ea578d6152e66c1a0df1"),
-                data("mpr-22960.ic11", 11, 0x6c3b_228e, b"782c0fda106222be75b1973586c8bf78fd2186e7"),
-                data("mpr-22961.ic12s", 12, 0xd6d2_6a8d, b"7d416f8ac9fbbeb9bfe217ccc8eccf1644511110"),
-                data("mpr-22962.ic13s", 13, 0xc2f4_1101, b"0bf87cbffb7d6a5ab32543cef56c9759f475419a"),
-                data("mpr-22963.ic14s", 14, 0xa53e_9919, b"d81eb79bc706f85ebfbc56a9b2889ae62d629e8e"),
-                data("mpr-22964.ic15s", 15, 0xf581_d5a3, b"8cf769f5b0a48951246bb60e9cf58232bcee7bc8"),
-                data("mpr-22965.ic16s", 16, 0x8f7b_fa8a, b"19f137b1552978d232785c4408805b71835585c6"),
-                SERIAL,
-            ],
-            ..RomSetDef::empty("samba")
-        },
-    },
-};
-
 /// Cyber Troopers Virtual-On: Oratorio Tangram M.S.B.S. ver 5.66 2000 Edition (\[1] `:8334`, `:11716`). `840-0028`.
 #[rustfmt::skip]
 pub const VONOT: CartridgeSet = CartridgeSet {
