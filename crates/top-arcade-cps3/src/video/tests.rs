@@ -235,7 +235,7 @@ fn change(v: &mut Video, r: &mut Random, flash: &Storage, at: u64) {
             register(v, 0x82, 9, at);
             register(v, 0x82, 8, at);
             // Finish the capture, or the engine refuses the next one.
-            let _ = v.complete(at + crate::CLOCK, flash, &mut |_, _| ());
+            let _ = v.complete(at + crate::CLOCK, 0, flash, &mut |_, _| ());
         }
         5 => {
             let group = 16 * r.index(3);
@@ -260,7 +260,7 @@ fn change(v: &mut Video, r: &mut Random, flash: &Storage, at: u64) {
         _ => {
             // Raw data through the transfer engine, one byte for each beat.
             v.grant(at, 1);
-            let _ = v.complete(at + crate::CLOCK, flash, &mut |_, _| ());
+            let _ = v.complete(at + crate::CLOCK, 0, flash, &mut |_, _| ());
         }
     }
 }
@@ -489,4 +489,76 @@ fn composed_lines_match_one_composition_per_dot_under_live_changes() {
     for seed in 1..=8 {
         compare(seed * 0x9e37_79b9, seed % 4 == 0);
     }
+}
+
+/// Short commands close to the list, so that some write over it.
+fn command_list(v: &mut Video, r: &mut Random) {
+    const LIST: usize = 0x400;
+    for i in 0..r.index(12) {
+        let mode = [0, 0, 2, 3, 4, 7][r.index(6)];
+        let words = [
+            (mode << 21) | r.next(4),
+            r.next(0x100),
+            0x20_0000 + r.next(0x700),
+        ];
+        for (j, word) in words.into_iter().enumerate() {
+            put(v, 0x0410_0000 + LIST + 12 * i + 4 * j, word, 0);
+        }
+        put(v, 0x0410_0000 + LIST + 12 * (i + 1), 1 << 24, 0);
+    }
+    register(v, 0x96, 0x100, 0);
+    register(v, 0x98, 64, 0);
+}
+
+/// The search ahead has to hold for every state on the way. It is of no use
+/// unless the first one often finds the exact edge.
+#[test]
+fn no_transfer_ends_before_the_edge_that_the_search_gives() {
+    let mut r = Random(0x5280);
+    let chips = (0..2)
+        .map(|chip| {
+            let mut bytes = vec![0; crate::CHIP_BYTES];
+            bytes[..0x800].fill_with(|| [r.byte(), 0, 1][r.index(3)]);
+            crate::Chip {
+                slot: 3,
+                chip,
+                bytes: bytes.into_boxed_slice(),
+            }
+        })
+        .collect();
+    let flash = Storage::new(chips, false).unwrap();
+    let mut v = Video::new();
+    let (mut ends, mut exact) = (0, 0);
+    for _ in 0..400 {
+        v.regs.dma = dma::Engine::IDLE;
+        command_list(&mut v, &mut r);
+        if r.next(2) == 0 {
+            register(&mut v, 0xac, 1 + u16::from(r.byte()), 0);
+            register(&mut v, 0xae, 2, 0);
+        }
+        let mut at = 0;
+        let (mut quiet, mut opening) = (0, None);
+        for _ in 0..3000 {
+            if !v.waiting() {
+                break;
+            }
+            if opening.is_none() {
+                opening = Some(v.quiet_until(at, u64::MAX / 2, 1));
+            }
+            let until = at + u64::from(r.next(2000));
+            quiet = quiet
+                .max(v.quiet_until(at, until, 1))
+                .max(opening.unwrap_or(0));
+            v.grant(at, 1);
+            at += crate::CLOCK;
+            if v.complete(at, 0, &flash, &mut |_, _| ())[1].is_some() {
+                assert!(at >= quiet, "a transfer ends at {at}, not from {quiet}");
+                ends += 1;
+                exact += u32::from(opening == Some(at));
+                (quiet, opening) = (0, None);
+            }
+        }
+    }
+    assert!(ends > 400, "{ends} transfers");
+    assert!(exact * 8 > ends, "{exact} exact of {ends}");
 }

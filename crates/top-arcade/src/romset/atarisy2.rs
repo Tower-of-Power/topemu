@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Atari System 2 sets. Socket facts only, single-source, MAME
 //! 7b4d4c14e943847628522d5b9ea053600ac4faf1, src/mame/atari/atarisy2.cpp:
-//! 1315-1440 (sockets of Paperboy), 1937-2625 (sockets of the Sprint games)
-//! and 3271-3330 (small program ROMs).
+//! 1315-1440 (sockets of Paperboy), 1529-1936 (sockets of 720 Degrees),
+//! 1937-2625 (sockets of the Sprint games), 2626-3260 (sockets of APB) and
+//! 3271-3330 (small program ROMs).
 //! See docs/research/atari-system-2/README.md.
 //!
 //! The program region keeps the layout of the board: the fixed half of the
@@ -471,6 +472,316 @@ pub const CSPRINTS1: RomSetDef = RomSetDef {
         mirror(MainCpu, 0x2_0000, 0x8000),
     ],
     ..RomSetDef::empty("csprints1")
+};
+
+const SKATE_REGIONS: &[RomRegion] = &[
+    region(MainCpu, 0x9_0000, 0),
+    region(AudioCpu, 0x1_0000, 0),
+    region(Graphics, 0x4_0000, 0),
+    region(SPRITES, 0x10_0000, 0),
+    region(CHARACTERS, 0x4000, 0),
+    region(NvramDefault, 0x200, 0xff),
+];
+
+#[rustfmt::skip]
+pub const SEVEN20: RomSetDef = RomSetDef {
+    regions: SKATE_REGIONS,
+    entries: &[
+        socket(MainCpu, 0x0_8000, 0x4000, Byte16Low, "136047-3126.7lm", 0x43ab_d367, b"bb58c42f25ef0ee5357782652e9e2b28df0ba82e"),
+        socket(MainCpu, 0x0_8000, 0x4000, Byte16High, "136047-3127.7mn", 0x772e_1e5b, b"1ee9b6bd7b2a5e4866b7157db95ee38b53f5c4ce"),
+        socket(MainCpu, 0x1_0000, 0x1_0000, Byte16Low, "136047-3128.6fh", 0xbf6f_425b, b"22732465959c2d30383523e0354b8d3759963765"),
+        socket(MainCpu, 0x1_0000, 0x1_0000, Byte16High, "136047-4131.6mn", 0x2ea8_a20f, b"927f464e7da540221e341524581cb7bc65e1a31e"),
+        socket(MainCpu, 0x3_0000, 0x1_0000, Byte16Low, "136047-1129.6hj", 0xeabf_0b01, b"aaf5ab31b63c6ba414f0d4c95bbbebcceedd1ae4"),
+        socket(MainCpu, 0x3_0000, 0x1_0000, Byte16High, "136047-1132.6p", 0xa24f_333e, b"e4bfa4c670bfb375118d5774f1dbe848e39e6460"),
+        socket(MainCpu, 0x5_0000, 0x1_0000, Byte16Low, "136047-1130.6k", 0x93fb_a845, b"4de5867272af63be696855f2a4dff99476b213ad"),
+        socket(MainCpu, 0x5_0000, 0x1_0000, Byte16High, "136047-1133.6r", 0x53c1_77be, b"a60c81899944e0dda9886e6697edc4d9309ca8f4"),
+        socket(AudioCpu, 0x0_4000, 0x4000, Raw, "136047-2134.2a", 0x0db4_ca28, b"71c2e0eee0eee418bdd2f806bd6ce5ae1c72bf69"),
+        socket(AudioCpu, 0x0_8000, 0x4000, Raw, "136047-1135.2b", 0xb1f1_57d0, b"26355324d49baa02acb777940d7f49d074a75fe5"),
+        socket(AudioCpu, 0x0_c000, 0x4000, Raw, "136047-2136.2cd", 0x00b0_6bec, b"cd771eea329e0f6ab5bff1035f931800cc5da545"),
+        socket(Graphics, 0x0_0000, 0x8000, Raw, "136047-1121.6a", 0x7adb_5f9a, b"8b4dba6c7ecd9d1c03c5d87326b5971ad1cb8863"),
+        socket(Graphics, 0x0_8000, 0x8000, Raw, "136047-1122.6b", 0x41b6_0141, b"a426a0a5f6d4b500571731b3ce5ce8acb5e1db92"),
+        socket(Graphics, 0x1_0000, 0x8000, Raw, "136047-1123.7a", 0x5018_81d5, b"f38b13774c45eb5b48c87c4410afe4bd311cf3c7"),
+        socket(Graphics, 0x1_8000, 0x8000, Raw, "136047-1124.7b", 0x096f_2574, b"6b59ff9a89a93c39c18011a0ac7043457617f336"),
+        socket(Graphics, 0x2_0000, 0x8000, Raw, "136047-1117.6c", 0x5a55_f149, b"9dbee28a0bc8ec0d3936d61b7359cb63f4860fff"),
+        socket(Graphics, 0x2_8000, 0x8000, Raw, "136047-1118.6d", 0x9bb2_429e, b"80655839e5f53aea19115d83bf395b4f70997edc"),
+        socket(Graphics, 0x3_0000, 0x8000, Raw, "136047-1119.7d", 0x8f7b_20e5, b"9f0928a442f63c66350e66b35b1503fe4f9d8e33"),
+        socket(Graphics, 0x3_8000, 0x8000, Raw, "136047-1120.7c", 0x46af_6d35, b"c3c2b131245f1231839b3649c117bf5bbace0641"),
+        socket(SPRITES, 0x2_0000, 0x8000, Raw, "136047-1109.6t", 0x0a46_b693, b"77a743816663a8b8fe6bd9aa2dd0a4e570071068"),
+        more(SPRITES, 0x0_0000, 0x8000),
+        socket(SPRITES, 0x2_8000, 0x8000, Raw, "136047-1110.6sr", 0x457d_7e38, b"9ac8e5b49e8f61cb8ce4d739462d17049c966a5d"),
+        more(SPRITES, 0x0_8000, 0x8000),
+        socket(SPRITES, 0x3_0000, 0x8000, Raw, "136047-1111.6p", 0xffad_0a5b, b"127502a256e31c3fca92323544129ec8fcabacb8"),
+        more(SPRITES, 0x1_0000, 0x8000),
+        socket(SPRITES, 0x3_8000, 0x8000, Raw, "136047-1112.6n", 0x0666_4580, b"2173536af27d9af5b506997a5bbcfd5a40e2023a"),
+        more(SPRITES, 0x1_8000, 0x8000),
+        socket(SPRITES, 0x6_0000, 0x8000, Raw, "136047-1113.6m", 0x7445_dc0f, b"cfaa535a4a81a00d0cf47ca3e89625e12abde0f5"),
+        more(SPRITES, 0x4_0000, 0x8000),
+        socket(SPRITES, 0x6_8000, 0x8000, Raw, "136047-1114.6l", 0x23ea_ceb0, b"8206da45d09b03c51d5c41fdbe964fec0e399837"),
+        more(SPRITES, 0x4_8000, 0x8000),
+        socket(SPRITES, 0x7_0000, 0x8000, Raw, "136047-1115.6kj", 0x0cc8_de53, b"656fc4011e6ea362f706048a36e99ff31ecbf7cc"),
+        more(SPRITES, 0x5_0000, 0x8000),
+        socket(SPRITES, 0x7_8000, 0x8000, Raw, "136047-1116.6jh", 0x2d8f_1369, b"d35fc5f6733c83d59b0029eb6ee3945e22f0d13b"),
+        more(SPRITES, 0x5_8000, 0x8000),
+        socket(SPRITES, 0xa_0000, 0x8000, Raw, "136047-1101.5t", 0x2ac7_7b80, b"cae6de4ef8a3cf5fb370c0178f734332369e17da"),
+        more(SPRITES, 0x8_0000, 0x8000),
+        socket(SPRITES, 0xa_8000, 0x8000, Raw, "136047-1102.5sr", 0xf19c_3b06, b"12e2194e5cc9604f02bad03dd6f62bba7f459e73"),
+        more(SPRITES, 0x8_8000, 0x8000),
+        socket(SPRITES, 0xb_0000, 0x8000, Raw, "136047-1103.5p", 0x78f9_ab90, b"c531e264edaacf61abfbdc8f15b1b47e85a4cdf0"),
+        more(SPRITES, 0x9_0000, 0x8000),
+        socket(SPRITES, 0xb_8000, 0x8000, Raw, "136047-1104.5n", 0x77ce_4a7f, b"5c4a6fb01bd744f17cbacc3087c4bdb5e3bfe475"),
+        more(SPRITES, 0x9_8000, 0x8000),
+        socket(SPRITES, 0xe_0000, 0x8000, Raw, "136047-1105.5m", 0xbef5_a025, b"5cfe82f1ef2dd95cc5fa317bd59f69c4cd69fdd2"),
+        more(SPRITES, 0xc_0000, 0x8000),
+        socket(SPRITES, 0xe_8000, 0x8000, Raw, "136047-1106.5l", 0x92a1_59c8, b"bc4f06eb666967ac726b7f85719d2fcd74e3b573"),
+        more(SPRITES, 0xc_8000, 0x8000),
+        socket(SPRITES, 0xf_0000, 0x8000, Raw, "136047-1107.5kj", 0x0a94_a3ef, b"7dec8c768d0673ab3c8211f19b17674531dda308"),
+        more(SPRITES, 0xd_0000, 0x8000),
+        socket(SPRITES, 0xf_8000, 0x8000, Raw, "136047-1108.5jh", 0x9815_eda6, b"89a80c67f4b3426e7516cd1179d5712779ef5db7"),
+        more(SPRITES, 0xd_8000, 0x8000),
+        socket(CHARACTERS, 0x0_0000, 0x4000, Raw, "136047-1125.4t", 0x6b7e_2328, b"cc9a315ccafe7228951b7c32cf3b31caa89ae7d3"),
+        socket(NvramDefault, 0x0_0000, 0x0200, Raw, "720-eeprom.bin", 0xcfe1_c24e, b"5f7623b0a2ff0d99ffa8e6420a5bc03e0c55250d"),
+    ],
+    ..RomSetDef::empty("720")
+};
+
+#[rustfmt::skip]
+pub const SEVEN20R3: RomSetDef = RomSetDef {
+    parent: Some("720"),
+    entries: &[
+        socket(MainCpu, 0x0_8000, 0x4000, Byte16Low, "136047-2126.7lm", 0xd07e_731c, b"0ea742c14702f386fdbaf9a51b3a3439c2bc2f6b"),
+        socket(MainCpu, 0x0_8000, 0x4000, Byte16High, "136047-2127.7mn", 0x2d19_116c, b"6f86b735b2c685f51d43c7b290c3fd245daa032c"),
+        socket(MainCpu, 0x1_0000, 0x1_0000, Byte16Low, "136047-2128.6fh", 0xedad_0bc0, b"9e50776221e25573ef6e072e604a52323bc0cef4"),
+        socket(MainCpu, 0x1_0000, 0x1_0000, Byte16High, "136047-3131.6mn", 0x704d_c925, b"ca0e0eb6826ca30e1ba2e67132ab7496b61abc37"),
+        socket(AudioCpu, 0x0_4000, 0x4000, Raw, "136047-1134.2a", 0x09a4_18c2, b"017491bbcd0def695a23ab17b1e4fbd1fdf4d5d1"),
+        socket(AudioCpu, 0x0_c000, 0x4000, Raw, "136047-1136.2cd", 0xdad4_0e6d, b"a94bc1b5f0a5218e9e44cd32f2ca6268b48072c2"),
+    ],
+    ..RomSetDef::empty("720r3")
+};
+
+#[rustfmt::skip]
+pub const SEVEN20R2: RomSetDef = RomSetDef {
+    parent: Some("720"),
+    entries: &[
+        socket(MainCpu, 0x0_8000, 0x4000, Byte16Low, "136047-2126.7lm", 0xd07e_731c, b"0ea742c14702f386fdbaf9a51b3a3439c2bc2f6b"),
+        socket(MainCpu, 0x0_8000, 0x4000, Byte16High, "136047-2127.7mn", 0x2d19_116c, b"6f86b735b2c685f51d43c7b290c3fd245daa032c"),
+        socket(MainCpu, 0x1_0000, 0x1_0000, Byte16Low, "136047-2128.6fh", 0xedad_0bc0, b"9e50776221e25573ef6e072e604a52323bc0cef4"),
+        socket(MainCpu, 0x1_0000, 0x1_0000, Byte16High, "136047-2131.6mn", 0xbfdd_95a4, b"0d07a5401706b0df01f8797962c61866043db88c"),
+        socket(AudioCpu, 0x0_4000, 0x4000, Raw, "136047-1134.2a", 0x09a4_18c2, b"017491bbcd0def695a23ab17b1e4fbd1fdf4d5d1"),
+        socket(AudioCpu, 0x0_c000, 0x4000, Raw, "136047-1136.2cd", 0xdad4_0e6d, b"a94bc1b5f0a5218e9e44cd32f2ca6268b48072c2"),
+    ],
+    ..RomSetDef::empty("720r2")
+};
+
+#[rustfmt::skip]
+pub const SEVEN20R1: RomSetDef = RomSetDef {
+    parent: Some("720"),
+    entries: &[
+        socket(MainCpu, 0x0_8000, 0x4000, Byte16Low, "136047-1126.7lm", 0xf0ef_298a, b"5bbb84666333cd81ef3c5ffe7ad75a768c2af9aa"),
+        socket(MainCpu, 0x0_8000, 0x4000, Byte16High, "136047-1127.7mn", 0x57e4_9398, b"511310ff83067f62532894617c6a7de29807f265"),
+        socket(MainCpu, 0x1_0000, 0x1_0000, Byte16Low, "136047-1128.6fh", 0x2884_dcff, b"4a41a5064137673353ac6000d1435742f7b394c3"),
+        socket(MainCpu, 0x1_0000, 0x1_0000, Byte16High, "136047-1131.6mn", 0x94c8_195e, b"93840665e7ed5ceeb4d58ae11713263791f96b6f"),
+        socket(AudioCpu, 0x0_4000, 0x4000, Raw, "136047-1134.2a", 0x09a4_18c2, b"017491bbcd0def695a23ab17b1e4fbd1fdf4d5d1"),
+        socket(AudioCpu, 0x0_c000, 0x4000, Raw, "136047-1136.2cd", 0xdad4_0e6d, b"a94bc1b5f0a5218e9e44cd32f2ca6268b48072c2"),
+    ],
+    ..RomSetDef::empty("720r1")
+};
+
+#[rustfmt::skip]
+pub const SEVEN20G: RomSetDef = RomSetDef {
+    parent: Some("720"),
+    entries: &[
+        socket(MainCpu, 0x0_8000, 0x4000, Byte16Low, "136047-3226.7lm", 0x472b_e9aa, b"4635df889d4e5b798074950ebb433c3f101a414d"),
+        socket(MainCpu, 0x0_8000, 0x4000, Byte16High, "136047-2227.7mn", 0xc628_fcc9, b"ed8194e10a6d66216b4977be77a197f7f9918899"),
+        socket(MainCpu, 0x1_0000, 0x1_0000, Byte16Low, "136047-3228.6fh", 0x10bb_bce7, b"cc23c606151ae7a49eef051c8e0649230902e705"),
+        socket(MainCpu, 0x1_0000, 0x1_0000, Byte16High, "136047-4231.6mn", 0xc291_88b0, b"8f9098719fb007298571ff6430bda4b757368f1c"),
+        socket(CHARACTERS, 0x0_0000, 0x4000, Raw, "136047-1225.4t", 0x264e_da88, b"f0f5fe87741e0e17117085cf45f700090a02cb94"),
+    ],
+    ..RomSetDef::empty("720g")
+};
+
+#[rustfmt::skip]
+pub const SEVEN20GR1: RomSetDef = RomSetDef {
+    parent: Some("720"),
+    entries: &[
+        socket(MainCpu, 0x0_8000, 0x4000, Byte16Low, "136047-2226.7lm", 0xbbe9_0b2a, b"a7310b0d71db11f1fac0724b1f9aef425f50b691"),
+        socket(MainCpu, 0x0_8000, 0x4000, Byte16High, "136047-2227.7mn", 0xc628_fcc9, b"ed8194e10a6d66216b4977be77a197f7f9918899"),
+        socket(MainCpu, 0x1_0000, 0x1_0000, Byte16Low, "136047-2228.6fh", 0xa115_aa94, b"226b62d3a5caa6ada774ae79f4a92e09bacee89b"),
+        socket(MainCpu, 0x1_0000, 0x1_0000, Byte16High, "136047-3231.6mn", 0xb704_e865, b"6e1ae13056d182c535feac625fb102601b87adf5"),
+        socket(AudioCpu, 0x0_4000, 0x4000, Raw, "136047-1134.2a", 0x09a4_18c2, b"017491bbcd0def695a23ab17b1e4fbd1fdf4d5d1"),
+        socket(AudioCpu, 0x0_c000, 0x4000, Raw, "136047-1136.2cd", 0xdad4_0e6d, b"a94bc1b5f0a5218e9e44cd32f2ca6268b48072c2"),
+        socket(CHARACTERS, 0x0_0000, 0x4000, Raw, "136047-1225.4t", 0x264e_da88, b"f0f5fe87741e0e17117085cf45f700090a02cb94"),
+    ],
+    ..RomSetDef::empty("720gr1")
+};
+
+/// No EEPROM image is known for APB. The chip starts erased.
+const APB_REGIONS: &[RomRegion] = &[
+    region(MainCpu, 0x9_0000, 0),
+    region(AudioCpu, 0x1_0000, 0),
+    region(Graphics, 0x8_0000, 0),
+    region(SPRITES, 0x10_0000, 0),
+    region(CHARACTERS, 0x4000, 0),
+    region(NvramDefault, 0x200, 0xff),
+];
+
+#[rustfmt::skip]
+pub const APB: RomSetDef = RomSetDef {
+    regions: APB_REGIONS,
+    entries: &[
+        socket(MainCpu, 0x0_8000, 0x4000, Byte16Low, "136051-2126.7l", 0x8edf_4726, b"48ee833c84808abe0eb8b7932abf082af09066da"),
+        socket(MainCpu, 0x0_8000, 0x4000, Byte16High, "136051-2127.7n", 0xe2b2_aff2, b"bded098d56d68a95333eb68bc0c9629a2257aa16"),
+        socket(MainCpu, 0x1_0000, 0x1_0000, Byte16Low, "136051-7128.6f", 0xc085_04d2, b"91762807270b6294f676efb40a2a7deb3732f358"),
+        socket(MainCpu, 0x1_0000, 0x1_0000, Byte16High, "136051-7129.6n", 0x79ad_b57f, b"c5a3bf4e3da221ebf05b7175f975d9564f0e8c32"),
+        socket(MainCpu, 0x3_0000, 0x1_0000, Byte16Low, "136051-1130.6j", 0xf64c_752e, b"a0a7a0629b228ffd2a0c92725305b8d094484ddb"),
+        socket(MainCpu, 0x3_0000, 0x1_0000, Byte16High, "136051-1131.6p", 0x0a50_6e04, b"98ff0de15632397e7371d8473b0174251b1ef9a1"),
+        socket(MainCpu, 0x7_0000, 0x1_0000, Byte16Low, "136051-1132.6l", 0x6d0e_7a4e, b"75aae74571c50d36639d0ae69b0614e5aedeb6e3"),
+        socket(MainCpu, 0x7_0000, 0x1_0000, Byte16High, "136051-1133.6s", 0xaf88_d429, b"432720afd4179d3df871226e0eb576d2ffde44c1"),
+        socket(AudioCpu, 0x0_4000, 0x4000, Raw, "136051-5134.2a", 0x1c8b_deed, b"bbdbbb9a4903f98842d9a697410a2e3a2069284c"),
+        socket(AudioCpu, 0x0_8000, 0x4000, Raw, "136051-5135.2bc", 0xed6a_db91, b"b1f1f0d1bda445a53de798fb6847c605afe53e3c"),
+        socket(AudioCpu, 0x0_c000, 0x4000, Raw, "136051-5136.2d", 0x341f_8486, b"4cea39c0d8551ce7193e51de341f7297a94b8d9b"),
+        socket(Graphics, 0x0_0000, 0x8000, Raw, "136051-1118.6a", 0x9375_2c49, b"6b4ed2defab85ab4d4943bfdf43c04dd42cc2ec5"),
+        socket(Graphics, 0x2_8000, 0x8000, Raw, "136051-1120.6bc", 0x0430_86f8, b"8920c8aab37d7b0ecfa17381c65cc00b9b99d4da"),
+        more(Graphics, 0x0_8000, 0x8000),
+        socket(Graphics, 0x3_0000, 0x8000, Raw, "136051-1122.7a", 0x5ee7_9481, b"82a0eee49cdfe08aeb8619bc7b83c915a8de95c7"),
+        more(Graphics, 0x1_0000, 0x8000),
+        socket(Graphics, 0x3_8000, 0x8000, Raw, "136051-1124.7bc", 0x2776_0395, b"5c6201743d973389f7ed13ec4253c2034ab23c62"),
+        more(Graphics, 0x1_8000, 0x8000),
+        socket(Graphics, 0x4_0000, 0x8000, Raw, "136051-1117.6cd", 0xcfc3_f8a3, b"7fed2a40c2ba28444c5f5470d0b7c86198469651"),
+        socket(Graphics, 0x6_8000, 0x8000, Raw, "136051-1119.6de", 0x6885_0612, b"de899a0eb0b9fdbc96ccd3987d1dc942b54f2cc6"),
+        more(Graphics, 0x4_8000, 0x8000),
+        socket(Graphics, 0x7_0000, 0x8000, Raw, "136051-1121.7de", 0xc797_7062, b"3a2f8da5c4cd7693575ad13246c6dbb6e2f02131"),
+        more(Graphics, 0x5_0000, 0x8000),
+        socket(Graphics, 0x7_8000, 0x8000, Raw, "136051-1123.7cd", 0x3c96_c848, b"a90a0c14ee5d5cdf60a1d3ecd9984b74c31b9f36"),
+        more(Graphics, 0x5_8000, 0x8000),
+        socket(SPRITES, 0x2_0000, 0x8000, Raw, "136051-1105.6t", 0x9b78_a88e, b"d7dff7a72041ebb7ff4f56da74cc7eb4b71bc5cc"),
+        more(SPRITES, 0x0_0000, 0x8000),
+        socket(SPRITES, 0x2_8000, 0x8000, Raw, "136051-1106.6rs", 0x4787_ff58, b"35b276eb1ad1ce8b143485502430335c08aa9474"),
+        more(SPRITES, 0x0_8000, 0x8000),
+        socket(SPRITES, 0x3_0000, 0x8000, Raw, "136051-1107.6pr", 0x0e85_f2ac, b"f78769962b4d6f6b4eaac5b6ae8e08ff90ad55ac"),
+        more(SPRITES, 0x1_0000, 0x8000),
+        socket(SPRITES, 0x3_8000, 0x8000, Raw, "136051-1108.6n", 0x70ff_9308, b"c1cdc428058d5a6a9706431d4aa3d2ae81815d9c"),
+        more(SPRITES, 0x1_8000, 0x8000),
+        socket(SPRITES, 0x6_0000, 0x8000, Raw, "136051-1113.6m", 0x4a44_5356, b"0aa995bc1234c4b84b72c2e779968b1052cfa6e5"),
+        more(SPRITES, 0x4_0000, 0x8000),
+        socket(SPRITES, 0x6_8000, 0x8000, Raw, "136051-1114.6kl", 0xb9b2_7f3c, b"ef3378a2569ccf34360edf6ea1630bed2b83c438"),
+        more(SPRITES, 0x4_8000, 0x8000),
+        socket(SPRITES, 0x7_0000, 0x8000, Raw, "136051-1115.6jk", 0xa767_1dd8, b"faaa088b43f354ad5b5bcf96ed9eab54a2ad162e"),
+        more(SPRITES, 0x5_0000, 0x8000),
+        socket(SPRITES, 0x7_8000, 0x8000, Raw, "136051-1116.6h", 0x879f_c7de, b"4a5994898d546fa914d5eb6e5a1a9c4c2febea5a"),
+        more(SPRITES, 0x5_8000, 0x8000),
+        socket(SPRITES, 0xa_0000, 0x8000, Raw, "136051-1101.5t", 0x0ef1_3513, b"ee9c1088f203c607b10c9e7927c8c4a29d727726"),
+        more(SPRITES, 0x8_0000, 0x8000),
+        socket(SPRITES, 0xa_8000, 0x8000, Raw, "136051-1102.5rs", 0x401e_06fd, b"a0c3a90fd400d146b7b9cc12a8dfaa5db0e4426a"),
+        more(SPRITES, 0x8_8000, 0x8000),
+        socket(SPRITES, 0xb_0000, 0x8000, Raw, "136051-1103.5pr", 0x50d8_20e8, b"28473949570d402754737c6d38de2a096f804676"),
+        more(SPRITES, 0x9_0000, 0x8000),
+        socket(SPRITES, 0xb_8000, 0x8000, Raw, "136051-1104.5n", 0x912d_878f, b"87e0eb5910ec7042628378bcfd58d9b7beca690d"),
+        more(SPRITES, 0x9_8000, 0x8000),
+        socket(SPRITES, 0xe_0000, 0x8000, Raw, "136051-1109.5m", 0x6716_a408, b"cb05fa401456177170c32958dbcfec95667944cd"),
+        more(SPRITES, 0xc_0000, 0x8000),
+        socket(SPRITES, 0xe_8000, 0x8000, Raw, "136051-1110.5kl", 0x7e18_4981, b"475b5c3224ee2e5b5330cc2b4ad018b6bcf0abd5"),
+        more(SPRITES, 0xc_8000, 0x8000),
+        socket(SPRITES, 0xf_0000, 0x8000, Raw, "136051-1111.5jk", 0x353a_14fd, b"6464b089395ce52f26a604357a4783fe5c673362"),
+        more(SPRITES, 0xd_0000, 0x8000),
+        socket(SPRITES, 0xf_8000, 0x8000, Raw, "136051-1112.5h", 0x3af7_c50f, b"e100ec8a8aee643d3175a8f54cc7e9266cf50e42"),
+        more(SPRITES, 0xd_8000, 0x8000),
+        socket(CHARACTERS, 0x0_0000, 0x4000, Raw, "136051-1125.4t", 0x05a0_341c, b"90b96e0645a01939c681a7a5fe5d236f3dfc71b7"),
+    ],
+    ..RomSetDef::empty("apb")
+};
+
+#[rustfmt::skip]
+pub const APB6: RomSetDef = RomSetDef {
+    parent: Some("apb"),
+    entries: &[
+        socket(MainCpu, 0x1_0000, 0x1_0000, Byte16Low, "136051-6128.6f", 0xc852_959d, b"1bc5c3130ad5c9eae40646db25a038f93a802822"),
+        socket(MainCpu, 0x1_0000, 0x1_0000, Byte16High, "136051-6129.6n", 0xb5d1_d8eb, b"eb53d7272dd5f18f8fa3e484f957b68901009973"),
+    ],
+    ..RomSetDef::empty("apb6")
+};
+
+#[rustfmt::skip]
+pub const APB5: RomSetDef = RomSetDef {
+    parent: Some("apb"),
+    entries: &[
+        socket(MainCpu, 0x1_0000, 0x1_0000, Byte16Low, "136051-5128.6f", 0x4b4f_f365, b"89b203c03501a8762b24baa7dc911eaa76e259b3"),
+        socket(MainCpu, 0x1_0000, 0x1_0000, Byte16High, "136051-5129.6n", 0x059a_b792, b"9712efc5a19b8bef6fc5f8befce284e63537a3ce"),
+    ],
+    ..RomSetDef::empty("apb5")
+};
+
+#[rustfmt::skip]
+pub const APB4: RomSetDef = RomSetDef {
+    parent: Some("apb"),
+    entries: &[
+        socket(MainCpu, 0x1_0000, 0x1_0000, Byte16Low, "136051-4128.6f", 0x4600_9f6b, b"344cbb6cc5c1ad5c1aec26ca12cafaf73305d801"),
+        socket(MainCpu, 0x1_0000, 0x1_0000, Byte16High, "136051-4129.6n", 0xe8ca_47e2, b"16d705e55a373d6e88792881ffa01e084faf58a9"),
+    ],
+    ..RomSetDef::empty("apb4")
+};
+
+#[rustfmt::skip]
+pub const APB3: RomSetDef = RomSetDef {
+    parent: Some("apb"),
+    entries: &[
+        socket(MainCpu, 0x1_0000, 0x1_0000, Byte16Low, "136051-3128.6f", 0xcbdb_fb42, b"2ae94264122d20903e760225468929396a7c855c"),
+        socket(MainCpu, 0x1_0000, 0x1_0000, Byte16High, "136051-3129.6n", 0x14d1_cc8d, b"1df1d6d3af9a8ef46ea22a0a22748ebb248361f0"),
+        socket(AudioCpu, 0x0_4000, 0x4000, Raw, "136051-1134.2a", 0xa657_48b9, b"20d51300382543f09e47bee7273b9074e5a4618a"),
+        socket(AudioCpu, 0x0_8000, 0x4000, Raw, "136051-1135.2bc", 0xe969_2cea, b"2b2d9638e012d326777e2e730e28cbacea6d9a72"),
+        socket(AudioCpu, 0x0_c000, 0x4000, Raw, "136051-1136.2d", 0x92fc_7657, b"cfda3a191a5f7ee4157f9d226bcf3dd601cabee1"),
+    ],
+    ..RomSetDef::empty("apb3")
+};
+
+#[rustfmt::skip]
+pub const APB2: RomSetDef = RomSetDef {
+    parent: Some("apb"),
+    entries: &[
+        socket(MainCpu, 0x1_0000, 0x1_0000, Byte16Low, "136051-2128.6f", 0x61a8_1436, b"d4b964e4b1a801c9b4ed984d8b20a988d3a1f485"),
+        socket(MainCpu, 0x1_0000, 0x1_0000, Byte16High, "136051-2129.6n", 0x2450_0ed6, b"3b73f4567d5b8430766df01f7ac65f1f1fb5dc1a"),
+        socket(AudioCpu, 0x0_4000, 0x4000, Raw, "136051-1134.2a", 0xa657_48b9, b"20d51300382543f09e47bee7273b9074e5a4618a"),
+        socket(AudioCpu, 0x0_8000, 0x4000, Raw, "136051-1135.2bc", 0xe969_2cea, b"2b2d9638e012d326777e2e730e28cbacea6d9a72"),
+        socket(AudioCpu, 0x0_c000, 0x4000, Raw, "136051-1136.2d", 0x92fc_7657, b"cfda3a191a5f7ee4157f9d226bcf3dd601cabee1"),
+    ],
+    ..RomSetDef::empty("apb2")
+};
+
+#[rustfmt::skip]
+pub const APB1: RomSetDef = RomSetDef {
+    parent: Some("apb"),
+    entries: &[
+        socket(MainCpu, 0x0_8000, 0x4000, Byte16Low, "136051-1126.7l", 0xd385_994c, b"647ceccc4b434fca5a58e64193a369defc3d9c49"),
+        socket(MainCpu, 0x0_8000, 0x4000, Byte16High, "136051-1127.7n", 0x9b40_b0b4, b"e23885e66ce2ad437db6e02313d2db11f3498bba"),
+        socket(MainCpu, 0x1_0000, 0x1_0000, Byte16Low, "136051-1128.6f", 0x8d5d_9f4a, b"96dcbd034f431dfad424331e0854a0c418988055"),
+        socket(MainCpu, 0x1_0000, 0x1_0000, Byte16High, "136051-1129.6n", 0x2948_cef0, b"74f06b548bdf11ce24b105e95f1ad63ece61e17f"),
+        socket(AudioCpu, 0x0_4000, 0x4000, Raw, "136051-1134.2a", 0xa657_48b9, b"20d51300382543f09e47bee7273b9074e5a4618a"),
+        socket(AudioCpu, 0x0_8000, 0x4000, Raw, "136051-1135.2bc", 0xe969_2cea, b"2b2d9638e012d326777e2e730e28cbacea6d9a72"),
+        socket(AudioCpu, 0x0_c000, 0x4000, Raw, "136051-1136.2d", 0x92fc_7657, b"cfda3a191a5f7ee4157f9d226bcf3dd601cabee1"),
+    ],
+    ..RomSetDef::empty("apb1")
+};
+
+#[rustfmt::skip]
+pub const APBG: RomSetDef = RomSetDef {
+    parent: Some("apb"),
+    entries: &[
+        socket(MainCpu, 0x1_0000, 0x1_0000, Byte16Low, "136051-1228.6f", 0x4478_1913, b"46659edbbbe664a22d3dbef63a62757d87403365"),
+        socket(MainCpu, 0x1_0000, 0x1_0000, Byte16High, "136051-1229.6n", 0xf18a_fffd, b"3f34b2a1fa738fcbc45ac7873f98c8a0f34832d3"),
+        socket(AudioCpu, 0x0_4000, 0x4000, Raw, "136051-4134.2a", 0x45e0_3b0e, b"d58f5e1095fd6a7c0253fcc9f0e55812c1677387"),
+        socket(AudioCpu, 0x0_8000, 0x4000, Raw, "136051-4135.2bc", 0xb4ca_24b2, b"86461da310b334f6b32c0e079de6852792284cc6"),
+        socket(AudioCpu, 0x0_c000, 0x4000, Raw, "136051-4136.2d", 0x11ef_aabf, b"76446b09bf7cacd713ab88d58793460c9d1a8b9b"),
+    ],
+    ..RomSetDef::empty("apbg")
+};
+
+#[rustfmt::skip]
+pub const APBF: RomSetDef = RomSetDef {
+    parent: Some("apb"),
+    entries: &[
+        socket(MainCpu, 0x1_0000, 0x1_0000, Byte16Low, "136051-1628.6f", 0x075e_9a18, b"48376a51210f5967b355ea2ed83e967ac28de455"),
+        socket(MainCpu, 0x1_0000, 0x1_0000, Byte16High, "136051-1629.6n", 0x8951_514a, b"d5aaf7543adba2298f1faf25e57e144829e93b5d"),
+    ],
+    ..RomSetDef::empty("apbf")
 };
 
 /// Original programs of this project, see the driver.

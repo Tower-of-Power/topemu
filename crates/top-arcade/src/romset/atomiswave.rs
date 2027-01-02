@@ -46,13 +46,15 @@ pub const AWBIOS_IC23_REV2_SHA1: [u8; 20] = sha1(b"33024f9d51c04884c2b44ce146f34
 pub const AWBIOS_IC48_SHA1: [u8; 20] = sha1(b"5128fe2ddcced77332bdcab691c09958051fa564");
 
 /// SW-1 (15 kHz / 31 kHz) and SW-2 (normal / test menu) DIP bank (`plan.md` §3.2).
-/// Both switches default to off (`0`). Hardware polarity is applied at the board edge.
+/// SW-1 starts at 31 kHz, as on the NAOMI: one field holds the whole picture,
+/// and two interlaced ones comb whatever moves. SW-2 starts off. Hardware
+/// polarity is applied at the board edge.
 pub const DIPS: DipBank = DipBank {
     switches: &[
         DipSwitch {
             key: "sw1",
             mask: 1 << 0,
-            default: 0,
+            default: 1 << 0,
             settings: &[
                 DipSetting {
                     key: "15khz",
@@ -290,10 +292,11 @@ mod tests {
         assert_eq!(DRIVER.board_id, BoardId::Atomiswave);
         assert_eq!(DRIVER.clock, ClockRatio::new(GRID_HZ, 1));
         assert_eq!(DRIVER.dips.len(), 1);
-        assert_eq!(DIPS.pack(&[]), Some(0));
+        assert_eq!(DIPS.pack(&[]), Some(1));
         assert_eq!(DIPS.pack(&[("sw1", "31khz")]), Some(1));
-        assert_eq!(DIPS.pack(&[("sw2", "on")]), Some(2));
-        assert_eq!(DIPS.pack(&[("sw1", "31khz"), ("sw2", "on")]), Some(3));
+        assert_eq!(DIPS.pack(&[("sw1", "15khz")]), Some(0));
+        assert_eq!(DIPS.pack(&[("sw2", "on")]), Some(3));
+        assert_eq!(DIPS.pack(&[("sw1", "15khz"), ("sw2", "on")]), Some(2));
         assert!(DIPS.accepts(0));
         assert!(DIPS.accepts(3));
         assert!(!DIPS.accepts(4));

@@ -56,6 +56,10 @@ pub struct SystemDecl {
     pub settings: bool,
     /// Qualified profiles in order. A board may omit an unqualified Play.
     pub execution_profiles: &'static [DeclaredProfile],
+    /// Name of its files in the public game database, such as `a2600`. Set it
+    /// only where that name is not [`FamilyDecl::key`]. [`System::database`]
+    /// reads it.
+    pub database: &'static str,
 }
 
 impl SystemDecl {
@@ -69,6 +73,7 @@ impl SystemDecl {
         colour: Colour::Text,
         settings: true,
         execution_profiles: &[DeclaredProfile::Exact],
+        database: "",
     };
 }
 
@@ -317,6 +322,18 @@ impl System {
         Self::ROWS.iter().copied().find(|row| row.info().key == key)
     }
 
+    /// Name of the row's files in the public game database: its own, else the
+    /// key of its family. A row with neither has no files there.
+    #[must_use]
+    pub fn database(self) -> Option<&'static str> {
+        let own = self.info().database;
+        if own.is_empty() {
+            self.family().map(Family::key)
+        } else {
+            Some(own)
+        }
+    }
+
     /// The family whose own games stand in this row. The rows of
     /// `src/listed/` and [`Self::All`] have none.
     #[must_use]
@@ -349,6 +366,14 @@ impl Family {
     #[must_use]
     pub fn from_key(key: &str) -> Option<Self> {
         Self::ALL.iter().copied().find(|family| family.key() == key)
+    }
+
+    /// Name of the family's files in the public game database.
+    /// See [`SystemDecl::database`].
+    #[must_use]
+    pub const fn database(self) -> &'static str {
+        let own = self.system().info().database;
+        if own.is_empty() { self.key() } else { own }
     }
 
     /// The library row of the family's own games.
