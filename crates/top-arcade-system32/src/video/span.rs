@@ -20,8 +20,8 @@
 //! Every plane is linear in the dot, zoomed or not, so two positions of the
 //! model give its start and step. Priorities are fixed within a span. The
 //! planes are laid from the lowest to the highest, which leaves the best
-//! two for the mixer. The palette windows, the fades and whether two planes
-//! can blend are fixed too, so few dots need the whole mixer ([`Paint`]).
+//! two for the mixer. The palette windows, the fades and the pairs that
+//! blend are fixed too, so [`Paint`] works them out once.
 
 use super::mixer::{BACK, EMPTY, Paint};
 use super::{HEIGHT, Video, WIDTH};
