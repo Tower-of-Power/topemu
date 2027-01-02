@@ -129,8 +129,11 @@ const LISTED: DriverRegistry = DriverRegistry {
         atarisy2::CSPRINTS1,
         atarisy2::DIAGNOSTIC,
         psikyo_sh2::S1945II,
+        zn1_capcom::TS2,
+        zn1_capcom::TS2J,
     ],
     auxiliary: &[
+        top_arcade::romset::capcom_zn::COH1000C,
         top_arcade::romset::cps2::TEST_DEVICE,
         top_arcade::romset::cps2::QSOUND,
         atomiswave::AWBIOS,

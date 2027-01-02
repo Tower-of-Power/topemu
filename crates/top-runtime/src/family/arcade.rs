@@ -493,6 +493,7 @@ impl FamilyRuntime for Cabinets {
         rows.extend(board_options(BoardId::Atomiswave));
         rows.extend(board_options(BoardId::Naomi));
         rows.extend(board_options(BoardId::PsikyoSh2));
+        rows.extend(board_options(BoardId::Zn1Capcom));
         rows.extend(mvs_options());
         rows
     }
