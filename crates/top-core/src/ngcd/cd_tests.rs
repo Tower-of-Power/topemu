@@ -1215,6 +1215,76 @@ fn command_on_shortened_cdz_period_drains_communication_after_the_strobe() {
 }
 
 #[test]
+fn restore_between_play_and_the_first_sector_keeps_every_slot() {
+    // Drive §3, #5463. Play arrives with one data period already elapsed since
+    // the idle exchange. Save after it and before the first sector, in memory
+    // and as a File for a second machine.
+    let t = u64::from(Grid::M68000.get()) + 2 * Grid::CDZ_DATA_SECTOR;
+    let unshifted = final_nibble_strobe();
+    for board in [Board::Front, Board::Cdz] {
+        let period = CdSpeed::Native.data_period(board);
+        let staged = || {
+            let (mut sys, _) = cd_boot(board, &FINAL_NIBBLE, true);
+            tamper(&mut sys, |m| {
+                dec_write(m, 10, 0x84);
+                stage_command(m, track_cmd(1), t, unshifted);
+                drive_service_at(m, t - 1 - period + Grid::IDLE_COMM);
+            });
+            sys
+        };
+        let first = t - 1 + period;
+        let end = first + period + 1;
+        let expected = replay_cd_edges(staged(), [t + 1, first, first + 1, end]);
+        let sectors: Vec<_> = expected
+            .iter()
+            .filter(|event| matches!(event, Event::NgcdSector { .. }))
+            .copied()
+            .collect();
+        assert_eq!(
+            sectors,
+            [
+                Event::NgcdSector { at: first, lba: 0 },
+                Event::NgcdSector {
+                    at: first + period,
+                    lba: 1
+                },
+            ],
+            "{board:?}"
+        );
+
+        let mut source = staged();
+        let mut slot = source.slot();
+        let mut trace = Inspect::trace(CdTrace::default(), TableKind::Fast);
+        pcm_to(
+            &mut source,
+            &mut trace,
+            &mut slot,
+            t + 1,
+            &mut AudioFrames::default(),
+        );
+        let mut file = vec![0; 9 * 1024 * 1024];
+        let mut scratch = source.state_scratch();
+        let len = source.save_ngcd_file(&mut file, &mut scratch).unwrap();
+
+        let (mut restored, _) = cd_boot(board, &FINAL_NIBBLE, true);
+        let mut scratch = restored.state_scratch();
+        let mut directory = top_state::file::Directory::new(32);
+        restored
+            .load_ngcd_file(&file[..len], &mut scratch, &mut directory)
+            .unwrap();
+        let mut slot = restored.slot();
+        pcm_to(
+            &mut restored,
+            &mut trace,
+            &mut slot,
+            end,
+            &mut AudioFrames::default(),
+        );
+        assert_eq!(trace.obs.0, expected, "{board:?}");
+    }
+}
+
+#[test]
 fn cdz_resume_drains_communication_only_then_publishes_the_retained_sector() {
     // At the second elapsed slot, the final RESUME nibble must not cause
     // two publications between 68000 grants. Replay across the strobe.

@@ -128,10 +128,10 @@ entry observed (field 1,343, Universe BIOS CD 3.3).
 
 | # | System image SHA-1 | Image | Board | Captured |
 |---|--------------------|-------|-------|----------|
-| 1 | `53bc1f283cdf00fa2efbb79f2e36d4c8038d743a` | FRONT-SP1 (`front-sp1.bin`) | front | no |
+| 1 | `53bc1f283cdf00fa2efbb79f2e36d4c8038d743a` | FRONT-SP1 (`front-sp1.bin`) | front | yes |
 | 2 | `a5f4a7a627b3083c979f6ebe1fabc5d2df6d083b` | FRONT-SP1 alias (`neocd_f.rom`) | front | yes |
-| 3 | `235f4d1d74364415910f73c10ae5482d90b4274f` | TOP-SP1 (`top-sp1.bin`) | top | no |
-| 4 | `235f4d1d74364415910f73c10ae5482d90b4274f` | TOP-SP1 | late-top | no |
+| 3 | `235f4d1d74364415910f73c10ae5482d90b4274f` | TOP-SP1 (`top-sp1.bin`) | top | yes |
+| 4 | `235f4d1d74364415910f73c10ae5482d90b4274f` | TOP-SP1 | late-top | yes |
 | 5 | `cc92b54a18a8bff6e595aabe8e5c360ba9e62eb5` | TOP-SP1 alias (`neocd_t.rom`) | top | yes |
 | 6 | `cc92b54a18a8bff6e595aabe8e5c360ba9e62eb5` | TOP-SP1 alias | late-top | yes |
 | 7 | `7bb26d1e5d1e930515219cb18bcde5b7b23e2eda` | TOP-SPD (`neocd.bin`) | cdz | yes |
@@ -146,11 +146,16 @@ entry observed (field 1,343, Universe BIOS CD 3.3).
 | 16 | `6a947457031dd3a702a296862446d7485aa89dbb` | SMKDan CDZ 0.07b | cdz | yes |
 | 17 | `58f966724778d56c9c099c452e33e2264b5e1c0e` | Top prototype v0.02 | top | no |
 
-Rows 1, 3, 4, 9 and 17 were not captured. Their images were not in the
-inspected inventory (the RetroArch System ZIP holds the other eight image
-hashes). They are listed in the TSV with output `-`, and the script skips them.
-Capture them with `--print` when the MAME or FBNeo CDZ sets are reachable, and
-replace the `-` fields in the same change.
+Rows 9 and 17 were not captured: their images are not in the inspected
+inventory. They are listed in the TSV with output `-`, and the script skips
+them. Capture them with `--print` when the images are reachable, and replace
+the `-` fields in the same change. Rows 1, 3 and 4 were first captured on
+2027-01-02. Each gives the same output as the alias of its image (rows 2, 5
+and 6).
+
+Last check: 2027-01-02, `9d8901632d` (epochs 14 and 15, #5463). All 15 rows
+that had a pin and were run gave the same output. The FMV sample was not run:
+its built disc was not available.
 
 ### Discs
 

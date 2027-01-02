@@ -855,6 +855,57 @@ fn play_from_idle_spaces_every_sector_by_a_whole_period() {
 }
 
 #[test]
+fn play_during_a_stream_keeps_the_deadline_of_the_next_sector() {
+    // Drive §3, #5463. A Play while data plays moves the head. It does not
+    // start a stream, so the decoder slots stay where they are.
+    const PLAY: [u8; 10] = [3, 0, 0, 0, 0, 2, 0, 0, 0, 0];
+    let disc = OptFixture::new(0x44, 999, &[0; 2048]).build_disc();
+    for board in [Board::Front, Board::EarlyTop, Board::LateTop, Board::Cdz] {
+        let period = CdSpeed::Native.data_period(board);
+        let mut sys = boot_opt(board, disc.clone(), NgcdOptions::default(), false).unwrap();
+        let mut trace = Inspect::trace(Trace::default(), TableKind::Fast);
+        tamper(&mut sys, |m| {
+            write(m, 0xff_0002, Size::Word, 0x0500);
+            dec_write(m, 1, 0x20);
+            dec_write(m, 10, 0x84);
+            let play = |m: &mut NgcdMachine, trace: &mut Inspect<Trace>, at: u64| {
+                service_at(m, at);
+                m.audio.mixer = top_audio::NgcdMixer::silent_at(at, at.div_ceil(Grid::OUTPUT_PAIR));
+                send_obs(m, trace, PLAY, at);
+            };
+            let idle = m.controls.next_comm;
+            service_at(m, idle);
+            let checkpoint = m.controls;
+            // Repeat the command before the first sector, and after the second.
+            for published in [0, 2] {
+                for phase in [1, period / 2, period - 1] {
+                    let case = (board, published, phase);
+                    m.controls = checkpoint;
+                    play(m, &mut trace, idle);
+                    let mut due = idle + period;
+                    for lba in 0..published {
+                        service_at(m, due);
+                        consume_sector(m, lba);
+                        due += period;
+                    }
+                    play(m, &mut trace, due - period + phase);
+                    assert_eq!(m.controls.drive.data_frame(), Some(FIRST), "{case:?}");
+                    for lba in 0..3 {
+                        assert_eq!(m.controls.next_data, due, "{case:?}");
+                        assert_eq!(m.controls.next_comm, due, "{case:?}");
+                        service_at(m, due - 1);
+                        assert!(!m.controls.irq.decoder_pending(), "{case:?}");
+                        service_at(m, due);
+                        consume_sector(m, lba);
+                        due += period;
+                    }
+                }
+            }
+        });
+    }
+}
+
+#[test]
 fn guest_backpressure_pause_drain_and_resume() {
     let disc = OptFixture::new(0x44, 999, &[0u8; 2048]).build_disc();
     let mut sys = boot_opt(
