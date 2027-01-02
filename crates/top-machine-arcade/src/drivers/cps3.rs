@@ -201,6 +201,12 @@ impl Cabinet {
         body
     }
 
+    /// The SIMMs as the set supplies them, and as they are now.
+    #[must_use]
+    pub fn simm_cells(&self) -> (&[u8], &[u8]) {
+        self.board.simm_cells()
+    }
+
     #[must_use]
     pub const fn flash_revision(&self) -> u64 {
         self.board.flash_revision()

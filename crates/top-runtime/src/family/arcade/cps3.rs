@@ -6,14 +6,17 @@
 //! revisions on disc can share one boot flash. The digest of the assembled
 //! set has the declared SHA-1 of its disc, so their overlays stay apart.
 
-use super::{Booted, Kept, SAVES, Start};
+use super::{Booted, Kept, SAVES, Start, replay};
 use crate::{
     save_media::{FileSize, SaveFolder, SaveStore, read_family_overlay},
     save_names::{Holder, SaveFiles, save_files},
 };
 use std::{io, num::NonZeroU64, path::Path};
 use top_content::{MediumId, MediumScheme};
-use top_core::arcade::{GameDef, NvramKind, drivers::cps3::Saves};
+use top_core::arcade::{
+    GameDef, NvramKind,
+    drivers::cps3::{Cabinet, Saves},
+};
 use top_host_api::{
     SaveDecl, SaveId,
     saves::{ClockPart, FirstImage, SaveForm, SaveOwner, SaveSize},
@@ -137,6 +140,30 @@ fn simm_files(base: &MediumId) -> io::Result<SaveFiles> {
 pub(super) fn read_flash(start: &Start, folder: &Path) -> io::Result<Option<Vec<u8>>> {
     let base = simm_base(start);
     read_family_overlay(folder, &simm_files(&base)?, SLUG, &base, MAX_BODY)
+}
+
+/// The save image of the SIMMs with the [`replay::changes`] in `body`: the
+/// identity of `bare`, a bit for each cell of 64 bytes, and the XOR of each
+/// changed cell, without the zeros at the end.
+pub(super) fn restore(bare: &Cabinet, body: &[u8]) -> Option<Vec<u8>> {
+    const CELL: usize = 64;
+    let (base, _) = bare.simm_cells();
+    let present = replay::apply(base, body)?;
+    let mut marks = vec![0; base.len().div_ceil(CELL).div_ceil(8)];
+    let mut cells = Vec::new();
+    let pairs = base.chunks(CELL).zip(present.chunks(CELL));
+    for (at, (old, new)) in pairs.enumerate() {
+        if old != new {
+            marks[at / 8] |= 1 << (at % 8);
+            cells.extend(old.iter().zip(new).map(|(old, new)| old ^ new));
+        }
+    }
+    marks.append(&mut cells);
+    let used = marks.iter().rposition(|&byte| byte != 0);
+    marks.truncate(used.map_or(0, |last| last + 1));
+    let mut image = bare.simms().get(..8)?.to_vec();
+    image.append(&mut marks);
+    Some(image)
 }
 
 #[cfg(test)]

@@ -1,21 +1,26 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Arcade movies through the driver. Every cabinet has synthetic chips.
 
-use std::{collections::BTreeMap, fs, path::Path};
+use std::{
+    collections::BTreeMap,
+    fs,
+    path::{Path, PathBuf},
+};
 
 use sha2::{Digest as _, Sha256};
 use top_host_api::{
-    DeviceInput, DevicePath, ExecutionProfile,
+    DeviceInput, DevicePath, ExecutionProfile, SaveId,
     clock::{ClockChoice, HostInstant},
 };
-use top_session::arcade::{CPS3_SIMMS, EEPROM, MIE_EEPROM, NVRAM};
+use top_session::arcade::{BOOT_FLASH, CART_SERIAL, CPS3_SIMMS, EEPROM, MIE_EEPROM, NVRAM};
 
 use super::*;
 use crate::{
     family::arcade::{
         Console as Cabinet, Start,
         fixtures::{
-            atomiswave, cps3_diagnostic, cps3_disc, naomi, psikyo, synthetic_system32, test_board,
+            atomiswave, atomiswave_with, cps3_diagnostic, cps3_disc, naomi, naomi_cartridge,
+            psikyo, synthetic_system32, test_board,
         },
     },
     movie::recorded_profile,
@@ -97,16 +102,54 @@ fn row(movie: &BenchMovie) -> &Console {
     &seats[0].consoles[0]
 }
 
-/// The names and digests of the files in a folder.
-fn files(folder: &Path) -> BTreeMap<String, [u8; 32]> {
-    fs::read_dir(folder)
-        .unwrap()
-        .map(|entry| {
-            let path = entry.unwrap().path();
-            let name = path.file_name().unwrap().to_str().unwrap().to_owned();
-            (name, Sha256::digest(fs::read(path).unwrap()).into())
-        })
+/// The saved memories of a session.
+fn images(session: &mut impl RuntimeSession) -> Vec<Option<Vec<u8>>> {
+    let saves = session.saves().unwrap();
+    (0..8)
+        .map(|decl| saves.image(SaveId { decl, ..NVRAM }).map(<[u8]>::to_vec))
         .collect()
+}
+
+/// Whether eight bytes of `part` in a row are somewhere in `bytes`.
+fn holds(bytes: &[u8], part: &[u8]) -> bool {
+    part.windows(8)
+        .any(|run| bytes.windows(8).any(|found| found == run))
+}
+
+/// Record with the files of `folder` and replay without them, from the same
+/// memories. Gives the bytes of the movie and its durable images.
+fn from_files(start: &Start, folder: &Path) -> (Vec<u8>, Vec<(String, Vec<u8>)>) {
+    let clock = VirtualClock::default();
+    let mut console = start.boot(Some(folder.to_path_buf().into())).unwrap();
+    let first = images(&mut console);
+    let mut game = rig(&clock, console, None);
+    let (movie, end) = session(&mut game, false, true);
+    game.driver.close_saves(false).unwrap();
+    drop(game);
+    let mut rebuilt = start.rebuild(&movie, None).unwrap();
+    assert_eq!(images(&mut rebuilt), first);
+    assert_eq!(played(&movie, rebuilt), (REPRODUCED, end));
+    let durable = row(&movie).durable.iter();
+    let durable = durable.map(|image| (image.role.clone(), image.bytes.clone()));
+    (movie.encode().unwrap(), durable.collect())
+}
+
+/// The paths and digests of the files in a folder and in those below it.
+fn files(folder: &Path) -> BTreeMap<PathBuf, [u8; 32]> {
+    let mut found = BTreeMap::new();
+    let mut folders = vec![folder.to_path_buf()];
+    while let Some(folder) = folders.pop() {
+        for entry in fs::read_dir(folder).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                folders.push(path);
+            } else {
+                let digest = Sha256::digest(fs::read(&path).unwrap()).into();
+                found.insert(path, digest);
+            }
+        }
+    }
+    found
 }
 
 #[test]
@@ -196,7 +239,9 @@ fn arcade_movies_bind_the_saves_of_their_start_and_never_write_a_file() {
             fs::write(start.file(&folder.0, MIE_EEPROM), [0xc3; 128]).unwrap();
         }
 
-        let mut game = rig(&clock, open(), None);
+        let mut console = open();
+        let first = images(&mut console);
+        let mut game = rig(&clock, console, None);
         let (movie, end) = session(&mut game, false, true);
         game.driver.close_saves(true).unwrap();
         drop(game);
@@ -214,6 +259,7 @@ fn arcade_movies_bind_the_saves_of_their_start_and_never_write_a_file() {
         let saves = Some(folder.0.as_path());
         let mut rebuilt = start.rebuild(&movie, saves).unwrap();
         assert!(rebuilt.take_save_store().is_none());
+        assert_eq!(images(&mut rebuilt), first, "{}", row.name);
         assert_eq!(played(&movie, rebuilt), (REPRODUCED, end), "{}", row.name);
         assert_eq!(files(&folder.0), before);
 
@@ -250,6 +296,82 @@ fn arcade_movies_bind_the_saves_of_their_start_and_never_write_a_file() {
             ("aw_diag", 2)
         ]
     );
+}
+
+/// The serial memory of a cartridge starts as the dump of its chip.
+#[test]
+fn a_movie_has_the_changes_of_the_serial_memory_and_not_its_dump() {
+    let dump: Vec<u8> = (0x40..0x40 + 132).collect();
+    let start = naomi_cartridge(&dump);
+    let folder = Scratch::new();
+    let mut kept = [&dump[..], &[0]].concat();
+    let file = start.file(&folder.0, CART_SERIAL);
+    fs::write(&file, &kept).unwrap();
+    let (movie, durable) = from_files(&start, &folder.0);
+    assert!(!holds(&movie, &dump));
+    assert!(durable.is_empty());
+
+    kept[40..52].fill(0x11);
+    kept[132] = 3;
+    fs::write(&file, &kept).unwrap();
+    let (movie, durable) = from_files(&start, &folder.0);
+    assert!(!holds(&movie, &dump));
+    assert!(holds(&movie, &[0x11; 12]));
+    let mut changes = vec![0, 0, 0, 40, 0, 0, 0, 12];
+    changes.extend([0x11; 12]);
+    changes.extend([0, 0, 0, 132, 0, 0, 0, 1, 3]);
+    assert_eq!(durable, [("cart-serial".to_owned(), changes)]);
+}
+
+/// The firmware copies the start of the game's header into its own flash.
+#[test]
+fn a_movie_has_the_changes_of_the_boot_flash_and_not_the_header_of_the_game() {
+    let program: Vec<u8> = (0x40..0x40 + 128).collect();
+    let (start, _) = atomiswave_with(0x5a, Some(&program));
+    let header = 0x1_8000_usize;
+    let keep = |changed: &[(usize, u8)]| {
+        let folder = Scratch::new();
+        start.keep(&folder.0, BOOT_FLASH, |body| {
+            // A bit for each byte of the chip, then the changed ones.
+            assert_eq!(*body, vec![0; 128 * 1024 / 8]);
+            for &(at, value) in changed {
+                body[at / 8] |= 1 << (at % 8);
+                body.push(value);
+            }
+        });
+        from_files(&start, &folder.0)
+    };
+    let mut flash: Vec<_> = (header..).zip(program[..64].iter().copied()).collect();
+    let (movie, durable) = keep(&flash);
+    assert!(!holds(&movie, &program));
+    assert_eq!(durable, [("aw-boot-flash".to_owned(), vec![0xff; 8])]);
+
+    // The header of another game, in a byte of its own, and a setting.
+    flash[5].1 = 0x11;
+    flash.extend((0x1_c200..0x1_c20a).map(|at| (at, 0x22)));
+    let (movie, durable) = keep(&flash);
+    assert!(!holds(&movie, &program));
+    assert!(holds(&movie, &[0x22; 10]));
+    let mut changes = vec![0xff; 7];
+    changes.push(0xdf);
+    changes.extend([0, 1, 0x80, 5, 0, 0, 0, 1, 0x11]);
+    changes.extend([0, 1, 0xc2, 0, 0, 0, 0, 10]);
+    changes.extend([0x22; 10]);
+    assert_eq!(durable, [("aw-boot-flash".to_owned(), changes)]);
+}
+
+/// Rad Mobile has the first image of its EEPROM in a chip of the set.
+#[test]
+fn a_movie_has_the_changes_of_an_eeprom_and_not_its_factory_image() {
+    let start = synthetic_system32("radm");
+    let folder = Scratch::new();
+    let mut kept = [0x37; 128];
+    kept[9] = 0x11;
+    fs::write(start.file(&folder.0, EEPROM), kept).unwrap();
+    let (movie, durable) = from_files(&start, &folder.0);
+    assert!(!holds(&movie, &[0x37; 8]));
+    let changes = vec![0, 0, 0, 9, 0, 0, 0, 1, 0x11];
+    assert_eq!(durable, [("eeprom".to_owned(), changes)]);
 }
 
 fn row_name(start: &Start) -> String {

@@ -13,11 +13,16 @@ use top_content::arcade::{CPS3_MARKER, MARKER};
 use top_core::{
     CdMedia, CdSector, CdTrack,
     arcade::{
-        GameDef, LoadedRegions, REGISTRY, RegionId, RomSetDef, assemble_regions,
+        GameDef, LoadOp, LoadedRegions, REGISTRY, RegionId, RomEntry, RomFlags, RomRegion,
+        RomSetDef, Signature, assemble_regions,
         drivers::psikyo_sh2::DIAGNOSTIC as PSIKYO,
         romset::{
+            atomiswave as aw_sets,
             cps3::CARTRIDGES,
-            naomi::{DIAGNOSTIC_BIOS_BYTES, DIAGNOSTIC_CART_BYTES, DIAGNOSTIC_MIE_BYTES},
+            naomi::{
+                self as naomi_sets, DIAGNOSTIC_BIOS_BYTES, DIAGNOSTIC_CART_BYTES,
+                DIAGNOSTIC_MIE_BYTES,
+            },
             psikyo_sh2::diagnostic_program,
         },
     },
@@ -53,15 +58,22 @@ impl Start {
         let set = self.game.set.set_name;
         let cart = CARTRIDGES.iter().find(|cart| cart.set.set_name == set);
         let chips: usize = cart.unwrap().simms.iter().copied().map(usize::from).sum();
+        self.keep(folder, CPS3_SIMMS, |body| {
+            // The identity of the base, a bit for each cell of 64 bytes, then
+            // the XOR of each changed cell.
+            assert_eq!(body.len(), 8);
+            body.push(1);
+            body.resize(8 + chips * (2 << 20) / 64 / 8, 0);
+            body.extend([value; 64]);
+        });
+    }
+
+    /// Put a changed first image of a memory into `folder`.
+    pub(crate) fn keep(&self, folder: &Path, id: SaveId, change: impl FnOnce(&mut Vec<u8>)) {
         let mut console = self.boot(Some(folder.to_path_buf().into())).unwrap();
-        // The identity of the base, a bit for each cell of 64 bytes, then the
-        // XOR of each changed cell.
-        let mut body = console.session.saves().image(CPS3_SIMMS).unwrap().to_vec();
-        assert_eq!(body.len(), 8);
-        body.push(1);
-        body.resize(8 + chips * (2 << 20) / 64 / 8, 0);
-        body.extend([value; 64]);
-        console.session.saves().confirm(CPS3_SIMMS, &body);
+        let mut body = console.session.saves().image(id).unwrap().to_vec();
+        change(&mut body);
+        console.session.saves().confirm(id, &body);
         let mut media = SaveMedia::take(&mut console).unwrap().unwrap();
         media.commit(Duration::ZERO, &mut console).unwrap();
         media.close(&mut console).unwrap();
@@ -70,6 +82,39 @@ impl Start {
 
 fn assembled(set: &'static RomSetDef, members: &[(&str, &[u8])]) -> LoadedRegions {
     assemble_regions(&REGISTRY.resolve(set).unwrap(), members).unwrap()
+}
+
+/// A set with `chips`, each at the start of its region.
+fn synthetic(
+    name: &'static str,
+    chips: &[(RomRegion, &[u8])],
+) -> (&'static RomSetDef, LoadedRegions) {
+    let names = ["chip.0", "chip.1", "chip.2", "chip.3"];
+    let chips = || names.into_iter().zip(chips);
+    let entries: Vec<_> = chips()
+        .filter(|(_, (_, bytes))| !bytes.is_empty())
+        .map(|(name, (region, bytes))| {
+            let sig = Signature::of(bytes);
+            RomEntry {
+                name,
+                region: region.id,
+                offset: 0,
+                length: bytes.len(),
+                sha1: sig.sha1,
+                crc32: sig.crc32,
+                op: LoadOp::Raw,
+                flags: RomFlags::NONE,
+            }
+        })
+        .collect();
+    let regions: Vec<_> = chips().map(|(_, (region, _))| *region).collect();
+    let set: &'static RomSetDef = Box::leak(Box::new(RomSetDef {
+        regions: Box::leak(regions.into_boxed_slice()),
+        entries: Box::leak(entries.into_boxed_slice()),
+        ..RomSetDef::empty(name)
+    }));
+    let members: Vec<_> = chips().map(|(name, (_, bytes))| (name, *bytes)).collect();
+    (set, assembled(set, &members))
 }
 
 fn with_regions(
@@ -149,6 +194,25 @@ pub(crate) fn naomi() -> Start {
     )
 }
 
+/// The same NAOMI with an empty M2 cartridge and this image of its serial memory.
+pub(crate) fn naomi_cartridge(serial: &[u8]) -> Start {
+    let chips = [
+        (naomi_sets::boot_eprom_region(), DIAGNOSTIC_BIOS_BYTES),
+        (
+            naomi_sets::mie_program_region(naomi_sets::MIE_PROGRAM_BYTES),
+            DIAGNOSTIC_MIE_BYTES,
+        ),
+        (naomi_sets::cart_m2_region(0), &[][..]),
+        (naomi_sets::cart_serial_region(), serial),
+    ];
+    let (set, regions) = synthetic("naomi_diag_serial", &chips);
+    let game: &'static GameDef = Box::leak(Box::new(GameDef {
+        set,
+        ..*REGISTRY.game("naomi_diag").unwrap()
+    }));
+    with_regions(game, regions, vec![1], descriptor(game))
+}
+
 /// A System 32 set with empty chips.
 pub(crate) fn synthetic_system32(name: &str) -> Start {
     let game = REGISTRY.game(name).unwrap();
@@ -170,8 +234,11 @@ pub(crate) fn synthetic_system32(name: &str) -> Start {
 /// An Atomiswave start with authored firmware, which programs `value` at
 /// 1C123h of its boot flash and then counts in the battery SRAM.
 pub(crate) fn atomiswave(value: u8) -> (Start, Vec<u8>) {
-    use top_core::arcade::{LoadOp, RomEntry, RomFlags, Signature, romset::atomiswave as sets};
+    atomiswave_with(value, None)
+}
 
+/// That start with a cartridge of `program` in the slot.
+pub(crate) fn atomiswave_with(value: u8, program: Option<&[u8]>) -> (Start, Vec<u8>) {
     // Copy the 13 longs from 1Ch to main memory and jump there, because a
     // busy flash answers with its status. Write AA to 555h, 55 to 2AAh, A0
     // to 555h and the value to 1C123h of the flash. Then: mov.l r0,@r1;
@@ -189,22 +256,12 @@ pub(crate) fn atomiswave(value: u8) -> (Start, Vec<u8>) {
     // The immediate of mov #5A,r4.
     assert_eq!(code[46..48], [0x5A, 0xE4]);
     code[46] = value;
-    let sig = Signature::of(&code);
-    let set = Box::leak(Box::new(RomSetDef {
-        regions: Box::leak(Box::new([sets::ic23_region()])),
-        entries: Box::leak(Box::new([RomEntry {
-            name: "counter.ic23",
-            region: sets::BOOT_FLASH_IC23,
-            offset: 0,
-            length: code.len(),
-            sha1: sig.sha1,
-            crc32: sig.crc32,
-            op: LoadOp::Raw,
-            flags: RomFlags::NONE,
-        }])),
-        ..RomSetDef::empty("aw_diag_counter")
-    }));
-    let regions = assembled(set, &[("counter.ic23", code.as_slice())]);
+    let mut chips = vec![(aw_sets::ic23_region(), code.as_slice())];
+    if let Some(program) = program {
+        let region = aw_sets::cart_program_region(program.len(), 0xff);
+        chips.push((region, program));
+    }
+    let (_, regions) = synthetic("aw_diag_counter", &chips);
     let game = REGISTRY.game("aw_diag").unwrap();
     let start = with_regions(game, regions, vec![0], descriptor(game));
     (start, code)
