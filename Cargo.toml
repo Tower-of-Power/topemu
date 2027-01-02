@@ -25,9 +25,23 @@ exclude = [
 # per bus cycle and per dot. Without whole-program inlining the full
 # machine runs 9% to 11% more host cycles (review R3j).
 [profile.release]
-debug = "line-tables-only"
 lto = "fat"
 codegen-units = 1
+
+[profile.release.package.top-dsp16]
+debug = "line-tables-only"
+
+[profile.release.package.top-qsound]
+debug = "line-tables-only"
+
+[profile.release.package.top-z80]
+debug = "line-tables-only"
+
+[profile.release.package.top-arcade-psx]
+debug = "line-tables-only"
+
+[profile.release.package.top-arcade-cps2]
+debug = "line-tables-only"
 
 [workspace.package]
 version = "0.0.53-dev"
