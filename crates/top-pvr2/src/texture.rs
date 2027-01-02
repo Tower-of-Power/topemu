@@ -424,6 +424,13 @@ impl<'a> Texture<'a> {
         u32::from(self.snapshot.memory[self.snapshot.geometry().place_wide(address)])
     }
 
+    /// The 16-bit texel at an even address, so both bytes wrap together.
+    fn half(&self, address: u32) -> u32 {
+        let place = self.snapshot.geometry().place_wide(address);
+        let texel = &self.snapshot.memory[place..place + 2];
+        u32::from(u16::from_le_bytes([texel[0], texel[1]]))
+    }
+
     /// The stored bits of a texel inside the texture.
     fn stored(&self, x: u32, y: u32) -> u32 {
         let format = self.control.pixel_format();
@@ -451,7 +458,7 @@ impl<'a> Texture<'a> {
         };
         let place = address.wrapping_add(byte_offset);
         match width {
-            16 => self.byte(place) | self.byte(place.wrapping_add(1)) << 8,
+            16 => self.half(place),
             8 => self.byte(place),
             _ => bits(self.byte(place), 4 * (index & 1), 4),
         }
@@ -683,16 +690,91 @@ impl<'a> Texture<'a> {
         bump_offset: Option<Colour>,
         cache: Option<&mut TextureCache>,
     ) -> Colour {
-        let is_bump = self.format() == PixelFormat::BumpMap;
         if let Some(level) = cache.and_then(|tex_cache| tex_cache.get_or_decode(self)) {
+            let is_bump = self.format() == PixelFormat::BumpMap;
             self.sample_filtered_with(u, v, bilinear_mode, |x, y| {
                 Self::fetch_cached(level, x, y, is_bump, bump_offset)
             })
         } else {
-            self.sample_filtered_with(u, v, bilinear_mode, |x, y| match bump_offset {
-                Some(offset) if is_bump => self.bump_texel(x, y, offset),
-                _ => self.texel(x, y),
+            let repeat = matches!(self.layout, Layout::Twiddled { .. });
+            match self.format() {
+                PixelFormat::Argb1555 | PixelFormat::Reserved => {
+                    self.sample_words(u, v, bilinear_mode, |word| argb1555(word, repeat))
+                }
+                PixelFormat::Rgb565 => {
+                    self.sample_words(u, v, bilinear_mode, |word| rgb565(word, repeat))
+                }
+                PixelFormat::Argb4444 => {
+                    self.sample_words(u, v, bilinear_mode, |word| argb4444(word, repeat))
+                }
+                _ => self.sample_texels(u, v, bilinear_mode, bump_offset),
+            }
+        }
+    }
+
+    /// The filtered colour, with every texel read on its own.
+    fn sample_texels(
+        &self,
+        u: Real,
+        v: Real,
+        bilinear_mode: bool,
+        bump_offset: Option<Colour>,
+    ) -> Colour {
+        self.sample_filtered_with(u, v, bilinear_mode, |x, y| match bump_offset {
+            Some(offset) => self.bump_texel(x, y, offset),
+            None => self.texel(x, y),
+        })
+    }
+
+    /// Like [`Self::sample_texels`] for a format with 16 bits for each texel,
+    /// where `unpack` makes the colour from them alone. The four texels of the
+    /// filter share two columns and two rows, so each of these is placed once.
+    fn sample_words(
+        &self,
+        u: Real,
+        v: Real,
+        bilinear_mode: bool,
+        unpack: impl Fn(u32) -> Colour,
+    ) -> Colour {
+        let address = 8 * self.control.address();
+        let start = self.level_start_texel();
+        let column = |x| self.column_index(x);
+        let row = |y| self.row_index(y);
+        if self.is_vq() {
+            self.sample_placed_with(u, v, bilinear_mode, column, row, |column, row| {
+                let index = start.wrapping_add(column).wrapping_add(row);
+                let (code, sub) = vq_index_location(index, PixelFormat::Rgb565);
+                let entry = vq_codebook_offset(self.byte(address.wrapping_add(code)));
+                unpack(self.half(address.wrapping_add(entry).wrapping_add(2 * sub)))
             })
+        } else {
+            self.sample_placed_with(u, v, bilinear_mode, column, row, |column, row| {
+                let index = start.wrapping_add(column).wrapping_add(row);
+                unpack(self.half(address.wrapping_add(index.wrapping_shl(1))))
+            })
+        }
+    }
+
+    /// What a column adds to the index of a texel. In twiddled data a column
+    /// and a row have no bit in common, so the index is their sum there too.
+    const fn column_index(&self, x: u32) -> u32 {
+        match self.layout {
+            Layout::Raster { .. } => x,
+            Layout::Twiddled { .. } => {
+                let [width, height] = self.size;
+                twiddled_index(x, 0, width.trailing_zeros(), height.trailing_zeros())
+            }
+        }
+    }
+
+    /// What a row adds to the index of a texel.
+    const fn row_index(&self, y: u32) -> u32 {
+        match self.layout {
+            Layout::Raster { stride } => y.wrapping_mul(stride),
+            Layout::Twiddled { .. } => {
+                let [width, height] = self.size;
+                twiddled_index(0, y, width.trailing_zeros(), height.trailing_zeros())
+            }
         }
     }
 
@@ -714,6 +796,20 @@ impl<'a> Texture<'a> {
         u: Real,
         v: Real,
         bilinear_mode: bool,
+        fetch: impl FnMut(u32, u32) -> Colour,
+    ) -> Colour {
+        self.sample_placed_with(u, v, bilinear_mode, |x| x, |y| y, fetch)
+    }
+
+    /// The filtered colour at a position. `fetch` gets what `column` and `row`
+    /// make of the column and the row of a texel.
+    fn sample_placed_with(
+        &self,
+        u: Real,
+        v: Real,
+        bilinear_mode: bool,
+        column: impl Fn(u32) -> u32,
+        row: impl Fn(u32) -> u32,
         mut fetch: impl FnMut(u32, u32) -> Colour,
     ) -> Colour {
         let half = bit(self.snapshot.registers.half_offset, 2);
@@ -728,26 +824,34 @@ impl<'a> Texture<'a> {
         };
         let (u, v) = (fixed(u), fixed(v));
         let is_bump = self.format() == PixelFormat::BumpMap;
-        let mut texel = |right: i32, down: i32| {
-            let x = place(
+        let column = |right: i32| {
+            column(place(
                 (u >> 8) + right,
                 self.size[0],
                 self.tsp.clamp_u(),
                 self.tsp.flip_u(),
-            );
-            let y = place(
+            ))
+        };
+        let row = |down: i32| {
+            row(place(
                 (v >> 8) + down,
                 self.size[1],
                 self.tsp.clamp_v(),
                 self.tsp.flip_v(),
-            );
-            fetch(x, y)
+            ))
         };
+        let (left, top) = (column(0), row(0));
         let mut colour = if bilinear_mode {
-            let texels = [texel(0, 0), texel(1, 0), texel(0, 1), texel(1, 1)];
-            bilinear(texels, u.rem_euclid(256), v.rem_euclid(256))
+            let (right, bottom) = (column(1), row(1));
+            let texels = [
+                fetch(left, top),
+                fetch(right, top),
+                fetch(left, bottom),
+                fetch(right, bottom),
+            ];
+            bilinear(texels, u.to_le_bytes()[0], v.to_le_bytes()[0])
         } else {
-            texel(0, 0)
+            fetch(left, top)
         };
         if !is_bump && self.tsp.ignore_texture_alpha() {
             colour[0] = 0xFF;
@@ -781,55 +885,51 @@ fn trilinear_scale(colour: Colour, weight: u32) -> Colour {
 }
 
 /// Mixes the texels top left, top right, bottom left and bottom right. The
-/// weights are 1/256 of a texel.
-fn bilinear(texels: [Colour; 4], right: i32, down: i32) -> Colour {
+/// weights are 1/256 of a texel, from 0 to 255.
+fn bilinear(texels: [Colour; 4], right: u8, down: u8) -> Colour {
+    let (right, down) = (u64::from(right), u64::from(down));
     let (left, up) = (256 - right, 256 - down);
     let weights = [left * up, right * up, left * down, right * down];
-    core::array::from_fn(|component| {
-        let sum: i32 = texels
-            .iter()
-            .zip(weights)
-            .map(|(texel, weight)| i32::from(texel[component]) * weight)
-            .sum();
-        clamped(sum >> 16)
-    })
+    // Two components share a number, 32 bits apart. The weights add up to
+    // 2^16, so a sum has 24 bits and its upper 8 are the component.
+    let mut sums = [0; 2];
+    for ([alpha, red, green, blue], weight) in texels.into_iter().zip(weights) {
+        sums[0] += (u64::from(alpha) | u64::from(green) << 32) * weight;
+        sums[1] += (u64::from(red) | u64::from(blue) << 32) * weight;
+    }
+    let [_, _, alpha, _, _, _, green, _] = sums[0].to_le_bytes();
+    let [_, _, red, _, _, _, blue, _] = sums[1].to_le_bytes();
+    [alpha, red, green, blue]
 }
 
 fn clamped(value: i32) -> u8 {
     u8::try_from(value.clamp(0, 255)).unwrap_or(0xFF)
 }
 
-/// A component of `width` bits at bit `low`, as 8 bits (quirk 1).
-fn component(word: u32, low: u32, width: u32, repeat: bool) -> u8 {
-    let value = bits(word, low, width);
-    let value = match width {
-        1 => value * 0xFF,
-        _ if repeat => value << (8 - width) | value >> (2 * width - 8),
-        _ => value << (8 - width),
-    };
-    value.to_le_bytes()[0]
-}
+// The three formats below put each component in the upper bits of its byte.
+// `repeat` fills the lower bits with the upper ones of the component, and the
+// bits stay zero without it (quirk 1).
 
 fn argb1555(word: u32, repeat: bool) -> Colour {
-    [
-        component(word, 15, 1, repeat),
-        component(word, 10, 5, repeat),
-        component(word, 5, 5, repeat),
-        component(word, 0, 5, repeat),
-    ]
+    let upper = (word & 0x7C00) << 9 | (word & 0x03E0) << 6 | (word & 0x001F) << 3;
+    let lower = if repeat { upper >> 5 & 0x0007_0707 } else { 0 };
+    let alpha = if bit(word, 15) { 0xFF00_0000 } else { 0 };
+    (alpha | upper | lower).to_be_bytes()
 }
 
 fn rgb565(word: u32, repeat: bool) -> Colour {
-    [
-        0xFF,
-        component(word, 11, 5, repeat),
-        component(word, 5, 6, repeat),
-        component(word, 0, 5, repeat),
-    ]
+    let upper = (word & 0xF800) << 8 | (word & 0x07E0) << 5 | (word & 0x001F) << 3;
+    let lower = if repeat {
+        upper >> 5 & 0x0007_0007 | upper >> 6 & 0x0000_0300
+    } else {
+        0
+    };
+    (0xFF00_0000 | upper | lower).to_be_bytes()
 }
 
 fn argb4444(word: u32, repeat: bool) -> Colour {
-    [12, 8, 4, 0].map(|low| component(word, low, 4, repeat))
+    let lower = (word & 0xF000) << 12 | (word & 0x0F00) << 8 | (word & 0x00F0) << 4 | word & 0x000F;
+    (lower << 4 | if repeat { lower } else { 0 }).to_be_bytes()
 }
 
 /// Converts one YUV 4:2:2 sample `(y, u, v)` to opaque ARGB8888 (quirk 2).
@@ -946,5 +1046,166 @@ fn cos_azimuth(delta: u8) -> i32 {
         65..=128 => -i32::from(COS_Q64[128 - index]),
         129..=192 => -i32::from(COS_Q64[index - 128]),
         _ => i32::from(COS_Q64[256 - index]),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use alloc::vec::Vec;
+
+    use super::*;
+    use crate::scene::Registers;
+    use top_pvr2_format::texture::SIZE;
+
+    /// A component of `width` bits at bit `low`, as 8 bits, one at a time.
+    fn component(word: u32, low: u32, width: u32, repeat: bool) -> u8 {
+        let value = bits(word, low, width);
+        let value = match width {
+            1 => value * 0xFF,
+            _ if repeat => value << (8 - width) | value >> (2 * width - 8),
+            _ => value << (8 - width),
+        };
+        value.to_le_bytes()[0]
+    }
+
+    #[test]
+    fn every_word_unpacks_to_its_components() {
+        for word in 0..=0xFFFF {
+            for repeat in [false, true] {
+                let part = |low, width| component(word, low, width, repeat);
+                assert_eq!(
+                    argb1555(word, repeat),
+                    [part(15, 1), part(10, 5), part(5, 5), part(0, 5)],
+                    "{word:#06X}"
+                );
+                assert_eq!(
+                    rgb565(word, repeat),
+                    [0xFF, part(11, 5), part(5, 6), part(0, 5)],
+                    "{word:#06X}"
+                );
+                assert_eq!(
+                    argb4444(word, repeat),
+                    [part(12, 4), part(8, 4), part(4, 4), part(0, 4)],
+                    "{word:#06X}"
+                );
+            }
+            // A palette entry can have more bits, which have no effect.
+            let wide = word | 0xA5C3_0000;
+            assert_eq!(argb1555(wide, true), argb1555(word, true));
+            assert_eq!(rgb565(wide, true), rgb565(word, true));
+            assert_eq!(argb4444(wide, true), argb4444(word, true));
+        }
+    }
+
+    #[test]
+    fn the_filter_weighs_each_component_alone() {
+        let sets: [[Colour; 4]; 4] = [
+            [[0xFF; 4]; 4],
+            [[0; 4], [0xFF; 4], [0xFF; 4], [0; 4]],
+            [
+                [1, 2, 3, 4],
+                [255, 0, 255, 0],
+                [0, 255, 0, 255],
+                [9, 99, 199, 250],
+            ],
+            [[255, 1, 0, 254], [0; 4], [128, 127, 64, 63], [255; 4]],
+        ];
+        for texels in sets {
+            for right in 0..=255_u8 {
+                for down in 0..=255_u8 {
+                    let (across, along) = (u32::from(right), u32::from(down));
+                    let weights = [
+                        (256 - across) * (256 - along),
+                        across * (256 - along),
+                        (256 - across) * along,
+                        across * along,
+                    ];
+                    let expected = core::array::from_fn(|n| {
+                        let sum: u32 = texels
+                            .iter()
+                            .zip(weights)
+                            .map(|(texel, weight)| u32::from(texel[n]) * weight)
+                            .sum();
+                        u8::try_from(sum >> 16).expect("a mean of bytes")
+                    });
+                    assert_eq!(bilinear(texels, right, down), expected);
+                }
+            }
+        }
+    }
+
+    /// Compares the two ways to read a texture at positions inside, outside and
+    /// on the edges of it, and at some that are not positions.
+    fn samples_match(texture: &Texture<'_>) {
+        let positions = [
+            0.0,
+            0.496_093_75,
+            0.5,
+            3.75,
+            8.0,
+            31.5,
+            -0.01,
+            -5.3,
+            1000.7,
+            -1.0e9,
+            1.0e30,
+            f32::NAN,
+            f32::NEG_INFINITY,
+        ]
+        .map(|position: f32| Real::from_bits(position.to_bits()));
+        for u in positions {
+            for v in positions {
+                for bilinear_mode in [false, true] {
+                    assert_eq!(
+                        texture.sample_level_filtered(u, v, bilinear_mode, None, None),
+                        texture.sample_texels(u, v, bilinear_mode, None),
+                        "{u:?} {v:?} {bilinear_mode} {:?} {:?}",
+                        texture.control,
+                        texture.layout,
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_shared_column_and_row_find_the_same_texels() {
+        const VQ: u32 = 1 << 30;
+        const MIPMAPPED: u32 = 1 << 31;
+        const RASTER: u32 = 1 << 26;
+        const STRIDE: u32 = 1 << 25;
+        let memory: Vec<u8> = (0..SIZE)
+            .map(|place| place.wrapping_mul(0x9E37_79B1).to_be_bytes()[0])
+            .collect();
+        for half_offset in [0, 4] {
+            let registers = Registers {
+                half_offset,
+                texture_control: 3,
+                ..Registers::default()
+            };
+            let snapshot = Snapshot {
+                memory: &memory,
+                palette: &[0; 1024],
+                fog_table: &[0; 128],
+                registers,
+            };
+            // The last address makes the texture go on at the start of memory.
+            for address in [0x1235, (SIZE - 64) / 8] {
+                for format in 0..8 {
+                    for storage in [0, VQ, MIPMAPPED, MIPMAPPED | VQ, RASTER, RASTER | STRIDE] {
+                        let control = TextureControl(format << 27 | storage | address);
+                        // Clamped, repeated and mirrored, and without alpha.
+                        // The sizes are 8 by 8, 16 by 8, 8 by 64 and 32 by 32.
+                        for (mode, size) in [(3, 0), (0, 0o10), (0b1_1100, 0o03), (0b0100, 0o22)] {
+                            let tsp = TspWord(mode << 15 | size);
+                            let texture = Texture::new(&snapshot, tsp, control);
+                            for level in 0..texture.levels() {
+                                samples_match(&texture.level(level).expect("a stored level"));
+                            }
+                        }
+                    }
+                }
+            }
+        }
     }
 }

@@ -211,13 +211,11 @@ pub const fn view32_to_view64_with(offset: u32, geometry: VramGeometry) -> u32 {
 
 /// Spreads the low 10 bits of `value` to the even bit positions.
 const fn spread(value: u32) -> u32 {
-    let mut out = 0;
-    let mut n = 0;
-    while n < 10 {
-        out |= ((value >> n) & 1) << (2 * n);
-        n += 1;
-    }
-    out
+    // Each step moves the upper half of every group up by half of its size.
+    let eights = (value | value << 8) & 0x0003_00FF;
+    let fours = (eights | eights << 4) & 0x0003_0F0F;
+    let pairs = (fours | fours << 2) & 0x0003_3333;
+    (pairs | pairs << 1) & 0x0005_5555
 }
 
 /// Texel index of `(x, y)` in a twiddled texture whose sides are
@@ -305,4 +303,18 @@ pub const fn palette8_index(selector: u32, texel: u32) -> u32 {
 #[must_use]
 pub const fn stride_width(stride: u32) -> u32 {
     (stride & 0x1F) * 32
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn spreading_moves_each_bit_to_its_even_place() {
+        for value in 0..0x1000 {
+            let expected = (0..10).fold(0, |out, n| out | ((value >> n) & 1) << (2 * n));
+            assert_eq!(spread(value), expected, "{value:#X}");
+        }
+        assert_eq!(spread(u32::MAX), 0x0005_5555);
+    }
 }
