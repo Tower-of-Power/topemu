@@ -313,7 +313,7 @@ fn x32_tables_files_and_probes() {
             (
                 0x72f2_5029_e69a_66bf,
                 0xcad4_c015_bf9a_b5f7,
-                0x19f8_20a1_b9db_1024
+                0xcbd7_a557_e3b7_4d0c
             ),
             (
                 0x59bd_f495_5a2e_436a,
