@@ -3,8 +3,7 @@
 //!
 //! ## Used in
 //!
-//! Moon Patrol and its clones. Alpha One uses a changed board, which this
-//! module does not cover yet.
+//! Moon Patrol and its clones, and Alpha One on a changed board (quirk 9).
 //!
 //! ## Overview
 //!
@@ -55,11 +54,21 @@
 //! 8. **Colours.** Resistors of 1000, 470 and 220 Ω give three bits of red and
 //!    green, and 470 and 220 Ω two bits of blue. The sprite PROM has red and
 //!    blue exchanged, and a 470 Ω load on each gun.
+//! 9. **Alpha One.** 28 KiB of program, 4 KiB of work RAM and 128 sprites with
+//!    three bits for each pixel, where the third ROM is the high plane. All
+//!    lines of the text except the first 64 scroll. The mountains and the
+//!    hills are star fields of 128 lines without a colour below, and there is
+//!    no city. The picture has 256 lines from line 16. DIP switch 2 does not
+//!    change the flip. The program reads the check and does not use it. The
+//!    source moves each layer by another distance in a flipped picture. Here
+//!    the layers stay together as in quirk 7. Model choice.
 //!
 //! ## Known unknowns
 //!
 //! - [U-6582](../../../docs/unknowns/U-6582-m52-scroll-check.md) — what else the scroll board
 //!   checks.
+//! - [U-6583](../../../docs/unknowns/U-6583-alpha-one-board.md) — how the board of Alpha One
+//!   differs.
 //! - [U-6585](../../../docs/unknowns/U-6585-irem-sprite-limits.md) — sprites for each line, and
 //!   whether each half of the table serves one half of the screen.
 //! - [U-6595](../../../docs/unknowns/U-6595-irem-m52-dip-functions.md) — DIP switches without
@@ -68,10 +77,10 @@
 //! ## References
 //!
 //! - \[1] MAME `f34f02505e32c1993c6a782b6814232cbfc74e36`,
-//!   `src/mame/irem/m52.cpp:163-283,310-656,885-965`.
+//!   `src/mame/irem/m52.cpp:163-283,310-656,774-965`.
 
 use crate::{
-    Hardware, Memory, RegionError, Regions, Screen,
+    Hardware, Memory, RegionError, Regions, Screen, Video,
     colour::{colour_bgr, pixel, sprite_colour},
     map::FLIP,
 };
@@ -96,6 +105,17 @@ pub(crate) const MEMORY: Memory = Memory {
     text: 0x800,
     sprites: 0x400,
 };
+pub(crate) const ALPHA_SCREEN: Screen = Screen {
+    width: WIDTH,
+    height: 256,
+    top: 16,
+};
+pub(crate) const ALPHA_MEMORY: Memory = Memory {
+    program: 0x7000,
+    work: 0x1000,
+    text: 0x800,
+    sprites: 0x200,
+};
 const WIDTH: usize = 240;
 const HEIGHT: usize = 252;
 const TOP: usize = 22;
@@ -103,19 +123,48 @@ const TOP: usize = 22;
 /// First entry of each layer in [`Art::colours`].
 const SPRITE_COLOURS: u16 = 512;
 const IMAGE_COLOURS: u16 = SPRITE_COLOURS + 256;
-/// Lines of a background image in ROM, and of the picture that it makes.
-const IMAGE_LINES: usize = 64;
+/// Lines of the picture that a background image makes on the M52.
 const IMAGE_SPAN: usize = 256;
 /// Screen column 0 in the pixel count of the board.
 const LEFT: usize = 136;
 
+/// Where the two boards differ.
+#[derive(Clone, Copy)]
+struct Layout {
+    /// Background images, and the lines of each in ROM.
+    images: usize,
+    image_lines: usize,
+    /// Lines of the text before the ones that scroll.
+    fixed: usize,
+    /// Bytes of the sprite table in use.
+    table: usize,
+    /// Planes of a sprite.
+    planes: usize,
+}
+
+const MOON: Layout = Layout {
+    images: 3,
+    image_lines: 64,
+    fixed: 192,
+    table: 0x100,
+    planes: 2,
+};
+const ALPHA: Layout = Layout {
+    images: 2,
+    image_lines: 128,
+    fixed: 64,
+    table: 0x200,
+    planes: 3,
+};
+
 /// Graphics with one byte for each pixel, and colours as RGB.
 pub(crate) struct Art {
+    layout: Layout,
     /// 512 characters of 8 × 8.
     text: Box<[u8]>,
     /// 128 sprites of 16 × 16.
     sprites: Box<[u8]>,
-    /// Three images of 256 × 64.
+    /// Images of 256 columns.
     images: Box<[u8]>,
     /// Text pens, sprite lookup entries, then four pens for each image.
     colours: Box<[[u8; 3]]>,
@@ -124,11 +173,17 @@ pub(crate) struct Art {
 }
 
 impl Art {
-    pub(crate) fn new(regions: &Regions) -> Result<Self, RegionError> {
+    pub(crate) fn new(video: Video, regions: &Regions) -> Result<Self, RegionError> {
+        let layout = if video == Video::Alpha { ALPHA } else { MOON };
+        let images = layout.images * layout.image_lines * 256;
         for (region, size, error) in [
             (&regions.text, 0x2000, RegionError::Text),
-            (&regions.sprites, 0x2000, RegionError::Sprites),
-            (&regions.backgrounds, 0x3000, RegionError::Backgrounds),
+            (
+                &regions.sprites,
+                layout.planes * 0x1000,
+                RegionError::Sprites,
+            ),
+            (&regions.backgrounds, images / 4, RegionError::Backgrounds),
             (&regions.proms, 0x340, RegionError::Proms),
         ] {
             if region.len() != size {
@@ -139,16 +194,18 @@ impl Art {
         let text = (0..512 * 64)
             .map(|at| pixel([high[at / 8], low[at / 8]], at % 8))
             .collect();
-        let (high, low) = regions.sprites.split_at(0x1000);
         let sprites = (0..128 * 256)
             .map(|at| {
                 // The right half of a sprite follows its left half.
                 let (row, column) = (at / 16 % 16, at % 16);
                 let byte = at / 256 * 32 + column / 8 * 16 + row;
-                pixel([high[byte], low[byte]], column % 8)
+                // The third plane is the high one.
+                let planes = [0x2000, 0, 0x1000]
+                    .map(|plane| regions.sprites.get(plane + byte).copied().unwrap_or(0));
+                pixel(planes, column % 8)
             })
             .collect();
-        let images = (0..3 * IMAGE_LINES * 256)
+        let images = (0..images)
             .map(|at| {
                 let byte = regions.backgrounds[at / 4];
                 pixel([byte << 4, byte], at % 4)
@@ -168,6 +225,7 @@ impl Art {
             *clear = entry == 0;
         }
         Ok(Self {
+            layout,
             text,
             sprites,
             images,
@@ -192,7 +250,10 @@ pub(crate) fn read(hw: &Hardware, addr: usize) -> u8 {
 pub(crate) fn write(hw: &mut Hardware, addr: usize, data: u8) {
     match addr {
         0x8000..=0x87ff => assert!(hw.text.set(addr & 0x7ff, data)),
-        0xc800..=0xcfff => assert!(hw.sprites.set(addr & 0x3ff, data)),
+        0xc800..=0xcfff => {
+            // Nothing answers after the end of the RAM of Alpha One.
+            let _ = hw.sprites.set(addr & 0x3ff, data);
+        }
         _ => {}
     }
 }
@@ -216,8 +277,9 @@ type Line = [u16; WIDTH];
 pub(crate) fn compose(hw: &Hardware, art: &Art, line: usize) -> [[u8; 3]; WIDTH] {
     let flip = hw.regs.video[FLIP] != 0;
     // Draw the upright picture and mirror it at the end.
+    let Screen { height, top, .. } = hw.video.screen();
     let line = if flip {
-        2 * TOP + HEIGHT - 1 - line
+        2 * top + height - 1 - line
     } else {
         line
     };
@@ -243,7 +305,7 @@ fn backgrounds(hw: &Hardware, art: &Art, line: usize, pens: &mut Line) {
     let near = [video[NEAR_X], video[NEAR_Y]];
     if control & 2 == 0 {
         image(art, 1, near, line, pens);
-    } else if control & 4 == 0 {
+    } else if control & 4 == 0 && art.layout.images > 2 {
         image(art, 2, near, line, pens);
     }
 }
@@ -253,14 +315,14 @@ fn image(art: &Art, number: u16, [x, y]: [u8; 2], line: usize, pens: &mut Line) 
     let Some(row) = line.checked_sub(usize::from(y) + 16) else {
         return;
     };
-    if row >= IMAGE_SPAN {
+    let lines = art.layout.image_lines;
+    if row >= lines {
+        if row < IMAGE_SPAN && lines == MOON.image_lines {
+            pens.fill(colours + 3);
+        }
         return;
     }
-    if row >= IMAGE_LINES {
-        pens.fill(colours + 3);
-        return;
-    }
-    let at = (usize::from(number) * IMAGE_LINES + row) * 256;
+    let at = (usize::from(number) * lines + row) * 256;
     let source = &art.images[at..at + 256];
     // Column 0 of the image is at pixel x + 124.
     let start = LEFT + 256 - 124 - usize::from(x);
@@ -274,7 +336,7 @@ fn image(art: &Art, number: u16, [x, y]: [u8; 2], line: usize, pens: &mut Line) 
 
 fn text(hw: &Hardware, art: &Art, line: usize, pens: &mut Line) {
     let row = (line - 16) & 255;
-    let scroll = if row >= 192 {
+    let scroll = if row >= art.layout.fixed {
         usize::from(hw.regs.video[SCROLL])
     } else {
         0
@@ -301,7 +363,7 @@ fn text(hw: &Hardware, art: &Art, line: usize, pens: &mut Line) {
 }
 
 fn sprites(hw: &Hardware, art: &Art, line: usize, pens: &mut Line) {
-    for group in hw.sprites.bytes()[..0x100].chunks_exact(0x40) {
+    for group in hw.sprites.bytes()[..art.layout.table].chunks_exact(0x40) {
         for sprite in group.chunks_exact(4).rev() {
             let &[y, attribute, code, x] = sprite else {
                 continue;

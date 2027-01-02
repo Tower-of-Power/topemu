@@ -1713,6 +1713,13 @@ impl<const N: usize> Scalars<N> {
         self.sound_wake = stale(self.sound_wake, 1);
     }
 
+    /// Rename the target of the cycle in slot `i`. Use it only for a saved
+    /// copy, and only when both names select the same device.
+    pub fn rename_target(&mut self, i: usize, target: Target) {
+        self.targets[i] = target;
+        self.transactions[i].rename_target(u16::from(target as u8));
+    }
+
     pub fn validate(&self, config: &Board) -> Result<(), StateError> {
         for (i, record) in self.transactions.iter().enumerate() {
             if !record.is_valid()

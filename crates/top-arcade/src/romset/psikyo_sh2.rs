@@ -1,13 +1,14 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Psikyo SH-2 cabinets. Socket facts only, single-source, MAME mame0289,
-//! src/mame/psikyo/psikyosh.cpp, the definitions of the PS3-V1 and PS5 sets.
-//! See docs/research/psikyo-sh2/README.md.
+//! src/mame/psikyo/psikyosh.cpp, the definitions of the PS3-V1, PS5 and
+//! PS5V2 sets. See docs/research/psikyo-sh2/README.md.
 //!
-//! The program sockets U17 and U18, or U17 and U16 on PS5, supply the high and
-//! low halfword of each long and hold their bytes swapped. Each pair of
-//! graphics sockets supplies alternate halfwords, with their bytes swapped in
-//! Sol Divide alone. The factory EEPROM image is part of the set where one is
-//! published.
+//! The program sockets U17 and U18, U17 and U16 on PS5, or U21 and U22 on
+//! PS5V2 supply the high and low halfword of each long and hold their bytes
+//! swapped. Each pair of graphics sockets supplies alternate halfwords, with
+//! their bytes swapped in Sol Divide alone. PS5V2 has sockets for 44 MiB of
+//! graphics, and no game fills them all. The empty ones read 0 (U-6505). The
+//! factory EEPROM image is part of the set where one is published.
 
 use alloc::vec::Vec;
 
@@ -240,6 +241,120 @@ pub const S1945III: RomSetDef = RomSetDef {
         socket(NvramDefault, 0, 0x100, LoadOp::Raw, "eeprom-s1945iii.bin", 0xb39f_3604, b"d7c66210598096fcafb20adac2f0b293755f4926"),
     ],
     ..RomSetDef::empty("s1945iii")
+};
+
+/// Dragon Blaze on PS5V2. The sockets of the first 4 MiB of graphics are empty.
+/// The published EEPROM image has the bytes of its words swapped.
+#[rustfmt::skip]
+pub const DRAGNBLZ: RomSetDef = RomSetDef {
+    regions: &[
+        region(MainCpu, 0x10_0000, 0xff),
+        region(Graphics, 0x2c0_0000, 0),
+        region(Samples, 0x20_0000, 0xff),
+        region(NvramDefault, 0x100, 0xff),
+    ],
+    entries: &[
+        socket(MainCpu, 0, 0x8_0000, LoadOp::Word32Swap(0), "2prog_h.u21", 0xfc5e_ade8, b"e5d05543641e4a3900b0d42e0d5f75734683d635"),
+        socket(MainCpu, 0, 0x8_0000, LoadOp::Word32Swap(2), "1prog_l.u22", 0x95d6_fd02, b"2b2830e7fa66cbd13666191762bfddc40571caec"),
+        socket(Graphics, 0x040_0000, 0x20_0000, PAIR, "1l.u4", 0xc2eb_565c, b"07e41b36cc03a87f28d091754fdb0d1a7316a532"),
+        socket(Graphics, 0x040_0002, 0x20_0000, PAIR, "1h.u12", 0x23cb_46b7, b"005b7cc40eea103688a64a72c219c7535970dbfb"),
+        socket(Graphics, 0x080_0000, 0x20_0000, PAIR, "2l.u5", 0xbc25_6aea, b"1f1d678e8a63513a95f296b8a07d2ea485d1e53f"),
+        socket(Graphics, 0x080_0002, 0x20_0000, PAIR, "2h.u13", 0xb75f_59ec, b"a6cde94bc972e46e54c962fde49fc2174b312882"),
+        socket(Graphics, 0x0c0_0000, 0x20_0000, PAIR, "3l.u6", 0x4284_f008, b"610b13304043411b3088fd4299b3cb0a4d8b0cc2"),
+        socket(Graphics, 0x0c0_0002, 0x20_0000, PAIR, "3h.u14", 0xabe5_cbbf, b"c2fb1d8ea8772572c08b36496cf9fc5b91cf848b"),
+        socket(Graphics, 0x100_0000, 0x20_0000, PAIR, "4l.u7", 0xc9fc_f2e5, b"7cecdf3406da11289b54aaf58d12883ddfdc5e6b"),
+        socket(Graphics, 0x100_0002, 0x20_0000, PAIR, "4h.u15", 0x0ab0_a12a, b"1b29b6dc79e69edb56634517365d0ee8e6ea78ae"),
+        socket(Graphics, 0x140_0000, 0x20_0000, PAIR, "5l.u8", 0x68d0_3ccf, b"d2bf6da5fa6e346b05872ed9616ffe51c3768f50"),
+        socket(Graphics, 0x140_0002, 0x20_0000, PAIR, "5h.u16", 0x5450_fbca, b"7a804263549cea951782a67855e69cb8cb417e98"),
+        socket(Graphics, 0x180_0000, 0x20_0000, PAIR, "6l.u1", 0x8b52_c90b, b"e1067ef252870787e46c62015e5778b4e641e68d"),
+        socket(Graphics, 0x180_0002, 0x20_0000, PAIR, "6h.u2", 0x7362_f929, b"9ced06202e3f104d30377aeef489021d26e87f73"),
+        socket(Graphics, 0x1c0_0000, 0x20_0000, PAIR, "7l.u19", 0xb4f4_d86e, b"2ad786c5626c98e6943ae05688a1b66307ceac84"),
+        socket(Graphics, 0x1c0_0002, 0x20_0000, PAIR, "7h.u20", 0x44b7_b9cc, b"3f8122b62ea1183d9fb3aad32d0e47bd32244f87"),
+        socket(Graphics, 0x200_0000, 0x20_0000, PAIR, "8l.u28", 0xcd07_9f89, b"49c46eb36bc0458428a7fad3fe622f5ed974073b"),
+        socket(Graphics, 0x200_0002, 0x20_0000, PAIR, "8h.u29", 0x3edb_508a, b"72b07fb34a94cc127de02070604b1ff31f3d46c7"),
+        socket(Graphics, 0x240_0000, 0x20_0000, PAIR, "9l.u41", 0x0b53_cd78, b"e2071d9fe6c7be4e289b491587ab431c164e59da"),
+        socket(Graphics, 0x240_0002, 0x20_0000, PAIR, "9h.u42", 0xbc61_998a, b"75dbefe712104c64576196c27c25dbed59ae3923"),
+        socket(Graphics, 0x280_0000, 0x20_0000, PAIR, "10l.u58", 0xa3f5_c7f8, b"d17478ca3e7ef46270f350ffa35d43acb05b1185"),
+        socket(Graphics, 0x280_0002, 0x20_0000, PAIR, "10h.u59", 0x30e3_04c4, b"1d866276bfe7f7524306a880d225aaf11ac2e5dd"),
+        socket(Samples, 0, 0x20_0000, LoadOp::Raw, "snd0.u52", 0x7fd1_b225, b"6aa61021ada51393bbb34fd1aea00b8feccc8197"),
+        socket(NvramDefault, 0, 0x100, LoadOp::Word16Swap, "eeprom-dragnblz.u44", 0x46e8_5da9, b"673cf974fd23a20e6bfa7b2b234206d550011f54"),
+    ],
+    ..RomSetDef::empty("dragnblz")
+};
+
+/// Gunbarich on PS5V2. The known board still carries graphics of Dragon Blaze in
+/// the sockets below 1800000 and above 2800000. The game does not use them, so
+/// the set leaves them empty.
+#[rustfmt::skip]
+pub const GNBARICH: RomSetDef = RomSetDef {
+    regions: &[
+        region(MainCpu, 0x10_0000, 0xff),
+        region(Graphics, 0x2c0_0000, 0),
+        region(Samples, 0x20_0000, 0xff),
+        region(NvramDefault, 0x100, 0xff),
+    ],
+    entries: &[
+        socket(MainCpu, 0, 0x8_0000, LoadOp::Word32Swap(0), "2-prog_l.u21", 0xc136_cd9c, b"ab66c4f5196a66a97dbb5832336a203421cf40fa"),
+        socket(MainCpu, 0, 0x8_0000, LoadOp::Word32Swap(2), "1-prog_h.u22", 0x6588_fc96, b"3db29fcf17e8b2aee465319b557bd3e45bc966b2"),
+        socket(Graphics, 0x180_0000, 0x20_0000, PAIR, "6l.u1", 0x0432_e1a8, b"632cb6534a19a92aa16d1dc8bb98c0c1fa17e428"),
+        socket(Graphics, 0x180_0002, 0x20_0000, PAIR, "6h.u2", 0xf90f_a3ea, b"773861c6c559f2df88e395669f27c43bd4dd6eb6"),
+        socket(Graphics, 0x1c0_0000, 0x20_0000, PAIR, "7l.u19", 0x36bf_9a58, b"b546425f17f4b0b1112f0a22f9f5c695f5d97fe9"),
+        socket(Graphics, 0x1c0_0002, 0x20_0000, PAIR, "7h.u20", 0x4b3e_afd8, b"8d0a4516bab2a188a66291e805c3c265774a6b72"),
+        socket(Graphics, 0x200_0000, 0x20_0000, PAIR, "8l.u28", 0x0267_54da, b"66072e7584dcfea614a1e37592bda65733c9ce11"),
+        socket(Graphics, 0x200_0002, 0x20_0000, PAIR, "8h.u29", 0x8cd7_aaa0, b"83469c5407cba134ec1d22330623d8be8e0eabec"),
+        socket(Graphics, 0x240_0000, 0x20_0000, PAIR, "9l.u41", 0x02c0_66fe, b"ecd5f36d9e55a341aff956bab4e7b0ae9e6cc15f"),
+        socket(Graphics, 0x240_0002, 0x20_0000, PAIR, "9h.u42", 0x5433_385a, b"138d62409cfb9e1a4eb3ca378ab8f6df45d478c0"),
+        socket(Samples, 0, 0x20_0000, LoadOp::Raw, "snd0.u52", 0x7b10_436b, b"c731fcce024e286a677ca10a91761c1ee06094a5"),
+        socket(NvramDefault, 0, 0x100, LoadOp::Raw, "eeprom-gnbarich.bin", 0x0f5b_f42f, b"ad9d724327a2321f8ae256002d847213e6486b7b"),
+    ],
+    ..RomSetDef::empty("gnbarich")
+};
+
+/// Tetris The Absolute The Grand Master 2 on PS5V2. The sockets of the first
+/// 12 MiB of graphics are empty.
+#[rustfmt::skip]
+pub const TGM2: RomSetDef = RomSetDef {
+    regions: &[
+        region(MainCpu, 0x10_0000, 0xff),
+        region(Graphics, 0x2c0_0000, 0),
+        region(Samples, 0x40_0000, 0xff),
+        region(NvramDefault, 0x100, 0xff),
+    ],
+    entries: &[
+        socket(MainCpu, 0, 0x8_0000, LoadOp::Word32Swap(0), "2.u21", 0xb19f_6c31, b"c58346c575db71262aebc3993743cb031c41e4af"),
+        socket(MainCpu, 0, 0x8_0000, LoadOp::Word32Swap(2), "1.u22", 0xc521_bf24, b"0ee5b9f74b6b8bcc01b2270c53f30d99e877ed64"),
+        socket(Graphics, 0x0c0_0000, 0x20_0000, PAIR, "81ts_3l.u6", 0xd77c_ff9c, b"93ee48c350110ebf9a80cca95c599c90a523147d"),
+        socket(Graphics, 0x0c0_0002, 0x20_0000, PAIR, "82ts_3h.u14", 0xf012_b583, b"907e1c93cbfa6a0285f96c53f5ccb63e313053d7"),
+        socket(Graphics, 0x100_0000, 0x20_0000, PAIR, "83ts_4l.u7", 0x078c_afc3, b"26e47c8f0aaa461e69e9f40ee61ce4b4cc480776"),
+        socket(Graphics, 0x100_0002, 0x20_0000, PAIR, "84ts_4h.u15", 0x1f91_446b, b"81b43156c6a0f4e63dcc9e7c1e9dd54bcba38240"),
+        socket(Graphics, 0x140_0000, 0x20_0000, PAIR, "85ts_5l.u8", 0x40fb_d259, b"6b8cbfc6232e04785fd232158b3f4d56fadb0c7d"),
+        socket(Graphics, 0x140_0002, 0x20_0000, PAIR, "86ts_5h.u16", 0x186c_935f, b"0cab30c2ec4df3dc35b4c9de63d29bd0bc99afdb"),
+        socket(Graphics, 0x180_0000, 0x20_0000, PAIR, "87ts_6l.u1", 0xc17d_c48a, b"4399bfc253fb1cd4ef1081d7350c73df3a0f7441"),
+        socket(Graphics, 0x180_0002, 0x20_0000, PAIR, "88ts_6h.u2", 0xe4db_a5da, b"24db1e19f4df94ba3a22fba59e4fd065921db1c5"),
+        socket(Graphics, 0x1c0_0000, 0x20_0000, PAIR, "89ts_7l.u19", 0xdab1_b2c5, b"114fd7717b97cdfd605ab7e2a354190c41ba4a82"),
+        socket(Graphics, 0x1c0_0002, 0x20_0000, PAIR, "90ts_7h.u20", 0xaae6_96b3, b"9ac27365719c1700f647911dc324a0e2aacea172"),
+        socket(Graphics, 0x200_0000, 0x20_0000, PAIR, "91ts_8l.u28", 0xe953_ace1, b"c6cdfd807a7a84b86378c3585aeb7c0cb066f8a1"),
+        socket(Graphics, 0x200_0002, 0x20_0000, PAIR, "92ts_8h.u29", 0x9da3_b976, b"ce1e4eb93760749200ede45703412868ca29a5e7"),
+        socket(Graphics, 0x240_0000, 0x20_0000, PAIR, "93ts_9l.u41", 0x2330_87fe, b"c4adb307ce11ef558fd23b299ce7f458de581446"),
+        socket(Graphics, 0x240_0002, 0x20_0000, PAIR, "94ts_9h.u42", 0x9da8_31c7, b"42698697aa85df088745b2d37ec89b01adce700f"),
+        socket(Graphics, 0x280_0000, 0x20_0000, PAIR, "95ts_10l.u58", 0x303a_5240, b"5816d1922e85bc27a2a13cdd183d9e67c7ddb2e1"),
+        socket(Graphics, 0x280_0002, 0x20_0000, PAIR, "96ts_10h.u59", 0x2240_ebf6, b"b61f93a18dd9d94fb57d95745d4df2e41a0371ff"),
+        socket(Samples, 0, 0x40_0000, LoadOp::Raw, "97ts_snd.u52", 0x9155_eca6, b"f0b4f68462d8a465c39815d3b7fd9818788132ae"),
+        socket(NvramDefault, 0, 0x100, LoadOp::Raw, "tgm2.default.nv", 0x50e2_348c, b"d17d2739c97a1d93a95dcc9f11feb1f6f228729e"),
+    ],
+    ..RomSetDef::empty("tgm2")
+};
+
+/// Tetris The Absolute The Grand Master 2 Plus: another program and EEPROM.
+#[rustfmt::skip]
+pub const TGM2P: RomSetDef = RomSetDef {
+    parent: Some("tgm2"),
+    entries: &[
+        socket(MainCpu, 0, 0x8_0000, LoadOp::Word32Swap(0), "2b.u21", 0x38bc_626c, b"783e8413b11f1fa08d331b09ef4ed63f62b87ead"),
+        socket(MainCpu, 0, 0x8_0000, LoadOp::Word32Swap(2), "1b.u22", 0x7599_fb19, b"3f7e81756470c173cc17a7e7dee91437571fd0c3"),
+        socket(NvramDefault, 0, 0x100, LoadOp::Raw, "tgm2p.default.nv", 0xb232_8b40, b"e6cda4d6f4e91b9f78d2ca84a5eee6c3bd03fe02"),
+    ],
+    ..RomSetDef::empty("tgm2p")
 };
 
 /// A synthetic set for tests without media. Its only member is

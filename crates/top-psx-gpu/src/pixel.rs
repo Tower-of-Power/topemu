@@ -93,8 +93,8 @@ impl<const N: usize> Groups<N> {
 }
 
 /// Video memory under the settings of one primitive.
-pub(crate) struct Canvas<'a> {
-    memory: &'a mut VideoMemory,
+pub(crate) struct Canvas<'a, const ROWS: usize> {
+    memory: &'a mut VideoMemory<ROWS>,
     /// The texture window: the bits of u and v that stay, and those it sets.
     window: [[u8; 2]; 2],
     generation: Generation,
@@ -108,9 +108,9 @@ pub(crate) struct Canvas<'a> {
     pub(crate) work: u32,
 }
 
-impl<'a> Canvas<'a> {
+impl<'a, const ROWS: usize> Canvas<'a, ROWS> {
     pub(crate) fn new(
-        memory: &'a mut VideoMemory,
+        memory: &'a mut VideoMemory<ROWS>,
         environment: &Environment,
         generation: Generation,
         paint: Paint,
@@ -120,7 +120,7 @@ impl<'a> Canvas<'a> {
         let (left, top) = environment.first_corner();
         let (right, bottom) = environment.last_corner();
         let (cache, work) = match &paint.texture {
-            Some(texture) if texture.mapped() => {
+            Some(texture) if texture.mapped::<ROWS>() => {
                 let work = cache.select(memory, texture);
                 (Some(cache), work)
             }
@@ -182,12 +182,12 @@ impl<'a> Canvas<'a> {
     /// the first of them and `slope` the change to the next.
     pub(crate) fn row(&mut self, columns: &Range<i32>, y: i32, mut sample: Sample, slope: &Slope) {
         let mut left = columns.len();
-        let mut at = index(columns.start as u32, y as u32);
+        let mut at = index::<ROWS>(columns.start as u32, y as u32);
         let part = match (&self.paint.texture, &self.cache) {
             // An unwired bank does not even supply a palette index.
             (Some(_), None) => return,
             // A miss reads what the pixels before it have left.
-            (Some(texture), _) if texture.overlaps(at, left) => 1,
+            (Some(texture), _) if texture.overlaps::<ROWS>(at, left) => 1,
             _ => GROUPS * LANES,
         };
         let mut texels = [[0; LANES]; GROUPS];

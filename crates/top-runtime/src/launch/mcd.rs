@@ -143,8 +143,25 @@ fn law(core: &str, epoch: u32, schema: u64) -> ReplayLaw {
     }
 }
 
+/// Added to the behaviour epoch of a Mega CD or Mega LD movie. An anchor is a
+/// hash of the saved state, and the spelling of that state changed once while
+/// the behaviour did not: values that nothing reads again are now written in
+/// one form. A movie of the old form is refused by its epoch, instead of
+/// stopping at its first anchor as if it had diverged. Saved states of the old
+/// form still load, so the epoch of the core stays.
+///
+/// Keep this value when you raise `BEHAVIOUR_EPOCH`. Movies compare only the
+/// sum, and the sum may only grow: 29 is the old form and 30 (29 + 1) is this
+/// one. A core epoch of 30 with this term removed would give 30 again, for
+/// movies that behave differently.
+const ANCHOR_FORM: u32 = 1;
+
 pub(crate) fn replay_law(session: &NativeSession<MdCd>) -> ReplayLaw {
-    law("mcd", session.behaviour_epoch(), session.schema_digest())
+    law(
+        "mcd",
+        session.behaviour_epoch() + ANCHOR_FORM,
+        session.schema_digest(),
+    )
 }
 
 pub(crate) fn x32_replay_law(session: &NativeSession<S32xCd>) -> ReplayLaw {
@@ -152,7 +169,11 @@ pub(crate) fn x32_replay_law(session: &NativeSession<S32xCd>) -> ReplayLaw {
 }
 
 pub(crate) fn ld_replay_law(session: &MldSession) -> ReplayLaw {
-    law("mld", session.behaviour_epoch(), session.schema_digest())
+    law(
+        "mld",
+        session.behaviour_epoch() + ANCHOR_FORM,
+        session.schema_digest(),
+    )
 }
 
 fn durable(role: &str, bytes: &[u8]) -> DurableImage {
