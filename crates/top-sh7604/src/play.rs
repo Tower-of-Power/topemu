@@ -596,7 +596,6 @@ impl Sh7604 {
                     } else if kind & class::STORE != 0 {
                         if s.operand == 0 {
                             let operand = s.regs.store_operand(op, s.word);
-                            s.regs.predecrement(op, s.word, operand.address);
                             let Some(value) = immediate_sdram(port, operand, s.now) else {
                                 p.begin(operand, Phase::Execute);
                                 continue;
