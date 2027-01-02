@@ -66,6 +66,28 @@ fn accepts_dips(game: &crate::GameDef, dips: &[u8]) -> bool {
             .all(|(bank, &bits)| bank.accepts(bits))
 }
 
+/// Refuses storage or switches that the board does not have, and the name of a
+/// known game on another board.
+fn check_launch(
+    game: &crate::GameDef,
+    dips: &[u8],
+    saves: &KeptMemory<'_>,
+) -> Result<(), StateError> {
+    if !saves.fits(game.driver.board_id) {
+        return Err(StateError::InvalidScalar);
+    }
+    if crate::REGISTRY
+        .game(game.set.set_name)
+        .is_some_and(|known| known.driver.board_id != game.driver.board_id)
+    {
+        return Err(StateError::Identity);
+    }
+    if !accepts_dips(game, dips) {
+        return Err(StateError::InvalidScalar);
+    }
+    Ok(())
+}
+
 impl Arcade {
     /// Start a game after validating all DIP banks in declaration order.
     ///
@@ -113,24 +135,13 @@ impl Arcade {
         saves: KeptMemory<'_>,
         instance: NonZeroU64,
     ) -> Result<System<Self>, StateError> {
-        if !saves.fits(game.driver.board_id) {
-            return Err(StateError::InvalidScalar);
-        }
+        check_launch(game, dips, &saves)?;
         let KeptMemory {
             battery: kept,
             eeprom,
             eeprom_mie,
             cart_serial,
         } = saves;
-        if crate::REGISTRY
-            .game(game.set.set_name)
-            .is_some_and(|known| known.driver.board_id != game.driver.board_id)
-        {
-            return Err(StateError::Identity);
-        }
-        if !accepts_dips(game, dips) {
-            return Err(StateError::InvalidScalar);
-        }
         match (game.driver.board_id, dips) {
             (BoardId::TestBoard, [bank]) => {
                 Self::power_on(BoardId::TestBoard, regions, *bank, kept, instance)

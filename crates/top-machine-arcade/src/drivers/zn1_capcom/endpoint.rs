@@ -28,7 +28,12 @@ const _: () = assert!(FRAME_STEP * super::HOST_HZ == top_arcade_psx::sound::SOUN
 const EXPANSION_1: u32 = 0x1f00_0000;
 const EXPANSION_3: u32 = 0x1fa0_0000;
 const EEPROM: u32 = 0x1faf_0000;
-const EEPROM_END: u32 = EEPROM + top_eeprom_at28c16::SIZE as u32 - 1;
+
+/// The cell of the EEPROM at a physical address.
+fn cell(physical: u32) -> Option<u16> {
+    let offset = u16::try_from(physical.checked_sub(EEPROM)?).ok()?;
+    (usize::from(offset) < top_eeprom_at28c16::SIZE).then_some(offset)
+}
 
 /// The tick of the sound section at tick `edge` of the board. Everything
 /// before `edge` has happened in the section, and nothing after it.
@@ -119,10 +124,8 @@ impl Boards {
         self.motherboard
             .read(&self.fittings, &self.contacts, physical)
             .or_else(|| self.game.read(&self.sockets(), self.kicks, physical))
-            .unwrap_or_else(|| match physical {
-                EEPROM..=EEPROM_END => self.eeprom.read(self.now, (physical - EEPROM) as u16),
-                _ => 0xff,
-            })
+            .or_else(|| Some(self.eeprom.read(self.now, cell(physical)?)))
+            .unwrap_or(0xff)
     }
 
     fn write_byte(&mut self, physical: u32, value: u8, now: u64) {
@@ -131,8 +134,8 @@ impl Boards {
             self.settle_sound(now);
             self.sound.command(command);
         }
-        if let EEPROM..=EEPROM_END = physical {
-            self.eeprom.write(now, (physical - EEPROM) as u16, value);
+        if let Some(cell) = cell(physical) {
+            self.eeprom.write(now, cell, value);
         }
     }
 }
@@ -230,8 +233,8 @@ impl Endpoint for Boards {
         let Some(physical) = physical(at.window, at.offset) else {
             return;
         };
-        for index in 0..bytes(at.width) {
-            self.write_byte(physical + index, (value >> (index * 8)) as u8, now);
+        for (index, byte) in (0..bytes(at.width)).zip(value.to_le_bytes()) {
+            self.write_byte(physical + index, byte, now);
         }
     }
 
@@ -240,10 +243,7 @@ impl Endpoint for Boards {
         self.motherboard
             .read(&self.fittings, &self.contacts, physical)
             .or_else(|| self.game.read(&self.sockets(), self.kicks, physical))
-            .or_else(|| match physical {
-                EEPROM..=EEPROM_END => Some(self.eeprom.peek((physical - EEPROM) as u16)),
-                _ => None,
-            })
+            .or_else(|| Some(self.eeprom.peek(cell(physical)?)))
     }
 
     fn select(&mut self, _: Option<u8>) -> Option<bool> {

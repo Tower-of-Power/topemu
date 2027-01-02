@@ -153,7 +153,7 @@ impl Screen {
             if line >= LINES {
                 continue;
             }
-            widest = widest.max(colours.len() as u16);
+            widest = widest.max(colours.len());
             for row in rows.clone() {
                 let at = (line * 2 + row) * STRIDE;
                 self.pixels[at..at + colours.len()].copy_from_slice(colours);
@@ -162,7 +162,7 @@ impl Screen {
         // A field without a picture keeps the width, so that a black screen
         // does not change the shape of the window.
         if widest > 0 {
-            self.width = widest;
+            self.width = u16::try_from(widest).unwrap_or(WIDTH);
         }
     }
 }

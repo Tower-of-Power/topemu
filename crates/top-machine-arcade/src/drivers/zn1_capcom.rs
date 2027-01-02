@@ -115,7 +115,7 @@ use top_arcade_psx::{
 use top_core::{Exec, Execution};
 use top_eeprom_at28c16::Eeprom;
 use top_gte::Gte;
-use top_psx::{CommonBoard, MemoryProfile, SerialPort, board::SOUND_ID};
+use top_psx::{CommonBoard, MemoryProfile, SerialPort, board::SOUND_ID, clock::SYSTEM_CLOCK_HZ};
 use top_psx_gpu::Generation;
 use top_r3000::{Coprocessor, Cpu};
 use top_state::{MemId, StateError, Stateful};
@@ -127,8 +127,8 @@ const GRID_HZ: u64 = TIME.system_clock() * PsxTimebase::SYSTEM_CLOCK_HZ;
 /// Sample rate of the output.
 const HOST_HZ: u64 = GRID_HZ / TIME.host_sample();
 /// Ticks of one picture (note 8).
-const FIELD_LINES: u64 = 263;
-const FIELD: u64 = FIELD_LINES * TIME.line();
+const FIELD_LINES: u16 = 263;
+const FIELD: u64 = FIELD_LINES as u64 * TIME.line();
 /// The last tick that a run can reach.
 pub(crate) const HORIZON: u64 = TIME.horizon();
 
@@ -192,7 +192,7 @@ pub const DIPS: DipBank = DipBank {
 // Dots and lines of the surface with its blanks. The chip itself changes the
 // length of a dot with the width of the picture.
 const LINE_DOTS: u16 = 853;
-const ROWS: u16 = 2 * FIELD_LINES as u16;
+const ROWS: u16 = 2 * FIELD_LINES;
 
 pub const DRIVER: DriverInfo = DriverInfo {
     board_id: BoardId::Zn1Capcom,
@@ -303,7 +303,7 @@ fn mix(motherboard: [i16; 2], game: [i16; 2]) -> [i16; 2] {
     [0, 1].map(|side| {
         let sum = i32::from(motherboard[side]) * MOTHERBOARD_GAIN
             + i32::from(game[side]) * GAME_BOARD_GAIN;
-        (sum / 100).clamp(i32::from(i16::MIN), i32::from(i16::MAX)) as i16
+        i16::try_from(sum / 100).unwrap_or(if sum < 0 { i16::MIN } else { i16::MAX })
     })
 }
 
@@ -403,7 +403,7 @@ impl Cabinet {
                     second_video: false,
                 },
                 ciphers: [cipher(sets::MOTHERBOARD_KEY)?, cipher(sets::GAME_KEY)?],
-                delays: Delays::at(PsxTimebase::SYSTEM_CLOCK_HZ as u32),
+                delays: Delays::at(SYSTEM_CLOCK_HZ),
             },
             country: country.into(),
             data: data.into(),
