@@ -3971,7 +3971,30 @@ impl<'a, 'b, E: Devices<N>, X: Exec, const N: usize, const PBC: bool>
             && !X::COUNTED
             && self.play_composition();
         let mut play_blocked = None;
+        let mut general: Option<(u64, u64)> = None;
         loop {
+            if let Some((from, why)) = general.take() {
+                let ticks = self.at.saturating_sub(from);
+                crate::counts::add(23, ticks);
+                for bit in 0..12 {
+                    if why & (1 << bit) != 0 {
+                        crate::counts::add(48 + bit, ticks);
+                    }
+                }
+                if why >> 12 & 1 != 0 {
+                    crate::counts::add(45, ticks);
+                    if why & 0xfff == 1 << 2 {
+                        crate::counts::add(46, ticks);
+                    }
+                }
+                if why >> 13 != 0 {
+                    crate::counts::add(47, ticks);
+                }
+                if why == 0 {
+                    crate::counts::add(60, ticks);
+                }
+            }
+            let entered = self.at;
             #[cfg(any(debug_assertions, feature = "calendar-verify"))]
             self.check_scheduling();
             // A peer entry can settle a CPU during recovery from a loaded
@@ -3980,6 +4003,7 @@ impl<'a, 'b, E: Devices<N>, X: Exec, const N: usize, const PBC: bool>
                 play_blocked = None;
             }
             if play_enabled && play_blocked.is_none() && play::run(&mut self) {
+                crate::counts::add(22, self.at.saturating_sub(entered));
                 continue;
             }
             if play_enabled && play_blocked.is_none() {
@@ -4029,6 +4053,16 @@ impl<'a, 'b, E: Devices<N>, X: Exec, const N: usize, const PBC: bool>
                 self.next_change()
             };
             let edge = at.min(change);
+            if play_enabled {
+                let mut why = 0;
+                for (bit, &(_, bad)) in self.play_rejections(change).iter().enumerate() {
+                    why |= u64::from(bad) << bit;
+                }
+                let mode = &self.island.board.state.mode;
+                why |= u64::from(mode[0] == Mode::Dormant) << 12;
+                why |= u64::from(mode[1] == Mode::Dormant) << 13;
+                general = Some((self.at, why));
+            }
             #[cfg(feature = "serial-measurement")]
             if X::MEASURE {
                 self.measure_frontiers(&sources);
@@ -4482,7 +4516,6 @@ impl<'a, 'b, E: Devices<N>, X: Exec, const N: usize, const PBC: bool>
             && (play::admission_mutated(11) || change.min(self.exec.target) > at)
     }
 
-    #[cfg(any(test, feature = "calendar-verify", feature = "x32-bench"))]
     fn play_rejections(&self, change: u64) -> [(&'static str, bool); 12] {
         let board = &*self.island.board;
         let state = &board.state;
