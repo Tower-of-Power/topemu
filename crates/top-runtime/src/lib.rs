@@ -602,8 +602,8 @@ pub struct Status {
     /// The console switches of an Atari 2600 at the published cut.
     pub console: Option<top_session::ConsoleSwitches>,
     /// The first raster of the picture and its height, while a jack of an Atari
-    /// 2600 holds the light gun.
-    pub a2600_gun: Option<[u16; 2]>,
+    /// 2600 or 7800 holds the light gun.
+    pub xg1_window: Option<[u16; 2]>,
     /// The console switches of an Atari 7800 at the published cut.
     pub a7800_console: Option<top_session::a7800::ConsoleState>,
     /// Whether an Atari XEGS has its keyboard peripheral attached. `None`

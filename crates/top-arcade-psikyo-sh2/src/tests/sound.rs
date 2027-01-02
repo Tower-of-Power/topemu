@@ -2,8 +2,8 @@
 //! The YMF278B on the board. A second chip that gets the traced accesses by
 //! hand, and a plain mean over the levels it gives, say what has to come out.
 
-use super::{COUNT, Program, THROUGH, compare_samples, difference, log, ticks};
-use crate::{Board, Event};
+use super::{COUNT, Program, THROUGH, compare_samples, difference, log, ps5, ps5v2, ticks};
+use crate::{Board, Clock, Event, Profile};
 use alloc::{boxed::Box, vec, vec::Vec};
 use top_bus::Size;
 use top_ymf278b::{WaveBus, Ymf278b};
@@ -38,19 +38,22 @@ fn out(p: &mut Program, port: u8, data: u8) {
 /// A slot, an FM channel and timer A at once, while the program reads the
 /// status over and over.
 pub(super) fn sounds() -> Program {
-    let mut p = Program::new();
+    sounds_at(Program::new(), PORTS)
+}
+
+pub(super) fn sounds_at(mut p: Program, ports: u32) -> Program {
     p.bus();
     // Level 12: log it and clear the flags. The read waits for the write.
     p.long(70 * 4, 0x500);
     let start = p.pc;
     p.pc = 0x500;
     p.ops(&[0x2da0, 0x7d01, 0x2f06, 0x2f16]);
-    p.load(1, PORTS);
+    p.load(1, ports);
     p.ops(&[0xe004, 0x2100, 0xe080, 0x8011, 0x6010]);
     p.ops(&[0x61f6, 0x60f6, 0x002b, 9]);
     p.pc = start;
 
-    p.load(12, PORTS);
+    p.load(12, ports);
     out(&mut p, 2, 5);
     out(&mut p, 3, 3);
     for (register, data) in [
@@ -83,11 +86,30 @@ pub(super) fn sounds() -> Program {
     p
 }
 
-/// The output before a tick by its definition. `levels` holds the frames.
-fn means(levels: &[i32], end: u64) -> Vec<(u64, [i16; 2])> {
-    // In 1/320 ticks an output sample lasts 1,336,363 and a frame 768 clocks.
-    let (sample, frame) = (1_336_363, 768 * 7 * 320);
-    (1..(end * 320).div_ceil(sample))
+/// An output sample lasts `sample` of the parts that a tick has `parts` of.
+#[derive(Clone, Copy)]
+struct Rate {
+    sample: u64,
+    parts: u64,
+}
+
+/// 200,454,450 / 48,000 ticks.
+const WHOLE: Rate = Rate {
+    sample: 1_336_363,
+    parts: 320,
+};
+/// 400,909,089 / 48,000 ticks.
+const ODD: Rate = Rate {
+    sample: 133_636_363,
+    parts: 16_000,
+};
+
+/// The output before a tick by its definition. `levels` holds the frames of
+/// the chip, `clock` ticks for each of their 768 clocks.
+fn means(levels: &[i32], end: u64, clock: u64, rate: Rate) -> Vec<(u64, [i16; 2])> {
+    let Rate { sample, parts } = rate;
+    let frame = 768 * clock * parts;
+    (1..(end * parts).div_ceil(sample))
         .map(|n| n * sample)
         .map(|edge| {
             let mut at = edge - sample;
@@ -102,15 +124,26 @@ fn means(levels: &[i32], end: u64) -> Vec<(u64, [i16; 2])> {
                 at = next;
             }
             let mean = sum / i64::try_from(sample).unwrap();
-            (edge / 320, [i16::try_from(mean).unwrap(); 2])
+            (edge / parts, [i16::try_from(mean).unwrap(); 2])
         })
         .collect()
 }
 
 #[test]
 fn sound_interrupts_and_samples_match_a_chip_driven_by_hand() {
+    by_hand(sounds, PORTS - THROUGH, WHOLE);
+}
+
+#[test]
+fn the_sound_of_an_odd_crystal_matches_a_chip_driven_by_hand() {
+    assert_eq!(ps5v2::sounds().profile, Profile::TGM2);
+    by_hand(ps5v2::sounds, ps5::SOUND5, ODD);
+}
+
+fn by_hand(program: fn() -> Program, ports: u32, rate: Rate) {
     const END: u64 = 600_000;
-    let (board, trace, samples) = compare_samples(sounds, END, 1000, |_| {});
+    let (board, trace, samples) = compare_samples(program, END, 1000, |_| {});
+    let clock = Clock::new(board.profile().raster()).ticks_per_clock();
 
     let mut chip = Ymf278b::new();
     let mut rom = Rom(rom());
@@ -120,7 +153,7 @@ fn sound_interrupts_and_samples_match_a_chip_driven_by_hand() {
     for &(tick, event) in &trace {
         let Event::Strobe {
             kind,
-            address: address @ 0x0500_0000..=0x0500_0007,
+            address,
             size,
             data,
             ..
@@ -128,14 +161,17 @@ fn sound_interrupts_and_samples_match_a_chip_driven_by_hand() {
         else {
             continue;
         };
+        if address & !7 != ports {
+            continue;
+        }
         assert_eq!(size, Size::Byte);
-        let port = address.to_le_bytes()[0];
+        let port = address.to_le_bytes()[0] & 7;
         let data = data.to_le_bytes()[0];
-        chip.run_until(tick / 7, &mut rom, |frame| levels.push(frame.mono()));
+        chip.run_until(tick / clock, &mut rom, |frame| levels.push(frame.mono()));
         if kind.is_write() {
             chip.write(port, data, &mut rom);
             if (port, data) == (1, 0x21) {
-                started = Some(tick / 7);
+                started = Some(tick / clock);
             }
         } else {
             reads += 1;
@@ -155,13 +191,14 @@ fn sound_interrupts_and_samples_match_a_chip_driven_by_hand() {
     let overflows = (1..)
         .map(|n| started + n * PERIOD)
         .take_while(|&at| at < END)
-        .map(ticks);
+        .map(|at| at * clock);
     assert_eq!(rises, overflows.collect::<Vec<_>>());
     let log = log(&board);
     let count = |level| -> usize { log.iter().map(|&entry| usize::from(entry == level)).sum() };
     assert_eq!((count(12), count(4)), (rises.len(), 1), "{log:?}");
 
-    assert_eq!(difference(&samples, &means(&levels, ticks(END))), None);
+    let expected = means(&levels, END * clock, clock, rate);
+    assert_eq!(difference(&samples, &expected), None);
     let loud = samples.iter().filter(|(_, [left, _])| left.abs() > 500);
     assert!(loud.count() > 500);
 }

@@ -354,9 +354,10 @@ pub trait Machine {
         None
     }
 
-    /// The picture that a light gun of the Atari 2600 on `port` aims at: its
-    /// first raster in the field and its height. `None` without that gun.
-    fn a2600_gun(&self, _port: u32) -> Option<[u16; 2]> {
+    /// The picture that an XG-1 light gun of the Atari 2600 or 7800 on `port`
+    /// aims at: its first raster in the field and its height. `None` without
+    /// that gun.
+    fn xg1_window(&self, _port: u32) -> Option<[u16; 2]> {
         None
     }
 
