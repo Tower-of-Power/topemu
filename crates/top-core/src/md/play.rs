@@ -196,7 +196,10 @@ pub(super) fn run<E: Devices<N>, X: Exec, const N: usize, const PBC: bool>(
         sound: runtime.island.sound,
     };
     let mut inputs = Inputs::new(resets, &interrupts, busreq, at);
+    crate::counts::add(0, 1);
+    crate::counts::add(16, context.horizon.saturating_sub(at));
     let (progress, left) = context.run(&mut cpus, &mut inputs);
+    crate::counts::add(match left { None => 8, Some(0) => 9, Some(_) => 10 }, 1);
     runtime.active = context.active;
     if let Some(i) = left {
         let active = runtime.active;
@@ -416,6 +419,7 @@ impl<E: Devices<N>, X: Exec, const N: usize> Context<'_, '_, E, X, N> {
             effect_deadlines: *self.effect_deadlines,
         };
         r.change(edge, None);
+        crate::counts::add(15, 1);
         Self::count(r.exec, "md.p2.device_effects");
         r.exec.target = r.exec.target.min(r.extension.window_end());
         if r.extension.stopped() {
@@ -521,6 +525,8 @@ impl<E: Devices<N>, X: Exec, const N: usize> Context<'_, '_, E, X, N> {
             .min(horizon);
             *self.at = at;
             now = now.map(|position| position.max(at));
+            crate::counts::add(2 + i, 1);
+            crate::counts::add(20 + i, bound.saturating_sub(at));
             let stop = if i == 0 {
                 self.slice::<0>(cpus, inputs, &mut now, bound, sources)
             } else {
@@ -1072,6 +1078,36 @@ impl<E: Devices<N>, X: Exec, const N: usize> Context<'_, '_, E, X, N> {
 impl<E: Devices<N>, X: Exec, const N: usize> Context<'_, '_, E, X, N> {
     #[inline]
     fn cycle<const SLOT: usize>(&mut self, req: &CycleReq) -> Access {
+        crate::counts::add(4 + SLOT, 1);
+        if self.facts.route(req).is_none() && self.board.state.transactions[SLOT].phase() == RecordPhase::Idle {
+            crate::counts::add(6 + SLOT, 1);
+            let a = req.addr & 0xff_ffff;
+            if SLOT == 0 {
+                crate::counts::add(
+                    match a {
+                        0xa0_0000..=0xa0_ffff => 32,
+                        0xa1_0000..=0xa1_0fff => 33,
+                        0xa1_1000..=0xa1_1fff => 34,
+                        0xa1_2000..=0xa1_2fff => 35,
+                        0xc0_0000..=0xdf_ffff if req.kind.is_write() => 36,
+                        0xc0_0000..=0xdf_ffff => 37,
+                        _ => 38,
+                    },
+                    1,
+                );
+            } else {
+                crate::counts::add(
+                    match req.addr {
+                        0x4000..=0x5fff if req.kind.is_write() => 40,
+                        0x4000..=0x5fff => 41,
+                        0x6000..=0x7fff => 42,
+                        0x8000..=0xffff => 43,
+                        _ => 44,
+                    },
+                    1,
+                );
+            }
+        }
         let hooks = self.exec.exec.hooks();
         let _scope = hooks.scope(Stage::Scheduler);
         hooks.work(Stage::Scheduler, 1);

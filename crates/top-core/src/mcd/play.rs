@@ -1281,6 +1281,7 @@ impl CdPlayView<'_> {
         target_cd: u64,
         target_cut: Time,
     ) -> Result<(), (Time, crate::RunFault)> {
+        crate::counts::add(17, 1);
         let hooks = exec.exec.hooks();
         let osc_limit = t.align_up(&graphics::OSCILLATOR, target_cut);
         loop {
@@ -1470,7 +1471,8 @@ impl CdPlayView<'_> {
                         error: None,
                     };
                     let _sub = hooks.scope(Stage::Sub68000);
-                    let stop = cpu.run(
+                    crate::counts::add(18, 1);
+                let stop = cpu.run(
                         &mut port,
                         &inputs,
                         Limit {
@@ -1512,6 +1514,7 @@ impl CdPlayView<'_> {
                     error: None,
                 };
                 let _sub = hooks.scope(Stage::Sub68000);
+                crate::counts::add(18, 1);
                 let stop = cpu.run(
                     &mut port,
                     &inputs,
@@ -2232,6 +2235,7 @@ impl<const PAC: bool, const LOOKAHEAD: bool, H: Hooks, O: Observer> Bus
 
     #[inline]
     fn cycle(&mut self, req: &CycleReq) -> Access {
+        crate::counts::add(19, 1);
         if LOOKAHEAD && !sub_prg_read(req) {
             self.bound = self.bound.min(req.request.edge.max(self.floor));
             return Access::Posted;

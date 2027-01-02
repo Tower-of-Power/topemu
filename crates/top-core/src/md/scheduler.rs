@@ -4092,6 +4092,7 @@ impl<'a, 'b, E: Devices<N>, X: Exec, const N: usize, const PBC: bool>
                 self.exec.verify_cut(edge);
                 #[cfg(feature = "serial-measurement")]
                 self.measure_change(edge, host);
+                crate::counts::add(14, 1);
                 self.change(edge, audit_deadline);
                 play_blocked = None;
                 self.exec.target = self.exec.target.min(self.extension.window_end());
@@ -4139,6 +4140,7 @@ impl<'a, 'b, E: Devices<N>, X: Exec, const N: usize, const PBC: bool>
             if E::PLAY_CENSUS && X::STRUCTURAL && first < 2 {
                 self.census_entry(change);
             }
+            crate::counts::add(11 + first.min(2), 1);
             match first {
                 0 => self.run_master::<0>(first, at, bound, grant, &sources, horizon),
                 1 => self.run_master::<1>(first, at, bound, grant, &sources, horizon),

@@ -19,6 +19,7 @@ pub mod a2600;
 pub mod a5200;
 pub mod a7800;
 mod access;
+pub mod counts;
 #[doc(hidden)]
 pub mod atari8_bus;
 mod contracts;
