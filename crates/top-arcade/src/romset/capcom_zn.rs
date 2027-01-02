@@ -51,8 +51,11 @@
 
 use super::{LoadOp, RegionId, RomEntry, RomFlags, RomRegion, RomSetDef, cps2::QSOUND, sha1};
 
+mod diagnostic;
 #[cfg(test)]
 mod tests;
+
+pub use diagnostic::{DIAGNOSTIC, members as diagnostic_members};
 
 /// The eight bytes of the security chip on the motherboard.
 pub const MOTHERBOARD_KEY: RegionId = RegionId::Other(2);

@@ -13,6 +13,7 @@ use top_sh7750::peripherals::intc::{IPRA, IPRC};
 use top_sh7750::peripherals::scif::{SCFTDR2, SCSCR2};
 use top_sh7750::peripherals::tmu::{TCNT0, TCR0, TSTR};
 use top_sh7750::peripherals::ubc::{BARA, BBRA};
+use top_sh7750::play::{FastBusBridge, FastRamMap, SlowOnlyBus};
 use top_sh7750::regs::sr;
 
 const VERSION: u32 = 0x1234_5678;
@@ -288,6 +289,21 @@ fn reads_through_the_operand_cache_are_marked() {
             assert_eq!(bench.pins.cached, expected, "{ccr} {logical:08X}");
         }
     }
+}
+
+/// The adapters of the block engine keep the mark on a covered access.
+#[test]
+fn bus_adapters_keep_the_mark_of_a_cached_read() {
+    fn read_all(bus: &mut impl External) {
+        bus.read_cached8(DATA);
+        bus.read_cached16(DATA);
+        bus.read_cached32(DATA);
+    }
+    let mut pins = Pins::new();
+    read_all(&mut SlowOnlyBus(&mut pins));
+    read_all(&mut FastBusBridge::new(FastRamMap::new(), &mut pins));
+    let each = [(DATA, 1), (DATA, 2), (DATA, 4)];
+    assert_eq!(pins.cached, [each, each].concat());
 }
 
 #[test]

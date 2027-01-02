@@ -705,7 +705,8 @@ fn list_sets(found: &mut FileEntry, game: Listed, merged_sets: MergedSets) {
     let directory = path.is_dir();
     // Before the sets are read, so that a change in between is seen next time.
     if game.family == Some(Family::Arcade) {
-        let folders = top_runtime::family::arcade::disk_folders(path);
+        let set = game.details.code.as_deref().unwrap_or_default();
+        let folders = top_runtime::family::arcade::disk_folders(path, set);
         found
             .dependencies
             .extend(folders.into_iter().map(cache::Dependency::new));
@@ -4116,26 +4117,36 @@ mod metadata_tests {
 
     #[test]
     fn a_disc_added_later_makes_the_archive_of_its_set_read_again() {
-        let dir = tempfile::tempdir().unwrap();
-        let archive = dir.path().join("jojoba.zip");
-        let folder = dir.path().join("jojoba");
-        pack(&archive, &[("unrelated", vec![0])]);
-        fs::create_dir(&folder).unwrap();
-        let (family, info) = top_runtime::family::scan_set(&archive).unwrap();
-        let game = set_row(Source::file(&archive), 1, family, &info);
-        let mut found = FileEntry::default();
-        list_sets(&mut found, game, |_| Ok(Vec::new()));
-        let unchanged = || found.dependencies.iter().all(cache::Dependency::unchanged);
-        assert!(!found.dependencies.is_empty());
-        assert!(unchanged());
-        fs::write(folder.join("disc.chd"), [0]).unwrap();
-        // The time of a folder can be too coarse for two quick changes.
-        #[cfg(unix)]
-        fs::File::open(&folder)
-            .unwrap()
-            .set_modified(std::time::SystemTime::UNIX_EPOCH)
-            .unwrap();
-        assert!(!unchanged());
+        // The archive, the set that its row names and the folder of the disc.
+        // The chips of a renamed archive fit both revisions, so the disc of
+        // the older one gives the row another set.
+        for (file, set, older) in [
+            ("jojoba.zip", "jojoba", "jojoba"),
+            ("renamed.zip", "sfiii3", "sfiii3r1"),
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let named = dir.path().join(format!("{set}.zip"));
+            let archive = dir.path().join(file);
+            let folder = dir.path().join(older);
+            pack(&named, &[("unrelated", vec![0])]);
+            fs::create_dir(&folder).unwrap();
+            let (family, info) = top_runtime::family::scan_set(&named).unwrap();
+            fs::rename(&named, &archive).unwrap();
+            let game = set_row(Source::file(&archive), 1, family, &info);
+            let mut found = FileEntry::default();
+            list_sets(&mut found, game, |_| Ok(Vec::new()));
+            let unchanged = || found.dependencies.iter().all(cache::Dependency::unchanged);
+            assert!(!found.dependencies.is_empty(), "{file}");
+            assert!(unchanged());
+            fs::write(folder.join("disc.chd"), [0]).unwrap();
+            // The time of a folder can be too coarse for two quick changes.
+            #[cfg(unix)]
+            fs::File::open(&folder)
+                .unwrap()
+                .set_modified(std::time::SystemTime::UNIX_EPOCH)
+                .unwrap();
+            assert!(!unchanged(), "{file}");
+        }
     }
 
     #[test]

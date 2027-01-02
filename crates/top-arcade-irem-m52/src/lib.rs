@@ -9,8 +9,9 @@
 //! ## Overview
 //!
 //! A Z80 at 3.072 MHz runs the game and sends commands to the sound board
-//! ([`sound`]), which has its own crystal. In Shot Rider the Z80 has 6 MHz. One tick here is one pixel, at
-//! 6.144 MHz. A frame is 384 × 282 ticks, or 8000/141 Hz. Single-source \[1].
+//! ([`sound`]), which has its own crystal. In Shot Rider the Z80 has 6 MHz. One
+//! tick here is one pixel, at 6.144 MHz. A frame is 384 × 282 ticks, or
+//! 8000/141 Hz. Single-source \[1].
 //!
 //! ## Register / port map
 //!
