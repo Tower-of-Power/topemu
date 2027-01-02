@@ -1136,3 +1136,100 @@ fn play_sub_f8002_write_releases_stalled_stamp() {
         &exact.machine.sys.expansion.island.c.word.bytes()[0x1000..0x1002]
     );
 }
+
+/// Sub reads and writes the image, polls the busy flag and starts a CDC DMA
+/// while the stamp jobs run. The slices let it run through the stamp steps, and
+/// the states have to be the ones of the serial path at each cut.
+#[test]
+fn slices_run_sub_through_stamp_steps_with_equal_states() {
+    for profile in [NO_REFRESH, WordRamProfile::default()] {
+        let build = |id| {
+            let mut m = power(loop_rom(), id, false, profile);
+            let c = &mut m.machine.sys.expansion.island.c;
+            c.gate.word.command(Port::Main, 2); // 2M Sub-owned
+            c.gate.released = true;
+            c.gate.requested = false;
+            words(&mut c.ram, 0, &[7, 0xfff0, 0, 0x0100]);
+            words(&mut c.ram, 25 * 4, &[0, 0x0200]); // IRQ1 autovector
+            let mut code = alloc::vec![
+                0x33fc, 0x0800, 0x00ff, 0x805a, // map at $2000
+                0x33fc, 0x0003, 0x00ff, 0x805c, // 4 cells high
+                0x33fc, 0x0400, 0x00ff, 0x805e, // image at $1000
+                0x33fc, 0x0005, 0x00ff, 0x8060, // offset 5
+                0x33fc, 0x0025, 0x00ff, 0x8062, // 37 dots
+                0x33fc, 0x0002, 0x00ff, 0x8032, // enable IRQ1
+                0x46fc, 0x2000, // MOVE #$2000, SR
+            ];
+            let start = code.len();
+            code.extend([
+                0x33fc, 0x0006, 0x00ff, 0x8064, // 6 lines
+                0x33fc, 0x0c00, 0x00ff, 0x8066, // start
+                0x3039, 0x0008, 0x1020, // MOVE.W $081020, D0
+                0xd240, // ADD.W D0, D1
+                0x13fc, 0x0007, 0x00ff, 0x8004, // CDC DMA to Word RAM
+                0x33fc, 0x0380, 0x00ff, 0x800a, // at $1C00
+                0x13fc, 0x0001, 0x00ff, 0x8005, // IFCTRL and the next registers
+                0x13fc, 0x0002, 0x00ff, 0x8007, // DOUTEN
+                0x13fc, 0x001f, 0x00ff, 0x8007, // 32 bytes
+                0x13fc, 0x0000, 0x00ff, 0x8007, 0x13fc, 0x0000, 0x00ff, 0x8007, // from 0
+                0x13fc, 0x0000, 0x00ff, 0x8007, 0x13fc, 0x0000, 0x00ff, 0x8007, // trigger
+            ]);
+            let poll = code.len();
+            code.extend([
+                0x3039, 0x0008, 0x1042, // MOVE.W $081042, D0: part of the image
+                0xd240, // ADD.W D0, D1
+                0x3439, 0x00ff, 0x8064, // MOVE.W $FF8064, D2: lines left
+                0xd242, // ADD.W D2, D1
+                0x33c1, 0x0008, 0x1800, // MOVE.W D1, $081800
+                0x4e71, 0x4a79, 0x00ff, 0x8058, // NOP; TST.W $FF8058
+            ]);
+            let back = |from: usize, to: usize| {
+                let words = i16::try_from(to).unwrap() - i16::try_from(from + 1).unwrap();
+                u16::from_be_bytes((words * 2).to_be_bytes())
+            };
+            let end = code.len();
+            code.extend([0x6b00, back(end, poll)]); // BMI.W: busy
+            code.extend([0x6000, back(end + 2, start)]); // BRA.W: the next job
+            words(&mut c.ram, 0x100, &code);
+            words(&mut c.ram, 0x200, &[0x5243, 0x4e73]); // ADDQ.W #1, D3; RTE
+            words(
+                &mut c.word,
+                0x80,
+                &(0..64)
+                    .map(|i| 0x1357u16.rotate_left(i))
+                    .collect::<Vec<_>>(),
+            );
+            words(&mut c.word, 0x2000, &[1, 1, 1, 1]);
+            for row in 0..6u16 {
+                let at = 0x3000 + 8 * usize::from(row);
+                words(&mut c.word, at, &[row * 9, row * 8, 0x0700, 0x0100]);
+            }
+            m
+        };
+        let (mut play, mut exact) = (build(1), build(2));
+        let mut reference = Inspect::trace(Silent, TableKind::Exact);
+        reference.steps = NonZeroU32::MIN;
+        let (mut active, mut shared, mut started) = (0, 0, 0);
+        let mut was = false;
+        for cut in (1..=200).map(|i| Time::md(i * 1_021)) {
+            assert_eq!(
+                play.run_until(&mut Play, cut, &mut play.slot()),
+                RunOutcome::Reached(cut)
+            );
+            assert_eq!(
+                exact.run_until(&mut reference, cut, &mut exact.slot()),
+                RunOutcome::Reached(cut)
+            );
+            assert_eq!(digest(&mut play), digest(&mut exact), "at {cut:?}");
+            let c = &play.machine.sys.expansion.island.c;
+            let runs = c.gate.graphics.active();
+            active += u32::from(runs);
+            shared += u32::from(runs && c.cdc.next.is_some());
+            started += u32::from(runs && !was);
+            was = runs;
+        }
+        assert!(active > 50, "{active} cuts inside a job");
+        assert!(shared > 0, "no cut inside a job and a CDC DMA");
+        assert!(started > 1, "{started} jobs started");
+    }
+}
