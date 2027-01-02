@@ -3,7 +3,11 @@
 use alloc::{vec, vec::Vec};
 
 use top_disc::{DiscSet, LeadIn};
-use top_psx::{Board, ConsoleRegion, map::FIRMWARE_LEN};
+use top_psx::{
+    Board, ConsoleRegion,
+    map::FIRMWARE_LEN,
+    state::{LONGEST_STOP, LONGEST_WINDOW},
+};
 use top_time::PsxTimingProfile;
 
 use super::*;
