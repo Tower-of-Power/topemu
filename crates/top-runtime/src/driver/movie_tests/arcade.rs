@@ -189,7 +189,7 @@ fn arcade_movies_bind_the_saves_of_their_start_and_never_write_a_file() {
         let mut game = rig(&clock, open(), None);
         coin(&mut game, true);
         game.run(2);
-        game.driver.close_saves(false).unwrap();
+        game.driver.close_saves(true).unwrap();
         drop(game);
         if row_name(&start) == "naomi_diag" {
             fs::write(start.file(&folder.0, EEPROM), [0x3c; 128]).unwrap();
@@ -198,7 +198,7 @@ fn arcade_movies_bind_the_saves_of_their_start_and_never_write_a_file() {
 
         let mut game = rig(&clock, open(), None);
         let (movie, end) = session(&mut game, false, true);
-        game.driver.close_saves(false).unwrap();
+        game.driver.close_saves(true).unwrap();
         drop(game);
         let bytes = movie.encode().unwrap();
         let path = folder.0.to_str().unwrap().as_bytes();
@@ -221,7 +221,7 @@ fn arcade_movies_bind_the_saves_of_their_start_and_never_write_a_file() {
         let mut player = rig(&clock, start.rebuild(&movie, saves).unwrap(), None);
         player.play(&movie).unwrap();
         player.run(2);
-        player.driver.close_saves(false).unwrap();
+        player.driver.close_saves(true).unwrap();
         drop(player);
         assert_eq!(files(&folder.0), before);
         let mut other = movie.clone();
