@@ -563,6 +563,13 @@ pub fn dispatch(args: impl Iterator<Item = OsString>) -> Result<(), Error> {
                 wall.as_nanos(),
                 report.sh_retired
             );
+            for (cpu, row) in top_core::sh2_counts::COUNTS.iter().enumerate() {
+                let row: Vec<String> = row
+                    .iter()
+                    .map(|n| n.load(std::sync::atomic::Ordering::Relaxed).to_string())
+                    .collect();
+                println!("K {field} {cpu} {}", row.join(" "));
+            }
         }
         let state = session
             .x32cd_state_hash()

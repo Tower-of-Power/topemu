@@ -134,6 +134,7 @@ pub use x32::{
     S32xProfile, S32xPwmView, S32xVdpView, Sh2Engines,
 };
 
+pub use top_sh7604::counts as sh2_counts;
 pub use top_audio::{MdAudioMix, MdBoardFilter};
 pub use top_bus::{av, bus_probes, work};
 pub use top_cart as cartridge;

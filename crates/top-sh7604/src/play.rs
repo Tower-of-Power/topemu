@@ -19,6 +19,7 @@ use crate::isa::Load;
 use top_state::{MemBlock, pod_enum, pod_struct};
 
 const TICK: u64 = top_time::SH2_TICKS as u64;
+pub(crate) const CPU1: u8 = 4;
 
 /// Admission is separate from the effect. In particular a retry never
 /// samples a word, and a paid word is never admitted a second time.
@@ -466,6 +467,17 @@ impl Sh7604 {
                             continue;
                         }
                         let mask = (s.regs.sr >> 4) as u8 & 15;
+                        let who = usize::from(self.config.master == CPU1);
+                        crate::counts::add(who, 0, 1);
+                        if level != 0 && (level == 14 || level > mask) {
+                            crate::counts::add(who, 1, 1);
+                        } else if s.regs.pc >> 29 > 1 {
+                            crate::counts::add(who, 2, 1);
+                        } else if s.peripherals.dma.play_enabled() {
+                            crate::counts::add(who, 3, 1);
+                        } else if s.peripherals.play_interrupts_enabled() {
+                            crate::counts::add(who, 4, 1);
+                        }
                         // Code in the other areas would leave at once.
                         if !P::OBSERVED
                             && s.regs.pc >> 29 <= 1
@@ -477,6 +489,19 @@ impl Sh7604 {
                             let cut = (until - 1).saturating_sub(s.now) / TICK;
                             let offer = u64::from(p.peer.saturating_sub(1));
                             let limit = samples.min(cut).min(offer) as u16;
+                            crate::counts::add(
+                                who,
+                                if limit == 0 {
+                                    5
+                                } else if u64::from(limit) == offer {
+                                    21
+                                } else if u64::from(limit) == cut {
+                                    20
+                                } else {
+                                    19
+                                },
+                                1,
+                            );
                             if limit != 0 {
                                 let first = s.now;
                                 let run = self.stretch(port.direct(), &mut line, limit);
@@ -636,6 +661,7 @@ impl Sh7604 {
                     s.clear_operands();
                     s.irq_defer = kind & class::SYSTEM_TRANSFER != 0;
                     self.retired = self.retired.wrapping_add(1);
+                    crate::counts::add(usize::from(self.config.master == CPU1), 38, 1);
                     if P::OBSERVED && !asleep {
                         port.retired(s.now);
                     }

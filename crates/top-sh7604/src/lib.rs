@@ -251,6 +251,7 @@ pub mod decode;
 pub mod dma;
 pub mod isa;
 mod master;
+pub mod counts;
 pub use master::*;
 #[cfg(test)]
 mod peripheral_tests;

@@ -190,6 +190,10 @@ impl Sh7604 {
         fn array(data: &MemBlock) -> &[u8; RAM_LEN] {
             data.bytes().try_into().expect("SH-2 cache size")
         }
+        let who = usize::from(self.config.master == super::CPU1);
+        let add = |i: usize, n: u64| crate::counts::add(who, i, n);
+        add(6, 1);
+        let off = self.s.regs.pc >> 29 != 0 || self.s.cache.ccr & 1 == 0;
         let s = &mut self.s;
         let mut bytes = array(&self.data);
         let mut hint = *line;
@@ -252,6 +256,10 @@ impl Sh7604 {
                 pc = s.regs.pc;
                 slot = run.slot;
                 used += run.clocks as u16;
+                add(15, 1);
+                add(16, u64::from(run.retired == 0));
+                add(17, run.retired.into());
+                add(18, run.clocks.into());
                 last_word = run.word.unwrap_or(last_word);
                 again = run.retired != 0;
             }
@@ -338,6 +346,7 @@ impl Sh7604 {
                 s.regs.predecrement(op, word, operand.address);
                 pc = slot.take().unwrap_or(pc.wrapping_add(2));
             } else {
+                add(24, 1);
                 // Up to two operands. Their pointers move with each request,
                 // which the turn loop must be able to repeat.
                 s.regs.pc = pc;
@@ -372,6 +381,33 @@ impl Sh7604 {
             used += 1;
         };
         let retired = used - waits.clocks;
+        add(7, used.into());
+        add(14, retired.into());
+        add(23, waits.clocks.into());
+        add(22, u64::from(retired < 8));
+        if off {
+            add(13, retired.into());
+        }
+        match phase {
+            Phase::Issue => add(8, 1),
+            Phase::Fetch => {
+                add(9, 1);
+                add(crate::counts::area(pc), 1);
+            }
+            _ => {
+                let op = decode(fetched);
+                if let Some(load) = Load::decode(op) {
+                    let base = slot.map_or(pc.wrapping_add(4), |v| v.wrapping_add(2));
+                    add(10, 1);
+                    add(crate::counts::area(load.address(&s.regs, fetched, base).address), 1);
+                } else if (op as u8) > range::LAST_INTERNAL && (op as u8) <= range::LAST_STORE {
+                    add(11, 1);
+                    add(crate::counts::area(s.regs.store_operand(op, fetched).address), 1);
+                } else {
+                    add(12, 1);
+                }
+            }
+        }
         s.regs.pc = pc;
         s.slot = slot;
         // Only a fetched word resets the operand latch. A fetch that ends the
