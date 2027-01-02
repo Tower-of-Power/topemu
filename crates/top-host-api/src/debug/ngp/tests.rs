@@ -127,13 +127,28 @@ fn registers_decode_into_their_fields() {
 }
 
 #[test]
-fn the_background_is_enabled_for_control_00_and_10_only() {
-    for (register, enabled) in [(0x00, true), (0x40, false), (0x80, true), (0xc0, false)] {
-        let mut a = aperture();
-        a[0x118] = register | 2;
-        let background = view(NgpChip::K2ge, &a).background;
-        assert_eq!(background.enabled, enabled, "{register:#x}");
-        assert_eq!(background.index, 2);
+fn the_background_is_enabled_for_control_10_and_on_k2ge_for_00() {
+    for (register, k1ge, k2ge) in [
+        (0x00, false, true),
+        (0x40, false, false),
+        (0x80, true, true),
+        (0xc0, false, false),
+    ] {
+        for (chip, mode, enabled) in [
+            (NgpChip::K1ge, 0, k1ge),
+            (NgpChip::K2ge, 0, k2ge),
+            (NgpChip::K2ge, 0x80, k2ge),
+        ] {
+            let mut a = aperture();
+            a[0x118] = register | 2;
+            a[0x7e2] = mode;
+            let background = view(chip, &a).background;
+            assert_eq!(
+                background.enabled, enabled,
+                "{chip:?} {mode:#x} {register:#x}"
+            );
+            assert_eq!(background.index, 2);
+        }
     }
 }
 

@@ -533,36 +533,32 @@ fn disk_metadata_is_inherited_and_changes_content_identity() {
     );
 }
 
-#[test]
-fn psikyo_sockets_fill_their_lanes() {
+/// A recipe at 1/131072 of its size, loaded, and what its sockets hold. The
+/// EEPROM keeps its size. Each byte has the number of its socket in the five
+/// high bits and its place modulo 8 in the others.
+fn psikyo_scaled(
+    recipe: RomSetDef,
+) -> (
+    LoadedRegions,
+    alloc::vec::Vec<(&'static str, alloc::vec::Vec<u8>)>,
+) {
     use alloc::{boxed::Box, vec, vec::Vec};
-    use romset::psikyo_sh2::S1945II;
-    let registry = DriverRegistry {
-        games: &[],
-        auxiliary: &[S1945II],
-    };
-    let layout = registry.resolve(registry.set("s1945ii").unwrap()).unwrap();
-    assert_eq!(layout.loads().len(), 12);
-    assert_eq!(layout.loads()[0].entry.crc32, 0x4c0f_e85e);
-
-    // The same recipe at 1/131072 of its size. The EEPROM keeps its size.
-    // Each byte holds the number of its socket and its place in it.
     let small = |size: usize| {
         if size < 0x2_0000 { size } else { size >> 17 }
     };
-    let mut regions = S1945II.regions.to_vec();
+    let mut regions = recipe.regions.to_vec();
     for region in &mut regions {
         region.length = small(region.length);
     }
-    let mut entries = S1945II.entries.to_vec();
+    let mut entries = recipe.entries.to_vec();
     let mut sockets = Vec::new();
     for (number, entry) in (0_u8..).zip(&mut entries) {
         entry.offset = small(entry.offset & !2) | entry.offset & 2;
         entry.length = small(entry.length);
-        let bytes: Vec<u8> = (0..16)
+        let bytes: Vec<u8> = (0..8)
             .cycle()
             .take(entry.length)
-            .map(|place| number << 4 | place)
+            .map(|place| number << 3 | place)
             .collect();
         let sig = Signature::of(&bytes);
         entry.crc32 = sig.crc32;
@@ -573,16 +569,16 @@ fn psikyo_sockets_fill_their_lanes() {
     let set = Box::leak(Box::new(RomSetDef {
         regions: Box::leak(regions.into_boxed_slice()),
         entries: Box::leak(entries.into_boxed_slice()),
-        ..S1945II
+        ..recipe
     }));
     let layout = Layout::new(vec![set]).unwrap();
-    let loaded = assemble_regions(&layout, &members[..]).unwrap();
-    let get = |id| loaded.get(id).unwrap();
-    assert_eq!(get(RegionId::MainCpu), [1, 0, 0x11, 0x10, 3, 2, 0x13, 0x12]);
-    let graphics = get(RegionId::Graphics);
-    assert_eq!(graphics.len(), 0x100);
-    for (low, pair) in (2_u8..).step_by(2).zip(graphics.chunks_exact(0x40)) {
-        let [low, high] = [low << 4, (low + 1) << 4];
+    (assemble_regions(&layout, &members[..]).unwrap(), sockets)
+}
+
+/// Pairs of sockets from number 2 on fill these graphics without a hole.
+fn psikyo_pairs(graphics: &[u8], length: usize) {
+    for (low, pair) in (2_u8..).step_by(2).zip(graphics.chunks_exact(length)) {
+        let [low, high] = [low << 3, (low + 1) << 3];
         assert_eq!(
             pair[..8],
             [
@@ -597,8 +593,58 @@ fn psikyo_sockets_fill_their_lanes() {
             ]
         );
     }
+}
+
+#[test]
+fn psikyo_sockets_fill_their_lanes() {
+    use romset::psikyo_sh2::S1945II;
+    let registry = DriverRegistry {
+        games: &[],
+        auxiliary: &[S1945II],
+    };
+    let layout = registry.resolve(registry.set("s1945ii").unwrap()).unwrap();
+    assert_eq!(layout.loads().len(), 12);
+    assert_eq!(layout.loads()[0].entry.crc32, 0x4c0f_e85e);
+
+    let (loaded, sockets) = psikyo_scaled(S1945II);
+    let get = |id| loaded.get(id).unwrap();
+    assert_eq!(get(RegionId::MainCpu), [1, 0, 9, 8, 3, 2, 11, 10]);
+    let graphics = get(RegionId::Graphics);
+    assert_eq!(graphics.len(), 0x100);
+    psikyo_pairs(graphics, 0x40);
     assert_eq!(get(RegionId::Samples), sockets[10].1);
     assert_eq!(get(RegionId::NvramDefault), sockets[11].1);
+}
+
+#[test]
+fn empty_sockets_of_ps5v2_read_0_and_each_seed_has_its_own_order() {
+    use romset::psikyo_sh2::{DRAGNBLZ, GNBARICH, MJGTASTE, TGM2};
+    for (recipe, hole, filled, swapped) in [
+        (DRAGNBLZ, 0x20, 0x140, true),
+        (GNBARICH, 0xc0, 0x80, false),
+        (MJGTASTE, 0x20, 0x80, true),
+        (TGM2, 0x60, 0x100, false),
+    ] {
+        let name = recipe.set_name;
+        let (loaded, sockets) = psikyo_scaled(recipe);
+        let graphics = loaded.get(RegionId::Graphics).unwrap();
+        assert_eq!(graphics.len(), 0x160, "{name}");
+        assert!(graphics[..hole].iter().all(|&byte| byte == 0), "{name}");
+        let chips = &graphics[hole..hole + filled];
+        assert!(chips.iter().all(|&byte| byte >= 16), "{name}");
+        psikyo_pairs(chips, 0x20);
+        // U58 and U59 are empty on Gunbarich, and U8 to U59 on G-Taste.
+        let rest = &graphics[hole + filled..];
+        assert!(rest.iter().all(|&byte| byte == 0), "{name}");
+
+        let (chip, seed) = (sockets.last().unwrap(), loaded.get(RegionId::NvramDefault));
+        let mut expected = chip.1.clone();
+        if swapped {
+            expected.chunks_exact_mut(2).for_each(<[u8]>::reverse);
+        }
+        assert_eq!(seed.unwrap(), expected, "{name}");
+        assert_ne!(expected[0], expected[1]);
+    }
 }
 
 #[test]

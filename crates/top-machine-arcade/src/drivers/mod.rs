@@ -57,6 +57,26 @@ const LISTED: DriverRegistry = DriverRegistry {
         irem_m52::MPATROLW,
         irem_m52::MRANGER,
         irem_m52::DIAGNOSTIC,
+        irem_m52::YARD,
+        irem_m52::YARDJ,
+        irem_m52::YARD85,
+        irem_m52::VSYARD,
+        irem_m52::VSYARDJ,
+        irem_m52::VSYARDU,
+        irem_m52::M58_DIAGNOSTIC,
+        irem_m52::TRAVRUSA,
+        irem_m52::TRAVRUSAB,
+        irem_m52::TRAVRUSAB2,
+        irem_m52::MOTOTOUR,
+        irem_m52::MOTORACE,
+        irem_m52::SHTRIDER,
+        irem_m52::SHTRIDERA,
+        irem_m52::SHTRIDERB,
+        irem_m52::TRAVRUSA_DIAGNOSTIC,
+        irem_m52::ALPHA1V,
+        irem_m52::TROANGEL,
+        irem_m52::NEWTANGL,
+        irem_m52::M57_DIAGNOSTIC,
         system32::RADM,
         system32::SPIDMAN,
         system32::SPIDMANU,
@@ -140,6 +160,28 @@ const LISTED: DriverRegistry = DriverRegistry {
         atarisy2::APBF,
         atarisy2::DIAGNOSTIC,
         psikyo_sh2::S1945II,
+        psikyo_sh2::SOLDIVID,
+        psikyo_sh2::SOLDIVIDK,
+        psikyo_sh2::DARAKU,
+        psikyo_sh2::SBOMBER,
+        psikyo_sh2::SBOMBERA,
+        psikyo_sh2::GUNBIRD2,
+        psikyo_sh2::GUNBIRD2A,
+        psikyo_sh2::S1945III,
+        psikyo_sh2::DRAGNBLZ,
+        psikyo_sh2::GNBARICH,
+        psikyo_sh2::TGM2,
+        psikyo_sh2::TGM2P,
+        psikyo_sh2::MJGTASTE,
+        zn1_capcom::TS2,
+        zn1_capcom::TS2U,
+        zn1_capcom::TS2UA,
+        zn1_capcom::TS2J,
+        zn1_capcom::TS2JA,
+        zn1_capcom::STARGLAD,
+        zn1_capcom::STARGLADJ,
+        zn1_capcom::GLPRACR,
+        zn1_capcom::GLPRACRJ,
     ],
     auxiliary: &[
         top_arcade::romset::cps2::TEST_DEVICE,
@@ -149,6 +191,7 @@ const LISTED: DriverRegistry = DriverRegistry {
         naomi::NAOMI,
         naomi::MIE,
         naomi::NAOMI_BIOS_DIAGNOSTIC,
+        top_arcade::romset::capcom_zn::COH1000C,
     ],
 };
 
@@ -244,7 +287,18 @@ impl ArcadeMachine {
             Self::Cps3(c) => c.board.balanced(),
             Self::System32(c) => c.board.balanced(),
             Self::PsikyoSh2(c) => c.board.balanced(),
+            Self::Atomiswave(c) => c.balanced(),
+            Self::Naomi(c) => c.balanced(),
             _ => false,
+        }
+    }
+    /// Instructions of a board with Holly that ran in the blocks it has now.
+    #[cfg(test)]
+    pub(crate) fn block_instructions(&self) -> u64 {
+        match self {
+            Self::Atomiswave(c) => c.block_instructions(),
+            Self::Naomi(c) => c.block_instructions(),
+            _ => 0,
         }
     }
     #[must_use]
@@ -323,6 +377,12 @@ impl ArcadeMachine {
             Self::Naomi(c) => Some(c.eeprom_mie()),
             _ => None,
         }
+    }
+    /// Whether the machine is a GD-ROM set that started with its game in the
+    /// DIMM memory ([`naomi::retained`]).
+    #[must_use]
+    pub fn starts_in_dimm_memory(&self) -> bool {
+        matches!(self, Self::Naomi(c) if c.starts_in_dimm_memory())
     }
     /// The serial memory of a cartridge that has one.
     #[must_use]

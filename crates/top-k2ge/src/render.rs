@@ -137,8 +137,8 @@ impl Kge {
             .or_else(|| at_depth(1))
             .unwrap_or_else(|| {
                 let control = self.latch.background;
-                // Binary 10 is documented. Binary 00 is enabled as well.
-                if matches!(control >> 6, 0 | 2) {
+                // Binary 10 is documented. Binary 00 is enabled as well on K2GE only.
+                if control >> 6 == 2 || control >> 6 == 0 && kind == Kind::K2ge {
                     Self::fixed(kind, vram, COLOR_BACKGROUND, control & 7)
                 } else {
                     0

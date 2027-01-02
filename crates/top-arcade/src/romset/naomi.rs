@@ -178,7 +178,9 @@ pub const DRIVER: DriverInfo = DriverInfo {
     // 12: a read that a cache covers gets the content of the boot memory.
     // 13: a cartridge port that no part drives reads all ones.
     // 14: each byte on the JVS line takes its time, in both directions.
-    epoch: 14,
+    // 15: the Maple host gets each part of a MIE reply when it arrives.
+    // 16: the 315-5881 gives the first byte of its stream in the high half.
+    epoch: 16,
     clock: ClockRatio::new(GRID_HZ, 1),
     screen: ScreenSpec {
         width: 858,

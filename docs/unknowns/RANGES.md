@@ -79,6 +79,7 @@ one plan take numbers from the sub-range of their own component.
 | U-6540..U-6579 | [Atari System 2](../research/atari-system-2/plan.md) | #5293 | arcade | chips, board, video, sound and controls U-6540..U-6550, rest free |
 | U-6580..U-6599 | [Irem M52 family](../research/irem-m52/plan.md) | #5294 | arcade | Clocks, CPU and bus U-6580..U-6584; video U-6585..U-6589; sound U-6590..U-6594; cabinet and DIPs U-6595..U-6599 |
 | U-6600..U-6609 | [M-A26, XG-1 light gun](../adr/0020-atari-2600-family.md) | #5364 | a2600 | Trigger and aim U-6600, rest free |
+| U-6610..U-6619 | [M-NGP, flash chip catalogue](../adr/0019-neo-geo-pocket-family.md) | #5455 | ngp | Commands above a small chip U-6610, rest free |
 
 ## Notes
 

@@ -1,15 +1,21 @@
 // SPDX-License-Identifier: MPL-2.0
-//! Synthetic PS3-V1 cabinet. See `romset::psikyo_sh2::diagnostic_program`.
+//! Synthetic PS3-V1 cabinet, and what the sets of PS5 and PS5V2 change. See
+//! `romset::psikyo_sh2::diagnostic_program`.
 
 use super::{Arcade, ArcadeExt, NonZeroU64, Output, Player, REGISTRY, Switch, run};
 use crate::{
-    ArcadeMachine, BoardId, CabinetInput, LoadedRegions, assemble_regions,
-    drivers::psikyo_sh2::{DIAGNOSTIC, S1945II},
-    romset::psikyo_sh2::diagnostic_program,
+    ArcadeMachine, BoardId, CabinetInput, GameDef, LoadedRegions, RegionId, RomRegion, RomSetDef,
+    ScreenOrientation, assemble_regions,
+    drivers::psikyo_sh2::{
+        DIAGNOSTIC, GUNBIRD2_DRIVER, LANDSCAPE, MAHJONG_KEYS, MJGTASTE_DRIVER, S1945II,
+        S1945III_DRIVER, TGM2_DRIVER, wiring,
+    },
+    romset::psikyo_sh2::{DIAGNOSTIC as DIAGNOSTIC_SET, diagnostic_program},
 };
 use alloc::{vec, vec::Vec};
+use top_arcade_psikyo_sh2::{Profile, Region};
 use top_core::System;
-use top_state::{StateError, file::Directory};
+use top_state::{StateError, Stateful, file::Directory};
 use top_time::Time;
 
 const JAPAN: u8 = 0;
@@ -63,6 +69,77 @@ fn the_set_resolves_and_only_its_own_sockets_start_it() {
     assert!(start(&[], None).is_err());
     assert!(start(&[2], None).is_err());
     assert!(start(&[WORLD, 0], None).is_err());
+}
+
+#[test]
+fn every_set_fills_its_sockets_and_has_its_monitor() {
+    use ScreenOrientation::{Rot0, Rot90};
+    // Own sockets, all sockets, graphics without a socket, monitor.
+    for (name, own, all, empty, monitor) in [
+        ("s1945ii", 12, 12, 0, Rot90),
+        ("soldivid", 9, 9, 0x200_0000, Rot0),
+        ("soldividk", 2, 9, 0x200_0000, Rot0),
+        ("daraku", 19, 19, 0, Rot0),
+        ("sbomber", 14, 14, 0, Rot90),
+        ("sbombera", 2, 14, 0, Rot90),
+        ("gunbird2", 13, 13, 0, Rot90),
+        ("gunbird2a", 3, 13, 0, Rot90),
+        ("s1945iii", 13, 13, 0, Rot90),
+        ("dragnblz", 24, 24, 0x40_0000, Rot90),
+        ("gnbarich", 12, 12, 0x1c0_0000, Rot90),
+        ("tgm2", 20, 20, 0xc0_0000, Rot0),
+        ("tgm2p", 3, 20, 0xc0_0000, Rot0),
+        ("mjgtaste", 12, 12, 0x1c0_0000, Rot0),
+    ] {
+        let game = REGISTRY.game(name).unwrap();
+        assert_eq!(game.driver.board_id, BoardId::PsikyoSh2, "{name}");
+        assert_eq!(game.driver.screen.orientation, monitor, "{name}");
+        assert_eq!(game.set.entries.len(), own, "{name}");
+        let layout = REGISTRY.resolve(game.set).unwrap();
+        assert_eq!(layout.loads().len(), all, "{name}");
+        let parent = game.set.parent.map(|name| REGISTRY.game(name).unwrap());
+        for region in parent.unwrap_or(game).set.regions {
+            let sockets = layout.loads().iter().map(|load| load.entry);
+            let filled: usize = sockets
+                .filter(|entry| entry.region == region.id)
+                .map(|entry| entry.length)
+                .sum();
+            let empty = match region.id {
+                RegionId::Graphics => empty,
+                // No image of this EEPROM is published.
+                RegionId::NvramDefault if name.starts_with("soldivid") => region.length,
+                _ => 0,
+            };
+            assert_eq!(filled + empty, region.length, "{name} {:?}", region.id);
+        }
+    }
+}
+
+#[test]
+fn every_set_has_the_board_and_buttons_of_its_title() {
+    let one: &[u8] = &[0];
+    for (name, dips, profile, buttons, players) in [
+        ("s1945ii", one, Profile::S1945II, 2, 2),
+        ("soldividk", one, Profile::S1945II, 3, 2),
+        ("daraku", one, Profile::DARAKU, 4, 2),
+        ("sbombera", one, Profile::S1945II, 2, 2),
+        ("gunbird2a", one, Profile::GUNBIRD2, 3, 2),
+        ("s1945iii", one, Profile::GUNBIRD2, 3, 2),
+        ("dragnblz", one, Profile::DRAGNBLZ, 3, 2),
+        ("gnbarich", one, Profile::DRAGNBLZ, 1, 2),
+        ("tgm2", &[], Profile::TGM2, 3, 2),
+        ("tgm2p", &[], Profile::TGM2, 3, 2),
+        ("mjgtaste", one, Profile::MJGTASTE, 0, 1),
+        ("mjgtaste", &[1], Profile::DRAGNBLZ, 1, 1),
+    ] {
+        let game = REGISTRY.game(name).unwrap();
+        let wiring = wiring(game, dips).unwrap();
+        assert_eq!(wiring.profile, profile, "{name}");
+        assert_eq!((wiring.buttons.len(), wiring.players), (buttons, players));
+        assert_eq!(game.driver.dips.len(), dips.len(), "{name}");
+        let lines = game.driver.screen.visible.height;
+        assert_eq!(lines, profile.raster().visible_lines(), "{name}");
+    }
 }
 
 #[test]
@@ -237,4 +314,247 @@ fn a_reset_starts_the_program_again_and_keeps_the_eeprom() {
     assert_eq!(port(&system)[0], u32::MAX);
     run(&mut system, 1_200_000);
     assert_eq!(port(&system)[0], !2);
+}
+
+/// The diagnostic under the name of another set, so with its harness.
+const fn named(set_name: &'static str, regions: &'static [RomRegion]) -> RomSetDef {
+    RomSetDef {
+        set_name,
+        regions,
+        ..DIAGNOSTIC_SET
+    }
+}
+
+/// The sockets of the diagnostic, with this length for the program region.
+const fn sockets(program: usize) -> [RomRegion; 4] {
+    const fn region(id: RegionId, length: usize) -> RomRegion {
+        RomRegion {
+            id,
+            length,
+            erased: 0xff,
+        }
+    }
+    [
+        region(RegionId::MainCpu, program),
+        region(RegionId::Graphics, 128),
+        region(RegionId::Samples, 4),
+        region(RegionId::NvramDefault, 0x100),
+    ]
+}
+
+/// The pads of PS5 by name, and a program written for PS3-V1 that finds no
+/// port where PS5 has none.
+#[test]
+fn gunbird_2_and_strikers_iii_run_on_ps5_with_their_own_pads() {
+    static REGIONS: [RomRegion; 4] = sockets(0x18_0000);
+    static GUNBIRD2: GameDef = GameDef {
+        title: "A is 1",
+        driver: &GUNBIRD2_DRIVER,
+        set: &named("gunbird2", &REGIONS),
+    };
+    static S1945III: GameDef = GameDef {
+        title: "A is 2",
+        driver: &S1945III_DRIVER,
+        set: &named("s1945iii", &REGIONS),
+    };
+    let program = diagnostic_program();
+    for (game, [a, b]) in [(&GUNBIRD2, [1, 2]), (&S1945III, [2, 1])] {
+        let layout = REGISTRY.resolve(game.set).unwrap();
+        let regions = assemble_regions(&layout, &[("program", program.as_slice())][..]).unwrap();
+        let bank = game.driver.dips[0];
+        assert_eq!(bank.pack(&[]), Some(b), "{}", game.title);
+        for (version, pads) in [("japan", 0), ("international_a", a), ("international_b", b)] {
+            assert_eq!(bank.pack(&[("psikyo_region", version)]), Some(pads));
+        }
+        let start = |pads| Arcade::from_game(game, &regions, &[pads], None, NonZeroU64::MIN);
+        assert!(start(3).is_err());
+        let mut system = start(b).unwrap();
+        run(&mut system, 600_000);
+        assert_eq!(port(&system), [0; 2], "{}", game.title);
+        let ArcadeMachine::PsikyoSh2(cabinet) = system.machine() else {
+            panic!("wrong board")
+        };
+        assert_eq!(cabinet.board.profile(), Profile::GUNBIRD2);
+        let region = cabinet.board.config().region();
+        assert_eq!(Some(region), Region::from_pads(b));
+        // Three buttons reach the harness and a fourth does not.
+        let mut input = CabinetInput::IDLE;
+        input.players[1].bits = 0xf0;
+        system.arcade_set_inputs(input).unwrap();
+        assert_eq!(system.machine().inputs().players[1].bits, 0x70);
+    }
+}
+
+/// The raster, the sticks and the EEPROM of TGM2. The program is the one for
+/// PS3-V1 again, so the picture stays black.
+#[test]
+fn tgm2_has_240_lines_four_way_sticks_and_no_region_switch() {
+    const FIELD: u64 = 6_499_696;
+    static REGIONS: [RomRegion; 4] = sockets(0x10_0000);
+    static TGM2: GameDef = GameDef {
+        title: "240 lines",
+        driver: &TGM2_DRIVER,
+        set: &named("tgm2", &REGIONS),
+    };
+    let program = diagnostic_program();
+    let layout = REGISTRY.resolve(TGM2.set).unwrap();
+    let regions = assemble_regions(&layout, &[("program", program.as_slice())][..]).unwrap();
+    let start = |dips: &[u8], kept: Option<&[u8]>| {
+        Arcade::from_game(&TGM2, &regions, dips, kept, NonZeroU64::MIN)
+    };
+    assert!(start(&[0], None).is_err());
+    let mut system = start(&[], Some(&[0x3c; 256])).unwrap();
+
+    let out = run(&mut system, 2 * FIELD);
+    let at: Vec<u64> = out.frames.iter().map(|frame| frame.0).collect();
+    assert_eq!(at, [FIELD - 1, 2 * FIELD - 1]);
+    assert!(out.frames.iter().all(|frame| frame.1.len() == 320 * 240));
+    // Sample n ends at n * 8352.27 ticks.
+    assert_eq!((out.samples.len(), out.samples[0].0), (1556, 8352));
+
+    let hold = |system: &mut System<Arcade>, bits| {
+        let mut input = CabinetInput::IDLE;
+        input.players[0].bits = bits;
+        system.arcade_set_inputs(input).unwrap();
+        system.machine().inputs().players[0].bits
+    };
+    assert_eq!(hold(&mut system, Player::UP | 0xf0), Player::UP | 0x70);
+    assert_eq!(hold(&mut system, Player::UP | Player::RIGHT), Player::UP);
+    assert_eq!(hold(&mut system, Player::RIGHT), Player::RIGHT);
+    assert_eq!(hold(&mut system, Player::UP | Player::RIGHT), Player::RIGHT);
+
+    system.arcade_reset().unwrap();
+    run(&mut system, 2 * FIELD + 1_000_000);
+    assert_eq!(system.machine().nvram(), &[0x3c; 256]);
+    // The factory image of these sockets is erased.
+    assert_eq!(start(&[], None).unwrap().machine().nvram(), &[0xff; 256]);
+}
+
+/// The two cabinets of G-Taste. The program is the one for PS3-V1 again, so
+/// the contacts are read from the board.
+#[test]
+fn g_taste_has_a_cabinet_with_a_panel_and_one_with_a_joystick() {
+    static REGIONS: [RomRegion; 4] = sockets(0x10_0000);
+    static MJGTASTE: GameDef = GameDef {
+        title: "panel or joystick",
+        driver: &MJGTASTE_DRIVER,
+        set: &named("mjgtaste", &REGIONS),
+    };
+    let program = diagnostic_program();
+    let layout = REGISTRY.resolve(MJGTASTE.set).unwrap();
+    let regions = assemble_regions(&layout, &[("program", program.as_slice())][..]).unwrap();
+    let start = |dips: &[u8], kept: Option<&[u8]>| {
+        Arcade::from_game(&MJGTASTE, &regions, dips, kept, NonZeroU64::MIN)
+    };
+    let mahjong = |system: &System<Arcade>| {
+        let ArcadeMachine::PsikyoSh2(cabinet) = system.machine() else {
+            panic!("wrong board")
+        };
+        cabinet.mahjong()
+    };
+    let bank = MJGTASTE.driver.dips[0];
+    assert_eq!(bank.pack(&[]), Some(0));
+    assert_eq!(bank.pack(&[("mjgtaste_controls", "joystick")]), Some(1));
+    assert!(start(&[], None).is_err());
+    assert!(start(&[2], None).is_err());
+
+    let mut panel = start(&[0], Some(&[0x3c; 256])).unwrap();
+    assert_eq!(MAHJONG_KEYS, 0x7_ffff);
+    let mut everything = CabinetInput::IDLE;
+    everything.switches.bits = Switch::COIN1;
+    for player in &mut everything.players {
+        player.bits = Player::MASK;
+    }
+    let mut start_only = CabinetInput::IDLE;
+    start_only.switches.bits = Switch::COIN1;
+    start_only.players[0].bits = Player::START;
+    for keys in (0..19).map(|key| 1 << key).chain([MAHJONG_KEYS]) {
+        panel.arcade_set_mahjong_keys(keys).unwrap();
+        // The switches of the cabinet and the keys do not disturb each other.
+        for input in [everything, CabinetInput::IDLE] {
+            panel.arcade_set_inputs(input).unwrap();
+            assert_eq!(mahjong(&panel), Some(keys));
+        }
+        assert_eq!(panel.machine().inputs(), CabinetInput::IDLE);
+    }
+    panel.arcade_set_inputs(everything).unwrap();
+    panel.arcade_set_mahjong_keys(0x2_0001).unwrap();
+    assert_eq!(panel.machine().inputs(), start_only);
+    assert!(panel.arcade_set_mahjong_keys(1 << 19).is_err());
+    assert_eq!(mahjong(&panel), Some(0x2_0001));
+
+    // A state and a reset keep the keys. A reset keeps the saved settings.
+    let mut scratch = panel.state_scratch();
+    let mut image = vec![0; panel.arcade_positional_len()];
+    panel.arcade_encode(&mut image, &mut scratch).unwrap();
+    panel.arcade_set_mahjong_keys(0).unwrap();
+    panel.arcade_decode(&image, &mut scratch).unwrap();
+    panel.arcade_reset().unwrap();
+    run(&mut panel, 100_000);
+    assert_eq!(mahjong(&panel), Some(0x2_0001));
+    assert_eq!(panel.machine().inputs(), start_only);
+    assert_eq!(panel.machine().nvram(), &[0x3c; 256]);
+
+    let mut joystick = start(&[1], None).unwrap();
+    assert_eq!(joystick.machine().nvram(), &[0xff; 256]);
+    assert_eq!(mahjong(&joystick), None);
+    assert!(joystick.arcade_set_mahjong_keys(0).is_err());
+    assert_ne!(panel.arcade_fingerprint(), joystick.arcade_fingerprint());
+    assert!(joystick.arcade_decode(&image, &mut scratch).is_err());
+    joystick.arcade_set_inputs(everything).unwrap();
+    let mut stick = start_only;
+    stick.players[0].bits |= 0x10 | Player::UP | Player::DOWN | Player::LEFT | Player::RIGHT;
+    assert_eq!(joystick.machine().inputs(), stick);
+}
+
+#[test]
+fn sol_divide_has_three_buttons_and_daraku_four_and_a_third_rom() {
+    static SMALL: [RomRegion; 4] = sockets(0x10_0000);
+    static LARGE: [RomRegion; 4] = sockets(0x20_0000);
+    static SOLDIVID: GameDef = GameDef {
+        title: "three buttons",
+        driver: &LANDSCAPE,
+        set: &named("soldivid", &SMALL),
+    };
+    static DARAKU: GameDef = GameDef {
+        title: "four buttons",
+        driver: &LANDSCAPE,
+        set: &named("daraku", &LARGE),
+    };
+    // Lines of the buttons 1 to 5 of players 1 and 2.
+    let sol_divide = [
+        [0x0800_0000, 0x0008_0000],
+        [0x0400_0000, 0x0004_0000],
+        [0x0200_0000, 0x0002_0000],
+        [0; 2],
+        [0; 2],
+    ];
+    let daraku = [
+        [0x0800_0000, 0x0008_0000],
+        [0x0400_0000, 0x0004_0000],
+        [0x0000_8000, 0x0000_0800],
+        [0x0000_4000, 0x0000_0400],
+        [0; 2],
+    ];
+    let program = diagnostic_program();
+    for (game, buttons) in [(&SOLDIVID, sol_divide), (&DARAKU, daraku)] {
+        let layout = REGISTRY.resolve(game.set).unwrap();
+        let regions = assemble_regions(&layout, &[("program", program.as_slice())][..]).unwrap();
+        let mut system =
+            Arcade::from_game(game, &regions, &[WORLD], None, NonZeroU64::MIN).unwrap();
+        let mut now = 600_000;
+        run(&mut system, now);
+        for (button, lines) in buttons.into_iter().enumerate() {
+            for (player, line) in lines.into_iter().enumerate() {
+                let mut input = CabinetInput::IDLE;
+                input.players[player].bits = 0x10 << button;
+                system.arcade_set_inputs(input).unwrap();
+                let wired = system.machine().inputs() == input;
+                assert_eq!(wired, line != 0, "{} {button}", game.title);
+                now += 20_000;
+                run(&mut system, now);
+                assert_eq!(port(&system)[0], !line, "{} {button}", game.title);
+            }
+        }
+    }
 }

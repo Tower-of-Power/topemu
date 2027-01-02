@@ -15,6 +15,14 @@
 //! The second SH-4, its program, the drive and the PIC do not run here. The
 //! model of those parts is [`super::Dimm`], and it stays the reference.
 //!
+//! This is a boot alternative as `docs/process/HACKS.md` ("What is not a hack")
+//! defines it: native code in place of the firmware of a board. The session
+//! reports it as machine-altering, and the integrity claims refuse it. It is
+//! the only start of a GD-ROM set today, because no driver connects
+//! [`super::Dimm`] to a disc. When that board can run its own program to the
+//! start of a game, that becomes the default for a set with the firmware, and
+//! this one becomes an option (#5274).
+//!
 //! # Register / port map
 //! ```text
 //! PIC image, 4000h bytes, one 14-bit word in two bytes, low byte first

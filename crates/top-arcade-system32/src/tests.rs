@@ -987,6 +987,40 @@ fn random_programs_meet_at_the_same_ticks() {
     }
 }
 
+/// A sound program that counts in shared RAM, waits for that long and raises
+/// source 2. Both timers of FM A interrupt it.
+fn replying_sound() -> Regions {
+    let mut rom = regions();
+    reset_to_ram(&mut rom);
+    for entry in rom.program[0x100..0x500].chunks_exact_mut(4) {
+        entry.copy_from_slice(&0x20_e000_u32.to_le_bytes());
+    }
+    let mut z80 = vec![0x31, 0, 0xf0, 0xed, 0x56];
+    for (port, value) in [
+        (0xd0, 0),
+        (0xd1, 1),
+        (0xd3, 0),
+        (0x80, 0x24),
+        (0x81, 0xfe),
+        (0x80, 0x26),
+        (0x81, 0xff),
+        (0x80, 0x27),
+        (0x81, 0x3f),
+    ] {
+        z80.extend([0x3e, value, 0xd3, port]);
+    }
+    z80.extend([0xfb, 0xc3, 0, 1]);
+    rom.audio[..z80.len()].copy_from_slice(&z80);
+    // Count in shared RAM, wait for that long and raise source 2.
+    rom.audio[0x100..0x110].copy_from_slice(&[
+        0x3a, 0, 0xe0, 0x3c, 0x32, 0, 0xe0, 0x47, 0x10, 0xfe, 0xd3, 0xc5, 0xd3, 0xc1, 0x18, 0xf0,
+    ]);
+    rom.audio[0x38..0x48].copy_from_slice(&[
+        0xf5, 0x3e, 0, 0xd3, 0xc5, 0x3a, 0, 0xe0, 0x3c, 0x32, 0, 0xe0, 0xf1, 0xfb, 0xed, 0x4d,
+    ]);
+    rom
+}
+
 #[test]
 fn a_waiting_program_meets_every_interrupt_at_its_tick() {
     // A loop that tests a flag in work RAM, one that takes it, one that gives
@@ -1001,37 +1035,7 @@ fn a_waiting_program_meets_every_interrupt_at_its_tick() {
     for (round, wait) in waits.into_iter().enumerate() {
         // Source 2 open, and masked.
         for mask in [0, 4] {
-            let mut rom = regions();
-            reset_to_ram(&mut rom);
-            for entry in rom.program[0x100..0x500].chunks_exact_mut(4) {
-                entry.copy_from_slice(&0x20_e000_u32.to_le_bytes());
-            }
-            let mut z80 = vec![0x31, 0, 0xf0, 0xed, 0x56];
-            for (port, value) in [
-                (0xd0, 0),
-                (0xd1, 1),
-                (0xd3, 0),
-                (0x80, 0x24),
-                (0x81, 0xfe),
-                (0x80, 0x26),
-                (0x81, 0xff),
-                (0x80, 0x27),
-                (0x81, 0x3f),
-            ] {
-                z80.extend([0x3e, value, 0xd3, port]);
-            }
-            z80.extend([0xfb, 0xc3, 0, 1]);
-            rom.audio[..z80.len()].copy_from_slice(&z80);
-            // Count in shared RAM, wait for that long and raise source 2.
-            rom.audio[0x100..0x110].copy_from_slice(&[
-                0x3a, 0, 0xe0, 0x3c, 0x32, 0, 0xe0, 0x47, 0x10, 0xfe, 0xd3, 0xc5, 0xd3, 0xc1, 0x18,
-                0xf0,
-            ]);
-            rom.audio[0x38..0x48].copy_from_slice(&[
-                0xf5, 0x3e, 0, 0xd3, 0xc5, 0x3a, 0, 0xe0, 0x3c, 0x32, 0, 0xe0, 0xf1, 0xfb, 0xed,
-                0x4d,
-            ]);
-
+            let rom = replying_sound();
             let mut code = vec![0x2d, 0x3f, 0xf4, 0, 0xf0, 0x20, 0];
             for source in 0..5 {
                 write_byte(&mut code, 0xd0_0000 + u32::from(source), source);
@@ -1074,6 +1078,81 @@ fn a_waiting_program_meets_every_interrupt_at_its_tick() {
             }));
         }
     }
+}
+
+#[test]
+fn work_ahead_of_the_sound_side_is_taken_back() {
+    let mut seed = 0x0007_5279_u32;
+    let mut noise = move || {
+        seed ^= seed << 13;
+        seed ^= seed >> 17;
+        seed ^= seed << 5;
+        seed
+    };
+    let rom = replying_sound();
+    let mut code = vec![0x2d, 0x3f, 0xf4, 0, 0xf0, 0x20, 0];
+    for source in 0..5 {
+        write_byte(&mut code, 0xd0_0000 + u32::from(source), source);
+    }
+    write_byte(&mut code, 0xd0_0006, 0);
+    write_byte(&mut code, 0xd0_0007, 0);
+    write_byte(&mut code, 0xc0_001c, 6);
+    code.extend([0x13, 0x80, 0xf4, 0, 0, 4, 0, 0xf4, 0, 0, 4, 0]);
+    let head = u32::try_from(code.len()).unwrap();
+    // Counters of every width in work RAM, in the sprite list and in pages of
+    // video RAM that are seldom shown, and copies between them. To do any of
+    // it twice shows. Few steps reach memory that the beam or the sound CPU
+    // looks at.
+    for _ in 0..1500 {
+        let [kind, lo, hi, byte] = noise().to_le_bytes();
+        let offset = u32::from(lo) | u32::from(hi & 1) << 8;
+        let own = [0x20_8000, 0x30_8000, 0x41_0000][usize::from(hi >> 1) % 3] + offset;
+        match kind {
+            0..=159 => {
+                code.extend([[0xd8, 0xda, 0xdc][usize::from(byte % 3)], 0xf3]);
+                code.extend(own.to_le_bytes());
+            }
+            160..=247 => {
+                code.extend([0x09, 0x80, 0xf3]);
+                code.extend(own.to_le_bytes());
+                code.push(0xf3);
+                code.extend((own ^ 0x35).to_le_bytes());
+            }
+            248..=251 => write_byte(&mut code, 0x31_ff00 | offset & 0xff, byte),
+            _ => write_byte(&mut code, 0x70_0002, byte),
+        }
+    }
+    code.extend([0xd6, 0xf3]);
+    code.extend((0x20_0000 + head).to_le_bytes());
+    assert!(code.len() < 0x8000);
+    let mut handler = Vec::new();
+    write_byte(&mut handler, 0xd0_0007, 0);
+    handler.extend([0xd8, 0xf3, 0, 0x80, 0x20, 0, 0xea, 0xe0]); // INC.B, RETIU 0
+
+    let mut boards = against_model(&rom, &code, &0xc000_u16.to_le_bytes());
+    for board in &mut boards {
+        assert!(board.sys.hw.work.write(0xe000, &handler));
+    }
+    let (mut replies, mut back) = (0, 0);
+    for i in 0..150_u64 {
+        // Both kinds of profile end a run in turn.
+        let runs = [1 + i * i * 7 % 6007, 1 + i * 131 % 4001];
+        let events = compare(&mut boards, &runs[..=usize::from(i % 2 == 0)]);
+        replies += events
+            .iter()
+            .filter(|(_, e)| matches!(e, Event::Main(c, _) if c.kind == Kind::Acknowledge))
+            .count();
+        back += usize::from(boards[0].sys.hw.lag.held != 0);
+        assert!(boards[0].sys.hw.lag.old.is_empty());
+    }
+    assert!(replies > 60, "{replies}");
+    assert!(back > 20, "{back}");
+    // Writes of every width in every memory were among those taken back.
+    let mut kinds = [[0; 3]; 3];
+    for (address, bytes) in &boards[0].sys.hw.lag.undone {
+        kinds[(address >> 20) as usize - 2][bytes.trailing_zeros() as usize] += 1;
+    }
+    assert!(kinds.as_flattened().iter().all(|&n| n > 5), "{kinds:?}");
 }
 
 /// A sound program that polls in the loop `wait`, works for a moment and

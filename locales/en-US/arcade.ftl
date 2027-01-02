@@ -262,6 +262,269 @@ option-arcade-irem-service = Service mode
 option-arcade-irem-service-off = Off
 # Context: Setting of an Irem DIP switch: enabled. Room: 28 characters.
 option-arcade-irem-service-on = On
+# Context: Arcade DIP switch of an Irem game. A test aid: the game runs in slow motion. Room: 28 characters.
+option-arcade-irem-slow = Slow motion
+    .help = On the next start.
+# Context: Setting of an Irem DIP switch: disabled. Room: 28 characters.
+option-arcade-irem-slow-off = Off
+# Context: Setting of an Irem DIP switch: enabled. Room: 28 characters.
+option-arcade-irem-slow-on = On
+# Context: Arcade DIP switch of an Irem game. American football game. How much game time is lost after each play, when the ball is dead. Room: 28 characters.
+option-arcade-yard-time = Time lost per play
+    .help = On the next start.
+# Context: Setting of an Irem DIP switch: the usual loss of time. Room: 28 characters.
+option-arcade-yard-time-normal = Normal
+# Context: Setting of an Irem DIP switch: factor of the usual loss of time. Room: 28 characters.
+option-arcade-yard-time-1-3 = ×1.3
+# Context: Setting of an Irem DIP switch: factor of the usual loss of time. Room: 28 characters.
+option-arcade-yard-time-1-5 = ×1.5
+# Context: Setting of an Irem DIP switch: factor of the usual loss of time. Room: 28 characters.
+option-arcade-yard-time-1-8 = ×1.8
+# Context: Arcade DIP switch of an Irem game. A test aid: choose the first level. Room: 28 characters.
+option-arcade-yard-level = Level selection
+    .help = On the next start.
+# Context: Setting of an Irem DIP switch: disabled. Room: 28 characters.
+option-arcade-yard-level-off = Off
+# Context: Setting of an Irem DIP switch: enabled. Room: 28 characters.
+option-arcade-yard-level-on = On
+# Context: Arcade DIP switch of an Irem game. American football game for two players: a match may go on after its end for another credit. Room: 28 characters.
+option-arcade-yard-continue = Continue in Vs. mode
+    .help = On the next start.
+# Context: Setting of an Irem DIP switch: not allowed. Room: 28 characters.
+option-arcade-yard-continue-no = No
+# Context: Setting of an Irem DIP switch: allowed. Room: 28 characters.
+option-arcade-yard-continue-yes = Yes
+# Context: Arcade DIP switch of an Irem game. American football game: the players of the defence stand still for a moment. Room: 28 characters.
+option-arcade-yard-pause = Defence pause
+    .help = On the next start.
+# Context: Setting of an Irem DIP switch: disabled. Room: 28 characters.
+option-arcade-yard-pause-off = Off
+# Context: Setting of an Irem DIP switch: enabled. Room: 28 characters.
+option-arcade-yard-pause-on = On
+# Context: Arcade DIP switch of an Irem game. Motorcycle racing game Traverse USA. How many of the 120 dots of the fuel gauge a collision costs. Room: 28 characters.
+option-arcade-zippy-collision = Fuel lost in a collision
+    .help = On the next start.
+# Context: Setting of an Irem DIP switch: dots of the fuel gauge, of 120. Room: 28 characters.
+option-arcade-zippy-collision-8 = 8/120
+# Context: Setting of an Irem DIP switch: dots of the fuel gauge, of 120. Room: 28 characters.
+option-arcade-zippy-collision-10 = 10/120
+# Context: Setting of an Irem DIP switch: dots of the fuel gauge, of 120. Room: 28 characters.
+option-arcade-zippy-collision-12 = 12/120
+# Context: Setting of an Irem DIP switch: dots of the fuel gauge, of 120. Room: 28 characters.
+option-arcade-zippy-collision-14 = 14/120
+# Context: Arcade DIP switch of an Irem game. Motorcycle racing game Traverse USA. Room: 28 characters.
+option-arcade-zippy-fuel = Fuel consumption
+    .help = On the next start.
+# Context: Setting of an Irem DIP switch: fuel consumption. Room: 28 characters.
+option-arcade-zippy-fuel-low = Low
+# Context: Setting of an Irem DIP switch: fuel consumption. Room: 28 characters.
+option-arcade-zippy-fuel-high = High
+# Context: Arcade DIP switch of an Irem game. Motorcycle racing game Traverse USA. The player may go on for another credit. Room: 28 characters.
+option-arcade-zippy-continue = Continue
+    .help = On the next start.
+# Context: Setting of an Irem DIP switch: not allowed. Room: 28 characters.
+option-arcade-zippy-continue-no = No
+# Context: Setting of an Irem DIP switch: allowed. Room: 28 characters.
+option-arcade-zippy-continue-yes = Yes
+# Context: Arcade DIP switch of an Irem game. How many coins give how many credits. Room: 28 characters.
+option-arcade-zippy-coinage = Coinage
+    .help = On the next start.
+# Context: Setting of an Irem DIP switch: price of a credit. Room: 28 characters.
+option-arcade-zippy-coinage-1c1 = 1 coin, 1 credit
+# Context: Setting of an Irem DIP switch: price of a credit. Room: 28 characters.
+option-arcade-zippy-coinage-2c1 = 2 coins, 1 credit
+# Context: Setting of an Irem DIP switch: price of a credit. Room: 28 characters.
+option-arcade-zippy-coinage-3c1 = 3 coins, 1 credit
+# Context: Setting of an Irem DIP switch: price of a credit. Room: 28 characters.
+option-arcade-zippy-coinage-4c1 = 4 coins, 1 credit
+# Context: Setting of an Irem DIP switch: price of a credit. Room: 28 characters.
+option-arcade-zippy-coinage-5c1 = 5 coins, 1 credit
+# Context: Setting of an Irem DIP switch: price of a credit. Room: 28 characters.
+option-arcade-zippy-coinage-6c1 = 6 coins, 1 credit
+# Context: Setting of an Irem DIP switch: price of a credit. Room: 28 characters.
+option-arcade-zippy-coinage-1c2 = 1 coin, 2 credits
+# Context: Setting of an Irem DIP switch: price of a credit. Room: 28 characters.
+option-arcade-zippy-coinage-1c3 = 1 coin, 3 credits
+# Context: Setting of an Irem DIP switch: price of a credit. Room: 28 characters.
+option-arcade-zippy-coinage-1c4 = 1 coin, 4 credits
+# Context: Setting of an Irem DIP switch: price of a credit. Room: 28 characters.
+option-arcade-zippy-coinage-1c5 = 1 coin, 5 credits
+# Context: Setting of an Irem DIP switch: price of a credit. Room: 28 characters.
+option-arcade-zippy-coinage-1c6 = 1 coin, 6 credits
+# Context: Setting of an Irem DIP switch: price of a credit. Room: 28 characters.
+option-arcade-zippy-coinage-1c7 = 1 coin, 7 credits
+# Context: Setting of an Irem DIP switch: no coin is necessary. Room: 28 characters.
+option-arcade-zippy-coinage-free = Free play
+# Context: Arcade DIP switch of an Irem game. Motorcycle racing game Traverse USA. The unit of the speedometer. Room: 28 characters.
+option-arcade-zippy-speed = Speed unit
+    .help = On the next start.
+# Context: Setting of an Irem DIP switch: miles per hour. Room: 28 characters.
+option-arcade-zippy-speed-mph = mph
+# Context: Setting of an Irem DIP switch: kilometres per hour. Room: 28 characters.
+option-arcade-zippy-speed-kmh = km/h
+# Context: Arcade DIP switch of an Irem game. Motorcycle racing game Traverse USA. The name that the game shows. Room: 28 characters.
+option-arcade-zippy-title = Title
+    .help = On the next start.
+# Context: Setting of an Irem DIP switch: name of the game, do not translate. Room: 28 characters.
+option-arcade-zippy-title-traverse = Traverse USA
+# Context: Setting of an Irem DIP switch: name of the game, do not translate. Room: 28 characters.
+option-arcade-zippy-title-zippy = Zippy Race
+# Context: Arcade DIP switch of an Irem game. Motorcycle racing game Shot Rider. Price of the first coin slot. Room: 28 characters.
+option-arcade-shot-coin-a = Coin A
+    .help = On the next start.
+# Context: Setting of an Irem DIP switch: price of a credit. Room: 28 characters.
+option-arcade-shot-coin-a-1c1 = 1 coin, 1 credit
+# Context: Setting of an Irem DIP switch: price of a credit. Room: 28 characters.
+option-arcade-shot-coin-a-2c1 = 2 coins, 1 credit
+# Context: Setting of an Irem DIP switch: price of a credit. Room: 28 characters.
+option-arcade-shot-coin-a-3c1 = 3 coins, 1 credit
+# Context: Setting of an Irem DIP switch: price of a credit. Room: 28 characters.
+option-arcade-shot-coin-a-4c1 = 4 coins, 1 credit
+# Context: Setting of an Irem DIP switch: price of a credit. Room: 28 characters.
+option-arcade-shot-coin-a-5c1 = 5 coins, 1 credit
+# Context: Setting of an Irem DIP switch: price of a credit. Room: 28 characters.
+option-arcade-shot-coin-a-1c2 = 1 coin, 2 credits
+# Context: Setting of an Irem DIP switch: price of a credit. Room: 28 characters.
+option-arcade-shot-coin-a-1c3 = 1 coin, 3 credits
+# Context: Setting of an Irem DIP switch: price of a credit. Room: 28 characters.
+option-arcade-shot-coin-a-1c5 = 1 coin, 5 credits
+# Context: Arcade DIP switch of an Irem game. Motorcycle racing game Shot Rider. Price of the second coin slot. Room: 28 characters.
+option-arcade-shot-coin-b = Coin B
+    .help = On the next start.
+# Context: Setting of an Irem DIP switch: price of a credit. Room: 28 characters.
+option-arcade-shot-coin-b-1c1 = 1 coin, 1 credit
+# Context: Setting of an Irem DIP switch: price of a credit. Room: 28 characters.
+option-arcade-shot-coin-b-2c1 = 2 coins, 1 credit
+# Context: Setting of an Irem DIP switch: price of a credit. Room: 28 characters.
+option-arcade-shot-coin-b-3c1 = 3 coins, 1 credit
+# Context: Setting of an Irem DIP switch: price of a credit. Room: 28 characters.
+option-arcade-shot-coin-b-1c2 = 1 coin, 2 credits
+# Context: Arcade DIP switch of an Irem game. Motorcycle racing game Shot Rider. The unit of the speedometer. Room: 28 characters.
+option-arcade-shot-speed = Speed unit
+    .help = On the next start.
+# Context: Setting of an Irem DIP switch: kilometres per hour. Room: 28 characters.
+option-arcade-shot-speed-kmh = km/h
+# Context: Setting of an Irem DIP switch: miles per hour. Room: 28 characters.
+option-arcade-shot-speed-mph = mph
+# Context: Arcade DIP switch of an Irem game. Motorcycle racing game Shot Rider. How much of the fuel a collision costs. Room: 28 characters.
+option-arcade-shot-collision = Fuel lost in a collision
+    .help = On the next start.
+# Context: Setting of an Irem DIP switch: part of the fuel. Room: 28 characters.
+option-arcade-shot-collision-10 = 10%
+# Context: Setting of an Irem DIP switch: part of the fuel. Room: 28 characters.
+option-arcade-shot-collision-15 = 15%
+# Context: Arcade DIP switch of an Irem game. Motorcycle racing game Shot Rider. Room: 28 characters.
+option-arcade-shot-cabinet = Cabinet
+    .help = On the next start.
+# Context: Setting of an Irem DIP switch: players stand, one set of controls. Room: 28 characters.
+option-arcade-shot-cabinet-upright = Upright
+# Context: Setting of an Irem DIP switch: table with a player on each side. Room: 28 characters.
+option-arcade-shot-cabinet-cocktail = Cocktail table
+# Context: Arcade DIP switch of an Irem game. Water ski racing game Tropical Angel. The setting gives the seconds for each of its courses. Room: 28 characters.
+option-arcade-angel-time = Time for each course
+    .help = On the next start.
+# Context: Setting of an Irem DIP switch: seconds for the courses, easiest first. Room: 28 characters.
+option-arcade-angel-time-180 = 180/160/140/120
+# Context: Setting of an Irem DIP switch: seconds for the courses, easiest first. Room: 28 characters.
+option-arcade-angel-time-160 = 160/140/120/100
+# Context: Setting of an Irem DIP switch: seconds for the courses, easiest first. Room: 28 characters.
+option-arcade-angel-time-140 = 140/120/100/80
+# Context: Setting of an Irem DIP switch: seconds for the courses, easiest first. Room: 28 characters.
+option-arcade-angel-time-120 = 120/100/100/80
+# Context: Arcade DIP switch of an Irem game. Water ski racing game Tropical Angel. Time that the player loses after a fall. Room: 28 characters.
+option-arcade-angel-crash = Seconds lost in a crash
+    .help = On the next start.
+# Context: Setting of an Irem DIP switch: seconds. Room: 28 characters.
+option-arcade-angel-crash-5 = 5 s
+# Context: Setting of an Irem DIP switch: seconds. Room: 28 characters.
+option-arcade-angel-crash-10 = 10 s
+# Context: Arcade DIP switch of an Irem game. Water ski racing game Tropical Angel. What plays during the race. Room: 28 characters.
+option-arcade-angel-sound = Background sound
+    .help = On the next start.
+# Context: Setting of an Irem DIP switch: the engine of the boat. Room: 28 characters.
+option-arcade-angel-sound-motor = Boat motor
+# Context: Setting of an Irem DIP switch: a tune. Room: 28 characters.
+option-arcade-angel-sound-music = Music
+# Context: Arcade DIP switch of an Irem game. How many coins give how many credits. Room: 28 characters.
+option-arcade-angel-coinage = Coinage
+    .help = On the next start.
+# Context: Setting of an Irem DIP switch: price of a credit. Room: 28 characters.
+option-arcade-angel-coinage-1c1 = 1 coin, 1 credit
+# Context: Setting of an Irem DIP switch: price of a credit. Room: 28 characters.
+option-arcade-angel-coinage-2c1 = 2 coins, 1 credit
+# Context: Setting of an Irem DIP switch: price of a credit. Room: 28 characters.
+option-arcade-angel-coinage-3c1 = 3 coins, 1 credit
+# Context: Setting of an Irem DIP switch: price of a credit. Room: 28 characters.
+option-arcade-angel-coinage-4c1 = 4 coins, 1 credit
+# Context: Setting of an Irem DIP switch: price of a credit. Room: 28 characters.
+option-arcade-angel-coinage-5c1 = 5 coins, 1 credit
+# Context: Setting of an Irem DIP switch: price of a credit. Room: 28 characters.
+option-arcade-angel-coinage-6c1 = 6 coins, 1 credit
+# Context: Setting of an Irem DIP switch: price of a credit. Room: 28 characters.
+option-arcade-angel-coinage-1c2 = 1 coin, 2 credits
+# Context: Setting of an Irem DIP switch: price of a credit. Room: 28 characters.
+option-arcade-angel-coinage-1c3 = 1 coin, 3 credits
+# Context: Setting of an Irem DIP switch: price of a credit. Room: 28 characters.
+option-arcade-angel-coinage-1c4 = 1 coin, 4 credits
+# Context: Setting of an Irem DIP switch: price of a credit. Room: 28 characters.
+option-arcade-angel-coinage-1c5 = 1 coin, 5 credits
+# Context: Setting of an Irem DIP switch: price of a credit. Room: 28 characters.
+option-arcade-angel-coinage-1c6 = 1 coin, 6 credits
+# Context: Setting of an Irem DIP switch: no coin is necessary. Room: 28 characters.
+option-arcade-angel-coinage-free = Free play
+# Context: Arcade DIP switch of an Irem game. Space shooting game Alpha One. How many lives each player has. Room: 28 characters.
+option-arcade-alpha-lives = Lives
+    .help = On the next start.
+# Context: Setting of an Irem DIP switch: lives. Room: 28 characters.
+option-arcade-alpha-lives-2 = 2
+# Context: Setting of an Irem DIP switch: lives. Room: 28 characters.
+option-arcade-alpha-lives-3 = 3
+# Context: Setting of an Irem DIP switch: lives. Room: 28 characters.
+option-arcade-alpha-lives-4 = 4
+# Context: Setting of an Irem DIP switch: lives. Room: 28 characters.
+option-arcade-alpha-lives-5 = 5
+# Context: Arcade DIP switch of an Irem game. Space shooting game Alpha One. The shape of the machine. Room: 28 characters.
+option-arcade-alpha-cabinet = Cabinet
+    .help = On the next start.
+# Context: Setting of an Irem DIP switch: players stand, one set of controls. Room: 28 characters.
+option-arcade-alpha-cabinet-upright = Upright
+# Context: Setting of an Irem DIP switch: table with a player on each side. Room: 28 characters.
+option-arcade-alpha-cabinet-cocktail = Cocktail table
+# Context: Arcade DIP switch of an Irem game. Space shooting game Alpha One. Whether a player can go on after the last life. Room: 28 characters.
+option-arcade-alpha-continue = Continue
+    .help = On the next start.
+# Context: Setting of an Irem DIP switch: allowed. Room: 28 characters.
+option-arcade-alpha-continue-yes = Yes
+# Context: Setting of an Irem DIP switch: not allowed. Room: 28 characters.
+option-arcade-alpha-continue-no = No
+# Context: Arcade DIP switch of an Irem game. Space shooting game Alpha One. Price at the first coin slot. Room: 28 characters.
+option-arcade-alpha-coin-a = Coin A
+    .help = On the next start.
+# Context: Setting of an Irem DIP switch: price of a credit. Room: 28 characters.
+option-arcade-alpha-coin-a-1c1 = 1 coin, 1 credit
+# Context: Setting of an Irem DIP switch: price of a credit. Room: 28 characters.
+option-arcade-alpha-coin-a-2c1 = 2 coins, 1 credit
+# Context: Setting of an Irem DIP switch: price of a credit. Room: 28 characters.
+option-arcade-alpha-coin-a-3c1 = 3 coins, 1 credit
+# Context: Setting of an Irem DIP switch: price of a credit. Room: 28 characters.
+option-arcade-alpha-coin-a-4c1 = 4 coins, 1 credit
+# Context: Arcade DIP switch of an Irem game. Space shooting game Alpha One. Price at the second coin slot. Room: 28 characters.
+option-arcade-alpha-coin-b = Coin B
+    .help = On the next start.
+# Context: Setting of an Irem DIP switch: price of a credit. Room: 28 characters.
+option-arcade-alpha-coin-b-1c1 = 1 coin, 1 credit
+# Context: Setting of an Irem DIP switch: price of a credit. Room: 28 characters.
+option-arcade-alpha-coin-b-1c2 = 1 coin, 2 credits
+# Context: Setting of an Irem DIP switch: price of a credit. Room: 28 characters.
+option-arcade-alpha-coin-b-1c3 = 1 coin, 3 credits
+# Context: Setting of an Irem DIP switch: price of a credit. Room: 28 characters.
+option-arcade-alpha-coin-b-1c4 = 1 coin, 4 credits
+# Context: Setting of an Irem DIP switch: price of a credit. Room: 28 characters.
+option-arcade-alpha-coin-b-1c5 = 1 coin, 5 credits
+# Context: Setting of an Irem DIP switch: price of a credit. Room: 28 characters.
+option-arcade-alpha-coin-b-1c6 = 1 coin, 6 credits
+# Context: Setting of an Irem DIP switch: price of a credit. Room: 28 characters.
+option-arcade-alpha-coin-b-1c7 = 1 coin, 7 credits
 # Context: Atomiswave cabinet switch 1: the scan rate of the monitor. Room: 28 characters.
 option-arcade-sw1 = Atomiswave monitor
     .help = Video signal rate on the next start.
@@ -290,6 +553,29 @@ option-arcade-region = Psikyo region
 option-arcade-region-japan = Japan
 # Context: The board is set for every other country. Room: 20 characters.
 option-arcade-region-world = World
+# Context: Region pads of a Psikyo SH-2 board with the PCB name PS5, such as Gunbird 2. Not the PlayStation 5. Room: 28 characters.
+option-arcade-psikyo-region = Psikyo PS5 region
+    .help = Region setting of the board on the next start.
+# Context: The board is set for Japan. Room: 20 characters.
+option-arcade-psikyo-region-japan = Japan
+# Context: The board is set for international version A. Room: 20 characters.
+option-arcade-psikyo-region-international-a = International A
+# Context: The board is set for international version B. Room: 20 characters.
+option-arcade-psikyo-region-international-b = International B
+# Context: The cabinet of the arcade game Mahjong G-Taste: with a Mahjong panel or a joystick. Room: 28 characters.
+option-arcade-mjgtaste-controls = G-Taste controls
+    .help = The cabinet of Mahjong G-Taste on the next start. For the joystick, also set InputKey to Joy-Stick under Game Setting in the game's test menu.
+# Context: The cabinet has a panel with one key for each Mahjong tile. Room: 20 characters.
+option-arcade-mjgtaste-controls-panel = Mahjong panel
+# Context: The cabinet has a joystick and one button. Room: 20 characters.
+option-arcade-mjgtaste-controls-joystick = Joystick
+# Context: Switch 2 of a Capcom ZN-1 board: starts the test menu of its BIOS. Room: 28 characters.
+option-arcade-zn1-sw2 = ZN-1 test mode
+    .help = Open the test menu of the board on the next start.
+# Context: The test menu does not open. Room: 20 characters.
+option-arcade-zn1-sw2-off = Off
+# Context: The test menu opens. Room: 20 characters.
+option-arcade-zn1-sw2-on = On
 
 # Context: Arcade DIP switch of an Atari System 2 game. Coins for one credit. Room: 28 characters.
 option-arcade-atarisy2-coinage = Coinage
@@ -626,5 +912,7 @@ arcade-board-irem-m52 = Irem M52
 arcade-board-atari-system2 = Atari System 2
 # Context: Arcade sidebar hardware name. Keep the product name unchanged. Room: 20 characters.
 arcade-board-psikyo-sh2 = Psikyo SH-2
+# Context: Arcade sidebar hardware name. Keep the product name unchanged. Room: 20 characters.
+arcade-board-zn1-capcom = Capcom ZN-1
 # Context: Message when a saved state does not fit the running Arcade cabinet. $slot is the slot number. Room: a sentence.
 arcade-state-machine-mismatch = Slot { $slot } does not fit this cabinet. It was saved with another set, other DIP switches or an earlier version of this board.

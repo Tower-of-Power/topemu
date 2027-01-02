@@ -3511,13 +3511,15 @@ mod tests {
             cabinet(5, "dolphin", None, "atomiswave"),
             cabinet(6, "virnba", None, "naomi"),
             cabinet(7, "s1945ii", None, "psikyo_sh2"),
+            cabinet(8, "ts2", None, "zn1_capcom"),
         ]);
         list.choose_system(System::Arcade);
         assert!(list.sidebar.boards_open);
-        assert_eq!(list.counts.boards.len(), 5);
+        assert_eq!(list.counts.boards.len(), 6);
         assert_eq!(list.counts.boards["arcade-board-atomiswave"], 1);
         assert_eq!(list.counts.boards["arcade-board-naomi"], 1);
         assert_eq!(list.counts.boards["arcade-board-psikyo-sh2"], 1);
+        assert_eq!(list.counts.boards["arcade-board-zn1-capcom"], 1);
         assert_eq!(list.counts.boards["arcade-board-cps1"], 2);
         assert_eq!(list.counts.boards["arcade-board-system32"], 1);
         list.select_board("arcade-board-system32");
@@ -3535,9 +3537,11 @@ mod tests {
         assert_eq!(list.rows, [GameId(6)]);
         list.select_board("arcade-board-psikyo-sh2");
         assert_eq!(list.rows, [GameId(7)]);
+        list.select_board("arcade-board-zn1-capcom");
+        assert_eq!(list.rows, [GameId(8)]);
         list.choose_system(System::Arcade);
         assert_eq!(list.sidebar.board, None);
-        assert_eq!(list.rows.len(), 6);
+        assert_eq!(list.rows.len(), 7);
     }
 
     #[test]

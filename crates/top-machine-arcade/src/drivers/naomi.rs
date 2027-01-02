@@ -57,7 +57,9 @@
 //!    SH-4 instruction parts (`choice`, `plan.md` §4). Between events an
 //!    instruction part that stays in main RAM and texture memory leaves the
 //!    clocks and the MIE behind (`HollyBoard::part_cpu_free`); a cut brings the
-//!    clocks up to the last part. What a run gives does not depend on it.
+//!    clocks up to the last part. In Balanced the parts between two events run
+//!    in cached blocks (`HollyBoard::run_blocks`). What a run gives does not
+//!    depend on either.
 //! 2. **Boot EPROM vs. battery SRAM.** `IC27` is read-only; writes never mutate
 //!    ROM or enter a flash FSM. `0x0020_0000..=0x0020_7FFF` is 32 KiB direct
 //!    battery SRAM (`single-source`, `README.md` §3). The region of the board is
@@ -86,7 +88,8 @@
 //!    [`retained`], U-5853, U-5855). Its second SH-4 and its drive do not run.
 //!    The caller supplies the memory with
 //!    [`LoadedRegions::with_disk_contents`]. It is part of the identity of the
-//!    set and not of a savestate.
+//!    set and not of a savestate. Only this start has such contents, so its
+//!    states and movies never fit a start that runs the media board.
 //!    A port that no part drives reads `FFFF`: the mailbox of a DIMM board
 //!    (`+0x3C` to `+0x4C`) on a ROM cartridge, and the ports of a communication
 //!    or multiboard link (`consensus`, \[O]; the exceptions are in U-5856). The
@@ -198,7 +201,8 @@ use top_holly::{
     yuv::YuvConverter,
 };
 use top_holly_board::{
-    BoardEndpoints, BoardProfile, FreeClocks, HollyBoard, HollyBoardState, SoundState,
+    BoardEndpoints, BoardProfile, FreeClocks, HollyBlockRunner, HollyBoard, HollyBoardState,
+    SoundState,
 };
 use top_pvr2::readout::Output;
 use top_sega_315_5881::Sega315_5881;
@@ -1004,6 +1008,8 @@ pub struct Cabinet {
     frame_rgb: Box<[u8]>,
     pixels: Box<[u32]>,
     scanline: Vec<Output>,
+    /// The cached blocks of Balanced.
+    runner: Option<Box<HollyBlockRunner>>,
 }
 
 /// Refuse a set with a device that this driver does not connect.
@@ -1234,6 +1240,7 @@ impl Cabinet {
             frame_rgb: vec![0u8; WIDTH * HEIGHT * 3].into_boxed_slice(),
             pixels: vec![0xFF00_0000u32; WIDTH * HEIGHT].into_boxed_slice(),
             scanline: vec![Output::default(); WIDTH],
+            runner: None,
         }))
     }
 
@@ -1299,12 +1306,41 @@ impl Cabinet {
         self.endpoints.cart_serial.as_ref().map(X76F100::bytes)
     }
 
+    /// Whether a GD-ROM set started with its game in the DIMM memory, with no
+    /// media board at work ([`retained`]).
+    #[must_use]
+    pub const fn starts_in_dimm_memory(&self) -> bool {
+        self.cartridge().is_retained()
+    }
+
     pub(crate) fn set_inputs(&mut self, held: CabinetInput) {
         self.endpoints.maple.set_inputs(held);
     }
 
     pub(crate) fn inputs(&self) -> CabinetInput {
         self.endpoints.maple.held_input()
+    }
+
+    /// The SH-4 runs in cached blocks where the result is the same.
+    #[must_use]
+    pub const fn balanced(&self) -> bool {
+        self.runner.is_some()
+    }
+
+    /// Turns the cached blocks on or off, at any cut. Off after a mount, and
+    /// not part of a state.
+    pub(crate) fn set_balanced(&mut self, on: bool) {
+        if on != self.balanced() {
+            self.runner = on.then(|| Box::new(HollyBlockRunner::new(self.board.profile())));
+        }
+    }
+
+    /// Instructions that ran in the blocks.
+    #[cfg(test)]
+    pub(crate) fn block_instructions(&self) -> u64 {
+        self.runner
+            .as_ref()
+            .map_or(0, |runner| runner.engine().stats().block_instructions)
     }
 
     pub(crate) fn reset(&mut self) {
@@ -1509,6 +1545,9 @@ impl Cabinet {
                 self.schedule.next_cpu = aligned.max(start + CORE_PERIOD);
                 return false;
             }
+            if !*stale && let Some(touched) = self.run_blocks(start, limit, stale) {
+                return touched;
+            }
         }
         let part = self
             .board
@@ -1516,13 +1555,7 @@ impl Cabinet {
         let changed = part.touched || *stale;
         *stale = false;
         if changed {
-            // Propagate SH-4 PDTRA output pins to the mainboard ×16 93C46
-            // EEPROM. Only an on-chip access or a reset moves them, and the
-            // part ignores pins that stay. `arm_devices` refreshes DO (bit 4)
-            // before the next instruction.
-            let pins = &self.board.sh4().on_chip.port;
-            let driven = (pins.outputs() & pins.levels()).to_le_bytes()[0];
-            self.endpoints.eeprom_main.write_port(start, driven);
+            self.drive_eeprom(start);
         }
         if part.event.is_none() {
             self.schedule.next_cpu = start + CORE_PERIOD;
@@ -1535,6 +1568,35 @@ impl Cabinet {
             self.arm_devices(start);
         }
         changed
+    }
+
+    /// Runs the SH-4 from `start` in cached blocks that end before `limit`.
+    /// Returns whether the next event may have changed, or `None` when the
+    /// next step goes part by part.
+    fn run_blocks(&mut self, start: u64, limit: u64, stale: &mut bool) -> Option<bool> {
+        let pass = self.board.run_blocks(
+            self.runner.as_mut()?,
+            &mut self.endpoints,
+            self.schedule.free_clocks(),
+            limit.saturating_sub(start) / CORE_PERIOD,
+        )?;
+        self.schedule.next_cpu = start + pass.cycles * CORE_PERIOD;
+        if let Some(tick) = pass.touched {
+            self.drive_eeprom(tick);
+            *stale = self.service_requests(tick);
+            self.arm_devices(tick);
+        }
+        Some(pass.touched.is_some())
+    }
+
+    /// Propagates the SH-4 PDTRA output pins to the mainboard ×16 93C46
+    /// EEPROM. Only an on-chip access or a reset moves them, and the part
+    /// ignores pins that stay. `arm_devices` refreshes DO (bit 4) before the
+    /// next instruction.
+    fn drive_eeprom(&mut self, tick: u64) {
+        let pins = &self.board.sh4().on_chip.port;
+        let driven = (pins.outputs() & pins.levels()).to_le_bytes()[0];
+        self.endpoints.eeprom_main.write_port(tick, driven);
     }
 
     /// Runs everything that is due at `tick`. Returns true after a reset, which

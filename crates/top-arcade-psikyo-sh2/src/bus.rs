@@ -1,20 +1,10 @@
 // SPDX-License-Identifier: MPL-2.0
-//! External bus, chip selects and interrupt pins of a PS3-V1 board.
+//! External bus, chip selects and interrupt pins of a board with one
+//! screen. The addresses of the devices are in `map`.
 //!
-//! # Register map
-//! ```text
-//! 00000000-000FFFFF  program ROM
-//! 02000000-020FFFFF  auxiliary ROM, program image from 100000 on
-//! 03000000-0307FFFF  PS6406B, see `video`
-//! 0305FFDC-0305FFDF  interrupt control. Byte 1 written with bits 7 and 6
-//!                    clear releases level 4. A read feeds the supervisor
-//! 04060000-0407FFFF  graphics window again
-//! 05000000-05000007  YMF278B
-//! 05800000-05800007  contacts, region pad and EEPROM, see `input`
-//! 06000000-060FFFFF  work RAM
-//! ```
-//! Adding 20000000 reaches the same addresses past the cache.
-//! Single-source \[1].
+//! # Interrupt control
+//! Byte 1 written with bits 7 and 6 clear releases level 4. A read feeds the
+//! supervisor on PS3-V1. Single-source \[1].
 //!
 //! # Behaviour and quirks
 //! 1. All times here are CPU clocks from power-on. Every event of the board
@@ -47,10 +37,11 @@
 //! - `docs/research/psikyo-sh2/plan.md` §3.
 
 use crate::{
-    Beam, Clock, Event, Irq, Pending, Raster,
+    Beam, Clock, Event, Harness, Irq, Pending, Profile,
     bsc::Bsc,
     clock::LOCAL,
     input::{Contacts, Region},
+    map::{Map, Target, physical},
     picture::WIDTH,
     sound::Sound,
     video::Video,
@@ -100,7 +91,7 @@ pub struct Counters {
 pub struct Media {
     /// Exactly 1 MiB.
     pub program: Box<[u8]>,
-    /// At most 1 MiB, empty when the socket is.
+    /// At most 1 MiB, or 512 KiB from PS5 on. Empty when the socket is.
     pub auxiliary: Box<[u8]>,
     pub graphics: Box<[u8]>,
     pub samples: Box<[u8]>,
@@ -187,7 +178,7 @@ impl Slot {
 
     /// Whether this is what the board keeps at a cut for a request that it
     /// granted.
-    fn valid(self, r: &ProcessorRequest, next: u64, cut: u64) -> bool {
+    fn valid(self, r: &ProcessorRequest, next: u64, cut: u64, map: &Map) -> bool {
         let widths = self.width.is_power_of_two()
             && self.size.is_power_of_two()
             && self.width <= self.size
@@ -221,7 +212,7 @@ impl Slot {
         };
         self.rest != 0
             && settled.count() == usize::from(self.done)
-            && self.watched == watched(physical(r.addr))
+            && self.watched == map.watched(physical(r.addr))
             && if r.kind.is_write() {
                 self.data == r.data
             } else {
@@ -255,7 +246,7 @@ pub(crate) struct Registers {
     /// Presses of the reset button and the clock of the last one.
     reset_id: u64,
     reset_since: u64,
-    contacts: Contacts,
+    pub contacts: Contacts,
 }
 
 pod_struct!(Registers {
@@ -286,6 +277,8 @@ pub(crate) struct Io {
     line: u64,
     line_at: u64,
     pub blank_at: u64,
+    map: Map,
+    harness: Harness,
     region: Region,
     pub media: Media,
     pub work: MemBlock,
@@ -353,15 +346,6 @@ const fn replans(address: u32) -> bool {
     !matches!(address, 0xffff_ff00..=0xffff_ff3f | 0xffff_fe92)
 }
 
-/// Bits that select a device. The top ones select the cache space.
-const fn physical(address: u32) -> u32 {
-    address & 0x07ff_ffff
-}
-
-const fn watched(address: u32) -> bool {
-    matches!(address, 0x0305_ffdc..=0x0305_ffdf | 0x0500_0000..=0x0500_0007)
-}
-
 impl Registers {
     const fn power() -> Self {
         Self {
@@ -387,8 +371,9 @@ impl Registers {
         self.contacts
     }
 
-    /// Whether these can be the registers at a cut of this CPU.
-    pub(crate) fn valid(&self, cpu: &Scalars, cut: u64) -> bool {
+    /// Whether these can be the registers at a cut of this CPU. The contacts
+    /// depend on the harness, which the caller knows.
+    pub(crate) fn valid(&self, cpu: &Scalars, cut: u64, map: &Map) -> bool {
         let mut external = 0;
         for (master, pending) in cpu.pending_transfers().into_iter().enumerate() {
             let waiting = self.waiting[master];
@@ -418,7 +403,7 @@ impl Registers {
                 return false;
             }
             if let Some(slot) = self.slots[master] {
-                if !slot.valid(r, p.next, cut) || (master == DMA && slot.local) {
+                if !slot.valid(r, p.next, cut, map) || (master == DMA && slot.local) {
                     return false;
                 }
                 if !slot.local {
@@ -441,12 +426,14 @@ impl Registers {
 
 impl Io {
     pub(crate) fn new(
-        raster: Raster,
+        profile: Profile,
+        map: Map,
         region: Region,
         media: Media,
         work: MemBlock,
         eeprom: Eeprom93c56,
     ) -> Self {
+        let raster = profile.raster();
         let (clock, beam) = (Clock::new(raster), Beam::new(raster));
         let lines = u64::from(raster.lines());
         let mut io = Self {
@@ -456,6 +443,8 @@ impl Io {
             line: 0,
             line_at: 0,
             blank_at: 0,
+            map,
+            harness: profile.harness(),
             region,
             media,
             work,
@@ -636,23 +625,23 @@ impl Io {
 
     fn read(&mut self, at: u64, address: u32, width: u8) -> u32 {
         let index = (address & 0xf_ffff) as usize;
-        match address {
-            0..=0x000f_ffff => return load(&self.media.program, index, width),
-            0x0600_0000..=0x060f_ffff => return load(self.work.bytes(), index, width),
-            0x0200_0000..=0x020f_ffff => return load(&self.media.auxiliary, index, width),
-            0x0305_ffdc..=0x0305_ffdf => {
-                self.counters.feeds += 1;
+        match self.map.decode(address) {
+            Target::Program => return load(&self.media.program, index, width),
+            Target::Work => return load(self.work.bytes(), index, width),
+            Target::Auxiliary => return load(&self.media.auxiliary, index, width),
+            Target::Interrupts => {
+                self.counters.feeds += u64::from(self.map.feeds);
                 return 0;
             }
-            0x0306_0000..=0x0307_ffff | 0x0406_0000..=0x0407_ffff => {
+            Target::Window => {
                 return self.video.window(&self.media.graphics, address, width);
             }
-            0x0300_0000..=0x0305_ffff => {
+            Target::Video => {
                 if let Some(value) = self.video.read(address & 0x7_ffff, width) {
                     return value;
                 }
             }
-            0x0500_0000..=0x0500_0007 => {
+            Target::Sound => {
                 let mut value = 0;
                 for port in (address.to_le_bytes()[0]..).take(usize::from(width)) {
                     let data = self.sound.read(at, port, &self.media.samples);
@@ -661,32 +650,32 @@ impl Io {
                 self.take_sound_level();
                 return value;
             }
-            0x0580_0000..=0x0580_0003 => {
-                return lanes(self.regs.contacts.port(), address, width);
+            Target::Contacts => {
+                return lanes(self.regs.contacts.port(self.harness), address, width);
             }
-            0x0580_0004..=0x0580_0007 => {
+            Target::Pads => {
                 self.settle_serial(at);
                 let serial = u32::from(self.eeprom.data_out()) << 28;
                 return lanes(self.region.port() | serial, address, width);
             }
-            _ => {}
+            Target::Nothing => {}
         }
         self.counters.unmapped += 1;
         0
     }
 
     fn write(&mut self, at: u64, address: u32, width: u8, value: u32) {
-        match address {
-            0x0600_0000..=0x060f_ffff => {
+        match self.map.decode(address) {
+            Target::Work => {
                 let index = (address & 0xf_ffff) as usize;
                 store(&mut self.work, index, width, value);
             }
-            0x0305_ffdc..=0x0305_ffdf => {
+            Target::Interrupts => {
                 if lane(address, width, value, 1).is_some_and(|byte| byte & 0xc0 == 0) {
                     self.regs.pending = self.regs.pending.with(Irq::VerticalBlank, false);
                 }
             }
-            0x0300_0000..=0x0305_ffff => {
+            Target::Video => {
                 let offset = address & 0x7_ffff;
                 self.settle_beam(at);
                 if self.video.shows(offset, width, value) {
@@ -697,14 +686,14 @@ impl Io {
                     self.counters.unmapped += 1;
                 }
             }
-            0x0500_0000..=0x0500_0007 => {
+            Target::Sound => {
                 let bytes = &value.to_be_bytes()[4 - usize::from(width)..];
                 for (port, &data) in (address.to_le_bytes()[0]..).zip(bytes) {
                     self.sound.write(at, port, data, &self.media.samples);
                 }
                 self.take_sound_level();
             }
-            0x0580_0004..=0x0580_0007 => {
+            Target::Pads => {
                 if let Some(pins) = lane(address, width, value, 0) {
                     // The chip takes a command at the very end of a program.
                     self.settle_serial(at + 1);
@@ -712,7 +701,11 @@ impl Io {
                     self.eeprom.drive(at, select, clock, data);
                 }
             }
-            _ => self.counters.unmapped += 1,
+            Target::Program
+            | Target::Auxiliary
+            | Target::Window
+            | Target::Contacts
+            | Target::Nothing => self.counters.unmapped += 1,
         }
     }
 
@@ -745,7 +738,7 @@ impl Io {
             width: shape.width,
             done: 0,
             local: false,
-            watched: watched(address),
+            watched: self.map.watched(address),
             data: if writes { r.data } else { 0 },
             start: at.max(regs.free + u64::from(idle)),
             first: shape.first,
@@ -885,9 +878,12 @@ impl Bus<ProcessorTime> for Io {
         if taken || free > at || self.trace.is_some() {
             return 0;
         }
-        match (addr, hold) {
-            (0x0600_0000..=0x060f_ffff, _)
-            | (0..=0x000f_ffff | 0x0200_0000..=0x020f_ffff, Hold::Read) => u64::MAX,
+        // An address past the cache gets no promise.
+        if physical(addr) != addr {
+            return 0;
+        }
+        match (self.map.decode(addr), hold) {
+            (Target::Work, _) | (Target::Program | Target::Auxiliary, Hold::Read) => u64::MAX,
             _ => 0,
         }
     }

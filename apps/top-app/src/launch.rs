@@ -3057,6 +3057,24 @@ impl Staged {
         }
     }
 
+    /// The row of the system list whose settings this start reads.
+    pub(crate) fn system(&self) -> top_ui::game_list::System {
+        use top_ui::game_list::System;
+        match &self.launch {
+            Launch::X32Cd(_) => System::X32Cd,
+            Launch::Ngcd(_) => System::NeoGeoCd,
+            Launch::Tdo(_) => System::Tdo,
+            Launch::Psx(_) => System::Psx,
+            Launch::Dc(_) => System::Dc,
+            Launch::Mld(_) => System::MegaLd,
+            Launch::Jag(_) if jag::cd_game_key(&self.key) => System::JaguarCd,
+            _ if self.is_mega_cd() => System::MegaCd,
+            _ if pceld::game_key(&self.key) => System::PcEngineLd,
+            _ if pcecd::game_key(&self.key) => System::PcEngineCd,
+            _ => self.family.system(),
+        }
+    }
+
     pub fn is_x32cd(&self) -> bool {
         matches!(&self.launch, Launch::X32Cd(_))
     }

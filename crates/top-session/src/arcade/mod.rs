@@ -31,7 +31,9 @@ use top_host_api::{
     IntegrityReport, LayerTap, Level, MediaControl, MemoryMap, OptionCategory, OptionDef,
     OptionSet, OptionValue, PcmBatch, PortDevice, PortSet, Probe, Ratio, ResetKind, RunControl,
     RunOutcome, SaveId, SessionCaps, StateContext, StateError, StateSink, StateSource, StateToken,
-    StopReason, Time, VideoOut, controls::admit_device,
+    StopReason, Time, VideoOut,
+    controls::admit_device,
+    keys::{DeviceKeys, KeySet, admit_keys},
 };
 mod debug;
 #[cfg(test)]
@@ -47,6 +49,13 @@ pub const NVRAM: SaveId = SaveId {
     at: DevicePath::CONSOLE,
 };
 pub const EEPROM: SaveId = SaveId { decl: 1, ..NVRAM };
+
+/// The row of an integrity report for a NAOMI GD-ROM set. There is no option
+/// for it yet, because the media board cannot start a game itself.
+const DIMM_START: (&str, &str) = (
+    "naomi.gd_rom_start",
+    "game in the DIMM memory, media board not running",
+);
 
 // Indices 0 and 1 already identify content-owned battery RAM and EEPROM.
 pub const CPS3_EEPROM: SaveId = SaveId { decl: 2, ..NVRAM };
@@ -91,6 +100,8 @@ pub const FREE_WHEEL: u32 = 7;
 pub const STICK: u32 = 8;
 /// The wheel, the pedal and the buttons of APB.
 pub const POLICE_CAR: u32 = 9;
+/// The Mahjong panel of G-Taste.
+pub const MAHJONG: u32 = 10;
 pub const TEST_MODE: &str = "arcade_test_mode";
 pub const COINAGE: &str = "arcade_coinage";
 const PCM_RATE: Ratio = ratio(RATE, 1);
@@ -113,7 +124,12 @@ const fn ratio(numerator: u64, denominator: u64) -> Ratio {
 
 /// Shape of the picture after the cabinet turns it. `width` and `height`
 /// are the turned raster, so a monitor on its side is the taller one.
-fn picture_aspect(board: BoardId, width: u16, height: u16) -> Ratio {
+fn picture_aspect(
+    board: BoardId,
+    orientation: ScreenOrientation,
+    width: u16,
+    height: u16,
+) -> Ratio {
     match board {
         BoardId::TestBoard => ASPECT,
         BoardId::Cps1
@@ -134,8 +150,14 @@ fn picture_aspect(board: BoardId, width: u16, height: u16) -> Ratio {
                 ratio(4, 3)
             }
         }
-        // The raster is taller than wide, but the monitor is not on its side.
-        BoardId::IremM52 => ratio(4, 3),
+        // Every raster here is about as tall as wide, so its shape does not
+        // tell. Traverse USA and Shot Rider have a monitor on its side.
+        BoardId::IremM52 => match orientation {
+            ScreenOrientation::Rot90
+            | ScreenOrientation::Rot270
+            | ScreenOrientation::Rot90FlipX => ratio(3, 4),
+            _ => ratio(4, 3),
+        },
         BoardId::Frogger => ratio(7, 8),
         BoardId::Model1 => ratio(u64::from(width), u64::from(height)),
     }
@@ -164,7 +186,7 @@ pub struct ArcadeSession {
     video: Output,
     info: CoreInfo,
     options: Vec<OptionDef>,
-    ports: [PortDevice; 6],
+    ports: [PortDevice; 7],
     pause: PauseHandle,
     saves: SaveSet,
     flash_revision: u64,
@@ -288,11 +310,13 @@ impl ArcadeSession {
             ScreenOrientation::Rot0 | ScreenOrientation::Rot180 | ScreenOrientation::FlipY => {
                 (visible.width, visible.height)
             }
-            ScreenOrientation::Rot90 | ScreenOrientation::Rot270 => (visible.height, visible.width),
+            ScreenOrientation::Rot90
+            | ScreenOrientation::Rot270
+            | ScreenOrientation::Rot90FlipX => (visible.height, visible.width),
         };
         let clock = game.driver.clock.numerator;
         let refresh = screen.refresh;
-        let aspect = picture_aspect(game.driver.board_id, width, height);
+        let aspect = picture_aspect(game.driver.board_id, screen.orientation, width, height);
         let debugger = debug::Debugger::new(system.machine());
         Self {
             recovery: Box::new(system.slot()),
@@ -340,6 +364,10 @@ impl ArcadeSession {
                     id: POLICE_CAR,
                     label: "APB panel".into(),
                 },
+                PortDevice {
+                    id: MAHJONG,
+                    label: "Mahjong panel".into(),
+                },
             ],
             pause: PauseHandle::default(),
             saves,
@@ -378,6 +406,7 @@ impl ArcadeSession {
         match self.system.machine() {
             ArcadeMachine::System32(c) => c.players(),
             ArcadeMachine::AtariSystem2(c) => c.wheels().max(1),
+            ArcadeMachine::PsikyoSh2(c) => c.players(),
             _ => 2,
         }
     }
@@ -390,6 +419,7 @@ impl ArcadeSession {
             ArcadeMachine::AtariSystem2(c) if c.has_stick() => STICK,
             ArcadeMachine::AtariSystem2(c) if c.wheels() > 0 => FREE_WHEEL,
             ArcadeMachine::AtariSystem2(_) => YOKE,
+            ArcadeMachine::PsikyoSh2(c) if c.mahjong().is_some() => MAHJONG,
             _ => JOYSTICK,
         }
     }
@@ -423,6 +453,7 @@ impl ArcadeSession {
         match self.system.machine() {
             ArcadeMachine::System32(c) => self.video.width = c.visible_width(),
             ArcadeMachine::Cps3(c) => self.video.resize_cps3(c.width()),
+            ArcadeMachine::Zn1Capcom(c) => self.video.width = c.width(),
             _ => {}
         }
         if let Some(rgb) = self.system.machine().frame_rgb() {
@@ -639,6 +670,14 @@ impl CoreSession for ArcadeSession {
                         | u16::try_from(actions).map_err(|_| EventError::Unsupported)?;
                 }
             }
+            HostEventKind::Keys { path, down } => {
+                admit_keys(&*self, cut, event.at, path, &down)?;
+                let keys = u32::try_from(down.0[0]).map_err(|_| EventError::Unsupported)?;
+                return self
+                    .system
+                    .arcade_set_mahjong_keys(keys)
+                    .map_err(|_| EventError::Refused);
+            }
             HostEventKind::Reset(ResetKind::Soft) => {
                 self.system
                     .arcade_reset()
@@ -746,7 +785,7 @@ impl CoreSession for ArcadeSession {
     }
 
     fn integrity(&self) -> IntegrityReport {
-        IntegrityReport {
+        let mut report = IntegrityReport {
             options: self
                 .options
                 .iter()
@@ -755,7 +794,13 @@ impl CoreSession for ArcadeSession {
                 .collect(),
 
             ..IntegrityReport::default()
+        };
+        if self.system.machine().starts_in_dimm_memory() {
+            let (key, value) = DIMM_START;
+            report.options.push((key.into(), value.into()));
+            report.enhancements.push(EnhancementClass::MachineAltering);
         }
+        report
     }
 
     fn probe(&mut self) -> Option<&mut dyn Probe> {
@@ -776,6 +821,9 @@ pub fn cabinet_options(game: &GameDef) -> Vec<OptionDef> {
     }
     if game.driver.board_id == BoardId::AtariSystem2 {
         return atari_options(game.driver.dips);
+    }
+    if game.driver.board_id == BoardId::PsikyoSh2 {
+        return psikyo_options(game.driver.dips);
     }
     let mut options = board_options(game.driver.board_id);
     if matches!(
@@ -817,9 +865,19 @@ pub fn board_options(board: BoardId) -> Vec<OptionDef> {
         BoardId::IremM52 => {
             // The switches of every cabinet, each once.
             let mut rows = irem_options(irem_m52::DIPS);
-            for row in irem_options(irem_m52::DIPS_WILLIAMS) {
-                if rows.iter().all(|other| other.key != row.key) {
-                    rows.push(row);
+            for banks in [
+                irem_m52::DIPS_WILLIAMS,
+                irem_m52::DIPS_YARD,
+                irem_m52::DIPS_YARD_VS,
+                irem_m52::DIPS_TRAVERSE,
+                irem_m52::DIPS_SHOT,
+                irem_m52::DIPS_ANGEL,
+                irem_m52::DIPS_ALPHA,
+            ] {
+                for row in irem_options(banks) {
+                    if rows.iter().all(|other| other.key != row.key) {
+                        rows.push(row);
+                    }
                 }
             }
             rows
@@ -840,9 +898,19 @@ pub fn board_options(board: BoardId) -> Vec<OptionDef> {
             }
             rows
         }
-        BoardId::PsikyoSh2 => switch_options(&psikyo_sh2::DIPS, |_| "Psikyo region".into()),
+        BoardId::PsikyoSh2 => {
+            // Every game with two international versions offers the same values.
+            psikyo_options(&[
+                psikyo_sh2::DIPS,
+                psikyo_sh2::GUNBIRD2_DIPS,
+                psikyo_sh2::MJGTASTE_DIPS,
+            ])
+        }
         BoardId::Zn1Capcom => {
-            switch_options(&zn1_capcom::DIPS, |bit| format!("ZN-1 switch {}", bit + 1))
+            // No source gives a function for the other three.
+            let mut rows = switch_options(&zn1_capcom::DIPS, |_| "ZN-1 test mode".into());
+            rows.retain(|row| row.key == "arcade_zn1_sw2");
+            rows
         }
     }
 }
@@ -850,16 +918,31 @@ pub fn board_options(board: BoardId) -> Vec<OptionDef> {
 /// The switches of an Irem cabinet, with labels in English.
 fn irem_options(banks: &[DipBank]) -> Vec<OptionDef> {
     let label = |key: &str| match key {
-        "mpatrol_lives" | "mpatrol_lives_w" => "Lives",
+        "mpatrol_lives" | "mpatrol_lives_w" | "alpha_lives" => "Lives",
         "mpatrol_bonus" => "Bonus life",
-        "irem_coinage" => "Coinage",
+        "irem_coinage" | "zippy_coinage" | "angel_coinage" => "Coinage",
         "irem_flip" => "Flip screen",
-        "irem_cabinet" => "Cabinet",
+        "irem_cabinet" | "shot_cabinet" | "alpha_cabinet" => "Cabinet",
         "irem_coin_mode" => "Coin mode",
         "irem_stop" => "Stop mode",
         "mpatrol_sector" => "Sector selection",
         "irem_invulnerable" => "Invulnerability",
         "irem_service" => "Service mode",
+        "irem_slow" => "Slow motion",
+        "yard_time" => "Time cost of a dead ball",
+        "yard_level" => "Level selection",
+        "yard_continue" => "Continue in Vs. mode",
+        "yard_pause" => "Pause of the defence",
+        "zippy_collision" | "shot_collision" => "Fuel lost in a collision",
+        "zippy_fuel" => "Fuel consumption",
+        "zippy_continue" | "alpha_continue" => "Continue",
+        "zippy_speed" | "shot_speed" => "Speed unit",
+        "zippy_title" => "Title",
+        "angel_time" => "Time for each course",
+        "angel_crash" => "Seconds lost in a crash",
+        "angel_sound" => "Background sound",
+        "shot_coin_a" | "alpha_coin_a" => "Coin A",
+        "shot_coin_b" | "alpha_coin_b" => "Coin B",
         _ => "Switch 2:4",
     };
     banks
@@ -890,6 +973,19 @@ fn atari_options(banks: &[DipBank]) -> Vec<OptionDef> {
         "paperboy_lives" => "Lives",
         "paperboy_sw2" => "Switch 5/6A:2",
         _ => "Switch 5/6A:1",
+    };
+    banks
+        .iter()
+        .flat_map(|bank| switch_options(bank, |index| label(bank.switches[index].key).into()))
+        .collect()
+}
+
+/// The region pads and harnesses of Psikyo SH-2 boards, with labels in English.
+fn psikyo_options(banks: &[DipBank]) -> Vec<OptionDef> {
+    let label = |key: &str| match key {
+        "psikyo_region" => "Psikyo PS5 region",
+        "mjgtaste_controls" => "G-Taste controls",
+        _ => "Psikyo region",
     };
     banks
         .iter()
@@ -1067,6 +1163,7 @@ impl PortSet for ArcadeSession {
             (_, YOKE) => Some(&devices::YOKE),
             (_, STICK) => Some(&devices::STICK),
             (_, POLICE_CAR) => Some(&devices::POLICE_CAR),
+            (_, MAHJONG) => None,
             (2, _) => Some(&devices::ARCADE_P3),
             (3, _) => Some(&devices::ARCADE_P4),
             _ => devices::controls(path),
@@ -1111,5 +1208,17 @@ impl PortSet for ArcadeSession {
             sample.axes[..2].copy_from_slice(&axes.map(i32::from));
         }
         Some(sample)
+    }
+
+    fn keys(&self, path: DevicePath) -> Option<&'static DeviceKeys> {
+        (path == DevicePath::port(0) && self.panel(0) == MAHJONG).then_some(&devices::MAHJONG_PANEL)
+    }
+
+    fn key_state(&self, path: DevicePath) -> Option<KeySet> {
+        self.keys(path)?;
+        let ArcadeMachine::PsikyoSh2(c) = self.system.machine() else {
+            return None;
+        };
+        Some(KeySet([c.mahjong()?.into(), 0, 0, 0]))
     }
 }

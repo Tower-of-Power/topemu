@@ -113,7 +113,7 @@ impl Picture {
             let dots = u64::from(dots).min(room);
             if dots > 0 {
                 border = place;
-                let line = shown.memory_line(beam.row(), beam.odd_field());
+                let line = shown.memory_line(memory, beam.row(), beam.odd_field());
                 self.codes.resize(first + dots as usize, BLANK);
                 shown.colours(memory, line, &mut self.codes[first..], |colour| {
                     PixelCode::rgb888(SOURCE, Some(colour))

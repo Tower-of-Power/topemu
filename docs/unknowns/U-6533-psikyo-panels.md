@@ -34,7 +34,23 @@ switch level and harness.
 
 ## Current implementation choice
 
-The PS3-V1 board has a direct JAMMA harness and no panel selection. Its driver keeps the
-closed contacts as state and passes every combination, opposite directions included. The
-third button of the harness stays open in Strikers 1945 II. The mahjong panels and the
-G-Taste adapter have no driver yet. Do not impose an arbitrary host key priority there.
+The PS3-V1, PS5 and PS5V2 boards have a direct JAMMA harness and no panel selection. The
+board keeps the closed contacts as state and passes every combination of the joysticks,
+opposite directions included. Gunbarich connects one button, Strikers 1945 II and Space
+Bomber two. Sol Divide, Gunbird 2, Strikers 1945 III, Dragon Blaze and TGM2 connect three.
+Daraku connects four, the last two on bits 15 and 14 for player 1 and bits 11 and 10 for
+player 2. Lines without a button stay open.
+
+The four-way stick of TGM2 closes one contact at a time. When the host asks for more, the
+one that is closed already stays closed. From the centre the order is left, right, down,
+up. Both rules are choices, since a real gate does not let the stick get there.
+
+G-Taste starts with its panel, and a launch option fits the joystick with one button
+instead. The board gets the row and the column of each held key as joystick contacts. With
+several keys it gets all their lines, as if the adapter were a matrix of diodes. The
+comparison reports only the first key it finds. Two keys in different rows and columns can
+then look like a third one. Start has a code of its own in the same matrix. The coin,
+service and test switches keep their lines, and player 2 is not connected.
+
+The columns that a PS4 board selects are written and tested as a function. No board uses it
+yet. Do not impose an arbitrary host key priority there.
