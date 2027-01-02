@@ -25,6 +25,9 @@
 //!    a device or an on-chip register, or that raises an exception, and
 //!    [`BlockPass::touched`] gives the tick of that access. Requests, DMA and the
 //!    next event can have changed only there ([`super::free`]).
+//!    For an exception on an access it is the start of the step, a few clocks
+//!    before the access. That is enough, because the access reached nothing: no
+//!    request is new, and an event that has a time keeps it.
 //! 3. **Free reads.** The three device reads of [`super::free`] leave everything
 //!    as it was and do not end a pass. They stay free in the whole pass, because
 //!    it ends before the next event.
@@ -279,7 +282,8 @@ pub struct BlockPass {
     /// Core clocks from the time of [`HollyBoard::move_to`] to the next step.
     pub cycles: u64,
     /// The tick of an access after which requests, DMA and the next event may
-    /// have changed, like [`super::FreePart::touched`].
+    /// have changed, like [`super::FreePart::touched`]. For an exception, the
+    /// start of its step.
     pub touched: Option<u64>,
 }
 

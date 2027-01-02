@@ -70,6 +70,11 @@ fn atomiswave_blocks_leave_two_accesses_to_the_parts() {
 }
 
 #[test]
+fn atomiswave_blocks_raise_the_exceptions_of_accesses() {
+    shared::check_data_faults(&main_ram_after(&shared::data_faults(), shared::END));
+}
+
+#[test]
 fn atomiswave_blocks_follow_code_that_changes() {
     shared::check_changing_code(&main_ram_after(&shared::changing_code(), shared::END));
 }
