@@ -486,6 +486,12 @@ mod tests {
     #[test]
     fn atari_2600_games_get_their_record_title_and_play_picture() {
         let (temp, mut app, _) = library_fixture(0);
+        // A scan asked for while the folder is being scanned is dropped, and
+        // the one of the start may have passed before the files are there.
+        while app.library.scanning() {
+            app.poll_choices();
+            thread::yield_now();
+        }
         let offline = temp.path().join("Cache/games");
         let roms = [4096, 8448, 10_495].map(|size| vec![0xea_u8; size]);
         let keys = roms.each_ref().map(|rom| games_index::rom_sha1(rom));
