@@ -503,6 +503,17 @@ impl Graphics {
         }
     }
 
+    /// Earliest edge at which a beat can end. `None` under the same condition
+    /// as [`Self::deadline`].
+    pub fn next_effect(self, owns_2m: bool, profile: WordRamProfile) -> Option<u64> {
+        let edge = self.deadline(owns_2m, profile)?;
+        Some(if self.occupied_until().is_some() {
+            edge
+        } else {
+            edge.saturating_add(BEAT)
+        })
+    }
+
     pub fn occupied_until(self) -> Option<u64> {
         self.job.filter(|j| j.granted).map(|j| j.next)
     }
