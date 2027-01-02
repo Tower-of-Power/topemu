@@ -271,10 +271,23 @@ impl Frt {
     /// Count through `clocks`, equal to as many one-clock steps.
     #[inline]
     fn play_step(&mut self, clocks: u16) {
-        // Most steps are one issue and reach no count.
+        let shift = self.play_shift();
         let elapsed = u16::from(self.phase) + clocks;
-        if elapsed >> self.play_shift() == 0 {
+        let ticks = elapsed >> shift;
+        // Most steps are one issue and reach no count.
+        if ticks == 0 {
             self.phase = elapsed as u8;
+            return;
+        }
+        // Most others end before the counter wraps or matches.
+        let old = self.count;
+        let [a, b] = self.compare;
+        if ticks <= !old
+            && ticks <= a.wrapping_sub(old).wrapping_sub(1)
+            && ticks <= b.wrapping_sub(old).wrapping_sub(1)
+        {
+            self.phase = (elapsed & ((1 << shift) - 1)) as u8;
+            self.count = old + ticks;
         } else {
             self.play_count(clocks);
         }
