@@ -290,6 +290,15 @@ option-arcade-region = Región de Psikyo
 option-arcade-region-japan = Japón
 # Context: The board is set for every other country. Room: 20 characters.
 option-arcade-region-world = Mundial
+# Context: Region pads of a Psikyo SH-2 board with the PCB name PS5, such as Gunbird 2. Not the PlayStation 5. Room: 28 characters.
+option-arcade-psikyo-region = Región de Psikyo PS5
+    .help = Región de la placa en el próximo inicio.
+# Context: The board is set for Japan. Room: 20 characters.
+option-arcade-psikyo-region-japan = Japón
+# Context: The board is set for international version A. Room: 20 characters.
+option-arcade-psikyo-region-international-a = Internacional A
+# Context: The board is set for international version B. Room: 20 characters.
+option-arcade-psikyo-region-international-b = Internacional B
 
 # Context: Arcade DIP switch of an Atari System 2 game. Coins for one credit. Room: 28 characters.
 option-arcade-atarisy2-coinage = Valor de las monedas

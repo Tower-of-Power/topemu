@@ -1,23 +1,26 @@
 // SPDX-License-Identifier: MPL-2.0
-//! Single-screen Psikyo SH-2 cabinets on the PS3-V1 board.
+//! Single-screen Psikyo SH-2 cabinets on the PS3-V1 and PS5 boards.
 //!
 //! # Behaviour and quirks
 //! 1. Logical switches map to the closed contacts of the JAMMA harness. The
 //!    port inverts them, see `top_arcade_psikyo_sh2::Contacts`. Strikers 1945
 //!    II and Space Bomber have two buttons, Sol Divide has three and Daraku
-//!    four. The lines of the others stay open. Single-source \[1].
-//! 2. The region pad is a solder option. It is a switch of the driver here,
-//!    with the export setting as the default, and it is part of the identity.
-//!    The program of the Korean Sol Divide ignores it. Single-source \[1].
+//!    four. Gunbird 2 and Strikers 1945 III have three. The lines of the
+//!    others stay open. Single-source \[1].
+//! 2. The region pads are a solder option. They are a switch of the driver
+//!    here, with the export setting as the default, and part of the identity.
+//!    The program of the Korean Sol Divide ignores them. The games of PS5
+//!    know two international versions, and the two titles number them in
+//!    opposite orders. Single-source \[1].
 //! 3. A kept EEPROM takes precedence over the factory image of the set. The
 //!    program decides whether the contents are valid (U-6530). Sol Divide has
 //!    no published image and starts from zeros, as in the comparison.
-//! 4. The monitor of Strikers 1945 II and Space Bomber is turned. The left
-//!    side of the scanned picture is the bottom of the displayed one. Sol
-//!    Divide and Daraku use an upright one. Single-source \[1].
+//! 4. Sol Divide and Daraku use an upright monitor. That of the others is
+//!    turned: the left side of the scanned picture is the bottom of the
+//!    displayed one. Single-source \[1].
 //! 5. One speaker, so both channels of the output carry the same samples.
-//! 6. Daraku alone fits U16. Its bytes follow those of U17 and U18 in the
-//!    program region and go to the auxiliary ROM of the board.
+//! 6. Daraku fits U16 and the games of PS5 fit U1. Its bytes follow those of
+//!    the program in their region and go to the auxiliary ROM of the board.
 //!
 //! # Known unknowns
 //! U-6500 covers the raster, U-6522 the speaker, U-6530 the EEPROM and U-6533 the contacts.
@@ -61,9 +64,46 @@ pub const DIPS: DipBank = DipBank {
     }],
 };
 
+/// The pads of a game with two international versions.
+const fn international(a: u8, b: u8) -> [DipSetting; 3] {
+    [
+        DipSetting {
+            key: "japan",
+            bits: 0,
+        },
+        DipSetting {
+            key: "international_a",
+            bits: a,
+        },
+        DipSetting {
+            key: "international_b",
+            bits: b,
+        },
+    ]
+}
+
+pub const GUNBIRD2_DIPS: DipBank = DipBank {
+    switches: &[DipSwitch {
+        key: "psikyo_region",
+        mask: 3,
+        default: 2,
+        settings: &international(1, 2),
+    }],
+};
+
+pub const S1945III_DIPS: DipBank = DipBank {
+    switches: &[DipSwitch {
+        key: "psikyo_region",
+        mask: 3,
+        default: 1,
+        settings: &international(2, 1),
+    }],
+};
+
 pub const EEPROM_LEN: usize = 256;
 
-/// Bytes of U17 and U18. Those of U16 follow them in the region.
+/// Bytes of the two program ROMs. Those of the auxiliary one follow them in
+/// the region.
 const PROGRAM_LEN: usize = 0x10_0000;
 
 pub const DRIVER: DriverInfo = DriverInfo {
@@ -104,6 +144,17 @@ pub const LANDSCAPE: DriverInfo = DriverInfo {
     ..DRIVER
 };
 
+/// The two titles of PS5 differ in their region pads.
+pub const GUNBIRD2_DRIVER: DriverInfo = DriverInfo {
+    dips: &[GUNBIRD2_DIPS],
+    ..DRIVER
+};
+
+pub const S1945III_DRIVER: DriverInfo = DriverInfo {
+    dips: &[S1945III_DIPS],
+    ..DRIVER
+};
+
 pub const S1945II: GameDef = GameDef {
     title: "Strikers 1945 II",
     driver: &DRIVER,
@@ -138,6 +189,24 @@ pub const SBOMBERA: GameDef = GameDef {
     title: "Space Bomber",
     driver: &DRIVER,
     set: &sets::SBOMBERA,
+};
+
+pub const GUNBIRD2: GameDef = GameDef {
+    title: "Gunbird 2",
+    driver: &GUNBIRD2_DRIVER,
+    set: &sets::GUNBIRD2,
+};
+
+pub const GUNBIRD2A: GameDef = GameDef {
+    title: "Gunbird 2 (set 2)",
+    driver: &GUNBIRD2_DRIVER,
+    set: &sets::GUNBIRD2A,
+};
+
+pub const S1945III: GameDef = GameDef {
+    title: "Strikers 1945 III",
+    driver: &S1945III_DRIVER,
+    set: &sets::S1945III,
 };
 
 /// A synthetic cabinet for tests without media. The registry does not list
@@ -184,6 +253,7 @@ fn wiring(game: &GameDef) -> (Profile, &'static [Key]) {
     match game.set.parent.unwrap_or(game.set.set_name) {
         "soldivid" => (Profile::S1945II, &JOYSTICK),
         "daraku" => (Profile::DARAKU, &FOUR_BUTTONS),
+        "gunbird2" | "s1945iii" => (Profile::GUNBIRD2, &JOYSTICK),
         _ => (Profile::S1945II, &JOYSTICK[..2]),
     }
 }
@@ -229,11 +299,7 @@ impl Cabinet {
                 samples: get(RegionId::Samples)?,
             },
             seed,
-            if dips & WORLD == 0 {
-                Region::Japan
-            } else {
-                Region::World
-            },
+            Region::from_pads(dips).ok_or(StateError::InvalidScalar)?,
         )
         .map_err(|_| StateError::Identity)?;
         Ok(Box::new(Self {

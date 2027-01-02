@@ -1485,11 +1485,23 @@ mod tests {
 
     #[test]
     fn a_psikyo_set_offers_its_region_and_keeps_an_eeprom() {
-        for name in ["s1945ii", "soldivid", "daraku", "sbombera"] {
+        let (one, two) = (
+            ("arcade_region", "world"),
+            ("arcade_psikyo_region", "international_b"),
+        );
+        for (name, region) in [
+            ("s1945ii", one),
+            ("soldivid", one),
+            ("daraku", one),
+            ("sbombera", one),
+            ("gunbird2", two),
+            ("gunbird2a", two),
+            ("s1945iii", two),
+        ] {
             let game = REGISTRY.game(name).unwrap();
             let rows = game_options(&crate::content_key::image(descriptor(game)));
             let rows: Vec<_> = rows.iter().map(|r| (&*r.key, &*r.default)).collect();
-            assert_eq!(rows, [("arcade_region", "world")], "{name}");
+            assert_eq!(rows, [region], "{name}");
             assert_eq!(cabinet_save(game), Some(EEPROM), "{name}");
         }
     }

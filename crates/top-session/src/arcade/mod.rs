@@ -778,7 +778,14 @@ pub fn board_options(board: BoardId) -> Vec<OptionDef> {
             }
             rows
         }
-        BoardId::PsikyoSh2 => switch_options(&psikyo_sh2::DIPS, |_| "Psikyo region".into()),
+        BoardId::PsikyoSh2 => {
+            let mut rows = switch_options(&psikyo_sh2::DIPS, |_| "Psikyo region".into());
+            // Both titles of PS5 offer the same values.
+            rows.extend(switch_options(&psikyo_sh2::GUNBIRD2_DIPS, |_| {
+                "Psikyo PS5 region".into()
+            }));
+            rows
+        }
     }
 }
 

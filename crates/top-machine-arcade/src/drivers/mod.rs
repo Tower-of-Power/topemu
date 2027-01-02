@@ -129,6 +129,9 @@ const LISTED: DriverRegistry = DriverRegistry {
         psikyo_sh2::DARAKU,
         psikyo_sh2::SBOMBER,
         psikyo_sh2::SBOMBERA,
+        psikyo_sh2::GUNBIRD2,
+        psikyo_sh2::GUNBIRD2A,
+        psikyo_sh2::S1945III,
     ],
     auxiliary: &[
         top_arcade::romset::cps2::TEST_DEVICE,
