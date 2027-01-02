@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: MPL-2.0
 //! ADR-0076 qualification witnesses. Pin both guest results for legacy replay.
 //! A new cooperative schedule must also run these programs against Exact.
+//! The two `cooperative_*` tests keep the length of a turn out of what a
+//! program sees at a shared register and at an interrupt.
 use super::*;
 use crate::{mcd::Boot, x32cd::Profile};
 
@@ -81,6 +83,72 @@ fn release_pair() -> Vec<u8> {
     store(&mut writer, 0xa1_5100, 3, true); // ADEN and release both SHs
     emit(&mut writer, &[0x60fe]); // BRA .
     writer
+}
+
+#[test]
+fn cooperative_comm_handshake_keeps_the_pace_of_the_serial_pair() {
+    // The master publishes a count in COMM0 and waits for it in COMM2, where
+    // the slave copies COMM0 all the time. A turn that did not end at COMM
+    // would cost a whole turn of waiting per count.
+    let vectors = [0, 16, 0x0603, 0xf000, 0, 16, 0x0603, 0xf000];
+    let (mut master, mut slave) = (Vec::new(), Vec::new());
+    emit(&mut master, &vectors);
+    emit(
+        &mut master,
+        &[
+            0xd104, 0xe200, // R1 = COMM0, R2 = count
+            0x7201, 0x2121, // next count to COMM0
+            0x8511, 0x3200, 0x8bfc, // wait for COMM2
+            0xaff9, 0x0009, 0x0009, // next
+            0x2000, 0x4020,
+        ],
+    );
+    emit(&mut slave, &vectors);
+    emit(
+        &mut slave,
+        &[
+            0xd102, 0x6011, 0x8111, 0xaffc, 0x0009, 0x0009, 0x2000, 0x4020,
+        ],
+    );
+    let results = signatures(&release_pair(), [&master, &slave], |_, x, _| {
+        x.pair.inspect()[0].regs.r[2]
+    });
+    for (board, [serial, cooperative]) in results {
+        assert!(
+            serial > 16 && cooperative * 4 >= serial * 3,
+            "{board} {serial} {cooperative}"
+        );
+    }
+}
+
+#[test]
+fn cooperative_interrupt_entry_follows_the_raster_edge() {
+    let mut master = Vec::new();
+    emit(&mut master, &[0, 16, 0x0603, 0xf000, 0, 16, 0x0603, 0xf000]);
+    emit(
+        &mut master,
+        &[
+            0xd105, 0xd506, // R1 = interrupt mask, R5 = FRC
+            0xe004, 0x8110, // enable HINT
+            0xe000, 0x400e, // accept every level
+            0xaffe, 0x0009, // wait
+            0x6650, 0x8451, 0x001b, 0x0009, // $20: sample FRC, then sleep
+            0x2000, 0x4000, 0xffff, 0xfe12,
+        ],
+    );
+    master.resize(69 * 4, 0); // autovector of level 10
+    emit(&mut master, &[0, 0x20]);
+    let results = signatures(&release_pair(), [&master, SLEEP], |_, x, _| {
+        let r = x.pair.inspect()[0].regs.r;
+        (r[6] & 0xff) << 8 | r[0] & 0xff
+    });
+    for (board, [serial, cooperative]) in results {
+        // FRC counts eight clocks. A turn is 25 counts long.
+        assert!(
+            serial > 25 && serial.abs_diff(cooperative) <= 4,
+            "{board} {serial} {cooperative}"
+        );
+    }
 }
 
 #[test]

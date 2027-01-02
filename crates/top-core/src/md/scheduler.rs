@@ -289,7 +289,7 @@ fn general_interrupt(lines: &[InterruptLine; 2], i: usize, at: u64) -> (Received
 /// expansion edge, `play_dma_request`. With a unit attached, `irq_sources`,
 /// `observe_open_main` and `observe_sound_denial` keep the defaults below.
 pub(super) trait Devices<const N: usize>: MdExt {
-    fn md_wait<X: Exec>(&mut self, _at: u64, _exec: &mut Execution<'_, X>) {}
+    fn md_wait<X: Exec>(&mut self, _at: u64, _addr: Option<u32>, _exec: &mut Execution<'_, X>) {}
     fn before_slot_write<X: Exec>(
         &mut self,
         _route: Route,
@@ -4081,7 +4081,7 @@ impl<'a, 'b, E: Devices<N>, X: Exec, const N: usize, const PBC: bool>
                 && (self.island.board.state.reservations[0].held_by(super::chips::DMA)
                     || self.island.board.state.mode[0] == Mode::Waiting)
             {
-                self.extension.md_wait(edge / M * M, self.exec);
+                self.extension.md_wait(edge / M * M, None, self.exec);
             }
             self.at = edge;
             let audit = self.exec.audit();
@@ -5030,7 +5030,7 @@ fn master_id(i: usize) -> u8 {
 }
 
 trait Responses: MdExt {
-    fn md_wait<X: Exec>(&mut self, _at: u64, _exec: &mut Execution<'_, X>) {}
+    fn md_wait<X: Exec>(&mut self, _at: u64, _addr: Option<u32>, _exec: &mut Execution<'_, X>) {}
     fn before_slot_write<X: Exec>(
         &mut self,
         _route: Route,
@@ -5130,8 +5130,8 @@ impl<E: Devices<N>, const N: usize, const PBC: bool> Responses for DeviceRespons
     const PLAY_CENSUS: bool = E::PLAY_CENSUS;
     const PBC: bool = PBC;
     const CPU_CLOCKS: [top_time::ClockDef; 2] = [E::RECEIVERS[0].clock, E::RECEIVERS[1].clock];
-    fn md_wait<X: Exec>(&mut self, at: u64, exec: &mut Execution<'_, X>) {
-        self.0.md_wait(at, exec);
+    fn md_wait<X: Exec>(&mut self, at: u64, addr: Option<u32>, exec: &mut Execution<'_, X>) {
+        self.0.md_wait(at, addr, exec);
     }
     fn before_slot_write<X: Exec>(&mut self, route: Route, at: u64, exec: &mut Execution<'_, X>) {
         self.0.before_slot_write(route, at, exec);
@@ -6214,7 +6214,8 @@ impl<E: PortResponses<N>, X: Exec, const N: usize, const SLOT: usize> top_bus::B
         let _scope = hooks.scope(Stage::Scheduler);
         hooks.work(Stage::Scheduler, 1);
         if SLOT == 0 {
-            self.extension.md_wait(req.request.edge, self.exec);
+            self.extension
+                .md_wait(req.request.edge, Some(req.addr), self.exec);
         }
         let access = self.request_cycle(req);
         if X::OBSERVED

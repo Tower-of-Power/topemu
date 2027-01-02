@@ -12,6 +12,8 @@ struct TestMemory<const PRO: bool> {
     rv: bool,
     free: bool,
     line: bool,
+    /// The word that the other CPU sees at once.
+    shared: Option<u32>,
 }
 type Memory = TestMemory<false>;
 
@@ -48,6 +50,9 @@ impl<const PRO: bool> PlayPort for TestMemory<PRO> {
     }
     fn external_fill_tail(&self, _: u32) -> u8 {
         if self.free { 0 } else { 12 }
+    }
+    fn shared(&self, address: u32) -> bool {
+        self.shared == Some(address)
     }
     fn free_line(&self, _: u32) -> Option<[u32; 4]> {
         self.line
@@ -181,6 +186,49 @@ fn pro_rv_invalid_word_and_bytes_survive_a_cut_during_the_two_clocks() {
             bus.words.is_empty(),
             "invalid read must skip the normal effect"
         );
+    }
+}
+
+#[test]
+fn a_shared_access_ends_the_turn_between_its_charge_and_its_effect() {
+    let load = || {
+        let (mut cpu, mut p) = machine(0);
+        cpu.s.word = 0x6011; // MOV.W @R1,R0
+        p.begin(read(0x2000_4020, Size::Word), Phase::Execute);
+        p.peer = 10;
+        (cpu, p)
+    };
+    let bus = |shared: bool| Memory {
+        backing: 0x1234,
+        shared: shared.then_some(0x4020),
+        ..Memory::default()
+    };
+    // The access costs six clocks, so the turn has four left.
+    let (mut cpu, mut p) = load();
+    let mut private = bus(false);
+    let end = cpu.play_turn(&mut p, &mut private, &mut no_line(), 0, 100 * TICK, true);
+    assert!(end > 6 * TICK);
+    assert_eq!(private.words[0], (0x4020, 6 * TICK));
+
+    // Same access, seen by both CPUs: the other one runs before the effect.
+    let (mut cpu, mut p) = load();
+    let mut shared = bus(true);
+    let end = cpu.play_turn(&mut p, &mut shared, &mut no_line(), 0, 100 * TICK, true);
+    assert_eq!((end, p.peer), (6 * TICK, 10));
+    assert!(shared.words.is_empty());
+    cpu.play_turn(&mut p, &mut shared, &mut no_line(), end, 7 * TICK, true);
+    assert_eq!(shared.words[0], (0x4020, 6 * TICK));
+    assert_eq!(cpu.s.regs.r[0], 0x1234);
+
+    // A cut inside or at the end of the charge keeps the offer for the board.
+    for is_shared in [false, true] {
+        for cut in 1..=6 * TICK {
+            let (mut cpu, mut p) = load();
+            let mut bus = bus(is_shared);
+            let end = cpu.play_turn(&mut p, &mut bus, &mut no_line(), 0, cut, true);
+            assert_eq!((end, p.offer_at_cut()), (cut, is_shared));
+            assert!(bus.words.is_empty() && p.valid());
+        }
     }
 }
 
