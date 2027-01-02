@@ -29,7 +29,6 @@ const INDEX_LIMIT: u64 = 32 << 20;
 const DISK_BUDGET: u64 = 512 << 20;
 pub(crate) const IMAGE_LIMIT: u64 = 8 << 20;
 pub(crate) const TDO: &str = "tdo";
-pub(crate) const JAGUAR: &str = "jag";
 pub(crate) const JAGUAR_CD: &str = "jagcd";
 pub(crate) const PCE_CD: &str = "pcecd";
 

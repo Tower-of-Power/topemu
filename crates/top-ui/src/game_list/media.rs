@@ -19,25 +19,17 @@ pub struct MediaGame {
 }
 
 impl MediaGame {
-    /// Every `system` value [`Self::from_game`] gives, for a host that
-    /// reads a stored game key back.
-    pub const SYSTEMS: [&'static str; 8] =
-        ["md", "32x", "sms", "gg", "sg1000", "tdo", "jag", "jagcd"];
+    /// The `system` value that [`Self::from_game`] gives for a name, for a
+    /// host that reads a stored game key back.
+    #[must_use]
+    pub fn known_system(name: &str) -> Option<&'static str> {
+        let mut systems = System::ROWS.iter().filter_map(|row| row.database());
+        systems.find(|known| *known == name)
+    }
 
     pub(super) fn from_game(game: &Game) -> Option<Self> {
-        let system = match game.catalogue_system {
-            System::MegaDrive => "md",
-            System::S32x => "32x",
-            System::MasterSystem => "sms",
-            System::GameGear => "gg",
-            System::Sg1000 => "sg1000",
-            System::Tdo => "tdo",
-            System::Jaguar => "jag",
-            System::JaguarCd => "jagcd",
-            _ => return None,
-        };
         Some(Self {
-            system,
+            system: game.catalogue_system.database()?,
             sha1: game.sha1?,
         })
     }

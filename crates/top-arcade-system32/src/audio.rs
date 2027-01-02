@@ -187,10 +187,10 @@ impl Sound {
         self.due = self.slot.saturating_add(quiet).saturating_add(1);
     }
 
-    /// Retire the FM slots up to `slot`. They must not pass `due`, so that
-    /// only the last one can change the interrupt.
+    /// Retire the FM slots up to `slot`, if any is left. They must not pass
+    /// `due`, so that only the last one can change the interrupt.
     pub fn follow(&mut self, slot: u64, emit: &mut impl FnMut(Event)) {
-        let count = slot - self.slot;
+        let count = slot.saturating_sub(self.slot);
         if count == 0 {
             return;
         }
@@ -212,6 +212,29 @@ impl Sound {
         if slot >= self.due {
             self.look();
         }
+    }
+
+    /// The last status read of this chip was at `slot`. The chip may stand at
+    /// a later slot only if [`Self::still`] says that it kept the byte.
+    pub fn stamp(&mut self, index: usize, slot: u64) {
+        self.fm[index].stamp_status_read(self.slot.saturating_sub(slot));
+    }
+
+    /// First tick at which a program could see a change, if it only polls
+    /// the chips whose last status byte is given and takes the interrupt of
+    /// FM A. `None` if a chip cannot tell or has a new byte already.
+    pub fn still(&self, seen: [Option<u8>; 2]) -> Option<u64> {
+        let mut due = self.due;
+        for (chip, seen) in self.fm.iter().zip(seen) {
+            let Some(seen) = seen else { continue };
+            let (status, quiet) = chip.still_status()?;
+            if status != seen {
+                return None;
+            }
+            due = due.min(self.slot.saturating_add(quiet).saturating_add(1));
+        }
+        // No tick comes near the end of the count, see `MAX_TICK`.
+        Some(due.saturating_mul(24).min(u64::MAX / 2))
     }
 
     pub fn pcm(&mut self, emit: &mut impl FnMut(Event)) {
