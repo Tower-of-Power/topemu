@@ -3,7 +3,7 @@
 //! (note 8 of the [driver](super)).
 
 use alloc::{boxed::Box, vec, vec::Vec};
-use top_bus::{FrameSink, PixelCode, SourceId, Span};
+use top_bus::av::{FrameSink, PixelCode, SourceId, Span};
 use top_psx::{CommonBoard, Endpoint, beam::FieldFacts};
 
 pub(super) const WIDTH: u16 = 640;
