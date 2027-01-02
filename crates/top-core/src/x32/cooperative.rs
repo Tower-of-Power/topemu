@@ -26,6 +26,14 @@
 //!    are [`MainService::far`] clocks behind. Writes to `$A15100–$A15107`, RV
 //!    retries, blocked palette accesses and the end of a run always do it.
 //!
+//! **The end of a run is part of the schedule.** Both SHs reach it before it
+//! returns, and the turns after it start there. The same input therefore gives
+//! the same result only with the same run ends. Every host runs to the end of
+//! the field, so a save, a load or a rewind between fields changes nothing. An
+//! armed debugger on a cartridge (breakpoint, trace, code and data log) ends a
+//! run on every line and at each stop, so a race below can have another winner
+//! than without it. See `a_field_end_is_the_only_cut_of_a_race`.
+//!
 //! What stays approximate: two CPUs that race for the same word of SDRAM or of
 //! the frame buffer without a shared register can see each other up to one
 //! turn late, and the sound CPU can see COMM and PWM up to `far` clocks late.
@@ -1256,6 +1264,84 @@ mod tests {
             );
             assert_eq!(hash(&mut system), expected);
         }
+    }
+
+    /// Both SHs add to one SDRAM word with no shared register between them, so
+    /// each sum shows the order of the turns.
+    fn sdram_race() -> System<S32x> {
+        fn add<const N: usize>(step: u8) -> Box<[u8; N]> {
+            let mut rom = sh_loop_rom();
+            // MOV.L @(3,PC),R1 / loop: MOV.L @R1,R0 / ADD #step,R0 /
+            // MOV.L R0,@R1 / BRA loop / ADD R0,R2
+            rom[0x10..0x1c].copy_from_slice(&[
+                0xd1, 3, 0x60, 0x12, 0x70, step, 0x21, 0x02, 0xaf, 0xfb, 0x32, 0x0c,
+            ]);
+            rom[0x20..0x24].copy_from_slice(&0x2600_0100_u32.to_be_bytes());
+            rom
+        }
+        let mut system = System::<S32x>::load_cartridge(
+            MdBoard::EARLY_NTSC,
+            Image::from_raw(vec![0; 0x200].into()),
+            Box::default(),
+            MdOptions::default(),
+            S32xFirmware {
+                overlay: Box::new([0; 256]),
+                master: add::<2048>(1),
+                slave: add::<1024>(3),
+            },
+            NonZeroU64::MIN,
+        )
+        .unwrap();
+        let mut main = alloc::vec::Vec::new();
+        push_write_word(&mut main, 0xa1_5100, 3);
+        main.extend([0x60, 0xfe, 0x4e, 0x71]); // BRA .; NOP
+        system
+            .machine
+            .sys
+            .md
+            .seed_writer(&[0, 0xff, 0xff, 0xfc, 0, 0xff, 0x10, 0], &main);
+        system
+    }
+
+    #[test]
+    fn a_field_end_is_the_only_cut_of_a_race() {
+        const FIELDS: usize = 4;
+        let field_end = |system: &System<S32x>| system.predict_field().unwrap().end;
+        let sums = |system: &System<S32x>| system.inspect_32x().sh.map(|s| s.regs.r[2]);
+
+        let mut whole = sdram_race();
+        let mut hashes = alloc::vec::Vec::new();
+        for _ in 0..FIELDS {
+            let end = field_end(&whole);
+            run(&mut whole, &mut Play, end);
+            hashes.push(hash(&mut whole));
+        }
+        assert!(whole.machine.sys.slot.island.cooperative.active);
+        assert!(sums(&whole).iter().all(|&sum| sum != 0));
+
+        // Save at each field end, leave that timeline and come back.
+        let mut saved = sdram_race();
+        let mut slot = saved.slot();
+        for expected in &hashes {
+            let end = field_end(&saved);
+            run(&mut saved, &mut Play, end);
+            saved.save(&mut slot).unwrap();
+            run(&mut saved, &mut Play, end + 50_021);
+            saved.load(&mut slot).unwrap();
+            assert_eq!(hash(&mut saved), *expected);
+        }
+
+        // More run ends inside the fields are another schedule.
+        let mut cut = sdram_race();
+        for _ in 0..FIELDS {
+            let end = field_end(&cut);
+            while cut.cut().edge < end {
+                let next = end.min(cut.cut().edge + 10_007);
+                run(&mut cut, &mut Play, next);
+            }
+        }
+        assert_eq!(cut.cut(), whole.cut());
+        assert_ne!(sums(&cut), sums(&whole));
     }
 
     #[test]
