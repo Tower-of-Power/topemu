@@ -61,6 +61,7 @@ pub mod multi;
 mod play;
 mod state;
 mod video;
+mod watch;
 
 use alloc::boxed::Box;
 use audio::Sound;
@@ -163,6 +164,8 @@ struct Hardware {
     sound: Sound,
     /// The lag of `play.rs`, none at a public cut and never saved.
     lag: Lag,
+    /// Look for the waiting loops of the sound CPU. Never saved.
+    waits: bool,
 }
 
 impl Board {
@@ -238,7 +241,7 @@ impl Board {
     /// The cuts of the waiting loops are on.
     #[must_use]
     pub const fn balanced(&self) -> bool {
-        self.main.finds_turns()
+        self.hw.waits
     }
 
     /// Turn the cuts of the waiting loops in [`Self::play`] on or off at any
@@ -246,6 +249,7 @@ impl Board {
     /// never saved.
     pub fn set_balanced(&mut self, on: bool) {
         self.main.find_turns(on);
+        self.hw.waits = on;
     }
 
     /// Advance crystal ticks and give only the output samples. See `play.rs`.

@@ -7,7 +7,13 @@ const COUNTS: u32 = RAM + THROUGH + 0x700;
 const CONTEST: u64 = 600_000;
 
 /// Keep R1 and R2 of the interrupted code, count the entry, acknowledge.
-fn handler(p: &mut Program, vector: usize, base: usize, count: u32, ack: impl Fn(&mut Program)) {
+pub(super) fn handler(
+    p: &mut Program,
+    vector: usize,
+    base: usize,
+    count: u32,
+    ack: impl Fn(&mut Program),
+) {
     p.vector(vector, u32::try_from(base).unwrap());
     p.pc = base;
     p.op(0x2f16); // MOV.L R1,@-R15
@@ -26,7 +32,7 @@ fn handler(p: &mut Program, vector: usize, base: usize, count: u32, ack: impl Fn
 
 /// A cached loop with a multiply, a TAS, a store and a walking load, then
 /// one that never leaves the chip.
-fn work(p: &mut Program, rounds: u32) {
+pub(super) fn work(p: &mut Program, rounds: u32) {
     p.literal(7, rounds);
     p.literal(8, RAM + 0x600);
     p.literal(9, RAM + 0x604);
@@ -56,7 +62,7 @@ fn back(p: &mut Program, start: usize) {
 }
 
 /// Load channel 1. The program has to see the end flag before it clears it.
-fn channel(p: &mut Program, source: u32, target: u32, count: u32, control: u32) {
+pub(super) fn channel(p: &mut Program, source: u32, target: u32, count: u32, control: u32) {
     p.read(0xffff_ff9c, 2, 0x724);
     for (register, value) in [
         (0x90, source),

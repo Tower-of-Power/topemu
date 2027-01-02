@@ -4,7 +4,7 @@
 //! rates is the number of subdivisions of a single crystal period.
 //! A countdown therefore fits even for the longest 12-bit timer.
 
-use crate::{AUDIO_HZ, DOT_HZ, Event, HEIGHT, Hardware, MASTER_HZ, WIDTH};
+use crate::{AUDIO_HZ, DOT_HZ, Event, HEIGHT, Hardware, MASTER_HZ, WIDTH, watch::Watch};
 use top_state::Pod;
 
 const UNIT: u64 = 510_900_000_000;
@@ -108,6 +108,19 @@ pub(super) struct Lag {
     pub wake: u64,
     /// First tick at which the sound CPU could raise source 2.
     pub reply: u64,
+    /// The waiting loops of the sound CPU.
+    pub watch: Watch,
+}
+
+impl Lag {
+    /// The main CPU is about to change something that the sound CPU can see.
+    /// The sound side stands just before the present tick.
+    pub fn disturb(&mut self) {
+        if self.watch.disturb() {
+            // Ask again when it could raise source 2.
+            self.reply = 0;
+        }
+    }
 }
 
 impl Hardware {

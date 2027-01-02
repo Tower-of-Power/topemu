@@ -93,6 +93,7 @@ pub mod sio0;
 pub mod sio0_pins;
 pub mod sio1;
 pub mod sockets;
+pub mod state;
 pub mod timers;
 pub mod transfer;
 
@@ -117,4 +118,5 @@ pub use sio0::ControllerPort;
 pub use sio0_pins::{ByteShift, ClockEdge};
 pub use sio1::{SerialPort, SerialTransceiver};
 pub use sockets::{FrontLines, FrontSockets};
+pub use state::BoardState;
 pub use timers::{ClockSource, Gate, Hits, Timer, Timers, Which};

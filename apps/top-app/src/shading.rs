@@ -1245,6 +1245,8 @@ mod tests {
         let football = crate::game_key(b"vs10yard");
         let paperboy = crate::game_key(b"paperboy");
         let sprint = crate::game_key(b"ssprint");
+        let skate = crate::game_key(b"720");
+        let apb = crate::game_key(b"apb");
         let atomiswave = crate::game_key(b"dolphin");
         let naomi = crate::game_key(b"virnba");
         let mvs = format!("arcade-set-{}", "0".repeat(64));
@@ -1255,6 +1257,8 @@ mod tests {
             (&football, "arcade_", 12),
             (&paperboy, "arcade_", 9),
             (&sprint, "arcade_", 6),
+            (&skate, "arcade_", 8),
+            (&apb, "arcade_", 8),
             (&atomiswave, "arcade_sw", 2),
             (&naomi, "arcade_sw1_1", 1),
             (&test, "arcade_", 2),
@@ -1274,7 +1278,7 @@ mod tests {
         let global = desktop.resolve_game(System::Arcade, None).0;
         assert!(global.value("arcade_dip_c_sw8").is_some());
         assert!(global.value("arcade_frogger_dip_7").is_some());
-        assert_eq!(global.value("arcade_sw1"), Some("15khz"));
+        assert_eq!(global.value("arcade_sw1"), Some("31khz"));
         assert_eq!(global.value("arcade_sw2"), Some("off"));
         assert_eq!(global.value("arcade_sw1_1"), Some("31khz"));
         assert!(global.value("arcade_coinage").is_some());

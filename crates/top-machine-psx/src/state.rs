@@ -9,9 +9,9 @@ use top_disc::{CdMedia, DiscSet, DiscType, Lid};
 use top_gte::Gte;
 use top_mdec::Mdec;
 use top_psx::{
-    ConsoleProfile, ControllerPort, DigitalPad, Dma, Expansion2, FrontLines, InterruptController,
-    MemoryCard, MemoryControl, SerialPort, Timers, beam::Beam, board::PART, dma, output::Sound,
-    transfer::GpuTransfer,
+    BoardState, ConsoleProfile, ControllerPort, DigitalPad, Dma, Expansion2, FrontLines,
+    InterruptController, MemoryCard, MemoryControl, SerialPort, Timers, beam::Beam, output::Sound,
+    state::LONGEST_PART, transfer::GpuTransfer,
 };
 use top_psx_cdc::{Cdc, Controller, ControllerState, DriveState};
 use top_psx_gpu::Gpu;
@@ -40,21 +40,6 @@ const POWER: PowerOn = PowerOn {
     seed: 0,
     profile: FillProfile::Zeros,
 };
-
-/// Words of the longest uninterrupted part of a transfer.
-const LONGEST_TRANSFER: u32 = 0x1_0000;
-/// Clocks no stop reaches: the longest transfer on the slowest channel, and
-/// room for a list header.
-const LONGEST_STOP: u32 = dma::transfer_clocks(
-    top_psx::Device::Cdrom,
-    LONGEST_TRANSFER,
-    dma::CD_WORD_CLOCKS_USUAL,
-) + 0x100;
-/// Clocks no part of a step reaches: room for the slowest instruction.
-const LONGEST_PART: u64 = 0x1_0000;
-const _: () = assert!((PART as u64) < LONGEST_PART);
-/// The longest processor window of a chopped burst.
-const LONGEST_WINDOW: u32 = 128;
 
 /// Launch inputs a state must agree with.
 pub struct Parameters {
@@ -520,37 +505,28 @@ impl Stateful for Machine {
 
     fn validate(s: &Scalars, params: &Parameters) -> Result<(), StateError> {
         let chips = Chips::restore(s, &params.profile)?;
-        let pending = (1..=PART).contains(&s.board.stopped);
-        let gpu_valid = match (s.board.gpu_transfer, s.board.gpu_store) {
-            (None, None) => true,
-            (Some(transfer), None) => {
-                pending
-                    && s.board.next_window == 0
-                    && transfer.valid(s.board.dma.channel(top_psx::Device::Gpu))
-            }
-            (None, Some(_)) => {
-                pending
-                    && chips.gpu.wait().is_some_and(|wait| wait >= s.board.stopped)
-                    && usize::from(chips.gpu.queued()) == top_psx_gpu::QUEUE_WORDS
-                    && chips.gpu.generation() == top_psx_gpu::Generation::Later
-            }
-            (Some(_), Some(_)) => false,
+        let board = BoardState {
+            clock: s.board.clock,
+            open: s.board.open,
+            window: s.board.window,
+            memory: s.board.memory,
+            interrupts: s.board.interrupts,
+            timers: s.board.timers,
+            dma: s.board.dma,
+            beam: s.board.beam,
+            stopped: s.board.stopped,
+            next_window: s.board.next_window,
+            gpu_transfer: s.board.gpu_transfer,
+            gpu_store: s.board.gpu_store,
+            controller: s.front.port,
+            sound: s.sound,
         };
-        let time = params.time();
-        let Some(now) = s.board.clock.checked_mul(time.system_clock()) else {
-            return Err(StateError::InvalidScalar);
-        };
-        if gpu_valid && s.board.model == model(&params.profile)
-            && s.board.open >> dma::CHANNELS == 0
-            && s.drive.disc.is_none_or(|disc| usize::from(disc) < params.discs())
-            && s.board.window <= LONGEST_WINDOW
-            && s.board.stopped < LONGEST_STOP
-            && s.board.next_window <= LONGEST_WINDOW
-            // The window opens when the stop ends.
-            && (s.board.stopped == 0 || s.board.window == 0)
-            && s.board.beam.is_valid(now, time)
-            && s.sound.is_valid(now, time)
-        {
+        board.check(&chips.gpu, params.time())?;
+        let disc_valid = s
+            .drive
+            .disc
+            .is_none_or(|disc| usize::from(disc) < params.discs());
+        if s.board.model == model(&params.profile) && disc_valid {
             Ok(())
         } else {
             Err(StateError::InvalidScalar)
