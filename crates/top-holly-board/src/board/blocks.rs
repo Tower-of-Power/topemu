@@ -33,8 +33,8 @@
 //!    it ends before the next event.
 //! 4. **Two accesses in one instruction.** The scheduler works between the two
 //!    parts. So a block ends before such an instruction when one of its
-//!    addresses can reach a device (`Sh4FastBlockExecutor::exact_access_pairs`),
-//!    and the parts run one by one.
+//!    addresses can reach a device (header of `top_sh7750::play`), and the parts
+//!    run one by one.
 //! 5. **Code that changes.** A block is a copy of memory. The engine sees what
 //!    the processor writes in a pass. Everything else that writes main RAM goes
 //!    on a list ([`Written`]): the parts outside a pass, Maple, the DMA of Holly
@@ -535,8 +535,7 @@ impl HollyBoard {
         let mut executor = runner
             .engine
             .bind_fast(&mut self.sh4, &mut bus, policy)
-            .linked()
-            .exact_access_pairs();
+            .linked();
         let outcome = step(&mut executor, budget);
         let touched = bus.external.finish();
 
