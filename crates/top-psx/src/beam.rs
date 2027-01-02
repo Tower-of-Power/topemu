@@ -99,7 +99,7 @@ fn line_ticks(time: PsxTimebase, display: &Display) -> u64 {
 
 /// Video clocks of a dot.
 #[inline]
-fn dot_divider(mode: u8) -> u64 {
+pub(crate) fn dot_divider(mode: u8) -> u64 {
     let index = if mode & MODE_368 == 0 {
         [0, 1, 3, 4][usize::from(mode & 3)]
     } else {

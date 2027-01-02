@@ -2,11 +2,38 @@
 
 [Compatibility index and legend](README.md)
 
-Automated sweep: **No sweep yet**.
+Automated comparison: 563 files, builds `68d8fca33` and `db6b0ec24`, next to the Stella
+libretro core (`66765f91`).
 
-Atari 2600 support is in development (M-A26). The desktop can start a cartridge,
-but no game has been checked for a correct picture, sound or controls, and no
-compatibility sweep has been run.
+The records of 551 of these dumps, with captures, are in the
+[`games` repository](https://github.com/Tower-of-Power/games/blob/main/compat/a2600.json).
+
+| Result | Files |
+| --- | ---: |
+| Same picture as the reference (up to 0.2% of the pixels differ) | 531 |
+| Almost the same (0.2% to 0.9% of the pixels differ) | 18 |
+| Different, with a known cause | 12 |
+| Light-gun aim too high (Sentinel, U-6600) | 1 |
+| Not a cartridge (audio tapes) | 1 |
+
+Both emulators get the same controller input, and a script compares the picture, the RAM
+and the sound at the title, at the start and at three points of the play. This is a short
+automated run. It does **not** mean that a game was played to the end.
+
+- **Difficulty switches.** The comparison sets both switches to B on the two sides. Only
+  Morse Code Tutor ran with both at A.
+- **Known gaps.** Smurfs Save the Day needs the Kid Vid tape recorder, which is not
+  modelled
+  ([games#65](https://github.com/Tower-of-Power/games/issues/65)). The light-gun shots of
+  Sentinel land above the aim
+  ([games#64](https://github.com/Tower-of-Power/games/issues/64)).
+- **Play not confirmed.** Berenstain Bears does not answer the controls. It probably needs
+  the Kid Vid too. Its picture is the same as the reference.
+- **Speed.** On an Intel N100, with build `752e31494`, 99% of the fields of each of the
+  559 measured games took less than 8 ms. The limit is 16.7 ms at 60 Hz and 20 ms at
+  50 Hz. In 22 games, 1 to 14 of the 3,600 fields went above the limit. In two more runs,
+  18 of these games had no such field, and the other four had them in only one of the two
+  runs. The load of the computer is the probable cause.
 
 ## What the desktop does today
 
@@ -41,9 +68,7 @@ compatibility sweep has been run.
 
 - A fixed-refresh vsync window for the 60 Hz and 50 Hz modes: the desktop paces by
   the timer (ADR-0020, "Output and pacing").
-- Cheats, headless launch and the benchmark scenario (issue #381, part 2).
-- The Supercharger and its tape (issue #387), the DPC chip (issue #385) and ARM
-  cartridges (issue #420).
+- The Kid Vid tape recorder.
 - Keypad keys are fixed: the number row and the numeric keypad.
 
 Owner-verified results: none recorded yet.

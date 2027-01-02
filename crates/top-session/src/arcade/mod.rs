@@ -15,7 +15,10 @@ use top_core::{
     arcade::{
         Arcade, ArcadeExt, ArcadeMachine, BoardId, DipBank, GameDef, KeptMemory, LoadedRegions,
         NvramKind, PlayerInput, ScreenOrientation, atarisy2,
-        drivers::{atomiswave::Saves as AtomiswaveSaves, cps3, model1::DrivingInputs, psikyo_sh2},
+        drivers::{
+            atomiswave::Saves as AtomiswaveSaves, cps3, model1::DrivingInputs, psikyo_sh2,
+            zn1_capcom,
+        },
         frogger, irem_m52,
         romset::{atomiswave, naomi},
         test_board::RATE,
@@ -70,7 +73,10 @@ pub fn cabinet_save(game: &GameDef) -> Option<SaveId> {
     Some(SaveId {
         decl: u8::from(matches!(
             part.kind,
-            NvramKind::Eeprom93c46 | NvramKind::Eeprom93c56 | NvramKind::ParallelEeprom
+            NvramKind::Eeprom93c46
+                | NvramKind::Eeprom93c56
+                | NvramKind::ParallelEeprom
+                | NvramKind::Eeprom28c16
         )),
         ..NVRAM
     })
@@ -81,6 +87,10 @@ pub const WHEEL: u32 = 5;
 pub const YOKE: u32 = 6;
 /// A wheel without stops and its pedal.
 pub const FREE_WHEEL: u32 = 7;
+/// The stick of 720 Degrees.
+pub const STICK: u32 = 8;
+/// The wheel, the pedal and the buttons of APB.
+pub const POLICE_CAR: u32 = 9;
 pub const TEST_MODE: &str = "arcade_test_mode";
 pub const COINAGE: &str = "arcade_coinage";
 const PCM_RATE: Ratio = ratio(RATE, 1);
@@ -116,7 +126,8 @@ fn picture_aspect(board: BoardId, width: u16, height: u16) -> Ratio {
         | BoardId::MidwayTUnit
         | BoardId::MidwayWolfUnit
         | BoardId::AtariSystem2
-        | BoardId::PsikyoSh2 => {
+        | BoardId::PsikyoSh2
+        | BoardId::Zn1Capcom => {
             if height > width {
                 ratio(3, 4)
             } else {
@@ -130,16 +141,34 @@ fn picture_aspect(board: BoardId, width: u16, height: u16) -> Ratio {
     }
 }
 
+/// Confirmed frames from one copy of the CPS-3 flash to the next. One copy reads
+/// all 80 MiB, and an installation from disc writes in almost every frame. The
+/// save thread writes a file that keeps changing every three seconds, so a
+/// shorter time gives it nothing.
+const SIMM_REST: u8 = 180;
+
+/// When the CPS-3 flash goes to the save set. A host choice, in no state.
+#[derive(Default)]
+struct SimmCopy {
+    /// Confirmed frames until the next copy can be made.
+    rest: u8,
+    /// A confirmed write is not in the set yet.
+    waits: bool,
+    /// The machine is ahead of its last confirmed cut.
+    ahead: bool,
+}
+
 pub struct ArcadeSession {
     system: System<Arcade>,
     recovery: Box<Slot<ArcadeMachine>>,
     video: Output,
     info: CoreInfo,
     options: Vec<OptionDef>,
-    ports: [PortDevice; 4],
+    ports: [PortDevice; 6],
     pause: PauseHandle,
     saves: SaveSet,
     flash_revision: u64,
+    simms: SimmCopy,
     history: Option<state::Timeline>,
     debugger: debug::Debugger,
     dips: Vec<u8>,
@@ -303,10 +332,19 @@ impl ArcadeSession {
                     id: YOKE,
                     label: "Yoke".into(),
                 },
+                PortDevice {
+                    id: STICK,
+                    label: "720 stick".into(),
+                },
+                PortDevice {
+                    id: POLICE_CAR,
+                    label: "APB panel".into(),
+                },
             ],
             pause: PauseHandle::default(),
             saves,
             flash_revision,
+            simms: SimmCopy::default(),
             history: None,
             debugger,
             dips: dips.to_vec(),
@@ -348,6 +386,8 @@ impl ArcadeSession {
     fn panel(&self, port: u32) -> u32 {
         match self.system.machine() {
             ArcadeMachine::System32(c) if port == 0 && c.driving() => WHEEL,
+            ArcadeMachine::AtariSystem2(c) if c.has_police_car() => POLICE_CAR,
+            ArcadeMachine::AtariSystem2(c) if c.has_stick() => STICK,
             ArcadeMachine::AtariSystem2(c) if c.wheels() > 0 => FREE_WHEEL,
             ArcadeMachine::AtariSystem2(_) => YOKE,
             _ => JOYSTICK,
@@ -393,7 +433,19 @@ impl ArcadeSession {
         self.save_media(Some(lineage));
     }
 
+    /// Gives the save set the confirmed flash writes that still wait for
+    /// their copy. Every load and rewind starts here, because the writes are in
+    /// the machine that it replaces. Does nothing at a cut that is not
+    /// confirmed, so the way back from run-ahead makes no copy.
+    pub fn settle_saves(&mut self) {
+        if self.simms.waits && !self.simms.ahead {
+            self.simms.rest = 0;
+            self.save_media(None);
+        }
+    }
+
     fn save_media(&mut self, restored: Option<Lineage>) {
+        self.simms.ahead = false;
         if restored == Some(Lineage::Retained) {
             return;
         }
@@ -418,9 +470,13 @@ impl ArcadeSession {
             if let Some(fram) = board.fram() {
                 record(CPS3_FRAM, fram);
             }
-            if restored.is_some() || self.flash_revision != board.flash_revision() {
+            let changed = self.flash_revision != board.flash_revision();
+            self.simms.rest = self.simms.rest.saturating_sub(1);
+            self.simms.waits = restored.is_none() && changed && self.simms.rest != 0;
+            if restored.is_some() || changed && !self.simms.waits {
                 record(CPS3_SIMMS, &board.simms());
                 self.flash_revision = board.flash_revision();
+                self.simms.rest = SIMM_REST;
             }
         }
         if let ArcadeMachine::Atomiswave(board) = machine
@@ -616,11 +672,13 @@ impl CoreSession for ArcadeSession {
         if ctl.audio && !pcm.is_empty() {
             let scaled = u128::from(cut.edge) * u128::from(RATE);
             let clock = u128::from(self.clock.get());
-            // CPS-2 and the Holly boards sample on edge zero. Count edges
+            // CPS-2, ZN-1 and the Holly boards sample on edge zero. Count edges
             // strictly before this cut, including the first one of a partial
             // period.
             let first = match self.system.machine().game().driver.board_id {
-                BoardId::Cps2 | BoardId::Atomiswave | BoardId::Naomi => scaled.div_ceil(clock),
+                BoardId::Cps2 | BoardId::Atomiswave | BoardId::Naomi | BoardId::Zn1Capcom => {
+                    scaled.div_ceil(clock)
+                }
                 // These emit after one full interval. An edge at the cut is pending.
                 BoardId::Cps3
                 | BoardId::PsikyoSh2
@@ -638,7 +696,9 @@ impl CoreSession for ArcadeSession {
                 frames: pcm,
             });
         }
-        if ctl.phase != ExecutionPhase::Speculative {
+        if ctl.phase == ExecutionPhase::Speculative {
+            self.simms.ahead = true;
+        } else {
             self.save_media(None);
         }
         let cut = self.cut();
@@ -769,6 +829,8 @@ pub fn board_options(board: BoardId) -> Vec<OptionDef> {
                 atarisy2::PAPERBOY_DIPS,
                 atarisy2::SUPER_SPRINT_DIPS,
                 atarisy2::CHAMPIONSHIP_DIPS,
+                atarisy2::SKATE_DIPS,
+                atarisy2::APB_DIPS,
             ];
             let mut rows: Vec<OptionDef> = Vec::new();
             for row in cabinets.into_iter().flat_map(atari_options) {
@@ -785,6 +847,9 @@ pub fn board_options(board: BoardId) -> Vec<OptionDef> {
                 "Psikyo PS5 region".into()
             }));
             rows
+        }
+        BoardId::Zn1Capcom => {
+            switch_options(&zn1_capcom::DIPS, |bit| format!("ZN-1 switch {}", bit + 1))
         }
     }
 }
@@ -817,12 +882,18 @@ fn atari_options(banks: &[DipBank]) -> Vec<OptionDef> {
         "atarisy2_right_coin" => "Right coin value",
         "atarisy2_left_coin" => "Left coin value",
         "atarisy2_coin_multiplier" => "Coin value",
-        "atarisy2_bonus_coins" => "Bonus coins",
-        "paperboy_difficulty" | "sprint_difficulty" => "Difficulty",
+        "atarisy2_bonus_coins" | "apb_bonus_coins" => "Bonus coins",
+        "paperboy_difficulty" | "sprint_difficulty" | "720_difficulty" | "apb_difficulty" => {
+            "Difficulty"
+        }
         "sprint_obstacles" => "Obstacles",
         "sprint_wrenches" => "Wrenches for an upgrade",
         "csprint_score_reset" => "High score reset",
-        "paperboy_bonus_life" => "Bonus life",
+        "paperboy_bonus_life" | "720_bonus_life" => "Bonus life",
+        "720_added_coins" => "Most coins to add",
+        "720_start_coins" | "apb_start_coins" => "Coins to play",
+        "apb_attract_lights" => "Lights in the demo",
+        "apb_continues" => "Most continues",
         "paperboy_lives" => "Lives",
         "paperboy_sw2" => "Switch 5/6A:2",
         _ => "Switch 5/6A:1",
@@ -1001,6 +1072,8 @@ impl PortSet for ArcadeSession {
             (port, FREE_WHEEL) => devices::WHEELS.get(port as usize),
             (_, WHEEL) => Some(&devices::DRIVING),
             (_, YOKE) => Some(&devices::YOKE),
+            (_, STICK) => Some(&devices::STICK),
+            (_, POLICE_CAR) => Some(&devices::POLICE_CAR),
             (2, _) => Some(&devices::ARCADE_P3),
             (3, _) => Some(&devices::ARCADE_P4),
             _ => devices::controls(path),

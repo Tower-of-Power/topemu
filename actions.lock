@@ -1230,7 +1230,7 @@ WriteIdxIndexIdle1Idle 1 83c5d54f9445e154
 WritePreIndexIdle1Idle 1 0f765d8b6b89ea66
 # z80 action revisions, source-arm digests and CPU behaviour digest (FNV-1a)
 # pending means the action body has yet to be implemented.
-behaviour_rev 2 95d039d1dfd18f7a
+behaviour_rev 2 b9214719f2d5e3b0
 AdcByteDataStep2 1 884b29fb997c770a
 AdcByteDataStep4 1 52a0d7510d29144c
 AdcByteDisplacementStep2 1 b29f9bbe2c1782b0
