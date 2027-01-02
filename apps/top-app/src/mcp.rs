@@ -254,7 +254,7 @@ impl Host {
     fn open_a8(&self, request: &LoadRequest) -> Result<Box<dyn Machine>> {
         let failed = |error: io::Error| ToolError(error.to_string());
         // It has one profile, so there is nothing to apply.
-        profile::asked(&request.options, top_ui::game_list::System::AtariXegs, None)?;
+        profile::asked(&request.options, Family::Atari8Bit.system(), None)?;
         let mut options: top_runtime::launch::a8::Options = request
             .a8
             .clone()
