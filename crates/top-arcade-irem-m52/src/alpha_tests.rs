@@ -146,6 +146,24 @@ fn sprites_have_three_planes_and_a_longer_table() {
 }
 
 #[test]
+fn the_last_80_sprites_are_one_group() {
+    // The first entry of each pair is one line above the other.
+    for (upper, lower, seen) in [
+        (0xc800, 0xc804, BLUE),
+        (0xc800, 0xc840, GREEN),
+        (0xc8a4, 0xc924, GREEN),
+        (0xc8c4, 0xc924, BLUE),
+        (0xc924, 0xc8c4, GREEN),
+    ] {
+        let mut board = boot(&[0x76]);
+        put(&mut board, upper, &[141, 0, 1, 107]);
+        put(&mut board, lower, &[140, 0, 1, 107]);
+        show(&mut board);
+        assert_eq!(pixel(&board, 100, 101), seen, "{upper:x} {lower:x}");
+    }
+}
+
+#[test]
 fn a_cut_resumes_and_other_boards_refuse_the_state() {
     // A command, then work RAM, the text scroll and a cell for ever.
     let code = [

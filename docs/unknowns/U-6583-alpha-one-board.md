@@ -29,6 +29,12 @@ The program of the set `alpha1v` reads 7107h in its third instruction, after the
 set fills, and jumps to 62E0h when bit 0 is high. The bytes there are not a routine, so a working
 board must answer with bit 0 low. What answers, an empty socket or another device, is not known.
 
+The same source draws the longer sprite list in groups whose lower end it computes from 8 bits of
+the offset (`m52.cpp:515-518,591-592`). The result is that the last 80 sprites overlap as one group,
+with the first in front. This may be a side effect of code written for 64 sprites. In the one list
+of `alpha1v` that was read, during play, the last three parts of 128 bytes hold the same kinds of
+objects in the same places. A board could thus also show each part on its own part of the screen.
+
 ## How it could be settled
 
 Photograph the board and trace the changed connections, or compare with a recording of a cabinet.
