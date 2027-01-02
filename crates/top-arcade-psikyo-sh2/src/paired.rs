@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 //! PS6807 of the PS4 board: memory, object list and the pictures of its two
-//! heads.
+//! heads. Head 0 is the left monitor, see `board`.
 //!
 //! # Overview
 //! Both heads show objects over one colour. There are no backgrounds, no
@@ -46,7 +46,8 @@
 //! 9. Both beams are at the same dot (model, U-6500).
 //!
 //! # Known unknowns
-//! U-6504 capture, U-6505 pages, U-6513 list and U-6514 colours.
+//! U-6504 capture, U-6505 pages, U-6513 list, U-6514 colours and U-6534 the
+//! side of each head.
 //!
 //! # References
 //! - \[1] `docs/research/psikyo-sh2/README.md` §4 and its source keys.

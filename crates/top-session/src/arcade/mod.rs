@@ -102,8 +102,8 @@ pub const STICK: u32 = 8;
 pub const POLICE_CAR: u32 = 9;
 /// The Mahjong panel of G-Taste.
 pub const MAHJONG: u32 = 10;
-/// Which monitors of a cabinet with two the host shows.
-pub const PSIKYO_VIEW: &str = "arcade_psikyo_view";
+/// Which screens of a cabinet with two the host shows.
+pub const SCREENS_VIEW: &str = "arcade_screens_view";
 pub const TEST_MODE: &str = "arcade_test_mode";
 pub const COINAGE: &str = "arcade_coinage";
 const PCM_RATE: Ratio = ratio(RATE, 1);
@@ -175,7 +175,7 @@ fn cabinet_aspect(game: &GameDef, width: u16, height: u16) -> Ratio {
     aspect
 }
 
-/// The part of a picture with two monitors that the host shows. A host choice,
+/// The part of a picture with two screens that the host shows. A host choice,
 /// in no state.
 #[derive(Clone, Copy, Default)]
 enum View {
@@ -498,6 +498,8 @@ impl ArcadeSession {
             ArcadeMachine::System32(c) => self.video.width = c.visible_width(),
             ArcadeMachine::Cps3(c) => self.video.resize_cps3(c.width()),
             ArcadeMachine::Zn1Capcom(c) => self.video.width = c.width(),
+            // Every other board has one width, which `boot` sets. With two
+            // screens it is that of both, whatever the view shows.
             _ => {}
         }
         if let Some(rgb) = self.system.machine().frame_rgb() {
@@ -1051,10 +1053,10 @@ fn psikyo_options(banks: &[DipBank]) -> Vec<OptionDef> {
         .collect()
 }
 
-/// The monitors to show, with labels in English.
+/// The screens to show, with labels in English.
 fn view_option() -> OptionDef {
     OptionDef {
-        key: PSIKYO_VIEW.into(),
+        key: SCREENS_VIEW.into(),
         label: "Two-screen arcade view".into(),
         description: String::new(),
         category: None,
@@ -1207,7 +1209,7 @@ impl OptionSet for ArcadeSession {
             })
     }
     fn redraws_held_picture(&self, key: &str) -> bool {
-        key == PSIKYO_VIEW && self.options.iter().any(|row| row.key == key)
+        key == SCREENS_VIEW && self.options.iter().any(|row| row.key == key)
     }
 }
 

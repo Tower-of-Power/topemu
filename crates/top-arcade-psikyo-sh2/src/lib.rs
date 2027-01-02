@@ -49,7 +49,7 @@
 //!
 //! # Known unknowns
 //! U-6500 to U-6506 cover the board, U-6510 to U-6514 the video chips,
-//! U-6520 to U-6523 the sound and U-6530 to U-6533 settings and panels.
+//! U-6520 to U-6523 the sound and U-6530 to U-6534 settings and panels.
 //!
 //! # References
 //! - \[1] `docs/research/psikyo-sh2/README.md` §§1, 2 and its source keys.

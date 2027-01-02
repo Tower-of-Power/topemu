@@ -67,6 +67,56 @@ fn lynx_rotation_av_info_resizes_and_restores_window() {
     assert_eq!(saved, None);
 }
 
+/// Two screens of an arcade cabinet next to each other, and one of them
+/// alone. Neither turns the window, and both keep their shape in it.
+#[test]
+fn a_cabinet_with_two_screens_fits_an_upright_and_a_turned_window() {
+    use top_gfx::{Rect, Rotation, Scaling, viewport};
+    let ratio = |n, d| Ratio {
+        numerator: n,
+        denominator: std::num::NonZeroU64::new(d).unwrap(),
+    };
+    let rect = |x, y, width, height| Rect {
+        x,
+        y,
+        width,
+        height,
+    };
+    let window = [1280, 720];
+    for (width, aspect, upright, turned) in [
+        (
+            640,
+            ratio(8, 3),
+            rect(0, 120, 1280, 480),
+            rect(505, 0, 270, 720),
+        ),
+        (
+            320,
+            ratio(4, 3),
+            rect(160, 0, 960, 720),
+            rect(370, 0, 540, 720),
+        ),
+    ] {
+        for height in [224, 240] {
+            let shown = top_host_api::AvInfo {
+                width,
+                height,
+                max_width: 640,
+                max_height: height,
+                aspect,
+                fps: ratio(60, 1),
+                sample_rate: ratio(44_100, 1),
+            };
+            let mut saved = None;
+            assert_eq!(target_window_size(window, Some(shown), &mut saved), None);
+            assert_eq!(saved, None);
+        }
+        let fit = |rotation| viewport(window, aspect, rotation, Scaling::Fit);
+        assert_eq!(fit(Rotation::R0), upright);
+        assert_eq!(fit(Rotation::R90), turned);
+    }
+}
+
 #[test]
 fn cancelling_lynx_geometry_dialog_preserves_running_session() {
     let scratch = Scratch::new("lynx-geometry-cancel");

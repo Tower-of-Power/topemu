@@ -3,12 +3,10 @@
 //! share a beam, four players, sample pages and a speaker for each head.
 
 use super::{
-    BLANK, COUNT, Program, RAM, THROUGH, VIDEO, compare, compare_samples, difference, log, long,
-    open, ps5, restored, same, serial_at, sound, ticks,
+    BLANK, COUNT, Program, RAM, StateError, Stateful, THROUGH, VIDEO, compare, compare_samples,
+    difference, log, long, open, ps5, restored, same, serial_at, sound, ticks,
 };
-use crate::{
-    Board, BoardKind, Contacts, Event, Harness, Irq, Profile, Raster, Region, StateError, Stateful,
-};
+use crate::{Board, BoardKind, Contacts, Event, Harness, Irq, Profile, Raster, Region};
 use alloc::{boxed::Box, vec, vec::Vec};
 use ps5::{copied, copy};
 use top_bus::{Bus, CycleKind, Hold, Size};

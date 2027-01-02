@@ -553,7 +553,10 @@ service 1, test, debug and service 2 above them. P1 and P3 use the high
 byte of their respective longs, P2 and P4 the next byte.
 From bit 0 up, Lode Runner has up/down/left/right, three buttons and
 start. The third can retry. Hot Debut has four answers at bits 0–3
-and start at 7. Lode Runner JP4 bits 17:16 at V+3FE0 select Japan (0,
+and start at 7. Comments give players 1 and 2 with coins 1 and 2 to
+screen 1, which is head 0 and called the left one, and the others to
+screen 2 [D:534–557,
+U-6534](../../unknowns/U-6534-psikyo-two-screens.md). Lode Runner JP4 bits 17:16 at V+3FE0 select Japan (0,
 version shown) or World (1). The other six sets expose DO alone there
 [D:307–335,337–497,786–793].
 

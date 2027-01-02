@@ -34,11 +34,13 @@
 //! 8. Hot Debut has two upright screens next to each other and four players
 //!    with four answers and Start. Each player has a coin line. There are two
 //!    service switches. The picture of the driver holds both screens, the
-//!    left one first, so a line of it has the dots of both. The contact for
+//!    left one first, so a line of it has the dots of both. Players 1 and 2
+//!    sit at the left one, 3 and 4 at the right one (U-6534). The contact for
 //!    the debug menu stays open. Single-source \[1].
 //!
 //! # Known unknowns
-//! U-6500 covers the raster, U-6522 the speaker, U-6530 the EEPROM and U-6533 the contacts.
+//! U-6500 covers the raster, U-6522 the speaker, U-6530 the EEPROM, U-6533 the contacts and
+//! U-6534 the sides of the two screens.
 //!
 //! # References
 //! - \[1] `docs/research/psikyo-sh2/README.md` §§2, 7 and its source keys.

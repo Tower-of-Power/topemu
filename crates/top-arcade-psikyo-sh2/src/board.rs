@@ -21,9 +21,19 @@
 //!    be called at the end of the filter.
 //! 7. The loop also goes clock by clock from a press of the reset button to
 //!    the clock where the CPU takes it. A beat that ends before then counts.
+//! 8. PS4 drives two monitors next to each other. Head 0 is the left one,
+//!    with players 1 and 2, coins 1 and 2 and service switch 1. Head 1 is the
+//!    right one, with players 3 and 4, coins 3 and 4 and service switch 2.
+//!    This comes from names and comments of the comparison alone \[1], not
+//!    from a cabinet (U-6534).
+//!
+//! # Known unknowns
+//! U-6503 reset, U-6532 the EEPROM and U-6534 monitors and seats of PS4.
 //!
 //! # References
 //! - `docs/research/psikyo-sh2/plan.md` §3, scheduling.
+//! - \[1] MAME 0.289, `src/mame/psikyo/psikyo4.cpp:323-348,375,423-432,
+//!   534-557`, by `docs/research/psikyo-sh2/README.md` §§4, 7.
 
 use crate::{
     Config, Event, Pending, Profile, VideoCounters,

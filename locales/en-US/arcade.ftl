@@ -570,14 +570,14 @@ option-arcade-mjgtaste-controls-panel = Mahjong panel
 # Context: The cabinet has a joystick and one button. Room: 20 characters.
 option-arcade-mjgtaste-controls-joystick = Joystick
 # Context: Which screens to show of an arcade cabinet that has two screens next to each other. Room: 28 characters.
-option-arcade-psikyo-view = Two-screen arcade view
-    .help = The screens to show of an arcade cabinet with two screens, such as Quiz de Idol! Hot Debut.
+option-arcade-screens-view = Two-screen arcade view
+    .help = The screens to show of an arcade cabinet with two screens.
 # Context: Both screens of the cabinet, next to each other. Room: 20 characters.
-option-arcade-psikyo-view-both = Both screens
+option-arcade-screens-view-both = Both screens
 # Context: The left screen of the cabinet alone. Room: 20 characters.
-option-arcade-psikyo-view-left = Left screen
+option-arcade-screens-view-left = Left screen
 # Context: The right screen of the cabinet alone. Room: 20 characters.
-option-arcade-psikyo-view-right = Right screen
+option-arcade-screens-view-right = Right screen
 # Context: Switch 2 of a Capcom ZN-1 board: starts the test menu of its BIOS. Room: 28 characters.
 option-arcade-zn1-sw2 = ZN-1 test mode
     .help = Open the test menu of the board on the next start.

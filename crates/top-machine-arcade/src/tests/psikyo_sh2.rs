@@ -539,7 +539,7 @@ fn hot_debut_has_four_seats_four_coin_lines_and_two_monitors() {
 
     // Each contact of the cabinet has a line that no other contact has.
     let mut seen = 0;
-    let mut hold = |system: &mut System<Arcade>, input: CabinetInput| {
+    let mut press = |system: &mut System<Arcade>, input: CabinetInput| {
         system.arcade_set_inputs(input).unwrap();
         assert_eq!(system.machine().inputs(), input);
         let line = closed(system);
@@ -550,7 +550,7 @@ fn hot_debut_has_four_seats_four_coin_lines_and_two_monitors() {
         for bit in [0x10, 0x20, 0x40, 0x80, Player::START] {
             let mut input = CabinetInput::IDLE;
             input.players[player].bits = bit;
-            hold(&mut system, input);
+            press(&mut system, input);
         }
     }
     for bit in [
@@ -564,7 +564,7 @@ fn hot_debut_has_four_seats_four_coin_lines_and_two_monitors() {
     ] {
         let mut input = CabinetInput::IDLE;
         input.switches.bits = bit;
-        hold(&mut system, input);
+        press(&mut system, input);
     }
     assert_eq!(seen.count_ones(), 27);
     // The seats have no stick.
