@@ -1253,13 +1253,15 @@ mod tests {
     #[test]
     fn irem_m52_folder_boots_with_its_switches() {
         let scratch = Scratch::new();
-        for (set, lives) in [
-            ("mpatrol", "arcade_mpatrol_lives"),
-            ("mpatrolw", "arcade_mpatrol_lives_w"),
+        for (set, count, first) in [
+            ("mpatrol", 11, "arcade_mpatrol_lives"),
+            ("mpatrolw", 11, "arcade_mpatrol_lives_w"),
+            ("10yard", 10, "arcade_yard_time"),
+            ("vs10yardj", 12, "arcade_yard_continue"),
         ] {
             let options = game_options(&crate::content_key::image(set.as_bytes()));
-            assert_eq!(options.len(), 11);
-            assert_eq!(options[0].key, lives);
+            assert_eq!(options.len(), count);
+            assert_eq!(options[0].key, first);
         }
         let folder = scratch.0.join("m52_diag");
         std::fs::create_dir(&folder).unwrap();

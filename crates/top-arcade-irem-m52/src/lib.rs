@@ -3,8 +3,8 @@
 //!
 //! ## Used in
 //!
-//! Moon Patrol. The other games around the M52 (10-Yard Fight, Traverse USA
-//! and others) have different video boards and will share this main board.
+//! Moon Patrol and 10-Yard Fight. The other games around the M52 (Traverse
+//! USA and others) have different video boards and will share this main board.
 //! The research note and the plan are in `docs/research/irem-m52/`.
 //!
 //! ## Overview
@@ -15,7 +15,8 @@
 //!
 //! ## Register / port map
 //!
-//! Each video board has its own: see `m52.rs`.
+//! `map.rs` has the common part. Each video board has its own: see `m52.rs`
+//! and `m58.rs`.
 //!
 //! ## Behaviour and quirks
 //!
@@ -41,7 +42,7 @@
 //! ## References
 //!
 //! - \[1] MAME `f34f02505e32c1993c6a782b6814232cbfc74e36`,
-//!   `src/mame/irem/m52.cpp:929-965`.
+//!   `src/mame/irem/m52.cpp:929-965`, `m58.cpp:548-571`.
 
 #![no_std]
 #![forbid(unsafe_code)]
@@ -50,12 +51,17 @@
 extern crate alloc;
 
 mod bus;
+mod colour;
 mod m52;
+mod m58;
+mod map;
 pub mod sound;
 mod state;
 
 #[cfg(test)]
 mod board_tests;
+#[cfg(test)]
+mod m58_tests;
 #[cfg(test)]
 mod tests;
 
@@ -67,32 +73,81 @@ use top_z80::Z80;
 
 use sound::SoundBoard;
 
-pub const WIDTH: usize = 240;
-pub const HEIGHT: usize = 252;
 pub const PIXEL_HZ: u32 = 6_144_000;
 pub const LINE_TICKS: u64 = 384;
 pub const FRAME_TICKS: u64 = LINE_TICKS * LINES;
 const LINES: u64 = 282;
-/// First visible line. Vertical blanking starts after the last one.
-const TOP: usize = 22;
 /// Cycles of the sound CPU for each tick: 3 579 545 / 4 over 6 144 000.
 const SOUND_NUM: u128 = 715_909;
 const SOUND_DEN: u128 = 4_915_200;
 
-/// Contents of the sockets of a Moon Patrol board.
+/// Video board fitted.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Video {
+    /// Moon Patrol.
+    M52,
+    /// 10-Yard Fight.
+    M58,
+}
+
+/// The visible part of the field.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct Screen {
+    pub width: usize,
+    pub height: usize,
+    /// First visible line. Vertical blanking starts after the last one.
+    top: usize,
+}
+
+/// Bytes of program and of each RAM.
+struct Memory {
+    program: usize,
+    work: usize,
+    text: usize,
+    sprites: usize,
+}
+
+impl Video {
+    #[must_use]
+    pub const fn screen(self) -> Screen {
+        match self {
+            Self::M52 => m52::SCREEN,
+            Self::M58 => m58::SCREEN,
+        }
+    }
+
+    const fn memory(self) -> Memory {
+        match self {
+            Self::M52 => m52::MEMORY,
+            Self::M58 => m58::MEMORY,
+        }
+    }
+
+    /// The sound board that comes with this video board.
+    const fn sound(self) -> sound::Layout {
+        match self {
+            Self::M52 => sound::Layout::Small,
+            Self::M58 => sound::Layout::Large,
+        }
+    }
+}
+
+/// Contents of the sockets of a board.
 pub struct Regions {
-    /// 16 KiB for 0000–3fff.
+    /// M52: 16 KiB. M58: 24 KiB.
     pub main: Box<[u8]>,
     /// The upper 32 KiB of the sound CPU.
     pub sound: Box<[u8]>,
-    /// Two planes of 4 KiB.
+    /// M52: two planes of 4 KiB. M58: three planes of 8 KiB.
     pub text: Box<[u8]>,
-    /// Two planes of 4 KiB.
+    /// M52: two planes of 4 KiB. M58: three planes of 16 KiB.
     pub sprites: Box<[u8]>,
-    /// Mountains, hills and city, 4 KiB each.
+    /// M52: mountains, hills and city, 4 KiB each. M58: empty.
     pub backgrounds: Box<[u8]>,
-    /// Text colours (512), background colours (32), sprite colours (32) and
-    /// sprite lookup table (256).
+    /// M52: text colours (512), background colours (32), sprite colours (32)
+    /// and sprite lookup table (256).
+    /// M58: field colours (low and high nibbles, 256 each), sprite colours
+    /// (32), sprite lookup table (256) and panel colours (as the field).
     pub proms: Box<[u8]>,
 }
 
@@ -115,13 +170,22 @@ pub struct Inputs {
 
 /// What the Z80 can reach.
 struct Hardware {
+    video: Video,
     main: Box<[u8]>,
     dips: [u8; 2],
+    /// Bits of the input ports that always read 0.
+    tied: [u8; 3],
     regs: state::Registers,
     work: MemBlock,
-    /// 1 KiB of codes, then 1 KiB of colours.
+    /// Cells of the text or of the field, and other memory of the same board.
     text: MemBlock,
     sprites: MemBlock,
+}
+
+/// Decoded graphics of the video board.
+enum Art {
+    M52(m52::Art),
+    M58(m58::Art),
 }
 
 pub struct Board {
@@ -130,7 +194,7 @@ pub struct Board {
     cpu: Z80,
     sound: SoundBoard,
     sound_rom: Box<[u8]>,
-    art: m52::Art,
+    art: Art,
     frame: MemBlock,
 }
 
@@ -179,6 +243,12 @@ impl Board {
         self.hw.regs.contacts = inputs.ports;
     }
 
+    /// Wire bits of an input port to ground. This is part of the cabinet and
+    /// not of the saved state.
+    pub fn tie_low(&mut self, port: usize, bits: u8) {
+        self.hw.tied[port] |= bits;
+    }
+
     /// Advance by pixels. Events come in the order of their ticks.
     pub fn advance(&mut self, ticks: u64, mut emit: impl FnMut(u64, Event<'_>)) {
         let end = self.tick().saturating_add(ticks);
@@ -196,12 +266,22 @@ impl Board {
     fn end_line(&mut self, tick: u64, emit: &mut impl FnMut(u64, Event<'_>)) {
         // The number of the line that starts now, from 0.
         let line = usize::try_from(tick / LINE_TICKS % LINES).unwrap_or_default();
-        if (TOP + 1..=TOP + HEIGHT).contains(&line) {
-            let pixels = m52::compose(&self.hw, &self.art, line - 1);
-            let at = (line - 1 - TOP) * WIDTH * 3;
-            assert!(self.frame.write(at, pixels.as_flattened()));
+        let Screen { width, height, top } = self.hw.video.screen();
+        if (top + 1..=top + height).contains(&line) {
+            let at = (line - 1 - top) * width * 3;
+            let fits = match &self.art {
+                Art::M52(art) => {
+                    let pixels = m52::compose(&self.hw, art, line - 1);
+                    self.frame.write(at, pixels.as_flattened())
+                }
+                Art::M58(art) => {
+                    let pixels = m58::compose(&self.hw, art, line - 1);
+                    self.frame.write(at, pixels.as_flattened())
+                }
+            };
+            assert!(fits);
         }
-        if line == TOP + HEIGHT {
+        if line == top + height {
             self.hw.regs.irq = true;
             self.sync_sound(tick, emit);
             emit(tick, Event::Frame(self.frame.bytes()));
