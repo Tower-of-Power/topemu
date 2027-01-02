@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
-//! Sets of the Irem M52, M58 and Traverse USA boards. Socket facts only, single-source, MAME
-//! f34f02505e32c1993c6a782b6814232cbfc74e36, src/mame/irem/m52.cpp:989-1120
-//! m58.cpp:571-773 and travrusa.cpp:755-978.
+//! Sets of the Irem M52, M58 and Traverse USA boards. Socket facts only,
+//! single-source, MAME f34f02505e32c1993c6a782b6814232cbfc74e36,
+//! src/mame/irem/m52.cpp:989-1120, m58.cpp:571-773 and travrusa.cpp:755-978.
 //! See docs/research/irem-m52/README.md.
 //!
 //! The bottom board of the parent and of the Williams set also has a 512-byte
