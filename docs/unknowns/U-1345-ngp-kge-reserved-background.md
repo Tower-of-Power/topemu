@@ -24,9 +24,16 @@ on reads in `$8C40–$8CFF` and returns
 `$3F` from the reserved input port ([7], `kge/dac.cpp:13–19`,
 `kge/memory.cpp:1–9,74–100,232–269`). MAME's backing store retains many otherwise unused bytes
 and its K2GE background fallback uses palette entry zero ([8], `k1ge.cpp:45–60,64–149`).
+Mednafen's monochrome renderer enables the background color for 10 only ([9],
+`gfx_scanline_mono.cpp:170–175`). In our own runs, Melon-chan no Seichou Nikki leaves `$8118` at
+`$07` under the monochrome BIOS and at `$87` under the Color BIOS. With 00 enabled on K1GE, its
+name entry screen is black text on black. With shade 0 it is readable, as it is on K2GE.
+King of Fighters R-1, Neo Cherry Master, NeoGeo Cup '98, Pocket Tennis and Renketsu Puzzle Tsunagete
+Pon! behave the same way.
 
-**Current choice.** Follow ares. Binary 00 and 10 enable the background color, while 01 and 11
-fall back to shade 0 or RGB zero pending hardware measurements. Sprite palette selector writes
+**Current choice.** On K2GE, follow ares: binary 00 and 10 enable the background color. On K1GE,
+only 10 does. Every other value falls back to shade 0 or RGB zero pending hardware measurements.
+Sprite palette selector writes
 repeat through `$8CFF`; reads in `$8C40–$8CFF` return zero. Use zero for holes and `$3F` at `$87FE`.
 
 **Implemented (#333).** Shade LUT bytes read back as written, including bits 7:3. Pixel-zero slots
