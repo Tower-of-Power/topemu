@@ -2,9 +2,10 @@
 //! The frame buffer write after §3.4.9 to §3.4.11 and §8.4.2 of the system
 //! architecture document.
 
-use top_pvr2::frame::{render, write_tile};
+use top_pvr2::frame::{render, write_tile, write_tile_with};
 use top_pvr2::scene::{Registers, Snapshot};
 use top_pvr2::shade::Accumulators;
+use top_pvr2_format::VramGeometry;
 use top_pvr2_format::region::RegionControl;
 use top_pvr2_format::texture::{SIZE, view32_to_view64};
 
@@ -346,4 +347,141 @@ fn a_render_to_the_display_path() {
     );
     // Nothing below the tiles.
     assert_eq!(pixel(0, 32), 0);
+}
+
+/// The store written out for one pixel at a time, without vertical scaling. The
+/// renderer stores a row at a time and has to write the same bytes, no more and
+/// no fewer: the pages of a saved state follow the bytes that are written.
+fn store_by_pixel(
+    registers: &Registers,
+    tile: [u32; 2],
+    buffers: &[Accumulators],
+    memory: &mut [u8],
+    geometry: VramGeometry,
+) {
+    const PATTERN: [[u32; 4]; 4] = [[5, 13, 7, 15], [9, 1, 11, 3], [6, 14, 4, 12], [10, 2, 8, 0]];
+    let bits = |word: u32, low: u32, width: u32| word >> low & ((1 << width) - 1);
+    let inside = |at: u32, limits: u32, width: u32| {
+        (bits(limits, 0, width)..=bits(limits, 16, width)).contains(&at)
+    };
+    let control = registers.write_control;
+    let start = registers.write_start[usize::from(registers.scaler >> 17 & 3 == 3)];
+    let wide = start >> 24 & 1 != 0;
+    let half = registers.scaler >> 16 & 1;
+    let width = 32 >> half;
+    for (row, y) in (0..32_usize).zip(32 * tile[1]..) {
+        for (column, x) in (0..width as usize).zip(tile[0] * width..) {
+            if !inside(y, registers.clip_y, 10) || !inside(x, registers.clip_x, 11) {
+                continue;
+            }
+            let source = 32 * row + (column << half);
+            let colour = if half == 1 {
+                let [left, right] = [buffers[source][0], buffers[source + 1][0]];
+                [0, 1, 2, 3].map(|c| u32::midpoint(left[c].into(), right[c].into()))
+            } else {
+                buffers[source][0].map(u32::from)
+            };
+            let added = (control >> 3 & 1) * PATTERN[y as usize % 4][x as usize % 4];
+            let high =
+                |part: u32, width: u32| (part + (added >> (width - 4))).min(0xFF) >> (8 - width);
+            let [alpha, red, green, blue] = colour;
+            let fives = high(red, 5) << 10 | high(green, 5) << 5 | high(blue, 5);
+            let full = red << 16 | green << 8 | blue;
+            let constant = bits(control, 8, 8);
+            let opaque = u32::from(alpha >= bits(control, 16, 8));
+            let (word, bytes) = match control & 7 {
+                0 => (constant >> 7 << 15 | fives, 2),
+                1 => (high(red, 5) << 11 | high(green, 6) << 5 | high(blue, 5), 2),
+                2 => {
+                    let colours = high(red, 4) << 8 | high(green, 4) << 4 | high(blue, 4);
+                    (alpha >> 4 << 12 | colours, 2)
+                }
+                3 => (opaque << 15 | fives, 2),
+                4 => (full, 3),
+                5 => (constant << 24 | full, 4),
+                6 => (alpha << 24 | full, 4),
+                _ => continue,
+            };
+            let offset = y * 8 * bits(registers.write_stride, 0, 9) + x * bytes;
+            let address = (start & 0x00FF_FFFC) + offset;
+            for (at, byte) in (address..address + bytes).zip(word.to_le_bytes()) {
+                memory[geometry.place_fb_write(at, wide)] = byte;
+            }
+        }
+    }
+}
+
+/// Tiles of random pixels and of the levels at which a component saturates.
+fn noise(seed: u32) -> Vec<Accumulators> {
+    let mut state = seed;
+    let mut next = || {
+        state = state.wrapping_mul(0x0019_660D).wrapping_add(0x3C6E_F35F);
+        (state >> 16).to_le_bytes()[0]
+    };
+    let mut level = || match next() {
+        low @ 0..=15 => low,
+        high @ 16..=63 => 0xF0 | high,
+        _ => next(),
+    };
+    (0..1024)
+        .map(|_| [[0; 4], [0; 4]].map(|colour: [u8; 4]| colour.map(|_| level())))
+        .collect()
+}
+
+#[test]
+fn a_row_at_a_time_stores_what_a_pixel_at_a_time_does() {
+    let tiles = [0x1234_5678, 0x0BAD_CAFE].map(noise);
+    // First and last column, then row: all, parts of words, one row, one pixel
+    // column, nothing, and limits outside the tile.
+    let windows = [
+        ([0, 0x7FF], [0, 0x3FF]),
+        ([35, 50], [33, 62]),
+        ([37, 42], [32, 32]),
+        ([47, 47], [40, 41]),
+        ([40, 39], [0, 0x3FF]),
+        ([0, 33], [0, 40]),
+        ([62, 0x7FF], [50, 0x3FF]),
+    ];
+    let mut cases = 0;
+    for geometry in [VramGeometry::DREAMCAST, VramGeometry::NAOMI] {
+        let size = geometry.bytes();
+        let mut memory = vec![0x55; geometry.bytes_usize()];
+        let mut expected = memory.clone();
+        // The middle of a word pair, then the end of a bank and of the memory
+        // inside a row, of pixels of two bytes and of three and four.
+        let ends = [size / 2, size].map(|end| [end - 0x2468, end - 0x24A0]);
+        let starts = [[0x1004, 0x2000], ends[0], ends[1]].concat();
+        for (start, path) in starts.into_iter().flat_map(|at| [(at, 0), (at, TEXTURE)]) {
+            for control in 0..16 {
+                for (half, (clip_x, clip_y)) in [0, 1 << 16]
+                    .into_iter()
+                    .flat_map(|half| windows.map(|w| (half, w)))
+                {
+                    let registers = Registers {
+                        // The constant 0x92 and the threshold 0x80.
+                        write_control: 0x0080_9200 | control,
+                        write_stride: 0x21,
+                        write_start: [start | path, 0],
+                        clip_x: clip_x[1] << 16 | clip_x[0],
+                        clip_y: clip_y[1] << 16 | clip_y[0],
+                        scaler: half | 0x400,
+                        ..Registers::default()
+                    };
+                    let buffers = &tiles[cases % 2];
+                    let tile = [1 + (half >> 16), 1];
+                    let region = RegionControl(tile[1] << 8 | tile[0] << 2);
+                    write_tile_with(&registers, region, buffers, &mut memory, geometry);
+                    store_by_pixel(&registers, tile, buffers, &mut expected, geometry);
+                    let place = |at| geometry.place_fb_write(start + at, path != 0);
+                    for at in (0x2000..0x4400).step_by(4).map(place) {
+                        let words = [&memory, &expected].map(|from| &from[at..at + 4]);
+                        assert_eq!(words[0], words[1], "{at:#x} {registers:?}");
+                    }
+                    cases += 1;
+                }
+                assert!(memory == expected, "outside the tile, {control}");
+            }
+        }
+    }
+    assert_eq!(cases, 2 * 12 * 16 * 14);
 }
