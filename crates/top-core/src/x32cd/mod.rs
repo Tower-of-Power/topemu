@@ -1638,6 +1638,10 @@ impl System<S32xCd> {
     /// Deliver the composite, optional unoccluded inputs and audio through the
     /// exclusive MD projection of the retained cut. The second return value
     /// reports the first missing MARS source span.
+    ///
+    /// A run without steps or an observer takes the MD transparency signal
+    /// from the dots themselves, so the VDP can sample them in spans. The other
+    /// runs record the palette index of each dot and derive the signal from it.
     pub fn run_32xcd_video<X: Exec>(
         &mut self,
         exec: &mut X,
@@ -1653,13 +1657,39 @@ impl System<S32xCd> {
     where
         X::Obs: Rewind,
     {
+        let spans = !X::STEPPED && !X::OBSERVED;
+        self.run_video(exec, target, recovery, (composite, layers), audio, spans)
+    }
+
+    fn run_video<X: Exec>(
+        &mut self,
+        exec: &mut X,
+        target: Time,
+        recovery: &mut crate::Slot<Machine>,
+        (composite, layers): (
+            &mut impl av::FrameSink,
+            Option<(&mut dyn av::FrameSink, &mut dyn av::FrameSink)>,
+        ),
+        audio: &mut impl av::AudioSink,
+        spans: bool,
+    ) -> (
+        RunOutcome<<X::Obs as Observer>::Reason>,
+        Option<AdapterObservation>,
+    )
+    where
+        X::Obs: Rewind,
+    {
         if exec.stopping() || !S32xCd::admits(self.machine(), exec, exec.table_kind()) {
             return (RunOutcome::InvalidPolicy, None);
         }
         let start = self.next_md_tick().edge;
         self.access(&crate::md::OWNER_KEY).with_auxiliary(|m| {
             m.slot.island.begin_capture(start);
-            m.md.begin_output(crate::MdOutput::default(), true);
+            if spans {
+                m.md.begin_mux_output();
+            } else {
+                m.md.begin_output(crate::MdOutput::default(), true);
+            }
         });
         let outcome = self.run_until(exec, target, recovery);
         let hooks = exec.hooks();
@@ -2670,6 +2700,83 @@ mod tests {
             assert_eq!(system.cut(), at);
             assert_eq!(hash(&mut system), before);
         }
+    }
+
+    /// A program that draws tiles of colours 0 and 1 and switches the backdrop
+    /// between a transparent and an opaque index inside each line.
+    fn backdrop_bars() -> Image {
+        let mut code: Vec<u16> = vec![0x41f9, 0x00c0, 4, 0x43f9, 0x00c0, 0];
+        for register in [
+            0x8004, 0x8144, 0x8230, 0x8407, 0x8578, 0x8700, 0x8c81, 0x8f02, 0x9001,
+        ] {
+            code.extend([0x30bc, register]);
+        }
+        for (command, words) in [
+            ([0xc000, 0], [0x000e, 0x0eee]),
+            ([0xc020, 0], [0x0222, 0x0444]),
+        ] {
+            code.extend([0x20bc, command[0], command[1]]);
+            code.extend([0x22bc, words[0], words[1]]);
+        }
+        code.extend([0x20bc, 0x4000, 0]);
+        code.extend([0x22bc, 0x0011, 0x0101].repeat(8));
+        for backdrop in [0x8711, 0x8710] {
+            code.extend([0x30bc, backdrop]);
+            code.extend([0x4e71; 20]);
+        }
+        code.push(0x60a6);
+        let mut rom = vec![0; 0x400];
+        rom[..8].copy_from_slice(&[0, 0xff, 0, 0, 0, 0, 2, 0]);
+        for (to, word) in rom[0x200..].chunks_exact_mut(2).zip(code) {
+            to.copy_from_slice(&word.to_be_bytes());
+        }
+        Image::from_raw(rom.into())
+    }
+
+    #[test]
+    fn spans_deliver_the_dots_and_the_transparency_of_the_palette_track() {
+        #[derive(Default, Debug, PartialEq)]
+        struct Dots(Vec<(u64, u32)>);
+        impl av::FrameSink for Dots {
+            fn span(&mut self, span: av::Span, codes: &[av::PixelCode]) {
+                let at = |i: usize| span.start + i as u64 * span.period;
+                self.0
+                    .extend(codes.iter().enumerate().map(|(i, code)| (at(i), code.0)));
+            }
+        }
+        let run = |spans: bool, cuts: &[u64]| {
+            let mut system = build(Power {
+                cartridge: Some(backdrop_bars()),
+                ..power(Boot::Cartridge, Profile::Play)
+            })
+            .unwrap();
+            let mut slot = system.slot();
+            let (mut output, mut md) = (Dots::default(), Dots::default());
+            for &cut in cuts {
+                let (outcome, _) = system.run_video(
+                    &mut crate::Play,
+                    Time::md(cut),
+                    &mut slot,
+                    (&mut output, Some((&mut md, &mut ()))),
+                    &mut (),
+                    spans,
+                );
+                assert_eq!(outcome, RunOutcome::Reached(Time::md(cut)));
+            }
+            (output, md, hash(&mut system))
+        };
+        let cuts = [13_009, 97_001, 211_843, 400_000];
+        let expected = run(false, &cuts);
+        let transparent = |code: u32| code & av::PixelCode::MD_TRANSPARENT != 0;
+        for (colour, clear) in [(0x222, true), (0x444, false), (0xeee, false)] {
+            let mut dots = expected.1.0.iter().filter(|dot| dot.1 & 0xfff == colour);
+            assert!(
+                dots.any(|dot| transparent(dot.1) == clear),
+                "colour {colour:03x}"
+            );
+        }
+        assert_eq!(run(true, &cuts), expected);
+        assert_eq!(run(true, &cuts[3..]), expected);
     }
 
     #[test]
