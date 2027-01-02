@@ -143,11 +143,11 @@ pub(super) fn read_flash(start: &Start, folder: &Path) -> io::Result<Option<Vec<
 }
 
 /// The save image of the SIMMs with the [`replay::changes`] in `body`: the
-/// identity of `bare`, a bit for each cell of 64 bytes, and the XOR of each
+/// identity of `cabinet`, a bit for each cell of 64 bytes, and the XOR of each
 /// changed cell, without the zeros at the end.
-pub(super) fn restore(bare: &Cabinet, body: &[u8]) -> Option<Vec<u8>> {
+pub(super) fn restore(cabinet: &Cabinet, body: &[u8]) -> Option<Vec<u8>> {
     const CELL: usize = 64;
-    let (base, _) = bare.simm_cells();
+    let (base, _) = cabinet.simm_cells();
     let present = replay::apply(base, body)?;
     let mut marks = vec![0; base.len().div_ceil(CELL).div_ceil(8)];
     let mut cells = Vec::new();
@@ -161,7 +161,7 @@ pub(super) fn restore(bare: &Cabinet, body: &[u8]) -> Option<Vec<u8>> {
     marks.append(&mut cells);
     let used = marks.iter().rposition(|&byte| byte != 0);
     marks.truncate(used.map_or(0, |last| last + 1));
-    let mut image = bare.simms().get(..8)?.to_vec();
+    let mut image = cabinet.simms().get(..8)?.to_vec();
     image.append(&mut marks);
     Some(image)
 }
