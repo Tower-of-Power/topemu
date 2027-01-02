@@ -672,7 +672,7 @@ fn a_view_keeps_the_shape_of_a_screen_at_both_heights() {
     };
     let mut session = two_screens();
     for height in [240_u16, 224] {
-        session.video.height = height.into();
+        session.video.height = height;
         session.video.aspect = cabinet_aspect(&GAME, 640, height);
         for (view, width, shape) in [
             ("both", 640, ratio(8, 3)),
