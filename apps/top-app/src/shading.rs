@@ -1242,6 +1242,8 @@ mod tests {
         let cps = crate::game_key(b"sf2ee");
         let frogger = crate::game_key(b"froggers1");
         let patrol = crate::game_key(b"mpatrol");
+        let football = crate::game_key(b"vs10yard");
+        let rider = crate::game_key(b"shtrider");
         let paperboy = crate::game_key(b"paperboy");
         let sprint = crate::game_key(b"ssprint");
         let skate = crate::game_key(b"720");
@@ -1253,6 +1255,8 @@ mod tests {
             (&cps, "arcade_dip_", 24),
             (&frogger, "arcade_frogger_dip_", 8),
             (&patrol, "arcade_", 11),
+            (&football, "arcade_", 12),
+            (&rider, "arcade_", 6),
             (&paperboy, "arcade_", 9),
             (&sprint, "arcade_", 6),
             (&skate, "arcade_", 8),

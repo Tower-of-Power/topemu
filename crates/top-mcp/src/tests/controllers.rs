@@ -8,7 +8,7 @@ use serde_json::json;
 use top_core::{
     a8,
     a2600::{self, Controller},
-    a5200, cartridge, coleco, intv, odyssey2, psx,
+    a5200, a7800, cartridge, coleco, intv, odyssey2, psx,
 };
 use top_host_api::{
     AudioSink, CoreSession, DeviceInput, DevicePath, DomainId, Effect, EffectSink, ExecutionPhase,
@@ -16,8 +16,8 @@ use top_host_api::{
     StateContext, StateSource, StopReason, TapeStatus, Time, VideoOut,
 };
 use top_session::{
-    A8Session, A2600Session, A2600Settings, A5200Seed, A5200Session, ColecoSession, IntvSession,
-    Odyssey2Session, PsxSession,
+    A8Session, A2600Session, A2600Settings, A5200Seed, A5200Session, A7800Session, ColecoSession,
+    IntvSession, Odyssey2Session, PsxSession,
     a8::{A8Boot, A8FirmwareOrigin},
     coleco::ColecoBoot,
     intv::IntvBoot,
@@ -62,6 +62,7 @@ struct Board<C> {
     record: Record,
     /// The port of a light gun, and its picture.
     gun: Option<(u32, [u16; 2])>,
+    difficulty: fn(&C) -> Option<[bool; 2]>,
 }
 
 struct Sink;
@@ -85,7 +86,7 @@ fn read(core: &mut dyn CoreSession, address: u64) -> u8 {
 
 fn sample(core: &mut dyn CoreSession, system: &str) -> Sample {
     let switches = match system {
-        "Atari 2600" => read(core, 0x0282),
+        "Atari 2600" | "Atari 7800" => read(core, 0x0282),
         "Atari XEGS" => read(core, 0xd01f),
         _ => 0,
     };
@@ -118,9 +119,13 @@ impl<C: CoreSession> Machine for Board<C> {
         (self.clock)(&self.core.borrow())
     }
 
-    fn a2600_gun(&self, port: u32) -> Option<[u16; 2]> {
+    fn xg1_window(&self, port: u32) -> Option<[u16; 2]> {
         self.gun
             .and_then(|(at, picture)| (at == port).then_some(picture))
+    }
+
+    fn a7800_difficulty(&self) -> Option<[bool; 2]> {
+        (self.difficulty)(&self.core.borrow())
     }
 
     fn av_info(&self) -> Option<AvSummary> {
@@ -320,6 +325,7 @@ impl Host {
             clock,
             record: self.0.clone(),
             gun: None,
+            difficulty: |_| None,
         })
     }
 
@@ -359,6 +365,24 @@ fn light_gun(record: Record) -> Box<dyn Machine> {
         clock: A2600Session::cut,
         record,
         gun: Some((1, [34, 210])),
+        difficulty: |_| None,
+    })
+}
+
+/// An Atari 7800 with a light gun in the left jack.
+fn light_gun_7800(
+    record: Record,
+    difficulty: fn(&A7800Session) -> Option<[bool; 2]>,
+) -> Box<dyn Machine> {
+    let mut config = a7800::Config::default();
+    config.cartridge.controllers[0] = cartridge::a7800::Controller::LightGun;
+    Box::new(Board {
+        system: "Atari 7800",
+        core: RefCell::new(A7800Session::dma_fixture(config, INSTANCE).unwrap()),
+        clock: A7800Session::cut,
+        record,
+        gun: Some((0, [16, 243])),
+        difficulty,
     })
 }
 
@@ -395,6 +419,12 @@ impl Opener for Host {
                 self.board("Atari 2600", core, A2600Session::cut)
             }
             "a26-gun" => light_gun(self.0.clone()),
+            "a78-gun" => light_gun_7800(self.0.clone(), |core| {
+                Some(core.console_switches().difficulty_a)
+            }),
+            // Both switches at A, which is not what SWCHB of the fixture says.
+            "a78-driven-pins" => light_gun_7800(self.0.clone(), |_| Some([true; 2])),
+            "a78-no-switches" => light_gun_7800(self.0.clone(), |_| None),
             "a26-paddles" => self.atari_2600([Controller::Paddles, Controller::Joystick]),
             "a26-driving" => self.atari_2600([Controller::Driving; 2]),
             "a26-keypads" => self.atari_2600([Controller::Keypad; 2]),
@@ -737,6 +767,37 @@ fn atari_2600_light_gun_aims_at_a_pixel_of_the_picture() {
     assert_eq!(last(), sample(0, 0, true, 1));
     // The stick in the other jack has no place.
     assert!(set(json!({"port":0,"axes":{"x":0,"y":0}})).is_err());
+}
+
+/// The 7800 takes the places of the 2600: 160 columns, also for a MARIA picture.
+#[test]
+fn atari_7800_light_gun_aims_at_a_pixel_of_the_picture() {
+    let (mut server, record) = open("a78-gun");
+    let mut set = |input: serde_json::Value| call(&mut server, "input.set", input);
+    let last = || record.borrow().events.last().cloned();
+    let sample = |x, y, offscreen, buttons| {
+        let input = GunInput {
+            x,
+            y,
+            offscreen,
+            buttons,
+        };
+        Some(HostEventKind::Gun {
+            port: 0,
+            secondary: false,
+            input,
+        })
+    };
+
+    set(json!({"buttons":["b"],"axes":{"x":159,"y":242}})).unwrap();
+    assert_eq!(last(), sample(159, 258, false, 1));
+    for refused in [json!({"x":160,"y":0}), json!({"x":0,"y":243})] {
+        assert!(set(json!({"axes":refused})).is_err());
+    }
+    assert!(set(json!({"buttons":["left"]})).is_err());
+    assert_eq!(last(), sample(159, 258, false, 1));
+    set(json!({"buttons":["b"]})).unwrap();
+    assert_eq!(last(), sample(0, 0, true, 1));
 }
 
 /// A libretro core that declares 160 x 200 pixels and shows 320 x 200.
@@ -1273,6 +1334,51 @@ fn atari_2600_difficulty_switches_stay_where_they_are_put() {
         .map(|s| s.switches & 0xcb)
         .collect();
     assert_eq!(pins, [0xc3, 0x43, 0x42, 0x03, 0x83, 0x83]);
+}
+
+#[test]
+fn atari_7800_switches_pulse_or_stay_and_pause_stays_apart() {
+    let (mut server, record) = open("a78-gun");
+    for action in [
+        "left_difficulty_a",
+        "right_difficulty_b",
+        "reset",
+        "pause",
+        "select",
+        "left_difficulty_b",
+        "right_difficulty_a",
+        "game_reset",
+    ] {
+        call(&mut server, "input.console", json!({"action":action})).unwrap();
+    }
+    call(&mut server, "run.step_frames", json!({"frames":1})).unwrap();
+    let pins: Vec<_> = record
+        .borrow()
+        .fields
+        .iter()
+        .map(|s| s.switches & 0xcb)
+        .collect();
+    assert_eq!(pins, [0x4b, 0x4b, 0x4a, 0x43, 0x49, 0x0b, 0x8b, 0x8a, 0x8b]);
+    assert!(call(&mut server, "input.console", json!({"action":"option"})).is_err());
+}
+
+#[test]
+fn atari_7800_switches_come_from_the_console_and_pause_needs_none() {
+    let (mut server, record) = open("a78-driven-pins");
+    call(&mut server, "input.console", json!({"action":"reset"})).unwrap();
+    let level = |reset| HostEventKind::AtariSwitches {
+        reset,
+        select: false,
+        color: true,
+        difficulty_a: [true; 2],
+    };
+    assert_eq!(record.borrow().events, [level(true), level(false)]);
+
+    let (mut server, record) = open("a78-no-switches");
+    assert!(call(&mut server, "input.console", json!({"action":"reset"})).is_err());
+    call(&mut server, "input.console", json!({"action":"pause"})).unwrap();
+    let pause = |pressed| HostEventKind::AtariPause { pressed };
+    assert_eq!(record.borrow().events, [pause(true), pause(false)]);
 }
 
 #[test]

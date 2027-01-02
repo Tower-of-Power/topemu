@@ -256,7 +256,7 @@ const SESSION_NAME: Param = Param::new(
 const OPTIONS: Param = Param::new(
     "options",
     Kind::Any,
-    "Core options applied on load. Set odyssey2.model to odyssey2 (NTSC), g7000 (PAL), c52 or brazil. Example {\"neogeo_board\": \"aes\"}.",
+    "Core options applied on load. Set odyssey2.model to odyssey2 (NTSC), g7000 (PAL), c52 or brazil. Example {\"neogeo_board\": \"aes\"}. execution_profile.<system> takes exact, play or fast. A value that the game does not offer is refused, and the refusal lists the ones it offers.",
 );
 
 const MOVIE: Param = Param::new("path", Kind::Text, "The .topmovie file.")
@@ -1159,7 +1159,7 @@ pub(crate) const TOOLS: &[Tool] = &[
             Param::new(
                 "axes",
                 Kind::Any,
-                "Places of analog controls as an object of name to number, in the range of the device, for example {\"steering\":64}. The next input.set releases them. A wrong name or number lists the axes of the port. An Atari 2600 light gun and any port of a libretro session take the pixel to aim at as {\"x\":80,\"y\":96}, and `b` is the trigger.",
+                "Places of analog controls as an object of name to number, in the range of the device, for example {\"steering\":64}. The next input.set releases them. A wrong name or number lists the axes of the port. An Atari 2600 or 7800 light gun and any port of a libretro session take the pixel to aim at as {\"x\":80,\"y\":96}, and `b` is the trigger.",
             ),
         ],
         input::set_input,
@@ -1201,7 +1201,7 @@ pub(crate) const TOOLS: &[Tool] = &[
     .changes(Changes::Session),
     tool(
         "input.key",
-        "Press, release, or tap one Odyssey² keyboard key, Atari 2600 keypad key, CX52/ColecoVision/Intellivision keypad key, or MAME keyboard/digital binding without changing the other held controls.",
+        "Press, release, or tap one Odyssey² keyboard key, Atari 2600 keypad key, CX52/ColecoVision/Intellivision keypad key, arcade Mahjong key, or MAME keyboard/digital binding without changing the other held controls.",
         &[
             Param::new(
                 "key",
@@ -1236,7 +1236,7 @@ pub(crate) const TOOLS: &[Tool] = &[
     .changes(Changes::Session),
     tool(
         "input.console",
-        "Trigger a cabinet or console switch action (Arcade coin1..coin4, service, test, tilt, start1, start2, or Neo Geo MVS `coin1`, `coin2`, `coin3`, `coin4`, `service`, `test`, `next_game`, `prev_game`, console buttons like `select`/`reset`/`pause`, or Atari 2600 switches like `right_difficulty_a`).",
+        "Trigger a cabinet or console switch action (Arcade coin1..coin4, service, test, tilt, start1, start2, or Neo Geo MVS `coin1`, `coin2`, `coin3`, `coin4`, `service`, `test`, `next_game`, `prev_game`, console buttons like `select`/`reset`/`pause`, or Atari 2600 and 7800 switches like `right_difficulty_a`).",
         &[
             Param::new(
                 "action",

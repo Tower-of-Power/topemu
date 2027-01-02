@@ -61,8 +61,8 @@ use std::{
 };
 
 use top_host_api::{
-    DebugError, DeviceControls, DeviceInput, DevicePath, HostEvent, Probe, StopReason, TapeStatus,
-    Time, Ym2610VgmCapture,
+    DebugError, DeviceControls, DeviceInput, DevicePath, ExecutionProfile, HostEvent, Probe,
+    StopReason, TapeStatus, Time, Ym2610VgmCapture,
 };
 
 pub use protocol::serve;
@@ -274,6 +274,12 @@ pub type ProbeOperation = Box<dyn FnOnce(&mut dyn Probe) + Send>;
 pub trait Machine {
     fn info(&self) -> MachineInfo;
 
+    /// The execution profile that runs, which can differ from the settings.
+    /// `None` for a machine that has no profiles.
+    fn execution_profile(&self) -> Option<ExecutionProfile> {
+        None
+    }
+
     /// Named memory for machines without a processor probe.
     fn region_memory(&mut self) -> Option<&mut dyn RegionMemory> {
         None
@@ -348,9 +354,17 @@ pub trait Machine {
         None
     }
 
-    /// The picture that a light gun of the Atari 2600 on `port` aims at: its
-    /// first raster in the field and its height. `None` without that gun.
-    fn a2600_gun(&self, _port: u32) -> Option<[u16; 2]> {
+    /// The picture that an XG-1 light gun of the Atari 2600 or 7800 on `port`
+    /// aims at: its first raster in the field and its height. `None` without
+    /// that gun.
+    fn xg1_window(&self, _port: u32) -> Option<[u16; 2]> {
+        None
+    }
+
+    /// The difficulty switches of an Atari 7800, left then right, true in
+    /// position A. `None` on other machines. `SWCHB` is not the source: it
+    /// shows the output latch on the pins that the game drives.
+    fn a7800_difficulty(&self) -> Option<[bool; 2]> {
         None
     }
 

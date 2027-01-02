@@ -1230,6 +1230,17 @@ impl Cartridge {
         &self.image
     }
 
+    /// The first bytes of the cartridge as the DMA path delivers them.
+    #[must_use]
+    pub fn first_bytes<const N: usize>(&self) -> [u8; N] {
+        let mut bytes = [0; N];
+        for (addr, pair) in (0..).step_by(2).zip(bytes.chunks_mut(2)) {
+            let word = dma_word(&self.image, &self.logic, addr).to_le_bytes();
+            pair.copy_from_slice(&word[..pair.len()]);
+        }
+        bytes
+    }
+
     #[must_use]
     pub const fn state(&self) -> &CartridgeState {
         &self.state

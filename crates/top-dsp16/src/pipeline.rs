@@ -249,7 +249,7 @@ impl Dsp16 {
                 true
             }
         };
-        self.state.ports.clock(bus);
+        self.clock_ports(bus);
         // The last PIDS release in the handler still targets its own input
         // latch. Restore the interrupted latch only when IRETURN retires.
         if returning {
@@ -257,6 +257,17 @@ impl Dsp16 {
             self.state.servicing = false;
         }
         Ok(retired)
+    }
+
+    /// [`Self::cycle`] with every port clock in the model. It is the
+    /// reference for the countdown of the ports, and the way to switch that
+    /// off.
+    ///
+    /// # Errors
+    /// As [`Self::cycle`].
+    pub fn cycle_by_clock(&mut self, program: &Program, bus: &mut impl Bus) -> Result<bool, Fault> {
+        self.settle();
+        self.cycle(program, bus)
     }
 
     fn issue(&mut self, program: &Program, bus: &mut impl Bus) -> Result<bool, Fault> {
@@ -338,7 +349,7 @@ impl Dsp16 {
                 return Ok(false);
             }
             8 => {
-                let word = self.state.register(reg);
+                let word = self.register(reg);
                 self.state
                     .arithmetic
                     .transfer(usize::from(op & 0x400 == 0), true, word);
@@ -348,14 +359,14 @@ impl Dsp16 {
                     .state
                     .arithmetic
                     .extract(usize::from((op >> 12) & 1), true);
-                self.state.assign(reg, word)?;
+                self.assign(reg, word)?;
             }
             13 | 15 => {
                 if op >> 11 == 13 {
-                    self.state.pipe.swap = self.state.register(reg);
+                    self.state.pipe.swap = self.register(reg);
                 }
                 let word = self.load(op);
-                self.state.assign(reg, word)?;
+                self.assign(reg, word)?;
             }
             _ => {} // Register stores drive RAM on the second cycle.
         }
@@ -419,10 +430,10 @@ impl Dsp16 {
             5 | 13 | 0x15 | 0x1d => self.store(op, true, word),
             10 => {
                 self.state.set_pc(page_add(self.state.pc, 1));
-                self.state.assign(register(op), self.state.pipe.operand)?;
+                self.assign(register(op), self.state.pipe.operand)?;
             }
             12 => {
-                let value = self.state.register(register(op));
+                let value = self.register(register(op));
                 self.store(op, false, value);
             }
             0x14 => self.store(op, false, word),

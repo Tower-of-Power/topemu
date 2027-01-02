@@ -542,6 +542,69 @@ fn t8_exclusive_cuts_play_exact_output_trace_and_restoration() {
     }
 }
 
+/// The line slices and the serial path save equal states, so that a movie
+/// recorded on one of them matches its anchors on the other.
+#[test]
+fn slices_and_serial_steps_save_equal_states() {
+    let board = Board::EARLY_NTSC;
+    let mut code = Vec::new();
+    move_b_imm(&mut code, 2, 0xa1_2003); // Word RAM to the Sub, which never reads it
+    code.extend_from_slice(&[0x60, 0xfe]); // fetch the boot ROM from now on
+    let make = |id| {
+        let mut s = build(firmware(&code, 0xffff, board), board, 0, false, id);
+        let c = &mut s.machine.sys.expansion.island.c;
+        c.gate.released = true;
+        c.gate.requested = false;
+        for (at, word) in [(0, 7u16), (2, 0xfff0), (4, 0), (6, 0x100), (0x100, 0x60fe)] {
+            assert!(c.ram.write(at, &word.to_be_bytes()));
+        }
+        s
+    };
+    let (mut play, mut exact) = (make(1), make(2));
+    let (mut play_tools, mut exact_tools) = (play.hash_tools(), exact.hash_tools());
+    let mut serial = Inspect::trace(crate::Silent, TableKind::Exact);
+    serial.steps = NonZeroU32::MIN;
+    let sum = |md: &MdScalars| {
+        let mut hash = top_state::Xxh64::new(0);
+        md.put(&mut hash);
+        hash.finish()
+    };
+    let view = |s: &System<MdCd>| s.machine.sys.expansion.island.c.lines.word_mode;
+    let (mut stale_view, mut boot_rom, mut different) = (0, 0, Vec::new());
+    for cut in (1..=160).map(|i| Time::md(i * 1_021)) {
+        assert_eq!(
+            play.run_until(&mut Play, cut, &mut play.slot()),
+            RunOutcome::Reached(cut)
+        );
+        assert_eq!(
+            exact.run_until(&mut serial, cut, &mut exact.slot()),
+            RunOutcome::Reached(cut)
+        );
+        stale_view += u32::from(view(&play) != view(&exact));
+        let mut md = play.machine.sys.md.seed();
+        let before = sum(&md);
+        md.settle_cd_boot_rom(Boot::Disc);
+        boot_rom += u32::from(sum(&md) != before);
+        if cached_digest(&mut play, &mut play_tools) != cached_digest(&mut exact, &mut exact_tools)
+        {
+            different.push(cut);
+        }
+    }
+    assert!(stale_view > 0, "no cut held a stale Word RAM view");
+    assert!(boot_rom > 0, "no cut fell in a boot ROM read");
+    assert!(different.is_empty(), "states differ at {different:?}");
+    // The saved form continues on the slices exactly as the live machine does.
+    let mut restored = restore_file(&mut play, make(3));
+    let end = Time::md(200_000);
+    for s in [&mut play, &mut restored] {
+        assert_eq!(
+            s.run_until(&mut Play, end, &mut s.slot()),
+            RunOutcome::Reached(end)
+        );
+    }
+    assert_eq!(tests::digest(&mut play), tests::digest(&mut restored));
+}
+
 #[test]
 fn mode2_z80_bridge_and_vdp_dma_keep_original_master_and_base() {
     let board = Board::EARLY_NTSC;

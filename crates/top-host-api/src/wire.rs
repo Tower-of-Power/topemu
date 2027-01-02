@@ -160,7 +160,8 @@ pub fn decode_entries(bytes: &mut &[u8]) -> Result<Vec<Entry>, WireError> {
 }
 
 /// The order of the list: by `(class, kind, id)`.
-pub(crate) fn entry_order(a: &Entry, b: &Entry) -> core::cmp::Ordering {
+#[must_use]
+pub fn entry_order(a: &Entry, b: &Entry) -> core::cmp::Ordering {
     (class_byte(a.class), a.kind, &a.id).cmp(&(class_byte(b.class), b.kind, &b.id))
 }
 

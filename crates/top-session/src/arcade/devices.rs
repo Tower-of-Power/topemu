@@ -1,7 +1,10 @@
 // SPDX-License-Identifier: MPL-2.0
 //! JAMMA controls. Cabinet actions 0..7 match the switch byte, followed
 //! by the start contacts. The board test key is separate from JAMMA test.
-use top_host_api::controls::{Axis, ControlKind, ControlSpec, DeviceControls, Hint, Rest, Side};
+use top_host_api::{
+    controls::{Axis, ControlKind, ControlSpec, DeviceControls, Hint, Rest, Side},
+    keys::{Cap, DeviceKeys, KeySize, KeySpec},
+};
 
 const fn action(key: &'static str, label: &'static str, bit: u8, hint: Hint) -> ControlSpec {
     ControlSpec {
@@ -202,6 +205,82 @@ pub static STICK: DeviceControls = DeviceControls {
         action("b2", "Jump", 5, Hint::Pad(8)),
     ],
     motors: &[],
+};
+
+const fn tile(code: u8, key: &'static str, label: &'static str, usage: u16) -> KeySpec {
+    KeySpec {
+        code,
+        key,
+        label,
+        usage: [usage, 0],
+        hint: Hint::None,
+        quick: true,
+        modifier: false,
+    }
+}
+const fn cap(mark: &'static str, code: u8, width: u8) -> Cap {
+    Cap::Key { mark, code, width }
+}
+/// The Mahjong panel: fourteen tiles and five calls. Start belongs to the
+/// cabinet. A code is the bit of the key in `psikyo_sh2::MAHJONG_KEYS`.
+///
+/// The letters of the tiles are default keys of the joysticks or shortcuts of
+/// the desktop. The tiles start at the key 1 of the host instead and go on
+/// right of P and L.
+pub static MAHJONG_PANEL: DeviceKeys = DeviceKeys {
+    key: "arcade-mahjong",
+    size: KeySize::Wide,
+    rows: &[
+        &[
+            cap("A", 0, 4),
+            cap("B", 1, 4),
+            cap("C", 2, 4),
+            cap("D", 3, 4),
+            cap("E", 4, 4),
+            cap("F", 5, 4),
+            cap("G", 6, 4),
+            cap("H", 7, 4),
+            cap("I", 8, 4),
+            cap("J", 9, 4),
+            cap("K", 10, 4),
+            cap("L", 11, 4),
+            cap("M", 12, 4),
+            cap("N", 13, 4),
+        ],
+        &[
+            Cap::Gap { width: 8 },
+            cap("Kan", 16, 8),
+            cap("Pon", 15, 8),
+            cap("Chi", 14, 8),
+            cap("Reach", 17, 8),
+            cap("Ron", 18, 8),
+            Cap::Gap { width: 8 },
+        ],
+    ],
+    keys: &[
+        tile(0, "a", "A", 0x1e),
+        tile(1, "b", "B", 0x1f),
+        tile(2, "c", "C", 0x20),
+        tile(3, "d", "D", 0x21),
+        tile(4, "e", "E", 0x22),
+        tile(5, "f", "F", 0x23),
+        tile(6, "g", "G", 0x24),
+        tile(7, "h", "H", 0x25),
+        tile(8, "i", "I", 0x26),
+        tile(9, "j", "J", 0x27),
+        tile(10, "k", "K", 0x2f),
+        tile(11, "l", "L", 0x30),
+        tile(12, "m", "M", 0x33),
+        tile(13, "n", "N", 0x34),
+        tile(16, "kan", "Kan", 0x1d),
+        tile(15, "pon", "Pon", 0x1b),
+        tile(14, "chi", "Chi", 0x06),
+        tile(17, "reach", "Reach", 0x09),
+        tile(18, "ron", "Ron", 0x0a),
+    ],
+    characters: &[],
+    serial: false,
+    tap: 3,
 };
 pub static ARCADE_CABINET: DeviceControls = DeviceControls {
     key: "arcade-cabinet",

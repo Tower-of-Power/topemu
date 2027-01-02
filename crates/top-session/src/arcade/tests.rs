@@ -413,7 +413,7 @@ fn skate_stick_and_police_car_are_devices_of_the_first_port() {
 
 #[test]
 fn a_monitor_on_its_side_is_taller_than_wide() {
-    use top_core::arcade::ScreenOrientation::{Rot90, Rot270};
+    use top_core::arcade::ScreenOrientation::{Rot0, Rot90, Rot270};
 
     for (name, turn, shape) in [
         ("19xx", Rot90, ratio(3, 4)),
@@ -428,10 +428,10 @@ fn a_monitor_on_its_side_is_taller_than_wide() {
         let driver = REGISTRY.game(name).unwrap().driver;
         let visible = driver.screen.visible;
         assert_eq!(driver.screen.orientation, turn, "{name}");
-        let seen = picture_aspect(driver.board_id, visible.height, visible.width);
+        let seen = picture_aspect(driver.board_id, turn, visible.height, visible.width);
         assert_eq!(seen, shape, "{name}");
     }
-    assert_eq!(picture_aspect(BoardId::Cps2, 384, 224), ratio(4, 3));
+    assert_eq!(picture_aspect(BoardId::Cps2, Rot0, 384, 224), ratio(4, 3));
 }
 
 #[test]
@@ -461,6 +461,67 @@ fn cps2_pcm_indices_and_picture_survive_restore() {
     let replay = run(&mut session, 1);
     assert_eq!(next.first, replay.first);
     assert_eq!(next.frames, replay.frames);
+}
+
+/// The cabinet of G-Taste with a panel, on a program that does nothing with it.
+#[test]
+fn a_mahjong_panel_takes_keys_and_the_cabinet_its_start() {
+    use top_core::arcade::{
+        RomSetDef,
+        drivers::psikyo_sh2::{MAHJONG_KEYS, MJGTASTE_DRIVER},
+        romset::psikyo_sh2::diagnostic_program,
+    };
+
+    static G_TASTE: GameDef = GameDef {
+        title: "panel or joystick",
+        driver: &MJGTASTE_DRIVER,
+        set: &RomSetDef {
+            set_name: "mjgtaste",
+            ..*PSIKYO.set
+        },
+    };
+    let regions = assemble_regions(
+        &REGISTRY.resolve(G_TASTE.set).unwrap(),
+        &[("program", diagnostic_program().as_slice())][..],
+    )
+    .unwrap();
+    let boot =
+        |dip| ArcadeSession::boot(&G_TASTE, &regions, &[dip], None, NonZeroU64::MIN).unwrap();
+    let (path, keys) = (DevicePath::port(0), &devices::MAHJONG_PANEL);
+    assert_eq!(keys.validate(), Ok(()));
+    let codes = keys.keys.iter().map(|key| key.code);
+    let all = codes.fold(KeySet::EMPTY, KeySet::with);
+    assert_eq!(all.0, [MAHJONG_KEYS.into(), 0, 0, 0]);
+
+    let mut session = boot(0);
+    assert_eq!(session.value("arcade_mjgtaste_controls"), Some("panel"));
+    assert_eq!(
+        (session.device(0), session.device(1)),
+        (Some(MAHJONG), None)
+    );
+    assert!(session.devices(0).iter().any(|device| device.id == MAHJONG));
+    assert!(session.controls(path).is_none());
+    assert!(core::ptr::eq(session.keys(path).unwrap(), keys));
+    assert!(session.keys(DevicePath::CONSOLE).is_none());
+    let hold = |down| HostEventKind::Keys { path, down };
+    push(&mut session, hold(all)).unwrap();
+    push(&mut session, device(DevicePath::CONSOLE, 1 | 256)).unwrap();
+    assert_eq!(session.key_state(path), Some(all));
+    let cabinet = session.device_state(DevicePath::CONSOLE).unwrap();
+    assert_eq!(cabinet.actions, 1 | 256);
+    push(&mut session, hold(KeySet::EMPTY)).unwrap();
+    assert_eq!(session.key_state(path), Some(KeySet::EMPTY));
+    let cabinet = session.device_state(DevicePath::CONSOLE).unwrap();
+    assert_eq!(cabinet.actions, 1 | 256);
+    assert!(push(&mut session, hold(KeySet::EMPTY.with(19))).is_err());
+
+    let mut session = boot(1);
+    assert_eq!(
+        (session.device(0), session.device(1)),
+        (Some(JOYSTICK), None)
+    );
+    assert!(session.keys(path).is_none() && session.key_state(path).is_none());
+    assert!(push(&mut session, hold(KeySet::EMPTY)).is_err());
 }
 
 fn psikyo_session() -> ArcadeSession {
@@ -711,6 +772,43 @@ fn cps3_fractional_fields_and_wide_reset_restore_without_audio_gaps() {
 }
 
 #[test]
+fn a_zn1_state_brings_its_width_while_the_session_is_paused() {
+    use top_core::arcade::{drivers::zn1_capcom::DIAGNOSTIC, romset::capcom_zn};
+
+    let members = capcom_zn::diagnostic_members();
+    let files: Vec<_> = members
+        .iter()
+        .map(|(name, bytes)| (*name, bytes.as_slice()))
+        .collect();
+    let layout = REGISTRY.resolve(DIAGNOSTIC.set).unwrap();
+    let regions = assemble_regions(&layout, &files[..]).unwrap();
+    let start =
+        || ArcadeSession::boot(&DIAGNOSTIC, &regions, &[0x0f], None, NonZeroU64::MIN).unwrap();
+    let mut session = start();
+    assert_eq!(session.schema().len(), 1);
+    assert_eq!(session.value("arcade_zn1_sw2"), Some("off"));
+    run(&mut session, 3);
+    assert_eq!(session.av_info().width, 320);
+    let state = session.save_named_slot("narrow").unwrap();
+
+    let mut paused = start();
+    assert_eq!(paused.av_info().width, 640);
+    paused
+        .load_state(StateContext::File, StateSource::Bytes(&state))
+        .unwrap();
+    assert_eq!(paused.av_info().width, 320);
+    let picture = paused.retained_picture();
+    assert_eq!(
+        (picture.width, picture.height, picture.pitch),
+        (320, 480, 640 * 4)
+    );
+    let black = 0xff00_0000_u32.to_ne_bytes();
+    let pixel = |i: usize| &picture.pixels[4 * i..4 * i + 4];
+    assert_ne!(pixel(319), black);
+    assert_eq!(pixel(320), black);
+}
+
+#[test]
 fn cps3_speculation_does_not_confirm_a_cabinet_cartridge_or_flash_write() {
     let mut session = cps3_session();
     let mut pcm = Pcm::default();
@@ -919,6 +1017,22 @@ fn psikyo_balanced_is_the_same_machine() {
     balanced_keeps_picture_sound_state_and_identity(psikyo_session, 1 | 256, up);
 }
 
+/// The program writes the boot flash that it runs from, then counts in the
+/// battery memory.
+#[test]
+fn atomiswave_balanced_is_the_same_machine() {
+    let game = REGISTRY.game("aw_diag").unwrap();
+    let regions = atomiswave_counter();
+    let boot = || ArcadeSession::boot(game, &regions, &[1], None, NonZeroU64::MIN).unwrap();
+    balanced_keeps_picture_sound_state_and_identity(boot, 0x353, 0x155);
+}
+
+#[test]
+fn naomi_balanced_is_the_same_machine() {
+    let held = u32::from(CabinetSwitches::COIN1) | 1 << 8;
+    balanced_keeps_picture_sound_state_and_identity(naomi_session, held, 1 | 1 << 4);
+}
+
 #[test]
 fn a_board_without_proved_paths_offers_no_other_profile() {
     let mut session = boot(&[0]).unwrap();
@@ -1116,6 +1230,33 @@ fn naomi_session_persists_mie_eeprom_and_defaults_erased_without_file() {
 /// The diagnostic NAOMI set with an M2 cartridge: an erased mask ROM and the
 /// serial memory `image`, which is made up.
 fn naomi_m2_set(image: &'static [u8]) -> (&'static GameDef, LoadedRegions) {
+    use top_core::arcade::romset::naomi as sets;
+    naomi_set(image, sets::cart_m2_region(0), &[])
+}
+
+/// A GD-ROM set with a made-up game in the DIMM memory.
+fn naomi_gd_set(image: &'static [u8]) -> (&'static GameDef, LoadedRegions) {
+    use top_core::arcade::{ChdEntry, ChdKind, RomFlags, romset::naomi as sets};
+    static DISC: [ChdEntry; 1] = [ChdEntry {
+        region: sets::GD_DISK,
+        name: "disc",
+        sha1: [7; 20],
+        kind: ChdKind::GdRom,
+        flags: RomFlags::NONE,
+        writable: false,
+    }];
+    let pic = sets::security_pic_region(sets::discs::PIC_IMAGE_BYTES);
+    let (game, regions) = naomi_set(image, pic, &DISC);
+    let regions = regions.with_disk_contents(sets::GD_DISK, vec![9; 64]);
+    (game, regions.unwrap())
+}
+
+/// The diagnostic NAOMI set with the board that `part` is on.
+fn naomi_set(
+    image: &'static [u8],
+    part: top_core::arcade::RomRegion,
+    disks: &'static [top_core::arcade::ChdEntry],
+) -> (&'static GameDef, LoadedRegions) {
     use top_core::arcade::{
         LoadOp, RomEntry, RomFlags, RomSetDef, Signature,
         drivers::naomi,
@@ -1149,11 +1290,12 @@ fn naomi_m2_set(image: &'static [u8]) -> (&'static GameDef, LoadedRegions) {
         regions: Box::leak(Box::new([
             sets::boot_eprom_region(),
             sets::mie_program_region(sets::MIE_PROGRAM_BYTES),
-            sets::cart_m2_region(0),
+            part,
             sets::cart_serial_region(),
         ])),
         entries: Box::leak(entries.into_boxed_slice()),
-        ..RomSetDef::empty("naomi_diag_m2_save")
+        disks,
+        ..RomSetDef::empty("naomi_diag_board")
     }));
     let regions = assemble_regions(&REGISTRY.resolve(set).unwrap(), &files[..]).unwrap();
     let game = Box::leak(Box::new(GameDef {
@@ -1162,6 +1304,31 @@ fn naomi_m2_set(image: &'static [u8]) -> (&'static GameDef, LoadedRegions) {
         set,
     }));
     (game, regions)
+}
+
+#[test]
+fn a_gd_rom_set_reports_its_start_in_the_dimm_memory_and_makes_no_claim() {
+    use crate::{
+        IntegrityClaim,
+        execution::{ClaimRefusal, check_session},
+    };
+    static IMAGE: [u8; 132] = [0x3C; 132];
+    for (set, dimm) in [(naomi_m2_set(&IMAGE), false), (naomi_gd_set(&IMAGE), true)] {
+        let mut session = ArcadeSession::boot(set.0, &set.1, &[1], None, NonZeroU64::MIN).unwrap();
+        let report = session.integrity();
+        let row = (DIMM_START.0.into(), DIMM_START.1.into());
+        assert_eq!(report.options.contains(&row), dimm);
+        let altered = EnhancementClass::MachineAltering;
+        assert_eq!(report.enhancements.contains(&altered), dimm);
+        for claim in [
+            IntegrityClaim::Hardcore,
+            IntegrityClaim::Ranked,
+            IntegrityClaim::Verify,
+        ] {
+            let refused = check_session(&mut session, claim).err();
+            assert_eq!(refused, dimm.then_some(ClaimRefusal::Settings));
+        }
+    }
 }
 
 #[test]

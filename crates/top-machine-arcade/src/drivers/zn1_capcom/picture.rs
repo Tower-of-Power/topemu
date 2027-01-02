@@ -81,7 +81,11 @@ impl Screen {
         (&self.pixels, self.width)
     }
 
-    /// The same as bytes, red first.
+    pub(super) const fn width(&self) -> u16 {
+        self.width
+    }
+
+    /// The surface as bytes, red first.
     pub(super) fn rgb(&self) -> Vec<u8> {
         self.pixels
             .iter()

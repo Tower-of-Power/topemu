@@ -69,12 +69,23 @@ directly from Exact while Play (Balanced) remains unqualified.
 An arcade board offers Play (Balanced) only when it has Proved paths, and
 declares this in `BoardId::offers_balanced`. Its Play keeps the tag `exact`,
 so states and movies are valid in both profiles and a running game can change
-at the next cut. Three boards do. The paths of CPS-3 and of the Psikyo SH-2
+at the next cut. Five boards do. The paths of CPS-3 and of the Psikyo SH-2
 board are those of the SH-2 (`crates/top-arcade-cps3/src/lib.rs` and
 `crates/top-arcade-psikyo-sh2/src/lib.rs`, "Fast path"). On Sega System 32
 whole turns of a waiting loop of the V60 or of the Z80 pass at once
-(`crates/top-arcade-system32/src/play.rs`, guards 5 and 6). The other arcade boards
-run Exact alone and show no choice.
+(`crates/top-arcade-system32/src/play.rs`, guards 5 and 6). `Board::set_balanced`
+turns that off, as in Exact. The other guards of that file hold in both
+profiles. By guard 7 the V60 works ahead of the sound side in memory that only
+it uses, and is taken back if the sound side interrupts that work. Its off
+switch is the model, `Board::advance`. Atomiswave and NAOMI run the SH-4 in
+cached blocks between two events of the board
+(`crates/top-holly-board/src/board/blocks.rs`). The other arcade boards run
+Exact alone and show no choice.
+
+A proved path inside a chip can hold in every profile. The ports of the DSP16A
+count down to their next event on every board that has the chip
+(`crates/top-dsp16/src/lib.rs`, "Fast path"). Its off switch is the model,
+`Dsp16::cycle_by_clock`.
 
 The existing schedules keep their published tags and parameters. The
 cartridge uses `32x-play`, the CD tower uses `32xcd-play`, 3DO uses
@@ -86,12 +97,36 @@ slots. Strict video and wired SCI require the serial board.
 
 | System | Evidence and remaining work before Play |
 | --- | --- |
-| 32X and 32X CD | Cooperative SH turns omit direct SDRAM waits, changing FRC readings and TAS winners (U-0599). One turn lasts up to 200 SH clocks, so two SHs that race for an SDRAM or frame buffer word can see each other that late. Turns end at the registers that both share and at each device event. During autofill the cooperative path drops MD draw-page writes outside the filled range that serial accepts (#4611, U-0050 and U-0055). `crates/top-core/tests/support/x32_qualification.rs` compares the same inputs on cartridge and both CD boot modes. Resolve the differences and qualify each board independently. |
-| Stretches of the SH-2 on the 32X and the 32X CD | **Proved** against the turn loop of the same schedule, so they change no result of the row above. Guard: a stretch starts only when no channel of the DMAC can run, no on-chip source above the interrupt mask can rise and no sampled level can be accepted, and it ends before the next device event, the turn of the other CPU and every access outside the cache, SDRAM and ROM. SLEEP repeats inside one only while no level is sampled. Tests: `crates/top-sh7604/src/play_tests.rs` and `crates/top-core/tests/support/x32_stretch.rs`. |
+| 32X and 32X CD | Cooperative SH turns omit direct SDRAM waits, changing FRC readings and TAS winners (U-0599). One turn lasts up to 200 SH clocks, so two SHs that race for an SDRAM or frame buffer word can see each other that late. Turns end at the registers that both share and at each device event. The end of a run is part of the schedule: the same input gives the same result only with the same run ends. Every host runs to the end of the field; an armed debugger on a cartridge also ends a run on every line and at each stop. Measured against turns of 10 clocks (#5429): on one of three cartridges the game runs one field later from a scene change on; its sound shows that Accurate does too. The field of a later scene change there depends on the field of the button press with both lengths (1304 to 1310 with 10 clocks, 1307 to 1309 with 200 clocks, three presses each), so it came 5 fields later or 3 fields earlier. On a disc the pictures stay equal and the sound comes closer to Accurate (residual -31.7 dB instead of -26.9 dB over 150 fields). During autofill the cooperative path drops MD draw-page writes outside the filled range that serial accepts (#4611, U-0050 and U-0055). `crates/top-core/tests/support/x32_qualification.rs` compares the same inputs on cartridge and both CD boot modes. Resolve the differences and qualify each board independently. |
+| Stretches of the SH-2 on the 32X and the 32X CD | **Proved** against the turn loop of the same schedule, so they change no result of the row above. Guard: a stretch starts only when no channel of the DMAC can run, no on-chip source above the interrupt mask can rise and no sampled level can be accepted, and it ends before the next device event, the turn of the other CPU and every access outside the cache, SDRAM and ROM. SLEEP repeats inside one only while no level is sampled. Tests: `crates/top-sh7604/src/play_tests.rs` and `crates/top-core/tests/support/x32_stretch.rs`. The board tests run a cartridge. The coverage of the 32X CD rests on the shared code and on a comparison with the schedule before these stretches: scenes A to D of one disc, 1,850 fields, with equal picture, sound and state in each (#5461). |
 | Jaguar and Jaguar CD | `crates/top-core/src/jag/play/mod.rs` documents approximate ordering and inline timing at 64-clock turns. Establish the missing contention and mid-pass timing bounds. |
 | 3DO | `crates/top-machine-tdo/src/machine/play.rs` uses 64-tick device turns and synthesizes CEL wait slots from averages (U-1023). Check DMA and CPU service against the model. |
 | Nintendo 64 | ADR-0059 §9 C delays interrupts by up to seven instructions. This belongs in Fast. Qualify T and R independently before exposing them. |
-| Mega CD | The line slices in `crates/top-core/src/mcd/play.rs` are internal to the kernel policy. No separate player-selectable schedule is qualified. Audit bus ordering before proposing one. |
+| Mega CD | Nothing to choose: one profile, Accurate, with the tag `exact`. The desktop runs it on the line slices of `crates/top-core/src/mcd/play.rs`, a fast path that gives an equal picture, sound and stored state in the scenes listed below. The serial path runs in strict mode and while a debugger tool needs each step (breakpoint, step, trace, logs), and it is the reference of the tests. See below for the proof. |
+
+Proof of the Mega CD line slices against the serial path, from the same start
+state and inputs. Each row compares the picture of each field, the whole sound
+and the stored state of every tenth field. All are equal.
+
+| Disc, SHA-1 | Scene | Fields | Build |
+| --- | --- | --- | --- |
+| `fea85b63f06678b842d0872e63d6f9d5dbf1d593` | A level being played | 2 x 80 | `1c266cc74`, `27af89a91` |
+| The same | Title with stamp jobs, Sub on Word RAM during a job | 60 | `27af89a91` |
+| `8c7b09729fd6f91851c354d2cf121dd9c4445117` | Streamed video with PCM, Word RAM in 2M mode | 60 and 30 | `27af89a91` |
+| `a8411fff814d9702931ff85c2339c41c34f2b455` | Play with CD audio and PCM, Word RAM in 1M mode | 90 | `27af89a91` |
+
+On main `bfa8fb8819` the first disc also gave equal pictures in 509 fields of
+boot and intro, and equal sound in the first 20 of them. Values that depend on
+the schedule and that no device reads again are stored in one form
+(`CdScalars::settle`). The test `slices_and_serial_steps_save_equal_states`
+compares the states between lines. `slices_share_cd_memory_like_the_serial_path`
+compares them while the Sub CPU, the stamp job and a CDC DMA use the same
+memory, and goes on from Files written inside an access.
+
+The slices let Sub run through the steps of a stamp job up to the earliest edge
+at which the job can end. Each Sub cycle in Word RAM and each access of a stamp
+register first brings the job up to date, so Sub sees the same steps. Build
+`be68c2237` has this and gives the same results in the four scenes of the table.
 
 The selector reuses these schedules unchanged. For new optimisations,
 follow ADR-0076 §7.4 and compare the same inputs against the model.

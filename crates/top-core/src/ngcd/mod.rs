@@ -206,8 +206,10 @@ const IPL: Receiver = Receiver {
     edge_rule: EdgeRule::Into(7),
 };
 const HOST_CAPACITY: usize = 32;
-const BEHAVIOUR_EPOCH: u32 = 13;
-const CDZ_BEHAVIOUR_EPOCH: u32 = 14; // Data Resume no longer replays paused sectors.
+// The CDZ is one ahead: its data Resume stopped replaying paused sectors first.
+// The last epoch of both: no data stream starts with slots from before its command.
+const BEHAVIOUR_EPOCH: u32 = 14;
+const CDZ_BEHAVIOUR_EPOCH: u32 = 15;
 const VRAM_HYPOTHESIS: top_bus::HackId = top_bus::HackId::NgcdImmediateVram;
 pub const DEFAULT_HYPOTHESES: crate::VideoHacks = crate::VideoHacks::STRICT
     .with(VRAM_HYPOTHESIS, true)

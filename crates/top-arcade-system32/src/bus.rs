@@ -4,7 +4,9 @@
 //! crates/top-z80/src/engine.rs:16-32,345-352. Each Z80 transaction
 //! remains pending until its data edge, including across a bank change.
 
-use crate::{Event, Hardware, audio::Registers, watch::Proof};
+use alloc::vec::Vec;
+
+use crate::{Event, Hardware, audio::Registers, video::REG, watch::Proof};
 use top_bus::{
     Access, Bus, Cycle, CycleKind, CycleReq, CycleStatus, Finish, Limit, Master, RecordPhase,
     SampleAt, Stop, Timing, Transaction,
@@ -61,7 +63,11 @@ impl Hardware {
     /// Whether a byte changes what the beam draws from here on.
     fn redraws(&self, addr: usize, value: u8) -> bool {
         match addr >> 20 {
-            3 => self.video.ram.bytes()[addr & 0x1_ffff] != value,
+            3 => {
+                let at = addr & 0x1_ffff;
+                self.video.ram.bytes()[at] != value
+                    && self.lag.reach.holds(&self.waiting(self.clock.tick), at)
+            }
             // Shared colour control can send the byte to both halves.
             6 if addr & 0x1_0000 == 0 => [0, 0x4000]
                 .iter()
@@ -78,7 +84,13 @@ impl Hardware {
         }
         match addr >> 20 {
             2 => assert!(self.work.set(addr & 0xffff, value)),
-            3 => assert!(self.video.ram.set(addr & 0x1_ffff, value)),
+            3 => {
+                let at = addr & 0x1_ffff;
+                assert!(self.video.ram.set(at, value));
+                if at >= REG {
+                    self.lag.reach = self.video.reach();
+                }
+            }
             4 => assert!(self.video.list.set(addr & 0x1_ffff, value)),
             5 if addr & 1 == 0 => self.video.control.ports[(addr >> 1) & 7] = value,
             6 if addr & 0x1_0000 == 0 => self.video.write_colour(addr & 0xffff, value),
@@ -308,7 +320,9 @@ fn load(memory: &[u8], at: usize, bytes: u8) -> Option<u64> {
 
 /// Memory that no device changes between two edges of the field side. Writes
 /// go only where neither the beam nor the sound CPU looks before the next
-/// edge. A transfer across the end of a mirror is refused.
+/// edge: a byte of video RAM is refused if it changes and a dot that waits
+/// before the end of the run can read it (`Lag::lines`). A transfer across
+/// the end of a mirror is refused.
 impl Direct for Hardware {
     fn read(&mut self, address: u32, bytes: u8) -> Option<u64> {
         let addr = address as usize;
@@ -330,9 +344,42 @@ impl Direct for Hardware {
         };
         match addr >> 20 {
             2 => self.work.write(addr & 0xffff, data),
+            3 => {
+                let first = addr & 0x1_ffff;
+                let last = first + data.len() - 1;
+                let Some(held) = self.video.ram.bytes().get(first..=last) else {
+                    return false;
+                };
+                let seen = |at| self.lag.reach.holds(&self.lag.lines, at);
+                (held == data || !(seen(first) || seen(last))) && self.video.ram.write(first, data)
+            }
             4 => self.video.list.write(addr & 0x1_ffff, data),
             _ => false,
         }
+    }
+}
+
+/// The same memory for a run that the board may take back.
+pub(super) struct Ahead<'a> {
+    pub hw: &'a mut Hardware,
+    /// See `Lag::old`.
+    pub old: &'a mut Vec<(u32, u8, u64)>,
+}
+
+impl Direct for Ahead<'_> {
+    fn read(&mut self, address: u32, bytes: u8) -> Option<u64> {
+        Direct::read(self.hw, address, bytes)
+    }
+
+    fn write(&mut self, address: u32, bytes: u8, data: u64) -> bool {
+        let Some(old) = Direct::read(self.hw, address, bytes) else {
+            return false;
+        };
+        let taken = Direct::write(self.hw, address, bytes, data);
+        if taken {
+            self.old.push((address, bytes, old));
+        }
+        taken
     }
 }
 

@@ -44,3 +44,7 @@ The media-gated tests `stock_flash_save_mono` and `stock_flash_save_color` in `c
 - The runs name no failure status. Unsupported IDs, protected blocks, absent chips, zero-count requests and the protect call (`VECT_FLASHPROTECT`) are not exercised, and no second BIOS revision is covered.
 
 Still open: hardware traces for any of the above, the purpose of the Color block 18 sequence, and every revision other than the two World images.
+
+## Block numbers above the chip (#5455)
+
+Disassembly of the World Color BIOS (`edc13192054a59be49c6d55f83b70e2510968e86`) shows that `VECT_FLASHERS` does not check RB3 against the chip. It reads the block start from a table chosen by `$6C58` or `$6C59`. The 4 Mbit table has 11 entries and the 8 Mbit table follows it, so on a 4 Mbit chip block 16 erases `$50000` and block 17 erases `$60000`, both with RA3 `$00`. This agrees with the change at `$50000` that was seen in an emulator run. The monochrome BIOS was not read for this.

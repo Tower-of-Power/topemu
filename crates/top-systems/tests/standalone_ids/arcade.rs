@@ -853,7 +853,7 @@ fn assert_naomi_v2_directory(file: &[u8]) {
 fn assert_naomi_driver_metadata(game: &top_systems::arcade::GameDef) {
     assert_eq!((BoardId::Naomi as u16, BoardId::Naomi.key()), (9, "naomi"));
     assert_eq!(game.driver.board_id, BoardId::Naomi);
-    assert_eq!(game.driver.epoch, 14);
+    assert_eq!(game.driver.epoch, 16);
     assert_eq!(game.driver.clock.numerator.get(), 529_200_000_000);
     assert_eq!(game.driver.dips.len(), 1);
     assert_eq!(game.driver.nvram.len(), 3);
@@ -1159,7 +1159,7 @@ fn psikyo_board_id_fingerprints_and_chips() {
         chunks,
         [
             (*b"ARC0", 0, 1),
-            (*b"APSB", 1, 1),
+            (*b"APSB", 1, 2),
             (*b"SH2 ", 2, 8),
             (*b"OPL4", 4, 2),
             (*b"E956", 5, 1),

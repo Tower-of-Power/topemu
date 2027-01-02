@@ -39,5 +39,6 @@ recovery.
 ## Current implementation choice
 
 `crates/top-arcade-psikyo-sh2` connects the reset button to the CPU alone. Video, EEPROM and
-interrupt requests keep their state. Reads that feed the supervisor are only counted, and it
-never expires. The watchdog of the CPU is separate and works.
+interrupt requests keep their state. On PS3-V1 the reads that feed the supervisor are only
+counted, and it never expires. On PS5 no access feeds one. The watchdog of the CPU is
+separate and works.

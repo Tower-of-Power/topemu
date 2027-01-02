@@ -336,6 +336,13 @@ pub trait RuntimeSession {
         None
     }
 
+    /// Why a state of this machine holds data of the game, in words. A movie
+    /// must not carry such a state, so it starts at power-on alone. `None` for
+    /// a machine whose states leave the media out.
+    fn game_data_in_state(&mut self) -> Option<&'static str> {
+        None
+    }
+
     /// Whether this event turns the machine off and on again, from what the
     /// host keeps. A recording refuses it: no movie holds such a start.
     fn starts_again(&self, _event: &HostEventKind) -> bool {
@@ -607,6 +614,11 @@ pub trait RuntimeSession {
     /// raster of the field.
     fn a2600_gun_window(&self) -> Option<[u16; 2]> {
         None
+    }
+
+    /// The same for the light gun of an Atari 2600 or 7800.
+    fn xg1_window(&self) -> Option<[u16; 2]> {
+        self.a2600_gun_window()
     }
 
     /// The Atari 7800 console switches and picture origin at the current cut.
@@ -1912,6 +1924,10 @@ impl RuntimeSession for top_session::A7800Session {
             console: top_session::A7800Session::console_switches(self),
             picture_top: u16::try_from(top).unwrap_or_default(),
         })
+    }
+    fn xg1_window(&self) -> Option<[u16; 2]> {
+        let [_, height] = self.software_gun_geometry()?.beam;
+        Some([self.a7800_observed()?.picture_top, height])
     }
     fn software_gun_geometry(&self) -> Option<top_host_api::GunGeometry> {
         let gun = Some(crate::input::A7800_LIGHT_GUN);

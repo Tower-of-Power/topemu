@@ -108,6 +108,14 @@
 //!    R0–R3, J, K and the arithmetic datapath across warm reset following
 //!    \[3] (single-source, U-5662). Use zero for unspecified cold data.
 //!
+//! ## Fast path
+//!
+//! [`Dsp16::cycle`] counts the port clocks in which nothing but a divider or
+//! a strobe counter moves, and applies them together at the next event, at
+//! an access to a port register and in a saved state. Class: proved. The
+//! guard and the reasons are in `io.rs`, and the tests compare every cycle
+//! with the model, [`Dsp16::cycle_by_clock`].
+//!
 //! ## Known unknowns
 //!
 //! U-5662 tracks tie rounding, overflow latches, HEADS sequence, pin phase
@@ -309,10 +317,19 @@ impl State {
     }
 }
 
+/// Port clocks that only count ([`io`]), and how many of them still come.
+#[derive(Clone, Copy, Debug, Default)]
+struct Countdown {
+    length: u8,
+    left: u8,
+}
+
 /// A DSP16A with board-assigned RAM identity.
 pub struct Dsp16 {
+    /// The ports in it are behind by the passed part of the countdown.
     state: State,
     ram: MemBlock,
+    countdown: Countdown,
 }
 
 impl Dsp16 {
@@ -321,6 +338,7 @@ impl Dsp16 {
         Self {
             state: State::power_on(),
             ram: MemBlock::new(id, MemClass::Volatile, 4096),
+            countdown: Countdown::default(),
         }
     }
 
@@ -339,6 +357,41 @@ impl Dsp16 {
             ports: self.state.ports.reset(),
             ..State::power_on()
         };
+        self.countdown = Countdown::default();
+    }
+
+    /// Bring the ports up to date. The next clock is the model again.
+    fn settle(&mut self) {
+        let Countdown { length, left } = core::mem::take(&mut self.countdown);
+        self.state.ports.pass(length - left);
+    }
+
+    fn clock_ports(&mut self, bus: &mut impl Bus) {
+        if self.countdown.left != 0 && bus.serial_input().rising == [false; 2] {
+            self.countdown.left -= 1;
+            return;
+        }
+        self.settle();
+        self.state.ports.clock(bus);
+        let length = self.state.ports.quiet();
+        self.countdown = Countdown {
+            length,
+            left: length,
+        };
+    }
+
+    fn register(&mut self, reg: u16) -> u16 {
+        if reg >= 24 {
+            self.settle();
+        }
+        self.state.register(reg)
+    }
+
+    fn assign(&mut self, reg: u16, value: u16) -> Result<(), Fault> {
+        if reg >= 24 {
+            self.settle();
+        }
+        self.state.assign(reg, value)
     }
 
     #[must_use]
@@ -401,9 +454,11 @@ impl Stateful for Dsp16 {
     }
     fn save_scalars(&self, out: &mut State) {
         *out = self.state;
+        out.ports.pass(self.countdown.length - self.countdown.left);
     }
     fn load_scalars(&mut self, state: &State) {
         self.state = *state;
+        self.countdown = Countdown::default();
     }
 
     fn validate(state: &State, (): &()) -> Result<(), StateError> {
