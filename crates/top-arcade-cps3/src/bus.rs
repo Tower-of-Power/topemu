@@ -24,6 +24,17 @@
 //!    but that access.
 //!    The watchdog and the DMAC run at a visited edge only when they are
 //!    due, and at every cut.
+//!    A beat of the video engine is no work while the DMAC has nothing to
+//!    start. `Beats` then runs the edges of the engine up to each access
+//!    of the CPU, and the others when the run ends. It calls `complete`
+//!    and `arbitrate` as `visit` does. The run ends before a beat that can
+//!    end a transfer, because that raises level 10. Three guards need no
+//!    test at run time. An enabled channel that still waits for its
+//!    request gets it at a serial edge, which ends the run. Beats read
+//!    the cells of the data SIMMs, which a command or busy state does not
+//!    hide and which change only at the flash deadline. They also use tile
+//!    and colour RAM, which the CPU reaches only through an access that
+//!    ends the run. No observer can stop at a beat: it reports no event.
 //! 5. A write of the free-running timer and a compare match contend for the
 //!    whole write cycle. The board leaves the on-chip clocks where the
 //!    write found them until it ends, at a cut too. Known limit: a watchdog
@@ -44,6 +55,7 @@
 
 use crate::{
     Board, CLOCK, Cartridge, Event, cartridge::AccessClass, flash::Storage, state::Registers,
+    video::Video,
 };
 use top_bus::{
     Access, AsyncIn, Bus, Cycle, CycleKind, CycleStatus, Finish, Limit, Master, Received, SampleAt,
@@ -302,9 +314,85 @@ impl Arrays<'_> {
     }
 }
 
+/// The video engine while the CPU runs past its beats.
+struct Beats<'a> {
+    video: &'a mut Video,
+    clocks: u16,
+    /// First edge after the visit.
+    from: u64,
+}
+
+impl Beats<'_> {
+    /// Next edge where a beat ends or can start.
+    fn next(&self, regs: &Registers) -> u64 {
+        match self.video.beat_end() {
+            Some(due) => due,
+            None if self.video.waiting() => self.from.max(regs.free),
+            None => u64::MAX,
+        }
+    }
+
+    /// What `visit` does for the engine at one edge.
+    fn edge(
+        &mut self,
+        at: u64,
+        waiting: bool,
+        regs: &Registers,
+        flash: &Storage,
+        emit: &mut impl FnMut(u64, Event),
+    ) {
+        let servicing = self.video.busy();
+        let done = self.video.complete(at, regs.crystal(at).0, flash, emit);
+        debug_assert_eq!(done, [None; 2], "the run ends before a transfer");
+        self.video
+            .arbitrate(at, regs.free, servicing && waiting, self.clocks);
+    }
+
+    /// The edges before `end`, where no access of the CPU waits.
+    fn pass(
+        &mut self,
+        end: u64,
+        regs: &Registers,
+        flash: &Storage,
+        emit: &mut impl FnMut(u64, Event),
+    ) {
+        loop {
+            let at = self.next(regs);
+            if at >= end {
+                return;
+            }
+            self.edge(at, false, regs, flash, emit);
+        }
+    }
+
+    /// The edge before `until` where the engine leaves the port to an
+    /// access that the CPU asks for at `at`.
+    fn port(
+        &mut self,
+        at: u64,
+        until: u64,
+        regs: &Registers,
+        flash: &Storage,
+        emit: &mut impl FnMut(u64, Event),
+    ) -> Option<u64> {
+        // A beat that starts at the same edge is first.
+        self.pass(at + 1, regs, flash, emit);
+        let Some(due) = self.video.beat_end() else {
+            return Some(at);
+        };
+        if due >= until {
+            return None;
+        }
+        self.edge(due, true, regs, flash, emit);
+        Some(due)
+    }
+}
+
 struct Pins<'a, E> {
     /// Present while the board has nothing to do before `until`.
     arrays: Option<Arrays<'a>>,
+    /// Present while the engine needs no visit before `until`.
+    beats: Option<Beats<'a>>,
     emit: &'a mut E,
     regs: &'a mut Registers,
     timing: Timing,
@@ -393,7 +481,14 @@ impl<E: FnMut(u64, Event)> Bus<ProcessorTime> for Pins<'_, E> {
         let clocks = if local {
             io_clocks(r.addr, r.data, r.kind)
         } else {
-            if self.held || self.regs.free > at {
+            if let (Some(beats), Some(arrays)) = (&mut self.beats, &self.arrays) {
+                let Some(edge) = beats.port(at, self.until, self.regs, arrays.flash, self.emit)
+                else {
+                    return Access::Posted;
+                };
+                start = edge;
+            }
+            if self.held || self.regs.free > start {
                 return Access::Posted;
             }
             let n = area(r.addr);
@@ -408,7 +503,7 @@ impl<E: FnMut(u64, Event)> Bus<ProcessorTime> for Pins<'_, E> {
             }
             if self.regs.area != 4 && usize::from(self.regs.area) != n {
                 let idle = port.idle[usize::from((self.wcr >> (8 + 2 * n)) & 3)];
-                start = at.max(self.regs.free + CLOCK * u64::from(idle));
+                start = start.max(self.regs.free + CLOCK * u64::from(idle));
             }
             self.regs.area = n.to_le_bytes()[0];
             2 + u16::from(port.waits[usize::from((self.wcr >> (2 * n)) & 3)])
@@ -483,7 +578,7 @@ impl Board {
         {
             return near;
         }
-        let mut next = self.horizon(last);
+        let (mut next, alone) = self.horizon(last);
         if stop == Stop::Dormant {
             next = next.min(self.wake());
         } else if self.cpu.now() < next && self.cpu.state().pending_transfers()[0].is_none() {
@@ -501,11 +596,16 @@ impl Board {
                     flash: &mut self.flash,
                     bank: self.video.bank(),
                 }),
+                held: !alone && (self.video.busy() || self.cpu.dma_retains_bus()),
+                beats: alone.then_some(Beats {
+                    video: &mut self.video,
+                    clocks: self.config.timing.dma_cycles,
+                    from: near,
+                }),
                 emit: &mut *emit,
                 timing: self.config.timing,
                 bcr2: self.cpu.state().peripherals.bcr2(),
                 wcr: self.cpu.state().peripherals.wcr(),
-                held: self.video.busy() || self.cpu.dma_retains_bus(),
                 until: next,
                 regs: &mut self.regs,
             };
@@ -514,29 +614,51 @@ impl Board {
             }
             next = next.min(self.transfer(0));
         }
-        next.max(near).next_multiple_of(CLOCK)
+        let next = next.max(near).next_multiple_of(CLOCK);
+        if alone {
+            let mut beats = Beats {
+                video: &mut self.video,
+                clocks: self.config.timing.dma_cycles,
+                from: near,
+            };
+            beats.pass(next, &self.regs, &self.flash, emit);
+        }
+        next
     }
 
     /// First work of the board after this edge, except what the CPU asks
-    /// for on the way. An early answer only costs a visit.
-    fn horizon(&self, last: u64) -> u64 {
+    /// for on the way. An early answer only costs a visit. Also whether the
+    /// video engine shares the port with the CPU alone until then, so that
+    /// its beats are no work.
+    fn horizon(&self, last: u64) -> (u64, bool) {
         let near = self.tick() + CLOCK;
-        let mut next = last
-            .min(self.flash.regs.next)
-            .min(self.video.deadline())
-            .min(self.transfer(0))
+        let start = near.max(self.regs.free);
+        let dmac = self
+            .cpu
+            .next_dma_start(near)
+            .unwrap_or(u64::MAX)
             .min(self.transfer(1));
-        if self.video.waiting() {
-            next = next.min(near.max(self.regs.free));
-        }
-        [
-            self.cpu.next_dma_start(near),
+        let next = [
+            self.video.capture_end(),
             self.cpu.next_sci_edge(),
             self.cpu.next_watchdog_event(),
         ]
         .into_iter()
         .flatten()
-        .fold(next, u64::min)
+        .fold(last, u64::min)
+        .min(self.flash.regs.next)
+        .min(self.transfer(0))
+        .min(dmac);
+        let alone = dmac == u64::MAX && !self.cpu.dma_retains_bus();
+        let video = if alone {
+            let clocks = self.config.timing.dma_cycles;
+            self.video.quiet_until(start, next, clocks)
+        } else if self.video.waiting() {
+            start
+        } else {
+            self.video.beat_end().unwrap_or(u64::MAX)
+        };
+        (next.min(video), alone)
     }
 
     /// Next beat of a granted transfer, or the first edge that can grant a
@@ -544,11 +666,10 @@ impl Board {
     fn transfer(&self, master: usize) -> u64 {
         match self.cpu.state().pending_transfers()[master] {
             Some(p) if p.granted => self.regs.slots[master].next_beat(self.tick()),
-            Some(_) if self.video.busy() => self.video.deadline(),
-            Some(p) => self
-                .regs
-                .free
-                .max(self.tick().max(p.req.request.edge) + CLOCK),
+            Some(p) => self.video.beat_end().unwrap_or_else(|| {
+                let asked = self.tick().max(p.req.request.edge);
+                self.regs.free.max(asked + CLOCK)
+            }),
             None => u64::MAX,
         }
     }
@@ -581,7 +702,7 @@ impl Board {
         }
         for kind in self
             .video
-            .complete(at, &self.flash, emit)
+            .complete(at, 0, &self.flash, emit)
             .into_iter()
             .flatten()
         {
@@ -598,6 +719,7 @@ impl Board {
         let inputs = self.regs.pins();
         let mut bus = Pins {
             arrays: None,
+            beats: None,
             emit: &mut *emit,
             regs: &mut self.regs,
             timing,
@@ -628,10 +750,10 @@ impl Board {
             self.cpu.run_dma_at(&mut bus, 1, limit, at);
         }
         let retained = self.cpu.dma_retains_bus();
-        let video_blocked =
-            bus.held || retained || bus.regs.free > at || (servicing_video && waiting);
-        if !video_blocked {
-            self.video.grant(at, timing.dma_cycles);
+        if !(tas || retained) {
+            let cpu_first = servicing_video && waiting;
+            self.video
+                .arbitrate(at, bus.regs.free, cpu_first, timing.dma_cycles);
         }
         bus.held = self.video.busy() || (retained && !tas);
         self.cpu.skip_to(at);

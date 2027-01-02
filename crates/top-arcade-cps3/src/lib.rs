@@ -362,12 +362,11 @@ impl Board {
                 at.next_multiple_of(CLOCK)
             }
             .min(until);
-            let phase = u64::from(self.regs.phase) + (next - at) * u64::from(CRYSTAL_HZ);
-            let periods = (phase - 1) / u64::from(GRID_HZ);
-            // The rest is in 1..=GRID_HZ. No line ends before the event.
-            self.regs.phase = u32::try_from(phase - periods * u64::from(GRID_HZ)).unwrap_or(1);
-            self.video.coast(u32::try_from(periods).unwrap_or(0));
-            self.audio.coast(periods);
+            // No line ends before the event.
+            let (periods, phase) = self.regs.crystal(next);
+            self.regs.phase = phase;
+            self.video.coast(periods);
+            self.audio.coast(u64::from(periods));
             self.regs.tick = next;
         }
     }
