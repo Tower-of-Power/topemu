@@ -3,8 +3,9 @@
 //! here run on the two boards with Holly.
 
 use super::{
-    Arcade, BoardId, NonZeroU64, P2_RAM_LO, P4_TCNT0, P4_TSTR, Sh4Asm, assemble_naomi_regions,
-    boot_from_ram_trampoline, cabinet, channel_2, free_clocks, run, run_balanced_beside_exact,
+    Arcade, ArcadeExt, BoardId, NonZeroU64, P2_RAM_LO, P4_TCNT0, P4_TSTR, Sh4Asm,
+    assemble_naomi_regions, boot_from_ram_trampoline, cabinet, channel_2, free_clocks, run,
+    run_balanced_beside_exact,
 };
 use alloc::vec::Vec;
 use top_arcade_naomi::io::CORE_PERIOD;
