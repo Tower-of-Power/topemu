@@ -4,7 +4,7 @@
 use crate::{
     Depth, Texture, VideoMemory, WIDTH,
     pixel::{LANES, Lanes},
-    vram::{PIXELS, index},
+    vram::index,
 };
 use core::array::from_fn;
 use top_state::pod_struct;
@@ -35,12 +35,14 @@ impl Cache {
         colours: [0; 256],
     };
 
-    pub(crate) fn valid(&self) -> bool {
+    /// Whether every tag is a place in a memory of `ROWS` lines.
+    pub(crate) fn valid<const ROWS: usize>(&self) -> bool {
+        let pixels = WIDTH * ROWS;
         self.tags
             .iter()
-            .all(|&tag| tag == EMPTY || ((tag as usize) < PIXELS && tag % 4 == 0))
+            .all(|&tag| tag == EMPTY || ((tag as usize) < pixels && tag % 4 == 0))
             && (self.palette_tag == EMPTY
-                || ((self.palette_tag as usize) < 2 * PIXELS && self.palette_tag % 16 == 0))
+                || ((self.palette_tag as usize) < 2 * pixels && self.palette_tag % 16 == 0))
     }
 
     pub(crate) fn flush_lines(&mut self) {
@@ -48,12 +50,16 @@ impl Cache {
     }
 
     /// Load the palette once at primitive setup. Returns half clocks spent.
-    pub(crate) fn select(&mut self, memory: &VideoMemory, texture: &Texture) -> u32 {
+    pub(crate) fn select<const ROWS: usize>(
+        &mut self,
+        memory: &VideoMemory<ROWS>,
+        texture: &Texture,
+    ) -> u32 {
         let (x, y) = texture.palette;
-        let base = index(x, y);
+        let base = index::<ROWS>(x, y);
         let (tag, count) = match texture.depth {
             Depth::Four => (base, 16),
-            Depth::Eight => (base + PIXELS, 256),
+            Depth::Eight => (base + WIDTH * ROWS, 256),
             Depth::Direct => return 0,
         };
         if self.palette_tag == tag as u32 {
@@ -61,7 +67,7 @@ impl Cache {
         }
         self.palette_tag = tag as u32;
         for (i, colour) in self.colours[..count].iter_mut().enumerate() {
-            *colour = memory.get(index(x + i as u32, y));
+            *colour = memory.get(index::<ROWS>(x + i as u32, y));
         }
         count as u32
     }
@@ -69,35 +75,39 @@ impl Cache {
     /// Reads the texels at the windowed coordinates that `coordinates` gives,
     /// in order, for a group of pixels at a time. Returns the half clocks spent
     /// on misses.
-    pub(crate) fn read(
+    pub(crate) fn read<const ROWS: usize>(
         &mut self,
-        memory: &VideoMemory,
+        memory: &VideoMemory<ROWS>,
         texture: &Texture,
         texels: &mut [u16],
         coordinates: impl FnMut() -> [Lanes; 2],
     ) -> u32 {
         match texture.depth {
-            Depth::Four => {
-                self.read_as::<2, 4>(memory, texture, texels, coordinates, |colours, word, u| {
-                    colours[usize::from(word >> ((u % 4) * 4) & 15)]
-                })
-            }
-            Depth::Eight => {
-                self.read_as::<1, 4>(memory, texture, texels, coordinates, |colours, word, u| {
-                    colours[usize::from(word >> ((u % 2) * 8) & 255)]
-                })
-            }
+            Depth::Four => self.read_as::<2, 4, ROWS>(
+                memory,
+                texture,
+                texels,
+                coordinates,
+                |colours, word, u| colours[usize::from(word >> ((u % 4) * 4) & 15)],
+            ),
+            Depth::Eight => self.read_as::<1, 4, ROWS>(
+                memory,
+                texture,
+                texels,
+                coordinates,
+                |colours, word, u| colours[usize::from(word >> ((u % 2) * 8) & 255)],
+            ),
             Depth::Direct => {
-                self.read_as::<0, 8>(memory, texture, texels, coordinates, |_, word, _| word)
+                self.read_as::<0, 8, ROWS>(memory, texture, texels, coordinates, |_, word, _| word)
             }
         }
     }
 
     /// The same for texels of which `1 << SHIFT` share a word of video
     /// memory, in a cache with `STRIDE` entries for a line.
-    fn read_as<const SHIFT: u32, const STRIDE: usize>(
+    fn read_as<const SHIFT: u32, const STRIDE: usize, const ROWS: usize>(
         &mut self,
-        memory: &VideoMemory,
+        memory: &VideoMemory<ROWS>,
         texture: &Texture,
         texels: &mut [u16],
         mut coordinates: impl FnMut() -> [Lanes; 2],
@@ -107,8 +117,9 @@ impl Cache {
         let mut work = 0;
         for texels in texels.chunks_mut(LANES) {
             let [u, v] = coordinates();
-            let places: [u32; LANES] =
-                from_fn(|i| index(x + u32::from(u[i] >> SHIFT), y + u32::from(v[i])) as u32);
+            let places: [u32; LANES] = from_fn(|i| {
+                index::<ROWS>(x + u32::from(u[i] >> SHIFT), y + u32::from(v[i])) as u32
+            });
             let slots: [u32; LANES] = from_fn(|i| {
                 let (line, column) = (places[i] / WIDTH as u32, places[i] % WIDTH as u32);
                 line * STRIDE as u32 + column / WORDS as u32 % STRIDE as u32

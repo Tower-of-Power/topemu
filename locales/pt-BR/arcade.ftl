@@ -420,6 +420,58 @@ option-arcade-shot-cabinet = Gabinete
 option-arcade-shot-cabinet-upright = Vertical
 # Context: Setting of an Irem DIP switch: table with a player on each side. Room: 28 characters.
 option-arcade-shot-cabinet-cocktail = Mesa
+# Context: Arcade DIP switch of an Irem game. Water ski racing game Tropical Angel. The setting gives the seconds for each of its courses. Room: 28 characters.
+option-arcade-angel-time = Tempo por percurso
+    .help = Vale na próxima inicialização.
+# Context: Setting of an Irem DIP switch: seconds for the courses, easiest first. Room: 28 characters.
+option-arcade-angel-time-180 = 180/160/140/120
+# Context: Setting of an Irem DIP switch: seconds for the courses, easiest first. Room: 28 characters.
+option-arcade-angel-time-160 = 160/140/120/100
+# Context: Setting of an Irem DIP switch: seconds for the courses, easiest first. Room: 28 characters.
+option-arcade-angel-time-140 = 140/120/100/80
+# Context: Setting of an Irem DIP switch: seconds for the courses, easiest first. Room: 28 characters.
+option-arcade-angel-time-120 = 120/100/100/80
+# Context: Arcade DIP switch of an Irem game. Water ski racing game Tropical Angel. Time that the player loses after a fall. Room: 28 characters.
+option-arcade-angel-crash = Segundos perdidos por queda
+    .help = Vale na próxima inicialização.
+# Context: Setting of an Irem DIP switch: seconds. Room: 28 characters.
+option-arcade-angel-crash-5 = 5 s
+# Context: Setting of an Irem DIP switch: seconds. Room: 28 characters.
+option-arcade-angel-crash-10 = 10 s
+# Context: Arcade DIP switch of an Irem game. Water ski racing game Tropical Angel. What plays during the race. Room: 28 characters.
+option-arcade-angel-sound = Som de fundo
+    .help = Vale na próxima inicialização.
+# Context: Setting of an Irem DIP switch: the engine of the boat. Room: 28 characters.
+option-arcade-angel-sound-motor = Motor da lancha
+# Context: Setting of an Irem DIP switch: a tune. Room: 28 characters.
+option-arcade-angel-sound-music = Música
+# Context: Arcade DIP switch of an Irem game. How many coins give how many credits. Room: 28 characters.
+option-arcade-angel-coinage = Fichas e créditos
+    .help = Vale na próxima inicialização.
+# Context: Setting of an Irem DIP switch: price of a credit. Room: 28 characters.
+option-arcade-angel-coinage-1c1 = 1 ficha, 1 crédito
+# Context: Setting of an Irem DIP switch: price of a credit. Room: 28 characters.
+option-arcade-angel-coinage-2c1 = 2 fichas, 1 crédito
+# Context: Setting of an Irem DIP switch: price of a credit. Room: 28 characters.
+option-arcade-angel-coinage-3c1 = 3 fichas, 1 crédito
+# Context: Setting of an Irem DIP switch: price of a credit. Room: 28 characters.
+option-arcade-angel-coinage-4c1 = 4 fichas, 1 crédito
+# Context: Setting of an Irem DIP switch: price of a credit. Room: 28 characters.
+option-arcade-angel-coinage-5c1 = 5 fichas, 1 crédito
+# Context: Setting of an Irem DIP switch: price of a credit. Room: 28 characters.
+option-arcade-angel-coinage-6c1 = 6 fichas, 1 crédito
+# Context: Setting of an Irem DIP switch: price of a credit. Room: 28 characters.
+option-arcade-angel-coinage-1c2 = 1 ficha, 2 créditos
+# Context: Setting of an Irem DIP switch: price of a credit. Room: 28 characters.
+option-arcade-angel-coinage-1c3 = 1 ficha, 3 créditos
+# Context: Setting of an Irem DIP switch: price of a credit. Room: 28 characters.
+option-arcade-angel-coinage-1c4 = 1 ficha, 4 créditos
+# Context: Setting of an Irem DIP switch: price of a credit. Room: 28 characters.
+option-arcade-angel-coinage-1c5 = 1 ficha, 5 créditos
+# Context: Setting of an Irem DIP switch: price of a credit. Room: 28 characters.
+option-arcade-angel-coinage-1c6 = 1 ficha, 6 créditos
+# Context: Setting of an Irem DIP switch: no coin is necessary. Room: 28 characters.
+option-arcade-angel-coinage-free = Jogo livre
 # Context: Atomiswave cabinet switch 1: the scan rate of the monitor. Room: 28 characters.
 option-arcade-sw1 = Monitor do Atomiswave
     .help = Frequência do sinal de vídeo na próxima inicialização.

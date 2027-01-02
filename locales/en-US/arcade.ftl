@@ -420,6 +420,58 @@ option-arcade-shot-cabinet = Cabinet
 option-arcade-shot-cabinet-upright = Upright
 # Context: Setting of an Irem DIP switch: table with a player on each side. Room: 28 characters.
 option-arcade-shot-cabinet-cocktail = Cocktail table
+# Context: Arcade DIP switch of an Irem game. Water ski racing game Tropical Angel. The setting gives the seconds for each of its courses. Room: 28 characters.
+option-arcade-angel-time = Time for each course
+    .help = On the next start.
+# Context: Setting of an Irem DIP switch: seconds for the courses, easiest first. Room: 28 characters.
+option-arcade-angel-time-180 = 180/160/140/120
+# Context: Setting of an Irem DIP switch: seconds for the courses, easiest first. Room: 28 characters.
+option-arcade-angel-time-160 = 160/140/120/100
+# Context: Setting of an Irem DIP switch: seconds for the courses, easiest first. Room: 28 characters.
+option-arcade-angel-time-140 = 140/120/100/80
+# Context: Setting of an Irem DIP switch: seconds for the courses, easiest first. Room: 28 characters.
+option-arcade-angel-time-120 = 120/100/100/80
+# Context: Arcade DIP switch of an Irem game. Water ski racing game Tropical Angel. Time that the player loses after a fall. Room: 28 characters.
+option-arcade-angel-crash = Seconds lost in a crash
+    .help = On the next start.
+# Context: Setting of an Irem DIP switch: seconds. Room: 28 characters.
+option-arcade-angel-crash-5 = 5 s
+# Context: Setting of an Irem DIP switch: seconds. Room: 28 characters.
+option-arcade-angel-crash-10 = 10 s
+# Context: Arcade DIP switch of an Irem game. Water ski racing game Tropical Angel. What plays during the race. Room: 28 characters.
+option-arcade-angel-sound = Background sound
+    .help = On the next start.
+# Context: Setting of an Irem DIP switch: the engine of the boat. Room: 28 characters.
+option-arcade-angel-sound-motor = Boat motor
+# Context: Setting of an Irem DIP switch: a tune. Room: 28 characters.
+option-arcade-angel-sound-music = Music
+# Context: Arcade DIP switch of an Irem game. How many coins give how many credits. Room: 28 characters.
+option-arcade-angel-coinage = Coinage
+    .help = On the next start.
+# Context: Setting of an Irem DIP switch: price of a credit. Room: 28 characters.
+option-arcade-angel-coinage-1c1 = 1 coin, 1 credit
+# Context: Setting of an Irem DIP switch: price of a credit. Room: 28 characters.
+option-arcade-angel-coinage-2c1 = 2 coins, 1 credit
+# Context: Setting of an Irem DIP switch: price of a credit. Room: 28 characters.
+option-arcade-angel-coinage-3c1 = 3 coins, 1 credit
+# Context: Setting of an Irem DIP switch: price of a credit. Room: 28 characters.
+option-arcade-angel-coinage-4c1 = 4 coins, 1 credit
+# Context: Setting of an Irem DIP switch: price of a credit. Room: 28 characters.
+option-arcade-angel-coinage-5c1 = 5 coins, 1 credit
+# Context: Setting of an Irem DIP switch: price of a credit. Room: 28 characters.
+option-arcade-angel-coinage-6c1 = 6 coins, 1 credit
+# Context: Setting of an Irem DIP switch: price of a credit. Room: 28 characters.
+option-arcade-angel-coinage-1c2 = 1 coin, 2 credits
+# Context: Setting of an Irem DIP switch: price of a credit. Room: 28 characters.
+option-arcade-angel-coinage-1c3 = 1 coin, 3 credits
+# Context: Setting of an Irem DIP switch: price of a credit. Room: 28 characters.
+option-arcade-angel-coinage-1c4 = 1 coin, 4 credits
+# Context: Setting of an Irem DIP switch: price of a credit. Room: 28 characters.
+option-arcade-angel-coinage-1c5 = 1 coin, 5 credits
+# Context: Setting of an Irem DIP switch: price of a credit. Room: 28 characters.
+option-arcade-angel-coinage-1c6 = 1 coin, 6 credits
+# Context: Setting of an Irem DIP switch: no coin is necessary. Room: 28 characters.
+option-arcade-angel-coinage-free = Free play
 # Context: Atomiswave cabinet switch 1: the scan rate of the monitor. Room: 28 characters.
 option-arcade-sw1 = Atomiswave monitor
     .help = Video signal rate on the next start.

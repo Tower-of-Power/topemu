@@ -420,6 +420,58 @@ option-arcade-shot-cabinet = Mueble
 option-arcade-shot-cabinet-upright = Vertical
 # Context: Setting of an Irem DIP switch: table with a player on each side. Room: 28 characters.
 option-arcade-shot-cabinet-cocktail = De mesa
+# Context: Arcade DIP switch of an Irem game. Water ski racing game Tropical Angel. The setting gives the seconds for each of its courses. Room: 28 characters.
+option-arcade-angel-time = Tiempo por recorrido
+    .help = Se aplica en el próximo inicio.
+# Context: Setting of an Irem DIP switch: seconds for the courses, easiest first. Room: 28 characters.
+option-arcade-angel-time-180 = 180/160/140/120
+# Context: Setting of an Irem DIP switch: seconds for the courses, easiest first. Room: 28 characters.
+option-arcade-angel-time-160 = 160/140/120/100
+# Context: Setting of an Irem DIP switch: seconds for the courses, easiest first. Room: 28 characters.
+option-arcade-angel-time-140 = 140/120/100/80
+# Context: Setting of an Irem DIP switch: seconds for the courses, easiest first. Room: 28 characters.
+option-arcade-angel-time-120 = 120/100/100/80
+# Context: Arcade DIP switch of an Irem game. Water ski racing game Tropical Angel. Time that the player loses after a fall. Room: 28 characters.
+option-arcade-angel-crash = Segundos por caída
+    .help = Se aplica en el próximo inicio.
+# Context: Setting of an Irem DIP switch: seconds. Room: 28 characters.
+option-arcade-angel-crash-5 = 5 s
+# Context: Setting of an Irem DIP switch: seconds. Room: 28 characters.
+option-arcade-angel-crash-10 = 10 s
+# Context: Arcade DIP switch of an Irem game. Water ski racing game Tropical Angel. What plays during the race. Room: 28 characters.
+option-arcade-angel-sound = Sonido de fondo
+    .help = Se aplica en el próximo inicio.
+# Context: Setting of an Irem DIP switch: the engine of the boat. Room: 28 characters.
+option-arcade-angel-sound-motor = Motor de lancha
+# Context: Setting of an Irem DIP switch: a tune. Room: 28 characters.
+option-arcade-angel-sound-music = Música
+# Context: Arcade DIP switch of an Irem game. How many coins give how many credits. Room: 28 characters.
+option-arcade-angel-coinage = Monedas y créditos
+    .help = Se aplica en el próximo inicio.
+# Context: Setting of an Irem DIP switch: price of a credit. Room: 28 characters.
+option-arcade-angel-coinage-1c1 = 1 moneda, 1 crédito
+# Context: Setting of an Irem DIP switch: price of a credit. Room: 28 characters.
+option-arcade-angel-coinage-2c1 = 2 monedas, 1 crédito
+# Context: Setting of an Irem DIP switch: price of a credit. Room: 28 characters.
+option-arcade-angel-coinage-3c1 = 3 monedas, 1 crédito
+# Context: Setting of an Irem DIP switch: price of a credit. Room: 28 characters.
+option-arcade-angel-coinage-4c1 = 4 monedas, 1 crédito
+# Context: Setting of an Irem DIP switch: price of a credit. Room: 28 characters.
+option-arcade-angel-coinage-5c1 = 5 monedas, 1 crédito
+# Context: Setting of an Irem DIP switch: price of a credit. Room: 28 characters.
+option-arcade-angel-coinage-6c1 = 6 monedas, 1 crédito
+# Context: Setting of an Irem DIP switch: price of a credit. Room: 28 characters.
+option-arcade-angel-coinage-1c2 = 1 moneda, 2 créditos
+# Context: Setting of an Irem DIP switch: price of a credit. Room: 28 characters.
+option-arcade-angel-coinage-1c3 = 1 moneda, 3 créditos
+# Context: Setting of an Irem DIP switch: price of a credit. Room: 28 characters.
+option-arcade-angel-coinage-1c4 = 1 moneda, 4 créditos
+# Context: Setting of an Irem DIP switch: price of a credit. Room: 28 characters.
+option-arcade-angel-coinage-1c5 = 1 moneda, 5 créditos
+# Context: Setting of an Irem DIP switch: price of a credit. Room: 28 characters.
+option-arcade-angel-coinage-1c6 = 1 moneda, 6 créditos
+# Context: Setting of an Irem DIP switch: no coin is necessary. Room: 28 characters.
+option-arcade-angel-coinage-free = Juego gratis
 # Context: Atomiswave cabinet switch 1: the scan rate of the monitor. Room: 28 characters.
 option-arcade-sw1 = Monitor Atomiswave
     .help = Frecuencia de la señal de vídeo en el próximo inicio.

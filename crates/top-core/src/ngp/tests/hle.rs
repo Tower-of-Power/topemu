@@ -4,7 +4,7 @@
 
 use super::*;
 use alloc::vec;
-use top_cart::ngp::{Evidence, Timing};
+use top_cart::ngp::{Density, Evidence, FlashSave, Timing};
 use top_ngp::hle::{CALL_STUB_BASE, CALL_STUB_STRIDE, HleState};
 use top_state::Stateful;
 
@@ -221,6 +221,87 @@ fn hle_flash_erase_and_write_persist_in_flash_save() {
     assert_eq!(s.ngp_peek(0x27_a001), 0x99);
     let save = s.ngp_flash_save().expect("cartridge has a flash save");
     assert!(!save.records.is_empty());
+}
+
+/// The case of a 512 KiB dump of an 8 Mbit cartridge: its save blocks are in
+/// the half the dump omits.
+#[test]
+fn hle_save_blocks_above_a_512_kib_dump_survive_a_save_and_a_load() {
+    // One BIOS call: LDF 3, W = call, A = chip 0, then the other arguments.
+    let erase = |block: u8| vec![0x17, 0x03, 0x20, 0x08, 0x21, 0x00, 0x22, block, 0xf9];
+    let write = |to: u32| {
+        let mut call = vec![0x17, 0x03, 0x20, 0x06, 0x21, 0x00, 0x31, 0x01, 0x00];
+        call.extend([0x43, 0x00, 0x42, 0x00, 0x00, 0x42]); // XHL = $4200, XDE = to
+        call.extend(to.to_le_bytes());
+        call.push(0xf9);
+        call
+    };
+    let program = [
+        // Zero bytes first, so that only an erase can give the later values.
+        write(0xf_8000),
+        write(0xf_a000),
+        vec![0xf1, 0x00, 0x42, 0x00, 0x42],
+        vec![0xf1, 0x01, 0x42, 0x00, 0x99],
+        erase(16),
+        write(0xf_8000),
+        erase(17),
+        write(0xf_a000),
+        vec![0xf1, 0x00, 0x40, 0x00, 0xaa, 0x68, 0xfe],
+    ]
+    .concat();
+    let cart = |density| {
+        let mut cart = hle_cart(0x10, &program);
+        let chip = top_cart::ngp::Chip::toshiba(density);
+        cart.evidence = Evidence::Explicit([Some(chip), None]);
+        cart
+    };
+    let boot = |density, save: Option<&FlashSave>| {
+        System::ngp_boot_hle_saved(
+            Model::Ngpc,
+            cart(density),
+            &Start::FIXED,
+            save,
+            NonZeroU64::MIN,
+        )
+    };
+    let mut s = boot(Density::Mbit8, None).unwrap();
+    run(&mut s, 65_536);
+    assert_eq!(s.ngp_peek(0x4000), 0xaa);
+    assert_eq!(s.ngp_registers().banks[3][0] & 0xff, 0x00);
+    let held = |s: &System<Ngp>| {
+        let array = s.machine().memory.flash[0].as_ref().unwrap().bytes();
+        [0xf_8000, 0xf_8001, 0xf_8100, 0xf_a000, 0xf_a001, 0xf_a100].map(|at| array[at])
+    };
+    let want = [0x42, 0x99, 0xff, 0x42, 0x99, 0xff];
+    assert_eq!(held(&s), want);
+
+    // The durable save holds these two blocks and no other.
+    let save = s.ngp_flash_save().unwrap();
+    let blocks: Vec<_> = save.records.iter().map(|r| (r.chip, r.block)).collect();
+    assert_eq!(blocks, [(0, 16), (0, 17)]);
+    let (profile, identity) = cart(Density::Mbit8).save_identity().unwrap();
+    let decoded = FlashSave::from_body(&save.to_body(), &identity, &profile).unwrap();
+    let mut again = boot(Density::Mbit8, Some(&decoded)).unwrap();
+    assert_eq!(held(&again), want);
+
+    // A state holds them too.
+    let mut fresh = boot(Density::Mbit8, None).unwrap();
+    assert_ne!(held(&fresh), want);
+    fresh
+        .load_ngp_positional(&snapshot(&s), &mut fresh.state_scratch())
+        .unwrap();
+    assert_eq!(held(&fresh), want);
+    run(&mut again, 65_536);
+    assert_eq!(held(&again), want);
+
+    // The same dump on a 4 Mbit chip is another machine: its states carry
+    // another identity, and the save is refused.
+    let small = boot(Density::Mbit4, None).unwrap();
+    assert_ne!(small.ngp_state_identity().0, s.ngp_state_identity().0);
+    assert_eq!(
+        boot(Density::Mbit4, Some(&decoded)).err(),
+        Some(BootError::Flash)
+    );
 }
 
 #[test]

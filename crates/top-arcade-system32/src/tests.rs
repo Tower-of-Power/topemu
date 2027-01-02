@@ -1099,13 +1099,14 @@ fn work_ahead_of_the_sound_side_is_taken_back() {
     write_byte(&mut code, 0xc0_001c, 6);
     code.extend([0x13, 0x80, 0xf4, 0, 0, 4, 0, 0xf4, 0, 0, 4, 0]);
     let head = u32::try_from(code.len()).unwrap();
-    // Counters of every width in work RAM and in the sprite list, and copies
-    // between them. To do any of it twice shows. Few steps reach memory that
-    // the beam or the sound CPU looks at.
+    // Counters of every width in work RAM, in the sprite list and in pages of
+    // video RAM that are seldom shown, and copies between them. To do any of
+    // it twice shows. Few steps reach memory that the beam or the sound CPU
+    // looks at.
     for _ in 0..1500 {
         let [kind, lo, hi, byte] = noise().to_le_bytes();
         let offset = u32::from(lo) | u32::from(hi & 1) << 8;
-        let own = [0x20_8000, 0x41_0000][usize::from(hi >> 7)] + offset;
+        let own = [0x20_8000, 0x30_8000, 0x41_0000][usize::from(hi >> 1) % 3] + offset;
         match kind {
             0..=159 => {
                 code.extend([[0xd8, 0xda, 0xdc][usize::from(byte % 3)], 0xf3]);
@@ -1146,6 +1147,12 @@ fn work_ahead_of_the_sound_side_is_taken_back() {
     }
     assert!(replies > 60, "{replies}");
     assert!(back > 20, "{back}");
+    // Writes of every width in every memory were among those taken back.
+    let mut kinds = [[0; 3]; 3];
+    for (address, bytes) in &boards[0].sys.hw.lag.undone {
+        kinds[(address >> 20) as usize - 2][bytes.trailing_zeros() as usize] += 1;
+    }
+    assert!(kinds.as_flattened().iter().all(|&n| n > 5), "{kinds:?}");
 }
 
 /// A sound program that polls in the loop `wait`, works for a moment and
