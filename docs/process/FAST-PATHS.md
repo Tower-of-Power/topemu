@@ -117,6 +117,11 @@ compares the states between lines. `slices_share_cd_memory_like_the_serial_path`
 compares them while the Sub CPU, the stamp job and a CDC DMA use the same
 memory, and goes on from Files written inside an access.
 
+The slices let Sub run through the steps of a stamp job up to the earliest edge
+at which the job can end. Each Sub cycle in Word RAM and each access of a stamp
+register first brings the job up to date, so Sub sees the same steps. Build
+`be68c2237` has this and gives the same results in the four scenes of the table.
+
 The selector reuses these schedules unchanged. For new optimisations,
 follow ADR-0076 §7.4 and compare the same inputs against the model.
 

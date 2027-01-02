@@ -503,6 +503,28 @@ impl Graphics {
         }
     }
 
+    /// Earliest edge at which the job can write its last word. `None` under the
+    /// same condition as [`Self::deadline`]. Registers are fixed during a job,
+    /// so the number of operations left is known. An operation takes at least
+    /// one [`BEAT`], and only the arbitration of Word RAM makes it later.
+    pub fn earliest_finish(self, owns_2m: bool, profile: WordRamProfile) -> Option<u64> {
+        let job = self.job?;
+        let next = self.deadline(owns_2m, profile)?;
+        let lead = u64::from(self.offset % 4);
+        let (width, dot) = (u64::from(self.width), u64::from(job.dot));
+        // Four vector words, two reads for each dot, one write for each group.
+        let line = 4 + 2 * width + (lead + width).div_ceil(4);
+        let groups = (lead + dot) / 4;
+        let done = match job.phase {
+            Phase::Vector => u64::from(job.vector_word),
+            Phase::Map => 4 + 2 * dot + groups,
+            Phase::Art => 5 + 2 * dot + groups,
+            Phase::Store => 6 + 2 * dot + groups,
+        };
+        let left = u64::from(self.remaining) * line - done - u64::from(job.granted);
+        Some(next.saturating_add(left * BEAT))
+    }
+
     /// Earliest edge at which a beat can end. `None` under the same condition
     /// as [`Self::deadline`].
     pub fn next_effect(self, owns_2m: bool, profile: WordRamProfile) -> Option<u64> {
@@ -859,4 +881,67 @@ fn cell_byte(x: u32, y: u32, cells: u32) -> u32 {
 
 fn step(coordinate: u32, delta: u16) -> u32 {
     coordinate.wrapping_add_signed(i32::from(i16::from_be_bytes(delta.to_be_bytes()))) & 0x00ff_ffff
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Graphics, Job};
+    use crate::word::WordRamProfile;
+    use top_state::{MemBlock, MemClass, MemId};
+
+    /// Runs a job step by step. The bound never comes after the real end, and
+    /// it is the real end when nothing delays Word RAM.
+    fn check(offset: u16, width: u16, lines: u16, profile: WordRamProfile) {
+        let mut ram = MemBlock::new(
+            MemId {
+                path: *b"WDT ",
+                key: 1,
+            },
+            MemClass::Volatile,
+            0x4_0000,
+        );
+        let mut g = Graphics {
+            image_base: 0x400,
+            offset,
+            width,
+            remaining: lines,
+            job: Some(Job {
+                next: 16,
+                ..Job::default()
+            }),
+            ..Graphics::POWER
+        };
+        assert_eq!(g.earliest_finish(false, profile), None);
+        let mut bounds = alloc::vec::Vec::new();
+        let end = loop {
+            let edge = g.deadline(true, profile).unwrap();
+            bounds.push(g.earliest_finish(true, profile).unwrap());
+            if g.occupied_until() != Some(edge) {
+                g.grant(edge, None, false).unwrap();
+            } else if g.effect(&mut ram, 0, false).unwrap().finished {
+                break edge;
+            }
+        };
+        assert!(bounds.is_sorted() && bounds.last() == Some(&end));
+        if profile.refresh_busy == 0 {
+            assert_eq!(bounds[0], end, "offset {offset}, {width} dots");
+        }
+        assert_eq!(g.earliest_finish(true, profile), None);
+    }
+
+    #[test]
+    fn earliest_finish_never_comes_after_the_last_word() {
+        let free = WordRamProfile {
+            refresh_busy: 0,
+            ..WordRamProfile::default()
+        };
+        for offset in 0..8 {
+            for width in [1, 2, 3, 4, 5, 7, 8, 9, 31, 64, 511] {
+                for lines in 1..4 {
+                    check(offset, width, lines, free);
+                    check(offset, width, lines, WordRamProfile::default());
+                }
+            }
+        }
+    }
 }
