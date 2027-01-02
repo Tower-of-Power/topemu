@@ -4,6 +4,8 @@
 //! rates is the number of subdivisions of a single crystal period.
 //! A countdown therefore fits even for the longest 12-bit timer.
 
+use alloc::vec::Vec;
+
 use crate::{AUDIO_HZ, DOT_HZ, Event, HEIGHT, Hardware, MASTER_HZ, WIDTH, watch::Watch};
 use top_state::Pod;
 
@@ -108,6 +110,12 @@ pub(super) struct Lag {
     pub wake: u64,
     /// First tick at which the sound CPU could raise source 2.
     pub reply: u64,
+    /// The same tick if the sound side stays before that port write, and the
+    /// main CPU was taken back to it.
+    pub held: u64,
+    /// The bytes under the writes of the main CPU ahead of the sound side,
+    /// oldest first: address, count and data. Empty at every public cut.
+    pub old: Vec<(u32, u8, u64)>,
     /// The waiting loops of the sound CPU.
     pub watch: Watch,
 }
@@ -131,6 +139,7 @@ impl Hardware {
             field: tick,
             sound: tick,
             edge: tick / 4,
+            old: core::mem::take(&mut self.lag.old),
             ..Lag::default()
         };
         self.sound.stand_at(tick / 24);

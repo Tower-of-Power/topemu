@@ -411,10 +411,20 @@ fn window_clips_and_outside_color_follows_neg() {
 #[test]
 fn background_control_modes() {
     let mut rig = k1();
-    for (control, expected) in [(0x80 | 3, 3), (3, 3), (0x40 | 3, 0), (0xc0 | 3, 0)] {
+    assert_eq!(rig.frame()[5][5], 0, "the reset value is not enabled");
+    for (control, expected) in [(0x80 | 3, 3), (3, 0), (0x40 | 3, 0), (0xc0 | 3, 0)] {
         rig.write(0x118, control);
         assert_eq!(rig.frame()[5][5], expected, "control {control:02x}");
     }
+    let mut rig = Rig::new(Kind::K2ge);
+    rig.word(0x3e0 + 2 * 3, 0x0345);
+    for (control, expected) in [(0x80 | 3, 0x345), (3, 0x345), (0x40 | 3, 0), (0xc0 | 3, 0)] {
+        rig.write(0x118, control);
+        assert_eq!(rig.frame()[5][5], expected, "K2GE control {control:02x}");
+    }
+    rig.write(0x7e2, 0x80);
+    rig.write(0x118, 3);
+    assert_eq!(rig.frame()[5][5], 0x345, "compatibility mode, control 00");
 }
 
 #[test]

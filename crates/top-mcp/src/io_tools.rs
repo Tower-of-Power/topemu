@@ -261,6 +261,9 @@ pub(crate) fn open_with(
     if let Some(av) = av {
         value["av"] = av;
     }
+    if let Some(profile) = session.machine.execution_profile() {
+        value["execution_profile"] = profile.key().into();
+    }
     match &session.machine {
         Backend::Native(port) => port.describe(&mut value),
         Backend::Mame(reference) => reference.describe(&mut value),
@@ -377,6 +380,9 @@ pub(crate) fn info(server: &mut Server, _: &Args) -> Result<Output> {
             .collect::<Vec<_>>(),
         "status": session.status(),
     });
+    if let Some(profile) = session.machine.execution_profile() {
+        value["execution_profile"] = profile.key().into();
+    }
     match &session.machine {
         Backend::Native(port) => port.describe(&mut value),
         Backend::Mame(reference) => reference.describe(&mut value),

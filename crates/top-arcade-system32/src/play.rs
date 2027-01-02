@@ -19,7 +19,8 @@
 //!    the interrupt controller and source 2 of the main CPU. The sound side
 //!    first hears everything before the present tick when the main CPU
 //!    touches one of them. It also does so before a strobe that could see
-//!    source 2, which takes a Z80 port write at least four clocks long.
+//!    source 2, which takes a Z80 port write at least four clocks long, or
+//!    guard 7 holds.
 //! 3. The sound side itself stops at each PCM frame, each output sample and
 //!    each FM slot that can change the interrupt of FM A. Before a Z80 port
 //!    write it goes back to the model, clock by clock, because the write can
@@ -45,13 +46,33 @@
 //!    sound side the Z80 comes to the present tick as ever, so neither CPU
 //!    writes into the past of the other. Such a write, a write to the reset
 //!    and bank latch and the end of the run also end the proof.
+//! 7. If source 2 is open, the main CPU still works in the memory of guard 4
+//!    for up to `AHEAD` ticks before the sound side follows (`ahead`). The
+//!    sound side cannot see that work. It follows up to the last tick before
+//!    the next strobe, or stays before the port write that raises source 2.
+//!    In the second case the strobes after that write are taken back, and the
+//!    CPU works again up to the write only. Nothing else has to be undone:
+//!    the run ends before the first access outside that memory, so it reads
+//!    nothing with an effect, and `bus::Ahead` is its only way to write. That
+//!    notes the old bytes of each write. The CPU gets its whole saved state
+//!    back. Both happen inside one call, so no cut, no device and no other
+//!    guard ever meets a CPU that is ahead.
 
-use crate::{Board, Event, Hardware, bus::Ear};
-use top_v60::V60;
+use core::mem::take;
+
+use crate::{
+    Board, Event, Hardware,
+    bus::{Ahead, Ear},
+};
+use top_state::Stateful;
+use top_v60::{Direct, V60};
 use top_z80::Z80;
 
 /// Longest turn of a waiting loop, in strobes.
 const LONGEST: u64 = 256;
+/// How far the main CPU works ahead of the sound side, in ticks. Longer runs
+/// save meetings, and lose more when source 2 rises.
+const AHEAD: u64 = 2048;
 
 struct Sound<'a, F> {
     cpu: &'a mut Z80,
@@ -111,7 +132,7 @@ impl Hardware {
     }
 
     /// Let the main CPU work in its own memory from the strobe at `tick` and
-    /// return the ticks that passed. See guard 4.
+    /// return the ticks that passed. See guards 4 and 7.
     fn private<F: FnMut(u64, [i16; 2])>(
         &mut self,
         cpu: &mut V60,
@@ -119,21 +140,67 @@ impl Hardware {
         tick: u64,
     ) -> u64 {
         let wake = self.lag.wake;
-        let stop = if self.open() {
+        if self.open() && tick > self.lag.reply {
+            self.clock.tick = tick;
+            sound.hear(self);
+        }
+        let sure = if self.open() {
             wake.min(self.lag.reply + 1)
         } else {
             wake
         };
-        if stop <= tick {
-            return 0;
-        }
-        cpu.set_int(self.vector().is_some());
-        let passed = 2 * cpu.run(self, (stop - tick).div_ceil(2));
+        let far = wake.min(tick + AHEAD);
+        let passed = if sure < far && self.lag.reply != self.lag.held {
+            self.ahead(cpu, sound, tick, far)
+        } else {
+            self.work(cpu, tick, sure)
+        };
         if cpu.looping() && tick + passed < wake {
             passed + self.wait(cpu, sound, tick + passed)
         } else {
             passed
         }
+    }
+
+    /// Transfers of the main CPU from the strobe at `tick` to before `stop`.
+    fn work(&mut self, cpu: &mut V60, tick: u64, stop: u64) -> u64 {
+        cpu.set_int(self.vector().is_some());
+        2 * cpu.run(self, stop.saturating_sub(tick).div_ceil(2))
+    }
+
+    /// The same before the sound side has come that far. See guard 7.
+    fn ahead<F: FnMut(u64, [i16; 2])>(
+        &mut self,
+        cpu: &mut V60,
+        sound: &mut Sound<'_, F>,
+        tick: u64,
+        stop: u64,
+    ) -> u64 {
+        cpu.set_int(self.vector().is_some());
+        let start = cpu.snapshot();
+        let mut old = take(&mut self.lag.old);
+        let mut memory = Ahead {
+            hw: self,
+            old: &mut old,
+        };
+        let mut passed = 2 * cpu.run(&mut memory, (stop - tick).div_ceil(2));
+        // A strobe at the tick of the port write still comes before it.
+        let last = (tick + passed).saturating_sub(2);
+        if passed != 0 && last > self.lag.reply {
+            self.clock.tick = tick;
+            self.hear(sound.cpu, last + 1, true, &mut sound.emit);
+            if last > self.lag.reply {
+                self.lag.held = self.lag.reply;
+                cpu.load_scalars(&start);
+                for &(address, bytes, data) in old.iter().rev() {
+                    assert!(Direct::write(self, address, bytes, data));
+                }
+                passed = self.work(cpu, tick, self.lag.reply + 1);
+            }
+        }
+        old.clear();
+        self.lag.old = old;
+        passed
     }
 
     /// Let whole turns of a waiting loop pass from the strobe at `tick` and

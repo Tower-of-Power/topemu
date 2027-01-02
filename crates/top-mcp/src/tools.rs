@@ -256,7 +256,7 @@ const SESSION_NAME: Param = Param::new(
 const OPTIONS: Param = Param::new(
     "options",
     Kind::Any,
-    "Core options applied on load. Set odyssey2.model to odyssey2 (NTSC), g7000 (PAL), c52 or brazil. Example {\"neogeo_board\": \"aes\"}.",
+    "Core options applied on load. Set odyssey2.model to odyssey2 (NTSC), g7000 (PAL), c52 or brazil. Example {\"neogeo_board\": \"aes\"}. execution_profile.<system> takes exact, play or fast. A value that the game does not offer is refused, and the refusal lists the ones it offers.",
 );
 
 const MOVIE: Param = Param::new("path", Kind::Text, "The .topmovie file.")
