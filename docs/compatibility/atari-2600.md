@@ -27,9 +27,8 @@ automated run. It does **not** mean that a game was played to the end.
   ([games#65](https://github.com/Tower-of-Power/games/issues/65)). The light-gun shots of
   Sentinel land above the aim
   ([games#64](https://github.com/Tower-of-Power/games/issues/64)).
-- **Play not confirmed.** Artillery Duel, Berenstain Bears, Fireball, Space Shuttle and
-  World End did not answer the test input, and Secret Quest did not leave its title
-  screen. Their picture is the same as the reference.
+- **Play not confirmed.** Berenstain Bears does not answer the controls. It probably needs
+  the Kid Vid too. Its picture is the same as the reference.
 - **Speed.** On an Intel N100, with build `752e31494`, 99% of the fields of each of the
   559 measured games took less than 8 ms. The limit is 16.7 ms at 60 Hz and 20 ms at
   50 Hz. In 22 games, 1 to 14 of the 3,600 fields went above the limit. In two more runs,
