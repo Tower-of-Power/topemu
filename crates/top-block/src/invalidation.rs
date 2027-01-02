@@ -24,7 +24,9 @@
 //!    lookup with the same address bits found, and takes it only if that slot
 //!    still holds exactly this key. The ordered index answers otherwise. So
 //!    removing a block needs no change to the hints, and they change neither
-//!    the result nor the eviction order.
+//!    the result nor the eviction order. [`BlockCache::get_recent`] asks the
+//!    hint alone. What it gives is exact, and what it does not give can still be
+//!    in the cache.
 //! 6. **Transient only.** Nothing in this module enters `top-state` or
 //!    savestate hashes.
 //!
@@ -32,7 +34,7 @@
 //!
 //! - `docs/adr/0095-foundation-b-block-execution-and-lockstep.md` §3
 
-use alloc::collections::BTreeMap;
+use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::vec;
 use alloc::vec::Vec;
 
@@ -432,8 +434,9 @@ pub struct CacheStats {
 /// No slot: the end of the eviction order.
 const NO_SLOT: usize = usize::MAX;
 
-/// Upper bound of the hint table.
-const MAX_HINTS: usize = 4096;
+/// Upper bound of the hint table: 64 KiB. Below it there is one hint for each
+/// block that fits in the cache.
+const MAX_HINTS: usize = 1 << 14;
 
 #[derive(Clone, Debug)]
 struct CacheEntry<V> {
@@ -462,7 +465,9 @@ pub struct BlockCache<V> {
     /// length is a power of two.
     hints: Vec<u32>,
     page_index: BTreeMap<u64, Vec<BlockKey>>,
-    asid_index: BTreeMap<u16, Vec<BlockKey>>,
+    /// One address space can hold every block of the cache, so taking out one
+    /// key must not walk the others.
+    asid_index: BTreeMap<u16, BTreeSet<BlockKey>>,
     stats: CacheStats,
     log_removals: bool,
     removed: Vec<V>,
@@ -563,6 +568,27 @@ impl<V> BlockCache<V> {
         self.slots[slot].as_ref().map(|entry| &entry.value)
     }
 
+    /// Looks up the block for an address, a mode and an address space without
+    /// its epoch, and counts a find as a use. It tries only the slot of the last
+    /// lookup with the same address bits, so `None` can also mean that the block
+    /// has to be looked up with its full key.
+    ///
+    /// Every method here that raises an epoch of the tracker takes out the
+    /// blocks that it makes stale. So what is in the cache is valid, as long as
+    /// its owner changes the tracker through these methods only.
+    #[inline]
+    pub fn get_recent(&mut self, pc: u64, mode: u32, asid: u16) -> Option<(&BlockKey, &V)> {
+        let slot = self.hints[self.hint_index(pc)] as usize;
+        let entry = self.slots.get(slot)?.as_ref()?;
+        if !entry.key.matches_context(pc, mode, asid) {
+            return None;
+        }
+        self.count_use(slot);
+        self.slots[slot]
+            .as_ref()
+            .map(|entry| (&entry.key, &entry.value))
+    }
+
     /// Mutable version of [`Self::peek`].
     pub fn peek_mut(&mut self, key: &BlockKey) -> Option<&mut V> {
         let slot = self.slot_of(key)?;
@@ -612,7 +638,7 @@ impl<V> BlockCache<V> {
         for page in span.pages() {
             self.page_index.entry(page).or_default().push(key);
         }
-        self.asid_index.entry(key.asid).or_default().push(key);
+        self.asid_index.entry(key.asid).or_default().insert(key);
         self.stats.insertions = self.stats.insertions.saturating_add(1);
         evicted
     }
@@ -813,17 +839,17 @@ impl<V> BlockCache<V> {
         }
     }
 
-    /// Place of `key` in the hint table. Instructions have two or four bytes,
+    /// Place of `pc` in the hint table. Instructions have two or four bytes,
     /// so the lowest bit says nothing.
     #[allow(clippy::cast_possible_truncation)]
-    fn hint_index(&self, key: &BlockKey) -> usize {
-        (((key.pc >> 1) ^ (key.pc >> 13)) as usize) & (self.hints.len() - 1)
+    fn hint_index(&self, pc: u64) -> usize {
+        (((pc >> 1) ^ (pc >> 13)) as usize) & (self.hints.len() - 1)
     }
 
     /// The slot that holds `key`, without leaving a trace.
     #[inline]
     fn slot_of(&self, key: &BlockKey) -> Option<usize> {
-        let hint = self.hints[self.hint_index(key)] as usize;
+        let hint = self.hints[self.hint_index(key.pc)] as usize;
         if let Some(Some(entry)) = self.slots.get(hint)
             && entry.key == *key
         {
@@ -839,14 +865,20 @@ impl<V> BlockCache<V> {
             self.stats.misses = self.stats.misses.saturating_add(1);
             return None;
         };
-        self.stats.hits = self.stats.hits.saturating_add(1);
-        let index = self.hint_index(key);
+        let index = self.hint_index(key.pc);
         self.hints[index] = u32::try_from(slot).unwrap_or(u32::MAX);
+        self.count_use(slot);
+        Some(slot)
+    }
+
+    /// Counts a find in `slot` and ranks it as the last use.
+    #[inline]
+    fn count_use(&mut self, slot: usize) {
+        self.stats.hits = self.stats.hits.saturating_add(1);
         if self.policy == EvictionPolicy::Lru && slot != self.newest {
             self.unlink(slot);
             self.append(slot);
         }
-        Some(slot)
     }
 
     /// Takes `key` out of its slot, the index and the eviction order.
@@ -921,7 +953,7 @@ impl<V> BlockCache<V> {
     fn remove_from_asid_index(&mut self, key: BlockKey) {
         let mut remove_bucket = false;
         if let Some(keys) = self.asid_index.get_mut(&key.asid) {
-            keys.retain(|&k| k != key);
+            keys.remove(&key);
             remove_bucket = keys.is_empty();
         }
         if remove_bucket {
@@ -1005,7 +1037,10 @@ mod tests {
     }
 
     /// Drives a cache and [`ListCache`] with the same calls. Few addresses share
-    /// the hints, two modes and two address spaces share an address.
+    /// the hints, two modes, two address spaces and two epochs share an address.
+    /// Counts the lookups whose hint names another block, so that the comparison
+    /// is known to reach them: one with the same place in the hint table, and one
+    /// with another place, which got the slot after the hinted block left it.
     fn compare_with_a_list(capacity: usize, policy: EvictionPolicy) {
         let mut cache = BlockCache::new(capacity, policy);
         let mut list = ListCache {
@@ -1014,13 +1049,14 @@ mod tests {
             blocks: Vec::new(),
         };
         let mut random = 0x1234_5678_u32;
+        let (mut shared_hints, mut reused_slots, mut recent) = (0_u32, 0_u32, 0_u32);
         for step in 0..20_000_u32 {
             random = random.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
             let bits = random >> 8;
             let pc = u64::from(bits & 0x1F) * 0x404;
             let mode = (bits >> 5) & 1;
             let asid = u16::from((bits >> 6) & 1 != 0);
-            let key = BlockKey::new(pc, mode, asid, 1);
+            let key = BlockKey::new(pc, mode, asid, 1 + ((bits >> 16) & 1));
             let span = PageSpan::from_range(pc, 0x200, 10);
             match (bits >> 8) & 0xFF {
                 0 => {
@@ -1042,6 +1078,22 @@ mod tests {
                     assert_eq!(cache.insert(key, span, step), evicted, "step {step}");
                 }
                 _ => {
+                    let index = cache.hint_index(key.pc);
+                    if let Some(Some(hinted)) = cache.slots.get(cache.hints[index] as usize)
+                        && hinted.key != key
+                    {
+                        if cache.hint_index(hinted.key.pc) == index {
+                            shared_hints += 1;
+                        } else {
+                            reused_slots += 1;
+                        }
+                    }
+                    // It may be the block of the other epoch.
+                    if let Some((&key, &value)) = cache.get_recent(pc, mode, asid) {
+                        assert!(key.matches_context(pc, mode, asid), "step {step}");
+                        assert_eq!(list.get(key), Some(value), "step {step}");
+                        recent += 1;
+                    }
                     let found = list.get(key);
                     assert_eq!(cache.peek(&key).copied(), found, "step {step}");
                     assert_eq!(cache.get(&key).copied(), found, "step {step}");
@@ -1051,6 +1103,11 @@ mod tests {
             assert_eq!(cache.verify_internal_consistency(), Ok(()), "step {step}");
         }
         assert!(cache.stats().evictions > 100 && cache.stats().hits > 100);
+        assert!(
+            shared_hints > 100 && reused_slots > 100,
+            "{shared_hints} shared hints, {reused_slots} reused slots"
+        );
+        assert!(recent > 100, "{recent} found without an epoch");
     }
 
     #[test]
@@ -1059,6 +1116,55 @@ mod tests {
             compare_with_a_list(5, policy);
             compare_with_a_list(48, policy);
         }
+    }
+
+    #[test]
+    fn a_recent_block_is_found_without_its_epoch_until_it_leaves() {
+        let mut tracker = CodePageTracker::new(10);
+        let mut cache = BlockCache::new(2, EvictionPolicy::Lru);
+        // Two blocks have two hints, and bit 1 xor bit 13 of the PC says which.
+        let (pc, mode, asid) = (0x1000, 5, 1);
+        let add = |cache: &mut BlockCache<u32>, tracker: &CodePageTracker, pc: u64, value| {
+            let key = tracker.key_for(pc, mode, asid);
+            let _ = cache.insert(key, PageSpan::single(pc >> 10), value);
+            assert_eq!(cache.get(&key), Some(&value));
+            key
+        };
+
+        let key = add(&mut cache, &tracker, pc, 1);
+        assert_eq!(cache.get_recent(pc, mode, asid), Some((&key, &1)));
+        assert_eq!(cache.get_recent(pc, mode + 1, asid), None);
+        assert_eq!(cache.get_recent(pc, mode, asid + 1), None);
+        assert_eq!(cache.get_recent(pc + 2, mode, asid), None);
+
+        // A find is a use, so the other block is the one that has to go.
+        let other = add(&mut cache, &tracker, 0x2000, 2);
+        assert!(cache.get_recent(pc, mode, asid).is_some());
+        let _ = add(&mut cache, &tracker, 0x3000, 3);
+        assert_eq!(cache.peek(&other), None);
+
+        // Each way to make a block stale takes it out.
+        assert_eq!(cache.invalidate_write(&mut tracker, pc, 2), 1);
+        assert_eq!(cache.get_recent(pc, mode, asid), None);
+        let fresh = add(&mut cache, &tracker, pc, 4);
+        assert_ne!(fresh, key);
+        assert_eq!(cache.get_recent(pc, mode, asid), Some((&fresh, &4)));
+        assert!(cache.invalidate_asid(&mut tracker, asid) > 0);
+        assert_eq!(cache.get_recent(pc, mode, asid), None);
+        let _ = add(&mut cache, &tracker, pc, 5);
+        cache.clear();
+        assert_eq!(cache.get_recent(pc, mode, asid), None);
+
+        // Another block took the hint: still in the cache, but not found here.
+        let key = add(&mut cache, &tracker, pc, 6);
+        let place = cache.hint_index(pc);
+        let rival = (1..0x1_0000)
+            .map(|step| pc + 2 * step)
+            .find(|&pc| cache.hint_index(pc) == place)
+            .unwrap();
+        let _ = add(&mut cache, &tracker, rival, 7);
+        assert_eq!(cache.get_recent(pc, mode, asid), None);
+        assert_eq!(cache.peek(&key), Some(&6));
     }
 
     #[test]

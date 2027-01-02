@@ -636,6 +636,72 @@ impl Opn2 {
         self.state.timer_a.flag || self.state.timer_b.flag
     }
 
+    /// Coming slots before each timer can raise its flag, unless a port is
+    /// written first. The count is exact for a timer that runs to its
+    /// overflow. `None` while a write, a carry or a reload is on its way.
+    fn flag_slots(&self) -> Option<[u64; 2]> {
+        let s = &self.state;
+        let (a, b) = (&s.timer_a, &s.timer_b);
+        let moving = s.host.address_strobe
+            || s.host.data_strobe
+            || s.test21 & 4 != 0
+            || s.timer_control & 0x30 != 0
+            || a.carry
+            || a.reload
+            || b.carry
+            || b.reload
+            || a.running != (s.timer_control & 1 != 0)
+            || b.running != (s.timer_control & 2 != 0);
+        if moving {
+            return None;
+        }
+        // Both timers count at slot 1, B at the wrap of its divider. The
+        // flag follows the carry by a slot.
+        let first = (25 - u64::from(s.slot)) % 24 + 1;
+        let mut quiet = [u64::MAX; 2];
+        if a.running && s.timer_control & 4 != 0 {
+            quiet[0] = first + 24 * (0x3ff - u64::from(a.count));
+        }
+        if b.running && s.timer_control & 8 != 0 {
+            let frames = 16 * (0xff - u64::from(b.count)) + 15 - u64::from(s.b_divider);
+            quiet[1] = first + 24 * frames;
+        }
+        Some(quiet)
+    }
+
+    /// Coming slots in which the interrupt output keeps its level, unless a
+    /// port is written first. A board can let the chip fall that far behind.
+    /// The count is exact for a timer that runs to its overflow, and zero
+    /// while a write, a carry or a reload is on its way.
+    #[must_use]
+    pub fn quiet_irq_slots(&self) -> u64 {
+        match self.flag_slots() {
+            None => 0,
+            Some(_) if self.irq() => u64::MAX,
+            Some([a, b]) => a.min(b),
+        }
+    }
+
+    /// The live status byte, and the coming slots in which busy and both
+    /// timer flags keep their levels unless a port is written first. A
+    /// program that only polls the status sees nothing new until then. The
+    /// question changes nothing. `None` while the chip is busy, a write or a
+    /// carry is on its way, or a test mode shows other bits there.
+    #[must_use]
+    pub fn still_status(&self) -> Option<(u8, u64)> {
+        let s = &self.state;
+        if s.host.busy || s.host.busy_latch || s.test21 & 0x40 != 0 {
+            return None;
+        }
+        let [a, b] = self.flag_slots()?;
+        let wait = |raised: bool, slots: u64| if raised { u64::MAX } else { slots };
+        let quiet = wait(s.timer_a.flag, a).min(wait(s.timer_b.flag, b));
+        Some((
+            (u8::from(s.timer_b.flag) << 1) | u8::from(s.timer_a.flag),
+            quiet,
+        ))
+    }
+
     /// Advance by MD-domain reference ticks. Each completed slot emits one
     /// stereo pin sample. The board mixer converts this stream to the ADR-0005
     /// 48 kHz grid. Call this up to each bus boundary before accessing a port.

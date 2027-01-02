@@ -11,8 +11,15 @@ description = "Sony PlayStation family hardware for TopEmu"
 workspace = true
 
 [dependencies]
+top-audio = { path = "../top-audio" }
+top-bus = { path = "../top-bus" }
+top-mdec = { path = "../top-mdec" }
+top-psx-gpu = { path = "../top-psx-gpu" }
+top-psx-spu = { path = "../top-psx-spu" }
+top-r3000 = { path = "../top-r3000" }
 top-state = { path = "../top-state" }
+top-time = { path = "../top-time" }
 
 [package.metadata.top-arch]
 layer = "family"
-deps = []
+deps = ["top-audio", "top-mdec", "top-psx-gpu", "top-psx-spu", "top-r3000", "top-time"]

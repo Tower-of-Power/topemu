@@ -4,9 +4,14 @@
 pub enum NvramKind {
     BatterySram,
     Eeprom93c46,
+    Eeprom93c56,
+    /// A byte-wide EEPROM on the processor bus.
+    ParallelEeprom,
     Flash,
     RtcNvram,
     Fram,
+    /// An AT28C16, 2 KiB. The image is the array alone.
+    Eeprom28c16,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

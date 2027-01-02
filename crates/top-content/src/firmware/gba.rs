@@ -44,7 +44,7 @@ mod tests {
         assert_eq!(known.slot, Slot::GbaBios);
         assert!(identify(16_383, STOCK_BIOS_SHA1).is_none());
         assert!(identify(16_384, &"0".repeat(40)).is_none());
-        let unknown = Dump::identify("gba_bios.bin".into(), &[0; 16_384], &[]);
+        let unknown = Dump::unknown("gba_bios.bin", &[0; 16_384]);
         assert!(unknown.validate_slot(Slot::GbaBios).is_err());
         let folder = Folder {
             dumps: vec![unknown],

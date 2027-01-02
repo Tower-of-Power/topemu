@@ -228,24 +228,25 @@ struct Prepared {
 
 impl Prepared {
     fn admit(options: &Options) -> Result<Self, Error> {
+        let region = top_core::cd_region_from_board(options.board)
+            .ok_or(Error::Firmware(S32xCdFirmwareError::UnsupportedBoard))?;
+        let slots = [
+            Slot::for_cd(region),
+            Slot::Mars68k,
+            Slot::MarsMaster,
+            Slot::MarsSlave,
+        ];
         let folder = options
             .bios_dir
             .as_ref()
-            .map(|dir| Folder::scan(dir).map_err(|error| Error::Io(dir.clone(), error)))
+            .map(|dir| Folder::scan_for(dir, &slots).map_err(|error| Error::Io(dir.clone(), error)))
             .transpose()?
             .unwrap_or_default();
-        let region = top_core::cd_region_from_board(options.board)
-            .ok_or(Error::Firmware(S32xCdFirmwareError::UnsupportedBoard))?;
         let override_path = |slot| {
-            [
-                Slot::for_cd(region),
-                Slot::Mars68k,
-                Slot::MarsMaster,
-                Slot::MarsSlave,
-            ]
-            .iter()
-            .position(|&id| id == slot)
-            .and_then(|i| options.slots[i].clone())
+            slots
+                .iter()
+                .position(|&id| id == slot)
+                .and_then(|i| options.slots[i].clone())
         };
         let firmware = if options.c2_firmware {
             folder.x32cd_firmware_with_c2_doubles(options.board, override_path)

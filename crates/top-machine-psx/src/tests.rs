@@ -9,6 +9,7 @@ use top_psx::{
     card::{CARD_LEN, FRAME_LEN},
     dma::{CHCR_BUSY, LIST_END, ordering_table_word, transfer_clocks},
     map::FIRMWARE_LEN,
+    output::Sound,
     pad::button,
 };
 use top_r3000::{
@@ -16,7 +17,7 @@ use top_r3000::{
     cop0::{Excode, SR_IEC},
 };
 
-use crate::{BuildError, Halt, Machine, output::Sound};
+use crate::{BuildError, Halt, Machine};
 
 const T0: u32 = 8;
 const T1: u32 = 9;
@@ -34,7 +35,7 @@ impl Program {
         program
     }
 
-    fn set(&mut self, register: u32, value: u32) {
+    pub(crate) fn set(&mut self, register: u32, value: u32) {
         self.0.push(0x3c00_0000 | register << 16 | value >> 16);
         self.0
             .push(0x3400_0000 | register << 21 | register << 16 | value & 0xffff);
@@ -67,7 +68,7 @@ impl Program {
     }
 
     /// `LW` from a device address and `SW` to RAM.
-    fn copy(&mut self, from: u32, to: u32) {
+    pub(crate) fn copy(&mut self, from: u32, to: u32) {
         self.set(T0, from);
         self.set(T1, to);
         self.0.push(0x8c00_0000 | T0 << 21 | T2 << 16);
@@ -76,7 +77,7 @@ impl Program {
     }
 
     /// Writes the status register of coprocessor 0.
-    fn status(&mut self, value: u32) {
+    pub(crate) fn status(&mut self, value: u32) {
         self.set(T0, value);
         self.0.push(0x4080_0000 | T0 << 16 | 12 << 11);
     }
@@ -318,6 +319,34 @@ fn the_ordering_table_takes_its_documented_time() {
     assert_eq!(ram_word(&machine, 0x1_0000 - 0x3fc), LIST_END);
     let channel = machine.board().dma.channel(top_psx::Device::OrderingTable);
     assert_eq!(channel.chcr() & CHCR_BUSY, 0);
+}
+
+#[test]
+fn only_a_started_channel_needs_its_request_line() {
+    use top_psx::dma::{CHANNELS, CHCR_TRIGGER};
+    let (mut machine, _) = Program::start().build(ConsoleRegion::Asia);
+    let board = machine.board_mut();
+    // The sound and graphics chips ask, and every channel is enabled.
+    board.store(0x1f80_1daa, Width::Half, 0x0020).unwrap();
+    board.store(0x1f80_1814, Width::Word, 0x0400_0001).unwrap();
+    board.store(0x1f80_10f0, Width::Word, 0x0fed_cba9).unwrap();
+    for started in 0..1_u32 << CHANNELS {
+        for channel in 0..CHANNELS as u32 {
+            let on = (started >> channel & 1) * (CHCR_BUSY | CHCR_TRIGGER);
+            // Channel 1 is in request mode, channel 2 follows a list.
+            let mode = [0, 1, 2, 0, 0, 0, 0][channel as usize] << 9;
+            board.dma.write(channel * 16 + 8, on | mode);
+        }
+        for open in [0, 0x55, 0x7f] {
+            board.open = open;
+            assert_eq!(u32::from(board.busy_channels()), started);
+            assert_eq!(
+                board.dma.winner(board.requests(board.busy_channels())),
+                board.dma.winner(board.requests(0x7f)),
+                "{started:#x} {open:#x}"
+            );
+        }
+    }
 }
 
 #[test]
@@ -703,7 +732,7 @@ fn a_program_writes_a_card() {
     machine.set_card(0, None);
     assert_eq!(machine.card(0), None);
     assert!(
-        machine.board().card_memory[0]
+        machine.board().endpoint.card_memory[0]
             .bytes()
             .iter()
             .all(|&byte| byte == 0)
@@ -736,7 +765,10 @@ fn a_reset_keeps_the_memories_and_what_is_plugged_in() {
     assert_eq!(mask, 0);
     assert_eq!(ram_word(&machine, 0x1000), 0x1234_5678);
     assert_eq!(machine.board().video_memory().get(5), 0x7fff);
-    assert_eq!(machine.board().front.pads()[0], Some(DigitalPad::new()));
+    assert_eq!(
+        machine.board().endpoint.front.pads()[0],
+        Some(DigitalPad::new())
+    );
     assert_eq!(machine.card(1), Some(&card_of(7)[..]));
     assert_eq!(machine.lid(), (true, None));
 
@@ -795,7 +827,7 @@ pub(crate) fn idle(machine: &mut Machine, clocks: u32) -> Result<(), Halt> {
 }
 
 /// The console with a disc in it, after its motor has started.
-fn turning_disc(discs: Vec<CdMedia>) -> Machine {
+pub(crate) fn turning_disc(discs: Vec<CdMedia>) -> Machine {
     let mut program = Program::start();
     program.store(0x1f80_1018, 0x0002_0843);
     let length = program.0.len();
@@ -808,7 +840,7 @@ fn turning_disc(discs: Vec<CdMedia>) -> Machine {
 }
 
 /// Sends a command and expects its acknowledge.
-fn disc_command(machine: &mut Machine, number: u32, parameters: &[u32]) {
+pub(crate) fn disc_command(machine: &mut Machine, number: u32, parameters: &[u32]) {
     for &parameter in parameters {
         disc_write(machine, 2, parameter);
     }
@@ -834,23 +866,23 @@ fn cd_sector_inspection_follows_the_pipeline_without_consuming_the_response() {
     disc_command(&mut machine, 0x02, &[0, 2, 4]);
     disc_command(&mut machine, 0x06, &[]);
     // The target sector has reached the host once the drive has read two more.
-    while !machine.board().cdc.pending() {
+    while !machine.board().endpoint.cdc.pending() {
         machine.step().unwrap();
         assert!(machine.board().clock() < 40_000_000);
     }
-    let board = machine.board();
-    let before = board.cdc.snapshot();
-    let latest = board.cd_sector(0).unwrap();
-    let previous = board.cd_sector(1).unwrap();
+    let cdc = &machine.board().endpoint.cdc;
+    let before = cdc.snapshot();
+    let latest = machine.cd_sector(0).unwrap();
+    let previous = machine.cd_sector(1).unwrap();
     assert_eq!(&latest[12..20], &[0, 2, 6, 2, 0, 0, 8, 0]);
     assert_eq!((latest[24], previous[24]), (156, 155));
-    assert!(board.cd_sector(2).is_none());
-    assert!(board.cd_sector(usize::MAX).is_none());
-    assert_eq!(board.cdc.snapshot(), before);
+    assert!(machine.cd_sector(2).is_none());
+    assert!(machine.cd_sector(usize::MAX).is_none());
+    assert_eq!(cdc.snapshot(), before);
     let (_, kind, bytes) = disc_answer(&mut machine);
     assert_eq!((kind, bytes), (1, vec![0x22]));
     machine.move_lid(LidAction::Open).unwrap();
-    assert!(machine.board().cd_sector(0).is_none());
+    assert!(machine.cd_sector(0).is_none());
 }
 
 #[test]
@@ -907,5 +939,8 @@ fn discs_change_under_the_open_lid() {
     assert_eq!(disc_answer(&mut machine).2, [0x02]);
     machine.reset();
     assert_eq!(machine.lid(), (false, Some(1)));
-    assert_eq!(machine.board().drive.motion(), top_psx_cdc::Motion::Stopped);
+    assert_eq!(
+        machine.board().endpoint.drive.motion(),
+        top_psx_cdc::Motion::Stopped
+    );
 }

@@ -5,12 +5,13 @@
 
 mod cart;
 
-use super::{Output, run};
+use super::{Output, naomi::channel_2, run};
 use crate::{
     Arcade, ArcadeExt, ArcadeMachine, BoardId, CabinetInput, CabinetSwitches as Switch, GameDef,
     LoadOp, LoadedRegions, PlayerInput as Player, REGISTRY, RomEntry, RomFlags, RomSetDef,
     Signature, assemble_regions,
     drivers::atomiswave::{self, HEIGHT, NETWORK_BOARD_OPTION, UNKNOWN_CARTRIDGE_OPTION, WIDTH},
+    run::settle_atomiswave_each_part,
 };
 use alloc::{boxed::Box, vec, vec::Vec};
 use core::num::NonZeroU64;
@@ -577,6 +578,62 @@ fn atomiswave_m0a_reset_boundaries_ta_render_audio_and_sram_persistence() {
 }
 
 #[test]
+fn atomiswave_interlaced_fields_fill_alternate_rows() {
+    const FRAME: u32 = 0x0040_0000;
+    const LINE_BYTES: u32 = 128;
+    let mut asm = Sh4Asm::new();
+    for (offset, value) in [
+        (reg::SOFTRESET, 0),
+        (reg::SPG_LOAD, (0x7F << 16) | 0x0359), // 128 lines in two fields
+        (reg::SPG_CONTROL, 1 << 4),
+        (reg::FB_R_CTRL, (1 << 2) | 1),
+        (reg::FB_R_SOF1, FRAME),
+        (reg::FB_R_SOF2, FRAME + LINE_BYTES),
+        (reg::FB_R_SIZE, (33 << 20) | (1 << 10) | 31), // 2 lines in a field
+        (reg::VO_CONTROL, 0),
+        (reg::VO_STARTY, 0x0014_0014), // line 20 in both fields
+    ] {
+        asm.write32(P2_CORE + offset, value);
+    }
+    asm.flush_pool();
+    for (line, colour) in (0..).zip([0xF800, 0x07E0, 0x001F, 0xFFFF]) {
+        asm.write16(P2_VRAM32 + FRAME + line * LINE_BYTES, colour);
+    }
+    asm.sleep_loop();
+    let regions = assemble_aw_regions(&asm.finish(), None, None);
+    let mut system =
+        Arcade::power_on(BoardId::Atomiswave, &regions, 0, None, NonZeroU64::MIN).unwrap();
+
+    let out = run(&mut system, 2 * 64 * 858 * DOT_HALF_PERIOD + 100_000);
+
+    let first_pixels = [
+        0xFFF8_0000,
+        0xFF00_FC00,
+        0xFF00_00F8,
+        0xFFF8_FCF8,
+        0xFF00_0000,
+    ];
+    assert_eq!(out.frames.len(), 2);
+    let (_, ref frame) = out.frames[1];
+    for (row, expected) in first_pixels.into_iter().enumerate() {
+        assert_eq!(frame[row * WIDTH], expected, "row {row}");
+    }
+
+    // A state has no picture: the loaded cabinet reads both fields again.
+    let mut scratch = system.state_scratch();
+    let mut state = vec![0u8; system.arcade_positional_len()];
+    system.arcade_encode(&mut state, &mut scratch).unwrap();
+    let mut loaded =
+        Arcade::power_on(BoardId::Atomiswave, &regions, 0, None, NonZeroU64::MIN).unwrap();
+    loaded.arcade_decode(&state, &mut scratch).unwrap();
+    let rows = 5 * WIDTH * 3;
+    assert_eq!(
+        loaded.machine().frame_rgb().unwrap()[..rows],
+        system.machine().frame_rgb().unwrap()[..rows]
+    );
+}
+
+#[test]
 fn atomiswave_m1_cartridge_pio_g1_dma_and_sh4_handoff() {
     let mut cart_code = Sh4Asm::new();
     cart_code.write32(P2_RAM + 0x5000, 0xCAFE_BABE);
@@ -728,6 +785,96 @@ fn atomiswave_empty_slot_dma_completes_under_a_cached_poll_loop() {
             assert_eq!(board.sh4().cpu.expevt, 0x20);
         }
     }
+}
+
+/// Writes `commands` to the boot flash through P2.
+fn emit_flash_commands(asm: &mut Sh4Asm, commands: &[(u32, u32)]) {
+    for &(at, value) in commands {
+        asm.mov_l_imm(5, 0xA000_0000 + at);
+        asm.mov_l_imm(6, value);
+        asm.store8(5, 6);
+    }
+}
+
+/// The firmware erases and programs the flash that it runs from.
+#[test]
+fn atomiswave_code_in_the_cache_rewrites_its_own_flash() {
+    const CCR: u32 = 0xFF00_001C;
+    const CACHES_ON: u32 = 0x0909;
+    const MARK: u32 = 0x600D_F00D;
+    for (area, cached) in [(0x8000_0000, true), (0xA000_0000, false)] {
+        let mut asm = Sh4Asm::new();
+        asm.write32(CCR, CACHES_ON);
+        asm.mov_l_imm(2, P2_RAM + 0x9000);
+        let after_jump = u32::try_from((asm.code.len() + 3) * 2).unwrap();
+        asm.mov_l_imm(7, area + after_jump);
+        asm.jmp(7);
+        asm.nop();
+        emit_flash_commands(
+            &mut asm,
+            &[
+                (0x555, 0xAA),
+                (0x2AA, 0x55),
+                (0x555, 0xA0),
+                (0x1_0000, 0x5A),
+            ],
+        );
+        // The flash is busy when this constant is read from it.
+        asm.mov_l_imm(7, MARK);
+        asm.store32(2, 7);
+        asm.mov_l_imm(3, 2_000);
+        asm.emit(0x4310); // DT R3
+        asm.emit(0x8BFD); // BF to the DT
+        emit_flash_commands(
+            &mut asm,
+            &[
+                (0x555, 0xAA),
+                (0x2AA, 0x55),
+                (0x555, 0x80),
+                (0x555, 0xAA),
+                (0x2AA, 0x55),
+                (0x1_4000, 0x30),
+            ],
+        );
+        // Count the polls in the second word.
+        asm.emit(0xE400); // MOV #0,R4
+        asm.load8(0, 5);
+        asm.emit(0x7401); // ADD #1,R4
+        asm.store32_disp(2, 1, 4);
+        asm.bra_back(5);
+        asm.nop();
+        let regions = assemble_aw_regions(&asm.finish(), None, None);
+        let mut system =
+            Arcade::power_on(BoardId::Atomiswave, &regions, 0, None, NonZeroU64::MIN).unwrap();
+        run(&mut system, 100_000_000);
+        let board = cabinet(&system).board();
+        let word = |at: usize| {
+            u32::from_le_bytes(board.main_ram().bytes()[at..at + 4].try_into().unwrap())
+        };
+        assert_eq!(word(0x9000) == MARK, cached, "{area:08X}");
+        if cached {
+            let flash = cabinet(&system).endpoints().boot_memory();
+            assert_eq!(flash.peek_flash_byte(0x1_0000), Some(0x5A));
+            assert!(flash.is_busy(), "the erase goes on");
+            assert!(word(0x9004) > 100, "{} polls", word(0x9004));
+            assert_eq!(board.sh4().cpu.expevt, 0);
+        }
+    }
+}
+
+#[test]
+fn atomiswave_channel_2_transfers_in_a_row_keep_every_unit() {
+    let regions = assemble_aw_regions(&channel_2::program(), None, None);
+    let mut system =
+        Arcade::power_on(BoardId::Atomiswave, &regions, 0, None, NonZeroU64::MIN).unwrap();
+    run(&mut system, 30 * 529_200_000);
+    let ram = cabinet(&system).board().main_ram().bytes();
+    let found: Vec<_> = ram[channel_2::OUTPUT as usize..]
+        .chunks_exact(4)
+        .map(|word| u32::from_le_bytes(word.try_into().unwrap()))
+        .take(channel_2::expected().len())
+        .collect();
+    assert_eq!(found, channel_2::expected());
 }
 
 #[test]
@@ -1308,4 +1455,118 @@ fn atomiswave_clocks_left_behind_change_nothing() {
     let word = |at: usize| &log[at..at + 4];
     assert_ne!(word(0x100), word(0x8000), "the raster moved on");
     assert_ne!(word(0x104), word(0x8004), "the timer moved on");
+}
+
+/// Waits in a loop for the blanking bit of `SPG_STATUS` to be set and then to
+/// be clear, and logs the last value and the number of reads. `r1` has the
+/// address of the register, `r2` the place in the log and `r3` the bit.
+fn emit_blank_wait(asm: &mut Sh4Asm) {
+    for branch in [0x89FB, 0x8BFB] {
+        asm.load32(0, 1);
+        asm.emit(0x7401); // add #1, r4
+        asm.emit(0x2038); // tst r3, r0
+        asm.emit(branch); // bt or bf to the load
+    }
+    for register in [0, 4] {
+        asm.store32(2, register);
+        asm.emit(0x7204); // add #4, r2
+    }
+}
+
+/// The program runs from the boot flash. It polls the raster there, gives the
+/// flash a program command, goes on fetching while the flash answers with its
+/// status, and polls the raster again. The machine that leaves its clocks behind
+/// must be the same at every cut as the one that settles them before each part.
+#[test]
+fn atomiswave_polls_and_flash_fetches_leave_the_clocks_behind_unseen() {
+    const LOG: u32 = 0x0010_0000;
+    const PROGRAMMED: u32 = 0x0001_0000;
+    // A busy flash reads as `mov.b r0, @(0, r12)`: bit 7 inverted in both
+    // bytes, and the toggle bit in the first.
+    const STORE_TO: u32 = P2_RAM + 0x0020_0000;
+    const SLED: usize = 2_000;
+    // A little less than the time of a program operation, and never a whole
+    // number of clocks. The run is 35 lines.
+    const SLICE: u64 = 3_370_001;
+
+    let mut asm = Sh4Asm::new();
+    // The vertical blank is the lines 8 to 11, so that waits cross the end of
+    // a line too.
+    asm.write32(P2_CORE + reg::SPG_VBLANK, 0x000C_0008);
+    asm.mov_l_imm(1, P2_CORE + reg::SPG_STATUS);
+    asm.mov_l_imm(2, P2_RAM + LOG);
+    asm.mov_l_imm(3, 0x800);
+    asm.mov_l_imm(12, STORE_TO);
+    for _ in 0..3 {
+        emit_blank_wait(&mut asm);
+    }
+    // The command goes one byte at a time, with a fetch from the flash and a
+    // raster poll between two of them.
+    for (at, value) in [(0x555, 0xAA), (0x2AA, 0x55), (0x555, 0xA0)] {
+        asm.mov_l_imm(5, 0xA000_0000 + at);
+        asm.mov_l_imm(6, value);
+        asm.store8(5, 6);
+        emit_blank_wait(&mut asm);
+    }
+    asm.mov_l_imm(5, 0xA000_0000 + PROGRAMMED);
+    asm.mov_l_imm(6, 0x5A);
+    asm.flush_pool();
+    asm.store8(5, 6);
+    for _ in 0..SLED {
+        asm.nop();
+    }
+    asm.load8(0, 5);
+    asm.store32(2, 0);
+    asm.emit(0x7204); // add #4, r2
+    let again = asm.code.len();
+    emit_blank_wait(&mut asm);
+    let back = asm.code.len() + 2 - again;
+    asm.bra_back(u16::try_from(back).unwrap());
+    asm.nop();
+    let regions = assemble_aw_regions(&asm.finish(), None, None);
+
+    let power_on =
+        || Arcade::power_on(BoardId::Atomiswave, &regions, 0, None, NonZeroU64::MIN).unwrap();
+    let file = |system: &mut top_core::System<Arcade>| {
+        let mut scratch = system.state_scratch();
+        let (size, _) = system.arcade_file_requirements(&mut scratch).unwrap();
+        let mut file = vec![0u8; size];
+        let len = system
+            .arcade_save_file(&mut file, &mut scratch, &[])
+            .unwrap();
+        file.truncate(len);
+        file
+    };
+    let mut free = power_on();
+    let mut settled = power_on();
+    settle_atomiswave_each_part(&mut settled).unwrap();
+    let mut busy_cuts = 0;
+    for cut in 1..=350 {
+        let until = cut * SLICE;
+        assert_eq!(run(&mut free, until), run(&mut settled, until), "{cut}");
+        let [a, b] = [&free, &settled].map(|system| cabinet(system).board());
+        assert!(a.save_state() == b.save_state(), "the board at cut {cut}");
+        let [a, b] = [a, b].map(|board| &board.main_ram().bytes()[LOG as usize..][..0x0011_0000]);
+        assert!(a == b, "main RAM at cut {cut}");
+        busy_cuts += usize::from(cabinet(&free).endpoints().boot_memory().is_busy());
+        if cut % 70 == 0 {
+            assert!(file(&mut free) == file(&mut settled), "the file at {cut}");
+        }
+    }
+    assert_ne!(busy_cuts, 0, "a cut with the program operation in progress");
+
+    let memory = cabinet(&free).endpoints().boot_memory();
+    assert_eq!(memory.peek_flash_byte(PROGRAMMED), Some(0x5A));
+    let ram = cabinet(&free).board().main_ram().bytes();
+    let word = |at: u32| {
+        let at = at as usize;
+        u32::from_le_bytes(ram[at..at + 4].try_into().unwrap())
+    };
+    // Code ran from the busy flash, and the byte was there afterwards.
+    assert_ne!(ram[0x0020_0000], 0);
+    assert_eq!(word(LOG + 6 * 8), 0x5A);
+    // The polls went on after the command, over different lines.
+    let after = LOG + 6 * 8 + 4;
+    assert_ne!(word(after) & 0x3FF, word(after + 8) & 0x3FF);
+    assert!(word(after + 12) > word(after + 4));
 }

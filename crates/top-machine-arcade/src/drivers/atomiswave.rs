@@ -44,8 +44,9 @@
 //!    on-chip clocks and DMAC, then SH-4 instruction parts. Splitting a run at
 //!    any arbitrary tick produces bit-identical state, frames and audio
 //!    (`choice`, `plan.md` §4). Between events an instruction part that stays
-//!    in main RAM and texture memory leaves the clocks behind
-//!    (`HollyBoard::part_cpu_free`); a cut brings them up to the last part.
+//!    in main RAM, texture memory and the boot flash in read-array mode leaves
+//!    the clocks behind (`HollyBoard::part_cpu_free`); a cut brings them up to
+//!    the last part.
 //! 2. **G1 cartridge transport and failure isolation.** PIO reads at `+0x80`
 //!    sample the socket at the program address without moving the latch. G1 DMA
 //!    transfers commit 32-byte units at the provisional 27 core clocks/byte
@@ -75,16 +76,27 @@
 //!    board, or a cartridge that is not in the catalogue, is refused too.
 //!    Project-authored diagnostic sets and the firmware with an empty slot
 //!    (`NO_CARTRIDGE`) have no key.
-//! 6. **Boot flash during slot DMA.** The boot flash shares the G1 bus with
-//!    the slot and is closed while the DMA runs. The firmware nevertheless
-//!    polls `SB_GDST` from the flash. It turns the instruction cache on first,
-//!    and the poll loop fits in the 32-byte line that starts the DMA, so the
-//!    loop needs no bus. A fetch that the cache covers therefore reads the
-//!    flash behind the closed bus (`observed` on `awbios`; the cached line
-//!    itself is not modelled, see `top_sh7750::cache` quirk 7).
+//! 6. **Firmware in a flash that does not answer.** The boot flash shares the
+//!    G1 bus with the slot and is closed while the slot's DMA runs, and it
+//!    gives its status instead of its content while it erases or programs. The
+//!    firmware nevertheless polls `SB_GDST` from the flash, and before it
+//!    starts a game it erases the sectors at `10000`, `18000` and `1C000` and
+//!    writes the first 64 bytes of the game's header to `18000`, all with code
+//!    and constants in the same flash. It turns both caches on first, and its
+//!    loops fit in lines already read. An access that a cache covers therefore
+//!    gets the content of the flash (`observed` on `awbios`; the lines
+//!    themselves are not modelled, see `top_sh7750::cache` quirk 7).
 //! 7. **Empty slot.** Holly completes a DMA from an empty slot, and every byte
 //!    reads `FF` (`choice`, U-5911). The firmware reads 256 bytes at program
 //!    offset 0, finds no header and stops at its fatal cartridge error (U-5904).
+//! 8. **Two fields make one picture at 15 kHz.** With SW-1 off the firmware
+//!    sets an interlaced mode: 525 lines in two fields, 240 picture lines in
+//!    each, and a frame buffer of 480 lines that the fields read in turn
+//!    (`observed` on `awbios`). Field 1 fills the even rows of the output and
+//!    field 2 the odd rows. A frame is given at the end of each field, so it
+//!    has the rows of the field before it too, and whatever moves between two
+//!    fields looks combed. With SW-1 on, which is the default, each field is a
+//!    whole picture of 480 lines.
 //!
 //! ## Known unknowns
 //!
@@ -137,7 +149,7 @@ use top_holly::{
         BusDma, Channel, G1Endpoint, G1Fault, G1Poll, G1Readiness, G1Timing, Move, UNIT_BYTES,
     },
     control::Control,
-    core_regs::{CoreRegs, FB_R_CTRL, FbRCtrl, VO_CONTROL, VoControl},
+    core_regs::{CoreRegs, FB_R_CTRL, FbRCtrl, SPG_CONTROL, SpgControl, VO_CONTROL, VoControl},
     maple::{MapleContinuation, MapleEndpoint, MapleHost, MapleReplyPoll, Pattern, RawHeader},
     render::{Duration, RenderControl},
     sb::Interrupts,
@@ -174,7 +186,7 @@ pub use top_arcade::romset::atomiswave::{
 
 /// Canonical visible framebuffer width (640 px VGA / 15 kHz active window).
 pub const WIDTH: usize = 640;
-/// Canonical visible framebuffer height (480 lines progressive window).
+/// Canonical visible framebuffer height (480 lines, or two fields of 240).
 pub const HEIGHT: usize = 480;
 
 /// Holly bus DMA channel count (`Channel::ALL.len()`).
@@ -620,6 +632,10 @@ impl BoardEndpoints for AtomiswaveEndpoints {
         peek_memory_word(&self.memory, BOOT_FLASH_BASE, offset, width)
     }
 
+    fn boot_reads_array(&self) -> bool {
+        self.memory.reads_array()
+    }
+
     fn read_backup(&mut self, offset: u32, width: u8, now: u64) -> u32 {
         read_memory_word(&mut self.memory, now, SRAM_BASE, offset, width)
     }
@@ -761,6 +777,24 @@ impl Schedule {
             render: &mut self.render,
             crystal: &mut self.crystal,
             on_chip: &mut self.on_chip,
+        }
+    }
+
+    fn owed_at(&mut self, tick: u64) -> Owed {
+        let given = &mut self.on_chip;
+        let mut owed = [0u32; 3];
+        for (i, period) in [CORE_PERIOD, BUS_PERIOD, MODULE_PERIOD]
+            .into_iter()
+            .enumerate()
+        {
+            let all = tick / period;
+            owed[i] = clocks(all.saturating_sub(given[i]));
+            given[i] = all;
+        }
+        Owed {
+            core: owed[0],
+            bus: owed[1],
+            peripheral: owed[2],
         }
     }
 
@@ -1036,6 +1070,10 @@ pub struct Cabinet {
     frame_rgb: Box<[u8]>,
     pixels: Box<[u32]>,
     scanline: Vec<Output>,
+    /// Brings every clock up to the present before each part, which is the
+    /// reference for the clocks that run free.
+    #[cfg(test)]
+    pub(crate) settle_each_part: bool,
 }
 
 /// Regions that hold cartridge ROMs.
@@ -1250,6 +1288,8 @@ impl Cabinet {
             frame_rgb: vec![0u8; WIDTH * HEIGHT * 3].into_boxed_slice(),
             pixels: vec![0xFF00_0000u32; WIDTH * HEIGHT].into_boxed_slice(),
             scanline: vec![Output::default(); WIDTH],
+            #[cfg(test)]
+            settle_each_part: false,
         }))
     }
 
@@ -1456,24 +1496,6 @@ impl Cabinet {
         }
     }
 
-    fn owed_at(&mut self, tick: u64) -> Owed {
-        let given = &mut self.schedule.on_chip;
-        let mut owed = [0u32; 3];
-        for (i, period) in [CORE_PERIOD, BUS_PERIOD, MODULE_PERIOD]
-            .into_iter()
-            .enumerate()
-        {
-            let all = tick / period;
-            owed[i] = clocks(all.saturating_sub(given[i]));
-            given[i] = all;
-        }
-        Owed {
-            core: owed[0],
-            bus: owed[1],
-            peripheral: owed[2],
-        }
-    }
-
     fn settle_continuous(&mut self, tick: u64, sink: &mut impl Sink) {
         self.board.move_to(tick);
         let from = *self.board.spg();
@@ -1492,6 +1514,10 @@ impl Cabinet {
     fn step_cpu_part(&mut self, limit: u64, stale: &mut bool) -> bool {
         let start = self.schedule.next_cpu;
         self.board.move_to(start);
+        #[cfg(test)]
+        {
+            *stale |= self.settle_each_part;
+        }
         if *stale {
             self.board
                 .settle_free(&mut self.endpoints, self.schedule.free_clocks());
@@ -1509,6 +1535,11 @@ impl Cabinet {
                 return false;
             }
         }
+        #[cfg(test)]
+        if self.settle_each_part {
+            self.part_with_settled_clocks(start);
+            return true;
+        }
         let part = self
             .board
             .part_cpu_free(&mut self.endpoints, self.schedule.free_clocks());
@@ -1525,6 +1556,25 @@ impl Cabinet {
             self.arm_devices(start);
         }
         changed
+    }
+
+    #[cfg(test)]
+    fn part_with_settled_clocks(&mut self, start: u64) {
+        let pixel_before = self.pixel_period();
+        let mut schedule = self.schedule;
+        let event = self
+            .board
+            .part_cpu_with_owed(&mut self.endpoints, || schedule.owed_at(start));
+        self.schedule = schedule;
+        self.schedule.next_cpu = if event.is_none() {
+            start + CORE_PERIOD
+        } else {
+            let step_ticks = u64::from(self.board.sh4().cpu.clocks().max(1)) * CORE_PERIOD;
+            start.max(self.schedule.step_start + step_ticks)
+        };
+        self.keep_pace(pixel_before);
+        self.service_requests(start);
+        self.arm_devices(start);
     }
 
     fn events_at(&mut self, tick: u64, sink: &mut impl Sink) {
@@ -1565,7 +1615,7 @@ impl Cabinet {
             let _ = self.board.step_sort_dma(&mut self.endpoints);
         }
 
-        let owed = self.owed_at(tick);
+        let owed = self.schedule.owed_at(tick);
         if let Some(Overflow::Reset(kind)) =
             self.board.advance_sh4_clocks(owed, &mut self.endpoints)
         {
@@ -1579,6 +1629,10 @@ impl Cabinet {
             let cost =
                 u64::from(unit.bytes.div_ceil(8)) * if both { 2 * BUS_PERIOD } else { BUS_PERIOD };
             self.schedule.dmac = Some(tick.saturating_add(cost));
+            if unit.channel == top_holly_board::TA_DMA_CHANNEL && unit.destination.is_none() {
+                // Holly has its unit, and asks for the next one.
+                self.schedule.demanded = false;
+            }
         }
 
         self.keep_pace(pixel_before);
@@ -1773,7 +1827,12 @@ impl Cabinet {
         if line < picture.first_line {
             return;
         }
-        let y = (line - picture.first_line) as usize;
+        let row = (line - picture.first_line) as usize;
+        let y = if SpgControl(regs.read(SPG_CONTROL)).interlace() {
+            2 * row + usize::from(field2)
+        } else {
+            row
+        };
         if y >= HEIGHT {
             return;
         }
@@ -1823,11 +1882,18 @@ impl Cabinet {
     }
 
     fn refresh_frame_from_vram(&mut self) {
-        let field2 = self.board.spg().field2();
-        let first_line = self.board.picture(field2).first_line;
-        for row in 0..HEIGHT {
-            let line = first_line.saturating_add(u32::try_from(row).unwrap_or(0));
-            self.rasterize_line(field2, line);
+        let interlaced = SpgControl(self.board.core().read(SPG_CONTROL)).interlace();
+        let (fields, rows): (&[bool], usize) = if interlaced {
+            (&[false, true], HEIGHT / 2)
+        } else {
+            (&[false], HEIGHT)
+        };
+        for &field2 in fields {
+            let first_line = self.board.picture(field2).first_line;
+            for row in 0..rows {
+                let line = first_line.saturating_add(u32::try_from(row).unwrap_or(0));
+                self.rasterize_line(field2, line);
+            }
         }
     }
 }

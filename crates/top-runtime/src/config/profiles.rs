@@ -26,6 +26,28 @@ fn stored<'a>(layer: &'a BTreeMap<String, String>, system: System, key: &str) ->
 }
 
 impl Config {
+    /// Whether an option chooses an execution profile, for any system and also
+    /// with a key of an older version.
+    #[must_use]
+    pub fn is_profile_key(key: &str) -> bool {
+        key.strip_prefix("execution_profile")
+            .is_some_and(|rest| rest.is_empty() || rest.starts_with('.'))
+            || [
+                JAG_EXECUTION_PROFILE_KEY,
+                TDO_EXECUTION_KEY,
+                X32CD_PROFILE_KEY,
+            ]
+            .contains(&key)
+    }
+
+    /// Drop the choices stored for single games, so that the system's choice
+    /// decides. For a launch that names its profile, on its own copy.
+    pub fn forget_game_profiles(&mut self) {
+        for layer in self.game_options.values_mut() {
+            layer.retain(|key, _| !Self::is_profile_key(key));
+        }
+    }
+
     /// Choices that Settings and the desktop banner may offer on this hardware.
     #[must_use]
     pub fn profile_ceiling(&self, system: System, game: Option<&str>) -> ExecutionProfile {
@@ -36,7 +58,7 @@ impl Config {
         if matches!(system, System::S32x | System::X32Cd) && strict.is_some_and(|s| s == "on") {
             ExecutionProfile::Exact
         } else {
-            crate::execution::launch_limit(system)
+            crate::execution::game_limit(system, game)
         }
     }
 
@@ -45,7 +67,11 @@ impl Config {
     /// so it can refuse the combination instead of silently changing boards.
     #[must_use]
     pub fn launch_profile(&self, system: System, game: &str) -> ExecutionProfile {
-        self.execution_profile(system, Some(game), crate::execution::launch_limit(system))
+        self.execution_profile(
+            system,
+            Some(game),
+            crate::execution::game_limit(system, Some(game)),
+        )
     }
 
     /// Resolve the game before the system. An unsupported winner means

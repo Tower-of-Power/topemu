@@ -257,3 +257,488 @@ fn scanout_observes_writes_between_neighbouring_dots() {
     v.dot(&tiles, false, 0, 0, 0);
     assert_eq!(&v.frame.bytes()[..3], &[0; 3]);
 }
+
+fn noise(seed: &mut u32) -> u32 {
+    *seed ^= *seed << 13;
+    *seed ^= *seed >> 17;
+    *seed ^= *seed << 5;
+    *seed
+}
+
+fn scatter(mem: &mut MemBlock, seed: &mut u32, sparse: bool) {
+    assert!(mem.update(0, mem.len(), |bytes| {
+        for byte in bytes {
+            let [a, b, c, _] = noise(seed).to_le_bytes();
+            *byte = if sparse { a & b & c } else { a };
+        }
+    }));
+}
+
+/// Leave no object on half of the dots of a surface.
+fn clear_half(surface: &mut MemBlock, seed: &mut u32) {
+    assert!(surface.update(0, surface.len(), |bytes| {
+        for pixel in bytes.chunks_exact_mut(3) {
+            let [pick, sign, ..] = noise(seed).to_le_bytes();
+            if pick & 1 == 0 {
+                pixel[..2].copy_from_slice(&[0xff, sign | 0x7f]);
+            }
+        }
+    }));
+}
+
+#[test]
+fn painted_dots_match_the_mixer() {
+    let mut seed = 0x5279_0003;
+    let mut v = Video::new();
+    scatter(&mut v.palette, &mut seed, false);
+    // Dots with a colour of their own, and dots that are blended or shaded.
+    let mut kinds = [0; 2];
+    for case in 0..6000 {
+        for byte in &mut v.control.mixer {
+            *byte = noise(&mut seed).to_le_bytes()[1];
+        }
+        // Few distinct priorities, so that ties and hidden planes are common.
+        for at in (0..0x2c).step_by(2) {
+            v.control.mixer[at] &= if case % 2 == 0 { 0xf3 } else { 0xff };
+        }
+        let mixer = v.mixer();
+        let paint = mixer::Paint::new(&mixer);
+        let order: alloc::vec::Vec<_> = [mixer::EMPTY, mixer::BACK]
+            .into_iter()
+            .chain(mixer.order())
+            .collect();
+        for pair in order.windows(2) {
+            let mut dot = |plane| {
+                let [low, high, ..] = noise(&mut seed).to_le_bytes();
+                (plane, u16::from_le_bytes([low, high & 0x3f]))
+            };
+            let (top, next) = (dot(pair[1]), dot(pair[0]));
+            let [low, high, flags, pick] = noise(&mut seed).to_le_bytes();
+            let raw = if pick.trailing_zeros() >= 2 {
+                0x7fff | u16::from(pick & 128) << 8
+            } else {
+                u16::from_le_bytes([low, high])
+            };
+            let pixel = |(plane, index)| mixer.pixel(plane, index);
+            let model = mixer.mix(pixel(top), pixel(next), (raw, flags));
+            assert_eq!(
+                paint.dot(top, next, (raw, flags)),
+                model,
+                "case {case}, {top:?} over {next:?}, object {raw:04x} {flags:02x}"
+            );
+            let alone = mixer.mix(pixel(top), pixel((mixer::EMPTY, 0)), (0xffff, 0));
+            kinds[usize::from(alone == model)] += 1;
+        }
+    }
+    assert!(kinds.iter().all(|&dots| dots > 4000), "{kinds:?}");
+}
+
+/// Values at which an unmasked register would leave its memory.
+const EDGES: [u16; 8] = [0, 0xffff, 0x8000, 0x7fff, 0x01ff, 0x0200, 0xfe00, 0xfc00];
+
+/// Names and pens, then registers and row tables that differ by case.
+fn scene(v: &mut Video, seed: &mut u32, case: u32) {
+    let edges = case % 5 == 4;
+    scatter(&mut v.ram, seed, case % 2 == 0);
+    for at in (0..0x90).step_by(2) {
+        let [low, high, pick, _] = noise(seed).to_le_bytes();
+        let value = if edges {
+            EDGES[usize::from(pick & 7)]
+        } else {
+            u16::from_le_bytes([low, high])
+        };
+        reg(v, at, value);
+    }
+    // Random masks would hide nearly every plane.
+    let [masks, off, flip, _] = noise(seed).to_le_bytes();
+    reg(v, 2, u16::from(masks) << 6 | u16::from(off & off >> 4 & 15));
+    reg(v, 0x8e, u16::from(masks) << 8);
+    reg(
+        v,
+        0,
+        u16::from(off) << 8 & 0xcd00 | u16::from(flip & 15) | u16::from(flip & 16) << 5,
+    );
+}
+
+#[test]
+fn spans_match_the_dots_of_the_model() {
+    let mut seed = 0x5279_0001;
+    let mut v = Video::new();
+    // Not a power of two, and far smaller than the reach of a tile name.
+    let mut tiles = MemBlock::new(v.ram.id(), v.ram.class(), 0x3f80);
+    scatter(&mut tiles, &mut seed, true);
+    scatter(&mut v.palette, &mut seed, false);
+    for buffer in &mut v.buffers {
+        scatter(buffer, &mut seed, false);
+        clear_half(buffer, &mut seed);
+    }
+    let mut coloured = 0;
+    for case in 0..200 {
+        scene(&mut v, &mut seed, case);
+        for byte in &mut v.control.mixer {
+            *byte = noise(&mut seed).to_le_bytes()[1];
+        }
+        for byte in &mut v.control.latched {
+            *byte = noise(&mut seed).to_le_bytes()[2];
+        }
+        v.control.front = case % 3 == 0;
+        // Two partial lines around a whole one.
+        let [line, from, to, bank] = noise(&mut seed).to_le_bytes();
+        let start = usize::from(line % 220) * WIDTH + usize::from(from);
+        let middle = start + 1 + usize::from(to);
+        let end = start + 2 * WIDTH;
+        v.seek(start);
+        v.scan(tiles.bytes(), true, bank, middle);
+        v.scan(tiles.bytes(), true, bank, end);
+        let drawn = v.frame.bytes()[start * 3..end * 3].to_vec();
+        for at in start..end {
+            v.dot(tiles.bytes(), true, bank, at % WIDTH, at / WIDTH);
+            let (fast, model) = (
+                &drawn[(at - start) * 3..][..3],
+                &v.frame.bytes()[at * 3..][..3],
+            );
+            assert_eq!(
+                fast,
+                model,
+                "case {case}, dot {} of line {}",
+                at % WIDTH,
+                at / WIDTH
+            );
+            coloured += usize::from(model != [0; 3]);
+        }
+    }
+    assert!(coloured > 40_000, "{coloured}");
+}
+
+#[test]
+fn pending_dots_read_only_what_the_registers_tell() {
+    let mut seed = 0x5279_0007;
+    let mut v = Video::new();
+    let mut tiles = MemBlock::new(v.ram.id(), v.ram.class(), 0x4000);
+    scatter(&mut tiles, &mut seed, true);
+    scatter(&mut v.palette, &mut seed, false);
+    // Bytes that could change, and pictures that differ with the others.
+    let (mut free, mut shown) = (0, 0);
+    for case in 0..200 {
+        scene(&mut v, &mut seed, case);
+        let [line, from, to, pick] = noise(&mut seed).to_le_bytes();
+        for byte in &mut v.control.mixer {
+            *byte = noise(&mut seed).to_le_bytes()[1];
+        }
+        // Text, bitmap and planes take turns to be off.
+        let masks = v.reg(2) | u16::from(pick & 0x3f);
+        reg(&mut v, 2, masks);
+        let start = usize::from(line % 220) * WIDTH + usize::from(from);
+        let end = start + 1 + usize::from(to) * 5;
+        v.seek(start);
+        let (reach, lines) = (v.reach(), v.waiting(end));
+        let draw = |v: &mut Video| {
+            v.seek(start);
+            v.scan(tiles.bytes(), true, pick >> 7, end);
+            v.frame.bytes()[start * 3..end * 3].to_vec()
+        };
+        let before = draw(&mut v);
+        // Change every byte that they cannot read, all at once.
+        let change = |v: &mut Video, held: bool| {
+            let mut count = 0;
+            assert!(v.ram.update(0, REG, |bytes| {
+                for (at, byte) in bytes.iter_mut().enumerate() {
+                    if reach.holds(&lines, at) == held {
+                        *byte ^= 0xff;
+                        count += 1;
+                    }
+                }
+            }));
+            count
+        };
+        let count = change(&mut v, false);
+        assert!(draw(&mut v) == before, "case {case}, {count} bytes");
+        free += count;
+        change(&mut v, true);
+        shown += usize::from(draw(&mut v) != before);
+        // Nothing waits behind the last line.
+        v.seek(WIDTH * HEIGHT);
+        let none = v.waiting(WIDTH * HEIGHT + 9);
+        assert!((0..REG).all(|at| !reach.holds(&none, at)));
+        assert!((REG..0x2_0000).all(|at| reach.holds(&none, at)));
+    }
+    assert!(free > 200 * 0x8000, "{free}");
+    assert!(shown > 120, "{shown}");
+}
+
+/// Palette entry of a source dot in the map of `wrap_boundaries…`.
+fn source(x: usize, y: usize) -> usize {
+    (x / 16 + y / 16 % 8 * 64) * 16 + (x + y) % 16
+}
+
+/// A line, a plane, register or VRAM words and the palette entry of a dot.
+type Case = (
+    usize,
+    usize,
+    &'static [(usize, u16)],
+    fn(usize) -> Option<usize>,
+);
+
+/// The expectations are worked out by hand from the register map in the
+/// crate notes, so that the dots and the spans cannot share a mistake.
+const BOUNDARIES: [Case; 27] = [
+    // Scroll at its maximum, and a seam inside the line.
+    (3, 1, &[(0x12, 0xffff), (0x16, 0xffff)], |x| {
+        Some(source((x + 1023) % 1024, 2))
+    }),
+    (199, 1, &[(0x12, 896), (0x16, 313)], |x| {
+        Some(source((x + 896) % 1024, 0))
+    }),
+    // Nine signed bits of centre at full size, ten at any other.
+    (100, 1, &[(0x30, 0xff00), (0x32, 0x1ff)], |x| {
+        Some(source(x + 256, 101))
+    }),
+    (99, 2, &[(0x54, 1024), (0x34, 0x200), (0x36, 0xffff)], |x| {
+        Some(source(x.midpoint(512), 50))
+    }),
+    // Scale zero acts as 128. The largest steps by 131104 / 2^20.
+    (200, 1, &[(0x50, 0xf000)], |x| {
+        Some(source(x * 4 % 1024, 288))
+    }),
+    (200, 1, &[(0x50, 0xffff)], |x| {
+        Some(source((x * 131_104) >> 20, 25))
+    }),
+    (200, 1, &[(0, 0xc000), (0x52, 0)], |x| Some(source(x, 288))),
+    (201, 1, &[(0x50, 1024), (0x10, 0xffff)], |x| {
+        Some(source(x.div_ceil(2), 100))
+    }),
+    // The unscaled layers.
+    (
+        3,
+        3,
+        &[(0x22, 0xffff), (0x26, 0xffff), (0x38, 0xffff)],
+        |x| Some(source((x + 512) % 1024, 2)),
+    ),
+    (
+        3,
+        4,
+        &[(0x2a, 0xffff), (0x2e, 0xffff), (0x3c, 0xfe00)],
+        |x| Some(source((x + 1023) % 1024, 2)),
+    ),
+    // Line tables in the last bank.
+    (
+        101,
+        3,
+        &[(4, 0xfc05), (0x1_f8ca, 0xffff), (0x1_fcca, 0xfe07)],
+        |x| Some(source((x + 1023) % 1024, 7)),
+    ),
+    (
+        20,
+        4,
+        &[(4, 0xfc0a), (0x1_fa28, 0xfe00), (0x1_fe28, 0xffff)],
+        |x| Some(source(x + 512, 511)),
+    ),
+    // Reversed scans.
+    (23, 1, &[(0, 0x8200)], |x| Some(source(415 - x, 200))),
+    (23, 1, &[(0, 0x8201)], |x| Some(source(x, 23))),
+    (23, 1, &[(0, 0x8101)], |x| Some(source(415 - x, 23))),
+    (23, 1, &[(0, 0x8200), (0x50, 0)], |x| {
+        Some(source((415 - x) * 4 % 1024, 288))
+    }),
+    // Rectangles: nine bits of column, eight of line, both ends included.
+    (
+        100,
+        1,
+        &[
+            (2, 0x800),
+            (6, 1),
+            (0x60, 0xfe64),
+            (0x62, 0xff64),
+            (0x64, 0xfec7),
+            (0x66, 0xff64),
+        ],
+        |x| (100..200).contains(&x).then(|| source(x, 100)),
+    ),
+    (
+        101,
+        1,
+        &[
+            (2, 0x800),
+            (6, 1),
+            (0x60, 0xfe64),
+            (0x62, 0xff64),
+            (0x64, 0xfec7),
+            (0x66, 0xff64),
+        ],
+        |_| None,
+    ),
+    (
+        100,
+        1,
+        &[
+            (2, 0x840),
+            (6, 1),
+            (0x60, 100),
+            (0x62, 0),
+            (0x64, 199),
+            (0x66, 0xffff),
+        ],
+        |x| (!(100..200).contains(&x)).then(|| source(x, 100)),
+    ),
+    (
+        100,
+        1,
+        &[
+            (2, 0x800),
+            (6, 1),
+            (0x60, 200),
+            (0x62, 0),
+            (0x64, 100),
+            (0x66, 255),
+        ],
+        |_| None,
+    ),
+    (
+        123,
+        1,
+        &[
+            (0, 0x8200),
+            (2, 0x800),
+            (6, 1),
+            (0x60, 400),
+            (0x62, 100),
+            (0x64, 0xffff),
+            (0x66, 100),
+        ],
+        |x| (x < 16).then(|| source(415 - x, 100)),
+    ),
+    (
+        100,
+        1,
+        &[
+            (2, 0x800),
+            (6, 3),
+            (0x66, 255),
+            (0x68, 415),
+            (0x6c, 415),
+            (0x6e, 255),
+        ],
+        |x| (x == 0 || x == 415).then(|| source(x, 100)),
+    ),
+    // Line windows in the last bank. An end of FFFF closes the line.
+    (
+        101,
+        1,
+        &[
+            (2, 0x800),
+            (4, 0xfc10),
+            (6, 4),
+            (0x1_f8ca, 0xfe0a),
+            (0x1_fcca, 0xfe14),
+        ],
+        |x| (10..21).contains(&x).then(|| source(x, 101)),
+    ),
+    (
+        101,
+        1,
+        &[
+            (2, 0x800),
+            (4, 0xfc10),
+            (6, 4),
+            (0x1_f8ca, 10),
+            (0x1_fcca, 0xffff),
+        ],
+        |_| None,
+    ),
+    // Bitmaps of four and eight bits, low nibble first.
+    (
+        1,
+        5,
+        &[(0x88, 0xffff), (0x8a, 0xffff), (0x8c, 0xffff)],
+        |x| {
+            let x = (x + 511) % 512;
+            let pen = (((x / 2 * 7 + 1) % 256) >> (x % 2 * 4)) & 15;
+            (pen != 0).then_some(0x1ff0 + pen)
+        },
+    ),
+    (
+        1,
+        5,
+        &[(0, 0x8800), (0x88, 0xffff), (0x8a, 0xffff), (0x8c, 0xffff)],
+        |x| {
+            let pen = ((x + 511) % 512 * 7 + 1) % 256;
+            (pen != 0).then_some(0x1f00 + pen)
+        },
+    ),
+    // The last character of the last bank, named from the last page.
+    (
+        223,
+        0,
+        &[(0x5c, 0xffff), (0x1_fffc, 0x3412), (0x1_fffe, 0x7856)],
+        |x| Some(0x7f0 + x % 8 + 1),
+    ),
+];
+
+#[test]
+fn wrap_boundaries_and_extreme_registers_match_the_register_map() {
+    // One tile for every code. Its pen is the sum of column and row.
+    let mut tiles = [0; 128];
+    for (line, row) in tiles.chunks_exact_mut(8).enumerate() {
+        for x in 0..16 {
+            let pen = u8::try_from((x + line) % 16).unwrap();
+            row[x / 8 * 4 + [0, 2, 1, 3][x / 2 % 4]] |= pen << ((1 - x % 2) * 4);
+        }
+    }
+    let mut seen = [0; 2];
+    for (case, (y, plane, words, expected)) in BOUNDARIES.into_iter().enumerate() {
+        let mut video = Video::new();
+        for entry in 0..0x4000 {
+            put(&mut video.palette, usize::from(entry) * 2, entry);
+        }
+        for at in 0..512 {
+            assert!(video.ram.set(at, u8::try_from((at * 7 + 1) % 256).unwrap()));
+        }
+        // Names of the last text line.
+        for x in 0..52 {
+            put(&mut video.ram, 0x1_fd80 + x * 2, 0xffff);
+        }
+        // Four pages, selected with the unused bit set, of opaque tiles.
+        for (column, line) in (0..64_usize).flat_map(|x| (0..32_usize).map(move |y| (x, y))) {
+            let page = 8 + column / 32 + line / 16 * 2;
+            let name = u16::try_from((column + line % 8 * 64) * 16).unwrap() | 0x2000;
+            put(
+                &mut video.ram,
+                page * 1024 + line % 16 * 64 + column % 32 * 2,
+                name,
+            );
+        }
+        for layer in 0..4 {
+            reg(&mut video, 0x40 + layer * 4, 0x8988);
+            reg(&mut video, 0x42 + layer * 4, 0x8b8a);
+        }
+        for at in [0x50, 0x52, 0x54, 0x56] {
+            reg(&mut video, at, 512);
+        }
+        reg(&mut video, 0x8e, 0x0f00);
+        reg(&mut video, 0x5e, 0x1e00);
+        mix(&mut video, 0x20 + plane * 2, 2);
+        mix(&mut video, 0x2c, 0x80);
+        for &(at, value) in words {
+            put(&mut video.ram, if at < 256 { REG + at } else { at }, value);
+        }
+        let start = y * WIDTH;
+        video.seek(start);
+        video.scan(&tiles, true, 0, start + WIDTH);
+        let span = video.frame.bytes()[start * 3..][..WIDTH * 3].to_vec();
+        for x in 0..WIDTH {
+            video.dot(&tiles, true, 0, x, y);
+            let entry = expected(x);
+            seen[usize::from(entry.is_some())] += 1;
+            // The backdrop has a palette window of its own.
+            let colour = entry.unwrap_or(0x3e00);
+            let rgb = [0, 5, 10].map(|bit| u8::try_from((colour >> bit & 31) * 8).unwrap());
+            assert_eq!(&span[x * 3..][..3], &rgb, "case {case}, span at {x}");
+            assert_eq!(
+                &video.frame.bytes()[(start + x) * 3..][..3],
+                &rgb,
+                "case {case}, dot at {x}"
+            );
+        }
+    }
+    assert!(seen.iter().all(|&dots| dots > 1000), "{seen:?}");
+}

@@ -197,7 +197,8 @@ impl Voice {
 
     /// The value between the four samples at the read position (note 6).
     fn interpolate(&self) -> i32 {
-        let at = usize::from(self.fraction >> 4);
+        // The fraction has 12 bits, so this takes nothing away.
+        let at = usize::from(self.fraction >> 4) & 0xff;
         let weights = [0xff - at, 0x1ff - at, 0x100 + at, at];
         let sum: i32 = (0..RING)
             .zip(weights)
@@ -239,9 +240,14 @@ impl Voice {
             self.repeat_held = false;
         }
         let ended = self.decode(memory, watch, noise.is_some());
-        let sample = noise.map_or_else(|| self.interpolate(), i32::from);
-        let mono = (sample * i32::from(self.envelope.level)) >> 15;
-        let sides = self.volume.map(|volume| volume.apply(mono));
+        // A silent voice gives zero whatever its samples are. Only its state
+        // moves on.
+        let (mut mono, mut sides) = (0, [0; 2]);
+        if self.envelope.level != 0 {
+            let sample = noise.map_or_else(|| self.interpolate(), i32::from);
+            mono = (sample * i32::from(self.envelope.level)) >> 15;
+            sides = self.volume.map(|volume| volume.apply(mono));
+        }
         for (volume, &control) in self.volume.iter_mut().zip(registers) {
             volume.step(control);
         }

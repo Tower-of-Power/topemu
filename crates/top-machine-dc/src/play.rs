@@ -15,7 +15,9 @@
 //!   VRAM, G1/G2, AICA registers/RTC/Sound RAM, Flash ROM, Maple, Modem,
 //!   Expansion, unmapped, and Area 7 windows are strictly fail-safe
 //!   (`is_executable = false`, `is_mmio = true`), routing to the slow
-//!   [`Console`] bus and terminating blocks with `BlockExit::DeviceSync`.
+//!   [`Console`] bus and terminating blocks with `BlockExit::DeviceSync`. A
+//!   read of `SPG_STATUS` or `SB_ISTNRM` takes the slow bus too and does not
+//!   terminate the block (crate note 2).
 //! - **Direct-RAM fast page table ([`DcFastBus`]):** Maps Area 3 main RAM
 //!   (`ReadWrite`, preserving ADR-0071 `MemBlock` 4 KiB dirty-page stamps) and
 //!   Boot ROM (`ReadOnly` when G1 drive DMA is idle) through
@@ -43,6 +45,14 @@
 //!   [`Sh4PlayEngine::step_part_with_policy`] so savestate cuts, `mid_step()`
 //!   resumptions, `TAS.B` `holds_bus()`, and `top_state` hashes stay 100%
 //!   bit-identical to Exact [`Machine`].
+//! - **Runs of linked blocks:** the step of a block loop can run many blocks
+//!   ([`top_sh7750::play`], "Linked blocks"). Between two blocks the loop takes
+//!   due events, a new state of the interrupt lines and finished fields. None of
+//!   them can come up inside a run: it ends before `min(target, due)`, and at
+//!   any access after which the board must be refreshed
+//!   ([`FastMemoryBus::needs_board`]). The policy and the memory table hold for
+//!   the whole run, because only an event or a register write changes the state
+//!   of the drive's DMA. [`Sh4PlayConfig::linked_blocks`] switches it off.
 //! - **DMA coherence:** Every Holly bus DMA (G1/G2/PVR2), Maple reply/timeout,
 //!   and SH-4 DMAC write notifies [`Sh4PlayEngine::notify_dma_write_with_policy`]
 //!   using the live `drive_dma_busy` policy (or `invalidate_all` for Area 7/P4
@@ -82,6 +92,7 @@ use top_bus::av::FrameSink;
 use top_dc::map;
 use top_disc::{LidAction, LidError};
 use top_holly::bus_dma::Channel;
+use top_holly::poll;
 use top_maple::{ControllerCondition, VmuButtons};
 use top_sh7750::chip::{BURST, External, Owed};
 use top_sh7750::play::{
@@ -154,21 +165,32 @@ pub struct DcPlayMemoryPolicy {
     /// True while Holly's G1 GD-ROM DMA channel is busy (which gates Boot ROM
     /// reads with `G1_ROM_FLASH_ACCESS_DURING_DMA` and returns `0`).
     pub drive_dma_busy: bool,
+    /// True while [`Console`] answers the polls of [`top_holly::poll`] without
+    /// touching the board (crate note 2), so that a block goes on after one.
+    pub free_polls: bool,
 }
 
 impl DcPlayMemoryPolicy {
     /// Creates a policy reflecting the current G1 drive DMA state.
     #[must_use]
     pub const fn new(drive_dma_busy: bool) -> Self {
-        Self { drive_dma_busy }
+        Self {
+            drive_dma_busy,
+            free_polls: false,
+        }
+    }
+
+    /// The same policy with [`Self::free_polls`] as given.
+    #[must_use]
+    pub const fn with_free_polls(mut self, free: bool) -> Self {
+        self.free_polls = free;
+        self
     }
 
     /// Creates a policy for normal execution with G1 drive DMA idle.
     #[must_use]
     pub const fn idle() -> Self {
-        Self {
-            drive_dma_busy: false,
-        }
+        Self::new(false)
     }
 }
 
@@ -195,6 +217,16 @@ impl CodeMemoryPolicy for DcPlayMemoryPolicy {
             return self.drive_dma_busy;
         }
         true
+    }
+
+    #[inline]
+    fn is_free_read(&self, phys_addr: u32) -> bool {
+        self.free_polls
+            && match map::decode(phys_addr) {
+                map::Target::SystemBus(at) => poll::system_bus(at),
+                map::Target::GraphicsCore(at) => poll::graphics_core(at),
+                _ => false,
+            }
     }
 
     #[inline]
@@ -313,6 +345,26 @@ impl External for DcFastBus<'_> {
     fn fetch16(&mut self, address: u32) -> u16 {
         self.sync_now();
         self.console.fetch16(address)
+    }
+
+    fn fetch_cached16(&mut self, address: u32) -> u16 {
+        self.sync_now();
+        self.console.fetch_cached16(address)
+    }
+
+    fn read_cached8(&mut self, address: u32) -> u8 {
+        self.sync_now();
+        self.console.read_cached8(address)
+    }
+
+    fn read_cached16(&mut self, address: u32) -> u16 {
+        self.sync_now();
+        self.console.read_cached16(address)
+    }
+
+    fn read_cached32(&mut self, address: u32) -> u32 {
+        self.sync_now();
+        self.console.read_cached32(address)
     }
 
     fn peek16(&self, address: u32) -> Option<u16> {
@@ -501,6 +553,11 @@ impl FastMemoryBus for DcFastBus<'_> {
     fn set_access_part_offset(&mut self, part_cycles: u64) {
         self.part_offset = part_cycles;
     }
+
+    #[inline]
+    fn needs_board(&self) -> bool {
+        self.console.touched
+    }
 }
 
 /// Owned container holding a single [`Machine`] instance bound to one
@@ -541,7 +598,8 @@ impl DcMachineSlot for Synced<Machine> {
 /// serialised).
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct DcPlayRunSummary {
-    /// Number of Play block steps executed during this interval.
+    /// Number of Play steps during this interval: a run of linked blocks, one
+    /// block, an idle loop or a fallback.
     pub play_block_steps: u64,
     /// Number of Exact boundary/interrupt/sleep part steps executed.
     pub exact_part_steps: u64,
@@ -907,6 +965,18 @@ mod tests {
                 "0x{mmio_addr:08X} must not be executable"
             );
             assert!(idle.is_mmio(mmio_addr), "0x{mmio_addr:08X} must be MMIO");
+        }
+
+        // A poll ends no block while the console answers it for free. Every
+        // other register does, and so does a poll while the console records.
+        let polls = idle.with_free_polls(true);
+        for poll in [0x005F_6900_u32, 0x005F_6902, 0x005F_810C, 0x025F_810C] {
+            assert!(polls.is_mmio(poll), "0x{poll:08X}");
+            assert!(polls.is_free_read(poll), "0x{poll:08X}");
+            assert!(!idle.is_free_read(poll), "0x{poll:08X}");
+        }
+        for other in [0x005F_6904_u32, 0x005F_6930, 0x005F_8108, 0x005F_8110] {
+            assert!(!polls.is_free_read(other), "0x{other:08X}");
         }
 
         // During G1 drive DMA, Boot ROM becomes non-executable and MMIO so

@@ -8,6 +8,7 @@
 # A trailing ? marks inference/default, ? alone means unresolved. PAL60 uses PAL
 # clocks/colours and a 60-class raster; NTSC50 uses NTSC clocks/colours and a 50-class raster.
 # Controller values are device types. KEYBOARD is the VCS keypad family.
+# LIGHTGUN is the XG-1.
 # Scheme NONE denotes Kid Vid tape audio, unsupported as a cartridge under D9.
 # JOYSTICK? is a usable default where the port is unverified (including unused ports).
 # Window ? means no absolute crop.
@@ -29,7 +30,11 @@
 # corpus region tags, and explicitly unverified fallbacks. A bare scheme value
 # whose scheme= evidence is solely R: is a static classification guess for
 # that digest, even without a trailing ?. A known scheme value is a boot candidate.
+# T:<lines> is a TopEmu run: the lines that the program makes in every field.
 # Field-specific evidence keys: scheme, ports (both), L, R, tv (includes format), crop.
+# p1=L2:<source> says that player one holds the second paddle (pin 9) of the left jack,
+# p1=R2:<source> that of the right jack. Without this key it is the first paddle.
+# The source is the SwapPaddles property of that Stella row, with SwapPorts for R2.
 sha1	sets	bytes	scheme	left	right	console_tv	display_format	visible_window	evidence
 005a6a53f5a856f0bdbca519af1ef236aaa1494d	M	16384	F6	JOYSTICK?	JOYSTICK?	NTSC?	NTSC?	?	scheme=M:a2600/trackfld/cart;L=R:fire-read-pattern+S:ControllerDetector/105;R=R:fire-read-pattern+S:ControllerDetector/105;tv=R:archive-market;crop=R:no-absolute-window
 0103b35b1aef6b10c1c0a44b213ebf30af708df6	M	4096	4K	JOYSTICK?	JOYSTICK?	NTSC?	NTSC?	?	scheme=R:size;L=R:default-unverified;R=R:default-unverified;tv=R:archive-market;crop=R:no-absolute-window
@@ -94,7 +99,7 @@ sha1	sets	bytes	scheme	left	right	console_tv	display_format	visible_window	evide
 0fadef01ce28192880f745b23a5fbb64c5a96efe	M	8192	F8	JOYSTICK?	JOYSTICK?	NTSC?	NTSC?	legacy:32+210?	scheme=M:a2600/blueprnt/cart;L=R:default-unverified;R=R:default-unverified;tv=R:archive-market;crop=O:692:YStart+Height
 103398dd35ebd39450c5cac760fa332aac3f9458	M	4096	4K	JOYSTICK?	JOYSTICK?	NTSC?	NTSC?	?	scheme=R:size;L=R:fire-read-pattern+S:ControllerDetector/105;R=R:fire-read-pattern+S:ControllerDetector/105;tv=R:archive-market;crop=R:no-absolute-window
 105f722dcf9a89b683c10ddd7f684c5966c8e1db	M	2048	2K	JOYSTICK?	JOYSTICK?	NTSC	NTSC	?	scheme=R:size-or-mirror;L=R:fire-read-pattern+S:ControllerDetector/105;R=R:default-unverified;tv=M:a2600/skyjink/cart;crop=R:no-absolute-window
-10f66b516eae5bb96193fdea46aafb36213ab3be	M	2048	2K	PADDLES	PADDLES?	PAL?	PAL?	?	scheme=R:size-or-mirror;L=O:2855;R=R:paddle-read-pattern+S:ControllerDetector/380;tv=S:3337:title-format-tag;crop=R:no-absolute-window
+10f66b516eae5bb96193fdea46aafb36213ab3be	M	2048	2K	PADDLES	PADDLES?	PAL?	PAL?	?	scheme=R:size-or-mirror;L=O:2855;R=R:paddle-read-pattern+S:ControllerDetector/380;tv=S:3337:title-format-tag;crop=R:no-absolute-window;p1=L2:O:2855
 1162fe46977f01b4d25efab813e0d05ec90aeadc	M	4096	4K	JOYSTICK?	JOYSTICK?	NTSC?	NTSC?	?	scheme=R:size;L=R:fire-read-pattern+S:ControllerDetector/105;R=R:default-unverified;tv=R:archive-market;crop=R:no-absolute-window
 12acae81097b752d2446c9456996bdccc3d625d5	M	4096	4K	JOYSTICK?	JOYSTICK?	PAL?	PAL?	?	scheme=R:size;L=R:fire-read-pattern+S:ControllerDetector/105;R=R:default-unverified;tv=R:archive-market;crop=R:no-absolute-window
 137bd3d3f36e2549c6e1cc3a60f2a7574f767775	M	2048	2K	KEYBOARD	KEYBOARD	NTSC?	NTSC?	?	scheme=R:size-or-mirror;L=O:1142;R=O:1142;tv=R:archive-market;crop=R:no-absolute-window
@@ -134,7 +139,7 @@ sha1	sets	bytes	scheme	left	right	console_tv	display_format	visible_window	evide
 1ea6bea907a6b5607c76f222730f812a99cd1015	M	8192	F8	JOYSTICK?	JOYSTICK?	NTSC?	NTSC?	?	scheme=M:a2600/private/cart;L=R:default-unverified;R=R:default-unverified;tv=R:archive-market;crop=R:no-absolute-window
 1f1660223abeee3113c3f75bf4d9cbb3b1cf49e4	M	4096	4K	JOYSTICK?	JOYSTICK?	NTSC?	NTSC?	?	scheme=R:size;L=R:fire-read-pattern+S:ControllerDetector/105;R=R:fire-read-pattern+S:ControllerDetector/105;tv=R:archive-market;crop=R:no-absolute-window
 1f834923eac271bf04c18621ac2aada68d426917	M	4096	4K	JOYSTICK?	JOYSTICK?	NTSC?	NTSC?	legacy:29+210?	scheme=R:size;L=R:fire-read-pattern+S:ControllerDetector/105;R=R:default-unverified;tv=R:archive-market;crop=O:71:YStart+Height
-1ffe89d79d55adabc0916b95cc37e18619ef7830	M	2048	2K	PADDLES_IAXDR	PADDLES_IAXDR	NTSC?	NTSC?	?	scheme=R:size-or-mirror;L=S:1463;R=S:1463;tv=R:archive-market;crop=R:no-absolute-window
+1ffe89d79d55adabc0916b95cc37e18619ef7830	M	2048	2K	PADDLES_IAXDR	PADDLES_IAXDR	NTSC?	NTSC?	?	scheme=R:size-or-mirror;L=S:1463;R=S:1463;tv=R:archive-market;crop=R:no-absolute-window;p1=L2:S:1463
 200d04c1e7f41a5a3730287ed0c3f9293628f195	M	8192	F8	JOYSTICK?	JOYSTICK?	NTSC?	NTSC?	?	scheme=M:a2600/rsfootb/cart;L=R:fire-read-pattern+S:ControllerDetector/105;R=R:fire-read-pattern+S:ControllerDetector/105;tv=R:archive-market;crop=R:no-absolute-window
 2025e1d868595fad36e5d9e7384ffd24c206208d	M	4096	4K	JOYSTICK?	JOYSTICK?	NTSC?	NTSC?	?	scheme=R:size;L=R:fire-read-pattern+S:ControllerDetector/105;R=R:fire-read-pattern+S:ControllerDetector/105;tv=R:archive-market;crop=R:no-absolute-window
 205241a12778829981e9281d9c6fa137f11e1376	M	8192	F8	JOYSTICK	JOYSTICK?	NTSC?	NTSC?	legacy:34+217?	scheme=M:a2600/spikpeak/cart;L=S:2466;R=R:default-unverified;tv=R:archive-market;crop=O:2114:YStart+Height
@@ -207,7 +212,7 @@ sha1	sets	bytes	scheme	left	right	console_tv	display_format	visible_window	evide
 35f8341c73c7e6e896cb065977427b3f98ae9f08	M	4096	4K	JOYSTICK?	JOYSTICK?	NTSC?	NTSC?	?	scheme=R:size;L=R:fire-read-pattern+S:ControllerDetector/105;R=R:default-unverified;tv=R:archive-market;crop=R:no-absolute-window
 3696575988be6814b6c0eebab2285c471f94a127	M	4096	4K	JOYSTICK?	JOYSTICK?	PAL?	PAL?	?	scheme=R:size;L=R:fire-read-pattern+S:ControllerDetector/105;R=R:default-unverified;tv=S:2629:title-format-tag;crop=R:no-absolute-window
 36a1e73eb5aa5c3cd0b01af5117d19b8c36071e4	M	4096	4K	JOYSTICK?	JOYSTICK?	NTSC?	NTSC?	?	scheme=R:size;L=R:fire-read-pattern+S:ControllerDetector/105;R=R:fire-read-pattern+S:ControllerDetector/105;tv=R:archive-market;crop=R:no-absolute-window
-36b9edc7150311203f375c1be10d0510efde6476	M	4096	4K	PADDLES	PADDLES?	NTSC?	NTSC?	legacy:30+210?	scheme=R:size;L=O:2530;R=R:paddle-read-pattern+S:ControllerDetector/380;tv=R:archive-market;crop=O:2530:YStart+Height
+36b9edc7150311203f375c1be10d0510efde6476	M	4096	4K	PADDLES	PADDLES?	NTSC?	NTSC?	legacy:30+210?	scheme=R:size;L=O:2530;R=R:paddle-read-pattern+S:ControllerDetector/380;tv=R:archive-market;crop=O:2530:YStart+Height;p1=L2:O:2530
 3717c97bbb0f547e4389db8fc954d1bad992444c	M	4096	4K	JOYSTICK?	JOYSTICK?	NTSC?	NTSC?	?	scheme=R:size;L=R:fire-read-pattern+S:ControllerDetector/105;R=R:default-unverified;tv=R:archive-market;crop=R:no-absolute-window
 372663097b419ced64f44ef743fe8d0af4317f46	M	4096	4K	JOYSTICK?	JOYSTICK?	NTSC	NTSC	?	scheme=R:size;L=R:fire-read-pattern+S:ControllerDetector/105;R=R:default-unverified;tv=M:a2600/barnstrm/cart;crop=R:no-absolute-window
 372771aeb4e2fb2cd1dead5497e3821e4236d5fc	M	2048	2K	PADDLES	JOYSTICK?	NTSC	NTSC	?	scheme=R:size-or-mirror;L=O:762;R=R:default-unverified;tv=M:a2600/nitedrvr/cart;crop=R:no-absolute-window
@@ -315,7 +320,7 @@ sha1	sets	bytes	scheme	left	right	console_tv	display_format	visible_window	evide
 54aa264254d8dd6e237f3f62b6e9c9a21fcb4eb1	M	4096	4K	JOYSTICK?	JOYSTICK?	NTSC?	NTSC?	?	scheme=R:size;L=R:fire-read-pattern+S:ControllerDetector/105;R=R:default-unverified;tv=R:archive-market;crop=R:no-absolute-window
 5512a0ed4306edc007a78bb52dbcf492adf798ec	M	4096	4K	JOYSTICK?	JOYSTICK?	NTSC?	NTSC?	legacy:30+220?	scheme=R:size;L=R:fire-read-pattern+S:ControllerDetector/105;R=R:fire-read-pattern+S:ControllerDetector/105;tv=R:archive-market;crop=O:3190:YStart+Height
 552e2bd37601da4961b0346353c93cce223e429e	M	4096	4K	JOYSTICK?	JOYSTICK?	NTSC	NTSC	legacy:30+210?	scheme=R:size;L=R:fire-read-pattern+S:ControllerDetector/105;R=R:fire-read-pattern+S:ControllerDetector/105;tv=M:a2600/ztack/cart;crop=O:2429:YStart+Height
-55e98fe14b07460734781a6aa2f4f1646830c0af	M	4096	4K	PADDLES?	PADDLES	NTSC?	NTSC?	legacy:34+215?	scheme=R:size;L=R:paddle-read-pattern+S:ControllerDetector/380;R=O:2679;tv=R:archive-market;crop=O:2679:YStart+Height
+55e98fe14b07460734781a6aa2f4f1646830c0af	M	4096	4K	PADDLES?	PADDLES	NTSC?	NTSC?	legacy:34+215?	scheme=R:size;L=R:paddle-read-pattern+S:ControllerDetector/380;R=O:2679;tv=R:archive-market;crop=O:2679:YStart+Height;p1=R2:O:2679
 560563613bc309a532d611f11a1cf2b9af1e2f16	M	4096	4K	JOYSTICK?	JOYSTICK?	NTSC?	NTSC?	legacy:28+210?	scheme=R:size;L=R:fire-read-pattern+S:ControllerDetector/105;R=R:default-unverified;tv=R:archive-market;crop=O:339:YStart+Height
 561bccf508e162bc70c42d85c170cf0d1d4691a3	M	4096	4K	JOYSTICK?	JOYSTICK?	NTSC?	NTSC?	?	scheme=R:size;L=R:fire-read-pattern+S:ControllerDetector/105;R=R:fire-read-pattern+S:ControllerDetector/105;tv=R:archive-market;crop=R:no-absolute-window
 564ba5e3a70bd76dd7902fd9ee43b67429dea29c	M	2048	2K	KEYBOARD	KEYBOARD	PAL?	PAL?	?	scheme=R:size-or-mirror;L=O:1196;R=O:1196;tv=S:1385:title-format-tag;crop=R:no-absolute-window
@@ -418,7 +423,7 @@ sha1	sets	bytes	scheme	left	right	console_tv	display_format	visible_window	evide
 6e6daa34878d3e331c630359c7125a4ffba1b22d	M	16384	F6SC	JOYSTICK?	JOYSTICK?	NTSC?	NTSC?	?	scheme=M:a2600/shootarc/cart+R:ram-padding;L=R:fire-read-pattern+S:ControllerDetector/105;R=R:default-unverified;tv=R:archive-market;crop=R:no-absolute-window
 6e6e37ec8d66aea1c13ed444863e3db91497aa35	M	4096	4K	JOYSTICK?	JOYSTICK?	NTSC?	NTSC?	?	scheme=R:size;L=R:fire-read-pattern+S:ControllerDetector/105;R=R:default-unverified;tv=R:archive-market;crop=R:no-absolute-window
 6ea10b4409225b2de0f130837e7d0e3b164a1652	M	4096	4K	JOYSTICK?	JOYSTICK?	PAL?	PAL?	?	scheme=R:size;L=R:fire-read-pattern+S:ControllerDetector/105;R=R:default-unverified;tv=S:3575:title-format-tag;crop=R:no-absolute-window
-6ee0a26af4643ff250198dfc1c2b7c6568b4f207	M	4096	4K	JOYSTICK?	JOYSTICK?	PAL	PAL	?	scheme=R:size;L=R:fire-read-pattern+S:ControllerDetector/105;R=R:fire-read-pattern+S:ControllerDetector/105;tv=M:a2600/crackpot/cart;crop=R:no-absolute-window
+6ee0a26af4643ff250198dfc1c2b7c6568b4f207	M	4096	4K	JOYSTICK?	JOYSTICK?	NTSC	NTSC	?	scheme=R:size;L=R:fire-read-pattern+S:ControllerDetector/105;R=R:fire-read-pattern+S:ControllerDetector/105;tv=T:262;crop=R:no-absolute-window
 6ef3c2e8bb0d361d5a99afd95f4e29a69b61bc4a	M	4096	4K	JOYSTICK?	JOYSTICK?	PAL?	PAL?	?	scheme=R:size;L=R:fire-read-pattern+S:ControllerDetector/105;R=R:default-unverified;tv=S:851:title-format-tag;crop=R:no-absolute-window
 702c1c7d985d0d22f935265bd284d1ed50df2527	M	8192	F8	JOYSTICK?	JOYSTICK?	NTSC?	NTSC?	?	scheme=M:a2600/rstennis/cart;L=R:fire-read-pattern+S:ControllerDetector/105;R=R:fire-read-pattern+S:ControllerDetector/105;tv=R:archive-market;crop=R:no-absolute-window
 70afc2cc870be546dc976fa0c6811f7e01ebc471	M	8192	F8	JOYSTICK?	JOYSTICK?	NTSC?	NTSC?	?	scheme=M:a2600/porkys/cart;L=R:fire-read-pattern+S:ControllerDetector/105;R=R:default-unverified;tv=R:archive-market;crop=R:no-absolute-window
@@ -523,7 +528,7 @@ sha1	sets	bytes	scheme	left	right	console_tv	display_format	visible_window	evide
 8d525480445d48cc48460dc666ebad78c8fb7b73	M	4096	4K	JOYSTICK?	JOYSTICK?	NTSC?	NTSC?	?	scheme=R:size;L=R:fire-read-pattern+S:ControllerDetector/105;R=R:default-unverified;tv=R:archive-market;crop=R:no-absolute-window
 8dad05085657e95e567f47836502be515b42f66b	M	4096	4K	JOYSTICK?	JOYSTICK?	NTSC?	NTSC?	?	scheme=R:size;L=R:fire-read-pattern+S:ControllerDetector/105;R=R:default-unverified;tv=R:archive-market;crop=R:no-absolute-window
 8e2ea320b23994dc87abe69d61249489f3a0fccc	M	16384	F6	JOYSTICK?	JOYSTICK?	NTSC?	NTSC?	?	scheme=M:a2600/ddunk/cart;L=R:fire-read-pattern+S:ControllerDetector/105;R=R:fire-read-pattern+S:ControllerDetector/105;tv=R:archive-market;crop=R:no-absolute-window
-8e83fd77e198b27eb5b02a6dc02a5ab37b5a76bd	M	4096	4K	PADDLES	JOYSTICK?	NTSC	NTSC	?	scheme=R:size;L=S:383;R=R:default-unverified;tv=M:a2600/astrblst/cart;crop=R:no-absolute-window
+8e83fd77e198b27eb5b02a6dc02a5ab37b5a76bd	M	4096	4K	PADDLES	JOYSTICK?	NTSC	NTSC	?	scheme=R:size;L=S:383;R=R:default-unverified;tv=M:a2600/astrblst/cart;crop=R:no-absolute-window;p1=L2:S:383
 8e8e334fa481698d0adb7f9cb7852e49ac462eb9	M	4096	4K	PADDLES	JOYSTICK?	NTSC?	NTSC?	?	scheme=R:size;L=O:1416;R=R:default-unverified;tv=R:archive-market;crop=R:no-absolute-window
 8f06384fed607c5267d6f2c15a6f19cbe5c521d2	M	4096	4K	JOYSTICK?	JOYSTICK?	PAL?	PAL?	?	scheme=R:size;L=R:default-unverified;R=R:default-unverified;tv=S:47:title-format-tag;crop=R:no-absolute-window
 8f4a00cb4ab6a6f809be0e055d97e8fe17f19e7d	M	4096	4K	JOYSTICK?	JOYSTICK?	PAL?	PAL?	legacy:24+210?	scheme=R:size;L=R:fire-read-pattern+S:ControllerDetector/105;R=R:default-unverified;tv=S:412:title-format-tag;crop=O:355:YStart+Height
@@ -659,7 +664,7 @@ b344b3e042447afbb3e40292dc4ca063d5d1110d	M	4096	4K	JOYSTICK?	JOYSTICK?	NTSC?	NTS
 b356294e35827bf81add95fee5453b0ca0f497ad	M	4096	4K	JOYSTICK?	JOYSTICK?	NTSC?	NTSC?	?	scheme=R:size;L=R:fire-read-pattern+S:ControllerDetector/105;R=R:fire-read-pattern+S:ControllerDetector/105;tv=R:archive-market;crop=R:no-absolute-window
 b3ff124891de0fb3d44c35115d838fd7e135ca04	M	8192	F8	JOYSTICK?	JOYSTICK?	NTSC?	NTSC?	?	scheme=M:a2600/bbunnyp1/cart;L=R:fire-read-pattern+S:ControllerDetector/105;R=R:fire-read-pattern+S:ControllerDetector/105;tv=R:archive-market;crop=R:no-absolute-window
 b446381fe480156077b0b3c51747d156e5dde89f	M	4096	4K	JOYSTICK?	JOYSTICK?	NTSC?	NTSC?	?	scheme=R:size;L=R:fire-read-pattern+S:ControllerDetector/105;R=R:default-unverified;tv=R:archive-market;crop=R:no-absolute-window
-b45582de81c48b04c2bb758d69021e8088c70ce7	M	4096	4K	PADDLES	JOYSTICK?	NTSC?	NTSC?	?	scheme=R:size;L=O:3185;R=R:default-unverified;tv=R:archive-market;crop=R:no-absolute-window
+b45582de81c48b04c2bb758d69021e8088c70ce7	M	4096	4K	PADDLES	JOYSTICK?	NTSC?	NTSC?	?	scheme=R:size;L=O:3185;R=R:default-unverified;tv=R:archive-market;crop=R:no-absolute-window;p1=L2:O:3185
 b4b55e0b6b5d7490565b00c03361199f05fb70b8	M	4096	4K	JOYSTICK?	JOYSTICK?	NTSC?	NTSC?	?	scheme=R:size;L=R:default-unverified;R=R:default-unverified;tv=R:archive-market;crop=R:no-absolute-window
 b4ead7656696a983dec3192c71cc4d63e9a67825	M	4096	4K	JOYSTICK?	JOYSTICK?	PAL?	PAL?	?	scheme=R:size;L=R:fire-read-pattern+S:ControllerDetector/105;R=R:default-unverified;tv=S:1778:title-format-tag;crop=R:no-absolute-window
 b529c1664ed1abc8f5f962a1fed65c0e4440219c	M	4096	4K	KEYBOARD	KEYBOARD	NTSC?	NTSC?	?	scheme=R:size;L=O:2900;R=O:2900;tv=R:archive-market;crop=R:no-absolute-window
@@ -678,7 +683,7 @@ b7a002025c24ab2ec4a03f62212db7b96c0e5ffd	M	4096	4K	JOYSTICK?	JOYSTICK?	NTSC?	NTS
 b850bd72d18906d9684e1c7251cb699588cbcf64	M	4096	4K	PADDLES	JOYSTICK?	NTSC?	NTSC?	?	scheme=R:size;L=S:1783;R=R:default-unverified;tv=R:archive-market;crop=R:no-absolute-window
 b867f98fbfed95ec7b5171edd783e7dfb62f9782	M	8192	F8	JOYSTICK?	JOYSTICK?	PAL?	PAL?	?	scheme=R:size;L=R:fire-read-pattern+S:ControllerDetector/105;R=R:fire-read-pattern+S:ControllerDetector/105;tv=S:190:title-format-tag;crop=R:no-absolute-window
 b88ca823aaa10a7a4a3d325023881b2de969c156	M	4096	4K	PADDLES_IAXIS	JOYSTICK?	NTSC	NTSC	legacy:22+222?	scheme=R:size;L=S:603;R=R:default-unverified;tv=M:a2600/bchtprty/cart;crop=O:521:YStart+Height
-b89443a0029e765c2716774fe2582be37650115c	M	2048	2K	PADDLES_IAXDR	PADDLES?	NTSC?	NTSC?	legacy:42+210?	scheme=R:size-or-mirror;L=S:3810;R=R:paddle-read-pattern+S:ControllerDetector/380;tv=R:archive-market;crop=O:3272:YStart+Height
+b89443a0029e765c2716774fe2582be37650115c	M	2048	2K	PADDLES_IAXDR	PADDLES?	NTSC?	NTSC?	legacy:42+210?	scheme=R:size-or-mirror;L=S:3810;R=R:paddle-read-pattern+S:ControllerDetector/380;tv=R:archive-market;crop=O:3272:YStart+Height;p1=L2:S:3810
 b89a5ac6593e83fbebee1fe7d4cec81a7032c544	M	4096	4K	JOYSTICK?	JOYSTICK?	NTSC	NTSC	?	scheme=R:size;L=R:fire-read-pattern+S:ControllerDetector/105;R=R:default-unverified;tv=M:a2600/amidar/cart;crop=R:no-absolute-window
 b8d6f508edbf713e52f0cbf235d5e17add2fbf2e	M	8192	F8	JOYSTICK?	JOYSTICK?	NTSC?	NTSC?	?	scheme=M:a2600/quadrun/cart;L=R:fire-read-pattern+S:ControllerDetector/105;R=R:default-unverified;tv=R:archive-market;crop=R:no-absolute-window
 b8dd13fe98dc818f1894a0df0530f5e12264661e	A	4096	4K	JOYSTICK?	JOYSTICK?	NTSC?	NTSC?	?	scheme=R:size;L=R:fire-read-pattern+S:ControllerDetector/105;R=R:default-unverified;tv=R:archive-format-tag;crop=R:no-absolute-window
@@ -706,7 +711,7 @@ be0761b62799707537014d0eb429f4d9bd4b1e99	P	4096	4K	JOYSTICK?	JOYSTICK?	?	?	?	sch
 be24b42e3744a81fb217c86c4ed5ce51bff28e65	M	2048	2K	JOYSTICK?	JOYSTICK?	NTSC?	NTSC?	?	scheme=R:size-or-mirror;L=R:default-unverified;R=R:default-unverified;tv=R:archive-market;crop=R:no-absolute-window
 bf340ef27cbc436c6f7d6fa908977830e8d17675	M	2048	2K	JOYSTICK?	JOYSTICK?	PAL?	PAL?	?	scheme=R:size-or-mirror;L=R:default-unverified;R=R:default-unverified;tv=S:40:title-format-tag;crop=R:no-absolute-window
 bf4d570c1c738a4d6d00237e25c62e9c3225f98f	M	8192	F8	JOYSTICK?	JOYSTICK?	NTSC?	NTSC?	?	scheme=M:a2600/tempest/cart;L=R:fire-read-pattern+S:ControllerDetector/105;R=R:default-unverified;tv=R:archive-market;crop=R:no-absolute-window
-bffb3d41916c83398624151eb00aa2a3acd23ab8	M	2048	2K	PADDLES	PADDLES?	NTSC?	NTSC?	?	scheme=R:size-or-mirror;L=O:766;R=R:paddle-read-pattern+S:ControllerDetector/380;tv=R:archive-market;crop=R:no-absolute-window
+bffb3d41916c83398624151eb00aa2a3acd23ab8	M	2048	2K	PADDLES	PADDLES?	NTSC?	NTSC?	?	scheme=R:size-or-mirror;L=O:766;R=R:paddle-read-pattern+S:ControllerDetector/380;tv=R:archive-market;crop=R:no-absolute-window;p1=L2:O:766
 bffe99454cb055552e5d612f0dba25470137328d	M	2048	2K	JOYSTICK?	JOYSTICK?	NTSC?	NTSC?	?	scheme=R:size-or-mirror;L=R:fire-read-pattern+S:ControllerDetector/105;R=R:fire-read-pattern+S:ControllerDetector/105;tv=R:archive-market;crop=R:no-absolute-window
 c01354760f2ca8d6e4d01b230f31611973c6ae2d	M	2048	2K	JOYSTICK?	JOYSTICK?	NTSC	NTSC	?	scheme=R:size-or-mirror;L=R:fire-read-pattern+S:ControllerDetector/105;R=R:default-unverified;tv=M:a2600/cosmswrm/cart;crop=R:no-absolute-window
 c0466c0d87b4faf2319d5ee1bc940db54fea03d8	M	8192	F8	JOYSTICK?	JOYSTICK?	NTSC?	NTSC?	?	scheme=R:size;L=R:fire-read-pattern+S:ControllerDetector/105;R=R:fire-read-pattern+S:ControllerDetector/105;tv=R:archive-market;crop=R:no-absolute-window
@@ -899,7 +904,7 @@ f6ca3ca4af6d9ac5a539f1bc4c7a3a04837c2e44	M	2048	2K	DRIVING	DRIVING	PAL?	PAL?	?	s
 f721d1f750e19b9e1788eed5e3872923ab46a91d	M	8192	F8	JOYSTICK?	JOYSTICK?	NTSC?	NTSC?	legacy:24+210?	scheme=M:a2600/piggywed/cart;L=R:default-unverified;R=R:default-unverified;tv=R:archive-market;crop=O:877:YStart+Height
 f723b83145bd43e2fb4767e35bcb25958c8b2d03	A	32768	F4	JOYSTICK?	JOYSTICK?	PAL?	PAL60?	?	scheme=R:size;L=R:fire-read-pattern+S:ControllerDetector/105;R=R:default-unverified;tv=R:archive-format-tag;crop=R:no-absolute-window
 f76cc14afd7aef367c5a5defbd84f3bbb2f98ba3	M	4096	4K	JOYSTICK?	JOYSTICK?	NTSC?	NTSC?	?	scheme=R:size;L=R:fire-read-pattern+S:ControllerDetector/105;R=R:default-unverified;tv=R:archive-market;crop=R:no-absolute-window
-f78c478aacf6536522e8d37a3888a975e1a383cd	M	4096	4K	JOYSTICK?	JOYSTICK?	PAL	PAL	legacy:34+220?	scheme=R:size;L=R:default-unverified;R=R:default-unverified;tv=M:a2600/alienret/cart;crop=O:866:YStart+Height
+f78c478aacf6536522e8d37a3888a975e1a383cd	M	4096	4K	JOYSTICK?	JOYSTICK?	PAL	PAL60	legacy:34+220?	scheme=R:size;L=R:default-unverified;R=R:default-unverified;tv=M:a2600/alienret/cart+T:269;crop=O:866:YStart+Height
 f7e782214b5f9227e34c00f590be50534f1fda91	M	4096	4K	JOYSTICK?	JOYSTICK?	NTSC?	NTSC?	?	scheme=R:size;L=R:fire-read-pattern+S:ControllerDetector/105;R=R:default-unverified;tv=R:archive-market;crop=R:no-absolute-window
 f8023b9e90e7f6c29451821edf00eab0f560fd6a	M	8192	F8	JOYSTICK?	JOYSTICK?	PAL?	PAL?	?	scheme=R:size;L=R:fire-read-pattern+S:ControllerDetector/105;R=R:default-unverified;tv=S:2472:title-format-tag;crop=R:no-absolute-window
 f84c15579d22f2536e94f1679642b9dc73b6f2fe	M	8448	AR	JOYSTICK?	PADDLES?	NTSC?	NTSC?	legacy:32+210?	scheme=R:tape-header-page-checksums;L=R:fire-read-pattern+S:ControllerDetector/105;R=R:paddle-read-pattern+S:ControllerDetector/380;tv=R:archive-market;crop=O:2507:YStart+Height
@@ -934,7 +939,7 @@ fc3d75d46d917457aa1701bf47844817d0ba96c3	M	4096	4K	JOYSTICK?	JOYSTICK?	NTSC?	NTS
 fc5f1e30db3b2469c9701dadfa95f3268fd1e4cb	M	8192	F8	JOYSTICK?	JOYSTICK?	NTSC?	NTSC?	?	scheme=M:a2600/skypatrl/cart;L=R:default-unverified;R=R:default-unverified;tv=R:archive-market;crop=R:no-absolute-window
 fcad0e5130de24f06b98fb86a7c3214841ca42e2	M	4096	4K	JOYSTICK?	JOYSTICK?	NTSC?	NTSC?	?	scheme=R:size;L=R:fire-read-pattern+S:ControllerDetector/105;R=R:default-unverified;tv=R:archive-market;crop=R:no-absolute-window
 fcf34450bfd4a36a4a2a277eff0dbe5f1318e97f	M	4096	4K	JOYSTICK?	JOYSTICK?	NTSC?	NTSC?	legacy:34+240?	scheme=R:size;L=R:default-unverified;R=R:default-unverified;tv=R:archive-market;crop=O:2932:YStart+Height
-fcf5f8a7d6e59a339c2002e3d4084d87deb670fe	M	16384	F6	JOYSTICK?	JOYSTICK?	NTSC?	NTSC?	?	scheme=M:a2600/sentinel/cart;L=R:fire-read-pattern+S:ControllerDetector/105;R=R:default-unverified;tv=R:archive-market;crop=R:no-absolute-window
+fcf5f8a7d6e59a339c2002e3d4084d87deb670fe	M	16384	F6	LIGHTGUN	JOYSTICK?	NTSC?	NTSC?	?	scheme=M:a2600/sentinel/cart;L=S:2146;R=R:default-unverified;tv=R:archive-market;crop=R:no-absolute-window
 fcf8eeac23e146d20f93812ab5a9872045f95b52	M	4096	4K	JOYSTICK?	JOYSTICK?	PAL?	PAL?	?	scheme=R:size;L=R:fire-read-pattern+S:ControllerDetector/105;R=R:default-unverified;tv=S:2671:title-format-tag;crop=R:no-absolute-window
 fd0a69c06eb3f7c9328951c890644f93c4bad6ad	M	4096	4K	JOYSTICK?	JOYSTICK?	NTSC?	NTSC?	?	scheme=R:size;L=R:fire-read-pattern+S:ControllerDetector/105;R=R:fire-read-pattern+S:ControllerDetector/105;tv=R:archive-market;crop=R:no-absolute-window
 fd243c480e769b20b7bf3e74bcd86e4ac99dab19	M	4096	4K	JOYSTICK?	JOYSTICK?	NTSC?	NTSC?	legacy:24+210?	scheme=R:size;L=R:default-unverified;R=R:default-unverified;tv=R:archive-market;crop=O:1349:YStart+Height

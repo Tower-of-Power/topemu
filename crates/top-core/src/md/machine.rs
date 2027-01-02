@@ -749,6 +749,29 @@ fn cart_cycle(state: &super::board::Scalars<3>) -> Option<top_bus::Transaction> 
 }
 
 impl MdScalars {
+    /// Save a pending read of the Mega CD boot ROM under one target. The line
+    /// slices route it as linear ROM and the serial path as an undriven slot,
+    /// but the boot ROM answers both, with the same timing.
+    pub(crate) fn settle_cd_boot_rom(&mut self, boot: crate::mcd::Boot) {
+        use super::{decode::Target, scheduler::ExpansionRoute};
+        use crate::x32::decode::{MdSelect, cd_select};
+        let board = &mut self.island.board;
+        for i in 0..board.transactions.len() {
+            let record = &board.transactions[i];
+            let route = board.route(i);
+            if matches!(
+                record.phase(),
+                top_bus::RecordPhase::Granted | top_bus::RecordPhase::Effected
+            ) && route.target == Target::Cartridge
+                && route
+                    .expansion_address(record.req())
+                    .is_some_and(|address| cd_select(boot, address) == MdSelect::CdBios)
+            {
+                board.rename_target(i, Target::Float);
+            }
+        }
+    }
+
     pub(crate) fn valid_pwm_audio(
         &self,
         pwm: &crate::x32::pwm::Integration,
@@ -1956,6 +1979,7 @@ impl Stateful for MdMachine {
         self.chips.av.expansion_audio = s.expansion_audio;
         self.chips.console.timing.seed_fm_history(s.fm.slot);
         self.chips.console.error = None;
+        self.chips.console.forget_burst();
         self.chips.av.pending_cd_audio.clear();
         self.chips.av.pwm_events.clear();
         self.chips.av.audible_filter.unseed();

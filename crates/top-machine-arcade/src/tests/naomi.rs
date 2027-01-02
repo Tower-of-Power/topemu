@@ -13,7 +13,8 @@
 //! - Bit-identical savestate file and rewind round-trip, also in the middle of a Maple reply,
 //! - an M2 cartridge board with its serial memory (`cart_m2`),
 //! - a media board that starts with its game in memory (`gd_rom`),
-//! - the external RAM of the MIE (`mie_ram`).
+//! - the external RAM of the MIE (`mie_ram`),
+//! - channel 2 DMA transfers in a row (`channel_2`).
 
 use super::{Output, run};
 use crate::{
@@ -61,6 +62,8 @@ use top_time::Time;
 
 mod cart_cipher;
 mod cart_m2;
+pub(super) mod channel_2;
+mod free_clocks;
 mod gd_rom;
 mod mie_ram;
 
@@ -81,6 +84,8 @@ const P2_RAM_MIRROR_HI: u32 = 0xAF00_0000;
 const P4_QACR0: u32 = 0xFF00_0038;
 const P4_PCTRA: u32 = 0xFF80_002C;
 const P4_PDTRA: u32 = 0xFF80_0030;
+const P4_TSTR: u32 = 0xFFD8_0004;
+const P4_TCNT0: u32 = 0xFFD8_000C;
 
 /// Compact project-authored SH-4 little-endian assembler for synthetic
 /// NAOMI diagnostic `IC27` EPROM and cartridge programs.
@@ -1065,8 +1070,13 @@ fn mie_request(command: u8, payload: &[u8]) -> Vec<u32> {
 
 /// Enables the Maple host with a `1.31 ms` timeout.
 fn emit_maple_enable(asm: &mut Sh4Asm) {
+    emit_maple_enable_with_timeout(asm, 0xFFFF);
+}
+
+/// Enables the Maple host with a timeout of `units` of `20 ns`.
+fn emit_maple_enable_with_timeout(asm: &mut Sh4Asm, units: u16) {
     asm.write32(P2_MAPLE + SB_MDAPRO, 0x6155_405F);
-    asm.write32(P2_MAPLE + SB_MSYS, 0xFFFF_0000);
+    asm.write32(P2_MAPLE + SB_MSYS, u32::from(units) << 16);
     asm.write32(P2_MAPLE + SB_MDEN, 1);
 }
 
@@ -1119,20 +1129,21 @@ fn emit_jvs_send(asm: &mut Sh4Asm, table_phys: u32, wire: &[u8], ack: u32) {
     emit_maple_table_run(asm, table_phys, &[(0, ack, request)]);
 }
 
-/// Asks the MIE for the received JVS bytes until there are some. The answer of
-/// the I/O board reaches the MIE whole, so the first bytes come with the last.
+/// Waits until the I/O board has sent its whole answer, then asks the MIE for
+/// the received JVS bytes. They reach the MIE one at a time.
 fn emit_jvs_fetch(asm: &mut Sh4Asm, table_phys: u32, reply: u32) {
-    let request = mie_request(MIE_JVS_FETCH, &[]);
-    emit_maple_table(asm, table_phys, &[(0, reply, request)]);
-    let again = asm.code.len();
-    emit_maple_start(asm);
-    asm.mov_l_imm(0, 0xA000_0000 | (reply + 4));
-    asm.load32(0, 0);
-    asm.emit(0xC8FF); // TST #0xFF, r0: the count is the first byte
-    let back = u8::try_from(asm.code.len() + 2 - again).unwrap();
-    asm.emit(0x8900 | u16::from(back.wrapping_neg())); // BT again
+    // Channel 0 of the timer counts from 30,000 to zero in 2.4 ms.
+    asm.write8(P4_TSTR, 0);
+    asm.write32(P4_TCNT0, 30_000);
+    asm.write8(P4_TSTR, 1);
+    asm.mov_l_imm(0, P4_TCNT0);
+    asm.load32(1, 0);
+    asm.emit(0x4111); // CMP/PZ r1: the count goes from zero to TCOR, all ones
+    asm.emit(0x89FC); // BT to the load
     asm.nop();
     asm.flush_pool();
+    let request = mie_request(MIE_JVS_FETCH, &[]);
+    emit_maple_table_run(asm, table_phys, &[(0, reply, request)]);
 }
 
 /// Says that the program has finished, and sleeps.
@@ -1632,6 +1643,9 @@ fn naomi_savestate_in_the_middle_of_a_maple_reply() {
     let mut asm = Sh4Asm::new();
     emit_maple_enable(&mut asm);
     emit_jvs_send(&mut asm, TABLE, &address, ACK);
+    // This one is early and gets no byte. The cut is in its reply.
+    let early = mie_request(MIE_JVS_FETCH, &[]);
+    emit_maple_table_run(&mut asm, TABLE, &[(0, REPLY, early)]);
     emit_jvs_fetch(&mut asm, TABLE, REPLY);
     emit_done(&mut asm);
     let regions = assemble_naomi_regions(&asm.finish(), None);
@@ -1642,16 +1656,54 @@ fn naomi_savestate_in_the_middle_of_a_maple_reply() {
         .map(|step| step * STEP)
         .find(|&cut| {
             run(&mut live, cut);
+            let received = cabinet(&live).board().maple_continuation().received_words();
             let mie = cabinet(&live).scalars().mie.controller.hardware;
-            mie.reply_len == 8 && !mie.reply_ready && mie.jvs_reply_at.is_some()
+            received == 8 && mie.jvs_reply_at.is_some()
         })
         .expect("a cut between the two parts of a reply");
-    let last = assert_resumes_from_cut(boot, live, cut + 4 * MILLISECOND);
+    let last = assert_resumes_from_cut(boot, live, cut + 5 * MILLISECOND);
     assert_eq!(main_ram_word(&last, DONE_FLAG), 1);
     assert_eq!(
         fetched_jvs_payload(&last, REPLY),
         [JVS_STATUS_OK, JVS_REPORT_OK]
     );
+}
+
+/// The timeout of the Maple host ends the wait for an answer, not an answer that
+/// has started. The reply to `D4` has two parts. The first one arrives before
+/// the timeout and the second one after it.
+#[test]
+fn naomi_maple_reply_may_last_longer_than_the_timeout() {
+    const TABLE: u32 = 0x0C01_0000;
+    const REPLY: u32 = 0x0C01_2000;
+    const LAST_WORD: u32 = REPLY + 15 * 4;
+    const STEP: u64 = MILLISECOND / 200;
+    const TIMEOUT_UNITS: u16 = 13_750;
+    const TIMEOUT: u64 = MILLISECOND / 1_000 * 275;
+
+    let mut asm = Sh4Asm::new();
+    asm.write32(0xA000_0000 | LAST_WORD, 0xFFFF_FFFF);
+    emit_maple_enable_with_timeout(&mut asm, TIMEOUT_UNITS);
+    // Nothing is on the JVS line, so the answer is a count of zero.
+    let fetch = mie_request(MIE_JVS_FETCH, &[]);
+    emit_maple_table_run(&mut asm, TABLE, &[(0, REPLY, fetch)]);
+    emit_done(&mut asm);
+    let regions = assemble_naomi_regions(&asm.finish(), None);
+    let mut system = Arcade::power_on(BoardId::Naomi, &regions, 1, None, NonZeroU64::MIN).unwrap();
+
+    let busy: Vec<u64> = (1..=400)
+        .map(|step| step * STEP)
+        .filter(|&at| {
+            run(&mut system, at);
+            cabinet(&system).board().maple().active()
+        })
+        .collect();
+    assert!(busy.last().unwrap() - busy.first().unwrap() > TIMEOUT);
+    assert_eq!(main_ram_word(&system, DONE_FLAG), 1);
+    let header = main_ram_header(&system, REPLY);
+    assert_eq!(header.command, Command::DataTransfer as u8);
+    assert_eq!(header.payload_words, 15);
+    assert_eq!(main_ram_word(&system, LAST_WORD), 0);
 }
 
 /// Saves `live` where it is and runs it to `end`. A run without a stop, a

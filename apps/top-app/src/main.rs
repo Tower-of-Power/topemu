@@ -3,6 +3,7 @@
 
 mod attached;
 mod bios;
+mod console;
 mod desktop;
 mod diagnostic_log;
 mod disc_target;
@@ -39,7 +40,7 @@ use std::{
 use top_runtime::{Event, FrameReceiver, Runtime, config::Config};
 use top_session::{DebugSession, Format, MdLoadError, MdSettings};
 
-const USAGE_HELP: &str = "Usage: topemu [ROM] [--gdb [ADDR]] [--gdb-read-only] [--gdb-write] [--living-room] [--core ID-OR-PATH]\n       \
+const USAGE_HELP: &str = "Usage: topemu [ROM] [--gdb [ADDR]] [--gdb-read-only] [--gdb-write] [--living-room] [--console|--no-console] [--core ID-OR-PATH]\n       \
 topemu --mcp [--config PATH] [--bios-dir DIR]\n       \
 topemu --mcp-script FILE [--config PATH] [--bios-dir DIR]\n       \
 topemu --headless --script FILE\n       \
@@ -55,7 +56,7 @@ topemu --headless ROM --movie-out FILE [--fields N]\n       \
 topemu --headless ROM --movie-in FILE [--verify]\n       \
 topemu pack check FOLDER|ZIP [--base ROM|DISC]";
 
-const USAGE_INLINE: &str = "usage: topemu [ROM] [--gdb [ADDR]] [--gdb-read-only] [--gdb-write] [--living-room] [--core ID-OR-PATH], \
+const USAGE_INLINE: &str = "usage: topemu [ROM] [--gdb [ADDR]] [--gdb-read-only] [--gdb-write] [--living-room] [--console|--no-console] [--core ID-OR-PATH], \
 topemu --mcp [--config PATH] [--bios-dir DIR], \
 topemu --mcp-script FILE [--config PATH] [--bios-dir DIR], \
 topemu --headless --script FILE, \
@@ -328,17 +329,26 @@ pub(crate) fn parse_headless_libretro_args(
 }
 
 fn main() -> ExitCode {
-    match run() {
-        Ok(()) => ExitCode::SUCCESS,
+    let args: Vec<_> = env::args_os().skip(1).collect();
+    let result = if console::is_window(&args) {
+        desktop::console_window::run()
+    } else {
+        run(&args)
+    };
+    match result {
+        Ok(()) => {
+            console::finish(None);
+            ExitCode::SUCCESS
+        }
         Err(error) => {
             crate::diagnostic_log::stderr!("topemu: {error}");
+            console::finish(Some(error.to_string()));
             ExitCode::FAILURE
         }
     }
 }
 
-fn run() -> io::Result<()> {
-    let args: Vec<_> = env::args_os().skip(1).collect();
+fn run(args: &[OsString]) -> io::Result<()> {
     #[cfg(windows)]
     if args.len() > 1
         || args
@@ -348,7 +358,7 @@ fn run() -> io::Result<()> {
         top_platform_sdl::attach_parent_console();
     }
 
-    match args.as_slice() {
+    match args {
         [option] if option == "--help" || option == "-h" => {
             println!("{USAGE_HELP}");
             println!("{}", launch::jag::usage());
@@ -437,7 +447,7 @@ fn run() -> io::Result<()> {
         [mode, xband, flag, game, rest @ ..] if mode == "--headless" && flag == "--xband-game" => {
             run_headless_xband_args(xband, game, rest)
         }
-        _ => run_other_mode(&args),
+        _ => run_other_mode(args),
     }
 }
 
@@ -466,14 +476,22 @@ fn run_other_mode(args: &[OsString]) -> io::Result<()> {
             Ok(())
         }
         [mode, rest @ ..] if mode == "--jaguar" => {
-            desktop::run_jaguar(launch::jag::Args::parse(rest)?)
+            let (rest, choice) = console::take_option(rest);
+            let launch = launch::jag::Args::parse(&rest)?;
+            console::start(choice);
+            desktop::run_jaguar(launch)
         }
         [mode, options @ ..] if mode == "--mcp" => mcp::run(options),
         [mode, script, options @ ..] if mode == "--mcp-script" => {
             mcp::run_script(Path::new(script), options)
         }
         [command, action, rest @ ..] if command == "pack" && action == "check" => pack::check(rest),
-        _ => desktop::run(parse_desktop_args(args)?),
+        _ => {
+            let (args, choice) = console::take_option(args);
+            let launch = parse_desktop_args(&args)?;
+            console::start(choice);
+            desktop::run(launch)
+        }
     }
 }
 
@@ -579,9 +597,7 @@ impl GameRuntime {
 
     fn send(&mut self, command: top_runtime::Command) -> io::Result<u64> {
         self.tag += 1;
-        if let Some(log) = &self.diagnostic_log {
-            log.command(self.tag, &command);
-        }
+        diagnostic_log::sent(self.diagnostic_log.as_ref(), self.tag, &command);
         self.runtime.send(self.tag, command)?;
         Ok(self.tag)
     }
@@ -706,7 +722,7 @@ fn native(
         || loaded
             .as_ref()
             .is_ok_and(DebugSession::using_svp_cartridge_boot);
-    let loaded = if wants_svp && let Some(path) = &firmware.svp {
+    let loaded = if wants_svp && let Some(path) = firmware.svp() {
         load(tmss, &svp_irom(path)?)
     } else {
         loaded

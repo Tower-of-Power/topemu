@@ -158,3 +158,7 @@
 58373646 1 54bfee3e34031682
 # Sega 315-5881: stream position, decoder stage and the two line buffers.
 35383831 1 106d101cbdfe49fb
+# Microwire 93C56, 256 bytes.
+45393536 1 e63af8ec82044ca0
+# Atari slapstic: part, sequence stage, bank and work register.
+534c4150 1 ab2a3b8f82466b7d

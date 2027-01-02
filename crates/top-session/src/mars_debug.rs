@@ -64,9 +64,16 @@ pub const SH_SLAVE_SPACE: AddressSpace = AddressSpace(4);
 const WORK_RAM_SPACE: AddressSpace = AddressSpace(7);
 const SDRAM_SPACE: AddressSpace = AddressSpace(9);
 const SRAM_SPACE: AddressSpace = AddressSpace(12);
-const SPACES: [(AddressSpace, &str); 3] = [
+const FRAMEBUFFER_0: AddressSpace = AddressSpace(13);
+const FRAMEBUFFER_1: AddressSpace = AddressSpace(14);
+const PALETTE_SPACE: AddressSpace = AddressSpace(15);
+/// SRAM stays last: a cartridge without it lists every other row.
+const SPACES: [(AddressSpace, &str); 6] = [
     (SDRAM_SPACE, "SH-2 SDRAM"),
     (WORK_RAM_SPACE, "68000 work RAM"),
+    (FRAMEBUFFER_0, "32X framebuffer 0"),
+    (FRAMEBUFFER_1, "32X framebuffer 1"),
+    (PALETTE_SPACE, "32X palette"),
     (SRAM_SPACE, "SRAM"),
 ];
 
@@ -1539,7 +1546,7 @@ impl<const PEER: bool> Probe for NativeSession<top_core::S32xProfile<false, true
             return &[];
         }
         if self.system.export_save().is_empty() {
-            &SPACES[..2]
+            &SPACES[..SPACES.len() - 1]
         } else {
             &SPACES
         }
@@ -1659,7 +1666,7 @@ impl<const PEER: bool> Probe for NativeSession<top_core::S32xProfile<false, true
     }
     fn peek(&self, space: AddressSpace, address: u64, out: &mut [u8]) -> Result<(), DebugError> {
         self.admit_s32x_debug()?;
-        if matches!(space, SDRAM_SPACE | WORK_RAM_SPACE | SRAM_SPACE) {
+        if SPACES.iter().any(|&(id, _)| id == space) {
             let bytes = physical_storage(&self.system, space)?;
             let start = usize::try_from(address).map_err(|_| DebugError::InvalidTarget)?;
             let end = start
@@ -1795,8 +1802,13 @@ fn physical_storage<const PEER: bool>(
     system: &System<top_core::S32xProfile<false, true, PEER>>,
     space: AddressSpace,
 ) -> Result<&[u8], DebugError> {
+    use top_core::observe::mars::{PAGE, PALETTE};
+    let store = |id| system.debug_mars_store(id).ok_or(DebugError::Unavailable);
     match space {
         SDRAM_SPACE => Ok(system.sdram()),
+        FRAMEBUFFER_0 => store(PAGE[0]),
+        FRAMEBUFFER_1 => store(PAGE[1]),
+        PALETTE_SPACE => store(PALETTE),
         WORK_RAM_SPACE => Ok(system.work_ram()),
         SRAM_SPACE => {
             let bytes = system.export_save();

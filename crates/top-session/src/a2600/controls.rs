@@ -5,6 +5,10 @@
 //! | --- | --- | --- |
 //! | A pair of paddles | button of the first (bit 0) and of the second (8) | the two knobs (0, 1), 0 to 65,535 steps of resistance |
 //!
+//! The resistance falls while a player turns the knob to the right, and games
+//! put the object at the right for a low one. So the left end of a knob is
+//! 65,535 and the right end is 0, as for the paddles of the Atari 8-bit.
+//!
 //! A `Device` sample becomes the machine's paddle sample, the same one that the
 //! older `AtariPaddles` event gives. That event stays. The other controllers
 //! of a jack have no declaration yet.
@@ -32,8 +36,8 @@ const fn knob(key: &'static str, label: &'static str, slot: u8) -> ControlSpec {
         label,
         kind: ControlKind::Absolute {
             slot,
-            low: 0,
-            high: 65_535,
+            low: 65_535,
+            high: 0,
             rest: Rest::Stays,
             travel: None,
         },
@@ -41,7 +45,7 @@ const fn knob(key: &'static str, label: &'static str, slot: u8) -> ControlSpec {
     }
 }
 
-const fn button(key: &'static str, label: &'static str, bit: u8) -> ControlSpec {
+const fn button(key: &'static str, label: &'static str, bit: u8, hint: Hint) -> ControlSpec {
     ControlSpec {
         key,
         label,
@@ -49,21 +53,36 @@ const fn button(key: &'static str, label: &'static str, bit: u8) -> ControlSpec 
             bit,
             latching: false,
         },
-        hint: Hint::Pad(bit),
+        hint,
     }
 }
 
+macro_rules! pair {
+    ([$first:expr, $second:expr]) => {
+        DeviceControls {
+            key: "a2600-paddles",
+            controls: &[
+                knob("first-knob", "First paddle", 0),
+                knob("second-knob", "Second paddle", 1),
+                button("first-button", "First paddle button", FIRST, $first),
+                button("second-button", "Second paddle button", SECOND, $second),
+            ],
+            motors: &[],
+        }
+    };
+}
+
 /// The two paddles on one plug.
-pub const A2600_PADDLE_PAIR: DeviceControls = DeviceControls {
-    key: "a2600-paddles",
-    controls: &[
-        knob("first-knob", "First paddle", 0),
-        knob("second-knob", "Second paddle", 1),
-        button("first-button", "First paddle button", FIRST),
-        button("second-button", "Second paddle button", SECOND),
-    ],
-    motors: &[],
-};
+pub const A2600_PADDLE_PAIR: DeviceControls = pair!([Hint::Pad(FIRST), Hint::Pad(SECOND)]);
+
+/// The same pair in the jack of player one, for a game that gives them the
+/// second paddle. Only the hints differ: the sources of the two paddles change
+/// places ([`PortSet::binding_hints`](top_host_api::PortSet::binding_hints)).
+pub const A2600_PLAYER_ONE_SECOND: DeviceControls = pair!([Hint::Pad(SECOND), Hint::Pad(FIRST)]);
+
+/// The same pair in the other jack of such a game, where player one has no
+/// paddle: no source of theirs goes here.
+pub const A2600_PLAYER_TWO_PAIR: DeviceControls = pair!([Hint::None, Hint::None]);
 
 impl A2600Session {
     /// The jack at `path`, while it holds paddles.
@@ -71,6 +90,20 @@ impl A2600Session {
         let jack = usize::try_from(path.port).ok()?;
         (path.sockets == [0; 3] && self.controllers().get(jack) == Some(&Controller::Paddles))
             .then_some(jack)
+    }
+
+    /// The default mapping of the paddles at `path` in a game that gives
+    /// player one a second paddle.
+    pub(super) fn paddle_hints(&self, path: DevicePath) -> Option<&'static DeviceControls> {
+        let jack = self.settings.player_one_second?;
+        let here = self.paddle_jack(path)?;
+        // The fact says nothing while the jack of player one has no paddles.
+        self.paddle_jack(DevicePath::port(u32::try_from(jack).ok()?))?;
+        Some(if here == jack {
+            &A2600_PLAYER_ONE_SECOND
+        } else {
+            &A2600_PLAYER_TWO_PAIR
+        })
     }
 
     pub(super) fn paddle_state(&self, path: DevicePath) -> Option<DeviceInput> {

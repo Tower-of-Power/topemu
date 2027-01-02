@@ -397,6 +397,15 @@ pub enum Finish {
     Pending,
 }
 
+/// What a wait loop does at an address in each pass ([`Bus::holds_until`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Hold {
+    /// Read it.
+    Read,
+    /// Read it once, add a constant and write it back once.
+    Count,
+}
+
 /// The composition's bus as one master sees it (ADR-0002 §4.2).
 ///
 /// Units: every edge here and in `Timing`, `Cycle`, `Limit` and
@@ -565,6 +574,29 @@ pub trait Bus<T = Time> {
     /// An ordinary call only needs boundary receipts that outlive its horizon.
     fn boundary_horizon(&self) -> u64 {
         u64::MAX
+    }
+
+    /// For how long the accesses of a wait loop repeat. `at` is the time of
+    /// the asking master, `addr` the physical address and `hold` what the loop
+    /// does there. The question has no effect. The default refuses, and a
+    /// wrapper of another bus has to forward the call.
+    ///
+    /// An answer above `at` promises all of this from `at` until that edge, on
+    /// condition that the master makes no accesses but those it asks about:
+    ///
+    /// - [`Hold::Read`]: a read returns the same value and changes nothing.
+    /// - [`Hold::Count`]: `addr` is plain memory that no other master reads
+    ///   or writes. The value of a write changes nothing else.
+    /// - The bus is free at `at`, with the idle clocks after the last access
+    ///   counted, and no other master takes it.
+    /// - Accesses at the same distances from each other take the same time
+    ///   wherever they start. A phase such as a refresh ends the promise.
+    /// - `charge` returns its argument.
+    ///
+    /// Answer 0 for a mirror, so that two addresses with an answer are two
+    /// places.
+    fn holds_until(&self, _at: u64, _addr: u32, _size: Size, _hold: Hold) -> u64 {
+        0
     }
 
     /// Handle a CPU boundary. Accepted history can outlive an ordinary call

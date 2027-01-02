@@ -3,7 +3,7 @@
 
 use crate::{Phase, State, alu::mask};
 
-#[derive(Clone, Copy, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum Access {
     Read,
     Write,
@@ -13,7 +13,7 @@ enum Access {
     Input,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 struct Spec {
     access: Access,
     bytes: u8,
@@ -26,11 +26,29 @@ impl Spec {
 }
 
 /// Width of the regular byte, halfword and word opcode families.
-pub(super) fn size(op: u8) -> u8 {
+pub(super) const fn size(op: u8) -> u8 {
     1 << ((op >> 1) & 3)
 }
 
-fn binary(op: u8, sub: u8) -> Option<(Spec, Spec)> {
+/// Both descriptors of each opcode as [`State::spec`] gives them. Those of
+/// 0x58 to 0x5f depend on the format byte, and stand here for format 0.
+static SPECS: [[Option<Spec>; 2]; 256] = {
+    let mut specs = [[None; 2]; 256];
+    let mut op = 0;
+    while op < 256 {
+        specs[op] = if op >= 0xd0 {
+            [unary(op as u8); 2]
+        } else if let Some((first, last)) = binary(op as u8, 0) {
+            [Some(first), Some(last)]
+        } else {
+            [None; 2]
+        };
+        op += 1;
+    }
+    specs
+};
+
+const fn binary(op: u8, sub: u8) -> Option<(Spec, Spec)> {
     use Access::{Address, Field, Input, Modify, Read, Write};
     let width = size(op);
     let chars = if op == 0x58 { 1 } else { 2 };
@@ -103,7 +121,7 @@ fn binary(op: u8, sub: u8) -> Option<(Spec, Spec)> {
     ))
 }
 
-fn unary(op: u8) -> Option<Spec> {
+const fn unary(op: u8) -> Option<Spec> {
     use Access::{Address, Modify, Read, Write};
     let (access, bytes) = match op & !1 {
         0xd0..=0xd4 | 0xd8..=0xdc => (Modify, size(op)),
@@ -130,8 +148,8 @@ pub(super) fn signed(value: u32, bytes: u8) -> u32 {
 impl State {
     fn spec(&self) -> Option<Spec> {
         let f = &self.flight;
-        if f.op >= 0xd0 {
-            return unary(f.op);
+        if !matches!(f.op, 0x58..=0x5f) {
+            return SPECS[usize::from(f.op)][usize::from(f.second)];
         }
         let (first, last) = binary(f.op, f.format & 31)?;
         Some(if f.second { last } else { first })
@@ -245,7 +263,9 @@ impl State {
             0xcd => self.finish(),
             0xe6 | 0xe7 => self.pop(Phase::Pop),
             0xd0..=0xff => self.operand(),
-            _ if binary(op, 0).is_some() || op == 0x5d => self.fetch(Phase::Format, 1),
+            _ if SPECS[usize::from(op)][0].is_some() || op == 0x5d => {
+                self.fetch(Phase::Format, 1);
+            }
             _ => self.stop(),
         }
     }
@@ -503,5 +523,39 @@ impl State {
                     && (1..=32 - u32::from(field.bit)).contains(&field.length)
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{SPECS, State, binary, unary};
+    use crate::Variant;
+
+    #[test]
+    fn the_table_holds_the_descriptors_of_every_opcode() {
+        let mut state = State::reset(Variant::Upd70616);
+        let mut described = 0;
+        for op in 0..=u8::MAX {
+            for format in 0..=u8::MAX {
+                let pair = binary(op, format & 31);
+                for second in [false, true] {
+                    state.flight.op = op;
+                    state.flight.format = format;
+                    state.flight.second = second;
+                    let want = if op >= 0xd0 {
+                        unary(op)
+                    } else {
+                        pair.map(|(first, last)| if second { last } else { first })
+                    };
+                    assert_eq!(state.spec(), want, "{op:02x} {format:02x} {second}");
+                    described += usize::from(want.is_some());
+                }
+            }
+            if op < 0xd0 {
+                let format = SPECS[usize::from(op)][0].is_some();
+                assert_eq!(format, binary(op, 0).is_some(), "{op:02x}");
+            }
+        }
+        assert!(described > 50_000, "{described}");
     }
 }

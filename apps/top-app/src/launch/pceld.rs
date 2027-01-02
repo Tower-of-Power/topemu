@@ -10,7 +10,10 @@ use std::{
 use sha1::{Digest, Sha1};
 use top_content::{
     Family, Source,
-    firmware::images,
+    firmware::{
+        identity::{Identity, local_first},
+        images,
+    },
     mmi::{MediaInfo, MmiSet},
 };
 use top_i18n::t;
@@ -53,40 +56,58 @@ fn read_firmware(path: &Path) -> io::Result<(NecPac, Vec<u8>)> {
     Ok((row, bytes))
 }
 
-pub(crate) fn inspect_bios(path: &Path) -> io::Result<()> {
-    read_firmware(path).map(drop)
+/// The PAC whose ROM an image is, without reading an image that is known.
+fn recognize(identity: &Identity) -> Option<NecPac> {
+    NEC_PACS
+        .into_iter()
+        .find(|row| row.sha256 == identity.sha256)
 }
 
-/// The image of the PAC that a launch in `region` uses, and where it is.
+fn identify(path: &Path) -> io::Result<NecPac> {
+    let invalid = || io::Error::other(t!("pce-ld-bios-invalid"));
+    if images::size(path)? != NEC_PAC_BIOS_LEN as u64 {
+        return Err(invalid());
+    }
+    recognize(&images::identify(path)?).ok_or_else(invalid)
+}
+
+pub(crate) fn inspect_bios(path: &Path) -> io::Result<()> {
+    identify(path).map(drop)
+}
+
+/// `row`, if a launch in `region` can use it.
+fn of_region(row: NecPac, region: Option<NecPacRegion>) -> io::Result<NecPac> {
+    if region.is_some_and(|region| row.region != region) {
+        return Err(io::Error::other(t!("pce-ld-bios-region", found = row.name)));
+    }
+    Ok(row)
+}
+
+/// The PAC that a launch in `region` uses, and where its image is.
 fn resolve_firmware(
     config: &Config,
     folder: &Path,
     region: Option<NecPacRegion>,
-) -> io::Result<(NecPac, Vec<u8>, PathBuf)> {
+) -> io::Result<(NecPac, PathBuf)> {
     if let Some(path) = crate::bios::path(config, BIOS) {
-        let (row, bytes) = read_firmware(path)?;
-        if region.is_some_and(|region| row.region != region) {
-            return Err(io::Error::other(t!("pce-ld-bios-region", found = row.name)));
-        }
-        return Ok((row, bytes, path.to_owned()));
+        return Ok((of_region(identify(path)?, region)?, path.to_owned()));
     }
     let found = images::scan(
         folder,
         |len| len == NEC_PAC_BIOS_LEN as u64,
-        |bytes| Some((identify_nec_pac(bytes)?, bytes.to_vec())),
+        |image| recognize(&image.identity),
     );
     NEC_PACS
         .iter()
         .filter(|row| region.is_none_or(|want| row.region == want))
-        .find_map(|row| found.iter().find(|((found, _), _)| found == row))
+        .find_map(|row| found.iter().find(|(found, _)| found == row))
         .cloned()
-        .map(|((row, bytes), path)| (row, bytes, path))
         .ok_or_else(|| io::Error::other(t!("pce-ld-bios-missing")))
 }
 
 pub(crate) fn bios_row(config: &Config, folder: &Path) -> BiosRow {
     let (status, warning) = match resolve_firmware(config, folder, None) {
-        Ok((row, _, path)) => (format!("{} · {}", images::label(&path), row.name), false),
+        Ok((row, path)) => (format!("{} · {}", images::label(&path), row.name), false),
         Err(error) => (error.to_string(), true),
     };
     BiosRow {
@@ -125,16 +146,17 @@ pub(super) fn stage(
         _ => None,
     };
     let bios = folders.path(DataFolder::Bios, config);
-    let (pac, firmware, _) = resolve_firmware(config, &bios, region).map_err(|error| {
+    let found = local_first(|| resolve_firmware(config, &bios, region), Result::is_ok)
+        .and_then(|(_, path)| read_firmware(&path))
+        // The file can hold another PAC than the one it was known for.
+        .and_then(|(pac, firmware)| Ok((of_region(pac, region)?, firmware)));
+    let (pac, firmware) = found.map_err(|error| {
         let mut problem = Problem::new(t!("pce-ld-bios-required"), error.to_string());
         problem.firmware = true;
         problem.firmware_system = Some(System::PcEngineLd);
         refuse(problem)
     })?;
-    let staging = folders
-        .path(DataFolder::Root, config)
-        .join("Cache")
-        .join("ld-rom2");
+    let staging = folders.cache(crate::folders::cache::LD_ROM2);
     fs::create_dir_all(&staging).map_err(|error| media_error(error.to_string()))?;
     let preload = config.game_preload();
     let media = MmiSet::open_with_preload(&source.path, &staging, preload.as_ref())
@@ -191,6 +213,21 @@ pub(super) fn stage(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_pac_fits_its_own_region_and_a_disc_without_one() {
+        for row in NEC_PACS {
+            for region in [NecPacRegion::Usa, NecPacRegion::Japan] {
+                assert_eq!(
+                    of_region(row, Some(region)).is_ok(),
+                    row.region == region,
+                    "{}",
+                    row.name
+                );
+            }
+            assert_eq!(of_region(row, None).unwrap(), row);
+        }
+    }
 
     #[test]
     fn board_source_follows_manifest_region() {

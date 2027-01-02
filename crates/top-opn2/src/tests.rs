@@ -808,3 +808,118 @@ fn dac_replaces_only_the_sixth_voice_in_the_slot_attribution() {
         );
     }
 }
+
+#[test]
+fn interrupt_output_keeps_its_level_for_the_promised_slots() {
+    let mut seed = 0x5279_u32;
+    let mut noise = move || {
+        seed ^= seed << 13;
+        seed ^= seed >> 17;
+        seed ^= seed << 5;
+        seed
+    };
+    let mut chip = Opn2::new(Config::YM3438);
+    let (mut edges, mut longest) = (0, 0);
+    for _ in 0..4000 {
+        let [pick, value, gap, rest] = noise().to_le_bytes();
+        // Short periods, and each control bit on its own now and then.
+        let (address, data) = match pick % 8 {
+            0 => (0x24, 0xfe | value & 1),
+            1 => (0x25, value),
+            2 => (0x26, 0xfe | value & 1),
+            3 => (0x21, value & (4 * u8::from(gap < 16))),
+            _ => (0x27, value),
+        };
+        chip.write(0, address);
+        slots(&mut chip, 1 + u32::from(gap & 1));
+        chip.write(1, data);
+        let mut left = 1 + u64::from(rest) * 4;
+        while left > 0 {
+            let quiet = chip.quiet_irq_slots();
+            let level = chip.irq();
+            for _ in 0..quiet.min(left) {
+                slots(&mut chip, 1);
+                assert_eq!(chip.irq(), level);
+            }
+            longest = longest.max(quiet.min(left));
+            left -= quiet.min(left);
+            if left > 0 {
+                slots(&mut chip, 1);
+                // Not zero: the level must move right after the promise.
+                assert!(quiet == 0 || chip.irq() != level);
+                edges += u32::from(chip.irq() != level);
+                left -= 1;
+            }
+        }
+    }
+    assert!(edges > 500 && longest > 300, "{edges} {longest}");
+}
+
+#[test]
+fn polled_status_keeps_its_byte_for_the_promised_slots() {
+    let mut seed = 0x0052_7932_u32;
+    let mut noise = move || {
+        seed ^= seed << 13;
+        seed ^= seed >> 17;
+        seed ^= seed << 5;
+        seed
+    };
+    let mut chip = Opn2::new(Config::YM3438);
+    let (mut edges, mut longest, mut unknown) = (0, 0, 0);
+    for _ in 0..4000 {
+        let [pick, value, gap, rest] = noise().to_le_bytes();
+        let (address, data) = match pick % 8 {
+            0 => (0x24, 0xfe | value & 1),
+            1 => (0x25, value),
+            2 => (0x26, 0xfe | value & 1),
+            3 => (0x21, value & (0x44 * u8::from(gap < 16))),
+            _ => (0x27, value),
+        };
+        chip.write(0, address);
+        slots(&mut chip, 1 + u32::from(gap & 1));
+        chip.write(1, data);
+        let mut left = 1 + u64::from(rest) * 4;
+        while left > 0 {
+            let before = chip.state;
+            let promise = chip.still_status();
+            assert_eq!(chip.state, before, "a question changes nothing");
+            let Some((status, quiet)) = promise else {
+                unknown += 1;
+                slots(&mut chip, 1);
+                left -= 1;
+                continue;
+            };
+            for _ in 0..quiet.min(left) {
+                assert_eq!(chip.read(1), status);
+                slots(&mut chip, 1);
+            }
+            assert_eq!(chip.read(1), status);
+            longest = longest.max(quiet.min(left));
+            left -= quiet.min(left);
+            if left > 0 {
+                slots(&mut chip, 1);
+                // The byte must move right after the promise.
+                assert_ne!(chip.read(1), status);
+                edges += 1;
+                left -= 1;
+            }
+        }
+    }
+    assert!(
+        edges > 500 && longest > 300 && unknown > 1000,
+        "{edges} {longest} {unknown}"
+    );
+}
+
+#[test]
+fn a_late_stamp_leaves_the_state_of_a_read_in_time() {
+    for gap in [0, 1, 23, 24, 1000] {
+        let [mut read, mut late] = [0; 2].map(|_| Opn2::new(Config::YM3438));
+        assert_eq!(read.read(0), 0);
+        for chip in [&mut read, &mut late] {
+            slots(chip, gap);
+        }
+        late.stamp_status_read(u64::from(gap));
+        assert_eq!(read.state, late.state, "{gap} slots");
+    }
+}

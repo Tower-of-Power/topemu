@@ -1,6 +1,6 @@
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # ADR-0016 — Neo Geo CD as a native family
-- Status: accepted (2026-12-11, orchestrator under the owner's delegation; opus-5.5 review, one revision round); clean-room note of 2026-12-24 under the first real protection rules, CDZ Resume clarification of 2026-12-30 under timing
+- Status: accepted (2026-12-11, orchestrator under the owner's delegation; opus-5.5 review, one revision round); clean-room note of 2026-12-24 under the first real protection rules, CDZ Resume clarification of 2026-12-30 and data start clarification of 2027-01-02 under timing
 - Status: proposed
 - Date: 2026-12-11
 - Decider: orchestrator under the owner's delegation, after review
@@ -85,6 +85,14 @@ At native speed the drive services data then communication on a reading tick, co
 > ([#5165](https://github.com/Tower-of-Power/topemu/issues/5165),
 > [U-0755](../unknowns/U-0755-ngcd-cdz-data-resume-phase.md)). Play, front
 > and top loaders, audio and flow-controlled speeds keep their existing rules.
+
+> **Data start clarification (2027-01-02).** The same rule now covers every
+> command that starts an unpaced data stream, on all boards: Play, Move to
+> track and Resume. No decoder slot accrues before the stream, so consecutive
+> sectors of a native read are at least one sector period apart
+> ([#5463](https://github.com/Tower-of-Power/topemu/issues/5463)). The
+> communication ticks, the divider remainder, audio and flow-controlled speeds
+> keep their existing rules.
 
 ### What happens at one tick
 

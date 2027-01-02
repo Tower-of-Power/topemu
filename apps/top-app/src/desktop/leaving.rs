@@ -13,6 +13,7 @@ use std::{
     time::Duration,
 };
 
+use top_activity::step;
 use top_runtime::{LeftCore, Runtime, Status, input};
 
 use super::Desktop;
@@ -53,6 +54,7 @@ pub(super) fn stop(runtime: Runtime) -> io::Result<()> {
 impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
     /// Close a game's session and write its save.
     pub(super) fn stop_game(&mut self, runtime: Runtime, save: &Path) -> (Status, io::Result<()>) {
+        let _step = step!(Game, "Stop the game and write its saves");
         #[cfg(test)]
         let Some(limit) = self.patience else {
             return runtime.shutdown_with_status();

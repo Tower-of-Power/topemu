@@ -173,7 +173,14 @@ pub const DRIVER: DriverInfo = DriverInfo {
     // 7: the MIE has its 32 KiB external RAM.
     // 8: the MIE finishes a reply that a request or a reset pattern meets.
     // 9: an M2 board can have a 315-5881, and a cabinet has a chunk for it.
-    epoch: 9,
+    // 10: the data port of the 315-5881 ignores address bits 18 to 29.
+    // 11: Holly asks the SH-4 for each channel 2 unit once.
+    // 12: a read that a cache covers gets the content of the boot memory.
+    // 13: a cartridge port that no part drives reads all ones.
+    // 14: each byte on the JVS line takes its time, in both directions.
+    // 15: the Maple host gets each part of a MIE reply when it arrives.
+    // 16: the 315-5881 gives the first byte of its stream in the high half.
+    epoch: 16,
     clock: ClockRatio::new(GRID_HZ, 1),
     screen: ScreenSpec {
         width: 858,

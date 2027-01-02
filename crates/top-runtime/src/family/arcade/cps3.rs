@@ -2,7 +2,9 @@
 //! CPS-3 save ownership, ADR-0070 §2.2–2.7. The settings belong
 //! to a motherboard. Each set has its own one, as a cabinet keeps one game,
 //! and so does the diagnostic. The cartridge owns FRAM. Assembled physical
-//! lanes identify the base of the SIMM overlay across archive layouts.
+//! lanes identify the base of the SIMM overlay across archive layouts. Two
+//! revisions on disc can share one boot flash. The digest of the assembled
+//! set has the declared SHA-1 of its disc, so their overlays stay apart.
 
 use super::{Console, SAVES, Start};
 use crate::{
@@ -72,6 +74,17 @@ pub(super) fn eeprom_files(game: &GameDef) -> io::Result<SaveFiles> {
     files(CPS3_EEPROM, Holder::Console(cabinet(game)))
 }
 
+/// What the SIMMs held before the first write. The digest also has the disc
+/// that fills them.
+fn simm_base(start: &Start) -> MediumId {
+    MediumId {
+        role: ROLE.into(),
+        scheme: MediumScheme::Fingerprint,
+        digest: start.regions.digest,
+        size: start.regions.byte_len(),
+    }
+}
+
 pub(super) fn boot(start: &Start, folder: Option<SaveFolder>) -> io::Result<Console> {
     let leave_unfit = folder.as_ref().is_some_and(|f| f.leave_unfit);
     let mut store = folder.map(SaveStore::open).transpose()?;
@@ -91,12 +104,7 @@ pub(super) fn boot(start: &Start, folder: Option<SaveFolder>) -> io::Result<Cons
                 FileSize::Exactly(512),
             )?;
         }
-        let base = MediumId {
-            role: ROLE.into(),
-            scheme: MediumScheme::Fingerprint,
-            digest: start.regions.digest,
-            size: start.regions.byte_len(),
-        };
+        let base = simm_base(start);
         *flash = store.attach_family_overlay(
             CPS3_SIMMS,
             &files(CPS3_SIMMS, Holder::Content(base.digest))?,
@@ -114,6 +122,7 @@ pub(super) fn boot(start: &Start, folder: Option<SaveFolder>) -> io::Result<Cons
                 fram: cart.memory.as_deref(),
                 simms,
             },
+            start.disc.as_deref().cloned(),
             NonZeroU64::MIN,
         )
         .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, format!("CPS-3 boot: {e:?}")))
@@ -144,26 +153,21 @@ mod tests {
         config::Config,
         save_media::SaveMedia,
         session::RuntimeSession,
-        start::{StartError, StartRequest},
+        start::{Medium, StartRequest},
         tests::Scratch,
         tool,
     };
     use std::{fs, time::Duration};
-    use top_content::arcade::{CPS3_MARKER, Error};
-    use top_core::arcade::{REGISTRY, assemble_regions};
+    use top_content::arcade::CPS3_MARKER;
+    use top_core::{
+        CdMedia, CdSector, CdTrack,
+        arcade::{REGISTRY, RomSetDef, assemble_regions},
+    };
+    use top_host_api::{CoreSession, ExecutionProfile, ResetKind};
 
     #[test]
-    fn cps3_sets_start_from_their_simms_and_refuse_a_disc_installation() {
-        for name in ["sfiii3", "jojobar1"] {
-            let Err(StartError::Content(error)) = game(name.as_bytes()) else {
-                panic!("unexpected admission for {name}");
-            };
-            assert!(matches!(
-                error.downcast_ref::<Error>(),
-                Some(Error::DiscInstallation(set)) if *set == name
-            ));
-        }
-        for name in ["sfiii3n", "jojoba"] {
+    fn cps3_sets_have_their_own_cabinet_settings() {
+        for name in ["sfiii3", "jojobar1", "sfiii3n", "jojoba", "redearth"] {
             let game = game(name.as_bytes()).unwrap();
             let key = crate::content_key::image(name.as_bytes());
             assert_eq!(RUNTIME.console(&Config::default(), &key), name);
@@ -176,13 +180,93 @@ mod tests {
     }
 
     #[test]
+    fn cps3_disc_goes_from_the_content_to_the_drive_of_its_cabinet() {
+        let game = REGISTRY.game("jojobar1").unwrap();
+        // The chips of the set without their contents.
+        let blank = Box::leak(Box::new(RomSetDef {
+            regions: game.set.regions,
+            ..RomSetDef::empty("synthetic")
+        }));
+        let regions = assemble_regions(&REGISTRY.resolve(blank).unwrap(), &[][..]).unwrap();
+        let track = CdTrack {
+            start: 0,
+            index_one: 150,
+            data: true,
+        };
+        let sector = CdSector {
+            raw: [0; 2352],
+            subcode: [0; 96],
+        };
+        let disc = CdMedia::new(Box::new([track]), 160)
+            .unwrap()
+            .with_sectors(vec![sector; 160].into())
+            .unwrap();
+        let id = super::super::disc_medium(&disc);
+        assert_eq!((id.role.as_str(), id.size), ("disc", 160 * 2448));
+        let medium = Medium::Disc(Box::new(disc.clone()));
+        assert!(medium.bytes().is_none());
+        assert!(RUNTIME.check_medium("cartridge", &medium).is_err());
+        let mut start = Start {
+            game,
+            regions: regions.into(),
+            digest: crate::attachment::image_medium("cartridge", b"jojobar1").digest,
+            dips: vec![],
+            disc: None,
+            profile: ExecutionProfile::Exact,
+        };
+        let refused = start.boot(None).err().unwrap().to_string();
+        assert!(refused.contains("CPS-3 disc"), "{refused}");
+        start.disc = Some(Box::new(disc));
+        assert!(start.boot(None).is_ok());
+    }
+
+    /// A new name makes the player install the game again. The two names come
+    /// from a separate calculation of the digest, with blank chips.
+    #[test]
+    fn cps3_flash_file_of_a_disc_set_keeps_its_name_and_follows_the_disc() {
+        let flash = |name: &str| {
+            let game = REGISTRY.game(name).unwrap();
+            let blank = Box::leak(Box::new(RomSetDef {
+                regions: game.set.regions,
+                disks: game.set.disks,
+                ..RomSetDef::empty("synthetic")
+            }));
+            let regions = assemble_regions(&REGISTRY.resolve(blank).unwrap(), &[][..]).unwrap();
+            let base = simm_base(&Start {
+                game,
+                regions: regions.into(),
+                ..diagnostic()
+            });
+            let names = files(CPS3_SIMMS, Holder::Content(base.digest)).unwrap();
+            (game.set.entries[0].sha1, names.memory.unwrap())
+        };
+        for (newer, older, name) in [
+            (
+                "sfiii3",
+                "sfiii3r1",
+                "49e68bc5acaf49583953f9eb125770878b095d10b525145bd7079f2be82d0236",
+            ),
+            (
+                "jojobar1",
+                "jojobar2",
+                "7f8825702a7645559e1b23dd3df47d9152ef62b3ad31f59383926d5dcfe60df0",
+            ),
+        ] {
+            let ((boot, newer), (same, older)) = (flash(newer), flash(older));
+            assert_eq!(boot, same);
+            assert_ne!(newer, older);
+            assert_eq!(newer, format!("arcade-cps3-simms-{name}.topw"));
+        }
+    }
+
+    #[test]
     fn cps3_whole_set_to_jamma_video_and_pcm() {
         let scratch = Scratch::new();
         let marker = scratch.0.join("diagnostic.arc");
         fs::write(&marker, CPS3_MARKER).unwrap();
         let config = Config::default();
         let content = RUNTIME
-            .whole_set(&marker, &scratch.0, &config, false)
+            .whole_set(&marker, &scratch.0, &config, false, None)
             .unwrap()
             .unwrap();
         let key = crate::content_key::image(CPS3_MARKER);
@@ -205,16 +289,91 @@ mod tests {
     }
 
     #[test]
-    fn cps3_confirmed_saves_round_trip_and_reject_a_corrupt_overlay() {
+    fn cps3_sets_offer_balanced_and_start_in_it() {
+        use ExecutionProfile::{Exact, Play};
+        use top_content::arcade::MARKER;
+        use top_families::System::Arcade;
         let scratch = Scratch::new();
+        let marker = scratch.0.join("diagnostic.arc");
+        fs::write(&marker, CPS3_MARKER).unwrap();
+        let mut config = Config::default();
+        assert!(config.set_launch_profile(Arcade, None, Play, Some(Play)));
+        for name in [&b"sfiii3n"[..], b"jojoba", CPS3_MARKER] {
+            let key = crate::content_key::image(name);
+            let limit = config.profile_ceiling(Arcade, Some(&key));
+            assert_eq!(
+                crate::execution::profiles(Arcade, limit),
+                [Exact, Play],
+                "{name:?}"
+            );
+            assert_eq!(Config::default().launch_profile(Arcade, &key), Exact);
+            assert_eq!(config.launch_profile(Arcade, &key), Play);
+        }
+        // The stored choice cannot start a board that has no such profile.
+        assert_eq!(config.profile_ceiling(Arcade, None), Exact);
+        for name in [&b"frogger"[..], b"mk2", MARKER, b"unknown"] {
+            let key = crate::content_key::image(name);
+            assert_eq!(config.profile_ceiling(Arcade, Some(&key)), Exact);
+            assert_eq!(config.launch_profile(Arcade, &key), Exact);
+        }
+        let key = crate::content_key::image(CPS3_MARKER);
+        for (config, profile) in [(Config::default(), Exact), (config, Play)] {
+            let content = RUNTIME
+                .whole_set(&marker, &scratch.0, &config, false, None)
+                .unwrap()
+                .unwrap();
+            let start = RUNTIME
+                .prepare(&StartRequest {
+                    config: &config,
+                    content: &content,
+                    firmware: &scratch.0,
+                    key: &key,
+                })
+                .unwrap();
+            let mut session = start.session().unwrap();
+            assert_eq!(session.execution().unwrap().selected, profile);
+            let frame = tool::run_frame(&mut *session, &tool::Frame::default()).unwrap();
+            assert_eq!((frame.width, frame.height, frame.peak), (384, 224, 4096));
+        }
+    }
+
+    fn diagnostic() -> Start {
         let game = game(CPS3_MARKER).unwrap();
         let regions = assemble_regions(&REGISTRY.resolve(game.set).unwrap(), &[][..]).unwrap();
-        let start = Start {
+        Start {
             game,
             regions: regions.into(),
             digest: crate::attachment::image_medium("cartridge", CPS3_MARKER).digest,
+            disc: None,
             dips: vec![],
-        };
+            profile: ExecutionProfile::Exact,
+        }
+    }
+
+    #[test]
+    fn cps3_commit_and_close_take_the_flash_writes_that_wait() {
+        let mut console = diagnostic().boot(None).unwrap();
+        let image =
+            |console: &mut Console| console.saves().unwrap().image(CPS3_SIMMS).map(Vec::from);
+        let blank = image(&mut console).unwrap();
+        tool::run_frame(&mut console.session, &tool::Frame::default()).unwrap();
+        let written = image(&mut console).unwrap();
+        assert_ne!(written, blank);
+        for take in [Console::commit_durable, Console::finish_console] {
+            // The program writes the same cell again after a reset.
+            console.saves().unwrap().confirm(CPS3_SIMMS, &blank);
+            console.session.reset(ResetKind::Soft).unwrap();
+            tool::run_frame(&mut console.session, &tool::Frame::default()).unwrap();
+            assert_eq!(image(&mut console).unwrap(), blank);
+            take(&mut console).unwrap();
+            assert_eq!(image(&mut console).unwrap(), written);
+        }
+    }
+
+    #[test]
+    fn cps3_confirmed_saves_round_trip_and_reject_a_corrupt_overlay() {
+        let scratch = Scratch::new();
+        let start = diagnostic();
         let open = || start.boot(Some(scratch.0.clone().into()));
         let mut console = open().unwrap();
         assert!(!console.rewind_session().unwrap().rewind_by_default());

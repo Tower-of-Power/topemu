@@ -112,10 +112,23 @@ pub trait External {
         self.read16(address)
     }
     /// Instruction fetch that the instruction cache covers. A board whose
-    /// memory can be closed for a time answers from the content behind it: the
+    /// memory can be closed or busy for a time answers with its content: the
     /// line may be in the cache. Defaults to [`Self::fetch16`].
     fn fetch_cached16(&mut self, address: u32) -> u16 {
         self.fetch16(address)
+    }
+    /// Data read that the operand cache covers, as in [`Self::fetch_cached16`].
+    /// Defaults to [`Self::read8`].
+    fn read_cached8(&mut self, address: u32) -> u8 {
+        self.read8(address)
+    }
+    /// See [`Self::read_cached8`]. Defaults to [`Self::read16`].
+    fn read_cached16(&mut self, address: u32) -> u16 {
+        self.read16(address)
+    }
+    /// See [`Self::read_cached8`]. Defaults to [`Self::read32`].
+    fn read_cached32(&mut self, address: u32) -> u32 {
+        self.read32(address)
     }
     /// Side-effect-free inspection of a 16-bit word at a 29-bit external
     /// address, if the bus supports passive reads. Defaults to `None`.
@@ -209,8 +222,16 @@ impl OnChip {
     /// Whether a fetch from `address` goes through the instruction cache. The
     /// MMU's own cacheable bit is not looked at: such a fetch counts as not
     /// cached.
-    const fn cached_fetch(&self, address: u32) -> bool {
+    #[must_use]
+    pub const fn cached_fetch(&self, address: u32) -> bool {
         self.cache.covers_fetch(address) && (address >> 29 == 4 || !self.mmu.on())
+    }
+
+    /// Whether a data read from `address` goes through the operand cache, with
+    /// the same exception.
+    #[must_use]
+    pub const fn cached_read(&self, address: u32) -> bool {
+        self.cache.covers_read(address) && (address >> 29 == 4 || !self.mmu.on())
     }
 
     fn new(mode: u32, version: u32) -> Self {
@@ -941,7 +962,8 @@ pub(crate) struct MemoryEffects {
 impl MemoryEffects {
     /// Returns the first observable device/MMIO address accessed during this
     /// step (preferring on-chip P4 registers, then any external address marked
-    /// as MMIO by `policy`).
+    /// as MMIO by `policy`). A read that `policy` calls free does not count,
+    /// unless the step also wrote.
     pub(crate) fn device_sync_addr<F: crate::play::CodeMemoryPolicy>(
         &self,
         policy: &F,
@@ -949,10 +971,11 @@ impl MemoryEffects {
         if let Some(p4) = self.p4_access {
             return Some(p4);
         }
+        let wrote = self.ext_writes[0].is_some();
         self.ext_accesses
             .into_iter()
             .flatten()
-            .find(|&phys| policy.is_mmio(phys))
+            .find(|&phys| policy.is_mmio(phys) && (wrote || !policy.is_free_read(phys)))
     }
 
     fn push_access(&mut self, phys: u32) {
@@ -1248,12 +1271,17 @@ impl<E: External + ?Sized, S: EffectsSink> Inside<'_, E, S> {
         })
     }
 
-    fn long(&mut self, target: &Target, offset: u32) -> u32 {
+    /// `logical` is the address that the program used.
+    fn long(&mut self, target: &Target, offset: u32, logical: u32) -> u32 {
         match *target {
             Target::External(address) => {
                 let phys = address + offset;
                 self.sink.on_ext_read(phys);
-                self.external.read32(phys)
+                if self.on_chip.cached_read(logical) {
+                    self.external.read_cached32(phys)
+                } else {
+                    self.external.read32(phys)
+                }
             }
             Target::Ram(at) => self.on_chip.cache.ram_read32(at + offset as usize),
             Target::Register(address) => self.register(address + offset),
@@ -1303,9 +1331,13 @@ impl<E: External + ?Sized, S: EffectsSink> Bus for Inside<'_, E, S> {
 
     fn read8(&mut self, address: u32) -> Result<u8, Fault> {
         Ok(match self.data(address, Access::Read)? {
-            Target::External(address) => {
-                self.sink.on_ext_read(address);
-                self.external.read8(address)
+            Target::External(phys) => {
+                self.sink.on_ext_read(phys);
+                if self.on_chip.cached_read(address) {
+                    self.external.read_cached8(phys)
+                } else {
+                    self.external.read8(phys)
+                }
             }
             Target::Ram(offset) => self.on_chip.cache.ram_read8(offset),
             Target::Register(address) => self.register(address) as u8,
@@ -1315,9 +1347,13 @@ impl<E: External + ?Sized, S: EffectsSink> Bus for Inside<'_, E, S> {
 
     fn read16(&mut self, address: u32) -> Result<u16, Fault> {
         Ok(match self.data(address, Access::Read)? {
-            Target::External(address) => {
-                self.sink.on_ext_read(address);
-                self.external.read16(address)
+            Target::External(phys) => {
+                self.sink.on_ext_read(phys);
+                if self.on_chip.cached_read(address) {
+                    self.external.read_cached16(phys)
+                } else {
+                    self.external.read16(phys)
+                }
             }
             Target::Ram(offset) => self.on_chip.cache.ram_read16(offset),
             Target::Register(address) => self.register(address) as u16,
@@ -1327,13 +1363,13 @@ impl<E: External + ?Sized, S: EffectsSink> Bus for Inside<'_, E, S> {
 
     fn read32(&mut self, address: u32) -> Result<u32, Fault> {
         let target = self.data(address, Access::Read)?;
-        Ok(self.long(&target, 0))
+        Ok(self.long(&target, 0, address))
     }
 
     fn read64(&mut self, address: u32) -> Result<u64, Fault> {
         let target = self.data(address, Access::Read)?;
-        let high = self.long(&target, 0);
-        let low = self.long(&target, 4);
+        let high = self.long(&target, 0, address);
+        let low = self.long(&target, 4, address);
         Ok((u64::from(high) << 32) | u64::from(low))
     }
 
@@ -1589,7 +1625,8 @@ impl<E: FastMemoryBus + ?Sized, S: EffectsSink> InsideFast<'_, E, S> {
         })
     }
 
-    fn long(&mut self, target: &Target, offset: u32) -> u32 {
+    /// `logical` is the address that the program used.
+    fn long(&mut self, target: &Target, offset: u32, logical: u32) -> u32 {
         match *target {
             Target::External(address) => {
                 let phys = address + offset;
@@ -1601,7 +1638,11 @@ impl<E: FastMemoryBus + ?Sized, S: EffectsSink> InsideFast<'_, E, S> {
                 }
                 self.counts.slow_fallbacks += 1;
                 self.sink.on_ext_read(phys);
-                self.external.read32(phys)
+                if self.on_chip.cached_read(logical) {
+                    self.external.read_cached32(phys)
+                } else {
+                    self.external.read32(phys)
+                }
             }
             Target::Ram(at) => self.on_chip.cache.ram_read32(at + offset as usize),
             Target::Register(address) => self.register(address + offset),
@@ -1667,7 +1708,11 @@ impl<E: FastMemoryBus + ?Sized, S: EffectsSink> Bus for InsideFast<'_, E, S> {
                 }
                 self.counts.slow_fallbacks += 1;
                 self.sink.on_ext_read(phys);
-                self.external.read8(phys)
+                if self.on_chip.cached_read(address) {
+                    self.external.read_cached8(phys)
+                } else {
+                    self.external.read8(phys)
+                }
             }
             Target::Ram(offset) => self.on_chip.cache.ram_read8(offset),
             Target::Register(address) => self.register(address) as u8,
@@ -1687,7 +1732,11 @@ impl<E: FastMemoryBus + ?Sized, S: EffectsSink> Bus for InsideFast<'_, E, S> {
                 }
                 self.counts.slow_fallbacks += 1;
                 self.sink.on_ext_read(phys);
-                self.external.read16(phys)
+                if self.on_chip.cached_read(address) {
+                    self.external.read_cached16(phys)
+                } else {
+                    self.external.read16(phys)
+                }
             }
             Target::Ram(offset) => self.on_chip.cache.ram_read16(offset),
             Target::Register(address) => self.register(address) as u16,
@@ -1698,7 +1747,7 @@ impl<E: FastMemoryBus + ?Sized, S: EffectsSink> Bus for InsideFast<'_, E, S> {
     fn read32(&mut self, address: u32) -> Result<u32, Fault> {
         self.begin_part_access();
         let target = self.data(address, Access::Read)?;
-        Ok(self.long(&target, 0))
+        Ok(self.long(&target, 0, address))
     }
 
     fn read64(&mut self, address: u32) -> Result<u64, Fault> {
@@ -1712,8 +1761,8 @@ impl<E: FastMemoryBus + ?Sized, S: EffectsSink> Bus for InsideFast<'_, E, S> {
                 }
             }
         }
-        let high = self.long(&target, 0);
-        let low = self.long(&target, 4);
+        let high = self.long(&target, 0, address);
+        let low = self.long(&target, 4, address);
         Ok((u64::from(high) << 32) | u64::from(low))
     }
 

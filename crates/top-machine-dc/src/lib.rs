@@ -37,7 +37,12 @@
 //!    part. (`choice`, U-5204)
 //! 2. **An access to a device** first brings the board to its tick. Main memory,
 //!    texture memory and the boot ROM hold nothing that a device changes on its
-//!    own, so they do not.
+//!    own, so they do not. Neither do the two polls of `top_holly::poll`
+//!    before the next event of the raster and the renders: the read of
+//!    `SPG_STATUS` moves the raster alone, and the one of `SB_ISTNRM` nothing.
+//!    The board gets the rest of the time at the next device access, the next
+//!    event or the cut, which leaves the same state. With a journal of the
+//!    traffic each of them is an access like any other.
 //! 3. **One tick.** Events of one tick go in the order of ADR-0060 §4 item 5,
 //!    the processor last. (`choice`, tie revision 1)
 //! 4. **DMA and the processor** do not slow each other down (`choice`, U-5226,
@@ -104,6 +109,16 @@
 //!     hears which lines of the frame buffer the display read, so that the host
 //!     can show them in more detail. Nothing comes back from that.
 //!     (ADR-0096, note of 2026-12-31)
+//! 21. **The boot ROM during the drive's DMA.** The ROM shares the G1 bus with
+//!     the drive, so an access on the bus reads 0 and raises an error
+//!     (`official`, \[1] §2.6.3). An access that a cache holds does not go out
+//!     on the bus (`official`, \[2] §4.3 and §4.4), so a fetch or a read that a
+//!     cache covers gets the content of the ROM and raises nothing. That
+//!     includes a 64-bit `FMOV`, which is two longword reads. The lines
+//!     themselves are not modelled: an access that misses on the console counts
+//!     as a hit here (`choice`, `top_sh7750::cache` quirk 7). The flash ROM
+//!     keeps the rule of the bus for every access, because programs read it once
+//!     and not in loops (`choice`).
 //!
 //! # Known unknowns
 //!
@@ -117,7 +132,7 @@
 //! 1. Sega Enterprises, *Dreamcast / `Dev.Box` System Architecture*, developer
 //!    documentation, 2 September 1999: §2.6 (DMA), §4.2 (G2 bus), §5.1 (Maple).
 //! 2. Renesas, *SH7750, SH7750S, SH7750R Group User's Manual: Hardware*,
-//!    R01UH0456EJ0702: §10 (clocks), §13 (area settings), appendix C (mode
+//!    R01UH0456EJ0702: §4 (caches), §10 (clocks), §13 (area settings), appendix C (mode
 //!    pins) and appendix J (version registers).
 //! 3. [ADR-0060](../../../docs/adr/0060-dreamcast-family.md).
 
@@ -183,7 +198,7 @@ pub mod graphics {
 
 /// Behaviour of the machine as saved states see it. A change that a state
 /// could notice is a new epoch.
-pub const BEHAVIOUR_EPOCH: u16 = 14;
+pub const BEHAVIOUR_EPOCH: u16 = 15;
 /// Machine tag of saved states (ADR-0060 §3).
 pub const MACHINE_TAG: [u8; 4] = *b"DCST";
 /// Order of events on one tick (ADR-0060 §4). A change is a new revision.

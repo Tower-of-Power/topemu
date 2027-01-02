@@ -69,6 +69,7 @@ mod pcfx_symbols;
 pub(crate) mod pro;
 pub(crate) mod psx;
 mod replay;
+pub(crate) mod report;
 mod settings_key;
 pub(crate) mod snes;
 mod source;
@@ -469,6 +470,8 @@ enum Launch {
 
 struct FamilyLaunch {
     start: Box<dyn top_runtime::start::FamilyStart>,
+    /// The disc it starts from.
+    disc: Option<top_runtime::mdcd::CdToc>,
     content_id: top_content::ContentId,
     unfit: Option<unfit_save::UnfitSave>,
 }
@@ -1036,6 +1039,7 @@ pub(crate) fn stage_game_traced(
     fallback: Option<(&str, &crate::folders::GameFiles)>,
     trace: &crate::load_trace::Trace,
 ) -> Result<Staged, Refusal> {
+    report::file(source);
     let paired = mode1::saved_at_source(config, source).is_some();
     if source.member.is_none() && mld::is_mmi(&source.path) {
         if let Ok(info) = top_content::mmi::MediaInfo::probe(&source.path)
@@ -1234,12 +1238,15 @@ pub(crate) fn stage_disc(
     };
     let path = top_runtime::mdcd::disc_image_path(&source.path)
         .map_err(|error| refuse(error.to_string()))?;
+    let span = trace.step("disc_system");
     let probe = ngcd::inspect(
         &path,
         &top_content::ImportOptions::new(),
         &ngcd::launch_options(folders, config),
     )
     .map_err(|error| refuse(error.to_string()))?;
+    drop(span);
+    report::disc(&probe.evidence);
     // An explicit Mega CD for a disc of another system (ADR-0064 §6.3, rule 5).
     if retry_mega_cd
         && let DiscIdentification::Identified(
@@ -1396,12 +1403,14 @@ pub(crate) fn stage_selected_disc(
     {
         streaming.preload = Some(game);
     }
+    let open = trace.step("disc_open");
     let imported = imported
         .map(|choice| choice.open(&streaming))
         .transpose()
         .map_err(|error| {
             Refusal::new(source, None, Problem::new(error.to_string(), "Disc import"))
         })?;
+    drop(open);
     let mut staged = match family {
         top_content::DiscFamily::NeoGeoCd => ngcd::stage(config, folders, source, imported, trace),
         top_content::DiscFamily::Sega => {
@@ -1592,7 +1601,7 @@ pub(crate) fn sega_disc_console(
         }
         Err(refusal) => refusal,
     };
-    let set = import_sega_disc_set(&ngcd::stream_options(folders, config), source, None)
+    let set = import_sega_disc_set(&ngcd::stream_options(folders), source, None)
         .map_err(|_| io::Error::other(refusal.problem.summary))?;
     let key = if crate::disc_target::uses_32x_cd(&set.targets, config) {
         set.x32cd_key()
@@ -2216,11 +2225,9 @@ fn stage_bytes_with_key(
         .map_err(|error| refuse(Some(&key), load_error::from_start(&error, &files.save)))?
         .flatten();
     drop(span);
-    let span = trace.step("firmware_scan");
     // The same build the runtime makes, so its refusal arrives now.
     let firmware =
         crate::bios::MdFirmware::resolve(Some(config), &key, rom, Some(&folders.default_bios()));
-    drop(span);
     let span = trace.step("core_preflight");
     let svp_cartridge_boot = if let Some(mars) = mars {
         preflight_mars(
@@ -2322,7 +2329,7 @@ pub(crate) fn mars_session<const PEER: bool>(
     pro: Option<top_session::ProMount>,
     save: Option<&[u8]>,
 ) -> io::Result<top_session::NativeSession<top_session::S32xProfile<false, true, PEER>>> {
-    let bios = top_runtime::firmware::mars_bios(&firmware.mars)?;
+    let bios = top_runtime::firmware::mars_bios(firmware.mars())?;
     if let Some(pro) = pro {
         return settings
             .load_s32x_pro_profile::<PEER>(bytes, firmware.tmss(settings)?, bios, pro, save)
@@ -2731,10 +2738,9 @@ impl Staged {
                 if md.settings.value(top_session::TMSS_KEY) == Some("on") {
                     info.firmware.push(
                         md.firmware
-                            .tmss
-                            .as_ref()
+                            .tmss_path()
                             .map_or_else(crate::bios::diagnostic_open_tmss, |path| {
-                                Firmware::File("TMSS boot ROM", path.clone())
+                                Firmware::File("TMSS boot ROM", path.to_owned())
                             }),
                     );
                 }
@@ -2749,7 +2755,7 @@ impl Staged {
                         "32X slave SH-2 BIOS",
                     ]
                     .into_iter()
-                    .zip(&md.firmware.mars)
+                    .zip(md.firmware.mars())
                     {
                         if let Some(path) = image {
                             info.firmware.push(Firmware::File(name, path.clone()));
@@ -2757,10 +2763,10 @@ impl Staged {
                     }
                 }
                 if self.board.short.contains("SVP")
-                    && let Some(path) = &md.firmware.svp
+                    && let Some(path) = md.firmware.svp()
                 {
                     info.firmware
-                        .push(Firmware::File("SVP internal ROM", path.clone()));
+                        .push(Firmware::File("SVP internal ROM", path.to_owned()));
                 }
                 if let Some(attached) = attached {
                     info.system = "Mega Drive + Mega CD";
@@ -2828,6 +2834,8 @@ impl Staged {
             Launch::Family(launch) => {
                 let facts = launch.start.facts();
                 info.region = facts.model.map(str::to_owned);
+                info.is_disc_boot = launch.disc.is_some();
+                info.discs.extend(launch.disc.as_ref().map(Disc::from_toc));
                 let files = facts.firmware.into_iter();
                 info.firmware.extend(files.map(|(image, path)| {
                     let name = crate::bios::slot_label(image.slot).0;
@@ -3049,6 +3057,24 @@ impl Staged {
         }
     }
 
+    /// The row of the system list whose settings this start reads.
+    pub(crate) fn system(&self) -> top_ui::game_list::System {
+        use top_ui::game_list::System;
+        match &self.launch {
+            Launch::X32Cd(_) => System::X32Cd,
+            Launch::Ngcd(_) => System::NeoGeoCd,
+            Launch::Tdo(_) => System::Tdo,
+            Launch::Psx(_) => System::Psx,
+            Launch::Dc(_) => System::Dc,
+            Launch::Mld(_) => System::MegaLd,
+            Launch::Jag(_) if jag::cd_game_key(&self.key) => System::JaguarCd,
+            _ if self.is_mega_cd() => System::MegaCd,
+            _ if pceld::game_key(&self.key) => System::PcEngineLd,
+            _ if pcecd::game_key(&self.key) => System::PcEngineCd,
+            _ => self.family.system(),
+        }
+    }
+
     pub fn is_x32cd(&self) -> bool {
         matches!(&self.launch, Launch::X32Cd(_))
     }
@@ -3119,10 +3145,11 @@ impl Staged {
 
     /// SHA-1 of the primary cartridge bytes the session starts with, or the
     /// catalogue identity of a PC Engine disc. A Neo Geo game is named by its
-    /// normalized 68000 program.
-    pub fn rom_sha1(&self) -> String {
+    /// normalized 68000 program. None for a start with no such bytes, as from
+    /// a disc or with an empty console.
+    pub fn rom_sha1(&self) -> Option<String> {
         if let Some(sha1) = self.pce_disc_sha1() {
-            return sha1.into();
+            return Some(sha1.into());
         }
         let bytes = match &self.launch {
             Launch::Linked(linked) => &*linked.seats[0].payload,
@@ -3134,7 +3161,7 @@ impl Staged {
             Launch::Jag(jag) => jag.program_bytes(),
             _ => self.bytes.as_slice(),
         };
-        crate::games_index::rom_sha1(bytes)
+        (!bytes.is_empty()).then(|| crate::games_index::rom_sha1(bytes))
     }
 
     /// Whether symbols or source lines were found beside the image.
@@ -3968,7 +3995,7 @@ impl Staged {
                     rom: &bytes,
                     format: Format::Auto,
                     tmss: firmware.tmss(&settings)?,
-                    svp_path: firmware.svp.as_deref(),
+                    svp_path: firmware.svp(),
                     save,
                     instance: std::num::NonZeroU64::MIN,
                 })?;
@@ -4623,10 +4650,7 @@ pub(crate) mod tests {
             .insert("svp".into(), picked.to_str().unwrap().into());
         let staged = stage(&config, &scratch.0, &cart).unwrap();
         assert!(!staged.svp_cartridge_boot);
-        assert_eq!(
-            staged.md().unwrap().firmware.svp.as_deref(),
-            Some(picked.as_path())
-        );
+        assert_eq!(staged.md().unwrap().firmware.svp(), Some(picked.as_path()));
     }
 
     #[test]

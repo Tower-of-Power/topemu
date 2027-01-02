@@ -87,6 +87,15 @@
 //!      RACE rounds by thresholds and has a Delta Warp exception, MAME
 //!      recognizes a 32 KiB case as 4 Mbit, and ares allocates supported
 //!      sizes from the two file spans \[1]\[3]\[5].
+//!    - The catalogue (`flash.rs`) lists images whose length gives the wrong
+//!      chip. It has one entry, the 512 KiB dump with SHA-1
+//!      `9d30e0c67851bc99e4a77e89e3fbc101b358b458`. The game erases blocks 16
+//!      and 17 through `VECT_FLASHERS` and then programs $F8000 and $FA000.
+//!      A 4 Mbit chip has neither the blocks nor the addresses. An 8 Mbit
+//!      chip has both, and the other seven games of its series are 1 MiB dumps
+//!      that erase the same two blocks (disassembly and emulator runs
+//!      \[12]). The omitted half is erased flash. The maker is the default
+//!      one, because no board or ID report was found.
 //!    - For known padded or trimmed dumps use the confirmed payload boundaries
 //!      and chip topology. Discard validated external padding from the mapped
 //!      image and fill only confirmed omitted erased bytes inside a fitted
@@ -288,6 +297,13 @@
 //!      commonly reported RA3 $00 success and $FF error remain open.
 //!      Neither Mednafen's success stubs nor RACE's high-level shortcuts
 //!      establish the original BIOS's polling or failure paths \[4]\[5]\[9]\[10].
+//!    - The World Color BIOS does not check the block number of
+//!      `VECT_FLASHERS`. Its start-address table for 4 Mbit chips has 11
+//!      entries and the table for 8 Mbit chips follows it at once. So on a
+//!      4 Mbit chip block 11 + n erases the chip's own block at the start of
+//!      8 Mbit block n: 16 erases $50000 and 17 erases $60000, both with
+//!      success (disassembly \[13]). This comes from the firmware. No address
+//!      line of the flash is involved.
 //!
 //!    Direct command drivers select a window themselves, use the same
 //!    unlock and erase/program cycles, poll, restore normal reads and can
@@ -326,6 +342,7 @@
 //! - U-1353: Retail factory locks, verify/protect responses and unprotect.
 //! - U-1354: Retail timing and polling across commands, profiles and failure paths.
 //! - U-1355: BIOS boot and flash-service transaction traces by firmware hash.
+//! - U-6610: Commands at an address above the size of a 4 or 8 Mbit chip.
 //!
 //! # References
 //!
@@ -377,11 +394,21 @@
 //! \[11] The M-NGP approved plan v4, D7–D9.
 //! [M-NGP plan](https://plans.paulo.dev/p/m-ngp-neo-geo-pocket-e-pocket-color-b1adcf98).
 //!
+//! \[12] Compatibility report with the save runs at both chip sizes and the
+//! comparison with the rest of the series.
+//! [games#70](https://github.com/Tower-of-Power/games/issues/70).
+//!
+//! \[13] World Color BIOS, SHA-1
+//! `edc13192054a59be49c6d55f83b70e2510968e86`, disassembly of `VECT_FLASHERS`
+//! at $FF7082 and of its block lookup at $FF738A, with the tables at $FF73C2
+//! (4 Mbit), $FF73EE (8 Mbit) and $FF743A (16 Mbit).
+//!
 //! Provenance. The research author read source from ares (flash, cartridge
 //! and CPU bus glue), MAME (NGP driver), Mednafen/Beetle NGP (flash, memory
 //! and BIOS HLE), RACE (flash, memory, BIOS shim and SWI dispatch), and the Open Source
 //! Cartridge Reader (NGP driver). The author may also implement this component.
-//! The original SNK SDK documents and BIOS images were not inspected.
+//! The original SNK SDK documents were not inspected. The BIOS was inspected
+//! only where \[13] and U-1323 say so.
 
 mod flash;
 mod save;

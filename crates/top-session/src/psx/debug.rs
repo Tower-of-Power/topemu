@@ -1027,12 +1027,12 @@ impl Debugger {
 
     /// Lid actions run at a published cut outside the instruction driver.
     pub(super) fn observe_lid(&self, machine: &Machine) -> bool {
-        self.cd.capacity != 0 && machine.board().cd_response().is_none()
+        self.cd.capacity != 0 && machine.cd_response().is_none()
     }
 
     pub(super) fn lid_response(&mut self, machine: &Machine) {
         if self.cd.capacity != 0
-            && let Some(event) = machine.board().cd_response()
+            && let Some(event) = machine.cd_response()
         {
             self.cd.record(cd_entry(&event));
         }
@@ -1795,7 +1795,7 @@ impl PsxProbeExt for PsxSession {
     }
 
     fn psx_cd_sector(&self, age: usize) -> Option<PsxSectorView<'_>> {
-        self.machine().board().cd_sector(age).map(sector_view)
+        self.machine().cd_sector(age).map(sector_view)
     }
 
     fn psx_cd_trace(&self) -> Option<PsxCdTrace> {

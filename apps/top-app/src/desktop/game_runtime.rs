@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 use std::{fs, io, sync::mpsc, time::Instant};
+use top_activity::{Area, Level, small_step};
 use top_host_api::{DebugError, EffectKind, EventError, MessageTarget, RunOutcome, StepUnit};
 use top_i18n::t;
 use top_runtime::{
@@ -58,7 +59,11 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             .is_some_and(|game| game.core.runtime.events().disconnected())
         {
             // The core thread ended on its own: a panic or a damaged restore.
-            self.diagnostic(format_args!("The emulation core stopped unexpectedly"));
+            self.diagnostic_as(
+                Level::Error,
+                Area::Runtime,
+                format_args!("The emulation core stopped unexpectedly"),
+            );
             let reason = match self.close() {
                 Err(error) => error.to_string(),
                 Ok(()) => "The emulation core stopped.".into(),
@@ -74,6 +79,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         };
         let status = game.core.runtime.status();
         self.presenter.video_rotation = status.video_rotation;
+        game.speed_line.report(&status);
         if game.core.diagnostic_log.is_some() {
             game.diagnostic_run.sample(&status);
         }
@@ -348,13 +354,11 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
     }
 
     pub(super) fn event(&mut self, event: Event) {
-        if let Some(log) = self
+        let log = self
             .game
             .as_ref()
-            .and_then(|game| game.core.diagnostic_log.as_ref())
-        {
-            log.event(&event);
-        }
+            .and_then(|game| game.core.diagnostic_log.as_ref());
+        crate::diagnostic_log::received(log, &event);
         if let Event::Command { tag, .. } = &event
             && let Some(game) = &mut self.game
             && game.pause_intent.is_some_and(|(sent, _)| sent == *tag)
@@ -663,6 +667,12 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                         let path = game.slot_path(slot);
                         let ra_rx = game.pending_ra_save.remove(&slot);
                         let integrity = game.core.runtime.status().integrity;
+                        let _step = small_step!(
+                            States,
+                            "Write slot {} ({})",
+                            slot.get(),
+                            crate::launch::report::size(bytes.len() as u64)
+                        );
                         match fs::create_dir_all(path.parent().expect("slot has a folder"))
                             .and_then(|()| top_runtime::slot::write(&path, &bytes))
                             .and_then(|()| slots::Slot::read(&path))
@@ -1045,6 +1055,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                 // A save still waiting for a picture would keep the loaded
                 // state instead of the one it was asked for.
                 game.queued_save = None;
+                let _step = small_step!(States, "Read slot {}", slot.get());
                 (
                     Command::Load(fs::read(game.slot_path(slot))?),
                     Some(Pending::Load(slot)),

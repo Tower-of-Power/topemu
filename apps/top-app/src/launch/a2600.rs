@@ -20,7 +20,7 @@ use std::{
 use top_content::{
     Family, Source,
     a2600::{self, MapperSource, ResolveError, Scheme},
-    firmware::{a2600 as firmware, images},
+    firmware::{a2600 as firmware, identity::local_first, images},
 };
 use top_runtime::{
     Clock, FrameReceiver, Runtime, RuntimeOptions,
@@ -126,7 +126,7 @@ pub(crate) fn find_bios(config: &Config, folder: &Path) -> Option<PathBuf> {
     if let Some(chosen) = crate::bios::path(config, BIOS_KEY) {
         return Some(chosen.to_owned());
     }
-    firmware::scan(folder)
+    local_first(|| firmware::scan(folder), |found| !found.is_empty())
         .into_iter()
         .next()
         .map(|(_, path)| path)
@@ -372,6 +372,7 @@ pub(crate) fn settings(config: &Config, key: &str, resolved: &Resolved) -> A2600
         display: row.display,
         window: row.visible_window,
         ports: row.ports,
+        player_one_second: row.player_one_second,
     });
     top_session::a2600_settings(resolved.scheme, facts, &option)
 }

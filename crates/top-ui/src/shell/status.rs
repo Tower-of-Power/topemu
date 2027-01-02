@@ -476,7 +476,7 @@ pub(super) fn chips(
     let status = model.status;
     let player = !model.audience.is_developer();
     let mut out: Vec<_> = (scan.map(scan_chip).into_iter())
-        .chain(launching.map(launching_chip))
+        .chain(launching.into_iter().flat_map(launching_chips))
         .collect();
     {
         let out = &mut out;
@@ -658,18 +658,38 @@ fn video(out: &mut Vec<Chip>, status: &ShellStatus<'_>, player: bool) {
     }
 }
 
-fn launching_chip(launching: &super::Launching) -> Chip {
-    Chip {
-        kind: Kind::Host,
-        label: super::launching_label(launching),
-        short: None,
-        description: t!(
-            "shell-chip-loading-description",
-            title = launching.title.as_str()
+/// What loads and why it waits, and the button that gives it up.
+fn launching_chips(launching: &super::Launching) -> [Chip; 2] {
+    let title = launching.title.as_str();
+    let (short, description) = match &launching.cloud_file {
+        Some(file) => (
+            Some(t!("shell-chip-loading", title = title)),
+            t!(
+                "shell-chip-loading-cloud-description",
+                title = title,
+                file = file.as_str()
+            ),
         ),
-        tone: Tone::Primary,
-        command: None,
-    }
+        None => (None, t!("shell-chip-loading-description", title = title)),
+    };
+    [
+        Chip {
+            kind: Kind::Host,
+            label: super::launching_label(launching),
+            short,
+            description,
+            tone: Tone::Primary,
+            command: None,
+        },
+        Chip {
+            kind: Kind::Host,
+            label: t!("dialog-cancel-launch"),
+            short: None,
+            description: t!("shell-chip-cancel-launch-description", title = title),
+            tone: Tone::Primary,
+            command: Some(super::ShellCommand::CancelLaunch),
+        },
+    ]
 }
 
 fn board_chip(board: &BoardReading<'_>) -> Chip {

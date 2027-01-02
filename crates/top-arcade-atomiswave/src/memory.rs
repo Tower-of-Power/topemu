@@ -530,6 +530,14 @@ impl BootMemory {
         !matches!(self.state.busy, FlashBusy::Idle)
     }
 
+    /// Whether the flash is in read-array mode with no command begun and no
+    /// operation pending. A read then gives the stored byte and changes nothing,
+    /// at any time before the next write to the flash.
+    #[must_use]
+    pub const fn reads_array(&self) -> bool {
+        matches!(self.state.step, FlashStep::Idle) && !self.is_busy() && !self.state.identify
+    }
+
     /// Return the full 128 KiB byte slice for bank `slice`, if valid.
     #[must_use]
     pub fn flash_slice(&self, slice: u8) -> Option<&[u8]> {

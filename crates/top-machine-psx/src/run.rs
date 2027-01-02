@@ -93,22 +93,22 @@ pub(crate) fn execute<X: Exec>(
     sinks: &Sinks<X::Obs>,
 ) -> Result<(), (Time, MediaFault)> {
     let cd = sinks.cd;
-    machine.board.cd_events = cd.filter(|_| X::OBSERVED).map(|_| Vec::new());
+    machine.board.endpoint.cd_events = cd.filter(|_| X::OBSERVED).map(|_| Vec::new());
     machine.board.picture.wanted = sink.wants_pixels();
     let mut result = Ok(());
     // A stop inside a step brings the target nearer.
     while machine.board.edge() < exec.target() {
-        match machine.observed_part(exec, sinks) {
-            Ok(false) => {}
-            Ok(true) => break,
+        let parts = match machine.observed_part(exec, sinks) {
+            Ok(Some(parts)) => parts,
+            Ok(None) => break,
             Err(Halt::Media(fault)) => {
                 result = Err((machine.now(), fault));
                 break;
             }
             Err(Halt::Horizon) => unreachable!("a target is before the end of emulated time"),
-        }
-        exec.count(|counters| counters.masters[usize::from(CPU)].steps += 1);
-        if let (Some(record), Some(events)) = (cd, &mut machine.board.cd_events)
+        };
+        exec.count(|counters| counters.masters[usize::from(CPU)].steps += u64::from(parts));
+        if let (Some(record), Some(events)) = (cd, &mut machine.board.endpoint.cd_events)
             && !events.is_empty()
         {
             exec.observe(|obs| {
@@ -120,7 +120,7 @@ pub(crate) fn execute<X: Exec>(
         }
         machine.deliver(sink);
     }
-    machine.board.cd_events = None;
+    machine.board.endpoint.cd_events = None;
     machine.board.picture.wanted = false;
     result
 }
@@ -135,7 +135,7 @@ impl Composition for Psx {
 
     /// Only a disc can fail a run (crate note 18).
     fn device_can_stop(machine: &Machine) -> bool {
-        !machine.board.discs.discs().is_empty()
+        !machine.board.endpoint.discs.discs().is_empty()
     }
 
     fn scalar_seed(machine: &Machine) -> Scalars {
@@ -254,8 +254,8 @@ pub trait PsxExt {
     fn psx_move_lid(&mut self, action: LidAction) -> Result<Result<(), LidError>, StateError>;
 
     /// Runs to the exclusive target and gives picture and sound to `output`
-    /// (crate notes 13 to 15). What the machine makes beyond the target,
-    /// before it stops, comes with it. A frame of the disc that the host
+    /// (crate note 14). What the machine makes beyond the target, before it
+    /// stops, comes with it. A frame of the disc that the host
     /// cannot read ends the run early, at a cut (crate note 18).
     fn run_psx_with_output<X: Exec>(
         &mut self,

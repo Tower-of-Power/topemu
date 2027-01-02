@@ -15,6 +15,8 @@
 //!    words. Darken or flash each channel separately, retaining bit 15.
 //! 4. A grant covers one list word, stream byte, repeat output or palette
 //!    entry. Alternate eligible clients. List capture has its own timer.
+//! 5. `quiet_until` reads the list ahead to tell how long no beat can end a
+//!    transfer. Pens that the list writes over itself stop the search.
 //!
 //! # Known unknowns
 //! U-5691/5694/5695. Rates and priority are provisional. Stop malformed
@@ -102,6 +104,11 @@ impl Character {
         (self.words[0] >> 21) & 7
     }
 
+    /// The pen that the next beat can write.
+    fn target(&self) -> Option<usize> {
+        (self.stage == 3).then_some(self.destination as usize)
+    }
+
     fn command(&mut self, ram: &MemBlock) {
         if self.cursor >= CAPACITY {
             self.active = false;
@@ -168,6 +175,31 @@ impl Character {
         self.pair = self.table.saturating_add(u32::from(index) * 2);
         self.pending = 2;
         None
+    }
+
+    /// Beats that pass before the one that can end the list. Each pen takes
+    /// one or more, so this is a lower limit. The search stops at `enough`.
+    fn ahead(&self, ram: &MemBlock, enough: u64) -> u64 {
+        let mut list = *self;
+        let mut beats = 0;
+        // The pens written on the way, from the first to after the last.
+        let (mut first, mut end) = (u32::MAX, 0);
+        loop {
+            if list.stage == 3 {
+                first = first.min(list.destination);
+                end = end.max(list.destination + list.left);
+                beats += u64::from(list.left);
+                list.stage = 0;
+            }
+            if beats >= enough || (list.cursor + 4 > first && list.cursor < end) {
+                return beats;
+            }
+            list.command(ram);
+            if !list.active {
+                return beats;
+            }
+            beats += 1;
+        }
     }
 
     fn beat(&mut self, ram: &mut MemBlock, flash: &Storage) {
@@ -315,6 +347,7 @@ impl Video {
             0x83 if old & 9 == 9 && byte & 9 == 8 && dma.list == 0 => {
                 assert!(self.captured.write(0, self.sprite.bytes()));
                 self.regs.offsets.copy_from_slice(&io[..32]);
+                self.scan.unsort();
                 dma.list = at + CLOCK * u64::from(list_cycles);
             }
             0x99 if byte & 64 != 0 && !dma.character.active => {
@@ -343,7 +376,53 @@ impl Video {
         self.regs.dma.occupied()
     }
 
-    pub(crate) fn grant(&mut self, at: u64, clocks: u16) {
+    /// End of the list capture.
+    pub(crate) fn capture_end(&self) -> Option<u64> {
+        let list = self.regs.dma.list;
+        (list != 0).then_some(list)
+    }
+
+    /// Whether an engine wants the port for its next beat.
+    pub(crate) fn waiting(&self) -> bool {
+        let dma = &self.regs.dma;
+        dma.due == 0 && (dma.character.active || dma.palette.left != 0)
+    }
+
+    /// End of the open beat.
+    pub(crate) fn beat_end(&self) -> Option<u64> {
+        self.busy().then_some(self.regs.dma.due)
+    }
+
+    /// Edge up to which no beat can end a transfer. The list capture can
+    /// end before it. `from` is the first edge where a beat can start, and
+    /// `until` is where the answer stops to matter.
+    pub(crate) fn quiet_until(&self, from: u64, until: u64, clocks: u16) -> u64 {
+        let dma = &self.regs.dma;
+        let period = CLOCK * u64::from(clocks);
+        let first = match self.beat_end() {
+            Some(due) => due,
+            None if self.waiting() => from + period,
+            None => return u64::MAX,
+        };
+        let mut beats = until.saturating_sub(first) / period + 1;
+        if dma.palette.left != 0 {
+            beats = beats.min(u64::from(dma.palette.left) - 1);
+        }
+        if dma.character.active {
+            beats = beats.min(dma.character.ahead(&self.chars, beats));
+        }
+        first + beats * period
+    }
+
+    /// Start a beat at a free port, unless an access of the CPU waited for
+    /// the beat that ends at this edge (quirk 1 of `bus.rs`).
+    pub(crate) fn arbitrate(&mut self, at: u64, free: u64, cpu_first: bool, clocks: u16) {
+        if !self.busy() && free <= at && !cpu_first {
+            self.grant(at, clocks);
+        }
+    }
+
+    pub(super) fn grant(&mut self, at: u64, clocks: u16) {
         let dma = &mut self.regs.dma;
         if dma.character.active || dma.palette.left != 0 {
             dma.palette_turn = !dma.character.active || (dma.palette.left != 0 && dma.palette_turn);
@@ -351,12 +430,24 @@ impl Video {
         }
     }
 
+    /// End what is due at this edge. The saved beam is `ahead` crystal
+    /// periods behind it.
     pub(crate) fn complete(
         &mut self,
         at: u64,
+        ahead: u32,
         flash: &Storage,
         emit: &mut impl FnMut(u64, Event),
     ) -> [Option<Transfer>; 2] {
+        if self.regs.dma.due != 0 && self.regs.dma.due == at {
+            self.regs.beam += ahead;
+            if self.regs.dma.palette_turn {
+                self.draw();
+            } else if let Some(pen) = self.regs.dma.character.target() {
+                self.disturb_cell(pen);
+            }
+            self.regs.beam -= ahead;
+        }
         let dma = &mut self.regs.dma;
         let mut done = [None; 2];
         if dma.list != 0 && dma.list == at {

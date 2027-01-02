@@ -59,7 +59,7 @@ impl Player {
             probe: ngcd::inspect(
                 &disc.path,
                 &top_content::ImportOptions::new(),
-                &ngcd::stream_options(&self.folders, &self.config),
+                &ngcd::stream_options(&self.folders),
             )
             .unwrap(),
         };
@@ -392,7 +392,7 @@ fn a_disc_keeps_the_key_of_each_system() {
     let probed = ngcd::probe(
         &disc.path,
         &top_content::ImportOptions::new(),
-        &ngcd::stream_options(&player.folders, &player.config),
+        &ngcd::stream_options(&player.folders),
     )
     .unwrap();
     assert_eq!(jag::disc_key(&probed.disc), format!("jag-disc-{DISC}"));

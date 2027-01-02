@@ -3,7 +3,8 @@
 //!
 //! [`eeprom`] is the right-jack 24LC256 behind `SaveKey` and `AtariVox`
 //! (R-IO §11). [`cart`] holds the cartridge bus, every mapper scheme and the
-//! Supercharger tape. [`io`] models the controller jacks and their devices.
+//! Supercharger tape. [`io`] models the controller jacks and their devices, and
+//! [`gun`] the XG-1 light gun, which the 7800 board uses too.
 //! The composition, scheduler, state adapters and debugger live in
 //! `top-core::a2600`.
 
@@ -26,6 +27,7 @@ pub const BACKING_RIOT_RAM: u8 = 2;
 
 pub mod cart;
 pub mod eeprom;
+pub mod gun;
 pub mod io;
 
 /// Scheduler ticks per TIA colour clock.

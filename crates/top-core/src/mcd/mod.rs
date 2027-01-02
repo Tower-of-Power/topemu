@@ -520,7 +520,7 @@ pub(crate) const SUB_PERIOD: u32 = 4;
 
 const CDC_DMA: u8 = 4;
 
-const BEHAVIOUR_EPOCH: u32 = 29;
+const BEHAVIOUR_EPOCH: u32 = 30;
 // DomainTimebase exposes the CD epoch only; MD is its fixed reference domain.
 const MD_EPOCH: Epoch = Epoch::new(0, 0, 1, 1, 0).unwrap();
 
@@ -1192,6 +1192,29 @@ impl CdScalars {
         }
     }
 
+    /// Write the values that nothing will read again in their one spelling,
+    /// so that the line slices and the serial path save equal states.
+    ///
+    /// The Sub's Word RAM view and its select are read only while a granted
+    /// Word RAM access is in flight. After that the serial path refreshes
+    /// them at each Sub cycle and the slices only at the next such access.
+    fn settle(&mut self, config: &CdConfig) {
+        self.md.settle_cd_boot_rom(config.boot);
+        let cycle = &self.board.cycle;
+        let req = cycle.req();
+        let address = match config.board {
+            CdBoard::MegaCd => sub_address::<false>(req.addr),
+            CdBoard::SegaPac => sub_address::<true>(req.addr),
+        };
+        let in_flight = cycle.phase() == top_bus::RecordPhase::Granted
+            && matches!(address, 0x80000..=0xdffff)
+            && !matches!(req.kind, top_bus::CycleKind::Pin | top_bus::CycleKind::Iack);
+        if !in_flight {
+            self.board.lines.word_mode = self.board.gate.word;
+            self.board.lines.arbitration = None;
+        }
+    }
+
     fn capture(
         md: &MdMachine,
         c: &Island,
@@ -1369,7 +1392,9 @@ impl md::Shape for (md::ConsoleSlot, MegaCdUnit) {
         m.config.joint_order(a, b)
     }
     fn scalar_seed(m: &CdMachine) -> CdScalars {
-        m.expansion.capture(&m.md, &m.config)
+        let mut scalars = m.expansion.capture(&m.md, &m.config);
+        scalars.settle(&m.config);
+        scalars
     }
     fn enter<X: Exec>(
         m: &mut CdMachine,

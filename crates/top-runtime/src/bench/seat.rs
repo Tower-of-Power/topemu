@@ -171,6 +171,7 @@ impl FieldSeat {
             devices,
             keys: driver::keyboard_capacity(session, devices),
             console: session.console_switches(),
+            a2600_gun: session.a2600_gun_window(),
             a7800: session.a7800_observed(),
             a8: session.a8_observed(),
             declared,

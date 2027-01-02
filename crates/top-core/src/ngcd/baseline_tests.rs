@@ -156,9 +156,9 @@ fn baseline_file_digests() {
     assert_eq!(
         [volume_run(), video_run(), sound_run()].map(|run| run.file),
         [
-            0xe4d7_69ea_08be_5cef,
-            0x9837_6a27_a6cc_75e7,
-            0x7e8e_7d54_ba27_56a4,
+            0x61fb_abaf_2ac5_0a86,
+            0x8c69_6a96_98ba_9fef,
+            0x6dcd_dd94_5cfb_b6e9,
         ]
     );
 }

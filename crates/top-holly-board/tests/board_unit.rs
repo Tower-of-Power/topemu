@@ -233,14 +233,18 @@ fn restore_rejects_corrupt_wire_and_mismatched_snapshot_atomically() {
 const LOG: u32 = 0x0C00_2000;
 
 /// Runs `parts` parts of a program that keeps a log in main RAM of
-/// `SPG_STATUS` and a running timer, and changes the pixel clock every time.
+/// `SPG_STATUS`, `SB_ISTNRM` and a running timer, and changes the pixel clock
+/// every time.
 /// With `each_part` the free clocks come up to the present before every part.
 /// Returns the board and the number of parts that reached a device.
 fn run_free_clock_log(each_part: bool, parts: usize) -> (HollyBoard, usize) {
     const PROGRAM: u32 = 0xAC00_1000;
-    const WORDS: [u16; 13] = [
+    const WORDS: [u16; 16] = [
         0x2480, // mov.b r8, @r4    start timer 0
         0x6012, // mov.l @r1, r0    SPG_STATUS
+        0x2202, // mov.l r0, @r2
+        0x7204, // add #4, r2
+        0x6092, // mov.l @r9, r0    SB_ISTNRM
         0x2202, // mov.l r0, @r2
         0x7204, // add #4, r2
         0x6032, // mov.l @r3, r0    TCNT0
@@ -250,7 +254,7 @@ fn run_free_clock_log(each_part: bool, parts: usize) -> (HollyBoard, usize) {
         0x267A, // xor r7, r6
         0x0009, // nop
         0x0009, // nop
-        0xAFF4, // bra to the second word
+        0xAFF1, // bra to the second word
         0x0009, // nop
     ];
     let profile = BoardProfile::ATOMISWAVE;
@@ -259,6 +263,8 @@ fn run_free_clock_log(each_part: bool, parts: usize) -> (HollyBoard, usize) {
     for (at, word) in (PROGRAM..).step_by(2).zip(WORDS) {
         board.write16(at & 0x1FFF_FFFF, word, &mut ep);
     }
+    // An `HBlank` interrupt in the middle of every line.
+    board.write32(0x005F_80C8, 0x0100_2000, &mut ep);
     let regs = &mut board.sh4_mut().cpu.regs;
     regs.pc = PROGRAM;
     regs.r[1] = 0xA05F_810C;
@@ -269,6 +275,7 @@ fn run_free_clock_log(each_part: bool, parts: usize) -> (HollyBoard, usize) {
     regs.r[6] = 0x0080_0000;
     regs.r[7] = 0x0080_0000;
     regs.r[8] = 1;
+    regs.r[9] = 0xA05F_6900;
 
     let core = profile.clocks.core_ticks;
     let (mut raster, mut render, mut crystal, mut on_chip) = (0, 0, 0, [0; 3]);
@@ -317,7 +324,9 @@ fn free_clocks_settle_at_an_access_as_they_do_at_every_part() {
     const PARTS: usize = 40_000;
     let (lazy, touched) = run_free_clock_log(false, PARTS);
     let (each, same) = run_free_clock_log(true, PARTS);
-    assert_eq!(touched, same);
+    // Nobody runs the raster events here, so a poll that finds the raster behind
+    // one of them is a device access.
+    assert!(touched >= same, "{touched} {same}");
     assert!(touched > PARTS / 20 && touched < PARTS / 2, "{touched}");
     let differ = lazy
         .main_ram()
@@ -328,9 +337,59 @@ fn free_clocks_settle_at_an_access_as_they_do_at_every_part() {
     assert_eq!(differ, None, "first address of main RAM that differs");
     assert_eq!(lazy.save_state(), each.save_state());
 
-    // The log is worth comparing: both the line and the timer moved on.
+    // The log is worth comparing: the line, the interrupts and the timer moved
+    // on.
     let log = &lazy.main_ram().bytes()[0x2000..0x6000];
-    let word = |at: usize| &log[at..at + 4];
-    assert_ne!(word(0), word(log.len() / 2));
-    assert_ne!(word(4), word(0x2004));
+    for column in 0..3 {
+        let word = |row: usize| &log[12 * row + 4 * column..][..4];
+        assert_ne!(word(0), word(1000), "column {column}");
+    }
+}
+
+#[test]
+fn a_poll_in_the_boot_rom_touches_nothing_before_the_next_event() {
+    const LOOP: [u16; 3] = [
+        0x6012, // mov.l @r1, r0
+        0xAFFD, // bra to the first word
+        0x0009, // nop
+    ];
+    for (register, moves_raster) in [(0xA05F_810C, true), (0xA05F_6900, false)] {
+        let profile = BoardProfile::ATOMISWAVE;
+        let mut board = HollyBoard::power_on(profile);
+        let mut ep = SyntheticEndpoints::new(0x1000, 0x1000);
+        let bytes: Vec<u8> = LOOP.iter().flat_map(|word| word.to_le_bytes()).collect();
+        ep.load_boot_bytes(0, &bytes);
+        board.sh4_mut().cpu.regs.pc = 0xA000_0000;
+        board.sh4_mut().cpu.regs.r[1] = register;
+
+        let (mut raster, mut render, mut crystal, mut on_chip) = (0, 0, 0, [0; 3]);
+        let pixel = profile.clocks.pixel_ticks(false);
+        let event = u64::from(board.spg().clocks_to_event(board.core())) * pixel;
+        let mut touched_at = None;
+        for now in (0..2 * event).step_by(usize::try_from(profile.clocks.core_ticks).unwrap()) {
+            board.move_to(now);
+            let part = board.part_cpu_free(
+                &mut ep,
+                FreeClocks {
+                    raster: &mut raster,
+                    render: &mut render,
+                    crystal: &mut crystal,
+                    on_chip: &mut on_chip,
+                },
+            );
+            if part.touched {
+                touched_at = Some(now);
+                break;
+            }
+            // At most the raster moves, and the event keeps its tick.
+            assert_eq!((render, crystal, on_chip), (0, 0, [0; 3]));
+            let left = u64::from(board.spg().clocks_to_event(board.core()));
+            assert_eq!(raster + left * pixel, event);
+            assert!(moves_raster || raster == 0, "{register:08X}");
+        }
+        assert!(
+            touched_at.is_some_and(|at| at >= event),
+            "{register:08X} {touched_at:?}"
+        );
+    }
 }

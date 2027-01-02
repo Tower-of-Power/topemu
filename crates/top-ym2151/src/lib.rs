@@ -433,7 +433,6 @@
 
 mod envelope;
 mod synthesis;
-mod tables;
 
 use envelope::{Operator, Stage};
 use top_state::{StateError, pod_struct};

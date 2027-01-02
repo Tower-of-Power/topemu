@@ -256,7 +256,7 @@ const SESSION_NAME: Param = Param::new(
 const OPTIONS: Param = Param::new(
     "options",
     Kind::Any,
-    "Core options applied on load. Set odyssey2.model to odyssey2 (NTSC), g7000 (PAL), c52 or brazil. Example {\"neogeo_board\": \"aes\"}.",
+    "Core options applied on load. Set odyssey2.model to odyssey2 (NTSC), g7000 (PAL), c52 or brazil. Example {\"neogeo_board\": \"aes\"}. execution_profile.<system> takes exact, play or fast. A value that the game does not offer is refused, and the refusal lists the ones it offers.",
 );
 
 const MOVIE: Param = Param::new("path", Kind::Text, "The .topmovie file.")
@@ -1133,7 +1133,7 @@ pub(crate) const TOOLS: &[Tool] = &[
     ),
     tool(
         "input.set",
-        "Hold these controls and release the others. Accepts joystick directions and fire, CX52 and ColecoVision digits * #, XEGS start/select/option, Intellivision disc compass points, top/bottom-left/bottom-right and digits/clear/enter, and Odyssey² digits on port 0.",
+        "Hold these controls and release the others. Accepts joystick directions and fire, CX52 and ColecoVision digits * #, XEGS start/select/option, Intellivision disc compass points, top/bottom-left/bottom-right and digits/clear/enter, and Odyssey² digits on port 0. On the Atari 2600 the controller in the jack decides: a keypad takes 0 through 9, * and #, and with a driving controller `b` is fire and `left` or `right` turns the wheel one step at once and then one in every four frames while it is held.",
         &[
             Param::new("port", Kind::Integer, "Port, from 0."),
             Param::new(
@@ -1150,6 +1150,16 @@ pub(crate) const TOOLS: &[Tool] = &[
                 "neogeo_buttons",
                 Kind::Any,
                 "The same with Neo Geo names: a, b, c, d, start, select and directions.",
+            ),
+            Param::new(
+                "knobs",
+                Kind::Any,
+                "Places of the two Atari 2600 paddles on the port, 0 through 65535 each, as [first, second]. They stay there until the next `knobs`. Some games give player one the second paddle.",
+            ),
+            Param::new(
+                "axes",
+                Kind::Any,
+                "Places of analog controls as an object of name to number, in the range of the device, for example {\"steering\":64}. The next input.set releases them. A wrong name or number lists the axes of the port. An Atari 2600 or 7800 light gun and any port of a libretro session take the pixel to aim at as {\"x\":80,\"y\":96}, and `b` is the trigger.",
             ),
         ],
         input::set_input,
@@ -1191,7 +1201,7 @@ pub(crate) const TOOLS: &[Tool] = &[
     .changes(Changes::Session),
     tool(
         "input.key",
-        "Press, release, or tap one Odyssey² keyboard key, CX52/ColecoVision/Intellivision keypad key, or MAME keyboard/digital binding without changing the other held controls.",
+        "Press, release, or tap one Odyssey² keyboard key, Atari 2600 keypad key, CX52/ColecoVision/Intellivision keypad key, or MAME keyboard/digital binding without changing the other held controls.",
         &[
             Param::new(
                 "key",
@@ -1226,7 +1236,7 @@ pub(crate) const TOOLS: &[Tool] = &[
     .changes(Changes::Session),
     tool(
         "input.console",
-        "Trigger a cabinet or console switch action (Arcade coin1..coin4, service, test, tilt, start1, start2, or Neo Geo MVS `coin1`, `coin2`, `coin3`, `coin4`, `service`, `test`, `next_game`, `prev_game`, or console buttons like `select`/`reset`/`pause`).",
+        "Trigger a cabinet or console switch action (Arcade coin1..coin4, service, test, tilt, start1, start2, or Neo Geo MVS `coin1`, `coin2`, `coin3`, `coin4`, `service`, `test`, `next_game`, `prev_game`, console buttons like `select`/`reset`/`pause`, or Atari 2600 switches like `right_difficulty_a`).",
         &[
             Param::new(
                 "action",
@@ -1245,7 +1255,7 @@ pub(crate) const TOOLS: &[Tool] = &[
     .changes(Changes::Session),
     tool(
         "input.get",
-        "Buttons held by input.set.",
+        "Buttons and axes held by input.set.",
         &[],
         input::get_input,
     ),

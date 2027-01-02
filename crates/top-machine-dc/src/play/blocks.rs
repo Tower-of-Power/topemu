@@ -201,7 +201,8 @@ impl DcBlockRunner {
 
                 let drive_dma_busy = machine.console.board.bus_dma.busy(Channel::Drive);
                 let fast_mem_enabled = self.engine.fast_memory_config().enabled;
-                let policy = DcPlayMemoryPolicy::new(drive_dma_busy);
+                let policy = DcPlayMemoryPolicy::new(drive_dma_busy)
+                    .with_free_polls(machine.console.free_polls());
                 let table = if drive_dma_busy {
                     self.table_drive_dma
                 } else {
@@ -220,8 +221,10 @@ impl DcBlockRunner {
                     ) {
                         step
                     } else {
-                        let mut executor =
-                            self.engine.bind_fast(&mut machine.chip, &mut bus, policy);
+                        let mut executor = self
+                            .engine
+                            .bind_fast(&mut machine.chip, &mut bus, policy)
+                            .linked();
                         match self.driver.step(&mut executor, budget) {
                             Ok(step) => step,
                             Err(err) => {
@@ -279,6 +282,7 @@ impl DcBlockRunner {
             Err(Halt::Media(_)) => machine.before_event().edge,
             Err(_) => machine.next,
         };
+        machine.console.settle_owed();
         machine.console.sound_to(end);
         machine.console.deliver(sink, caller.renderer());
         if machine.console.has_vmu() {

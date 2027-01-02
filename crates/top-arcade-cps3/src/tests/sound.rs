@@ -87,3 +87,37 @@ fn holding_gate_does_not_restart_a_stopped_voice_but_a_new_edge_does() {
     assert_eq!(v.iter().filter(|&&s| s == [14, 0]).count(), 2);
     assert_eq!(v.last(), Some(&[0, 0]));
 }
+
+#[test]
+fn board_events_match_the_loop_that_visits_every_tick() {
+    let mut p = Program::new();
+    for n in 0..3_u16 {
+        voice(
+            &mut p,
+            u32::from(n),
+            0,
+            8 + n,
+            0x700 + 0x300 * n,
+            0x7000_9000,
+        );
+        p.word(PCM + u32::from(n) * 32 + 10, 1);
+        p.word(PCM + u32::from(n) * 32 + 18, 0x40);
+    }
+    p.word(PCM + 512, 7);
+    p.long(PPU + 0xa0, 0x20_0000);
+    p.word(PPU + 0xac, 600);
+    p.word(PPU + 0xae, 2);
+    let board = p.board(pair(&[2, 130, 0xfc, 3, 90, 200, 7, 1, 60, 255, 128]));
+    let mut m = synced(board);
+    let mut slot = Slot::new(&m, m.sys.scalars());
+    save(&mut m, &mut slot).unwrap();
+    // Past the first vertical blank and onto every alignment of the cut.
+    for ticks in [2_750_000, 40_000, 40_001, 40_003, 40_006, 3645, 3646] {
+        load(&mut m, &mut slot).unwrap();
+        let expected = every_tick(&mut m.sys, ticks);
+        let reference = digest(&m.sys);
+        load(&mut m, &mut slot).unwrap();
+        assert!(trace(&mut m.sys, ticks) == expected, "{ticks} ticks");
+        assert_eq!(digest(&m.sys), reference, "{ticks} ticks");
+    }
+}

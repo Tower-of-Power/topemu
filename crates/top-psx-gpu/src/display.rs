@@ -3,7 +3,7 @@
 
 use crate::{
     gpu::Display,
-    vram::{HEIGHT, VideoMemory, WIDTH},
+    vram::{VideoMemory, WIDTH},
 };
 
 /// Mode bits.
@@ -26,17 +26,21 @@ impl Display {
         self.mode & BOTH == BOTH
     }
 
-    /// The line of video memory that row `row` of the picture shows
-    /// (note 23).
+    /// The line of `memory` that row `row` of the picture shows (note 23).
     #[must_use]
-    pub const fn memory_line(&self, row: u16, odd_field: bool) -> usize {
+    pub const fn memory_line<const ROWS: usize>(
+        &self,
+        _memory: &VideoMemory<ROWS>,
+        row: u16,
+        odd_field: bool,
+    ) -> usize {
         let row = row as usize;
         let row = if self.shows_half_the_lines() {
             row * 2 + odd_field as usize
         } else {
             row
         };
-        ((self.start >> 10 & 0x1ff) as usize + row) % HEIGHT
+        ((self.start >> 10) as usize + row) % ROWS
     }
 
     /// The first video clock of the shown range and its number of dots, for
@@ -48,31 +52,41 @@ impl Display {
         (first, (last.saturating_sub(first) / clocks + 2) & !3)
     }
 
-    /// The colours of `count` dots of a line of video memory (note 25).
-    pub fn colours<'a>(
+    /// Writes the colours of the dots of a line of video memory, as many as
+    /// `dots` holds (note 25). `code` makes the value to store.
+    ///
+    /// # Panics
+    /// Panics if `line` is past the end of the memory.
+    pub fn colours<T, const ROWS: usize>(
         &self,
-        memory: &'a VideoMemory,
+        memory: &VideoMemory<ROWS>,
         line: usize,
-        count: usize,
-    ) -> impl Iterator<Item = [u8; 3]> + 'a {
-        let deep = self.mode & MODE_24_BIT != 0;
+        dots: &mut [T],
+        code: impl Fn([u8; 3]) -> T,
+    ) {
+        const BYTES: usize = WIDTH * 2;
+        let line = &memory.block().bytes()[line * BYTES..][..BYTES];
         // The lowest bit of the start address is ignored.
-        let first = (self.start & 0x3fe) as usize;
-        let half = move |at: usize| memory.get(line * WIDTH + (first + at) % WIDTH);
-        (0..count).map(move |dot| {
-            if deep {
-                let at = dot * 3;
-                let low = half(at / 2).to_le_bytes();
-                let high = half(at / 2 + 1).to_le_bytes();
-                if at % 2 == 0 {
-                    [low[0], low[1], high[0]]
-                } else {
-                    [low[1], high[0], high[1]]
-                }
-            } else {
-                let value = half(dot);
-                [value, value >> 5, value >> 10].map(|part| widen(part as u8 & 0x1f))
+        let first = (self.start & 0x3fe) as usize * 2;
+        if self.mode & MODE_24_BIT != 0 {
+            let byte = |at: usize| line[at % BYTES];
+            for (dot, at) in dots.iter_mut().zip((first..).step_by(3)) {
+                *dot = code([byte(at), byte(at + 1), byte(at + 2)]);
             }
-        })
+            return;
+        }
+        let show = |dots: &mut [T], pixels: &[u8]| {
+            for (dot, pair) in dots.iter_mut().zip(pixels.chunks_exact(2)) {
+                let value = u16::from_le_bytes([pair[0], pair[1]]);
+                let part = |shift: u32| widen((value >> shift) as u8 & 0x1f);
+                *dot = code([part(0), part(5), part(10)]);
+            }
+        };
+        // After the last pixel of the line comes its first one.
+        let (head, tail) = dots.split_at_mut(dots.len().min((BYTES - first) / 2));
+        show(head, &line[first..]);
+        for dots in tail.chunks_mut(WIDTH) {
+            show(dots, line);
+        }
     }
 }

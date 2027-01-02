@@ -149,6 +149,10 @@ pub(super) struct Sound {
     pub regs: Registers,
     pub wave: MemBlock,
     pub fm: [Opn2; 2],
+    /// FM slots retired since power-on.
+    slot: u64,
+    /// First slot that can change the interrupt of FM A.
+    pub due: u64,
 }
 
 impl Sound {
@@ -159,6 +163,8 @@ impl Sound {
             regs: Registers::new(0),
             wave,
             fm: core::array::from_fn(|_| Opn2::new(Config::YM3438)),
+            slot: 0,
+            due: 0,
         }
     }
 
@@ -169,20 +175,66 @@ impl Sound {
         }
     }
 
-    pub fn slot(&mut self, emit: &mut impl FnMut(Event)) {
+    /// The chips have retired `slot` slots.
+    pub fn stand_at(&mut self, slot: u64) {
+        self.slot = slot;
+        self.look();
+    }
+
+    /// Find the next slot that can change the interrupt of FM A.
+    fn look(&mut self) {
+        let quiet = self.fm[0].quiet_irq_slots();
+        self.due = self.slot.saturating_add(quiet).saturating_add(1);
+    }
+
+    /// Retire the FM slots up to `slot`, if any is left. They must not pass
+    /// `due`, so that only the last one can change the interrupt.
+    pub fn follow(&mut self, slot: u64, emit: &mut impl FnMut(Event)) {
+        let count = slot.saturating_sub(self.slot);
+        if count == 0 {
+            return;
+        }
+        debug_assert!(slot <= self.due);
+        self.slot = slot;
         let irq = self.fm[0].irq();
         for (index, chip) in (0_u8..).zip(&mut self.fm) {
-            chip.advance(u64::from(SLOT_TICKS), |pins| {
+            chip.advance(count * u64::from(SLOT_TICKS), |pins| {
                 for (sum, pin) in self.regs.sum.iter_mut().zip(pins) {
                     *sum += i32::from(pin);
                 }
                 emit(Event::Fm(index, pins));
             });
         }
-        self.regs.count += 1;
+        self.regs.count += count.to_le_bytes()[0];
         if irq != self.fm[0].irq() {
             self.regs.signal(0, !irq);
         }
+        if slot >= self.due {
+            self.look();
+        }
+    }
+
+    /// The last status read of this chip was at `slot`. The chip may stand at
+    /// a later slot only if [`Self::still`] says that it kept the byte.
+    pub fn stamp(&mut self, index: usize, slot: u64) {
+        self.fm[index].stamp_status_read(self.slot.saturating_sub(slot));
+    }
+
+    /// First tick at which a program could see a change, if it only polls
+    /// the chips whose last status byte is given and takes the interrupt of
+    /// FM A. `None` if a chip cannot tell or has a new byte already.
+    pub fn still(&self, seen: [Option<u8>; 2]) -> Option<u64> {
+        let mut due = self.due;
+        for (chip, seen) in self.fm.iter().zip(seen) {
+            let Some(seen) = seen else { continue };
+            let (status, quiet) = chip.still_status()?;
+            if status != seen {
+                return None;
+            }
+            due = due.min(self.slot.saturating_add(quiet).saturating_add(1));
+        }
+        // No tick comes near the end of the count, see `MAX_TICK`.
+        Some(due.saturating_mul(24).min(u64::MAX / 2))
     }
 
     pub fn pcm(&mut self, emit: &mut impl FnMut(Event)) {
@@ -199,10 +251,13 @@ impl Sound {
         })
     }
 
-    pub fn port(&mut self, port: u8, value: u8, main: &mut u8) {
+    fn port(&mut self, port: u8, value: u8, main: &mut u8) {
         let regs = &mut self.regs;
         match port {
-            0x80..=0x9f => self.fm[usize::from(port >> 4 & 1)].write(port & 3, value),
+            0x80..=0x9f => {
+                self.fm[usize::from(port >> 4 & 1)].write(port & 3, value);
+                self.look();
+            }
             0xa0..=0xaf => regs.bank = (regs.bank & 0x1c0) | u16::from(value & 63),
             0xb0..=0xbf => {
                 regs.bank =
@@ -222,6 +277,7 @@ impl Sound {
         }
     }
 
+    /// The caller has retired the FM slots before an access to their ports.
     pub fn access(
         &mut self,
         rom: &Regions,
