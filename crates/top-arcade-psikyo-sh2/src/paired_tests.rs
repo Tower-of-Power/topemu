@@ -228,7 +228,7 @@ fn writes_between_two_dots_match_the_dot_oracle() {
         scene.chip.flush(&scene.graphics, passed);
         scene.set(offset, value);
     }
-    assert!(scene.shown() == expected);
+    assert!(scene.shown() == expected, "a dot differs");
 }
 
 /// Colours of a line of each head at some columns.
@@ -320,7 +320,7 @@ fn a_flip_turns_the_whole_rectangle_and_high_pens_wrap() {
         assert_eq!([corner(200), corner(216)], expected, "{flips:x}");
     }
     // Pen 40 of the last palette is colour 2016 + 40 - 2048.
-    scene.object(0, place(0, 0, 1, 1), 0x3f00_0000 | 40);
+    scene.object(0, place(0, 0, 1, 1), 0x3f00_0028);
     assert_eq!(at(&scene.field(), 0, [0; 3])[0], [8 * 0x1001; 3]);
 }
 
