@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: MPL-2.0
-//! Sets of the Irem M52, M58 and Traverse USA boards. Socket facts only,
+//! Sets of the Irem M52, M57, M58 and Traverse USA boards. Socket facts only,
 //! single-source, MAME f34f02505e32c1993c6a782b6814232cbfc74e36,
-//! src/mame/irem/m52.cpp:989-1120, m58.cpp:571-773 and travrusa.cpp:755-978.
+//! src/mame/irem/m52.cpp:989-1120, m57.cpp:561-620, m58.cpp:571-773 and
+//! travrusa.cpp:755-978.
 //! See docs/research/irem-m52/README.md.
 //!
 //! The bottom board of the parent and of the Williams set also has a 512-byte
@@ -19,7 +20,7 @@ pub const SPRITES: RegionId = RegionId::Other(1);
 pub const BACKGROUNDS: RegionId = RegionId::Other(2);
 /// M52: text colours, background colours, sprite colours and sprite lookup
 /// table. M58: field colours, sprite colours, sprite lookup table and panel
-/// colours. Traverse USA: road colours, sprite colours and sprite lookup table.
+/// colours. Others: road or sea colours, sprite colours and sprite lookup table.
 pub const PROMS: RegionId = RegionId::Other(3);
 
 const fn region(id: RegionId, length: usize, erased: u8) -> RomRegion {
@@ -49,6 +50,14 @@ const TRAVERSE_USA: &[RomRegion] = &[
     region(AudioCpu, 0x8000, 0xff),
     region(TEXT, 0x6000, 0),
     region(SPRITES, 0x6000, 0),
+    region(PROMS, 0x320, 0),
+];
+
+const TROPICAL_ANGEL: &[RomRegion] = &[
+    region(MainCpu, 0x8000, 0xff),
+    region(AudioCpu, 0x8000, 0xff),
+    region(TEXT, 0x6000, 0),
+    region(SPRITES, 0xc000, 0),
     region(PROMS, 0x320, 0),
 ];
 
@@ -359,6 +368,48 @@ pub const SHTRIDERB: RomSetDef = RomSetDef {
     ..RomSetDef::empty("shtriderb")
 };
 
+#[rustfmt::skip]
+pub const TROANGEL: RomSetDef = RomSetDef {
+    regions: TROPICAL_ANGEL,
+    entries: &[
+        socket(MainCpu, 0x0000, 0x2000, "ta-a-3k", 0xf21f_8196, b"7cbf74b77a559ee70312b799e707394d9b849f5b"),
+        socket(MainCpu, 0x2000, 0x2000, "ta-a-3m", 0x5880_1e55, b"91bdda778f2c4486001bc4ad26d6f21ba275ae08"),
+        socket(MainCpu, 0x4000, 0x2000, "ta-a-3n", 0xde3d_ea44, b"1290755ffc04dc3b3667e063118669a0eab6fb79"),
+        socket(MainCpu, 0x6000, 0x2000, "ta-a-3q", 0xfff0_fc2a, b"82f3f5a8817e956192323eb555daa85b7766676d"),
+        socket(AudioCpu, 0x6000, 0x2000, "ta-s-1a", 0x15a8_3210, b"8ada510db689ffa372b2f4dc4bd1b1c69a0c5307"),
+        socket(TEXT, 0x0000, 0x2000, "ta-a-3e", 0xe49f_7ad8, b"915de1084fd3c5fc81dd8c80107c28cc57b33226"),
+        socket(TEXT, 0x2000, 0x2000, "ta-a-3d", 0x06ee_f241, b"4f327a54169046d8d84b5f5cf5d9f45e1df4dae6"),
+        socket(TEXT, 0x4000, 0x2000, "ta-a-3c", 0x7ff5_482f, b"fe8c181fed113007d69d11e8aa467e86a6357ffb"),
+        socket(SPRITES, 0x0000, 0x2000, "ta-b-5j", 0x8689_5c0c, b"b42b041e3e20dadd8411805d492133d371426ebf"),
+        socket(SPRITES, 0x2000, 0x2000, "ta-b-5h", 0xf8cf_f29d, b"dabf3bbf50f73a381056131c2239c84dd966b63e"),
+        socket(SPRITES, 0x4000, 0x2000, "ta-b-5e", 0x8b21_ee9a, b"1272722211d22d5b153e9415cc189a5aa9028543"),
+        socket(SPRITES, 0x6000, 0x2000, "ta-b-5d", 0xcd47_3d47, b"854cb532bd62851a206da2affd66a1257b7085b6"),
+        socket(SPRITES, 0x8000, 0x2000, "ta-b-5c", 0xc191_34c9, b"028660e66fd033473c468b694e870c633ca05ec6"),
+        socket(SPRITES, 0xa000, 0x2000, "ta-b-5a", 0x0012_792a, b"b4380f5fbe5e9ce9b44f87ce48a8b402bab58b52"),
+        socket(PROMS, 0x0000, 0x0100, "ta-a-5a", 0x01de_1167, b"b9070f8c70eb362fc4d6a0a92235ce0a5b2ab858"),
+        socket(PROMS, 0x0100, 0x0100, "ta-a-5b", 0xefd1_1d4b, b"7c7c356063ab35e4ffb8d65cd20c27c2a4b36537"),
+        socket(PROMS, 0x0200, 0x0020, "ta-b-1b", 0xf949_11ea, b"ad61a323476a97156a255a72048a28477b421284"),
+        socket(PROMS, 0x0220, 0x0100, "ta-b-3d", 0xed3e_2aa4, b"cfdfc151803080d1ecdd04af1bfea3dbdce8dca0"),
+    ],
+    ..RomSetDef::empty("troangel")
+};
+
+#[rustfmt::skip]
+pub const NEWTANGL: RomSetDef = RomSetDef {
+    parent: Some("troangel"),
+    entries: &[
+        socket(MainCpu, 0x0000, 0x2000, "3k", 0x3c62_99a8, b"a21a8452b75ce6174076878128d4f20b39b6d69d"),
+        socket(MainCpu, 0x2000, 0x2000, "3m", 0x8d09_056c, b"4d2585103cc6e6c04015501d3c9e1578a8f9c0f5"),
+        socket(MainCpu, 0x4000, 0x2000, "3n", 0x17b5_a775, b"d85c3371080bea82f19ac96fa0f1b332e1c86e27"),
+        socket(MainCpu, 0x6000, 0x2000, "3q", 0x2e5f_a773, b"9a34fa43bde021fc7b00d8c3762c248e7b96dbf1"),
+        socket(AudioCpu, 0x6000, 0x2000, "ta-s-1a-", 0xea8a_05cb, b"5683e4dca93066ee788287ab73a766fa303ebe84"),
+        socket(SPRITES, 0x0000, 0x2000, "5j", 0x8940_9130, b"3f37f820b1b86166cde7c039d657ebd036d490dd"),
+        socket(SPRITES, 0x4000, 0x2000, "5e", 0x5460_a467, b"505c1d9e69c39a74369da17f354b90486ee6afcd"),
+        socket(SPRITES, 0x8000, 0x2000, "5c", 0x4a20_637a, b"74099cb7f1727c2de2f066497097f1a9eeec0cea"),
+    ],
+    ..RomSetDef::empty("newtangl")
+};
+
 /// Original programs of this project, see the driver.
 #[rustfmt::skip]
 pub const DIAGNOSTIC: RomSetDef = RomSetDef {
@@ -383,6 +434,19 @@ pub const M58_DIAGNOSTIC: RomSetDef = RomSetDef {
         socket(PROMS, 0x0000, 0x0001, "colour", 0x4c66_7a2e, b"5d1be7e9dda1ee8896be5b7e34a85ee16452a7b4"),
     ],
     ..RomSetDef::empty("m58_diag")
+};
+
+/// The programs and the colour of [`M58_DIAGNOSTIC`] on an M57.
+#[rustfmt::skip]
+pub const M57_DIAGNOSTIC: RomSetDef = RomSetDef {
+    regions: TROPICAL_ANGEL,
+    entries: &[
+        socket(MainCpu, 0x0000, 0x0011, "main", 0xf2d9_2b8d, b"f7cdb3845ac3cf397fc6554dec5c1fc2d0aeb393"),
+        socket(AudioCpu, 0x7000, 0x006b, "sound", 0x9f12_ae89, b"a031596d6975e1c97eacc7f280f0091b35633b11"),
+        socket(AudioCpu, 0x7ffe, 0x0002, "vector", 0x5565_f342, b"f87458c9f5febf984973a4c6859c70637531eebd"),
+        socket(PROMS, 0x0000, 0x0001, "colour", 0x4c66_7a2e, b"5d1be7e9dda1ee8896be5b7e34a85ee16452a7b4"),
+    ],
+    ..RomSetDef::empty("m57_diag")
 };
 
 /// The programs and the colour of [`DIAGNOSTIC`] on a Traverse USA board.

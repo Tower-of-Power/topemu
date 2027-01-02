@@ -1162,16 +1162,25 @@ fn parts(m: &System<MdCd>) -> [(&'static str, u64); 9] {
 /// Sub reads and writes the image, polls the busy flag and starts a CDC DMA
 /// while the stamp jobs run. Sub, the DMA and the job take Word RAM from each
 /// other, and the slices have to give the states of the serial path at each cut.
-/// The DMA also goes to the PRG-RAM and to the wave RAM that Sub uses.
+/// The DMA also goes to the PRG-RAM and to the wave RAM that Sub uses. The 1M
+/// scenes have no job: Sub and the DMA use the Sub bank, and Sub also reads it
+/// as a dot image. At some cuts inside a Sub access to Word RAM the slices go
+/// on from a File, written by either path.
 #[test]
 #[allow(clippy::too_many_lines)] // One table of scenes and one comparison.
 fn slices_share_cd_memory_like_the_serial_path() {
+    let scenes = [(7, false), (5, false), (4, false), (7, true)];
     let profiles = [NO_REFRESH, WordRamProfile::default()];
-    for (profile, destination) in profiles.into_iter().flat_map(|p| [7, 5, 4].map(|d| (p, d))) {
+    for (profile, (destination, split)) in profiles.into_iter().flat_map(|p| scenes.map(|s| (p, s)))
+    {
+        let packed = if split { 0x000c } else { 0x0008 }; // Word RAM as Sub sees it
         let build = |id| {
             let mut m = power(loop_rom(), id, false, profile);
             let c = &mut m.machine.sys.expansion.island.c;
             c.gate.word.command(Port::Main, 2); // 2M Sub-owned
+            if split {
+                c.gate.word.command(Port::Sub, 4);
+            }
             c.gate.released = true;
             c.gate.requested = false;
             words(&mut c.ram, 0, &[7, 0xfff0, 0, 0x0100]);
@@ -1187,16 +1196,16 @@ fn slices_share_cd_memory_like_the_serial_path() {
             ];
             let start = code.len();
             code.extend([
-                0x33fc,
-                0x0006,
-                0x00ff,
-                0x8064, // 6 lines
-                0x33fc,
-                0x0c00,
-                0x00ff,
-                0x8066, // start
+                0x33fc, 0x0006, 0x00ff, 0x8064, // 6 lines
+            ]);
+            code.extend(if split {
+                [0x4e71; 4] // no job: it would wait for 2M
+            } else {
+                [0x33fc, 0x0c00, 0x00ff, 0x8066] // start
+            });
+            code.extend([
                 0x3039,
-                0x0008,
+                packed,
                 0x1020, // MOVE.W $081020, D0
                 0xd240, // ADD.W D0, D1
                 0x13fc,
@@ -1242,7 +1251,7 @@ fn slices_share_cd_memory_like_the_serial_path() {
                 0xd240, // ADD.W D0, D1
                 0x3439, 0x00ff, 0x8064, // MOVE.W $FF8064, D2: lines left
                 0xd242, // ADD.W D2, D1
-                0x33c1, 0x0008, 0x1800, // MOVE.W D1, $081800
+                0x33c1, packed, 0x1800, // MOVE.W D1, $081800
                 0x1039, 0x00ff, 0x2001, // MOVE.B $FF2001, D0: wave RAM
                 0x4e71, 0x4a79, 0x00ff, 0x8058, // NOP; TST.W $FF8058
             ]);
@@ -1273,6 +1282,7 @@ fn slices_share_cd_memory_like_the_serial_path() {
         let mut reference = Inspect::trace(Silent, TableKind::Exact);
         reference.steps = NonZeroU32::MIN;
         let (mut active, mut shared, mut held, mut started) = (0, 0, 0, 0);
+        let (mut inside, mut restored) = (0, 0);
         let mut was = false;
         for cut in (1..=200).map(|i| Time::md(i * 1_021)) {
             assert_eq!(
@@ -1286,14 +1296,14 @@ fn slices_share_cd_memory_like_the_serial_path() {
             assert_eq!(
                 parts(&play),
                 parts(&exact),
-                "at {cut:?}, CDC destination {destination}, refresh {}",
+                "at {cut:?}, CDC destination {destination}, 1M {split}, refresh {}",
                 profile.refresh_busy
             );
             assert_eq!(digest(&mut play), digest(&mut exact), "at {cut:?}");
             let c = &exact.machine.sys.expansion.island.c;
             let runs = c.gate.graphics.active();
             active += u32::from(runs);
-            shared += u32::from(runs && c.cdc.next.is_some());
+            shared += u32::from((runs || split) && c.cdc.next.is_some());
             held += u32::from(
                 runs && c.gate.graphics.occupied_until().is_none()
                     && c.cycle.pending_effect().is_some()
@@ -1301,10 +1311,33 @@ fn slices_share_cd_memory_like_the_serial_path() {
             );
             started += u32::from(runs && !was);
             was = runs;
+            if c.cycle.pending_effect().is_some()
+                && matches!(c.cycle.req().addr & 0xf_ffff, 0x80000..=0xdffff)
+            {
+                inside += 1;
+                if inside % 3 == 1 && restored < 4 {
+                    let source = if restored % 2 == 0 {
+                        &mut play
+                    } else {
+                        &mut exact
+                    };
+                    let mut fresh = build(10);
+                    let mut tools = fresh.cd_file_tools().unwrap();
+                    let mut file = alloc::vec![0; tools.size_bound()];
+                    let used = source.save_cd_file(&mut file, &mut tools).unwrap();
+                    fresh.load_cd_file(&file[..used], &mut tools).unwrap();
+                    play = fresh;
+                    restored += 1;
+                }
+            }
         }
-        assert!(active > 50, "{active} cuts inside a job");
-        assert!(shared > 0, "no cut inside a job and a CDC DMA");
-        assert!(held > 0, "no cut with a beat that waits for Sub");
-        assert!(started > 1, "{started} jobs started");
+        let scene = (destination, split, profile.refresh_busy);
+        assert!(restored > 1, "{scene:?}: {inside} cuts inside an access");
+        assert!(shared > 0, "{scene:?}: no cut with a CDC DMA");
+        if !split {
+            assert!(active > 50, "{scene:?}: {active} cuts inside a job");
+            assert!(held > 0, "{scene:?}: no beat waits for Sub at a cut");
+            assert!(started > 1, "{scene:?}: {started} jobs started");
+        }
     }
 }

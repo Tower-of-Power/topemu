@@ -520,7 +520,7 @@ pub(crate) const SUB_PERIOD: u32 = 4;
 
 const CDC_DMA: u8 = 4;
 
-const BEHAVIOUR_EPOCH: u32 = 29;
+const BEHAVIOUR_EPOCH: u32 = 30;
 // DomainTimebase exposes the CD epoch only; MD is its fixed reference domain.
 const MD_EPOCH: Epoch = Epoch::new(0, 0, 1, 1, 0).unwrap();
 

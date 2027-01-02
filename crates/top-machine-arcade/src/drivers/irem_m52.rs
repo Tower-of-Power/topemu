@@ -1,13 +1,14 @@
 // SPDX-License-Identifier: MPL-2.0
-//! Irem M52, M58 and Traverse USA boards: Moon Patrol, 10-Yard Fight, Traverse
-//! USA, Shot Rider and their versions.
+//! Irem M52, M57, M58 and Traverse USA boards: Moon Patrol, Tropical Angel,
+//! 10-Yard Fight, Traverse USA, Shot Rider and their versions.
 //!
 //! ## Overview and ports
 //! The board owns both CPUs, the video and the sound. Each player has a
 //! joystick and two buttons. Moon Patrol uses left, right, fire (button 1) and
 //! jump (button 2). Traverse USA and Shot Rider use left, right, accelerator
 //! (button 1) and brake (button 2). The cabinet has two starts, two coins and
-//! one service switch. Shot Rider has no service switch.
+//! one service switch. Shot Rider has no service switch. Tropical Angel uses
+//! left, right and the two buttons.
 //!
 //! ## Behaviour and quirks
 //! 1. The DIP banks hold the levels that the program reads. The coinage
@@ -31,15 +32,18 @@
 //!    Rider also has a mirror.
 //! 10. `MotoRace` USA has no switch for the title, and it stays open. So do
 //!     the seven switches of Shot Rider without a known function.
+//! 11. Switch 4 of bank 2 selects an analogue accelerator in Tropical Angel. It
+//!     stays open, which selects the button. The pedal is not in the model.
 //!
 //! ## Known unknowns
 //! Switch 4 of bank 2 has no known function in Moon Patrol (U-6595). Nor do
-//! switches 6 to 8 of bank 1 and 5 to 8 of bank 2 in Shot Rider.
+//! switches 6 to 8 of bank 1 and 5 to 8 of bank 2 in Shot Rider. How Tropical
+//! Angel reads its accelerator is not known either.
 //!
 //! ## References
 //! - \[1] MAME f34f02505e32c1993c6a782b6814232cbfc74e36,
 //!   src/mame/irem/m52.cpp:385-656 (ports), 885-965 (screen), iremipt.h
-//!   (coinage), m58.cpp:407-506 (ports), 571-784 (sets), travrusa.cpp:476-645
+//!   (coinage), m57.cpp:395-497 (ports), m58.cpp:407-506 (ports), 571-784 (sets), travrusa.cpp:476-645
 //!   (ports), 978-1015 (modules and monitors), single-source.
 //! - \[2] `top-arcade-irem-m52/src/lib.rs` and docs/research/irem-m52/README.md.
 
@@ -290,11 +294,52 @@ pub const DIPS_SHOT: &[DipBank] = &[
     },
 ];
 
+pub const DIPS_ANGEL: &[DipBank] = &[
+    DipBank {
+        switches: &[
+            // The time of the first course names the setting.
+            switch!(
+                "angel_time",
+                0x03,
+                0x03,
+                "180" = 3,
+                "160" = 2,
+                "140" = 1,
+                "120" = 0
+            ),
+            switch!("angel_crash", 0x04, 0x04, "5" = 0x04, "10" = 0),
+            switch!("angel_sound", 0x08, 0x08, "motor" = 0x08, "music" = 0),
+            // The combinations 10, 20, 80 and 90 are not used.
+            switch!(
+                "angel_coinage",
+                0xf0,
+                0xf0,
+                "1c1" = 0xf0,
+                "2c1" = 0xe0,
+                "3c1" = 0xd0,
+                "4c1" = 0xc0,
+                "5c1" = 0xb0,
+                "6c1" = 0xa0,
+                "1c2" = 0x70,
+                "1c3" = 0x60,
+                "1c4" = 0x50,
+                "1c5" = 0x40,
+                "1c6" = 0x30,
+                "free" = 0
+            ),
+        ],
+    },
+    DipBank {
+        switches: &[FLIP, CABINET, COIN_MODE, STOP, INVULNERABLE, SERVICE],
+    },
+];
+
 const DOT: ClockRatio = ClockRatio::new(PIXEL_HZ as u64, 1);
 
 const fn driver(video: Video, dips: &'static [DipBank]) -> DriverInfo {
     let (width, height, orientation) = match video {
         Video::M52 => (240, 252, ScreenOrientation::Rot0),
+        Video::M57 => (240, 240, ScreenOrientation::Rot0),
         Video::M58 => (256, 224, ScreenOrientation::Rot0),
         Video::Traverse => (240, 256, ScreenOrientation::Rot90),
         Video::ShotRider | Video::ShotRiderBootleg => (240, 256, ScreenOrientation::Rot90FlipX),
@@ -328,6 +373,7 @@ const YARD_VS: DriverInfo = driver(Video::M58, DIPS_YARD_VS);
 const TRAVERSE: DriverInfo = driver(Video::Traverse, DIPS_TRAVERSE);
 const MOTORACE_USA: DriverInfo = driver(Video::Traverse, DIPS_MOTORACE);
 const SHOT: DriverInfo = driver(Video::ShotRider, DIPS_SHOT);
+const ANGEL: DriverInfo = driver(Video::M57, DIPS_ANGEL);
 
 pub const MPATROL: GameDef = GameDef {
     title: "Moon Patrol",
@@ -429,11 +475,27 @@ pub const TRAVRUSA_DIAGNOSTIC: GameDef = GameDef {
     driver: &TRAVERSE,
     set: &sets::TRAVRUSA_DIAGNOSTIC,
 };
+pub const TROANGEL: GameDef = GameDef {
+    title: "Tropical Angel",
+    driver: &ANGEL,
+    set: &sets::TROANGEL,
+};
+pub const NEWTANGL: GameDef = GameDef {
+    title: "New Tropical Angel",
+    driver: &ANGEL,
+    set: &sets::NEWTANGL,
+};
+pub const M57_DIAGNOSTIC: GameDef = GameDef {
+    title: "Irem M57 board diagnostic",
+    driver: &ANGEL,
+    set: &sets::M57_DIAGNOSTIC,
+};
 
 /// The video board of a game.
 fn video(game: &GameDef) -> Video {
     match game.set.parent.unwrap_or(game.set.set_name) {
         "10yard" | "m58_diag" => Video::M58,
+        "troangel" | "m57_diag" => Video::M57,
         "travrusa" | "travrusa_diag" => Video::Traverse,
         "shtrider" => Video::ShotRider,
         "shtriderb" => Video::ShotRiderBootleg,
@@ -446,7 +508,7 @@ pub const M58_COLOUR: [u8; 1] = [7];
 
 /// Members of the diagnostic set in socket order: main program, sound
 /// program, reset vector of the sound CPU and backdrop colour. The last one
-/// is [`M58_COLOUR`] in the set for the M58.
+/// is [`M58_COLOUR`] in the sets for the M57 and the M58.
 #[must_use]
 pub fn diagnostic_programs() -> [Vec<u8>; 4] {
     // Backgrounds off and command 1, then copy input port 0 to work RAM for
@@ -472,7 +534,7 @@ pub(crate) fn contacts(video: Video, input: CabinetInput) -> Inputs {
     };
     let cabinet = |switch, bit: u8| u8::from(input.switches.bits & switch != 0) << bit;
     let buttons = match video {
-        Video::M52 | Video::M58 => [7, 5],
+        Video::M52 | Video::M57 | Video::M58 => [7, 5],
         _ => [5, 7],
     };
     let sides = |player| {
@@ -492,7 +554,7 @@ pub(crate) fn contacts(video: Video, input: CabinetInput) -> Inputs {
     Inputs {
         ports: match video {
             Video::M52 | Video::M58 => [service, stick(0), stick(1) | coin],
-            Video::Traverse => [service, sides(0), sides(1) | coin],
+            Video::M57 | Video::Traverse => [service, sides(0), sides(1) | coin],
             Video::ShotRider | Video::ShotRiderBootleg => [
                 system | cabinet(CabinetSwitches::COIN2, 7),
                 sides(0) | held(1, 0x20, 2) | held(1, 0x10, 3),
