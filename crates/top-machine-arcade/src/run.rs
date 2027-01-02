@@ -423,6 +423,14 @@ pub trait ArcadeExt {
     /// Refuses a provisional machine or a different board.
     fn arcade_set_yoke(&mut self, axes: [u8; 2]) -> Result<(), StateError>;
 
+    /// Sets the wheel speed and the pedal of a driver of an Atari System 2
+    /// cabinet.
+    ///
+    /// # Errors
+    /// Refuses a provisional machine, a cabinet without this driver or a
+    /// pedal value past the floor.
+    fn arcade_set_wheel(&mut self, driver: usize, controls: [u8; 2]) -> Result<(), StateError>;
+
     /// Turns the Proved paths of the board on or off at this cut. It is a
     /// host choice: inputs, state and identity stay the same.
     ///
@@ -571,8 +579,24 @@ impl ArcadeExt for System<Arcade> {
             let Machine::AtariSystem2(c) = machine else {
                 return Err(StateError::Identity);
             };
-            c.set_yoke(axes);
-            Ok(())
+            if c.set_yoke(axes) {
+                Ok(())
+            } else {
+                Err(StateError::InvalidScalar)
+            }
+        })
+    }
+
+    fn arcade_set_wheel(&mut self, driver: usize, controls: [u8; 2]) -> Result<(), StateError> {
+        self.access(&owner::KEY).admit(|machine| {
+            let Machine::AtariSystem2(c) = machine else {
+                return Err(StateError::Identity);
+            };
+            if c.set_wheel(driver, controls) {
+                Ok(())
+            } else {
+                Err(StateError::InvalidScalar)
+            }
         })
     }
 
@@ -581,6 +605,7 @@ impl ArcadeExt for System<Arcade> {
             match machine {
                 Machine::Cps3(c) => c.board.set_balanced(on),
                 Machine::System32(c) => c.board.set_balanced(on),
+                Machine::PsikyoSh2(c) => c.board.set_balanced(on),
                 _ => return Err(StateError::Identity),
             }
             Ok(())

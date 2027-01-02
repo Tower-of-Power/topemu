@@ -3,10 +3,10 @@
 //! main RAM, and nobody can tell.
 
 use super::{
-    Arcade, ArcadeExt, BoardId, MIE_PANEL, NonZeroU64, Output, P2_CORE, P2_MAPLE, P2_RAM_LO,
-    P4_PCTRA, Sh4Asm, assemble_naomi_regions, boot_from_ram_trampoline, cabinet, emit_maple_enable,
-    emit_maple_table, emit_sh4_eeprom_bits, emit_upper_vram_ta_scene,
-    emit_upper_wave_ram_aica_audio, main_ram_word, mie_request, run,
+    Arcade, ArcadeExt, BoardId, MIE_PANEL, NonZeroU64, Output, P2_BOOT, P2_CORE, P2_MAPLE,
+    P2_RAM_LO, P4_PCTRA, Sh4Asm, assemble_naomi_regions, boot_from_ram_trampoline, cabinet,
+    emit_maple_enable, emit_maple_table, emit_sh4_eeprom_bits, emit_upper_vram_ta_scene,
+    emit_upper_wave_ram_aica_audio, main_ram_word, mie_request, run, sets,
 };
 use alloc::{vec, vec::Vec};
 use top_arcade_naomi::io::{CORE_PERIOD, DEFAULT_EEPROM_TIMING, DOT_HALF_PERIOD};
@@ -18,12 +18,15 @@ use top_holly::{
 const TABLE: u32 = 0x0C01_4000;
 const REPLY: u32 = 0x0C01_4800;
 const LOG: u32 = 0x0C10_0000;
+/// Where the loop keeps the word that it read from the boot ROM.
+const BOOT_WORD: u32 = 0x0C0F_0000;
 /// Two fields of the scene, and the programs before it.
 const END: u64 = 130 * 858 * DOT_HALF_PERIOD;
 
 /// A picture, a sound, a word for the board EEPROM and a request to the MIE
 /// that nothing waits for. Then a loop logs the raster and a timer, with work
-/// between the accesses that reaches no device.
+/// between the accesses that reaches no device: main RAM, a count, and a read
+/// of the boot ROM.
 fn program() -> Vec<u8> {
     let mut boot = Sh4Asm::new();
     boot.write32(P4_PCTRA, (1 << 4) | (1 << 6) | (1 << 10));
@@ -44,16 +47,20 @@ fn program() -> Vec<u8> {
     asm.mov_l_imm(1, P2_CORE + reg::SPG_STATUS);
     asm.mov_l_imm(2, P2_RAM_LO + (LOG & 0x01FF_FFFF));
     asm.mov_l_imm(3, 0xFFD8_000C);
+    asm.mov_l_imm(5, P2_BOOT);
+    asm.mov_l_imm(6, P2_RAM_LO + (BOOT_WORD & 0x01FF_FFFF));
     asm.load32(0, 1);
     asm.store32(2, 0);
     asm.emit(0x7204); // add #4, r2
     asm.load32(0, 3);
     asm.store32(2, 0);
     asm.emit(0x7204); // add #4, r2
+    asm.load32(0, 5);
+    asm.store32(6, 0);
     asm.emit(0xE410); // mov #16, r4
     asm.emit(0x4410); // dt r4
     asm.emit(0x8BFD); // bf to the dt
-    asm.bra_back(11);
+    asm.bra_back(13);
     asm.nop();
     boot_from_ram_trampoline(Some(&mut boot), &asm.finish())
 }
@@ -106,4 +113,10 @@ fn naomi_clocks_left_behind_change_nothing() {
     assert!((1..512).any(|n| raster(n) != raster(0)), "the raster moved");
     let timer = |n: u32| main_ram_word(&whole, LOG + n * 8 + 4);
     assert!(timer(0) > timer(511) && timer(511) > 0, "the timer moved");
+    let boot = regions.get(sets::BOOT_EPROM).expect("a boot ROM");
+    assert_eq!(
+        main_ram_word(&whole, BOOT_WORD).to_le_bytes(),
+        boot[..4],
+        "the loop read the boot ROM"
+    );
 }
