@@ -10,7 +10,7 @@ use top_bus::DevicePath;
 use top_bus::av::{AuxAudioBuffer, AuxPart, AuxSink};
 use top_bus::work::{Job, Serial, Workers};
 use top_dc::board::{Board, Memories};
-use top_dc::{ConsoleProfile, Target, decode, graphics, map};
+use top_dc::{ConsoleProfile, graphics, map};
 use top_disc::DiscSet;
 use top_gdrom::{Motion, Wait};
 use top_holly::bus_dma::Channel;
@@ -350,11 +350,15 @@ impl Console {
     /// What the boot ROM holds for an access that a cache covers (crate note
     /// 21). A 64-bit `FMOV` comes here as two longwords. `None` for any other
     /// memory.
+    ///
+    /// Nearly every fetch and most reads come here and end in RAM, so the
+    /// only question is whether the address is in the ROM. It has no mirror.
     fn cached_rom<const N: usize>(&self, address: u32) -> Option<[u8; N]> {
-        let Target::BootRom(at) = decode(address) else {
+        let at = address & map::PHYSICAL_MASK;
+        if at >= map::BOOT_ROM_LEN {
             return None;
-        };
-        self.memory.boot[at as usize..].first_chunk().copied()
+        }
+        self.memory.boot.get(at as usize..)?.first_chunk().copied()
     }
 
     /// The render that `STARTRENDER` asked for (crate quirk 6). The board gets
