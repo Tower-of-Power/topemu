@@ -312,6 +312,10 @@ impl Console {
 
     /// Does what a free poll needs (crate note 2). Returns false, with nothing
     /// done, for any other read.
+    //
+    // Out of line, so that a read of memory does not save the registers that
+    // only this needs.
+    #[inline(never)]
     fn poll(&mut self, address: u32) -> bool {
         let free = self.free_polls()
             && match map::decode(address) {
