@@ -2348,6 +2348,9 @@ pub(super) struct Scheduling<const N: usize> {
     deferred_until: u64,
     deferred_resets: u8,
     deferred_cpus: u8,
+    /// How far the Z80 goes first in a closed window (`play/ahead.rs`). It
+    /// follows the code that runs and never changes a result.
+    sound_reach: play::ahead::Reach,
 }
 
 impl<const N: usize> Scheduling<N> {
@@ -2374,6 +2377,7 @@ impl<const N: usize> Default for Scheduling<N> {
             deferred_until: 0,
             deferred_resets: 0,
             deferred_cpus: 0,
+            sound_reach: play::ahead::Reach::default(),
         }
     }
 }
@@ -4402,9 +4406,28 @@ impl<'a, 'b, E: Devices<N>, X: Exec, const N: usize, const PBC: bool>
             && s.transactions[1].phase() == RecordPhase::Idle
     }
 
+    // A 68000 in STOP has no cycle until an interrupt line rises. Every line
+    // edge is a device change, which fences the window, and the driver owns
+    // the wake. A source with a reset or wake edge is still active.
+    #[inline]
+    fn play_main_parked(&self) -> bool {
+        let s = &self.island.board.state;
+        s.mode[0] == Mode::Dormant
+            && self.active & (1 << MAIN) == 0
+            && s.mode[1] == Mode::Running
+            && !s.awaiting_release[0]
+            && s.transactions[0].phase() == RecordPhase::Idle
+            && !self.island.board.svp
+    }
+
     #[inline]
     fn play_cpu_ready(&self, i: usize) -> bool {
-        self.island.board.state.mode[i] == Mode::Running || (i == 1 && self.play_sound_parked())
+        self.island.board.state.mode[i] == Mode::Running
+            || if i == 0 {
+                self.play_main_parked()
+            } else {
+                self.play_sound_parked()
+            }
     }
 
     // A parked clock can still be at the previous cut. Sample settled
@@ -4413,6 +4436,8 @@ impl<'a, 'b, E: Devices<N>, X: Exec, const N: usize, const PBC: bool>
     fn play_at(&self) -> u64 {
         if self.active & (1 << SOUND) == 0 {
             self.now(0).max(self.at)
+        } else if self.active & (1 << MAIN) == 0 {
+            self.now(1).max(self.at)
         } else {
             self.now(0).min(self.now(1))
         }

@@ -4,10 +4,11 @@
 //! another renderer can start from a [`Primitive`] too.
 
 use crate::gpu::{Environment, Packet, signed11};
-use crate::vram::{HEIGHT, WIDTH};
+use crate::vram::WIDTH;
 
 /// The longest distance between two corners of a triangle or a line, in
-/// columns and lines (note 12). It does not follow the size of the memory.
+/// columns and lines (note 12), and the largest free rectangle (note 14),
+/// whose fields it masks. It does not follow the size of the memory (note 29).
 pub(crate) const REACH: (i32, i32) = (1023, 511);
 
 /// A corner of a shape.
@@ -56,15 +57,15 @@ pub struct Texture {
 }
 
 impl Texture {
-    /// Only the first bank has a chip on retail boards (note 18).
-    pub(crate) fn mapped(&self) -> bool {
-        self.page.1 < HEIGHT as u32
-            && (self.depth == Depth::Direct || self.palette.1 < HEIGHT as u32)
+    /// Whether a memory of `ROWS` lines has the page and the palette. Only
+    /// the first bank has a chip on retail boards (note 18).
+    pub(crate) fn mapped<const ROWS: usize>(&self) -> bool {
+        self.page.1 < ROWS as u32 && (self.depth == Depth::Direct || self.palette.1 < ROWS as u32)
     }
 
     /// Whether its page has any of the `count` pixels of one line from
     /// index `at` on.
-    pub(crate) fn overlaps(&self, at: usize, count: usize) -> bool {
+    pub(crate) fn overlaps<const ROWS: usize>(&self, at: usize, count: usize) -> bool {
         let (left, top) = (self.page.0 as usize, self.page.1 as usize);
         let width = match self.depth {
             Depth::Four => 64,
@@ -73,7 +74,7 @@ impl Texture {
         };
         // Distances to the right and down, since a page wraps at the edges.
         let right = (at % WIDTH + WIDTH - left) % WIDTH;
-        let down = (at / WIDTH + HEIGHT - top) % HEIGHT;
+        let down = (at / WIDTH + ROWS - top) % ROWS;
         down < 256 && (right < width || right + count > WIDTH)
     }
 }
@@ -319,7 +320,7 @@ impl Reader<'_> {
         let size = match first >> 27 & 3 {
             0 => {
                 let word = self.word();
-                ((word & 0x3ff) as i32, (word >> 16 & 0x1ff) as i32)
+                (word as i32 & REACH.0, (word >> 16) as i32 & REACH.1)
             }
             1 => (1, 1),
             2 => (8, 8),

@@ -9,9 +9,11 @@
 //!   object surfaces hold still across a span. `Hardware::scan` draws the
 //!   pending dots before one of them changes, before the object service
 //!   and at every public cut. A change therefore ends a span at the dot
-//!   where the model would first see it.
+//!   where the model would first see it. A byte of VRAM that no pending
+//!   dot reads may change without that (`reach.rs`).
 //! - **Check:** `spans_match_the_dots_of_the_model` and
-//!   `painted_dots_match_the_mixer` here, and
+//!   `painted_dots_match_the_mixer` here,
+//!   `pending_dots_read_only_what_the_registers_tell` for `reach.rs`, and
 //!   `pending_dots_keep_writes_in_beam_order` on the whole board.
 //! - **Off switch:** `Board::advance`, which draws dot by dot.
 //!

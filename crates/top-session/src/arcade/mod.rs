@@ -866,7 +866,7 @@ pub fn board_options(board: BoardId) -> Vec<OptionDef> {
             rows
         }
         BoardId::PsikyoSh2 => {
-            // Both titles of PS5 offer the same values.
+            // Every game with two international versions offers the same values.
             psikyo_options(&[psikyo_sh2::DIPS, psikyo_sh2::GUNBIRD2_DIPS])
         }
         BoardId::Zn1Capcom => {
