@@ -817,9 +817,15 @@ pub fn board_options(board: BoardId) -> Vec<OptionDef> {
         BoardId::IremM52 => {
             // The switches of every cabinet, each once.
             let mut rows = irem_options(irem_m52::DIPS);
-            for row in irem_options(irem_m52::DIPS_WILLIAMS) {
-                if rows.iter().all(|other| other.key != row.key) {
-                    rows.push(row);
+            for banks in [
+                irem_m52::DIPS_WILLIAMS,
+                irem_m52::DIPS_YARD,
+                irem_m52::DIPS_YARD_VS,
+            ] {
+                for row in irem_options(banks) {
+                    if rows.iter().all(|other| other.key != row.key) {
+                        rows.push(row);
+                    }
                 }
             }
             rows
@@ -867,6 +873,11 @@ fn irem_options(banks: &[DipBank]) -> Vec<OptionDef> {
         "mpatrol_sector" => "Sector selection",
         "irem_invulnerable" => "Invulnerability",
         "irem_service" => "Service mode",
+        "irem_slow" => "Slow motion",
+        "yard_time" => "Time cost of a dead ball",
+        "yard_level" => "Level selection",
+        "yard_continue" => "Continue in Vs. mode",
+        "yard_pause" => "Pause of the defence",
         _ => "Switch 2:4",
     };
     banks

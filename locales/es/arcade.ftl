@@ -262,6 +262,45 @@ option-arcade-irem-service = Modo de servicio
 option-arcade-irem-service-off = No
 # Context: Setting of an Irem DIP switch: enabled. Room: 28 characters.
 option-arcade-irem-service-on = Sí
+# Context: Arcade DIP switch of an Irem game. A test aid: the game runs in slow motion. Room: 28 characters.
+option-arcade-irem-slow = Cámara lenta
+    .help = Se aplica en el próximo inicio.
+# Context: Setting of an Irem DIP switch: disabled. Room: 28 characters.
+option-arcade-irem-slow-off = No
+# Context: Setting of an Irem DIP switch: enabled. Room: 28 characters.
+option-arcade-irem-slow-on = Sí
+# Context: Arcade DIP switch of an Irem game. American football game. How much game time is lost after each play, when the ball is dead. Room: 28 characters.
+option-arcade-yard-time = Tiempo perdido por jugada
+    .help = Se aplica en el próximo inicio.
+# Context: Setting of an Irem DIP switch: the usual loss of time. Room: 28 characters.
+option-arcade-yard-time-normal = Normal
+# Context: Setting of an Irem DIP switch: factor of the usual loss of time. Room: 28 characters.
+option-arcade-yard-time-1-3 = ×1,3
+# Context: Setting of an Irem DIP switch: factor of the usual loss of time. Room: 28 characters.
+option-arcade-yard-time-1-5 = ×1,5
+# Context: Setting of an Irem DIP switch: factor of the usual loss of time. Room: 28 characters.
+option-arcade-yard-time-1-8 = ×1,8
+# Context: Arcade DIP switch of an Irem game. A test aid: choose the first level. Room: 28 characters.
+option-arcade-yard-level = Elegir nivel
+    .help = Se aplica en el próximo inicio.
+# Context: Setting of an Irem DIP switch: disabled. Room: 28 characters.
+option-arcade-yard-level-off = No
+# Context: Setting of an Irem DIP switch: enabled. Room: 28 characters.
+option-arcade-yard-level-on = Sí
+# Context: Arcade DIP switch of an Irem game. American football game for two players: a match may go on after its end for another credit. Room: 28 characters.
+option-arcade-yard-continue = Continuar en modo Vs.
+    .help = Se aplica en el próximo inicio.
+# Context: Setting of an Irem DIP switch: not allowed. Room: 28 characters.
+option-arcade-yard-continue-no = No
+# Context: Setting of an Irem DIP switch: allowed. Room: 28 characters.
+option-arcade-yard-continue-yes = Sí
+# Context: Arcade DIP switch of an Irem game. American football game: the players of the defence stand still for a moment. Room: 28 characters.
+option-arcade-yard-pause = Pausa de la defensa
+    .help = Se aplica en el próximo inicio.
+# Context: Setting of an Irem DIP switch: disabled. Room: 28 characters.
+option-arcade-yard-pause-off = No
+# Context: Setting of an Irem DIP switch: enabled. Room: 28 characters.
+option-arcade-yard-pause-on = Sí
 # Context: Atomiswave cabinet switch 1: the scan rate of the monitor. Room: 28 characters.
 option-arcade-sw1 = Monitor Atomiswave
     .help = Frecuencia de la señal de vídeo en el próximo inicio.

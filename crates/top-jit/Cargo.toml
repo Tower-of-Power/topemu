@@ -9,6 +9,9 @@ description = "Host-only x86-64 and ARM64 W^X recompiler back-ends for Foundatio
 
 [dependencies]
 top-block = { path = "../top-block" }
+top-bus = { path = "../top-bus" }
+top-sh-int = { path = "../top-sh-int" }
+top-sh7604 = { path = "../top-sh7604" }
 top-sh7750 = { path = "../top-sh7750" }
 
 [dev-dependencies]

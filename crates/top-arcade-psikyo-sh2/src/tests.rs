@@ -966,7 +966,7 @@ fn a_state_that_the_board_cannot_reach_is_refused() {
         Board::validate(&state, board.config())
     };
     assert_eq!(check(|_| {}), Ok(()));
-    let edits: [fn(&mut crate::Scalars); 10] = [
+    let edits: [fn(&mut crate::Scalars); 11] = [
         |s| s.board.tick += ticks(5000),
         |s| s.board.tick = u64::MAX,
         |s| s.board.slots[1] = None,
@@ -974,6 +974,7 @@ fn a_state_that_the_board_cannot_reach_is_refused() {
         |s| s.board.free += 1,
         |s| s.board.waiting[1] = true,
         |s| s.board.pending = s.board.pending.with(Irq::Sound, true),
+        |s| s.board.contacts.closed |= 1 << 6,
         |s| s.cpu.now += 1,
         |s| s.sound = top_ymf278b::State::reset(0),
         |s| s.speaker = top_audio::StereoBox::default(),

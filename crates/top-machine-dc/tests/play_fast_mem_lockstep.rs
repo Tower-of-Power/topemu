@@ -39,13 +39,13 @@ use top_block::{
     LockstepStep, LockstepSubject, StepTrace,
 };
 use top_dc::map;
-use top_holly::bus_dma::{BASE as HOLLY_DMA_BASE, PDAPRO_KEY, SB_PDAPRO};
+use top_holly::bus_dma::{BASE as HOLLY_DMA_BASE, Channel, GDAPRO_KEY, PDAPRO_KEY, SB_PDAPRO};
 use top_holly::sb::{error as sb_error, normal};
 use top_machine_dc::{DcPlayRunner, Machine};
 use top_maple::ControllerCondition;
 use top_sh7750::peripherals::ccn::{
-    CCR, CCR_CB, CCR_ICI, CCR_OCE, CCR_ORA, CCR_WT, MMUCR, MMUCR_AT, MMUCR_SQMD, PTEH, PTEL,
-    PTEL_D, PTEL_V, QACR0, QACR1,
+    CCR, CCR_CB, CCR_ICE, CCR_ICI, CCR_OCE, CCR_OCI, CCR_ORA, CCR_WT, MMUCR, MMUCR_AT, MMUCR_SQMD,
+    PTEH, PTEL, PTEL_D, PTEL_V, QACR0, QACR1,
 };
 use top_sh7750::peripherals::dmac::{CHCR0, DAR0, DMAOR, DMATCR0, SAR0};
 use top_sh7750::play::{FastMemoryConfig, Sh4PlayConfig, effective_asid, pack_mode};
@@ -1175,4 +1175,76 @@ fn dc_lockstep_register_polls_with_uneven_cuts_and_restore() {
         summary.device_sync_exits * 20 < summary.play_block_steps,
         "{summary:?}"
     );
+}
+
+/// Crate note 21. The drive's DMA waits for a sector that never comes, and the
+/// program and its constants are in the boot ROM.
+#[test]
+fn dc_lockstep_caches_give_the_boot_rom_during_drive_dma() {
+    const WORD: u32 = 0x1234_5678;
+    const CONSTANT: u32 = 0x600D_F00D;
+    const G1: u32 = 0xA05F_7400;
+    const ERRORS: u32 = 0xA05F_6908;
+
+    let mut program = Program::new();
+    program.data(0x600, &[WORD]);
+    program
+        .store(&[
+            (CCR, CCR_ICE | CCR_ICI | CCR_OCE | CCR_OCI),
+            (G1 + 0xB8, u32::from(GDAPRO_KEY) << 16 | 0x7F),
+            (G1 + 0x04, 0x0C01_0000),
+            (G1 + 0x08, 32),
+            (G1 + 0x0C, 1),
+            (G1 + 0x14, 1),
+        ])
+        .set(8, ERRORS)
+        .set(9, 0x8000_0600)
+        .set(10, 0xA000_0600)
+        .set(12, G1 + 0x18)
+        .set(0, 1);
+    // Go on in P1, after the jump and its slot.
+    let cached = 0x8000_0000 + program.at as u32 + 6;
+    program
+        .set(1, cached)
+        .code(&[jmp(1), NOP])
+        .code(&[mov_l_store(0, 12)]) // The DMA starts.
+        .set(2, CONSTANT)
+        .code(&[
+            mov_b_load(9, 3),
+            mov_w_load(9, 4),
+            mov_l_load(9, 5),
+            mov_l_load(8, 6),
+            mov_l_load(10, 7), // Through P2, so out on the bus.
+            mov_l_load(8, 8),
+            bra(-2),
+            NOP,
+        ]);
+
+    for config in [
+        Sh4PlayConfig::new(),
+        Sh4PlayConfig::new().with_fast_memory(FastMemoryConfig::disabled()),
+        Sh4PlayConfig::disabled(),
+    ] {
+        let mut harness = make_dc_harness(&program, config, DcPlayMutant::None);
+        for cycles in [1, 3, 5, 17, 103, 2, 7, 511, 29, 250, 2_000] {
+            harness
+                .step(LockstepStep::new(cycles, 4096))
+                .expect("a closed boot ROM behind the caches");
+        }
+        let machine = &harness.exact().synced.sys;
+        assert!(machine.board().bus_dma.busy(Channel::Drive));
+        let shut = 1 << sb_error::G1_ROM_FLASH_ACCESS_DURING_DMA;
+        assert_eq!(
+            machine.processor().cpu.regs.r[2..9],
+            [CONSTANT, 0x78, 0x5678, WORD, 0, 0, shut]
+        );
+        // The debugger sees what the processor gets.
+        assert_eq!(machine.sh4_opcode(cached), Some(mov_l_store(0, 12)));
+        assert_eq!(machine.sh4_opcode(cached | 0xA000_0000), Some(0));
+        for (address, seen) in [(0x8000_0600, WORD), (0xA000_0600, 0)] {
+            let mut bytes = [0; 4];
+            machine.peek_sh4(address, &mut bytes);
+            assert_eq!(u32::from_le_bytes(bytes), seen, "{address:08X}");
+        }
+    }
 }

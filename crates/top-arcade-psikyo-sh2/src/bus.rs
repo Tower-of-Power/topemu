@@ -372,6 +372,9 @@ impl Registers {
 
     /// Whether these can be the registers at a cut of this CPU.
     pub(crate) fn valid(&self, cpu: &Scalars, cut: u64, map: &Map) -> bool {
+        if !self.contacts.valid() {
+            return false;
+        }
         let mut external = 0;
         for (master, pending) in cpu.pending_transfers().into_iter().enumerate() {
             let waiting = self.waiting[master];

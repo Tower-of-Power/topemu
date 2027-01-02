@@ -60,6 +60,23 @@ impl Contacts {
     pub const DARAKU_BUTTON_3: [u32; 2] = [0x8000, 0x0800];
     pub const DARAKU_BUTTON_4: [u32; 2] = [0x4000, 0x0400];
 
+    /// Every line that some cabinet of these boards wires: the two player
+    /// bytes, the four Daraku buttons and the cabinet lines.
+    const WIRED: u32 = 0xffff_0000
+        | Self::DARAKU_BUTTON_3[0]
+        | Self::DARAKU_BUTTON_3[1]
+        | Self::DARAKU_BUTTON_4[0]
+        | Self::DARAKU_BUTTON_4[1]
+        | Self::COIN_1
+        | Self::COIN_2
+        | Self::SERVICE
+        | Self::TEST;
+
+    /// Whether every closed contact is at a line with a wire.
+    pub(crate) const fn valid(self) -> bool {
+        self.closed & !Self::WIRED == 0
+    }
+
     pub(crate) const fn port(self) -> u32 {
         !self.closed
     }
@@ -97,6 +114,14 @@ mod tests {
             | Contacts::COIN_1
             | Contacts::TEST;
         assert_eq!(Contacts { closed }.port(), 0x7ef7_fbde);
+    }
+
+    #[test]
+    fn only_wired_lines_have_contacts() {
+        let wired = (0..32).filter(|bit| Contacts { closed: 1 << bit }.valid());
+        let expected = [0, 1, 4, 5, 10, 11, 14, 15].into_iter().chain(16..32);
+        assert!(wired.eq(expected));
+        assert!(Contacts::NONE.valid());
     }
 
     #[test]

@@ -533,6 +533,15 @@ impl Epoch {
     /// First MD tick at or after a live foreign-domain edge.
     #[must_use]
     pub fn md_ceiling(self, edge: u64) -> u64 {
+        match self.narrow(edge) {
+            Some((num, den)) => num.div_ceil(den),
+            None => self.md_ceiling_wide(edge),
+        }
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn md_ceiling_wide(self, edge: u64) -> u64 {
         let (num, den) = self.rational(edge);
         u64::try_from(num.div_ceil(den)).unwrap_or(u64::MAX)
     }
@@ -594,6 +603,23 @@ impl DriveClock {
     /// First drive edge on or after a live MD or gate-array edge.
     #[must_use]
     pub fn align_up(self, clocks: DomainTimebase, at: Time) -> u64 {
+        self.align_up_narrow(clocks, at)
+            .unwrap_or_else(|| self.align_up_wide(clocks, at))
+    }
+
+    fn align_up_narrow(self, clocks: DomainTimebase, at: Time) -> Option<u64> {
+        let (at, den) = clocks.narrow(at)?;
+        let (origin, drive_den) = self.0.narrow(self.0.edge_origin)?;
+        let delta = at
+            .checked_mul(drive_den)?
+            .saturating_sub(origin.checked_mul(den)?);
+        let edges = delta.div_ceil(self.0.num.checked_mul(den)?);
+        Some(self.0.edge_origin.saturating_add(edges))
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn align_up_wide(self, clocks: DomainTimebase, at: Time) -> u64 {
         let (at, den) = clocks.rational(at);
         let (origin, drive_den) = self.0.rational(self.0.edge_origin);
         let delta = (at * drive_den).saturating_sub(origin * den);
@@ -604,7 +630,24 @@ impl DriveClock {
     }
 }
 
+// A crossing between two domains is a division of products that need 128 bits
+// in the worst case (ADR-0002 §2.2) and 64 bits for hours of emulated time.
+// The `narrow` functions do the same arithmetic in 64 bits and return `None`
+// when any step would not fit. The `wide` functions then give the answer, so
+// the result never depends on which one ran.
 impl Epoch {
+    /// [`Self::rational`] in 64 bits. `None` also for an edge behind the
+    /// origin, which `rational` reports.
+    #[inline]
+    fn narrow(self, edge: u64) -> Option<(u64, u64)> {
+        let since = edge
+            .checked_sub(self.edge_origin)?
+            .checked_mul(self.num)?
+            .checked_add(self.phase)?;
+        let origin = self.ref_origin.checked_mul(self.den)?;
+        Some((origin.checked_add(since)?, self.den))
+    }
+
     fn rational(self, edge: u64) -> (u128, u128) {
         let delta = edge
             .checked_sub(self.edge_origin)
@@ -717,6 +760,17 @@ impl DomainTimebase {
         }
     }
 
+    /// [`Self::rational`] in 64 bits.
+    #[inline]
+    fn narrow(self, t: Time) -> Option<(u64, u64)> {
+        match t.domain {
+            DomainId::Md => Some((t.edge, 1)),
+            DomainId::Cd => self.cd.narrow(t.edge),
+            DomainId::Drive => self.drive?.0.narrow(t.edge),
+            _ => None,
+        }
+    }
+
     fn align(self, clock: &ClockDef, at: Time, strict: bool) -> u64 {
         assert!(self.is_live(at), "timestamp outside the Sega grid");
         assert!(
@@ -727,6 +781,52 @@ impl DomainTimebase {
         if clock.domain == at.domain {
             return align_local(clock, at.edge, strict);
         }
+        self.align_narrow(clock, at, strict)
+            .unwrap_or_else(|| self.align_wide(clock, at, strict))
+    }
+
+    /// [`Self::align_wide`] in 64 bits, step for step.
+    #[inline]
+    fn align_narrow(self, clock: &ClockDef, at: Time, strict: bool) -> Option<u64> {
+        let (at_num, at_den) = self.narrow(at)?;
+        let epoch = match clock.domain {
+            DomainId::Md => None,
+            DomainId::Cd => Some(self.cd),
+            DomainId::Drive => Some(self.drive?.0),
+            _ => return None,
+        };
+        let (num, den) = if let Some(epoch) = epoch {
+            let target = at_num.checked_mul(epoch.den)?;
+            let origin = epoch
+                .ref_origin
+                .checked_mul(epoch.den)?
+                .checked_add(epoch.phase)?
+                .checked_mul(at_den)?;
+            let Some(since) = target.checked_sub(origin) else {
+                return Some(align_local(clock, epoch.edge_origin, false));
+            };
+            let num = epoch.num.checked_mul(at_den)?;
+            (epoch.edge_origin.checked_mul(num)?.checked_add(since)?, num)
+        } else {
+            (at_num, at_den)
+        };
+        let Some(delta) = num.checked_sub(clock.phase.checked_mul(den)?) else {
+            return Some(clock.phase);
+        };
+        let stride = clock.period.get().checked_mul(den)?;
+        let periods = if strict {
+            (delta / stride).checked_add(1)?
+        } else {
+            delta.div_ceil(stride)
+        };
+        periods
+            .checked_mul(clock.period.get())?
+            .checked_add(clock.phase)
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn align_wide(self, clock: &ClockDef, at: Time, strict: bool) -> u64 {
         let period = u128::from(clock.period.get());
         let phase = u128::from(clock.phase);
         let (num, den) = match clock.domain {
@@ -1582,6 +1682,13 @@ impl DomainTimebase {
         let (b, bd) = self.rational(b);
         (a * bd).cmp(&(b * ad))
     }
+
+    #[cold]
+    #[inline(never)]
+    fn to_ref_floor_wide(self, t: Time) -> u64 {
+        let (num, den) = self.rational(t);
+        u64::try_from(num / den).unwrap_or(u64::MAX)
+    }
 }
 
 impl Timebase for DomainTimebase {
@@ -1608,8 +1715,10 @@ impl Timebase for DomainTimebase {
 
     fn to_ref_floor(&self, t: Time) -> u64 {
         assert!(self.is_live(t), "timestamp outside the Sega grid");
-        let (num, den) = self.rational(t);
-        u64::try_from(num / den).unwrap_or(u64::MAX)
+        match self.narrow(t) {
+            Some((num, den)) => num / den,
+            None => self.to_ref_floor_wide(t),
+        }
     }
 }
 
@@ -2030,6 +2139,90 @@ mod tests {
         // Tick 0 is before CD edge 0; tick 1 is after it and before edge 1.
         assert_eq!(timebase.align_up(&one_edge, Time::md(0)), 0);
         assert_eq!(timebase.align_up(&one_edge, Time::md(1)), 1);
+    }
+
+    /// Every crossing in 64 bits gives the 128-bit answer or none at all.
+    #[test]
+    fn narrow_crossings_agree_with_the_wide_ones() {
+        let cds = [
+            Epoch::NTSC_CD,
+            Epoch::NTSC_CD.rebased(3_000_000).unwrap(),
+            Epoch::new(7, 11, 567, 176, 100).unwrap(),
+            Epoch::new(0, 0, 4_987_821, 1_562_500, 0).unwrap(),
+            Epoch::new(5_000, 0, 4_987_821, 1_562_500, 4_987_820).unwrap(),
+        ];
+        // Around small values, one field, one hour and the limit of each width.
+        let centres = [
+            0,
+            12,
+            567,
+            3_420 * 3 * 262,
+            580_000_000_000,
+            u64::MAX / 4_987_821,
+            u64::MAX / 1_562_500,
+            u64::MAX / 567,
+            u64::MAX / 176,
+            u64::MAX - 400,
+        ];
+        let (mut narrow, mut wide) = (0_u32, 0_u32);
+        let mut check = |fast: Option<u64>, slow: u64| match fast {
+            Some(fast) => {
+                assert_eq!(fast, slow);
+                narrow += 1;
+            }
+            None => wide += 1,
+        };
+        for (i, cd) in cds.into_iter().enumerate() {
+            let drive = DriveClock::nominal(i > 2, i as u64).unwrap();
+            let tb = DomainTimebase::with_drive(cd, drive);
+            let edges = centres
+                .into_iter()
+                .flat_map(|centre| (0..400).step_by(7).map(move |n| centre + n));
+            for edge in edges {
+                for domain in [DomainId::Md, DomainId::Cd, DomainId::Drive] {
+                    let at = Time { domain, edge };
+                    if !tb.is_live(at) {
+                        continue;
+                    }
+                    check(
+                        tb.narrow(at).map(|(num, den)| num / den),
+                        tb.to_ref_floor_wide(at),
+                    );
+                    check(drive.align_up_narrow(tb, at), drive.align_up_wide(tb, at));
+                    for (to, period, phase) in [
+                        (DomainId::Md, 21, 12),
+                        (DomainId::Md, 1, 0),
+                        (DomainId::Cd, 4, 0),
+                        (DomainId::Cd, 1, 3),
+                        (DomainId::Drive, 384, 5),
+                        (DomainId::Cd, u64::MAX / 3, 1_000),
+                    ] {
+                        let clock = ClockDef {
+                            domain: to,
+                            period: NonZeroU64::new(period).unwrap(),
+                            phase,
+                            cost: Ratio::IDENTITY,
+                        };
+                        for strict in [false, true] {
+                            check(
+                                tb.align_narrow(&clock, at, strict),
+                                tb.align_wide(&clock, at, strict),
+                            );
+                        }
+                    }
+                }
+                for epoch in [cd, drive.0] {
+                    if edge >= epoch.edge_origin {
+                        check(
+                            epoch.narrow(edge).map(|(num, den)| num.div_ceil(den)),
+                            epoch.md_ceiling_wide(edge),
+                        );
+                    }
+                }
+            }
+        }
+        // The values reach both sides of the limit.
+        assert!(narrow > 10_000 && wide > 10_000, "{narrow} {wide}");
     }
 
     #[test]
