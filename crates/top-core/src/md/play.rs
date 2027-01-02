@@ -1420,7 +1420,7 @@ impl<E: Devices<N>, X: Exec, const N: usize, const SLOT: usize> Bus
         if SLOT == 0 {
             self.context
                 .extension
-                .md_wait(req.request.edge, self.context.exec);
+                .md_wait(req.request.edge, Some(req.addr), self.context.exec);
         }
         self.context.cycle::<SLOT>(req)
     }
