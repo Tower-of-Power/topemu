@@ -170,12 +170,12 @@ pub(super) fn rebuild(
     saves: Option<&Path>,
 ) -> io::Result<Console> {
     let (seat, row) = manifest(movie)?;
-    let set = start.game.set.set_name;
-    if row.name != set {
+    let own = start.game.set.set_name;
+    if row.name != own {
         // Quote a name only when it is one of ours.
         return Err(match REGISTRY.game(&row.name) {
             Some(other) => unfit(format!(
-                "the movie is of the set {}, and this one is {set}",
+                "the movie is of the set {}, and this one is {own}",
                 other.set.set_name
             )),
             None => invalid(Mismatch::Consoles),

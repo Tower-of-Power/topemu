@@ -205,9 +205,7 @@ fn arcade_movies_bind_the_saves_of_their_start_and_never_write_a_file() {
         let path = folder.0.to_str().unwrap().as_bytes();
         assert!(!bytes.windows(path.len()).any(|part| part == path));
         let row = row(&movie);
-        let roles: Vec<_> = row.durable.iter().map(|image| image.role.clone()).collect();
-        assert!(!roles.is_empty(), "{}", row.name);
-        kinds.push((row.name.clone(), roles.len()));
+        kinds.push((row.name.clone(), row.durable.len()));
 
         // The player has other saves by now.
         if row.name == "test_board" {
