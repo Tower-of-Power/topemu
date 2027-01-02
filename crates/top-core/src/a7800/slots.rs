@@ -522,8 +522,7 @@ impl Machine {
         if self.bus.control.fallback() {
             sample.code = top_maria::ColourCode::BLANK;
         } else if guns {
-            let shown = selected && self.maria.display_dma();
-            self.bus.ports.see(sample.beam, sample.code, shown);
+            self.bus.ports.see(sample.beam, sample.code, selected);
         }
         if present_video
             && (!self.bus.control.fallback() || selected)
