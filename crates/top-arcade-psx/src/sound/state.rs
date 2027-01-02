@@ -35,6 +35,12 @@ pub struct Config {
     hashes: [u64; 3],
 }
 
+impl Config {
+    pub(super) fn empty(&self) -> bool {
+        self.profile == Profile::Empty
+    }
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Pod)]
 pub struct Registers {
     #[id(1)]
@@ -209,7 +215,12 @@ impl Sound {
     pub fn reset(&mut self) {
         let tick = self.regs.tick;
         self.regs = Registers::reset(&self.config, tick);
-        self.z80 = Z80::power_on(CPU, tick.div_ceil(Z80_TICKS));
+        let clock = if self.config.empty() {
+            0
+        } else {
+            tick.div_ceil(Z80_TICKS)
+        };
+        self.z80 = Z80::power_on(CPU, clock);
         self.dsp.reset();
         self.qsound.reset();
     }
@@ -268,6 +279,14 @@ impl Stateful for Sound {
         Z80::validate(&src.z80, &CPU)?;
         Dsp16::validate(&src.dsp, &())?;
         QSound::validate(&src.qsound, &())?;
+        if cfg.empty() {
+            // Nothing but the time moves, so the next check would fail.
+            return if *s == Registers::reset(cfg, s.tick) && src.qsound == QSound::new() {
+                Ok(())
+            } else {
+                Err(StateError::InvalidScalar)
+            };
+        }
         // The processor leads the board by one step at most, whose length
         // is a byte. Never accept one that waits far in the future.
         let next = Z80::validate_transaction(&src.z80, &s.cycle, 0)?;

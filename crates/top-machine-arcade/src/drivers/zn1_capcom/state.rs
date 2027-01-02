@@ -2,9 +2,8 @@
 //! Saved state of the cabinet: one instance per unit, and their validation.
 
 use super::{
-    Cabinet, Geometry, TIME, contacts,
+    Cabinet, Geometry, Harness, TIME, contacts,
     endpoint::{Exchange, sound_tick},
-    wired,
 };
 use top_arcade::CabinetInput;
 use top_arcade_psx::{
@@ -33,6 +32,7 @@ const BOARDS_CHUNK: [u8; 4] = *b"AZN1";
 /// What a state must agree with, besides the identity of the launch.
 #[derive(Clone, Copy, Debug)]
 pub struct Config {
+    pub(super) harness: Harness,
     pub(super) sound: sound::Config,
 }
 
@@ -175,7 +175,7 @@ impl Scalars {
                 .deadline()
                 .is_none_or(|end| now < end && end - now <= super::EEPROM_WRITE)
             && held.valid()
-            && wired(held) == held
+            && config.harness.wired(held) == held
         {
             Ok(())
         } else {
@@ -281,7 +281,8 @@ impl Cabinet {
         boards.acknowledged = s.boards.acknowledged;
         boards.serial = s.boards.serial;
         self.held = s.boards.held;
-        (boards.contacts, boards.kicks) = contacts(self.held, boards.contacts.panel);
+        let panel = boards.contacts.panel;
+        (boards.contacts, boards.kicks) = contacts(&self.harness, self.held, panel);
         self.screen.redraw(&mut self.board);
     }
 

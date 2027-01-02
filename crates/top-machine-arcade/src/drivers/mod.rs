@@ -177,6 +177,10 @@ const LISTED: DriverRegistry = DriverRegistry {
         zn1_capcom::TS2UA,
         zn1_capcom::TS2J,
         zn1_capcom::TS2JA,
+        zn1_capcom::STARGLAD,
+        zn1_capcom::STARGLADJ,
+        zn1_capcom::GLPRACR,
+        zn1_capcom::GLPRACRJ,
     ],
     auxiliary: &[
         top_arcade::romset::cps2::TEST_DEVICE,
