@@ -5,12 +5,12 @@ use super::{Canvas, DITHER, FRACTION, LANES, Sample, Slope, mix};
 use crate::cache::Cache;
 use crate::gpu::{Environment, Generation};
 use crate::setup::{Blend, Depth, Paint, Texture};
-use crate::vram::{HEIGHT, MASK, PIXELS, VideoMemory, index, write};
+use crate::vram::{MASK, VideoMemory, WIDTH, index, write};
 use top_state::MemId;
 
 /// One pixel: fetch, test for transparency, colour, mix, write.
-fn plot(canvas: &mut Canvas<'_>, x: i32, y: i32, Sample(parts): Sample) {
-    let at = index(x as u32, y as u32);
+fn plot<const ROWS: usize>(canvas: &mut Canvas<'_, ROWS>, x: i32, y: i32, Sample(parts): Sample) {
+    let at = index::<ROWS>(x as u32, y as u32);
     let [red, green, blue, u, v] = parts.map(|part| (part >> FRACTION) as u8);
     let dither = if canvas.paint.dither {
         DITHER[(y & 3) as usize][(x & 3) as usize]
@@ -79,16 +79,16 @@ impl Numbers {
         self.below(2) == 0
     }
 
-    fn texture(&mut self) -> Texture {
+    fn texture(&mut self, rows: u32) -> Texture {
         Texture {
             depth: [Depth::Four, Depth::Eight, Depth::Direct][self.below(3) as usize],
-            page: (self.below(16) * 64, self.below(2) * 256),
-            palette: (self.below(64) * 16, self.below(HEIGHT as u32)),
+            page: (self.below(16) * 64, self.below(rows / 256) * 256),
+            palette: (self.below(64) * 16, self.below(rows)),
             modulated: self.flag(),
         }
     }
 
-    fn paint(&mut self) -> Paint {
+    fn paint(&mut self, rows: u32) -> Paint {
         let blends = [
             None,
             Some(Blend::Average),
@@ -97,7 +97,7 @@ impl Numbers {
             Some(Blend::AddQuarter),
         ];
         Paint {
-            texture: (self.below(4) != 0).then(|| self.texture()),
+            texture: (self.below(4) != 0).then(|| self.texture(rows)),
             blend: blends[self.below(5) as usize],
             dither: self.flag(),
         }
@@ -113,15 +113,25 @@ impl Numbers {
     }
 }
 
+const ID: MemId = MemId {
+    path: [2, 0, 0, 0],
+    key: 1,
+};
+
 #[test]
 fn a_row_equals_its_pixels_one_at_a_time() {
-    let id = MemId {
-        path: [2, 0, 0, 0],
-        key: 1,
-    };
+    compare([(); 2].map(|()| VideoMemory::new(ID)));
+}
+
+#[test]
+fn the_same_in_a_memory_of_1024_lines() {
+    compare([(); 2].map(|()| VideoMemory::tall(ID)));
+}
+
+fn compare<const ROWS: usize>(mut memories: [VideoMemory<ROWS>; 2]) {
+    let lines = ROWS as u32;
     let mut numbers = Numbers(5326);
-    let mut memories = [VideoMemory::new(id), VideoMemory::new(id)];
-    for at in 0..PIXELS {
+    for at in 0..WIDTH * ROWS {
         // Zero is transparent, so it has to be common.
         let value = if numbers.below(4) == 0 {
             0
@@ -134,12 +144,12 @@ fn a_row_equals_its_pixels_one_at_a_time() {
     }
     let mut caches = [Cache::COLD; 2];
     for case in 0..3000 {
-        let paint = numbers.paint();
+        let paint = numbers.paint(lines);
         let environment = Environment {
             draw_mode: 0,
             texture_window: if numbers.flag() { numbers.next() } else { 0 },
             area_first: 0,
-            area_last: 1023 | ((HEIGHT as u32 - 1) << 10),
+            area_last: 1023 | ((lines - 1) << 10),
             offset: 0,
             mask: numbers.below(4),
         };
@@ -151,7 +161,7 @@ fn a_row_equals_its_pixels_one_at_a_time() {
         let start = numbers.below(1024) as i32;
         let limit = if numbers.flag() { 8 } else { 400 };
         let columns = start..(start + numbers.below(limit) as i32).min(1024);
-        let y = numbers.below(HEIGHT as u32) as i32;
+        let y = numbers.below(lines) as i32;
         let sample = Sample([(); 5].map(|()| numbers.next() as i32));
         let slope = numbers.slope();
 

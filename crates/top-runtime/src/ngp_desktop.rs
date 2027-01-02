@@ -87,8 +87,8 @@ pub struct NgpLaunch {
 /// Saturday, 2000-01-01.
 pub const FIXED_CLOCK: ClockChoice = ClockChoice::Fixed(CivilTime::Y2000);
 
-/// A cartridge image as the Pocket starts it: geometry from the retail
-/// defaults and the hardware-measured flash timing (U-1354).
+/// A cartridge image as the Pocket starts it: geometry from the catalogue or
+/// the retail defaults, and the hardware-measured flash timing (U-1354).
 #[must_use]
 pub fn cartridge(image: Vec<u8>) -> Cartridge {
     Cartridge {

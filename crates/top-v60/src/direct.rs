@@ -115,6 +115,7 @@ impl V60 {
     /// the same levels. A step is right in both cases.
     pub fn run(&mut self, memory: &mut impl Direct, strobes: u64) -> u64 {
         let Self { state, turns, .. } = self;
+        let pins = state.pins(Kind::Read);
         let mut left = strobes;
         while left > 0 {
             state.begin();
@@ -123,7 +124,7 @@ impl V60 {
                 // Halted or stopped. Only an input or a reset ends that.
                 return strobes;
             }
-            let Some(cost) = state.transfer(memory, phase, left) else {
+            let Some(cost) = state.transfer(memory, phase, pins, left) else {
                 break;
             };
             left -= cost;
@@ -204,6 +205,7 @@ const fn plain(op: u8) -> bool {
 impl State {
     fn period(&self, memory: &mut impl Direct, most: u64) -> Option<Turn> {
         let mut state = *self;
+        let pins = state.pins(Kind::Read);
         let mut strobes = 0;
         let (mut named, mut simple, mut counter) = (0_u32, true, None);
         loop {
@@ -215,7 +217,7 @@ impl State {
             if phase.kind() == Some(Kind::Write) && !state.repeats(memory)? {
                 return None;
             }
-            strobes += state.transfer(memory, phase, most - strobes)?;
+            strobes += state.transfer(memory, phase, pins, most - strobes)?;
             let [byte, ..] = state.flight.bus.data.to_le_bytes();
             let id = byte & 31;
             match phase {
@@ -260,13 +262,21 @@ impl State {
         Some((held ^ bus.data) << (64 - 8 * u32::from(bus.bytes)) == 0)
     }
 
-    /// Complete the open transfer within `left` strobes and count them.
-    fn transfer(&mut self, memory: &mut impl Direct, phase: Phase, left: u64) -> Option<u64> {
+    /// Complete the open transfer within `left` strobes and count them. The
+    /// pins are those of memory. Every other kind is refused.
+    fn transfer(
+        &mut self,
+        memory: &mut impl Direct,
+        phase: Phase,
+        (width, mask): (u32, u32),
+        left: u64,
+    ) -> Option<u64> {
         let kind = phase.kind()?;
-        let (width, mask) = self.pins(kind);
         let bus = &mut self.flight.bus;
         let address = bus.address & mask;
-        let cost = u64::from((address % width + u32::from(bus.bytes)).div_ceil(width));
+        // The width is a power of two.
+        let last = (address & (width - 1)) + u32::from(bus.bytes) + width - 1;
+        let cost = u64::from(last >> width.trailing_zeros());
         if bus.done != 0 || cost > left {
             return None;
         }

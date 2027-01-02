@@ -1,6 +1,12 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Closed MD windows. Declined cycles publish the generic driver's Posted seam.
 //!
+//! A CPU without a cycle of its own does not end a window. The Z80 can be
+//! held in reset, and the 68000 can wait in STOP. Only a device change or the
+//! host ends either one, and both are fences of the window. The other CPU then
+//! has one turn up to that fence. The driver owns the wake and the clock of
+//! the sleeper.
+//!
 //! # Proved fast path for the native SVP board
 //!
 //! The DSP cannot drive CPU pins or touch CPU RAM. Between host effects
@@ -23,6 +29,8 @@
 use super::Responses;
 #[cfg(test)]
 use super::{CycleKind, Transaction};
+#[path = "play/ahead.rs"]
+pub(super) mod ahead;
 #[path = "play/kernel.rs"]
 mod kernel;
 use crate::profile::{Hooks, Stage};
@@ -36,6 +44,7 @@ use super::{
 use super::{FloorAudit, master_id};
 #[cfg(any(test, feature = "calendar-verify"))]
 use crate::md::MdPass;
+use ahead::{Ahead, Turn};
 
 #[inline]
 pub(super) fn admission_mutated(id: u8) -> bool {
@@ -68,7 +77,7 @@ fn lookahead_floor<const N: usize, const SLOT: usize>(
     peer: u64,
     horizon: u64,
 ) -> u64 {
-    if SLOT == 0 {
+    if SLOT == 0 || horizon == 0 {
         return horizon;
     }
     let record = &board.state.transactions[0];
@@ -190,12 +199,16 @@ pub(super) fn run<E: Devices<N>, X: Exec, const N: usize, const PBC: bool>(
         start_peer: at,
         grant: false,
         leave: false,
+        ahead: Ahead::default(),
     };
     let mut cpus = Cpus {
         main: runtime.island.main,
         sound: runtime.island.sound,
     };
     let mut inputs = Inputs::new(resets, &interrupts, busreq, at);
+    if context.board.state.mode[0] == Mode::Dormant {
+        Context::<E, X, N>::count(context.exec, "md.p2.main.stopped");
+    }
     let (progress, left) = context.run(&mut cpus, &mut inputs);
     runtime.active = context.active;
     if let Some(i) = left {
@@ -255,6 +268,7 @@ struct Context<'a, 'b, E, X: Exec, const N: usize> {
     start_peer: u64,
     grant: bool,
     leave: bool,
+    ahead: Ahead,
 }
 impl<E: Devices<N>, X: Exec, const N: usize> Context<'_, '_, E, X, N> {
     fn now(&self, cpus: &Cpus<'_>) -> [u64; 2] {
@@ -452,6 +466,194 @@ impl<E: Devices<N>, X: Exec, const N: usize> Context<'_, '_, E, X, N> {
         }
         false
     }
+    /// The bound of generic lookahead in this turn. A repeated Z80 cycle
+    /// must not read the 68000 record: it can already be a later one.
+    fn lookahead(&self) -> u64 {
+        if self.ahead.turn == Turn::Replay {
+            0
+        } else {
+            self.exec.target.min(self.board.state.host[0].at)
+        }
+    }
+    fn ahead_parts(&mut self) -> (&mut Ahead, ahead::Parts<'_, N>, &mut ahead::Reach) {
+        let slot = usize::from(SOUND);
+        (
+            &mut self.ahead,
+            ahead::Parts {
+                board: &mut *self.board,
+                undo: &mut self.facts.undo,
+                settled: &mut self.settled[slot],
+                effect: &mut self.effect_deadlines[slot],
+                last_commit: &mut self.exec.last_commit[slot],
+                irq_at: &mut self.exec.irq_at[slot],
+                boundaries: &mut self.exec.boundaries[slot * 2..slot * 2 + 2],
+            },
+            &mut self.scheduling.sound_reach,
+        )
+    }
+    /// The edge to which private Z80 cycles can go first, if that is worth a
+    /// saved state. Its own pending effect is no fence: a private write
+    /// completes in the kernel.
+    #[inline]
+    fn sound_reach(&mut self, sources: [(u64, bool); 2]) -> Option<u64> {
+        let (at, posted) = sources[1];
+        if posted
+            || self.ahead.paused
+            || self.board.svp
+            || self.board.state.mode[1] != Mode::Running
+        {
+            return None;
+        }
+        let fence = self.horizon.min(self.effect_deadlines[0]);
+        let reach = fence.min(at.saturating_add(self.scheduling.sound_reach.ticks()));
+        let near = sources[0].0.max(at).saturating_add(ahead::WORTH);
+        if reach <= near {
+            return None;
+        }
+        let record = &self.board.state.transactions[1];
+        let private =
+            record.phase() == RecordPhase::Idle || self.facts.route(record.req()).is_some();
+        (private && self.scheduling.sound_reach.take_chance()).then_some(reach)
+    }
+    /// Return the Z80 to the 68000's side of `edge`. Every cycle it has
+    /// started must be before it.
+    #[inline(never)]
+    fn return_sound(
+        &mut self,
+        cpus: &mut Cpus<'_>,
+        main: top_m68000::Inputs,
+        now: &mut [u64; 2],
+        edge: u64,
+    ) {
+        let Some(reach) = self.ahead.reach() else {
+            return;
+        };
+        if edge >= reach.min(cpus.sound.now()) {
+            self.keep_sound();
+            return;
+        }
+        Self::count(self.exec, "md.p2.sound.returns");
+        let (ahead, mut parts, reach) = self.ahead_parts();
+        let Some((from, sound)) = ahead.restore(&mut parts, cpus, reach) else {
+            return;
+        };
+        now[1] = from;
+        if edge > from {
+            self.ahead.turn = Turn::Replay;
+            let lookahead = core::mem::take(&mut self.facts.lookahead);
+            let leave = self.leave;
+            let inputs = Inputs { main, sound };
+            self.slice::<1>(cpus, &inputs, now, edge, [(NEVER, false), (from, false)]);
+            self.leave = leave;
+            self.facts.lookahead = lookahead;
+            self.ahead.turn = Turn::Ordered;
+        }
+    }
+    #[inline]
+    fn keep_sound(&mut self) {
+        self.ahead
+            .keep(&mut self.facts.undo, &mut self.scheduling.sound_reach);
+    }
+    /// The last edge at which the 68000 used something outside the window's
+    /// private stores, when its turn ends the window. The Z80 comes first
+    /// before a waiting request, and on the same edge before a granted one.
+    fn leaving_edge(&self, cpus: &Cpus<'_>) -> u64 {
+        let record = &self.board.state.transactions[0];
+        match record.phase() {
+            RecordPhase::Posted => record.req().request.edge.max(self.cut.at),
+            RecordPhase::Granted | RecordPhase::Effected => record.timing().grant + 1,
+            RecordPhase::Idle => cpus.main.now().max(self.cut.at),
+        }
+    }
+    /// The 68000 ends the window: the Z80 may be past the edge of its turn.
+    #[inline]
+    fn leave_sound(&mut self, cpus: &mut Cpus<'_>, main: top_m68000::Inputs, now: &mut [u64; 2]) {
+        if self.ahead.live() {
+            let edge = self.leaving_edge(cpus);
+            self.return_sound(cpus, main, now, edge);
+        }
+    }
+    /// The Z80 goes ahead to the fence, or to the 68000 when that is near.
+    #[inline]
+    fn sound_turn(
+        &mut self,
+        cpus: &mut Cpus<'_>,
+        inputs: &Inputs,
+        now: &mut [u64; 2],
+        bound: u64,
+        sources: [(u64, bool); 2],
+    ) -> Stop {
+        let Some(reach) = self.sound_reach(sources) else {
+            self.ahead.paused = false;
+            return self.slice::<1>(cpus, inputs, now, bound, sources);
+        };
+        Self::count(self.exec, "md.p2.sound.ahead");
+        let (ahead, mut parts, _) = self.ahead_parts();
+        ahead.save(&mut parts, cpus, inputs.sound, now[1], reach);
+        self.ahead.turn = Turn::Ahead;
+        let sources = [(NEVER, false), sources[1]];
+        let stop = self.slice::<1>(cpus, inputs, now, reach, sources);
+        self.ahead.turn = Turn::Ordered;
+        stop
+    }
+    #[cfg(feature = "x32-bench")]
+    fn count_fence(&mut self, horizon: u64) {
+        if self.horizon < self.exec.target
+            && self.horizon < self.effect_deadlines[0].min(self.effect_deadlines[1])
+            && self.horizon < self.device_deadline.unwrap_or(NEVER)
+        {
+            self.exec.structural(crate::structural::Record::Count(
+                "md.p2.leave.retained_cpu_horizon",
+                1,
+            ));
+        }
+        self.exec.structural(crate::structural::Record::Count(
+            if horizon == self.exec.target {
+                "md.play.leave.target"
+            } else if self.effect_deadlines[..2].contains(&horizon) {
+                "md.play.leave.effect"
+            } else {
+                "md.play.leave.change"
+            },
+            1,
+        ));
+    }
+    /// A 68000 access to these ports cannot reach the Z80 or its bus. It can
+    /// still move a fence, so the caller compares them afterwards.
+    fn effect_spares_sound(&self, edge: u64) -> bool {
+        self.effect_deadlines[0] == edge
+            && self.effect_deadlines[1] != edge
+            && matches!(
+                self.board.state.route(0).target,
+                super::Target::VdpData
+                    | super::Target::VdpStatus
+                    | super::Target::VdpCounter
+                    | super::Target::Io
+                    | super::Target::Version
+            )
+    }
+    /// A device change, also under a Z80 that is ahead.
+    fn ordered_effects(
+        &mut self,
+        cpus: &mut Cpus<'_>,
+        inputs: &mut Inputs,
+        now: &mut [u64; 2],
+        edge: u64,
+    ) -> bool {
+        if !self.ahead.live() || !self.effect_spares_sound(edge) {
+            self.return_sound(cpus, inputs.main, now, edge);
+            return self.device_effects(cpus, inputs, edge);
+        }
+        let before = (inputs.main, inputs.sound);
+        let admitted = self.device_effects(cpus, inputs, edge);
+        if !admitted
+            || inputs.sound != before.1
+            || self.ahead.reach().is_some_and(|reach| self.horizon < reach)
+        {
+            self.return_sound(cpus, before.0, now, edge);
+        }
+        admitted
+    }
     fn run(&mut self, cpus: &mut Cpus<'_>, inputs: &mut Inputs) -> (bool, Option<usize>) {
         let mut progress = false;
         let mut now = self.now(cpus);
@@ -463,6 +665,9 @@ impl<E: Devices<N>, X: Exec, const N: usize> Context<'_, '_, E, X, N> {
             let sources = self.sources(now);
             #[cfg(any(test, feature = "calendar-verify"))]
             self.assert_sources(cpus, sources);
+            if self.ahead.live() && sources[0].0 >= sources[1].0 {
+                self.keep_sound();
+            }
             let i = usize::from((sources[1], priority[1]) < (sources[0], priority[0]));
             #[cfg(test)]
             let i = tests::mutated_tie(sources, i);
@@ -484,33 +689,16 @@ impl<E: Devices<N>, X: Exec, const N: usize> Context<'_, '_, E, X, N> {
                 if horizon < self.horizon {
                     *self.at = horizon;
                     progress = true;
-                    if self.local_effects(horizon) || self.device_effects(cpus, inputs, horizon) {
+                    if self.local_effects(horizon)
+                        || self.ordered_effects(cpus, inputs, &mut now, horizon)
+                    {
                         now = self.now(cpus);
                         continue;
                     }
                     return (progress, None);
                 }
                 #[cfg(feature = "x32-bench")]
-                if self.horizon < self.exec.target
-                    && self.horizon < self.effect_deadlines[0].min(self.effect_deadlines[1])
-                    && self.horizon < self.device_deadline.unwrap_or(NEVER)
-                {
-                    self.exec.structural(crate::structural::Record::Count(
-                        "md.p2.leave.retained_cpu_horizon",
-                        1,
-                    ));
-                }
-                #[cfg(feature = "x32-bench")]
-                self.exec.structural(crate::structural::Record::Count(
-                    if horizon == self.exec.target {
-                        "md.play.leave.target"
-                    } else if self.effect_deadlines[..2].contains(&horizon) {
-                        "md.play.leave.effect"
-                    } else {
-                        "md.play.leave.change"
-                    },
-                    1,
-                ));
+                self.count_fence(horizon);
                 return (progress, None);
             }
             let bound = if sources[i].1 || sources[i ^ 1].0 <= at {
@@ -524,10 +712,11 @@ impl<E: Devices<N>, X: Exec, const N: usize> Context<'_, '_, E, X, N> {
             let stop = if i == 0 {
                 self.slice::<0>(cpus, inputs, &mut now, bound, sources)
             } else {
-                self.slice::<1>(cpus, inputs, &mut now, bound, sources)
+                self.sound_turn(cpus, inputs, &mut now, bound, sources)
             };
             progress = true;
             if self.leave {
+                self.leave_sound(cpus, inputs.main, &mut now);
                 return (progress, Some(i));
             }
             let record = &self.board.state.transactions[i];
@@ -550,17 +739,14 @@ impl<E: Devices<N>, X: Exec, const N: usize> Context<'_, '_, E, X, N> {
                     },
                     1,
                 ));
+                self.leave_sound(cpus, inputs.main, &mut now);
                 return (progress, Some(i));
             }
         }
     }
     #[cfg(any(test, feature = "calendar-verify"))]
     fn lookahead_horizon<const SLOT: usize>(&self, now: [u64; 2]) -> u64 {
-        lookahead_floor::<N, SLOT>(
-            self.board,
-            now[SLOT ^ 1],
-            self.exec.target.min(self.board.state.host[0].at),
-        )
+        lookahead_floor::<N, SLOT>(self.board, now[SLOT ^ 1], self.lookahead())
     }
     #[cfg(any(test, feature = "calendar-verify"))]
     fn assert_horizon<const SLOT: usize>(&mut self, cpus: &mut Cpus<'_>, horizon: u64) {
@@ -584,11 +770,14 @@ impl<E: Devices<N>, X: Exec, const N: usize> Context<'_, '_, E, X, N> {
                 decode: self.decode,
                 effect_deadlines: *self.effect_deadlines,
             };
-            assert_eq!(
-                horizon,
-                reference.effect_horizon(SLOT, self.horizon),
-                "play lookahead floor"
-            );
+            let floor = reference.effect_horizon(SLOT, self.horizon);
+            if reference.island.board.state.mode[SLOT ^ 1] == Mode::Dormant {
+                // The driver also counts the sleep up to the next device
+                // change. The window does not need that: its bound is there.
+                assert!(horizon <= floor, "play lookahead floor of a sleeper");
+            } else {
+                assert_eq!(horizon, floor, "play lookahead floor");
+            }
         }
     }
     #[inline]
@@ -605,7 +794,9 @@ impl<E: Devices<N>, X: Exec, const N: usize> Context<'_, '_, E, X, N> {
         #[cfg(any(test, feature = "calendar-verify"))]
         {
             let horizon = self.lookahead_horizon::<SLOT>(*now);
-            self.assert_horizon::<SLOT>(cpus, horizon);
+            if self.ahead.turn != Turn::Replay {
+                self.assert_horizon::<SLOT>(cpus, horizon);
+            }
             self.facts.effect_horizon = horizon;
         }
         self.cut = kernel::Cut {
@@ -650,6 +841,15 @@ impl<E: Devices<N>, X: Exec, const N: usize> Context<'_, '_, E, X, N> {
             cpus.sound.now()
         };
         now[SLOT] = end.max(*self.at);
+        if SLOT == 1 && self.ahead.turn == Turn::Ahead {
+            // HALT repeats its sample in the ordered turn, like a request.
+            self.ahead.paused |= stop == Stop::Dormant;
+            if self.ahead.paused {
+                self.settled[1] = self.settled[1].max(end.min(self.cut.bound));
+                self.board.state.mode[1] = Mode::Running;
+                return Stop::Bound;
+            }
+        }
         if stop != Stop::Bound || end >= self.cut.bound {
             self.settled[SLOT] = self.cut.bound;
         }
@@ -730,11 +930,7 @@ impl<E: Devices<N>, X: Exec, const N: usize> Context<'_, '_, E, X, N> {
         let mut sources = [(NEVER, false); N];
         sources[SLOT] = (self.cut.at, false);
         sources[SLOT ^ 1] = (self.start_peer, false);
-        let horizon = lookahead_floor::<N, SLOT>(
-            self.board,
-            self.cut.peer,
-            self.exec.target.min(self.board.state.host[0].at),
-        );
+        let horizon = lookahead_floor::<N, SLOT>(self.board, self.cut.peer, self.lookahead());
         let mut port = Port {
             board: self.board,
             extension: DeviceResponses::<_, N, false>(self.extension),
@@ -1075,6 +1271,16 @@ impl<E: Devices<N>, X: Exec, const N: usize> Context<'_, '_, E, X, N> {
         let hooks = self.exec.exec.hooks();
         let _scope = hooks.scope(Stage::Scheduler);
         hooks.work(Stage::Scheduler, 1);
+        if SLOT == 1 && self.ahead.turn == Turn::Ahead {
+            let route = self.facts.route(req);
+            if route.is_none() || self.facts.undo.full() {
+                // Not published: the ordered turn repeats the request.
+                self.ahead.paused = true;
+                return Access::Posted;
+            }
+            #[cfg(not(any(test, feature = "calendar-verify", feature = "x32-bench")))]
+            return self.kernel_cycle::<SLOT>(req, route, false);
+        }
         #[cfg(any(test, feature = "calendar-verify"))]
         let oracle_state = (!E::HAS_CD_WORD_RAM).then(|| {
             let prefix = (
@@ -1262,6 +1468,9 @@ mod tests {
     pub(super) static P2_MUTANT:Cell<u8> = const {Cell::new(255)};
     static P2_HITS:Cell<u16> = const {Cell::new(0)};
     static LEAVE:Cell<u8> = const {Cell::new(255)}; }
+    const SOUND_AHEAD: u16 = 4096;
+    const SOUND_RETURNS: u16 = 8192;
+    const MAIN_STOPPED: u16 = 16384;
     std::thread_local! {
         static SVP_EFFECTS: Cell<[Option<top_bus::Timing>; 5]> = const { Cell::new([None; 5]) };
     }
@@ -1289,6 +1498,9 @@ mod tests {
             "md.p2.device.vdp_status" => 512,
             "md.p2.device.hv" => 1024,
             "md.p2.device.pad" => 2048,
+            "md.p2.sound.ahead" => SOUND_AHEAD,
+            "md.p2.sound.returns" => SOUND_RETURNS,
+            "md.p2.main.stopped" => MAIN_STOPPED,
             _ => 0,
         };
         P2_HITS.set(P2_HITS.get() | bit);
@@ -1489,6 +1701,7 @@ mod tests {
             start_peer: cut.peer,
             grant: false,
             leave: false,
+            ahead: Ahead::default(),
         };
         let mut port = PlayPort::<Fixture, Play, 2, SLOT> {
             context: &mut context,
@@ -1584,6 +1797,7 @@ mod tests {
                 start_peer: 45,
                 grant: false,
                 leave: false,
+                ahead: Ahead::default(),
             };
             let mut cpus = Cpus {
                 main: r.island.main,
@@ -2003,6 +2217,28 @@ mod tests {
                         .all(|(_, (_, bad))| !bad)
                 );
                 admission_mutant_fails(r, u8::try_from(guard).unwrap());
+            });
+        }
+    }
+    #[test]
+    fn only_a_settled_stop_of_the_68000_is_admitted() {
+        type Change = fn(&mut Runtime<'_, '_, Fixture, Play, 2>);
+        let refused: [Change; 6] = [
+            |r| r.active |= 1,
+            |r| r.island.board.state.mode[1] = Mode::Waiting,
+            |r| r.island.board.state.awaiting_release[0] = true,
+            |r| r.island.board.state.transactions[0] = Transaction::posted(CycleReq::default()),
+            |r| r.island.board.state.main_wake = Some(42),
+            |r| r.island.board.svp = true,
+        ];
+        for (case, change) in refused.into_iter().enumerate() {
+            fixture(|r| {
+                r.island.board.state.mode[0] = Mode::Dormant;
+                r.active &= !1;
+                assert_eq!(r.play_at(), r.now(1), "the live CPU gives the edge");
+                assert!(r.play_admit(1000), "a settled stop");
+                change(r);
+                assert!(!r.play_admit(1000), "case {case}");
             });
         }
     }
@@ -2823,6 +3059,214 @@ mod tests {
             );
         }
     }
+    /// The 68000 counts in work RAM for some lines and then runs `tail`.
+    fn counting_cartridge(
+        z80: &[u8],
+        tail: impl Fn(&mut alloc::vec::Vec<u8>),
+    ) -> alloc::vec::Vec<u8> {
+        let mut rom = support::header();
+        support::sound_boot(&mut rom, z80);
+        let start = rom.len();
+        // MOVE.W #$40,D7 / ADDQ.W #1,$FF0000 / DBRA D7
+        support::emit(&mut rom, &[0x3e3c, 0x40, 0x5279, 0x00ff, 0, 0x51cf, 0xfff8]);
+        tail(&mut rom);
+        let back = start.wrapping_sub(rom.len() + 2);
+        let [low, high, ..] = back.to_le_bytes();
+        support::emit(&mut rom, &[0x6000, u16::from_le_bytes([low, high])]);
+        rom
+    }
+    /// Private cycles, and a bank read and a YM write in each 32nd turn.
+    const SHARED_SOUND: [u8; 29] = [
+        0x31, 0, 0x1f, 0x21, 0, 0x10, 0x34, 0x23, 0x7c, 0xe6, 0x17, 0xf6, 0x10, 0x67, 0xe5, 0xc1,
+        0x7d, 0xe6, 0x1f, 0x20, 0xf1, 0x3a, 0, 0x80, 0x32, 0, 0x40, 0x18, 0xe9,
+    ];
+    /// The 68000 writes the VDP, takes the bus and reads a byte of sound RAM.
+    fn shared_sound_cartridge(z80: &[u8]) -> alloc::vec::Vec<u8> {
+        counting_cartridge(z80, |rom| {
+            support::write(rom, 0xc0_0004, 0x4000, true);
+            support::write(rom, 0xc0_0004, 0, true);
+            support::write(rom, 0xc0_0000, 0x1234, true);
+            support::write(rom, 0xa1_1100, 0x100, true);
+            // Wait for the bus, then MOVE.B $A01000,$FF0002.
+            support::emit(rom, &[0x3039, 0x00a1, 0x1100, 0x0800, 8, 0x66f4]);
+            support::emit(rom, &[0x13f9, 0x00a0, 0x1000, 0x00ff, 2]);
+            support::write(rom, 0xa1_1100, 0, true);
+        })
+    }
+    /// The same Z80 program under a 68000 that counts, and then stops until
+    /// the next horizontal (each 33rd line) or vertical interrupt.
+    fn stopping_cartridge() -> alloc::vec::Vec<u8> {
+        let mut rom = counting_cartridge(&SHARED_SOUND, |rom| {
+            for register in [0x8014, 0x8174, 0x8a20, 0x8c81] {
+                support::write(rom, 0xc0_0004, register, true);
+            }
+            // MOVE #$2000,SR / STOP #$2000 / ADDQ.W #1,$FF0004
+            support::emit(rom, &[0x46fc, 0x2000, 0x4e72, 0x2000, 0x5279, 0x00ff, 4]);
+        });
+        // Levels 4 and 6 go to an RTE.
+        for vector in [0x70, 0x78] {
+            rom[vector + 3] = 0xf0;
+        }
+        rom[0xf0..0xf2].copy_from_slice(&[0x4e, 0x73]);
+        rom
+    }
+    fn play_agrees(rom: &[u8], cuts: impl Iterator<Item = u64>) -> crate::System<crate::Md> {
+        let mut play = support::machine(Board::EARLY_NTSC, rom, 1);
+        let mut exact = support::machine(Board::EARLY_NTSC, rom, 2);
+        let mut reference = Inspect::trace(Silent, TableKind::Exact);
+        for tick in cuts {
+            let cut = Time::md(tick);
+            assert_eq!(
+                captured(&mut play, &mut Play, cut),
+                captured(&mut exact, &mut reference, cut),
+                "output at {tick}"
+            );
+            assert_eq!(hash(&mut play), hash(&mut exact), "state at {tick}");
+        }
+        play
+    }
+
+    #[test]
+    fn z80_ahead_matches_exact_when_it_is_kept_and_when_it_returns() {
+        let rom = shared_sound_cartridge(&SHARED_SOUND);
+        for step in [4_999, 97_001] {
+            P2_HITS.set(0);
+            play_agrees(&rom, (1..).map(|n| n * step).take_while(|&at| at < 900_000));
+            let hits = P2_HITS.get();
+            assert_ne!(hits & SOUND_AHEAD, 0, "step {step}");
+            assert_ne!(hits & SOUND_RETURNS, 0, "step {step}");
+        }
+    }
+
+    #[test]
+    fn a_return_of_the_z80_restores_its_index_and_shadow_registers() {
+        // LD SP,$1F00 / LD IX,$1000 / LD IY,$1100, and then for ever:
+        // INC IX / DEC IY / EX AF,AF' / ADD A,3 / EXX / INC BC / INC DE /
+        // INC HL / LD I,A / PUSH IX / PUSH HL / POP HL / POP IX.
+        // Each turn changes the registers in private cycles only, so a value
+        // that a return leaves behind is counted twice.
+        let z80 = [
+            0x31, 0, 0x1f, 0xdd, 0x21, 0, 0x10, 0xfd, 0x21, 0, 0x11, 0xdd, 0x23, 0xfd, 0x2b, 0x08,
+            0xc6, 3, 0xd9, 0x03, 0x13, 0x23, 0xed, 0x47, 0xdd, 0xe5, 0xe5, 0xe1, 0xdd, 0xe1, 0x18,
+            0xeb,
+        ];
+        let rom = shared_sound_cartridge(&z80);
+        for step in [4_999, 97_001] {
+            P2_HITS.set(0);
+            let play = play_agrees(&rom, (1..).map(|n| n * step).take_while(|&at| at < 900_000));
+            assert_ne!(P2_HITS.get() & SOUND_RETURNS, 0, "step {step}");
+            // The high byte of IX on the stack.
+            assert_ne!(play.machine.sys.island.board.sound.bytes()[0x1eff], 0);
+        }
+    }
+
+    #[test]
+    fn z80_ahead_can_stop_at_any_cut_and_resume_in_both_policies() {
+        let rom = shared_sound_cartridge(&SHARED_SOUND);
+        let start = 400_000;
+        let mut source = support::machine(Board::EARLY_NTSC, &rom, 1);
+        captured(&mut source, &mut Play, Time::md(start));
+        let mut anchor = source.slot();
+        source.save(&mut anchor).unwrap();
+        P2_HITS.set(0);
+        for cut in (start + 1_100..start + 62_000).step_by(1_009) {
+            let mut play = support::machine(Board::EARLY_NTSC, &rom, 2);
+            let mut exact = support::machine(Board::EARLY_NTSC, &rom, 3);
+            play.load(&mut anchor).unwrap();
+            exact.load(&mut anchor).unwrap();
+            let mut reference = Inspect::trace(Silent, TableKind::Exact);
+            assert_eq!(
+                captured(&mut play, &mut Play, Time::md(cut)),
+                captured(&mut exact, &mut reference, Time::md(cut)),
+                "output at {cut}"
+            );
+            assert_eq!(hash(&mut play), hash(&mut exact), "state at {cut}");
+            let mut saved = play.slot();
+            play.save(&mut saved).unwrap();
+            exact.load(&mut saved).unwrap();
+            play.load(&mut saved).unwrap();
+            let end = Time::md(cut + 3_001);
+            assert_eq!(
+                captured(&mut play, &mut Play, end),
+                captured(&mut exact, &mut reference, end),
+                "output after {cut}"
+            );
+            assert_eq!(hash(&mut play), hash(&mut exact), "state after {cut}");
+        }
+        assert_eq!(
+            P2_HITS.get() & (SOUND_AHEAD | SOUND_RETURNS),
+            SOUND_AHEAD | SOUND_RETURNS
+        );
+    }
+
+    #[test]
+    fn z80_ahead_halts_in_time_order_and_wakes_by_reset() {
+        // LD HL,$1000 / LD B,10 / INC (HL) / DJNZ / HALT
+        let rom = counting_cartridge(&[0x21, 0, 0x10, 0x06, 10, 0x34, 0x10, 0xfd, 0x76], |rom| {
+            support::write(rom, 0xa1_1200, 0, true);
+            support::emit(rom, &[0x4e71; 16]);
+            support::write(rom, 0xa1_1200, 0x100, true);
+        });
+        P2_HITS.set(0);
+        let play = play_agrees(&rom, (1..160).map(|n| n * 4_999));
+        assert_ne!(P2_HITS.get() & SOUND_AHEAD, 0);
+        assert!(play.machine.sys.island.board.sound.bytes()[0x1000] > 10);
+    }
+
+    #[test]
+    fn z80_ahead_takes_the_vertical_interrupt_in_time_order() {
+        // LD SP,$1F00 / IM 1 / EI / HALT / LD HL,$1000 / LD B,$20 /
+        // INC (HL) / INC HL / DJNZ / JR to HALT. The handler is EI / RET.
+        let mut z80 = [0; 0x3a];
+        z80[..18].copy_from_slice(&[
+            0x31, 0, 0x1f, 0xed, 0x56, 0xfb, 0x76, 0x21, 0, 0x10, 0x06, 0x20, 0x34, 0x23, 0x10,
+            0xfc, 0x18, 0xf4,
+        ]);
+        z80[0x38..].copy_from_slice(&[0xfb, 0xc9]);
+        let rom = counting_cartridge(&z80, |_| ());
+        let play = play_agrees(&rom, (1..13).map(|n| n * 233_333));
+        assert_ne!(play.machine.sys.island.board.sound.bytes()[0x1000], 0);
+    }
+    #[test]
+    fn z80_keeps_its_window_while_the_68000_is_stopped() {
+        let rom = stopping_cartridge();
+        for step in [10_007, 97_001] {
+            P2_HITS.set(0);
+            let play = play_agrees(
+                &rom,
+                (1..).map(|n| n * step).take_while(|&at| at < 1_500_000),
+            );
+            assert_ne!(P2_HITS.get() & MAIN_STOPPED, 0, "step {step}");
+            let work = play.machine.sys.island.board.work.bytes();
+            assert!(work[5] > 1, "the interrupts end each stop: {}", work[5]);
+        }
+    }
+
+    #[test]
+    fn a_stopped_68000_resumes_in_either_policy() {
+        let rom = stopping_cartridge();
+        let mut source = support::machine(Board::EARLY_NTSC, &rom, 1);
+        let mut play = support::machine(Board::EARLY_NTSC, &rom, 2);
+        let mut exact = support::machine(Board::EARLY_NTSC, &rom, 3);
+        let mut reference = Inspect::trace(Silent, TableKind::Exact);
+        let mut asleep = 0;
+        for cut in (700_000..1_100_000).step_by(33_331) {
+            captured(&mut source, &mut Play, Time::md(cut));
+            asleep += u32::from(source.machine.sys.island.board.state.mode[0] == Mode::Dormant);
+            let mut saved = source.slot();
+            source.save(&mut saved).unwrap();
+            play.load(&mut saved).unwrap();
+            exact.load(&mut saved).unwrap();
+            let end = Time::md(cut + 23_003);
+            assert_eq!(
+                captured(&mut play, &mut Play, end),
+                captured(&mut exact, &mut reference, end),
+                "output after {cut}"
+            );
+            assert_eq!(hash(&mut play), hash(&mut exact), "state after {cut}");
+        }
+        assert!(asleep > 2, "cuts inside a stop: {asleep}");
+    }
     fn device_cartridge() -> alloc::vec::Vec<u8> {
         let mut rom = support::header();
         support::sound_boot(
@@ -2885,12 +3329,16 @@ mod tests {
                         timings.push(record.timing());
                     }
                 }
-                if seen == 255 && P2_HITS.get() == 4095 {
+                if seen == 255 && P2_HITS.get() & 4095 == 4095 {
                     break;
                 }
             }
             assert_eq!(seen, 255, "carried device milestones reverse={reverse}");
-            assert_eq!(P2_HITS.get(), 4095, "P2 path coverage reverse={reverse}");
+            assert_eq!(
+                P2_HITS.get() & 4095,
+                4095,
+                "P2 path coverage reverse={reverse}"
+            );
             for timing in timings {
                 let mut cuts = alloc::vec![
                     timing.grant,

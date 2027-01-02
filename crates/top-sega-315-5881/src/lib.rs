@@ -50,8 +50,12 @@
 //!
 //! ## Behaviour and quirks
 //!
-//! 1. Two output bytes make one word, the first in the low half. Hosts with
-//!    big-endian processors swap it \[1,2]. `single-source`.
+//! 1. Two output bytes make one word, the first in the high half, as in a
+//!    source word. NAOMI and ST-V both get it in this order \[2,3]. The value
+//!    that `do_decrypt` of \[1] returns has the halves the other way round.
+//!    Power Stone on NAOMI unpacks such a stream and starts it again when a tag
+//!    in it is wrong: with this order all the tags of its 0xACB0 bytes are
+//!    right (`observed`).
 //! 2. A block starts at a word of the source. What is left of the last word
 //!    of the block before it is skipped. \[1] states the same rule through a
 //!    count of remaining bits. After a compressed block and then a plain one
@@ -85,6 +89,9 @@
 //! - \[2] Flycast fca27f0acddac84e997ecf4bfb2e6e12a8df8ecc,
 //!   `core/hw/naomi/decrypt.cpp:640–816` and `naomi_cart.cpp:1040–1113`. The
 //!   same work as \[1], with the byte order of NAOMI.
+//! - \[3] MAME, the same commit, `src/mame/sega/naomim2.cpp:145–152`,
+//!   `naomibd.cpp:145–161` and `stv.cpp:345–364`: what each host makes of the
+//!   output bytes.
 
 #![no_std]
 #![forbid(unsafe_code)]
@@ -149,7 +156,7 @@ pub struct State {
     /// Bytes left in the block.
     remaining: u32,
     /// First half of the next output word.
-    low: Option<u8>,
+    first: Option<u8>,
     /// The line being written. The other one is the line above.
     line: bool,
     lines: [[u8; LINE]; 2],
@@ -167,7 +174,7 @@ pod_struct!(State {
     9 => width: u16 => 1..513,
     10 => column: u16 => 0..512,
     11 => remaining: u32 => 0..131_073,
-    12 => low: Option<u8>,
+    12 => first: Option<u8>,
     13 => line: bool,
     14 => lines: [[u8; LINE]; 2],
 });
@@ -194,7 +201,7 @@ impl State {
             width: 1,
             column: 0,
             remaining: 0,
-            low: None,
+            first: None,
             line: false,
             lines: [[0; LINE]; 2],
         }
@@ -401,9 +408,9 @@ impl Sega315_5881 {
                     return None;
                 }
                 Step::Silent => {}
-                Step::Byte(byte) => match self.state.low.take() {
-                    None => self.state.low = Some(byte),
-                    Some(low) => return Some(u16::from_le_bytes([low, byte])),
+                Step::Byte(byte) => match self.state.first.take() {
+                    None => self.state.first = Some(byte),
+                    Some(first) => return Some(u16::from_be_bytes([first, byte])),
                 },
             }
         }
