@@ -1,6 +1,6 @@
 # Action name, continuation revision, comma-separated Cond values
 # behaviour_rev <revision> [<new digest> <same-continuation reason>]
-behaviour_rev 2 7cb746edd1488ca9 RE-NG-18a (#4947) samples registers only for PC breakpoint observers. Execution, timing and saved continuations are unchanged.
+behaviour_rev 2 ba5458389c3f4635 run_polling has a margin (#5419): the last whole iteration it retires can end before the bound. run passes through the same code with no polling. Execution, timing, saved fields and continuations are unchanged.
 AbcdPreStep1Idle 2 Next
 AbcdPreStep2ReadByte 2 Next
 AbcdPreStep3ReadByte 2 Next
