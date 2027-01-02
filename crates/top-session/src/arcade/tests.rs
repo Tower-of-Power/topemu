@@ -413,7 +413,7 @@ fn skate_stick_and_police_car_are_devices_of_the_first_port() {
 
 #[test]
 fn a_monitor_on_its_side_is_taller_than_wide() {
-    use top_core::arcade::ScreenOrientation::{Rot90, Rot270};
+    use top_core::arcade::ScreenOrientation::{Rot0, Rot90, Rot270};
 
     for (name, turn, shape) in [
         ("19xx", Rot90, ratio(3, 4)),
@@ -428,10 +428,10 @@ fn a_monitor_on_its_side_is_taller_than_wide() {
         let driver = REGISTRY.game(name).unwrap().driver;
         let visible = driver.screen.visible;
         assert_eq!(driver.screen.orientation, turn, "{name}");
-        let seen = picture_aspect(driver.board_id, visible.height, visible.width);
+        let seen = picture_aspect(driver.board_id, turn, visible.height, visible.width);
         assert_eq!(seen, shape, "{name}");
     }
-    assert_eq!(picture_aspect(BoardId::Cps2, 384, 224), ratio(4, 3));
+    assert_eq!(picture_aspect(BoardId::Cps2, Rot0, 384, 224), ratio(4, 3));
 }
 
 #[test]
