@@ -56,12 +56,11 @@ use top_bus::{CycleKind, Observer, ProbeEvent, Size, av::Retain};
 use top_core::{Exec, Execution, Inspect, Rewind, RuleMatch, RunFault, run::StopPlan};
 use top_psx::{Access as Reach, Region, decode as region, translate};
 use top_r3000::{Bus, BusFault, Op, Step, Width, Word, decode};
-use top_state::{MemBlock, StateError};
+use top_state::StateError;
 use top_time::Time;
 
 use crate::{
-    Board, CommonBoard, Machine, Psx,
-    endpoint::{Endpoint, Window},
+    Board, Machine, Psx,
     machine::Halt,
     run::{execute, is_live},
 };
@@ -78,6 +77,7 @@ pub struct Sinks<O> {
 }
 
 pub use top_disc::mode2;
+pub use top_psx::inspect::{Space, storage};
 pub use top_r3000::{Disassembly, Load, REGISTER_NAMES, Word as InstructionWord};
 
 /// A transfer between the host interface and the CD sub-CPU.
@@ -111,21 +111,6 @@ pub const ENTRY_REGISTERS: [u32; 6] = [
 /// `ra`, which has the return address.
 const RETURN_ADDRESS: u8 = 31;
 
-/// A memory of the console.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum Space {
-    /// Main RAM, 2 MiB.
-    Ram,
-    /// The 1 KiB inside the processor package.
-    Scratchpad,
-    /// The firmware ROM, 512 KiB.
-    Firmware,
-    /// Memory of the graphics chip, 1 MiB, low byte first.
-    Video,
-    /// Memory of the sound chip, 512 KiB, low byte first.
-    Sound,
-}
-
 /// A register that a debugger can change.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Register {
@@ -139,21 +124,6 @@ pub enum Register {
     Status,
     /// Coprocessor 0, register 13. Only the two software requests change.
     Cause,
-}
-
-/// The memory behind an address of the processor, and the offset in it. The
-/// size that the program gave the RAM window plays no part.
-#[must_use]
-pub const fn storage(address: u32) -> Option<(Space, u32)> {
-    let Reach::Bus { physical, .. } = translate(address) else {
-        return None;
-    };
-    match region(physical) {
-        Region::Ram(offset) => Some((Space::Ram, offset)),
-        Region::Scratchpad(offset) => Some((Space::Scratchpad, offset)),
-        Region::Firmware(offset) => Some((Space::Firmware, offset)),
-        _ => None,
-    }
 }
 
 /// One address for everything that reaches the same byte: the physical one,
@@ -289,51 +259,6 @@ impl Bus for Watched<'_> {
     }
 }
 
-impl<E: Endpoint> CommonBoard<E> {
-    /// Read-only sound registers and decoder state.
-    #[must_use]
-    pub const fn spu(&self) -> &top_psx_spu::Spu {
-        &self.spu
-    }
-
-    /// The contents of a memory.
-    #[must_use]
-    pub fn memory(&self, space: Space) -> &[u8] {
-        match space {
-            Space::Ram => self.ram(),
-            Space::Scratchpad => self.scratchpad(),
-            Space::Firmware => self.firmware(),
-            Space::Video => self.video_memory.block().bytes(),
-            Space::Sound => self.sound_memory.block().bytes(),
-        }
-    }
-
-    fn block_mut(&mut self, space: Space) -> Option<&mut MemBlock> {
-        match space {
-            Space::Ram => Some(&mut self.ram),
-            Space::Scratchpad => Some(&mut self.scratchpad),
-            Space::Firmware => None,
-            Space::Video => Some(self.video_memory.block_mut()),
-            Space::Sound => Some(self.sound_memory.block_mut()),
-        }
-    }
-
-    /// The byte at an address of the processor. `None` where a read would
-    /// reach nothing, or a device that has no byte to show. RAM and the program
-    /// ROM are where a console has them.
-    #[must_use]
-    pub fn peek(&self, address: u32) -> Option<u8> {
-        if let Some((space, offset)) = storage(address) {
-            return self.memory(space).get(offset as usize).copied();
-        }
-        let Reach::Bus { physical, .. } = translate(address) else {
-            return None;
-        };
-        let (window, offset) = Window::of(region(physical))?;
-        self.endpoint.peek(window, offset)
-    }
-}
-
 impl Machine {
     /// The instruction word that the processor would fetch from an address:
     /// from its cache, if it is there, or else from memory.
@@ -358,7 +283,7 @@ impl Machine {
         bytes: &[u8],
     ) -> Result<(), StateError> {
         self.board
-            .block_mut(space)
+            .memory_mut(space)
             .is_some_and(|block| block.write(offset, bytes))
             .then_some(())
             .ok_or(StateError::InvalidScalar)
