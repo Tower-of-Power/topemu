@@ -97,13 +97,15 @@ pub trait FamilyRuntime: Sync {
 
     /// Resolve whole-set media before choosing a single member. A decline
     /// leaves ordinary cartridge detection intact. Once claimed, incomplete
-    /// sets report the family's own error.
+    /// sets report the family's own error. `cache` is the folder of the disc
+    /// identities, when the host keeps one.
     fn whole_set(
         &self,
         _path: &Path,
         _firmware: &Path,
         _config: &Config,
         _explicit: bool,
+        _cache: Option<&Path>,
     ) -> Option<Result<Content, StartError>> {
         None
     }

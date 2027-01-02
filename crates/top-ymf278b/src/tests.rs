@@ -137,6 +137,17 @@ impl Bench {
         self.wave(0x68, 0x80 | key);
     }
 
+    /// Key the first slots on entry 1 in phase, one sample per frame. Four of
+    /// them give back a sample as it is stored.
+    fn unison(&mut self, slots: u8, key: u8) {
+        for slot in 0..slots {
+            self.wave(0x38 + slot, 0x10);
+            self.wave(0x50 + slot, 1);
+            self.wave(0x08 + slot, 1);
+            self.wave(0x68 + slot, 0x80 | key);
+        }
+    }
+
     fn slot(&self) -> wave::Slot {
         self.chip.state.wave.slots[0]
     }
@@ -450,7 +461,7 @@ fn every_format_plays_odd_samples_and_loops() {
         let (samples, data) = ramp(format);
         let mut bench = Bench::new();
         bench.sound(format, 0x2001, 7, 3, &data);
-        bench.play(1, 0);
+        bench.unison(4, 0);
         let expected: Vec<i16> = samples.iter().chain(&samples[3..]).copied().collect();
         assert_eq!(bench.left(11), expected, "format {format}");
     }
@@ -467,7 +478,7 @@ fn samples_cross_every_megabyte_and_wrap_at_four() {
             let (samples, data) = ramp(format);
             let mut bench = Bench::new();
             bench.sound(format, boundary - 3, 7, 0, &data);
-            bench.play(1, 0);
+            bench.unison(4, 0);
             assert_eq!(bench.left(7), samples, "{boundary:x} {format}");
         }
     }
@@ -480,9 +491,7 @@ fn half_steps_interpolate_through_the_loop() {
     bench.play(0, 0);
     assert_eq!(
         bench.left(8),
-        [
-            0x1000, 0x1800, 0x2000, 0x3000, 0x4000, 0x3000, 0x2000, 0x3000
-        ]
+        [0x400, 0x600, 0x800, 0xc00, 0x1000, 0xc00, 0x800, 0xc00]
     );
 }
 
@@ -492,11 +501,11 @@ fn a_fast_step_keeps_its_overshoot() {
     bench.sound(0, 0x2000, 6, 1, &[0, 1, 2, 3, 4, 5]);
     // Four samples per frame.
     bench.play(3, 0);
-    assert_eq!(bench.left(5), [0, 4, 3, 2, 1].map(|v: i16| v << 8));
+    assert_eq!(bench.left(5), [0, 4, 3, 2, 1].map(|v: i16| v << 6));
     let mut bench = Bench::new();
     bench.sound(0, 0x2000, 6, 1, &[9, 1, 2, 3, 4, 5]);
     bench.play(8, 0);
-    assert_eq!(bench.left(5), [0x900; 5], "octave -8 stands still");
+    assert_eq!(bench.left(5), [0x240; 5], "octave -8 stands still");
 }
 
 #[test]
@@ -577,14 +586,14 @@ fn open_memory_feeds_the_port_byte_to_playing_slots() {
     bench.sound(0, 0x2000, 4, 0, &[1, 2, 3, 4]);
     bench.memory.place(0x3000, &[0x50]);
     bench.play(1, 0);
-    assert_eq!(bench.left(1), [0x100]);
+    assert_eq!(bench.left(1), [0x40]);
     bench.wave(3, 0);
     bench.wave(4, 0x30);
     bench.wave(5, 0);
     bench.wave(2, 1);
-    assert_eq!(bench.left(2), [0x5000; 2]);
+    assert_eq!(bench.left(2), [0x1400; 2]);
     bench.wave(2, 0);
-    assert_eq!(bench.left(1), [0x400], "the position kept moving");
+    assert_eq!(bench.left(1), [0x100], "the position kept moving");
 }
 
 #[test]
@@ -592,14 +601,14 @@ fn key_edges_restart_the_sample_and_release_fades() {
     let mut bench = Bench::new();
     bench.sound(0, 0x2000, 4, 3, &[1, 2, 3, 4]);
     bench.play(1, 0);
-    assert_eq!(bench.left(2), [0x100, 0x200]);
+    assert_eq!(bench.left(2), [0x40, 0x80]);
     bench.wave(0x68, 0x80);
-    assert_eq!(bench.left(1), [0x300], "no edge, no restart");
+    assert_eq!(bench.left(1), [0xc0], "no edge, no restart");
     bench.wave(0x68, 0);
     bench.wave(0x68, 0x80);
-    assert_eq!(bench.left(2), [0x100, 0x200]);
+    assert_eq!(bench.left(2), [0x40, 0x80]);
     bench.wave(0x08, 1);
-    assert_eq!(bench.left(1), [0x100], "a load restarts a held key");
+    assert_eq!(bench.left(1), [0x40], "a load restarts a held key");
     bench.wave(0x68, 0);
     assert_eq!(bench.slot().stage, Stage::Release);
     // Code 15 is rate 63: four steps of 3/32 dB per frame.
@@ -645,7 +654,7 @@ fn attack_closes_the_gap_then_decay_stops_at_the_sustain_level() {
         (bench.slot().envelope, bench.slot().stage),
         (64, Stage::Sustain)
     );
-    assert_eq!(bench.left(500)[499], 0x2000, "6 dB is half");
+    assert_eq!(bench.left(500)[499], 0x800, "6 dB is half");
 }
 
 #[test]
@@ -733,7 +742,7 @@ fn pan_mixer_and_pin_selection_are_independent() {
         bench.wave(0xf9, mixer);
         bench.frames(1)[0]
     };
-    let full = 0x4000;
+    let full = 0x1000;
     for (key, left, right) in [
         (0, full, full),
         (2, full / 2, full),
@@ -755,16 +764,24 @@ fn pan_mixer_and_pin_selection_are_independent() {
 }
 
 #[test]
-fn sums_saturate_at_the_pins() {
-    let mut bench = Bench::new();
-    bench.sound(2, 0x2000, 2, 0, &[0x7f, 0xff, 0x80, 0]);
-    for slot in 0..3 {
-        bench.wave(0x38 + slot, 0x10);
-        bench.wave(0x50 + slot, 1);
-        bench.wave(0x08 + slot, 1);
-        bench.wave(0x68 + slot, 0x80);
+fn four_full_slots_fill_a_pin_and_more_saturate() {
+    for (slots, expected) in [
+        (1, [0x1fff, -0x2000]),
+        (4, [0x7ffe, -0x7fff]),
+        (5, [i16::MAX, i16::MIN]),
+        (24, [i16::MAX, i16::MIN]),
+    ] {
+        let frames = |key| {
+            let mut bench = Bench::new();
+            bench.sound(2, 0x2000, 2, 0, &[0x7f, 0xfe, 0x80, 0x01]);
+            bench.unison(slots, key);
+            bench.frames(2)
+        };
+        let primary: Vec<_> = frames(0).iter().map(|f| f.do2).collect();
+        assert_eq!(primary, expected.map(|v| [v; 2]), "{slots} on DO2");
+        let secondary: Vec<_> = frames(0x10).iter().map(|f| f.do1).collect();
+        assert_eq!(secondary, expected.map(|v| [v; 2]), "{slots} on DO1");
     }
-    assert_eq!(bench.left(2), [i16::MAX, i16::MIN]);
 }
 
 #[test]

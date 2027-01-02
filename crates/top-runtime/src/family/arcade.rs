@@ -10,7 +10,12 @@ use crate::{
     session::{RuntimeRewind, RuntimeSession, no_integrity_gate, runtime_rewind},
     start::{Content, FamilyStart, Medium, StartError, StartFacts, StartRequest},
 };
-use std::{io, num::NonZeroU64, path::Path, sync::Arc};
+use std::{
+    io,
+    num::NonZeroU64,
+    path::{Path, PathBuf},
+    sync::Arc,
+};
 use top_content::{
     MediumId, MediumScheme, Profile, Source,
     arcade::{self, CPS3_MARKER, Error, MARKER},
@@ -32,8 +37,8 @@ use top_host_api::{
 use top_session::{
     ArcadeSession, PauseHandle,
     arcade::{
-        BANK_KEYS, CART_SERIAL, EEPROM, JOYSTICK, MIE_EEPROM, WHEEL, YOKE, board_options,
-        cabinet_options, cabinet_save,
+        BANK_KEYS, CART_SERIAL, EEPROM, FREE_WHEEL, JOYSTICK, MIE_EEPROM, WHEEL, YOKE,
+        board_options, cabinet_options, cabinet_save,
         devices::{self, ARCADE_CABINET, ARCADE_P1, ARCADE_P2, ARCADE_P3, ARCADE_P4, DRIVING},
         dip_options, option_schema,
     },
@@ -142,6 +147,12 @@ const NATIVE_PORTS: &[PortDecl] = &[
         devices: &[
             PORTS[0].devices[0],
             DeviceDecl {
+                id: FREE_WHEEL,
+                label: "Steering wheel",
+                controls: Some(&devices::WHEELS[0]),
+                keys: None,
+            },
+            DeviceDecl {
                 id: WHEEL,
                 label: "Driving panel",
                 controls: Some(&DRIVING),
@@ -156,16 +167,35 @@ const NATIVE_PORTS: &[PortDecl] = &[
         ],
         ..PORTS[0]
     },
-    PORTS[1],
+    PortDecl {
+        devices: &[
+            PORTS[1].devices[0],
+            DeviceDecl {
+                id: FREE_WHEEL,
+                label: "Steering wheel",
+                controls: Some(&devices::WHEELS[1]),
+                keys: None,
+            },
+        ],
+        ..PORTS[1]
+    },
     PortDecl {
         path: DevicePath::port(2),
         label: "Player 3",
-        devices: &[DeviceDecl {
-            id: JOYSTICK,
-            label: "JAMMA",
-            controls: Some(&ARCADE_P3),
-            keys: None,
-        }],
+        devices: &[
+            DeviceDecl {
+                id: JOYSTICK,
+                label: "JAMMA",
+                controls: Some(&ARCADE_P3),
+                keys: None,
+            },
+            DeviceDecl {
+                id: FREE_WHEEL,
+                label: "Steering wheel",
+                controls: Some(&devices::WHEELS[2]),
+                keys: None,
+            },
+        ],
     },
     PortDecl {
         path: DevicePath::port(3),
@@ -210,6 +240,7 @@ fn resolve(
     firmware: &Path,
     selection: Option<&str>,
     native: bool,
+    cache: Option<&Path>,
 ) -> Result<Content, Error> {
     if !native && let Some(set) = arcade::mvs::load(path, firmware, selection)? {
         return Ok(mvs::content(set));
@@ -218,7 +249,7 @@ fn resolve(
     // Audit all sockets, but keep protected media out of the launch content.
     check_program(resolved.game)?;
     let game = arcade::gd::contents(&REGISTRY, &resolved)?;
-    let disc = arcade::cd::open(&REGISTRY, &resolved)?;
+    let disc = arcade::cd::open(&REGISTRY, &resolved, cache)?;
     let mut content = set_content("arcade", resolved);
     if let Some(bytes) = game {
         content.id.media.push(image_medium(GD_GAME, &bytes));
@@ -325,16 +356,27 @@ pub fn merged_sets(path: &Path) -> io::Result<Vec<(Source, super::SetInfo)>> {
         .collect())
 }
 
+/// The folders whose changes can add or remove a set with a disc in the
+/// result of `merged_sets`.
+#[must_use]
+pub fn disk_folders(path: &Path) -> Vec<PathBuf> {
+    arcade::disk_folders(&REGISTRY, path)
+}
+
 /// Resolve an explicit library selection without mutating global options.
 ///
 /// # Errors
 /// Refuses a stale selection or missing or mismatched sockets.
-pub fn merged_content(source: &Source, firmware: &Path) -> Result<Content, StartError> {
+pub fn merged_content(
+    source: &Source,
+    firmware: &Path,
+    cache: Option<&Path>,
+) -> Result<Content, StartError> {
     let name = source.merged_set_name();
     if selected(source).is_none() {
         return Err(refused(Error::UnknownSet(name.unwrap_or_default().into())));
     }
-    resolve(&source.path, firmware, name, true).map_err(refused)
+    resolve(&source.path, firmware, name, true, cache).map_err(refused)
 }
 
 fn descriptor(game: &GameDef) -> &'static [u8] {
@@ -466,6 +508,7 @@ impl FamilyRuntime for Cabinets {
         firmware: &Path,
         config: &Config,
         explicit: bool,
+        cache: Option<&Path>,
     ) -> Option<Result<Content, StartError>> {
         let native = self.scan_set(path).is_some();
         if !native && !explicit {
@@ -476,7 +519,7 @@ impl FamilyRuntime for Cabinets {
             .get("arcade_set")
             .map(String::as_str)
             .filter(|s| !s.is_empty());
-        Some(resolve(path, firmware, selection, native).map_err(refused))
+        Some(resolve(path, firmware, selection, native, cache).map_err(refused))
     }
     fn check_medium(&self, role: &str, medium: &Medium) -> Result<(), StartError> {
         if role != "cartridge" {
@@ -826,7 +869,7 @@ mod tests {
             );
             assert!(
                 RUNTIME
-                    .whole_set(&folder, &root.0, &Config::default(), false)
+                    .whole_set(&folder, &root.0, &Config::default(), false, None)
                     .unwrap()
                     .is_err()
             );
@@ -859,9 +902,13 @@ mod tests {
         std::fs::write(path.join("unrelated.md"), b"other content").unwrap();
         assert!(RUNTIME.scan_set(&path).is_none());
         let config = Config::default();
-        assert!(RUNTIME.whole_set(&path, &root.0, &config, false).is_none());
+        assert!(
+            RUNTIME
+                .whole_set(&path, &root.0, &config, false, None)
+                .is_none()
+        );
         let Some(Err(StartError::Content(error))) =
-            RUNTIME.whole_set(&path, &root.0, &config, true)
+            RUNTIME.whole_set(&path, &root.0, &config, true, None)
         else {
             panic!("explicit cabinet audit should diagnose missing media");
         };
@@ -895,7 +942,7 @@ mod tests {
         assert_eq!(RUNTIME.scan_set(&folder).unwrap().descriptor, b"dolphin");
         // A missing file is named.
         let Some(Err(StartError::Content(error))) =
-            RUNTIME.whole_set(&folder, &root.0, &Config::default(), false)
+            RUNTIME.whole_set(&folder, &root.0, &Config::default(), false, None)
         else {
             panic!("a set without files must not resolve");
         };
@@ -926,7 +973,7 @@ mod tests {
         assert_eq!(RUNTIME.scan_set(&folder).unwrap().descriptor, b"virnba");
         assert_eq!(game(b"virnba").unwrap().set.set_name, "virnba");
         let Some(Err(StartError::Content(error))) =
-            RUNTIME.whole_set(&folder, &root.0, &Config::default(), false)
+            RUNTIME.whole_set(&folder, &root.0, &Config::default(), false, None)
         else {
             panic!("a set without files must not resolve");
         };
@@ -982,7 +1029,7 @@ mod tests {
         assert_eq!((row.set_name, row.board), ("naomi_diag", "naomi"));
         let monitor = |config: &Config| -> Result<Option<String>, String> {
             let content = RUNTIME
-                .whole_set(&folder, &firmware, config, false)
+                .whole_set(&folder, &firmware, config, false, None)
                 .unwrap()
                 .unwrap();
             let start = RUNTIME
@@ -1112,7 +1159,7 @@ mod tests {
         config.options.insert("arcade_coinage".into(), "two".into());
         let load = |path: &Path| {
             RUNTIME
-                .whole_set(path, &scratch.0, &config, false)
+                .whole_set(path, &scratch.0, &config, false, None)
                 .unwrap()
                 .unwrap()
         };
@@ -1160,7 +1207,7 @@ mod tests {
             .insert("arcade_frogger_dip_3".into(), "1".into());
         let load = || {
             RUNTIME
-                .whole_set(&folder, &scratch.0, &config, false)
+                .whole_set(&folder, &scratch.0, &config, false, None)
                 .unwrap()
         };
         let content = load().unwrap();
@@ -1206,7 +1253,7 @@ mod tests {
             .options
             .insert("arcade_irem_coinage".into(), "free".into());
         let content = RUNTIME
-            .whole_set(&folder, &scratch.0, &config, false)
+            .whole_set(&folder, &scratch.0, &config, false, None)
             .unwrap()
             .unwrap();
         let start = RUNTIME
@@ -1236,6 +1283,12 @@ mod tests {
             assert_eq!(options[6].key, "arcade_paperboy_lives");
             assert_eq!(options[6].default, "4");
         }
+        for (set, count) in [("ssprint", 6), ("csprints1", 7)] {
+            let options = game_options(&crate::content_key::image(set.as_bytes()));
+            assert_eq!(options.len(), count, "{set}");
+            assert_eq!(options[5].key, "arcade_sprint_wrenches");
+            assert_eq!(options[5].default, "3");
+        }
         let folder = scratch.0.join("atarisy2_diag");
         std::fs::create_dir(&folder).unwrap();
         let programs = top_core::arcade::atarisy2::diagnostic_programs();
@@ -1247,7 +1300,7 @@ mod tests {
             .options
             .insert("arcade_atarisy2_coinage".into(), "2c1".into());
         let content = RUNTIME
-            .whole_set(&folder, &scratch.0, &config, false)
+            .whole_set(&folder, &scratch.0, &config, false, None)
             .unwrap();
         let start = RUNTIME
             .prepare(&StartRequest {
@@ -1464,7 +1517,7 @@ mod tests {
         config.options.insert("arcade_sw1".into(), "31khz".into());
         let load = || {
             RUNTIME
-                .whole_set(&folder, &firmware, &config, false)
+                .whole_set(&folder, &firmware, &config, false, None)
                 .unwrap()
         };
         assert!(load().is_err());

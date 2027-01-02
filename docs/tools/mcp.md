@@ -1144,9 +1144,10 @@ A 2600 jack with paddles takes `knobs`, as in
 middle. To hold `left` or `right` keeps the first paddle at that end, and
 `up` or `down` the second. Some games give player one the second paddle.
 
-A 2600 driving controller turns one step after each field while `left` or
-`right` is held. It has no end, so it takes no place in `axes`. Four steps are
-one period of its two pins.
+A 2600 driving controller turns one step at once when `left` or `right` goes
+down, and then one step every four fields while it is held, as with a key on
+the desktop. It has no end, so it takes no place in `axes`. Four steps are one
+period of its two pins.
 A 2600 keypad takes only its twelve keys, by name. They are not in `mask`.
 
 A wheel has a travel time. It starts to turn after the first field and needs
@@ -1161,6 +1162,18 @@ same axis wins while it is held. A control with a travel time, as the wheel,
 goes to its place at that speed. The handlebar of Paperboy has `x` and `y`, 16
 through 240 with 128 at rest, and up and down move its `y`. An error names the
 axes of the port and their ranges.
+
+An Atari 2600 jack with the XG-1 light gun takes `axes` too:
+`{"buttons":["b"],"axes":{"x":80,"y":96}}` aims at that pixel of the picture,
+counted from the top left corner of a screenshot without scaling, and pulls
+the trigger. `x` is 0 through 159, `y` is 0 through the height of the picture
+less 1, and both are needed. An `input.set` without `axes` points the gun away from the
+screen. Put the gun in a jack with the option `a2600_port_1` or `a2600_port_2`
+set to `lightgun`; a game that the catalogue lists with the gun has it already.
+
+In a `libretro` session `axes` with `x` and `y` aims the light gun of any port at
+a pixel of the core's picture, and `b` is its trigger from then on: a later call
+without `axes` points it away from the screen. The other buttons stay on the pad.
 
 A Saturn, Nintendo 64 or CD-i port takes the RetroPad names of the buttons
 that its device declares. The Nintendo 64 stick stays centred, and a CD-i
@@ -3143,6 +3156,7 @@ require a game started with Accurate. The available tools depend on the system.
 | SNES | S-CPU and SPC700: breakpoints, watchpoints, steps, trace, code and data log, except `line`, `beam` and `source` steps. Cartridge processors: execution breakpoints on all but the SGB's, steps on the DSP-n, Cx4 and ST018, `run_to` also on the Super FX, and trace on the SA-1. |
 | NES, Famicom Disk System | Breakpoints, watchpoints, steps, trace, code and data log. A memory write needs the processor between instructions, so step one instruction first. |
 | 3DO | The ARM60 and the DSPP: breakpoints, watchpoints, steps, disassembly, trace, code and data log, last writer, memory writes, memory search and freezes. No conditions. DSPP breakpoints and watchpoints take word addresses, and its memory views take byte offsets. |
+| Atari System 2 | The T-11 (`t-11`) and the 6502 (`6502`): breakpoints, watchpoints on a bus or on a memory, steps (instruction, over, out, run to, line, field), disassembly, register and memory writes. No conditions, trace or code and data log. A register write on the 6502 needs it between instructions, so step one instruction first. |
 
 On 32X cartridge, omitting `cpu` selects `sh2-master`. Use `sh2-slave`,
 `m68k` (alias `main`) or `z80` for the other processors. The spellings

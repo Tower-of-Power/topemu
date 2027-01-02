@@ -40,6 +40,15 @@
 //!    Flash, contacts, display and sound keep their clocks and contents.
 //!    The pending pin is saved before the CPU samples it (model, U-5681).
 //!
+//! # Fast path
+//! `set_balanced` turns on the Proved paths of the SH-2: instructions
+//! decoded per cache line, register work drained between two pins, and a
+//! cached interrupt horizon. They replace the decode of each fetched word and
+//! the stage machine at every clock. The guards are in the core: a line is
+//! decoded for its own address and mask, and anything that leaves the
+//! processor returns to the stage machine. Events, state and the identity are
+//! the same with the switch on or off. It is off after a mount and is no state.
+//!
 //! # Known unknowns
 //! U-5680/5681 cover the SCU variant and bus pins. U-5682/5683/5685
 //! cover cartridge and storage. U-5690–5695 cover display and IRQ edges.
@@ -125,6 +134,8 @@ pub struct Board {
     cartridge: Cartridge,
     boot: Box<[u8]>,
     cpu: Sh7604,
+    /// Host choice, never saved.
+    balanced: bool,
     work: MemBlock,
     video: video::Video,
     audio: audio::Audio,
@@ -189,6 +200,7 @@ impl Board {
             cartridge,
             boot,
             cpu,
+            balanced: false,
             work: block(1, 1, MemClass::Volatile, BOOT_BYTES),
             video: video::Video::new(),
             audio: audio::Audio::new(),
@@ -247,6 +259,18 @@ impl Board {
     #[must_use]
     pub fn cpu(&self) -> &Sh7604 {
         &self.cpu
+    }
+
+    /// The Proved paths of the processor are on.
+    #[must_use]
+    pub const fn balanced(&self) -> bool {
+        self.balanced
+    }
+
+    /// Turn the Proved paths on or off at any cut. The guest cannot tell.
+    pub fn set_balanced(&mut self, on: bool) {
+        self.balanced = on;
+        self.cpu.set_fast_paths(on);
     }
 
     #[must_use]

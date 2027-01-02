@@ -199,6 +199,9 @@ pub trait BoardEndpoints {
     }
 
     /// Earliest board-local event deadline in the board's tick domain, if any.
+    ///
+    /// The interrupt lines of the endpoints change at such a deadline or in an
+    /// access, and at no other time.
     fn next_event_at(&self) -> Option<u64> {
         None
     }

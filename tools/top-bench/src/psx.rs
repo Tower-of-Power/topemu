@@ -52,9 +52,8 @@
 //!
 //! - `crates/top-session/src/psx/mod.rs:124-184,264-330,442-590`.
 //! - `crates/top-session/src/psx/present.rs:42-175`.
-//! - `crates/top-machine-psx/src/board.rs:475-780`,
-//!   `crates/top-machine-psx/src/transfer.rs:47-295`,
-//!   `crates/top-machine-psx/src/beam.rs:101-335`.
+//! - `crates/top-psx/src/board.rs:448-760`, `crates/top-psx/src/transfer.rs:59-345`,
+//!   `crates/top-psx/src/beam.rs:134-400`.
 //! - `crates/top-psx/src/clock.rs:64-245`, `crates/top-psx/src/map.rs:76-258`,
 //!   `crates/top-psx/src/dma.rs:15-145`, `crates/top-psx/src/irq.rs:15-160`.
 //! - `crates/top-r3000/src/decode.rs:1-330`, `crates/top-r3000/src/cpu.rs:13-850`,

@@ -94,26 +94,23 @@ const RETAIL: DriverInfo = DriverInfo {
     ..DRIVER
 };
 
-pub const SFIII3: GameDef = GameDef {
-    title: "Street Fighter III 3rd Strike (Europe, CD)",
-    driver: &RETAIL,
-    set: &sets::SFIII3.set,
-};
-pub const SFIII3N: GameDef = GameDef {
-    title: "Street Fighter III 3rd Strike (Japan, NoCD)",
-    driver: &RETAIL,
-    set: &sets::SFIII3N.set,
-};
-pub const JOJOBA: GameDef = GameDef {
-    title: "JoJo's Bizarre Adventure (Europe, NoCD)",
-    driver: &RETAIL,
-    set: &sets::JOJOBA.set,
-};
-pub const JOJOBAR1: GameDef = GameDef {
-    title: "JoJo's Bizarre Adventure (Europe, CD)",
-    driver: &RETAIL,
-    set: &sets::JOJOBAR1.set,
-};
+/// Every commercial cartridge, in the order of its recipes.
+pub const GAMES: &[GameDef] = &listed::<{ sets::CARTRIDGES.len() }>();
+
+const fn listed<const N: usize>() -> [GameDef; N] {
+    let mut games = [TEST; N];
+    let mut i = 0;
+    while i < N {
+        let cart = &sets::CARTRIDGES[i];
+        games[i] = GameDef {
+            title: cart.title,
+            driver: if cart.fram { &DRIVER } else { &RETAIL },
+            set: &cart.set,
+        };
+        i += 1;
+    }
+    games
+}
 
 /// The set installs its program from a disc.
 #[must_use]

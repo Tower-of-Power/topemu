@@ -43,6 +43,7 @@ pub(crate) struct SavedSlot {
     pub time_remainder_frames: FrameRemainder,
     pub pads: BTreeMap<u32, u64>,
     pub axes: BTreeMap<u32, crate::input::Places>,
+    pub wheels: BTreeMap<u32, top_session::HeldWheel>,
     pub picture: Option<Picture>,
 }
 
@@ -113,8 +114,12 @@ pub(crate) struct Session {
     pub pads: BTreeMap<u32, u64>,
     /// The axes that `input.set` holds at a place, by port.
     pub axes: BTreeMap<u32, crate::input::Places>,
+    /// Ports of a libretro session that `axes` made a light gun.
+    pub guns: BTreeSet<u32>,
     /// Ports with a control on its way to the position that `pads` asks for.
     pub turning: BTreeSet<u32>,
+    /// The rhythm of the driving controllers of an Atari 2600, by port.
+    pub wheels: BTreeMap<u32, top_session::HeldWheel>,
     pub states: BTreeMap<String, SavedSlot>,
     pub coverage: Coverage,
     pub symbols: std::sync::Arc<crate::symbols::Table>,

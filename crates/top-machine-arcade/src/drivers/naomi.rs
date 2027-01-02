@@ -502,6 +502,11 @@ impl BoardEndpoints for NaomiEndpoints {
         read_boot_word(&self.memory, offset, width)
     }
 
+    /// An EPROM has no commands and no operations.
+    fn boot_reads_array(&self) -> bool {
+        true
+    }
+
     fn read_backup(&mut self, offset: u32, width: u8, _now: u64) -> u32 {
         read_sram_word(&self.memory, offset, width)
     }
@@ -845,7 +850,7 @@ macro_rules! instances {
             BoardEepromState,
             $s.eeprom_main
         );
-        $each!([8, 0, 1, 0], CHUNK_MIE, 2_u16, MieScalars, $s.mie);
+        $each!([8, 0, 1, 0], CHUNK_MIE, 3_u16, MieScalars, $s.mie);
         $each!(
             [8, 0, 2, 0],
             MIE_CPU_CHUNK,

@@ -26,9 +26,9 @@ use crate::Raster;
 use top_time::{ClockRatio, SH2_TICKS};
 
 /// Input clocks per FM update of the YMF278B.
-pub const FM_CLOCKS: u64 = 684;
+pub const FM_CLOCKS: u64 = top_ymf278b::FM_CLOCKS;
 /// Input clocks per native output sample of the YMF278B.
-pub const SAMPLE_CLOCKS: u64 = 768;
+pub const SAMPLE_CLOCKS: u64 = top_ymf278b::FRAME_CLOCKS;
 
 /// Local ticks of the CPU core per clock.
 pub(crate) const LOCAL: u64 = SH2_TICKS as u64;

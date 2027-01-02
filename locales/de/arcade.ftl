@@ -433,6 +433,77 @@ control-arcade-yoke-y = Neigen
 control-arcade-yoke-b1 = Linke Taste
 # Context: Handlebar of the Paperboy cabinet. Room: 24 characters.
 control-arcade-yoke-b2 = Rechte Taste
+# Context: Arcade DIP switch of an Atari System 2 game. Value of a coin in any slot. Room: 28 characters.
+option-arcade-atarisy2-coin-multiplier = Münzwert
+    .help = Gilt ab dem nächsten Start.
+# Context: Setting of an Atari System 2 DIP switch. Value of a coin in any slot. Room: 28 characters.
+option-arcade-atarisy2-coin-multiplier-x1 = Zählt als 1
+# Context: Setting of an Atari System 2 DIP switch. Value of a coin in any slot. Room: 28 characters.
+option-arcade-atarisy2-coin-multiplier-x2 = Zählt als 2
+# Context: Setting of an Atari System 2 DIP switch. Value of a coin in any slot. Room: 28 characters.
+option-arcade-atarisy2-coin-multiplier-x3 = Zählt als 3
+# Context: Setting of an Atari System 2 DIP switch. Value of a coin in any slot. Room: 28 characters.
+option-arcade-atarisy2-coin-multiplier-x4 = Zählt als 4
+# Context: Setting of an Atari System 2 DIP switch. Value of a coin in any slot. Room: 28 characters.
+option-arcade-atarisy2-coin-multiplier-x5 = Zählt als 5
+# Context: Setting of an Atari System 2 DIP switch. Value of a coin in any slot. Room: 28 characters.
+option-arcade-atarisy2-coin-multiplier-x6 = Zählt als 6
+# Context: Setting of an Atari System 2 DIP switch. Value of a coin in any slot. Room: 28 characters.
+option-arcade-atarisy2-coin-multiplier-x7 = Zählt als 7
+# Context: Setting of an Atari System 2 DIP switch. Value of a coin in any slot. Room: 28 characters.
+option-arcade-atarisy2-coin-multiplier-x8 = Zählt als 8
+# Context: Arcade DIP switch of an Atari System 2 game. Difficulty of the races. Room: 28 characters.
+option-arcade-sprint-difficulty = Schwierigkeit
+    .help = Gilt ab dem nächsten Start.
+# Context: Setting of an Atari System 2 DIP switch. Difficulty of the races. Room: 28 characters.
+option-arcade-sprint-difficulty-easy = Leicht
+# Context: Setting of an Atari System 2 DIP switch. Difficulty of the races. Room: 28 characters.
+option-arcade-sprint-difficulty-medium = Mittel
+# Context: Setting of an Atari System 2 DIP switch. Difficulty of the races. Room: 28 characters.
+option-arcade-sprint-difficulty-medium-hard = Mittelschwer
+# Context: Setting of an Atari System 2 DIP switch. Difficulty of the races. Room: 28 characters.
+option-arcade-sprint-difficulty-hard = Schwer
+# Context: Arcade DIP switch of an Atari System 2 game. How difficult the obstacles on the track are. Room: 28 characters.
+option-arcade-sprint-obstacles = Hindernisse
+    .help = Gilt ab dem nächsten Start.
+# Context: Setting of an Atari System 2 DIP switch. How difficult the obstacles on the track are. Room: 28 characters.
+option-arcade-sprint-obstacles-easy = Leicht
+# Context: Setting of an Atari System 2 DIP switch. How difficult the obstacles on the track are. Room: 28 characters.
+option-arcade-sprint-obstacles-medium = Mittel
+# Context: Setting of an Atari System 2 DIP switch. How difficult the obstacles on the track are. Room: 28 characters.
+option-arcade-sprint-obstacles-medium-hard = Mittelschwer
+# Context: Setting of an Atari System 2 DIP switch. How difficult the obstacles on the track are. Room: 28 characters.
+option-arcade-sprint-obstacles-hard = Schwer
+# Context: Arcade DIP switch of an Atari System 2 game. Number of golden wrenches that the player collects for a car upgrade. Room: 28 characters.
+option-arcade-sprint-wrenches = Schlüssel pro Upgrade
+    .help = Gilt ab dem nächsten Start.
+# Context: Setting of an Atari System 2 DIP switch. Number of golden wrenches that the player collects for a car upgrade. Room: 28 characters.
+option-arcade-sprint-wrenches-2 = 2
+# Context: Setting of an Atari System 2 DIP switch. Number of golden wrenches that the player collects for a car upgrade. Room: 28 characters.
+option-arcade-sprint-wrenches-3 = 3
+# Context: Setting of an Atari System 2 DIP switch. Number of golden wrenches that the player collects for a car upgrade. Room: 28 characters.
+option-arcade-sprint-wrenches-4 = 4
+# Context: Setting of an Atari System 2 DIP switch. Number of golden wrenches that the player collects for a car upgrade. Room: 28 characters.
+option-arcade-sprint-wrenches-5 = 5
+# Context: Arcade DIP switch of an Atari System 2 game. Automatic reset of the high score table. Room: 28 characters.
+option-arcade-csprint-score-reset = Bestenliste löschen
+    .help = Ein: Die Bestenliste wird nach 2.000 Spielen gelöscht. Gilt ab dem nächsten Start.
+# Context: Setting of an Atari System 2 DIP switch. Automatic reset of the high score table. Room: 28 characters.
+option-arcade-csprint-score-reset-on = Ein
+# Context: Setting of an Atari System 2 DIP switch. Automatic reset of the high score table. Room: 28 characters.
+option-arcade-csprint-score-reset-off = Aus
+# Context: Controls of driver 1 of the Super Sprint cabinet. Room: 24 characters.
+control-arcade-wheel-p1-wheel = Lenkrad
+# Context: Controls of driver 1 of the Super Sprint cabinet. Room: 24 characters.
+control-arcade-wheel-p1-pedal = Gaspedal
+# Context: Controls of driver 2 of the Super Sprint cabinet. Room: 24 characters.
+control-arcade-wheel-p2-wheel = Lenkrad
+# Context: Controls of driver 2 of the Super Sprint cabinet. Room: 24 characters.
+control-arcade-wheel-p2-pedal = Gaspedal
+# Context: Controls of driver 3 of the Super Sprint cabinet. Room: 24 characters.
+control-arcade-wheel-p3-wheel = Lenkrad
+# Context: Controls of driver 3 of the Super Sprint cabinet. Room: 24 characters.
+control-arcade-wheel-p3-pedal = Gaspedal
 # Context: Arcade table column for the full game title. Room: 20 characters.
 arcade-column-name = Name
 # Context: Arcade table column for the short ROM set identifier. Room: 16 characters.

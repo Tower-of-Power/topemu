@@ -5,13 +5,16 @@
 use crate::{
     ArcadeMachine as Machine, BoardId, CabinetInput, LoadedRegions, Parameters, Scalars, Sink,
     atarisy2,
+    debug::{Debuggable, EditError, Retain, Stops},
     drivers::{atomiswave, model1, naomi, psikyo_sh2},
     frogger, irem_m52, test_board,
 };
+use alloc::vec::Vec;
 use core::num::NonZeroU64;
 use top_core::{
-    CdMedia, Composition, Exec, Execution, MachineOwner, Observer, Resource, ResourceTable, Rewind,
-    RunOutcome, System, TableKind,
+    CdMedia, Composition, Exec, Execution, Inspect, MachineOwner, Observer, Resource,
+    ResourceTable, Rewind, RuleMatch, RunOutcome, System, TableKind,
+    run::{StopWorkspace, run_stoppable},
 };
 use top_state::{
     Form, Scratch, Slot, StateError, Synced,
@@ -420,6 +423,14 @@ pub trait ArcadeExt {
     /// Refuses a provisional machine or a different board.
     fn arcade_set_yoke(&mut self, axes: [u8; 2]) -> Result<(), StateError>;
 
+    /// Sets the wheel speed and the pedal of a driver of an Atari System 2
+    /// cabinet.
+    ///
+    /// # Errors
+    /// Refuses a provisional machine, a cabinet without this driver or a
+    /// pedal value past the floor.
+    fn arcade_set_wheel(&mut self, driver: usize, controls: [u8; 2]) -> Result<(), StateError>;
+
     /// Turns the Proved paths of the board on or off at this cut. It is a
     /// host choice: inputs, state and identity stay the same.
     ///
@@ -447,6 +458,33 @@ pub trait ArcadeExt {
     ) -> RunOutcome<<X::Obs as Observer>::Reason>
     where
         X::Obs: Rewind;
+
+    /// Runs to the exclusive target or to the first stop that the observer
+    /// asks for.
+    ///
+    /// The run is refused as a policy error for a board without debugger
+    /// access.
+    fn run_arcade_stoppable<O, R, S>(
+        &mut self,
+        inspect: &mut Inspect<O>,
+        target: Time,
+        workspace: StopWorkspace<'_, Machine>,
+        output: &mut S,
+    ) -> RunOutcome<R>
+    where
+        O: Observer<Reason = Vec<RuleMatch<R>>> + Rewind,
+        S: Retain;
+
+    /// Changes memories or registers at the cut.
+    ///
+    /// # Errors
+    /// Returns the error of `edit`, or `Busy` for a provisional machine and
+    /// `Invalid` for a board without debugger access. `edit` must leave the
+    /// board as it was when it fails.
+    fn arcade_edit(
+        &mut self,
+        edit: impl FnOnce(&mut dyn Debuggable) -> Result<(), EditError>,
+    ) -> Result<(), EditError>;
 
     /// Buffer length and directory entries of a state file.
     ///
@@ -541,14 +579,37 @@ impl ArcadeExt for System<Arcade> {
             let Machine::AtariSystem2(c) = machine else {
                 return Err(StateError::Identity);
             };
-            c.set_yoke(axes);
-            Ok(())
+            if c.set_yoke(axes) {
+                Ok(())
+            } else {
+                Err(StateError::InvalidScalar)
+            }
         })
     }
 
-    fn arcade_set_balanced(&mut self, _on: bool) -> Result<(), StateError> {
-        // No board has such paths yet.
-        Err(StateError::Identity)
+    fn arcade_set_wheel(&mut self, driver: usize, controls: [u8; 2]) -> Result<(), StateError> {
+        self.access(&owner::KEY).admit(|machine| {
+            let Machine::AtariSystem2(c) = machine else {
+                return Err(StateError::Identity);
+            };
+            if c.set_wheel(driver, controls) {
+                Ok(())
+            } else {
+                Err(StateError::InvalidScalar)
+            }
+        })
+    }
+
+    fn arcade_set_balanced(&mut self, on: bool) -> Result<(), StateError> {
+        self.access(&owner::KEY).admit(|machine| {
+            match machine {
+                Machine::Cps3(c) => c.board.set_balanced(on),
+                Machine::System32(c) => c.board.set_balanced(on),
+                Machine::PsikyoSh2(c) => c.board.set_balanced(on),
+                _ => return Err(StateError::Identity),
+            }
+            Ok(())
+        })
     }
 
     fn arcade_reset(&mut self) -> Result<(), StateError> {
@@ -595,6 +656,39 @@ impl ArcadeExt for System<Arcade> {
             Some(fault) => RunOutcome::MediaFault { cut: target, fault },
             None => RunOutcome::Reached(target),
         }
+    }
+
+    fn run_arcade_stoppable<O, R, S>(
+        &mut self,
+        inspect: &mut Inspect<O>,
+        target: Time,
+        workspace: StopWorkspace<'_, Machine>,
+        output: &mut S,
+    ) -> RunOutcome<R>
+    where
+        O: Observer<Reason = Vec<RuleMatch<R>>> + Rewind,
+        S: Retain,
+    {
+        if self.machine().debuggable().is_none() {
+            return RunOutcome::InvalidPolicy;
+        }
+        let mut stops = Stops { output };
+        run_stoppable(self, &owner::KEY, inspect, target, workspace, &mut stops)
+    }
+
+    fn arcade_edit(
+        &mut self,
+        edit: impl FnOnce(&mut dyn Debuggable) -> Result<(), EditError>,
+    ) -> Result<(), EditError> {
+        let mut result = Err(EditError::Busy);
+        // A provisional machine is refused before the edit runs.
+        let _ = self.access(&owner::KEY).admit(|machine| {
+            result = machine
+                .debuggable_mut()
+                .map_or(Err(EditError::Invalid), edit);
+            result.map_err(|_| StateError::InvalidScalar)
+        });
+        result
     }
 
     fn arcade_file_requirements(

@@ -16,6 +16,7 @@ pub mod system32;
 pub mod test_board;
 
 use crate::Parameters;
+use alloc::borrow::Cow;
 use top_arcade::romset::{atomiswave as aw_sets, naomi::cartridges as naomi_carts};
 use top_arcade::{CabinetInput, DipBank, DriverRegistry, GameDef};
 use top_core::{Exec, Execution, MediaFault};
@@ -28,7 +29,7 @@ const SWITCH_BANK: DipBank = DipBank {
     switches: &top_arcade::active_low_switches(0xff),
 };
 
-// The CP System II cabinets join these below.
+// The CP System II and III cabinets join these below.
 const LISTED: DriverRegistry = DriverRegistry {
     games: &[
         test_board::GAME,
@@ -47,10 +48,6 @@ const LISTED: DriverRegistry = DriverRegistry {
         cps1::SF2KORYU,
         cps2::GAME,
         cps3::TEST,
-        cps3::SFIII3,
-        cps3::SFIII3N,
-        cps3::JOJOBA,
-        cps3::JOJOBAR1,
         frogger::GAME,
         frogger::SEGA_1,
         frogger::SEGA_2,
@@ -117,6 +114,21 @@ const LISTED: DriverRegistry = DriverRegistry {
         atarisy2::PAPERBOY,
         atarisy2::PAPERBOYR2,
         atarisy2::PAPERBOYR1,
+        atarisy2::SSPRINT,
+        atarisy2::SSPRINT3,
+        atarisy2::SSPRINT1,
+        atarisy2::SSPRINTG,
+        atarisy2::SSPRINTG1,
+        atarisy2::SSPRINTF,
+        atarisy2::SSPRINTS,
+        atarisy2::CSPRINT,
+        atarisy2::CSPRINT2,
+        atarisy2::CSPRINT1,
+        atarisy2::CSPRINTG,
+        atarisy2::CSPRINTG1,
+        atarisy2::CSPRINTF,
+        atarisy2::CSPRINTS,
+        atarisy2::CSPRINTS1,
         atarisy2::DIAGNOSTIC,
         psikyo_sh2::S1945II,
     ],
@@ -131,15 +143,15 @@ const LISTED: DriverRegistry = DriverRegistry {
     ],
 };
 
-static GAMES: [GameDef; LISTED.games.len() + cps2::GAMES.len()] =
-    joined([LISTED.games, cps2::GAMES]);
+static GAMES: [GameDef; LISTED.games.len() + cps2::GAMES.len() + cps3::GAMES.len()] =
+    joined([LISTED.games, cps2::GAMES, cps3::GAMES]);
 
 pub static REGISTRY: DriverRegistry = DriverRegistry {
     games: &GAMES,
     auxiliary: LISTED.auxiliary,
 };
 
-const fn joined<const N: usize>(lists: [&[GameDef]; 2]) -> [GameDef; N] {
+const fn joined<const N: usize>(lists: [&[GameDef]; 3]) -> [GameDef; N] {
     let mut games = [test_board::GAME; N];
     let (mut list, mut to) = (0, 0);
     while list < lists.len() {
@@ -216,9 +228,13 @@ impl ArcadeMachine {
     }
     /// The machine runs the Proved paths of its board (ADR-0076).
     #[must_use]
-    #[allow(clippy::unused_self)] // No board has such paths yet.
     pub const fn balanced(&self) -> bool {
-        false
+        match self {
+            Self::Cps3(c) => c.board.balanced(),
+            Self::System32(c) => c.board.balanced(),
+            Self::PsikyoSh2(c) => c.board.balanced(),
+            _ => false,
+        }
     }
     #[must_use]
     pub const fn now(&self) -> Time {
@@ -241,24 +257,25 @@ impl ArcadeMachine {
         }
     }
     #[must_use]
-    pub fn frame_rgb(&self) -> Option<&[u8]> {
-        match self {
-            Self::TestBoard(_) => None,
-            Self::Cps1(c) => Some(c.board.frame_rgb()),
-            Self::Cps2(c) => Some(c.board.frame_rgb()),
-            Self::Cps3(c) => Some(c.board.frame_rgb()),
-            Self::Frogger(c) => Some(c.board.frame_rgb()),
-            Self::IremM52(c) => Some(c.board.frame_rgb()),
-            Self::System32(c) => Some(c.board.frame_rgb()),
-            Self::Model1(c) => Some(c.board.frame_rgb()),
-            Self::Atomiswave(c) => Some(c.frame_rgb()),
-            Self::Naomi(c) => Some(c.frame_rgb()),
-            Self::MidwayYUnit(c) => Some(&c.rgb),
-            Self::MidwayTUnit(c) => Some(&c.rgb),
-            Self::MidwayWolfUnit(c) => Some(&c.rgb),
-            Self::AtariSystem2(c) => Some(&c.rgb),
-            Self::PsikyoSh2(c) => Some(c.board.frame_rgb()),
-        }
+    pub fn frame_rgb(&self) -> Option<Cow<'_, [u8]>> {
+        let rgb: &[u8] = match self {
+            Self::TestBoard(_) => return None,
+            Self::Cps1(c) => c.board.frame_rgb(),
+            Self::Cps2(c) => c.board.frame_rgb(),
+            Self::Cps3(c) => c.board.frame_rgb(),
+            Self::Frogger(c) => c.board.frame_rgb(),
+            Self::IremM52(c) => c.board.frame_rgb(),
+            Self::System32(c) => c.board.frame_rgb(),
+            Self::Model1(c) => c.board.frame_rgb(),
+            Self::Atomiswave(c) => c.frame_rgb(),
+            Self::Naomi(c) => c.frame_rgb(),
+            Self::MidwayYUnit(c) => &c.rgb,
+            Self::MidwayTUnit(c) => &c.rgb,
+            Self::MidwayWolfUnit(c) => &c.rgb,
+            Self::AtariSystem2(c) => return Some(c.frame_rgb().into()),
+            Self::PsikyoSh2(c) => c.board.frame_rgb(),
+        };
+        Some(rgb.into())
     }
     #[must_use]
     pub fn nvram(&self) -> &[u8] {

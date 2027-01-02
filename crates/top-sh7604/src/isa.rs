@@ -308,18 +308,46 @@ impl Load {
         }
     }
 
+    /// The register that receives the value.
     #[inline]
-    pub(crate) fn writeback(self, regs: &mut Registers, word: u16, value: u32) {
-        let dest = if matches!(self.mode, LoadMode::ShortDisplacement | LoadMode::Global) {
+    pub(crate) fn destination(self, word: u16) -> usize {
+        if matches!(self.mode, LoadMode::ShortDisplacement | LoadMode::Global) {
             0
         } else {
             usize::from(word >> 8 & 15)
-        };
-        regs.r[dest] = sign(value, self.size);
+        }
+    }
+
+    /// The registers that form the address, one bit each.
+    pub(crate) fn sources(self, word: u16) -> u16 {
+        let source = 1 << (word >> 4 & 15);
+        match self.mode {
+            LoadMode::Global | LoadMode::PcRelative => 0,
+            LoadMode::Indexed => source | 1,
+            _ => source,
+        }
+    }
+
+    #[inline]
+    pub(crate) fn writeback(self, regs: &mut Registers, word: u16, value: u32) {
+        regs.r[self.destination(word)] = sign(value, self.size);
     }
 }
 
-fn sign(v: u32, s: Size) -> u32 {
+/// The registers that form the address of a store, one bit each, and the one
+/// that holds its data. They follow [`Registers::store_operand`].
+pub(crate) fn store_registers(op: I, word: u16) -> (u16, usize) {
+    let n = 1 << (word >> 8 & 15);
+    let m = usize::from(word >> 4 & 15);
+    match op {
+        I::StoreIndexB | I::StoreIndexW | I::StoreIndexL => (n | 1, m),
+        I::StoreDispB | I::StoreDispW => (1 << m, 0),
+        I::StoreGlobalB | I::StoreGlobalW | I::StoreGlobalL => (0, 0),
+        _ => (n, m),
+    }
+}
+
+pub(crate) fn sign(v: u32, s: Size) -> u32 {
     match s {
         Size::Byte => sh::exts_b(v),
         Size::Word => sh::exts_w(v),

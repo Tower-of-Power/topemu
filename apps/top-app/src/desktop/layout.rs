@@ -353,6 +353,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                 title: pending.title.clone(),
                 game: pending.game,
                 elapsed: now.saturating_sub(pending.started).as_secs_f64(),
+                cloud_file: self.cloud_file(),
             });
         self.shell.set_launching(launching);
         self.shell.set_compare(self.compare_model());

@@ -206,8 +206,8 @@ fn digest(b: &Board) -> u64 {
 }
 
 // Compare every timestamp and observable effect, then every scalar and RAM
-// byte, with two distinct sets of caller boundaries, a silent replay and
-// the loop that visits every tick.
+// byte, with two distinct sets of caller boundaries, a silent replay,
+// the loop that visits every tick and the Proved paths of the processor.
 fn replay(board: Board, ticks: u64) -> Board {
     let mut m = synced(board);
     let mut slot = Slot::new(&m, m.sys.scalars());
@@ -224,6 +224,11 @@ fn replay(board: Board, ticks: u64) -> Board {
     load(&mut m, &mut slot).unwrap();
     assert_eq!(every_tick(&mut m.sys, ticks), reference);
     assert_eq!(digest(&m.sys), expected);
+    load(&mut m, &mut slot).unwrap();
+    m.sys.set_balanced(true);
+    assert_eq!(trace(&mut m.sys, ticks), reference);
+    assert_eq!(digest(&m.sys), expected);
+    m.sys.set_balanced(false);
     load(&mut m, &mut slot).unwrap();
     silent(&mut m.sys, ticks);
     assert_eq!(digest(&m.sys), expected);

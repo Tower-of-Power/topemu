@@ -15,7 +15,7 @@
 //! `board` is the PS3-V1 board and its event loop. `bus` decodes the
 //! external bus and owns accesses in progress, `bsc` gives their length,
 //! `input` the contacts and `video` the memory of the video chip. `picture`
-//! draws its lines. The sound is not connected yet.
+//! draws its lines. `sound` connects the YMF278B and makes the output.
 //! `profile` says which video chip, raster and wiring can go together.
 //! `clock` holds the tick grid, its conversions and the beam. `event` holds
 //! the order of events that share a tick, the owners of the interrupt pins
@@ -36,8 +36,12 @@
 //! `Board::set_balanced` turns on the Proved paths of the SH-2: instructions
 //! decoded per cache line, register work drained between two pins, and a
 //! cached interrupt horizon. They replace the decode of each fetched word and
-//! the stage machine at every clock. The guards are in the core. Accesses,
-//! interrupts and state are the same with the switch on or off. It is off at
+//! the stage machine at every clock. A loop that waits for the next field is
+//! advanced many passes at once. The bus vouches for the memory that it reads
+//! and for its counter (`holds_until` in `bus`). The guards are in the core.
+//! Accesses, interrupts and state are the same with the switch on or off,
+//! but `Counters` leaves out the accesses of passes that were not run, and a
+//! board that records its events runs all of them. The switch is off at
 //! power-on and is no state.
 //!
 //! # Known unknowns
@@ -63,6 +67,7 @@ mod picture;
 #[cfg(test)]
 mod picture_tests;
 mod profile;
+mod sound;
 mod state;
 #[cfg(test)]
 mod tests;

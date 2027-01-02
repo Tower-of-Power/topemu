@@ -274,6 +274,65 @@ fn scatter(mem: &mut MemBlock, seed: &mut u32, sparse: bool) {
     }));
 }
 
+/// Leave no object on half of the dots of a surface.
+fn clear_half(surface: &mut MemBlock, seed: &mut u32) {
+    assert!(surface.update(0, surface.len(), |bytes| {
+        for pixel in bytes.chunks_exact_mut(3) {
+            let [pick, sign, ..] = noise(seed).to_le_bytes();
+            if pick & 1 == 0 {
+                pixel[..2].copy_from_slice(&[0xff, sign | 0x7f]);
+            }
+        }
+    }));
+}
+
+#[test]
+fn painted_dots_match_the_mixer() {
+    let mut seed = 0x5279_0003;
+    let mut v = Video::new();
+    scatter(&mut v.palette, &mut seed, false);
+    // Dots with a colour of their own, and dots that are blended or shaded.
+    let mut kinds = [0; 2];
+    for case in 0..6000 {
+        for byte in &mut v.control.mixer {
+            *byte = noise(&mut seed).to_le_bytes()[1];
+        }
+        // Few distinct priorities, so that ties and hidden planes are common.
+        for at in (0..0x2c).step_by(2) {
+            v.control.mixer[at] &= if case % 2 == 0 { 0xf3 } else { 0xff };
+        }
+        let mixer = v.mixer();
+        let paint = mixer::Paint::new(&mixer);
+        let order: alloc::vec::Vec<_> = [mixer::EMPTY, mixer::BACK]
+            .into_iter()
+            .chain(mixer.order())
+            .collect();
+        for pair in order.windows(2) {
+            let mut dot = |plane| {
+                let [low, high, ..] = noise(&mut seed).to_le_bytes();
+                (plane, u16::from_le_bytes([low, high & 0x3f]))
+            };
+            let (top, next) = (dot(pair[1]), dot(pair[0]));
+            let [low, high, flags, pick] = noise(&mut seed).to_le_bytes();
+            let raw = if pick.trailing_zeros() >= 2 {
+                0x7fff | u16::from(pick & 128) << 8
+            } else {
+                u16::from_le_bytes([low, high])
+            };
+            let pixel = |(plane, index)| mixer.pixel(plane, index);
+            let model = mixer.mix(pixel(top), pixel(next), (raw, flags));
+            assert_eq!(
+                paint.dot(top, next, (raw, flags)),
+                model,
+                "case {case}, {top:?} over {next:?}, object {raw:04x} {flags:02x}"
+            );
+            let alone = mixer.mix(pixel(top), pixel((mixer::EMPTY, 0)), (0xffff, 0));
+            kinds[usize::from(alone == model)] += 1;
+        }
+    }
+    assert!(kinds.iter().all(|&dots| dots > 4000), "{kinds:?}");
+}
+
 /// Values at which an unmasked register would leave its memory.
 const EDGES: [u16; 8] = [0, 0xffff, 0x8000, 0x7fff, 0x01ff, 0x0200, 0xfe00, 0xfc00];
 
@@ -287,6 +346,7 @@ fn spans_match_the_dots_of_the_model() {
     scatter(&mut v.palette, &mut seed, false);
     for buffer in &mut v.buffers {
         scatter(buffer, &mut seed, false);
+        clear_half(buffer, &mut seed);
     }
     let mut coloured = 0;
     for case in 0..200 {
