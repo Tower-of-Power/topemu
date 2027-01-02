@@ -608,7 +608,8 @@ fn a_view_of_one_screen_is_in_no_state_and_crops_a_held_picture() {
         let later = run(&mut session, 1).frames;
         session.capture_rewind().unwrap();
         let end = session.save_named_slot("end").unwrap();
-        let run_of_view = (sound, slot, later, end);
+        let hash = session.state_hash().unwrap();
+        let run_of_view = (sound, slot, later, end, hash);
         let expected = first.get_or_insert_with(|| run_of_view.clone());
         assert!(run_of_view == *expected, "{view}");
 

@@ -15,10 +15,7 @@ use top_core::{
     arcade::{
         Arcade, ArcadeExt, ArcadeMachine, BoardId, DipBank, GameDef, KeptMemory, LoadedRegions,
         NvramKind, PlayerInput, ScreenOrientation, atarisy2,
-        drivers::{
-            atomiswave::Saves as AtomiswaveSaves, cps3, model1::DrivingInputs, psikyo_sh2,
-            zn1_capcom,
-        },
+        drivers::{atomiswave::Saves as AtomiswaveSaves, cps3, psikyo_sh2, zn1_capcom},
         frogger, irem_m52,
         romset::{atomiswave, naomi},
         test_board::RATE,
@@ -483,11 +480,29 @@ impl ArcadeSession {
     pub const fn saves(&mut self) -> &mut SaveSet {
         &mut self.saves
     }
-    /// Apply a raw wheel and pedal sample at the current cut.
+    #[must_use]
+    pub const fn system(&self) -> &System<Arcade> {
+        &self.system
+    }
+
+    /// The state hash of a movie anchor at the current cut (ADR-0003 §7).
     ///
     /// # Errors
-    /// Refuses a provisional machine or a panel without those channels.
-    pub fn set_driving_inputs(&mut self, axes: DrivingInputs) -> Result<(), top_state::StateError> {
+    /// Refuses a provisional machine.
+    pub fn state_hash(&mut self) -> Result<top_state::StateHash, StateError> {
+        let (mut scratch, mut cache) = self.system.hash_tools();
+        self.system
+            .state_hash(&mut scratch, &mut cache)
+            .map_err(crate::state::positional_error)
+    }
+
+    /// A raw wheel and pedal sample at the current cut. Only tests have it,
+    /// because a movie holds what comes as a host event.
+    #[cfg(test)]
+    fn set_driving_inputs(
+        &mut self,
+        axes: top_core::arcade::drivers::model1::DrivingInputs,
+    ) -> Result<(), top_state::StateError> {
         self.system.arcade_set_driving_inputs(axes)
     }
 

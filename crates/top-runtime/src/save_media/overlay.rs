@@ -5,6 +5,7 @@
 //! Keeping it in the same offer pairs it with the right body on retries.
 
 use super::{Attached, FileSize, SaveFiles, SaveKey, SaveStore, digest, io};
+use std::{fs::File, io::Read as _, path::Path};
 use top_content::MediumId;
 use top_overlay::Geometry;
 use top_session::save_set::DetachReason;
@@ -125,6 +126,38 @@ impl Overlay {
         };
         io::Error::new(io::ErrorKind::InvalidData, why)
     }
+}
+
+/// The body that [`SaveStore::attach_family_overlay`] would find, without a
+/// lock, a new folder or a right to write. For a start that owns no save.
+///
+/// # Errors
+/// Names a file that cannot be read, is too long or is not of this base.
+pub(crate) fn read_family_overlay(
+    folder: &Path,
+    files: &SaveFiles,
+    slug: &str,
+    base: &MediumId,
+    max_body: u32,
+) -> io::Result<Option<Vec<u8>>> {
+    let name = files.memory.as_ref().ok_or(io::ErrorKind::InvalidInput)?;
+    let path = folder.join(name);
+    let overlay = Overlay::new(slug, base);
+    let limit = (overlay.base.len() + EXTRA) as u64 + u64::from(max_body);
+    let read = || {
+        let file = match File::open(&path) {
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+            opened => opened?,
+        };
+        let mut bytes = Vec::new();
+        file.take(limit + 1).read_to_end(&mut bytes)?;
+        if bytes.len() as u64 > limit {
+            return Err(overlay.refusal(&[]));
+        }
+        let body = overlay.decode(&bytes);
+        body.map(Some).ok_or_else(|| overlay.refusal(&bytes))
+    };
+    read().map_err(|error| super::at_path(&path, error))
 }
 
 impl SaveStore {

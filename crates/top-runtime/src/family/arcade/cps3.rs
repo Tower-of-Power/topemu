@@ -6,14 +6,17 @@
 //! revisions on disc can share one boot flash. The digest of the assembled
 //! set has the declared SHA-1 of its disc, so their overlays stay apart.
 
-use super::{Console, SAVES, Start};
+use super::{Booted, Kept, SAVES, Start, replay};
 use crate::{
-    save_media::{Attached, FileSize, SaveFolder, SaveStore},
+    save_media::{FileSize, SaveFolder, SaveStore, read_family_overlay},
     save_names::{Holder, SaveFiles, save_files},
 };
-use std::{io, num::NonZeroU64};
+use std::{io, num::NonZeroU64, path::Path};
 use top_content::{MediumId, MediumScheme};
-use top_core::arcade::{GameDef, NvramKind, drivers::cps3::Saves};
+use top_core::arcade::{
+    GameDef, NvramKind,
+    drivers::cps3::{Cabinet, Saves},
+};
 use top_host_api::{
     SaveDecl, SaveId,
     saves::{ClockPart, FirstImage, SaveForm, SaveOwner, SaveSize},
@@ -21,11 +24,11 @@ use top_host_api::{
 use top_session::{
     ArcadeSession,
     arcade::{CPS3_EEPROM, CPS3_FRAM, CPS3_SIMMS},
-    save_set::DetachReason,
 };
 
 const DIAGNOSTIC: &str = "cps3-test";
-const ROLE: &str = "cps3-simms";
+const SLUG: &str = "arcade";
+pub(super) const ROLE: &str = "cps3-simms";
 // At most 80 MiB plus one bitmap bit per 64-byte cell and a mount identity.
 const MAX_BODY: u32 = 80 * 1024 * 1024 + 80 * 2048 + 8;
 pub(super) const EEPROM: SaveDecl = SaveDecl {
@@ -58,7 +61,7 @@ pub(super) const SIMMS: SaveDecl = SaveDecl {
 };
 
 fn files(id: SaveId, holder: Holder<'_>) -> io::Result<SaveFiles> {
-    save_files("arcade", SAVES, usize::from(id.decl), holder)
+    save_files(SLUG, SAVES, usize::from(id.decl), holder)
         .map_err(|why| io::Error::other(format!("CPS-3 save name: {why:?}")))
 }
 
@@ -85,69 +88,91 @@ fn simm_base(start: &Start) -> MediumId {
     }
 }
 
-pub(super) fn boot(start: &Start, folder: Option<SaveFolder>) -> io::Result<Console> {
+pub(super) fn boot(start: &Start, folder: Option<SaveFolder>) -> io::Result<Booted> {
     let leave_unfit = folder.as_ref().is_some_and(|f| f.leave_unfit);
     let mut store = folder.map(SaveStore::open).transpose()?;
-    let mut images: [Attached; 3] = std::array::from_fn(|_| Attached::default());
-    let [settings, cart, flash] = &mut images;
+    let mut kept = Kept::default();
     if let Some(store) = &mut store {
-        *settings = store.attach(
-            CPS3_EEPROM,
-            &eeprom_files(start.game)?,
-            FileSize::Exactly(128),
-        )?;
+        let settings = eeprom_files(start.game)?;
+        let found = store.attach(CPS3_EEPROM, &settings, FileSize::Exactly(128))?;
+        kept.add(CPS3_EEPROM, found);
         let parts = start.game.driver.nvram;
         if parts.iter().any(|part| part.kind == NvramKind::Fram) {
-            *cart = store.attach(
-                CPS3_FRAM,
-                &files(CPS3_FRAM, Holder::Content(start.digest))?,
-                FileSize::Exactly(512),
-            )?;
+            let cart = files(CPS3_FRAM, Holder::Content(start.digest))?;
+            let found = store.attach(CPS3_FRAM, &cart, FileSize::Exactly(512))?;
+            kept.add(CPS3_FRAM, found);
         }
         let base = simm_base(start);
-        *flash = store.attach_family_overlay(
-            CPS3_SIMMS,
-            &files(CPS3_SIMMS, Holder::Content(base.digest))?,
-            "arcade",
-            &base,
-            MAX_BODY,
-        )?;
+        let flash = simm_files(&base)?;
+        let found = store.attach_family_overlay(CPS3_SIMMS, &flash, SLUG, &base, MAX_BODY)?;
+        kept.add(CPS3_SIMMS, found);
     }
-    let mount = |simms| {
-        ArcadeSession::boot_cps3(
-            start.game,
-            &start.regions,
-            Saves {
-                eeprom: settings.memory.as_deref(),
-                fram: cart.memory.as_deref(),
-                simms,
-            },
-            start.disc.as_deref().cloned(),
-            NonZeroU64::MIN,
-        )
-        .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, format!("CPS-3 boot: {e:?}")))
-    };
-    let mut session = match mount(flash.memory.as_deref()) {
-        Err(_) if leave_unfit && flash.memory.is_some() => {
-            flash.detached = Some(DetachReason::Unfit);
-            mount(None)?
+    let session = match mount(start, &kept) {
+        Err(_) if leave_unfit && kept.get(CPS3_SIMMS).is_some() => {
+            kept.leave(CPS3_SIMMS);
+            mount(start, &kept)?
         }
         result => result?,
     };
-    for (id, attached) in [CPS3_EEPROM, CPS3_FRAM, CPS3_SIMMS].into_iter().zip(images) {
-        if let Some(why) = attached.detached {
-            session.saves().detach(id, why);
+    Ok((session, store, kept))
+}
+
+pub(super) fn mount(start: &Start, kept: &Kept) -> io::Result<ArcadeSession> {
+    ArcadeSession::boot_cps3(
+        start.game,
+        &start.regions,
+        Saves {
+            eeprom: kept.get(CPS3_EEPROM),
+            fram: kept.get(CPS3_FRAM),
+            simms: kept.get(CPS3_SIMMS),
+        },
+        start.disc.as_deref().cloned(),
+        NonZeroU64::MIN,
+    )
+    .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, format!("CPS-3 boot: {e:?}")))
+}
+
+fn simm_files(base: &MediumId) -> io::Result<SaveFiles> {
+    files(CPS3_SIMMS, Holder::Content(base.digest))
+}
+
+/// The flash changes in the player's folder. Nothing is locked or written.
+pub(super) fn read_flash(start: &Start, folder: &Path) -> io::Result<Option<Vec<u8>>> {
+    let base = simm_base(start);
+    read_family_overlay(folder, &simm_files(&base)?, SLUG, &base, MAX_BODY)
+}
+
+/// The save image of the SIMMs with the [`replay::changes`] in `body`: the
+/// identity of `cabinet`, a bit for each cell of 64 bytes, and the XOR of each
+/// changed cell, without the zeros at the end.
+pub(super) fn restore(cabinet: &Cabinet, body: &[u8]) -> Option<Vec<u8>> {
+    const CELL: usize = 64;
+    let (base, _) = cabinet.simm_cells();
+    let present = replay::apply(base, body)?;
+    let mut marks = vec![0; base.len().div_ceil(CELL).div_ceil(8)];
+    let mut cells = Vec::new();
+    let pairs = base.chunks(CELL).zip(present.chunks(CELL));
+    for (at, (old, new)) in pairs.enumerate() {
+        if old != new {
+            marks[at / 8] |= 1 << (at % 8);
+            cells.extend(old.iter().zip(new).map(|(old, new)| old ^ new));
         }
     }
-    Ok(Console {
-        session,
-        files: store,
-    })
+    marks.append(&mut cells);
+    let used = marks.iter().rposition(|&byte| byte != 0);
+    marks.truncate(used.map_or(0, |last| last + 1));
+    let mut image = cabinet.simms().get(..8)?.to_vec();
+    image.append(&mut marks);
+    Some(image)
 }
 
 #[cfg(test)]
 mod tests {
-    use super::super::{RUNTIME, game};
+    use super::super::{
+        Console, RUNTIME,
+        fixtures::{cps3_diagnostic as diagnostic, cps3_disc},
+        game,
+    };
     use super::*;
     use crate::{
         config::Config,
@@ -159,11 +184,9 @@ mod tests {
     };
     use std::{fs, time::Duration};
     use top_content::arcade::CPS3_MARKER;
-    use top_core::{
-        CdMedia, CdSector, CdTrack,
-        arcade::{REGISTRY, RomSetDef, assemble_regions},
-    };
+    use top_core::arcade::{REGISTRY, RomSetDef, assemble_regions};
     use top_host_api::{CoreSession, ExecutionProfile, ResetKind};
+    use top_session::save_set::DetachReason;
 
     #[test]
     fn cps3_sets_have_their_own_cabinet_settings() {
@@ -181,43 +204,16 @@ mod tests {
 
     #[test]
     fn cps3_disc_goes_from_the_content_to_the_drive_of_its_cabinet() {
-        let game = REGISTRY.game("jojobar1").unwrap();
-        // The chips of the set without their contents.
-        let blank = Box::leak(Box::new(RomSetDef {
-            regions: game.set.regions,
-            ..RomSetDef::empty("synthetic")
-        }));
-        let regions = assemble_regions(&REGISTRY.resolve(blank).unwrap(), &[][..]).unwrap();
-        let track = CdTrack {
-            start: 0,
-            index_one: 150,
-            data: true,
-        };
-        let sector = CdSector {
-            raw: [0; 2352],
-            subcode: [0; 96],
-        };
-        let disc = CdMedia::new(Box::new([track]), 160)
-            .unwrap()
-            .with_sectors(vec![sector; 160].into())
-            .unwrap();
+        let mut start = cps3_disc();
+        let disc = start.disc.take().unwrap();
         let id = super::super::disc_medium(&disc);
         assert_eq!((id.role.as_str(), id.size), ("disc", 160 * 2448));
-        let medium = Medium::Disc(Box::new(disc.clone()));
+        let medium = Medium::Disc(disc.clone());
         assert!(medium.bytes().is_none());
         assert!(RUNTIME.check_medium("cartridge", &medium).is_err());
-        let mut start = Start {
-            game,
-            regions: regions.into(),
-            digest: crate::attachment::image_medium("cartridge", b"jojobar1").digest,
-            dips: vec![],
-            view: None,
-            disc: None,
-            profile: ExecutionProfile::Exact,
-        };
         let refused = start.boot(None).err().unwrap().to_string();
         assert!(refused.contains("CPS-3 disc"), "{refused}");
-        start.disc = Some(Box::new(disc));
+        start.disc = Some(disc);
         assert!(start.boot(None).is_ok());
     }
 
@@ -335,20 +331,6 @@ mod tests {
             assert_eq!(session.execution().unwrap().selected, profile);
             let frame = tool::run_frame(&mut *session, &tool::Frame::default()).unwrap();
             assert_eq!((frame.width, frame.height, frame.peak), (384, 224, 4096));
-        }
-    }
-
-    fn diagnostic() -> Start {
-        let game = game(CPS3_MARKER).unwrap();
-        let regions = assemble_regions(&REGISTRY.resolve(game.set).unwrap(), &[][..]).unwrap();
-        Start {
-            game,
-            regions: regions.into(),
-            digest: crate::attachment::image_medium("cartridge", CPS3_MARKER).digest,
-            disc: None,
-            dips: vec![],
-            view: None,
-            profile: ExecutionProfile::Exact,
         }
     }
 

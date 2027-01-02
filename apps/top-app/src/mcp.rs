@@ -794,6 +794,10 @@ impl Machine for Session {
         .flatten()
     }
 
+    fn a7800_difficulty(&self) -> Option<[bool; 2]> {
+        Some(self.game.runtime.status().a7800_console?.difficulty_a)
+    }
+
     fn run_field(&mut self) -> Result<Option<StopReason>> {
         let (_, stop) = self.command(Command::RunField)?;
         if self.cabinet != 0 {

@@ -320,6 +320,14 @@ impl Board {
         self.flash.fram.as_ref().map(MemBlock::bytes)
     }
 
+    /// The SIMM flash memories in the order of the patch: what the chips of
+    /// the set hold, and what is in them now.
+    #[must_use]
+    pub fn simm_cells(&self) -> (&[u8], &[u8]) {
+        let cells = &self.flash.cells;
+        (cells.base().unwrap_or_default(), cells.bytes())
+    }
+
     /// Host cache token. This never contributes to machine identity or state.
     #[must_use]
     pub const fn flash_revision(&self) -> u64 {
