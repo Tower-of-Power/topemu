@@ -614,12 +614,21 @@ impl Crossing {
         profile: WordRamProfile,
         boot: Boot,
     ) -> (u64, u64) {
-        let edges = Self::release_edges(time, master, Time::md(at));
         if boot.word_ram(address) {
-            Self::release_edges(time, master, cd(profile.select(edges.0)))
+            Self::word_ram_edges(time, master, at, profile)
         } else {
-            edges
+            Self::release_edges(time, master, Time::md(at))
         }
+    }
+
+    fn word_ram_edges(
+        time: &DomainTimebase,
+        master: u8,
+        at: u64,
+        profile: WordRamProfile,
+    ) -> (u64, u64) {
+        let (select, _) = Self::release_edges(time, master, Time::md(at));
+        Self::release_edges(time, master, cd(profile.select(select)))
     }
 
     /// The gate-array arbiter starts on or after release. The master that
@@ -640,6 +649,31 @@ impl Crossing {
         };
         let select = time.align_up(&arbiter, released);
         (select, time.align_after(&requester, cd(select)))
+    }
+}
+
+/// The ends of the VDP DMA beats that read Word RAM, while Main has it and no
+/// stamp job does.
+#[derive(Clone, Copy)]
+pub(crate) struct WordRamBeats {
+    time: DomainTimebase,
+    word: WordRamProfile,
+}
+
+impl WordRamBeats {
+    /// No beat is longer, in MD ticks. The refresh takes at most 12 CD edges
+    /// and the arbiter 4 (`play_word_ram_ready`).
+    pub(crate) const LONGEST: u64 = 64;
+
+    /// The edge that ends a beat granted at `at`, as [`CdPlayView::grant`]
+    /// prices it from the same base.
+    pub(crate) fn end(&self, at: u64, base: u64) -> u64 {
+        let master = crate::MasterSlot::MdVdpDma as u8;
+        let end = Crossing::word_ram_edges(&self.time, master, at, self.word)
+            .1
+            .max(base);
+        debug_assert!(end <= at.saturating_add(Self::LONGEST));
+        end
     }
 }
 

@@ -18,10 +18,19 @@
 //! next interrupt point of the raster and the slot that frees the bus, so
 //! no state holds one. A converter, the SVP, a light gun, a debugger
 //! tool, strict mode, an open wait or a source of any other kind keeps
-//! the beats of the model. So do the compositions with an expansion
+//! the beats of the model. So do the consoles with a 32X
 //! (`Devices::DMA_BURSTS`) and `md-play-reference`, the switch that turns
 //! this off. `a_dma_that_takes_its_words_in_one_turn_matches_exact` and
 //! `a_dma_resumes_in_either_policy` compare it with the model.
+//!
+//! In the line slices of a Mega CD the source can be work RAM or the Word RAM
+//! that Main has. The CD side does not run inside a window of Main, so Sub and
+//! the stamp job cannot change or take the Word RAM there
+//! (`CdPlayView::word_ram_beats`). Such a beat ends when the gate array
+//! answers, after its refresh (`WordRamBeats::end`, the edges of `Crossing`),
+//! and returns the word of the beat before it. A stamp job that has the
+//! memory keeps the beats of the model.
+//! `slices_give_a_dma_the_words_of_the_serial_path` compares them.
 //!
 //! # Proved fast path for the native SVP board
 //!

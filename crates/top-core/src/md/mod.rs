@@ -65,6 +65,8 @@ pub(crate) use tower::{ExpansionSide, Shape, SlotSide, Tower, TowerOf};
 mod board;
 mod chips;
 pub(crate) use crate::cpu_identity::{continuation_identity, initial_main};
+#[cfg(test)]
+pub(crate) use chips::BURSTS_STARTED;
 mod debugger;
 pub use debugger::{
     DebugMemoryChange, DebugMemorySpace, DebugMemoryWrite, DebugRegisterChange, DebugRegisterId,

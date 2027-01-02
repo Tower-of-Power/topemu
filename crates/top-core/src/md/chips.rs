@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
+use crate::mcd::WordRamBeats;
 use crate::profile::{Hooks, Stage};
 use alloc::vec::Vec;
 
@@ -39,6 +40,7 @@ use slot::SlotContents;
 
 use super::{
     Board, MAIN, MAIN_CLOCK, MdExt, RESETS, Receiver, Resource, SOUND, SOUND_CLOCK, TIMEBASE,
+    attached::{ExpansionHooks, NoExpansion},
     board::{BoardState, HostInput},
     clock,
     decode::{Route, Target, bus_word, byte_value},
@@ -129,6 +131,10 @@ impl Dma {
         if !self.held {
             return None;
         }
+        // The word of a beat that has not ended yet.
+        if self.word.is_some() && at <= burst.ready {
+            return None;
+        }
         if let Some(word) = self.word.take() {
             if at < burst.until {
                 burst.took = at;
@@ -153,8 +159,12 @@ impl Dma {
         self.word = Some(burst.words[burst.next as usize]);
         self.seq = self.seq.wrapping_add(1);
         self.now = at.saturating_add(DMA_BEAT);
+        if let Some(beats) = &burst.beats {
+            self.now = beats.end(at, self.now);
+        }
         burst.next += 1;
         burst.end = self.now;
+        burst.ready = self.now;
     }
 
     fn post(&mut self, address: u32, at: u64) {
@@ -185,16 +195,23 @@ impl Dma {
 /// scheduler turn each. They are read when the burst starts: until the VDP
 /// gives the bus back, no master can write them or move their map. Derived
 /// inside one window and closed before its cut, so never saved.
+///
+/// A beat from the Word RAM of a Mega CD returns the word of the beat before
+/// it. `words[0]` is then the DMA latch, and each word is one place later.
 struct DmaBurst {
     /// The first edge that is not in the burst. 0 while there is no burst.
     until: u64,
-    /// The address of `words[0]`.
+    /// The address of the first beat.
     source: u32,
     next: u32,
     /// The slot edge that emptied the latch last.
     took: u64,
     /// The end of the last beat that the main bus does not know yet, or 0.
     end: u64,
+    /// The end of the last beat of any burst. No slot sees its word before.
+    ready: u64,
+    /// The source is Word RAM.
+    beats: Option<WordRamBeats>,
     words: [u16; Self::WORDS],
 }
 
@@ -206,15 +223,20 @@ impl DmaBurst {
         next: 0,
         took: u64::MAX,
         end: 0,
+        ready: 0,
+        beats: None,
         words: [0; Self::WORDS],
     };
 
-    /// Give the main bus the end of the beats so far, and close the burst at
-    /// its last edge.
-    fn settle(&mut self, edges: &mut DeviceEdges<'_, 3>) {
+    /// Give the main bus the end of the beats so far and the Word RAM latch
+    /// its word, and close the burst at its last edge.
+    fn settle<E: ExpansionHooks>(&mut self, edges: &mut DeviceEdges<'_, 3>, expansion: &mut E) {
         if self.end != 0 {
             edges.reserve_main(DMA, self.end);
             self.end = 0;
+            if E::PRESENT && self.beats.is_some() {
+                *expansion.dma_latch() = self.words[self.next as usize];
+            }
         }
         if self.until <= edges.at() {
             self.until = 0; // Also without a burst.
@@ -230,7 +252,7 @@ impl DmaBurst {
 #[cfg(test)]
 std::thread_local! {
     /// Bursts that this thread started.
-    pub(super) static BURSTS_STARTED: core::cell::Cell<u32> = const { core::cell::Cell::new(0) };
+    pub(crate) static BURSTS_STARTED: core::cell::Cell<u32> = const { core::cell::Cell::new(0) };
 }
 
 /// U-0120: interim distinct source beat of six master clocks.
@@ -537,6 +559,7 @@ impl BoardChips {
     pub(super) fn forget_burst(&mut self) {
         self.burst.until = 0;
         self.burst.end = 0;
+        self.burst.ready = 0;
     }
 
     pub fn next_raster(&self) -> top_vdp::Raster {
@@ -1300,12 +1323,153 @@ impl Chips {
         }
     }
 
+    /// One change edge. `expansion` is the unit that can supply the words of
+    /// a DMA burst.
+    #[allow(clippy::too_many_lines)] // One edge, in the order of its devices.
+    pub(super) fn change_with<H: Hooks, E: ExpansionHooks>(
+        &mut self,
+        hooks: H,
+        edges: &mut DeviceEdges<'_, 3>,
+        expansion: &mut E,
+    ) {
+        let at = edges.at();
+        let dma_idle = self.console.timing.dma.request.is_none();
+        #[cfg(test)]
+        if self.console.fault_at == Some(at) {
+            self.console.error = Some((at, RenderError::UnknownClock));
+        }
+        if self.console.error.is_some() {
+            return;
+        }
+        if self.console.override_stop == at {
+            self.console.error = Some((
+                at,
+                RenderError::PsgOverride(self.console.psg.staged_test_word()),
+            ));
+            return;
+        }
+        if self.console.io_next == at {
+            self.console.io.advance_with_lines(
+                Time::md(at.saturating_add(1)),
+                &mut Hl {
+                    hooks,
+                    vdp: &mut self.console.vdp,
+                    high: &mut self.console.timing.hl,
+                },
+            );
+            self.console.refresh_io();
+        }
+        if self
+            .slot
+            .svp
+            .as_ref()
+            .is_some_and(|svp| svp.next_edge().edge == at)
+        {
+            let mut probe = None;
+            self.clock_svp(
+                hooks,
+                edges.view(),
+                at.saturating_add(1),
+                !edges.exact,
+                &mut probe,
+            );
+            edges.svp = probe;
+            if self.console.error.is_some() {
+                return;
+            }
+        }
+        if self
+            .slot
+            .cart
+            .native()
+            .is_some_and(|cart| cart.next_output_change().edge == at)
+        {
+            if matches!(self.av.expansion, Expansion::MegaSd(_)) {
+                self.sound_to(hooks, at);
+            }
+            self.slot
+                .cart
+                .native_mut()
+                .unwrap()
+                .advance_to(Time::md(at));
+        }
+        // The VDP has work at a dot edge and while a DMA asks for, holds or
+        // uses the bus. An edge that only clocks the SVP, the ports or a
+        // cartridge device is not counted as VDP work; the checks below
+        // still run there and find nothing to do.
+        let vdp_edge = self.console.timing.next_dot == at
+            || self.console.vdp.bus_request()
+            || self.console.timing.dma.held
+            || self.console.timing.dma.request.is_some();
+        let _vdp = vdp_edge.then(|| hooks.scope(Stage::Vdp));
+        if vdp_edge {
+            hooks.work(Stage::Vdp, 1);
+        }
+        if !self.slot.has_converter()
+            && self.console.vdp.bus_request()
+            && !self.console.timing.dma.held
+        {
+            self.console.timing.dma.held = edges.hold_main(DMA);
+            if self.console.timing.dma.held {
+                emit_dma_hold(hooks, true, at);
+            }
+        }
+        if self.console.timing.next_dot == at {
+            for i in [usize::from(MAIN), usize::from(SOUND)] {
+                if let Some(wait) = edges.open_request(i)
+                    && wait.route.target == Target::VdpData
+                    && !wait.kind.is_write()
+                {
+                    self.console.vdp.start_data_read();
+                }
+            }
+            let had_word = self.console.timing.dma.word.is_some();
+            if !self.clock_dot(hooks, at) {
+                return;
+            }
+            // One-slot destinations pipeline the next bus cycle from the
+            // edge that consumed the latch. The VDP still admits each word
+            // on an eligible source slot.
+            if had_word
+                && self.console.timing.dma.word.is_none()
+                && let Some(address) = self.console.vdp.next_fast_dma_source()
+            {
+                self.console.timing.dma.post(address, at);
+            }
+            self.console.ready_fifo(hooks, edges, usize::from(MAIN));
+            self.console.ready_fifo(hooks, edges, usize::from(SOUND));
+        }
+        self.console.burst.settle(edges, expansion);
+        // A beat of an earlier turn belongs to the scheduler until it ends.
+        if edges.fence > at && dma_idle && self.console.burst.until == 0 {
+            self.start_dma_burst(hooks, edges, expansion);
+        }
+        if self.console.timing.dma.request.is_some() {
+            edges.wake(DMA);
+        }
+        if self.console.timing.dma.held && !self.console.vdp.bus_request() {
+            self.console.timing.dma.held = false;
+            let released = edges.release_main(DMA);
+            debug_assert!(released);
+            emit_dma_hold(hooks, false, at);
+        }
+        self.console.settle_ipl(hooks, at);
+        if self.slot.has_converter() {
+            self.console.settle_pbc_irq(hooks, at);
+        }
+    }
+
     /// Take the source words of the next slots now, when no edge before the
     /// last of them can be seen outside the VDP: the bus stays held, no
     /// interrupt moves, and the cut comes after the last beat. A sound
     /// access does not end a burst, because it does not reach the VDP while
     /// the bus is held.
-    fn start_dma_burst<H: Hooks>(&mut self, hooks: H, edges: &DeviceEdges<'_, 3>) {
+    fn start_dma_burst<H: Hooks, E: ExpansionHooks>(
+        &mut self,
+        hooks: H,
+        edges: &DeviceEdges<'_, 3>,
+        expansion: &mut E,
+    ) {
         let console = &mut self.console;
         if !console.timing.dma.held
             || !console.vdp.bus_request()
@@ -1325,11 +1489,26 @@ impl Chips {
             return;
         };
         let next = console.timing.next_dot;
+        let latched = dma.word.is_some();
+        let burst = &mut console.burst;
+        burst.source = console.vdp.source_address();
+        burst.source = burst.address(u32::from(latched));
+        let source = burst.source;
+        // One window of 128 KiB has one kind of source here.
+        let beats = if E::PRESENT {
+            expansion.word_ram_beats(source)
+        } else {
+            None
+        };
+        if E::PRESENT && beats.is_none() && source < 0xe0_0000 {
+            return; // The gate array can answer there.
+        }
+        let longest = beats.map_or(DMA_BEAT, |_| WordRamBeats::LONGEST);
         // The slot that accepts the last word releases the bus.
         let left = u64::from(console.vdp.dma_length().wrapping_sub(1)) + 1;
         let mut until = edges
             .fence
-            .saturating_sub(DMA_BEAT)
+            .saturating_sub(longest)
             .min(next.saturating_add(SLOT_TICKS * (left - 1)))
             .min(next.saturating_add(3 * clocks * (distance - 1)))
             .min(next.saturating_add(SLOT_TICKS * (DmaBurst::WORDS as u64 - 4)));
@@ -1337,20 +1516,34 @@ impl Chips {
         if until < worth {
             return;
         }
-        let latched = dma.word.is_some();
-        let burst = &mut console.burst;
-        burst.source = console.vdp.source_address();
-        burst.source = burst.address(u32::from(latched));
-        let source = burst.source;
+        burst.beats = beats;
+        let lag = usize::from(beats.is_some());
+        if beats.is_some() {
+            burst.words[0] = *expansion.dma_latch();
+        }
         // At most one beat starts before `next`, and one at each slot.
         let count = ((until - next) / SLOT_TICKS + 3).min(left - u64::from(latched));
         for (index, word) in (0..count).zip(0_u32..) {
-            let Some(value) = self.slot.dma_word(edges, burst.address(word)) else {
+            let address = burst.address(word);
+            let value = if beats.is_some() {
+                let read = CycleReq {
+                    master: DMA,
+                    kind: CycleKind::Read,
+                    size: Size::Word,
+                    addr: address,
+                    ..CycleReq::default()
+                };
+                let [low, high, ..] = expansion.word_ram_access(&read, address).to_le_bytes();
+                Some(u16::from_le_bytes([low, high]))
+            } else {
+                self.slot.dma_word(edges, address)
+            };
+            let Some(value) = value else {
                 // Stop before the slot that would read this word.
                 until = until.min(next.saturating_add(SLOT_TICKS * index.saturating_sub(1)));
                 break;
             };
-            burst.words[word as usize] = value;
+            burst.words[word as usize + lag] = value;
         }
         if until < worth {
             return;
@@ -2288,133 +2481,8 @@ impl Devices<3> for Chips {
         self.before_board_samples::<_, false>(hooks, at);
     }
 
-    #[allow(clippy::too_many_lines)]
     fn change<H: Hooks>(&mut self, hooks: H, edges: &mut DeviceEdges<'_, 3>) {
-        let at = edges.at();
-        let dma_idle = self.console.timing.dma.request.is_none();
-        #[cfg(test)]
-        if self.console.fault_at == Some(at) {
-            self.console.error = Some((at, RenderError::UnknownClock));
-        }
-        if self.console.error.is_some() {
-            return;
-        }
-        if self.console.override_stop == at {
-            self.console.error = Some((
-                at,
-                RenderError::PsgOverride(self.console.psg.staged_test_word()),
-            ));
-            return;
-        }
-        if self.console.io_next == at {
-            self.console.io.advance_with_lines(
-                Time::md(at.saturating_add(1)),
-                &mut Hl {
-                    hooks,
-                    vdp: &mut self.console.vdp,
-                    high: &mut self.console.timing.hl,
-                },
-            );
-            self.console.refresh_io();
-        }
-        if self
-            .slot
-            .svp
-            .as_ref()
-            .is_some_and(|svp| svp.next_edge().edge == at)
-        {
-            let mut probe = None;
-            self.clock_svp(
-                hooks,
-                edges.view(),
-                at.saturating_add(1),
-                !edges.exact,
-                &mut probe,
-            );
-            edges.svp = probe;
-            if self.console.error.is_some() {
-                return;
-            }
-        }
-        if self
-            .slot
-            .cart
-            .native()
-            .is_some_and(|cart| cart.next_output_change().edge == at)
-        {
-            if matches!(self.av.expansion, Expansion::MegaSd(_)) {
-                self.sound_to(hooks, at);
-            }
-            self.slot
-                .cart
-                .native_mut()
-                .unwrap()
-                .advance_to(Time::md(at));
-        }
-        // The VDP has work at a dot edge and while a DMA asks for, holds or
-        // uses the bus. An edge that only clocks the SVP, the ports or a
-        // cartridge device is not counted as VDP work; the checks below
-        // still run there and find nothing to do.
-        let vdp_edge = self.console.timing.next_dot == at
-            || self.console.vdp.bus_request()
-            || self.console.timing.dma.held
-            || self.console.timing.dma.request.is_some();
-        let _vdp = vdp_edge.then(|| hooks.scope(Stage::Vdp));
-        if vdp_edge {
-            hooks.work(Stage::Vdp, 1);
-        }
-        if !self.slot.has_converter()
-            && self.console.vdp.bus_request()
-            && !self.console.timing.dma.held
-        {
-            self.console.timing.dma.held = edges.hold_main(DMA);
-            if self.console.timing.dma.held {
-                emit_dma_hold(hooks, true, at);
-            }
-        }
-        if self.console.timing.next_dot == at {
-            for i in [usize::from(MAIN), usize::from(SOUND)] {
-                if let Some(wait) = edges.open_request(i)
-                    && wait.route.target == Target::VdpData
-                    && !wait.kind.is_write()
-                {
-                    self.console.vdp.start_data_read();
-                }
-            }
-            let had_word = self.console.timing.dma.word.is_some();
-            if !self.clock_dot(hooks, at) {
-                return;
-            }
-            // One-slot destinations pipeline the next bus cycle from the
-            // edge that consumed the latch. The VDP still admits each word
-            // on an eligible source slot.
-            if had_word
-                && self.console.timing.dma.word.is_none()
-                && let Some(address) = self.console.vdp.next_fast_dma_source()
-            {
-                self.console.timing.dma.post(address, at);
-            }
-            self.console.ready_fifo(hooks, edges, usize::from(MAIN));
-            self.console.ready_fifo(hooks, edges, usize::from(SOUND));
-        }
-        self.console.burst.settle(edges);
-        // A beat of an earlier turn belongs to the scheduler until it ends.
-        if edges.fence > at && dma_idle && self.console.burst.until == 0 {
-            self.start_dma_burst(hooks, edges);
-        }
-        if self.console.timing.dma.request.is_some() {
-            edges.wake(DMA);
-        }
-        if self.console.timing.dma.held && !self.console.vdp.bus_request() {
-            self.console.timing.dma.held = false;
-            let released = edges.release_main(DMA);
-            debug_assert!(released);
-            emit_dma_hold(hooks, false, at);
-        }
-        self.console.settle_ipl(hooks, at);
-        if self.slot.has_converter() {
-            self.console.settle_pbc_irq(hooks, at);
-        }
+        self.change_with(hooks, edges, &mut NoExpansion);
     }
 
     fn advance(&mut self, hooks: impl Hooks, to: u64) {
