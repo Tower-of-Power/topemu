@@ -160,13 +160,7 @@ pub(crate) fn covered(
     let Some(setup) = Setup::new(primitive, corner, &snapshot.registers) else {
         return;
     };
-    for row in setup.rows() {
-        for column in setup.columns() {
-            if let Some(depth) = setup.pixel(column, row) {
-                visit(place(column, row), depth);
-            }
-        }
-    }
+    setup.visit(|column, row, depth| visit(place(column, row), depth));
 }
 
 const fn place(column: u32, row: u32) -> usize {
