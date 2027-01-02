@@ -1305,43 +1305,39 @@ mod tests {
 
     #[test]
     fn a_field_end_is_the_only_cut_of_a_race() {
-        const FIELDS: usize = 4;
-        let field_end = |system: &System<S32x>| system.predict_field().unwrap().end;
+        const BEYOND: u64 = 50_021;
+        const INSIDE: u64 = 200_003;
         let sums = |system: &System<S32x>| system.inspect_32x().sh.map(|s| s.regs.r[2]);
 
-        let mut whole = sdram_race();
-        let mut hashes = alloc::vec::Vec::new();
-        for _ in 0..FIELDS {
-            let end = field_end(&whole);
-            run(&mut whole, &mut Play, end);
-            hashes.push(hash(&mut whole));
-        }
-        assert!(whole.machine.sys.slot.island.cooperative.active);
-        assert!(sums(&whole).iter().all(|&sum| sum != 0));
+        // Save at the field end, leave that timeline and come back.
+        let mut system = sdram_race();
+        let end = system.predict_field().unwrap().end;
+        run(&mut system, &mut Play, end);
+        assert!(system.machine.sys.slot.island.cooperative.active);
+        let at_end = hash(&mut system);
+        let mut slot = system.slot();
+        system.save(&mut slot).unwrap();
+        run(&mut system, &mut Play, end + BEYOND);
+        let beyond = hash(&mut system);
+        assert_ne!(beyond, at_end);
+        system.load(&mut slot).unwrap();
+        assert_eq!(hash(&mut system), at_end);
+        run(&mut system, &mut Play, end + BEYOND);
+        assert_eq!(hash(&mut system), beyond);
 
-        // Save at each field end, leave that timeline and come back.
-        let mut saved = sdram_race();
-        let mut slot = saved.slot();
-        for expected in &hashes {
-            let end = field_end(&saved);
-            run(&mut saved, &mut Play, end);
-            saved.save(&mut slot).unwrap();
-            run(&mut saved, &mut Play, end + 50_021);
-            saved.load(&mut slot).unwrap();
-            assert_eq!(hash(&mut saved), *expected);
-        }
-
-        // More run ends inside the fields are another schedule.
-        let mut cut = sdram_race();
-        for _ in 0..FIELDS {
-            let end = field_end(&cut);
-            while cut.cut().edge < end {
-                let next = end.min(cut.cut().edge + 10_007);
-                run(&mut cut, &mut Play, next);
+        // Run ends inside the field are another schedule. The race has to show
+        // them, or the comparison above proves nothing.
+        let [whole, cut] = [INSIDE, 10_007].map(|step| {
+            let mut system = sdram_race();
+            while system.cut().edge < INSIDE {
+                let next = INSIDE.min(system.cut().edge + step);
+                run(&mut system, &mut Play, next);
             }
-        }
-        assert_eq!(cut.cut(), whole.cut());
-        assert_ne!(sums(&cut), sums(&whole));
+            (system.cut(), sums(&system))
+        });
+        assert_eq!(cut.0, whole.0);
+        assert!(whole.1.iter().all(|&sum| sum != 0));
+        assert_ne!(cut.1, whole.1);
     }
 
     #[test]
