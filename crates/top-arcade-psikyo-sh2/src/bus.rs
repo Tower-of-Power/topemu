@@ -246,7 +246,7 @@ pub(crate) struct Registers {
     /// Presses of the reset button and the clock of the last one.
     reset_id: u64,
     reset_since: u64,
-    contacts: Contacts,
+    pub contacts: Contacts,
 }
 
 pod_struct!(Registers {
