@@ -238,7 +238,8 @@ macro_rules! programmed {
     }};
 }
 
-/// Every cartridge of this catalogue.
+/// Every cartridge of this catalogue. Of the sets that differ only in the disc
+/// the newest stands first: an archive with another name is taken for it.
 #[rustfmt::skip]
 pub const CARTRIDGES: &[CartridgeSet] = &[
     installed(&RED_EARTH, "redearth", "Red Earth (Europe 961121, CD)", &chips::REDEARTH_EURO, &chips::CAP_WZD_5),
@@ -316,6 +317,27 @@ fn a_set_without_a_disc_fills_every_chip_of_its_sockets() {
             }
         }
     }
+}
+
+/// Guards the order of the table. `by_disc` in `top-content` takes the first of
+/// these sets when no disc, or more than one, is beside a renamed archive.
+#[test]
+fn sets_that_differ_only_in_the_disc_stand_newest_first() {
+    let date = |cart: &CartridgeSet| -> u32 {
+        let mut numbers = cart.title.split(|c: char| !c.is_ascii_digit());
+        numbers.rfind(|n| n.len() == 6).unwrap().parse().unwrap()
+    };
+    let mut pairs = 0;
+    for (i, cart) in CARTRIDGES.iter().enumerate() {
+        for later in &CARTRIDGES[i + 1..] {
+            let discs = !cart.set.disks.is_empty() && !later.set.disks.is_empty();
+            if discs && cart.set.entries[0].sha1 == later.set.entries[0].sha1 {
+                assert!(date(cart) > date(later), "{}", later.set.set_name);
+                pairs += 1;
+            }
+        }
+    }
+    assert_ne!(pairs, 0);
 }
 
 #[test]

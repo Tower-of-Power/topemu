@@ -155,6 +155,11 @@ const LISTED: DriverRegistry = DriverRegistry {
         psikyo_sh2::GUNBIRD2,
         psikyo_sh2::GUNBIRD2A,
         psikyo_sh2::S1945III,
+        zn1_capcom::TS2,
+        zn1_capcom::TS2U,
+        zn1_capcom::TS2UA,
+        zn1_capcom::TS2J,
+        zn1_capcom::TS2JA,
     ],
     auxiliary: &[
         top_arcade::romset::cps2::TEST_DEVICE,
@@ -164,6 +169,7 @@ const LISTED: DriverRegistry = DriverRegistry {
         naomi::NAOMI,
         naomi::MIE,
         naomi::NAOMI_BIOS_DIAGNOSTIC,
+        top_arcade::romset::capcom_zn::COH1000C,
     ],
 };
 

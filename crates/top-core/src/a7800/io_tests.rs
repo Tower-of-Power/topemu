@@ -246,6 +246,19 @@ fn sensor_sees_a_bright_pixel_after_its_latency_and_not_a_dark_one() {
     }
 }
 
+/// The gun games draw the screen of a shot this way: `CTRL` = `$7F` and a
+/// white background.
+#[test]
+fn sensor_sees_the_background_with_display_dma_off() {
+    let mut system = gun_screen(0x0e);
+    tamper(&mut system, |m| m.maria.write_register(0x3c, 0x7f));
+    submit(&mut system, 0, aim(false, false));
+    run(&mut system, sensed(Y, X));
+    assert!(!system.a7800_maria().display_dma());
+    run(&mut system, sensed(Y, X) + 1);
+    assert!(!high(&system, INPT4));
+}
+
 #[test]
 fn latch_catches_an_unread_pulse_and_offscreen_aim_sees_nothing() {
     for (background, offscreen, lit) in

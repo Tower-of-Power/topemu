@@ -338,6 +338,13 @@ option-arcade-psikyo-region-japan = Japan
 option-arcade-psikyo-region-international-a = International A
 # Context: The board is set for international version B. Room: 20 characters.
 option-arcade-psikyo-region-international-b = International B
+# Context: Switch 2 of a Capcom ZN-1 board: starts the test menu of its BIOS. Room: 28 characters.
+option-arcade-zn1-sw2 = ZN-1 test mode
+    .help = Open the test menu of the board on the next start.
+# Context: The test menu does not open. Room: 20 characters.
+option-arcade-zn1-sw2-off = Off
+# Context: The test menu opens. Room: 20 characters.
+option-arcade-zn1-sw2-on = On
 
 # Context: Arcade DIP switch of an Atari System 2 game. Coins for one credit. Room: 28 characters.
 option-arcade-atarisy2-coinage = Coinage
@@ -674,5 +681,7 @@ arcade-board-irem-m52 = Irem M52
 arcade-board-atari-system2 = Atari System 2
 # Context: Arcade sidebar hardware name. Keep the product name unchanged. Room: 20 characters.
 arcade-board-psikyo-sh2 = Psikyo SH-2
+# Context: Arcade sidebar hardware name. Keep the product name unchanged. Room: 20 characters.
+arcade-board-zn1-capcom = Capcom ZN-1
 # Context: Message when a saved state does not fit the running Arcade cabinet. $slot is the slot number. Room: a sentence.
 arcade-state-machine-mismatch = Slot { $slot } does not fit this cabinet. It was saved with another set, other DIP switches or an earlier version of this board.

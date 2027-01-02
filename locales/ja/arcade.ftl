@@ -338,6 +338,13 @@ option-arcade-psikyo-region-japan = 日本
 option-arcade-psikyo-region-international-a = 海外版A
 # Context: The board is set for international version B. Room: 20 characters.
 option-arcade-psikyo-region-international-b = 海外版B
+# Context: Switch 2 of a Capcom ZN-1 board: starts the test menu of its BIOS. Room: 28 characters.
+option-arcade-zn1-sw2 = ZN-1のテストモード
+    .help = 次回起動時に基板のテストメニューを開きます。
+# Context: The test menu does not open. Room: 20 characters.
+option-arcade-zn1-sw2-off = オフ
+# Context: The test menu opens. Room: 20 characters.
+option-arcade-zn1-sw2-on = オン
 
 # Context: Arcade DIP switch of an Atari System 2 game. Coins for one credit. Room: 28 characters.
 option-arcade-atarisy2-coinage = コイン設定
@@ -674,5 +681,7 @@ arcade-board-irem-m52 = Irem M52
 arcade-board-atari-system2 = Atari System 2
 # Context: Arcade sidebar hardware name. Keep the product name unchanged. Room: 20 characters.
 arcade-board-psikyo-sh2 = Psikyo SH-2
+# Context: Arcade sidebar hardware name. Keep the product name unchanged. Room: 20 characters.
+arcade-board-zn1-capcom = Capcom ZN-1
 # Context: Message when a saved state does not fit the running Arcade cabinet. $slot is the slot number. Room: a sentence.
 arcade-state-machine-mismatch = スロット{ $slot }はこの筐体では使えません。別のセット、別のDIPスイッチ設定、またはこの基板の以前のバージョンで保存されています。
