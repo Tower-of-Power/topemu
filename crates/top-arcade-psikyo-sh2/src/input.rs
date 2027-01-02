@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
-//! Contacts at the input port of the boards with one screen.
+//! Contacts at the input ports.
 //!
 //! # Port map
 //! ```text
@@ -8,9 +8,26 @@
 //!      31-26 and 23-20    row and column lines of the G-Taste adapter
 //! I+4  28 EEPROM data out   25, 24 region pads   others read 0
 //! ```
-//! I is 05800000 on PS3-V1 and 03000000 on PS5 and PS5V2.
+//! I is 05800000 on PS3-V1 and PS4, and 03000000 on PS5 and PS5V2.
 //! Each player byte holds, from the high bit down, up, down, right, left,
 //! buttons 1, 2 and 3, and start. Single-source \[1].
+//!
+//! PS4 has contacts in both longs and the pads elsewhere, see `map`:
+//! ```text
+//! I+0  31-24 player 1   23-16 player 2   7-0 cabinet
+//! I+4  31-24 player 3   23-16 player 4
+//! ```
+//! - Hot Debut: bits 0 to 3 of a player byte are the answers 1 to 4, bit 7
+//!   is start.
+//! - Lode Runner: bit 0 up, 1 down, 2 left, 3 right, 4 to 6 the buttons 1 to
+//!   3, 7 start.
+//! - Mahjong games: the top byte of each long is a panel, see `panel`, and the
+//!   low byte of both is the cabinet.
+//!
+//! The cabinet byte of PS4 has the coins of both screens at bits 0 to 3, the
+//! service switch of each at 4 and 7 and the test switch at 5. Bit 6 is a
+//! debug input that no cabinet connects. A Mahjong cabinet has one coin line
+//! for each screen, at bits 0 and 2. Single-source \[1].
 //!
 //! # Behaviour and quirks
 //! 1. A closed contact pulls its line low. Lines without a contact read 1.
@@ -25,7 +42,7 @@
 //!    read one, those of PS5 and the Psikyo ones of PS5V2 two. All pads
 //!    closed is Japan. The TGM2 revisions and G-Taste ignore them.
 //! 6. The keys of a Mahjong panel have no lines of their own. `panel` says
-//!    what the adapter does with them.
+//!    what the board sees of them.
 //!
 //! # References
 //! - \[1] `docs/research/psikyo-sh2/README.md` §7.
@@ -33,72 +50,99 @@
 use crate::{Harness, panel};
 use top_state::pod_struct;
 
-/// Closed contacts, each at the bit of its line in the long at I+0. The keys
-/// of a panel are at `Contacts::panel` instead.
+/// Closed contacts. The low half has each at the bit of its line in the long
+/// at I+0, the high half those of I+4. The keys of a panel are at
+/// `Contacts::panel` instead.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Contacts {
-    pub closed: u32,
+    pub closed: u64,
 }
 
 pod_struct!(Contacts {
-    1 => closed: u32,
+    1 => closed: u64,
 });
 
 impl Contacts {
     /// Every contact open.
     pub const NONE: Self = Self { closed: 0 };
 
-    pub const COIN_1: u32 = 0x01;
-    pub const COIN_2: u32 = 0x02;
-    pub const SERVICE: u32 = 0x10;
-    pub const TEST: u32 = 0x20;
+    pub const COIN_1: u64 = 0x01;
+    pub const COIN_2: u64 = 0x02;
+    pub const COIN_3: u64 = 0x04;
+    pub const COIN_4: u64 = 0x08;
+    pub const SERVICE: u64 = 0x10;
+    pub const TEST: u64 = 0x20;
+    /// Service switch of the second screen.
+    pub const SERVICE_2: u64 = 0x80;
 
     /// Lines of a contact of the player bytes, for players 1 and 2.
-    const fn players(bit: u32) -> [u32; 2] {
+    const fn players(bit: u64) -> [u64; 2] {
         [bit << 24, bit << 16]
     }
 
-    pub const UP: [u32; 2] = Self::players(0x80);
-    pub const DOWN: [u32; 2] = Self::players(0x40);
-    pub const RIGHT: [u32; 2] = Self::players(0x20);
-    pub const LEFT: [u32; 2] = Self::players(0x10);
-    pub const BUTTON_1: [u32; 2] = Self::players(0x08);
-    pub const BUTTON_2: [u32; 2] = Self::players(0x04);
-    pub const BUTTON_3: [u32; 2] = Self::players(0x02);
-    pub const START: [u32; 2] = Self::players(0x01);
-
-    pub const DARAKU_BUTTON_3: [u32; 2] = [0x8000, 0x0800];
-    pub const DARAKU_BUTTON_4: [u32; 2] = [0x4000, 0x0400];
-
-    /// Contacts of the held keys of a Mahjong panel.
-    #[must_use]
-    pub const fn panel(keys: u32) -> u32 {
-        (keys & panel::KEYS) << 8
+    /// The same for the four players of PS4.
+    const fn four_players(bit: u64) -> [u64; 4] {
+        [bit << 24, bit << 16, bit << 56, bit << 48]
     }
 
-    /// Contacts that a harness connects. `None` for one without a model.
-    pub(crate) const fn wired(harness: Harness) -> Option<u32> {
-        const CABINET: u32 =
+    pub const UP: [u64; 2] = Self::players(0x80);
+    pub const DOWN: [u64; 2] = Self::players(0x40);
+    pub const RIGHT: [u64; 2] = Self::players(0x20);
+    pub const LEFT: [u64; 2] = Self::players(0x10);
+    pub const BUTTON_1: [u64; 2] = Self::players(0x08);
+    pub const BUTTON_2: [u64; 2] = Self::players(0x04);
+    pub const BUTTON_3: [u64; 2] = Self::players(0x02);
+    pub const START: [u64; 2] = Self::players(0x01);
+
+    pub const DARAKU_BUTTON_3: [u64; 2] = [0x8000, 0x0800];
+    pub const DARAKU_BUTTON_4: [u64; 2] = [0x4000, 0x0400];
+
+    /// The four answers of Hot Debut.
+    pub const ANSWERS: [[u64; 4]; 4] = [
+        Self::four_players(0x01),
+        Self::four_players(0x02),
+        Self::four_players(0x04),
+        Self::four_players(0x08),
+    ];
+    /// Start of the four players of PS4.
+    pub const START_PS4: [u64; 4] = Self::four_players(0x80);
+
+    /// Contacts of the held keys of a Mahjong panel. Those of the second
+    /// panel are 32 bits higher.
+    #[must_use]
+    pub const fn panel(keys: u32) -> u64 {
+        ((keys & panel::KEYS) as u64) << 8
+    }
+
+    /// Contacts that a harness connects.
+    pub(crate) const fn wired(harness: Harness) -> u64 {
+        const CABINET: u64 =
             Contacts::COIN_1 | Contacts::COIN_2 | Contacts::SERVICE | Contacts::TEST;
-        const JOYSTICK: u32 = 0xffff_0000 | CABINET;
+        const JOYSTICK: u64 = 0xffff_0000 | CABINET;
+        const PAIRED: u64 = CABINET | Contacts::COIN_3 | Contacts::COIN_4 | Contacts::SERVICE_2;
         match harness {
-            Harness::Joystick | Harness::FourWay => Some(JOYSTICK),
-            Harness::FourButton => Some(
+            Harness::Joystick | Harness::FourWay => JOYSTICK,
+            Harness::FourButton => {
                 JOYSTICK & !(Self::BUTTON_3[0] | Self::BUTTON_3[1])
                     | Self::DARAKU_BUTTON_3[0]
                     | Self::DARAKU_BUTTON_3[1]
                     | Self::DARAKU_BUTTON_4[0]
-                    | Self::DARAKU_BUTTON_4[1],
-            ),
-            Harness::MahjongEncoder => Some(CABINET | Self::panel(panel::KEYS)),
-            Harness::MahjongMatrix | Harness::Quiz | Harness::FourPlayer => None,
+                    | Self::DARAKU_BUTTON_4[1]
+            }
+            Harness::MahjongEncoder => CABINET | Self::panel(panel::KEYS),
+            Harness::MahjongMatrix => {
+                let panels = Self::panel(panel::KEYS);
+                PAIRED & !(Self::COIN_2 | Self::COIN_4) | panels | panels << 32
+            }
+            Harness::Quiz => 0x8f8f_0000_8f8f_0000 | PAIRED,
+            Harness::FourPlayer => 0xffff_0000_ffff_0000 | PAIRED,
         }
     }
 
     /// What closes at the port when a cabinet with this harness asks for
     /// these contacts and `before` is closed.
     pub(crate) fn through(self, harness: Harness, before: Self) -> Self {
-        let mut closed = self.closed & Self::wired(harness).unwrap_or(0);
+        let mut closed = self.closed & Self::wired(harness);
         if harness == Harness::FourWay {
             for stick in [0xf000_0000, 0x00f0_0000] {
                 let asked = closed & stick;
@@ -115,10 +159,18 @@ impl Contacts {
         self.through(harness, self) == self
     }
 
-    pub(crate) fn port(self, harness: Harness) -> u32 {
-        !match harness {
-            Harness::MahjongEncoder => self.closed & 0xff | panel::encoded(self.closed >> 8),
-            _ => self.closed,
+    /// The longs at I+0 and I+4 while the board drives the panel columns in
+    /// `select`. Only PS4 has the second one and the columns.
+    pub(crate) fn port(self, harness: Harness, select: u8) -> [u32; 2] {
+        let halves = [self.closed & 0xffff_ffff, self.closed >> 32];
+        let [first, second] = halves.map(|half| u32::try_from(half).unwrap_or(0));
+        match harness {
+            Harness::MahjongEncoder => [!(first & 0xff | panel::encoded(first >> 8)), u32::MAX],
+            Harness::MahjongMatrix => [first, second].map(|keys| {
+                let panel = panel::returned(keys >> 8, select);
+                u32::from_be_bytes([panel, 0xff, 0xff, !first.to_le_bytes()[0]])
+            }),
+            _ => [!first, !second],
         }
     }
 }
@@ -147,20 +199,66 @@ mod tests {
 
     #[test]
     fn closed_contacts_read_low_on_their_own_lines() {
-        let port = |closed| Contacts { closed }.port(Harness::FourButton);
-        assert_eq!(port(0), u32::MAX);
+        let port = |closed| Contacts { closed }.port(Harness::FourButton, 0);
+        assert_eq!(port(0), [u32::MAX; 2]);
         let closed = Contacts::UP[0]
             | Contacts::START[0]
             | Contacts::BUTTON_1[1]
             | Contacts::DARAKU_BUTTON_4[1]
             | Contacts::COIN_1
             | Contacts::TEST;
-        assert_eq!(port(closed), 0x7ef7_fbde);
+        assert_eq!(port(closed), [0x7ef7_fbde, u32::MAX]);
+    }
+
+    #[test]
+    fn four_players_have_a_byte_each_in_two_longs() {
+        let port = |closed| Contacts { closed }.port(Harness::Quiz, 0);
+        let bytes = [(0, 24), (0, 16), (1, 24), (1, 16)];
+        for (player, (long, shift)) in bytes.into_iter().enumerate() {
+            for (answer, lines) in Contacts::ANSWERS.into_iter().enumerate() {
+                let mut expected = [u32::MAX; 2];
+                expected[long] &= !(1 << (shift + answer));
+                assert_eq!(port(lines[player]), expected, "{player} {answer}");
+            }
+            let mut expected = [u32::MAX; 2];
+            expected[long] &= !(0x80 << shift);
+            assert_eq!(port(Contacts::START_PS4[player]), expected, "{player}");
+        }
+        let cabinet = Contacts::COIN_4 | Contacts::SERVICE_2;
+        assert_eq!(port(cabinet), [0xffff_ff77, u32::MAX]);
+    }
+
+    #[test]
+    fn two_panels_share_the_columns_and_the_cabinet_contacts() {
+        let harness = Harness::MahjongMatrix;
+        // A and Ron on the first panel, H on the second one.
+        let contacts = Contacts {
+            closed: Contacts::panel(1 | 1 << 18)
+                | Contacts::panel(1 << 7) << 32
+                | Contacts::COIN_3
+                | Contacts::TEST,
+        };
+        assert!(contacts.valid(harness));
+        for (select, first, second) in [
+            (0, 0xff, 0xff),
+            (1, 0xfe, 0xff),
+            (4, 0xef, 0xff),
+            (8, 0xff, 0xfd),
+            (0xf, 0xee, 0xfd),
+            (0xf0, 0xff, 0xff),
+        ] {
+            let long = |panel: u32| panel << 24 | 0x00ff_ffdb;
+            assert_eq!(
+                contacts.port(harness, select),
+                [long(first), long(second)],
+                "{select:x}"
+            );
+        }
     }
 
     #[test]
     fn each_harness_connects_its_own_lines() {
-        const JOYSTICK: u32 = 0xffff_0033;
+        const JOYSTICK: u64 = 0xffff_0033;
         for (harness, wired) in [
             (Harness::Joystick, JOYSTICK),
             (Harness::FourWay, JOYSTICK),
@@ -168,10 +266,15 @@ mod tests {
             (Harness::FourButton, 0xfdfd_cc33),
             // 19 keys from bit 8 on, and Start.
             (Harness::MahjongEncoder, 0x17ff_ff33),
+            // Both panels, one coin line for each screen.
+            (Harness::MahjongMatrix, 0x17ff_ff00_17ff_ffb5),
+            // Four answers and Start for each player.
+            (Harness::Quiz, 0x8f8f_0000_8f8f_00bf),
+            (Harness::FourPlayer, 0xffff_0000_ffff_00bf),
         ] {
-            assert_eq!(Contacts::wired(harness), Some(wired));
+            assert_eq!(Contacts::wired(harness), wired);
             assert!(Contacts::NONE.valid(harness));
-            for bit in 0..32 {
+            for bit in 0..64 {
                 let asked = Contacts { closed: 1 << bit };
                 let has = wired & asked.closed != 0;
                 let expected = if has { asked } else { Contacts::NONE };
@@ -179,12 +282,11 @@ mod tests {
                 assert_eq!(asked.valid(harness), has, "{harness:?} {bit}");
             }
         }
-        let all = Contacts { closed: u32::MAX };
+        let all = Contacts { closed: u64::MAX };
         assert_eq!(
             all.through(Harness::Joystick, Contacts::NONE).closed,
             JOYSTICK
         );
-        assert_eq!(Contacts::wired(Harness::MahjongMatrix), None);
     }
 
     #[test]

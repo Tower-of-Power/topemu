@@ -38,5 +38,8 @@ Sol Divide have no chips and read 0, as in the comparison. The bus of a real boa
 return another value there. The PS5 recipes fill every socket, and their data ROM of 512 KiB
 is not repeated above its end. The PS5V2 recipes keep the empty graphics sockets of each
 game as holes that read 0. G-Taste has graphics only from 4 to 20 MiB. Their sample ROMs of
-2 MiB are not repeated. The PS4 boards have
-no driver yet. Preserve their holes and declared aliases, and keep invalid accesses bounded.
+2 MiB are not repeated.
+
+Hot Debut fills the graphics sockets of PS4 from 0 to 24 MiB and has no data ROM. A page past
+the fitted graphics and the empty data socket read 0. The other PS4 sets have no recipe yet.
+Preserve their declared aliases. 4 Ever needs a data ROM of 4 MiB behind a window of 2 MiB.

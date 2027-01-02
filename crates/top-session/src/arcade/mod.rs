@@ -99,6 +99,8 @@ pub const STICK: u32 = 8;
 pub const POLICE_CAR: u32 = 9;
 /// The Mahjong panel of G-Taste.
 pub const MAHJONG: u32 = 10;
+/// Which screens of a cabinet with two the host shows.
+pub const SCREENS_VIEW: &str = "arcade_screens_view";
 pub const TEST_MODE: &str = "arcade_test_mode";
 pub const COINAGE: &str = "arcade_coinage";
 const PCM_RATE: Ratio = ratio(RATE, 1);
@@ -160,6 +162,38 @@ fn picture_aspect(
     }
 }
 
+/// Shape of the picture with every monitor of the cabinet.
+fn cabinet_aspect(game: &GameDef, width: u16, height: u16) -> Ratio {
+    let driver = game.driver;
+    let mut aspect = picture_aspect(driver.board_id, driver.screen.orientation, width, height);
+    if driver.board_id == BoardId::PsikyoSh2 {
+        aspect.numerator *= u64::from(psikyo_sh2::monitors(game));
+    }
+    aspect
+}
+
+/// The part of a picture with two screens that the host shows. A host choice,
+/// in no state.
+#[derive(Clone, Copy, Default)]
+enum View {
+    #[default]
+    Both,
+    Left,
+    Right,
+}
+
+impl View {
+    const ALL: [Self; 3] = [Self::Both, Self::Left, Self::Right];
+
+    const fn key(self) -> &'static str {
+        match self {
+            Self::Both => "both",
+            Self::Left => "left",
+            Self::Right => "right",
+        }
+    }
+}
+
 /// Confirmed frames from one copy of the CPS-3 flash to the next. One copy reads
 /// all 80 MiB, and an installation from disc writes in almost every frame. The
 /// save thread writes a file that keeps changing every three seconds, so a
@@ -181,6 +215,7 @@ pub struct ArcadeSession {
     system: System<Arcade>,
     recovery: Box<Slot<ArcadeMachine>>,
     video: Output,
+    view: View,
     info: CoreInfo,
     options: Vec<OptionDef>,
     ports: [PortDevice; 7],
@@ -311,9 +346,8 @@ impl ArcadeSession {
             | ScreenOrientation::Rot270
             | ScreenOrientation::Rot90FlipX => (visible.height, visible.width),
         };
-        let clock = game.driver.clock.numerator;
         let refresh = screen.refresh;
-        let aspect = picture_aspect(game.driver.board_id, screen.orientation, width, height);
+        let aspect = cabinet_aspect(game, width, height);
         let debugger = debug::Debugger::new(system.machine());
         Self {
             recovery: Box::new(system.slot()),
@@ -326,6 +360,7 @@ impl ArcadeSession {
                 pixels: vec![0; usize::from(width) * usize::from(height) * 4].into(),
                 samples: Vec::new(),
             },
+            view: View::default(),
             info: CoreInfo {
                 name: "TopEmu Arcade".into(),
                 version: env!("CARGO_PKG_VERSION").into(),
@@ -333,7 +368,7 @@ impl ArcadeSession {
                 systems: vec!["Arcade".into()],
                 content_types: vec!["arc".into(), "zip".into(), "7z".into()],
             },
-            clock,
+            clock: game.driver.clock.numerator,
             fps: ratio(refresh.numerator.get(), refresh.denominator.get()),
             options: cabinet_options(game),
             ports: [
@@ -430,7 +465,16 @@ impl ArcadeSession {
     }
     #[must_use]
     pub fn retained_picture(&self) -> FrameRef<'_> {
-        self.video.frame()
+        let mut frame = self.video.frame();
+        if matches!(self.view, View::Both) {
+            return frame;
+        }
+        frame.width /= 2;
+        frame.aspect.numerator /= 2;
+        if matches!(self.view, View::Right) {
+            frame.pixels = &frame.pixels[frame.width as usize * 4..];
+        }
+        frame
     }
     #[must_use]
     pub const fn saves(&mut self) -> &mut SaveSet {
@@ -469,6 +513,8 @@ impl ArcadeSession {
             ArcadeMachine::System32(c) => self.video.width = c.visible_width(),
             ArcadeMachine::Cps3(c) => self.video.resize_cps3(c.width()),
             ArcadeMachine::Zn1Capcom(c) => self.video.width = c.width(),
+            // Every other board has one width, which `boot` sets. With two
+            // screens it is that of both, whatever the view shows.
             _ => {}
         }
         if let Some(rgb) = self.system.machine().frame_rgb() {
@@ -598,16 +644,17 @@ impl CoreSession for ArcadeSession {
         &CAPS
     }
     fn av_info(&self) -> AvInfo {
+        let shown = self.retained_picture();
         AvInfo {
-            width: self.video.width.into(),
-            height: self.video.height.into(),
+            width: shown.width,
+            height: shown.height,
             max_width: if matches!(self.system.machine(), ArcadeMachine::Cps3(_)) {
                 cps3::MAX_WIDTH.into()
             } else {
                 self.video.pitch() / 4
             },
             max_height: self.video.height.into(),
-            aspect: self.video.aspect,
+            aspect: shown.aspect,
             fps: self.fps,
             sample_rate: PCM_RATE,
         }
@@ -693,6 +740,13 @@ impl CoreSession for ArcadeSession {
                     .arcade_set_mahjong_keys(keys)
                     .map_err(|_| EventError::Refused);
             }
+            HostEventKind::Option { key, value } if self.redraws_held_picture(&key) => {
+                let mut views = View::ALL.into_iter();
+                self.view = views
+                    .find(|view| view.key() == value)
+                    .ok_or(EventError::Unsupported)?;
+                return Ok(());
+            }
             HostEventKind::Reset(ResetKind::Soft) => {
                 self.system
                     .arcade_reset()
@@ -769,7 +823,7 @@ impl CoreSession for ArcadeSession {
             self.locate(stop);
         }
         if done && ctl.video {
-            out.video = VideoOut::Software(self.video.frame());
+            out.video = VideoOut::Software(self.retained_picture());
         }
         stop.map_or(RunOutcome::FrameDone, RunOutcome::Stopped)
     }
@@ -838,7 +892,11 @@ pub fn cabinet_options(game: &GameDef) -> Vec<OptionDef> {
         return atari_options(game.driver.dips);
     }
     if game.driver.board_id == BoardId::PsikyoSh2 {
-        return psikyo_options(game.driver.dips);
+        let mut rows = psikyo_options(game.driver.dips);
+        if psikyo_sh2::monitors(game) == 2 {
+            rows.push(view_option());
+        }
+        return rows;
     }
     let mut options = board_options(game.driver.board_id);
     if matches!(
@@ -915,11 +973,13 @@ pub fn board_options(board: BoardId) -> Vec<OptionDef> {
         }
         BoardId::PsikyoSh2 => {
             // Every game with two international versions offers the same values.
-            psikyo_options(&[
+            let mut rows = psikyo_options(&[
                 psikyo_sh2::DIPS,
                 psikyo_sh2::GUNBIRD2_DIPS,
                 psikyo_sh2::MJGTASTE_DIPS,
-            ])
+            ]);
+            rows.push(view_option());
+            rows
         }
         BoardId::Zn1Capcom => {
             // No source gives a function for the other three.
@@ -1006,6 +1066,25 @@ fn psikyo_options(banks: &[DipBank]) -> Vec<OptionDef> {
         .iter()
         .flat_map(|bank| switch_options(bank, |index| label(bank.switches[index].key).into()))
         .collect()
+}
+
+/// The screens to show, with labels in English.
+fn view_option() -> OptionDef {
+    OptionDef {
+        key: SCREENS_VIEW.into(),
+        label: "Two-screen arcade view".into(),
+        description: String::new(),
+        category: None,
+        values: View::ALL
+            .map(|view| OptionValue {
+                key: view.key().into(),
+                label: view.key().into(),
+            })
+            .into(),
+        default: View::default().key().into(),
+        takes_effect_on_load: false,
+        enhancement: Some(EnhancementClass::FinalPresentation),
+    }
 }
 
 /// One row for each switch of a bank, with the values that the board declares.
@@ -1122,6 +1201,9 @@ impl OptionSet for ArcadeSession {
                 "off"
             });
         }
+        if self.redraws_held_picture(key) {
+            return Some(self.view.key());
+        }
         let switch_key = key.strip_prefix("arcade_")?;
         self.system
             .machine()
@@ -1140,6 +1222,9 @@ impl OptionSet for ArcadeSession {
                         .key,
                 )
             })
+    }
+    fn redraws_held_picture(&self, key: &str) -> bool {
+        key == SCREENS_VIEW && self.options.iter().any(|row| row.key == key)
     }
 }
 

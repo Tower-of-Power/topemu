@@ -47,8 +47,8 @@
 //! # References
 //! - \[1] `docs/research/psikyo-sh2/README.md` §3 and its source keys.
 
-use crate::bus::load;
-use alloc::{boxed::Box, vec, vec::Vec};
+use crate::{bus::load, lines::Lines};
+use alloc::vec::Vec;
 use top_state::MemBlock;
 
 /// Visible dots of a line.
@@ -235,7 +235,7 @@ fn extent(tiles: u32, step: u32) -> i32 {
     i32::try_from(size).unwrap_or(i32::MAX)
 }
 
-const fn signed(field: u32) -> i32 {
+pub(crate) const fn signed(field: u32) -> i32 {
     i32::from_ne_bytes((field << 22).to_ne_bytes()) >> 22
 }
 
@@ -285,8 +285,8 @@ impl Object {
     }
 }
 
-/// Pens of one row of a tile.
-fn pens(graphics: &[u8], tile: u32, deep: bool, row: usize) -> [u8; 16] {
+/// Pens of one row of a tile, with eight bits each when `deep`.
+pub(crate) fn pens(graphics: &[u8], tile: u32, deep: bool, row: usize) -> [u8; 16] {
     let mut pens = [0; 16];
     let stride = if deep { 16 } else { 8 };
     let at = (tile as usize * 16 + row) * stride;
@@ -310,10 +310,9 @@ fn pens(graphics: &[u8], tile: u32, deep: bool, row: usize) -> [u8; 16] {
 pub(crate) struct Picture {
     /// Dots of this field that are final.
     drawn: usize,
-    /// Objects in list order, and for each line the ones that cover it.
+    /// Objects in list order.
     objects: Vec<Object>,
-    first: Box<[u32]>,
-    members: Vec<u16>,
+    lines: Lines,
     /// The objects do not match the captured banks or the scales.
     stale: bool,
     pub counters: VideoCounters,
@@ -324,8 +323,7 @@ impl Picture {
         Self {
             drawn: 0,
             objects: Vec::new(),
-            first: vec![0; height + 1].into_boxed_slice(),
-            members: Vec::new(),
+            lines: Lines::new(height),
             stale: true,
             counters: VideoCounters::default(),
         }
@@ -384,38 +382,16 @@ impl Picture {
                 break;
             }
         }
-        let height = self.first.len() - 1;
-        self.first.fill(0);
-        for object in &self.objects {
-            for line in object.lines(height) {
-                self.first[line + 1] += 1;
-            }
-        }
-        for line in 0..height {
-            self.first[line + 1] += self.first[line];
-        }
-        self.members.clear();
-        self.members.resize(self.first[height] as usize, 0);
-        // Fill each line from its end, so that `first` ends up right.
-        for (order, object) in self.objects.iter().enumerate().rev() {
-            let order = u16::try_from(order).unwrap_or(u16::MAX);
-            for line in object.lines(height) {
-                let next = &mut self.first[line + 1];
-                *next -= 1;
-                self.members[*next as usize] = order;
-            }
-        }
-        // Each entry moved down to the start of its line.
-        self.first.copy_within(1.., 0);
-        self.first[height] = u32::try_from(self.members.len()).unwrap_or(u32::MAX);
+        let height = self.lines.height();
+        let spans = self.objects.iter().map(|object| object.lines(height));
+        self.lines.sort(spans);
     }
 
     /// Draw dots `from..to` of a line.
     fn line(&mut self, source: &Source, line: usize, from: usize, to: usize, frame: &mut MemBlock) {
         let Self {
             objects,
-            first,
-            members,
+            lines,
             counters,
             ..
         } = self;
@@ -433,7 +409,7 @@ impl Picture {
         let overlay = fill_bank.map(|bank| source.slot(bank, 0x400, line));
         let classes = source.control(8);
         let class = |number: usize| classes >> (28 - 4 * number) & 15;
-        let members = &members[first[line] as usize..first[line + 1] as usize];
+        let members = lines.at(line);
         let rows = [0, 1, 2, 3].map(|number| row(source, number, line));
 
         let mut used = 1u32 << (classes & 15);

@@ -31,5 +31,7 @@ bars and blank areas on one head while sampling both DAC paths.
 
 ## Current implementation choice
 
-No Psikyo driver yet. Keep one palette and separate clear and attenuation state. Guard the
-array boundary.
+`crates/top-arcade-psikyo-sh2/src/paired.rs` has one palette of 2,048 colours for both heads.
+An index past the last one wraps to the first. Each head has its own attenuation in the low
+byte of its register. It scales the three components by (127 - n) / 127 and gives black from
+7F on. The other three bytes do nothing. The colour behind the objects is not attenuated.

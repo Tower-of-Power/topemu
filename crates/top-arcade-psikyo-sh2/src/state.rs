@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
-//! Saved layouts of a board with one screen. Path 1 is the board, 2 the CPU,
-//! 3 the video chip, 4 the sound chip, 5 the EEPROM and 6 the speaker.
+//! Saved layouts of a board. Path 1 is the board, 2 the CPU, 3 the video chip,
+//! 4 the sound chip, 5 the EEPROM and 6 the speaker.
 //!
 //! # Behaviour and quirks
 //! 1. The place of the beam follows from the tick, so it is not saved. The
@@ -11,8 +11,12 @@
 //!    grants agree with the requests of the CPU, and everything that the
 //!    board settles before a cut is settled.
 //! 4. ROMs are not saved. The machine compares their hashes.
-//! 5. The boards have the same layout. The set keeps their states apart.
+//! 5. The boards have the same scalars. The set keeps their states apart.
+//!    The PS6807 has a smaller memory and a wider picture than the PS6406B,
+//!    so the schema of a state differs too.
 //! 6. The closed contacts must be ones that the harness of the set can close.
+//! 7. Only PS4 can move the sample pages and the panel columns from where
+//!    they are at power-on.
 
 use crate::{
     Board, Clock, Irq, Profile, Region,
@@ -125,7 +129,7 @@ impl Stateful for Board {
     type Scalars = Scalars;
     type Config = Config;
     const CHUNK: [u8; 4] = *b"APSB";
-    const VERSION: u16 = 2;
+    const VERSION: u16 = 3;
 
     fn config(&self) -> &Config {
         &self.config
@@ -146,7 +150,7 @@ impl Stateful for Board {
     fn validate(s: &Scalars, config: &Config) -> Result<(), StateError> {
         let tick = s.board.tick;
         let clock = Clock::new(config.profile.raster());
-        let map = Map::of(config.profile.board()).ok_or(StateError::Identity)?;
+        let map = Map::of(config.profile.board());
         let irq = s.board.pending.has(Irq::Sound);
         if !Sound::valid(&s.sound, s.speaker, clock, tick, irq) {
             return Err(StateError::InvalidScalar);
@@ -163,6 +167,7 @@ impl Stateful for Board {
             || s.cpu.now % LOCAL != 0
             || s.cpu.now > (cut + AHEAD) * LOCAL
             || !s.board.contacts.valid(config.profile.harness())
+            || !s.board.selects(config.profile.board())
             || !s.board.valid(&s.cpu, cut, &map)
         {
             return Err(StateError::InvalidScalar);
@@ -184,14 +189,14 @@ impl Stateful for Board {
     fn blocks<F: FnMut(&MemBlock)>(&self, mut f: F) {
         f(&self.io.work);
         self.cpu.blocks(&mut f);
-        self.io.video.blocks().for_each(&mut f);
+        self.io.video.blocks(&mut f);
         self.io.eeprom.blocks(f);
     }
 
     fn blocks_mut<F: FnMut(&mut MemBlock)>(&mut self, mut f: F) {
         f(&mut self.io.work);
         self.cpu.blocks_mut(&mut f);
-        self.io.video.blocks_mut().for_each(&mut f);
+        self.io.video.blocks_mut(&mut f);
         self.io.eeprom.blocks_mut(f);
     }
 

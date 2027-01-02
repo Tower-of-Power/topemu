@@ -36,4 +36,5 @@ synchronized capture.
 
 `crates/top-arcade-psikyo-sh2/src/video.rs` copies the first 16 KiB of the object banks at the
 entry to vertical blank. Other banks, colours, zoom and control are live. The copy costs no bus
-time.
+time. `src/paired.rs` does the same for PS4: it copies the descriptors and the list, 14 KiB,
+for both heads at once. Colours, attenuation, flips and the colour behind the objects are live.

@@ -1159,7 +1159,7 @@ fn psikyo_board_id_fingerprints_and_chips() {
         chunks,
         [
             (*b"ARC0", 0, 1),
-            (*b"APSB", 1, 2),
+            (*b"APSB", 1, 3),
             (*b"SH2 ", 2, 8),
             (*b"OPL4", 4, 2),
             (*b"E956", 5, 1),

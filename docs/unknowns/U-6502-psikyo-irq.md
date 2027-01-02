@@ -35,3 +35,8 @@ lanes and values, then overlap a Yamaha timer expiry. Record readback and reasse
 `crates/top-arcade-psikyo-sh2/src/event.rs` keeps one pending bit per source. A write to byte
 0305FFDD with bits 7 and 6 clear releases vertical blank (`src/bus.rs`). Reads of the register
 return 0. No synthetic speed bit.
+
+PS4 does the same at byte 03003FE5. The comparison ignores writes there and drops the request
+when the CPU takes it. The level 4 handlers of the eight PS4 programs, or the routine that they
+call first, have a byte write of 0 there. This is from their code, not from a board. Both
+models give one interrupt for each field as long as the handler makes that write.

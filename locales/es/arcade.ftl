@@ -569,6 +569,15 @@ option-arcade-mjgtaste-controls = Controles de G-Taste
 option-arcade-mjgtaste-controls-panel = Panel de mahjong
 # Context: The cabinet has a joystick and one button. Room: 20 characters.
 option-arcade-mjgtaste-controls-joystick = Joystick
+# Context: Which screens to show of an arcade cabinet that has two screens next to each other. Room: 28 characters.
+option-arcade-screens-view = Vista de dos pantallas
+    .help = Las pantallas que se muestran de un mueble recreativo con dos pantallas.
+# Context: Both screens of the cabinet, next to each other. Room: 20 characters.
+option-arcade-screens-view-both = Ambas pantallas
+# Context: The left screen of the cabinet alone. Room: 20 characters.
+option-arcade-screens-view-left = Pantalla izquierda
+# Context: The right screen of the cabinet alone. Room: 20 characters.
+option-arcade-screens-view-right = Pantalla derecha
 # Context: Switch 2 of a Capcom ZN-1 board: starts the test menu of its BIOS. Room: 28 characters.
 option-arcade-zn1-sw2 = Modo de prueba ZN-1
     .help = Abre el menú de prueba de la placa en el próximo inicio.

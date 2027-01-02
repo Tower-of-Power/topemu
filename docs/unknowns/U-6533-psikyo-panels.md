@@ -52,5 +52,9 @@ comparison reports only the first key it finds. Two keys in different rows and c
 then look like a third one. Start has a code of its own in the same matrix. The coin,
 service and test switches keep their lines, and player 2 is not connected.
 
-The columns that a PS4 board selects are written and tested as a function. No board uses it
-yet. Do not impose an arbitrary host key priority there.
+Hot Debut has direct contacts: four answers and Start for each of four players, four coin lines
+and two service switches. Its debug contact stays open.
+
+A PS4 board with Mahjong panels reads the rows of every column that it selects, on both panels
+at once. Several columns or keys combine, without a priority. No set with these panels has a
+recipe yet.

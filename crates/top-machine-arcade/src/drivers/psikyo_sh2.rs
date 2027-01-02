@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
-//! Single-screen Psikyo SH-2 cabinets on the PS3-V1, PS5 and PS5V2 boards.
+//! Psikyo SH-2 cabinets on the PS3-V1, PS5, PS5V2 and PS4 boards.
 //!
 //! # Behaviour and quirks
 //! 1. Logical switches map to the closed contacts of the JAMMA harness. The
@@ -21,7 +21,9 @@
 //! 4. Sol Divide, Daraku, TGM2 and G-Taste use an upright monitor. That of
 //!    the others is turned: the left side of the scanned picture is the bottom
 //!    of the displayed one. TGM2 alone shows 240 lines. Single-source \[1].
-//! 5. One speaker, so both channels of the output carry the same samples.
+//! 5. A board with one screen has one speaker, so both channels of the output
+//!    carry the same samples. PS4 has a speaker for each screen: the left
+//!    channel is the one below the left screen.
 //! 6. Daraku fits U16 and the games of PS5 fit U1. Its bytes follow those of
 //!    the program in their region and go to the auxiliary ROM of the board.
 //! 7. G-Taste has a cabinet with a Mahjong panel and one with a joystick and
@@ -29,9 +31,16 @@
 //!    the driver and part of the identity. The panel is the default. Its
 //!    Start key is the start contact of player 1. The other 19 come from
 //!    [`Cabinet::set_mahjong`]. Single-source \[1].
+//! 8. Hot Debut has two upright screens next to each other and four players
+//!    with four answers and Start. Each player has a coin line. There are two
+//!    service switches. The picture of the driver holds both screens, the
+//!    left one first, so a line of it has the dots of both. Players 1 and 2
+//!    sit at the left one, 3 and 4 at the right one (U-6534). The contact for
+//!    the debug menu stays open. Single-source \[1].
 //!
 //! # Known unknowns
-//! U-6500 covers the raster, U-6522 the speaker, U-6530 the EEPROM and U-6533 the contacts.
+//! U-6500 covers the raster, U-6522 the speaker, U-6530 the EEPROM, U-6533 the contacts and
+//! U-6534 the sides of the two screens.
 //!
 //! # References
 //! - \[1] `docs/research/psikyo-sh2/README.md` §§2, 7 and its source keys.
@@ -50,6 +59,7 @@ use top_arcade_psikyo_sh2::{
 use top_core::{Exec, Execution};
 use top_state::{StateError, Stateful};
 
+/// Dots of one screen.
 const WIDTH: u16 = 320;
 
 const WORLD: u8 = 1;
@@ -146,23 +156,27 @@ const fn driver(
     dips: &'static [DipBank],
 ) -> DriverInfo {
     let refresh = raster.refresh();
+    let screens = raster.screens() as u16;
     DriverInfo {
         board_id: BoardId::PsikyoSh2,
         epoch: 2,
         clock: Clock::new(raster).grid(),
         screen: ScreenSpec {
-            width: raster.line_dots(),
+            width: raster.line_dots() * screens,
             height: raster.lines(),
             visible: VisibleRect {
                 x: 0,
                 y: raster.lines() - raster.visible_lines(),
-                width: WIDTH,
+                width: WIDTH * screens,
                 height: raster.visible_lines(),
             },
             orientation,
             refresh,
             pixel_clock: ClockRatio::new(
-                raster.line_dots() as u64 * raster.lines() as u64 * refresh.numerator.get(),
+                raster.line_dots() as u64
+                    * screens as u64
+                    * raster.lines() as u64
+                    * refresh.numerator.get(),
                 refresh.denominator.get(),
             ),
         },
@@ -198,6 +212,8 @@ pub const TGM2_DRIVER: DriverInfo = driver(Raster::Single240, ScreenOrientation:
 
 pub const MJGTASTE_DRIVER: DriverInfo =
     driver(Raster::Single224, ScreenOrientation::Rot0, &[MJGTASTE_DIPS]);
+
+pub const HOTDEBUT_DRIVER: DriverInfo = driver(Raster::Dual240, ScreenOrientation::Rot0, &[]);
 
 pub const S1945II: GameDef = GameDef {
     title: "Strikers 1945 II",
@@ -283,6 +299,18 @@ pub const MJGTASTE: GameDef = GameDef {
     set: &sets::MJGTASTE,
 };
 
+pub const HOTDEBUT: GameDef = GameDef {
+    title: "Quiz de Idol! Hot Debut",
+    driver: &HOTDEBUT_DRIVER,
+    set: &sets::HOTDEBUT,
+};
+
+/// Monitors next to each other in the picture of this cabinet.
+#[must_use]
+pub const fn monitors(game: &GameDef) -> u16 {
+    game.driver.screen.visible.width / WIDTH
+}
+
 /// A synthetic cabinet for tests without media. The registry does not list
 /// it. See [`sets::DIAGNOSTIC`].
 pub const DIAGNOSTIC: GameDef = GameDef {
@@ -291,38 +319,57 @@ pub const DIAGNOSTIC: GameDef = GameDef {
     set: &sets::DIAGNOSTIC,
 };
 
-/// Logical bit of a key, and its line for players 1 and 2.
-type Key = (u16, [u32; 2]);
+/// Logical bit of a key, and its line for each player. A player without the
+/// key has 0.
+type Key = (u16, [u64; 4]);
+
+const fn two([first, second]: [u64; 2]) -> [u64; 4] {
+    [first, second, 0, 0]
+}
 
 static STICK: [Key; 5] = [
-    (Player::UP, Contacts::UP),
-    (Player::DOWN, Contacts::DOWN),
-    (Player::LEFT, Contacts::LEFT),
-    (Player::RIGHT, Contacts::RIGHT),
-    (Player::START, Contacts::START),
+    (Player::UP, two(Contacts::UP)),
+    (Player::DOWN, two(Contacts::DOWN)),
+    (Player::LEFT, two(Contacts::LEFT)),
+    (Player::RIGHT, two(Contacts::RIGHT)),
+    (Player::START, two(Contacts::START)),
 ];
 
 /// What a Mahjong cabinet has besides the keys of [`MAHJONG_KEYS`].
-static PANEL: [Key; 1] = [(Player::START, [Contacts::panel(panel::START), 0])];
+static PANEL: [Key; 1] = [(Player::START, two([Contacts::panel(panel::START), 0]))];
 
 static JOYSTICK: [Key; 3] = [
-    (0x10, Contacts::BUTTON_1),
-    (0x20, Contacts::BUTTON_2),
-    (0x40, Contacts::BUTTON_3),
+    (0x10, two(Contacts::BUTTON_1)),
+    (0x20, two(Contacts::BUTTON_2)),
+    (0x40, two(Contacts::BUTTON_3)),
 ];
 
 static FOUR_BUTTONS: [Key; 4] = [
-    (0x10, Contacts::BUTTON_1),
-    (0x20, Contacts::BUTTON_2),
-    (0x40, Contacts::DARAKU_BUTTON_3),
-    (0x80, Contacts::DARAKU_BUTTON_4),
+    (0x10, two(Contacts::BUTTON_1)),
+    (0x20, two(Contacts::BUTTON_2)),
+    (0x40, two(Contacts::DARAKU_BUTTON_3)),
+    (0x80, two(Contacts::DARAKU_BUTTON_4)),
 ];
 
-const CABINET: [(u8, u32); 4] = [
+/// What each player of a PS4 cabinet has without a stick.
+static START_ONLY: [Key; 1] = [(Player::START, Contacts::START_PS4)];
+
+static ANSWERS: [Key; 4] = [
+    (0x10, Contacts::ANSWERS[0]),
+    (0x20, Contacts::ANSWERS[1]),
+    (0x40, Contacts::ANSWERS[2]),
+    (0x80, Contacts::ANSWERS[3]),
+];
+
+/// The switches of a cabinet. Those of PS4 follow the four of every board.
+static CABINET: [(u8, u64); 7] = [
     (Switch::COIN1, Contacts::COIN_1),
     (Switch::COIN2, Contacts::COIN_2),
     (Switch::SERVICE1, Contacts::SERVICE),
     (Switch::TEST, Contacts::TEST),
+    (Switch::COIN3, Contacts::COIN_3),
+    (Switch::COIN4, Contacts::COIN_4),
+    (Switch::SERVICE2, Contacts::SERVICE_2),
 ];
 
 /// What a cabinet connects to its board.
@@ -331,6 +378,7 @@ pub(crate) struct Wiring {
     region: Region,
     stick: &'static [Key],
     pub buttons: &'static [Key],
+    switches: &'static [(u8, u64)],
     pub players: usize,
 }
 
@@ -344,6 +392,7 @@ pub(crate) fn wiring(game: &GameDef, dips: &[u8]) -> Option<Wiring> {
             region: Region::JAPAN,
             stick: &STICK,
             buttons: &JOYSTICK[..1],
+            switches: &CABINET[..4],
             players: 1,
         };
         return match dips {
@@ -356,6 +405,16 @@ pub(crate) fn wiring(game: &GameDef, dips: &[u8]) -> Option<Wiring> {
             [WITH_JOYSTICK] => Some(joystick),
             _ => None,
         };
+    }
+    if name == "hotdebut" {
+        return dips.is_empty().then_some(Wiring {
+            profile: Profile::HOTDEBUT,
+            region: Region::JAPAN,
+            stick: &START_ONLY,
+            buttons: &ANSWERS,
+            switches: &CABINET,
+            players: 4,
+        });
     }
     let region = match dips {
         [] => Region::JAPAN,
@@ -376,6 +435,7 @@ pub(crate) fn wiring(game: &GameDef, dips: &[u8]) -> Option<Wiring> {
         region,
         stick: &STICK,
         buttons,
+        switches: &CABINET[..4],
         players: 2,
     })
 }
@@ -447,7 +507,8 @@ impl Cabinet {
     #[must_use]
     pub fn mahjong(&self) -> Option<u32> {
         let panel = self.wiring.profile.harness() == Harness::MahjongEncoder;
-        panel.then(|| (self.board.contacts().closed >> 8) & MAHJONG_KEYS)
+        let keys = (self.board.contacts().closed >> 8) & u64::from(MAHJONG_KEYS);
+        panel.then_some(u32::try_from(keys).unwrap_or(0))
     }
 
     pub(crate) fn set_mahjong(&mut self, keys: u32) -> Result<(), StateError> {
@@ -478,7 +539,7 @@ impl Cabinet {
                 }
             }
         }
-        for (bit, line) in CABINET {
+        for &(bit, line) in self.wiring.switches {
             if closed & line != 0 {
                 held.switches.bits |= bit;
             }
@@ -495,7 +556,7 @@ impl Cabinet {
                 }
             }
         }
-        for (bit, line) in CABINET {
+        for &(bit, line) in self.wiring.switches {
             if held.switches.bits & bit != 0 {
                 closed |= line;
             }

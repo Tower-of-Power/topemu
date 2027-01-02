@@ -15,7 +15,7 @@ use top_core::{
     arcade::{
         GameDef, LoadOp, LoadedRegions, REGISTRY, RegionId, RomEntry, RomFlags, RomRegion,
         RomSetDef, Signature, assemble_regions,
-        drivers::psikyo_sh2::{DIAGNOSTIC as PSIKYO, MJGTASTE_DRIVER},
+        drivers::psikyo_sh2::{DIAGNOSTIC as PSIKYO, HOTDEBUT_DRIVER, MJGTASTE_DRIVER},
         romset::{
             atomiswave as aw_sets,
             cps3::CARTRIDGES,
@@ -127,6 +127,7 @@ fn with_regions(
         game,
         regions: Arc::new(regions),
         dips,
+        view: None,
         digest: image_medium("cartridge", content).digest,
         profile: ExecutionProfile::Exact,
         disc: None,
@@ -191,6 +192,25 @@ pub(crate) fn mahjong() -> Start {
     let program = diagnostic_program();
     let regions = assembled(G_TASTE.set, &[("program", program.as_slice())]);
     with_regions(&G_TASTE, regions, vec![0], descriptor(&G_TASTE))
+}
+
+/// The same program in the cabinet of Hot Debut with two screens, of which
+/// the host shows `view`.
+pub(crate) fn two_screens(view: &str) -> Start {
+    static HOT_DEBUT: GameDef = GameDef {
+        title: "Two screens",
+        driver: &HOTDEBUT_DRIVER,
+        set: &RomSetDef {
+            set_name: "hotdebut",
+            ..*PSIKYO.set
+        },
+    };
+    let program = diagnostic_program();
+    let regions = assembled(HOT_DEBUT.set, &[("program", program.as_slice())]);
+    Start {
+        view: Some(view.into()),
+        ..with_regions(&HOT_DEBUT, regions, vec![], descriptor(&HOT_DEBUT))
+    }
 }
 
 /// A NAOMI whose firmware is no program.

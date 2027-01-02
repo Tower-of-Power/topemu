@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
-//! External bus, chip selects and interrupt pins of a board with one
-//! screen. The addresses of the devices are in `map`.
+//! External bus, chip selects and interrupt pins of a board. The addresses
+//! of the devices are in `map`.
 //!
 //! # Interrupt control
 //! Byte 1 written with bits 7 and 6 clear releases level 4. A read feeds the
@@ -25,6 +25,10 @@
 //!    Reads of that register return 0 (model, U-6502).
 //! 7. Each byte of a beat to the YMF278B is an access to its own port, in
 //!    rising order. See `sound`.
+//! 8. A write to the sample banks of PS4 needs the lanes of the selectors
+//!    that it changes. The sound chip runs with the old pages up to the end
+//!    of the beat. A page past the fitted ROMs leaves its selector as it
+//!    was (model, U-6523).
 //!
 //! # Known unknowns
 //! U-6501 waits and arbitration, U-6502 interrupt control, U-6503 supervisor,
@@ -37,14 +41,14 @@
 //! - `docs/research/psikyo-sh2/plan.md` §3.
 
 use crate::{
-    Beam, Clock, Event, Harness, Irq, Pending, Profile,
+    Beam, BoardKind, Clock, Event, Harness, Irq, Pending, Profile,
     bsc::Bsc,
     clock::LOCAL,
+    display::Display,
     input::{Contacts, Region},
     map::{Map, Target, physical},
     picture::WIDTH,
-    sound::Sound,
-    video::Video,
+    sound::{PAGES, Rom, Sound},
 };
 use alloc::{boxed::Box, vec::Vec};
 use top_bus::{
@@ -91,7 +95,8 @@ pub struct Counters {
 pub struct Media {
     /// Exactly 1 MiB.
     pub program: Box<[u8]>,
-    /// At most 1 MiB, or 512 KiB from PS5 on. Empty when the socket is.
+    /// At most 1 MiB on PS3-V1, 512 KiB on PS5 and PS5V2 and 2 MiB on PS4.
+    /// Empty when the socket is.
     pub auxiliary: Box<[u8]>,
     pub graphics: Box<[u8]>,
     pub samples: Box<[u8]>,
@@ -247,6 +252,10 @@ pub(crate) struct Registers {
     reset_id: u64,
     reset_since: u64,
     pub contacts: Contacts,
+    /// Page of each sample window and the columns of the Mahjong panels that
+    /// the board drives. Only PS4 can change them.
+    pub pages: [u8; 4],
+    pub select: u8,
 }
 
 pod_struct!(Registers {
@@ -265,6 +274,8 @@ pod_struct!(Registers {
     13 => reset_id: u64,
     14 => reset_since: u64,
     15 => contacts: Contacts,
+    16 => pages: [u8; 4],
+    17 => select: u8,
 });
 
 /// Everything on the far side of the CPU pins.
@@ -282,7 +293,7 @@ pub(crate) struct Io {
     region: Region,
     pub media: Media,
     pub work: MemBlock,
-    pub video: Video,
+    pub video: Display,
     pub sound: Sound,
     pub eeprom: Eeprom93c56,
     pub regs: Registers,
@@ -364,11 +375,21 @@ impl Registers {
             reset_id: 0,
             reset_since: 0,
             contacts: Contacts::NONE,
+            pages: PAGES,
+            select: 0,
         }
     }
 
     pub(crate) const fn contacts(&self) -> Contacts {
         self.contacts
+    }
+
+    /// Whether a board can have these selectors.
+    pub(crate) fn selects(&self, board: BoardKind) -> bool {
+        match board {
+            BoardKind::Ps4 => self.pages.iter().all(|&page| page < 16),
+            _ => (self.pages, self.select) == (PAGES, 0),
+        }
     }
 
     /// Whether these can be the registers at a cut of this CPU. The contacts
@@ -448,8 +469,8 @@ impl Io {
             region,
             media,
             work,
-            video: Video::new(usize::from(raster.visible_lines())),
-            sound: Sound::new(clock),
+            video: Display::new(profile.board(), raster),
+            sound: Sound::new(clock, raster.screens() == 2),
             eeprom,
             regs: Registers::power(),
             counters: Counters::default(),
@@ -526,8 +547,7 @@ impl Io {
         }
         self.settle_serial(clock + 1);
         if self.sound.irq_at() <= clock {
-            self.sound.run(clock, &self.media.samples);
-            self.take_sound_level();
+            self.run_sound(clock);
         }
         self.settle_beam(clock + 1);
         let level = self.regs.pending.level();
@@ -538,6 +558,19 @@ impl Io {
             self.regs.level_id += 1;
             self.emit(clock, Event::Level(level));
         }
+    }
+
+    /// Settle the sound chip through a clock with the pages of now.
+    fn run_sound(&mut self, clock: u64) {
+        let rom = Rom::new(&self.media.samples, self.regs.pages);
+        self.sound.run(clock, rom);
+        self.take_sound_level();
+    }
+
+    /// Settle the output before the tick of a cut.
+    pub(crate) fn cut_sound(&mut self, tick: u64) {
+        let rom = Rom::new(&self.media.samples, self.regs.pages);
+        self.sound.cut(tick, rom);
     }
 
     fn take_sound_level(&mut self) {
@@ -628,7 +661,10 @@ impl Io {
         match self.map.decode(address) {
             Target::Program => return load(&self.media.program, index, width),
             Target::Work => return load(self.work.bytes(), index, width),
-            Target::Auxiliary => return load(&self.media.auxiliary, index, width),
+            Target::Auxiliary => {
+                let index = (address & 0x1f_ffff) as usize;
+                return load(&self.media.auxiliary, index, width);
+            }
             Target::Interrupts => {
                 self.counters.feeds += u64::from(self.map.feeds);
                 return 0;
@@ -643,22 +679,25 @@ impl Io {
             }
             Target::Sound => {
                 let mut value = 0;
+                let rom = Rom::new(&self.media.samples, self.regs.pages);
                 for port in (address.to_le_bytes()[0]..).take(usize::from(width)) {
-                    let data = self.sound.read(at, port, &self.media.samples);
+                    let data = self.sound.read(at, port, rom);
                     value = value << 8 | u32::from(data);
                 }
                 self.take_sound_level();
                 return value;
             }
             Target::Contacts => {
-                return lanes(self.regs.contacts.port(self.harness), address, width);
+                let port = self.regs.contacts.port(self.harness, self.regs.select);
+                return lanes(port[(address >> 2 & 1) as usize], address, width);
             }
             Target::Pads => {
                 self.settle_serial(at);
                 let serial = u32::from(self.eeprom.data_out()) << 28;
-                return lanes(self.region.port() | serial, address, width);
+                let port = (self.region.port() | serial) >> (8 * self.map.pads_lane);
+                return lanes(port, address, width);
             }
-            Target::Nothing => {}
+            Target::Banks | Target::Nothing => {}
         }
         self.counters.unmapped += 1;
         0
@@ -688,17 +727,36 @@ impl Io {
             }
             Target::Sound => {
                 let bytes = &value.to_be_bytes()[4 - usize::from(width)..];
+                let rom = Rom::new(&self.media.samples, self.regs.pages);
                 for (port, &data) in (address.to_le_bytes()[0]..).zip(bytes) {
-                    self.sound.write(at, port, data, &self.media.samples);
+                    self.sound.write(at, port, data, rom);
                 }
                 self.take_sound_level();
             }
             Target::Pads => {
-                if let Some(pins) = lane(address, width, value, 0) {
+                if let Some(pins) = lane(address, width, value, self.map.pads_lane) {
                     // The chip takes a command at the very end of a program.
                     self.settle_serial(at + 1);
                     let [select, clock, data] = [0x80, 0x40, 0x20].map(|pin| pins & pin != 0);
                     self.eeprom.drive(at, select, clock, data);
+                }
+            }
+            Target::Banks => {
+                self.run_sound(at);
+                let fitted = self.media.samples.len().div_ceil(1 << 20);
+                for pair in 0..2 {
+                    let Some(pages) = lane(address, width, value, pair) else {
+                        continue;
+                    };
+                    let high = 3 - 2 * pair as usize;
+                    for (window, page) in [(high, pages >> 4), (high - 1, pages & 15)] {
+                        if usize::from(page) < fitted {
+                            self.regs.pages[window] = page;
+                        }
+                    }
+                }
+                if let Some(select) = lane(address, width, value, 2) {
+                    self.regs.select = select;
                 }
             }
             Target::Program

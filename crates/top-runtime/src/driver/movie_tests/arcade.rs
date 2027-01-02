@@ -13,7 +13,9 @@ use top_host_api::{
     clock::{ClockChoice, HostInstant},
     keys::KeySet,
 };
-use top_session::arcade::{BOOT_FLASH, CART_SERIAL, CPS3_SIMMS, EEPROM, MIE_EEPROM, NVRAM};
+use top_session::arcade::{
+    BOOT_FLASH, CART_SERIAL, CPS3_SIMMS, EEPROM, MIE_EEPROM, NVRAM, SCREENS_VIEW,
+};
 
 use super::*;
 use crate::{
@@ -21,7 +23,7 @@ use crate::{
         Console as Cabinet, Start,
         fixtures::{
             atomiswave, atomiswave_with, cps3_diagnostic, cps3_disc, mahjong, naomi,
-            naomi_cartridge, psikyo, synthetic_system32, test_board,
+            naomi_cartridge, psikyo, synthetic_system32, test_board, two_screens,
         },
     },
     movie::recorded_profile,
@@ -207,6 +209,30 @@ fn a_movie_replays_the_keys_of_a_mahjong_panel() {
         movie.log = make(pressed, released).0.log;
         let (event, _) = played(&movie, start.rebuild(&movie, None).unwrap());
         assert!(matches!(event, MovieEvent::Diverged(_)), "{event:?}");
+    }
+}
+
+/// The anchors of a movie have nothing of the view, so it replays in all of
+/// them, from power-on and from a state.
+#[test]
+fn a_movie_of_a_cabinet_with_two_screens_replays_in_every_view() {
+    const VIEWS: [&str; 3] = ["both", "left", "right"];
+    let clock = VirtualClock::default();
+    for here in [false, true] {
+        let mut ends = Vec::new();
+        for made in VIEWS {
+            let mut game = rig(&clock, two_screens(made).boot(None).unwrap(), None);
+            game.run(usize::from(here));
+            let (movie, end) = session(&mut game, here, true);
+            ends.push(end);
+            for shown in VIEWS {
+                let mut rebuilt = two_screens(shown).rebuild(&movie, None).unwrap();
+                let view = rebuilt.core().options().value(SCREENS_VIEW);
+                assert_eq!(view, Some(shown));
+                assert_eq!(played(&movie, rebuilt), (REPRODUCED, end), "{made} {shown}");
+            }
+        }
+        assert_eq!(ends, [ends[0]; 3]);
     }
 }
 

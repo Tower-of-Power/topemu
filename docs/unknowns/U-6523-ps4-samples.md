@@ -33,5 +33,9 @@ bank change.
 
 ## Current implementation choice
 
-No Psikyo driver yet. Use the four-window layout as a comparison. Never change the
-checksum or the media to force a pass.
+`crates/top-arcade-psikyo-sh2/src/sound.rs` has four windows of 1 MiB. Window n shows page n at
+power-on. Each nibble of the two upper bytes at I+8 selects a page (`src/bus.rs`), and a byte
+write changes two of them. A page past the fitted ROMs leaves its window as it was. A voice
+that plays goes on in the new page. Hot Debut has one ROM of 4 MiB, four pages. Lode Runner
+has no recipe yet, so its checksum is not tested. Never change the checksum or the media to
+force a pass.

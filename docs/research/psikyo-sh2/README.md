@@ -72,8 +72,10 @@ Never infer the hardware dot clock from the backing width.
   zero may affect pacing, yet the read handlers below supply no such model.
   FBNeo accepts an additional byte address on PS3 [F:367–372,460–464].
 * **PS6807.** Only the left screen requests level 4. The comparison holds
-  it through CPU acknowledgement. Writes at 03003FE4 have no demonstrated
-  clear function [D:165–168,275–277,534]. Neither driver configures a
+  it through CPU acknowledgement. It gives writes at 03003FE4 no clear
+  function [D:165–168,275–277,534]. Yet the level 4 handlers of all eight
+  PS4 programs write byte 03003FE5 as those of PS3 write +5FFDD, which
+  suggests the same function (U-6502). Neither driver configures a
   separate horizontal interrupt or a second per-field CPU interrupt.
 * **All originals.** Yamaha timer IRQ drives level 12 [S:874–876,
   D:562–565]. Keep pending sources independently. In SH7604 automatic
@@ -551,7 +553,10 @@ service 1, test, debug and service 2 above them. P1 and P3 use the high
 byte of their respective longs, P2 and P4 the next byte.
 From bit 0 up, Lode Runner has up/down/left/right, three buttons and
 start. The third can retry. Hot Debut has four answers at bits 0–3
-and start at 7. Lode Runner JP4 bits 17:16 at V+3FE0 select Japan (0,
+and start at 7. Comments give players 1 and 2 with coins 1 and 2 to
+screen 1, which is head 0 and called the left one, and the others to
+screen 2 [D:534–557,
+U-6534](../../unknowns/U-6534-psikyo-two-screens.md). Lode Runner JP4 bits 17:16 at V+3FE0 select Japan (0,
 version shown) or World (1). The other six sets expose DO alone there
 [D:307–335,337–497,786–793].
 

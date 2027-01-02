@@ -524,6 +524,186 @@ fn a_mahjong_panel_takes_keys_and_the_cabinet_its_start() {
     assert!(push(&mut session, hold(KeySet::EMPTY)).is_err());
 }
 
+/// Each view with what it shows of the cabinet of [`two_screens`]: the
+/// colour of every half of a line.
+const VIEWS: [(&str, &[u32]); 3] = [
+    ("both", &[0xffff_0000, 0xff00_00ff]),
+    ("left", &[0xffff_0000]),
+    ("right", &[0xff00_00ff]),
+];
+
+/// The cabinet of Hot Debut with a red screen on the left and a blue one on
+/// the right.
+fn two_screens() -> ArcadeSession {
+    use alloc::boxed::Box;
+    use top_core::arcade::{
+        RomEntry, RomSetDef, Signature, drivers::psikyo_sh2::HOTDEBUT_DRIVER,
+        romset::psikyo_sh2::diagnostic_program,
+    };
+
+    // The program stores a list of addresses and values. Three of them clear
+    // memory that is already clear. Here they end the list of objects before
+    // the first one and set the colours behind the objects.
+    let mut program = diagnostic_program();
+    let stores: [u32; 6] = [
+        0x0300_2c04,
+        0xc000_0000,
+        0x0300_3ff4,
+        0xff00_0000,
+        0x0300_3ffc,
+        0x0000_ff00,
+    ];
+    for (long, value) in program[0x220..0x238].chunks_exact_mut(4).zip(stores) {
+        long.copy_from_slice(&value.to_be_bytes());
+    }
+    let sig = Signature::of(&program);
+    let set = Box::leak(Box::new(RomSetDef {
+        set_name: "hotdebut",
+        entries: Box::leak(Box::new([RomEntry {
+            crc32: sig.crc32,
+            sha1: sig.sha1,
+            ..PSIKYO.set.entries[0]
+        }])),
+        ..*PSIKYO.set
+    }));
+    let game = Box::leak(Box::new(GameDef {
+        title: "two screens",
+        driver: &HOTDEBUT_DRIVER,
+        set,
+    }));
+    let regions = assemble_regions(
+        &REGISTRY.resolve(game.set).unwrap(),
+        &[("program", program.as_slice())][..],
+    )
+    .unwrap();
+    ArcadeSession::boot(game, &regions, &[], None, NonZeroU64::MIN).unwrap()
+}
+
+fn choose(session: &mut ArcadeSession, view: &str) -> Result<(), EventError> {
+    let (key, value) = (SCREENS_VIEW.into(), view.into());
+    push(session, HostEventKind::Option { key, value })
+}
+
+/// The held picture is what the chosen view shows, in its shape.
+fn shows(session: &ArcadeSession, (view, colours): (&str, &[u32])) {
+    assert_eq!(session.value(SCREENS_VIEW), Some(view));
+    let screens = u32::try_from(colours.len()).unwrap();
+    let (shown, av) = (session.retained_picture(), session.av_info());
+    assert_eq!((shown.width, shown.height), (320 * screens, 240), "{view}");
+    assert_eq!((av.width, av.height), (shown.width, shown.height));
+    assert_eq!(av.max_width, 640);
+    assert_eq!((shown.pitch, shown.aspect), (2560, av.aspect));
+    for line in shown.pixels.chunks(2560) {
+        for (dots, colour) in line.chunks_exact(320 * 4).zip(colours) {
+            let whole = dots.chunks_exact(4).all(|dot| dot == colour.to_ne_bytes());
+            assert!(whole, "{view} {colour:x}");
+        }
+    }
+}
+
+/// The view is a choice of the host alone: one run has the same sound and the
+/// same states in all of them, and each state loads in the others.
+#[test]
+fn a_view_of_one_screen_is_in_no_state_and_crops_a_held_picture() {
+    let mut first = None;
+    for (view, colours) in VIEWS {
+        let mut session = two_screens();
+        assert_eq!(session.value(SCREENS_VIEW), Some("both"));
+        assert!(choose(&mut session, "top").is_err());
+        choose(&mut session, view).unwrap();
+        assert!(session.configure_rewind(1 << 24, 10));
+        let seat = device(DevicePath::port(3), 0xf0);
+        push(&mut session, device(DevicePath::CONSOLE, 4 | 1 << 11)).unwrap();
+        push(&mut session, seat).unwrap();
+        let seat = session.device_state(DevicePath::port(3)).unwrap();
+        assert_eq!(seat.actions, 0xf0);
+
+        let sound = run(&mut session, 2).frames;
+        session.capture_rewind().unwrap();
+        let slot = session.save_named_slot("two").unwrap();
+        shows(&session, (view, colours));
+        let later = run(&mut session, 1).frames;
+        session.capture_rewind().unwrap();
+        let end = session.save_named_slot("end").unwrap();
+        let hash = session.state_hash().unwrap();
+        let run_of_view = (sound, slot, later, end, hash);
+        let expected = first.get_or_insert_with(|| run_of_view.clone());
+        assert!(run_of_view == *expected, "{view}");
+
+        // Without a new frame: another view, a rewind and a load.
+        for other in VIEWS {
+            choose(&mut session, other.0).unwrap();
+            shows(&session, other);
+        }
+        choose(&mut session, view).unwrap();
+        session.video.pixels.fill(0);
+        session.rewind(1).unwrap();
+        shows(&session, (view, colours));
+        for other in VIEWS {
+            let mut session = two_screens();
+            choose(&mut session, other.0).unwrap();
+            session
+                .load_state(StateContext::File, StateSource::Bytes(&run_of_view.1))
+                .unwrap();
+            shows(&session, other);
+            assert_eq!(session.save_named_slot("two").unwrap(), run_of_view.1);
+            assert_eq!(run(&mut session, 1).frames, run_of_view.2);
+            shows(&session, other);
+        }
+    }
+
+    // A movie does not bind a row of this class.
+    let row = cabinet_options(two_screens().system.machine().game()).remove(0);
+    assert_eq!(row.key, SCREENS_VIEW);
+    assert_eq!(row.enhancement, Some(EnhancementClass::FinalPresentation));
+    assert!(!row.takes_effect_on_load);
+
+    // A cabinet with one screen has no view to choose.
+    let mut single = psikyo_session();
+    assert_eq!(single.value(SCREENS_VIEW), None);
+    assert!(choose(&mut single, "left").is_err());
+}
+
+/// Every monitor of these cabinets is 4 by 3, with 224 lines as with 240.
+#[test]
+fn a_view_keeps_the_shape_of_a_screen_at_both_heights() {
+    use top_core::arcade::{
+        DriverInfo, ScreenSpec, VisibleRect, drivers::psikyo_sh2::HOTDEBUT_DRIVER,
+    };
+
+    const TALL: ScreenSpec = HOTDEBUT_DRIVER.screen;
+    static LOW: DriverInfo = DriverInfo {
+        screen: ScreenSpec {
+            visible: VisibleRect {
+                height: 224,
+                ..TALL.visible
+            },
+            ..TALL
+        },
+        ..HOTDEBUT_DRIVER
+    };
+    static GAME: GameDef = GameDef {
+        title: "224 lines",
+        driver: &LOW,
+        set: PSIKYO.set,
+    };
+    let mut session = two_screens();
+    for height in [240_u16, 224] {
+        session.video.height = height;
+        session.video.aspect = cabinet_aspect(&GAME, 640, height);
+        for (view, width, shape) in [
+            ("both", 640, ratio(8, 3)),
+            ("left", 320, ratio(4, 3)),
+            ("right", 320, ratio(4, 3)),
+        ] {
+            choose(&mut session, view).unwrap();
+            let av = session.av_info();
+            assert_eq!((av.width, av.height), (width, height.into()), "{view}");
+            assert_eq!(av.aspect, shape, "{view} {height}");
+        }
+    }
+}
+
 fn psikyo_session() -> ArcadeSession {
     let program = top_core::arcade::romset::psikyo_sh2::diagnostic_program();
     let regions = assemble_regions(

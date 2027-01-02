@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
-//! Synthetic PS3-V1 cabinet, and what the sets of PS5 and PS5V2 change. See
+//! Synthetic PS3-V1 cabinet, and what the sets of PS5, PS5V2 and PS4 change. See
 //! `romset::psikyo_sh2::diagnostic_program`.
 
 use super::{Arcade, ArcadeExt, NonZeroU64, Output, Player, REGISTRY, Switch, run};
@@ -7,8 +7,8 @@ use crate::{
     ArcadeMachine, BoardId, CabinetInput, GameDef, LoadedRegions, RegionId, RomRegion, RomSetDef,
     ScreenOrientation, assemble_regions,
     drivers::psikyo_sh2::{
-        DIAGNOSTIC, GUNBIRD2_DRIVER, LANDSCAPE, MAHJONG_KEYS, MJGTASTE_DRIVER, S1945II,
-        S1945III_DRIVER, TGM2_DRIVER, wiring,
+        DIAGNOSTIC, GUNBIRD2_DRIVER, HOTDEBUT_DRIVER, LANDSCAPE, MAHJONG_KEYS, MJGTASTE_DRIVER,
+        S1945II, S1945III_DRIVER, TGM2_DRIVER, monitors, wiring,
     },
     romset::psikyo_sh2::{DIAGNOSTIC as DIAGNOSTIC_SET, diagnostic_program},
 };
@@ -90,6 +90,7 @@ fn every_set_fills_its_sockets_and_has_its_monitor() {
         ("tgm2", 20, 20, 0xc0_0000, Rot0),
         ("tgm2p", 3, 20, 0xc0_0000, Rot0),
         ("mjgtaste", 12, 12, 0x1c0_0000, Rot0),
+        ("hotdebut", 9, 9, 0, Rot0),
     ] {
         let game = REGISTRY.game(name).unwrap();
         assert_eq!(game.driver.board_id, BoardId::PsikyoSh2, "{name}");
@@ -107,7 +108,9 @@ fn every_set_fills_its_sockets_and_has_its_monitor() {
             let empty = match region.id {
                 RegionId::Graphics => empty,
                 // No image of this EEPROM is published.
-                RegionId::NvramDefault if name.starts_with("soldivid") => region.length,
+                RegionId::NvramDefault if matches!(name, "soldivid" | "soldividk" | "hotdebut") => {
+                    region.length
+                }
                 _ => 0,
             };
             assert_eq!(filled + empty, region.length, "{name} {:?}", region.id);
@@ -131,6 +134,7 @@ fn every_set_has_the_board_and_buttons_of_its_title() {
         ("tgm2p", &[], Profile::TGM2, 3, 2),
         ("mjgtaste", one, Profile::MJGTASTE, 0, 1),
         ("mjgtaste", &[1], Profile::DRAGNBLZ, 1, 1),
+        ("hotdebut", &[], Profile::HOTDEBUT, 4, 4),
     ] {
         let game = REGISTRY.game(name).unwrap();
         let wiring = wiring(game, dips).unwrap();
@@ -139,6 +143,8 @@ fn every_set_has_the_board_and_buttons_of_its_title() {
         assert_eq!(game.driver.dips.len(), dips.len(), "{name}");
         let lines = game.driver.screen.visible.height;
         assert_eq!(lines, profile.raster().visible_lines(), "{name}");
+        let screens = if name == "hotdebut" { 2 } else { 1 };
+        assert_eq!(monitors(game), screens, "{name}");
     }
 }
 
@@ -505,6 +511,87 @@ fn g_taste_has_a_cabinet_with_a_panel_and_one_with_a_joystick() {
     let mut stick = start_only;
     stick.players[0].bits |= 0x10 | Player::UP | Player::DOWN | Player::LEFT | Player::RIGHT;
     assert_eq!(joystick.machine().inputs(), stick);
+}
+
+/// The four seats, the switches and the two monitors of Hot Debut. The program
+/// is the one for PS3-V1 again, so the picture stays black.
+#[test]
+fn hot_debut_has_four_seats_four_coin_lines_and_two_monitors() {
+    const FIELD: u64 = 3_340_908;
+    static REGIONS: [RomRegion; 4] = sockets(0x10_0000);
+    static HOTDEBUT: GameDef = GameDef {
+        title: "four answers",
+        driver: &HOTDEBUT_DRIVER,
+        set: &named("hotdebut", &REGIONS),
+    };
+    let program = diagnostic_program();
+    let layout = REGISTRY.resolve(HOTDEBUT.set).unwrap();
+    let regions = assemble_regions(&layout, &[("program", program.as_slice())][..]).unwrap();
+    let start = |dips: &[u8]| Arcade::from_game(&HOTDEBUT, &regions, dips, None, NonZeroU64::MIN);
+    assert!(start(&[0]).is_err());
+    let mut system = start(&[]).unwrap();
+    let closed = |system: &System<Arcade>| {
+        let ArcadeMachine::PsikyoSh2(cabinet) = system.machine() else {
+            panic!("wrong board")
+        };
+        cabinet.board.contacts().closed
+    };
+
+    // Each contact of the cabinet has a line that no other contact has.
+    let mut seen = 0;
+    let mut press = |system: &mut System<Arcade>, input: CabinetInput| {
+        system.arcade_set_inputs(input).unwrap();
+        assert_eq!(system.machine().inputs(), input);
+        let line = closed(system);
+        assert_eq!((line.count_ones(), seen & line), (1, 0), "{input:?}");
+        seen |= line;
+    };
+    for player in 0..4 {
+        for bit in [0x10, 0x20, 0x40, 0x80, Player::START] {
+            let mut input = CabinetInput::IDLE;
+            input.players[player].bits = bit;
+            press(&mut system, input);
+        }
+    }
+    for bit in [
+        Switch::COIN1,
+        Switch::COIN2,
+        Switch::COIN3,
+        Switch::COIN4,
+        Switch::SERVICE1,
+        Switch::SERVICE2,
+        Switch::TEST,
+    ] {
+        let mut input = CabinetInput::IDLE;
+        input.switches.bits = bit;
+        press(&mut system, input);
+    }
+    assert_eq!(seen.count_ones(), 27);
+    // The seats have no stick.
+    let mut input = CabinetInput::IDLE;
+    for player in &mut input.players {
+        player.bits = Player::UP | Player::DOWN | Player::LEFT | Player::RIGHT;
+    }
+    system.arcade_set_inputs(input).unwrap();
+    assert_eq!(system.machine().inputs(), CabinetInput::IDLE);
+
+    input.players[3].bits = 0x80 | Player::START;
+    system.arcade_set_inputs(input).unwrap();
+    let out = run(&mut system, FIELD + 1_000_000);
+    assert_eq!(out.frames.len(), 1);
+    assert_eq!(out.frames[0].1.len(), 640 * 240);
+    assert_eq!(system.machine().nvram(), &[0xff; 256]);
+
+    // A state from the middle of a field goes on as the machine that made it.
+    let mut scratch = system.state_scratch();
+    let mut image = vec![0; system.arcade_positional_len()];
+    system.arcade_encode(&mut image, &mut scratch).unwrap();
+    let held = system.machine().inputs();
+    let rest = run(&mut system, 3 * FIELD);
+    let mut other = start(&[]).unwrap();
+    other.arcade_decode(&image, &mut scratch).unwrap();
+    assert_eq!(other.machine().inputs(), held);
+    assert_eq!(run(&mut other, 3 * FIELD), rest);
 }
 
 #[test]

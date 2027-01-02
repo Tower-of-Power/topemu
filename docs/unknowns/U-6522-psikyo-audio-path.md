@@ -35,7 +35,9 @@ clipping.
 
 `crates/top-ymf278b` delivers all three serial outputs in every frame. `Frame::mono` and
 `Frame::sides` add them without limiting. `crates/top-arcade-psikyo-sh2` sends the mono sum,
-limited to 16 bits, to the one speaker of a PS3-V1 board and holds each frame until the
-next. No DAC or filter is modelled. The level is our choice: a full 16-bit sum is full scale
-of the host. Games may sound louder or quieter than in MAME, which also has no level from a
-board.
+limited to 16 bits, to the one speaker of a PS3-V1, PS5 or PS5V2 board and holds each frame
+until the next. PS4 has two speakers. That of head 0 gets the sum of the right halves and that
+of head 1 the sum of the left ones, as in the comparison, each limited to 16 bits. The left
+channel of the host is the speaker of head 0. No DAC or filter is modelled. The level is our
+choice: a full 16-bit sum is full scale of the host. Games may sound louder or quieter than in
+MAME, which also has no level from a board.

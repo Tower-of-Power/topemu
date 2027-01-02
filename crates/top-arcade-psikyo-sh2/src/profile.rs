@@ -178,6 +178,13 @@ impl Profile {
         harness: Harness::FourWay,
     };
 
+    /// Hot Debut.
+    pub const HOTDEBUT: Self = Self {
+        board: BoardKind::Ps4,
+        raster: Raster::Dual240,
+        harness: Harness::Quiz,
+    };
+
     /// # Errors
     /// Refuses a raster or a wiring that the board does not have.
     pub const fn new(
@@ -319,6 +326,10 @@ mod tests {
         assert_eq!(
             new(BoardKind::Ps5V2, Raster::Single240, Harness::FourWay),
             Ok(Profile::TGM2)
+        );
+        assert_eq!(
+            new(BoardKind::Ps4, Raster::Dual240, Harness::Quiz),
+            Ok(Profile::HOTDEBUT)
         );
     }
 }

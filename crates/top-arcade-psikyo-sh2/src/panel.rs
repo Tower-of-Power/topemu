@@ -103,9 +103,9 @@ mod tests {
         let cabinet = Contacts::SERVICE | Contacts::TEST | Contacts::COIN_1 | Contacts::COIN_2;
         assert_eq!(taken.closed, cabinet | Contacts::panel(A));
         assert!(taken.valid(harness) && !asked.valid(harness));
-        assert_eq!(taken.port(harness), 0x7f7f_ffcc);
+        assert_eq!(taken.port(harness, 0)[0], 0x7f7f_ffcc);
         // The same bits are buttons of a cabinet with sticks.
-        assert_eq!(taken.port(Harness::Joystick), !taken.closed);
+        assert_eq!(taken.port(Harness::Joystick, 0)[0], 0xffff_fecc);
     }
 
     #[test]

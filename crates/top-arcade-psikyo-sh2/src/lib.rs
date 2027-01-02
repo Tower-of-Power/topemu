@@ -12,11 +12,13 @@
 //! Single-source \[1].
 //!
 //! # Modules
-//! `board` is a board with one screen and its event loop. `bus` connects the
-//! devices and owns accesses in progress, `map` has their addresses on each
-//! board, `bsc` gives the length of an access, `input` the contacts, `panel`
-//! the Mahjong keys and `video` the memory of the video chip. `picture` draws its lines. `sound`
-//! connects the YMF278B and makes the output.
+//! `board` is a board and its event loop. `bus` connects the devices and
+//! owns accesses in progress, `map` has their addresses on each board, `bsc`
+//! gives the length of an access, `input` the contacts and `panel` the
+//! Mahjong keys. `display` picks the video chip: `video` is the memory of the
+//! PS6406B and `picture` draws its lines, `paired` is the PS6807, and `lines`
+//! sorts the objects of both. `sound` connects the YMF278B and makes the
+//! output.
 //! `profile` says which video chip, raster and wiring can go together.
 //! `clock` holds the tick grid, its conversions and the beam. `event` holds
 //! the order of events that share a tick, the owners of the interrupt pins
@@ -47,7 +49,7 @@
 //!
 //! # Known unknowns
 //! U-6500 to U-6506 cover the board, U-6510 to U-6514 the video chips,
-//! U-6520 to U-6523 the sound and U-6530 to U-6533 settings and panels.
+//! U-6520 to U-6523 the sound and U-6530 to U-6534 settings and panels.
 //!
 //! # References
 //! - \[1] `docs/research/psikyo-sh2/README.md` §§1, 2 and its source keys.
@@ -62,9 +64,12 @@ mod board;
 mod bsc;
 mod bus;
 mod clock;
+mod display;
 mod event;
 mod input;
+mod lines;
 mod map;
+mod paired;
 pub mod panel;
 mod picture;
 #[cfg(test)]
