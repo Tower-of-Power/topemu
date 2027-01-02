@@ -64,7 +64,11 @@
 //!    drops `CTXB` and sets `EMP`; the next rising edge of `CTXB` sends the
 //!    next one. Only a rising edge of `TXB` or `CTXB` starts a part
 //!    (`single-source`, `[I 129-179]`). Every part, receive and reset takes a
-//!    provisional `20 µs` (`10,584,000` Arcade ticks, `U-5860`).
+//!    provisional `20 µs` (`10,584,000` Arcade ticks, `U-5860`). The host has
+//!    each part when it has crossed the wire, before the program sends the next
+//!    one. This matters for its timeout: the program of `virnba` needs about
+//!    `390 µs` for the 23 words of an I/O board name, and the game waits
+//!    `300 µs` for an answer (`observed`).
 //! 4. **The buffer holds eight words of a request.** What the part does with a
 //!    longer one is not known. This model keeps the first eight and sets `BFOV`
 //!    (`U-5863`).
@@ -830,19 +834,15 @@ impl MieHardware {
         }
     }
 
-    /// Earliest tick at which a reply that is not complete yet can be complete.
+    /// Earliest tick at which the host can have another part of the reply.
     ///
-    /// It is a lower bound that is safe to wait for. A last part on the wire
-    /// ends at its own deadline. In every other case the software still has to
-    /// start the last part, and that part takes [`MIE_MAPLE_XFER_TICKS`].
+    /// It is a lower bound that is safe to wait for. A part on the wire ends at
+    /// its own deadline. In every other case the software still has to start a
+    /// part, and that part takes [`MIE_MAPLE_XFER_TICKS`].
     #[must_use]
     pub fn earliest_reply_at(&self) -> u64 {
         match self.state.transfer_done_at {
-            Some(done_at)
-                if self.state.transfer == TRANSFER_TRANSMIT && self.state.part_is_last =>
-            {
-                done_at
-            }
+            Some(done_at) if self.state.transfer == TRANSFER_TRANSMIT => done_at,
             _ => self.state.now.saturating_add(MIE_MAPLE_XFER_TICKS),
         }
     }
@@ -856,6 +856,26 @@ impl MieHardware {
         let reply = self.state.reply_words[..count].to_vec();
         self.drop_reply();
         Some(reply)
+    }
+
+    /// Consume the words of the reply that have reached the host, and say
+    /// whether they end it. `None` if no part has arrived since the last call.
+    pub fn take_host_maple_part(&mut self) -> Option<(Vec<u32>, bool)> {
+        if let Some(rest) = self.take_host_maple_reply() {
+            return Some((rest, true));
+        }
+        let arrived = usize::from(self.state.reply_len);
+        if !self.state.request_open || arrived == 0 {
+            return None;
+        }
+        let part = self.state.reply_words[..arrived].to_vec();
+        // The words of a part on the wire follow the ones that have arrived.
+        if self.state.transfer == TRANSFER_TRANSMIT {
+            let end = (arrived + usize::from(self.state.part_words)).min(MIE_MAX_MAPLE_WORDS);
+            self.state.reply_words.copy_within(arrived..end, 0);
+        }
+        self.state.reply_len = 0;
+        Some((part, false))
     }
 
     /// Advance all deterministic hardware deadlines (93C46 programming timers,
@@ -1499,6 +1519,11 @@ impl MieController {
 
     pub fn take_host_maple_reply(&mut self) -> Option<Vec<u32>> {
         self.hw.take_host_maple_reply()
+    }
+
+    /// See [`MieHardware::take_host_maple_part`].
+    pub fn take_host_maple_part(&mut self) -> Option<(Vec<u32>, bool)> {
+        self.hw.take_host_maple_part()
     }
 
     /// See [`MieHardware::earliest_reply_at`].

@@ -339,6 +339,26 @@ impl External for DcFastBus<'_> {
         self.console.fetch16(address)
     }
 
+    fn fetch_cached16(&mut self, address: u32) -> u16 {
+        self.sync_now();
+        self.console.fetch_cached16(address)
+    }
+
+    fn read_cached8(&mut self, address: u32) -> u8 {
+        self.sync_now();
+        self.console.read_cached8(address)
+    }
+
+    fn read_cached16(&mut self, address: u32) -> u16 {
+        self.sync_now();
+        self.console.read_cached16(address)
+    }
+
+    fn read_cached32(&mut self, address: u32) -> u32 {
+        self.sync_now();
+        self.console.read_cached32(address)
+    }
+
     fn peek16(&self, address: u32) -> Option<u16> {
         if !self.fast_mem_enabled {
             return None;
