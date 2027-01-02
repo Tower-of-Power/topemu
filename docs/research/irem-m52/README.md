@@ -78,10 +78,13 @@ The resistor networks are 1 kΩ, 470 Ω, 220 Ω for three-bit and 470 Ω, 220 Ω
   memory. A000 and A200 give scroll X, A400 scroll Y, for the whole screen (`m58.cpp:206-240,360`).
 - **Sprites.** Pairs of 16 × 16 stacked vertically: the second tile is 64 codes later, and flip Y
   exchanges the two. Attribute bit 5 selects the bank. Code bit 6 is ignored (`m58.cpp:274`).
-- **Side panel.** 9000–9fff is a bitmap of two bits per pixel, 16 bytes per line of which 14 show:
-  56 pixels at the right edge with their own palette, one group of four colours for each four lines.
+- **Side panel.** 9000–9fff is a bitmap of two bits per pixel, 16 bytes per line of which 12 show:
+  48 pixels at the right edge with their own palette, one group of four colours for each four lines.
   A800 non-zero hides it ([U-6588](../../unknowns/U-6588-m58-side-panel.md), `m58.cpp:183,333`).
+- **Flip.** The source moves the field and the panel by some pixels when the picture is flipped
+  ([U-6589](../../unknowns/U-6589-m58-flip-offsets.md), `m58.cpp:333`).
 - Two US sets need the 16 sprite colours in reverse order (`m58.cpp:707,741`).
+- Two Vs. sets test bit 4 of D001, which has no contact, and expect 0 (`m58.cpp:503-506`).
 
 ## M57: Tropical Angel
 
