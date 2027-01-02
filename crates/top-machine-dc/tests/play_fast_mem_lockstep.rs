@@ -1343,14 +1343,14 @@ fn dc_lockstep_two_accesses_in_one_instruction_on_a_device() {
                     .expect("the parts of an instruction must run one by one");
             }
         }
-        let handled = harness.exact().synced.sys.processor().cpu.regs.r[11];
-        assert!(handled as usize > 2 * pairs.len(), "{handled} interrupts");
+        let count = harness.exact().synced.sys.processor().cpu.regs.r[11];
+        assert!(count as usize > 2 * pairs.len(), "{count} interrupts");
 
         let mut runner = DcPlayRunner::new(program.machine(), config);
         let _ = runner
             .run_with_trace(Time::dc(30_000 * CORE), &mut (), &mut ())
             .unwrap();
-        assert!(runner.stats().blocks_executed > u64::from(handled));
+        assert!(runner.stats().blocks_executed > u64::from(count));
     }
 }
 
