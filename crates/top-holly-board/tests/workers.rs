@@ -68,7 +68,7 @@ impl Scene<'_> {
         }
         let (parameters, list) = (self.parameters, self.lists);
         self.store(parameters, &words);
-        self.store(list, &[0xA020_0000 | parameters / 4, 0xF000_0000]);
+        self.store(list, &[0xA020_0000 | (parameters / 4), 0xF000_0000]);
         self.parameters += 4 * u32::try_from(words.len()).unwrap();
         self.lists += 8;
         list
