@@ -41,6 +41,6 @@ The 7800-mode board (`crates/top-a2600/src/gun.rs`, #685) also chooses:
 - the pixel is judged against the aim in force when it is emitted;
 - border dots left of the picture count, with negative columns; the dots after the last column are taken as the start of the next line and do not;
 - "TIA picture selected" is read at the emitted dot, not latched per line;
-- a line with display DMA off shows the background colour, and the sensor sees it. All five gun games draw the white screen of a shot with `CTRL` = `$7F`.
+- the sensor sees a line with display DMA off. A whole line without DMA shows the background colour; when DMA goes off in the middle of a line, the pixels already in line RAM stay visible until the next bank swap. `CTRL` bit 3 can make the borders black. All five gun games draw the white screen of a shot with `CTRL` = `$7F`.
 
 In 2600 mode (#731), the sensor uses the selected TIA colour code with the same window and a delay of 28 colour clocks. The TIA blanking flags suppress light.

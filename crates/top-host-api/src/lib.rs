@@ -361,6 +361,34 @@ pub struct GunGeometry {
     pub beam: [u16; 2],
 }
 
+/// A light gun whose samples count their lines from the first raster of the
+/// field, not from the top of the picture.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct RasterGun {
+    /// The raster where the picture starts.
+    pub first: u16,
+    pub picture: GunGeometry,
+}
+
+impl RasterGun {
+    /// The column and the raster of a pixel of the source picture. `None` on
+    /// its border and outside it.
+    #[must_use]
+    pub fn aim(&self, pixel: [u32; 2]) -> Option<[u16; 2]> {
+        let [left, top, width, height] = self.picture.active;
+        let scale = |place: u32, start: u32, size: u32, beam: u16| {
+            let inside = place.checked_sub(start).filter(|&inside| inside < size)?;
+            u16::try_from(u64::from(inside) * u64::from(beam) / u64::from(size)).ok()
+        };
+        let [columns, lines] = self.picture.beam;
+        let line = scale(pixel[1], top, height, lines)?;
+        Some([
+            scale(pixel[0], left, width, columns)?,
+            self.first.checked_add(line)?,
+        ])
+    }
+}
+
 /// Relative motion and held buttons, with button 1 in bit 0.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct TrackballInput {

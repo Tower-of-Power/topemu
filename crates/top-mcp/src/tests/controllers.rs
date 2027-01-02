@@ -8,16 +8,16 @@ use serde_json::json;
 use top_core::{
     a8,
     a2600::{self, Controller},
-    a5200, cartridge, coleco, intv, odyssey2, psx,
+    a5200, a7800, cartridge, coleco, intv, odyssey2, psx,
 };
 use top_host_api::{
     AudioSink, CoreSession, DeviceInput, DevicePath, DomainId, Effect, EffectSink, ExecutionPhase,
-    FrameOutputs, GunInput, HostEvent, HostEventKind, KeySet, PcmBatch, RunControl, RunOutcome,
-    StateContext, StateSource, StopReason, TapeStatus, Time, VideoOut,
+    FrameOutputs, GunGeometry, GunInput, HostEvent, HostEventKind, KeySet, PcmBatch, RasterGun,
+    RunControl, RunOutcome, StateContext, StateSource, StopReason, TapeStatus, Time, VideoOut,
 };
 use top_session::{
-    A8Session, A2600Session, A2600Settings, A5200Seed, A5200Session, ColecoSession, IntvSession,
-    Odyssey2Session, PsxSession,
+    A8Session, A2600Session, A2600Settings, A5200Seed, A5200Session, A7800Session, ColecoSession,
+    IntvSession, Odyssey2Session, PsxSession,
     a8::{A8Boot, A8FirmwareOrigin},
     coleco::ColecoBoot,
     intv::IntvBoot,
@@ -60,8 +60,8 @@ struct Board<C> {
     core: RefCell<C>,
     clock: fn(&C) -> Time,
     record: Record,
-    /// The port of a light gun, and its picture.
-    gun: Option<(u32, [u16; 2])>,
+    /// The port of a light gun, and what it aims at.
+    gun: Option<(u32, RasterGun)>,
 }
 
 struct Sink;
@@ -118,9 +118,9 @@ impl<C: CoreSession> Machine for Board<C> {
         (self.clock)(&self.core.borrow())
     }
 
-    fn a2600_gun(&self, port: u32) -> Option<[u16; 2]> {
+    fn raster_gun(&self, port: u32) -> Option<RasterGun> {
         self.gun
-            .and_then(|(at, picture)| (at == port).then_some(picture))
+            .and_then(|(at, screen)| (at == port).then_some(screen))
     }
 
     fn av_info(&self) -> Option<AvSummary> {
@@ -358,7 +358,38 @@ fn light_gun(record: Record) -> Box<dyn Machine> {
         core: RefCell::new(core),
         clock: A2600Session::cut,
         record,
-        gun: Some((1, [34, 210])),
+        gun: Some((1, screen(34, [160, 210], [0, 0, 160, 210]))),
+    })
+}
+
+/// A picture that starts at the raster `first`, with a gun of 160 columns.
+fn screen(first: u16, source: [u32; 2], active: [u32; 4]) -> RasterGun {
+    let beam = [160, u16::try_from(active[3]).unwrap()];
+    let picture = GunGeometry {
+        source,
+        active,
+        beam,
+    };
+    RasterGun { first, picture }
+}
+
+/// An Atari 7800 with a light gun in the left jack, which shows all its borders
+/// with `full` and only the picture without.
+fn light_gun_7800(record: Record, full: bool) -> Box<dyn Machine> {
+    let mut config = a7800::Config::default();
+    config.cartridge.controllers[0] = cartridge::a7800::Controller::LightGun;
+    let core = A7800Session::dma_fixture(config, INSTANCE).unwrap();
+    let screen = if full {
+        screen(0, [454, 263], [134, 0, 320, 263])
+    } else {
+        screen(16, [320, 243], [0, 0, 320, 243])
+    };
+    Box::new(Board {
+        system: "Atari 7800",
+        core: RefCell::new(core),
+        clock: A7800Session::cut,
+        record,
+        gun: Some((0, screen)),
     })
 }
 
@@ -395,6 +426,8 @@ impl Opener for Host {
                 self.board("Atari 2600", core, A2600Session::cut)
             }
             "a26-gun" => light_gun(self.0.clone()),
+            "a78-gun" => light_gun_7800(self.0.clone(), false),
+            "a78-gun-full" => light_gun_7800(self.0.clone(), true),
             "a26-paddles" => self.atari_2600([Controller::Paddles, Controller::Joystick]),
             "a26-driving" => self.atari_2600([Controller::Driving; 2]),
             "a26-keypads" => self.atari_2600([Controller::Keypad; 2]),
@@ -737,6 +770,51 @@ fn atari_2600_light_gun_aims_at_a_pixel_of_the_picture() {
     assert_eq!(last(), sample(0, 0, true, 1));
     // The stick in the other jack has no place.
     assert!(set(json!({"port":0,"axes":{"x":0,"y":0}})).is_err());
+}
+
+/// A MARIA picture has two pixels for each column of the gun. Its border is no
+/// place to aim at.
+#[test]
+fn atari_7800_light_gun_aims_at_a_pixel_of_the_picture() {
+    for (system, [left, top], first) in [("a78-gun", [0, 0], 16), ("a78-gun-full", [134, 0], 0)] {
+        let (mut server, record) = open(system);
+        let mut set = |input: serde_json::Value| call(&mut server, "input.set", input);
+        let last = || record.borrow().events.last().cloned();
+        let sample = |x, y, offscreen, buttons| {
+            let input = GunInput {
+                x,
+                y,
+                offscreen,
+                buttons,
+            };
+            Some(HostEventKind::Gun {
+                port: 0,
+                secondary: false,
+                input,
+            })
+        };
+
+        let axes = json!({"x":left + 201,"y":top + 96});
+        let held = set(json!({"buttons":["b"],"axes":axes})).unwrap();
+        assert_eq!(held["axes"], axes);
+        assert_eq!(last(), sample(100, first + 96, false, 1));
+        set(json!({"axes":{"x":left + 319,"y":top}})).unwrap();
+        assert_eq!(last(), sample(159, first, false, 0));
+        for refused in [
+            json!({"x":left + 320,"y":0}),
+            json!({"x":left,"y":263}),
+            json!({"x":left}),
+        ] {
+            assert!(set(json!({"axes":refused})).is_err());
+        }
+        if left > 0 {
+            assert!(set(json!({"axes":{"x":left - 1,"y":0}})).is_err());
+        }
+        assert_eq!(last(), sample(159, first, false, 0));
+        // Without a place the gun points away from the screen.
+        set(json!({"buttons":["b"]})).unwrap();
+        assert_eq!(last(), sample(0, 0, true, 1));
+    }
 }
 
 /// A libretro core that declares 160 x 200 pixels and shows 320 x 200.

@@ -61,8 +61,8 @@ use std::{
 };
 
 use top_host_api::{
-    DebugError, DeviceControls, DeviceInput, DevicePath, HostEvent, Probe, StopReason, TapeStatus,
-    Time, Ym2610VgmCapture,
+    DebugError, DeviceControls, DeviceInput, DevicePath, HostEvent, Probe, RasterGun, StopReason,
+    TapeStatus, Time, Ym2610VgmCapture,
 };
 
 pub use protocol::serve;
@@ -348,9 +348,9 @@ pub trait Machine {
         None
     }
 
-    /// The picture that a light gun of the Atari 2600 on `port` aims at: its
-    /// first raster in the field and its height. `None` without that gun.
-    fn a2600_gun(&self, _port: u32) -> Option<[u16; 2]> {
+    /// What a light gun of the Atari 2600 or 7800 on `port` aims at. `None`
+    /// without that gun.
+    fn raster_gun(&self, _port: u32) -> Option<RasterGun> {
         None
     }
 
