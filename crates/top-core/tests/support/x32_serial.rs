@@ -17,6 +17,8 @@ mod bounded;
 mod guest;
 #[path = "x32_qualification.rs"]
 mod qualification;
+#[path = "x32_stretch.rs"]
+mod stretch;
 
 pub(super) fn machine(reverse: bool, id: u64) -> System<S32x> {
     machine_profile::<false>(reverse, id)

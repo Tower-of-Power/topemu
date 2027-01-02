@@ -903,6 +903,8 @@ pub struct Sh7604 {
     // Observations: neither feeds behaviour, so neither is saved or hashed.
     retired: u64,
     last_interrupt: Option<u64>,
+    /// Where the Play turn starts no stretch. Derived: never saved or hashed.
+    short: play::Short,
     s: Scalars,
     data: MemBlock,
 }
@@ -955,6 +957,7 @@ impl Sh7604 {
             engine: None,
             retired: 0,
             last_interrupt: None,
+            short: play::Short::NONE,
             irq_horizon: 0,
             horizon_frt_only: false,
             peripheral_boundary: 0,
