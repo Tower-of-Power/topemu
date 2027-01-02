@@ -1196,6 +1196,20 @@ impl PeripheralState {
         self.ipr != [0; 2]
     }
 
+    /// Whether no source above `mask` can request an interrupt before the next
+    /// access to a register or the next DMA transfer.
+    ///
+    /// Time alone raises only the flags of the two timers. The DMAC and the
+    /// serial port of a board without a serial link change with an access.
+    #[inline]
+    pub(crate) fn play_interrupts_quiet(&self, mask: u8) -> bool {
+        let frt = (self.ipr[1] >> 8) as u8 & 15;
+        let wdt = (self.ipr[0] >> 4) as u8 & 15;
+        (frt <= mask || self.frt.tier & 0x8e == 0)
+            && (wdt <= mask || self.wdt.control & 0x60 != 0x20)
+            && self.play_irq(mask, 0).is_none()
+    }
+
     /// A charged step, equal to as many one-clock steps.
     #[inline]
     pub(crate) fn play_step(&mut self, clocks: u16) {
