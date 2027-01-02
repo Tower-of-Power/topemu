@@ -30,4 +30,6 @@ changed.
 ## Current implementation choice
 
 The bit is stored and has no effect. A host control gives the speed of a wheel. At full deflection
-the wheel makes four counts in a field, and its counter changes at most once in 104 lines.
+the wheel makes four counts in a field, and its counter changes at most once in 104 lines. The stick
+of *720* follows the direction of a host control by at most three counts in 104 lines, a turn in 12
+fields.

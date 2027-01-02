@@ -156,6 +156,17 @@ impl Registers {
         }
     }
 
+    /// Crystal periods that pass from the current tick until `to`, and the
+    /// phase there. The rest is in `1..=GRID_HZ`.
+    pub(super) fn crystal(&self, to: u64) -> (u32, u32) {
+        let phase = u64::from(self.phase) + (to - self.tick) * u64::from(CRYSTAL_HZ);
+        let periods = phase.saturating_sub(1) / u64::from(GRID_HZ);
+        (
+            u32::try_from(periods).unwrap_or(0),
+            u32::try_from(phase - periods * u64::from(GRID_HZ)).unwrap_or(1),
+        )
+    }
+
     pub(super) const fn level(&self) -> u8 {
         match self.irqs {
             0 => 0,

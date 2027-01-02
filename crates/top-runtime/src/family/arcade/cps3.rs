@@ -171,7 +171,7 @@ mod tests {
         CdMedia, CdSector, CdTrack,
         arcade::{REGISTRY, RomSetDef, assemble_regions},
     };
-    use top_host_api::ExecutionProfile;
+    use top_host_api::{CoreSession, ExecutionProfile, ResetKind};
 
     #[test]
     fn cps3_sets_have_their_own_cabinet_settings() {
@@ -318,19 +318,43 @@ mod tests {
         }
     }
 
-    #[test]
-    fn cps3_confirmed_saves_round_trip_and_reject_a_corrupt_overlay() {
-        let scratch = Scratch::new();
+    fn diagnostic() -> Start {
         let game = game(CPS3_MARKER).unwrap();
         let regions = assemble_regions(&REGISTRY.resolve(game.set).unwrap(), &[][..]).unwrap();
-        let start = Start {
+        Start {
             game,
             regions: regions.into(),
             digest: crate::attachment::image_medium("cartridge", CPS3_MARKER).digest,
             disc: None,
             dips: vec![],
             profile: ExecutionProfile::Exact,
-        };
+        }
+    }
+
+    #[test]
+    fn cps3_commit_and_close_take_the_flash_writes_that_wait() {
+        let mut console = diagnostic().boot(None).unwrap();
+        let image =
+            |console: &mut Console| console.saves().unwrap().image(CPS3_SIMMS).map(Vec::from);
+        let blank = image(&mut console).unwrap();
+        tool::run_frame(&mut console.session, &tool::Frame::default()).unwrap();
+        let written = image(&mut console).unwrap();
+        assert_ne!(written, blank);
+        for take in [Console::commit_durable, Console::finish_console] {
+            // The program writes the same cell again after a reset.
+            console.saves().unwrap().confirm(CPS3_SIMMS, &blank);
+            console.session.reset(ResetKind::Soft).unwrap();
+            tool::run_frame(&mut console.session, &tool::Frame::default()).unwrap();
+            assert_eq!(image(&mut console).unwrap(), blank);
+            take(&mut console).unwrap();
+            assert_eq!(image(&mut console).unwrap(), written);
+        }
+    }
+
+    #[test]
+    fn cps3_confirmed_saves_round_trip_and_reject_a_corrupt_overlay() {
+        let scratch = Scratch::new();
+        let start = diagnostic();
         let open = || start.boot(Some(scratch.0.clone().into()));
         let mut console = open().unwrap();
         assert!(!console.rewind_session().unwrap().rewind_by_default());
