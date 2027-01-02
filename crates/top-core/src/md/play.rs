@@ -1464,8 +1464,8 @@ impl<E: Devices<N>, X: Exec, const N: usize, const SLOT: usize> Bus
 mod tests {
     extern crate std;
     use super::super::super::tests::support;
-    use super::super::chips::BURSTS_STARTED;
     use super::*;
+    use crate::md::chips::BURSTS_STARTED;
     use crate::{Board, Inspect, Play, RunOutcome, Silent, TableKind, Time};
     use core::cell::Cell;
     std::thread_local! { static HITS: Cell<[u64; 7]> = const { Cell::new([0; 7]) };
