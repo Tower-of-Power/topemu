@@ -731,8 +731,9 @@ fn a_repeated_line_fetch_equals_the_way_search_around_every_cache_change() {
     }
 }
 
-/// A board whose interrupt level rises after `edge`. With `TURN`, the CPU is
-/// observed, so the turn loop executes everything and no stretch starts.
+/// A board whose interrupt level rises after `edge`, and which requests channel
+/// 1 of the DMAC after every `period`. With `TURN`, the CPU is observed, so the
+/// turn loop executes everything and no stretch starts.
 struct Device<'a, const TURN: bool, const CLOCKS: u16> {
     ram: MemBlock,
     rom: [Rom<'a>; 1],
@@ -742,6 +743,9 @@ struct Device<'a, const TURN: bool, const CLOCKS: u16> {
     edge: u64,
     level: u8,
     sampled: u64,
+    period: u64,
+    next_request: u64,
+    request: bool,
 }
 
 impl<const TURN: bool, const CLOCKS: u16> PlayPort for Device<'_, TURN, CLOCKS> {
@@ -751,14 +755,19 @@ impl<const TURN: bool, const CLOCKS: u16> PlayPort for Device<'_, TURN, CLOCKS> 
     fn retired(&mut self, _: u64) {}
     fn interrupt(&mut self, at: u64) -> u8 {
         self.sampled = self.sampled.max(at);
+        while self.next_request < at {
+            self.request = true;
+            self.next_request = self.next_request.saturating_add(self.period);
+        }
         if self.edge < at { self.level } else { 0 }
     }
     fn quiet_until(&self) -> u64 {
-        if self.edge < self.sampled {
+        let edge = if self.edge < self.sampled {
             u64::MAX
         } else {
             self.edge
-        }
+        };
+        edge.min(self.next_request)
     }
     fn direct(&mut self) -> Direct<'_> {
         self.stretches += 1;
@@ -779,9 +788,11 @@ impl<const TURN: bool, const CLOCKS: u16> PlayPort for Device<'_, TURN, CLOCKS> 
     }
     fn acknowledge_reset(&mut self) {}
     fn requests(&self) -> [bool; 2] {
-        [false; 2]
+        [false, self.request]
     }
-    fn release_pwm(&mut self) {}
+    fn release_pwm(&mut self) {
+        self.request = false;
+    }
     fn admit(&mut self, op: Operand, _: u64, _: bool, _: bool, _: bool) -> Admission {
         if op.address < 0x4000 && !op.kind.is_write() {
             Admission::Word(1)
@@ -840,6 +851,10 @@ struct Setup {
     edge: u64,
     timer: (u8, u16, u8),
     clocks: u64,
+    /// On-chip registers to write before the first turn.
+    chip: alloc::vec::Vec<(u32, Size, u32)>,
+    /// Ticks between two DMA requests of the board.
+    period: u64,
 }
 
 /// What a guest or a saved state can see after a run, and the last edge at
@@ -852,6 +867,7 @@ struct Outcome {
     ram: alloc::vec::Vec<u8>,
     retired: u64,
     sampled: u64,
+    request: bool,
 }
 
 impl Setup {
@@ -879,6 +895,8 @@ impl Setup {
             edge,
             timer,
             clocks: 1500,
+            chip: alloc::vec::Vec::new(),
+            period: u64::MAX,
         }
     }
 
@@ -913,6 +931,9 @@ impl Setup {
                 .peripherals
                 .play_access(address, Size::Byte, true, value);
         }
+        for &(address, size, value) in &self.chip {
+            cpu.s.peripherals.play_access(address, size, true, value);
+        }
         let id = MemId {
             path: [0; 4],
             key: 2,
@@ -932,6 +953,9 @@ impl Setup {
             edge: self.edge,
             level: 8,
             sampled: 0,
+            period: self.period,
+            next_request: self.period,
+            request: false,
         };
         let end = self.clocks * TICK;
         let mut at = 0;
@@ -967,6 +991,7 @@ impl Setup {
             ram: bus.ram.bytes().to_vec(),
             retired: retired + cpu.retired,
             sampled: bus.sampled,
+            request: bus.request,
         };
         (outcome, bus.stretches)
     }
@@ -1037,7 +1062,7 @@ fn resident(cpu: &mut Sh7604, line: &mut FetchLine, limit: u16) -> (u16, Phase) 
         clocks,
         issue,
         phase,
-    } = cpu.stretch(none, line, limit);
+    } = cpu.stretch(none, line, limit, false);
     assert_eq!(issue, clocks - 1, "nothing here waits");
     (clocks, phase)
 }
@@ -1319,6 +1344,7 @@ fn code_and_data_in_lent_memory_need_no_turn_loop() {
 /// Any program must give the same result, also one with wild pointers,
 /// exceptions, misaligned operands and code that overwrites itself.
 #[test]
+#[allow(clippy::too_many_lines)]
 fn a_stretch_equals_the_turn_loop_on_arbitrary_programs() {
     use crate::decode::Instruction as I;
 
@@ -1340,7 +1366,7 @@ fn a_stretch_equals_the_turn_loop_on_arbitrary_programs() {
         seed as usize % below
     };
     let mut stretches = 0;
-    for program in 0..400 {
+    for program in 0..600 {
         let mut code = |len: usize| -> alloc::vec::Vec<u8> {
             (0..len)
                 .flat_map(|_| {
@@ -1387,6 +1413,22 @@ fn a_stretch_equals_the_turn_loop_on_arbitrary_programs() {
             edge: random(600) as u64 * TICK,
             timer: (random(4) as u8, random(20) as u16, random(2) as u8),
             clocks: 400,
+            chip: match program {
+                0..400 => alloc::vec::Vec::new(),
+                _ => alloc::vec![
+                    (DMAOR, Size::Long, random(4).min(1) as u32),
+                    (SAR1, Size::Long, 0x2600_0000 + 4 * random(0x200) as u32),
+                    (SAR1 + 4, Size::Long, 0x2600_3000),
+                    (SAR1 + 8, Size::Long, 1 + random(20) as u32),
+                    (SAR1 + 12, Size::Long, 0x5005 | (random(4) << 10) as u32),
+                    (VCRDMA1, Size::Long, random(128) as u32),
+                    (IPRA, Size::Word, random(0x10000) as u32),
+                    (IPRB, Size::Word, random(0x10000) as u32),
+                    (TIER, Size::Byte, [0, 2, 4, 8][random(4)]),
+                    (WTCSR, Size::Word, [0xa500, 0xa520][random(2)]),
+                ],
+            },
+            period: [7, 50, 90, 400][random(4)] * TICK + random(7) as u64,
         };
         let (long, _) = setup.run::<true, 200>(WHOLE, false, false);
         let (run, count) = setup.run::<false, 200>(WHOLE, false, true);
@@ -1400,6 +1442,182 @@ fn a_stretch_equals_the_turn_loop_on_arbitrary_programs() {
         assert!(short == run, "program {program}, cut {cut}, short");
     }
     assert!(stretches > 400, "{stretches}");
+}
+
+const SAR0: u32 = 0xffff_ff80;
+const SAR1: u32 = 0xffff_ff90;
+const VCRDMA1: u32 = 0xffff_ffa8;
+const DMAOR: u32 = 0xffff_ffb0;
+const IPRA: u32 = 0xffff_fee2;
+const IPRB: u32 = 0xffff_fe60;
+const TIER: u32 = 0xffff_fe10;
+const WTCSR: u32 = 0xffff_fe80;
+
+/// A DMAC or an on-chip source that is on and has nothing to do must not keep
+/// the CPU in the turn loop. Once it has something to do, the turn loop must
+/// find it after the same instruction.
+#[test]
+#[allow(clippy::too_many_lines)]
+fn a_stretch_equals_the_turn_loop_with_the_dmac_and_the_sources_on() {
+    let on = (DMAOR, Size::Long, 1);
+    // Words from SDRAM to SDRAM, both through the cache-through area.
+    let channel = |base: u32, count: u32, control: u32| {
+        [
+            (base, Size::Long, 0x2600_5000),
+            (base + 4, Size::Long, 0x2600_6000),
+            (base + 8, Size::Long, count),
+            (base + 12, Size::Long, 0x5401 | control),
+        ]
+    };
+    let words = |parts: &[&[(u32, Size, u32)]]| parts.concat();
+    // Name, registers, period of the requests, whether nothing can follow from
+    // the setting, and the words that the DMAC has to move.
+    let cases = [
+        ("the DMAC alone", words(&[&[on]]), 97, true, 0..1),
+        (
+            "no request",
+            words(&[&[on], &channel(SAR1, 9, 0)]),
+            u64::MAX,
+            true,
+            0..1,
+        ),
+        (
+            "requests",
+            words(&[&[on], &channel(SAR1, 9, 0)]),
+            97,
+            false,
+            9..10,
+        ),
+        (
+            "requests and the end interrupt",
+            words(&[
+                &[on, (VCRDMA1, Size::Long, 68), (IPRA, Size::Word, 0x0500)],
+                &channel(SAR1, 9, 4),
+            ]),
+            61,
+            false,
+            9..10,
+        ),
+        (
+            "requests behind a waiting channel 0",
+            words(&[&[on], &channel(SAR0, 9, 0), &channel(SAR1, 9, 0)]),
+            97,
+            false,
+            0..1,
+        ),
+        (
+            "a transfer without requests",
+            words(&[&[on], &channel(SAR0, 9, 0x200)]),
+            u64::MAX,
+            false,
+            9..10,
+        ),
+        (
+            "priorities without a source",
+            alloc::vec![(IPRA, Size::Word, 0x5550), (IPRB, Size::Word, 0x5500)],
+            97,
+            true,
+            0..1,
+        ),
+        (
+            "the free-running timer",
+            alloc::vec![
+                (IPRB, Size::Word, 0x0500),
+                (0xffff_fe66, Size::Word, 0x4444),
+                (TIER, Size::Byte, 8),
+            ],
+            97,
+            false,
+            0..1,
+        ),
+        (
+            "the watchdog",
+            alloc::vec![
+                (IPRA, Size::Word, 0x0050),
+                (0xffff_fee4, Size::Word, 0x4400),
+                (WTCSR, Size::Word, 0xa520),
+            ],
+            97,
+            false,
+            0..1,
+        ),
+    ];
+    for (name, chip, period, quiet, moved) in cases {
+        let mut setup = Setup::program(&QUIET_LOOP, 1100 * TICK, (0, 90, 1));
+        setup.regs.sr = 0;
+        setup.ram[0x5000..0x5012].fill(0x5a);
+        let (_, plain) = setup.run::<false, 200>(WHOLE, false, true);
+        setup.chip = chip;
+        let clocks = if period == u64::MAX { 1 } else { TICK };
+        // The request falls on every clock of a stretch, and between clocks.
+        for late in 0..=12 {
+            setup.period = period
+                .saturating_mul(clocks)
+                .saturating_add(late * TICK / 2);
+            let (turn, _) = setup.run::<true, 200>(WHOLE, false, false);
+            let count = turn.ram[0x6000..0x6040].iter().filter(|&&b| b == 0x5a);
+            assert!(moved.contains(&(count.count() / 2)), "{name}: words");
+            let (run, stretches) = setup.run::<false, 200>(WHOLE, false, true);
+            assert!(turn == run, "{name}, late {late}");
+            if quiet && period == u64::MAX {
+                assert_eq!(stretches, plain, "{name}: stretches");
+            }
+            assert!(!quiet || stretches >= plain, "{name}: {stretches}");
+            let (short, _) = setup.run::<true, 10>(WHOLE, false, false);
+            for cut in [1, 2, 3, 7, 11, 40] {
+                let (run, _) = setup.run::<false, 200>(cut * TICK, true, true);
+                assert!(turn == run, "{name}, late {late}, cut {cut}");
+                let (run, _) = setup.run::<false, 10>(cut * TICK, false, true);
+                assert!(short == run, "{name}, late {late}, cut {cut}, short");
+            }
+        }
+    }
+}
+
+#[test]
+fn a_sleep_in_a_stretch_equals_the_turn_loop() {
+    // ADD #1,R0; SLEEP; ADD #1,R3; BRA to the first; a slot.
+    let code = |slot: u16| [0x7001, 0x001b, 0x7301, 0xaffb, slot];
+    // Cached SDRAM, SDRAM around the cache, cached ROM, and ROM around it.
+    for (pc, ccr) in [
+        (0x0600_0000, 1),
+        (0x2600_0000, 1),
+        (0, 1),
+        (0, 0),
+        (0x2000_0000, 1),
+    ] {
+        for slot in [0x7401, 0x001b] {
+            for sr in [0, 0xf0] {
+                for edge in
+                    (0..7)
+                        .map(|i| (397 + i) * TICK - TICK / 2)
+                        .chain([0, 600 * TICK, u64::MAX])
+                {
+                    let mut setup = Setup::program(&code(slot), edge, (0, 9, 1));
+                    setup.boot = setup.ram[..0x100].to_vec();
+                    setup.ccr = ccr;
+                    setup.regs.pc = pc;
+                    setup.regs.sr = sr;
+                    setup.clocks = 800;
+                    let what = alloc::format!("{pc:x}, {ccr}, {slot:x}, {sr:x}, {edge}");
+                    let (turn, _) = setup.run::<true, 200>(WHOLE, false, false);
+                    let (run, stretches) = setup.run::<false, 200>(WHOLE, false, true);
+                    assert!(turn == run, "{what}");
+                    assert!(run.retired > 300, "{what}: {} passes", run.retired);
+                    if edge == u64::MAX {
+                        assert!(stretches < 20, "{what}: {stretches} stretches");
+                    }
+                    let (short, _) = setup.run::<true, 10>(WHOLE, false, false);
+                    for cut in [1, 2, 3, 5, 8, 19, 64] {
+                        let (run, _) = setup.run::<false, 200>(cut * TICK, true, true);
+                        assert!(turn == run, "{what}, cut {cut}");
+                        let (run, _) = setup.run::<false, 10>(cut * TICK, false, true);
+                        assert!(short == run, "{what}, cut {cut}, short");
+                    }
+                }
+            }
+        }
+    }
 }
 
 #[test]

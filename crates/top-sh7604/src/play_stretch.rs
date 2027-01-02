@@ -8,8 +8,8 @@
 //! The bound is exact and is known before the stretch starts. It is the lowest
 //! of the peer offer, the turn's cut and the last interrupt sample before the
 //! next device event ([`super::PlayPort::quiet_until`]). The caller starts no
-//! stretch while an on-chip interrupt or DMA is enabled, or while a sampled
-//! level could still be accepted.
+//! stretch while an on-chip interrupt or a DMA transfer could follow one of its
+//! instructions, or while a sampled level could still be accepted.
 //!
 //! # What runs here
 //!
@@ -17,6 +17,12 @@
 //! memory of [`Direct`]. The forms after [`range::LAST_HELD`] never do: a new
 //! SR can unmask the sampled level, TAS locks the bus, and the rest enter an
 //! exception or sleep. Nor does a branch in a slot, which is an exception.
+//!
+//! SLEEP does run while no level is sampled at all. Then nothing can wake the
+//! CPU before the bound, and it repeats the instruction until there.
+//! Each pass costs its fetch and its issue, like any instruction. Only the
+//! first one can fill a line, so the second one is the price of all the others,
+//! and they need no execution.
 //!
 //! # Clocks
 //!
@@ -40,7 +46,7 @@
 //! interpreter here runs what the engine leaves.
 use super::{Direct, FetchLine, Operand, Phase, read};
 use crate::cache::{self, CacheControl, CodeLines, RAM_LEN, RAM_MASK};
-use crate::decode::{class, classes, decode, range};
+use crate::decode::{Instruction, class, classes, decode, range};
 use crate::isa::Load;
 use crate::master::{Action, CycleKind, Sh7604, Size};
 use top_state::MemBlock;
@@ -169,6 +175,19 @@ impl Waits {
         }
     }
 
+    /// Repeat the instruction that would retire at `used + 1`, and that took
+    /// `pass` clocks, `passes` more times.
+    #[inline]
+    fn repeat(&mut self, used: &mut u16, pass: u16, passes: u16) {
+        let clocks = pass * passes;
+        if pass > 1 {
+            self.clocks += clocks - passes;
+            self.issue += clocks;
+            self.end += clocks;
+        }
+        *used += clocks;
+    }
+
     /// The issue of the instruction that ends at `end`.
     #[inline]
     fn issue_before(&self, end: u16) -> u16 {
@@ -177,7 +196,8 @@ impl Waits {
 }
 
 impl Sh7604 {
-    /// Run for up to `limit` clocks, at least one.
+    /// Run for up to `limit` clocks, at least one. `asleep` says that SLEEP
+    /// sleeps, because no interrupt level is pending, not even a masked one.
     #[inline(never)]
     #[allow(clippy::too_many_lines)]
     pub(super) fn stretch(
@@ -185,6 +205,7 @@ impl Sh7604 {
         mut mem: Direct<'_>,
         line: &mut FetchLine,
         limit: u16,
+        asleep: bool,
     ) -> Stretch {
         /// The array at a fixed size, for the contiguous word fetch.
         fn array(data: &MemBlock) -> &[u8; RAM_LEN] {
@@ -206,6 +227,8 @@ impl Sh7604 {
         // one, and again after the instruction that it could not run.
         let mut next = NO_PC;
         let mut again = false;
+        // Whether a pass of SLEEP has retired. Nothing ends the sleep here.
+        let mut slept = false;
         // Everything between two reads of `bytes` that can write the array.
         macro_rules! access {
             ($operand:expr) => {{
@@ -233,6 +256,7 @@ impl Sh7604 {
             if pc != next
                 && used != limit
                 && slot.is_none()
+                && !slept
                 && let Some(engine) = &mut self.engine
             {
                 s.regs.pc = pc;
@@ -298,7 +322,15 @@ impl Sh7604 {
                 s.regs.apply_register_form(op, word);
                 pc = slot.take().unwrap_or(pc.wrapping_add(2));
             } else if code > range::LAST_HELD {
-                break (Phase::Execute, word, 0);
+                if !asleep || slot.is_some() || !matches!(op, Instruction::Sleep) {
+                    break (Phase::Execute, word, 0);
+                }
+                if slept {
+                    let pass = used + 1 - waits.issue_before(used + 1);
+                    let passes = (limit - used - 1) / pass;
+                    waits.repeat(&mut used, pass, passes);
+                }
+                slept = true;
             } else if code <= range::LAST_BRANCH {
                 if slot.is_some() {
                     break (Phase::Execute, word, 0);
