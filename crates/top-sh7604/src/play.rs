@@ -108,6 +108,13 @@ pub trait PlayPort {
     fn external_fill_tail(&self, _address: u32) -> u8 {
         12
     }
+    /// Whether both CPUs can see what an access at this physical address reads
+    /// or changes. The CPU then offers the turn once it has paid for the
+    /// access and before the access takes effect, so such accesses take effect
+    /// in the order of their clocks. Its DMAC makes no offer.
+    fn shared(&self, _address: u32) -> bool {
+        false
+    }
     /// A whole cache line the board would deliver without charging a clock.
     /// It must equal the eight word effects it replaces, which must have no
     /// side effect of their own. `None` takes the word path.
@@ -213,8 +220,8 @@ impl PlayState {
 
     #[must_use]
     pub fn valid(&self) -> bool {
+        // Any clock count in `peer` is a turn that ends.
         self.service <= 4
-            && self.peer <= 10
             && self.md <= 50
             && self.owed <= 12
             && self.dma <= 2
@@ -958,7 +965,6 @@ impl Sh7604 {
                 ..op
             }
         };
-        let comm = !dma && (0x4020..=0x402f).contains(&word.address);
         let mut denied = false;
         // Waiting belongs to a palette retry on the ordinary path. In the
         // PRO cart aperture it retains the invalid word through its delay.
@@ -985,7 +991,7 @@ impl Sh7604 {
                 }
                 Admission::Word(n) => {
                     p.beat = Beat::Effect;
-                    if comm && write {
+                    if !dma && port.shared(word.address) {
                         p.peer = 0;
                     }
                     if n != 0 {
@@ -1025,10 +1031,6 @@ impl Sh7604 {
         }
         if p.fill.is_none() && (op.size != Size::Long || p.index == 2) {
             self.finish_play_access(p, port, p.value);
-        }
-        if comm && !write {
-            p.peer = P::STRETCH as u8;
-            return true;
         }
         false
     }

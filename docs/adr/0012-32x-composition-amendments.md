@@ -9,6 +9,23 @@
 - Amends, when accepted: [ADR-0004 r3](0004-cpu-core-form.md) §6.4 and §8 (the composition marker list and the "Islands" bullet). It records the scope of [ADR-0008 r3.3](0008-effect-lookahead.md) §0 item 8 on this composition and does not change that ADR.
 - Inputs: companion implementation plan and its reviews (R-32XC, R-32XC-2).
 
+## Turns of up to 200 SH clocks (2027-01-02)
+
+The cooperative board takes the longer turn of the ares recompiler
+(`cooperative/4`, behaviour epoch 59, PRO cart 60). One SH runs for up to
+200 clocks before the other. What keeps the order is no longer a short turn:
+
+- A CPU gives up the turn at each access to `$4000–$43FF` after it pays for
+  the access and before the access takes effect. The COMM rule of the
+  amendments below is the first case of it.
+- A turn ends just after the next raster, latch, switch or PWM edge.
+- Main offers catch-up after 14 clocks (10 on CD) at a request for
+  `$A15100–$A153FF` and after 66 clocks, one SH turn, at any other request.
+
+The check of the MD every 50 clocks had no effect, because Main already waits
+at the enclosing target, and leaves the identity. The sections below record
+the previous boards.
+
 ## Scalar cartridge 32X Play amendment (2026-12-12)
 
 For the scalar SH contract, the cooperative

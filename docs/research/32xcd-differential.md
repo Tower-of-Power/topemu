@@ -24,6 +24,12 @@ the command and accept edges. For `same`, the interval is
 `567 × 15,140,764 − 176 × 48,777,120 = 40,068`. The 14-clock `control`
 reuses the `same` disc.
 
+Those tuples were recorded when an SH-2 ran for 10 clocks before its peer in
+Fastest. With the turn of 200 clocks, `same_line_fixture_only` measures 44,436
+for `same`, about 25 MD ticks more. The tuples, the other seven expectations
+and the offer counts have to be recorded again with the captures below before
+`same_line_differential` can pass.
+
 The interpreter recording is pinned separately by
 [trace digest](../../testroms/32xcd/ares.sha256). The differential uses that
 recording to express the expected and observed intervals as signed

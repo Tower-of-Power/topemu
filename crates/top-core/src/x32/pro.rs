@@ -1392,7 +1392,7 @@ mod tests {
             .unwrap()
         };
         let mut system = build();
-        assert_eq!(system.behaviour_epoch(), 58);
+        assert_eq!(system.behaviour_epoch(), 60);
         let cart = system.machine.sys.md.pro_mut().unwrap();
         assert_eq!(cart.time_read(0xa1_30d6), Some(0));
         assert_eq!(cart.time_read(0xa1_30d7), Some(1));

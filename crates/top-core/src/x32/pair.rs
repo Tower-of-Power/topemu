@@ -37,6 +37,7 @@ macro_rules! pair_hit {
 mod play;
 pub(super) use play::PLAY_LEAD;
 mod direct;
+pub(super) use direct::PEER;
 mod peer;
 mod provenance;
 pub(super) use provenance::transfers;
