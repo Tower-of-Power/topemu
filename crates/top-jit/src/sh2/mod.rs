@@ -5,7 +5,8 @@
 //! [`Sh2Regions::run`] starts at `Registers::pc` and stops where the interpreter
 //! has to go on. What is outside the registers belongs to the caller, behind
 //! [`Sh2Host`]: the cache with its LRU bits, the memory and what an access
-//! costs. This module knows no board.
+//! costs. This module knows no board. [`Sh2Regions`] is a [`StretchEngine`] of
+//! `top-sh7604`, whose [`StretchMemory`] is the host for a real CPU.
 //!
 //! # Model replaced (`docs/process/FAST-PATHS.md`)
 //!
@@ -56,7 +57,7 @@
 //! # References
 //!
 //! - `docs/adr/0095-foundation-b-block-execution-and-lockstep.md` §§2–5
-//! - `crates/top-sh7604/src/play_quiet.rs` (fetch and LRU order)
+//! - `crates/top-sh7604/src/play_stretch.rs` (fetch and LRU order)
 //! - ares, `ares/component/processor/sh2/recompiler.cpp` and
 //!   `ares/md/m32x/sh7604.cpp`, for the shape only: blocks run until a number of
 //!   clocks has passed, and the devices of the chip are served after that
@@ -68,6 +69,8 @@ use core::any::Any;
 
 use top_bus::Size;
 use top_sh7604::isa::Registers;
+pub use top_sh7604::{StretchAccess as Access, StretchLine as LineFetch, StretchRun as Sh2Run};
+use top_sh7604::{StretchEngine, StretchMemory};
 
 use crate::backend::NativeCompiler;
 use crate::context::HelperId;
@@ -78,27 +81,6 @@ use frontend::{Exit, FETCH, LAYOUT, LOAD, LOAD_FAILED, Line, NO_WORD, Region, ST
 
 /// Entries of the table from an address to its region. A power of two.
 const TABLE: usize = 8192;
-
-/// A line that [`Sh2Host::fetch_line`] found.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct LineFetch {
-    pub bytes: [u8; 16],
-    /// Clocks of the fill, 0 without one.
-    pub clocks: u32,
-}
-
-/// An access that happened.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct Access {
-    /// What a load read, in the low bits. 0 for a store.
-    pub value: u32,
-    /// Clocks on top of the issue.
-    pub clocks: u32,
-    /// The line that the code runs from has to be looked up again before the
-    /// next instruction: it changed, it may be gone, or the lookup would change
-    /// the LRU order.
-    pub refetch: bool,
-}
 
 /// What a stretch of SH-2 code can reach.
 ///
@@ -121,6 +103,35 @@ pub trait Sh2Host {
 
     /// Writes the low bits of `value` to an aligned operand.
     fn store(&mut self, address: u32, size: Size, value: u32, clocks: u32) -> Option<Access>;
+}
+
+impl Sh2Host for StretchMemory<'_, '_> {
+    fn peek_line(&self, line: u32) -> Option<[u8; 16]> {
+        StretchMemory::peek_line(self, line)
+    }
+
+    fn fetch_line(&mut self, line: u32, clocks: u32) -> Option<LineFetch> {
+        StretchMemory::fetch_line(self, line, clocks)
+    }
+
+    fn load(&mut self, address: u32, size: Size, clocks: u32) -> Option<Access> {
+        StretchMemory::load(self, address, size, clocks)
+    }
+
+    fn store(&mut self, address: u32, size: Size, value: u32, clocks: u32) -> Option<Access> {
+        StretchMemory::store(self, address, size, value, clocks)
+    }
+}
+
+impl StretchEngine for Sh2Regions {
+    fn run(
+        &mut self,
+        regs: &mut Registers,
+        memory: &mut StretchMemory<'_, '_>,
+        clocks: u32,
+    ) -> Sh2Run {
+        Sh2Regions::run(self, regs, memory, clocks)
+    }
 }
 
 /// Settings of [`Sh2Regions`]. They change speed only.
@@ -162,19 +173,6 @@ pub struct Sh2Stats {
     pub entries: u64,
     /// Instructions that ran in regions.
     pub instructions: u64,
-}
-
-/// What [`Sh2Regions::run`] did.
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
-pub struct Sh2Run {
-    /// Clocks used, never more than were given.
-    pub clocks: u32,
-    /// Instructions retired.
-    pub retired: u32,
-    /// Where the last branch goes if its slot is the next instruction.
-    pub slot: Option<u32>,
-    /// The last instruction that retired.
-    pub word: Option<u16>,
 }
 
 /// Runs the code, or stands in for it.

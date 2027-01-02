@@ -274,6 +274,12 @@ pub struct ExecutableArena {
     state: ArenaState,
 }
 
+// SAFETY: The arena is the only owner of its mapping, and no method gives the
+// pointer away. Every write and every run needs `&mut self`. The write window of
+// macOS belongs to a thread, and `write_block` opens and closes it in one call.
+#[allow(unsafe_code)]
+unsafe impl Send for ExecutableArena {}
+
 impl fmt::Debug for ExecutableArena {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("ExecutableArena")

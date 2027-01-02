@@ -87,6 +87,11 @@ impl<const PEER: bool> NativeSession<top_core::S32xProfile<false, true, PEER>> {
         self.staging.profiling = hooks;
     }
 
+    /// Give the SH-2s host code for Fastest. No result changes.
+    pub fn set_sh2_engines(&mut self, engines: top_core::Sh2Engines) {
+        self.system.set_sh2_engines(engines);
+    }
+
     /// The surface policy is independent of machine execution and digests.
     pub fn set_dac_profile(&mut self, profile: crate::DacProfile) {
         self.profile = profile;

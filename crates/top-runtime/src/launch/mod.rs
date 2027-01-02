@@ -33,6 +33,7 @@ pub mod pcfx;
 pub mod psx;
 /// Movies of every family, opened from files.
 pub mod replay;
+pub mod sh2;
 pub mod sms;
 pub mod snes;
 pub(crate) mod tower;

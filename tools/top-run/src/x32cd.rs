@@ -18,7 +18,7 @@ use top_core::{
 use top_runtime::performance::{STAGES, Stage, X32CdGroup, measure};
 use top_session::{NativeSession, X32CdCapture, X32CdCheckpoint, X32CdField, X32CdRunError};
 
-pub const USAGE: &str = "top-run --32xcd DISC_OR_M3U FIELDS [--bios-dir DIR] [--cd-bios PATH] [--x32-m68k PATH] [--x32-master PATH] [--x32-slave PATH] [--c2-firmware] [--board usa|japan|europe] [--profile auto|exact|play] [--inputs FILE] [--warmup FIELDS | --range FIRST:END] [--expect-dreq-bytes N] [--measure] [--profile-groups]";
+pub const USAGE: &str = "top-run --32xcd DISC_OR_M3U FIELDS [--bios-dir DIR] [--cd-bios PATH] [--x32-m68k PATH] [--x32-master PATH] [--x32-slave PATH] [--c2-firmware] [--board usa|japan|europe] [--profile auto|exact|play] [--inputs FILE] [--warmup FIELDS | --range FIRST:END] [--expect-dreq-bytes N] [--measure] [--profile-groups] [--interpreter]";
 
 #[derive(Debug)]
 pub enum Error {
@@ -100,6 +100,7 @@ struct Options {
     expected_dreq: Option<u64>,
     measure: bool,
     profile_groups: bool,
+    interpreter: bool,
 }
 
 impl Options {
@@ -122,6 +123,7 @@ impl Options {
             expected_dreq: None,
             measure: false,
             profile_groups: false,
+            interpreter: false,
         };
         let mut range_set = false;
         while let Some(arg) = args.next() {
@@ -135,6 +137,7 @@ impl Options {
                 Some("--inputs") => options.script = Some(path(&mut args, "--inputs")?),
                 Some("--measure") => options.measure = true,
                 Some("--profile-groups") => options.profile_groups = true,
+                Some("--interpreter") => options.interpreter = true,
                 Some("--expect-dreq-bytes") => {
                     options.expected_dreq = Some(number(args.next(), "--expect-dreq-bytes")?);
                 }
@@ -224,6 +227,8 @@ struct Prepared {
     firmware: S32xCdFirmware,
     discs: Vec<CdToc>,
     inserted: u32,
+    /// Play runs the SH-2s as host code.
+    native: bool,
 }
 
 impl Prepared {
@@ -274,6 +279,7 @@ impl Prepared {
             firmware,
             discs,
             inserted: u32::try_from(inserted).expect("validated disc set"),
+            native: options.profile == S32xCdProfile::Play && !options.interpreter,
         })
     }
 
@@ -288,7 +294,11 @@ impl Prepared {
             NonZeroU64::MIN,
         )
         .map_err(Error::Launch)?;
-        Ok(NativeSession::new_x32cd(system))
+        let mut session = NativeSession::new_x32cd(system);
+        if self.native {
+            session.set_sh2_engines(top_runtime::launch::sh2::engines());
+        }
+        Ok(session)
     }
 
     fn replay(&self, checkpoint: &X32CdCheckpoint) -> Result<NativeSession<S32xCd>, Error> {
@@ -684,6 +694,7 @@ mod tests {
                 expected_dreq: None,
                 measure: false,
                 profile_groups: false,
+                interpreter: false,
             };
             Self { root, options }
         }

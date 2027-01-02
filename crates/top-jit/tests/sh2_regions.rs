@@ -8,7 +8,8 @@
 //! memory and the clocks have to be equal.
 //!
 //! The board of the test has one RAM behind the cache of an SH7604 and nothing
-//! else. An access to another place ends the stretch.
+//! else. An access to another place ends the stretch. The module `cpu` does the
+//! same with a whole SH7604 in Play and its own stretches.
 
 #![allow(clippy::cast_possible_truncation)]
 
@@ -18,6 +19,9 @@ use top_bus::{CycleKind, Size};
 use top_jit::{Access, LineFetch, NativeCompiler, Sh2Config, Sh2Host, Sh2Regions};
 use top_sh7604::cache::CacheControl;
 use top_sh7604::isa::{Action, IsaHypotheses, Registers};
+
+#[path = "sh2_regions/cpu.rs"]
+mod cpu;
 
 const H: IsaHypotheses = IsaHypotheses {
     macw_overflow_flag: false,

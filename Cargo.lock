@@ -4354,6 +4354,7 @@ dependencies = [
  "top-sh-int",
  "top-sh7604",
  "top-sh7750",
+ "top-state",
  "top-time",
 ]
 
