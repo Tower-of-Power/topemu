@@ -1701,6 +1701,7 @@ struct LinkedRun {
     blocks: u64,
 }
 
+#[allow(clippy::struct_excessive_bools)] // Independent facts about one run.
 struct BlockRunState {
     /// The whole block fits in the budget and its code is not translated, so
     /// its instructions can run in stretches.
