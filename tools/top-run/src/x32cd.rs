@@ -87,6 +87,7 @@ impl fmt::Display for Error {
     }
 }
 
+#[allow(clippy::struct_excessive_bools)] // Independent command-line switches.
 struct Options {
     disc: PathBuf,
     fields: u64,
