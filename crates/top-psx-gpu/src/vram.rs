@@ -123,9 +123,20 @@ pub(crate) fn fill(
             continue;
         }
         work += 9 + width / 8;
-        for x in (left..left + width).step_by(2) {
-            memory.set(index(x + even_offset, y), value);
-            memory.set(index(x + 1, y), value);
+        if even_offset == 0 {
+            let before_edge = width.min(WIDTH as u32 - left);
+            for (from, count) in [(left, before_edge), (0, width - before_edge)] {
+                memory.edit(index(from, y), count as usize, |line| {
+                    for pixel in line.chunks_exact_mut(2) {
+                        pixel.copy_from_slice(&value.to_le_bytes());
+                    }
+                });
+            }
+        } else {
+            for x in (left..left + width).step_by(2) {
+                memory.set(index(x + even_offset, y), value);
+                memory.set(index(x + 1, y), value);
+            }
         }
     }
     work
