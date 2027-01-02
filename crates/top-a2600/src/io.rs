@@ -1311,7 +1311,9 @@
 //!     the aim to the end of the frame \[15\]. Here the position follows from
 //!     the model alone, which puts Sentinel's first hit about 3 columns and
 //!     9 lines from Stella's (U-6600). A title's offset is the calibration of
-//!     a host, not hardware.
+//!     a host, not hardware. A change of the shared model cannot remove the
+//!     difference: Sentinel expects the first light about 4 lines below the
+//!     point it marks, and the 7800 gun games expect it 2 to 18 lines above.
 //!
 //! # Known unknowns
 //!
