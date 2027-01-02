@@ -15,7 +15,10 @@ use top_core::{
     arcade::{
         Arcade, ArcadeExt, ArcadeMachine, BoardId, DipBank, GameDef, KeptMemory, LoadedRegions,
         NvramKind, PlayerInput, ScreenOrientation, atarisy2,
-        drivers::{atomiswave::Saves as AtomiswaveSaves, cps3, model1::DrivingInputs, psikyo_sh2},
+        drivers::{
+            atomiswave::Saves as AtomiswaveSaves, cps3, model1::DrivingInputs, psikyo_sh2,
+            zn1_capcom,
+        },
         frogger, irem_m52,
         romset::{atomiswave, naomi},
         test_board::RATE,
@@ -70,7 +73,10 @@ pub fn cabinet_save(game: &GameDef) -> Option<SaveId> {
     Some(SaveId {
         decl: u8::from(matches!(
             part.kind,
-            NvramKind::Eeprom93c46 | NvramKind::Eeprom93c56 | NvramKind::ParallelEeprom
+            NvramKind::Eeprom93c46
+                | NvramKind::Eeprom93c56
+                | NvramKind::ParallelEeprom
+                | NvramKind::Eeprom28c16
         )),
         ..NVRAM
     })
@@ -116,7 +122,8 @@ fn picture_aspect(board: BoardId, width: u16, height: u16) -> Ratio {
         | BoardId::MidwayTUnit
         | BoardId::MidwayWolfUnit
         | BoardId::AtariSystem2
-        | BoardId::PsikyoSh2 => {
+        | BoardId::PsikyoSh2
+        | BoardId::Zn1Capcom => {
             if height > width {
                 ratio(3, 4)
             } else {
@@ -616,11 +623,13 @@ impl CoreSession for ArcadeSession {
         if ctl.audio && !pcm.is_empty() {
             let scaled = u128::from(cut.edge) * u128::from(RATE);
             let clock = u128::from(self.clock.get());
-            // CPS-2 and the Holly boards sample on edge zero. Count edges
+            // CPS-2, ZN-1 and the Holly boards sample on edge zero. Count edges
             // strictly before this cut, including the first one of a partial
             // period.
             let first = match self.system.machine().game().driver.board_id {
-                BoardId::Cps2 | BoardId::Atomiswave | BoardId::Naomi => scaled.div_ceil(clock),
+                BoardId::Cps2 | BoardId::Atomiswave | BoardId::Naomi | BoardId::Zn1Capcom => {
+                    scaled.div_ceil(clock)
+                }
                 // These emit after one full interval. An edge at the cut is pending.
                 BoardId::Cps3
                 | BoardId::PsikyoSh2
@@ -779,6 +788,9 @@ pub fn board_options(board: BoardId) -> Vec<OptionDef> {
             rows
         }
         BoardId::PsikyoSh2 => switch_options(&psikyo_sh2::DIPS, |_| "Psikyo region".into()),
+        BoardId::Zn1Capcom => {
+            switch_options(&zn1_capcom::DIPS, |bit| format!("ZN-1 switch {}", bit + 1))
+        }
     }
 }
 
