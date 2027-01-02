@@ -9,6 +9,7 @@ pub const SYSTEM: SystemDecl = SystemDecl {
     short: "SG-1000",
     mark: "SG",
     colour: Colour::Sg1000,
+    database: "sg1000",
     ..SystemDecl::BASE
 };
 
