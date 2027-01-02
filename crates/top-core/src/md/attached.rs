@@ -192,7 +192,14 @@ pub(super) trait SlotHooks {
         None
     }
 
-    fn md_wait<X: crate::Exec>(&mut self, _: &mut Chips, _: u64, _: &mut crate::Execution<'_, X>) {}
+    fn md_wait<X: crate::Exec>(
+        &mut self,
+        _: &mut Chips,
+        _: u64,
+        _: Option<u32>,
+        _: &mut crate::Execution<'_, X>,
+    ) {
+    }
     fn before_slot_write<X: crate::Exec>(
         &mut self,
         _: &mut Chips,
@@ -442,8 +449,13 @@ impl<SW: SlotHooks, EW: ExpansionHooks> Devices<3> for Attached<'_, SW, EW> {
     ) -> Option<top_bus::AdapterObservation> {
         self.slot.adapter_effect::<EW>(route, req, bank)
     }
-    fn md_wait<X: crate::Exec>(&mut self, at: u64, exec: &mut crate::Execution<'_, X>) {
-        self.slot.md_wait(self.chips, at, exec);
+    fn md_wait<X: crate::Exec>(
+        &mut self,
+        at: u64,
+        addr: Option<u32>,
+        exec: &mut crate::Execution<'_, X>,
+    ) {
+        self.slot.md_wait(self.chips, at, addr, exec);
     }
     fn before_slot_write<X: crate::Exec>(
         &mut self,

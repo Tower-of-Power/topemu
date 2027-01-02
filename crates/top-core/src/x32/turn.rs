@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 //! The MD is suspended at the enclosing wait. Each SH runs to its own
 //! charge endpoint and offers service only to a lagging peer. Master wins ties.
+//! The board can end a turn earlier, at the next event of its devices.
 use top_sh7604::PlayState;
 use top_state::pod_struct;
 
@@ -41,13 +42,13 @@ impl Turns {
         }
         let mut local = [self.now; 2];
         while local != [md; 2] {
-            // An exclusive cut may have stopped the leading CPU exactly
-            // on its offer, while the other was partway through its turn.
-            // Resume the laggard before the leader samples its paid read.
+            // An exclusive cut, or a device event, may have stopped the
+            // leading CPU exactly on its offer, while the other was partway
+            // through its turn. Resume the laggard before the leader samples
+            // its paid read.
             let chip = usize::from(
                 local[1] < local[0]
-                    || local[0] == self.now
-                        && local[1] == self.now
+                    || local[0] == local[1]
                         && self.cpu[0].offer_at_cut()
                         && !self.cpu[1].offer_at_cut(),
             );

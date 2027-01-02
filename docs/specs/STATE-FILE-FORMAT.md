@@ -660,6 +660,20 @@ existing `SH2 ` v8 field 46. Cartridge 32X advances to **57** (cooperative)
 and **58** (PRO cart). Its serial epochs stay at 52–54. Both 32X CD profiles
 share the new epoch `0x3243_440d`. Chunk layouts are unchanged.
 
+An SH-2 turn of cooperative Play is now up to 200 clocks long and ends at the
+registers that both CPUs share (`cooperative/4`). The saved turn counter can
+therefore hold more than 10. A multi-clock step of the SH7604 free running timer
+now keeps the clocks after a compare A clear, as one-clock steps do; an older
+Play state would continue with another count. Cartridge 32X advances to **59**
+(cooperative) and **60** (PRO cart), and both 32X CD profiles to `0x3243_4410`.
+Chunk layouts are unchanged. Older states of these schedules are refused in both
+profiles: a cartridge File names the schedule in its `32X Play timing` field, a
+32X CD File requires its exact epoch, and a positional image requires its epoch
+and identity. With strict video a cartridge runs the serial schedule and has no
+timing field: a plain cartridge keeps epoch **53**, and a PRO cart still uses
+**60**, so its older File loads as migrated while its older positional image is
+refused.
+
 Front-panel media inputs are admitted only at the current exclusive cut.
 A movie records admitted tray and disc-index events as host events of its log
 ([ADR-0042](../adr/0042-movie-container.md)).
@@ -695,6 +709,6 @@ waits when a Sub cycle moves its data in the same memory at that edge. This
 moves stamp pixels, the end of a job with its interrupt, and DMA beats, so the
 behaviour epoch of Mega CD and Mega LD advances to **30**, and the law of their
 movies names **31**. The fastest profile of the 32X CD runs the same code, so
-both of its profiles advance to `0x3243_440f` (`0x3243_440e` belongs to another
-change). The serial path does not change. Chunk layouts are unchanged. Earlier
+both of its profiles advance to `0x3243_440f` (`0x3243_440e` was never
+released). The serial path does not change. Chunk layouts are unchanged. Earlier
 Files are refused.
