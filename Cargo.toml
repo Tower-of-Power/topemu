@@ -28,6 +28,45 @@ exclude = [
 lto = "fat"
 codegen-units = 1
 
+[profile.release.package.top-sh7750]
+debug = "line-tables-only"
+
+[profile.release.package.top-block]
+debug = "line-tables-only"
+
+[profile.release.package.top-machine-dc]
+debug = "line-tables-only"
+
+[profile.release.package.top-dc]
+debug = "line-tables-only"
+
+[profile.release.package.top-holly]
+debug = "line-tables-only"
+
+[profile.release.package.top-pvr2]
+debug = "line-tables-only"
+
+[profile.release.package.top-aica]
+debug = "line-tables-only"
+
+[profile.release.package.top-arm]
+debug = "line-tables-only"
+
+[profile.release.package.top-core]
+debug = "line-tables-only"
+
+[profile.release.package.top-gdrom]
+debug = "line-tables-only"
+
+[profile.release.package.top-runtime]
+debug = "line-tables-only"
+
+[profile.release.package.top-session]
+debug = "line-tables-only"
+
+[profile.release.package.top-jit]
+debug = "line-tables-only"
+
 [workspace.package]
 version = "0.0.53-dev"
 edition = "2024"
