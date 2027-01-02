@@ -953,6 +953,63 @@ mod tests {
     }
 
     #[test]
+    fn a_state_of_another_schedule_is_refused_in_both_forms() {
+        use crate::exec::Composition;
+        use top_state::{MachineIdentity, StateError, Synced, file};
+
+        let build = || {
+            System::<S32x>::load_cartridge(
+                MdBoard::EARLY_NTSC,
+                Image::from_raw(vec![0; 0x200].into()),
+                Box::default(),
+                MdOptions::default(),
+                echo_firmware(),
+                NonZeroU64::MIN,
+            )
+            .unwrap()
+        };
+        let mut live = build();
+        run(&mut live, &mut Play, 6_000);
+        let before = hash(&mut live);
+
+        // The same cartridge, built by a version with another schedule.
+        let mut sys = build().machine.sys;
+        sys.config.main_service = MainService { near: 14, far: 50 };
+        let fingerprint = sys.config.fingerprint();
+        let older = System::<S32x>::new(
+            Synced::new(
+                sys,
+                NonZeroU64::MIN,
+                &MachineIdentity {
+                    fingerprint,
+                    behaviour_epoch: live.behaviour_epoch() - 1,
+                    tables: S32x::table(TableKind::Fast).fingerprint(),
+                    continuations: &crate::cpu_identity::continuation_identity(),
+                    host_event_capacity: crate::md::HOST_CAPACITY,
+                },
+            )
+            .unwrap(),
+        );
+
+        let mut tools = older.file_tools(0).unwrap();
+        let mut bytes = vec![0; tools.size_bound()];
+        let len = older.save_file(&mut bytes, &mut tools).unwrap();
+        let mut tools = live.file_tools(0).unwrap();
+        assert_eq!(
+            live.load_file(&bytes[..len], &mut tools),
+            Err(file::Error::Identity("32X Play timing"))
+        );
+
+        let mut bytes = vec![0; older.positional_len()];
+        older
+            .encode(&mut bytes, &mut older.state_scratch())
+            .unwrap();
+        let mut scratch = live.state_scratch();
+        assert_eq!(live.decode(&bytes, &mut scratch), Err(StateError::Layout));
+        assert_eq!(hash(&mut live), before);
+    }
+
+    #[test]
     fn main_service_waits_out_an_overdue_vdp_dma_gap() {
         let period = |clocks| clocks * u64::from(top_time::M68000_TICKS);
         for (service, near) in [

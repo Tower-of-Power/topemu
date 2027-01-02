@@ -662,9 +662,15 @@ share the new epoch `0x3243_440d`. Chunk layouts are unchanged.
 
 An SH-2 turn of cooperative Play is now up to 200 clocks long and ends at the
 registers that both CPUs share (`cooperative/4`). The saved turn counter can
-therefore hold more than 10. Cartridge 32X advances to **59** (cooperative) and
-**60** (PRO cart), and both 32X CD profiles to `0x3243_440e`. Chunk layouts are
-unchanged.
+therefore hold more than 10. A multi-clock step of the SH7604 free running timer
+now keeps the clocks after a compare A clear, as one-clock steps do; an older
+Play state would continue with another count. Cartridge 32X advances to **59**
+(cooperative) and **60** (PRO cart), and both 32X CD profiles to `0x3243_440e`.
+Chunk layouts are unchanged. Older states of these schedules are refused in both
+profiles: a cartridge File names the schedule in its `32X Play timing` field, a
+32X CD File requires its exact epoch, and a positional image requires its epoch
+and identity. A cartridge with strict video runs the serial schedule and keeps
+epoch **53**.
 
 Front-panel media inputs are admitted only at the current exclusive cut.
 A movie records admitted tray and disc-index events as host events of its log
