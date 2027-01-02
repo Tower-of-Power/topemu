@@ -211,6 +211,7 @@ mod tests {
             regions: regions.into(),
             digest: crate::attachment::image_medium("cartridge", b"jojobar1").digest,
             dips: vec![],
+            view: None,
             disc: None,
             profile: ExecutionProfile::Exact,
         };
@@ -346,6 +347,7 @@ mod tests {
             digest: crate::attachment::image_medium("cartridge", CPS3_MARKER).digest,
             disc: None,
             dips: vec![],
+            view: None,
             profile: ExecutionProfile::Exact,
         }
     }

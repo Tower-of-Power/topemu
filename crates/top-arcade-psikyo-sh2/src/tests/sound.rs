@@ -35,6 +35,39 @@ fn out(p: &mut Program, port: u8, data: u8) {
     p.ops(&[0xe000 | u16::from(data), 0x80c0 | u16::from(port)]);
 }
 
+/// Play entry 1 on slot 0. `key` has the key and the panning.
+pub(super) fn voice(p: &mut Program, ports: u32, key: u8) {
+    p.load(12, ports);
+    out(p, 2, 5);
+    out(p, 3, 3);
+    slot(p, key);
+}
+
+fn slot(p: &mut Program, key: u8) {
+    for (register, data) in [(0x38, 0x10), (0x50, 1), (0x08, 1), (0x68, key)] {
+        out(p, 4, register);
+        out(p, 5, data);
+        // Wait while the chip is busy.
+        let poll = p.pc;
+        p.ops(&[0x60c0, 0xc801]);
+        p.back(poll, false);
+    }
+}
+
+/// Run a chip and keep the left and the right sum of each frame.
+pub(super) fn collect(
+    chip: &mut Ymf278b,
+    clock: u64,
+    rom: &mut impl WaveBus,
+    levels: &mut [Vec<i32>; 2],
+) {
+    chip.run_until(clock, rom, |frame| {
+        for (levels, level) in levels.iter_mut().zip(frame.sides()) {
+            levels.push(level);
+        }
+    });
+}
+
 /// A slot, an FM channel and timer A at once, while the program reads the
 /// status over and over.
 pub(super) fn sounds() -> Program {
@@ -68,14 +101,7 @@ pub(super) fn sounds_at(mut p: Program, ports: u32) -> Program {
         out(&mut p, 0, register);
         out(&mut p, 1, data);
     }
-    for (register, data) in [(0x38, 0x10), (0x50, 1), (0x08, 1), (0x68, 0x80)] {
-        out(&mut p, 4, register);
-        out(&mut p, 5, data);
-        // Wait while the chip is busy.
-        let poll = p.pc;
-        p.ops(&[0x60c0, 0xc801]);
-        p.back(poll, false);
-    }
+    slot(&mut p, 0x80);
     p.interrupts();
     p.load(2, COUNT);
     p.load(3, 10_000);
@@ -88,13 +114,13 @@ pub(super) fn sounds_at(mut p: Program, ports: u32) -> Program {
 
 /// An output sample lasts `sample` of the parts that a tick has `parts` of.
 #[derive(Clone, Copy)]
-struct Rate {
+pub(super) struct Rate {
     sample: u64,
     parts: u64,
 }
 
 /// 200,454,450 / 48,000 ticks.
-const WHOLE: Rate = Rate {
+pub(super) const WHOLE: Rate = Rate {
     sample: 1_336_363,
     parts: 320,
 };
@@ -106,7 +132,7 @@ const ODD: Rate = Rate {
 
 /// The output before a tick by its definition. `levels` holds the frames of
 /// the chip, `clock` ticks for each of their 768 clocks.
-fn means(levels: &[i32], end: u64, clock: u64, rate: Rate) -> Vec<(u64, [i16; 2])> {
+pub(super) fn means(levels: &[i32], end: u64, clock: u64, rate: Rate) -> Vec<(u64, [i16; 2])> {
     let Rate { sample, parts } = rate;
     let frame = 768 * clock * parts;
     (1..(end * parts).div_ceil(sample))

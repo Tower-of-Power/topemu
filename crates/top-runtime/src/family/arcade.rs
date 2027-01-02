@@ -30,15 +30,15 @@ use top_core::{
 };
 use top_families::System;
 use top_host_api::{
-    CoreSession, DevicePath, ExecutionProfile, FrameRef, OptionDef, PortSet, SaveDecl, StateError,
-    Time,
+    CoreSession, DevicePath, ExecutionProfile, FrameRef, HostEvent, HostEventKind, OptionDef,
+    PortSet, SaveDecl, StateError, Time,
     saves::{ClockPart, FirstImage, SaveForm, SaveOwner, SaveSize},
 };
 use top_session::{
     ArcadeSession, PauseHandle,
     arcade::{
         BANK_KEYS, CART_SERIAL, EEPROM, FREE_WHEEL, JOYSTICK, MAHJONG, MIE_EEPROM, POLICE_CAR,
-        STICK, WHEEL, YOKE, board_options, cabinet_options, cabinet_save,
+        PSIKYO_VIEW, STICK, WHEEL, YOKE, board_options, cabinet_options, cabinet_save,
         devices::{self, ARCADE_CABINET, ARCADE_P1, ARCADE_P2, ARCADE_P3, ARCADE_P4, DRIVING},
         dip_options, option_schema,
     },
@@ -564,6 +564,7 @@ impl FamilyRuntime for Cabinets {
             game,
             regions: Arc::new(regions),
             dips: dips(start, game)?,
+            view: start.option(PSIKYO_VIEW).map(Into::into),
             digest,
             profile: start.config.launch_profile(System::Arcade, start.key),
             disc,
@@ -580,6 +581,7 @@ struct Start {
     game: &'static GameDef,
     regions: Arc<LoadedRegions>,
     dips: Vec<u8>,
+    view: Option<String>,
     digest: [u8; 32],
     profile: ExecutionProfile,
     disc: Option<Box<CdMedia>>,
@@ -600,6 +602,12 @@ impl Start {
             BoardId::Atomiswave => atomiswave::boot(self, saves),
             _ => self.boot_cabinet(saves),
         }?;
+        if let Some(value) = self.view.clone() {
+            let key = PSIKYO_VIEW.into();
+            let kind = HostEventKind::Option { key, value };
+            // A cabinet with one monitor does not have this option.
+            let _ = console.session.push_event(HostEvent { at: None, kind });
+        }
         if self.profile != ExecutionProfile::Exact {
             console
                 .session
@@ -754,6 +762,10 @@ impl RuntimeSession for Console {
         Some(self.session.retained_picture())
     }
 
+    fn video_view_picture(&self) -> Option<FrameRef<'_>> {
+        self.restored_picture()
+    }
+
     fn rewind_session(&mut self) -> Option<&mut dyn RuntimeRewind> {
         Some(&mut self.session)
     }
@@ -787,7 +799,7 @@ mod tests {
     };
     use sha2::{Digest as _, Sha256};
     use top_core::arcade::test_board::NVRAM_LEN;
-    use top_host_api::{AddressSpace, DeviceInput, HostEvent, HostEventKind, PixelFormat};
+    use top_host_api::{AddressSpace, DeviceInput, PixelFormat};
 
     fn board() -> Start {
         let game = REGISTRY.game("test_board").unwrap();
@@ -797,6 +809,7 @@ mod tests {
                 assemble_regions(&REGISTRY.resolve(game.set).unwrap(), &[][..]).unwrap(),
             ),
             dips: vec![0],
+            view: None,
             digest: image_medium("cartridge", MARKER).digest,
             profile: ExecutionProfile::Exact,
             disc: None,
@@ -876,6 +889,7 @@ mod tests {
                 assemble_regions(&REGISTRY.resolve(empty).unwrap(), &[][..]).unwrap(),
             ),
             dips: vec![13],
+            view: None,
             digest: image_medium("cartridge", descriptor(game)).digest,
             profile: ExecutionProfile::Exact,
             disc: None,
@@ -1104,6 +1118,7 @@ mod tests {
                 top_core::arcade::romset::cps2::diagnostic_regions(&REGISTRY).unwrap(),
             ),
             dips: Vec::new(),
+            view: None,
             digest: image_medium("cartridge", descriptor(game)).digest,
             profile: ExecutionProfile::Exact,
             disc: None,
@@ -1400,6 +1415,7 @@ mod tests {
             game,
             regions: Arc::new(regions),
             dips: vec![1],
+            view: None,
             digest: image_medium("cartridge", descriptor(game)).digest,
             profile: ExecutionProfile::Exact,
             disc: None,
@@ -1503,6 +1519,7 @@ mod tests {
             game,
             regions: Arc::new(regions),
             dips: vec![1],
+            view: None,
             digest: image_medium("cartridge", descriptor(game)).digest,
             profile: ExecutionProfile::Exact,
             disc: None,
@@ -1547,6 +1564,7 @@ mod tests {
             ("tgm2", None),
             ("tgm2p", None),
             ("mjgtaste", Some(("arcade_mjgtaste_controls", "panel"))),
+            ("hotdebut", Some((PSIKYO_VIEW, "both"))),
         ] {
             let game = REGISTRY.game(name).unwrap();
             let rows = game_options(&crate::content_key::image(descriptor(game)));
@@ -1565,7 +1583,7 @@ mod tests {
         // A clone in the archive of its parent has a file of its own.
         kept.sort();
         kept.dedup();
-        assert_eq!(kept.len(), 12);
+        assert_eq!(kept.len(), 13);
     }
 
     #[test]
@@ -1703,6 +1721,7 @@ mod tests {
             game,
             regions: Arc::new(regions),
             dips: vec![0],
+            view: None,
             digest: image_medium("cartridge", descriptor(game)).digest,
             profile: ExecutionProfile::Exact,
             disc: None,

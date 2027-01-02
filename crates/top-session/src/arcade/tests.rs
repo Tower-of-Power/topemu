@@ -524,6 +524,87 @@ fn a_mahjong_panel_takes_keys_and_the_cabinet_its_start() {
     assert!(push(&mut session, hold(KeySet::EMPTY)).is_err());
 }
 
+/// The cabinet of Hot Debut, on a program that does nothing with it.
+#[test]
+fn a_view_of_one_monitor_changes_the_shown_picture_alone() {
+    use top_core::arcade::{
+        RomSetDef, drivers::psikyo_sh2::HOTDEBUT_DRIVER, romset::psikyo_sh2::diagnostic_program,
+    };
+
+    static HOT_DEBUT: GameDef = GameDef {
+        title: "two monitors",
+        driver: &HOTDEBUT_DRIVER,
+        set: &RomSetDef {
+            set_name: "hotdebut",
+            ..*PSIKYO.set
+        },
+    };
+    let regions = assemble_regions(
+        &REGISTRY.resolve(HOT_DEBUT.set).unwrap(),
+        &[("program", diagnostic_program().as_slice())][..],
+    )
+    .unwrap();
+    let boot = || ArcadeSession::boot(&HOT_DEBUT, &regions, &[], None, NonZeroU64::MIN).unwrap();
+    let choose = |value: &str| HostEventKind::Option {
+        key: PSIKYO_VIEW.into(),
+        value: value.into(),
+    };
+
+    let (mut whole, mut half) = (boot(), boot());
+    assert_eq!(half.value(PSIKYO_VIEW), Some("both"));
+    assert!(push(&mut half, choose("top")).is_err());
+    push(&mut half, choose("right")).unwrap();
+    assert_eq!(half.value(PSIKYO_VIEW), Some("right"));
+    for session in [&mut whole, &mut half] {
+        let seat = device(DevicePath::port(3), 0xf0);
+        push(session, device(DevicePath::CONSOLE, 4 | 1 << 11)).unwrap();
+        push(session, seat).unwrap();
+        assert_eq!(
+            session.device_state(DevicePath::port(3)).unwrap().actions,
+            0xf0
+        );
+    }
+    assert_eq!(run(&mut whole, 2).frames, run(&mut half, 2).frames);
+    let slot = whole.save_named_slot("two").unwrap();
+    assert_eq!(half.save_named_slot("two").unwrap(), slot);
+
+    // A picture with the number of each dot.
+    for (dot, pixel) in (0_u32..).zip(half.video.pixels.chunks_exact_mut(4)) {
+        pixel.copy_from_slice(&dot.to_ne_bytes());
+    }
+    for (view, width, first, shape) in [
+        ("both", 640, 0, ratio(8, 3)),
+        ("left", 320, 0, ratio(4, 3)),
+        ("right", 320, 320, ratio(4, 3)),
+    ] {
+        push(&mut half, choose(view)).unwrap();
+        let av = half.av_info();
+        assert_eq!((av.width, av.height, av.max_width), (width, 240, 640));
+        assert_eq!(av.aspect, shape, "{view}");
+        let shown = half.retained_picture();
+        assert_eq!((shown.width, shown.height), (width, 240));
+        assert_eq!((shown.pitch, shown.aspect), (2560, shape));
+        for (line, dots) in (0_u32..).zip(shown.pixels.chunks(2560)) {
+            let dots = &dots[..width as usize * 4];
+            let (left, right) = (line * 640 + first, line * 640 + first + width - 1);
+            assert_eq!(dots[..4], left.to_ne_bytes(), "{view} {line}");
+            assert_eq!(dots[dots.len() - 4..], right.to_ne_bytes(), "{view} {line}");
+        }
+    }
+
+    // A load keeps the view, and the view is in no state.
+    half.load_state(StateContext::File, StateSource::Bytes(&slot))
+        .unwrap();
+    assert_eq!(half.value(PSIKYO_VIEW), Some("right"));
+    assert_eq!(half.save_named_slot("two").unwrap(), slot);
+    assert_eq!(run(&mut whole, 1).frames, run(&mut half, 1).frames);
+
+    // One monitor has no view to choose.
+    let mut single = psikyo_session();
+    assert_eq!(single.value(PSIKYO_VIEW), None);
+    assert!(push(&mut single, choose("left")).is_err());
+}
+
 fn psikyo_session() -> ArcadeSession {
     let program = top_core::arcade::romset::psikyo_sh2::diagnostic_program();
     let regions = assemble_regions(

@@ -6,8 +6,8 @@
 //! whether those paths are on or off.
 
 use crate::{
-    Board, BoardError, BoardKind, Clock, Contacts, Event, Harness, Irq, Media, Owner, Pending,
-    Profile, Raster, Region, bsc::Bsc,
+    Board, BoardError, BoardKind, Clock, Contacts, Event, Irq, Media, Owner, Pending, Profile,
+    Region, bsc::Bsc,
 };
 use alloc::{boxed::Box, vec, vec::Vec};
 use core::num::NonZeroU64;
@@ -15,6 +15,7 @@ use top_bus::{Bus, CycleKind, Hold, Size};
 use top_state::{MachineIdentity, Scratch, StateError, Stateful, Synced, file};
 use top_time::Time;
 
+mod ps4;
 mod ps5;
 mod ps5v2;
 mod sound;
@@ -37,6 +38,7 @@ struct Program {
     image: Box<[u8]>,
     auxiliary: Box<[u8]>,
     graphics: Box<[u8]>,
+    samples: Box<[u8]>,
     pc: usize,
 }
 
@@ -49,6 +51,7 @@ impl Program {
             auxiliary: Box::default(),
             // One tile with pen 1 everywhere.
             graphics: vec![0x11; 128].into(),
+            samples: sound::rom(),
             pc: 0x400,
         };
         for (vector, value) in [(0, 0x1000), (1, RAM + 0x10_0000)] {
@@ -77,9 +80,18 @@ impl Program {
     /// Where this board has its video chip.
     fn video(&self) -> u32 {
         match self.profile.board() {
-            BoardKind::Ps3V1 => VIDEO,
+            BoardKind::Ps3V1 | BoardKind::Ps4 => VIDEO,
             _ => ps5::VIDEO5,
         }
+    }
+
+    /// The byte that releases vertical blank.
+    fn control(&self) -> u32 {
+        let offset = match self.profile.board() {
+            BoardKind::Ps4 => 0x3fe5,
+            _ => 0x5_ffdd,
+        };
+        self.video() + THROUGH + offset
     }
 
     fn long(&mut self, at: usize, value: u32) {
@@ -138,7 +150,7 @@ impl Program {
             (5, 1),
             (7, 0xffff_fe11),
             (8, 0),
-            (9, self.video() + THROUGH + 0x5_ffdd),
+            (9, self.control()),
             (10, 12),
             (11, 4),
             (13, LOG + THROUGH),
@@ -168,7 +180,7 @@ impl Program {
             program: self.image,
             auxiliary: self.auxiliary,
             graphics: self.graphics,
-            samples: sound::rom(),
+            samples: self.samples,
         };
         Board::new(self.profile, media, &[0xff; 256], self.region)
             .ok()
@@ -288,6 +300,11 @@ fn long(bytes: &[u8], at: u32) -> u32 {
     u32::from_be_bytes(bytes[at..at + 4].try_into().unwrap())
 }
 
+/// What a port without a harness of its own reads with these contacts.
+fn open(closed: u64) -> u32 {
+    !u32::try_from(closed).unwrap()
+}
+
 fn log(board: &Board) -> Vec<u8> {
     board.work_ram()[0x8000..]
         .iter()
@@ -329,7 +346,7 @@ fn the_core_leaves_the_model_only_in_balanced() {
 }
 
 #[test]
-fn only_a_modelled_board_with_fitting_roms_is_accepted() {
+fn only_fitting_roms_are_accepted() {
     let build = |profile, program: usize, auxiliary: usize| {
         let media = Media {
             program: vec![0; program].into(),
@@ -340,9 +357,11 @@ fn only_a_modelled_board_with_fitting_roms_is_accepted() {
         Board::new(profile, media, &[0; 256], Region::JAPAN).err()
     };
     assert_eq!(build(Profile::S1945II, 1 << 20, 1 << 20), None);
-    // The PS4 board has no model yet.
-    let other = Profile::new(BoardKind::Ps4, Raster::Dual224, Harness::MahjongMatrix).unwrap();
-    assert_eq!(build(other, 1 << 20, 0), Some(BoardError::Profile));
+    assert_eq!(build(Profile::HOTDEBUT, 1 << 20, 1 << 21), None);
+    assert_eq!(
+        build(Profile::HOTDEBUT, 1 << 20, (1 << 21) + 1),
+        Some(BoardError::Auxiliary)
+    );
     assert_eq!(
         build(Profile::S1945II, 1 << 19, 0),
         Some(BoardError::Program)
@@ -950,7 +969,7 @@ type Case = (fn() -> Program, u64, u64);
 
 #[test]
 fn a_restored_board_goes_on_like_the_one_that_was_saved() {
-    let cases: [Case; 8] = [
+    let cases: [Case; 10] = [
         (mixed, 20_000, 997),
         // Two entries to vertical blank and a picture in between.
         (mixed, 1_000_000, 55_001),
@@ -961,6 +980,9 @@ fn a_restored_board_goes_on_like_the_one_that_was_saved() {
         // The same on the grid of TGM2.
         (ps5v2::mixed, 1_000_000, 110_003),
         (ps5v2::sounds, 200_000, 6_001),
+        // Two heads, and a voice that changes its page.
+        (ps4::busy, 1_000_000, 110_003),
+        (ps4::voices, 200_000, 6_001),
     ];
     let mut granted = [0; 2];
     let mut waiting = [0; 2];

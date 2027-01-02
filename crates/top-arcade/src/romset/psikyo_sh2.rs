@@ -1,10 +1,11 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Psikyo SH-2 cabinets. Socket facts only, single-source, MAME mame0289,
 //! src/mame/psikyo/psikyosh.cpp, the definitions of the PS3-V1, PS5 and
-//! PS5V2 sets. See docs/research/psikyo-sh2/README.md.
+//! PS5V2 sets, and src/mame/psikyo/psikyo4.cpp, those of the PS4 sets. See
+//! docs/research/psikyo-sh2/README.md.
 //!
-//! The program sockets U17 and U18, U17 and U16 on PS5, or U21 and U22 on
-//! PS5V2 supply the high and low halfword of each long and hold their bytes
+//! The program sockets U17 and U18, U17 and U16 on PS5, U21 and U22 on
+//! PS5V2, or U22 and U23 on PS4 supply the high and low halfword of each long and hold their bytes
 //! swapped. Each pair of graphics sockets supplies alternate halfwords, with
 //! their bytes swapped in Sol Divide alone. PS5V2 has sockets for 44 MiB of
 //! graphics, and no game fills them all. The empty ones read 0 (U-6505). The
@@ -383,6 +384,29 @@ pub const TGM2P: RomSetDef = RomSetDef {
         socket(NvramDefault, 0, 0x100, LoadOp::Raw, "tgm2p.default.nv", 0xb232_8b40, b"e6cda4d6f4e91b9f78d2ca84a5eee6c3bd03fe02"),
     ],
     ..RomSetDef::empty("tgm2p")
+};
+
+/// Quiz de Idol! Hot Debut on PS4. No factory EEPROM is published.
+#[rustfmt::skip]
+pub const HOTDEBUT: RomSetDef = RomSetDef {
+    regions: &[
+        region(MainCpu, 0x10_0000, 0xff),
+        region(Graphics, 0x180_0000, 0xff),
+        region(Samples, 0x40_0000, 0xff),
+        region(NvramDefault, 0x100, 0),
+    ],
+    entries: &[
+        socket(MainCpu, 0, 0x8_0000, LoadOp::Word32Swap(0), "2.u22", 0xc3b5_180b, b"615cc1fd99a1e4634b04bb92a3c41f914644e903"),
+        socket(MainCpu, 0, 0x8_0000, LoadOp::Word32Swap(2), "1.u23", 0x0b0d_0027, b"f62c487a725439af035d2904d453d3c2f7a5649b"),
+        socket(Graphics, 0x000_0000, 0x40_0000, PAIR, "0l.u2", 0x15da_9983, b"a96dd048080b5bb5ce903b5f72b3c24e89e1bee3"),
+        socket(Graphics, 0x000_0002, 0x40_0000, PAIR, "0h.u11", 0x76d7_b73f, b"0682d4155ad61cab958d55b85914c69120d7d6fc"),
+        socket(Graphics, 0x080_0000, 0x40_0000, PAIR, "1l.u3", 0x76ea_3498, b"ab2fb4008cf1e2b48a81306386cdc463b3bb4783"),
+        socket(Graphics, 0x080_0002, 0x40_0000, PAIR, "1h.u12", 0xa056_859f, b"5821cbb263059a32c5b599da666fb59929d6326a"),
+        socket(Graphics, 0x100_0000, 0x40_0000, PAIR, "2l.u4", 0x9d2d_1bb1, b"33b41aa50be3040871b6dc6faee0bd99c5e46cd3"),
+        socket(Graphics, 0x100_0002, 0x40_0000, PAIR, "2h.u13", 0xa775_3c4d, b"adb33de478064cc9255d1bb5c63acc5d8bfbb8eb"),
+        socket(Samples, 0, 0x40_0000, LoadOp::Raw, "snd0.u10", 0xeef2_8aa7, b"d10d3f62a2e4c2a8e5fccece9c272f8ead50e5ed"),
+    ],
+    ..RomSetDef::empty("hotdebut")
 };
 
 /// A synthetic set for tests without media. Its only member is

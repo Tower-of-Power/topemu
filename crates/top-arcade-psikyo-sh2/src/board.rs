@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
-//! The PS3-V1, PS5 and PS5V2 boards and their event loop. They differ in the
-//! addresses of their devices, see `map`, and in the raster of TGM2.
+//! The boards and their event loop. They differ in the addresses of their
+//! devices, see `map`, in the raster and, on PS4, in the video chip.
 //!
 //! # Behaviour and quirks
 //! 1. The loop goes from event to event. Between two of them the CPU runs
@@ -105,15 +105,13 @@ const POWER: Registers = Registers {
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum BoardError {
-    /// PS4, or a harness that `input` has no model of.
-    Profile,
     /// The program is not 1 MiB long.
     Program,
     /// The auxiliary ROM does not fit its socket.
     Auxiliary,
 }
 
-/// A board with one screen from power-on.
+/// A board from power-on.
 pub struct Board {
     pub(crate) config: Config,
     pub(crate) cpu: Sh7604,
@@ -126,17 +124,14 @@ impl Board {
     /// `seed` is the EEPROM as the cabinet holds it at power-on.
     ///
     /// # Errors
-    /// Refuses a board or harness without a model and ROMs that do not fit
-    /// their sockets.
+    /// Refuses ROMs that do not fit their sockets.
     pub fn new(
         profile: Profile,
         media: Media,
         seed: &[u8; 256],
         region: Region,
     ) -> Result<Self, BoardError> {
-        let map = Map::of(profile.board())
-            .filter(|_| Contacts::wired(profile.harness()).is_some())
-            .ok_or(BoardError::Profile)?;
+        let map = Map::of(profile.board());
         if media.program.len() != MIB {
             return Err(BoardError::Program);
         }
@@ -193,7 +188,7 @@ impl Board {
             self.io.settle(last);
         }
         self.io.draw(tick);
-        self.io.sound.cut(tick, &self.io.media.samples);
+        self.io.cut_sound(tick);
         self.io.regs.tick = tick;
     }
 
@@ -246,19 +241,20 @@ impl Board {
         self.io.work.bytes()
     }
 
-    /// The 32 banks of the video chip.
+    /// The 32 banks of a PS6406B, or the objects of a PS6807.
     #[must_use]
     pub fn video_banks(&self) -> &[u8] {
         self.io.video.banks()
     }
 
-    /// Object banks as the chip took them at the last vertical blank.
+    /// Object memory as the chip took them at the last vertical blank.
     #[must_use]
     pub fn captured_objects(&self) -> &[u8] {
         self.io.video.captured()
     }
 
     /// Rows of 320 dots, red, green and blue, before the monitor is turned.
+    /// On PS4 a row has the line of head 0 and then the one of head 1.
     /// Dots that the beam has not reached yet are from the field before. At
     /// an entry to vertical blank the whole picture is from one field.
     #[must_use]

@@ -2,7 +2,9 @@
 //! What PS5V2 adds to PS5: graphics with empty sockets, and for TGM2 a
 //! raster of its own on a grid twice as fine and sticks with a gate.
 
-use super::{COUNT, Program, THROUGH, compare, log, long, mixed_on, one_colour_on, ps5, sound};
+use super::{
+    COUNT, Program, THROUGH, compare, log, long, mixed_on, one_colour_on, open, ps5, sound,
+};
 use crate::{Board, Clock, Contacts, Event, Irq, Profile, panel};
 use alloc::{vec, vec::Vec};
 use ps5::{INPUTS5, SOUND5, VIDEO5};
@@ -164,7 +166,7 @@ fn a_stick_with_a_gate_reaches_the_port_with_one_direction() {
         });
     });
     let closed = Contacts::LEFT[0] | Contacts::DOWN[1] | rest & !Contacts::UP[1];
-    assert_eq!(long(board.work_ram(), COUNT), !closed);
+    assert_eq!(long(board.work_ram(), COUNT), open(closed));
 
     let mut board = program().board();
     let mut end = 1000;
@@ -181,7 +183,11 @@ fn a_stick_with_a_gate_reaches_the_port_with_one_direction() {
         });
         end += 500;
         board.run_to(GRID.tick_of_clock(end));
-        assert_eq!(long(board.work_ram(), COUNT), !(closed | rest), "{asked:x}");
+        assert_eq!(
+            long(board.work_ram(), COUNT),
+            open(closed | rest),
+            "{asked:x}"
+        );
     }
 }
 

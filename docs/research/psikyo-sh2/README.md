@@ -72,8 +72,10 @@ Never infer the hardware dot clock from the backing width.
   zero may affect pacing, yet the read handlers below supply no such model.
   FBNeo accepts an additional byte address on PS3 [F:367–372,460–464].
 * **PS6807.** Only the left screen requests level 4. The comparison holds
-  it through CPU acknowledgement. Writes at 03003FE4 have no demonstrated
-  clear function [D:165–168,275–277,534]. Neither driver configures a
+  it through CPU acknowledgement. It gives writes at 03003FE4 no clear
+  function [D:165–168,275–277,534]. Yet the level 4 handlers of all eight
+  PS4 programs write byte 03003FE5 as those of PS3 write +5FFDD, which
+  suggests the same function (U-6502). Neither driver configures a
   separate horizontal interrupt or a second per-field CPU interrupt.
 * **All originals.** Yamaha timer IRQ drives level 12 [S:874–876,
   D:562–565]. Keep pending sources independently. In SH7604 automatic

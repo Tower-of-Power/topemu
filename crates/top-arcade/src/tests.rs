@@ -617,6 +617,21 @@ fn psikyo_sockets_fill_their_lanes() {
 }
 
 #[test]
+fn psikyo_ps4_sockets_have_the_lanes_of_ps3_v1() {
+    use romset::psikyo_sh2::HOTDEBUT;
+    let (loaded, sockets) = psikyo_scaled(HOTDEBUT);
+    let get = |id| loaded.get(id).unwrap();
+    assert_eq!((sockets[0].0, sockets[1].0), ("2.u22", "1.u23"));
+    assert_eq!(get(RegionId::MainCpu), [1, 0, 9, 8, 3, 2, 11, 10]);
+    let graphics = get(RegionId::Graphics);
+    assert_eq!(graphics.len(), 0xc0);
+    psikyo_pairs(graphics, 0x40);
+    assert_eq!(get(RegionId::Samples), sockets[8].1);
+    // No image of this EEPROM is published.
+    assert_eq!(get(RegionId::NvramDefault), [0; 0x100]);
+}
+
+#[test]
 fn empty_sockets_of_ps5v2_read_0_and_each_seed_has_its_own_order() {
     use romset::psikyo_sh2::{DRAGNBLZ, GNBARICH, MJGTASTE, TGM2};
     for (recipe, hole, filled, swapped) in [

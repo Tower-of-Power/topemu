@@ -569,6 +569,15 @@ option-arcade-mjgtaste-controls = G-Tasteの操作方法
 option-arcade-mjgtaste-controls-panel = 麻雀パネル
 # Context: The cabinet has a joystick and one button. Room: 20 characters.
 option-arcade-mjgtaste-controls-joystick = ジョイスティック
+# Context: Which screens to show of an arcade cabinet that has two screens next to each other. Room: 28 characters.
+option-arcade-psikyo-view = 2画面筐体の表示
+    .help = 「Quiz de Idol! Hot Debut」など、2画面のアーケード筐体で表示する画面です。
+# Context: Both screens of the cabinet, next to each other. Room: 20 characters.
+option-arcade-psikyo-view-both = 両方の画面
+# Context: The left screen of the cabinet alone. Room: 20 characters.
+option-arcade-psikyo-view-left = 左の画面
+# Context: The right screen of the cabinet alone. Room: 20 characters.
+option-arcade-psikyo-view-right = 右の画面
 # Context: Switch 2 of a Capcom ZN-1 board: starts the test menu of its BIOS. Room: 28 characters.
 option-arcade-zn1-sw2 = ZN-1のテストモード
     .help = 次回起動時に基板のテストメニューを開きます。
