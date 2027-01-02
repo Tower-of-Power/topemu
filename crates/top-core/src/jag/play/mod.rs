@@ -326,6 +326,7 @@ fn actor_budget<X: Exec>(
                 until,
                 steps: u32::MAX,
             },
+            0,
             bus::Main::repeat_stamp,
         ) {
             top_bus::Stop::Dormant => *wait = machine.cpu_wait(at, top_bus::Stop::Dormant),

@@ -1700,15 +1700,20 @@ impl<P: Profile> Cpu<P> {
     /// with the same CPU state and bus stamp can retire whole iterations.
     /// Reads must be side-effect-free while a stamp is available. The stamp
     /// must change across writes and omit periods with variable costs or data.
+    ///
+    /// The last retired iteration ends at least `margin` clocks before the
+    /// bound. A bus on which a peer can change data at the bound itself passes
+    /// 1, so the cycle that ends there is a real one.
     pub fn run_polling<B: Bus, T: Copy + Eq>(
         &mut self,
         bus: &mut B,
         inputs: &Inputs,
         limit: Limit,
+        margin: u64,
         stamp: impl Fn(&B, u64) -> Option<T>,
     ) -> Stop {
         debug_assert!(!B::OBSERVED && !B::COUNT_STEPS && limit.steps == u32::MAX);
-        self.run_inner::<B, T, true>(bus, inputs, limit, stamp)
+        self.run_inner::<B, T, true>(bus, inputs, limit, margin, stamp)
     }
 
     #[allow(clippy::too_many_lines)] // One exhaustive, ordered phase dispatch.
@@ -1717,6 +1722,7 @@ impl<P: Profile> Cpu<P> {
         bus: &mut B,
         inputs: &Inputs,
         limit: Limit,
+        margin: u64,
         stamp: impl Fn(&B, u64) -> Option<T>,
     ) -> Stop {
         let mut repeat: Option<(Scalars, T)> = None;
@@ -1797,7 +1803,7 @@ impl<P: Profile> Cpu<P> {
                         head.now = s.now;
                         head.seq = s.seq;
                         if head == *s {
-                            let iterations = (bound - s.now) / clocks;
+                            let iterations = (bound - s.now).saturating_sub(margin) / clocks;
                             s.now += iterations * clocks;
                             let bytes = iterations.to_le_bytes();
                             let count =
@@ -1924,7 +1930,7 @@ impl<P: Profile> Master for Cpu<P> {
     }
 
     fn run<B: Bus>(&mut self, bus: &mut B, inputs: &Inputs, limit: Limit) -> Stop {
-        self.run_inner::<B, (), false>(bus, inputs, limit, |_, _| None)
+        self.run_inner::<B, (), false>(bus, inputs, limit, 0, |_, _| None)
     }
 
     fn skip_to(&mut self, edge: u64) {

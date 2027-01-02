@@ -8,6 +8,21 @@
 //!
 //! Exact, Observed, Stepped, Counted, Audit and strict modes stay on the
 //! fine-grained serial path in `mcd/mod.rs`.
+//!
+//! # Proved fast path for a Sub loop that waits
+//!
+//! Sub often waits in a loop that only reads: a flag in PRG-RAM that an
+//! interrupt changes, or a communication register that Main changes. Between
+//! two stops of a run nothing can change what such a loop reads: Main and the
+//! interrupts of Sub act at a stop, and the cycles of Sub have a fixed length
+//! there. When Sub comes back to the start of a loop with an equal CPU state
+//! and every cycle since was a steady read (`SubPlayBus::repeat_stamp`),
+//! `M68000::run_polling` adds the length of the whole iterations to the clock
+//! and the cycle number. A write, an interrupt acknowledge, a CDC DMA to the
+//! PRG-RAM and a read of any other device count as a change. The last
+//! iteration before the stop always runs on the bus, because a write of Main
+//! at the stop reaches the cycle that ends there.
+//! `a_waiting_sub_loop_gives_the_states_of_the_serial_path` compares them.
 
 #[path = "pac.rs"]
 mod pac;
@@ -1312,6 +1327,7 @@ impl CdPlayView<'_> {
         let mut port = SubPlayBus::<false, true, _, _> {
             hooks,
             retired: 0,
+            changes: 0,
             periph,
             t: *t,
             floor: cur,
@@ -1559,6 +1575,7 @@ impl CdPlayView<'_> {
                     let mut port = SubPlayBus::<PAC, false, _, _> {
                         hooks,
                         retired: 0,
+                        changes: 0,
                         periph,
                         t: *t,
                         floor: cur,
@@ -1601,6 +1618,7 @@ impl CdPlayView<'_> {
                 let mut port = SubPlayBus::<PAC, false, _, _> {
                     hooks,
                     retired: 0,
+                    changes: 0,
                     periph,
                     t: *t,
                     floor: cur,
@@ -1609,13 +1627,17 @@ impl CdPlayView<'_> {
                     error: None,
                 };
                 let _sub = hooks.scope(Stage::Sub68000);
-                let stop = cpu.run(
+                // A Main write at the end of the run reaches the cycle that
+                // ends there, so the last iteration is a real one.
+                let stop = cpu.run_polling(
                     &mut port,
                     &inputs,
                     Limit {
                         until: next_event,
                         steps: u32::MAX,
                     },
+                    1,
+                    SubPlayBus::repeat_stamp,
                 );
                 (stop, port.bound, port.error)
             };
@@ -1851,6 +1873,14 @@ const fn dma_shares(destination: u8, address: u32) -> bool {
     }
 }
 
+/// Whether a Sub cycle reads a gate array register that holds still between two
+/// stops of a run: the memory mode, the communication flags and the
+/// communication words. Only Sub itself or a Main effect changes one, and a
+/// Main effect ends the run of Sub. The read has no effect of its own.
+const fn steady_register(req: &CycleReq, address: u32) -> bool {
+    !req.kind.is_write() && matches!(address & !1, 0xf8002 | 0xf800e..=0xf802e)
+}
+
 fn sub_prg_read(req: &CycleReq) -> bool {
     req.addr & 0xf_ffff < 0x80000 && matches!(req.kind, CycleKind::Read | CycleKind::Fetch)
 }
@@ -1869,6 +1899,8 @@ fn count_host_read<const PAC: bool>(hooks: impl Hooks, req: &CycleReq) {
 struct SubPlayBus<'a, const PAC: bool, const LOOKAHEAD: bool, H, O> {
     hooks: H,
     retired: u64,
+    /// Cycles that are not a steady read (see [`steady_register`]).
+    changes: u64,
     periph: SubPeripherals<'a, PAC, O>,
     t: DomainTimebase,
     floor: u64,
@@ -1880,6 +1912,11 @@ struct SubPlayBus<'a, const PAC: bool, const LOOKAHEAD: bool, H, O> {
 impl<const PAC: bool, const LOOKAHEAD: bool, H: Hooks, O: Observer>
     SubPlayBus<'_, PAC, LOOKAHEAD, H, O>
 {
+    /// Equal at two edges when every cycle between them was a steady read.
+    fn repeat_stamp(&self, edge: u64) -> Option<u64> {
+        (edge >= self.floor).then_some(self.changes)
+    }
+
     fn grant_deferred(
         &mut self,
         req: &CycleReq,
@@ -2432,6 +2469,7 @@ impl<const PAC: bool, const LOOKAHEAD: bool, H: Hooks, O: Observer> Bus
 
         match req.kind {
             CycleKind::Pin => {
+                self.changes += 1;
                 if base_end >= self.bound {
                     return self.grant_deferred(req, at, clocks, Some(base_end), false);
                 }
@@ -2439,6 +2477,7 @@ impl<const PAC: bool, const LOOKAHEAD: bool, H: Hooks, O: Observer> Bus
                 return Access::Posted;
             }
             CycleKind::Iack => {
+                self.changes += 1;
                 if base_end >= self.bound {
                     return self.grant_deferred(req, at, clocks, Some(base_end), false);
                 }
@@ -2465,9 +2504,11 @@ impl<const PAC: bool, const LOOKAHEAD: bool, H: Hooks, O: Observer> Bus
             if base_end >= self.bound {
                 return self.grant_deferred(req, at, clocks, Some(base_end), false);
             }
+            self.changes += u64::from(req.kind.is_write());
             if self.periph.cdc.destination() == 5
                 && (self.periph.cdc.next.is_some() || self.periph.cdc.grant.is_some())
             {
+                self.changes += 1;
                 match self.periph.advance_cdc_play(&self.t, base_end) {
                     Ok(Some(_)) => self.bound = base_end,
                     Ok(None) => {
@@ -2493,6 +2534,7 @@ impl<const PAC: bool, const LOOKAHEAD: bool, H: Hooks, O: Observer> Bus
             });
         }
 
+        self.changes += u64::from(!steady_register(req, address));
         self.mapped_cycle(req, address, at, clocks, base_end)
     }
 

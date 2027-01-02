@@ -206,7 +206,7 @@ fn play_polling_preserves_the_cut_state_and_respects_stamp_changes() {
         let mut exact_pins = pins();
         let mut polling_pins = pins();
         assert_eq!(exact.run(&mut exact_pins, &inputs, limit), Stop::Bound);
-        let stop = polling.run_polling(&mut polling_pins, &inputs, limit, |pins, _| {
+        let stop = polling.run_polling(&mut polling_pins, &inputs, limit, 0, |pins, _| {
             Some(if variable_stamp {
                 pins.requests.len()
             } else {
@@ -233,6 +233,44 @@ fn play_polling_preserves_the_cut_state_and_respects_stamp_changes() {
         } else {
             assert_eq!(polling_pins.requests, exact_pins.requests);
         }
+    }
+}
+
+/// With a margin of one clock the cycle that ends at the bound is a real one,
+/// wherever the bound falls in the loop.
+#[test]
+fn play_polling_with_a_margin_runs_the_last_cycle() {
+    use top_state::Stateful;
+
+    // TST.W (A0) / BEQ.B to TST
+    let (test, branch) = (0x4a50, 0x67fc);
+    let pins = || Pins {
+        words: BTreeMap::from([(0x1000, test.into()), (0x1002, branch.into())]),
+        ..Pins::new()
+    };
+    let inputs = Inputs::default();
+    for until in 600..640 {
+        let limit = Limit {
+            until,
+            steps: u32::MAX,
+        };
+        let (mut exact, mut polling) = (cpu(test, branch, 0x2700), cpu(test, branch, 0x2700));
+        let (mut exact_pins, mut polling_pins) = (pins(), pins());
+        assert_eq!(exact.run(&mut exact_pins, &inputs, limit), Stop::Bound);
+        let stop = polling.run_polling(&mut polling_pins, &inputs, limit, 1, |_, _| Some(()));
+        assert_eq!(stop, Stop::Bound);
+        let snapshot = |cpu: &M68000| {
+            let mut scalars = M68000::scalar_seed(cpu.registers(), 0);
+            cpu.save_scalars(&mut scalars);
+            scalars
+        };
+        assert!(snapshot(&exact) == snapshot(&polling), "until {until}");
+        assert!(polling_pins.requests.len() * 2 < exact_pins.requests.len());
+        assert_eq!(
+            polling_pins.requests.last(),
+            exact_pins.requests.last(),
+            "until {until}"
+        );
     }
 }
 

@@ -1,7 +1,7 @@
 # Actions that only the SCC68070 has: name, continuation revision, comma-separated Cond values
 # The rest are the MC68000's, with the revisions of actions.txt.
 # behaviour_rev <revision> [<new digest> <same-continuation reason>]
-behaviour_rev 4 3724ecfdd701159d RE-NG-18a (#4947) samples registers only for PC breakpoint observers. Execution, timing and saved continuations are unchanged.
+behaviour_rev 4 1712e3c0a02ee613 run_polling has a margin (#5419): the last whole iteration it retires can end before the bound. run passes through the same code with no polling. Execution, timing, saved fields and continuations are unchanged.
 ChkShortFrameIr 1 Next
 ChkShortFramePcLow 1 Next
 ClrAddressFetch 1 Next
