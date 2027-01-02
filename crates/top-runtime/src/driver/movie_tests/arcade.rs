@@ -360,7 +360,7 @@ fn a_movie_has_the_changes_of_the_serial_memory_and_not_its_dump() {
     assert_eq!(durable, [("cart-serial".to_owned(), changes)]);
 }
 
-/// The firmware copies the start of the game's header into its own flash.
+/// The firmware copies bytes 10 to 4F of the game's header into its own flash.
 #[test]
 fn a_movie_has_the_changes_of_the_boot_flash_and_not_the_header_of_the_game() {
     let program: Vec<u8> = (0x40..0x40 + 128).collect();
@@ -378,7 +378,9 @@ fn a_movie_has_the_changes_of_the_boot_flash_and_not_the_header_of_the_game() {
         });
         from_files(&start, &folder.0)
     };
-    let mut flash: Vec<_> = (header..).zip(program[..64].iter().copied()).collect();
+    let mut flash: Vec<_> = (header..)
+        .zip(program[0x10..0x50].iter().copied())
+        .collect();
     let (movie, durable) = keep(&flash);
     assert!(!holds(&movie, &program));
     assert_eq!(durable, [("aw-boot-flash".to_owned(), vec![0xff; 8])]);

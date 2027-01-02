@@ -242,7 +242,8 @@ fn guard_accepts_the_right_key_and_names_what_is_wrong_otherwise() {
     assert_eq!(cart.logic().key(), Some(KEY));
     let header = CartridgeHeader::parse(cart.image(), cart.logic()).unwrap();
     assert_eq!(&header.board_id, b"TEST_BOARD      ");
-    assert_eq!(cart.first_bytes::<65>(), plain[..65]);
+    assert_eq!(cart.plain_bytes::<65>(0), plain[..65]);
+    assert_eq!(cart.plain_bytes::<64>(0x10), plain[0x10..0x50]);
     assert_eq!(header.program_offset, HEADER_BYTES);
     assert_eq!(header.program_bytes as usize, PROGRAM_BYTES);
     // Without the logic the same header is noise.

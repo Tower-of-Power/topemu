@@ -82,11 +82,11 @@
 //!    gives its status instead of its content while it erases or programs. The
 //!    firmware nevertheless polls `SB_GDST` from the flash, and before it
 //!    starts a game it erases the sectors at `10000`, `18000` and `1C000` and
-//!    writes the first 64 bytes of the game's header to `18000`, all with code
-//!    and constants in the same flash. It turns both caches on first, and its
-//!    loops fit in lines already read. An access that a cache covers therefore
-//!    gets the content of the flash (`observed` on `awbios`; the lines
-//!    themselves are not modelled, see `top_sh7750::cache` quirk 7).
+//!    writes bytes `10` to `4F` of the game's header (two names) to `18000`,
+//!    all with code and constants in the same flash. It turns both caches on
+//!    first, and its loops fit in lines already read. An access that a cache
+//!    covers therefore gets the content of the flash (`observed` on `awbios`;
+//!    the lines themselves are not modelled, see `top_sh7750::cache` quirk 7).
 //! 7. **Empty slot.** Holly completes a DMA from an empty slot, and every byte
 //!    reads `FF` (`choice`, U-5911). The firmware reads 256 bytes at program
 //!    offset 0, finds no header and stops at its fatal cartridge error (U-5904).
@@ -217,10 +217,12 @@ pub const UNKNOWN_CARTRIDGE_OPTION: &str = "The Atomiswave cartridge has no know
 /// Refusal of saved boot flash changes that do not describe the firmware.
 pub const BOOT_FLASH_CHANGES_OPTION: &str =
     "The saved Atomiswave boot flash changes do not fit the firmware";
-/// Where the firmware keeps the start of the game's header in the 128 KiB of
-/// the boot flash that it sees, and how much of it (quirk 6).
+/// Where the firmware keeps a part of the game's header in the 128 KiB of the
+/// boot flash that it sees, and how much of it (quirk 6).
 pub const COPIED_HEADER_AT: usize = 0x1_8000;
 pub const COPIED_HEADER_BYTES: usize = 64;
+/// Where that part starts in the header, after the name of the board.
+const COPIED_HEADER_FROM: u64 = 0x10;
 
 /// Chunk tags locked in `schemas/arcade.lock` (plus shared `AR60` in `schemas/shared.lock`).
 pub const CHUNK_BOARD: [u8; 4] = *b"AAWB";
@@ -1356,7 +1358,7 @@ impl Cabinet {
     /// the boot flash (quirk 6).
     #[must_use]
     pub fn copied_header(&self) -> [u8; COPIED_HEADER_BYTES] {
-        self.cartridge().first_bytes()
+        self.cartridge().plain_bytes(COPIED_HEADER_FROM)
     }
 
     /// Host cache token of the boot flash ([`BootMemory::flash_revision`]).

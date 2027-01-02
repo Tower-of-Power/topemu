@@ -5,7 +5,7 @@
 //!
 //! # Boot flash in a movie
 //!
-//! The file can hold the start of the game's header, which the firmware copies
+//! The file can hold a part of the game's header, which the firmware copies
 //! there. A movie leaves those bytes out: [`record`] starts with a mask of 64
 //! bits for each 128 KiB of the chip. A set bit, the lowest one first, is a
 //! byte of the copied header that is not the one of the firmware. The runs of
