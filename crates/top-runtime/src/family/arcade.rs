@@ -1522,21 +1522,38 @@ mod tests {
             ("arcade_region", "world"),
             ("arcade_psikyo_region", "international_b"),
         );
+        let mut kept = Vec::new();
         for (name, region) in [
-            ("s1945ii", one),
-            ("soldivid", one),
-            ("daraku", one),
-            ("sbombera", one),
-            ("gunbird2", two),
-            ("gunbird2a", two),
-            ("s1945iii", two),
+            ("s1945ii", Some(one)),
+            ("soldivid", Some(one)),
+            ("daraku", Some(one)),
+            ("sbombera", Some(one)),
+            ("gunbird2", Some(two)),
+            ("gunbird2a", Some(two)),
+            ("s1945iii", Some(two)),
+            ("dragnblz", Some(two)),
+            ("gnbarich", Some(two)),
+            ("tgm2", None),
+            ("tgm2p", None),
         ] {
             let game = REGISTRY.game(name).unwrap();
             let rows = game_options(&crate::content_key::image(descriptor(game)));
             let rows: Vec<_> = rows.iter().map(|r| (&*r.key, &*r.default)).collect();
-            assert_eq!(rows, [region], "{name}");
+            assert_eq!(rows, region.as_slice(), "{name}");
             assert_eq!(cabinet_save(game), Some(EEPROM), "{name}");
+            let digest = image_medium("cartridge", descriptor(game)).digest;
+            let files = save_files(
+                "arcade",
+                SAVES,
+                usize::from(EEPROM.decl),
+                Holder::Content(digest),
+            );
+            kept.push(files.unwrap().memory.unwrap());
         }
+        // A clone in the archive of its parent has a file of its own.
+        kept.sort();
+        kept.dedup();
+        assert_eq!(kept.len(), 11);
     }
 
     #[test]

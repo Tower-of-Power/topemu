@@ -4,10 +4,10 @@
 //!
 //! # Memory map
 //! ```text
-//! PS3-V1     PS5        length
+//! PS3-V1     PS5, PS5V2 length
 //! 00000000   00000000   100000  program ROM
-//! 02000000   05000000   100000, 80000 on PS5  auxiliary ROM, the program
-//!                               image from 100000 on
+//! 02000000   05000000   100000, 80000 from PS5 on  auxiliary ROM, the
+//!                               program image from 100000 on
 //! 03000000   04000000   080000  PS6406B, see `video`
 //! 0305FFDC   0405FFDC        4  interrupt control, inside the above
 //! 03060000   04060000   020000  graphics window, inside the above
@@ -23,8 +23,9 @@
 //! # Behaviour and quirks
 //! 1. The bus controller of the CPU takes the area of an access from its
 //!    address, so the devices of PS5 sit in other areas than those of PS3.
-//! 2. Reads of the interrupt control feed a supervisor on PS3-V1. On PS5
-//!    they do nothing (model, U-6503).
+//! 2. Reads of the interrupt control feed a supervisor on PS3-V1. On PS5 and
+//!    PS5V2 they do nothing (model, U-6503).
+//! 3. No known game of PS5V2 fits an auxiliary ROM. Its range reads 0 then.
 //!
 //! # References
 //! - \[1] `docs/research/psikyo-sh2/README.md` §2, table of addresses.
@@ -100,8 +101,8 @@ impl Map {
     pub(crate) const fn of(board: BoardKind) -> Option<Self> {
         match board {
             BoardKind::Ps3V1 => Some(PS3),
-            BoardKind::Ps5 => Some(PS5),
-            BoardKind::Ps5V2 | BoardKind::Ps4 => None,
+            BoardKind::Ps5 | BoardKind::Ps5V2 => Some(PS5),
+            BoardKind::Ps4 => None,
         }
     }
 
@@ -190,7 +191,11 @@ mod tests {
 
     #[test]
     fn each_board_answers_at_its_own_addresses() {
-        for (board, edges) in [(BoardKind::Ps3V1, PS3_EDGES), (BoardKind::Ps5, PS5_EDGES)] {
+        for (board, edges) in [
+            (BoardKind::Ps3V1, PS3_EDGES),
+            (BoardKind::Ps5, PS5_EDGES),
+            (BoardKind::Ps5V2, PS5_EDGES),
+        ] {
             let map = Map::of(board).unwrap();
             let ends = edges.iter().skip(1).map(|edge| edge.0);
             for (&(first, target), end) in edges.iter().zip(ends.chain([0x0800_0000])) {
@@ -199,7 +204,6 @@ mod tests {
                 }
             }
         }
-        assert_eq!(Map::of(BoardKind::Ps5V2), None);
         assert_eq!(Map::of(BoardKind::Ps4), None);
     }
 }

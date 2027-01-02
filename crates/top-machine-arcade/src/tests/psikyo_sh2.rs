@@ -1,12 +1,14 @@
 // SPDX-License-Identifier: MPL-2.0
-//! Synthetic PS3-V1 cabinet, and what the sets of PS5 change. See
+//! Synthetic PS3-V1 cabinet, and what the sets of PS5 and PS5V2 change. See
 //! `romset::psikyo_sh2::diagnostic_program`.
 
 use super::{Arcade, ArcadeExt, NonZeroU64, Output, Player, REGISTRY, Switch, run};
 use crate::{
     ArcadeMachine, BoardId, CabinetInput, GameDef, LoadedRegions, RegionId, RomRegion, RomSetDef,
     ScreenOrientation, assemble_regions,
-    drivers::psikyo_sh2::{DIAGNOSTIC, GUNBIRD2_DRIVER, LANDSCAPE, S1945II, S1945III_DRIVER},
+    drivers::psikyo_sh2::{
+        DIAGNOSTIC, GUNBIRD2_DRIVER, LANDSCAPE, S1945II, S1945III_DRIVER, TGM2_DRIVER, wiring,
+    },
     romset::psikyo_sh2::{DIAGNOSTIC as DIAGNOSTIC_SET, diagnostic_program},
 };
 use alloc::{vec, vec::Vec};
@@ -82,6 +84,10 @@ fn every_set_fills_its_sockets_and_has_its_monitor() {
         ("gunbird2", 13, 13, 0, Rot90),
         ("gunbird2a", 3, 13, 0, Rot90),
         ("s1945iii", 13, 13, 0, Rot90),
+        ("dragnblz", 24, 24, 0x40_0000, Rot90),
+        ("gnbarich", 12, 12, 0x1c0_0000, Rot90),
+        ("tgm2", 20, 20, 0xc0_0000, Rot0),
+        ("tgm2p", 3, 20, 0xc0_0000, Rot0),
     ] {
         let game = REGISTRY.game(name).unwrap();
         assert_eq!(game.driver.board_id, BoardId::PsikyoSh2, "{name}");
@@ -99,11 +105,34 @@ fn every_set_fills_its_sockets_and_has_its_monitor() {
             let empty = match region.id {
                 RegionId::Graphics => empty,
                 // No image of this EEPROM is published.
-                RegionId::NvramDefault if empty != 0 => region.length,
+                RegionId::NvramDefault if name.starts_with("soldivid") => region.length,
                 _ => 0,
             };
             assert_eq!(filled + empty, region.length, "{name} {:?}", region.id);
         }
+    }
+}
+
+#[test]
+fn every_set_has_the_board_and_buttons_of_its_title() {
+    for (name, profile, buttons, banks) in [
+        ("s1945ii", Profile::S1945II, 2, 1),
+        ("soldividk", Profile::S1945II, 3, 1),
+        ("daraku", Profile::DARAKU, 4, 1),
+        ("sbombera", Profile::S1945II, 2, 1),
+        ("gunbird2a", Profile::GUNBIRD2, 3, 1),
+        ("s1945iii", Profile::GUNBIRD2, 3, 1),
+        ("dragnblz", Profile::DRAGNBLZ, 3, 1),
+        ("gnbarich", Profile::DRAGNBLZ, 1, 1),
+        ("tgm2", Profile::TGM2, 3, 0),
+        ("tgm2p", Profile::TGM2, 3, 0),
+    ] {
+        let game = REGISTRY.game(name).unwrap();
+        let (board, keys) = wiring(game);
+        assert_eq!((board, keys.len()), (profile, buttons), "{name}");
+        assert_eq!(game.driver.dips.len(), banks, "{name}");
+        let lines = game.driver.screen.visible.height;
+        assert_eq!(lines, profile.raster().visible_lines(), "{name}");
     }
 }
 
@@ -348,6 +377,50 @@ fn gunbird_2_and_strikers_iii_run_on_ps5_with_their_own_pads() {
         system.arcade_set_inputs(input).unwrap();
         assert_eq!(system.machine().inputs().players[1].bits, 0x70);
     }
+}
+
+/// The raster, the sticks and the EEPROM of TGM2. The program is the one for
+/// PS3-V1 again, so the picture stays black.
+#[test]
+fn tgm2_has_240_lines_four_way_sticks_and_no_region_switch() {
+    const FIELD: u64 = 6_499_696;
+    static REGIONS: [RomRegion; 4] = sockets(0x10_0000);
+    static TGM2: GameDef = GameDef {
+        title: "240 lines",
+        driver: &TGM2_DRIVER,
+        set: &named("tgm2", &REGIONS),
+    };
+    let program = diagnostic_program();
+    let layout = REGISTRY.resolve(TGM2.set).unwrap();
+    let regions = assemble_regions(&layout, &[("program", program.as_slice())][..]).unwrap();
+    let start = |dips: &[u8], kept: Option<&[u8]>| {
+        Arcade::from_game(&TGM2, &regions, dips, kept, NonZeroU64::MIN)
+    };
+    assert!(start(&[0], None).is_err());
+    let mut system = start(&[], Some(&[0x3c; 256])).unwrap();
+
+    let out = run(&mut system, 2 * FIELD);
+    let at: Vec<u64> = out.frames.iter().map(|frame| frame.0).collect();
+    assert_eq!(at, [FIELD - 1, 2 * FIELD - 1]);
+    assert!(out.frames.iter().all(|frame| frame.1.len() == 320 * 240));
+    // Sample n ends at n * 8352.27 ticks.
+    assert_eq!((out.samples.len(), out.samples[0].0), (1556, 8352));
+
+    let hold = |system: &mut System<Arcade>, bits| {
+        let mut input = CabinetInput::IDLE;
+        input.players[0].bits = bits;
+        system.arcade_set_inputs(input).unwrap();
+        system.machine().inputs().players[0].bits
+    };
+    assert_eq!(hold(&mut system, Player::UP | 0xf0), Player::UP | 0x70);
+    assert_eq!(hold(&mut system, Player::UP | Player::RIGHT), Player::UP);
+    assert_eq!(hold(&mut system, Player::RIGHT), Player::RIGHT);
+    assert_eq!(hold(&mut system, Player::UP | Player::RIGHT), Player::RIGHT);
+
+    system.arcade_reset().unwrap();
+    run(&mut system, 2 * FIELD + 1_000_000);
+    assert_eq!(system.machine().nvram(), &[0x3c; 256]);
+    assert_eq!(start(&[], None).unwrap().machine().nvram(), &[0xa5; 256]);
 }
 
 #[test]
