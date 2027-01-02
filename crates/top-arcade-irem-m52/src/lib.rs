@@ -3,8 +3,8 @@
 //!
 //! ## Used in
 //!
-//! Moon Patrol, 10-Yard Fight, Traverse USA, Shot Rider and Tropical Angel. The
-//! research note and the plan are in `docs/research/irem-m52/`.
+//! Moon Patrol, Alpha One, 10-Yard Fight, Traverse USA, Shot Rider and Tropical
+//! Angel. The research note and the plan are in `docs/research/irem-m52/`.
 //!
 //! ## Overview
 //!
@@ -66,6 +66,8 @@ mod state;
 mod travrusa;
 
 #[cfg(test)]
+mod alpha_tests;
+#[cfg(test)]
 mod board_tests;
 #[cfg(test)]
 mod m57_tests;
@@ -107,6 +109,8 @@ pub enum Video {
     ShotRiderBootleg = 4,
     /// Tropical Angel.
     M57 = 5,
+    /// Alpha One, on a changed M52.
+    Alpha = 6,
 }
 
 /// The visible part of the field.
@@ -131,6 +135,7 @@ impl Video {
     pub const fn screen(self) -> Screen {
         match self {
             Self::M52 => m52::SCREEN,
+            Self::Alpha => m52::ALPHA_SCREEN,
             Self::M58 => m58::SCREEN,
             Self::M57 => m57::SCREEN,
             _ => travrusa::SCREEN,
@@ -140,6 +145,7 @@ impl Video {
     const fn memory(self) -> Memory {
         match self {
             Self::M52 => m52::MEMORY,
+            Self::Alpha => m52::ALPHA_MEMORY,
             Self::M58 => m58::MEMORY,
             Self::M57 => m57::MEMORY,
             _ => travrusa::MEMORY,
@@ -156,7 +162,7 @@ impl Video {
 
     /// Whether INT stays low until the end of vertical blanking.
     const fn holds_interrupt(self) -> bool {
-        !matches!(self, Self::M52 | Self::M57 | Self::M58)
+        !matches!(self, Self::M52 | Self::Alpha | Self::M57 | Self::M58)
     }
 
     /// Clocks of the Z80 for a number of pixels, as a fraction.
@@ -182,19 +188,21 @@ impl Video {
 
 /// Contents of the sockets of a board.
 pub struct Regions {
-    /// M52: 16 KiB. M58: 24 KiB. Others: 32 KiB.
+    /// M52: 16 KiB. Alpha One: 28 KiB. M58: 24 KiB. Others: 32 KiB.
     pub main: Box<[u8]>,
     /// The upper 32 KiB of the sound CPU.
     pub sound: Box<[u8]>,
-    /// M52: two planes of 4 KiB. Others: three planes of 8 KiB.
+    /// M52 and Alpha One: two planes of 4 KiB. Others: three planes of 8 KiB.
     pub text: Box<[u8]>,
-    /// M52: two planes of 4 KiB. M57 and M58: three planes of 16 KiB.
+    /// M52: two planes of 4 KiB. Alpha One: three planes of 4 KiB. M57 and
+    /// M58: three planes of 16 KiB.
     /// Traverse USA: three planes of 8 KiB.
     pub sprites: Box<[u8]>,
-    /// M52: mountains, hills and city, 4 KiB each. Others: empty.
+    /// M52: mountains, hills and city, 4 KiB each. Alpha One: two images of
+    /// 8 KiB. Others: empty.
     pub backgrounds: Box<[u8]>,
     /// M52: text colours (512), background colours (32), sprite colours (32)
-    /// and sprite lookup table (256).
+    /// and sprite lookup table (256). Alpha One: the same.
     /// M58: field colours (low and high nibbles, 256 each), sprite colours
     /// (32), sprite lookup table (256) and panel colours (as the field).
     /// M57: sea colours (low and high nibbles, 256 each), sprite colours (32)

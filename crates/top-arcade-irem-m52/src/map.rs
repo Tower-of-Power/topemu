@@ -14,11 +14,16 @@
 //! ## Behaviour and quirks
 //!
 //! 1. **Flip.** The bit is exclusive-or with DIP switch 2 bit 0, which is low
-//!    when the switch asks for a flip.
+//!    when the switch asks for a flip. Alpha One has no such switch.
 //! 2. The coin meters are decoded and go nowhere.
 //! 3. **Mirrors.** The M52 repeats the ports up to d7ff. The source gives only
 //!    the first address of each port for the other boards. Here all have the
 //!    mirrors, and the known programs use the first addresses. Model choice.
+//! 4. **Empty socket of Alpha One.** The first instructions of the program
+//!    read 7107, after its last ROM, and continue only when bit 0 is low. The
+//!    other branch enters data. So 7000–7fff reads as 0 on this board, see
+//!    [U-6583](../../../docs/unknowns/U-6583-alpha-one-board.md). Other
+//!    addresses without a device read as ff. Model choice.
 //!
 //! ## References
 //!
@@ -38,8 +43,9 @@ impl Hardware {
             return byte;
         }
         match addr {
+            0x7000..=0x7fff if self.video == Video::Alpha => 0,
             0x8000..=0xcfff => match self.video {
-                Video::M52 => m52::read(self, addr),
+                Video::M52 | Video::Alpha => m52::read(self, addr),
                 Video::M57 => m57::read(self, addr),
                 Video::M58 => m58::read(self, addr),
                 _ => travrusa::read(self, addr),
@@ -63,13 +69,14 @@ impl Hardware {
     pub(crate) fn write(&mut self, addr: usize, data: u8) -> bool {
         match addr {
             0x8000..=0xcfff => match self.video {
-                Video::M52 => m52::write(self, addr, data),
+                Video::M52 | Video::Alpha => m52::write(self, addr, data),
                 Video::M57 => m57::write(self, addr, data),
                 Video::M58 => m58::write(self, addr, data),
                 _ => travrusa::write(self, addr, data),
             },
             0xd000..=0xd7ff => match addr & 3 {
                 0 => return true,
+                1 if self.video == Video::Alpha => self.regs.video[FLIP] = data & 1,
                 1 => self.regs.video[FLIP] = (data ^ !self.dips[1]) & 1,
                 _ => {}
             },
@@ -91,7 +98,7 @@ impl Hardware {
     }
 
     pub(crate) fn output(&mut self, port: usize, data: u8) {
-        if self.video == Video::M52 {
+        if matches!(self.video, Video::M52 | Video::Alpha) {
             m52::output(self, port, data);
         }
     }

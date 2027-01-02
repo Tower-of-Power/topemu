@@ -342,6 +342,10 @@ fn irem_m52_sets_fill_their_sockets_and_read_every_switch() {
         ]
     };
     let (traverse, shot) = (road(0x7000), road(0x6000));
+    let mut alpha = patrol.to_vec();
+    for (at, end) in [(0, 0x7000), (3, 0x3000), (4, 0x4000)] {
+        alpha[at].2 = end;
+    }
     let mut angel = shot.clone();
     angel[3].2 = 0xc000;
     let (traverse, shot) = (traverse.as_slice(), shot.as_slice());
@@ -364,6 +368,8 @@ fn irem_m52_sets_fill_their_sockets_and_read_every_switch() {
         ("shtrider", 15, 15, shot, [0x1f, 0x0f]),
         ("shtridera", 3, 15, shot, [0x1f, 0x0f]),
         ("shtriderb", 14, 14, shot, [0x1f, 0x0f]),
+        // Switches 4 and 6 to 8 of bank 1 have no setting here.
+        ("alpha1v", 21, 21, alpha.as_slice(), [0x06, 0x00]),
         // Switches 4 and 6 of bank 2 have no setting here.
         ("troangel", 18, 18, angel.as_slice(), [0xff, 0xd5]),
         ("newtangl", 8, 18, angel.as_slice(), [0xff, 0xd5]),
@@ -396,6 +402,10 @@ fn irem_m52_sets_fill_their_sockets_and_read_every_switch() {
             .map(|bank| bank.pack(&[]).unwrap())
             .collect();
         assert_eq!(open, levels);
+        let screen = irem_m52::video(game).screen();
+        let spec = game.driver.screen;
+        let size = [spec.width, spec.height].map(usize::from);
+        assert_eq!([screen.width, screen.height], size);
     }
     let regions = irem_regions();
     let boot = |dips: &[u8]| {
@@ -556,6 +566,7 @@ fn irem_traverse_usa_has_a_tall_screen_and_its_own_contacts() {
     input.players[1].bits = Player::RIGHT | Player::START | 0x20;
     input.switches.bits = Switch::COIN1 | Switch::COIN2 | Switch::SERVICE1;
     for (video, ports) in [
+        (Video::Alpha, [0x0e, 0x8a, 0x11]),
         (Video::Traverse, [0x0e, 0x22, 0x91]),
         (Video::ShotRider, [0x8a, 0x26, 0x08]),
         (Video::ShotRiderBootleg, [0x8a, 0x26, 0x08]),

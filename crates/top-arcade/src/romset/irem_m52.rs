@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Sets of the Irem M52, M57, M58 and Traverse USA boards. Socket facts only,
 //! single-source, MAME f34f02505e32c1993c6a782b6814232cbfc74e36,
-//! src/mame/irem/m52.cpp:989-1120, m57.cpp:561-620, m58.cpp:571-773 and
+//! src/mame/irem/m52.cpp:989-1165, m57.cpp:561-620, m58.cpp:571-773 and
 //! travrusa.cpp:755-978.
 //! See docs/research/irem-m52/README.md.
 //!
@@ -18,7 +18,7 @@ use RegionId::{AudioCpu, MainCpu};
 pub const TEXT: RegionId = RegionId::Other(0);
 pub const SPRITES: RegionId = RegionId::Other(1);
 pub const BACKGROUNDS: RegionId = RegionId::Other(2);
-/// M52: text colours, background colours, sprite colours and sprite lookup
+/// M52 and Alpha One: text colours, background colours, sprite colours and sprite lookup
 /// table. M58: field colours, sprite colours, sprite lookup table and panel
 /// colours. Others: road or sea colours, sprite colours and sprite lookup table.
 pub const PROMS: RegionId = RegionId::Other(3);
@@ -59,6 +59,15 @@ const TROPICAL_ANGEL: &[RomRegion] = &[
     region(TEXT, 0x6000, 0),
     region(SPRITES, 0xc000, 0),
     region(PROMS, 0x320, 0),
+];
+
+const ALPHA_ONE: &[RomRegion] = &[
+    region(MainCpu, 0x7000, 0xff),
+    region(AudioCpu, 0x8000, 0xff),
+    region(TEXT, 0x2000, 0),
+    region(SPRITES, 0x3000, 0),
+    region(BACKGROUNDS, 0x4000, 0),
+    region(PROMS, 0x340, 0),
 ];
 
 const fn socket(
@@ -408,6 +417,35 @@ pub const NEWTANGL: RomSetDef = RomSetDef {
         socket(SPRITES, 0x8000, 0x2000, "5c", 0x4a20_637a, b"74099cb7f1727c2de2f066497097f1a9eeec0cea"),
     ],
     ..RomSetDef::empty("newtangl")
+};
+
+#[rustfmt::skip]
+pub const ALPHA1V: RomSetDef = RomSetDef {
+    regions: ALPHA_ONE,
+    entries: &[
+        socket(MainCpu, 0x0000, 0x1000, "2-m3", 0x3a67_9d34, b"1a54a43070c56dc91d4d258f29e29613bb309f1c"),
+        socket(MainCpu, 0x1000, 0x1000, "3-l3", 0x2f09_df64, b"e91602e9e41ad24dd1d7f384ed81b9bdaadd03e1"),
+        socket(MainCpu, 0x2000, 0x1000, "4-k3", 0x64fb_9c8a, b"735fd00cc42193a417e6cde75f12b4cf2e804942"),
+        socket(MainCpu, 0x3000, 0x1000, "5-j3", 0xd164_3d18, b"7c794b82e17e2ba0a6237e3fc20d8314f6c2481c"),
+        socket(MainCpu, 0x4000, 0x1000, "6-h3", 0xcf34_ab51, b"3696da71e2bc7edd1ee7aeaac87be5386608c09e"),
+        socket(MainCpu, 0x5000, 0x1000, "7-f3", 0x99db_9781, b"a56a675cc4cbc9681bfe8052f51f19336eb2a0a6"),
+        socket(MainCpu, 0x6000, 0x1000, "7a e3", 0x3b0b_4b0d, b"0d8eea1e2db269943611289b3490a578ee347f85"),
+        socket(AudioCpu, 0x7000, 0x1000, "1-a1", 0x9e07_fdd5, b"ed4f462fcfe91fa8e88bfeaaba0a0c11fa0b4601"),
+        socket(TEXT, 0x0000, 0x1000, "13-f3", 0x4b79_9229, b"42cbdcf787b08b041d30504d699a12c378224933"),
+        socket(TEXT, 0x1000, 0x1000, "14-e3", 0xcf00_c737, b"415e90289039cac4d04cb1d559f1378ca6a32132"),
+        socket(SPRITES, 0x0000, 0x1000, "15-n3", 0xdc26_df76, b"dd1cff7935f5559f9d1b440e02d5e5aa521b0054"),
+        socket(SPRITES, 0x1000, 0x1000, "16-l3", 0x39b9_863b, b"da9da9a1066188f050c422dfed1bbbd3ba612ccc"),
+        socket(SPRITES, 0x2000, 0x1000, "17-k3", 0xcfd9_0773, b"052e126888b6de636db9c521a090699c282b620b"),
+        socket(BACKGROUNDS, 0x0000, 0x1000, "11-k3", 0x7659_440a, b"2efd27c82913513dd03e799f1ed3c10b0863677d"),
+        socket(BACKGROUNDS, 0x1000, 0x1000, "12-jh3", 0x7659_440a, b"2efd27c82913513dd03e799f1ed3c10b0863677d"),
+        socket(BACKGROUNDS, 0x2000, 0x1000, "9-n3", 0x0fdb_7d13, b"e828254a4f94df633d338b5772719276d41c6b7f"),
+        socket(BACKGROUNDS, 0x3000, 0x1000, "10-lm3", 0x9dde_3a75, b"293d093485be19bfb20685d76a08ac78e24062bf"),
+        socket(PROMS, 0x0000, 0x0200, "63s481-a2", 0x5867_8ea8, b"b13a78a5bca8ad5bdec1293512b53654768a7a7a"),
+        socket(PROMS, 0x0200, 0x0020, "18s030-m1", 0x6a57_eff2, b"2d1c12dab5915da2ccd466e39436c88be434d634"),
+        socket(PROMS, 0x0220, 0x0020, "mb7051-f1", 0xd8bd_d0df, b"ca522428927911808214d319af314f601497ded4"),
+        socket(PROMS, 0x0240, 0x0100, "mb7052-h2", 0xce9f_0ef9, b"3afb94ed033f272983bbed22a59856df7824ef8a"),
+    ],
+    ..RomSetDef::empty("alpha1v")
 };
 
 /// Original programs of this project, see the driver.
