@@ -3,7 +3,7 @@
 # Rev 11: SH2 v7 records power-on reset exit for warm-restart vector selection (#280).
 # Rev 12: SH2 v8 saves CPU and DMA local stamps and accepted pin identities (#3684).
 # Rev 13: the saved size selects INTC byte lanes and DIVU and UBC word halves even for a pending I/O strobe.
-behaviour_rev 13 21650d800fb0e496 Only the Play path changed: an engine of the host may run the cached code of a stretch, with the same result and the same clocks as the interpreter (#5350). No engine is saved, and a result never depends on one. Exact execution, clocks, requests, saved fields and resume phases are unchanged.
+behaviour_rev 13 a2e680bef73f3716 Only the Play path changed: an engine of the host may run the cached code of a stretch, with the same result and the same clocks as the interpreter (#5350). No engine is saved, and a result never depends on one. Exact execution, clocks, requests, saved fields and resume phases are unchanged.
 Instruction 1 Next 063f12c9156003d6 The access of a store and the predecrement of its pointer are two functions, called one after the other (#5406). The execution of each form is unchanged.
 Transfer 9 Next c79b5aa594324b6d The CPU holds an engine for the stretches of Play, which is never saved, and its types are exported (#5350). Requests, grants, transfer latches and resume phases are unchanged.
 Dma 5 Next
