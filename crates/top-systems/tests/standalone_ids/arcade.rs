@@ -723,9 +723,9 @@ fn atomiswave_board_eight_identity_chunks_and_file_restore() {
     assert_eq!(game.driver.nvram[1].length, 131_072);
 
     let bank = &game.driver.dips[0];
-    assert_eq!(bank.pack(&[]), Some(0));
-    assert_eq!(bank.pack(&[("sw1", "31khz")]), Some(1));
-    assert_eq!(bank.pack(&[("sw2", "on")]), Some(2));
+    assert_eq!(bank.pack(&[]), Some(1));
+    assert_eq!(bank.pack(&[("sw1", "15khz")]), Some(0));
+    assert_eq!(bank.pack(&[("sw2", "on")]), Some(3));
     assert!((0..=255).all(|n| bank.accepts(n) == (n < 4)));
 
     let layout = REGISTRY.resolve(game.set).unwrap();

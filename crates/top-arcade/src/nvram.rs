@@ -10,6 +10,8 @@ pub enum NvramKind {
     Flash,
     RtcNvram,
     Fram,
+    /// An AT28C16, 2 KiB. The image is the array alone.
+    Eeprom28c16,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
