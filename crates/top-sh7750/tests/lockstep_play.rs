@@ -1892,62 +1892,69 @@ fn regression_default_code_memory_policy_is_fail_safe_conservative() {
     assert_eq!(chip.cpu.regs.r[0], 5);
 }
 
+/// A block never runs an instruction of two accesses when one can reach a
+/// device: it ends before it, and before the branch when it is in a delay slot.
 #[test]
-fn regression_mac_l_mmio_then_ram_preserves_device_sync() {
+fn a_block_ends_before_two_accesses_that_can_reach_a_device() {
     let start_pc = P1_BASE + 0x1000;
     let ram_word = P1_BASE + 0x8000;
+    let other_ram_word = P1_BASE + 0x8010;
     let mmio_word = 0xA05F_0010_u32;
+    let budget = BlockBudget::new(Time::dc(0), NonZeroU64::new(CYCLE_TICKS).unwrap(), 20, 2);
 
-    let mut bus = Sh4TestBus::new();
-    // MAC.L @R4+, @R5+ reads @R5 (MMIO) first, then @R4 (RAM), followed by ADD #1, R0.
-    // Must exit immediately with DeviceSync(0x005F_0010) before running ADD #1, R0!
-    bus.write_words_phys(
-        RAM_BASE + 0x1000,
-        &[mac_l(4, 5), add_imm(0, 1), bra(-2), nop()],
-    );
-    bus.write_u32_phys(RAM_BASE + 0x8000, 3);
-    bus.mmio[0x10..0x14].copy_from_slice(&7_u32.to_le_bytes());
+    // MAC.L @R4+, @R5+ reads @R5 first, then @R4.
+    for program in [[mac_l(4, 5), nop()], [bra(0), mac_l(4, 5)]] {
+        for (first, second) in [
+            (mmio_word, ram_word),
+            (ram_word, mmio_word),
+            (other_ram_word, ram_word),
+        ] {
+            let mut bus = Sh4TestBus::new();
+            bus.write_words_phys(RAM_BASE + 0x1000, &program);
+            for at in [ram_word, other_ram_word] {
+                bus.write_u32_phys(at - P1_BASE + RAM_BASE, 3);
+            }
+            bus.mmio[0x10..0x14].copy_from_slice(&7_u32.to_le_bytes());
+            let mut chip = fresh_chip(start_pc, P1_BASE + 0x2000);
+            chip.cpu.regs.r[5] = first;
+            chip.cpu.regs.r[4] = second;
+            let (mut exact, mut exact_bus) = (chip, bus.clone());
+            let before = chip;
 
-    let mut chip = fresh_chip(start_pc, P1_BASE + 0x2000);
-    chip.cpu.regs.r[5] = mmio_word;
-    chip.cpu.regs.r[4] = ram_word;
+            let mut engine = Sh4PlayEngine::with_defaults();
+            let mut driver = BlockDriver::new();
+            let step = {
+                let mut exec = engine.bind_with_policy(&mut chip, &mut bus, TestMemoryPolicy);
+                driver.step(&mut exec, budget).expect("block step")
+            };
+            assert!(!step.fell_back_to_exact);
+            if first != mmio_word && second != mmio_word {
+                assert!(step.outcome.cycles_consumed > 0);
+                assert_eq!(chip.cpu.regs.macl, 9, "plain memory stays in the block");
+                continue;
+            }
+            assert_eq!(step.outcome.cycles_consumed, 0);
+            assert_eq!(step.outcome.instructions_retired, 0);
+            assert_eq!(chip, before);
+            assert!(bus.bus_log.is_empty());
 
-    let mut engine = Sh4PlayEngine::with_defaults();
-    let mut driver = BlockDriver::new();
-    let budget = BlockBudget::new(Time::dc(0), NonZeroU64::new(CYCLE_TICKS).unwrap(), 20, 8);
-    let step = {
-        let mut exec = engine.bind_with_policy(&mut chip, &mut bus, TestMemoryPolicy);
-        driver.step(&mut exec, budget).expect("block step")
-    };
-    assert_eq!(
-        step.outcome.exit,
-        BlockExit::DeviceSync {
-            address: u64::from(MMIO_BASE + 0x10),
+            // The parts give what Exact gives.
+            let _ = exact.step(&mut exact_bus);
+            let mut parts = 0;
+            while engine
+                .step_part_with_policy(&mut chip, &mut bus, &TestMemoryPolicy)
+                .0
+                .is_none()
+            {
+                parts += 1;
+                assert!(parts < 8, "the instruction does not end");
+            }
+            assert!(parts > 0);
+            assert_eq!(chip.cpu.regs.macl, 21);
+            assert_eq!(chip, exact);
+            assert_eq!(bus.bus_log, exact_bus.bus_log);
         }
-    );
-    assert_eq!(step.outcome.instructions_retired, 1);
-    assert_eq!(chip.cpu.regs.macl, 21);
-    assert_eq!(
-        chip.cpu.regs.r[0], 0,
-        "must stop for DeviceSync before ADD #1, R0"
-    );
-
-    // Also verify full lockstep parity with Exact.
-    let mut chip_ls = fresh_chip(start_pc, P1_BASE + 0x2000);
-    chip_ls.cpu.regs.r[5] = mmio_word;
-    chip_ls.cpu.regs.r[4] = ram_word;
-    let mut bus_ls = Sh4TestBus::new();
-    bus_ls.write_words_phys(
-        RAM_BASE + 0x1000,
-        &[mac_l(4, 5), add_imm(0, 1), bra(-2), nop()],
-    );
-    bus_ls.write_u32_phys(RAM_BASE + 0x8000, 3);
-    bus_ls.mmio[0x10..0x14].copy_from_slice(&7_u32.to_le_bytes());
-    let mut harness = make_harness(&chip_ls, bus_ls, Sh4PlayConfig::new());
-    harness
-        .run_script(&[LockstepStep::new(20, 16)])
-        .expect("MAC.L MMIO+RAM must lockstep bit-identically");
-    assert_eq!(harness.exact().chip, harness.play().chip);
+    }
 }
 
 #[test]

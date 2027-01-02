@@ -1471,17 +1471,30 @@ fn multi_part_p4_register_op_syncs_on_chip_clocks_before_each_part() {
         }
     }
 
-    // Run Play via `Sh4PlayEngine::bind_fast`!
+    // Run Play through `Sh4PlayEngine::bind_fast`.
     let mut engine = Sh4PlayEngine::new(Sh4PlayConfig::new());
     let mut driver = BlockDriver::new();
     let budget = BlockBudget::new(Time::dc(0), NonZeroU64::new(CYCLE_TICKS).unwrap(), 20, 16);
     let mut exec = engine.bind_fast(&mut play, &mut play_bus, FastPolicy);
-    let _ = driver.step(&mut exec, budget).unwrap();
+    let step = driver.step(&mut exec, budget).unwrap();
+
+    // The block ends before the instruction, and nothing of it is done.
+    assert_eq!(step.outcome.cycles_consumed, 0);
+    assert_eq!(play_bus.owed_calls, 0);
+    assert_eq!(play.cpu.regs.pc, P1_RAM);
+    assert_eq!(play.cpu.regs.r[1], TCNT0);
+
+    // The board runs the parts.
+    for part in 0..part_idx {
+        play_bus.part_offset = part;
+        let (event, _) = engine.step_part_with_policy(&mut play, &mut play_bus, &FastPolicy);
+        assert_eq!(event.is_some(), part + 1 == part_idx);
+    }
 
     assert_eq!(exact_bus.owed_calls, 2, "Exact synced clocks on both parts");
     assert_eq!(
         play_bus.owed_calls, 2,
-        "Play InsideFast MUST sync clocks before EACH register-access part"
+        "Play must sync clocks before each register access"
     );
     assert_eq!(exact.cpu.regs.macl, 99 * 98);
     assert_eq!(play.cpu.regs.macl, exact.cpu.regs.macl);

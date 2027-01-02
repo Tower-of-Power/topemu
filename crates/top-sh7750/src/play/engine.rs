@@ -545,7 +545,6 @@ impl Sh4PlayEngine {
             external,
             policy,
             linked: false,
-            exact_access_pairs: false,
         }
     }
 
@@ -674,7 +673,6 @@ impl<E: External + ?Sized, F: CodeMemoryPolicy> BlockScheduler for Sh4BlockExecu
             external: &mut slow,
             policy: &self.policy,
             linked: false,
-            exact_access_pairs: false,
         };
         fast.advance_idle(hint, cycles_skipped, budget)
     }
@@ -696,7 +694,6 @@ impl<E: External + ?Sized, F: CodeMemoryPolicy> BlockScheduler for Sh4BlockExecu
             external: &mut slow,
             policy: &self.policy,
             linked: false,
-            exact_access_pairs: false,
         };
         fast.execute_block(key, budget)
     }
@@ -713,7 +710,6 @@ impl<E: External + ?Sized, F: CodeMemoryPolicy> BlockScheduler for Sh4BlockExecu
             external: &mut slow,
             policy: &self.policy,
             linked: false,
-            exact_access_pairs: false,
         };
         fast.step_exact_fallback(reason, budget)
     }
@@ -732,7 +728,6 @@ pub struct Sh4FastBlockExecutor<
     external: &'a mut E,
     policy: F,
     linked: bool,
-    exact_access_pairs: bool,
 }
 
 fn preflight_fetch_impl<F: CodeMemoryPolicy>(
@@ -898,21 +893,10 @@ impl<E: FastMemoryBus + ?Sized, F: CodeMemoryPolicy> Sh4FastBlockExecutor<'_, E,
         self
     }
 
-    /// Ends a block before an instruction whose two accesses can reach a device
-    /// (header of [`crate::play`], "Two accesses in one instruction"). For a
-    /// board that does work between the parts of an instruction.
-    #[must_use]
-    pub const fn exact_access_pairs(mut self) -> Self {
-        self.exact_access_pairs = true;
-        self
-    }
-
-    /// Whether `op` needs the exact parts: it makes two accesses, and one of
-    /// them can reach a device. An address in translated memory counts as one.
+    /// Whether `op` needs the exact parts (header of [`crate::play`], "Two
+    /// accesses in one instruction"): it makes two accesses, and one of them can
+    /// reach a device. An address in translated memory counts as one.
     fn needs_exact_parts(&self, op: Op, word: u16) -> bool {
-        if !self.exact_access_pairs {
-            return false;
-        }
         let regs = &self.chip.cpu.regs;
         let (n, m) = (decode::n(word), decode::m(word));
         // The second pointer is the first one, moved on, when both are the same
