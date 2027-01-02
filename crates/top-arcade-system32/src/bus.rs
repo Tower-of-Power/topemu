@@ -4,6 +4,8 @@
 //! crates/top-z80/src/engine.rs:16-32,345-352. Each Z80 transaction
 //! remains pending until its data edge, including across a bank change.
 
+use alloc::vec::Vec;
+
 use crate::{Event, Hardware, audio::Registers, watch::Proof};
 use top_bus::{
     Access, Bus, Cycle, CycleKind, CycleReq, CycleStatus, Finish, Limit, Master, RecordPhase,
@@ -333,6 +335,30 @@ impl Direct for Hardware {
             4 => self.video.list.write(addr & 0x1_ffff, data),
             _ => false,
         }
+    }
+}
+
+/// The same memory for a run that the board may take back.
+pub(super) struct Ahead<'a> {
+    pub hw: &'a mut Hardware,
+    /// See `Lag::old`.
+    pub old: &'a mut Vec<(u32, u8, u64)>,
+}
+
+impl Direct for Ahead<'_> {
+    fn read(&mut self, address: u32, bytes: u8) -> Option<u64> {
+        Direct::read(self.hw, address, bytes)
+    }
+
+    fn write(&mut self, address: u32, bytes: u8, data: u64) -> bool {
+        let Some(old) = Direct::read(self.hw, address, bytes) else {
+            return false;
+        };
+        let taken = Direct::write(self.hw, address, bytes, data);
+        if taken {
+            self.old.push((address, bytes, old));
+        }
+        taken
     }
 }
 

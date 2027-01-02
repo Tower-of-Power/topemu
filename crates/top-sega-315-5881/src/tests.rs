@@ -78,7 +78,7 @@ fn read(chip: &mut Sega315_5881, rom: impl Fn(u32) -> u16) -> u16 {
 
 fn read_bytes(chip: &mut Sega315_5881, rom: impl Fn(u32) -> u16, count: usize) -> Vec<u8> {
     let words = (0..count / 2).map(|_| read(chip, &rom));
-    words.flat_map(u16::to_le_bytes).collect()
+    words.flat_map(u16::to_be_bytes).collect()
 }
 
 /// Source contents for the recorded vectors.
@@ -170,6 +170,23 @@ fn a_plain_block_gives_its_bytes_and_the_next_one_starts_at_a_word() {
     assert_eq!(bytes, [1, 2, 3, 4, 5, 6, 0xa1, 0xb2]);
     // The word after the stream was offered and not taken.
     assert_eq!(chip.state().source() as usize - 0xffff, rom.len() - 1);
+}
+
+#[test]
+fn the_first_byte_of_a_block_is_the_high_half_of_its_word() {
+    let mut stream = Writer::default();
+    stream.header(false, 4, 1).bits(0x1122_3344, 32);
+    stream.header(true, 8, 1);
+    for (tree, byte) in [(0, 0x55), (2, 0x66), (3, 0x77)] {
+        stream.run(tree, Fill::Literal, 1).bits(byte, 8);
+    }
+    stream.run(4, Fill::Literal, 5).bits(0x88, 8);
+    let rom = stream.encipher(0, 5);
+    let mut chip = Sega315_5881::new(KEY);
+    chip.begin(0, 5);
+    for word in [0x1122, 0x3344, 0x5566, 0x7788, 0x8888, 0x8888] {
+        assert_eq!(read(&mut chip, |at| rom[at as usize]), word);
+    }
 }
 
 #[test]

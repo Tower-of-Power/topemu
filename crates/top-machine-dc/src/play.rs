@@ -45,6 +45,14 @@
 //!   [`Sh4PlayEngine::step_part_with_policy`] so savestate cuts, `mid_step()`
 //!   resumptions, `TAS.B` `holds_bus()`, and `top_state` hashes stay 100%
 //!   bit-identical to Exact [`Machine`].
+//! - **Runs of linked blocks:** the step of a block loop can run many blocks
+//!   ([`top_sh7750::play`], "Linked blocks"). Between two blocks the loop takes
+//!   due events, a new state of the interrupt lines and finished fields. None of
+//!   them can come up inside a run: it ends before `min(target, due)`, and at
+//!   any access after which the board must be refreshed
+//!   ([`FastMemoryBus::needs_board`]). The policy and the memory table hold for
+//!   the whole run, because only an event or a register write changes the state
+//!   of the drive's DMA. [`Sh4PlayConfig::linked_blocks`] switches it off.
 //! - **DMA coherence:** Every Holly bus DMA (G1/G2/PVR2), Maple reply/timeout,
 //!   and SH-4 DMAC write notifies [`Sh4PlayEngine::notify_dma_write_with_policy`]
 //!   using the live `drive_dma_busy` policy (or `invalidate_all` for Area 7/P4
@@ -545,6 +553,11 @@ impl FastMemoryBus for DcFastBus<'_> {
     fn set_access_part_offset(&mut self, part_cycles: u64) {
         self.part_offset = part_cycles;
     }
+
+    #[inline]
+    fn needs_board(&self) -> bool {
+        self.console.touched
+    }
 }
 
 /// Owned container holding a single [`Machine`] instance bound to one
@@ -585,7 +598,8 @@ impl DcMachineSlot for Synced<Machine> {
 /// serialised).
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct DcPlayRunSummary {
-    /// Number of Play block steps executed during this interval.
+    /// Number of Play steps during this interval: a run of linked blocks, one
+    /// block, an idle loop or a fallback.
     pub play_block_steps: u64,
     /// Number of Exact boundary/interrupt/sleep part steps executed.
     pub exact_part_steps: u64,

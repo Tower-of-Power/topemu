@@ -4,6 +4,7 @@
 
 mod libretro;
 mod movie;
+mod profile;
 
 use std::{
     ffi::OsString,
@@ -18,8 +19,8 @@ use tempfile::TempDir;
 use top_content::{Family, Source};
 use top_gfx::{Rotation, reference::Reference};
 use top_host_api::{
-    DeviceControls, DeviceInput, DevicePath, DomainId, HostEvent, HostEventKind, StopReason,
-    TapeStatus, Time, Ym2610VgmCapture,
+    DeviceControls, DeviceInput, DevicePath, DomainId, ExecutionProfile, HostEvent, HostEventKind,
+    StopReason, TapeStatus, Time, Ym2610VgmCapture,
 };
 use top_mcp::{
     AudioChunk, AvSummary, LoadRequest, Machine, MachineInfo, MoviePlayback, MovieRequest, Opener,
@@ -252,6 +253,8 @@ fn check_system(asked: Option<System>, staged: &Staged) -> Result<()> {
 impl Host {
     fn open_a8(&self, request: &LoadRequest) -> Result<Box<dyn Machine>> {
         let failed = |error: io::Error| ToolError(error.to_string());
+        // It has one profile, so there is nothing to apply.
+        profile::asked(&request.options, Family::Atari8Bit.system(), None)?;
         let mut options: top_runtime::launch::a8::Options = request
             .a8
             .clone()
@@ -329,6 +332,9 @@ fn apply_launch_options(
     request: &LoadRequest,
     asked: Option<System>,
 ) -> Result<()> {
+    if profile::named(&request.options) {
+        config.forget_game_profiles();
+    }
     for (key, value) in &request.options {
         config.options.insert(key.clone(), value.clone());
     }
@@ -412,7 +418,15 @@ impl Opener for Host {
         }
         .map_err(format_refusal)?;
         check_system(asked, &staged)?;
-        start(request, &staged, scratch)
+        let wanted = if staged.is_libretro() {
+            profile::refuse_hosted(&request.options)?;
+            None
+        } else {
+            profile::asked(&request.options, staged.system(), Some(&staged.key))?
+        };
+        let machine = start(request, &staged, scratch)?;
+        profile::confirm(wanted, machine.as_ref())?;
+        Ok(machine)
     }
 
     fn inspect_movie(&self, path: &Path) -> Result<serde_json::Value> {
@@ -629,6 +643,15 @@ impl Machine for Session {
         self.info.clone()
     }
 
+    fn execution_profile(&self) -> Option<ExecutionProfile> {
+        let report = self
+            .game
+            .runtime
+            .inspect(|_, inspected| inspected.execution)
+            .ok()?;
+        Some(report.recv_timeout(TIMEOUT).ok()??.selected)
+    }
+
     fn initial_fields(&self) -> u64 {
         self.xegs_initial_fields
             .or(self.movie.as_ref().map(movie::Playback::start))
@@ -756,16 +779,19 @@ impl Machine for Session {
         reply.recv_timeout(TIMEOUT).ok()?
     }
 
-    fn a2600_gun(&self, port: u32) -> Option<[u16; 2]> {
+    fn xg1_window(&self, port: u32) -> Option<[u16; 2]> {
         let status = self.game.runtime.status();
         let device = match port {
             0 => status.port_one_device,
             1 => status.port_two_device,
             _ => None,
         };
-        (device == Some(top_session::A2600_LIGHT_GUN))
-            .then_some(status.a2600_gun)
-            .flatten()
+        matches!(
+            device,
+            Some(top_session::A2600_LIGHT_GUN | top_runtime::input::A7800_LIGHT_GUN)
+        )
+        .then_some(status.xg1_window)
+        .flatten()
     }
 
     fn run_field(&mut self) -> Result<Option<StopReason>> {

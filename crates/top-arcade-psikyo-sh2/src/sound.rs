@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
-//! The YMF278B of a PS3-V1 board, its sample ROM and the output at 48 kHz.
+//! The YMF278B of a board, its sample ROM and the output at 48 kHz.
 //!
 //! # Behaviour and quirks
 //! 1. The chip shares the clock of the CPU. It runs when somebody can see

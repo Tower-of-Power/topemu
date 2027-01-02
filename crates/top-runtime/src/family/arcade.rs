@@ -1259,6 +1259,9 @@ mod tests {
             ("mpatrolw", 11, "arcade_mpatrol_lives_w"),
             ("10yard", 10, "arcade_yard_time"),
             ("vs10yardj", 12, "arcade_yard_continue"),
+            ("travrusa", 12, "arcade_zippy_collision"),
+            ("motorace", 11, "arcade_zippy_collision"),
+            ("shtriderb", 6, "arcade_shot_coin_a"),
         ] {
             let options = game_options(&crate::content_key::image(set.as_bytes()));
             assert_eq!(options.len(), count);
@@ -1518,13 +1521,42 @@ mod tests {
 
     #[test]
     fn a_psikyo_set_offers_its_region_and_keeps_an_eeprom() {
-        for name in ["s1945ii", "soldivid", "daraku", "sbombera"] {
+        let (one, two) = (
+            ("arcade_region", "world"),
+            ("arcade_psikyo_region", "international_b"),
+        );
+        let mut kept = Vec::new();
+        for (name, region) in [
+            ("s1945ii", Some(one)),
+            ("soldivid", Some(one)),
+            ("daraku", Some(one)),
+            ("sbombera", Some(one)),
+            ("gunbird2", Some(two)),
+            ("gunbird2a", Some(two)),
+            ("s1945iii", Some(two)),
+            ("dragnblz", Some(two)),
+            ("gnbarich", Some(two)),
+            ("tgm2", None),
+            ("tgm2p", None),
+        ] {
             let game = REGISTRY.game(name).unwrap();
             let rows = game_options(&crate::content_key::image(descriptor(game)));
             let rows: Vec<_> = rows.iter().map(|r| (&*r.key, &*r.default)).collect();
-            assert_eq!(rows, [("arcade_region", "world")], "{name}");
+            assert_eq!(rows, region.as_slice(), "{name}");
             assert_eq!(cabinet_save(game), Some(EEPROM), "{name}");
+            let digest = image_medium("cartridge", descriptor(game)).digest;
+            let files = save_files(
+                "arcade",
+                SAVES,
+                usize::from(EEPROM.decl),
+                Holder::Content(digest),
+            );
+            kept.push(files.unwrap().memory.unwrap());
         }
+        // A clone in the archive of its parent has a file of its own.
+        kept.sort();
+        kept.dedup();
+        assert_eq!(kept.len(), 11);
     }
 
     #[test]

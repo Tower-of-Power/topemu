@@ -1,23 +1,27 @@
 // SPDX-License-Identifier: MPL-2.0
-//! Single-screen Psikyo SH-2 cabinets on the PS3-V1 board.
+//! Single-screen Psikyo SH-2 cabinets on the PS3-V1, PS5 and PS5V2 boards.
 //!
 //! # Behaviour and quirks
 //! 1. Logical switches map to the closed contacts of the JAMMA harness. The
 //!    port inverts them, see `top_arcade_psikyo_sh2::Contacts`. Strikers 1945
-//!    II and Space Bomber have two buttons, Sol Divide has three and Daraku
-//!    four. The lines of the others stay open. Single-source \[1].
-//! 2. The region pad is a solder option. It is a switch of the driver here,
-//!    with the export setting as the default, and it is part of the identity.
-//!    The program of the Korean Sol Divide ignores it. Single-source \[1].
+//!    II and Space Bomber have two buttons, Gunbarich has one and Daraku
+//!    four. The others have three. The lines without a button stay open. The
+//!    sticks of TGM2 close one contact at a time. Single-source \[1].
+//! 2. The region pads are a solder option. They are a switch of the driver
+//!    here, with the export setting as the default, and part of the identity.
+//!    The program of the Korean Sol Divide ignores them. The games of PS5,
+//!    Dragon Blaze and Gunbarich know two international versions. Gunbird 2
+//!    numbers them in the opposite order of the others. TGM2 reads the pads
+//!    and ignores them, so it has no switch. Single-source \[1].
 //! 3. A kept EEPROM takes precedence over the factory image of the set. The
 //!    program decides whether the contents are valid (U-6530). Sol Divide has
 //!    no published image and starts from zeros, as in the comparison.
-//! 4. The monitor of Strikers 1945 II and Space Bomber is turned. The left
-//!    side of the scanned picture is the bottom of the displayed one. Sol
-//!    Divide and Daraku use an upright one. Single-source \[1].
+//! 4. Sol Divide, Daraku and TGM2 use an upright monitor. That of the others
+//!    is turned: the left side of the scanned picture is the bottom of the
+//!    displayed one. TGM2 alone shows 240 lines. Single-source \[1].
 //! 5. One speaker, so both channels of the output carry the same samples.
-//! 6. Daraku alone fits U16. Its bytes follow those of U17 and U18 in the
-//!    program region and go to the auxiliary ROM of the board.
+//! 6. Daraku fits U16 and the games of PS5 fit U1. Its bytes follow those of
+//!    the program in their region and go to the auxiliary ROM of the board.
 //!
 //! # Known unknowns
 //! U-6500 covers the raster, U-6522 the speaker, U-6530 the EEPROM and U-6533 the contacts.
@@ -37,9 +41,7 @@ use top_arcade_psikyo_sh2::{Board, Clock, Contacts, Media, Profile, Raster, Regi
 use top_core::{Exec, Execution};
 use top_state::{StateError, Stateful};
 
-const RASTER: Raster = Profile::S1945II.raster();
 const WIDTH: u16 = 320;
-const LINES: u16 = RASTER.visible_lines();
 
 const WORLD: u8 = 1;
 
@@ -61,48 +63,103 @@ pub const DIPS: DipBank = DipBank {
     }],
 };
 
-pub const EEPROM_LEN: usize = 256;
-
-/// Bytes of U17 and U18. Those of U16 follow them in the region.
-const PROGRAM_LEN: usize = 0x10_0000;
-
-pub const DRIVER: DriverInfo = DriverInfo {
-    board_id: BoardId::PsikyoSh2,
-    epoch: 2,
-    clock: Clock::new(RASTER).grid(),
-    screen: ScreenSpec {
-        width: RASTER.line_dots(),
-        height: RASTER.lines(),
-        visible: VisibleRect {
-            x: 0,
-            y: RASTER.lines() - LINES,
-            width: WIDTH,
-            height: LINES,
+/// The pads of a game with two international versions.
+const fn international(a: u8, b: u8) -> [DipSetting; 3] {
+    [
+        DipSetting {
+            key: "japan",
+            bits: 0,
         },
-        orientation: ScreenOrientation::Rot90,
-        refresh: RASTER.refresh(),
-        pixel_clock: ClockRatio::new(
-            RASTER.line_dots() as u64 * RASTER.lines() as u64 * RASTER.refresh().numerator.get(),
-            RASTER.refresh().denominator.get(),
-        ),
-    },
-    dips: &[DIPS],
-    nvram: &[NvramDecl {
-        key: "eeprom",
-        kind: NvramKind::Eeprom93c56,
-        length: EEPROM_LEN,
-        erased: 0xff,
+        DipSetting {
+            key: "international_a",
+            bits: a,
+        },
+        DipSetting {
+            key: "international_b",
+            bits: b,
+        },
+    ]
+}
+
+pub const GUNBIRD2_DIPS: DipBank = DipBank {
+    switches: &[DipSwitch {
+        key: "psikyo_region",
+        mask: 3,
+        default: 2,
+        settings: &international(1, 2),
     }],
 };
 
-/// The same board in a cabinet with an upright monitor.
-pub const LANDSCAPE: DriverInfo = DriverInfo {
-    screen: ScreenSpec {
-        orientation: ScreenOrientation::Rot0,
-        ..DRIVER.screen
-    },
-    ..DRIVER
+pub const S1945III_DIPS: DipBank = DipBank {
+    switches: &[DipSwitch {
+        key: "psikyo_region",
+        mask: 3,
+        default: 1,
+        settings: &international(2, 1),
+    }],
 };
+
+pub const EEPROM_LEN: usize = 256;
+
+/// Bytes of the two program ROMs. Those of the auxiliary one follow them in
+/// the region.
+const PROGRAM_LEN: usize = 0x10_0000;
+
+const fn driver(
+    raster: Raster,
+    orientation: ScreenOrientation,
+    dips: &'static [DipBank],
+) -> DriverInfo {
+    let refresh = raster.refresh();
+    DriverInfo {
+        board_id: BoardId::PsikyoSh2,
+        epoch: 2,
+        clock: Clock::new(raster).grid(),
+        screen: ScreenSpec {
+            width: raster.line_dots(),
+            height: raster.lines(),
+            visible: VisibleRect {
+                x: 0,
+                y: raster.lines() - raster.visible_lines(),
+                width: WIDTH,
+                height: raster.visible_lines(),
+            },
+            orientation,
+            refresh,
+            pixel_clock: ClockRatio::new(
+                raster.line_dots() as u64 * raster.lines() as u64 * refresh.numerator.get(),
+                refresh.denominator.get(),
+            ),
+        },
+        dips,
+        nvram: &[NvramDecl {
+            key: "eeprom",
+            kind: NvramKind::Eeprom93c56,
+            length: EEPROM_LEN,
+            erased: 0xff,
+        }],
+    }
+}
+
+pub const DRIVER: DriverInfo = driver(Raster::Single224, ScreenOrientation::Rot90, &[DIPS]);
+
+/// The same board in a cabinet with an upright monitor.
+pub const LANDSCAPE: DriverInfo = driver(Raster::Single224, ScreenOrientation::Rot0, &[DIPS]);
+
+pub const GUNBIRD2_DRIVER: DriverInfo = driver(
+    Raster::Single224,
+    ScreenOrientation::Rot90,
+    &[GUNBIRD2_DIPS],
+);
+
+/// Strikers 1945 III, and the games of Psikyo on PS5V2.
+pub const S1945III_DRIVER: DriverInfo = driver(
+    Raster::Single224,
+    ScreenOrientation::Rot90,
+    &[S1945III_DIPS],
+);
+
+pub const TGM2_DRIVER: DriverInfo = driver(Raster::Single240, ScreenOrientation::Rot0, &[]);
 
 pub const S1945II: GameDef = GameDef {
     title: "Strikers 1945 II",
@@ -138,6 +195,48 @@ pub const SBOMBERA: GameDef = GameDef {
     title: "Space Bomber",
     driver: &DRIVER,
     set: &sets::SBOMBERA,
+};
+
+pub const GUNBIRD2: GameDef = GameDef {
+    title: "Gunbird 2",
+    driver: &GUNBIRD2_DRIVER,
+    set: &sets::GUNBIRD2,
+};
+
+pub const GUNBIRD2A: GameDef = GameDef {
+    title: "Gunbird 2 (set 2)",
+    driver: &GUNBIRD2_DRIVER,
+    set: &sets::GUNBIRD2A,
+};
+
+pub const S1945III: GameDef = GameDef {
+    title: "Strikers 1945 III",
+    driver: &S1945III_DRIVER,
+    set: &sets::S1945III,
+};
+
+pub const DRAGNBLZ: GameDef = GameDef {
+    title: "Dragon Blaze",
+    driver: &S1945III_DRIVER,
+    set: &sets::DRAGNBLZ,
+};
+
+pub const GNBARICH: GameDef = GameDef {
+    title: "Gunbarich",
+    driver: &S1945III_DRIVER,
+    set: &sets::GNBARICH,
+};
+
+pub const TGM2: GameDef = GameDef {
+    title: "Tetris: The Absolute - The Grand Master 2",
+    driver: &TGM2_DRIVER,
+    set: &sets::TGM2,
+};
+
+pub const TGM2P: GameDef = GameDef {
+    title: "Tetris: The Absolute - The Grand Master 2 Plus",
+    driver: &TGM2_DRIVER,
+    set: &sets::TGM2P,
 };
 
 /// A synthetic cabinet for tests without media. The registry does not list
@@ -180,10 +279,14 @@ const CABINET: [(u8, u32); 4] = [
 ];
 
 /// The board of a set and the buttons that its harness connects.
-fn wiring(game: &GameDef) -> (Profile, &'static [Key]) {
+pub(crate) fn wiring(game: &GameDef) -> (Profile, &'static [Key]) {
     match game.set.parent.unwrap_or(game.set.set_name) {
         "soldivid" => (Profile::S1945II, &JOYSTICK),
         "daraku" => (Profile::DARAKU, &FOUR_BUTTONS),
+        "gunbird2" | "s1945iii" => (Profile::GUNBIRD2, &JOYSTICK),
+        "dragnblz" => (Profile::DRAGNBLZ, &JOYSTICK),
+        "gnbarich" => (Profile::DRAGNBLZ, &JOYSTICK[..1]),
+        "tgm2" => (Profile::TGM2, &JOYSTICK),
         _ => (Profile::S1945II, &JOYSTICK[..2]),
     }
 }
@@ -200,9 +303,15 @@ impl Cabinet {
     pub(crate) fn new(
         game: &'static GameDef,
         regions: &LoadedRegions,
-        dips: u8,
+        dips: &[u8],
         kept: Option<&[u8]>,
     ) -> Result<Box<Self>, StateError> {
+        let region = match dips {
+            [] => Some(Region::JAPAN),
+            [pads] => Region::from_pads(*pads),
+            _ => None,
+        }
+        .ok_or(StateError::InvalidScalar)?;
         let layout = crate::REGISTRY
             .resolve(game.set)
             .map_err(|_| StateError::Identity)?;
@@ -229,24 +338,21 @@ impl Cabinet {
                 samples: get(RegionId::Samples)?,
             },
             seed,
-            if dips & WORLD == 0 {
-                Region::Japan
-            } else {
-                Region::World
-            },
+            region,
         )
         .map_err(|_| StateError::Identity)?;
+        let visible = game.driver.screen.visible;
         Ok(Box::new(Self {
             params: Parameters::new(
                 game.driver,
-                &[dips],
+                dips,
                 regions,
                 DriverConfig::PsikyoSh2(*board.config()),
             ),
             board,
             game,
             buttons,
-            pixels: vec![0; usize::from(WIDTH) * usize::from(LINES)].into(),
+            pixels: vec![0; usize::from(visible.width) * usize::from(visible.height)].into(),
         }))
     }
 

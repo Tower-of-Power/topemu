@@ -73,8 +73,12 @@ at the next cut. Three boards do. The paths of CPS-3 and of the Psikyo SH-2
 board are those of the SH-2 (`crates/top-arcade-cps3/src/lib.rs` and
 `crates/top-arcade-psikyo-sh2/src/lib.rs`, "Fast path"). On Sega System 32
 whole turns of a waiting loop of the V60 or of the Z80 pass at once
-(`crates/top-arcade-system32/src/play.rs`, guards 5 and 6). The other arcade boards
-run Exact alone and show no choice.
+(`crates/top-arcade-system32/src/play.rs`, guards 5 and 6). `Board::set_balanced`
+turns that off, as in Exact. The other guards of that file hold in both
+profiles. By guard 7 the V60 works ahead of the sound side in memory that only
+it uses, and is taken back if the sound side interrupts that work. Its off
+switch is the model, `Board::advance`. The other arcade boards run Exact alone
+and show no choice.
 
 The existing schedules keep their published tags and parameters. The
 cartridge uses `32x-play`, the CD tower uses `32xcd-play`, 3DO uses

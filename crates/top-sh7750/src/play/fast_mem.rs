@@ -909,6 +909,14 @@ pub trait FastMemoryBus: External {
     /// Step-level callers ignore this (no-op default).
     #[inline]
     fn set_access_part_offset(&mut self, _part_cycles: u64) {}
+    /// Whether the board must act before another block runs. It ends a run of
+    /// linked blocks ([`crate::play::Sh4FastBlockExecutor::linked`]). An access
+    /// that [`crate::play::CodeMemoryPolicy`] calls a device ends the run without
+    /// this. So it is for a board that can get work from any other access.
+    #[inline]
+    fn needs_board(&self) -> bool {
+        false
+    }
 }
 
 /// Zero-overhead adapter giving any plain [`External`] bus a no-op
