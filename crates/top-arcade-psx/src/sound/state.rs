@@ -281,7 +281,7 @@ impl Stateful for Sound {
         QSound::validate(&src.qsound, &())?;
         if cfg.empty() {
             // Nothing but the time moves, so the next check would fail.
-            return if *s == Registers::reset(cfg, s.tick) {
+            return if *s == Registers::reset(cfg, s.tick) && src.qsound == QSound::new() {
                 Ok(())
             } else {
                 Err(StateError::InvalidScalar)

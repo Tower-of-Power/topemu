@@ -428,6 +428,13 @@ fn a_section_without_roms_is_silent_and_only_keeps_the_time() {
         let result = Sound::validate(&bad, live.sys.config());
         assert_eq!(result, Err(StateError::InvalidScalar), "{i}");
     }
+    // The latches of the sound chip cannot move either.
+    let mut bad = good;
+    bad.qsound.write(Port::High, 1);
+    assert_eq!(
+        Sound::validate(&bad, live.sys.config()),
+        Err(StateError::InvalidScalar)
+    );
 }
 
 #[test]

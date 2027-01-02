@@ -72,7 +72,9 @@
 //! 7. The scratchpad cannot hold code: an instruction fetch from it raises
 //!    a bus error \[1]. The board enforces this.
 //! 8. Code can run from expansion regions 1 and 3. Capcom's arcade boards
-//!    have a ROM in each, and one game runs code from the ROM in region 3.
+//!    have a ROM in each, and the comparison runs code from both \[2]
+//!    (`single-source`). Star Gladiator needs it: in our own run it fetches
+//!    from `0x1fb8_286c`, and the picture stays black if that faults.
 //!
 //! # Known unknowns
 //!
@@ -83,6 +85,7 @@
 //! 1. `psx-spx`, "Memory Map" and "I/O Map",
 //!    <https://psx-spx.consoledev.net/memorymap/> and
 //!    <https://psx-spx.consoledev.net/iomap/>. Community specification.
+//! 2. `ref: mame@7713cf7196a5f412c206117ce2c0d01320e5379f:src/mame/sony/zn.cpp:624-629`.
 
 /// Size of main RAM in bytes \[1].
 pub const RAM_LEN: u32 = 0x0020_0000;
