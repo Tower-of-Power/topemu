@@ -1236,7 +1236,7 @@ pub(crate) const TOOLS: &[Tool] = &[
     .changes(Changes::Session),
     tool(
         "input.console",
-        "Trigger a cabinet or console switch action (Arcade coin1..coin4, service, test, tilt, start1, start2, or Neo Geo MVS `coin1`, `coin2`, `coin3`, `coin4`, `service`, `test`, `next_game`, `prev_game`, console buttons like `select`/`reset`/`pause`, or Atari 2600 switches like `right_difficulty_a`).",
+        "Trigger a cabinet or console switch action (Arcade coin1..coin4, service, test, tilt, start1, start2, or Neo Geo MVS `coin1`, `coin2`, `coin3`, `coin4`, `service`, `test`, `next_game`, `prev_game`, console buttons like `select`/`reset`/`pause`, or Atari 2600 and 7800 switches like `right_difficulty_a`).",
         &[
             Param::new(
                 "action",

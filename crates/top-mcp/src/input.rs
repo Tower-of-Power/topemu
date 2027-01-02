@@ -1238,37 +1238,10 @@ impl Session {
         }
 
         let layout = self.layout();
+        if layout == Layout::Atari2600 || self.machine.cut().domain == DomainId::A7800 {
+            return self.atari_switch(action, frames);
+        }
         match (layout, action) {
-            (Layout::Atari2600, "reset" | "game_reset" | "select") => {
-                let switches = self.probe(|probe| Ok(probe.a2600_view()?.riot.switches()))?;
-                // Switches are queued. A previous pulse's release may still
-                // await the first tick of this field. Carry only the latches.
-                let levels = |pressed: bool| HostEventKind::AtariSwitches {
-                    reset: pressed && action != "select",
-                    select: pressed && action == "select",
-                    color: switches.colour,
-                    difficulty_a: [switches.left_a, switches.right_a],
-                };
-                self.pulse(levels(true), levels(false), frames)
-            }
-            (
-                Layout::Atari2600,
-                "left_difficulty_a" | "left_difficulty_b" | "right_difficulty_a"
-                | "right_difficulty_b",
-            ) => {
-                let switches = self.probe(|probe| Ok(probe.a2600_view()?.riot.switches()))?;
-                let mut difficulty_a = [switches.left_a, switches.right_a];
-                difficulty_a[usize::from(action.starts_with("right"))] = action.ends_with("_a");
-                // This switch stays where it is put. The buttons are up: the
-                // release of the last pulse may still be on its way.
-                self.push(HostEventKind::AtariSwitches {
-                    reset: false,
-                    select: false,
-                    color: switches.colour,
-                    difficulty_a,
-                })?;
-                self.run(frames, None)
-            }
             (Layout::Atari5200, "start" | "pause" | "reset" | "game_reset") => {
                 let key = match action {
                     "start" => a5200::Key::Start,
@@ -1293,15 +1266,63 @@ impl Session {
                     |mask| device(DevicePath::CONSOLE, u32::try_from(mask).unwrap_or_default());
                 self.pulse(level(held | layout.button(key)?), level(held), frames)
             }
-            (_, "pause") if self.machine.cut().domain == DomainId::A7800 => self.pulse(
-                HostEventKind::AtariPause { pressed: true },
-                HostEventKind::AtariPause { pressed: false },
-                frames,
-            ),
-            _ => Err(ToolError(format!(
-                "Unsupported console action `{action}` on {}.",
-                self.info.system
-            ))),
+            _ => Err(self.unsupported_action(action)),
+        }
+    }
+
+    fn unsupported_action(&self, action: &str) -> ToolError {
+        ToolError(format!(
+            "Unsupported console action `{action}` on {}.",
+            self.info.system
+        ))
+    }
+
+    /// A switch of the console of an Atari 2600 or 7800.
+    fn atari_switch(&mut self, action: &str, frames: u64) -> Result<Outcome> {
+        // Switches are queued. A previous pulse's release may still await the
+        // first tick of this field. Carry only the latches.
+        let (color, mut difficulty_a) = if self.machine.cut().domain == DomainId::A7800 {
+            if action == "pause" {
+                return self.pulse(
+                    HostEventKind::AtariPause { pressed: true },
+                    HostEventKind::AtariPause { pressed: false },
+                    frames,
+                );
+            }
+            let difficulty_a = self
+                .machine
+                .a7800_difficulty()
+                .ok_or_else(|| ToolError::new("This Atari 7800 does not show its switches."))?;
+            // This console has no colour switch.
+            (true, difficulty_a)
+        } else {
+            let switches = self.probe(|probe| Ok(probe.a2600_view()?.riot.switches()))?;
+            (switches.colour, [switches.left_a, switches.right_a])
+        };
+        match action {
+            "reset" | "game_reset" | "select" => {
+                let levels = |pressed: bool| HostEventKind::AtariSwitches {
+                    reset: pressed && action != "select",
+                    select: pressed && action == "select",
+                    color,
+                    difficulty_a,
+                };
+                self.pulse(levels(true), levels(false), frames)
+            }
+            "left_difficulty_a" | "left_difficulty_b" | "right_difficulty_a"
+            | "right_difficulty_b" => {
+                difficulty_a[usize::from(action.starts_with("right"))] = action.ends_with("_a");
+                // This switch stays where it is put. The buttons are up: the
+                // release of the last pulse may still be on its way.
+                self.push(HostEventKind::AtariSwitches {
+                    reset: false,
+                    select: false,
+                    color,
+                    difficulty_a,
+                })?;
+                self.run(frames, None)
+            }
+            _ => Err(self.unsupported_action(action)),
         }
     }
 }
