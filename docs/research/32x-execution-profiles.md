@@ -68,7 +68,7 @@ The Accepted decision covers cadence. These three rules are Approximate.
 Keep both systems at the Exact-only declaration under ADR-0076 and retain
 the old cooperative identity for replay.
 
-* **SDRAM.** `PlayState::immediate_sdram` and `Sh7604::play_memory` bypass
+* **SDRAM.** `play::immediate_sdram` and `Sh7604::play_memory` bypass
   `PlayPort::admit`. A direct read samples immediately, a write changes
   memory immediately and a miss captures a whole line before paying 12 SH
   clocks. Serial `pair_timing` charges a direct read 12 clocks, a write

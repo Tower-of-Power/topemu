@@ -361,6 +361,13 @@ pub trait Machine {
         None
     }
 
+    /// The difficulty switches of an Atari 7800, left then right, true in
+    /// position A. `None` on other machines. `SWCHB` is not the source: it
+    /// shows the output latch on the pins that the game drives.
+    fn a7800_difficulty(&self) -> Option<[bool; 2]> {
+        None
+    }
+
     /// Run to the end of the current field, or to a stop before it.
     ///
     /// # Errors

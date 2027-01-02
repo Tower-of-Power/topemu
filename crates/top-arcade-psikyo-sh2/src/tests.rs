@@ -340,14 +340,9 @@ fn only_a_modelled_board_with_fitting_roms_is_accepted() {
         Board::new(profile, media, &[0; 256], Region::JAPAN).err()
     };
     assert_eq!(build(Profile::S1945II, 1 << 20, 1 << 20), None);
-    // The harness of G-Taste has no model yet, nor has the PS4 board.
-    for (board, raster, harness) in [
-        (BoardKind::Ps5V2, Raster::Single224, Harness::MahjongEncoder),
-        (BoardKind::Ps4, Raster::Dual224, Harness::MahjongMatrix),
-    ] {
-        let other = Profile::new(board, raster, harness).unwrap();
-        assert_eq!(build(other, 1 << 20, 0), Some(BoardError::Profile));
-    }
+    // The PS4 board has no model yet.
+    let other = Profile::new(BoardKind::Ps4, Raster::Dual224, Harness::MahjongMatrix).unwrap();
+    assert_eq!(build(other, 1 << 20, 0), Some(BoardError::Profile));
     assert_eq!(
         build(Profile::S1945II, 1 << 19, 0),
         Some(BoardError::Program)
@@ -356,7 +351,12 @@ fn only_a_modelled_board_with_fitting_roms_is_accepted() {
         build(Profile::S1945II, 1 << 20, (1 << 20) + 1),
         Some(BoardError::Auxiliary)
     );
-    for profile in [Profile::GUNBIRD2, Profile::DRAGNBLZ, Profile::TGM2] {
+    for profile in [
+        Profile::GUNBIRD2,
+        Profile::DRAGNBLZ,
+        Profile::MJGTASTE,
+        Profile::TGM2,
+    ] {
         assert_eq!(build(profile, 1 << 20, 1 << 19), None);
         assert_eq!(
             build(profile, 1 << 20, (1 << 19) + 1),
@@ -1039,6 +1039,11 @@ fn a_state_has_only_the_contacts_of_its_harness() {
         (Profile::GUNBIRD2, button_3 | diagonal, daraku_4),
         (Profile::DARAKU, daraku_4 | diagonal, button_3),
         (Profile::TGM2, button_3 | Contacts::LEFT[1], diagonal),
+        (
+            Profile::MJGTASTE,
+            Contacts::panel(0x10_0005),
+            1 << 27 | 1 << 31,
+        ),
     ] {
         let mut p = Program::on(profile);
         p.sleep();

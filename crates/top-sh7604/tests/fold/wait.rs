@@ -225,6 +225,14 @@ const REFUSED: &[Case] = &[
         skips: false,
         ..CASE
     },
+    Case {
+        name: "a push puts the counter where the pass reads it",
+        // MOV.L @R13,R2 / ADD #1,R2 / MOV R13,R1 / ADD #4,R1 /
+        // MOV.L R2,@-R1 / MOV.L @R1,R0 / TST #128,R0
+        body: &[0x62d2, 0x7201, 0x61d3, 0x7104, 0x2126, 0x6012, 0xc880],
+        skips: false,
+        ..CASE
+    },
 ];
 
 /// The program of a case, `lead` words into the memory of the board:

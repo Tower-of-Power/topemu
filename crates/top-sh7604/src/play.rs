@@ -16,7 +16,7 @@
 use super::{Action, CycleKind, Operand, Sh7604, Size, cache};
 use crate::decode::{class, classes, decode};
 use crate::isa::Load;
-use top_state::{pod_enum, pod_struct};
+use top_state::{MemBlock, pod_enum, pod_struct};
 
 const TICK: u64 = top_time::SH2_TICKS as u64;
 
@@ -31,7 +31,43 @@ pub enum Admission {
     Denied,
 }
 
+/// Memory that a CPU may use inside a stretch without asking the port.
+///
+/// An access here equals the port's own path for the same address in every
+/// result, and has no other effect: nothing waits, answers or changes except
+/// the bytes. What a board leaves out is always correct. Such an access ends
+/// the stretch and the turn loop performs it.
+pub struct Direct<'a> {
+    pub ram: Option<Ram<'a>>,
+    pub rom: &'a [Rom<'a>],
+}
+
+/// Read and write memory. An access through the cache-through area or with the
+/// cache off takes no clock, like [`PlayPort::sdram`].
+pub struct Ram<'a> {
+    /// Physical address of the first byte (bits 28 to 0).
+    pub base: u32,
+    pub block: &'a mut MemBlock,
+    /// Clocks of one line fill.
+    pub fill: u8,
+}
+
+/// Read only memory. A write here ends the stretch.
+pub struct Rom<'a> {
+    /// Physical address of the first byte (bits 28 to 0).
+    pub base: u32,
+    pub bytes: &'a [u8],
+    /// Clocks of one word without the cache. A longword is two words.
+    pub word: u8,
+    /// Clocks of one line fill: its eight words and its tail.
+    pub fill: u8,
+}
+
 pub trait PlayPort {
+    /// Clocks that a CPU runs before it offers the turn to its peer. At most
+    /// 255: the clocks left are one saved byte. A change needs a new identity
+    /// of the board's schedule.
+    const STRETCH: u16 = 10;
     const OBSERVED: bool;
     const PRO_CART: bool = false;
     /// Whether [`Self::accessed`] does anything.
@@ -52,10 +88,18 @@ pub trait PlayPort {
     fn accessed(&mut self, _op: Operand, _data: u32, _at: u64) {}
     fn interrupt(&mut self, at: u64) -> u8;
     /// The last edge at which [`Self::interrupt`] must still answer as it
-    /// just did, if this CPU makes no bus access until then. An edge in the
-    /// past promises nothing.
+    /// just did, if this CPU accesses only its cache and [`Self::direct`]
+    /// until then. An edge in the past promises nothing.
     fn quiet_until(&self) -> u64 {
         0
+    }
+    /// What a stretch may use without this port. Asked at the start of each
+    /// stretch and valid until it ends.
+    fn direct(&mut self) -> Direct<'_> {
+        Direct {
+            ram: None,
+            rom: &[],
+        }
     }
     fn acknowledge_reset(&mut self);
     fn requests(&self) -> [bool; 2];
@@ -118,9 +162,9 @@ pub struct PlayState {
     line: [u32; 4],
     owed: u8,
     peer: u8,
-    // Keep the 50-clock phase across cuts and forced syncs. At an SH
-    // endpoint the MD already waits at the outer target, so expiry can
-    // only reload the counter. Only the peer can need a handoff here.
+    // Once the clocks to the next offer to the MD. At an SH endpoint the MD
+    // already waits at the outer target, so nothing could follow from it.
+    // Zero since then. A state saved before may hold up to 50.
     md: u8,
     dma: u8,
     unit: u8,
@@ -142,7 +186,8 @@ impl PlayState {
         // Power-on reset reads PC from 0, then SP from 4 (reset table in the
         // crate header).
         phase: Phase::ResetPc,
-        // No bus access is in progress. `begin` writes these before use.
+        // No bus access is in progress. `begin` writes these before use, and
+        // each access restores them at its end.
         resume: Phase::ResetPc,
         beat: Beat::Start,
         op: None,
@@ -152,8 +197,8 @@ impl PlayState {
         line: [0; 4],
         // No paid clocks remain from a cut.
         owed: 0,
-        // Expired turn counters: the first charged step offers the peer, then
-        // reloads 10 and 50 clocks. A scheduling choice, not chip state.
+        // Expired turn counter: the first charged step offers the peer, then
+        // reloads `PlayPort::STRETCH`. A scheduling choice, not chip state.
         peer: 0,
         md: 0,
         // A DMA pass starts at channel 0, unit 0.
@@ -204,22 +249,6 @@ impl PlayState {
     pub fn split_word(&self) -> bool {
         self.op.is_some_and(|op| op.size == Size::Long) && self.index == 1
     }
-    // An uncached SDRAM operand neither charges clocks nor yields to the peer.
-    // Complete it here, retaining exactly the same continuation and operand
-    // latches as begin + finish_play_access, including for a store.
-    #[inline]
-    fn immediate_sdram(&mut self, port: &mut impl PlayPort, op: Operand, at: u64) -> Option<u32> {
-        if op.address.wrapping_sub(0x2600_0000) >= 0x4_0000 {
-            return None;
-        }
-        let address = op.address & 0x1fff_ffff & !(op.size as u32 - 1);
-        self.resume = Phase::Execute;
-        self.value = 0;
-        self.index = 0;
-        self.fill = None;
-        Some(port.sdram(Operand { address, ..op }, at, false))
-    }
-
     fn begin(&mut self, op: Operand, resume: Phase) {
         self.op = Some(op);
         self.phase = Phase::Memory;
@@ -229,6 +258,17 @@ impl PlayState {
         self.index = 0;
         self.fill = None;
     }
+}
+
+// An uncached SDRAM operand neither charges clocks nor yields to the peer.
+// Complete it here, with the result of `begin` and `finish_play_access`.
+#[inline]
+fn immediate_sdram(port: &mut impl PlayPort, op: Operand, at: u64) -> Option<u32> {
+    if op.address.wrapping_sub(0x2600_0000) >= 0x4_0000 {
+        return None;
+    }
+    let address = op.address & 0x1fff_ffff & !(op.size as u32 - 1);
+    Some(port.sdram(Operand { address, ..op }, at, false))
 }
 
 impl Default for PlayState {
@@ -314,20 +354,19 @@ impl Sh7604 {
     // Paid clocks can cross a public cut. Deliver the entire step once,
     // before sampling its effect. No periodic offer inside a multi-clock step.
     #[inline]
-    fn play_charge(&mut self, p: &mut PlayState, n: u8, until: u64) -> bool {
+    fn play_charge<P: PlayPort>(&mut self, p: &mut PlayState, n: u8, until: u64) -> bool {
         self.s.now += u64::from(n) * TICK;
         if self.s.now >= until {
             p.owed = n;
             return true;
         }
-        self.endpoint(p, n)
+        self.endpoint::<P>(p, n)
     }
     #[inline]
-    fn endpoint(&mut self, p: &mut PlayState, n: u8) -> bool {
-        self.s.peripherals.play_step(n);
+    fn endpoint<P: PlayPort>(&mut self, p: &mut PlayState, n: u8) -> bool {
+        self.s.peripherals.play_step(u16::from(n));
         let offer = p.peer <= n;
-        p.peer = if offer { 10 } else { p.peer - n };
-        p.md = if p.md <= n { 50 } else { p.md - n };
+        p.peer = if offer { P::STRETCH as u8 } else { p.peer - n };
         offer
     }
 
@@ -340,6 +379,7 @@ impl Sh7604 {
         pc: u32,
     ) {
         let s = &mut self.s;
+        s.clear_operands();
         s.stack_sr = s.regs.sr;
         s.stack_pc = pc;
         s.slot = None;
@@ -370,6 +410,7 @@ impl Sh7604 {
         until: u64,
         released: bool,
     ) -> u64 {
+        const { assert!(P::STRETCH != 0 && P::STRETCH <= u8::MAX as u16) }
         debug_assert!(!self.fetch_masked(), "see `play_line`");
         if !released {
             *hint = FetchLine::NONE;
@@ -391,7 +432,7 @@ impl Sh7604 {
         }
         if p.owed != 0 {
             let n = core::mem::take(&mut p.owed);
-            if self.endpoint(p, n) && self.s.now > start {
+            if self.endpoint::<P>(p, n) && self.s.now > start {
                 return self.s.now;
             }
         }
@@ -418,31 +459,38 @@ impl Sh7604 {
                             continue;
                         }
                         let mask = (s.regs.sr >> 4) as u8 & 15;
-                        // Code outside the cached region would leave the run at once.
+                        // Code in the other areas would leave at once.
                         if !P::OBSERVED
-                            && s.regs.pc >> 29 == 0
-                            && s.cache.ccr & 1 != 0
+                            && s.regs.pc >> 29 <= 1
                             && (level == 0 || level != 14 && level <= mask)
                             && !s.peripherals.dma.play_enabled()
                             && !s.peripherals.play_interrupts_enabled()
                         {
-                            let samples = port.quiet_until().saturating_sub(s.now) / TICK + 1;
-                            let cut = (until - 1).saturating_sub(s.now) / TICK;
+                            let sample = port.quiet_until().max(s.now).saturating_add(TICK);
+                            let room = sample.min(until - 1).saturating_sub(s.now);
                             let offer = u64::from(p.peer.saturating_sub(1));
-                            let limit = samples.min(cut).min(offer) as u8;
+                            // Most offers come first. They need no division.
+                            let limit = if room >= offer * TICK {
+                                offer as u16
+                            } else {
+                                (room / TICK) as u16
+                            };
                             if limit != 0 {
                                 let first = s.now;
-                                let (issued, phase) = self.quiet_run(&mut line, limit);
-                                self.settle_run(p, issued);
-                                if issued > 1 {
-                                    let last = first + u64::from(issued - 1) * TICK;
+                                let run = self.stretch(port.direct(), &mut line, limit);
+                                debug_assert!(run.clocks <= limit);
+                                self.s.now += u64::from(run.clocks) * TICK;
+                                self.s.peripherals.play_step(run.clocks);
+                                p.peer -= run.clocks as u8;
+                                if run.issue != 0 {
+                                    let last = first + u64::from(run.issue) * TICK;
                                     let same = port.interrupt(last);
-                                    debug_assert_eq!(same, level, "a quiet run was not quiet");
+                                    debug_assert_eq!(same, level, "the level moved in a stretch");
                                 }
-                                if issued > 1 || phase == Phase::Issue {
+                                if run.issue != 0 || run.phase == Phase::Issue {
                                     port.release_pwm();
                                 }
-                                p.phase = phase;
+                                p.phase = run.phase;
                                 continue;
                             }
                         }
@@ -454,7 +502,7 @@ impl Sh7604 {
                             p.owed = 1;
                             break;
                         }
-                        if self.endpoint(p, 1) {
+                        if self.endpoint::<P>(p, 1) {
                             break;
                         }
                     }
@@ -484,7 +532,7 @@ impl Sh7604 {
                                 kind: CycleKind::Fetch,
                                 ..read(pc, Size::Word)
                             };
-                            let Some(value) = p.immediate_sdram(port, fetch, s.now) else {
+                            let Some(value) = immediate_sdram(port, fetch, s.now) else {
                                 p.begin(fetch, Phase::Execute);
                                 continue;
                             };
@@ -533,9 +581,7 @@ impl Sh7604 {
                                     cache::get(&self.data, cache::index(way, addr), operand.size);
                                 s.play_operand(port, self.config.master, operand, value);
                                 value
-                            } else if let Some(value) = p.immediate_sdram(port, operand, s.now) {
-                                s.values[0] = value;
-                                s.operand = 1;
+                            } else if let Some(value) = immediate_sdram(port, operand, s.now) {
                                 s.play_operand(port, self.config.master, operand, value);
                                 value
                             } else {
@@ -550,12 +596,10 @@ impl Sh7604 {
                     } else if kind & class::STORE != 0 {
                         if s.operand == 0 {
                             let operand = s.regs.store_operand(op, s.word);
-                            let Some(value) = p.immediate_sdram(port, operand, s.now) else {
+                            let Some(value) = immediate_sdram(port, operand, s.now) else {
                                 p.begin(operand, Phase::Execute);
                                 continue;
                             };
-                            s.values[0] = value;
-                            s.operand = 1;
                             s.play_operand(port, self.config.master, operand, value);
                         }
                         s.regs.pc = s.slot.take().unwrap_or(pc.wrapping_add(2));
@@ -586,6 +630,7 @@ impl Sh7604 {
                             }
                         }
                     }
+                    s.clear_operands();
                     s.irq_defer = kind & class::SYSTEM_TRANSFER != 0;
                     self.retired = self.retired.wrapping_add(1);
                     if P::OBSERVED && !asleep {
@@ -662,6 +707,16 @@ impl Sh7604 {
 }
 
 impl super::Scalars {
+    /// An instruction leaves no completed operand behind, so the state after
+    /// it does not depend on the path of its accesses.
+    #[inline]
+    fn clear_operands(&mut self) {
+        if self.operand != 0 {
+            self.operand = 0;
+            self.values = [0; 2];
+        }
+    }
+
     fn play_operand<P: PlayPort>(&self, port: &mut P, master: u8, op: Operand, value: u32) {
         if P::OBSERVED && P::SH2_TRACE {
             port.sh2_trace(master, || self.trace_operand(master, self.now, op, value));
@@ -701,9 +756,15 @@ impl Sh7604 {
             port.accessed(op, data, s.now);
         }
         p.phase = p.resume;
+        // Back to the latches of a turn without an access, so that a saved
+        // state does not tell which path the last one took.
+        p.resume = Phase::ResetPc;
+        p.value = 0;
         p.index = 0;
-        p.fill = None;
         p.beat = Beat::Start;
+        if p.fill.take().is_some() {
+            p.line = [0; 4];
+        }
         match p.phase {
             Phase::Execute if op.kind == CycleKind::Fetch => s.word = value as u16,
             Phase::Execute => {
@@ -711,7 +772,9 @@ impl Sh7604 {
                 s.operand += 1;
             }
             Phase::Read | Phase::Write => {
-                p.value = value;
+                if p.phase == Phase::Write {
+                    p.value = value;
+                }
                 p.unit += 1;
                 if s.peripherals.dma.play_complete(p.dma, p.unit) {
                     p.dma += 1;
@@ -782,8 +845,8 @@ impl Sh7604 {
                                 Some(cache::get(&self.data, index, op.size))
                             }
                         } else {
-                            if !write && c.ccr & if addr == self.s.regs.pc { 2 } else { 4 } == 0 {
-                                p.fill = Some(c.play_victim(addr) as u8);
+                            if !write && let Some(way) = c.play_replaces(addr, self.s.regs.pc) {
+                                p.fill = Some(way as u8);
                             }
                             None
                         }
@@ -831,7 +894,7 @@ impl Sh7604 {
                 if p.fill.is_some() {
                     p.line = port.capture(physical & !15);
                     p.beat = Beat::Filled;
-                    return self.play_charge(p, 12, until);
+                    return self.play_charge::<P>(p, 12, until);
                 }
                 let value = port.sdram(
                     Operand {
@@ -913,30 +976,25 @@ impl Sh7604 {
                 Admission::RetryBoth => {
                     p.beat = Beat::Waiting;
                     p.peer = 0;
-                    p.md = 0;
-                    return self.play_charge(p, 1, until);
+                    return self.play_charge::<P>(p, 1, until);
                 }
-                Admission::RetryMd => {
-                    p.md = 0;
-                    return self.play_charge(p, 1, until);
-                }
+                Admission::RetryMd => return self.play_charge::<P>(p, 1, until),
                 Admission::PaletteEntry => {
                     p.beat = Beat::Palette;
-                    return self.play_charge(p, 1, until);
+                    return self.play_charge::<P>(p, 1, until);
                 }
                 Admission::Word(n) => {
                     p.beat = Beat::Effect;
                     if comm && write {
                         p.peer = 0;
-                        p.md = 0;
                     }
                     if n != 0 {
-                        return self.play_charge(p, n, until);
+                        return self.play_charge::<P>(p, n, until);
                     }
                 }
                 Admission::InvalidCartridge => {
                     p.beat = Beat::Waiting;
-                    return self.play_charge(p, 2, until);
+                    return self.play_charge::<P>(p, 2, until);
                 }
                 Admission::Denied => denied = true,
             }
@@ -963,14 +1021,13 @@ impl Sh7604 {
         if p.fill.is_some() && p.index == 8 {
             p.beat = Beat::Filled;
             let tail = port.external_fill_tail(word.address);
-            return tail != 0 && self.play_charge(p, tail, until);
+            return tail != 0 && self.play_charge::<P>(p, tail, until);
         }
         if p.fill.is_none() && (op.size != Size::Long || p.index == 2) {
             self.finish_play_access(p, port, p.value);
         }
         if comm && !write {
-            p.peer = 10;
-            p.md = 50;
+            p.peer = P::STRETCH as u8;
             return true;
         }
         false
@@ -993,8 +1050,8 @@ impl PlayState {
     }
 }
 
-#[path = "play_quiet.rs"]
-mod quiet;
+#[path = "play_stretch.rs"]
+mod stretch;
 
 #[cfg(test)]
 #[path = "play_tests.rs"]

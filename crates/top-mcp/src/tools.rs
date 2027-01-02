@@ -1201,7 +1201,7 @@ pub(crate) const TOOLS: &[Tool] = &[
     .changes(Changes::Session),
     tool(
         "input.key",
-        "Press, release, or tap one Odyssey² keyboard key, Atari 2600 keypad key, CX52/ColecoVision/Intellivision keypad key, or MAME keyboard/digital binding without changing the other held controls.",
+        "Press, release, or tap one Odyssey² keyboard key, Atari 2600 keypad key, CX52/ColecoVision/Intellivision keypad key, arcade Mahjong key, or MAME keyboard/digital binding without changing the other held controls.",
         &[
             Param::new(
                 "key",
@@ -1236,7 +1236,7 @@ pub(crate) const TOOLS: &[Tool] = &[
     .changes(Changes::Session),
     tool(
         "input.console",
-        "Trigger a cabinet or console switch action (Arcade coin1..coin4, service, test, tilt, start1, start2, or Neo Geo MVS `coin1`, `coin2`, `coin3`, `coin4`, `service`, `test`, `next_game`, `prev_game`, console buttons like `select`/`reset`/`pause`, or Atari 2600 switches like `right_difficulty_a`).",
+        "Trigger a cabinet or console switch action (Arcade coin1..coin4, service, test, tilt, start1, start2, or Neo Geo MVS `coin1`, `coin2`, `coin3`, `coin4`, `service`, `test`, `next_game`, `prev_game`, console buttons like `select`/`reset`/`pause`, or Atari 2600 and 7800 switches like `right_difficulty_a`).",
         &[
             Param::new(
                 "action",

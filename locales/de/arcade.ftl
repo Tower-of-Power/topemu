@@ -562,6 +562,13 @@ option-arcade-psikyo-region-japan = Japan
 option-arcade-psikyo-region-international-a = International A
 # Context: The board is set for international version B. Room: 20 characters.
 option-arcade-psikyo-region-international-b = International B
+# Context: The cabinet of the arcade game Mahjong G-Taste: with a Mahjong panel or a joystick. Room: 28 characters.
+option-arcade-mjgtaste-controls = G-Taste-Steuerung
+    .help = Automat von Mahjong G-Taste ab dem nächsten Start. Für den Joystick auch InputKey unter Game Setting im Testmenü des Spiels auf Joy-Stick stellen.
+# Context: The cabinet has a panel with one key for each Mahjong tile. Room: 20 characters.
+option-arcade-mjgtaste-controls-panel = Mahjong-Pult
+# Context: The cabinet has a joystick and one button. Room: 20 characters.
+option-arcade-mjgtaste-controls-joystick = Joystick
 # Context: Switch 2 of a Capcom ZN-1 board: starts the test menu of its BIOS. Room: 28 characters.
 option-arcade-zn1-sw2 = ZN-1-Testmodus
     .help = Beim nächsten Start das Testmenü der Platine öffnen.

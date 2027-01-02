@@ -37,5 +37,6 @@ The PS3-V1 recipes keep complete members at their sockets. The first 32 MiB of g
 Sol Divide have no chips and read 0, as in the comparison. The bus of a real board may
 return another value there. The PS5 recipes fill every socket, and their data ROM of 512 KiB
 is not repeated above its end. The PS5V2 recipes keep the empty graphics sockets of each
-game as holes that read 0. Their sample ROMs of 2 MiB are not repeated. The PS4 boards have
+game as holes that read 0. G-Taste has graphics only from 4 to 20 MiB. Their sample ROMs of
+2 MiB are not repeated. The PS4 boards have
 no driver yet. Preserve their holes and declared aliases, and keep invalid accesses bounded.

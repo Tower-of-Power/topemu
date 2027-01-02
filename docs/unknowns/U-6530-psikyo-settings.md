@@ -37,5 +37,6 @@ hashes and visible errors.
 
 The driver of PS3-V1, PS5 and PS5V2 starts from the factory image of the set when no EEPROM
 was kept, and from the kept 256 bytes afterwards. The factory image is never changed. No image
-of Sol Divide is published, so its first start uses zeros, as the comparison does. The
-driver checks only the length. The guest decides validity.
+of Sol Divide is published, so its first start uses zeros, as the comparison does. G-Taste
+uses its published image as a whole and gets no settings from the emulator. The driver
+checks only the length. The guest decides validity.

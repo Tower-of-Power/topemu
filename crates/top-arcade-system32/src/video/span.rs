@@ -20,8 +20,8 @@
 //! Every plane is linear in the dot, zoomed or not, so two positions of the
 //! model give its start and step. Priorities are fixed within a span. The
 //! planes are laid from the lowest to the highest, which leaves the best
-//! two for the mixer. Whether two planes can blend is fixed too, so most
-//! dots take the colour of one pixel ([`Paint`]).
+//! two for the mixer. The palette windows, the fades and the pairs that
+//! blend are fixed too, so [`Paint`] works them out once.
 
 use super::mixer::{BACK, EMPTY, Paint};
 use super::{HEIGHT, Video, WIDTH};
@@ -240,10 +240,10 @@ impl Video {
                 continue;
             }
             for ((top, next), &index) in top.iter_mut().zip(&mut next).zip(&*line) {
-                let dot = pack(plane, index);
-                let shows = index != NONE;
-                *next = if shows { *top } else { *next };
-                *top = if shows { dot } else { *top };
+                // All ones if the plane shows, so that no store is conditional.
+                let shows = u32::from(index == NONE).wrapping_sub(1);
+                *next ^= (*next ^ *top) & shows;
+                *top ^= (*top ^ pack(plane, index)) & shows;
             }
         }
         let objects = self.object_row(y);

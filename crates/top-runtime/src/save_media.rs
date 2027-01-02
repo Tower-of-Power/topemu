@@ -64,6 +64,8 @@ const RETRY: Duration = Duration::from_secs(1);
 
 mod overlay;
 
+pub(crate) use overlay::read_family_overlay;
+
 type Digest = [u8; 32];
 
 fn digest(bytes: &[u8]) -> Digest {
