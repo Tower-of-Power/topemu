@@ -685,6 +685,24 @@ impl PlaySh4Subject {
         }
     }
 
+    /// Runs the next instruction in its exact parts, or returns `None` if the
+    /// budget has no room for it.
+    fn exact_parts(&mut self, cycles: u64, instructions: u32) -> Option<Event> {
+        let (cost, count) = predict_exact_step_cost(&self.chip, &self.bus);
+        if cost > cycles || count > instructions {
+            return None;
+        }
+        self.bus.block_cycle_offset = 0;
+        loop {
+            let (event, _) =
+                self.engine
+                    .step_part_with_policy(&mut self.chip, &mut self.bus, &TestMemoryPolicy);
+            if event.is_some() {
+                return event;
+            }
+        }
+    }
+
     fn with_mutant(mut self, mutant: PlayMutant) -> Self {
         self.mutant = mutant;
         if let Some(twin) = &mut self.twin {
@@ -831,7 +849,32 @@ impl LockstepSubject for PlaySh4Subject {
             }
 
             if step.outcome.cycles_consumed == 0 {
-                break;
+                // As on a board, the exact parts run what a block leaves, if
+                // it fits. Exact has the same rule.
+                let Some(event) = self.exact_parts(remaining_cycles, remaining_insns) else {
+                    break;
+                };
+                let used = u64::from(self.chip.cpu.clocks());
+                match event {
+                    Event::Executed | Event::Slept => remaining_insns -= 1,
+                    Event::ExecutedPair => remaining_insns -= 2,
+                    Event::Exception(exc) | Event::Blocked(exc) => {
+                        if self.mutant != PlayMutant::DropException {
+                            let fault_address = is_address_or_tlb_exception(exc)
+                                .then_some(u64::from(self.chip.cpu.tea));
+                            exceptions.push(ExceptionEvent {
+                                cycle: self.cycles,
+                                vector: exc.code(),
+                                fault_address,
+                            });
+                        }
+                        remaining_insns -= 1;
+                    }
+                    Event::Asleep | Event::Unimplemented(_) => break,
+                }
+                self.cycles += used;
+                remaining_cycles -= used;
+                continue;
             }
             self.cycles += step.outcome.cycles_consumed;
             remaining_cycles -= step.outcome.cycles_consumed;
@@ -1953,6 +1996,36 @@ fn a_block_ends_before_two_accesses_that_can_reach_a_device() {
             assert_eq!(chip.cpu.regs.macl, 21);
             assert_eq!(chip, exact);
             assert_eq!(bus.bus_log, exact_bus.bus_log);
+        }
+    }
+}
+
+#[test]
+fn lockstep_two_accesses_in_one_instruction_on_a_device() {
+    let start_pc = P1_BASE + 0x1000;
+    let ram_word = P1_BASE + 0x8000;
+    let mmio_word = 0xA05F_0010_u32;
+
+    for program in [
+        [mac_l(4, 5), nop(), add_imm(0, 1), bra(-2), nop()],
+        [bra(0), mac_l(4, 5), add_imm(0, 1), bra(-2), nop()],
+    ] {
+        for (first, second) in [(mmio_word, ram_word), (ram_word, mmio_word)] {
+            let mut bus = Sh4TestBus::new();
+            bus.write_words_phys(RAM_BASE + 0x1000, &program);
+            bus.write_u32_phys(RAM_BASE + 0x8000, 3);
+            bus.mmio[0x10..0x14].copy_from_slice(&7_u32.to_le_bytes());
+            let mut chip = fresh_chip(start_pc, P1_BASE + 0x2000);
+            chip.cpu.regs.r[5] = first;
+            chip.cpu.regs.r[4] = second;
+
+            let mut harness = make_harness(&chip, bus, Sh4PlayConfig::new());
+            harness
+                .run_script(&[LockstepStep::new(20, 16), LockstepStep::new(20, 16)])
+                .expect("an access pair on a device must lockstep");
+            assert_eq!(harness.exact().chip, harness.play().chip);
+            assert_eq!(harness.play().chip.cpu.regs.macl, 21);
+            assert_eq!(harness.play().chip.cpu.regs.r[0], 1);
         }
     }
 }
