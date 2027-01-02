@@ -224,7 +224,8 @@ impl DcBlockRunner {
                         let mut executor = self
                             .engine
                             .bind_fast(&mut machine.chip, &mut bus, policy)
-                            .linked();
+                            .linked()
+                            .exact_access_pairs();
                         match self.driver.step(&mut executor, budget) {
                             Ok(step) => step,
                             Err(err) => {
