@@ -3,9 +3,8 @@
 //!
 //! ## Used in
 //!
-//! Moon Patrol, 10-Yard Fight, Traverse USA and Shot Rider. The other games
-//! around the M52 have different video boards and will share this main board.
-//! The research note and the plan are in `docs/research/irem-m52/`.
+//! Moon Patrol, Alpha One, 10-Yard Fight, Traverse USA, Shot Rider and Tropical
+//! Angel. The research note and the plan are in `docs/research/irem-m52/`.
 //!
 //! ## Overview
 //!
@@ -17,7 +16,7 @@
 //! ## Register / port map
 //!
 //! `map.rs` has the common part. Each video board has its own: see `m52.rs`,
-//! `m58.rs` and `travrusa.rs`.
+//! `m57.rs`, `m58.rs` and `travrusa.rs`.
 //!
 //! ## Behaviour and quirks
 //!
@@ -47,8 +46,8 @@
 //! ## References
 //!
 //! - \[1] MAME `f34f02505e32c1993c6a782b6814232cbfc74e36`,
-//!   `src/mame/irem/m52.cpp:929-965`, `m58.cpp:548-571`,
-//!   `travrusa.cpp:700-750`.
+//!   `src/mame/irem/m52.cpp:929-965`, `m57.cpp:533-558`,
+//!   `m58.cpp:548-571`, `travrusa.cpp:700-750`.
 
 #![no_std]
 #![forbid(unsafe_code)]
@@ -59,6 +58,7 @@ extern crate alloc;
 mod bus;
 mod colour;
 mod m52;
+mod m57;
 mod m58;
 mod map;
 pub mod sound;
@@ -66,7 +66,11 @@ mod state;
 mod travrusa;
 
 #[cfg(test)]
+mod alpha_tests;
+#[cfg(test)]
 mod board_tests;
+#[cfg(test)]
+mod m57_tests;
 #[cfg(test)]
 mod m58_tests;
 #[cfg(test)]
@@ -103,6 +107,10 @@ pub enum Video {
     ShotRider = 3,
     /// Shot Rider on the hardware of Traverse USA.
     ShotRiderBootleg = 4,
+    /// Tropical Angel.
+    M57 = 5,
+    /// Alpha One, on a changed M52.
+    Alpha = 6,
 }
 
 /// The visible part of the field.
@@ -127,7 +135,9 @@ impl Video {
     pub const fn screen(self) -> Screen {
         match self {
             Self::M52 => m52::SCREEN,
+            Self::Alpha => m52::ALPHA_SCREEN,
             Self::M58 => m58::SCREEN,
+            Self::M57 => m57::SCREEN,
             _ => travrusa::SCREEN,
         }
     }
@@ -135,7 +145,9 @@ impl Video {
     const fn memory(self) -> Memory {
         match self {
             Self::M52 => m52::MEMORY,
+            Self::Alpha => m52::ALPHA_MEMORY,
             Self::M58 => m58::MEMORY,
+            Self::M57 => m57::MEMORY,
             _ => travrusa::MEMORY,
         }
     }
@@ -150,7 +162,7 @@ impl Video {
 
     /// Whether INT stays low until the end of vertical blanking.
     const fn holds_interrupt(self) -> bool {
-        !matches!(self, Self::M52 | Self::M58)
+        !matches!(self, Self::M52 | Self::Alpha | Self::M57 | Self::M58)
     }
 
     /// Clocks of the Z80 for a number of pixels, as a fraction.
@@ -176,21 +188,25 @@ impl Video {
 
 /// Contents of the sockets of a board.
 pub struct Regions {
-    /// M52: 16 KiB. M58: 24 KiB. Traverse USA: 32 KiB.
+    /// M52: 16 KiB. Alpha One: 28 KiB. M58: 24 KiB. Others: 32 KiB.
     pub main: Box<[u8]>,
     /// The upper 32 KiB of the sound CPU.
     pub sound: Box<[u8]>,
-    /// M52: two planes of 4 KiB. Others: three planes of 8 KiB.
+    /// M52 and Alpha One: two planes of 4 KiB. Others: three planes of 8 KiB.
     pub text: Box<[u8]>,
-    /// M52: two planes of 4 KiB. M58: three planes of 16 KiB.
+    /// M52: two planes of 4 KiB. Alpha One: three planes of 4 KiB. M57 and
+    /// M58: three planes of 16 KiB.
     /// Traverse USA: three planes of 8 KiB.
     pub sprites: Box<[u8]>,
-    /// M52: mountains, hills and city, 4 KiB each. Others: empty.
+    /// M52: mountains, hills and city, 4 KiB each. Alpha One: two images of
+    /// 8 KiB. Others: empty.
     pub backgrounds: Box<[u8]>,
     /// M52: text colours (512), background colours (32), sprite colours (32)
-    /// and sprite lookup table (256).
+    /// and sprite lookup table (256). Alpha One: the same.
     /// M58: field colours (low and high nibbles, 256 each), sprite colours
     /// (32), sprite lookup table (256) and panel colours (as the field).
+    /// M57: sea colours (low and high nibbles, 256 each), sprite colours (32)
+    /// and sprite lookup table (256).
     /// Traverse USA: road colours (512), sprite colours (32) and sprite lookup
     /// table (256).
     pub proms: Box<[u8]>,
@@ -230,6 +246,7 @@ struct Hardware {
 /// Decoded graphics of the video board.
 enum Art {
     M52(m52::Art),
+    M57(m57::Art),
     M58(m58::Art),
     Travrusa(travrusa::Art),
 }
@@ -318,6 +335,10 @@ impl Board {
             let fits = match &self.art {
                 Art::M52(art) => {
                     let pixels = m52::compose(&self.hw, art, line - 1);
+                    self.frame.write(at, pixels.as_flattened())
+                }
+                Art::M57(art) => {
+                    let pixels = m57::compose(&self.hw, art, line - 1);
                     self.frame.write(at, pixels.as_flattened())
                 }
                 Art::M58(art) => {

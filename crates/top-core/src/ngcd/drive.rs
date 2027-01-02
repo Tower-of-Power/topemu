@@ -291,16 +291,18 @@
 //! neocd_libretro@b1e04c7:src/timergroup.cpp:165-213` (single-source per
 //! model).
 //!
-//! **CDZ data Resume ($70), project policy.** Pause suspends decoding (§1.2,
-//! consensus). At 150/s two data periods fit in one 64 Hz idle exchange.
-//! Publishing both on Resume replaces HEAD/PT before the CPU can observe the
-//! first completion, consistent with the guest-visible gap in \[18]
-//! (single-source, emulator observation). Keep elapsed communication ticks.
-//! The retained LBA uses the first data slot strictly after the strobe.
-//! Whole slots through the strobe belonged to the paused stream. Preserve
-//! the divider remainder and ordinary overwrite behaviour once running.
-//! Play and flow-controlled speeds keep their existing timing. The physical
-//! restart phase is unknown [U-0755].
+//! **Start of a data stream, project policy.** This covers every command that
+//! starts one on any board: Play (`$30`), Move to track (`$B0`) and Resume
+//! (`$70`). No sector is decoded while the drive idles or is paused (§1.2,
+//! consensus). One data period at 75/s, or two at 150/s, fit in one 64 Hz idle
+//! exchange. Publishing those elapsed slots at the strobe puts two sectors of
+//! one read closer than a sector period. Two at once replace HEAD/PT before
+//! the CPU can observe the first completion, consistent with the guest-visible
+//! gaps in \[18] and \[19] (emulator observations). Keep elapsed communication
+//! ticks. The first LBA uses the first data slot strictly after the strobe, on
+//! the same divider phase, and each later one follows a whole period after it.
+//! Ordinary overwrite behaviour applies once running. Flow-controlled speeds
+//! count from the strobe. The physical start phase is unknown [U-0755].
 //!
 //! ### 3.1 Seek, latency and practical CDZ gains
 //!
@@ -499,7 +501,7 @@
 //! # Known unknowns
 //!
 //! - [U-0715] — serial handshake timing
-//! - [U-0755] — CDZ data restart phase after Pause
+//! - [U-0755] — Data start phase after Play, Move to track and Resume
 //! - [U-0716] — mechanism states and boot
 //! - [U-0717] — subq position and cdda edges
 //! - [U-0723] — disc recognition queries
@@ -566,6 +568,8 @@
 //! 17. chdman, [chdman](https://docs.mamedev.org/tools/chdman.html#createcd)
 //!
 //! 18. [CDZ Pause/Resume reports](https://github.com/Tower-of-Power/topemu/issues/5165).
+//!
+//! 19. [Sector lost after Play](https://github.com/Tower-of-Power/topemu/issues/5463).
 //!
 //! [U-0755]: ../../../../docs/unknowns/U-0755-ngcd-cdz-data-resume-phase.md
 //! [U-0715]: archived source
@@ -1453,16 +1457,13 @@ fn diagnostic_command(
 }
 
 impl super::Controls {
-    fn start_data(&mut self, board: Board, speed: super::CdSpeed, opcode: u8, at: u64) {
+    fn start_data(&mut self, board: Board, speed: super::CdSpeed, at: u64) {
         let interval = self.publication_interval(board, speed);
-        let origin = self.drive.last_service;
         self.drive.last_data = if speed.flow_controlled() {
             at
-        } else if board == Board::Cdz && opcode == 7 {
-            // Keep the divider phase, but no decoder slots accrued while paused.
-            at - (at - origin) % interval
         } else {
-            origin
+            // Keep the divider phase, but no decoder slots accrued before the stream.
+            at - (at - self.drive.last_service) % interval
         };
         self.next_data = super::later(self.drive.last_data, interval);
     }
@@ -1581,7 +1582,7 @@ impl super::NgcdMachine {
                 }
                 let (mute, report_event) = result?;
                 if !was_data && c.drive.is_data_playing() {
-                    c.start_data(board, self.config.options.speed, cmd[0], at);
+                    c.start_data(board, self.config.options.speed, at);
                 }
                 // A final Play retry can arrive after decoder teardown but
                 // before Stop. Keep the read muted across retries and

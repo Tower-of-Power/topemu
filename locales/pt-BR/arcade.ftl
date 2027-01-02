@@ -420,6 +420,111 @@ option-arcade-shot-cabinet = Gabinete
 option-arcade-shot-cabinet-upright = Vertical
 # Context: Setting of an Irem DIP switch: table with a player on each side. Room: 28 characters.
 option-arcade-shot-cabinet-cocktail = Mesa
+# Context: Arcade DIP switch of an Irem game. Water ski racing game Tropical Angel. The setting gives the seconds for each of its courses. Room: 28 characters.
+option-arcade-angel-time = Tempo por percurso
+    .help = Vale na próxima inicialização.
+# Context: Setting of an Irem DIP switch: seconds for the courses, easiest first. Room: 28 characters.
+option-arcade-angel-time-180 = 180/160/140/120
+# Context: Setting of an Irem DIP switch: seconds for the courses, easiest first. Room: 28 characters.
+option-arcade-angel-time-160 = 160/140/120/100
+# Context: Setting of an Irem DIP switch: seconds for the courses, easiest first. Room: 28 characters.
+option-arcade-angel-time-140 = 140/120/100/80
+# Context: Setting of an Irem DIP switch: seconds for the courses, easiest first. Room: 28 characters.
+option-arcade-angel-time-120 = 120/100/100/80
+# Context: Arcade DIP switch of an Irem game. Water ski racing game Tropical Angel. Time that the player loses after a fall. Room: 28 characters.
+option-arcade-angel-crash = Segundos perdidos por queda
+    .help = Vale na próxima inicialização.
+# Context: Setting of an Irem DIP switch: seconds. Room: 28 characters.
+option-arcade-angel-crash-5 = 5 s
+# Context: Setting of an Irem DIP switch: seconds. Room: 28 characters.
+option-arcade-angel-crash-10 = 10 s
+# Context: Arcade DIP switch of an Irem game. Water ski racing game Tropical Angel. What plays during the race. Room: 28 characters.
+option-arcade-angel-sound = Som de fundo
+    .help = Vale na próxima inicialização.
+# Context: Setting of an Irem DIP switch: the engine of the boat. Room: 28 characters.
+option-arcade-angel-sound-motor = Motor da lancha
+# Context: Setting of an Irem DIP switch: a tune. Room: 28 characters.
+option-arcade-angel-sound-music = Música
+# Context: Arcade DIP switch of an Irem game. How many coins give how many credits. Room: 28 characters.
+option-arcade-angel-coinage = Fichas e créditos
+    .help = Vale na próxima inicialização.
+# Context: Setting of an Irem DIP switch: price of a credit. Room: 28 characters.
+option-arcade-angel-coinage-1c1 = 1 ficha, 1 crédito
+# Context: Setting of an Irem DIP switch: price of a credit. Room: 28 characters.
+option-arcade-angel-coinage-2c1 = 2 fichas, 1 crédito
+# Context: Setting of an Irem DIP switch: price of a credit. Room: 28 characters.
+option-arcade-angel-coinage-3c1 = 3 fichas, 1 crédito
+# Context: Setting of an Irem DIP switch: price of a credit. Room: 28 characters.
+option-arcade-angel-coinage-4c1 = 4 fichas, 1 crédito
+# Context: Setting of an Irem DIP switch: price of a credit. Room: 28 characters.
+option-arcade-angel-coinage-5c1 = 5 fichas, 1 crédito
+# Context: Setting of an Irem DIP switch: price of a credit. Room: 28 characters.
+option-arcade-angel-coinage-6c1 = 6 fichas, 1 crédito
+# Context: Setting of an Irem DIP switch: price of a credit. Room: 28 characters.
+option-arcade-angel-coinage-1c2 = 1 ficha, 2 créditos
+# Context: Setting of an Irem DIP switch: price of a credit. Room: 28 characters.
+option-arcade-angel-coinage-1c3 = 1 ficha, 3 créditos
+# Context: Setting of an Irem DIP switch: price of a credit. Room: 28 characters.
+option-arcade-angel-coinage-1c4 = 1 ficha, 4 créditos
+# Context: Setting of an Irem DIP switch: price of a credit. Room: 28 characters.
+option-arcade-angel-coinage-1c5 = 1 ficha, 5 créditos
+# Context: Setting of an Irem DIP switch: price of a credit. Room: 28 characters.
+option-arcade-angel-coinage-1c6 = 1 ficha, 6 créditos
+# Context: Setting of an Irem DIP switch: no coin is necessary. Room: 28 characters.
+option-arcade-angel-coinage-free = Jogo livre
+# Context: Arcade DIP switch of an Irem game. Space shooting game Alpha One. How many lives each player has. Room: 28 characters.
+option-arcade-alpha-lives = Vidas
+    .help = Vale na próxima inicialização.
+# Context: Setting of an Irem DIP switch: lives. Room: 28 characters.
+option-arcade-alpha-lives-2 = 2
+# Context: Setting of an Irem DIP switch: lives. Room: 28 characters.
+option-arcade-alpha-lives-3 = 3
+# Context: Setting of an Irem DIP switch: lives. Room: 28 characters.
+option-arcade-alpha-lives-4 = 4
+# Context: Setting of an Irem DIP switch: lives. Room: 28 characters.
+option-arcade-alpha-lives-5 = 5
+# Context: Arcade DIP switch of an Irem game. Space shooting game Alpha One. The shape of the machine. Room: 28 characters.
+option-arcade-alpha-cabinet = Gabinete
+    .help = Vale na próxima inicialização.
+# Context: Setting of an Irem DIP switch: players stand, one set of controls. Room: 28 characters.
+option-arcade-alpha-cabinet-upright = Vertical
+# Context: Setting of an Irem DIP switch: table with a player on each side. Room: 28 characters.
+option-arcade-alpha-cabinet-cocktail = Mesa
+# Context: Arcade DIP switch of an Irem game. Space shooting game Alpha One. Whether a player can go on after the last life. Room: 28 characters.
+option-arcade-alpha-continue = Continuar
+    .help = Vale na próxima inicialização.
+# Context: Setting of an Irem DIP switch: allowed. Room: 28 characters.
+option-arcade-alpha-continue-yes = Sim
+# Context: Setting of an Irem DIP switch: not allowed. Room: 28 characters.
+option-arcade-alpha-continue-no = Não
+# Context: Arcade DIP switch of an Irem game. Space shooting game Alpha One. Price at the first coin slot. Room: 28 characters.
+option-arcade-alpha-coin-a = Ficha A
+    .help = Vale na próxima inicialização.
+# Context: Setting of an Irem DIP switch: price of a credit. Room: 28 characters.
+option-arcade-alpha-coin-a-1c1 = 1 ficha, 1 crédito
+# Context: Setting of an Irem DIP switch: price of a credit. Room: 28 characters.
+option-arcade-alpha-coin-a-2c1 = 2 fichas, 1 crédito
+# Context: Setting of an Irem DIP switch: price of a credit. Room: 28 characters.
+option-arcade-alpha-coin-a-3c1 = 3 fichas, 1 crédito
+# Context: Setting of an Irem DIP switch: price of a credit. Room: 28 characters.
+option-arcade-alpha-coin-a-4c1 = 4 fichas, 1 crédito
+# Context: Arcade DIP switch of an Irem game. Space shooting game Alpha One. Price at the second coin slot. Room: 28 characters.
+option-arcade-alpha-coin-b = Ficha B
+    .help = Vale na próxima inicialização.
+# Context: Setting of an Irem DIP switch: price of a credit. Room: 28 characters.
+option-arcade-alpha-coin-b-1c1 = 1 ficha, 1 crédito
+# Context: Setting of an Irem DIP switch: price of a credit. Room: 28 characters.
+option-arcade-alpha-coin-b-1c2 = 1 ficha, 2 créditos
+# Context: Setting of an Irem DIP switch: price of a credit. Room: 28 characters.
+option-arcade-alpha-coin-b-1c3 = 1 ficha, 3 créditos
+# Context: Setting of an Irem DIP switch: price of a credit. Room: 28 characters.
+option-arcade-alpha-coin-b-1c4 = 1 ficha, 4 créditos
+# Context: Setting of an Irem DIP switch: price of a credit. Room: 28 characters.
+option-arcade-alpha-coin-b-1c5 = 1 ficha, 5 créditos
+# Context: Setting of an Irem DIP switch: price of a credit. Room: 28 characters.
+option-arcade-alpha-coin-b-1c6 = 1 ficha, 6 créditos
+# Context: Setting of an Irem DIP switch: price of a credit. Room: 28 characters.
+option-arcade-alpha-coin-b-1c7 = 1 ficha, 7 créditos
 # Context: Atomiswave cabinet switch 1: the scan rate of the monitor. Room: 28 characters.
 option-arcade-sw1 = Monitor do Atomiswave
     .help = Frequência do sinal de vídeo na próxima inicialização.

@@ -336,6 +336,30 @@ fn painted_dots_match_the_mixer() {
 /// Values at which an unmasked register would leave its memory.
 const EDGES: [u16; 8] = [0, 0xffff, 0x8000, 0x7fff, 0x01ff, 0x0200, 0xfe00, 0xfc00];
 
+/// Names and pens, then registers and row tables that differ by case.
+fn scene(v: &mut Video, seed: &mut u32, case: u32) {
+    let edges = case % 5 == 4;
+    scatter(&mut v.ram, seed, case % 2 == 0);
+    for at in (0..0x90).step_by(2) {
+        let [low, high, pick, _] = noise(seed).to_le_bytes();
+        let value = if edges {
+            EDGES[usize::from(pick & 7)]
+        } else {
+            u16::from_le_bytes([low, high])
+        };
+        reg(v, at, value);
+    }
+    // Random masks would hide nearly every plane.
+    let [masks, off, flip, _] = noise(seed).to_le_bytes();
+    reg(v, 2, u16::from(masks) << 6 | u16::from(off & off >> 4 & 15));
+    reg(v, 0x8e, u16::from(masks) << 8);
+    reg(
+        v,
+        0,
+        u16::from(off) << 8 & 0xcd00 | u16::from(flip & 15) | u16::from(flip & 16) << 5,
+    );
+}
+
 #[test]
 fn spans_match_the_dots_of_the_model() {
     let mut seed = 0x5279_0001;
@@ -350,31 +374,7 @@ fn spans_match_the_dots_of_the_model() {
     }
     let mut coloured = 0;
     for case in 0..200 {
-        let edges = case % 5 == 4;
-        // Names and pens, then registers and row tables that differ by case.
-        scatter(&mut v.ram, &mut seed, case % 2 == 0);
-        for at in (0..0x90).step_by(2) {
-            let [low, high, pick, _] = noise(&mut seed).to_le_bytes();
-            let value = if edges {
-                EDGES[usize::from(pick & 7)]
-            } else {
-                u16::from_le_bytes([low, high])
-            };
-            reg(&mut v, at, value);
-        }
-        // Random masks would hide nearly every plane.
-        let [masks, off, flip, _] = noise(&mut seed).to_le_bytes();
-        reg(
-            &mut v,
-            2,
-            u16::from(masks) << 6 | u16::from(off & off >> 4 & 15),
-        );
-        reg(&mut v, 0x8e, u16::from(masks) << 8);
-        reg(
-            &mut v,
-            0,
-            u16::from(off) << 8 & 0xcd00 | u16::from(flip & 15) | u16::from(flip & 16) << 5,
-        );
+        scene(&mut v, &mut seed, case);
         for byte in &mut v.control.mixer {
             *byte = noise(&mut seed).to_le_bytes()[1];
         }
@@ -408,6 +408,62 @@ fn spans_match_the_dots_of_the_model() {
         }
     }
     assert!(coloured > 40_000, "{coloured}");
+}
+
+#[test]
+fn pending_dots_read_only_what_the_registers_tell() {
+    let mut seed = 0x5279_0007;
+    let mut v = Video::new();
+    let mut tiles = MemBlock::new(v.ram.id(), v.ram.class(), 0x4000);
+    scatter(&mut tiles, &mut seed, true);
+    scatter(&mut v.palette, &mut seed, false);
+    // Bytes that could change, and pictures that differ with the others.
+    let (mut free, mut shown) = (0, 0);
+    for case in 0..200 {
+        scene(&mut v, &mut seed, case);
+        let [line, from, to, pick] = noise(&mut seed).to_le_bytes();
+        for byte in &mut v.control.mixer {
+            *byte = noise(&mut seed).to_le_bytes()[1];
+        }
+        // Text, bitmap and planes take turns to be off.
+        let masks = v.reg(2) | u16::from(pick & 0x3f);
+        reg(&mut v, 2, masks);
+        let start = usize::from(line % 220) * WIDTH + usize::from(from);
+        let end = start + 1 + usize::from(to) * 5;
+        v.seek(start);
+        let (reach, lines) = (v.reach(), v.waiting(end));
+        let draw = |v: &mut Video| {
+            v.seek(start);
+            v.scan(tiles.bytes(), true, pick >> 7, end);
+            v.frame.bytes()[start * 3..end * 3].to_vec()
+        };
+        let before = draw(&mut v);
+        // Change every byte that they cannot read, all at once.
+        let change = |v: &mut Video, held: bool| {
+            let mut count = 0;
+            assert!(v.ram.update(0, REG, |bytes| {
+                for (at, byte) in bytes.iter_mut().enumerate() {
+                    if reach.holds(&lines, at) == held {
+                        *byte ^= 0xff;
+                        count += 1;
+                    }
+                }
+            }));
+            count
+        };
+        let count = change(&mut v, false);
+        assert!(draw(&mut v) == before, "case {case}, {count} bytes");
+        free += count;
+        change(&mut v, true);
+        shown += usize::from(draw(&mut v) != before);
+        // Nothing waits behind the last line.
+        v.seek(WIDTH * HEIGHT);
+        let none = v.waiting(WIDTH * HEIGHT + 9);
+        assert!((0..REG).all(|at| !reach.holds(&none, at)));
+        assert!((REG..0x2_0000).all(|at| reach.holds(&none, at)));
+    }
+    assert!(free > 200 * 0x8000, "{free}");
+    assert!(shown > 120, "{shown}");
 }
 
 /// Palette entry of a source dot in the map of `wrap_boundaries…`.

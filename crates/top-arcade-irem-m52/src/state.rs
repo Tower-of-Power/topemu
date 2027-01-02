@@ -3,7 +3,7 @@
 //! their contents.
 
 use crate::{
-    Art, Board, Hardware, RegionError, Regions, Video, bus, m52, m58, map, sound,
+    Art, Board, Hardware, RegionError, Regions, Video, bus, m52, m57, m58, map, sound,
     sound::{MAX_COUNT, SoundBoard},
     sound_cycles, travrusa,
 };
@@ -58,6 +58,8 @@ impl Config {
             Video::Traverse,
             Video::ShotRider,
             Video::ShotRiderBootleg,
+            Video::M57,
+            Video::Alpha,
         ]
         .into_iter()
         .find(|&video| video as u8 == self.video)
@@ -173,7 +175,8 @@ impl Board {
             return Err(RegionError::Sound);
         }
         let art = match video {
-            Video::M52 => Art::M52(m52::Art::new(&regions)?),
+            Video::M52 | Video::Alpha => Art::M52(m52::Art::new(video, &regions)?),
+            Video::M57 => Art::M57(m57::Art::new(&regions)?),
             Video::M58 => Art::M58(m58::Art::new(&regions)?),
             _ => Art::Travrusa(travrusa::Art::new(video, &regions)?),
         };
@@ -222,7 +225,9 @@ impl Board {
             ..Registers::cold()
         };
         let kept = match self.hw.video {
-            Video::M52 => m52::SCROLL..m52::SCROLL + 1,
+            Video::M52 | Video::Alpha => m52::SCROLL..m52::SCROLL + 1,
+            // Its offsets are in RAM.
+            Video::M57 => 0..0,
             Video::M58 => m58::X_LOW..m58::PANEL_OFF + 1,
             _ => travrusa::X_LOW..travrusa::X_HIGH + 1,
         };
