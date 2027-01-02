@@ -347,8 +347,9 @@ impl Console {
         advanced
     }
 
-    /// What the boot ROM holds for an access, of up to one word, that a cache
-    /// covers (crate note 21). `None` for any other memory.
+    /// What the boot ROM holds for an access that a cache covers (crate note
+    /// 21). A 64-bit `FMOV` comes here as two longwords. `None` for any other
+    /// memory.
     fn cached_rom<const N: usize>(&self, address: u32) -> Option<[u8; N]> {
         let Target::BootRom(at) = decode(address) else {
             return None;

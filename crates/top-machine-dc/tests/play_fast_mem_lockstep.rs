@@ -1334,5 +1334,11 @@ fn dc_lockstep_caches_give_the_boot_rom_during_drive_dma() {
             machine.peek_sh4(address, &mut bytes);
             assert_eq!(u32::from_le_bytes(bytes), seen, "{address:08X}");
         }
+        // A view that crosses into P2 is out on the bus from there on.
+        let (mut first, mut view) = ([0; 4], [0xFF; 8]);
+        machine.peek_sh4(0x8000_0000, &mut first);
+        assert_ne!(first, [0; 4]);
+        machine.peek_sh4(0x9FFF_FFFC, &mut view);
+        assert_eq!(view[4..], [0; 4]);
     }
 }
