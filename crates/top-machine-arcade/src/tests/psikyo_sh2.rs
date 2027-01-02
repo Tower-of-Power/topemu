@@ -463,7 +463,7 @@ fn g_taste_has_a_cabinet_with_a_panel_and_one_with_a_joystick() {
     let mut everything = CabinetInput::IDLE;
     everything.switches.bits = Switch::COIN1;
     for player in &mut everything.players {
-        player.bits = u16::MAX;
+        player.bits = Player::MASK;
     }
     let mut start_only = CabinetInput::IDLE;
     start_only.switches.bits = Switch::COIN1;
