@@ -3276,7 +3276,7 @@ pub(crate) fn live_status(session: &mut dyn RuntimeSession, status: &Status) -> 
         port_two_device: session.port_two_device(),
         ports: crate::PortStatus::read(session.core().ports()),
         console: session.console_switches(),
-        raster_gun: session.raster_gun(),
+        xg1_window: session.xg1_window(),
         a7800_console: session.a7800_observed().map(|seen| seen.console),
         a8_keyboard: session.a8_observed().map(|seen| seen.keyboard),
         tape: session.tape(),

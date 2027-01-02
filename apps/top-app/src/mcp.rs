@@ -756,7 +756,7 @@ impl Machine for Session {
         reply.recv_timeout(TIMEOUT).ok()?
     }
 
-    fn raster_gun(&self, port: u32) -> Option<top_host_api::RasterGun> {
+    fn xg1_window(&self, port: u32) -> Option<[u16; 2]> {
         let status = self.game.runtime.status();
         let device = match port {
             0 => status.port_one_device,
@@ -767,7 +767,7 @@ impl Machine for Session {
             device,
             Some(top_session::A2600_LIGHT_GUN | top_runtime::input::A7800_LIGHT_GUN)
         )
-        .then_some(status.raster_gun)
+        .then_some(status.xg1_window)
         .flatten()
     }
 

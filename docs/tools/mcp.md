@@ -1172,9 +1172,8 @@ screen. Put the gun in a jack with the option `a2600_port_1` or `a2600_port_2`
 set to `lightgun`; a game that the catalogue lists with the gun has it already.
 
 The light gun of an Atari 7800 works the same way, with the options
-`a7800_port_1` and `a7800_port_2`. Its picture is 320 pixels wide and the gun has
-160 columns, so two pixels side by side are one place. When the picture shows its
-borders, a pixel on a border is refused.
+`a7800_port_1` and `a7800_port_2`. While the gun is in a jack, a screenshot has
+the 160 columns of the gun and no borders, so `x` is 0 through 159 here too.
 
 In a `libretro` session `axes` with `x` and `y` aims the light gun of any port at
 a pixel of the core's picture, and `b` is its trigger from then on: a later call

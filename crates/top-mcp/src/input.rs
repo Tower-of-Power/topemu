@@ -8,7 +8,7 @@ use std::collections::BTreeMap;
 use serde_json::{Value, json};
 use top_host_api::{
     DeviceControls, DeviceInput, DevicePath, DomainId, GunInput, HostEvent, HostEventKind, KeySet,
-    RasterGun, a5200, controls::ControlKind, keys::KeySpec,
+    a5200, controls::ControlKind, keys::KeySpec,
 };
 use top_session::{A5200_KEYPAD, coleco, intv, odyssey2};
 
@@ -119,6 +119,8 @@ const KNOB_SHIFT: [u32; 2] = [16, 32];
 const KNOBS_GIVEN: u64 = 1 << 48;
 const KNOBS: u64 = KNOBS_GIVEN | (0xffff_ffff << KNOB_SHIFT[0]);
 const KNOB_MIDDLE: i32 = 32_768;
+/// Columns of an XG-1. A screenshot has one pixel for each while the gun is there.
+const XG1_COLUMNS: u16 = 160;
 /// The keys of an Atari 2600 keypad, row by row, above the knobs.
 const KEYPAD: [&str; 12] = ["1", "2", "3", "4", "5", "6", "7", "8", "9", "*", "0", "#"];
 const KEYPAD_SHIFT: u32 = 49;
@@ -785,23 +787,14 @@ impl Session {
     }
 
     /// The sample of an XG-1. Without a place it points away from the screen.
-    fn light_gun(&self, port: u32, screen: RasterGun, mask: u64) -> Result<HostEventKind> {
+    fn light_gun(&self, port: u32, top: u16, mask: u64) -> Result<HostEventKind> {
         if mask & !FIRE != 0 {
             return Err(ToolError::new(
                 "A light gun has only its trigger, `b`. `axes` aims it.",
             ));
         }
-        let Some(pixel) = self.aimed(port) else {
-            return Ok(gun(port, None, mask));
-        };
-        let aim = screen.aim(pixel.map(u32::from)).ok_or_else(|| {
-            let [left, _, width, _] = screen.picture.active;
-            ToolError(format!(
-                "That pixel is on the border. The light gun takes x from {left} through {}.",
-                (left + width).saturating_sub(1)
-            ))
-        })?;
-        Ok(gun(port, Some(aim), mask))
+        let aim = self.aimed(port).map(|[x, y]| [x, top + y]);
+        Ok(gun(port, aim, mask))
     }
 
     /// The pixel that `axes` holds for the light gun of a port.
@@ -880,8 +873,8 @@ impl Session {
         if let Backend::Native(bridge) = &mut self.machine {
             return bridge.set_pad(port, mask);
         }
-        if let Some(screen) = self.machine.raster_gun(port) {
-            let sample = self.light_gun(port, screen, mask)?;
+        if let Some([top, _]) = self.machine.xg1_window(port) {
+            let sample = self.light_gun(port, top, mask)?;
             return self.push(sample);
         }
         if self.info.system == "libretro"
@@ -992,8 +985,8 @@ pub(crate) fn set_input(server: &mut Server, args: &Args) -> Result<Output> {
         (None, _) => Places::new(),
         (Some(axes), Some((controls, _))) => places(controls, axes)?,
         (Some(axes), None) => {
-            let size = match session.machine.raster_gun(port) {
-                Some(screen) => Some(screen.picture.source),
+            let size = match session.machine.xg1_window(port) {
+                Some([_, height]) => Some([XG1_COLUMNS, height].map(u32::from)),
                 None => session.libretro_picture().map(|[shown, _]| shown),
             };
             let size =

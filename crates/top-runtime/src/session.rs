@@ -609,9 +609,9 @@ pub trait RuntimeSession {
         None
     }
 
-    /// What the light gun of an Atari 2600 or 7800 aims at.
-    fn raster_gun(&self) -> Option<top_host_api::RasterGun> {
-        None
+    /// The same for the light gun of an Atari 2600 or 7800.
+    fn xg1_window(&self) -> Option<[u16; 2]> {
+        self.a2600_gun_window()
     }
 
     /// The Atari 7800 console switches and picture origin at the current cut.
@@ -1766,12 +1766,6 @@ impl RuntimeSession for top_session::A2600Session {
             .then_some([window.first, window.height])
     }
 
-    fn raster_gun(&self) -> Option<top_host_api::RasterGun> {
-        let [first, _] = self.a2600_gun_window()?;
-        let picture = self.software_gun_geometry()?;
-        Some(top_host_api::RasterGun { first, picture })
-    }
-
     fn software_gun_geometry(&self) -> Option<top_host_api::GunGeometry> {
         let [_, height] = self.a2600_gun_window()?;
         // One pixel of the picture is one colour clock of the TIA.
@@ -1924,10 +1918,9 @@ impl RuntimeSession for top_session::A7800Session {
             picture_top: u16::try_from(top).unwrap_or_default(),
         })
     }
-    fn raster_gun(&self) -> Option<top_host_api::RasterGun> {
-        let first = self.a7800_observed()?.picture_top;
-        let picture = self.software_gun_geometry()?;
-        Some(top_host_api::RasterGun { first, picture })
+    fn xg1_window(&self) -> Option<[u16; 2]> {
+        let [_, height] = self.software_gun_geometry()?.beam;
+        Some([self.a7800_observed()?.picture_top, height])
     }
     fn software_gun_geometry(&self) -> Option<top_host_api::GunGeometry> {
         let gun = Some(crate::input::A7800_LIGHT_GUN);
