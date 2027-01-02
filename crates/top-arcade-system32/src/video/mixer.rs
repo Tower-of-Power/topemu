@@ -388,7 +388,7 @@ struct Ink {
 /// [`Mixer::mix`].
 pub(super) struct Paint<'a> {
     mixer: &'a Mixer<'a>,
-    palette: &'a [[u8; 2]],
+    palette: &'a [u8],
     planes: [Ink; 9],
     /// One for each object group.
     objects: [Ink; 16],
@@ -451,7 +451,7 @@ impl<'a> Paint<'a> {
         });
         Self {
             mixer,
-            palette: mixer.palette.as_chunks().0,
+            palette: mixer.palette,
             planes,
             objects,
             fades,
@@ -465,7 +465,8 @@ impl<'a> Paint<'a> {
     #[inline]
     fn entry(&self, ink: &Ink, index: u16) -> [usize; 3] {
         let colour = index >> ink.shift & !15 | index & 15;
-        let rgb = u16::from_le_bytes(self.palette[usize::from((ink.base + colour) & 0x3fff)]);
+        let at = usize::from((ink.base + colour) & 0x3fff) * 2;
+        let rgb = word(self.palette, at);
         [rgb, rgb >> 5, rgb >> 10].map(|c| usize::from(c & 31))
     }
 
