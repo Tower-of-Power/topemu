@@ -64,22 +64,22 @@ impl Video {
     /// What the present registers let the beam read.
     pub fn reach(&self) -> Reach {
         let mut blocks = 0;
-        let mut mark = |start: usize, bytes: usize| {
+        let mut add = |start: usize, bytes: usize| {
             for block in start / BLOCK..(start + bytes) / BLOCK {
                 blocks |= 1_u128 << block;
             }
         };
-        mark(REG / BLOCK * BLOCK, BLOCK);
-        mark(self.tables(), 2048);
+        add(REG / BLOCK * BLOCK, BLOCK);
+        add(self.tables(), 2048);
         for n in (0..4).filter(|&n| self.shown(n)) {
             for quadrant in 0..4 {
-                mark(self.page(n, quadrant), 1024);
+                add(self.page(n, quadrant), 1024);
             }
         }
         if self.text_shown() {
             let (names, characters) = self.text_memory();
-            mark(names, 4096);
-            mark(characters, 16384);
+            add(names, 4096);
+            add(characters, 16384);
         }
         let bitmap = self.bitmap_shown().then(|| {
             let (shift, mask) = if self.reg(0) & 0x800 == 0 {
