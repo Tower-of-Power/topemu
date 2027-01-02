@@ -1,6 +1,12 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Closed MD windows. Declined cycles publish the generic driver's Posted seam.
 //!
+//! A CPU without a cycle of its own does not end a window. The Z80 can be
+//! held in reset, and the 68000 can wait in STOP. Only a device change or the
+//! host ends either one, and both are fences of the window. The other CPU then
+//! has one turn up to that fence. The driver owns the wake and the clock of
+//! the sleeper.
+//!
 //! # Proved fast path for the native SVP board
 //!
 //! The DSP cannot drive CPU pins or touch CPU RAM. Between host effects
@@ -200,6 +206,9 @@ pub(super) fn run<E: Devices<N>, X: Exec, const N: usize, const PBC: bool>(
         sound: runtime.island.sound,
     };
     let mut inputs = Inputs::new(resets, &interrupts, busreq, at);
+    if context.board.state.mode[0] == Mode::Dormant {
+        Context::<E, X, N>::count(context.exec, "md.p2.main.stopped");
+    }
     let (progress, left) = context.run(&mut cpus, &mut inputs);
     runtime.active = context.active;
     if let Some(i) = left {
@@ -760,11 +769,14 @@ impl<E: Devices<N>, X: Exec, const N: usize> Context<'_, '_, E, X, N> {
                 decode: self.decode,
                 effect_deadlines: *self.effect_deadlines,
             };
-            assert_eq!(
-                horizon,
-                reference.effect_horizon(SLOT, self.horizon),
-                "play lookahead floor"
-            );
+            let floor = reference.effect_horizon(SLOT, self.horizon);
+            if reference.island.board.state.mode[SLOT ^ 1] == Mode::Dormant {
+                // The driver also counts the sleep up to the next device
+                // change. The window does not need that: its bound is there.
+                assert!(horizon <= floor, "play lookahead floor of a sleeper");
+            } else {
+                assert_eq!(horizon, floor, "play lookahead floor");
+            }
         }
     }
     #[inline]
@@ -1457,6 +1469,7 @@ mod tests {
     static LEAVE:Cell<u8> = const {Cell::new(255)}; }
     const SOUND_AHEAD: u16 = 4096;
     const SOUND_RETURNS: u16 = 8192;
+    const MAIN_STOPPED: u16 = 16384;
     std::thread_local! {
         static SVP_EFFECTS: Cell<[Option<top_bus::Timing>; 5]> = const { Cell::new([None; 5]) };
     }
@@ -1486,6 +1499,7 @@ mod tests {
             "md.p2.device.pad" => 2048,
             "md.p2.sound.ahead" => SOUND_AHEAD,
             "md.p2.sound.returns" => SOUND_RETURNS,
+            "md.p2.main.stopped" => MAIN_STOPPED,
             _ => 0,
         };
         P2_HITS.set(P2_HITS.get() | bit);
@@ -2202,6 +2216,28 @@ mod tests {
                         .all(|(_, (_, bad))| !bad)
                 );
                 admission_mutant_fails(r, u8::try_from(guard).unwrap());
+            });
+        }
+    }
+    #[test]
+    fn only_a_settled_stop_of_the_68000_is_admitted() {
+        type Change = fn(&mut Runtime<'_, '_, Fixture, Play, 2>);
+        let refused: [Change; 6] = [
+            |r| r.active |= 1,
+            |r| r.island.board.state.mode[1] = Mode::Waiting,
+            |r| r.island.board.state.awaiting_release[0] = true,
+            |r| r.island.board.state.transactions[0] = Transaction::posted(CycleReq::default()),
+            |r| r.island.board.state.main_wake = Some(42),
+            |r| r.island.board.svp = true,
+        ];
+        for (case, change) in refused.into_iter().enumerate() {
+            fixture(|r| {
+                r.island.board.state.mode[0] = Mode::Dormant;
+                r.active &= !1;
+                assert_eq!(r.play_at(), r.now(1), "the live CPU gives the edge");
+                assert!(r.play_admit(1000), "a settled stop");
+                change(r);
+                assert!(!r.play_admit(1000), "case {case}");
             });
         }
     }
@@ -3038,25 +3074,40 @@ mod tests {
         support::emit(&mut rom, &[0x6000, u16::from_le_bytes([low, high])]);
         rom
     }
+    const SHARED_SOUND: [u8; 29] = [
+        0x31, 0, 0x1f, 0x21, 0, 0x10, 0x34, 0x23, 0x7c, 0xe6, 0x17, 0xf6, 0x10, 0x67, 0xe5, 0xc1,
+        0x7d, 0xe6, 0x1f, 0x20, 0xf1, 0x3a, 0, 0x80, 0x32, 0, 0x40, 0x18, 0xe9,
+    ];
     /// Private cycles, and a bank read and a YM write in each 32nd turn. The
     /// 68000 writes the VDP, takes the bus and reads a byte of sound RAM.
     fn shared_sound_cartridge() -> alloc::vec::Vec<u8> {
-        counting_cartridge(
-            &[
-                0x31, 0, 0x1f, 0x21, 0, 0x10, 0x34, 0x23, 0x7c, 0xe6, 0x17, 0xf6, 0x10, 0x67, 0xe5,
-                0xc1, 0x7d, 0xe6, 0x1f, 0x20, 0xf1, 0x3a, 0, 0x80, 0x32, 0, 0x40, 0x18, 0xe9,
-            ],
-            |rom| {
-                support::write(rom, 0xc0_0004, 0x4000, true);
-                support::write(rom, 0xc0_0004, 0, true);
-                support::write(rom, 0xc0_0000, 0x1234, true);
-                support::write(rom, 0xa1_1100, 0x100, true);
-                // Wait for the bus, then MOVE.B $A01000,$FF0002.
-                support::emit(rom, &[0x3039, 0x00a1, 0x1100, 0x0800, 8, 0x66f4]);
-                support::emit(rom, &[0x13f9, 0x00a0, 0x1000, 0x00ff, 2]);
-                support::write(rom, 0xa1_1100, 0, true);
-            },
-        )
+        counting_cartridge(&SHARED_SOUND, |rom| {
+            support::write(rom, 0xc0_0004, 0x4000, true);
+            support::write(rom, 0xc0_0004, 0, true);
+            support::write(rom, 0xc0_0000, 0x1234, true);
+            support::write(rom, 0xa1_1100, 0x100, true);
+            // Wait for the bus, then MOVE.B $A01000,$FF0002.
+            support::emit(rom, &[0x3039, 0x00a1, 0x1100, 0x0800, 8, 0x66f4]);
+            support::emit(rom, &[0x13f9, 0x00a0, 0x1000, 0x00ff, 2]);
+            support::write(rom, 0xa1_1100, 0, true);
+        })
+    }
+    /// The same Z80 program under a 68000 that counts, and then stops until
+    /// the next horizontal (each 33rd line) or vertical interrupt.
+    fn stopping_cartridge() -> alloc::vec::Vec<u8> {
+        let mut rom = counting_cartridge(&SHARED_SOUND, |rom| {
+            for register in [0x8014, 0x8174, 0x8a20, 0x8c81] {
+                support::write(rom, 0xc0_0004, register, true);
+            }
+            // MOVE #$2000,SR / STOP #$2000 / ADDQ.W #1,$FF0004
+            support::emit(rom, &[0x46fc, 0x2000, 0x4e72, 0x2000, 0x5279, 0x00ff, 4]);
+        });
+        // Levels 4 and 6 go to an RTE.
+        for vector in [0x70, 0x78] {
+            rom[vector + 3] = 0xf0;
+        }
+        rom[0xf0..0xf2].copy_from_slice(&[0x4e, 0x73]);
+        rom
     }
     fn play_agrees(rom: &[u8], cuts: impl Iterator<Item = u64>) -> crate::System<crate::Md> {
         let mut play = support::machine(Board::EARLY_NTSC, rom, 1);
@@ -3152,6 +3203,46 @@ mod tests {
         let rom = counting_cartridge(&z80, |_| ());
         let play = play_agrees(&rom, (1..13).map(|n| n * 233_333));
         assert_ne!(play.machine.sys.island.board.sound.bytes()[0x1000], 0);
+    }
+    #[test]
+    fn z80_keeps_its_window_while_the_68000_is_stopped() {
+        let rom = stopping_cartridge();
+        for step in [10_007, 97_001] {
+            P2_HITS.set(0);
+            let play = play_agrees(
+                &rom,
+                (1..).map(|n| n * step).take_while(|&at| at < 1_500_000),
+            );
+            assert_ne!(P2_HITS.get() & MAIN_STOPPED, 0, "step {step}");
+            let work = play.machine.sys.island.board.work.bytes();
+            assert!(work[5] > 1, "the interrupts end each stop: {}", work[5]);
+        }
+    }
+
+    #[test]
+    fn a_stopped_68000_resumes_in_either_policy() {
+        let rom = stopping_cartridge();
+        let mut source = support::machine(Board::EARLY_NTSC, &rom, 1);
+        let mut play = support::machine(Board::EARLY_NTSC, &rom, 2);
+        let mut exact = support::machine(Board::EARLY_NTSC, &rom, 3);
+        let mut reference = Inspect::trace(Silent, TableKind::Exact);
+        let mut asleep = 0;
+        for cut in (700_000..1_100_000).step_by(33_331) {
+            captured(&mut source, &mut Play, Time::md(cut));
+            asleep += u32::from(source.machine.sys.island.board.state.mode[0] == Mode::Dormant);
+            let mut saved = source.slot();
+            source.save(&mut saved).unwrap();
+            play.load(&mut saved).unwrap();
+            exact.load(&mut saved).unwrap();
+            let end = Time::md(cut + 23_003);
+            assert_eq!(
+                captured(&mut play, &mut Play, end),
+                captured(&mut exact, &mut reference, end),
+                "output after {cut}"
+            );
+            assert_eq!(hash(&mut play), hash(&mut exact), "state after {cut}");
+        }
+        assert!(asleep > 2, "cuts inside a stop: {asleep}");
     }
     fn device_cartridge() -> alloc::vec::Vec<u8> {
         let mut rom = support::header();
