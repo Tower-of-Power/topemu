@@ -31,15 +31,19 @@
 
 mod mixer;
 mod objects;
+mod reach;
 mod span;
 
 use crate::state::ram;
 use core::ops::Range;
 use top_state::{MemBlock, Pod};
 
+pub use reach::Reach;
+
 pub const WIDTH: usize = 416;
 pub const HEIGHT: usize = 224;
-const REG: usize = 0x1_ff00;
+/// Registers in video RAM.
+pub const REG: usize = 0x1_ff00;
 
 fn word(data: &[u8], at: usize) -> u16 {
     u16::from_le_bytes([data[at], data[at + 1]])
@@ -120,8 +124,13 @@ impl Video {
         if self.reg(0) & 0x8000 != 0 { 416 } else { 320 }
     }
 
+    /// Start of the 2 KiB with the row tables.
+    fn tables(&self) -> usize {
+        usize::from(self.reg(4) >> 10) * 0x800
+    }
+
     fn table(&self, n: usize, y: usize) -> (u16, u16) {
-        let base = usize::from(self.reg(4) >> 10) * 0x800 + (n - 2) * 512 + y * 2;
+        let base = self.tables() + (n - 2) * 512 + y * 2;
         (
             word(self.ram.bytes(), base),
             word(self.ram.bytes(), base + 1024),
@@ -222,11 +231,15 @@ impl Video {
             && (n < 2 || self.reg(0) & (0x400 << n) == 0)
     }
 
+    /// Start of the 1 KiB of names in one quarter of a plane.
+    fn page(&self, n: usize, quadrant: usize) -> usize {
+        usize::from(self.ram.bytes()[REG + 0x40 + 4 * n + quadrant] & 127) * 1024
+    }
+
     /// Name under a source position and the address of its tile row.
     fn cell(&self, bank: u8, n: usize, x: usize, y: usize) -> (u16, usize) {
         let quadrant = (x >> 9) + (y >> 8) * 2;
-        let page = self.ram.bytes()[REG + 0x40 + 4 * n + quadrant] & 127;
-        let at = usize::from(page) * 1024 + ((y >> 4) & 15) * 64 + ((x >> 4) & 31) * 2;
+        let at = self.page(n, quadrant) + ((y >> 4) & 15) * 64 + ((x >> 4) & 31) * 2;
         let name = word(self.ram.bytes(), at);
         let code = usize::from(name & 0x1fff)
             | (usize::from(self.reg(0) & 1024) << 3)
@@ -256,14 +269,19 @@ impl Video {
         self.reg(2) & 16 == 0 && self.reg(0x8e) & 1 == 0
     }
 
+    /// Start of the 4 KiB of text names and of the 16 KiB of characters.
+    fn text_memory(&self) -> (usize, usize) {
+        let select = usize::from(self.reg(0x5c));
+        ((select >> 4 & 31) * 4096, (select & 7) * 16384)
+    }
+
     /// Text name under a dot and the address of its character row.
     fn glyph(&self, x: usize, y: usize) -> (u16, usize) {
-        let select = usize::from(self.reg(0x5c));
-        let at = (select >> 4 & 31) * 4096 + (y / 8) * 128 + (x / 8) * 2;
-        let name = word(self.ram.bytes(), at);
+        let (names, characters) = self.text_memory();
+        let name = word(self.ram.bytes(), names + (y / 8) * 128 + (x / 8) * 2);
         (
             name,
-            (select & 7) * 16384 + usize::from(name & 511) * 32 + (y & 7) * 4,
+            characters + usize::from(name & 511) * 32 + (y & 7) * 4,
         )
     }
 
