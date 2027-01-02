@@ -20,6 +20,7 @@
 //! | [`x86_64`] | Always-compiled x86-64 instruction encoder and IR lowerer (`SysV` AMD64 & Win64 ABIs) (`K-04`) |
 //! | [`aarch64`] | Always-compiled ARM64 (A64) instruction encoder and IR lowerer (AAPCS64 / Darwin) (`K-05`) |
 //! | [`backend`] | Unified [`NativeCompiler`] tying IR validation, register allocation, emission, and W^X execution |
+//! | [`sh2`] | SH-2 recompiler: [`Sh2Regions`] runs cached code of `top-sh7604` for a stretch of clocks behind [`Sh2Host`] |
 //! | [`sh4`] | SH-4 recompiler front-end (`PERF-05`) and [`Sh4NativeBlocks`], the backend for the block engine of `top-sh7750` (`PERF-06` to `PERF-08`) |
 //!
 //! # Fast-Path Contract (`docs/process/FAST-PATHS.md`)
@@ -49,6 +50,7 @@
 //! - [`mem`]: the OS virtual-memory and instruction-cache wrappers, and the only
 //!   C-ABI block-entry trampoline.
 //! - [`sh4::native`]: its call of that trampoline. It has no helpers.
+//! - `sh2::native`: its call of that trampoline, and its three helpers.
 //!
 //! # References
 //!
@@ -65,7 +67,9 @@ pub mod ir;
 pub mod ir_interp;
 pub mod mem;
 pub mod regalloc;
+pub mod sh2;
 pub mod sh4;
+mod sh_int;
 pub mod x86_64;
 
 pub use aarch64::{A64Assembler, A64Cond, A64Reg, compile_aarch64};
@@ -84,5 +88,6 @@ pub use regalloc::{
     HostLocation, HostRegClass, LiveInterval, RegAllocError, RegAllocPlan, TargetArch, X64Abi,
     allocate_registers,
 };
+pub use sh2::{Access, LineFetch, Sh2Config, Sh2Host, Sh2Regions, Sh2Run, Sh2Stats};
 pub use sh4::{Sh4NativeBlocks, Sh4NativeConfig, Sh4NativeStats};
 pub use x86_64::{X64Assembler, X64Cond, X64Reg, compile_x86_64};
