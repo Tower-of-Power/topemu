@@ -669,8 +669,10 @@ Play state would continue with another count. Cartridge 32X advances to **59**
 Chunk layouts are unchanged. Older states of these schedules are refused in both
 profiles: a cartridge File names the schedule in its `32X Play timing` field, a
 32X CD File requires its exact epoch, and a positional image requires its epoch
-and identity. A cartridge with strict video runs the serial schedule and keeps
-epoch **53**.
+and identity. With strict video a cartridge runs the serial schedule and has no
+timing field: a plain cartridge keeps epoch **53**, and a PRO cart still uses
+**60**, so its older File loads as migrated while its older positional image is
+refused.
 
 Front-panel media inputs are admitted only at the current exclusive cut.
 A movie records admitted tray and disc-index events as host events of its log
