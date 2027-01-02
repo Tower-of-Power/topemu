@@ -1201,7 +1201,7 @@ pub(crate) const TOOLS: &[Tool] = &[
     .changes(Changes::Session),
     tool(
         "input.key",
-        "Press, release, or tap one Odyssey² keyboard key, Atari 2600 keypad key, CX52/ColecoVision/Intellivision keypad key, or MAME keyboard/digital binding without changing the other held controls.",
+        "Press, release, or tap one Odyssey² keyboard key, Atari 2600 keypad key, CX52/ColecoVision/Intellivision keypad key, arcade Mahjong key, or MAME keyboard/digital binding without changing the other held controls.",
         &[
             Param::new(
                 "key",

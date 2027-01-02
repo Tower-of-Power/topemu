@@ -3,7 +3,7 @@
 //! raster of its own on a grid twice as fine and sticks with a gate.
 
 use super::{COUNT, Program, THROUGH, compare, log, long, mixed_on, one_colour_on, ps5, sound};
-use crate::{Board, Clock, Contacts, Event, Irq, Profile};
+use crate::{Board, Clock, Contacts, Event, Irq, Profile, panel};
 use alloc::{vec, vec::Vec};
 use ps5::{INPUTS5, SOUND5, VIDEO5};
 use top_bus::Size;
@@ -182,5 +182,40 @@ fn a_stick_with_a_gate_reaches_the_port_with_one_direction() {
         end += 500;
         board.run_to(GRID.tick_of_clock(end));
         assert_eq!(long(board.work_ram(), COUNT), !(closed | rest), "{asked:x}");
+    }
+}
+
+#[test]
+fn a_panel_key_reaches_the_port_as_a_row_and_a_column() {
+    let program = || {
+        let mut p = Program::on(Profile::MJGTASTE);
+        p.bus();
+        p.load(2, INPUTS5);
+        p.load(3, COUNT);
+        p.ops(&[0x6022, 0x2302, 0xaffc, 9]);
+        p
+    };
+    // Key G and the first coin. A stick has no wire in this cabinet.
+    let (board, _) = compare(program, 3000, 1000, |board| {
+        board.set_contacts(Contacts {
+            closed: Contacts::panel(1 << 6) | Contacts::UP[0] | Contacts::COIN_1,
+        });
+    });
+    assert_eq!(long(board.work_ram(), COUNT), 0xbfef_fffe);
+
+    // Start, then Start with Reach, then nothing.
+    let mut board = program().board();
+    let mut end = 1000;
+    for (keys, value) in [
+        (panel::START, 0xfb7f_ffff),
+        (panel::START | 1 << 17, 0xf33f_ffff),
+        (0, 0xffff_ffff),
+    ] {
+        board.set_contacts(Contacts {
+            closed: Contacts::panel(keys),
+        });
+        end += 500;
+        board.run_to(GRID.tick_of_clock(end));
+        assert_eq!(long(board.work_ram(), COUNT), value, "{keys:x}");
     }
 }

@@ -7,21 +7,28 @@
 //!    II and Space Bomber have two buttons, Gunbarich has one and Daraku
 //!    four. The others have three. The lines without a button stay open. The
 //!    sticks of TGM2 close one contact at a time. Single-source \[1].
+//!    G-Taste is for one player.
 //! 2. The region pads are a solder option. They are a switch of the driver
 //!    here, with the export setting as the default, and part of the identity.
 //!    The program of the Korean Sol Divide ignores them. The games of PS5,
 //!    Dragon Blaze and Gunbarich know two international versions. Gunbird 2
 //!    numbers them in the opposite order of the others. TGM2 reads the pads
-//!    and ignores them, so it has no switch. Single-source \[1].
+//!    and ignores them, so it has no switch. Nothing is known about those of
+//!    G-Taste. They stay closed here. Single-source \[1].
 //! 3. A kept EEPROM takes precedence over the factory image of the set. The
 //!    program decides whether the contents are valid (U-6530). Sol Divide has
 //!    no published image and starts from zeros, as in the comparison.
-//! 4. Sol Divide, Daraku and TGM2 use an upright monitor. That of the others
-//!    is turned: the left side of the scanned picture is the bottom of the
-//!    displayed one. TGM2 alone shows 240 lines. Single-source \[1].
+//! 4. Sol Divide, Daraku, TGM2 and G-Taste use an upright monitor. That of
+//!    the others is turned: the left side of the scanned picture is the bottom
+//!    of the displayed one. TGM2 alone shows 240 lines. Single-source \[1].
 //! 5. One speaker, so both channels of the output carry the same samples.
 //! 6. Daraku fits U16 and the games of PS5 fit U1. Its bytes follow those of
 //!    the program in their region and go to the auxiliary ROM of the board.
+//! 7. G-Taste has a cabinet with a Mahjong panel and one with a joystick and
+//!    one button. They differ in the harness, so the choice is a switch of
+//!    the driver and part of the identity. The panel is the default. Its
+//!    Start key is the start contact of player 1. The other 19 come from
+//!    [`Cabinet::set_mahjong`]. Single-source \[1].
 //!
 //! # Known unknowns
 //! U-6500 covers the raster, U-6522 the speaker, U-6530 the EEPROM and U-6533 the contacts.
@@ -37,7 +44,9 @@ use top_arcade::{
     DriverInfo, GameDef, LoadedRegions, NvramDecl, NvramKind, PlayerInput as Player, RegionId,
     ScreenOrientation, ScreenSpec, VisibleRect, romset::psikyo_sh2 as sets,
 };
-use top_arcade_psikyo_sh2::{Board, Clock, Contacts, Media, Profile, Raster, Region};
+use top_arcade_psikyo_sh2::{
+    Board, Clock, Contacts, Harness, Media, Profile, Raster, Region, panel,
+};
 use top_core::{Exec, Execution};
 use top_state::{StateError, Stateful};
 
@@ -98,6 +107,32 @@ pub const S1945III_DIPS: DipBank = DipBank {
         settings: &international(2, 1),
     }],
 };
+
+/// The two cabinets of G-Taste.
+const WITH_PANEL: u8 = 0;
+const WITH_JOYSTICK: u8 = 1;
+
+pub const MJGTASTE_DIPS: DipBank = DipBank {
+    switches: &[DipSwitch {
+        key: "mjgtaste_controls",
+        mask: WITH_JOYSTICK,
+        default: WITH_PANEL,
+        settings: &[
+            DipSetting {
+                key: "panel",
+                bits: WITH_PANEL,
+            },
+            DipSetting {
+                key: "joystick",
+                bits: WITH_JOYSTICK,
+            },
+        ],
+    }],
+};
+
+/// Keys of the Mahjong panel without Start, by bit: A to N, Chi, Pon, Kan,
+/// Reach and Ron.
+pub const MAHJONG_KEYS: u32 = panel::KEYS & !panel::START;
 
 pub const EEPROM_LEN: usize = 256;
 
@@ -160,6 +195,9 @@ pub const S1945III_DRIVER: DriverInfo = driver(
 );
 
 pub const TGM2_DRIVER: DriverInfo = driver(Raster::Single240, ScreenOrientation::Rot0, &[]);
+
+pub const MJGTASTE_DRIVER: DriverInfo =
+    driver(Raster::Single224, ScreenOrientation::Rot0, &[MJGTASTE_DIPS]);
 
 pub const S1945II: GameDef = GameDef {
     title: "Strikers 1945 II",
@@ -239,6 +277,12 @@ pub const TGM2P: GameDef = GameDef {
     set: &sets::TGM2P,
 };
 
+pub const MJGTASTE: GameDef = GameDef {
+    title: "Mahjong G-Taste",
+    driver: &MJGTASTE_DRIVER,
+    set: &sets::MJGTASTE,
+};
+
 /// A synthetic cabinet for tests without media. The registry does not list
 /// it. See [`sets::DIAGNOSTIC`].
 pub const DIAGNOSTIC: GameDef = GameDef {
@@ -250,13 +294,16 @@ pub const DIAGNOSTIC: GameDef = GameDef {
 /// Logical bit of a key, and its line for players 1 and 2.
 type Key = (u16, [u32; 2]);
 
-const STICK: [Key; 5] = [
+static STICK: [Key; 5] = [
     (Player::UP, Contacts::UP),
     (Player::DOWN, Contacts::DOWN),
     (Player::LEFT, Contacts::LEFT),
     (Player::RIGHT, Contacts::RIGHT),
     (Player::START, Contacts::START),
 ];
+
+/// What a Mahjong cabinet has besides the keys of [`MAHJONG_KEYS`].
+static PANEL: [Key; 1] = [(Player::START, [Contacts::panel(panel::START), 0])];
 
 static JOYSTICK: [Key; 3] = [
     (0x10, Contacts::BUTTON_1),
@@ -278,9 +325,44 @@ const CABINET: [(u8, u32); 4] = [
     (Switch::TEST, Contacts::TEST),
 ];
 
-/// The board of a set and the buttons that its harness connects.
-pub(crate) fn wiring(game: &GameDef) -> (Profile, &'static [Key]) {
-    match game.set.parent.unwrap_or(game.set.set_name) {
+/// What a cabinet connects to its board.
+pub(crate) struct Wiring {
+    pub profile: Profile,
+    region: Region,
+    stick: &'static [Key],
+    pub buttons: &'static [Key],
+    pub players: usize,
+}
+
+/// The board of a set with its pads and its harness. `None` for switches that
+/// the set does not have.
+pub(crate) fn wiring(game: &GameDef, dips: &[u8]) -> Option<Wiring> {
+    let name = game.set.parent.unwrap_or(game.set.set_name);
+    if name == "mjgtaste" {
+        let joystick = Wiring {
+            profile: Profile::DRAGNBLZ,
+            region: Region::JAPAN,
+            stick: &STICK,
+            buttons: &JOYSTICK[..1],
+            players: 1,
+        };
+        return match dips {
+            [WITH_PANEL] => Some(Wiring {
+                profile: Profile::MJGTASTE,
+                stick: &PANEL,
+                buttons: &[],
+                ..joystick
+            }),
+            [WITH_JOYSTICK] => Some(joystick),
+            _ => None,
+        };
+    }
+    let region = match dips {
+        [] => Region::JAPAN,
+        [pads] => Region::from_pads(*pads)?,
+        _ => return None,
+    };
+    let (profile, buttons): (_, &[Key]) = match name {
         "soldivid" => (Profile::S1945II, &JOYSTICK),
         "daraku" => (Profile::DARAKU, &FOUR_BUTTONS),
         "gunbird2" | "s1945iii" => (Profile::GUNBIRD2, &JOYSTICK),
@@ -288,14 +370,21 @@ pub(crate) fn wiring(game: &GameDef) -> (Profile, &'static [Key]) {
         "gnbarich" => (Profile::DRAGNBLZ, &JOYSTICK[..1]),
         "tgm2" => (Profile::TGM2, &JOYSTICK),
         _ => (Profile::S1945II, &JOYSTICK[..2]),
-    }
+    };
+    Some(Wiring {
+        profile,
+        region,
+        stick: &STICK,
+        buttons,
+        players: 2,
+    })
 }
 
 pub struct Cabinet {
     pub(crate) params: Parameters,
     pub(crate) board: Board,
     pub(crate) game: &'static GameDef,
-    buttons: &'static [Key],
+    wiring: Wiring,
     pixels: Box<[u32]>,
 }
 
@@ -306,12 +395,7 @@ impl Cabinet {
         dips: &[u8],
         kept: Option<&[u8]>,
     ) -> Result<Box<Self>, StateError> {
-        let region = match dips {
-            [] => Some(Region::JAPAN),
-            [pads] => Region::from_pads(*pads),
-            _ => None,
-        }
-        .ok_or(StateError::InvalidScalar)?;
+        let wiring = wiring(game, dips).ok_or(StateError::InvalidScalar)?;
         let layout = crate::REGISTRY
             .resolve(game.set)
             .map_err(|_| StateError::Identity)?;
@@ -328,9 +412,8 @@ impl Cabinet {
             .get(RegionId::MainCpu)
             .and_then(|main| main.split_at_checked(PROGRAM_LEN))
             .ok_or(StateError::Identity)?;
-        let (profile, buttons) = wiring(game);
         let board = Board::new(
-            profile,
+            wiring.profile,
             Media {
                 program: program.into(),
                 auxiliary: auxiliary.into(),
@@ -338,7 +421,7 @@ impl Cabinet {
                 samples: get(RegionId::Samples)?,
             },
             seed,
-            region,
+            wiring.region,
         )
         .map_err(|_| StateError::Identity)?;
         let visible = game.driver.screen.visible;
@@ -351,20 +434,45 @@ impl Cabinet {
             ),
             board,
             game,
-            buttons,
+            wiring,
             pixels: vec![0; usize::from(visible.width) * usize::from(visible.height)].into(),
         }))
     }
 
     fn keys(&self) -> impl Iterator<Item = &'static Key> {
-        STICK.iter().chain(self.buttons)
+        self.wiring.stick.iter().chain(self.wiring.buttons)
+    }
+
+    /// Held keys of [`MAHJONG_KEYS`]. `None` in a cabinet without a panel.
+    #[must_use]
+    pub fn mahjong(&self) -> Option<u32> {
+        let panel = self.wiring.profile.harness() == Harness::MahjongEncoder;
+        panel.then(|| (self.board.contacts().closed >> 8) & MAHJONG_KEYS)
+    }
+
+    pub(crate) fn set_mahjong(&mut self, keys: u32) -> Result<(), StateError> {
+        self.mahjong().ok_or(StateError::Identity)?;
+        if keys & !MAHJONG_KEYS != 0 {
+            return Err(StateError::InvalidScalar);
+        }
+        let others = self.board.contacts().closed & !Contacts::panel(MAHJONG_KEYS);
+        self.board.set_contacts(Contacts {
+            closed: others | Contacts::panel(keys),
+        });
+        Ok(())
+    }
+
+    /// Players with a harness of their own.
+    #[must_use]
+    pub const fn players(&self) -> usize {
+        self.wiring.players
     }
 
     pub(crate) fn inputs(&self) -> CabinetInput {
         let closed = self.board.contacts().closed;
         let mut held = CabinetInput::IDLE;
         for &(bit, lines) in self.keys() {
-            for (player, line) in held.players.iter_mut().zip(lines) {
+            for (player, line) in held.players[..self.wiring.players].iter_mut().zip(lines) {
                 if closed & line != 0 {
                     player.bits |= bit;
                 }
@@ -379,9 +487,9 @@ impl Cabinet {
     }
 
     pub(crate) fn set_inputs(&mut self, held: CabinetInput) {
-        let mut closed = 0;
+        let mut closed = self.mahjong().map_or(0, Contacts::panel);
         for &(bit, lines) in self.keys() {
-            for (player, line) in held.players.iter().zip(lines) {
+            for (player, line) in held.players[..self.wiring.players].iter().zip(lines) {
                 if player.bits & bit != 0 {
                     closed |= line;
                 }

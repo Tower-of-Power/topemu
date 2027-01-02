@@ -432,6 +432,14 @@ pub trait ArcadeExt {
         panel: crate::drivers::system32::Panel,
     ) -> Result<(), StateError>;
 
+    /// Hold exactly these keys of a Mahjong panel from the cut on. See
+    /// [`psikyo_sh2::MAHJONG_KEYS`](crate::drivers::psikyo_sh2::MAHJONG_KEYS).
+    ///
+    /// # Errors
+    /// Refuses a provisional machine, a cabinet without the panel and unknown
+    /// keys.
+    fn arcade_set_mahjong_keys(&mut self, keys: u32) -> Result<(), StateError>;
+
     /// Sample the wheel and pedals at the current published cut.
     ///
     /// # Errors
@@ -580,6 +588,15 @@ impl ArcadeExt for System<Arcade> {
             };
             c.set_panel(panel);
             Ok(())
+        })
+    }
+
+    fn arcade_set_mahjong_keys(&mut self, keys: u32) -> Result<(), StateError> {
+        self.access(&owner::KEY).admit(|machine| {
+            let Machine::PsikyoSh2(c) = machine else {
+                return Err(StateError::Identity);
+            };
+            c.set_mahjong(keys)
         })
     }
 

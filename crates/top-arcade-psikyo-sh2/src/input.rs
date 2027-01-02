@@ -5,6 +5,7 @@
 //! ```text
 //! I+0  31-24 player 1   23-16 player 2   7-0 cabinet
 //!      15, 14 and 11, 10  third and fourth button of Daraku, players 1 and 2
+//!      31-26 and 23-20    row and column lines of the G-Taste adapter
 //! I+4  28 EEPROM data out   25, 24 region pads   others read 0
 //! ```
 //! I is 05800000 on PS3-V1 and 03000000 on PS5 and PS5V2.
@@ -22,15 +23,18 @@
 //!    of this model, since a real stick cannot get there (U-6533).
 //! 5. The program gives the region pads their meaning. The games of PS3-V1
 //!    read one, those of PS5 and the Psikyo ones of PS5V2 two. All pads
-//!    closed is Japan. The TGM2 revisions ignore them.
+//!    closed is Japan. The TGM2 revisions and G-Taste ignore them.
+//! 6. The keys of a Mahjong panel have no lines of their own. `panel` says
+//!    what the adapter does with them.
 //!
 //! # References
 //! - \[1] `docs/research/psikyo-sh2/README.md` §7.
 
-use crate::Harness;
+use crate::{Harness, panel};
 use top_state::pod_struct;
 
-/// Closed contacts, each at the bit of its line in the long at I+0.
+/// Closed contacts, each at the bit of its line in the long at I+0. The keys
+/// of a panel are at `Contacts::panel` instead.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Contacts {
     pub closed: u32,
@@ -66,10 +70,17 @@ impl Contacts {
     pub const DARAKU_BUTTON_3: [u32; 2] = [0x8000, 0x0800];
     pub const DARAKU_BUTTON_4: [u32; 2] = [0x4000, 0x0400];
 
-    /// Lines that a harness connects. `None` for one without a model.
+    /// Contacts of the held keys of a Mahjong panel.
+    #[must_use]
+    pub const fn panel(keys: u32) -> u32 {
+        (keys & panel::KEYS) << 8
+    }
+
+    /// Contacts that a harness connects. `None` for one without a model.
     pub(crate) const fn wired(harness: Harness) -> Option<u32> {
-        const JOYSTICK: u32 =
-            0xffff_0000 | Contacts::COIN_1 | Contacts::COIN_2 | Contacts::SERVICE | Contacts::TEST;
+        const CABINET: u32 =
+            Contacts::COIN_1 | Contacts::COIN_2 | Contacts::SERVICE | Contacts::TEST;
+        const JOYSTICK: u32 = 0xffff_0000 | CABINET;
         match harness {
             Harness::Joystick | Harness::FourWay => Some(JOYSTICK),
             Harness::FourButton => Some(
@@ -79,10 +90,8 @@ impl Contacts {
                     | Self::DARAKU_BUTTON_4[0]
                     | Self::DARAKU_BUTTON_4[1],
             ),
-            Harness::MahjongEncoder
-            | Harness::MahjongMatrix
-            | Harness::Quiz
-            | Harness::FourPlayer => None,
+            Harness::MahjongEncoder => Some(CABINET | Self::panel(panel::KEYS)),
+            Harness::MahjongMatrix | Harness::Quiz | Harness::FourPlayer => None,
         }
     }
 
@@ -106,8 +115,11 @@ impl Contacts {
         self.through(harness, self) == self
     }
 
-    pub(crate) const fn port(self) -> u32 {
-        !self.closed
+    pub(crate) fn port(self, harness: Harness) -> u32 {
+        !match harness {
+            Harness::MahjongEncoder => self.closed & 0xff | panel::encoded(self.closed >> 8),
+            _ => self.closed,
+        }
     }
 }
 
@@ -135,14 +147,15 @@ mod tests {
 
     #[test]
     fn closed_contacts_read_low_on_their_own_lines() {
-        assert_eq!(Contacts::NONE.port(), u32::MAX);
+        let port = |closed| Contacts { closed }.port(Harness::FourButton);
+        assert_eq!(port(0), u32::MAX);
         let closed = Contacts::UP[0]
             | Contacts::START[0]
             | Contacts::BUTTON_1[1]
             | Contacts::DARAKU_BUTTON_4[1]
             | Contacts::COIN_1
             | Contacts::TEST;
-        assert_eq!(Contacts { closed }.port(), 0x7ef7_fbde);
+        assert_eq!(port(closed), 0x7ef7_fbde);
     }
 
     #[test]
@@ -153,6 +166,8 @@ mod tests {
             (Harness::FourWay, JOYSTICK),
             // Buttons 3 move to the lower half and buttons 4 join them.
             (Harness::FourButton, 0xfdfd_cc33),
+            // 19 keys from bit 8 on, and Start.
+            (Harness::MahjongEncoder, 0x17ff_ff33),
         ] {
             assert_eq!(Contacts::wired(harness), Some(wired));
             assert!(Contacts::NONE.valid(harness));
@@ -169,7 +184,7 @@ mod tests {
             all.through(Harness::Joystick, Contacts::NONE).closed,
             JOYSTICK
         );
-        assert_eq!(Contacts::wired(Harness::MahjongEncoder), None);
+        assert_eq!(Contacts::wired(Harness::MahjongMatrix), None);
     }
 
     #[test]

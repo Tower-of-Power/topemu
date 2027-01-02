@@ -618,10 +618,11 @@ fn psikyo_sockets_fill_their_lanes() {
 
 #[test]
 fn empty_sockets_of_ps5v2_read_0_and_each_seed_has_its_own_order() {
-    use romset::psikyo_sh2::{DRAGNBLZ, GNBARICH, TGM2};
+    use romset::psikyo_sh2::{DRAGNBLZ, GNBARICH, MJGTASTE, TGM2};
     for (recipe, hole, filled, swapped) in [
         (DRAGNBLZ, 0x20, 0x140, true),
         (GNBARICH, 0xc0, 0x80, false),
+        (MJGTASTE, 0x20, 0x80, true),
         (TGM2, 0x60, 0x100, false),
     ] {
         let name = recipe.set_name;
@@ -632,7 +633,7 @@ fn empty_sockets_of_ps5v2_read_0_and_each_seed_has_its_own_order() {
         let chips = &graphics[hole..hole + filled];
         assert!(chips.iter().all(|&byte| byte >= 16), "{name}");
         psikyo_pairs(chips, 0x20);
-        // U58 and U59 are empty on Gunbarich.
+        // U58 and U59 are empty on Gunbarich, and U8 to U59 on G-Taste.
         let rest = &graphics[hole + filled..];
         assert!(rest.iter().all(|&byte| byte == 0), "{name}");
 

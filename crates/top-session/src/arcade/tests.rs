@@ -463,6 +463,67 @@ fn cps2_pcm_indices_and_picture_survive_restore() {
     assert_eq!(next.frames, replay.frames);
 }
 
+/// The cabinet of G-Taste with a panel, on a program that does nothing with it.
+#[test]
+fn a_mahjong_panel_takes_keys_and_the_cabinet_its_start() {
+    use top_core::arcade::{
+        RomSetDef,
+        drivers::psikyo_sh2::{MAHJONG_KEYS, MJGTASTE_DRIVER},
+        romset::psikyo_sh2::diagnostic_program,
+    };
+
+    static G_TASTE: GameDef = GameDef {
+        title: "panel or joystick",
+        driver: &MJGTASTE_DRIVER,
+        set: &RomSetDef {
+            set_name: "mjgtaste",
+            ..*PSIKYO.set
+        },
+    };
+    let regions = assemble_regions(
+        &REGISTRY.resolve(G_TASTE.set).unwrap(),
+        &[("program", diagnostic_program().as_slice())][..],
+    )
+    .unwrap();
+    let boot =
+        |dip| ArcadeSession::boot(&G_TASTE, &regions, &[dip], None, NonZeroU64::MIN).unwrap();
+    let (path, keys) = (DevicePath::port(0), &devices::MAHJONG_PANEL);
+    assert_eq!(keys.validate(), Ok(()));
+    let codes = keys.keys.iter().map(|key| key.code);
+    let all = codes.fold(KeySet::EMPTY, KeySet::with);
+    assert_eq!(all.0, [MAHJONG_KEYS.into(), 0, 0, 0]);
+
+    let mut session = boot(0);
+    assert_eq!(session.value("arcade_mjgtaste_controls"), Some("panel"));
+    assert_eq!(
+        (session.device(0), session.device(1)),
+        (Some(MAHJONG), None)
+    );
+    assert!(session.devices(0).iter().any(|device| device.id == MAHJONG));
+    assert!(session.controls(path).is_none());
+    assert!(std::ptr::eq(session.keys(path).unwrap(), keys));
+    assert!(session.keys(DevicePath::CONSOLE).is_none());
+    let hold = |down| HostEventKind::Keys { path, down };
+    push(&mut session, hold(all)).unwrap();
+    push(&mut session, device(DevicePath::CONSOLE, 1 | 256)).unwrap();
+    assert_eq!(session.key_state(path), Some(all));
+    let cabinet = session.device_state(DevicePath::CONSOLE).unwrap();
+    assert_eq!(cabinet.actions, 1 | 256);
+    push(&mut session, hold(KeySet::EMPTY)).unwrap();
+    assert_eq!(session.key_state(path), Some(KeySet::EMPTY));
+    let cabinet = session.device_state(DevicePath::CONSOLE).unwrap();
+    assert_eq!(cabinet.actions, 1 | 256);
+    assert!(push(&mut session, hold(KeySet::EMPTY.with(19))).is_err());
+
+    let mut session = boot(1);
+    assert_eq!(
+        (session.device(0), session.device(1)),
+        (Some(JOYSTICK), None)
+    );
+    assert!(session.keys(path).is_none() && session.key_state(path).is_none());
+    assert!(push(&mut session, hold(KeySet::EMPTY)).is_err());
+}
+
 fn psikyo_session() -> ArcadeSession {
     let program = top_core::arcade::romset::psikyo_sh2::diagnostic_program();
     let regions = assemble_regions(
