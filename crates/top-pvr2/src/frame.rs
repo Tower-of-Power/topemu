@@ -51,7 +51,7 @@
 //! 4. `docs/research/naomi/README.md` §§1, 3, `docs/research/naomi/plan.md`
 //!    §2.2, and `docs/unknowns/U-5841-naomi-vram-banks.md`.
 
-use core::slice::from_mut;
+use core::slice::{from_mut, from_ref};
 
 use top_pvr2_format::region::{RegionControl, TILE_PIXELS};
 use top_pvr2_format::{VramGeometry, bit, bits};
@@ -61,7 +61,6 @@ use crate::scale::{Line, Scaler};
 use crate::scene::{Registers, Snapshot};
 use crate::series::{Canvas, Series};
 use crate::shade::Accumulators;
-use crate::texture::Colour;
 
 /// What dithering adds, in sixteenths of a step, by row and column (quirk 9).
 const PATTERN: [[u32; 4]; 4] = [[5, 13, 7, 15], [9, 1, 11, 3], [6, 14, 4, 12], [10, 2, 8, 0]];
@@ -164,8 +163,12 @@ pub(crate) fn into(memory: &mut [u8]) -> impl FnMut(usize, &[u8]) {
     move |at, bytes| memory[at..at + bytes.len()].copy_from_slice(bytes)
 }
 
-/// Packs a scaled line. The four bytes of a word are together in the memory,
-/// whatever the path.
+/// Bytes of a stored row at four for each pixel.
+const ROW: usize = 4 * TILE_PIXELS as usize;
+
+/// Packs a scaled line and stores the part of it that is in the clip window.
+/// The four bytes of a word are together in the memory, whatever the path, and
+/// the 64-bit path has the whole row together.
 pub(crate) fn store_line(
     registers: &Registers,
     tile_x: u32,
@@ -177,33 +180,36 @@ pub(crate) fn store_line(
     if !inside(y, registers.clip_y, 10) {
         return;
     }
-    let start = registers.write_address();
-    let wide = bit(start, 24);
-    let base = start & 0x00FF_FFFC;
-    let stride = 8 * bits(registers.write_stride, 0, 9);
     let width = TILE_PIXELS >> bits(registers.scaler, 16, 1);
     let left = tile_x * width;
-    for (x, &colour) in (left..left + width).zip(line) {
-        if !inside(x, registers.clip_x, 11) {
-            continue;
+    let first = left.max(bits(registers.clip_x, 0, 11));
+    let end = (left + width).min(bits(registers.clip_x, 16, 11) + 1);
+    if first >= end {
+        return;
+    }
+    let Some(bytes) = registers.pixel_bytes() else {
+        return;
+    };
+    let mut row = [0; ROW];
+    registers.pack(line, y, &mut row);
+    let start = registers.write_address();
+    let wide = bit(start, 24);
+    let stride = 8 * bits(registers.write_stride, 0, 9);
+    // A word boundary: a tile is 16 or 32 pixels wide.
+    let address = (start & 0x00FF_FFFC).wrapping_add(y * stride + left * bytes);
+    let place = |at: u32| geometry.place_fb_write(address.wrapping_add(at), wide);
+    let (from, to) = ((first - left) * bytes, (end - left) * bytes);
+    let part = &row[from as usize..to as usize];
+    if wide && place(from) + part.len() <= geometry.bytes_usize() {
+        store(place(from), part);
+    } else if (from | to) % 4 == 0 {
+        for (at, word) in (from..).step_by(4).zip(part.chunks_exact(4)) {
+            store(place(at), word);
         }
-        let Some((word, bytes)) = registers.packed(colour, [x, y]) else {
-            return;
-        };
-        let address = base.wrapping_add(y * stride + x * bytes);
-        let word = word.to_le_bytes();
-        if bytes == 3 {
-            for (n, byte) in (0..bytes).zip(word) {
-                store(
-                    geometry.place_fb_write(address.wrapping_add(n), wide),
-                    &[byte],
-                );
-            }
-        } else {
-            store(
-                geometry.place_fb_write(address, wide),
-                &word[..bytes as usize],
-            );
+    } else {
+        // The window cuts a word.
+        for (at, byte) in (from..).zip(part) {
+            store(place(at), from_ref(byte));
         }
     }
 }
@@ -228,38 +234,73 @@ impl Registers {
         bit(self.write_address(), 24)
     }
 
-    /// The stored form of the pixel at a column and row, and its size in bytes.
-    fn packed(&self, colour: Colour, [x, y]: [u32; 2]) -> Option<(u32, u32)> {
+    /// The size of a stored pixel. The reserved format has none (quirk 8).
+    const fn pixel_bytes(&self) -> Option<u32> {
+        match bits(self.write_control, 0, 3) {
+            0..=3 => Some(2),
+            4 => Some(3),
+            5 | 6 => Some(4),
+            _ => None,
+        }
+    }
+
+    /// Packs the pixels of a line at row `y`. Its first column is a multiple of
+    /// four, the size of the pattern.
+    fn pack(&self, line: &Line, y: u32, row: &mut [u8; ROW]) {
         let control = self.write_control;
         let added = if bit(control, 3) {
-            PATTERN[(y % 4) as usize][(x % 4) as usize]
+            PATTERN[(y % 4) as usize]
         } else {
-            0
+            [0; 4]
         };
         let extra = bits(control, 8, 8);
-        let [alpha, red, green, blue] = colour.map(u32::from);
-        // The highest `width` bits of a component.
-        let high = |part: u32, width: u32| (part + (added >> (width - 4))).min(0xFF) >> (8 - width);
-        let join = |green_width: u32| {
-            let shift = 5 + green_width;
-            high(red, 5) << shift | high(green, green_width) << 5 | high(blue, 5)
+        let threshold = bits(control, 16, 8);
+        let join = |[_, red, green, blue]: [u32; 4], added: u32, green_width: u32| {
+            high(red, added, 5) << (5 + green_width)
+                | high(green, added, green_width) << 5
+                | high(blue, added, 5)
         };
-        let full = red << 16 | green << 8 | blue;
-        Some(match bits(control, 0, 3) {
-            0 => (extra >> 7 << 15 | join(5), 2),
-            1 => (join(6), 2),
-            2 => (
-                alpha >> 4 << 12 | high(red, 4) << 8 | high(green, 4) << 4 | high(blue, 4),
-                2,
-            ),
-            3 => {
-                let opaque = alpha >= bits(control, 16, 8);
-                (u32::from(opaque) << 15 | join(5), 2)
+        let full = |[_, red, green, blue]: [u32; 4]| red << 16 | green << 8 | blue;
+        match bits(control, 0, 3) {
+            0 => {
+                let top = extra >> 7 << 15;
+                each::<2>(line, added, row, |colour, added| {
+                    top | join(colour, added, 5)
+                });
             }
-            4 => (full, 3),
-            5 => (extra << 24 | full, 4),
-            6 => (alpha << 24 | full, 4),
-            _ => return None,
-        })
+            1 => each::<2>(line, added, row, |colour, added| join(colour, added, 6)),
+            2 => each::<2>(line, added, row, |[alpha, red, green, blue], added| {
+                alpha >> 4 << 12
+                    | high(red, added, 4) << 8
+                    | high(green, added, 4) << 4
+                    | high(blue, added, 4)
+            }),
+            3 => each::<2>(line, added, row, |colour, added| {
+                u32::from(colour[0] >= threshold) << 15 | join(colour, added, 5)
+            }),
+            4 => each::<3>(line, added, row, |colour, _| full(colour)),
+            5 => each::<4>(line, added, row, |colour, _| extra << 24 | full(colour)),
+            6 => each::<4>(line, added, row, |colour, _| colour[0] << 24 | full(colour)),
+            _ => {}
+        }
+    }
+}
+
+/// The highest `width` bits of a component, after dithering (quirks 5 and 9).
+fn high(part: u32, added: u32, width: u32) -> u32 {
+    (part + (added >> (width - 4))).min(0xFF) >> (8 - width)
+}
+
+/// Stores the low `N` bytes of what `form` makes of each pixel and of the number
+/// that dithering adds there.
+fn each<const N: usize>(
+    line: &Line,
+    added: [u32; 4],
+    row: &mut [u8; ROW],
+    form: impl Fn([u32; 4], u32) -> u32,
+) {
+    for (x, (out, colour)) in row.chunks_exact_mut(N).zip(line).enumerate() {
+        let word = form(colour.map(u32::from), added[x % 4]);
+        out.copy_from_slice(&word.to_le_bytes()[..N]);
     }
 }
