@@ -18,9 +18,9 @@ fn boot(dips: u8, battery: Option<&[u8]>) -> Result<System<Arcade>, StateError> 
 }
 
 #[derive(Default, Debug, Eq, PartialEq)]
-struct Output {
-    frames: Vec<(u64, Vec<u32>)>,
-    samples: Vec<(u64, [i16; 2])>,
+pub(crate) struct Output {
+    pub(crate) frames: Vec<(u64, Vec<u32>)>,
+    pub(crate) samples: Vec<(u64, [i16; 2])>,
 }
 impl Sink for Output {
     fn frame(&mut self, tick: u64, pixels: &[u32]) {
@@ -31,7 +31,7 @@ impl Sink for Output {
     }
 }
 
-fn run(system: &mut System<Arcade>, until: u64) -> Output {
+pub(crate) fn run(system: &mut System<Arcade>, until: u64) -> Output {
     let mut output = Output::default();
     let target = Time::arcade(until);
     let mut slot = system.slot();

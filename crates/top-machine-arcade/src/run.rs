@@ -6,7 +6,7 @@ use crate::{
     ArcadeMachine as Machine, BoardId, CabinetInput, LoadedRegions, Parameters, Scalars, Sink,
     atarisy2,
     debug::{Debuggable, EditError, Retain, Stops},
-    drivers::{atomiswave, model1, naomi, psikyo_sh2},
+    drivers::{atomiswave, model1, naomi, psikyo_sh2, zn1_capcom},
     frogger, irem_m52, test_board,
 };
 use alloc::vec::Vec;
@@ -211,6 +211,10 @@ impl Arcade {
                 Machine::PsikyoSh2(psikyo_sh2::Cabinet::new(game, regions, *bank, kept)?),
                 instance,
             ),
+            (BoardId::Zn1Capcom, [bank]) => Self::start(
+                Machine::Zn1Capcom(zn1_capcom::Cabinet::new(game, regions, *bank, kept)?),
+                instance,
+            ),
             _ => Err(StateError::InvalidScalar),
         }
     }
@@ -306,7 +310,8 @@ impl Arcade {
             | BoardId::MidwayWolfUnit
             | BoardId::IremM52
             | BoardId::AtariSystem2
-            | BoardId::PsikyoSh2 => {
+            | BoardId::PsikyoSh2
+            | BoardId::Zn1Capcom => {
                 return Err(StateError::InvalidScalar);
             }
             BoardId::Atomiswave => {
@@ -364,10 +369,15 @@ impl Composition for Arcade {
     type Machine = Machine;
     const REFERENCE_DOMAIN: DomainId = DomainId::Arcade;
     fn reference_bounds(machine: &Machine, from: Time, target: Time) -> Option<(u64, u64)> {
+        let horizon = match machine {
+            Machine::Cps3(_) => top_arcade_cps3::HORIZON,
+            Machine::Zn1Capcom(_) => zn1_capcom::HORIZON - 1,
+            _ => u64::MAX,
+        };
         (from.domain == DomainId::Arcade
             && target.domain == DomainId::Arcade
             && from.edge <= target.edge
-            && (!matches!(machine, Machine::Cps3(_)) || target.edge <= top_arcade_cps3::HORIZON))
+            && target.edge <= horizon)
             .then_some((from.edge, target.edge))
     }
     fn table(_: TableKind) -> &'static ResourceTable {
