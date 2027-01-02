@@ -400,6 +400,17 @@ fn run() {
         instructions.enable().unwrap();
         (instructions, Vec::new())
     });
+    {
+        thread_local! {
+            static COUNTER: std::cell::RefCell<perf_event::Counter> = {
+                let mut counter = perf_event::Builder::new().observe_self().build().unwrap();
+                counter.enable().unwrap();
+                std::cell::RefCell::new(counter)
+            };
+        }
+        let _ = top_core::sh2_counts::CLOCK
+            .set(|| COUNTER.with(|counter| counter.borrow_mut().read().unwrap()));
+    }
     println!("READY {}", std::process::id());
     handshake();
     let timer = Instant::now();
@@ -416,6 +427,7 @@ fn run() {
             let count = counter.read().unwrap() - count;
             let after = session.benchmark_retirements();
             rows.push([count, after[0] - master, after[1] - slave, wall]);
+            top_core::sh2_counts::print(i.into());
         }
         if validate {
             hashes.push(format!("{:016x}", session.state_hash().unwrap()));

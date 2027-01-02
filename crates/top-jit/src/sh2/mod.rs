@@ -68,6 +68,7 @@ mod native;
 use core::any::Any;
 
 use top_bus::Size;
+use top_sh7604::counts as k;
 use top_sh7604::isa::Registers;
 pub use top_sh7604::{StretchAccess as Access, StretchLine as LineFetch, StretchRun as Sh2Run};
 use top_sh7604::{StretchEngine, StretchMemory};
@@ -239,6 +240,8 @@ pub struct Sh2Regions {
     table: Box<[Entry]>,
     regions: Vec<Compiled>,
     stats: Sh2Stats,
+    /// Measurement only: why the region of an address is gone.
+    gone: std::collections::HashMap<u32, usize>,
 }
 
 impl Sh2Regions {
@@ -272,6 +275,7 @@ impl Sh2Regions {
             table: vec![Entry::EMPTY; TABLE].into_boxed_slice(),
             regions: Vec::new(),
             stats: Sh2Stats::default(),
+            gone: std::collections::HashMap::new(),
         }
     }
 
@@ -295,6 +299,7 @@ impl Sh2Regions {
     /// an address, and the clocks and a pending slot are lost.
     pub fn run<H: Sh2Host>(&mut self, regs: &mut Registers, host: &mut H, clocks: u32) -> Sh2Run {
         let mut run = Sh2Run::default();
+        k::add(7, 1);
         while run.slot.is_none() && run.clocks < clocks {
             let pc = regs.pc;
             let Some(index) = self.region_at(pc, host) else {
@@ -307,9 +312,13 @@ impl Sh2Regions {
                 lines: &region.lines,
                 parked: 0,
                 changed: false,
+                why: 0,
                 panic: None,
             };
             regs.pc = NO_WORD;
+            let sample = self.stats.entries % 32 == 0
+                && !k::SAMPLE.load(core::sync::atomic::Ordering::Relaxed);
+            let from = if sample { k::clock() } else { 0 };
             let outcome = match (&region.code, &self.runner) {
                 (Code::Native(code), Runner::Native { arena, .. }) => {
                     native::execute(arena, *code, regs, &mut session, u64::from(left))
@@ -319,6 +328,7 @@ impl Sh2Regions {
                 }
                 (Code::Native(_), _) => None,
             };
+            let to = if sample { k::clock() } else { 0 };
             let Some(outcome) = outcome else {
                 regs.pc = pc;
                 self.runner = Runner::Off;
@@ -335,6 +345,28 @@ impl Sh2Regions {
                 .or_else(|| u16::try_from(regs.pc).ok())
                 .or(run.word);
             let changed = session.changed;
+            k::add(10, 1);
+            k::add(11, retired.into());
+            k::add(12, u64::from(retired == 0));
+            k::add(
+                if changed {
+                    13
+                } else if session.why != 0 {
+                    session.why
+                } else if session.parked != 0 {
+                    14
+                } else if remaining == 0 || exit.unpaid {
+                    18
+                } else {
+                    19
+                },
+                1,
+            );
+            if sample {
+                k::add(30, 1);
+                k::add(31, retired.into());
+                k::add(32, to - from);
+            }
             // The host never takes more than it was given.
             #[allow(clippy::cast_possible_truncation)]
             {
@@ -349,6 +381,7 @@ impl Sh2Regions {
             if changed {
                 self.stats.changed += 1;
                 self.table[slot_of(pc)].miss();
+                self.gone.insert(pc, 25);
             }
             if retired == 0 || exit.unpaid {
                 break;
@@ -362,6 +395,10 @@ impl Sh2Regions {
     fn region_at<H: Sh2Host>(&mut self, pc: u32, host: &H) -> Option<usize> {
         let entry = &mut self.table[slot_of(pc)];
         if entry.pc != pc {
+            if entry.region.is_some() {
+                k::add(34, 1);
+                self.gone.insert(entry.pc, 24);
+            }
             *entry = Entry::at(pc);
         }
         if entry.region.is_some() {
@@ -369,9 +406,19 @@ impl Sh2Regions {
         }
         entry.heat = entry.heat.saturating_add(1);
         if u64::from(entry.heat) < u64::from(self.heat) << entry.misses.min(16) {
+            k::add(8 + usize::from(entry.misses != 0), 1);
             return None;
         }
+        let from = k::clock();
         let compiled = self.compile(pc, host);
+        k::add(28, k::clock() - from);
+        if let Some(index) = compiled {
+            let why = self.gone.remove(&pc).unwrap_or(23);
+            k::add(why, 1);
+            k::add(29, self.regions[index].lines.len() as u64);
+        } else {
+            k::add(33, 1);
+        }
         let entry = &mut self.table[slot_of(pc)];
         // `compile` can have cleared the table.
         *entry = Entry { pc, ..*entry };
@@ -429,6 +476,12 @@ impl Sh2Regions {
     /// Drops all regions, for example after a state was loaded. This is never
     /// needed for a correct result.
     pub fn clear(&mut self) {
+        k::add(27, 1);
+        for entry in &self.table {
+            if entry.region.is_some() {
+                self.gone.insert(entry.pc, 26);
+            }
+        }
         self.regions.clear();
         self.table.fill(Entry::EMPTY);
         if let Runner::Native { arena, .. } = &mut self.runner
@@ -460,6 +513,8 @@ struct Session<'a, H> {
     parked: u64,
     /// The region left because its code had changed.
     changed: bool,
+    /// Measurement only: which request failed.
+    why: usize,
     /// What the host panicked with while host code ran.
     panic: Option<Box<dyn Any + Send>>,
 }
@@ -474,7 +529,9 @@ impl<H: Sh2Host> Session<'_, H> {
         let (Some(line), left @ 1..) = (line, clocks_left(*clocks)) else {
             return 1;
         };
+        k::add(20, 1);
         let Some(fetch) = self.host.fetch_line(line.address, left) else {
+            self.why = 17;
             return 1;
         };
         debug_assert!(fetch.clocks < left, "a fetch leaves a clock for the issue");
@@ -490,7 +547,10 @@ impl<H: Sh2Host> Session<'_, H> {
         let Some((address, size)) = operand(address, size) else {
             return LOAD_FAILED;
         };
+        k::add(21, 1);
         let Some(access) = self.host.load(address, size, clocks_left(*clocks)) else {
+            self.why = 15;
+            k::add(k::area(address), 1);
             return LOAD_FAILED;
         };
         self.pay(clocks, access);
@@ -508,7 +568,10 @@ impl<H: Sh2Host> Session<'_, H> {
         // The register has 32 bits.
         #[allow(clippy::cast_possible_truncation)]
         let value = value as u32;
+        k::add(22, 1);
         let Some(access) = self.host.store(address, size, value, clocks_left(*clocks)) else {
+            self.why = 16;
+            k::add(k::area(address), 1);
             return 1;
         };
         self.pay(clocks, access);

@@ -250,6 +250,7 @@ mod calendar;
 pub mod decode;
 pub mod dma;
 pub mod isa;
+pub mod counts;
 mod master;
 pub use master::*;
 #[cfg(test)]

@@ -545,6 +545,7 @@ pub fn dispatch(args: impl Iterator<Item = OsString>) -> Result<(), Error> {
         options.range.end,
     );
     if std::env::var_os("TOP_ONE_PASS").is_some() {
+        top_runtime::performance::count_sh2();
         for field in 0..options.fields {
             let cuts = if let Some(commands) = script.fields.get(&field) {
                 inputs(&mut session, field, &commands.events)?;
@@ -564,6 +565,7 @@ pub fn dispatch(args: impl Iterator<Item = OsString>) -> Result<(), Error> {
                 wall.as_nanos(),
                 report.sh_retired
             );
+            top_core::sh2_counts::print(field);
         }
         let state = session
             .x32cd_state_hash()

@@ -387,6 +387,7 @@ impl Sh7604 {
                     let pass = used + 1 - waits.issue_before(used + 1);
                     let passes = (limit - used - 1) / pass;
                     waits.repeat(&mut used, pass, passes);
+                    crate::counts::add(6, passes.into());
                 }
                 slept = true;
             } else if code <= range::LAST_BRANCH {

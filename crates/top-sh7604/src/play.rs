@@ -493,7 +493,37 @@ impl Sh7604 {
                             };
                             if limit != 0 {
                                 let first = s.now;
-                                let run = self.stretch(port.direct(), &mut line, limit, level == 0);
+                                let run = {
+                                    use core::sync::atomic::Ordering::Relaxed;
+                                    use crate::counts as k;
+                                    k::CPU.store(usize::from(self.config.master == 4), Relaxed);
+                                    k::add(0, 1);
+                                    let sample = k::get(0) % 32 == 0;
+                                    k::SAMPLE.store(sample, Relaxed);
+                                    let (retired, slept, made) =
+                                        (self.retired, k::get(6), k::get(28));
+                                    let from = if sample { k::clock() } else { 0 };
+                                    let run = self.stretch(
+                                        port.direct(),
+                                        &mut line,
+                                        limit,
+                                        level == 0,
+                                    );
+                                    let to = if sample { k::clock() } else { 0 };
+                                    let retired =
+                                        self.retired - retired - (k::get(6) - slept);
+                                    k::add(1, retired);
+                                    k::add(2, run.clocks.into());
+                                    if sample {
+                                        k::SAMPLE.store(false, Relaxed);
+                                        k::add(3, 1);
+                                        k::add(4, retired);
+                                        k::add(5, to - from - (k::get(28) - made));
+                                        let zero = k::clock();
+                                        k::add(35, k::clock() - zero);
+                                    }
+                                    run
+                                };
                                 debug_assert!(run.clocks <= limit);
                                 self.s.now += u64::from(run.clocks) * TICK;
                                 self.s.peripherals.play_step(run.clocks);
