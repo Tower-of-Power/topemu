@@ -225,7 +225,7 @@ const fn installed(
 
 /// A set that comes with the contents of its SIMMs.
 macro_rules! programmed {
-    ($family:ident, $name:literal, $title:literal, $boot:ident, $($table:ident)++) => {{
+    ($family:ident, $name:literal, $title:literal, $boot:ident, $($table:ident),+) => {{
         const PARTS: [RomEntry; 1 $(+ chips::$table.len())+] =
             joined(&[&chips::$boot, $(&chips::$table),+]);
         const SOCKETS: [RomRegion; PARTS.len()] = regions(&PARTS);
@@ -243,10 +243,10 @@ macro_rules! programmed {
 pub const CARTRIDGES: &[CartridgeSet] = &[
     installed(&RED_EARTH, "redearth", "Red Earth (Europe 961121, CD)", &chips::REDEARTH_EURO, &chips::CAP_WZD_5),
     installed(&RED_EARTH, "warzard", "Warzard (Japan 961121, CD)", &chips::WARZARD_JAPAN, &chips::CAP_WZD_5),
-    programmed!(RED_EARTH, "redearthn", "Red Earth (Asia 961121, NoCD)", REDEARTH_ASIA_NOCD, RED_EARTH_961121 + RED_EARTH_DATA),
+    programmed!(RED_EARTH, "redearthn", "Red Earth (Asia 961121, NoCD)", REDEARTH_ASIA_NOCD, RED_EARTH_961121, RED_EARTH_DATA),
     installed(&RED_EARTH, "redearthr1", "Red Earth (Europe 961023, CD)", &chips::REDEARTH_EURO, &chips::CAP_WZD_3),
     installed(&RED_EARTH, "warzardr1", "Warzard (Japan 961023, CD)", &chips::WARZARD_JAPAN, &chips::CAP_WZD_3),
-    programmed!(RED_EARTH, "redearthnr1", "Red Earth (Asia 961023, NoCD)", REDEARTH_ASIA_NOCD, RED_EARTH_961023 + RED_EARTH_DATA),
+    programmed!(RED_EARTH, "redearthnr1", "Red Earth (Asia 961023, NoCD)", REDEARTH_ASIA_NOCD, RED_EARTH_961023, RED_EARTH_DATA),
 
     installed(&NEW_GENERATION, "sfiii", "Street Fighter III: New Generation (Europe 970204, CD)", &chips::SFIII_EURO, &chips::CAP_SF3_3),
     installed(&NEW_GENERATION, "sfiiiu", "Street Fighter III: New Generation (USA 970204, CD)", &chips::SFIII_USA_B1, &chips::CAP_SF3_3),
@@ -265,39 +265,39 @@ pub const CARTRIDGES: &[CartridgeSet] = &[
     installed(&VENTURE, "jojou", "JoJo's Venture (USA 990128, CD)", &chips::JOJO_USA, &chips::CAP_JJK_3),
     installed(&VENTURE, "jojoa", "JoJo's Venture (Asia 990128, CD)", &chips::JOJO_ASIA, &chips::CAP_JJK_3),
     installed(&VENTURE, "jojoj", "JoJo no Kimyou na Bouken (Japan 990128, CD)", &chips::JOJO_JAPAN, &chips::CAP_JJK_3),
-    programmed!(VENTURE, "jojon", "JoJo's Venture (Asia 990128, NoCD)", JOJO_ASIA_NOCD, VENTURE_990128 + VENTURE_DATA),
+    programmed!(VENTURE, "jojon", "JoJo's Venture (Asia 990128, NoCD)", JOJO_ASIA_NOCD, VENTURE_990128, VENTURE_DATA),
     installed(&VENTURE, "jojor1", "JoJo's Venture (Europe 990108, CD)", &chips::JOJO_EURO, &chips::CAP_JJK_2),
     installed(&VENTURE, "jojour1", "JoJo's Venture (USA 990108, CD)", &chips::JOJO_USA, &chips::CAP_JJK_2),
     installed(&VENTURE, "jojoar1", "JoJo's Venture (Asia 990108, CD)", &chips::JOJO_ASIA, &chips::CAP_JJK_2),
     installed(&VENTURE, "jojojr1", "JoJo no Kimyou na Bouken (Japan 990108, CD)", &chips::JOJO_JAPAN, &chips::CAP_JJK_2),
-    programmed!(VENTURE, "jojonr1", "JoJo's Venture (Asia 990108, NoCD)", JOJO_ASIA_NOCD, VENTURE_990108 + VENTURE_DATA),
+    programmed!(VENTURE, "jojonr1", "JoJo's Venture (Asia 990108, NoCD)", JOJO_ASIA_NOCD, VENTURE_990108, VENTURE_DATA),
     installed(&VENTURE, "jojor2", "JoJo's Venture (Europe 981202, CD)", &chips::JOJO_EURO, &chips::CAP_JJK000),
     installed(&VENTURE, "jojour2", "JoJo's Venture (USA 981202, CD)", &chips::JOJO_USA, &chips::CAP_JJK000),
     installed(&VENTURE, "jojoar2", "JoJo's Venture (Asia 981202, CD)", &chips::JOJO_ASIA, &chips::CAP_JJK000),
     installed(&VENTURE, "jojojr2", "JoJo no Kimyou na Bouken (Japan 981202, CD)", &chips::JOJO_JAPAN, &chips::CAP_JJK000),
-    programmed!(VENTURE, "jojonr2", "JoJo's Venture (Asia 981202, NoCD)", JOJO_ASIA_NOCD, VENTURE_981202 + VENTURE_DATA),
+    programmed!(VENTURE, "jojonr2", "JoJo's Venture (Asia 981202, NoCD)", JOJO_ASIA_NOCD, VENTURE_981202, VENTURE_DATA),
 
     installed(&THIRD_STRIKE, "sfiii3", "Street Fighter III 3rd Strike: Fight for the Future (Europe 990608, CD)", &chips::SFIII3_EURO, &chips::CAP_33S_2),
     installed(&THIRD_STRIKE, "sfiii3u", "Street Fighter III 3rd Strike: Fight for the Future (USA 990608, CD)", &chips::SFIII3_USA, &chips::CAP_33S_2),
     installed(&THIRD_STRIKE, "sfiii3j", "Street Fighter III 3rd Strike: Fight for the Future (Japan 990608, CD)", &chips::SFIII3_JAPAN, &chips::CAP_33S_2),
-    programmed!(THIRD_STRIKE, "sfiii3n", "Street Fighter III 3rd Strike: Fight for the Future (Japan 990608, NoCD)", SFIII3_JAPAN_NOCD, THIRD_STRIKE_990608 + THIRD_STRIKE_DATA),
-    programmed!(THIRD_STRIKE, "sfiii3na", "Street Fighter III 3rd Strike: Fight for the Future (Asia 990608, NoCD)", SFIII3_ASIA_NOCD, THIRD_STRIKE_990608 + THIRD_STRIKE_DATA),
+    programmed!(THIRD_STRIKE, "sfiii3n", "Street Fighter III 3rd Strike: Fight for the Future (Japan 990608, NoCD)", SFIII3_JAPAN_NOCD, THIRD_STRIKE_990608, THIRD_STRIKE_DATA),
+    programmed!(THIRD_STRIKE, "sfiii3na", "Street Fighter III 3rd Strike: Fight for the Future (Asia 990608, NoCD)", SFIII3_ASIA_NOCD, THIRD_STRIKE_990608, THIRD_STRIKE_DATA),
     installed(&THIRD_STRIKE, "sfiii3r1", "Street Fighter III 3rd Strike: Fight for the Future (Europe 990512, CD)", &chips::SFIII3_EURO, &chips::CAP_33S_1),
     installed(&THIRD_STRIKE, "sfiii3ur1", "Street Fighter III 3rd Strike: Fight for the Future (USA 990512, CD)", &chips::SFIII3_USA, &chips::CAP_33S_1),
     installed(&THIRD_STRIKE, "sfiii3jr1", "Street Fighter III 3rd Strike: Fight for the Future (Japan 990512, CD)", &chips::SFIII3_JAPAN, &chips::CAP_33S_1),
-    programmed!(THIRD_STRIKE, "sfiii3nr1", "Street Fighter III 3rd Strike: Fight for the Future (Japan 990512, NoCD)", SFIII3_JAPAN_NOCD, THIRD_STRIKE_990512 + THIRD_STRIKE_DATA),
-    programmed!(THIRD_STRIKE, "sfiii3nar1", "Street Fighter III 3rd Strike: Fight for the Future (Asia 990512, NoCD)", SFIII3_ASIA_NOCD, THIRD_STRIKE_990512 + THIRD_STRIKE_DATA),
+    programmed!(THIRD_STRIKE, "sfiii3nr1", "Street Fighter III 3rd Strike: Fight for the Future (Japan 990512, NoCD)", SFIII3_JAPAN_NOCD, THIRD_STRIKE_990512, THIRD_STRIKE_DATA),
+    programmed!(THIRD_STRIKE, "sfiii3nar1", "Street Fighter III 3rd Strike: Fight for the Future (Asia 990512, NoCD)", SFIII3_ASIA_NOCD, THIRD_STRIKE_990512, THIRD_STRIKE_DATA),
 
-    programmed!(BIZARRE_ADVENTURE, "jojoba", "JoJo's Bizarre Adventure (Europe 991015, NoCD)", JOJOBA_EURO_NOCD, BIZARRE_ADVENTURE_991015 + BIZARRE_ADVENTURE_SIMM2 + BIZARRE_ADVENTURE_DATA),
-    programmed!(BIZARRE_ADVENTURE, "jojoban", "JoJo no Kimyou na Bouken: Mirai e no Isan (Japan 991015, NoCD)", JOJOBA_JAPAN_NOCD, BIZARRE_ADVENTURE_991015 + BIZARRE_ADVENTURE_SIMM2 + BIZARRE_ADVENTURE_DATA),
+    programmed!(BIZARRE_ADVENTURE, "jojoba", "JoJo's Bizarre Adventure (Europe 991015, NoCD)", JOJOBA_EURO_NOCD, BIZARRE_ADVENTURE_991015, BIZARRE_ADVENTURE_SIMM2, BIZARRE_ADVENTURE_DATA),
+    programmed!(BIZARRE_ADVENTURE, "jojoban", "JoJo no Kimyou na Bouken: Mirai e no Isan (Japan 991015, NoCD)", JOJOBA_JAPAN_NOCD, BIZARRE_ADVENTURE_991015, BIZARRE_ADVENTURE_SIMM2, BIZARRE_ADVENTURE_DATA),
     installed(&BIZARRE_ADVENTURE, "jojobar1", "JoJo's Bizarre Adventure (Europe 990927, CD)", &chips::JOJOBA_EURO, &chips::CAP_JJM_1),
     installed(&BIZARRE_ADVENTURE, "jojobajr1", "JoJo no Kimyou na Bouken: Mirai e no Isan (Japan 990927, CD)", &chips::JOJOBA_JAPAN, &chips::CAP_JJM_1),
-    programmed!(BIZARRE_ADVENTURE, "jojobanr1", "JoJo no Kimyou na Bouken: Mirai e no Isan (Japan 990927, NoCD)", JOJOBA_JAPAN_NOCD, BIZARRE_ADVENTURE_990927 + BIZARRE_ADVENTURE_SIMM2 + BIZARRE_ADVENTURE_DATA),
-    programmed!(BIZARRE_ADVENTURE, "jojobaner1", "JoJo's Bizarre Adventure (Europe 990927, NoCD)", JOJOBA_EURO_NOCD, BIZARRE_ADVENTURE_990927 + BIZARRE_ADVENTURE_SIMM2 + BIZARRE_ADVENTURE_DATA),
+    programmed!(BIZARRE_ADVENTURE, "jojobanr1", "JoJo no Kimyou na Bouken: Mirai e no Isan (Japan 990927, NoCD)", JOJOBA_JAPAN_NOCD, BIZARRE_ADVENTURE_990927, BIZARRE_ADVENTURE_SIMM2, BIZARRE_ADVENTURE_DATA),
+    programmed!(BIZARRE_ADVENTURE, "jojobaner1", "JoJo's Bizarre Adventure (Europe 990927, NoCD)", JOJOBA_EURO_NOCD, BIZARRE_ADVENTURE_990927, BIZARRE_ADVENTURE_SIMM2, BIZARRE_ADVENTURE_DATA),
     installed(&BIZARRE_ADVENTURE, "jojobar2", "JoJo's Bizarre Adventure (Europe 990913, CD)", &chips::JOJOBA_EURO, &chips::CAP_JJM_0),
     installed(&BIZARRE_ADVENTURE, "jojobajr2", "JoJo no Kimyou na Bouken: Mirai e no Isan (Japan 990913, CD)", &chips::JOJOBA_JAPAN, &chips::CAP_JJM_0),
-    programmed!(BIZARRE_ADVENTURE, "jojobanr2", "JoJo no Kimyou na Bouken: Mirai e no Isan (Japan 990913, NoCD)", JOJOBA_JAPAN_NOCD, BIZARRE_ADVENTURE_990913 + BIZARRE_ADVENTURE_DATA),
-    programmed!(BIZARRE_ADVENTURE, "jojobaner2", "JoJo's Bizarre Adventure (Europe 990913, NoCD)", JOJOBA_EURO_NOCD, BIZARRE_ADVENTURE_990913 + BIZARRE_ADVENTURE_DATA),
+    programmed!(BIZARRE_ADVENTURE, "jojobanr2", "JoJo no Kimyou na Bouken: Mirai e no Isan (Japan 990913, NoCD)", JOJOBA_JAPAN_NOCD, BIZARRE_ADVENTURE_990913, BIZARRE_ADVENTURE_DATA),
+    programmed!(BIZARRE_ADVENTURE, "jojobaner2", "JoJo's Bizarre Adventure (Europe 990913, NoCD)", JOJOBA_EURO_NOCD, BIZARRE_ADVENTURE_990913, BIZARRE_ADVENTURE_DATA),
 ];
 
 #[test]
