@@ -630,7 +630,7 @@ fn x32cd_file_epoch_and_chunk_layouts() {
     let files = [S32xCdProfile::Exact, S32xCdProfile::Play]
         .map(|profile| x32cd_file(&x32cd_fixture(true, profile, false)));
     for file in &files {
-        assert_eq!(image_epoch(file).unwrap(), 0x3243_440d);
+        assert_eq!(image_epoch(file).unwrap(), 0x3243_440f);
     }
     let rows = chunk_rows(&files[0]);
     assert_eq!(
@@ -743,7 +743,7 @@ fn mld_tables_files_and_probes() {
             "Fast table=0cb0cf9edb6a1c68 identity=c74488059843d0886d8b06e28497caae trace=ede75a15fd72f11e file=473957334674341e",
             "Exact table=84cb618c5e940aab identity=c74488059843d0886d8b06e28497caae trace=ede75a15fd72f11e file=473957334674341e",
             "Audit table=f2febc0192369782 identity=c74488059843d0886d8b06e28497caae trace=4876110ca01c5246 file=473957334674341e",
-            "epoch 29",
+            "epoch 30",
             r"\x00\x00\x00\x00 IDEN v1 8ae3df273dc6da27",
             r"\x00\x00\x00\x00 MD   v4 4414688812112d4a",
             r"\x00\x00\x00\x01 M68K v4 686ee6c06b079e5d",
