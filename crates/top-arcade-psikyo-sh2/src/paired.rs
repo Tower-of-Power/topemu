@@ -195,7 +195,7 @@ impl Paired {
     pub(crate) fn new(height: usize) -> Self {
         let block = |key, len| {
             let id = MemId {
-                path: [7, 0, 0, 0],
+                path: [3, 0, 0, 0],
                 key,
             };
             MemBlock::new(id, MemClass::Volatile, len)

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
-//! Saved layouts of a board. Path 1 is the board, 2 the CPU, 3 the PS6406B,
-//! 4 the sound chip, 5 the EEPROM, 6 the speaker and 7 the PS6807.
+//! Saved layouts of a board. Path 1 is the board, 2 the CPU, 3 the video chip,
+//! 4 the sound chip, 5 the EEPROM and 6 the speaker.
 //!
 //! # Behaviour and quirks
 //! 1. The place of the beam follows from the tick, so it is not saved. The
@@ -12,6 +12,8 @@
 //!    board settles before a cut is settled.
 //! 4. ROMs are not saved. The machine compares their hashes.
 //! 5. The boards have the same scalars. The set keeps their states apart.
+//!    The PS6807 has a smaller memory and a wider picture than the PS6406B,
+//!    so the schema of a state differs too.
 //! 6. The closed contacts must be ones that the harness of the set can close.
 //! 7. Only PS4 can move the sample pages and the panel columns from where
 //!    they are at power-on.
