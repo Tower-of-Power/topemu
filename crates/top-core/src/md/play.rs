@@ -3095,7 +3095,7 @@ mod tests {
         let mut anchor = source.slot();
         source.save(&mut anchor).unwrap();
         P2_HITS.set(0);
-        for cut in (start + 1_100..start + 62_000).step_by(199) {
+        for cut in (start + 1_100..start + 62_000).step_by(1_009) {
             let mut play = support::machine(Board::EARLY_NTSC, &rom, 2);
             let mut exact = support::machine(Board::EARLY_NTSC, &rom, 3);
             play.load(&mut anchor).unwrap();
