@@ -82,6 +82,11 @@ cached blocks between two events of the board
 (`crates/top-holly-board/src/board/blocks.rs`). The other arcade boards run
 Exact alone and show no choice.
 
+A proved path inside a chip can hold in every profile. The ports of the DSP16A
+count down to their next event on every board that has the chip
+(`crates/top-dsp16/src/lib.rs`, "Fast path"). Its off switch is the model,
+`Dsp16::cycle_by_clock`.
+
 The existing schedules keep their published tags and parameters. The
 cartridge uses `32x-play`, the CD tower uses `32xcd-play`, 3DO uses
 `tdo-play`, and both Jaguar boards use `jag-play`. The old name in a
