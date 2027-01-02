@@ -160,7 +160,7 @@ pub(super) struct Parts<'a, const N: usize> {
 impl Ahead {
     pub fn save<const N: usize>(
         &mut self,
-        parts: Parts<'_, N>,
+        parts: &mut Parts<'_, N>,
         cpus: &Cpus<'_>,
         inputs: top_z80::Z80Inputs,
         now: u64,
@@ -190,7 +190,7 @@ impl Ahead {
     /// the returned time with the returned inputs.
     pub fn restore<const N: usize>(
         &mut self,
-        parts: Parts<'_, N>,
+        parts: &mut Parts<'_, N>,
         cpus: &mut Cpus<'_>,
         reach: &mut u64,
     ) -> Option<(u64, top_z80::Z80Inputs)> {

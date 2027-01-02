@@ -523,8 +523,8 @@ impl<E: Devices<N>, X: Exec, const N: usize> Context<'_, '_, E, X, N> {
             return;
         }
         Self::count(self.exec, "md.p2.sound.returns");
-        let (ahead, parts, reach) = self.ahead_parts();
-        let Some((from, sound)) = ahead.restore(parts, cpus, reach) else {
+        let (ahead, mut parts, reach) = self.ahead_parts();
+        let Some((from, sound)) = ahead.restore(&mut parts, cpus, reach) else {
             return;
         };
         now[1] = from;
@@ -554,6 +554,59 @@ impl<E: Devices<N>, X: Exec, const N: usize> Context<'_, '_, E, X, N> {
             RecordPhase::Granted | RecordPhase::Effected => record.timing().grant + 1,
             RecordPhase::Idle => cpus.main.now().max(self.cut.at),
         }
+    }
+    /// The 68000 ends the window: the Z80 may be past the edge of its turn.
+    #[inline]
+    fn leave_sound(&mut self, cpus: &mut Cpus<'_>, main: top_m68000::Inputs, now: &mut [u64; 2]) {
+        if self.ahead.live() {
+            let edge = self.leaving_edge(cpus);
+            self.return_sound(cpus, main, now, edge);
+        }
+    }
+    /// The Z80 goes ahead to the fence, or to the 68000 when that is near.
+    #[inline]
+    fn sound_turn(
+        &mut self,
+        cpus: &mut Cpus<'_>,
+        inputs: &Inputs,
+        now: &mut [u64; 2],
+        bound: u64,
+        sources: [(u64, bool); 2],
+    ) -> Stop {
+        let Some(reach) = self.sound_reach(sources) else {
+            self.ahead.paused = false;
+            return self.slice::<1>(cpus, inputs, now, bound, sources);
+        };
+        Self::count(self.exec, "md.p2.sound.ahead");
+        let (ahead, mut parts, _) = self.ahead_parts();
+        ahead.save(&mut parts, cpus, inputs.sound, now[1], reach);
+        self.ahead.turn = Turn::Ahead;
+        let sources = [(NEVER, false), sources[1]];
+        let stop = self.slice::<1>(cpus, inputs, now, reach, sources);
+        self.ahead.turn = Turn::Ordered;
+        stop
+    }
+    #[cfg(feature = "x32-bench")]
+    fn count_fence(&mut self, horizon: u64) {
+        if self.horizon < self.exec.target
+            && self.horizon < self.effect_deadlines[0].min(self.effect_deadlines[1])
+            && self.horizon < self.device_deadline.unwrap_or(NEVER)
+        {
+            self.exec.structural(crate::structural::Record::Count(
+                "md.p2.leave.retained_cpu_horizon",
+                1,
+            ));
+        }
+        self.exec.structural(crate::structural::Record::Count(
+            if horizon == self.exec.target {
+                "md.play.leave.target"
+            } else if self.effect_deadlines[..2].contains(&horizon) {
+                "md.play.leave.effect"
+            } else {
+                "md.play.leave.change"
+            },
+            1,
+        ));
     }
     /// A 68000 access to these ports cannot reach the Z80 or its bus. It can
     /// still move a fence, so the caller compares them afterwards.
@@ -635,26 +688,7 @@ impl<E: Devices<N>, X: Exec, const N: usize> Context<'_, '_, E, X, N> {
                     return (progress, None);
                 }
                 #[cfg(feature = "x32-bench")]
-                if self.horizon < self.exec.target
-                    && self.horizon < self.effect_deadlines[0].min(self.effect_deadlines[1])
-                    && self.horizon < self.device_deadline.unwrap_or(NEVER)
-                {
-                    self.exec.structural(crate::structural::Record::Count(
-                        "md.p2.leave.retained_cpu_horizon",
-                        1,
-                    ));
-                }
-                #[cfg(feature = "x32-bench")]
-                self.exec.structural(crate::structural::Record::Count(
-                    if horizon == self.exec.target {
-                        "md.play.leave.target"
-                    } else if self.effect_deadlines[..2].contains(&horizon) {
-                        "md.play.leave.effect"
-                    } else {
-                        "md.play.leave.change"
-                    },
-                    1,
-                ));
+                self.count_fence(horizon);
                 return (progress, None);
             }
             let bound = if sources[i].1 || sources[i ^ 1].0 <= at {
@@ -667,25 +701,12 @@ impl<E: Devices<N>, X: Exec, const N: usize> Context<'_, '_, E, X, N> {
             now = now.map(|position| position.max(at));
             let stop = if i == 0 {
                 self.slice::<0>(cpus, inputs, &mut now, bound, sources)
-            } else if let Some(reach) = self.sound_reach(sources) {
-                Self::count(self.exec, "md.p2.sound.ahead");
-                let (ahead, parts, _) = self.ahead_parts();
-                ahead.save(parts, cpus, inputs.sound, now[1], reach);
-                self.ahead.turn = Turn::Ahead;
-                let sources = [(NEVER, false), sources[1]];
-                let stop = self.slice::<1>(cpus, inputs, &mut now, reach, sources);
-                self.ahead.turn = Turn::Ordered;
-                stop
             } else {
-                self.ahead.paused = false;
-                self.slice::<1>(cpus, inputs, &mut now, bound, sources)
+                self.sound_turn(cpus, inputs, &mut now, bound, sources)
             };
             progress = true;
             if self.leave {
-                if self.ahead.live() {
-                    let edge = self.leaving_edge(cpus);
-                    self.return_sound(cpus, inputs.main, &mut now, edge);
-                }
+                self.leave_sound(cpus, inputs.main, &mut now);
                 return (progress, Some(i));
             }
             let record = &self.board.state.transactions[i];
@@ -708,10 +729,7 @@ impl<E: Devices<N>, X: Exec, const N: usize> Context<'_, '_, E, X, N> {
                     },
                     1,
                 ));
-                if self.ahead.live() {
-                    let edge = self.leaving_edge(cpus);
-                    self.return_sound(cpus, inputs.main, &mut now, edge);
-                }
+                self.leave_sound(cpus, inputs.main, &mut now);
                 return (progress, Some(i));
             }
         }
