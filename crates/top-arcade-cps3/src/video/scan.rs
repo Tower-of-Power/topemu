@@ -345,14 +345,14 @@ impl Object {
     fn new(child: &[u8], gx: u32, gy: u32, flags: u32) -> Option<Self> {
         let size = long(child, 8);
         let pos = long(child, 4);
-        let rows = (size >> 2) & 3;
+        let (columns, rows) = (size & 3, (size >> 2) & 3);
         if rows == 0 {
             return None;
         }
         let width = ((size >> 16) & 127) + 1;
         let height = ((size >> 24) & 127) + 1;
         let y = gy + (pos & 1023);
-        if size & 3 == 0 {
+        if columns == 0 {
             return Some(Self {
                 attr: (size >> 4) & 3,
                 left: 0,
@@ -371,7 +371,7 @@ impl Object {
                 attr = (attr & !mask) | ((flags >> 16) & mask);
             }
         }
-        let columns = 8 << (size & 3);
+        let columns = 8 << columns;
         Some(Self {
             attr,
             left: (gx + ((pos >> 16) & 1023) + 1).wrapping_sub(width / 2) & 1023,

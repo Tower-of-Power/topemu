@@ -212,7 +212,7 @@ fn sorted_list_and_cell_rows_match_a_scan_for_each_dot() {
         store(&mut sprite, at, attr(&mut r));
     }
     let mut seen = Seen::default();
-    let [mut scan, mut reference] = [Scan::new(), Scan::new()];
+    let (mut scan, mut reference) = (Scan::new(), Scan::new());
     scan.sort(&list, &offsets);
     for sy in 0..1024 {
         let mut io = [0; 176];
