@@ -188,7 +188,7 @@ fn irem_m52_board_and_file_identity() {
     let game = REGISTRY.game("m52_diag").unwrap();
     assert_eq!(game.driver.board_id as u16, 13);
     assert_eq!(game.driver.board_id.key(), "irem_m52");
-    assert_eq!(game.driver.epoch, 1);
+    assert_eq!(game.driver.epoch, 2);
     let [main, sound, vector, colour] = irem_m52::diagnostic_programs();
     let regions = assemble_regions(
         &REGISTRY.resolve(game.set).unwrap(),
