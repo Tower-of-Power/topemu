@@ -72,7 +72,7 @@ use super::{
     decode::{Route, Target},
     scheduler::{DeviceEdges, DeviceView, Devices, ExpansionRoute, InterruptLine, LocalDecode},
 };
-use crate::mcd::Boot;
+use crate::mcd::{Boot, WordRamBeats};
 use crate::profile::Hooks;
 use crate::x32::{
     decode::MdSelect,
@@ -269,6 +269,15 @@ pub(super) trait ExpansionHooks {
     fn word_ram_access(&mut self, _: &CycleReq, _: u32) -> u32 {
         unreachable!("no unit on the expansion edge")
     }
+    /// The beats of a VDP DMA that reads Word RAM here. `None` also when the
+    /// storage or its owner can change inside this window.
+    fn word_ram_beats(&self, _: u32) -> Option<WordRamBeats> {
+        None
+    }
+    /// The word that the next of these beats returns.
+    fn dma_latch(&mut self) -> &mut u16 {
+        unreachable!("no unit on the expansion edge")
+    }
 
     fn post(&mut self, _: CycleReq, _: u32, _: u64) -> Access {
         unreachable!("no unit on the expansion edge")
@@ -372,6 +381,8 @@ impl<SW: SlotHooks, EW: ExpansionHooks> Attached<'_, SW, EW> {
 impl<SW: SlotHooks, EW: ExpansionHooks> Devices<3> for Attached<'_, SW, EW> {
     // Console.
     const OWN_MASTER: Option<u8> = Some(DMA);
+    // `md_wait` of the adapter needs each edge of a hold.
+    const DMA_BURSTS: bool = Self::PLAY && EW::PRESENT && !SW::ACTIVE;
     const RESET_SOURCE_IS_BOARD_ONLY: bool = true;
     const RECEIVERS: [Receiver; 3] = RECEIVERS;
     const HOST_RESET_EXTRAS: bool = false;
@@ -680,7 +691,14 @@ impl<SW: SlotHooks, EW: ExpansionHooks> Devices<3> for Attached<'_, SW, EW> {
         }
     }
     fn change<H: Hooks>(&mut self, hooks: H, edges: &mut DeviceEdges<'_, 3>) {
-        if EW::LASERDISC {
+        if Self::DMA_BURSTS {
+            let unit = &mut self.expansion;
+            if EW::LASERDISC {
+                self.chips.change_with(LdHooks(hooks, None), edges, unit);
+            } else {
+                self.chips.change_with(hooks, edges, unit);
+            }
+        } else if EW::LASERDISC {
             self.chips.change(LdHooks(hooks, None), edges);
         } else {
             self.chips.change(hooks, edges);

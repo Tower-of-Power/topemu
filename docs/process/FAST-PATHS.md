@@ -117,6 +117,11 @@ compares the states between lines. `slices_share_cd_memory_like_the_serial_path`
 compares them while the Sub CPU, the stamp job and a CDC DMA use the same
 memory, and goes on from Files written inside an access.
 
+A VDP DMA from Word RAM or work RAM takes up to 256 source words in one turn of
+a slice, at the times of the model (`crates/top-core/src/md/play.rs`). The test
+`slices_give_a_dma_the_words_of_the_serial_path` compares the picture, the sound
+and the states with the serial path in 2M and 1M modes.
+
 The slices let Sub run through the steps of a stamp job up to the earliest edge
 at which the job can end. Each Sub cycle in Word RAM and each access of a stamp
 register first brings the job up to date, so Sub sees the same steps. Build

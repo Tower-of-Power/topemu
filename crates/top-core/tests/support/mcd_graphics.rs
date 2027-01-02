@@ -1341,3 +1341,167 @@ fn slices_share_cd_memory_like_the_serial_path() {
         }
     }
 }
+
+/// DMAs to CRAM, VSRAM and VRAM from `source`, without an end. Main changes
+/// one word of the source between two rounds. With `handoff` it also gives the
+/// 2M Word RAM to Sub and waits until Sub gives it back.
+fn dma_rounds(source: u32, display: bool, handoff: bool) -> Vec<u8> {
+    fn write(code: &mut Vec<u16>, address: u32, value: u16) {
+        let [a, b, c, d] = address.to_be_bytes();
+        let address = [u16::from_be_bytes([a, b]), u16::from_be_bytes([c, d])];
+        code.extend([0x33fc, value, address[0], address[1]]);
+    }
+    const CONTROL: u32 = 0xc0_0004;
+    let mut code = alloc::vec![
+        0x207c, 0x00ff, 0x8000, // MOVEA.L #$FF8000, A0
+        0x303c, 0x00ff, // MOVE.W #$FF, D0
+        0x30c0, // MOVE.W D0, (A0)+
+        0x51c8, 0xfffc, // DBRA D0
+    ];
+    let mode = if display { 0x8174 } else { 0x8114 };
+    for word in [mode, 0x8c81, 0x8f02, 0x9400] {
+        write(&mut code, CONTROL, word);
+    }
+    let round = code.len();
+    let [low, middle, high, _] = (source / 2).to_le_bytes().map(u16::from);
+    for (length, command) in [
+        (64, [0xc000, 0x0080]),
+        (40, [0x4000, 0x0090]),
+        (120, [0x4000, 0x0080]),
+    ] {
+        let registers = [
+            0x9300 | length,
+            0x9500 | low,
+            0x9600 | middle,
+            0x9700 | high,
+        ];
+        for word in registers.into_iter().chain(command) {
+            write(&mut code, CONTROL, word);
+        }
+        write(&mut code, 0xc0_0000, 0x0246);
+    }
+    let [_, page, c, d] = (source + 4).to_be_bytes();
+    code.extend([
+        0x5287, // ADDQ.L #1, D7
+        0x33c7,
+        u16::from(page),
+        u16::from_be_bytes([c, d]), // MOVE.W D7, source + 4
+    ]);
+    if handoff {
+        code.extend([
+            0x13fc, 0x0002, 0x00a1, 0x2003, // MOVE.B #2, $A12003: DMNA
+            0x1039, 0x00a1, 0x2003, // MOVE.B $A12003, D0
+            0x0800, 0x0000, 0x67f4, // BTST #0, D0; BEQ: until RET
+        ]);
+    }
+    let words = i16::try_from(round).unwrap() - i16::try_from(code.len() + 1).unwrap();
+    code.extend([0x6000, u16::from_be_bytes((words * 2).to_be_bytes())]); // BRA.W
+    let mut rom = loop_rom();
+    rom.truncate(0x100);
+    rom.extend(code.iter().flat_map(|word| word.to_be_bytes()));
+    rom
+}
+
+/// A VDP DMA takes many source words in one turn of the slices. Compare the
+/// picture, the sound and the state with the serial path, where each word has
+/// a request and a beat of its own. The cuts end bursts at any word, and at
+/// some of them the slices go on from a File of either path. With the refresh
+/// some beats are longer than the distance between two slots.
+#[test]
+#[allow(clippy::too_many_lines)] // One table of scenes and one comparison.
+fn slices_give_a_dma_the_words_of_the_serial_path() {
+    use crate::md::BURSTS_STARTED;
+    let scenes = [
+        (0x61_ffc0, false, true, true), // the source leaves its window of 128 KiB
+        (0x60_0000, false, false, true),
+        (0x60_0000, true, false, false),
+        (0x62_0040, true, true, false), // the cell view
+        (0xff_8000, false, true, false),
+    ];
+    let profiles = [NO_REFRESH, WordRamProfile::default()];
+    for (profile, scene) in profiles.into_iter().flat_map(|p| scenes.map(|s| (p, s))) {
+        let (source, split, display, handoff) = scene;
+        let rom = dma_rounds(source, display, handoff);
+        let build = |id| {
+            let mut m = power(rom.clone(), id, false, profile);
+            let c = &mut m.machine.sys.expansion.island.c;
+            let pattern: Vec<_> = (0..=u16::MAX)
+                .map(|i| i.wrapping_mul(0x6255).rotate_left(3))
+                .collect();
+            words(&mut c.word, 0, &pattern);
+            words(&mut c.word, 0x2_0000, &pattern);
+            if split {
+                c.gate.word.command(Port::Sub, 4);
+            }
+            c.gate.released = true;
+            c.gate.requested = false;
+            words(&mut c.ram, 0, &[7, 0xfff0, 0, 0x0100]);
+            let sub: &[u16] = if split {
+                // ADDQ.W #1, D3; MOVE.W D3, $0C0010; BRA
+                &[0x5243, 0x33c3, 0x000c, 0x0010, 0x60f6]
+            } else {
+                &[
+                    0x1039, 0x00ff, 0x8003, // MOVE.B $FF8003, D0
+                    0x0800, 0x0001, 0x67f4, // BTST #1, D0; BEQ: until DMNA
+                    0x5243, // ADDQ.W #1, D3
+                    0x33c3, 0x0009, 0xffc8, // MOVE.W D3, $09FFC8
+                    0x13fc, 0x0001, 0x00ff, 0x8003, // MOVE.B #1, $FF8003: RET
+                    0x60e2, // BRA
+                ]
+            };
+            words(&mut c.ram, 0x100, sub);
+            m
+        };
+        for (step, end, files) in [(1_009, 200_000, true), (97_001, 1_000_000, false)] {
+            let (mut play, mut exact) = (build(1), build(2));
+            let mut reference = Inspect::trace(Silent, TableKind::Exact);
+            reference.steps = NonZeroU32::MIN;
+            let (mut video, mut audio) = (Picture::default(), Audio::default());
+            let (mut exact_video, mut exact_audio) = (Picture::default(), Audio::default());
+            BURSTS_STARTED.set(0);
+            for (turn, tick) in (1..)
+                .map(|n| n * step)
+                .take_while(|&at| at < end)
+                .enumerate()
+            {
+                let cut = Time::md(tick);
+                let what = (scene, profile.refresh_busy, tick);
+                let played = play.run_cd_with_sinks(
+                    &mut Play,
+                    cut,
+                    &mut play.slot(),
+                    &mut video,
+                    &mut audio,
+                );
+                assert_eq!(played, RunOutcome::Reached(cut));
+                let stepped = exact.run_cd_with_sinks(
+                    &mut reference,
+                    cut,
+                    &mut exact.slot(),
+                    &mut exact_video,
+                    &mut exact_audio,
+                );
+                assert_eq!(stepped, RunOutcome::Reached(cut));
+                assert_eq!(parts(&play), parts(&exact), "{what:x?}");
+                assert_eq!(digest(&mut play), digest(&mut exact), "{what:x?}");
+                assert!(video.0 == exact_video.0, "picture, {what:x?}");
+                assert!(audio.0 == exact_audio.0, "sound, {what:x?}");
+                if files && turn % 16 == 15 {
+                    let from = if turn % 32 == 15 {
+                        &mut play
+                    } else {
+                        &mut exact
+                    };
+                    let mut fresh = build(10);
+                    let mut tools = fresh.cd_file_tools().unwrap();
+                    let mut file = alloc::vec![0; tools.size_bound()];
+                    let used = from.save_cd_file(&mut file, &mut tools).unwrap();
+                    fresh.load_cd_file(&file[..used], &mut tools).unwrap();
+                    play = fresh;
+                }
+            }
+            let bursts = BURSTS_STARTED.get();
+            assert!(bursts > 8, "{scene:x?}, step {step}: {bursts} bursts");
+        }
+    }
+}

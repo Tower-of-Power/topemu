@@ -278,10 +278,10 @@ fn general_interrupt(lines: &[InterruptLine; 2], i: usize, at: u64) -> (Received
 ///
 /// | Class | Hooks and constants |
 /// |---|---|
-/// | Console | `now`, `skip`, `run`, `take_dma`, `put_dma`, `interrupts`, `irq_sources`, `sound_reset`, `stopped`, `observation`, `observe_open_main`, `observe_sound_denial`, `cache_device_deadline`, `fifo_wait`, `extra_route`, `extra_response`, `play_dma_request`; `RECEIVERS`, `OWN_MASTER`, `HAS_CHANGES`, `HOST_RESET_EXTRAS`, `RESET_SOURCE_IS_BOARD_ONLY`, `FOREIGN_STORAGE`, `DMA_BURSTS` |
+/// | Console | `now`, `skip`, `run`, `take_dma`, `put_dma`, `interrupts`, `irq_sources`, `sound_reset`, `stopped`, `observation`, `observe_open_main`, `observe_sound_denial`, `cache_device_deadline`, `fifo_wait`, `extra_route`, `extra_response`, `play_dma_request`; `RECEIVERS`, `OWN_MASTER`, `HAS_CHANGES`, `HOST_RESET_EXTRAS`, `RESET_SOURCE_IS_BOARD_ONLY`, `FOREIGN_STORAGE` |
 /// | Slot | `selects_cartridge_save`, `snoop_main_write`, `adapter_effect`, `md_wait`, `before_slot_write`, `advance_tail`, `pbc_peek`, `pbc_strobe`, `pbc_media`, `pbc_pause`; `SNOOPS_MAIN_WRITES`, `DEFER_TAIL` |
 /// | Expansion | `play_word_ram_ready`, `play_word_ram_access`; `HAS_CD_WORD_RAM` |
-/// | Merged | `linear_rom`, `play_rom`, `inline_cart`, `local_decode`, `advance_private`, `route`, `sample`, `apply`, `response`, `crossing_route`, `crossing_posted`, `post_adapter`, `post_adapter_at`, `window_end`, `next_change`, `next_change_with_queries`, `semantic_deadline`, `change`, `advance`, `before_samples`, `host_reset`, `system_reset_level`, `host_input`, `play_closed_cycle`; `LIVE_CROSSINGS`, `PLAY_CENSUS` |
+/// | Merged | `linear_rom`, `play_rom`, `inline_cart`, `local_decode`, `advance_private`, `route`, `sample`, `apply`, `response`, `crossing_route`, `crossing_posted`, `post_adapter`, `post_adapter_at`, `window_end`, `next_change`, `next_change_with_queries`, `semantic_deadline`, `change`, `advance`, `before_samples`, `host_reset`, `system_reset_level`, `host_input`, `play_closed_cycle`; `LIVE_CROSSINGS`, `PLAY_CENSUS`, `DMA_BURSTS` |
 ///
 /// `storage_backdoor` exists only in tests and has no class. Three entries
 /// are one connector's, but the other edge can switch them off:
@@ -307,8 +307,8 @@ pub(super) trait Devices<const N: usize>: MdExt {
     /// This composition opts into plain-MD closed windows and their census.
     const PLAY_CENSUS: bool = false;
     /// The chips may serve the source words of a VDP bus DMA inside one
-    /// change edge ([`DeviceEdges::fence`]). An expansion that looks at the
-    /// main bus at each edge of a hold leaves this off.
+    /// change edge ([`DeviceEdges::fence`]). A unit that looks at the main
+    /// bus at each edge of a hold leaves this off.
     const DMA_BURSTS: bool = false;
     /// Mega CD Play fast path for Main-owned Word RAM inside `md/play.rs`.
     const HAS_CD_WORD_RAM: bool = false;

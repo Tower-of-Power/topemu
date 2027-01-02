@@ -4,7 +4,8 @@
 //! Main runs first to each scanline end (or an
 //! earlier Sub timer deadline), then Sub and CD devices advance to the same cut.
 //! Shared-resource writes and sensitive device reads trigger a forced early sync
-//! so Sub sees the transition at the exact Main effect edge.
+//! so Sub sees the transition at the exact Main effect edge. A VDP DMA takes
+//! its words from Word RAM many at a time (`md/play.rs`).
 //!
 //! Exact, Observed, Stepped, Counted, Audit and strict modes stay on the
 //! fine-grained serial path in `mcd/mod.rs`.
@@ -26,7 +27,7 @@ use top_time::{DomainTimebase, DriveClock, Time, Timebase};
 
 use super::{
     Boot, CLOCK, CdBios, CdConfig, CdMachine, CdPlayView, Crossing, Frame, FrameSource, MD,
-    MediaFault, Stream, Unknown, Window, WordRamProfile, cdc, cdd,
+    MediaFault, Stream, Unknown, Window, WordRamBeats, WordRamProfile, cdc, cdd,
     gate::{self, Gate, Port},
     graphics, pcm,
     sub::{self, IPL, Island, Lines, cd},
@@ -117,6 +118,23 @@ impl CdPlayView<'_> {
             && self.c.gate.graphics.occupied_until().is_none()
             && self.config.word.refresh_busy <= 12
             && self.config.word.arbiter_period <= 4
+    }
+
+    /// The beats of a VDP DMA from `address`, when this is Word RAM that
+    /// nothing but Main can use or take away before the CD side runs again.
+    pub(crate) fn word_ram_beats(&self, address: u32) -> Option<WordRamBeats> {
+        let master = usize::from(crate::MasterSlot::MdVdpDma as u8);
+        (self.play_word_ram_ready(address)
+            && self.crossings[master].cycle.phase() == RecordPhase::Idle)
+            .then(|| WordRamBeats {
+                time: self.config.timebase(),
+                word: self.config.word,
+            })
+    }
+
+    /// The word that the next DMA beat from Word RAM returns.
+    pub(crate) fn dma_latch(&mut self) -> &mut u16 {
+        self.dma_latch
     }
 
     #[inline]

@@ -7,7 +7,7 @@ use super::{
     decode::{Route, Target},
     scheduler::{Devices, ExpansionRoute},
 };
-use crate::mcd::{Boot, CD_BIOS_LEN, CdPlayView, Window};
+use crate::mcd::{Boot, CD_BIOS_LEN, CdPlayView, Window, WordRamBeats};
 use crate::x32::decode::{MdSelect, cd_select};
 use top_bus::{Access, CycleReq, SampleAt, Timing};
 
@@ -193,6 +193,12 @@ impl<const PLAY: bool, const PAC: bool> ExpansionHooks for CdEdge<'_, '_, PLAY, 
     }
     fn word_ram_access(&mut self, req: &CycleReq, address: u32) -> u32 {
         self.port.cd.play_word_ram_access(req, address)
+    }
+    fn word_ram_beats(&self, address: u32) -> Option<WordRamBeats> {
+        PLAY.then(|| self.port.cd.word_ram_beats(address)).flatten()
+    }
+    fn dma_latch(&mut self) -> &mut u16 {
+        self.port.cd.dma_latch()
     }
 
     fn post(&mut self, req: CycleReq, address: u32, at: u64) -> Access {
