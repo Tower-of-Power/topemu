@@ -935,7 +935,6 @@ impl Ports {
     /// distance also bounds the next slot able to take a source word.
     #[must_use]
     pub fn quiet_interrupt_distance(&self) -> Option<(u64, u64)> {
-        let r = &self.raster.state;
         if self.raster.mode4() {
             return None;
         }
@@ -943,6 +942,18 @@ impl Ports {
             return self.bus_dma_distance();
         }
         if self.count == 4 || self.prefetch || self.dma.phase != DmaPhase::Idle {
+            return None;
+        }
+        self.interrupt_distance()
+    }
+
+    /// The raster part of [`Self::quiet_interrupt_distance`] alone, whatever
+    /// the FIFO and the DMA do. A composition that can supply the source
+    /// words of a bus DMA without an edge of its own may defer to this dot.
+    #[must_use]
+    pub fn interrupt_distance(&self) -> Option<(u64, u64)> {
+        let r = &self.raster.state;
+        if self.raster.mode4() {
             return None;
         }
         // The same H sequence as `Raster::tick_pixel`.
