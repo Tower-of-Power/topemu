@@ -990,6 +990,42 @@ fn mie_maple_receive_and_two_part_reply() {
     assert_eq!(hw.host_maple_status(), MieMapleStatus::Idle);
 }
 
+/// The host gets each part when it has crossed the wire. If it looks late, the
+/// part that is on the wire by then stays for the next look.
+#[test]
+fn mie_host_takes_a_reply_part_by_part() {
+    let cfg = MieConfig::standard(0x01);
+    let reply: Vec<u32> = (0u32..12).map(|i| 0x5500_0000 | (i + 1)).collect();
+    for late in [false, true] {
+        let mut hw = MieHardware::new(cfg, &[], erased_mie_eeprom(), JvsBus::empty()).unwrap();
+        hw.host_submit_maple(0, &[0x0100_0001]).unwrap();
+        hw.advance(MIE_MAPLE_XFER_TICKS);
+        assert_eq!(hw.take_host_maple_part(), None);
+
+        fill_maple_buffer(&mut hw, &reply[..8]);
+        hw.write_mem(MIE_MAPLE_LENGTH_ADDR, 11);
+        write_maple_control(&mut hw, MAPLE_CTRL_TXB);
+        assert_eq!(hw.earliest_reply_at(), 2 * MIE_MAPLE_XFER_TICKS);
+        assert_eq!(hw.take_host_maple_part(), None);
+        hw.advance(2 * MIE_MAPLE_XFER_TICKS);
+
+        let first = Some((reply[..8].to_vec(), false));
+        if !late {
+            assert_eq!(hw.take_host_maple_part(), first);
+            assert_eq!(hw.take_host_maple_part(), None);
+        }
+        fill_maple_buffer(&mut hw, &reply[8..]);
+        write_maple_control(&mut hw, MAPLE_CTRL_TXB | MAPLE_CTRL_CTXB | MAPLE_CTRL_ENDP);
+        if late {
+            assert_eq!(hw.take_host_maple_part(), first);
+        }
+        assert_eq!(hw.take_host_maple_part(), None);
+        hw.advance(3 * MIE_MAPLE_XFER_TICKS);
+        assert_eq!(hw.take_host_maple_part(), Some((reply[8..].to_vec(), true)));
+        assert_eq!(hw.host_maple_status(), MieMapleStatus::Idle);
+    }
+}
+
 #[test]
 fn mie_maple_request_beyond_the_buffer_sets_overflow() {
     let cfg = MieConfig::standard(0x01);

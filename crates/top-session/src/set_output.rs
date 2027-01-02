@@ -89,15 +89,27 @@ impl Output {
     fn paint(&mut self, pixels: impl Iterator<Item = u32>) {
         let height = usize::from(self.height);
         let width = self.pixels.len() / (4 * height);
-        for (i, pixel) in pixels.enumerate() {
-            let dest = match self.orientation {
-                ScreenOrientation::Rot0 => i,
-                ScreenOrientation::Rot90 => (height - 1 - i % height) * width + i / height,
-                ScreenOrientation::Rot180 => width * height - 1 - i,
-                ScreenOrientation::Rot270 => (i % height) * width + width - 1 - i / height,
-                ScreenOrientation::FlipY => (height - 1 - i / width) * width + i % width,
-            };
-            self.pixels[dest * 4..dest * 4 + 4].copy_from_slice(&pixel.to_ne_bytes());
+        let last_line = (height - 1) * width;
+        let up = width.wrapping_neg();
+        // The place of the first dot, the way to the next dot and to the
+        // next line of the scan, and the dots of that line.
+        let (first, dot, line, dots) = match self.orientation {
+            ScreenOrientation::Rot0 => (0, 1, width, width),
+            ScreenOrientation::Rot90 => (last_line, up, 1, height),
+            ScreenOrientation::Rot180 => (last_line + width - 1, usize::MAX, up, width),
+            ScreenOrientation::Rot270 => (width - 1, width, usize::MAX, height),
+            ScreenOrientation::FlipY => (last_line, 1, up, width),
+        };
+        let (mut start, mut at, mut left) = (first, first, dots);
+        for pixel in pixels {
+            self.pixels[at * 4..at * 4 + 4].copy_from_slice(&pixel.to_ne_bytes());
+            left -= 1;
+            if left == 0 {
+                start = start.wrapping_add(line);
+                (at, left) = (start, dots);
+            } else {
+                at = at.wrapping_add(dot);
+            }
         }
     }
     pub(crate) fn restore(&mut self, picture: Option<&HostedRewindPicture>) {

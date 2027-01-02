@@ -121,7 +121,8 @@ pub struct DipSwitches {
 }
 
 impl DipSwitches {
-    /// Operator default: both SW-1 (15 kHz) and SW-2 (normal boot) off.
+    /// Both switches off: 15 kHz and a normal start. The cabinet of the
+    /// emulator starts with SW-1 on (`top_arcade::romset::atomiswave::DIPS`).
     pub const OPERATOR_DEFAULT: Self = Self { bits: 0 };
 
     /// Construct from logical packed bits (`0..=3`), rejecting undefined bits.

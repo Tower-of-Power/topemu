@@ -124,7 +124,7 @@ impl Kicks {
 }
 
 /// The address decoder of the board and its bank register.
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct GameBoard {
     page: u8,
 }
@@ -132,6 +132,12 @@ pub struct GameBoard {
 pod_struct!(GameBoard {
     1 => page: u8 => 0..16,
 });
+
+impl Default for GameBoard {
+    fn default() -> Self {
+        Self::new()
+    }
+}
 
 impl GameBoard {
     /// The board after a reset, with page 0.

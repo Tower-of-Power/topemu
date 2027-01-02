@@ -18,7 +18,7 @@ No ROM data, captures, private indexes or local library paths are published.
 | Dreamcast | [No sweep yet](dreamcast.md) |
 | Virtual Boy | [No sweep yet](virtual-boy.md) |
 | Nintendo 64 | [No sweep yet](nintendo-64.md) |
-| Atari 2600 | [No sweep yet](atari-2600.md) |
+| Atari 2600 | [Comparison with the Stella core](atari-2600.md) |
 | Atari 5200 | [No sweep yet](atari-5200.md) |
 | Atari 7800 | [No sweep yet](atari-7800.md) |
 | Atari Lynx | [No sweep yet](atari-lynx.md) |

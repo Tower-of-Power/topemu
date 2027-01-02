@@ -1071,8 +1071,13 @@ fn mie_request(command: u8, payload: &[u8]) -> Vec<u32> {
 
 /// Enables the Maple host with a `1.31 ms` timeout.
 fn emit_maple_enable(asm: &mut Sh4Asm) {
+    emit_maple_enable_with_timeout(asm, 0xFFFF);
+}
+
+/// Enables the Maple host with a timeout of `units` of `20 ns`.
+fn emit_maple_enable_with_timeout(asm: &mut Sh4Asm, units: u16) {
     asm.write32(P2_MAPLE + SB_MDAPRO, 0x6155_405F);
-    asm.write32(P2_MAPLE + SB_MSYS, 0xFFFF_0000);
+    asm.write32(P2_MAPLE + SB_MSYS, u32::from(units) << 16);
     asm.write32(P2_MAPLE + SB_MDEN, 1);
 }
 
@@ -1652,8 +1657,9 @@ fn naomi_savestate_in_the_middle_of_a_maple_reply() {
         .map(|step| step * STEP)
         .find(|&cut| {
             run(&mut live, cut);
+            let received = cabinet(&live).board().maple_continuation().received_words();
             let mie = cabinet(&live).scalars().mie.controller.hardware;
-            mie.reply_len == 8 && !mie.reply_ready && mie.jvs_reply_at.is_some()
+            received == 8 && mie.jvs_reply_at.is_some()
         })
         .expect("a cut between the two parts of a reply");
     let last = assert_resumes_from_cut(boot, live, cut + 5 * MILLISECOND);
@@ -1662,6 +1668,43 @@ fn naomi_savestate_in_the_middle_of_a_maple_reply() {
         fetched_jvs_payload(&last, REPLY),
         [JVS_STATUS_OK, JVS_REPORT_OK]
     );
+}
+
+/// The timeout of the Maple host ends the wait for an answer, not an answer that
+/// has started. The reply to `D4` has two parts. The first one arrives before
+/// the timeout and the second one after it.
+#[test]
+fn naomi_maple_reply_may_last_longer_than_the_timeout() {
+    const TABLE: u32 = 0x0C01_0000;
+    const REPLY: u32 = 0x0C01_2000;
+    const LAST_WORD: u32 = REPLY + 15 * 4;
+    const STEP: u64 = MILLISECOND / 200;
+    const TIMEOUT_UNITS: u16 = 13_750;
+    const TIMEOUT: u64 = MILLISECOND / 1_000 * 275;
+
+    let mut asm = Sh4Asm::new();
+    asm.write32(0xA000_0000 | LAST_WORD, 0xFFFF_FFFF);
+    emit_maple_enable_with_timeout(&mut asm, TIMEOUT_UNITS);
+    // Nothing is on the JVS line, so the answer is a count of zero.
+    let fetch = mie_request(MIE_JVS_FETCH, &[]);
+    emit_maple_table_run(&mut asm, TABLE, &[(0, REPLY, fetch)]);
+    emit_done(&mut asm);
+    let regions = assemble_naomi_regions(&asm.finish(), None);
+    let mut system = Arcade::power_on(BoardId::Naomi, &regions, 1, None, NonZeroU64::MIN).unwrap();
+
+    let busy: Vec<u64> = (1..=400)
+        .map(|step| step * STEP)
+        .filter(|&at| {
+            run(&mut system, at);
+            cabinet(&system).board().maple().active()
+        })
+        .collect();
+    assert!(busy.last().unwrap() - busy.first().unwrap() > TIMEOUT);
+    assert_eq!(main_ram_word(&system, DONE_FLAG), 1);
+    let header = main_ram_header(&system, REPLY);
+    assert_eq!(header.command, Command::DataTransfer as u8);
+    assert_eq!(header.payload_words, 15);
+    assert_eq!(main_ram_word(&system, LAST_WORD), 0);
 }
 
 /// Saves `live` where it is and runs it to `end`. A run without a stop, a

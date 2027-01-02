@@ -22,6 +22,7 @@ pub enum BoardId {
     IremM52 = 13,
     AtariSystem2 = 14,
     PsikyoSh2 = 15,
+    Zn1Capcom = 16,
 }
 
 /// The boards with Proved fast paths. A board enters this list with the arms
@@ -53,6 +54,7 @@ impl BoardId {
             Self::IremM52 => "irem_m52",
             Self::AtariSystem2 => "atari_system2",
             Self::PsikyoSh2 => "psikyo_sh2",
+            Self::Zn1Capcom => "zn1_capcom",
         }
     }
 

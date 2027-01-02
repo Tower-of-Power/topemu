@@ -72,9 +72,9 @@ so states and movies are valid in both profiles and a running game can change
 at the next cut. Five boards do. The paths of CPS-3 and of the Psikyo SH-2
 board are those of the SH-2 (`crates/top-arcade-cps3/src/lib.rs` and
 `crates/top-arcade-psikyo-sh2/src/lib.rs`, "Fast path"). On Sega System 32
-whole turns of a waiting loop of the V60 pass at once
-(`crates/top-arcade-system32/src/play.rs`, guard 5). Atomiswave and NAOMI run
-the SH-4 in cached blocks between two events of the board
+whole turns of a waiting loop of the V60 or of the Z80 pass at once
+(`crates/top-arcade-system32/src/play.rs`, guards 5 and 6). Atomiswave and
+NAOMI run the SH-4 in cached blocks between two events of the board
 (`crates/top-holly-board/src/board/blocks.rs`). The other arcade boards run
 Exact alone and show no choice.
 

@@ -262,6 +262,45 @@ option-arcade-irem-service = Service mode
 option-arcade-irem-service-off = Off
 # Context: Setting of an Irem DIP switch: enabled. Room: 28 characters.
 option-arcade-irem-service-on = On
+# Context: Arcade DIP switch of an Irem game. A test aid: the game runs in slow motion. Room: 28 characters.
+option-arcade-irem-slow = Slow motion
+    .help = On the next start.
+# Context: Setting of an Irem DIP switch: disabled. Room: 28 characters.
+option-arcade-irem-slow-off = Off
+# Context: Setting of an Irem DIP switch: enabled. Room: 28 characters.
+option-arcade-irem-slow-on = On
+# Context: Arcade DIP switch of an Irem game. American football game. How much game time is lost after each play, when the ball is dead. Room: 28 characters.
+option-arcade-yard-time = Time lost per play
+    .help = On the next start.
+# Context: Setting of an Irem DIP switch: the usual loss of time. Room: 28 characters.
+option-arcade-yard-time-normal = Normal
+# Context: Setting of an Irem DIP switch: factor of the usual loss of time. Room: 28 characters.
+option-arcade-yard-time-1-3 = ×1.3
+# Context: Setting of an Irem DIP switch: factor of the usual loss of time. Room: 28 characters.
+option-arcade-yard-time-1-5 = ×1.5
+# Context: Setting of an Irem DIP switch: factor of the usual loss of time. Room: 28 characters.
+option-arcade-yard-time-1-8 = ×1.8
+# Context: Arcade DIP switch of an Irem game. A test aid: choose the first level. Room: 28 characters.
+option-arcade-yard-level = Level selection
+    .help = On the next start.
+# Context: Setting of an Irem DIP switch: disabled. Room: 28 characters.
+option-arcade-yard-level-off = Off
+# Context: Setting of an Irem DIP switch: enabled. Room: 28 characters.
+option-arcade-yard-level-on = On
+# Context: Arcade DIP switch of an Irem game. American football game for two players: a match may go on after its end for another credit. Room: 28 characters.
+option-arcade-yard-continue = Continue in Vs. mode
+    .help = On the next start.
+# Context: Setting of an Irem DIP switch: not allowed. Room: 28 characters.
+option-arcade-yard-continue-no = No
+# Context: Setting of an Irem DIP switch: allowed. Room: 28 characters.
+option-arcade-yard-continue-yes = Yes
+# Context: Arcade DIP switch of an Irem game. American football game: the players of the defence stand still for a moment. Room: 28 characters.
+option-arcade-yard-pause = Defence pause
+    .help = On the next start.
+# Context: Setting of an Irem DIP switch: disabled. Room: 28 characters.
+option-arcade-yard-pause-off = Off
+# Context: Setting of an Irem DIP switch: enabled. Room: 28 characters.
+option-arcade-yard-pause-on = On
 # Context: Atomiswave cabinet switch 1: the scan rate of the monitor. Room: 28 characters.
 option-arcade-sw1 = Atomiswave monitor
     .help = Video signal rate on the next start.
@@ -465,6 +504,133 @@ control-arcade-wheel-p2-pedal = Accelerator
 control-arcade-wheel-p3-wheel = Steering wheel
 # Context: Controls of driver 3 of the Super Sprint cabinet. Room: 24 characters.
 control-arcade-wheel-p3-pedal = Accelerator
+# Context: Arcade DIP switch of an Atari System 2 game. Points for an extra life in 720 Degrees. Room: 28 characters.
+option-arcade-720-bonus-life = Bonus life
+    .help = On the next start.
+# Context: Setting of an Atari System 2 DIP switch. Points for an extra life in 720 Degrees. Room: 28 characters.
+option-arcade-720-bonus-life-3000 = 3,000
+# Context: Setting of an Atari System 2 DIP switch. Points for an extra life in 720 Degrees. Room: 28 characters.
+option-arcade-720-bonus-life-5000 = 5,000
+# Context: Setting of an Atari System 2 DIP switch. Points for an extra life in 720 Degrees. Room: 28 characters.
+option-arcade-720-bonus-life-8000 = 8,000
+# Context: Setting of an Atari System 2 DIP switch. Points for an extra life in 720 Degrees. Room: 28 characters.
+option-arcade-720-bonus-life-12000 = 12,000
+# Context: Arcade DIP switch of an Atari System 2 game. Difficulty of 720 Degrees. Room: 28 characters.
+option-arcade-720-difficulty = Difficulty
+    .help = On the next start.
+# Context: Setting of an Atari System 2 DIP switch. Difficulty of 720 Degrees. Room: 28 characters.
+option-arcade-720-difficulty-easy = Easy
+# Context: Setting of an Atari System 2 DIP switch. Difficulty of 720 Degrees. Room: 28 characters.
+option-arcade-720-difficulty-medium = Medium
+# Context: Setting of an Atari System 2 DIP switch. Difficulty of 720 Degrees. Room: 28 characters.
+option-arcade-720-difficulty-hard = Hard
+# Context: Setting of an Atari System 2 DIP switch. Difficulty of 720 Degrees. Room: 28 characters.
+option-arcade-720-difficulty-hardest = Hardest
+# Context: Arcade DIP switch of an Atari System 2 game. Most coins that a player can add in a game of 720 Degrees. Room: 28 characters.
+option-arcade-720-added-coins = Most coins to add
+    .help = The most coins that a player can add. On the next start.
+# Context: Setting of an Atari System 2 DIP switch. Most coins that a player can add in a game of 720 Degrees. Room: 28 characters.
+option-arcade-720-added-coins-0 = 0
+# Context: Setting of an Atari System 2 DIP switch. Most coins that a player can add in a game of 720 Degrees. Room: 28 characters.
+option-arcade-720-added-coins-1 = 1
+# Context: Setting of an Atari System 2 DIP switch. Most coins that a player can add in a game of 720 Degrees. Room: 28 characters.
+option-arcade-720-added-coins-2 = 2
+# Context: Setting of an Atari System 2 DIP switch. Most coins that a player can add in a game of 720 Degrees. Room: 28 characters.
+option-arcade-720-added-coins-3 = 3
+# Context: Arcade DIP switch of an Atari System 2 game. Coins that a player needs to start a game and to continue it. Room: 28 characters.
+option-arcade-720-start-coins = Coins to play
+    .help = On the next start.
+# Context: Setting of an Atari System 2 DIP switch. Coins that a player needs to start a game and to continue it. Room: 28 characters.
+option-arcade-720-start-coins-1-1 = 1 to start, 1 to go on
+# Context: Setting of an Atari System 2 DIP switch. Coins that a player needs to start a game and to continue it. Room: 28 characters.
+option-arcade-720-start-coins-2-1 = 2 to start, 1 to go on
+# Context: Setting of an Atari System 2 DIP switch. Coins that a player needs to start a game and to continue it. Room: 28 characters.
+option-arcade-720-start-coins-3-1 = 3 to start, 1 to go on
+# Context: Setting of an Atari System 2 DIP switch. Coins that a player needs to start a game and to continue it. Room: 28 characters.
+option-arcade-720-start-coins-3-2 = 3 to start, 2 to go on
+# Context: Arcade DIP switch of an Atari System 2 game. Extra coins that the game adds after a number of inserted coins. Room: 28 characters.
+option-arcade-apb-bonus-coins = Bonus coins
+    .help = On the next start.
+# Context: Setting of an Atari System 2 DIP switch. Extra coins that the game adds after a number of inserted coins. Room: 28 characters.
+option-arcade-apb-bonus-coins-none = None
+# Context: Setting of an Atari System 2 DIP switch. Extra coins that the game adds after a number of inserted coins. Room: 28 characters.
+option-arcade-apb-bonus-coins-1-1 = 1 per coin
+# Context: Setting of an Atari System 2 DIP switch. Extra coins that the game adds after a number of inserted coins. Room: 28 characters.
+option-arcade-apb-bonus-coins-1-2 = 1 per 2 coins
+# Context: Setting of an Atari System 2 DIP switch. Extra coins that the game adds after a number of inserted coins. Room: 28 characters.
+option-arcade-apb-bonus-coins-1-3 = 1 per 3 coins
+# Context: Setting of an Atari System 2 DIP switch. Extra coins that the game adds after a number of inserted coins. Room: 28 characters.
+option-arcade-apb-bonus-coins-1-4 = 1 per 4 coins
+# Context: Setting of an Atari System 2 DIP switch. Extra coins that the game adds after a number of inserted coins. Room: 28 characters.
+option-arcade-apb-bonus-coins-1-5 = 1 per 5 coins
+# Context: Setting of an Atari System 2 DIP switch. Extra coins that the game adds after a number of inserted coins. Room: 28 characters.
+option-arcade-apb-bonus-coins-1-6 = 1 per 6 coins
+# Context: Setting of an Atari System 2 DIP switch. Extra coins that the game adds after a number of inserted coins. Room: 28 characters.
+option-arcade-apb-bonus-coins-free = Free play
+# Context: Arcade DIP switch of an Atari System 2 game. The lights of the cabinet flash while nobody plays. Room: 28 characters.
+option-arcade-apb-attract-lights = Lights in the demo
+    .help = On the next start.
+# Context: Setting of an Atari System 2 DIP switch. The lights of the cabinet flash while nobody plays. Room: 28 characters.
+option-arcade-apb-attract-lights-on = On
+# Context: Setting of an Atari System 2 DIP switch. The lights of the cabinet flash while nobody plays. Room: 28 characters.
+option-arcade-apb-attract-lights-off = Off
+# Context: Arcade DIP switch of an Atari System 2 game. How many times a player can continue a game. Room: 28 characters.
+option-arcade-apb-continues = Most continues
+    .help = On the next start.
+# Context: Setting of an Atari System 2 DIP switch. How many times a player can continue a game. Room: 28 characters.
+option-arcade-apb-continues-3 = 3
+# Context: Setting of an Atari System 2 DIP switch. How many times a player can continue a game. Room: 28 characters.
+option-arcade-apb-continues-10 = 10
+# Context: Setting of an Atari System 2 DIP switch. How many times a player can continue a game. Room: 28 characters.
+option-arcade-apb-continues-25 = 25
+# Context: Setting of an Atari System 2 DIP switch. How many times a player can continue a game. Room: 28 characters.
+option-arcade-apb-continues-199 = 199
+# Context: Arcade DIP switch of an Atari System 2 game. Difficulty of APB. Room: 28 characters.
+option-arcade-apb-difficulty = Difficulty
+    .help = On the next start.
+# Context: Setting of an Atari System 2 DIP switch. Difficulty of APB. Room: 28 characters.
+option-arcade-apb-difficulty-easiest = Easiest
+# Context: Setting of an Atari System 2 DIP switch. Difficulty of APB. Room: 28 characters.
+option-arcade-apb-difficulty-very-easy = Very easy
+# Context: Setting of an Atari System 2 DIP switch. Difficulty of APB. Room: 28 characters.
+option-arcade-apb-difficulty-easy = Easy
+# Context: Setting of an Atari System 2 DIP switch. Difficulty of APB. Room: 28 characters.
+option-arcade-apb-difficulty-medium-easy = Medium easy
+# Context: Setting of an Atari System 2 DIP switch. Difficulty of APB. Room: 28 characters.
+option-arcade-apb-difficulty-medium-hard = Medium hard
+# Context: Setting of an Atari System 2 DIP switch. Difficulty of APB. Room: 28 characters.
+option-arcade-apb-difficulty-hard = Hard
+# Context: Setting of an Atari System 2 DIP switch. Difficulty of APB. Room: 28 characters.
+option-arcade-apb-difficulty-very-hard = Very hard
+# Context: Setting of an Atari System 2 DIP switch. Difficulty of APB. Room: 28 characters.
+option-arcade-apb-difficulty-hardest = Hardest
+# Context: Arcade DIP switch of an Atari System 2 game. Coins that a player needs to start a game and to continue it. Room: 28 characters.
+option-arcade-apb-start-coins = Coins to play
+    .help = On the next start.
+# Context: Setting of an Atari System 2 DIP switch. Coins that a player needs to start a game and to continue it. Room: 28 characters.
+option-arcade-apb-start-coins-1-1 = 1 to start, 1 to go on
+# Context: Setting of an Atari System 2 DIP switch. Coins that a player needs to start a game and to continue it. Room: 28 characters.
+option-arcade-apb-start-coins-2-1 = 2 to start, 1 to go on
+# Context: Setting of an Atari System 2 DIP switch. Coins that a player needs to start a game and to continue it. Room: 28 characters.
+option-arcade-apb-start-coins-3-1 = 3 to start, 1 to go on
+# Context: Setting of an Atari System 2 DIP switch. Coins that a player needs to start a game and to continue it. Room: 28 characters.
+option-arcade-apb-start-coins-3-2 = 3 to start, 2 to go on
+# Context: Stick of the 720 Degrees cabinet, a skateboarding game. Room: 24 characters.
+control-arcade-720-x = Direction X
+# Context: Stick of the 720 Degrees cabinet, a skateboarding game. Room: 24 characters.
+control-arcade-720-y = Direction Y
+# Context: Stick of the 720 Degrees cabinet, a skateboarding game. Room: 24 characters.
+control-arcade-720-b1 = Kick
+# Context: Stick of the 720 Degrees cabinet, a skateboarding game. Room: 24 characters.
+control-arcade-720-b2 = Jump
+# Context: Controls of the APB cabinet, a police car game. Room: 24 characters.
+control-arcade-apb-wheel = Steering wheel
+# Context: Controls of the APB cabinet, a police car game. Room: 24 characters.
+control-arcade-apb-pedal = Accelerator
+# Context: Controls of the APB cabinet, a police car game. Room: 24 characters.
+control-arcade-apb-b1 = Gun
+# Context: Controls of the APB cabinet, a police car game. Room: 24 characters.
+control-arcade-apb-b2 = Siren
 # Context: Arcade table column for the full game title. Room: 20 characters.
 arcade-column-name = Name
 # Context: Arcade table column for the short ROM set identifier. Room: 16 characters.

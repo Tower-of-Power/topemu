@@ -7,7 +7,7 @@ use core::num::NonZeroU32;
 use top_bus::{RecordPhase, Transaction};
 use top_dsp16::Dsp16;
 use top_qsound::QSound;
-use top_state::{MemBlock, MemClass, MemId, Pod, StateError, Stateful};
+use top_state::{MemBlock, MemClass, MemId, Pod, Put, StateError, Stateful};
 use top_time::DomainId;
 use top_z80::{Silicon, Z80, Z80Config};
 
@@ -146,6 +146,17 @@ impl Scalars {
         self.z80.visit_file([root, 2, 0, 0], v)?;
         instance!(3, Dsp16, dsp)?;
         instance!(4, QSound, qsound)
+    }
+
+    /// The layouts below `root`, in the order of the fields.
+    pub fn describe_instances<W: Put>(root: u8, w: &mut W) {
+        w.put(&[root, 1, 0, 0]);
+        w.put(&Sound::CHUNK);
+        Sound::VERSION.put(w);
+        Registers::describe(w);
+        top_state::describe_instance::<Z80, _>([root, 2, 0, 0], w);
+        top_state::describe_instance::<Dsp16, _>([root, 3, 0, 0], w);
+        top_state::describe_instance::<QSound, _>([root, 4, 0, 0], w);
     }
 
     pub fn hashes(&self, root: u8, mut f: impl FnMut([u8; 4], [u8; 4], u64)) {

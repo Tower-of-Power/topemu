@@ -131,10 +131,13 @@ top-core = { package = "top-systems", path = "../top-systems" }
 ## Adding a console to the desktop
 
 A console that the desktop starts is a set of files with one name, `<slug>.rs`.
-Build scripts collect them, so there is no list to edit
+Build scripts collect them, so there is no list of modules to edit
 ([ADR-0064](docs/adr/0064-family-declaration.md) §7):
 
 - `crates/top-families/src/family/<slug>.rs`: its names and other data.
+  Its key also goes in `crates/top-families/database-systems.txt`, after the
+  [games repository](https://github.com/Tower-of-Power/games) publishes an empty
+  file for it.
 - `crates/top-runtime/src/family/<slug>.rs`: `pub static RUNTIME: &dyn
   FamilyRuntime`, with its ports, saves, options, firmware search and start. The
   `RuntimeSession` of its session is in the same file.
