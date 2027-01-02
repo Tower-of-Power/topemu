@@ -951,7 +951,7 @@ impl Sh7604 {
             waits: None,
             retired: 0,
             last_interrupt: None,
-            short: play::Short::NONE,
+            short: play::Short::new(),
             irq_horizon: 0,
             horizon_frt_only: false,
             peripheral_boundary: 0,

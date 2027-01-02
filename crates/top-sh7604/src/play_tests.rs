@@ -1413,7 +1413,7 @@ fn a_polling_loop_starts_few_stretches() {
         assert!(u64::from(stretches) < passes / 8, "{stretches} in {passes}");
     }
 
-    let mut short = super::Short::NONE;
+    let mut short = super::Short::new();
     let pc = 0x0600_0000;
     short.stopped(pc, 4);
     assert!(

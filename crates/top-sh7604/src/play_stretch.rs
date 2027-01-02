@@ -66,8 +66,8 @@ pub(super) struct Stretch {
 }
 
 /// Addresses where a stretch ended after too few instructions to pay for itself.
-#[derive(Clone, Copy, Debug)]
-pub(in crate::master) struct Short([ShortEntry; Self::ENTRIES]);
+/// On the heap, because a board moves its CPUs by value while it starts.
+pub(in crate::master) struct Short(alloc::boxed::Box<[ShortEntry; Self::ENTRIES]>);
 
 #[derive(Clone, Copy, Debug)]
 struct ShortEntry {
@@ -87,8 +87,10 @@ impl Short {
     /// in a row after the first doubles the refusals, up to 63.
     const MISSES: u8 = 7;
 
-    /// No instruction is at an odd address.
-    pub const NONE: Self = Self([ShortEntry::at(1); Self::ENTRIES]);
+    /// An empty table. No instruction is at an odd address.
+    pub fn new() -> Self {
+        Self(alloc::boxed::Box::new([ShortEntry::at(1); Self::ENTRIES]))
+    }
 
     #[inline]
     fn entry(&mut self, pc: u32) -> &mut ShortEntry {
