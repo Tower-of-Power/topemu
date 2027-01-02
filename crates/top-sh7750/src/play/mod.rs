@@ -234,6 +234,16 @@ pub trait CodeMemoryPolicy {
         true
     }
 
+    /// Returns `true` if a data read of up to one word at `phys_addr`, an
+    /// address of [`Self::is_mmio`], changes nothing in the device and gives
+    /// the board no work. The block goes on after such a read. An instruction
+    /// that also writes to external memory ends it all the same.
+    ///
+    /// Defaults to `false` (fail-safe: every device access ends the block).
+    fn is_free_read(&self, _phys_addr: u32) -> bool {
+        false
+    }
+
     /// Canonicalises a 29-bit external physical address for code-page tracking
     /// and surgical invalidation so mirror aliases of the same backing RAM
     /// (such as Dreamcast Area 3's 4× 16 MiB mirrors `0x0C00_0000..=0x0FFF_FFFF`)
@@ -252,6 +262,10 @@ impl<F: CodeMemoryPolicy + ?Sized> CodeMemoryPolicy for &F {
 
     fn is_mmio(&self, phys_addr: u32) -> bool {
         (**self).is_mmio(phys_addr)
+    }
+
+    fn is_free_read(&self, phys_addr: u32) -> bool {
+        (**self).is_free_read(phys_addr)
     }
 
     fn canonical_phys(&self, phys_addr: u32) -> u32 {

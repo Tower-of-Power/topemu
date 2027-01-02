@@ -658,9 +658,13 @@ impl Machine {
         self.console.aux_collect = keep_aux && self.console.has_vmu();
         let mut result = Ok(());
         while self.next < target && result.is_ok() {
-            if !self.chip.cpu.mid_step() && stop(self) {
-                target = self.next;
-                break;
+            if !self.chip.cpu.mid_step() {
+                // `stop` can look at the board.
+                self.console.settle_owed();
+                if stop(self) {
+                    target = self.next;
+                    break;
+                }
             }
             result = self.part(target, caller);
             if result.is_ok() {
@@ -680,6 +684,7 @@ impl Machine {
             Err(Halt::Media(_)) => self.before_event().edge,
             Err(_) => self.next,
         };
+        self.console.settle_owed();
         self.console.sound_to(end);
         self.console.deliver(sink, caller.renderer());
         if self.console.has_vmu() {
@@ -813,6 +818,7 @@ impl Machine {
     /// console reset so transient Play caches can flush.
     pub(crate) fn refresh_reporting_reset(&mut self, painter: Painter<'_>) -> bool {
         let console = &mut self.console;
+        console.settle_owed();
         console.touched = false;
         let requests = console.board.take_requests();
         if requests.render {
@@ -837,12 +843,13 @@ impl Machine {
     }
 }
 
-#[test]
-fn a_part_runs_the_event_at_its_start() {
+#[cfg(test)]
+fn machine_with(words: &[u16]) -> Machine {
     let mut boot = vec![0; map::BOOT_ROM_LEN as usize];
-    // Three NOPs. Place a sample at the start of the third fetch.
-    boot[..6].copy_from_slice(&[9, 0, 9, 0, 9, 0]);
-    let mut machine = Machine::new(Setup {
+    for (place, word) in boot.chunks_exact_mut(2).zip(words) {
+        place.copy_from_slice(&word.to_le_bytes());
+    }
+    Machine::new(Setup {
         profile: ConsoleProfile::default(),
         boot: boot.into(),
         flash: None,
@@ -850,7 +857,57 @@ fn a_part_runs_the_event_at_its_start() {
         date: CivilTime::new(0).unwrap(),
         power: PowerOn::default(),
     })
-    .unwrap();
+    .unwrap()
+}
+
+/// Crate note 2.
+#[test]
+fn a_poll_touches_nothing_before_the_next_event() {
+    use top_sh7750::chip::External;
+
+    // `SB_ISTNRM` and `SPG_STATUS`.
+    for address in [0x005F_6900, 0x005F_810C] {
+        let mut machine = machine_with(&[9]);
+        let console = &mut machine.console;
+        let event = u64::from(console.board.spg.clocks_to_event(&console.board.core));
+        let event = console.schedule.raster + event * console.pixel();
+
+        // Before the event the read owes the board its time and nothing else.
+        console.now = event - 1;
+        console.read32(address);
+        assert!(!console.touched, "0x{address:08X}");
+        assert_eq!(console.owed_settle, Some(event - 1));
+        assert_eq!(console.schedule.render, 0);
+        console.settle_owed();
+        assert_eq!(console.owed_settle, None);
+        assert_eq!(console.schedule.render, (event - 1) / schedule::BUS);
+
+        // At the event it is an access like any other.
+        console.now = event;
+        console.read32(address);
+        assert!(console.touched, "0x{address:08X}");
+        assert_eq!(console.owed_settle, None);
+
+        // So is a write, the read of another register, and each read while
+        // the machine keeps a journal.
+        console.touched = false;
+        console.write32(address, 0);
+        assert!(core::mem::take(&mut console.touched));
+        // `SB_ISTERR` and `SPG_HBLANK`.
+        for other in [0x005F_6908, 0x005F_80D4] {
+            console.read32(other);
+            assert!(core::mem::take(&mut console.touched), "0x{other:08X}");
+        }
+        console.board.traffic.gdrom.reset(1);
+        console.read32(address);
+        assert!(console.touched, "0x{address:08X}");
+    }
+}
+
+#[test]
+fn a_part_runs_the_event_at_its_start() {
+    // Three NOPs. Place a sample at the start of the third fetch.
+    let mut machine = machine_with(&[9, 9, 9]);
     let tie = 2 * CORE;
     machine.console.schedule.sample = tie;
     machine.refresh(Painter::SERIAL);
