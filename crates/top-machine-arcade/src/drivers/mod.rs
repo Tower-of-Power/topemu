@@ -228,6 +228,7 @@ impl ArcadeMachine {
     pub const fn balanced(&self) -> bool {
         match self {
             Self::Cps3(c) => c.board.balanced(),
+            Self::System32(c) => c.board.balanced(),
             _ => false,
         }
     }

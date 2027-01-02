@@ -343,8 +343,8 @@ impl Machine {
     /// Runs one part of a step like [`Machine::advance`], or many in place of
     /// one: a stretch of instructions that no device takes part in, or words
     /// of a write to the graphics chip, up to the first that reaches `target`,
-    /// a tick of the time grid (crate notes 22 and 23). Returns the number of
-    /// parts that it stands for.
+    /// a tick of the time grid ([`top_psx::board`], notes 22 and 23). Returns
+    /// the number of parts that it stands for.
     pub(crate) fn advance_to(&mut self, target: u64) -> Result<u32, Halt> {
         self.ready()?;
         if self.board.stopped > 0 {

@@ -14,6 +14,8 @@
 
 #[path = "play.rs"]
 mod play;
+#[path = "wait.rs"]
+mod wait;
 use crate::decode::Instruction as I;
 use crate::pipeline::Decoded;
 use crate::ubc::Sample;
@@ -846,6 +848,8 @@ pub struct FoldCoverage {
     pub store_lead_cut: u64,
     pub store_unaligned: u64,
     pub store_special: [u64; 8],
+    pub wait_skips: u64,
+    pub wait_passes: u64,
 }
 
 /// A cipher between the fetch path and the decoder.
@@ -872,6 +876,8 @@ pub struct Sh7604 {
     #[cfg(feature = "fold-coverage")]
     fold_coverage: FoldCoverage,
     fast_paths: bool,
+    /// The wait skip, if it is on. Derived: never saved or hashed.
+    waits: Option<alloc::boxed::Box<wait::Waits>>,
     fetch_mask: Option<FetchMask>,
     /// First master tick at which Issue must arbitrate again for these inputs.
     irq_horizon: u64,
@@ -940,6 +946,7 @@ impl Sh7604 {
             fold_coverage: FoldCoverage::default(),
             fetch_mask: None,
             fast_paths: true,
+            waits: None,
             retired: 0,
             last_interrupt: None,
             irq_horizon: 0,
@@ -2552,6 +2559,9 @@ impl Master<ProcessorTime> for Sh7604 {
         inputs: &Inputs,
         mut limit: Limit,
     ) -> Stop {
+        if let Some(waits) = &mut self.waits {
+            waits.restart();
+        }
         if !self.fast_paths || !self.pins_match(inputs) {
             self.irq_horizon = 0;
             if limit.steps != 0 {
@@ -3027,7 +3037,9 @@ impl Sh7604 {
         } else if decoded.can_drain {
             self.drain_loads(bus, until, steps, decoded)
         } else {
-            self.drain_branches(bus, until, steps, decoded)
+            let from = self.s.regs.pc;
+            let left = self.drain_branches(bus, until, steps, decoded);
+            self.after_branch(bus, until, left, from)
         }
     }
 
@@ -3604,7 +3616,11 @@ impl Sh7604 {
             #[cfg(feature = "phase-measurement")]
             bus.phase_step(at);
             steps -= 1;
-            if steps <= 1 || s.now >= bound.min(self.irq_horizon) || after & 1 != 0 {
+            if slot.is_some() {
+                // The branch before this slot can close a wait loop.
+                steps = self.after_branch(bus, until, steps, pc.wrapping_sub(2));
+            }
+            if steps <= 1 || self.s.now >= bound.min(self.irq_horizon) || after & 1 != 0 {
                 return Ok(steps);
             }
             if !self.select_idle_queue() {

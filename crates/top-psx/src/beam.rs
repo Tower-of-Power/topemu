@@ -1,12 +1,14 @@
 // SPDX-License-Identifier: MPL-2.0
-//! The position of the display inside its field (crate notes 4 to 7).
+//! The position of the display inside its field ([`crate::board`], notes 4
+//! to 7).
 
-use top_psx::{VideoStandard, clock::DOT_DIVIDERS};
 use top_psx_gpu::Display;
 use top_state::Pod;
 use top_time::PsxTimebase;
 
-/// Video clocks of the horizontal blank (crate note 4).
+use crate::{VideoStandard, clock::DOT_DIVIDERS};
+
+/// Video clocks of the horizontal blank (board note 4).
 const BLANK_CLOCKS: u64 = 200;
 /// Display mode bits.
 const MODE_PAL: u8 = 1 << 3;
@@ -24,7 +26,7 @@ pub(crate) struct Edges {
 
 /// A field.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Pod)]
-pub(crate) struct FieldFacts {
+pub struct FieldFacts {
     /// Tick of its start.
     #[id(1)]
     pub start: u64,
@@ -60,7 +62,7 @@ pub struct Beam {
     /// Lines shown since the vertical blank.
     #[id(7)]
     row: u16,
-    /// The display registers as the line began (crate note 13).
+    /// The display registers as the line began (board note 13).
     #[id(8)]
     shown: Display,
     /// Fields that have ended.
@@ -73,6 +75,7 @@ pub struct Beam {
     last: FieldFacts,
 }
 
+#[inline]
 const fn standard(display: &Display) -> VideoStandard {
     if display.mode & MODE_PAL == 0 {
         VideoStandard::Ntsc
@@ -82,16 +85,20 @@ const fn standard(display: &Display) -> VideoStandard {
 }
 
 /// Ticks of a whole line.
-pub(crate) fn standard_line(time: PsxTimebase, standard: VideoStandard) -> u64 {
+#[must_use]
+#[inline]
+pub fn standard_line(time: PsxTimebase, standard: VideoStandard) -> u64 {
     // Every video clock is an even number of ticks.
     u64::from(standard.line_half_clocks()) * (time.video_clock() / 2)
 }
 
+#[inline]
 fn line_ticks(time: PsxTimebase, display: &Display) -> u64 {
     standard_line(time, standard(display))
 }
 
 /// Video clocks of a dot.
+#[inline]
 fn dot_divider(mode: u8) -> u64 {
     let index = if mode & MODE_368 == 0 {
         [0, 1, 3, 4][usize::from(mode & 3)]
@@ -168,44 +175,53 @@ impl Beam {
 
     /// Ticks since the start of the line.
     #[must_use]
+    #[inline]
     pub const fn into(&self) -> u64 {
         self.into
     }
 
     /// Ticks of the whole line, seen from inside its horizontal blank.
+    #[inline]
     pub(crate) const fn length(&self) -> u64 {
         self.edge
     }
 
+    #[inline]
     pub(crate) const fn row(&self) -> u16 {
         self.row
     }
 
+    #[inline]
     pub(crate) const fn shown(&self) -> &Display {
         &self.shown
     }
 
     /// Video clocks of a dot of this line.
+    #[inline]
     pub(crate) fn shown_dot(&self) -> u64 {
         dot_divider(self.shown.mode)
     }
 
     /// Fields that have ended since power on.
     #[must_use]
+    #[inline]
     pub const fn fields(&self) -> u64 {
         self.fields
     }
 
-    pub(crate) const fn field_start(&self) -> u64 {
+    #[must_use]
+    pub const fn field_start(&self) -> u64 {
         self.present.start
     }
 
-    pub(crate) const fn last_field(&self) -> FieldFacts {
+    #[must_use]
+    pub const fn last_field(&self) -> FieldFacts {
         self.last
     }
 
     /// Ticks to the start of the next line.
     #[must_use]
+    #[inline]
     pub const fn line_left(&self, time: PsxTimebase) -> u64 {
         let blank = if self.in_hblank {
             0
@@ -216,22 +232,26 @@ impl Beam {
     }
 
     /// Ticks to the start of the next field under the present mode.
-    pub(crate) fn field_left(&self, time: PsxTimebase, display: &Display) -> u64 {
+    #[must_use]
+    pub fn field_left(&self, time: PsxTimebase, display: &Display) -> u64 {
         let lines = u64::from(self.present.lines - 1 - self.line);
         self.line_left(time) + lines * line_ticks(time, display)
     }
 
     #[must_use]
+    #[inline]
     pub const fn line(&self) -> u16 {
         self.line
     }
 
     #[must_use]
+    #[inline]
     pub const fn odd_field(&self) -> bool {
         self.present.odd
     }
 
     /// Resets the held interlace field flag to the long frame (`GP1(00h)`).
+    #[inline]
     pub(crate) const fn reset_field_flag(&mut self) {
         self.present.odd = false;
     }
@@ -244,6 +264,7 @@ impl Beam {
     /// right before scanline 0); when interlace is disabled it keeps the held
     /// field flag (`doc (psx-spx)`).
     #[must_use]
+    #[inline]
     pub const fn status_field_odd(&self) -> bool {
         if self.shown.mode & MODE_INTERLACE != 0 && self.line + 1 == self.present.lines {
             !self.present.odd
@@ -253,11 +274,13 @@ impl Beam {
     }
 
     #[must_use]
+    #[inline]
     pub const fn in_hblank(&self) -> bool {
         self.in_hblank
     }
 
     #[must_use]
+    #[inline]
     pub const fn in_vblank(&self) -> bool {
         self.in_vblank
     }
@@ -265,7 +288,8 @@ impl Beam {
     /// Whether a beam can be here. Standard and width can change inside a
     /// line, so this does not look at the display mode.
     /// `now` is the present tick.
-    pub(crate) fn is_valid(&self, now: u64, time: PsxTimebase) -> bool {
+    #[must_use]
+    pub fn is_valid(&self, now: u64, time: PsxTimebase) -> bool {
         let longest = u64::from(VideoStandard::Ntsc.line_half_clocks()) * time.video_clock() / 2;
         self.line < self.present.lines
             && self.present.lines <= VideoStandard::Pal.lines_progressive()
@@ -280,12 +304,14 @@ impl Beam {
     }
 
     /// Ticks to the next horizontal edge.
+    #[inline]
     pub(crate) const fn left(&self) -> u64 {
         self.edge - self.into
     }
 
     /// Ticks until the dot counter has counted `dots` more, if the line does
     /// not end before.
+    #[inline]
     pub(crate) fn dots_left(&self, dots: u32, time: PsxTimebase, display: &Display) -> u64 {
         let dot = dot_divider(display.mode) * time.video_clock();
         (u64::from(self.dots) + u64::from(dots))
@@ -295,6 +321,7 @@ impl Beam {
 
     /// Passes `ticks`, which hold at most one edge and end at tick `now`.
     /// Returns the whole dots that passed and the edges.
+    #[inline]
     pub(crate) fn advance(
         &mut self,
         ticks: u64,
@@ -325,6 +352,7 @@ impl Beam {
         (dots, edges)
     }
 
+    #[inline]
     fn count_dots(&mut self, dot: u64) -> u32 {
         let total = (self.into / dot) as u32;
         // The width can change inside a line; the count never goes back.

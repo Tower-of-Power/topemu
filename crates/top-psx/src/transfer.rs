@@ -1,19 +1,18 @@
 // SPDX-License-Identifier: MPL-2.0
-//! Service of the DMA channels (crate note 8, `top_psx::dma`).
+//! Service of the DMA channels ([`crate::board`], note 8, and
+//! [`crate::dma`]).
 
-use top_psx::{
+use top_state::Pod;
+
+use crate::{
     Channel, Device, Direction, Plan, Register,
+    board::{CommonBoard, PART},
     dma::{
         CD_WORD_CLOCKS_FIRMWARE, CD_WORD_CLOCKS_USUAL, CHANNELS, Chop, MADR_MASK, list_ends,
         list_header, list_header_clocks, ordering_table_word, transfer_clocks,
     },
-    memctl::FIRMWARE_VALUES,
-};
-use top_state::Pod;
-
-use crate::{
-    board::{CommonBoard, PART},
     endpoint::Endpoint,
+    memctl::FIRMWARE_VALUES,
 };
 
 /// An address outside the RAM window.
@@ -22,7 +21,7 @@ struct OutsideRam;
 /// One uninterrupted channel 2 write. The registers stay put until the
 /// last word arrives. Save the link as read, even while the FIFO is full.
 #[derive(Clone, Copy, Default, Pod)]
-pub(crate) struct GpuTransfer {
+pub struct GpuTransfer {
     #[id(1)]
     words: u32,
     #[id(2)]
@@ -32,7 +31,9 @@ pub(crate) struct GpuTransfer {
 }
 
 impl GpuTransfer {
-    pub(crate) fn valid(self, channel: &Channel) -> bool {
+    /// Whether `channel` can be in the middle of this write.
+    #[must_use]
+    pub fn valid(self, channel: &Channel) -> bool {
         if !channel.busy() || self.sent >= self.words.max(1) {
             return false;
         }
@@ -48,6 +49,7 @@ impl GpuTransfer {
     }
 
     /// Word time including the RAM overhead at the start of each group.
+    #[inline]
     fn next_clocks(self) -> u32 {
         let elapsed = |words| transfer_clocks(Device::Gpu, words, 0);
         elapsed(self.sent + 1) - elapsed(self.sent)
@@ -57,8 +59,8 @@ impl GpuTransfer {
 impl<E: Endpoint> CommonBoard<E> {
     /// Moves the words of one uninterrupted part of a transfer, if a channel
     /// can run, and stops the processor for its time. The registers and the
-    /// interrupt change at once except on writes to the GPU (note 9).
-    pub(crate) fn serve_transfer(&mut self) {
+    /// interrupt change at once except on writes to the GPU (board note 9).
+    pub fn serve_transfer(&mut self) {
         self.retry_gpu_store();
         if self.window > 0 || self.stopped > 0 {
             return;
@@ -191,7 +193,8 @@ impl<E: Endpoint> CommonBoard<E> {
 
     /// The request lines of the channels in `started`, one bit each. No other
     /// channel can run. A burst that has begun goes on without a request.
-    pub(crate) fn requests(&self, started: u8) -> [bool; CHANNELS] {
+    #[must_use]
+    pub fn requests(&self, started: u8) -> [bool; CHANNELS] {
         Device::ALL.map(|device| {
             let bit = 1 << device.index();
             if started & bit == 0 {

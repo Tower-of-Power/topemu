@@ -10,7 +10,8 @@ use top_gte::Gte;
 use top_mdec::Mdec;
 use top_psx::{
     ConsoleProfile, ControllerPort, DigitalPad, Dma, Expansion2, FrontLines, InterruptController,
-    MemoryCard, MemoryControl, SerialPort, Timers, dma,
+    MemoryCard, MemoryControl, SerialPort, Timers, beam::Beam, board::PART, dma, output::Sound,
+    transfer::GpuTransfer,
 };
 use top_psx_cdc::{Cdc, Controller, ControllerState, DriveState};
 use top_psx_gpu::Gpu;
@@ -26,12 +27,8 @@ use top_time::{PsxTimebase, Time};
 
 use crate::{
     BEHAVIOUR_EPOCH, MACHINE_TAG,
-    beam::Beam,
-    board::PART,
     console::{generation, identity, timebase},
     machine::Machine,
-    output::Sound,
-    transfer::GpuTransfer,
 };
 
 const BOARD_CHUNK: [u8; 4] = *b"PXBD";
@@ -390,7 +387,7 @@ impl Machine {
                 clock: board.clock,
                 open: board.open,
                 window: board.window,
-                memory: board.memory,
+                memory: *board.memory_control(),
                 interrupts: board.interrupts,
                 timers: board.timers,
                 dma: board.dma,
