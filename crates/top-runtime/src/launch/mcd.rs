@@ -149,6 +149,11 @@ fn law(core: &str, epoch: u32, schema: u64) -> ReplayLaw {
 /// one form. A movie of the old form is refused by its epoch, instead of
 /// stopping at its first anchor as if it had diverged. Saved states of the old
 /// form still load, so the epoch of the core stays.
+///
+/// Keep this value when you raise `BEHAVIOUR_EPOCH`. Movies compare only the
+/// sum, and the sum may only grow: 29 is the old form and 30 (29 + 1) is this
+/// one. A core epoch of 30 with this term removed would give 30 again, for
+/// movies that behave differently.
 const ANCHOR_FORM: u32 = 1;
 
 pub(crate) fn replay_law(session: &NativeSession<MdCd>) -> ReplayLaw {
