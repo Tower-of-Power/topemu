@@ -32,6 +32,8 @@ use crate::{
     romset::{LoadOp, RomEntry, RomFlags, RomSetDef, sha1},
 };
 
+pub mod mask;
+
 const MIB: usize = 0x10_0000;
 /// Capacity of the program socket `IC22`.
 pub const M2_PROGRAM_BYTES: usize = 4 * MIB;
@@ -60,7 +62,21 @@ pub struct CartridgeSet {
 }
 
 /// Every cartridge of this catalogue.
-pub const CARTRIDGES: &[&CartridgeSet] = &[&VIRNBA, &PSTONE];
+pub const CARTRIDGES: &[&CartridgeSet] = &[
+    &VIRNBA,
+    &PSTONE,
+    &mask::TOYFIGHT,
+    &mask::VTENNIS,
+    &mask::SGTETRIS,
+    &mask::SLASHO,
+    &mask::CSMASH,
+    &mask::SPAWN,
+    &mask::PUYODA,
+    &mask::PSTONE2,
+    &mask::CSPIKE,
+    &mask::GGX,
+    &mask::HMGEO,
+];
 
 /// Image of the `X76F100` as read out by its owner.
 pub const SERIAL_IMAGE_BYTES: usize = 132;
