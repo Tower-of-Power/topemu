@@ -104,8 +104,11 @@ use crate::map::{Target, decode};
 use crate::profile::{BoardKind, BoardProfile};
 use crate::sound::{Sound, SoundState};
 
+mod blocks;
 mod free;
 
+use blocks::Written;
+pub use blocks::{BOUNDARY_GUARD_CYCLES, BlockPass, HollyBlockRunner};
 pub use free::{FreeClocks, FreePart};
 
 /// SH-4 DMAC channel wired to Holly TA channel 2 DMA.
@@ -267,6 +270,8 @@ struct BoardMemory {
     main_ram: MemBlock,
     vram: MemBlock,
     wave_ram: MemBlock,
+    /// For the blocks of the SH-4. Not in a state.
+    written: Written,
 }
 
 impl fmt::Debug for BoardMemory {
@@ -275,6 +280,7 @@ impl fmt::Debug for BoardMemory {
             .field("main_ram_len", &self.main_ram.len())
             .field("vram_len", &self.vram.len())
             .field("wave_ram_len", &self.wave_ram.len())
+            .field("written", &self.written)
             .finish()
     }
 }
@@ -289,7 +295,14 @@ impl BoardMemory {
                 MemClass::Volatile,
                 profile.wave_ram.bytes() as usize,
             ),
+            written: Written::EVERYTHING,
         }
+    }
+
+    /// A write to main RAM that no block of the SH-4 makes itself.
+    fn store_main(&mut self, at: u32, data: &[u8]) {
+        self.written.record(at, data.len());
+        let _ = self.main_ram.write(at as usize, data);
     }
 }
 
@@ -473,7 +486,7 @@ impl HollyBus {
     ) {
         let vram_geom = self.profile.vram;
         match decode(address, &self.profile) {
-            Target::MainRam(at) => store_block(&mut self.mem.main_ram, at, data),
+            Target::MainRam(at) => self.mem.store_main(at, data),
             Target::Texture64(at) => {
                 vram::write_with(&mut self.mem.vram, Path::Wide, at, data, vram_geom);
             }
@@ -568,7 +581,7 @@ impl HollyBus {
         let width = u8::try_from(N).unwrap_or(4);
         let now = self.now;
         match target {
-            Target::MainRam(at) => store_block(&mut self.mem.main_ram, at, &data),
+            Target::MainRam(at) => self.mem.store_main(at, &data),
             Target::Texture64(at) => {
                 vram::write_with(&mut self.mem.vram, Path::Wide, at, &data, self.profile.vram);
             }
@@ -596,6 +609,7 @@ impl HollyBus {
                     return;
                 }
                 endpoints.write_boot(at, width, from_low_bytes(&data), now);
+                self.mem.written.record_all();
                 self.raise(Interrupts::default(), endpoints);
             }
             Target::Backup(at) => {
@@ -912,7 +926,7 @@ impl HollyBus {
         let outcome = {
             let mut mem = MapleMainMemory {
                 profile: self.profile,
-                main_ram: &mut self.mem.main_ram,
+                mem: &mut self.mem,
             };
             self.maple_cont.step(
                 &mut self.maple,
@@ -948,6 +962,7 @@ impl HollyBoard {
     pub fn reset<E: BoardEndpoints>(&mut self, endpoints: &mut E) {
         self.sh4.reset(Reset::PowerOn);
         self.bus.reset_chips();
+        self.bus.mem.written.record_all();
         endpoints.reset();
         self.sync_lines(endpoints);
     }
@@ -1101,6 +1116,7 @@ impl HollyBoard {
 
     /// Mutable access to SH-4 main SDRAM.
     pub const fn main_ram_mut(&mut self) -> &mut MemBlock {
+        self.bus.mem.written.record_all();
         &mut self.bus.mem.main_ram
     }
 
@@ -1136,6 +1152,7 @@ impl HollyBoard {
 
     /// Mutably visits all three memory blocks in canonical `(path, key)` order.
     pub fn blocks_mut(&mut self, mut f: impl FnMut(&mut MemBlock)) {
+        self.bus.mem.written.record_all();
         f(&mut self.bus.mem.main_ram);
         f(&mut self.bus.mem.vram);
         f(&mut self.bus.mem.wave_ram);
@@ -1595,6 +1612,7 @@ impl HollyBoard {
             render: state.pending_render,
             reset: state.pending_reset,
         };
+        self.bus.mem.written.record_all();
         Ok(())
     }
 
@@ -1818,7 +1836,7 @@ impl G1Memory for G1BusMemory<'_> {
     fn write_g1_unit(&mut self, address: u32, data: &[u8; UNIT_BYTES]) -> Result<(), G1Fault> {
         match decode(address, &self.profile) {
             Target::MainRam(at) => {
-                store_block(&mut self.mem.main_ram, at, data);
+                self.mem.store_main(at, data);
                 Ok(())
             }
             Target::Texture64(at) => {
@@ -1867,13 +1885,13 @@ impl G1Memory for G1BusMemory<'_> {
 
 struct MapleMainMemory<'a> {
     profile: BoardProfile,
-    main_ram: &'a mut MemBlock,
+    mem: &'a mut BoardMemory,
 }
 
 impl MapleMemory for MapleMainMemory<'_> {
     fn read_word(&mut self, address: u32) -> u32 {
         if let Target::MainRam(at) = decode(address, &self.profile) {
-            u32::from_le_bytes(load_slice(self.main_ram.bytes(), at, 0))
+            u32::from_le_bytes(load_slice(self.mem.main_ram.bytes(), at, 0))
         } else {
             0
         }
@@ -1881,7 +1899,7 @@ impl MapleMemory for MapleMainMemory<'_> {
 
     fn write_word(&mut self, address: u32, value: u32) {
         if let Target::MainRam(at) = decode(address, &self.profile) {
-            store_block(self.main_ram, at, &value.to_le_bytes());
+            self.mem.store_main(at, &value.to_le_bytes());
         }
     }
 }
@@ -1925,10 +1943,6 @@ fn load_slice<const N: usize>(memory: &[u8], at: u32, missing: u8) -> [u8; N] {
         data.copy_from_slice(found);
     }
     data
-}
-
-fn store_block(memory: &mut MemBlock, at: u32, data: &[u8]) {
-    let _ = memory.write(at as usize, data);
 }
 
 /// Up to one word of the boot window, whatever the state of the bus and of a

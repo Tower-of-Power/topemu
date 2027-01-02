@@ -3,6 +3,7 @@
 //! cabinet I/O, save/restore) and M1 (synthetic cartridge PIO/G1 DMA handoff
 //! and failure modes) verification tests.
 
+mod blocks;
 mod cart;
 
 use super::{Output, naomi::channel_2, run};
@@ -796,54 +797,62 @@ fn emit_flash_commands(asm: &mut Sh4Asm, commands: &[(u32, u32)]) {
     }
 }
 
+const FLASH_MARK: u32 = 0x600D_F00D;
+
+/// Code in `area`, a window of the boot flash, that programs a byte of the same
+/// flash and erases a sector. It reads a constant while the flash is busy, and
+/// counts its polls of the erase.
+fn flash_rewrite(area: u32) -> Vec<u8> {
+    const CCR: u32 = 0xFF00_001C;
+    const CACHES_ON: u32 = 0x0909;
+    let mut asm = Sh4Asm::new();
+    asm.write32(CCR, CACHES_ON);
+    asm.mov_l_imm(2, P2_RAM + 0x9000);
+    let after_jump = u32::try_from((asm.code.len() + 3) * 2).unwrap();
+    asm.mov_l_imm(7, area + after_jump);
+    asm.jmp(7);
+    asm.nop();
+    emit_flash_commands(
+        &mut asm,
+        &[
+            (0x555, 0xAA),
+            (0x2AA, 0x55),
+            (0x555, 0xA0),
+            (0x1_0000, 0x5A),
+        ],
+    );
+    // The flash is busy when this constant is read from it.
+    asm.mov_l_imm(7, FLASH_MARK);
+    asm.store32(2, 7);
+    asm.mov_l_imm(3, 2_000);
+    asm.emit(0x4310); // DT R3
+    asm.emit(0x8BFD); // BF to the DT
+    emit_flash_commands(
+        &mut asm,
+        &[
+            (0x555, 0xAA),
+            (0x2AA, 0x55),
+            (0x555, 0x80),
+            (0x555, 0xAA),
+            (0x2AA, 0x55),
+            (0x1_4000, 0x30),
+        ],
+    );
+    // Count the polls in the second word.
+    asm.emit(0xE400); // MOV #0,R4
+    asm.load8(0, 5);
+    asm.emit(0x7401); // ADD #1,R4
+    asm.store32_disp(2, 1, 4);
+    asm.bra_back(5);
+    asm.nop();
+    asm.finish()
+}
+
 /// The firmware erases and programs the flash that it runs from.
 #[test]
 fn atomiswave_code_in_the_cache_rewrites_its_own_flash() {
-    const CCR: u32 = 0xFF00_001C;
-    const CACHES_ON: u32 = 0x0909;
-    const MARK: u32 = 0x600D_F00D;
     for (area, cached) in [(0x8000_0000, true), (0xA000_0000, false)] {
-        let mut asm = Sh4Asm::new();
-        asm.write32(CCR, CACHES_ON);
-        asm.mov_l_imm(2, P2_RAM + 0x9000);
-        let after_jump = u32::try_from((asm.code.len() + 3) * 2).unwrap();
-        asm.mov_l_imm(7, area + after_jump);
-        asm.jmp(7);
-        asm.nop();
-        emit_flash_commands(
-            &mut asm,
-            &[
-                (0x555, 0xAA),
-                (0x2AA, 0x55),
-                (0x555, 0xA0),
-                (0x1_0000, 0x5A),
-            ],
-        );
-        // The flash is busy when this constant is read from it.
-        asm.mov_l_imm(7, MARK);
-        asm.store32(2, 7);
-        asm.mov_l_imm(3, 2_000);
-        asm.emit(0x4310); // DT R3
-        asm.emit(0x8BFD); // BF to the DT
-        emit_flash_commands(
-            &mut asm,
-            &[
-                (0x555, 0xAA),
-                (0x2AA, 0x55),
-                (0x555, 0x80),
-                (0x555, 0xAA),
-                (0x2AA, 0x55),
-                (0x1_4000, 0x30),
-            ],
-        );
-        // Count the polls in the second word.
-        asm.emit(0xE400); // MOV #0,R4
-        asm.load8(0, 5);
-        asm.emit(0x7401); // ADD #1,R4
-        asm.store32_disp(2, 1, 4);
-        asm.bra_back(5);
-        asm.nop();
-        let regions = assemble_aw_regions(&asm.finish(), None, None);
+        let regions = assemble_aw_regions(&flash_rewrite(area), None, None);
         let mut system =
             Arcade::power_on(BoardId::Atomiswave, &regions, 0, None, NonZeroU64::MIN).unwrap();
         run(&mut system, 100_000_000);
@@ -851,7 +860,7 @@ fn atomiswave_code_in_the_cache_rewrites_its_own_flash() {
         let word = |at: usize| {
             u32::from_le_bytes(board.main_ram().bytes()[at..at + 4].try_into().unwrap())
         };
-        assert_eq!(word(0x9000) == MARK, cached, "{area:08X}");
+        assert_eq!(word(0x9000) == FLASH_MARK, cached, "{area:08X}");
         if cached {
             let flash = cabinet(&system).endpoints().boot_memory();
             assert_eq!(flash.peek_flash_byte(0x1_0000), Some(0x5A));

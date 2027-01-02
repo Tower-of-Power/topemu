@@ -120,30 +120,10 @@ impl HollyBoard {
         endpoints: &mut E,
         free: FreeClocks<'_>,
     ) -> FreePart {
-        let mut external = FreeExternal {
-            bus: &mut self.bus,
-            endpoints,
-            free,
-            pixel: None,
-            touched: false,
-        };
+        let mut external = FreeExternal::new(&mut self.bus, endpoints, free);
         let event = self.sh4.part(&mut external);
-        let FreeExternal {
-            free,
-            pixel,
-            mut touched,
-            ..
-        } = external;
-        touched |= !matches!(event, None | Some(Event::Executed | Event::ExecutedPair));
-        if let Some(before) = pixel {
-            let after = self.bus.pixel_ticks();
-            if after != before {
-                // The new clock starts inside its period, so that the last
-                // pixel is less than one ago.
-                let now = self.bus.now;
-                *free.raster = now - now.saturating_sub(*free.raster) % after;
-            }
-        }
+        external.touched |= !matches!(event, None | Some(Event::Executed | Event::ExecutedPair));
+        let touched = external.finish();
         if touched {
             self.sync_lines(endpoints);
         }
@@ -229,23 +209,52 @@ fn saturated(count: u64) -> u32 {
 }
 
 /// An access that no clock changes and that changes no clock.
-const fn plain(address: u32, profile: &BoardProfile) -> bool {
+pub(super) const fn plain(address: u32, profile: &BoardProfile) -> bool {
     matches!(
         decode(address, profile),
         Target::MainRam(_) | Target::Texture64(_) | Target::Texture32(_)
     )
 }
 
-struct FreeExternal<'a, 'c, E: BoardEndpoints> {
-    bus: &'a mut HollyBus,
-    endpoints: &'a mut E,
+pub(super) struct FreeExternal<'a, 'c, E: BoardEndpoints> {
+    pub(super) bus: &'a mut HollyBus,
+    pub(super) endpoints: &'a mut E,
     free: FreeClocks<'c>,
     /// The pixel period before the part reached a device.
     pixel: Option<u64>,
-    touched: bool,
+    pub(super) touched: bool,
 }
 
-impl<E: BoardEndpoints> FreeExternal<'_, '_, E> {
+impl<'a, 'c, E: BoardEndpoints> FreeExternal<'a, 'c, E> {
+    pub(super) const fn new(
+        bus: &'a mut HollyBus,
+        endpoints: &'a mut E,
+        free: FreeClocks<'c>,
+    ) -> Self {
+        Self {
+            bus,
+            endpoints,
+            free,
+            pixel: None,
+            touched: false,
+        }
+    }
+
+    /// Gives the raster the pixel clock that the accesses left, and returns
+    /// whether one of them touched.
+    pub(super) fn finish(self) -> bool {
+        if let Some(before) = self.pixel {
+            let after = self.bus.pixel_ticks();
+            if after != before {
+                // The new clock starts inside its period, so that the last
+                // pixel is less than one ago.
+                let now = self.bus.now;
+                *self.free.raster = now - now.saturating_sub(*self.free.raster) % after;
+            }
+        }
+        self.touched
+    }
+
     /// An access to `address` begins.
     fn reach(&mut self, address: u32) {
         if !plain(address, &self.bus.profile) {

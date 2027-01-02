@@ -282,7 +282,18 @@ impl ArcadeMachine {
             Self::Cps3(c) => c.board.balanced(),
             Self::System32(c) => c.board.balanced(),
             Self::PsikyoSh2(c) => c.board.balanced(),
+            Self::Atomiswave(c) => c.balanced(),
+            Self::Naomi(c) => c.balanced(),
             _ => false,
+        }
+    }
+    /// Instructions of a board with Holly that ran in the blocks it has now.
+    #[cfg(test)]
+    pub(crate) fn block_instructions(&self) -> u64 {
+        match self {
+            Self::Atomiswave(c) => c.block_instructions(),
+            Self::Naomi(c) => c.block_instructions(),
+            _ => 0,
         }
     }
     #[must_use]

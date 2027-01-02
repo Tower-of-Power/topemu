@@ -114,7 +114,8 @@ pub mod profile;
 pub mod sound;
 
 pub use board::{
-    FreeClocks, FreePart, HollyBoard, HollyBoardState, HollyRequests, HollySnapshot, TA_DMA_CHANNEL,
+    BOUNDARY_GUARD_CYCLES, BlockPass, FreeClocks, FreePart, HollyBlockRunner, HollyBoard,
+    HollyBoardState, HollyRequests, HollySnapshot, TA_DMA_CHANNEL,
 };
 pub use endpoints::{
     BoardEndpoints, MapleScriptStep, SyntheticEndpoints, SyntheticG1, SyntheticG2, SyntheticMaple,
