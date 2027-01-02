@@ -31,7 +31,6 @@ const HANDLER: u32 = RAM + 0x7800;
 const BOOT: u32 = 0x100;
 const CONSTANTS: u32 = 0x180;
 const CCR: u32 = 0xffff_fe92;
-const DMAOR: u32 = 0xffff_ffb0;
 
 const CONFIG: Config = Config {
     master: 0,
@@ -312,11 +311,6 @@ fn boot(rng: &mut Rng, start: &mut Machine) -> Vec<u8> {
     load(&mut code, 1, CCR);
     // MOV #ccr,R0 and MOV.B R0,@R1.
     code.extend([0xe000 | u16::from(start.memory.cache.ccr), 0x2100]);
-    // MOV #1,R0 and MOV.L R0,@R1: a DMAC that is on and has nothing to do.
-    if rng.below(2) == 0 {
-        load(&mut code, 1, DMAOR);
-        code.extend([0xe001, 0x2102]);
-    }
     // LDC R0,GBR; LDC R0,VBR; LDS R0,PR; LDS R0,MACH; LDS R0,MACL.
     for (word, value) in [
         (0x401e, regs.gbr),

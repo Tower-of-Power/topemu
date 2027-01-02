@@ -89,8 +89,7 @@ pub trait PlayPort {
     fn interrupt(&mut self, at: u64) -> u8;
     /// The last edge at which [`Self::interrupt`] must still answer as it
     /// just did, if this CPU accesses only its cache and [`Self::direct`]
-    /// until then. None of [`Self::requests`] may rise until then either. An
-    /// edge in the past promises nothing.
+    /// until then. An edge in the past promises nothing.
     fn quiet_until(&self) -> u64 {
         0
     }
@@ -467,19 +466,12 @@ impl Sh7604 {
                             continue;
                         }
                         let mask = (s.regs.sr >> 4) as u8 & 15;
-                        let chip = &s.peripherals;
-                        let dma = chip.dma.play_enabled();
-                        let internal = chip.play_interrupts_enabled();
-                        // Code in the other areas would leave at once. An
-                        // enabled DMAC or source may still have nothing to do
-                        // after any instruction of the stretch: nothing that
-                        // runs there reaches its registers, and the port
-                        // bounds the requests.
+                        // Code in the other areas would leave at once.
                         if !P::OBSERVED
                             && s.regs.pc >> 29 <= 1
                             && (level == 0 || level != 14 && level <= mask)
-                            && (!dma || chip.dma.play_select(0, port.requests()).is_none())
-                            && (!internal || chip.play_interrupts_quiet(mask))
+                            && !s.peripherals.dma.play_enabled()
+                            && !s.peripherals.play_interrupts_enabled()
                         {
                             let sample = port.quiet_until().max(s.now).saturating_add(TICK);
                             let room = sample.min(until - 1).saturating_sub(s.now);
@@ -492,35 +484,20 @@ impl Sh7604 {
                             };
                             if limit != 0 {
                                 let first = s.now;
-                                let run = self.stretch(port.direct(), &mut line, limit, level == 0);
+                                let run = self.stretch(port.direct(), &mut line, limit);
                                 debug_assert!(run.clocks <= limit);
                                 self.s.now += u64::from(run.clocks) * TICK;
                                 self.s.peripherals.play_step(run.clocks);
                                 p.peer -= run.clocks as u8;
-                                // The turn loop scans and releases the
-                                // requests after each instruction. Only the
-                                // scan after the last one is left to do.
-                                let scans = dma || internal;
-                                let ended = run.phase == Phase::Issue;
-                                if scans && (ended || run.issue != 0) {
-                                    p.dma = 0;
-                                }
                                 if run.issue != 0 {
-                                    port.release_pwm();
                                     let last = first + u64::from(run.issue) * TICK;
                                     let same = port.interrupt(last);
                                     debug_assert_eq!(same, level, "the level moved in a stretch");
                                 }
-                                p.phase = run.phase;
-                                if ended && scans {
-                                    debug_assert!(
-                                        self.s.peripherals.play_irq(mask, 0).is_none(),
-                                        "a source rose in a stretch"
-                                    );
-                                    p.phase = Phase::Dma;
-                                } else if ended {
+                                if run.issue != 0 || run.phase == Phase::Issue {
                                     port.release_pwm();
                                 }
+                                p.phase = run.phase;
                                 continue;
                             }
                         }
