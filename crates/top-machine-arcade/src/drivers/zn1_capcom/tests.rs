@@ -213,6 +213,7 @@ fn each_picture_is_one_complete_field() {
     let mut system = boot(&regions());
     let output = run(&mut system, 7 * FIELD);
     let columns = usize::from(WIDTH) / 2;
+    assert_eq!(usize::from(cabinet(&system).width()), columns);
     for (index, (tick, pixels)) in (0_u32..).zip(&output.frames) {
         assert_eq!(*tick, (u64::from(index) + 1) * FIELD - 1);
         assert_eq!(pixels.len(), usize::from(WIDTH) * usize::from(HEIGHT));
