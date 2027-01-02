@@ -167,6 +167,23 @@ impl MemBlock {
         self.update(at, src.len(), |dst| dst.copy_from_slice(src))
     }
 
+    /// [`Self::write`] for a few bytes, without its loop over the pages.
+    #[inline]
+    #[must_use = "an out-of-range write is refused, and that is a core bug"]
+    pub fn write_array<const N: usize>(&mut self, at: usize, src: [u8; N]) -> bool {
+        const { assert!(N != 0 && N <= PAGE, "at most two pages") };
+        let Some(bytes) = self.data.get_mut(at..).and_then(<[u8]>::first_chunk_mut) else {
+            return false;
+        };
+        *bytes = src;
+        let (first, last) = (at / PAGE, (at + N - 1) / PAGE);
+        self.stamp[first] = self.sync;
+        if last != first {
+            self.stamp[last] = self.sync;
+        }
+        true
+    }
+
     /// Zeros change nothing in a page that was never written, so an allocator
     /// may clear memory it never used without a cost.
     #[must_use = "an out-of-range write is refused, and that is a core bug"]

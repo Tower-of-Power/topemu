@@ -312,26 +312,18 @@ impl<E: BoardEndpoints> HollyFastBus<'_, '_, '_, E> {
 
     #[inline]
     fn main_ram<const N: usize>(&self, phys: u32) -> Option<[u8; N]> {
-        #[allow(clippy::cast_possible_truncation)]
-        let hit = self.table.lookup(phys, N as u32)?;
-        self.external
-            .bus
-            .mem
-            .main_ram
-            .bytes()
-            .get(hit.offset..hit.offset + N)?
-            .try_into()
-            .ok()
+        let at = self.table.main_ram(phys)?;
+        let bytes = self.external.bus.mem.main_ram.bytes();
+        bytes.get(at..)?.first_chunk().copied()
     }
 
     /// The engine notes the write itself, so it does not go on the list.
     #[inline]
-    fn set_main_ram(&mut self, phys: u32, data: &[u8]) -> bool {
-        #[allow(clippy::cast_possible_truncation)]
-        let Some(hit) = self.table.lookup(phys, data.len() as u32) else {
-            return false;
-        };
-        self.external.bus.mem.main_ram.write(hit.offset, data)
+    fn set_main_ram<const N: usize>(&mut self, phys: u32, data: [u8; N]) -> bool {
+        match self.table.main_ram(phys) {
+            Some(at) => self.external.bus.mem.main_ram.write_array(at, data),
+            None => false,
+        }
     }
 }
 
@@ -444,27 +436,27 @@ impl<E: BoardEndpoints> FastMemoryBus for HollyFastBus<'_, '_, '_, E> {
 
     #[inline]
     fn fast_write8(&mut self, phys: u32, value: u8) -> bool {
-        self.set_main_ram(phys, &[value])
+        self.set_main_ram(phys, [value])
     }
 
     #[inline]
     fn fast_write16(&mut self, phys: u32, value: u16) -> bool {
-        self.set_main_ram(phys, &value.to_le_bytes())
+        self.set_main_ram(phys, value.to_le_bytes())
     }
 
     #[inline]
     fn fast_write32(&mut self, phys: u32, value: u32) -> bool {
-        self.set_main_ram(phys, &value.to_le_bytes())
+        self.set_main_ram(phys, value.to_le_bytes())
     }
 
     #[inline]
     fn fast_write64(&mut self, phys: u32, value: u64) -> bool {
-        self.set_main_ram(phys, &value.rotate_left(32).to_le_bytes())
+        self.set_main_ram(phys, value.rotate_left(32).to_le_bytes())
     }
 
     #[inline]
     fn fast_write_burst(&mut self, phys: u32, data: &[u8; BURST]) -> bool {
-        self.set_main_ram(phys, data)
+        self.set_main_ram(phys, *data)
     }
 
     #[inline]

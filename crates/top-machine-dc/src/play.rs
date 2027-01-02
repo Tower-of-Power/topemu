@@ -119,6 +119,9 @@ pub const BOOT_ROM_END: u32 = map::BOOT_ROM_LEN;
 
 /// Backing slot for Dreamcast 16 MiB Main RAM inside [`FastMemTable`].
 const SLOT_MAIN_RAM: u8 = 0;
+
+/// The table of a bus with direct memory switched off.
+static NO_MEMORY: FastMemTable = FastMemTable::new();
 /// Backing slot for Dreamcast 2 MiB Boot ROM inside [`FastMemTable`].
 const SLOT_BOOT_ROM: u8 = 1;
 
@@ -280,7 +283,7 @@ pub fn dc_fast_mem_table(drive_dma_busy: bool) -> FastMemTable {
 /// delegating to [`Console`].
 pub struct DcFastBus<'a> {
     console: &'a mut Console,
-    table: FastMemTable,
+    table: &'a FastMemTable,
     fast_mem_enabled: bool,
     block_start_tick: u64,
     cycle_offset: u64,
@@ -297,16 +300,12 @@ impl<'a> DcFastBus<'a> {
     pub fn new(
         console: &'a mut Console,
         block_start_tick: u64,
-        table: FastMemTable,
+        table: &'a FastMemTable,
         fast_mem_enabled: bool,
     ) -> Self {
         Self {
             console,
-            table: if fast_mem_enabled {
-                table
-            } else {
-                FastMemTable::new()
-            },
+            table: if fast_mem_enabled { table } else { &NO_MEMORY },
             fast_mem_enabled,
             block_start_tick,
             cycle_offset: 0,
@@ -319,6 +318,40 @@ impl<'a> DcFastBus<'a> {
         self.console.now = self
             .block_start_tick
             .saturating_add((self.cycle_offset.saturating_add(self.part_offset)) * CORE);
+    }
+
+    /// The bytes at `phys` in main RAM or, out of line, in the boot ROM.
+    #[inline]
+    fn memory<const N: usize>(&self, phys: u32) -> Option<[u8; N]> {
+        if let Some(at) = self.table.main_ram(phys) {
+            return self
+                .console
+                .memory
+                .main
+                .bytes()
+                .get(at..)?
+                .first_chunk()
+                .copied();
+        }
+        self.other_memory(phys)
+    }
+
+    #[cold]
+    fn other_memory<const N: usize>(&self, phys: u32) -> Option<[u8; N]> {
+        #[allow(clippy::cast_possible_truncation)]
+        let hit = self.table.lookup(phys, N as u32)?;
+        self.slice_for_slot(hit.slot)?
+            .get(hit.offset..)?
+            .first_chunk()
+            .copied()
+    }
+
+    #[inline]
+    fn set_main_ram<const N: usize>(&mut self, phys: u32, data: [u8; N]) -> bool {
+        match self.table.main_ram(phys) {
+            Some(at) => self.console.memory.main.write_array(at, data),
+            None => false,
+        }
     }
 
     #[inline]
@@ -435,37 +468,24 @@ impl External for DcFastBus<'_> {
 impl FastMemoryBus for DcFastBus<'_> {
     #[inline]
     fn fast_read8(&self, phys: u32) -> Option<u8> {
-        let hit = self.table.lookup(phys, 1)?;
-        self.slice_for_slot(hit.slot)?.get(hit.offset).copied()
+        self.memory(phys).map(u8::from_le_bytes)
     }
 
     #[inline]
     fn fast_read16(&self, phys: u32) -> Option<u16> {
-        let hit = self.table.lookup(phys, 2)?;
-        let bytes = self
-            .slice_for_slot(hit.slot)?
-            .get(hit.offset..hit.offset + 2)?;
-        Some(u16::from_le_bytes([bytes[0], bytes[1]]))
+        self.memory(phys).map(u16::from_le_bytes)
     }
 
     #[inline]
     fn fast_read32(&self, phys: u32) -> Option<u32> {
-        let hit = self.table.lookup(phys, 4)?;
-        let bytes = self
-            .slice_for_slot(hit.slot)?
-            .get(hit.offset..hit.offset + 4)?;
-        Some(u32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]))
+        self.memory(phys).map(u32::from_le_bytes)
     }
 
+    /// The word at the lower address is the high half.
     #[inline]
     fn fast_read64(&self, phys: u32) -> Option<u64> {
-        let hit = self.table.lookup(phys, 8)?;
-        let bytes = self
-            .slice_for_slot(hit.slot)?
-            .get(hit.offset..hit.offset + 8)?;
-        let high = u32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]);
-        let low = u32::from_le_bytes([bytes[4], bytes[5], bytes[6], bytes[7]]);
-        Some((u64::from(high) << 32) | u64::from(low))
+        self.memory(phys)
+            .map(|bytes| u64::from_le_bytes(bytes).rotate_left(32))
     }
 
     #[inline]
@@ -482,71 +502,27 @@ impl FastMemoryBus for DcFastBus<'_> {
 
     #[inline]
     fn fast_write8(&mut self, phys: u32, value: u8) -> bool {
-        let Some(hit) = self.table.lookup(phys, 1) else {
-            return false;
-        };
-        if hit.kind != FastRegionKind::ReadWrite || hit.slot != SLOT_MAIN_RAM {
-            return false;
-        }
-        self.console.memory.main.set(hit.offset, value)
+        self.set_main_ram(phys, [value])
     }
 
     #[inline]
     fn fast_write16(&mut self, phys: u32, value: u16) -> bool {
-        let Some(hit) = self.table.lookup(phys, 2) else {
-            return false;
-        };
-        if hit.kind != FastRegionKind::ReadWrite || hit.slot != SLOT_MAIN_RAM {
-            return false;
-        }
-        self.console
-            .memory
-            .main
-            .write(hit.offset, &value.to_le_bytes())
+        self.set_main_ram(phys, value.to_le_bytes())
     }
 
     #[inline]
     fn fast_write32(&mut self, phys: u32, value: u32) -> bool {
-        let Some(hit) = self.table.lookup(phys, 4) else {
-            return false;
-        };
-        if hit.kind != FastRegionKind::ReadWrite || hit.slot != SLOT_MAIN_RAM {
-            return false;
-        }
-        self.console
-            .memory
-            .main
-            .write(hit.offset, &value.to_le_bytes())
+        self.set_main_ram(phys, value.to_le_bytes())
     }
 
     #[inline]
     fn fast_write64(&mut self, phys: u32, value: u64) -> bool {
-        let Some(hit) = self.table.lookup(phys, 8) else {
-            return false;
-        };
-        if hit.kind != FastRegionKind::ReadWrite || hit.slot != SLOT_MAIN_RAM {
-            return false;
-        }
-        #[allow(clippy::cast_possible_truncation)]
-        let high = (value >> 32) as u32;
-        #[allow(clippy::cast_possible_truncation)]
-        let low = value as u32;
-        let mut buf = [0_u8; 8];
-        buf[..4].copy_from_slice(&high.to_le_bytes());
-        buf[4..].copy_from_slice(&low.to_le_bytes());
-        self.console.memory.main.write(hit.offset, &buf)
+        self.set_main_ram(phys, value.rotate_left(32).to_le_bytes())
     }
 
     #[inline]
     fn fast_write_burst(&mut self, phys: u32, data: &[u8; BURST]) -> bool {
-        #[allow(clippy::cast_possible_truncation)]
-        let Some(hit) = self.table.lookup(phys, BURST as u32) else {
-            return false;
-        };
-        if hit.kind != FastRegionKind::ReadWrite || hit.slot != SLOT_MAIN_RAM {
-            return false;
-        }
-        self.console.memory.main.write(hit.offset, data)
+        self.set_main_ram(phys, *data)
     }
 
     #[inline]
@@ -1031,11 +1007,11 @@ mod tests {
 
         let table = dc_fast_mem_table(false);
         {
-            let enabled_bus = DcFastBus::new(&mut machine.console, 0, table, true);
+            let enabled_bus = DcFastBus::new(&mut machine.console, 0, &table, true);
             assert_eq!(enabled_bus.peek16(0x0000_0000), Some(0x0009));
         }
         {
-            let disabled_bus = DcFastBus::new(&mut machine.console, 0, table, false);
+            let disabled_bus = DcFastBus::new(&mut machine.console, 0, &table, false);
             assert_eq!(disabled_bus.peek16(0x0000_0000), None);
         }
     }

@@ -204,9 +204,9 @@ impl DcBlockRunner {
                 let policy = DcPlayMemoryPolicy::new(drive_dma_busy)
                     .with_free_polls(machine.console.free_polls());
                 let table = if drive_dma_busy {
-                    self.table_drive_dma
+                    &self.table_drive_dma
                 } else {
-                    self.table_idle
+                    &self.table_idle
                 };
 
                 let scheduled = {

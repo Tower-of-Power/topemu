@@ -15,6 +15,9 @@
 //!   slices (`&[u8]` / `&mut [u8]`) or [`top_state::MemBlock`] backing stores
 //!   using a 512-entry 1 MiB coarse directory (`O(1)` lookup, zero trait
 //!   dispatch / area decode / MMIO overhead).
+//! - **Main RAM ([`FastMemTable::main_ram`]):** the same region with one
+//!   comparison in place of the directory. Boards try it first. A test compares
+//!   it with [`FastMemTable::lookup`] all over the address space.
 //! - **Strict non-RAM / MMIO boundary:** Any address outside a mapped
 //!   side-effect-free region — and any write to a [`FastRegionKind::ReadOnly`]
 //!   region — returns `None` / `false` so execution routes cleanly through the
@@ -318,6 +321,15 @@ pub struct FastMemTable {
     page_table: [u8; FAST_PAGE_COUNT],
     regions: [FastRegionDesc; MAX_FAST_REGIONS],
     count: usize,
+    main: MainWindow,
+}
+
+/// The window of main RAM in a [`FastMemTable`]. Nothing is in an empty one.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+struct MainWindow {
+    start: u32,
+    len: u32,
+    mask: u32,
 }
 
 impl FastMemTable {
@@ -329,6 +341,11 @@ impl FastMemTable {
             page_table: [SLOW_SLOT; FAST_PAGE_COUNT],
             regions: [FastRegionDesc::EMPTY; MAX_FAST_REGIONS],
             count: 0,
+            main: MainWindow {
+                start: 0,
+                len: 0,
+                mask: 0,
+            },
         }
     }
 
@@ -429,6 +446,14 @@ impl FastMemTable {
             exact_mb,
         };
         self.count += 1;
+        // An access that leaves such a window also leaves its store.
+        if kind == FastRegionKind::ReadWrite && self.main.len == 0 && window_len >= backing_len {
+            self.main = MainWindow {
+                start: phys_start,
+                len: window_len,
+                mask: mirror_mask,
+            };
+        }
 
         #[allow(clippy::cast_possible_truncation)]
         let index_u8 = index as u8;
@@ -472,6 +497,23 @@ impl FastMemTable {
             return Self::match_desc(desc, phys, access_end, width);
         }
         self.lookup_sub_mb(phys, access_end, width)
+    }
+
+    /// The offset of `phys` in main RAM, which is the first read-write region
+    /// that is no longer than its window. `None` for every other address.
+    ///
+    /// Most accesses of a program go there, so this is one comparison. It gives
+    /// what [`Self::lookup`] gives, except that an access can still leave the
+    /// end of the store. The caller checks that, as it takes the bytes.
+    #[inline]
+    #[must_use]
+    pub const fn main_ram(&self, phys: u32) -> Option<usize> {
+        let at = (phys & EXTERNAL_MASK).wrapping_sub(self.main.start);
+        if at < self.main.len {
+            Some((at & self.main.mask) as usize)
+        } else {
+            None
+        }
     }
 
     #[inline]
@@ -1554,6 +1596,38 @@ mod tests {
             Some((1, 0x1234))
         );
         assert_eq!(table.lookup(0x000C_0000, 4), None);
+        assert_eq!(table.main_ram(0x0008_1234), Some(0x1234));
+        assert_eq!(table.main_ram(0x0000_0010), None);
+        assert_eq!(table.main_ram(0x000C_0000), None);
+    }
+
+    #[test]
+    fn main_ram_gives_what_the_lookup_gives() {
+        const LEN: usize = 0x0100_0000;
+        let mut table = FastMemTable::new();
+        assert_eq!(table.main_ram(0), None);
+        let (rom, ram) = (FastRegionKind::ReadOnly, FastRegionKind::ReadWrite);
+        table
+            .register(1, rom, 0, 0x20_0000, 0x20_0000, true)
+            .unwrap();
+        // A window on a part of a longer store is not main RAM.
+        table
+            .register(2, ram, 0x0400_0000, 0x0410_0000, 0x0080_0000, true)
+            .unwrap();
+        assert_eq!(table.main_ram(0x0400_0000), None);
+        table
+            .register(0, ram, 0x0C00_0000, 0x1000_0000, 0x0100_0000, true)
+            .unwrap();
+        for megabyte in 0..0x1000_u32 {
+            let start = megabyte << 20;
+            for phys in [start, start + 0x1234, start + 0xF_FFF8, start + 0xF_FFFF] {
+                for width in [1, 2, 4, 8, 32] {
+                    let direct = table.main_ram(phys).filter(|at| at + width as usize <= LEN);
+                    let found = table.lookup(phys, width).filter(|hit| hit.slot == 0);
+                    assert_eq!(direct, found.map(|hit| hit.offset), "{phys:#x}, {width}");
+                }
+            }
+        }
     }
 
     #[test]

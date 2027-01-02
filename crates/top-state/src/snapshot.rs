@@ -1163,7 +1163,7 @@ mod tests {
         let mut slot = Slot::new(&live, Scalars::default());
         let end = 2 * PAGE + 17;
         // (write, the pages it must stamp)
-        let writes: [(Write, &[usize]); 10] = [
+        let writes: [(Write, &[usize]); 13] = [
             (|ram| ram.set(PAGE, 1), &[1]),
             (|ram| ram.set16(PAGE - 1, 0x0203), &[0, 1]),
             (|ram| ram.set16w(PAGE / 2, 0x0405), &[1]),
@@ -1174,6 +1174,9 @@ mod tests {
             (|ram| ram.fill(PAGE - 1, PAGE + 3, 0x0D), &[0, 1, 2]),
             (|ram| ram.fill(2 * PAGE, 17, 0x0E), &[2]),
             (|ram| ram.write(7, &[0x0F]), &[0]),
+            (|ram| ram.write_array(PAGE - 3, [0x10; 4]), &[0, 1]),
+            (|ram| ram.write_array(2 * PAGE - 4, [0x11; 4]), &[1]),
+            (|ram| ram.write_array(2 * PAGE + 9, [0x12; 8]), &[2]),
         ];
         for (index, (write, pages)) in writes.into_iter().enumerate() {
             hash(&mut live, &mut cache, &mut scratch).unwrap();
