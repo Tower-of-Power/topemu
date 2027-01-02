@@ -4392,18 +4392,48 @@ impl<'a, 'b, E: Devices<N>, X: Exec, const N: usize, const PBC: bool>
         }
     }
 
-    // Only a settled reset can park the Z80 in Play. An inactive source
-    // excludes even a scheduled BUSREQ sample. HALT and BUSACK remain on
+    // A settled reset or a settled bus grant can park the Z80 in Play. An
+    // inactive source excludes even a scheduled BUSREQ sample. HALT remains on
     // the generic path, as does any abandoned beat still owing an effect.
     #[inline]
     fn play_sound_parked(&self) -> bool {
         let s = &self.island.board.state;
         s.mode[1] == Mode::Dormant
             && self.active & (1 << SOUND) == 0
-            && s.awaiting_release[1]
-            && s.reset[1].seen != 0
-            && self.island.sound.held_in_reset()
             && s.transactions[1].phase() == RecordPhase::Idle
+            && if s.awaiting_release[1] {
+                s.reset[1].seen != 0 && self.island.sound.held_in_reset()
+            } else {
+                self.play_bus_held()
+            }
+    }
+
+    // The 68000 has the Z80 bus: the request is settled, the Z80 has stopped
+    // at a cycle boundary and no reset changes that. The release is a write of
+    // the 68000, and its effect ends the window.
+    #[inline]
+    fn play_bus_held(&self) -> bool {
+        let s = &self.island.board.state;
+        s.busreq.level != 0
+            && s.busreq
+                .sample(&TIMEBASE, &BUSREQ, self.now(0).max(self.at))
+                .level
+                != 0
+            && self.island.sound.busack()
+            && !s.awaiting_release[1]
+            && s.reset[1].level == 0
+            && s.reset[1].seen == 0
+            && !self.island.board.svp
+    }
+
+    // The bus request line is quiet, or it has parked the Z80.
+    #[inline]
+    fn play_bus_settled(&self, at: u64) -> bool {
+        let s = &self.island.board.state;
+        (s.busreq.level == 0
+            && s.busreq.sample(&TIMEBASE, &BUSREQ, at).level == 0
+            && !self.island.sound.busack())
+            || (self.play_bus_held() && self.play_sound_parked())
     }
 
     // A 68000 in STOP has no cycle until an interrupt line rises. Every line
@@ -4493,10 +4523,7 @@ impl<'a, 'b, E: Devices<N>, X: Exec, const N: usize, const PBC: bool>
                 || (self.active & !CPUS == 0 && !self.extension.play_dma_request()))
             && (play::admission_mutated(8)
                 || (board.bank_stolen == 0 && s.bank_resume <= at && s.bank_main_end <= at))
-            && (play::admission_mutated(9)
-                || (s.busreq.level == 0
-                    && s.busreq.sample(&TIMEBASE, &BUSREQ, at).level == 0
-                    && !self.island.sound.busack()))
+            && (play::admission_mutated(9) || self.play_bus_settled(at))
             && (play::admission_mutated(10)
                 || (s.ack_pending.at == NEVER
                     && s.main_wake.is_none()
@@ -4552,12 +4579,7 @@ impl<'a, 'b, E: Devices<N>, X: Exec, const N: usize, const PBC: bool>
                 "md.p1.excluded.bank",
                 board.bank_stolen != 0 || state.bank_resume > at || state.bank_main_end > at,
             ),
-            (
-                "md.p1.excluded.busreq",
-                state.busreq.level != 0
-                    || state.busreq.sample(&TIMEBASE, &BUSREQ, at).level != 0
-                    || self.island.sound.busack(),
-            ),
+            ("md.p1.excluded.busreq", !self.play_bus_settled(at)),
             (
                 "md.p1.excluded.line",
                 state.ack_pending.at != NEVER
