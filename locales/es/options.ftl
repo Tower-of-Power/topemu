@@ -1290,6 +1290,8 @@ execution-fast = Más rápido
 execution-help = Preciso usa el modelo de referencia. Los perfiles más ligeros pueden reducir la carga de la CPU. Los cambios se aplican al iniciar de nuevo.
 # Context: Slowdown banner, potential saving before listing the timing differences.
 execution-fast-saving = Puede reducir la carga de la CPU.
+# Context: Slowdown banner, potential saving of Balanced. That profile has no timing differences to list.
+execution-play-saving = Puede reducir la carga de la CPU.
 # Context: Settings and slowdown banner, approximate timing on a 32X cartridge. Keep TAS/FRC.
 execution-fast-note-s32x = En 32X, el perfil Más rápido usa planificación cooperativa y aproxima el arbitraje de TAS/FRC y la temporización del relleno automático.
 # Context: Settings and slowdown banner, approximate timing on 32X CD. Keep TAS/FRC.

@@ -6,11 +6,17 @@ use core::fmt;
 
 use top_disc::{DiscSet, LidAction, LidError, MediaFault};
 use top_gte::Gte;
-use top_psx::{ConsoleProfile, DigitalPad, MemoryCard, card::CARD_LEN, map::FIRMWARE_LEN};
+use top_psx::{
+    ConsoleProfile, DigitalPad, MemoryCard, SerialTransceiver, card::CARD_LEN, map::FIRMWARE_LEN,
+};
 use top_r3000::{Coprocessor, Cpu, Step};
 use top_time::Time;
 
-use crate::{board::Board, state::Parameters};
+use crate::{
+    console::{self, Board},
+    debug::{CdEvent, mode2},
+    state::Parameters,
+};
 
 /// Why a machine was not built.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -115,7 +121,7 @@ impl Machine {
             params: Parameters::new(profile, &firmware, &discs),
             cpu: Cpu::new(),
             geometry: Geometry(Gte::new()),
-            board: Board::new(profile, firmware, discs),
+            board: console::board(&profile, firmware, discs),
         })
     }
 
@@ -158,14 +164,18 @@ impl Machine {
     /// Refuses to move a disc under a closed lid, and a disc that is not in
     /// the set of this launch. Nothing changes then.
     pub fn move_lid(&mut self, action: LidAction) -> Result<(), LidError> {
-        self.board.move_lid(action)
+        let now = self.board.edge();
+        self.board.endpoint.move_lid(action, now)?;
+        self.board.sync_interrupts();
+        Ok(())
     }
 
     /// Whether the lid is open, and the position in the set of the disc in
     /// the drive.
     #[must_use]
     pub const fn lid(&self) -> (bool, Option<u8>) {
-        (self.board.lid.is_open(), self.board.lid.disc())
+        let lid = &self.board.endpoint.lid;
+        (lid.is_open(), lid.disc())
     }
 
     /// Plugs a digital pad into connector 0 or 1, or unplugs it.
@@ -173,13 +183,13 @@ impl Machine {
     /// # Panics
     /// Panics for another connector.
     pub fn set_pad(&mut self, connector: usize, pad: Option<DigitalPad>) {
-        self.board.front.set_pad(connector, pad);
+        self.board.endpoint.front.set_pad(connector, pad);
     }
 
     /// Sets the pressed buttons of a pad, as [`top_psx::pad::button`] bits.
     /// Nothing happens if no pad is plugged in there.
     pub fn set_buttons(&mut self, connector: usize, pressed: u16) {
-        if let Some(pad) = self.board.front.pad_mut(connector) {
+        if let Some(pad) = self.board.endpoint.front.pad_mut(connector) {
             pad.set_buttons(pressed);
         }
     }
@@ -191,13 +201,13 @@ impl Machine {
     /// Panics for another slot.
     pub fn set_card(&mut self, slot: usize, contents: Option<&[u8; CARD_LEN]>) {
         let card = contents.map(|_| MemoryCard::new());
-        self.board.front.set_card(slot, card);
-        let memory = &mut self.board.card_memory[slot];
+        self.board.endpoint.front.set_card(slot, card);
+        let memory = &mut self.board.endpoint.card_memory[slot];
         match contents {
             Some(contents) => memory.replace(contents),
             None => memory.erase(),
         }
-        self.board.card_units[slot] = [0; 32];
+        self.board.endpoint.card_units[slot] = [0; 32];
     }
 
     /// Puts the card with this tag into slot 0 or 1, as [`Self::set_card`].
@@ -206,28 +216,28 @@ impl Machine {
     /// Panics for another slot.
     pub fn insert_card(&mut self, slot: usize, unit: [u8; 32], contents: &[u8; CARD_LEN]) {
         self.set_card(slot, Some(contents));
-        self.board.card_units[slot] = unit;
+        self.board.endpoint.card_units[slot] = unit;
     }
 
     /// The contents of the card in slot 0 or 1, if there is one.
     #[must_use]
     pub fn card(&self, slot: usize) -> Option<&[u8]> {
-        self.board.front.cards().get(slot)?.as_ref()?;
-        Some(self.board.card_memory[slot].bytes())
+        self.board.endpoint.front.cards().get(slot)?.as_ref()?;
+        Some(self.board.endpoint.card_memory[slot].bytes())
     }
 
     /// Presses the reset button (crate note 16).
     pub fn reset(&mut self) {
         self.cpu = Cpu::new();
         self.geometry = Geometry(Gte::new());
-        self.board.reset(self.params.profile());
+        self.board.reset();
     }
 
     /// Moves the reset button. The console starts again as it goes down
     /// (crate note 16). Returns whether it did.
     pub fn set_reset_button(&mut self, down: bool) -> bool {
-        let pressed = down && !self.board.reset_held;
-        self.board.reset_held = down;
+        let pressed = down && !self.board.endpoint.reset_held;
+        self.board.endpoint.reset_held = down;
         if pressed {
             self.reset();
         }
@@ -237,14 +247,14 @@ impl Machine {
     /// Whether the reset button is down.
     #[must_use]
     pub const fn reset_button(&self) -> bool {
-        self.board.reset_held
+        self.board.endpoint.reset_held
     }
 
     /// The pressed buttons of the pad in connector 0 or 1, as
     /// [`top_psx::pad::button`] bits, if there is a pad.
     #[must_use]
     pub fn buttons(&self, connector: usize) -> Option<u16> {
-        let pads = self.board.front.pads();
+        let pads = self.board.endpoint.front.pads();
         pads.get(connector)?.as_ref().map(DigitalPad::buttons)
     }
 
@@ -254,9 +264,27 @@ impl Machine {
         Self {
             cpu: Cpu::new(),
             geometry: Geometry(Gte::new()),
-            board: self.board.switched_on(*params.profile()),
+            board: console::switched_on(&self.board, params.profile()),
             params,
         }
+    }
+
+    /// Attached SIO1 transceiver when running on the serial link bench.
+    #[must_use]
+    pub const fn serial_link(&self) -> Option<&SerialTransceiver> {
+        self.board.endpoint.serial_link.as_ref()
+    }
+
+    /// Data sector in the drive pipeline (0 newest, 1 previous).
+    #[must_use]
+    pub fn cd_sector(&self, age: usize) -> Option<&[u8; mode2::SECTOR_BYTES]> {
+        self.board.endpoint.cd_sector(age)
+    }
+
+    /// Pending response at this edge, including one caused by opening the lid.
+    #[must_use]
+    pub fn cd_response(&self) -> Option<CdEvent> {
+        self.board.endpoint.cd_response(self.board.edge())
     }
 
     /// The stereo frames since the last call, 48,000 a second.
@@ -274,7 +302,7 @@ impl Machine {
         self.finish_stop()?;
         self.ready()?;
         let step = self.instruction();
-        self.board.end_part();
+        self.board.endpoint.end_part();
         self.finish_stop()?;
         Ok(step)
     }
@@ -290,7 +318,7 @@ impl Machine {
     /// happens in it.
     pub(crate) fn ready(&mut self) -> Result<(), Halt> {
         if self.board.edge() < self.board.timebase().horizon() {
-            self.board.fetch().map_err(Halt::Media)
+            self.board.endpoint.fetch().map_err(Halt::Media)
         } else {
             Err(Halt::Horizon)
         }
@@ -308,26 +336,28 @@ impl Machine {
         } else {
             self.instruction();
         }
-        self.board.end_part();
+        self.board.endpoint.end_part();
         Ok(())
     }
 
-    /// Runs one part of a step like [`Machine::advance`], or a stretch of
-    /// instructions in place of one: all that no device takes part in, up to
-    /// the first that reaches `target`, a tick of the time grid (crate note
-    /// 22). Returns the number of parts that it stands for.
+    /// Runs one part of a step like [`Machine::advance`], or many in place of
+    /// one: a stretch of instructions that no device takes part in, or words
+    /// of a write to the graphics chip, up to the first that reaches `target`,
+    /// a tick of the time grid ([`top_psx::board`], notes 22 and 23). Returns
+    /// the number of parts that it stands for.
     pub(crate) fn advance_to(&mut self, target: u64) -> Result<u32, Halt> {
-        if self.board.stopped > 0 {
-            self.advance()?;
-            return Ok(1);
-        }
         self.ready()?;
+        if self.board.stopped > 0 {
+            let parts = self.board.pass_words(target);
+            self.board.endpoint.end_part();
+            return Ok(parts);
+        }
         self.board.begin_stretch(target);
         self.cpu.set_irq(self.board.cpu_line());
         let steps = self.cpu.run(&mut self.board, &mut self.geometry);
         // The stretch has charged every clock already.
         self.finish_instruction(0);
-        self.board.end_part();
+        self.board.endpoint.end_part();
         Ok(steps)
     }
 

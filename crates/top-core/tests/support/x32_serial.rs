@@ -3302,7 +3302,10 @@ fn live_cart_contention_matches_exact_across_seeded_cuts() {
     let writer = live_cart_contention_writer();
     // Both SH-2s fetch the cartridge loop through the cache-through alias.
     let make = |id| live_cart_boot(id, &writer, &[0x22, 0, 1, 0, 0x06, 0x03, 0xe0, 0]);
-    let [mut play, mut exact, mut fast, mut continuous] = [1, 2, 3, 4].map(make);
+    let mut systems: Vec<_> = (1..=4).map(make).collect();
+    let [play, exact, fast, continuous] = systems.as_mut_slice() else {
+        unreachable!("four fixture systems");
+    };
     let mut exact_exec = Inspect::trace(Trace::default(), TableKind::Exact);
     exact_exec.steps = NonZeroU32::MIN;
     let mut fast_exec = Inspect::trace(Trace::default(), TableKind::Fast);
@@ -3314,18 +3317,18 @@ fn live_cart_contention_matches_exact_across_seeded_cuts() {
         at += 1 + u64::from(seed >> 16) % 577;
         cuts.push(at);
     }
-    run(&mut continuous, &mut Play, at);
+    run(continuous, &mut Play, at);
     for at in cuts {
-        run(&mut play, &mut Play, at);
-        run(&mut exact, &mut exact_exec, at);
-        run(&mut fast, &mut fast_exec, at);
-        let expected = hash(&mut exact);
-        assert_eq!(hash(&mut play), expected, "Play at {at}");
-        assert_eq!(hash(&mut fast), expected, "observed Fast at {at}");
+        run(play, &mut Play, at);
+        run(exact, &mut exact_exec, at);
+        run(fast, &mut fast_exec, at);
+        let expected = hash(exact);
+        assert_eq!(hash(play), expected, "Play at {at}");
+        assert_eq!(hash(fast), expected, "observed Fast at {at}");
         play.save(&mut slot).unwrap();
         play.load(&mut slot).unwrap();
     }
-    assert_eq!(hash(&mut continuous), hash(&mut play));
+    assert_eq!(hash(continuous), hash(play));
     assert_eq!(fast_exec.obs, exact_exec.obs);
     let mut sources = [0u32; 5];
     for (storage, apply) in &exact_exec.obs.applies {

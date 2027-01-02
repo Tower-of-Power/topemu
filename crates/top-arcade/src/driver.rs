@@ -20,7 +20,13 @@ pub enum BoardId {
     MidwayTUnit = 11,
     MidwayWolfUnit = 12,
     IremM52 = 13,
+    AtariSystem2 = 14,
+    PsikyoSh2 = 15,
 }
+
+/// The boards with Proved fast paths. A board enters this list with the arms
+/// of `ArcadeMachine::balanced` and `ArcadeExt::arcade_set_balanced`.
+const BALANCED: &[BoardId] = &[BoardId::Cps3, BoardId::System32, BoardId::PsikyoSh2];
 
 impl BoardId {
     #[must_use]
@@ -39,7 +45,16 @@ impl BoardId {
             Self::MidwayTUnit => "midway_t_unit",
             Self::MidwayWolfUnit => "midway_wolf_unit",
             Self::IremM52 => "irem_m52",
+            Self::AtariSystem2 => "atari_system2",
+            Self::PsikyoSh2 => "psikyo_sh2",
         }
+    }
+
+    /// The board has Proved fast paths, so the player can choose Balanced
+    /// (ADR-0076). Every other board runs the Accurate model alone.
+    #[must_use]
+    pub fn offers_balanced(self) -> bool {
+        BALANCED.contains(&self)
     }
 }
 

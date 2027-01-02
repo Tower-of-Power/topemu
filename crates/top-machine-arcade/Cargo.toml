@@ -14,6 +14,7 @@ workspace = true
 sha2 = { version = "0.10", default-features = false }
 top-aica = { path = "../top-aica" }
 top-arcade = { path = "../top-arcade" }
+top-arcade-atarisy2 = { path = "../top-arcade-atarisy2" }
 top-arcade-atomiswave = { path = "../top-arcade-atomiswave" }
 top-arcade-cps1 = { path = "../top-arcade-cps1" }
 top-arcade-cps2 = { path = "../top-arcade-cps2" }
@@ -23,6 +24,7 @@ top-arcade-irem-m52 = { path = "../top-arcade-irem-m52" }
 top-arcade-midway = { path = "../top-arcade-midway" }
 top-arcade-model1 = { path = "../top-arcade-model1" }
 top-arcade-naomi = { path = "../top-arcade-naomi" }
+top-arcade-psikyo-sh2 = { path = "../top-arcade-psikyo-sh2" }
 top-arcade-system32 = { path = "../top-arcade-system32" }
 top-arm = { path = "../top-arm" }
 top-audio = { path = "../top-audio" }
@@ -42,6 +44,7 @@ layer = "machine"
 deps = [
     "top-aica",
     "top-arcade",
+    "top-arcade-atarisy2",
     "top-arcade-atomiswave",
     "top-arcade-cps1",
     "top-arcade-cps2",
@@ -51,6 +54,7 @@ deps = [
     "top-arcade-midway",
     "top-arcade-model1",
     "top-arcade-naomi",
+    "top-arcade-psikyo-sh2",
     "top-arcade-system32",
     "top-arm",
     "top-audio",

@@ -5,13 +5,14 @@
 //! 1. The loop goes from event to event. Between two of them the CPU runs
 //!    alone. The events are the end of an access that could not be settled
 //!    inside the call, the entry to vertical blank, a start of the DMAC, a
-//!    timer that wakes or resets the CPU, and the cut of the caller.
+//!    timer that wakes or resets the CPU, a timer of the sound chip that
+//!    interrupts, and the cut of the caller.
 //! 2. Extra stops change nothing, so the result does not depend on how a
 //!    caller divides the time.
 //! 3. An access to an on-chip register ends its run, since a write there
 //!    can move a timer or start the DMAC.
-//! 4. The reset button reaches the CPU alone. Video, EEPROM and interrupt
-//!    requests keep their state (model, U-6503).
+//! 4. The reset button reaches the CPU alone. Video, sound, EEPROM and
+//!    interrupt requests keep their state (model, U-6503).
 //! 5. Transfers of the DMAC that the serial port of the CPU asks for are
 //!    not scheduled. No known game of the board connects that port.
 //! 6. The CPU filters a new level of its interrupt pins for five clocks.
@@ -24,8 +25,7 @@
 //! - `docs/research/psikyo-sh2/plan.md` §3, scheduling.
 
 use crate::{
-    Beam, BoardKind, Clock, Event, Pending, Profile,
-    bsc::Bsc,
+    BoardKind, Config, Event, Pending, Profile, VideoCounters,
     bus::{Counters, Io, Media, Slot},
     clock::LOCAL,
     input::{Contacts, Region},
@@ -39,12 +39,13 @@ use top_sh7604::{
     isa::{IsaHypotheses, Registers},
 };
 use top_state::{MemBlock, MemClass, MemId};
+use top_ymf278b::Ymf278b;
 
 const MIB: usize = 1 << 20;
 
 /// Longest program times of a 93C56C at 5 V, in CPU clocks: 2, 2, 15 and
 /// 6 ms. The fitted part is unknown (U-6532).
-const SERIAL: Timing = Timing {
+pub(crate) const SERIAL: Timing = Timing {
     write: 57_273,
     erase: 57_273,
     write_all: 429_545,
@@ -54,7 +55,7 @@ const SERIAL: Timing = Timing {
 /// Clocks until the CPU trusts a new level of its interrupt pins.
 const FILTER: u64 = 5;
 
-const CPU: top_sh7604::Config = top_sh7604::Config {
+pub(crate) const CPU: top_sh7604::Config = top_sh7604::Config {
     master: 0,
     io_bus_wait: true,
     frt_access_clocks: [11; 4],
@@ -112,13 +113,11 @@ pub enum BoardError {
 
 /// A PS3-V1 board from power-on.
 pub struct Board {
-    profile: Profile,
+    pub(crate) config: Config,
     pub(crate) cpu: Sh7604,
+    /// Host choice, never saved.
+    balanced: bool,
     pub(crate) io: Io,
-    /// Where the last call stopped. Everything there is still pending.
-    tick: u64,
-    /// Clock of the next event.
-    pub(crate) next: u64,
 }
 
 impl Board {
@@ -145,49 +144,65 @@ impl Board {
             path: [device, 0, 0, 0],
             key: 1,
         };
-        let raster = profile.raster();
         let io = Io::new(
-            Clock::new(raster),
-            Beam::new(raster),
-            u64::from(raster.lines()),
+            profile.raster(),
             region,
             media,
             MemBlock::new(id(1), MemClass::Volatile, MIB),
             Eeprom93c56::new(id(5), SERIAL, seed),
         );
+        let mut cpu = Sh7604::new(CPU, [2, 0, 0, 0], POWER);
+        cpu.set_fast_paths(false);
         Ok(Self {
-            profile,
-            cpu: Sh7604::new(CPU, [2, 0, 0, 0], POWER),
+            config: Config { profile, region },
+            cpu,
+            balanced: false,
             io,
-            tick: 0,
-            next: 0,
         })
     }
 
     #[must_use]
     pub const fn profile(&self) -> Profile {
-        self.profile
+        self.config.profile
     }
 
     #[must_use]
     pub const fn tick(&self) -> u64 {
-        self.tick
+        self.io.regs.tick
     }
 
     /// Process every event before `tick`. A tick in the past does nothing.
     pub fn run_to(&mut self, tick: u64) {
-        if tick <= self.tick {
+        self.io.sound.clear();
+        if tick <= self.tick() {
             return;
         }
         let cut = self.io.clock.clock_from(tick);
-        while self.next < cut {
-            self.visit(self.next, cut);
+        // The clock where the last call stopped is always visited. That is
+        // an extra stop at most, and it takes in a press of the reset button.
+        let mut next = self.io.clock.clock_from(self.tick());
+        while next < cut {
+            next = self.visit(next, cut);
         }
         // Beats and rows before the cut that nobody had to wait for.
         if let Some(last) = cut.checked_sub(1) {
             self.io.settle(last);
         }
-        self.tick = tick;
+        self.io.draw(tick);
+        self.io.sound.cut(tick, &self.io.media.samples);
+        self.io.regs.tick = tick;
+    }
+
+    /// Output at 48 kHz that the last call of `run_to` finished: the tick in
+    /// which a sample ends, and its left and right half.
+    #[must_use]
+    pub fn samples(&self) -> &[(u64, [i16; 2])] {
+        self.io.sound.samples()
+    }
+
+    #[must_use]
+    pub const fn sound_chip(&self) -> &Ymf278b {
+        self.io.sound.chip()
     }
 
     /// Beats from the current tick on read these contacts.
@@ -197,9 +212,21 @@ impl Board {
 
     /// Press and release the reset button at the current tick.
     pub fn reset(&mut self) {
-        let clock = self.io.clock.clock_from(self.tick);
+        let clock = self.io.clock.clock_from(self.tick());
         self.io.press_reset(clock);
-        self.next = self.next.min(clock);
+    }
+
+    /// The Proved paths of the processor are on.
+    #[must_use]
+    pub const fn balanced(&self) -> bool {
+        self.balanced
+    }
+
+    /// Turn the Proved paths on or off at any cut. The guest cannot tell.
+    pub fn set_balanced(&mut self, on: bool) {
+        self.balanced = on;
+        self.cpu.set_fast_paths(on);
+        self.cpu.set_wait_skip(on);
     }
 
     #[must_use]
@@ -222,6 +249,24 @@ impl Board {
     #[must_use]
     pub fn captured_objects(&self) -> &[u8] {
         self.io.video.captured()
+    }
+
+    /// Rows of 320 dots, red, green and blue, before the monitor is turned.
+    /// Dots that the beam has not reached yet are from the field before. At
+    /// an entry to vertical blank the whole picture is from one field.
+    #[must_use]
+    pub fn frame_rgb(&self) -> &[u8] {
+        self.io.video.frame()
+    }
+
+    #[must_use]
+    pub const fn contacts(&self) -> Contacts {
+        self.io.regs.contacts()
+    }
+
+    #[must_use]
+    pub const fn video_counters(&self) -> VideoCounters {
+        self.io.video.counters()
     }
 
     #[must_use]
@@ -255,8 +300,9 @@ impl Board {
             .unwrap_or_default()
     }
 
-    /// Process the events of one clock and run the CPU up to the next one.
-    fn visit(&mut self, clock: u64, cut: u64) {
+    /// Process the events of one clock and run the CPU up to the next one,
+    /// which is returned.
+    fn visit(&mut self, clock: u64, cut: u64) -> u64 {
         self.io.counters.visits += 1;
         self.io.settle(clock);
         self.io.now = clock;
@@ -274,7 +320,7 @@ impl Board {
         }
         let access = self.io.regs.slots[0].map_or(u64::MAX, Slot::due);
         let wake = self.cpu.dormant_deadline().div_ceil(LOCAL);
-        self.next = self.io.until.min(access).min(wake).max(clock + 1);
+        self.io.until.min(access).min(wake).max(clock + 1)
     }
 
     fn run_cpu(&mut self, until: u64, inputs: &Inputs) {
@@ -307,7 +353,11 @@ impl Board {
             .cpu
             .next_watchdog_event()
             .map_or(u64::MAX, |at| at.div_ceil(LOCAL));
-        cut.min(regs.blank_at).min(dma).min(watchdog).max(after)
+        cut.min(self.io.blank_at)
+            .min(self.io.sound.irq_at())
+            .min(dma)
+            .min(watchdog)
+            .max(after)
     }
 
     fn watchdog(&mut self, clock: u64, inputs: &Inputs) {
@@ -317,12 +367,11 @@ impl Board {
         }
         let bsc = self.io.regs.bsc;
         self.io.until = clock + 1;
-        if self.cpu.service_watchdog(&mut self.io, inputs, now) {
-            let kept = &self.cpu.state().peripherals;
-            if !Bsc::POWER.agrees(kept.bcr2(), kept.wcr()) {
-                // A manual reset keeps the bus controller.
-                self.io.regs.bsc = bsc;
-            }
+        if self.cpu.service_watchdog(&mut self.io, inputs, now)
+            && self.cpu.state().peripherals.watchdog_reset_is_manual()
+        {
+            // The bus dropped the bus controller, as in any other reset.
+            self.io.regs.bsc = bsc;
         }
     }
 

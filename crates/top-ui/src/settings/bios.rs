@@ -6,14 +6,30 @@ use top_i18n::t;
 
 use super::{SettingsEdit, focus_ring};
 
+/// How many cloud-only files the page names.
+const CLOUD_NAMES: usize = 3;
+
 #[derive(Debug, Default)]
 pub struct BiosPage {
     pub folder: String,
     pub folder_overridden: bool,
     pub note: Option<String>,
+    /// The files are still being checked, so rows can change.
+    pub scan: Option<BiosScan>,
     pub rows: Vec<BiosRow>,
     /// The images a row chooses from by name, for the rows that have them.
     pub images: Vec<BiosImages>,
+}
+
+/// How far the check of the BIOS files is.
+#[derive(Clone, Debug, Default)]
+pub struct BiosScan {
+    /// The files read so far.
+    pub read: usize,
+    /// The files that wait, those of [`Self::cloud`] included.
+    pub left: usize,
+    /// The names of the files that are only in the cloud. They come last.
+    pub cloud: Vec<String>,
 }
 
 /// The images one BIOS row can use. A row with this list has a menu that
@@ -96,10 +112,39 @@ pub(super) fn draw_folder(ui: &mut Ui, model: &BiosPage, edits: &mut Vec<Setting
             || edit(BiosEdit::Rescan),
         );
     });
+    draw_notes(ui, model);
+}
+
+/// The note of the page and how far the check of the files is.
+fn draw_notes(ui: &mut Ui, model: &BiosPage) {
     if let Some(note) = &model.note {
         let response = ui.label(note);
         ui.ctx()
             .accesskit_node_builder(response.id, |node| node.set_live(Live::Polite));
+    }
+    let Some(scan) = &model.scan else {
+        return;
+    };
+    // Not a live region: the count changes several times in a second.
+    ui.weak(if scan.left == 0 {
+        t!("settings-bios-checking")
+    } else {
+        t!(
+            "settings-bios-checking-count",
+            done = scan.read,
+            total = scan.read + scan.left
+        )
+    });
+    if !scan.cloud.is_empty() {
+        let mut names = scan.cloud[..scan.cloud.len().min(CLOUD_NAMES)].join(", ");
+        if scan.cloud.len() > CLOUD_NAMES {
+            names.push('…');
+        }
+        ui.weak(t!(
+            "settings-bios-cloud",
+            count = scan.cloud.len(),
+            names = names
+        ));
     }
 }
 
@@ -115,11 +160,7 @@ pub(super) fn draw_rows(
         heading.scroll_to_me(Some(Align::TOP));
     }
     ui.weak(t!("settings-bios-applies"));
-    if let Some(note) = &model.note {
-        let response = ui.label(note);
-        ui.ctx()
-            .accesskit_node_builder(response.id, |node| node.set_live(Live::Polite));
-    }
+    draw_notes(ui, model);
     let mut rule_shown = false;
     let widths = file_button_widths(ui);
     let gap = ui.spacing().item_spacing.x;

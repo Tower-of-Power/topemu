@@ -4,13 +4,13 @@
 //! crates/top-z80/src/engine.rs:16-32,345-352. Each Z80 transaction
 //! remains pending until its data edge, including across a bank change.
 
-use crate::{Event, Hardware};
+use crate::{Event, Hardware, audio::Registers};
 use top_bus::{
     Access, Bus, Cycle, CycleKind, CycleReq, CycleStatus, Finish, Limit, Master, RecordPhase,
     SampleAt, Stop, Timing, Transaction,
 };
 use top_time::DomainId;
-use top_v60::{Kind, Reply, Step, V60};
+use top_v60::{Direct, Kind, Reply, Step, V60};
 use top_z80::{Z80, Z80Inputs};
 
 impl Hardware {
@@ -25,6 +25,8 @@ impl Hardware {
             8..=11 => {
                 self.irq[port] = value;
                 let pair = port & !1;
+                self.settle();
+                self.lag.wake = 0;
                 self.clock.reload(
                     (port - 8) / 2,
                     u16::from_le_bytes([self.irq[pair], self.irq[pair + 1]]),
@@ -80,6 +82,7 @@ impl Hardware {
             6 => self.video.control.mixer[addr & 127] = value,
             7 => assert!(self.shared.set(addr & 0x1fff, value)),
             12 if addr & 1 == 0 => {
+                self.lag.wake = 0;
                 self.io
                     .write(self.cabinet, addr & 127, value, self.clock.tick);
                 self.sound.regs.reset_line(
@@ -92,10 +95,11 @@ impl Hardware {
         }
     }
 
-    pub fn main_edge(&mut self, cpu: &mut V60, emit: &mut impl FnMut(Event)) {
+    pub fn main_edge(&mut self, cpu: &mut V60, sound: &mut impl Ear, emit: &mut impl FnMut(Event)) {
         cpu.set_int(self.vector().is_some());
         let mut port = Main {
             hw: self,
+            sound,
             result: None,
         };
         let step = cpu.step(&mut port);
@@ -107,33 +111,47 @@ impl Hardware {
         }
     }
 
-    pub fn sound_edge(&mut self, cpu: &mut Z80, emit: &mut impl FnMut(Event)) {
-        let now = self.clock.tick.saturating_sub(1) / 4;
-        if self.sound.regs.bus.pending_effect() == Some(now) {
-            let req = *self.sound.regs.bus.req();
-            let [lo, hi, ..] = req.addr.to_le_bytes();
-            let address = u16::from_le_bytes([lo, hi]);
-            let data = self.sound.access(
-                &self.rom,
-                &mut self.shared,
-                &mut self.irq[7],
-                req.kind,
-                address,
-                req.data.to_le_bytes()[0],
-            );
-            let bus = &mut self.sound.regs.bus;
-            bus.mark_sample_taken();
-            assert!(bus.apply_effect(u32::from(data), CycleStatus::Ok));
-            emit(Event::Sound(req.kind, address, data));
+    /// Give the byte of a Z80 cycle whose data edge is at clock `at`.
+    fn transfer(&mut self, req: &CycleReq, at: u64, emit: &mut impl FnMut(Event)) -> u8 {
+        let [lo, hi, ..] = req.addr.to_le_bytes();
+        let port = matches!(req.kind, CycleKind::IoRead | CycleKind::IoWrite);
+        if port && (0x80..=0x9f).contains(&lo) {
+            self.sound.follow((at + 1) / 6, emit);
         }
-        if cpu.now() > now {
-            return;
-        }
+        self.sound.access(
+            &self.rom,
+            &mut self.shared,
+            &mut self.irq[7],
+            req.kind,
+            u16::from_le_bytes([lo, hi]),
+            req.data.to_le_bytes()[0],
+        )
+    }
+
+    fn sound_pins(&self) -> Z80Inputs {
         let mut pins = Z80Inputs {
             reset: self.sound.regs.reset,
             ..Z80Inputs::default()
         };
         pins.int.level = u8::from(self.sound.regs.vector().is_some());
+        pins
+    }
+
+    /// Clock `now` of the Z80, which ends at crystal tick `4 * (now + 1)`.
+    pub fn sound_edge(&mut self, cpu: &mut Z80, now: u64, emit: &mut impl FnMut(Event)) {
+        if self.sound.regs.bus.pending_effect() == Some(now) {
+            let req = *self.sound.regs.bus.req();
+            let data = self.transfer(&req, now, emit);
+            let bus = &mut self.sound.regs.bus;
+            bus.mark_sample_taken();
+            assert!(bus.apply_effect(u32::from(data), CycleStatus::Ok));
+            let [lo, hi, ..] = req.addr.to_le_bytes();
+            emit(Event::Sound(req.kind, u16::from_le_bytes([lo, hi]), data));
+        }
+        if cpu.now() > now {
+            return;
+        }
+        let pins = self.sound_pins();
         let until = now + 1;
         let mut port = Local {
             receipt: &mut self.sound.regs.bus,
@@ -151,15 +169,134 @@ impl Hardware {
             cpu.skip_to(until);
         }
     }
+
+    /// Whether the port write under way will raise source 2 of the main CPU.
+    fn replies(&self) -> bool {
+        let port = self.sound.regs.bus.req().addr.to_le_bytes()[0];
+        port & 0xf4 == 0xc4 && self.irq[7] & 4 == 0
+    }
+
+    /// Run the Z80 up to clock `stop`, at most to its next port write. With
+    /// `hold` it stays before a write that raises source 2, and the result
+    /// says so. The guard is in `play.rs`.
+    pub fn listen(&mut self, cpu: &mut Z80, stop: u64, hold: bool) -> bool {
+        while self.lag.edge < stop {
+            let now = self.lag.edge;
+            let Registers { bus, reset, .. } = &self.sound.regs;
+            if reset.level == 0 && cpu.reset_taken(reset.edge_id) && !bus.is_abandoned() {
+                if cpu.now() > now {
+                    self.lag.edge = cpu.now().min(stop);
+                    continue;
+                }
+                if bus.phase() == RecordPhase::Idle {
+                    let pins = self.sound_pins();
+                    let limit = Limit {
+                        until: stop,
+                        steps: u32::MAX,
+                    };
+                    let mut port = Window {
+                        hw: self,
+                        until: stop,
+                        ready: None,
+                    };
+                    if cpu.run(&mut port, &pins, limit) == Stop::Dormant {
+                        cpu.skip_to(stop);
+                        self.lag.edge = stop;
+                    }
+                    continue;
+                }
+            }
+            let write = bus.req().kind == CycleKind::IoWrite && bus.pending_effect() == Some(now);
+            if hold && write && self.replies() {
+                return true;
+            }
+            self.sound_edge(cpu, now, &mut |_| {});
+            self.lag.edge = now + 1;
+            if write {
+                break;
+            }
+        }
+        false
+    }
+
+    /// First tick at which a port write of the Z80 could raise source 2.
+    pub fn next_reply(&self, cpu: &Z80) -> u64 {
+        let bus = &self.sound.regs.bus;
+        let clock = match bus.pending_effect() {
+            Some(at) if bus.req().kind == CycleKind::IoWrite => at,
+            _ => cpu.now().max(self.lag.edge) + 4,
+        };
+        4 * (clock + 1)
+    }
 }
 
-struct Main<'a> {
+fn load(memory: &[u8], at: usize, bytes: u8) -> Option<u64> {
+    let memory = memory.get(at..)?;
+    Some(match bytes {
+        1 => u64::from(*memory.first()?),
+        2 => u64::from(u16::from_le_bytes(*memory.first_chunk()?)),
+        4 => u64::from(u32::from_le_bytes(*memory.first_chunk()?)),
+        _ => u64::from_le_bytes(*memory.first_chunk()?),
+    })
+}
+
+/// Memory that no device changes between two edges of the field side. Writes
+/// go only where neither the beam nor the sound CPU looks before the next
+/// edge. A transfer across the end of a mirror is refused.
+impl Direct for Hardware {
+    fn read(&mut self, address: u32, bytes: u8) -> Option<u64> {
+        let addr = address as usize;
+        match addr >> 20 {
+            0 | 1 => load(self.rom.program.get(..0x20_0000)?, addr, bytes),
+            2 => load(self.work.bytes(), addr & 0xffff, bytes),
+            3 => load(self.video.ram.bytes(), addr & 0x1_ffff, bytes),
+            4 => load(self.video.list.bytes(), addr & 0x1_ffff, bytes),
+            15 => load(self.rom.program.get(..0x10_0000)?, addr & 0xf_ffff, bytes),
+            _ => None,
+        }
+    }
+
+    fn write(&mut self, address: u32, bytes: u8, data: u64) -> bool {
+        let addr = address as usize;
+        let data = data.to_le_bytes();
+        let Some(data) = data.get(..usize::from(bytes)) else {
+            return false;
+        };
+        match addr >> 20 {
+            2 => self.work.write(addr & 0xffff, data),
+            4 => self.video.list.write(addr & 0x1_ffff, data),
+            _ => false,
+        }
+    }
+}
+
+/// The sound side, as far as an access of the main CPU must wait for it.
+pub(super) trait Ear {
+    /// Run it through every edge before the present tick.
+    fn hear(&mut self, hw: &mut Hardware);
+}
+
+/// The model keeps both sides at the same tick.
+impl Ear for () {
+    fn hear(&mut self, _: &mut Hardware) {}
+}
+
+struct Main<'a, E> {
     hw: &'a mut Hardware,
+    sound: &'a mut E,
     result: Option<Event>,
 }
 
-impl top_v60::Bus for Main<'_> {
+impl<E: Ear> top_v60::Bus for Main<'_, E> {
     fn cycle(&mut self, req: top_v60::Cycle) -> Reply {
+        let meets = match (req.address >> 20) & 15 {
+            7 => matches!(req.kind, Kind::Fetch | Kind::Read | Kind::Write),
+            12 | 13 => req.kind == Kind::Write,
+            _ => false,
+        };
+        if meets {
+            self.sound.hear(self.hw);
+        }
         let mut data = req.data.to_le_bytes();
         match req.kind {
             Kind::Acknowledge => data[0] = self.hw.vector().unwrap_or(0xff),
@@ -229,6 +366,72 @@ pub(super) fn valid(receipt: &Transaction, clock: u64) -> bool {
     expected == *receipt
 }
 
+/// The bus while nothing outside the Z80 can change before clock `until`. A
+/// data edge inside the window needs no receipt.
+struct Window<'a> {
+    hw: &'a mut Hardware,
+    until: u64,
+    ready: Option<Cycle>,
+}
+
+impl Bus for Window<'_> {
+    fn cycle(&mut self, req: &CycleReq) -> Access {
+        let (timing, cost) = grant(req);
+        let effect = timing.effect.unwrap_or(timing.grant);
+        if req.kind == CycleKind::IoWrite {
+            self.until = self.until.min(effect);
+        }
+        if effect >= self.until {
+            return post(&mut self.hw.sound.regs.bus, req, timing, cost);
+        }
+        let data = self.hw.transfer(req, effect, &mut |_| {});
+        let cycle = Cycle {
+            grant: timing.grant,
+            sample: SampleAt::None,
+            effect,
+            end: timing.end.unwrap_or(effect),
+            data: u32::from(data),
+            status: CycleStatus::Ok,
+        };
+        if timing.result_first() {
+            return Access::Done(Cycle {
+                sample: timing.sample,
+                ..cycle
+            });
+        }
+        self.ready = Some(cycle);
+        Access::Granted(timing)
+    }
+
+    fn finish(&mut self, _: u8, _: u32) -> Finish {
+        self.ready.take().map_or(Finish::Pending, Finish::Done)
+    }
+
+    fn abandon(&mut self, _: u8, at: u64) -> u64 {
+        at
+    }
+
+    fn dismiss(&mut self, _: u8, _: u64) {}
+
+    fn granted(&self, _: u8, _: u32) -> bool {
+        false
+    }
+
+    fn until(&self) -> u64 {
+        self.until
+    }
+
+    fn charge(&mut self, nominal: u16) -> u32 {
+        u32::from(nominal.max(1))
+    }
+}
+
+fn post(receipt: &mut Transaction, req: &CycleReq, timing: Timing, cost: u32) -> Access {
+    *receipt = Transaction::posted(*req);
+    assert!(receipt.grant(0, timing, cost));
+    Access::Granted(timing)
+}
+
 struct Local<'a> {
     receipt: &'a mut Transaction,
     until: u64,
@@ -248,9 +451,7 @@ impl Bus for Local<'_> {
             });
         }
         let (timing, cost) = grant(req);
-        *self.receipt = Transaction::posted(*req);
-        assert!(self.receipt.grant(0, timing, cost));
-        Access::Granted(timing)
+        post(self.receipt, req, timing, cost)
     }
 
     fn finish(&mut self, master: u8, seq: u32) -> Finish {

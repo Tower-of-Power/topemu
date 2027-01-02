@@ -3,7 +3,7 @@
 //! each of them (crate header, notes 14 to 17).
 
 use crate::gpu::signed11;
-use crate::pixel::{Canvas, FRACTION, Sample};
+use crate::pixel::{Canvas, FRACTION, Sample, Slope};
 use crate::setup::{Shape, Vertex};
 
 /// Draws one shape.
@@ -80,6 +80,7 @@ fn triangle(canvas: &mut Canvas<'_>, corners: &[Vertex; 3], shaded: bool) {
     let mut sorted = *corners;
     sorted.sort_unstable_by_key(|corner| corner.y);
     let [top, middle, bottom] = sorted;
+    let slope = Slope::new(plane.across);
     for y in top.y..bottom.y {
         let line = signed11(y as u32);
         if !canvas.has_line(line) {
@@ -99,7 +100,7 @@ fn triangle(canvas: &mut Canvas<'_>, corners: &[Vertex; 3], shaded: bool) {
         canvas.span(&columns, false, shaded);
         if !columns.is_empty() {
             let sample = plane.at(columns.start - shift, y);
-            canvas.row(&columns, line, sample, &plane.across);
+            canvas.row(&columns, line, sample, &slope);
         }
     }
 }
@@ -113,13 +114,14 @@ fn line(canvas: &mut Canvas<'_>, [mut start, mut end]: [Vertex; 2]) {
     let steps = dx.max(dy.abs());
     canvas.work += 2 * steps as u32;
     let mut sample = Sample::of(&start);
-    let mut slope = [0; 5];
+    let mut change = [0; 5];
     if steps > 0 {
-        for (part, slope) in slope.iter_mut().take(3).enumerate() {
-            let change = i32::from(end.colour[part]) - i32::from(start.colour[part]);
-            *slope = (change << FRACTION) / steps;
+        for (part, slope) in change.iter_mut().take(3).enumerate() {
+            let whole = i32::from(end.colour[part]) - i32::from(start.colour[part]);
+            *slope = (whole << FRACTION) / steps;
         }
     }
+    let slope = Slope::new(change);
     for step in 0..=steps {
         let (mut x, mut y) = (start.x, start.y);
         if steps > 0 {
@@ -131,7 +133,7 @@ fn line(canvas: &mut Canvas<'_>, [mut start, mut end]: [Vertex; 2]) {
         if canvas.has_line(y) && !columns.is_empty() {
             canvas.row(&columns, y, sample, &slope);
         }
-        sample.advance(&slope, 1);
+        sample.advance(&change, 1);
     }
 }
 
@@ -147,6 +149,7 @@ fn rectangle(
     let step = |backwards: bool| (if backwards { -1 } else { 1 }) << FRACTION;
     let across = [0, 0, 0, step(flip.0), 0];
     let down = [0, 0, 0, 0, step(flip.1)];
+    let slope = Slope::new(across);
     for y in corner.y..corner.y + height {
         if !canvas.has_line(y) {
             continue;
@@ -157,7 +160,7 @@ fn rectangle(
             let mut sample = Sample::of(&first);
             sample.advance(&across, columns.start - corner.x);
             sample.advance(&down, y - corner.y);
-            canvas.row(&columns, y, sample, &across);
+            canvas.row(&columns, y, sample, &slope);
         }
     }
 }

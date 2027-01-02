@@ -3,6 +3,8 @@
 use super::*;
 
 const COUNTS: u32 = RAM + THROUGH + 0x700;
+/// Enough for the program of `timer_contest` to end.
+const CONTEST: u64 = 600_000;
 
 /// Keep R1 and R2 of the interrupted code, count the entry, acknowledge.
 fn handler(p: &mut Program, vector: usize, base: usize, count: u32, ack: impl Fn(&mut Program)) {
@@ -187,14 +189,26 @@ fn skipped_cpu_edges_would_not_change_the_board() {
         m.sys.reset();
         expected.extend(every_tick(&mut m.sys, rest));
         let reference = digest(&m.sys);
-        load(&mut m, &mut slot).unwrap();
-        let mut events = trace(&mut m.sys, ticks);
-        m.sys.reset();
-        events.extend(trace(&mut m.sys, rest));
-        let differs = events.iter().zip(&expected).position(|(a, b)| a != b);
-        assert_eq!(differs, None, "{ticks} ticks");
-        assert_eq!(events.len(), expected.len(), "{ticks} ticks");
-        assert_eq!(digest(&m.sys), reference, "{ticks} ticks");
+        for balanced in [false, true] {
+            load(&mut m, &mut slot).unwrap();
+            m.sys.set_balanced(balanced);
+            let mut events = trace(&mut m.sys, ticks);
+            m.sys.reset();
+            events.extend(trace(&mut m.sys, rest));
+            m.sys.set_balanced(false);
+            let differs = events.iter().zip(&expected).position(|(a, b)| a != b);
+            assert_eq!(differs, None, "{ticks} ticks, balanced {balanced}");
+            assert_eq!(
+                events.len(),
+                expected.len(),
+                "{ticks} ticks, balanced {balanced}"
+            );
+            assert_eq!(
+                digest(&m.sys),
+                reference,
+                "{ticks} ticks, balanced {balanced}"
+            );
+        }
     }
 }
 
@@ -229,4 +243,94 @@ fn the_firmware_reaches_every_client_of_the_bus() {
     for (i, name) in ["engine", "blank", "timer", "DMAC"].iter().enumerate() {
         assert_ne!(result(&b, 0x700 + 4 * i), 0, "{name} interrupt");
     }
+}
+
+/// Write the count, or compare A, at 32 distances from a compare match that
+/// clears the timer. Each result is the count soon after the write.
+fn timer_contest() -> Board {
+    let mut p = Program::new();
+    for (register, value) in [(0x14, 0), (0x15, 31), (0x12, 0), (0x13, 0), (0x11, 1)] {
+        p.byte(0xffff_fe00 + register, value);
+    }
+    let mut slot = 0;
+    for (register, value) in [(0x13, 16), (0x15, 31)] {
+        for count in 0..32 {
+            p.byte(0xffff_fe12, 0);
+            p.byte(0xffff_fe13, count);
+            p.byte(0xffff_fe00 + register, value);
+            p.read(0xffff_fe12, 0, 0x7f0);
+            p.read(0xffff_fe13, 0, slot);
+            slot += 4;
+        }
+    }
+    p.long(RAM + THROUGH + 0x7f4, 1);
+    p.board(vec![])
+}
+
+/// A match inside the write cycle clears the count and the write is lost,
+/// or compare A is written and the match does not count (SH7604 §11.7). No
+/// visit of the board can make that cycle shorter.
+#[test]
+fn a_timer_write_contends_for_its_whole_cycle_at_any_cut() {
+    let mut m = synced(timer_contest());
+    let mut slot = Slot::new(&m, m.sys.scalars());
+    save(&mut m, &mut slot).unwrap();
+    let events = trace(&mut m.sys, CONTEST);
+    let reference = digest(&m.sys);
+    assert_eq!(result(&m.sys, 0x7f4), 1, "the program ends");
+    let counts = |from: usize| (from..from + 128).step_by(4);
+    let written = counts(0).filter(|&i| result(&m.sys, i) >= 16).count();
+    assert!((1..32).contains(&written), "{written} counts written");
+    let missed = counts(128).filter(|&i| result(&m.sys, i) >= 32).count();
+    assert!((1..32).contains(&missed), "{missed} matches missed");
+    for step in [2 * CLOCK, 3 * CLOCK + 2, 10 * CLOCK] {
+        load(&mut m, &mut slot).unwrap();
+        let mut cut = Vec::new();
+        for from in (0..CONTEST).step_by(usize::try_from(step).unwrap()) {
+            m.sys
+                .advance(step.min(CONTEST - from), |at, e| cut.push((at, e)));
+        }
+        assert!(cut == events, "events at cuts of {step} ticks");
+        assert_eq!(digest(&m.sys), reference, "cuts of {step} ticks");
+    }
+    load(&mut m, &mut slot).unwrap();
+    assert!(
+        every_tick(&mut m.sys, CONTEST) == events,
+        "events at every tick"
+    );
+    assert_eq!(digest(&m.sys), reference, "every tick");
+}
+
+/// A save inside a timer write keeps what the write contends with.
+#[test]
+fn a_state_saved_inside_a_timer_write_continues_the_same() {
+    let mut m = synced(timer_contest());
+    let mut slot = Slot::new(&m, m.sys.scalars());
+    save(&mut m, &mut slot).unwrap();
+    silent(&mut m.sys, CONTEST);
+    let reference = digest(&m.sys);
+    load(&mut m, &mut slot).unwrap();
+    let mut saves = 0;
+    let mut last = None;
+    while m.sys.tick() < CONTEST {
+        let left = CONTEST - m.sys.tick();
+        silent(&mut m.sys, left.min(4 * CLOCK));
+        let inside = m.sys.cpu().state().pending_transfers()[0]
+            .filter(|p| {
+                p.granted
+                    && p.req.kind == CycleKind::IoWrite
+                    && [0xffff_fe13, 0xffff_fe15].contains(&p.req.addr)
+            })
+            .map(|p| p.req.seq);
+        if inside.is_some() && inside != last {
+            m.set_cut(Time::arcade(m.sys.tick()));
+            save(&mut m, &mut slot).unwrap();
+            silent(&mut m.sys, 300 * CLOCK);
+            load(&mut m, &mut slot).unwrap();
+            saves += 1;
+        }
+        last = inside;
+    }
+    assert!(saves >= 96, "{saves} saves inside a write");
+    assert_eq!(digest(&m.sys), reference);
 }

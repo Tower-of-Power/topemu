@@ -7,8 +7,8 @@ use std::collections::BTreeMap;
 
 use serde_json::{Value, json};
 use top_host_api::{
-    DeviceControls, DeviceInput, DevicePath, DomainId, HostEvent, HostEventKind, KeySet, a5200,
-    controls::ControlKind, keys::KeySpec,
+    DeviceControls, DeviceInput, DevicePath, DomainId, GunInput, HostEvent, HostEventKind, KeySet,
+    a5200, controls::ControlKind, keys::KeySpec,
 };
 use top_session::{A5200_KEYPAD, coleco, intv, odyssey2};
 
@@ -119,6 +119,12 @@ const KNOB_SHIFT: [u32; 2] = [16, 32];
 const KNOBS_GIVEN: u64 = 1 << 48;
 const KNOBS: u64 = KNOBS_GIVEN | (0xffff_ffff << KNOB_SHIFT[0]);
 const KNOB_MIDDLE: i32 = 32_768;
+/// Pixels of an Atari 2600 line.
+const A2600_WIDTH: u16 = 160;
+/// The keys of an Atari 2600 keypad, row by row, above the knobs.
+const KEYPAD: [&str; 12] = ["1", "2", "3", "4", "5", "6", "7", "8", "9", "*", "0", "#"];
+const KEYPAD_SHIFT: u32 = 49;
+const KEYPAD_KEYS: u64 = 0xfff << KEYPAD_SHIFT;
 const XEGS_KEYS: u64 = (1 << 2) | (1 << 3) | (1 << 9) | (1 << 16);
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -185,6 +191,9 @@ impl Layout {
     }
 
     fn key(self, name: &str) -> Option<u64> {
+        if self == Self::Atari2600 {
+            return keypad_key(name);
+        }
         self.contacts().find_map(|(bit, key)| {
             (key.key.eq_ignore_ascii_case(name)
                 || key
@@ -333,6 +342,9 @@ impl Layout {
                 });
             }
         }
+        if self == Self::Atari2600 {
+            names.extend(pressed(&KEYPAD, (mask & KEYPAD_KEYS) >> KEYPAD_SHIFT));
+        }
         names
     }
 }
@@ -467,6 +479,50 @@ fn travel(
     input
 }
 
+/// The point of a picture of this size that `axes` names for a light gun. The
+/// gun needs both places: one alone does not say where it points.
+fn aim(value: &Value, [width, height]: [u32; 2]) -> Result<Places> {
+    let place = |name: &str, end: u32| {
+        let place = value.get(name)?.as_u64()?;
+        i32::try_from(place).ok().filter(|_| place < u64::from(end))
+    };
+    match (
+        value.as_object().map(serde_json::Map::len),
+        place("x", width),
+        place("y", height),
+    ) {
+        (Some(2), Some(x), Some(y)) => Ok(Places::from([("x", x), ("y", y)])),
+        _ => Err(ToolError(format!(
+            "The light gun on this port needs both x (0 through {}) and y (0 through {}), a pixel of the picture.",
+            width.saturating_sub(1),
+            height.saturating_sub(1)
+        ))),
+    }
+}
+
+/// A light gun that aims at `aim`, or away from the screen without one.
+fn gun(port: u32, aim: Option<[u16; 2]>, mask: u64) -> HostEventKind {
+    let [x, y] = aim.unwrap_or_default();
+    HostEventKind::Gun {
+        port,
+        secondary: false,
+        input: GunInput {
+            x,
+            y,
+            offscreen: aim.is_none(),
+            buttons: u8::from(mask & FIRE != 0),
+        },
+    }
+}
+
+/// The pixel at `place` of `shown` pixels, among the `nominal` ones by which the
+/// libretro host scales a gun. A core can show more or fewer than it declares.
+fn nominal_pixel(place: u16, shown: u32, nominal: u32) -> u16 {
+    let last = u64::from(shown.max(2) - 1);
+    let scaled = (u64::from(place) * u64::from(nominal.max(1) - 1) + last / 2) / last;
+    u16::try_from(scaled).unwrap_or(u16::MAX)
+}
+
 /// A pair of paddles. A held direction keeps its knob at that end.
 fn paddles(port: u32, mask: u64) -> HostEventKind {
     let mut input = DeviceInput {
@@ -486,6 +542,56 @@ fn paddles(port: u32, mask: u64) -> HostEventKind {
     HostEventKind::Device {
         path: DevicePath::port(port),
         input,
+    }
+}
+
+fn keypad_key(name: &str) -> Option<u64> {
+    let name = match name {
+        "star" => "*",
+        "hash" | "pound" => "#",
+        name => name.strip_prefix("key-").unwrap_or(name),
+    };
+    let key = KEYPAD.iter().position(|&key| key == name)?;
+    Some(1 << (KEYPAD_SHIFT as usize + key))
+}
+
+/// The names of an Atari 2600 pad, and those of the keys of a keypad.
+fn atari_2600_mask(value: &Value) -> Result<u64> {
+    if value.is_number() {
+        return pad_mask(value, &PAD);
+    }
+    named_mask(value, |name| {
+        pad_button_index(name)
+            .map(|bit| 1 << bit)
+            .or_else(|| keypad_key(name))
+            .ok_or_else(|| {
+                ToolError(format!(
+                    "No button is named `{name}`. Buttons: {}. Keys of a keypad: {}.",
+                    PAD.join(", "),
+                    KEYPAD.join(", ")
+                ))
+            })
+    })
+}
+
+fn keypad(port: u32, mask: u64) -> HostEventKind {
+    let keys = (mask & KEYPAD_KEYS) >> KEYPAD_SHIFT;
+    HostEventKind::AtariKeypad {
+        port,
+        rows: [0, 3, 6, 9].map(|row| u8::try_from((keys >> row) & 7).unwrap_or_default()),
+    }
+}
+
+/// The direction held on a driving controller: 1 to the right, -1 to the left.
+fn wheel_direction(mask: u64) -> i16 {
+    i16::from(mask & RIGHT != 0) - i16::from(mask & LEFT != 0)
+}
+
+fn driving(port: u32, mask: u64, steps: i16) -> HostEventKind {
+    HostEventKind::AtariDriving {
+        port,
+        steps,
+        fire: mask & FIRE != 0,
     }
 }
 
@@ -565,6 +671,9 @@ impl Session {
         {
             return layout.mask(value);
         }
+        if buttons.is_some() && layout == Layout::Atari2600 {
+            return atari_2600_mask(value);
+        }
         if value.is_number() {
             return pad_mask(value, &PAD);
         }
@@ -628,6 +737,8 @@ impl Session {
 
     /// After a completed field, move the controls that have a travel time one
     /// step. Games reject a wheel that jumps, and the desktop limits it too.
+    /// The driving controller of an Atari 2600 turns in the rhythm of
+    /// [`top_session::HeldWheel`].
     pub(crate) fn turn(&mut self) -> Result<()> {
         if self.turning.is_empty()
             || self
@@ -637,7 +748,24 @@ impl Session {
         {
             return Ok(());
         }
+        let atari_2600 = self.layout() == Layout::Atari2600;
         for port in std::mem::take(&mut self.turning) {
+            if atari_2600 {
+                let held = self.held(port);
+                let direction = wheel_direction(held);
+                let step = self.wheels.entry(port).or_default().field(direction);
+                if direction == 0 {
+                    continue;
+                }
+                // Another device took the place of the wheel when the jack
+                // refuses it. That one does not turn.
+                if step == 0 || self.push(driving(port, held, step)).is_ok() {
+                    self.turning.insert(port);
+                } else {
+                    self.wheels.remove(&port);
+                }
+                continue;
+            }
             let Some((controls, now)) = self.sampled(port) else {
                 continue;
             };
@@ -658,9 +786,101 @@ impl Session {
         self.pads.get(&port).copied().unwrap_or_default()
     }
 
+    /// The sample of an XG-1. Without a place it points away from the screen.
+    fn light_gun(&self, port: u32, top: u16, mask: u64) -> Result<HostEventKind> {
+        if mask & !FIRE != 0 {
+            return Err(ToolError::new(
+                "A light gun has only its trigger, `b`. `axes` aims it.",
+            ));
+        }
+        let aim = self.aimed(port).map(|[x, y]| [x, top + y]);
+        Ok(gun(port, aim, mask))
+    }
+
+    /// The pixel that `axes` holds for the light gun of a port.
+    fn aimed(&self, port: u32) -> Option<[u16; 2]> {
+        let places = self.axes.get(&port)?;
+        let at = |name: &str| u16::try_from(*places.get(name)?).ok();
+        Some([at("x")?, at("y")?])
+    }
+
+    /// The size of the picture that a libretro core shows, and the size that it
+    /// declares. They are the same before the first picture.
+    fn libretro_picture(&mut self) -> Option<[[u32; 2]; 2]> {
+        if !matches!(self.machine, Backend::Host(_)) || self.info.system != "libretro" {
+            return None;
+        }
+        let av = self.machine.av_info()?;
+        let nominal = [av.width, av.height];
+        let shown = self.current_picture();
+        Some([shown.map_or(nominal, |it| [it.width, it.height]), nominal])
+    }
+
+    /// A libretro core reads its light gun apart from its pad, and the host does
+    /// not know which one a game wants. So `b` is the trigger, and the other
+    /// buttons stay on the pad.
+    fn send_libretro_gun(&mut self, port: u32, mask: u64) -> Result<()> {
+        let [shown, nominal] = self
+            .libretro_picture()
+            .ok_or_else(|| ToolError::new("The core has no picture to aim at."))?;
+        let aim = self.aimed(port).map(|[x, y]| {
+            [
+                nominal_pixel(x, shown[0], nominal[0]),
+                nominal_pixel(y, shown[1], nominal[1]),
+            ]
+        });
+        self.push(self.layout().controller(port, mask & !FIRE)?)?;
+        self.push(gun(port, aim, mask))?;
+        self.guns.insert(port);
+        Ok(())
+    }
+
+    /// A jack of the 2600 refuses what its device does not take, so the device
+    /// is the one that takes the sample.
+    fn send_atari_2600(&mut self, port: u32, mask: u64) -> Result<()> {
+        if mask & KEYPAD_KEYS != 0 {
+            if mask & u64::from(u16::MAX) != 0 {
+                return Err(ToolError::new(
+                    "A keypad has only the keys 0 through 9, * and #.",
+                ));
+            }
+            return self.push(keypad(port, mask)).map_err(|error| {
+                ToolError(format!(
+                    "No keypad takes these keys on port {port}: {error}"
+                ))
+            });
+        }
+        let sent = self.push(Layout::Atari2600.controller(port, mask)?);
+        if sent.is_ok() || self.push(paddles(port, mask)).is_ok() {
+            return Ok(());
+        }
+        // Two calls at one cut must not make two steps, so a release counts
+        // only when `turn` sees it after a field.
+        let mut wheel = self.wheels.get(&port).copied().unwrap_or_default();
+        let step = wheel.press(wheel_direction(mask));
+        if self.push(driving(port, mask, step)).is_ok() {
+            self.wheels.insert(port, wheel);
+            self.turning.insert(port);
+            return Ok(());
+        }
+        if mask & u64::from(u16::MAX) == 0 && self.push(keypad(port, 0)).is_ok() {
+            return Ok(());
+        }
+        sent
+    }
+
     pub fn send_pad(&mut self, port: u32, mask: u64) -> Result<()> {
         if let Backend::Native(bridge) = &mut self.machine {
             return bridge.set_pad(port, mask);
+        }
+        if let Some([top, _]) = self.machine.a2600_gun(port) {
+            let sample = self.light_gun(port, top, mask)?;
+            return self.push(sample);
+        }
+        if self.info.system == "libretro"
+            && (self.axes.contains_key(&port) || self.guns.contains(&port))
+        {
+            return self.send_libretro_gun(port, mask);
         }
         if let Some((controls, now)) = self.sampled(port) {
             let target = self.sample(port, controls, mask)?;
@@ -678,6 +898,9 @@ impl Session {
             return Ok(());
         }
         let layout = self.layout();
+        if layout == Layout::Atari2600 {
+            return self.send_atari_2600(port, mask);
+        }
         let held = self.held(port);
         let secondary = match layout {
             Layout::Xegs if (mask | held) & XEGS_KEYS != 0 => {
@@ -703,12 +926,7 @@ impl Session {
             }
             _ => None,
         };
-        let sent = self.push(layout.controller(port, mask)?);
-        if layout == Layout::Atari2600 && sent.is_err() {
-            // A jack with paddles takes no pad.
-            return self.push(paddles(port, mask)).or(sent);
-        }
-        sent?;
+        self.push(layout.controller(port, mask)?)?;
         if let Some(keys) = secondary
             && let Err(error) = self.push(keys)
         {
@@ -738,6 +956,12 @@ impl Session {
             let knobs = KNOB_SHIFT.map(|shift| (mask >> shift) & 0xffff);
             return json!({"port":port,"buttons":names,"mask":mask & !KNOBS,"knobs":knobs});
         }
+        // The mask has the sixteen pad bits. The keys of a keypad have names only.
+        let mask = if self.layout() == Layout::Atari2600 {
+            mask & !KEYPAD_KEYS
+        } else {
+            mask
+        };
         let mut value = json!({"port":port,"buttons":names,"mask":mask});
         if let Some(places) = self.axes.get(&port) {
             value["axes"] = json!(places);
@@ -760,8 +984,14 @@ pub(crate) fn set_input(server: &mut Server, args: &Args) -> Result<Output> {
     let places = match (axes, session.sampled(port)) {
         (None, _) => Places::new(),
         (Some(axes), Some((controls, _))) => places(controls, axes)?,
-        (Some(_), None) => {
-            return Err(ToolError::new("This port has no axis that takes a place."));
+        (Some(axes), None) => {
+            let size = match session.machine.a2600_gun(port) {
+                Some([_, height]) => Some([A2600_WIDTH, height].map(u32::from)),
+                None => session.libretro_picture().map(|[shown, _]| shown),
+            };
+            let size =
+                size.ok_or_else(|| ToolError::new("This port has no axis that takes a place."))?;
+            aim(axes, size)?
         }
     };
     if let Some(knobs) = args.any("knobs") {

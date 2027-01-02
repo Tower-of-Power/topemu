@@ -219,7 +219,7 @@ pub fn firmware(
     let folder = if explicit.is_some() {
         Folder::default()
     } else {
-        match Folder::scan(bios_dir) {
+        match Folder::scan_for(bios_dir, &[slot]) {
             Ok(folder) => folder,
             Err(error) if error.kind() == io::ErrorKind::NotFound => Folder::default(),
             Err(error) => return Err(unusable(error)),
@@ -281,6 +281,7 @@ pub fn open_em1(
         display: row.display,
         window: row.visible_window,
         ports: row.ports,
+        player_one_second: row.player_one_second,
     });
     let mut settings = top_session::a2600_settings(resolved.scheme, facts, &|key| {
         (key == top_session::A2600_STANDARD_KEY).then_some(match firmware.profile.video() {

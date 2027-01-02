@@ -7,7 +7,7 @@ use top_host_api::ExecutionProfile;
 use top_i18n::t;
 use top_runtime::{
     config::{Config, ConfigFile, ConfigWarning},
-    execution::{launch_limit, profiles},
+    execution::{game_limit, profiles},
     input::InputProvider,
 };
 use top_ui::{
@@ -67,7 +67,10 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
         // A saved preference for a different console is not a live claim.
         // The launch itself checks the staged media below.
         self.hardcore_requested()
-            && !matches!(system, System::Tdo | System::Jaguar | System::JaguarCd)
+            && !matches!(
+                system,
+                System::Arcade | System::Tdo | System::Jaguar | System::JaguarCd
+            )
     }
 
     pub(super) fn profile_conflict(
@@ -137,7 +140,7 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
             page
         };
         let limit = config.profile_ceiling(system, game);
-        let selected = config.execution_profile(system, game, launch_limit(system));
+        let selected = config.execution_profile(system, game, game_limit(system, game));
         let mut choices = profiles(system, limit);
         // Keep a conflicting saved choice visible so the player can recover
         // without disabling strict video. Edits still enforce the live ceiling.
@@ -198,8 +201,11 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
                     return Err(io::Error::other(message));
                 }
                 if self.profile_requires_hardcore(system)
-                    && proposed.execution_profile(system, game.as_deref(), launch_limit(system))
-                        != ExecutionProfile::Exact
+                    && proposed.execution_profile(
+                        system,
+                        game.as_deref(),
+                        game_limit(system, game.as_deref()),
+                    ) != ExecutionProfile::Exact
                 {
                     return Err(self.profile_locked_error());
                 }

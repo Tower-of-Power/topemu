@@ -129,12 +129,12 @@ impl LinkedPsx {
         if system.cut() != Time::psx(0)
             || system.machine().now() != Time::psx(0)
             || !system.machine().profile().serial_port
-            || system.machine().board().serial_link().is_some()
+            || system.machine().serial_link().is_some()
         {
             return Err(StateError::InvalidScalar);
         }
         system.access(&owner::KEY).drive(|machine| {
-            machine.board.serial_link = Some(SerialTransceiver::new());
+            machine.board.endpoint.serial_link = Some(SerialTransceiver::new());
         });
         Ok(Self {
             recovery: system.slot(),
@@ -219,6 +219,7 @@ impl LinkedPsx {
         self.system.access(&owner::KEY).admit(|machine| {
             let link = machine
                 .board
+                .endpoint
                 .serial_link
                 .as_mut()
                 .ok_or(StateError::InvalidScalar)?;
@@ -253,7 +254,6 @@ impl LinkedPsx {
         self.system.state().canonical()?;
         let current_link = self
             .machine()
-            .board()
             .serial_link()
             .copied()
             .ok_or(StateError::InvalidScalar)?;
@@ -280,7 +280,7 @@ impl LinkedPsx {
             access.restore_recovery(&mut self.recovery)?;
             let link = self.recovery_link;
             access.drive(|restored| {
-                restored.board.serial_link = Some(link);
+                restored.board.endpoint.serial_link = Some(link);
             });
             drives.truncate(start);
             self.wire_out = wire_before;
@@ -304,7 +304,6 @@ impl LinkedPsx {
         let hash = self.system.state_hash(&mut scratch, &mut cache)?;
         let link = self
             .machine()
-            .board()
             .serial_link()
             .ok_or(StateError::InvalidScalar)?;
         let link_hash = top_state::scalar_hash([6, 0, 0, 1], *b"PXSL", link);
@@ -320,7 +319,6 @@ impl LinkedPsx {
     pub fn checkpoint(&self) -> Result<Vec<u8>, StateError> {
         let link = self
             .machine()
-            .board()
             .serial_link()
             .ok_or(StateError::InvalidScalar)?;
         let header = MAGIC.len() + 1 + SerialTransceiver::WIRE_LEN;
@@ -381,7 +379,7 @@ impl LinkedPsx {
             )
         })?;
         access.drive(|machine| {
-            machine.board.serial_link = Some(link);
+            machine.board.endpoint.serial_link = Some(link);
         });
         self.wire_out = wire_out;
         Ok(())
@@ -405,6 +403,7 @@ impl Machine {
             let start_edge = self.board.edge();
             let before = self
                 .board
+                .endpoint
                 .serial_link
                 .as_ref()
                 .expect("linked console has serial transceiver")
@@ -414,6 +413,7 @@ impl Machine {
             self.board.frames.clear();
             let after = self
                 .board
+                .endpoint
                 .serial_link
                 .as_ref()
                 .expect("linked console has serial transceiver")
@@ -427,7 +427,7 @@ impl Machine {
 
     fn step_sio1(&mut self, through: u64, end: u64, tick: u64, pins: &mut Pins<'_>) {
         let clocks = end - through;
-        if let Some(link) = &mut self.board.serial_link {
+        if let Some(link) = &mut self.board.endpoint.serial_link {
             link.step_clocks(clocks, |offset, out| {
                 pins.push(Time::psx((through + offset) * tick), out.encode());
             });

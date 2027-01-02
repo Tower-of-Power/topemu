@@ -199,6 +199,8 @@ impl Session {
             self.frame = 0;
             self.audio.clear();
             self.time_remainder_frames = FrameRemainder::Zero;
+            // Each run from power-on has the same steps.
+            self.wheels.clear();
         }
         for (port, buttons) in self.pads.clone() {
             self.send_pad(port, buttons)?;

@@ -112,6 +112,12 @@
 //!     a pending or silent endpoint that passes the `SB_MSYS` deadline stores
 //!     [`NO_RESPONSE`] (official host framing \[1]; MIE staging and command
 //!     `0x86` single-source \[3]\[4], U-5860, U-5920).
+//! 15. The timeout does not limit the length of a reply. Its field ends at
+//!     1.31 ms (official \[1] §8.4.1.2), and a block read from a Visual Memory
+//!     takes 5.7 ms on the wire (hw-measured,
+//!     `docs/research/dc/maple.md`). In this model it limits each silence: the
+//!     one before the reply and the one before each later part. Whether the
+//!     host watches the pauses inside a reply is not known. (choice, U-5271)
 //!
 //! ## Known unknowns
 //!
@@ -656,7 +662,8 @@ pub enum MapleReplyPoll {
     Pending { retry_at: Option<u64> },
     /// The endpoint wrote `words` reply words into the caller's slice. When
     /// `is_final` is `false`, continuation remains active for subsequent
-    /// buffer chunks; when `true`, the frame finishes.
+    /// buffer chunks, and the `SB_MSYS` timeout starts again; when `true`, the
+    /// frame finishes.
     Chunk { words: usize, is_final: bool },
     /// The endpoint will not answer this frame (disconnected port or ignored
     /// command). Wait until the `SB_MSYS` timeout expires, then store
@@ -766,7 +773,7 @@ struct FrameStart {
 
 #[derive(Clone, Copy)]
 struct ChunkReply<'a> {
-    now: u64,
+    clock: MapleClock,
     words: &'a [u32],
     is_final: bool,
 }
@@ -879,7 +886,7 @@ impl MapleContinuation {
             } else if self.phase == ContinuationPhase::WaitingSilence {
                 return self.step_silence(host, endpoint, memory, irq, clock.now);
             } else {
-                return self.poll_active_reply(host, endpoint, memory, irq, clock.now);
+                return self.poll_active_reply(host, endpoint, memory, irq, clock);
             }
         }
         loop {
@@ -971,7 +978,7 @@ impl MapleContinuation {
         self.deadline = clock.now.saturating_add(clock.timeout_ticks);
         self.retry_at = None;
         endpoint.submit_frame(frame.port, &tx[..count], clock.now);
-        self.poll_active_reply(host, endpoint, memory, irq, clock.now)
+        self.poll_active_reply(host, endpoint, memory, irq, clock)
     }
 
     fn poll_active_reply<E: MapleEndpoint, M: MapleMemory>(
@@ -980,8 +987,9 @@ impl MapleContinuation {
         endpoint: &mut E,
         memory: &mut M,
         irq: &mut Interrupts,
-        now: u64,
+        clock: MapleClock,
     ) -> MapleStepOutcome {
+        let now = clock.now;
         let port = self.port;
         if now >= self.deadline {
             endpoint.on_timeout(port, now);
@@ -1013,7 +1021,7 @@ impl MapleContinuation {
                     memory,
                     irq,
                     ChunkReply {
-                        now,
+                        clock,
                         words: &rx[..count],
                         is_final,
                     },
@@ -1079,16 +1087,17 @@ impl MapleContinuation {
         reply: ChunkReply<'_>,
     ) -> MapleStepOutcome {
         let port = self.port;
-        if reply.now >= self.deadline {
-            endpoint.on_timeout(port, reply.now);
+        let now = reply.clock.now;
+        if now >= self.deadline {
+            endpoint.on_timeout(port, now);
             self.finish_status_word(host, memory, irq, NO_RESPONSE);
             return MapleStepOutcome::TimedOut { port };
         }
         if reply.words.is_empty() && !reply.is_final {
-            return self.handle_pending(host, endpoint, memory, irq, reply.now, None);
+            return self.handle_pending(host, endpoint, memory, irq, now, None);
         }
         if reply.words.is_empty() && self.received_words == 0 {
-            return self.handle_silent(host, endpoint, memory, irq, reply.now);
+            return self.handle_silent(host, endpoint, memory, irq, now);
         }
         let mut written = 0u16;
         for &word in reply.words {
@@ -1109,7 +1118,8 @@ impl MapleContinuation {
             host.done(irq);
             MapleStepOutcome::Completed { port, total_words }
         } else {
-            self.retry_at = Some(reply.now);
+            self.deadline = now.saturating_add(reply.clock.timeout_ticks);
+            self.retry_at = Some(now);
             MapleStepOutcome::ChunkReceived {
                 port,
                 chunk_words: written,

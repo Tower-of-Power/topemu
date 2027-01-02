@@ -311,7 +311,8 @@ it and reset for 384 × 224. Cabinet settings, cartridge FRAM and changed
 SIMM cells use separate save files. The diagnostic has a dedicated cabinet
 identity so it cannot change settings in a future retail cabinet.
 
-The catalogue recognises `sfiii3`, `sfiii3n`, `jojoba` and `jojobar1` for
-media verification. Each CD and NoCD pair shares archive search locations.
-Each recipe requires only its own sockets and disks. None can select the
-diagnostic cartridge.
+The catalogue recognises every commercial set of the six titles: the regions
+and revisions of `redearth`, `sfiii`, `sfiii2`, `sfiii3`, `jojo` and
+`jojoba`, with a disc or preinstalled. The sets of a title share archive
+search locations. Each recipe requires only its own sockets and disks. None
+can select the diagnostic cartridge.

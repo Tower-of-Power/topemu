@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Closed board dispatch. Select the driver once per interval.
 
+pub mod atarisy2;
 pub mod atomiswave;
 pub mod cps1;
 pub mod cps2;
@@ -10,13 +11,15 @@ pub mod irem_m52;
 pub mod midway;
 pub mod model1;
 pub mod naomi;
+pub mod psikyo_sh2;
 pub mod system32;
 pub mod test_board;
 
 use crate::Parameters;
+use alloc::borrow::Cow;
 use top_arcade::romset::{atomiswave as aw_sets, naomi::cartridges as naomi_carts};
 use top_arcade::{CabinetInput, DipBank, DriverRegistry, GameDef};
-use top_core::{Exec, Execution};
+use top_core::{Exec, Execution, MediaFault};
 use top_state::StateError;
 use top_time::Time;
 
@@ -26,7 +29,7 @@ const SWITCH_BANK: DipBank = DipBank {
     switches: &top_arcade::active_low_switches(0xff),
 };
 
-// The CP System II cabinets join these below.
+// The CP System II and III cabinets join these below.
 const LISTED: DriverRegistry = DriverRegistry {
     games: &[
         test_board::GAME,
@@ -45,10 +48,6 @@ const LISTED: DriverRegistry = DriverRegistry {
         cps1::SF2KORYU,
         cps2::GAME,
         cps3::TEST,
-        cps3::SFIII3,
-        cps3::SFIII3N,
-        cps3::JOJOBA,
-        cps3::JOJOBAR1,
         frogger::GAME,
         frogger::SEGA_1,
         frogger::SEGA_2,
@@ -124,6 +123,26 @@ const LISTED: DriverRegistry = DriverRegistry {
         midway::MK2,
         midway::MK3,
         midway::UMK3,
+        atarisy2::PAPERBOY,
+        atarisy2::PAPERBOYR2,
+        atarisy2::PAPERBOYR1,
+        atarisy2::SSPRINT,
+        atarisy2::SSPRINT3,
+        atarisy2::SSPRINT1,
+        atarisy2::SSPRINTG,
+        atarisy2::SSPRINTG1,
+        atarisy2::SSPRINTF,
+        atarisy2::SSPRINTS,
+        atarisy2::CSPRINT,
+        atarisy2::CSPRINT2,
+        atarisy2::CSPRINT1,
+        atarisy2::CSPRINTG,
+        atarisy2::CSPRINTG1,
+        atarisy2::CSPRINTF,
+        atarisy2::CSPRINTS,
+        atarisy2::CSPRINTS1,
+        atarisy2::DIAGNOSTIC,
+        psikyo_sh2::S1945II,
     ],
     auxiliary: &[
         top_arcade::romset::cps2::TEST_DEVICE,
@@ -136,15 +155,15 @@ const LISTED: DriverRegistry = DriverRegistry {
     ],
 };
 
-static GAMES: [GameDef; LISTED.games.len() + cps2::GAMES.len()] =
-    joined([LISTED.games, cps2::GAMES]);
+static GAMES: [GameDef; LISTED.games.len() + cps2::GAMES.len() + cps3::GAMES.len()] =
+    joined([LISTED.games, cps2::GAMES, cps3::GAMES]);
 
 pub static REGISTRY: DriverRegistry = DriverRegistry {
     games: &GAMES,
     auxiliary: LISTED.auxiliary,
 };
 
-const fn joined<const N: usize>(lists: [&[GameDef]; 2]) -> [GameDef; N] {
+const fn joined<const N: usize>(lists: [&[GameDef]; 3]) -> [GameDef; N] {
     let mut games = [test_board::GAME; N];
     let (mut list, mut to) = (0, 0);
     while list < lists.len() {
@@ -194,6 +213,8 @@ pub enum ArcadeMachine {
     MidwayYUnit(alloc::boxed::Box<midway::Cabinet<top_arcade_midway::YUnitBoard>>),
     MidwayTUnit(alloc::boxed::Box<midway::Cabinet<top_arcade_midway::TUnitBoard>>),
     MidwayWolfUnit(alloc::boxed::Box<midway::Cabinet<top_arcade_midway::WolfUnitBoard>>),
+    AtariSystem2(alloc::boxed::Box<atarisy2::Cabinet>),
+    PsikyoSh2(alloc::boxed::Box<psikyo_sh2::Cabinet>),
 }
 
 impl ArcadeMachine {
@@ -213,6 +234,18 @@ impl ArcadeMachine {
             Self::MidwayYUnit(c) => c.game,
             Self::MidwayTUnit(c) => c.game,
             Self::MidwayWolfUnit(c) => c.game,
+            Self::AtariSystem2(c) => c.game,
+            Self::PsikyoSh2(c) => c.game,
+        }
+    }
+    /// The machine runs the Proved paths of its board (ADR-0076).
+    #[must_use]
+    pub const fn balanced(&self) -> bool {
+        match self {
+            Self::Cps3(c) => c.board.balanced(),
+            Self::System32(c) => c.board.balanced(),
+            Self::PsikyoSh2(c) => c.board.balanced(),
+            _ => false,
         }
     }
     #[must_use]
@@ -231,25 +264,30 @@ impl ArcadeMachine {
             Self::MidwayYUnit(c) => Time::arcade(c.board.tick()),
             Self::MidwayTUnit(c) => Time::arcade(c.board.tick()),
             Self::MidwayWolfUnit(c) => Time::arcade(c.board.tick()),
+            Self::AtariSystem2(c) => Time::arcade(c.board.tick()),
+            Self::PsikyoSh2(c) => Time::arcade(c.board.tick()),
         }
     }
     #[must_use]
-    pub fn frame_rgb(&self) -> Option<&[u8]> {
-        match self {
-            Self::TestBoard(_) => None,
-            Self::Cps1(c) => Some(c.board.frame_rgb()),
-            Self::Cps2(c) => Some(c.board.frame_rgb()),
-            Self::Cps3(c) => Some(c.board.frame_rgb()),
-            Self::Frogger(c) => Some(c.board.frame_rgb()),
-            Self::IremM52(c) => Some(c.board.frame_rgb()),
-            Self::System32(c) => Some(c.board.frame_rgb()),
-            Self::Model1(c) => Some(c.board.frame_rgb()),
-            Self::Atomiswave(c) => Some(c.frame_rgb()),
-            Self::Naomi(c) => Some(c.frame_rgb()),
-            Self::MidwayYUnit(c) => Some(&c.rgb),
-            Self::MidwayTUnit(c) => Some(&c.rgb),
-            Self::MidwayWolfUnit(c) => Some(&c.rgb),
-        }
+    pub fn frame_rgb(&self) -> Option<Cow<'_, [u8]>> {
+        let rgb: &[u8] = match self {
+            Self::TestBoard(_) => return None,
+            Self::Cps1(c) => c.board.frame_rgb(),
+            Self::Cps2(c) => c.board.frame_rgb(),
+            Self::Cps3(c) => c.board.frame_rgb(),
+            Self::Frogger(c) => c.board.frame_rgb(),
+            Self::IremM52(c) => c.board.frame_rgb(),
+            Self::System32(c) => c.board.frame_rgb(),
+            Self::Model1(c) => c.board.frame_rgb(),
+            Self::Atomiswave(c) => c.frame_rgb(),
+            Self::Naomi(c) => c.frame_rgb(),
+            Self::MidwayYUnit(c) => &c.rgb,
+            Self::MidwayTUnit(c) => &c.rgb,
+            Self::MidwayWolfUnit(c) => &c.rgb,
+            Self::AtariSystem2(c) => return Some(c.frame_rgb().into()),
+            Self::PsikyoSh2(c) => c.board.frame_rgb(),
+        };
+        Some(rgb.into())
     }
     #[must_use]
     pub fn nvram(&self) -> &[u8] {
@@ -265,6 +303,8 @@ impl ArcadeMachine {
             Self::MidwayYUnit(c) => c.board.cmos(),
             Self::MidwayTUnit(c) => c.board.cmos(),
             Self::MidwayWolfUnit(c) => c.board.cmos(),
+            Self::AtariSystem2(c) => c.board.eeprom(),
+            Self::PsikyoSh2(c) => c.board.eeprom(),
         }
     }
     #[must_use]
@@ -306,6 +346,8 @@ impl ArcadeMachine {
             Self::MidwayYUnit(c) => c.held,
             Self::MidwayTUnit(c) => c.held,
             Self::MidwayWolfUnit(c) => c.held,
+            Self::AtariSystem2(c) => c.held.input,
+            Self::PsikyoSh2(c) => c.inputs(),
         }
     }
     pub(crate) const fn params(&self) -> &Parameters {
@@ -323,6 +365,8 @@ impl ArcadeMachine {
             Self::MidwayYUnit(c) => &c.params,
             Self::MidwayTUnit(c) => &c.params,
             Self::MidwayWolfUnit(c) => &c.params,
+            Self::AtariSystem2(c) => &c.params,
+            Self::PsikyoSh2(c) => &c.params,
         }
     }
     pub(crate) fn set_inputs(&mut self, inputs: CabinetInput) -> Result<(), StateError> {
@@ -343,6 +387,8 @@ impl ArcadeMachine {
             Self::MidwayYUnit(c) => c.set_inputs(inputs),
             Self::MidwayTUnit(c) => c.set_inputs(inputs),
             Self::MidwayWolfUnit(c) => c.set_inputs(inputs),
+            Self::AtariSystem2(c) => c.set_inputs(inputs),
+            Self::PsikyoSh2(c) => c.set_inputs(inputs),
         }
         Ok(())
     }
@@ -361,6 +407,15 @@ impl ArcadeMachine {
             Self::MidwayYUnit(c) => c.board.reset(),
             Self::MidwayTUnit(c) => c.board.reset(),
             Self::MidwayWolfUnit(c) => c.board.reset(),
+            Self::AtariSystem2(c) => c.board.reset(),
+            Self::PsikyoSh2(c) => c.board.reset(),
+        }
+    }
+    /// Why the host could not read the disc of the cabinet.
+    pub(crate) fn media_fault(&self) -> Option<&MediaFault> {
+        match self {
+            Self::Cps3(c) => c.board.media_fault(),
+            _ => None,
         }
     }
     pub(crate) fn advance<X: Exec>(&mut self, exec: &mut Execution<'_, X>, sink: &mut impl Sink) {
@@ -378,6 +433,8 @@ impl ArcadeMachine {
             Self::MidwayYUnit(c) => c.advance(exec, sink),
             Self::MidwayTUnit(c) => c.advance(exec, sink),
             Self::MidwayWolfUnit(c) => c.advance(exec, sink),
+            Self::AtariSystem2(c) => c.advance(exec, sink),
+            Self::PsikyoSh2(c) => c.advance(exec, sink),
         }
     }
 }

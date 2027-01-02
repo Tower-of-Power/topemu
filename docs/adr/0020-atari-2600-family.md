@@ -455,8 +455,15 @@ resolution, including trigger edges between reads. Map analog devices
 on the host to two u16 resistance steps per jack. Support joystick,
 paddles, driving, keypad, Booster Grip, Mega Drive pad and right-port
 SaveKey/AtariVox EEPROM first. Add mouse/trackball, two-port CompuMate
-and MindLink later. Keep speech, Kid Vid, XG-1, other Atari systems,
+and MindLink later. Keep speech, Kid Vid, other Atari systems,
 clone-specific models and a new libretro core outside this milestone.
+
+Amended on 2027-01-01 (#5364): the XG-1 light gun is supported in both
+jacks. It uses the optical model of the Atari 7800, which moved to
+`top-a2600` so that both boards share one copy. The sensor follows the
+TIA beam: an aim is a colour clock of the picture and a raster of the
+field. [U-6600](../unknowns/U-6600-a2600-xg1-trigger-and-offset.md) has
+what the sources do not settle. Kid Vid stays outside.
 
 Start a distinct A2600 machine tag, behaviour epoch, Positional schema
 and File chunks at version 1. Match the resolved profile, CPU variant,

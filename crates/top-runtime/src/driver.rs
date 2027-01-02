@@ -2325,6 +2325,7 @@ impl Driver<'_> {
             ];
             input.set_keyboard_capacity(keyboard_capacity(&mut *self.session, devices));
             input.observe_console(self.session.console_switches());
+            input.observe_a2600_gun(self.session.a2600_gun_window());
             input.observe_a7800(self.session.a7800_observed());
             input.observe_a8(self.session.a8_observed());
             input.observe_declared(&declared_devices(self.session.core().ports()));
@@ -3275,6 +3276,7 @@ pub(crate) fn live_status(session: &mut dyn RuntimeSession, status: &Status) -> 
         port_two_device: session.port_two_device(),
         ports: crate::PortStatus::read(session.core().ports()),
         console: session.console_switches(),
+        a2600_gun: session.a2600_gun_window(),
         a7800_console: session.a7800_observed().map(|seen| seen.console),
         a8_keyboard: session.a8_observed().map(|seen| seen.keyboard),
         tape: session.tape(),

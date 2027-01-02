@@ -107,6 +107,7 @@ pub(super) struct Row<'a> {
 }
 
 impl Row<'_> {
+    #[inline]
     pub fn at(&self, x: usize) -> (u16, u8) {
         if x >= self.width {
             return (0xffff, 0xff);
@@ -265,8 +266,11 @@ impl Pass<'_> {
                     if shadow {
                         pixel[1] &= 127;
                     } else {
+                        // A copy of three bytes would be a library call.
                         let [lo, hi] = value.to_le_bytes();
-                        pixel.copy_from_slice(&[lo, hi, blend]);
+                        if let [dot_lo, dot_hi, dot_blend] = pixel {
+                            (*dot_lo, *dot_hi, *dot_blend) = (lo, hi, blend);
+                        }
                     }
                 }
             });

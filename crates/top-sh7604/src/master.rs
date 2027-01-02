@@ -14,6 +14,8 @@
 
 #[path = "play.rs"]
 mod play;
+#[path = "wait.rs"]
+mod wait;
 use crate::decode::Instruction as I;
 use crate::pipeline::Decoded;
 use crate::ubc::Sample;
@@ -846,6 +848,8 @@ pub struct FoldCoverage {
     pub store_lead_cut: u64,
     pub store_unaligned: u64,
     pub store_special: [u64; 8],
+    pub wait_skips: u64,
+    pub wait_passes: u64,
 }
 
 /// A cipher between the fetch path and the decoder.
@@ -855,6 +859,12 @@ pub struct FetchMask {
     /// The mask of both halfwords of a longword, from the key and the address
     /// of that longword. Zero leaves the word as it arrives.
     pub word: fn([u32; 2], u32) -> u16,
+}
+impl FetchMask {
+    /// The mask of the longword that holds `addr`.
+    fn pair(self, addr: u32) -> u32 {
+        u32::from((self.word)(self.key, addr & !3)) * 0x1_0001
+    }
 }
 
 pub struct Sh7604 {
@@ -866,6 +876,8 @@ pub struct Sh7604 {
     #[cfg(feature = "fold-coverage")]
     fold_coverage: FoldCoverage,
     fast_paths: bool,
+    /// The wait skip, if it is on. Derived: never saved or hashed.
+    waits: Option<alloc::boxed::Box<wait::Waits>>,
     fetch_mask: Option<FetchMask>,
     /// First master tick at which Issue must arbitrate again for these inputs.
     irq_horizon: u64,
@@ -881,7 +893,7 @@ pub struct Sh7604 {
     target: Option<[Decoded; 2]>,
     fetch_sets: [cache::FetchSet; 64],
     decoded_ram: alloc::boxed::Box<[[Decoded; 2]]>,
-    dirty_code: [bool; 256],
+    code_lines: cache::CodeLines,
     config: Config,
     // Observations: neither feeds behaviour, so neither is saved or hashed.
     retired: u64,
@@ -934,6 +946,7 @@ impl Sh7604 {
             fold_coverage: FoldCoverage::default(),
             fetch_mask: None,
             fast_paths: true,
+            waits: None,
             retired: 0,
             last_interrupt: None,
             irq_horizon: 0,
@@ -948,7 +961,7 @@ impl Sh7604 {
             target: None,
             fetch_sets: [cache::FetchSet::EMPTY; 64],
             decoded_ram: alloc::vec![Decoded::pair(0); 1024].into_boxed_slice(),
-            dirty_code: [false; 256],
+            code_lines: cache::CodeLines::ZEROED,
             s: Scalars {
                 behaviour_rev: crate::revision::BEHAVIOUR_REV,
                 class_id: 2,
@@ -1145,17 +1158,26 @@ impl Sh7604 {
 
     /// Connect a cipher to the instruction path. This is wiring, so it is
     /// neither saved nor hashed: the board's identity has to cover the key.
-    /// The decoded copies of the cache array hold the array's own words, so
-    /// a masked processor always takes the exact path.
+    /// The array keeps the words as they arrive, for the data reads of a
+    /// cached line. Its decoded copies and the instruction latches hold the
+    /// words that the decoder receives. What was decoded with the previous
+    /// mask is dropped here.
     pub fn set_fetch_mask(&mut self, mask: Option<FetchMask>) {
+        self.invalidate_calendar();
+        self.irq_horizon = 0;
         self.fetch_mask = mask;
-        if mask.is_some() {
-            self.set_fast_paths(false);
+        self.code_lines.connect(mask.is_some());
+        for fetch in &mut self.fetch_sets {
+            fetch.forget_touch();
         }
     }
 
+    #[inline]
+    pub(crate) fn fetch_masked(&self) -> bool {
+        self.fetch_mask.is_some()
+    }
+
     pub fn set_fast_paths(&mut self, enabled: bool) {
-        let enabled = enabled && self.fetch_mask.is_none();
         if self.fast_paths != enabled {
             self.invalidate_calendar();
             self.fast_paths = enabled;
@@ -1883,7 +1905,7 @@ impl Sh7604 {
                 // predecode, so the set cannot retain a recent fetch hint.
                 self.fetch_sets[CacheControl::set(addr)].forget_touch();
                 if writing {
-                    cache::put(&mut self.dirty_code, &mut self.data, index, size, op.data);
+                    cache::put(&mut self.code_lines, &mut self.data, index, size, op.data);
                 }
                 Some(cache::get(&self.data, index, size))
             }
@@ -2061,7 +2083,7 @@ impl Sh7604 {
                 // The store lookup in access dropped the set hint. No drain
                 // or fetch runs while this write-through request is pending.
                 cache::put(
-                    &mut self.dirty_code,
+                    &mut self.code_lines,
                     &mut self.data,
                     cache::index(way, req.addr),
                     req.size,
@@ -2088,7 +2110,7 @@ impl Sh7604 {
                 });
             }
             cache::put(
-                &mut self.dirty_code,
+                &mut self.code_lines,
                 &mut self.data,
                 index,
                 Size::Long,
@@ -2132,7 +2154,8 @@ impl Sh7604 {
             self.observe_fetch(bus);
         }
         if decoded_fill {
-            self.complete_fetch(value, Some(Decoded::pair(value)));
+            let code = self.unmask_fetch(value);
+            self.complete_fetch(code, Some(Decoded::pair(code)));
         } else {
             self.complete(value);
         }
@@ -2235,15 +2258,15 @@ impl Sh7604 {
     }
     #[inline]
     fn unmask_fetch(&self, value: u32) -> u32 {
-        let Some(FetchMask { key, word }) = self.fetch_mask else {
+        let Some(mask) = self.fetch_mask else {
             return value;
         };
-        let mask = u32::from(word(key, self.s.fetch_addr & !3));
+        let mask = mask.pair(self.s.fetch_addr);
         value
             ^ if self.s.fetch_pair {
-                mask * 0x1_0001
-            } else {
                 mask
+            } else {
+                mask & 0xffff
             }
     }
     fn complete_fetch(&mut self, value: u32, pair: Option<[Decoded; 2]>) {
@@ -2536,6 +2559,9 @@ impl Master<ProcessorTime> for Sh7604 {
         inputs: &Inputs,
         mut limit: Limit,
     ) -> Stop {
+        if let Some(waits) = &mut self.waits {
+            waits.restart();
+        }
         if !self.fast_paths || !self.pins_match(inputs) {
             self.irq_horizon = 0;
             if limit.steps != 0 {
@@ -2937,15 +2963,19 @@ impl Sh7604 {
     fn prime_fetch(&mut self, addr: u32, set: usize) -> Option<usize> {
         let way = self.fetch_sets[set].touch(&mut self.s.cache, addr)?;
         let index = cache::index(way, addr & !3);
-        if core::mem::take(&mut self.dirty_code[index / 16]) {
+        if self.code_lines.claim(index, addr) {
             #[cfg(feature = "fold-coverage")]
             {
                 self.fold_coverage.decoded_lines += 1;
             }
             let start = index & !15;
-            for offset in (0..16).step_by(4) {
-                let index = start + offset;
-                self.decoded_ram[index / 4] = Decoded::pair(cache::fetch_pair(&self.data, index));
+            for offset in (0..16_u32).step_by(4) {
+                let index = start + offset as usize;
+                let mut code = cache::fetch_pair(&self.data, index);
+                if let Some(mask) = self.fetch_mask {
+                    code ^= mask.pair((addr & !15) | offset);
+                }
+                self.decoded_ram[index / 4] = Decoded::pair(code);
             }
         }
         Some(index)
@@ -3007,7 +3037,9 @@ impl Sh7604 {
         } else if decoded.can_drain {
             self.drain_loads(bus, until, steps, decoded)
         } else {
-            self.drain_branches(bus, until, steps, decoded)
+            let from = self.s.regs.pc;
+            let left = self.drain_branches(bus, until, steps, decoded);
+            self.after_branch(bus, until, left, from)
         }
     }
 
@@ -3066,10 +3098,9 @@ impl Sh7604 {
                     self.s.stage = Stage::Prefetch;
                     break at;
                 };
-                let value = cache::fetch_pair(&self.data, index);
                 let pair = self.decoded_ram[index / 4];
                 self.s.fetch_pair = true;
-                self.latch_prefetch(value, Some(pair), 3);
+                self.latch_prefetch(Decoded::code(&pair), Some(pair), 3);
             }
             // The private IF hit issues no bus call. Charge is still at the
             // legal edge checked before Issue, and can move the bus bound.
@@ -3201,10 +3232,9 @@ impl Sh7604 {
                     self.s.stage = Stage::OperandFetch;
                     break (at, op);
                 };
-                let value = cache::fetch_pair(&self.data, index);
                 let pair = self.decoded_ram[index / 4];
                 self.s.fetch_pair = true;
-                self.latch_prefetch(value, Some(pair), 3);
+                self.latch_prefetch(Decoded::code(&pair), Some(pair), 3);
             }
             // Even a shared EX spends the OperandLead budget step.
             if !shared_ex {
@@ -3439,11 +3469,8 @@ impl Sh7604 {
                     return Ok(steps);
                 };
                 self.s.fetch_pair = true;
-                self.latch_prefetch(
-                    cache::fetch_pair(&self.data, index),
-                    Some(self.decoded_ram[index / 4]),
-                    3,
-                );
+                let pair = self.decoded_ram[index / 4];
+                self.latch_prefetch(Decoded::code(&pair), Some(pair), 3);
             }
             self.s.stage = Stage::Operand;
             if shared.is_none() {
@@ -3501,7 +3528,7 @@ impl Sh7604 {
             }
             if let Some(way) = way {
                 // Invalidate before posting: no cached IF may reuse this
-                // set's LRU hint or skip rebuilding its dirty predecode.
+                // set's LRU hint or skip rebuilding its stale predecode.
                 s.cache.touch(addr, way);
                 self.fetch_sets[CacheControl::set(addr)].forget_touch();
             }
@@ -3533,7 +3560,7 @@ impl Sh7604 {
                 // Done returns within this call, so the latched hit way
                 // is still current. Deferred results use result's lookup.
                 cache::put(
-                    &mut self.dirty_code,
+                    &mut self.code_lines,
                     &mut self.data,
                     cache::index(way, addr),
                     op.size,
@@ -3589,7 +3616,11 @@ impl Sh7604 {
             #[cfg(feature = "phase-measurement")]
             bus.phase_step(at);
             steps -= 1;
-            if steps <= 1 || s.now >= bound.min(self.irq_horizon) || after & 1 != 0 {
+            if slot.is_some() {
+                // The branch before this slot can close a wait loop.
+                steps = self.after_branch(bus, until, steps, pc.wrapping_sub(2));
+            }
+            if steps <= 1 || self.s.now >= bound.min(self.irq_horizon) || after & 1 != 0 {
                 return Ok(steps);
             }
             if !self.select_idle_queue() {
@@ -3743,8 +3774,9 @@ impl Sh7604 {
                     return steps;
                 };
                 self.s.fetch_pair = true;
-                self.s.target_pair = Some(cache::fetch_pair(&self.data, index));
-                self.target = Some(self.decoded_ram[index / 4]);
+                let pair = self.decoded_ram[index / 4];
+                self.s.target_pair = Some(Decoded::code(&pair));
+                self.target = Some(pair);
                 #[cfg(feature = "fold-coverage")]
                 {
                     self.fold_coverage.drained_targets += 1;
@@ -3900,9 +3932,9 @@ impl Sh7604 {
         let Some(index) = self.cached_fetch_index(addr) else {
             return false;
         };
-        let value = cache::fetch_pair(&self.data, index);
+        let pair = self.decoded_ram[index / 4];
         self.s.fetch_pair = true;
-        self.complete_fetch(value, Some(self.decoded_ram[index / 4]));
+        self.complete_fetch(Decoded::code(&pair), Some(pair));
         true
     }
 
@@ -4029,8 +4061,9 @@ impl Sh7604 {
             .then(|| self.cached_fetch_index(addr))
             .flatten()
         {
-            let value = cache::fetch_pair(&self.data, index);
             if B::OBSERVED {
+                // The array holds the word as it arrived, mask or no mask.
+                let value = cache::fetch_pair(&self.data, index);
                 bus.sh2_origin(self.config.master, || Sh2Origin::Array {
                     address: addr & !3,
                     index,
@@ -4041,7 +4074,8 @@ impl Sh7604 {
                 });
                 self.observe_fetch(bus);
             }
-            self.complete_fetch(value, Some(self.decoded_ram[index / 4]));
+            let decoded = self.decoded_ram[index / 4];
+            self.complete_fetch(Decoded::code(&decoded), Some(decoded));
         } else {
             self.access(
                 bus,
@@ -4837,7 +4871,7 @@ impl Stateful for Sh7604 {
         // Host writes to this cache (including state restore) happen outside
         // the drain and drop predecode and recent-way hints together.
         f(&mut self.data);
-        self.dirty_code.fill(true);
+        self.code_lines.forget_all();
         for fetch in &mut self.fetch_sets {
             fetch.forget_touch();
         }
@@ -5047,7 +5081,7 @@ mod drain_latches {
         let set = cache::CacheControl::set(addr);
         cpu.fetch_sets[set].sync(&cpu.s.cache, set);
         let index = cache::index(way, addr);
-        cache::put(&mut cpu.dirty_code, &mut cpu.data, index, Size::Long, pair);
+        cache::put(&mut cpu.code_lines, &mut cpu.data, index, Size::Long, pair);
         way
     }
 
