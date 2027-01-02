@@ -413,7 +413,9 @@ impl ArcadeSession {
     }
 
     /// Gives the save set the confirmed flash writes that still wait for
-    /// their copy. Does nothing at a cut that is not confirmed.
+    /// their copy. Every load and rewind starts here, because the writes are in
+    /// the machine that it replaces. Does nothing at a cut that is not
+    /// confirmed, so the way back from run-ahead makes no copy.
     pub fn settle_saves(&mut self) {
         if self.simms.waits && !self.simms.ahead {
             self.simms.rest = 0;
@@ -708,10 +710,6 @@ impl CoreSession for ArcadeSession {
         let StateSource::Bytes(bytes) = src else {
             return Err(StateError::Unsupported);
         };
-        // The load compares its media with the last confirmed ones.
-        if ctx != StateContext::SameInstance {
-            self.settle_saves();
-        }
         self.load_bytes(ctx, bytes)
     }
 

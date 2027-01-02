@@ -684,6 +684,42 @@ fn cps3_speculation_does_not_confirm_a_cabinet_cartridge_or_flash_write() {
     );
 }
 
+/// The write is only in the machine while it waits for its copy, and a rewind
+/// or a load of an older cut replaces that machine.
+#[test]
+fn cps3_waiting_flash_writes_survive_the_way_back() {
+    for rewinds in [true, false] {
+        let mut session = cps3_session();
+        assert!(session.configure_rewind(512 << 20, 10));
+        // The program has started and has not reached its flash write.
+        session.advance(Time::arcade(64)).unwrap();
+        let older = session.save_bytes(StateContext::SameInstance).unwrap();
+        session.capture_rewind().unwrap();
+        session.simms.rest = 4;
+        run(&mut session, 1);
+        session.capture_rewind().unwrap();
+        assert!(session.simms.waits);
+        assert_eq!(session.saves().image(CPS3_SIMMS).unwrap().len(), 8);
+
+        if rewinds {
+            session.rewind(1).unwrap();
+        } else {
+            session
+                .load_state(StateContext::SameInstance, StateSource::Bytes(&older))
+                .unwrap();
+        }
+        assert_eq!(session.cut(), Time::arcade(64));
+        let ArcadeMachine::Cps3(board) = session.system.machine() else {
+            panic!("a CPS-3 cabinet");
+        };
+        assert_eq!(board.simms().len(), 8);
+        assert!(!session.simms.waits);
+        session.settle_saves();
+        let image = session.saves().image(CPS3_SIMMS).unwrap();
+        assert_eq!(image.last(), Some(&0xa5));
+    }
+}
+
 /// An installation writes flash in almost every frame, and one copy reads all
 /// of it. So the first write goes to the set at once and the next ones wait.
 #[test]
