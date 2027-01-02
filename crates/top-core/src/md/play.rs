@@ -7,6 +7,22 @@
 //! has one turn up to that fence. The driver owns the wake and the clock of
 //! the sleeper.
 //!
+//! # Proved fast path for the source words of a VDP bus DMA
+//!
+//! The model gives each source word a request, a grant and a beat of the
+//! main bus, each on an edge of its own (`Dma::post`, `scheduler`). While
+//! the VDP holds that bus, no master can write the source or move its map.
+//! `Chips::start_dma_burst` then reads up to 256 words of work RAM or
+//! linear ROM at once, and the slots take them at the times of the model
+//! (`Dma::serve`). The burst ends before the cut, the next host effect, the
+//! next interrupt point of the raster and the slot that frees the bus, so
+//! no state holds one. A converter, the SVP, a light gun, a debugger
+//! tool, strict mode, an open wait or a source of any other kind keeps
+//! the beats of the model. So do the compositions with an expansion
+//! (`Devices::DMA_BURSTS`) and `md-play-reference`, the switch that turns
+//! this off. `a_dma_that_takes_its_words_in_one_turn_matches_exact` and
+//! `a_dma_resumes_in_either_policy` compare it with the model.
+//!
 //! # Proved fast path for the native SVP board
 //!
 //! The DSP cannot drive CPU pins or touch CPU RAM. Between host effects
@@ -1461,6 +1477,7 @@ mod tests {
     extern crate std;
     use super::super::super::tests::support;
     use super::*;
+    use crate::md::chips::BURSTS_STARTED;
     use crate::{Board, Inspect, Play, RunOutcome, Silent, TableKind, Time};
     use core::cell::Cell;
     std::thread_local! { static HITS: Cell<[u64; 7]> = const { Cell::new([0; 7]) };
@@ -3110,6 +3127,42 @@ mod tests {
         rom[0xf0..0xf2].copy_from_slice(&[0x4e, 0x73]);
         rom
     }
+    /// Bus DMAs to CRAM, VSRAM and VRAM between two counts, with the first
+    /// access of the 68000 after each of them on the VDP. `source` is a word
+    /// address. With `stop` the Z80 has no bus during the DMAs.
+    fn dma_cartridge(source: u32, display: bool, stop: bool) -> alloc::vec::Vec<u8> {
+        const CONTROL: u32 = 0xc0_0004;
+        let [low, middle, high, _] = source.to_le_bytes().map(u16::from);
+        counting_cartridge(&SHARED_SOUND, |rom| {
+            if stop {
+                support::write(rom, 0xa1_1100, 0x100, true);
+                support::emit(rom, &[0x3039, 0x00a1, 0x1100, 0x0800, 8, 0x66f4]);
+            }
+            let mode = if display { 0x8174 } else { 0x8114 };
+            for word in [mode, 0x8c81, 0x8f02, 0x9400] {
+                support::write(rom, CONTROL, word, true);
+            }
+            for (length, command) in [
+                (64, [0xc000, 0x0080]),
+                (40, [0x4000, 0x0090]),
+                (120, [0x4000, 0x0080]),
+            ] {
+                let registers = [
+                    0x9300 | length,
+                    0x9500 | low,
+                    0x9600 | middle,
+                    0x9700 | high,
+                ];
+                for word in registers.into_iter().chain(command) {
+                    support::write(rom, CONTROL, word, true);
+                }
+                support::write(rom, 0xc0_0000, 0x0246, true);
+            }
+            if stop {
+                support::write(rom, 0xa1_1100, 0, true);
+            }
+        })
+    }
     fn play_agrees(rom: &[u8], cuts: impl Iterator<Item = u64>) -> crate::System<crate::Md> {
         let mut play = support::machine(Board::EARLY_NTSC, rom, 1);
         let mut exact = support::machine(Board::EARLY_NTSC, rom, 2);
@@ -3246,17 +3299,54 @@ mod tests {
         }
     }
 
+    /// The header of the cartridge, and work RAM where the source address
+    /// leaves its window of 128 KiB and returns to the counter.
+    const DMA_SOURCES: [u32; 2] = [0x100 / 2, 0xff_ffc0 / 2];
+
+    #[test]
+    fn a_dma_that_takes_its_words_in_one_turn_matches_exact() {
+        for (source, display, stop) in [
+            (DMA_SOURCES[0], true, false),
+            (DMA_SOURCES[1], false, false),
+            (DMA_SOURCES[1], true, true),
+            (DMA_SOURCES[0], false, true),
+        ] {
+            let rom = dma_cartridge(source, display, stop);
+            // Cuts inside each burst, and bursts as long as they get.
+            for (step, end) in [(1_009, 300_000), (97_001, 1_500_000)] {
+                BURSTS_STARTED.set(0);
+                play_agrees(&rom, (1..).map(|n| n * step).take_while(|&at| at < end));
+                let bursts = BURSTS_STARTED.get();
+                assert!(bursts > 8, "{source:x} {display} {stop} {step}: {bursts}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_dma_resumes_in_either_policy() {
+        for source in DMA_SOURCES {
+            resumes_in_either_policy(&dma_cartridge(source, true, false), |s| {
+                s.machine.sys.island.board.state.reservations[0].held_by(2)
+            });
+        }
+    }
+
     #[test]
     fn a_stopped_68000_resumes_in_either_policy() {
-        let rom = stopping_cartridge();
-        let mut source = support::machine(Board::EARLY_NTSC, &rom, 1);
-        let mut play = support::machine(Board::EARLY_NTSC, &rom, 2);
-        let mut exact = support::machine(Board::EARLY_NTSC, &rom, 3);
+        resumes_in_either_policy(&stopping_cartridge(), |s| {
+            s.machine.sys.island.board.state.mode[0] == Mode::Dormant
+        });
+    }
+
+    fn resumes_in_either_policy(rom: &[u8], sleeps: impl Fn(&crate::System<crate::Md>) -> bool) {
+        let mut source = support::machine(Board::EARLY_NTSC, rom, 1);
+        let mut play = support::machine(Board::EARLY_NTSC, rom, 2);
+        let mut exact = support::machine(Board::EARLY_NTSC, rom, 3);
         let mut reference = Inspect::trace(Silent, TableKind::Exact);
         let mut asleep = 0;
         for cut in (700_000..1_100_000).step_by(33_331) {
             captured(&mut source, &mut Play, Time::md(cut));
-            asleep += u32::from(source.machine.sys.island.board.state.mode[0] == Mode::Dormant);
+            asleep += u32::from(sleeps(&source));
             let mut saved = source.slot();
             source.save(&mut saved).unwrap();
             play.load(&mut saved).unwrap();
@@ -3269,7 +3359,7 @@ mod tests {
             );
             assert_eq!(hash(&mut play), hash(&mut exact), "state after {cut}");
         }
-        assert!(asleep > 2, "cuts inside a stop: {asleep}");
+        assert!(asleep > 2, "cuts while a CPU sleeps or waits: {asleep}");
     }
     fn device_cartridge() -> alloc::vec::Vec<u8> {
         let mut rom = support::header();

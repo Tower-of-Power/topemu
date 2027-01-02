@@ -1473,6 +1473,7 @@ impl Ports {
                 let dot = self.dot_with_mux::<MUX, _>(plan, hack, &mut (), |address| {
                     sink.source(address, next)
                 })?;
+                sink.sustain(next, || self.next_fast_dma_source());
                 if S::BACKDROP {
                     sink.backdrop(self.ld_backdrop(dot.code));
                 }
@@ -1553,6 +1554,7 @@ impl Ports {
             }
             let plan = plan.as_ref().map_err(|e| *e)?;
             let dot = self.dot(plan, hack, &mut (), |address| sink.source(address, next))?;
+            sink.sustain(next, || self.next_fast_dma_source());
             if S::BACKDROP {
                 sink.backdrop(self.ld_backdrop(dot.code));
             }
@@ -1739,9 +1741,9 @@ impl Ports {
                     self.scan(cap, &mut ());
                 }
                 self.fetch_slot::<false, _>(slot, width, op.column, op.access, &mut ())?;
-                self.service_bus_slot(op.access, |addr| {
-                    sink.source(addr, at.saturating_add(i as u64 * u64::from(period)))
-                });
+                let time = at.saturating_add(i as u64 * u64::from(period));
+                self.service_bus_slot(op.access, |addr| sink.source(addr, time));
+                sink.sustain(time, || self.next_fast_dma_source());
             }
             // Tail sprite pattern fetches and shifts share the same buffer.
             if h < PICTURE_START + plan.timing.width + 14
@@ -1899,6 +1901,7 @@ impl Ports {
                     let access = program[usize::from(slot)].access;
                     self.fetch_slot::<false, _>(slot, width, self.line_schedule, access, &mut ())?;
                     self.service_bus_slot(access, |addr| sink.source(addr, time));
+                    sink.sustain(time, || self.next_fast_dma_source());
                 }
                 if pixels {
                     *code = self.pixel::<MUX>(plan);
@@ -2951,6 +2954,11 @@ pub trait DotSink {
     fn wants_md_transparency(&self) -> bool {
         false
     }
+    /// Called after the slot of the dot at `at`. `next` gives the source
+    /// address of a bus DMA whose one-slot destination can take another word
+    /// at once. A sink that answers a source request inside this call posts
+    /// that next request here.
+    fn sustain(&mut self, _at: u64, _next: impl FnOnce() -> Option<u32>) {}
     /// Opt in only when interior raster ticks have no independent observers.
     const SPANS: bool = false;
     /// PAC-only winner track, emitted in code order even for direct groups.

@@ -1979,6 +1979,7 @@ impl Stateful for MdMachine {
         self.chips.av.expansion_audio = s.expansion_audio;
         self.chips.console.timing.seed_fm_history(s.fm.slot);
         self.chips.console.error = None;
+        self.chips.console.forget_burst();
         self.chips.av.pending_cd_audio.clear();
         self.chips.av.pwm_events.clear();
         self.chips.av.audible_filter.unseed();
