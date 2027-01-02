@@ -57,6 +57,32 @@ for cross-port comparisons, and address any session by handle or alias via the
 `session` argument (or switch the default with `session.select`). Saves are
 discarded unless `base_dir` is given.
 
+### Execution profile
+
+A system that has more than one execution profile takes
+`execution_profile.<system>` in `options`, for example
+`"options":{"execution_profile.sega.32x":"fast"}`. A launch that names no
+profile uses the settings file, or `exact` without one.
+
+| Value | Name in the interface | Systems |
+| --- | --- | --- |
+| `exact` | Accurate | All |
+| `play` | Balanced | `sega.dc`, and the boards of `arcade` that have it |
+| `fast` | Fastest | `sega.32x`, `sega.32xcd`, `atari.jaguar`, `atari.jaguarcd`, `3do.tdo` |
+
+The names of the interface are not values. The server refuses a value that the
+game does not offer, and the key of another system. It also refuses the old keys
+`jag_execution_profile`, `tdo_execution` and `32xcd_profile`. The message gives
+the key and the values that the game takes. A profile in the call wins over the
+one that the settings file has for the game.
+
+A settings file is not refused. A stored value that the game does not offer
+opens it in `exact`.
+
+The replies of `session.load_rom`, `session.open` and `session.info` have
+`execution_profile`, the profile that runs. Hosted cores, native ports and MAME
+have no profiles, so their replies do not have the field.
+
 ## Hosted libretro cores
 
 Run only trusted libraries. They execute inside the server with its permissions.
