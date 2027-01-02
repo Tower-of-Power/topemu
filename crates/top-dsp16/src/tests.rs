@@ -459,8 +459,8 @@ fn port_program() -> Program {
         code.extend(std::iter::repeat_n(NOP, usize::from(round * 7 % 11)));
         // A strobe on top of another, then the flags and the input.
         code.extend([0x61d1 + ((round & 2) << 3), 0x61c1, 0x61a1]);
-        // A loop with room for a whole word at the slowest clock.
-        code.extend([0x7180 | 110, NOP, NOP, NOP]);
+        // 110 turns of three words: a whole word at the slowest clock.
+        code.extend([0x71ee, NOP, NOP, NOP]);
     }
     code.push(5);
     rom(&code)
@@ -483,7 +483,7 @@ fn the_countdown_gives_the_same_pins_and_state_as_every_clock() {
             log.irq = cycle % 523 < 9;
             log.input = SerialInput {
                 data: noise & 1 != 0,
-                rising: [external && noise & 6 == 0, external && noise & 24 == 0],
+                rising: [external && noise & 6 == 0, external && noise & 0x18 == 0],
                 load: [noise & 32 != 0, noise & 64 != 0],
             };
         }
