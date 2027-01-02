@@ -243,6 +243,19 @@ pub(crate) fn put(code: &mut CodeLines, data: &mut MemBlock, index: usize, size:
     code.lines[(index & RAM_MASK) / 16] = CodeLines::STALE;
 }
 
+/// The line of `addr` in `way`, filled from memory.
+pub(crate) fn put_line(
+    code: &mut CodeLines,
+    data: &mut MemBlock,
+    way: usize,
+    addr: u32,
+    line: &[u8; 16],
+) {
+    let base = index(way, addr & !15);
+    let _ = data.write(base, line);
+    code.lines[base / 16] = CodeLines::STALE;
+}
+
 // Play follows the pinned interpreter's address-array representation. Keep
 // the shared physical tags in Tower's format (valid at bit 2).
 impl CacheControl {
@@ -279,6 +292,14 @@ impl CacheControl {
             .position(|&(mask, value)| lru & mask == value)
             .unwrap_or(3);
         if self.ccr & 8 != 0 { way | 2 } else { way }
+    }
+
+    /// The way that a missing read replaces, unless CCR inhibits it.
+    /// `pc` tells an instruction fetch from an operand.
+    #[inline]
+    pub(crate) fn play_replaces(&self, addr: u32, pc: u32) -> Option<usize> {
+        let inhibit = if addr == pc { 2 } else { 4 };
+        (self.ccr & inhibit == 0).then(|| self.play_victim(addr))
     }
 
     pub(crate) fn play_fill(&mut self, addr: u32, way: usize) {
