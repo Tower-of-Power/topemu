@@ -400,6 +400,37 @@ fn reset_restarts_both_processors_and_keeps_memory_and_time() {
 }
 
 #[test]
+fn a_section_without_roms_is_silent_and_only_keeps_the_time() {
+    // The programs of a working section, which must not run.
+    let empty = || Sound::new(ROOT, Profile::Empty, player()).unwrap();
+    let mut live = synced(empty());
+    for ticks in [30_000, 7, INT_TICKS] {
+        live.sys.command(0x5a);
+        assert!(run(&mut live.sys, ticks).is_empty());
+        assert!(!live.sys.waiting());
+        assert_eq!(live.sys.samples(), [0, 0]);
+    }
+    live.sys.reset();
+    assert_eq!(live.sys.tick(), INT_TICKS + 30_007);
+    assert!(live.sys.ram.bytes().iter().all(|&byte| byte == 0));
+
+    let saved = snapshot(&mut live);
+    let mut copy = synced(empty());
+    let mut scratch = Scratch::new(copy.sys.scalars());
+    decode(&mut copy, Form::Positional, &saved, &mut scratch).unwrap();
+    assert_eq!(snapshot(&mut copy), saved);
+
+    let good = live.sys.scalars();
+    let changes: [fn(&mut Registers); 3] = [|r| r.latch = 1, |r| r.bank = 1, |r| r.nmi_edges = 1];
+    for (i, change) in changes.iter().enumerate() {
+        let mut bad = good;
+        change(&mut bad.board);
+        let result = Sound::validate(&bad, live.sys.config());
+        assert_eq!(result, Err(StateError::InvalidScalar), "{i}");
+    }
+}
+
+#[test]
 fn impossible_states_are_refused() {
     let mut s = sound(player());
     run(&mut s, 1);

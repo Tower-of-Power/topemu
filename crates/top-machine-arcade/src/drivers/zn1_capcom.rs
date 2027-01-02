@@ -3,8 +3,9 @@
 //! board on it.
 //!
 //! # Used in
-//! Battle Arena Toshinden 2 in its five editions. Star Gladiator and Gallop
-//! Racer stand on the same motherboard and are not connected yet.
+//! Battle Arena Toshinden 2 in its five editions, Star Gladiator and Gallop
+//! Racer in two each. Street Fighter EX needs a motherboard with more video
+//! memory and is not connected.
 //!
 //! # Overview
 //! The motherboard is a `PlayStation` with 4 MiB of RAM, without a disc drive
@@ -71,6 +72,12 @@
 //!     sound section at 1.0. Single-source \[3].
 //! 11. The panel switches belong to the launch. Switch 2 starts the test mode
 //!     of the BIOS. Single-source \[4].
+//! 12. The kick connector starts with button 4 in a cabinet of six buttons
+//!     and with button 3 in one of four. Gallop Racer has one player, two
+//!     buttons and one coin slot, and nothing on that connector.
+//!     Single-source \[4].
+//! 13. Gallop Racer has empty ROM sockets in its sound section. The section
+//!     stays in reset and is silent. Single-source \[5].
 //!
 //! # Known unknowns
 //! U-6000 covers the serial routing and the controller, U-6002 the sound
@@ -83,7 +90,8 @@
 //! - \[1] `:85–127` and `:653–680`.
 //! - \[2] `:604–651`.
 //! - \[3] `:120–121` and `:599–601`.
-//! - \[4] `:2933–3009` and `:3127–3151`.
+//! - \[4] `:2933–3009` and `:3127–3203`.
+//! - \[5] `:673–694`.
 //! - `docs/research/psx-arcade/README.md` §5.
 
 mod endpoint;
@@ -232,6 +240,10 @@ pub const TS2U: GameDef = game(&sets::TS2U);
 pub const TS2UA: GameDef = game(&sets::TS2UA);
 pub const TS2J: GameDef = game(&sets::TS2J);
 pub const TS2JA: GameDef = game(&sets::TS2JA);
+pub const STARGLAD: GameDef = game(&sets::STARGLAD);
+pub const STARGLADJ: GameDef = game(&sets::STARGLADJ);
+pub const GLPRACR: GameDef = game(&sets::GLPRACR);
+pub const GLPRACRJ: GameDef = game(&sets::GLPRACRJ);
 
 /// A synthetic cabinet for tests without media. See [`sets::DIAGNOSTIC`].
 pub const DIAGNOSTIC: GameDef = GameDef {
@@ -239,6 +251,64 @@ pub const DIAGNOSTIC: GameDef = GameDef {
     driver: &DRIVER,
     set: &sets::DIAGNOSTIC,
 };
+
+/// Contacts of one player on the kick connector, D2..0.
+const KICKS: u16 = 7;
+
+/// What the harness of a cabinet has wires for (note 12).
+#[derive(Clone, Copy, Debug)]
+struct Harness {
+    players: usize,
+    /// Player bits of the buttons.
+    buttons: u16,
+    /// Player bit of the first button on the kick connector. Those before it
+    /// are on the motherboard.
+    kick: u16,
+    coins: u8,
+}
+
+impl Harness {
+    const fn of(panel: sets::Panel) -> Self {
+        const BOTH: u8 = Switch::COIN1 | Switch::COIN2;
+        let (players, buttons, kick, coins) = match panel {
+            sets::Panel::SixButtons => (2, Player::BUTTONS, 0x080, BOTH),
+            sets::Panel::FourButtons => (2, 0x0f0, 0x040, BOTH),
+            sets::Panel::OnePlayer => (1, 0x030, 0x040, Switch::COIN1),
+        };
+        Self {
+            players,
+            buttons,
+            kick,
+            coins,
+        }
+    }
+
+    /// The part of the input that reaches the boards.
+    fn wired(&self, held: CabinetInput) -> CabinetInput {
+        const STICK: u16 = Player::UP | Player::DOWN | Player::LEFT | Player::RIGHT;
+        let mut wired = CabinetInput::IDLE;
+        let players = wired.players.iter_mut().zip(held.players);
+        for (to, from) in players.take(self.players) {
+            to.bits = from.bits & (STICK | self.buttons | Player::START);
+        }
+        wired.switches.bits = held.switches.bits & (Switch::TEST | Switch::SERVICE1 | self.coins);
+        wired
+    }
+}
+
+/// The harness and the sound section of a game. The synthetic cabinet is not
+/// in the catalogue and has everything.
+fn cabinet_of(game: &GameDef) -> (Harness, Profile) {
+    let listed = sets::GAMES
+        .iter()
+        .find(|known| known.set.set_name == game.set.set_name);
+    let (panel, profile) = match listed {
+        Some(known) if known.sound => (known.panel, Profile::Original),
+        Some(known) => (known.panel, Profile::Empty),
+        None => (sets::Panel::SixButtons, Profile::Synthetic),
+    };
+    (Harness::of(panel), profile)
+}
 
 /// Contacts of one player on the motherboard.
 const KEYS: [(u16, u8); 7] = [
@@ -250,24 +320,12 @@ const KEYS: [(u16, u8); 7] = [
     (0x020, 0x20),
     (0x040, 0x40),
 ];
-/// Buttons 4 to 6 of a player are D2..0 of the kicks.
-const KICKS: u16 = 7;
 const SERVICE: [(u8, u8); 2] = [(Switch::TEST, 0x01), (Switch::SERVICE1, 0x02)];
 const COINS: [(u8, u8); 2] = [(Switch::COIN1, 0x10), (Switch::COIN2, 0x20)];
 
-/// What the harness of the cabinet has a wire for.
-fn wired(held: CabinetInput) -> CabinetInput {
-    let mut wired = CabinetInput::IDLE;
-    for (to, from) in wired.players.iter_mut().zip(held.players).take(2) {
-        to.bits = from.bits;
-    }
-    wired.switches.bits =
-        held.switches.bits & (Switch::TEST | Switch::SERVICE1 | Switch::COIN1 | Switch::COIN2);
-    wired
-}
-
-/// The closed contacts on the motherboard and on the game board.
-fn contacts(held: CabinetInput, panel: Panel) -> (motherboard::Cabinet, Kicks) {
+/// The closed contacts on the motherboard and on the game board, for an input
+/// that [`Harness::wired`] gave.
+fn contacts(harness: &Harness, held: CabinetInput, panel: Panel) -> (motherboard::Cabinet, Kicks) {
     let closed = |rows: &[(u8, u8)]| {
         rows.iter()
             .filter(|(switch, _)| held.switches.bits & switch != 0)
@@ -282,7 +340,7 @@ fn contacts(held: CabinetInput, panel: Panel) -> (motherboard::Cabinet, Kicks) {
     let mut kicks = Kicks::default();
     for (index, player) in held.players.iter().take(2).enumerate() {
         for (bit, contact) in KEYS {
-            if player.bits & bit != 0 {
+            if bit < harness.kick && player.bits & bit != 0 {
                 cabinet.players[index] |= contact;
             }
         }
@@ -290,7 +348,8 @@ fn contacts(held: CabinetInput, panel: Panel) -> (motherboard::Cabinet, Kicks) {
             cabinet.system |= 1 << index;
         }
         // The comparison connects the kicks to both boards.
-        let pressed = (player.bits >> 7 & KICKS) as u8;
+        let from_kick = (player.bits & Player::BUTTONS) / harness.kick;
+        let pressed = (from_kick & KICKS) as u8;
         cabinet.players[index + 2] = pressed << 4;
         kicks.0[index] = pressed;
     }
@@ -334,6 +393,7 @@ impl Coprocessor for Geometry {
 pub struct Cabinet {
     pub(crate) params: Parameters,
     pub(crate) game: &'static GameDef,
+    harness: Harness,
     held: CabinetInput,
     cpu: Cpu,
     geometry: Geometry,
@@ -371,14 +431,10 @@ impl Cabinet {
             Some(bytes) => bytes.try_into().map_err(|_| StateError::InvalidScalar)?,
             None => &[0xff; EEPROM_LEN],
         };
-        let synthetic = game.set.set_name == DIAGNOSTIC.set.set_name;
+        let (harness, profile) = cabinet_of(game);
         let sound = Sound::new(
             state::SOUND_ROOT,
-            if synthetic {
-                Profile::Synthetic
-            } else {
-                Profile::Original
-            },
+            profile,
             Regions {
                 program: get(RegionId::AudioCpu)?.into(),
                 samples: get(RegionId::Samples)?.into(),
@@ -387,13 +443,14 @@ impl Cabinet {
         )
         .map_err(|_| StateError::Identity)?;
         let config = Config {
+            harness,
             sound: *sound.config(),
         };
         let panel = Panel {
             switches: dips & 0x0f,
             ..Panel::default()
         };
-        let (contacts, kicks) = contacts(CabinetInput::IDLE, panel);
+        let (contacts, kicks) = contacts(&harness, CabinetInput::IDLE, panel);
         let boards = Boards {
             fittings: Fittings {
                 memories: Memories {
@@ -428,6 +485,7 @@ impl Cabinet {
                 DriverConfig::Zn1Capcom(config),
             ),
             game,
+            harness,
             held: CabinetInput::IDLE,
             cpu: Cpu::new(),
             geometry: Geometry(Gte::new()),
@@ -461,9 +519,10 @@ impl Cabinet {
     }
 
     pub(crate) fn set_inputs(&mut self, held: CabinetInput) {
-        self.held = wired(held);
+        self.held = self.harness.wired(held);
         let boards = &mut self.board.endpoint;
-        (boards.contacts, boards.kicks) = contacts(self.held, boards.contacts.panel);
+        let panel = boards.contacts.panel;
+        (boards.contacts, boards.kicks) = contacts(&self.harness, self.held, panel);
     }
 
     pub(crate) fn reset(&mut self) {

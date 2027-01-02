@@ -196,6 +196,7 @@ fn an_eeprom_write_cannot_end_later_than_one_that_starts_now() {
     let cabinet = cabinet(&system);
     let now = cabinet.board.edge();
     let config = Config {
+        harness: cabinet.harness,
         sound: *cabinet.board.endpoint.sound.config(),
     };
     let cut = Time::arcade(FIELD);
@@ -245,6 +246,40 @@ fn the_eeprom_is_kept_and_has_one_length() {
         assert!(start(&regions, OFF, Some(&kept)).is_err(), "{length}");
     }
     assert!(start(&regions, 0x10, None).is_err());
+}
+
+#[test]
+fn each_game_connects_its_own_controls() {
+    let mut all = CabinetInput::IDLE;
+    for player in &mut all.players {
+        player.bits = Player::MASK;
+    }
+    all.switches.bits = 0xff;
+    // Ports of the four players, service, system, and the kicks.
+    let cases = [
+        (TS2, [0x7f, 0x7f, 0x70, 0x70], 0x33, [7, 7]),
+        (STARGLAD, [0x3f, 0x3f, 0x30, 0x30], 0x33, [3, 3]),
+        (STARGLADJ, [0x3f, 0x3f, 0x30, 0x30], 0x33, [3, 3]),
+        (GLPRACR, [0x3f, 0, 0, 0], 0x11, [0, 0]),
+        (GLPRACRJ, [0x3f, 0, 0, 0], 0x11, [0, 0]),
+    ];
+    for (game, players, system, expected) in cases {
+        let (harness, profile) = cabinet_of(&game);
+        let held = harness.wired(all);
+        assert!(harness.wired(held) == held, "{}", game.title);
+        let (cabinet, kicks) = contacts(&harness, held, Panel::default());
+        assert_eq!(cabinet.players, players, "{}", game.title);
+        assert_eq!([cabinet.service, cabinet.system], [3, system]);
+        assert_eq!(kicks.0, expected, "{}", game.title);
+        let silent = game.title.starts_with("Gallop");
+        assert_eq!(profile == Profile::Empty, silent, "{}", game.title);
+    }
+    // Button 3 is the first kick of a cabinet with four buttons.
+    let (harness, _) = cabinet_of(&STARGLAD);
+    let mut third = CabinetInput::IDLE;
+    third.players[0].bits = 0x040;
+    let (cabinet, kicks) = contacts(&harness, harness.wired(third), Panel::default());
+    assert_eq!((cabinet.players, kicks.0), ([0, 0, 0x10, 0], [1, 0]));
 }
 
 #[test]
