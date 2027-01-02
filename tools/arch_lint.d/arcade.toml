@@ -5,3 +5,6 @@ Debuggable = "debugger view of a board, opened by the session"
 Debuggable = "debugger edit, once per edit of the user"
 [inspect_observers]
 ArcadeObserver = ["crates/top-session/src/arcade/debug.rs"]
+
+[single_view_sinks."crates/top-machine-arcade/src/drivers/zn1_capcom/picture.rs"]
+Lines = "one monitor picture"

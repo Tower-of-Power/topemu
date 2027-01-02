@@ -37,8 +37,8 @@ use top_host_api::{
 use top_session::{
     ArcadeSession, PauseHandle,
     arcade::{
-        BANK_KEYS, CART_SERIAL, EEPROM, FREE_WHEEL, JOYSTICK, MIE_EEPROM, WHEEL, YOKE,
-        board_options, cabinet_options, cabinet_save,
+        BANK_KEYS, CART_SERIAL, EEPROM, FREE_WHEEL, JOYSTICK, MIE_EEPROM, POLICE_CAR, STICK, WHEEL,
+        YOKE, board_options, cabinet_options, cabinet_save,
         devices::{self, ARCADE_CABINET, ARCADE_P1, ARCADE_P2, ARCADE_P3, ARCADE_P4, DRIVING},
         dip_options, option_schema,
     },
@@ -162,6 +162,18 @@ const NATIVE_PORTS: &[PortDecl] = &[
                 id: YOKE,
                 label: "Yoke",
                 controls: Some(&devices::YOKE),
+                keys: None,
+            },
+            DeviceDecl {
+                id: STICK,
+                label: "720 stick",
+                controls: Some(&devices::STICK),
+                keys: None,
+            },
+            DeviceDecl {
+                id: POLICE_CAR,
+                label: "APB panel",
+                controls: Some(&devices::POLICE_CAR),
                 keys: None,
             },
         ],
@@ -746,6 +758,15 @@ impl RuntimeSession for Console {
     fn take_save_store(&mut self) -> Option<SaveStore> {
         self.files.take()
     }
+
+    fn commit_durable(&mut self) -> io::Result<()> {
+        self.session.settle_saves();
+        Ok(())
+    }
+
+    fn finish_console(&mut self) -> io::Result<()> {
+        self.commit_durable()
+    }
 }
 
 #[cfg(test)]
@@ -1287,6 +1308,15 @@ mod tests {
             assert_eq!(options[5].key, "arcade_sprint_wrenches");
             assert_eq!(options[5].default, "3");
         }
+        for (set, key, default) in [
+            ("720gr1", "arcade_720_bonus_life", "3000"),
+            ("apbf", "arcade_apb_attract_lights", "on"),
+        ] {
+            let options = game_options(&crate::content_key::image(set.as_bytes()));
+            assert_eq!(options.len(), 8, "{set}");
+            assert_eq!(options[4].key, key);
+            assert_eq!(options[4].default, default);
+        }
         let folder = scratch.0.join("atarisy2_diag");
         std::fs::create_dir(&folder).unwrap();
         let programs = top_core::arcade::atarisy2::diagnostic_programs();
@@ -1500,7 +1530,7 @@ mod tests {
             let game = REGISTRY.game(name).unwrap();
             let rows = game_options(&crate::content_key::image(descriptor(game)));
             let rows: Vec<_> = rows.iter().map(|r| (&*r.key, &*r.default)).collect();
-            assert_eq!(rows, [("arcade_sw1", "15khz"), ("arcade_sw2", "off")]);
+            assert_eq!(rows, [("arcade_sw1", "31khz"), ("arcade_sw2", "off")]);
         }
         let scratch = Scratch::new();
         let folder = scratch.0.join("aw_diag");
@@ -1512,7 +1542,7 @@ mod tests {
         let row = RUNTIME.scan_set(&folder).unwrap();
         assert_eq!((row.set_name, row.board), ("aw_diag", "atomiswave"));
         let mut config = Config::default();
-        config.options.insert("arcade_sw1".into(), "31khz".into());
+        config.options.insert("arcade_sw1".into(), "15khz".into());
         let load = || {
             RUNTIME
                 .whole_set(&folder, &firmware, &config, false, None)
@@ -1531,7 +1561,7 @@ mod tests {
             .unwrap();
         assert_eq!(start.expected_save().unwrap().unwrap().1, 131_072);
         let mut session = start.session().unwrap();
-        assert_eq!(session.options().value("arcade_sw1"), Some("31khz"));
+        assert_eq!(session.options().value("arcade_sw1"), Some("15khz"));
         assert_eq!(session.options().value("arcade_sw2"), Some("off"));
     }
 

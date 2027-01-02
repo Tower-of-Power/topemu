@@ -208,7 +208,7 @@ fn worker(
         card,
     } = Base::read(target, config)?;
     let hash = games_index::rom_sha1(&bytes);
-    let entries = games_index::lookup(cache, family.key(), &hash)?;
+    let entries = games_index::lookup(cache, family.database(), &hash)?;
     if results
         .send(Update::List(hash.clone(), entries.clone()))
         .is_err()

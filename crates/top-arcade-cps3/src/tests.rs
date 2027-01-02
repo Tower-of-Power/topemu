@@ -11,6 +11,7 @@ use top_state::{
 };
 use top_time::Time;
 
+mod beats;
 mod cartridge;
 mod disc;
 mod display;

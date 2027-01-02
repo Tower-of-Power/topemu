@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Saved states, slots and rewind. A state file is the machine's own, with
-//! the label and thumbnail of a slot as session chunks.
+//! the label and thumbnail of a slot as session chunks. The optional last
+//! name is a method that runs before the machine goes to another cut.
 
 macro_rules! set_state {
-    ($session:ident,$machine:ident,$requirements:ident,$save:ident,$load:ident,$fingerprint:ident,$size:ident,$encode:ident,$decode:ident) => {
+    ($session:ident,$machine:ident,$requirements:ident,$save:ident,$load:ident,$fingerprint:ident,$size:ident,$encode:ident,$decode:ident $(,$leave:ident)?) => {
         use alloc::{sync::Arc, vec, vec::Vec};
 
         use sha2::{Digest, Sha256};
@@ -107,6 +108,7 @@ macro_rules! set_state {
                 context: StateContext,
                 bytes: &[u8],
             ) -> Result<(), StateError> {
+                $(self.$leave();)?
                 let mut scratch = self.system.state_scratch();
                 match context {
                     StateContext::File => {
@@ -200,6 +202,7 @@ macro_rules! set_state {
             /// # Errors
             /// The frame is not kept.
             pub fn rewind(&mut self, fields: usize) -> Result<(), StateError> {
+                $(self.$leave();)?
                 let history = self.history.as_mut().ok_or(StateError::Invalid)?;
                 let stored = history.rewind(&mut self.system, fields)?;
                 // A damaged picture loses only itself: the machine is right.

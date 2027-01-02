@@ -9,5 +9,6 @@ pub const SYSTEM: SystemDecl = SystemDecl {
     short: "PC Engine CD",
     mark: "PCCD",
     colour: Colour::Rgb(208, 148, 62),
+    database: "pcecd",
     ..SystemDecl::BASE
 };

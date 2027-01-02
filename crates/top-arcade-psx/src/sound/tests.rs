@@ -105,6 +105,65 @@ fn a_command_raises_one_edge_and_the_input_port_takes_it() {
 }
 
 #[test]
+fn a_command_inside_an_instruction_waits_for_its_end() {
+    // LD IX,0 has 14 clocks and four fetches or reads. The jump has 12.
+    let mut r = player();
+    r.program[6..12].copy_from_slice(&[0xdd, 0x21, 0, 0, 0x18, 0xfa]);
+    let media = || Regions {
+        program: r.program.clone(),
+        samples: r.samples.clone(),
+        device: r.device.clone(),
+    };
+    let bus = |events: Vec<(u64, Event)>| -> Vec<(u64, CycleKind, u16, u8)> {
+        events
+            .into_iter()
+            .filter_map(|(at, event)| match event {
+                Event::Bus {
+                    kind,
+                    address,
+                    data,
+                    ..
+                } => Some((at, kind, address, data)),
+                _ => None,
+            })
+            .collect()
+    };
+    let starts = |address| address == 6 || address == 10;
+    let mut quiet = sound(media());
+    run(&mut quiet, 30_000);
+    let without = bus(run(&mut quiet, 100 * Z80_TICKS));
+
+    let mut inside = 0;
+    for offset in 0..26 * Z80_TICKS {
+        let mut s = sound(media());
+        run(&mut s, 30_000);
+        let before = bus(run(&mut s, offset));
+        s.command(0x5a);
+        let after = bus(run(&mut s, 100 * Z80_TICKS - offset));
+        let (sent, all) = (before.len(), [before, after].concat());
+        // The instruction that had begun makes each of its cycles in time.
+        let rest = without[sent..]
+            .iter()
+            .position(|cycle| starts(cycle.2))
+            .unwrap();
+        assert_eq!(all[..sent + rest], without[..sent + rest], "{offset}");
+        inside += u32::from(rest > 0);
+        // The program goes on later from the start of an instruction.
+        let pushed: Vec<_> = all
+            .iter()
+            .filter(|cycle| cycle.1 == CycleKind::Write)
+            .take(2)
+            .map(|cycle| cycle.3)
+            .collect();
+        assert_eq!(pushed[0], 0, "{offset}");
+        assert!(starts(u16::from(pushed[1])), "{offset}: {pushed:?}");
+        let taken = all.iter().filter(|cycle| cycle.1 == CycleKind::IoRead);
+        assert_eq!(taken.count(), 1, "{offset}");
+    }
+    assert!(inside > 0, "no offset was inside an instruction");
+}
+
+#[test]
 fn a_second_command_before_the_read_replaces_the_first() {
     let mut s = sound(player());
     run(&mut s, 30_000);
