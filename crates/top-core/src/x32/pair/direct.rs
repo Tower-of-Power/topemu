@@ -26,6 +26,9 @@ fn boot_rom(bytes: &[u8]) -> [Rom<'_>; 1] {
         fill: 8 + 12,
     }]
 }
+/// Clocks that one SH may run ahead of the other. See the rules of the
+/// schedule in [`crate::x32::cooperative`].
+pub(in crate::x32) const PEER: u16 = 200;
 const CARTRIDGE: core::ops::RangeInclusive<u32> = 0x0200_0000..=0x03ff_ffff;
 
 fn request(chip: usize, op: Operand, at: u64) -> CycleReq {
@@ -40,6 +43,7 @@ fn request(chip: usize, op: Operand, at: u64) -> CycleReq {
     }
 }
 impl<H: Host, P: Probes, M: Hooks> PlayPort for Port<'_, '_, H, P, M> {
+    const STRETCH: u16 = PEER;
     const OBSERVED: bool = P::ENABLED;
     const DATA: bool = P::DATA;
     const SH2_TRACE: bool = P::SH2_TRACE;
@@ -193,6 +197,10 @@ impl<H: Host, P: Probes, M: Hooks> PlayPort for Port<'_, '_, H, P, M> {
             }
             _ => Admission::Denied,
         }
+    }
+    fn shared(&self, address: u32) -> bool {
+        // Interrupt and DREQ registers, COMM, PWM, VDP registers and palette.
+        (0x4000..=0x43ff).contains(&address)
     }
     fn external_fill_tail(&self, address: u32) -> u8 {
         if self.fast_cartridge_rom && CARTRIDGE.contains(&address) {
