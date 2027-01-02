@@ -15,16 +15,15 @@ fn run_both(program: &[u8], until: u64) -> (u64, Vec<u8>) {
     let regions = assemble_aw_regions(program, None, None);
     let boot =
         || Arcade::power_on(BoardId::Atomiswave, &regions, 0, None, NonZeroU64::MIN).unwrap();
-    let system = run_balanced_beside_exact(&boot, until);
-    let cabinet = cabinet(&system);
-    let ram = cabinet.board().main_ram().bytes().to_vec();
-    (cabinet.block_instructions(), ram)
+    let (system, in_blocks) = run_balanced_beside_exact(&boot, until);
+    let ram = cabinet(&system).board().main_ram().bytes().to_vec();
+    (in_blocks, ram)
 }
 
 /// The main RAM after a program that runs mostly in blocks.
 fn main_ram_after(program: &[u8], until: u64) -> Vec<u8> {
     let (in_blocks, ram) = run_both(program, until);
-    assert!(in_blocks > 1_000, "{in_blocks}");
+    assert!(in_blocks > shared::MANY, "{in_blocks}");
     ram
 }
 

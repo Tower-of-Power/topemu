@@ -231,6 +231,15 @@ impl ArcadeMachine {
             _ => false,
         }
     }
+    /// Instructions of a board with Holly that ran in the blocks it has now.
+    #[cfg(test)]
+    pub(crate) fn block_instructions(&self) -> u64 {
+        match self {
+            Self::Atomiswave(c) => c.block_instructions(),
+            Self::Naomi(c) => c.block_instructions(),
+            _ => 0,
+        }
+    }
     #[must_use]
     pub const fn now(&self) -> Time {
         match self {

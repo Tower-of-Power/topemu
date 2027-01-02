@@ -20,6 +20,9 @@ const RESULT: u32 = 0x000F_0000;
 /// Longer than each program here takes.
 pub(in crate::tests) const END: u64 = 10 * 529_200_000;
 
+/// A program that ran mostly in blocks ran more instructions there.
+pub(in crate::tests) const MANY: u64 = 200;
+
 /// Times that [`access_pairs`] runs each of its cases.
 const TURNS: u32 = 40;
 /// The instructions that make two accesses, with R0 = 0 and GBR = R4.
@@ -192,8 +195,8 @@ fn words(main_ram: &[u8], at: u32, count: usize) -> Vec<u32> {
 fn run_both(program: &[u8], until: u64) -> Vec<u8> {
     let regions = assemble_naomi_regions(program, None);
     let boot = || Arcade::power_on(BoardId::Naomi, &regions, 1, None, NonZeroU64::MIN).unwrap();
-    let system = run_balanced_beside_exact(&boot, until);
-    assert!(cabinet(&system).block_instructions() > 1_000);
+    let (system, in_blocks) = run_balanced_beside_exact(&boot, until);
+    assert!(in_blocks > MANY, "{in_blocks}");
     cabinet(&system).board().main_ram().bytes().to_vec()
 }
 

@@ -44,10 +44,14 @@ fn run(system: &mut System<Arcade>, until: u64) -> Output {
 }
 
 /// Runs a machine with the proved paths of Balanced beside one without them, to
-/// cuts at uneven distances, and returns the first. Both must give the same
-/// picture and sound and end in the same state. On the way the first one takes
-/// over a state of the other, and leaves Balanced for a while.
-fn run_balanced_beside_exact(boot: &dyn Fn() -> System<Arcade>, until: u64) -> System<Arcade> {
+/// cuts at uneven distances, and returns the first with the number of its
+/// instructions that ran in blocks. Both must give the same picture and sound
+/// and end in the same state. On the way the first one takes over a state of the
+/// other, and leaves Balanced for a while.
+fn run_balanced_beside_exact(
+    boot: &dyn Fn() -> System<Arcade>,
+    until: u64,
+) -> (System<Arcade>, u64) {
     const CORE: u64 = top_arcade_naomi::io::CORE_PERIOD;
     let save = |system: &System<Arcade>| {
         let mut scratch = system.state_scratch();
@@ -77,13 +81,16 @@ fn run_balanced_beside_exact(boot: &dyn Fn() -> System<Arcade>, until: u64) -> S
         3 * CORE + 1,
         12_345 * CORE,
     ];
-    let (mut cut, mut turn) = (0, 0);
+    let (mut cut, mut turn, mut in_blocks) = (0, 0, 0);
     while cut < until {
         blocks.arcade_set_balanced(turn % 7 != 5).unwrap();
+        // The counter goes away with the blocks, so each slice counts alone.
+        let before = blocks.machine().block_instructions();
         cut = until.min(cut + slices[turn % 7]);
         let expected = run(&mut model, cut);
         // The pictures are too large to print.
         assert!(run(&mut blocks, cut) == expected, "output up to {cut}");
+        in_blocks += blocks.machine().block_instructions() - before;
         if turn == 2 {
             let (file, count) = compare(&blocks, &model, cut);
             let mut scratch = blocks.state_scratch();
@@ -94,7 +101,7 @@ fn run_balanced_beside_exact(boot: &dyn Fn() -> System<Arcade>, until: u64) -> S
         turn += 1;
     }
     compare(&blocks, &model, cut);
-    blocks
+    (blocks, in_blocks)
 }
 
 #[test]
