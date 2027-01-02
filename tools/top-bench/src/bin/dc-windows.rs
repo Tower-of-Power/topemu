@@ -7,7 +7,7 @@
 //! ```text
 //! dc-windows --boot FILE [--disc FILE] [--engine accurate|blocks|native]...
 //!            [--window NAME]... [--states DIR | --save-states DIR] [--cut]
-//!            [--cache-blocks N] [--links on|off] [--fields]
+//!            [--cache-blocks N] [--fields]
 //! ```
 //!
 //! Without `--engine` all three run. The first one named is the reference of
@@ -26,10 +26,8 @@
 //! change. The cost per field then counts the fields that ran twice.
 //!
 //! `--cache-blocks` sets how many blocks the block engine keeps, to compare
-//! sizes with one executable. `--links off` makes that engine give the board its
-//! turn after every block, also where nothing can need it. Both change the cost
-//! and nothing else. `--fields` also prints every field, to find out which one
-//! is the worst and why.
+//! sizes with one executable. It changes the cost and nothing else. `--fields`
+//! also prints every field, to find out which one is the worst and why.
 //!
 //! Each window of the engine `native` says whether its blocks ran as host code.
 //! When the host refuses to make a backend, that engine is left out, with the
@@ -667,8 +665,6 @@ struct Options {
     fields: bool,
     /// Blocks that the block engine keeps. `None` leaves its default.
     cache_blocks: Option<usize>,
-    /// Whether blocks run linked. `None` leaves the default.
-    links: Option<bool>,
 }
 
 impl Options {
@@ -694,13 +690,6 @@ impl Options {
                 "--cache-blocks" => {
                     let blocks = value.parse();
                     options.cache_blocks = Some(blocks.map_err(|_| format!("no number {value}"))?);
-                }
-                "--links" => {
-                    options.links = Some(match value.as_str() {
-                        "on" => true,
-                        "off" => false,
-                        _ => return Err(format!("--links is on or off, not {value}")),
-                    });
                 }
                 "--window" => {
                     if !WINDOWS.iter().any(|window| window.name == value) {
@@ -730,14 +719,9 @@ impl Options {
     }
 
     fn config(&self) -> Sh4PlayConfig {
-        let mut config = Sh4PlayConfig::new();
-        if let Some(blocks) = self.cache_blocks {
-            config = config.with_cache_capacity(blocks);
-        }
-        if let Some(links) = self.links {
-            config = config.with_linked_blocks(links);
-        }
-        config
+        let config = Sh4PlayConfig::new();
+        self.cache_blocks
+            .map_or(config, |blocks| config.with_cache_capacity(blocks))
     }
 
     /// The windows to run with the disc in the drive, or without it.
@@ -985,25 +969,6 @@ mod tests {
         let (small, evictions) = run(config);
         assert!(evictions > 0);
         assert_eq!(run(Sh4PlayConfig::new()), (small, 0));
-    }
-
-    #[test]
-    fn linked_blocks_change_only_the_cost() {
-        let run = |links: &str| {
-            let arguments = ["--links", links].map(String::from);
-            let config = Options::parse(arguments.into_iter()).unwrap().config();
-            assert_eq!(config.linked_blocks, links == "on");
-            let rows = measure(
-                rig(Engine::Blocks, config),
-                Engine::Blocks,
-                &[EARLY],
-                States::None,
-                false,
-            )
-            .unwrap();
-            (rows[0].digests.clone(), rows[0].state, rows[0].guest.blocks)
-        };
-        assert_eq!(run("on"), run("off"));
     }
 
     #[test]

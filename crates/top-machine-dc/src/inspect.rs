@@ -26,8 +26,7 @@
 //!    interrupts and the monitored loop latch alone. (model \[2], high)
 //! 3. An address that goes through a cache shows the content of the boot ROM
 //!    during the drive's DMA too, because the processor gets it (crate note
-//!    21). Each of the eight regions of the address space decides this for
-//!    itself, so a view that goes from P1 into P2 shows both correctly.
+//!    21).
 //!
 //! ## Known unknowns
 //!
@@ -50,25 +49,12 @@ use top_sh7750::{Disassembly, FpuMode, regs::fpscr};
 
 use crate::Machine;
 
-/// Size of a region of logical addresses. Whether a cache covers an address
-/// changes only between regions, for the addresses that reach the boot ROM.
-const REGION: u32 = 0x2000_0000;
-
 impl Machine {
     /// Logical data bytes, up to the end of the 32-bit address space.
     pub fn peek_sh4(&self, address: u32, out: &mut [u8]) {
         let processor = self.processor();
-        let (mut start, mut rest) = (address, out);
-        while !rest.is_empty() {
-            let room = (REGION - start % REGION) as usize;
-            let (part, after) = rest.split_at_mut(room.min(rest.len()));
-            let cached = processor.on_chip.cached_read(start);
-            processor.peek_data(start, part, |at| self.peek_board(at, cached));
-            let Some(next) = (start | (REGION - 1)).checked_add(1) else {
-                return;
-            };
-            (start, rest) = (next, after);
-        }
+        let cached = processor.on_chip.cached_read(address);
+        processor.peek_data(address, out, |at| self.peek_board(at, cached));
     }
 
     /// The word at a logical instruction address, if accessible.

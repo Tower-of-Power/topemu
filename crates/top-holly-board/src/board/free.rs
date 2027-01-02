@@ -12,8 +12,8 @@
 //!
 //! ## Accesses that do not touch
 //!
-//! Firmware and games wait in loops that read a device and change nothing.
-//! Three such reads, of up to one word, leave [`FreePart::touched`] false. Everything
+//! Firmware and games wait in loops that read a device and change nothing. Two
+//! such reads, of up to one word, leave [`FreePart::touched`] false. Everything
 //! that is not in this list touches, and so does every write to a device.
 //!
 //! 1. **Boot window in read-array mode.** While
@@ -30,17 +30,9 @@
 //!    scheduler's count rises, so the point keeps its tick. A scheduler that
 //!    runs the raster event at its tick is always before it. When the raster
 //!    would reach the point, the read counts as a device access.
-//! 3. **`SB_ISTNRM`.** Its bits change only when an interrupt is raised or an
-//!    external line moves. The raster and the render do that at a point of their
-//!    own, the endpoints at [`BoardEndpoints::next_event_at`] or in an access.
-//!    So nothing has to come up to the present, and the read counts as a device
-//!    access when one of these points is not ahead.
-//!
-//! The registers of items 2 and 3 are the ones that [`top_holly::poll`] names.
 
 use top_holly::bus_dma::Channel;
-use top_holly::core_regs::{FB_R_CTRL, FbRCtrl};
-use top_holly::poll;
+use top_holly::core_regs::{FB_R_CTRL, FbRCtrl, SPG_STATUS};
 use top_holly::sb::Interrupts;
 use top_sh7750::chip::{BURST, External, Owed};
 use top_sh7750::cpu::Event;
@@ -196,29 +188,19 @@ impl HollyBus {
         saturated(pixels)
     }
 
-    /// Whether no interrupt can have been raised since the clocks in `free`.
-    fn before_event<E: BoardEndpoints>(&self, free: &FreeClocks<'_>, endpoints: &E) -> bool {
-        let pixels = self.now.saturating_sub(*free.raster) / self.pixel_ticks();
-        let render = self.now / self.profile.clocks.bus_ticks;
-        let passed = render.saturating_sub(*free.render);
-        saturated(pixels) < self.spg.clocks_to_event(&self.core)
-            && self
-                .render
-                .next_event()
-                .is_none_or(|left| saturated(passed) < left)
-            && endpoints.next_event_at().is_none_or(|at| self.now < at)
-    }
-
     /// Brings the raster alone up to the present. Returns false, with nothing
     /// done, when an interrupt can be due on the way.
     fn settle_raster(&mut self, free: &mut FreeClocks<'_>) -> bool {
         let before = *free.raster;
         let pixels = self.take_pixels(free);
-        let advanced = self.spg.advance_before_event(&self.core, pixels);
-        if !advanced {
+        if pixels >= self.spg.clocks_to_event(&self.core) {
             *free.raster = before;
+            return false;
         }
-        advanced
+        let mut raised = Interrupts::default();
+        self.spg.advance(&self.core, &mut raised, pixels);
+        debug_assert_eq!(raised, Interrupts::default(), "before the next event");
+        true
     }
 }
 
@@ -274,12 +256,8 @@ impl<E: BoardEndpoints> FreeExternal<'_, '_, E> {
             // After a device access of this part everything is up to date, and
             // the pixel clock can be another one.
             Target::GraphicsCore(at)
-                if poll::graphics_core(at)
+                if at & !3 == SPG_STATUS
                     && (self.pixel.is_some() || self.bus.settle_raster(&mut self.free)) => {}
-            Target::SystemBus(at)
-                if poll::system_bus(at)
-                    && (self.pixel.is_some()
-                        || self.bus.before_event(&self.free, self.endpoints)) => {}
             _ => self.reach_device(),
         }
         self.bus.read(address, self.endpoints)

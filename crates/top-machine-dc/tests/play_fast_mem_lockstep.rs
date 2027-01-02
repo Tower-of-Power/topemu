@@ -24,8 +24,7 @@
 //! 7. `FastMemoryConfig::disabled()`, `Sh4PlayConfig::disabled()`, forced
 //!    fallback (`FallbackReason::ForcedByTest`), `on_state_restore()`, and
 //!    mutant divergence checks proving `LockstepHarness` catches skipped
-//!    invalidation, wrong Area 3 mirror, and corrupted Store Queue bursts,
-//! 8. runs of linked blocks with a timer interrupt that waits for `SR.IMASK`.
+//!    invalidation, wrong Area 3 mirror, and corrupted Store Queue bursts.
 
 #![allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
 
@@ -50,7 +49,6 @@ use top_sh7750::peripherals::ccn::{
 };
 use top_sh7750::peripherals::dmac::{CHCR0, DAR0, DMAOR, DMATCR0, SAR0};
 use top_sh7750::play::{FastMemoryConfig, Sh4PlayConfig, effective_asid, pack_mode};
-use top_sh7750::regs::sr;
 use top_state::{HashCache, Scratch, Synced, hash};
 use top_time::Time;
 
@@ -1173,96 +1171,10 @@ fn dc_lockstep_register_polls_with_uneven_cuts_and_restore() {
     let summary = runner
         .run_with_trace(Time::dc(150_000 * CORE), &mut (), &mut ())
         .unwrap();
-    let blocks = runner.stats().blocks_executed;
     assert!(
-        summary.device_sync_exits * 20 < blocks,
-        "{blocks} blocks, {summary:?}"
+        summary.device_sync_exits * 20 < summary.play_block_steps,
+        "{summary:?}"
     );
-}
-
-/// A timer interrupt comes up while `SR.IMASK` keeps it out, in the middle of a
-/// run of linked blocks. It enters at the instruction that lowers the mask, and
-/// not at the end of a longer run.
-#[test]
-fn dc_lockstep_interrupt_enters_when_linked_blocks_lower_the_mask() {
-    const TCR0_UNIE: u32 = 1 << 5;
-    let masked = sr::MD | sr::IMASK;
-    let mut program = Program::new();
-    emit_stage_ram_code(
-        &mut program,
-        P1_RAM + 0x1000,
-        &[
-            ldc_sr(4),
-            mov_imm(9, 20),
-            add_imm(6, 1),
-            dt(9),
-            bf(-4),
-            ldc_sr(5),
-            mov_l_store(6, 2),
-            bra(-9),
-            NOP,
-        ],
-    );
-    // The handler has the other bank of R0 to R7. It clears the underflow.
-    emit_stage_ram_code(
-        &mut program,
-        P1_RAM + 0x2600,
-        &[
-            mov_w_store(10, 8),
-            mov_w_load(8, 12),
-            add_imm(11, 1),
-            rte(),
-            NOP,
-        ],
-    );
-    program
-        .set(0, masked)
-        .code(&[ldc_sr(0)])
-        .set(0, P1_RAM + 0x2000)
-        .code(&[ldc_vbr(0)])
-        // An underflow each 64 counts of 16 core clocks, at level 15.
-        .store(&[(0xFFD8_0008, 63), (0xFFD8_000C, 63)])
-        .store16(&[(0xFFD8_0010, TCR0_UNIE), (0xFFD0_0004, 0xF000)])
-        .set(0, 1)
-        .set(1, 0xFFD8_0004)
-        .code(&[mov_b_store(0, 1)])
-        .set(2, P1_RAM + 0x4000)
-        .set(4, masked)
-        .set(5, sr::MD)
-        .set(6, 0)
-        .set(8, 0xFFD8_0010)
-        .set(10, TCR0_UNIE)
-        .set(11, 0)
-        .set(0, P1_RAM + 0x1000)
-        .code(&[jmp(0), NOP]);
-
-    for config in [
-        Sh4PlayConfig::new(),
-        Sh4PlayConfig::new().with_linked_blocks(false),
-    ] {
-        let mut harness = make_dc_harness(&program, config, DcPlayMutant::None);
-        for _ in 0..4 {
-            for cycles in [1, 3, 517, 4_099, 7, 2_003, 911, 29] {
-                harness
-                    .step(LockstepStep::new(cycles, 8_192))
-                    .expect("an interrupt must enter at the same instruction");
-            }
-        }
-        let handled = harness.exact().synced.sys.processor().cpu.regs.r[11];
-        assert!(handled > 10, "{handled} interrupts");
-
-        let mut runner = DcPlayRunner::new(program.machine(), config);
-        let summary = runner
-            .run_with_trace(Time::dc(100_000 * CORE), &mut (), &mut ())
-            .unwrap();
-        let blocks = runner.stats().blocks_executed;
-        // Two runs for each turn of the program, one of them with 21 blocks.
-        let in_runs = summary.play_block_steps * 4 < blocks;
-        assert_eq!(
-            in_runs, config.linked_blocks,
-            "{blocks} blocks, {summary:?}"
-        );
-    }
 }
 
 /// Crate note 21. The drive's DMA waits for a sector that never comes, and the
@@ -1334,11 +1246,5 @@ fn dc_lockstep_caches_give_the_boot_rom_during_drive_dma() {
             machine.peek_sh4(address, &mut bytes);
             assert_eq!(u32::from_le_bytes(bytes), seen, "{address:08X}");
         }
-        // A view that crosses into P2 is out on the bus from there on.
-        let (mut first, mut view) = ([0; 4], [0xFF; 8]);
-        machine.peek_sh4(0x8000_0000, &mut first);
-        assert_ne!(first, [0; 4]);
-        machine.peek_sh4(0x9FFF_FFFC, &mut view);
-        assert_eq!(view[4..], [0; 4]);
     }
 }

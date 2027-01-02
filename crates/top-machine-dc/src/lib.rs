@@ -112,13 +112,12 @@
 //! 21. **The boot ROM during the drive's DMA.** The ROM shares the G1 bus with
 //!     the drive, so an access on the bus reads 0 and raises an error
 //!     (`official`, \[1] §2.6.3). An access that a cache holds does not go out
-//!     on the bus (`official`, \[2] §4.3 and §4.4), so a fetch or a read that a
-//!     cache covers gets the content of the ROM and raises nothing. That
-//!     includes a 64-bit `FMOV`, which is two longword reads. The lines
-//!     themselves are not modelled: an access that misses on the console counts
-//!     as a hit here (`choice`, `top_sh7750::cache` quirk 7). The flash ROM
-//!     keeps the rule of the bus for every access, because programs read it once
-//!     and not in loops (`choice`).
+//!     on the bus (`official`, \[2] §4.3 and §4.4), so a fetch or a read, of up
+//!     to one word, that a cache covers gets the content of the ROM and raises
+//!     nothing. The lines themselves are not modelled: an access that misses on
+//!     the console counts as a hit here (`choice`, `top_sh7750::cache` quirk
+//!     7). The flash ROM keeps the rule of the bus for every access, because
+//!     programs read it once and not in loops (`choice`).
 //!
 //! # Known unknowns
 //!
