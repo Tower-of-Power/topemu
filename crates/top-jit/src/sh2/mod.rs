@@ -49,7 +49,8 @@
 //!
 //! # Known costs, not measured
 //!
-//! - Every fetch of a line and every access is a call from the host code.
+//! - Every fetch of a line and every access is a call from the host code, which
+//!   also catches a panic.
 //! - [`Sh2Config::heat`] and the arena size are estimates.
 //!
 //! # References
@@ -62,6 +63,8 @@
 
 mod frontend;
 mod native;
+
+use core::any::Any;
 
 use top_bus::Size;
 use top_sh7604::isa::Registers;
@@ -288,6 +291,10 @@ impl Sh2Regions {
     ///
     /// It can stop before the clocks are used, or before the first instruction.
     /// The caller then runs the next instruction itself.
+    ///
+    /// A panic of `host` reaches the caller. The regions can run again after it,
+    /// but `regs` cannot: some instructions of the stretch are in it, `pc` is not
+    /// an address, and the clocks and a pending slot are lost.
     pub fn run<H: Sh2Host>(&mut self, regs: &mut Registers, host: &mut H, clocks: u32) -> Sh2Run {
         let mut run = Sh2Run::default();
         while run.slot.is_none() && run.clocks < clocks {
@@ -302,6 +309,7 @@ impl Sh2Regions {
                 lines: &region.lines,
                 parked: 0,
                 changed: false,
+                panic: None,
             };
             regs.pc = NO_WORD;
             let outcome = match (&region.code, &self.runner) {
@@ -454,6 +462,8 @@ struct Session<'a, H> {
     parked: u64,
     /// The region left because its code had changed.
     changed: bool,
+    /// What the host panicked with while host code ran.
+    panic: Option<Box<dyn Any + Send>>,
 }
 
 impl<H: Sh2Host> Session<'_, H> {

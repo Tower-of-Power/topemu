@@ -12,6 +12,8 @@
 
 #![allow(clippy::cast_possible_truncation)]
 
+use std::panic::{AssertUnwindSafe, catch_unwind, panic_any};
+
 use top_bus::{CycleKind, Size};
 use top_jit::{Access, LineFetch, NativeCompiler, Sh2Config, Sh2Host, Sh2Regions};
 use top_sh7604::cache::CacheControl;
@@ -33,6 +35,11 @@ const POOL: u32 = RAM + 0x6000;
 const UNCACHED: u32 = 0x2000_0000;
 /// Clocks of a line fill.
 const FILL: u32 = 12;
+
+/// Clocks of a store and of a load without the cache, 1 to 4.
+const fn wait(address: u32) -> u32 {
+    1 + (address >> 4) % 4
+}
 
 /// xorshift64*.
 struct Rng(u64);
@@ -158,18 +165,18 @@ impl Sh2Host for Memory {
                     refetch: self.leaves_line(address, false),
                 })
             }
-            1 => Some(Access {
+            1 if wait(address) <= clocks => Some(Access {
                 value: Self::get(&self.ram, Self::ram_index(address)?, size),
-                clocks: 0,
+                clocks: wait(address),
                 refetch: false,
             }),
             _ => None,
         }
     }
 
-    fn store(&mut self, address: u32, size: Size, value: u32, _: u32) -> Option<Access> {
+    fn store(&mut self, address: u32, size: Size, value: u32, clocks: u32) -> Option<Access> {
         assert_eq!(address & (size as u32 - 1), 0);
-        if address >> 29 > 1 {
+        if address >> 29 > 1 || wait(address) > clocks {
             return None;
         }
         let at = Self::ram_index(address)?;
@@ -184,7 +191,7 @@ impl Sh2Host for Memory {
         }
         Some(Access {
             value: 0,
-            clocks: 0,
+            clocks: wait(address),
             refetch,
         })
     }
@@ -511,7 +518,7 @@ fn differential_random_programs_stretch_by_stretch() {
         retired += u64::from(reference.retired);
     }
     println!("{retired} instructions");
-    assert!(retired > 200_000, "{retired}");
+    assert!(retired > 120_000, "{retired}");
     for (name, engine) in &engines {
         let stats = engine.stats();
         println!("{name}: {stats:?}");
@@ -548,15 +555,20 @@ fn differential_every_form_alone_and_in_a_slot() {
                 _ => [word, 0x0009, 0x0009, 0x0009],
             };
             reference.write_code(CODE, &code);
+            // Enough for all four, or ending somewhere in them.
+            let clocks = match rng.below(4) {
+                0 => FILL + 1 + rng.below(FILL),
+                _ => 2 * FILL + 8,
+            };
             let start = reference.clone();
-            let used = reference.stretch(None, 2 * FILL + 3);
+            let used = reference.stretch(None, clocks);
             for (i, (name, engine)) in engines.iter_mut().enumerate() {
-                let what = format!("{name}, {word:04x}, case {case}");
+                let what = format!("{name}, {word:04x}, case {case}, {clocks} clocks");
                 // The heat of an address grows with every change of its code.
                 engine.clear();
                 let before = engine.stats().instructions;
                 let mut run = start.clone();
-                let its = run.stretch(Some(engine), 2 * FILL + 3);
+                let its = run.stretch(Some(engine), clocks);
                 reference.assert_same(&run, &what);
                 assert_eq!(used, its, "{what}: clocks");
                 in_region[i] += u32::from(engine.stats().instructions > before);
@@ -564,7 +576,7 @@ fn differential_every_form_alone_and_in_a_slot() {
         }
     }
     println!("{in_region:?} of {} ran in a region", 3 * (5042 + 8));
-    assert!(in_region.iter().all(|&count| count > 10_000));
+    assert!(in_region.iter().all(|&count| count > 9_000));
 }
 
 #[test]
@@ -577,16 +589,18 @@ fn spec_derived_a_store_into_the_running_line_is_seen_at_once() {
         machine.regs.r[1] = 0x7310;
         machine.regs.r[2] = CODE + 4;
         // The fill, then the store, NOP and ADD #16,R3, which was ADD #1,R3.
-        assert_eq!(machine.stretch(Some(&mut engine), FILL + 3), FILL + 3);
+        let store = 1 + wait(CODE + 4);
+        let first = FILL + store + 2;
+        assert_eq!(machine.stretch(Some(&mut engine), first), first);
         assert_eq!(machine.regs.r[3], 16, "{name}");
         // The regions that are made now have the new code.
-        machine.stretch(Some(&mut engine), 200);
-        assert_eq!(machine.regs.r[3], 16 * (1 + 200 / 5), "{name}");
+        machine.stretch(Some(&mut engine), 2 + 30 * (store + 4));
+        assert_eq!(machine.regs.r[3], 16 * 31, "{name}");
         // The one that starts at the store still has the old code.
         assert_eq!(engine.stats().changed, 0, "{name}");
         machine.regs.pc = CODE;
-        machine.stretch(Some(&mut engine), 3);
-        assert_eq!(machine.regs.r[3], 16 * (2 + 200 / 5), "{name}");
+        machine.stretch(Some(&mut engine), store + 2);
+        assert_eq!(machine.regs.r[3], 16 * 32, "{name}");
         assert_eq!(engine.stats().changed, 1, "{name}");
     }
 }
@@ -605,5 +619,118 @@ fn spec_derived_a_loop_stays_in_its_region() {
         let stats = engine.stats();
         assert_eq!(stats.instructions, 3000, "{name}");
         assert!(stats.entries <= 2, "{name}: {stats:?}");
+    }
+}
+
+#[test]
+fn spec_derived_an_access_in_a_slot_waits_for_its_clocks() {
+    // BRA, BT/S and JMP @R2, all to CODE + 8.
+    for branch in [0xa002, 0x8d02, 0x422b] {
+        // MOV.L R1,@R8 and MOV.L @R9,R3.
+        for (access, address) in [(0x2812, DATA + 0x30), (0x6392, UNCACHED | (DATA + 0x20))] {
+            let mut start = Machine::new();
+            start.write_code(CODE, &[branch, access, 0x0009, 0x0009, 0x0009]);
+            start.regs.sr = 1;
+            start.regs.r[1] = 0x1234_5678;
+            start.regs.r[2] = CODE + 8;
+            start.regs.r[8] = address;
+            start.regs.r[9] = address;
+            for (name, mut engine) in engines(1) {
+                let what = format!("{name}, {branch:04x}, {access:04x}");
+                let mut run = start.clone();
+                // One clock less than the slot needs: it stays pending, unpaid.
+                let clocks = FILL + 1 + wait(address);
+                let used = run.stretch(Some(&mut engine), clocks);
+                assert_eq!(used, FILL + 1, "{what}");
+                assert_eq!(run.regs.pc, CODE + 2, "{what}");
+                assert_eq!(run.slot, Some(CODE + 8), "{what}");
+                assert_eq!(run.word, Some(branch), "{what}");
+                assert_eq!(engine.stats().instructions, 1, "{what}");
+                let mut reference = start.clone();
+                assert_eq!(reference.stretch(None, clocks), used, "{what}");
+                reference.assert_same(&run, &what);
+                // One more clock is enough for both.
+                let mut run = start.clone();
+                let used = run.stretch(Some(&mut engine), clocks + 1);
+                assert_eq!(used, clocks + 1, "{what}");
+                assert_eq!(run.regs.pc, CODE + 8, "{what}");
+                assert_eq!(engine.stats().instructions, 3, "{what}");
+            }
+        }
+    }
+}
+
+/// A host that panics in one of its methods.
+struct Trap<'a> {
+    memory: &'a mut Memory,
+    method: &'static str,
+    sprung: bool,
+    calls_after: u32,
+}
+
+impl Trap<'_> {
+    fn enter(&mut self, method: &'static str) {
+        self.calls_after += u32::from(self.sprung);
+        if method == self.method {
+            self.sprung = true;
+            panic_any(method);
+        }
+    }
+}
+
+impl Sh2Host for Trap<'_> {
+    fn peek_line(&self, line: u32) -> Option<[u8; 16]> {
+        self.memory.peek_line(line)
+    }
+
+    fn fetch_line(&mut self, line: u32, clocks: u32) -> Option<LineFetch> {
+        self.enter("fetch_line");
+        self.memory.fetch_line(line, clocks)
+    }
+
+    fn load(&mut self, address: u32, size: Size, clocks: u32) -> Option<Access> {
+        self.enter("load");
+        self.memory.load(address, size, clocks)
+    }
+
+    fn store(&mut self, address: u32, size: Size, value: u32, clocks: u32) -> Option<Access> {
+        self.enter("store");
+        self.memory.store(address, size, value, clocks)
+    }
+}
+
+#[test]
+fn spec_derived_a_panic_of_the_host_reaches_the_caller() {
+    // MOV.L @R8,R1; ADD #1,R2; MOV.L R1,@R9; ADD #1,R3; BRA back; NOP.
+    let code = [0x6182, 0x7201, 0x2912, 0x7301, 0xaffa, 0x0009];
+    let mut start = Machine::new();
+    start.write_code(CODE, &code);
+    start.regs.r[8] = DATA;
+    start.regs.r[9] = DATA + 0x10;
+    let mut reference = start.clone();
+    let used = reference.stretch(None, 200);
+    for (name, mut engine) in engines(1) {
+        for method in ["fetch_line", "load", "store"] {
+            let what = format!("{name}, {method}");
+            let mut broken = start.clone();
+            let mut trap = Trap {
+                memory: &mut broken.memory,
+                method,
+                sprung: false,
+                calls_after: 0,
+            };
+            let result = catch_unwind(AssertUnwindSafe(|| {
+                engine.run(&mut broken.regs, &mut trap, 200)
+            }));
+            let payload = result.expect_err(&what);
+            assert_eq!(payload.downcast_ref(), Some(&method), "{what}");
+            assert_eq!(trap.calls_after, 0, "{what}");
+            // The same regions go on with a host that works.
+            let before = engine.stats().instructions;
+            let mut run = start.clone();
+            assert_eq!(run.stretch(Some(&mut engine), 200), used, "{what}");
+            reference.assert_same(&run, &what);
+            assert!(engine.stats().instructions > before + 50, "{what}");
+        }
     }
 }
