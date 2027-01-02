@@ -1269,6 +1269,7 @@ mod tests {
             ("motorace", 11, "arcade_zippy_collision"),
             ("shtriderb", 6, "arcade_shot_coin_a"),
             ("newtangl", 10, "arcade_angel_time"),
+            ("alpha1v", 5, "arcade_alpha_lives"),
         ] {
             let options = game_options(&crate::content_key::image(set.as_bytes()));
             assert_eq!(options.len(), count);

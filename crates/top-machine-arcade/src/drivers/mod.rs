@@ -73,6 +73,7 @@ const LISTED: DriverRegistry = DriverRegistry {
         irem_m52::SHTRIDERA,
         irem_m52::SHTRIDERB,
         irem_m52::TRAVRUSA_DIAGNOSTIC,
+        irem_m52::ALPHA1V,
         irem_m52::TROANGEL,
         irem_m52::NEWTANGL,
         irem_m52::M57_DIAGNOSTIC,

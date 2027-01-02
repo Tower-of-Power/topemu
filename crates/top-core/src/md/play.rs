@@ -3155,8 +3155,12 @@ mod tests {
             P2_HITS.set(0);
             let play = play_agrees(&rom, (1..).map(|n| n * step).take_while(|&at| at < 900_000));
             assert_ne!(P2_HITS.get() & SOUND_RETURNS, 0, "step {step}");
-            // The high byte of IX on the stack.
-            assert_ne!(play.machine.sys.island.board.sound.bytes()[0x1eff], 0);
+            // IX as the last turn pushed it. It starts at $1000 and the first
+            // turn pushes $1001, so a larger value needs the IX of a turn
+            // before.
+            let sound = play.machine.sys.island.board.sound.bytes();
+            let ix = u16::from_le_bytes([sound[0x1efe], sound[0x1eff]]);
+            assert!(ix > 0x1001, "step {step}: {ix:04x}");
         }
     }
 
