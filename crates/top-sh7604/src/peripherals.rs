@@ -261,10 +261,48 @@ impl Frt {
         seen: 0,
         phase: 0,
     };
-    /// Clocks for each count in a turn.
+    /// Clocks for each count in a turn, as a power of two.
     #[inline]
     fn play_shift(&self) -> u32 {
-        [3, 5, 7, 0][usize::from(self.control & 3)]
+        // A static, so that no call builds the table.
+        static SHIFT: [u8; 4] = [3, 5, 7, 0];
+        u32::from(SHIFT[usize::from(self.control & 3)])
+    }
+    /// Count through `clocks`, equal to as many one-clock steps.
+    #[inline]
+    fn play_step(&mut self, clocks: u16) {
+        let shift = self.play_shift();
+        let elapsed = u16::from(self.phase) + clocks;
+        let ticks = elapsed >> shift;
+        // Most steps are one issue and reach no count.
+        if ticks == 0 {
+            self.phase = elapsed as u8;
+            return;
+        }
+        // Most others end before the counter wraps or matches.
+        let old = self.count;
+        let [a, b] = self.compare;
+        if ticks <= !old
+            && ticks <= a.wrapping_sub(old).wrapping_sub(1)
+            && ticks <= b.wrapping_sub(old).wrapping_sub(1)
+        {
+            self.phase = (elapsed & ((1 << shift) - 1)) as u8;
+            self.count = old + ticks;
+        } else {
+            self.play_count(clocks);
+        }
+    }
+    #[inline(never)]
+    fn play_count(&mut self, clocks: u16) {
+        let mut left = clocks;
+        if self.status & 1 != 0 {
+            // Compare A clears the counter: end a part of the step there.
+            while let Some(part) = self.play_clear_within(left) {
+                self.play_advance(part);
+                left -= part;
+            }
+        }
+        self.play_advance(left);
     }
     /// Count through `clocks`, in which compare A clears at most at the end.
     #[inline]
@@ -1175,15 +1213,7 @@ impl PeripheralState {
     #[inline]
     pub(crate) fn play_step(&mut self, clocks: u16) {
         self.clock += u64::from(clocks);
-        let mut left = clocks;
-        if self.frt.status & 1 != 0 {
-            // Compare A clears the counter: end a part of the step there.
-            while let Some(part) = self.frt.play_clear_within(left) {
-                self.frt.play_advance(part);
-                left -= part;
-            }
-        }
-        self.frt.play_advance(left);
+        self.frt.play_step(clocks);
         if self.wdt.control & 0x60 == 0x20 {
             self.wdt.advance(u64::from(clocks));
         }

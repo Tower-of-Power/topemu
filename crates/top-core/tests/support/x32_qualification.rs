@@ -132,22 +132,31 @@ fn cooperative_interrupt_entry_follows_the_raster_edge() {
             0xe004, 0x8110, // enable HINT
             0xe000, 0x400e, // accept every level
             0xaffe, 0x0009, // wait
-            0x6650, 0x8451, 0x001b, 0x0009, // $20: sample FRC, then sleep
+            0x6650, 0x8451, 0xaffe, 0x0009, // $20: sample FRC, then stay
             0x2000, 0x4000, 0xffff, 0xfe12,
         ],
     );
     master.resize(69 * 4, 0); // autovector of level 10
     emit(&mut master, &[0, 0x20]);
-    let results = signatures(&release_pair(), [&master, SLEEP], |_, x, _| {
-        let r = x.pair.inspect()[0].regs.r;
-        (r[6] & 0xff) << 8 | r[0] & 0xff
-    });
-    for (board, [serial, cooperative]) in results {
-        // FRC counts eight clocks. A turn is 25 counts long.
-        assert!(
-            serial > 25 && serial.abs_diff(cooperative) <= 4,
-            "{board} {serial} {cooperative}"
-        );
+    // Move the release against the raster, so the edge meets the turn of the
+    // master at other places.
+    for delay in [0, 1, 3, 7, 13, 24, 40, 75] {
+        let mut writer = Vec::new();
+        emit(&mut writer, &vec![0x4e71; delay]); // NOP
+        writer.extend(release_pair());
+        let results = signatures(&writer, [&master, SLEEP], |_, x, _| {
+            let r = x.pair.inspect()[0].regs.r;
+            (r[6] & 0xff) << 8 | r[0] & 0xff
+        });
+        for (board, [serial, cooperative]) in results {
+            // FRC counts eight clocks. A turn is 25 counts long. The legacy
+            // board charges boot and entry up to 5 counts differently, and
+            // has the same values with turns of 10 and 50 clocks.
+            assert!(
+                serial > 25 && serial.abs_diff(cooperative) <= 5,
+                "{board} {delay} {serial} {cooperative}"
+            );
+        }
     }
 }
 

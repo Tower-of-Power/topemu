@@ -10,5 +10,6 @@ pub const SYSTEM: SystemDecl = SystemDecl {
     mark: "JCD",
     colour: Colour::Rgb(178, 112, 108),
     execution_profiles: &[DeclaredProfile::Exact, DeclaredProfile::Fast],
+    database: "jagcd",
     ..SystemDecl::BASE
 };

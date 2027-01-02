@@ -14,9 +14,10 @@
 //! # What runs here
 //!
 //! Every instruction whose fetch and operands use only the cache and the
-//! memory of [`Direct`]. The forms after [`range::LAST_HELD`] never do: a new
-//! SR can unmask the sampled level, TAS locks the bus, and the rest enter an
-//! exception or sleep. Nor does a branch in a slot, which is an exception.
+//! memory of [`Direct`]. The forms up to [`range::LAST_STATUS`] that load SR
+//! never do, because a new SR can unmask the sampled level. Nor do those after
+//! [`range::LAST_HELD`]: TAS locks the bus, and the rest enter an exception or
+//! sleep. Nor does a branch in a slot, which is an exception.
 //!
 //! # Clocks
 //!
@@ -189,9 +190,6 @@ impl Sh7604 {
         // Keep the last retired word in a register; only the exit latches
         // need the word or its deferral class.
         let mut last_word = 0;
-        // Operands that an interrupted instruction has completed.
-        let mut beat = 0;
-        let mut values = [0; 2];
         // Everything between two reads of `bytes` that can write the array.
         macro_rules! access {
             ($operand:expr) => {{
@@ -213,9 +211,11 @@ impl Sh7604 {
                 })
             }};
         }
-        let (phase, fetched) = loop {
+        // The third value counts the operands that an interrupted instruction
+        // has completed.
+        let (phase, fetched, operand) = loop {
             if used == limit {
-                break (Phase::Issue, last_word);
+                break (Phase::Issue, last_word, 0);
             }
             let index = if let Some(index) = hint.get(pc) {
                 Some(index)
@@ -245,7 +245,7 @@ impl Sh7604 {
                         ..read(pc, Size::Word)
                     };
                     let Some(value) = access!(fetch) else {
-                        break (Phase::Fetch, last_word);
+                        break (Phase::Fetch, last_word, 0);
                     };
                     value as u16
                 }
@@ -256,10 +256,10 @@ impl Sh7604 {
                 s.regs.apply_register_form(op, word);
                 pc = slot.take().unwrap_or(pc.wrapping_add(2));
             } else if code > range::LAST_HELD {
-                break (Phase::Execute, word);
+                break (Phase::Execute, word, 0);
             } else if code <= range::LAST_BRANCH {
                 if slot.is_some() {
-                    break (Phase::Execute, word);
+                    break (Phase::Execute, word, 0);
                 }
                 s.regs.pc = pc;
                 (pc, slot, _) = s.regs.branch_flow(op, word, false);
@@ -279,7 +279,7 @@ impl Sh7604 {
                 } else if let Some(value) = access!(operand) {
                     value
                 } else {
-                    break (Phase::Execute, word);
+                    break (Phase::Execute, word, 0);
                 };
                 load.postincrement(&mut s.regs, word, addr);
                 load.writeback(&mut s.regs, word, value);
@@ -288,16 +288,23 @@ impl Sh7604 {
                 s.regs.apply_internal_form(op, word);
                 pc = slot.take().unwrap_or(pc.wrapping_add(2));
             } else if code <= range::LAST_STORE {
+                // The turn loop must be able to repeat a predecrement.
+                let n = usize::from(word >> 8 & 15);
+                let pointer = s.regs.r[n];
                 let operand = s.regs.store_operand(op, word);
                 if access!(operand).is_none() {
-                    break (Phase::Execute, word);
+                    s.regs.r[n] = pointer;
+                    break (Phase::Execute, word, 0);
                 }
-                s.regs.predecrement(op, word, operand.address);
                 pc = slot.take().unwrap_or(pc.wrapping_add(2));
+            } else if code <= range::LAST_STATUS {
+                break (Phase::Execute, word, 0);
             } else {
                 // Up to two operands. Their pointers move with each request,
                 // which the turn loop must be able to repeat.
                 s.regs.pc = pc;
+                let mut beat = 0;
+                let mut values = [0; 2];
                 let (n, m) = (usize::from(word >> 8 & 15), usize::from(word >> 4 & 15));
                 let done = loop {
                     let pointers = [s.regs.r[n], s.regs.r[m]];
@@ -319,10 +326,11 @@ impl Sh7604 {
                     }
                 };
                 if !done {
-                    break (Phase::Execute, word);
+                    if beat != 0 {
+                        s.values = values;
+                    }
+                    break (Phase::Execute, word, beat);
                 }
-                beat = 0;
-                values = [0; 2];
                 pc = s.regs.pc;
             }
             last_word = word;
@@ -335,10 +343,7 @@ impl Sh7604 {
         // stretch at once must preserve the latches, including IRQ deferral.
         if retired != 0 || phase == Phase::Execute {
             s.word = fetched;
-            s.operand = beat;
-        }
-        if beat != 0 {
-            s.values = values;
+            s.operand = operand;
         }
         if retired != 0 {
             s.irq_defer = classes(decode(last_word)) & class::SYSTEM_TRANSFER != 0;

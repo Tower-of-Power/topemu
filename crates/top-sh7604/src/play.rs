@@ -473,10 +473,15 @@ impl Sh7604 {
                             && !s.peripherals.dma.play_enabled()
                             && !s.peripherals.play_interrupts_enabled()
                         {
-                            let samples = port.quiet_until().saturating_sub(s.now) / TICK + 1;
-                            let cut = (until - 1).saturating_sub(s.now) / TICK;
+                            let sample = port.quiet_until().max(s.now).saturating_add(TICK);
+                            let room = sample.min(until - 1).saturating_sub(s.now);
                             let offer = u64::from(p.peer.saturating_sub(1));
-                            let limit = samples.min(cut).min(offer) as u16;
+                            // Most offers come first. They need no division.
+                            let limit = if room >= offer * TICK {
+                                offer as u16
+                            } else {
+                                (room / TICK) as u16
+                            };
                             if limit != 0 {
                                 let first = s.now;
                                 let run = self.stretch(port.direct(), &mut line, limit);
@@ -598,7 +603,6 @@ impl Sh7604 {
                     } else if kind & class::STORE != 0 {
                         if s.operand == 0 {
                             let operand = s.regs.store_operand(op, s.word);
-                            s.regs.predecrement(op, s.word, operand.address);
                             let Some(value) = immediate_sdram(port, operand, s.now) else {
                                 p.begin(operand, Phase::Execute);
                                 continue;
