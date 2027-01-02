@@ -836,8 +836,28 @@ mod artifact_tests {
     fn code_zero_is_black_in_both_regions() {
         for region in [A7800TimingProfile::Ntsc, A7800TimingProfile::Pal] {
             assert_eq!(display_rgb(region, 0), [0; 3]);
-            let greys: Vec<_> = (0..16).map(|code| display_rgb(region, code)[0]).collect();
+            let greys: Vec<_> = (0..16)
+                .map(|code| {
+                    let [red, green, blue] = display_rgb(region, code);
+                    assert!(red == green && green == blue);
+                    red
+                })
+                .collect();
             assert!(greys.windows(2).all(|pair| pair[0] < pair[1]));
+        }
+    }
+
+    #[test]
+    fn a_pal_hue_is_the_ntsc_hue_of_the_code_before() {
+        use A7800TimingProfile::{Ntsc, Pal};
+        for code in 0x20..=0xFF {
+            assert_eq!(display_rgb(Pal, code), display_rgb(Ntsc, code - 0x10));
+        }
+        assert_eq!(display_rgb(Pal, 0x18), [0x76, 0xA4, 0x00]);
+        // Hue 0 alone is grey. The PAL TIA has three more grey hues.
+        for hue in 1..16 {
+            let [red, green, blue] = display_rgb(Pal, hue << 4 | 8);
+            assert!(red != green || green != blue);
         }
     }
 
@@ -847,7 +867,7 @@ mod artifact_tests {
         let maria = line(&[0x28, 0x4f], A7800Artifact::Off, Ntsc);
         assert_eq!(maria, [[0xC1, 0x75, 0x0B], [0xFF, 0xB5, 0xFF]]);
         let maria = line(&[0x28, 0x4f], A7800Artifact::Off, Pal);
-        assert_eq!(maria, [[0x9F, 0x68, 0x40], [0xFF, 0xC7, 0xAE]]);
+        assert_eq!(maria, [[0x9F, 0x8D, 0x00], [0xFF, 0xC4, 0xBA]]);
 
         // COLU byte $28 in the 2600 mode. The raster holds it without bit 0.
         let mut picture = Picture {

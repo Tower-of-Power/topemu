@@ -474,12 +474,17 @@
 //!     I=Q=0. Each channel is `floor(255 × clamp(Y+d, 0, 1)^0.9)`, where
 //!     the R, G, B offsets d are those of NTSC in `top-tia` §11.
 //!
-//!     The PAL end points use the same Y and the exponent 1.2. Rows 0, 1,
-//!     14 and 15 have U=V=0. For each pair j=0..5, the even row H=2+2j uses
-//!     phases (α,β)=(292.5−45j, 148.675−31.3j), and the odd row H=3+2j
-//!     uses (270−45j, −187.8+31.3j). U=0.25 sin α and V=0.25 sin β. The
-//!     R, G, B offsets are (1.403V, −0.344U−0.714V, 0.714U)
-//!     (single-source, medium, `top-tia` reference 23).
+//!     The PAL end points use the same recipe one hue step earlier:
+//!     θ=−37°+26.7°(H−2) for H=1..15. So the PAL hue H is the NTSC hue H−1
+//!     for H=2..15, PAL hue 1 is a yellow-green of its own, and only row
+//!     zero is grey. The luminance codes mean the same in both regions. The
+//!     chip specification gives the structure: a four-bit luminance ladder,
+//!     and a subcarrier delayed by one of 15 equal steps, with hue 0 as the
+//!     only code without chroma. It covers NTSC alone \[13]. The PAL order is
+//!     an approximation for presentation, not a measurement of a console. It
+//!     comes from the colour codes of the same scene in the NTSC and PAL
+//!     releases of 36 games (medium, method and exceptions in U-1818). The
+//!     PAL chart of \[10] shows the same order.
 //!
 //!     The presentation removes the raised black and interpolates the 16
 //!     levels. The 2600 mode uses the TIA palette of `top-tia` §11.
@@ -540,6 +545,8 @@
 //! 12. thucom, [right-border colour writes and closed-caption experiment](https://forums.atariage.com/topic/393692-7800-software-guide-online-updates/page/2/#findComment-5917256),
 //!     AtariAge, 2026-11-08. Simulator columns and real-console reception
 //!     have different evidence grades.
+//! 13. General Computer Corporation, [*GCC1702B MARIA Chip Specification*](https://archive.org/details/GCC1702B_Maria_Chip_Specification_1984_U),
+//!     1984, sections 3.5 and 3.6 and the colour delay circuit (NTSC part).
 //!
 //! Research provenance: Stage 1 inspected the four pinned emulator sources
 //! above, the period manual, public schematic analysis and hardware reports.
