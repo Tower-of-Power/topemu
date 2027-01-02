@@ -224,12 +224,15 @@ fn a_reset_with_a_beat_open_gives_the_port_back_at_the_same_edge() {
 fn one_visit_passes_many_beats_unless_the_dmac_can_start() {
     for dmac in [false, true] {
         let mut p = Program::new();
-        list(&mut p, 0x2000, &[[511, 0x1000, 0x20_0000], [1 << 24, 0, 0]]);
+        // Both engines are busy to the end of the test.
+        let mut commands = [[511, 0x1000, 0x20_0000]; 16];
+        commands[15] = [1 << 24, 0, 0];
+        list(&mut p, 0x2000, &commands);
+        start_list(&mut p, 0x2000);
         if dmac {
-            channel(&mut p, RAM, RAM + 0x4000, 0x1000, 0x5e01);
+            channel(&mut p, RAM, RAM + 0x2_0000, 0x4000, 0x5e01);
             p.long(0xffff_ffb0, 1);
         }
-        start_list(&mut p, 0x2000);
         p.flush();
         p.op(0xaffe); // BRA .
         p.op(9);
@@ -243,20 +246,21 @@ fn one_visit_passes_many_beats_unless_the_dmac_can_start() {
         };
         assert!((0..20_000).any(|_| {
             silent(&mut b, CLOCK);
-            pens(&b) > 8
+            let copies = b.cpu().state().pending_transfers()[1].is_some();
+            b.video.read(0x040c_000d, 0) & 2 != 0 && copies == dmac
         }));
         let before = pens(&b);
         let last = b.tick() + 1000 * CLOCK;
-        // The first visit can be short: the CPU may wait for an open beat.
+        // Some visits can be short: the CPU may wait for an open beat.
         let mut visits = 0;
         while b.tick() < last {
             b.regs.tick = b.bus_edge(last, &mut |_, _| ());
             visits += 1;
         }
         let beats = pens(&b) - before;
-        assert!(beats > 20, "{beats} beats");
+        assert_eq!(b.video.read(0x040c_000d, 0) & 2, 2);
         if dmac {
-            assert!(visits >= beats, "{visits} visits, {beats} beats");
+            assert!(visits > 100, "{visits} visits");
         } else {
             assert!(visits * 5 < beats, "{visits} visits, {beats} beats");
         }
