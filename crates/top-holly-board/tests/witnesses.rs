@@ -493,7 +493,7 @@ fn verify_atomiswave_audio_and_roundtrip(
     install_arm_and_pcm_slot(board, ep, 0x0000_1000, 0x0000_4000);
     let mut native_before = Vec::new();
     for _ in 0..32 {
-        native_before.push(board.step_sound_sample(ep));
+        native_before.push(board.step_sound_sample(ep, false));
     }
     let arm_count = board.peek32(0x0080_1000, ep);
     assert!(
@@ -514,7 +514,7 @@ fn verify_atomiswave_audio_and_roundtrip(
     let mut ref_native = Vec::new();
     let mut ref_host = Vec::new();
     for _ in 0..16 {
-        ref_native.push(board.step_sound_sample(ep));
+        ref_native.push(board.step_sound_sample(ep, false));
         ref_host.push(board.pull_host_audio_sample());
     }
     let hash_after = board.state_hash();
@@ -528,10 +528,11 @@ fn verify_atomiswave_audio_and_roundtrip(
     board.restore_snapshot(&snap).expect("restore snapshot");
     assert_eq!(board.state_hash(), hash_at_cut);
 
+    // The fast path of the ARM7DI replays what the model did.
     let mut replay_native = Vec::new();
     let mut replay_host = Vec::new();
     for _ in 0..16 {
-        replay_native.push(board.step_sound_sample(ep));
+        replay_native.push(board.step_sound_sample(ep, true));
         replay_host.push(board.pull_host_audio_sample());
     }
     assert_eq!(replay_native, ref_native);
@@ -772,7 +773,7 @@ fn verify_naomi_maple_audio_and_roundtrip(
     // Exercise ARM7DI writing into upper 6 MiB wave RAM and playing PCM from it.
     install_arm_and_pcm_slot(board, ep, 0x0060_0000, 0x0050_0000);
     for _ in 0..24 {
-        let _ = board.step_sound_sample(ep);
+        let _ = board.step_sound_sample(ep, false);
     }
     let upper_arm_count = board.peek32(0x0080_0000 + 0x0060_0000, ep);
     assert!(
@@ -794,7 +795,7 @@ fn verify_naomi_maple_audio_and_roundtrip(
 
     let mut ref_audio = Vec::new();
     for _ in 0..16 {
-        ref_audio.push(board.step_sound_sample(ep));
+        ref_audio.push(board.step_sound_sample(ep, false));
     }
     assert!(
         ref_audio.iter().any(|&[l, r]| l != 0 || r != 0),
@@ -806,9 +807,10 @@ fn verify_naomi_maple_audio_and_roundtrip(
     board.restore_snapshot(&snap).expect("NAOMI restore");
     assert_eq!(board.state_hash(), hash_cut);
 
+    // The fast path of the ARM7DI replays what the model did.
     let mut replay_audio = Vec::new();
     for _ in 0..16 {
-        replay_audio.push(board.step_sound_sample(ep));
+        replay_audio.push(board.step_sound_sample(ep, true));
     }
     assert_eq!(replay_audio, ref_audio);
     assert_eq!(board.state_hash(), hash_end);
@@ -1004,7 +1006,7 @@ fn run_parity_program(profile: BoardProfile) -> ParityOutput {
     let mut native_audio = Vec::with_capacity(64);
     let mut host_audio = Vec::with_capacity(64);
     for _ in 0..64 {
-        native_audio.push(board.step_sound_sample(&mut ep));
+        native_audio.push(board.step_sound_sample(&mut ep, false));
         host_audio.push(board.pull_host_audio_sample());
     }
 

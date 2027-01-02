@@ -28,6 +28,13 @@
 //!    the board's endpoint adapter (CD-DA on Dreamcast / GD-ROM; `[0, 0]` on
 //!    Atomiswave and NAOMI cartridge boards).
 //!
+//! ## Fast path
+//!
+//! [`Sound::sample_direct`] gives the ARM7DI to
+//! `top_arm::armv3::Arm60::run_direct`, which makes the same bus cycles as the
+//! model. The guards are in the header of that file. Class: Proved. Off
+//! switch: [`Sound::sample`].
+//!
 //! ## Known unknowns
 //!
 //! - `U-5250`: ARM7DI clock rate and instruction timing relative to AICA.
@@ -43,7 +50,7 @@
 //! - \[3] `docs/research/naomi/plan.md` §2.3.
 
 use top_aica::{ArmClock, Chip, Effect, Side, SoundMemory, WaveRamGeometry};
-use top_arm::armv3::{Arm60, Arm60Config, Arm60State};
+use top_arm::armv3::{Arm60, Arm60Config, Arm60State, DirectBus};
 use top_arm::{Bus, Cycle, Dir, Kind, Lines, Size, arm7di};
 use top_state::{StateError, Stateful, pod_struct};
 
@@ -223,7 +230,26 @@ impl Sound {
         if self.chip.common.arm_reset {
             self.hold_arm();
         } else {
-            self.run_arm(geometry, memory);
+            self.run_arm(geometry, memory, |arm, bus| {
+                while let Some(lines) = bus.lines() {
+                    arm.step_bus(bus, lines);
+                }
+            });
+        }
+        self.chip.sample_with(external, geometry, memory)
+    }
+
+    /// The same as [`Self::sample`] with the ARM7DI on its fast path.
+    pub fn sample_direct<M: SoundMemory + ?Sized>(
+        &mut self,
+        external: [i16; 2],
+        geometry: WaveRamGeometry,
+        memory: &mut M,
+    ) -> [i16; 2] {
+        if self.chip.common.arm_reset {
+            self.hold_arm();
+        } else {
+            self.run_arm(geometry, memory, |arm, bus| arm.run_direct(bus));
         }
         self.chip.sample_with(external, geometry, memory)
     }
@@ -233,7 +259,12 @@ impl Sound {
         self.ahead = 0;
     }
 
-    fn run_arm<M: SoundMemory + ?Sized>(&mut self, geometry: WaveRamGeometry, memory: &mut M) {
+    fn run_arm<M: SoundMemory + ?Sized>(
+        &mut self,
+        geometry: WaveRamGeometry,
+        memory: &mut M,
+        run: impl FnOnce(&mut Arm60, &mut ArmBus<'_, M>),
+    ) {
         let mut arm = self.arm_snapshot();
         let mut bus = ArmBus {
             chip: &mut self.chip,
@@ -241,13 +272,7 @@ impl Sound {
             memory,
             clocks: self.ahead,
         };
-        while bus.clocks < CLOCKS_PER_SAMPLE {
-            let lines = Lines {
-                irq: false,
-                fiq: bus.chip.common.arm_interrupt(),
-            };
-            arm.step_bus(&mut bus, lines);
-        }
+        run(&mut arm, &mut bus);
         self.ahead = bus.clocks - CLOCKS_PER_SAMPLE;
         self.arm = *arm.state();
     }
@@ -260,7 +285,19 @@ struct ArmBus<'a, M: SoundMemory + ?Sized> {
     clocks: u32,
 }
 
+impl<M: SoundMemory + ?Sized> DirectBus for ArmBus<'_, M> {
+    /// Until the ARM7DI has used the clocks of the sample (quirk 2).
+    #[inline]
+    fn lines(&mut self) -> Option<Lines> {
+        (self.clocks < CLOCKS_PER_SAMPLE).then(|| Lines {
+            irq: false,
+            fiq: self.chip.common.arm_interrupt(),
+        })
+    }
+}
+
 impl<M: SoundMemory + ?Sized> Bus for ArmBus<'_, M> {
+    #[inline]
     fn cycle(&mut self, cycle: Cycle, value: u32) -> u32 {
         self.clocks += 1;
         match (cycle.kind, cycle.dir) {

@@ -26,6 +26,7 @@ use top_time::civil::CivilTime;
 use top_time::{DcTimebase, Time};
 
 use crate::console::{Console, Memory, PORTS, Painter, SOCKETS};
+use crate::events::SoundRun;
 use crate::schedule::{self, CORE};
 use crate::state::Parameters;
 
@@ -757,7 +758,7 @@ impl Machine {
                 &mut self.chip,
                 self.due,
                 caller,
-                None,
+                SoundRun::Model,
                 &mut |_, _, _| {},
             );
             let watchdog = watchdog.map_err(Halt::Media)?;
@@ -776,7 +777,7 @@ impl Machine {
         &mut self,
         tick: u64,
         caller: &impl Caller,
-        mut arm: Option<&mut top_aica::AicaArmPlayEngine>,
+        mut sound: SoundRun<'_>,
         on_dma_write: &mut impl FnMut(u32, u32, bool),
         on_reset: &mut impl FnMut(),
     ) -> Result<(), Halt> {
@@ -788,7 +789,7 @@ impl Machine {
                     &mut self.chip,
                     self.due,
                     caller,
-                    arm.as_deref_mut(),
+                    sound.again(),
                     on_dma_write,
                 )
                 .map_err(Halt::Media)?;

@@ -13,6 +13,11 @@
 //! tracing. It retains the model's sample boundary and executes a final
 //! instruction directly when it straddles that boundary.
 //!
+//! [`Sound::sample_direct`] is the fast path of a normal run: the processor
+//! goes through `top_arm::armv3::Arm60::run_direct`, which makes the same bus
+//! cycles as the model. The guards are in the header of that file. Class:
+//! Proved (`tests/sound.rs`). Off switch: [`Sound::sample`].
+//!
 //! ## Behaviour and quirks
 //!
 //! 1. **Reset.** The processor stands still while bit 0 of `2C00` is set. When
@@ -41,7 +46,7 @@
 
 use top_aica::arm_bus::register_byte;
 use top_aica::{ArmClock, ArmTarget, Chip, Effect, Side, SoundMemory};
-use top_arm::armv3::{Arm60, Arm60Config, Arm60Observer, Arm60State};
+use top_arm::armv3::{Arm60, Arm60Config, Arm60Observer, Arm60State, DirectBus};
 use top_arm::{Bus, Cycle, Dir, Kind, Lines, Size, arm7di};
 use top_state::{StateError, Stateful, pod_struct};
 
@@ -183,6 +188,28 @@ impl Sound {
         self.sample_with_trace(external, memory, 0, &mut Log::default())
     }
 
+    /// The same as [`Self::sample`] with the processor on its fast path.
+    pub fn sample_direct<M: SoundMemory + ?Sized>(
+        &mut self,
+        external: [i16; 2],
+        memory: &mut M,
+    ) -> [i16; 2] {
+        if self.chip.common.arm_reset {
+            self.hold();
+        } else {
+            let mut arm = self.arm_snapshot();
+            let mut bus = ArmBus {
+                chip: &mut self.chip,
+                memory,
+                clocks: self.ahead,
+            };
+            arm.run_direct(&mut bus);
+            self.ahead = bus.clocks - CLOCKS;
+            self.arm = *arm.state();
+        }
+        self.chip.sample(external, memory)
+    }
+
     /// Execute the same 512-clock sample as [`Self::sample`] with the
     /// transient ARM block cache. The caller must notify the engine of
     /// external RAM writes and resets, and use Exact when tracing.
@@ -265,11 +292,7 @@ impl Sound {
             memory,
             clocks: self.ahead,
         };
-        while bus.clocks < CLOCKS {
-            let lines = Lines {
-                irq: false,
-                fiq: bus.chip.common.arm_interrupt(),
-            };
+        while let Some(lines) = bus.lines() {
             if log.capacity() == 0 {
                 arm.step_bus(&mut bus, lines);
             } else {
@@ -326,6 +349,7 @@ struct ArmBus<'a, M: SoundMemory + ?Sized> {
 }
 
 impl<M: SoundMemory + ?Sized> ArmBus<'_, M> {
+    #[inline]
     fn read(&mut self, address: u32, size: Size) -> u32 {
         let byte = size == Size::Byte;
         match ArmTarget::of(address) {
@@ -375,6 +399,7 @@ impl<M: SoundMemory + ?Sized> ArmBus<'_, M> {
 }
 
 impl<M: SoundMemory + ?Sized> Bus for ArmBus<'_, M> {
+    #[inline]
     fn cycle(&mut self, cycle: Cycle, value: u32) -> u32 {
         self.clocks += 1;
         match (cycle.kind, cycle.dir) {
@@ -385,6 +410,17 @@ impl<M: SoundMemory + ?Sized> Bus for ArmBus<'_, M> {
                 0
             }
         }
+    }
+}
+
+impl<M: SoundMemory + ?Sized> DirectBus for ArmBus<'_, M> {
+    /// Until the processor has used the clocks of the sample (quirk 3).
+    #[inline]
+    fn lines(&mut self) -> Option<Lines> {
+        (self.clocks < CLOCKS).then(|| Lines {
+            irq: false,
+            fiq: self.chip.common.arm_interrupt(),
+        })
     }
 }
 

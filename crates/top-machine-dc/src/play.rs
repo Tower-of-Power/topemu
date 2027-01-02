@@ -53,6 +53,9 @@
 //!   ([`FastMemoryBus::needs_board`]). The policy and the memory table hold for
 //!   the whole run, because only an event or a register write changes the state
 //!   of the drive's DMA. [`Sh4PlayConfig::linked_blocks`] switches it off.
+//! - **Sound processor in whole instructions:** a sample runs the ARM7DI
+//!   through `top_dc::Board::sample_direct`, with the bus cycles and the state
+//!   of the model. Its guards are in `top-arm`, `armv3/direct.rs`.
 //! - **DMA coherence:** Every Holly bus DMA (G1/G2/PVR2), Maple reply/timeout,
 //!   and SH-4 DMAC write notifies [`Sh4PlayEngine::notify_dma_write_with_policy`]
 //!   using the live `drive_dma_busy` policy (or `invalidate_all` for Area 7/P4

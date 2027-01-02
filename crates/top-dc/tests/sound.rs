@@ -213,3 +213,70 @@ fn the_memory_can_be_closed_to_each_processor() {
     bench.run(2);
     assert_eq!(bench.word(RESULT), 0);
 }
+
+#[test]
+fn the_fast_path_gives_the_same_sound_memory_and_state() {
+    // A loop with a multiplication and a call that keeps registers on the
+    // stack, and a handler that ends each interrupt.
+    let main = [
+        0xE3A0_DA02, // MOV sp,#0x2000
+        0xE10F_0000, // MRS r0,CPSR
+        0xE3C0_0040, // BIC r0,r0,#0x40
+        0xE129_F000, // MSR CPSR,r0
+        0xE3A0_6A01, // MOV r6,#0x1000
+        0xE281_1001, // ADD r1,r1,#1
+        0xE002_0191, // MUL r2,r1,r1
+        0xE586_1000, // STR r1,[r6]
+        0xE5C6_2006, // STRB r2,[r6,#6]
+        0xEB00_0001, // BL to the routine
+        0xE596_3000, // LDR r3,[r6]
+        0xEAFF_FFF8, // B to the ADD
+        0xE92D_4006, // STMDB sp!,{r1,r2,lr}
+        0xE1B0_2122, // MOVS r2,r2,LSR #2
+        0x1282_2003, // ADDNE r2,r2,#3
+        0xE8BD_8006, // LDMIA sp!,{r1,r2,pc}
+    ];
+    let handler = [
+        0xE288_8001, // ADD r8,r8,#1
+        0xE3A0_9A01, // MOV r9,#0x1000
+        0xE589_8010, // STR r8,[r9,#0x10]
+        0xE3A0_A880, // MOV r10,#0x800000
+        0xE28A_BB0A, // ADD r11,r10,#0x2800
+        0xE3E0_C000, // MVN r12,#0
+        0xE58B_C0A4, // STR r12,[r11,#0xA4]: nothing pending
+        0xE3A0_C001, // MOV r12,#1
+        0xE58B_C504, // STR r12,[r11,#0x504]: end of the interrupt
+        0xE25E_F004, // SUBS pc,lr,#4
+    ];
+    let start = || {
+        let mut bench = Bench::new(&[
+            (0x00, &[0xEA00_0006]), // B 0x20
+            (0x1C, &[0xEA00_0017]), // B 0x80
+            (0x20, &main),
+            (0x80, &handler),
+        ]);
+        bench.write(ARM_ENABLE, Interrupt::Sample.mask());
+        bench.write(ARM_LEVEL, 0x80);
+        bench
+    };
+    let (mut model, mut fast) = (start(), start());
+    for turn in 0_u16..60 {
+        // Held at first and once more in the middle.
+        let held = u16::from(turn < 2 || turn == 30);
+        // The main processor writes what the program reads.
+        for bench in [&mut model, &mut fast] {
+            bench.write(ARM_RESET, held);
+            if turn % 7 == 0 {
+                bench.set_word(RESULT, turn.into());
+            }
+        }
+        let external = [turn.cast_signed() * 90, -7];
+        let expected = model.sound.sample(external, &mut model.memory[..]);
+        let output = fast.sound.sample_direct(external, &mut fast.memory[..]);
+        assert_eq!(output, expected, "sample {turn}");
+        assert_eq!(fast.sound, model.sound, "sample {turn}");
+        assert!(fast.memory == model.memory, "sample {turn}");
+    }
+    assert!(model.word(RESULT + 0x10) > 20, "the handler ran");
+    assert!(model.word(RESULT) > 20, "the program ran");
+}

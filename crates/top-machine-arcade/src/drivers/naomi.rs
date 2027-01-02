@@ -1608,7 +1608,8 @@ impl Cabinet {
 
         if self.schedule.sample == tick {
             self.emit_host_audio_before(tick, sink);
-            let _ = self.board.step_sound_sample(&mut self.endpoints);
+            let direct = self.balanced();
+            let _ = self.board.step_sound_sample(&mut self.endpoints, direct);
             self.schedule.sample = self.schedule.sample.saturating_add(NATIVE_SAMPLE_PERIOD);
         }
 

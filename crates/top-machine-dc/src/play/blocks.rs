@@ -59,6 +59,7 @@ use super::{
     BOUNDARY_GUARD_CYCLES, CORE_NZ, DEFAULT_MAX_BLOCK_CYCLES, DEFAULT_MAX_BLOCK_INSNS, DcFastBus,
     DcPlayMemoryPolicy, DcPlayRunSummary, dc_fast_mem_table,
 };
+use crate::events::SoundRun;
 use crate::machine::{Caller, Halt, Machine};
 use crate::schedule::CORE;
 
@@ -304,11 +305,15 @@ impl DcBlockRunner {
         caller: &impl Caller,
     ) -> Result<(), Halt> {
         let engine = &mut self.engine;
+        let sound = self
+            .census_arm
+            .as_deref_mut()
+            .map_or(SoundRun::Direct, SoundRun::Census);
         let mut did_reset = false;
         let res = machine.events_to_for_caller(
             tick,
             caller,
-            self.census_arm.as_deref_mut(),
+            sound,
             &mut |addr, len, drive_dma_busy| {
                 let phys = addr & map::PHYSICAL_MASK;
                 if (phys >> 26) & 7 == 7 || addr >= 0xE000_0000 {

@@ -664,6 +664,7 @@
 mod bus;
 pub mod core;
 pub mod decode;
+mod direct;
 mod disasm;
 mod execute;
 mod revision;
@@ -673,6 +674,7 @@ mod tests;
 pub use bus::*;
 pub use core::*;
 pub use decode::{Armv3Class, booth_multiply_cycles, class_of};
+pub use direct::DirectBus;
 pub use disasm::{Arm7Instruction, ArmInstruction};
 
 /// Revisions for the CPU and its hand-written continuation classes.
