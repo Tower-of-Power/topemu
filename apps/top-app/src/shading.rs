@@ -1272,7 +1272,7 @@ mod tests {
         let global = desktop.resolve_game(System::Arcade, None).0;
         assert!(global.value("arcade_dip_c_sw8").is_some());
         assert!(global.value("arcade_frogger_dip_7").is_some());
-        assert_eq!(global.value("arcade_sw1"), Some("15khz"));
+        assert_eq!(global.value("arcade_sw1"), Some("31khz"));
         assert_eq!(global.value("arcade_sw2"), Some("off"));
         assert_eq!(global.value("arcade_sw1_1"), Some("31khz"));
         assert!(global.value("arcade_coinage").is_some());
