@@ -475,7 +475,7 @@ impl<E: Devices<N>, X: Exec, const N: usize> Context<'_, '_, E, X, N> {
             self.exec.target.min(self.board.state.host[0].at)
         }
     }
-    fn ahead_parts(&mut self) -> (&mut Ahead, ahead::Parts<'_, N>, &mut u64) {
+    fn ahead_parts(&mut self) -> (&mut Ahead, ahead::Parts<'_, N>, &mut ahead::Reach) {
         let slot = usize::from(SOUND);
         (
             &mut self.ahead,
@@ -495,7 +495,7 @@ impl<E: Devices<N>, X: Exec, const N: usize> Context<'_, '_, E, X, N> {
     /// saved state. Its own pending effect is no fence: a private write
     /// completes in the kernel.
     #[inline]
-    fn sound_reach(&self, sources: [(u64, bool); 2]) -> Option<u64> {
+    fn sound_reach(&mut self, sources: [(u64, bool); 2]) -> Option<u64> {
         let (at, posted) = sources[1];
         if posted
             || self.ahead.paused
@@ -505,14 +505,15 @@ impl<E: Devices<N>, X: Exec, const N: usize> Context<'_, '_, E, X, N> {
             return None;
         }
         let fence = self.horizon.min(self.effect_deadlines[0]);
-        let reach = fence.min(at.saturating_add(self.scheduling.sound_reach));
+        let reach = fence.min(at.saturating_add(self.scheduling.sound_reach.ticks()));
         let near = sources[0].0.max(at).saturating_add(ahead::WORTH);
         if reach <= near {
             return None;
         }
         let record = &self.board.state.transactions[1];
-        (record.phase() == RecordPhase::Idle || self.facts.route(record.req()).is_some())
-            .then_some(reach)
+        let private =
+            record.phase() == RecordPhase::Idle || self.facts.route(record.req()).is_some();
+        (private && self.scheduling.sound_reach.take_chance()).then_some(reach)
     }
     /// Return the Z80 to the 68000's side of `edge`. Every cycle it has
     /// started must be before it.

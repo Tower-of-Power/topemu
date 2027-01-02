@@ -2350,7 +2350,7 @@ pub(super) struct Scheduling<const N: usize> {
     deferred_cpus: u8,
     /// How far the Z80 goes first in a closed window (`play/ahead.rs`). It
     /// follows the code that runs and never changes a result.
-    sound_reach: u64,
+    sound_reach: play::ahead::Reach,
 }
 
 impl<const N: usize> Scheduling<N> {
@@ -2377,7 +2377,7 @@ impl<const N: usize> Default for Scheduling<N> {
             deferred_until: 0,
             deferred_resets: 0,
             deferred_cpus: 0,
-            sound_reach: play::ahead::FIRST_REACH,
+            sound_reach: play::ahead::Reach::default(),
         }
     }
 }
