@@ -535,31 +535,48 @@ const VIEWS: [(&str, &[u32]); 3] = [
 /// The cabinet of Hot Debut with a red screen on the left and a blue one on
 /// the right.
 fn two_screens() -> ArcadeSession {
+    use alloc::boxed::Box;
     use top_core::arcade::{
-        RomSetDef, drivers::psikyo_sh2::HOTDEBUT_DRIVER, romset::psikyo_sh2::diagnostic_program,
+        RomEntry, RomSetDef, Signature, drivers::psikyo_sh2::HOTDEBUT_DRIVER,
+        romset::psikyo_sh2::diagnostic_program,
     };
 
-    static HOT_DEBUT: GameDef = GameDef {
-        title: "two screens",
-        driver: &HOTDEBUT_DRIVER,
-        set: &RomSetDef {
-            set_name: "hotdebut",
-            ..*PSIKYO.set
-        },
-    };
-    // The program stores a list of addresses and values. Two of them, for a
-    // video chip that is not here, become the colours behind the objects.
+    // The program stores a list of addresses and values. Three of them clear
+    // memory that is already clear. Here they end the list of objects before
+    // the first one and set the colours behind the objects.
     let mut program = diagnostic_program();
-    let colours: [u32; 4] = [0x0300_3ff4, 0xff00_0000, 0x0300_3ffc, 0x0000_ff00];
-    for (long, value) in program[0x220..0x230].chunks_exact_mut(4).zip(colours) {
+    let stores: [u32; 6] = [
+        0x0300_2c04,
+        0xc000_0000,
+        0x0300_3ff4,
+        0xff00_0000,
+        0x0300_3ffc,
+        0x0000_ff00,
+    ];
+    for (long, value) in program[0x220..0x238].chunks_exact_mut(4).zip(stores) {
         long.copy_from_slice(&value.to_be_bytes());
     }
+    let sig = Signature::of(&program);
+    let set = Box::leak(Box::new(RomSetDef {
+        set_name: "hotdebut",
+        entries: Box::leak(Box::new([RomEntry {
+            crc32: sig.crc32,
+            sha1: sig.sha1,
+            ..PSIKYO.set.entries[0]
+        }])),
+        ..*PSIKYO.set
+    }));
+    let game = Box::leak(Box::new(GameDef {
+        title: "two screens",
+        driver: &HOTDEBUT_DRIVER,
+        set,
+    }));
     let regions = assemble_regions(
-        &REGISTRY.resolve(HOT_DEBUT.set).unwrap(),
+        &REGISTRY.resolve(game.set).unwrap(),
         &[("program", program.as_slice())][..],
     )
     .unwrap();
-    ArcadeSession::boot(&HOT_DEBUT, &regions, &[], None, NonZeroU64::MIN).unwrap()
+    ArcadeSession::boot(game, &regions, &[], None, NonZeroU64::MIN).unwrap()
 }
 
 fn choose(session: &mut ArcadeSession, view: &str) -> Result<(), EventError> {
