@@ -270,7 +270,7 @@ fn random_list(seed: &mut u32, list: &mut [u8]) {
     for (at, two) in list.chunks_mut(2).enumerate() {
         let value = noise(seed);
         // One entry in eight of a table is clear.
-        let clear = value >> 16 & 7 == 0 && at % 2 == 0;
+        let clear = at % 2 == 0 && (value >> 16).trailing_zeros() >= 3;
         let word = if clear { 0xffff } else { value as u16 };
         two.copy_from_slice(&word.to_le_bytes());
     }
@@ -282,7 +282,7 @@ fn random_list(seed: &mut u32, list: &mut [u8]) {
         match item[7] >> 13 {
             0 => {
                 let [y, x, ..] = item.map(|v| v & 63);
-                item[0] = 0x4000 | item[0] & 0x3000 | y / 2;
+                item[0] = 0x4000 | item[0] & 0x3000 | (y >> 1);
                 item[1..4].copy_from_slice(&[223 - y / 4, x, 400 - x]);
                 item[4..].copy_from_slice(&[y, y + 50, x + 60, x + 120]);
             }
