@@ -207,7 +207,7 @@ mod tests {
         };
         let disc = CdMedia::new(Box::new([track]), 160)
             .unwrap()
-            .with_sectors(vec![sector; 160].into())
+            .with_sectors(vec![sector.clone(); 160].into())
             .unwrap();
         let id = super::super::disc_medium(&disc);
         assert_eq!((id.role.as_str(), id.size), ("disc", 160 * 2448));
