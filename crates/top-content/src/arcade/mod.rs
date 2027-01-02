@@ -356,12 +356,12 @@ pub fn scan(registry: &'static DriverRegistry, path: &Path) -> Option<&'static G
             .peekable();
         (programs.peek().is_some()
             && programs.all(|l| pool.members.iter().any(|m| Some(m.sig) == l.signature)))
-        .then_some(*game)
+        .then_some((*game, layout))
     });
     // A verified name disambiguates a merged parent. An unrelated folder
     // must stay traversable, and a renamed archive can still match by content.
     if let Some(hint) = candidate.filter(|g| cps2::requires_program_match(g)) {
-        if matches.clone().any(|g| std::ptr::eq(g, hint)) {
+        if matches.clone().any(|(g, _)| std::ptr::eq(g, hint)) {
             return Some(hint);
         }
         if path.is_dir() {
@@ -378,8 +378,32 @@ pub fn scan(registry: &'static DriverRegistry, path: &Path) -> Option<&'static G
     {
         return Some(game);
     }
-    let game = matches.next()?;
-    matches.next().is_none().then_some(game)
+    let found = matches.collect::<Vec<_>>();
+    match found[..] {
+        [(game, _)] => Some(game),
+        [] => None,
+        _ => by_disc(path.parent().unwrap_or(Path::new("")), &found),
+    }
+}
+
+/// Sets with the same chips differ only in the disc, so the disc beside the
+/// archive says which one it is. Without a clear answer the archive is the
+/// first set of the registry, and its start names the missing disc.
+fn by_disc(root: &Path, sets: &[(&'static GameDef, &Layout)]) -> Option<&'static GameDef> {
+    let (first, chips) = sets.first()?;
+    if sets
+        .iter()
+        .any(|(_, l)| l.disks.is_empty() || l.loads() != chips.loads())
+    {
+        return None;
+    }
+    let mut present = sets
+        .iter()
+        .filter(|(g, l)| disks(root, g, l).is_ok_and(|found| found.len() == l.disks.len()));
+    match (present.next(), present.next()) {
+        (Some((game, _)), None) => Some(*game),
+        _ => Some(*first),
+    }
 }
 
 fn children(

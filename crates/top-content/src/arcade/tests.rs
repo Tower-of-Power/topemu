@@ -339,6 +339,78 @@ fn arcade_renamed_program_identifies_game_but_shared_firmware_does_not() {
 }
 
 #[test]
+fn a_renamed_archive_takes_the_set_of_the_disc_that_is_there() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let base = registry().game("clone").unwrap();
+    let set = |name, disc: Option<(&'static str, u8)>| {
+        let disc = disc.map(|(name, digest)| ChdEntry {
+            region: RegionId::Disk,
+            name,
+            kind: ChdKind::CdRom,
+            flags: RomFlags::NONE,
+            sha1: [digest; 20],
+            writable: false,
+        });
+        GameDef {
+            set: Box::leak(Box::new(RomSetDef {
+                archive_parent: (name != "new").then_some("new"),
+                regions: &[RomRegion {
+                    id: RegionId::MainCpu,
+                    length: 4,
+                    erased: 0,
+                }],
+                entries: Box::leak(Box::new([entry("boot", 0, b"boot")])),
+                disks: Box::leak(disc.into_iter().collect::<Box<[_]>>()),
+                ..RomSetDef::empty(name)
+            })),
+            ..*base
+        }
+    };
+    let catalog = |sets: Vec<GameDef>| -> &'static DriverRegistry {
+        Box::leak(Box::new(DriverRegistry {
+            games: Box::leak(sets.into_boxed_slice()),
+            auxiliary: &[],
+        }))
+    };
+    let discs = || {
+        vec![
+            set("new", Some(("disc-2", 2))),
+            set("old", Some(("disc-1", 1))),
+        ]
+    };
+    let both = catalog(discs());
+    let archive = root.join("renamed.zip");
+    zip(&archive, &[("arbitrary", b"boot")]);
+    let listed = || scan(both, &archive).unwrap().set.set_name;
+    let disc = |file: &str, digest: u8| {
+        let mut header = chd_header();
+        header[84..104].fill(digest);
+        fs::write(root.join(file), header).unwrap();
+    };
+
+    assert_eq!(listed(), "new");
+    assert!(matches!(
+        resolve(both, &archive, root, None),
+        Err(Error::MissingDisk("disc-2"))
+    ));
+    disc("disc-1.chd", 9);
+    assert_eq!(listed(), "new");
+    disc("disc-1.chd", 1);
+    assert_eq!(listed(), "old");
+    let found = resolve(both, &archive, root, None).unwrap();
+    assert_eq!(found.game.set.set_name, "old");
+    assert_eq!(found.disks, [root.join("disc-1.chd")]);
+    disc("disc-2.chd", 2);
+    assert_eq!(listed(), "new");
+
+    // A set without a disc is not the same chips with another disc.
+    let mut mixed = discs();
+    mixed.push(set("installed", None));
+    assert!(scan(catalog(mixed), &archive).is_none());
+}
+
+#[test]
 fn arcade_mvs_import_requires_verified_cabinet_firmware() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();

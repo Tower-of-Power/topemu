@@ -4,7 +4,9 @@
 //! and so does the diagnostic. The cartridge owns FRAM. Assembled physical
 //! lanes identify the base of the SIMM overlay across archive layouts. Two
 //! revisions on disc can share one boot flash, so the disc is part of the
-//! base of a set that installs from it.
+//! base of a set that installs from it. The first builds with discs did not
+//! put it there: what they installed stays on disk unused, and the game
+//! installs again.
 
 use super::{Console, SAVES, Start};
 use crate::{
