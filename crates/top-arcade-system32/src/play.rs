@@ -47,12 +47,16 @@
 //!    writes into the past of the other. Such a write, a write to the reset
 //!    and bank latch and the end of the run also end the proof.
 //! 7. If source 2 is open, the main CPU still works in the memory of guard 4
-//!    for up to `AHEAD` ticks before the sound side follows. The sound side
-//!    cannot see that work. It follows up to the last tick before the next
-//!    strobe, or stays before the port write that raises source 2. In the
-//!    second case the strobes after that write are taken back: the CPU gets
-//!    its state from before the run, each byte that it wrote gets its old
-//!    value, and the CPU works again up to the write only.
+//!    for up to `AHEAD` ticks before the sound side follows (`ahead`). The
+//!    sound side cannot see that work. It follows up to the last tick before
+//!    the next strobe, or stays before the port write that raises source 2.
+//!    In the second case the strobes after that write are taken back, and the
+//!    CPU works again up to the write only. Nothing else has to be undone:
+//!    the run ends before the first access outside that memory, so it reads
+//!    nothing with an effect, and `bus::Ahead` is its only way to write. That
+//!    notes the old bytes of each write. The CPU gets its whole saved state
+//!    back. Both happen inside one call, so no cut, no device and no other
+//!    guard ever meets a CPU that is ahead.
 
 use core::mem::take;
 
