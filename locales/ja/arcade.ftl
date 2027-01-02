@@ -369,7 +369,7 @@ option-arcade-zippy-title = タイトル
 option-arcade-zippy-title-traverse = Traverse USA
 # Context: Setting of an Irem DIP switch: name of the game, do not translate. Room: 28 characters.
 option-arcade-zippy-title-zippy = Zippy Race
-# Context: Arcade DIP switch of an Irem game. Car racing game Shot Rider. Price of the first coin slot. Room: 28 characters.
+# Context: Arcade DIP switch of an Irem game. Motorcycle racing game Shot Rider. Price of the first coin slot. Room: 28 characters.
 option-arcade-shot-coin-a = コインA
     .help = 次回起動時に反映。
 # Context: Setting of an Irem DIP switch: price of a credit. Room: 28 characters.
@@ -388,7 +388,7 @@ option-arcade-shot-coin-a-1c2 = コイン1枚 2クレジット
 option-arcade-shot-coin-a-1c3 = コイン1枚 3クレジット
 # Context: Setting of an Irem DIP switch: price of a credit. Room: 28 characters.
 option-arcade-shot-coin-a-1c5 = コイン1枚 5クレジット
-# Context: Arcade DIP switch of an Irem game. Car racing game Shot Rider. Price of the second coin slot. Room: 28 characters.
+# Context: Arcade DIP switch of an Irem game. Motorcycle racing game Shot Rider. Price of the second coin slot. Room: 28 characters.
 option-arcade-shot-coin-b = コインB
     .help = 次回起動時に反映。
 # Context: Setting of an Irem DIP switch: price of a credit. Room: 28 characters.
@@ -399,21 +399,21 @@ option-arcade-shot-coin-b-2c1 = コイン2枚 1クレジット
 option-arcade-shot-coin-b-3c1 = コイン3枚 1クレジット
 # Context: Setting of an Irem DIP switch: price of a credit. Room: 28 characters.
 option-arcade-shot-coin-b-1c2 = コイン1枚 2クレジット
-# Context: Arcade DIP switch of an Irem game. Car racing game Shot Rider. The unit of the speedometer. Room: 28 characters.
+# Context: Arcade DIP switch of an Irem game. Motorcycle racing game Shot Rider. The unit of the speedometer. Room: 28 characters.
 option-arcade-shot-speed = 速度の単位
     .help = 次回起動時に反映。
 # Context: Setting of an Irem DIP switch: kilometres per hour. Room: 28 characters.
 option-arcade-shot-speed-kmh = km/h
 # Context: Setting of an Irem DIP switch: miles per hour. Room: 28 characters.
 option-arcade-shot-speed-mph = mph
-# Context: Arcade DIP switch of an Irem game. Car racing game Shot Rider. How much of the fuel a collision costs. Room: 28 characters.
+# Context: Arcade DIP switch of an Irem game. Motorcycle racing game Shot Rider. How much of the fuel a collision costs. Room: 28 characters.
 option-arcade-shot-collision = 衝突時の燃料減少
     .help = 次回起動時に反映。
 # Context: Setting of an Irem DIP switch: part of the fuel. Room: 28 characters.
 option-arcade-shot-collision-10 = 10%
 # Context: Setting of an Irem DIP switch: part of the fuel. Room: 28 characters.
 option-arcade-shot-collision-15 = 15%
-# Context: Arcade DIP switch of an Irem game. Car racing game Shot Rider. Room: 28 characters.
+# Context: Arcade DIP switch of an Irem game. Motorcycle racing game Shot Rider. Room: 28 characters.
 option-arcade-shot-cabinet = 筐体
     .help = 次回起動時に反映。
 # Context: Setting of an Irem DIP switch: players stand, one set of controls. Room: 28 characters.
