@@ -3,7 +3,7 @@
 # Rev 11: SH2 v7 records power-on reset exit for warm-restart vector selection (#280).
 # Rev 12: SH2 v8 saves CPU and DMA local stamps and accepted pin identities (#3684).
 # Rev 13: the saved size selects INTC byte lanes and DIVU and UBC word halves even for a pending I/O strobe.
-behaviour_rev 13 7139986bb16e85c8 Only the Play path changed: a stretch inside one turn makes SDRAM and boot ROM accesses in memory that a board lends, and a turn ends at each access that the board calls shared (#5406). A board names its schedule in its own identity. Exact execution, clocks, requests, saved fields and resume phases are unchanged.
-Instruction 1 Next 063f12c9156003d6 The access of a store and the predecrement of its pointer are two functions, called one after the other (#5406). The execution of each form is unchanged.
-Transfer 9 Next 25ab1a6f3ca01f57 The list of exported Play types changed, and a drained store calls the predecrement of its pointer by itself (#5406). Requests, grants, transfer latches and resume phases are unchanged.
+behaviour_rev 13 fce52a9422d54b76 Only the Play path changed: a stretch inside one turn makes SDRAM and boot ROM accesses in memory that a board lends, and a turn ends at each access that the board calls shared (#5406). A board names its schedule in its own identity. Exact execution, clocks, requests, saved fields and resume phases are unchanged.
+Instruction 1 Next 3e0171ddcf9a4c2a The decoded forms have another order, so that stores and the forms of a stretch are ranges (#5406). The execution of each form is unchanged.
+Transfer 9 Next 5e43eb4b8336195e The list of exported Play types changed (#5406). Requests, grants, transfer latches and resume phases are unchanged.
 Dma 5 Next
