@@ -192,6 +192,17 @@ pub struct FastMemoryStats {
     pub bitmap_triggered_invalidations: u64,
 }
 
+impl FastMemoryStats {
+    /// Counts accesses to plain memory. `skipped` of the writes touched no
+    /// compiled instruction word.
+    pub(super) const fn add_plain(&mut self, reads: u64, writes: u64, skipped: u64) {
+        self.fast_reads = self.fast_reads.saturating_add(reads);
+        self.fast_writes = self.fast_writes.saturating_add(writes);
+        self.bitmap_skipped_invalidations =
+            self.bitmap_skipped_invalidations.saturating_add(skipped);
+    }
+}
+
 /// Access permissions of a registered fast physical memory window.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum FastRegionKind {

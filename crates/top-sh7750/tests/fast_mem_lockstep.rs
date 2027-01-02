@@ -165,6 +165,15 @@ const fn fmov_load(rm: u16, rn: u16) -> u16 {
 const fn fmov_store(rm: u16, rn: u16) -> u16 {
     0xF00A | ((rn & 0xF) << 8) | ((rm & 0xF) << 4)
 }
+const fn fadd(rm: u16, rn: u16) -> u16 {
+    0xF000 | ((rn & 0xF) << 8) | ((rm & 0xF) << 4)
+}
+const fn fdiv(rm: u16, rn: u16) -> u16 {
+    0xF003 | ((rn & 0xF) << 8) | ((rm & 0xF) << 4)
+}
+const fn stc_spc(rn: u16) -> u16 {
+    0x0042 | ((rn & 0xF) << 8)
+}
 const fn fschg() -> u16 {
     0xF3FD
 }
@@ -1777,6 +1786,89 @@ fn an_exception_or_an_idle_loop_ends_a_run() {
     scene.0.cpu.regs.r[9] = 1_000;
     let harness = check_linked("idle loop", &scene);
     assert!(harness.play().engine.stats().idle_collapses > 0);
+}
+
+/// A block runs in stretches when the whole of it fits in the budget. Each
+/// scene has one kind of instruction that ends a stretch, in the middle of a
+/// block, and a short loop that goes on in the same run.
+#[test]
+fn a_stretch_ends_at_what_needs_a_step_of_its_own() {
+    // A device, in one access and in the two of `MAC.L`.
+    let mut scene = linked_scene(&[
+        mov_imm(9, 3),
+        add_imm(10, 1),
+        mov_l_store(10, 1),
+        dt(9),
+        bf(-5),
+        mov_l_load(1, 11),
+        mov_l_store(10, 2),
+        add_reg(11, 12),
+        mov_l_load(2, 13),
+        mov_reg(1, 4),
+        mov_reg(1, 5),
+        mac_l(4, 5),
+        add_imm(12, 3),
+        mov_reg(2, 4),
+        mac_l(4, 5),
+        mov_l_store(12, 5),
+        bra(-18),
+        nop(),
+    ]);
+    scene.0.cpu.regs.r[2] = 0xA000_0000 | MMIO_BASE;
+    let harness = check_linked("devices in a block", &scene);
+    assert!(harness.exact().chip.cpu.regs.r[13] > 100);
+
+    // A store over the next instructions of its own block: `ADD #1, R10` and
+    // `ADD #5, R10` in turn.
+    let mut scene = linked_scene(&[
+        mov_imm(9, 3),
+        dt(9),
+        bf(-3),
+        add_imm(12, 1),
+        mov_w_store(8, 7),
+        xor_reg(14, 8),
+        add_imm(10, 1),
+        add_imm(12, 1),
+        bra(-10),
+        nop(),
+    ]);
+    scene.0.cpu.regs.r[7] = P1_RAM + 0x1000 + 6 * 2;
+    scene.0.cpu.regs.r[8] = u32::from(add_imm(10, 5));
+    scene.0.cpu.regs.r[14] = u32::from(add_imm(10, 5) ^ add_imm(10, 1));
+    let harness = check_linked("code of the block itself", &scene);
+    assert!(harness.play().engine.stats().write_invalidations > 100);
+
+    // An FPU trap after other instructions, and its handler, which goes on
+    // after the division.
+    let mut scene = linked_scene(&[
+        mov_imm(9, 3),
+        fadd(4, 2),
+        dt(9),
+        bf(-4),
+        add_imm(10, 1),
+        fmov_store(2, 1),
+        fdiv(0, 4),
+        fadd(6, 2),
+        bra(-10),
+        nop(),
+    ]);
+    let regs = &mut scene.0.cpu.regs;
+    regs.set_fpscr(fpscr::DN | fpscr::DIVIDE_BY_ZERO << fpscr::ENABLE_SHIFT);
+    regs.fr = [0x3F80_0000; 16];
+    regs.fr[0] = 0;
+    scene.1.write_ram_words(
+        0x3100,
+        &[
+            stc_spc(12),
+            add_imm(12, 2),
+            ldc_spc(12),
+            add_imm(11, 1),
+            rte(),
+            nop(),
+        ],
+    );
+    let harness = check_linked("FPU trap", &scene);
+    assert!(harness.exact().chip.cpu.regs.r[11] > 100);
 }
 
 /// Runs `steps` steps of linked blocks with a whole budget each. `seen` gets

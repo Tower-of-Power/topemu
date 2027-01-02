@@ -224,10 +224,7 @@ impl Sh4PlayEngine {
     /// `None` once it was dropped.
     #[inline]
     fn running(&self, slot: Option<BlockSlot>) -> Option<&CompiledBlock> {
-        match slot {
-            Some(slot) => self.cache.entry(slot).map(|(_, cached)| &cached.block),
-            None => self.uncached.as_ref(),
-        }
+        block_in(&self.cache, self.uncached.as_ref(), slot)
     }
 
     /// Whether blocks can have host code.
@@ -653,6 +650,20 @@ impl Sh4PlayEngine {
     }
 }
 
+/// [`Sh4PlayEngine::running`] for a caller that uses other parts of the engine
+/// while it reads the block.
+#[inline]
+fn block_in<'a>(
+    cache: &'a BlockCache<CachedBlock>,
+    uncached: Option<&'a CompiledBlock>,
+    slot: Option<BlockSlot>,
+) -> Option<&'a CompiledBlock> {
+    match slot {
+        Some(slot) => cache.entry(slot).map(|(_, cached)| &cached.block),
+        None => uncached,
+    }
+}
+
 /// Borrowing [`top_block::BlockScheduler`] adapter joining [`Sh7750`],
 /// [`Sh4PlayEngine`], and an [`External`] bus.
 pub struct Sh4BlockExecutor<'a, E: External + ?Sized, F: CodeMemoryPolicy = DefaultCodeMemory> {
@@ -908,10 +919,16 @@ impl<E: FastMemoryBus + ?Sized, F: CodeMemoryPolicy> Sh4FastBlockExecutor<'_, E,
         self
     }
 
-    /// Whether `op` needs the exact parts (header of [`crate::play`], "Two
+    /// Whether `dop` needs the exact parts (header of [`crate::play`], "Two
     /// accesses in one instruction"): it makes two accesses, and one of them can
     /// reach a device. An address in translated memory counts as one.
-    fn needs_exact_parts(&self, op: Op, word: u16) -> bool {
+    #[inline]
+    fn needs_exact_parts(&self, dop: DecodedOp) -> bool {
+        dop.kind == OpKind::TwoAccesses && self.reaches_device(dop.op, dop.word)
+    }
+
+    /// Whether one of the two accesses of `op` can reach a device.
+    fn reaches_device(&self, op: Op, word: u16) -> bool {
         let regs = &self.chip.cpu.regs;
         let (n, m) = (decode::n(word), decode::m(word));
         // The second pointer is the first one, moved on, when both are the same
@@ -1039,27 +1056,13 @@ impl<E: FastMemoryBus + ?Sized, F: CodeMemoryPolicy> Sh4FastBlockExecutor<'_, E,
                         OpControl::Stop(BlockExit::BudgetExhausted)
                     }
                     Err(FpuTrap) => {
-                        let (_, chip_reset) = self.chip.enter_exception_from_play(
-                            Exception::FpuException,
-                            None,
-                            false,
-                            u32::from(dop.issue_cycles),
-                        );
-                        if chip_reset {
-                            self.engine.reset();
-                        }
-                        run.consumed += u64::from(self.chip.cpu.clocks());
-                        run.retired += 1;
-                        run.committed = true;
-                        OpControl::Stop(BlockExit::Exception {
-                            vector: Exception::FpuException.code(),
-                        })
+                        OpControl::Stop(self.take_fpu_trap(u32::from(dop.issue_cycles), run))
                     }
                 }
             }
-            OpKind::Memory | OpKind::ModeMemory | OpKind::CacheBlock => {
+            OpKind::Memory | OpKind::TwoAccesses | OpKind::ModeMemory | OpKind::CacheBlock => {
                 let worst = issue + ENTRY_CLOCKS;
-                if remaining_cycles < issue || self.needs_exact_parts(dop.op, dop.word) {
+                if remaining_cycles < issue || self.needs_exact_parts(dop) {
                     return OpControl::Stop(BlockExit::BudgetExhausted);
                 }
                 if remaining_cycles < worst {
@@ -1073,7 +1076,9 @@ impl<E: FastMemoryBus + ?Sized, F: CodeMemoryPolicy> Sh4FastBlockExecutor<'_, E,
                     }
                 }
                 self.ensure_translated_fetch(cur_pc, &mut run.translated_fetched);
-                if let Some(code_written) = self.exec_plain(dop, cur_pc, run.active_page) {
+                let missed = core::mem::take(&mut run.missed);
+                if !missed && let Some(code_written) = self.exec_plain(dop, cur_pc, run.active_page)
+                {
                     self.chip.cpu.regs.pc = cur_pc.wrapping_add(2);
                     self.chip.cpu.set_clocks(u32::from(dop.issue_cycles));
                     run.consumed += issue;
@@ -1153,7 +1158,10 @@ impl<E: FastMemoryBus + ?Sized, F: CodeMemoryPolicy> Sh4FastBlockExecutor<'_, E,
     #[inline]
     fn exec_plain(&mut self, dop: DecodedOp, pc: u32, active_page: u64) -> Option<bool> {
         let config = self.engine.config.fast_memory;
-        if !config.enabled || !config.plain_memory || dop.kind != OpKind::Memory {
+        if !config.enabled
+            || !config.plain_memory
+            || !matches!(dop.kind, OpKind::Memory | OpKind::TwoAccesses)
+        {
             return None;
         }
         let done = execute_plain(self.chip, self.external, dop.op, dop.word, pc)?;
@@ -1221,9 +1229,7 @@ impl<E: FastMemoryBus + ?Sized, F: CodeMemoryPolicy> Sh4FastBlockExecutor<'_, E,
             base_cost
         };
 
-        if remaining_cycles < base_cost
-            || remaining_insns == 0
-            || self.needs_exact_parts(pair.slot.op, pair.slot.word)
+        if remaining_cycles < base_cost || remaining_insns == 0 || self.needs_exact_parts(pair.slot)
         {
             return BlockExit::BudgetExhausted;
         }
@@ -1313,7 +1319,7 @@ impl<E: FastMemoryBus + ?Sized, F: CodeMemoryPolicy> Sh4FastBlockExecutor<'_, E,
                     }
                 }
             }
-            OpKind::Memory | OpKind::ModeMemory | OpKind::CacheBlock => {
+            OpKind::Memory | OpKind::TwoAccesses | OpKind::ModeMemory | OpKind::CacheBlock => {
                 if self
                     .exec_plain(pair.slot, slot_pc, run.active_page)
                     .is_some()
@@ -1399,13 +1405,19 @@ impl<E: FastMemoryBus + ?Sized, F: CodeMemoryPolicy> Sh4FastBlockExecutor<'_, E,
         };
         budget.max_cycles -= run.cycles;
         budget.max_instructions -= run.retired;
+        // In translated memory the first instruction has to touch the MMU.
+        let together = u64::from(block.worst_cycles) <= budget.max_cycles
+            && block.instructions() <= budget.max_instructions
+            && !is_translated_pc(block.start_pc, &self.chip.on_chip.mmu);
         let mut state = BlockRunState {
+            together,
             active_page: u64::from(block.phys_start) >> PAGE_SHIFT,
             before: run.cycles,
             consumed: 0,
             retired: 0,
             committed: false,
             translated_fetched: false,
+            missed: false,
             next: 0,
             exit: None,
         };
@@ -1482,6 +1494,11 @@ impl<E: FastMemoryBus + ?Sized, F: CodeMemoryPolicy> Sh4FastBlockExecutor<'_, E,
             return exit;
         }
         loop {
+            if run.together
+                && let Some(exit) = self.run_stretch(slot, run)
+            {
+                return exit;
+            }
             let Some(block) = self.engine.running(slot) else {
                 return BlockExit::BudgetExhausted;
             };
@@ -1494,6 +1511,127 @@ impl<E: FastMemoryBus + ?Sized, F: CodeMemoryPolicy> Sh4FastBlockExecutor<'_, E,
                 return exit;
             }
             run.next += 1;
+        }
+    }
+
+    /// Runs the instructions from `run.next` on that use registers and plain
+    /// memory only, and books them together (header of [`crate::play`],
+    /// "Stretches"). Stops before the first that needs more, and then
+    /// [`Self::exec_decoded_op`] or [`Self::exec_tail`] goes on. Returns why the
+    /// block ended, if it did.
+    #[allow(clippy::too_many_lines)]
+    fn run_stretch(
+        &mut self,
+        slot: Option<BlockSlot>,
+        run: &mut BlockRunState,
+    ) -> Option<BlockExit> {
+        let engine = &mut *self.engine;
+        let block = block_in(&engine.cache, engine.uncached.as_ref(), slot)?;
+        let config = engine.config.fast_memory;
+        let plain = config.enabled && config.plain_memory;
+        let (mut pc, mut last_clocks) = (self.chip.cpu.regs.pc, 0);
+        let (mut cycles, mut retired) = (0_u32, 0_u32);
+        let (mut reads, mut writes) = (0_u64, 0_u64);
+        let mut end = StretchEnd::Single;
+        for dop in &block.ops()[run.next..] {
+            let mut clocks = u32::from(dop.issue_cycles);
+            let mut next_pc = pc.wrapping_add(2);
+            match dop.kind {
+                OpKind::Register => {
+                    let ok = isa::execute_register(&mut self.chip.cpu.regs, dop.op, dop.word);
+                    debug_assert!(ok, "classified Register op must be handled by isa");
+                }
+                OpKind::Mova => {
+                    self.chip.cpu.regs.r[0] = decode::pc_relative_long(pc, dop.word);
+                }
+                OpKind::Memory if plain => {
+                    let done = execute_plain(self.chip, self.external, dop.op, dop.word, pc);
+                    let Some(done) = done else {
+                        run.missed = true;
+                        break;
+                    };
+                    reads += done.reads;
+                    if let Some((phys, len)) = done.stored {
+                        writes += 1;
+                        debug_assert!(!self.policy.is_mmio(phys), "a device took a direct write");
+                        let canonical = self.policy.canonical_phys(phys);
+                        if !config.use_code_page_bitmap
+                            || engine.code_pages.intersects_range(canonical, len)
+                        {
+                            end = StretchEnd::CodeWritten(phys, len);
+                        }
+                    }
+                }
+                OpKind::FpuArith => {
+                    match fpu::execute_fpu(&mut self.chip.cpu.regs, dop.op, dop.word) {
+                        Ok(true) => {}
+                        Ok(false) => break,
+                        Err(FpuTrap) => {
+                            end = StretchEnd::FpuTrap(clocks);
+                            break;
+                        }
+                    }
+                }
+                OpKind::ConditionalBranch => {
+                    let t = self.chip.cpu.regs.sr & sr::T != 0;
+                    if (dop.op == Op::Bt) == t {
+                        next_pc = decode::branch8_target(pc, dop.word);
+                        clocks += u32::from(next_pc != pc.wrapping_add(4));
+                    }
+                    end = StretchEnd::Branch;
+                }
+                _ => break,
+            }
+            (pc, last_clocks) = (next_pc, clocks);
+            cycles += clocks;
+            retired += 1;
+            if !matches!(end, StretchEnd::Single) {
+                break;
+            }
+        }
+        if retired > 0 {
+            self.chip.cpu.regs.pc = pc;
+            self.chip.cpu.set_clocks(last_clocks);
+            run.consumed += u64::from(cycles);
+            run.retired += retired;
+            run.next += retired as usize;
+            run.committed = true;
+            let skipped = writes - u64::from(matches!(end, StretchEnd::CodeWritten(..)));
+            engine.fast_mem_stats.add_plain(reads, writes, skipped);
+        }
+        match end {
+            StretchEnd::Single => None,
+            StretchEnd::Branch => Some(BlockExit::Branch {
+                target: u64::from(pc),
+            }),
+            StretchEnd::FpuTrap(clocks) => Some(self.take_fpu_trap(clocks, run)),
+            StretchEnd::CodeWritten(phys, len) => {
+                let effects = MemoryEffects {
+                    ext_writes: [Some((phys, len)), None],
+                    ..MemoryEffects::default()
+                };
+                let page = Some(run.active_page);
+                let dropped = engine.apply_effects_with_policy(effects, page, &self.policy);
+                dropped.then_some(BlockExit::BudgetExhausted)
+            }
+        }
+    }
+
+    /// Enters the exception of an FPU instruction outside a delay slot that
+    /// trapped.
+    fn take_fpu_trap(&mut self, clocks: u32, run: &mut BlockRunState) -> BlockExit {
+        let exception = Exception::FpuException;
+        let (_, chip_reset) = self
+            .chip
+            .enter_exception_from_play(exception, None, false, clocks);
+        if chip_reset {
+            self.engine.reset();
+        }
+        run.consumed += u64::from(self.chip.cpu.clocks());
+        run.retired += 1;
+        run.committed = true;
+        BlockExit::Exception {
+            vector: exception.code(),
         }
     }
 
@@ -1564,6 +1702,9 @@ struct LinkedRun {
 }
 
 struct BlockRunState {
+    /// The whole block fits in the budget and its code is not translated, so
+    /// its instructions can run in stretches.
+    together: bool,
     active_page: u64,
     /// Cycles of the run before this block.
     before: u64,
@@ -1571,6 +1712,9 @@ struct BlockRunState {
     retired: u32,
     committed: bool,
     translated_fetched: bool,
+    /// A stretch tried the next instruction, and it needs more than plain
+    /// memory.
+    missed: bool,
     /// Index of the next straight-line instruction.
     next: usize,
     /// Why the block ended, once it has.
@@ -1582,6 +1726,18 @@ struct BlockRunState {
 /// so they need the interpreter.
 const fn can_retire(dop: DecodedOp) -> bool {
     matches!(dop.kind, OpKind::Register | OpKind::Mova)
+}
+
+/// Why [`Sh4FastBlockExecutor::run_stretch`] stopped.
+enum StretchEnd {
+    /// The next instruction needs a step of its own, or there is none.
+    Single,
+    Branch,
+    /// An FPU instruction with these issue clocks trapped. It is not booked.
+    FpuTrap(u32),
+    /// The last instruction wrote this 29-bit address and length, which may
+    /// hold the code of a block.
+    CodeWritten(u32, u32),
 }
 
 enum OpControl {

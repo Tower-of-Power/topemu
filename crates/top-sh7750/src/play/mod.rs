@@ -105,6 +105,22 @@
 //! and a block that would start with it consumes nothing, so the board has to run
 //! the exact parts ([`Sh4PlayEngine::step_part_with_policy`]).
 //!
+//! # Stretches
+//!
+//! Most instructions use registers and plain memory only. Nothing can look at
+//! the chip between two of them: no device is reached, no event can become due
+//! inside the budget, and an interrupt enters between blocks. So when the
+//! longest possible pass of a block fits in the budget, the engine runs such
+//! instructions one after another, and writes `PC`, the clocks of the last
+//! instruction and the counts once behind them. Before an instruction that
+//! needs more, everything is written, and the instruction runs by itself. That
+//! is a device access, a fault, an instruction that changes the mode, one with
+//! two accesses, and the delayed branch. A write to code and an FPU trap end a
+//! stretch.
+//!
+//! A block that may not fit, or that is in translated memory, runs one
+//! instruction at a time with a budget test before each.
+//!
 //! # Savestate and determinism invariants (ADR-0095 §3.4)
 //!
 //! Everything in this module is transient runtime state outside `top-state`.

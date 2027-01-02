@@ -35,6 +35,10 @@ pub enum OpKind {
     FpuArith,
     /// Memory load/store handled by `mem::execute_memory` (may fault or write).
     Memory,
+    /// `AND.B`, `OR.B` and `XOR.B` on `@(R0,GBR)`, `TAS.B`, `MAC.L` and `MAC.W`:
+    /// a [`Self::Memory`] instruction with two accesses, so it may need the exact
+    /// parts (header of [`crate::play`], "Two accesses in one instruction").
+    TwoAccesses,
     /// Memory pop into `SR` or `FPSCR` (`LdcLSr`, `LdsLFpscr`); ends the block
     /// cleanly after retiring.
     ModeMemory,
@@ -78,7 +82,11 @@ impl DecodedOp {
     pub const fn can_fault(self) -> bool {
         matches!(
             self.kind,
-            OpKind::Memory | OpKind::ModeMemory | OpKind::CacheBlock | OpKind::FpuArith
+            OpKind::Memory
+                | OpKind::TwoAccesses
+                | OpKind::ModeMemory
+                | OpKind::CacheBlock
+                | OpKind::FpuArith
         )
     }
 }
@@ -421,6 +429,12 @@ const fn classify_straight_op(op: Op, flags: u8) -> OpKind {
     }
     if matches!(op, Op::LdcLSr | Op::LdsLFpscr) {
         return OpKind::ModeMemory;
+    }
+    if matches!(
+        op,
+        Op::AndByte | Op::OrByte | Op::XorByte | Op::TasB | Op::MacL | Op::MacW
+    ) {
+        return OpKind::TwoAccesses;
     }
     if flags & flag::MEMORY != 0 {
         return OpKind::Memory;
