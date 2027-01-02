@@ -941,7 +941,7 @@ fn ngcd_tables_files_and_probes() {
 /// The File hash of the same run, which moves with the behaviour epoch.
 #[test]
 fn ngcd_file_digest() {
-    assert_eq!(ngcd_idle_run(KINDS[0]).2, 0xb9f7_17cb_d10e_e568);
+    assert_eq!(ngcd_idle_run(KINDS[0]).2, 0x6053_a2d9_2cbf_444a);
 }
 
 #[test]
