@@ -141,11 +141,16 @@ pub struct Profile {
 }
 
 impl Profile {
-    /// Strikers 1945 II, the first supported set.
+    /// Strikers 1945 II. Sol Divide and Space Bomber have the same one.
     pub const S1945II: Self = Self {
         board: BoardKind::Ps3V1,
         raster: Raster::Single224,
         harness: Harness::Joystick,
+    };
+
+    pub const DARAKU: Self = Self {
+        harness: Harness::FourButton,
+        ..Self::S1945II
     };
 
     /// # Errors
@@ -269,6 +274,10 @@ mod tests {
         assert_eq!(
             new(BoardKind::Ps3V1, Raster::Single224, Harness::Joystick),
             Ok(Profile::S1945II)
+        );
+        assert_eq!(
+            new(BoardKind::Ps3V1, Raster::Single224, Harness::FourButton),
+            Ok(Profile::DARAKU)
         );
     }
 }

@@ -1517,11 +1517,13 @@ mod tests {
 
     #[test]
     fn a_psikyo_set_offers_its_region_and_keeps_an_eeprom() {
-        let game = REGISTRY.game("s1945ii").unwrap();
-        let rows = game_options(&crate::content_key::image(descriptor(game)));
-        let rows: Vec<_> = rows.iter().map(|r| (&*r.key, &*r.default)).collect();
-        assert_eq!(rows, [("arcade_region", "world")]);
-        assert_eq!(cabinet_save(game), Some(EEPROM));
+        for name in ["s1945ii", "soldivid", "daraku", "sbombera"] {
+            let game = REGISTRY.game(name).unwrap();
+            let rows = game_options(&crate::content_key::image(descriptor(game)));
+            let rows: Vec<_> = rows.iter().map(|r| (&*r.key, &*r.default)).collect();
+            assert_eq!(rows, [("arcade_region", "world")], "{name}");
+            assert_eq!(cabinet_save(game), Some(EEPROM), "{name}");
+        }
     }
 
     #[test]

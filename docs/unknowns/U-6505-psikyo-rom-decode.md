@@ -33,5 +33,7 @@ exercising all PS4 selects.
 
 ## Current implementation choice
 
-No Psikyo driver yet. Preserve complete members, holes and declared aliases. Keep invalid
-accesses bounded and report observed selections.
+The PS3-V1 recipes keep complete members at their sockets. The first 32 MiB of graphics in
+Sol Divide have no chips and read 0, as in the comparison. The bus of a real board may
+return another value there. The PS5, PS5V2 and PS4 boards have no driver yet. Preserve
+their holes and declared aliases, and keep invalid accesses bounded.

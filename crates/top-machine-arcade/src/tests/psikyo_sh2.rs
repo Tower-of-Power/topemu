@@ -3,9 +3,10 @@
 
 use super::{Arcade, ArcadeExt, NonZeroU64, Output, Player, REGISTRY, Switch, run};
 use crate::{
-    ArcadeMachine, BoardId, CabinetInput, LoadedRegions, assemble_regions,
-    drivers::psikyo_sh2::{DIAGNOSTIC, S1945II},
-    romset::psikyo_sh2::diagnostic_program,
+    ArcadeMachine, BoardId, CabinetInput, GameDef, LoadedRegions, RegionId, RomRegion, RomSetDef,
+    ScreenOrientation, assemble_regions,
+    drivers::psikyo_sh2::{DIAGNOSTIC, LANDSCAPE, S1945II},
+    romset::psikyo_sh2::{DIAGNOSTIC as DIAGNOSTIC_SET, diagnostic_program},
 };
 use alloc::{vec, vec::Vec};
 use top_core::System;
@@ -63,6 +64,42 @@ fn the_set_resolves_and_only_its_own_sockets_start_it() {
     assert!(start(&[], None).is_err());
     assert!(start(&[2], None).is_err());
     assert!(start(&[WORLD, 0], None).is_err());
+}
+
+#[test]
+fn every_set_fills_its_sockets_and_has_its_monitor() {
+    use ScreenOrientation::{Rot0, Rot90};
+    // Own sockets, all sockets, graphics without a socket, monitor.
+    for (name, own, all, empty, monitor) in [
+        ("s1945ii", 12, 12, 0, Rot90),
+        ("soldivid", 9, 9, 0x200_0000, Rot0),
+        ("soldividk", 2, 9, 0x200_0000, Rot0),
+        ("daraku", 19, 19, 0, Rot0),
+        ("sbomber", 14, 14, 0, Rot90),
+        ("sbombera", 2, 14, 0, Rot90),
+    ] {
+        let game = REGISTRY.game(name).unwrap();
+        assert_eq!(game.driver.board_id, BoardId::PsikyoSh2, "{name}");
+        assert_eq!(game.driver.screen.orientation, monitor, "{name}");
+        assert_eq!(game.set.entries.len(), own, "{name}");
+        let layout = REGISTRY.resolve(game.set).unwrap();
+        assert_eq!(layout.loads().len(), all, "{name}");
+        let parent = game.set.parent.map(|name| REGISTRY.game(name).unwrap());
+        for region in parent.unwrap_or(game).set.regions {
+            let sockets = layout.loads().iter().map(|load| load.entry);
+            let filled: usize = sockets
+                .filter(|entry| entry.region == region.id)
+                .map(|entry| entry.length)
+                .sum();
+            let empty = match region.id {
+                RegionId::Graphics => empty,
+                // No image of this EEPROM is published.
+                RegionId::NvramDefault if empty != 0 => region.length,
+                _ => 0,
+            };
+            assert_eq!(filled + empty, region.length, "{name} {:?}", region.id);
+        }
+    }
 }
 
 #[test]
@@ -237,4 +274,87 @@ fn a_reset_starts_the_program_again_and_keeps_the_eeprom() {
     assert_eq!(port(&system)[0], u32::MAX);
     run(&mut system, 1_200_000);
     assert_eq!(port(&system)[0], !2);
+}
+
+/// The diagnostic under the name of another set, so with its harness.
+const fn named(set_name: &'static str, regions: &'static [RomRegion]) -> RomSetDef {
+    RomSetDef {
+        set_name,
+        regions,
+        ..DIAGNOSTIC_SET
+    }
+}
+
+#[test]
+fn sol_divide_has_three_buttons_and_daraku_four_and_a_third_rom() {
+    const fn region(id: RegionId, length: usize) -> RomRegion {
+        RomRegion {
+            id,
+            length,
+            erased: 0xff,
+        }
+    }
+    const SOCKETS: [RomRegion; 3] = [
+        region(RegionId::Graphics, 128),
+        region(RegionId::Samples, 4),
+        region(RegionId::NvramDefault, 0x100),
+    ];
+    const SMALL: [RomRegion; 4] = [
+        region(RegionId::MainCpu, 0x10_0000),
+        SOCKETS[0],
+        SOCKETS[1],
+        SOCKETS[2],
+    ];
+    const LARGE: [RomRegion; 4] = [
+        region(RegionId::MainCpu, 0x20_0000),
+        SOCKETS[0],
+        SOCKETS[1],
+        SOCKETS[2],
+    ];
+    static SOLDIVID: GameDef = GameDef {
+        title: "three buttons",
+        driver: &LANDSCAPE,
+        set: &named("soldivid", &SMALL),
+    };
+    static DARAKU: GameDef = GameDef {
+        title: "four buttons",
+        driver: &LANDSCAPE,
+        set: &named("daraku", &LARGE),
+    };
+    // Lines of the buttons 1 to 5 of players 1 and 2.
+    let sol_divide = [
+        [0x0800_0000, 0x0008_0000],
+        [0x0400_0000, 0x0004_0000],
+        [0x0200_0000, 0x0002_0000],
+        [0; 2],
+        [0; 2],
+    ];
+    let daraku = [
+        [0x0800_0000, 0x0008_0000],
+        [0x0400_0000, 0x0004_0000],
+        [0x0000_8000, 0x0000_0800],
+        [0x0000_4000, 0x0000_0400],
+        [0; 2],
+    ];
+    let program = diagnostic_program();
+    for (game, buttons) in [(&SOLDIVID, sol_divide), (&DARAKU, daraku)] {
+        let layout = REGISTRY.resolve(game.set).unwrap();
+        let regions = assemble_regions(&layout, &[("program", program.as_slice())][..]).unwrap();
+        let mut system =
+            Arcade::from_game(game, &regions, &[WORLD], None, NonZeroU64::MIN).unwrap();
+        let mut now = 600_000;
+        run(&mut system, now);
+        for (button, lines) in buttons.into_iter().enumerate() {
+            for (player, line) in lines.into_iter().enumerate() {
+                let mut input = CabinetInput::IDLE;
+                input.players[player].bits = 0x10 << button;
+                system.arcade_set_inputs(input).unwrap();
+                let wired = system.machine().inputs() == input;
+                assert_eq!(wired, line != 0, "{} {button}", game.title);
+                now += 20_000;
+                run(&mut system, now);
+                assert_eq!(port(&system)[0], !line, "{} {button}", game.title);
+            }
+        }
+    }
 }
