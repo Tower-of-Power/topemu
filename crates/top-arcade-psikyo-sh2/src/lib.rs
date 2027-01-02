@@ -12,10 +12,11 @@
 //! Single-source \[1].
 //!
 //! # Modules
-//! `board` is the PS3-V1 board and its event loop. `bus` decodes the
-//! external bus and owns accesses in progress, `bsc` gives their length,
-//! `input` the contacts and `video` the memory of the video chip. `picture`
-//! draws its lines. `sound` connects the YMF278B and makes the output.
+//! `board` is a PS3-V1 or PS5 board and its event loop. `bus` connects the
+//! devices and owns accesses in progress, `map` has their addresses on each
+//! board, `bsc` gives the length of an access, `input` the contacts and
+//! `video` the memory of the video chip. `picture` draws its lines. `sound`
+//! connects the YMF278B and makes the output.
 //! `profile` says which video chip, raster and wiring can go together.
 //! `clock` holds the tick grid, its conversions and the beam. `event` holds
 //! the order of events that share a tick, the owners of the interrupt pins
@@ -63,6 +64,7 @@ mod bus;
 mod clock;
 mod event;
 mod input;
+mod map;
 mod picture;
 #[cfg(test)]
 mod picture_tests;

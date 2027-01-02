@@ -711,6 +711,43 @@ fn cps3_fractional_fields_and_wide_reset_restore_without_audio_gaps() {
 }
 
 #[test]
+fn a_zn1_state_brings_its_width_while_the_session_is_paused() {
+    use top_core::arcade::{drivers::zn1_capcom::DIAGNOSTIC, romset::capcom_zn};
+
+    let members = capcom_zn::diagnostic_members();
+    let files: Vec<_> = members
+        .iter()
+        .map(|(name, bytes)| (*name, bytes.as_slice()))
+        .collect();
+    let layout = REGISTRY.resolve(DIAGNOSTIC.set).unwrap();
+    let regions = assemble_regions(&layout, &files[..]).unwrap();
+    let start =
+        || ArcadeSession::boot(&DIAGNOSTIC, &regions, &[0x0f], None, NonZeroU64::MIN).unwrap();
+    let mut session = start();
+    assert_eq!(session.schema().len(), 1);
+    assert_eq!(session.value("arcade_zn1_sw2"), Some("off"));
+    run(&mut session, 3);
+    assert_eq!(session.av_info().width, 320);
+    let state = session.save_named_slot("narrow").unwrap();
+
+    let mut paused = start();
+    assert_eq!(paused.av_info().width, 640);
+    paused
+        .load_state(StateContext::File, StateSource::Bytes(&state))
+        .unwrap();
+    assert_eq!(paused.av_info().width, 320);
+    let picture = paused.retained_picture();
+    assert_eq!(
+        (picture.width, picture.height, picture.pitch),
+        (320, 480, 640 * 4)
+    );
+    let black = 0xff00_0000_u32.to_ne_bytes();
+    let pixel = |i: usize| &picture.pixels[4 * i..4 * i + 4];
+    assert_ne!(pixel(319), black);
+    assert_eq!(pixel(320), black);
+}
+
+#[test]
 fn cps3_speculation_does_not_confirm_a_cabinet_cartridge_or_flash_write() {
     let mut session = cps3_session();
     let mut pcm = Pcm::default();
