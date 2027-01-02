@@ -15,7 +15,7 @@ pub fn engines() -> Sh2Engines {
     std::array::from_fn(|_| match Sh2Regions::new(Sh2Config::default()) {
         Ok(engine) => Some(Box::new(engine) as _),
         Err(error) => {
-            log::warn!("No host code for the SH-2s, which run slower: {error}");
+            eprintln!("topemu: No host code for the SH-2s, which run slower: {error}");
             None
         }
     })
