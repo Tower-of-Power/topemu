@@ -46,6 +46,31 @@
 //!    change of the MMU by a part outside a pass cannot bring back a block of
 //!    another page.
 //!
+//! # Between two blocks
+//!
+//! The blocks of a pass are linked (`Sh4FastBlockExecutor::linked`), a promise
+//! that the board has nothing to do between two of them. This is all that the
+//! cabinet and the board do after a part, and why a pass can leave it out:
+//!
+//! 1. *Run the event that is due.* None is: the pass ends before the next one
+//!    (guard 1).
+//! 2. *Bring up the free clocks, and with them the interrupt lines.* Only an
+//!    access that touches needs them, and it brings them up itself. The lines
+//!    follow at the end of the pass, which is that access (guard 2).
+//! 3. *Serve requests, start and go on with DMA, drive the pins of the EEPROM,
+//!    compute the next event.* All of it depends on registers of a device or of
+//!    the chip, and only an access that touches changes those (guard 2).
+//! 4. *Accept an interrupt.* There was none to accept at the start, and the
+//!    lines stay. A new `SR` can let one in, and the engine ends the run there.
+//! 5. *Sleep.* A block ends before `SLEEP`, and the parts run it.
+//! 6. *Drop the blocks on the list of guard 5.* In a pass the list grows by a
+//!    store that goes through the bus, which the engine has seen itself, or in
+//!    an access that touches.
+//!
+//! `FastMemoryBus::needs_board` is "touched", so an access ends the run also
+//! where the memory policy calls the address memory. That is the boot window
+//! when a read of it is not free.
+//!
 //! The blocks and the list are not in a state. Without a [`HollyBlockRunner`]
 //! nothing here runs, and the list only notes that something changed.
 //!
