@@ -3200,6 +3200,13 @@ returns the first 64 KiB of physical SDRAM, independent of the two caches.
 `Cartridge ROM` appears when a program is mounted. For a watchpoint,
 choose the issuing CPU and its bus address instead.
 
+A 32X cartridge offers `SH-2 SDRAM`, `68000 work RAM`, `32X framebuffer 0`,
+`32X framebuffer 1`, `32X palette` and, when the cartridge has it, `SRAM`.
+`memory.read {"memory":"32X palette","address":0,"length":512}` returns the
+256 colours, two bytes each with the high byte first. These reads have no side
+effect. `cpu.read_memory` on an SH-2 does not read the palette at `0x20004200`,
+although the program can.
+
 Within a row, each processor decides which watch shapes, conditions and step
 modes it accepts. For example, `line` and `source` steps and `over`, `out` and
 `run_to` exist only on some of them. A refusal says so. A watchpoint on a named
