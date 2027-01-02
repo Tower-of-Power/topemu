@@ -66,15 +66,20 @@ fn run(chip: &mut Dsp16, image: &Program, pins: &mut Pins, cycles: usize) -> usi
     let mut count = 0;
     for _ in 0..cycles {
         count += usize::from(chip.cycle(image, pins).unwrap());
-        Dsp16::validate(&chip.state, &()).unwrap();
+        Dsp16::validate(&scalars(chip), &()).unwrap();
     }
     count
 }
 
-fn restore(chip: &Dsp16) -> Dsp16 {
-    let mut loaded = Dsp16::new(RAM);
+fn scalars(chip: &Dsp16) -> State {
     let mut state = State::power_on();
     chip.save_scalars(&mut state);
+    state
+}
+
+fn restore(chip: &Dsp16) -> Dsp16 {
+    let mut loaded = Dsp16::new(RAM);
+    let state = scalars(chip);
     let mut bytes = Bytes::default();
     state.put_file(&mut bytes);
     let mut copy = State::power_on();
@@ -85,7 +90,7 @@ fn restore(chip: &Dsp16) -> Dsp16 {
         assert_eq!(ram.id(), RAM);
         loaded.blocks_mut(|dst| assert!(dst.write(0, ram.bytes())));
     });
-    assert_eq!(loaded.state, chip.state);
+    assert_eq!(scalars(&loaded), state);
     loaded
 }
 
@@ -251,7 +256,7 @@ fn active_serial_shifts_msb_first_at_five_mhz_and_restores_every_cut() {
         let mut other = pins.clone();
         let retired = chip.cycle(&image, &mut pins).unwrap();
         assert_eq!(resumed.cycle(&image, &mut other), Ok(retired));
-        assert_eq!(resumed.state, chip.state);
+        assert_eq!(scalars(&resumed), scalars(&chip));
         assert_eq!(resumed.ram.bytes(), chip.ram.bytes());
         assert_eq!(other, pins);
         if edges != pins.edges.len() {
@@ -404,4 +409,107 @@ fn warm_reset_clears_controls_and_keeps_address_and_arithmetic_registers() {
     let mut ports = Ports::default();
     ports.write(25, 0x42).unwrap();
     assert_eq!(chip.state.ports, ports);
+}
+
+/// Everything that reaches the pins, with the cycle.
+#[derive(Default)]
+struct Log {
+    cycle: u32,
+    irq: bool,
+    input: SerialInput,
+    events: std::vec::Vec<(u32, char, bool, u16)>,
+}
+
+impl Bus for Log {
+    fn external_read(&mut self, address: u16) -> u16 {
+        address
+    }
+    fn interrupt(&self) -> bool {
+        self.irq
+    }
+    fn parallel_read(&mut self, psel: bool) -> u16 {
+        self.events.push((self.cycle, 'r', psel, 0));
+        self.cycle.to_le_bytes()[0].into()
+    }
+    fn parallel_write(&mut self, psel: bool, data: u16, mask: u16) {
+        self.events.push((self.cycle, 'w', psel, data & mask));
+    }
+    fn serial_input(&self) -> SerialInput {
+        self.input
+    }
+    fn serial_rising(&mut self, old: bool, data: Option<bool>, psel: bool) {
+        let data = data.map_or(2, u16::from);
+        self.events
+            .push((self.cycle, 's', psel, data | (u16::from(old) << 2)));
+    }
+}
+
+/// Sets every divider, strobe width and clock source in turn, with accesses
+/// at many distances. The handler reads the parallel and the serial input.
+fn port_program() -> Program {
+    const SERIAL: [u16; 8] = [0x278, 0x268, 0x23c, 0x200, 0x07f, 0x004, 0x26c, 0x03b];
+    const PARALLEL: [u16; 4] = [0x1a20, 0x1220, 0x0a20, 0x0220];
+    let mut code = std::vec![0x0005, 0x61d0, 0x61a0, 0xc100, NOP];
+    for round in 0..32_u16 {
+        let serial = (SERIAL[usize::from(round % 8)] & !0x180) | (((round + round / 8) % 4) << 7);
+        let parallel = PARALLEL[usize::from(round / 2 % 4)] | ((round * 5 / 3 % 4) << 13);
+        code.extend([0x5180, serial, 0x51c0, parallel]);
+        code.extend([0x51a0, 0xa153_u16.rotate_left(round.into())]);
+        code.extend([0x51e0 - ((round & 1) << 4), round * 0x0707]);
+        code.extend(std::iter::repeat_n(NOP, usize::from(round * 7 % 11)));
+        // A strobe on top of another, then the flags and the input.
+        code.extend([0x61d1 + ((round & 2) << 3), 0x61c1, 0x61a1]);
+        // A loop with room for a whole word at the slowest clock.
+        code.extend([0x7180 | 110, NOP, NOP, NOP]);
+    }
+    code.push(5);
+    rom(&code)
+}
+
+#[test]
+fn the_countdown_gives_the_same_pins_and_state_as_every_clock() {
+    let image = port_program();
+    let mut fast = Dsp16::new(RAM);
+    let mut slow = Dsp16::new(RAM);
+    let (mut seen, mut expected) = (Log::default(), Log::default());
+    let mut skipped = 0;
+    for cycle in 0..60_000_u32 {
+        // Pins that change at uneven distances. Long stretches keep the
+        // external clocks still, as on the known boards.
+        let noise = cycle.wrapping_mul(0x9e37_79b1) >> 16;
+        let external = cycle % 3_001 > 2_000;
+        for log in [&mut seen, &mut expected] {
+            log.cycle = cycle;
+            log.irq = cycle % 523 < 9;
+            log.input = SerialInput {
+                data: noise & 1 != 0,
+                rising: [external && noise & 6 == 0, external && noise & 24 == 0],
+                load: [noise & 32 != 0, noise & 64 != 0],
+            };
+        }
+        if cycle % 401 == 400 {
+            let word = cycle.to_le_bytes()[0].into();
+            fast.parallel_input(word);
+            slow.parallel_input(word);
+            assert_eq!(fast.parallel_output(), slow.parallel_output());
+        }
+        if cycle == 29_989 {
+            fast.reset();
+            slow.reset();
+        } else if cycle % 211 == 210 {
+            fast = restore(&fast);
+        }
+        let retired = slow.cycle_by_clock(&image, &mut expected);
+        assert!(retired.is_ok(), "{retired:?} at {cycle}");
+        assert_eq!(fast.cycle(&image, &mut seen), retired);
+        assert_eq!(scalars(&fast), slow.state, "{cycle}");
+        skipped += u32::from(fast.countdown.left < fast.countdown.length);
+    }
+    assert_eq!(seen.events, expected.events);
+    assert_eq!(fast.ram.bytes(), slow.ram.bytes());
+    for kind in ['r', 'w', 's'] {
+        let count = seen.events.iter().filter(|event| event.1 == kind).count();
+        assert!(count > 50, "{kind}: {count}");
+    }
+    assert!(skipped > 30_000, "{skipped}");
 }

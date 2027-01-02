@@ -1,5 +1,22 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Ports run even during fetch, cache setup and interrupt entry.
+//!
+//! # Countdown to the next event
+//!
+//! [`Ports::clock`] is the model. In most cycles it only moves the clock
+//! divider and the strobe counters. [`Ports::quiet`] tells how many of the
+//! coming clocks do no more than that, and [`Ports::pass`] applies them
+//! together. Both give the same result while
+//!
+//! 1. no external serial clock rises, and
+//! 2. the program does not access a port register (24 to 30). A write can
+//!    move the next event, and a strobe starts a new one.
+//!
+//! The `Ports` of a running chip can be that many clocks behind. A status
+//! flag changes only in the model, in a register access or in a passive
+//! transfer, so the processor can sample the flags meanwhile. The caller
+//! holds the countdown. It is not state: without one the next clock is the
+//! model.
 
 use super::{Bus, Fault};
 use top_state::pod_struct;
@@ -156,6 +173,23 @@ impl Ports {
         Ok(())
     }
 
+    /// How many of the coming clocks only count. The one after them can
+    /// have an effect.
+    pub fn quiet(&self) -> u8 {
+        self.remaining
+            .iter()
+            .filter(|&&left| left != 0)
+            .fold(self.serial.quiet(), |quiet, &left| quiet.min(left - 1))
+    }
+
+    /// Apply `clocks` at once, no more than [`Self::quiet`] of them.
+    pub fn pass(&mut self, clocks: u8) {
+        for left in &mut self.remaining {
+            *left = left.saturating_sub(clocks);
+        }
+        self.serial.pass(clocks);
+    }
+
     pub fn clock(&mut self, bus: &mut impl Bus) {
         self.serial.clock(bus, self.psel, &mut self.control);
         if release(&mut self.remaining[0]) {
@@ -241,6 +275,30 @@ impl Serial {
             && (self.tx_left == 0 || self.pin.is_some())
     }
 
+    /// Value of the divider after a change of the internal clock.
+    fn reload(&self) -> u8 {
+        [0, 2, 3, 4][usize::from((self.mode >> 7) & 3)]
+    }
+
+    /// Clocks before the next rising edge of the internal clock.
+    fn quiet(&self) -> u8 {
+        if self.clock_low {
+            self.divider
+        } else {
+            self.divider + 1 + self.reload()
+        }
+    }
+
+    fn pass(&mut self, clocks: u8) {
+        if clocks <= self.divider {
+            self.divider -= clocks;
+        } else {
+            // The falling edge is inside. It has no other effect.
+            self.clock_low = true;
+            self.divider = self.reload() - (clocks - self.divider - 1);
+        }
+    }
+
     fn clock(&mut self, bus: &mut impl Bus, psel: bool, status: &mut u16) {
         let pins = bus.serial_input();
         let mut rising = pins.rising;
@@ -248,7 +306,7 @@ impl Serial {
         let active = self.divider == 0 && self.clock_low;
         if self.divider == 0 {
             self.clock_low = !self.clock_low;
-            self.divider = [0, 2, 3, 4][usize::from((self.mode >> 7) & 3)];
+            self.divider = self.reload();
         } else {
             self.divider -= 1;
         }
