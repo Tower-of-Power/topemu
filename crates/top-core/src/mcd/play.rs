@@ -26,7 +26,7 @@ use top_time::{DomainTimebase, DriveClock, Time, Timebase};
 
 use super::{
     Boot, CLOCK, CdBios, CdConfig, CdMachine, CdPlayView, Crossing, Frame, FrameSource, MD,
-    MediaFault, Stream, Unknown, Window, cdc, cdd,
+    MediaFault, Stream, Unknown, Window, WordRamProfile, cdc, cdd,
     gate::{self, Gate, Port},
     graphics, pcm,
     sub::{self, IPL, Island, Lines, cd},
@@ -263,6 +263,38 @@ impl CdPlayView<'_> {
     }
 }
 
+/// How far to take the stamp job. Both edges are exclusive.
+#[derive(Clone, Copy)]
+struct StampLimit {
+    /// A beat in progress ends before this edge.
+    effects: u64,
+    /// A new beat asks for Word RAM before this edge.
+    starts: u64,
+    /// End of the Sub cycle that has Word RAM and is not in the cycle record.
+    hold: Option<u64>,
+}
+
+impl StampLimit {
+    const fn before(edge: u64) -> Self {
+        Self {
+            effects: edge,
+            starts: edge,
+            hold: None,
+        }
+    }
+
+    /// Limit for a Sub cycle that can start at `at`. A beat that ends at `at`
+    /// leaves Word RAM first. Sub then goes before a beat that asks at `at`,
+    /// unless the board has the reverse rank.
+    fn sub_request(at: u64, reverse: bool) -> Self {
+        Self {
+            effects: at.saturating_add(1),
+            starts: at.saturating_add(u64::from(reverse)),
+            hold: None,
+        }
+    }
+}
+
 /// Split-borrow view of all CD peripherals excluding `Island::cpu`, allowing
 /// `SubPlayBus` to catch up CD devices directly inside `M68000::run`.
 struct SubPeripherals<'a, const PAC: bool, O> {
@@ -326,6 +358,42 @@ impl<const PAC: bool, O: Observer> SubPeripherals<'_, PAC, O> {
         self.gate
             .graphics
             .deadline(self.gate.word.main_blocked(), self.config.word)
+    }
+
+    /// Next stamp step inside `limit`.
+    fn next_stamp(&self, limit: StampLimit) -> Option<u64> {
+        let end = if self.gate.graphics.occupied_until().is_some() {
+            limit.effects
+        } else {
+            limit.starts
+        };
+        self.stamp_deadline().filter(|&edge| edge < end)
+    }
+
+    fn stamp_stop(&self) -> Option<u64> {
+        stamp_stop(self.gate, self.config.word)
+    }
+
+    /// Whether the Sub cycle in the record moves its data at `edge` in the
+    /// memory that the CDC DMA writes.
+    fn sub_takes(&self, edge: u64) -> bool {
+        self.cycle.pending_effect() == Some(edge)
+            && dma_shares(
+                self.cdc.destination(),
+                crate::mld::sub_address::<PAC>(self.cycle.req().addr),
+            )
+    }
+
+    /// Make a CDC beat due at `edge` wait one Sub clock, because a Sub cycle
+    /// moves its data at `address` there. Call it with the DMA caught up to
+    /// `edge`, before the Sub data.
+    fn yield_cdc_beat(&mut self, edge: u64, address: u32) {
+        if self.cdc.grant == Some(edge) && dma_shares(self.cdc.destination(), address) {
+            self.cdc.grant = edge.checked_add(4);
+            if self.cdc.next == Some(edge) {
+                self.cdc.next = edge.checked_add(4);
+            }
+        }
     }
 
     fn acquire_frame(&mut self, pos: u32) -> Result<(), MediaFault> {
@@ -412,6 +480,13 @@ impl<const PAC: bool, O: Observer> SubPeripherals<'_, PAC, O> {
                         }
                         continue;
                     }
+                    _ if self.sub_takes(edge) => {
+                        self.cdc.grant = edge.checked_add(4);
+                        if self.cdc.next == Some(edge) {
+                            self.cdc.next = edge.checked_add(4);
+                        }
+                        continue;
+                    }
                     _ => match self.cdc.commit() {
                         cdc::Beat::Prg(a, w) => {
                             assert!(self.ram.set16(a, w));
@@ -445,16 +520,16 @@ impl<const PAC: bool, O: Observer> SubPeripherals<'_, PAC, O> {
         Ok(irq_edge)
     }
 
+    /// A Main cycle never delays a beat here. The job runs only while Sub owns
+    /// Word RAM, and the cycle that gives it to Sub comes after the last Main
+    /// access.
     fn advance_stamp_play(
         &mut self,
         t: &DomainTimebase,
-        limit_osc: u64,
+        limit: StampLimit,
     ) -> Result<Option<u64>, (Time, crate::RunFault)> {
         let mut finished = None;
-        while let Some(edge) = self.stamp_deadline() {
-            if edge >= limit_osc {
-                break;
-            }
+        while let Some(edge) = self.next_stamp(limit) {
             if self.gate.graphics.occupied_until() == Some(edge) {
                 let result = graphics::effect_diagnostic(
                     &mut self.gate.graphics,
@@ -471,23 +546,32 @@ impl<const PAC: bool, O: Observer> SubPeripherals<'_, PAC, O> {
                     finished = Some(edge);
                 }
             } else {
+                let address = crate::mld::sub_address::<PAC>(self.cycle.req().addr);
+                let holder = limit
+                    .hold
+                    .or_else(|| {
+                        self.cycle
+                            .pending_effect()
+                            .filter(|_| stamp_shares(address))
+                    })
+                    .filter(|&end| end > edge);
                 self.gate
                     .graphics
-                    .grant(edge, None, false)
+                    .grant(edge, holder, false)
                     .map_err(|why| (cd(edge), why.into()))?;
             }
         }
         Ok(finished)
     }
 
-    /// Advance CDC DMA and Graphics Stamp up to `(limit_cd, limit_osc)`.
+    /// Advance CDC DMA up to `limit_cd` and Graphics Stamp up to `limit`.
     /// Interleaves them in edge order only when both target Word RAM concurrently.
     fn advance_cdc_and_stamp_play(
         &mut self,
         hooks: impl Hooks,
         t: &DomainTimebase,
         limit_cd: u64,
-        limit_osc: u64,
+        limit: StampLimit,
     ) -> Result<Option<u64>, (Time, crate::RunFault)> {
         let both_word = self.cdc.destination() == 7
             && (self.cdc.next.is_some() || self.cdc.grant.is_some())
@@ -502,7 +586,7 @@ impl<const PAC: bool, O: Observer> SubPeripherals<'_, PAC, O> {
                 .graphics
                 .active()
                 .then(|| hooks.scope(Stage::CdStamp));
-            let stamp_irq = self.advance_stamp_play(t, limit_osc)?;
+            let stamp_irq = self.advance_stamp_play(t, limit)?;
             return Ok(cdc_irq.into_iter().chain(stamp_irq).max());
         }
         let _stamp = hooks.scope(Stage::CdStamp);
@@ -515,19 +599,29 @@ impl<const PAC: bool, O: Observer> SubPeripherals<'_, PAC, O> {
                 .chain(self.cdc.grant)
                 .min()
                 .filter(|&e| e < limit_cd);
-            let stamp_next = self.stamp_deadline().filter(|&e| e < limit_osc);
+            let stamp_next = self.next_stamp(limit);
             let Some(edge) = cdc_next.into_iter().chain(stamp_next).min() else {
                 break;
             };
+            // A beat that asks at `edge` also keeps the DMA off Word RAM when
+            // `limit` leaves it for later.
+            let stamp_due = self.stamp_deadline() == Some(edge);
+            let step = StampLimit {
+                effects: limit.effects.min(edge.saturating_add(1)),
+                starts: limit.starts.min(edge.saturating_add(1)),
+                ..limit
+            };
             if stamp_next == Some(edge) && self.gate.graphics.occupied_until() == Some(edge) {
-                if let Some(f) = self.advance_stamp_play(t, edge.saturating_add(1))? {
+                let ends = StampLimit { starts: 0, ..step };
+                if let Some(f) = self.advance_stamp_play(t, ends)? {
                     irq_edge = Some(f);
                 }
             }
             if cdc_next == Some(edge) {
                 // Step only this edge; if stamp is also due at `edge`, deny CDC beat.
                 if self.cdc.grant == Some(edge) {
-                    let denied = stamp_next == Some(edge)
+                    let denied = stamp_due
+                        || self.sub_takes(edge)
                         || self.gate.graphics.occupied_until().is_some()
                         || self.gate.word.dma_address(0).is_none()
                         || self.config.word.select(edge) != edge;
@@ -553,10 +647,11 @@ impl<const PAC: bool, O: Observer> SubPeripherals<'_, PAC, O> {
                     }
                 }
             }
-            if stamp_next == Some(edge) && self.gate.graphics.occupied_until().is_none() {
-                if let Some(f) = self.advance_stamp_play(t, edge.saturating_add(1))? {
-                    irq_edge = Some(f);
-                }
+            if stamp_next == Some(edge)
+                && self.gate.graphics.occupied_until().is_none()
+                && let Some(f) = self.advance_stamp_play(t, step)?
+            {
+                irq_edge = Some(f);
             }
         }
         Ok(irq_edge)
@@ -621,9 +716,9 @@ impl<const PAC: bool, O: Observer> SubPeripherals<'_, PAC, O> {
                 .graphics
                 .active()
                 .then(|| hooks.scope(Stage::CdStamp));
-            self.advance_stamp_play(t, osc_limit)?;
+            self.advance_stamp_play(t, StampLimit::before(osc_limit))?;
         } else {
-            self.advance_cdc_and_stamp_play(hooks, t, cdc_limit, osc_limit)?;
+            self.advance_cdc_and_stamp_play(hooks, t, cdc_limit, StampLimit::before(osc_limit))?;
             let _pcm = hooks.scope(Stage::Mix);
             self.advance_pcm_play(pcm_limit);
         }
@@ -932,7 +1027,7 @@ impl CdPlayView<'_> {
                 .graphics
                 .active()
                 .then(|| hooks.scope(Stage::CdStamp));
-            periph.advance_stamp_play(t, osc_limit)?;
+            periph.advance_stamp_play(t, StampLimit::before(osc_limit))?;
         }
         Ok(())
     }
@@ -1296,28 +1391,6 @@ impl CdPlayView<'_> {
                 periph.drive_before_play(t, cd(cur))?;
             }
 
-            // Advance active Graphics Stamp (and concurrent Word RAM CDC DMA) up to `cur`
-            // so stamp completion IRQ1 is driven before Sub samples IPL at `cur`.
-            if self.c.gate.graphics.active() {
-                let step_osc = cur.saturating_add(1).min(osc_limit);
-                let step_cd = cur.saturating_add(4).min(target_cd);
-                let (_, mut periph) = self.split_sub::<PAC, _>(md, exec.exec.observer());
-                periph.advance_cdc_and_stamp_play(hooks, t, step_cd, step_osc)?;
-            }
-
-            // Commit any CDC DMA beat due at or before `cur` if DTEI could fire now.
-            if self.c.cdc.dtei_irq_edge().is_some_and(|e| e <= cur) {
-                let step_cd = cur.saturating_add(4).min(target_cd);
-                let (_, mut periph) = self.split_sub::<PAC, crate::Silent>(md, None);
-                if periph.cdc.destination() == 4 {
-                    let _pcm = hooks.scope(Stage::Mix);
-                    periph.advance_pcm_and_cdc_wave_play(t, step_cd, step_cd)?;
-                } else {
-                    let _drive = hooks.scope(Stage::CdDrive);
-                    periph.advance_cdc_play(t, step_cd)?;
-                }
-            }
-
             // Resolve a pending Sub bus cycle whose effect is due at `cur`.
             if self.c.cycle.pending_effect() == Some(cur) {
                 self.catch_up_for_sub_cycle_effect::<PAC, _>(md, t, cur, exec.exec.observer())?;
@@ -1350,6 +1423,29 @@ impl CdPlayView<'_> {
                 }
                 if self.c.pcm.held != pcm_before {
                     md.change_pcm_deferred(cur, self.config.epoch, self.c.pcm.held);
+                }
+            }
+
+            // Advance active Graphics Stamp (and concurrent Word RAM CDC DMA) up to `cur`
+            // so stamp completion IRQ1 is driven before Sub samples IPL at `cur`. This comes
+            // after the Sub data at `cur`. A beat that asks at `cur` waits for the Sub request.
+            if self.c.gate.graphics.active() {
+                let limit = StampLimit::sub_request(cur, md.reverse_rank());
+                let step_cd = cur.saturating_add(4).min(target_cd);
+                let (_, mut periph) = self.split_sub::<PAC, _>(md, exec.exec.observer());
+                periph.advance_cdc_and_stamp_play(hooks, t, step_cd, limit)?;
+            }
+
+            // Commit any CDC DMA beat due at or before `cur` if DTEI could fire now.
+            if self.c.cdc.dtei_irq_edge().is_some_and(|e| e <= cur) {
+                let step_cd = cur.saturating_add(4).min(target_cd);
+                let (_, mut periph) = self.split_sub::<PAC, crate::Silent>(md, None);
+                if periph.cdc.destination() == 4 {
+                    let _pcm = hooks.scope(Stage::Mix);
+                    periph.advance_pcm_and_cdc_wave_play(t, step_cd, step_cd)?;
+                } else {
+                    let _drive = hooks.scope(Stage::CdDrive);
+                    periph.advance_cdc_play(t, step_cd)?;
                 }
             }
 
@@ -1580,17 +1676,10 @@ impl CdPlayView<'_> {
         {
             bound = bound.min(drive_irq_cd);
         }
-        if self.c.gate.graphics.active()
-            && let Some(stamp) = self
-                .c
-                .gate
-                .graphics
-                .deadline(self.c.gate.word.main_blocked(), self.config.word)
+        if let Some(stamp) = stamp_stop(&self.c.gate, self.config.word)
+            && stamp > cur
         {
-            let stamp_cd = stamp.next_multiple_of(4);
-            if stamp_cd > cur {
-                bound = bound.min(stamp_cd);
-            }
+            bound = bound.min(stamp);
         }
         if self.c.gate.enables_cdc_irq()
             && let Some(dtei) = self.c.cdc.dtei_irq_edge()
@@ -1668,9 +1757,9 @@ impl CdPlayView<'_> {
                 let need_cdc = periph.cdc.destination() == 7
                     && (periph.cdc.next.is_some() || periph.cdc.grant.is_some());
                 if need_stamp && need_cdc {
-                    periph.advance_cdc_and_stamp_play((), t, edge, edge)?;
+                    periph.advance_cdc_and_stamp_play((), t, edge, StampLimit::before(edge))?;
                 } else if need_stamp {
-                    periph.advance_stamp_play(t, edge)?;
+                    periph.advance_stamp_play(t, StampLimit::before(edge))?;
                 } else if need_cdc {
                     periph.advance_cdc_play(t, edge)?;
                 }
@@ -1696,15 +1785,20 @@ impl CdPlayView<'_> {
                         {
                             periph.advance_pcm_and_cdc_wave_play(t, edge, edge)?;
                             if off == 2 && periph.gate.graphics.active() {
-                                periph.advance_stamp_play(t, edge)?;
+                                periph.advance_stamp_play(t, StampLimit::before(edge))?;
                             }
                         } else if off == 2 && periph.gate.graphics.active() {
-                            periph.advance_cdc_and_stamp_play((), t, edge, edge)?;
+                            periph.advance_cdc_and_stamp_play(
+                                (),
+                                t,
+                                edge,
+                                StampLimit::before(edge),
+                            )?;
                         } else {
                             periph.advance_cdc_play(t, edge)?;
                         }
                     } else if matches!(off, 0x58..=0x66) && periph.gate.graphics.active() {
-                        periph.advance_stamp_play(t, edge)?;
+                        periph.advance_stamp_play(t, StampLimit::before(edge))?;
                     }
                     if matches!(off, 4..=10 | 0x34..=0x4a | 0x68 | 0x100..=0x1fe) {
                         periph.drive_before_play(t, cd(edge))?;
@@ -1713,7 +1807,31 @@ impl CdPlayView<'_> {
             }
             _ => {}
         }
+        periph.yield_cdc_beat(edge, address);
         Ok(())
+    }
+}
+
+/// Edge at which the next stamp step can reach Sub: the end of a beat. A beat
+/// that did not start yet can only end later than this.
+fn stamp_stop(gate: &Gate, word: WordRamProfile) -> Option<u64> {
+    gate.graphics
+        .next_effect(gate.word.main_blocked(), word)
+        .map(|edge| edge.next_multiple_of(4))
+}
+
+/// Whether a Sub cycle at `address` can hold Word RAM against the stamp job.
+const fn stamp_shares(address: u32) -> bool {
+    matches!(address, 0x80000..=0xbffff)
+}
+
+/// Whether a Sub cycle at `address` uses the memory of CDC `destination`.
+const fn dma_shares(destination: u8, address: u32) -> bool {
+    match destination {
+        4 => matches!(address, 0xf0000..=0xf7fff) && (address >> 1) & 0x1fff >= 0x1000,
+        5 => address < 0x80000,
+        7 => matches!(address, 0x80000..=0xdffff),
+        _ => false,
     }
 }
 
@@ -1815,10 +1933,12 @@ impl<const PAC: bool, const LOOKAHEAD: bool, H: Hooks, O: Observer>
             let need_cdc = self.periph.cdc.destination() == 7
                 && (self.periph.cdc.next.is_some() || self.periph.cdc.grant.is_some());
             if need_stamp || need_cdc {
+                let request = StampLimit::sub_request(at, self.periph.md.reverse_rank());
                 let res = if need_stamp && need_cdc {
-                    self.periph.advance_cdc_and_stamp_play((), &self.t, at, at)
+                    self.periph
+                        .advance_cdc_and_stamp_play((), &self.t, at, request)
                 } else if need_stamp {
-                    self.periph.advance_stamp_play(&self.t, at)
+                    self.periph.advance_stamp_play(&self.t, request)
                 } else {
                     self.periph.advance_cdc_play(&self.t, at)
                 };
@@ -1839,6 +1959,28 @@ impl<const PAC: bool, const LOOKAHEAD: bool, H: Hooks, O: Observer>
             }
             if end >= self.bound {
                 return self.grant_deferred(req, at, clocks, Some(end), true);
+            }
+            if need_stamp || need_cdc {
+                let access = StampLimit {
+                    hold: stamp_shares(address).then_some(end),
+                    ..StampLimit::before(end)
+                };
+                let res = if need_stamp && need_cdc {
+                    self.periph
+                        .advance_cdc_and_stamp_play((), &self.t, end, access)
+                } else if need_stamp {
+                    self.periph.advance_stamp_play(&self.t, access)
+                } else {
+                    self.periph.advance_cdc_play(&self.t, end)
+                };
+                match res {
+                    Ok(irq) => woke_irq |= irq.is_some(),
+                    Err(err) => {
+                        self.error = Some(err);
+                        return Access::Posted;
+                    }
+                }
+                self.periph.yield_cdc_beat(end, address);
             }
             let word = match self
                 .periph
@@ -1930,6 +2072,7 @@ impl<const PAC: bool, const LOOKAHEAD: bool, H: Hooks, O: Observer>
                         return Access::Posted;
                     }
                 }
+                self.periph.yield_cdc_beat(base_end, address);
                 let Ok(word) = self
                     .periph
                     .pcm
@@ -2036,7 +2179,10 @@ impl<const PAC: bool, const LOOKAHEAD: bool, H: Hooks, O: Observer>
             }
             0xf8058..=0xf8067 => {
                 if self.periph.gate.graphics.active() {
-                    match self.periph.advance_stamp_play(&self.t, base_end) {
+                    match self
+                        .periph
+                        .advance_stamp_play(&self.t, StampLimit::before(base_end))
+                    {
                         Ok(Some(_)) => {
                             self.bound = base_end;
                         }
@@ -2060,13 +2206,10 @@ impl<const PAC: bool, const LOOKAHEAD: bool, H: Hooks, O: Observer>
                         return Access::Posted;
                     }
                 };
-                if self.periph.gate.graphics.active()
-                    && let Some(stamp) = self.periph.stamp_deadline()
+                if let Some(stamp) = self.periph.stamp_stop()
+                    && stamp < self.bound
                 {
-                    let stamp_cd = stamp.next_multiple_of(4);
-                    if stamp_cd < self.bound {
-                        self.bound = stamp_cd.max(base_end);
-                    }
+                    self.bound = stamp.max(base_end);
                 }
                 res
             }
@@ -2124,13 +2267,17 @@ impl<const PAC: bool, const LOOKAHEAD: bool, H: Hooks, O: Observer>
                         match a {
                             Ok(irq) if self.periph.gate.graphics.active() => self
                                 .periph
-                                .advance_stamp_play(&self.t, base_end)
+                                .advance_stamp_play(&self.t, StampLimit::before(base_end))
                                 .map(|s| irq.into_iter().chain(s).max()),
                             other => other,
                         }
                     } else if self.periph.gate.graphics.active() {
-                        self.periph
-                            .advance_cdc_and_stamp_play((), &self.t, base_end, base_end)
+                        self.periph.advance_cdc_and_stamp_play(
+                            (),
+                            &self.t,
+                            base_end,
+                            StampLimit::before(base_end),
+                        )
                     } else {
                         self.periph.advance_cdc_play(&self.t, base_end)
                     };
@@ -2163,13 +2310,10 @@ impl<const PAC: bool, const LOOKAHEAD: bool, H: Hooks, O: Observer>
                 }
                 if !owned_before && self.periph.gate.word.main_blocked() {
                     self.periph.gate.graphics.release(base_end);
-                    if self.periph.gate.graphics.active()
-                        && let Some(stamp) = self.periph.stamp_deadline()
+                    if let Some(stamp) = self.periph.stamp_stop()
+                        && stamp < self.bound
                     {
-                        let stamp_cd = stamp.next_multiple_of(4);
-                        if stamp_cd < self.bound {
-                            self.bound = stamp_cd.max(base_end);
-                        }
+                        self.bound = stamp.max(base_end);
                     }
                 }
                 if off == 0x30
@@ -2306,6 +2450,7 @@ impl<const PAC: bool, const LOOKAHEAD: bool, H: Hooks, O: Observer> Bus
                         return Access::Posted;
                     }
                 }
+                self.periph.yield_cdc_beat(base_end, address);
             }
             let data = self.periph.access_prg(req);
             return Access::Done(Cycle {

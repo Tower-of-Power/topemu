@@ -125,17 +125,36 @@ impl Dma {
         held: false,
     };
 
-    fn slot(&mut self, address: u32, at: u64) -> Option<u16> {
+    fn slot(&mut self, burst: &mut DmaBurst, address: u32, at: u64) -> Option<u16> {
         if !self.held {
             return None;
         }
         if let Some(word) = self.word.take() {
+            if at < burst.until {
+                burst.took = at;
+            }
             return Some(word);
         }
         if self.request.is_none() {
-            self.post(address, at);
+            if at < burst.until {
+                self.serve(burst, address, at);
+            } else {
+                self.post(address, at);
+            }
         }
         None
+    }
+
+    /// The whole beat that a post at `at` would start: nothing can look at
+    /// the latch, the record or the bus before the beat ends.
+    fn serve(&mut self, burst: &mut DmaBurst, address: u32, at: u64) {
+        debug_assert!(self.held && self.request.is_none() && self.word.is_none());
+        debug_assert_eq!(address, burst.address(burst.next));
+        self.word = Some(burst.words[burst.next as usize]);
+        self.seq = self.seq.wrapping_add(1);
+        self.now = at.saturating_add(DMA_BEAT);
+        burst.next += 1;
+        burst.end = self.now;
     }
 
     fn post(&mut self, address: u32, at: u64) {
@@ -161,6 +180,63 @@ impl Dma {
         Stop::Dormant
     }
 }
+
+/// Source words of a bus DMA that the slots before `until` take without a
+/// scheduler turn each. They are read when the burst starts: until the VDP
+/// gives the bus back, no master can write them or move their map. Derived
+/// inside one window and closed before its cut, so never saved.
+struct DmaBurst {
+    /// The first edge that is not in the burst. 0 while there is no burst.
+    until: u64,
+    /// The address of `words[0]`.
+    source: u32,
+    next: u32,
+    /// The slot edge that emptied the latch last.
+    took: u64,
+    /// The end of the last beat that the main bus does not know yet, or 0.
+    end: u64,
+    words: [u16; Self::WORDS],
+}
+
+impl DmaBurst {
+    const WORDS: usize = 256;
+    const NONE: Self = Self {
+        until: 0,
+        source: 0,
+        next: 0,
+        took: u64::MAX,
+        end: 0,
+        words: [0; Self::WORDS],
+    };
+
+    /// Give the main bus the end of the beats so far, and close the burst at
+    /// its last edge.
+    fn settle(&mut self, edges: &mut DeviceEdges<'_, 3>) {
+        if self.end != 0 {
+            edges.reserve_main(DMA, self.end);
+            self.end = 0;
+        }
+        if self.until <= edges.at() {
+            self.until = 0; // Also without a burst.
+        }
+    }
+
+    /// The VDP counts the source in a window of 128 KiB.
+    fn address(&self, index: u32) -> u32 {
+        (self.source & 0xfe_0000) | (self.source.wrapping_add(2 * index) & 0x1_fffe)
+    }
+}
+
+#[cfg(test)]
+std::thread_local! {
+    /// Bursts that this thread started.
+    pub(super) static BURSTS_STARTED: core::cell::Cell<u32> = const { core::cell::Cell::new(0) };
+}
+
+/// U-0120: interim distinct source beat of six master clocks.
+const DMA_BEAT: u64 = 18;
+/// No two slots that can take a source word are closer (two H40 dots).
+const SLOT_TICKS: u64 = 48;
 
 #[derive(Clone, Copy)]
 pub(super) struct TimingState {
@@ -400,6 +476,7 @@ pub(super) struct BoardChips {
     pub mix: MdAudioMix,
     pub psg: Psg,
     pub timing: TimingState,
+    burst: DmaBurst,
     interrupts: [InterruptLine; 2],
     /// Derived guest diagnostics; never saved or hashed.
     pub(super) guest: super::guest::GuestWatch,
@@ -454,6 +531,12 @@ const fn audio_stage(stage: MdAudioStage) -> Stage {
 impl BoardChips {
     pub(super) fn tick_rate(&self) -> u64 {
         self.hz
+    }
+
+    /// A burst belongs to the run that a load replaces.
+    pub(super) fn forget_burst(&mut self) {
+        self.burst.until = 0;
+        self.burst.end = 0;
     }
 
     pub fn next_raster(&self) -> top_vdp::Raster {
@@ -816,6 +899,7 @@ impl Chips {
                 mix: MdAudioMix::VA3,
                 psg: Psg::power_on(PSG_CONFIG),
                 timing: TimingState::new(),
+                burst: DmaBurst::NONE,
                 interrupts: [InterruptLine::LOW; 2],
                 guest: super::guest::GuestWatch::default(),
                 error: None,
@@ -1064,6 +1148,7 @@ impl Chips {
             #[cfg(feature = "serial-measurement")]
             work: self.console.work.as_mut(),
             timing: &mut self.console.timing,
+            burst: &mut self.console.burst,
             int: &mut self.console.interrupts[usize::from(SOUND)],
             output: self.av.output.as_mut(),
             observation: &mut self.console.observation,
@@ -1101,6 +1186,7 @@ impl Chips {
             #[cfg(feature = "serial-measurement")]
             work: self.console.work.as_mut(),
             timing: &mut self.console.timing,
+            burst: &mut self.console.burst,
             int: &mut self.console.interrupts[usize::from(SOUND)],
             output: self.av.output.as_mut(),
             observation: &mut self.console.observation,
@@ -1214,6 +1300,73 @@ impl Chips {
         }
     }
 
+    /// Take the source words of the next slots now, when no edge before the
+    /// last of them can be seen outside the VDP: the bus stays held, no
+    /// interrupt moves, and the cut comes after the last beat. A sound
+    /// access does not end a burst, because it does not reach the VDP while
+    /// the bus is held.
+    fn start_dma_burst<H: Hooks>(&mut self, hooks: H, edges: &DeviceEdges<'_, 3>) {
+        let console = &mut self.console;
+        if !console.timing.dma.held
+            || !console.vdp.bus_request()
+            || console.gun_attached
+            || console.strict
+            || self.slot.has_converter()
+            || self.slot.svp.is_some()
+            || self.slot.pro.is_some()
+            || (H::VDP_DMA_FIFO && hooks.wants_vdp_fifo())
+            || (H::VDP_RASTER && hooks.wants_vdp_raster())
+            || (0..2).any(|i| edges.view().open_wait(i).is_some())
+        {
+            return;
+        }
+        let dma = &mut console.timing.dma;
+        let Some((distance, clocks)) = console.vdp.interrupt_distance() else {
+            return;
+        };
+        let next = console.timing.next_dot;
+        // The slot that accepts the last word releases the bus.
+        let left = u64::from(console.vdp.dma_length().wrapping_sub(1)) + 1;
+        let mut until = edges
+            .fence
+            .saturating_sub(DMA_BEAT)
+            .min(next.saturating_add(SLOT_TICKS * (left - 1)))
+            .min(next.saturating_add(3 * clocks * (distance - 1)))
+            .min(next.saturating_add(SLOT_TICKS * (DmaBurst::WORDS as u64 - 4)));
+        let worth = next.saturating_add(2 * SLOT_TICKS);
+        if until < worth {
+            return;
+        }
+        let latched = dma.word.is_some();
+        let burst = &mut console.burst;
+        burst.source = console.vdp.source_address();
+        burst.source = burst.address(u32::from(latched));
+        let source = burst.source;
+        // At most one beat starts before `next`, and one at each slot.
+        let count = ((until - next) / SLOT_TICKS + 3).min(left - u64::from(latched));
+        for (index, word) in (0..count).zip(0_u32..) {
+            let Some(value) = self.slot.dma_word(edges, burst.address(word)) else {
+                // Stop before the slot that would read this word.
+                until = until.min(next.saturating_add(SLOT_TICKS * index.saturating_sub(1)));
+                break;
+            };
+            burst.words[word as usize] = value;
+        }
+        if until < worth {
+            return;
+        }
+        burst.until = until;
+        burst.next = 0;
+        burst.took = u64::MAX;
+        burst.end = 0;
+        #[cfg(test)]
+        BURSTS_STARTED.set(BURSTS_STARTED.get() + 1);
+        // The beat that this change posted.
+        if dma.request.take().is_some() {
+            dma.serve(burst, source, edges.at());
+        }
+    }
+
     /// The next edge at which the VDP must be called, as distinct from
     /// the next dot it will render. `deferred` is false under an observer
     /// and in exact mode, which keep one edge per dot.
@@ -1221,6 +1374,9 @@ impl Chips {
         let dot = self.console.timing.next_dot;
         if dot == 0 || !deferred || self.console.strict || self.slot.has_converter() {
             return dot;
+        }
+        if self.console.burst.until != 0 {
+            return self.console.burst.until;
         }
         if self.console.vdp.bus_request() && !self.console.timing.dma.held {
             return dot;
@@ -1248,6 +1404,9 @@ impl Chips {
             let dot = self.console.timing.next_dot;
             if dot == 0 || !deferred || self.console.strict || self.slot.has_converter() {
                 return dot;
+            }
+            if self.console.burst.until != 0 {
+                return self.console.burst.until;
             }
             if self.console.vdp.bus_request() && !self.console.timing.dma.held {
                 return dot;
@@ -1401,6 +1560,7 @@ struct Dots<'a, H, const PRO: bool> {
     #[cfg(feature = "serial-measurement")]
     work: Option<&'a mut Vec<crate::measurement::Measurement>>,
     timing: &'a mut TimingState,
+    burst: &'a mut DmaBurst,
     int: &'a mut InterruptLine,
     output: Option<&'a mut MdOutput>,
     observation: &'a mut u16,
@@ -1500,7 +1660,7 @@ impl<H: Hooks, const PRO: bool> DotSink for Dots<'_, H, PRO> {
     }
 
     fn source(&mut self, address: u32, at: u64) -> Option<u16> {
-        let word = self.timing.dma.slot(address, at);
+        let word = self.timing.dma.slot(self.burst, address, at);
         if H::VDP_DMA_FIFO
             && let (Some(word), Some(queue)) = (word, self.fifo_queue.as_deref_mut())
         {
@@ -1518,6 +1678,18 @@ impl<H: Hooks, const PRO: bool> DotSink for Dots<'_, H, PRO> {
             });
         }
         word
+    }
+
+    /// `change` posts the next beat of a one-slot destination after the
+    /// dot. A burst has no change there.
+    fn sustain(&mut self, at: u64, next: impl FnOnce() -> Option<u32>) {
+        if self.burst.took == at
+            && at < self.burst.until
+            && let Some(address) = next()
+        {
+            self.burst.took = u64::MAX;
+            self.timing.dma.serve(self.burst, address, at);
+        }
     }
 
     fn dot(&mut self, at: u64, dot: &VideoDot) {
@@ -1999,6 +2171,7 @@ fn port<H: Hooks>(
 
 impl Devices<3> for Chips {
     const PLAY_CENSUS: bool = true;
+    const DMA_BURSTS: bool = true;
     fn observe_sound_denial(&mut self, req: &CycleReq, reset: bool, at: u64) {
         self.console.guest.sound_denied(req, reset, at);
     }
@@ -2118,6 +2291,7 @@ impl Devices<3> for Chips {
     #[allow(clippy::too_many_lines)]
     fn change<H: Hooks>(&mut self, hooks: H, edges: &mut DeviceEdges<'_, 3>) {
         let at = edges.at();
+        let dma_idle = self.console.timing.dma.request.is_none();
         #[cfg(test)]
         if self.console.fault_at == Some(at) {
             self.console.error = Some((at, RenderError::UnknownClock));
@@ -2223,6 +2397,11 @@ impl Devices<3> for Chips {
             self.console.ready_fifo(hooks, edges, usize::from(MAIN));
             self.console.ready_fifo(hooks, edges, usize::from(SOUND));
         }
+        self.console.burst.settle(edges);
+        // A beat of an earlier turn belongs to the scheduler until it ends.
+        if edges.fence > at && dma_idle && self.console.burst.until == 0 {
+            self.start_dma_burst(hooks, edges);
+        }
         if self.console.timing.dma.request.is_some() {
             edges.wake(DMA);
         }
@@ -2296,8 +2475,7 @@ impl Devices<3> for Chips {
     }
 
     fn extra_response(req: &CycleReq, grant: u64) -> Option<(Timing, u32, Option<u64>)> {
-        // U-0120: interim distinct source beat of six master clocks.
-        let end = grant.checked_add(18).filter(|&end| end != u64::MAX);
+        let end = grant.checked_add(DMA_BEAT).filter(|&end| end != u64::MAX);
         debug_assert_eq!(req.master, DMA);
         Some((
             Timing {

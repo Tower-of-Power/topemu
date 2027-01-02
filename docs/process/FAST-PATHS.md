@@ -69,7 +69,7 @@ directly from Exact while Play (Balanced) remains unqualified.
 An arcade board offers Play (Balanced) only when it has Proved paths, and
 declares this in `BoardId::offers_balanced`. Its Play keeps the tag `exact`,
 so states and movies are valid in both profiles and a running game can change
-at the next cut. Three boards do. The paths of CPS-3 and of the Psikyo SH-2
+at the next cut. Five boards do. The paths of CPS-3 and of the Psikyo SH-2
 board are those of the SH-2 (`crates/top-arcade-cps3/src/lib.rs` and
 `crates/top-arcade-psikyo-sh2/src/lib.rs`, "Fast path"). On Sega System 32
 whole turns of a waiting loop of the V60 or of the Z80 pass at once
@@ -77,8 +77,10 @@ whole turns of a waiting loop of the V60 or of the Z80 pass at once
 turns that off, as in Exact. The other guards of that file hold in both
 profiles. By guard 7 the V60 works ahead of the sound side in memory that only
 it uses, and is taken back if the sound side interrupts that work. Its off
-switch is the model, `Board::advance`. The other arcade boards run Exact alone
-and show no choice.
+switch is the model, `Board::advance`. Atomiswave and NAOMI run the SH-4 in
+cached blocks between two events of the board
+(`crates/top-holly-board/src/board/blocks.rs`). The other arcade boards run
+Exact alone and show no choice.
 
 A proved path inside a chip can hold in every profile. The ports of the DSP16A
 count down to their next event on every board that has the chip
@@ -99,18 +101,26 @@ slots. Strict video and wired SCI require the serial board.
 | Jaguar and Jaguar CD | `crates/top-core/src/jag/play/mod.rs` documents approximate ordering and inline timing at 64-clock turns. Establish the missing contention and mid-pass timing bounds. |
 | 3DO | `crates/top-machine-tdo/src/machine/play.rs` uses 64-tick device turns and synthesizes CEL wait slots from averages (U-1023). Check DMA and CPU service against the model. |
 | Nintendo 64 | ADR-0059 §9 C delays interrupts by up to seven instructions. This belongs in Fast. Qualify T and R independently before exposing them. |
-| Mega CD | Nothing to choose: one profile, Accurate, with the tag `exact`. The desktop runs it on the line slices of `crates/top-core/src/mcd/play.rs`, a fast path that gives an equal picture, sound and stored state in the scenes listed below. Word RAM in 1M mode and CD audio together with PCM are not compared yet. The serial path runs in strict mode and while a debugger tool needs each step (breakpoint, step, trace, logs), and it is the reference of the tests. See below for the proof. |
+| Mega CD | Nothing to choose: one profile, Accurate, with the tag `exact`. The desktop runs it on the line slices of `crates/top-core/src/mcd/play.rs`, a fast path that gives an equal picture, sound and stored state in the scenes listed below. The serial path runs in strict mode and while a debugger tool needs each step (breakpoint, step, trace, logs), and it is the reference of the tests. See below for the proof. |
 
-Proof of the Mega CD line slices against the serial path (same start state
-and inputs, main `bfa8fb8819`, disc SHA-1
-`fea85b63f06678b842d0872e63d6f9d5dbf1d593`): the picture of each field is
-equal in 2 x 80 fields of a level being played and in 509 fields of boot and
-intro. The sound is equal in the level and in the first 20 fields of the boot.
-Word RAM in 1M mode and CD audio together with PCM are not identified in these
-scenes, so they still need their own comparison. Both paths store equal
-states: values that depend on the schedule and that no device reads again are
-written in one form (`CdScalars::settle`), and the test
-`slices_and_serial_steps_save_equal_states` compares the states between lines.
+Proof of the Mega CD line slices against the serial path, from the same start
+state and inputs. Each row compares the picture of each field, the whole sound
+and the stored state of every tenth field. All are equal.
+
+| Disc, SHA-1 | Scene | Fields | Build |
+| --- | --- | --- | --- |
+| `fea85b63f06678b842d0872e63d6f9d5dbf1d593` | A level being played | 2 x 80 | `1c266cc74`, `27af89a91` |
+| The same | Title with stamp jobs, Sub on Word RAM during a job | 60 | `27af89a91` |
+| `8c7b09729fd6f91851c354d2cf121dd9c4445117` | Streamed video with PCM, Word RAM in 2M mode | 60 and 30 | `27af89a91` |
+| `a8411fff814d9702931ff85c2339c41c34f2b455` | Play with CD audio and PCM, Word RAM in 1M mode | 90 | `27af89a91` |
+
+On main `bfa8fb8819` the first disc also gave equal pictures in 509 fields of
+boot and intro, and equal sound in the first 20 of them. Values that depend on
+the schedule and that no device reads again are stored in one form
+(`CdScalars::settle`). The test `slices_and_serial_steps_save_equal_states`
+compares the states between lines. `slices_share_cd_memory_like_the_serial_path`
+compares them while the Sub CPU, the stamp job and a CDC DMA use the same
+memory, and goes on from Files written inside an access.
 
 The selector reuses these schedules unchanged. For new optimisations,
 follow ADR-0076 §7.4 and compare the same inputs against the model.

@@ -1991,10 +1991,18 @@ impl<const N: usize> BoardState<N> {
         }
     }
 
+    pub(super) fn work_word(&self, addr: u32) -> u16 {
+        storage_sample(
+            StorageSample::Word(self.work.bytes()),
+            addr as usize & 0xfffe,
+        )
+        .0
+    }
+
     #[cfg(test)]
     pub(super) fn foreign_work_word(&mut self, addr: u32, write: Option<u16>) -> u16 {
         let index = (addr as usize & 0xffff) / 2;
-        let old = storage_sample(StorageSample::Word(self.work.bytes()), index * 2).0;
+        let old = self.work_word(addr);
         if let Some(value) = write {
             let ok = self.work.set_lane(index, value, true, true);
             assert!(ok);

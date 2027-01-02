@@ -10,7 +10,7 @@ use top_bus::DevicePath;
 use top_bus::av::{AuxAudioBuffer, AuxPart, AuxSink};
 use top_bus::work::{Job, Serial, Workers};
 use top_dc::board::{Board, Memories};
-use top_dc::{ConsoleProfile, Target, decode, graphics, map};
+use top_dc::{ConsoleProfile, graphics, map};
 use top_disc::DiscSet;
 use top_gdrom::{Motion, Wait};
 use top_holly::bus_dma::Channel;
@@ -312,6 +312,10 @@ impl Console {
 
     /// Does what a free poll needs (crate note 2). Returns false, with nothing
     /// done, for any other read.
+    //
+    // Out of line, so that a read of memory does not save the registers that
+    // only this needs.
+    #[inline(never)]
     fn poll(&mut self, address: u32) -> bool {
         let free = self.free_polls()
             && match map::decode(address) {
@@ -350,11 +354,15 @@ impl Console {
     /// What the boot ROM holds for an access that a cache covers (crate note
     /// 21). A 64-bit `FMOV` comes here as two longwords. `None` for any other
     /// memory.
+    ///
+    /// Nearly every fetch and most reads come here and end in RAM, so the
+    /// only question is whether the address is in the ROM. It has no mirror.
     fn cached_rom<const N: usize>(&self, address: u32) -> Option<[u8; N]> {
-        let Target::BootRom(at) = decode(address) else {
+        let at = address & map::PHYSICAL_MASK;
+        if at >= map::BOOT_ROM_LEN {
             return None;
-        };
-        self.memory.boot[at as usize..].first_chunk().copied()
+        }
+        self.memory.boot.get(at as usize..)?.first_chunk().copied()
     }
 
     /// The render that `STARTRENDER` asked for (crate quirk 6). The board gets
@@ -503,5 +511,66 @@ impl External for Console {
     fn owed(&mut self) -> Owed {
         self.touched = true;
         self.owed_at(self.now)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use alloc::vec;
+
+    use top_dc::ConsoleProfile;
+    use top_dc::map::{self, Target};
+    use top_disc::DiscSet;
+    use top_sh7750::chip::External;
+    use top_state::file::PowerOn;
+    use top_time::civil::CivilTime;
+
+    use crate::machine::{Machine, Setup};
+
+    #[test]
+    fn only_the_boot_rom_answers_a_cached_read_on_its_own() {
+        const LAST: [u8; 4] = [0x12, 0x34, 0x56, 0x78];
+        const FLASH: [u8; 4] = [0x9A, 0xBC, 0xDE, 0xF0];
+        let end = map::BOOT_ROM_LEN;
+        let mut boot = vec![0x5A; end as usize];
+        boot[end as usize - 4..].copy_from_slice(&LAST);
+        let mut flash = vec![0xFF; map::FLASH_LEN as usize];
+        flash[..4].copy_from_slice(&FLASH);
+        let mut console = Machine::new(Setup {
+            profile: ConsoleProfile::default(),
+            boot: boot.into(),
+            flash: Some(flash.into()),
+            discs: DiscSet::default(),
+            date: CivilTime::new(0).unwrap(),
+            power: PowerOn::default(),
+        })
+        .unwrap()
+        .console;
+
+        let mut read = |address: u32| {
+            let bytes = console.read_cached32(address).to_le_bytes();
+            // The other sizes come from the same place, and so does a read
+            // that no cache covers.
+            assert_eq!(console.read32(address).to_le_bytes(), bytes);
+            assert_eq!(console.read_cached16(address).to_le_bytes(), bytes[..2]);
+            assert_eq!(console.read_cached8(address), bytes[0]);
+            bytes
+        };
+
+        assert_eq!(map::decode(end - 4), Target::BootRom(end - 4));
+        assert_eq!(read(end - 4), LAST);
+
+        assert_eq!(map::decode(end), Target::Flash(0));
+        assert_eq!(read(end), FLASH);
+
+        // The image of area 0 leaves the boot ROM out.
+        for image in [0x0200_0000, 0x0200_0000 + end - 4] {
+            assert_eq!(map::decode(image), Target::Unmapped(image));
+            let bytes = read(image);
+            assert!(
+                bytes != LAST && bytes != [0x5A; 4],
+                "{image:08x}: {bytes:x?}"
+            );
+        }
     }
 }

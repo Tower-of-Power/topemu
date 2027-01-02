@@ -1563,7 +1563,18 @@ mod tests {
 
     #[test]
     fn a_zn1_set_offers_its_test_mode_and_keeps_an_eeprom() {
-        for name in ["ts2", "ts2u", "ts2ua", "ts2j", "ts2ja"] {
+        let names = [
+            "ts2",
+            "ts2u",
+            "ts2ua",
+            "ts2j",
+            "ts2ja",
+            "starglad",
+            "stargladj",
+            "glpracr",
+            "glpracrj",
+        ];
+        for name in names {
             let game = game(name.as_bytes()).unwrap();
             let rows = game_options(&crate::content_key::image(descriptor(game)));
             let rows: Vec<_> = rows.iter().map(|r| (&*r.key, &*r.default)).collect();

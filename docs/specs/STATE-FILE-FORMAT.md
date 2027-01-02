@@ -688,3 +688,13 @@ the earlier spellings, no emulated value changes and no layout changes, so the
 behaviour epoch stays at **29** and earlier Files still load. An anchor of a
 movie is a hash of the state, so the law of a Mega CD or Mega LD movie names
 the epoch plus one: a movie of the earlier form is refused by its epoch.
+
+The Mega CD line slices now share the CD memory as the serial path does. A
+beat of the stamp job waits while a Sub cycle has Word RAM, and a CDC DMA beat
+waits when a Sub cycle moves its data in the same memory at that edge. This
+moves stamp pixels, the end of a job with its interrupt, and DMA beats, so the
+behaviour epoch of Mega CD and Mega LD advances to **30**, and the law of their
+movies names **31**. The fastest profile of the 32X CD runs the same code, so
+both of its profiles advance to `0x3243_440f` (`0x3243_440e` belongs to another
+change). The serial path does not change. Chunk layouts are unchanged. Earlier
+Files are refused.
