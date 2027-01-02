@@ -57,7 +57,7 @@ pub(in crate::md) struct Reach {
     /// Returns that kept runs have not made up for, in kept runs.
     debt: u8,
     /// Chances to pass before the next attempt.
-    rest: u8,
+    rest: u16,
 }
 
 impl Default for Reach {
@@ -84,7 +84,7 @@ impl Reach {
     }
     #[inline]
     fn rest(&mut self) {
-        self.rest = ((1_u16 << (self.debt / RETURN_COST)) - 1) as u8;
+        self.rest = (1 << (self.debt / RETURN_COST)) - 1;
     }
     #[inline]
     fn kept(&mut self) {
