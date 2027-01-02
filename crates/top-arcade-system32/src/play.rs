@@ -27,9 +27,13 @@
 //!    change the interrupt level that the CPU samples. It also does so while
 //!    the reset line is low or its last edge is still to be taken.
 //! 4. Between two edges the main CPU moves whole transfers in its ROM, work
-//!    RAM and sprite lists (`top_v60::Direct`). Its interrupt input holds
-//!    for that time, because only a device, the sound side or a write to the
-//!    controller can change it. The run stops before any of them.
+//!    RAM, sprite lists and video RAM (`top_v60::Direct`). Its interrupt
+//!    input holds for that time, because only a device, the sound side or a
+//!    write to the controller can change it. The run stops before any of
+//!    them. Of these devices only the beam reads video RAM. It does so when
+//!    its waiting dots are drawn, never inside the run. A write that changes
+//!    a byte which a dot up to the end of the run can read ends the run
+//!    (`video/reach.rs`). Every dot therefore finds the bytes of its time.
 //! 5. While the main CPU only waits in that memory, whole turns of its loop
 //!    pass at once (`V60::period`). Nothing that it reads changes before the
 //!    next edge, and it changes nothing that the sound side could see, so the
@@ -165,6 +169,7 @@ impl Hardware {
     /// Transfers of the main CPU from the strobe at `tick` to before `stop`.
     fn work(&mut self, cpu: &mut V60, tick: u64, stop: u64) -> u64 {
         cpu.set_int(self.vector().is_some());
+        self.lag.lines = self.waiting(stop);
         2 * cpu.run(self, stop.saturating_sub(tick).div_ceil(2))
     }
 
@@ -177,6 +182,7 @@ impl Hardware {
         stop: u64,
     ) -> u64 {
         cpu.set_int(self.vector().is_some());
+        self.lag.lines = self.waiting(stop);
         let start = cpu.snapshot();
         let mut old = take(&mut self.lag.old);
         let mut memory = Ahead {
@@ -194,6 +200,8 @@ impl Hardware {
                 cpu.load_scalars(&start);
                 for &(address, bytes, data) in old.iter().rev() {
                     assert!(Direct::write(self, address, bytes, data));
+                    #[cfg(test)]
+                    self.lag.undone.push((address, bytes));
                 }
                 passed = self.work(cpu, tick, self.lag.reply + 1);
             }
