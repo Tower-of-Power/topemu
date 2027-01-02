@@ -623,12 +623,6 @@ impl<V> BlockCache<V> {
         Some(BlockSlot(slot))
     }
 
-    /// Mutable version of [`Self::peek`].
-    pub fn peek_mut(&mut self, key: &BlockKey) -> Option<&mut V> {
-        let slot = self.slot_of(key)?;
-        self.slots[slot].as_mut().map(|entry| &mut entry.value)
-    }
-
     /// Mutable version of [`Self::get`].
     pub fn get_mut(&mut self, key: &BlockKey) -> Option<&mut V> {
         let slot = self.use_slot(key)?;
