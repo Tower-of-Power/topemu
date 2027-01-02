@@ -420,7 +420,8 @@ fn tgm2_has_240_lines_four_way_sticks_and_no_region_switch() {
     system.arcade_reset().unwrap();
     run(&mut system, 2 * FIELD + 1_000_000);
     assert_eq!(system.machine().nvram(), &[0x3c; 256]);
-    assert_eq!(start(&[], None).unwrap().machine().nvram(), &[0xa5; 256]);
+    // The factory image of these sockets is erased.
+    assert_eq!(start(&[], None).unwrap().machine().nvram(), &[0xff; 256]);
 }
 
 #[test]
