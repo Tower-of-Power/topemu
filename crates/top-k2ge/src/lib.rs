@@ -156,12 +156,15 @@
 //!    \[1] §§3-5, 3-7 \[2] §§4-12–4-15, 5 \[3]\[4]\[7]–\[9]
 //!
 //! 6. **Background, negative display and LED.** Inside the window and beneath
-//!    transparent layers, the ares baseline enables the background color for
-//!    `$8118[7:6]` equal to binary 10 or 00 (single-source, ares cites Ogre
-//!    Battle for 00). SNK documents only 10 as enabled. When enabled,
+//!    transparent layers, `$8118[7:6]` equal to binary 10 enables the
+//!    background color (SNK). On K2GE, 00 enables it too (single-source, ares
+//!    cites Ogre Battle, a Color game). On K1GE, 00 does not: the monochrome
+//!    BIOS hands over with the reset value `$07`, and monochrome games that
+//!    never write the register draw dark text that needs a white background.
+//!    Mednafen's monochrome renderer also accepts only 10. When enabled,
 //!    `$8118[2:0]` selects a shade on K1GE or the RGB word at
-//!    `$83E0 + 2 × index` on K2GE. For 01 and 11, use shade 0 or RGB zero
-//!    (single-source, ares, U-1345). Outside the window, `$8012[2:0]` selects
+//!    `$83E0 + 2 × index` on K2GE. Every other value gives shade 0 or RGB zero
+//!    (U-1345). Outside the window, `$8012[2:0]` selects
 //!    the shade or `$83F0 + 2 × index` in either color mode. NEG affects
 //!    the final output, including the fill. Complement the three shade bits
 //!    or the three RGB nibbles (SNK specifies negative RGB output on K2GE,
