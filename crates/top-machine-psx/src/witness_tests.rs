@@ -8,8 +8,8 @@
 //!
 //! A change that only moves code keeps every value. When the console changes
 //! on purpose, the failed test prints the new row: replace it, and say in the
-//! pull request what changed. A new layout of a saved state moves
-//! `state_at_cut` and `state_at_end` alone.
+//! pull request what changed. A new layout of a saved state or a new
+//! behaviour epoch moves `state_at_cut` and `state_at_end` alone.
 
 use alloc::{boxed::Box, vec, vec::Vec};
 use core::num::NonZeroU64;

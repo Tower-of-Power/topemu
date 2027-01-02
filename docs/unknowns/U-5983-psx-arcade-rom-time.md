@@ -10,7 +10,7 @@ filed_from: "[PlayStation arcade study](../research/psx-arcade/README.md)"
 
 - **Question** — How long does the processor of an arcade board wait for the BIOS and for the game ROMs?
 - **Why it matters** — It sets the time from power-on to the first picture, and the length of each load. `ts2` on the Capcom ZN-1 board starts its demonstration at 24.1 s here and at 20.3 s in the comparison.
-- **What the references say** — The comparison has no access time at all. Its processor takes one cycle for each instruction, and the delay registers only keep their value (`single-source`, MAME `src/devices/cpu/psx/psx.cpp`). So its start is the shortest possible one, and not a measurement of a board. Times from power-on for `ts2`:
+- **What the references say** — The comparison has no access time at all. Its processor takes one cycle for each instruction, and the delay registers only keep their value (`single-source`, MAME `src/devices/cpu/psx/psx.cpp`). It adds no wait for the ROMs, so its start is earlier than one with waits. It is no measurement of a board. Times from power-on for `ts2`:
 
   | Event | Here | Comparison | Difference |
   |---|---:|---:|---:|

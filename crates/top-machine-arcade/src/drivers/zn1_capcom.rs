@@ -203,7 +203,7 @@ const ROWS: u16 = 2 * FIELD_LINES;
 
 pub const DRIVER: DriverInfo = DriverInfo {
     board_id: BoardId::Zn1Capcom,
-    epoch: 1,
+    epoch: 2,
     clock: ClockRatio::new(GRID_HZ, 1),
     screen: ScreenSpec {
         width: LINE_DOTS,
