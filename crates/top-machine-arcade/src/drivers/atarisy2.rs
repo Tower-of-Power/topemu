@@ -64,7 +64,7 @@
 //!    centre. It stands at the top at power-on.
 //! 9. The monitor of APB stands on its side.
 //! 10. The project diagnostic shows the handlebar as the colour of the
-//!    backdrop and plays a tone.
+//!     backdrop and plays a tone.
 //!
 //! ## Known unknowns
 //! Bonus coin code `C0` has no documented meaning, except in APB, where the
