@@ -336,6 +336,13 @@ pub trait RuntimeSession {
         None
     }
 
+    /// Why a state of this machine holds data of the game, in words. A movie
+    /// must not carry such a state, so it starts at power-on alone. `None` for
+    /// a machine whose states leave the media out.
+    fn game_data_in_state(&mut self) -> Option<&'static str> {
+        None
+    }
+
     /// Whether this event turns the machine off and on again, from what the
     /// host keeps. A recording refuses it: no movie holds such a start.
     fn starts_again(&self, _event: &HostEventKind) -> bool {

@@ -217,6 +217,10 @@ pub const UNKNOWN_CARTRIDGE_OPTION: &str = "The Atomiswave cartridge has no know
 /// Refusal of saved boot flash changes that do not describe the firmware.
 pub const BOOT_FLASH_CHANGES_OPTION: &str =
     "The saved Atomiswave boot flash changes do not fit the firmware";
+/// Where the firmware keeps the start of the game's header in the 128 KiB of
+/// the boot flash that it sees, and how much of it (quirk 6).
+pub const COPIED_HEADER_AT: usize = 0x1_8000;
+pub const COPIED_HEADER_BYTES: usize = 64;
 
 /// Chunk tags locked in `schemas/arcade.lock` (plus shared `AR60` in `schemas/shared.lock`).
 pub const CHUNK_BOARD: [u8; 4] = *b"AAWB";
@@ -1346,6 +1350,13 @@ impl Cabinet {
     #[must_use]
     pub fn boot_flash(&self) -> &[u8] {
         self.endpoints.boot_memory().flash_bytes()
+    }
+
+    /// The part of the game's header that the firmware copies to `18000` of
+    /// the boot flash (quirk 6).
+    #[must_use]
+    pub fn copied_header(&self) -> [u8; COPIED_HEADER_BYTES] {
+        self.cartridge().first_bytes()
     }
 
     /// Host cache token of the boot flash ([`BootMemory::flash_revision`]).

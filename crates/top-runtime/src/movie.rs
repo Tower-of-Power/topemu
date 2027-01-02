@@ -17,7 +17,10 @@ use std::{
 };
 
 use sha2::{Digest as _, Sha256};
-use top_host_api::{entry_binds, wire::Entry};
+use top_host_api::{
+    EnhancementClass, entry_binds,
+    wire::{Entry, EntryKind, entry_order},
+};
 pub use top_workbench::{
     BenchMovie, Divergence, FileError, MAX_MOVIE_FILE_BYTES, MAX_MOVIE_TURNS, Mark, MovieStart,
     Outcome, Record,
@@ -103,12 +106,41 @@ pub fn seat_manifest(
     if !execution.valid() || law.profile != execution.identity.tag() {
         return None;
     }
+    let mut entries = inspected.entries;
+    // A Proved choice has the law of Exact. Say that it was made, without
+    // binding it (ADR-0076 §3): a divergence then names a suspect.
+    let selected = execution.selected.key();
+    if selected != execution.identity.tag() {
+        entries.push(Entry {
+            id: RECORDED_PROFILE.into(),
+            kind: EntryKind::Option,
+            class: EnhancementClass::FinalPresentation,
+            value: selected.into(),
+            default: false,
+            digests: Vec::new(),
+        });
+        entries.sort_by(entry_order);
+    }
     Some(SeatManifest {
         system: system.to_owned(),
         law,
-        entries: inspected.entries,
+        entries,
         consoles,
     })
+}
+
+const RECORDED_PROFILE: &str = "execution.recorded";
+
+/// The execution profile that the first machine of a movie ran in while it
+/// was recorded. For a report: only the profile of the law binds.
+#[must_use]
+pub fn recorded_profile(movie: &BenchMovie) -> Option<&str> {
+    let Manifest::Bound { seats, .. } = &movie.manifest else {
+        return None;
+    };
+    let seat = seats.first()?;
+    let entry = seat.entries.iter().find(|e| e.id == RECORDED_PROFILE);
+    Some(entry.map_or(seat.law.profile.as_str(), |entry| entry.value.as_str()))
 }
 
 /// The digests of ADR-0042 §2.4.

@@ -4,12 +4,15 @@
 use crate::{
     BoxClock, FrameReceiver, NEOGEO_FIXED_CLOCK, NeoGeoBoard, NeoGeoBoardVariant,
     NeoGeoControllerKind, NeoGeoDesktop, NeoGeoFirmware, NeoGeoFirmwareClass, NeoGeoOpenRequest,
-    NeoGeoSession, NeoGeoStore, ResolvedNeoGeoSettings, Runtime, RuntimeOptions, neogeo_open_saves,
+    NeoGeoSession, NeoGeoStore, ResolvedNeoGeoSettings, Runtime, RuntimeOptions,
+    launch::neogeo::{NeoGeoMedia, from_movie},
+    movie::BenchMovie,
+    neogeo_open_saves,
     save_media::SaveFolder,
     start::{Content, FamilyStart, StartError, StartFacts, StartRequest},
 };
 use sha2::{Digest, Sha256};
-use std::io;
+use std::{io, path::Path, sync::Arc};
 use top_content::{
     arcade::mvs::Set,
     firmware::neogeo::{self as fw, Row},
@@ -140,6 +143,23 @@ impl FamilyStart for Start {
                 .map(|dir| NeoGeoStore::open(dir.path.join("arcade/mvs")))
                 .transpose()?;
             NeoGeoDesktop::new(start.boot(store.as_mut())?, store)
+        })
+    }
+    fn replay(
+        &self,
+        clock: BoxClock,
+        options: RuntimeOptions,
+        movie: Arc<BenchMovie>,
+        _saves: Option<&Path>,
+    ) -> io::Result<(Runtime, FrameReceiver)> {
+        let start = self.clone();
+        Runtime::spawn_neogeo(clock, options, move || {
+            let cartridge = start.cartridge.to_core_cartridge(recipe::builtin().ok());
+            let media = NeoGeoMedia {
+                firmware: start.firmware,
+                cartridges: vec![Some(cartridge)],
+            };
+            from_movie(&movie, media).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))
         })
     }
     fn facts(&self) -> StartFacts {

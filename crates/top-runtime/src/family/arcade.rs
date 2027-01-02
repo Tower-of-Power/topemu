@@ -5,6 +5,7 @@ use crate::{
     BoxClock, FrameReceiver, Runtime, RuntimeOptions,
     attachment::image_medium,
     config::Config,
+    movie::BenchMovie,
     save_media::{Attached, FileSize, SaveFolder, SaveStore},
     save_names::{Holder, SaveFiles, save_files},
     session::{RuntimeRewind, RuntimeSession, no_integrity_gate, runtime_rewind},
@@ -30,8 +31,8 @@ use top_core::{
 };
 use top_families::System;
 use top_host_api::{
-    CoreSession, DevicePath, ExecutionProfile, FrameRef, OptionDef, PortSet, SaveDecl, StateError,
-    Time,
+    CoreSession, DevicePath, ExecutionProfile, FrameRef, OptionDef, PortSet, SaveDecl, SaveId,
+    StateError, Time,
     saves::{ClockPart, FirstImage, SaveForm, SaveOwner, SaveSize},
 };
 use top_session::{
@@ -42,15 +43,21 @@ use top_session::{
         devices::{self, ARCADE_CABINET, ARCADE_P1, ARCADE_P2, ARCADE_P3, ARCADE_P4, DRIVING},
         dip_options, option_schema,
     },
-    save_set::SaveSet,
+    save_set::{DetachReason, SaveSet},
 };
+use top_workbench::ReplayLaw;
 
 #[path = "arcade/atomiswave.rs"]
 mod atomiswave;
 #[path = "arcade/cps3.rs"]
 mod cps3;
+#[cfg(test)]
+#[path = "arcade/fixtures.rs"]
+pub(crate) mod fixtures;
 #[path = "arcade/mvs.rs"]
 mod mvs;
+#[path = "arcade/replay.rs"]
+mod replay;
 
 pub static RUNTIME: &dyn FamilyRuntime = &Cabinets;
 struct Cabinets;
@@ -571,12 +578,14 @@ impl FamilyRuntime for Cabinets {
     }
 }
 
-struct Console {
+pub(crate) struct Console {
     session: ArcadeSession,
     files: Option<SaveStore>,
+    /// What a movie says about this start, or the part that no movie holds.
+    row: Result<top_workbench::Console, &'static str>,
 }
 #[derive(Clone)]
-struct Start {
+pub(crate) struct Start {
     game: &'static GameDef,
     regions: Arc<LoadedRegions>,
     dips: Vec<u8>,
@@ -585,7 +594,7 @@ struct Start {
     disc: Option<Box<CdMedia>>,
 }
 impl Start {
-    fn files(&self, id: top_host_api::SaveId) -> io::Result<SaveFiles> {
+    fn files(&self, id: SaveId) -> io::Result<SaveFiles> {
         save_files(
             "arcade",
             SAVES,
@@ -594,85 +603,123 @@ impl Start {
         )
         .map_err(|e| io::Error::other(format!("Cabinet save name: {e:?}")))
     }
-    fn boot(&self, saves: Option<SaveFolder>) -> io::Result<Console> {
-        let mut console = match self.game.driver.board_id {
+    pub(crate) fn boot(&self, saves: Option<SaveFolder>) -> io::Result<Console> {
+        let (session, files, kept) = match self.game.driver.board_id {
             BoardId::Cps3 => cps3::boot(self, saves),
             BoardId::Atomiswave => atomiswave::boot(self, saves),
             _ => self.boot_cabinet(saves),
         }?;
+        self.console(session, files, &kept)
+    }
+
+    /// The console of a session that started with the images in `kept`.
+    fn console(
+        &self,
+        mut session: ArcadeSession,
+        files: Option<SaveStore>,
+        kept: &Kept,
+    ) -> io::Result<Console> {
+        for &(id, why) in &kept.detached {
+            session.saves().detach(id, why);
+        }
         if self.profile != ExecutionProfile::Exact {
-            console
-                .session
+            session
                 .switch_proved(self.profile)
                 .map_err(|e| io::Error::other(format!("Arcade profile: {e:?}")))?;
         }
-        Ok(console)
+        let row = replay::row(self, kept, &session);
+        Ok(Console {
+            session,
+            files,
+            row,
+        })
     }
-    fn boot_cabinet(&self, saves: Option<SaveFolder>) -> io::Result<Console> {
+
+    /// Power the board on with the images in `kept`, and no file.
+    fn mount(&self, kept: &Kept) -> io::Result<ArcadeSession> {
+        match self.game.driver.board_id {
+            BoardId::Cps3 => cps3::mount(self, kept),
+            BoardId::Atomiswave => atomiswave::mount(self, kept).map_err(|e| boot_error(&e)),
+            _ => self.mount_cabinet(kept),
+        }
+    }
+
+    fn mount_cabinet(&self, kept: &Kept) -> io::Result<ArcadeSession> {
+        let save = cabinet_save(self.game);
+        let images = KeptMemory {
+            battery: save.and_then(|id| kept.get(id)),
+            // The one memory of many boards is an EEPROM.
+            eeprom: kept.get(EEPROM).filter(|_| save != Some(EEPROM)),
+            eeprom_mie: kept.get(MIE_EEPROM),
+            cart_serial: kept.get(CART_SERIAL),
+        };
+        ArcadeSession::boot_with_saves(
+            self.game,
+            &self.regions,
+            &self.dips,
+            images,
+            NonZeroU64::MIN,
+        )
+        .map_err(|e| boot_error(&e))
+    }
+
+    fn boot_cabinet(&self, saves: Option<SaveFolder>) -> io::Result<Booted> {
         let save = cabinet_save(self.game);
         let mut files = saves
             .filter(|_| save.is_some())
             .map(SaveStore::open)
             .transpose()?;
-        let found = match (&mut files, save) {
-            (Some(store), Some(id)) => {
-                let len = self.game.driver.nvram[0].length;
-                store.attach(id, &self.files(id)?, FileSize::Exactly(len as u64))?
+        let mut kept = Kept::default();
+        if let (Some(store), Some(id)) = (&mut files, save) {
+            let parts = self.game.driver.nvram;
+            let mut attach = |id, len: usize| {
+                let found = store.attach(id, &self.files(id)?, FileSize::Exactly(len as u64))?;
+                kept.add(id, found);
+                io::Result::Ok(())
+            };
+            attach(id, parts[0].length)?;
+            if self.game.driver.board_id == BoardId::Naomi {
+                attach(EEPROM, parts[1].length)?;
+                attach(MIE_EEPROM, parts[2].length)?;
             }
-            _ => Attached::default(),
-        };
-        let (eeprom_main, eeprom_mie) = match (&mut files, self.game.driver.board_id) {
-            (Some(store), BoardId::Naomi) => {
-                let main_len = self.game.driver.nvram[1].length as u64;
-                let mie_len = self.game.driver.nvram[2].length as u64;
-                let main =
-                    store.attach(EEPROM, &self.files(EEPROM)?, FileSize::Exactly(main_len))?;
-                let mie = store.attach(
-                    MIE_EEPROM,
-                    &self.files(MIE_EEPROM)?,
-                    FileSize::Exactly(mie_len),
-                )?;
-                (main, mie)
+            if self.regions.get(CART_SERIAL_REGION).is_some() {
+                attach(CART_SERIAL, CART_SERIAL_BYTES)?;
             }
-            _ => (Attached::default(), Attached::default()),
-        };
-        let cart_serial = match &mut files {
-            Some(store) if self.regions.get(CART_SERIAL_REGION).is_some() => store.attach(
-                CART_SERIAL,
-                &self.files(CART_SERIAL)?,
-                FileSize::Exactly(CART_SERIAL_BYTES as u64),
-            )?,
-            _ => Attached::default(),
-        };
-        let kept = KeptMemory {
-            battery: found.memory.as_deref(),
-            eeprom: eeprom_main.memory.as_deref(),
-            eeprom_mie: eeprom_mie.memory.as_deref(),
-            cart_serial: cart_serial.memory.as_deref(),
-        };
-        let mut session = ArcadeSession::boot_with_saves(
-            self.game,
-            &self.regions,
-            &self.dips,
-            kept,
-            NonZeroU64::MIN,
-        )
-        .map_err(|e| boot_error(&e))?;
-        if let (Some(why), Some(id)) = (found.detached, save) {
-            session.saves().detach(id, why);
         }
-        if let Some(why) = eeprom_main.detached {
-            session.saves().detach(EEPROM, why);
-        }
-        if let Some(why) = eeprom_mie.detached {
-            session.saves().detach(MIE_EEPROM, why);
-        }
-        if let Some(why) = cart_serial.detached {
-            session.saves().detach(CART_SERIAL, why);
-        }
-        Ok(Console { session, files })
+        let session = self.mount_cabinet(&kept)?;
+        Ok((session, files, kept))
     }
 }
+
+/// The save images that a start takes, as its files supplied them.
+#[derive(Default)]
+struct Kept {
+    images: Vec<(SaveId, Vec<u8>)>,
+    detached: Vec<(SaveId, DetachReason)>,
+}
+
+impl Kept {
+    fn add(&mut self, id: SaveId, found: Attached) {
+        self.images.extend(found.memory.map(|image| (id, image)));
+        self.detached.extend(found.detached.map(|why| (id, why)));
+    }
+
+    fn get(&self, id: SaveId) -> Option<&[u8]> {
+        self.images
+            .iter()
+            .find(|(own, _)| *own == id)
+            .map(|(_, image)| image.as_slice())
+    }
+
+    /// The player starts without this image, and its file stays as it is.
+    fn leave(&mut self, id: SaveId) {
+        self.images.retain(|(own, _)| *own != id);
+        self.detached.push((id, DetachReason::Unfit));
+    }
+}
+
+type Booted = (ArcadeSession, Option<SaveStore>, Kept);
+
 /// A board that refuses its set names the reason in words. The player reads
 /// it as it is.
 fn boot_error(error: &top_core::StateError) -> io::Error {
@@ -693,6 +740,19 @@ impl FamilyStart for Start {
     ) -> io::Result<(Runtime, FrameReceiver)> {
         let start = self.clone();
         Runtime::spawn_with(clock, None, options, move |_| start.boot(saves))
+    }
+    fn replay(
+        &self,
+        clock: BoxClock,
+        options: RuntimeOptions,
+        movie: Arc<BenchMovie>,
+        saves: Option<&Path>,
+    ) -> io::Result<(Runtime, FrameReceiver)> {
+        let start = self.clone();
+        let saves = saves.map(Path::to_path_buf);
+        Runtime::spawn_with(clock, None, options, move |_| {
+            replay::rebuild(&start, &movie, saves.as_deref())
+        })
     }
     fn expected_save(&self) -> io::Result<Option<(String, usize)>> {
         if self.game.driver.board_id == BoardId::Cps3 {
@@ -774,10 +834,41 @@ impl RuntimeSession for Console {
     fn finish_console(&mut self) -> io::Result<()> {
         self.commit_durable()
     }
+
+    fn state_hash(&mut self) -> Result<u64, StateError> {
+        self.session.state_hash()
+    }
+
+    fn replay_law(&mut self) -> Option<ReplayLaw> {
+        let system = self.session.system();
+        Some(ReplayLaw {
+            core: top_content::Family::Arcade.key().into(),
+            // Balanced adds Proved paths alone. The manifest names it apart.
+            profile: "exact".into(),
+            epoch: system.behaviour_epoch(),
+            schema: system.state().schema_digest(),
+            field_cut: top_content::Family::Arcade.frame_cut(),
+        })
+    }
+
+    fn manifest_consoles(&mut self) -> Option<Vec<top_workbench::Console>> {
+        Some(vec![self.row.clone().ok()?])
+    }
+
+    fn unrecordable_part(&self) -> Option<&'static str> {
+        self.row.as_ref().err().copied()
+    }
+
+    fn game_data_in_state(&mut self) -> Option<&'static str> {
+        replay::game_data(&mut self.session)
+    }
 }
 
 #[cfg(test)]
 mod tests {
+    use super::fixtures::{
+        atomiswave as atomiswave_start, naomi, synthetic_system32, test_board as board,
+    };
     use super::*;
     use crate::{
         family::{check_ports, check_saves},
@@ -788,20 +879,6 @@ mod tests {
     use sha2::{Digest as _, Sha256};
     use top_core::arcade::test_board::NVRAM_LEN;
     use top_host_api::{AddressSpace, DeviceInput, HostEvent, HostEventKind, PixelFormat};
-
-    fn board() -> Start {
-        let game = REGISTRY.game("test_board").unwrap();
-        Start {
-            game,
-            regions: Arc::new(
-                assemble_regions(&REGISTRY.resolve(game.set).unwrap(), &[][..]).unwrap(),
-            ),
-            dips: vec![0],
-            digest: image_medium("cartridge", MARKER).digest,
-            profile: ExecutionProfile::Exact,
-            disc: None,
-        }
-    }
 
     /// A stored choice cannot start a board in a profile that it does not have.
     #[test]
@@ -853,33 +930,6 @@ mod tests {
             reason.downcast_ref::<Error>(),
             Some(Error::Rom(arcade::RomError::Missing("U64 PIC (undumped)")))
         ));
-    }
-
-    fn synthetic_system32(name: &str) -> Start {
-        use top_core::arcade::{RegionId, RomSetDef};
-        let game = REGISTRY.game(name).unwrap();
-        let mut sockets = game.set.regions.to_vec();
-        for socket in &mut sockets {
-            socket.erased = if socket.id == RegionId::NvramDefault {
-                0x37
-            } else {
-                0
-            };
-        }
-        let empty = Box::leak(Box::new(RomSetDef {
-            regions: Box::leak(sockets.into_boxed_slice()),
-            ..RomSetDef::empty("synthetic")
-        }));
-        Start {
-            game,
-            regions: Arc::new(
-                assemble_regions(&REGISTRY.resolve(empty).unwrap(), &[][..]).unwrap(),
-            ),
-            dips: vec![13],
-            digest: image_medium("cartridge", descriptor(game)).digest,
-            profile: ExecutionProfile::Exact,
-            disc: None,
-        }
     }
 
     #[test]
@@ -1381,29 +1431,8 @@ mod tests {
 
     #[test]
     fn naomi_runtime_persists_mie_eeprom_and_defaults_erased_without_file() {
-        use top_core::arcade::romset::naomi::{
-            DIAGNOSTIC_BIOS_BYTES, DIAGNOSTIC_CART_BYTES, DIAGNOSTIC_MIE_BYTES,
-        };
-
         let scratch = Scratch::new();
-        let game = REGISTRY.game("naomi_diag").unwrap();
-        let regions = assemble_regions(
-            &REGISTRY.resolve(game.set).unwrap(),
-            &[
-                ("naomi_diag.ic27", DIAGNOSTIC_BIOS_BYTES),
-                ("naomi_diag.mie", DIAGNOSTIC_MIE_BYTES),
-                ("naomi_diag.cart", DIAGNOSTIC_CART_BYTES),
-            ][..],
-        )
-        .unwrap();
-        let start = Start {
-            game,
-            regions: Arc::new(regions),
-            dips: vec![1],
-            digest: image_medium("cartridge", descriptor(game)).digest,
-            profile: ExecutionProfile::Exact,
-            disc: None,
-        };
+        let start = naomi();
 
         // 1. Fresh boot without any saved files succeeds with erased EEPROMs (0xFF).
         let mut first = start.boot(Some(scratch.0.clone().into())).unwrap();
@@ -1652,62 +1681,6 @@ mod tests {
         let set = packed("arcade_sw1", "31khz");
         assert_eq!(set.len(), 3);
         assert_ne!(packed("arcade_dip_a_sw1", "on"), set);
-    }
-
-    /// An Atomiswave start with authored firmware, which programs `value` at
-    /// 1C123h of its boot flash and then counts in the battery SRAM.
-    fn atomiswave_start(value: u8) -> (Start, Vec<u8>) {
-        use top_core::arcade::{
-            LoadOp, RomEntry, RomFlags, RomSetDef, Signature, romset::atomiswave,
-        };
-
-        // Copy the 13 longs from 1Ch to main memory and jump there, because a
-        // busy flash answers with its status. Write AA to 555h, 55 to 2AAh, A0
-        // to 555h and the value to 1C123h of the flash. Then: mov.l r0,@r1;
-        // add #1,r0; bra; nop, with r1 on the SRAM.
-        #[rustfmt::skip]
-        let mut code: Vec<u8> = [
-            0xC706_u16, 0xD105, 0xE20D, 0x6306, 0x2132, 0x7104, 0x4210, 0x8BFA, 0xD101, 0x412B, 0x0009,
-            0x0009, 0x0000, 0xAC00, 0xD108, 0xD209, 0xD309, 0xE4AA, 0x2140, 0xE455, 0x2240, 0xE4A0,
-            0x2140, 0xE45A, 0x2340, 0xD106, 0xE000, 0x2102, 0x7001, 0xAFFC, 0x0009, 0x0009, 0x0555,
-            0xA000, 0x02AA, 0xA000, 0xC123, 0xA001, 0x0000, 0xA020,
-        ]
-        .iter()
-        .flat_map(|word| word.to_le_bytes())
-        .collect();
-        // The immediate of mov #5A,r4.
-        assert_eq!(code[46..48], [0x5A, 0xE4]);
-        code[46] = value;
-        let sig = Signature::of(&code);
-        let set = Box::leak(Box::new(RomSetDef {
-            regions: Box::leak(Box::new([atomiswave::ic23_region()])),
-            entries: Box::leak(Box::new([RomEntry {
-                name: "counter.ic23",
-                region: atomiswave::BOOT_FLASH_IC23,
-                offset: 0,
-                length: code.len(),
-                sha1: sig.sha1,
-                crc32: sig.crc32,
-                op: LoadOp::Raw,
-                flags: RomFlags::NONE,
-            }])),
-            ..RomSetDef::empty("aw_diag_counter")
-        }));
-        let regions = assemble_regions(
-            &REGISTRY.resolve(set).unwrap(),
-            &[("counter.ic23", code.as_slice())][..],
-        )
-        .unwrap();
-        let game = REGISTRY.game("aw_diag").unwrap();
-        let start = Start {
-            game,
-            regions: Arc::new(regions),
-            dips: vec![0],
-            digest: image_medium("cartridge", descriptor(game)).digest,
-            profile: ExecutionProfile::Exact,
-            disc: None,
-        };
-        (start, code)
     }
 
     #[test]
