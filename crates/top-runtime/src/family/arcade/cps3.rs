@@ -3,14 +3,11 @@
 //! to a motherboard. Each set has its own one, as a cabinet keeps one game,
 //! and so does the diagnostic. The cartridge owns FRAM. Assembled physical
 //! lanes identify the base of the SIMM overlay across archive layouts. Two
-//! revisions on disc can share one boot flash, so the disc is part of the
-//! base of a set that installs from it. The first builds with discs did not
-//! put it there: what they installed stays on disk unused, and the game
-//! installs again.
+//! revisions on disc can share one boot flash. The digest of the assembled
+//! set has the declared SHA-1 of its disc, so their overlays stay apart.
 
 use super::{Console, SAVES, Start};
 use crate::{
-    attachment::image_medium,
     save_media::{Attached, FileSize, SaveFolder, SaveStore},
     save_names::{Holder, SaveFiles, save_files},
 };
@@ -77,21 +74,14 @@ pub(super) fn eeprom_files(game: &GameDef) -> io::Result<SaveFiles> {
     files(CPS3_EEPROM, Holder::Console(cabinet(game)))
 }
 
-/// What the SIMMs held before the first write, and the disc that fills them.
+/// What the SIMMs held before the first write. The digest also has the disc
+/// that fills them.
 fn simm_base(start: &Start) -> MediumId {
-    let chips = MediumId {
+    MediumId {
         role: ROLE.into(),
         scheme: MediumScheme::Fingerprint,
         digest: start.regions.digest,
         size: start.regions.byte_len(),
-    };
-    let Some(disc) = &start.disc else {
-        return chips;
-    };
-    let both = [chips.digest, super::disc_medium(disc).digest].concat();
-    MediumId {
-        digest: image_medium(ROLE, &both).digest,
-        ..chips
     }
 }
 
@@ -209,7 +199,7 @@ mod tests {
         };
         let disc = CdMedia::new(Box::new([track]), 160)
             .unwrap()
-            .with_sectors(vec![sector.clone(); 160].into())
+            .with_sectors(vec![sector; 160].into())
             .unwrap();
         let id = super::super::disc_medium(&disc);
         assert_eq!((id.role.as_str(), id.size), ("disc", 160 * 2448));
@@ -226,20 +216,47 @@ mod tests {
         };
         let refused = start.boot(None).err().unwrap().to_string();
         assert!(refused.contains("CPS-3 disc"), "{refused}");
-        let blank = simm_base(&start);
         start.disc = Some(Box::new(disc));
         assert!(start.boot(None).is_ok());
+    }
 
-        // The same boot flash with another disc is another installation.
-        let first = simm_base(&start);
-        let other = CdMedia::new(Box::new([track]), 170)
-            .unwrap()
-            .with_sectors(vec![sector; 170].into())
-            .unwrap();
-        start.disc = Some(Box::new(other));
-        let second = simm_base(&start);
-        assert_eq!((&first.role, first.size), (&blank.role, blank.size));
-        assert!(first.digest != blank.digest && first.digest != second.digest);
+    /// A new name makes the player install the game again. The two names come
+    /// from a separate calculation of the digest, with blank chips.
+    #[test]
+    fn cps3_flash_file_of_a_disc_set_keeps_its_name_and_follows_the_disc() {
+        let flash = |name: &str| {
+            let game = REGISTRY.game(name).unwrap();
+            let blank = Box::leak(Box::new(RomSetDef {
+                regions: game.set.regions,
+                disks: game.set.disks,
+                ..RomSetDef::empty("synthetic")
+            }));
+            let regions = assemble_regions(&REGISTRY.resolve(blank).unwrap(), &[][..]).unwrap();
+            let base = simm_base(&Start {
+                game,
+                regions: regions.into(),
+                ..diagnostic()
+            });
+            let names = files(CPS3_SIMMS, Holder::Content(base.digest)).unwrap();
+            (game.set.entries[0].sha1, names.memory.unwrap())
+        };
+        for (newer, older, name) in [
+            (
+                "sfiii3",
+                "sfiii3r1",
+                "49e68bc5acaf49583953f9eb125770878b095d10b525145bd7079f2be82d0236",
+            ),
+            (
+                "jojobar1",
+                "jojobar2",
+                "7f8825702a7645559e1b23dd3df47d9152ef62b3ad31f59383926d5dcfe60df0",
+            ),
+        ] {
+            let ((boot, newer), (same, older)) = (flash(newer), flash(older));
+            assert_eq!(boot, same);
+            assert_ne!(newer, older);
+            assert_eq!(newer, format!("arcade-cps3-simms-{name}.topw"));
+        }
     }
 
     #[test]
