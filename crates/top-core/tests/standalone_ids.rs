@@ -523,11 +523,11 @@ fn x32cd_tables_files_and_probes() {
             "table Exact 8d08b01a9ad96f51",
             "table Audit 28c84f018b44d60e",
             "mode1 Exact identity=81502d6fe6e0db1ba5603f9580ae5503 trace=10fbc5c9c9b93da9 file=d0c7cf5b6368450e",
-            "mode1 Play identity=3e2a98004820fe06ebd841b4638359e3 trace=unobserved file=7e74bdfbcc4a1dff",
+            "mode1 Play identity=3e2a98004820fe06ebd841b4638359e3 trace=unobserved file=1d86ce770874165f",
             "disc Exact identity=a7c72da584956ed7b5331c49e05b45c6 trace=37cac6b0aa9562b7 file=dd8a05c860da486b",
-            "disc Play identity=a212cd4e34f0bc487ba467bfb2ca413a trace=unobserved file=f6ce61faeb126b29",
+            "disc Play identity=a212cd4e34f0bc487ba467bfb2ca413a trace=unobserved file=f214749530229dd1",
             "disc+pcb Exact identity=47fc31d81368e0a34493e950beceb59b trace=37cac6b0aa9562b7 file=cb9b5693f2e22bec",
-            "disc+pcb Play identity=413b3556b32bc5c14833cfcc56ee490b trace=unobserved file=e726cd897cfaf9ec",
+            "disc+pcb Play identity=413b3556b32bc5c14833cfcc56ee490b trace=unobserved file=e915c3c90fb2ea84",
         ],
     );
 }
