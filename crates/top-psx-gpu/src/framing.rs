@@ -88,8 +88,8 @@ impl Framing {
         self.left == 0
     }
 
-    /// Takes one word.
-    pub(crate) const fn accept(&mut self, word: u32) -> Role {
+    /// Takes one word. The data of a copy covers at most `ROWS` lines.
+    pub(crate) const fn accept<const ROWS: usize>(&mut self, word: u32) -> Role {
         if self.is_idle() {
             self.command = (word >> 24) as u8;
             self.left = Self::parameters(self.command);
@@ -109,7 +109,7 @@ impl Framing {
         if self.left == 0 {
             match self.command >> 5 {
                 2 => self.polyline = self.command & 8 != 0,
-                5 if self.taken == 2 => self.left = Transfer::new(0, word).words(),
+                5 if self.taken == 2 => self.left = Transfer::<ROWS>::new(0, word).words(),
                 _ => {}
             }
         }

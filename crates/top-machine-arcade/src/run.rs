@@ -218,8 +218,8 @@ impl Arcade {
                 };
                 Self::from_naomi(game, regions, *bank, saves, instance)
             }
-            (BoardId::PsikyoSh2, [bank]) => Self::start(
-                Machine::PsikyoSh2(psikyo_sh2::Cabinet::new(game, regions, *bank, kept)?),
+            (BoardId::PsikyoSh2, [] | [_]) => Self::start(
+                Machine::PsikyoSh2(psikyo_sh2::Cabinet::new(game, regions, dips, kept)?),
                 instance,
             ),
             (BoardId::Zn1Capcom, [bank]) => Self::start(

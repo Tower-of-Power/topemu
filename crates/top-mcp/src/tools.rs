@@ -1159,7 +1159,7 @@ pub(crate) const TOOLS: &[Tool] = &[
             Param::new(
                 "axes",
                 Kind::Any,
-                "Places of analog controls as an object of name to number, in the range of the device, for example {\"steering\":64}. The next input.set releases them. A wrong name or number lists the axes of the port. An Atari 2600 light gun and any port of a libretro session take the pixel to aim at as {\"x\":80,\"y\":96}, and `b` is the trigger.",
+                "Places of analog controls as an object of name to number, in the range of the device, for example {\"steering\":64}. The next input.set releases them. A wrong name or number lists the axes of the port. An Atari 2600 or 7800 light gun and any port of a libretro session take the pixel to aim at as {\"x\":80,\"y\":96}, and `b` is the trigger.",
             ),
         ],
         input::set_input,
