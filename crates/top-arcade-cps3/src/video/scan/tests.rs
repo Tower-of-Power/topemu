@@ -283,7 +283,7 @@ fn sorted_list_follows_a_capture_and_the_start_of_a_run() {
         let mut list = vec![0; 0x210];
         store(&mut list, 0, 0x0001_0020);
         store(&mut list, 16, 0x8000_0000);
-        store(&mut list, 0x200 + 4, (x << 16) | 998);
+        store(&mut list, 0x200 + 4, (x << 16) + 998);
         store(&mut list, 0x200 + 8, 0x0f0f_0005);
         list
     };
