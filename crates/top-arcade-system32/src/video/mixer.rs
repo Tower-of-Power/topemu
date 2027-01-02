@@ -358,23 +358,47 @@ impl Mixer<'_> {
     }
 }
 
-/// Output levels of a colour.
-fn drive([r, g, b]: [i32; 3], shadow: bool) -> [u8; 3] {
-    let level =
-        |c: i32| u8::try_from((c >> u32::from(shadow)).clamp(0, 31) << 3).unwrap_or_default();
-    [level(r), level(g), level(b)]
+/// Output level of one colour component.
+fn level(c: i32) -> u8 {
+    u8::try_from(c.clamp(0, 31) << 3).unwrap_or_default()
 }
 
-/// The pairs of planes that can blend, fixed for a whole span.
+/// Output levels of a colour.
+fn drive(rgb: [i32; 3], shadow: bool) -> [u8; 3] {
+    rgb.map(|c| level(c >> u32::from(shadow)))
+}
+
+/// What a dot of one plane, or of one object group, needs for its colour.
+#[derive(Clone, Copy)]
+struct Ink {
+    base: u16,
+    shift: u16,
+    /// Index of its fade.
+    fade: usize,
+    /// The priority in steps of 16, which leaves room for a tie.
+    rank: u16,
+    /// Lower pixels that it blends with, one bit for each plane.
+    below: u16,
+}
+
+/// The mixer with everything that is fixed for a whole span worked out.
 ///
-/// A dot outside those pairs, with no shadow on it, has the colour of its
-/// highest pixel. [`Mixer::mix`] draws every other dot.
+/// It names the colour of most dots from one pixel, and blends two planes.
+/// A dot with a shadow or with an object pixel that blends goes to
+/// [`Mixer::mix`].
 pub(super) struct Paint<'a> {
     mixer: &'a Mixer<'a>,
-    /// Lower pixels that each plane blends with, one bit for each plane.
-    below: [u16; 9],
+    palette: &'a [[u8; 2]],
+    planes: [Ink; 9],
+    /// One for each object group.
+    objects: [Ink; 16],
+    /// What each fade adds, and the output levels that this gives.
+    fades: [[i32; 3]; 3],
+    levels: [[[u8; 32]; 3]; 3],
     /// Planes that an object pixel blends with, one bit for each plane.
     under: u16,
+    /// Pen bit that lets a plane win a tie with an object pixel.
+    tie: u16,
 }
 
 impl<'a> Paint<'a> {
@@ -389,32 +413,116 @@ impl<'a> Paint<'a> {
         if mixer.control & 0x800 == 0 {
             (live, under) = (0, 0);
         }
+        // A plane has no fade or one of two.
+        let (mut fades, mut count) = ([[0; 3]; 3], 1);
+        let planes = core::array::from_fn(|plane| {
+            let (tint, pixel) = (mixer.tints[plane], mixer.planes[plane]);
+            let known = fades[..count].iter().position(|&add| add == tint.add);
+            let fade = known.unwrap_or_else(|| {
+                fades[count] = tint.add;
+                count += 1;
+                count - 1
+            });
+            Ink {
+                base: tint.base,
+                shift: tint.shift,
+                fade,
+                rank: pixel.priority * 16,
+                below: pixel.blend >> 6 & 255 & live,
+            }
+        });
+        let objects = mixer.groups.lookup.map(|lookup| {
+            let Tint { base, shift, .. } = Tint::window(lookup);
+            Ink {
+                base,
+                shift,
+                rank: (lookup & 15) * 16,
+                ..planes[SPRITE]
+            }
+        });
+        let levels = fades.map(|fade| {
+            fade.map(|add| {
+                let mut c = add - 1;
+                core::array::from_fn(|_| {
+                    c += 1;
+                    level(c)
+                })
+            })
+        });
         Self {
             mixer,
-            below: mixer.planes.map(|pixel| pixel.blend >> 6 & 255 & live),
+            palette: mixer.palette.as_chunks().0,
+            planes,
+            objects,
+            fades,
+            levels,
             under,
+            tie: if mixer.control & 0x1000 == 0 { 0 } else { 8 },
         }
+    }
+
+    /// The three components of a colour in the palette.
+    #[inline]
+    fn entry(&self, ink: &Ink, index: u16) -> [usize; 3] {
+        let colour = index >> ink.shift & !15 | index & 15;
+        let rgb = u16::from_le_bytes(self.palette[usize::from((ink.base + colour) & 0x3fff)]);
+        [rgb, rgb >> 5, rgb >> 10].map(|c| usize::from(c & 31))
+    }
+
+    #[inline]
+    fn plain(&self, ink: &Ink, index: u16) -> [u8; 3] {
+        let [r, g, b] = self.entry(ink, index);
+        let [red, green, blue] = &self.levels[ink.fade];
+        [red[r], green[g], blue[b]]
+    }
+
+    fn blend(&self, top: (&Ink, u16), next: (&Ink, u16)) -> [u8; 3] {
+        let weight = i32::from(self.mixer.control >> 8 & 7) + 1;
+        let faded = |(ink, index): (&Ink, u16)| {
+            let (rgb, fade) = (self.entry(ink, index), self.fades[ink.fade]);
+            core::array::from_fn::<i32, 3, _>(|i| {
+                i32::try_from(rgb[i]).unwrap_or_default() + fade[i]
+            })
+        };
+        let (upper, lower) = (faded(top), faded(next));
+        core::array::from_fn(|i| level((upper[i] * (8 - weight) + lower[i] * weight) >> 3))
     }
 
     /// Colour of a dot from its two best planes and its object pixel.
     #[inline]
     pub fn dot(&self, top: (usize, u16), next: (usize, u16), object: (u16, u8)) -> [u8; 3] {
-        let pixel = self.mixer.pixel(top.0, top.1);
-        let below = self.below[top.0];
-        let single = match self.mixer.groups.pixel(object.0, object.1) {
-            None => (below >> next.0 & 1 == 0).then_some(pixel),
-            Some((sprite, shade)) if self.mixer.covers(sprite, pixel) => {
-                let opaque = !sprite.reverse || self.under >> top.0 & 1 == 0;
-                (opaque && !shade).then_some(sprite)
+        let (ink, lower) = (&self.planes[top.0], &self.planes[next.0]);
+        let (raw, flags) = object;
+        if raw & 0x7fff != 0x7fff {
+            let groups = &self.mixer.groups;
+            let group = &self.objects[usize::from(raw >> groups.shift & groups.select & 15)];
+            let index = raw & groups.mask;
+            let shadow = index >= groups.mask - 1 || (groups.marked && raw & 0x8000 == 0);
+            let model = || {
+                let pixel = |(plane, index)| self.mixer.pixel(plane, index);
+                self.mixer.mix(pixel(top), pixel(next), object)
+            };
+            if group.rank >= ink.rank + (top.1 & self.tie) {
+                let blends = flags & groups.reverse == 0 && self.under >> top.0 & 1 != 0;
+                return if shadow || blends {
+                    model()
+                } else {
+                    self.plain(group, index)
+                };
             }
-            // The object pixel may replace the lower of the two.
-            Some(_) => (below == 0).then_some(pixel),
-        };
-        match single {
-            Some(pixel) => drive(self.mixer.rgb(pixel), false),
-            None => self
-                .mixer
-                .mix(pixel, self.mixer.pixel(next.0, next.1), object),
+            // The object pixel may take the place of the lower of the two.
+            if !shadow && group.rank != 0 && group.rank >= lower.rank {
+                return if ink.below >> SPRITE & 1 != 0 {
+                    model()
+                } else {
+                    self.plain(ink, top.1)
+                };
+            }
+        }
+        if ink.below >> next.0 & 1 == 0 {
+            self.plain(ink, top.1)
+        } else {
+            self.blend((ink, top.1), (lower, next.1))
         }
     }
 }
