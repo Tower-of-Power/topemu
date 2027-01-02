@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
-//! Saved layouts of a PS3-V1 or PS5 board. Path 1 is the board, 2 the CPU, 3 the
-//! video chip, 4 the sound chip, 5 the EEPROM and 6 the speaker.
+//! Saved layouts of a board with one screen. Path 1 is the board, 2 the CPU,
+//! 3 the video chip, 4 the sound chip, 5 the EEPROM and 6 the speaker.
 //!
 //! # Behaviour and quirks
 //! 1. The place of the beam follows from the tick, so it is not saved. The
@@ -11,7 +11,8 @@
 //!    grants agree with the requests of the CPU, and everything that the
 //!    board settles before a cut is settled.
 //! 4. ROMs are not saved. The machine compares their hashes.
-//! 5. Both boards have the same layout. The set keeps their states apart.
+//! 5. The boards have the same layout. The set keeps their states apart.
+//! 6. The closed contacts must be ones that the harness of the set can close.
 
 use crate::{
     Board, Clock, Irq, Profile, Region,
@@ -161,6 +162,7 @@ impl Stateful for Board {
             || s.cpu.nmi_seen() != 0
             || s.cpu.now % LOCAL != 0
             || s.cpu.now > (cut + AHEAD) * LOCAL
+            || !s.board.contacts.valid(config.profile.harness())
             || !s.board.valid(&s.cpu, cut, &map)
         {
             return Err(StateError::InvalidScalar);

@@ -57,6 +57,15 @@
 //!   undocumented BIOS calls (`$03`, `$0A`, `$0C`, `$0F`) or exact stock BIOS
 //!   cycle timing may behave differently from the stock firmware.
 //!
+//! - `VECT_FLASHERS` refuses a block the fitted chip does not have (RA3 `$FF`),
+//!   where the stock Color BIOS erases another block and reports success
+//!   (`top-cart::ngp`, §6). A game that retries without a limit then loops on
+//!   three register loads and `SWI 1`, so an interrupt soon lands between two
+//!   of the loads. If the game's handler makes its own BIOS call, which
+//!   overwrites RB3, the game's next request names the handler's value. That
+//!   request is valid and is carried out (#5455: block 0 was erased). It is
+//!   the game's own register use; the cause there was the wrong chip size.
+//!
 //! # Known unknowns
 //!
 //! - `U-1331` — Unnamed BIOS vectors (`$03`, `$0A`, `$0C`, `$0F`), exact error

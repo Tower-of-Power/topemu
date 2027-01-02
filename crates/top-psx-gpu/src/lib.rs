@@ -6,10 +6,12 @@
 //! - GPU-0 (160 pins, dual-port VRAM) on PU-7 and early PU-8 boards.
 //! - GPU-2 (208 pins, DRAM) from late PU-8 through PSone. Both expose
 //!   1 MiB on retail boards. The arcade prototype is outside this model \[7].
+//! - GPU-2 with 2 MiB on PlayStation-based arcade boards, such as the Sony
+//!   ZN-1 of the COH-1002C set (note 29, \[9]).
 //!
 //! # Overview
 //!
-//! The chip draws polygons, lines and rectangles into 1 MiB of its own
+//! The chip draws polygons, lines and rectangles into 1 or 2 MiB of its own
 //! video memory and sends a window of it to the television. The CPU sees
 //! two 32-bit ports. Port 0 takes drawing commands through a queue of 16
 //! words and returns data; port 1 takes display commands at once and
@@ -67,7 +69,7 @@
 //! | `02` | clear the interrupt request |
 //! | `03` | bit 0: display off |
 //! | `04` | bits 1..0: DMA request selection |
-//! | `05` | display start: 9..0 x, 18..10 y |
+//! | `05` | display start: 9..0 x, 18..10 y (19..10 with 2 MiB, note 29) |
 //! | `06` | horizontal range: 11..0 first, 23..12 last, in video clocks |
 //! | `07` | vertical range: 9..0 first, 19..10 last, in lines |
 //! | `08` | display mode, see [`Gpu::read_status`] |
@@ -117,8 +119,8 @@
 //!    right. This reproduces the two published 32 by 4 fills \[7]. Applying
 //!    the same displacement at other widths and across the right edge is
 //!    inferred (U-4527).
-//! 6. **Copies.** Positions are cut to 1024 x 512. Size zero means 1024 or
-//!    512. The mask settings act on both kinds of write. A copy from the
+//! 6. **Copies.** Positions are cut to the memory, 1024 x 512 on a console.
+//!    Size zero means its whole width or height. The mask settings act on both kinds of write. A copy from the
 //!    CPU with an odd pixel count ends in a half word that is ignored; one
 //!    to the CPU ends in a half word that reads zero (`choice`).
 //! 7. **Wrap.** Fill and copies wrap at the right and lower edge without a
@@ -207,7 +209,7 @@
 //!     on the long frame, `(Y + 1) & 1` on the short frame). A copy still
 //!     moves every pixel.
 //! 23. **Shown lines.** Rows are counted from the end of the vertical blank
-//!     and added to the start line, modulo 512. With 480 lines and interlace
+//!     and added to the start line, modulo the lines of the memory. With 480 lines and interlace
 //!     on, a field shows every second line, and the field bit selects which
 //!     (`single-source (Mednafen)` \[3]).
 //! 24. **Shown dots.** The range divided by the dot length, rounded to a
@@ -251,6 +253,21 @@
 //!     wider texels, or copy flushes only texture lines. Drawing and fills
 //!     leave cached data intact (`single-source (Mednafen)` \[6], U-4524).
 //!
+//! ## Size of the video memory
+//!
+//! 29. **Lines.** `ROWS`, a parameter of [`Gpu`], [`VideoMemory`], [`State`]
+//!     and [`Transfer`], is 512 for the 1 MiB of a console ([`HEIGHT`]) and
+//!     1024 for the 2 MiB of an arcade board ([`TALL_HEIGHT`]). It is part of
+//!     the layout of the saved state, so a state of one size does not load
+//!     in the other. What follows it: the edge at which rows wrap, positions
+//!     and heights of fills and copies, and the display start, which then
+//!     has ten bits for the line (\[9], `single-source`; \[1] leaves the last
+//!     one open). The drawing area has ten bits for the line on GPU-2 in any
+//!     case. What does not: the size limits of notes 12 and 14 stay at 511
+//!     lines, since they are widths inside the chip, and texture pages and
+//!     palettes reach the lower half only with GP1(09).0 set, as in note 18
+//!     (`choice`, U-6008).
+//!
 //! # Known unknowns
 //!
 //! - U-4520: line length.
@@ -262,6 +279,7 @@
 //! - U-4526: how a 15-bit colour reaches the 24-bit output.
 //! - U-4527: GPU-0 fill displacement at other widths and the right edge.
 //! - U-4528: GPU-2 palette and cache behaviour with the second bank selected.
+//! - U-6008: what GP1(09).0 gates with 2 MiB, and the size limits there.
 //!
 //! # References
 //!
@@ -294,6 +312,10 @@
 //!    Measured on v0 (`SCPH-1000`, `SCPH-3000`, `DTL-H2700`) and v2
 //!    (`SCPH-1001`, `SCPH-5501`, `SCPH-7001`, `SCPH-9002`) consoles.
 //!    Confidence: high.
+//! 9. MAME, `ref: mame@7713cf7196a5f412c206117ce2c0d01320e5379f:src/`
+//!    `devices/video/psx.cpp` and `psx.h`, and `mame/sony/zn.cpp` for the
+//!    memory of each board. Read for behaviour. Confidence: medium, one
+//!    source.
 
 #![no_std]
 #![forbid(unsafe_code)]
@@ -318,7 +340,7 @@ mod vram;
 pub use framing::Framing;
 pub use gpu::{Display, Environment, Generation, Gpu, Packet, State, Step};
 pub use setup::{Blend, Depth, Paint, Primitive, Shape, Texture, Vertex};
-pub use vram::{HEIGHT, PIXELS, Transfer, VideoMemory, WIDTH, colour15};
+pub use vram::{HEIGHT, PIXELS, TALL_HEIGHT, Transfer, VideoMemory, WIDTH, colour15};
 
 /// Bus address of port 0.
 pub const PORT0_ADDRESS: u32 = 0x1f80_1810;

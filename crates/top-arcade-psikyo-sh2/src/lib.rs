@@ -12,7 +12,7 @@
 //! Single-source \[1].
 //!
 //! # Modules
-//! `board` is a PS3-V1 or PS5 board and its event loop. `bus` connects the
+//! `board` is a board with one screen and its event loop. `bus` connects the
 //! devices and owns accesses in progress, `map` has their addresses on each
 //! board, `bsc` gives the length of an access, `input` the contacts and
 //! `video` the memory of the video chip. `picture` draws its lines. `sound`

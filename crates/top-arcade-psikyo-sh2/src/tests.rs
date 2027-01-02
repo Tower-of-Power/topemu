@@ -6,8 +6,8 @@
 //! whether those paths are on or off.
 
 use crate::{
-    Board, BoardError, BoardKind, Contacts, Event, Harness, Irq, Media, Owner, Pending, Profile,
-    Raster, Region, bsc::Bsc,
+    Board, BoardError, BoardKind, Clock, Contacts, Event, Harness, Irq, Media, Owner, Pending,
+    Profile, Raster, Region, bsc::Bsc,
 };
 use alloc::{boxed::Box, vec, vec::Vec};
 use core::num::NonZeroU64;
@@ -16,6 +16,7 @@ use top_state::{MachineIdentity, Scratch, StateError, Stateful, Synced, file};
 use top_time::Time;
 
 mod ps5;
+mod ps5v2;
 mod sound;
 
 const RAM: u32 = 0x0600_0000;
@@ -35,6 +36,7 @@ struct Program {
     region: Region,
     image: Box<[u8]>,
     auxiliary: Box<[u8]>,
+    graphics: Box<[u8]>,
     pc: usize,
 }
 
@@ -45,6 +47,8 @@ impl Program {
             region: Region::from_pads(1).unwrap(),
             image: vec![0; 1 << 20].into_boxed_slice(),
             auxiliary: Box::default(),
+            // One tile with pen 1 everywhere.
+            graphics: vec![0x11; 128].into(),
             pc: 0x400,
         };
         for (vector, value) in [(0, 0x1000), (1, RAM + 0x10_0000)] {
@@ -61,6 +65,21 @@ impl Program {
         p.ops(&[0x6670, 0x2750, 0x2d40, 0x7d01, 0x002b, 9]);
         p.pc = 0x1000;
         p
+    }
+
+    fn on(profile: Profile) -> Self {
+        Self {
+            profile,
+            ..Self::new()
+        }
+    }
+
+    /// Where this board has its video chip.
+    fn video(&self) -> u32 {
+        match self.profile.board() {
+            BoardKind::Ps3V1 => VIDEO,
+            _ => ps5::VIDEO5,
+        }
     }
 
     fn long(&mut self, at: usize, value: u32) {
@@ -119,7 +138,7 @@ impl Program {
             (5, 1),
             (7, 0xffff_fe11),
             (8, 0),
-            (9, VIDEO + THROUGH + 0x5_ffdd),
+            (9, self.video() + THROUGH + 0x5_ffdd),
             (10, 12),
             (11, 4),
             (13, LOG + THROUGH),
@@ -148,8 +167,7 @@ impl Program {
         let media = Media {
             program: self.image,
             auxiliary: self.auxiliary,
-            // One tile with pen 1 everywhere.
-            graphics: vec![0x11; 128].into(),
+            graphics: self.graphics,
             samples: sound::rom(),
         };
         Board::new(self.profile, media, &[0xff; 256], self.region)
@@ -161,6 +179,7 @@ impl Program {
 type Trace = Vec<(u64, Event)>;
 type Samples = Vec<(u64, [i16; 2])>;
 
+/// Ticks of a board with a whole half crystal.
 fn ticks(clock: u64) -> u64 {
     clock * 7
 }
@@ -216,19 +235,21 @@ fn compare_samples(
     at: u64,
     poke: impl Fn(&mut Board),
 ) -> (Board, Trace, Samples) {
+    let grid = Clock::new(program().profile.raster());
     let run = |cuts: &[u64], balanced: bool, trace: bool| {
         let mut board = program().board();
         board.set_balanced(balanced);
         board.record(trace);
         let mut cuts = cuts.iter().cycle();
         let mut samples = Vec::new();
-        for stop in [ticks(at), ticks(end)] {
+        for clock in [at, end] {
+            let stop = grid.tick_of_clock(clock);
             while board.tick() < stop {
                 let cut = cuts.next().unwrap();
                 board.run_to((board.tick() + cut).min(stop));
                 samples.extend_from_slice(board.samples());
             }
-            if stop == ticks(at) {
+            if clock == at {
                 poke(&mut board);
             }
         }
@@ -236,7 +257,7 @@ fn compare_samples(
         (board, trace, samples)
     };
     let (board, trace, samples) = run(&[u64::MAX / 2], true, true);
-    let (oracle, expected, heard) = run(&[7], false, true);
+    let (oracle, expected, heard) = run(&[grid.ticks_per_clock()], false, true);
     if let Some(i) = difference(&trace, &expected) {
         panic!(
             "event {i}: {:?}, expected {:?}",
@@ -318,9 +339,15 @@ fn only_a_modelled_board_with_fitting_roms_is_accepted() {
         };
         Board::new(profile, media, &[0; 256], Region::JAPAN).err()
     };
-    let other = Profile::new(BoardKind::Ps5V2, Raster::Single224, Harness::Joystick).unwrap();
     assert_eq!(build(Profile::S1945II, 1 << 20, 1 << 20), None);
-    assert_eq!(build(other, 1 << 20, 0), Some(BoardError::Profile));
+    // The harness of G-Taste has no model yet, nor has the PS4 board.
+    for (board, raster, harness) in [
+        (BoardKind::Ps5V2, Raster::Single224, Harness::MahjongEncoder),
+        (BoardKind::Ps4, Raster::Dual224, Harness::MahjongMatrix),
+    ] {
+        let other = Profile::new(board, raster, harness).unwrap();
+        assert_eq!(build(other, 1 << 20, 0), Some(BoardError::Profile));
+    }
     assert_eq!(
         build(Profile::S1945II, 1 << 19, 0),
         Some(BoardError::Program)
@@ -329,11 +356,13 @@ fn only_a_modelled_board_with_fitting_roms_is_accepted() {
         build(Profile::S1945II, 1 << 20, (1 << 20) + 1),
         Some(BoardError::Auxiliary)
     );
-    assert_eq!(build(Profile::GUNBIRD2, 1 << 20, 1 << 19), None);
-    assert_eq!(
-        build(Profile::GUNBIRD2, 1 << 20, (1 << 19) + 1),
-        Some(BoardError::Auxiliary)
-    );
+    for profile in [Profile::GUNBIRD2, Profile::DRAGNBLZ, Profile::TGM2] {
+        assert_eq!(build(profile, 1 << 20, 1 << 19), None);
+        assert_eq!(
+            build(profile, 1 << 20, (1 << 19) + 1),
+            Some(BoardError::Auxiliary)
+        );
+    }
 }
 
 #[test]
@@ -361,14 +390,18 @@ fn the_reset_vectors_take_eight_clocks_each() {
 /// Fills, stores, uncached reads, split beats, TAS, timer and blank
 /// interrupts at once.
 fn mixed() -> Program {
-    let mut p = Program::new();
+    mixed_on(Profile::S1945II)
+}
+
+fn mixed_on(profile: Profile) -> Program {
+    let mut p = Program::on(profile);
     p.bus();
     p.timer();
     p.interrupts();
     p.store(0xffff_fe92, Size::Byte, 0x11);
     for (register, value) in [
         (1, RAM + 0x1_0000),
-        (2, VIDEO + THROUGH + 0x100),
+        (2, p.video() + THROUGH + 0x100),
         (3, 12_000),
         (12, RAM + THROUGH + 0x6000),
         (14, THROUGH),
@@ -507,14 +540,18 @@ fn the_bus_vouches_for_memory_while_it_is_free() {
 /// Layer 0 takes its parameters from bank 0A and shows tile 0, whose dots all
 /// have the colour at 040004.
 fn one_colour() -> Program {
-    let mut p = Program::new();
+    one_colour_on(Profile::S1945II)
+}
+
+fn one_colour_on(profile: Profile) -> Program {
+    let mut p = Program::on(profile);
     p.bus();
     for (offset, value) in [
         (0x5_fffc, 0x0800_8000),
         (0x5_fff8, 0x0a00_0000),
         (0x57f0, 12),
     ] {
-        p.store(VIDEO + THROUGH + offset, Size::Long, value);
+        p.store(p.video() + THROUGH + offset, Size::Long, value);
     }
     p
 }
@@ -913,7 +950,7 @@ type Case = (fn() -> Program, u64, u64);
 
 #[test]
 fn a_restored_board_goes_on_like_the_one_that_was_saved() {
-    let cases: [Case; 6] = [
+    let cases: [Case; 8] = [
         (mixed, 20_000, 997),
         // Two entries to vertical blank and a picture in between.
         (mixed, 1_000_000, 55_001),
@@ -921,18 +958,22 @@ fn a_restored_board_goes_on_like_the_one_that_was_saved() {
         (|| copy(0x5a11), 20_000, 991),
         (serial, 80_000, 4_001),
         (sound::sounds, 200_000, 3_001),
+        // The same on the grid of TGM2.
+        (ps5v2::mixed, 1_000_000, 110_003),
+        (ps5v2::sounds, 200_000, 6_001),
     ];
     let mut granted = [0; 2];
     let mut waiting = [0; 2];
     for (program, end, step) in cases {
         let mut whole = program().board();
         whole.record(true);
-        whole.run_to(ticks(end));
+        let end = Clock::new(whole.profile().raster()).tick_of_clock(end);
+        whole.run_to(end);
         let mut board = program().board();
         let (mut trace, mut samples) = (Vec::new(), Vec::new());
-        while board.tick() < ticks(end) {
+        while board.tick() < end {
             board.record(true);
-            board.run_to((board.tick() + step).min(ticks(end)));
+            board.run_to((board.tick() + step).min(end));
             trace.extend(board.take_trace());
             samples.extend_from_slice(board.samples());
             for master in [0, 1] {
@@ -986,6 +1027,42 @@ fn a_state_that_the_board_cannot_reach_is_refused() {
         Board::validate_cut(&state, board.config(), Time::arcade(board.tick() + 1)),
         Err(StateError::InvalidScalar)
     );
+}
+
+/// A cabinet never closes a contact that its harness has no wire for.
+#[test]
+fn a_state_has_only_the_contacts_of_its_harness() {
+    let button_3 = Contacts::BUTTON_3[0];
+    let daraku_4 = Contacts::DARAKU_BUTTON_4[0];
+    let diagonal = Contacts::LEFT[1] | Contacts::UP[1];
+    for (profile, taken, refused) in [
+        (Profile::GUNBIRD2, button_3 | diagonal, daraku_4),
+        (Profile::DARAKU, daraku_4 | diagonal, button_3),
+        (Profile::TGM2, button_3 | Contacts::LEFT[1], diagonal),
+    ] {
+        let mut p = Program::on(profile);
+        p.sleep();
+        let mut board = p.board();
+        board.run_to(10_000);
+        let check = |closed| {
+            let mut state = board.scalars();
+            state.board.contacts.closed = closed;
+            Board::validate(&state, board.config())
+        };
+        assert_eq!(check(taken), Ok(()), "{profile:?}");
+        for closed in [refused, taken | refused] {
+            assert_eq!(
+                check(closed),
+                Err(StateError::InvalidScalar),
+                "{profile:?} {closed:08x}"
+            );
+        }
+        // The same contacts by way of the cabinet.
+        board.set_contacts(Contacts {
+            closed: taken | refused,
+        });
+        assert_eq!(board.contacts(), Contacts { closed: taken });
+    }
 }
 
 #[test]

@@ -159,6 +159,19 @@ impl Profile {
         ..Self::S1945II
     };
 
+    /// Dragon Blaze and Gunbarich.
+    pub const DRAGNBLZ: Self = Self {
+        board: BoardKind::Ps5V2,
+        ..Self::S1945II
+    };
+
+    /// Both revisions of Tetris The Absolute The Grand Master 2.
+    pub const TGM2: Self = Self {
+        board: BoardKind::Ps5V2,
+        raster: Raster::Single240,
+        harness: Harness::FourWay,
+    };
+
     /// # Errors
     /// Refuses a raster or a wiring that the board does not have.
     pub const fn new(
@@ -288,6 +301,14 @@ mod tests {
         assert_eq!(
             new(BoardKind::Ps5, Raster::Single224, Harness::Joystick),
             Ok(Profile::GUNBIRD2)
+        );
+        assert_eq!(
+            new(BoardKind::Ps5V2, Raster::Single224, Harness::Joystick),
+            Ok(Profile::DRAGNBLZ)
+        );
+        assert_eq!(
+            new(BoardKind::Ps5V2, Raster::Single240, Harness::FourWay),
+            Ok(Profile::TGM2)
         );
     }
 }

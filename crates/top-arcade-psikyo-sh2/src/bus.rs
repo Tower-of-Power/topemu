@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
-//! External bus, chip selects and interrupt pins of a PS3-V1 or PS5 board.
-//! The addresses of the devices are in `map`.
+//! External bus, chip selects and interrupt pins of a board with one
+//! screen. The addresses of the devices are in `map`.
 //!
 //! # Interrupt control
 //! Byte 1 written with bits 7 and 6 clear releases level 4. A read feeds the
@@ -91,7 +91,7 @@ pub struct Counters {
 pub struct Media {
     /// Exactly 1 MiB.
     pub program: Box<[u8]>,
-    /// At most 1 MiB, or 512 KiB on PS5. Empty when the socket is.
+    /// At most 1 MiB, or 512 KiB from PS5 on. Empty when the socket is.
     pub auxiliary: Box<[u8]>,
     pub graphics: Box<[u8]>,
     pub samples: Box<[u8]>,
@@ -370,11 +370,9 @@ impl Registers {
         self.contacts
     }
 
-    /// Whether these can be the registers at a cut of this CPU.
+    /// Whether these can be the registers at a cut of this CPU. The contacts
+    /// depend on the harness, which the caller knows.
     pub(crate) fn valid(&self, cpu: &Scalars, cut: u64, map: &Map) -> bool {
-        if !self.contacts.valid() {
-            return false;
-        }
         let mut external = 0;
         for (master, pending) in cpu.pending_transfers().into_iter().enumerate() {
             let waiting = self.waiting[master];
