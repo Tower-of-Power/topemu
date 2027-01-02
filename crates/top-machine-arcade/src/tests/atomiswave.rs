@@ -6,7 +6,7 @@
 mod blocks;
 mod cart;
 
-use super::{Output, naomi::channel_2, run};
+use super::{Output, every_executor_draws_the_same, naomi::channel_2, run};
 use crate::{
     Arcade, ArcadeExt, ArcadeMachine, BoardId, CabinetInput, CabinetSwitches as Switch, GameDef,
     LoadOp, LoadedRegions, PlayerInput as Player, REGISTRY, RomEntry, RomFlags, RomSetDef,
@@ -576,6 +576,17 @@ fn atomiswave_m0a_reset_boundaries_ta_render_audio_and_sram_persistence() {
     let wave = cabinet(&system).board().wave_ram().bytes();
     let arm_count = u32::from_le_bytes([wave[0x1000], wave[0x1001], wave[0x1002], wave[0x1003]]);
     assert!(arm_count > 100);
+}
+
+#[test]
+fn atomiswave_render_goes_to_the_executor_of_the_run() {
+    let mut asm = Sh4Asm::new();
+    emit_av_scene_and_sound(&mut asm);
+    asm.sleep_loop();
+    let regions = assemble_aw_regions(&asm.finish(), None, None);
+    let boot =
+        || Arcade::power_on(BoardId::Atomiswave, &regions, 0, None, NonZeroU64::MIN).unwrap();
+    every_executor_draws_the_same(&boot, 64 * 858 * DOT_HALF_PERIOD + 100_000);
 }
 
 #[test]

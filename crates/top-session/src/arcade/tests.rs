@@ -1,9 +1,11 @@
 // SPDX-License-Identifier: MPL-2.0
 use super::*;
+use core::sync::atomic::{AtomicUsize, Ordering::Relaxed};
 use top_core::arcade::{
     CabinetSwitches, REGISTRY, assemble_regions, drivers::psikyo_sh2::DIAGNOSTIC as PSIKYO,
     test_board::GAME,
 };
+use top_core::work::{Job, Shuffled};
 use top_host_api::{AddressSpace, AudioSink, Effect, EffectSink, SourceId};
 pub(super) fn boot(dips: &[u8]) -> Result<ArcadeSession, top_state::StateError> {
     let regions = assemble_regions(&REGISTRY.resolve(GAME.set).unwrap(), &[][..]).unwrap();
@@ -1364,8 +1366,6 @@ const FLASH_CELL: usize = 0x1_C123;
 /// An Atomiswave motherboard that programs one byte of its boot flash, then
 /// counts in the first word of the battery SRAM.
 fn atomiswave_counter() -> LoadedRegions {
-    use top_core::arcade::{LoadOp, RomEntry, RomFlags, RomSetDef, Signature};
-
     // Copy the 13 longs from 1Ch to main memory and jump there, because a
     // busy flash answers with its status. Write AA to 555h, 55 to 2AAh, A0 to
     // 555h and 5A to 1C123h of the flash. Then: mov.l r0,@r1; add #1,r0;
@@ -1380,11 +1380,18 @@ fn atomiswave_counter() -> LoadedRegions {
     .iter()
     .flat_map(|word| word.to_le_bytes())
     .collect();
-    let sig = Signature::of(&code);
+    atomiswave_program(&code)
+}
+
+/// An Atomiswave motherboard with `code` at the reset address.
+fn atomiswave_program(code: &[u8]) -> LoadedRegions {
+    use top_core::arcade::{LoadOp, RomEntry, RomFlags, RomSetDef, Signature};
+
+    let sig = Signature::of(code);
     let set = Box::leak(Box::new(RomSetDef {
         regions: Box::leak(Box::new([atomiswave::ic23_region()])),
         entries: Box::leak(Box::new([RomEntry {
-            name: "counter.ic23",
+            name: "program.ic23",
             region: atomiswave::BOOT_FLASH_IC23,
             offset: 0,
             length: code.len(),
@@ -1393,13 +1400,80 @@ fn atomiswave_counter() -> LoadedRegions {
             op: LoadOp::Raw,
             flags: RomFlags::NONE,
         }])),
-        ..RomSetDef::empty("aw_diag_counter")
+        ..RomSetDef::empty("aw_diag_program")
     }));
     assemble_regions(
         &REGISTRY.resolve(set).unwrap(),
-        &[("counter.ic23", code.as_slice())][..],
+        &[("program.ic23", code)][..],
     )
     .unwrap()
+}
+
+/// Counts the batches that reach an executor.
+struct Counted {
+    inner: Shuffled,
+    batches: AtomicUsize,
+}
+
+impl Workers for Counted {
+    fn width(&self) -> usize {
+        self.inner.width()
+    }
+
+    fn run(&self, jobs: &mut [&mut Job<'_>]) {
+        self.batches.fetch_add(1, Relaxed);
+        self.inner.run(jobs);
+    }
+}
+
+#[test]
+fn an_arcade_render_goes_to_the_executor_of_the_host() {
+    const CORE: u32 = 0xA05F_8000;
+    const REGIONS: u32 = 0xA530_0000;
+    const END: u32 = 1 << 31;
+    // mova the pairs below,r0; mov r0,r1; mov #count,r2; then for each pair:
+    // mov.l @r1+,r3; mov.l @r1+,r4; mov.l r4,@r3; dt r2; bf; and bra to itself.
+    let code = [
+        0xC704_u16, 0x6103, 0xE20C, 0x6316, 0x6416, 0x2342, 0x4210, 0x8BFA, 0xAFFE, 0x0009,
+    ];
+    // One tile with nothing but the background.
+    let stores: [[u32; 2]; 12] = [
+        [REGIONS, END],
+        [REGIONS + 4, END],
+        [REGIONS + 8, END],
+        [REGIONS + 12, END],
+        [REGIONS + 16, END],
+        [CORE + 0x008, 0],         // SOFTRESET
+        [CORE + 0x02C, 0x30_0000], // REGION_BASE
+        [CORE + 0x060, 0x40_0000], // FB_W_SOF1
+        [CORE + 0x068, 31 << 16],  // FB_X_CLIP
+        [CORE + 0x06C, 31 << 16],  // FB_Y_CLIP
+        [CORE + 0x07C, 0],         // FPU_PARAM_CFG
+        [CORE + 0x014, 1],         // STARTRENDER
+    ];
+    let code = code.iter().flat_map(|word| word.to_le_bytes());
+    let stores = stores.as_flattened().iter();
+    let code: Vec<u8> = code
+        .chain(stores.flat_map(|word| word.to_le_bytes()))
+        .collect();
+    let regions = atomiswave_program(&code);
+    let game = REGISTRY.game("aw_diag").unwrap();
+    let play = |workers| {
+        let mut session =
+            ArcadeSession::boot(game, &regions, &[0b01], None, NonZeroU64::MIN).unwrap();
+        session.draw_with(workers);
+        let sound = run(&mut session, 1).frames;
+        (sound, session.save_bytes(StateContext::File).unwrap())
+    };
+    let expected = play(&Serial);
+    for width in [1, 2, 4] {
+        let workers: &'static Counted = Box::leak(Box::new(Counted {
+            inner: Shuffled { seed: 5, width },
+            batches: AtomicUsize::new(0),
+        }));
+        assert!(play(workers) == expected, "width {width}");
+        assert_eq!(workers.batches.load(Relaxed), 1, "width {width}");
+    }
 }
 
 #[test]

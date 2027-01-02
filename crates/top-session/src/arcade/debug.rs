@@ -34,12 +34,13 @@ use alloc::{
 };
 use top_core::{
     Apply, CycleKind, Event, Flow, Inspect, Observer, Play, ProbeEvent, Rewind, RuleMatch, Size,
-    Slot, System, TableKind,
+    Slot, System, TableKind, WithWorkers,
     arcade::{
         Arcade, ArcadeExt, ArcadeMachine,
         debug::{Cpu, Debuggable, EditError, Isa, STACK, Space, event_address},
     },
     run::StopWorkspace,
+    work::Workers,
 };
 use top_host_api::{
     AccessFilter, AccessKind, AccessPhase, AccessSpace, AddressSpace, BeamPosition, DebugCpu,
@@ -631,6 +632,7 @@ pub(super) fn play(
     end: Time,
     recovery: &mut Slot<ArcadeMachine>,
     output: &mut crate::set_output::Output,
+    workers: &dyn Workers,
 ) -> Result<(), StopReason> {
     // A step to a known tick shortens the run instead of observing it.
     let timed = debugger.step().and_then(|step| match step.goal {
@@ -665,7 +667,11 @@ pub(super) fn play(
             }
         }
         _ => {
-            let outcome = system.run_arcade_with_output(&mut Play, target, recovery, output);
+            let mut exec = WithWorkers {
+                exec: Play,
+                workers,
+            };
+            let outcome = system.run_arcade_with_output(&mut exec, target, recovery, output);
             stops_of(outcome, system.cut(), target)?;
         }
     }

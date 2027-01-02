@@ -6,5 +6,13 @@ Debuggable = "debugger edit, once per edit of the user"
 [inspect_observers]
 ArcadeObserver = ["crates/top-session/src/arcade/debug.rs"]
 
+[render_jobs]
+"crates/top-holly-board/src/board.rs" = "takes the executor of the caller to a render"
+"crates/top-holly-board/src/graphics.rs" = "divides the tiles of a render into jobs"
+"crates/top-machine-arcade/src/drivers/atomiswave.rs" = "takes the executor of the policy to a render"
+"crates/top-machine-arcade/src/drivers/naomi.rs" = "takes the executor of the policy to a render"
+"crates/top-session/src/arcade/debug.rs" = "gives the executor of the session to a run"
+"crates/top-session/src/arcade/mod.rs" = "keeps the executor of the host"
+
 [single_view_sinks."crates/top-machine-arcade/src/drivers/zn1_capcom/picture.rs"]
 Lines = "one monitor picture"

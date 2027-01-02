@@ -15,6 +15,7 @@ top-aica = { path = "../top-aica" }
 top-arm = { path = "../top-arm" }
 top-audio = { path = "../top-audio" }
 top-block = { path = "../top-block" }
+top-bus = { path = "../top-bus" }
 top-holly = { path = "../top-holly" }
 top-maple = { path = "../top-maple" }
 top-pvr2 = { path = "../top-pvr2" }
@@ -25,7 +26,7 @@ top-time = { path = "../top-time" }
 
 [package.metadata.top-arch]
 layer = "family"
-foundation = ["top-state", "top-time"]
+foundation = ["top-bus", "top-state", "top-time"]
 deps = [
     "top-aica",
     "top-arm",

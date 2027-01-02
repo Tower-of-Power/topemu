@@ -20,6 +20,7 @@ use top_core::{
         romset::{atomiswave, naomi},
         test_board::RATE,
     },
+    work::{Serial, Workers},
 };
 use top_host_api::{
     AvInfo, ControlError, CoreInfo, CoreSession, DeviceControls, DeviceInput, DevicePath,
@@ -193,6 +194,8 @@ pub struct ArcadeSession {
     dips: Vec<u8>,
     clock: NonZeroU64,
     fps: Ratio,
+    /// Draws the render jobs of a board. No byte depends on it.
+    workers: &'static dyn Workers,
 }
 impl ArcadeSession {
     /// Start a cabinet with verified media and a bank byte per DIP declaration.
@@ -373,7 +376,14 @@ impl ArcadeSession {
             history: None,
             debugger,
             dips: dips.to_vec(),
+            workers: &Serial,
         }
+    }
+
+    /// Hands in who draws the render jobs of a board, which the session does in
+    /// place until then. No byte depends on it (ADR-0068 §3.5).
+    pub fn draw_with(&mut self, workers: &'static dyn Workers) {
+        self.workers = workers;
     }
 
     /// Large CPS-3, Atomiswave and NAOMI states await the ADR-0071 capture
@@ -547,6 +557,7 @@ impl ArcadeSession {
             end,
             &mut self.recovery,
             &mut self.video,
+            self.workers,
         )
     }
 }

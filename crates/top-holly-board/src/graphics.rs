@@ -18,6 +18,11 @@
 //!    [`picture`] and [`read_line`] forward [`VramGeometry`] explicitly so
 //!    NAOMI 16 MiB textures, display lists, frame buffers and scanout above
 //!    8 MiB never alias into the lower half (U-5841).
+//! 3. **Who draws does not matter.** [`render_into_block`] divides the tiles of
+//!    a render into jobs for the executor of the caller (ADR-0068 §3.1) and
+//!    stores them in the order of the region array after each batch. A job
+//!    reads the frozen input and writes its own tiles, so neither the number
+//!    of jobs nor the order in which they end changes a byte.
 //!
 //! ## Known unknowns
 //!
@@ -29,8 +34,9 @@
 //! - \[1] `docs/research/atomiswave/plan.md` §2.1, §2.3 R1.
 //! - \[2] `docs/research/naomi/plan.md` §2.2.
 
-use core::slice::from_mut;
+use core::array;
 
+use top_bus::work::{Job, Workers};
 use top_holly::core_regs::{self as reg, CoreRegs};
 use top_holly::vo::Picture;
 use top_pvr2::frame;
@@ -39,6 +45,14 @@ use top_pvr2::scene::{Registers, Snapshot, SubPixel};
 use top_pvr2::series::{Canvas, Series};
 use top_pvr2_format::VramGeometry;
 use top_state::MemBlock;
+
+/// Tiles that one render job draws, and the most jobs in a batch. The result
+/// does not depend on either (note 3).
+const JOB_TILES: usize = 4;
+const JOBS: usize = 16;
+
+/// Canvases for the largest batch of [`render_into_block`].
+pub const CANVASES: usize = JOBS * JOB_TILES;
 
 /// Projects the CORE registers consumed by `PowerVR2` rendering.
 #[must_use]
@@ -101,30 +115,56 @@ pub fn render(regs: &CoreRegs, source_vram: &[u8], dest_vram: &mut [u8], geometr
 
 /// Renders all tiles described by `regs` from `frozen_vram` directly into a
 /// tracked [`MemBlock`] under an explicit `geometry`, updating only the pages
-/// touched by rendered tiles.
+/// touched by rendered tiles. `workers` draws into `canvases`, which are scratch:
+/// [`CANVASES`] of them are enough for any executor.
 ///
 /// # Panics
 ///
-/// Panics when `frozen_vram` or `vram` is shorter than `geometry.bytes()`.
+/// Panics when `frozen_vram` or `vram` is shorter than `geometry.bytes()`, or
+/// when `canvases` is empty.
 pub fn render_into_block(
     regs: &CoreRegs,
     frozen_vram: &[u8],
     vram: &mut MemBlock,
     geometry: VramGeometry,
+    canvases: &mut [Canvas],
+    workers: &dyn Workers,
 ) {
     assert!(
         vram.len() >= geometry.bytes_usize(),
         "VRAM MemBlock shorter than geometry"
     );
+    assert!(!canvases.is_empty(), "no canvas to draw on");
     let input = snapshot(regs, frozen_vram, geometry);
     let mut series = Series::new_with(&input.registers, geometry);
-    let mut canvas = Canvas::default();
-    while !series.deal(&input, from_mut(&mut canvas)).is_empty() {
-        canvas.draw(&input);
-        series.collect_with(&input, from_mut(&mut canvas), &mut |at, bytes| {
+    let most = workers.width().clamp(1, JOBS) * JOB_TILES;
+    let most = most.min(canvases.len());
+    loop {
+        let tiles = series.deal(&input, &mut canvases[..most]);
+        if tiles.is_empty() {
+            break;
+        }
+        draw(&input, tiles, workers);
+        series.collect_with(&input, tiles, &mut |at, bytes| {
             let _ = vram.write(at, bytes);
         });
     }
+}
+
+/// Draws tiles in jobs of [`JOB_TILES`].
+fn draw(input: &Snapshot<'_>, tiles: &mut [Canvas], workers: &dyn Workers) {
+    let mut parts = tiles.chunks_mut(JOB_TILES);
+    let count = parts.len();
+    let mut jobs: [_; JOBS] = array::from_fn(|_| {
+        let part = parts.next().unwrap_or_default();
+        move || {
+            for tile in &mut *part {
+                tile.draw(input);
+            }
+        }
+    });
+    let mut jobs = jobs.each_mut().map(|job| job as &mut Job<'_>);
+    workers.run(&mut jobs[..count]);
 }
 
 /// Computes the video output [`Picture`] window wrapped to `geometry`.
