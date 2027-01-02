@@ -2891,13 +2891,7 @@ impl Shell {
                         );
                     }
                     for item in model.status.movie_items() {
-                        menu_item_or_reason(
-                            ui,
-                            &item.label,
-                            item.refused.as_deref(),
-                            item.command,
-                            out,
-                        );
+                        movie_menu_item(ui, item, out);
                     }
                     if model.status.movie.is_some()
                         || self
@@ -3787,24 +3781,29 @@ fn menu_item(
     }
 }
 
-/// A menu item that says why it is disabled, where there is a reason.
-fn menu_item_or_reason(
-    ui: &mut Ui,
-    title: &str,
-    refused: Option<&str>,
-    command: ShellCommand,
-    out: &mut Vec<ShellCommand>,
-) {
-    let Some(reason) = refused else {
-        return menu_item(ui, title, true, command, out);
-    };
-    let response = ui
-        .add_enabled(false, Button::new(title))
-        .on_disabled_hover_text(reason);
+/// A movie command that says why it is disabled, or what to know before it
+/// runs.
+fn movie_menu_item(ui: &mut Ui, item: status::MovieItem, out: &mut Vec<ShellCommand>) {
+    let enabled = item.refused.is_none();
+    let mut response = ui.add_enabled(enabled, Button::new(item.label));
     menu_role(ui, &response, Role::MenuItem);
-    ui.ctx().accesskit_node_builder(response.id, |node| {
-        node.set_description(reason);
-    });
+    if enabled {
+        item_focus(ui, &response);
+    }
+    if let Some(said) = item.refused.or(item.help) {
+        ui.ctx().accesskit_node_builder(response.id, |node| {
+            node.set_description(said.as_str());
+        });
+        response = if enabled {
+            response.on_hover_text(said)
+        } else {
+            response.on_disabled_hover_text(said)
+        };
+    }
+    if response.clicked() {
+        out.push(item.command);
+        ui.close();
+    }
 }
 
 /// Game → import and export one save memory of a PC Engine.

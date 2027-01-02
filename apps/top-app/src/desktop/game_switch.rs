@@ -653,6 +653,9 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
     ) -> Running {
         self.launch_id += 1;
         let replays = staged.can_replay();
+        let movie_profile = (staged.movie())
+            .and_then(top_runtime::movie::recorded_profile)
+            .map(str::to_owned);
         let live_m92 = staged.live_m92();
         let pcb_path = staged.pcb_path().map(Path::to_owned);
         let a7800_stores = staged.a7800_stores();
@@ -759,6 +762,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                 || staged.pcfx().is_some_and(|(titles, _)| titles.is_empty())
                 || staged.mld().is_some_and(|media| media.titles.is_empty()),
             replays,
+            movie_profile,
             ngcd: staged.ngcd_titles().is_some(),
             guest_rom: super::guest::rom(&staged),
             guest_image: super::guest::GuestImage::of(&staged),

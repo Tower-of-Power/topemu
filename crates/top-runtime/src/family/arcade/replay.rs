@@ -47,15 +47,18 @@
 //!    `cps3-simms`, by digest: a replay takes them from the player's folder.
 //! 2. A CPS-3 set without a disc has the program in its chips, and its
 //!    changes are data of the cabinet. Above [`FLASH_LIMIT`] nothing tells
-//!    them from a game.
+//!    them from a game. A state holds each changed cell of 64 bytes as its XOR
+//!    with the chip, which can give back bytes of the chip. So a movie starts
+//!    from a state only while no cell has changed.
 //! 3. The states of a CPS-3 with a disc, of every NAOMI and Atomiswave, and
 //!    of a ZN-1 hold memory into which the board copied the program. Such a
 //!    movie starts at power-on alone ([`game_data`]). On the other boards the
 //!    program stays in chips that no state includes.
 //! 4. A movie that starts from a state of another board has the memories of
 //!    that board as the state codec writes them. This includes the whole
-//!    EEPROM of a cabinet with a factory image, and for a CPS-3 without a
-//!    disc the XOR of each changed cell of 64 bytes with its chip.
+//!    EEPROM of a cabinet with a factory image (System 32, Psikyo SH-2 and
+//!    Atari System 2): a small memory of settings that the game rewrites. A
+//!    movie from power-on holds no state.
 //!
 //! # Replay
 //!
@@ -82,7 +85,7 @@ use top_workbench::{
 use super::{CART_SERIAL_REGION, Console, Kept, SAVES, Start, atomiswave, cps3, disc_medium};
 use crate::movie::{self, Mismatch, MovieRefusal};
 
-const SET: &str = "set";
+pub(crate) const SET: &str = "set";
 const BOARD: &str = "board";
 const DIPS: &str = "dips";
 
@@ -270,9 +273,11 @@ pub(super) fn game_data(session: &mut ArcadeSession) -> Option<&'static str> {
     let game = session.system().machine().game();
     if game.driver.board_id == BoardId::Cps3 && !needs_disc(game) {
         session.settle_saves();
-        let changes = session.saves().image(CPS3_SIMMS).map_or(0, <[u8]>::len);
-        return (changes > FLASH_LIMIT)
-            .then_some("more than 1 MiB of the flash memory of this board has changed");
+        let flash = session.saves().image(CPS3_SIMMS).map_or(0, <[u8]>::len);
+        return (flash > FLASH_HEADER).then_some(
+            "the flash memory of this board has changed, and its changes can show the chips \
+             of the game",
+        );
     }
     copied_program(game)
 }

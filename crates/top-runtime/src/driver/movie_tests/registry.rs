@@ -43,6 +43,7 @@ impl Shelf {
                 media,
                 firmware: &self.0.path().join("bios"),
                 staging: self.0.path(),
+                saves: None,
             },
         )
     }
@@ -227,7 +228,7 @@ fn each_family_opens_its_movie_from_files() {
     cases.extend(linked_cases([&game_boy, &other_boy], &lynx));
     // These have tests of their own, for their boot ROMs and discs, and for the
     // stack that a link needs.
-    let own = ["32x", "mcd", "32xcd", "neogeo", "gba-link"];
+    let own = ["32x", "mcd", "32xcd", "neogeo", "gba-link", "arcade"];
     let tested: Vec<_> = cases.iter().map(|case| case.0).chain(own).collect();
     for core in cores() {
         assert_ne!(
@@ -589,6 +590,55 @@ fn a_neo_geo_takes_its_firmware_from_the_folder_and_one_file_for_each_slot() {
     }
 }
 
+/// The movie names the set. The player gives its file or its folder.
+#[test]
+fn an_arcade_set_opens_from_its_file_or_its_folder() {
+    use top_content::arcade::{CPS3_MARKER, MARKER};
+    use top_session::arcade::NVRAM;
+
+    let shelf = Shelf::new();
+    let start = crate::family::arcade::fixtures::test_board();
+    let movie = record(start.boot(None).unwrap());
+    assert_eq!(neogeo::seat(&movie).law.core, "arcade");
+    let folder = shelf.0.path().join("test_board");
+    fs::create_dir(&folder).unwrap();
+    shelf.file("test_board/board.arc", MARKER);
+    for media in [shelf.file("board.arc", MARKER), folder] {
+        let machine = shelf.open(&movie, &[media]).unwrap();
+        assert_eq!(play(machine, &movie), REPRODUCED);
+    }
+
+    // The player's memory is another one, and it stays so.
+    let media = [shelf.file("board.arc", MARKER)];
+    let saves = shelf.0.path().join("saves");
+    fs::create_dir(&saves).unwrap();
+    let battery = start.file(&saves, NVRAM);
+    fs::write(&battery, [0x11; 256]).unwrap();
+    let files = ReplayFiles {
+        media: &media,
+        firmware: &shelf.0.path().join("bios"),
+        staging: shelf.0.path(),
+        saves: Some(&saves),
+    };
+    assert_eq!(play(open(&movie, files).unwrap(), &movie), REPRODUCED);
+    assert_eq!(fs::read(&battery).unwrap(), [0x11; 256]);
+    assert_eq!(fs::read_dir(&saves).unwrap().count(), 1);
+
+    let other = shelf.file("other.arc", CPS3_MARKER);
+    let text = shelf.refusal(&movie, &[other]);
+    assert!(text.contains("not of the Arcade set test_board"), "{text}");
+
+    // A name that is no set of ours is not repeated.
+    let mut unknown = movie.clone();
+    let Manifest::Bound { identity, seats } = &mut unknown.manifest else {
+        panic!("a recorded movie has a bound manifest");
+    };
+    seats[0].consoles[0].name = "nobody".into();
+    identity.seats[0].seat = seat_identity(&seats[0]);
+    let text = shelf.refusal(&unknown, &media);
+    assert_eq!(text, "the movie has other consoles");
+}
+
 #[test]
 fn a_mega_cd_takes_its_discs_and_boot_roms_from_files() {
     let shelf = Shelf::new();
@@ -761,6 +811,7 @@ fn a_cartridge_movie_needs_no_staging_folder() {
         media: &media,
         firmware: Path::new("missing"),
         staging: Path::new("missing"),
+        saves: None,
     };
     assert!(open(&movie, files).is_ok());
 }

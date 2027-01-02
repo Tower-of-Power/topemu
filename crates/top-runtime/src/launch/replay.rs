@@ -19,7 +19,8 @@
 //!    manifest, console by console. A medium that is there twice is one file,
 //!    and so are the sides of one `LaserDisc` and the regions of the cartridge
 //!    in one Neo Geo slot. Some media are no file of their own
-//!    ([`Family::without_file`]) and are not asked for.
+//!    ([`Family::without_file`]) and are not asked for. An arcade set can be a
+//!    folder, and its disc is looked for beside it, as at a normal start.
 //! 2. **Firmware** is looked up by its digest in the user's firmware folder. A
 //!    file that stores the image in another form is converted first. A missing
 //!    image is no error yet: a family that has a free replacement built in
@@ -27,7 +28,9 @@
 //! 3. The powered machine is compared with the row of the movie before it runs.
 //!    Every refusal also names each file whose digest is not the movie's, with
 //!    both digests, and each firmware image that was not found.
-//! 4. No save file of the user is read or written.
+//! 4. No save file of the user is written. One is read: the game that a CPS-3
+//!    installed from its disc, which a movie has by digest alone. It comes from
+//!    [`ReplayFiles::saves`].
 //! 5. **Cards** of an e-Reader follow the media, for a movie that swipes any.
 //!    The movie has only their digests. One file can hold several strips, so
 //!    fewer files than strips are enough, and their order does not matter. A
@@ -64,7 +67,8 @@ use super::{
 };
 use crate::{
     FrameReceiver, MonotonicClock, Runtime, RuntimeOptions, RuntimeSession,
-    movie::{self, BenchMovie, MovieRefusal},
+    family::arcade,
+    movie::{self, BenchMovie, Mismatch, MovieRefusal},
 };
 
 /// Every family whose movies can be opened.
@@ -72,7 +76,10 @@ const FAMILIES: &[Family] = &[
     Family::new("md", md),
     Family::new("a2600", a2600),
     Family::new("a5200", a5200),
-    Family::new("a7800", a7800).without_file(a7800::BUPCHIP),
+    Family::new("a7800", a7800).without_file(&[a7800::BUPCHIP]),
+    Family::new("arcade", arcade)
+        .without_file(&[arcade::DISC, arcade::CPS3_FLASH])
+        .or_folder(),
     Family::new("channelf", channelf),
     Family::new("gb", gb),
     Family::new("gb-link", gb_pair),
@@ -88,7 +95,7 @@ const FAMILIES: &[Family] = &[
     Family::new("neogeo", neogeo).in_one_file_per_slot(),
     Family::new("nes", nes),
     Family::new("ngp", ngp),
-    Family::new("odyssey", odyssey).without_file(odyssey::CARD),
+    Family::new("odyssey", odyssey).without_file(&[odyssey::CARD]),
     Family::new("pce", pce).in_one_file(pce::LD_SIDE),
     Family::new("pcfx", pc_fx),
     Family::new("pippin", pippin),
@@ -112,6 +119,25 @@ fn md(files: &Files<'_>) -> Opened {
     };
     let user = top_session::MdSettings::default();
     files.machine(md::from_movie(files.movie, media, &user)?)
+}
+
+fn arcade(files: &Files<'_>) -> Opened {
+    let set = files.media(0, arcade::SET).next();
+    let (Some(set), Some(path)) = (set, files.path(0, arcade::SET)) else {
+        return Err(Mismatch::Medium(arcade::SET.into()).into());
+    };
+    let name = files.console(0).map_or("", |row| row.name.as_str());
+    let start = arcade::movie_start(path, files.given.firmware, name)?;
+    files.check(set, start.chips_digest(), path);
+    files.compare(&mut start.rebuild(files.movie, files.given.saves)?)?;
+    // The cores of some boards stay on one thread, so the one of the runtime
+    // builds the board again.
+    let (movie, saves) = (files.movie.clone(), files.given.saves.map(Path::to_owned));
+    Ok(ReplayMachine(Box::new(move |options| {
+        Runtime::spawn_with(MonotonicClock::default(), None, options, move |_| {
+            start.rebuild(&movie, saves.as_deref())
+        })
+    })))
 }
 
 fn a2600(files: &Files<'_>) -> Opened {
@@ -614,6 +640,9 @@ pub struct ReplayFiles<'a> {
     pub firmware: &'a Path,
     /// A folder on disk for parts of a `LaserDisc` archive. Not in memory.
     pub staging: &'a Path,
+    /// The player's save files, for the game that a CPS-3 installed from its
+    /// disc. Nothing else is read there, and nothing is written.
+    pub saves: Option<&'a Path>,
 }
 
 /// A machine that was checked against its movie and has not run.
@@ -681,7 +710,9 @@ pub fn open(movie: &BenchMovie, given: ReplayFiles<'_>) -> Result<ReplayMachine,
         return Err(ReplayError(text));
     }
     // A device has no end and a pipe can block, so neither is opened.
-    if let Some(path) = given.media.iter().find(|path| !path.is_file()) {
+    if let Some(path) =
+        (given.media.iter()).find(|path| !(path.is_file() || family.from_folder && path.is_dir()))
+    {
         return Err(ReplayError(format!(
             "there is no media file at {}",
             path.display()
@@ -762,7 +793,8 @@ struct Family {
     /// `ReplayLaw::core` of its movies.
     core: &'static str,
     open: fn(&Files<'_>) -> Opened,
-    without_file: Option<&'static str>,
+    without_file: &'static [&'static str],
+    from_folder: bool,
     in_one_file: Option<&'static str>,
     in_one_file_per_slot: bool,
     with_cards: bool,
@@ -773,16 +805,23 @@ impl Family {
         Self {
             core,
             open,
-            without_file: None,
+            without_file: &[],
+            from_folder: false,
             in_one_file: None,
             in_one_file_per_slot: false,
             with_cards: false,
         }
     }
 
-    /// Media of this role are not files of their own.
-    const fn without_file(mut self, role: &'static str) -> Self {
-        self.without_file = Some(role);
+    /// Media of these roles are not files of their own.
+    const fn without_file(mut self, roles: &'static [&'static str]) -> Self {
+        self.without_file = roles;
+        self
+    }
+
+    /// A medium can be a folder of files.
+    const fn or_folder(mut self) -> Self {
+        self.from_folder = true;
         self
     }
 
@@ -828,7 +867,7 @@ impl Family {
         let mut media: Vec<Placed<'a>> = Vec::new();
         for (console, consoles) in row.consoles.iter().enumerate() {
             for medium in &consoles.media {
-                if self.without_file == Some(medium.role.as_str()) {
+                if self.without_file.contains(&medium.role.as_str()) {
                     continue;
                 }
                 let shared = media.iter().find(|placed| {
@@ -1056,12 +1095,17 @@ impl<'a> Files<'a> {
         }
     }
 
+    /// The first difference between `session` and the movie's machine.
+    fn compare(&self, session: &mut dyn RuntimeSession) -> Result<(), Box<dyn Error>> {
+        let live = movie::seat_manifest(session, &self.row.system, &[])
+            .ok_or(MovieRefusal::CannotRecord)?;
+        Ok(movie::compare(self.row, &live)?)
+    }
+
     /// The end of every family's function: `session` is the movie's machine,
     /// or the first difference is the error.
     fn machine<S: RuntimeSession + Send + 'static>(&self, mut session: S) -> Opened {
-        let live = movie::seat_manifest(&mut session, &self.row.system, &[])
-            .ok_or(MovieRefusal::CannotRecord)?;
-        movie::compare(self.row, &live)?;
+        self.compare(&mut session)?;
         Ok(ReplayMachine(Box::new(move |options| {
             Runtime::spawn_with(MonotonicClock::default(), None, options, move |_| {
                 Ok(session)
@@ -1185,6 +1229,7 @@ mod tests {
                     media,
                     firmware: dir.path(),
                     staging: dir.path(),
+                    saves: None,
                 },
                 notes: RefCell::default(),
             };

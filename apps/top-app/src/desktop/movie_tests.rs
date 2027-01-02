@@ -1,10 +1,14 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Movies recorded and played from the desktop (ADR-0042 §2.10).
+use sha2::{Digest as _, Sha256};
 use top_content::Family;
-use top_host_api::{ExecutionProfile::Play, ExecutionReport, HostEventKind};
+use top_host_api::{
+    DeviceInput, DevicePath, ExecutionIdentity, ExecutionProfile::Play, ExecutionReport, HostEvent,
+    HostEventKind,
+};
 use top_runtime::{
     Reply,
-    movie::{MovieMode, MovieStart, Record},
+    movie::{MovieMode, MovieStart, Record, recorded_profile},
 };
 use top_ui::shell::MovieOffer;
 
@@ -418,9 +422,124 @@ fn what_keeps_a_game_from_a_movie_is_named() {
         selected: Play,
         ..ExecutionReport::EXACT
     });
+    // Balanced on the timeline of Accurate.
+    let ready = Some(MovieOffer::Ready);
+    assert_eq!(movies::record_offer(running), ready);
+    assert_eq!(movies::start_offer(running), ready);
+    assert!(movies::can_play(running));
+    running.core.execution = Some(ExecutionReport {
+        selected: Play,
+        identity: ExecutionIdentity::Scheduled {
+            tag: "play",
+            version: 1,
+            parameters: Vec::new(),
+            data: Vec::new(),
+        },
+    });
     let lighter = Some(MovieOffer::LighterExecution);
     assert_eq!(movies::record_offer(running), lighter);
     assert_eq!(movies::start_offer(running), lighter);
     assert!(!movies::can_play(running));
+    app.close().unwrap();
+}
+
+/// The files of the player's saves, each with its digest.
+fn saves(config: &Path) -> Vec<(PathBuf, Vec<u8>)> {
+    let mut files: Vec<_> = fs::read_dir(config.join("Saves"))
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .filter(|path| path.is_file())
+        .map(|path| {
+            let bytes = fs::read(&path).unwrap();
+            (path, Sha256::digest(bytes).to_vec())
+        })
+        .collect();
+    files.sort_unstable();
+    files
+}
+
+/// Balanced is chosen for the system. The first board has Accurate alone.
+fn arcade(config: &Path, set: &Path) -> Desktop {
+    let mut app = desktop(config);
+    let options = &mut app.config.settings.options;
+    options.insert("execution_profile.arcade".into(), "play".into());
+    app.open(set).unwrap();
+    barrier(&mut app);
+    app
+}
+
+#[test]
+fn an_arcade_board_records_and_replays_without_a_write_to_the_players_saves() {
+    use top_content::arcade::{CPS3_MARKER, MARKER};
+
+    for (marker, profile, label) in [
+        (MARKER, "exact", "execution-exact"),
+        (CPS3_MARKER, "play", "execution-play"),
+    ] {
+        let scratch = Scratch::new("movie-arcade");
+        let config = scratch.0.join("config");
+        let set = write(&scratch.0, "board.arc", marker);
+        let mut app = arcade(&config, &set);
+        let running = game(&mut app);
+        assert!(movies::can_record(running), "{profile}");
+        assert_eq!(movies::start_offer(running), Some(MovieOffer::Ready));
+        assert!(movies::can_play(running), "{profile}");
+        let movie = records_from_power_on(&mut app, profile, |app| {
+            let kind = HostEventKind::Device {
+                path: DevicePath::CONSOLE,
+                input: DeviceInput {
+                    actions: 1,
+                    ..DeviceInput::default()
+                },
+            };
+            let coin = HostEvent { at: None, kind };
+            command(&mut game(app).core, Command::Input(coin));
+            run_fields(app, 20);
+        });
+        assert_eq!(recorded_profile(&movie), Some(profile));
+        app.close().unwrap();
+
+        // The game leaves its own saves before the movie starts.
+        let mut app = arcade(&config, &set);
+        app.play_movie(movie.clone()).unwrap();
+        answered(&mut app);
+        let before = saves(&config);
+        assert!(!before.is_empty(), "{profile}");
+        reproduces(&mut app, profile);
+
+        let mut other = movie.clone();
+        let mark = other.anchors.last_mut().unwrap().seats[0].as_mut();
+        mark.unwrap().state ^= 1;
+        app.play_movie(other).unwrap();
+        deliver_until(&mut app, "the difference", |app| app.dialog.is_some());
+        let lines = app.dialog.take().unwrap().lines;
+        let label = top_i18n::t!(label);
+        assert!(lines[2].contains(&label), "{profile}: {lines:?}");
+        assert_eq!(saves(&config), before, "{profile}");
+
+        // Closed on the way.
+        app.play_movie(movie).unwrap();
+        run_fields(&mut app, 1);
+        app.close().unwrap();
+        assert_eq!(saves(&config), before, "{profile}");
+    }
+}
+
+/// The program of this board writes its flash memory, which holds data of the
+/// game on every other CPS-3.
+#[test]
+fn a_recording_from_here_that_would_hold_game_data_says_why() {
+    let scratch = Scratch::new("movie-arcade-data");
+    let config = scratch.0.join("config");
+    let set = write(&scratch.0, "board.arc", top_content::arcade::CPS3_MARKER);
+    let mut app = arcade(&config, &set);
+    run_fields(&mut app, 3);
+    app.notice = None;
+    app.toggle_movie().unwrap();
+    answered(&mut app);
+    let (said, _) = app.notice.take().unwrap();
+    assert!(said.contains("record from power-on"), "{said}");
+    assert_eq!(mode(&mut app), None);
+    records_from_power_on_and_plays(&mut app, "after the refusal");
     app.close().unwrap();
 }

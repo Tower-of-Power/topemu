@@ -155,6 +155,11 @@ pub trait FamilyStart: Send + Sync {
         ))
     }
 
+    /// Whether [`Self::replay`] takes a movie.
+    fn replays(&self) -> bool {
+        false
+    }
+
     /// Supply the frontend's one clock choice at launch (ADR-0069 S7).
     /// Tools that do not supply one get a deterministic start.
     fn set_clock(&mut self, _choice: top_host_api::clock::ClockChoice) {}

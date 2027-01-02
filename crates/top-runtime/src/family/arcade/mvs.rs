@@ -162,6 +162,9 @@ impl FamilyStart for Start {
             from_movie(&movie, media).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))
         })
     }
+    fn replays(&self) -> bool {
+        true
+    }
     fn facts(&self) -> StartFacts {
         StartFacts {
             model: Some("Neo Geo MVS"),

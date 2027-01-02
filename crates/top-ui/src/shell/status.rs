@@ -109,6 +109,8 @@ pub(super) struct MovieItem {
     pub(super) label: String,
     /// Why the command cannot run now.
     pub(super) refused: Option<String>,
+    /// What to know before the command runs.
+    pub(super) help: Option<String>,
     pub(super) command: super::ShellCommand,
 }
 
@@ -231,17 +233,20 @@ impl ShellStatus<'_> {
             return vec![MovieItem {
                 label,
                 refused: None,
+                help: None,
                 command: ToggleMovie,
             }];
         }
         let here = self.record_movie.map(|offer| MovieItem {
             label: t!("shell-menu-record-movie"),
             refused: offer.reason(),
+            help: Some(t!("shell-menu-record-movie-help")),
             command: ToggleMovie,
         });
         let start = self.record_movie_start.map(|offer| MovieItem {
             label: t!("shell-menu-record-movie-start"),
             refused: offer.reason(),
+            help: Some(t!("shell-menu-record-movie-start-help")),
             command: RecordMovieFromStart,
         });
         here.into_iter().chain(start).collect()

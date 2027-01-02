@@ -384,17 +384,17 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
 
     /// Stage a running game again, if that gives the same game back.
     pub(super) fn restage(&self, running: &Running) -> Result<launch::Staged, String> {
-        if running.companion.is_some() {
+        if running.companion.is_some() || running.lighter_execution() {
             return Err(t!("shell-notice-lock-media", title = running.title.clone()));
         }
         self.restage_file(running)
     }
 
-    /// [`Self::restage`] for a caller that attaches the companion disc again.
+    /// [`Self::restage`] for a caller that attaches the companion disc again
+    /// and checks the profile.
     pub(super) fn restage_file(&self, running: &Running) -> Result<launch::Staged, String> {
         let other = || t!("shell-notice-lock-media", title = running.title.clone());
         if running.hosted.is_some()
-            || running.lighter_execution()
             || running.linked
             || running.xband.is_some()
             || running.live_m92

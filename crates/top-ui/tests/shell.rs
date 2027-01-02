@@ -5990,11 +5990,23 @@ fn a_movie_command_that_cannot_run_says_why() {
     );
     let (_, start) = tools.node(Role::MenuItem, START);
     assert!(!start.is_disabled());
-    assert_eq!(start.description(), None);
+    assert_eq!(
+        start.description(),
+        Some("The movie file contains no saved state of the game. A recording from here does.")
+    );
     tools.node(Role::MenuItem, "Play movie…");
     assert_eq!(
         script.frame(model, [tools.click(START)]).output.commands,
         [ShellCommand::RecordMovieFromStart]
+    );
+
+    model.status.record_movie = Some(MovieOffer::Ready);
+    let tools = menu_of(model, "Tools", |_| {});
+    assert_eq!(
+        tools.node(Role::MenuItem, HERE).1.description(),
+        Some(
+            "The movie file contains a saved state of the game. A recording from power-on does not."
+        )
     );
 
     for (offer, reason) in [

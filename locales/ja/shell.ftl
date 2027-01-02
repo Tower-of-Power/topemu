@@ -66,8 +66,12 @@ shell-menu-apply-patch-file = パッチファイルを適用…
 shell-menu-export-patched-rom = パッチ適用済み ROM をエクスポート…
 # Context: Tools menu item. Starts recording the player's input, with the present state of the game, to a movie file. Room: ~28 characters.
 shell-menu-record-movie = ここからムービーを記録
+# Context: Tooltip of the menu item shell-menu-record-movie. "Saved state" is the same thing as a save state slot. Room: two lines.
+shell-menu-record-movie-help = ムービーファイルにはゲームのステートセーブが含まれます。電源投入からの記録には含まれません。
 # Context: Tools menu item. Starts the running game again and records the player's input from that power-on to a movie file. Room: ~28 characters.
 shell-menu-record-movie-start = 電源投入からムービーを記録
+# Context: Tooltip of the menu item shell-menu-record-movie-start. "From here" is the other command, shell-menu-record-movie. Room: two lines.
+shell-menu-record-movie-start-help = ムービーファイルにゲームのステートセーブは含まれません。ここからの記録には含まれます。
 # Context: Tooltip of a disabled menu item that records a movie, also after its name in the command list: this machine has no recording. Room: two lines.
 shell-movie-no-system = このゲームのムービーはまだ記録できません。
 # Context: Tooltip of a disabled menu item that records a movie, also after its name in the command list. $part is the name of an accessory or a chip, such as "XBAND" or "Super Game Boy", and is not translated. Room: two lines.
@@ -225,6 +229,8 @@ shell-notice-movie-diverged = フィールド { $turn } で、ゲームがムー
 shell-notice-movie-last-match = 最後に一致したのはフィールド { $turn } です。
 # Context: Dialog line when game and movie never agreed. Room: one line.
 shell-notice-movie-never-matched = 一度も一致しませんでした。
+# Context: Dialog line after the one that says when game and movie last matched. $profile is the name of an execution profile, such as execution-exact. Room: one line.
+shell-notice-movie-profile = ムービーは「{ $profile }」プロファイルで記録されました。
 # Context: Last dialog line: what resuming does. Room: one line.
 shell-notice-movie-diverged-go-on = 再開すると、残りを比較せずに再生します。
 # Context: Dialog line when the game refused an input of the movie at field $turn; $error is technical. Room: two lines.
