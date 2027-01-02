@@ -319,7 +319,7 @@ session.close      {"session":"ref"}
 | Audio | `audio.status`, `audio.capture`, `audio.clear`, `audio.analyze`, `audio.export_wav` |
 | Side-by-side compare | `compare.step`, `compare.frames`, `compare.audio`, `compare.filmstrip`, `compare.find_frame`, `compare.pixel`, `compare.palette` |
 | States | `state.save`, `state.list`, `state.load` |
-| Movies | [`movie.inspect`, `movie.open`, `movie.play`, `movie.status`, `movie.stop`](#movies) |
+| Movies | [`movie.inspect`, `movie.open`, `movie.play`, `movie.status`, `movie.stop`, `movie.record`](#movies) |
 | Scripts | `script.run`, `script.record_start`, `script.record_stop` |
 
 `tools/list` gives the arguments of each. An argument a tool does not declare is
@@ -3070,8 +3070,8 @@ has an `unmatched_producer` loss.
 
 A `.topmovie` file is a recorded play session: the start, every input and
 hashes of the machine along the way ([ADR-0042](../adr/0042-movie-container.md)).
-It holds no game. These tools open one as a session, so a bug that somebody
-recorded can be debugged at the field where it shows.
+It holds no game. These tools record one, and open one as a session, so a bug
+that somebody recorded can be debugged at the field where it shows.
 
 1. `movie.inspect` with `path` runs nothing. It reports the system, the digests
    and names of media and firmware, the start, the length in fields, the
@@ -3082,8 +3082,10 @@ recorded can be debugged at the field where it shows.
    `replay.mediaFiles`. The same file in two consoles is given once. A Neo Geo
    takes one file for each slot with a cartridge: a `.neo` file, a prepared
    image or the zip of a set. The list names it by its first region, such as
-   `slot1.p`. Firmware is found by digest in the `bios` folder, whatever its
-   name. The result is a session that rests at the start of the movie.
+   `slot1.p`. An Arcade game takes its set alone, as a file or a folder. The
+   disc of the set is looked for beside it. Firmware is found by digest in the
+   `bios` folder, whatever its name. The result is a session that rests at the
+   start of the movie.
 3. `movie.play` with `to` for a field of the movie, `fields` for a number of
    fields, or neither for the end. A breakpoint or watchpoint stops it as usual.
    Call `movie.play` again to go on. `run.step_frames` and `run.step` play the
@@ -3103,6 +3105,36 @@ recorded can be debugged at the field where it shows.
 }
 ```
 
+To record a movie, open the game with `session.load_rom` first:
+
+1. `movie.record` starts the recording. `from` is `here`, the default, or
+   `power_on` for a session that has not run or been changed since it was
+   opened. A recording from here contains a saved state of the game. One from
+   power-on does not. A machine that cannot record, or not from here, says why:
+   on some Arcade boards a state would hold data of the game.
+2. Use the input and run tools as usual. What they send goes into the movie.
+3. `movie.stop` with `path` ends the recording and writes the file. Without a
+   `path` that can be written it changes nothing. A session that closes before
+   that loses the recording.
+
+```json
+{
+  "steps": [
+    {"tool": "session.load_rom", "arguments": {"path": "game.zip", "system": "arcade"}},
+    {"tool": "movie.record", "arguments": {"from": "power_on"}},
+    {"tool": "input.console", "arguments": {"action": "coin1"}},
+    {"tool": "run.step_frames", "arguments": {"frames": 600}},
+    {"tool": "movie.stop", "arguments": {"path": "bug.topmovie"}}
+  ]
+}
+```
+
+The save files of the game at the start of the recording are in the movie. A
+replay uses this copy and never writes to the save files of the player. One
+thing is not in the movie: the game that a CPS-3 installed from its disc. Give
+`movie.open` the `base_dir` of the session that installed it, and it is read
+from there.
+
 A file that is not the recorded one is refused with the digest expected and the
 digest found. The same goes for a machine that this version builds differently.
 
@@ -3110,9 +3142,11 @@ An anchor is a hash of the whole machine, stored at the start, every 600 fields
 and at the end. The playback compares the one at a field when the next field is
 asked for. `movie.status`, and `movie` in `run.status`, report:
 
-- `mode`: `playing`, `ended` or `live`.
+- `mode`: `playing`, `ended`, `recording` or `live`.
 - `field` and `endField`. `field` counts complete fields. A breakpoint stops
-  inside the next one.
+  inside the next one. Both are the same while recording.
+- `recordedProfile`: the execution profile that recorded the movie. It does not
+  bind the replay, but it helps to explain a difference.
 - `lastMatch`: the field of the last anchor that matched.
 - `divergence`: the first anchor that differs, with the hashes `expected` and
   `found`. The machine left the recording between `lastMatch` and this field.

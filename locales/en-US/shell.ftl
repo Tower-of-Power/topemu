@@ -65,8 +65,12 @@ shell-menu-apply-patch-file = Apply patch file…
 shell-menu-export-patched-rom = Export patched ROM…
 # Context: Tools menu item. Starts recording the player's input, with the present state of the game, to a movie file. Room: ~28 characters.
 shell-menu-record-movie = Record movie from here
+# Context: Tooltip of the menu item shell-menu-record-movie. "Saved state" is the same thing as a save state slot. Room: two lines.
+shell-menu-record-movie-help = The movie file contains a saved state of the game. A recording from power-on does not.
 # Context: Tools menu item. Starts the running game again and records the player's input from that power-on to a movie file. Room: ~28 characters.
 shell-menu-record-movie-start = Record movie from power-on
+# Context: Tooltip of the menu item shell-menu-record-movie-start. "From here" is the other command, shell-menu-record-movie. Room: two lines.
+shell-menu-record-movie-start-help = The movie file contains no saved state of the game. A recording from here does.
 # Context: Tooltip of a disabled menu item that records a movie, also after its name in the command list: this machine has no recording. Room: two lines.
 shell-movie-no-system = Movies of this game cannot be recorded yet.
 # Context: Tooltip of a disabled menu item that records a movie, also after its name in the command list. $part is the name of an accessory or a chip, such as "XBAND" or "Super Game Boy", and is not translated. Room: two lines.
@@ -225,6 +229,8 @@ shell-notice-movie-diverged = At field { $turn } the game is not where the movie
 shell-notice-movie-last-match = They last matched at field { $turn }.
 # Context: Dialog line when game and movie never agreed. Room: one line.
 shell-notice-movie-never-matched = They never matched.
+# Context: Dialog line after the one that says when game and movie last matched. $profile is the name of an execution profile, such as execution-exact. Room: one line.
+shell-notice-movie-profile = The movie was recorded in the { $profile } profile.
 # Context: Last dialog line: what resuming does. Room: one line.
 shell-notice-movie-diverged-go-on = Resume to play the rest without comparing.
 # Context: Dialog line when the game refused an input of the movie at field $turn; $error is technical. Room: two lines.

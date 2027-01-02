@@ -28,7 +28,7 @@ use top_session::{
 
 const DIAGNOSTIC: &str = "cps3-test";
 const SLUG: &str = "arcade";
-pub(super) const ROLE: &str = "cps3-simms";
+pub(crate) const ROLE: &str = "cps3-simms";
 // At most 80 MiB plus one bitmap bit per 64-byte cell and a mount identity.
 const MAX_BODY: u32 = 80 * 1024 * 1024 + 80 * 2048 + 8;
 pub(super) const EEPROM: SaveDecl = SaveDecl {

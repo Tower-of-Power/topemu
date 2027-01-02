@@ -2004,6 +2004,11 @@ pub(crate) const TOOLS: &[Tool] = &[
                 Kind::Text,
                 "A firmware folder, or an image in it. Images are found by digest.",
             ),
+            Param::new(
+                "base_dir",
+                Kind::Text,
+                "The base_dir of the session that installed the game, for a CPS-3 disc set. Its saves are only read, and no movie writes there.",
+            ),
             SESSION_NAME,
             Param::new(
                 "keep_open",
@@ -2038,9 +2043,23 @@ pub(crate) const TOOLS: &[Tool] = &[
     ),
     tool(
         "movie.stop",
-        "Leave the movie at this point. The session goes on live and accepts input and writes.",
-        &[],
+        "Leave the movie at this point, or end the recording and save it. The session goes on live and accepts input and writes.",
+        &[Param::new(
+            "path",
+            Kind::Text,
+            "The .topmovie file to write. Required while the session records, and only then.",
+        )],
         movie::stop,
+    ),
+    tool(
+        "movie.record",
+        "Record the input of this session from now on as a movie. movie.stop saves it. A recording from here contains a saved state of the game, and one from power-on does not. The recording is lost if the session closes before movie.stop.",
+        &[Param::new(
+            "from",
+            Kind::Text,
+            "here (the default), between two fields, or power_on, for a session that has not run or been changed since it was opened.",
+        )],
+        movie::record,
     ),
     tool(
         "script.run",

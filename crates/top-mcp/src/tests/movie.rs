@@ -17,6 +17,8 @@ struct Film {
     forged: Option<u64>,
     playback: MoviePlayback,
     pause: bool,
+    /// A game that was opened without a movie has one once it records.
+    has_movie: bool,
 }
 
 impl Film {
@@ -58,7 +60,7 @@ impl Machine for Film {
         self.fake.cut()
     }
     fn movie(&self) -> Option<MoviePlayback> {
-        Some(self.playback.clone())
+        self.has_movie.then(|| self.playback.clone())
     }
     fn take_movie_pause(&mut self) -> bool {
         std::mem::take(&mut self.pause)
@@ -66,6 +68,21 @@ impl Machine for Film {
     fn stop_movie(&mut self) -> Result<()> {
         self.playback.mode = MovieMode::Live;
         Ok(())
+    }
+    fn record_movie(&mut self, from_power_on: bool) -> Result<()> {
+        if from_power_on && self.playback.field > 0 {
+            return Err(ToolError::new("The machine has already run."));
+        }
+        self.has_movie = true;
+        self.playback = MoviePlayback {
+            mode: MovieMode::Recording,
+            ..MoviePlayback::default()
+        };
+        Ok(())
+    }
+    fn finish_recording(&mut self) -> Result<Vec<u8>> {
+        self.playback.mode = MovieMode::Live;
+        Ok(format!("{} fields", self.playback.end).into())
     }
     fn run_field(&mut self) -> Result<Option<StopReason>> {
         match self.playback.mode {
@@ -77,7 +94,11 @@ impl Machine for Film {
                 self.playback.field += 1;
             }
             MovieMode::Ended => self.playback.mode = MovieMode::Live,
-            MovieMode::Live => {}
+            MovieMode::Recording => {
+                self.playback.field += 1;
+                self.playback.end = self.playback.field;
+            }
+            MovieMode::Live => self.playback.field += u64::from(!self.has_movie),
         }
         self.fake.run_field()
     }
@@ -109,7 +130,16 @@ struct Projector {
 
 impl Opener for Projector {
     fn open(&mut self, _: &LoadRequest) -> Result<Box<dyn Machine>> {
-        Ok(Box::new(Fake::new()))
+        Ok(Box::new(Film {
+            fake: Fake::new(),
+            forged: None,
+            playback: MoviePlayback {
+                mode: MovieMode::Live,
+                ..MoviePlayback::default()
+            },
+            pause: false,
+            has_movie: false,
+        }))
     }
     fn inspect_movie(&self, path: &std::path::Path) -> Result<Value> {
         Ok(json!({"read": path}))
@@ -124,9 +154,11 @@ impl Opener for Projector {
             forged: self.forged,
             playback: MoviePlayback {
                 end: END,
+                recorded_profile: Some("play".into()),
                 ..MoviePlayback::default()
             },
             pause: false,
+            has_movie: true,
         }))
     }
 }
@@ -244,6 +276,8 @@ fn the_first_difference_stops_the_movie_once_and_is_reported() {
     let reason = run["breakpoint_hit"]["reason"].as_str().unwrap();
     assert!(reason.contains("at field 4"), "{reason}");
     assert!(reason.contains("matched is at field 0"), "{reason}");
+    assert!(reason.contains("in the profile play"), "{reason}");
+    assert_eq!(run["breakpoint_hit"]["movie"]["recordedProfile"], "play");
 
     let status = call(&mut server, "movie.status", json!({})).unwrap();
     assert_eq!(status["lastMatch"], 0);
@@ -406,4 +440,77 @@ fn every_tool_that_changes_a_machine_is_in_the_list_and_guarded() {
         .map(|tool| tool.name)
         .collect();
     assert_eq!(listed, guarded);
+}
+
+/// A game that is open without a movie.
+fn live() -> Server {
+    let mut server = Server::new(Box::new(Projector { forged: None }));
+    call(&mut server, "session.load_rom", json!({"path": "fake"})).unwrap();
+    server
+}
+
+#[test]
+fn a_recording_takes_input_and_is_saved_where_asked() {
+    let folder = std::env::temp_dir().join(format!("topemu-movie-record-{}", std::process::id()));
+    std::fs::create_dir_all(&folder).unwrap();
+    let path = folder.join("new.topmovie");
+    let mut server = live();
+    let started = call(&mut server, "movie.record", json!({"from": "power_on"})).unwrap();
+    assert_eq!(started["movie"]["mode"], "recording");
+    call(&mut server, "input.set", json!({"buttons": ["start"]})).unwrap();
+    call(&mut server, "run.step_frames", json!({"frames": 3})).unwrap();
+    let status = call(&mut server, "movie.status", json!({})).unwrap();
+    assert_eq!(
+        (&status["field"], &status["endField"]),
+        (&3.into(), &3.into())
+    );
+
+    // None of these ends the recording.
+    for (tool, arguments, part) in [
+        ("movie.record", json!({}), "records a movie"),
+        ("movie.play", json!({}), "records a movie"),
+        ("movie.stop", json!({}), "Give `path`"),
+        ("movie.stop", json!({"path": folder}), "goes on"),
+        (
+            "movie.stop",
+            json!({"path": folder.join("missing/new.topmovie")}),
+            "goes on",
+        ),
+    ] {
+        let error = call(&mut server, tool, arguments).unwrap_err();
+        assert!(error.contains(part), "{tool}: {error}");
+        let status = call(&mut server, "movie.status", json!({})).unwrap();
+        assert_eq!(status["mode"], "recording", "{tool}");
+    }
+
+    let saved = call(&mut server, "movie.stop", json!({"path": path})).unwrap();
+    assert_eq!(saved["saved"], json!({"path": path, "bytes": 8}));
+    assert_eq!(saved["movie"]["mode"], "live");
+    assert_eq!(std::fs::read(&path).unwrap(), b"3 fields");
+    let error = call(&mut server, "movie.stop", json!({"path": path})).unwrap_err();
+    assert!(error.contains("records no movie"), "{error}");
+    std::fs::remove_dir_all(&folder).unwrap();
+}
+
+#[test]
+fn a_recording_starts_only_where_the_machine_allows_it() {
+    let mut server = live();
+    call(&mut server, "run.step_frames", json!({})).unwrap();
+    for (arguments, part) in [
+        (json!({"from": "power_on"}), "already run"),
+        (json!({"from": "reset"}), "here or power_on"),
+    ] {
+        let error = call(&mut server, "movie.record", arguments).unwrap_err();
+        assert!(error.contains(part), "{error}");
+        let error = call(&mut server, "movie.status", json!({})).unwrap_err();
+        assert!(error.contains("movie.record"), "{error}");
+    }
+    let started = call(&mut server, "movie.record", json!({})).unwrap();
+    assert_eq!(started["movie"]["mode"], "recording");
+
+    let mut server = film(None);
+    let error = call(&mut server, "movie.record", json!({})).unwrap_err();
+    assert!(error.contains("movie.stop"), "{error}");
+    call(&mut server, "movie.stop", json!({})).unwrap();
+    call(&mut server, "movie.record", json!({})).unwrap();
 }

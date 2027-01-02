@@ -30,13 +30,8 @@ use crate::{
 };
 
 /// Boards whose states hold no program.
-fn from_any_state() -> [Start; 4] {
-    [
-        test_board(),
-        synthetic_system32("holo"),
-        psikyo(),
-        cps3_diagnostic(),
-    ]
+fn from_any_state() -> [Start; 3] {
+    [test_board(), synthetic_system32("holo"), psikyo()]
 }
 
 /// Boards that record from power-on alone.
@@ -156,7 +151,8 @@ fn files(folder: &Path) -> BTreeMap<PathBuf, [u8; 32]> {
 #[test]
 fn arcade_movies_replay_on_each_board_and_a_lost_coin_diverges() {
     let clock = VirtualClock::default();
-    for start in from_any_state().into_iter().chain(from_power_on()) {
+    let boards = from_any_state().into_iter().chain([cps3_diagnostic()]);
+    for start in boards.chain(from_power_on()) {
         let make = |paid| {
             let mut game = rig(&clock, start.boot(None).unwrap(), None);
             session(&mut game, false, paid)
@@ -222,9 +218,16 @@ fn arcade_movies_start_from_here_only_without_data_of_the_game() {
         let rebuilt = start.rebuild(&movie, None).unwrap();
         assert_eq!(played(&movie, rebuilt), (REPRODUCED, end));
     }
-    for start in from_power_on() {
+    // The program of this board writes its flash memory in the first fields.
+    let start = cps3_diagnostic();
+    let mut game = rig(&clock, start.boot(None).unwrap(), None);
+    let (movie, end) = session(&mut game, true, true);
+    assert!(matches!(movie.start, MovieStart::Cut(_)));
+    let rebuilt = start.rebuild(&movie, None).unwrap();
+    assert_eq!(played(&movie, rebuilt), (REPRODUCED, end));
+    for start in from_power_on().into_iter().chain([start]) {
         let mut game = rig(&clock, start.boot(None).unwrap(), None);
-        game.run(1);
+        game.run(2);
         let system = "test".into();
         let refused = refusal(game.movie(MovieCommand::RecordFromHere { system }));
         assert!(matches!(refused, MovieRefusal::GameData(_)), "{refused:?}");

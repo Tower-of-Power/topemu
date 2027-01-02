@@ -149,6 +149,9 @@ pub struct MovieRequest {
     pub media: Vec<PathBuf>,
     /// A firmware folder, or an image in it.
     pub bios: Option<PathBuf>,
+    /// The base folder whose saves hold a game that was installed from its
+    /// disc. It is only read.
+    pub base_dir: Option<PathBuf>,
 }
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
@@ -158,6 +161,8 @@ pub enum MovieMode {
     Playing,
     /// At the end of the movie. The next field goes on live.
     Ended,
+    /// The input goes to the machine and into a new movie.
+    Recording,
     /// The movie is over or was stopped, and the session went on without it.
     Live,
 }
@@ -190,14 +195,18 @@ pub struct MovieDivergence {
     pub found: Option<MovieMark>,
 }
 
-/// Where the playback of a movie stands.
+/// Where the playback or the recording of a movie stands.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct MoviePlayback {
     pub mode: MovieMode,
     /// Complete fields, counted as the movie counts them. For a live session,
     /// the field where it left the movie.
     pub field: u64,
+    /// While recording, this is `field`.
     pub end: u64,
+    /// The execution profile that the movie was recorded in, for a report. A
+    /// replay does not need the same one.
+    pub recorded_profile: Option<String>,
     /// The field of the last anchor that matched.
     pub last_match: Option<u64>,
     pub divergence: Option<MovieDivergence>,
@@ -305,7 +314,8 @@ pub trait Machine {
         None
     }
 
-    /// The movie this session was opened from, also after it went live.
+    /// The movie this session was opened from or recorded last, also after it
+    /// went live.
     fn movie(&self) -> Option<MoviePlayback> {
         None
     }
@@ -322,6 +332,23 @@ pub trait Machine {
     /// The session plays no movie or refused.
     fn stop_movie(&mut self) -> Result<()> {
         Err(ToolError::new("This session plays no movie."))
+    }
+
+    /// Record a movie from the present cut, which is a field boundary, or from
+    /// power-on, if the machine has not run.
+    ///
+    /// # Errors
+    /// The machine cannot record, or not from there. The text names the reason.
+    fn record_movie(&mut self, _from_power_on: bool) -> Result<()> {
+        Err(ToolError::new("This session records no movies."))
+    }
+
+    /// End the recording and go on live. Returns the movie file.
+    ///
+    /// # Errors
+    /// The session records no movie, or the movie is damaged.
+    fn finish_recording(&mut self) -> Result<Vec<u8>> {
+        Err(ToolError::new("This session records no movie."))
     }
 
     /// Drain canonical stereo PCM batches captured since the previous call.

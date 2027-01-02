@@ -10,16 +10,16 @@ use top_mcp::{
     MovieRequest, Result, ToolError,
 };
 use top_runtime::{
-    Command, PlaybackConfig, RuntimeOptions,
+    Command, PlaybackConfig, Reply, RuntimeOptions,
     launch::replay::{self, ReplayFiles},
     movie::{
         BenchMovie, Mark, MovieCommand, MovieEvent, MovieMode as RuntimeMode, MovieStatus, Outcome,
-        read_file,
+        read_file, recorded_profile,
     },
 };
 
 use super::{Host, Session, make_pcm_tap};
-use crate::{GameRuntime, presenter::Presenter};
+use crate::{GameRuntime, folders::Folders, presenter::Presenter};
 
 /// The playback as the last command left it. The runtime forgets a movie when
 /// the session goes live, and this keeps its result.
@@ -37,6 +37,19 @@ impl Playback {
             report: MoviePlayback {
                 field: start,
                 end: movie.end,
+                recorded_profile: recorded_profile(movie).map(str::to_owned),
+                ..MoviePlayback::default()
+            },
+            pause: false,
+        }
+    }
+
+    /// A recording that has just started. `start` is the field of the session.
+    fn recording(start: u64) -> Self {
+        Self {
+            start,
+            report: MoviePlayback {
+                mode: MovieMode::Recording,
                 ..MoviePlayback::default()
             },
             pause: false,
@@ -87,11 +100,14 @@ impl Playback {
             self.report.mode = MovieMode::Live;
             return;
         };
-        self.report.mode = if status.mode == RuntimeMode::Ended {
-            MovieMode::Ended
-        } else {
-            MovieMode::Playing
+        self.report.mode = match status.mode {
+            RuntimeMode::Ended => MovieMode::Ended,
+            RuntimeMode::Recording => MovieMode::Recording,
+            RuntimeMode::Playing | RuntimeMode::Editing => MovieMode::Playing,
         };
+        if status.mode == RuntimeMode::Recording {
+            self.report.end = status.end;
+        }
         self.report.field = status.turn;
         self.report.last_match = status.last_match;
         self.report.outcome = status.outcome.map(told);
@@ -126,12 +142,16 @@ impl Host {
     pub(super) fn start_movie(&self, request: &MovieRequest) -> Result<Box<dyn Machine>> {
         let movie = read(&request.path)?;
         let scratch = tempfile::tempdir()?;
+        let saves = request.base_dir.clone().map(|root| {
+            Folders::legacy(root).path(top_ui::settings::DataFolder::Saves, &self.config)
+        });
         let machine = replay::open(
             &movie,
             ReplayFiles {
                 media: &request.media,
                 firmware: &self.bios_folder(request.bios.as_deref())?,
                 staging: scratch.path(),
+                saves: saves.as_deref(),
             },
         )
         .map_err(|error| ToolError(format!("The movie does not open: {error}.")))?;
@@ -165,6 +185,37 @@ impl Host {
     }
 }
 
+impl Session {
+    /// Record from here or from power-on, as the desktop does.
+    pub(super) fn record(&mut self, from_power_on: bool) -> Result<()> {
+        if self.game.hosted_snapshot.is_some() {
+            return Err(ToolError::new("Movies of a libretro core are unavailable."));
+        }
+        let system = self.info.system.clone();
+        self.command(Command::Movie(if from_power_on {
+            MovieCommand::RecordFromPowerOn { system }
+        } else {
+            MovieCommand::RecordFromHere { system }
+        }))?;
+        let start = self.movie.as_ref().map_or(0, Playback::start);
+        let mut movie = Playback::recording(start);
+        movie.follow(self.game.runtime.status().movie);
+        self.movie = Some(movie);
+        Ok(())
+    }
+
+    /// End the recording and give its file.
+    pub(super) fn finish_record(&mut self) -> Result<Vec<u8>> {
+        let (reply, _) = self.command(Command::Movie(MovieCommand::Stop))?;
+        let Reply::Movie(movie) = reply else {
+            return Err(ToolError::new("This session records no movie."));
+        };
+        movie
+            .encode()
+            .map_err(|error| ToolError(format!("The movie cannot be saved: {error:?}.")))
+    }
+}
+
 /// The system and the game, by the names that the movie holds.
 fn info(movie: &BenchMovie) -> MachineInfo {
     let report = replay::inspect(movie);
@@ -180,6 +231,7 @@ pub(super) mod tests {
     use std::path::PathBuf;
 
     use serde_json::{Value, json};
+    use sha2::{Digest as _, Sha256};
     use top_content::Source;
     use top_mcp::Server;
 
@@ -446,5 +498,107 @@ pub(super) mod tests {
             .unwrap();
         assert!(refused.contains(expected), "{refused}");
         assert!(refused.contains("game.md"), "{refused}");
+    }
+    fn digests(folder: &Path) -> Vec<(PathBuf, Vec<u8>)> {
+        let mut files: Vec<_> = std::fs::read_dir(folder)
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .map(|path| {
+                let bytes = std::fs::read(&path).unwrap();
+                (path, Sha256::digest(bytes).to_vec())
+            })
+            .collect();
+        files.sort_unstable();
+        files
+    }
+
+    #[test]
+    fn a_session_records_from_power_on_or_from_here_and_the_file_plays() {
+        let files = files();
+        let mut server = super::super::server(&[]).unwrap();
+        for from in ["power_on", "here"] {
+            call(
+                &mut server,
+                "session.load_rom",
+                &json!({"path": files.game}),
+            )
+            .unwrap();
+            let step = json!({"frames": 3});
+            if from == "here" {
+                call(&mut server, "run.step_frames", &step).unwrap();
+                let refused = call(&mut server, "movie.record", &json!({"from": "power_on"}));
+                let refused = refused.unwrap_err();
+                assert!(refused.contains("already run"), "{refused}");
+            }
+            let started = call(&mut server, "movie.record", &json!({"from": from})).unwrap();
+            assert_eq!(started["movie"]["mode"], "recording");
+            call(
+                &mut server,
+                "input.tap",
+                &json!({"buttons": ["start"], "hold_frames": 1}),
+            )
+            .unwrap();
+            call(&mut server, "run.step_frames", &step).unwrap();
+            let path = files.movie.with_file_name(format!("{from}.topmovie"));
+            let saved = call(&mut server, "movie.stop", &json!({"path": path})).unwrap();
+            assert_eq!(saved["movie"]["mode"], "live");
+            call(&mut server, "run.step_frames", &step).unwrap();
+
+            let report = call(&mut server, "movie.inspect", &json!({"path": path})).unwrap();
+            let power_on = report["start"]["kind"] == "powerOn";
+            assert_eq!(power_on, from == "power_on", "{report}");
+            let opened = call(
+                &mut server,
+                "movie.open",
+                &json!({"path": path, "media": [files.game]}),
+            )
+            .unwrap();
+            assert_eq!(opened["movie"]["recordedProfile"], "exact");
+            let played = call(&mut server, "movie.play", &json!({})).unwrap();
+            let status = &played["status"]["movie"];
+            assert_eq!(status["outcome"], "reproduced", "{from}: {status}");
+            assert_eq!(status["lastMatch"], status["endField"]);
+        }
+    }
+
+    /// The saves are the player's: a recording starts from them, and a replay
+    /// has its own copy.
+    #[test]
+    fn an_arcade_replay_leaves_the_saves_of_the_player() {
+        let folder = tempfile::tempdir().unwrap();
+        let game = folder.path().join("board.arc");
+        std::fs::write(&game, top_content::arcade::MARKER).unwrap();
+        let base = folder.path().join("base");
+        let movie = folder.path().join("board.topmovie");
+        let mut server = super::super::server(&[]).unwrap();
+        let load = json!({"path": game, "system": "arcade", "base_dir": base});
+        let coin = json!({"action": "coin1"});
+        let step = json!({"frames": 4});
+        call(&mut server, "session.load_rom", &load).unwrap();
+        call(&mut server, "input.console", &coin).unwrap();
+        call(&mut server, "run.step_frames", &step).unwrap();
+        call(&mut server, "session.close", &json!({})).unwrap();
+
+        call(&mut server, "session.load_rom", &load).unwrap();
+        call(&mut server, "movie.record", &json!({"from": "power_on"})).unwrap();
+        call(&mut server, "input.console", &coin).unwrap();
+        call(&mut server, "run.step_frames", &step).unwrap();
+        call(&mut server, "movie.stop", &json!({"path": movie})).unwrap();
+        call(&mut server, "session.close", &json!({})).unwrap();
+        let saves = base.join("Saves");
+        let before = digests(&saves);
+        assert!(!before.is_empty());
+
+        let open = json!({"path": movie, "media": [game], "base_dir": base});
+        for fields in [2, 4] {
+            call(&mut server, "movie.open", &open).unwrap();
+            let played = call(&mut server, "movie.play", &json!({"to": fields})).unwrap();
+            assert_eq!(played["reached"], true, "{played}");
+            if fields == 4 {
+                assert_eq!(played["status"]["movie"]["outcome"], "reproduced");
+            }
+            call(&mut server, "session.close", &json!({})).unwrap();
+            assert_eq!(digests(&saves), before);
+        }
     }
 }

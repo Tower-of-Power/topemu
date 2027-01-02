@@ -842,6 +842,8 @@ struct Running {
     no_disc: bool,
     /// It can start again as the machine of a movie.
     replays: bool,
+    /// The execution profile that recorded the movie it was started for.
+    movie_profile: Option<String>,
     linked: bool,
     patched: Option<std::sync::Arc<Vec<u8>>>,
     enhanced_psg: Option<bool>,
@@ -938,6 +940,15 @@ impl Running {
             .execution
             .as_ref()
             .is_some_and(|report| report.selected != top_host_api::ExecutionProfile::Exact)
+    }
+
+    /// Whether the machine keeps another timeline than Accurate, so that no
+    /// movie can hold it. Balanced can have the timeline of Accurate.
+    fn other_timeline(&self) -> bool {
+        self.core
+            .execution
+            .as_ref()
+            .is_some_and(|report| report.identity != top_host_api::ExecutionIdentity::Exact)
     }
 
     fn is_tdo(&self) -> bool {

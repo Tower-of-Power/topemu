@@ -66,8 +66,12 @@ shell-menu-apply-patch-file = Patch-Datei anwenden…
 shell-menu-export-patched-rom = Gepatchtes ROM exportieren…
 # Context: Tools menu item. Starts recording the player's input, with the present state of the game, to a movie file. Room: ~28 characters.
 shell-menu-record-movie = Film ab hier aufnehmen
+# Context: Tooltip of the menu item shell-menu-record-movie. "Saved state" is the same thing as a save state slot. Room: two lines.
+shell-menu-record-movie-help = Die Filmdatei enthält einen gespeicherten Zustand des Spiels. Eine Aufnahme ab dem Einschalten enthält keinen.
 # Context: Tools menu item. Starts the running game again and records the player's input from that power-on to a movie file. Room: ~28 characters.
 shell-menu-record-movie-start = Film ab dem Einschalten aufnehmen
+# Context: Tooltip of the menu item shell-menu-record-movie-start. "From here" is the other command, shell-menu-record-movie. Room: two lines.
+shell-menu-record-movie-start-help = Die Filmdatei enthält keinen gespeicherten Zustand des Spiels. Eine Aufnahme ab hier enthält einen.
 # Context: Tooltip of a disabled menu item that records a movie, also after its name in the command list: this machine has no recording. Room: two lines.
 shell-movie-no-system = Filme dieses Spiels können noch nicht aufgenommen werden.
 # Context: Tooltip of a disabled menu item that records a movie, also after its name in the command list. $part is the name of an accessory or a chip, such as "XBAND" or "Super Game Boy", and is not translated. Room: two lines.
@@ -226,6 +230,8 @@ shell-notice-movie-diverged = Bei Halbbild { $turn } ist das Spiel nicht dort, w
 shell-notice-movie-last-match = Zuletzt stimmten sie bei Halbbild { $turn } überein.
 # Context: Dialog line when game and movie never agreed. Room: one line.
 shell-notice-movie-never-matched = Sie stimmten nie überein.
+# Context: Dialog line after the one that says when game and movie last matched. $profile is the name of an execution profile, such as execution-exact. Room: one line.
+shell-notice-movie-profile = Der Film wurde im Profil „{ $profile }“ aufgenommen.
 # Context: Last dialog line: what resuming does. Room: one line.
 shell-notice-movie-diverged-go-on = Setze fort, um den Rest ohne Vergleich zu sehen.
 # Context: Dialog line when the game refused an input of the movie at field $turn; $error is technical. Room: two lines.

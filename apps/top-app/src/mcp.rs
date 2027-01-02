@@ -536,7 +536,7 @@ struct Session {
     /// the same native 320x224 dimensions instead of falling back to 1280x224.
     last_composed: Option<Picture>,
     pcm_buf: PcmQueue,
-    /// The movie that the session was opened from.
+    /// The movie that the session was opened from or recorded last.
     movie: Option<movie::Playback>,
     _scratch: Option<TempDir>,
 }
@@ -695,6 +695,14 @@ impl Machine for Session {
 
     fn stop_movie(&mut self) -> Result<()> {
         self.command(Command::Movie(MovieCommand::Stop)).map(drop)
+    }
+
+    fn record_movie(&mut self, from_power_on: bool) -> Result<()> {
+        self.record(from_power_on)
+    }
+
+    fn finish_recording(&mut self) -> Result<Vec<u8>> {
+        self.finish_record()
     }
 
     fn take_audio(&mut self) -> Vec<AudioChunk> {

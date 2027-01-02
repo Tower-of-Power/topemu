@@ -3,7 +3,6 @@
 //! of the movie driver.
 
 use std::{
-    io,
     path::{Path, PathBuf},
     sync::Arc,
     time::Duration,
@@ -29,9 +28,8 @@ use top_core::{
 };
 use top_host_api::{ExecutionProfile, SaveId};
 use top_session::arcade::CPS3_SIMMS;
-use top_workbench::BenchMovie;
 
-use super::{Console, Start, descriptor, replay};
+use super::{Start, descriptor};
 use crate::{attachment::image_medium, save_media::SaveMedia};
 
 impl Start {
@@ -40,11 +38,6 @@ impl Start {
             profile,
             ..self.clone()
         }
-    }
-
-    /// The session of [`super::FamilyStart::replay`], without its thread.
-    pub(crate) fn rebuild(&self, movie: &BenchMovie, saves: Option<&Path>) -> io::Result<Console> {
-        replay::rebuild(self, movie, saves)
     }
 
     /// The file of a memory that belongs to the set.

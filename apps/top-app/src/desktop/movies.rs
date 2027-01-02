@@ -40,7 +40,7 @@ pub(super) fn record_offer(game: &Running) -> Option<MovieOffer> {
     if game.no_disc {
         return None;
     }
-    if game.lighter_execution() {
+    if game.other_timeline() {
         return Some(MovieOffer::LighterExecution);
     }
     Some(match game.core.runtime.status().record_offer {
@@ -74,7 +74,7 @@ pub(super) fn can_record(game: &Running) -> bool {
 
 /// Whether a movie can play on this game's media.
 pub(super) fn can_play(game: &Running) -> bool {
-    game.replays && !game.no_disc && !game.lighter_execution() && restarts(game)
+    game.replays && !game.no_disc && !game.other_timeline() && restarts(game)
 }
 
 /// Whether the game's file alone gives the same game again.
@@ -107,6 +107,15 @@ pub(super) fn record_power_on(game: &mut Running) -> io::Result<()> {
     Ok(())
 }
 
+/// The name of the execution profile that recorded the movie of this game.
+fn recorded_in(game: &Running) -> Option<String> {
+    match game.movie_profile.as_deref()? {
+        "exact" => Some(t!("execution-exact")),
+        "play" => Some(t!("execution-play")),
+        _ => None,
+    }
+}
+
 fn recording(game: &Running) -> bool {
     game.core
         .runtime
@@ -129,7 +138,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         let Some(game) = &mut self.game else {
             return Ok(());
         };
-        if game.lighter_execution() {
+        if game.other_timeline() {
             return Err(io::Error::other(t!("shell-notice-movie-not-here")));
         }
         if game.pending.values().any(|p| matches!(p, Pending::Movie)) {
@@ -277,7 +286,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             return Ok(());
         };
         // A patched image cannot be made again from the game's file alone.
-        if game.patched.is_some() || game.lighter_execution() {
+        if game.patched.is_some() || game.other_timeline() {
             return Err(io::Error::other(t!("shell-notice-movie-not-here")));
         }
         let companion = companion(game);
@@ -330,14 +339,14 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                     || t!("shell-notice-movie-never-matched"),
                     |at| t!("shell-notice-movie-last-match", turn = at.turns),
                 );
-                self.dialog = Some(Dialog::plain(
-                    &title,
-                    vec![
-                        t!("shell-notice-movie-diverged", turn = divergence.at.turns),
-                        matched,
-                        t!("shell-notice-movie-diverged-go-on"),
-                    ],
-                ));
+                let mut lines = vec![
+                    t!("shell-notice-movie-diverged", turn = divergence.at.turns),
+                    matched,
+                ];
+                let profile = self.game.as_ref().and_then(recorded_in);
+                lines.extend(profile.map(|it| t!("shell-notice-movie-profile", profile = it)));
+                lines.push(t!("shell-notice-movie-diverged-go-on"));
+                self.dialog = Some(Dialog::plain(&title, lines));
             }
             MovieEvent::Refused { turn, error } => {
                 self.dialog = Some(Dialog::plain(

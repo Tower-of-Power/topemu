@@ -5,7 +5,7 @@ use crate::{
     BoxClock, FrameReceiver, Runtime, RuntimeOptions,
     attachment::image_medium,
     config::Config,
-    movie::BenchMovie,
+    movie::{BenchMovie, Mismatch},
     save_media::{Attached, FileSize, SaveFolder, SaveStore},
     save_names::{Holder, SaveFiles, save_files},
     session::{RuntimeRewind, RuntimeSession, no_integrity_gate, runtime_rewind},
@@ -61,10 +61,13 @@ mod replay;
 
 pub static RUNTIME: &dyn FamilyRuntime = &Cabinets;
 struct Cabinets;
+/// Media of a movie.
+pub(crate) use cps3::ROLE as CPS3_FLASH;
+pub(crate) use replay::SET;
 /// The place of the game that a media board read from its GD-ROM.
 const GD_GAME: &str = "disk.0";
 /// The place of the disc in the drive of a CPS-3.
-const DISC: &str = "disc";
+pub(crate) const DISC: &str = "disc";
 const SAVES: &[SaveDecl] = &[
     SaveDecl {
         key: "battery",
@@ -557,25 +560,37 @@ impl FamilyRuntime for Cabinets {
         if let Some(Medium::Bytes(image)) = start.content.medium("mvs") {
             return mvs::prepare(start, image);
         }
-        let Some(Medium::Bytes(first)) = start.content.medium("cartridge") else {
-            return Err(refused(Error::InvalidMarker));
-        };
-        let game = game(first)?;
-        let regions = regions(&REGISTRY, game, start.content)?;
-        let digest = image_medium("cartridge", first).digest;
-        let disc = match start.content.medium(DISC) {
-            Some(Medium::Disc(disc)) => Some(disc.clone()),
-            _ => None,
-        };
+        let set = Start::of(start.content)?;
         Ok(Box::new(Start {
-            game,
-            regions: Arc::new(regions),
-            dips: dips(start, game)?,
-            digest,
+            dips: dips(start, set.game)?,
             profile: start.config.launch_profile(System::Arcade, start.key),
-            disc,
+            ..set
         }))
     }
+}
+
+/// The set that a movie names, from the player's files. [`Start::rebuild`]
+/// then gives it the switches of the movie.
+///
+/// # Errors
+/// Refuses a name that is no set of ours, without quoting it, and files that
+/// are not this set.
+pub(crate) fn movie_start(path: &Path, firmware: &Path, name: &str) -> Result<Start, StartError> {
+    let Some(game) = REGISTRY.game(name) else {
+        return Err(StartError::Content(Box::new(Mismatch::Consoles)));
+    };
+    let content = resolve(path, firmware, Some(name), true, None).map_err(|error| match error {
+        // The set is known, so the file is one of another set.
+        Error::UnknownSet(_) => StartError::Content(
+            format!(
+                "the file is not of the Arcade set {} of the movie",
+                game.set.set_name
+            )
+            .into(),
+        ),
+        error => refused(error),
+    })?;
+    Start::of(&content)
 }
 
 pub(crate) struct Console {
@@ -594,6 +609,36 @@ pub(crate) struct Start {
     disc: Option<Box<CdMedia>>,
 }
 impl Start {
+    /// The set of a native board, with every switch off and in Accurate.
+    fn of(content: &Content) -> Result<Self, StartError> {
+        let Some(Medium::Bytes(first)) = content.medium("cartridge") else {
+            return Err(refused(Error::InvalidMarker));
+        };
+        let game = game(first)?;
+        let disc = match content.medium(DISC) {
+            Some(Medium::Disc(disc)) => Some(disc.clone()),
+            _ => None,
+        };
+        Ok(Self {
+            game,
+            regions: Arc::new(regions(&REGISTRY, game, content)?),
+            dips: vec![0; game.driver.dips.len()],
+            digest: image_medium("cartridge", first).digest,
+            profile: ExecutionProfile::Exact,
+            disc,
+        })
+    }
+
+    /// The digest of the chips, as a movie has it.
+    pub(crate) fn chips_digest(&self) -> [u8; 32] {
+        self.regions.digest
+    }
+
+    /// The session of [`FamilyStart::replay`], without its thread.
+    pub(crate) fn rebuild(&self, movie: &BenchMovie, saves: Option<&Path>) -> io::Result<Console> {
+        replay::rebuild(self, movie, saves)
+    }
+
     fn files(&self, id: SaveId) -> io::Result<SaveFiles> {
         save_files(
             "arcade",
@@ -751,8 +796,11 @@ impl FamilyStart for Start {
         let start = self.clone();
         let saves = saves.map(Path::to_path_buf);
         Runtime::spawn_with(clock, None, options, move |_| {
-            replay::rebuild(&start, &movie, saves.as_deref())
+            start.rebuild(&movie, saves.as_deref())
         })
+    }
+    fn replays(&self) -> bool {
+        true
     }
     fn expected_save(&self) -> io::Result<Option<(String, usize)>> {
         if self.game.driver.board_id == BoardId::Cps3 {

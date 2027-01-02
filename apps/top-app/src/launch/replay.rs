@@ -81,7 +81,16 @@ impl Staged {
 
     /// Whether [`Self::set_movie`] takes a movie of this game.
     pub(crate) fn can_replay(&self) -> bool {
-        self.replayer::<top_runtime::MonotonicClock>().is_some()
+        self.family_start().is_some() || self.replayer::<top_runtime::MonotonicClock>().is_some()
+    }
+
+    /// The start of a family that `top_runtime::family` starts and that plays
+    /// its movies.
+    fn family_start(&self) -> Option<&dyn top_runtime::start::FamilyStart> {
+        match &self.launch {
+            Launch::Family(launch) if launch.start.replays() => Some(&*launch.start),
+            _ => None,
+        }
     }
 
     /// Prepare a replay using the recorded machine and the local media.
@@ -155,6 +164,14 @@ impl Staged {
         if let Some((md, disc)) = self.md().filter(|md| md.replays(self)).zip(companion) {
             return md
                 .replay_beside(disc, movie.clone(), clock, options, self.bytes.clone())
+                .map_err(|error| self.refusal(&error));
+        }
+        if let Some(start) = self.family_start() {
+            // The folder is only read, for what the movie names by digest.
+            let saves = self.files.save.parent();
+            return start
+                .replay(Box::new(clock), options, movie.clone(), saves)
+                .map(GameRuntime::new)
                 .map_err(|error| self.refusal(&error));
         }
         self.replayer()
