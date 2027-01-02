@@ -10,7 +10,7 @@ use top_bus::DevicePath;
 use top_bus::av::{AuxAudioBuffer, AuxPart, AuxSink};
 use top_bus::work::{Job, Serial, Workers};
 use top_dc::board::{Board, Memories};
-use top_dc::{ConsoleProfile, graphics, map};
+use top_dc::{ConsoleProfile, Target, decode, graphics, map};
 use top_disc::DiscSet;
 use top_gdrom::{Motion, Wait};
 use top_holly::bus_dma::Channel;
@@ -347,6 +347,16 @@ impl Console {
         advanced
     }
 
+    /// What the boot ROM holds for an access that a cache covers (crate note
+    /// 21). A 64-bit `FMOV` comes here as two longwords. `None` for any other
+    /// memory.
+    fn cached_rom<const N: usize>(&self, address: u32) -> Option<[u8; N]> {
+        let Target::BootRom(at) = decode(address) else {
+            return None;
+        };
+        self.memory.boot[at as usize..].first_chunk().copied()
+    }
+
     /// The render that `STARTRENDER` asked for (crate quirk 6). The board gets
     /// its duration before anything here knows who draws it.
     pub fn start_render(&mut self, painter: Painter<'_>) {
@@ -423,6 +433,31 @@ impl External for Console {
     fn read32(&mut self, address: u32) -> u32 {
         self.reach_word(address);
         self.board.read32(address, &mut self.memory.lend())
+    }
+
+    fn fetch_cached16(&mut self, address: u32) -> u16 {
+        self.read_cached16(address)
+    }
+
+    fn read_cached8(&mut self, address: u32) -> u8 {
+        match self.cached_rom(address) {
+            Some(bytes) => u8::from_le_bytes(bytes),
+            None => self.read8(address),
+        }
+    }
+
+    fn read_cached16(&mut self, address: u32) -> u16 {
+        match self.cached_rom(address) {
+            Some(bytes) => u16::from_le_bytes(bytes),
+            None => self.read16(address),
+        }
+    }
+
+    fn read_cached32(&mut self, address: u32) -> u32 {
+        match self.cached_rom(address) {
+            Some(bytes) => u32::from_le_bytes(bytes),
+            None => self.read32(address),
+        }
     }
 
     fn read_burst(&mut self, address: u32) -> [u8; BURST] {

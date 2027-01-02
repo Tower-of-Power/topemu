@@ -19,6 +19,7 @@
 //!    reads give 0 (choice, U-5286).
 //! 4. While the drive channel of the DMA is busy, the boot and flash ROM read
 //!    0, writes are lost, and an error interrupt comes. Official \[1] §2.6.3.
+//!    A read that the processor's cache covers does not come here.
 //! 5. An access to `0040_0000..=005F_5FFF` raises an error interrupt.
 //!    Official \[1] §8.5.2. It reads 0, like every other address without a
 //!    target (choice, U-5283).

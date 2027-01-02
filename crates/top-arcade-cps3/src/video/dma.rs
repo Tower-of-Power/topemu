@@ -347,6 +347,7 @@ impl Video {
             0x83 if old & 9 == 9 && byte & 9 == 8 && dma.list == 0 => {
                 assert!(self.captured.write(0, self.sprite.bytes()));
                 self.regs.offsets.copy_from_slice(&io[..32]);
+                self.scan.unsort();
                 dma.list = at + CLOCK * u64::from(list_cycles);
             }
             0x99 if byte & 64 != 0 && !dma.character.active => {

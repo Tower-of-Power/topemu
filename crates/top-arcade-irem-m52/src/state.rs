@@ -5,7 +5,7 @@
 use crate::{
     Art, Board, Hardware, RegionError, Regions, Video, bus, m52, m58, map, sound,
     sound::{MAX_COUNT, SoundBoard},
-    sound_cycles,
+    sound_cycles, travrusa,
 };
 use core::num::NonZeroU32;
 use top_bus::Transaction;
@@ -43,17 +43,25 @@ pub struct Config {
     dips: [u8; 2],
     #[id(3)]
     cpu_version: u16,
-    /// Video board fitted. 0 is the M52, 1 the M58.
+    /// Video board fitted, in the order of [`Video`].
     #[id(4)]
     video: u8,
 }
 
 impl Config {
-    fn fitted(&self) -> Result<Video, StateError> {
-        [Video::M52, Video::M58]
-            .get(usize::from(self.video))
-            .copied()
-            .ok_or(StateError::Identity)
+    /// # Errors
+    /// Refuses a number that no video board has.
+    pub fn fitted(&self) -> Result<Video, StateError> {
+        [
+            Video::M52,
+            Video::M58,
+            Video::Traverse,
+            Video::ShotRider,
+            Video::ShotRiderBootleg,
+        ]
+        .into_iter()
+        .find(|&video| video as u8 == self.video)
+        .ok_or(StateError::Identity)
     }
 }
 
@@ -68,7 +76,7 @@ pub(crate) struct Registers {
     /// INT of the Z80, from vertical blanking to the acknowledge cycle.
     #[id(4)]
     pub irq: bool,
-    /// See the indices in [`m52`], [`m58`] and [`map`].
+    /// See the indices in [`m52`], [`m58`], [`travrusa`] and [`map`].
     #[id(5)]
     pub video: [u8; map::REGISTERS],
 }
@@ -164,9 +172,10 @@ impl Board {
         if regions.sound.len() != sound::ROM_SIZE {
             return Err(RegionError::Sound);
         }
-        let (art, number) = match video {
-            Video::M52 => (Art::M52(m52::Art::new(&regions)?), 0),
-            Video::M58 => (Art::M58(m58::Art::new(&regions)?), 1),
+        let art = match video {
+            Video::M52 => Art::M52(m52::Art::new(&regions)?),
+            Video::M58 => Art::M58(m58::Art::new(&regions)?),
+            _ => Art::Travrusa(travrusa::Art::new(video, &regions)?),
         };
         let screen = video.screen();
         let config = Config {
@@ -181,7 +190,7 @@ impl Board {
             .map(|socket| xxh64(0, socket)),
             dips,
             cpu_version: Z80::VERSION,
-            video: number,
+            video: video as u8,
         };
         Ok(Self {
             config,
@@ -204,7 +213,7 @@ impl Board {
     }
 
     /// Reset line. Oscillator phases, contacts, RAM and the scroll of the M52
-    /// text and of the M58 field remain.
+    /// text, of the M58 field and of the road remain.
     pub fn reset(&mut self) {
         let old = self.hw.regs;
         let mut regs = Registers {
@@ -215,10 +224,11 @@ impl Board {
         let kept = match self.hw.video {
             Video::M52 => m52::SCROLL..m52::SCROLL + 1,
             Video::M58 => m58::X_LOW..m58::PANEL_OFF + 1,
+            _ => travrusa::X_LOW..travrusa::X_HIGH + 1,
         };
         regs.video[kept.clone()].copy_from_slice(&old.video[kept]);
         self.hw.regs = regs;
-        self.cpu = Z80::power_on(CPU, old.tick.div_ceil(2));
+        self.cpu = Z80::power_on(CPU, self.hw.video.clock(old.tick));
         self.sound.reset();
     }
 
@@ -261,8 +271,9 @@ impl Stateful for Board {
             return Err(StateError::Identity);
         }
         let regs = &src.regs;
-        let clock = regs.tick.div_ceil(2);
-        let sound = SoundBoard::from_snapshot(cfg.fitted()?.sound(), &src.sound)?;
+        let video = cfg.fitted()?;
+        let clock = video.clock(regs.tick);
+        let sound = SoundBoard::from_snapshot(video.sound(), &src.sound)?;
         if regs.tick >= MAX_COUNT
             || sound.cycles() != sound_cycles(regs.tick)
             || regs.video[map::FLIP] > 1

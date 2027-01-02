@@ -656,14 +656,21 @@ pub fn describe_palette_selection(view: &NgpVideoView, selection: PaletteSelecti
         }
         PaletteSelection::Background(index) => {
             let i = usize::from(index & 7);
+            let state = if view.background.enabled {
+                ""
+            } else {
+                " · background not enabled, 0 shown"
+            };
             if view.chip == NgpChip::K2ge {
                 let addr = 0x83e0 + 2 * i;
                 let word = view.palettes.background[i];
                 let rgb = shown_rgb(word);
-                format!("Background index {i} · ${addr:04X} · ${word:03X} · RGB {rgb:?}{neg_note}")
+                format!(
+                    "Background index {i} · ${addr:04X} · ${word:03X} · RGB {rgb:?}{neg_note}{state}"
+                )
             } else {
                 let grey = shown_grey(index & 7);
-                format!("Background shade {i} · $8118 · grey {grey}{neg_note}")
+                format!("Background shade {i} · $8118 · grey {grey}{neg_note}{state}")
             }
         }
         PaletteSelection::Window(index) => {

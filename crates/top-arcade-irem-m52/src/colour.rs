@@ -7,6 +7,8 @@
 //! `f34f02505e32c1993c6a782b6814232cbfc74e36`, `src/mame/irem/m52.cpp:163-283`
 //! and `m58.cpp:92-186`.
 
+use alloc::boxed::Box;
+
 /// Output of one gun for the set bits of `value`. The weights are in units of
 /// 1/256.
 fn gun(value: u8, weights: &[u32]) -> u8 {
@@ -44,6 +46,29 @@ pub(crate) fn sprite_colour(prom: u8) -> [u8; 3] {
         gun(prom >> 3, &THREE),
         gun(prom, &THREE),
     ]
+}
+
+/// The order of [`colour_rgb`] where red has the network of a gun with three
+/// bits, and its lowest bit at 0.
+pub(crate) fn colour_split(prom: u8, red: u8) -> [u8; 3] {
+    [
+        gun(red << 1, &THREE),
+        gun(prom >> 3, &THREE),
+        gun(prom, &THREE),
+    ]
+}
+
+/// A byte of each plane of a region with three planes, the last one first.
+pub(crate) fn planes(rom: &[u8], byte: usize) -> [u8; 3] {
+    let plane = rom.len() / 3;
+    [2, 1, 0].map(|number| rom[number * plane + byte])
+}
+
+/// Cells of 8 × 8 with three planes, one byte for each pixel.
+pub(crate) fn tiles(rom: &[u8]) -> Box<[u8]> {
+    (0..rom.len() / 3 * 8)
+        .map(|at| pixel(planes(rom, at / 8), at % 8))
+        .collect()
 }
 
 /// A pixel from its planes, the high plane first. Column 0 is bit 7.

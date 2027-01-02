@@ -369,10 +369,10 @@ pub fn merged_sets(path: &Path) -> io::Result<Vec<(Source, super::SetInfo)>> {
 }
 
 /// The folders whose changes can add or remove a set with a disc in the
-/// result of `merged_sets`.
+/// result of `merged_sets`, or give this archive another set than `set`.
 #[must_use]
-pub fn disk_folders(path: &Path) -> Vec<PathBuf> {
-    arcade::disk_folders(&REGISTRY, path)
+pub fn disk_folders(path: &Path, set: &str) -> Vec<PathBuf> {
+    arcade::disk_folders(&REGISTRY, path, set)
 }
 
 /// Resolve an explicit library selection without mutating global options.
@@ -505,6 +505,7 @@ impl FamilyRuntime for Cabinets {
         rows.extend(board_options(BoardId::Atomiswave));
         rows.extend(board_options(BoardId::Naomi));
         rows.extend(board_options(BoardId::PsikyoSh2));
+        rows.extend(board_options(BoardId::Zn1Capcom));
         rows.extend(mvs_options());
         rows
     }
@@ -1258,6 +1259,9 @@ mod tests {
             ("mpatrolw", 11, "arcade_mpatrol_lives_w"),
             ("10yard", 10, "arcade_yard_time"),
             ("vs10yardj", 12, "arcade_yard_continue"),
+            ("travrusa", 12, "arcade_zippy_collision"),
+            ("motorace", 11, "arcade_zippy_collision"),
+            ("shtriderb", 6, "arcade_shot_coin_a"),
         ] {
             let options = game_options(&crate::content_key::image(set.as_bytes()));
             assert_eq!(options.len(), count);
@@ -1517,11 +1521,36 @@ mod tests {
 
     #[test]
     fn a_psikyo_set_offers_its_region_and_keeps_an_eeprom() {
-        let game = REGISTRY.game("s1945ii").unwrap();
-        let rows = game_options(&crate::content_key::image(descriptor(game)));
-        let rows: Vec<_> = rows.iter().map(|r| (&*r.key, &*r.default)).collect();
-        assert_eq!(rows, [("arcade_region", "world")]);
-        assert_eq!(cabinet_save(game), Some(EEPROM));
+        let (one, two) = (
+            ("arcade_region", "world"),
+            ("arcade_psikyo_region", "international_b"),
+        );
+        for (name, region) in [
+            ("s1945ii", one),
+            ("soldivid", one),
+            ("daraku", one),
+            ("sbombera", one),
+            ("gunbird2", two),
+            ("gunbird2a", two),
+            ("s1945iii", two),
+        ] {
+            let game = REGISTRY.game(name).unwrap();
+            let rows = game_options(&crate::content_key::image(descriptor(game)));
+            let rows: Vec<_> = rows.iter().map(|r| (&*r.key, &*r.default)).collect();
+            assert_eq!(rows, [region], "{name}");
+            assert_eq!(cabinet_save(game), Some(EEPROM), "{name}");
+        }
+    }
+
+    #[test]
+    fn a_zn1_set_offers_its_test_mode_and_keeps_an_eeprom() {
+        for name in ["ts2", "ts2u", "ts2ua", "ts2j", "ts2ja"] {
+            let game = game(name.as_bytes()).unwrap();
+            let rows = game_options(&crate::content_key::image(descriptor(game)));
+            let rows: Vec<_> = rows.iter().map(|r| (&*r.key, &*r.default)).collect();
+            assert_eq!(rows, [("arcade_zn1_sw2", "off")]);
+            assert_eq!(cabinet_save(game), Some(EEPROM));
+        }
     }
 
     #[test]

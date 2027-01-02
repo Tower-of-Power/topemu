@@ -413,7 +413,7 @@ fn skate_stick_and_police_car_are_devices_of_the_first_port() {
 
 #[test]
 fn a_monitor_on_its_side_is_taller_than_wide() {
-    use top_core::arcade::ScreenOrientation::{Rot90, Rot270};
+    use top_core::arcade::ScreenOrientation::{Rot0, Rot90, Rot270};
 
     for (name, turn, shape) in [
         ("19xx", Rot90, ratio(3, 4)),
@@ -428,10 +428,10 @@ fn a_monitor_on_its_side_is_taller_than_wide() {
         let driver = REGISTRY.game(name).unwrap().driver;
         let visible = driver.screen.visible;
         assert_eq!(driver.screen.orientation, turn, "{name}");
-        let seen = picture_aspect(driver.board_id, visible.height, visible.width);
+        let seen = picture_aspect(driver.board_id, turn, visible.height, visible.width);
         assert_eq!(seen, shape, "{name}");
     }
-    assert_eq!(picture_aspect(BoardId::Cps2, 384, 224), ratio(4, 3));
+    assert_eq!(picture_aspect(BoardId::Cps2, Rot0, 384, 224), ratio(4, 3));
 }
 
 #[test]
@@ -708,6 +708,43 @@ fn cps3_fractional_fields_and_wide_reset_restore_without_audio_gaps() {
     assert_eq!(session.av_info().width, 496);
     assert_eq!(session.retained_picture().pixels, pixels);
     assert_eq!(session.system.machine().inputs().players[1].bits, 0x610);
+}
+
+#[test]
+fn a_zn1_state_brings_its_width_while_the_session_is_paused() {
+    use top_core::arcade::{drivers::zn1_capcom::DIAGNOSTIC, romset::capcom_zn};
+
+    let members = capcom_zn::diagnostic_members();
+    let files: Vec<_> = members
+        .iter()
+        .map(|(name, bytes)| (*name, bytes.as_slice()))
+        .collect();
+    let layout = REGISTRY.resolve(DIAGNOSTIC.set).unwrap();
+    let regions = assemble_regions(&layout, &files[..]).unwrap();
+    let start =
+        || ArcadeSession::boot(&DIAGNOSTIC, &regions, &[0x0f], None, NonZeroU64::MIN).unwrap();
+    let mut session = start();
+    assert_eq!(session.schema().len(), 1);
+    assert_eq!(session.value("arcade_zn1_sw2"), Some("off"));
+    run(&mut session, 3);
+    assert_eq!(session.av_info().width, 320);
+    let state = session.save_named_slot("narrow").unwrap();
+
+    let mut paused = start();
+    assert_eq!(paused.av_info().width, 640);
+    paused
+        .load_state(StateContext::File, StateSource::Bytes(&state))
+        .unwrap();
+    assert_eq!(paused.av_info().width, 320);
+    let picture = paused.retained_picture();
+    assert_eq!(
+        (picture.width, picture.height, picture.pitch),
+        (320, 480, 640 * 4)
+    );
+    let black = 0xff00_0000_u32.to_ne_bytes();
+    let pixel = |i: usize| &picture.pixels[4 * i..4 * i + 4];
+    assert_ne!(pixel(319), black);
+    assert_eq!(pixel(320), black);
 }
 
 #[test]

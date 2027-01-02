@@ -61,8 +61,8 @@ use std::{
 };
 
 use top_host_api::{
-    DebugError, DeviceControls, DeviceInput, DevicePath, HostEvent, Probe, StopReason, TapeStatus,
-    Time, Ym2610VgmCapture,
+    DebugError, DeviceControls, DeviceInput, DevicePath, ExecutionProfile, HostEvent, Probe,
+    StopReason, TapeStatus, Time, Ym2610VgmCapture,
 };
 
 pub use protocol::serve;
@@ -273,6 +273,12 @@ pub type ProbeOperation = Box<dyn FnOnce(&mut dyn Probe) + Send>;
 /// One open, stopped game.
 pub trait Machine {
     fn info(&self) -> MachineInfo;
+
+    /// The execution profile that runs, which can differ from the settings.
+    /// `None` for a machine that has no profiles.
+    fn execution_profile(&self) -> Option<ExecutionProfile> {
+        None
+    }
 
     /// Named memory for machines without a processor probe.
     fn region_memory(&mut self) -> Option<&mut dyn RegionMemory> {

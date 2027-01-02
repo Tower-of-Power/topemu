@@ -80,11 +80,13 @@ impl Local<'_> {
                 self.hw.output(addr & 0xff, data);
                 req.data
             }
-            CycleKind::IoRead => 0xff,
+            CycleKind::IoRead => self.hw.input(addr & 0xff).into(),
             CycleKind::Iack => {
-                // The INT level of this run is no longer true.
-                self.hw.regs.irq = false;
-                self.until = 0;
+                if !self.hw.video.holds_interrupt() {
+                    // The INT level of this run is no longer true.
+                    self.hw.regs.irq = false;
+                    self.until = 0;
+                }
                 0xff
             }
             _ => self.hw.read(addr).into(),
@@ -157,7 +159,7 @@ impl Bus for Local<'_> {
 impl Board {
     /// Run the Z80 through every edge before a tick.
     pub(crate) fn run_cpu(&mut self, tick: u64, emit: &mut impl FnMut(u64, Event<'_>)) {
-        let until = tick.div_ceil(2);
+        let until = self.hw.video.clock(tick);
         loop {
             let mut pins = Z80Inputs::default();
             pins.int.level = u8::from(self.hw.regs.irq);
@@ -173,7 +175,7 @@ impl Board {
             let stop = self.cpu.run(&mut local, &pins, limit);
             let again = local.until == 0;
             if let Some((edge, data)) = local.command {
-                self.sync_sound(edge * 2, emit);
+                self.sync_sound(self.hw.video.tick(edge), emit);
                 self.sound.command(data);
             }
             if !again {

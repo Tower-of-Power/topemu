@@ -113,7 +113,12 @@ const fn ratio(numerator: u64, denominator: u64) -> Ratio {
 
 /// Shape of the picture after the cabinet turns it. `width` and `height`
 /// are the turned raster, so a monitor on its side is the taller one.
-fn picture_aspect(board: BoardId, width: u16, height: u16) -> Ratio {
+fn picture_aspect(
+    board: BoardId,
+    orientation: ScreenOrientation,
+    width: u16,
+    height: u16,
+) -> Ratio {
     match board {
         BoardId::TestBoard => ASPECT,
         BoardId::Cps1
@@ -134,8 +139,14 @@ fn picture_aspect(board: BoardId, width: u16, height: u16) -> Ratio {
                 ratio(4, 3)
             }
         }
-        // The raster is taller than wide, but the monitor is not on its side.
-        BoardId::IremM52 => ratio(4, 3),
+        // Every raster here is about as tall as wide, so its shape does not
+        // tell. Traverse USA and Shot Rider have a monitor on its side.
+        BoardId::IremM52 => match orientation {
+            ScreenOrientation::Rot90
+            | ScreenOrientation::Rot270
+            | ScreenOrientation::Rot90FlipX => ratio(3, 4),
+            _ => ratio(4, 3),
+        },
         BoardId::Frogger => ratio(7, 8),
         BoardId::Model1 => ratio(u64::from(width), u64::from(height)),
     }
@@ -288,11 +299,13 @@ impl ArcadeSession {
             ScreenOrientation::Rot0 | ScreenOrientation::Rot180 | ScreenOrientation::FlipY => {
                 (visible.width, visible.height)
             }
-            ScreenOrientation::Rot90 | ScreenOrientation::Rot270 => (visible.height, visible.width),
+            ScreenOrientation::Rot90
+            | ScreenOrientation::Rot270
+            | ScreenOrientation::Rot90FlipX => (visible.height, visible.width),
         };
         let clock = game.driver.clock.numerator;
         let refresh = screen.refresh;
-        let aspect = picture_aspect(game.driver.board_id, width, height);
+        let aspect = picture_aspect(game.driver.board_id, screen.orientation, width, height);
         let debugger = debug::Debugger::new(system.machine());
         Self {
             recovery: Box::new(system.slot()),
@@ -423,6 +436,7 @@ impl ArcadeSession {
         match self.system.machine() {
             ArcadeMachine::System32(c) => self.video.width = c.visible_width(),
             ArcadeMachine::Cps3(c) => self.video.resize_cps3(c.width()),
+            ArcadeMachine::Zn1Capcom(c) => self.video.width = c.width(),
             _ => {}
         }
         if let Some(rgb) = self.system.machine().frame_rgb() {
@@ -777,6 +791,9 @@ pub fn cabinet_options(game: &GameDef) -> Vec<OptionDef> {
     if game.driver.board_id == BoardId::AtariSystem2 {
         return atari_options(game.driver.dips);
     }
+    if game.driver.board_id == BoardId::PsikyoSh2 {
+        return psikyo_options(game.driver.dips);
+    }
     let mut options = board_options(game.driver.board_id);
     if matches!(
         game.driver.board_id,
@@ -821,6 +838,8 @@ pub fn board_options(board: BoardId) -> Vec<OptionDef> {
                 irem_m52::DIPS_WILLIAMS,
                 irem_m52::DIPS_YARD,
                 irem_m52::DIPS_YARD_VS,
+                irem_m52::DIPS_TRAVERSE,
+                irem_m52::DIPS_SHOT,
             ] {
                 for row in irem_options(banks) {
                     if rows.iter().all(|other| other.key != row.key) {
@@ -846,9 +865,15 @@ pub fn board_options(board: BoardId) -> Vec<OptionDef> {
             }
             rows
         }
-        BoardId::PsikyoSh2 => switch_options(&psikyo_sh2::DIPS, |_| "Psikyo region".into()),
+        BoardId::PsikyoSh2 => {
+            // Both titles of PS5 offer the same values.
+            psikyo_options(&[psikyo_sh2::DIPS, psikyo_sh2::GUNBIRD2_DIPS])
+        }
         BoardId::Zn1Capcom => {
-            switch_options(&zn1_capcom::DIPS, |bit| format!("ZN-1 switch {}", bit + 1))
+            // No source gives a function for the other three.
+            let mut rows = switch_options(&zn1_capcom::DIPS, |_| "ZN-1 test mode".into());
+            rows.retain(|row| row.key == "arcade_zn1_sw2");
+            rows
         }
     }
 }
@@ -858,9 +883,9 @@ fn irem_options(banks: &[DipBank]) -> Vec<OptionDef> {
     let label = |key: &str| match key {
         "mpatrol_lives" | "mpatrol_lives_w" => "Lives",
         "mpatrol_bonus" => "Bonus life",
-        "irem_coinage" => "Coinage",
+        "irem_coinage" | "zippy_coinage" => "Coinage",
         "irem_flip" => "Flip screen",
-        "irem_cabinet" => "Cabinet",
+        "irem_cabinet" | "shot_cabinet" => "Cabinet",
         "irem_coin_mode" => "Coin mode",
         "irem_stop" => "Stop mode",
         "mpatrol_sector" => "Sector selection",
@@ -871,6 +896,13 @@ fn irem_options(banks: &[DipBank]) -> Vec<OptionDef> {
         "yard_level" => "Level selection",
         "yard_continue" => "Continue in Vs. mode",
         "yard_pause" => "Pause of the defence",
+        "zippy_collision" | "shot_collision" => "Fuel lost in a collision",
+        "zippy_fuel" => "Fuel consumption",
+        "zippy_continue" => "Continue",
+        "zippy_speed" | "shot_speed" => "Speed unit",
+        "zippy_title" => "Title",
+        "shot_coin_a" => "Coin A",
+        "shot_coin_b" => "Coin B",
         _ => "Switch 2:4",
     };
     banks
@@ -901,6 +933,18 @@ fn atari_options(banks: &[DipBank]) -> Vec<OptionDef> {
         "paperboy_lives" => "Lives",
         "paperboy_sw2" => "Switch 5/6A:2",
         _ => "Switch 5/6A:1",
+    };
+    banks
+        .iter()
+        .flat_map(|bank| switch_options(bank, |index| label(bank.switches[index].key).into()))
+        .collect()
+}
+
+/// The region pads of a Psikyo SH-2 board, with labels in English.
+fn psikyo_options(banks: &[DipBank]) -> Vec<OptionDef> {
+    let label = |key: &str| match key {
+        "psikyo_region" => "Psikyo PS5 region",
+        _ => "Psikyo region",
     };
     banks
         .iter()

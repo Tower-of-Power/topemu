@@ -12,7 +12,9 @@ use crate::chip::External;
 use crate::decode::{self, Op, flag};
 use crate::play::fast_mem::{FastMemoryBus, SlowOnlyBus};
 use crate::play::native::NativeSlot;
-use crate::play::{CodeMemoryPolicy, MAX_BLOCK_OPS, PAGE_SHIFT, PAGE_SIZE, mode_bits};
+use crate::play::{
+    CodeMemoryPolicy, ENTRY_CLOCKS, MAX_BLOCK_OPS, PAGE_SHIFT, PAGE_SIZE, mode_bits,
+};
 use crate::regs::Registers;
 use crate::timing;
 
@@ -147,6 +149,9 @@ pub struct CompiledBlock {
     pub tail: BlockTail,
     /// Optional provably pure idle-loop pattern at `start_pc`.
     pub idle_pattern: Option<IdlePattern>,
+    /// Core clocks that no pass of this block exceeds: all of its instructions,
+    /// one taken branch and one exception entry.
+    pub(super) worst_cycles: u16,
 }
 
 impl CompiledBlock {
@@ -160,12 +165,30 @@ impl CompiledBlock {
     /// on: its straight-line instructions, and the branch with its delay slot.
     #[must_use]
     pub const fn byte_len(&self) -> u32 {
+        2 * self.instructions()
+    }
+
+    /// Instructions of a pass that leaves none out.
+    #[must_use]
+    pub const fn instructions(&self) -> u32 {
         let tail = if matches!(self.tail, BlockTail::DelayedBranch(_)) {
             2
         } else {
             0
         };
-        2 * (self.len as u32 + tail)
+        self.len as u32 + tail
+    }
+
+    /// The value of [`Self::worst_cycles`] for what the block holds.
+    fn count_worst_cycles(&self) -> u16 {
+        let tail = match self.tail {
+            BlockTail::DelayedBranch(pair) => {
+                u16::from(pair.branch.issue_cycles) + u16::from(pair.slot.issue_cycles)
+            }
+            _ => 0,
+        };
+        let ops = self.ops().iter().map(|dop| u16::from(dop.issue_cycles));
+        ops.sum::<u16>() + tail + 1 + ENTRY_CLOCKS
     }
 }
 
@@ -232,6 +255,7 @@ pub fn compile_block_fast<E: FastMemoryBus + ?Sized, F: CodeMemoryPolicy>(
         ops: [DecodedOp::EMPTY; MAX_BLOCK_OPS],
         tail: BlockTail::Fallthrough,
         idle_pattern: None,
+        worst_cycles: 0,
     };
 
     let mut cur_pc = start_pc;
@@ -352,6 +376,7 @@ pub fn compile_block_fast<E: FastMemoryBus + ?Sized, F: CodeMemoryPolicy>(
     }
 
     block.idle_pattern = analyze_idle_pattern(&block);
+    block.worst_cycles = block.count_worst_cycles();
     (block, fast_fetches)
 }
 
