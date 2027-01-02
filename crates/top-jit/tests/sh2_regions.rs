@@ -13,7 +13,7 @@
 #![allow(clippy::cast_possible_truncation)]
 
 use top_bus::{CycleKind, Size};
-use top_jit::{Access, LineFetch, Sh2Config, Sh2Host, Sh2Regions};
+use top_jit::{Access, LineFetch, NativeCompiler, Sh2Config, Sh2Host, Sh2Regions};
 use top_sh7604::cache::CacheControl;
 use top_sh7604::isa::{Action, IsaHypotheses, Registers};
 
@@ -134,7 +134,7 @@ impl Sh2Host for Memory {
     }
 
     fn fetch_line(&mut self, line: u32, clocks: u32) -> Option<LineFetch> {
-        assert!(clocks > 0 && line & 15 == 0 && line >> 29 == 0);
+        assert!(clocks > 0 && line % 16 == 0 && line >> 29 == 0);
         let (way, clocks) = match self.line {
             Some((current, way)) if current == line => (way, 0),
             _ => self.way(line, clocks - 1)?,
@@ -240,7 +240,7 @@ impl Machine {
         let Some(fetch) = self.memory.fetch_line(pc & !15, clocks) else {
             return (0, false);
         };
-        let at = (pc & 14) as usize;
+        let at = (pc & 0xe) as usize;
         let word = u16::from_be_bytes([fetch.bytes[at], fetch.bytes[at + 1]]);
         let before = self.regs;
         let left = clocks - fetch.clocks - 1;
@@ -320,9 +320,9 @@ fn engines(heat: u32) -> Vec<(&'static str, Sh2Regions)> {
         arena_bytes: 256 * 1024,
     };
     let mut engines = vec![("IR", Sh2Regions::interpreted(config))];
-    match Sh2Regions::new(config) {
-        Ok(native) => engines.push(("host code", native)),
-        Err(error) => println!("only the IR is checked: {error}"),
+    if NativeCompiler::host().is_some() {
+        let native = Sh2Regions::new(config).expect("memory for host code");
+        engines.push(("host code", native));
     }
     engines
 }

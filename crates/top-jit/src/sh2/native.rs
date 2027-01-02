@@ -54,7 +54,8 @@ pub(super) fn execute<H: Sh2Host>(
 /// # Safety
 /// `ctx` is the context that [`execute`] made for the same `H`, and the code that
 /// it runs is waiting for a helper.
-#[allow(unsafe_code)]
+// The pointer came from a `&mut Session`, so it is aligned for one.
+#[allow(unsafe_code, clippy::cast_ptr_alignment)]
 unsafe fn with_session<H: Sh2Host>(
     ctx: *mut BlockContext,
     f: impl FnOnce(&mut Session<'_, H>, &mut u64) -> u64,

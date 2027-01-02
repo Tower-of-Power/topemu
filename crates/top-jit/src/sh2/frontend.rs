@@ -413,7 +413,7 @@ impl<F: FnMut(u32) -> Option<[u8; 16]>> Reader<F> {
             self.lines.insert(line, bytes);
         }
         let bytes = self.lines[&line]?;
-        let at = (pc & 14) as usize;
+        let at = (pc & 0xe) as usize;
         Some(u16::from_be_bytes([bytes[at], bytes[at + 1]]))
     }
 
@@ -482,7 +482,7 @@ impl Region {
         let mut masks: BTreeMap<u32, u128> = BTreeMap::new();
         for step in steps.values() {
             for pc in core::iter::once(step.op.pc).chain(step.slot.map(|slot| slot.pc)) {
-                *masks.entry(line_of(pc)).or_default() |= 0xffff << (112 - 8 * (pc & 14));
+                *masks.entry(line_of(pc)).or_default() |= 0xffff << (112 - 8 * (pc & 0xe));
             }
         }
         let lines = masks
@@ -668,7 +668,7 @@ impl<'a> Lowering<'a> {
         let mut falls = false;
         while let Some(&pc) = self.order.get(at) {
             let labels = self.labels.get(&pc).copied();
-            if !falls || pc & 15 == 0 {
+            if !falls || line_of(pc) == pc {
                 if let Some(labels) = labels {
                     self.int.b.bind_label(labels.far);
                     self.bound.insert(pc);
@@ -717,7 +717,7 @@ impl<'a> Lowering<'a> {
             let follows = self.order.get(first + steps.len()) == Some(&next);
             if matches!(last.op.form, Form::Memory(_) | Form::Branch(_))
                 || !follows
-                || next & 15 == 0
+                || line_of(next) == next
                 || self.labels.contains_key(&next)
             {
                 break (last, follows.then_some(next));
