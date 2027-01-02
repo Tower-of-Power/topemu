@@ -448,6 +448,22 @@ option-arcade-region = Región de Psikyo
 option-arcade-region-japan = Japón
 # Context: The board is set for every other country. Room: 20 characters.
 option-arcade-region-world = Mundial
+# Context: Region pads of a Psikyo SH-2 board with the PCB name PS5, such as Gunbird 2. Not the PlayStation 5. Room: 28 characters.
+option-arcade-psikyo-region = Región de Psikyo PS5
+    .help = Región de la placa en el próximo inicio.
+# Context: The board is set for Japan. Room: 20 characters.
+option-arcade-psikyo-region-japan = Japón
+# Context: The board is set for international version A. Room: 20 characters.
+option-arcade-psikyo-region-international-a = Internacional A
+# Context: The board is set for international version B. Room: 20 characters.
+option-arcade-psikyo-region-international-b = Internacional B
+# Context: Switch 2 of a Capcom ZN-1 board: starts the test menu of its BIOS. Room: 28 characters.
+option-arcade-zn1-sw2 = Modo de prueba ZN-1
+    .help = Abre el menú de prueba de la placa en el próximo inicio.
+# Context: The test menu does not open. Room: 20 characters.
+option-arcade-zn1-sw2-off = Desactivado
+# Context: The test menu opens. Room: 20 characters.
+option-arcade-zn1-sw2-on = Activado
 
 # Context: Arcade DIP switch of an Atari System 2 game. Coins for one credit. Room: 28 characters.
 option-arcade-atarisy2-coinage = Valor de las monedas
@@ -784,5 +800,7 @@ arcade-board-irem-m52 = Irem M52
 arcade-board-atari-system2 = Atari System 2
 # Context: Arcade sidebar hardware name. Keep the product name unchanged. Room: 20 characters.
 arcade-board-psikyo-sh2 = Psikyo SH-2
+# Context: Arcade sidebar hardware name. Keep the product name unchanged. Room: 20 characters.
+arcade-board-zn1-capcom = Capcom ZN-1
 # Context: Message when a saved state does not fit the running Arcade cabinet. $slot is the slot number. Room: a sentence.
 arcade-state-machine-mismatch = La ranura { $slot } no sirve para este mueble. Se guardó con otro conjunto, otros interruptores DIP o una versión anterior de esta placa.

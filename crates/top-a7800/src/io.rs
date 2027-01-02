@@ -146,8 +146,11 @@
 //!     actually emitted for that pixel is not black, i.e. the colour byte is
 //!     not `$00`. Background colour counts. Choice, low: no reference tests the picture at all
 //!     \[1\]\[4\] (U-1843).
-//! 15. **Blanking.** Horizontal and vertical blank, and lines with display
-//!     DMA off, are dark. Outside blank the sensor follows the raster
+//! 15. **Blanking.** Horizontal and vertical blank are dark. Lines with
+//!     display DMA off are not: MARIA shows the background colour there. All
+//!     five gun games draw the screen of a shot that way, with `CTRL` = `$7F`
+//!     and `BACKGRND` = `$0E` or `$0F`, so they need that light. Read from
+//!     the cartridges, high. Outside blank the sensor follows the raster
 //!     position, so it can only be lit once the beam has reached the window.
 //!     Inferred, medium.
 //! 16. **Evaluation point.** The level is evaluated at the exact MARIA clock
@@ -174,7 +177,9 @@
 //! Per-title crosshair offsets carried by `ProSystem` and js7800 databases
 //! (up to ±25 pixels/lines, different per region) \[3\]\[4\] are host
 //! calibration, not hardware. The core applies none; a host may offer
-//! calibration.
+//! calibration. No single window and latency can replace them: the games
+//! share one polling routine and one white screen, and still expect the first
+//! light at lines up to 15 apart (the table is in U-6600).
 //!
 //! ### 4.1 Titles
 //!

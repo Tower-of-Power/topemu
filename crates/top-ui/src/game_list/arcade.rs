@@ -28,6 +28,7 @@ pub(super) fn board(game: &Game) -> Option<&'static str> {
         "naomi" => "arcade-board-naomi",
         "atari_system2" => "arcade-board-atari-system2",
         "psikyo_sh2" => "arcade-board-psikyo-sh2",
+        "zn1_capcom" => "arcade-board-zn1-capcom",
         _ => return None,
     })
 }

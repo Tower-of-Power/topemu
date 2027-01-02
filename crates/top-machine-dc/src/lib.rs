@@ -109,6 +109,15 @@
 //!     hears which lines of the frame buffer the display read, so that the host
 //!     can show them in more detail. Nothing comes back from that.
 //!     (ADR-0096, note of 2026-12-31)
+//! 21. **The boot ROM during the drive's DMA.** The ROM shares the G1 bus with
+//!     the drive, so an access on the bus reads 0 and raises an error
+//!     (`official`, \[1] §2.6.3). An access that a cache holds does not go out
+//!     on the bus (`official`, \[2] §4.3 and §4.4), so a fetch or a read, of up
+//!     to one word, that a cache covers gets the content of the ROM and raises
+//!     nothing. The lines themselves are not modelled: an access that misses on
+//!     the console counts as a hit here (`choice`, `top_sh7750::cache` quirk
+//!     7). The flash ROM keeps the rule of the bus for every access, because
+//!     programs read it once and not in loops (`choice`).
 //!
 //! # Known unknowns
 //!
@@ -122,7 +131,7 @@
 //! 1. Sega Enterprises, *Dreamcast / `Dev.Box` System Architecture*, developer
 //!    documentation, 2 September 1999: §2.6 (DMA), §4.2 (G2 bus), §5.1 (Maple).
 //! 2. Renesas, *SH7750, SH7750S, SH7750R Group User's Manual: Hardware*,
-//!    R01UH0456EJ0702: §10 (clocks), §13 (area settings), appendix C (mode
+//!    R01UH0456EJ0702: §4 (caches), §10 (clocks), §13 (area settings), appendix C (mode
 //!    pins) and appendix J (version registers).
 //! 3. [ADR-0060](../../../docs/adr/0060-dreamcast-family.md).
 
@@ -188,7 +197,7 @@ pub mod graphics {
 
 /// Behaviour of the machine as saved states see it. A change that a state
 /// could notice is a new epoch.
-pub const BEHAVIOUR_EPOCH: u16 = 14;
+pub const BEHAVIOUR_EPOCH: u16 = 15;
 /// Machine tag of saved states (ADR-0060 §3).
 pub const MACHINE_TAG: [u8; 4] = *b"DCST";
 /// Order of events on one tick (ADR-0060 §4). A change is a new revision.
