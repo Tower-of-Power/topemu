@@ -56,7 +56,9 @@ use crate::{
     video::Video,
 };
 use alloc::{boxed::Box, vec::Vec};
-use top_bus::{Access, AsyncIn, Bus, Cycle, CycleKind, CycleStatus, Finish, Received, SampleAt};
+use top_bus::{
+    Access, AsyncIn, Bus, Cycle, CycleKind, CycleStatus, Finish, Hold, Received, SampleAt, Size,
+};
 use top_eeprom_93c46::Eeprom93c56;
 use top_sh7604::{Inputs, ProcessorRequest, ProcessorTime, Scalars};
 use top_state::{MemBlock, pod_struct};
@@ -68,7 +70,8 @@ const NO_AREA: u8 = 4;
 /// More clocks than any access or wait for a grant takes.
 pub(crate) const AHEAD: u64 = 4096;
 
-/// Amount of work done. It never feeds back into the board.
+/// Amount of work done. It never feeds back into the board, and it does not
+/// include the passes of a wait loop that the CPU skipped.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct Counters {
     /// Stops of the event loop, caller cuts included.
@@ -862,6 +865,31 @@ impl Bus<ProcessorTime> for Io {
 
     fn until(&self) -> u64 {
         self.until * LOCAL
+    }
+
+    /// The CPU alone writes the work RAM, apart from its DMAC. The core checks
+    /// that no transfer starts, and one in progress is refused here. Nothing
+    /// writes the ROMs. Everything else can change or count its reads.
+    ///
+    /// The model has no refresh, and the waits of an access depend on its area
+    /// and on the access before it, so equal passes take equal times.
+    fn holds_until(&self, at: u64, addr: u32, _: Size, hold: Hold) -> u64 {
+        let regs = &self.regs;
+        let taken = regs.hold || regs.waiting[DMA] || regs.slots[DMA].is_some();
+        let idle = if regs.read {
+            regs.bsc.idle(regs.area)
+        } else {
+            0
+        };
+        let free = (regs.free + u64::from(idle)) * LOCAL;
+        if taken || free > at || self.trace.is_some() {
+            return 0;
+        }
+        match (addr, hold) {
+            (0x0600_0000..=0x060f_ffff, _)
+            | (0..=0x000f_ffff | 0x0200_0000..=0x020f_ffff, Hold::Read) => u64::MAX,
+            _ => 0,
+        }
     }
 
     fn charge(&mut self, nominal: u16) -> u32 {

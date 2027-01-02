@@ -226,6 +226,7 @@ impl Board {
     pub fn set_balanced(&mut self, on: bool) {
         self.balanced = on;
         self.cpu.set_fast_paths(on);
+        self.cpu.set_wait_skip(on);
     }
 
     #[must_use]
