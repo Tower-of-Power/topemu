@@ -129,7 +129,15 @@ fn arcade(files: &Files<'_>) -> Opened {
     let name = files.console(0).map_or("", |row| row.name.as_str());
     let start = arcade::movie_start(path, files.given.firmware, name)?;
     files.check(set, start.chips_digest(), path);
-    files.machine(start.rebuild(files.movie, files.given.saves)?)
+    files.compare(&mut start.rebuild(files.movie, files.given.saves)?)?;
+    // The cores of some boards stay on one thread, so the one of the runtime
+    // builds the board again.
+    let (movie, saves) = (files.movie.clone(), files.given.saves.map(Path::to_owned));
+    Ok(ReplayMachine(Box::new(move |options| {
+        Runtime::spawn_with(MonotonicClock::default(), None, options, move |_| {
+            start.rebuild(&movie, saves.as_deref())
+        })
+    })))
 }
 
 fn a2600(files: &Files<'_>) -> Opened {
@@ -1087,12 +1095,17 @@ impl<'a> Files<'a> {
         }
     }
 
+    /// The first difference between `session` and the movie's machine.
+    fn compare(&self, session: &mut dyn RuntimeSession) -> Result<(), Box<dyn Error>> {
+        let live = movie::seat_manifest(session, &self.row.system, &[])
+            .ok_or(MovieRefusal::CannotRecord)?;
+        Ok(movie::compare(self.row, &live)?)
+    }
+
     /// The end of every family's function: `session` is the movie's machine,
     /// or the first difference is the error.
     fn machine<S: RuntimeSession + Send + 'static>(&self, mut session: S) -> Opened {
-        let live = movie::seat_manifest(&mut session, &self.row.system, &[])
-            .ok_or(MovieRefusal::CannotRecord)?;
-        movie::compare(self.row, &live)?;
+        self.compare(&mut session)?;
         Ok(ReplayMachine(Box::new(move |options| {
             Runtime::spawn_with(MonotonicClock::default(), None, options, move |_| {
                 Ok(session)
