@@ -1879,16 +1879,25 @@ fn a_stretch_ends_at_what_needs_a_step_of_its_own() {
     assert!(harness.exact().chip.cpu.regs.r[11] > 100);
 }
 
+<<<<<<< HEAD
 /// A delayed branch runs in the stretch with the instruction in its slot, or
 /// with the full path if the slot needs more. Each scene runs next to the
 /// reference loop.
 #[test]
 fn a_delayed_branch_belongs_to_the_stretch() {
     // Slots in RAM and in a device that see the new PR.
+=======
+/// A TLB miss takes the exception of its own instruction, with the ones before
+/// it done: in the middle of a stretch, after an access that the MMU allows, and
+/// in a block of translated memory.
+#[test]
+fn a_tlb_miss_in_the_middle_of_a_block() {
+>>>>>>> t3/5372-ram-window
     let mut scene = linked_scene(&[
         mov_imm(9, 3),
         add_imm(10, 1),
         dt(9),
+<<<<<<< HEAD
         bfs(-4),
         mov_l_store(10, 1),
         mov_reg(1, 5),
@@ -1955,6 +1964,46 @@ fn a_delayed_branch_belongs_to_the_stretch() {
     );
     let harness = check_linked("FPU trap in the slot", &scene);
     assert!(harness.exact().chip.cpu.regs.r[11] > 100);
+=======
+        bf(-4),
+        mov_l_store(10, 1),
+        mov_l_load(5, 3),
+        mov_reg(4, 12),
+        mov_l_load(12, 13), // no entry, until the handler puts R12 right
+        add_reg(13, 3),
+        jsr(7),
+        nop(),
+        bra(-13),
+        nop(),
+    ]);
+    let chip = &mut scene.0;
+    let mmu = &mut chip.on_chip.mmu;
+    let _ = mmu.write(PTEH, 0x0000_1000 | 1);
+    let _ = mmu.write(PTEL, 0x0C00_1000 | PTEL_V | PTEL_D | (0x3 << 5) | (1 << 4));
+    mmu.load();
+    let _ = mmu.write(MMUCR, MMUCR_AT);
+    chip.cpu.regs.r[4] = 0x0000_6000;
+    chip.cpu.regs.r[5] = 0x0000_1000;
+    chip.cpu.regs.r[7] = CALLED + 0x20;
+    chip.cpu.regs.r[14] = P1_RAM + 0x5000;
+    scene.1.write_ram_words(
+        CALLED + 0x20,
+        &[
+            add_imm(10, 2),
+            mov_reg(4, 12),
+            mov_l_load(12, 13),
+            add_reg(13, 3),
+            rts(),
+            nop(),
+        ],
+    );
+    scene
+        .1
+        .write_ram_words(0x3400, &[mov_reg(14, 12), add_imm(11, 1), rte(), nop()]);
+    let harness = check_linked("TLB miss", &scene);
+    assert!(harness.exact().chip.cpu.regs.r[11] > 100);
+    assert_eq!(harness.exact().chip.cpu.expevt, 0x040);
+>>>>>>> t3/5372-ram-window
 }
 
 /// Runs `steps` steps of linked blocks with a whole budget each. `seen` gets
