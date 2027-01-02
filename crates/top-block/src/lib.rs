@@ -50,8 +50,8 @@ pub mod scheduler;
 
 pub use budget::{BlockBudget, BlockExit, BlockStepOutcome, BudgetError, FallbackReason};
 pub use invalidation::{
-    BlockCache, CacheStats, CodePageTracker, EvictionPolicy, InvalidationEpoch, InvalidationResult,
-    PageSpan,
+    BlockCache, BlockSlot, CacheStats, CodePageTracker, EvictionPolicy, InvalidationEpoch,
+    InvalidationResult, PageSpan,
 };
 pub use key::BlockKey;
 pub use lockstep::{

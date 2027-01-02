@@ -24,10 +24,14 @@
 //!    lookup with the same address bits found, and takes it only if that slot
 //!    still holds exactly this key. The ordered index answers otherwise. So
 //!    removing a block needs no change to the hints, and they change neither
-//!    the result nor the eviction order. [`BlockCache::get_recent`] asks the
+//!    the result nor the eviction order. [`BlockCache::find_recent`] asks the
 //!    hint alone. What it gives is exact, and what it does not give can still be
 //!    in the cache.
-//! 6. **Transient only.** Nothing in this module enters `top-state` or
+//! 6. **A slot can be held.** A [`BlockSlot`] names the block that a lookup
+//!    found, so its owner can read the block in place while it does other work.
+//!    Until the next [`BlockCache::insert`] it gives that block or, once the
+//!    block has left the cache, nothing.
+//! 7. **Transient only.** Nothing in this module enters `top-state` or
 //!    savestate hashes.
 //!
 //! # References
@@ -438,6 +442,11 @@ const NO_SLOT: usize = usize::MAX;
 /// block that fits in the cache.
 const MAX_HINTS: usize = 1 << 14;
 
+/// Place of a block in its [`BlockCache`] (invariant 6). Only the cache that
+/// gave it can read it, and only until the next [`BlockCache::insert`].
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct BlockSlot(usize);
+
 #[derive(Clone, Debug)]
 struct CacheEntry<V> {
     key: BlockKey,
@@ -568,6 +577,33 @@ impl<V> BlockCache<V> {
         self.slots[slot].as_ref().map(|entry| &entry.value)
     }
 
+    /// Where the block of `key` is, without updating LRU recency or hit/miss
+    /// stats.
+    #[must_use]
+    pub fn slot(&self, key: &BlockKey) -> Option<BlockSlot> {
+        self.slot_of(key).map(BlockSlot)
+    }
+
+    /// Like [`Self::get`], but gives the place of the block.
+    pub fn find(&mut self, key: &BlockKey) -> Option<BlockSlot> {
+        self.use_slot(key).map(BlockSlot)
+    }
+
+    /// The block in `slot` with its key, or `None` if it has left the cache.
+    /// Not a use.
+    #[inline]
+    #[must_use]
+    pub fn entry(&self, slot: BlockSlot) -> Option<(&BlockKey, &V)> {
+        let entry = self.slots.get(slot.0)?.as_ref()?;
+        Some((&entry.key, &entry.value))
+    }
+
+    /// Mutable version of [`Self::entry`], without the key.
+    pub fn value_mut(&mut self, slot: BlockSlot) -> Option<&mut V> {
+        let entry = self.slots.get_mut(slot.0)?.as_mut()?;
+        Some(&mut entry.value)
+    }
+
     /// Looks up the block for an address, a mode and an address space without
     /// its epoch, and counts a find as a use. It tries only the slot of the last
     /// lookup with the same address bits, so `None` can also mean that the block
@@ -577,22 +613,14 @@ impl<V> BlockCache<V> {
     /// blocks that it makes stale. So what is in the cache is valid, as long as
     /// its owner changes the tracker through these methods only.
     #[inline]
-    pub fn get_recent(&mut self, pc: u64, mode: u32, asid: u16) -> Option<(&BlockKey, &V)> {
+    pub fn find_recent(&mut self, pc: u64, mode: u32, asid: u16) -> Option<BlockSlot> {
         let slot = self.hints[self.hint_index(pc)] as usize;
         let entry = self.slots.get(slot)?.as_ref()?;
         if !entry.key.matches_context(pc, mode, asid) {
             return None;
         }
         self.count_use(slot);
-        self.slots[slot]
-            .as_ref()
-            .map(|entry| (&entry.key, &entry.value))
-    }
-
-    /// Mutable version of [`Self::peek`].
-    pub fn peek_mut(&mut self, key: &BlockKey) -> Option<&mut V> {
-        let slot = self.slot_of(key)?;
-        self.slots[slot].as_mut().map(|entry| &mut entry.value)
+        Some(BlockSlot(slot))
     }
 
     /// Mutable version of [`Self::get`].
@@ -999,6 +1027,17 @@ mod tests {
         assert_eq!(lru.verify_internal_consistency(), Ok(()));
     }
 
+    /// What [`BlockCache::find_recent`] finds.
+    fn find_recent<V>(
+        cache: &mut BlockCache<V>,
+        pc: u64,
+        mode: u32,
+        asid: u16,
+    ) -> Option<(&BlockKey, &V)> {
+        let slot = cache.find_recent(pc, mode, asid)?;
+        cache.entry(slot)
+    }
+
     /// A cache as a plain list in eviction order, oldest first.
     struct ListCache {
         capacity: usize,
@@ -1089,7 +1128,7 @@ mod tests {
                         }
                     }
                     // It may be the block of the other epoch.
-                    if let Some((&key, &value)) = cache.get_recent(pc, mode, asid) {
+                    if let Some((&key, &value)) = find_recent(&mut cache, pc, mode, asid) {
                         assert!(key.matches_context(pc, mode, asid), "step {step}");
                         assert_eq!(list.get(key), Some(value), "step {step}");
                         recent += 1;
@@ -1132,28 +1171,28 @@ mod tests {
         };
 
         let key = add(&mut cache, &tracker, pc, 1);
-        assert_eq!(cache.get_recent(pc, mode, asid), Some((&key, &1)));
-        assert_eq!(cache.get_recent(pc, mode + 1, asid), None);
-        assert_eq!(cache.get_recent(pc, mode, asid + 1), None);
-        assert_eq!(cache.get_recent(pc + 2, mode, asid), None);
+        assert_eq!(find_recent(&mut cache, pc, mode, asid), Some((&key, &1)));
+        assert_eq!(find_recent(&mut cache, pc, mode + 1, asid), None);
+        assert_eq!(find_recent(&mut cache, pc, mode, asid + 1), None);
+        assert_eq!(find_recent(&mut cache, pc + 2, mode, asid), None);
 
         // A find is a use, so the other block is the one that has to go.
         let other = add(&mut cache, &tracker, 0x2000, 2);
-        assert!(cache.get_recent(pc, mode, asid).is_some());
+        assert!(find_recent(&mut cache, pc, mode, asid).is_some());
         let _ = add(&mut cache, &tracker, 0x3000, 3);
         assert_eq!(cache.peek(&other), None);
 
         // Each way to make a block stale takes it out.
         assert_eq!(cache.invalidate_write(&mut tracker, pc, 2), 1);
-        assert_eq!(cache.get_recent(pc, mode, asid), None);
+        assert_eq!(find_recent(&mut cache, pc, mode, asid), None);
         let fresh = add(&mut cache, &tracker, pc, 4);
         assert_ne!(fresh, key);
-        assert_eq!(cache.get_recent(pc, mode, asid), Some((&fresh, &4)));
+        assert_eq!(find_recent(&mut cache, pc, mode, asid), Some((&fresh, &4)));
         assert!(cache.invalidate_asid(&mut tracker, asid) > 0);
-        assert_eq!(cache.get_recent(pc, mode, asid), None);
+        assert_eq!(find_recent(&mut cache, pc, mode, asid), None);
         let _ = add(&mut cache, &tracker, pc, 5);
         cache.clear();
-        assert_eq!(cache.get_recent(pc, mode, asid), None);
+        assert_eq!(find_recent(&mut cache, pc, mode, asid), None);
 
         // Another block took the hint: still in the cache, but not found here.
         let key = add(&mut cache, &tracker, pc, 6);
@@ -1163,8 +1202,36 @@ mod tests {
             .find(|&pc| cache.hint_index(pc) == place)
             .unwrap();
         let _ = add(&mut cache, &tracker, rival, 7);
-        assert_eq!(cache.get_recent(pc, mode, asid), None);
+        assert_eq!(find_recent(&mut cache, pc, mode, asid), None);
         assert_eq!(cache.peek(&key), Some(&6));
+    }
+
+    #[test]
+    fn a_slot_gives_its_block_until_the_block_leaves() {
+        let mut tracker = CodePageTracker::new(10);
+        let mut cache = BlockCache::new(2, EvictionPolicy::Lru);
+        let first = tracker.key_for(0x1000, 0, 0);
+        let second = tracker.key_for(0x2000, 0, 0);
+        let _ = cache.insert(first, PageSpan::single(4), 1_u32);
+        let _ = cache.insert(second, PageSpan::single(8), 2);
+
+        let slot = cache.slot(&first).unwrap();
+        assert_eq!(cache.entry(slot), Some((&first, &1)));
+        assert_eq!(cache.stats().hits, 0);
+        *cache.value_mut(slot).unwrap() = 3;
+        assert_eq!(cache.find(&first), Some(slot));
+        assert_eq!(cache.stats().hits, 1);
+        assert_eq!(cache.entry(slot), Some((&first, &3)));
+
+        // A block that leaves takes only its own slot with it.
+        let other = cache.slot(&second).unwrap();
+        assert_eq!(cache.invalidate_write(&mut tracker, 0x1000, 2), 1);
+        assert_eq!(cache.entry(slot), None);
+        assert_eq!(cache.value_mut(slot), None);
+        assert_eq!(cache.slot(&first), None);
+        assert_eq!(cache.entry(other), Some((&second, &2)));
+        cache.clear();
+        assert_eq!(cache.entry(other), None);
     }
 
     #[test]
