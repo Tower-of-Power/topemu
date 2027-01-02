@@ -312,6 +312,10 @@ impl Console {
 
     /// Does what a free poll needs (crate note 2). Returns false, with nothing
     /// done, for any other read.
+    //
+    // Out of line, so that a read of memory does not save the registers that
+    // only this needs.
+    #[inline(never)]
     fn poll(&mut self, address: u32) -> bool {
         let free = self.free_polls()
             && match map::decode(address) {
@@ -345,6 +349,20 @@ impl Console {
             self.schedule.raster += pixels * pixel;
         }
         advanced
+    }
+
+    /// What the boot ROM holds for an access that a cache covers (crate note
+    /// 21). A 64-bit `FMOV` comes here as two longwords. `None` for any other
+    /// memory.
+    ///
+    /// Nearly every fetch and most reads come here and end in RAM, so the
+    /// only question is whether the address is in the ROM. It has no mirror.
+    fn cached_rom<const N: usize>(&self, address: u32) -> Option<[u8; N]> {
+        let at = address & map::PHYSICAL_MASK;
+        if at >= map::BOOT_ROM_LEN {
+            return None;
+        }
+        self.memory.boot.get(at as usize..)?.first_chunk().copied()
     }
 
     /// The render that `STARTRENDER` asked for (crate quirk 6). The board gets
@@ -423,6 +441,31 @@ impl External for Console {
     fn read32(&mut self, address: u32) -> u32 {
         self.reach_word(address);
         self.board.read32(address, &mut self.memory.lend())
+    }
+
+    fn fetch_cached16(&mut self, address: u32) -> u16 {
+        self.read_cached16(address)
+    }
+
+    fn read_cached8(&mut self, address: u32) -> u8 {
+        match self.cached_rom(address) {
+            Some(bytes) => u8::from_le_bytes(bytes),
+            None => self.read8(address),
+        }
+    }
+
+    fn read_cached16(&mut self, address: u32) -> u16 {
+        match self.cached_rom(address) {
+            Some(bytes) => u16::from_le_bytes(bytes),
+            None => self.read16(address),
+        }
+    }
+
+    fn read_cached32(&mut self, address: u32) -> u32 {
+        match self.cached_rom(address) {
+            Some(bytes) => u32::from_le_bytes(bytes),
+            None => self.read32(address),
+        }
     }
 
     fn read_burst(&mut self, address: u32) -> [u8; BURST] {

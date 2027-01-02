@@ -660,7 +660,7 @@ fn stock_video() {
             Model::Ngp,
             "ngp.bin",
             "470781ddb614d4eca11e5a3d8a97be0e04314af6",
-            0x2471_176b_9d1c_f601,
+            0x30a2_5e88_dcf6_df67,
         ),
         (
             Model::Ngpc,

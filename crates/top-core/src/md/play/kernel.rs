@@ -83,6 +83,7 @@ pub(super) struct Facts {
     work_refresh: bool,
     pub lookahead: u64,
     pub declined: u8,
+    pub undo: super::ahead::Undo,
     #[cfg(any(test, feature = "calendar-verify"))]
     pub effect_horizon: u64,
 }
@@ -172,6 +173,7 @@ impl Facts {
             work_refresh: board.config.work_refresh.is_some(),
             lookahead,
             declined: 0,
+            undo: super::ahead::Undo::default(),
             #[cfg(any(test, feature = "calendar-verify"))]
             effect_horizon: lookahead,
         }
@@ -432,7 +434,7 @@ impl Facts {
     }
     #[inline]
     fn complete<const N: usize, const SLOT: usize>(
-        &self,
+        &mut self,
         board: &mut BoardState<N>,
         req: &CycleReq,
         route: Route,
@@ -440,6 +442,7 @@ impl Facts {
         if SLOT == 1 {
             let index = req.addr as usize & 0x1fff;
             return if req.kind.is_write() {
+                self.undo.note(index, board.sound.bytes()[index]);
                 let ok = board.sound.set(index, req.data.to_le_bytes()[0]);
                 debug_assert!(ok);
                 0
@@ -500,7 +503,7 @@ impl Facts {
     #[allow(clippy::inline_always)] // Keep the closed bus kernel inline with both Play runners linked.
     #[inline(always)]
     pub fn finish<const N: usize, const SLOT: usize>(
-        &self,
+        &mut self,
         board: &mut BoardState<N>,
         master: u8,
         seq: u32,

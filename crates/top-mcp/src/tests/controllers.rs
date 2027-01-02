@@ -8,7 +8,7 @@ use serde_json::json;
 use top_core::{
     a8,
     a2600::{self, Controller},
-    a5200, cartridge, coleco, intv, odyssey2, psx,
+    a5200, a7800, cartridge, coleco, intv, odyssey2, psx,
 };
 use top_host_api::{
     AudioSink, CoreSession, DeviceInput, DevicePath, DomainId, Effect, EffectSink, ExecutionPhase,
@@ -16,8 +16,8 @@ use top_host_api::{
     StateContext, StateSource, StopReason, TapeStatus, Time, VideoOut,
 };
 use top_session::{
-    A8Session, A2600Session, A2600Settings, A5200Seed, A5200Session, ColecoSession, IntvSession,
-    Odyssey2Session, PsxSession,
+    A8Session, A2600Session, A2600Settings, A5200Seed, A5200Session, A7800Session, ColecoSession,
+    IntvSession, Odyssey2Session, PsxSession,
     a8::{A8Boot, A8FirmwareOrigin},
     coleco::ColecoBoot,
     intv::IntvBoot,
@@ -118,7 +118,7 @@ impl<C: CoreSession> Machine for Board<C> {
         (self.clock)(&self.core.borrow())
     }
 
-    fn a2600_gun(&self, port: u32) -> Option<[u16; 2]> {
+    fn xg1_window(&self, port: u32) -> Option<[u16; 2]> {
         self.gun
             .and_then(|(at, picture)| (at == port).then_some(picture))
     }
@@ -362,6 +362,19 @@ fn light_gun(record: Record) -> Box<dyn Machine> {
     })
 }
 
+/// An Atari 7800 with a light gun in the left jack.
+fn light_gun_7800(record: Record) -> Box<dyn Machine> {
+    let mut config = a7800::Config::default();
+    config.cartridge.controllers[0] = cartridge::a7800::Controller::LightGun;
+    Box::new(Board {
+        system: "Atari 7800",
+        core: RefCell::new(A7800Session::dma_fixture(config, INSTANCE).unwrap()),
+        clock: A7800Session::cut,
+        record,
+        gun: Some((0, [16, 243])),
+    })
+}
+
 fn atari_2600(controllers: [Controller; 2]) -> A2600Session {
     let config = a2600::Config {
         controllers,
@@ -395,6 +408,7 @@ impl Opener for Host {
                 self.board("Atari 2600", core, A2600Session::cut)
             }
             "a26-gun" => light_gun(self.0.clone()),
+            "a78-gun" => light_gun_7800(self.0.clone()),
             "a26-paddles" => self.atari_2600([Controller::Paddles, Controller::Joystick]),
             "a26-driving" => self.atari_2600([Controller::Driving; 2]),
             "a26-keypads" => self.atari_2600([Controller::Keypad; 2]),
@@ -737,6 +751,37 @@ fn atari_2600_light_gun_aims_at_a_pixel_of_the_picture() {
     assert_eq!(last(), sample(0, 0, true, 1));
     // The stick in the other jack has no place.
     assert!(set(json!({"port":0,"axes":{"x":0,"y":0}})).is_err());
+}
+
+/// The 7800 takes the places of the 2600: 160 columns, also for a MARIA picture.
+#[test]
+fn atari_7800_light_gun_aims_at_a_pixel_of_the_picture() {
+    let (mut server, record) = open("a78-gun");
+    let mut set = |input: serde_json::Value| call(&mut server, "input.set", input);
+    let last = || record.borrow().events.last().cloned();
+    let sample = |x, y, offscreen, buttons| {
+        let input = GunInput {
+            x,
+            y,
+            offscreen,
+            buttons,
+        };
+        Some(HostEventKind::Gun {
+            port: 0,
+            secondary: false,
+            input,
+        })
+    };
+
+    set(json!({"buttons":["b"],"axes":{"x":159,"y":242}})).unwrap();
+    assert_eq!(last(), sample(159, 258, false, 1));
+    for refused in [json!({"x":160,"y":0}), json!({"x":0,"y":243})] {
+        assert!(set(json!({"axes":refused})).is_err());
+    }
+    assert!(set(json!({"buttons":["left"]})).is_err());
+    assert_eq!(last(), sample(159, 258, false, 1));
+    set(json!({"buttons":["b"]})).unwrap();
+    assert_eq!(last(), sample(0, 0, true, 1));
 }
 
 /// A libretro core that declares 160 x 200 pixels and shows 320 x 200.

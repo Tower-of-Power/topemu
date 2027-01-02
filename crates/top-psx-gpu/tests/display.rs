@@ -36,7 +36,7 @@ fn a_15_bit_part_moves_up_by_three() {
     memory.set(3 * WIDTH, 0x7fff);
     let gpu = gpu(&[0x0500_0000 | start]);
     let display = gpu.display();
-    assert_eq!(display.memory_line(0, true), 3);
+    assert_eq!(display.memory_line(&memory, 0, true), 3);
     let mut shown = [[0; 3]; 5];
     display.colours(&memory, 3, &mut shown, |colour| colour);
     assert_eq!(
@@ -66,17 +66,18 @@ fn a_24_bit_dot_is_three_bytes() {
 
 #[test]
 fn rows_pick_lines_of_memory() {
+    let memory = memory();
     let start = 0x0500_0000 | 0x1ff << 10;
     let plain = gpu(&[start, 0x0800_0001]);
-    assert_eq!(plain.display().memory_line(0, true), HEIGHT - 1);
-    assert_eq!(plain.display().memory_line(1, true), 0);
+    assert_eq!(plain.display().memory_line(&memory, 0, true), HEIGHT - 1);
+    assert_eq!(plain.display().memory_line(&memory, 1, true), 0);
     // 480 lines count with interlace only.
     for mode in [0x0800_0005, 0x0800_0021] {
         assert!(!gpu(&[mode]).display().shows_half_the_lines());
     }
     let both = gpu(&[0x0500_0000, 0x0800_0025]);
-    assert_eq!(both.display().memory_line(7, false), 14);
-    assert_eq!(both.display().memory_line(7, true), 15);
+    assert_eq!(both.display().memory_line(&memory, 7, false), 14);
+    assert_eq!(both.display().memory_line(&memory, 7, true), 15);
 }
 
 /// The document rounds the width to a multiple of four.

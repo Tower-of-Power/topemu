@@ -3,9 +3,9 @@
 //! their contents.
 
 use crate::{
-    Board, HEIGHT, Hardware, RegionError, Regions, WIDTH, bus, m52, sound,
-    sound::{Layout, MAX_COUNT, SoundBoard},
-    sound_cycles,
+    Art, Board, Hardware, RegionError, Regions, Video, bus, m52, m57, m58, map, sound,
+    sound::{MAX_COUNT, SoundBoard},
+    sound_cycles, travrusa,
 };
 use core::num::NonZeroU32;
 use top_bus::Transaction;
@@ -43,9 +43,28 @@ pub struct Config {
     dips: [u8; 2],
     #[id(3)]
     cpu_version: u16,
-    /// Video board fitted. 0 is the M52.
+    /// Video board fitted, in the order of [`Video`].
     #[id(4)]
     video: u8,
+}
+
+impl Config {
+    /// # Errors
+    /// Refuses a number that no video board has.
+    pub fn fitted(&self) -> Result<Video, StateError> {
+        [
+            Video::M52,
+            Video::M58,
+            Video::Traverse,
+            Video::ShotRider,
+            Video::ShotRiderBootleg,
+            Video::M57,
+            Video::Alpha,
+        ]
+        .into_iter()
+        .find(|&video| video as u8 == self.video)
+        .ok_or(StateError::Identity)
+    }
 }
 
 #[derive(Clone, Copy, Pod)]
@@ -59,9 +78,9 @@ pub(crate) struct Registers {
     /// INT of the Z80, from vertical blanking to the acknowledge cycle.
     #[id(4)]
     pub irq: bool,
-    /// See the indices in [`m52`].
+    /// See the indices in [`m52`], [`m58`], [`travrusa`] and [`map`].
     #[id(5)]
-    pub video: [u8; m52::REGISTERS],
+    pub video: [u8; map::REGISTERS],
 }
 
 impl Registers {
@@ -71,7 +90,7 @@ impl Registers {
             bus: Transaction::default(),
             contacts: [0; 3],
             irq: false,
-            video: [0; m52::REGISTERS],
+            video: [0; map::REGISTERS],
         }
     }
 }
@@ -143,19 +162,25 @@ impl Scalars {
 }
 
 impl Board {
-    /// Build a Moon Patrol board from its sockets and the levels of the two
-    /// DIP switches.
+    /// Build a board from its sockets and the levels of the two DIP switches.
     ///
     /// # Errors
     /// Names the first region without the length given in [`Regions`].
-    pub fn new(regions: Regions, dips: [u8; 2]) -> Result<Self, RegionError> {
-        if regions.main.len() != 0x4000 {
+    pub fn new(video: Video, regions: Regions, dips: [u8; 2]) -> Result<Self, RegionError> {
+        let sizes = video.memory();
+        if regions.main.len() != sizes.program {
             return Err(RegionError::Main);
         }
         if regions.sound.len() != sound::ROM_SIZE {
             return Err(RegionError::Sound);
         }
-        let art = m52::Art::new(&regions)?;
+        let art = match video {
+            Video::M52 | Video::Alpha => Art::M52(m52::Art::new(video, &regions)?),
+            Video::M57 => Art::M57(m57::Art::new(&regions)?),
+            Video::M58 => Art::M58(m58::Art::new(&regions)?),
+            _ => Art::Travrusa(travrusa::Art::new(video, &regions)?),
+        };
+        let screen = video.screen();
         let config = Config {
             hashes: [
                 &regions.main,
@@ -168,28 +193,30 @@ impl Board {
             .map(|socket| xxh64(0, socket)),
             dips,
             cpu_version: Z80::VERSION,
-            video: 0,
+            video: video as u8,
         };
         Ok(Self {
             config,
             hw: Hardware {
+                video,
                 main: regions.main,
                 dips,
+                tied: [0; 3],
                 regs: Registers::cold(),
-                work: memory(1, m52::WORK_RAM),
-                text: memory(2, m52::TEXT_RAM),
-                sprites: memory(3, m52::SPRITE_RAM),
+                work: memory(1, sizes.work),
+                text: memory(2, sizes.text),
+                sprites: memory(3, sizes.sprites),
             },
             cpu: Z80::power_on(CPU, 0),
-            sound: SoundBoard::new(Layout::Small),
+            sound: SoundBoard::new(video.sound()),
             sound_rom: regions.sound,
             art,
-            frame: memory(4, WIDTH * HEIGHT * 3),
+            frame: memory(4, screen.width * screen.height * 3),
         })
     }
 
-    /// Reset line. Oscillator phases, contacts, RAM and the text scroll
-    /// remain.
+    /// Reset line. Oscillator phases, contacts, RAM and the scroll of the M52
+    /// text, of the M58 field and of the road remain.
     pub fn reset(&mut self) {
         let old = self.hw.regs;
         let mut regs = Registers {
@@ -197,9 +224,16 @@ impl Board {
             contacts: old.contacts,
             ..Registers::cold()
         };
-        regs.video[m52::SCROLL] = old.video[m52::SCROLL];
+        let kept = match self.hw.video {
+            Video::M52 | Video::Alpha => m52::SCROLL..m52::SCROLL + 1,
+            // Its offsets are in RAM.
+            Video::M57 => 0..0,
+            Video::M58 => m58::X_LOW..m58::PANEL_OFF + 1,
+            _ => travrusa::X_LOW..travrusa::X_HIGH + 1,
+        };
+        regs.video[kept.clone()].copy_from_slice(&old.video[kept]);
         self.hw.regs = regs;
-        self.cpu = Z80::power_on(CPU, old.tick.div_ceil(2));
+        self.cpu = Z80::power_on(CPU, self.hw.video.clock(old.tick));
         self.sound.reset();
     }
 
@@ -233,7 +267,7 @@ impl Stateful for Board {
     fn load_scalars(&mut self, src: &Scalars) {
         self.hw.regs = src.regs;
         self.cpu.load_scalars(&src.cpu);
-        self.sound = SoundBoard::from_snapshot(Layout::Small, &src.sound)
+        self.sound = SoundBoard::from_snapshot(self.hw.video.sound(), &src.sound)
             .expect("validated sound board state");
     }
 
@@ -242,11 +276,12 @@ impl Stateful for Board {
             return Err(StateError::Identity);
         }
         let regs = &src.regs;
-        let clock = regs.tick.div_ceil(2);
-        let sound = SoundBoard::from_snapshot(Layout::Small, &src.sound)?;
+        let video = cfg.fitted()?;
+        let clock = video.clock(regs.tick);
+        let sound = SoundBoard::from_snapshot(video.sound(), &src.sound)?;
         if regs.tick >= MAX_COUNT
             || sound.cycles() != sound_cycles(regs.tick)
-            || regs.video[m52::FLIP] > 1
+            || regs.video[map::FLIP] > 1
             || !bus::valid(&regs.bus, clock)
         {
             return Err(StateError::InvalidScalar);

@@ -16,6 +16,9 @@
 //!   `FPSCR.FR`, `FPSCR.DN`, `FPSCR.RM`, `MMUCR.AT`, `MMUCR.SV`, and
 //!   `MMUCR.SQMD` into `mode` and `PTEH.ASID` into `asid` (for translated
 //!   `P0`/`P3` blocks; `0` when physical or MMU off).
+//! - **Runs of linked blocks:** with [`Sh4FastBlockExecutor::linked`] one step
+//!   of the driver runs block after block, without the board between them. See
+//!   "Linked blocks" below.
 //! - **Surgical invalidation (`PERF-03`):** Writes to external memory, store
 //!   queue `PREF` bursts, DMA writes, `OCBI`/`OCBP`/`OCBWB`/`ICBI` cache
 //!   maintenance, `CCR.ICI`, `LDTLB`, `MMUCR.TI`, and TLB memory-mapped array
@@ -44,6 +47,48 @@
 //!   used for a block that is not in the cache, and a backend that fails is
 //!   removed and reported with its reason ([`NativeStatus::Failed`]).
 //!   [`native`] has the contract and its guards.
+//!
+//! # Linked blocks
+//!
+//! Between two blocks a board finds out whether an event is due, an interrupt
+//! can enter or a device has work. After most blocks none of that can have
+//! changed, so a board can ask for a run: the executor goes from a block to the
+//! one at the new PC by itself. The result is that of the same blocks one by
+//! one. It is a board's choice, because only the board knows what else it does
+//! between two blocks, and [`Sh4PlayConfig::linked_blocks`] switches it off.
+//!
+//! A run ends, and the driver goes on from there, when one of these is true:
+//!
+//! 1. The block ended with a device access, an exception or a fallback. That
+//!    includes every access to a register of the chip: `CCR`, `MMUCR`, `PTEH`,
+//!    the interrupt controller, the timers and the UBC.
+//! 2. [`FastMemoryBus::needs_board`] says so.
+//! 3. `SR.MD`, `RB`, `BL`, `FD` or `IMASK` is not what it was at the start of
+//!    the run. An interrupt that had to wait can enter now.
+//! 4. The next PC goes through the MMU, or its memory holds no code at this
+//!    moment ([`CodeMemoryPolicy::is_executable`]).
+//! 5. The next block is not where the cache found it last, or is an idle loop.
+//!    The driver looks it up, compiles it, or skips the turns of the loop.
+//! 6. The longest possible pass of the next block does not fit in what is left
+//!    of the budget, in cycles or in instructions. So no block of a run stops
+//!    for the budget where it would not have stopped alone.
+//!
+//! No link is stored. The cache finds the next block by all that a lookup
+//! depends on, and each part of it has one of two guards:
+//!
+//! - In the key: the PC with its segment, so P0, P1 and P2 have different
+//!   blocks; and `mode`, with `SR.MD`, `RB`, `BL` and `FD`, all of `FPSCR` that
+//!   changes an instruction, and `MMUCR.AT`, `SV` and `SQMD`. A run follows
+//!   `FPSCR` from block to block and ends before any of the others changes.
+//! - By removal: a write to code, `ICBI`, `CCR.ICI`, `LDTLB` and `MMUCR.TI`
+//!   take the blocks out of the cache, and what is not in it is not found.
+//!
+//! `CCR.ICE` and `OCE` are in neither. Blocks come from memory and not from the
+//! instruction cache, and a data access looks at `CCR` each time.
+//!
+//! Each block of a run gives its accesses the clock that it would give them
+//! alone: the cycles of the run before it count. Statistics are added once per
+//! run, and no savestate holds them.
 //!
 //! # Savestate and determinism invariants (ADR-0095 §3.4)
 //!
@@ -97,6 +142,9 @@ pub const PAGE_SIZE: u32 = 1 << PAGE_SHIFT;
 
 /// Maximum pre-decoded instructions in a single [`CompiledBlock`].
 pub const MAX_BLOCK_OPS: usize = 32;
+
+/// Core clocks of an exception or interrupt entry (mirrors `cpu::ENTRY_CLOCKS`).
+const ENTRY_CLOCKS: u16 = 7;
 
 /// SH-4 instruction/operand cache line width in bytes (32 bytes).
 pub const CACHE_LINE_BYTES: u32 = 32;
@@ -302,6 +350,7 @@ impl CodeMemoryPolicy for AllRamCodeMemory {
 
 /// Runtime configuration for [`Sh4PlayEngine`] (transient, never serialised).
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[allow(clippy::struct_excessive_bools)] // Independent switches.
 pub struct Sh4PlayConfig {
     /// Master off-switch for the Play fast path (`FAST-PATHS.md` rule 4).
     /// When `false`, every step delegates immediately to Exact.
@@ -321,6 +370,9 @@ pub struct Sh4PlayConfig {
     /// Runs blocks as host code when the engine has a backend
     /// ([`Sh4PlayEngine::set_native_blocks`]). Off by default.
     pub native: bool,
+    /// Lets a board that asks for it run blocks without a stop between them
+    /// (module header, "Linked blocks").
+    pub linked_blocks: bool,
 }
 
 impl Sh4PlayConfig {
@@ -338,6 +390,7 @@ impl Sh4PlayConfig {
             allow_idle_collapse: true,
             fast_memory: FastMemoryConfig::new(),
             native: false,
+            linked_blocks: true,
         }
     }
 
@@ -398,6 +451,13 @@ impl Sh4PlayConfig {
     #[must_use]
     pub const fn with_native(mut self, native: bool) -> Self {
         self.native = native;
+        self
+    }
+
+    /// Switches runs of linked blocks on or off.
+    #[must_use]
+    pub const fn with_linked_blocks(mut self, linked: bool) -> Self {
+        self.linked_blocks = linked;
         self
     }
 }

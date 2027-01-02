@@ -174,7 +174,7 @@ pub struct NgpBackground {
     /// Bits 2:0: shade on K1GE, background-palette index on K2GE.
     pub index: u8,
     /// The background colour shows beneath transparent layers: control `10` as documented,
-    /// and `00` as the reference model treats it.
+    /// and `00` on K2GE only. Otherwise shade 0 or RGB zero shows.
     pub enabled: bool,
 }
 
@@ -368,7 +368,7 @@ impl NgpVideoView {
             background: NgpBackground {
                 control: background >> 6,
                 index: background & 7,
-                enabled: matches!(background >> 6, 0 | 2),
+                enabled: background >> 6 == 2 || color && background >> 6 == 0,
             },
             sprite_offset: [
                 byte(aperture, SPRITE_OFFSET),

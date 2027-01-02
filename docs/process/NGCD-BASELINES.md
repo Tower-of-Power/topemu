@@ -66,12 +66,14 @@ Each fixture records five values. The three `file` pins live together in
 | `ram` | The five RAM banks |
 
 The File pins in `baseline_file_digests` and `ngcd_file_digest` cover NGCD
-behaviour epoch 13. Epoch 12 introduced replicated palette byte writes
+behaviour epoch 14. Epoch 12 introduced replicated palette byte writes
 (#269). Epoch 13 saves the timer-stop latch in the shared LSPC v2 chunk
 (#975). The trace, video, PCM and RAM pins stayed the same across the
 File refresh (#1263). CDZ alone advances to epoch 14 for the data Resume
-phase (#5165). The File fixtures use front and early top boards, so their
-pins remain at epoch 13. The four-profile identity witness covers both epochs.
+phase (#5165). The start of every data stream then changed on all boards
+(#5463): epoch 14, and 15 on the CDZ. The File fixtures use front and early
+top boards, so their pins are at epoch 14. The four-profile identity witness
+covers both epochs.
 
 The `file` digest also moves with any savestate identity bump (chunk version,
 schema digest, behaviour epoch). When it moves alone, check that `trace`,

@@ -639,7 +639,7 @@ impl Ports {
     }
 
     /// Show the guns the pixel emitted at this dot edge. `shown` is false when
-    /// the console is not displaying MARIA's picture.
+    /// the console displays the TIA's picture instead of MARIA's.
     pub fn see(&mut self, beam: Beam, code: ColourCode, shown: bool) {
         let column = (i32::from(beam.dot) - i32::from(ACTIVE_DOT)).div_euclid(2);
         let lit = shown && !code.blank && code.dac != 0;

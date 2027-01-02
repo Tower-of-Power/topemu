@@ -666,7 +666,10 @@ impl Stateful for ArcadeMachine {
                 FroggerBoard::validate_cut(&state.board, cfg, Time::arcade(s.header.tick))
             }
             (Driver::IremM52(state), DriverConfig::IremM52(cfg))
-                if state.input.valid() && state.board.holds(irem_m52::contacts(state.input)) =>
+                if state.input.valid()
+                    && state
+                        .board
+                        .holds(irem_m52::contacts(cfg.fitted()?, state.input)) =>
             {
                 IremM52Board::validate_cut(&state.board, cfg, Time::arcade(s.header.tick))
             }

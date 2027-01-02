@@ -7,7 +7,7 @@ use crate::framing::{Framing, Role};
 use crate::pixel::Canvas;
 use crate::raster;
 use crate::setup::{Primitive, REACH};
-use crate::vram::{self, MaskRule, Transfer, VideoMemory};
+use crate::vram::{self, HEIGHT, MaskRule, TALL_HEIGHT, Transfer, VideoMemory};
 use crate::{PACKET_WORDS, QUEUE_WORDS};
 use top_state::{StateError, pod_enum, pod_struct};
 
@@ -240,9 +240,11 @@ pub enum Step {
     Draw(Packet),
 }
 
-/// The stored registers and the revision they belong to.
+/// The stored registers and the revision they belong to. The layout also
+/// tells the lines of video memory: one size has another schema than the
+/// other.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct State {
+pub struct State<const ROWS: usize = HEIGHT> {
     environment: Environment,
     display: Display,
     queue: [u32; QUEUE_WORDS],
@@ -253,8 +255,8 @@ pub struct State {
     /// Framing at the reading end of the queue.
     execution: Framing,
     packet: Packet,
-    upload: Transfer,
-    download: Transfer,
+    upload: Transfer<ROWS>,
+    download: Transfer<ROWS>,
     latch: u32,
     request: bool,
     odd_field: bool,
@@ -269,17 +271,17 @@ pub struct State {
 // if every fetch misses, plus setup, palette and vertically clipped rows.
 const WORK_LIMIT: u32 = 2 * (REACH.0 * REACH.1) as u32 * 6 + 4096;
 
-pod_struct!(State {
+pod_struct!([const ROWS: usize] State<ROWS> {
     1 => environment: Environment, 2 => display: Display, 3 => queue: [u32; QUEUE_WORDS],
     4 => queue_head: u8 => 0 .. 16, 5 => queue_count: u8 => 0 .. 17,
     6 => intake: Framing, 7 => execution: Framing, 8 => packet: Packet,
-    9 => upload: Transfer, 10 => download: Transfer, 11 => latch: u32,
+    9 => upload: Transfer<ROWS>, 10 => download: Transfer<ROWS>, 11 => latch: u32,
     12 => request: bool, 14 => odd_field: bool, 15 => odd_line: bool,
     16 => work: u32 => 0 .. WORK_LIMIT, 17 => cache: Cache,
     18 => generation: Generation,
 });
 
-impl State {
+impl<const ROWS: usize> State<ROWS> {
     const RESET: Self = Self {
         environment: Environment::RESET,
         display: Display::RESET,
@@ -301,22 +303,37 @@ impl State {
     };
 }
 
-impl Default for State {
+impl<const ROWS: usize> Default for State<ROWS> {
     fn default() -> Self {
         Self::RESET
     }
 }
 
-/// The graphics chip.
+/// The graphics chip, with a video memory of `ROWS` lines.
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub struct Gpu {
-    s: State,
+pub struct Gpu<const ROWS: usize = HEIGHT> {
+    s: State<ROWS>,
 }
 
 impl Gpu {
-    /// A chip after a reset.
+    /// The chip of a console after a reset.
     #[must_use]
     pub const fn new(generation: Generation) -> Self {
+        Self::reset(generation)
+    }
+}
+
+impl Gpu<TALL_HEIGHT> {
+    /// The chip of a board with 2 MiB after a reset. Only the later
+    /// generation can address them (note 29).
+    #[must_use]
+    pub const fn tall() -> Self {
+        Self::reset(Generation::Later)
+    }
+}
+
+impl<const ROWS: usize> Gpu<ROWS> {
+    const fn reset(generation: Generation) -> Self {
         Self {
             s: State {
                 generation,
@@ -327,7 +344,7 @@ impl Gpu {
 
     /// The stored registers tagged with the configured revision.
     #[must_use]
-    pub const fn state(&self) -> &State {
+    pub const fn state(&self) -> &State<ROWS> {
         &self.s
     }
 
@@ -336,7 +353,7 @@ impl Gpu {
     /// # Errors
     /// Returns `InvalidScalar` for another revision, unsupported register
     /// bits or invalid counters and cache tags. The live chip is untouched.
-    pub fn restore(&mut self, state: &State) -> Result<(), StateError> {
+    pub fn restore(&mut self, state: &State<ROWS>) -> Result<(), StateError> {
         let generation = self.generation();
         let env = &state.environment;
         if state.generation != generation
@@ -348,7 +365,7 @@ impl Gpu {
             || usize::from(state.packet.length) > PACKET_WORDS
             || state.display.dma > 3
             || state.work >= WORK_LIMIT
-            || !state.cache.valid()
+            || !state.cache.valid::<ROWS>()
         {
             return Err(StateError::InvalidScalar);
         }
@@ -398,7 +415,7 @@ impl Gpu {
 
     /// Advance the command processor, issuing queued commands as soon as
     /// the previous one finishes. Zero clocks services a port access now.
-    pub fn advance(&mut self, clocks: u32, memory: &mut VideoMemory) {
+    pub fn advance(&mut self, clocks: u32, memory: &mut VideoMemory<ROWS>) {
         let mut available = u64::from(clocks) * 2;
         loop {
             if available < u64::from(self.s.work) {
@@ -445,14 +462,14 @@ impl Gpu {
         if count == QUEUE_WORDS {
             return false;
         }
-        self.s.intake.accept(word);
+        self.s.intake.accept::<ROWS>(word);
         self.s.queue[(usize::from(self.s.queue_head) + count) % QUEUE_WORDS] = word;
         self.s.queue_count += 1;
         true
     }
 
     /// Takes one word from the queue and acts on it.
-    pub fn step(&mut self, memory: &mut VideoMemory) -> Step {
+    pub fn step(&mut self, memory: &mut VideoMemory<ROWS>) -> Step {
         if self.s.work != 0 || self.s.download.is_active() || self.s.queue_count == 0 {
             return Step::Waiting;
         }
@@ -461,12 +478,12 @@ impl Gpu {
         self.s.queue_count -= 1;
 
         if self.s.upload.is_active() {
-            self.s.execution.accept(word);
+            self.s.execution.accept::<ROWS>(word);
             let rule = self.s.environment.mask_rule();
             self.s.upload.store(memory, word, rule);
             return Step::Taken;
         }
-        match self.s.execution.accept(word) {
+        match self.s.execution.accept::<ROWS>(word) {
             Role::End => return Step::Taken,
             Role::Command => self.s.packet = Packet::EMPTY,
             Role::Parameter => {}
@@ -524,7 +541,7 @@ impl Gpu {
     }
 
     /// Draws one packet returned by [`Gpu::step`] and charges its time.
-    pub fn draw(&mut self, packet: &Packet, memory: &mut VideoMemory) {
+    pub fn draw(&mut self, packet: &Packet, memory: &mut VideoMemory<ROWS>) {
         let primitive = self.primitive(packet);
         let mut canvas = Canvas::new(
             memory,
@@ -541,7 +558,7 @@ impl Gpu {
     }
 
     /// Runs a command whose words are all in the packet.
-    fn execute(&mut self, command: u8, memory: &mut VideoMemory) -> Step {
+    fn execute(&mut self, command: u8, memory: &mut VideoMemory<ROWS>) -> Step {
         let [first, second, third, fourth, ..] = self.s.packet.words;
         match command >> 5 {
             1 => {
@@ -624,7 +641,7 @@ impl Gpu {
     /// A read of port 0: copy data while a copy to the CPU runs, otherwise
     /// the latched value. That the last data word stays latched is a
     /// `choice`.
-    pub fn read_port0(&mut self, memory: &VideoMemory) -> u32 {
+    pub fn read_port0(&mut self, memory: &VideoMemory<ROWS>) -> u32 {
         if self.s.download.is_active() {
             self.s.latch = self.s.download.load(memory);
         }
@@ -652,7 +669,7 @@ impl Gpu {
             0x02 => self.s.request = false,
             0x03 => display.off = word & 1 != 0,
             0x04 => display.dma = (word & 3) as u8,
-            0x05 => display.start = word & 0x0007_ffff,
+            0x05 => display.start = word & (ROWS as u32 * 0x400 - 1),
             0x06 => display.horizontal = word & 0x00ff_ffff,
             0x07 => display.vertical = word & 0x000f_ffff,
             0x08 => display.mode = word as u8,

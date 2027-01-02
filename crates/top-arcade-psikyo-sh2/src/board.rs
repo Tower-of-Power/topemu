@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
-//! The PS3-V1 board and its event loop.
+//! The PS3-V1, PS5 and PS5V2 boards and their event loop. They differ in the
+//! addresses of their devices, see `map`, and in the raster of TGM2.
 //!
 //! # Behaviour and quirks
 //! 1. The loop goes from event to event. Between two of them the CPU runs
@@ -14,7 +15,7 @@
 //! 4. The reset button reaches the CPU alone. Video, sound, EEPROM and
 //!    interrupt requests keep their state (model, U-6503).
 //! 5. Transfers of the DMAC that the serial port of the CPU asks for are
-//!    not scheduled. No known game of the board connects that port.
+//!    not scheduled. No known game of these boards connects that port.
 //! 6. The CPU filters a new level of its interrupt pins for five clocks.
 //!    The loop visits each of them, since a CPU that sleeps does not ask to
 //!    be called at the end of the filter.
@@ -25,10 +26,11 @@
 //! - `docs/research/psikyo-sh2/plan.md` §3, scheduling.
 
 use crate::{
-    BoardKind, Config, Event, Pending, Profile, VideoCounters,
+    Config, Event, Pending, Profile, VideoCounters,
     bus::{Counters, Io, Media, Slot},
     clock::LOCAL,
     input::{Contacts, Region},
+    map::Map,
 };
 use alloc::vec::Vec;
 use core::num::NonZeroU8;
@@ -103,15 +105,15 @@ const POWER: Registers = Registers {
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum BoardError {
-    /// Another board than PS3-V1.
+    /// PS4, or a harness that `input` has no model of.
     Profile,
     /// The program is not 1 MiB long.
     Program,
-    /// The auxiliary ROM is longer than 1 MiB.
+    /// The auxiliary ROM does not fit its socket.
     Auxiliary,
 }
 
-/// A PS3-V1 board from power-on.
+/// A board with one screen from power-on.
 pub struct Board {
     pub(crate) config: Config,
     pub(crate) cpu: Sh7604,
@@ -124,20 +126,21 @@ impl Board {
     /// `seed` is the EEPROM as the cabinet holds it at power-on.
     ///
     /// # Errors
-    /// Refuses another board and ROMs that do not fit their sockets.
+    /// Refuses a board or harness without a model and ROMs that do not fit
+    /// their sockets.
     pub fn new(
         profile: Profile,
         media: Media,
         seed: &[u8; 256],
         region: Region,
     ) -> Result<Self, BoardError> {
-        if profile.board() != BoardKind::Ps3V1 {
-            return Err(BoardError::Profile);
-        }
+        let map = Map::of(profile.board())
+            .filter(|_| Contacts::wired(profile.harness()).is_some())
+            .ok_or(BoardError::Profile)?;
         if media.program.len() != MIB {
             return Err(BoardError::Program);
         }
-        if media.auxiliary.len() > MIB {
+        if media.auxiliary.len() > map.auxiliary_len as usize {
             return Err(BoardError::Auxiliary);
         }
         let id = |device| MemId {
@@ -146,6 +149,7 @@ impl Board {
         };
         let io = Io::new(
             profile.raster(),
+            map,
             region,
             media,
             MemBlock::new(id(1), MemClass::Volatile, MIB),
@@ -205,9 +209,12 @@ impl Board {
         self.io.sound.chip()
     }
 
-    /// Beats from the current tick on read these contacts.
+    /// Beats from the current tick on read these contacts, as far as the
+    /// harness lets them close.
     pub fn set_contacts(&mut self, contacts: Contacts) {
-        self.io.set_contacts(contacts);
+        let harness = self.config.profile.harness();
+        self.io
+            .set_contacts(contacts.through(harness, self.contacts()));
     }
 
     /// Press and release the reset button at the current tick.

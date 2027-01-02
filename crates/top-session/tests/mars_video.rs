@@ -1100,6 +1100,39 @@ fn held_picture_matches_active_view_across_all_four_views() {
 }
 
 #[test]
+fn cartridge_probe_reads_the_palette_and_both_framebuffers_by_name() {
+    use top_host_api::DebugError;
+
+    let mut session = open::<true>(&fixture::cartridge());
+    for _ in 0..3 {
+        assert_eq!(run_field(&mut session), RunOutcome::FrameDone);
+    }
+    let before = session.save_slot("before").unwrap();
+    let probe = session.probe().unwrap();
+    let read = |name: &str, len: u64, address: u64, expected: &[u8]| {
+        let &(space, _) = probe
+            .address_spaces()
+            .iter()
+            .find(|&&(_, n)| n == name)
+            .unwrap();
+        assert_eq!(probe.memory_len(space), Some(len), "{name}");
+        let mut bytes = vec![0xcd; expected.len()];
+        probe.peek(space, address, &mut bytes).unwrap();
+        assert_eq!(bytes, expected, "{name}");
+        assert_eq!(
+            probe.peek(space, len - 1, &mut [0; 2]),
+            Err(DebugError::InvalidTarget),
+            "{name}"
+        );
+    };
+    // The fixture writes two colours, and a stripe to the page it draws on.
+    read("32X palette", 512, 0, &[0x00, 0x1f, 0x83, 0xe0]);
+    read("32X framebuffer 0", 0x2_0000, 0x200, &[0, 0]);
+    read("32X framebuffer 1", 0x2_0000, 0x200, &[1, 1]);
+    assert_eq!(session.save_slot("before").unwrap(), before);
+}
+
+#[test]
 fn mars_memory_search_finds_a_stored_byte_and_ends_with_the_timeline() {
     use top_host_api::{
         AddressSpace, DebugError, MemorySearchEndian, MemorySearchFormat, MemorySearchInitial,
@@ -1131,12 +1164,13 @@ fn mars_memory_search_finds_a_stored_byte_and_ends_with_the_timeline() {
         &[(0x28, &[0x26, 0x00, 0x10, 0x00])],
     );
     let probe = session.probe().unwrap();
-    let (sdram, work_ram, save_ram) = (
-        probe.address_spaces()[0].0,
-        probe.address_spaces()[1].0,
-        probe.address_spaces()[2].0,
+    let spaces = probe.address_spaces().to_vec();
+    let space = |name| spaces.iter().find(|&&(_, n)| n == name).unwrap().0;
+    let (sdram, work_ram, save_ram) = (space("SH-2 SDRAM"), space("68000 work RAM"), space("SRAM"));
+    assert_eq!(
+        probe.searchable_spaces(),
+        spaces.iter().map(|&(id, _)| id).collect::<Vec<_>>()
     );
-    assert_eq!(probe.searchable_spaces(), [sdram, work_ram, save_ram]);
     assert!(probe.editable_spaces().is_empty());
     assert_eq!(probe.memory_len(sdram), Some(0x4_0000));
     assert_eq!(probe.memory_len(work_ram), Some(0x1_0000));

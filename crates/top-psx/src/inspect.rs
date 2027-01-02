@@ -85,7 +85,7 @@ impl<E: Endpoint> CommonBoard<E> {
         let (_, dots) = display.range(dot_divider(display.mode) as u32);
         let mut colours = vec![[0; 3]; dots as usize];
         for raster in first..last {
-            let row = display.memory_line(raster - first, odd);
+            let row = display.memory_line(&self.video_memory, raster - first, odd);
             display.colours(&self.video_memory, row, &mut colours, |colour| colour);
             line(raster, &colours);
         }

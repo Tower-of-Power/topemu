@@ -4,8 +4,7 @@
 //!
 //! # Used in
 //! Battle Arena Toshinden 2 in its five editions. Star Gladiator and Gallop
-//! Racer stand on the same motherboard and are not connected yet. No set is in
-//! the registry until one has shown a picture.
+//! Racer stand on the same motherboard and are not connected yet.
 //!
 //! # Overview
 //! The motherboard is a `PlayStation` with 4 MiB of RAM, without a disc drive
@@ -445,6 +444,12 @@ impl Cabinet {
     /// The surface as bytes, red first.
     pub(crate) fn frame_rgb(&self) -> alloc::vec::Vec<u8> {
         self.screen.rgb()
+    }
+
+    /// Columns in use from the left edge of the surface.
+    #[must_use]
+    pub const fn width(&self) -> u16 {
+        self.screen.width()
     }
 
     pub(crate) fn eeprom(&self) -> &[u8] {

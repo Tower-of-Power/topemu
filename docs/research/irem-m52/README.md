@@ -60,6 +60,8 @@ The resistor networks are 1 kΩ, 470 Ω, 220 Ω for three-bit and 470 Ω, 220 Ω
   5 hides everything, bit 4 the mountains; bit 1 clear shows the hills, otherwise bit 2 clear shows
   the city. Below the strip its last colour continues down for 128 lines, except on Alpha One
   (`m52.cpp:425,460,579,863-910`).
+- **Alpha One.** The source infers the changes of this board from the program
+  ([U-6583](../../unknowns/U-6583-alpha-one-board.md), `m52.cpp:314-368,972-979`).
 - **Ports.** A7..5 decode the writes: 00 text scroll, 40 and 60 first strip X and Y, 80 and a0 second
   strip X and Y, c0 control (`m52.cpp:650`).
 - **Sprites.** 16 × 16. Groups of 64 bytes are drawn in ascending order, each from its last entry to
@@ -78,15 +80,18 @@ The resistor networks are 1 kΩ, 470 Ω, 220 Ω for three-bit and 470 Ω, 220 Ω
   memory. A000 and A200 give scroll X, A400 scroll Y, for the whole screen (`m58.cpp:206-240,360`).
 - **Sprites.** Pairs of 16 × 16 stacked vertically: the second tile is 64 codes later, and flip Y
   exchanges the two. Attribute bit 5 selects the bank. Code bit 6 is ignored (`m58.cpp:274`).
-- **Side panel.** 9000–9fff is a bitmap of two bits per pixel, 16 bytes per line of which 14 show:
-  56 pixels at the right edge with their own palette, one group of four colours for each four lines.
+- **Side panel.** 9000–9fff is a bitmap of two bits per pixel, 16 bytes per line of which 12 show:
+  48 pixels at the right edge with their own palette, one group of four colours for each four lines.
   A800 non-zero hides it ([U-6588](../../unknowns/U-6588-m58-side-panel.md), `m58.cpp:183,333`).
+- **Flip.** The source moves the field and the panel by some pixels when the picture is flipped
+  ([U-6589](../../unknowns/U-6589-m58-flip-offsets.md), `m58.cpp:333`).
 - Two US sets need the 16 sprite colours in reverse order (`m58.cpp:707,741`).
+- Two Vs. sets test bit 4 of D001, which has no contact, and expect 0 (`m58.cpp:503-506`).
 
 ## M57: Tropical Angel
 
 - **Sea.** 32 × 32 cells of 8 × 8 at three bits, two bytes per cell: attribute (bits 7–6 code high,
-  5 flip Y, 4 flip X, 3–0 colour), then code. Lines 0–63 are fixed and 64–127 share byte 40 of the
+  5 flip X, 4 flip Y, 3–0 colour), then code. Lines 0–63 are fixed and 64–127 share byte 40 of the
   scroll memory, wrapping at 256. From line 128 each line has a signed 16-bit offset, low bytes in
   9000–90ff and high bytes in 9100–91ff. There the line does not wrap: past either edge the edge
   pixel repeats ([U-6586](../../unknowns/U-6586-m57-line-scroll-edges.md), `m57.cpp:212,273`).
@@ -97,8 +102,12 @@ The resistor networks are 1 kΩ, 470 Ω, 220 Ω for three-bit and 470 Ω, 220 Ω
 ## Traverse USA and Shot Rider
 
 - **Road.** 64 × 32 cells of 8 × 8 at three bits: code, then attribute (bits 7–6 code high, 5 flip
-  Y, 4 flip X, 3–0 colour). 9000 and A000 hold a nine-bit scroll for the first 192 lines. The last
+  X, 4 flip Y, 3–0 colour). 9000 and A000 hold a nine-bit scroll for the first 192 lines. The last
   64 lines do not scroll (`travrusa.cpp:294,316,396`).
+  The axes of the two flip bits were first written here the other way round. The helper that the
+  reference uses takes bit 1 of its argument as X and bit 0 as Y (`src/emu/tilemap.h:813`), and it
+  gets attribute bits 5–4. The pictures agree: with the axes exchanged, the left edge of the road,
+  the Shot Rider logo and the Tropical Angel title differ from the reference (confidence: high).
 - **Priority.** Pens 6 and 7 of colour 15 cover sprites, which gives the tunnels. All else is behind
   them ([U-6587](../../unknowns/U-6587-travrusa-tunnel-priority.md)). Sprites only show on the first
   192 lines and pen 0 is transparent (`travrusa.cpp:316,337,373`).
