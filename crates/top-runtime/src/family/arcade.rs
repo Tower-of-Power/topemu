@@ -505,6 +505,7 @@ impl FamilyRuntime for Cabinets {
         rows.extend(board_options(BoardId::Atomiswave));
         rows.extend(board_options(BoardId::Naomi));
         rows.extend(board_options(BoardId::PsikyoSh2));
+        rows.extend(board_options(BoardId::Zn1Capcom));
         rows.extend(mvs_options());
         rows
     }
@@ -1523,6 +1524,17 @@ mod tests {
             let rows: Vec<_> = rows.iter().map(|r| (&*r.key, &*r.default)).collect();
             assert_eq!(rows, [("arcade_region", "world")], "{name}");
             assert_eq!(cabinet_save(game), Some(EEPROM), "{name}");
+        }
+    }
+
+    #[test]
+    fn a_zn1_set_offers_its_test_mode_and_keeps_an_eeprom() {
+        for name in ["ts2", "ts2u", "ts2ua", "ts2j", "ts2ja"] {
+            let game = game(name.as_bytes()).unwrap();
+            let rows = game_options(&crate::content_key::image(descriptor(game)));
+            let rows: Vec<_> = rows.iter().map(|r| (&*r.key, &*r.default)).collect();
+            assert_eq!(rows, [("arcade_zn1_sw2", "off")]);
+            assert_eq!(cabinet_save(game), Some(EEPROM));
         }
     }
 

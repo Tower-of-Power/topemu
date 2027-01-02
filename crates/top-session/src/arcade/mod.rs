@@ -423,6 +423,7 @@ impl ArcadeSession {
         match self.system.machine() {
             ArcadeMachine::System32(c) => self.video.width = c.visible_width(),
             ArcadeMachine::Cps3(c) => self.video.resize_cps3(c.width()),
+            ArcadeMachine::Zn1Capcom(c) => self.video.width = c.width(),
             _ => {}
         }
         if let Some(rgb) = self.system.machine().frame_rgb() {
@@ -848,7 +849,10 @@ pub fn board_options(board: BoardId) -> Vec<OptionDef> {
         }
         BoardId::PsikyoSh2 => switch_options(&psikyo_sh2::DIPS, |_| "Psikyo region".into()),
         BoardId::Zn1Capcom => {
-            switch_options(&zn1_capcom::DIPS, |bit| format!("ZN-1 switch {}", bit + 1))
+            // No source gives a function for the other three.
+            let mut rows = switch_options(&zn1_capcom::DIPS, |_| "ZN-1 test mode".into());
+            rows.retain(|row| row.key == "arcade_zn1_sw2");
+            rows
         }
     }
 }
