@@ -1136,7 +1136,7 @@ fn work_ahead_of_the_sound_side_is_taken_back() {
     for i in 0..150_u64 {
         // Both kinds of profile end a run in turn.
         let runs = [1 + i * i * 7 % 6007, 1 + i * 131 % 4001];
-        let events = compare(&mut boards, &runs[..1 + usize::from(i % 2 == 0)]);
+        let events = compare(&mut boards, &runs[..=usize::from(i % 2 == 0)]);
         replies += events
             .iter()
             .filter(|(_, e)| matches!(e, Event::Main(c, _) if c.kind == Kind::Acknowledge))
