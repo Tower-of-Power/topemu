@@ -1174,33 +1174,43 @@ fn legal_seek_strobe_orders_sector_service_and_audio_across_the_cut() {
 }
 
 #[test]
-fn command_on_shortened_cdz_period_drains_elapsed_time_after_the_strobe() {
+fn command_on_shortened_cdz_period_drains_communication_after_the_strobe() {
+    // Play shortens the period with one or two of the new periods already
+    // elapsed. Only the communication ticks were due before the command.
     let cpu = u64::from(Grid::M68000.get());
-    let t = cpu + 2 * Grid::CDZ_DATA_SECTOR;
+    let period = Grid::CDZ_DATA_SECTOR;
+    let t = cpu + 2 * period;
     let unshifted = final_nibble_strobe();
     for second_due in [t - 1, t, t + 1] {
         let (mut sys, _) = cd_boot(Board::Cdz, &FINAL_NIBBLE, true);
         tamper(&mut sys, |m| {
             dec_write(m, 10, 0x84);
             stage_command(m, track_cmd(1), t, unshifted);
-            let origin = second_due - 2 * Grid::CDZ_DATA_SECTOR;
+            let origin = second_due - 2 * period;
             drive_service_at(m, origin + Grid::IDLE_COMM);
         });
-        let trace = replay_cd_edges(sys, [t - 1, t, t + 1, t + 2]);
-        let second = second_due.max(t);
-        assert_eq!(
-            trace,
-            [
-                Event::NgcdResponse {
-                    at: t,
-                    packet: [1, 2, 0, 1, 0, 0, 0, 0, 0, 6]
-                },
-                Event::NgcdSector { at: t, lba: 0 },
-                Event::NgcdCommunication { at: t },
-                Event::NgcdSector { at: second, lba: 1 },
-                Event::NgcdCommunication { at: second },
-            ]
-        );
+        // The first slot strictly after the strobe, on the same divider phase.
+        let first = if second_due > t {
+            second_due
+        } else {
+            second_due + period
+        };
+        let trace = replay_cd_edges(sys, [t - 1, t, t + 1, first + period + 1]);
+        let mut expected = vec![
+            Event::NgcdResponse {
+                at: t,
+                packet: [1, 2, 0, 1, 0, 0, 0, 0, 0, 6],
+            },
+            Event::NgcdCommunication { at: t },
+        ];
+        if second_due <= t {
+            expected.push(Event::NgcdCommunication { at: t });
+        }
+        for (at, lba) in [(first, 0), (first + period, 1)] {
+            expected.push(Event::NgcdSector { at, lba });
+            expected.push(Event::NgcdCommunication { at });
+        }
+        assert_eq!(trace, expected, "second slot at {second_due}");
     }
 }
 
